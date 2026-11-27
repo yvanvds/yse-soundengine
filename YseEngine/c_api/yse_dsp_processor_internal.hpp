@@ -253,6 +253,41 @@ namespace yse_c {
       });
     }
 
+    // The shapes most one-in, one-out classes share. Each was a copy in
+    // yse_dsp_operators.cpp and yse_dsp_analysis.cpp until the delay and
+    // dynamics files (#1302) needed them too.
+
+    // An optional host array at `offset`; NULL stays NULL.
+    template <typename T> T* at(T* array, unsigned offset) noexcept {
+      return array != nullptr ? array + offset : nullptr;
+    }
+
+    // One sample through the handle's process(), 0 if `p` is not an H.
+    template <typename H> float one(YseDspProcessor* p, float in) {
+      auto* o = object<H>(p);
+      return o != nullptr ? static_cast<float>(o->process(in)) : 0.f;
+    }
+
+    // A one-in, one-out block at the current settings.
+    template <typename H>
+    unsigned int plain(YseDspProcessor* p, const float* in, float* out, unsigned int length) {
+      return one_signal<H>(p, in, out, length, [](H& h, YSE::DSP::buffer& a) -> YSE::DSP::buffer& {
+        return h.object(a);
+      });
+    }
+
+    // A block with one more staged array: a signal operand or a per-sample
+    // setting.
+    template <typename H>
+    unsigned int paired(YseDspProcessor* p, const float* in, const float* second, float* out,
+                        unsigned int length) {
+      return two_signals<H>(
+          p, in, second, out, length,
+          [](H& h, YSE::DSP::buffer& a, YSE::DSP::buffer& b) -> YSE::DSP::buffer& {
+            return h.object(a, b);
+          });
+    }
+
     // A beat-clock reading (yse_dsp_phasor_toolkit.h). It stages nothing.
     using beat_span = handle<YSE::DSP::beatSpan, 0>;
 

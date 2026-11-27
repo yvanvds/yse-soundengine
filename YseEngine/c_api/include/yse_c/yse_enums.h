@@ -491,6 +491,23 @@ typedef enum YseDspPlotFilter {
   YSE_DSP_PLOT_FILTER_ATODB = 1 /**< AmpToDb of every value. */
 } YseDspPlotFilter;
 
+/** Mirrors YSE::DSP::pitchShifter::QUALITY (delay/pitchShifter.hpp) — the
+   algorithm of a pitch shifter or a retune (issue #1302). */
+typedef enum YseDspPitchQuality {
+  YSE_DSP_PITCH_BASIC = 0, /**< Granular, 1024-sample grains: the least latency (the default). */
+  YSE_DSP_PITCH_GOOD = 1, /**< Granular, 2048-sample grains. */
+  YSE_DSP_PITCH_BETTER = 2, /**< Phase vocoder, 2048-sample frames at an overlap of 4. */
+  YSE_DSP_PITCH_BEST = 3 /**< Phase vocoder, 4096-sample frames at an overlap of 8. */
+} YseDspPitchQuality;
+
+/** Mirrors YSE::DSP::lookaheadLimiter::MODE (dynamics/lookaheadLimiter.hpp) —
+   how the gain recovers after a peak (issue #1302). */
+typedef enum YseDspLimiterMode {
+  YSE_DSP_LIMITER_LINEAR = 0, /**< A straight line from gain 0 to 1 in the release time. */
+  YSE_DSP_LIMITER_EXPONENTIAL = 1 /**< A one-pole curve, the release time its time constant
+                                     (the default). */
+} YseDspLimiterMode;
+
 /** Mirrors YSE::DSP::MODULES::compressorDetector (compressor.hpp) — the
    level-detector mode. */
 typedef enum YseCompressorDetector {

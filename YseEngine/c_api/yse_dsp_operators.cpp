@@ -23,12 +23,13 @@ namespace {
   using yse_c::processor::handle;
   using yse_c::processor::in_enum;
   using yse_c::processor::make;
-  using yse_c::processor::object;
+  using yse_c::processor::one;
   using yse_c::processor::one_signal;
+  using yse_c::processor::paired;
+  using yse_c::processor::plain;
   using yse_c::processor::query;
   using yse_c::processor::stage;
   using yse_c::processor::three_signals;
-  using yse_c::processor::two_signals;
   using yse_c::processor::with;
 
   // One wrapper type per class; the count is how many host arrays a process
@@ -95,29 +96,12 @@ namespace {
     return or_default(mode, YSE_DSP_BIT_INTEGER_RAW, DSP::BIT_MODE::RAW);
   }
 
-  // A one-in, one-out block at the current settings.
-  template <typename H>
-  unsigned int plain(YseDspProcessor* p, const float* in, float* out, unsigned int length) {
-    return one_signal<H>(p, in, out, length,
-                         [](H& h, DSP::buffer& a) -> DSP::buffer& { return h.object(a); });
-  }
-
   // A binary operator's block against one number.
   template <typename H>
   unsigned int against(YseDspProcessor* p, const float* in, float right, float* out,
                        unsigned int length) {
     return one_signal<H>(p, in, out, length,
                          [&](H& h, DSP::buffer& a) -> DSP::buffer& { return h.object(a, right); });
-  }
-
-  // A block with one more staged array: a binary operator's signal operand,
-  // or a per-sample setting.
-  template <typename H>
-  unsigned int paired(YseDspProcessor* p, const float* in, const float* second, float* out,
-                      unsigned int length) {
-    return two_signals<H>(
-        p, in, second, out, length,
-        [](H& h, DSP::buffer& a, DSP::buffer& b) -> DSP::buffer& { return h.object(a, b); });
   }
 
   // A block with two more staged arrays.
@@ -127,12 +111,6 @@ namespace {
     return three_signals<H>(p, in, second, third, out, length,
                             [](H& h, DSP::buffer& a, DSP::buffer& b,
                                DSP::buffer& c) -> DSP::buffer& { return h.object(a, b, c); });
-  }
-
-  // One sample through the handle's process(), 0 if `p` is not an H.
-  template <typename H> float one(YseDspProcessor* p, float in) {
-    auto* o = object<H>(p);
-    return o != nullptr ? o->process(in) : 0.f;
   }
 
   // The polar converters: `run(h, o, n)` makes one engine block, whose two

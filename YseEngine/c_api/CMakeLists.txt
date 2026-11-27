@@ -31,6 +31,8 @@ set(YSE_C_API_SRCS
   yse_dsp_phasor_toolkit.cpp
   yse_dsp_operators.cpp
   yse_dsp_analysis.cpp
+  yse_dsp_delay.cpp
+  yse_dsp_dynamics.cpp
   yse_patcher.cpp
   yse_midi.cpp
   yse_clip.cpp

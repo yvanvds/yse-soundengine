@@ -380,6 +380,44 @@ belongs to which thread:
    float bins[YSE_DSP_SPECTRUM_DEFAULT_SIZE / 2 + 1];
    unsigned int count = yse_dsp_spectrum_analyzer_acquire(spectrum, &frame, bins, 2049);
 
+The delay lines and shifters in ``yse_dsp_delay.h``
+(`#1302 <https://github.com/yvanvds/yse-soundengine/issues/1302>`_) are a comb
+filter, a sample-counted delay, a pitch shifter, a frequency shifter, a
+retune (autotune) with its tuning, and a delay line that any number of taps
+read. A line and its taps are the one exception to "any length": they work one
+block of at most ``YSE_DSP_DELAY_LINE_BLOCK`` (128) samples at a time, because
+a tap reads relative to the line's last ``begin_block``. That is what lets a
+tap read before or after the block's write and give the same output, so
+feedback through a line works. A tap names its line on every call and does not
+hold it. A retune's notes are a tuning handle of their own, copied in:
+
+.. code-block:: c
+
+   YseDspProcessor* line = yse_dsp_delay_line_create(500.f, 0);
+   YseDspProcessor* tap = yse_dsp_delay_tap_create();
+   for (unsigned int o = 0; o < frames; o += 128) {
+     yse_dsp_delay_line_begin_block(line);
+     yse_dsp_delay_tap_process(tap, line, 250.f, echo + o, 128);
+     /* mix echo back into the input here for feedback */
+     yse_dsp_delay_line_write(line, in + o, 128);
+   }
+
+   YseDspProcessor* notes = yse_dsp_tuning_create();
+   const float major[6] = {200.f, 400.f, 500.f, 700.f, 900.f, 1100.f};
+   yse_dsp_tuning_set_notes(notes, major, 6);
+   YseDspProcessor* autotune = yse_dsp_retune_create(YSE_DSP_PITCH_BASIC);
+   yse_dsp_retune_set_tuning(autotune, notes);
+   yse_dsp_retune_process(autotune, voice, out, NULL, 512);
+
+The dynamics processors in ``yse_dsp_dynamics.h``
+(`#1302 <https://github.com/yvanvds/yse-soundengine/issues/1302>`_) are a
+brickwall lookahead limiter, a multiband compressor, a mixer fader on a log
+taper and a real-time normalizer. The limiter and the multiband compressor
+take several channels as planar arrays: an array of channel pointers and a
+count. A ``NULL`` entry, or a channel past the count, reads as silence and is
+not written. Their gain reduction getters report the deepest reduction over
+the whole call, not just its last 128-sample block.
+
 Errors
 ~~~~~~
 
@@ -754,6 +792,12 @@ DSP and patcher
    :project: libYSE
 
 .. doxygenfile:: c_api/include/yse_c/yse_dsp_analysis.h
+   :project: libYSE
+
+.. doxygenfile:: c_api/include/yse_c/yse_dsp_delay.h
+   :project: libYSE
+
+.. doxygenfile:: c_api/include/yse_c/yse_dsp_dynamics.h
    :project: libYSE
 
 .. doxygenfile:: c_api/include/yse_c/yse_patcher.h

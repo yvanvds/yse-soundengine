@@ -25,6 +25,8 @@
 #include "yse_dsp_phasor_toolkit.h"
 #include "yse_dsp_operators.h"
 #include "yse_dsp_analysis.h"
+#include "yse_dsp_delay.h"
+#include "yse_dsp_dynamics.h"
 #include "yse_patcher.h"
 #include "yse_midi.h"
 #include "yse_clip.h"

@@ -39,6 +39,8 @@
 #include "../dsp/analysis/sampleCapture.hpp"
 #include "../dsp/analysis/scopeCapture.hpp"
 #include "../dsp/analysis/spectrumAnalyzer.hpp"
+#include "../dsp/delay/pitchShifter.hpp"
+#include "../dsp/dynamics/lookaheadLimiter.hpp"
 #include "../dsp/operators/bitwise.hpp"
 #include "../dsp/operators/compare.hpp"
 #include "../dsp/operators/fold.hpp"
@@ -458,6 +460,17 @@ namespace {
   // YseDspPlotFilter <-> plotData::FILTER
   YSE_ASSERT_ENUM(YSE_DSP_PLOT_FILTER_NONE, YSE::DSP::plotData::NONE);
   YSE_ASSERT_ENUM(YSE_DSP_PLOT_FILTER_ATODB, YSE::DSP::plotData::ATODB);
+
+  // The #1302 delay and dynamics enums. Neither engine enum has a count, so
+  // each value is asserted and the last one pinned.
+  // YseDspPitchQuality <-> pitchShifter::QUALITY
+  YSE_ASSERT_ENUM(YSE_DSP_PITCH_BASIC, YSE::DSP::pitchShifter::BASIC);
+  YSE_ASSERT_ENUM(YSE_DSP_PITCH_GOOD, YSE::DSP::pitchShifter::GOOD);
+  YSE_ASSERT_ENUM(YSE_DSP_PITCH_BETTER, YSE::DSP::pitchShifter::BETTER);
+  YSE_ASSERT_ENUM(YSE_DSP_PITCH_BEST, YSE::DSP::pitchShifter::BEST);
+  // YseDspLimiterMode <-> lookaheadLimiter::MODE
+  YSE_ASSERT_ENUM(YSE_DSP_LIMITER_LINEAR, YSE::DSP::lookaheadLimiter::LINEAR);
+  YSE_ASSERT_ENUM(YSE_DSP_LIMITER_EXPONENTIAL, YSE::DSP::lookaheadLimiter::EXPONENTIAL);
 
 #undef YSE_ASSERT_ENUM_COUNT
 #undef YSE_ASSERT_ENUM
