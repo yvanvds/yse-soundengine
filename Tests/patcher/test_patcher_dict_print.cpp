@@ -51,6 +51,7 @@
 #include "patcher/patcher.hpp"
 #include "patcher/patcherImplementation.h"
 #include "support/alloc_probe.hpp"
+#include "support/log_sink_mutex.hpp"
 
 using YSE::PATCHER::dictStore;
 using YSE::PATCHER::DictStoreAt;
@@ -84,7 +85,7 @@ namespace {
     LogCapture& operator=(LogCapture&&) = delete;
 
     void AddMessage(const std::string& message) override {
-      const std::lock_guard<std::mutex> lock(mutex);
+      const std::lock_guard<TestHelpers::LogSinkMutex> lock(mutex);
       lines.push_back(message);
     }
 
@@ -96,7 +97,7 @@ namespace {
     }
 
     bool Saw(const std::string& needle) const {
-      const std::lock_guard<std::mutex> lock(mutex);
+      const std::lock_guard<TestHelpers::LogSinkMutex> lock(mutex);
       for (const std::string& line : lines) {
         if (line.find(needle) != std::string::npos) return true;
       }
@@ -110,7 +111,7 @@ namespace {
     std::vector<std::string> Body(const std::string& label) const {
       std::vector<std::string> body;
       const std::string mark = label + ": ";
-      const std::lock_guard<std::mutex> lock(mutex);
+      const std::lock_guard<TestHelpers::LogSinkMutex> lock(mutex);
       for (const std::string& line : lines) {
         const std::size_t at = line.find(mark);
         if (at == std::string::npos) continue;
@@ -129,12 +130,12 @@ namespace {
     }
 
     void Clear() {
-      const std::lock_guard<std::mutex> lock(mutex);
+      const std::lock_guard<TestHelpers::LogSinkMutex> lock(mutex);
       lines.clear();
     }
 
   private:
-    mutable std::mutex mutex;
+    mutable TestHelpers::LogSinkMutex mutex; // not std::mutex: see log_sink_mutex.hpp (#1308)
     std::vector<std::string> lines;
   };
 

@@ -38,6 +38,7 @@
 #include "patcher/time/messageScheduler.h"
 #include "patcher/sinks.hpp"
 #include "system.hpp"
+#include "support/log_sink_mutex.hpp"
 
 namespace {
 
@@ -74,7 +75,7 @@ namespace {
     LogCapture& operator=(LogCapture&&) = delete;
 
     void AddMessage(const std::string& message) override {
-      const std::lock_guard<std::mutex> lock(mutex);
+      const std::lock_guard<TestHelpers::LogSinkMutex> lock(mutex);
       lines.push_back(message);
     }
 
@@ -85,7 +86,7 @@ namespace {
     }
 
     std::size_t Count(const std::string& needle) const {
-      const std::lock_guard<std::mutex> lock(mutex);
+      const std::lock_guard<TestHelpers::LogSinkMutex> lock(mutex);
       std::size_t found = 0;
       for (const std::string& line : lines) {
         if (line.find(needle) != std::string::npos) found++;
@@ -94,7 +95,7 @@ namespace {
     }
 
   private:
-    mutable std::mutex mutex;
+    mutable TestHelpers::LogSinkMutex mutex; // not std::mutex: see log_sink_mutex.hpp (#1308)
     std::vector<std::string> lines;
   };
 
