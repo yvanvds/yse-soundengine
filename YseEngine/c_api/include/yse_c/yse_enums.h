@@ -720,6 +720,33 @@ typedef enum YseDspRecorderQuantize {
   YSE_DSP_RECORDER_FLOOR = 1 /**< To the step below. */
 } YseDspRecorderQuantize;
 
+/** Mirrors YSE::DSP::mixMatrix's EXCLUSIVE_* constants (routing/mixMatrix.hpp)
+   — what a new connection disconnects (issue #1305). */
+typedef enum YseDspMixExclusive {
+  YSE_DSP_MIX_EXCLUSIVE_OFF = 0, /**< No connection limits another. */
+  YSE_DSP_MIX_EXCLUSIVE_INPUTS = 1, /**< An input reaches one output at a time. */
+  YSE_DSP_MIX_EXCLUSIVE_OUTPUTS = 2, /**< An output hears one input at a time. */
+  YSE_DSP_MIX_EXCLUSIVE_BOTH = 3 /**< Both. */
+} YseDspMixExclusive;
+
+/** Mirrors YSE::DSP::stftWindow::TYPE (spectral/stft.hpp) — the window a
+   short-time Fourier transform weights its frames with (issue #1305). */
+typedef enum YseDspStftWindow {
+  YSE_DSP_STFT_SQUARE = 0, /**< 1 everywhere: no window. */
+  YSE_DSP_STFT_TRIANGLE = 1,
+  YSE_DSP_STFT_HANNING = 2, /**< The default. */
+  YSE_DSP_STFT_HAMMING = 3,
+  YSE_DSP_STFT_BLACKMAN = 4
+} YseDspStftWindow;
+
+/** Mirrors YSE::DSP::vectral::MODE (spectral/vectral.hpp) — how a value is
+   smoothed against the frames before (issue #1305). */
+typedef enum YseDspVectralMode {
+  YSE_DSP_VECTRAL_RAMPSMOOTH = 0, /**< A straight ramp over a number of frames. */
+  YSE_DSP_VECTRAL_SLIDE = 1, /**< A part of the distance each frame. */
+  YSE_DSP_VECTRAL_DELTACLIP = 2 /**< A limited change per frame. */
+} YseDspVectralMode;
+
 /** Mirrors YSE::DSP::MODULES::compressorDetector (compressor.hpp) — the
    level-detector mode. */
 typedef enum YseCompressorDetector {

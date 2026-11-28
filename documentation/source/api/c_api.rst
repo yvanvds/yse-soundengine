@@ -492,6 +492,49 @@ given, and a ``YsePatcherPathResolverCallback`` is not asked.
    float* outs[2] = {left, right};                            /* audio thread */
    yse_dsp_file_stream_player_process(sf, outs, 2, NULL, frames);
 
+The routing classes in ``yse_dsp_routing.h``
+(`#1305 <https://github.com/yvanvds/yse-soundengine/issues/1305>`_) are a
+selector that picks one of several inputs or sends one input to one of several
+outputs (``selector~`` / ``gate~``), a mixing matrix with a ramped gain at every
+crosspoint (``matrix~``), and the voice allocator behind ``.poly`` and
+``~poly``. Their channels are planar arrays, as for the dynamics processors: a
+``NULL`` entry, or a channel past the count, is a silent input, and an output
+past the class's channels is written as silence. The allocator's busy and skip
+tests are flag arrays indexed by voice. The named signal buses behind
+``~send`` / ``~receive`` are not wrapped: they run one block per tick of the
+engine's own render clock, which a standalone processor does not have.
+
+.. code-block:: c
+
+   YseDspProcessor* mix = yse_dsp_mix_matrix_create(2, 2, 1.f);
+   yse_dsp_mix_matrix_connect(mix, 0, 1);          /* input 0 to output 1 */
+   yse_dsp_mix_matrix_set(mix, 1, 0, 0.5f);        /* ramped over 10 ms */
+   const float* ins[2] = {a, b};
+   float* outs[2] = {left, right};
+   yse_dsp_mix_matrix_process(mix, ins, 2, outs, 2, frames);
+
+The spectral classes in ``yse_dsp_spectral.h``
+(`#1305 <https://github.com/yvanvds/yse-soundengine/issues/1305>`_) are the
+streaming transforms of ``fft~`` / ``ifft~``, the short-time Fourier transform
+with its analysis and synthesis halves and their frame clock, ``vectral~``,
+and the frame processors of a phase vocoder: ``framedelta~``,
+``frameaccum~``, ``frameaverage~``, ``framesmooth~``, ``frame~``,
+``framesnap~``, ``gizmo~`` and ``fbinshift~``. A frame crosses as a
+``YseDspStftFrame``, the run of bins it holds. ``yse_dsp_stft_process`` calls
+the host's ``YseDspStftFrameCallback`` on the calling thread, inside the call,
+for every frame that completes; the callback may change the bins in place, and
+hand the frame to a frame processor:
+
+.. code-block:: c
+
+   static void YSE_C_CALLBACK shift(YseDspStftFrame* frame, void* user) {
+     yse_dsp_spectral_pitch_shift_process_in_place((YseDspProcessor*)user, frame);
+   }
+
+   YseDspProcessor* fx = yse_dsp_stft_create(1024, 4, 0, 0);
+   YseDspProcessor* up = yse_dsp_spectral_pitch_shift_create(1.5f, 1024);
+   yse_dsp_stft_process(fx, in, out, frames, shift, up);
+
 Errors
 ~~~~~~
 
@@ -881,6 +924,12 @@ DSP and patcher
    :project: libYSE
 
 .. doxygenfile:: c_api/include/yse_c/yse_dsp_streaming.h
+   :project: libYSE
+
+.. doxygenfile:: c_api/include/yse_c/yse_dsp_routing.h
+   :project: libYSE
+
+.. doxygenfile:: c_api/include/yse_c/yse_dsp_spectral.h
    :project: libYSE
 
 .. doxygenfile:: c_api/include/yse_c/yse_patcher.h

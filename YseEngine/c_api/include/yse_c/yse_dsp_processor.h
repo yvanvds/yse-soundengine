@@ -7,7 +7,8 @@
   yse_dsp_filter_design.h, yse_dsp_oscillators.h, yse_dsp_envelopes.h,
   yse_dsp_phasor_toolkit.h, yse_dsp_operators.h, yse_dsp_analysis.h,
   yse_dsp_delay.h, yse_dsp_dynamics.h, yse_dsp_sample_buffer.h (the sample
-  reader and writer), yse_dsp_sampling.h and yse_dsp_streaming.h.
+  reader and writer), yse_dsp_sampling.h, yse_dsp_streaming.h,
+  yse_dsp_routing.h and yse_dsp_spectral.h.
 
   A processor is a standalone signal-processing object, not an effect: it is
   not attached to a sound or channel and the engine never runs it. The host

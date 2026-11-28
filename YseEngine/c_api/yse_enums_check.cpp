@@ -54,6 +54,9 @@
 #include "../dsp/operators/fold.hpp"
 #include "../dsp/operators/scale.hpp"
 #include "../dsp/operators/trig.hpp"
+#include "../dsp/routing/mixMatrix.hpp"
+#include "../dsp/spectral/stft.hpp"
+#include "../dsp/spectral/vectral.hpp"
 #include "../patcher/pEnums.h"
 #include "../synth/positionHandler.hpp"
 #include "../synth/positionHandlers.hpp"
@@ -600,6 +603,26 @@ namespace {
                   YSE::DSP::fileRecorder::DITHER::NOISE_SHAPED);
   YSE_ASSERT_ENUM(YSE_DSP_RECORDER_ROUND, YSE::DSP::fileRecorder::QUANTIZE::ROUND);
   YSE_ASSERT_ENUM(YSE_DSP_RECORDER_FLOOR, YSE::DSP::fileRecorder::QUANTIZE::FLOOR);
+
+  // The #1305 routing and spectral enums. mixMatrix's exclusive modes are
+  // constants, not an enum, and neither engine enum has a count, so the last
+  // value is pinned and a value appended there is caught by review, not by
+  // the build.
+  // YseDspMixExclusive <-> mixMatrix::EXCLUSIVE_*
+  YSE_ASSERT_ENUM(YSE_DSP_MIX_EXCLUSIVE_OFF, YSE::DSP::mixMatrix::EXCLUSIVE_OFF);
+  YSE_ASSERT_ENUM(YSE_DSP_MIX_EXCLUSIVE_INPUTS, YSE::DSP::mixMatrix::EXCLUSIVE_INPUTS);
+  YSE_ASSERT_ENUM(YSE_DSP_MIX_EXCLUSIVE_OUTPUTS, YSE::DSP::mixMatrix::EXCLUSIVE_OUTPUTS);
+  YSE_ASSERT_ENUM(YSE_DSP_MIX_EXCLUSIVE_BOTH, YSE::DSP::mixMatrix::EXCLUSIVE_BOTH);
+  // YseDspStftWindow <-> stftWindow::TYPE
+  YSE_ASSERT_ENUM(YSE_DSP_STFT_SQUARE, YSE::DSP::stftWindow::SQUARE);
+  YSE_ASSERT_ENUM(YSE_DSP_STFT_TRIANGLE, YSE::DSP::stftWindow::TRIANGLE);
+  YSE_ASSERT_ENUM(YSE_DSP_STFT_HANNING, YSE::DSP::stftWindow::HANNING);
+  YSE_ASSERT_ENUM(YSE_DSP_STFT_HAMMING, YSE::DSP::stftWindow::HAMMING);
+  YSE_ASSERT_ENUM(YSE_DSP_STFT_BLACKMAN, YSE::DSP::stftWindow::BLACKMAN);
+  // YseDspVectralMode <-> vectral::MODE
+  YSE_ASSERT_ENUM(YSE_DSP_VECTRAL_RAMPSMOOTH, YSE::DSP::vectral::RAMPSMOOTH);
+  YSE_ASSERT_ENUM(YSE_DSP_VECTRAL_SLIDE, YSE::DSP::vectral::SLIDE);
+  YSE_ASSERT_ENUM(YSE_DSP_VECTRAL_DELTACLIP, YSE::DSP::vectral::DELTACLIP);
 
 #undef YSE_ASSERT_ENUM_COUNT
 #undef YSE_ASSERT_ENUM
