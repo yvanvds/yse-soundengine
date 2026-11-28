@@ -164,6 +164,7 @@ CONSTRUCT_DSP() {
                   "disk one clip at a time, with speed, looping, pausing, pitch shift and time "
                   "stretch; reports clips starting, ending and looping. The host draws the list.");
   ADD_CATEGORY(pCategory::SAMPLING);
+  ADD_DSP_CLASS(DSP::filePlaylist);
   PARAM_DOC("channelcount", "2",
             "The number of signal outlets, each playing the file channel of its number. File "
             "channels past the last outlet are not played.",

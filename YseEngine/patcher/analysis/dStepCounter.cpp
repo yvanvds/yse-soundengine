@@ -82,6 +82,7 @@ CONSTRUCT_DSP() {
                   "sequence of counts and sends an impulse each time a count is reached: a "
                   "sequence of durations in beats from a steady clock.");
   ADD_CATEGORY(pCategory::ANALYSIS);
+  ADD_DSP_CLASS(DSP::stepCounter);
   INLET_DOC(0, "in",
             "The signal to count the jumps of, usually a ~phasor (unconnected reads 0). A jump is "
             "a change of at least the threshold from one sample to the next. A number replaces "

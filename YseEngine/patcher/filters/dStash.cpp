@@ -122,6 +122,7 @@ CONSTRUCT_DSP() {
                   "hold that remembers, an interpolating lookup table, or an audio-rate step "
                   "sequencer.");
   ADD_CATEGORY(pCategory::FILTER);
+  ADD_DSP_CLASS(DSP::signalStash);
   INLET_DOC(0, "in",
             "The signal to record (unconnected, the last number sent here, 0 at first). A number "
             "is also written at the write position; a list of numbers fills the memory and sets "

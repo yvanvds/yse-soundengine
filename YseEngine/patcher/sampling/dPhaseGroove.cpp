@@ -57,6 +57,7 @@ CONSTRUCT_DSP() {
   ADD_DESCRIPTION("Plays the loop of a named sample buffer where a ramp from 0 to 1 says, so a "
                   "~phasor plays it once per cycle: tempo-locked loops and slicing.");
   ADD_CATEGORY(pCategory::SAMPLING);
+  ADD_DSP_CLASS(DSP::groovePlayer);
   PARAM_DOC("name", "", "The buffer to play. A set message does not change what is saved.",
             "buffer name");
   PARAM_DOC("channels", "1",

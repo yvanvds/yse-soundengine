@@ -125,6 +125,8 @@ CONSTRUCT_DSP() {
                   "bins (~fftin to ~fftout), and the result is transformed back and overlap-added "
                   "to the outlets.");
   ADD_CATEGORY(pCategory::SPECTRAL);
+  ADD_DSP_CLASS(DSP::stftAnalysis);
+  ADD_DSP_CLASS(DSP::stftSynthesis);
   PARAM_DOC("name", "",
             "A name for the subpatch, for a host to show. The engine does not read it; the "
             "contents are placed inside with SetContainer.",

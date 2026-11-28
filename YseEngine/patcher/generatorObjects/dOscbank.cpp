@@ -172,6 +172,7 @@ oscillatorBankObject::oscillatorBankObject(bool interpolating)
                         "interpolation (cheaper; set the table size with tabpoints): additive "
                         "synthesis, and resynthesis from analysis data.");
   ADD_CATEGORY(pCategory::OSC);
+  ADD_DSP_CLASS(DSP::oscillatorBank);
   INLET_DOC(0, "freq",
             "Frequency in Hz of the oscillator the index names. A signal sets it sample by "
             "sample; a number sets it once while no inlet carries a signal. Also takes 'set f m "

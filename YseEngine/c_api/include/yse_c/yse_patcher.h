@@ -476,11 +476,14 @@ YSE_C_API void yse_patcher_get_param_info(const char* type_name, int idx, const 
 
    Each object entry carries "name", "category" (the YsePCategory name
    without its YSE_PCAT_ prefix, e.g. "ROUTING"), "is_dsp",
-   "requires_midi_device", "description", "inlets", "outlets" and
-   "params". "requires_midi_device" is true for the objects that hold a
-   MIDI device port; those exist only in builds with
+   "requires_midi_device", "dsp_classes", "description", "inlets",
+   "outlets" and "params". "requires_midi_device" is true for the objects
+   that hold a MIDI device port; those exist only in builds with
    YSE_ENABLE_MIDI_DEVICE (not macOS or Android), so a palette built from
-   one platform's metadata can mark them as non-portable. */
+   one platform's metadata can mark them as non-portable. "dsp_classes"
+   lists the C++ classes the object runs, fully qualified
+   ("YSE::DSP::comb" for ~comb), main one first; it is empty for an object
+   that runs none, such as ~dac or ~inlet. */
 YSE_C_API char* yse_patcher_get_metadata_json(void);
 
 #ifdef __cplusplus

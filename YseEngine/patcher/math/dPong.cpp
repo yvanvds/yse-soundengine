@@ -87,6 +87,7 @@ CONSTRUCT_DSP() {
                   "limits, the default, by wrapping it around to the other side, or by clipping "
                   "it: wavefolding, phase wrapping and limiting.");
   ADD_CATEGORY(pCategory::MATH);
+  ADD_DSP_CLASS(DSP::fold);
   INLET_DOC(0, "in",
             "The signal to keep in range, or a number used while no signal is connected "
             "(unconnected reads 0). 'mode fold', 'mode wrap' or 'mode clip' (or 'mode 0' to "

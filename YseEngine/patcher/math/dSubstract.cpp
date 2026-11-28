@@ -30,6 +30,7 @@ CONSTRUCT_DSP() {
 
   ADD_DESCRIPTION("Subtracts an audio signal, or a number, from an audio signal.");
   ADD_CATEGORY(pCategory::MATH);
+  ADD_DSP_CLASS(DSP::buffer);
   INLET_DOC(0, "left", "Audio signal, or a number used while no audio is connected.", "any float");
   INLET_DOC(1, "right", "Audio signal, or a number used while no audio is connected.", "any float");
   OUTLET_DOC(0, "out", "left - right.", "any float");

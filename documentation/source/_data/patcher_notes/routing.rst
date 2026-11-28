@@ -464,5 +464,5 @@ input, and wire each outlet to the part of the patch that handles it.
 .. code-block:: text
 
    [~cycle 220] -> [~typeroute]
-   [.receive cmd] -> same inlet
+   [.r cmd] -> same inlet
    left outlet: the tone; right outlet: whatever arrives through cmd

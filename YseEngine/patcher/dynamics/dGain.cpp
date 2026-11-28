@@ -44,6 +44,7 @@ CONSTRUCT_DSP() {
                   "taper, ramping to each new gain over the interpolation time. Position 128 of "
                   "158 is unity gain. The host draws the slider.");
   ADD_CATEGORY(pCategory::DYNAMICS);
+  ADD_DSP_CLASS(DSP::gainFader);
   INLET_DOC(0, "signal",
             "The signal to scale; unconnected it reads as silence. A number sets the slider "
             "position (its whole part, 0 to size - 1) and sends it out; a bang sends it; a list "

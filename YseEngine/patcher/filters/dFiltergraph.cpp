@@ -138,6 +138,7 @@ CONSTRUCT_DSP() {
                   "coefficient list ~biquad and ~cascade take. A host draws the bands and the "
                   "response curve; the bands are saved with the patch.");
   ADD_CATEGORY(pCategory::FILTER);
+  ADD_DSP_CLASS(DSP::filterBands);
   INLET_DOC(
       0, "in",
       "Bang: send the coefficients (and, for a filter mode, the edited band's index, "

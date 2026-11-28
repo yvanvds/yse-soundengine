@@ -25,6 +25,7 @@ CONSTRUCT_DSP() {
   ADD_DESCRIPTION("Downsamples a signal: takes an input sample every N samples and holds it in "
                   "between, for aliased, lo-fi sounds.");
   ADD_CATEGORY(pCategory::MATH);
+  ADD_DSP_CLASS(DSP::downsample);
   INLET_DOC(0, "in", "The signal to downsample (unconnected reads 0).", "any float");
   INLET_DOC(1, "period",
             "The number of samples each take is held: 1 takes every sample, 4 every fourth "

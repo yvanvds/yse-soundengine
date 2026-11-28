@@ -58,6 +58,7 @@ CONSTRUCT_DSP() {
                   "over a given time, forward or backward, once or in a loop, or at the "
                   "positions a signal gives; bangs when playback reaches its end.");
   ADD_CATEGORY(pCategory::SAMPLING);
+  ADD_DSP_CLASS(DSP::bufferPlayer);
   PARAM_DOC("name", "", "The buffer to play. A set message does not change what is saved.",
             "buffer name");
   PARAM_DOC("channels", "1",

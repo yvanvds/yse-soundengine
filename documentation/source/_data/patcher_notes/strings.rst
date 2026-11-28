@@ -225,10 +225,10 @@ inlets only store.
 Between the ``%`` and the letter a placeholder may have, in this order: the
 flags ``-`` (align left) and ``0`` (pad a number with zeros), a width of at
 most 64, and a ``.precision`` of at most 9 (decimals for ``%f``, the most
-characters for ``%s``). So ``%03d`` writes ``7`` as ``007`` and ``%.2f``
-writes ``0.5`` as ``0.50``. Anything else after a ``%``, including a larger
-width or precision, is logged and copied into the output as it was typed. A leading word ``symout`` is accepted and
-dropped; it changes nothing.
+characters for ``%s``). So ``%03d`` writes ``7`` as ``007`` and ``%.2f`` writes
+``0.5`` as ``0.50``. Anything else after a ``%``, including a larger width or
+precision, is logged and copied into the output as it was typed. A leading word
+``symout`` is accepted and dropped; it changes nothing.
 
 **What an inlet stores**
 

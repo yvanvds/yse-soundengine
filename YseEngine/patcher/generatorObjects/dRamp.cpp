@@ -80,6 +80,7 @@ CONSTRUCT_DSP() {
                   "trigger signal goes from 0 to non-zero. For one-shot envelopes driven at audio "
                   "rate.");
   ADD_CATEGORY(pCategory::OSC);
+  ADD_DSP_CLASS(DSP::triggeredRamp);
   INLET_DOC(0, "trigger",
             "A signal; a ramp starts when it goes from 0 to non-zero (unconnected reads 0). A "
             "number sets the duration. 'duration <ms>', 'start <x>', 'end <x>', 'curve <x>', "

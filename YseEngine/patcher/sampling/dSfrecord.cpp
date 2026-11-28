@@ -161,6 +161,7 @@ CONSTRUCT_DSP() {
                   "time, or the last stretch in a loop, in AIFF, WAV, FLAC and other types, with "
                   "fades, dither and the time recorded.");
   ADD_CATEGORY(pCategory::SAMPLING);
+  ADD_DSP_CLASS(DSP::fileRecorder);
   OUTLET_DOC(0, "time",
              "How long the recording has run, in milliseconds: 0 at its first sample. After a "
              "stop it holds the recording's length.",

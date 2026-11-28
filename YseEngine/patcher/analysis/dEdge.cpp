@@ -21,6 +21,7 @@ CONSTRUCT_DSP() {
   ADD_DESCRIPTION("Bangs when a signal goes from zero to non-zero (left outlet) and when it goes "
                   "from non-zero to zero (right outlet).");
   ADD_CATEGORY(pCategory::ANALYSIS);
+  ADD_DSP_CLASS(DSP::edgeDetector);
   INLET_DOC(0, "in", "The input: a signal, or a number used while no signal is connected.",
             "any float");
   OUTLET_DOC(0, "rise", "A bang after a block in which the input went from zero to non-zero.",

@@ -97,6 +97,7 @@ CONSTRUCT_DSP() {
                   "sample for the usual filter types: connect the five outlets to ~biquad for "
                   "filter sweeps at audio rate.");
   ADD_CATEGORY(pCategory::FILTER);
+  ADD_DSP_CLASS(DSP::filterCoefficients);
   INLET_DOC(0, "frequency",
             "The cutoff or center frequency in Hz, a number or a signal read per sample "
             "(unconnected, the last number sent here; 1000 at first). A filter type word "

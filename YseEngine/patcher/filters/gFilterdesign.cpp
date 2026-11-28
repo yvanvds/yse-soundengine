@@ -73,6 +73,7 @@ CONSTRUCT() {
                   "filter of a given order and sends it as second-order sections, a coefficient "
                   "list ~cascade and .filterdetail take as they are.");
   ADD_CATEGORY(pCategory::FILTER);
+  ADD_DSP_CLASS(DSP::filterDesign);
   INLET_DOC(0, "in",
             "Bang: design the filter and send it. A list of settings, each a word and its value, "
             "sets them without sending: response (lowpass, highpass, bandpass, bandstop), "

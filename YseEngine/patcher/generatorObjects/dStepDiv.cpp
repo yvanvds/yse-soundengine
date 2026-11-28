@@ -72,6 +72,7 @@ CONSTRUCT_DSP() {
                   "number beside it: per-step envelopes in a sequence. The steps share each cycle "
                   "of an input ramp such as a ~phasor, or run free over times in milliseconds.");
   ADD_CATEGORY(pCategory::OSC);
+  ADD_DSP_CLASS(DSP::phasorStepDiv);
   INLET_DOC(0, "phase",
             "A 0-1 ramp to divide; with none connected the steps run free over their times in "
             "ms. A bang starts the free-running steps. A number is a pattern of one step; a list "

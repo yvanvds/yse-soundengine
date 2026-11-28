@@ -115,6 +115,7 @@ CONSTRUCT_DSP() {
                   "in stereo: velocity layers, loops, round robin and envelopes as the file "
                   "describes them, with a voice limit, volume and Scala tunings.");
   ADD_CATEGORY(pCategory::SAMPLING);
+  ADD_DSP_CLASS(DSP::sfzSampler);
   INLET_DOC(0, "key",
             "A key number, 0-127, played at the velocity inlet 1 holds: 0 releases the key. A "
             "float is truncated; a list is 'key velocity'. Also takes 'read <file.sfz>', "

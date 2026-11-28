@@ -65,6 +65,7 @@ CONSTRUCT_DSP() {
                   "~pfft's frames, every update interval, for the host to draw as a spectrogram "
                   "or a sonogram.");
   ADD_CATEGORY(pCategory::ANALYSIS);
+  ADD_DSP_CLASS(DSP::spectrumAnalyzer);
   INLET_DOC(0, "signal",
             "The signal to analyse; unconnected it reads as silence. Inside a ~pfft, the real "
             "part of the bins, from ~fftin's left outlet. Also takes 'interval <ms>', "

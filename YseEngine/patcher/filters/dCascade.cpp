@@ -51,6 +51,7 @@ CONSTRUCT_DSP() {
                   "+ a2 x(n-2) - b1 y(n-1) - b2 y(n-2), set by a list of coefficients in sets of "
                   "five: higher-order filters built from second-order sections.");
   ADD_CATEGORY(pCategory::FILTER);
+  ADD_DSP_CLASS(DSP::biquadCascade);
   INLET_DOC(0, "in",
             "The signal to filter (unconnected reads 0). A list of coefficients in sets of five "
             "(a0 a1 a2 b1 b2 per section) sets the sections; 'clear' sets every coefficient and "

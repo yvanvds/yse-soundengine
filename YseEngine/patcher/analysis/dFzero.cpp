@@ -84,6 +84,7 @@ CONSTRUCT_DSP() {
                   "method, every period samples over the last size samples, and reports the "
                   "pitch in Hz, the peak amplitude and the onsets of new notes.");
   ADD_CATEGORY(pCategory::ANALYSIS);
+  ADD_DSP_CLASS(DSP::pitchTracker);
   INLET_DOC(0, "signal",
             "The signal to analyse; unconnected it reads as silence. Takes 'size <n>', "
             "'period <n>', 'freqmin <hz>', 'freqmax <hz>', 'threshold <x>', 'onsetamp <x>', "

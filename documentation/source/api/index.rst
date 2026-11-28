@@ -38,6 +38,7 @@ The pages below are generated from the source code by Doxygen + Breathe.
    :maxdepth: 1
    :caption: DSP
 
+   dsp_classes
    dsp
    dsp_modules
    effects

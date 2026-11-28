@@ -19,6 +19,7 @@ CONSTRUCT_DSP() {
   ADD_DESCRIPTION("Outputs the direction of a signal: 1 while it rises, -1 while it falls and 0 "
                   "while it stays the same, comparing each sample with the one before it.");
   ADD_CATEGORY(pCategory::ANALYSIS);
+  ADD_DSP_CLASS(DSP::direction);
   INLET_DOC(0, "in", "The input: a signal, or a number used while no signal is connected.",
             "any float");
   OUTLET_DOC(0, "out",

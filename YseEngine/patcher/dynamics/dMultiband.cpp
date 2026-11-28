@@ -54,6 +54,7 @@ CONSTRUCT_DSP(), stereo(2) {
                   "compresses each band on its own and adds them back together. Reports the "
                   "gain reduction of every band.");
   ADD_CATEGORY(pCategory::DYNAMICS);
+  ADD_DSP_CLASS(DSP::multibandCompressor);
   PARAM_DOC("settings", "4",
             "The band count (2-5, default 4), then any of 'threshold <dB>' (-18, -60 to 0), "
             "'ratio <n>' (4, 1 to 20), 'attack <ms>' (10), 'release <ms>' (100), 'makeup <dB>' "

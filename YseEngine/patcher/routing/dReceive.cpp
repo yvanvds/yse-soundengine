@@ -19,6 +19,7 @@ CONSTRUCT_DSP() {
                   "this patcher is heard in the same block, or one block later when that closes a "
                   "feedback loop; one in another patcher is heard one block later.");
   ADD_CATEGORY(pCategory::ROUTING);
+  ADD_DSP_CLASS(DSP::signalBusReceiver);
   INLET_DOC(0, "set",
             "'set <name>' receives another name from a later block; no name receives silence.", "");
   OUTLET_DOC(0, "out", "The sum of every ~send of the name, or silence when there is none.", "");

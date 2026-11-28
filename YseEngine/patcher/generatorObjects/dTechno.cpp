@@ -59,6 +59,7 @@ CONSTRUCT_DSP() {
                   "pitch slide and attack and decay shapes, out as pitch and envelope signals. "
                   "For drum patterns and acid lines at sample accuracy.");
   ADD_CATEGORY(pCategory::SEQUENCE);
+  ADD_DSP_CLASS(DSP::techno);
   INLET_DOC(0, "phase",
             "The phase over the whole sequence, clamped to 0-1 (a ~phasor); a number while no "
             "signal is connected. Also takes 'pitch', 'amplitude', 'curve', 'attack', 'decay' "

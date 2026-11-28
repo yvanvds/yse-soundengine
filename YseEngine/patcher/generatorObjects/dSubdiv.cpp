@@ -63,6 +63,7 @@ CONSTRUCT_DSP() {
                   "shorter ramps, in phase with it: tuplets and ratchets. Duration and "
                   "probability patterns make uneven and skipped steps.");
   ADD_CATEGORY(pCategory::OSC);
+  ADD_DSP_CLASS(DSP::phasorSubdiv);
   INLET_DOC(0, "phase",
             "The ramp to subdivide, a signal from 0 to 1 (unconnected reads 0). A number sets the "
             "subdivisions. 'div <n>'; 'pattern <steps...>' sets step lengths in subdivisions "

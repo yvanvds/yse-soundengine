@@ -31,6 +31,7 @@ CONSTRUCT_DSP() {
   ADD_DESCRIPTION("Divides an audio signal by another audio signal or by a number. A divisor of "
                   "0 gives 0.");
   ADD_CATEGORY(pCategory::MATH);
+  ADD_DSP_CLASS(DSP::buffer);
   INLET_DOC(0, "left", "Audio signal, or a number used while no audio is connected.", "any float");
   INLET_DOC(1, "right",
             "Audio signal, or a number used while no audio is connected. A divisor of 0 "

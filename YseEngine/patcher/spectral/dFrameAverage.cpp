@@ -79,6 +79,7 @@ CONSTRUCT_DSP() {
                   "with the values at the same place in the frames before. On a ~pfft's "
                   "magnitudes, a spectrum smoothed in time.");
   ADD_CATEGORY(pCategory::SPECTRAL);
+  ADD_DSP_CLASS(DSP::frameAverage);
   INLET_DOC(0, "in", std::string(FRAMES_IN) + " 'clear' sets the stored frames to 0.", "");
   OUTLET_DOC(0, "out",
              "Each bin's mean over this frame and the framecount - 1 frames before it, which "
@@ -164,6 +165,7 @@ CONSTRUCT_DSP() {
                   "value's mean with its neighbours in the same frame. On a ~pfft's magnitudes, "
                   "a spectrum smoothed across frequency.");
   ADD_CATEGORY(pCategory::SPECTRAL);
+  ADD_DSP_CLASS(DSP::frameSmooth);
   INLET_DOC(0, "in",
             std::string(FRAMES_IN) + " 'clear' forgets the values before, so the next starts a "
                                      "new window (outside a ~pfft; inside, every frame is "

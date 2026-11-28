@@ -3,6 +3,7 @@
 #include <chrono>
 #include <cstdint>
 #include <thread>
+#include <type_traits>
 #include <vector>
 #include <string>
 #include <map>
@@ -762,6 +763,12 @@ namespace YSE {
       std::size_t GetParamCount() const {
         return parms.Count();
       }
+      // The YSE::DSP classes the object runs, fully qualified, in the order
+      // ADD_DSP_CLASS named them; empty for an object that runs none. The
+      // documentation links each object to these classes and back (#1174).
+      const std::vector<std::string>& GetDspClasses() const {
+        return dspClasses;
+      }
 
     protected:
       std::vector<inlet> inputs;
@@ -796,6 +803,14 @@ namespace YSE {
       // Documentation metadata — see GetDescription() / GetCategory().
       std::string description;
       pCategory category = pCategory::UNSET;
+      std::vector<std::string> dspClasses;
+
+      // ADD_DSP_CLASS's body. Taking the type keeps the name honest: a class
+      // that is renamed or removed stops the wrapper from compiling. RT-cold.
+      template <class T> void AddDspClass(const char* name) {
+        static_assert(std::is_class<T>::value, "ADD_DSP_CLASS names a YSE::DSP class");
+        dspClasses.emplace_back(name);
+      }
     };
 
   }
@@ -906,6 +921,10 @@ namespace YSE {
 #define INLET_DOC(idx, label, doc, range) inputs[(idx)].SetDoc((label), (doc), (range))
 #define OUTLET_DOC(idx, label, doc, range) outputs[(idx)].SetDoc((label), (doc), (range))
 #define PARAM_DOC(name, defaultVal, doc, range) parms.SetDoc((name), (defaultVal), (doc), (range))
+// The YSE::DSP class the object runs, relative to YSE (``ADD_DSP_CLASS(DSP::comb)``).
+// Once per class, the main one first. The documentation links the object's
+// reference entry to the class and lists the object under the class (#1174).
+#define ADD_DSP_CLASS(cls) AddDspClass<YSE::cls>("YSE::" #cls)
 
 #define _HAS_GUI std::string GetGuiValue() override;
 #define GUI_VALUE() std::string className::GetGuiValue()

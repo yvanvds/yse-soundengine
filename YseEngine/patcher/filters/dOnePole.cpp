@@ -63,6 +63,7 @@ CONSTRUCT_DSP() {
                   "scale: cheap smoothing of a control signal or a gentle roll-off of harsh "
                   "highs.");
   ADD_CATEGORY(pCategory::FILTER);
+  ADD_DSP_CLASS(DSP::onePole);
   INLET_DOC(0, "in",
             "The signal to filter (unconnected reads 0). 'hz', 'linear' and 'radians' set how "
             "the frequency is read; 'clear' sets the filter state to 0.",

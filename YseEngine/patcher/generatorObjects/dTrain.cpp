@@ -67,6 +67,7 @@ CONSTRUCT_DSP() {
                   "pulse width and a phase: a clock, gate or rhythmic modulator. Bangs when "
                   "each pulse begins, as a metronome with a fractional interval.");
   ADD_CATEGORY(pCategory::OSC);
+  ADD_DSP_CLASS(DSP::pulseTrain);
   INLET_DOC(0, "interval",
             "Period in milliseconds: a signal, or a number used while no signal is connected. 0 "
             "stops the train. A bang restarts the cycle so a pulse begins at the next block. "

@@ -245,6 +245,7 @@ namespace {
     YsePCategory category;
     bool isDsp;
     bool requiresMidiDevice;
+    std::vector<std::string> dspClasses;
     std::vector<InletMeta> inlets;
     std::vector<OutletMeta> outlets;
     std::vector<ParamMeta> params;
@@ -401,6 +402,7 @@ namespace {
         tm.category = mapCategory(obj->GetCategory());
         tm.isDsp = obj->IsDSPObject();
         tm.requiresMidiDevice = YSE::PATCHER::Register().RequiresMidiDevice(name);
+        tm.dspClasses = obj->GetDspClasses();
 
         tm.inlets.reserve(static_cast<size_t>(obj->NumInputs()));
         for (int i = 0; i < obj->NumInputs(); ++i) {
@@ -1056,6 +1058,7 @@ YSE_C_API char* yse_patcher_get_metadata_json(void) {
       entry["category"] = categoryName(tm.category);
       entry["is_dsp"] = tm.isDsp;
       entry["requires_midi_device"] = tm.requiresMidiDevice;
+      entry["dsp_classes"] = tm.dspClasses;
       entry["description"] = tm.description;
 
       nlohmann::json inlets = nlohmann::json::array();

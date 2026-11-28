@@ -60,6 +60,7 @@ CONSTRUCT_DSP() {
                   "and is -180 at the center frequency. For phaser stages and phase "
                   "distortion.");
   ADD_CATEGORY(pCategory::FILTER);
+  ADD_DSP_CLASS(DSP::phaseShift);
   INLET_DOC(0, "in",
             "The signal to filter (unconnected reads 0). 'clear' sets the filter state to 0; a "
             "number, or a list of up to two numbers (center frequency, Q), sets the numbers the "

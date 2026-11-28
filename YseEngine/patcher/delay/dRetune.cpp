@@ -120,6 +120,8 @@ CONSTRUCT_DSP() {
                   "enabled note of a scale, or toward a pitch you give it: autotune. The scale "
                   "is a note list in cents or ratios on a base note, with any subset enabled.");
   ADD_CATEGORY(pCategory::DELAY);
+  ADD_DSP_CLASS(DSP::retune);
+  ADD_DSP_CLASS(DSP::tuning);
   INLET_DOC(0, "signal",
             "The signal to correct (unconnected, the last number sent here, else 0). A list of "
             "MIDI notes and velocities enables or disables the scale degrees they fall on. Every "

@@ -31,6 +31,7 @@ CONSTRUCT_DSP() {
   ADD_DESCRIPTION("Tracks the running minimum and maximum of a signal: the lowest and highest "
                   "sample values since the last reset, as signals and on a bang.");
   ADD_CATEGORY(pCategory::ANALYSIS);
+  ADD_DSP_CLASS(DSP::minMax);
   INLET_DOC(0, "signal",
             "The signal to measure, or a number used while no signal is connected. A bang "
             "reports the minimum and maximum so far; 'reset' starts over.",

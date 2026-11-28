@@ -96,6 +96,7 @@ CONSTRUCT_DSP() {
                   "output at once from one center frequency and one resonance, with the "
                   "frequency in Hz or on a 0-1 scale. Stable at every setting.");
   ADD_CATEGORY(pCategory::FILTER);
+  ADD_DSP_CLASS(DSP::stateVariableFilter);
   INLET_DOC(0, "in",
             "The signal to filter (unconnected reads 0). 'hz', 'linear' and 'radians' set how "
             "the frequency is read; 'clear' sets the filter state to 0; 'freq <x>' (or 'cf "

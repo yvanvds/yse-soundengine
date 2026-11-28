@@ -68,6 +68,7 @@ CONSTRUCT_DSP() {
                   "index reads the sample there, or writes the value sent just before it. Works "
                   "with the audio stopped too.");
   ADD_CATEGORY(pCategory::SAMPLING);
+  ADD_DSP_CLASS(DSP::sampleAccess);
   INLET_DOC(0, "index",
             "A sample index, from 0: the sample there goes out, or the value from the middle "
             "inlet is written there. A list 'index value [channel]' writes at once. 'clip 0' "

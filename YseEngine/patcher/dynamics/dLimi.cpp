@@ -50,6 +50,7 @@ CONSTRUCT_DSP() {
                   "brings the gain down before a peak arrives, so no output sample exceeds the "
                   "threshold. One inlet and outlet per channel; the channels share one gain.");
   ADD_CATEGORY(pCategory::DYNAMICS);
+  ADD_DSP_CLASS(DSP::lookaheadLimiter);
   PARAM_DOC("settings", "1 512",
             "The channel count (1-64, default 1) and the delay-line size in samples (default "
             "512, the longest lookahead), then any of 'threshold <dB>' (0), 'release <ms>' "

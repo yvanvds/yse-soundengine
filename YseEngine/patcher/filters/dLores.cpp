@@ -67,6 +67,7 @@ CONSTRUCT_DSP() {
                   "resonance from 0 to 1: the classic synth filter, from a flat roll-off to a "
                   "ringing peak at the cutoff.");
   ADD_CATEGORY(pCategory::FILTER);
+  ADD_DSP_CLASS(DSP::lores);
   INLET_DOC(0, "in",
             "The signal to filter (unconnected reads 0). 'clear' sets the filter state to 0; "
             "'cutoff <x>' and 'resonance <x>' set the numbers the other inlets read.",

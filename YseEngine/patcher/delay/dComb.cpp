@@ -71,6 +71,7 @@ CONSTRUCT_DSP() {
                   "line with the delay in ms and the three gains each a number or a signal read "
                   "per sample. For flanging, Karplus-Strong strings and resonators.");
   ADD_CATEGORY(pCategory::DELAY);
+  ADD_DSP_CLASS(DSP::comb);
   INLET_DOC(0, "in",
             "The signal to filter (unconnected reads 0). 'clear' silences the delay lines; a "
             "list of up to four numbers (delay in ms, a, b, c) sets the numbers the other inlets "

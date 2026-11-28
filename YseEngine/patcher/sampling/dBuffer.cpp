@@ -45,6 +45,7 @@ CONSTRUCT_DSP() {
                   "read. Loads and saves audio files, resizes, clears, fills and normalizes. "
                   "Buffers are shared by name across every patch and the host program.");
   ADD_CATEGORY(pCategory::SAMPLING);
+  ADD_DSP_CLASS(DSP::sampleBuffer);
   INLET_DOC(0, "messages",
             "read, replace, readagain, write (writewave, writeaiff, writeflac), clear, fill, "
             "apply, normalize, setsize, sizeinsamps, crop, crop_samples, duplicate, sr, and "

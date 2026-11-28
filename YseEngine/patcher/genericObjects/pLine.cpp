@@ -144,6 +144,7 @@ CONSTRUCT_DSP() {
                   "plays a list of target-time pairs back to back for envelopes and glides. "
                   "Bangs when the list is done.");
   ADD_CATEGORY(pCategory::OSC);
+  ADD_DSP_CLASS(DSP::lineSegments);
   INLET_DOC(0, "target",
             "A number is a target, reached over the right inlet's time, or jumped to when that "
             "time is 0. A list is 'target time' pairs played back to back (a last single number "

@@ -101,6 +101,7 @@ CONSTRUCT_DSP() {
                   "or bent into a curve by an exponent: control-voltage style range mapping at "
                   "audio rate. Samples outside the input range map past the output range.");
   ADD_CATEGORY(pCategory::MATH);
+  ADD_DSP_CLASS(DSP::scale);
   INLET_DOC(0, "in",
             "The signal to map, or a number used while no signal is connected (unconnected "
             "reads 0). 'classic 0', 'classic 1' or 'classic 2' sets the formula.",

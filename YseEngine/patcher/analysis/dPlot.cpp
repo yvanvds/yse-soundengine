@@ -106,6 +106,7 @@ CONSTRUCT_DSP() {
   ADD_DESCRIPTION("The data and axes of a 2-D plot of one or more subplots, each set by lists, "
                   "taken from a signal, or read from a ~buffer, for the host to draw.");
   ADD_CATEGORY(pCategory::ANALYSIS);
+  ADD_DSP_CLASS(DSP::plotData);
   PARAM_DOC("numpoints", "4",
             "The values each subplot shows across its domain ('~plot 64'). Longer lists are "
             "kept up to 4096 values; the first numpoints are shown.",

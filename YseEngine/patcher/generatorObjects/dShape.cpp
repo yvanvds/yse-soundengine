@@ -56,6 +56,7 @@ CONSTRUCT_DSP() {
                   "ramp's frequency. For envelopes whose shape is fixed and whose length follows "
                   "tempo or note length.");
   ADD_CATEGORY(pCategory::OSC);
+  ADD_DSP_CLASS(DSP::shapeEnvelope);
   INLET_DOC(0, "ramp",
             "A 0-1 or 1-0 ramp signal; the envelope starts when it leaves 0 or resets. A number "
             "is the initial value for the next list. A list sets the envelope: 'value time' "

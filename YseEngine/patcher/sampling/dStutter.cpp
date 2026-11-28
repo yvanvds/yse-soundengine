@@ -60,6 +60,7 @@ CONSTRUCT_DSP() {
                   "samples into a fragment that one or more phases replay: stutter and glitch "
                   "effects.");
   ADD_CATEGORY(pCategory::SAMPLING);
+  ADD_DSP_CLASS(DSP::stutter);
   PARAM_DOC("stutter", "88200 4410 1 0 1",
             "The record buffer in samples (at most 4194304), the samples a trigger copies, the "
             "trigger polarity (above 0 positive, else negative), the samples copied per block "

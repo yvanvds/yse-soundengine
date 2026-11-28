@@ -138,6 +138,7 @@ set(YSE_TEST_SOURCES
   dsp/test_biquad_coefficients.cpp
   dsp/test_allpass.cpp
   dsp/test_comb.cpp
+  dsp/test_dsp_class_guide.cpp
   dsp/test_sample_delay.cpp
   dsp/test_biquad_cascade.cpp
   dsp/test_filter_coefficients.cpp

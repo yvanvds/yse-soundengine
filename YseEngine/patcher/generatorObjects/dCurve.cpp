@@ -102,6 +102,7 @@ CONSTRUCT_DSP() {
                   "a time in milliseconds and a curvature, for envelopes, fades and glides that "
                   "bend. Bangs when the list is done.");
   ADD_CATEGORY(pCategory::OSC);
+  ADD_DSP_CLASS(DSP::curveSegments);
   INLET_DOC(0, "target",
             "A number is a target, reached over the middle inlet's time with the right inlet's "
             "curve, or jumped to with no time. A list is 'target time curve' triplets (a last "

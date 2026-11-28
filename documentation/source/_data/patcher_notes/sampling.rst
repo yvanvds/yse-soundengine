@@ -865,9 +865,8 @@ Files are opened in the background; names are found the way the other file
 objects find them (see :doc:`/patcher/files`), the host's path resolver
 included. A number, a list, ``seek``, ``pause`` or ``resume`` waits until the
 files sent before it are open, so ``[open song.wav, 1(`` plays the song. A file
-that cannot be opened changes nothing. Pitch correction, formants and
-tempo-following are not part of ``~sfplay``: send it into ``~retune`` to
-correct its pitch.
+that cannot be opened changes nothing. To correct its pitch, send it into
+``~retune``.
 
 .. code-block:: text
 
@@ -1120,9 +1119,7 @@ objects find theirs (see :doc:`/patcher/files`), the host's path resolver
 included. A start waits until the files opened before it are made, so
 ``[open take.wav, 1(`` records into take.wav. The file takes the engine's
 sample rate. A file that cannot be made, in a folder that does not exist
-for instance, leaves nothing to record into. There is no ``print`` and no
-``resample``: the right outlet reports what was lost, and the file is
-written at the engine's rate.
+for instance, leaves nothing to record into.
 
 .. code-block:: text
 
@@ -1261,8 +1258,8 @@ times do not rise with their source times, or a stretch out of range.
 the same way: a clock in YSE has a tempo but no meter to count bars by.
 
 ``formant`` and ``formantcorrection`` are accepted and do nothing: the pitch
-is shifted with the formants, so a voice moved up sounds smaller. Messages are not saved with
-the patch: a reloaded ``~stretch`` uses its argument.
+is shifted with the formants, so a voice moved up sounds smaller. Messages
+are not saved with the patch: a reloaded ``~stretch`` uses its argument.
 
 The work for one patcher waits in a queue of four, with the buffer objects'
 loading and editing: a bang sent while four are waiting is ignored. A

@@ -54,6 +54,7 @@ CONSTRUCT_DSP() {
                   "highpass band, 18 dB per octave each, that add back up to a flat response. "
                   "For multiband processing.");
   ADD_CATEGORY(pCategory::FILTER);
+  ADD_DSP_CLASS(DSP::crossover);
   INLET_DOC(0, "in",
             "The signal to split (unconnected reads 0). 'clear' sets the filter state to 0; a "
             "number sets the cutoff the right inlet reads.",

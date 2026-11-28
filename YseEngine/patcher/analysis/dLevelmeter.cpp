@@ -40,6 +40,7 @@ CONSTRUCT_DSP() {
                   "it out, and keeps the reading, a held peak and a clip indicator for the host "
                   "to draw.");
   ADD_CATEGORY(pCategory::ANALYSIS);
+  ADD_DSP_CLASS(DSP::levelMeter);
   INLET_DOC(0, "signal",
             "The signal to measure; unconnected it reads as silence. A bang sends the latest "
             "reading; a number is shown as that reading in dB and sent out. Also takes 'mode "

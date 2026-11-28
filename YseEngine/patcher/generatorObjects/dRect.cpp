@@ -35,6 +35,7 @@ CONSTRUCT_DSP() {
                   "of 0.5 is a square wave; sweep the width for pulse-width modulation. A sync "
                   "signal restarts the cycle, for hard sync.");
   ADD_CATEGORY(pCategory::OSC);
+  ADD_DSP_CLASS(DSP::blRect);
   INLET_DOC(0, "freq",
             "Frequency in Hz: a signal (FM), or a number used while no signal is connected. Also "
             "takes 'synctrig <x>', the level the sync signal must rise across.",

@@ -73,6 +73,7 @@ CONSTRUCT_DSP() {
                   "channels, and the name, path, loop points and instrument data of the file "
                   "last loaded into it.");
   ADD_CATEGORY(pCategory::SAMPLING);
+  ADD_DSP_CLASS(DSP::sampleBuffer);
   INLET_DOC(0, "messages",
             "bang reports on the buffer; set <name> picks another buffer (set alone, none).", "");
   OUTLET_DOC(0, "sample rate", "The rate the buffer's samples are at, in Hz.", "Hz");

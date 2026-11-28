@@ -70,6 +70,7 @@ CONSTRUCT_DSP() {
                   "ramp (rampsmooth), a logarithmic slide or a limited change per frame "
                   "(deltaclip).");
   ADD_CATEGORY(pCategory::SPECTRAL);
+  ADD_DSP_CLASS(DSP::vectral);
   INLET_DOC(0, "outIndex",
             "The output index: which stored value each output sample reads, usually a frame's "
             "bin index. A signal; unconnected, the last number sent here (0). Also takes "

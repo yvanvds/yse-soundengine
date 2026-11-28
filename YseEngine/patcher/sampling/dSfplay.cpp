@@ -131,6 +131,7 @@ CONSTRUCT_DSP() {
                   "of files, played one by one or in a list, with speed, looping, pausing, "
                   "seeking, pitch shift and time stretch; bangs when playback stops.");
   ADD_CATEGORY(pCategory::SAMPLING);
+  ADD_DSP_CLASS(DSP::fileStreamPlayer);
   PARAM_DOC("list", "",
             "The ~sflist whose cues the numbers 2 and up play; none for cues of the object's "
             "own. May be left out: a first argument that is a number is the channel count.",

@@ -1,6 +1,10 @@
 DSP
 ===
 
+The ``YSE::DSP`` classes, header by header. :doc:`dsp_classes` introduces
+them grouped like the patcher categories, with an example for each group and
+the patcher objects that run each class.
+
 Buffers and samples
 -------------------
 
@@ -23,6 +27,30 @@ Math
 ----
 
 .. doxygenfile:: dsp/math.hpp
+   :project: libYSE
+
+.. doxygenfile:: dsp/operators/arithmetic.hpp
+   :project: libYSE
+
+.. doxygenfile:: dsp/operators/accumulator.hpp
+   :project: libYSE
+
+.. doxygenfile:: dsp/operators/compare.hpp
+   :project: libYSE
+
+.. doxygenfile:: dsp/operators/bitwise.hpp
+   :project: libYSE
+
+.. doxygenfile:: dsp/operators/rounding.hpp
+   :project: libYSE
+
+.. doxygenfile:: dsp/operators/trig.hpp
+   :project: libYSE
+
+.. doxygenfile:: dsp/operators/polar.hpp
+   :project: libYSE
+
+.. doxygenfile:: dsp/operators/units.hpp
    :project: libYSE
 
 .. doxygenfile:: dsp/operators/delta.hpp

@@ -70,6 +70,7 @@ CONSTRUCT_DSP(), fn(MAX_DELAY_SAMPLES, 2), stereo(2), key(1) {
                   "are turned down by the same amount, set by the ratio, attack and release. "
                   "Takes a sidechain signal and reports the gain reduction.");
   ADD_CATEGORY(pCategory::DYNAMICS);
+  ADD_DSP_CLASS(DSP::MODULES::compressor);
   INLET_DOC(0, "left",
             "The left signal (unconnected, the last number sent here, else 0). Takes "
             "threshold <dB>, ratio <n>, attack <ms>, release <ms>, makeup <dB>, detector <0|1>, "

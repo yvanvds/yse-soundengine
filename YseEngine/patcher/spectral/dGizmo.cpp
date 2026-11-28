@@ -72,6 +72,7 @@ CONSTRUCT_DSP() {
                   "with the bins around it, moved to its transposed frequency, its phase turned "
                   "so the partial stays continuous from frame to frame.");
   ADD_CATEGORY(pCategory::SPECTRAL);
+  ADD_DSP_CLASS(DSP::spectralPitchShift);
   INLET_DOC(0, "real",
             "The real parts of the frames, from ~fftin's outlet 0. A signal; unconnected, the "
             "last number sent here (0). 'clip 1' drops the bins moved below 0 Hz or above "

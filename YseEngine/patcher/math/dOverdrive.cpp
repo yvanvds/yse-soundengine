@@ -25,6 +25,7 @@ CONSTRUCT_DSP() {
   ADD_DESCRIPTION("A soft clipper: amplifies the signal by a drive factor and rounds its peaks "
                   "off into -1 to 1, for warm saturation and overdrive.");
   ADD_CATEGORY(pCategory::MATH);
+  ADD_DSP_CLASS(DSP::overdrive);
   INLET_DOC(0, "in", "The signal to distort (unconnected reads 0).", "any float");
   INLET_DOC(1, "drive",
             "The drive factor: 1 is linear, higher values amplify and round off more, values "

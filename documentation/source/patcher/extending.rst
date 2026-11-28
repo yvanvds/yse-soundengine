@@ -392,6 +392,13 @@ snapshot, so write it for a patch author, not for a reviewer.
    One for every ``ADD_PARAM``, in the same order. The name is the one a
    patch author sees, and need not be the field's name: ``.swap`` registers
    ``argument`` and documents it as ``"right"``.
+``ADD_DSP_CLASS(DSP::...)``
+   The ``YSE::DSP`` class the object runs, written relative to ``YSE``
+   (``ADD_DSP_CLASS(DSP::bandLimitedRandom)``): once per class, the main one
+   first. The object's reference entry links to the class, and
+   :doc:`/api/dsp_classes` lists the object under it. A ``~`` object must
+   name its class; only a graph object that runs none (audio in and out, the
+   subpatch boundary) is listed as such in ``test_doc_coverage.cpp``.
 
 Every ``INLET_DOC`` and ``OUTLET_DOC`` indexes into the pins, so call them
 after the pins exist.
@@ -501,6 +508,7 @@ And its source:
                      "glides to it in a straight line. Smooth random modulation for vibrato drift or "
                      "a wandering filter.");
      ADD_CATEGORY(pCategory::OSC);
+     ADD_DSP_CLASS(DSP::bandLimitedRandom);
      INLET_DOC(0, "freq",
                "How often a new random value is picked, in Hz: a signal, or a number used while no "
                "signal is connected. The sign is ignored; 0 holds the current value.",
@@ -1233,6 +1241,10 @@ What the registry-wide tests catch
    * - ``test_doc_coverage.cpp``: "no registered object falls back to
        GENERIC"
      - The category is ``GENERIC``.
+   * - ``test_doc_coverage.cpp``: "every ~ object names the DSP classes it
+       runs"
+     - A ``~`` object has no ``ADD_DSP_CLASS`` and is not on the test's list
+       of graph objects, or a class name does not start with ``YSE::DSP::``.
    * - ``test_doc_coverage.cpp``: "every registered object reports its own
        name"
      - ``Type()`` differs from the registry key.

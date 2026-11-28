@@ -151,6 +151,7 @@ CONSTRUCT_DSP() {
   ADD_DESCRIPTION("Event sequencer driven by a 0..1 ramp: messages stored at phase positions, "
                   "added or recorded live, sent when the ramp crosses them.");
   ADD_CATEGORY(pCategory::SEQUENCE);
+  ADD_DSP_CLASS(DSP::eventSequencer);
   INLET_DOC(0, "phase",
             "The driving phase, a signal running 0 to 1 such as a ~phasor (unconnected reads "
             "0). A number, a list or a message that is not a command is an event, recorded at "

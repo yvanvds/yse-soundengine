@@ -69,6 +69,7 @@ CONSTRUCT_DSP() {
                   "with a number of samples per point and an optional trigger, for the host to "
                   "draw.");
   ADD_CATEGORY(pCategory::ANALYSIS);
+  ADD_DSP_CLASS(DSP::scopeCapture);
   INLET_DOC(0, "signal",
             "The signal to show, or X when the right inlet has a cord; unconnected it reads as "
             "silence. An int (or the whole part of a float) sets calccount. Also takes "

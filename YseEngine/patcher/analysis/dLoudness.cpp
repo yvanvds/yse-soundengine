@@ -64,6 +64,7 @@ CONSTRUCT_DSP() {
                   "in LUFS, their loudness range in LU, and their sample peak and true peak, "
                   "on a bang or every interval.");
   ADD_CATEGORY(pCategory::ANALYSIS);
+  ADD_DSP_CLASS(DSP::loudnessMeter);
   OUTLET_DOC(0, "momentary",
              "The momentary loudness in LUFS: the K-weighted level of the last 400 ms. -200 "
              "for silence.",

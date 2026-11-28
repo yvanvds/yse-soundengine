@@ -23,6 +23,7 @@ CONSTRUCT_DSP(), silence(YSE::STANDARD_BUFFERSIZE) {
                   "argument, each with its own delay inlet and output. Feedback from an output "
                   "back into the ~tapin is allowed.");
   ADD_CATEGORY(pCategory::DELAY);
+  ADD_DSP_CLASS(DSP::delayTap);
   PARAM_DOC("delays", "0",
             "The starting delay of each tap in ms, one argument per tap (at most 64). The "
             "number of arguments is the number of taps.",

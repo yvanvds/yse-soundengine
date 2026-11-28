@@ -86,6 +86,7 @@ CONSTRUCT_DSP() {
                   "by numbers: the standard synth envelope, with legato, a ramp down before a "
                   "retrigger, a sustain limit and a play-to-end mode.");
   ADD_CATEGORY(pCategory::OSC);
+  ADD_DSP_CLASS(DSP::adsr);
   INLET_DOC(0, "trigger",
             "Trigger. A signal is a gate: a rise from 0 starts the envelope at the signal's "
             "value, a return to 0 releases it. A number starts it at that amplitude at the next "

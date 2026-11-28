@@ -61,6 +61,7 @@ CONSTRUCT_DSP() {
                   "their duration: a low-latency granular dual delay line, or a phase vocoder "
                   "for steadier tone at more latency. The last outlet reports the latency.");
   ADD_CATEGORY(pCategory::DELAY);
+  ADD_DSP_CLASS(DSP::pitchShifter);
   PARAM_DOC("settings", "1",
             "The channel count (1-16, default 1), then any of 'pitchshift <ratio>' (1), "
             "'pitchshiftcent <cents>', 'quality <basic|good|better|best>' (basic), "

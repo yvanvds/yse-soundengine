@@ -35,6 +35,7 @@ CONSTRUCT_DSP() {
                   "towards 0.05 or 0.95 it leans into a sawtooth and brightens. A sync signal "
                   "restarts the cycle, for hard sync.");
   ADD_CATEGORY(pCategory::OSC);
+  ADD_DSP_CLASS(DSP::blTri);
   INLET_DOC(0, "freq",
             "Frequency in Hz: a signal (FM), or a number used while no signal is connected. Also "
             "takes 'synctrig <x>', the level the sync signal must rise across.",

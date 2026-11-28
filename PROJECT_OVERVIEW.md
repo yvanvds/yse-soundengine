@@ -378,7 +378,7 @@ std::string json = patch.DumpJSON();                 // serialize
 patch.ParseJSON(json);                               // restore
 ```
 
-**Per-object behaviour is not documented here.** Each object's constructor declares its description, category, inlet/outlet roles and parameter schema with the `ADD_DESCRIPTION` / `ADD_CATEGORY` / `INLET_DOC` / `OUTLET_DOC` / `PARAM_DOC` macros ([patcher/pObject.h](YseEngine/patcher/pObject.h)). `tools/dump_patcher_metadata` (`python yse.py dump-patcher-meta`) writes that metadata to [documentation/source/_data/patcher_objects.json](documentation/source/_data/patcher_objects.json), and a `conf.py` hook renders it into the per-category object reference under `documentation/source/patcher/objects/` (objects that need the MIDI device backend carry a `requires_midi_device` flag, #870). Since #997 `ADD_DESCRIPTION` is a short summary (1–3 sentences, ≤ 300 characters; it is also what `yse_patcher_get_type_description` and editor tooltips show). Long-form notes live in `documentation/source/_data/patcher_notes/<slug>.rst`, one file per category, each object's section opened by a `.. patcher-object:: <name>` marker (format: [patcher_notes/README.md](documentation/source/_data/patcher_notes/README.md)); the `conf.py` hook renders them under the summary and fails the `-W` build on unknown/duplicate/miscategorised objects or the word "Max". All 305 objects were rewritten to this scheme in #998 (#1002–#1012). [Tests/patcher/test_doc_coverage.cpp](Tests/patcher/test_doc_coverage.cpp) fails if a registered object lacks metadata, has a description over 300 characters, or names Max in its description or any pin/parameter doc (`DocRuleExempt()` is empty and must stay so); [Tests/patcher/test_c_api_metadata.cpp](Tests/patcher/test_c_api_metadata.cpp) asserts C API parity.
+**Per-object behaviour is not documented here.** Each object's constructor declares its description, category, inlet/outlet roles and parameter schema with the `ADD_DESCRIPTION` / `ADD_CATEGORY` / `INLET_DOC` / `OUTLET_DOC` / `PARAM_DOC` macros ([patcher/pObject.h](YseEngine/patcher/pObject.h)), and the `YSE::DSP` classes it runs with `ADD_DSP_CLASS` (#1174: the snapshot's `dsp_classes`, which links each object's entry to its C++ class and lists the objects under each class in the DSP classes guide, `api/dsp_classes.rst`; its examples are compiled and run by `Tests/dsp/test_dsp_class_guide.cpp`). `tools/dump_patcher_metadata` (`python yse.py dump-patcher-meta`) writes that metadata to [documentation/source/_data/patcher_objects.json](documentation/source/_data/patcher_objects.json), and a `conf.py` hook renders it into the per-category object reference under `documentation/source/patcher/objects/` (objects that need the MIDI device backend carry a `requires_midi_device` flag, #870). Since #997 `ADD_DESCRIPTION` is a short summary (1–3 sentences, ≤ 300 characters; it is also what `yse_patcher_get_type_description` and editor tooltips show). Long-form notes live in `documentation/source/_data/patcher_notes/<slug>.rst`, one file per category, each object's section opened by a `.. patcher-object:: <name>` marker (format: [patcher_notes/README.md](documentation/source/_data/patcher_notes/README.md)); the `conf.py` hook renders them under the summary and fails the `-W` build on unknown/duplicate/miscategorised objects or the word "Max". All 305 objects were rewritten to this scheme in #998 (#1002–#1012). [Tests/patcher/test_doc_coverage.cpp](Tests/patcher/test_doc_coverage.cpp) fails if a registered object lacks metadata, a `~` object names no DSP class without being on its list of graph objects, an object has a description over 300 characters, or names Max in its description or any pin/parameter doc (`DocRuleExempt()` is empty and must stay so); [Tests/patcher/test_c_api_metadata.cpp](Tests/patcher/test_c_api_metadata.cpp) asserts C API parity.
 
 **Key mechanisms, in one line each** (design records in `docs/design/`, user-facing pages in [documentation/source/patcher/](documentation/source/patcher/)):
 
@@ -644,7 +644,8 @@ documentation/
   requirements.txt                 # Sphinx + Breathe + sphinx-book-theme (upper-bounded; breathe exact-pinned)
   Makefile / make.bat              # `make html`, `make sphinx`, `make doxygen`, `make serve`
   source/
-    conf.py                        # Reads VERSION from YseEngine/system.hpp (PR #89); renders the patcher object reference
+    conf.py                        # Reads VERSION from YseEngine/system.hpp (PR #89); renders the patcher object reference;
+                                   # the `dsp-classes` directive lists each category's DSP classes and their objects (#1174)
     _data/                         # patcher_objects.json (metadata snapshot) + patcher_notes/<slug>.rst (long-form notes, #997)
     index.rst                      # Landing page
     intro/                         # install, hello_sound, mental_model, sessions_and_devices, threading
@@ -655,7 +656,8 @@ documentation/
       objects/                     # Per-category object reference, rendered from _data/patcher_objects.json + _data/patcher_notes/
     live_coding/                   # Live-coding DSL
     api/                           # 16 grouped Breathe pages + index (core, sounds, channels, dsp, dsp_modules,
-                                   # effects, synth, devices, midi, music, clips, patcher, player, types, utils, c_api)
+                                   # effects, synth, devices, midi, music, clips, patcher, player, types, utils, c_api),
+                                   # and dsp_classes: the DSP classes guide, one example per patcher category (#1174)
     upgrading.rst                  # 2.4 → 3.0 upgrade guide
 ```
 

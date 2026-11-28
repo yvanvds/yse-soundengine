@@ -29,6 +29,7 @@ CONSTRUCT_DSP() {
   ADD_DESCRIPTION("Divides the right signal by the left one: ~/ with the inlets reversed. With a "
                   "right number of 1 it gives the reciprocal. A left sample of 0 gives 0.");
   ADD_CATEGORY(pCategory::MATH);
+  ADD_DSP_CLASS(DSP::reverseDivide);
   INLET_DOC(0, "left",
             "The divisor: a signal, or a number used while no signal is connected. 0 makes the "
             "result 0.",
