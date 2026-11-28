@@ -1,5 +1,6 @@
 #include "yse_c/yse_dsp_oscillators.h"
 #include "yse_dsp_processor_internal.hpp"
+#include "yse_dsp_sample_buffer_internal.hpp"
 
 #include "../dsp/generators/bandLimitedOscillators.hpp"
 #include "../dsp/generators/bandLimitedRandom.hpp"
@@ -34,7 +35,20 @@ namespace {
   // One wrapper type per class; the count is how many host arrays a process
   // call stages (the signal-rate settings, or the phase a shaper reads).
   using Phasor = handle<DSP::phasor, 1>;
-  using Cycle = handle<DSP::cycle, 2>;
+  // cycle's table from a shared sample buffer (#1303): the claim, with the
+  // offset and size bound together with it so a rebind from another thread
+  // changes all three at once (yse_dsp_sample_buffer_internal.hpp).
+  struct cycleTable : DSP::sampleBufferReader {
+    unsigned offset = 0;
+    int size = 0;
+  };
+  struct cycleState {
+    yse_c::sampling::binding<cycleTable> buffer;
+    // Whether the bound buffer is the table in use: the processing thread's,
+    // set when a binding is taken, cleared by set_table and cosine.
+    bool fromBuffer = false;
+  };
+  using Cycle = handle<DSP::cycle, 2, cycleState>;
   using BlSaw = handle<DSP::blSaw, 2>;
   using BlRect = handle<DSP::blRect, 3>;
   using BlTri = handle<DSP::blTri, 3>;
@@ -51,6 +65,8 @@ namespace {
   // The constants the header spells as macros.
   static_assert(YSE_DSP_CYCLE_TABLE_SIZE == DSP::cycle::TABLE_SIZE,
                 "yse_dsp_oscillators.h: YSE_DSP_CYCLE_TABLE_SIZE drifted");
+  static_assert(YSE_DSP_CYCLE_DEFAULT_VIEW_SIZE == DSP::cycle::DEFAULT_VIEW_SIZE,
+                "yse_dsp_oscillators.h: YSE_DSP_CYCLE_DEFAULT_VIEW_SIZE drifted");
   static_assert(YSE_DSP_NOISE_DEFAULT_SEED == DSP::pinkNoise::DEFAULT_SEED,
                 "yse_dsp_oscillators.h: YSE_DSP_NOISE_DEFAULT_SEED drifted (pinkNoise)");
   static_assert(YSE_DSP_NOISE_DEFAULT_SEED == DSP::bandLimitedRandom::DEFAULT_SEED,
@@ -84,6 +100,35 @@ namespace {
       const unsigned at = t.onset(i);
       if (at < n) onsets[o + at] = 1.f;
     }
+  }
+
+  // cycle's blocks: the binding taken once per call, and while the buffer is
+  // the table, the buffer pinned and the table pointed into it before every
+  // engine block. The table points into the view only while the block runs;
+  // every later block re-points it first.
+  template <typename F> unsigned int cycle_blocks(YseDspProcessor* p, unsigned length, F&& run) {
+    Cycle* h = yse_c::processor::get<Cycle>(p);
+    if (h == nullptr) return 0;
+    bool swapped = false;
+    const cycleTable& table = h->state.buffer.take(&swapped);
+    if (swapped) {
+      if (table.buffer() != nullptr) {
+        h->state.fromBuffer = true;
+      } else if (h->state.fromBuffer) {
+        h->state.fromBuffer = false;
+        h->object.cosine();
+      }
+    }
+    yse_c::processor::blocks(length, [&](unsigned o, unsigned n) {
+      if (!h->state.fromBuffer) {
+        run(*h, o, n);
+        return;
+      }
+      const DSP::sampleView view = table.pin();
+      h->object.table(view, table.offset, table.size);
+      run(*h, o, n);
+    });
+    return length;
   }
 } // namespace
 
@@ -136,10 +181,28 @@ YSE_C_API YseDspProcessor* yse_dsp_cycle_create(void) {
 }
 YSE_C_API void yse_dsp_cycle_set_table(YseDspProcessor* p, const float* samples,
                                        unsigned int size) {
-  with<Cycle>(p, [&](DSP::cycle& f) { f.table(samples, size); });
+  if (Cycle* h = yse_c::processor::get<Cycle>(p)) {
+    h->state.fromBuffer = false;
+    h->object.table(samples, size);
+  }
 }
 YSE_C_API void yse_dsp_cycle_cosine(YseDspProcessor* p) {
-  with<Cycle>(p, [](DSP::cycle& f) { f.cosine(); });
+  if (Cycle* h = yse_c::processor::get<Cycle>(p)) {
+    h->state.fromBuffer = false;
+    h->object.cosine();
+  }
+}
+YSE_C_API YseStatus yse_dsp_cycle_set_buffer(YseDspProcessor* p, YseDspSampleBuffer* buffer,
+                                             unsigned int offset, int size) {
+  Cycle* h = yse_c::processor::get<Cycle>(p);
+  if (h == nullptr) return YSE_ERR_INVALID_HANDLE;
+  return yse_c::guard<YseStatus>("yse_dsp_cycle_set_buffer", YSE_ERR_EXCEPTION, [&]() {
+    h->state.buffer.bind(buffer, [&](cycleTable& t) {
+      t.offset = offset;
+      t.size = size;
+    });
+    return YSE_OK;
+  });
 }
 YSE_C_API unsigned int yse_dsp_cycle_get_table_size(YseDspProcessor* p) {
   return query<Cycle>(p, 0u, [](DSP::cycle& f) { return f.tableSize(); });
@@ -152,30 +215,35 @@ YSE_C_API float yse_dsp_cycle_get_phase(YseDspProcessor* p) {
 }
 YSE_C_API unsigned int yse_dsp_cycle_process(YseDspProcessor* p, float frequency, float phase,
                                              float* out, unsigned int length) {
-  return generate<Cycle>(p, out, length, [&](Cycle& h, unsigned n) -> DSP::buffer& {
-    return h.object(frequency, phase, n);
+  if (out == nullptr) return 0;
+  return cycle_blocks(p, length, [&](Cycle& h, unsigned o, unsigned n) {
+    emit(h.object(frequency, phase, n), out + o, n);
   });
 }
 YSE_C_API unsigned int yse_dsp_cycle_process_frequency(YseDspProcessor* p, const float* frequency,
                                                        float phase, float* out,
                                                        unsigned int length) {
-  return one_signal<Cycle>(
-      p, frequency, out, length,
-      [&](Cycle& h, DSP::buffer& f) -> DSP::buffer& { return h.object(f, phase); });
+  if (frequency == nullptr || out == nullptr) return 0;
+  return cycle_blocks(p, length, [&](Cycle& h, unsigned o, unsigned n) {
+    emit(h.object(stage(h.scratch[0], frequency + o, n), phase), out + o, n);
+  });
 }
 YSE_C_API unsigned int yse_dsp_cycle_process_phase(YseDspProcessor* p, float frequency,
                                                    const float* phase, float* out,
                                                    unsigned int length) {
-  return one_signal<Cycle>(p, phase, out, length, [&](Cycle& h, DSP::buffer& ph) -> DSP::buffer& {
-    return h.object(frequency, ph);
+  if (phase == nullptr || out == nullptr) return 0;
+  return cycle_blocks(p, length, [&](Cycle& h, unsigned o, unsigned n) {
+    emit(h.object(frequency, stage(h.scratch[0], phase + o, n)), out + o, n);
   });
 }
 YSE_C_API unsigned int yse_dsp_cycle_process_signal(YseDspProcessor* p, const float* frequency,
                                                     const float* phase, float* out,
                                                     unsigned int length) {
-  return two_signals<Cycle>(
-      p, frequency, phase, out, length,
-      [](Cycle& h, DSP::buffer& f, DSP::buffer& ph) -> DSP::buffer& { return h.object(f, ph); });
+  if (frequency == nullptr || phase == nullptr || out == nullptr) return 0;
+  return cycle_blocks(p, length, [&](Cycle& h, unsigned o, unsigned n) {
+    emit(h.object(stage(h.scratch[0], frequency + o, n), stage(h.scratch[1], phase + o, n)),
+         out + o, n);
+  });
 }
 
 // ─── blSaw ──────────────────────────────────────────────────────────────

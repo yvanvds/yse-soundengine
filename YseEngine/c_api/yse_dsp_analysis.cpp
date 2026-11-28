@@ -1,5 +1,6 @@
 #include "yse_c/yse_dsp_analysis.h"
 #include "yse_dsp_processor_internal.hpp"
+#include "yse_dsp_sample_buffer_internal.hpp"
 
 #include "../dsp/analysis/direction.hpp"
 #include "../dsp/analysis/edgeDetector.hpp"
@@ -1292,6 +1293,18 @@ YSE_C_API unsigned int yse_dsp_plot_data_process(YseDspProcessor* p, unsigned in
   return drive<PlotData>(p, length, [&](PlotData& h, unsigned o, unsigned n) {
     h.object(plot, stage(h.scratch[0], in + o, n));
   });
+}
+YSE_C_API unsigned int yse_dsp_plot_data_process_buffer(YseDspProcessor* p, unsigned int plot,
+                                                        YseDspProcessor* reader,
+                                                        unsigned int samples) {
+  DSP::plotData* f = object<PlotData>(p);
+  DSP::sampleBufferReader* r = yse_c::sampling::claim<yse_c::sampling::sample_reader>(reader);
+  if (f == nullptr || r == nullptr || plot >= f->plots()) return 0;
+  yse_c::processor::blocks(samples, [&](unsigned, unsigned n) {
+    const DSP::sampleView view = r->pin();
+    (*f)(plot, view, n);
+  });
+  return samples;
 }
 YSE_C_API void yse_dsp_plot_data_restart(YseDspProcessor* p, unsigned int plot) {
   with<PlotData>(p, [&](DSP::plotData& f) { f.restart(plot); });

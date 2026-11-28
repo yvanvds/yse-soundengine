@@ -40,6 +40,7 @@
 #include <cstring>
 #include <functional>
 #include <limits>
+#include <memory>
 #include <string>
 #include <thread>
 #include <vector>
@@ -50,6 +51,7 @@
 #include "yse_c/yse_dsp_analysis.h"
 #include "yse_c/yse_dsp_filters.h"
 #include "yse_c/yse_dsp_processor.h"
+#include "yse_c/yse_dsp_sample_buffer.h"
 
 #include "dsp/analysis/direction.hpp"
 #include "dsp/analysis/edgeDetector.hpp"
@@ -58,6 +60,7 @@
 #include "dsp/analysis/minMax.hpp"
 #include "dsp/analysis/movingAverage.hpp"
 #include "dsp/analysis/peakTracker.hpp"
+#include "dsp/sampling/sampleBuffer.hpp"
 #include "dsp/analysis/pitchTracker.hpp"
 #include "dsp/analysis/plotData.hpp"
 #include "dsp/analysis/sampleCapture.hpp"
@@ -1524,6 +1527,106 @@ TEST_SUITE("dsp") {
       CHECK(h.points == 8u);
       yse_dsp_processor_destroy(p);
     }
+  }
+
+  TEST_CASE("c api analysis: plotData reads a buffer region through a sample reader (#1303)") {
+    TestHelpers::ScopedSampleRate rate(48000);
+    // Two channels of 480 frames (10 ms), each a different ramp.
+    constexpr unsigned FRAMES = 480;
+    std::vector<float> planar(2 * FRAMES);
+    for (unsigned i = 0; i < FRAMES; ++i) {
+      planar[i] = static_cast<float>(i) / FRAMES;
+      planar[FRAMES + i] = 1.f - 2.f * static_cast<float>(i) / FRAMES;
+    }
+    YseDspSampleBuffer* buf = yse_dsp_sample_buffer_create(2, FRAMES, 0.f);
+    REQUIRE(yse_dsp_sample_buffer_set_contents(buf, 2, FRAMES, planar.data()) > 0u);
+    const std::shared_ptr<DSP::sampleBuffer> engineBuf =
+        DSP::sampleBufferRegistry::findById(yse_dsp_sample_buffer_get_id(buf));
+    REQUIRE((engineBuf != nullptr));
+    YseDspProcessor* reader = yse_dsp_sample_reader_create(buf);
+    REQUIRE(reader != nullptr);
+
+    YseDspProcessor* p = yse_dsp_plot_data_create(2, 16);
+    yse_dsp_plot_data_set_points(p, 12);
+    yse_dsp_plot_data_set_frame_rate(p, 1000.f); // a frame every 48 samples
+    yse_dsp_plot_data_set_region(p, 0, 1, 2.f, 8.f);
+    yse_dsp_plot_data_set_region(p, 1, 0, 5.f, 0.f);
+    DSP::plotData e(2, 16);
+    e.points(12).frameRate(1000.f).region(0, 1, 2.f, 8.f).region(1, 0, 5.f, 0.f);
+    DSP::sampleBufferReader engineReader(engineBuf);
+
+    // 300 samples: frames fall inside and across the 128-sample blocks.
+    CHECK(yse_dsp_plot_data_process_buffer(p, 0, reader, 300) == 300u);
+    CHECK(yse_dsp_plot_data_process_buffer(p, 1, reader, 300) == 300u);
+    for (unsigned plot = 0; plot < 2; ++plot) {
+      for (unsigned o = 0; o < 300; o += BLOCK) {
+        const DSP::sampleView view = engineReader.pin();
+        e(plot, view, std::min(BLOCK, 300 - o));
+      }
+    }
+    bool moved = false;
+    for (unsigned plot = 0; plot < 2; ++plot) {
+      for (unsigned i = 0; i < 12; ++i) {
+        INFO("plot " << plot << " value " << i);
+        CHECK(Same(yse_dsp_plot_data_get_value(p, plot, i), e.value(plot, i)));
+        moved = moved || yse_dsp_plot_data_get_value(p, plot, i) != 0.f;
+      }
+    }
+    CHECK(moved);
+    // Channel 1 runs downward and plot 0 reads it: a mixed-up channel shows.
+    CHECK(yse_dsp_plot_data_get_value(p, 0, 0) > yse_dsp_plot_data_get_value(p, 0, 11));
+    CHECK(yse_dsp_plot_data_get_value(p, 1, 0) < yse_dsp_plot_data_get_value(p, 1, 11));
+
+    // The frame clock counts the call's samples block by block: an edit made
+    // between calls shows when the engine's clock reaches the next frame,
+    // not before.
+    YseDspProcessor* slow = yse_dsp_plot_data_create(1, 16);
+    yse_dsp_plot_data_set_points(slow, 8);
+    yse_dsp_plot_data_set_frame_rate(slow, 100.f); // a frame every 480 samples
+    DSP::plotData es(1, 16);
+    es.points(8).frameRate(100.f);
+    auto both = [&](unsigned samples) {
+      CHECK(yse_dsp_plot_data_process_buffer(slow, 0, reader, samples) == samples);
+      for (unsigned o = 0; o < samples; o += BLOCK) {
+        const DSP::sampleView view = engineReader.pin();
+        es(0, view, std::min(BLOCK, samples - o));
+      }
+      for (unsigned i = 0; i < 8; ++i)
+        CHECK(Same(yse_dsp_plot_data_get_value(slow, 0, i), es.value(0, i)));
+    };
+    both(300);
+    const float first = yse_dsp_plot_data_get_value(slow, 0, 0);
+    REQUIRE(yse_dsp_sample_buffer_fill(buf, 0.75f) == YSE_OK);
+    both(150); // 450 of 480: no new frame yet
+    CHECK(Same(yse_dsp_plot_data_get_value(slow, 0, 0), first));
+    both(100); // past 480: the new samples
+    CHECK(yse_dsp_plot_data_get_value(slow, 0, 0) == 0.75f);
+    yse_dsp_processor_destroy(slow);
+
+    // The reader holds the buffer: the handle can go first.
+    yse_dsp_sample_buffer_destroy(buf);
+    {
+      TestHelpers::ProbeScope probe;
+      CHECK(yse_dsp_plot_data_process_buffer(p, 0, reader, 1000) == 1000u);
+      CHECK(TestHelpers::g_alloc_count.load() == 0);
+    }
+
+    // Refusals: another class as the plot or as the reader, NULL, a plot
+    // past the plots.
+    YseDspProcessor* other = yse_dsp_level_meter_create();
+    CHECK(yse_dsp_plot_data_process_buffer(other, 0, reader, 64) == 0u);
+    CHECK(yse_dsp_plot_data_process_buffer(p, 0, other, 64) == 0u);
+    CHECK(yse_dsp_plot_data_process_buffer(p, 0, nullptr, 64) == 0u);
+    CHECK(yse_dsp_plot_data_process_buffer(nullptr, 0, reader, 64) == 0u);
+    CHECK(yse_dsp_plot_data_process_buffer(p, 2, reader, 64) == 0u);
+    // An unbound reader reads 0.
+    YseDspProcessor* unbound = yse_dsp_sample_reader_create(nullptr);
+    CHECK(yse_dsp_plot_data_process_buffer(p, 1, unbound, 48 * 4) == 192u);
+    CHECK(yse_dsp_plot_data_get_value(p, 1, 0) == 0.f);
+    yse_dsp_processor_destroy(unbound);
+    yse_dsp_processor_destroy(other);
+    yse_dsp_processor_destroy(p);
+    yse_dsp_processor_destroy(reader);
   }
 
   TEST_CASE("c api analysis: the per-sample calls match the engine's") {

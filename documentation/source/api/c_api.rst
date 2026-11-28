@@ -418,6 +418,47 @@ count. A ``NULL`` entry, or a channel past the count, reads as silence and is
 not written. Their gain reduction getters report the deepest reduction over
 the whole call, not just its last 128-sample block.
 
+The shared sample buffers in ``yse_dsp_sample_buffer.h``
+(`#1303 <https://github.com/yvanvds/yse-soundengine/issues/1303>`_) are the
+memory behind Max's ``buffer~``: a multichannel block of samples that the host
+and patches share by name (``~buffer drums`` and
+``yse_dsp_sample_buffer_acquire("drums", NULL)`` are the same buffer). A
+``YseDspSampleBuffer`` is one share of a reference-counted buffer, not the
+buffer itself: the buffer lives while any handle, bound processor, sample
+reader or writer, sample set or patch holds it, so destroying a handle never
+frees samples something still reads. Loads, resizes, edits and file I/O are
+control-thread calls; the engine publishes each change in one atomic store and
+frees old storage on a control thread, so a reader never sees half a change
+and the audio thread never frees memory. A sample reader or writer (a
+``YseDspProcessor``) is one claim to read or write a buffer from the audio
+thread, allocation- and lock-free. ``yse_dsp_sample_set_*`` mirrors
+``polybuffer~``: numbered buffers ``kit.1``, ``kit.2``, ... loaded one file at a
+time or a folder at once.
+
+The processors in ``yse_dsp_sampling.h`` play, record and read those buffers:
+``~play`` and ``~groove`` players, a recorder, ``~peek`` / ``~poke`` /
+``~index`` access, table and transfer-function lookups, a wavetable reader, a
+FIR filter with taps from a buffer, a stutter, the offline time stretcher and
+a waveform display's state. A class that reads a buffer block after block
+binds it with its ``set_buffer`` and holds its own share; ``set_buffer`` may
+run on a control thread while the audio thread processes, and is taken at the
+next process call. A call that touches a buffer once (``sampleAccess``,
+``stutter`` copy, ``waveformView`` mouse, ``plotData``'s buffer frame) takes a
+sample reader or writer for that call. ``cycle`` reads a buffer as its table
+through ``yse_dsp_cycle_set_buffer``:
+
+.. code-block:: c
+
+   YseDspSampleBuffer* drums = yse_dsp_sample_buffer_acquire("drums", NULL);
+   yse_dsp_sample_buffer_read(drums, "loop.wav", 0.f, -1.f, 0); /* control thread */
+   YseDspProcessor* play = yse_dsp_groove_player_create(2);
+   yse_dsp_groove_player_set_buffer(play, drums);
+   yse_dsp_groove_player_set_loop(play, YSE_DSP_GROOVE_LOOP_ON);
+   yse_dsp_sample_buffer_destroy(drums); /* the player keeps its own share */
+
+   float* outs[2] = {left, right};                         /* audio thread */
+   yse_dsp_groove_player_process_speed(play, 1.f, outs, 2, NULL, frames);
+
 Errors
 ~~~~~~
 
@@ -798,6 +839,12 @@ DSP and patcher
    :project: libYSE
 
 .. doxygenfile:: c_api/include/yse_c/yse_dsp_dynamics.h
+   :project: libYSE
+
+.. doxygenfile:: c_api/include/yse_c/yse_dsp_sample_buffer.h
+   :project: libYSE
+
+.. doxygenfile:: c_api/include/yse_c/yse_dsp_sampling.h
    :project: libYSE
 
 .. doxygenfile:: c_api/include/yse_c/yse_patcher.h

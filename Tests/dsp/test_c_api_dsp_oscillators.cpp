@@ -33,15 +33,18 @@
 #include <cmath>
 #include <cstring>
 #include <functional>
+#include <memory>
 #include <string>
 #include <vector>
 
 #include "support/alloc_probe.hpp"
+#include "support/audio_helpers.hpp"
 
 #include "yse_c/yse_dsp_filters.h"
 #include "yse_c/yse_dsp_oscillators.h"
 #include "yse_c/yse_dsp_phasor_toolkit.h"
 #include "yse_c/yse_dsp_processor.h"
+#include "yse_c/yse_dsp_sample_buffer.h"
 
 #include "dsp/buffer.hpp"
 #include "dsp/generators/bandLimitedOscillators.hpp"
@@ -56,6 +59,7 @@
 #include "dsp/generators/pinkNoise.hpp"
 #include "dsp/generators/pulseTrain.hpp"
 #include "dsp/generators/sampleCounter.hpp"
+#include "dsp/sampling/sampleBuffer.hpp"
 #include "headers/constants.hpp"
 
 namespace {
@@ -1117,6 +1121,109 @@ TEST_SUITE("dsp") {
     CHECK(yse_dsp_cycle_process(p, 440.f, 0.f, b.data(), 1) == 1);
     CHECK(b[0] == doctest::Approx(1.f));
     yse_dsp_processor_destroy(p);
+  }
+
+  TEST_CASE("c api oscillators: cycle reads a shared sample buffer as its table (#1303)") {
+    TestHelpers::ScopedSampleRate rate(48000);
+    // A square wave over 64 frames, a ramp past it: offset and size pick.
+    std::vector<float> wave(96);
+    for (unsigned i = 0; i < wave.size(); ++i)
+      wave[i] = i < 64 ? (i < 32 ? 1.f : -1.f) : static_cast<float>(i - 64) / 32.f;
+    YseDspSampleBuffer* buf = yse_dsp_sample_buffer_create(1, 96, 0.f);
+    REQUIRE(buf != nullptr);
+    REQUIRE(yse_dsp_sample_buffer_set_samples(buf, 0, 0, wave.data(), 96) == YSE_OK);
+    const std::shared_ptr<DSP::sampleBuffer> engineBuf =
+        DSP::sampleBufferRegistry::findById(yse_dsp_sample_buffer_get_id(buf));
+    REQUIRE((engineBuf != nullptr));
+
+    // The engine class, driven the way ~cycle drives it: the buffer pinned
+    // and the table pointed into it before every block.
+    auto engine = [&](unsigned offset, int size, const std::vector<float>& freq) {
+      DSP::sampleBufferReader reader(engineBuf);
+      DSP::cycle c;
+      return Reference(1, LENGTH, [&](auto& scratch, unsigned o, unsigned n) -> DSP::buffer& {
+        const DSP::sampleView view = reader.pin();
+        c.table(view, offset, size);
+        return c(Stage(scratch[0], freq, o, n), 0.1f);
+      });
+    };
+    const std::vector<float> freq = Signal(LENGTH, 200.f, 600.f);
+    std::vector<float> out(LENGTH);
+
+    auto* p = yse_dsp_cycle_create();
+    CHECK(yse_dsp_cycle_set_buffer(p, buf, 0, 64) == YSE_OK);
+    // Taken by the next process call, not by set_buffer itself.
+    CHECK(yse_dsp_cycle_get_table_size(p) == YSE_DSP_CYCLE_TABLE_SIZE);
+    CHECK(yse_dsp_cycle_process_frequency(p, freq.data(), 0.1f, out.data(), LENGTH) == LENGTH);
+    CHECK(yse_dsp_cycle_get_table_size(p) == 64u);
+    const std::vector<float> square = engine(0, 64, freq);
+    REQUIRE(Moves(square));
+    CheckEqual(out, square);
+
+    SUBCASE("offset and size travel with the binding") {
+      CHECK(yse_dsp_cycle_set_buffer(p, buf, 64, -1) == YSE_OK);
+      yse_dsp_cycle_reset(p, 0.f);
+      CHECK(yse_dsp_cycle_process_frequency(p, freq.data(), 0.1f, out.data(), LENGTH) == LENGTH);
+      CHECK(yse_dsp_cycle_get_table_size(p) == 32u);
+      CheckEqual(out, engine(64, -1, freq));
+    }
+    SUBCASE("the cycle keeps the buffer after its last handle is gone") {
+      yse_dsp_sample_buffer_destroy(buf);
+      buf = nullptr;
+      CHECK((DSP::sampleBufferRegistry::findById(engineBuf->id()) != nullptr));
+      yse_dsp_cycle_reset(p, 0.f);
+      CHECK(yse_dsp_cycle_process_frequency(p, freq.data(), 0.1f, out.data(), LENGTH) == LENGTH);
+      CheckEqual(out, square);
+    }
+    SUBCASE("an edit of the buffer is heard from the next call") {
+      std::vector<float> flat(64, 0.5f);
+      REQUIRE(yse_dsp_sample_buffer_set_samples(buf, 0, 0, flat.data(), 64) == YSE_OK);
+      CHECK(yse_dsp_cycle_process(p, 440.f, 0.f, out.data(), LENGTH) == LENGTH);
+      CHECK(std::all_of(out.begin(), out.end(), [](float v) { return v == 0.5f; }));
+    }
+    SUBCASE("set_table and cosine switch away; NULL lets go") {
+      std::vector<float> host(8, -0.25f);
+      yse_dsp_cycle_set_table(p, host.data(), 8);
+      CHECK(yse_dsp_cycle_process(p, 440.f, 0.f, out.data(), LENGTH) == LENGTH);
+      CHECK(std::all_of(out.begin(), out.end(), [](float v) { return v == -0.25f; }));
+      // Letting go of a buffer that is not the table leaves the table.
+      CHECK(yse_dsp_cycle_set_buffer(p, nullptr, 0, 0) == YSE_OK);
+      CHECK(yse_dsp_cycle_process(p, 440.f, 0.f, out.data(), LENGTH) == LENGTH);
+      CHECK(yse_dsp_cycle_get_table_size(p) == 8u);
+      // Letting go of the buffer in use goes back to the cosine.
+      CHECK(yse_dsp_cycle_set_buffer(p, buf, 0, 64) == YSE_OK);
+      CHECK(yse_dsp_cycle_process(p, 440.f, 0.f, out.data(), 1) == 1);
+      CHECK(yse_dsp_cycle_get_table_size(p) == 64u);
+      CHECK(yse_dsp_cycle_set_buffer(p, nullptr, 0, 0) == YSE_OK);
+      yse_dsp_cycle_reset(p, 0.f);
+      CHECK(yse_dsp_cycle_process(p, 440.f, 0.f, out.data(), 1) == 1);
+      CHECK(yse_dsp_cycle_get_table_size(p) == YSE_DSP_CYCLE_TABLE_SIZE);
+      CHECK(out[0] == doctest::Approx(1.f));
+    }
+    SUBCASE("an empty buffer is silence, and processing allocates nothing") {
+      YseDspSampleBuffer* empty = yse_dsp_sample_buffer_create(1, 0, 0.f);
+      CHECK(yse_dsp_cycle_process(p, 440.f, 0.f, out.data(), LENGTH) == LENGTH); // warm
+      {
+        TestHelpers::ProbeScope probe;
+        CHECK(yse_dsp_cycle_process(p, 440.f, 0.f, out.data(), LENGTH) == LENGTH);
+        CHECK(yse_dsp_cycle_process_signal(p, freq.data(), freq.data(), out.data(), LENGTH) ==
+              LENGTH);
+        CHECK(TestHelpers::g_alloc_count.load() == 0);
+      }
+      CHECK(yse_dsp_cycle_set_buffer(p, empty, 0, 0) == YSE_OK);
+      CHECK(yse_dsp_cycle_process(p, 440.f, 0.f, out.data(), LENGTH) == LENGTH);
+      CHECK(std::all_of(out.begin(), out.end(), [](float v) { return v == 0.f; }));
+      yse_dsp_sample_buffer_destroy(empty);
+    }
+    SUBCASE("another class and NULL are refused") {
+      YseDspProcessor* other = yse_dsp_bl_saw_create();
+      CHECK(yse_dsp_cycle_set_buffer(other, buf, 0, 64) == YSE_ERR_INVALID_HANDLE);
+      CHECK(yse_dsp_cycle_set_buffer(nullptr, buf, 0, 64) == YSE_ERR_INVALID_HANDLE);
+      yse_dsp_processor_destroy(other);
+    }
+
+    yse_dsp_processor_destroy(p);
+    yse_dsp_sample_buffer_destroy(buf);
   }
 
   TEST_CASE("c api oscillators: reset returns click and pulseTrain to their start") {

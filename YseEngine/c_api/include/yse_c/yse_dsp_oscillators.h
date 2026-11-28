@@ -37,8 +37,11 @@
   phasor follows a beat clock through yse_dsp_phasor_process_span(), which
   takes a beat-span handle from yse_dsp_phasor_toolkit.h (#1299).
 
-  Not mirrored: cycle's sampleView table (the sample buffers come with #1303)
-  and oscillatorBank::swapTable (it exchanges a std::vector, which cannot
+  cycle reads a shared sample buffer as its table through
+  yse_dsp_cycle_set_buffer(), with the binding rule of
+  yse_dsp_sample_buffer.h (#1303).
+
+  Not mirrored: oscillatorBank::swapTable (it exchanges a std::vector, which cannot
   cross the ABI; set_table covers the same use off the audio thread).
 */
 
@@ -50,6 +53,12 @@
 
 #ifdef __cplusplus
 extern "C" {
+#endif
+
+/* Forward declaration — see yse_dsp_sample_buffer.h for ownership. */
+#ifndef YSE_C_HANDLE_YseDspSampleBuffer
+#define YSE_C_HANDLE_YseDspSampleBuffer
+typedef struct YseDspSampleBuffer YseDspSampleBuffer;
 #endif
 
 /* ─── phasor: a 0..1 phase ramp (#1045) ──────────────────────────────────── */
@@ -97,6 +106,25 @@ YSE_C_API YseDspProcessor* yse_dsp_cycle_create(void);
 YSE_C_API void yse_dsp_cycle_set_table(YseDspProcessor* p, const float* samples, unsigned int size);
 /** Go back to the built-in cosine table. */
 YSE_C_API void yse_dsp_cycle_cosine(YseDspProcessor* p);
+/** The frames a buffer table takes when set_buffer is given a size of 0. */
+#define YSE_DSP_CYCLE_DEFAULT_VIEW_SIZE 512
+
+/** Read channel 0 of a shared sample buffer as the table, from frame
+   `offset` for `size` frames (0: YSE_DSP_CYCLE_DEFAULT_VIEW_SIZE; negative:
+   to the end of the buffer; cut short at the end). The buffer is pinned once
+   per 128-sample block, so an edit or a reload is heard from the next block,
+   and the handle holds its own share: the buffer lives on after its
+   YseDspSampleBuffer handles are destroyed. An empty buffer, or an offset past its end, is silence.
+
+   The binding rule of yse_dsp_sample_buffer.h applies: a control-thread call
+   (it allocates and locks) that may run while another thread processes the
+   handle, taken by that thread's next process call. set_table and cosine
+   switch back to another table but keep the binding until set_buffer is
+   called again; NULL lets go of it (and goes back to the cosine when the
+   buffer was the table in use). Returns YSE_OK, YSE_ERR_INVALID_HANDLE, or
+   YSE_ERR_EXCEPTION with yse_last_error() set and nothing changed. */
+YSE_C_API YseStatus yse_dsp_cycle_set_buffer(YseDspProcessor* p, YseDspSampleBuffer* buffer,
+                                             unsigned int offset, int size);
 /** The number of points in the table in use. */
 YSE_C_API unsigned int yse_dsp_cycle_get_table_size(YseDspProcessor* p);
 /** Set the running phase now, wrapped into 0..1. */
