@@ -22,6 +22,7 @@ CONSTRUCT_DSP() {
                   "glides to it in a straight line. Smooth random modulation for vibrato drift or "
                   "a wandering filter.");
   ADD_CATEGORY(pCategory::OSC);
+  ADD_DSP_CLASS(DSP::bandLimitedRandom);
   INLET_DOC(0, "freq",
             "How often a new random value is picked, in Hz: a signal, or a number used while no "
             "signal is connected. The sign is ignored; 0 holds the current value.",

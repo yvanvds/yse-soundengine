@@ -208,6 +208,7 @@ CONSTRUCT_DSP() {
                   "milliseconds, played as straight ramps forward or backward at any speed, "
                   "looped or swung back and forth, and edited while it plays.");
   ADD_CATEGORY(pCategory::OSC);
+  ADD_DSP_CLASS(DSP::zigzag);
   INLET_DOC(0, "points",
             "A list of 'value time' pairs replaces the points and plays them; a number is one "
             "point reached over the ramptime. A bang restarts or steps, as the mode says. A "

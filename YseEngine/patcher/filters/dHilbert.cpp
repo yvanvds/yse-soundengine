@@ -20,6 +20,7 @@ CONSTRUCT_DSP() {
                   "across the band, the real and imaginary parts of its analytic signal. For "
                   "single-sideband modulation, frequency shifting and envelope following.");
   ADD_CATEGORY(pCategory::FILTER);
+  ADD_DSP_CLASS(DSP::hilbert);
   INLET_DOC(0, "in",
             "The signal to transform (unconnected reads 0). 'clear' sets the filter state to 0.",
             "");

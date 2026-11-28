@@ -204,6 +204,8 @@ processor function checks it
 passing ``NULL``: the setter does nothing, a getter returns 0 and a process
 function returns 0 samples.
 
+.. _c-api-dsp-processors:
+
 Signal processors
 ~~~~~~~~~~~~~~~~~
 
@@ -230,6 +232,8 @@ offline rendering, for analysis, or inside your own audio callback:
   on a real-time thread. Constructors allocate. Use one handle from one
   thread at a time.
 
+.. _c-api-dsp-filter-design:
+
 The filter-design toolkit in ``yse_dsp_filter_design.h``
 (`#1296 <https://github.com/yvanvds/yse-soundengine/issues/1296>`_) uses the
 same handle for classes that process no samples: ``filterDesign`` designs
@@ -250,6 +254,8 @@ writes as many whole entries as your array holds, so you can call it with
    float* c = malloc(n * sizeof(float));
    yse_dsp_filter_design_get_coefficients(d, c, n);
    yse_dsp_biquad_cascade_set_coefficients(cascade, c, n);
+
+.. _c-api-dsp-oscillators:
 
 The oscillators, noise generators and phase shapers in
 ``yse_dsp_oscillators.h``
@@ -272,6 +278,8 @@ second arrays that cover the whole call. The ``pulseTrain`` onsets are 1 at
 each onset sample, and the ``sampleCounter`` carry is the wrap count. Pass
 ``NULL`` when you don't need them. ``yse_dsp_cycle_set_table`` borrows your
 array instead of copying it, so the array must outlive the table.
+
+.. _c-api-dsp-envelopes:
 
 The envelopes, ramps and sequencers in ``yse_dsp_envelopes.h``
 (`#1298 <https://github.com/yvanvds/yse-soundengine/issues/1298>`_) take their
@@ -297,6 +305,8 @@ pass in, each with its sample offset in the call and its text:
    yse_dsp_event_sequencer_set_play(seq, 1);
    yse_dsp_event_sequencer_process(seq, phase, fired, 16, 512);
    unsigned int n = yse_dsp_event_sequencer_get_fired(seq);
+
+.. _c-api-dsp-phasor-toolkit:
 
 The phasor toolkit in ``yse_dsp_phasor_toolkit.h``
 (`#1299 <https://github.com/yvanvds/yse-soundengine/issues/1299>`_) reads a
@@ -329,6 +339,8 @@ The clock bytes go into an array of ``YseDspClockByte`` that you pass in:
    yse_dsp_clock_follower_process(follower, out, clock, 64, 512);
    unsigned int sent = yse_dsp_clock_follower_get_clock_bytes(follower);
 
+.. _c-api-dsp-operators:
+
 The signal operators in ``yse_dsp_operators.h``
 (`#1300 <https://github.com/yvanvds/yse-soundengine/issues/1300>`_) cover
 arithmetic the buffer operators leave out (reversed subtraction and division,
@@ -346,6 +358,8 @@ handle-free ``_value`` call that takes every setting as an argument:
 
    float db = yse_dsp_amp_to_db_value(0.5f); /* about -6 */
    float y = yse_dsp_scale_value(x, 0.f, 1.f, 20.f, 20000.f, 3.f, YSE_DSP_SCALE_MODERN);
+
+.. _c-api-dsp-analysis:
 
 The analysers and meters in ``yse_dsp_analysis.h``
 (`#1301 <https://github.com/yvanvds/yse-soundengine/issues/1301>`_) measure a
@@ -379,6 +393,175 @@ belongs to which thread:
    YseDspSpectrumFrame frame;
    float bins[YSE_DSP_SPECTRUM_DEFAULT_SIZE / 2 + 1];
    unsigned int count = yse_dsp_spectrum_analyzer_acquire(spectrum, &frame, bins, 2049);
+
+.. _c-api-dsp-delay:
+
+The delay lines and shifters in ``yse_dsp_delay.h``
+(`#1302 <https://github.com/yvanvds/yse-soundengine/issues/1302>`_) are a comb
+filter, a sample-counted delay, a pitch shifter, a frequency shifter, a
+retune (autotune) with its tuning, and a delay line that any number of taps
+read. A line and its taps are the one exception to "any length": they work one
+block of at most ``YSE_DSP_DELAY_LINE_BLOCK`` (128) samples at a time, because
+a tap reads relative to the line's last ``begin_block``. That is what lets a
+tap read before or after the block's write and give the same output, so
+feedback through a line works. A tap names its line on every call and does not
+hold it. A retune's notes are a tuning handle of their own, copied in:
+
+.. code-block:: c
+
+   YseDspProcessor* line = yse_dsp_delay_line_create(500.f, 0);
+   YseDspProcessor* tap = yse_dsp_delay_tap_create();
+   for (unsigned int o = 0; o < frames; o += 128) {
+     yse_dsp_delay_line_begin_block(line);
+     yse_dsp_delay_tap_process(tap, line, 250.f, echo + o, 128);
+     /* mix echo back into the input here for feedback */
+     yse_dsp_delay_line_write(line, in + o, 128);
+   }
+
+   YseDspProcessor* notes = yse_dsp_tuning_create();
+   const float major[6] = {200.f, 400.f, 500.f, 700.f, 900.f, 1100.f};
+   yse_dsp_tuning_set_notes(notes, major, 6);
+   YseDspProcessor* autotune = yse_dsp_retune_create(YSE_DSP_PITCH_BASIC);
+   yse_dsp_retune_set_tuning(autotune, notes);
+   yse_dsp_retune_process(autotune, voice, out, NULL, 512);
+
+.. _c-api-dsp-dynamics:
+
+The dynamics processors in ``yse_dsp_dynamics.h``
+(`#1302 <https://github.com/yvanvds/yse-soundengine/issues/1302>`_) are a
+brickwall lookahead limiter, a multiband compressor, a mixer fader on a log
+taper and a real-time normalizer. The limiter and the multiband compressor
+take several channels as planar arrays: an array of channel pointers and a
+count. A ``NULL`` entry, or a channel past the count, reads as silence and is
+not written. Their gain reduction getters report the deepest reduction over
+the whole call, not just its last 128-sample block.
+
+.. _c-api-dsp-sample-buffers:
+
+The shared sample buffers in ``yse_dsp_sample_buffer.h``
+(`#1303 <https://github.com/yvanvds/yse-soundengine/issues/1303>`_) are the
+memory behind Max's ``buffer~``: a multichannel block of samples that the host
+and patches share by name (``~buffer drums`` and
+``yse_dsp_sample_buffer_acquire("drums", NULL)`` are the same buffer). A
+``YseDspSampleBuffer`` is one share of a reference-counted buffer, not the
+buffer itself: the buffer lives while any handle, bound processor, sample
+reader or writer, sample set or patch holds it, so destroying a handle never
+frees samples something still reads. Loads, resizes, edits and file I/O are
+control-thread calls; the engine publishes each change in one atomic store and
+frees old storage on a control thread, so a reader never sees half a change
+and the audio thread never frees memory. A sample reader or writer (a
+``YseDspProcessor``) is one claim to read or write a buffer from the audio
+thread, allocation- and lock-free. ``yse_dsp_sample_set_*`` mirrors
+``polybuffer~``: numbered buffers ``kit.1``, ``kit.2``, ... loaded one file at a
+time or a folder at once.
+
+.. _c-api-dsp-sampling:
+
+The processors in ``yse_dsp_sampling.h`` play, record and read those buffers:
+``~play`` and ``~groove`` players, a recorder, ``~peek`` / ``~poke`` /
+``~index`` access, table and transfer-function lookups, a wavetable reader, a
+FIR filter with taps from a buffer, a stutter, the offline time stretcher and
+a waveform display's state. A class that reads a buffer block after block
+binds it with its ``set_buffer`` and holds its own share; ``set_buffer`` may
+run on a control thread while the audio thread processes, and is taken at the
+next process call. A call that touches a buffer once (``sampleAccess``,
+``stutter`` copy, ``waveformView`` mouse, ``plotData``'s buffer frame) takes a
+sample reader or writer for that call. ``cycle`` reads a buffer as its table
+through ``yse_dsp_cycle_set_buffer``:
+
+.. code-block:: c
+
+   YseDspSampleBuffer* drums = yse_dsp_sample_buffer_acquire("drums", NULL);
+   yse_dsp_sample_buffer_read(drums, "loop.wav", 0.f, -1.f, 0); /* control thread */
+   YseDspProcessor* play = yse_dsp_groove_player_create(2);
+   yse_dsp_groove_player_set_buffer(play, drums);
+   yse_dsp_groove_player_set_loop(play, YSE_DSP_GROOVE_LOOP_ON);
+   yse_dsp_sample_buffer_destroy(drums); /* the player keeps its own share */
+
+   float* outs[2] = {left, right};                         /* audio thread */
+   yse_dsp_groove_player_process_speed(play, 1.f, outs, 2, NULL, frames);
+
+.. _c-api-dsp-streaming:
+
+The processors in ``yse_dsp_streaming.h`` work on files rather than buffers:
+``fileStreamPlayer`` streams sound files from disk with cues (``~sfplay``,
+with ``YseDspFileStreamCues`` as the shared cue table of ``~sflist``),
+``filePlaylist`` plays a list of clips (``~playlist``), ``fileRecorder``
+records to a file (``~sfrecord``) and ``sfzSampler`` plays an SFZ instrument
+(``~sfizz``). Each has a control side that opens files and an audio side that
+plays, and the two may run on two threads at once. The control calls that
+open a file are file tasks: the call copies its arguments into one of the
+processor's ``YSE_DSP_FILE_TASK_CAPACITY`` slots and returns at once with a
+task id, the engine's background file thread makes the engine call, and the
+host learns the result by polling ``yse_dsp_file_task_poll``, which never
+waits. A processor's tasks run one at a time in submission order. A finished
+task keeps its slot until its result is polled; a task submitted without an
+id is detached and frees its slot when it finishes.
+``yse_dsp_file_task_dropped`` and ``yse_dsp_file_task_failed`` count the
+refusals and the failures. What the audio side lets go is freed, and what a
+recorder records is written, by a background job the process call queues, so
+the ``collect`` calls are only needed to free at a moment of the host's
+choosing. A standalone processor is not in a patch: names are opened as
+given, and a ``YsePatcherPathResolverCallback`` is not asked.
+
+.. code-block:: c
+
+   YseDspProcessor* sf = yse_dsp_file_stream_player_create(2);
+   unsigned int task = 0;
+   yse_dsp_file_stream_player_open(sf, "song.wav", &task);    /* control thread */
+   /* ... later, without waiting: */
+   if (yse_dsp_file_task_poll(sf, task, NULL) == YSE_DSP_FILE_TASK_DONE)
+     yse_dsp_file_stream_player_play(sf, 1);                  /* the audio side */
+
+   float* outs[2] = {left, right};                            /* audio thread */
+   yse_dsp_file_stream_player_process(sf, outs, 2, NULL, frames);
+
+.. _c-api-dsp-routing:
+
+The routing classes in ``yse_dsp_routing.h``
+(`#1305 <https://github.com/yvanvds/yse-soundengine/issues/1305>`_) are a
+selector that picks one of several inputs or sends one input to one of several
+outputs (``selector~`` / ``gate~``), a mixing matrix with a ramped gain at every
+crosspoint (``matrix~``), and the voice allocator behind ``.poly`` and
+``~poly``. Their channels are planar arrays, as for the dynamics processors: a
+``NULL`` entry, or a channel past the count, is a silent input, and an output
+past the class's channels is written as silence. The allocator's busy and skip
+tests are flag arrays indexed by voice. The named signal buses behind
+``~send`` / ``~receive`` are not wrapped: they run one block per tick of the
+engine's own render clock, which a standalone processor does not have.
+
+.. code-block:: c
+
+   YseDspProcessor* mix = yse_dsp_mix_matrix_create(2, 2, 1.f);
+   yse_dsp_mix_matrix_connect(mix, 0, 1);          /* input 0 to output 1 */
+   yse_dsp_mix_matrix_set(mix, 1, 0, 0.5f);        /* ramped over 10 ms */
+   const float* ins[2] = {a, b};
+   float* outs[2] = {left, right};
+   yse_dsp_mix_matrix_process(mix, ins, 2, outs, 2, frames);
+
+.. _c-api-dsp-spectral:
+
+The spectral classes in ``yse_dsp_spectral.h``
+(`#1305 <https://github.com/yvanvds/yse-soundengine/issues/1305>`_) are the
+streaming transforms of ``fft~`` / ``ifft~``, the short-time Fourier transform
+with its analysis and synthesis halves and their frame clock, ``vectral~``,
+and the frame processors of a phase vocoder: ``framedelta~``,
+``frameaccum~``, ``frameaverage~``, ``framesmooth~``, ``frame~``,
+``framesnap~``, ``gizmo~`` and ``fbinshift~``. A frame crosses as a
+``YseDspStftFrame``, the run of bins it holds. ``yse_dsp_stft_process`` calls
+the host's ``YseDspStftFrameCallback`` on the calling thread, inside the call,
+for every frame that completes; the callback may change the bins in place, and
+hand the frame to a frame processor:
+
+.. code-block:: c
+
+   static void YSE_C_CALLBACK shift(YseDspStftFrame* frame, void* user) {
+     yse_dsp_spectral_pitch_shift_process_in_place((YseDspProcessor*)user, frame);
+   }
+
+   YseDspProcessor* fx = yse_dsp_stft_create(1024, 4, 0, 0);
+   YseDspProcessor* up = yse_dsp_spectral_pitch_shift_create(1.5f, 1024);
+   yse_dsp_stft_process(fx, in, out, frames, shift, up);
 
 Errors
 ~~~~~~
@@ -754,6 +937,27 @@ DSP and patcher
    :project: libYSE
 
 .. doxygenfile:: c_api/include/yse_c/yse_dsp_analysis.h
+   :project: libYSE
+
+.. doxygenfile:: c_api/include/yse_c/yse_dsp_delay.h
+   :project: libYSE
+
+.. doxygenfile:: c_api/include/yse_c/yse_dsp_dynamics.h
+   :project: libYSE
+
+.. doxygenfile:: c_api/include/yse_c/yse_dsp_sample_buffer.h
+   :project: libYSE
+
+.. doxygenfile:: c_api/include/yse_c/yse_dsp_sampling.h
+   :project: libYSE
+
+.. doxygenfile:: c_api/include/yse_c/yse_dsp_streaming.h
+   :project: libYSE
+
+.. doxygenfile:: c_api/include/yse_c/yse_dsp_routing.h
+   :project: libYSE
+
+.. doxygenfile:: c_api/include/yse_c/yse_dsp_spectral.h
    :project: libYSE
 
 .. doxygenfile:: c_api/include/yse_c/yse_patcher.h

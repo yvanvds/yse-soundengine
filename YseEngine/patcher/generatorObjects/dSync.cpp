@@ -89,6 +89,7 @@ CONSTRUCT_DSP() {
                   "MIDI beat clock, by a click track or by a domain clock, with the tempo "
                   "reported and a MIDI beat clock out that follows the ramp.");
   ADD_CATEGORY(pCategory::OSC);
+  ADD_DSP_CLASS(DSP::clockFollower);
   INLET_DOC(0, "in",
             "A click track (a signal with a peak above 0.1 on every beat); a bang is a tap; an "
             "int is a MIDI byte (248 tick, 250 start, 251 continue, 252 stop); a float sets the "

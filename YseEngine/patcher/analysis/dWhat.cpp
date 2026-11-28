@@ -64,6 +64,7 @@ CONSTRUCT_DSP() {
   ADD_DESCRIPTION("Sends an impulse, a 1 for one sample, each time a 0-1 ramp such as a ~phasor "
                   "passes one of a list of phase values: rhythmic triggers on a phasor clock.");
   ADD_CATEGORY(pCategory::ANALYSIS);
+  ADD_DSP_CLASS(DSP::phasorWhat);
   INLET_DOC(0, "phase",
             "The ramp to watch, a signal from 0 to 1, rising or falling (unconnected reads 0). "
             "A number replaces the values with that one value; a list replaces them with its "

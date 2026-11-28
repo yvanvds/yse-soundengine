@@ -54,6 +54,7 @@ CONSTRUCT_DSP() {
                   "as a constant signal, ramping to each new number over the ramp time. The host "
                   "draws the number box.");
   ADD_CATEGORY(pCategory::ANALYSIS);
+  ADD_DSP_CLASS(DSP::rampSmooth);
   INLET_DOC(0, "signal",
             "The signal to monitor; unconnected it reads as silence. A number is clamped to the "
             "minimum and maximum, shown, and becomes the output; a list '<value> <ramp ms>' sets "

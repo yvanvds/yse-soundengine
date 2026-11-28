@@ -12,9 +12,13 @@
 
 {{ category.objects|length }} object{{ 's' if category.objects|length != 1 }}. Every entry is
 pulled directly from the engine source via the ``ADD_DESCRIPTION`` /
-``INLET_DOC`` / ``OUTLET_DOC`` / ``PARAM_DOC`` macros (see
-:file:`YseEngine/patcher/pObject.h`). The ``~`` prefix marks DSP /
+``INLET_DOC`` / ``OUTLET_DOC`` / ``PARAM_DOC`` / ``ADD_DSP_CLASS`` macros
+(see :file:`YseEngine/patcher/pObject.h`). The ``~`` prefix marks DSP /
 audio-rate objects; ``.`` marks control-rate objects.
+{%- if category.has_dsp_classes %} *DSP class* names
+the C++ class an object runs: :doc:`/api/dsp_classes` shows how to use it
+without a patcher.
+{%- endif %}
 
 {% if category.has_midi_device -%}
 .. note::
@@ -29,6 +33,8 @@ audio-rate objects; ``.`` marks control-rate objects.
    :depth: 1
 
 {% for obj in category.objects -%}
+.. _{{ obj.label }}:
+
 ``{{ obj.name }}``
 {{ '-' * (obj.name|length + 4) }}
 
@@ -38,6 +44,9 @@ audio-rate objects; ``.`` marks control-rate objects.
 :Kind: DSP (audio-rate)
 {% else -%}
 :Kind: Control-rate
+{% endif -%}
+{% if obj.dsp_classes -%}
+:DSP class: {% for cls in obj.dsp_classes %}:cpp:class:`{{ cls[5:] }} <{{ cls }}>`{{ ', ' if not loop.last }}{% endfor %} (:ref:`C++ guide <dsp-classes-{{ category.slug }}>`)
 {% endif -%}
 {% if obj.requires_midi_device -%}
 :Availability: MIDI device only

@@ -29,6 +29,7 @@ CONSTRUCT_DSP() {
   ADD_DESCRIPTION("Divides the left signal by the right one and outputs the remainder, with the "
                   "sign of the left signal. Wraps phases and indexes. A divisor of 0 gives 0.");
   ADD_CATEGORY(pCategory::MATH);
+  ADD_DSP_CLASS(DSP::modulo);
   INLET_DOC(0, "left",
             "The value divided: a signal, or a number used while no signal is connected.",
             "any float");

@@ -41,6 +41,7 @@
 #include "sound/soundInterface.hpp"
 #include "system.hpp"
 #include "support/alloc_probe.hpp"
+#include "support/log_sink_mutex.hpp"
 #include "support/null_device.hpp"
 #include "support/timer_pacing.hpp"
 #include "sinks.hpp"
@@ -69,18 +70,18 @@ namespace {
     LogCapture& operator=(LogCapture&&) = delete;
 
     void AddMessage(const std::string& message) override {
-      const std::lock_guard<std::mutex> lock(mutex);
+      const std::lock_guard<TestHelpers::LogSinkMutex> lock(mutex);
       lines.push_back(message);
     }
     bool Saw(const std::string& needle) const {
-      const std::lock_guard<std::mutex> lock(mutex);
+      const std::lock_guard<TestHelpers::LogSinkMutex> lock(mutex);
       for (const std::string& line : lines) {
         if (line.find(needle) != std::string::npos) return true;
       }
       return false;
     }
 
-    mutable std::mutex mutex;
+    mutable TestHelpers::LogSinkMutex mutex; // not std::mutex: see log_sink_mutex.hpp (#1308)
     std::vector<std::string> lines;
   };
 

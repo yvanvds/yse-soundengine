@@ -3,8 +3,9 @@
 .. patcher-object:: .bag
 
 The left inlet takes the numbers, the right inlet says what to do with them:
-while the flag is non-zero, numbers are added; while it is 0, they are
-removed. The flag starts at 0, so set it before sending numbers. A float is truncated to an int on either inlet.
+while the flag is non-zero, numbers are added; while it is 0, they are removed.
+The flag starts at 0, so set it before sending numbers. A float is truncated to
+an int on either inlet.
 
 Adding and removing send nothing. A typical use is tracking held notes: add
 the pitch on note-on, remove it on note-off, and bang to get the notes still

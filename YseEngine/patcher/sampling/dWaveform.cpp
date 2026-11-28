@@ -174,6 +174,7 @@ CONSTRUCT_DSP() {
                   "shown, the selection, and mouse gestures that select, scroll, zoom or draw "
                   "into the samples. Sends the selection and links to other views.");
   ADD_CATEGORY(pCategory::SAMPLING);
+  ADD_DSP_CLASS(DSP::waveformView);
   const char* const messages =
       " Also takes the messages: 'mouse <x> <y> <state>', 'drag <x> <y>', 'mode', "
       "'mouseoutput', 'snap', 'unit', 'bpm', 'setbpm', 'line', 'undo', 'name' / 'set', "

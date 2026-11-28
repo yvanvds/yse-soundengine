@@ -38,12 +38,25 @@
 #include "../dsp/analysis/plotData.hpp"
 #include "../dsp/analysis/sampleCapture.hpp"
 #include "../dsp/analysis/scopeCapture.hpp"
+#include "../dsp/sampling/filePlaylist.hpp"
+#include "../dsp/sampling/fileRecorder.hpp"
+#include "../dsp/sampling/groovePlayer.hpp"
+#include "../dsp/sampling/sampleBuffer.hpp"
+#include "../dsp/sampling/tableLookup.hpp"
+#include "../dsp/sampling/timeStretch.hpp"
+#include "../dsp/sampling/waveReader.hpp"
+#include "../dsp/sampling/waveformView.hpp"
 #include "../dsp/analysis/spectrumAnalyzer.hpp"
+#include "../dsp/delay/pitchShifter.hpp"
+#include "../dsp/dynamics/lookaheadLimiter.hpp"
 #include "../dsp/operators/bitwise.hpp"
 #include "../dsp/operators/compare.hpp"
 #include "../dsp/operators/fold.hpp"
 #include "../dsp/operators/scale.hpp"
 #include "../dsp/operators/trig.hpp"
+#include "../dsp/routing/mixMatrix.hpp"
+#include "../dsp/spectral/stft.hpp"
+#include "../dsp/spectral/vectral.hpp"
 #include "../patcher/pEnums.h"
 #include "../synth/positionHandler.hpp"
 #include "../synth/positionHandlers.hpp"
@@ -458,6 +471,158 @@ namespace {
   // YseDspPlotFilter <-> plotData::FILTER
   YSE_ASSERT_ENUM(YSE_DSP_PLOT_FILTER_NONE, YSE::DSP::plotData::NONE);
   YSE_ASSERT_ENUM(YSE_DSP_PLOT_FILTER_ATODB, YSE::DSP::plotData::ATODB);
+
+  // The #1302 delay and dynamics enums. Neither engine enum has a count, so
+  // each value is asserted and the last one pinned.
+  // YseDspPitchQuality <-> pitchShifter::QUALITY
+  YSE_ASSERT_ENUM(YSE_DSP_PITCH_BASIC, YSE::DSP::pitchShifter::BASIC);
+  YSE_ASSERT_ENUM(YSE_DSP_PITCH_GOOD, YSE::DSP::pitchShifter::GOOD);
+  YSE_ASSERT_ENUM(YSE_DSP_PITCH_BETTER, YSE::DSP::pitchShifter::BETTER);
+  YSE_ASSERT_ENUM(YSE_DSP_PITCH_BEST, YSE::DSP::pitchShifter::BEST);
+  // YseDspLimiterMode <-> lookaheadLimiter::MODE
+  YSE_ASSERT_ENUM(YSE_DSP_LIMITER_LINEAR, YSE::DSP::lookaheadLimiter::LINEAR);
+  YSE_ASSERT_ENUM(YSE_DSP_LIMITER_EXPONENTIAL, YSE::DSP::lookaheadLimiter::EXPONENTIAL);
+
+  // The #1303 sample buffer and sampling enums. None has a count, so each
+  // value is asserted and the last one pinned.
+  // YseDspSampleWindow <-> SAMPLE_WINDOW
+  YSE_ASSERT_ENUM(YSE_DSP_WINDOW_TRIANGLE, YSE::DSP::SAMPLE_WINDOW::TRIANGLE);
+  YSE_ASSERT_ENUM(YSE_DSP_WINDOW_HAMMING, YSE::DSP::SAMPLE_WINDOW::HAMMING);
+  YSE_ASSERT_ENUM(YSE_DSP_WINDOW_HANNING, YSE::DSP::SAMPLE_WINDOW::HANNING);
+  YSE_ASSERT_ENUM(YSE_DSP_WINDOW_BLACKMAN, YSE::DSP::SAMPLE_WINDOW::BLACKMAN);
+  YSE_ASSERT_ENUM(YSE_DSP_WINDOW_WELCH, YSE::DSP::SAMPLE_WINDOW::WELCH);
+  YSE_ASSERT_ENUM(YSE_DSP_WINDOW_KAISER, YSE::DSP::SAMPLE_WINDOW::KAISER);
+  // YseDspSampleFile <-> SAMPLE_FILE
+  YSE_ASSERT_ENUM(YSE_DSP_SAMPLE_FILE_AUTO, YSE::DSP::SAMPLE_FILE::AUTO);
+  YSE_ASSERT_ENUM(YSE_DSP_SAMPLE_FILE_WAV, YSE::DSP::SAMPLE_FILE::WAV);
+  YSE_ASSERT_ENUM(YSE_DSP_SAMPLE_FILE_AIFF, YSE::DSP::SAMPLE_FILE::AIFF);
+  YSE_ASSERT_ENUM(YSE_DSP_SAMPLE_FILE_FLAC, YSE::DSP::SAMPLE_FILE::FLAC);
+  // YseDspGrooveLoop <-> GROOVE_LOOP
+  YSE_ASSERT_ENUM(YSE_DSP_GROOVE_LOOP_OFF, YSE::DSP::GROOVE_LOOP::OFF);
+  YSE_ASSERT_ENUM(YSE_DSP_GROOVE_LOOP_ON, YSE::DSP::GROOVE_LOOP::ON);
+  YSE_ASSERT_ENUM(YSE_DSP_GROOVE_LOOP_PENDULUM, YSE::DSP::GROOVE_LOOP::PENDULUM);
+  // YseDspTableInterp / Extend / Mode / Trigger <-> tableLookup's enums
+  YSE_ASSERT_ENUM(YSE_DSP_TABLE_INTERP_NONE, YSE::DSP::tableLookup::interpolation::NONE);
+  YSE_ASSERT_ENUM(YSE_DSP_TABLE_INTERP_LINEAR, YSE::DSP::tableLookup::interpolation::LINEAR);
+  YSE_ASSERT_ENUM(YSE_DSP_TABLE_INTERP_ROUND, YSE::DSP::tableLookup::interpolation::ROUND);
+  YSE_ASSERT_ENUM(YSE_DSP_TABLE_ZERO, YSE::DSP::tableLookup::outOfRange::ZERO);
+  YSE_ASSERT_ENUM(YSE_DSP_TABLE_EXTEND, YSE::DSP::tableLookup::outOfRange::EXTEND);
+  YSE_ASSERT_ENUM(YSE_DSP_TABLE_WRAP, YSE::DSP::tableLookup::outOfRange::WRAP);
+  YSE_ASSERT_ENUM(YSE_DSP_TABLE_HOLD, YSE::DSP::tableLookup::outOfRange::HOLD);
+  YSE_ASSERT_ENUM(YSE_DSP_TABLE_LOOKUP, YSE::DSP::tableLookup::inputMode::LOOKUP);
+  YSE_ASSERT_ENUM(YSE_DSP_TABLE_INCREMENT, YSE::DSP::tableLookup::inputMode::INCREMENT);
+  YSE_ASSERT_ENUM(YSE_DSP_TABLE_RANDOM, YSE::DSP::tableLookup::inputMode::RANDOM);
+  YSE_ASSERT_ENUM(YSE_DSP_TABLE_TRIGGER_RISING, YSE::DSP::tableLookup::triggerMode::RISING);
+  YSE_ASSERT_ENUM(YSE_DSP_TABLE_TRIGGER_CHANGE, YSE::DSP::tableLookup::triggerMode::CHANGE);
+  // YseDspWaveInterp <-> waveReader::interpolation
+  YSE_ASSERT_ENUM(YSE_DSP_WAVE_INTERP_NONE, YSE::DSP::waveReader::interpolation::NONE);
+  YSE_ASSERT_ENUM(YSE_DSP_WAVE_INTERP_LINEAR, YSE::DSP::waveReader::interpolation::LINEAR);
+  YSE_ASSERT_ENUM(YSE_DSP_WAVE_INTERP_LINEAR_LOW, YSE::DSP::waveReader::interpolation::LINEAR_LOW);
+  YSE_ASSERT_ENUM(YSE_DSP_WAVE_INTERP_COSINE, YSE::DSP::waveReader::interpolation::COSINE);
+  YSE_ASSERT_ENUM(YSE_DSP_WAVE_INTERP_CUBIC, YSE::DSP::waveReader::interpolation::CUBIC);
+  YSE_ASSERT_ENUM(YSE_DSP_WAVE_INTERP_SPLINE, YSE::DSP::waveReader::interpolation::SPLINE);
+  YSE_ASSERT_ENUM(YSE_DSP_WAVE_INTERP_HERMITE, YSE::DSP::waveReader::interpolation::HERMITE);
+  // YseDspStretchQuality / Mode / MarkerError <-> timeStretch's enums
+  YSE_ASSERT_ENUM(YSE_DSP_STRETCH_BASIC, YSE::DSP::timeStretch::BASIC);
+  YSE_ASSERT_ENUM(YSE_DSP_STRETCH_GOOD, YSE::DSP::timeStretch::GOOD);
+  YSE_ASSERT_ENUM(YSE_DSP_STRETCH_BETTER, YSE::DSP::timeStretch::BETTER);
+  YSE_ASSERT_ENUM(YSE_DSP_STRETCH_BEST, YSE::DSP::timeStretch::BEST);
+  YSE_ASSERT_ENUM(YSE_DSP_STRETCH_MODE_BASIC, YSE::DSP::timeStretch::MODE_BASIC);
+  YSE_ASSERT_ENUM(YSE_DSP_STRETCH_MONOPHONIC, YSE::DSP::timeStretch::MONOPHONIC);
+  YSE_ASSERT_ENUM(YSE_DSP_STRETCH_RHYTHMIC, YSE::DSP::timeStretch::RHYTHMIC);
+  YSE_ASSERT_ENUM(YSE_DSP_STRETCH_GENERAL, YSE::DSP::timeStretch::GENERAL);
+  YSE_ASSERT_ENUM(YSE_DSP_STRETCH_POLYPHONIC, YSE::DSP::timeStretch::POLYPHONIC);
+  YSE_ASSERT_ENUM(YSE_DSP_STRETCH_PADS, YSE::DSP::timeStretch::PADS);
+  YSE_ASSERT_ENUM(YSE_DSP_STRETCH_EXTREME, YSE::DSP::timeStretch::EXTREME);
+  YSE_ASSERT_ENUM(YSE_DSP_STRETCH_EFFICIENT, YSE::DSP::timeStretch::EFFICIENT);
+  YSE_ASSERT_ENUM(YSE_DSP_MARKERS_OK, YSE::DSP::timeStretch::MARKERS_OK);
+  YSE_ASSERT_ENUM(YSE_DSP_MARKER_NOT_FINITE, YSE::DSP::timeStretch::MARKER_NOT_FINITE);
+  YSE_ASSERT_ENUM(YSE_DSP_MARKER_NEGATIVE, YSE::DSP::timeStretch::MARKER_NEGATIVE);
+  YSE_ASSERT_ENUM(YSE_DSP_MARKER_SOURCE_ORDER, YSE::DSP::timeStretch::MARKER_SOURCE_ORDER);
+  YSE_ASSERT_ENUM(YSE_DSP_MARKER_DESTINATION_ORDER,
+                  YSE::DSP::timeStretch::MARKER_DESTINATION_ORDER);
+  YSE_ASSERT_ENUM(YSE_DSP_MARKER_STRETCH, YSE::DSP::timeStretch::MARKER_STRETCH);
+  YSE_ASSERT_ENUM(YSE_DSP_MARKER_PITCH, YSE::DSP::timeStretch::MARKER_PITCH);
+  // YseDspWaveform* <-> waveformView's enums
+  YSE_ASSERT_ENUM(YSE_DSP_WAVEFORM_NONE, YSE::DSP::waveformView::NONE);
+  YSE_ASSERT_ENUM(YSE_DSP_WAVEFORM_SELECT, YSE::DSP::waveformView::SELECT);
+  YSE_ASSERT_ENUM(YSE_DSP_WAVEFORM_LOOP, YSE::DSP::waveformView::LOOP);
+  YSE_ASSERT_ENUM(YSE_DSP_WAVEFORM_MOVE, YSE::DSP::waveformView::MOVE);
+  YSE_ASSERT_ENUM(YSE_DSP_WAVEFORM_DRAW, YSE::DSP::waveformView::DRAW);
+  YSE_ASSERT_ENUM(YSE_DSP_WAVEFORM_OUTPUT_NONE, YSE::DSP::waveformView::OUTPUT_NONE);
+  YSE_ASSERT_ENUM(YSE_DSP_WAVEFORM_OUTPUT_DOWN, YSE::DSP::waveformView::OUTPUT_DOWN);
+  YSE_ASSERT_ENUM(YSE_DSP_WAVEFORM_OUTPUT_UP, YSE::DSP::waveformView::OUTPUT_UP);
+  YSE_ASSERT_ENUM(YSE_DSP_WAVEFORM_OUTPUT_DOWNUP, YSE::DSP::waveformView::OUTPUT_DOWNUP);
+  YSE_ASSERT_ENUM(YSE_DSP_WAVEFORM_OUTPUT_CONTINUOUS, YSE::DSP::waveformView::OUTPUT_CONTINUOUS);
+  YSE_ASSERT_ENUM(YSE_DSP_WAVEFORM_SNAP_NONE, YSE::DSP::waveformView::SNAP_NONE);
+  YSE_ASSERT_ENUM(YSE_DSP_WAVEFORM_SNAP_GRID, YSE::DSP::waveformView::SNAP_GRID);
+  YSE_ASSERT_ENUM(YSE_DSP_WAVEFORM_SNAP_TICK, YSE::DSP::waveformView::SNAP_TICK);
+  YSE_ASSERT_ENUM(YSE_DSP_WAVEFORM_SNAP_ZERO, YSE::DSP::waveformView::SNAP_ZERO);
+  YSE_ASSERT_ENUM(YSE_DSP_WAVEFORM_MS, YSE::DSP::waveformView::MS);
+  YSE_ASSERT_ENUM(YSE_DSP_WAVEFORM_SAMPLES, YSE::DSP::waveformView::SAMPLES);
+  YSE_ASSERT_ENUM(YSE_DSP_WAVEFORM_PHASE, YSE::DSP::waveformView::PHASE);
+  YSE_ASSERT_ENUM(YSE_DSP_WAVEFORM_BPM, YSE::DSP::waveformView::BPM);
+  YSE_ASSERT_ENUM(YSE_DSP_WAVEFORM_UP, YSE::DSP::waveformView::UP);
+  YSE_ASSERT_ENUM(YSE_DSP_WAVEFORM_DOWN, YSE::DSP::waveformView::DOWN);
+  YSE_ASSERT_ENUM(YSE_DSP_WAVEFORM_DRAG, YSE::DSP::waveformView::DRAG);
+  // YseDspFileTaskState is owned by the C API (yse_dsp_streaming.h, #1304):
+  // nothing in the engine to mirror, so its values are pinned as published.
+  static_assert(YSE_DSP_FILE_TASK_UNKNOWN == 0 && YSE_DSP_FILE_TASK_PENDING == 1 &&
+                    YSE_DSP_FILE_TASK_DONE == 2 && YSE_DSP_FILE_TASK_FAILED == 3,
+                "C ABI drift: YseDspFileTaskState values are published; never renumber them");
+  // YseDspPlaylistSetting <-> filePlaylist::SETTING, its count included
+  YSE_ASSERT_ENUM(YSE_DSP_PLAYLIST_LOOP, YSE::DSP::filePlaylist::LOOP);
+  YSE_ASSERT_ENUM(YSE_DSP_PLAYLIST_SPEED, YSE::DSP::filePlaylist::SPEED);
+  YSE_ASSERT_ENUM(YSE_DSP_PLAYLIST_PITCHSHIFT, YSE::DSP::filePlaylist::PITCHSHIFT);
+  YSE_ASSERT_ENUM(YSE_DSP_PLAYLIST_PITCHSHIFTCENT, YSE::DSP::filePlaylist::PITCHSHIFTCENT);
+  YSE_ASSERT_ENUM(YSE_DSP_PLAYLIST_TIMESTRETCH, YSE::DSP::filePlaylist::TIMESTRETCH);
+  YSE_ASSERT_ENUM(YSE_DSP_PLAYLIST_QUALITY, YSE::DSP::filePlaylist::QUALITY);
+  YSE_ASSERT_ENUM(YSE_DSP_PLAYLIST_SETTINGS, YSE::DSP::filePlaylist::SETTINGS);
+  YSE_ASSERT_ENUM_COUNT(YSE::DSP::filePlaylist::SETTINGS, YSE_DSP_PLAYLIST_QUALITY);
+  // YseDspRecorder* <-> fileRecorder's enums
+  YSE_ASSERT_ENUM(YSE_DSP_RECORDER_FILE_AUTO, YSE::DSP::fileRecorder::FILE_TYPE::AUTO);
+  YSE_ASSERT_ENUM(YSE_DSP_RECORDER_FILE_AIFF, YSE::DSP::fileRecorder::FILE_TYPE::AIFF);
+  YSE_ASSERT_ENUM(YSE_DSP_RECORDER_FILE_WAV, YSE::DSP::fileRecorder::FILE_TYPE::WAV);
+  YSE_ASSERT_ENUM(YSE_DSP_RECORDER_FILE_FLAC, YSE::DSP::fileRecorder::FILE_TYPE::FLAC);
+  YSE_ASSERT_ENUM(YSE_DSP_RECORDER_FILE_OGG, YSE::DSP::fileRecorder::FILE_TYPE::OGG);
+  YSE_ASSERT_ENUM(YSE_DSP_RECORDER_FILE_AU, YSE::DSP::fileRecorder::FILE_TYPE::AU);
+  YSE_ASSERT_ENUM(YSE_DSP_RECORDER_FILE_CAF, YSE::DSP::fileRecorder::FILE_TYPE::CAF);
+  YSE_ASSERT_ENUM(YSE_DSP_RECORDER_FILE_W64, YSE::DSP::fileRecorder::FILE_TYPE::W64);
+  YSE_ASSERT_ENUM(YSE_DSP_RECORDER_FILE_RAW, YSE::DSP::fileRecorder::FILE_TYPE::RAW);
+  YSE_ASSERT_ENUM(YSE_DSP_RECORDER_INT8, YSE::DSP::fileRecorder::SAMPLE_TYPE::INT8);
+  YSE_ASSERT_ENUM(YSE_DSP_RECORDER_INT16, YSE::DSP::fileRecorder::SAMPLE_TYPE::INT16);
+  YSE_ASSERT_ENUM(YSE_DSP_RECORDER_INT24, YSE::DSP::fileRecorder::SAMPLE_TYPE::INT24);
+  YSE_ASSERT_ENUM(YSE_DSP_RECORDER_INT32, YSE::DSP::fileRecorder::SAMPLE_TYPE::INT32);
+  YSE_ASSERT_ENUM(YSE_DSP_RECORDER_FLOAT32, YSE::DSP::fileRecorder::SAMPLE_TYPE::FLOAT32);
+  YSE_ASSERT_ENUM(YSE_DSP_RECORDER_FLOAT64, YSE::DSP::fileRecorder::SAMPLE_TYPE::FLOAT64);
+  YSE_ASSERT_ENUM(YSE_DSP_RECORDER_MULAW, YSE::DSP::fileRecorder::SAMPLE_TYPE::MULAW);
+  YSE_ASSERT_ENUM(YSE_DSP_RECORDER_ALAW, YSE::DSP::fileRecorder::SAMPLE_TYPE::ALAW);
+  YSE_ASSERT_ENUM(YSE_DSP_RECORDER_DITHER_OFF, YSE::DSP::fileRecorder::DITHER::OFF);
+  YSE_ASSERT_ENUM(YSE_DSP_RECORDER_DITHER_TRIANGULAR, YSE::DSP::fileRecorder::DITHER::TRIANGULAR);
+  YSE_ASSERT_ENUM(YSE_DSP_RECORDER_DITHER_NOISE_SHAPED,
+                  YSE::DSP::fileRecorder::DITHER::NOISE_SHAPED);
+  YSE_ASSERT_ENUM(YSE_DSP_RECORDER_ROUND, YSE::DSP::fileRecorder::QUANTIZE::ROUND);
+  YSE_ASSERT_ENUM(YSE_DSP_RECORDER_FLOOR, YSE::DSP::fileRecorder::QUANTIZE::FLOOR);
+
+  // The #1305 routing and spectral enums. mixMatrix's exclusive modes are
+  // constants, not an enum, and neither engine enum has a count, so the last
+  // value is pinned and a value appended there is caught by review, not by
+  // the build.
+  // YseDspMixExclusive <-> mixMatrix::EXCLUSIVE_*
+  YSE_ASSERT_ENUM(YSE_DSP_MIX_EXCLUSIVE_OFF, YSE::DSP::mixMatrix::EXCLUSIVE_OFF);
+  YSE_ASSERT_ENUM(YSE_DSP_MIX_EXCLUSIVE_INPUTS, YSE::DSP::mixMatrix::EXCLUSIVE_INPUTS);
+  YSE_ASSERT_ENUM(YSE_DSP_MIX_EXCLUSIVE_OUTPUTS, YSE::DSP::mixMatrix::EXCLUSIVE_OUTPUTS);
+  YSE_ASSERT_ENUM(YSE_DSP_MIX_EXCLUSIVE_BOTH, YSE::DSP::mixMatrix::EXCLUSIVE_BOTH);
+  // YseDspStftWindow <-> stftWindow::TYPE
+  YSE_ASSERT_ENUM(YSE_DSP_STFT_SQUARE, YSE::DSP::stftWindow::SQUARE);
+  YSE_ASSERT_ENUM(YSE_DSP_STFT_TRIANGLE, YSE::DSP::stftWindow::TRIANGLE);
+  YSE_ASSERT_ENUM(YSE_DSP_STFT_HANNING, YSE::DSP::stftWindow::HANNING);
+  YSE_ASSERT_ENUM(YSE_DSP_STFT_HAMMING, YSE::DSP::stftWindow::HAMMING);
+  YSE_ASSERT_ENUM(YSE_DSP_STFT_BLACKMAN, YSE::DSP::stftWindow::BLACKMAN);
+  // YseDspVectralMode <-> vectral::MODE
+  YSE_ASSERT_ENUM(YSE_DSP_VECTRAL_RAMPSMOOTH, YSE::DSP::vectral::RAMPSMOOTH);
+  YSE_ASSERT_ENUM(YSE_DSP_VECTRAL_SLIDE, YSE::DSP::vectral::SLIDE);
+  YSE_ASSERT_ENUM(YSE_DSP_VECTRAL_DELTACLIP, YSE::DSP::vectral::DELTACLIP);
 
 #undef YSE_ASSERT_ENUM_COUNT
 #undef YSE_ASSERT_ENUM

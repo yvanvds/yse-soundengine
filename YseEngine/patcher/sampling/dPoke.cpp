@@ -58,6 +58,7 @@ CONSTRUCT_DSP() {
   ADD_DESCRIPTION("Writes a signal into a named sample buffer, each sample at the index a second "
                   "signal gives. An index of -1 writes nothing.");
   ADD_CATEGORY(pCategory::SAMPLING);
+  ADD_DSP_CLASS(DSP::sampleIndexWriter);
   INLET_DOC(0, "value",
             "The values to write: a signal, or a number used while no signal is connected. A "
             "list 'value index [channel]' writes one value at once. 'set <name>' switches to "

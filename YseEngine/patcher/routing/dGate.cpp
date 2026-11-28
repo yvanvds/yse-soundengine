@@ -15,6 +15,7 @@ CONSTRUCT_DSP() {
                   "to none; the other outlets carry silence. Switches hard, or crossfades over "
                   "a ramp time to avoid clicks.");
   ADD_CATEGORY(pCategory::ROUTING);
+  ADD_DSP_CLASS(DSP::signalSelector);
   PARAM_DOC("arguments", "1 0",
             "The number of outlets (1-128) and the outlet open at the start (0 closes them "
             "all), with 'ramptime <ms>' and 'stepmode <0|1>' among them ('~gate 4 1 ramptime "

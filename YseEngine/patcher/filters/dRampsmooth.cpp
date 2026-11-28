@@ -60,6 +60,7 @@ CONSTRUCT_DSP() {
                   "rampDown samples when falling. For declicking and parameter smoothing. A "
                   "ramp of 1 passes the signal through.");
   ADD_CATEGORY(pCategory::FILTER);
+  ADD_DSP_CLASS(DSP::rampSmooth);
   INLET_DOC(0, "in",
             "The signal to smooth (unconnected reads 0). 'ramp <n>' sets both lengths, "
             "'rampup <n>' and 'rampdown <n>' one each; a number, or a list of up to two numbers "

@@ -66,8 +66,10 @@
   Not mirrored: the float-setting helpers the patcher uses (scopeCapture::Size
   / Period / Trigger, spectrumAnalyzer::Size / Mode, plotData::Points / Plots
   / FrameSize); the C setters take integers and enums and clamp the same way.
-  plotData's sample-buffer call reads a shared sample buffer, whose C surface
-  comes with #1303.
+
+  plotData's sample-buffer frame (yse_dsp_plot_data_process_buffer, #1303)
+  reads a shared sample buffer through a sample reader handle of
+  yse_dsp_sample_buffer.h, which the call pins and holds nothing of.
 */
 
 #ifndef YSE_C_DSP_ANALYSIS_H_INCLUDED
@@ -681,8 +683,10 @@ YSE_C_API float yse_dsp_plot_data_get_y_origin(YseDspProcessor* p, unsigned int 
 YSE_C_API void yse_dsp_plot_data_set_filter(YseDspProcessor* p, unsigned int plot,
                                             YseDspPlotFilter filter);
 YSE_C_API YseDspPlotFilter yse_dsp_plot_data_get_filter(YseDspProcessor* p, unsigned int plot);
-/** The region the engine's sample-buffer call reads for subplot `plot`
-   (kept for when that call has a C surface, #1303). */
+/** The region yse_dsp_plot_data_process_buffer reads for subplot `plot`:
+   `channel` from `start_ms`, up to `end_ms` when it is past the start, else
+   to the end of the buffer, at the buffer's own rate. Applies from the next
+   buffer frame. */
 YSE_C_API void yse_dsp_plot_data_set_region(YseDspProcessor* p, unsigned int plot,
                                             unsigned int channel, float start_ms, float end_ms);
 YSE_C_API unsigned int yse_dsp_plot_data_get_region_channel(YseDspProcessor* p, unsigned int plot);
@@ -692,6 +696,15 @@ YSE_C_API float yse_dsp_plot_data_get_region_end(YseDspProcessor* p, unsigned in
    for a refused handle, a NULL `in` or a plot past get_plots. */
 YSE_C_API unsigned int yse_dsp_plot_data_process(YseDspProcessor* p, unsigned int plot,
                                                  const float* in, unsigned int length);
+/** Runs `samples` samples of subplot `plot`'s frame clock, reading its
+   region of the buffer `reader` (a sample reader, yse_dsp_sample_buffer.h)
+   into its values when a frame is due. The buffer is pinned once per
+   128-sample block. An empty or unbound buffer, or a channel it lacks, reads
+   0. Analysing thread: no allocation, no lock. Returns `samples`, or 0 for a
+   refused handle or reader or a plot past get_plots. */
+YSE_C_API unsigned int yse_dsp_plot_data_process_buffer(YseDspProcessor* p, unsigned int plot,
+                                                        YseDspProcessor* reader,
+                                                        unsigned int samples);
 /** Drops subplot `plot`'s signal frame being collected. */
 YSE_C_API void yse_dsp_plot_data_restart(YseDspProcessor* p, unsigned int plot);
 /** Publishes the subplots when anything changed since the last publish.

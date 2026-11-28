@@ -121,6 +121,7 @@ CONSTRUCT_DSP() {
                   "their zeroes, poles and gains, and turns moved poles and zeroes back into "
                   "coefficients. A host draws the plane; the sections are saved with the patch.");
   ADD_CATEGORY(pCategory::FILTER);
+  ADD_DSP_CLASS(DSP::zPlane);
   INLET_DOC(0, "in",
             "Bang: send the coefficients, zeroes, poles and gains. A number: a0 of the first "
             "section. A list of numbers: a cascade, five coefficients per section. 'zero <index> "

@@ -47,6 +47,7 @@ CONSTRUCT_DSP() {
                   "in each block, a rough measure of noisiness or pitch, and a click on every "
                   "crossing.");
   ADD_CATEGORY(pCategory::ANALYSIS);
+  ADD_DSP_CLASS(DSP::zeroCrossing);
   INLET_DOC(0, "in",
             "The input: a signal, or a number used while no signal is connected. 'set "
             "<volume>' sets the height of the clicks.",

@@ -16,18 +16,21 @@ dAbs::dAbs() {
   Document("Outputs the absolute value of the input: negative samples are made positive. A "
            "full-wave rectifier.",
            kSignalIn, "any float", "The absolute value of the input.", ">= 0");
+  ADD_DSP_CLASS(DSP::abs);
 }
 
 dSqrt::dSqrt() {
   Document("Outputs the square root of the input. Negative input gives 0, so no NaN reaches the "
            "graph.",
            kSignalIn, ">= 0 (below gives 0)", "The square root of the input.", ">= 0");
+  ADD_DSP_CLASS(DSP::sqrt);
 }
 
 dTrunc::dTrunc() {
   Document("Outputs the input without its fractional part, rounding toward zero: 1.7 gives 1 "
            "and -1.7 gives -1.",
            kSignalIn, "any float", "The input truncated toward zero.", "any whole number");
+  ADD_DSP_CLASS(DSP::trunc);
 }
 
 // ─── ~pow ─────────────────────────────────────────────────────────────────────
@@ -59,6 +62,7 @@ CONSTRUCT_DSP() {
                   "order is the reverse of .pow. A base of 0 or below, or a result too large for "
                   "a float, gives 0.");
   ADD_CATEGORY(pCategory::MATH);
+  ADD_DSP_CLASS(DSP::pow);
   INLET_DOC(0, "exponent", "The exponent: a signal, or a number used while no signal is connected.",
             "any float");
   INLET_DOC(1, "base", "The base: a signal, or a number used while no signal is connected.",
@@ -124,6 +128,7 @@ CONSTRUCT_DSP() {
                   "of 0 or below gives 0, so no NaN or infinity reaches the graph; a base of 0 or "
                   "below, or of 1, falls back to the natural logarithm.");
   ADD_CATEGORY(pCategory::MATH);
+  ADD_DSP_CLASS(DSP::log);
   INLET_DOC(0, "in", kSignalIn, "> 0 (0 and below give 0)");
   INLET_DOC(1, "base", "The base: a signal, or a number used while no signal is connected.",
             "> 0, not 1");
@@ -190,6 +195,7 @@ CONSTRUCT_DSP() {
                   "to whole numbers. Rounds to the nearest multiple (halfway values away from "
                   "zero), or down with 'nearest 0'. A step of 0 passes the input through.");
   ADD_CATEGORY(pCategory::MATH);
+  ADD_DSP_CLASS(DSP::round);
   INLET_DOC(0, "in",
             "The input: a signal, or a number used while no signal is connected. 'nearest 1' "
             "rounds to the nearest multiple, 'nearest 0' rounds down.",

@@ -157,9 +157,10 @@ messages to the left inlet (not saved):
 
 The rightmost outlet sends the deepest gain reduction since the last report,
 in dB, read at the end of each audio block: 0 when nothing was compressed, -6
-when the signal was halved. The noise gate counts as gain reduction too. ``meterdata`` asks for one report after the next
-block, even with the meters off. An unconnected left or middle inlet reads the
-last number sent to it, else 0.
+when the signal was halved. The noise gate counts as gain reduction too.
+``meterdata`` asks for one report after the next block, even with the meters
+off. An unconnected left or middle inlet reads the last number sent to it,
+else 0.
 
 .. code-block:: text
 
@@ -234,8 +235,8 @@ The slider has ``size`` steps, 158 by default: positions 0 to 157. Position 0
 is silence. Above it the taper is logarithmic: the gain at position ``p`` is
 ``scale * inc ^ (p - size)``, so each step multiplies the gain by ``inc``.
 With the defaults (``scale`` 7.94321, ``inc`` 1.071519) a step is 0.6 dB and
-ten steps are 6 dB, position 128 is unity gain, position 1 is 75.6 dB below
-127, and the top position, 157, is 17.4 dB above unity. The arguments are
+ten steps are 6 dB, position 128 is unity gain, position 1 is 76.2 dB below
+unity, and the top position, 157, is 17.4 dB above unity. The arguments are
 ``interp``, ``size``, ``scale`` and ``inc``, in that order; the words
 ``interp``, ``size``, ``scale`` and ``inc`` followed by a number change them
 while it plays, but are not saved. A position above a new, smaller size moves

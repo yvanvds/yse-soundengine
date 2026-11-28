@@ -50,6 +50,7 @@ CONSTRUCT_DSP() {
   ADD_DESCRIPTION("Normalizes a signal: scales it by a target amplitude divided by the largest "
                   "input amplitude so far, for level matching.");
   ADD_CATEGORY(pCategory::DYNAMICS);
+  ADD_DSP_CLASS(DSP::normalize);
   INLET_DOC(0, "in",
             "The signal to normalize (unconnected reads 0). A number sets the peak, the "
             "largest input amplitude so far. 'reset' sets the peak to 0.000001, 'reset <peak>' "

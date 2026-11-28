@@ -62,6 +62,7 @@ CONSTRUCT_DSP() {
                   "high threshold until it falls to the low one, and 0 otherwise. A gate that "
                   "does not chatter on a noisy signal.");
   ADD_CATEGORY(pCategory::ANALYSIS);
+  ADD_DSP_CLASS(DSP::schmittTrigger);
   INLET_DOC(0, "in",
             "The input: a signal, or a number used while no signal is connected. A list of two "
             "numbers (low, high) sets the thresholds the other inlets read.",

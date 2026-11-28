@@ -40,6 +40,7 @@
 #include "patcher/sampling/dStretch.h"
 #include "support/alloc_probe.hpp"
 #include "support/audio_helpers.hpp"
+#include "support/log_sink_mutex.hpp"
 #include "pool_blocker.hpp"
 #include "sinks.hpp"
 
@@ -203,20 +204,20 @@ namespace {
     LogCapture(LogCapture&&) = delete;
     LogCapture& operator=(LogCapture&&) = delete;
     void AddMessage(const std::string& message) override {
-      const std::lock_guard<std::mutex> lock(mutex);
+      const std::lock_guard<TestHelpers::LogSinkMutex> lock(mutex);
       lines.push_back(message);
     }
     bool Saw(const std::string& a, const std::string& b = std::string()) const {
-      const std::lock_guard<std::mutex> lock(mutex);
+      const std::lock_guard<TestHelpers::LogSinkMutex> lock(mutex);
       for (const std::string& line : lines)
         if (line.find(a) != std::string::npos && line.find(b) != std::string::npos) return true;
       return false;
     }
     void Clear() {
-      const std::lock_guard<std::mutex> lock(mutex);
+      const std::lock_guard<TestHelpers::LogSinkMutex> lock(mutex);
       lines.clear();
     }
-    mutable std::mutex mutex;
+    mutable TestHelpers::LogSinkMutex mutex; // not std::mutex: see log_sink_mutex.hpp (#1308)
     std::vector<std::string> lines;
   };
 

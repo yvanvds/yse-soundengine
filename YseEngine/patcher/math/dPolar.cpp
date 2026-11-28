@@ -86,6 +86,7 @@ dCarToPol::dCarToPol() {
            "magnitude", "The distance of (real, imaginary) from the origin.", "0 or higher",
            "phase", "The angle of (real, imaginary) in radians, from the positive real axis.",
            "-pi to pi", "Imaginary part used while no signal is connected to the right inlet.");
+  ADD_DSP_CLASS(DSP::cartToPolar);
 }
 
 dPolToCar::dPolToCar() {
@@ -99,6 +100,7 @@ dPolToCar::dPolToCar() {
            "The real part: magnitude times the cosine of the phase.", "any float", "imaginary",
            "The imaginary part: magnitude times the sine of the phase.", "any float",
            "Phase in radians used while no signal is connected to the right inlet.");
+  ADD_DSP_CLASS(DSP::polarToCart);
 }
 
 dPhaseWrap::dPhaseWrap() {
@@ -106,4 +108,5 @@ dPhaseWrap::dPhaseWrap() {
            "turns. Use it on a phase difference or an accumulated phase.",
            "An angle in radians: a signal, or a number used while no signal is connected.",
            "any float", "The input wrapped into -pi to pi; pi itself gives -pi.", "-pi to pi");
+  ADD_DSP_CLASS(DSP::phaseWrap);
 }

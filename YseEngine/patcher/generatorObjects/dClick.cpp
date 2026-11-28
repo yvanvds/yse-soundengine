@@ -26,6 +26,7 @@ CONSTRUCT_DSP() {
   ADD_DESCRIPTION("Outputs an impulse, or a short stored waveform, each time it is banged: an "
                   "excitation for filters and resonators such as a Karplus-Strong string.");
   ADD_CATEGORY(pCategory::OSC);
+  ADD_DSP_CLASS(DSP::click);
   INLET_DOC(0, "trigger",
             "A bang plays the waveform once; a number plays it scaled by that number; "
             "'set <values...>' stores a new waveform of up to 256 values ('set' alone is the "

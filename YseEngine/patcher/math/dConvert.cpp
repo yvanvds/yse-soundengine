@@ -94,6 +94,7 @@ dMtof::dMtof() {
            "A MIDI note number, fractions allowed: a signal, or a number used while no signal "
            "is connected. 'base <Hz>' and 'ref <note>' retune.",
            "any float", "The frequency of the note. Never NaN or infinity.", "0 Hz or higher");
+  ADD_DSP_CLASS(DSP::midiToFreq);
 }
 
 dFtom::dFtom() {
@@ -103,6 +104,7 @@ dFtom::dFtom() {
            "'base <Hz>' and 'ref <note>' retune.",
            "any float", "The MIDI note number, with fractions. Never NaN or infinity.",
            "-1500 or higher");
+  ADD_DSP_CLASS(DSP::freqToMidi);
 }
 
 // ─── ~atodb ~dbtoa ────────────────────────────────────────────────────────────
@@ -116,12 +118,14 @@ dAtoDb::dAtoDb() {
   Document("Converts a linear amplitude to decibels full scale at signal rate: 1 is 0 dB, 0.5 is "
            "about -6 dB. The sign is ignored, and 0 gives -999 dB.",
            kConvertSignalIn, "any float", "The level in dB.", "-999 dB or higher");
+  ADD_DSP_CLASS(DSP::ampToDb);
 }
 
 dDbtoA::dDbtoA() {
   Document("Converts decibels full scale to a linear amplitude at signal rate: 0 dB is 1, -6 dB "
            "about 0.5. -999 dB or less gives 0.",
            kConvertSignalIn, "any float in dB", "The linear amplitude.", "0 or higher");
+  ADD_DSP_CLASS(DSP::dbToAmp);
 }
 
 // ─── ~mstosamps ~sampstoms ────────────────────────────────────────────────────
@@ -201,6 +205,7 @@ dMsToSamps::dMsToSamps() {
            "Milliseconds: a signal, or a number used while no signal is connected. A number or "
            "list is also converted to the right outlet.",
            "The time in samples.", "Numbers and lists in, converted to samples.");
+  ADD_DSP_CLASS(DSP::msToSamples);
 }
 
 dSampsToMs::dSampsToMs() {
@@ -209,4 +214,5 @@ dSampsToMs::dSampsToMs() {
            "Samples: a signal, or a number used while no signal is connected. A number or list "
            "is also converted to the right outlet.",
            "The time in milliseconds.", "Numbers and lists in, converted to milliseconds.");
+  ADD_DSP_CLASS(DSP::samplesToMs);
 }

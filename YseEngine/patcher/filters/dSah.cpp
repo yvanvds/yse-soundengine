@@ -71,6 +71,7 @@ CONSTRUCT_DSP() {
                   "value until the next trigger: classic sample-and-hold modulation, or latching "
                   "one value per step of a ~phasor.");
   ADD_CATEGORY(pCategory::FILTER);
+  ADD_DSP_CLASS(DSP::sampleHold);
   INLET_DOC(0, "in",
             "The signal to sample (unconnected, the last number sent here, 0 at first). "
             "'thresh <x>' sets the threshold; 'triggermode <0-6>' (0 rising above the "

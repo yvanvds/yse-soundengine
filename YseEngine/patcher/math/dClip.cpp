@@ -31,6 +31,7 @@ CONSTRUCT_DSP() {
   ADD_DESCRIPTION("Hard clipper: limits every sample of an audio signal to the range low to "
                   "high. Use it to tame stray peaks, or as a distortion stage.");
   ADD_CATEGORY(pCategory::MATH);
+  ADD_DSP_CLASS(DSP::clip);
   INLET_DOC(0, "in", "Audio signal.", "any float");
   INLET_DOC(1, "low", "Lower limit, as an int or a float.", "any float");
   INLET_DOC(2, "high", "Upper limit, as an int or a float.", "any float");

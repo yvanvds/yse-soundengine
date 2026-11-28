@@ -60,6 +60,7 @@ CONSTRUCT_DSP() {
                   "signal read per sample: every frequency passes, only the phase changes. For "
                   "reverb diffusers and phase smearing.");
   ADD_CATEGORY(pCategory::FILTER);
+  ADD_DSP_CLASS(DSP::allpass);
   INLET_DOC(0, "in",
             "The signal to filter (unconnected reads 0). 'clear' silences the delay lines; a "
             "list of up to two numbers (delay in ms, gain) sets the numbers the other inlets "

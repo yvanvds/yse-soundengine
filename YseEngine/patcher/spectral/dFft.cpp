@@ -109,6 +109,7 @@ CONSTRUCT_DSP() {
                   "size samples, one bin per sample, as real and imaginary signals with the bin "
                   "index on the sync outlet.");
   ADD_CATEGORY(pCategory::SPECTRAL);
+  ADD_DSP_CLASS(DSP::streamingFft);
   INLET_DOC(0, "real",
             "The signal to transform (its real part). A signal; unconnected, the last number "
             "sent here (0). Also takes 'phase <n>' or 'offset <n>': a new offset in samples, "
@@ -213,6 +214,7 @@ CONSTRUCT_DSP() {
                   "and put out over the next size samples, as real and imaginary signals. "
                   "Resynthesises what ~fft takes apart.");
   ADD_CATEGORY(pCategory::SPECTRAL);
+  ADD_DSP_CLASS(DSP::streamingInverseFft);
   INLET_DOC(0, "real",
             "The real part of the bins, bin k at sample k of a frame. A signal; unconnected, "
             "the last number sent here (0). Also takes 'phase <n>' or 'offset <n>': a new "

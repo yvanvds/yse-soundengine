@@ -1,5 +1,6 @@
 #include "yse_c/yse_dsp_analysis.h"
 #include "yse_dsp_processor_internal.hpp"
+#include "yse_dsp_sample_buffer_internal.hpp"
 
 #include "../dsp/analysis/direction.hpp"
 #include "../dsp/analysis/edgeDetector.hpp"
@@ -27,6 +28,7 @@
 
 namespace {
   namespace DSP = YSE::DSP;
+  using yse_c::processor::at;
   using yse_c::processor::blocks;
   using yse_c::processor::drive;
   using yse_c::processor::emit;
@@ -35,7 +37,8 @@ namespace {
   using yse_c::processor::in_enum;
   using yse_c::processor::make;
   using yse_c::processor::object;
-  using yse_c::processor::one_signal;
+  using yse_c::processor::one;
+  using yse_c::processor::plain;
   using yse_c::processor::query;
   using yse_c::processor::set_list;
   using yse_c::processor::stage;
@@ -169,30 +172,12 @@ namespace {
 
   // ── Helpers ──────────────────────────────────────────────────────────
 
-  // An optional host array at `offset`; NULL stays NULL.
-  template <typename T> T* at(T* array, unsigned offset) noexcept {
-    return array != nullptr ? array + offset : nullptr;
-  }
-
   // Append one report to an optional host array of `capacity` entries: the
   // count always grows, the array only while it has room.
   template <typename T>
   void record(unsigned& count, T* array, unsigned capacity, T value) noexcept {
     const unsigned slot = count++;
     if (array != nullptr && slot < capacity) array[slot] = value;
-  }
-
-  // One sample through the handle's process(), 0 if `p` is not an H.
-  template <typename H> float one(YseDspProcessor* p, float in) {
-    auto* o = object<H>(p);
-    return o != nullptr ? static_cast<float>(o->process(in)) : 0.f;
-  }
-
-  // A one-in, one-out block at the current settings.
-  template <typename H>
-  unsigned int plain(YseDspProcessor* p, const float* in, float* out, unsigned int length) {
-    return one_signal<H>(p, in, out, length,
-                         [](H& h, DSP::buffer& a) -> DSP::buffer& { return h.object(a); });
   }
 
   // A block that writes no samples: `run(h, staged, offset)` per block.
@@ -1308,6 +1293,18 @@ YSE_C_API unsigned int yse_dsp_plot_data_process(YseDspProcessor* p, unsigned in
   return drive<PlotData>(p, length, [&](PlotData& h, unsigned o, unsigned n) {
     h.object(plot, stage(h.scratch[0], in + o, n));
   });
+}
+YSE_C_API unsigned int yse_dsp_plot_data_process_buffer(YseDspProcessor* p, unsigned int plot,
+                                                        YseDspProcessor* reader,
+                                                        unsigned int samples) {
+  DSP::plotData* f = object<PlotData>(p);
+  DSP::sampleBufferReader* r = yse_c::sampling::claim<yse_c::sampling::sample_reader>(reader);
+  if (f == nullptr || r == nullptr || plot >= f->plots()) return 0;
+  yse_c::processor::blocks(samples, [&](unsigned, unsigned n) {
+    const DSP::sampleView view = r->pin();
+    (*f)(plot, view, n);
+  });
+  return samples;
 }
 YSE_C_API void yse_dsp_plot_data_restart(YseDspProcessor* p, unsigned int plot) {
   with<PlotData>(p, [&](DSP::plotData& f) { f.restart(plot); });

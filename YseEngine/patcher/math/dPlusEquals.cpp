@@ -30,6 +30,7 @@ CONSTRUCT_DSP() {
   ADD_DESCRIPTION("Adds up its input sample by sample and outputs the running sum: turns a "
                   "constant into a ramp, counts samples, or integrates a rate.");
   ADD_CATEGORY(pCategory::MATH);
+  ADD_DSP_CLASS(DSP::accumulator);
   INLET_DOC(0, "in",
             "The signal summed: a signal, or a number used while no signal is connected. A "
             "bang sets the sum to 0; 'set <x>' sets it to x.",

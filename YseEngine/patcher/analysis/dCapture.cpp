@@ -64,6 +64,7 @@ CONSTRUCT_DSP() {
                   "out as lists of numbers on a dump, or writes them to a text file. For "
                   "debugging and test patches.");
   ADD_CATEGORY(pCategory::ANALYSIS);
+  ADD_DSP_CLASS(DSP::sampleCapture);
   INLET_DOC(0, "signal",
             "The signal to store, or a number used while no signal is connected. A bang or "
             "'dump' sends the stored values; 'clear' empties the store; 'write' followed by a "

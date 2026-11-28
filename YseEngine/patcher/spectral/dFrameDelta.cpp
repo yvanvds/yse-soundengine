@@ -67,6 +67,7 @@ CONSTRUCT_DSP() {
                   "at the same place in the frame before. On the phases of a ~pfft's frames, the "
                   "phase deviation of a phase vocoder.");
   ADD_CATEGORY(pCategory::SPECTRAL);
+  ADD_DSP_CLASS(DSP::frameDelta);
   INLET_DOC(0, "in",
             "The frames, one value per bin: inside a ~pfft its spectral frames, elsewhere every "
             "block counts as a frame. A signal; unconnected, the last number sent here (0). "
@@ -139,6 +140,7 @@ CONSTRUCT_DSP() {
                   "at the same place over the frames before, optionally wrapped into -pi to pi. "
                   "On a ~framedelta's phase deviations, the running phase of a phase vocoder.");
   ADD_CATEGORY(pCategory::SPECTRAL);
+  ADD_DSP_CLASS(DSP::frameAccumulate);
   INLET_DOC(0, "in",
             "The frames, one value per bin: inside a ~pfft its spectral frames, elsewhere every "
             "block counts as a frame. A signal; unconnected, the last number sent here (0). "

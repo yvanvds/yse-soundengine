@@ -68,6 +68,7 @@
 #include <thread>
 #include <vector>
 
+#include "support/log_sink_mutex.hpp"
 #include "support/thread_names.hpp"
 #include "support/timer_pacing.hpp"
 
@@ -204,14 +205,14 @@ namespace {
   class CapturingLog : public YSE::logHandler {
   public:
     void AddMessage(const std::string& message) override {
-      const std::lock_guard<std::mutex> lock(mutex);
+      const std::lock_guard<TestHelpers::LogSinkMutex> lock(mutex);
       messages.push_back(message);
     }
     bool contains(const std::string& fragment) const {
       return count(fragment) > 0;
     }
     int count(const std::string& fragment) const {
-      const std::lock_guard<std::mutex> lock(mutex);
+      const std::lock_guard<TestHelpers::LogSinkMutex> lock(mutex);
       int found = 0;
       for (const std::string& m : messages)
         if (m.find(fragment) != std::string::npos) found++;
@@ -219,7 +220,7 @@ namespace {
     }
 
   private:
-    mutable std::mutex mutex;
+    mutable TestHelpers::LogSinkMutex mutex; // not std::mutex: see log_sink_mutex.hpp (#1308)
     std::vector<std::string> messages;
   };
 

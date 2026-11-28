@@ -20,6 +20,7 @@ CONSTRUCT_DSP() {
                   "a ramp into its slope and a step into an impulse, and marks each wrap of a "
                   "~phasor with a large negative sample.");
   ADD_CATEGORY(pCategory::MATH);
+  ADD_DSP_CLASS(DSP::delta);
   INLET_DOC(0, "in", "The input: a signal, or a number used while no signal is connected.",
             "any float");
   OUTLET_DOC(0, "out",

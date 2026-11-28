@@ -77,6 +77,7 @@ CONSTRUCT_DSP() {
                   "interpolated delay lines with both delays in ms and the three gains each a "
                   "number or a signal read per sample.");
   ADD_CATEGORY(pCategory::DELAY);
+  ADD_DSP_CLASS(DSP::comb);
   INLET_DOC(0, "in",
             "The signal to filter (unconnected reads 0). 'clear' silences the delay lines; a "
             "list of up to five numbers (feedforward delay, feedback delay, a, b, c) sets the "

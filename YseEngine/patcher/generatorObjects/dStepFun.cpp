@@ -87,6 +87,7 @@ CONSTRUCT_DSP() {
                   "~phasor: each cycle travels from one value of the pattern to the next, for "
                   "stepped modulation and pitch sequences.");
   ADD_CATEGORY(pCategory::OSC);
+  ADD_DSP_CLASS(DSP::stepFunction);
   INLET_DOC(0, "phase",
             "The 0-1 ramp that times the segments (unconnected reads 0). Each forward wrap moves "
             "to the next step, each backward wrap to the one before. A bang goes back to step 0. "

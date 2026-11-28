@@ -62,6 +62,7 @@ CONSTRUCT_DSP() {
   ADD_DESCRIPTION("Bank of bandpass filters in parallel on one input, each with its own center "
                   "frequency, Q, gain and outlet: vocoders, spectral shaping, resonator banks.");
   ADD_CATEGORY(pCategory::FILTER);
+  ADD_DSP_CLASS(DSP::filterBank);
   PARAM_DOC("arguments", "4 100 2 10 1",
             "The number of filters (1-128, also the number of outlets), the first filter's "
             "frequency in Hz, the ratio between successive frequencies or H for a harmonic "

@@ -15,6 +15,7 @@ CONSTRUCT_DSP() {
                   "signal, or none. Switches hard, or crossfades over a ramp time to avoid "
                   "clicks.");
   ADD_CATEGORY(pCategory::ROUTING);
+  ADD_DSP_CLASS(DSP::signalSelector);
   PARAM_DOC("arguments", "1 0",
             "The number of signal inputs (1-128) and the input open at the start (0 closes them "
             "all), with 'ramptime <ms>' and 'stepmode <0|1>' among them ('~selector 4 1 "

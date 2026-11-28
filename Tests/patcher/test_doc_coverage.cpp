@@ -220,6 +220,48 @@ TEST_SUITE("patcher") {
     }
   }
 
+  TEST_CASE("doc coverage: every ~ object names the DSP classes it runs (#1174)") {
+    // ADD_DSP_CLASS is what the reference links an object to its YSE::DSP
+    // class with, and what the DSP classes guide lists the object under. A
+    // ~ object that runs no class of its own is a graph object: audio in and
+    // out, the subpatch boundary, ~pfft's pins and the like. Name it here;
+    // every other ~ object, including a new one, names its class. Sorted.
+    // clang-format off
+    const std::set<std::string> graphObjects = {
+      "~adc", "~begin", "~dac", "~ezadc", "~ezdac", "~fftin", "~fftinfo", "~fftout",
+      "~in", "~inlet", "~mute", "~out", "~outlet", "~pass", "~sfinfo", "~sig",
+      "~snapshot", "~thispoly", "~typeroute",
+    };
+    // clang-format on
+
+    const std::string prefix = "YSE::DSP::";
+    std::string missing;
+    std::string staleGraphObjects;
+    for (const auto& name : Register().AllNames()) {
+      CAPTURE(name);
+      std::unique_ptr<pObject> obj(Register().Get(name));
+      REQUIRE(obj != nullptr);
+      const auto& classes = obj->GetDspClasses();
+      const std::set<std::string> distinct(classes.begin(), classes.end());
+      CHECK(distinct.size() == classes.size());
+      for (const auto& cls : classes) {
+        CAPTURE(cls);
+        CHECK(cls.compare(0, prefix.size(), prefix) == 0);
+      }
+      const bool graph = graphObjects.count(name) != 0;
+      if (graph && !classes.empty()) staleGraphObjects += name + " ";
+      if (!graph && obj->IsDSPObject() && classes.empty()) missing += name + " ";
+    }
+    for (const auto& name : graphObjects) {
+      CAPTURE(name);
+      CHECK(Register().IsValidObject(name.c_str()));
+    }
+    INFO("~ objects without ADD_DSP_CLASS: ", missing);
+    CHECK(missing.empty());
+    INFO("graph objects that name a class after all: ", staleGraphObjects);
+    CHECK(staleGraphObjects.empty());
+  }
+
   TEST_CASE("registry: device-port MIDI objects are flagged, the rest are not (#870)") {
     // RequiresMidiDevice() is what the metadata JSON's "requires_midi_device"
     // and the docs' platform note are built from. It must name exactly the

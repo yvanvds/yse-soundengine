@@ -31,6 +31,7 @@ CONSTRUCT_DSP(), line(DEFAULT_MAXDELAY) {
                   "which reads the line at one or more delay times. Feedback from ~tapout back "
                   "into ~tapin is allowed.");
   ADD_CATEGORY(pCategory::DELAY);
+  ADD_DSP_CLASS(DSP::delayLine);
   INLET_DOC(0, "in",
             "The signal to record. A number sets the maximum delay in ms (up to the maxdelay "
             "argument) and clears the line. Also takes 'clear' and 'freeze <0/1>'.",

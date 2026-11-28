@@ -28,6 +28,7 @@ CONSTRUCT_DSP() {
   ADD_DESCRIPTION("Reads a named sample buffer at the sample indexes a signal gives, without "
                   "interpolation: a fractional index reads the whole sample below it.");
   ADD_CATEGORY(pCategory::SAMPLING);
+  ADD_DSP_CLASS(DSP::sampleIndexReader);
   INLET_DOC(0, "index",
             "Where to read, in samples from 0: a signal, or a number used while no signal is "
             "connected. Below 0 reads the first sample, past the end the last. 'set <name>' "

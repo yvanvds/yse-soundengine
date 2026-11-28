@@ -60,6 +60,7 @@ CONSTRUCT_DSP() {
                   "rise) per sample. A slew limiter, for declicking and turning steps into "
                   "ramps. Both limits default to 0, which holds the output still.");
   ADD_CATEGORY(pCategory::FILTER);
+  ADD_DSP_CLASS(DSP::slewLimiter);
   INLET_DOC(0, "in",
             "The signal to limit (unconnected reads 0). 'reset' sets both limit numbers to 0; a "
             "number, or a list of up to two numbers (minimum, maximum), sets the numbers the "

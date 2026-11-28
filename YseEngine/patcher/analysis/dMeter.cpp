@@ -31,6 +31,7 @@ CONSTRUCT_DSP() {
                   "and sends it out, and keeps the level, a held peak and a clip indicator for "
                   "the host to draw as LEDs.");
   ADD_CATEGORY(pCategory::ANALYSIS);
+  ADD_DSP_CLASS(DSP::levelMeter);
   INLET_DOC(0, "signal",
             "The signal to measure; unconnected it reads as silence. A number is shown as if a "
             "signal with that peak had arrived, and is sent out. Also takes 'interval <ms>', "

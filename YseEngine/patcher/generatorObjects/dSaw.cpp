@@ -27,6 +27,7 @@ CONSTRUCT_DSP() {
                   "harmonic, for bright subtractive-synthesis sounds. A sync signal restarts the "
                   "cycle, for hard sync.");
   ADD_CATEGORY(pCategory::OSC);
+  ADD_DSP_CLASS(DSP::blSaw);
   INLET_DOC(0, "freq",
             "Frequency in Hz: a signal (FM), or a number used while no signal is connected. A "
             "negative frequency runs the ramp backwards. Also takes 'synctrig <x>', the level "

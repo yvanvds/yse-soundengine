@@ -236,9 +236,8 @@ The gain is the level at the center frequency, whatever the frequency and
 the Q, so sweeping either keeps the resonance at the same loudness. Below and
 above the band two zeros pull the response down towards 0 Hz and half the
 sample rate, the more so the higher the Q; it differs from ``~bp`` in that,
-and in how it sets its gain. The filter follows the
-constant-gain resonator of Smith and Angell, with the equation the original
-object documents.
+and in how it sets its gain. The filter is the constant-gain resonator of
+Smith and Angell.
 
 The center frequency runs from 0, where nothing gets through, to half the
 sample rate, and follows the sample rate when that changes. The Q runs from
@@ -270,10 +269,11 @@ radians per sample, as for ``~onepole``. A frequency of 0 silences the
 lowpass and the bandpass and passes the input through the highpass and the
 notch.
 
-The resonance runs from 0 to 1. At 0 there is no peak (a Q of 0.5); at 0.5 the Q is
-1; towards 1 the peak sharpens to a Q of 1000, which still dies away. At the center frequency the lowpass,
-highpass and bandpass all have a gain of the Q, and the notch lets nothing
-through. The defaults are a frequency of 0 and a resonance of 0.01.
+The resonance runs from 0 to 1. At 0 there is no peak (a Q of 0.5); at 0.5 the
+Q is 1; towards 1 the peak sharpens to a Q of 1000, which still dies away. At
+the center frequency the lowpass, highpass and bandpass all have a gain of the
+Q, and the notch lets nothing through. The defaults are a frequency of 0 and a
+resonance of 0.01.
 
 The responses are those of Hal Chamberlin's state-variable filter, computed
 in the zero-delay-feedback form of Zavalishin and Simper. That form stays
@@ -388,12 +388,12 @@ object. A list with more sets than that uses only as many as fit. Starting
 coefficients and ``smooth 0`` may follow (``~cascade 2`` and then two sets of
 five).
 
-A section already running moves to its new coefficients in a straight line
-over 64 samples, so a new design does not click; ``smooth 0`` makes changes
-apply at once, ``smooth 1`` turns the smoothing back on. A section that starts
-running starts from silence at its coefficients. ``clear`` sets every
-coefficient and the previous inputs and outputs to 0, which silences the
-output until the next list, which then applies at once. ``bypass 1`` passes the input unfiltered and
+A section already running moves to its new coefficients in a straight line over
+64 samples, so a new design does not click; ``smooth 0`` makes changes apply at
+once, ``smooth 1`` turns the smoothing back on. A section that starts running
+starts from silence at its coefficients. ``clear`` sets every coefficient and
+the previous inputs and outputs to 0, which silences the output until the next
+list, which then applies at once. ``bypass 1`` passes the input unfiltered and
 ``zero 1`` silences the output, each turned off again with 0; bypass wins over
 zero. The sections keep running under both. As with ``~biquad`` the
 coefficients are not checked for stability, an output too large for a float
@@ -637,7 +637,7 @@ skipped. Unconnected, the left inlet reads 0.
 
 .. code-block:: text
 
-   [.receive gate] -> [~sig] -> [~rampsmooth 480 480] -> [~*] right inlet
+   [.r gate] -> [~sig] -> [~rampsmooth 480 480] -> [~*] right inlet
    a gate that opens and closes over 10 ms at 48 kHz, without clicks
 
 .. patcher-object:: ~deltaclip
@@ -767,16 +767,16 @@ Setting the bands:
 - ``analog 1`` turns a bandpass or peaknotch band into its "imitation
   analog" form. The usual design squeezes a band together as it nears half
   the sample rate (a bandpass falls to nothing there); this one keeps the
-  shape of an analog filter all the way up, matching
-  its gain at 0 Hz, at the band's frequency and at half the sample rate.
+  shape of an analog filter all the way up, matching its gain at 0 Hz, at
+  the band's frequency and at half the sample rate.
   ``analog 0`` (the default) returns to the usual design; other modes ignore
   the flag.
 - ``options <band> <mode> <gainmode> <analog> <displaydot>`` sets a band's
   options at once.
 - ``set``, ``setparams``, ``setoptions``, ``setconstraints`` and the
   attribute words ``edit_freq``, ``edit_amp``, ``edit_Q``, ``edit_mode``,
-  ``edit_gainmode``, ``edit_analog``, ``edit_displaydot``, ``edit_minfreq`` ... ``edit_maxQ``
-  change the bands without sending.
+  ``edit_gainmode``, ``edit_analog``, ``edit_displaydot``,
+  ``edit_minfreq`` ... ``edit_maxQ`` change the bands without sending.
 
 A ``bang`` sends the coefficients; for a band that is not in display mode it
 first sends the band's index, bandwidth (frequency over Q), Q, gain and

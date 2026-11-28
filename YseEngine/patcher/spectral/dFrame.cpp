@@ -90,6 +90,7 @@ CONSTRUCT_DSP() {
                   "a ~pfft, or as sample k of every block elsewhere. A spectrum drawn from data, "
                   "or frozen from a ~framesnap.");
   ADD_CATEGORY(pCategory::SPECTRAL);
+  ADD_DSP_CLASS(DSP::frameSource);
   INLET_DOC(0, "values",
             "A list sets the values from the offset on; the bins after the list put out the "
             "fill value. A number is a list of one. 'fill <value>' sets the fill value (0); "
@@ -241,6 +242,7 @@ CONSTRUCT_DSP() {
   ADD_DESCRIPTION("Reports a frame as lists of numbers: a ~pfft's spectral frame bin by bin, or "
                   "a block elsewhere, on a bang or every interval while reporting is on.");
   ADD_CATEGORY(pCategory::SPECTRAL);
+  ADD_DSP_CLASS(DSP::frameSnapshot);
   INLET_DOC(0, "in",
             "The frames, a signal: inside a ~pfft its spectral frames, elsewhere every block. "
             "A bang reports the last whole frame; a non-zero number starts interval reporting "

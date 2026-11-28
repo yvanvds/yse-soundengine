@@ -34,6 +34,7 @@ CONSTRUCT_DSP() {
   ADD_DESCRIPTION("Bandpass filter. Passes a frequency band centered on 'frequency' with bandwidth "
                   "shaped by 'Q' (resonance).");
   ADD_CATEGORY(pCategory::FILTER);
+  ADD_DSP_CLASS(DSP::bandPass);
   INLET_DOC(0, "in", "Audio input buffer.", "-1.0 to 1.0");
   INLET_DOC(1, "freq", "Center frequency in Hz.", "0-20000 Hz");
   INLET_DOC(2, "Q", "Resonance / inverse bandwidth — higher narrows the band.", "0.1-100");

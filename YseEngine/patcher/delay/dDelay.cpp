@@ -73,6 +73,7 @@ CONSTRUCT_DSP() {
                   "when it is made. A number delay crossfades over the ramp time; a signal "
                   "delay is read per sample and interpolated. For alignment and short delays.");
   ADD_CATEGORY(pCategory::DELAY);
+  ADD_DSP_CLASS(DSP::sampleDelay);
   INLET_DOC(0, "in",
             "The signal to delay (unconnected reads 0). 'clear' silences the line, 'maxsize <n>' "
             "sets the longest delay in samples (up to the memory) and clears it, 'ramp <ms>' "

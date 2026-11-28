@@ -33,6 +33,7 @@ CONSTRUCT_DSP() {
   ADD_DESCRIPTION("A bitcrusher: holds the signal at a fraction of the sample rate and quantizes "
                   "it to a number of bits, for lo-fi, aliased and gritty sounds.");
   ADD_CATEGORY(pCategory::MATH);
+  ADD_DSP_CLASS(DSP::degrade);
   INLET_DOC(0, "in", "The signal to degrade (unconnected reads 0).", "any float");
   INLET_DOC(1, "ratio",
             "The fraction of the sample rate at which a new input sample is taken; between two "

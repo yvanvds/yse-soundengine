@@ -12,7 +12,10 @@ patcher object reference under ``source/patcher/objects/`` from
 ``source/_data/patcher_objects.json`` via Jinja templates — see
 :func:`_render_patcher_objects` and issues #103 / #870. Each object's
 long-form notes come from ``source/_data/patcher_notes/<slug>.rst`` (#997,
-see :func:`_load_patcher_notes`).
+see :func:`_load_patcher_notes`). Each object's entry links to the
+``YSE::DSP`` classes it runs, and the ``dsp-classes`` directive lists those
+classes with their objects in the DSP classes guide (#1174, see
+:class:`_DspClassesDirective`).
 
 If the Doxygen XML directory is missing, Sphinx will emit empty API
 pages — run Doxygen first.
@@ -21,6 +24,10 @@ pages — run Doxygen first.
 import json
 import re
 from pathlib import Path
+
+from docutils import nodes
+from docutils.parsers.rst import Directive
+from sphinx import addnodes
 
 # -- Project information -----------------------------------------------------
 
@@ -360,6 +367,71 @@ def _load_patcher_notes(notes_dir, data, logger):
     return notes
 
 
+# Issue #1174: every object's ``ADD_DSP_CLASS`` macros reach the snapshot as
+# ``dsp_classes``. The category page links each object to its classes in the
+# C++ reference, and the DSP classes guide (``api/dsp_classes.rst``) lists the
+# classes of a category with links back to their objects through the
+# ``dsp-classes`` directive below, so neither side is maintained by hand.
+
+_DSP_CLASSES_GUIDE = "api/dsp_classes"
+_DSP_CLASSES_DIRECTIVE = re.compile(r"^\.\. dsp-classes::(.*)$", re.M)
+
+# ``{category slug: [(class, [object names])]}``, filled by
+# :func:`_render_patcher_objects` from the snapshot before any page is read.
+_dsp_class_tables = {}
+
+
+def _patcher_object_label(name):
+    """The reference label of the entry for patcher object ``name``.
+
+    Object names hold characters a label cannot (``~*``, ``.|``) and differ
+    in case where labels do not, so everything but lower-case letters,
+    digits, ``.`` and ``-`` is written as ``_<hex>_``. The ``_`` delimiter is
+    escaped too, so no two names share a label.
+    """
+    out = []
+    for ch in name:
+        if ch.isascii() and (ch.islower() or ch.isdigit() or ch in ".-"):
+            out.append(ch)
+        else:
+            out.append(f"_{ord(ch):x}_")
+    return "patcher-object-" + "".join(out)
+
+
+def _collect_dsp_classes(data, slug_of):
+    """``{category slug: [(class, [object names])]}``, both sorted."""
+    tables = {}
+    for name in sorted(data):
+        obj = data[name]
+        slug = slug_of.get(obj.get("category", "UNSET"), "uncategorised")
+        for cls in obj.get("dsp_classes", []):
+            tables.setdefault(slug, {}).setdefault(cls, []).append(name)
+    return {
+        slug: sorted(classes.items(), key=lambda kv: kv[0].lower())
+        for slug, classes in tables.items()
+    }
+
+
+def _check_dsp_classes_guide(src_dir, tables, logger):
+    """Warn for a category whose DSP classes the guide does not list."""
+    guide = src_dir / f"{_DSP_CLASSES_GUIDE}.rst"
+    if not guide.exists():
+        logger.warning("the DSP classes guide %s.rst is missing.", _DSP_CLASSES_GUIDE)
+        return
+    listed = set()
+    for args in _DSP_CLASSES_DIRECTIVE.findall(guide.read_text(encoding="utf-8")):
+        listed.update(args.split())
+    for slug in sorted(set(tables) - listed):
+        logger.warning(
+            "patcher category %s has DSP classes, but %s.rst has no "
+            "``.. dsp-classes:: %s`` table for them.",
+            slug,
+            _DSP_CLASSES_GUIDE,
+            slug,
+            location=f"{_DSP_CLASSES_GUIDE}.rst:1",
+        )
+
+
 def _render_patcher_objects(app):
     """Render ``patcher/objects/*.rst`` from the JSON snapshot."""
     import jinja2  # Sphinx already depends on Jinja2; no extra requirement.
@@ -387,6 +459,13 @@ def _render_patcher_objects(app):
     notes = _load_patcher_notes(notes_dir, data, logger)
     for name, obj in data.items():
         obj["notes"] = notes.get(name, "")
+        obj["label"] = _patcher_object_label(name)
+        obj.setdefault("dsp_classes", [])
+
+    slug_of = {key: slug for key, slug, *_ in _PATCHER_CATEGORIES}
+    _dsp_class_tables.clear()
+    _dsp_class_tables.update(_collect_dsp_classes(data, slug_of))
+    _check_dsp_classes_guide(src_dir, _dsp_class_tables, logger)
 
     known ={key for key, *_ in _PATCHER_CATEGORIES}
     grouped = {key: [] for key in known}
@@ -414,6 +493,7 @@ def _render_patcher_objects(app):
             "has_midi_device": any(
                 o.get("requires_midi_device") for o in grouped[key]
             ),
+            "has_dsp_classes": any(o["dsp_classes"] for o in grouped[key]),
         }
         for key, slug, title, summary in _PATCHER_CATEGORIES
         if grouped[key]
@@ -442,6 +522,88 @@ def _render_patcher_objects(app):
         )
 
 
+def _xref(domain, reftype, target, text, docname):
+    """A cross-reference node, as the ``:domain:reftype:`` role would make.
+
+    An unresolved C++ class is reported by :func:`_warn_missing_dsp_class`,
+    so only the label links ask Sphinx for its own warning.
+    """
+    ref = addnodes.pending_xref(
+        "",
+        refdomain=domain,
+        reftype=reftype,
+        reftarget=target,
+        refexplicit=True,
+        refwarn=domain == "std",
+        refdoc=docname,
+    )
+    ref += nodes.literal(text, text, classes=["xref", domain, f"{domain}-{reftype}"])
+    return ref
+
+
+class _DspClassesDirective(Directive):
+    """``.. dsp-classes:: <slug> [<slug> ...]``: the DSP classes behind the
+    patcher objects of the named categories, each linked to its C++
+    reference entry and followed by links to the objects that run it.
+    Generated from the snapshot's ``dsp_classes`` (#1174)."""
+
+    required_arguments = 1
+    optional_arguments = 8
+    has_content = False
+
+    def run(self):
+        env = self.state.document.settings.env
+        merged = {}
+        for slug in self.arguments:
+            if slug not in _dsp_class_tables:
+                return [
+                    self.state.document.reporter.warning(
+                        f"dsp-classes: no patcher category {slug!r} has DSP "
+                        "classes in the snapshot.",
+                        line=self.lineno,
+                    )
+                ]
+            for cls, names in _dsp_class_tables[slug]:
+                merged.setdefault(cls, []).extend(names)
+
+        items = nodes.bullet_list()
+        for cls in sorted(merged, key=str.lower):
+            para = nodes.paragraph()
+            short = cls[len("YSE::"):] if cls.startswith("YSE::") else cls
+            para += _xref("cpp", "class", cls, short, env.docname)
+            para += nodes.Text(": ")
+            for i, name in enumerate(sorted(set(merged[cls]))):
+                if i:
+                    para += nodes.Text(", ")
+                para += _xref("std", "ref", _patcher_object_label(name), name, env.docname)
+            items += nodes.list_item("", para)
+        return [items]
+
+
+def _warn_missing_dsp_class(app, env, node, contnode):
+    """A DSP class the patcher pages or the guide link to must be in the C++
+    reference. Unresolved C++ links otherwise render as plain text without a
+    warning, since the build is not nitpicky."""
+    if node.get("refdomain") != "cpp":
+        return None
+    target = node.get("reftarget", "")
+    doc = node.get("refdoc", "")
+    if target.startswith("YSE::DSP::") and (
+        doc.startswith("patcher/objects/") or doc == _DSP_CLASSES_GUIDE
+    ):
+        from sphinx.util import logging as sphinx_logging
+
+        sphinx_logging.getLogger(__name__).warning(
+            "%s is not in the C++ API reference; add its header to a "
+            "doxygenfile directive in api/dsp.rst.",
+            target,
+            location=node,
+        )
+    return None
+
+
 def setup(app):
     app.connect("builder-inited", _render_patcher_objects)
+    app.connect("missing-reference", _warn_missing_dsp_class)
+    app.add_directive("dsp-classes", _DspClassesDirective)
     return {"version": "1.0", "parallel_read_safe": True}

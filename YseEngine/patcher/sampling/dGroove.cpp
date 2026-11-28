@@ -72,6 +72,7 @@ CONSTRUCT_DSP() {
                   "between loop points it can loop or swing back and forth over, with a sync "
                   "signal that ramps from 0 to 1 over the loop: a sampler voice.");
   ADD_CATEGORY(pCategory::SAMPLING);
+  ADD_DSP_CLASS(DSP::groovePlayer);
   PARAM_DOC("name", "", "The buffer to play. A set message does not change what is saved.",
             "buffer name");
   PARAM_DOC("channels", "1",

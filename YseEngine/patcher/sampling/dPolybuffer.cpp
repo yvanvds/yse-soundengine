@@ -104,6 +104,7 @@ CONSTRUCT_DSP() {
                   "objects play by name. Loads sound files one at a time or a whole folder, "
                   "writes them all to a folder, and passes buffer messages to one or all.");
   ADD_CATEGORY(pCategory::SAMPLING);
+  ADD_DSP_CLASS(DSP::sampleBufferSet);
   INLET_DOC(0, "messages",
             "append <file>, appendempty <ms> <channels>, readfolder <folder>, writetofolder "
             "<folder>, clear, send <index> <buffer message> (index 0 is every buffer), and the "

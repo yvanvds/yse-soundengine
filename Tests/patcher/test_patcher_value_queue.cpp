@@ -22,6 +22,7 @@
 #include "patcher/pObjectList.hpp"
 #include "sinks.hpp"
 #include "log.hpp"
+#include "support/log_sink_mutex.hpp"
 
 using TestHelpers::MultiSink;
 using YSE::PATCHER::patcherImplementation;
@@ -191,11 +192,11 @@ TEST_SUITE("patcher") {
     class RecordingHandler : public YSE::logHandler {
     public:
       void AddMessage(const std::string& message) override {
-        const std::lock_guard<std::mutex> lock(mutex);
+        const std::lock_guard<TestHelpers::LogSinkMutex> lock(mutex);
         messages.push_back(message);
       }
       bool sawSubstring(const std::string& needle) const {
-        const std::lock_guard<std::mutex> lock(mutex);
+        const std::lock_guard<TestHelpers::LogSinkMutex> lock(mutex);
         for (const std::string& m : messages) {
           if (m.find(needle) != std::string::npos) return true;
         }
@@ -203,7 +204,7 @@ TEST_SUITE("patcher") {
       }
 
     private:
-      mutable std::mutex mutex;
+      mutable TestHelpers::LogSinkMutex mutex; // not std::mutex: see log_sink_mutex.hpp (#1308)
       std::vector<std::string> messages;
     };
 

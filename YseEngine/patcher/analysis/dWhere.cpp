@@ -16,6 +16,7 @@ CONSTRUCT_DSP() {
                   "the time it will take to finish it, as signals in milliseconds: events at set "
                   "times within a cycle.");
   ADD_CATEGORY(pCategory::ANALYSIS);
+  ADD_DSP_CLASS(DSP::phasorWhere);
   INLET_DOC(0, "phase",
             "The ramp to measure, a signal from 0 to 1, rising or falling (unconnected reads 0).",
             "0-1");

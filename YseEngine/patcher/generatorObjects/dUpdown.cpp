@@ -63,6 +63,7 @@ CONSTRUCT_DSP() {
                   "rises in a fixed time when the ramp starts and falls in a fixed time to end "
                   "at 0 where the ramp ends, however fast the ramp runs. For click-free gating.");
   ADD_CATEGORY(pCategory::OSC);
+  ADD_DSP_CLASS(DSP::updown);
   INLET_DOC(0, "ramp",
             "A 0-1 or 1-0 ramp, or a gate: a signal, or a number used while no signal is "
             "connected. The rise starts when it leaves 0 or jumps by more than reset; while it "

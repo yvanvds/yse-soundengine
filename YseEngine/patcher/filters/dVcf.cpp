@@ -38,6 +38,7 @@ CONSTRUCT_DSP() {
       "Resonant bandpass filter whose center frequency is a signal, so it can sweep at audio "
       "rate. Sharpness sets how narrow the band is.");
   ADD_CATEGORY(pCategory::FILTER);
+  ADD_DSP_CLASS(DSP::vcf);
   INLET_DOC(0, "in", "Audio input.", "-1.0 to 1.0");
   INLET_DOC(1, "center",
             "Center frequency in Hz: a signal, or a number used while no signal is "

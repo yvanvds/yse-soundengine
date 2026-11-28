@@ -59,6 +59,7 @@ CONSTRUCT_DSP() {
                   "the way towards the input while rising and 1/slideDown while falling. For "
                   "envelope followers and portamento. A slide of 1 passes the signal through.");
   ADD_CATEGORY(pCategory::FILTER);
+  ADD_DSP_CLASS(DSP::slide);
   INLET_DOC(0, "in",
             "The signal to smooth (unconnected reads 0). 'reset' sets the output to 0; "
             "'slideup <n>' and 'slidedown <n>' set the amounts; a number, or a list of up to two "

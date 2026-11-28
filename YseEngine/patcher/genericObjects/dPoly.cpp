@@ -121,6 +121,7 @@ CONSTRUCT_DSP() {
   ADD_DESCRIPTION("Plays several copies of the subpatch inside it, voices that notes and messages "
                   "are allocated to; their ~out signals are summed on the outlets.");
   ADD_CATEGORY(pCategory::ENCAPSULATION);
+  ADD_DSP_CLASS(DSP::voiceAllocator);
   PARAM_DOC("name", "",
             "A name for the subpatch, for a host to show. The engine does not read it; the "
             "contents are placed inside with SetContainer.",

@@ -86,6 +86,7 @@ CONSTRUCT_DSP() {
                   "settable per sample: formants, modal synthesis, resonators. The gain at the "
                   "center frequency is the gain set, whatever the frequency and the Q.");
   ADD_CATEGORY(pCategory::FILTER);
+  ADD_DSP_CLASS(DSP::reson);
   INLET_DOC(0, "in",
             "The signal to filter (unconnected reads 0). 'clear' sets the filter state to 0; "
             "'gain <x>', 'cf <x>' (or 'freq <x>') and 'q <x>', or a list of up to three "

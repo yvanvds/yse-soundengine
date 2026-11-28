@@ -74,6 +74,7 @@ CONSTRUCT_DSP() {
                   "to 1 reads the table from its first entry to its last, so a curve drawn into "
                   "the buffer shapes the signal (waveshaping).");
   ADD_CATEGORY(pCategory::SAMPLING);
+  ADD_DSP_CLASS(DSP::transferLookup);
   INLET_DOC(0, "input",
             "The signal looked up, -1 to 1, or a number used while no signal is connected. "
             "Beyond -1 or 1 outputs 0. 'chan <n>', 'offset <n>' and 'size <n>' change the "

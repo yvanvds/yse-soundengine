@@ -21,6 +21,7 @@ CONSTRUCT_DSP() {
   ADD_DESCRIPTION("Sends a signal to every ~receive with the same name, without a cord. Several "
                   "~send objects with one name are summed.");
   ADD_CATEGORY(pCategory::ROUTING);
+  ADD_DSP_CLASS(DSP::signalBusSender);
   INLET_DOC(0, "in",
             "The signal to send (several cords sum). Unconnected, the last number sent here is "
             "sent as a constant. 'set <name>' sends to another name from a later block (no name "

@@ -94,6 +94,7 @@ CONSTRUCT_DSP() {
                   "at an index, stepped through on triggers, or drawn from at random with each "
                   "entry's value as its weight.");
   ADD_CATEGORY(pCategory::SAMPLING);
+  ADD_DSP_CLASS(DSP::tableLookup);
   INLET_DOC(0, "input",
             "A signal, or a number used while no signal is connected. In inputmode 0 the index "
             "to read, in 1 and 2 a trigger. 'bang' jumps to a random entry; 'goto <index>', "

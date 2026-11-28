@@ -67,6 +67,7 @@ CONSTRUCT_DSP() {
                   "value, and can loop below a limit. For indexing into buffers and "
                   "sample-accurate timers.");
   ADD_CATEGORY(pCategory::TIME);
+  ADD_DSP_CLASS(DSP::sampleCounter);
   INLET_DOC(0, "enable",
             "A signal counts while it is not 0. bang restarts from the initial value; an int "
             "sets it and restarts; a float, 'min <n>' and 'set <n>' set it without a restart; "

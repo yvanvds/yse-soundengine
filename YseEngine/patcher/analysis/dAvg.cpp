@@ -18,6 +18,7 @@ CONSTRUCT_DSP() {
   ADD_DESCRIPTION("Reports the average absolute value of a signal since the last bang: cheap "
                   "level polling.");
   ADD_CATEGORY(pCategory::ANALYSIS);
+  ADD_DSP_CLASS(DSP::movingAverage);
   INLET_DOC(0, "signal",
             "The signal to measure; unconnected it reads as silence. A bang reports the "
             "average so far and starts again.",

@@ -46,6 +46,7 @@ CONSTRUCT_DSP() {
   ADD_DESCRIPTION("Bends a linear 0-1 ramp such as a ~phasor into an exponential curve, in "
                   "phase with it: accelerating or slowing clocks and curved envelopes.");
   ADD_CATEGORY(pCategory::OSC);
+  ADD_DSP_CLASS(DSP::phasorTwist);
   INLET_DOC(0, "phase",
             "The ramp to bend, a signal from 0 to 1 (unconnected reads 0). A number sets the "
             "curve. 'curve <value>'; 'shapemode <0|1>'; 'syncupdate <0|1>'.",

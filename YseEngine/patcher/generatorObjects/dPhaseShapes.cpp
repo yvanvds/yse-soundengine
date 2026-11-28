@@ -67,6 +67,7 @@ CONSTRUCT_DSP() {
                   "the peak position, then falls back to lo. A peak of 0.5 is symmetric, 0 a "
                   "falling ramp, 1 a rising sawtooth. For LFO shapes and envelopes.");
   ADD_CATEGORY(pCategory::OSC);
+  ADD_DSP_CLASS(DSP::triangleShape);
   INLET_DOC(0, "phase",
             "The phase, wrapped into 0-1: a signal, or a number used while no signal is "
             "connected. 'lo <x>' and 'hi <x>' set the output range (not saved).",
@@ -162,6 +163,7 @@ CONSTRUCT_DSP() {
                   "the ramp-up point, holds hi until the ramp-down point, then falls back to lo. "
                   "For LFO shapes and envelopes.");
   ADD_CATEGORY(pCategory::OSC);
+  ADD_DSP_CLASS(DSP::trapezoidShape);
   INLET_DOC(0, "phase",
             "The phase: a signal, or a number used while no signal is connected. Wrapped into "
             "0-1, or clipped with wrapmode 0. 'lo <x>', 'hi <x>' and 'wrapmode <0|1>' set the "

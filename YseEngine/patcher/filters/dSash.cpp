@@ -86,6 +86,7 @@ CONSTRUCT_DSP() {
                   "one trigger and plays them back on another, so a sequence of sampled values "
                   "can loop, such as a random melody that repeats.");
   ADD_CATEGORY(pCategory::FILTER);
+  ADD_DSP_CLASS(DSP::sampleHoldMemory);
   INLET_DOC(0, "in",
             "The signal to sample (unconnected, the last number sent here, 0 at first). A list "
             "of numbers fills the memory and sets the size to its length. 'samplelevel <x>' and "

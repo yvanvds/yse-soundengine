@@ -29,6 +29,7 @@ CONSTRUCT_DSP() {
                   "to non-zero, ignoring transitions that come sooner than a refractory period "
                   "after the last one reported.");
   ADD_CATEGORY(pCategory::ANALYSIS);
+  ADD_DSP_CLASS(DSP::spikeDetector);
   INLET_DOC(0, "in",
             "The input: a signal, or a number used while no signal is connected. A bang starts "
             "the refractory period again from the next block.",

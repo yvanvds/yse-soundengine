@@ -167,6 +167,7 @@ CONSTRUCT_DSP() {
                   "sample buffer. The phase inlet is added to the running phase, for phase "
                   "modulation.");
   ADD_CATEGORY(pCategory::OSC);
+  ADD_DSP_CLASS(DSP::cycle);
   INLET_DOC(0, "freq",
             "Frequency in Hz: a signal, or a number used while no signal is connected. Also "
             "takes 'reset [phase]', 'frequency <hz>', 'phase <0-1>', 'buffer_offset <n>', "

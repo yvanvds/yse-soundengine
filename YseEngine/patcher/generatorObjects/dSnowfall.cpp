@@ -113,6 +113,7 @@ CONSTRUCT_DSP() {
                   "when the ramp starts and ends when it resets, bouncing, wrapping or stopping at "
                   "its boundaries. One voice of a cloud of overlapping events.");
   ADD_CATEGORY(pCategory::OSC);
+  ADD_DSP_CLASS(DSP::snowfall);
   INLET_DOC(0, "ramp",
             "The ramp that starts and ends each particle, usually a ~phasor (unconnected, the "
             "last number sent here, 0 at first). A particle starts when the ramp rises above 0 "

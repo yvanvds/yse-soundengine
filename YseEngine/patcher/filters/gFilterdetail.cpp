@@ -81,6 +81,7 @@ CONSTRUCT() {
                   ".filterdesign sends): magnitude, phase, phase delay and group delay across "
                   "the spectrum, and the impulse and step responses, each as a list.");
   ADD_CATEGORY(pCategory::FILTER);
+  ADD_DSP_CLASS(DSP::filterResponse);
   INLET_DOC(0, "sections",
             "A list of coefficients in sets of five, a0 a1 a2 b1 b2 per section: analyse the "
             "filter and send the six lists. 'numpoints <n>': the number of values per list "

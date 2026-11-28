@@ -73,6 +73,7 @@ CONSTRUCT() {
       "Assigns notes to a numbered pool of voices. Each note-on takes a free voice, and "
       "its release comes out with the same voice number.");
   ADD_CATEGORY(pCategory::MIDI);
+  ADD_DSP_CLASS(DSP::voiceAllocator);
 
   INLET_DOC(0, "pitch", kPitchInletDoc, "int, float, list, 'stop'");
   INLET_DOC(1, "velocity", kVelocityInletDoc, "0-127");

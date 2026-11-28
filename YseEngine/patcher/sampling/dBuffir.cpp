@@ -90,6 +90,7 @@ CONSTRUCT_DSP() {
                   "convolved with up to 4096 of its samples, for custom filters and short impulse "
                   "responses.");
   ADD_CATEGORY(pCategory::SAMPLING);
+  ADD_DSP_CLASS(DSP::firFilter);
   INLET_DOC(0, "input",
             "The signal filtered, or a number used while no signal is connected. 'clear' sets "
             "the filter's input history to 0. 'chan <n>', 'offset <n>' and 'size <n>' change "

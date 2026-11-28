@@ -71,6 +71,7 @@ CONSTRUCT_DSP() {
                   "+ a1 x(n-1) + a2 x(n-2) - b1 y(n-1) - b2 y(n-2), each a number or a signal "
                   "read per sample: any biquad design, or a ringing oscillator.");
   ADD_CATEGORY(pCategory::FILTER);
+  ADD_DSP_CLASS(DSP::biQuad);
   INLET_DOC(0, "in",
             "The signal to filter (unconnected reads 0). 'clear' sets the previous inputs and "
             "outputs to 0 (it recovers a filter made to explode); 'smooth 0' or 'smooth 1' turns "

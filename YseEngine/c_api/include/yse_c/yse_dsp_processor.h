@@ -5,7 +5,10 @@
   class of the MSP port (#1034, wrapped by #1173) crosses the ABI as. The
   classes themselves are declared by category: yse_dsp_filters.h,
   yse_dsp_filter_design.h, yse_dsp_oscillators.h, yse_dsp_envelopes.h,
-  yse_dsp_phasor_toolkit.h, yse_dsp_operators.h, yse_dsp_analysis.h, ...
+  yse_dsp_phasor_toolkit.h, yse_dsp_operators.h, yse_dsp_analysis.h,
+  yse_dsp_delay.h, yse_dsp_dynamics.h, yse_dsp_sample_buffer.h (the sample
+  reader and writer), yse_dsp_sampling.h, yse_dsp_streaming.h,
+  yse_dsp_routing.h and yse_dsp_spectral.h.
 
   A processor is a standalone signal-processing object, not an effect: it is
   not attached to a sound or channel and the engine never runs it. The host
@@ -35,7 +38,9 @@
   - Process, sample and setter functions allocate nothing, take no lock and
     never set yse_last_error(): they are safe on a real-time thread.
     Constructors allocate. A processor is not thread-safe: call one handle
-    from one thread at a time.
+    from one thread at a time. The streaming classes (yse_dsp_streaming.h)
+    are the exception that header spells out: their control side and their
+    audio side may run on two threads at once.
   - The classes read the live engine sample rate (48000 until a session
     opens at another one), and follow it when it changes.
 */

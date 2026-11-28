@@ -57,6 +57,7 @@ CONSTRUCT_DSP(), fn(2, LOOKAHEAD) {
                   "gain, brought down 64 samples before a peak arrives, so no output sample "
                   "exceeds the threshold. Reports the gain reduction.");
   ADD_CATEGORY(pCategory::DYNAMICS);
+  ADD_DSP_CLASS(DSP::lookaheadLimiter);
   INLET_DOC(0, "left",
             "The left signal (unconnected, the last number sent here, else 0). Takes "
             "threshold <dB>, ingain <dB>, outgain <dB>, mode <0|1>, bypass <0|1>, meters <0|1>, "

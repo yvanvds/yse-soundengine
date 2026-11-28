@@ -163,6 +163,7 @@ dBitAnd::dBitAnd() : dBitwiseBase(DSP::bitwise::OP::AND) {
            "both have a 1. Clearing low mantissa bits is a coarse bitcrusher. Samples are 32-bit "
            "floats, read as raw bit patterns or converted to integers (see mode).",
            "The bitwise and of the input and the mask.");
+  ADD_DSP_CLASS(DSP::bitwise);
 }
 
 dBitOr::dBitOr() : dBitwiseBase(DSP::bitwise::OP::OR) {
@@ -170,6 +171,7 @@ dBitOr::dBitOr() : dBitwiseBase(DSP::bitwise::OP::OR) {
            "a 1. Samples are 32-bit floats, read as raw bit patterns or converted to integers "
            "(see mode). A result that would be NaN or infinity gives 0.",
            "The bitwise or of the input and the mask.");
+  ADD_DSP_CLASS(DSP::bitwise);
 }
 
 dBitXor::dBitXor() : dBitwiseBase(DSP::bitwise::OP::XOR) {
@@ -177,6 +179,7 @@ dBitXor::dBitXor() : dBitwiseBase(DSP::bitwise::OP::XOR) {
            "exactly one has a 1. Samples are 32-bit floats, read as raw bit patterns or "
            "converted to integers (see mode). A result that would be NaN or infinity gives 0.",
            "The bitwise exclusive-or of the input and the mask.");
+  ADD_DSP_CLASS(DSP::bitwise);
 }
 
 // ─── ~bitsafe ─────────────────────────────────────────────────────────────────
@@ -186,6 +189,7 @@ dBitSafe::dBitSafe() {
            "it at the end of a feedback chain so one bad sample cannot stay in the loop.",
            kSignalIn, "any float", "The input with NaN and infinity replaced by 0.",
            "any finite float");
+  ADD_DSP_CLASS(DSP::bitsafe);
 }
 
 // ─── ~bitnot ──────────────────────────────────────────────────────────────────
@@ -211,6 +215,7 @@ CONSTRUCT_DSP() {
                   "bit pattern is flipped (a result that would be NaN or infinity gives 0), in "
                   "mode 1 the sample is converted to an integer n first and gives -n - 1.");
   ADD_CATEGORY(pCategory::MATH);
+  ADD_DSP_CLASS(DSP::bitnot);
   INLET_DOC(0, "in",
             "The input: a signal, or a number used while no signal is connected. 'mode "
             "0' or 'mode 1' sets the mode.",
@@ -271,6 +276,7 @@ CONSTRUCT_DSP() {
                   "gives 0), mode 1 converts to an integer first, so each bit left doubles it and "
                   "each bit right halves it.");
   ADD_CATEGORY(pCategory::MATH);
+  ADD_DSP_CLASS(DSP::bitshift);
   INLET_DOC(0, "in",
             "The input: a signal, or a number used while no signal is connected. 'shift n' sets "
             "the shift, 'mode 0' or 'mode 1' the mode.",

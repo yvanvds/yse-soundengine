@@ -121,6 +121,7 @@ CONSTRUCT_DSP() {
                   "from 0 to 1, such as a ~phasor, scans it from start to end, so any sample "
                   "becomes a wavetable oscillator.");
   ADD_CATEGORY(pCategory::SAMPLING);
+  ADD_DSP_CLASS(DSP::waveReader);
   PARAM_DOC("name", "", "The buffer read. A set message does not change what is saved.",
             "buffer name");
   PARAM_DOC("start", "0", "The start of the region, in milliseconds into the buffer.",
@@ -321,6 +322,7 @@ CONSTRUCT_DSP() {
                   "crossfades between two, so a slow ramp morphs from the first cycle to the "
                   "last (a two-dimensional wavetable).");
   ADD_CATEGORY(pCategory::SAMPLING);
+  ADD_DSP_CLASS(DSP::waveReader);
   PARAM_DOC("name", "", "The buffer read. A set message does not change what is saved.",
             "buffer name");
   PARAM_DOC("start", "0", "The start of the region, in milliseconds into the buffer.",

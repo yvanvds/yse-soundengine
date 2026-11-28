@@ -126,11 +126,19 @@ set(YSE_TEST_SOURCES
   dsp/test_c_api_dsp_phasor_toolkit.cpp
   dsp/test_c_api_dsp_operators.cpp
   dsp/test_c_api_dsp_analysis.cpp
+  dsp/test_c_api_dsp_delay.cpp
+  dsp/test_c_api_dsp_dynamics.cpp
+  dsp/test_c_api_dsp_sample_buffer.cpp
+  dsp/test_c_api_dsp_sampling.cpp
+  dsp/test_c_api_dsp_streaming.cpp
+  dsp/test_c_api_dsp_routing.cpp
+  dsp/test_c_api_dsp_spectral.cpp
   dsp/test_reson.cpp
   dsp/test_state_variable_filter.cpp
   dsp/test_biquad_coefficients.cpp
   dsp/test_allpass.cpp
   dsp/test_comb.cpp
+  dsp/test_dsp_class_guide.cpp
   dsp/test_sample_delay.cpp
   dsp/test_biquad_cascade.cpp
   dsp/test_filter_coefficients.cpp

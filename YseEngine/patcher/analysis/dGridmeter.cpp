@@ -42,6 +42,7 @@ CONSTRUCT_DSP() {
                   "attack and release ballistics and keeps each as the brightness of a cell, "
                   "with a mute state per cell, for the host to draw.");
   ADD_CATEGORY(pCategory::ANALYSIS);
+  ADD_DSP_CLASS(DSP::levelMeter);
   OUTLET_DOC(0, "mutes",
              "The mute state of every cell, 1 muted and 0 active, sent after the block that "
              "follows a mute, muteall, solo or list.",

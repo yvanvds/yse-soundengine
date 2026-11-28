@@ -68,6 +68,7 @@ CONSTRUCT_DSP() {
                   "ramps per input cycle, above 1 one ramp over several, kept in phase with the "
                   "input. Derives faster and slower clocks from one master ramp.");
   ADD_CATEGORY(pCategory::OSC);
+  ADD_DSP_CLASS(DSP::phasorRate);
   INLET_DOC(0, "phase",
             "The ramp to follow, a signal from 0 to 1 (unconnected reads 0). A number jumps the "
             "output to it. 'goto <value> [<time>]' jumps now, or when the input reaches time; "

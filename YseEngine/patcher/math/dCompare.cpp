@@ -95,46 +95,54 @@ YSE::DSP::buffer& dCompareOpBase::Process(DSP::buffer& left, DSP::buffer& right,
 dEqual::dEqual() : dCompareOpBase(DSP::compare::OP::EQUAL) {
   Document("Outputs 1 where the left signal equals the right one (within fuzzy), otherwise 0.",
            "1 where left == right, 0 elsewhere.", "0 or 1");
+  ADD_DSP_CLASS(DSP::compare);
 }
 
 dNotEqual::dNotEqual() : dCompareOpBase(DSP::compare::OP::NOT_EQUAL) {
   Document("Outputs 1 where the left signal differs from the right one (by more than fuzzy), "
            "otherwise 0.",
            "1 where left != right, 0 elsewhere.", "0 or 1");
+  ADD_DSP_CLASS(DSP::compare);
 }
 
 dGreater::dGreater() : dCompareOpBase(DSP::compare::OP::GREATER) {
   Document("Outputs 1 where the left signal is greater than the right one, otherwise 0. Turns "
            "a signal into a gate above a threshold.",
            "1 where left > right, 0 elsewhere.", "0 or 1");
+  ADD_DSP_CLASS(DSP::compare);
 }
 
 dGreaterEqual::dGreaterEqual() : dCompareOpBase(DSP::compare::OP::GREATER_EQUAL) {
   Document("Outputs 1 where the left signal is greater than or equal to the right one (within "
            "fuzzy), otherwise 0.",
            "1 where left >= right, 0 elsewhere.", "0 or 1");
+  ADD_DSP_CLASS(DSP::compare);
 }
 
 dLess::dLess() : dCompareOpBase(DSP::compare::OP::LESS) {
   Document("Outputs 1 where the left signal is less than the right one, otherwise 0. Turns a "
            "signal into a gate below a threshold.",
            "1 where left < right, 0 elsewhere.", "0 or 1");
+  ADD_DSP_CLASS(DSP::compare);
 }
 
 dLessEqual::dLessEqual() : dCompareOpBase(DSP::compare::OP::LESS_EQUAL) {
   Document("Outputs 1 where the left signal is less than or equal to the right one (within "
            "fuzzy), otherwise 0.",
            "1 where left <= right, 0 elsewhere.", "0 or 1");
+  ADD_DSP_CLASS(DSP::compare);
 }
 
 dMinimum::dMinimum() {
   Document("Outputs the smaller of the two inputs, sample by sample. With a number it limits "
            "the signal from above.",
            "The smaller of left and right at each sample.", "any float");
+  ADD_DSP_CLASS(DSP::minimum);
 }
 
 dMaximum::dMaximum() {
   Document("Outputs the larger of the two inputs, sample by sample. With a number it limits the "
            "signal from below; against 0 it is a half-wave rectifier.",
            "The larger of left and right at each sample.", "any float");
+  ADD_DSP_CLASS(DSP::maximum);
 }

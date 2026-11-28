@@ -491,6 +491,262 @@ typedef enum YseDspPlotFilter {
   YSE_DSP_PLOT_FILTER_ATODB = 1 /**< AmpToDb of every value. */
 } YseDspPlotFilter;
 
+/** Mirrors YSE::DSP::pitchShifter::QUALITY (delay/pitchShifter.hpp) — the
+   algorithm of a pitch shifter or a retune (issue #1302). */
+typedef enum YseDspPitchQuality {
+  YSE_DSP_PITCH_BASIC = 0, /**< Granular, 1024-sample grains: the least latency (the default). */
+  YSE_DSP_PITCH_GOOD = 1, /**< Granular, 2048-sample grains. */
+  YSE_DSP_PITCH_BETTER = 2, /**< Phase vocoder, 2048-sample frames at an overlap of 4. */
+  YSE_DSP_PITCH_BEST = 3 /**< Phase vocoder, 4096-sample frames at an overlap of 8. */
+} YseDspPitchQuality;
+
+/** Mirrors YSE::DSP::lookaheadLimiter::MODE (dynamics/lookaheadLimiter.hpp) —
+   how the gain recovers after a peak (issue #1302). */
+typedef enum YseDspLimiterMode {
+  YSE_DSP_LIMITER_LINEAR = 0, /**< A straight line from gain 0 to 1 in the release time. */
+  YSE_DSP_LIMITER_EXPONENTIAL = 1 /**< A one-pole curve, the release time its time constant
+                                     (the default). */
+} YseDspLimiterMode;
+
+/** Mirrors YSE::DSP::SAMPLE_WINDOW (sampling/sampleBuffer.hpp) — the window
+   yse_dsp_sample_buffer_apply_window multiplies a buffer by (issue #1303). */
+typedef enum YseDspSampleWindow {
+  YSE_DSP_WINDOW_TRIANGLE = 0,
+  YSE_DSP_WINDOW_HAMMING = 1,
+  YSE_DSP_WINDOW_HANNING = 2,
+  YSE_DSP_WINDOW_BLACKMAN = 3,
+  YSE_DSP_WINDOW_WELCH = 4,
+  YSE_DSP_WINDOW_KAISER = 5 /**< Shaped by the beta argument. */
+} YseDspSampleWindow;
+
+/** Mirrors YSE::DSP::SAMPLE_FILE (sampling/sampleBuffer.hpp) — the file
+   format a buffer is saved as (issue #1303). */
+typedef enum YseDspSampleFile {
+  YSE_DSP_SAMPLE_FILE_AUTO = 0, /**< From the extension: .aif / .aiff, .flac, else WAV. */
+  YSE_DSP_SAMPLE_FILE_WAV = 1, /**< WAV, 32-bit float. */
+  YSE_DSP_SAMPLE_FILE_AIFF = 2, /**< AIFF, 32-bit float. */
+  YSE_DSP_SAMPLE_FILE_FLAC = 3 /**< FLAC, 24-bit integer. */
+} YseDspSampleFile;
+
+/** Mirrors YSE::DSP::GROOVE_LOOP (sampling/groovePlayer.hpp) — what a groove
+   player does at its loop points (issue #1303). */
+typedef enum YseDspGrooveLoop {
+  YSE_DSP_GROOVE_LOOP_OFF = 0, /**< Play through them, to an end of the buffer (the default). */
+  YSE_DSP_GROOVE_LOOP_ON = 1, /**< Jump back to the other loop point. */
+  YSE_DSP_GROOVE_LOOP_PENDULUM = 2 /**< Turn round: back and forth. */
+} YseDspGrooveLoop;
+
+/** Mirrors YSE::DSP::tableLookup::interpolation (sampling/tableLookup.hpp)
+   (issue #1303). */
+typedef enum YseDspTableInterp {
+  YSE_DSP_TABLE_INTERP_NONE = 0, /**< The entry at or below the index (the default). */
+  YSE_DSP_TABLE_INTERP_LINEAR = 1, /**< A straight line between the two around it. */
+  YSE_DSP_TABLE_INTERP_ROUND = 2 /**< The nearest entry. */
+} YseDspTableInterp;
+
+/** Mirrors YSE::DSP::tableLookup::outOfRange (issue #1303). */
+typedef enum YseDspTableExtend {
+  YSE_DSP_TABLE_ZERO = 0, /**< 0 (the default). */
+  YSE_DSP_TABLE_EXTEND = 1, /**< The first or the last entry. */
+  YSE_DSP_TABLE_WRAP = 2, /**< The entry a repeating table reaches. */
+  YSE_DSP_TABLE_HOLD = 3 /**< The output as it was. */
+} YseDspTableExtend;
+
+/** Mirrors YSE::DSP::tableLookup::inputMode (issue #1303). */
+typedef enum YseDspTableMode {
+  YSE_DSP_TABLE_LOOKUP = 0, /**< The input is the index (the default). */
+  YSE_DSP_TABLE_INCREMENT = 1, /**< A trigger steps to the next entry. */
+  YSE_DSP_TABLE_RANDOM = 2 /**< A trigger draws an entry at random. */
+} YseDspTableMode;
+
+/** Mirrors YSE::DSP::tableLookup::triggerMode (issue #1303). */
+typedef enum YseDspTableTrigger {
+  YSE_DSP_TABLE_TRIGGER_RISING = 0, /**< A change from 0 to anything else (the default). */
+  YSE_DSP_TABLE_TRIGGER_CHANGE = 1 /**< Any change. */
+} YseDspTableTrigger;
+
+/** Mirrors YSE::DSP::waveReader::interpolation (sampling/waveReader.hpp)
+   (issue #1303). */
+typedef enum YseDspWaveInterp {
+  YSE_DSP_WAVE_INTERP_NONE = 0,
+  YSE_DSP_WAVE_INTERP_LINEAR = 1, /**< The default. */
+  YSE_DSP_WAVE_INTERP_LINEAR_LOW = 2, /**< Reads as LINEAR. */
+  YSE_DSP_WAVE_INTERP_COSINE = 3,
+  YSE_DSP_WAVE_INTERP_CUBIC = 4,
+  YSE_DSP_WAVE_INTERP_SPLINE = 5,
+  YSE_DSP_WAVE_INTERP_HERMITE = 6 /**< Shaped by the bias and tension. */
+} YseDspWaveInterp;
+
+/** Mirrors YSE::DSP::timeStretch::QUALITY (sampling/timeStretch.hpp)
+   (issue #1303). */
+typedef enum YseDspStretchQuality {
+  YSE_DSP_STRETCH_BASIC = 0, /**< 1024-sample frames, overlap 4. */
+  YSE_DSP_STRETCH_GOOD = 1, /**< 2048-sample frames, overlap 4. */
+  YSE_DSP_STRETCH_BETTER = 2, /**< 2048-sample frames, overlap 8 (the default). */
+  YSE_DSP_STRETCH_BEST = 3 /**< 4096-sample frames, overlap 8. */
+} YseDspStretchQuality;
+
+/** Mirrors YSE::DSP::timeStretch::MODE (issue #1303). */
+typedef enum YseDspStretchMode {
+  YSE_DSP_STRETCH_MODE_BASIC = 0, /**< The quality's frame, no transient handling (the default). */
+  YSE_DSP_STRETCH_MONOPHONIC = 1, /**< Half frames, for one voice. */
+  YSE_DSP_STRETCH_RHYTHMIC = 2, /**< Half frames, transients kept, sensitive. */
+  YSE_DSP_STRETCH_GENERAL = 3, /**< The quality's frame, transients kept. */
+  YSE_DSP_STRETCH_POLYPHONIC = 4, /**< Double frames, transients kept. */
+  YSE_DSP_STRETCH_PADS = 5, /**< Double frames, no transient handling. */
+  YSE_DSP_STRETCH_EXTREME = 6, /**< Four times the frame, for very long stretches. */
+  YSE_DSP_STRETCH_EFFICIENT = 7 /**< Half frames at an overlap of 4. */
+} YseDspStretchMode;
+
+/** Mirrors YSE::DSP::timeStretch::MARKER_ERROR — why a marker list was
+   refused (issue #1303). */
+typedef enum YseDspStretchMarkerError {
+  YSE_DSP_MARKERS_OK = 0, /**< Accepted. */
+  YSE_DSP_MARKER_NOT_FINITE = 1, /**< A time is not a finite number. */
+  YSE_DSP_MARKER_NEGATIVE = 2, /**< A time is below 0. */
+  YSE_DSP_MARKER_SOURCE_ORDER = 3, /**< A source time is not after the one before. */
+  YSE_DSP_MARKER_DESTINATION_ORDER = 4, /**< A destination time is not after the one before. */
+  YSE_DSP_MARKER_STRETCH = 5, /**< A segment's stretch is out of range. */
+  YSE_DSP_MARKER_PITCH = 6 /**< A pitch is below 0 or not finite. */
+} YseDspStretchMarkerError;
+
+/** Mirrors YSE::DSP::waveformView::MODE (sampling/waveformView.hpp) — what a
+   mouse gesture does (issue #1303). */
+typedef enum YseDspWaveformMode {
+  YSE_DSP_WAVEFORM_NONE = 0, /**< Nothing: display only. */
+  YSE_DSP_WAVEFORM_SELECT = 1, /**< Select from the click to the mouse (the default). */
+  YSE_DSP_WAVEFORM_LOOP = 2, /**< Move the nearer selection edge. */
+  YSE_DSP_WAVEFORM_MOVE = 3, /**< Scroll and zoom the display. */
+  YSE_DSP_WAVEFORM_DRAW = 4 /**< Write the samples. */
+} YseDspWaveformMode;
+
+/** Mirrors YSE::DSP::waveformView::OUTPUT — when a gesture reports the
+   selection (issue #1303). */
+typedef enum YseDspWaveformOutput {
+  YSE_DSP_WAVEFORM_OUTPUT_NONE = 0,
+  YSE_DSP_WAVEFORM_OUTPUT_DOWN = 1,
+  YSE_DSP_WAVEFORM_OUTPUT_UP = 2,
+  YSE_DSP_WAVEFORM_OUTPUT_DOWNUP = 3,
+  YSE_DSP_WAVEFORM_OUTPUT_CONTINUOUS = 4 /**< Down, every drag and up (the default). */
+} YseDspWaveformOutput;
+
+/** Mirrors YSE::DSP::waveformView::SNAP — what a selection time snaps to
+   (issue #1303). */
+typedef enum YseDspWaveformSnap {
+  YSE_DSP_WAVEFORM_SNAP_NONE = 0, /**< The default. */
+  YSE_DSP_WAVEFORM_SNAP_GRID = 1,
+  YSE_DSP_WAVEFORM_SNAP_TICK = 2,
+  YSE_DSP_WAVEFORM_SNAP_ZERO = 3 /**< The nearest zero crossing. */
+} YseDspWaveformSnap;
+
+/** Mirrors YSE::DSP::waveformView::UNIT — what the grid and the line are
+   counted in (issue #1303). */
+typedef enum YseDspWaveformUnit {
+  YSE_DSP_WAVEFORM_MS = 0, /**< Milliseconds (the default). */
+  YSE_DSP_WAVEFORM_SAMPLES = 1, /**< Samples at the buffer's rate. */
+  YSE_DSP_WAVEFORM_PHASE = 2, /**< A fraction of the buffer's length. */
+  YSE_DSP_WAVEFORM_BPM = 3 /**< Bars (the grid) and beats (the line) at the tempo. */
+} YseDspWaveformUnit;
+
+/** Mirrors YSE::DSP::waveformView::MOUSE — a mouse state (issue #1303). */
+typedef enum YseDspWaveformMouse {
+  YSE_DSP_WAVEFORM_UP = 0, /**< The button came up. */
+  YSE_DSP_WAVEFORM_DOWN = 1, /**< The button went down. */
+  YSE_DSP_WAVEFORM_DRAG = 2 /**< The mouse moved with the button down. */
+} YseDspWaveformMouse;
+
+/** Where a file task of a streaming processor is (yse_dsp_streaming.h, issue
+   #1304), as yse_dsp_file_task_poll reports it. Owned by the C API: the
+   engine has no task table of its own for a standalone processor, so its
+   drift guard is the static_assert in yse_enums_check.cpp. */
+typedef enum YseDspFileTaskState {
+  YSE_DSP_FILE_TASK_UNKNOWN = 0, /**< No such task: never issued, or its result was taken. */
+  YSE_DSP_FILE_TASK_PENDING = 1, /**< Waiting for the background thread, or running there. */
+  YSE_DSP_FILE_TASK_DONE = 2, /**< Finished, and the engine call succeeded. */
+  YSE_DSP_FILE_TASK_FAILED = 3 /**< Finished, refused by the engine, or never run. */
+} YseDspFileTaskState;
+
+/** Mirrors YSE::DSP::filePlaylist::SETTING (sampling/filePlaylist.hpp) — a
+   setting a playlist clip has of its own or from the playlist (issue #1304). */
+typedef enum YseDspPlaylistSetting {
+  YSE_DSP_PLAYLIST_LOOP = 0, /**< 1 loops, 0 does not. */
+  YSE_DSP_PLAYLIST_SPEED = 1, /**< The playback speed, 1 normal, below 0 backward. */
+  YSE_DSP_PLAYLIST_PITCHSHIFT = 2, /**< The pitch shift as a ratio, above 0. */
+  YSE_DSP_PLAYLIST_PITCHSHIFTCENT = 3, /**< The pitch shift in cents, on top. */
+  YSE_DSP_PLAYLIST_TIMESTRETCH = 4, /**< 1: the speed changes only the tempo. */
+  YSE_DSP_PLAYLIST_QUALITY = 5, /**< The pitch shifter's quality, 0 to 3. */
+  YSE_DSP_PLAYLIST_SETTINGS = 6 /**< How many there are; not a setting. */
+} YseDspPlaylistSetting;
+
+/** Mirrors YSE::DSP::fileRecorder::FILE_TYPE (sampling/fileRecorder.hpp) —
+   the kind of file a recorder makes (issue #1304). */
+typedef enum YseDspRecorderFileType {
+  YSE_DSP_RECORDER_FILE_AUTO = 0, /**< By the extension; AIFF for an unknown one. */
+  YSE_DSP_RECORDER_FILE_AIFF = 1,
+  YSE_DSP_RECORDER_FILE_WAV = 2,
+  YSE_DSP_RECORDER_FILE_FLAC = 3, /**< 8, 16 or 24-bit integers; 24 for another type. */
+  YSE_DSP_RECORDER_FILE_OGG = 4, /**< Vorbis; takes no sample type. */
+  YSE_DSP_RECORDER_FILE_AU = 5,
+  YSE_DSP_RECORDER_FILE_CAF = 6,
+  YSE_DSP_RECORDER_FILE_W64 = 7,
+  YSE_DSP_RECORDER_FILE_RAW = 8 /**< Headerless. */
+} YseDspRecorderFileType;
+
+/** Mirrors YSE::DSP::fileRecorder::SAMPLE_TYPE — how a recorder stores each
+   sample (issue #1304). */
+typedef enum YseDspRecorderSampleType {
+  YSE_DSP_RECORDER_INT8 = 0,
+  YSE_DSP_RECORDER_INT16 = 1, /**< The default. */
+  YSE_DSP_RECORDER_INT24 = 2,
+  YSE_DSP_RECORDER_INT32 = 3,
+  YSE_DSP_RECORDER_FLOAT32 = 4,
+  YSE_DSP_RECORDER_FLOAT64 = 5,
+  YSE_DSP_RECORDER_MULAW = 6,
+  YSE_DSP_RECORDER_ALAW = 7
+} YseDspRecorderSampleType;
+
+/** Mirrors YSE::DSP::fileRecorder::DITHER — what is added before integer
+   samples are quantized (issue #1304). */
+typedef enum YseDspRecorderDither {
+  YSE_DSP_RECORDER_DITHER_OFF = 0, /**< Nothing (the default). */
+  YSE_DSP_RECORDER_DITHER_TRIANGULAR = 1, /**< Triangular noise of one step either way. */
+  YSE_DSP_RECORDER_DITHER_NOISE_SHAPED = 2 /**< The same, with first-order error feedback. */
+} YseDspRecorderDither;
+
+/** Mirrors YSE::DSP::fileRecorder::QUANTIZE — how integer samples are
+   quantized (issue #1304). */
+typedef enum YseDspRecorderQuantize {
+  YSE_DSP_RECORDER_ROUND = 0, /**< To the nearest step (the default). */
+  YSE_DSP_RECORDER_FLOOR = 1 /**< To the step below. */
+} YseDspRecorderQuantize;
+
+/** Mirrors YSE::DSP::mixMatrix's EXCLUSIVE_* constants (routing/mixMatrix.hpp)
+   — what a new connection disconnects (issue #1305). */
+typedef enum YseDspMixExclusive {
+  YSE_DSP_MIX_EXCLUSIVE_OFF = 0, /**< No connection limits another. */
+  YSE_DSP_MIX_EXCLUSIVE_INPUTS = 1, /**< An input reaches one output at a time. */
+  YSE_DSP_MIX_EXCLUSIVE_OUTPUTS = 2, /**< An output hears one input at a time. */
+  YSE_DSP_MIX_EXCLUSIVE_BOTH = 3 /**< Both. */
+} YseDspMixExclusive;
+
+/** Mirrors YSE::DSP::stftWindow::TYPE (spectral/stft.hpp) — the window a
+   short-time Fourier transform weights its frames with (issue #1305). */
+typedef enum YseDspStftWindow {
+  YSE_DSP_STFT_SQUARE = 0, /**< 1 everywhere: no window. */
+  YSE_DSP_STFT_TRIANGLE = 1,
+  YSE_DSP_STFT_HANNING = 2, /**< The default. */
+  YSE_DSP_STFT_HAMMING = 3,
+  YSE_DSP_STFT_BLACKMAN = 4
+} YseDspStftWindow;
+
+/** Mirrors YSE::DSP::vectral::MODE (spectral/vectral.hpp) — how a value is
+   smoothed against the frames before (issue #1305). */
+typedef enum YseDspVectralMode {
+  YSE_DSP_VECTRAL_RAMPSMOOTH = 0, /**< A straight ramp over a number of frames. */
+  YSE_DSP_VECTRAL_SLIDE = 1, /**< A part of the distance each frame. */
+  YSE_DSP_VECTRAL_DELTACLIP = 2 /**< A limited change per frame. */
+} YseDspVectralMode;
+
 /** Mirrors YSE::DSP::MODULES::compressorDetector (compressor.hpp) — the
    level-detector mode. */
 typedef enum YseCompressorDetector {

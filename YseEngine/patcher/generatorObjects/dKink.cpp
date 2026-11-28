@@ -28,6 +28,7 @@ CONSTRUCT_DSP() {
                   "faster or slower than the input, then runs on to 1 in the same cycle. Read a "
                   "cosine with it for phase distortion synthesis.");
   ADD_CATEGORY(pCategory::OSC);
+  ADD_DSP_CLASS(DSP::kink);
   INLET_DOC(0, "phase",
             "The phase to bend, a ramp from 0 to 1: a signal, or a number used while no signal "
             "is connected.",

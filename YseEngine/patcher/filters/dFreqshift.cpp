@@ -30,6 +30,7 @@ CONSTRUCT_DSP() {
                   "number of Hz (not a pitch shift), for inharmonic, metallic sounds and "
                   "barber-pole phasing.");
   ADD_CATEGORY(pCategory::FILTER);
+  ADD_DSP_CLASS(DSP::frequencyShifter);
   INLET_DOC(0, "in",
             "The signal to shift (unconnected reads 0). 'clear' sets the filter state to 0; "
             "'resetphase' sets the oscillator phase to 0.",

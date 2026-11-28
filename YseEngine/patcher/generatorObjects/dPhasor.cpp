@@ -42,6 +42,7 @@ CONSTRUCT_DSP() {
                   "for wavetable reads, sequencers and sawtooth shapes. A negative frequency runs "
                   "it backwards.");
   ADD_CATEGORY(pCategory::OSC);
+  ADD_DSP_CLASS(DSP::phasor);
   INLET_DOC(0, "freq",
             "Frequency in Hz: a signal, or a number used while no signal is connected. A note "
             "value such as '4n' or '8nt', or '<n> ticks', sets an interval on the transport "

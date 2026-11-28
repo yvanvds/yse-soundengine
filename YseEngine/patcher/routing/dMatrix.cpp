@@ -23,6 +23,7 @@ CONSTRUCT_DSP() {
                   "of its own, set by messages, and each output is the sum of its connected "
                   "inputs. Gain changes ramp, so switching does not click.");
   ADD_CATEGORY(pCategory::ROUTING);
+  ADD_DSP_CLASS(DSP::mixMatrix);
   PARAM_DOC("arguments", "1 1 1",
             "The number of inputs and of outputs (1-128 each) and the gain 'connect' uses, "
             "with 'ramp <ms>' (default 10) and 'exclusive <0-3>' among them ('~matrix 4 2 1 "

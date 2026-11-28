@@ -45,6 +45,7 @@ CONSTRUCT_DSP() {
   ADD_DESCRIPTION("Splits each cycle of a 0-1 ramp such as a ~phasor into two full ramps of "
                   "unequal length, in phase with it: swing or shuffle on a phasor clock.");
   ADD_CATEGORY(pCategory::OSC);
+  ADD_DSP_CLASS(DSP::phasorSwing);
   INLET_DOC(0, "phase",
             "The ramp to swing, a signal from 0 to 1 (unconnected reads 0). A number sets the "
             "swing. 'swing <value>'; 'syncupdate <0|1>'.",

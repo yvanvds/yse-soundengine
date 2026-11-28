@@ -74,6 +74,7 @@ CONSTRUCT_DSP() {
                   "plain mean (bipolar), the mean magnitude (absolute) or the root mean square "
                   "(rms). For envelope following and level detection.");
   ADD_CATEGORY(pCategory::ANALYSIS);
+  ADD_DSP_CLASS(DSP::movingAverage);
   INLET_DOC(0, "signal",
             "The signal to average; unconnected it reads as silence. A number sets the "
             "averaging interval in samples, clamped to 1 and the maximum. 'bipolar', "

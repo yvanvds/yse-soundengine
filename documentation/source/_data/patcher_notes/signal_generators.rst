@@ -100,9 +100,7 @@ goes back to a frequency in Hz.
 A sawtooth that rises from -1 to 1 once per cycle and drops back: every
 harmonic, the bright starting point of subtractive synthesis. The drop is
 antialiased, so high notes do not fill with folded, out-of-tune tones.
-Earlier versions of ``~saw`` were a plain ramp, which aliased audibly at high
-pitches; patches that use it now sound cleaner and a little softer at the
-top. Without an argument the frequency is 440 Hz.
+Without an argument the frequency is 440 Hz.
 
 - A number at the left inlet sets the frequency while no signal is connected
   to it; a connected signal sets it sample by sample (FM). A negative

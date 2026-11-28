@@ -2,6 +2,7 @@
   ".!-": {
     "category": "MATH",
     "description": "Subtracts the left operand from the right one and sends right - left as a float: .- with the operands the other way round.",
+    "dsp_classes": [],
     "inlets": [
       {
         "accepts": [
@@ -48,6 +49,7 @@
   ".!/": {
     "category": "MATH",
     "description": "Divides the right operand by the left one and sends right / left as a float: ./ with the operands the other way round. A left operand of 0 sends 0.",
+    "dsp_classes": [],
     "inlets": [
       {
         "accepts": [
@@ -94,6 +96,7 @@
   ".!=": {
     "category": "MATH",
     "description": "Sends 1 when the left operand differs from the right one, otherwise 0.",
+    "dsp_classes": [],
     "inlets": [
       {
         "accepts": [
@@ -140,6 +143,7 @@
   ".%": {
     "category": "MATH",
     "description": "Sends the remainder of dividing the left operand by the right one, as an int. The remainder has the sign of the left operand, and a divisor of 0 sends 0.",
+    "dsp_classes": [],
     "inlets": [
       {
         "accepts": [
@@ -186,6 +190,7 @@
   ".&": {
     "category": "MATH",
     "description": "Bitwise AND of two integers, sent as an int. Floats are truncated toward zero first.",
+    "dsp_classes": [],
     "inlets": [
       {
         "accepts": [
@@ -232,6 +237,7 @@
   ".&&": {
     "category": "MATH",
     "description": "Logical AND: sends 1 when both operands are non-zero, otherwise 0.",
+    "dsp_classes": [],
     "inlets": [
       {
         "accepts": [
@@ -278,6 +284,7 @@
   ".*": {
     "category": "MATH",
     "description": "Multiplies two numbers and sends the product as a float.",
+    "dsp_classes": [],
     "inlets": [
       {
         "accepts": [
@@ -324,6 +331,7 @@
   ".+": {
     "category": "MATH",
     "description": "Adds two numbers. A number on the left inlet is added to the stored right operand, and the sum is sent as a float.",
+    "dsp_classes": [],
     "inlets": [
       {
         "accepts": [
@@ -370,6 +378,7 @@
   ".-": {
     "category": "MATH",
     "description": "Subtracts the right operand from the left one and sends the difference as a float.",
+    "dsp_classes": [],
     "inlets": [
       {
         "accepts": [
@@ -416,6 +425,7 @@
   "./": {
     "category": "MATH",
     "description": "Divides the left operand by the right one and sends the quotient as a float. Dividing by 0 sends 0.",
+    "dsp_classes": [],
     "inlets": [
       {
         "accepts": [
@@ -462,6 +472,7 @@
   ".<": {
     "category": "MATH",
     "description": "Sends 1 when the left operand is less than the right one, otherwise 0.",
+    "dsp_classes": [],
     "inlets": [
       {
         "accepts": [
@@ -508,6 +519,7 @@
   ".<<": {
     "category": "MATH",
     "description": "Shifts the bits of the left operand left by the right operand. A count below 0 shifts nothing, and a count of 32 or more gives 0.",
+    "dsp_classes": [],
     "inlets": [
       {
         "accepts": [
@@ -554,6 +566,7 @@
   ".<=": {
     "category": "MATH",
     "description": "Sends 1 when the left operand is less than or equal to the right one, otherwise 0.",
+    "dsp_classes": [],
     "inlets": [
       {
         "accepts": [
@@ -600,6 +613,7 @@
   ".==": {
     "category": "MATH",
     "description": "Sends 1 when the left operand equals the right one, otherwise 0.",
+    "dsp_classes": [],
     "inlets": [
       {
         "accepts": [
@@ -646,6 +660,7 @@
   ".>": {
     "category": "MATH",
     "description": "Sends 1 when the left operand is greater than the right one, otherwise 0.",
+    "dsp_classes": [],
     "inlets": [
       {
         "accepts": [
@@ -692,6 +707,7 @@
   ".>=": {
     "category": "MATH",
     "description": "Sends 1 when the left operand is greater than or equal to the right one, otherwise 0.",
+    "dsp_classes": [],
     "inlets": [
       {
         "accepts": [
@@ -738,6 +754,7 @@
   ".>>": {
     "category": "MATH",
     "description": "Shifts the bits of the left operand right by the right operand, keeping the sign. A count below 0 shifts nothing; past 31, a negative number gives -1 and any other 0.",
+    "dsp_classes": [],
     "inlets": [
       {
         "accepts": [
@@ -784,6 +801,7 @@
   ".abs": {
     "category": "MATH",
     "description": "Sends the absolute value of a number, as a float.",
+    "dsp_classes": [],
     "inlets": [
       {
         "accepts": [
@@ -813,6 +831,7 @@
   ".accum": {
     "category": "MATH",
     "description": "Stores a number you can replace, add to and multiply. A number on the left inlet replaces it and sends it; the middle inlet adds to it and the right inlet multiplies it, without sending.",
+    "dsp_classes": [],
     "inlets": [
       {
         "accepts": [
@@ -871,6 +890,7 @@
   ".acos": {
     "category": "MATH",
     "description": "Sends the arc-cosine of a number, in radians. Numbers outside -1 to 1 send 0.",
+    "dsp_classes": [],
     "inlets": [
       {
         "accepts": [
@@ -900,6 +920,7 @@
   ".acosh": {
     "category": "MATH",
     "description": "Sends the hyperbolic arc-cosine of a number. Numbers below 1 send 0.",
+    "dsp_classes": [],
     "inlets": [
       {
         "accepts": [
@@ -929,6 +950,7 @@
   ".anal": {
     "category": "MATH",
     "description": "Counts how often each number follows the one before it, and sends '<previous> <current> <count>' for every pair it counts. Wire it into .prob to make .prob play in the style of what it heard.",
+    "dsp_classes": [],
     "inlets": [
       {
         "accepts": [
@@ -973,6 +995,7 @@
   ".append": {
     "category": "LIST",
     "description": "Puts a stored message after every message that arrives and sends the result as one list. Use it to add fixed trailing arguments, such as a channel number, to a computed value.",
+    "dsp_classes": [],
     "inlets": [
       {
         "accepts": [
@@ -1022,6 +1045,7 @@
   ".array": {
     "category": "ARRAY",
     "description": "An ordered list of values, shared by every .array with the same name in a patcher. Messages add, change, fetch and remove elements by zero-based index; a bang sends the array's reference, which the other .array objects accept.",
+    "dsp_classes": [],
     "inlets": [
       {
         "accepts": [
@@ -1072,6 +1096,7 @@
   ".array.at": {
     "category": "ARRAY",
     "description": "Outputs the element at a position in a named array. Send a position to fetch it, or a list of positions to fetch several at once; a bang fetches the last position again. A position the array does not have bangs the miss outlet.",
+    "dsp_classes": [],
     "inlets": [
       {
         "accepts": [
@@ -1132,6 +1157,7 @@
   ".array.change": {
     "category": "ARRAY",
     "description": "Reports whether a named array has changed since it was last polled. Each bang sends 1 or 0, and on a change also sends the array's reference, so work further down only runs when something moved.",
+    "dsp_classes": [],
     "inlets": [
       {
         "accepts": [
@@ -1184,6 +1210,7 @@
   ".array.compare": {
     "category": "ARRAY",
     "description": "Compares two named arrays. A bang sends 1 when they hold the same elements in the same order, and 0 when they do not.",
+    "dsp_classes": [],
     "inlets": [
       {
         "accepts": [
@@ -1235,6 +1262,7 @@
   ".array.concat": {
     "category": "ARRAY",
     "description": "Outputs the elements of two named arrays as one list: the left array followed by the right. Neither array is changed.",
+    "dsp_classes": [],
     "inlets": [
       {
         "accepts": [
@@ -1293,6 +1321,7 @@
   ".array.deserialize": {
     "category": "ARRAY",
     "description": "Fills a named array from a JSON array such as [60,62.5,\"kick\"], replacing its contents. The text is parsed in the background, and the array's reference is sent once the new contents are in place.",
+    "dsp_classes": [],
     "inlets": [
       {
         "accepts": [
@@ -1328,6 +1357,7 @@
   ".array.every": {
     "category": "ARRAY",
     "description": "Tests every number in a named array with an expression. A bang sends 1 when the expression is true (non-zero) for all of them, and 0 when it is false for any.",
+    "dsp_classes": [],
     "inlets": [
       {
         "accepts": [
@@ -1379,6 +1409,7 @@
   ".array.expr": {
     "category": "ARRAY",
     "description": "Evaluates an expression for each element of a named array and sends the results as one list, for example $i1 + 12 to transpose. The array itself is not changed.",
+    "dsp_classes": [],
     "inlets": [
       {
         "accepts": [
@@ -1437,6 +1468,7 @@
   ".array.fill": {
     "category": "ARRAY",
     "description": "Fills a named array with a number of copies of one value, replacing its contents. Use it to clear an array, or to give it a size before writing to it by position.",
+    "dsp_classes": [],
     "inlets": [
       {
         "accepts": [
@@ -1506,6 +1538,7 @@
   ".array.filter": {
     "category": "ARRAY",
     "description": "Removes from a named array every element for which an expression is false (zero), keeping the rest in order. Words are removed too, because the expression only sees numbers.",
+    "dsp_classes": [],
     "inlets": [
       {
         "accepts": [
@@ -1557,6 +1590,7 @@
   ".array.flatten": {
     "category": "ARRAY",
     "description": "Outputs the elements of several named arrays as one list, in the order the arrays are named, up to 16 arrays. None of the arrays is changed.",
+    "dsp_classes": [],
     "inlets": [
       {
         "accepts": [
@@ -1615,6 +1649,7 @@
   ".array.foreach": {
     "category": "ARRAY",
     "description": "Evaluates an expression for each element of a named array and sends the results one at a time, first to last, then bangs its done outlet.",
+    "dsp_classes": [],
     "inlets": [
       {
         "accepts": [
@@ -1673,6 +1708,7 @@
   ".array.group": {
     "category": "ARRAY",
     "description": "Groups the equal elements of a named array. A bang sends one list per distinct value, holding that value as many times as it occurs, then bangs the done outlet.",
+    "dsp_classes": [],
     "inlets": [
       {
         "accepts": [
@@ -1725,6 +1761,7 @@
   ".array.index": {
     "category": "ARRAY",
     "description": "Looks up a value in a named array. The position of the first matching element leaves the left outlet; when no element matches, the right outlet bangs.",
+    "dsp_classes": [],
     "inlets": [
       {
         "accepts": [
@@ -1785,6 +1822,7 @@
   ".array.indexmap": {
     "category": "ARRAY",
     "description": "Reorders a named array by a list of positions: the new array holds the elements at those positions, in that order. Positions may repeat or be left out.",
+    "dsp_classes": [],
     "inlets": [
       {
         "accepts": [
@@ -1849,6 +1887,7 @@
   ".array.indexof": {
     "category": "ARRAY",
     "description": "Outputs the position of the first element of a named array that matches a value, or -1 when no element matches.",
+    "dsp_classes": [],
     "inlets": [
       {
         "accepts": [
@@ -1902,6 +1941,7 @@
   ".array.insert": {
     "category": "ARRAY",
     "description": "Inserts a value or a list into a named array at a stored position, moving later elements up. Set the position on the middle inlet, then send what to insert to the left inlet.",
+    "dsp_classes": [],
     "inlets": [
       {
         "accepts": [
@@ -1964,6 +2004,7 @@
   ".array.iter": {
     "category": "ARRAY",
     "description": "Sends the elements of a named array one at a time, first to last, then bangs its done outlet. Use it to do something for each element.",
+    "dsp_classes": [],
     "inlets": [
       {
         "accepts": [
@@ -2016,6 +2057,7 @@
   ".array.join": {
     "category": "ARRAY",
     "description": "Joins the elements of a named array into a single word, with an optional separator between them: c4 e4 g4 joined with - gives c4-e4-g4.",
+    "dsp_classes": [],
     "inlets": [
       {
         "accepts": [
@@ -2074,6 +2116,7 @@
   ".array.length": {
     "category": "ARRAY",
     "description": "Outputs the number of elements in a named array when it receives a bang.",
+    "dsp_classes": [],
     "inlets": [
       {
         "accepts": [
@@ -2119,6 +2162,7 @@
   ".array.map": {
     "category": "ARRAY",
     "description": "Applies an expression to every numeric element of a named array and writes the results back, for example $i1 + 12 to transpose. Words stay where they are.",
+    "dsp_classes": [],
     "inlets": [
       {
         "accepts": [
@@ -2170,6 +2214,7 @@
   ".array.max": {
     "category": "ARRAY",
     "description": "Outputs the largest number in a named array. Words are skipped.",
+    "dsp_classes": [],
     "inlets": [
       {
         "accepts": [
@@ -2222,6 +2267,7 @@
   ".array.mean": {
     "category": "ARRAY",
     "description": "Outputs the average of the numbers in a named array, as a float. Words are skipped.",
+    "dsp_classes": [],
     "inlets": [
       {
         "accepts": [
@@ -2274,6 +2320,7 @@
   ".array.median": {
     "category": "ARRAY",
     "description": "Outputs the median of the numbers in a named array, as a float. Words are skipped, and the array itself is not reordered.",
+    "dsp_classes": [],
     "inlets": [
       {
         "accepts": [
@@ -2326,6 +2373,7 @@
   ".array.min": {
     "category": "ARRAY",
     "description": "Outputs the smallest number in a named array. Words are skipped.",
+    "dsp_classes": [],
     "inlets": [
       {
         "accepts": [
@@ -2378,6 +2426,7 @@
   ".array.mode": {
     "category": "ARRAY",
     "description": "Outputs the element that occurs most often in a named array. Words count too, and elements are compared by spelling, so 7 and 7. are different elements.",
+    "dsp_classes": [],
     "inlets": [
       {
         "accepts": [
@@ -2430,6 +2479,7 @@
   ".array.pop": {
     "category": "ARRAY",
     "description": "Removes the last element of a named array and outputs it. On an empty array, the empty outlet bangs instead.",
+    "dsp_classes": [],
     "inlets": [
       {
         "accepts": [
@@ -2482,6 +2532,7 @@
   ".array.push": {
     "category": "ARRAY",
     "description": "Appends a value or a list to the end of a named array, then sends the array's reference. With .array.pop it makes a stack, with .array.shift a queue.",
+    "dsp_classes": [],
     "inlets": [
       {
         "accepts": [
@@ -2528,6 +2579,7 @@
   ".array.random": {
     "category": "ARRAY",
     "description": "Outputs a randomly chosen element of a named array. A seed makes the sequence of picks repeat on every run.",
+    "dsp_classes": [],
     "inlets": [
       {
         "accepts": [
@@ -2596,6 +2648,7 @@
   ".array.reduce": {
     "category": "ARRAY",
     "description": "Combines the numbers in a named array into one value with an expression, such as $f1 + $f2 for a sum. $f1 is the result so far and $f2 the next element.",
+    "dsp_classes": [],
     "inlets": [
       {
         "accepts": [
@@ -2654,6 +2707,7 @@
   ".array.regexp": {
     "category": "ARRAY",
     "description": "Outputs the elements of a named array that match a regular expression, as one list. When nothing matches, the right outlet bangs. The array itself is not changed.",
+    "dsp_classes": [],
     "inlets": [
       {
         "accepts": [
@@ -2712,6 +2766,7 @@
   ".array.remove": {
     "category": "ARRAY",
     "description": "Removes the element at a position from a named array and outputs it; later elements move down. A position the array does not have bangs the miss outlet.",
+    "dsp_classes": [],
     "inlets": [
       {
         "accepts": [
@@ -2772,6 +2827,7 @@
   ".array.replace": {
     "category": "ARRAY",
     "description": "Replaces every occurrence of a value in a named array with another value. Sends how many elements were replaced, then the array's reference.",
+    "dsp_classes": [],
     "inlets": [
       {
         "accepts": [
@@ -2849,6 +2905,7 @@
   ".array.reverse": {
     "category": "ARRAY",
     "description": "Reverses the order of the elements of a named array, then sends the array's reference.",
+    "dsp_classes": [],
     "inlets": [
       {
         "accepts": [
@@ -2894,6 +2951,7 @@
   ".array.rotate": {
     "category": "ARRAY",
     "description": "Rotates the elements of a named array by a number of positions, wrapping around the ends. Positive amounts move elements toward the end, negative toward the start.",
+    "dsp_classes": [],
     "inlets": [
       {
         "accepts": [
@@ -2957,6 +3015,7 @@
   ".array.routepass": {
     "category": "ARRAY",
     "description": "Routes a named array by what it contains: its reference leaves the outlet of the first listed value the array holds, or the rightmost outlet when it holds none of them.",
+    "dsp_classes": [],
     "inlets": [
       {
         "accepts": [
@@ -3008,6 +3067,7 @@
   ".array.scramble": {
     "category": "ARRAY",
     "description": "Shuffles the elements of a named array into a random order, and sends the order it applied so another array can be put in the same order. The same object as .array.shuffle.",
+    "dsp_classes": [],
     "inlets": [
       {
         "accepts": [
@@ -3076,6 +3136,7 @@
   ".array.sect": {
     "category": "ARRAY",
     "description": "Outputs the elements two named arrays have in common, each once, as one list in the left array's order. Neither array is changed.",
+    "dsp_classes": [],
     "inlets": [
       {
         "accepts": [
@@ -3134,6 +3195,7 @@
   ".array.shift": {
     "category": "ARRAY",
     "description": "Removes the first element of a named array and outputs it; the other elements move down one position. On an empty array, the empty outlet bangs instead.",
+    "dsp_classes": [],
     "inlets": [
       {
         "accepts": [
@@ -3186,6 +3248,7 @@
   ".array.shuffle": {
     "category": "ARRAY",
     "description": "Shuffles the elements of a named array into a random order, and sends the order it applied so another array can be put in the same order. The same object as .array.scramble.",
+    "dsp_classes": [],
     "inlets": [
       {
         "accepts": [
@@ -3254,6 +3317,7 @@
   ".array.slice": {
     "category": "ARRAY",
     "description": "Outputs a range of elements of a named array, from a start position up to but not including an end position. The array itself is not changed.",
+    "dsp_classes": [],
     "inlets": [
       {
         "accepts": [
@@ -3338,6 +3402,7 @@
   ".array.some": {
     "category": "ARRAY",
     "description": "Tests the numbers in a named array with an expression. A bang sends 1 when the expression is true (non-zero) for at least one of them, and 0 when it is true for none.",
+    "dsp_classes": [],
     "inlets": [
       {
         "accepts": [
@@ -3389,6 +3454,7 @@
   ".array.sort": {
     "category": "ARRAY",
     "description": "Sorts the elements of a named array, ascending or descending, with numbers before words. Also sends the order it applied, so another array can be put in the same order.",
+    "dsp_classes": [],
     "inlets": [
       {
         "accepts": [
@@ -3459,6 +3525,7 @@
   ".array.split": {
     "category": "ARRAY",
     "description": "Splits a named array in two at a position: the elements before it leave the left outlet and the rest leave the right outlet, right first. The array itself is not changed.",
+    "dsp_classes": [],
     "inlets": [
       {
         "accepts": [
@@ -3527,6 +3594,7 @@
   ".array.stddev": {
     "category": "ARRAY",
     "description": "Outputs the standard deviation of the numbers in a named array, as a float. Words are skipped.",
+    "dsp_classes": [],
     "inlets": [
       {
         "accepts": [
@@ -3579,6 +3647,7 @@
   ".array.stream": {
     "category": "ARRAY",
     "description": "Appends incoming values to a named array and keeps only the most recent ones: a sliding window of a set size. Sends the array's reference each time the window is full.",
+    "dsp_classes": [],
     "inlets": [
       {
         "accepts": [
@@ -3649,6 +3718,7 @@
   ".array.sub": {
     "category": "ARRAY",
     "description": "Outputs a range of elements of a named array, both ends included; with the end before the start, the range is sent in reverse. The same object as .array.subarray.",
+    "dsp_classes": [],
     "inlets": [
       {
         "accepts": [
@@ -3733,6 +3803,7 @@
   ".array.subarray": {
     "category": "ARRAY",
     "description": "Outputs a range of elements of a named array, both ends included; with the end before the start, the range is sent in reverse. The same object as .array.sub.",
+    "dsp_classes": [],
     "inlets": [
       {
         "accepts": [
@@ -3817,6 +3888,7 @@
   ".array.thin": {
     "category": "ARRAY",
     "description": "Removes elements of a named array that repeat the element kept before them. With a tolerance, numbers that close to it count as repeats too, which thins out a stream of values that barely change.",
+    "dsp_classes": [],
     "inlets": [
       {
         "accepts": [
@@ -3885,6 +3957,7 @@
   ".array.tolist": {
     "category": "ARRAY",
     "description": "Outputs all elements of a named array as one list. An array of one element sends that element as a single int, float or symbol.",
+    "dsp_classes": [],
     "inlets": [
       {
         "accepts": [
@@ -3937,6 +4010,7 @@
   ".array.tostring": {
     "category": "ARRAY",
     "description": "Outputs all elements of a named array as one text message, separated by spaces. Unlike .array.tolist, a single number is sent as text, ready for objects that work on text.",
+    "dsp_classes": [],
     "inlets": [
       {
         "accepts": [
@@ -3989,6 +4063,7 @@
   ".array.tosymbol": {
     "category": "ARRAY",
     "description": "Joins all elements of a named array, without spaces, into one symbol: kick and .wav become kick.wav. The result is always a symbol, even when it looks like a number.",
+    "dsp_classes": [],
     "inlets": [
       {
         "accepts": [
@@ -4041,6 +4116,7 @@
   ".array.tuplewise": {
     "category": "ARRAY",
     "description": "Combines two named arrays position by position with an expression, such as $f1 + $f2, and outputs the results as one list. The result is as long as the shorter array.",
+    "dsp_classes": [],
     "inlets": [
       {
         "accepts": [
@@ -4105,6 +4181,7 @@
   ".array.union": {
     "category": "ARRAY",
     "description": "Outputs the elements held by either of two named arrays, each once, as one list. Neither array is changed.",
+    "dsp_classes": [],
     "inlets": [
       {
         "accepts": [
@@ -4163,6 +4240,7 @@
   ".array.unique": {
     "category": "ARRAY",
     "description": "Outputs the elements of a named array with repeats removed, each at its first occurrence. The array itself is not changed.",
+    "dsp_classes": [],
     "inlets": [
       {
         "accepts": [
@@ -4215,6 +4293,7 @@
   ".array.unshift": {
     "category": "ARRAY",
     "description": "Inserts a value or a list at the front of a named array, moving the other elements up, then sends the array's reference.",
+    "dsp_classes": [],
     "inlets": [
       {
         "accepts": [
@@ -4261,6 +4340,7 @@
   ".array.wrap": {
     "category": "ARRAY",
     "description": "Outputs the element at a position in a named array, wrapping around: positions past the end start again at the beginning, and -1 is the last element.",
+    "dsp_classes": [],
     "inlets": [
       {
         "accepts": [
@@ -4321,6 +4401,7 @@
   ".asin": {
     "category": "MATH",
     "description": "Sends the arc-sine of a number, in radians. Numbers outside -1 to 1 send 0.",
+    "dsp_classes": [],
     "inlets": [
       {
         "accepts": [
@@ -4350,6 +4431,7 @@
   ".asinh": {
     "category": "MATH",
     "description": "Sends the hyperbolic arc-sine of a number.",
+    "dsp_classes": [],
     "inlets": [
       {
         "accepts": [
@@ -4379,6 +4461,7 @@
   ".atan": {
     "category": "MATH",
     "description": "Sends the arc-tangent of a number, in radians. Use .atan2 for an angle around the full circle.",
+    "dsp_classes": [],
     "inlets": [
       {
         "accepts": [
@@ -4408,6 +4491,7 @@
   ".atan2": {
     "category": "MATH",
     "description": "Sends the angle of the point (x, y) in radians, measured from the positive x axis, from -pi to pi. The left inlet takes y and the right inlet x.",
+    "dsp_classes": [],
     "inlets": [
       {
         "accepts": [
@@ -4454,6 +4538,7 @@
   ".atanh": {
     "category": "MATH",
     "description": "Sends the hyperbolic arc-tangent of a number. Numbers at or beyond -1 and 1 send 0.",
+    "dsp_classes": [],
     "inlets": [
       {
         "accepts": [
@@ -4483,6 +4568,7 @@
   ".atodb": {
     "category": "MATH",
     "description": "Converts a linear amplitude to decibels on the engine's scale, where an amplitude of 1 is 100 dB and nothing goes below 0 dB. Subtract 100 for decibels relative to full scale.",
+    "dsp_classes": [],
     "inlets": [
       {
         "accepts": [
@@ -4512,6 +4598,7 @@
   ".atoi": {
     "category": "STRING",
     "description": "Converts a message into the character codes of its text and holds them: 'hi' gives 104 105. A bang sends the held codes again, and the other two inlets add to them or replace them without sending.",
+    "dsp_classes": [],
     "inlets": [
       {
         "accepts": [
@@ -4565,6 +4652,7 @@
   ".b": {
     "category": "GUI",
     "description": "A button. Any bang or number sends a bang and lights the button until the host next reads it.",
+    "dsp_classes": [],
     "inlets": [
       {
         "accepts": [
@@ -4595,6 +4683,7 @@
   ".bag": {
     "category": "COLLECTION",
     "description": "Holds a collection of numbers that a patch adds to and removes from, such as the notes currently held down. A bang sends every number, newest first.",
+    "dsp_classes": [],
     "inlets": [
       {
         "accepts": [
@@ -4643,6 +4732,7 @@
   ".bangbang": {
     "category": "CONTROL",
     "description": "Sends a bang out every outlet, right to left, whatever arrives. Each outlet's branch finishes before the next outlet fires, so it orders 'do this, then that'.",
+    "dsp_classes": [],
     "inlets": [
       {
         "accepts": [
@@ -4688,6 +4778,7 @@
   ".bendin": {
     "category": "MIDI",
     "description": "MIDI pitch-bend input at 7-bit resolution: reports the pitch wheel as 0-127 with 64 at rest. .xbendin reports the full 14 bits.",
+    "dsp_classes": [],
     "inlets": [],
     "is_dsp": false,
     "name": ".bendin",
@@ -4726,6 +4817,7 @@
   ".bendout": {
     "category": "MIDI",
     "description": "Builds a 7-bit MIDI pitch-bend message for .midiout: 0-127 with 64 at rest. .xbendout sends the full 14 bits.",
+    "dsp_classes": [],
     "inlets": [
       {
         "accepts": [
@@ -4761,6 +4853,7 @@
   ".bline": {
     "category": "TIME",
     "description": "Ramps a number to a target one step per bang, so whatever bangs it sets the pace. A list of target/count pairs makes a ramp of several segments; the right outlet bangs when the last target is reached.",
+    "dsp_classes": [],
     "inlets": [
       {
         "accepts": [
@@ -4806,6 +4899,7 @@
   ".bondo": {
     "category": "CONTROL",
     "description": "Holds one value per inlet and sends all of them, right to left, whenever any inlet receives one. Keeps a set of related values together, so nothing downstream sees half an update.",
+    "dsp_classes": [],
     "inlets": [
       {
         "accepts": [
@@ -4863,6 +4957,7 @@
   ".borax": {
     "category": "MIDI",
     "description": "Reports statistics about a stream of notes: serial number, voice, how many notes are sounding, durations and the time between attacks.",
+    "dsp_classes": [],
     "inlets": [
       {
         "accepts": [
@@ -4969,6 +5064,7 @@
   ".bucket": {
     "category": "ROUTING",
     "description": "A shift register for numbers. Each number pushes the stored values one outlet along and every outlet sends what it holds, each one a step older than the outlet to its left.",
+    "dsp_classes": [],
     "inlets": [
       {
         "accepts": [
@@ -5007,6 +5103,7 @@
   ".buddy": {
     "category": "CONTROL",
     "description": "Waits until every inlet has received a value, then sends them all at once, right to left, and starts waiting again. Use it to assemble one event from parts that arrive separately.",
+    "dsp_classes": [],
     "inlets": [
       {
         "accepts": [
@@ -5064,6 +5161,7 @@
   ".capture": {
     "category": "COLLECTION",
     "description": "Records every value that reaches it, in arrival order, so a patch can be run and then asked what went past. When full, the oldest item makes room for the newest.",
+    "dsp_classes": [],
     "inlets": [
       {
         "accepts": [
@@ -5108,6 +5206,7 @@
   ".cartopol": {
     "category": "MATH",
     "description": "Converts the point (x, y) to polar form: its distance from the origin on the left outlet and its angle in radians on the right one.",
+    "dsp_classes": [],
     "inlets": [
       {
         "accepts": [
@@ -5161,6 +5260,7 @@
   ".change": {
     "category": "MATH",
     "description": "Passes a number on only when it differs from the previous one. Two more outlets report when the value leaves 0 and when it returns to 0.",
+    "dsp_classes": [],
     "inlets": [
       {
         "accepts": [
@@ -5212,6 +5312,7 @@
   ".channelpressure": {
     "category": "MIDI",
     "description": "Builds a MIDI channel-aftertouch message for .midiout. Each pressure value on the inlet sends one message.",
+    "dsp_classes": [],
     "inlets": [
       {
         "accepts": [
@@ -5247,6 +5348,7 @@
   ".clip": {
     "category": "MATH",
     "description": "Limits a number to the range low to high and sends it as a float. A number inside the range passes unchanged; any other becomes the nearest limit.",
+    "dsp_classes": [],
     "inlets": [
       {
         "accepts": [
@@ -5309,6 +5411,7 @@
   ".clocker": {
     "category": "TIME",
     "description": "While running, sends the time since it was started, in milliseconds, every interval (5 ms by default). With a clock bound, a second outlet sends the beats that clock has moved in the same time.",
+    "dsp_classes": [],
     "inlets": [
       {
         "accepts": [
@@ -5371,6 +5474,7 @@
   ".coll": {
     "category": "COLLECTION",
     "description": "Stores messages at number or symbol addresses and sends them back on request: presets, note tables, cue lists. All .coll objects with the same name share one collection.",
+    "dsp_classes": [],
     "inlets": [
       {
         "accepts": [
@@ -5436,6 +5540,7 @@
   ".combine": {
     "category": "STRING",
     "description": "Joins the items held in its inlets into one symbol, with nothing between them. Each creation argument is an item and the starting value of its own inlet. By default inlet 0 sends and the other inlets only store.",
+    "dsp_classes": [],
     "inlets": [
       {
         "accepts": [
@@ -5474,6 +5579,7 @@
   ".controlchange": {
     "category": "MIDI",
     "description": "Builds a MIDI control-change message for .midiout. Each value on the inlet sends one message, on the controller and channel the arguments set.",
+    "dsp_classes": [],
     "inlets": [
       {
         "accepts": [
@@ -5515,6 +5621,7 @@
   ".cos": {
     "category": "MATH",
     "description": "Sends the cosine of an angle in radians, as a float.",
+    "dsp_classes": [],
     "inlets": [
       {
         "accepts": [
@@ -5544,6 +5651,7 @@
   ".cosh": {
     "category": "MATH",
     "description": "Sends the hyperbolic cosine of a number. Beyond about -89 and 89 the result is too large for a float, and 0 is sent.",
+    "dsp_classes": [],
     "inlets": [
       {
         "accepts": [
@@ -5573,6 +5681,7 @@
   ".counter": {
     "category": "MATH",
     "description": "Counts bangs. Each bang adds the step to the count and sends the new count as an int; an int on the left inlet sets the count and sends it.",
+    "dsp_classes": [],
     "inlets": [
       {
         "accepts": [
@@ -5625,6 +5734,7 @@
   ".ctlin": {
     "category": "MIDI",
     "description": "MIDI control-change input. Reports the value, controller number and channel of every control change received on a MIDI input port: knobs, faders, wheels and pedals.",
+    "dsp_classes": [],
     "inlets": [],
     "is_dsp": false,
     "name": ".ctlin",
@@ -5676,6 +5786,7 @@
   ".cycle": {
     "category": "ROUTING",
     "description": "Sends each message out the next outlet in turn, going back to outlet 0 after the last. Use it to deal notes across a bank of voices or to alternate between processing chains.",
+    "dsp_classes": [],
     "inlets": [
       {
         "accepts": [
@@ -5714,6 +5825,7 @@
   ".dbtoa": {
     "category": "MATH",
     "description": "Converts decibels on the engine's scale to a linear amplitude: 100 dB is an amplitude of 1, and 0 dB or less gives 0. The inverse of .atodb.",
+    "dsp_classes": [],
     "inlets": [
       {
         "accepts": [
@@ -5743,6 +5855,7 @@
   ".decide": {
     "category": "RANDOM",
     "description": "A coin flip: each bang sends 0 or 1 with equal chance. Use it for random branching, fills and gating.",
+    "dsp_classes": [],
     "inlets": [
       {
         "accepts": [
@@ -5791,6 +5904,7 @@
   ".decode": {
     "category": "ROUTING",
     "description": "Sends 1 out the selected outlet and 0 out all the others, to switch a bank of which exactly one member is on. Two more inlets override the selection: one turns every outlet on, the other mutes them all.",
+    "dsp_classes": [],
     "inlets": [
       {
         "accepts": [
@@ -5845,6 +5959,7 @@
   ".delay": {
     "category": "TIME",
     "description": "Sends a bang a set time after it receives one: 5 ms by default, or a beat time on a domain clock. It holds one bang at a time; a new bang restarts the wait and 'stop' cancels it.",
+    "dsp_classes": [],
     "inlets": [
       {
         "accepts": [
@@ -5900,6 +6015,7 @@
   ".dial": {
     "category": "GUI",
     "description": "A knob with its own output range. It takes a position from 0 to 1 and sends it mapped onto minimum-maximum, optionally bent into a curve by an exponent and rounded to an int.",
+    "dsp_classes": [],
     "inlets": [
       {
         "accepts": [
@@ -5956,6 +6072,7 @@
   ".dict": {
     "category": "DICT",
     "description": "A key/value store shared by name. Keys nest with '::' (voice::1::freq), a value is any message, and the contents are saved with the patch. A bang sends the reference 'dictionary <name>' that the other .dict objects take.",
+    "dsp_classes": [],
     "inlets": [
       {
         "accepts": [
@@ -6006,6 +6123,7 @@
   ".dict.compare": {
     "category": "DICT",
     "description": "Compares two named dictionaries and sends 1 when they hold the same entries, 0 when they do not. On a difference, the key paths that differ follow from the right outlet.",
+    "dsp_classes": [],
     "inlets": [
       {
         "accepts": [
@@ -6064,6 +6182,7 @@
   ".dict.deserialize": {
     "category": "DICT",
     "description": "Fills a named dictionary from JSON text, replacing its contents, and sends its reference. Takes a JSON object as a message, or 'read <file>' for a larger document.",
+    "dsp_classes": [],
     "inlets": [
       {
         "accepts": [
@@ -6099,6 +6218,7 @@
   ".dict.group": {
     "category": "DICT",
     "description": "Groups a named dictionary's entries by value into a target dictionary, as '<group>::<original path>'. With a key argument, each record is grouped by the value it holds at that key.",
+    "dsp_classes": [],
     "inlets": [
       {
         "accepts": [
@@ -6156,6 +6276,7 @@
   ".dict.iter": {
     "category": "DICT",
     "description": "Walks a named dictionary, sending one '<path> <value>' list per entry, then a bang from the right outlet when it is done.",
+    "dsp_classes": [],
     "inlets": [
       {
         "accepts": [
@@ -6199,6 +6320,7 @@
   ".dict.join": {
     "category": "DICT",
     "description": "Merges two named dictionaries into a target dictionary: the left one's entries, overlaid with the right one's. Where both hold a key path, the right value wins.",
+    "dsp_classes": [],
     "inlets": [
       {
         "accepts": [
@@ -6256,6 +6378,7 @@
   ".dict.pack": {
     "category": "DICT",
     "description": "Builds a named dictionary from its inlets, one inlet per key path: '.dict.pack synth freq gain'. The left inlet stores its value, writes the dictionary and sends its reference; the other inlets only store.",
+    "dsp_classes": [],
     "inlets": [
       {
         "accepts": [
@@ -6298,6 +6421,7 @@
   ".dict.print": {
     "category": "DICT",
     "description": "Prints a named dictionary to the engine log as indented JSON, one line per row, each line labelled with the dictionary's name. A debugging aid with no outlets.",
+    "dsp_classes": [],
     "inlets": [
       {
         "accepts": [
@@ -6332,6 +6456,7 @@
   ".dict.route": {
     "category": "DICT",
     "description": "Sends a named dictionary's reference out of the outlet of the first key argument it holds, or out of the rightmost outlet when it holds none. Use it to send dictionaries of different shapes to different parts of a patch.",
+    "dsp_classes": [],
     "inlets": [
       {
         "accepts": [
@@ -6374,6 +6499,7 @@
   ".dict.serialize": {
     "category": "DICT",
     "description": "Sends a named dictionary as one line of JSON text. 'write <file>' saves the same JSON to a file instead, for a dictionary too large to send as a message.",
+    "dsp_classes": [],
     "inlets": [
       {
         "accepts": [
@@ -6410,6 +6536,7 @@
   ".dict.slice": {
     "category": "DICT",
     "description": "Splits a named dictionary at a key path. Entries under the path go into the slice dictionary with the path removed from their keys; all other entries go into the remainder dictionary.",
+    "dsp_classes": [],
     "inlets": [
       {
         "accepts": [
@@ -6489,6 +6616,7 @@
   ".dict.strip": {
     "category": "DICT",
     "description": "Removes every entry under a key path from a named dictionary, in place, then sends its reference. An entry stored at exactly the path is kept.",
+    "dsp_classes": [],
     "inlets": [
       {
         "accepts": [
@@ -6531,6 +6659,7 @@
   ".dict.unpack": {
     "category": "DICT",
     "description": "Sends the values at a named dictionary's key paths out of separate outlets, one outlet per key path argument, right to left. The inverse of .dict.pack.",
+    "dsp_classes": [],
     "inlets": [
       {
         "accepts": [
@@ -6565,6 +6694,7 @@
   ".div": {
     "category": "MATH",
     "description": "Integer division: divides the left operand by the right one and sends the whole quotient as an int, truncated toward zero. A divisor of 0 sends 0.",
+    "dsp_classes": [],
     "inlets": [
       {
         "accepts": [
@@ -6611,6 +6741,7 @@
   ".drunk": {
     "category": "RANDOM",
     "description": "A random walk: each bang moves the value up or down by a small random step and sends it, kept within 0 to range-1. Successive values drift rather than jump.",
+    "dsp_classes": [],
     "inlets": [
       {
         "accepts": [
@@ -6681,6 +6812,7 @@
   ".expr": {
     "category": "MATH",
     "description": "Evaluates a C-style expression such as '$f1 * 2 + $f2'. The placeholders $i1-$i9 and $f1-$f9 create the inlets; the left inlet calculates and sends the result.",
+    "dsp_classes": [],
     "inlets": [
       {
         "accepts": [
@@ -6719,6 +6851,7 @@
   ".f": {
     "category": "GUI",
     "description": "A float number box. A number on the left inlet stores it and sends it, a bang sends it again, and the right inlet stores a number without sending it.",
+    "dsp_classes": [],
     "inlets": [
       {
         "accepts": [
@@ -6767,6 +6900,9 @@
   ".filterdesign": {
     "category": "FILTER",
     "description": "Designs a Butterworth or Chebyshev lowpass, highpass, bandpass or bandstop filter of a given order and sends it as second-order sections, a coefficient list ~cascade and .filterdetail take as they are.",
+    "dsp_classes": [
+      "YSE::DSP::filterDesign"
+    ],
     "inlets": [
       {
         "accepts": [
@@ -6810,6 +6946,9 @@
   ".filterdetail": {
     "category": "FILTER",
     "description": "Details a filter given as second-order sections (the coefficient list .filterdesign sends): magnitude, phase, phase delay and group delay across the spectrum, and the impulse and step responses, each as a list.",
+    "dsp_classes": [
+      "YSE::DSP::filterResponse"
+    ],
     "inlets": [
       {
         "accepts": [
@@ -6880,6 +7019,7 @@
   ".flush": {
     "category": "MIDI",
     "description": "Passes pitch/velocity pairs through and remembers which notes are sounding. A bang releases them all with velocity 0.",
+    "dsp_classes": [],
     "inlets": [
       {
         "accepts": [
@@ -6929,6 +7069,7 @@
   ".forward": {
     "category": "IO",
     "description": "Sends what arrives to every .r with a given name, like .s, but the name can be changed with a message to the right inlet. Sends nothing until it has a destination.",
+    "dsp_classes": [],
     "inlets": [
       {
         "accepts": [
@@ -6975,6 +7116,7 @@
   ".fromsymbol": {
     "category": "STRING",
     "description": "Splits a symbol on its separator into a message: with separator /, voice/3/freq becomes 'voice 3 freq'. A result that is one number or the word bang leaves as an int, a float or a bang. The inverse of .tosymbol.",
+    "dsp_classes": [],
     "inlets": [
       {
         "accepts": [
@@ -7024,6 +7166,7 @@
   ".ftom": {
     "category": "MATH",
     "description": "Converts a frequency in Hz to a MIDI note number, with 440 Hz (A4) at note 69. The result is fractional, so a detuned pitch keeps its offset.",
+    "dsp_classes": [],
     "inlets": [
       {
         "accepts": [
@@ -7053,6 +7196,7 @@
   ".funbuff": {
     "category": "COLLECTION",
     "description": "Stores (x, y) pairs of ints sorted by x, and sends the y for any x: the stored y, or the one at the nearest lower x. 'interp' interpolates between points; 'next' steps through them in order.",
+    "dsp_classes": [],
     "inlets": [
       {
         "accepts": [
@@ -7114,6 +7258,7 @@
   ".function": {
     "category": "GUI",
     "description": "A breakpoint function, for drawing envelopes and curves. It stores sorted (x, y, curve) points, answers an x with the y between them, and on a bang sends the whole shape as a ramp for .line or .bline. Its points are saved with the patch.",
+    "dsp_classes": [],
     "inlets": [
       {
         "accepts": [
@@ -7166,6 +7311,7 @@
   ".funnel": {
     "category": "ROUTING",
     "description": "Merges several inlets onto one outlet, putting the inlet's number in front of each message so the receiver knows where it came from. The inverse of .spray.",
+    "dsp_classes": [],
     "inlets": [
       {
         "accepts": [
@@ -7216,6 +7362,7 @@
   ".gate": {
     "category": "ROUTING",
     "description": "Passes messages from its right inlet out one of its outlets, chosen by a number in the left inlet. Outlets count from 1; 0 closes the gate.",
+    "dsp_classes": [],
     "inlets": [
       {
         "accepts": [
@@ -7270,6 +7417,7 @@
   ".histo": {
     "category": "MATH",
     "description": "Counts how often each number arrives and sends '<number> <count>' each time. The right inlet reports a number's count without counting it.",
+    "dsp_classes": [],
     "inlets": [
       {
         "accepts": [
@@ -7325,6 +7473,7 @@
   ".i": {
     "category": "GUI",
     "description": "An integer number box. A number on the left inlet stores it and sends it, a bang sends it again, and the right inlet stores a number without sending it. Floats are truncated.",
+    "dsp_classes": [],
     "inlets": [
       {
         "accepts": [
@@ -7373,6 +7522,7 @@
   ".if": {
     "category": "CONTROL",
     "description": "Tests a condition and sends one message when it is true and, optionally, another when it is false: '$i1 > 64 then bang else out2 $i1'. The condition and the message items use the .expr language.",
+    "dsp_classes": [],
     "inlets": [
       {
         "accepts": [
@@ -7411,6 +7561,7 @@
   ".in": {
     "category": "ENCAPSULATION",
     "description": "Inside a ~poly: the messages sent to one of its inlets, as the ~poly routes them to this voice.",
+    "dsp_classes": [],
     "inlets": [],
     "is_dsp": false,
     "name": ".in",
@@ -7436,6 +7587,7 @@
   ".incdec": {
     "category": "GUI",
     "description": "A stepper over a whole number. 'inc' and 'dec', or a signed step count on the middle inlet, move the value inside a range that clamps or wraps; a number sets it without sending and a bang sends it.",
+    "dsp_classes": [],
     "inlets": [
       {
         "accepts": [
@@ -7514,6 +7666,7 @@
   ".inlet": {
     "category": "ENCAPSULATION",
     "description": "A message inlet of the subpatcher it is in. With index N, whatever the parent sends to the subpatcher's inlet N comes out of this object, inside the subpatcher.",
+    "dsp_classes": [],
     "inlets": [
       {
         "accepts": [
@@ -7552,6 +7705,7 @@
   ".iter": {
     "category": "LIST",
     "description": "Sends the items of a list out one at a time, first to last, so objects that take single numbers can process each one. A bang sends the last list again.",
+    "dsp_classes": [],
     "inlets": [
       {
         "accepts": [
@@ -7583,6 +7737,7 @@
   ".itoa": {
     "category": "STRING",
     "description": "Converts character codes into the text they spell and holds it: 104 105 gives 'hi'. A bang sends the held text again, and the other two inlets add to it or replace it without sending. The inverse of .atoi.",
+    "dsp_classes": [],
     "inlets": [
       {
         "accepts": [
@@ -7636,6 +7791,7 @@
   ".join": {
     "category": "LIST",
     "description": "Joins the messages held by several inlets into one list, end to end. Unlike .pack, each inlet holds a whole message of any length. .unjoin splits a list the other way.",
+    "dsp_classes": [],
     "inlets": [
       {
         "accepts": [
@@ -7686,6 +7842,7 @@
   ".kslider": {
     "category": "GUI",
     "description": "A piano keyboard. A pitch on the left inlet presses that key at the stored velocity and sends velocity and pitch; velocity 0 releases it. The state is the velocity held on each of the 128 keys.",
+    "dsp_classes": [],
     "inlets": [
       {
         "accepts": [
@@ -7742,6 +7899,7 @@
   ".l": {
     "category": "GUI",
     "description": "A list box. A bang sends the stored list; a list arriving on the inlet replaces it without sending it.",
+    "dsp_classes": [],
     "inlets": [
       {
         "accepts": [
@@ -7778,6 +7936,7 @@
   ".led": {
     "category": "GUI",
     "description": "A labelled on/off indicator. It latches by default (a number sets it, a bang flips it) or registers presses with the 'momentary' keyword, and sends its state and its label.",
+    "dsp_classes": [],
     "inlets": [
       {
         "accepts": [
@@ -7823,6 +7982,7 @@
   ".line": {
     "category": "TIME",
     "description": "Ramps a number to a target over a given time, sending a value every grain (20 ms by default) and a bang from the right outlet on arrival. A list of target/time pairs makes a ramp of several segments.",
+    "dsp_classes": [],
     "inlets": [
       {
         "accepts": [
@@ -7895,6 +8055,7 @@
   ".linedrive": {
     "category": "MATH",
     "description": "Maps a number onto an exponential curve: inputMax gives outputMax, and each step below it divides the output by the curve. Lets a linear control, such as a MIDI controller, drive a frequency or a gain evenly.",
+    "dsp_classes": [],
     "inlets": [
       {
         "accepts": [
@@ -7973,6 +8134,7 @@
   ".listfunnel": {
     "category": "LIST",
     "description": "Sends each item of a list out as a two-item list: its index, then the item. Use it to address items by position with .route, .sel or .spray.",
+    "dsp_classes": [],
     "inlets": [
       {
         "accepts": [
@@ -8010,6 +8172,7 @@
   ".loadbang": {
     "category": "CONTROL",
     "description": "Sends a bang when the patch it is in has finished loading, so a saved patch can set up its own starting state. A bang at the inlet sends one by hand.",
+    "dsp_classes": [],
     "inlets": [
       {
         "accepts": [
@@ -8038,6 +8201,7 @@
   ".loadmess": {
     "category": "CONTROL",
     "description": "Sends its arguments as a message when the patch it is in has finished loading, such as '.loadmess 0.5' to set a gain. A bang at the inlet sends it by hand.",
+    "dsp_classes": [],
     "inlets": [
       {
         "accepts": [
@@ -8074,6 +8238,7 @@
   ".m": {
     "category": "GUI",
     "description": "A message box. A bang sends the stored text as the message it spells: a number, a bang, a list or a command. A message arriving on the inlet replaces the text without sending it.",
+    "dsp_classes": [],
     "inlets": [
       {
         "accepts": [
@@ -8110,6 +8275,7 @@
   ".makenote": {
     "category": "MIDI",
     "description": "Plays a note: sends a pitch and velocity now, and the same pitch with velocity 0 after a duration in milliseconds.",
+    "dsp_classes": [],
     "inlets": [
       {
         "accepts": [
@@ -8182,6 +8348,7 @@
   ".match": {
     "category": "CONTROL",
     "description": "Watches a stream of numbers and sends the last few as a list when they match the pattern in its arguments. The word 'nn' matches any number, so '.match 1 nn 3' sends '1 5 3' after 1, 5, 3.",
+    "dsp_classes": [],
     "inlets": [
       {
         "accepts": [
@@ -8219,6 +8386,7 @@
   ".matrix": {
     "category": "ROUTING",
     "description": "Routes messages from its data inlets to its outlets as set by connection messages, like .router, but each connection has a gain that scales the numbers passing through. At a gain of 1 messages pass unchanged.",
+    "dsp_classes": [],
     "inlets": [
       {
         "accepts": [
@@ -8292,6 +8460,7 @@
   ".matrixctrl": {
     "category": "GUI",
     "description": "A grid of cells, columns by rows, such as a step pattern or a routing patchbay. '<column> <row> <value>' sets a cell, and every change is sent in that same form, so the grid can drive .matrix or .router directly.",
+    "dsp_classes": [],
     "inlets": [
       {
         "accepts": [
@@ -8335,6 +8504,7 @@
   ".maximum": {
     "category": "MATH",
     "description": "Sends the larger of a number and a stored value. The right inlet sets the stored value; a list sends its largest item.",
+    "dsp_classes": [],
     "inlets": [
       {
         "accepts": [
@@ -8383,6 +8553,7 @@
   ".mean": {
     "category": "MATH",
     "description": "Sends the average of every number received so far, and how many numbers that is. A list sends the average of its own items and starts the average over.",
+    "dsp_classes": [],
     "inlets": [
       {
         "accepts": [
@@ -8421,6 +8592,7 @@
   ".metro": {
     "category": "TIME",
     "description": "Sends a bang at a regular interval while it runs, starting with one bang the moment it starts. The interval is in milliseconds (1000 by default) or a beat time on a domain clock.",
+    "dsp_classes": [],
     "inlets": [
       {
         "accepts": [
@@ -8476,6 +8648,7 @@
   ".midiflush": {
     "category": "MIDI",
     "description": "Passes a MIDI byte stream through and remembers which notes it left sounding. A bang sends a note-off for each of them.",
+    "dsp_classes": [],
     "inlets": [
       {
         "accepts": [
@@ -8507,6 +8680,7 @@
   ".midiformat": {
     "category": "MIDI",
     "description": "Builds raw MIDI messages from notes, controllers, program changes, pressure and pitch bend. The inverse of .midiparse; each message leaves as a list of byte values.",
+    "dsp_classes": [],
     "inlets": [
       {
         "accepts": [
@@ -8610,6 +8784,7 @@
   ".midiin": {
     "category": "MIDI",
     "description": "Raw MIDI input. Every byte received on a MIDI input port leaves the outlet as an int, in arrival order and uninterpreted.",
+    "dsp_classes": [],
     "inlets": [],
     "is_dsp": false,
     "name": ".midiin",
@@ -8635,6 +8810,7 @@
   ".midiinfo": {
     "category": "MIDI",
     "description": "Lists the machine's MIDI ports. A bang sends the number of ports, then an index and a name for each, so a patch can find a device by name.",
+    "dsp_classes": [],
     "inlets": [
       {
         "accepts": [
@@ -8685,6 +8861,7 @@
   ".midiout": {
     "category": "MIDI",
     "description": "Sends MIDI messages to an output port. Each list on the inlet is one message, as byte values or as built by the MIDI sender objects; a few words send common channel-mode messages.",
+    "dsp_classes": [],
     "inlets": [
       {
         "accepts": [
@@ -8712,6 +8889,7 @@
   ".midiparse": {
     "category": "MIDI",
     "description": "Splits a raw MIDI byte stream into notes, controllers, program changes, pressure, pitch bend and channel. Messages it does not decode leave the rightmost outlet as bytes.",
+    "dsp_classes": [],
     "inlets": [
       {
         "accepts": [
@@ -8791,6 +8969,7 @@
   ".minimum": {
     "category": "MATH",
     "description": "Sends the smaller of a number and a stored value. The right inlet sets the stored value; a list sends its smallest item.",
+    "dsp_classes": [],
     "inlets": [
       {
         "accepts": [
@@ -8839,6 +9018,7 @@
   ".mpeconfig": {
     "category": "MIDI",
     "description": "Builds the MPE configuration message that tells a device how many member channels an MPE zone uses. A value on the inlet sends it.",
+    "dsp_classes": [],
     "inlets": [
       {
         "accepts": [
@@ -8874,6 +9054,7 @@
   ".mpeformat": {
     "category": "MIDI",
     "description": "Builds MPE messages: notes, per-note pitch bend, pressure and slide, on the member channel set by the right inlet. The inverse of .mpeparse.",
+    "dsp_classes": [],
     "inlets": [
       {
         "accepts": [
@@ -8944,6 +9125,7 @@
   ".mpeparse": {
     "category": "MIDI",
     "description": "Reads an MPE MIDI stream and reports notes, per-note pitch bend, pressure and slide, each with its channel and the channel's role in the zone.",
+    "dsp_classes": [],
     "inlets": [
       {
         "accepts": [
@@ -9029,6 +9211,7 @@
   ".mtof": {
     "category": "MATH",
     "description": "Converts a MIDI note number to a frequency in Hz, with note 69 (A4) at 440 Hz. Fractional note numbers give the frequencies in between.",
+    "dsp_classes": [],
     "inlets": [
       {
         "accepts": [
@@ -9058,6 +9241,7 @@
   ".mtr": {
     "category": "SEQUENCE",
     "description": "A multi-track recorder for messages: records what arrives on each track inlet with its timing, and plays it back out of the matching outlet in the same rhythm. Each track can be recorded, played, muted and stepped on its own.",
+    "dsp_classes": [],
     "inlets": [
       {
         "accepts": [
@@ -9122,6 +9306,7 @@
   ".multislider": {
     "category": "GUI",
     "description": "A bank of sliders, such as the steps of a sequencer or the bands of an equaliser. A list sets the cells and the bank size, 'set <index> <value>' sets one cell, and every message sends the whole bank as a list.",
+    "dsp_classes": [],
     "inlets": [
       {
         "accepts": [
@@ -9179,6 +9364,7 @@
   ".next": {
     "category": "CONTROL",
     "description": "Tells the first message of a burst from the rest: a bang leaves the left outlet when a message starts a new logical event, and the right outlet when it belongs to the same event as the message before it.",
+    "dsp_classes": [],
     "inlets": [
       {
         "accepts": [
@@ -9217,6 +9403,7 @@
   ".nodes": {
     "category": "GUI",
     "description": "Blends between circular nodes in a 2D field. Move a cursor with 'x y' and it sends each node's distance and a weight that falls from 1 at the node's centre to 0 at its edge, scaled so the weights add up to 1.",
+    "dsp_classes": [],
     "inlets": [
       {
         "accepts": [
@@ -9260,6 +9447,7 @@
   ".notein": {
     "category": "MIDI",
     "description": "MIDI note input. Every note-on and note-off received on a MIDI input port leaves as pitch, velocity and channel; a release reports velocity 0.",
+    "dsp_classes": [],
     "inlets": [],
     "is_dsp": false,
     "name": ".notein",
@@ -9305,6 +9493,7 @@
   ".noteoff": {
     "category": "MIDI",
     "description": "Builds a MIDI note-off message for .midiout. A pitch on the left inlet sends it, with the release velocity stored on the right inlet.",
+    "dsp_classes": [],
     "inlets": [
       {
         "accepts": [
@@ -9349,6 +9538,7 @@
   ".noteon": {
     "category": "MIDI",
     "description": "Builds a MIDI note-on message for .midiout. A pitch on the left inlet sends it, with the velocity stored on the right inlet; velocity 0 is a release.",
+    "dsp_classes": [],
     "inlets": [
       {
         "accepts": [
@@ -9393,6 +9583,7 @@
   ".nrpnin": {
     "category": "MIDI",
     "description": "Non-registered parameter (NRPN) input. Follows the control changes that select and write a device's own parameter, and reports each value written with its parameter number and channel.",
+    "dsp_classes": [],
     "inlets": [],
     "is_dsp": false,
     "name": ".nrpnin",
@@ -9438,6 +9629,7 @@
   ".nrpnout": {
     "category": "MIDI",
     "description": "Writes a 14-bit value to a non-registered parameter (NRPN), a device's own parameter, as four MIDI control-change messages for .midiout.",
+    "dsp_classes": [],
     "inlets": [
       {
         "accepts": [
@@ -9482,6 +9674,7 @@
   ".nslider": {
     "category": "GUI",
     "description": "A note on a staff: a pitch and how it is spelled. It sends the pitch and its accidental (1 sharp, -1 flat, 0 natural); a black key follows the 'spelling' argument unless a message chooses otherwise.",
+    "dsp_classes": [],
     "inlets": [
       {
         "accepts": [
@@ -9539,6 +9732,7 @@
   ".offer": {
     "category": "MIDI",
     "description": "Stores x,y pairs of ints and hands each y back once: an x with no y waiting looks up its pair, sends the y and deletes the pair.",
+    "dsp_classes": [],
     "inlets": [
       {
         "accepts": [
@@ -9581,6 +9775,7 @@
   ".onebang": {
     "category": "CONTROL",
     "description": "A one-shot: lets one message through as a bang from the left outlet, then sends every further message out the right outlet until the right inlet re-arms it.",
+    "dsp_classes": [],
     "inlets": [
       {
         "accepts": [
@@ -9638,6 +9833,7 @@
   ".out": {
     "category": "ENCAPSULATION",
     "description": "Inside a ~poly: sends a message out of one of its message outlets, after the voice's number on its last outlet.",
+    "dsp_classes": [],
     "inlets": [
       {
         "accepts": [
@@ -9668,6 +9864,7 @@
   ".outlet": {
     "category": "ENCAPSULATION",
     "description": "A message outlet of the subpatcher it is in. With index N, whatever arrives here leaves the subpatcher through its outlet N.",
+    "dsp_classes": [],
     "inlets": [
       {
         "accepts": [
@@ -9706,6 +9903,7 @@
   ".pack": {
     "category": "LIST",
     "description": "Combines values arriving at separate inlets into one list, one element per inlet. Each creation argument sets an element's type and starting value. Only the leftmost inlet sends the list; .pak sends from every inlet.",
+    "dsp_classes": [],
     "inlets": [
       {
         "accepts": [
@@ -9755,6 +9953,7 @@
   ".pak": {
     "category": "LIST",
     "description": "Combines values arriving at separate inlets into one list, and sends the list whenever any inlet receives a value. Otherwise the same as .pack.",
+    "dsp_classes": [],
     "inlets": [
       {
         "accepts": [
@@ -9805,6 +10004,7 @@
   ".past": {
     "category": "MATH",
     "description": "Sends a bang when a number rises to or above a threshold, then stays silent until the number drops below it again. With several thresholds, each item of a list must reach its own.",
+    "dsp_classes": [],
     "inlets": [
       {
         "accepts": [
@@ -9842,6 +10042,7 @@
   ".peak": {
     "category": "MATH",
     "description": "Keeps the largest number received so far and sends it only when a new number beats it. Two more outlets report whether each number set a new peak.",
+    "dsp_classes": [],
     "inlets": [
       {
         "accepts": [
@@ -9904,6 +10105,7 @@
   ".pgmin": {
     "category": "MIDI",
     "description": "MIDI program-change input. Reports each program change received on a MIDI input port as 1-128, the numbering most devices display.",
+    "dsp_classes": [],
     "inlets": [],
     "is_dsp": false,
     "name": ".pgmin",
@@ -9942,6 +10144,7 @@
   ".pipe": {
     "category": "TIME",
     "description": "Delays ints, floats and lists by a set time (0 ms by default). It holds up to 64 values at once, and each one keeps the delay it arrived with.",
+    "dsp_classes": [],
     "inlets": [
       {
         "accepts": [
@@ -9990,6 +10193,7 @@
   ".poltocar": {
     "category": "MATH",
     "description": "Converts a polar point, a distance from the origin and an angle in radians, to its x and y coordinates. The inverse of .cartopol.",
+    "dsp_classes": [],
     "inlets": [
       {
         "accepts": [
@@ -10043,6 +10247,9 @@
   ".poly": {
     "category": "MIDI",
     "description": "Assigns notes to a numbered pool of voices. Each note-on takes a free voice, and its release comes out with the same voice number.",
+    "dsp_classes": [
+      "YSE::DSP::voiceAllocator"
+    ],
     "inlets": [
       {
         "accepts": [
@@ -10118,6 +10325,7 @@
   ".polyin": {
     "category": "MIDI",
     "description": "MIDI polyphonic key-pressure input. Reports the pressure on each held key separately, as pitch, pressure and channel.",
+    "dsp_classes": [],
     "inlets": [],
     "is_dsp": false,
     "name": ".polyin",
@@ -10163,6 +10371,7 @@
   ".polymidiin": {
     "category": "MIDI",
     "description": "Inside a ~poly: the MIDI messages its midievent and mpeevent messages give this voice, as byte lists.",
+    "dsp_classes": [],
     "inlets": [],
     "is_dsp": false,
     "name": ".polymidiin",
@@ -10181,6 +10390,7 @@
   ".polypressure": {
     "category": "MIDI",
     "description": "Builds a MIDI polyphonic key-pressure message for .midiout. A pitch on the left inlet sends it, with the pressure stored on the right inlet.",
+    "dsp_classes": [],
     "inlets": [
       {
         "accepts": [
@@ -10225,6 +10435,7 @@
   ".pong": {
     "category": "MATH",
     "description": "Keeps a number inside the range low to high by folding it back from the limits, the default, by wrapping it around to the other side, or by clipping it. Sends the result as a float.",
+    "dsp_classes": [],
     "inlets": [
       {
         "accepts": [
@@ -10293,6 +10504,7 @@
   ".pow": {
     "category": "MATH",
     "description": "Raises the left operand to the power of the right one and sends the result as a float. Combinations with no finite real result, such as a negative base with a fractional exponent, send 0.",
+    "dsp_classes": [],
     "inlets": [
       {
         "accepts": [
@@ -10339,6 +10551,7 @@
   ".prepend": {
     "category": "LIST",
     "description": "Puts a stored message in front of every message that arrives and sends the result as one list. Use it to put a selector word such as 'note' or 'set' in front of a computed value.",
+    "dsp_classes": [],
     "inlets": [
       {
         "accepts": [
@@ -10388,6 +10601,7 @@
   ".preset": {
     "category": "GUI",
     "description": "Stores and recalls snapshots of the patch's controls. 'store <n>' captures every control whose value can be restored into slot n, and a number recalls that slot. The slots are saved with the patch.",
+    "dsp_classes": [],
     "inlets": [
       {
         "accepts": [
@@ -10433,6 +10647,7 @@
   ".print": {
     "category": "IO",
     "description": "Writes every message that arrives to the engine log, one line each, with a name in front. Use it to watch values pass through a patch.",
+    "dsp_classes": [],
     "inlets": [
       {
         "accepts": [
@@ -10463,6 +10678,7 @@
   ".prob": {
     "category": "RANDOM",
     "description": "A Markov chain of weighted transitions between numbered states. Each bang jumps from the current state to a next one, chosen by weight, and sends it.",
+    "dsp_classes": [],
     "inlets": [
       {
         "accepts": [
@@ -10531,6 +10747,7 @@
   ".programchange": {
     "category": "MIDI",
     "description": "Builds a MIDI program-change message for .midiout. Each program number on the inlet, 0-127 as on the wire, sends one message.",
+    "dsp_classes": [],
     "inlets": [
       {
         "accepts": [
@@ -10566,6 +10783,7 @@
   ".qlim": {
     "category": "TIME",
     "description": "Limits how often messages pass. A message that arrives before the interval since the last output is up is held and sent when it is up; a newer message replaces it, or with 'usurp 0' joins a queue.",
+    "dsp_classes": [],
     "inlets": [
       {
         "accepts": [
@@ -10645,6 +10863,7 @@
   ".qlist": {
     "category": "SEQUENCE",
     "description": "A cue list: lines of numbers and messages played back in time. A line of numbers is sent out and its first number is the wait before the next line; a line starting with a word is sent to the receivers of that name.",
+    "dsp_classes": [],
     "inlets": [
       {
         "accepts": [
@@ -10688,6 +10907,7 @@
   ".quickthresh": {
     "category": "TIME",
     "description": "Collects values that arrive close together into one list, sent a fixed time (40 ms by default) after the first of them. Made for grouping the notes of a chord.",
+    "dsp_classes": [],
     "inlets": [
       {
         "accepts": [
@@ -10771,6 +10991,7 @@
   ".r": {
     "category": "IO",
     "description": "Sends out whatever is sent to its name: by a .s or .forward in this patcher or in a patcher with the same name, by the host's PassData, or on the named bus.",
+    "dsp_classes": [],
     "inlets": [
       {
         "accepts": [
@@ -10815,6 +11036,7 @@
   ".radiogroup": {
     "category": "GUI",
     "description": "Radio buttons, or check boxes with 'multi', over named items. It works exactly like .umenu; a host draws it as a group of buttons.",
+    "dsp_classes": [],
     "inlets": [
       {
         "accepts": [
@@ -10867,6 +11089,7 @@
   ".random": {
     "category": "RANDOM",
     "description": "Sends a random integer from 0 to range-1 on each bang, every value equally likely.",
+    "dsp_classes": [],
     "inlets": [
       {
         "accepts": [
@@ -10919,6 +11142,7 @@
   ".regexp": {
     "category": "STRING",
     "description": "Matches messages against a regular expression. Each match leaves with its capture groups, an optional substitution rewrites every match, and a message that does not match leaves the rightmost outlet unchanged.",
+    "dsp_classes": [],
     "inlets": [
       {
         "accepts": [
@@ -10983,6 +11207,7 @@
   ".round": {
     "category": "MATH",
     "description": "Rounds a number to the nearest multiple of the step and sends it as a float: a step of 1, the default, rounds to whole numbers and 0.5 to halves. Halfway values round away from zero; a step of 0 passes the number unchanged.",
+    "dsp_classes": [],
     "inlets": [
       {
         "accepts": [
@@ -11029,6 +11254,7 @@
   ".route": {
     "category": "ROUTING",
     "description": "Sends a message out the outlet whose selector matches its first item, with that item removed. A message that matches no selector leaves the rightmost outlet unchanged.",
+    "dsp_classes": [],
     "inlets": [
       {
         "accepts": [
@@ -11074,6 +11300,7 @@
   ".routepass": {
     "category": "ROUTING",
     "description": "Sends a whole message out the outlet whose selector matches its first item, keeping that item on. A message that matches no selector leaves the rightmost outlet unchanged.",
+    "dsp_classes": [],
     "inlets": [
       {
         "accepts": [
@@ -11112,6 +11339,7 @@
   ".router": {
     "category": "ROUTING",
     "description": "Routes messages from its data inlets to its outlets, unchanged, as set by connection messages. Any inlet can reach any number of outlets, and the routing can change while the patch runs.",
+    "dsp_classes": [],
     "inlets": [
       {
         "accepts": [
@@ -11185,6 +11413,7 @@
   ".rpnin": {
     "category": "MIDI",
     "description": "Registered parameter (RPN) input. Follows the control changes that select and write a parameter, and reports each value written with its parameter number and channel.",
+    "dsp_classes": [],
     "inlets": [],
     "is_dsp": false,
     "name": ".rpnin",
@@ -11230,6 +11459,7 @@
   ".rpnout": {
     "category": "MIDI",
     "description": "Writes a 14-bit value to a registered parameter (RPN), such as pitch-bend range, as four MIDI control-change messages for .midiout.",
+    "dsp_classes": [],
     "inlets": [
       {
         "accepts": [
@@ -11274,6 +11504,7 @@
   ".rslider": {
     "category": "GUI",
     "description": "A range control: two ends inside minimum-maximum, such as a key split or a velocity layer. It sends the lower end, the higher end and both as a list, whichever way round the ends were set.",
+    "dsp_classes": [],
     "inlets": [
       {
         "accepts": [
@@ -11342,6 +11573,7 @@
   ".rtin": {
     "category": "MIDI",
     "description": "MIDI clock input. Reports the system real-time messages a sequencer or drum machine sends: timing clock, start, continue, stop and reset.",
+    "dsp_classes": [],
     "inlets": [],
     "is_dsp": false,
     "name": ".rtin",
@@ -11367,6 +11599,7 @@
   ".s": {
     "category": "IO",
     "description": "Sends what arrives to every .r with the same name, without a cord. It also publishes on the named bus as 'patcher.<patcherName>.<name>', so other patchers and the host can listen.",
+    "dsp_classes": [],
     "inlets": [
       {
         "accepts": [
@@ -11403,6 +11636,7 @@
   ".scale": {
     "category": "MATH",
     "description": "Maps a number from the input range onto the output range and sends it as a float. An exponent other than 1 bends the mapping into a curve; numbers outside the input range map past the output range unless clip is 1.",
+    "dsp_classes": [],
     "inlets": [
       {
         "accepts": [
@@ -11519,6 +11753,7 @@
   ".sel": {
     "category": "ROUTING",
     "description": "Bangs the outlet whose selector matches the input. Anything that matches no selector leaves the rightmost outlet unchanged.",
+    "dsp_classes": [],
     "inlets": [
       {
         "accepts": [
@@ -11574,6 +11809,7 @@
   ".seq": {
     "category": "SEQUENCE",
     "description": "Records a stream of raw MIDI bytes with its timing and plays it back. Reads and writes standard MIDI files; playback can follow its own clock, incoming ticks or a YSE domain clock.",
+    "dsp_classes": [],
     "inlets": [
       {
         "accepts": [
@@ -11633,6 +11869,7 @@
   ".setclock": {
     "category": "TIME",
     "description": "Creates a named domain clock that runs from the start, and sets its tempo: every number it receives is the new tempo in BPM. A bang sends the clock's beat position.",
+    "dsp_classes": [],
     "inlets": [
       {
         "accepts": [
@@ -11683,6 +11920,7 @@
   ".sin": {
     "category": "MATH",
     "description": "Sends the sine of an angle in radians, as a float.",
+    "dsp_classes": [],
     "inlets": [
       {
         "accepts": [
@@ -11712,6 +11950,7 @@
   ".sinh": {
     "category": "MATH",
     "description": "Sends the hyperbolic sine of a number. Beyond about -89 and 89 the result is too large for a float, and 0 is sent.",
+    "dsp_classes": [],
     "inlets": [
       {
         "accepts": [
@@ -11741,6 +11980,7 @@
   ".slide": {
     "category": "MATH",
     "description": "Smooths a stream of numbers. Each number moves the output part of the way towards it: 1/slideUp of the distance when rising, 1/slideDown when falling. A slide of 1 passes numbers straight through.",
+    "dsp_classes": [],
     "inlets": [
       {
         "accepts": [
@@ -11805,6 +12045,7 @@
   ".slider": {
     "category": "GUI",
     "description": "A slider holding a position from 0 to 1. A number sets the position, clamped to that range, and sends it; a bang sends it again.",
+    "dsp_classes": [],
     "inlets": [
       {
         "accepts": [
@@ -11836,6 +12077,7 @@
   ".speedlim": {
     "category": "TIME",
     "description": "Limits how often messages pass. A message that arrives before the interval since the last output is up is dropped, so a burst comes out as its first message.",
+    "dsp_classes": [],
     "inlets": [
       {
         "accepts": [
@@ -11909,6 +12151,7 @@
   ".spell": {
     "category": "STRING",
     "description": "Spells a message out as the character codes of its text, sent as one list: 'hi' gives 104 105. Optional arguments pad a short result to a minimum length with a fill code.",
+    "dsp_classes": [],
     "inlets": [
       {
         "accepts": [
@@ -11952,6 +12195,7 @@
   ".split": {
     "category": "ROUTING",
     "description": "Sends a number out the left outlet when it lies between low and high, and out the right outlet when it does not. Both limits are inclusive, and the number is not changed.",
+    "dsp_classes": [],
     "inlets": [
       {
         "accepts": [
@@ -12021,6 +12265,7 @@
   ".spray": {
     "category": "ROUTING",
     "description": "Takes a list whose first number is an outlet index and sends the values after it out that outlet and the ones to its right. The inverse of .funnel.",
+    "dsp_classes": [],
     "inlets": [
       {
         "accepts": [
@@ -12063,6 +12308,7 @@
   ".sprintf": {
     "category": "STRING",
     "description": "Builds a message from a format with printf-style placeholders: '.sprintf /voice/%d/freq' sends /voice/3/freq for a 3. Each placeholder has its own inlet; inlet 0 formats and sends, the others only store.",
+    "dsp_classes": [],
     "inlets": [
       {
         "accepts": [
@@ -12101,6 +12347,7 @@
   ".sqrt": {
     "category": "MATH",
     "description": "Sends the square root of a number, as a float. A negative number sends 0.",
+    "dsp_classes": [],
     "inlets": [
       {
         "accepts": [
@@ -12130,6 +12377,7 @@
   ".stripnote": {
     "category": "MIDI",
     "description": "Passes note-ons and drops releases: a pitch goes through only when its velocity is not 0.",
+    "dsp_classes": [],
     "inlets": [
       {
         "accepts": [
@@ -12178,6 +12426,7 @@
   ".substitute": {
     "category": "LIST",
     "description": "Replaces every item of a message that equals the match with the replacement, anywhere in the message. A message with a replacement leaves the left outlet; one with no match leaves the right outlet unchanged.",
+    "dsp_classes": [],
     "inlets": [
       {
         "accepts": [
@@ -12257,6 +12506,7 @@
   ".sustain": {
     "category": "MIDI",
     "description": "A sustain pedal for pitch/velocity pairs. While the pedal is down, releases are held back; lifting it sends them all.",
+    "dsp_classes": [],
     "inlets": [
       {
         "accepts": [
@@ -12316,6 +12566,7 @@
   ".swap": {
     "category": "MATH",
     "description": "Sends two numbers out in swapped order. A number on the left inlet leaves the right outlet, then the number stored on the right inlet leaves the left outlet.",
+    "dsp_classes": [],
     "inlets": [
       {
         "accepts": [
@@ -12371,6 +12622,7 @@
   ".switch": {
     "category": "ROUTING",
     "description": "Passes messages from one of its right-hand inlets to the outlet, chosen by a number in the left inlet. Inlets count from 1; 0 closes the switch.",
+    "dsp_classes": [],
     "inlets": [
       {
         "accepts": [
@@ -12430,6 +12682,7 @@
   ".sxformat": {
     "category": "MIDI",
     "description": "Builds a system-exclusive message from a template of constant bytes, placeholders filled from the inlets, and an optional checksum.",
+    "dsp_classes": [],
     "inlets": [
       {
         "accepts": [
@@ -12468,6 +12721,7 @@
   ".sysexin": {
     "category": "MIDI",
     "description": "System-exclusive input. Every byte of every system-exclusive message received on a MIDI input port leaves as an int, from 240 to 247; other messages are filtered out.",
+    "dsp_classes": [],
     "inlets": [],
     "is_dsp": false,
     "name": ".sysexin",
@@ -12493,6 +12747,7 @@
   ".t": {
     "category": "GUI",
     "description": "An on/off toggle. An int sets it (0 is off, any other number on), a bang flips it, and every message sends the state as 0 or 1.",
+    "dsp_classes": [],
     "inlets": [
       {
         "accepts": [
@@ -12523,6 +12778,7 @@
   ".tab": {
     "category": "GUI",
     "description": "A row of tabs over named items. It works exactly like .umenu; a host draws it as tabs.",
+    "dsp_classes": [],
     "inlets": [
       {
         "accepts": [
@@ -12575,6 +12831,7 @@
   ".table": {
     "category": "COLLECTION",
     "description": "A fixed-size array of ints addressed by index, for wavetables, curves and step sequences. It can also be read as a probability distribution: a bang picks a weighted random address.",
+    "dsp_classes": [],
     "inlets": [
       {
         "accepts": [
@@ -12623,6 +12880,7 @@
   ".tan": {
     "category": "MATH",
     "description": "Sends the tangent of an angle in radians, as a float. Where the result would be infinite, it sends 0.",
+    "dsp_classes": [],
     "inlets": [
       {
         "accepts": [
@@ -12652,6 +12910,7 @@
   ".tanh": {
     "category": "MATH",
     "description": "Sends the hyperbolic tangent of a number: a smooth S-curve between -1 and 1, often used for soft saturation.",
+    "dsp_classes": [],
     "inlets": [
       {
         "accepts": [
@@ -12681,6 +12940,7 @@
   ".tempo": {
     "category": "TIME",
     "description": "Counts notes on a named domain clock: '.tempo main 120 1 16' sends 0 to 15 in sixteenth notes, over and over. Starting it sets the clock's tempo.",
+    "dsp_classes": [],
     "inlets": [
       {
         "accepts": [
@@ -12767,6 +13027,7 @@
   ".text": {
     "category": "GUI",
     "description": "A comment in the patch. It holds its text for a host to display and has no inlets or outlets.",
+    "dsp_classes": [],
     "inlets": [],
     "is_dsp": false,
     "name": ".text",
@@ -12784,6 +13045,7 @@
   ".textbutton": {
     "category": "GUI",
     "description": "A button carrying a text label. It works exactly like .led; a host draws it as a labelled button instead of a lamp.",
+    "dsp_classes": [],
     "inlets": [
       {
         "accepts": [
@@ -12829,6 +13091,7 @@
   ".textedit": {
     "category": "GUI",
     "description": "An editable text field. Text arriving on the inlet replaces the stored text and is sent on; a bang sends it again. It holds up to 256 characters.",
+    "dsp_classes": [],
     "inlets": [
       {
         "accepts": [
@@ -12867,6 +13130,7 @@
   ".textfile": {
     "category": "COLLECTION",
     "description": "Collects incoming messages as lines of text: each message is added to the current line and 'cr' ends it. Lines can be sent back one at a time or all at once, and read from or written to a text file.",
+    "dsp_classes": [],
     "inlets": [
       {
         "accepts": [
@@ -12918,6 +13182,7 @@
   ".thresh": {
     "category": "TIME",
     "description": "Collects values that arrive close together into one list, and sends the list once no new value has arrived for the threshold (10 ms by default).",
+    "dsp_classes": [],
     "inlets": [
       {
         "accepts": [
@@ -12966,6 +13231,7 @@
   ".timepoint": {
     "category": "TIME",
     "description": "Sends a bang once when a named domain clock passes a beat position, as in '.timepoint main 128'.",
+    "dsp_classes": [],
     "inlets": [
       {
         "accepts": [
@@ -13015,6 +13281,7 @@
   ".timer": {
     "category": "TIME",
     "description": "Measures the time between a bang in the left inlet and a bang in the right inlet, in milliseconds and, with a clock name as argument, in beats.",
+    "dsp_classes": [],
     "inlets": [
       {
         "accepts": [
@@ -13066,6 +13333,7 @@
   ".togedge": {
     "category": "MATH",
     "description": "Bangs the left outlet when a value becomes non-zero and the right outlet when it returns to 0, and stays silent in between. A bang flips the value between zero and non-zero.",
+    "dsp_classes": [],
     "inlets": [
       {
         "accepts": [
@@ -13104,6 +13372,7 @@
   ".tolower": {
     "category": "STRING",
     "description": "Converts the letters A-Z in a message to lower case and leaves everything else as it was: other characters, spacing and tokens. Put it in front of a .route or .sel to make the match ignore case.",
+    "dsp_classes": [],
     "inlets": [
       {
         "accepts": [
@@ -13135,6 +13404,7 @@
   ".tosymbol": {
     "category": "STRING",
     "description": "Joins the tokens of a message into one symbol, with the separator between them: with separator /, 'voice 3 freq' becomes voice/3/freq. A number or a bang becomes the text that spells it.",
+    "dsp_classes": [],
     "inlets": [
       {
         "accepts": [
@@ -13184,6 +13454,7 @@
   ".touchin": {
     "category": "MIDI",
     "description": "MIDI channel-aftertouch input. Reports the pressure on the keys after they are down, as one value for the whole channel.",
+    "dsp_classes": [],
     "inlets": [],
     "is_dsp": false,
     "name": ".touchin",
@@ -13222,6 +13493,7 @@
   ".toupper": {
     "category": "STRING",
     "description": "Converts the letters a-z in a message to upper case and leaves everything else as it was: other characters, spacing and tokens. The mirror of .tolower.",
+    "dsp_classes": [],
     "inlets": [
       {
         "accepts": [
@@ -13253,6 +13525,7 @@
   ".translate": {
     "category": "TIME",
     "description": "Converts a time value between milliseconds, hertz, samples, beats and ticks. Converting between real time and beats uses the current tempo of a named domain clock.",
+    "dsp_classes": [],
     "inlets": [
       {
         "accepts": [
@@ -13291,6 +13564,7 @@
   ".transport": {
     "category": "TIME",
     "description": "Starts, stops and sets the tempo of a named domain clock, creating the clock (stopped) if it does not exist yet. A bang sends the clock's beat position and tempo.",
+    "dsp_classes": [],
     "inlets": [
       {
         "accepts": [
@@ -13358,6 +13632,7 @@
   ".trigger": {
     "category": "CONTROL",
     "description": "Sends its input out every outlet, right to left, converted per outlet to an int, a float, a bang, a list or text, or replaced by a constant. Use it to make the order of two branches explicit.",
+    "dsp_classes": [],
     "inlets": [
       {
         "accepts": [
@@ -13403,6 +13678,7 @@
   ".trough": {
     "category": "MATH",
     "description": "Keeps the smallest number received so far and sends it only when a new number goes below it. Two more outlets report whether each number set a new minimum.",
+    "dsp_classes": [],
     "inlets": [
       {
         "accepts": [
@@ -13465,6 +13741,7 @@
   ".umenu": {
     "category": "GUI",
     "description": "A menu of named items. A number or an item name selects an item, and it sends the item number, its name and the whole selection. With 'multi', several items can be selected at once.",
+    "dsp_classes": [],
     "inlets": [
       {
         "accepts": [
@@ -13517,6 +13794,7 @@
   ".unjoin": {
     "category": "LIST",
     "description": "Splits a list into groups of equal size, one group per outlet, and sends whatever is left over out the rightmost outlet. Nothing is dropped. The reverse of .join.",
+    "dsp_classes": [],
     "inlets": [
       {
         "accepts": [
@@ -13568,6 +13846,7 @@
   ".unpack": {
     "category": "LIST",
     "description": "Splits a list into its items and sends each one out its own outlet, right to left. Each creation argument sets an outlet's type and starting value. The reverse of .pack.",
+    "dsp_classes": [],
     "inlets": [
       {
         "accepts": [
@@ -13613,6 +13892,7 @@
   ".urn": {
     "category": "RANDOM",
     "description": "Random numbers without repeats: each bang sends a number from 0 to limit-1 that has not come out yet, like dealing from a shuffled deck. When all have been sent, the right outlet bangs.",
+    "dsp_classes": [],
     "inlets": [
       {
         "accepts": [
@@ -13672,6 +13952,7 @@
   ".uzi": {
     "category": "CONTROL",
     "description": "Sends a burst of bangs at once, each preceded by its index, then a carry bang when the run is done. The patcher's loop: '.uzi 16' runs sixteen iterations inside one message.",
+    "dsp_classes": [],
     "inlets": [
       {
         "accepts": [
@@ -13740,6 +14021,7 @@
   ".value": {
     "category": "IO",
     "description": "Holds a value shared by every .value with the same name. A value at the inlet is stored for all of them without being sent; a bang sends out what is stored.",
+    "dsp_classes": [],
     "inlets": [
       {
         "accepts": [
@@ -13784,6 +14066,7 @@
   ".vexpr": {
     "category": "MATH",
     "description": "Evaluates an expression for every item of a list, as .expr does for single numbers, and sends the results as a list. A single number on an inlet is used for every item.",
+    "dsp_classes": [],
     "inlets": [
       {
         "accepts": [
@@ -13822,6 +14105,7 @@
   ".when": {
     "category": "TIME",
     "description": "On any input, sends the beat position and tempo of a named domain clock. It only reads the clock and never creates one.",
+    "dsp_classes": [],
     "inlets": [
       {
         "accepts": [
@@ -13867,6 +14151,7 @@
   ".xbendin": {
     "category": "MIDI",
     "description": "MIDI pitch-bend input at full 14-bit resolution: reports the pitch wheel as 0-16383 with 8192 at rest.",
+    "dsp_classes": [],
     "inlets": [],
     "is_dsp": false,
     "name": ".xbendin",
@@ -13905,6 +14190,7 @@
   ".xbendin2": {
     "category": "MIDI",
     "description": "MIDI pitch-bend input reported as its two bytes: the coarse byte, with 64 at rest, and the fine byte below it. Pairs with .xbendout2.",
+    "dsp_classes": [],
     "inlets": [],
     "is_dsp": false,
     "name": ".xbendin2",
@@ -13950,6 +14236,7 @@
   ".xbendout": {
     "category": "MIDI",
     "description": "Builds a 14-bit MIDI pitch-bend message for .midiout: 0-16383 with 8192 at rest.",
+    "dsp_classes": [],
     "inlets": [
       {
         "accepts": [
@@ -13985,6 +14272,7 @@
   ".xbendout2": {
     "category": "MIDI",
     "description": "Builds a 14-bit MIDI pitch-bend message for .midiout from its coarse and fine bytes, the form .xbendin2 reports.",
+    "dsp_classes": [],
     "inlets": [
       {
         "accepts": [
@@ -14029,6 +14317,7 @@
   ".xctlin": {
     "category": "MIDI",
     "description": "14-bit MIDI control-change input. Combines controllers 0-31 with their fine partners 32-63 and reports each move as one value of 0-16383.",
+    "dsp_classes": [],
     "inlets": [],
     "is_dsp": false,
     "name": ".xctlin",
@@ -14080,6 +14369,7 @@
   ".xctlout": {
     "category": "MIDI",
     "description": "Sends a 14-bit controller value as two MIDI control-change messages for .midiout: the coarse half on controller 0-31, then the fine half on that number plus 32.",
+    "dsp_classes": [],
     "inlets": [
       {
         "accepts": [
@@ -14124,6 +14414,7 @@
   ".xmidiin": {
     "category": "MIDI",
     "description": "Raw MIDI input framed into messages. Each complete message received on a MIDI input port leaves as one list of byte values, such as 144 60 100.",
+    "dsp_classes": [],
     "inlets": [],
     "is_dsp": false,
     "name": ".xmidiin",
@@ -14149,6 +14440,7 @@
   ".xnotein": {
     "category": "MIDI",
     "description": "MIDI note input with release velocity. Reports pitch, velocity, release velocity and channel; a note-off reports velocity 0 and how fast the key came up.",
+    "dsp_classes": [],
     "inlets": [],
     "is_dsp": false,
     "name": ".xnotein",
@@ -14201,6 +14493,7 @@
   ".xnoteout": {
     "category": "MIDI",
     "description": "Builds a MIDI note message with release velocity for .midiout. A velocity above 0 sends a note-on; 0 sends a note-off carrying the release velocity.",
+    "dsp_classes": [],
     "inlets": [
       {
         "accepts": [
@@ -14254,6 +14547,7 @@
   ".xyslider": {
     "category": "GUI",
     "description": "A two-dimensional pad holding an x and a y, each inside its own bounds, so two parameters move as one gesture. It sends x, y and the pair as a list.",
+    "dsp_classes": [],
     "inlets": [
       {
         "accepts": [
@@ -14334,6 +14628,7 @@
   ".zl": {
     "category": "LIST",
     "description": "A list processor with 31 modes: measure, reorder, pick from, search, compare, combine, accumulate or sum a list. The mode word is the first argument and can be changed with 'mode <name>'.",
+    "dsp_classes": [],
     "inlets": [
       {
         "accepts": [
@@ -14390,6 +14685,7 @@
   ".zmap": {
     "category": "MATH",
     "description": "Maps a number from the input range onto the output range, in a straight line, and sends it as a float. A number outside the input range gives the nearest output limit, so the result never leaves the output range.",
+    "dsp_classes": [],
     "inlets": [
       {
         "accepts": [
@@ -14484,6 +14780,7 @@
   ".|": {
     "category": "MATH",
     "description": "Bitwise OR of two integers, sent as an int. Floats are truncated toward zero first.",
+    "dsp_classes": [],
     "inlets": [
       {
         "accepts": [
@@ -14530,6 +14827,7 @@
   ".||": {
     "category": "MATH",
     "description": "Logical OR: sends 1 when either operand is non-zero, otherwise 0.",
+    "dsp_classes": [],
     "inlets": [
       {
         "accepts": [
@@ -14576,6 +14874,7 @@
   "patcher": {
     "category": "ENCAPSULATION",
     "description": "A subpatcher: groups part of a patch into one object that the parent connects to by pin number. Its pins are the .inlet, .outlet, ~inlet and ~outlet objects placed inside it.",
+    "dsp_classes": [],
     "inlets": [],
     "is_dsp": false,
     "name": "patcher",
@@ -14593,6 +14892,9 @@
   "~!-": {
     "category": "MATH",
     "description": "Subtracts the left signal from the right one: ~- with the inlets reversed. With a right number of 1 it turns a 0-1 envelope or ramp upside down.",
+    "dsp_classes": [
+      "YSE::DSP::reverseSubtract"
+    ],
     "inlets": [
       {
         "accepts": [
@@ -14641,6 +14943,9 @@
   "~!/": {
     "category": "MATH",
     "description": "Divides the right signal by the left one: ~/ with the inlets reversed. With a right number of 1 it gives the reciprocal. A left sample of 0 gives 0.",
+    "dsp_classes": [
+      "YSE::DSP::reverseDivide"
+    ],
     "inlets": [
       {
         "accepts": [
@@ -14689,6 +14994,9 @@
   "~!=": {
     "category": "MATH",
     "description": "Outputs 1 where the left signal differs from the right one (by more than fuzzy), otherwise 0.",
+    "dsp_classes": [
+      "YSE::DSP::compare"
+    ],
     "inlets": [
       {
         "accepts": [
@@ -14743,6 +15051,9 @@
   "~%": {
     "category": "MATH",
     "description": "Divides the left signal by the right one and outputs the remainder, with the sign of the left signal. Wraps phases and indexes. A divisor of 0 gives 0.",
+    "dsp_classes": [
+      "YSE::DSP::modulo"
+    ],
     "inlets": [
       {
         "accepts": [
@@ -14791,6 +15102,9 @@
   "~*": {
     "category": "MATH",
     "description": "Multiplies an audio signal by another audio signal or by a number: a gain stage, or a ring modulator.",
+    "dsp_classes": [
+      "YSE::DSP::buffer"
+    ],
     "inlets": [
       {
         "accepts": [
@@ -14839,6 +15153,9 @@
   "~+": {
     "category": "MATH",
     "description": "Adds two audio signals, or adds a number to an audio signal.",
+    "dsp_classes": [
+      "YSE::DSP::buffer"
+    ],
     "inlets": [
       {
         "accepts": [
@@ -14887,6 +15204,9 @@
   "~+=": {
     "category": "MATH",
     "description": "Adds up its input sample by sample and outputs the running sum: turns a constant into a ramp, counts samples, or integrates a rate.",
+    "dsp_classes": [
+      "YSE::DSP::accumulator"
+    ],
     "inlets": [
       {
         "accepts": [
@@ -14934,6 +15254,9 @@
   "~-": {
     "category": "MATH",
     "description": "Subtracts an audio signal, or a number, from an audio signal.",
+    "dsp_classes": [
+      "YSE::DSP::buffer"
+    ],
     "inlets": [
       {
         "accepts": [
@@ -14982,6 +15305,9 @@
   "~/": {
     "category": "MATH",
     "description": "Divides an audio signal by another audio signal or by a number. A divisor of 0 gives 0.",
+    "dsp_classes": [
+      "YSE::DSP::buffer"
+    ],
     "inlets": [
       {
         "accepts": [
@@ -15030,6 +15356,9 @@
   "~2d.wave": {
     "category": "SAMPLING",
     "description": "Reads a region of a named sample buffer cut into rows, each one cycle of a waveform: one phase from 0 to 1 scans a row, a second picks the row and crossfades between two, so a slow ramp morphs from the first cycle to the last (a two-dimensional wavetable).",
+    "dsp_classes": [
+      "YSE::DSP::waveReader"
+    ],
     "inlets": [
       {
         "accepts": [
@@ -15125,6 +15454,9 @@
   "~<": {
     "category": "MATH",
     "description": "Outputs 1 where the left signal is less than the right one, otherwise 0. Turns a signal into a gate below a threshold.",
+    "dsp_classes": [
+      "YSE::DSP::compare"
+    ],
     "inlets": [
       {
         "accepts": [
@@ -15173,6 +15505,9 @@
   "~<=": {
     "category": "MATH",
     "description": "Outputs 1 where the left signal is less than or equal to the right one (within fuzzy), otherwise 0.",
+    "dsp_classes": [
+      "YSE::DSP::compare"
+    ],
     "inlets": [
       {
         "accepts": [
@@ -15227,6 +15562,9 @@
   "~==": {
     "category": "MATH",
     "description": "Outputs 1 where the left signal equals the right one (within fuzzy), otherwise 0.",
+    "dsp_classes": [
+      "YSE::DSP::compare"
+    ],
     "inlets": [
       {
         "accepts": [
@@ -15281,6 +15619,9 @@
   "~>": {
     "category": "MATH",
     "description": "Outputs 1 where the left signal is greater than the right one, otherwise 0. Turns a signal into a gate above a threshold.",
+    "dsp_classes": [
+      "YSE::DSP::compare"
+    ],
     "inlets": [
       {
         "accepts": [
@@ -15329,6 +15670,9 @@
   "~>=": {
     "category": "MATH",
     "description": "Outputs 1 where the left signal is greater than or equal to the right one (within fuzzy), otherwise 0.",
+    "dsp_classes": [
+      "YSE::DSP::compare"
+    ],
     "inlets": [
       {
         "accepts": [
@@ -15383,6 +15727,9 @@
   "~abs": {
     "category": "MATH",
     "description": "Outputs the absolute value of the input: negative samples are made positive. A full-wave rectifier.",
+    "dsp_classes": [
+      "YSE::DSP::abs"
+    ],
     "inlets": [
       {
         "accepts": [
@@ -15413,6 +15760,9 @@
   "~acos": {
     "category": "MATH",
     "description": "Outputs the arc-cosine of the input in radians. Input outside -1..1 is clamped to it, so no NaN reaches the graph.",
+    "dsp_classes": [
+      "YSE::DSP::trig"
+    ],
     "inlets": [
       {
         "accepts": [
@@ -15443,6 +15793,9 @@
   "~acosh": {
     "category": "MATH",
     "description": "Outputs the hyperbolic arc-cosine of the input. Input below 1 is clamped to 1 (giving 0), so no NaN reaches the graph.",
+    "dsp_classes": [
+      "YSE::DSP::trig"
+    ],
     "inlets": [
       {
         "accepts": [
@@ -15473,6 +15826,7 @@
   "~adc": {
     "category": "IO",
     "description": "The patch's audio input. When the patcher runs as an insert effect, each outlet carries one channel of the audio it processes. Also turns the patcher's audio on and off.",
+    "dsp_classes": [],
     "inlets": [
       {
         "accepts": [
@@ -15517,6 +15871,9 @@
   "~adsr": {
     "category": "OSC",
     "description": "ADSR envelope with its times in milliseconds, triggered by a gate signal or by numbers: the standard synth envelope, with legato, a ramp down before a retrigger, a sustain limit and a play-to-end mode.",
+    "dsp_classes": [
+      "YSE::DSP::adsr"
+    ],
     "inlets": [
       {
         "accepts": [
@@ -15655,6 +16012,9 @@
   "~allpass": {
     "category": "FILTER",
     "description": "Schroeder allpass filter, y(n) = -g x(n) + x(n-D) + g y(n-D), on an interpolated delay line with the delay in ms and the gain each a number or a signal read per sample: every frequency passes, only the phase changes. For reverb diffusers and phase smearing.",
+    "dsp_classes": [
+      "YSE::DSP::allpass"
+    ],
     "inlets": [
       {
         "accepts": [
@@ -15712,6 +16072,9 @@
   "~asin": {
     "category": "MATH",
     "description": "Outputs the arc-sine of the input in radians. Input outside -1..1 is clamped to it, so no NaN reaches the graph.",
+    "dsp_classes": [
+      "YSE::DSP::trig"
+    ],
     "inlets": [
       {
         "accepts": [
@@ -15742,6 +16105,9 @@
   "~asinh": {
     "category": "MATH",
     "description": "Outputs the hyperbolic arc-sine of the input.",
+    "dsp_classes": [
+      "YSE::DSP::trig"
+    ],
     "inlets": [
       {
         "accepts": [
@@ -15772,6 +16138,9 @@
   "~atan": {
     "category": "MATH",
     "description": "Outputs the arc-tangent of the input in radians.",
+    "dsp_classes": [
+      "YSE::DSP::trig"
+    ],
     "inlets": [
       {
         "accepts": [
@@ -15802,6 +16171,9 @@
   "~atan2": {
     "category": "MATH",
     "description": "Outputs the angle of the point (x, y) in radians: the two-argument arc-tangent, correct in all four quadrants. The origin gives 0.",
+    "dsp_classes": [
+      "YSE::DSP::arcTangent2"
+    ],
     "inlets": [
       {
         "accepts": [
@@ -15850,6 +16222,9 @@
   "~atanh": {
     "category": "MATH",
     "description": "Outputs the hyperbolic arc-tangent of the input. Input is clamped just inside -1..1, so 1 gives about 8.66 instead of infinity.",
+    "dsp_classes": [
+      "YSE::DSP::trig"
+    ],
     "inlets": [
       {
         "accepts": [
@@ -15880,6 +16255,9 @@
   "~atodb": {
     "category": "MATH",
     "description": "Converts a linear amplitude to decibels full scale at signal rate: 1 is 0 dB, 0.5 is about -6 dB. The sign is ignored, and 0 gives -999 dB.",
+    "dsp_classes": [
+      "YSE::DSP::ampToDb"
+    ],
     "inlets": [
       {
         "accepts": [
@@ -15910,6 +16288,9 @@
   "~average": {
     "category": "ANALYSIS",
     "description": "The running average of a signal over its last N samples, as a signal: the plain mean (bipolar), the mean magnitude (absolute) or the root mean square (rms). For envelope following and level detection.",
+    "dsp_classes": [
+      "YSE::DSP::movingAverage"
+    ],
     "inlets": [
       {
         "accepts": [
@@ -15947,6 +16328,9 @@
   "~avg": {
     "category": "ANALYSIS",
     "description": "Reports the average absolute value of a signal since the last bang: cheap level polling.",
+    "dsp_classes": [
+      "YSE::DSP::movingAverage"
+    ],
     "inlets": [
       {
         "accepts": [
@@ -15976,6 +16360,7 @@
   "~begin": {
     "category": "ENCAPSULATION",
     "description": "Outputs a constant signal of 0, to mark the start of a chain. Connected to a signal inlet it adds nothing. To switch a chain off, use ~mute on a subpatcher.",
+    "dsp_classes": [],
     "inlets": [],
     "is_dsp": true,
     "name": "~begin",
@@ -15994,6 +16379,9 @@
   "~biquad": {
     "category": "FILTER",
     "description": "Two-pole, two-zero filter driven directly by five coefficients, y(n) = a0 x(n) + a1 x(n-1) + a2 x(n-2) - b1 y(n-1) - b2 y(n-2), each a number or a signal read per sample: any biquad design, or a ringing oscillator.",
+    "dsp_classes": [
+      "YSE::DSP::biQuad"
+    ],
     "inlets": [
       {
         "accepts": [
@@ -16084,6 +16472,9 @@
   "~bitand": {
     "category": "MATH",
     "description": "Bitwise and of the input with a mask or a second signal: a bit stays 1 only where both have a 1. Clearing low mantissa bits is a coarse bitcrusher. Samples are 32-bit floats, read as raw bit patterns or converted to integers (see mode).",
+    "dsp_classes": [
+      "YSE::DSP::bitwise"
+    ],
     "inlets": [
       {
         "accepts": [
@@ -16138,6 +16529,9 @@
   "~bitnot": {
     "category": "MATH",
     "description": "Inverts every bit of the input. Samples are 32-bit floats: in mode 0 the raw bit pattern is flipped (a result that would be NaN or infinity gives 0), in mode 1 the sample is converted to an integer n first and gives -n - 1.",
+    "dsp_classes": [
+      "YSE::DSP::bitnot"
+    ],
     "inlets": [
       {
         "accepts": [
@@ -16175,6 +16569,9 @@
   "~bitor": {
     "category": "MATH",
     "description": "Bitwise or of the input with a mask or a second signal: a bit is 1 where either has a 1. Samples are 32-bit floats, read as raw bit patterns or converted to integers (see mode). A result that would be NaN or infinity gives 0.",
+    "dsp_classes": [
+      "YSE::DSP::bitwise"
+    ],
     "inlets": [
       {
         "accepts": [
@@ -16229,6 +16626,9 @@
   "~bitsafe": {
     "category": "MATH",
     "description": "Replaces NaN and infinite samples with 0 and passes every other sample through. Put it at the end of a feedback chain so one bad sample cannot stay in the loop.",
+    "dsp_classes": [
+      "YSE::DSP::bitsafe"
+    ],
     "inlets": [
       {
         "accepts": [
@@ -16259,6 +16659,9 @@
   "~bitshift": {
     "category": "MATH",
     "description": "Shifts the bits of the input: positive shifts left, negative right. Samples are 32-bit floats: mode 0 shifts the raw bit pattern (a NaN or infinite result gives 0), mode 1 converts to an integer first, so each bit left doubles it and each bit right halves it.",
+    "dsp_classes": [
+      "YSE::DSP::bitshift"
+    ],
     "inlets": [
       {
         "accepts": [
@@ -16302,6 +16705,9 @@
   "~bitxor": {
     "category": "MATH",
     "description": "Bitwise exclusive-or of the input with a mask or a second signal: a bit is 1 where exactly one has a 1. Samples are 32-bit floats, read as raw bit patterns or converted to integers (see mode). A result that would be NaN or infinity gives 0.",
+    "dsp_classes": [
+      "YSE::DSP::bitwise"
+    ],
     "inlets": [
       {
         "accepts": [
@@ -16356,6 +16762,9 @@
   "~bp": {
     "category": "FILTER",
     "description": "Bandpass filter. Passes a frequency band centered on 'frequency' with bandwidth shaped by 'Q' (resonance).",
+    "dsp_classes": [
+      "YSE::DSP::bandPass"
+    ],
     "inlets": [
       {
         "accepts": [
@@ -16415,6 +16824,9 @@
   "~buffer": {
     "category": "SAMPLING",
     "description": "A named buffer of audio samples that sampling objects play, record and read. Loads and saves audio files, resizes, clears, fills and normalizes. Buffers are shared by name across every patch and the host program.",
+    "dsp_classes": [
+      "YSE::DSP::sampleBuffer"
+    ],
     "inlets": [
       {
         "accepts": [],
@@ -16461,6 +16873,9 @@
   "~buffir": {
     "category": "SAMPLING",
     "description": "A FIR filter whose taps are part of a named sample buffer: the signal convolved with up to 4096 of its samples, for custom filters and short impulse responses.",
+    "dsp_classes": [
+      "YSE::DSP::firFilter"
+    ],
     "inlets": [
       {
         "accepts": [
@@ -16538,6 +16953,9 @@
   "~capture": {
     "category": "ANALYSIS",
     "description": "Stores the most recent (or the first) samples of a signal and sends them out as lists of numbers on a dump, or writes them to a text file. For debugging and test patches.",
+    "dsp_classes": [
+      "YSE::DSP::sampleCapture"
+    ],
     "inlets": [
       {
         "accepts": [
@@ -16583,6 +17001,9 @@
   "~cartopol": {
     "category": "MATH",
     "description": "Converts a signal pair from Cartesian to polar form: the real and imaginary parts in, the magnitude and phase out. On the two outputs of a Hilbert transform it gives the envelope and the instantaneous phase.",
+    "dsp_classes": [
+      "YSE::DSP::cartToPolar"
+    ],
     "inlets": [
       {
         "accepts": [
@@ -16638,6 +17059,9 @@
   "~cascade": {
     "category": "FILTER",
     "description": "Cascade of biquad filters in series, each section y(n) = a0 x(n) + a1 x(n-1) + a2 x(n-2) - b1 y(n-1) - b2 y(n-2), set by a list of coefficients in sets of five: higher-order filters built from second-order sections.",
+    "dsp_classes": [
+      "YSE::DSP::biquadCascade"
+    ],
     "inlets": [
       {
         "accepts": [
@@ -16680,6 +17104,9 @@
   "~change": {
     "category": "ANALYSIS",
     "description": "Outputs the direction of a signal: 1 while it rises, -1 while it falls and 0 while it stays the same, comparing each sample with the one before it.",
+    "dsp_classes": [
+      "YSE::DSP::direction"
+    ],
     "inlets": [
       {
         "accepts": [
@@ -16710,6 +17137,9 @@
   "~click": {
     "category": "OSC",
     "description": "Outputs an impulse, or a short stored waveform, each time it is banged: an excitation for filters and resonators such as a Karplus-Strong string.",
+    "dsp_classes": [
+      "YSE::DSP::click"
+    ],
     "inlets": [
       {
         "accepts": [
@@ -16748,6 +17178,9 @@
   "~clip": {
     "category": "MATH",
     "description": "Hard clipper: limits every sample of an audio signal to the range low to high. Use it to tame stray peaks, or as a distortion stage.",
+    "dsp_classes": [
+      "YSE::DSP::clip"
+    ],
     "inlets": [
       {
         "accepts": [
@@ -16809,6 +17242,9 @@
   "~comb": {
     "category": "DELAY",
     "description": "Comb filter, y(n) = a x(n) + b x(n-D) + c y(n-D), on an interpolated delay line with the delay in ms and the three gains each a number or a signal read per sample. For flanging, Karplus-Strong strings and resonators.",
+    "dsp_classes": [
+      "YSE::DSP::comb"
+    ],
     "inlets": [
       {
         "accepts": [
@@ -16888,6 +17324,9 @@
   "~comp": {
     "category": "DYNAMICS",
     "description": "A stereo compressor: when the level goes over the threshold, both channels are turned down by the same amount, set by the ratio, attack and release. Takes a sidechain signal and reports the gain reduction.",
+    "dsp_classes": [
+      "YSE::DSP::MODULES::compressor"
+    ],
     "inlets": [
       {
         "accepts": [
@@ -16959,6 +17398,9 @@
   "~cos": {
     "category": "MATH",
     "description": "Outputs the cosine of a phase: 0 to 1 is one full cycle. Turns a ~phasor ramp into a cosine wave. Use ~cosx for an angle in radians.",
+    "dsp_classes": [
+      "YSE::DSP::cosine"
+    ],
     "inlets": [
       {
         "accepts": [
@@ -16989,6 +17431,9 @@
   "~cosh": {
     "category": "MATH",
     "description": "Outputs the hyperbolic cosine of the input. The input is clamped to -88..88 so the result stays finite.",
+    "dsp_classes": [
+      "YSE::DSP::trig"
+    ],
     "inlets": [
       {
         "accepts": [
@@ -17019,6 +17464,9 @@
   "~cosx": {
     "category": "MATH",
     "description": "Outputs the cosine of the input, an angle in radians.",
+    "dsp_classes": [
+      "YSE::DSP::trig"
+    ],
     "inlets": [
       {
         "accepts": [
@@ -17049,6 +17497,9 @@
   "~count": {
     "category": "TIME",
     "description": "A signal counting samples: it goes up by 1 at every sample from its initial value, and can loop below a limit. For indexing into buffers and sample-accurate timers.",
+    "dsp_classes": [
+      "YSE::DSP::sampleCounter"
+    ],
     "inlets": [
       {
         "accepts": [
@@ -17116,6 +17567,9 @@
   "~cross": {
     "category": "FILTER",
     "description": "Third-order crossover: splits a signal at one cutoff into a lowpass and a highpass band, 18 dB per octave each, that add back up to a flat response. For multiband processing.",
+    "dsp_classes": [
+      "YSE::DSP::crossover"
+    ],
     "inlets": [
       {
         "accepts": [
@@ -17169,6 +17623,9 @@
   "~curve": {
     "category": "OSC",
     "description": "Curved ramp generator: plays a list of segments back to back, each a target, a time in milliseconds and a curvature, for envelopes, fades and glides that bend. Bangs when the list is done.",
+    "dsp_classes": [
+      "YSE::DSP::curveSegments"
+    ],
     "inlets": [
       {
         "accepts": [
@@ -17252,6 +17709,9 @@
   "~cycle": {
     "category": "OSC",
     "description": "A wavetable oscillator: a cosine by default, or one cycle read from a named sample buffer. The phase inlet is added to the running phase, for phase modulation.",
+    "dsp_classes": [
+      "YSE::DSP::cycle"
+    ],
     "inlets": [
       {
         "accepts": [
@@ -17318,6 +17778,7 @@
   "~dac": {
     "category": "IO",
     "description": "The patch's audio output. Each inlet goes to one output channel, passed on to the sound or insert that hosts the patcher. Also turns the patcher's audio on and off.",
+    "dsp_classes": [],
     "inlets": [
       {
         "accepts": [
@@ -17360,6 +17821,9 @@
   "~dbtoa": {
     "category": "MATH",
     "description": "Converts decibels full scale to a linear amplitude at signal rate: 0 dB is 1, -6 dB about 0.5. -999 dB or less gives 0.",
+    "dsp_classes": [
+      "YSE::DSP::dbToAmp"
+    ],
     "inlets": [
       {
         "accepts": [
@@ -17390,6 +17854,9 @@
   "~degrade": {
     "category": "MATH",
     "description": "A bitcrusher: holds the signal at a fraction of the sample rate and quantizes it to a number of bits, for lo-fi, aliased and gritty sounds.",
+    "dsp_classes": [
+      "YSE::DSP::degrade"
+    ],
     "inlets": [
       {
         "accepts": [
@@ -17453,6 +17920,9 @@
   "~delay": {
     "category": "DELAY",
     "description": "Delays a signal by a number of samples, from none at all up to the memory set when it is made. A number delay crossfades over the ramp time; a signal delay is read per sample and interpolated. For alignment and short delays.",
+    "dsp_classes": [
+      "YSE::DSP::sampleDelay"
+    ],
     "inlets": [
       {
         "accepts": [
@@ -17499,6 +17969,9 @@
   "~delta": {
     "category": "MATH",
     "description": "Outputs the difference between each input sample and the one before it. Turns a ramp into its slope and a step into an impulse, and marks each wrap of a ~phasor with a large negative sample.",
+    "dsp_classes": [
+      "YSE::DSP::delta"
+    ],
     "inlets": [
       {
         "accepts": [
@@ -17529,6 +18002,9 @@
   "~deltaclip": {
     "category": "FILTER",
     "description": "Limits how far a signal may move from one sample to the next: each change is clipped between a minimum (the steepest fall) and a maximum (the steepest rise) per sample. A slew limiter, for declicking and turning steps into ramps. Both limits default to 0, which holds the output still.",
+    "dsp_classes": [
+      "YSE::DSP::slewLimiter"
+    ],
     "inlets": [
       {
         "accepts": [
@@ -17586,6 +18062,9 @@
   "~downsamp": {
     "category": "MATH",
     "description": "Downsamples a signal: takes an input sample every N samples and holds it in between, for aliased, lo-fi sounds.",
+    "dsp_classes": [
+      "YSE::DSP::downsample"
+    ],
     "inlets": [
       {
         "accepts": [
@@ -17632,6 +18111,7 @@
   "~dspstate": {
     "category": "IO",
     "description": "Reports whether the patcher's DSP is on, the sample rate and the block size: on a bang, and by itself whenever the DSP is turned on or off.",
+    "dsp_classes": [],
     "inlets": [
       {
         "accepts": [
@@ -17681,6 +18161,7 @@
   "~dspstress": {
     "category": "IO",
     "description": "Reports how much of the available time the patcher takes to process its audio, in percent, at a regular interval and only when it changes.",
+    "dsp_classes": [],
     "inlets": [
       {
         "accepts": [
@@ -17717,6 +18198,7 @@
   "~dsptime": {
     "category": "IO",
     "description": "Reports the milliseconds of audio the patcher has processed since its DSP was last turned on. Counts processed samples, not the wall clock.",
+    "dsp_classes": [],
     "inlets": [
       {
         "accepts": [
@@ -17745,6 +18227,9 @@
   "~edge": {
     "category": "ANALYSIS",
     "description": "Bangs when a signal goes from zero to non-zero (left outlet) and when it goes from non-zero to zero (right outlet).",
+    "dsp_classes": [
+      "YSE::DSP::edgeDetector"
+    ],
     "inlets": [
       {
         "accepts": [
@@ -17782,6 +18267,7 @@
   "~ezadc": {
     "category": "IO",
     "description": "The patch's audio input as an on/off button: ~adc, plus a GUI value that shows whether the patcher's audio is on.",
+    "dsp_classes": [],
     "inlets": [
       {
         "accepts": [
@@ -17826,6 +18312,7 @@
   "~ezdac": {
     "category": "IO",
     "description": "The patch's audio output as an on/off button: ~dac, plus a GUI value that shows whether the patcher's audio is on.",
+    "dsp_classes": [],
     "inlets": [
       {
         "accepts": [
@@ -17868,6 +18355,9 @@
   "~fbinshift": {
     "category": "SPECTRAL",
     "description": "A frequency shifter for a ~pfft's spectral frames: every bin of the spectrum moved by the same number of Hz, the frame's phase turned so the moved partials stay continuous from frame to frame.",
+    "dsp_classes": [
+      "YSE::DSP::spectralFreqShift"
+    ],
     "inlets": [
       {
         "accepts": [
@@ -17940,6 +18430,9 @@
   "~fffb": {
     "category": "FILTER",
     "description": "Bank of bandpass filters in parallel on one input, each with its own center frequency, Q, gain and outlet: vocoders, spectral shaping, resonator banks.",
+    "dsp_classes": [
+      "YSE::DSP::filterBank"
+    ],
     "inlets": [
       {
         "accepts": [
@@ -17996,6 +18489,9 @@
   "~fft": {
     "category": "SPECTRAL",
     "description": "A Fourier transform of a signal, frame by frame: every interval samples, a frame of size samples is transformed and its spectrum put out over the next size samples, one bin per sample, as real and imaginary signals with the bin index on the sync outlet.",
+    "dsp_classes": [
+      "YSE::DSP::streamingFft"
+    ],
     "inlets": [
       {
         "accepts": [
@@ -18070,6 +18566,7 @@
   "~fftin": {
     "category": "SPECTRAL",
     "description": "Inside a ~pfft: the spectrum of one of its signal inlets, the real and imaginary parts of each bin and the bin's index, a spectral frame at a time.",
+    "dsp_classes": [],
     "inlets": [],
     "is_dsp": true,
     "name": "~fftin",
@@ -18115,6 +18612,7 @@
   "~fftinfo": {
     "category": "SPECTRAL",
     "description": "Inside a ~pfft: reports its FFT size, spectral frame size, hop and full-spectrum flag, when the subpatch first runs and on a bang.",
+    "dsp_classes": [],
     "inlets": [
       {
         "accepts": [
@@ -18164,6 +18662,7 @@
   "~fftout": {
     "category": "SPECTRAL",
     "description": "Inside a ~pfft: the spectrum one of its signal outlets is resynthesised from, real and imaginary parts of each bin, a spectral frame at a time.",
+    "dsp_classes": [],
     "inlets": [
       {
         "accepts": [
@@ -18210,6 +18709,9 @@
   "~filtercoeff": {
     "category": "FILTER",
     "description": "Biquad filter coefficients from a frequency, a gain and a Q, computed per sample for the usual filter types: connect the five outlets to ~biquad for filter sweeps at audio rate.",
+    "dsp_classes": [
+      "YSE::DSP::filterCoefficients"
+    ],
     "inlets": [
       {
         "accepts": [
@@ -18297,6 +18799,9 @@
   "~filtergraph": {
     "category": "FILTER",
     "description": "A filter editor: holds one to 24 biquad bands, each a filter type with a frequency, a gain and a Q, or five coefficients, and sends them as the coefficient list ~biquad and ~cascade take. A host draws the bands and the response curve; the bands are saved with the patch.",
+    "dsp_classes": [
+      "YSE::DSP::filterBands"
+    ],
     "inlets": [
       {
         "accepts": [
@@ -18454,6 +18959,9 @@
   "~frame": {
     "category": "SPECTRAL",
     "description": "Puts out a list as a frame: value k as bin k of every spectral frame inside a ~pfft, or as sample k of every block elsewhere. A spectrum drawn from data, or frozen from a ~framesnap.",
+    "dsp_classes": [
+      "YSE::DSP::frameSource"
+    ],
     "inlets": [
       {
         "accepts": [
@@ -18501,6 +19009,9 @@
   "~frameaccum": {
     "category": "SPECTRAL",
     "description": "A running sum of every bin over successive frames: each value plus the sum at the same place over the frames before, optionally wrapped into -pi to pi. On a ~framedelta's phase deviations, the running phase of a phase vocoder.",
+    "dsp_classes": [
+      "YSE::DSP::frameAccumulate"
+    ],
     "inlets": [
       {
         "accepts": [
@@ -18544,6 +19055,9 @@
   "~frameaverage": {
     "category": "SPECTRAL",
     "description": "The running average of every bin over the last frames: each value's mean with the values at the same place in the frames before. On a ~pfft's magnitudes, a spectrum smoothed in time.",
+    "dsp_classes": [
+      "YSE::DSP::frameAverage"
+    ],
     "inlets": [
       {
         "accepts": [
@@ -18593,6 +19107,9 @@
   "~framedelta": {
     "category": "SPECTRAL",
     "description": "The change of every bin since the previous frame: each value minus the value at the same place in the frame before. On the phases of a ~pfft's frames, the phase deviation of a phase vocoder.",
+    "dsp_classes": [
+      "YSE::DSP::frameDelta"
+    ],
     "inlets": [
       {
         "accepts": [
@@ -18630,6 +19147,9 @@
   "~framesmooth": {
     "category": "SPECTRAL",
     "description": "A running average along every frame that never reaches into the next: each value's mean with its neighbours in the same frame. On a ~pfft's magnitudes, a spectrum smoothed across frequency.",
+    "dsp_classes": [
+      "YSE::DSP::frameSmooth"
+    ],
     "inlets": [
       {
         "accepts": [
@@ -18679,6 +19199,9 @@
   "~framesnap": {
     "category": "SPECTRAL",
     "description": "Reports a frame as lists of numbers: a ~pfft's spectral frame bin by bin, or a block elsewhere, on a bang or every interval while reporting is on.",
+    "dsp_classes": [
+      "YSE::DSP::frameSnapshot"
+    ],
     "inlets": [
       {
         "accepts": [
@@ -18740,6 +19263,9 @@
   "~freqshift": {
     "category": "FILTER",
     "description": "Frequency shifter: moves every frequency of a signal up and down by the same number of Hz (not a pitch shift), for inharmonic, metallic sounds and barber-pole phasing.",
+    "dsp_classes": [
+      "YSE::DSP::frequencyShifter"
+    ],
     "inlets": [
       {
         "accepts": [
@@ -18793,6 +19319,9 @@
   "~ftom": {
     "category": "MATH",
     "description": "Converts a frequency in Hz to a MIDI note number at signal rate. The inverse of ~mtof, with the same base and ref tuning. A frequency of 0 or below gives -1500.",
+    "dsp_classes": [
+      "YSE::DSP::freqToMidi"
+    ],
     "inlets": [
       {
         "accepts": [
@@ -18836,6 +19365,9 @@
   "~fzero": {
     "category": "ANALYSIS",
     "description": "Estimates the fundamental frequency of a monophonic signal with the YIN method, every period samples over the last size samples, and reports the pitch in Hz, the peak amplitude and the onsets of new notes.",
+    "dsp_classes": [
+      "YSE::DSP::pitchTracker"
+    ],
     "inlets": [
       {
         "accepts": [
@@ -18939,6 +19471,9 @@
   "~gain": {
     "category": "DYNAMICS",
     "description": "A mixer fader: scales a signal by the gain of a slider position on a log taper, ramping to each new gain over the interpolation time. Position 128 of 158 is unity gain. The host draws the slider.",
+    "dsp_classes": [
+      "YSE::DSP::gainFader"
+    ],
     "inlets": [
       {
         "accepts": [
@@ -19013,6 +19548,9 @@
   "~gate": {
     "category": "ROUTING",
     "description": "Sends a signal to one of several outlets, chosen by a number or a signal, or to none; the other outlets carry silence. Switches hard, or crossfades over a ramp time to avoid clicks.",
+    "dsp_classes": [
+      "YSE::DSP::signalSelector"
+    ],
     "inlets": [
       {
         "accepts": [
@@ -19060,6 +19598,9 @@
   "~gizmo": {
     "category": "SPECTRAL",
     "description": "A pitch shifter for a ~pfft's spectral frames: every peak of the spectrum, with the bins around it, moved to its transposed frequency, its phase turned so the partial stays continuous from frame to frame.",
+    "dsp_classes": [
+      "YSE::DSP::spectralPitchShift"
+    ],
     "inlets": [
       {
         "accepts": [
@@ -19132,6 +19673,9 @@
   "~gridmeter": {
     "category": "ANALYSIS",
     "description": "A grid of level meters: measures the peak level of one or more signals with attack and release ballistics and keeps each as the brightness of a cell, with a mute state per cell, for the host to draw.",
+    "dsp_classes": [
+      "YSE::DSP::levelMeter"
+    ],
     "inlets": [
       {
         "accepts": [
@@ -19168,6 +19712,9 @@
   "~groove": {
     "category": "SAMPLING",
     "description": "Plays a named sample buffer at the speed of a signal, forward or backward, between loop points it can loop or swing back and forth over, with a sync signal that ramps from 0 to 1 over the loop: a sampler voice.",
+    "dsp_classes": [
+      "YSE::DSP::groovePlayer"
+    ],
     "inlets": [
       {
         "accepts": [
@@ -19270,6 +19817,9 @@
   "~hilbert": {
     "category": "FILTER",
     "description": "Phase quadrature filter: splits a signal into two outputs 90 degrees apart across the band, the real and imaginary parts of its analytic signal. For single-sideband modulation, frequency shifting and envelope following.",
+    "dsp_classes": [
+      "YSE::DSP::hilbert"
+    ],
     "inlets": [
       {
         "accepts": [
@@ -19305,6 +19855,9 @@
   "~hp": {
     "category": "FILTER",
     "description": "Single-pole highpass filter. Attenuates content below the cutoff frequency.",
+    "dsp_classes": [
+      "YSE::DSP::highPass"
+    ],
     "inlets": [
       {
         "accepts": [
@@ -19349,6 +19902,9 @@
   "~ifft": {
     "category": "SPECTRAL",
     "description": "An inverse Fourier transform of a stream of bins, frame by frame: every interval samples, a frame of size bins (bin k at sample k) is transformed back and put out over the next size samples, as real and imaginary signals. Resynthesises what ~fft takes apart.",
+    "dsp_classes": [
+      "YSE::DSP::streamingInverseFft"
+    ],
     "inlets": [
       {
         "accepts": [
@@ -19423,6 +19979,7 @@
   "~in": {
     "category": "ENCAPSULATION",
     "description": "Inside a ~poly: the signal on one of its inlets, the same in every voice.",
+    "dsp_classes": [],
     "inlets": [],
     "is_dsp": true,
     "name": "~in",
@@ -19448,6 +20005,9 @@
   "~index": {
     "category": "SAMPLING",
     "description": "Reads a named sample buffer at the sample indexes a signal gives, without interpolation: a fractional index reads the whole sample below it.",
+    "dsp_classes": [
+      "YSE::DSP::sampleIndexReader"
+    ],
     "inlets": [
       {
         "accepts": [
@@ -19501,6 +20061,9 @@
   "~info": {
     "category": "SAMPLING",
     "description": "Reports what a named sample buffer holds: its sample rate, length and channels, and the name, path, loop points and instrument data of the file last loaded into it.",
+    "dsp_classes": [
+      "YSE::DSP::sampleBuffer"
+    ],
     "inlets": [
       {
         "accepts": [
@@ -19599,6 +20162,7 @@
   "~inlet": {
     "category": "ENCAPSULATION",
     "description": "A signal inlet of the subpatcher it is in. With index N, the signal the parent connects to the subpatcher's inlet N comes out of this object, inside the subpatcher.",
+    "dsp_classes": [],
     "inlets": [
       {
         "accepts": [
@@ -19634,6 +20198,9 @@
   "~ioscbank": {
     "category": "OSC",
     "description": "A bank of sine oscillators with smoothed frequency and magnitude changes, summed into one signal, reading its table between points for a cleaner sine: additive synthesis, and resynthesis from analysis data.",
+    "dsp_classes": [
+      "YSE::DSP::oscillatorBank"
+    ],
     "inlets": [
       {
         "accepts": [
@@ -19716,6 +20283,9 @@
   "~kink": {
     "category": "OSC",
     "description": "Phase distortion: bends a 0-1 ramp, such as a ~phasor, so it reaches 0.5 faster or slower than the input, then runs on to 1 in the same cycle. Read a cosine with it for phase distortion synthesis.",
+    "dsp_classes": [
+      "YSE::DSP::kink"
+    ],
     "inlets": [
       {
         "accepts": [
@@ -19764,6 +20334,9 @@
   "~levelmeter": {
     "category": "ANALYSIS",
     "description": "An RMS level meter: measures the RMS level of a signal in dB every update interval with the ballistics of a VU meter or a peak programme meter, sends it out, and keeps the reading, a held peak and a clip indicator for the host to draw.",
+    "dsp_classes": [
+      "YSE::DSP::levelMeter"
+    ],
     "inlets": [
       {
         "accepts": [
@@ -19814,6 +20387,9 @@
   "~limi": {
     "category": "DYNAMICS",
     "description": "A brickwall lookahead peak limiter: delays the signal by the lookahead and brings the gain down before a peak arrives, so no output sample exceeds the threshold. One inlet and outlet per channel; the channels share one gain.",
+    "dsp_classes": [
+      "YSE::DSP::lookaheadLimiter"
+    ],
     "inlets": [
       {
         "accepts": [
@@ -19851,6 +20427,9 @@
   "~line": {
     "category": "OSC",
     "description": "Linear ramp generator: ramps toward a target over a time in milliseconds, or plays a list of target-time pairs back to back for envelopes and glides. Bangs when the list is done.",
+    "dsp_classes": [
+      "YSE::DSP::lineSegments"
+    ],
     "inlets": [
       {
         "accepts": [
@@ -19924,6 +20503,9 @@
   "~log": {
     "category": "MATH",
     "description": "Outputs the logarithm of the input in the given base (e by default). An input of 0 or below gives 0, so no NaN or infinity reaches the graph; a base of 0 or below, or of 1, falls back to the natural logarithm.",
+    "dsp_classes": [
+      "YSE::DSP::log"
+    ],
     "inlets": [
       {
         "accepts": [
@@ -19972,6 +20554,9 @@
   "~lookup": {
     "category": "SAMPLING",
     "description": "Uses part of a named sample buffer as a transfer function: a signal from -1 to 1 reads the table from its first entry to its last, so a curve drawn into the buffer shapes the signal (waveshaping).",
+    "dsp_classes": [
+      "YSE::DSP::transferLookup"
+    ],
     "inlets": [
       {
         "accepts": [
@@ -20049,6 +20634,9 @@
   "~lores": {
     "category": "FILTER",
     "description": "Two-pole resonant lowpass filter, 12 dB per octave, with a cutoff in Hz and a resonance from 0 to 1: the classic synth filter, from a flat roll-off to a ringing peak at the cutoff.",
+    "dsp_classes": [
+      "YSE::DSP::lores"
+    ],
     "inlets": [
       {
         "accepts": [
@@ -20106,6 +20694,9 @@
   "~loudness": {
     "category": "ANALYSIS",
     "description": "Measures loudness after EBU R 128 and ITU-R BS.1770: the momentary (400 ms), short-term (3 s) and gated integrated loudness of one or more signals in LUFS, their loudness range in LU, and their sample peak and true peak, on a bang or every interval.",
+    "dsp_classes": [
+      "YSE::DSP::loudnessMeter"
+    ],
     "inlets": [
       {
         "accepts": [
@@ -20179,6 +20770,9 @@
   "~lp": {
     "category": "FILTER",
     "description": "Single-pole lowpass filter. Attenuates content above the cutoff frequency.",
+    "dsp_classes": [
+      "YSE::DSP::lowPass"
+    ],
     "inlets": [
       {
         "accepts": [
@@ -20223,6 +20817,9 @@
   "~matrix": {
     "category": "ROUTING",
     "description": "Signal routing and mixing matrix: every input reaches every output at a gain of its own, set by messages, and each output is the sum of its connected inputs. Gain changes ramp, so switching does not click.",
+    "dsp_classes": [
+      "YSE::DSP::mixMatrix"
+    ],
     "inlets": [
       {
         "accepts": [
@@ -20266,6 +20863,9 @@
   "~maximum": {
     "category": "MATH",
     "description": "Outputs the larger of the two inputs, sample by sample. With a number it limits the signal from below; against 0 it is a half-wave rectifier.",
+    "dsp_classes": [
+      "YSE::DSP::maximum"
+    ],
     "inlets": [
       {
         "accepts": [
@@ -20314,6 +20914,9 @@
   "~meter": {
     "category": "ANALYSIS",
     "description": "A peak meter: measures the peak amplitude of a signal every update interval and sends it out, and keeps the level, a held peak and a clip indicator for the host to draw as LEDs.",
+    "dsp_classes": [
+      "YSE::DSP::levelMeter"
+    ],
     "inlets": [
       {
         "accepts": [
@@ -20357,6 +20960,9 @@
   "~minimum": {
     "category": "MATH",
     "description": "Outputs the smaller of the two inputs, sample by sample. With a number it limits the signal from above.",
+    "dsp_classes": [
+      "YSE::DSP::minimum"
+    ],
     "inlets": [
       {
         "accepts": [
@@ -20405,6 +21011,9 @@
   "~minmax": {
     "category": "ANALYSIS",
     "description": "Tracks the running minimum and maximum of a signal: the lowest and highest sample values since the last reset, as signals and on a bang.",
+    "dsp_classes": [
+      "YSE::DSP::minMax"
+    ],
     "inlets": [
       {
         "accepts": [
@@ -20468,6 +21077,9 @@
   "~mstosamps": {
     "category": "MATH",
     "description": "Converts milliseconds to samples at the current sample rate. A number or list in is also converted at once and sent from the right outlet.",
+    "dsp_classes": [
+      "YSE::DSP::msToSamples"
+    ],
     "inlets": [
       {
         "accepts": [
@@ -20506,6 +21118,9 @@
   "~mtof": {
     "category": "MATH",
     "description": "Converts a MIDI note number to a frequency in Hz at signal rate, for pitch-modulated oscillators. Equal temperament, tuned with base (440 Hz) and ref (note 69).",
+    "dsp_classes": [
+      "YSE::DSP::midiToFreq"
+    ],
     "inlets": [
       {
         "accepts": [
@@ -20549,6 +21164,9 @@
   "~multiband": {
     "category": "DYNAMICS",
     "description": "A multiband compressor: splits a stereo signal into 2 to 5 frequency bands, compresses each band on its own and adds them back together. Reports the gain reduction of every band.",
+    "dsp_classes": [
+      "YSE::DSP::multibandCompressor"
+    ],
     "inlets": [
       {
         "accepts": [
@@ -20632,6 +21250,7 @@
   "~mute": {
     "category": "ENCAPSULATION",
     "description": "Switches signal processing in subpatchers off and on. Connect the outlet to any inlet of a subpatcher: 1 mutes the signal objects inside it, 0 unmutes them.",
+    "dsp_classes": [],
     "inlets": [
       {
         "accepts": [
@@ -20662,6 +21281,9 @@
   "~noise": {
     "category": "OSC",
     "description": "White-noise generator. Sends a new block of random samples on every audio block.",
+    "dsp_classes": [
+      "YSE::DSP::noise"
+    ],
     "inlets": [],
     "is_dsp": true,
     "name": "~noise",
@@ -20680,6 +21302,9 @@
   "~normalize": {
     "category": "DYNAMICS",
     "description": "Normalizes a signal: scales it by a target amplitude divided by the largest input amplitude so far, for level matching.",
+    "dsp_classes": [
+      "YSE::DSP::normalize"
+    ],
     "inlets": [
       {
         "accepts": [
@@ -20728,6 +21353,9 @@
   "~number": {
     "category": "ANALYSIS",
     "description": "A signal monitor and constant generator: shows the value of a signal and sends it out every update interval, and outputs the last number it was given as a constant signal, ramping to each new number over the ramp time. The host draws the number box.",
+    "dsp_classes": [
+      "YSE::DSP::rampSmooth"
+    ],
     "inlets": [
       {
         "accepts": [
@@ -20802,6 +21430,9 @@
   "~onepole": {
     "category": "FILTER",
     "description": "Single-pole lowpass filter, 6 dB per octave, with its cutoff in Hz or on a 0-1 scale: cheap smoothing of a control signal or a gentle roll-off of harsh highs.",
+    "dsp_classes": [
+      "YSE::DSP::onePole"
+    ],
     "inlets": [
       {
         "accepts": [
@@ -20848,6 +21479,9 @@
   "~oscbank": {
     "category": "OSC",
     "description": "A bank of sine oscillators with smoothed frequency and magnitude changes, summed into one signal, reading its table without interpolation (cheaper; set the table size with tabpoints): additive synthesis, and resynthesis from analysis data.",
+    "dsp_classes": [
+      "YSE::DSP::oscillatorBank"
+    ],
     "inlets": [
       {
         "accepts": [
@@ -20936,6 +21570,7 @@
   "~out": {
     "category": "ENCAPSULATION",
     "description": "Inside a ~poly: a signal the ~poly adds, over every voice, to one of its signal outlets.",
+    "dsp_classes": [],
     "inlets": [
       {
         "accepts": [
@@ -20963,6 +21598,7 @@
   "~outlet": {
     "category": "ENCAPSULATION",
     "description": "A signal outlet of the subpatcher it is in. With index N, the signal that arrives here leaves the subpatcher through its outlet N.",
+    "dsp_classes": [],
     "inlets": [
       {
         "accepts": [
@@ -20998,6 +21634,9 @@
   "~overdrive": {
     "category": "MATH",
     "description": "A soft clipper: amplifies the signal by a drive factor and rounds its peaks off into -1 to 1, for warm saturation and overdrive.",
+    "dsp_classes": [
+      "YSE::DSP::overdrive"
+    ],
     "inlets": [
       {
         "accepts": [
@@ -21044,6 +21683,7 @@
   "~pass": {
     "category": "ENCAPSULATION",
     "description": "Passes a signal on unchanged, and outputs silence while the subpatcher it is in is muted by ~mute.",
+    "dsp_classes": [],
     "inlets": [
       {
         "accepts": [
@@ -21072,6 +21712,9 @@
   "~peakamp": {
     "category": "ANALYSIS",
     "description": "Reports the peak amplitude of a signal, the largest absolute sample value since the last report: on a bang, or every interval.",
+    "dsp_classes": [
+      "YSE::DSP::peakTracker"
+    ],
     "inlets": [
       {
         "accepts": [
@@ -21116,6 +21759,9 @@
   "~peaklim": {
     "category": "DYNAMICS",
     "description": "A stereo brickwall peak limiter for a master bus: both channels share one gain, brought down 64 samples before a peak arrives, so no output sample exceeds the threshold. Reports the gain reduction.",
+    "dsp_classes": [
+      "YSE::DSP::lookaheadLimiter"
+    ],
     "inlets": [
       {
         "accepts": [
@@ -21178,6 +21824,9 @@
   "~peek": {
     "category": "SAMPLING",
     "description": "Reads and writes single samples of a named sample buffer by message: an index reads the sample there, or writes the value sent just before it. Works with the audio stopped too.",
+    "dsp_classes": [
+      "YSE::DSP::sampleAccess"
+    ],
     "inlets": [
       {
         "accepts": [
@@ -21247,6 +21896,10 @@
   "~pfft": {
     "category": "SPECTRAL",
     "description": "A subpatch run once per spectral frame: each signal inlet is cut into overlapping windowed frames and transformed, the objects inside process the bins (~fftin to ~fftout), and the result is transformed back and overlap-added to the outlets.",
+    "dsp_classes": [
+      "YSE::DSP::stftAnalysis",
+      "YSE::DSP::stftSynthesis"
+    ],
     "inlets": [
       {
         "accepts": [
@@ -21320,6 +21973,9 @@
   "~phasegroove": {
     "category": "SAMPLING",
     "description": "Plays the loop of a named sample buffer where a ramp from 0 to 1 says, so a ~phasor plays it once per cycle: tempo-locked loops and slicing.",
+    "dsp_classes": [
+      "YSE::DSP::groovePlayer"
+    ],
     "inlets": [
       {
         "accepts": [
@@ -21416,6 +22072,9 @@
   "~phaseshift": {
     "category": "FILTER",
     "description": "Second-order allpass with a center frequency in Hz and a Q, both settable per sample: the level is unchanged, the phase turns from 0 to -360 degrees and is -180 at the center frequency. For phaser stages and phase distortion.",
+    "dsp_classes": [
+      "YSE::DSP::phaseShift"
+    ],
     "inlets": [
       {
         "accepts": [
@@ -21473,6 +22132,9 @@
   "~phasewrap": {
     "category": "MATH",
     "description": "Wraps the input, an angle in radians, into -pi to pi by adding or removing whole turns. Use it on a phase difference or an accumulated phase.",
+    "dsp_classes": [
+      "YSE::DSP::phaseWrap"
+    ],
     "inlets": [
       {
         "accepts": [
@@ -21503,6 +22165,9 @@
   "~phasor": {
     "category": "OSC",
     "description": "A ramp from 0 to 1 that wraps around at a given frequency: the phase source for wavetable reads, sequencers and sawtooth shapes. A negative frequency runs it backwards.",
+    "dsp_classes": [
+      "YSE::DSP::phasor"
+    ],
     "inlets": [
       {
         "accepts": [
@@ -21581,6 +22246,9 @@
   "~pink": {
     "category": "OSC",
     "description": "Pink-noise generator: random samples with equal energy in every octave (-3 dB per octave). Sends a new block on every audio block.",
+    "dsp_classes": [
+      "YSE::DSP::pinkNoise"
+    ],
     "inlets": [],
     "is_dsp": true,
     "name": "~pink",
@@ -21599,6 +22267,9 @@
   "~pitchshift": {
     "category": "DELAY",
     "description": "Shifts the pitch of one or more channels by a ratio or in cents, keeping their duration: a low-latency granular dual delay line, or a phase vocoder for steadier tone at more latency. The last outlet reports the latency.",
+    "dsp_classes": [
+      "YSE::DSP::pitchShifter"
+    ],
     "inlets": [
       {
         "accepts": [
@@ -21654,6 +22325,9 @@
   "~play": {
     "category": "SAMPLING",
     "description": "Plays a named sample buffer from a start to an end point at normal speed or over a given time, forward or backward, once or in a loop, or at the positions a signal gives; bangs when playback reaches its end.",
+    "dsp_classes": [
+      "YSE::DSP::bufferPlayer"
+    ],
     "inlets": [
       {
         "accepts": [
@@ -21722,6 +22396,9 @@
   "~playlist": {
     "category": "SAMPLING",
     "description": "A list of sound files, each a clip with a selection of its own, played from disk one clip at a time, with speed, looping, pausing, pitch shift and time stretch; reports clips starting, ending and looping. The host draws the list.",
+    "dsp_classes": [
+      "YSE::DSP::filePlaylist"
+    ],
     "inlets": [
       {
         "accepts": [
@@ -21835,6 +22512,9 @@
   "~plot": {
     "category": "ANALYSIS",
     "description": "The data and axes of a 2-D plot of one or more subplots, each set by lists, taken from a signal, or read from a ~buffer, for the host to draw.",
+    "dsp_classes": [
+      "YSE::DSP::plotData"
+    ],
     "inlets": [
       {
         "accepts": [
@@ -21883,6 +22563,9 @@
   "~poke": {
     "category": "SAMPLING",
     "description": "Writes a signal into a named sample buffer, each sample at the index a second signal gives. An index of -1 writes nothing.",
+    "dsp_classes": [
+      "YSE::DSP::sampleIndexWriter"
+    ],
     "inlets": [
       {
         "accepts": [
@@ -21940,6 +22623,9 @@
   "~poltocar": {
     "category": "MATH",
     "description": "Converts a signal pair from polar to Cartesian form: the magnitude and phase in, the real and imaginary parts out. The inverse of ~cartopol.",
+    "dsp_classes": [
+      "YSE::DSP::polarToCart"
+    ],
     "inlets": [
       {
         "accepts": [
@@ -21995,6 +22681,9 @@
   "~poly": {
     "category": "ENCAPSULATION",
     "description": "Plays several copies of the subpatch inside it, voices that notes and messages are allocated to; their ~out signals are summed on the outlets.",
+    "dsp_classes": [
+      "YSE::DSP::voiceAllocator"
+    ],
     "inlets": [
       {
         "accepts": [
@@ -22071,6 +22760,9 @@
   "~polybuffer": {
     "category": "SAMPLING",
     "description": "A numbered collection of buffers, name.1, name.2 and so on, that sampling objects play by name. Loads sound files one at a time or a whole folder, writes them all to a folder, and passes buffer messages to one or all.",
+    "dsp_classes": [
+      "YSE::DSP::sampleBufferSet"
+    ],
     "inlets": [
       {
         "accepts": [],
@@ -22123,6 +22815,9 @@
   "~pong": {
     "category": "MATH",
     "description": "Keeps a signal inside the range low to high by folding it back from the limits, the default, by wrapping it around to the other side, or by clipping it: wavefolding, phase wrapping and limiting.",
+    "dsp_classes": [
+      "YSE::DSP::fold"
+    ],
     "inlets": [
       {
         "accepts": [
@@ -22194,6 +22889,9 @@
   "~pow": {
     "category": "MATH",
     "description": "Raises the base (right inlet) to the power of the exponent (left inlet): the order is the reverse of .pow. A base of 0 or below, or a result too large for a float, gives 0.",
+    "dsp_classes": [
+      "YSE::DSP::pow"
+    ],
     "inlets": [
       {
         "accepts": [
@@ -22242,6 +22940,9 @@
   "~ramp": {
     "category": "OSC",
     "description": "A single ramp from a start to an end value, started sample-accurately when a trigger signal goes from 0 to non-zero. For one-shot envelopes driven at audio rate.",
+    "dsp_classes": [
+      "YSE::DSP::triggeredRamp"
+    ],
     "inlets": [
       {
         "accepts": [
@@ -22348,6 +23049,9 @@
   "~rampsmooth": {
     "category": "FILTER",
     "description": "Smooths a signal linearly: each time the input changes, the output ramps in a straight line to the new value over rampUp samples when rising and rampDown samples when falling. For declicking and parameter smoothing. A ramp of 1 passes the signal through.",
+    "dsp_classes": [
+      "YSE::DSP::rampSmooth"
+    ],
     "inlets": [
       {
         "accepts": [
@@ -22405,6 +23109,9 @@
   "~rand": {
     "category": "OSC",
     "description": "Band-limited random signal: picks a new random value at a given frequency and glides to it in a straight line. Smooth random modulation for vibrato drift or a wandering filter.",
+    "dsp_classes": [
+      "YSE::DSP::bandLimitedRandom"
+    ],
     "inlets": [
       {
         "accepts": [
@@ -22442,6 +23149,9 @@
   "~rate": {
     "category": "OSC",
     "description": "Time-scales a 0-1 ramp such as a ~phasor: a multiplier below 1 makes several ramps per input cycle, above 1 one ramp over several, kept in phase with the input. Derives faster and slower clocks from one master ramp.",
+    "dsp_classes": [
+      "YSE::DSP::phasorRate"
+    ],
     "inlets": [
       {
         "accepts": [
@@ -22502,6 +23212,9 @@
   "~receive": {
     "category": "ROUTING",
     "description": "Outputs the sum of every ~send with the same name, without a cord. A ~send in this patcher is heard in the same block, or one block later when that closes a feedback loop; one in another patcher is heard one block later.",
+    "dsp_classes": [
+      "YSE::DSP::signalBusReceiver"
+    ],
     "inlets": [
       {
         "accepts": [
@@ -22537,6 +23250,9 @@
   "~record": {
     "category": "SAMPLING",
     "description": "Records signals into a named sample buffer, between a start and an end point, once or in a loop, with a sync signal that ramps from 0 to 1 over the recording: live looping and sampling.",
+    "dsp_classes": [
+      "YSE::DSP::bufferRecorder"
+    ],
     "inlets": [
       {
         "accepts": [
@@ -22624,6 +23340,9 @@
   "~rect": {
     "category": "OSC",
     "description": "Antialiased rectangle (pulse) oscillator switching between 1 and -1. A width of 0.5 is a square wave; sweep the width for pulse-width modulation. A sync signal restarts the cycle, for hard sync.",
+    "dsp_classes": [
+      "YSE::DSP::blRect"
+    ],
     "inlets": [
       {
         "accepts": [
@@ -22687,6 +23406,9 @@
   "~reson": {
     "category": "FILTER",
     "description": "Resonant bandpass filter with a gain, a center frequency in Hz and a Q, all settable per sample: formants, modal synthesis, resonators. The gain at the center frequency is the gain set, whatever the frequency and the Q.",
+    "dsp_classes": [
+      "YSE::DSP::reson"
+    ],
     "inlets": [
       {
         "accepts": [
@@ -22755,6 +23477,10 @@
   "~retune": {
     "category": "DELAY",
     "description": "Detects the pitch of a voice or instrument and corrects it toward the nearest enabled note of a scale, or toward a pitch you give it: autotune. The scale is a note list in cents or ratios on a base note, with any subset enabled.",
+    "dsp_classes": [
+      "YSE::DSP::retune",
+      "YSE::DSP::tuning"
+    ],
     "inlets": [
       {
         "accepts": [
@@ -22829,6 +23555,9 @@
   "~round": {
     "category": "MATH",
     "description": "Rounds the input to a multiple of the step: a step of 1, the default, rounds to whole numbers. Rounds to the nearest multiple (halfway values away from zero), or down with 'nearest 0'. A step of 0 passes the input through.",
+    "dsp_classes": [
+      "YSE::DSP::round"
+    ],
     "inlets": [
       {
         "accepts": [
@@ -22883,6 +23612,9 @@
   "~sah": {
     "category": "FILTER",
     "description": "Samples its input each time a trigger signal crosses a threshold and holds that value until the next trigger: classic sample-and-hold modulation, or latching one value per step of a ~phasor.",
+    "dsp_classes": [
+      "YSE::DSP::sampleHold"
+    ],
     "inlets": [
       {
         "accepts": [
@@ -22932,6 +23664,9 @@
   "~sampstoms": {
     "category": "MATH",
     "description": "Converts samples to milliseconds at the current sample rate. A number or list in is also converted at once and sent from the right outlet.",
+    "dsp_classes": [
+      "YSE::DSP::samplesToMs"
+    ],
     "inlets": [
       {
         "accepts": [
@@ -22970,6 +23705,9 @@
   "~sash": {
     "category": "FILTER",
     "description": "Sample and hold with memory: records its input into a ring of stored values on one trigger and plays them back on another, so a sequence of sampled values can loop, such as a random melody that repeats.",
+    "dsp_classes": [
+      "YSE::DSP::sampleHoldMemory"
+    ],
     "inlets": [
       {
         "accepts": [
@@ -23030,6 +23768,9 @@
   "~saw": {
     "category": "OSC",
     "description": "Antialiased sawtooth oscillator, rising from -1 to 1 once per cycle: every harmonic, for bright subtractive-synthesis sounds. A sync signal restarts the cycle, for hard sync.",
+    "dsp_classes": [
+      "YSE::DSP::blSaw"
+    ],
     "inlets": [
       {
         "accepts": [
@@ -23076,6 +23817,9 @@
   "~scale": {
     "category": "MATH",
     "description": "Maps a signal from the input range onto the output range, as a straight line or bent into a curve by an exponent: control-voltage style range mapping at audio rate. Samples outside the input range map past the output range.",
+    "dsp_classes": [
+      "YSE::DSP::scale"
+    ],
     "inlets": [
       {
         "accepts": [
@@ -23198,6 +23942,9 @@
   "~scope": {
     "category": "ANALYSIS",
     "description": "An oscilloscope: captures traces of a signal, or of an X/Y pair of signals, with a number of samples per point and an optional trigger, for the host to draw.",
+    "dsp_classes": [
+      "YSE::DSP::scopeCapture"
+    ],
     "inlets": [
       {
         "accepts": [
@@ -23262,6 +24009,9 @@
   "~selector": {
     "category": "ROUTING",
     "description": "Passes one of several input signals to its outlet, chosen by a number or a signal, or none. Switches hard, or crossfades over a ramp time to avoid clicks.",
+    "dsp_classes": [
+      "YSE::DSP::signalSelector"
+    ],
     "inlets": [
       {
         "accepts": [
@@ -23309,6 +24059,9 @@
   "~send": {
     "category": "ROUTING",
     "description": "Sends a signal to every ~receive with the same name, without a cord. Several ~send objects with one name are summed.",
+    "dsp_classes": [
+      "YSE::DSP::signalBusSender"
+    ],
     "inlets": [
       {
         "accepts": [
@@ -23339,6 +24092,9 @@
   "~seq": {
     "category": "SEQUENCE",
     "description": "Event sequencer driven by a 0..1 ramp: messages stored at phase positions, added or recorded live, sent when the ramp crosses them.",
+    "dsp_classes": [
+      "YSE::DSP::eventSequencer"
+    ],
     "inlets": [
       {
         "accepts": [
@@ -23385,6 +24141,7 @@
   "~sfinfo": {
     "category": "SAMPLING",
     "description": "Reports what a sound file holds: its channels, sample size, sample rate, length, sample type and name. Reads only the file's header.",
+    "dsp_classes": [],
     "inlets": [
       {
         "accepts": [
@@ -23455,6 +24212,9 @@
   "~sfizz": {
     "category": "SAMPLING",
     "description": "Plays an SFZ sampled instrument from keys and velocities or MIDI messages, in stereo: velocity layers, loops, round robin and envelopes as the file describes them, with a voice limit, volume and Scala tunings.",
+    "dsp_classes": [
+      "YSE::DSP::sfzSampler"
+    ],
     "inlets": [
       {
         "accepts": [
@@ -23539,6 +24299,7 @@
   "~sflist": {
     "category": "SAMPLING",
     "description": "Keeps cues of sound files under a name: the ~sfplay objects created with that name play them, each streaming from disk.",
+    "dsp_classes": [],
     "inlets": [
       {
         "accepts": [],
@@ -23570,6 +24331,9 @@
   "~sfplay": {
     "category": "SAMPLING",
     "description": "Plays sound files streamed from disk, without loading them into memory: cues of files, played one by one or in a list, with speed, looping, pausing, seeking, pitch shift and time stretch; bangs when playback stops.",
+    "dsp_classes": [
+      "YSE::DSP::fileStreamPlayer"
+    ],
     "inlets": [
       {
         "accepts": [
@@ -23642,6 +24406,9 @@
   "~sfrecord": {
     "category": "SAMPLING",
     "description": "Records signals to a sound file on disk as they play: until stopped, for a time, or the last stretch in a loop, in AIFF, WAV, FLAC and other types, with fades, dither and the time recorded.",
+    "dsp_classes": [
+      "YSE::DSP::fileRecorder"
+    ],
     "inlets": [
       {
         "accepts": [
@@ -23734,6 +24501,9 @@
   "~shape": {
     "category": "OSC",
     "description": "A breakpoint envelope played over the length of a ramp such as a ~phasor: one cycle of the ramp is one pass through the envelope, so its length follows the ramp's frequency. For envelopes whose shape is fixed and whose length follows tempo or note length.",
+    "dsp_classes": [
+      "YSE::DSP::shapeEnvelope"
+    ],
     "inlets": [
       {
         "accepts": [
@@ -23784,6 +24554,7 @@
   "~sig": {
     "category": "OSC",
     "description": "Turns numbers into constant audio signals: one outlet per argument, each holding its value until a number changes it.",
+    "dsp_classes": [],
     "inlets": [
       {
         "accepts": [
@@ -23822,6 +24593,9 @@
   "~sine": {
     "category": "OSC",
     "description": "Audio-rate sine oscillator. Frequency can be set with a float or modulated with a DSP buffer.",
+    "dsp_classes": [
+      "YSE::DSP::sine"
+    ],
     "inlets": [
       {
         "accepts": [
@@ -23858,6 +24632,9 @@
   "~sinh": {
     "category": "MATH",
     "description": "Outputs the hyperbolic sine of the input. The input is clamped to -88..88 so the result stays finite.",
+    "dsp_classes": [
+      "YSE::DSP::trig"
+    ],
     "inlets": [
       {
         "accepts": [
@@ -23888,6 +24665,9 @@
   "~sinx": {
     "category": "MATH",
     "description": "Outputs the sine of the input, an angle in radians.",
+    "dsp_classes": [
+      "YSE::DSP::trig"
+    ],
     "inlets": [
       {
         "accepts": [
@@ -23918,6 +24698,9 @@
   "~slide": {
     "category": "FILTER",
     "description": "Smooths a signal logarithmically: each sample moves the output 1/slideUp of the way towards the input while rising and 1/slideDown while falling. For envelope followers and portamento. A slide of 1 passes the signal through.",
+    "dsp_classes": [
+      "YSE::DSP::slide"
+    ],
     "inlets": [
       {
         "accepts": [
@@ -23975,6 +24758,7 @@
   "~snapshot": {
     "category": "ANALYSIS",
     "description": "Reports the value of a signal as a number: on a bang, or every interval while reporting is on.",
+    "dsp_classes": [],
     "inlets": [
       {
         "accepts": [
@@ -24029,6 +24813,9 @@
   "~snowfall": {
     "category": "OSC",
     "description": "A particle of one to four values that moves while a 0-1 ramp runs: it starts when the ramp starts and ends when it resets, bouncing, wrapping or stopping at its boundaries. One voice of a cloud of overlapping events.",
+    "dsp_classes": [
+      "YSE::DSP::snowfall"
+    ],
     "inlets": [
       {
         "accepts": [
@@ -24067,6 +24854,9 @@
   "~spectroscope": {
     "category": "ANALYSIS",
     "description": "A spectrum analyser: the amplitude or phase spectrum of a signal, or of a ~pfft's frames, every update interval, for the host to draw as a spectrogram or a sonogram.",
+    "dsp_classes": [
+      "YSE::DSP::spectrumAnalyzer"
+    ],
     "inlets": [
       {
         "accepts": [
@@ -24115,6 +24905,9 @@
   "~spike": {
     "category": "ANALYSIS",
     "description": "Reports the time in milliseconds between the moments a signal goes from zero to non-zero, ignoring transitions that come sooner than a refractory period after the last one reported.",
+    "dsp_classes": [
+      "YSE::DSP::spikeDetector"
+    ],
     "inlets": [
       {
         "accepts": [
@@ -24163,6 +24956,9 @@
   "~sqrt": {
     "category": "MATH",
     "description": "Outputs the square root of the input. Negative input gives 0, so no NaN reaches the graph.",
+    "dsp_classes": [
+      "YSE::DSP::sqrt"
+    ],
     "inlets": [
       {
         "accepts": [
@@ -24193,6 +24989,9 @@
   "~stash": {
     "category": "FILTER",
     "description": "Stores signal values into a memory of places and recalls them: a sample and hold that remembers, an interpolating lookup table, or an audio-rate step sequencer.",
+    "dsp_classes": [
+      "YSE::DSP::signalStash"
+    ],
     "inlets": [
       {
         "accepts": [
@@ -24267,6 +25066,9 @@
   "~stepcounter": {
     "category": "ANALYSIS",
     "description": "Counts the jumps in a signal, such as the resets of a ~phasor, through a sequence of counts and sends an impulse each time a count is reached: a sequence of durations in beats from a steady clock.",
+    "dsp_classes": [
+      "YSE::DSP::stepCounter"
+    ],
     "inlets": [
       {
         "accepts": [
@@ -24319,6 +25121,9 @@
   "~stepdiv": {
     "category": "OSC",
     "description": "Plays a fresh 0-1 ramp for each step of a stepped function, with the step number beside it: per-step envelopes in a sequence. The steps share each cycle of an input ramp such as a ~phasor, or run free over times in milliseconds.",
+    "dsp_classes": [
+      "YSE::DSP::phasorStepDiv"
+    ],
     "inlets": [
       {
         "accepts": [
@@ -24387,6 +25192,9 @@
   "~stepfun": {
     "category": "OSC",
     "description": "Plays a breakpoint function one segment per cycle of an input ramp such as a ~phasor: each cycle travels from one value of the pattern to the next, for stepped modulation and pitch sequences.",
+    "dsp_classes": [
+      "YSE::DSP::stepFunction"
+    ],
     "inlets": [
       {
         "accepts": [
@@ -24437,6 +25245,7 @@
   "~stretch": {
     "category": "SAMPLING",
     "description": "Changes the length and the pitch of a named buffer's contents independently, in the background: twice as long at the same pitch, or an octave up at the same length. Reports its progress and bangs when done.",
+    "dsp_classes": [],
     "inlets": [
       {
         "accepts": [
@@ -24485,6 +25294,9 @@
   "~stutter": {
     "category": "SAMPLING",
     "description": "Records its input all the time and, on a trigger, copies the most recent samples into a fragment that one or more phases replay: stutter and glitch effects.",
+    "dsp_classes": [
+      "YSE::DSP::stutter"
+    ],
     "inlets": [
       {
         "accepts": [
@@ -24545,6 +25357,9 @@
   "~subdiv": {
     "category": "OSC",
     "description": "Splits each cycle of a 0-1 ramp such as a ~phasor into a whole number of shorter ramps, in phase with it: tuplets and ratchets. Duration and probability patterns make uneven and skipped steps.",
+    "dsp_classes": [
+      "YSE::DSP::phasorSubdiv"
+    ],
     "inlets": [
       {
         "accepts": [
@@ -24607,6 +25422,9 @@
   "~svf": {
     "category": "FILTER",
     "description": "State-variable filter giving a lowpass, a highpass, a bandpass and a notch output at once from one center frequency and one resonance, with the frequency in Hz or on a 0-1 scale. Stable at every setting.",
+    "dsp_classes": [
+      "YSE::DSP::stateVariableFilter"
+    ],
     "inlets": [
       {
         "accepts": [
@@ -24685,6 +25503,9 @@
   "~swing": {
     "category": "OSC",
     "description": "Splits each cycle of a 0-1 ramp such as a ~phasor into two full ramps of unequal length, in phase with it: swing or shuffle on a phasor clock.",
+    "dsp_classes": [
+      "YSE::DSP::phasorSwing"
+    ],
     "inlets": [
       {
         "accepts": [
@@ -24728,6 +25549,9 @@
   "~sync": {
     "category": "OSC",
     "description": "A ramp from 0 to 1 once per beat, at a tempo set by a number, by tapping, by MIDI beat clock, by a click track or by a domain clock, with the tempo reported and a MIDI beat clock out that follows the ramp.",
+    "dsp_classes": [
+      "YSE::DSP::clockFollower"
+    ],
     "inlets": [
       {
         "accepts": [
@@ -24810,6 +25634,9 @@
   "~table": {
     "category": "SAMPLING",
     "description": "Reads a named sample buffer as a table of values at signal rate: looked up at an index, stepped through on triggers, or drawn from at random with each entry's value as its weight.",
+    "dsp_classes": [
+      "YSE::DSP::tableLookup"
+    ],
     "inlets": [
       {
         "accepts": [
@@ -24908,6 +25735,9 @@
   "~tanh": {
     "category": "MATH",
     "description": "Outputs the hyperbolic tangent of the input: a smooth soft clipper that bends any signal into -1..1. Scale the signal up first to drive it harder.",
+    "dsp_classes": [
+      "YSE::DSP::trig"
+    ],
     "inlets": [
       {
         "accepts": [
@@ -24938,6 +25768,9 @@
   "~tanx": {
     "category": "MATH",
     "description": "Outputs the tangent of the input, an angle in radians. Near odd multiples of pi/2 the result is very large.",
+    "dsp_classes": [
+      "YSE::DSP::trig"
+    ],
     "inlets": [
       {
         "accepts": [
@@ -24968,6 +25801,9 @@
   "~tapin": {
     "category": "DELAY",
     "description": "The input of a delay line. Connect its outlet to the left inlet of ~tapout, which reads the line at one or more delay times. Feedback from ~tapout back into ~tapin is allowed.",
+    "dsp_classes": [
+      "YSE::DSP::delayLine"
+    ],
     "inlets": [
       {
         "accepts": [
@@ -25005,6 +25841,9 @@
   "~tapout": {
     "category": "DELAY",
     "description": "Reads the delay line of a ~tapin at one or more delay times. One tap per argument, each with its own delay inlet and output. Feedback from an output back into the ~tapin is allowed.",
+    "dsp_classes": [
+      "YSE::DSP::delayTap"
+    ],
     "inlets": [
       {
         "accepts": [
@@ -25043,6 +25882,9 @@
   "~techno": {
     "category": "SEQUENCE",
     "description": "A step sequencer read by a 0-1 phase signal: per step a pitch, an amplitude, a pitch slide and attack and decay shapes, out as pitch and envelope signals. For drum patterns and acid lines at sample accuracy.",
+    "dsp_classes": [
+      "YSE::DSP::techno"
+    ],
     "inlets": [
       {
         "accepts": [
@@ -25094,6 +25936,9 @@
   "~teeth": {
     "category": "DELAY",
     "description": "Comb filter with separate delays, y(n) = a x(n) + b x(n-F) + c y(n-B), on interpolated delay lines with both delays in ms and the three gains each a number or a signal read per sample.",
+    "dsp_classes": [
+      "YSE::DSP::comb"
+    ],
     "inlets": [
       {
         "accepts": [
@@ -25184,6 +26029,7 @@
   "~thispoly": {
     "category": "ENCAPSULATION",
     "description": "Inside a ~poly: sets the voice busy or free for note allocation, mutes it, and reports its number.",
+    "dsp_classes": [],
     "inlets": [
       {
         "accepts": [
@@ -25230,6 +26076,9 @@
   "~thresh": {
     "category": "ANALYSIS",
     "description": "A threshold with hysteresis: outputs 1 from the moment the signal reaches the high threshold until it falls to the low one, and 0 otherwise. A gate that does not chatter on a noisy signal.",
+    "dsp_classes": [
+      "YSE::DSP::schmittTrigger"
+    ],
     "inlets": [
       {
         "accepts": [
@@ -25289,6 +26138,9 @@
   "~train": {
     "category": "OSC",
     "description": "Pulse train switching between 0 and 1, with its period in milliseconds, a pulse width and a phase: a clock, gate or rhythmic modulator. Bangs when each pulse begins, as a metronome with a fractional interval.",
+    "dsp_classes": [
+      "YSE::DSP::pulseTrain"
+    ],
     "inlets": [
       {
         "accepts": [
@@ -25374,6 +26226,9 @@
   "~trapezoid": {
     "category": "OSC",
     "description": "A trapezoid read by a 0-1 phase such as a ~phasor: it rises from lo to hi by the ramp-up point, holds hi until the ramp-down point, then falls back to lo. For LFO shapes and envelopes.",
+    "dsp_classes": [
+      "YSE::DSP::trapezoidShape"
+    ],
     "inlets": [
       {
         "accepts": [
@@ -25457,6 +26312,9 @@
   "~tri": {
     "category": "OSC",
     "description": "Antialiased triangle oscillator. A duty cycle of 0.5 is a symmetric triangle; towards 0.05 or 0.95 it leans into a sawtooth and brightens. A sync signal restarts the cycle, for hard sync.",
+    "dsp_classes": [
+      "YSE::DSP::blTri"
+    ],
     "inlets": [
       {
         "accepts": [
@@ -25520,6 +26378,9 @@
   "~triangle": {
     "category": "OSC",
     "description": "A triangle read by a 0-1 phase such as a ~phasor: it rises from lo to hi at the peak position, then falls back to lo. A peak of 0.5 is symmetric, 0 a falling ramp, 1 a rising sawtooth. For LFO shapes and envelopes.",
+    "dsp_classes": [
+      "YSE::DSP::triangleShape"
+    ],
     "inlets": [
       {
         "accepts": [
@@ -25580,6 +26441,9 @@
   "~trunc": {
     "category": "MATH",
     "description": "Outputs the input without its fractional part, rounding toward zero: 1.7 gives 1 and -1.7 gives -1.",
+    "dsp_classes": [
+      "YSE::DSP::trunc"
+    ],
     "inlets": [
       {
         "accepts": [
@@ -25610,6 +26474,9 @@
   "~twist": {
     "category": "OSC",
     "description": "Bends a linear 0-1 ramp such as a ~phasor into an exponential curve, in phase with it: accelerating or slowing clocks and curved envelopes.",
+    "dsp_classes": [
+      "YSE::DSP::phasorTwist"
+    ],
     "inlets": [
       {
         "accepts": [
@@ -25659,6 +26526,7 @@
   "~typeroute": {
     "category": "ROUTING",
     "description": "Sorts what arrives at its one inlet by type: a signal goes out the left outlet, every message (bang, number, list or word message) out the right one. Lets one inlet of a subpatcher take either.",
+    "dsp_classes": [],
     "inlets": [
       {
         "accepts": [
@@ -25698,6 +26566,9 @@
   "~updown": {
     "category": "OSC",
     "description": "A trapezoid envelope driven by a ramp such as a ~phasor, or by a gate: it rises in a fixed time when the ramp starts and falls in a fixed time to end at 0 where the ramp ends, however fast the ramp runs. For click-free gating.",
+    "dsp_classes": [
+      "YSE::DSP::updown"
+    ],
     "inlets": [
       {
         "accepts": [
@@ -25754,6 +26625,9 @@
   "~vcf": {
     "category": "FILTER",
     "description": "Resonant bandpass filter whose center frequency is a signal, so it can sweep at audio rate. Sharpness sets how narrow the band is.",
+    "dsp_classes": [
+      "YSE::DSP::vcf"
+    ],
     "inlets": [
       {
         "accepts": [
@@ -25821,6 +26695,9 @@
   "~vectral": {
     "category": "SPECTRAL",
     "description": "Smooths a stream of frames, such as spectra, index by index: each value against the value at the same index in the frames before it, with a linear ramp (rampsmooth), a logarithmic slide or a limited change per frame (deltaclip).",
+    "dsp_classes": [
+      "YSE::DSP::vectral"
+    ],
     "inlets": [
       {
         "accepts": [
@@ -25880,6 +26757,9 @@
   "~wave": {
     "category": "SAMPLING",
     "description": "Reads a region of a named sample buffer as one cycle of a waveform: a phase from 0 to 1, such as a ~phasor, scans it from start to end, so any sample becomes a wavetable oscillator.",
+    "dsp_classes": [
+      "YSE::DSP::waveReader"
+    ],
     "inlets": [
       {
         "accepts": [
@@ -25976,6 +26856,9 @@
   "~waveform": {
     "category": "SAMPLING",
     "description": "The view of a waveform display of a ~buffer, for the host to draw: the part shown, the selection, and mouse gestures that select, scroll, zoom or draw into the samples. Sends the selection and links to other views.",
+    "dsp_classes": [
+      "YSE::DSP::waveformView"
+    ],
     "inlets": [
       {
         "accepts": [
@@ -26184,6 +27067,9 @@
   "~what": {
     "category": "ANALYSIS",
     "description": "Sends an impulse, a 1 for one sample, each time a 0-1 ramp such as a ~phasor passes one of a list of phase values: rhythmic triggers on a phasor clock.",
+    "dsp_classes": [
+      "YSE::DSP::phasorWhat"
+    ],
     "inlets": [
       {
         "accepts": [
@@ -26222,6 +27108,9 @@
   "~where": {
     "category": "ANALYSIS",
     "description": "Reports the time since a 0-1 ramp such as a ~phasor last started its cycle, and the time it will take to finish it, as signals in milliseconds: events at set times within a cycle.",
+    "dsp_classes": [
+      "YSE::DSP::phasorWhere"
+    ],
     "inlets": [
       {
         "accepts": [
@@ -26257,6 +27146,9 @@
   "~zerox": {
     "category": "ANALYSIS",
     "description": "Detects zero crossings: outputs the number of times the signal changed sign in each block, a rough measure of noisiness or pitch, and a click on every crossing.",
+    "dsp_classes": [
+      "YSE::DSP::zeroCrossing"
+    ],
     "inlets": [
       {
         "accepts": [
@@ -26301,6 +27193,9 @@
   "~zigzag": {
     "category": "OSC",
     "description": "Breakpoint function: a list of points, each a value and a time in milliseconds, played as straight ramps forward or backward at any speed, looped or swung back and forth, and edited while it plays.",
+    "dsp_classes": [
+      "YSE::DSP::zigzag"
+    ],
     "inlets": [
       {
         "accepts": [
@@ -26384,6 +27279,9 @@
   "~zplane": {
     "category": "FILTER",
     "description": "Shows a filter as poles and zeroes on the z plane: holds one to 24 biquad sections, given as the coefficient list ~biquad and ~cascade take, sends their zeroes, poles and gains, and turns moved poles and zeroes back into coefficients. A host draws the plane; the sections are saved with the patch.",
+    "dsp_classes": [
+      "YSE::DSP::zPlane"
+    ],
     "inlets": [
       {
         "accepts": [

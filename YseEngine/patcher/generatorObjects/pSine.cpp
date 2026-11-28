@@ -21,6 +21,7 @@ CONSTRUCT_DSP() {
   ADD_DESCRIPTION("Audio-rate sine oscillator. Frequency can be set with a float or modulated with "
                   "a DSP buffer.");
   ADD_CATEGORY(pCategory::OSC);
+  ADD_DSP_CLASS(DSP::sine);
   INLET_DOC(0, "freq", "Oscillator frequency in Hz. Accepts a DSP buffer (FM) or a float.",
             "0-20000 Hz");
   OUTLET_DOC(0, "out", "Sine wave audio output.", "-1.0 to 1.0");

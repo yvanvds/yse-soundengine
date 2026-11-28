@@ -58,6 +58,7 @@ CONSTRUCT_DSP() {
                   "once or in a loop, with a sync signal that ramps from 0 to 1 over the "
                   "recording: live looping and sampling.");
   ADD_CATEGORY(pCategory::SAMPLING);
+  ADD_DSP_CLASS(DSP::bufferRecorder);
   OUTLET_DOC(0, "sync",
              "While recording, where each sample goes: 0 at the start point rising to 1 at the "
              "end point. 0 while not recording.",

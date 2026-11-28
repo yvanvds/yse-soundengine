@@ -294,7 +294,7 @@ Inside a ``~pfft`` the window is centred on each bin: smoothness / 2 bins
 below it and the rest above, so with an odd smoothness a peak stays on its
 bin and spreads evenly to both sides. To do that ``~framesmooth`` takes in a
 whole frame before it puts out any of it, so the objects after it run in a
-later stage of the frame (see :doc:`../subpatchers`). The second argument is
+later stage of the frame (see :doc:`/patcher/subpatchers`). The second argument is
 the largest frame it keeps, in bins: 4096 by default, enough for a
 ``~pfft`` of size 8192; bins past it put out 0. Every frame is smoothed on
 its own, so ``clear`` has nothing to do there.
@@ -405,7 +405,7 @@ default) folds again. Neither message is saved with the patch.
 
 ``~gizmo`` takes in a whole frame before it puts out any of it, since a peak
 moved down needs bins above the ones it lands on, so the objects after it
-run in a later stage of the frame (see :doc:`../subpatchers`). The second
+run in a later stage of the frame (see :doc:`/patcher/subpatchers`). The second
 argument is the largest frame it keeps, in bins: 4096 by default, enough
 for a ``~pfft`` of size 8192; bins past it put out 0. Non-finite values
 count as 0. Outside a ``~pfft`` there are no spectral frames to shift, and
@@ -441,7 +441,7 @@ message is not saved with the patch.
 
 ``~fbinshift`` takes in a whole frame before it puts out any of it, since a
 shift down needs bins above the ones it lands on, so the objects after it
-run in a later stage of the frame (see :doc:`../subpatchers`). The second
+run in a later stage of the frame (see :doc:`/patcher/subpatchers`). The second
 argument is the largest frame it keeps, in bins: 4096 by default, enough
 for a ``~pfft`` of size 8192; bins past it put out 0. Non-finite values
 count as 0. Outside a ``~pfft`` there are no spectral frames to shift, and

@@ -48,6 +48,7 @@ CONSTRUCT_DSP() {
   ADD_DESCRIPTION("Reports the peak amplitude of a signal, the largest absolute sample value "
                   "since the last report: on a bang, or every interval.");
   ADD_CATEGORY(pCategory::ANALYSIS);
+  ADD_DSP_CLASS(DSP::peakTracker);
   INLET_DOC(0, "signal",
             "The signal to measure. A bang reports the peak so far and starts again; a number "
             "sets the reporting interval in milliseconds, 0 stops it. Also takes 'interval "

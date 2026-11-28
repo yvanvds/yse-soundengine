@@ -29,6 +29,7 @@ CONSTRUCT_DSP() {
   ADD_DESCRIPTION("Subtracts the left signal from the right one: ~- with the inlets reversed. With "
                   "a right number of 1 it turns a 0-1 envelope or ramp upside down.");
   ADD_CATEGORY(pCategory::MATH);
+  ADD_DSP_CLASS(DSP::reverseSubtract);
   INLET_DOC(0, "left",
             "The value subtracted: a signal, or a number used while no signal is connected.",
             "any float");
