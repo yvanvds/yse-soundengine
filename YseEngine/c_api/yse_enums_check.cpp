@@ -38,6 +38,8 @@
 #include "../dsp/analysis/plotData.hpp"
 #include "../dsp/analysis/sampleCapture.hpp"
 #include "../dsp/analysis/scopeCapture.hpp"
+#include "../dsp/sampling/filePlaylist.hpp"
+#include "../dsp/sampling/fileRecorder.hpp"
 #include "../dsp/sampling/groovePlayer.hpp"
 #include "../dsp/sampling/sampleBuffer.hpp"
 #include "../dsp/sampling/tableLookup.hpp"
@@ -560,6 +562,44 @@ namespace {
   YSE_ASSERT_ENUM(YSE_DSP_WAVEFORM_UP, YSE::DSP::waveformView::UP);
   YSE_ASSERT_ENUM(YSE_DSP_WAVEFORM_DOWN, YSE::DSP::waveformView::DOWN);
   YSE_ASSERT_ENUM(YSE_DSP_WAVEFORM_DRAG, YSE::DSP::waveformView::DRAG);
+  // YseDspFileTaskState is owned by the C API (yse_dsp_streaming.h, #1304):
+  // nothing in the engine to mirror, so its values are pinned as published.
+  static_assert(YSE_DSP_FILE_TASK_UNKNOWN == 0 && YSE_DSP_FILE_TASK_PENDING == 1 &&
+                    YSE_DSP_FILE_TASK_DONE == 2 && YSE_DSP_FILE_TASK_FAILED == 3,
+                "C ABI drift: YseDspFileTaskState values are published; never renumber them");
+  // YseDspPlaylistSetting <-> filePlaylist::SETTING, its count included
+  YSE_ASSERT_ENUM(YSE_DSP_PLAYLIST_LOOP, YSE::DSP::filePlaylist::LOOP);
+  YSE_ASSERT_ENUM(YSE_DSP_PLAYLIST_SPEED, YSE::DSP::filePlaylist::SPEED);
+  YSE_ASSERT_ENUM(YSE_DSP_PLAYLIST_PITCHSHIFT, YSE::DSP::filePlaylist::PITCHSHIFT);
+  YSE_ASSERT_ENUM(YSE_DSP_PLAYLIST_PITCHSHIFTCENT, YSE::DSP::filePlaylist::PITCHSHIFTCENT);
+  YSE_ASSERT_ENUM(YSE_DSP_PLAYLIST_TIMESTRETCH, YSE::DSP::filePlaylist::TIMESTRETCH);
+  YSE_ASSERT_ENUM(YSE_DSP_PLAYLIST_QUALITY, YSE::DSP::filePlaylist::QUALITY);
+  YSE_ASSERT_ENUM(YSE_DSP_PLAYLIST_SETTINGS, YSE::DSP::filePlaylist::SETTINGS);
+  YSE_ASSERT_ENUM_COUNT(YSE::DSP::filePlaylist::SETTINGS, YSE_DSP_PLAYLIST_QUALITY);
+  // YseDspRecorder* <-> fileRecorder's enums
+  YSE_ASSERT_ENUM(YSE_DSP_RECORDER_FILE_AUTO, YSE::DSP::fileRecorder::FILE_TYPE::AUTO);
+  YSE_ASSERT_ENUM(YSE_DSP_RECORDER_FILE_AIFF, YSE::DSP::fileRecorder::FILE_TYPE::AIFF);
+  YSE_ASSERT_ENUM(YSE_DSP_RECORDER_FILE_WAV, YSE::DSP::fileRecorder::FILE_TYPE::WAV);
+  YSE_ASSERT_ENUM(YSE_DSP_RECORDER_FILE_FLAC, YSE::DSP::fileRecorder::FILE_TYPE::FLAC);
+  YSE_ASSERT_ENUM(YSE_DSP_RECORDER_FILE_OGG, YSE::DSP::fileRecorder::FILE_TYPE::OGG);
+  YSE_ASSERT_ENUM(YSE_DSP_RECORDER_FILE_AU, YSE::DSP::fileRecorder::FILE_TYPE::AU);
+  YSE_ASSERT_ENUM(YSE_DSP_RECORDER_FILE_CAF, YSE::DSP::fileRecorder::FILE_TYPE::CAF);
+  YSE_ASSERT_ENUM(YSE_DSP_RECORDER_FILE_W64, YSE::DSP::fileRecorder::FILE_TYPE::W64);
+  YSE_ASSERT_ENUM(YSE_DSP_RECORDER_FILE_RAW, YSE::DSP::fileRecorder::FILE_TYPE::RAW);
+  YSE_ASSERT_ENUM(YSE_DSP_RECORDER_INT8, YSE::DSP::fileRecorder::SAMPLE_TYPE::INT8);
+  YSE_ASSERT_ENUM(YSE_DSP_RECORDER_INT16, YSE::DSP::fileRecorder::SAMPLE_TYPE::INT16);
+  YSE_ASSERT_ENUM(YSE_DSP_RECORDER_INT24, YSE::DSP::fileRecorder::SAMPLE_TYPE::INT24);
+  YSE_ASSERT_ENUM(YSE_DSP_RECORDER_INT32, YSE::DSP::fileRecorder::SAMPLE_TYPE::INT32);
+  YSE_ASSERT_ENUM(YSE_DSP_RECORDER_FLOAT32, YSE::DSP::fileRecorder::SAMPLE_TYPE::FLOAT32);
+  YSE_ASSERT_ENUM(YSE_DSP_RECORDER_FLOAT64, YSE::DSP::fileRecorder::SAMPLE_TYPE::FLOAT64);
+  YSE_ASSERT_ENUM(YSE_DSP_RECORDER_MULAW, YSE::DSP::fileRecorder::SAMPLE_TYPE::MULAW);
+  YSE_ASSERT_ENUM(YSE_DSP_RECORDER_ALAW, YSE::DSP::fileRecorder::SAMPLE_TYPE::ALAW);
+  YSE_ASSERT_ENUM(YSE_DSP_RECORDER_DITHER_OFF, YSE::DSP::fileRecorder::DITHER::OFF);
+  YSE_ASSERT_ENUM(YSE_DSP_RECORDER_DITHER_TRIANGULAR, YSE::DSP::fileRecorder::DITHER::TRIANGULAR);
+  YSE_ASSERT_ENUM(YSE_DSP_RECORDER_DITHER_NOISE_SHAPED,
+                  YSE::DSP::fileRecorder::DITHER::NOISE_SHAPED);
+  YSE_ASSERT_ENUM(YSE_DSP_RECORDER_ROUND, YSE::DSP::fileRecorder::QUANTIZE::ROUND);
+  YSE_ASSERT_ENUM(YSE_DSP_RECORDER_FLOOR, YSE::DSP::fileRecorder::QUANTIZE::FLOOR);
 
 #undef YSE_ASSERT_ENUM_COUNT
 #undef YSE_ASSERT_ENUM

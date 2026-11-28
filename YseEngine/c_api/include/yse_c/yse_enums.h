@@ -655,6 +655,71 @@ typedef enum YseDspWaveformMouse {
   YSE_DSP_WAVEFORM_DRAG = 2 /**< The mouse moved with the button down. */
 } YseDspWaveformMouse;
 
+/** Where a file task of a streaming processor is (yse_dsp_streaming.h, issue
+   #1304), as yse_dsp_file_task_poll reports it. Owned by the C API: the
+   engine has no task table of its own for a standalone processor, so its
+   drift guard is the static_assert in yse_enums_check.cpp. */
+typedef enum YseDspFileTaskState {
+  YSE_DSP_FILE_TASK_UNKNOWN = 0, /**< No such task: never issued, or its result was taken. */
+  YSE_DSP_FILE_TASK_PENDING = 1, /**< Waiting for the background thread, or running there. */
+  YSE_DSP_FILE_TASK_DONE = 2, /**< Finished, and the engine call succeeded. */
+  YSE_DSP_FILE_TASK_FAILED = 3 /**< Finished, refused by the engine, or never run. */
+} YseDspFileTaskState;
+
+/** Mirrors YSE::DSP::filePlaylist::SETTING (sampling/filePlaylist.hpp) — a
+   setting a playlist clip has of its own or from the playlist (issue #1304). */
+typedef enum YseDspPlaylistSetting {
+  YSE_DSP_PLAYLIST_LOOP = 0, /**< 1 loops, 0 does not. */
+  YSE_DSP_PLAYLIST_SPEED = 1, /**< The playback speed, 1 normal, below 0 backward. */
+  YSE_DSP_PLAYLIST_PITCHSHIFT = 2, /**< The pitch shift as a ratio, above 0. */
+  YSE_DSP_PLAYLIST_PITCHSHIFTCENT = 3, /**< The pitch shift in cents, on top. */
+  YSE_DSP_PLAYLIST_TIMESTRETCH = 4, /**< 1: the speed changes only the tempo. */
+  YSE_DSP_PLAYLIST_QUALITY = 5, /**< The pitch shifter's quality, 0 to 3. */
+  YSE_DSP_PLAYLIST_SETTINGS = 6 /**< How many there are; not a setting. */
+} YseDspPlaylistSetting;
+
+/** Mirrors YSE::DSP::fileRecorder::FILE_TYPE (sampling/fileRecorder.hpp) —
+   the kind of file a recorder makes (issue #1304). */
+typedef enum YseDspRecorderFileType {
+  YSE_DSP_RECORDER_FILE_AUTO = 0, /**< By the extension; AIFF for an unknown one. */
+  YSE_DSP_RECORDER_FILE_AIFF = 1,
+  YSE_DSP_RECORDER_FILE_WAV = 2,
+  YSE_DSP_RECORDER_FILE_FLAC = 3, /**< 8, 16 or 24-bit integers; 24 for another type. */
+  YSE_DSP_RECORDER_FILE_OGG = 4, /**< Vorbis; takes no sample type. */
+  YSE_DSP_RECORDER_FILE_AU = 5,
+  YSE_DSP_RECORDER_FILE_CAF = 6,
+  YSE_DSP_RECORDER_FILE_W64 = 7,
+  YSE_DSP_RECORDER_FILE_RAW = 8 /**< Headerless. */
+} YseDspRecorderFileType;
+
+/** Mirrors YSE::DSP::fileRecorder::SAMPLE_TYPE — how a recorder stores each
+   sample (issue #1304). */
+typedef enum YseDspRecorderSampleType {
+  YSE_DSP_RECORDER_INT8 = 0,
+  YSE_DSP_RECORDER_INT16 = 1, /**< The default. */
+  YSE_DSP_RECORDER_INT24 = 2,
+  YSE_DSP_RECORDER_INT32 = 3,
+  YSE_DSP_RECORDER_FLOAT32 = 4,
+  YSE_DSP_RECORDER_FLOAT64 = 5,
+  YSE_DSP_RECORDER_MULAW = 6,
+  YSE_DSP_RECORDER_ALAW = 7
+} YseDspRecorderSampleType;
+
+/** Mirrors YSE::DSP::fileRecorder::DITHER — what is added before integer
+   samples are quantized (issue #1304). */
+typedef enum YseDspRecorderDither {
+  YSE_DSP_RECORDER_DITHER_OFF = 0, /**< Nothing (the default). */
+  YSE_DSP_RECORDER_DITHER_TRIANGULAR = 1, /**< Triangular noise of one step either way. */
+  YSE_DSP_RECORDER_DITHER_NOISE_SHAPED = 2 /**< The same, with first-order error feedback. */
+} YseDspRecorderDither;
+
+/** Mirrors YSE::DSP::fileRecorder::QUANTIZE — how integer samples are
+   quantized (issue #1304). */
+typedef enum YseDspRecorderQuantize {
+  YSE_DSP_RECORDER_ROUND = 0, /**< To the nearest step (the default). */
+  YSE_DSP_RECORDER_FLOOR = 1 /**< To the step below. */
+} YseDspRecorderQuantize;
+
 /** Mirrors YSE::DSP::MODULES::compressorDetector (compressor.hpp) — the
    level-detector mode. */
 typedef enum YseCompressorDetector {

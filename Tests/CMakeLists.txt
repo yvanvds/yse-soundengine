@@ -130,6 +130,7 @@ set(YSE_TEST_SOURCES
   dsp/test_c_api_dsp_dynamics.cpp
   dsp/test_c_api_dsp_sample_buffer.cpp
   dsp/test_c_api_dsp_sampling.cpp
+  dsp/test_c_api_dsp_streaming.cpp
   dsp/test_reson.cpp
   dsp/test_state_variable_filter.cpp
   dsp/test_biquad_coefficients.cpp

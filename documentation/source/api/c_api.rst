@@ -459,6 +459,39 @@ through ``yse_dsp_cycle_set_buffer``:
    float* outs[2] = {left, right};                         /* audio thread */
    yse_dsp_groove_player_process_speed(play, 1.f, outs, 2, NULL, frames);
 
+The processors in ``yse_dsp_streaming.h`` work on files rather than buffers:
+``fileStreamPlayer`` streams sound files from disk with cues (``~sfplay``,
+with ``YseDspFileStreamCues`` as the shared cue table of ``~sflist``),
+``filePlaylist`` plays a list of clips (``~playlist``), ``fileRecorder``
+records to a file (``~sfrecord``) and ``sfzSampler`` plays an SFZ instrument
+(``~sfizz``). Each has a control side that opens files and an audio side that
+plays, and the two may run on two threads at once. The control calls that
+open a file are file tasks: the call copies its arguments into one of the
+processor's ``YSE_DSP_FILE_TASK_CAPACITY`` slots and returns at once with a
+task id, the engine's background file thread makes the engine call, and the
+host learns the result by polling ``yse_dsp_file_task_poll``, which never
+waits. A processor's tasks run one at a time in submission order. A finished
+task keeps its slot until its result is polled; a task submitted without an
+id is detached and frees its slot when it finishes.
+``yse_dsp_file_task_dropped`` and ``yse_dsp_file_task_failed`` count the
+refusals and the failures. What the audio side lets go is freed, and what a
+recorder records is written, by a background job the process call queues, so
+the ``collect`` calls are only needed to free at a moment of the host's
+choosing. A standalone processor is not in a patch: names are opened as
+given, and a ``YsePatcherPathResolverCallback`` is not asked.
+
+.. code-block:: c
+
+   YseDspProcessor* sf = yse_dsp_file_stream_player_create(2);
+   unsigned int task = 0;
+   yse_dsp_file_stream_player_open(sf, "song.wav", &task);    /* control thread */
+   /* ... later, without waiting: */
+   if (yse_dsp_file_task_poll(sf, task, NULL) == YSE_DSP_FILE_TASK_DONE)
+     yse_dsp_file_stream_player_play(sf, 1);                  /* the audio side */
+
+   float* outs[2] = {left, right};                            /* audio thread */
+   yse_dsp_file_stream_player_process(sf, outs, 2, NULL, frames);
+
 Errors
 ~~~~~~
 
@@ -845,6 +878,9 @@ DSP and patcher
    :project: libYSE
 
 .. doxygenfile:: c_api/include/yse_c/yse_dsp_sampling.h
+   :project: libYSE
+
+.. doxygenfile:: c_api/include/yse_c/yse_dsp_streaming.h
    :project: libYSE
 
 .. doxygenfile:: c_api/include/yse_c/yse_patcher.h

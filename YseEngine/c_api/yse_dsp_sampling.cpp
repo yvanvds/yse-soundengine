@@ -28,6 +28,7 @@ namespace {
   using yse_c::processor::at;
   using yse_c::processor::blocks;
   using yse_c::processor::emit;
+  using yse_c::processor::emit_planar;
   using yse_c::processor::get;
   using yse_c::processor::handle;
   using yse_c::processor::in_enum;
@@ -112,22 +113,6 @@ namespace {
                 "yse_dsp_sampling.h: a YSE_DSP_WAVEFORM_ constant drifted");
 
   // ── Shared shapes ────────────────────────────────────────────────────
-
-  // Planar outputs: output k of `out_of(k)` to outs[k] for the class's
-  // `channels`, silence past them, NULL entries skipped.
-  template <typename F>
-  void emit_planar(F&& out_of, unsigned channels, float* const* outs, unsigned count,
-                   unsigned offset, unsigned n) {
-    for (unsigned k = 0; k < count; ++k) {
-      float* dst = outs[k];
-      if (dst == nullptr) continue;
-      if (k < channels) {
-        emit(out_of(k), dst + offset, n);
-      } else {
-        std::memset(dst + offset, 0, sizeof(float) * n);
-      }
-    }
-  }
 
   // A block over `length` samples with the binding taken once and the
   // buffer pinned once per engine block: `run(h, view, offset, count)`.

@@ -253,6 +253,38 @@ namespace yse_c {
       });
     }
 
+    // Planar channels. Each was private to one category file until the
+    // streaming file (#1304) needed it too.
+
+    // Stage `n` samples of planar host channel `c` at `offset` into `b`: a
+    // NULL entry, or a channel past `count`, as silence (yse_dsp_dynamics.h).
+    inline YSE::DSP::buffer& stage_channel(YSE::DSP::buffer& b, const float* const* in,
+                                           unsigned count, unsigned c, unsigned offset,
+                                           unsigned n) noexcept {
+      const float* src = c < count ? in[c] : nullptr;
+      if (src != nullptr) return stage(b, src + offset, n);
+      b.resize(n);
+      std::memset(b.getPtr(), 0, sizeof(float) * n);
+      return b;
+    }
+
+    // Planar outputs: output k of `out_of(k)` to outs[k] for the class's
+    // `channels`, silence past them, NULL entries skipped
+    // (yse_dsp_sampling.h).
+    template <typename F>
+    void emit_planar(F&& out_of, unsigned channels, float* const* outs, unsigned count,
+                     unsigned offset, unsigned n) {
+      for (unsigned k = 0; k < count; ++k) {
+        float* dst = outs[k];
+        if (dst == nullptr) continue;
+        if (k < channels) {
+          emit(out_of(k), dst + offset, n);
+        } else {
+          std::memset(dst + offset, 0, sizeof(float) * n);
+        }
+      }
+    }
+
     // The shapes most one-in, one-out classes share. Each was a copy in
     // yse_dsp_operators.cpp and yse_dsp_analysis.cpp until the delay and
     // dynamics files (#1302) needed them too.

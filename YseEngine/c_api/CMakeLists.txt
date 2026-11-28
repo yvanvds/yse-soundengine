@@ -35,6 +35,7 @@ set(YSE_C_API_SRCS
   yse_dsp_dynamics.cpp
   yse_dsp_sample_buffer.cpp
   yse_dsp_sampling.cpp
+  yse_dsp_streaming.cpp
   yse_patcher.cpp
   yse_midi.cpp
   yse_clip.cpp

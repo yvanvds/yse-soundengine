@@ -25,6 +25,7 @@ namespace {
   using yse_c::processor::plain;
   using yse_c::processor::query;
   using yse_c::processor::stage;
+  using yse_c::processor::stage_channel;
   using yse_c::processor::with;
 
   // ── Bridge-side state ────────────────────────────────────────────────
@@ -94,17 +95,6 @@ namespace {
                 "yse_dsp_dynamics.h: YSE_DSP_NORMALIZE_MIN_PEAK drifted");
 
   // ── Helpers ──────────────────────────────────────────────────────────
-
-  // Stage `n` samples of planar host channel `c` at `offset` into `b`: a
-  // NULL entry, or a channel past `count`, as silence.
-  DSP::buffer& stage_channel(DSP::buffer& b, const float* const* in, unsigned count, unsigned c,
-                             unsigned offset, unsigned n) noexcept {
-    const float* src = c < count ? in[c] : nullptr;
-    if (src != nullptr) return stage(b, src + offset, n);
-    b.resize(n);
-    std::memset(b.getPtr(), 0, sizeof(float) * n);
-    return b;
-  }
 
   // The output entry for channel `c` at `offset`: NULL for a NULL entry or a
   // channel past `count`, which emit() skips.
