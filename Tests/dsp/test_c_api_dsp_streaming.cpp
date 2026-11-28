@@ -256,6 +256,16 @@ namespace {
       go.store(true);
       join();
     }
+    // Never leaves the background thread held, a failed REQUIRE included.
+    ~gateJob() override {
+      go.store(true);
+      join();
+    }
+    gateJob() = default;
+    gateJob(const gateJob&) = delete;
+    gateJob& operator=(const gateJob&) = delete;
+    gateJob(gateJob&&) = delete;
+    gateJob& operator=(gateJob&&) = delete;
   };
 
   template <typename... Counters> void waitForProgress(const Counters&... counters) {
@@ -322,6 +332,43 @@ namespace {
     CheckSame(c.position, e.position);
     CHECK(c.done == e.done);
     CHECK(c.looped == e.looped);
+  }
+
+  // `blocks` blocks of both players, one block per call (issue #1307).
+  //
+  // A stream that was cut (a seek, a cue that faded out or ended) has an empty
+  // front buffer, and reads its new start from disk on the background thread.
+  // A block that finds the read not landed yet plays silence and asks again
+  // next block. The two players have two streams, so whether each read has
+  // landed by a given block is a race with the background thread, and inside
+  // one multi-block call nothing can wait for it. Here every block of both
+  // players runs with the background thread held, so no read lands during a
+  // block on either side, and every read either side asked for lands before
+  // the next block (one worker: Drain() runs after them). Each block then
+  // sees the same disk state on both sides, and parity stays exact.
+  //
+  // Calls that span several blocks are compared where no stream needs the
+  // disk (cues primed when they were preloaded, loops inside the primed
+  // buffer), which is where the gathering of done / looped over a call is
+  // checked.
+  played Stepped(YseDspProcessor* p, DSP::fileStreamPlayer& f, unsigned blocks,
+                 int line = __builtin_LINE()) {
+    played all;
+    for (unsigned b = 0; b < blocks; ++b) {
+      gateJob gate;
+      gate.hold();
+      const played c = Bridge(p, BLOCK);
+      const played r = Engine(f, BLOCK);
+      gate.release();
+      Drain();
+      CheckPlayed(c, r, line);
+      all.a.insert(all.a.end(), c.a.begin(), c.a.end());
+      all.b.insert(all.b.end(), c.b.begin(), c.b.end());
+      all.position.insert(all.position.end(), c.position.begin(), c.position.end());
+      all.done = all.done || c.done;
+      all.looped += c.looped;
+    }
+    return all;
   }
 } // namespace
 
@@ -1085,31 +1132,36 @@ TEST_SUITE("dsp") {
     yse_dsp_file_stream_player_set_loop(p, 0);
     e.loop(false);
     const int list[2] = {3, 2};
+    // From here on the cues read from disk as they go (cue 2 fades out when
+    // cue 3 starts, is cut, and reads its start again before the list plays
+    // it; a seek reads from its start), so both players are stepped a block
+    // at a time with the disk state the same on both sides (issue #1307).
     yse_dsp_file_stream_player_play_list(p, list, 2);
     e.play(list, 2);
-    CheckPlayed(Bridge(p, LENGTH), Engine(e, LENGTH));
+    const played listed = Stepped(p, e, 8);
+    CHECK(listed.done); // cue 3, then cue 2's 50 ms, then the end of the list
+    yse_dsp_file_stream_player_play_list(p, list, 2);
+    e.play(list, 2);
+    (void)Stepped(p, e, 2);
     yse_dsp_file_stream_player_pause(p);
     e.pause();
-    CheckPlayed(Bridge(p, LENGTH), Engine(e, LENGTH));
+    (void)Stepped(p, e, 3);
     CHECK(yse_dsp_file_stream_player_get_paused(p) == (e.paused() ? 1 : 0));
+    CHECK(yse_dsp_file_stream_player_get_paused(p) == 1);
     yse_dsp_file_stream_player_resume(p);
     e.resume();
-    CheckPlayed(Bridge(p, LENGTH), Engine(e, LENGTH));
+    (void)Stepped(p, e, 6);
     yse_dsp_file_stream_player_seek(p, 200.f, 900.f);
     e.seek(200.f, 900.f);
-    Drain(); // a seek reads from the disk: let both streams read it
-    for (int call = 0; call < 4; ++call) {
-      CheckPlayed(Bridge(p, BLOCK), Engine(e, BLOCK));
-      Drain();
-    }
+    const played sought = Stepped(p, e, 4);
+    CHECK(Moves(sought.position));
     yse_dsp_file_stream_player_set_modout(p, 1);
     e.modout(true);
     yse_dsp_file_stream_player_set_speed(p, 0.75f);
     e.speed(0.75f);
     yse_dsp_file_stream_player_play(p, 3); // mono: modout repeats it on output 1
     e.play(3);
-    const played mod = Bridge(p, LENGTH);
-    CheckPlayed(mod, Engine(e, LENGTH));
+    const played mod = Stepped(p, e, 6);
     // Once the stereo cue it replaced has faded out (200 samples), both
     // outputs play the mono file.
     CheckSame(std::vector<float>(mod.a.begin() + 300, mod.a.end()),
@@ -1117,7 +1169,8 @@ TEST_SUITE("dsp") {
     CHECK(Moves(mod.a));
     yse_dsp_file_stream_player_stop(p);
     e.stop();
-    CheckPlayed(Bridge(p, LENGTH), Engine(e, LENGTH));
+    const played stopped = Stepped(p, e, 3);
+    CHECK(stopped.done);
 
     // Cues are cleared and closed by tasks too.
     const int gone[1] = {3};
