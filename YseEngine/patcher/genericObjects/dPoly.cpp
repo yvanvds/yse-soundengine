@@ -8,6 +8,7 @@
 
 #include <algorithm>
 #include <cstring>
+#include <iterator>
 #include <string_view>
 #include "../inlet.h"
 #include "../pListArgs.h"
@@ -1069,11 +1070,16 @@ CONSTRUCT() {
 }
 
 void mPolyMidiIn::DeliverVoiceEvent(const voiceEvent& event, YSE::THREAD thread) {
+  // Every producer keeps `count` within `data`, but nothing here said so, and
+  // FormatIntList reads up to FORMAT_LIST_MAX (8) values, one more than `data`
+  // holds (#1312). Clamped to the array, so a producer bug sends a short list
+  // rather than reading past the event.
+  const int count = std::min(event.count, (int)std::size(event.data));
   // At most three bytes: short enough for small-string storage.
-  if (event.kind == voiceEvent::KIND::MIDI && event.count > 0) {
-    outputs[0].SendList(FormatIntList(event.data, event.count), thread);
-  } else if (event.kind == voiceEvent::KIND::MPE && event.count > 4) {
-    outputs[0].SendList(FormatIntList(event.data + 4, event.count - 4), thread);
+  if (event.kind == voiceEvent::KIND::MIDI && count > 0) {
+    outputs[0].SendList(FormatIntList(event.data, count), thread);
+  } else if (event.kind == voiceEvent::KIND::MPE && count > 4) {
+    outputs[0].SendList(FormatIntList(event.data + 4, count - 4), thread);
   }
 }
 

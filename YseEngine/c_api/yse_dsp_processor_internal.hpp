@@ -52,6 +52,7 @@
 #include <algorithm>
 #include <array>
 #include <cstring>
+#include <type_traits>
 #include <utility>
 
 namespace yse_c {
@@ -89,7 +90,12 @@ namespace yse_c {
       using object_type = T;
       static constexpr unsigned inputs = Inputs;
 
-      template <typename... Args>
+      // Forwards to T's constructor. Constrained so that a handle argument
+      // never selects it (issue #1314): unconstrained, `handle(h)` for a
+      // non-const lvalue or an rvalue `h` would pick this template over the
+      // deleted copy and move, and try to build a T from a handle.
+      template <typename... Args,
+                std::enable_if_t<(!std::is_same_v<std::decay_t<Args>, handle> && ...), int> = 0>
       explicit handle(Args&&... args)
         : processorHandle(tag<handle>()), object(std::forward<Args>(args)...) {}
 

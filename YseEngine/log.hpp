@@ -31,6 +31,10 @@ namespace YSE {
    *  any of those threads, and the engine holds its sink lock for the duration
    *  of the call — so a handler must not log back into ``YSE::Log()``, and
    *  should hand anything slow to a thread of its own rather than block here.
+   *
+   *  A message is always a single line: control characters in it (a line
+   *  break in a file name, say) arrive as visible backslash escapes, so text
+   *  from outside the engine cannot forge extra log lines (issue #1316).
    */
   class API logHandler {
   public:

@@ -795,8 +795,24 @@ ExprValue ExprProgram::Evaluate(const float* vars) const {
   if (!valid || code.empty() || vars == nullptr) return ExprValue::Int(0);
   if (stackNeeded > kExprMaxStack) return ExprValue::Int(0);
 
-  ExprValue stack[kExprMaxStack];
-  int sp = 0;
+  // The value stack starts kGuard slots up, above zero-initialized guard
+  // slots, rather than at stack[0]. The pops below index with no bounds check,
+  // relying on Compile()'s proof that the program never underflows. The
+  // static analyzer can't see that proof from here, so it walks the switch
+  // with sp at the base and reports every pop as a negative index
+  // (cpp:S3519, #1311). With guard slots, every index it can reach is inside
+  // the array. A future verifier bug would then read a guard slot and give a
+  // wrong value, not undefined behaviour on the audio thread. The cost is
+  // stack space only: no instruction is added to the walk.
+  //
+  // Sizing: one binary op pops 2 below the base. The analyzer also follows
+  // the loop through two underflowing binary ops in a row, so 2 guard slots
+  // still left 22 of the 67 findings in clang's security.ArrayBound (the
+  // checker behind S3519). 3 cleared them all. 4 is twice the deepest pop,
+  // with one slot of margin for the analyzer version Sonar runs.
+  constexpr int kGuard = 4;
+  ExprValue stack[kGuard + kExprMaxStack];
+  int sp = kGuard;
 
   const ExprInstr* ip = code.data();
   const std::size_t n = code.size();
@@ -1121,7 +1137,7 @@ ExprValue ExprProgram::Evaluate(const float* vars) const {
     }
   }
 
-  ExprValue result = stack[0];
+  ExprValue result = stack[kGuard];
   // The family convention: a NaN or an infinity leaves as 0 rather than
   // poisoning everything downstream. Reachable from 1./0., sqrt(-1), an
   // overflowing pow, or simply a non-finite value arriving on an inlet.

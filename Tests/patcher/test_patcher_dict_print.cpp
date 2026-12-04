@@ -404,6 +404,31 @@ TEST_SUITE("patcher") {
     CHECK(rig.print.Dropped() == before + 2);
   }
 
+  TEST_CASE("dict.print: a row too long for the record is cut at its width and marked (#1312)") {
+    // The label takes its own length plus ": ", the body runs up to the
+    // ellipsis, and the ellipsis ends the record: one line exactly
+    // kLineCapacity long, whatever length the label took.
+    LogCapture log;
+    Rig rig("dp1312", "d1312");
+    // The longest value a dictionary takes, which is longer than a line.
+    static_assert(gDict::VALUE_CAPACITY > YSE::INTERNAL::rtLogQueue::kLineCapacity);
+    rig.Store("set k " + std::string(gDict::VALUE_CAPACITY, 'z'));
+
+    log.Clear();
+    rig.Bang();
+    log.Drain();
+
+    const std::size_t width = YSE::INTERNAL::rtLogQueue::kLineCapacity;
+    const std::string label = "d1312";
+    const std::string row = "  \"k\": \"";
+    const std::string cut =
+        row + std::string(width - (label.size() + 2) - row.size() - 3, 'z') + "...";
+    bool exact = false;
+    for (const std::string& body : log.Body(label))
+      if (body == cut) exact = true;
+    CHECK(exact);
+  }
+
   // ─── flooding ───────────────────────────────────────────────────────────────
 
   TEST_CASE("dict.print: a dump past the budget is cut, and says so (#776)") {

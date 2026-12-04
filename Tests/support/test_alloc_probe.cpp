@@ -32,6 +32,7 @@
 #include <doctest/doctest.h>
 
 #include <atomic>
+#include <new>
 #include <string>
 #include <thread>
 #include <vector>
@@ -47,6 +48,17 @@
 #endif
 #if defined(__SANITIZE_THREAD__)
 #define YSE_UNDER_TSAN 1
+#endif
+
+// And the Windows ASan build, where the probe counts through a malloc hook and
+// so can count an allocation but not refuse one.
+#if defined(__has_feature)
+#if __has_feature(address_sanitizer)
+#define YSE_UNDER_ASAN 1
+#endif
+#endif
+#if defined(__SANITIZE_ADDRESS__)
+#define YSE_UNDER_ASAN 1
 #endif
 
 namespace {
@@ -276,6 +288,78 @@ TEST_SUITE("probe") {
     std::string s(g_size, 'y');
     g_sink = s[0];
     CHECK(TestHelpers::g_alloc_count.load() == before);
+  }
+
+  // AllocFailScope (issue #1314) is what lets a test reach a path that only an
+  // allocation failure takes. Where the replaced operators are in place it has
+  // to work, or every test that skips on probeCanFailAllocations() would skip
+  // silently on the platforms it was written for.
+  TEST_CASE("alloc probe: a fail scope refuses allocations on its own thread only (#1314)") {
+#if !defined(YSE_UNDER_TSAN) && !(defined(YSE_UNDER_ASAN) && defined(_WIN32))
+    REQUIRE(TestHelpers::probeCanFailAllocations());
+#endif
+    if (!TestHelpers::probeCanFailAllocations()) {
+      MESSAGE("operators not replaced in this build — nothing to observe");
+      return;
+    }
+
+    std::atomic<bool> start{false};
+    std::atomic<bool> finished{false};
+    bool workerAllocated = false;
+    // Started before the scope opens: constructing a std::thread allocates.
+    std::thread worker([&] {
+      while (!start.load())
+        std::this_thread::yield();
+      try {
+        char* p = new char[g_size];
+        g_ptr_sink = p;
+        delete[] p;
+        workerAllocated = true;
+      } catch (const std::bad_alloc&) {
+        workerAllocated = false;
+      }
+      finished.store(true);
+    });
+
+    // Each is null unless the scope let an allocation through, which is the
+    // failure; whatever got through is freed below.
+    void* scalar = nullptr;
+    char* array = nullptr;
+    void* nothrow = nullptr;
+    bool scalarThrew = false;
+    bool arrayThrew = false;
+    {
+      TestHelpers::AllocFailScope refuse;
+      try {
+        scalar = ::operator new(g_size);
+      } catch (const std::bad_alloc&) {
+        scalarThrew = true;
+      }
+      try {
+        array = new char[g_size];
+      } catch (const std::bad_alloc&) {
+        arrayThrew = true;
+      }
+      nothrow = ::operator new(g_size, std::nothrow);
+      start.store(true);
+      while (!finished.load())
+        std::this_thread::yield();
+    }
+    worker.join();
+    const bool nothrowNull = nothrow == nullptr;
+    ::operator delete(scalar);
+    delete[] array;
+    ::operator delete(nothrow, std::nothrow);
+
+    CHECK(scalarThrew);
+    CHECK(arrayThrew);
+    CHECK(nothrowNull);
+    CHECK(workerAllocated);
+
+    // And the scope disarms on exit.
+    std::string s(g_size, 'y');
+    g_sink = s[0];
+    CHECK(s.size() == g_size);
   }
 
 } // TEST_SUITE("probe")

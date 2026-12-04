@@ -35,6 +35,7 @@
 #include <functional>
 #include <limits>
 #include <string>
+#include <type_traits>
 #include <vector>
 
 #include "support/alloc_probe.hpp"
@@ -42,6 +43,8 @@
 #include "yse_c/yse_dsp_filters.h"
 #include "yse_c/yse_dsp_operators.h"
 #include "yse_c/yse_dsp_processor.h"
+
+#include "c_api/yse_dsp_processor_internal.hpp"
 
 #include "dsp/buffer.hpp"
 #include "dsp/operators/accumulator.hpp"
@@ -252,6 +255,29 @@ namespace {
 } // namespace
 
 TEST_SUITE("dsp") {
+
+  // The wrapper's forwarding constructor builds the engine object from its
+  // arguments; a handle is never one of them (issue #1314). Unconstrained, it
+  // was a better match than the deleted copy and move for a non-const lvalue
+  // or an rvalue handle, so the type claimed to be constructible from itself.
+  TEST_CASE("c-api dsp processor: a handle is not constructible from a handle (#1314)") {
+    using Handle = yse_c::processor::handle<DSP::accumulator, 2>;
+    CHECK_FALSE(std::is_constructible_v<Handle, Handle&>);
+    CHECK_FALSE(std::is_constructible_v<Handle, const Handle&>);
+    CHECK_FALSE(std::is_constructible_v<Handle, Handle&&>);
+    CHECK_FALSE(std::is_constructible_v<Handle, const Handle&&>);
+    // Still built from the engine class's own constructor arguments, one or
+    // several.
+    struct takesOne {
+      explicit takesOne(int) {}
+    };
+    struct takesTwo {
+      takesTwo(int, float) {}
+    };
+    CHECK(std::is_constructible_v<Handle>);
+    CHECK(std::is_constructible_v<yse_c::processor::handle<takesOne, 0>, int>);
+    CHECK(std::is_constructible_v<yse_c::processor::handle<takesTwo, 0>, int, float>);
+  }
 
   TEST_CASE("c api operators: every constructor pairs with destroy and frees what it "
             "allocated") {

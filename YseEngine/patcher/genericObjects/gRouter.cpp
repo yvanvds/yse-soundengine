@@ -3,6 +3,7 @@
 #include "../math/gExprEval.h"
 #include "../pListArgs.h"
 #include "../pObjectList.hpp"
+#include <algorithm>
 #include <cmath>
 #include <cstddef>
 #include <string>
@@ -342,7 +343,12 @@ BANG_IN(SetBang) {
   // outlets that are connected to that inlet." The control inlet does not
   // register this handler at all, so `inlet` is always a routable one here.
   unsigned char row[MAX_PORTS] = {};
-  const int count = SnapshotRow(inlet - 1, row);
+  // SnapshotRow returns 0..MAX_PORTS, but a return bound is not something the
+  // analyzer carries back across the call (#1312): it takes any int, and
+  // `count - 1` from INT_MIN wraps to an index past the end. Clamped at both
+  // ends here and at each fan-out below, so the read of `row` is bounded where
+  // it happens.
+  const int count = std::clamp(SnapshotRow(inlet - 1, row), 0, MAX_PORTS);
   for (int i = count - 1; i >= 0; i--) {
     if (row[i]) outputs[(std::size_t)i].SendBang(thread);
   }
@@ -350,7 +356,7 @@ BANG_IN(SetBang) {
 
 INT_IN(SetInt) {
   unsigned char row[MAX_PORTS] = {};
-  const int count = SnapshotRow(inlet - 1, row);
+  const int count = std::clamp(SnapshotRow(inlet - 1, row), 0, MAX_PORTS);
   // Max's universal right-to-left order, so a downstream collector sees the
   // last outlet before outlet 0.
   for (int i = count - 1; i >= 0; i--) {
@@ -360,7 +366,7 @@ INT_IN(SetInt) {
 
 FLOAT_IN(SetFloat) {
   unsigned char row[MAX_PORTS] = {};
-  const int count = SnapshotRow(inlet - 1, row);
+  const int count = std::clamp(SnapshotRow(inlet - 1, row), 0, MAX_PORTS);
   for (int i = count - 1; i >= 0; i--) {
     if (row[i]) outputs[(std::size_t)i].SendFloat(value, thread);
   }
@@ -374,7 +380,7 @@ LIST_IN(SetList) {
     // only, so `connect 0 1` arriving here is data and not a method call, which
     // is what makes the crossbar transparent to whatever passes through it.
     unsigned char row[MAX_PORTS] = {};
-    const int count = SnapshotRow(inlet - 1, row);
+    const int count = std::clamp(SnapshotRow(inlet - 1, row), 0, MAX_PORTS);
     for (int i = count - 1; i >= 0; i--) {
       if (row[i]) outputs[(std::size_t)i].SendList(value, thread);
     }

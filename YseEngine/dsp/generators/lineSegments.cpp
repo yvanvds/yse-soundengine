@@ -43,7 +43,8 @@ namespace YSE {
 
     UInt lineSegments::segments(const Flt* newTargets, const Flt* newTimes, UInt length) {
       if (length == 0 || newTargets == nullptr || newTimes == nullptr) return 0;
-      const UInt n = length > capacity() ? capacity() : length;
+      const UInt room = capacity();
+      const UInt n = length > room ? room : length;
       for (UInt i = 0; i < n; ++i) {
         if (!std::isfinite(newTargets[i])) return 0;
       }

@@ -43,6 +43,10 @@ namespace TestHelpers {
     std::size_t watchNewSize() noexcept;
     std::size_t watchDeleteSize() noexcept;
     bool watchSawSizedDelete() noexcept;
+
+    // Allocation failure, same thread scoping — see AllocFailScope below.
+    void failArm() noexcept;
+    void failDisarm() noexcept;
   } // namespace detail
 
   // ── Thread scope (issue #701) ─────────────────────────────────────────────
@@ -164,6 +168,35 @@ namespace TestHelpers {
   // when a zero-allocation claim over a path that could build a string means
   // anything.
   bool probeSeesStringAllocations();
+
+  // ── Allocation failure (issue #1314) ──────────────────────────────────────
+  //
+  // While an AllocFailScope is open, every `operator new` / `new[]` on the
+  // thread that opened it fails: the throwing forms throw std::bad_alloc and
+  // the nothrow forms return null. That is how a test reaches the error path
+  // of code whose only way to fail is running out of memory, such as a
+  // destructor that has to swallow a bad_alloc rather than let it reach
+  // std::terminate(). Other threads allocate as usual.
+  //
+  // Inert wherever the replaced operators are compiled out — under
+  // ThreadSanitizer, and under the Windows ASan build, where a malloc hook can
+  // count an allocation but not refuse it. Check `probeCanFailAllocations()`
+  // before relying on it. Open nothing inside the scope that has to allocate
+  // to work, a doctest assertion included.
+  struct AllocFailScope {
+    AllocFailScope() noexcept {
+      detail::failArm();
+    }
+    ~AllocFailScope() noexcept {
+      detail::failDisarm();
+    }
+    AllocFailScope(const AllocFailScope&) = delete;
+    AllocFailScope& operator=(const AllocFailScope&) = delete;
+  };
+
+  // True when an AllocFailScope really makes allocations fail. Measured once,
+  // like the two predicates above; not to be called inside a scope.
+  bool probeCanFailAllocations();
 
   // RAII activation: zeroes the counter and arms the probe for its lifetime —
   // on the constructing thread only.

@@ -678,6 +678,12 @@ TEST_SUITE("patcher") {
         ++i;
       }
     });
+    // The blocks start once the host has sent: they overlap its drawing, and
+    // it sends at least once, however the threads are scheduled (#1318, as
+    // #1182 for the concurrency suite). No deadline: a host that never starts
+    // is a hang, which the ctest timeout reports.
+    while (sent.load() == 0)
+      std::this_thread::yield();
     const std::string line = "line 10";
     for (int block = 0; block < 400; ++block) {
       r.p.Calculate(YSE::T_DSP);

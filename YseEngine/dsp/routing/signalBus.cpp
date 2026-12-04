@@ -9,6 +9,8 @@
 
 #include "signalBus.hpp"
 
+#include "../../implementations/logImplementation.h"
+
 #include <algorithm>
 #include <cstring>
 #include <limits>
@@ -212,7 +214,20 @@ void signalBus::publish(std::shared_ptr<const senderList> next) {
 // ─── signalBusSender ────────────────────────────────────────────────────────
 
 signalBusSender::~signalBusSender() {
-  bind(nullptr);
+  // A destructor is implicitly noexcept, so a throw escaping bind() here would
+  // call std::terminate() and take the host down (issue #1314). bind(nullptr)
+  // allocates (the bus's next sender list, the retire entry, collect()'s due
+  // list) and takes the bus and registry mutexes, so it can throw bad_alloc or
+  // system_error. Nothing that keeps the audio thread safe is lost when it
+  // does: `live` is cleared before the first step that can throw, so no write
+  // reaches the storage again. What a failure drops is the tidy-up: the slot
+  // may stay on the bus's list until the bus goes, held there and silent (its
+  // stamps only age), and is freed with the list rather than through Retire.
+  try {
+    bind(nullptr);
+  } catch (...) {
+    YSE::INTERNAL::EmitNoThrow(YSE::E_ERROR, "DSP::signalBusSender destructor swallowed exception");
+  }
 }
 
 void signalBusSender::bind(std::shared_ptr<signalBus> bus) {

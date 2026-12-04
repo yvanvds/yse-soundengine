@@ -260,6 +260,44 @@ TEST_SUITE("dsp") {
     CHECK(Constant(hearY.read(&contextA), 0.f));
   }
 
+  // ~signalBusSender leaves its bus through bind(nullptr), which allocates the
+  // bus's next sender list. A destructor is noexcept, so a bad_alloc there
+  // used to reach std::terminate() and end the process (issue #1314). Now the
+  // destructor swallows it: the sender goes, and the bus keeps working.
+  TEST_CASE("signalBus: a sender whose teardown cannot allocate still goes (#1314)") {
+    if (!TestHelpers::probeCanFailAllocations()) {
+      MESSAGE("allocation failure cannot be injected in this build");
+      return;
+    }
+    std::shared_ptr<signalBus> bus = signalBus::acquire("sb1314.teardown");
+    signalBusReceiver receive;
+    receive.bind(bus);
+    auto doomed = std::make_unique<signalBusSender>();
+    doomed->bind(bus);
+    buffer in(N);
+    in = 0.5f;
+    doomed->write(in, &contextA);
+    REQUIRE(Constant(receive.read(&contextA), 0.5f));
+
+    {
+      TestHelpers::AllocFailScope refuse;
+      doomed.reset();
+    }
+
+    // Whatever of the dead sender is left on the bus is silent from the next
+    // block on, and a new sender is heard alone.
+    signalBus::advance();
+    signalBus::advance();
+    CHECK(Constant(receive.read(&contextB), 0.f));
+    signalBusSender fresh;
+    fresh.bind(bus);
+    Fill(in, 7.f);
+    fresh.write(in, &contextA);
+    CHECK(Holds(receive.read(&contextA), 7.f));
+    signalBus::advance();
+    CHECK(Holds(receive.read(&contextB), 7.f));
+  }
+
   TEST_CASE("signalBus: write, read and advance allocate nothing (#1136)") {
     std::shared_ptr<signalBus> bus = signalBus::acquire("sb1136.alloc");
     signalBusSender a;

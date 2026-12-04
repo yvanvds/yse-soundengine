@@ -390,10 +390,14 @@ namespace YSE {
       void AssignOrder(const AtomList& other, const std::uint16_t* order, std::size_t count) {
         text_.assign(other.text_);
         if (count > MAX_ATOMS) count = MAX_ATOMS;
+        // count_ never passes MAX_ATOMS, but that is a class invariant the
+        // analyzer cannot see from here (#1312). Restated once, so the bound on
+        // the read below is a local fact rather than one carried in from Add.
+        const std::size_t available = other.count_ < MAX_ATOMS ? other.count_ : MAX_ATOMS;
         count_ = 0;
         for (std::size_t i = 0; i < count; i++) {
           const std::size_t at = order[i];
-          if (at >= other.count_) continue;
+          if (at >= available) continue;
           entries_[count_++] = other.entries_[at];
         }
       }
@@ -418,34 +422,34 @@ namespace YSE {
       /** @brief The characters of atom @p index. **Not** NUL-terminated — take
        *         it with ``AtomLength``. Null for an index out of range. */
       const char* AtomText(std::size_t index) const {
-        if (index >= count_) return nullptr;
+        if (!Holds(index)) return nullptr;
         return text_.c_str() + entries_[index].offset;
       }
 
       /** @brief How many characters atom @p index spans. 0 out of range. */
       std::size_t AtomLength(std::size_t index) const {
-        if (index >= count_) return 0;
+        if (!Holds(index)) return 0;
         return entries_[index].length;
       }
 
       /** @brief Whether atom @p index reads as one whole finite number.
        *         False out of range, and false for a symbol. */
       bool AtomIsNumber(std::size_t index) const {
-        if (index >= count_) return false;
+        if (!Holds(index)) return false;
         return entries_[index].numeric;
       }
 
       /** @brief Whether a numeric atom is spelled as a **float** rather than
        *         as an int — what decides whether it leaves as one. */
       bool AtomIsFloat(std::size_t index) const {
-        if (index >= count_) return false;
+        if (!Holds(index)) return false;
         return entries_[index].isFloat;
       }
 
       /** @brief The value of numeric atom @p index; 0 for a symbol or an index
        *         out of range. */
       float AtomValue(std::size_t index) const {
-        if (index >= count_) return 0.f;
+        if (!Holds(index)) return 0.f;
         return entries_[index].value;
       }
 
@@ -453,7 +457,7 @@ namespace YSE {
        *         when @p out is not empty. Allocation-free as long as @p out
        *         was reserved with ``ReserveRender``. */
       void AppendAtom(std::string& out, std::size_t index) const {
-        if (index >= count_) return;
+        if (!Holds(index)) return;
         if (!out.empty()) out.push_back(' ');
         out.append(text_.c_str() + entries_[index].offset, entries_[index].length);
       }
@@ -504,6 +508,14 @@ namespace YSE {
       }
 
     private:
+      // Whether atom @p index is in the list. count_ never passes MAX_ATOMS, but
+      // that is a class invariant kept by Add, which a static analyzer cannot
+      // see from an accessor (#1312); testing MAX_ATOMS too makes the bound on
+      // the table read a local fact. One more compare on a message path.
+      bool Holds(std::size_t index) const {
+        return index < count_ && index < MAX_ATOMS;
+      }
+
       // One atom: where its characters are, and what they read as. 12 bytes,
       // so the whole table is 3 KB inside the owning object — the price of
       // never allocating on a message path.

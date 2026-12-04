@@ -103,6 +103,7 @@ set(YSE_TEST_SOURCES
   internal/test_cpu_topology.cpp
   internal/test_log_nothrow.cpp
   internal/test_log_sink_concurrency.cpp
+  internal/test_log_injection.cpp
   internal/test_time.cpp
   dsp/test_filters.cpp
   dsp/test_sample_hold.cpp

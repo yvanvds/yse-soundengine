@@ -10,6 +10,7 @@
 
 #include "logImplementation.h"
 #include "../internalHeaders.h"
+#include <algorithm>
 #include <atomic>
 #include <iostream>
 
@@ -24,6 +25,52 @@ namespace {
   // needs an answer to "is the logger still there?" from *outside* the
   // logger's own lifetime (issues #433, #298).
   std::atomic<bool> logImplDestroyed{false};
+
+  // A C0 control character or DEL: anything a terminal, a log viewer or a
+  // line-oriented reader of YSElog.txt could take for structure rather than
+  // text (issue #1316).
+  bool isLogControl(char c) {
+    const auto byte = static_cast<unsigned char>(c);
+    return byte < 0x20 || byte == 0x7F;
+  }
+
+  // The message with every control character replaced by a visible escape:
+  // \n, \r and \t by name, the rest as \xHH. A file name or patch string that
+  // carries a line break would otherwise forge extra lines in the log file or
+  // in a host's log view (cppsecurity:S5145). Bytes >= 0x80 pass untouched, so
+  // UTF-8 text survives. Backslashes are not doubled: the point is that one
+  // message is one line, not a reversible encoding, and doubling them would
+  // mangle every Windows path in the log.
+  std::string neutralizeControls(const std::string& message) {
+    static const char hex[] = "0123456789ABCDEF";
+    std::string out;
+    out.reserve(message.size() + 8);
+    for (const char c : message) {
+      if (!isLogControl(c)) {
+        out += c;
+        continue;
+      }
+      switch (c) {
+      case '\n':
+        out += "\\n";
+        break;
+      case '\r':
+        out += "\\r";
+        break;
+      case '\t':
+        out += "\\t";
+        break;
+      default: {
+        const auto byte = static_cast<unsigned char>(c);
+        out += "\\x";
+        out += hex[byte >> 4];
+        out += hex[byte & 0x0F];
+        break;
+      }
+      }
+    }
+    return out;
+  }
 } // namespace
 
 YSE::INTERNAL::logImplementation& YSE::INTERNAL::LogImpl() {
@@ -66,11 +113,21 @@ YSE::INTERNAL::logImplementation::~logImplementation() {
   // Publish before touching any member: from here on EmitNoThrow() must drop
   // messages rather than reach into an object under teardown.
   logImplDestroyed.store(true, std::memory_order_release);
-  // Taken like any other write to the sink, so a line still in flight on
-  // another thread finishes before the stream is closed under it.
-  std::lock_guard<std::mutex> lock(sinkMutex);
-  logFile << "=== end of YSE log ===" << std::endl;
-  logFile.close();
+  // A destructor is implicitly noexcept, so a throw escaping here would call
+  // std::terminate() (issue #1314). Locking the mutex can throw system_error;
+  // the stream writes cannot with the default exception mask. If the lock
+  // fails, the end marker is not written and the stream is closed by its own
+  // destructor instead: writing without the lock would race a line in flight.
+  try {
+    // Taken like any other write to the sink, so a line still in flight on
+    // another thread finishes before the stream is closed under it.
+    const std::lock_guard<std::mutex> lock(sinkMutex);
+    logFile << "=== end of YSE log ===" << std::endl;
+    logFile.close();
+  } catch (...) { // NOSONAR NOLINT(bugprone-empty-catch): swallowing *is* the handling
+    // Deliberately silent, as in EmitNoThrow(): the logger is the only channel
+    // there is to report on, and it is the object being destroyed.
+  }
 }
 
 YSE::ERROR_LEVEL YSE::INTERNAL::logImplementation::getLevel() {
@@ -104,6 +161,19 @@ const std::string& YSE::INTERNAL::logImplementation::getLogfile() {
 void YSE::INTERNAL::logImplementation::logMessage(const std::string& message) {
   if (level.load(std::memory_order_relaxed) == EL_NONE) return;
 
+  // One message, one line (issue #1316): control characters are escaped here,
+  // in the sink, so every route in — emit(), sendMessage(), the drained
+  // rtLogQueue — is covered at once. Done before the lock, which it does not
+  // need, and only for a message that has something to escape; the common
+  // line is delivered as it came. This allocates, which is fine for the same
+  // reason the rest of this function may: the audio callback never gets here
+  // (see the class notes), its lines arrive through rtLogQueue's drain on the
+  // control thread.
+  std::string escaped;
+  const bool hasControl = std::any_of(message.begin(), message.end(), isLogControl);
+  if (hasControl) escaped = neutralizeControls(message);
+  const std::string& line = hasControl ? escaped : message;
+
   {
     // The whole delivery, and nothing else. Both branches are shared mutable
     // state reached from several engine threads at once — the file's streambuf
@@ -113,13 +183,13 @@ void YSE::INTERNAL::logImplementation::logMessage(const std::string& message) {
     // the section is one write long.
     std::lock_guard<std::mutex> lock(sinkMutex);
     if (handler != nullptr) {
-      handler->AddMessage(message);
+      handler->AddMessage(line);
     } else {
-      logFile << message << std::endl;
+      logFile << line << std::endl;
     }
   }
 #ifdef YSE_ANDROID
-  __android_log_print(ANDROID_LOG_INFO, "YSE", "%s", message.c_str());
+  __android_log_print(ANDROID_LOG_INFO, "YSE", "%s", line.c_str());
 #endif
 }
 

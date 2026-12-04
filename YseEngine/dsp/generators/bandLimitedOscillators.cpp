@@ -28,7 +28,7 @@ namespace {
   // The phase step per sample for a frequency in cycles per sample: held to
   // half a cycle (Nyquist) either way; not a number holds the phase.
   inline Dbl Step(Dbl cyclesPerSample) {
-    if (cyclesPerSample != cyclesPerSample) return 0.0; // NaN
+    if (std::isnan(cyclesPerSample)) return 0.0;
     if (cyclesPerSample > 0.5) return 0.5; // also +infinity
     if (cyclesPerSample < -0.5) return -0.5;
     return cyclesPerSample;

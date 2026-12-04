@@ -38,8 +38,8 @@ namespace YSE {
           // The outputs are never null. In place they are the inputs, and
           // then not null either: the analyzer's path through the input
           // test is one no caller takes.
-          outReal[k] = re; // NOLINT(clang-analyzer-core.NullDereference): see above
-          outImaginary[k] = im; // NOLINT(clang-analyzer-core.NullDereference): see above
+          outReal[k] = re; // NOLINT(clang-analyzer-core.NullDereference) NOSONAR S2259
+          outImaginary[k] = im; // NOLINT(clang-analyzer-core.NullDereference) NOSONAR S2259
         }
       }
 
