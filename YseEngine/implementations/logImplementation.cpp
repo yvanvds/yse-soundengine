@@ -66,11 +66,21 @@ YSE::INTERNAL::logImplementation::~logImplementation() {
   // Publish before touching any member: from here on EmitNoThrow() must drop
   // messages rather than reach into an object under teardown.
   logImplDestroyed.store(true, std::memory_order_release);
-  // Taken like any other write to the sink, so a line still in flight on
-  // another thread finishes before the stream is closed under it.
-  std::lock_guard<std::mutex> lock(sinkMutex);
-  logFile << "=== end of YSE log ===" << std::endl;
-  logFile.close();
+  // A destructor is implicitly noexcept, so a throw escaping here would call
+  // std::terminate() (issue #1314). Locking the mutex can throw system_error;
+  // the stream writes cannot with the default exception mask. If the lock
+  // fails, the end marker is not written and the stream is closed by its own
+  // destructor instead: writing without the lock would race a line in flight.
+  try {
+    // Taken like any other write to the sink, so a line still in flight on
+    // another thread finishes before the stream is closed under it.
+    const std::lock_guard<std::mutex> lock(sinkMutex);
+    logFile << "=== end of YSE log ===" << std::endl;
+    logFile.close();
+  } catch (...) { // NOSONAR NOLINT(bugprone-empty-catch): swallowing *is* the handling
+    // Deliberately silent, as in EmitNoThrow(): the logger is the only channel
+    // there is to report on, and it is the object being destroyed.
+  }
 }
 
 YSE::ERROR_LEVEL YSE::INTERNAL::logImplementation::getLevel() {

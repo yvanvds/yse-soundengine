@@ -308,7 +308,13 @@ namespace YSE {
         ~objectPin() {
           // Every use made under the pin happens-before the reclaimer's load
           // that lets the object go.
-          owner_.objectPins_.fetch_sub(1, std::memory_order_seq_cst);
+          //
+          // S836 ("called object pointer is uninitialized") is a false positive
+          // (issue #1314): the path it reports is the payload destructor of
+          // pHandle::pinnedRead's std::optional<objectPin>, which runs only for
+          // an engaged optional, and emplace() always binds owner_. The
+          // analyzer models the disengaged case as reaching it.
+          owner_.objectPins_.fetch_sub(1, std::memory_order_seq_cst); // NOSONAR S836
         }
         objectPin(const objectPin&) = delete;
         objectPin& operator=(const objectPin&) = delete;
