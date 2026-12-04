@@ -90,9 +90,11 @@ long is skipped, but the rest of the file loads.
 Where paths point
 -----------------
 
-- An **absolute** path is used as given.
+- An **absolute** path is used as given for reading. Without a path
+  resolver, a ``write`` to one is refused (see :ref:`files-trust`).
 - A **relative** path is relative to the process's current working
-  directory, not to the location of the patch file.
+  directory, not to the location of the patch file. Without a path
+  resolver, a ``write`` must stay inside that directory.
 - When the host has installed a **custom file reader** with ``YSE::IO()``
   (for example to read from packed assets), reads go through it and the path
   is passed to it unchanged. That layer can only read, so every ``write``
@@ -139,6 +141,42 @@ background as well, after the host has answered. Its *loaded* outlet bangs
 when the file is in. Without a resolver it reads the file while the patch
 loads, as before.
 
+.. _files-trust:
+
+Which files a patch may touch
+-----------------------------
+
+A file name reaches the engine from one of two places: the host's own code,
+or a patch the host chose to load. A patch is data, and it may come from
+anywhere, for example a download. So the engine does not treat its file names
+as trusted, and the policy for them belongs to the host. The host applies
+that policy through its path resolver (see the previous section). With a
+resolver installed, the engine applies no rules of its own. The host answers
+for every name, relative or absolute, read or written, and the engine opens
+exactly what the host answers.
+
+Without a resolver, the engine applies a fixed rule to the ``write``
+messages of the objects on this page, ``~seq`` and ``~capture``. A write
+truncates the file it names, so it is **confined** to the working directory:
+
+- An absolute path is refused, and so is any path with a root. On Windows
+  that includes a drive (``C:notes.txt``), a path that starts with a
+  backslash, and a network share (``\\server\share``).
+- A path that leaves the working directory through ``..`` is refused.
+  ``songs/../notes.txt`` stays inside and is allowed, ``../notes.txt`` is
+  refused.
+- A relative path inside the working directory, sub-folders included, is
+  written as before.
+
+The check is made on the name, so a symbolic link that the user placed inside
+the working directory is still followed. A patch cannot create one.
+
+Reads are not confined. A patch may read a file by absolute path or through
+``..``, so patches that load data from a fixed place keep working. A host that
+wants to limit reads too installs a resolver. The sound files that ``~buffer``
+and ``~polybuffer`` write and that ``~sfrecord`` records into are not confined
+yet either. Without a resolver, they open the name as the patch gives it.
+
 When something goes wrong
 -------------------------
 
@@ -147,6 +185,8 @@ Every failure is reported the same way, whatever the cause:
 - the file does not exist or cannot be opened,
 - the file is larger than 128 KiB,
 - a ``write`` while a custom file reader is installed,
+- a ``write``, without a path resolver, to an absolute path or one that
+  leaves the working directory (see :ref:`files-trust`),
 - the request was refused (see *Limits*),
 - the host's path resolver refused the name or did not answer in time.
 
@@ -157,7 +197,10 @@ handled on the audio thread. If a *file* outlet never bangs, check the path
 reader is installed.
 
 **A write has no success signal.** None of these objects has an outlet that
-reports a finished write. A failed write is silent too.
+reports a finished write. A failed write is silent too, with one exception:
+a write refused because its path is absolute or leaves the working directory
+logs a warning that names the path. The background thread logs it, not the
+object, so the audio thread is not involved.
 
 ``.dict.deserialize`` and ``.seq`` also check what they read. A document
 that is not valid JSON, or a file that is not a MIDI sequence, is a failed
