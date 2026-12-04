@@ -105,7 +105,9 @@ void YSE::INTERNAL::soundFile::loadNonStreaming() {
 
     std::ostringstream message;
     message << "SoundFile: loading buffer ";
-    message << fileName << " with size " << size;
+    // The name is the caller's text: sanitized where it is formatted, as well
+    // as in the sink (issue #1325).
+    message << SanitizeLogText(fileName) << " with size " << size;
     YSE::Log().sendMessage(message.str().c_str());
 
     handle = new SndfileHandle(INTERNAL::customFileReader::GetVIO(), ptr);
@@ -125,8 +127,8 @@ void YSE::INTERNAL::soundFile::loadNonStreaming() {
 
     std::ostringstream message;
     message << "SoundFile: reading from buffer ";
-    message << fileName << " with size " << size << " (length " << _length << " * channels "
-            << _channels << " for " << read << " bytes.";
+    message << SanitizeLogText(fileName) << " with size " << size << " (length " << _length
+            << " * channels " << _channels << " for " << read << " bytes.";
     YSE::Log().sendMessage(message.str().c_str());
 
     if (read != _length) {

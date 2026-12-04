@@ -82,10 +82,12 @@ namespace {
   // logged: the empty string when it is refused. Every unresolved write goes
   // through here, a text file's (issue #1315) and a sound file's (issue #1321)
   // alike. Logged here, on the background pool, rather than by the object: the
-  // delivery runs on the audio thread. The path is the patch's own text; the
-  // log sink escapes control characters in it (issue #1316). Composed in a
-  // fixed buffer and handed to the entry point that cannot throw, so a failing
-  // sink cannot take the pool's worker down with it. Background pool only.
+  // delivery runs on the audio thread. The path is the patch's own text, so it
+  // is sanitized where it is formatted (issue #1325), and again by the log
+  // sink (issue #1316). Composed in a fixed buffer and handed to the entry
+  // point that cannot throw, so a failing sink cannot take the pool's worker
+  // down with it; if sanitizing the path cannot allocate, the refusal is
+  // logged without it. Background pool only.
   std::string ConfineUnresolvedWrite(const char* path) {
     std::string full;
     try {
@@ -94,11 +96,24 @@ namespace {
       full.clear(); // a name std::filesystem cannot take is refused too
     }
     if (full.empty()) {
-      char line[fileScheduler::PATH_CAPACITY + 80];
+      std::string shown;
+      try {
+        shown = YSE::INTERNAL::SanitizeLogText(path);
+      } catch (...) {
+        YSE::INTERNAL::EmitNoThrow(YSE::E_WARNING,
+                                   "patcher: write refused, the path is absolute or leaves "
+                                   "the working directory");
+        return full;
+      }
+      // Escaping at most quadruples the path (four characters for one byte, or
+      // eight for a two-byte C1 control), so the buffer is sized for that:
+      // snprintf would truncate rather than overflow, but the log should carry
+      // the whole name.
+      char line[fileScheduler::PATH_CAPACITY * 4 + 80];
       std::snprintf(line, sizeof(line),
                     "patcher: write refused, the path is absolute or leaves the working "
                     "directory: %s",
-                    path);
+                    shown.c_str());
       YSE::INTERNAL::EmitNoThrow(YSE::E_WARNING, line);
     }
     return full;
