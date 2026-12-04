@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <string_view>
 #include "../math/gExprEval.h"
 #include "../pListArgs.h"
 #include "../pSelector.h"
@@ -53,9 +54,9 @@ namespace {
     end = pos;
   }
 
-  bool Is(const char* text, std::size_t begin, std::size_t end, const char* word) {
-    const std::size_t length = std::strlen(word);
-    return end - begin == length && std::strncmp(text + begin, word, length) == 0;
+  // `word` is a literal: its length is known at compile time, no scan.
+  bool Is(const char* text, std::size_t begin, std::size_t end, std::string_view word) {
+    return end - begin == word.size() && std::memcmp(text + begin, word.data(), word.size()) == 0;
   }
 
   // Up to `max` numbers from `pos`, into `out`; how many in `n`. False when

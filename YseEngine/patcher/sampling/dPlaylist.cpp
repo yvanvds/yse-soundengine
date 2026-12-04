@@ -5,6 +5,7 @@
 #include <cstring>
 #include <limits>
 #include <mutex>
+#include <string_view>
 #include <type_traits>
 #include <unordered_map>
 #include "../math/gExprEval.h"
@@ -43,7 +44,7 @@ namespace {
   constexpr std::size_t LINE_CAPACITY = 2 * fileScheduler::PATH_CAPACITY + 512;
 
   // The names `setclip` and the content lines use, by DSP::filePlaylist::SETTING.
-  constexpr const char* SETTING_NAMES[filePlaylist::SETTINGS] = {
+  constexpr std::string_view SETTING_NAMES[filePlaylist::SETTINGS] = {
       "loop", "speed", "pitchshift", "pitchshiftcent", "timestretch", "quality"};
 
   // The playlists tasks find by id. Weak: a playlist lives while its object
@@ -274,7 +275,9 @@ bool dPlaylist::Submit(plTask& task, bool resolve) {
   // A transport request waits for this one: counted before it can complete.
   const bool counted = task.op != PL_OP::RELEASE;
   if (counted) inFlight.fetch_add(1, std::memory_order_acq_rel);
-  const std::size_t length = std::strlen(task.name);
+  // Bounded by the record's capacity: an unterminated name reads as
+  // over-long, which the scheduler refuses.
+  const std::size_t length = strnlen(task.name, sizeof(task.name));
   const bool ok = resolve && length > 0
                       ? io->RequestPathTask(this, tag, PA_READ, task.name, length,
                                             &dPlaylist::RunPathTask, &task, sizeof(task))
@@ -705,7 +708,7 @@ bool dPlaylist::DumpState(nlohmann::json::value_type& json) {
       entry["end"] = c.endMs;
     }
     for (int k = 0; k < filePlaylist::SETTINGS; ++k)
-      if (!std::isnan(c.settings[k])) entry[SETTING_NAMES[k]] = c.settings[k];
+      if (!std::isnan(c.settings[k])) entry[std::string(SETTING_NAMES[k])] = c.settings[k];
     json["clips"].push_back(entry);
   }
   return true;
@@ -728,7 +731,7 @@ void dPlaylist::RestoreState(const nlohmann::json::value_type& json) {
         !list->selectionMs(n, entry.value("start", 0.f), entry.value("end", 0.f)))
       failed.fetch_add(1, std::memory_order_relaxed);
     for (int k = 0; k < filePlaylist::SETTINGS; ++k) {
-      const auto v = entry.find(SETTING_NAMES[k]);
+      const auto v = entry.find(std::string(SETTING_NAMES[k]));
       if (v != entry.end() && v->is_number())
         list->setting(n, static_cast<filePlaylist::SETTING>(k), v->get<float>());
     }

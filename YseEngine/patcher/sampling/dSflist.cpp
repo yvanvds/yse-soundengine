@@ -87,7 +87,9 @@ bool dSflist::Submit(listTask& task, bool resolve) {
     return false;
   }
   std::memcpy(task.table, tableName.c_str(), tableLength + 1);
-  const std::size_t length = std::strlen(task.name);
+  // Bounded by the record's capacity: an unterminated name reads as
+  // over-long, which the scheduler refuses.
+  const std::size_t length = strnlen(task.name, sizeof(task.name));
   const bool ok = resolve && length > 0
                       ? io->RequestPathTask(this, TAG, PA_READ, task.name, length,
                                             &dSflist::RunPathTask, &task, sizeof(task))

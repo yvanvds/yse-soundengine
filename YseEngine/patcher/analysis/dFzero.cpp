@@ -5,6 +5,7 @@
 
 #include <cmath>
 #include <cstring>
+#include <string_view>
 
 using namespace YSE::PATCHER;
 using YSE::DSP::pitchTracker;
@@ -34,9 +35,9 @@ namespace {
     return word > 0 && ReadNumericToken(text + arg, argEnd - arg, number) && !std::isnan(number);
   }
 
-  bool Is(const std::string& message, std::size_t begin, std::size_t word, const char* name) {
-    const std::size_t length = std::strlen(name);
-    return word == length && message.compare(begin, length, name) == 0;
+  // `name` is a literal: its length is known at compile time, no scan.
+  bool Is(const std::string& message, std::size_t begin, std::size_t word, std::string_view name) {
+    return word == name.size() && message.compare(begin, name.size(), name) == 0;
   }
 
   // A count of samples as the class takes it: a negative number is 0, a

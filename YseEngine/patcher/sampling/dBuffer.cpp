@@ -4,6 +4,7 @@
 #include "../../implementations/logImplementation.h"
 #include <cstdio>
 #include <cstring>
+#include <string_view>
 
 using namespace YSE::PATCHER;
 
@@ -14,11 +15,11 @@ namespace {
   constexpr std::size_t REPLY_CAPACITY = 64;
 
   // Whether the message's first word is `word`. In place: no allocation.
-  bool FirstWordIs(const std::string& message, const char* word) {
+  bool FirstWordIs(const std::string& message, std::string_view word) {
     std::size_t at = 0;
     while (at < message.size() && IsSelectorSeparator(message[at]))
       at++;
-    const std::size_t n = std::strlen(word);
+    const std::size_t n = word.size();
     if (message.compare(at, n, word) != 0) return false;
     return at + n == message.size() || IsSelectorSeparator(message[at + n]);
   }
@@ -164,8 +165,11 @@ bool dBuffer::Submit(bufferMessage& task) {
   // A read or a write names a file, which the host's path resolver gets to
   // place (issue #1255). Every other task carries a buffer name or nothing.
   if (BufferMessageOpensFile(task)) {
+    // Bounded by the record's own capacity; a name that fills it unterminated
+    // is refused as over-long rather than read past.
     return io->RequestPathTask(this, 0, BufferMessageAccess(task), task.text,
-                               std::strlen(task.text), &dBuffer::RunPathTask, &task, sizeof(task));
+                               strnlen(task.text, sizeof(task.text)), &dBuffer::RunPathTask, &task,
+                               sizeof(task));
   }
   return io->RequestTask(this, 0, &dBuffer::RunTask, &task, sizeof(task));
 }

@@ -53,9 +53,9 @@ bool pAudioIO::NextToken(const std::string& text, std::size_t from, std::size_t&
 }
 
 bool pAudioIO::TokenIs(const std::string& text, std::size_t begin, std::size_t end,
-                       const char* word) {
-  const std::size_t length = std::strlen(word);
-  return end - begin == length && std::memcmp(text.c_str() + begin, word, length) == 0;
+                       std::string_view word) {
+  return end - begin == word.size() &&
+         std::memcmp(text.c_str() + begin, word.data(), word.size()) == 0;
 }
 
 void pAudioIO::HandleSwitchNumber(float value) {

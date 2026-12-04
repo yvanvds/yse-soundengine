@@ -385,8 +385,8 @@ void gDictPrint::PostRaw(const char* body, std::size_t bodyLength) {
   // Asked once (#1312): two separate empty() tests let an analyzer take the
   // default label with the bound name's length and read past the literal.
   const bool unnamed = dictName.empty();
-  const char* label = unnamed ? DEFAULT_LABEL : dictName.data();
-  std::size_t labelLength = unnamed ? std::strlen(DEFAULT_LABEL) : dictName.size();
+  const char* label = unnamed ? DEFAULT_LABEL.data() : dictName.data();
+  std::size_t labelLength = unnamed ? DEFAULT_LABEL.size() : dictName.size();
   if (labelLength > LABEL_CAPACITY) labelLength = LABEL_CAPACITY;
   std::memcpy(line, label, labelLength);
   written = labelLength;

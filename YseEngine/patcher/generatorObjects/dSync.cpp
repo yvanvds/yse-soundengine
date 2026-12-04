@@ -9,6 +9,7 @@
 
 #include <cmath>
 #include <cstring>
+#include <string_view>
 
 using namespace YSE::PATCHER;
 using YSE::DSP::clockFollower;
@@ -39,9 +40,9 @@ namespace {
     return word > 0;
   }
 
-  bool Is(const std::string& message, std::size_t begin, std::size_t word, const char* name) {
-    const std::size_t length = std::strlen(name);
-    return word == length && message.compare(begin, length, name) == 0;
+  // `name` is a literal: its length is known at compile time, no scan.
+  bool Is(const std::string& message, std::size_t begin, std::size_t word, std::string_view name) {
+    return word == name.size() && message.compare(begin, name.size(), name) == 0;
   }
 
   void AppendNumber(std::string& out, float value) {

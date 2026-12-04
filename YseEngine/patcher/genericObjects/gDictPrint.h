@@ -6,6 +6,7 @@
 #include <cstdint>
 #include <memory>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace YSE {
@@ -140,7 +141,7 @@ namespace YSE {
     /** @brief The label in front of every line when no name argument gives
      *         one — the unnamed object's private dictionary still dumps, as
      *         the rest of the family treats an unnamed binding. */
-    static constexpr const char* DEFAULT_LABEL = "dict.print";
+    static constexpr std::string_view DEFAULT_LABEL{"dict.print"};
 
     /** @brief Longest label used as given — ``gPrint::NAME_CAPACITY``, for
      *         gPrint's reason: the whole line has to fit a fixed record. */

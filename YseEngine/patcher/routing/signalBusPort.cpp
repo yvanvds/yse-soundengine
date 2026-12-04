@@ -11,8 +11,8 @@ using namespace YSE::PATCHER;
 
 namespace {
   // A line for the log from any thread: the RT-safe queue, never the heap.
-  void Post(const char* text) {
-    YSE::INTERNAL::RtLog().post(text, std::strlen(text));
+  void Post(std::string_view text) {
+    YSE::INTERNAL::RtLog().post(text.data(), text.size());
   }
 
   // The word starting at `at` (separators skipped), as [begin, end).
@@ -44,13 +44,13 @@ std::shared_ptr<YSE::DSP::signalBus> signalBusPort::Bus(const pObject* parent) c
   return DSP::signalBus::acquire(p->ScopedAddress(current));
 }
 
-bool signalBusPort::FirstWordIs(const std::string& message, const char* word) {
+bool signalBusPort::FirstWordIs(const std::string& message, std::string_view word) {
   std::size_t at = 0;
   std::size_t begin = 0;
   std::size_t end = 0;
   Word(message, at, begin, end);
-  const std::size_t length = std::strlen(word);
-  return end - begin == length && std::memcmp(message.data() + begin, word, length) == 0;
+  return end - begin == word.size() &&
+         std::memcmp(message.data() + begin, word.data(), word.size()) == 0;
 }
 
 bool signalBusPort::RequestSet(pObject& owner, const std::string& message) {

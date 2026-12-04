@@ -530,7 +530,7 @@ bool dWaveform::Submit(editTask& task) {
   if (io == nullptr || shown == nullptr) return false;
   task.id = shown->id();
   if (task.op == EDIT_OP::REPLACE) {
-    return io->RequestPathTask(this, 0, PA_READ, task.text, std::strlen(task.text),
+    return io->RequestPathTask(this, 0, PA_READ, task.text, strnlen(task.text, sizeof(task.text)),
                                &dWaveform::RunPathTask, &task, sizeof(task));
   }
   return io->RequestTask(this, 0, &dWaveform::RunTask, &task, sizeof(task));

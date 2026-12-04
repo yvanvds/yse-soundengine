@@ -3,6 +3,7 @@
 #include "../../internal/customFileReader.h"
 #include "../../io.hpp"
 #include <cstring>
+#include <string_view>
 #include <sndfile.hh>
 #include <type_traits>
 
@@ -18,7 +19,7 @@ namespace {
   // Max's sample-type symbol and the sample size in bits for a libsndfile
   // subtype. An encoding without a fixed sample format (Vorbis, Opus, MPEG,
   // ADPCM, ...) is "other", 0 bits.
-  const char* SampleType(int format, std::uint32_t& bits) {
+  std::string_view SampleType(int format, std::uint32_t& bits) {
     switch (format & SF_FORMAT_SUBMASK) {
     case SF_FORMAT_PCM_S8:
       bits = 8;
@@ -176,8 +177,8 @@ MESSAGES() {
       at++;
     return at - begin;
   };
-  auto is = [&](std::size_t begin, std::size_t n, const char* expected) {
-    return n == std::strlen(expected) && std::memcmp(text + begin, expected, n) == 0;
+  auto is = [&](std::size_t begin, std::size_t n, std::string_view expected) {
+    return n == expected.size() && std::memcmp(text + begin, expected.data(), n) == 0;
   };
 
   std::size_t begin = 0;
@@ -200,8 +201,8 @@ void dSfinfo::Request() {
   std::memcpy(task.name, name, sizeof(task.name));
   // The name goes through the host's path resolver when one is installed
   // (issue #1255); the task then opens the path it answers.
-  io->RequestPathTask(this, 0, PA_READ, task.name, std::strlen(task.name), &dSfinfo::RunTask, &task,
-                      sizeof(task));
+  io->RequestPathTask(this, 0, PA_READ, task.name, strnlen(task.name, sizeof(task.name)),
+                      &dSfinfo::RunTask, &task, sizeof(task));
 }
 
 // ─── the background half ──────────────────────────────────────────────────────
@@ -225,8 +226,12 @@ bool dSfinfo::RunTask(char* args, std::size_t argBytes, const char* path) {
   task.rate = static_cast<float>(rate);
   task.lengthMs =
       static_cast<float>(static_cast<double>(frames) * 1000.0 / static_cast<double>(rate));
-  const char* type = SampleType(file.handle.format(), task.bits);
-  std::strncpy(task.type, type, sizeof(task.type) - 1);
+  // Always terminated: the copy stops one short of the record's capacity.
+  const std::string_view type = SampleType(file.handle.format(), task.bits);
+  const std::size_t typeLength =
+      type.size() < sizeof(task.type) ? type.size() : sizeof(task.type) - 1;
+  std::memcpy(task.type, type.data(), typeLength);
+  task.type[typeLength] = '\0';
 
   std::memcpy(args, &task, sizeof(task));
   return true;

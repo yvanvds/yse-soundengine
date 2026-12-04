@@ -39,10 +39,12 @@
 #include <vector>
 
 #include "support/capilowcov_offline.hpp"
+#include "support/guarded_bytes.hpp"
 
 // Engine-side only for #953's test: a C++ oscHandler that throws, installed on
 // the engine patcher behind a C handle. No C host can write one.
 #include "c_api/yse_c_internal.hpp"
+#include "patcher/io/fileScheduler.h"
 #include "patcher/patcher.hpp"
 
 #include "yse_c/yse_channel.h"
@@ -2238,6 +2240,38 @@ TEST_SUITE("capilowcov") {
     CHECK(yse_patcher_set_path_resolver(nullptr, &AsyncHost::record, &host, 0) ==
           YSE_ERR_INVALID_HANDLE);
     CHECK(yse_patcher_resolve_reply(0, "/x") == YSE_ERR_INVALID_ARGUMENT);
+  }
+
+  TEST_CASE("c-api patcher: an unterminated reply path is refused, not read past (#1323)") {
+    // The FFI caller's string is not trusted to end. The engine carries at
+    // most PATH_CAPACITY bytes, so the reply reads no further than that: a
+    // full PATH_CAPACITY of path characters with no terminator, sitting right
+    // before an inaccessible page, is refused. An unbounded scan faults here.
+    constexpr std::size_t cap = YSE::PATCHER::fileScheduler::PATH_CAPACITY;
+    const TestHelpers::GuardedBytes unterminated(cap, 'x');
+    REQUIRE(unterminated.data() != nullptr);
+
+    // No request waiting: still refused without the over-read.
+    CHECK(yse_patcher_resolve_reply(0, unterminated.data()) == YSE_ERR_INVALID_ARGUMENT);
+
+    // A waiting request: refused as over-long, and it says so.
+    REQUIRE(capilowcov::ensureOffline());
+    YsePatcher* p = yse_patcher_create();
+    REQUIRE(p != nullptr);
+    AsyncHost host;
+    REQUIRE(yse_patcher_set_path_resolver(p, &AsyncHost::record, &host, 0) == YSE_OK);
+    REQUIRE(yse_patcher_init(p, 1) == YSE_OK);
+    YsePHandle* coll = yse_patcher_create_object(p, ".coll", nullptr);
+    REQUIRE(coll != nullptr);
+    yse_phandle_set_list(coll, 0, "read songs.txt");
+    REQUIRE(host.waitFor(1));
+    CHECK(yse_patcher_resolve_reply(host.last().id, unterminated.data()) ==
+          YSE_ERR_INVALID_ARGUMENT);
+    CHECK(std::string(yse_last_error()).find("refused") != std::string::npos);
+    // Answered by the refusal: nothing is waiting any more.
+    CHECK(yse_patcher_resolve_reply(host.last().id, "/nowhere/songs.txt") ==
+          YSE_ERR_INVALID_ARGUMENT);
+    yse_patcher_destroy(p);
   }
 
 } // TEST_SUITE("capilowcov")
