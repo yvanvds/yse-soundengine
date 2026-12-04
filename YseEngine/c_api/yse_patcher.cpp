@@ -154,18 +154,23 @@ namespace {
         return;
       }
       // One block: the name, then the object type. Freeing the name releases
-      // both.
+      // both. The name is a scheduler slot's path and the type a literal, so
+      // both end within PATH_CAPACITY; each read stops there regardless, and
+      // each copy is terminated here rather than trusted to carry one.
+      constexpr size_t cap = YSE::PATCHER::fileScheduler::PATH_CAPACITY;
       const char* type = request.objectType != nullptr ? request.objectType : "";
-      const size_t nameSize = std::strlen(request.name) + 1;
-      const size_t typeSize = std::strlen(type) + 1;
-      auto* block = static_cast<char*>(std::malloc(nameSize + typeSize));
+      const size_t nameLength = strnlen(request.name, cap - 1);
+      const size_t typeLength = strnlen(type, cap - 1);
+      auto* block = static_cast<char*>(std::malloc(nameLength + 1 + typeLength + 1));
       if (block == nullptr) {
         YSE::patcher::ResolveReply(request.id, nullptr);
         return;
       }
-      std::memcpy(block, request.name, nameSize);
-      char* objectType = block + nameSize;
-      std::memcpy(objectType, type, typeSize);
+      std::memcpy(block, request.name, nameLength);
+      block[nameLength] = '\0';
+      char* objectType = block + nameLength + 1;
+      std::memcpy(objectType, type, typeLength);
+      objectType[typeLength] = '\0';
       cb(user, self, request.id, block, static_cast<YsePathAccess>(request.access), objectType,
          request.objectId);
     }
@@ -574,9 +579,12 @@ YSE_C_API YseStatus yse_patcher_set_path_resolver(YsePatcher* p, YsePatcherPathR
 YSE_C_API YseStatus yse_patcher_resolve_reply(unsigned int request_id, const char* path) {
   return yse_c::guard("yse_patcher_resolve_reply", YSE_ERR_EXCEPTION, [&] {
     // A path the engine cannot carry still answers the request — as a
-    // refusal, so the object fails now rather than at the timeout.
+    // refusal, so the object fails now rather than at the timeout. The scan
+    // stops at PATH_CAPACITY: a host string that is longer, or that never
+    // terminates, is refused without being read past what the engine takes.
     const bool usable = path != nullptr && path[0] != '\0' &&
-                        std::strlen(path) < YSE::PATCHER::fileScheduler::PATH_CAPACITY;
+                        strnlen(path, YSE::PATCHER::fileScheduler::PATH_CAPACITY) <
+                            YSE::PATCHER::fileScheduler::PATH_CAPACITY;
     const bool waiting = YSE::patcher::ResolveReply(request_id, usable ? path : nullptr);
     if (!waiting) {
       yse_c::set_last_error("yse_patcher_resolve_reply: no request " + std::to_string(request_id) +

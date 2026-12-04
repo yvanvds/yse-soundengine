@@ -6,6 +6,7 @@
 #include <cstddef>
 #include <cstdio>
 #include <cstring>
+#include <string_view>
 #include <type_traits>
 
 using namespace YSE::PATCHER;
@@ -56,9 +57,9 @@ namespace {
     return true;
   }
 
-  bool Is(const std::string& text, std::size_t begin, std::size_t length, const char* word) {
-    const std::size_t n = std::strlen(word);
-    return length == n && text.compare(begin, n, word) == 0;
+  // `word` is a literal: its length is known at compile time, no scan.
+  bool Is(const std::string& text, std::size_t begin, std::size_t length, std::string_view word) {
+    return length == word.size() && text.compare(begin, word.size(), word) == 0;
   }
 
 } // namespace
@@ -170,7 +171,8 @@ bool dPolybuffer::Submit(polyTask& task, int tag, const char* path, PATH_ACCESS 
   if (io == nullptr) return false;
   task.head.setId = setId;
   const bool sent = path != nullptr
-                        ? io->RequestPathTask(this, tag, access, path, std::strlen(path),
+                        ? io->RequestPathTask(this, tag, access, path,
+                                              strnlen(path, fileScheduler::PATH_CAPACITY),
                                               &dPolybuffer::RunPathTask, &task, sizeof(task))
                         : io->RequestTask(this, tag, &dPolybuffer::RunTask, &task, sizeof(task));
   if (!sent) dropped.fetch_add(1, std::memory_order_relaxed);
@@ -198,7 +200,7 @@ MESSAGES() {
   if (!NextWord(message, at, begin, length)) return;
   const std::size_t wordBegin = begin;
   const std::size_t wordLength = length;
-  auto word = [&](const char* w) { return Is(message, wordBegin, wordLength, w); };
+  auto word = [&](std::string_view w) { return Is(message, wordBegin, wordLength, w); };
 
   polyTask& task = *request;
   task.head = polyTask::header();

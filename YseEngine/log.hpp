@@ -32,9 +32,23 @@ namespace YSE {
    *  of the call — so a handler must not log back into ``YSE::Log()``, and
    *  should hand anything slow to a thread of its own rather than block here.
    *
-   *  A message is always a single line: control characters in it (a line
-   *  break in a file name, say) arrive as visible backslash escapes, so text
-   *  from outside the engine cannot forge extra log lines (issue #1316).
+   *  A message is plain text, a single line, and valid UTF-8 (issues #1316,
+   *  #1325), so text from outside the engine, such as a file name or a patch
+   *  string, cannot forge extra log lines or display as something it is not:
+   *
+   *  - C0 control characters and DEL arrive as visible backslash escapes:
+   *    ``\n``, ``\r`` and ``\t`` by name, the rest as ``\xHH``.
+   *  - Bytes that are not well-formed UTF-8 arrive as ``\xHH``, one per byte.
+   *  - C1 controls (U+0080 to U+009F, including NEL), the line and paragraph
+   *    separators U+2028 and U+2029, and the bidirectional controls (U+061C,
+   *    U+200E, U+200F, U+202A to U+202E, U+2066 to U+2069) arrive as
+   *    ``\u{XXXX}``.
+   *  - All other text, including non-ASCII such as an accented file name,
+   *    arrives unchanged. Backslashes are not doubled, so the escapes are a
+   *    display safeguard, not a reversible encoding.
+   *
+   *  The message is not escaped for any markup language. A host that renders
+   *  it as HTML, rich text or another markup must escape it itself.
    */
   class API logHandler {
   public:

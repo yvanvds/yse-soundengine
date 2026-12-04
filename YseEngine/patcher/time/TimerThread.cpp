@@ -182,34 +182,42 @@ bool timerThread::ClearTimer(timerThread::timerID id) {
 }
 
 void timerThread::Clear() {
-  ScopedLock lock(sync);
-  // Asked once, before the sweep: the answer cannot change under us, and the
-  // loop below has to know it on every round.
-  const bool self = onWorkerThread();
   bool swept = false;
 
-  for (;;) {
-    // Restarted from the front each round rather than carried across: a
-    // destroyImpl that waits out an in-flight callback releases the lock, so an
-    // iterator kept over it means nothing.
-    auto i = active.begin();
-    // On the worker, the timer being retired from inside its own callback is
-    // erased when that callback returns — which is after this sweep. Skipping
-    // it is the only way out of a loop that would otherwise spin on a map only
-    // this thread can empty, and it is not a timer left running: it is already
-    // cancelled and will not tick again (issue #722).
-    while (self && i != active.end() && i->second.cancelled)
-      ++i;
-    if (i == active.end()) break;
-    destroyImpl(lock, i, false);
-    swept = true;
+  // The locked sweep gets its own scope so RAII releases the mutex at the
+  // closing brace, before the notify below, rather than an explicit unlock()
+  // that leaves this function's lock/unlock counts unbalanced (cpp:S8473,
+  // issue #1324). destroyImpl is called with notify == false, so it never
+  // hands the lock back released: a wait for an in-flight callback re-acquires
+  // it before returning, and the lock is held on every path to the brace.
+  {
+    ScopedLock lock(sync);
+    // Asked once, before the sweep: the answer cannot change under us, and the
+    // loop below has to know it on every round.
+    const bool self = onWorkerThread();
+
+    for (;;) {
+      // Restarted from the front each round rather than carried across: a
+      // destroyImpl that waits out an in-flight callback releases the lock, so
+      // an iterator kept over it means nothing.
+      auto i = active.begin();
+      // On the worker, the timer being retired from inside its own callback is
+      // erased when that callback returns — which is after this sweep. Skipping
+      // it is the only way out of a loop that would otherwise spin on a map
+      // only this thread can empty, and it is not a timer left running: it is
+      // already cancelled and will not tick again (issue #722).
+      while (self && i != active.end() && i->second.cancelled)
+        ++i;
+      if (i == active.end()) break;
+      destroyImpl(lock, i, false);
+      swept = true;
+    }
   }
 
   // One wake-up for the whole sweep, once the lock is released. The old loop
   // asked destroyImpl to notify on whichever entry happened to leave a single
   // item in the queue, and destroyImpl returns *unlocked* when it does — so the
   // `while (!active.empty())` that followed read the map without the lock.
-  lock.unlock();
   if (swept) wakeUp.notify_all();
 }
 

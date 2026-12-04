@@ -3,6 +3,7 @@
 #include "../../dsp/sampling/sampleBuffer.hpp"
 #include <cstdio>
 #include <cstring>
+#include <string_view>
 #include <type_traits>
 
 using namespace YSE::PATCHER;
@@ -148,8 +149,8 @@ MESSAGES() {
       at++;
     return at - begin;
   };
-  auto is = [&](std::size_t begin, std::size_t n, const char* expected) {
-    return n == std::strlen(expected) && std::memcmp(text + begin, expected, n) == 0;
+  auto is = [&](std::size_t begin, std::size_t n, std::string_view expected) {
+    return n == expected.size() && std::memcmp(text + begin, expected.data(), n) == 0;
   };
 
   std::size_t begin = 0;

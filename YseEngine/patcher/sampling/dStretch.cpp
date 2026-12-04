@@ -679,11 +679,13 @@ void dStretch::Request() {
   std::memcpy(task.name, name, sizeof(task.name));
   std::memcpy(task.clock, clock, sizeof(task.clock));
   if (dictName[0] != '\0') {
-    // Scope and name: both bounded, so the address always fits.
-    const std::size_t scopeLength = std::strlen(scope);
-    const std::size_t nameLength = std::strlen(dictName);
+    // Scope and name: each read within its own field, one short of it, so
+    // the address and its terminator always fit `task.dict`.
+    const std::size_t scopeLength = strnlen(scope, sizeof(scope) - 1);
+    const std::size_t nameLength = strnlen(dictName, sizeof(dictName) - 1);
     std::memcpy(task.dict, scope, scopeLength);
-    std::memcpy(task.dict + scopeLength, dictName, nameLength + 1);
+    std::memcpy(task.dict + scopeLength, dictName, nameLength);
+    task.dict[scopeLength + nameLength] = '\0';
     task.dictNameAt = static_cast<std::uint16_t>(scopeLength);
   }
   if (!io->RequestTask(this, 0, &dStretch::RunTask, &task, sizeof(task)))

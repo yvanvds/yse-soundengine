@@ -315,7 +315,8 @@ YSE_C_API YseStatus yse_patcher_set_path_resolver(YsePatcher* p, YsePatcherPathR
    YSE_ERR_INVALID_ARGUMENT, reason in yse_last_error(), when no request is
    waiting under `request_id` — it was answered already, timed out, or its
    patcher is gone — and when `path` is empty or 512 bytes or longer, which
-   refuses the request. */
+   refuses the request. At most 512 bytes of `path` are read, so a string
+   that has not ended by then is refused, not read past. */
 YSE_C_API YseStatus yse_patcher_resolve_reply(unsigned int request_id, const char* path);
 
 /* ─── handle accessors ───────────────────────────────────────────── */

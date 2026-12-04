@@ -3,6 +3,7 @@
 #include "../pSelector.h"
 #include <cstring>
 #include <memory>
+#include <string_view>
 #include <type_traits>
 
 using namespace YSE::PATCHER;
@@ -37,9 +38,9 @@ namespace {
     return count;
   }
 
-  bool Is(const token& t, const char* word) {
-    const std::size_t n = std::strlen(word);
-    return t.length == n && std::memcmp(t.text, word, n) == 0;
+  // `word` is a literal: its length is known at compile time, no scan.
+  bool Is(const token& t, std::string_view word) {
+    return t.length == word.size() && std::memcmp(t.text, word.data(), word.size()) == 0;
   }
 
   bool Number(const token& t, float& out) {

@@ -3,6 +3,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstring>
+#include <string_view>
 #include "../pListArgs.h"
 #include "../pSelector.h"
 
@@ -26,9 +27,9 @@ namespace YSE {
       }
 
       /** @brief Whether [begin, end) of @p text is @p word. */
-      inline bool Is(const char* text, std::size_t begin, std::size_t end, const char* word) {
-        const std::size_t n = std::strlen(word);
-        return end - begin == n && std::strncmp(text + begin, word, n) == 0;
+      inline bool Is(const char* text, std::size_t begin, std::size_t end, std::string_view word) {
+        return end - begin == word.size() &&
+               std::memcmp(text + begin, word.data(), word.size()) == 0;
       }
 
       /** @brief The word at [begin, end) as a finite number. */

@@ -94,6 +94,30 @@ namespace YSE {
     logImplementation& LogImpl();
 
     /**
+     *  The text as one line of plain, valid, visually honest UTF-8, built into
+     *  a new string by a single pass over the raw one (issues #1316, #1325).
+     *  A file name or patch string carrying a line break would otherwise forge
+     *  extra lines in the log file or in a host's log view (cppsecurity:S5145).
+     *
+     *  - C0 controls and DEL: `\n`, `\r` and `\t` by name, the rest as `\xHH`.
+     *  - Bytes that are not part of well-formed UTF-8: `\xHH`, one byte at a
+     *    time, so a raw 0x9B (8-bit CSI) or a truncated sequence cannot
+     *    desynchronise the decoder of whoever reads the line.
+     *  - C1 controls (NEL among them), U+2028, U+2029 and the bidi controls:
+     *    `\u{XXXX}`.
+     *  - Everything else, printable ASCII and valid UTF-8 text such as an
+     *    accented file name, comes out unchanged.
+     *
+     *  `logMessage()` applies it to every line, so every sink is covered. A
+     *  call site that formats untrusted text (a file name, a patch's path) into
+     *  a message may apply it too, at the point of formatting: the output is
+     *  a fixed point, so sanitizing twice changes nothing.
+     *
+     *  Allocates, so it may throw `std::bad_alloc`. Never on the audio thread.
+     */
+    std::string SanitizeLogText(const std::string& text);
+
+    /**
      *  Exception-safe log entry point for destructors and other noexcept
      *  contexts (issue #433). This is the only form of logging a destructor
      *  may use.

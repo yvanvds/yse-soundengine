@@ -4,6 +4,7 @@
 #include <cstddef>
 #include <memory>
 #include <string>
+#include <string_view>
 #include "../../dsp/routing/signalBus.hpp"
 
 namespace YSE {
@@ -60,7 +61,7 @@ namespace YSE {
       bool TakePending();
 
       /** @brief True when @p message's first word is @p word. */
-      static bool FirstWordIs(const std::string& message, const char* word);
+      static bool FirstWordIs(const std::string& message, std::string_view word);
 
     private:
       std::string current;

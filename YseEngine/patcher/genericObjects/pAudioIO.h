@@ -2,6 +2,7 @@
 #include <atomic>
 #include <memory>
 #include <string>
+#include <string_view>
 #include <vector>
 #include "../pObject.h"
 
@@ -92,7 +93,7 @@ namespace YSE {
       static bool NextToken(const std::string& text, std::size_t from, std::size_t& begin,
                             std::size_t& end);
       static bool TokenIs(const std::string& text, std::size_t begin, std::size_t end,
-                          const char* word);
+                          std::string_view word);
 
       int defaultChannels;
       std::vector<std::string> creationArgs;

@@ -285,7 +285,9 @@ bool dSfrecord::Submit(sfTask& task, bool resolve) {
   // A start waits for an open: counted before it can complete.
   const bool counted = task.op == SF_OP::OPEN;
   if (counted) inFlight.fetch_add(1, std::memory_order_acq_rel);
-  const std::size_t length = std::strlen(task.name);
+  // Bounded by the record's capacity: an unterminated name reads as
+  // over-long, which the scheduler refuses.
+  const std::size_t length = strnlen(task.name, sizeof(task.name));
   const bool ok = resolve && length > 0
                       ? io->RequestPathTask(this, tag, PA_WRITE, task.name, length,
                                             &dSfrecord::RunPathTask, &task, sizeof(task))

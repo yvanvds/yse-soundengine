@@ -2,6 +2,7 @@
 #include "yse_c_internal.hpp"
 
 #include "../log.hpp"
+#include "../implementations/logImplementation.h"
 #include "../headers/enums.hpp"
 
 #include <atomic>
@@ -14,12 +15,12 @@ namespace {
     return reinterpret_cast<YSE::log*>(l);
   }
 
-  size_t copy_string(const char* src, char* buf, size_t cap) {
-    if (!src) src = "";
-    const size_t n_full = std::strlen(src);
+  // The full length comes from the string itself, not a scan for its end.
+  size_t copy_string(const std::string& src, char* buf, size_t cap) {
+    const size_t n_full = src.size();
     if (buf != nullptr && cap > 0) {
       const size_t n = n_full < cap - 1 ? n_full : cap - 1;
-      std::memcpy(buf, src, n);
+      std::memcpy(buf, src.data(), n);
       buf[n] = '\0';
     }
     return n_full;
@@ -144,7 +145,9 @@ YSE_C_API size_t yse_log_get_logfile(YseLog* log, char* buf, size_t cap) {
     if (buf && cap > 0) buf[0] = '\0';
     return 0;
   }
-  return copy_string(to_cpp(log)->getLogfile(), buf, cap);
+  // YSE::log::getLogfile() is this string's c_str(); the string itself
+  // carries its length. It is set from a C string, so the two agree.
+  return copy_string(YSE::INTERNAL::LogImpl().getLogfile(), buf, cap);
 }
 
 YSE_C_API void yse_log_free_message(char* msg) {
