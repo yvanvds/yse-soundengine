@@ -698,12 +698,16 @@ void fileStreamPlayer::Render(stream* s, UInt length, bool withPosition) {
     }
   }
 
-  const UInt outputs = outs.channels();
+  // Open() refuses a file without channels, so a stream has at least one;
+  // a stream without them would add nothing rather than take the repeat's
+  // modulo by 0 (issue #1313). Tested once a block, not per channel.
+  const UInt sources = s->fileChannels;
+  const UInt outputs = sources == 0 ? 0 : outs.channels();
   for (UInt k = 0; k < outputs; ++k) {
     UInt source = k;
-    if (source >= s->fileChannels) {
+    if (source >= sources) {
       if (!repeating) continue;
-      source = k % s->fileChannels;
+      source = k % sources;
     }
     const Flt* in = s->scratch[source].getPtr();
     Flt* out = outs.out(k).getPtr();

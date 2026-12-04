@@ -1,5 +1,6 @@
 #include "bitwise.hpp"
 
+#include <cmath>
 #include <cstring>
 
 namespace {
@@ -33,7 +34,7 @@ namespace {
   // Toward zero, saturating at the Int range; NaN is 0. A plain cast of an
   // out-of-range float to int is undefined behaviour.
   inline Int ToInteger(Flt value) {
-    if (value != value) return 0;
+    if (std::isnan(value)) return 0;
     if (value >= 2147483647.f) return 2147483647;
     if (value <= -2147483648.f) return -2147483647 - 1;
     return static_cast<Int>(value);
