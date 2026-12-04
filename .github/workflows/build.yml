@@ -181,6 +181,31 @@ jobs:
         # keep their release gate. Only the upload has nowhere to go.
         #
         # PR events need no guard here: the job-level `if` skips every PR.
+        #
+        # The step waits for the quality gate on pushes to `dev` (#1317). The
+        # scan action does not wait unless told to, so the step went green as
+        # soon as the report uploaded, whatever the gate said. The gate went red
+        # at the 3.0.1 analysis (2026-10-11) and stayed red for seven weeks
+        # without anyone noticing (#1310). With sonar.qualitygate.wait the
+        # scanner polls SonarCloud until the background task is processed and
+        # fails the step when the gate is red, so a red `Build and analyze` on
+        # `dev` now also means "the gate failed on this merge".
+        #
+        # The job still doesn't run on PRs into `dev`, so a red gate surfaces
+        # after the merge, like the other findings this job reports. It does
+        # block the next dev -> master release PR, because `master` protection
+        # requires this check. That is intended: don't ship on a red gate.
+        #
+        # The wait is limited to push events. The one PR this step can see is
+        # a non-dev branch into `master` (see the job-level `if`). The free plan
+        # leaves non-main branches unanalysed (#429), so that PR's gate may
+        # never be computed. Its result is left as it was rather than adding a
+        # wait that could fail for that reason alone.
+        #
+        # The timeout is 600 s, twice the scanner's 300 s default. It covers
+        # the time SonarCloud takes to process the CFamily report, not the scan
+        # itself. Even in the worst case it stays well inside the job's 105-min
+        # cap above.
         if: ${{ !(github.event_name == 'push' && github.ref_name == 'master') }}
         uses: SonarSource/sonarqube-scan-action@22918119ff8e1ca75a623e15c8296b6ea4fbe28f # v8.2.1
         env:
@@ -189,6 +214,8 @@ jobs:
           args: >
             --define "sonar.projectVersion=${{ steps.version.outputs.version }}"
             --define "sonar.cfamily.compile-commands=${{ env.BUILD_WRAPPER_OUT_DIR }}/compile_commands.json"
+            --define "sonar.qualitygate.wait=${{ github.event_name == 'push' }}"
+            --define "sonar.qualitygate.timeout=600"
 
   build-gcc:
     # The plain GCC signal on PRs (#1269). Every other PR job builds with clang,
