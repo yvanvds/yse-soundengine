@@ -28,6 +28,7 @@
 #include <atomic>
 #include <chrono>
 #include <cstddef>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <iterator>
@@ -118,7 +119,9 @@ namespace {
   // and read after WaitIdle has joined it.
   std::string gTaskPath;
   bool gTaskGotNull = false;
+  int gTaskCalls = 0;
   bool RecordPathTask(char*, std::size_t, const char* path) {
+    gTaskCalls++;
     gTaskGotNull = path == nullptr;
     gTaskPath = path != nullptr ? path : "";
     return true;
@@ -440,10 +443,11 @@ TEST_SUITE("patcher") {
     CHECK(io.PendingCount() == 0);
 
     // Without a resolver nothing is asked, and the task is told so with a null
-    // path: it opens the name it carries, as before #1255.
+    // path: it opens the name it carries, as before #1255. (A read: an
+    // absolute write is refused without a resolver since #1321.)
     io.SetResolver(nullptr, 0);
     CHECK_FALSE(io.HasResolver());
-    REQUIRE(io.RequestPathTask(&target, 0, YSE::PA_WRITE, absolute.c_str(), absolute.size(),
+    REQUIRE(io.RequestPathTask(&target, 0, YSE::PA_READ, absolute.c_str(), absolute.size(),
                                &RecordPathTask, nullptr, 0));
     io.WaitIdle();
     CHECK(resolver.count() == 1);
@@ -680,5 +684,91 @@ TEST_SUITE("patcher") {
     std::error_code ec;
     std::filesystem::remove(mapped, ec);
     std::filesystem::remove(absolute, ec);
+  }
+
+  // ─── unresolved sound-file writes are confined too (issue #1321) ───────────
+  //
+  // ~sfrecord's open and ~buffer's and ~polybuffer's write are path tasks, not
+  // WRITE requests. Without a resolver a PA_WRITE task gets the same check, in
+  // the scheduler, before the task runs: refused, the task is never called.
+
+  TEST_CASE("fileScheduler: without a resolver, a write task outside the working directory is "
+            "refused (#1321)") {
+    const TestHelpers::ScopedWorkingDirectory cwd("yse_confine_task_1321");
+    std::filesystem::create_directories("songs");
+    const std::string absolute = TempFile("yse_confine_task_abs_1321.wav");
+    fileScheduler io;
+    Target target;
+
+    const std::vector<std::string> refused = {
+        absolute,
+        "../escape_1321.wav",
+        "songs/../../escape_1321.wav",
+#ifdef _WIN32
+        "C:drive_1321.wav",
+        "\\rooted_1321.wav",
+        "\\\\server\\share\\unc_1321.wav",
+#endif
+        ".",
+        "songs/..",
+    };
+    for (const std::string& name : refused) {
+      CAPTURE(name);
+      gTaskCalls = 0;
+      REQUIRE(io.RequestPathTask(&target, 0, YSE::PA_WRITE, name.c_str(), name.size(),
+                                 &RecordPathTask, nullptr, 0));
+      io.WaitIdle();
+      CHECK(gTaskCalls == 0);
+      io.DeliverComplete(nullptr, YSE::T_GUI);
+      CHECK(io.PendingCount() == 0);
+    }
+
+    // Inside the working directory the task runs and opens its own name.
+    for (const char* name : {"take_1321.wav", "songs/take_1321.wav", "./songs/../take_1321.wav"}) {
+      CAPTURE(name);
+      gTaskCalls = 0;
+      gTaskGotNull = false;
+      REQUIRE(io.RequestPathTask(&target, 0, YSE::PA_WRITE, name, std::strlen(name),
+                                 &RecordPathTask, nullptr, 0));
+      io.WaitIdle();
+      CHECK(gTaskCalls == 1);
+      CHECK(gTaskGotNull);
+      io.DeliverComplete(nullptr, YSE::T_GUI);
+    }
+
+    // Reads are not confined: an absolute read task still runs.
+    gTaskCalls = 0;
+    REQUIRE(io.RequestPathTask(&target, 0, YSE::PA_READ, absolute.c_str(), absolute.size(),
+                               &RecordPathTask, nullptr, 0));
+    io.WaitIdle();
+    CHECK(gTaskCalls == 1);
+    io.DeliverComplete(nullptr, YSE::T_GUI);
+  }
+
+  TEST_CASE("fileScheduler: with a resolver, a write task goes where the host says (#1321)") {
+    // The host owns the policy: a name that climbs out is asked about, and the
+    // task gets the answer, absolute or not.
+    const std::string mapped = TempFile("yse_confine_task_resolved_1321.wav");
+    fileScheduler io;
+    RecordingResolver resolver;
+    resolver.answerInline = mapped;
+    io.SetResolver(&resolver, 0);
+    Target target;
+
+    for (const std::string& name : {std::string("../../escape_1321.wav"), mapped}) {
+      CAPTURE(name);
+      gTaskCalls = 0;
+      gTaskPath.clear();
+      REQUIRE(io.RequestPathTask(&target, 0, YSE::PA_WRITE, name.c_str(), name.size(),
+                                 &RecordPathTask, nullptr, 0));
+      io.WaitIdle();
+      CHECK(resolver.last().name == name);
+      CHECK(resolver.last().access == YSE::PA_WRITE);
+      CHECK(gTaskCalls == 1);
+      CHECK(gTaskPath == mapped);
+      io.DeliverComplete(nullptr, YSE::T_GUI);
+    }
+    CHECK(resolver.count() == 2);
+    io.SetResolver(nullptr, 0);
   }
 }

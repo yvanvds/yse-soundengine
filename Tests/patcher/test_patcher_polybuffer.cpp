@@ -10,6 +10,7 @@
 // file k's sample n is 100 k + n.
 
 #include <doctest/doctest.h>
+#include <cstdint>
 #include <filesystem>
 #include <memory>
 #include <mutex>
@@ -28,6 +29,8 @@
 #include "patcher/sampling/dPolybuffer.h"
 #include "support/alloc_probe.hpp"
 #include "support/audio_helpers.hpp"
+#include "support/scoped_cwd.hpp"
+#include "support/work_file.hpp"
 #include "sinks.hpp"
 
 using TestHelpers::ScopedSampleRate;
@@ -42,6 +45,9 @@ namespace {
 
   namespace fs = std::filesystem;
 
+  // A folder in the system temp directory, for files the tests read and for a
+  // host resolver's answers. Without a resolver a write is confined to the
+  // working directory (issue #1321): those tests use TestHelpers::WorkFolder.
   struct TempFolder {
     fs::path path;
     explicit TempFolder(const char* name) : path(fs::temp_directory_path() / name) {
@@ -282,7 +288,7 @@ TEST_SUITE("patcher") {
                                                             "folder_1139.2 tom9",
                                                             "folder_1139.3 tom10", "done"});
 
-    TempFolder out("yse_pb_folder_out_1139");
+    TestHelpers::WorkFolder out("yse_pb_folder_out_1139");
     r.Message("writetofolder " + out.str());
     r.Settle();
     CHECK(r.done.bangCount == 2);
@@ -351,6 +357,58 @@ TEST_SUITE("patcher") {
     CHECK(r.info.lines.empty());
     CHECK(r.Set().buffer(1)->version() == version);
     CHECK(r.p.FileIO()->Dropped() == 0);
+  }
+
+  TEST_CASE("~polybuffer: without a resolver, a write outside the working directory is refused "
+            "(#1321)") {
+    ScopedSampleRate rate(1000);
+    const TestHelpers::ScopedWorkingDirectory cwd("yse_pb_confine_1321");
+    const fs::path escape = cwd.path().parent_path() / "yse_pb_escape_1321";
+    const fs::path absolute = fs::temp_directory_path() / "yse_pb_absolute_1321";
+    const fs::path escapeFile = escape.string() + ".wav";
+    const fs::path absoluteFile = absolute.string() + ".wav";
+    std::error_code ec;
+    for (const fs::path& p : {escape, absolute, escapeFile, absoluteFile})
+      fs::remove_all(p, ec);
+    fs::create_directories("takes");
+    Rig r("confine_1321");
+    r.Message("appendempty 4");
+    r.Settle();
+    REQUIRE(r.Set().count() == 1);
+    const int bangs = r.done.bangCount;
+
+    std::uint64_t failures = 0;
+    for (const std::string& message :
+         {"send 1 write " + absoluteFile.string(),
+          std::string("send 1 writewave ../yse_pb_escape_1321.wav"),
+          "writetofolder " + absolute.string(), std::string("writetofolder ../yse_pb_escape_1321"),
+          std::string("writetofolder takes/../../yse_pb_escape_1321"),
+          // The working directory itself: writetofolder names a sub-folder.
+          std::string("writetofolder .")}) {
+      CAPTURE(message);
+      r.Message(message);
+      r.Settle();
+      CHECK(r.poly->FailedTasks() == ++failures);
+      CHECK(r.done.bangCount == bangs);
+    }
+    for (const fs::path& p : {escape, absolute, escapeFile, absoluteFile}) {
+      CAPTURE(p.string());
+      CHECK_FALSE(fs::exists(p));
+    }
+    for (const auto& entry : fs::directory_iterator(cwd.path())) {
+      CAPTURE(entry.path().string());
+      CHECK(entry.path().extension() != ".wav");
+    }
+
+    // Names inside the working directory, sub-folders included, are written.
+    r.Message("send 1 write takes/one_1321.wav");
+    r.Message("writetofolder takes/kit_1321");
+    r.Settle();
+    CHECK(r.poly->FailedTasks() == failures);
+    CHECK(r.done.bangCount == bangs + 2);
+    CHECK(fs::exists(cwd.path() / "takes" / "one_1321.wav"));
+    CHECK(fs::is_directory(cwd.path() / "takes" / "kit_1321"));
+    CHECK_FALSE(fs::is_empty(cwd.path() / "takes" / "kit_1321"));
   }
 
   TEST_CASE("~polybuffer: failures and unknown messages (#1139)") {

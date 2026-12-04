@@ -155,9 +155,13 @@ resolver installed, the engine applies no rules of its own. The host answers
 for every name, relative or absolute, read or written, and the engine opens
 exactly what the host answers.
 
-Without a resolver, the engine applies a fixed rule to the ``write``
-messages of the objects on this page, ``~seq`` and ``~capture``. A write
-truncates the file it names, so it is **confined** to the working directory:
+Without a resolver, the engine applies a fixed rule to every file a patch
+writes: the ``write`` messages of the objects on this page, ``~seq`` and
+``~capture``, the sound files that ``~buffer`` and ``~polybuffer`` write
+(``write`` and its typed forms, ``~polybuffer``'s ``send`` of one, and its
+``writetofolder``), and those ``~sfrecord`` records into (``open``, and
+``start`` with a file). A write truncates the file it names, so it is
+**confined** to the working directory:
 
 - An absolute path is refused, and so is any path with a root. On Windows
   that includes a drive (``C:notes.txt``), a path that starts with a
@@ -166,16 +170,20 @@ truncates the file it names, so it is **confined** to the working directory:
   ``songs/../notes.txt`` stays inside and is allowed, ``../notes.txt`` is
   refused.
 - A relative path inside the working directory, sub-folders included, is
-  written as before.
+  written as before. A name that is the working directory itself, such as
+  ``.``, is refused, so ``writetofolder`` names a sub-folder.
 
 The check is made on the name, so a symbolic link that the user placed inside
 the working directory is still followed. A patch cannot create one.
 
 Reads are not confined. A patch may read a file by absolute path or through
 ``..``, so patches that load data from a fixed place keep working. A host that
-wants to limit reads too installs a resolver. The sound files that ``~buffer``
-and ``~polybuffer`` write and that ``~sfrecord`` records into are not confined
-yet either. Without a resolver, they open the name as the patch gives it.
+wants to limit reads too installs a resolver.
+
+A refused sound-file write fails the way the object's other failed writes do:
+``~sfrecord`` opens no file, so a ``1`` that follows records nothing, and
+``~buffer`` and ``~polybuffer`` count the failure and do not bang. The
+warning described under *When something goes wrong* is logged for these too.
 
 When something goes wrong
 -------------------------

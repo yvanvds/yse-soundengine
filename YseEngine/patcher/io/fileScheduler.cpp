@@ -78,6 +78,32 @@ namespace {
     return full.string();
   }
 
+  // ConfinedWritePath for a write the host has not resolved, with the refusal
+  // logged: the empty string when it is refused. Every unresolved write goes
+  // through here, a text file's (issue #1315) and a sound file's (issue #1321)
+  // alike. Logged here, on the background pool, rather than by the object: the
+  // delivery runs on the audio thread. The path is the patch's own text; the
+  // log sink escapes control characters in it (issue #1316). Composed in a
+  // fixed buffer and handed to the entry point that cannot throw, so a failing
+  // sink cannot take the pool's worker down with it. Background pool only.
+  std::string ConfineUnresolvedWrite(const char* path) {
+    std::string full;
+    try {
+      full = ConfinedWritePath(path);
+    } catch (...) {
+      full.clear(); // a name std::filesystem cannot take is refused too
+    }
+    if (full.empty()) {
+      char line[fileScheduler::PATH_CAPACITY + 80];
+      std::snprintf(line, sizeof(line),
+                    "patcher: write refused, the path is absolute or leaves the working "
+                    "directory: %s",
+                    path);
+      YSE::INTERNAL::EmitNoThrow(YSE::E_WARNING, line);
+    }
+    return full;
+  }
+
   // ─── the host's path resolver (issue #1255) ────────────────────────────────
 
   // Every live scheduler, so Reply can find the slot a request id belongs to
@@ -293,9 +319,20 @@ void fileScheduler::RunSlot(Entry& e) {
     e.ok = WriteSlot(e);
     break;
   case FILE_OP::TASK:
-    e.ok = e.pathTask != nullptr
-               ? e.pathTask(e.bytes, e.byteCount, e.resolved ? e.resolvedPath : nullptr)
-               : e.task(e.bytes, e.byteCount);
+    if (e.pathTask == nullptr) {
+      e.ok = e.task(e.bytes, e.byteCount);
+    } else if (e.resolved) {
+      e.ok = e.pathTask(e.bytes, e.byteCount, e.resolvedPath);
+    } else {
+      // A task that writes a file the host has not placed (~sfrecord's open,
+      // ~buffer's and ~polybuffer's write) is confined exactly as WriteSlot
+      // confines a text file (issue #1321): refused, it fails like any other
+      // failed write and the task never runs. Allowed, the task opens the name
+      // it carries, which is the name it asked with and the one checked here;
+      // a relative name resolves against the same working directory.
+      e.ok = (e.access != PA_WRITE || !ConfineUnresolvedWrite(e.path).empty()) &&
+             e.pathTask(e.bytes, e.byteCount, nullptr);
+    }
     break;
   }
   e.state.store(STATE_COMPLETE, std::memory_order_release);
@@ -472,30 +509,9 @@ bool fileScheduler::WriteSlot(Entry& e) {
 
   // A resolver's answer is used exactly as given: the host owns the policy
   // (issue #1255). Without one, the write is confined (issue #1315).
-  std::string full;
-  if (e.resolved) {
-    full = e.resolvedPath;
-  } else {
-    try {
-      full = ConfinedWritePath(e.path);
-    } catch (...) {
-      full.clear(); // a name std::filesystem cannot take is refused too
-    }
-    if (full.empty()) {
-      // Logged here, on the background pool, rather than by the object: the
-      // delivery runs on the audio thread. The path is the patch's own text;
-      // the log sink escapes control characters in it (issue #1316). Composed
-      // in a fixed buffer and handed to the entry point that cannot throw, so
-      // a failing sink cannot take the pool's worker down with it.
-      char line[PATH_CAPACITY + 80];
-      std::snprintf(line, sizeof(line),
-                    "patcher: write refused, the path is absolute or leaves the working "
-                    "directory: %s",
-                    e.path);
-      INTERNAL::EmitNoThrow(E_WARNING, line);
-      return false;
-    }
-  }
+  const std::string full =
+      e.resolved ? std::string(e.resolvedPath) : ConfineUnresolvedWrite(e.path);
+  if (full.empty()) return false;
   std::ofstream out(full, std::ios::binary | std::ios::trunc);
   if (!out) return false;
   if (e.byteCount > 0) out.write(e.bytes, (std::streamsize)e.byteCount);

@@ -42,6 +42,12 @@ namespace YSE {
      *  @p path is null when no host path resolver is installed: the task then
      *  uses the name it carries in @p args exactly as it always did. Otherwise
      *  it is the resolver's answer, and the task opens that instead.
+     *
+     *  Without a resolver, a task armed with ``PA_WRITE`` runs only when the
+     *  name it asked with stays inside the working directory, the confinement
+     *  a ``WRITE`` gets (issues #1315, #1321): a name with a root, or one that
+     *  climbs out through ``..``, fails the request without calling the task.
+     *  So the name in @p args must be the one passed to ``RequestPathTask``.
      */
     using filePathTaskFunction = bool (*)(char* args, std::size_t argBytes, const char* path);
 
