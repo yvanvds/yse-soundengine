@@ -291,6 +291,36 @@ TEST_SUITE("patcher") {
     // definition would be the only way; covered by ~poly's own tests).
   }
 
+  TEST_CASE(".polymidiin: an event claiming more values than it holds sends a bounded list "
+            "(#1312)") {
+    // No producer builds such an event today; this stands in for one that
+    // would. `data` holds 7 ints and FormatIntList takes up to 8, so an
+    // unclamped count reads past the event (on the stack here, so ASan sees
+    // it) and sends values that were never set.
+    std::vector<std::string> log;
+    LogSink sink(log, "m");
+    patcherImplementation p(1, nullptr);
+    YSE::pHandle* midi = p.CreateObject(YSE::OBJ::M_POLYMIDIIN, "");
+    REQUIRE(midi != nullptr);
+    Attach(p, midi, 0, sink);
+    YSE::PATCHER::pObject* object = p.GetObjectFromID(midi->GetID());
+
+    YSE::PATCHER::voiceEvent event;
+    for (int i = 0; i < 7; ++i)
+      event.data[i] = i + 1;
+
+    // MPE: master channel, zone, voice and channel, then the bytes from
+    // data[4] — three of them at most, whatever the count claims past 7.
+    event.kind = YSE::PATCHER::voiceEvent::KIND::MPE;
+    event.count = 9;
+    object->DeliverVoiceEvent(event, YSE::T_GUI);
+    // MIDI: the bytes from data[0], at most all 7.
+    event.kind = YSE::PATCHER::voiceEvent::KIND::MIDI;
+    event.count = 12;
+    object->DeliverVoiceEvent(event, YSE::T_GUI);
+    CHECK(log == strings{"m:l:5 6 7", "m:l:1 2 3 4 5 6 7"});
+  }
+
   TEST_CASE(".mpeparse: the mpeevent outlet carries the zone, the voice and the bytes (#756)") {
     std::vector<std::string> log;
     std::vector<std::unique_ptr<LogSink>> taps;

@@ -311,6 +311,18 @@ TEST_SUITE("patcher") {
     CHECK(log.Saw("dbg: zzz"));
     CHECK(log.Saw("...")); // the cut is marked rather than silent
 
+    // And cut at exactly the record's width (#1312): the body runs up to the
+    // ellipsis, which ends the line, so no character of room is lost or
+    // overrun whatever length the name took.
+    const std::size_t width = YSE::INTERNAL::rtLogQueue::kLineCapacity;
+    const std::string cut = "dbg: " + std::string(width - 5 - 3, 'z') + "...";
+    bool exact = false;
+    for (const std::string& line : log.Lines()) {
+      const std::size_t at = line.find("dbg: ");
+      if (at != std::string::npos && line.compare(at, std::string::npos, cut) == 0) exact = true;
+    }
+    CHECK(exact);
+
     for (const std::string& line : log.Lines()) {
       // The record's bound really is a bound. The log line carries the engine's
       // own "(App Message)" tag in front of it, so it is longer than the record

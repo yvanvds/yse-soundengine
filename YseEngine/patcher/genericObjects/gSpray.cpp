@@ -3,6 +3,7 @@
 #include "../math/gExprEval.h"
 #include "../pListArgs.h"
 #include "../pObjectList.hpp"
+#include <algorithm>
 #include <cstddef>
 #include <string>
 
@@ -168,7 +169,10 @@ void gSpray::SendSlot(const Slot& slot, int outlet, YSE::THREAD thread) {
 }
 
 void gSpray::Scatter(const std::string& text, std::size_t at, I64 start, YSE::THREAD thread) {
-  const int count = (int)outputs.size();
+  // ShapePorts() keeps the outlet count at or below MAX_PORTS, which is what
+  // makes `burst` big enough. Said again here (#1312) so the bound on every
+  // index into it is a local fact rather than an invariant held across calls.
+  const int count = (int)std::min(outputs.size(), (std::size_t)MAX_PORTS);
 
   // On the stack, not in a member: a patch that loops an outlet back into the
   // inlet re-enters inside the send loop below, and a shared member buffer would

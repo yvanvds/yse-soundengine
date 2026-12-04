@@ -3,6 +3,7 @@
 // real-time on-ramp.
 #include "gPrint.h"
 
+#include <algorithm>
 #include <cstring>
 
 #include "../../internal/rtLogQueue.h"
@@ -182,9 +183,14 @@ void gPrint::PostRaw(const char* body, std::size_t bodyLength) {
     if (bodyLength > 0) std::memcpy(line + written, body, bodyLength);
     written += bodyLength;
   } else {
-    const std::size_t keep = room - kEllipsisLength;
-    std::memcpy(line + written, body, keep);
-    written += keep;
+    // The kept part of the body ends where the ellipsis starts, a fixed column.
+    // Spelled as that column rather than as `room - kEllipsisLength` (the same
+    // number) so the end of the copy is a constant: an analyzer that loses
+    // `written <= NAME_CAPACITY + 2` through the subtraction cannot then prove the
+    // copy stays inside `line` (#1312).
+    const std::size_t end = YSE::INTERNAL::rtLogQueue::kLineCapacity - kEllipsisLength;
+    std::memcpy(line + written, body, end - written);
+    written = end;
     line[written++] = '.';
     line[written++] = '.';
     line[written++] = '.';
@@ -243,7 +249,11 @@ INT_IN(IntIn) {
   (void)thread;
   char digits[FORMAT_INT_WIDTH];
   const std::size_t n = WriteInt(value, digits);
-  Post(digits, n);
+  // WriteInt fills at most FORMAT_INT_WIDTH characters. An analyzer that does
+  // not follow it into its loop sees `n` as any size and PostRaw's copy out of
+  // `digits` as running past it (#1312), so the bound is restated here, where
+  // `digits` is in scope.
+  Post(digits, std::min(n, sizeof(digits)));
 }
 
 FLOAT_IN(FloatIn) {
@@ -255,7 +265,10 @@ FLOAT_IN(FloatIn) {
   // always carrying a decimal point, so a float stays visibly a float.
   char text[kExprValueTextMax];
   const int n = ExprFormatValue(ExprValue::Float(value), text, kExprValueTextMax);
-  Post(text, (std::size_t)n);
+  // ExprFormatValue writes 0..kExprValueTextMax - 1 characters; restated
+  // against `text` for IntIn's reason (#1312), and it lives in another file.
+  const std::size_t length = n <= 0 ? 0 : std::min((std::size_t)n, sizeof(text) - 1);
+  Post(text, length);
 }
 
 LIST_IN(ListIn) {
