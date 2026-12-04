@@ -59,6 +59,7 @@
 #include "patcher/patcherImplementation.h"
 #include "patcher/sinks.hpp"
 #include "support/alloc_probe.hpp"
+#include "support/work_file.hpp"
 
 using TestHelpers::Wire;
 using YSE::PATCHER::dictStore;
@@ -125,13 +126,11 @@ namespace {
 
   // ─── file helpers (issue #840) — test_patcher_textfile's, for its reasons ───
 
-  // A path in the system temp directory, deleted first so a leftover from an
-  // earlier run cannot make a test pass for the wrong reason.
+  // A file in the working directory, deleted first so a leftover from an
+  // earlier run cannot make a test pass for the wrong reason. Relative: with no
+  // path resolver installed, a write outside it is refused (issue #1315).
   std::string TempFile(const char* name) {
-    const std::filesystem::path path = std::filesystem::temp_directory_path() / name;
-    std::error_code ec;
-    std::filesystem::remove(path, ec);
-    return path.string();
+    return TestHelpers::WorkFile(name);
   }
 
   std::string ReadWholeFile(const std::string& path) {

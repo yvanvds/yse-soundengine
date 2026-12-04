@@ -25,6 +25,7 @@
 #include "headers/constants.hpp"
 #include "support/alloc_probe.hpp"
 #include "support/audio_helpers.hpp"
+#include "support/work_file.hpp"
 #include "sinks.hpp"
 
 using TestHelpers::ScopedSampleRate;
@@ -113,11 +114,10 @@ namespace {
     return out;
   }
 
+  // Relative: with no path resolver installed, a write outside the working
+  // directory is refused (issue #1315).
   std::string TempFile(const char* name) {
-    const std::filesystem::path path = std::filesystem::temp_directory_path() / name;
-    std::error_code ec;
-    std::filesystem::remove(path, ec);
-    return path.string();
+    return TestHelpers::WorkFile(name);
   }
 
   std::string ReadWholeFile(const std::string& path) {

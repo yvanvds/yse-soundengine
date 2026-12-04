@@ -7,6 +7,7 @@
 
 #include <doctest/doctest.h>
 #include <cmath>
+#include <cstdint>
 #include <filesystem>
 #include <memory>
 #include <mutex>
@@ -23,6 +24,8 @@
 #include "patcher/patcherImplementation.h"
 #include "patcher/sampling/dBuffer.h"
 #include "support/alloc_probe.hpp"
+#include "support/scoped_cwd.hpp"
+#include "support/work_file.hpp"
 #include "sinks.hpp"
 
 using YSE::DSP::sampleBuffer;
@@ -294,7 +297,9 @@ TEST_SUITE("patcher") {
   }
 
   TEST_CASE("buffer: write, read and replace through files, with a bang when loaded (#1039)") {
-    const std::string path = TempFile("yse_buffer_msg_1039.wav");
+    // In the working directory: without a resolver, a write is confined there
+    // (issue #1321).
+    const std::string path = TestHelpers::WorkFile("yse_buffer_msg_1039.wav");
     Rig r("files_1039");
     r.Message("sizeinsamps 32 2");
     r.Message("fill 0.75");
@@ -412,6 +417,38 @@ TEST_SUITE("patcher") {
       CHECK(TestHelpers::g_alloc_count.load() == 0);
     }
     CHECK(r.info.received == "samps " + std::to_string(YSE::SAMPLERATE / 100));
+  }
+
+  TEST_CASE("buffer: without a resolver, a write outside the working directory is refused "
+            "(#1321)") {
+    const TestHelpers::ScopedWorkingDirectory cwd("yse_buffer_confine_1321");
+    const std::filesystem::path escape = cwd.path().parent_path() / "yse_buffer_escape_1321.wav";
+    Remove(escape.string());
+    const std::string absolute = TempFile("yse_buffer_absolute_1321.wav");
+    std::filesystem::create_directories("takes");
+    Rig r("confine_1321");
+    r.Message("sizeinsamps 8 1");
+    r.Message("fill 0.5");
+    r.Settle();
+
+    std::uint64_t failures = 0;
+    for (const std::string& message :
+         {"write " + absolute, "writewave " + absolute,
+          std::string("write ../yse_buffer_escape_1321.wav"),
+          std::string("writeaiff takes/../../yse_buffer_escape_1321.wav")}) {
+      CAPTURE(message);
+      r.Message(message);
+      r.Settle();
+      CHECK(r.buffer->FailedTasks() == ++failures);
+    }
+    CHECK_FALSE(std::filesystem::exists(absolute));
+    CHECK_FALSE(std::filesystem::exists(escape));
+
+    // A name inside the working directory, sub-folder included, is written.
+    r.Message("write takes/in_1321.wav");
+    r.Settle();
+    CHECK(r.buffer->FailedTasks() == failures);
+    CHECK(std::filesystem::exists(cwd.path() / "takes" / "in_1321.wav"));
   }
 
   // ─── the host's path resolver (issue #1255) ─────────────────────────────────

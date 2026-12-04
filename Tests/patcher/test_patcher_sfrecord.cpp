@@ -14,6 +14,7 @@
 
 #include <doctest/doctest.h>
 #include <atomic>
+#include <cstdint>
 #include <filesystem>
 #include <mutex>
 #include <string>
@@ -34,6 +35,8 @@
 #include "patcher/sampling/dSfrecord.h"
 #include "support/alloc_probe.hpp"
 #include "support/audio_helpers.hpp"
+#include "support/scoped_cwd.hpp"
+#include "support/work_file.hpp"
 #include "sinks.hpp"
 
 using TestHelpers::ScopedSampleRate;
@@ -47,6 +50,9 @@ namespace {
   namespace fs = std::filesystem;
   constexpr UInt N = STANDARD_BUFFERSIZE;
 
+  // A folder in the system temp directory, where only a host resolver's answer
+  // may put a recording: without one, a write is confined to the working
+  // directory (issue #1321) and the tests use TestHelpers::WorkFolder.
   struct TempFolder {
     fs::path path;
     explicit TempFolder(const char* name) : path(fs::temp_directory_path() / name) {
@@ -226,7 +232,7 @@ TEST_SUITE("patcher") {
   TEST_CASE("~sfrecord: message boxes open a file and record into it; 0 closes it (#1156)") {
     // [samptype float32( [open a.wav( [1( and later [0( -> [~sfrecord 2],
     // fed by [~count]; the 1 waits for the file.
-    TempFolder dir("yse_sfrecord_box_1156");
+    TestHelpers::WorkFolder dir("yse_sfrecord_box_1156");
     Rig r("2");
     YSE::pHandle* type = r.p.CreateObject(YSE::OBJ::G_MESSAGE, "samptype float32");
     YSE::pHandle* open = r.p.CreateObject(YSE::OBJ::G_MESSAGE, "open " + (dir / "a.wav"));
@@ -268,7 +274,7 @@ TEST_SUITE("patcher") {
 
   TEST_CASE("~sfrecord: record, loop and sortloop, start, stop, nchans, bitdepth and samptype "
             "by word (#1156)") {
-    TempFolder dir("yse_sfrecord_words_1156");
+    TestHelpers::WorkFolder dir("yse_sfrecord_words_1156");
     SUBCASE("record <ms> stops by itself") {
       Rig r("");
       r.Message("samptype float32");
@@ -381,7 +387,7 @@ TEST_SUITE("patcher") {
 
   TEST_CASE("~sfrecord: the dropped outlet reports frames lost while the disk is held up "
             "(#1156)") {
-    TempFolder dir("yse_sfrecord_drop_1156");
+    TestHelpers::WorkFolder dir("yse_sfrecord_drop_1156");
     Rig r("1 4096");
     r.Message("samptype float32");
     r.Message("open " + (dir / "x.wav"));
@@ -412,7 +418,7 @@ TEST_SUITE("patcher") {
 
   TEST_CASE("~sfrecord: arguments survive a DumpJSON / ParseJSON round trip; a patch records "
             "after one (#1156)") {
-    TempFolder dir("yse_sfrecord_json_1156");
+    TestHelpers::WorkFolder dir("yse_sfrecord_json_1156");
     ScopedSampleRate rate(1000);
     std::string dump;
     unsigned int ids[4] = {};
@@ -517,9 +523,50 @@ TEST_SUITE("patcher") {
     CHECK_FALSE(r.sf->Recorder().isOpen());
   }
 
+  TEST_CASE("~sfrecord: without a resolver, open refuses a file outside the working directory "
+            "(#1321)") {
+    const TestHelpers::ScopedWorkingDirectory cwd("yse_sfrecord_confine_1321");
+    const fs::path escape = cwd.path().parent_path() / "yse_sfrecord_escape_1321.wav";
+    const fs::path absolute = fs::temp_directory_path() / "yse_sfrecord_absolute_1321.wav";
+    std::error_code ec;
+    fs::remove(escape, ec);
+    fs::remove(absolute, ec);
+    fs::create_directories("takes");
+    Rig r("");
+    r.Message("samptype float32");
+
+    std::uint64_t failures = 0;
+    for (const std::string& word :
+         {"open " + absolute.string(), "start " + absolute.string() + " 1",
+          std::string("open ../yse_sfrecord_escape_1321.wav"),
+          std::string("open wave takes/../../yse_sfrecord_escape_1321.wav")}) {
+      CAPTURE(word);
+      r.Message(word);
+      r.Record(1);
+      r.Blocks(3);
+      CHECK(r.sf->FailedTasks() == ++failures);
+      CHECK_FALSE(r.sf->Recorder().isOpen());
+      CHECK_FALSE(r.sf->Recorder().recording());
+    }
+    CHECK_FALSE(fs::exists(absolute));
+    CHECK_FALSE(fs::exists(escape));
+
+    // A name inside the working directory, sub-folder included, records.
+    r.Message("open takes/in_1321.wav");
+    r.Record(1);
+    r.Blocks(3);
+    CHECK(r.sf->Recorder().recording());
+    r.Record(0);
+    r.Blocks(2);
+    CHECK(r.sf->FailedTasks() == failures);
+    const readBack f = Read((cwd.path() / "takes" / "in_1321.wav").string());
+    CHECK(f.frames() > 0);
+    CHECK(Counts(f));
+  }
+
   TEST_CASE("~sfrecord: a recording outlives its object's deletion; no patcher, no task "
             "(#1156)") {
-    TempFolder dir("yse_sfrecord_delete_1156");
+    TestHelpers::WorkFolder dir("yse_sfrecord_delete_1156");
     {
       Rig r("");
       r.Message("samptype float32");
@@ -544,7 +591,7 @@ TEST_SUITE("patcher") {
 
   TEST_CASE("~sfrecord: words, numbers and blocks on the audio thread allocate nothing "
             "(#1156)") {
-    TempFolder dir("yse_sfrecord_rt_1156");
+    TestHelpers::WorkFolder dir("yse_sfrecord_rt_1156");
     Rig r("2");
     // Built before the probe: the strings themselves allocate.
     const std::string open = "open " + (dir / "a.wav");

@@ -1,5 +1,6 @@
 #include "fileScheduler.h"
 #include "../../headers/defines.hpp"
+#include "../../implementations/logImplementation.h"
 #include "../../internal/customFileReader.h"
 #include "../../internal/global.h"
 #include "../../io.hpp"
@@ -9,8 +10,10 @@
 #include "../pObject.h"
 #include "../patcher.hpp"
 #include <chrono>
+#include <cstdio>
 #include <cstring>
 #include <exception>
+#include <filesystem>
 #include <fstream>
 #include <mutex>
 #include <string>
@@ -41,6 +44,64 @@ namespace {
     if (name.empty()) return name;
     if (YSE::IsPathAbsolute(name)) return name;
     return YSE::GetCurrentWorkingDirectory() + kPathDelim + name;
+  }
+
+  // The path a write the host has not resolved may open (issue #1315), or an
+  // empty string when it is refused. A patch is data the user may have
+  // downloaded, and a write truncates whatever it names, so without a host
+  // resolver to apply policy the engine applies its own: the name must stay
+  // inside the root a relative name resolves against (the working directory,
+  // see ResolvePath). Refused are names with any root at all (absolute, and on
+  // Windows also a drive (`C:x`), a rooted `\x` and a UNC `\\server\share`),
+  // and names that climb out of the root through `..` once normalised. The
+  // check is lexical, so a symbolic link the user placed inside the root is
+  // still followed: the patch cannot create one. Reads stay permissive; see
+  // the trust model in documentation/source/patcher/files.rst. Background pool
+  // only: this allocates.
+  std::string ConfinedWritePath(const char* path) {
+    namespace fs = std::filesystem;
+    const fs::path requested(path);
+    if (requested.empty() || requested.has_root_path()) return {};
+    const fs::path relative = requested.lexically_normal();
+    // A name that normalises to the root itself (`.`, `a/..`) names a folder.
+    if (relative.empty() || relative == ".") return {};
+    // Normalised, a `..` can only lead: `a/../../x` is `../x`.
+    if (*relative.begin() == "..") return {};
+
+    // The path actually opened, checked once more against the root it must
+    // stay under: component by component, so `/work` is not a prefix of
+    // `/workshop`.
+    const fs::path root = fs::path(YSE::GetCurrentWorkingDirectory()).lexically_normal();
+    const fs::path full = (root / relative).lexically_normal();
+    const fs::path inside = full.lexically_relative(root);
+    if (inside.empty() || inside == "." || *inside.begin() == "..") return {};
+    return full.string();
+  }
+
+  // ConfinedWritePath for a write the host has not resolved, with the refusal
+  // logged: the empty string when it is refused. Every unresolved write goes
+  // through here, a text file's (issue #1315) and a sound file's (issue #1321)
+  // alike. Logged here, on the background pool, rather than by the object: the
+  // delivery runs on the audio thread. The path is the patch's own text; the
+  // log sink escapes control characters in it (issue #1316). Composed in a
+  // fixed buffer and handed to the entry point that cannot throw, so a failing
+  // sink cannot take the pool's worker down with it. Background pool only.
+  std::string ConfineUnresolvedWrite(const char* path) {
+    std::string full;
+    try {
+      full = ConfinedWritePath(path);
+    } catch (...) {
+      full.clear(); // a name std::filesystem cannot take is refused too
+    }
+    if (full.empty()) {
+      char line[fileScheduler::PATH_CAPACITY + 80];
+      std::snprintf(line, sizeof(line),
+                    "patcher: write refused, the path is absolute or leaves the working "
+                    "directory: %s",
+                    path);
+      YSE::INTERNAL::EmitNoThrow(YSE::E_WARNING, line);
+    }
+    return full;
   }
 
   // ─── the host's path resolver (issue #1255) ────────────────────────────────
@@ -258,9 +319,20 @@ void fileScheduler::RunSlot(Entry& e) {
     e.ok = WriteSlot(e);
     break;
   case FILE_OP::TASK:
-    e.ok = e.pathTask != nullptr
-               ? e.pathTask(e.bytes, e.byteCount, e.resolved ? e.resolvedPath : nullptr)
-               : e.task(e.bytes, e.byteCount);
+    if (e.pathTask == nullptr) {
+      e.ok = e.task(e.bytes, e.byteCount);
+    } else if (e.resolved) {
+      e.ok = e.pathTask(e.bytes, e.byteCount, e.resolvedPath);
+    } else {
+      // A task that writes a file the host has not placed (~sfrecord's open,
+      // ~buffer's and ~polybuffer's write) is confined exactly as WriteSlot
+      // confines a text file (issue #1321): refused, it fails like any other
+      // failed write and the task never runs. Allowed, the task opens the name
+      // it carries, which is the name it asked with and the one checked here;
+      // a relative name resolves against the same working directory.
+      e.ok = (e.access != PA_WRITE || !ConfineUnresolvedWrite(e.path).empty()) &&
+             e.pathTask(e.bytes, e.byteCount, nullptr);
+    }
     break;
   }
   e.state.store(STATE_COMPLETE, std::memory_order_release);
@@ -435,7 +507,11 @@ bool fileScheduler::WriteSlot(Entry& e) {
   // is active. fileBuffer::save refuses for the same reason.
   if (YSE::IO().getActive()) return false;
 
-  const std::string full = e.resolved ? std::string(e.resolvedPath) : ResolvePath(e.path);
+  // A resolver's answer is used exactly as given: the host owns the policy
+  // (issue #1255). Without one, the write is confined (issue #1315).
+  const std::string full =
+      e.resolved ? std::string(e.resolvedPath) : ConfineUnresolvedWrite(e.path);
+  if (full.empty()) return false;
   std::ofstream out(full, std::ios::binary | std::ios::trunc);
   if (!out) return false;
   if (e.byteCount > 0) out.write(e.bytes, (std::streamsize)e.byteCount);
