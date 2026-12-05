@@ -364,8 +364,11 @@ without deleting it.
    [.nodes 2]   0 0 1  1 0 1,  then 0.5 0  =>  right: 0.5 0.5,  left: 0.5 0.5
 
 The GUI value has one cell per node, ``<x> <y> <radius>``. Writing the whole
-value back restores the number of nodes as well. Positions are not saved with
-the patch; only the ``count`` argument is.
+value back restores the number of nodes as well. The patch saves every node's
+position and radius, so a reloaded ``.nodes`` comes back with the field as it
+was left, including a node count a list changed. The cursor is not saved. An
+older patch that holds only the ``count`` argument loads with that many nodes
+at 0 0 with radius 1.
 
 .. patcher-object:: .nslider
 

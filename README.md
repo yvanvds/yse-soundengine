@@ -41,9 +41,17 @@ thread renders each part of the mix, never how it is summed.
 
 **Also in the box:**
 
-- **Patcher** — a Max/Pd-style graph library with 305 objects (control and
+- **Patcher** — a Max/Pd-style graph library with 508 objects (control and
   audio rate), subpatchers, data stores and the `.dict` / `.array` value
-  types, MIDI and GUI-control families, loaded from and saved to JSON.
+  types, MIDI and GUI-control families, loaded from and saved to JSON. Its
+  signal objects follow MSP: oscillators, filters and filter design, delays,
+  dynamics, analysis and meters, named sample buffers, streaming from and
+  recording to disk, time-stretching and pitch correction, spectral
+  processing in `~pfft` subpatchers, and polyphonic `~poly` voices.
+- **DSP processors** — the signal processing behind those objects is a
+  library of standalone `YSE::DSP` classes, usable from C++ without a patcher
+  and from C as `YseDspProcessor` handles: run them on your own sample arrays,
+  offline or in your own audio callback.
 - **Domain clocks and clips** — tempo-relative clocks that drive the
   patcher's timing objects, and clips — looping note sequences in beats,
   played by a per-block transport on a bound clock.

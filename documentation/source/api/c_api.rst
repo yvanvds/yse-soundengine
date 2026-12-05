@@ -857,7 +857,6 @@ The C ABI breaks once, with v3.0. Update a v2.4.0 binding for these changes.
        ``yse_patcher_set_container``, ``yse_patcher_get_container``,
        ``yse_patcher_subpatcher_inlets`` / ``_outlets``,
        ``yse_patcher_set_send_callback``, ``yse_patcher_free_message``,
-       ``yse_patcher_set_path_resolver``, ``yse_patcher_resolve_reply``,
        ``yse_phandle_get_gui_value_count``,
        ``yse_phandle_get_gui_value_at``,
        ``yse_phandle_gui_value_is_settable``
@@ -869,6 +868,44 @@ The C ABI breaks once, with v3.0. Update a v2.4.0 binding for these changes.
 
 **Enums.** ``YsePCategory`` gained values 8 to 18. Existing values keep their
 numbers; enum values are only ever appended.
+
+Changes since v3.0
+~~~~~~~~~~~~~~~~~~
+
+3.1 and 3.2 only add to the C ABI. No existing function changes its
+signature, so a binding written for 3.0 keeps working.
+
+.. list-table::
+   :header-rows: 1
+   :widths: 12 88
+
+   * - Version
+     - Added
+   * - 3.1
+     - ``yse_system_refresh_devices``, ``yse_system_auto_reconnect_config``,
+       ``yse_system_get_reconnect_state``,
+       ``yse_system_get_reconnect_count``, ``yse_system_active_device``,
+       ``yse_system_active_host``, and the ``YseReconnectState`` enum.
+   * - 3.2
+     - The ``YseDspProcessor`` and ``YseDspSampleBuffer`` handles, with the
+       processor headers ``yse_dsp_processor.h``, ``yse_dsp_filters.h``,
+       ``yse_dsp_filter_design.h``, ``yse_dsp_oscillators.h``,
+       ``yse_dsp_envelopes.h``, ``yse_dsp_phasor_toolkit.h``,
+       ``yse_dsp_operators.h``, ``yse_dsp_analysis.h``,
+       ``yse_dsp_delay.h``, ``yse_dsp_dynamics.h``,
+       ``yse_dsp_sample_buffer.h``, ``yse_dsp_sampling.h``,
+       ``yse_dsp_streaming.h``, ``yse_dsp_routing.h`` and
+       ``yse_dsp_spectral.h`` (see `Signal processors`_).
+
+       ``yse_patcher_set_path_resolver`` and ``yse_patcher_resolve_reply``
+       with ``YsePatcherPathResolverCallback`` and ``YsePathAccess``;
+       ``yse_midi_in_inject``; ``yse_system_set_clock_host_owned`` and
+       ``yse_system_clock_host_owned``.
+
+       ``YsePCategory`` gained values 19 to 23 (``YSE_PCAT_ANALYSIS``,
+       ``YSE_PCAT_DYNAMICS``, ``YSE_PCAT_SAMPLING``, ``YSE_PCAT_SPECTRAL``,
+       ``YSE_PCAT_DELAY``). A binding that switches over the categories should
+       handle values it does not know.
 
 Reference
 ---------

@@ -87,7 +87,9 @@ Neither call returns a result. When a connection cannot be made, the
 patcher writes a log line and leaves the graph as it was. That happens when:
 
 - the outlet or inlet number does not exist on that object;
-- the same cord already exists (drawing it twice does not double it).
+- the same cord already exists (drawing it twice does not double it);
+- it is a signal cord that would close a loop of signal objects. The log
+  line names the loop (see :ref:`patcher-signal-loops`).
 
 Any inlet accepts any number of cords. Several signal cords into one inlet
 are summed (see :ref:`signal inlets <patcher-signal-inlets>`).
@@ -134,10 +136,10 @@ happens depends on the object's parameters:
      - Objects with a text argument, or whose arguments set their number of
        pins
    * - Examples
-     - Every signal object (``~sine``, ``~lp``, ``~*`` …), ``.metro``,
+     - Most signal objects (``~sine``, ``~lp``, ``~*`` …), ``.metro``,
        ``.clip``, ``.+``
      - ``.gate``, ``.switch``, ``.route``, ``.sel``, ``.trigger``, ``.r``,
-       ``.s``, ``.coll``
+       ``.s``, ``.coll``, ``~dac``, ``~adc``, ``~buffer``, ``~send``
    * - What happens
      - The new values are written into the running object.
      - A new object of the same type is built with the new arguments and

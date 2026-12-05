@@ -33,7 +33,7 @@ namespace YSE {
       ENCAPSULATION, // subpatchers and their boundaries (patcher, inlet, outlet)
       SEQUENCE, // timed recorders / players (seq, mtr, qlist)
       ANALYSIS, // signal analysis and metering (~snapshot, ~peakamp, ~zerox, ...)
-      DYNAMICS, // dynamics processing (~compressor, ~limiter, ~gate, ...)
+      DYNAMICS, // dynamics processing (~comp, ~limi, ~peaklim, ~multiband, ...)
       SAMPLING, // sample buffers: recording and playback (~play, ~record, ~groove, ...)
       SPECTRAL, // FFT and frequency-domain processing (~fft, ~pfft, ...)
       DELAY, // delay lines and feedback structures (~tapin, ~tapout, ~comb, ...)

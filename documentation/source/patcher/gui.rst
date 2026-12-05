@@ -525,7 +525,7 @@ reopen a patch as the user left it has two options:
   ``ParseJSON``; or
 - put a ``.preset`` in the patch.
 
-Two controls do save their contents:
+Three controls do save their contents:
 
 - ``.preset`` saves all its slots and the active slot marker. Loading does
   **not** recall anything. A ``.loadbang`` connected to the ``.preset``
@@ -535,6 +535,8 @@ Two controls do save their contents:
   that ran ``ParseJSON``, so the patch is in the slot when ``ParseJSON``
   returns.
 - ``.function`` saves its breakpoints.
+- ``.nodes`` saves the position and radius of every node, and so their
+  number. The cursor is not saved.
 
 In the file, a ``.preset`` entry names its object by its position among the
 saved objects rather than by its raw ID. ``ParseJSON`` gives loaded objects
