@@ -40,7 +40,7 @@ reference.
    * - ``~inlet``
      - ``D_INLET``
      - A signal inlet of the subpatcher it is in. Only audio passes; a message
-       arriving on it is dropped, as on any signal inlet.
+       arriving on it is dropped.
    * - ``~outlet``
      - ``D_OUTLET``
      - A signal outlet of the subpatcher it is in.

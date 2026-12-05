@@ -849,9 +849,14 @@ dropped. Signal inlets follow `Signal objects`_: unconnected ones read as
 the wrapper's float, several cords are summed, and a connected signal wins.
 Control outlets follow `Control outlets on a signal object`_: armed in
 ``CALC()``, sent after the block, and GUI-only state (meters, scopes) goes
-through ``GetGuiValue()`` rather than an outlet. C API wrappers
-for the DSP classes come later, in one batch (`#1173
-<https://github.com/yvanvds/yse-soundengine/issues/1173>`_).
+through ``GetGuiValue()`` rather than an outlet.
+
+The C API exposes the DSP classes as ``YseDspProcessor`` handles, one header
+per category (``yse_dsp_filters.h``, ``yse_dsp_sampling.h`` …; see "Signal
+processors" in :doc:`/api/c_api`). The ``~`` object itself needs no C API
+change, but a new public DSP class has no C wrapper until one is added to the
+header of its category, the way #1296 to #1305 wrapped the existing classes.
+Add it in the same PR, or file an issue for it.
 
 Where the files go
 ~~~~~~~~~~~~~~~~~~
@@ -1004,11 +1009,12 @@ Patcher names
 - The type name is ``~`` plus the MSP name without its trailing ``~``:
   ``phasor~`` becomes ``~phasor``. Operators follow ``~+``: ``~!-``,
   ``~==``.
-- Names that already exist keep their name: ``~saw``, ``~line``, ``~dac``,
-  ``~adc``, ``~noise``, ``~clip``, ``~+``, ``~-``, ``~*`` and ``~/`` will
-  be brought in line with MSP behaviour by their own issues. ``~sine``, ``~lp``, ``~hp``, ``~bp``
-  and ``~vcf`` keep their Pd-style behaviour, next to the new ``~cycle``,
-  ``~onepole`` and ``~reson``.
+- Names that already exist keep their name. ``~saw``, ``~line``, ``~dac``,
+  ``~adc``, ``~+``, ``~-``, ``~*`` and ``~/`` were brought in line with MSP
+  behaviour under their old names. ``~noise`` and ``~clip`` keep their
+  behaviour. ``~sine``, ``~lp``, ``~hp``, ``~bp`` and ``~vcf`` keep their
+  Pd-style behaviour, next to the new ``~cycle``, ``~onepole`` and
+  ``~reson``.
 - MSP aliases (``s~``, ``r~``) are not registered. Each object has one name.
 - The class, constant and files follow `Names`_: ``dPhasor``,
   ``YSE::OBJ::D_PHASOR``, ``dPhasor.h``.

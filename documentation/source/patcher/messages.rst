@@ -376,11 +376,12 @@ inlet reads the text by the same rules as the list objects above:
 - the single word ``bang`` is a **bang**;
 - text that starts with a number is a **list** (``1 2 3``);
 - text that starts with any other word (``stop``, ``note 60 100``) is a
-  *command*. The objects that take commands get it as one: ``~line``
-  (``stop``), ``.midiout`` (``allnotesoff`` and the other control words),
-  ``.midiinfo``, ``.loadmess`` (``set ...``), ``.print``, ``.m`` and ``.l``.
-  Every other object gets it as a list, which is how ``.route`` and ``.sel``
-  see it.
+  *command*. An object that takes word messages gets it as a command, for
+  example ``~line`` (``stop``, ``pause``), ``~buffer`` (``read ...``),
+  ``.midiout`` (``allnotesoff`` and the other control words), ``.loadmess``
+  (``set ...``), ``.print``, ``.m`` and ``.l``. Each object's entry in
+  :doc:`objects/index` lists the words it takes. Every other object gets it
+  as a list, which is how ``.route`` and ``.sel`` see it.
 
 So a ``.m 60`` wired into ``.mtof`` sends the frequency of note 60, and a
 ``.m note 60`` into ``.route note`` sends the int 60. A message that the

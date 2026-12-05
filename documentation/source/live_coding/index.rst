@@ -172,7 +172,9 @@ a patcher named ``lead`` speaks on ``patcher.lead.cutoff``, and the ``send``
 messages of ``.forward``, ``.bag`` and ``.table`` publish into the same scope.
 The patcher's shared stores (``.array``, ``.dict``, ``.coll``, ``.value``) are
 keyed the same way, although they are not bus traffic a script can subscribe
-to. Renaming a patcher moves all of it to the new name.
+to. Renaming a patcher moves all of it to the new name. Sample buffers are the
+exception: a ``~buffer`` or ``~polybuffer`` name is shared by every patch and
+the host, whatever the patcher is called.
 
 - **Same name, shared scope.** Two patchers may share a name on purpose, and
   that is how patchers talk to each other directly: a ``.s`` in one reaches a

@@ -27,7 +27,7 @@ The first character of an object's type name tells you which kind it is.
 ``.`` **control objects** (``.r``, ``.mtof``, ``.metro``, ``.coll`` …)
    Control objects only do something when a message arrives, such as a bang,
    a number or a list. The object handles it and may send new messages from
-   its outlets. All other objects are control objects, 291 of them.
+   its outlets. All other objects are control objects, 292 of them.
 
 ``patcher`` (no prefix)
    A subpatcher: a box that groups part of a graph behind its own inlets and
