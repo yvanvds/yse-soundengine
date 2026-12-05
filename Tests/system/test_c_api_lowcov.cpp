@@ -1684,6 +1684,82 @@ TEST_SUITE("capilowcov") {
     capilowcov::pump(10);
   }
 
+  // Regression for issue #1344, the C side. One effect set with
+  // yse_sound_set_dsp() on sound A and then on sound B belongs to B, while A
+  // still holds it too. yse_sound_set_dsp(A, NULL) then cleared the effect's
+  // back-reference to B, so yse_dsp_object_destroy() no longer detached it from
+  // B, and B kept running the freed effect.
+  //
+  // Oracle: a highpass on a DC buffer at full impact filters B's channel down.
+  // Once the effect is destroyed B must play dry, at the level of A, which
+  // plays dry once it has dropped the effect. Verified fail-without-fix: the
+  // unfixed engine ran the freed effect on B, and the case crashed (SIGSEGV).
+  TEST_CASE(
+      "c-api sound: an effect moved to another sound survives the first one's detach (#1344)") {
+    if (!capilowcov::ensureOffline()) return;
+    YseSystem* sys = yse_system_get();
+
+    const unsigned int len = 4096;
+    YseDspBuffer* buf = yse_dsp_buffer_create(len, 0);
+    REQUIRE(buf != nullptr);
+    yse_dsp_buffer_fill(buf, 0.1f);
+    YseChannel* chA = yse_channel_create("capi_fxmoveA1344", yse_channel_master());
+    YseChannel* chB = yse_channel_create("capi_fxmoveB1344", yse_channel_master());
+    REQUIRE(chA != nullptr);
+    REQUIRE(chB != nullptr);
+    capilowcov::pump(5);
+
+    YseDspObject* fx = yse_dsp_highpass_create();
+    REQUIRE(fx != nullptr);
+    yse_dsp_highpass_set_frequency(fx, 2000.f);
+    yse_dsp_object_set_impact(fx, 1.f);
+
+    YseSound* a = yse_sound_create();
+    YseSound* b = yse_sound_create();
+    REQUIRE(a != nullptr);
+    REQUIRE(b != nullptr);
+    REQUIRE(yse_sound_load_buffer(a, buf, chA, /*loop=*/1, /*volume=*/1.f) == YSE_OK);
+    REQUIRE(yse_sound_load_buffer(b, buf, chB, /*loop=*/1, /*volume=*/1.f) == YSE_OK);
+    pumpUntilReady(a);
+    pumpUntilReady(b);
+    REQUIRE(yse_sound_is_ready(a) == 1);
+    REQUIRE(yse_sound_is_ready(b) == 1);
+    // A holds the effect but does not play until it has dropped it: two
+    // playing sounds would run the one effect at once, from the render's
+    // parallel sound jobs.
+    yse_sound_play(b);
+
+    yse_sound_set_dsp(a, fx);
+    capilowcov::pump(5);
+    yse_sound_set_dsp(b, fx); // B owns the effect's back-reference now
+    capilowcov::pump(5);
+    yse_sound_set_dsp(a, nullptr);
+    capilowcov::pump(5);
+    yse_sound_play(a);
+    capilowcov::pump(10);
+    REQUIRE(yse_sound_is_playing(a) == 1);
+    REQUIRE(yse_sound_is_playing(b) == 1);
+    const float dry = yse_channel_get_peak_linear_post(chA);
+    REQUIRE(dry > 0.01f);
+    CHECK(yse_channel_get_peak_linear_post(chB) < dry * 0.5f); // B runs the highpass
+
+    // Destroying the effect detaches it from B, its owner.
+    yse_dsp_object_destroy(fx);
+    for (int i = 0; i < 4; ++i) {
+      yse_system_update(sys);
+      yse_system_render_offline(sys, 2);
+    }
+    CHECK(yse_channel_get_peak_linear_post(chB) == doctest::Approx(dry).epsilon(0.05));
+
+    yse_sound_destroy(a);
+    yse_sound_destroy(b);
+    capilowcov::pump(10);
+    yse_dsp_buffer_destroy(buf);
+    yse_channel_destroy(chA);
+    yse_channel_destroy(chB);
+    capilowcov::pump(10);
+  }
+
   // Regression for issue #864. yse_channel_set_virtual(ch, 0) forwards to
   // channel::setVirtual(false), which used to send its message with a
   // hard-coded `true`: get_virtual() read back 0 while the engine kept

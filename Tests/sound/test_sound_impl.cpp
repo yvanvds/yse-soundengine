@@ -110,6 +110,8 @@ namespace {
   NopDsp g_dsp2;
   NopDsp g_dsp3; // used only by the setDSP(nullptr) detach case (#578)
   NopDsp g_dsp4; // used only by the release-detach / re-attach case (#838)
+  NopDsp g_dsp5; // used only by the moved-insert ownership case (#1344)
+  NopDsp g_dsp6; // ditto: the replacement attached to the first sound
   DcSource g_dc;
   StereoDcSource g_dcStereo;
 
@@ -389,6 +391,70 @@ TEST_SUITE("sound") {
     b.setDSP(nullptr);
     drainSoundManager();
     CHECK(g_dsp4.calledfrom == nullptr);
+  }
+
+  TEST_CASE("sound impl: replacing a moved plugin keeps the new owner's calledfrom (#1344)") {
+    // Regression for #1344: addDSP() cleared the old plugin's back-reference
+    // without an ownership test. A plugin attached to sound A and then to
+    // sound B has `calledfrom` pointing at B's slot, while A's post_dsp still
+    // holds it. A later A.setDSP(other) or A.setDSP(nullptr) then nulled B's
+    // back-reference, so destroying the plugin would no longer null B's
+    // post_dsp, and B would run the freed plugin.
+    //
+    // Verified fail-without-fix: the CHECKs on `slotB` after A's detach and
+    // after A's replace failed (calledfrom was null).
+    if (!TestHelpers::engineInit()) return;
+    YSE::sound a;
+    YSE::sound b;
+    a.create(g_src);
+    b.create(g_src);
+    drainSoundManager();
+
+    a.setDSP(&g_dsp5);
+    drainSoundManager();
+    YSE::DSP::dspObject** slotA = g_dsp5.calledfrom;
+    REQUIRE(slotA != nullptr);
+
+    b.setDSP(&g_dsp5); // the same plugin, now on B as well: B owns calledfrom
+    drainSoundManager();
+    YSE::DSP::dspObject** slotB = g_dsp5.calledfrom;
+    REQUIRE(slotB != nullptr);
+    REQUIRE(slotB != slotA);
+
+    // A detaches it (the issue's steps): B's back-reference must survive.
+    a.setDSP(nullptr);
+    drainSoundManager();
+    CHECK(a.getDSP() == nullptr);
+    CHECK(g_dsp5.calledfrom == slotB);
+
+    // The replace path: B drops the plugin, A takes it back, B takes it again,
+    // and A replaces it with another one. (setDSP() sends nothing when the
+    // sound's mirror already holds the pointer, hence B's detach first.)
+    b.setDSP(nullptr);
+    drainSoundManager();
+    REQUIRE(g_dsp5.calledfrom == nullptr);
+    a.setDSP(&g_dsp5);
+    drainSoundManager();
+    REQUIRE(g_dsp5.calledfrom == slotA);
+    b.setDSP(&g_dsp5);
+    drainSoundManager();
+    REQUIRE(g_dsp5.calledfrom == slotB);
+    a.setDSP(&g_dsp6);
+    drainSoundManager();
+    CHECK(a.getDSP() == &g_dsp6);
+    CHECK(g_dsp5.calledfrom == slotB);
+    CHECK(g_dsp6.calledfrom == slotA);
+
+    a.setDSP(nullptr);
+    drainSoundManager();
+    CHECK(g_dsp6.calledfrom == nullptr);
+    CHECK(g_dsp5.calledfrom == slotB);
+
+    // Detach from B so the process-lifetime plugin never holds a back-pointer
+    // into a freed impl.
+    b.setDSP(nullptr);
+    drainSoundManager();
+    CHECK(g_dsp5.calledfrom == nullptr);
   }
 
   TEST_CASE("sound impl: MOVE message reconnects sound to another channel") {

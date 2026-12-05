@@ -510,11 +510,16 @@ void YSE::CHANNEL::implementationObject::addDSP(DSP::dspObject* ptr) {
   // swap only: safe on the audio thread, no allocation or locking. A null
   // `ptr` simply detaches the chain.
   // calledfrom is atomic (issue #1342), as a sound's destroy clears it from
-  // the control thread.
+  // the control thread. The old plugin's back-reference is cleared only while
+  // it still points at our own slot (issue #1344), the same ownership test as
+  // detachInsertDSP(): a plugin since attached to another sound or channel
+  // keeps that owner's back-reference.
   if (insert_dsp != nullptr) {
-    insert_dsp->calledfrom.store(
-        nullptr, std::memory_order_release); // NOSONAR S8417: intentional release — the
-                                             // field is shared with other threads (#1342)
+    DSP::dspObject** expected = &insert_dsp;
+    insert_dsp->calledfrom.compare_exchange_strong(
+        expected, nullptr, std::memory_order_acq_rel,
+        std::memory_order_acquire); // NOSONAR S8417: intentional acq_rel — the ownership test
+                                    // as one atomic step, as in detachInsertDSP() (#1344)
   }
 
   insert_dsp = ptr;

@@ -1131,12 +1131,13 @@ void YSE::SOUND::implementationObject::addDSP(DSP::dspObject* ptr) {
   // The swap runs under the source claim (issue #1340): once ~sound() has
   // released the sound's caller-owned objects it may already have returned and
   // the caller freed the old or the new plugin, so neither is touched again.
+  //
+  // The old plugin's back-reference is cleared only while it still points at
+  // this slot (issue #1344): if the caller has since attached the same plugin
+  // to another sound, `calledfrom` belongs to that sound, and clearing it would
+  // leave that sound's post_dsp dangling once the plugin is destroyed.
   if (!beginSourceRead()) return;
-  if (post_dsp != nullptr) {
-    post_dsp->calledfrom.store(
-        nullptr, std::memory_order_release); // NOSONAR S8417: intentional release — the
-                                             // field is shared with other threads (#1342)
-  }
+  severPostDspBackReference();
 
   post_dsp = ptr;
   if (post_dsp != nullptr) {

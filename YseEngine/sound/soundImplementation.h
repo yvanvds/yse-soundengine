@@ -540,7 +540,9 @@ namespace YSE {
       // same contract as CHANNEL::implementationObject::addDSP. A no-op once
       // removeInterface() has released the sound's caller-owned objects
       // (issue #1340): the sound is going away, and the plugins are no longer
-      // the engine's to touch.
+      // the engine's to touch. The old plugin's back-reference is cleared
+      // through severPostDspBackReference(), so a plugin since attached to
+      // another owner keeps that owner's (issue #1344).
       void addDSP(DSP::dspObject* ptr);
       // Clear the attached plugin's `calledfrom` only while it still points at
       // this impl's slot. It is a compare-exchange (issue #1342): the thread

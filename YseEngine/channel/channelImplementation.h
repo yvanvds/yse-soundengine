@@ -374,8 +374,11 @@ namespace YSE {
         attached head's back-reference (calledfrom) is cleared before the swap
         so a later destruction of the old plugin can't write through a stale
         pointer into this impl's insert_dsp field (the sound-path UAF fixed in
-        #298). Passing nullptr detaches the chain. Runs on the audio thread via
-        parseMessage(ATTACH_DSP) — pointer-swap only, no allocation or locking.
+        #298). It is cleared only while it still points at this impl's slot
+        (#1344): a plugin since attached elsewhere keeps that owner's
+        back-reference. Passing nullptr detaches the chain. Runs on the audio
+        thread via parseMessage(ATTACH_DSP) — pointer-swap only, no allocation
+        or locking.
       */
       void addDSP(DSP::dspObject* ptr);
 
