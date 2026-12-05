@@ -2,7 +2,7 @@
   <img src="logo/yse-logo.svg" alt="libYSE" width="520">
 </p>
 
-# libYSE 3.1
+# libYSE 3.2
 
 libYSE is a cross-platform sound engine written in C++. PortAudio handles audio
 I/O on desktop, Oboe (AAudio + OpenSL ES fallback) on Android, and libsndfile
@@ -76,6 +76,17 @@ and a fix for an out-of-bounds write when the speaker layout is wider than the
 output stream. The C API only gains functions; two behaviours change
 (band-pass level and reconnect target). See
 [docs/release-notes/v3.1.md](docs/release-notes/v3.1.md).
+
+**What's new in 3.2.** About 200 MSP-style signal objects in the patcher, 508
+objects in all: filters and filter design, delays, dynamics, analysis and
+meters, named sample buffers, streaming from and recording to disk,
+time-stretching and pitch correction, spectral `~pfft` subpatchers and
+polyphonic `~poly` voices. They run on standalone `YSE::DSP` classes that C
+hosts can use directly through `YseDspProcessor`. The C API only gains
+functions. Some existing patch objects now behave like their MSP counterparts
+(`~line`, `~saw`, `~/`, signal fan-in, refused signal loops), and on Windows
+relative paths now resolve against the working directory. See
+[docs/release-notes/v3.2.md](docs/release-notes/v3.2.md).
 
 **What is YSE trying to be?** Neither a game-audio engine nor a DAW: an
 authored signal graph played by spatial and physical controllers, built
