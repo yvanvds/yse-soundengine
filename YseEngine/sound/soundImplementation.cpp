@@ -151,9 +151,7 @@ YSE::SOUND::implementationObject::~implementationObject() {
   // audio-thread detach: only clear the back-reference while it still points
   // at our own slot. Once ~sound() released the plugin (issue #1340) it already
   // severed the back-reference, and the plugin may be gone: leave it alone.
-  if (!sourceReleased() && post_dsp != nullptr && post_dsp->calledfrom == &post_dsp) {
-    post_dsp->calledfrom = nullptr;
-  }
+  if (!sourceReleased()) severPostDspBackReference();
   if (sound* h = head.load(
           std::memory_order_acquire)) { // NOSONAR S8417: intentional acquire — snapshot head,
                                         // paired with release stores from removeInterface()
@@ -1135,12 +1133,17 @@ void YSE::SOUND::implementationObject::addDSP(DSP::dspObject* ptr) {
   // the caller freed the old or the new plugin, so neither is touched again.
   if (!beginSourceRead()) return;
   if (post_dsp != nullptr) {
-    post_dsp->calledfrom = nullptr;
+    post_dsp->calledfrom.store(
+        nullptr, std::memory_order_release); // NOSONAR S8417: intentional release — the
+                                             // field is shared with other threads (#1342)
   }
 
   post_dsp = ptr;
   if (post_dsp != nullptr) {
-    post_dsp->calledfrom = &post_dsp;
+    post_dsp->calledfrom.store(
+        &post_dsp, std::memory_order_release); // NOSONAR S8417: intentional release — pairs
+                                               // with ~dspObject()'s acquire load and the
+                                               // compare-exchange in ~sound() (#1342)
   }
   endSourceRead();
 }
@@ -1231,12 +1234,21 @@ void YSE::SOUND::implementationObject::releaseBorrowedSource() {
   // #1340), as the release transition used to do an update later (#838):
   // otherwise destroying the plugin would write through it into this impl, and
   // the release transition would read a plugin the caller already freed. The
-  // ownership test keeps a back-reference the plugin has since taken to
-  // another owner.
+  // plugin itself is still shared: the audio thread may be attaching it to
+  // another sound right now, so the ownership test is a compare-exchange that
+  // keeps the back-reference it has since taken to that owner (issue #1342).
+  severPostDspBackReference();
+}
+
+void YSE::SOUND::implementationObject::severPostDspBackReference() {
   DSP::dspObject* fx = post_dsp;
-  if (fx != nullptr && fx->calledfrom == &post_dsp) {
-    fx->calledfrom = nullptr;
-  }
+  if (fx == nullptr) return;
+  DSP::dspObject** expected = &post_dsp;
+  fx->calledfrom.compare_exchange_strong(
+      expected, nullptr, std::memory_order_acq_rel,
+      std::memory_order_acquire); // NOSONAR S8417: intentional acq_rel — a plain load and
+                                  // store here raced addDSP() of the same plugin on another
+                                  // sound (issue #1342)
 }
 
 bool YSE::SOUND::implementationObject::beginSourceRead() {

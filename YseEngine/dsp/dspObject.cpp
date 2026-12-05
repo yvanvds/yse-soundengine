@@ -52,7 +52,10 @@ YSE::DSP::dspObject::dspObject()
 YSE::DSP::dspObject::~dspObject() {
   if (previous != nullptr) previous->next = next;
   if (next != nullptr) next->previous = previous;
-  if (calledfrom) *calledfrom = nullptr;
+  dspObject** owner = calledfrom.load(
+      std::memory_order_acquire); // NOSONAR S8417: intentional acquire — pairs with the
+                                  // engine's release store when it attaches this object
+  if (owner != nullptr) *owner = nullptr;
 }
 
 void YSE::DSP::dspObject::createIfNeeded() {

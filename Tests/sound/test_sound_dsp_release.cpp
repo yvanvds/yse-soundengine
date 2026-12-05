@@ -21,8 +21,13 @@
 // Before the fix both moved in the very next block, and the insert's
 // back-reference was still set. Then the objects are freed and more blocks are
 // rendered: an ASan build reports any use of them (python yse.py test
-// --sanitizer asan). A last case renders on a second thread while the test
+// --sanitizer asan). A case renders on a second thread while the test
 // thread destroys sounds and frees their source and insert at once.
+//
+// Issue #1342: the back-reference ~sound() severs is shared. The last case
+// attaches the insert to a second sound on one thread while the first sound is
+// destroyed on another; TSan flagged the plain accesses (python yse.py test
+// --sanitizer tsan).
 
 #include <doctest/doctest.h>
 #include <atomic>
@@ -261,6 +266,77 @@ TEST_SUITE("sound") {
     stop.store(true, std::memory_order_release);
     renderer.join();
     CHECK(played > 0);
+  }
+
+  TEST_CASE("sound: an insert moved to another sound while the first is destroyed (#1342)") {
+    if (!TestHelpers::engineInit()) return;
+
+    // ~sound() severs the insert's `calledfrom` back-reference on the thread
+    // that destroys the sound, while the audio thread applies a setDSP() of the
+    // same insert to a second sound and writes the field too. Before #1342 both
+    // were plain accesses: a data race (python yse.py test --sanitizer tsan),
+    // and a check-then-clear that could wipe the second sound's fresh
+    // back-reference. Whichever lands first, the insert must end up owned by
+    // the second sound.
+    //
+    // One thread destroys the first sound. Another attaches the insert to the
+    // second sound and then runs the update and the render that apply the
+    // attach, so it also stands in for the audio thread. In even rounds the
+    // attacher starts at once and the two overlap freely. In odd rounds it
+    // waits for the destroy through a relaxed flag, which gives the two
+    // threads no happens-before edge, so TSan flags the unfixed plain accesses
+    // in every run. The second sound is promoted after the first, so the
+    // update syncs it (and attaches) before it syncs the destroyed first
+    // sound, which would order the two.
+    YSE::channel ch;
+    ch.create("fxmove1342", YSE::ChannelMaster());
+    CountingSource src; // outlives every sound below
+
+    int moved = 0;
+    for (int n = 0; n < 20; n++) {
+      auto fx = std::make_unique<CountingInsert>();
+      auto first = std::make_unique<YSE::sound>();
+      first->create(src, &ch, /*volume=*/1.f);
+      first->setDSP(fx.get());
+      playUntil(*first, [&] { return fx->calls.load() > 2; });
+      auto second = std::make_unique<YSE::sound>();
+      second->create(src, &ch, /*volume=*/1.f);
+      // No setter on `second` from this thread: a sound's messages must all
+      // come from one thread (#193), and the attacher sends them below.
+      TestHelpers::pacedPump(3000, [&] { return second->isReady(); }, [] { block(true); }, 1);
+      REQUIRE(second->isReady());
+
+      std::atomic<bool> destroyed{false};
+      const bool waitForDestroy = (n % 2) == 1;
+      std::thread destroyer([&] {
+        first.reset();
+        destroyed.store(true, std::memory_order_relaxed);
+      });
+      std::thread attacher([&] {
+        while (waitForDestroy && !destroyed.load(std::memory_order_relaxed)) {
+          std::this_thread::yield();
+        }
+        second->setDSP(fx.get());
+        second->play();
+        for (int i = 0; i < 4; i++)
+          block(true);
+      });
+      destroyer.join();
+      attacher.join();
+
+      // ~sound() returned, so the first sound never runs the insert again: a
+      // new call is the second sound's, after its attach.
+      const int before = fx->calls.load();
+      if (TestHelpers::pacedPump(
+              3000, [&] { return fx->calls.load() > before; }, [] { block(true); }, 1)) {
+        moved++;
+        CHECK(fx->calledfrom != nullptr); // the second sound's back-reference survived
+      }
+      second.reset();
+      CHECK(fx->calledfrom == nullptr);
+      fx.reset();
+    }
+    CHECK(moved > 0);
   }
 
 } // TEST_SUITE("sound")

@@ -306,10 +306,7 @@ void YSE::SOUND::managerObject::syncAndReleaseInUse() {
       // plugin and already severed its back-reference on the control thread
       // (issue #1340). The caller may have destroyed the plugin since, so it is
       // not dereferenced then.
-      if (!ptr->sourceReleased() && ptr->post_dsp != nullptr &&
-          ptr->post_dsp->calledfrom == &ptr->post_dsp) {
-        ptr->post_dsp->calledfrom = nullptr;
-      }
+      if (!ptr->sourceReleased()) ptr->severPostDspBackReference();
       ptr->post_dsp = nullptr;
       ptr->setStatus(OBJECT_DELETE);
       runDelete = true;

@@ -542,6 +542,12 @@ namespace YSE {
       // (issue #1340): the sound is going away, and the plugins are no longer
       // the engine's to touch.
       void addDSP(DSP::dspObject* ptr);
+      // Clear the attached plugin's `calledfrom` only while it still points at
+      // this impl's slot. It is a compare-exchange (issue #1342): the thread
+      // that destroys the sound runs it while the audio thread may be attaching
+      // the same plugin to another sound, whose fresh back-reference it must
+      // keep. Lock-free, never waits.
+      void severPostDspBackReference();
 
       CHANNEL::implementationObject* parent;
       // True once the audio thread has called parent->connect(this) and the
