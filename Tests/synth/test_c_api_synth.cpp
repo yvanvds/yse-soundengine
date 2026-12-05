@@ -814,4 +814,67 @@ TEST_SUITE("synthcapi") {
     yse_system_close(sys);
   }
 
+  // Issue #1336, the reporter's C ABI order. The attach seals the voice pool
+  // and the position handler: a call made after it must fail with an error
+  // status and add nothing, even though the setup pass has not run yet. It used
+  // to return YSE_OK and be cloned whenever it beat the setup job (6 voices,
+  // not 4), and only be dropped, still with YSE_OK, once setup had run.
+  TEST_CASE("c-api synth: add-voices and handler calls after attach are rejected (#1336)") {
+    YseSystem* sys = yse_system_get();
+    REQUIRE(sys != nullptr);
+    yse_system_close(sys);
+    if (yse_system_init_offline(sys) != YSE_OK) return;
+
+    YseSynth* syn = yse_synth_create();
+    REQUIRE(syn != nullptr);
+    REQUIRE(yse_synth_add_voices_sine(syn, 4, 0, 0, 127, 0.001f, 0.01f, 0.8f, 0.05f) == YSE_OK);
+    YseSynthPositionParams params{};
+    params.static_x = 3.0f;
+    params.static_y = 2.0f;
+    params.static_z = -4.0f;
+    REQUIRE(yse_synth_set_position_handler(syn, YSE_POSITION_HANDLER_STATIC, &params) == YSE_OK);
+    YseSound* snd = yse_sound_create();
+    REQUIRE(snd != nullptr);
+    REQUIRE(yse_synth_attach_to_sound(syn, snd, nullptr, 1.0f) == YSE_OK);
+
+    // After the attach, before any update / render: the setup pass cannot have
+    // run, so only the attach can be what refuses these.
+    CHECK(yse_synth_add_voices_sine(syn, 2, 0, 0, 127, 0.001f, 0.01f, 0.8f, 0.05f) ==
+          YSE_ERR_GENERIC);
+    CHECK_FALSE(std::string(yse_last_error()).empty());
+    CHECK(yse_synth_add_voices_va(syn, 2, 0, 0, 127) == YSE_ERR_GENERIC);
+    CHECK(yse_synth_add_voices_fm(syn, 2, 0, 0, 127) == YSE_ERR_GENERIC);
+    YseSynthPositionParams moved{};
+    moved.static_x = -9.0f;
+    CHECK(yse_synth_set_position_handler(syn, YSE_POSITION_HANDLER_STATIC, &moved) ==
+          YSE_ERR_GENERIC);
+
+    REQUIRE(drainUntilVoices(sys, syn, 4));
+    render(sys, 10);
+    CHECK(yse_synth_get_num_voices(syn) == 4);
+
+    // Once the pool is built the answer is the same.
+    CHECK(yse_synth_add_voices_sine(syn, 2, 0, 0, 127, 0.001f, 0.01f, 0.8f, 0.05f) ==
+          YSE_ERR_GENERIC);
+    render(sys, 10);
+    CHECK(yse_synth_get_num_voices(syn) == 4);
+
+    // The handler chosen before the attach is the one the voices use.
+    yse_sound_play(snd);
+    yse_synth_note_on(syn, 1, 60, 0.9f);
+    render(sys, 3);
+    float x = 0.f, y = 0.f, z = 0.f;
+    yse_synth_get_voice_position(syn, 1, 60, &x, &y, &z);
+    CHECK(x == doctest::Approx(3.0f));
+    CHECK(y == doctest::Approx(2.0f));
+    CHECK(z == doctest::Approx(-4.0f));
+
+    yse_synth_all_notes_off(syn, 0);
+    render(sys, 6);
+    yse_sound_destroy(snd);
+    yse_synth_destroy(syn);
+    drainFor(sys, 300);
+    yse_system_close(sys);
+  }
+
 } // TEST_SUITE("synthcapi")

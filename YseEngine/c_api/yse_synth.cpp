@@ -60,11 +60,30 @@ namespace {
     std::shared_ptr<YSE::SYNTH::vaParams> vaPatch;
     std::shared_ptr<YSE::SYNTH::fmPatch> fmPatch;
 
+    // Set by yse_synth_attach_to_sound (issue #1336). The attach seals the
+    // voice pool and the position handler, and the engine drops a later
+    // add-voices / handler call with only a log warning, so the C API checks
+    // this first and returns an error instead. Checking up front also keeps a
+    // rejected call from touching the handle: a refused handler swap must not
+    // free the prototype the engine still holds for the pending setup pass.
+    // Control thread only, like the attach itself.
+    bool attached{false};
+
     YSE::synth synth; // keep last: see the member-order note above
   };
 
   inline YseSynthImpl* to_impl(YseSynth* h) {
     return reinterpret_cast<YseSynthImpl*>(h);
+  }
+
+  // Refuse a pool-shaping call on an attached synth (issue #1336). Returns true
+  // (and records the error) when `fn` must return YSE_ERR_GENERIC.
+  bool rejectIfAttached(YseSynth* h, const char* fn) {
+    if (!to_impl(h)->attached) return false;
+    yse_c::set_last_error(std::string(fn) +
+                          ": the synth is already attached to a sound; call it before "
+                          "yse_synth_attach_to_sound");
+    return true;
   }
   // (definition of yse_c::synth_from_handle appears after this namespace, once
   // to_impl / YseSynthImpl are in scope)
@@ -181,6 +200,7 @@ YSE_C_API YseStatus yse_synth_add_voices_sine(YseSynth* h, int num_voices, int c
     yse_c::set_last_error("yse_synth_add_voices_sine: num_voices must be positive");
     return YSE_ERR_INVALID_ARGUMENT;
   }
+  if (rejectIfAttached(h, "yse_synth_add_voices_sine")) return YSE_ERR_GENERIC;
   try {
     auto* impl = to_impl(h);
     // Build and configure the prototype, then hand ownership to the handle
@@ -212,6 +232,7 @@ YSE_C_API YseStatus yse_synth_add_voices_sampler(YseSynth* h, YseSfzInstrument* 
     yse_c::set_last_error("yse_synth_add_voices_sampler: num_voices must be positive");
     return YSE_ERR_INVALID_ARGUMENT;
   }
+  if (rejectIfAttached(h, "yse_synth_add_voices_sampler")) return YSE_ERR_GENERIC;
   // Validated against the instrument-handle registry; a NULL / destroyed handle
   // returns nullptr (and is logged) rather than dereferencing junk.
   auto inst = yse_c::sampler_instrument_from_handle(instrument);
@@ -246,6 +267,7 @@ YSE_C_API YseStatus yse_synth_add_voices_va(YseSynth* h, int num_voices, int cha
     yse_c::set_last_error("yse_synth_add_voices_va: num_voices must be positive");
     return YSE_ERR_INVALID_ARGUMENT;
   }
+  if (rejectIfAttached(h, "yse_synth_add_voices_va")) return YSE_ERR_GENERIC;
   try {
     auto* impl = to_impl(h);
     auto proto = std::make_unique<YSE::SYNTH::vaVoice>();
@@ -272,6 +294,7 @@ YSE_C_API YseStatus yse_synth_add_voices_fm(YseSynth* h, int num_voices, int cha
     yse_c::set_last_error("yse_synth_add_voices_fm: num_voices must be positive");
     return YSE_ERR_INVALID_ARGUMENT;
   }
+  if (rejectIfAttached(h, "yse_synth_add_voices_fm")) return YSE_ERR_GENERIC;
   try {
     auto* impl = to_impl(h);
     auto proto = std::make_unique<YSE::SYNTH::fmVoice>();
@@ -559,6 +582,10 @@ YSE_C_API YseStatus yse_synth_attach_to_sound(YseSynth* h, YseSound* sound, YseC
     return YSE_ERR_INVALID_ARGUMENT;
   }
   try {
+    // sound::create(synth&) marks the engine synth attached before anything
+    // else, so mirror that before the call: a refused late add-voices is the
+    // safe side of a failed attach (issue #1336).
+    to_impl(h)->attached = true;
     to_cpp(sound)->create(to_impl(h)->synth, to_cpp(channel), volume);
     // create() leaves the sound invalid if it could not attach the synth's
     // aggregate source; surface that as an error for C consumers.
@@ -585,6 +612,7 @@ YSE_C_API YseStatus yse_synth_set_position_handler(YseSynth* h, YseSynthPosition
   // dispatch (and the count) must grow to match. See yse_enums_check.cpp.
   static_assert(YSE_POSITION_HANDLER_COUNT == 3,
                 "add a case below when a built-in position-handler kind is added");
+  if (rejectIfAttached(h, "yse_synth_set_position_handler")) return YSE_ERR_GENERIC;
   try {
     auto* impl = to_impl(h);
     std::unique_ptr<YSE::SYNTH::positionHandler> proto;
@@ -620,10 +648,11 @@ YSE_C_API YseStatus yse_synth_set_position_handler(YseSynth* h, YseSynthPosition
     }
     // Keep the prototype alive past the setup pool's clone() (the engine records
     // a raw pointer and clones LATER). The handle owns it; swapping in a new
-    // prototype frees any earlier one — safe before setup (the engine has not
-    // read it yet) and harmless after (the engine's per-slot clones are already
-    // independent and the swap is engine-rejected). The pointed-to object never
-    // moves (only the unique_ptr does), so the recorded pointer stays valid.
+    // prototype frees any earlier one, which is safe because only an unattached
+    // synth gets here (checked above, issue #1336): the engine replaces its
+    // recorded pointer and setup has not read the old one. The pointed-to
+    // object never moves (only the unique_ptr does), so the recorded pointer
+    // stays valid.
     YSE::SYNTH::positionHandler* raw = proto.get();
     impl->positionHandler = std::move(proto);
     impl->synth.positionHandler(*raw);

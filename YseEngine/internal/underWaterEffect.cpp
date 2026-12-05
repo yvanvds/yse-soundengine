@@ -71,9 +71,16 @@ YSE::INTERNAL::underWaterEffect& YSE::INTERNAL::underWaterEffect::attach(const c
   // been destroyed, its impl teardown already cleared fx.calledfrom and this
   // branch is a no-op. (The previous interface's getDSP() mirror goes stale
   // here — the same staleness the destructor path has always had.)
-  if (lastTarget != &target && fx.calledfrom != nullptr) {
-    *fx.calledfrom = nullptr;
-    fx.calledfrom = nullptr;
+  if (lastTarget != &target) {
+    DSP::dspObject** owner = fx.calledfrom.load(
+        std::memory_order_acquire); // NOSONAR S8417: intentional acquire — pairs with the
+                                    // channel's release store in addDSP() (#1342)
+    if (owner != nullptr) {
+      *owner = nullptr;
+      fx.calledfrom.store(nullptr,
+                          std::memory_order_release); // NOSONAR S8417: intentional release —
+                                                      // calledfrom is atomic (#1342)
+    }
   }
   lastTarget = &target;
 

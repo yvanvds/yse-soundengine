@@ -16,7 +16,9 @@
 // independent — see the instance-independence case below.
 
 #include <doctest/doctest.h>
+#include <cstddef>
 #include <cstring> // std::memset — dirties storage for the issue #263 regression test
+#include <memory>
 #include <new> // placement new — construct reverb over pre-dirtied memory
 #include <type_traits>
 // Channel headers must precede reverbManager.h because the manager references
@@ -31,7 +33,11 @@
 #include "reverb/reverbMessage.h"
 #include "reverb/reverbManager.h"
 #include "internal/reverbDSP.h"
+#include "internal/time.h"
+#include "channel/channelInterface.hpp"
+#include "channel/channelManager.h"
 #include "support/null_device.hpp"
+#include "support/timer_pacing.hpp"
 #include "support/audio_helpers.hpp"
 #include "headers/defines.hpp" // MULTICHANNELBUFFER macro
 
@@ -303,6 +309,38 @@ TEST_SUITE("reverb") {
     if (!TestHelpers::engineInit()) return;
     YSE::reverb& gr = YSE::REVERB::Manager().getGlobalReverb();
     CHECK(gr.getActive() == true);
+  }
+
+  // Regression for issue #1341. channel::attachReverb() left the reverb
+  // holding a raw pointer to the channel, and destroying the channel never
+  // cleared it: a channel created later at the same address inherited the
+  // reverb. Address reuse is heap-layout luck, so the oracle reads the pointer:
+  // once the channel's impl is freed, the reverb sits on no channel.
+  // Verified fail-without-fix: the pointer still held the freed channel.
+  TEST_CASE("reverb: destroying the channel it is attached to detaches it (#1341)") {
+    if (!TestHelpers::engineInit()) return;
+    const auto tick = [] {
+      YSE::INTERNAL::Time().update();
+      YSE::CHANNEL::Manager().update();
+    };
+    const auto& mgr = YSE::REVERB::Manager();
+    const YSE::CHANNEL::implementationObject* before = mgr.attachedChannel();
+
+    auto ch = std::make_unique<YSE::channel>();
+    ch->create("reverb1341", YSE::ChannelMaster());
+    ch->attachReverb();
+    TestHelpers::pacedPump(
+        5000, [&] { return mgr.attachedChannel() != nullptr && mgr.attachedChannel() != before; },
+        tick, 2);
+    REQUIRE(mgr.attachedChannel() != nullptr);
+    REQUIRE(mgr.attachedChannel() != before);
+
+    const std::size_t count = YSE::CHANNEL::Manager().implementationCount();
+    ch.reset();
+    TestHelpers::pacedPump(
+        5000, [&] { return YSE::CHANNEL::Manager().implementationCount() < count; }, tick, 2);
+    CHECK(YSE::CHANNEL::Manager().implementationCount() < count);
+    CHECK(mgr.attachedChannel() == nullptr);
   }
 
   // ─── reverbDSP behavioral tests (no engine required) ─────────────────────────
