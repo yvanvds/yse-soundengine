@@ -173,9 +173,17 @@ namespace YSE {
     /**
      *  @brief Move the global reverb effect onto this channel.
      *
-     *  libYSE runs a single reverb instance for performance reasons. By default
-     *  it sits on ``MainMix`` and affects every channel; call this to restrict
-     *  reverb to a subtree.
+     *  libYSE runs a single reverb instance for performance reasons: the
+     *  global reverb blended with any positioned ``reverb`` zones near the
+     *  listener. By default it is attached to no channel, so it is computed
+     *  but not heard until a channel is chosen with this call. Use
+     *  ``ChannelMaster().attachReverb()`` to put it on the whole mix.
+     *
+     *  The reverb then processes this channel's summed bus (its own sounds
+     *  and every subchannel), after the insert DSP and before the channel
+     *  volume. Only one channel holds it at a time: calling this on another
+     *  channel moves it there. Destroying the channel detaches it again, back
+     *  to no channel.
      */
     channel& attachReverb();
 

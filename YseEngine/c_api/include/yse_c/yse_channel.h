@@ -107,6 +107,14 @@ YSE_C_API YseDspObject* yse_channel_get_dsp(YseChannel* ch);
 YSE_C_API void yse_channel_set_volume(YseChannel* ch, float value);
 YSE_C_API float yse_channel_get_volume(YseChannel* ch);
 YSE_C_API void yse_channel_move_to(YseChannel* ch, YseChannel* parent);
+/** Move the engine's single reverb (the global reverb blended with any
+ * positioned reverb zones) onto this channel. By default it is attached to no
+ * channel, so it is computed but not heard until a host calls this; pass
+ * yse_channel_master() to reverb the whole mix. It processes the channel's
+ * summed bus (own sounds and every subchannel) after the insert DSP and before
+ * the channel volume. Only one channel holds it at a time: calling this on
+ * another channel moves it there, and yse_channel_destroy on the holding
+ * channel detaches it, back to no channel. Null-safe no-op. */
 YSE_C_API void yse_channel_attach_reverb(YseChannel* ch);
 YSE_C_API void yse_channel_set_virtual(YseChannel* ch, int value);
 YSE_C_API int yse_channel_get_virtual(YseChannel* ch);
