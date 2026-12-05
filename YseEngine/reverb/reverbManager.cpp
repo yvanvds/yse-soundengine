@@ -64,6 +64,9 @@ void YSE::REVERB::managerObject::destroy() {
     implementations.clear();
   }
   runDelete = false;
+  // Every channel impl is gone by now too; do not carry its address into the
+  // next session (issue #1341).
+  reverbChannel = nullptr;
 
   // The global and calculated reverbs are persistent members that outlive the
   // session; their implementations were just destroyed above. Clear the now
@@ -295,6 +298,14 @@ void YSE::REVERB::managerObject::update() {
 
 void YSE::REVERB::managerObject::attachToChannel(YSE::CHANNEL::implementationObject* ptr) {
   reverbChannel = ptr;
+}
+
+void YSE::REVERB::managerObject::channelReleased(const YSE::CHANNEL::implementationObject* ptr) {
+  if (ptr == reverbChannel) reverbChannel = nullptr;
+}
+
+const YSE::CHANNEL::implementationObject* YSE::REVERB::managerObject::attachedChannel() const {
+  return reverbChannel;
 }
 
 void YSE::REVERB::managerObject::process(YSE::CHANNEL::implementationObject* ptr) {

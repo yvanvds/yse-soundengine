@@ -101,6 +101,24 @@ namespace YSE {
       */
       void attachToChannel(CHANNEL::implementationObject* ptr);
 
+      /** Called by CHANNEL::Manager::update() for a channel at its
+          OBJECT_RELEASE transition, before the slow pool can free it. If the
+          reverb is attached to that channel it is detached, so the pointer
+          never outlives the channel: a channel created later at the same
+          address would otherwise inherit the reverb (issue #1341). Runs on the
+          control tick of the audio callback, the same phase as
+          attachToChannel(), so it needs no lock and allocates nothing.
+      */
+      void channelReleased(const CHANNEL::implementationObject* ptr);
+
+      /** Diagnostic: the channel the reverb is attached to, or nullptr. The
+          pointer is owned by the audio thread's control tick, so read it only
+          while no audio callback runs (an offline session, or a paused device
+          driven from the calling thread) — a test call, never the audio
+          thread's (issue #1341).
+      */
+      const CHANNEL::implementationObject* attachedChannel() const;
+
       /** If the reverb is attached to a channel, it will be applied here
        */
       void process(CHANNEL::implementationObject* ptr);
@@ -118,7 +136,10 @@ namespace YSE {
     private:
       INTERNAL::reverbDSP
           reverbDSPObject; // this is the actual reverb object (there can be only one)
-      CHANNEL::implementationObject* reverbChannel; // < the channel on which to apply this reverb
+      // The channel on which to apply this reverb. Written and cleared on the
+      // audio callback's control tick only (attachToChannel / channelReleased),
+      // read by that channel's render in the same callback.
+      CHANNEL::implementationObject* reverbChannel = nullptr;
 
       reverb globalReverb;
       reverb calculatedValues;

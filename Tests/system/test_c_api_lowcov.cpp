@@ -46,6 +46,7 @@
 #include <atomic>
 #include <chrono>
 #include <cmath>
+#include <cstddef>
 #include <cstring>
 #include <string>
 #include <thread>
@@ -64,6 +65,9 @@
 #include "headers/types.hpp"
 #include "channel/channelMessage.h"
 #include "channel/channelManager.h"
+// Engine-side readback for the reverb-detach cases (issue #1341): the C API
+// has no getter for the channel the global reverb is attached to.
+#include "reverb/reverbManager.h"
 
 #include "yse_c/yse_channel.h"
 #include "yse_c/yse_common.h"
@@ -102,24 +106,6 @@ namespace {
     TestHelpers::pacedPump(
         2000, [s] { return yse_sound_is_ready(s) != 0; }, [] { capilowcov::pump(1); });
   }
-
-  // Switches the global reverb off for a level oracle's scope. An earlier case
-  // attaches the reverb to a channel and destroys that channel, and the
-  // reverb's channel pointer then dangles: a channel created later at the same
-  // address inherits the reverb, which halves and smears its meter (issue
-  // #1341). Restores the previous state on exit.
-  struct GlobalReverbOff {
-    YseReverb* rev = yse_system_get_global_reverb(yse_system_get());
-    int was = yse_reverb_get_active(rev);
-    GlobalReverbOff() {
-      yse_reverb_set_active(rev, 0);
-    }
-    ~GlobalReverbOff() {
-      yse_reverb_set_active(rev, was);
-    }
-    GlobalReverbOff(const GlobalReverbOff&) = delete;
-    GlobalReverbOff& operator=(const GlobalReverbOff&) = delete;
-  };
 
   // Load the bundled mono fixture into a fresh sound on the master channel and
   // pump until it reports ready. Returns nullptr when the engine or the fixture
@@ -1005,6 +991,40 @@ TEST_SUITE("capilowcov") {
     capilowcov::pump(5);
   }
 
+  // Regression for issue #1341. The global reverb kept a raw pointer to the
+  // channel it was attached to, and destroying that channel left it set. A
+  // channel created later at the same address then inherited the reverb. That
+  // reuse is heap-layout luck, so the oracle reads the pointer instead: once
+  // the channel is destroyed and released, the reverb sits on no channel.
+  // Verified fail-without-fix: the pointer still held the destroyed channel
+  // after its impl was freed.
+  TEST_CASE("c-api channel: destroying the reverb's channel detaches the reverb (#1341)") {
+    if (!capilowcov::ensureOffline()) return;
+    const auto& reverb = YSE::REVERB::Manager();
+    const YSE::CHANNEL::implementationObject* before = reverb.attachedChannel();
+
+    YseChannel* ch = yse_channel_create("capilowcov.reverb1341", yse_channel_master());
+    REQUIRE(ch != nullptr);
+    capilowcov::pump(5);
+    yse_channel_attach_reverb(ch);
+    TestHelpers::pacedPump(
+        2000,
+        [&] { return reverb.attachedChannel() != nullptr && reverb.attachedChannel() != before; },
+        [] { capilowcov::pump(1); });
+    REQUIRE(reverb.attachedChannel() != nullptr);
+    REQUIRE(reverb.attachedChannel() != before);
+
+    const std::size_t count = YSE::CHANNEL::Manager().implementationCount();
+    yse_channel_destroy(ch);
+    // Wait until the slow pool has freed the impl: that is when a stale
+    // pointer becomes one a new channel can land on.
+    TestHelpers::pacedPump(
+        2000, [&] { return YSE::CHANNEL::Manager().implementationCount() < count; },
+        [] { capilowcov::pump(1); });
+    CHECK(YSE::CHANNEL::Manager().implementationCount() < count);
+    CHECK(reverb.attachedChannel() == nullptr);
+  }
+
   TEST_CASE("c-api channel: return bus and send slots") {
     if (!capilowcov::ensureOffline()) return;
 
@@ -1525,7 +1545,6 @@ TEST_SUITE("capilowcov") {
   TEST_CASE("c-api sound: yse_sound_destroy stops reading the buffer at once (#1337)") {
     if (!capilowcov::ensureOffline()) return;
     YseSystem* sys = yse_system_get();
-    const GlobalReverbOff noReverb; // keep an inherited reverb off the meter (#1341)
 
     const unsigned int len = 4096;
     YseDspBuffer* buf = yse_dsp_buffer_create(len, 0);
@@ -1601,7 +1620,6 @@ TEST_SUITE("capilowcov") {
   TEST_CASE("c-api sound: yse_sound_destroy stops running the sound's effect at once (#1340)") {
     if (!capilowcov::ensureOffline()) return;
     YseSystem* sys = yse_system_get();
-    const GlobalReverbOff noReverb; // keep an inherited reverb off the meter (#1341)
 
     const unsigned int len = 4096;
     YseDspBuffer* buf = yse_dsp_buffer_create(len, 0);
@@ -1802,6 +1820,26 @@ TEST_SUITE("capilowcovlife") {
     yse_system_close(sys);
     yse_system_close(sys); // idempotent
     CHECK(true); // reached here without a crash on the teardown path
+  }
+
+  // Issue #1341, the session half: close frees every channel without the
+  // release path that detaches the reverb, so close must drop the pointer too
+  // or the next session starts with a reverb on a freed address.
+  TEST_CASE("c-api system: close detaches the reverb from its channel (#1341)") {
+    YseSystem* sys = yse_system_get();
+    REQUIRE(sys != nullptr);
+    yse_system_close(sys);
+    if (yse_system_init_offline(sys) != YSE_OK) return; // unavailable → skip
+
+    yse_channel_attach_reverb(yse_channel_master());
+    for (int i = 0; i < 10 && YSE::REVERB::Manager().attachedChannel() == nullptr; ++i) {
+      yse_system_update(sys);
+      yse_system_render_offline(sys, 2);
+    }
+    REQUIRE(YSE::REVERB::Manager().attachedChannel() != nullptr);
+
+    yse_system_close(sys);
+    CHECK(YSE::REVERB::Manager().attachedChannel() == nullptr);
   }
 
   TEST_CASE("c-api system: the render thread count survives close and init (#861)") {
