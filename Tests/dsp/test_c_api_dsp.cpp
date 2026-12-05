@@ -1169,6 +1169,100 @@ TEST_SUITE("capilowcov") {
     yse_dsp_object_destroy(c);
   }
 
+  TEST_CASE("c-api dsp module: compressor further controls round-trip and clamp (#1331)") {
+    YseDspObject* c = yse_dsp_compressor_create();
+    REQUIRE(c != nullptr);
+
+    // Defaults: every further control off, linked, the documented capacities.
+    CHECK(yse_dsp_compressor_get_range(c) == doctest::Approx(120.0f));
+    CHECK(yse_dsp_compressor_get_freeze(c) == 0);
+    CHECK(yse_dsp_compressor_get_progressive_release(c) == 0);
+    CHECK(yse_dsp_compressor_get_gain_smoothing(c) == doctest::Approx(0.0f));
+    CHECK(yse_dsp_compressor_get_gate(c) == 0);
+    CHECK(yse_dsp_compressor_get_gate_threshold(c) == doctest::Approx(-60.0f));
+    CHECK(yse_dsp_compressor_get_lookahead(c) == 0u);
+    CHECK(yse_dsp_compressor_get_latency(c) == 0u);
+    CHECK(yse_dsp_compressor_get_max_lookahead(c) == 512u);
+    CHECK(yse_dsp_compressor_get_max_channels(c) == 8u);
+    CHECK(yse_dsp_compressor_get_sidechain_filter(c) == 0);
+    CHECK(yse_dsp_compressor_get_sidechain_frequency(c) == doctest::Approx(100.0f));
+    CHECK(yse_dsp_compressor_get_linked(c) == 1);
+
+    yse_dsp_compressor_set_range(c, 12.0f);
+    CHECK(yse_dsp_compressor_get_range(c) == doctest::Approx(12.0f));
+    yse_dsp_compressor_set_freeze(c, 1);
+    CHECK(yse_dsp_compressor_get_freeze(c) == 1);
+    yse_dsp_compressor_set_progressive_release(c, 7); // any non-zero is on
+    CHECK(yse_dsp_compressor_get_progressive_release(c) == 1);
+    yse_dsp_compressor_set_gain_smoothing(c, 25.0f);
+    CHECK(yse_dsp_compressor_get_gain_smoothing(c) == doctest::Approx(25.0f));
+    yse_dsp_compressor_set_gate(c, 1);
+    CHECK(yse_dsp_compressor_get_gate(c) == 1);
+    yse_dsp_compressor_set_gate_threshold(c, -40.0f);
+    CHECK(yse_dsp_compressor_get_gate_threshold(c) == doctest::Approx(-40.0f));
+    yse_dsp_compressor_set_lookahead(c, 64u);
+    CHECK(yse_dsp_compressor_get_lookahead(c) == 64u);
+    CHECK(yse_dsp_compressor_get_latency(c) == 64u);
+    yse_dsp_compressor_set_sidechain_filter(c, 1);
+    CHECK(yse_dsp_compressor_get_sidechain_filter(c) == 1);
+    yse_dsp_compressor_set_sidechain_frequency(c, 250.0f);
+    CHECK(yse_dsp_compressor_get_sidechain_frequency(c) == doctest::Approx(250.0f));
+    yse_dsp_compressor_set_linked(c, 0);
+    CHECK(yse_dsp_compressor_get_linked(c) == 0);
+    yse_dsp_compressor_set_freeze(c, 0);
+    CHECK(yse_dsp_compressor_get_freeze(c) == 0);
+
+    // Clamps and ignored values pass through to the engine unchanged.
+    yse_dsp_compressor_set_range(c, 500.0f);
+    CHECK(yse_dsp_compressor_get_range(c) == doctest::Approx(120.0f));
+    yse_dsp_compressor_set_range(c, std::nanf(""));
+    CHECK(yse_dsp_compressor_get_range(c) == doctest::Approx(120.0f));
+    yse_dsp_compressor_set_gate_threshold(c, -200.0f);
+    CHECK(yse_dsp_compressor_get_gate_threshold(c) == doctest::Approx(-96.0f));
+    yse_dsp_compressor_set_lookahead(c, 100000u);
+    CHECK(yse_dsp_compressor_get_lookahead(c) == 512u);
+    yse_dsp_object_destroy(c);
+
+    // create_ex sizes the lookahead line and the per-channel state.
+    YseDspObject* wide = yse_dsp_compressor_create_ex(2048u, 16u);
+    REQUIRE(wide != nullptr);
+    CHECK(yse_dsp_compressor_get_max_lookahead(wide) == 2048u);
+    CHECK(yse_dsp_compressor_get_max_channels(wide) == 16u);
+    yse_dsp_compressor_set_lookahead(wide, 1500u);
+    CHECK(yse_dsp_compressor_get_latency(wide) == 1500u);
+    yse_dsp_object_destroy(wide);
+    YseDspObject* clamped = yse_dsp_compressor_create_ex(1000000u, 0u);
+    REQUIRE(clamped != nullptr);
+    CHECK(yse_dsp_compressor_get_max_lookahead(clamped) == 65536u);
+    CHECK(yse_dsp_compressor_get_max_channels(clamped) == 1u);
+    yse_dsp_object_destroy(clamped);
+
+    // Null handles: setters are no-ops, getters read 0.
+    yse_dsp_compressor_set_range(nullptr, 1.f);
+    CHECK(yse_dsp_compressor_get_range(nullptr) == doctest::Approx(0.0f));
+    yse_dsp_compressor_set_freeze(nullptr, 1);
+    CHECK(yse_dsp_compressor_get_freeze(nullptr) == 0);
+    yse_dsp_compressor_set_progressive_release(nullptr, 1);
+    CHECK(yse_dsp_compressor_get_progressive_release(nullptr) == 0);
+    yse_dsp_compressor_set_gain_smoothing(nullptr, 1.f);
+    CHECK(yse_dsp_compressor_get_gain_smoothing(nullptr) == doctest::Approx(0.0f));
+    yse_dsp_compressor_set_gate(nullptr, 1);
+    CHECK(yse_dsp_compressor_get_gate(nullptr) == 0);
+    yse_dsp_compressor_set_gate_threshold(nullptr, 1.f);
+    CHECK(yse_dsp_compressor_get_gate_threshold(nullptr) == doctest::Approx(0.0f));
+    yse_dsp_compressor_set_lookahead(nullptr, 1u);
+    CHECK(yse_dsp_compressor_get_lookahead(nullptr) == 0u);
+    CHECK(yse_dsp_compressor_get_latency(nullptr) == 0u);
+    CHECK(yse_dsp_compressor_get_max_lookahead(nullptr) == 0u);
+    CHECK(yse_dsp_compressor_get_max_channels(nullptr) == 0u);
+    yse_dsp_compressor_set_sidechain_filter(nullptr, 1);
+    CHECK(yse_dsp_compressor_get_sidechain_filter(nullptr) == 0);
+    yse_dsp_compressor_set_sidechain_frequency(nullptr, 1.f);
+    CHECK(yse_dsp_compressor_get_sidechain_frequency(nullptr) == doctest::Approx(0.0f));
+    yse_dsp_compressor_set_linked(nullptr, 1);
+    CHECK(yse_dsp_compressor_get_linked(nullptr) == 0);
+  }
+
   TEST_CASE("c-api dsp module: morphing reverb presets round-trip field by field") {
     YseDspObject* r = yse_dsp_morphing_reverb_create();
     REQUIRE(r != nullptr);

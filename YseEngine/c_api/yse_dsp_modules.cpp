@@ -127,6 +127,19 @@ YSE_C_API YseDspObject* yse_dsp_eq_create(void) {
 YSE_C_API YseDspObject* yse_dsp_compressor_create(void) {
   return mk<YSE::DSP::MODULES::compressor>();
 }
+YSE_C_API YseDspObject* yse_dsp_compressor_create_ex(unsigned int max_lookahead,
+                                                     unsigned int max_channels) {
+  try {
+    return reinterpret_cast<YseDspObject*>(
+        new YSE::DSP::MODULES::compressor(max_lookahead, max_channels));
+  } catch (const std::exception& e) {
+    yse_c::set_last_error(e.what());
+    return nullptr;
+  } catch (...) {
+    yse_c::set_last_error("compressor_create_ex: unknown C++ exception");
+    return nullptr;
+  }
+}
 YSE_C_API YseDspObject* yse_dsp_morphing_reverb_create(void) {
   return mk<YSE::DSP::MODULES::morphingReverb>();
 }
@@ -558,6 +571,101 @@ YSE_C_API float yse_dsp_compressor_get_makeup(YseDspObject* o) {
 YSE_C_API float yse_dsp_compressor_get_gain_reduction_db(YseDspObject* o) {
   auto* c = as<YSE::DSP::MODULES::compressor>(o);
   return c ? c->gainReductionDb() : 0.0f;
+}
+
+// Further controls (#1241 engine, #1331 C API).
+
+YSE_C_API void yse_dsp_compressor_set_range(YseDspObject* o, float db) {
+  auto* c = as<YSE::DSP::MODULES::compressor>(o);
+  if (c) c->range(db);
+}
+YSE_C_API float yse_dsp_compressor_get_range(YseDspObject* o) {
+  auto* c = as<YSE::DSP::MODULES::compressor>(o);
+  return c ? c->range() : 0.0f;
+}
+YSE_C_API void yse_dsp_compressor_set_freeze(YseDspObject* o, int on) {
+  auto* c = as<YSE::DSP::MODULES::compressor>(o);
+  if (c) c->freeze(on != 0);
+}
+YSE_C_API int yse_dsp_compressor_get_freeze(YseDspObject* o) {
+  auto* c = as<YSE::DSP::MODULES::compressor>(o);
+  return (c && c->freeze()) ? 1 : 0;
+}
+YSE_C_API void yse_dsp_compressor_set_progressive_release(YseDspObject* o, int on) {
+  auto* c = as<YSE::DSP::MODULES::compressor>(o);
+  if (c) c->progressiveRelease(on != 0);
+}
+YSE_C_API int yse_dsp_compressor_get_progressive_release(YseDspObject* o) {
+  auto* c = as<YSE::DSP::MODULES::compressor>(o);
+  return (c && c->progressiveRelease()) ? 1 : 0;
+}
+YSE_C_API void yse_dsp_compressor_set_gain_smoothing(YseDspObject* o, float ms) {
+  auto* c = as<YSE::DSP::MODULES::compressor>(o);
+  if (c) c->gainSmoothing(ms);
+}
+YSE_C_API float yse_dsp_compressor_get_gain_smoothing(YseDspObject* o) {
+  auto* c = as<YSE::DSP::MODULES::compressor>(o);
+  return c ? c->gainSmoothing() : 0.0f;
+}
+YSE_C_API void yse_dsp_compressor_set_gate(YseDspObject* o, int on) {
+  auto* c = as<YSE::DSP::MODULES::compressor>(o);
+  if (c) c->gate(on != 0);
+}
+YSE_C_API int yse_dsp_compressor_get_gate(YseDspObject* o) {
+  auto* c = as<YSE::DSP::MODULES::compressor>(o);
+  return (c && c->gate()) ? 1 : 0;
+}
+YSE_C_API void yse_dsp_compressor_set_gate_threshold(YseDspObject* o, float db) {
+  auto* c = as<YSE::DSP::MODULES::compressor>(o);
+  if (c) c->gateThreshold(db);
+}
+YSE_C_API float yse_dsp_compressor_get_gate_threshold(YseDspObject* o) {
+  auto* c = as<YSE::DSP::MODULES::compressor>(o);
+  return c ? c->gateThreshold() : 0.0f;
+}
+YSE_C_API void yse_dsp_compressor_set_lookahead(YseDspObject* o, unsigned int samples) {
+  auto* c = as<YSE::DSP::MODULES::compressor>(o);
+  if (c) c->lookahead(samples);
+}
+YSE_C_API unsigned int yse_dsp_compressor_get_lookahead(YseDspObject* o) {
+  auto* c = as<YSE::DSP::MODULES::compressor>(o);
+  return c ? c->lookahead() : 0u;
+}
+YSE_C_API unsigned int yse_dsp_compressor_get_latency(YseDspObject* o) {
+  auto* c = as<YSE::DSP::MODULES::compressor>(o);
+  return c ? c->latency() : 0u;
+}
+YSE_C_API unsigned int yse_dsp_compressor_get_max_lookahead(YseDspObject* o) {
+  auto* c = as<YSE::DSP::MODULES::compressor>(o);
+  return c ? c->maxLookahead() : 0u;
+}
+YSE_C_API unsigned int yse_dsp_compressor_get_max_channels(YseDspObject* o) {
+  auto* c = as<YSE::DSP::MODULES::compressor>(o);
+  return c ? c->maxChannels() : 0u;
+}
+YSE_C_API void yse_dsp_compressor_set_sidechain_filter(YseDspObject* o, int on) {
+  auto* c = as<YSE::DSP::MODULES::compressor>(o);
+  if (c) c->sidechainFilter(on != 0);
+}
+YSE_C_API int yse_dsp_compressor_get_sidechain_filter(YseDspObject* o) {
+  auto* c = as<YSE::DSP::MODULES::compressor>(o);
+  return (c && c->sidechainFilter()) ? 1 : 0;
+}
+YSE_C_API void yse_dsp_compressor_set_sidechain_frequency(YseDspObject* o, float hz) {
+  auto* c = as<YSE::DSP::MODULES::compressor>(o);
+  if (c) c->sidechainFrequency(hz);
+}
+YSE_C_API float yse_dsp_compressor_get_sidechain_frequency(YseDspObject* o) {
+  auto* c = as<YSE::DSP::MODULES::compressor>(o);
+  return c ? c->sidechainFrequency() : 0.0f;
+}
+YSE_C_API void yse_dsp_compressor_set_linked(YseDspObject* o, int on) {
+  auto* c = as<YSE::DSP::MODULES::compressor>(o);
+  if (c) c->linked(on != 0);
+}
+YSE_C_API int yse_dsp_compressor_get_linked(YseDspObject* o) {
+  auto* c = as<YSE::DSP::MODULES::compressor>(o);
+  return (c && c->linked()) ? 1 : 0;
 }
 
 // ─── morphing reverb (#326 module, #369 C API) ────────────────────────────

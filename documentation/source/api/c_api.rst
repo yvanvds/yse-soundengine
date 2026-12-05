@@ -902,6 +902,14 @@ signature, so a binding written for 3.0 keeps working.
        ``yse_midi_in_inject``; ``yse_system_set_clock_host_owned`` and
        ``yse_system_clock_host_owned``.
 
+       In ``yse_dsp_modules.h``, the compressor's further controls:
+       ``yse_dsp_compressor_create_ex`` and the ``_set_`` / ``_get_`` pairs
+       for ``range``, ``freeze``, ``progressive_release``,
+       ``gain_smoothing``, ``gate``, ``gate_threshold``, ``lookahead``,
+       ``sidechain_filter``, ``sidechain_frequency`` and ``linked``, with
+       ``yse_dsp_compressor_get_latency``, ``_get_max_lookahead`` and
+       ``_get_max_channels``.
+
        ``YsePCategory`` gained values 19 to 23 (``YSE_PCAT_ANALYSIS``,
        ``YSE_PCAT_DYNAMICS``, ``YSE_PCAT_SAMPLING``, ``YSE_PCAT_SPECTRAL``,
        ``YSE_PCAT_DELAY``). A binding that switches over the categories should
