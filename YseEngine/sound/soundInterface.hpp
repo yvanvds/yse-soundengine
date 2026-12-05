@@ -132,16 +132,13 @@ namespace YSE {
      *  @param volume  Initial volume in the range [0.0, 1.0].
      *
      *  @warning **Lifetime contract.** The caller owns ``dsp`` and must keep it
-     *           alive until *after* the sound's destructor has run AND the
-     *           engine's slow-pool delete tick has fired. The audio thread calls
-     *           ``dsp.process(...)`` every callback while the sound is live. The
-     *           implementation defensively nulls its pointer at the release
-     *           transition, so destroying ``dsp`` slightly past release degrades
-     *           to a silent nullptr read — but stack-local sources whose
-     *           lifetime ends well before release can still cause a
-     *           use-after-free. For tests or short-lived sources, allocate at
-     *           file scope, hold via ``std::shared_ptr``, or stop the sound and
-     *           drain the manager before ``dsp`` goes out of scope.
+     *           alive for as long as the sound is: the audio thread calls
+     *           ``dsp.process(...)`` and reads ``dsp.samples`` every callback
+     *           while the sound plays. Destroying the sound is enough: once
+     *           ``~sound()`` returns, the engine no longer calls into ``dsp``,
+     *           and it may be destroyed at once (issue #1340). Plain scoping
+     *           (the source declared before the sound) is therefore safe. A
+     *           sound destroyed while it plays stops at the next block.
      */
     void create(YSE::DSP::dspSourceObject& dsp, channel* ch = nullptr, float volume = 1.0f);
 
@@ -168,7 +165,7 @@ namespace YSE {
      *
      *  @warning **Lifetime contract.** The ``synth`` must outlive this sound —
      *           until after the sound's destructor AND the engine's slow-pool
-     *           delete tick. Same shape as the raw ``dspSourceObject`` overload.
+     *           delete tick.
      */
     void create(YSE::synth& synth, channel* ch = nullptr, float volume = 1.0f);
 
@@ -398,7 +395,14 @@ namespace YSE {
      */
     void moveTo(channel& target);
 
-    /** @brief Attach a DSP effect chain to this sound. */
+    /** @brief Attach a DSP effect chain to this sound.
+     *
+     *  The sound borrows the chain: the audio thread runs it on every block,
+     *  so it must outlive its attachment. Pass ``nullptr`` to detach.
+     *  Destroying the sound also ends the attachment: once ``~sound()``
+     *  returns, the engine no longer runs or touches the chain, and it may be
+     *  destroyed at once (issue #1340).
+     */
     void setDSP(YSE::DSP::dspObject* value);
 
     /** @brief Currently attached DSP effect chain, or ``nullptr`` if none. */

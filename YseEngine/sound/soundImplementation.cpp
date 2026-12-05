@@ -149,8 +149,9 @@ YSE::SOUND::implementationObject::~implementationObject() {
   // System::close()/static destruction with the audio thread stopped), where
   // no concurrent addDSP() exists. The ownership guard mirrors the
   // audio-thread detach: only clear the back-reference while it still points
-  // at our own slot.
-  if (post_dsp != nullptr && post_dsp->calledfrom == &post_dsp) {
+  // at our own slot. Once ~sound() released the plugin (issue #1340) it already
+  // severed the back-reference, and the plugin may be gone: leave it alone.
+  if (!sourceReleased() && post_dsp != nullptr && post_dsp->calledfrom == &post_dsp) {
     post_dsp->calledfrom = nullptr;
   }
   if (sound* h = head.load(
@@ -375,8 +376,18 @@ void YSE::SOUND::implementationObject::setup() {
         patcher !=
             nullptr) { // || synth != nullptr) { // NOSONAR S8417: intentional acquire — pairs with
                        // release in create() to safely observe published dsp source
-      // dsp source sounds are a special case because there's no file involved
+      // dsp source sounds are a special case because there's no file involved.
+      // resize() reads the size of a DSP source's `samples`: claim it, so a
+      // caller that destroys the sound and then the source at once is never
+      // read here (issue #1340). The impl is not rendered yet, so the claim
+      // fails only once ~sound() has released the source.
+      const bool dspSource = playerType == PT_DSP;
+      if (dspSource && !beginSourceRead()) {
+        objectStatus = OBJECT_DELETE_PENDING;
+        return;
+      }
       resize();
+      if (dspSource) endSourceRead();
     } else if (file->getState() == INTERNAL::FILESTATE::READY) {
       // file is ready!
       //
@@ -812,6 +823,25 @@ Bool YSE::SOUND::implementationObject::dsp() {
   dopplerSlew.update();
   Flt playbackRate = pitch * dopplerSlew();
 
+  // The caller's objects this block calls into: a buffer read in place, a DSP
+  // source, or a post-DSP insert. Claim them first, so ~sound() cannot return
+  // while this block uses them (issues #1337, #1340). post_dsp only changes on
+  // this thread, so reading it here is not a race.
+  const Bool borrows = borrowedSource || playerType == PT_DSP || post_dsp != nullptr;
+  if (borrows && !beginSourceRead()) {
+    // ~sound() released them. A file sound fades out from the block it
+    // rendered last, which already carries any insert's effect. A DSP source's
+    // audio lives in the source, so there is nothing left to play.
+    if (playerType != PT_FILE) {
+      status_dsp = SS_STOPPED;
+      return false;
+    }
+    fadeOutReleasedSource();
+    currentFilePos = filePtr;
+    fader.update();
+    return true;
+  }
+
   DSP::dspSourceObject* src = source_dsp.load(
       std::memory_order_acquire); // NOSONAR S8417: intentional acquire — pairs with release in
                                   // create()/Manager::update() to read user-supplied dsp source
@@ -825,16 +855,10 @@ Bool YSE::SOUND::implementationObject::dsp() {
   //   synth->process(status_dsp);
   // }
   else if (playerType == PT_FILE) {
-    if (borrowedSource) {
-      // The caller's buffer: read it only while ~sound() has not released it
-      // (issue #1337).
-      readBorrowedSource(playbackRate);
-    } else {
-      // An engine-owned file. A non-looping sound at the end of it reports
-      // false here and stops by itself through status_dsp.
-      file->read(filebuffer, filePtr, STANDARD_BUFFERSIZE, playbackRate, looping, status_dsp,
-                 bufferVolume);
-    }
+    // A non-looping sound at the end of the file reports false here and stops
+    // by itself through status_dsp.
+    file->read(filebuffer, filePtr, STANDARD_BUFFERSIZE, playbackRate, looping, status_dsp,
+               bufferVolume);
   }
 
   // update file position for query by frontend
@@ -851,6 +875,17 @@ Bool YSE::SOUND::implementationObject::dsp() {
     while (ptr) {
       if (!ptr->bypass()) ptr->process(*buffer);
       ptr = ptr->link();
+    }
+  }
+
+  if (borrows) {
+    // A DSP source's output is still in its `samples`, which toChannels()
+    // reads next: hold the claim until then. Anything else is done with the
+    // caller's objects here.
+    if (playerType == PT_DSP) {
+      sourceHeldForMix = true;
+    } else {
+      endSourceRead();
     }
   }
   return true;
@@ -1037,6 +1072,7 @@ void YSE::SOUND::implementationObject::toChannels(std::vector<DSP::buffer>& dest
       // index 0 is always valid (buffer has >= 1 channel).
       gainAccumulate(src, faderPtr, dest[j].getPtr(), length, lastGain[j][0], aggGain);
     }
+    endMixRead();
     return;
   }
 
@@ -1076,6 +1112,7 @@ void YSE::SOUND::implementationObject::toChannels(std::vector<DSP::buffer>& dest
       gainAccumulate(src, faderPtr, dest[j].getPtr(), length, lastGain[j][x], finalGain);
     }
   }
+  endMixRead();
 }
 
 void YSE::SOUND::implementationObject::addDSP(DSP::dspObject* ptr) {
@@ -1092,6 +1129,11 @@ void YSE::SOUND::implementationObject::addDSP(DSP::dspObject* ptr) {
   // by-reference signature dereferenced it here on the audio thread
   // (issue #578). Pointer swap only — no allocation, no locking, so this
   // stays safe to run from sync() / update().
+  //
+  // The swap runs under the source claim (issue #1340): once ~sound() has
+  // released the sound's caller-owned objects it may already have returned and
+  // the caller freed the old or the new plugin, so neither is touched again.
+  if (!beginSourceRead()) return;
   if (post_dsp != nullptr) {
     post_dsp->calledfrom = nullptr;
   }
@@ -1100,6 +1142,7 @@ void YSE::SOUND::implementationObject::addDSP(DSP::dspObject* ptr) {
   if (post_dsp != nullptr) {
     post_dsp->calledfrom = &post_dsp;
   }
+  endSourceRead();
 }
 
 Flt YSE::SOUND::implementationObject::computeVirtualDist(Flt distance, Flt size, Flt volume) {
@@ -1161,46 +1204,65 @@ bool YSE::SOUND::implementationObject::sortSoundObjects(implementationObject* lh
 }
 
 void YSE::SOUND::implementationObject::removeInterface() {
-  // Release a caller-owned buffer first, so that once ~sound() returns the
-  // caller may free it (issue #1337).
+  // Release the caller-owned source and insert first, so that once ~sound()
+  // returns the caller may free them (issues #1337, #1340).
   releaseBorrowedSource();
   head.store(nullptr);
 }
 
 void YSE::SOUND::implementationObject::releaseBorrowedSource() {
-  if (!borrowedSource) return;
   // Control thread. The CAS succeeds at once unless the audio thread is inside
-  // one block's read of this sound's source, and then as soon as that read
-  // ends: the audio thread never waits, so this cannot deadlock. The acquire
-  // side pairs with readBorrowedSource()'s release store of SOURCE_IDLE, so
-  // every read of the buffer happens before this returns.
+  // one block's use of this sound's source or insert, and then as soon as that
+  // block ends: the audio thread never waits, so this cannot deadlock. The
+  // acquire side pairs with endSourceRead()'s release store of SOURCE_IDLE, so
+  // every use of them happens before this returns. A sound that borrows
+  // nothing never claims, so for it this is one uncontended CAS.
   uint8_t expected = SOURCE_IDLE;
   while (!sourceAccess.compare_exchange_weak(
       expected, SOURCE_RELEASED, std::memory_order_acq_rel,
       std::memory_order_acquire)) { // NOSONAR S8417: intentional acq_rel — pairs with the
-                                    // audio thread's release store after a read
+                                    // audio thread's release store after a block
     if (expected == SOURCE_RELEASED) return;
     expected = SOURCE_IDLE;
     std::this_thread::yield();
   }
+  // No engine thread touches post_dsp or the plugin from here on, so this
+  // thread owns them now. Sever the plugin's back-reference to our slot (issue
+  // #1340), as the release transition used to do an update later (#838):
+  // otherwise destroying the plugin would write through it into this impl, and
+  // the release transition would read a plugin the caller already freed. The
+  // ownership test keeps a back-reference the plugin has since taken to
+  // another owner.
+  DSP::dspObject* fx = post_dsp;
+  if (fx != nullptr && fx->calledfrom == &post_dsp) {
+    fx->calledfrom = nullptr;
+  }
 }
 
-void YSE::SOUND::implementationObject::readBorrowedSource(Flt playbackRate) {
-  // Audio thread. One CAS and one store per block; never waits.
+bool YSE::SOUND::implementationObject::beginSourceRead() {
+  // One CAS; never waits. Fails only once releaseBorrowedSource() has run:
+  // each sound renders on one thread at a time, and its claims there never
+  // nest.
   uint8_t expected = SOURCE_IDLE;
-  if (sourceAccess.compare_exchange_strong(
-          expected, SOURCE_READING, std::memory_order_acquire,
-          std::memory_order_relaxed)) { // NOSONAR S8417: intentional acquire — claim the source
-                                        // for this block's read
-    file->read(filebuffer, filePtr, STANDARD_BUFFERSIZE, playbackRate, looping, status_dsp,
-               bufferVolume);
-    sourceAccess.store(
-        SOURCE_IDLE,
-        std::memory_order_release); // NOSONAR S8417: intentional release — orders this read
-                                    // before releaseBorrowedSource()'s acquire
-    return;
+  return sourceAccess.compare_exchange_strong(
+      expected, SOURCE_READING, std::memory_order_acquire,
+      std::memory_order_relaxed); // NOSONAR S8417: intentional acquire — claim the source and
+                                  // insert for this use
+}
+
+void YSE::SOUND::implementationObject::endSourceRead() {
+  sourceAccess.store(SOURCE_IDLE,
+                     std::memory_order_release); // NOSONAR S8417: intentional release — orders
+                                                 // this use before releaseBorrowedSource()'s
+                                                 // acquire
+}
+
+void YSE::SOUND::implementationObject::endMixRead() {
+  // toChannels() has read a DSP source's `samples`: end the claim dsp() took.
+  if (sourceHeldForMix) {
+    sourceHeldForMix = false;
+    endSourceRead();
   }
-  fadeOutReleasedSource();
 }
 
 void YSE::SOUND::implementationObject::fadeOutReleasedSource() {

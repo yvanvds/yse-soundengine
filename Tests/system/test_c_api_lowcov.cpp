@@ -71,6 +71,7 @@
 #include "yse_c/yse_dsp.h"
 #include "yse_c/yse_dsp_modules.h"
 #include "yse_c/yse_enums.h"
+#include "yse_c/yse_reverb.h"
 #include "yse_c/yse_patcher.h"
 #include "yse_c/yse_sound.h"
 #include "yse_c/yse_system.h"
@@ -101,6 +102,24 @@ namespace {
     TestHelpers::pacedPump(
         2000, [s] { return yse_sound_is_ready(s) != 0; }, [] { capilowcov::pump(1); });
   }
+
+  // Switches the global reverb off for a level oracle's scope. An earlier case
+  // attaches the reverb to a channel and destroys that channel, and the
+  // reverb's channel pointer then dangles: a channel created later at the same
+  // address inherits the reverb, which halves and smears its meter (issue
+  // #1341). Restores the previous state on exit.
+  struct GlobalReverbOff {
+    YseReverb* rev = yse_system_get_global_reverb(yse_system_get());
+    int was = yse_reverb_get_active(rev);
+    GlobalReverbOff() {
+      yse_reverb_set_active(rev, 0);
+    }
+    ~GlobalReverbOff() {
+      yse_reverb_set_active(rev, was);
+    }
+    GlobalReverbOff(const GlobalReverbOff&) = delete;
+    GlobalReverbOff& operator=(const GlobalReverbOff&) = delete;
+  };
 
   // Load the bundled mono fixture into a fresh sound on the master channel and
   // pump until it reports ready. Returns nullptr when the engine or the fixture
@@ -1506,6 +1525,7 @@ TEST_SUITE("capilowcov") {
   TEST_CASE("c-api sound: yse_sound_destroy stops reading the buffer at once (#1337)") {
     if (!capilowcov::ensureOffline()) return;
     YseSystem* sys = yse_system_get();
+    const GlobalReverbOff noReverb; // keep an inherited reverb off the meter (#1341)
 
     const unsigned int len = 4096;
     YseDspBuffer* buf = yse_dsp_buffer_create(len, 0);
@@ -1561,6 +1581,87 @@ TEST_SUITE("capilowcov") {
     yse_system_render_offline(sys, 4);
     capilowcov::pump(10);
 
+    yse_channel_destroy(ch);
+    capilowcov::pump(10);
+  }
+
+  // Regression for issue #1340, the C side. An effect set with
+  // yse_sound_set_dsp() stayed attached after yse_sound_destroy(): the engine
+  // ran it in the render before the next update and again in the sound's
+  // fade-out render. Now yse_sound_destroy() returns only once the engine has
+  // stopped running it, so it may be destroyed at once.
+  //
+  // Oracle: a highpass on a DC buffer, at impact 0 while the sound plays (fully
+  // dry, so the sound plays at the buffer's level). After the destroy its
+  // impact goes to 1: a render that still ran it would filter the DC away.
+  // Verified fail-without-fix: the block straight after the destroy came out
+  // near silence instead of fading from the playing level. The second half
+  // destroys the effect right after its sound and renders on, which an ASan
+  // build checks.
+  TEST_CASE("c-api sound: yse_sound_destroy stops running the sound's effect at once (#1340)") {
+    if (!capilowcov::ensureOffline()) return;
+    YseSystem* sys = yse_system_get();
+    const GlobalReverbOff noReverb; // keep an inherited reverb off the meter (#1341)
+
+    const unsigned int len = 4096;
+    YseDspBuffer* buf = yse_dsp_buffer_create(len, 0);
+    REQUIRE(buf != nullptr);
+    yse_dsp_buffer_fill(buf, 0.1f);
+    YseChannel* ch = yse_channel_create("capi_fxrelease1340", yse_channel_master());
+    REQUIRE(ch != nullptr);
+    capilowcov::pump(5);
+
+    YseDspObject* fx = yse_dsp_highpass_create();
+    REQUIRE(fx != nullptr);
+    yse_dsp_highpass_set_frequency(fx, 2000.f);
+    yse_dsp_object_set_impact(fx, 0.f);
+
+    YseSound* s = yse_sound_create();
+    REQUIRE(s != nullptr);
+    REQUIRE(yse_sound_load_buffer(s, buf, ch, /*loop=*/1, /*volume=*/1.f) == YSE_OK);
+    yse_sound_set_dsp(s, fx);
+    pumpUntilReady(s);
+    REQUIRE(yse_sound_is_ready(s) == 1);
+    yse_sound_play(s);
+    capilowcov::pump(10);
+    REQUIRE(yse_sound_is_playing(s) == 1);
+    const float playing = yse_channel_get_peak_linear_post(ch);
+    REQUIRE(playing > 0.01f);
+
+    yse_sound_destroy(s);
+    yse_dsp_object_set_impact(fx, 1.f);
+
+    // The render before any update: a fade from the block rendered last, which
+    // the effect does not touch again.
+    yse_system_render_offline(sys, 1);
+    const float first = yse_channel_get_peak_linear_post(ch);
+    CHECK(first <= playing * 1.01f);
+    CHECK(first > playing * 0.5f);
+    for (int i = 0; i < 4; ++i) {
+      yse_system_update(sys);
+      yse_system_render_offline(sys, 1);
+    }
+    yse_dsp_object_destroy(fx);
+
+    // Destroy the sound, then its effect, then render.
+    YseDspObject* fx2 = yse_dsp_highpass_create();
+    REQUIRE(fx2 != nullptr);
+    YseSound* s2 = yse_sound_create();
+    REQUIRE(s2 != nullptr);
+    REQUIRE(yse_sound_load_buffer(s2, buf, ch, /*loop=*/1, /*volume=*/1.f) == YSE_OK);
+    yse_sound_set_dsp(s2, fx2);
+    pumpUntilReady(s2);
+    REQUIRE(yse_sound_is_ready(s2) == 1);
+    yse_sound_play(s2);
+    capilowcov::pump(5);
+    yse_sound_destroy(s2);
+    yse_dsp_object_destroy(fx2);
+    yse_system_render_offline(sys, 4);
+    yse_system_update(sys);
+    yse_system_render_offline(sys, 4);
+    capilowcov::pump(10);
+
+    yse_dsp_buffer_destroy(buf);
     yse_channel_destroy(ch);
     capilowcov::pump(10);
   }

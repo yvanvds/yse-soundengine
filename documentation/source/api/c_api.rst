@@ -133,6 +133,8 @@ own, and the library does not track it. The object must outlive its user:
 - An effect set with ``yse_sound_set_dsp`` or ``yse_channel_set_dsp`` is
   borrowed by the sound or channel: the audio thread reads it. Detach it
   (``set_dsp(..., NULL)``) or destroy the owner before destroying the effect.
+  A sound's effect may be destroyed as soon as ``yse_sound_destroy`` returns
+  (`#1340 <https://github.com/yvanvds/yse-soundengine/issues/1340>`_).
 - A patcher insert borrows its patcher.
 
 ``yse_system_close()`` frees the engine's side of every sound and channel,

@@ -150,8 +150,11 @@ YSE_C_API unsigned int yse_sound_length(YseSound* s);
 
 YSE_C_API void yse_sound_move_to(YseSound* s, YseChannel* target);
 
-/** DSP effect chain. The dspObject pointer is borrowed; the engine reads it
-   on the audio thread. Must outlive the sound. Pass NULL to clear. */
+/** DSP effect chain. The dspObject pointer is borrowed; the engine runs it
+   on the audio thread, so it must outlive its attachment. Pass NULL to clear.
+   Destroying the sound is enough: once yse_sound_destroy() returns, the engine
+   no longer runs or touches the effect, so yse_dsp_object_destroy() may follow
+   at once (issue #1340). */
 YSE_C_API void yse_sound_set_dsp(YseSound* s, YseDspObject* dsp);
 YSE_C_API YseDspObject* yse_sound_get_dsp(YseSound* s);
 

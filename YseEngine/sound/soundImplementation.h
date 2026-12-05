@@ -284,10 +284,20 @@ namespace YSE {
       static void gainAccumulate(const Flt* src, const Flt* fader, Flt* dest, UInt length,
                                  Flt& lastGain, Flt finalGain);
 
-      // Detach the user interface. For a sound that plays a caller-owned buffer
-      // this also releases the buffer (releaseBorrowedSource()), so the engine
-      // has stopped reading it by the time this returns. Control thread only.
+      // Detach the user interface. This also releases what the caller owns and
+      // the audio thread reads: a buffer or DSP source the sound plays, and a
+      // post-DSP insert (releaseBorrowedSource()). By the time this returns the
+      // engine has stopped calling into them. Control thread only.
       void removeInterface();
+
+      // Whether removeInterface() has released the caller-owned source and
+      // insert. Once true, no engine thread may dereference them again.
+      bool sourceReleased() const {
+        return sourceAccess.load(
+                   std::memory_order_acquire) == // NOSONAR S8417: intentional acquire — pairs
+                                                 // with releaseBorrowedSource()'s CAS
+               SOURCE_RELEASED;
+      }
 
       OBJECT_IMPLEMENTATION_STATE getStatus();
       void setStatus(OBJECT_IMPLEMENTATION_STATE value);
@@ -347,41 +357,54 @@ namespace YSE {
 
       void dspFunc_parseIntent();
 
-      // ── Caller-owned buffer source (issue #1337) ─────────────────────────
+      // ── Caller-owned source and insert (issues #1337, #1340) ─────────────
       //
-      // A sound created from a DSP::buffer or a MULTICHANNELBUFFER reads the
-      // caller's storage: the soundFile keeps a pointer to it, not a copy. The
-      // impl outlives ~sound() by at least one update (sync() only sees the
-      // null head then, and a playing sound fades out over the render after
-      // it), so without a handshake the audio thread kept reading the buffer
-      // after ~sound() returned. A caller that freed it next got a heap
-      // use-after-free on the audio thread.
+      // A sound can read objects the caller owns on the audio thread: a
+      // DSP::buffer or MULTICHANNELBUFFER it plays in place (the soundFile keeps
+      // a pointer to it, not a copy), a DSP::dspSourceObject whose process()
+      // fills `samples` (which `buffer` then points into), and a post-DSP
+      // insert chain set with sound::setDSP(). The impl outlives ~sound() by at
+      // least one update (sync() only sees the null head then, and a playing
+      // file sound fades out over the render after it), so without a handshake
+      // the audio thread kept calling into them after ~sound() returned. A
+      // caller that freed one next got a use-after-free on the audio thread.
       //
       // `sourceAccess` is the handshake. The audio thread CASes IDLE ->
-      // READING around each read of the source and stores IDLE (release)
-      // after it; it never waits. removeInterface() CASes IDLE -> RELEASED on
-      // the control thread, retrying only while a read is in flight (one
-      // block of one sound), and its acquire pairs with that release store:
-      // every read of the buffer happens before ~sound() returns. Once
-      // RELEASED the audio thread's CAS fails and it never touches the source
-      // again.
+      // READING around each block's use of them (beginSourceRead()) and
+      // stores IDLE (release) after it (endSourceRead()); it never waits. A
+      // DSP source's block lasts from process() through toChannels(), which
+      // reads its `samples`. addDSP() swaps the insert under the same claim.
+      // removeInterface() CASes IDLE -> RELEASED on the control thread,
+      // retrying only while a block is in flight (one block of one sound), and
+      // its acquire pairs with that release store: every use happens before
+      // ~sound() returns. Once RELEASED the audio thread's CAS fails and it
+      // never touches the source or the insert again.
       enum SOURCE_ACCESS : uint8_t { SOURCE_IDLE, SOURCE_READING, SOURCE_RELEASED };
       std::atomic<uint8_t> sourceAccess{SOURCE_IDLE};
       // Set by the buffer create() overloads on the control thread, before
       // setup() publishes the impl to the audio thread.
       Bool borrowedSource = false;
+      // Audio thread only: dsp() claimed a DSP source's block and toChannels()
+      // must end the claim once it has read `samples` (issue #1340).
+      Bool sourceHeldForMix = false;
 
-      // Control thread: stop the audio thread reading the caller's buffer.
-      // Returns once no read is in flight and none can start.
+      // Control thread: stop the audio thread using the caller's source and
+      // insert, and sever the insert's back-reference to this impl. Returns
+      // once no block is in flight and none can start.
       void releaseBorrowedSource();
 
-      // Audio thread: read the next block from the caller's buffer, unless it
-      // was released. Then, instead, fadeOutReleasedSource().
-      void readBorrowedSource(Flt playbackRate);
+      // Any engine thread: claim the caller's source and insert for one use.
+      // False once they are released. Never waits.
+      bool beginSourceRead();
+      // End a claim beginSourceRead() granted.
+      void endSourceRead();
+      // toChannels(): end the claim dsp() held over a DSP source's block.
+      void endMixRead();
 
-      // Audio thread, once the source is released. The fade a destroyed sound
-      // used to get by reading on from the source has to come from audio the
-      // engine owns: the block rendered last, still in `filebuffer`. Played
+      // Audio thread, once a file sound's source or insert is released. The
+      // fade a destroyed sound used to get by reading on from the source (and
+      // running the insert) has to come from audio the engine owns: the block
+      // rendered last, still in `filebuffer` with any insert applied. Played
       // back in reverse it starts on the sample the previous block ended on,
       // so ramping it down to silence over one block ends the sound without
       // a click. A sound that was not audible in the previous block (stopped,
@@ -502,16 +525,22 @@ namespace YSE {
 
       Bool _setPostDSP;
       std::atomic<DSP::dspObject*> _postDspPtr;
-      // Attached post-DSP plugin. Touched only on the update/audio thread:
-      // written by addDSP() (parseMessage / doThisWhenReady) and nulled again
-      // — together with the plugin's `calledfrom` back-reference — at the
-      // OBJECT_RELEASE→OBJECT_DELETE transition in SOUND::Manager, so the
-      // slow-pool destructor never dereferences the dspObject on the normal
-      // delete path (issue #838; teardown fallback in ~implementationObject).
+      // Attached post-DSP plugin. Written only on the update/audio thread, by
+      // addDSP() (parseMessage / update) under a beginSourceRead() claim, and
+      // nulled at the OBJECT_RELEASE→OBJECT_DELETE transition in SOUND::Manager.
+      // The plugin is the caller's: removeInterface() severs its `calledfrom`
+      // back-reference on the control thread once the claim is released (issue
+      // #1340), so from then on no engine thread dereferences it and the caller
+      // may destroy it. The slow-pool destructor never dereferences it on the
+      // normal delete path (issue #838; teardown fallback in
+      // ~implementationObject).
       DSP::dspObject* post_dsp;
       // Attach `ptr` to this sound's post-DSP slot, replacing whatever was
       // there. A null `ptr` detaches instead of crashing (issue #578) — the
-      // same contract as CHANNEL::implementationObject::addDSP.
+      // same contract as CHANNEL::implementationObject::addDSP. A no-op once
+      // removeInterface() has released the sound's caller-owned objects
+      // (issue #1340): the sound is going away, and the plugins are no longer
+      // the engine's to touch.
       void addDSP(DSP::dspObject* ptr);
 
       CHANNEL::implementationObject* parent;

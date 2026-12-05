@@ -301,7 +301,13 @@ void YSE::SOUND::managerObject::syncAndReleaseInUse() {
       // on this path (it remains for engine teardown, where the audio thread
       // is already stopped); the setStatus(OBJECT_DELETE) store below
       // publishes both writes to the slow pool's status load.
-      if (ptr->post_dsp != nullptr && ptr->post_dsp->calledfrom == &ptr->post_dsp) {
+      //
+      // ~sound() reaches here through removeInterface(), which released the
+      // plugin and already severed its back-reference on the control thread
+      // (issue #1340). The caller may have destroyed the plugin since, so it is
+      // not dereferenced then.
+      if (!ptr->sourceReleased() && ptr->post_dsp != nullptr &&
+          ptr->post_dsp->calledfrom == &ptr->post_dsp) {
         ptr->post_dsp->calledfrom = nullptr;
       }
       ptr->post_dsp = nullptr;
