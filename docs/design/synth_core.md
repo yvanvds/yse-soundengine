@@ -643,7 +643,10 @@ prototypes:
   impl can be claimed for setup (issue #1177). Attaching is what seals the
   voice groups: a setup pass running between `create()` and the first
   `addVoices()`, or between two `addVoices()` calls, leaves the impl
-  `OBJECT_CREATED`, so every group added before the attach is cloned. A
+  `OBJECT_CREATED`, so every group added before the attach is cloned. An
+  `addVoices()` or `positionHandler()` made after the attach is rejected
+  with a log warning (and `YSE_ERR_GENERIC` through the C API), whether or
+  not the setup pass has run yet (issue #1336). A
   synth that is never attached is never set up; if its interface is
   destroyed, the audio thread retires it from the loading list straight to
   `OBJECT_DELETE` (no sound ever held its output). The manager queues a

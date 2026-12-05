@@ -547,6 +547,27 @@ TEST_SUITE("synth") {
     drainSynth();
   }
 
+  TEST_CASE("synth setup: addVoices after attach is rejected before setup runs (issue #1336)") {
+    if (!TestHelpers::engineInit()) return;
+    sineVoice proto;
+    sineVoice late;
+    {
+      YSE::synth syn;
+      syn.create().addVoices(proto, 4);
+      YSE::sound snd;
+      snd.create(syn);
+      // No manager tick has run since the attach, so the setup pass has not
+      // claimed the synth yet. The attach alone must refuse this group; it used
+      // to be cloned along with the first one (6 voices).
+      syn.addVoices(late, 2);
+      CHECK_MESSAGE(waitForVoices(syn, 4), "a group added after attach was cloned");
+      for (int i = 0; i < 3; ++i)
+        tickAndFlushSetup();
+      CHECK(syn.getNumVoices() == 4);
+    }
+    drainSynth();
+  }
+
   TEST_CASE("synth setup: a never-attached synth is reclaimed when destroyed (issue #1177)") {
     if (!TestHelpers::engineInit()) return;
     auto& mgr = YSE::SYNTH::Manager();

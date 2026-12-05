@@ -87,14 +87,15 @@ namespace YSE {
       void setNoteCallback(NoteCallback func);
 
       /** Record a pending voice-group request. The clones themselves are built
-          later, on the setup pool, in setup(). Called on the control thread;
-          guarded by buildMutex against the setup pool. */
+          later, on the setup pool, in setup(). Rejected (with a warning) once
+          the synth is attached to a sound (issue #1336). Called on the control
+          thread; guarded by buildMutex against the setup pool. */
       void addVoiceGroup(dspVoice* prototype, int numVoices, int channel, int lowestNote,
                          int highestNote);
 
       /** Record the position-handler prototype to clone once per voice slot in
           setup() (#170). nullptr clears it. Rejected (with a warning) after
-          setup, like addVoiceGroup — the audio thread reads the handlers
+          attach, like addVoiceGroup — the audio thread reads the handlers
           lock-free once built. Control thread; guarded by buildMutex. */
       void setPositionHandler(positionHandler* prototype);
 
@@ -126,8 +127,16 @@ namespace YSE {
       /** Mark this synth as attached to a sound (control thread, from
           sound::create(synth&)). Attaching is what seals the voice groups: the
           setup pool never claims an unattached synth, so every addVoices()
-          made before the attach is cloned (issue #1177). */
+          made before the attach is cloned (issue #1177), and every one made
+          after it is rejected (issue #1336). */
       void markAttached();
+
+      /** Whether voice groups and the position handler are sealed: the synth
+          is attached to a sound (or, as a backstop, already set up). From the
+          attach on, addVoiceGroup() and setPositionHandler() are rejected —
+          the cut-off does not depend on when the setup pass runs (issue
+          #1336). Thread-safe. */
+      bool isSealed() const;
 
       /** Whether the setup pool may claim this impl now: OBJECT_CREATED and
           attached to a sound (issue #1177). Audio thread, to decide whether a

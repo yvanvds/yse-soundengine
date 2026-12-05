@@ -179,7 +179,8 @@ namespace YSE {
        *  @warning ``prototype`` must outlive setup, or this synth if it is
        *           destroyed first — the engine reads it to clone but neither
        *           copies nor owns it. Call before the synth is
-       *           attached and played (rejected after setup, like ``addVoices``). */
+       *           attached and played (rejected once attached, like
+       *           ``addVoices``). */
       interfaceObject& positionHandler(YSE::SYNTH::positionHandler& prototype);
 
       /** @brief Set a shared handler parameter by index (e.g. the swarm centre
