@@ -61,6 +61,14 @@ YSE_C_API YseDspObject* yse_dsp_chorus_create(void); /**< #161 */
 YSE_C_API YseDspObject* yse_dsp_plate_reverb_create(void); /**< #162 */
 YSE_C_API YseDspObject* yse_dsp_eq_create(void); /**< #163 */
 YSE_C_API YseDspObject* yse_dsp_compressor_create(void); /**< #163 */
+/** A compressor whose lookahead delay line holds `max_lookahead` samples
+   (clamped to at most 65536; yse_dsp_compressor_create uses 512) and whose
+   per-channel state covers `max_channels` channels (clamped to 1 .. 64;
+   yse_dsp_compressor_create uses 8). Everything is allocated here, so the
+   compressor allocates nothing afterwards. NULL if the allocation fails, with
+   yse_last_error set (#1331). */
+YSE_C_API YseDspObject* yse_dsp_compressor_create_ex(unsigned int max_lookahead,
+                                                     unsigned int max_channels);
 YSE_C_API YseDspObject* yse_dsp_morphing_reverb_create(void); /**< #326 module, #369 C API */
 YSE_C_API YseDspObject* yse_dsp_underwater_create(void); /**< #327 module, #909 C API */
 
@@ -234,6 +242,59 @@ YSE_C_API float yse_dsp_compressor_get_release(YseDspObject* obj);
 YSE_C_API void yse_dsp_compressor_set_makeup(YseDspObject* obj, float db);
 YSE_C_API float yse_dsp_compressor_get_makeup(YseDspObject* obj);
 YSE_C_API float yse_dsp_compressor_get_gain_reduction_db(YseDspObject* obj);
+
+/* Further controls (#1241 engine, #1331 C API). Each is off by default, and
+ * with all of them at their defaults the output is what it was without them;
+ * see DSP::MODULES::compressor for how they combine. A setter given a value
+ * that is not finite ignores it. */
+
+/** Deepest gain reduction of the static curve, in dB, clamped to [0, 120];
+   120, the default, is no limit. */
+YSE_C_API void yse_dsp_compressor_set_range(YseDspObject* obj, float db);
+YSE_C_API float yse_dsp_compressor_get_range(YseDspObject* obj);
+/** Non-zero holds the gain where it is; the detector keeps running. */
+YSE_C_API void yse_dsp_compressor_set_freeze(YseDspObject* obj, int on);
+YSE_C_API int yse_dsp_compressor_get_freeze(YseDspObject* obj);
+/** Non-zero speeds the release up with the gain reduction: 6 dB of reduction
+   releases twice as fast, 12 dB three times as fast. */
+YSE_C_API void yse_dsp_compressor_set_progressive_release(YseDspObject* obj, int on);
+YSE_C_API int yse_dsp_compressor_get_progressive_release(YseDspObject* obj);
+/** Time constant of a further smoother on the gain, in ms, clamped to
+   [0, 1000]; 0 (the default) is off. */
+YSE_C_API void yse_dsp_compressor_set_gain_smoothing(YseDspObject* obj, float ms);
+YSE_C_API float yse_dsp_compressor_get_gain_smoothing(YseDspObject* obj);
+/** Non-zero turns on the noise gate: below the gate threshold the signal fades
+   out over the release time, and back in over the attack time. */
+YSE_C_API void yse_dsp_compressor_set_gate(YseDspObject* obj, int on);
+YSE_C_API int yse_dsp_compressor_get_gate(YseDspObject* obj);
+/** Level under which the gate closes, in dBFS, clamped to [-96, 0]; the
+   default is -60. */
+YSE_C_API void yse_dsp_compressor_set_gate_threshold(YseDspObject* obj, float db);
+YSE_C_API float yse_dsp_compressor_get_gate_threshold(YseDspObject* obj);
+/** Delay of the signal behind the detector, in samples, clamped to
+   yse_dsp_compressor_get_max_lookahead(). Takes effect at the next block,
+   which clears the delay line. */
+YSE_C_API void yse_dsp_compressor_set_lookahead(YseDspObject* obj, unsigned int samples);
+YSE_C_API unsigned int yse_dsp_compressor_get_lookahead(YseDspObject* obj);
+/** How much later than its input the output is, in samples (the lookahead). */
+YSE_C_API unsigned int yse_dsp_compressor_get_latency(YseDspObject* obj);
+/** The longest lookahead, in samples, fixed when the compressor is created. */
+YSE_C_API unsigned int yse_dsp_compressor_get_max_lookahead(YseDspObject* obj);
+/** Channels with per-channel state (sidechain filter, lookahead, unlinked
+   detection), fixed when the compressor is created. */
+YSE_C_API unsigned int yse_dsp_compressor_get_max_channels(YseDspObject* obj);
+/** Non-zero makes the detector hear a 12 dB/octave high-pass of its input, so
+   low frequencies do not drive the gain down. */
+YSE_C_API void yse_dsp_compressor_set_sidechain_filter(YseDspObject* obj, int on);
+YSE_C_API int yse_dsp_compressor_get_sidechain_filter(YseDspObject* obj);
+/** Cutoff of the sidechain high-pass, in Hz, clamped to [10, 20000] and below
+   half the sample rate; the default is 100. */
+YSE_C_API void yse_dsp_compressor_set_sidechain_frequency(YseDspObject* obj, float hz);
+YSE_C_API float yse_dsp_compressor_get_sidechain_frequency(YseDspObject* obj);
+/** Non-zero (the default) shares one detector and gain across every channel;
+   0 gives each channel its own. */
+YSE_C_API void yse_dsp_compressor_set_linked(YseDspObject* obj, int on);
+YSE_C_API int yse_dsp_compressor_get_linked(YseDspObject* obj);
 
 /* ─── morphing reverb (#326 module, #369 C API) ───────────────────────────
  * The engine's zone/global reverb core packaged as a chainable insert whose
