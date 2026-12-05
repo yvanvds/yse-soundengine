@@ -20,6 +20,7 @@
 #include <string>
 #include <thread>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
 namespace {
@@ -213,6 +214,32 @@ namespace {
       buf[n] = '\0';
     }
     return src.size();
+  }
+
+  // The snprintf-style GUI-value read (issue #1338). A GUI-value poll can be
+  // destructive (`.b` clears the press it reports) and a value can move between
+  // calls (`~scope`), so a size query that polled and a fill that polled again
+  // handed the press to the query and a different value to the fill. A read
+  // that does not fit — the NULL size query or a buffer that is too small — is
+  // held on the handle instead, and the next read of the same value (the whole
+  // state, or the same cell) returns it without polling; a read that fits
+  // releases it. A read of the other form drops it and polls: mixing the two
+  // forms on one object is already outside the contract.
+  template <typename Poll>
+  size_t read_gui_value(YSE::pHandle* h, bool whole, unsigned int cell, char* buf, size_t cap,
+                        Poll&& poll) {
+    YSE::pHandle::HeldGuiValue& held = h->heldGuiValue;
+    const bool same = held.held && held.whole == whole && (whole || held.cell == cell);
+    held.held = false;
+    std::string value = same ? std::move(held.value) : poll();
+    const size_t len = copy_string(value, buf, cap);
+    if (buf == nullptr || len >= cap) {
+      held.whole = whole;
+      held.cell = cell;
+      held.value = std::move(value);
+      held.held = true;
+    }
+    return len;
   }
 
   // ── Registry metadata cache ─────────────────────────────────────────
@@ -823,8 +850,9 @@ YSE_C_API size_t yse_phandle_get_gui_value(YsePHandle* h, char* buf, size_t cap)
     if (buf && cap > 0) buf[0] = '\0';
     return 0;
   }
-  return yse_c::guard_string("yse_phandle_get_gui_value", buf, cap,
-                             [&] { return copy_string(to_cpp(h)->GetGuiValue(), buf, cap); });
+  return yse_c::guard_string("yse_phandle_get_gui_value", buf, cap, [&] {
+    return read_gui_value(to_cpp(h), true, 0, buf, cap, [&] { return to_cpp(h)->GetGuiValue(); });
+  });
 }
 YSE_C_API unsigned int yse_phandle_get_gui_value_count(YsePHandle* h) {
   // 0 rather than 1 on NULL: a handle that names no object has no cells, and
@@ -844,7 +872,8 @@ YSE_C_API size_t yse_phandle_get_gui_value_at(YsePHandle* h, unsigned int index,
   // and its cell reads, so "past the end" is a normal outcome of a legitimate
   // poll rather than a caller mistake. See pObject.h.
   return yse_c::guard_string("yse_phandle_get_gui_value_at", buf, cap, [&] {
-    return copy_string(to_cpp(h)->GetGuiValueAt(index), buf, cap);
+    return read_gui_value(to_cpp(h), false, index, buf, cap,
+                          [&] { return to_cpp(h)->GetGuiValueAt(index); });
   });
 }
 YSE_C_API int yse_phandle_gui_value_is_settable(YsePHandle* h) {

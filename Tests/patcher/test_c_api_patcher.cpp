@@ -1615,6 +1615,104 @@ TEST_SUITE("capilowcov") {
     yse_patcher_destroy(p);
   }
 
+  TEST_CASE("c-api phandle: a GUI-value size query does not consume a destructive poll (#1338)") {
+    // `.b` and the momentary `.led` / `.textbutton` clear the press they
+    // report. Before #1338 every call polled, so the size query took the press
+    // and the fill read the idle value — for `.b` "off" cut to the "on"-sized
+    // buffer, "of".
+    YsePatcher* p = yse_patcher_create();
+    REQUIRE(p != nullptr);
+    yse_patcher_init(p, 2);
+
+    YsePHandle* button = yse_patcher_create_object(p, kButton, nullptr);
+    YsePHandle* led = yse_patcher_create_object(p, ".led", "momentary");
+    YsePHandle* textButton = yse_patcher_create_object(p, ".textbutton", "momentary go");
+    REQUIRE(button != nullptr);
+    REQUIRE(led != nullptr);
+    REQUIRE(textButton != nullptr);
+
+    auto whole = [](YsePHandle* h) {
+      return readString([h](char* b, size_t c) { return yse_phandle_get_gui_value(h, b, c); });
+    };
+    auto cell0 = [](YsePHandle* h) {
+      return readString(
+          [h](char* b, size_t c) { return yse_phandle_get_gui_value_at(h, 0, b, c); });
+    };
+
+    SUBCASE("size query then fill reports the press once") {
+      yse_phandle_set_bang(button, 0);
+      CHECK(whole(button) == "on");
+      CHECK(whole(button) == "off");
+
+      yse_phandle_set_int(led, 0, 1);
+      CHECK(whole(led) == "1");
+      CHECK(whole(led) == "0");
+
+      yse_phandle_set_int(textButton, 0, 1);
+      CHECK(whole(textButton) == "1");
+      CHECK(whole(textButton) == "0");
+    }
+
+    SUBCASE("the per-cell read holds its poll the same way") {
+      yse_phandle_set_bang(button, 0);
+      CHECK(cell0(button) == "on");
+      CHECK(cell0(button) == "off");
+
+      yse_phandle_set_int(led, 0, 1);
+      CHECK(cell0(led) == "1");
+      CHECK(cell0(led) == "0");
+    }
+
+    SUBCASE("a buffer too small holds the read for a retry") {
+      yse_phandle_set_bang(button, 0);
+      char small[2];
+      CHECK(yse_phandle_get_gui_value(button, small, sizeof(small)) == 2u);
+      CHECK(std::string(small) == "o");
+      // Still too small: the same held read, not a second poll.
+      CHECK(yse_phandle_get_gui_value(button, small, sizeof(small)) == 2u);
+      char big[8];
+      CHECK(yse_phandle_get_gui_value(button, big, sizeof(big)) == 2u);
+      CHECK(std::string(big) == "on");
+      // The fitting read released the hold, so the next one polls.
+      CHECK(yse_phandle_get_gui_value(button, big, sizeof(big)) == 3u);
+      CHECK(std::string(big) == "off");
+    }
+
+    SUBCASE("a read that fits holds nothing back") {
+      char big[8];
+      yse_phandle_set_bang(button, 0);
+      CHECK(yse_phandle_get_gui_value(button, big, sizeof(big)) == 2u);
+      CHECK(std::string(big) == "on");
+      yse_phandle_set_bang(button, 0);
+      CHECK(yse_phandle_get_gui_value(button, big, sizeof(big)) == 2u);
+      CHECK(std::string(big) == "on");
+    }
+
+    SUBCASE("a hold is per handle and per value") {
+      yse_phandle_set_bang(button, 0);
+      yse_phandle_set_int(led, 0, 1);
+      // Size queries on two handles, then both fills: neither loses its press.
+      const size_t buttonLen = yse_phandle_get_gui_value(button, nullptr, 0);
+      const size_t ledLen = yse_phandle_get_gui_value(led, nullptr, 0);
+      CHECK(buttonLen == 2u);
+      CHECK(ledLen == 1u);
+      char buf[8];
+      CHECK(yse_phandle_get_gui_value(led, buf, sizeof(buf)) == 1u);
+      CHECK(std::string(buf) == "1");
+      CHECK(yse_phandle_get_gui_value(button, buf, sizeof(buf)) == 2u);
+      CHECK(std::string(buf) == "on");
+
+      // A hold on the whole state is not handed to a cell read: that read
+      // polls, as mixing the two forms on one object always has.
+      yse_phandle_set_int(led, 0, 1);
+      CHECK(yse_phandle_get_gui_value(led, nullptr, 0) == 1u);
+      CHECK(yse_phandle_get_gui_value_at(led, 0, buf, sizeof(buf)) == 1u);
+      CHECK(std::string(buf) == "0");
+    }
+
+    yse_patcher_destroy(p);
+  }
+
   TEST_CASE("c-api phandle: truncation still NUL-terminates and reports the full length") {
     YsePatcher* p = yse_patcher_create();
     REQUIRE(p != nullptr);

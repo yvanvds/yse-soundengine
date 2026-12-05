@@ -186,6 +186,26 @@ namespace YSE {
      */
     bool GuiValueIsSettable();
 
+    /// @cond INTERNAL
+    /// A GUI-value read the C ABI holds for its next call on this handle
+    /// (issue #1338). The engine never reads or writes it: it lives here only
+    /// because it has to die with the handle. yse_phandle_get_gui_value and
+    /// yse_phandle_get_gui_value_at follow the snprintf convention, so a host
+    /// asks for the length with a NULL buffer and then reads into a buffer of
+    /// that size. Each call used to poll the object, so for a consume-on-read
+    /// object (``.b``, a momentary ``.led``) the size query took the press and
+    /// the fill read the idle value. A read that does not fit is held here
+    /// instead, and the next read of the same value hands it back without
+    /// polling. Host thread only, like the GUI value reads themselves.
+    struct HeldGuiValue {
+      bool held = false;
+      bool whole = false; // the whole-state read rather than one cell
+      unsigned int cell = 0; // which cell, when !whole
+      std::string value;
+    };
+    HeldGuiValue heldGuiValue;
+    /// @endcond
+
   private:
     // The object this handle stands for. Not fixed: a SetParams that changes
     // the object's shape builds a replacement and swaps it in here, under the
