@@ -694,8 +694,13 @@ void gClocker::Tick() {
   // inside ClearTimer waiting for this very callback, so a Tick() that waited
   // for the slot would deadlock against a stop. timerBridge drops a request
   // that does not move the interval, so the common tick costs one relaxed load
-  // and a compare.
-  if (timerSlot != 0) TimerBridge().RequestPeriod(timerSlot, IntervalMs());
+  // and a compare. The wanted interval is read before `interval`, and the
+  // refresh publishes only over it, so a cold-inlet retime landing between
+  // the two is not overwritten with the stale value read here (#1206).
+  if (timerSlot != 0) {
+    const std::int64_t seen = TimerBridge().WantedPeriod(timerSlot);
+    TimerBridge().RefreshPeriod(timerSlot, seen, IntervalMs());
+  }
 
   Report(T_GUI);
 }
@@ -735,7 +740,7 @@ void gClocker::DeliverDeferred(const deferredMessage& msg, YSE::THREAD thread) {
     }
 
     // The SetParams route into the interval (#625's second route), which stores
-    // from the audio thread and notifies nobody. Rebasing rather than rescaling
+    // on the caller's thread (#1218) and notifies nobody. Rebasing rather than rescaling
     // keeps the phase, as it does in RetimeBeats.
     const double unit = IntervalBeats();
     if (unit > 0.0 && unit != gridBeats) {

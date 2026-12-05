@@ -2,7 +2,7 @@
   <img src="logo/yse-logo.svg" alt="libYSE" width="520">
 </p>
 
-# libYSE 3.1
+# libYSE 3.2
 
 libYSE is a cross-platform sound engine written in C++. PortAudio handles audio
 I/O on desktop, Oboe (AAudio + OpenSL ES fallback) on Android, and libsndfile
@@ -41,9 +41,17 @@ thread renders each part of the mix, never how it is summed.
 
 **Also in the box:**
 
-- **Patcher** — a Max/Pd-style graph library with 305 objects (control and
+- **Patcher** — a Max/Pd-style graph library with 508 objects (control and
   audio rate), subpatchers, data stores and the `.dict` / `.array` value
-  types, MIDI and GUI-control families, loaded from and saved to JSON.
+  types, MIDI and GUI-control families, loaded from and saved to JSON. Its
+  signal objects follow MSP: oscillators, filters and filter design, delays,
+  dynamics, analysis and meters, named sample buffers, streaming from and
+  recording to disk, time-stretching and pitch correction, spectral
+  processing in `~pfft` subpatchers, and polyphonic `~poly` voices.
+- **DSP processors** — the signal processing behind those objects is a
+  library of standalone `YSE::DSP` classes, usable from C++ without a patcher
+  and from C as `YseDspProcessor` handles: run them on your own sample arrays,
+  offline or in your own audio callback.
 - **Domain clocks and clips** — tempo-relative clocks that drive the
   patcher's timing objects, and clips — looping note sequences in beats,
   played by a per-block transport on a bound clock.
@@ -68,6 +76,17 @@ and a fix for an out-of-bounds write when the speaker layout is wider than the
 output stream. The C API only gains functions; two behaviours change
 (band-pass level and reconnect target). See
 [docs/release-notes/v3.1.md](docs/release-notes/v3.1.md).
+
+**What's new in 3.2.** About 200 MSP-style signal objects in the patcher, 508
+objects in all: filters and filter design, delays, dynamics, analysis and
+meters, named sample buffers, streaming from and recording to disk,
+time-stretching and pitch correction, spectral `~pfft` subpatchers and
+polyphonic `~poly` voices. They run on standalone `YSE::DSP` classes that C
+hosts can use directly through `YseDspProcessor`. The C API only gains
+functions. Some existing patch objects now behave like their MSP counterparts
+(`~line`, `~saw`, `~/`, signal fan-in, refused signal loops), and on Windows
+relative paths now resolve against the working directory. See
+[docs/release-notes/v3.2.md](docs/release-notes/v3.2.md).
 
 **What is YSE trying to be?** Neither a game-audio engine nor a DAW: an
 authored signal graph played by spatial and physical controllers, built
@@ -195,7 +214,11 @@ The Android build is wired through Gradle in `Tests/Android/`. It produces a
 NativeActivity APK that ships `libyse_tests.so` (the full test suite) for two
 ABIs — `arm64-v8a` and `x86_64`. The release workflow at
 `.github/workflows/release.yml` builds production multi-ABI archives the same
-way and publishes them as release assets.
+way and publishes them as release assets: `libyse-vX.Y.Z-android.tar.gz` holds
+the stripped `lib/<abi>/libyse.so` files and headers,
+`libyse-vX.Y.Z-android-symbols.tar.gz` the same libraries unstripped (for
+symbolicating crashes), and `libsndfile-1.2.2-src.tar.gz` the LGPL source of the
+statically linked libsndfile (see [NOTICE](NOTICE)).
 
 ### Prerequisites
 
@@ -231,7 +254,7 @@ python yse.py build --content-pack  # debug build + fetch the optional SFZ/DX7/F
 python yse.py test               # build tests-debug preset, run ctest (includes the integration suite)
 python yse.py test --python      # tests-debug-python preset — also runs the embedded-interpreter suite
 python yse.py test --sanitizer asan  # tests-asan (Linux) / tests-asan-windows preset
-python yse.py test --sanitizer tsan  # tests-tsan preset (Linux/clang only)
+python yse.py test --sanitizer tsan  # tests-tsan build, tests-tsan-local ctest (Linux/clang only; --host-audio keeps the live audio server)
 python yse.py bench              # bench preset (Release) + run yse_benchmarks; --filter <regex>, --json
 python yse.py coverage           # coverage build + report (Linux: gcovr; Windows: llvm-cov)
 python yse.py run                # run Demo00 from build-debug/bin/ (Windows demos)
@@ -241,12 +264,18 @@ python yse.py clean              # remove build directories (asks first; --yes s
 python yse.py analyze [path]     # run clang-tidy; path narrows scope (default: full tree)
 python yse.py format             # clang-format on YseEngine/ and Tests/
 python yse.py dump-patcher-meta  # regenerate the patcher object metadata the docs render
+python yse.py docs               # Doxygen + Sphinx -W, the same docs build CI runs
 python yse.py package            # build a release archive in dist/ (used by CI)
 python yse.py release patch --bump-only  # maintainers: bump + commit on release/vX.Y.Z-prep; then release --tag <commit>
 ```
 
 Running `yse_tests` directly without a `--test-suite=` / `--test-case=`
 filter is refused; CTest (via `python yse.py test`) is the test entry point.
+
+Tests run at the default 48 kHz. To also check that a DSP or timing change is
+rate-agnostic, run `YSE_TEST_FORCED_RATE=44100 python yse.py test`. CI runs this
+pass on pushes only, not on pull requests, so a sample-rate bug otherwise shows
+up on `dev` after the merge.
 
 On Unix you can also `chmod +x yse.py` and use `./yse.py <command>`.
 Pass `--help` to any subcommand for full usage.
@@ -349,6 +378,9 @@ cd documentation
 make html        # Linux/macOS/MSYS2: doxygen XML + sphinx HTML
 make.bat html    # Windows cmd
 ```
+
+`python yse.py docs` (from the repo root) runs the same build with Sphinx's
+`-W --keep-going`, as CI does, so any warning fails it.
 
 The HTML lands in `documentation/build/html/`. Preview it with the
 built-in server:

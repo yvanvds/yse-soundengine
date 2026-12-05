@@ -10,8 +10,122 @@ namespace YSE {
    *  raw string literal. The ``~`` prefix marks DSP / audio-rate objects,
    *  ``.`` marks control-rate objects.
    *
-   *  - DSP generators: ``D_SINE``, ``D_SAW``, ``D_NOISE``.
-   *  - DSP math: ``D_ADD``, ``D_MULTIPLY``, ``D_CLIP``.
+   *  - DSP generators: ``D_SINE``, ``D_SAW``, ``D_NOISE``, ``D_PHASOR``, ``D_CYCLE``,
+   *    ``D_PINK`` (pink noise), ``D_RAND`` (interpolated random signal),
+   *    ``D_RECT`` and ``D_TRI`` (antialiased pulse and triangle; ``D_SAW`` is
+   *    antialiased too), ``D_CLICK`` (an impulse or short waveform on a bang),
+   *    `D_KINK` (phase distortion of a 0..1 ramp),
+   *    ``D_OSCBANK`` and ``D_IOSCBANK`` (additive oscillator banks),
+   *    ``D_TRIANGLE`` and ``D_TRAPEZOID`` (shapes read by a 0..1 phase),
+   *    ``D_SIG`` (a number as a constant signal), ``D_COUNT`` (a sample
+   *    counter), ``D_TECHNO`` (a step sequencer read by a 0..1 phase), ``D_UPDOWN``
+   *    (a
+   * trapezoid envelope with fixed attack and release times), ``D_SHAPE`` (a
+   * breakpoint envelope played over the length of a ramp), ``D_RAMP`` (a single
+   * ramp started by a trigger signal), ``D_RATE`` (a 0..1 ramp time-scaled in
+   * phase with its input), ``D_SUBDIV`` (each cycle of a 0..1 ramp split into
+   * whole-number sub-ramps), ``D_STEPDIV`` (a 0..1 ramp per step of a stepped
+   * function), ``D_STEPFUN`` (a breakpoint function played one segment per
+   * cycle of a 0..1 ramp), ``D_SWING`` (each cycle of a 0..1 ramp split into two unequal
+   * ramps), ``D_TWIST`` (a 0..1 ramp bent into an exponential curve),
+   * ``D_SNOWFALL`` (a particle of one to four values moving while a 0..1 ramp
+   * runs), ``D_TRAIN`` (a 0/1 pulse train with its period in ms), ``D_ADSR`` (a
+   * gate- or number-triggered ADSR envelope), ``D_CURVE`` (curved ramp segments
+   * played back to back), ``D_ZIGZAG`` (an editable breakpoint function played
+   * at any speed), ``D_SEQ`` (events stored at phase positions and sent when
+   * a 0..1 ramp crosses them), ``D_SYNC`` (a 0..1 ramp once per beat of a
+   * tempo, tap tempo, MIDI beat clock or a click track).
+   *  - DSP analysis: ``D_SNAPSHOT``, ``D_WHERE`` (elapsed and remaining time
+   *    of a 0..1 ramp's cycle), ``D_WHAT`` (an impulse each time a 0..1 ramp
+   *    passes one of a list of values), ``D_STEPCOUNTER`` (the jumps of a
+   *    signal counted through a sequence of counts), ``D_CHANGE`` (1, -1 or 0
+   *    as a signal rises, falls or stays the same), ``D_EDGE`` (bangs on
+   *    zero / non-zero transitions), ``D_THRESH`` (1 from a high threshold
+   *    down to a low one), ``D_SPIKE`` (the time between zero to non-zero
+   *    transitions), ``D_ZEROX`` (zero crossings per block and a click on
+   *    each), ``D_PEAKAMP`` (the peak amplitude since the last report), ``D_AVERAGE``
+   *    (the running average over the last N samples), ``D_AVG`` (the
+   *    average absolute value since the last report), ``D_MINMAX`` (the
+   *    running minimum and maximum), ``D_CAPTURE`` (signal samples stored
+   *    and dumped as lists), ``D_LOUDNESS`` (EBU R 128 loudness in LUFS),
+   *    ``D_FZERO`` (the fundamental frequency, peak amplitude and onsets),
+   *    ``D_METER`` (a peak meter), ``D_LEVELMETER`` (an RMS meter in dB with
+   *    VU or PPM ballistics), ``D_GRIDMETER`` (the levels of several signals
+   *    as the brightness of a grid of cells), ``D_NUMBER`` (a signal monitor
+   *    and constant generator: MSP's debugging number box), ``D_SCOPE``
+   *    (an oscilloscope's traces of a signal or an X/Y pair),
+   *    ``D_SPECTROSCOPE`` (a spectrum analyser's frames, for a spectrogram
+   *    or a sonogram), ``D_PLOT`` (the data and axes of a 2-D plot, from
+   *    lists, a signal or a buffer).
+   *  - DSP delay: `D_TAPIN`, `D_TAPOUT`, `D_COMB`, `D_TEETH`, `D_DELAY`,
+   *    ``D_PITCHSHIFT`` (a real-time pitch shifter), ``D_RETUNE`` (pitch
+   *    detection and correction toward a scale).
+   *  - DSP dynamics: ``D_NORMALIZE`` (scaling by the running peak),
+   *    ``D_GAIN`` (a mixer fader with a log taper).
+   *  - DSP sampling: ``D_BUFFER``, ``D_INFO`` (a buffer's details),
+   *    ``D_PEEK`` (one sample read or written by message), ``D_POKE`` (a
+   *    signal written at signal-rate indexes), ``D_INDEX`` (a buffer read
+   *    at signal-rate indexes, without interpolation), ``D_TABLE`` (a
+   *    buffer read as a table of values: lookup, stepping, random draws),
+   *    ``D_LOOKUP`` (a buffer used as a transfer function: -1 to 1 in, the
+   *    table's value out, for waveshaping),
+   *    ``D_RECORD`` (signals recorded into a buffer, once or in a loop),
+   *    ``D_PLAY`` (a buffer played from a start to an end point, or at
+   *    signal-rate positions), ``D_GROOVE`` (a buffer played at a
+   *    signal-rate speed between loop points, with a sync output),
+   *    ``D_PHASEGROOVE`` (a buffer's loop read where a 0 to 1 ramp says),
+   *    ``D_SFINFO`` (a sound file's channels, rate, length and format),
+   *    ``D_WAVE`` (a buffer region read as one cycle at a 0 to 1 phase: a
+   *    wavetable), ``D_WAVE2D`` (the same, crossfaded across rows),
+   *    ``D_BUFFIR`` (a FIR filter whose taps are part of a buffer),
+   *    ``D_STUTTER`` (the latest input copied on a trigger and replayed
+   *    by phase), ``D_STRETCH`` (a buffer's length and pitch changed in
+   *    the background), ``D_WAVEFORM`` (the view and edits of a waveform
+   *    display of a buffer), ``D_POLYBUFFER`` (a numbered collection of
+   *    buffers, name.1, name.2 ...), ``D_SFPLAY`` (sound files streamed
+   *    from disk, with cues), ``D_SFLIST`` (cues shared by name between
+   *    ``~sfplay`` objects), ``D_SFRECORD`` (signals recorded to a sound
+   *    file on disk), ``D_PLAYLIST`` (a list of sound files with
+   *    selections, played from disk one clip at a time; the host draws),
+   *    ``D_SFIZZ`` (an SFZ sampled instrument played by keys or MIDI).
+   *  - DSP routing: ``D_GATE`` (a signal sent to one of several outlets),
+   *    ``D_SELECTOR`` (one of several signals passed to the outlet),
+   *    ``D_MATRIX`` (every input to every output at a ramped gain),
+   *    ``D_TYPEROUTE`` (a signal out one outlet, messages out the other),
+   *    ``D_SEND`` / ``D_RECEIVE`` (signals sent and received by name,
+   *    without a cord).
+   *  - DSP spectral: ``D_FFT`` / ``D_IFFT`` (a streaming Fourier transform
+   *    and its inverse, frame by frame), ``D_PFFT`` (a subpatch run once per
+   *    short-time spectral frame) with ``D_FFTIN`` / ``D_FFTOUT`` /
+   *    ``D_FFTINFO`` (its inputs, outputs and frame report), ``D_VECTRAL``
+   *    (frames smoothed index by index), ``D_FRAMEDELTA`` /
+   *    ``D_FRAMEACCUM`` (the change and the running sum of every bin
+   *    across frames), ``D_FRAMEAVERAGE`` / ``D_FRAMESMOOTH`` (every bin
+   *    averaged over the last frames, and along its own frame), ``D_FRAME`` /
+   *    ``D_FRAMESNAP`` (a list as a frame, and a frame as lists),
+   *    ``D_GIZMO`` (a spectral pitch shifter that moves the peaks),
+   *    ``D_FBINSHIFT`` (a spectral frequency shifter).
+   *  - DSP math: ``D_ADD``, ``D_MULTIPLY``, ``D_CLIP``, ``D_REVERSESUBSTRACT``,
+   *    ``D_REVERSEDIVIDE``, ``D_MODULO``, ``D_PLUSEQUALS``,
+   *    ``D_DELTA`` (difference between successive samples), ``D_DEGRADE``
+   *    (sample-rate and bit-depth reduction), ``D_DOWNSAMPLE`` (sample and
+   *    hold every N samples), ``D_OVERDRIVE`` (soft-clipping distortion),
+   *    ``D_PONG`` (folding, wrapping or clipping into a range), ``D_SCALE``
+   *    (mapping one range onto another).
+   *  - DSP comparison: ``D_EQUAL``,
+   * ``D_NOTEQUAL``, ``D_GREATER``, ``D_GREATEREQUAL``,
+   *    ``D_LESS``, ``D_LESSEQUAL``,
+   * ``D_MINIMUM``, ``D_MAXIMUM``.
+   *  - DSP trigonometry: ``D_COS`` (0..1 phase), ``D_COSX``, ``D_SINX``,
+   *    ``D_TANX``, ``D_ACOS``, ``D_ASIN``, ``D_ATAN``, ``D_ATAN2``, ``D_COSH``,
+   *    `D_SINH`, `D_TANH`, `D_ACOSH`, `D_ASINH`, `D_ATANH`.
+   *  - DSP elementary math: `D_ABS`, `D_SQRT`, `D_POW` (exponent left,
+   *    base right, as Max's `pow~`), `D_LOG`, `D_ROUND`, `D_TRUNC`.
+   *  - DSP bitwise: `D_BITAND`, `D_BITOR`, `D_BITXOR`, `D_BITNOT`,
+   *    `D_BITSHIFT`, `D_BITSAFE` (32-bit float patterns or integers).
+   *  - DSP conversion: `D_MTOF`, `D_FTOM`, `D_ATODB`, `D_DBTOA` (dBFS,
+   *    0 dB = 1), `D_MSTOSAMPS`, `D_SAMPSTOMS` (live sample rate).
+   *  - DSP polar: `D_CARTOPOL`, `D_POLTOCAR`, `D_PHASEWRAP` (-pi..pi).
    *  - Control math: ``G_ADD``, ``G_DIVIDE``, ``G_REVERSESUBSTRACT``,
    *    ``G_REVERSEDIVIDE``, ``G_MODULO``, ``G_INTDIVIDE``.
    *  - Operand order: ``G_SWAP``.
@@ -31,8 +145,28 @@ namespace YSE {
    *  - Change detection: ``G_CHANGE``.
    *  - Zero-crossing edges: ``G_TOGEDGE``.
    *  - Bitwise: ``G_BITAND``, ``G_BITOR``, ``G_SHIFTLEFT``, ``G_SHIFTRIGHT``.
-   *  - DSP filters: ``D_LOWPASS``, ``D_HIGHPASS``, ``D_BANDPASS``, ``D_VCF``.
-   *  - I/O: ``D_DAC``, ``D_ADC``, ``D_LINE``.
+   *  - DSP filters: ``D_LOWPASS``, ``D_HIGHPASS``, ``D_BANDPASS``, ``D_VCF``,
+   *    ``D_SAH`` (sample and hold), ``D_SASH`` (sample and hold with memory),
+   *    ``D_STASH`` (store and recall signal values),
+   *    ``D_ONEPOLE`` (single-pole lowpass), ``D_LORES`` (resonant lowpass),
+   *    ``D_RESON`` (resonant bandpass), ``D_SVF`` (state-variable filter),
+   *    ``D_BIQUAD`` (coefficient-driven biquad), ``D_ALLPASS`` (Schroeder
+   *    allpass), ``D_CASCADE`` (biquads in series),
+   *    ``D_FILTERCOEFF`` (biquad coefficients
+   * at signal rate), ``D_CROSS`` (third-order crossover),
+   *    ``D_FFFB`` (bank of parallel bandpasses), ``D_HILBERT`` (phase
+   *    quadrature filter), ``D_FREQSHIFT`` (single-sideband frequency
+   *    shifter), ``D_PHASESHIFT`` (second-order allpass),
+   *    ``D_SLIDE`` (logarithmic slide), ``D_RAMPSMOOTH`` (linear
+   *    smoothing), ``D_DELTACLIP`` (slew limiter).
+   *  - Filter design: ``G_FILTERDESIGN`` (Butterworth and Chebyshev
+   *    filters as second-order sections), ``G_FILTERDETAIL`` (the response
+   *    of a filter given as sections), `D_FILTERGRAPH` (the bands of a filter
+   *    editor, sent as coefficients), ``D_ZPLANE`` (sections as poles and
+   *    zeroes on the z plane).
+   *  - I/O: ``D_DAC``, ``D_ADC``, ``D_EZDAC``, ``D_EZADC``, ``D_LINE``.
+   *  - DSP status: ``D_DSPSTATE`` (DSP on/off, sample rate, block size),
+   *    ``D_DSPTIME`` (ms of audio rendered), ``D_DSPSTRESS`` (render load).
    *  - Control: ``G_INT``, ``G_FLOAT``, ``G_SLIDER``, ``G_RSLIDER``,
    *    ``G_XYSLIDER``, ``G_MULTISLIDER``, ``G_MATRIXCTRL``, ``G_FUNCTION``,
    *    ``G_KSLIDER``, ``G_NSLIDER``, ``G_DIAL``, ``G_INCDEC``, ``G_RANDOM``.
@@ -80,7 +214,9 @@ namespace YSE {
    *  - Debugging: ``G_PRINT``, ``G_DICT_PRINT``.
    *  - Initialisation: ``G_LOADBANG``, ``G_LOADMESS``.
    *  - Encapsulation: ``PATCHER``, ``G_INLET``, ``G_OUTLET``, ``D_INLET``,
-   *    ``D_OUTLET``.
+   *    ``D_OUTLET``, ``D_MUTE``, ``D_PASS``, ``D_BEGIN``, ``D_POLY``,
+   *    ``G_VOICE_IN``, ``G_VOICE_OUT``, ``D_VOICE_IN``, ``D_VOICE_OUT``,
+   *    ``D_THISPOLY``.
    *  - Messaging: ``G_SEND``, ``G_RECEIVE``, ``G_FORWARD``, ``G_ROUTE``,
    *    ``G_ROUTEPASS``,
    *    ``G_SEL``, ``G_TRIGGER``, ``G_BANGBANG``, ``G_ONEBANG``, ``G_NEXT``,
@@ -104,7 +240,7 @@ namespace YSE {
    *  - Parameter numbers: ``M_RPNIN``, ``M_NRPNIN``, ``M_RPNOUT``,
    *    ``M_NRPNOUT``.
    *  - MIDI polyphonic expression: ``M_MPECONFIG``, ``M_MPEFORMAT``,
-   *    ``M_MPEPARSE``.
+   *    ``M_MPEPARSE``, ``M_POLYMIDIIN``.
    *  - MIDI codec: ``M_PARSE``, ``M_FORMAT``.
    *  - MIDI system exclusive: ``M_SYSEXIN``, ``M_SXFORMAT``.
    *  - MIDI devices: ``M_MIDIINFO``.
@@ -142,9 +278,36 @@ namespace YSE {
     DEFOBJ(G_OUTLET, ".outlet");
     DEFOBJ(D_INLET, "~inlet");
     DEFOBJ(D_OUTLET, "~outlet");
+    // Subpatch DSP enable (issue #1137): ``~mute`` mutes the subpatchers its
+    // cords reach, ``~pass`` forwards its input (silence while muted, like
+    // every muted object) and ``~begin`` is a constant 0. See
+    // genericObjects/pMute.h.
+    DEFOBJ(D_MUTE, "~mute");
+    DEFOBJ(D_PASS, "~pass");
+    DEFOBJ(D_BEGIN, "~begin");
+    // Voice instancing (issue #1040): ``~poly`` plays N copies of the
+    // subpatch inside it; ``.in`` / ``.out`` carry messages and ``~in`` /
+    // ``~out`` signals between a voice and the ~poly's pins, and
+    // ``~thispoly`` reports a voice's busy and mute state. MSP's ``poly~``,
+    // ``in``, ``out``, ``in~``, ``out~`` and ``thispoly~``. See
+    // genericObjects/dPoly.h.
+    DEFOBJ(D_POLY, "~poly");
+    DEFOBJ(G_VOICE_IN, ".in");
+    DEFOBJ(G_VOICE_OUT, ".out");
+    DEFOBJ(D_VOICE_IN, "~in");
+    DEFOBJ(D_VOICE_OUT, "~out");
+    DEFOBJ(D_THISPOLY, "~thispoly");
 
     DEFOBJ(D_DAC, "~dac");
     DEFOBJ(D_ADC, "~adc");
+    DEFOBJ(D_EZDAC, "~ezdac");
+    DEFOBJ(D_EZADC, "~ezadc");
+    // DSP status reports (issue #1172): the patcher's DSP switch, sample rate
+    // and block size; ms rendered; the render load. See
+    // genericObjects/pDspStatus.h.
+    DEFOBJ(D_DSPSTATE, "~dspstate");
+    DEFOBJ(D_DSPTIME, "~dsptime");
+    DEFOBJ(D_DSPSTRESS, "~dspstress");
     DEFOBJ(G_RECEIVE, ".r");
     DEFOBJ(G_SEND, ".s");
 
@@ -152,7 +315,125 @@ namespace YSE {
 
     DEFOBJ(D_SINE, "~sine");
     DEFOBJ(D_SAW, "~saw");
+    DEFOBJ(D_RECT, "~rect");
+    DEFOBJ(D_TRI, "~tri");
+    DEFOBJ(D_PHASOR, "~phasor");
+    DEFOBJ(D_CYCLE, "~cycle");
     DEFOBJ(D_NOISE, "~noise");
+    DEFOBJ(D_PINK, "~pink");
+    DEFOBJ(D_RAND, "~rand");
+    DEFOBJ(D_CLICK, "~click");
+    DEFOBJ(D_KINK, "~kink");
+    DEFOBJ(D_OSCBANK, "~oscbank");
+    DEFOBJ(D_IOSCBANK, "~ioscbank");
+    DEFOBJ(D_TRIANGLE, "~triangle");
+    DEFOBJ(D_TRAPEZOID, "~trapezoid");
+    DEFOBJ(D_SIG, "~sig");
+    DEFOBJ(D_COUNT, "~count");
+    DEFOBJ(D_TECHNO, "~techno");
+    DEFOBJ(D_UPDOWN, "~updown");
+    DEFOBJ(D_SHAPE, "~shape");
+    DEFOBJ(D_RAMP, "~ramp");
+    DEFOBJ(D_RATE, "~rate");
+    DEFOBJ(D_SUBDIV, "~subdiv");
+    DEFOBJ(D_STEPDIV, "~stepdiv");
+    DEFOBJ(D_STEPFUN, "~stepfun");
+    DEFOBJ(D_SWING, "~swing");
+    DEFOBJ(D_TWIST, "~twist");
+    DEFOBJ(D_SNOWFALL, "~snowfall");
+    DEFOBJ(D_TRAIN, "~train");
+    DEFOBJ(D_ADSR, "~adsr");
+    DEFOBJ(D_CURVE, "~curve");
+    DEFOBJ(D_ZIGZAG, "~zigzag");
+    DEFOBJ(D_SEQ, "~seq");
+    DEFOBJ(D_SYNC, "~sync");
+
+    DEFOBJ(D_SNAPSHOT, "~snapshot");
+    DEFOBJ(D_WHERE, "~where");
+    DEFOBJ(D_WHAT, "~what");
+    DEFOBJ(D_STEPCOUNTER, "~stepcounter");
+    DEFOBJ(D_CHANGE, "~change");
+    DEFOBJ(D_EDGE, "~edge");
+    DEFOBJ(D_THRESH, "~thresh");
+    DEFOBJ(D_SPIKE, "~spike");
+    DEFOBJ(D_ZEROX, "~zerox");
+    DEFOBJ(D_PEAKAMP, "~peakamp");
+    DEFOBJ(D_AVERAGE, "~average");
+    DEFOBJ(D_AVG, "~avg");
+    DEFOBJ(D_MINMAX, "~minmax");
+    DEFOBJ(D_LOUDNESS, "~loudness");
+    DEFOBJ(D_FZERO, "~fzero");
+    DEFOBJ(D_METER, "~meter");
+    DEFOBJ(D_LEVELMETER, "~levelmeter");
+    DEFOBJ(D_GRIDMETER, "~gridmeter");
+    DEFOBJ(D_NUMBER, "~number");
+    DEFOBJ(D_SCOPE, "~scope");
+    DEFOBJ(D_SPECTROSCOPE, "~spectroscope");
+    DEFOBJ(D_PLOT, "~plot");
+    DEFOBJ(D_CAPTURE, "~capture");
+
+    DEFOBJ(D_TAPIN, "~tapin");
+    DEFOBJ(D_TAPOUT, "~tapout");
+    DEFOBJ(D_COMB, "~comb");
+    DEFOBJ(D_TEETH, "~teeth");
+    DEFOBJ(D_DELAY, "~delay");
+    DEFOBJ(D_PITCHSHIFT, "~pitchshift");
+    DEFOBJ(D_RETUNE, "~retune");
+
+    DEFOBJ(D_NORMALIZE, "~normalize");
+    DEFOBJ(D_LIMI, "~limi");
+    DEFOBJ(D_PEAKLIM, "~peaklim");
+    DEFOBJ(D_COMP, "~comp");
+    DEFOBJ(D_MULTIBAND, "~multiband");
+    DEFOBJ(D_GAIN, "~gain");
+
+    DEFOBJ(D_BUFFER, "~buffer");
+    DEFOBJ(D_INFO, "~info");
+    DEFOBJ(D_PEEK, "~peek");
+    DEFOBJ(D_POKE, "~poke");
+    DEFOBJ(D_INDEX, "~index");
+    DEFOBJ(D_TABLE, "~table");
+    DEFOBJ(D_LOOKUP, "~lookup");
+    DEFOBJ(D_RECORD, "~record");
+    DEFOBJ(D_PLAY, "~play");
+    DEFOBJ(D_GROOVE, "~groove");
+    DEFOBJ(D_PHASEGROOVE, "~phasegroove");
+    DEFOBJ(D_SFINFO, "~sfinfo");
+    DEFOBJ(D_WAVE, "~wave");
+    DEFOBJ(D_WAVE2D, "~2d.wave");
+    DEFOBJ(D_BUFFIR, "~buffir");
+    DEFOBJ(D_STUTTER, "~stutter");
+    DEFOBJ(D_STRETCH, "~stretch");
+    DEFOBJ(D_WAVEFORM, "~waveform");
+    DEFOBJ(D_POLYBUFFER, "~polybuffer");
+    DEFOBJ(D_SFPLAY, "~sfplay");
+    DEFOBJ(D_SFLIST, "~sflist");
+    DEFOBJ(D_SFRECORD, "~sfrecord");
+    DEFOBJ(D_PLAYLIST, "~playlist");
+    DEFOBJ(D_SFIZZ, "~sfizz");
+
+    DEFOBJ(D_GATE, "~gate");
+    DEFOBJ(D_SELECTOR, "~selector");
+    DEFOBJ(D_MATRIX, "~matrix");
+    DEFOBJ(D_TYPEROUTE, "~typeroute");
+    DEFOBJ(D_SEND, "~send");
+    DEFOBJ(D_RECEIVE, "~receive");
+
+    DEFOBJ(D_FFT, "~fft");
+    DEFOBJ(D_IFFT, "~ifft");
+    DEFOBJ(D_PFFT, "~pfft");
+    DEFOBJ(D_FFTIN, "~fftin");
+    DEFOBJ(D_FFTOUT, "~fftout");
+    DEFOBJ(D_FFTINFO, "~fftinfo");
+    DEFOBJ(D_VECTRAL, "~vectral");
+    DEFOBJ(D_FRAMEDELTA, "~framedelta");
+    DEFOBJ(D_FRAMEACCUM, "~frameaccum");
+    DEFOBJ(D_FRAMEAVERAGE, "~frameaverage");
+    DEFOBJ(D_FRAMESMOOTH, "~framesmooth");
+    DEFOBJ(D_FRAME, "~frame");
+    DEFOBJ(D_FRAMESNAP, "~framesnap");
+    DEFOBJ(D_GIZMO, "~gizmo");
+    DEFOBJ(D_FBINSHIFT, "~fbinshift");
 
     DEFOBJ(G_INT, ".i");
     DEFOBJ(G_FLOAT, ".f");
@@ -893,6 +1174,59 @@ namespace YSE {
     DEFOBJ(D_SUBSTRACT, "~-");
     DEFOBJ(D_MULTIPLY, "~*");
     DEFOBJ(D_DIVIDE, "~/");
+    DEFOBJ(D_REVERSESUBSTRACT, "~!-");
+    DEFOBJ(D_REVERSEDIVIDE, "~!/");
+    DEFOBJ(D_MODULO, "~%");
+    DEFOBJ(D_PLUSEQUALS, "~+=");
+    DEFOBJ(D_DELTA, "~delta");
+    DEFOBJ(D_DEGRADE, "~degrade");
+    DEFOBJ(D_DOWNSAMPLE, "~downsamp");
+    DEFOBJ(D_OVERDRIVE, "~overdrive");
+    DEFOBJ(D_PONG, "~pong");
+    DEFOBJ(D_SCALE, "~scale");
+    DEFOBJ(D_EQUAL, "~==");
+    DEFOBJ(D_NOTEQUAL, "~!=");
+    DEFOBJ(D_GREATER, "~>");
+    DEFOBJ(D_GREATEREQUAL, "~>=");
+    DEFOBJ(D_LESS, "~<");
+    DEFOBJ(D_LESSEQUAL, "~<=");
+    DEFOBJ(D_MINIMUM, "~minimum");
+    DEFOBJ(D_MAXIMUM, "~maximum");
+    DEFOBJ(D_COS, "~cos");
+    DEFOBJ(D_COSX, "~cosx");
+    DEFOBJ(D_SINX, "~sinx");
+    DEFOBJ(D_TANX, "~tanx");
+    DEFOBJ(D_ACOS, "~acos");
+    DEFOBJ(D_ASIN, "~asin");
+    DEFOBJ(D_ATAN, "~atan");
+    DEFOBJ(D_ATAN2, "~atan2");
+    DEFOBJ(D_COSH, "~cosh");
+    DEFOBJ(D_SINH, "~sinh");
+    DEFOBJ(D_TANH, "~tanh");
+    DEFOBJ(D_ACOSH, "~acosh");
+    DEFOBJ(D_ASINH, "~asinh");
+    DEFOBJ(D_ATANH, "~atanh");
+    DEFOBJ(D_ABS, "~abs");
+    DEFOBJ(D_SQRT, "~sqrt");
+    DEFOBJ(D_POW, "~pow");
+    DEFOBJ(D_LOG, "~log");
+    DEFOBJ(D_ROUND, "~round");
+    DEFOBJ(D_TRUNC, "~trunc");
+    DEFOBJ(D_BITAND, "~bitand");
+    DEFOBJ(D_BITOR, "~bitor");
+    DEFOBJ(D_BITXOR, "~bitxor");
+    DEFOBJ(D_BITNOT, "~bitnot");
+    DEFOBJ(D_BITSHIFT, "~bitshift");
+    DEFOBJ(D_BITSAFE, "~bitsafe");
+    DEFOBJ(D_MTOF, "~mtof");
+    DEFOBJ(D_FTOM, "~ftom");
+    DEFOBJ(D_ATODB, "~atodb");
+    DEFOBJ(D_DBTOA, "~dbtoa");
+    DEFOBJ(D_MSTOSAMPS, "~mstosamps");
+    DEFOBJ(D_SAMPSTOMS, "~sampstoms");
+    DEFOBJ(D_CARTOPOL, "~cartopol");
+    DEFOBJ(D_POLTOCAR, "~poltocar");
+    DEFOBJ(D_PHASEWRAP, "~phasewrap");
 
     DEFOBJ(D_CLIP, "~clip");
 
@@ -908,6 +1242,41 @@ namespace YSE {
     DEFOBJ(D_HIGHPASS, "~hp");
     DEFOBJ(D_BANDPASS, "~bp");
     DEFOBJ(D_VCF, "~vcf");
+    DEFOBJ(D_SAH, "~sah");
+    DEFOBJ(D_SASH, "~sash");
+    DEFOBJ(D_STASH, "~stash");
+    DEFOBJ(D_ONEPOLE, "~onepole");
+    DEFOBJ(D_LORES, "~lores");
+    DEFOBJ(D_RESON, "~reson");
+    DEFOBJ(D_SVF, "~svf");
+    DEFOBJ(D_BIQUAD, "~biquad");
+    DEFOBJ(D_ALLPASS, "~allpass");
+    DEFOBJ(D_CASCADE, "~cascade");
+    DEFOBJ(D_FILTERCOEFF, "~filtercoeff");
+    DEFOBJ(D_CROSS, "~cross");
+    DEFOBJ(D_FFFB, "~fffb");
+    DEFOBJ(D_HILBERT, "~hilbert");
+    DEFOBJ(D_FREQSHIFT, "~freqshift");
+    DEFOBJ(D_PHASESHIFT, "~phaseshift");
+    DEFOBJ(D_SLIDE, "~slide");
+    DEFOBJ(D_RAMPSMOOTH, "~rampsmooth");
+    DEFOBJ(D_DELTACLIP, "~deltaclip");
+
+    // Filter design (issue #1101): control objects that design a filter into
+    // second-order sections for ~cascade, and detail a filter given as
+    // sections, wrapping DSP::filterDesign and DSP::filterResponse.
+    DEFOBJ(G_FILTERDESIGN, ".filterdesign");
+    DEFOBJ(G_FILTERDETAIL, ".filterdetail");
+
+    // The filter editor (issue #1102): the bands a host draws, held by the
+    // engine and sent as coefficients for ~biquad and ~cascade, wrapping
+    // DSP::filterBands. Control only, like ~buffer.
+    DEFOBJ(D_FILTERGRAPH, "~filtergraph");
+
+    // Poles and zeroes on the z plane (issue #1103): sections a host draws
+    // and drags, held by the engine and converted by DSP::filterDesign,
+    // wrapping DSP::zPlane. Control only, like ~filtergraph.
+    DEFOBJ(D_ZPLANE, "~zplane");
 
     DEFOBJ(M_OUT, ".midiout");
     DEFOBJ(M_IN, ".midiin");
@@ -945,6 +1314,9 @@ namespace YSE {
     DEFOBJ(M_MPECONFIG, ".mpeconfig");
     DEFOBJ(M_MPEFORMAT, ".mpeformat");
     DEFOBJ(M_MPEPARSE, ".mpeparse");
+    // Inside a ``~poly`` voice: the MIDI the ~poly's ``midievent`` and
+    // ``mpeevent`` give that voice (issue #756). See genericObjects/dPoly.h.
+    DEFOBJ(M_POLYMIDIIN, ".polymidiin");
     DEFOBJ(M_MIDIINFO, ".midiinfo");
     DEFOBJ(M_MIDIFLUSH, ".midiflush");
     DEFOBJ(M_MAKENOTE, ".makenote");

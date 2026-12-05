@@ -10,6 +10,7 @@
 
 #include "logImplementation.h"
 #include "../internalHeaders.h"
+#include <array>
 #include <atomic>
 #include <iostream>
 
@@ -24,7 +25,148 @@ namespace {
   // needs an answer to "is the logger still there?" from *outside* the
   // logger's own lifetime (issues #433, #298).
   std::atomic<bool> logImplDestroyed{false};
+
+  // A C0 control character or DEL: anything a terminal, a log viewer or a
+  // line-oriented reader of YSElog.txt could take for structure rather than
+  // text (issue #1316).
+  bool isLogControl(unsigned char byte) {
+    return byte < 0x20 || byte == 0x7F;
+  }
+
+  // A decoded code point that must not reach a sink as itself (issue #1325):
+  // the C1 controls (U+0080-U+009F, NEL U+0085 among them; U+009B is CSI), the
+  // Unicode line and paragraph separators, which log viewers and text widgets
+  // break lines on, and the bidi controls, which reorder how a line displays
+  // against what its bytes say ("Trojan Source").
+  bool isLogHazard(char32_t cp) {
+    return (cp >= 0x80 && cp <= 0x9F) || cp == 0x2028 || cp == 0x2029 ||
+           (cp >= 0x202A && cp <= 0x202E) || (cp >= 0x2066 && cp <= 0x2069) || cp == 0x200E ||
+           cp == 0x200F || cp == 0x061C;
+  }
+
+  bool isContinuation(unsigned char byte) {
+    return (byte & 0xC0) == 0x80;
+  }
+
+  // The length of the well-formed UTF-8 sequence that starts at `at`, or 0 if
+  // there is none: a stray continuation byte, an overlong lead (0xC0, 0xC1, or
+  // 0xE0/0xF0 with too small a second byte), an encoded surrogate (0xED with a
+  // second byte above 0x9F), anything past U+10FFFF, or a sequence cut short by
+  // the end of the message. The second-byte ranges are Table 3-7 (well-formed
+  // UTF-8 byte sequences) in section 3.9 of the Unicode Standard.
+  std::size_t utf8SequenceLength(const std::string& message, std::size_t at) {
+    const auto lead = static_cast<unsigned char>(message[at]);
+    std::size_t length = 0;
+    unsigned char low = 0x80;
+    unsigned char high = 0xBF;
+    if (lead >= 0xC2 && lead <= 0xDF) {
+      length = 2;
+    } else if (lead >= 0xE0 && lead <= 0xEF) {
+      length = 3;
+      if (lead == 0xE0) low = 0xA0;
+      if (lead == 0xED) high = 0x9F;
+    } else if (lead >= 0xF0 && lead <= 0xF4) {
+      length = 4;
+      if (lead == 0xF0) low = 0x90;
+      if (lead == 0xF4) high = 0x8F;
+    } else {
+      return 0;
+    }
+    if (message.size() - at < length) return 0;
+    const auto second = static_cast<unsigned char>(message[at + 1]);
+    if (second < low || second > high) return 0;
+    for (std::size_t k = 2; k < length; k++) {
+      if (!isContinuation(static_cast<unsigned char>(message[at + k]))) return 0;
+    }
+    return length;
+  }
+
+  char32_t decodeUtf8(const std::string& message, std::size_t at, std::size_t length) {
+    static const unsigned char leadMask[] = {0, 0, 0x1F, 0x0F, 0x07};
+    char32_t cp = static_cast<unsigned char>(message[at]) & leadMask[length];
+    for (std::size_t k = 1; k < length; k++) {
+      cp = (cp << 6) | (static_cast<unsigned char>(message[at + k]) & 0x3F);
+    }
+    return cp;
+  }
+
+  // The bytes a sanitized line may carry as themselves, each mapped to itself;
+  // every other byte (C0 controls, DEL, and 0xC0, 0xC1, 0xF5-0xFF, which never
+  // occur in well-formed UTF-8) maps to 0. SanitizeLogText() writes every byte
+  // it lets through from this table, never from the raw message, so each
+  // output byte is a constant chosen by the sanitizer rather than a copy of
+  // the input. That is also what lets SonarCloud's taint analysis see the
+  // line as sanitized: it followed a direct copy straight through to the
+  // sinks (cppsecurity:S5145, issue #1325).
+  constexpr std::array<char, 256> makeLogByteTable() {
+    std::array<char, 256> table{};
+    for (std::size_t b = 0; b < table.size(); b++) {
+      const bool ascii = b >= 0x20 && b < 0x7F;
+      const bool utf8 = (b >= 0x80 && b <= 0xBF) || (b >= 0xC2 && b <= 0xF4);
+      table[b] = (ascii || utf8) ? static_cast<char>(b) : '\0';
+    }
+    return table;
+  }
+  constexpr std::array<char, 256> kLogByte = makeLogByteTable();
+
 } // namespace
+
+// See logImplementation.h for the escapes. Backslashes are not doubled: the
+// point is that one message is one line, not a reversible encoding, and
+// doubling them would mangle every Windows path in the log.
+std::string YSE::INTERNAL::SanitizeLogText(const std::string& message) {
+  static const char hex[] = "0123456789ABCDEF";
+  std::string out;
+  out.reserve(message.size() + 8);
+  std::size_t i = 0;
+  while (i < message.size()) {
+    const char c = message[i];
+    const auto byte = static_cast<unsigned char>(c);
+    if (c == '\n') {
+      out += "\\n";
+      i++;
+    } else if (c == '\r') {
+      out += "\\r";
+      i++;
+    } else if (c == '\t') {
+      out += "\\t";
+      i++;
+    } else if (isLogControl(byte)) {
+      out += "\\x";
+      out += hex[byte >> 4];
+      out += hex[byte & 0x0F];
+      i++;
+    } else if (byte < 0x80) {
+      out.push_back(kLogByte[byte]);
+      i++;
+    } else {
+      const std::size_t length = utf8SequenceLength(message, i);
+      if (length == 0) {
+        out += "\\x";
+        out += hex[byte >> 4];
+        out += hex[byte & 0x0F];
+        i++;
+        continue;
+      }
+      const char32_t cp = decodeUtf8(message, i, length);
+      if (isLogHazard(cp)) {
+        // Every hazard lies in the BMP, so four digits always suffice.
+        out += "\\u{";
+        out += hex[(cp >> 12) & 0x0F];
+        out += hex[(cp >> 8) & 0x0F];
+        out += hex[(cp >> 4) & 0x0F];
+        out += hex[cp & 0x0F];
+        out += '}';
+      } else {
+        for (std::size_t k = 0; k < length; k++) {
+          out.push_back(kLogByte[static_cast<unsigned char>(message[i + k])]);
+        }
+      }
+      i += length;
+    }
+  }
+  return out;
+}
 
 YSE::INTERNAL::logImplementation& YSE::INTERNAL::LogImpl() {
   static logImplementation impl;
@@ -66,11 +208,21 @@ YSE::INTERNAL::logImplementation::~logImplementation() {
   // Publish before touching any member: from here on EmitNoThrow() must drop
   // messages rather than reach into an object under teardown.
   logImplDestroyed.store(true, std::memory_order_release);
-  // Taken like any other write to the sink, so a line still in flight on
-  // another thread finishes before the stream is closed under it.
-  std::lock_guard<std::mutex> lock(sinkMutex);
-  logFile << "=== end of YSE log ===" << std::endl;
-  logFile.close();
+  // A destructor is implicitly noexcept, so a throw escaping here would call
+  // std::terminate() (issue #1314). Locking the mutex can throw system_error;
+  // the stream writes cannot with the default exception mask. If the lock
+  // fails, the end marker is not written and the stream is closed by its own
+  // destructor instead: writing without the lock would race a line in flight.
+  try {
+    // Taken like any other write to the sink, so a line still in flight on
+    // another thread finishes before the stream is closed under it.
+    const std::lock_guard<std::mutex> lock(sinkMutex);
+    logFile << "=== end of YSE log ===" << std::endl;
+    logFile.close();
+  } catch (...) { // NOSONAR NOLINT(bugprone-empty-catch): swallowing *is* the handling
+    // Deliberately silent, as in EmitNoThrow(): the logger is the only channel
+    // there is to report on, and it is the object being destroyed.
+  }
 }
 
 YSE::ERROR_LEVEL YSE::INTERNAL::logImplementation::getLevel() {
@@ -104,6 +256,16 @@ const std::string& YSE::INTERNAL::logImplementation::getLogfile() {
 void YSE::INTERNAL::logImplementation::logMessage(const std::string& message) {
   if (level.load(std::memory_order_relaxed) == EL_NONE) return;
 
+  // One message, one line of valid UTF-8 (issues #1316, #1325): the message
+  // is sanitized here, in the sink, so every route in — emit(), sendMessage(),
+  // EmitNoThrow(), the drained rtLogQueue — is covered at once. Every message
+  // is rebuilt, not only those that need it, so the three writes below only
+  // ever see the sanitizer's output. Done before the lock, which it does not
+  // need. This allocates, which is fine for the same reason the rest of this
+  // function may: the audio callback never gets here (see the class notes),
+  // its lines arrive through rtLogQueue's drain on the control thread.
+  const std::string line = SanitizeLogText(message);
+
   {
     // The whole delivery, and nothing else. Both branches are shared mutable
     // state reached from several engine threads at once — the file's streambuf
@@ -113,13 +275,13 @@ void YSE::INTERNAL::logImplementation::logMessage(const std::string& message) {
     // the section is one write long.
     std::lock_guard<std::mutex> lock(sinkMutex);
     if (handler != nullptr) {
-      handler->AddMessage(message);
+      handler->AddMessage(line);
     } else {
-      logFile << message << std::endl;
+      logFile << line << std::endl;
     }
   }
 #ifdef YSE_ANDROID
-  __android_log_print(ANDROID_LOG_INFO, "YSE", "%s", message.c_str());
+  __android_log_print(ANDROID_LOG_INFO, "YSE", "%s", line.c_str());
 #endif
 }
 

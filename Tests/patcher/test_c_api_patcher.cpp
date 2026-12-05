@@ -28,6 +28,9 @@
 #include <chrono>
 #include <cstdlib>
 #include <cstring>
+#include <filesystem>
+#include <fstream>
+#include <iterator>
 #include <mutex>
 #include <stdexcept>
 #include <string>
@@ -36,15 +39,19 @@
 #include <vector>
 
 #include "support/capilowcov_offline.hpp"
+#include "support/guarded_bytes.hpp"
 
 // Engine-side only for #953's test: a C++ oscHandler that throws, installed on
 // the engine patcher behind a C handle. No C host can write one.
 #include "c_api/yse_c_internal.hpp"
+#include "patcher/io/fileScheduler.h"
 #include "patcher/patcher.hpp"
 
+#include "yse_c/yse_channel.h"
 #include "yse_c/yse_common.h"
 #include "yse_c/yse_enums.h"
 #include "yse_c/yse_patcher.h"
+#include "yse_c/yse_sound.h"
 #include "yse_c/yse_system.h"
 
 namespace {
@@ -77,6 +84,10 @@ namespace {
   // A structural re-parse target (issue #968): its argument is its outlet
   // count, so a set_params rebuilds it rather than patching it in place.
   constexpr const char* kGate = ".gate";
+  // The preset bank (issue #1229): read-only GUI cells, active slot first and
+  // then one occupancy flag per slot.
+  constexpr const char* kPreset = ".preset";
+  constexpr const char* kXYSlider = ".xyslider";
 
   // Read a snprintf-convention getter into a std::string, using the two-call
   // size-then-fill pattern a binding would use.
@@ -177,6 +188,72 @@ namespace {
       check(ud, address, 'B');
     }
   };
+
+  // ─── path-resolver hosts (issue #1255) ─────────────────────────────────────
+
+  // One request as the callback delivered it, copied out before the strings are
+  // freed the documented way: one yse_patcher_free_message on the name.
+  struct PathAsk {
+    YsePatcher* patcher;
+    unsigned int id;
+    std::string name;
+    YsePathAccess access;
+    std::string objectType;
+    unsigned int objectId;
+  };
+
+  // An asynchronous host — what the Dart wrapper is: the callback only writes
+  // the request down, and the test thread answers it later.
+  struct AsyncHost {
+    std::mutex mtx;
+    std::vector<PathAsk> asks;
+
+    static void YSE_C_CALLBACK record(void* ud, YsePatcher* p, unsigned int id, char* name,
+                                      YsePathAccess access, char* objectType,
+                                      unsigned int objectId) {
+      auto* self = static_cast<AsyncHost*>(ud);
+      PathAsk a{p, id, name, access, objectType, objectId};
+      yse_patcher_free_message(name);
+      const std::lock_guard<std::mutex> lk(self->mtx);
+      self->asks.push_back(std::move(a));
+    }
+
+    std::size_t count() {
+      const std::lock_guard<std::mutex> lk(mtx);
+      return asks.size();
+    }
+    PathAsk last() {
+      const std::lock_guard<std::mutex> lk(mtx);
+      return asks.back();
+    }
+    // Pump the offline engine until the n-th request has arrived. The request
+    // is posted from the background file thread, so it is waited for, bounded.
+    bool waitFor(std::size_t n) {
+      for (int i = 0; i < 500 && count() < n; ++i)
+        capilowcov::pump(1);
+      return count() >= n;
+    }
+  };
+
+  // A synchronous host — a C/C++ one: it answers from inside the callback,
+  // mapping every name into its own folder.
+  struct SyncHost {
+    std::string folder;
+    std::atomic<int> calls{0};
+    static void YSE_C_CALLBACK answer(void* ud, YsePatcher*, unsigned int id, char* name,
+                                      YsePathAccess, char*, unsigned int) {
+      auto* self = static_cast<SyncHost*>(ud);
+      const std::string path = (std::filesystem::path(self->folder) / name).string();
+      yse_patcher_free_message(name);
+      self->calls.fetch_add(1);
+      CHECK(yse_patcher_resolve_reply(id, path.c_str()) == YSE_OK);
+    }
+  };
+
+  std::string fileText(const std::filesystem::path& path) {
+    std::ifstream in(path, std::ios::binary);
+    return std::string((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+  }
 
 } // namespace
 
@@ -399,6 +476,10 @@ TEST_SUITE("capilowcov") {
         reads.fetch_add(1, std::memory_order_relaxed);
       }
     });
+    // The churn starts once the reader has read: it reads at least once,
+    // however the threads are scheduled (#1293).
+    while (reads.load(std::memory_order_relaxed) == 0u)
+      std::this_thread::yield();
 
     for (int round = 0; round < 150; round++) {
       for (int i = 0; i < kChurned; i++) {
@@ -457,6 +538,10 @@ TEST_SUITE("capilowcov") {
         reads.fetch_add(1, std::memory_order_relaxed);
       }
     });
+    // The edits start once the reader has read: it reads at least once,
+    // however the threads are scheduled (#1293).
+    while (reads.load(std::memory_order_relaxed) == 0u)
+      std::this_thread::yield();
 
     for (int round = 0; round < 200; round++)
       yse_phandle_set_params(gate, round % 2 == 0 ? "5" : "2");
@@ -1012,6 +1097,68 @@ TEST_SUITE("capilowcov") {
     yse_patcher_destroy(p);
   }
 
+  TEST_CASE("c-api patcher: two .random with the same seed argument send the same numbers, "
+            "and `seed <n>` replays them (#1236)") {
+    // The issue's user-visible contract, through the C ABI a host drives: a
+    // seed argument makes a .random replayable on its own, whatever else draws
+    // on the thread — here the two objects are banged interleaved, which on
+    // one shared stream would hand them different numbers.
+    if (!capilowcov::ensureOffline()) return; // engine unavailable → skip
+
+    YsePatcher* p = yse_patcher_create();
+    REQUIRE(p != nullptr);
+    yse_patcher_init(p, 2);
+    YsePHandle* a = yse_patcher_create_object(p, ".random", "1000000 4242");
+    YsePHandle* b = yse_patcher_create_object(p, ".random", "1000000 4242");
+    YsePHandle* other = yse_patcher_create_object(p, ".random", "1000000 4243");
+    YsePHandle* sa = yse_patcher_create_object(p, ".s", "a");
+    YsePHandle* sb = yse_patcher_create_object(p, ".s", "b");
+    YsePHandle* so = yse_patcher_create_object(p, ".s", "o");
+    REQUIRE(a != nullptr);
+    REQUIRE(b != nullptr);
+    REQUIRE(other != nullptr);
+    REQUIRE(sa != nullptr);
+    REQUIRE(sb != nullptr);
+    REQUIRE(so != nullptr);
+    yse_patcher_connect(p, a, 0, sa, 0);
+    yse_patcher_connect(p, b, 0, sb, 0);
+    yse_patcher_connect(p, other, 0, so, 0);
+
+    SendLog log;
+    REQUIRE(yse_patcher_set_send_callback(p, &SendLog::record, &log) == YSE_OK);
+
+    const int kN = 32;
+    for (int i = 0; i < kN; ++i) {
+      yse_phandle_set_bang(a, 0);
+      yse_random_seed(static_cast<unsigned int>(i + 1)); // the engine stream must not matter
+      yse_phandle_set_bang(b, 0);
+      yse_phandle_set_bang(other, 0);
+    }
+    std::vector<int> fromA, fromB, fromOther;
+    for (const SendMsg& m : log.take()) {
+      REQUIRE(m.kind == YSE_OUT_INT);
+      if (m.address == "a") fromA.push_back(m.i);
+      if (m.address == "b") fromB.push_back(m.i);
+      if (m.address == "o") fromOther.push_back(m.i);
+    }
+    REQUIRE(fromA.size() == static_cast<size_t>(kN));
+    CHECK(fromA == fromB);
+    CHECK(fromOther.size() == static_cast<size_t>(kN));
+    CHECK(fromOther != fromA);
+
+    // `seed <n>` on the left inlet restarts the sequence and sends nothing.
+    yse_phandle_set_list(a, 0, "seed 4242");
+    CHECK(log.take().empty());
+    for (int i = 0; i < kN; ++i)
+      yse_phandle_set_bang(a, 0);
+    std::vector<int> replay;
+    for (const SendMsg& m : log.take())
+      replay.push_back(m.i);
+    CHECK(replay == fromA);
+
+    yse_patcher_destroy(p);
+  }
+
   // ─── pHandle accessors ─────────────────────────────────────────────────────
 
   TEST_CASE("c-api phandle: type / name / params / gui strings round-trip") {
@@ -1370,6 +1517,62 @@ TEST_SUITE("capilowcov") {
     yse_patcher_destroy(p);
   }
 
+  TEST_CASE("c-api phandle: .preset reports slot occupancy through its GUI cells (#1229)") {
+    // What a host drawing the slot grid polls: the whole-state read stays the
+    // active slot alone, and cells 1..slots say which slots hold a snapshot —
+    // including a cable-style `clear <n>` of a slot that is not the active
+    // one, which moves nothing else a host can see.
+    YsePatcher* p = yse_patcher_create();
+    REQUIRE(p != nullptr);
+    yse_patcher_init(p, 2);
+    YsePHandle* preset = yse_patcher_create_object(p, kPreset, "4");
+    YsePHandle* pad = yse_patcher_create_object(p, kXYSlider, "0 127 0 127");
+    REQUIRE(preset != nullptr);
+    REQUIRE(pad != nullptr);
+
+    CHECK(yse_phandle_gui_value_is_settable(preset) == 0);
+    CHECK(yse_phandle_get_gui_value_count(preset) == 5u);
+
+    const auto whole = [preset] {
+      return readString(
+          [preset](char* b, size_t c) { return yse_phandle_get_gui_value(preset, b, c); });
+    };
+    const auto cell = [preset](unsigned int i) {
+      return readString(
+          [preset, i](char* b, size_t c) { return yse_phandle_get_gui_value_at(preset, i, b, c); });
+    };
+    const auto occupancy = [&cell] {
+      std::string out;
+      for (unsigned int i = 1; i <= 4; i++)
+        out += cell(i);
+      return out;
+    };
+
+    CHECK(whole() == "-1");
+    CHECK(cell(0) == "-1");
+    CHECK(occupancy() == "0000");
+
+    yse_phandle_set_list(pad, 0, "10 20");
+    yse_phandle_set_list(preset, 0, "store 0");
+    yse_phandle_set_list(preset, 0, "store 2");
+    CHECK(whole() == "2");
+    CHECK(cell(0) == "2");
+    CHECK(occupancy() == "1010");
+
+    yse_phandle_set_list(preset, 0, "clear 0");
+    CHECK(whole() == "2");
+    CHECK(occupancy() == "0010");
+
+    yse_phandle_set_list(preset, 0, "clearall");
+    CHECK(whole() == "-1");
+    CHECK(occupancy() == "0000");
+
+    // Past the last slot is "", as for every object.
+    CHECK(yse_phandle_get_gui_value_at(preset, 5, nullptr, 0) == 0u);
+
+    yse_patcher_destroy(p);
+  }
+
   // #928: the cell write addresses the presented cell, not the storage slot
   // the end was written to, so "set 1" still moves the high end once the ends
   // are stored inverted.
@@ -1538,6 +1741,105 @@ TEST_SUITE("capilowcov") {
     // Stopped before it is torn down, so no timer callback outlives the graph.
     yse_phandle_set_int(metro, 0, 0);
     yse_patcher_destroy(p);
+  }
+
+  // ─── one sender, several receivers (issue #1239) ───────────────────────────
+
+  TEST_CASE("c-api patcher: one value into .s or .forward reaches every .r of the name in a "
+            "mounted, rendering patch (#1239)") {
+    // The repro from #1239 at the host's level: a patch mounted as a sound and
+    // rendered offline, one sender and four `.r p`, each into `.trigger b` →
+    // `.counter`. Every counter has to move once per value — not one of them,
+    // and not twice — for `.s`, `.forward`, a `.s` fired on the render thread,
+    // and `.s` with globalOnly, in a named patcher and an anonymous one, with
+    // receivers created both before and after the sender.
+    REQUIRE(capilowcov::ensureOffline());
+
+    enum class Drive { Host, RenderThread };
+    struct Variant {
+      const char* label;
+      const char* senderType;
+      const char* senderArgs;
+      Drive drive;
+      const char* name; // nullptr leaves the patcher anonymous
+    };
+    const Variant variants[] = {
+        {".s, anonymous", ".s", "p", Drive::Host, nullptr},
+        {".s, named", ".s", "p", Drive::Host, "x.y"},
+        {".s on the render thread, anonymous", ".s", "p", Drive::RenderThread, nullptr},
+        {".s on the render thread, named", ".s", "p", Drive::RenderThread, "x.y"},
+        {".forward, anonymous", ".forward", "p", Drive::Host, nullptr},
+        {".forward, named", ".forward", "p", Drive::Host, "x.y"},
+        {".forward on the render thread, named", ".forward", "p", Drive::RenderThread, "x.y"},
+        {".s globalOnly, named", ".s", "p 1", Drive::Host, "x.y"},
+    };
+
+    const auto counterValue = [](YsePHandle* h) {
+      return readString([h](char* b, size_t c) { return yse_phandle_get_gui_value(h, b, c); });
+    };
+
+    for (const Variant& v : variants) {
+      const std::string label = v.label;
+      CAPTURE(label);
+      YsePatcher* patch = yse_patcher_create();
+      REQUIRE(patch != nullptr);
+      REQUIRE(yse_patcher_init(patch, 1) == YSE_OK);
+      if (v.name != nullptr) REQUIRE(yse_patcher_set_name(patch, v.name) == YSE_OK);
+
+      std::vector<YsePHandle*> counters;
+      const auto addReceiver = [&] {
+        YsePHandle* r = yse_patcher_create_object(patch, kReceive, "p");
+        YsePHandle* t = yse_patcher_create_object(patch, ".trigger", "b");
+        YsePHandle* c = yse_patcher_create_object(patch, kCounter, nullptr);
+        REQUIRE(r != nullptr);
+        REQUIRE(t != nullptr);
+        REQUIRE(c != nullptr);
+        yse_patcher_connect(patch, r, 0, t, 0);
+        yse_patcher_connect(patch, t, 0, c, 0);
+        counters.push_back(c);
+      };
+
+      // Two receivers before the sender and two after: the bug picked one by
+      // creation order, and which side it picked depended on the name.
+      addReceiver();
+      addReceiver();
+      YsePHandle* sender = yse_patcher_create_object(patch, v.senderType, v.senderArgs);
+      REQUIRE(sender != nullptr);
+      addReceiver();
+      addReceiver();
+      if (v.drive == Drive::RenderThread) {
+        // `.r trig` → sender: the host value is drained at the top of a block,
+        // so the sender fires on the audio thread.
+        YsePHandle* trig = yse_patcher_create_object(patch, kReceive, "trig");
+        REQUIRE(trig != nullptr);
+        yse_patcher_connect(patch, trig, 0, sender, 0);
+      }
+
+      YseSound* snd = yse_sound_create();
+      REQUIRE(snd != nullptr);
+      REQUIRE(yse_sound_load_patcher(snd, patch, yse_channel_master(), 0.f) == YSE_OK);
+      yse_sound_play(snd);
+      capilowcov::pump(10);
+
+      for (int value = 1; value <= 3; value++) {
+        if (v.drive == Drive::Host) {
+          yse_phandle_set_int(sender, 0, 5);
+        } else {
+          CHECK(yse_patcher_pass_int(patch, 5, "trig") != 0);
+        }
+        capilowcov::pump(10);
+        for (std::size_t i = 0; i < counters.size(); i++) {
+          CAPTURE(i);
+          CHECK(counterValue(counters[i]) == std::to_string(value));
+        }
+      }
+
+      yse_sound_stop(snd);
+      capilowcov::pump(5);
+      yse_sound_destroy(snd);
+      capilowcov::pump(5);
+      yse_patcher_destroy(patch);
+    }
   }
 
   // ─── subpatchers ───────────────────────────────────────────────────────────
@@ -1779,6 +2081,197 @@ TEST_SUITE("capilowcov") {
     CHECK(std::strlen(json) > 0u);
     yse_free_string(json);
     yse_free_string(nullptr); // documented as NULL-tolerant
+  }
+
+  // ─── the host's path resolver (issue #1255) ─────────────────────────────────
+
+  TEST_CASE("c-api patcher: the host resolves every file a patch reads or writes (#1255)") {
+    // The flow phi needs, over the flat ABI: a mounted, rendering patch whose
+    // .textfile writes and reads "notes.txt", and the host deciding where that
+    // file lives — answering later from its own thread, or at once from inside
+    // the callback — or refusing, or not answering in time.
+    REQUIRE(capilowcov::ensureOffline());
+    namespace fs = std::filesystem;
+    const fs::path folder = fs::temp_directory_path() / "yse_capi_resolver_1255";
+    std::error_code ec;
+    fs::remove_all(folder, ec);
+    fs::create_directories(folder);
+    const fs::path stored = folder / "project_notes.txt";
+
+    YsePatcher* p = yse_patcher_create();
+    REQUIRE(p != nullptr);
+    REQUIRE(yse_patcher_init(p, 1) == YSE_OK);
+    AsyncHost host;
+    REQUIRE(yse_patcher_set_path_resolver(p, &AsyncHost::record, &host, 0) == YSE_OK);
+
+    // .textfile ─file─▶ .counter, so every finished read is a number the host
+    // can read back; ─lines─▶ .i for the line count after a read.
+    YsePHandle* text = yse_patcher_create_object(p, ".textfile", nullptr);
+    YsePHandle* loads = yse_patcher_create_object(p, kCounter, nullptr);
+    YsePHandle* lines = yse_patcher_create_object(p, kInt, nullptr);
+    REQUIRE(text != nullptr);
+    REQUIRE(loads != nullptr);
+    REQUIRE(lines != nullptr);
+    yse_patcher_connect(p, text, 2, loads, 0);
+    yse_patcher_connect(p, text, 1, lines, 0);
+    const auto value = [](YsePHandle* h) {
+      return readString([h](char* b, size_t c) { return yse_phandle_get_gui_value(h, b, c); });
+    };
+
+    YseSound* snd = yse_sound_create();
+    REQUIRE(snd != nullptr);
+    REQUIRE(yse_sound_load_patcher(snd, p, yse_channel_master(), 0.f) == YSE_OK);
+    yse_sound_play(snd);
+    capilowcov::pump(10);
+
+    // ── write, answered later from the host's thread ──
+    yse_phandle_set_list(text, 0, "hello resolver");
+    yse_phandle_set_list(text, 0, "cr");
+    yse_phandle_set_list(text, 0, "write notes.txt");
+    REQUIRE(host.waitFor(1));
+    PathAsk ask = host.last();
+    CHECK(ask.patcher == p);
+    CHECK(ask.id != 0u);
+    CHECK(ask.name == "notes.txt");
+    CHECK(ask.access == YSE_PATH_WRITE);
+    CHECK(ask.objectType == ".textfile");
+    CHECK(ask.objectId == yse_phandle_get_id(text));
+    // Parked until the host answers.
+    capilowcov::pump(5);
+    CHECK_FALSE(fs::exists(stored));
+    CHECK(yse_patcher_resolve_reply(ask.id, stored.string().c_str()) == YSE_OK);
+    for (int i = 0; i < 500 && fileText(stored) != "hello resolver\n"; ++i)
+      capilowcov::pump(1);
+    CHECK(fileText(stored) == "hello resolver\n");
+    // Answered once.
+    CHECK(yse_patcher_resolve_reply(ask.id, stored.string().c_str()) == YSE_ERR_INVALID_ARGUMENT);
+
+    // ── read, answered later ──
+    yse_phandle_set_list(text, 0, "clear");
+    yse_phandle_set_list(text, 0, "read notes.txt");
+    REQUIRE(host.waitFor(2));
+    ask = host.last();
+    CHECK(ask.name == "notes.txt");
+    CHECK(ask.access == YSE_PATH_READ);
+    CHECK(yse_patcher_resolve_reply(ask.id, stored.string().c_str()) == YSE_OK);
+    for (int i = 0; i < 500 && value(loads) != "1"; ++i)
+      capilowcov::pump(1);
+    CHECK(value(loads) == "1");
+    yse_phandle_set_list(text, 0, "query");
+    capilowcov::pump(2);
+    CHECK(value(lines) == "1");
+
+    // ── refused: fails like a missing file, the file outlet stays silent ──
+    yse_phandle_set_list(text, 0, "read secret.txt");
+    REQUIRE(host.waitFor(3));
+    CHECK(yse_patcher_resolve_reply(host.last().id, nullptr) == YSE_OK);
+    capilowcov::pump(20);
+    CHECK(value(loads) == "1");
+
+    // ── a path the engine cannot carry refuses too, and says so ──
+    yse_phandle_set_list(text, 0, "read notes.txt");
+    REQUIRE(host.waitFor(4));
+    const std::string tooLong(600, 'x');
+    CHECK(yse_patcher_resolve_reply(host.last().id, tooLong.c_str()) == YSE_ERR_INVALID_ARGUMENT);
+    CHECK(std::string(yse_last_error()).find("refused") != std::string::npos);
+    capilowcov::pump(20);
+    CHECK(value(loads) == "1");
+
+    // ── a synchronous host answers from inside the callback ──
+    SyncHost sync;
+    sync.folder = folder.string();
+    fs::copy_file(stored, folder / "notes.txt", fs::copy_options::overwrite_existing);
+    REQUIRE(yse_patcher_set_path_resolver(p, &SyncHost::answer, &sync, 0) == YSE_OK);
+    yse_phandle_set_list(text, 0, "read notes.txt");
+    for (int i = 0; i < 500 && value(loads) != "2"; ++i)
+      capilowcov::pump(1);
+    CHECK(sync.calls.load() == 1);
+    CHECK(value(loads) == "2");
+
+    // ── no answer in time: the request fails, a late answer finds nothing ──
+    REQUIRE(yse_patcher_set_path_resolver(p, &AsyncHost::record, &host, 1) == YSE_OK);
+    yse_phandle_set_list(text, 0, "read notes.txt");
+    REQUIRE(host.waitFor(5));
+    capilowcov::pump(20);
+    CHECK(yse_patcher_resolve_reply(host.last().id, stored.string().c_str()) ==
+          YSE_ERR_INVALID_ARGUMENT);
+    capilowcov::pump(5);
+    CHECK(value(loads) == "2");
+
+    // ── removed: relative names resolve as before, nothing is asked ──
+    REQUIRE(yse_patcher_set_path_resolver(p, nullptr, nullptr, 0) == YSE_OK);
+    const std::string absolute = "read " + stored.string();
+    yse_phandle_set_list(text, 0, absolute.c_str());
+    for (int i = 0; i < 500 && value(loads) != "3"; ++i)
+      capilowcov::pump(1);
+    CHECK(value(loads) == "3");
+    CHECK(host.count() == 5);
+
+    yse_sound_stop(snd);
+    capilowcov::pump(5);
+    yse_sound_destroy(snd);
+    capilowcov::pump(5);
+    yse_patcher_destroy(p);
+    fs::remove_all(folder, ec);
+  }
+
+  TEST_CASE("c-api patcher: a request outlives its patcher safely (#1255)") {
+    // The host may answer after the patcher is gone; the answer is refused
+    // rather than reaching freed memory. Not mounted: a patcher that does not
+    // render still posts its requests, and destroying it frees its table at
+    // once.
+    REQUIRE(capilowcov::ensureOffline());
+    YsePatcher* p = yse_patcher_create();
+    REQUIRE(p != nullptr);
+    AsyncHost host;
+    // Before init: kept, and installed at init.
+    REQUIRE(yse_patcher_set_path_resolver(p, &AsyncHost::record, &host, 0) == YSE_OK);
+    REQUIRE(yse_patcher_init(p, 1) == YSE_OK);
+    YsePHandle* coll = yse_patcher_create_object(p, ".coll", nullptr);
+    REQUIRE(coll != nullptr);
+    yse_phandle_set_list(coll, 0, "read songs.txt");
+    REQUIRE(host.waitFor(1));
+    CHECK(host.last().objectType == ".coll");
+    const unsigned int id = host.last().id;
+    yse_patcher_destroy(p);
+    CHECK(yse_patcher_resolve_reply(id, "/nowhere/songs.txt") == YSE_ERR_INVALID_ARGUMENT);
+
+    // NULL safety.
+    CHECK(yse_patcher_set_path_resolver(nullptr, &AsyncHost::record, &host, 0) ==
+          YSE_ERR_INVALID_HANDLE);
+    CHECK(yse_patcher_resolve_reply(0, "/x") == YSE_ERR_INVALID_ARGUMENT);
+  }
+
+  TEST_CASE("c-api patcher: an unterminated reply path is refused, not read past (#1323)") {
+    // The FFI caller's string is not trusted to end. The engine carries at
+    // most PATH_CAPACITY bytes, so the reply reads no further than that: a
+    // full PATH_CAPACITY of path characters with no terminator, sitting right
+    // before an inaccessible page, is refused. An unbounded scan faults here.
+    constexpr std::size_t cap = YSE::PATCHER::fileScheduler::PATH_CAPACITY;
+    const TestHelpers::GuardedBytes unterminated(cap, 'x');
+    REQUIRE(unterminated.data() != nullptr);
+
+    // No request waiting: still refused without the over-read.
+    CHECK(yse_patcher_resolve_reply(0, unterminated.data()) == YSE_ERR_INVALID_ARGUMENT);
+
+    // A waiting request: refused as over-long, and it says so.
+    REQUIRE(capilowcov::ensureOffline());
+    YsePatcher* p = yse_patcher_create();
+    REQUIRE(p != nullptr);
+    AsyncHost host;
+    REQUIRE(yse_patcher_set_path_resolver(p, &AsyncHost::record, &host, 0) == YSE_OK);
+    REQUIRE(yse_patcher_init(p, 1) == YSE_OK);
+    YsePHandle* coll = yse_patcher_create_object(p, ".coll", nullptr);
+    REQUIRE(coll != nullptr);
+    yse_phandle_set_list(coll, 0, "read songs.txt");
+    REQUIRE(host.waitFor(1));
+    CHECK(yse_patcher_resolve_reply(host.last().id, unterminated.data()) ==
+          YSE_ERR_INVALID_ARGUMENT);
+    CHECK(std::string(yse_last_error()).find("refused") != std::string::npos);
+    // Answered by the refusal: nothing is waiting any more.
+    CHECK(yse_patcher_resolve_reply(host.last().id, "/nowhere/songs.txt") ==
+          YSE_ERR_INVALID_ARGUMENT);
+    yse_patcher_destroy(p);
   }
 
 } // TEST_SUITE("capilowcov")

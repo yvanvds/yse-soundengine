@@ -68,6 +68,8 @@
 #include <thread>
 #include <vector>
 
+#include "support/log_sink_mutex.hpp"
+#include "support/thread_names.hpp"
 #include "support/timer_pacing.hpp"
 
 #include "yse.hpp"
@@ -81,6 +83,7 @@
 #include "device/deviceInterface.hpp"
 #include "device/deviceSetup.hpp"
 #include "headers/constants.hpp"
+#include "internal/threadName.h"
 #include "log.hpp"
 #include "patcher/pObjectList.hpp"
 #include "patcher/patcher.hpp"
@@ -202,14 +205,14 @@ namespace {
   class CapturingLog : public YSE::logHandler {
   public:
     void AddMessage(const std::string& message) override {
-      const std::lock_guard<std::mutex> lock(mutex);
+      const std::lock_guard<TestHelpers::LogSinkMutex> lock(mutex);
       messages.push_back(message);
     }
     bool contains(const std::string& fragment) const {
       return count(fragment) > 0;
     }
     int count(const std::string& fragment) const {
-      const std::lock_guard<std::mutex> lock(mutex);
+      const std::lock_guard<TestHelpers::LogSinkMutex> lock(mutex);
       int found = 0;
       for (const std::string& m : messages)
         if (m.find(fragment) != std::string::npos) found++;
@@ -217,7 +220,7 @@ namespace {
     }
 
   private:
-    mutable std::mutex mutex;
+    mutable TestHelpers::LogSinkMutex mutex; // not std::mutex: see log_sink_mutex.hpp (#1308)
     std::vector<std::string> messages;
   };
 
@@ -495,6 +498,29 @@ TEST_SUITE("devicelayer") {
   // state, and also a bare CI runner's. That drives updateDeviceList()'s
   // count < 0 error branch: the list must come back empty rather than being
   // walked with a negative bound.
+  // Issue #1215. updateDeviceList() stored PaDeviceInfo's defaultLow*Latency
+  // (seconds) with a bare (Int) cast, so every real latency read 0 and ALSA's
+  // -1 "no channels in this direction" sentinel came through as a latency,
+  // although the descriptor's documented unit is samples with 0 meaning
+  // "unspecified". The conversion is a static helper so it can be driven here
+  // without the hardware the enumeration needs.
+  TEST_CASE(
+      "device manager: enumerated latency is converted from seconds to samples (issue #1215)") {
+    using YSE::DEVICE::managerObject;
+    // A typical ALSA low latency: 0.0087 s at 48 kHz is 417.6 samples, not 0.
+    CHECK(managerObject::latencyToSamples(0.0087, 48000.0) == 418);
+    CHECK(managerObject::latencyToSamples(0.01, 44100.0) == 441);
+    // The -1 sentinel for a direction without channels is "unspecified".
+    CHECK(managerObject::latencyToSamples(-1.0, 48000.0) == 0);
+    CHECK(managerObject::latencyToSamples(0.0, 48000.0) == 0);
+    // No usable rate to convert with.
+    CHECK(managerObject::latencyToSamples(0.01, 0.0) == 0);
+    CHECK(managerObject::latencyToSamples(0.01, -1.0) == 0);
+    CHECK(managerObject::latencyToSamples(std::nan(""), 48000.0) == 0);
+    CHECK(managerObject::latencyToSamples(0.01, std::nan("")) == 0);
+    CHECK(managerObject::latencyToSamples(1e300, 48000.0) == 0);
+  }
+
   TEST_CASE("device manager: enumeration fails closed when PortAudio is not initialised") {
     if (!ensureOffline()) return;
     if (!ownProcess()) return;
@@ -549,7 +575,7 @@ TEST_SUITE("devicelayer") {
     bool opened = true;
     {
       ScopedSink sink(&log);
-      opened = YSE::DEVICE::Manager().openDevice(setup);
+      opened = YSE::DEVICE::Manager().openDevice(setup, setup.getOutputChannels());
     }
     CHECK(opened == false);
 
@@ -920,6 +946,60 @@ TEST_SUITE("devicelayer") {
     // Leave the singleton as the other cases expect to find it.
     YSE::System().closeCurrentDevice();
     CHECK(YSE::System().getActiveBufferSize() == 0);
+  }
+
+  // Issue #1259: the audio callback runs on a thread PortAudio creates, which
+  // carries no name of its own (on Linux it shows as the process, on Windows
+  // as a bare thread id), so a host attributing CPU per thread cannot find it.
+  // paCallback names the thread it runs on "YSE audio" — on its first entry
+  // only, so the steady-state callback makes no system call. Driven here on a
+  // thread of the test's own, standing in for PortAudio's, and read back the
+  // way a host does (Tests/support/thread_names.hpp).
+  TEST_CASE("device manager: the audio callback names its thread YSE audio, once (#1259)") {
+    if (!TestHelpers::threadNamesSupported()) {
+      MESSAGE("no thread-name API on this platform; skipped");
+      return;
+    }
+    if (!ensureOffline()) return;
+
+    auto& mgr = YSE::DEVICE::Manager();
+    const size_t channels = mgr.getMaster().GetBuffers().size();
+    REQUIRE(channels > 0);
+    mgr.setStreamChannels((int)channels);
+    std::vector<std::vector<float>> storage(channels, std::vector<float>(YSE::STANDARD_BUFFERSIZE));
+    std::vector<float*> planes;
+    planes.reserve(channels);
+    for (auto& plane : storage)
+      planes.push_back(plane.data());
+    void* const output = static_cast<void*>(planes.data());
+    const unsigned long kFrames = YSE::STANDARD_BUFFERSIZE;
+
+    std::string before, afterFirst, afterRename;
+    std::size_t listedWhileAlive = 0;
+    bool listed = false;
+    std::thread callbackThread([&] {
+      // A Linux thread starts with its creator's name, and earlier cases ran
+      // paCallback on the test runner's thread: start from a known one.
+      YSE::INTERNAL::setCurrentThreadName("callback test");
+      before = TestHelpers::currentThreadName();
+      (void)YSE::DEVICE::managerObject::paCallback(nullptr, output, kFrames, nullptr, 0, &mgr);
+      afterFirst = TestHelpers::currentThreadName();
+      listedWhileAlive = TestHelpers::countThreadsNamed(TestHelpers::processThreadNames(listed),
+                                                        YSE::INTERNAL::AUDIO_THREAD_NAME);
+      // A later callback leaves the name alone: rename the thread as a host
+      // might, and the next callback must not put "YSE audio" back.
+      YSE::INTERNAL::setCurrentThreadName("host renamed");
+      (void)YSE::DEVICE::managerObject::paCallback(nullptr, output, kFrames, nullptr, 0, &mgr);
+      afterRename = TestHelpers::currentThreadName();
+    });
+    callbackThread.join();
+
+    CHECK(before == "callback test");
+    CHECK(afterFirst == "YSE audio");
+    if (listed) CHECK(listedWhileAlive >= 1);
+    CHECK(afterRename == "host renamed");
+
+    YSE::System().closeCurrentDevice();
   }
 
   // The other half of that stitching contract: closing the device has to drop

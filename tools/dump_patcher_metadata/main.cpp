@@ -1,8 +1,8 @@
 // dump_patcher_metadata — walks the patcher registry and emits a JSON
 // description of every registered object's in-code documentation
 // (description, category, inlet/outlet/parameter docs with ranges and
-// accepted message types, and whether the object needs the MIDI device
-// backend). The output is the source of truth for the auto-generated
+// accepted message types, whether the object needs the MIDI device
+// backend, and the YSE::DSP classes it runs). The output is the source of truth for the auto-generated
 // per-category pages under documentation/source/patcher/objects/; see
 // issues #103 and #870.
 //
@@ -68,6 +68,11 @@ const char * CategoryName(pCategory c) {
         case pCategory::IO:      return "IO";
         case pCategory::ENCAPSULATION: return "ENCAPSULATION";
         case pCategory::SEQUENCE: return "SEQUENCE";
+        case pCategory::ANALYSIS: return "ANALYSIS";
+        case pCategory::DYNAMICS: return "DYNAMICS";
+        case pCategory::SAMPLING: return "SAMPLING";
+        case pCategory::SPECTRAL: return "SPECTRAL";
+        case pCategory::DELAY:   return "DELAY";
         case pCategory::COUNT_:  break; // sentinel, not a category
     }
     return "UNKNOWN";
@@ -127,6 +132,7 @@ int main(int argc, char ** argv) {
         entry["category"] = CategoryName(obj->GetCategory());
         entry["is_dsp"] = obj->IsDSPObject();
         entry["requires_midi_device"] = reg.RequiresMidiDevice(name);
+        entry["dsp_classes"] = obj->GetDspClasses();
         entry["description"] = obj->GetDescription();
 
         json inlets = json::array();

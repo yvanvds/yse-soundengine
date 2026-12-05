@@ -7,7 +7,7 @@ using namespace YSE::PATCHER;
 CONSTRUCT_DSP() {
   // in 0: audio buffer
   ADD_IN_0;
-  REG_BUFFER_IN(SetBuffer);
+  REG_SIGNAL_IN;
 
   // in 1: low value (int or float)
   ADD_IN_1;
@@ -25,27 +25,19 @@ CONSTRUCT_DSP() {
   ADD_PARAM(low);
   ADD_PARAM(high);
 
-  buffer = nullptr;
   low = -1.0f;
   high = 1.0f;
 
   ADD_DESCRIPTION("Hard clipper: limits every sample of an audio signal to the range low to "
                   "high. Use it to tame stray peaks, or as a distortion stage.");
   ADD_CATEGORY(pCategory::MATH);
+  ADD_DSP_CLASS(DSP::clip);
   INLET_DOC(0, "in", "Audio signal.", "any float");
   INLET_DOC(1, "low", "Lower limit, as an int or a float.", "any float");
   INLET_DOC(2, "high", "Upper limit, as an int or a float.", "any float");
   OUTLET_DOC(0, "out", "The signal limited to low to high.", "low to high");
   PARAM_DOC("low", "-1.0", "Starting lower limit.", "any float");
   PARAM_DOC("high", "1.0", "Starting upper limit.", "any float");
-}
-
-RESET() // {
-buffer = nullptr;
-}
-
-BUFFER_IN(SetBuffer) {
-  this->buffer = buffer;
 }
 
 FLOAT_IN(SetLow) {
@@ -65,8 +57,9 @@ INT_IN(SetIntHigh) {
 }
 
 CALC() {
-  if (buffer == nullptr) return;
+  // Unconnected, the input reads as silence (issue #1036).
+  DSP::buffer& in = inputs[0].Signal(0.f);
 
   clip.set(low, high);
-  outputs[0].SendBuffer(&clip(*buffer), thread);
+  outputs[0].SendBuffer(&clip(in), thread);
 }

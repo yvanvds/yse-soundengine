@@ -54,6 +54,7 @@
 #include "patcher/pRegistry.h"
 #include "patcher/patcher.hpp"
 #include "support/alloc_probe.hpp"
+#include "support/log_sink_mutex.hpp"
 
 using YSE::PATCHER::gPrint;
 using YSE::PATCHER::Register;
@@ -85,7 +86,7 @@ namespace {
     LogCapture& operator=(LogCapture&&) = delete;
 
     void AddMessage(const std::string& message) override {
-      const std::lock_guard<std::mutex> lock(mutex);
+      const std::lock_guard<TestHelpers::LogSinkMutex> lock(mutex);
       lines.push_back(message);
     }
 
@@ -101,7 +102,7 @@ namespace {
     }
 
     std::size_t Count(const std::string& needle) const {
-      const std::lock_guard<std::mutex> lock(mutex);
+      const std::lock_guard<TestHelpers::LogSinkMutex> lock(mutex);
       std::size_t found = 0;
       for (const std::string& line : lines) {
         if (line.find(needle) != std::string::npos) found++;
@@ -111,17 +112,17 @@ namespace {
 
     // A copy taken under the lock, for cases that walk every line.
     std::vector<std::string> Lines() const {
-      const std::lock_guard<std::mutex> lock(mutex);
+      const std::lock_guard<TestHelpers::LogSinkMutex> lock(mutex);
       return lines;
     }
 
     void Clear() {
-      const std::lock_guard<std::mutex> lock(mutex);
+      const std::lock_guard<TestHelpers::LogSinkMutex> lock(mutex);
       lines.clear();
     }
 
   private:
-    mutable std::mutex mutex;
+    mutable TestHelpers::LogSinkMutex mutex; // not std::mutex: see log_sink_mutex.hpp (#1308)
     std::vector<std::string> lines;
   };
 
@@ -309,6 +310,18 @@ TEST_SUITE("patcher") {
 
     CHECK(log.Saw("dbg: zzz"));
     CHECK(log.Saw("...")); // the cut is marked rather than silent
+
+    // And cut at exactly the record's width (#1312): the body runs up to the
+    // ellipsis, which ends the line, so no character of room is lost or
+    // overrun whatever length the name took.
+    const std::size_t width = YSE::INTERNAL::rtLogQueue::kLineCapacity;
+    const std::string cut = "dbg: " + std::string(width - 5 - 3, 'z') + "...";
+    bool exact = false;
+    for (const std::string& line : log.Lines()) {
+      const std::size_t at = line.find("dbg: ");
+      if (at != std::string::npos && line.compare(at, std::string::npos, cut) == 0) exact = true;
+    }
+    CHECK(exact);
 
     for (const std::string& line : log.Lines()) {
       // The record's bound really is a bound. The log line carries the engine's

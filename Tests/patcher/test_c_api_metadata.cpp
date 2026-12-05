@@ -68,7 +68,7 @@ TEST_SUITE("patcher") {
       names.insert(yse_patcher_get_type_name(i));
     }
 
-    for (const char* io : {"~dac", "~adc"}) {
+    for (const char* io : {"~dac", "~adc", "~ezdac", "~ezadc"}) {
       CAPTURE(io);
       CHECK(names.count(io) == 1);
       CHECK(yse_patcher_is_valid_object(io) == 1);
@@ -80,11 +80,12 @@ TEST_SUITE("patcher") {
     }
 
     // ~dac is the graph's sink — audio channels in, nothing out. ~adc mirrors
-    // it. Their documented ports must be readable through the palette API too,
-    // not just their names.
+    // it, with one message-only inlet for start / stop / set (#1043). Their
+    // documented ports must be readable through the palette API too, not just
+    // their names.
     CHECK(yse_patcher_get_inlet_count("~dac") > 0);
     CHECK(yse_patcher_get_outlet_count("~dac") == 0);
-    CHECK(yse_patcher_get_inlet_count("~adc") == 0);
+    CHECK(yse_patcher_get_inlet_count("~adc") == 1);
     CHECK(yse_patcher_get_outlet_count("~adc") > 0);
 
     const char* label = nullptr;
@@ -176,6 +177,25 @@ TEST_SUITE("patcher") {
         CHECK(std::strlen(pdoc) > 0);
       }
     }
+  }
+
+  TEST_CASE("c-api metadata: the patcher type lists its name argument (#1260)") {
+    // A host that checks typed creation arguments against these parameters
+    // must accept `patcher gain`: one free-text `name`, empty by default.
+    REQUIRE(yse_patcher_get_param_count("patcher") == 1);
+    const char* pname = nullptr;
+    const char* pdoc = nullptr;
+    const char* pdef = nullptr;
+    const char* prange = nullptr;
+    yse_patcher_get_param_info("patcher", 0, &pname, &pdoc, &pdef, &prange);
+    REQUIRE(pname != nullptr);
+    REQUIRE(pdoc != nullptr);
+    REQUIRE(pdef != nullptr);
+    REQUIRE(prange != nullptr);
+    CHECK(std::string(pname) == "name");
+    CHECK(std::string(pdef).empty());
+    CHECK(std::string(prange) == "any text");
+    CHECK(std::strlen(pdoc) > 0);
   }
 
   TEST_CASE("c-api metadata: optional out-pointers may be null") {
@@ -284,6 +304,11 @@ TEST_SUITE("patcher") {
         {YSE_PCAT_IO, "IO"},
         {YSE_PCAT_ENCAPSULATION, "ENCAPSULATION"},
         {YSE_PCAT_SEQUENCE, "SEQUENCE"},
+        {YSE_PCAT_ANALYSIS, "ANALYSIS"},
+        {YSE_PCAT_DYNAMICS, "DYNAMICS"},
+        {YSE_PCAT_SAMPLING, "SAMPLING"},
+        {YSE_PCAT_SPECTRAL, "SPECTRAL"},
+        {YSE_PCAT_DELAY, "DELAY"},
     };
 
     char* json = yse_patcher_get_metadata_json();

@@ -246,9 +246,78 @@ typedef void(YSE_C_CALLBACK* YsePatcherSendCallback)(void* user_data, char* addr
 YSE_C_API YseStatus yse_patcher_set_send_callback(YsePatcher* p, YsePatcherSendCallback cb,
                                                   void* user_data);
 
-/** Release a message delivered to a YsePatcherSendCallback: pass its
-   `address`. NULL is a no-op. */
+/** Release a message delivered to a YsePatcherSendCallback (pass its
+   `address`) or a request delivered to a YsePatcherPathResolverCallback
+   (pass its `name`). NULL is a no-op. */
 YSE_C_API void yse_patcher_free_message(char* address);
+
+/* ─── path resolver (issue #1255) ─────────────────────────────────── */
+
+/** A file name the patch wants to read or write, for the host to place: the
+   `read` / `write` messages of .coll, .textfile, .qlist, .mtr, .seq, ~seq,
+   .dict.serialize, .dict.deserialize and ~capture, and the sound files
+   ~buffer reads and writes, its file argument included, and the sound files
+   ~sfinfo reports on. Absolute names are asked about too.
+
+   `request_id` is what to answer with yse_patcher_resolve_reply. `patcher`
+   is the patcher the request comes from, for comparison only: it may be
+   destroyed before the host answers. `name` is the name exactly as the
+   patch gave it, `access` whether the file is read or written, and
+   `object_type` / `object_id` the requesting object (its type string and
+   yse_phandle_get_id).
+
+   The receiver OWNS the strings: `name` and `object_type` are one malloc'd
+   block, released with yse_patcher_free_message(name), which frees
+   `object_type` with it — never free `object_type` on its own. They stay
+   valid after the callback returns, so an asynchronous host (a Dart
+   NativeCallable.listener) can read them later.
+
+   Threading: called on the engine's background file thread, never the audio
+   callback. The file job is parked, not blocked: the callback may answer
+   before it returns, from inside itself, or return at once and answer later
+   from any thread. Keep it short either way — other background jobs wait
+   while it runs. */
+typedef void(YSE_C_CALLBACK* YsePatcherPathResolverCallback)(void* user_data, YsePatcher* patcher,
+                                                             unsigned int request_id, char* name,
+                                                             YsePathAccess access,
+                                                             char* object_type,
+                                                             unsigned int object_id);
+
+/** Install the path resolver for this patcher's file access; NULL for cb
+   removes it, and relative names are then resolved against the working
+   directory as before. user_data is opaque and forwarded to every call.
+
+   A request not answered within `timeout_ms` milliseconds (0 means 5000)
+   fails the way a missing file does. The timeout is checked while the
+   patcher renders, which is also when the failure reaches the object.
+
+   Replaces any previous resolver, but a request already being posted on
+   the file thread may still reach the previous (cb, user_data) pair —
+   always as a pair. Returns once no call into the previous pair is in
+   progress, so it may be released afterwards; requests it was already given
+   can still be answered. yse_patcher_destroy is the point after which no
+   callback runs. Called before yse_patcher_init, the resolver is kept and
+   takes effect at init. May be called from inside the callback.
+
+   YSE_ERR_INVALID_HANDLE on a NULL patcher, YSE_ERR_EXCEPTION (reason in
+   yse_last_error()) if the install could not allocate — the previous
+   resolver is then kept. */
+YSE_C_API YseStatus yse_patcher_set_path_resolver(YsePatcher* p, YsePatcherPathResolverCallback cb,
+                                                  void* user_data, unsigned int timeout_ms);
+
+/** Answer a YsePatcherPathResolverCallback request: `path` is the file to
+   open, used exactly as given (an absolute path), or NULL to refuse, which
+   fails the request the way a missing file does. Any thread, including from
+   inside the callback, and needs no patcher handle, so a late answer for a
+   destroyed patcher is safe.
+
+   YSE_OK when the request was waiting and is now answered.
+   YSE_ERR_INVALID_ARGUMENT, reason in yse_last_error(), when no request is
+   waiting under `request_id` — it was answered already, timed out, or its
+   patcher is gone — and when `path` is empty or 512 bytes or longer, which
+   refuses the request. At most 512 bytes of `path` are read, so a string
+   that has not ended by then is refused, not read past. */
+YSE_C_API YseStatus yse_patcher_resolve_reply(unsigned int request_id, const char* path);
 
 /* ─── handle accessors ───────────────────────────────────────────── */
 
@@ -273,8 +342,10 @@ YSE_C_API size_t yse_phandle_get_params(YsePHandle* h, char* buf, size_t cap);
    whole-state read when a coherent snapshot matters. */
 
 /** The whole state as one string: the value for a scalar control, or every
-   cell space separated in index order for a structured one. Empty for an
-   object with no GUI state. snprintf style — returns the full length and
+   cell space separated in index order for a structured one — except
+   ".preset", whose whole state stays its active slot alone (cell 0, -1 for
+   none) while cells 1..slots read 1 for a stored slot and 0 for an empty
+   one. Empty for an object with no GUI state. snprintf style — returns the full length and
    accepts a NULL buffer as a size query. */
 YSE_C_API size_t yse_phandle_get_gui_value(YsePHandle* h, char* buf, size_t cap);
 
@@ -406,11 +477,14 @@ YSE_C_API void yse_patcher_get_param_info(const char* type_name, int idx, const 
 
    Each object entry carries "name", "category" (the YsePCategory name
    without its YSE_PCAT_ prefix, e.g. "ROUTING"), "is_dsp",
-   "requires_midi_device", "description", "inlets", "outlets" and
-   "params". "requires_midi_device" is true for the objects that hold a
-   MIDI device port; those exist only in builds with
+   "requires_midi_device", "dsp_classes", "description", "inlets",
+   "outlets" and "params". "requires_midi_device" is true for the objects
+   that hold a MIDI device port; those exist only in builds with
    YSE_ENABLE_MIDI_DEVICE (not macOS or Android), so a palette built from
-   one platform's metadata can mark them as non-portable. */
+   one platform's metadata can mark them as non-portable. "dsp_classes"
+   lists the C++ classes the object runs, fully qualified
+   ("YSE::DSP::comb" for ~comb), main one first; it is empty for an object
+   that runs none, such as ~dac or ~inlet. */
 YSE_C_API char* yse_patcher_get_metadata_json(void);
 
 #ifdef __cplusplus

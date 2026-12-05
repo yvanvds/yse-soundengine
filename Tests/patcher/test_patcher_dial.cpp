@@ -245,6 +245,19 @@ TEST_SUITE("patcher") {
     CHECK(sink.intValue == INT_MIN);
   }
 
+  TEST_CASE("dial: int mode sends 0 for a not-a-number range, never an undefined cast (#1313)") {
+    // A NaN parameter is the only way a NaN could reach the int conversion;
+    // whatever the mapping makes of it, the int sent is a defined one.
+    MultiSink sink;
+    gDial dial;
+    dial.SetParams("nan nan 1 1");
+    TestHelpers::Wire(dial, 0, sink);
+
+    dial.GetInlet(0)->SetFloat(0.5f, YSE::T_GUI);
+    CHECK(sink.gotInt);
+    CHECK(sink.intValue == 0);
+  }
+
   // ─── the inlet grammar ──────────────────────────────────────────────────────
 
   TEST_CASE("dial: an int on the inlet is a widened position, not a value (#552)") {

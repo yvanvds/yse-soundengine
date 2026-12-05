@@ -12,8 +12,10 @@
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <map>
 #include <mutex>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -81,6 +83,20 @@ namespace YSE {
         return busOrigin_;
       }
 
+      // Named signal buses (issue #1136). A `set` on a ~send / ~receive may
+      // arrive on the audio thread, but rebinding looks a bus up (it allocates)
+      // and the new name changes which objects the graph must order. So the
+      // object stores the name and asks for a sync: a background job that takes
+      // mtx, applies every waiting `set` (dSend / dReceive::ApplySet) and, when
+      // a name changed, rebuilds and publishes the graph. Any thread, wait-free;
+      // coalesced, so a burst of sets costs one job. A ~poly's `voices`
+      // message (issue #1294) asks for the same job: a voice count that
+      // differs from the voices it has is a rebuild too.
+      void RequestSignalBusSync();
+      // Wait until no requested sync is still queued or running. Control
+      // thread; tests, and anything that must see a `set` applied.
+      void SettleSignalBus();
+
       const char* Type() const override;
       void ResetDSP() override;
       void Calculate(THREAD thread) override;
@@ -90,6 +106,40 @@ namespace YSE {
       // render, and copy the summed ~dac output back. Audio thread only.
       // See the definition for the host/graph channel-count contract.
       void ProcessAsInsert(MULTICHANNELBUFFER& io);
+
+      // The patcher's DSP switch (issue #1043): `start` / `stop` on a ~dac,
+      // ~adc, ~ezdac or ~ezadc. While it is off, Calculate still delivers
+      // messages, polls and deferred work but renders no signal object, and
+      // the output is silence. On by default, and again after Clear(); not
+      // saved. Any thread: one atomic store / load, read by the audio thread
+      // at the top of each block.
+      void SetDspOn(bool on) {
+        dspOn_.store(on, std::memory_order_release);
+      }
+      bool DspOn() const {
+        return dspOn_.load(std::memory_order_acquire);
+      }
+
+      // Milliseconds of audio this patcher has rendered since its DSP was last
+      // turned on, or since it was built (issue #1172, ~dsptime). Each block
+      // rendered with the DSP on adds its length at the sample rate of that
+      // block; the count restarts at the first block after the switch goes
+      // from off to on. Any thread: one atomic load. The audio thread is the
+      // only writer.
+      double DspTimeMs() const {
+        return dspTimeMs_.load(std::memory_order_acquire);
+      }
+
+      // The time the last measured block took to process, as a fraction of
+      // that block's duration at the sample rate (1 is 100%; more means the
+      // patch cannot keep up), or 0 before any measurement (issue #1172,
+      // ~dspstress). The whole Calculate is timed: the drains, the polls, the
+      // render and the ~dac mix. Measured only while the patch holds a
+      // ~dspstress (GraphState::measureLoad), so a patch without one pays
+      // nothing. Any thread: one atomic load.
+      float RenderLoad() const {
+        return renderLoad_.load(std::memory_order_relaxed);
+      }
 
       // Inlets and outlets resolve topology through a graphReadScope
       // (graphState.h): the block's pinned snapshot on the thread rendering
@@ -258,7 +308,13 @@ namespace YSE {
         ~objectPin() {
           // Every use made under the pin happens-before the reclaimer's load
           // that lets the object go.
-          owner_.objectPins_.fetch_sub(1, std::memory_order_seq_cst);
+          //
+          // S836 ("called object pointer is uninitialized") is a false positive
+          // (issue #1314): the path it reports is the payload destructor of
+          // pHandle::pinnedRead's std::optional<objectPin>, which runs only for
+          // an engaged optional, and emplace() always binds owner_. The
+          // analyzer models the disengaged case as reaching it.
+          owner_.objectPins_.fetch_sub(1, std::memory_order_seq_cst); // NOSONAR S836
         }
         objectPin(const objectPin&) = delete;
         objectPin& operator=(const objectPin&) = delete;
@@ -286,7 +342,7 @@ namespace YSE {
 
       // Current outlet / inlet graph-id high-water marks — exactly the sizes
       // BuildGraph gives every new GraphState's id-indexed tables (outletTargets
-      // / inletHasDsp). Recompacted to 0 whenever the patcher goes empty, so
+      // / inletDspSources). Recompacted to 0 whenever the patcher goes empty, so
       // across Clear()/delete-all cycles they track the peak simultaneous object
       // count rather than the lifetime creation count (issue #355). Diagnostics /
       // tests only: takes mtx, so control-thread only.
@@ -345,6 +401,13 @@ namespace YSE {
       // once no other thread is still inside the handler it replaced (issue
       // #907). Never call from the audio callback: it may wait.
       void SetHandler(oscHandler* handler);
+
+      // Install (or clear, with nullptr) the host's path resolver (issue
+      // #1255) on the file scheduler, or keep it for the scheduler
+      // EnsureFileIO builds later. Returns once no other thread is still
+      // inside the resolver it replaced. Control thread; never the audio
+      // callback, since it may wait.
+      void SetPathResolver(pathResolver* resolver, unsigned int timeoutMs);
 
       // The patcher's deferred-message scheduler (issue #628). Objects reach it
       // through pObject::Scheduler() to arm "send this, but later" from a
@@ -430,11 +493,11 @@ namespace YSE {
       // semantics (set the parameter; the block's own traversal renders it).
       void DeliverPendingValues(const GraphState* g);
 
-      // Find the gReceive named `to` in snapshot g and deliver the value to its
-      // inlet 0. Audio thread only (no allocation: `to` is a C-string and the
-      // list value is a caller-owned reference). Returns true iff a matching
-      // receiver exists. Shared by the deferred drain and the synchronous
-      // audio-thread path (gSend fan-out during traversal).
+      // Find every gReceive named `to` in snapshot g and deliver the value to
+      // each one's inlet 0 (issue #1239). Audio thread only (no allocation: `to` is a C-string and
+      // the list value is a caller-owned reference). Returns true iff a matching receiver exists.
+      // Shared by the deferred drain and the synchronous audio-thread path (gSend fan-out during
+      // traversal).
       bool DispatchToReceiver(const GraphState* g, ValueKind kind, const char* to, int intVal,
                               float floatVal, const std::string& listVal, THREAD thread);
 
@@ -509,7 +572,20 @@ namespace YSE {
       // parsed graph is built under one lock and swapped in with a single
       // publish (this is why no per-op re-entrancy flag is needed — issue #228).
       pHandle* CreateObjectUnlocked(const std::string& type, const std::string& args);
+      // A new, unparented object of `type`, or null for an unknown type. The
+      // audio I/O objects (~dac, ~adc, ~ezdac, ~ezadc) are built with the
+      // patcher's channel count; every other type comes from the registry.
+      // Shared by CreateObjectUnlocked and ReplaceObjectUnlocked, so a live
+      // re-parse of a ~dac keeps that count (issue #1043). Caller holds mtx.
+      pObject* NewObjectUnlocked(const std::string& type) const;
       void ConnectUnlocked(pHandle* from, int outlet, pHandle* to, int inlet);
+
+      // The signal-loop check (issue #1038), caller holds mtx. Fills `path`
+      // with a chain of signal cords from `from` to `to` (both ends included)
+      // and returns true when one exists, so a new cord to -> from would close
+      // a loop. Only sample-carrying cords count: link cords and control
+      // cords are not dependencies.
+      static bool SignalPathUnlocked(pObject* from, pObject* to, std::vector<pObject*>& path);
 
       // Connect / Disconnect guard (issue #934), caller holds mtx: false, with
       // a log naming `what`, when a handle is null or its object belongs to
@@ -533,6 +609,36 @@ namespace YSE {
       // traversal with no help, and BuildGraph needed no change at all.
 
       static bool IsSubpatcher(pObject* obj);
+      // A `~pfft` (issue #1041): a container whose contents it renders itself,
+      // once per spectral frame, on buffers of bins.
+      static bool IsSpectralHost(const pObject* obj);
+      // A `~poly` (issue #1040): a container whose contents are the
+      // definition of its voices. They do not run; the copies the patcher
+      // makes of them (SyncPolyVoicesUnlocked) do.
+      static bool IsPolyHost(const pObject* obj);
+      // The root of one voice of a ~poly (a polyVoice): what a copy's
+      // containment ends at.
+      static bool IsVoiceRoot(const pObject* obj);
+      // What SetContainer accepts as a container: a `patcher`, a `~pfft` or a
+      // `~poly`.
+      static bool IsContainer(pObject* obj);
+      // The ~poly whose contents (at any depth) hold `obj`, or null: `obj` is
+      // part of a voice definition and does not run (issue #1040). Null for a
+      // voice's copies, whose containment ends at their voice root. Control
+      // thread, under mtx.
+      static pObject* PolyTemplateOf(const pObject* obj);
+      // The domain `obj` renders in (issues #1041, #1040): the nearest
+      // enclosing ~pfft, ~poly or voice root, or null for the top level's
+      // blocks. Under mtx.
+      static pObject* DomainOf(const pObject* obj);
+      // Whether putting `obj` inside `container` would nest a ~poly inside a
+      // ~poly or a ~pfft, which is refused: a voice is copied with
+      // everything in it, and a copy's own voices are not made. Under mtx.
+      bool PolyNestingRefused(pObject* obj, pObject* container) const;
+      // The nearest `~pfft` enclosing `obj`, or null when it runs in the top
+      // level's blocks (issue #1041). Control thread, under mtx (it walks the
+      // containment annotation).
+      static pObject* SpectralDomainOf(const pObject* obj);
       // Whether putting `obj` inside `container` would make the containment
       // graph cyclic — i.e. whether `obj` is `container` or one of its
       // ancestors. Both the live edit and the loader ask, because both can be
@@ -578,6 +684,30 @@ namespace YSE {
       // Compile the current object wiring into a fresh immutable GraphState.
       // Control-thread only (allocates). See graphState.h.
       GraphState* BuildGraph();
+      // Fill g.renderOrder from g.startPoints and the live signal wiring
+      // (issue #1185), and each ~pfft's g.spectral render from the start
+      // points and cords of its subpatch (issue #1041). `domains` maps every
+      // object to SpectralDomainOf(). Part of BuildGraph; control-thread only
+      // (allocates).
+      static void BuildRenderOrder(GraphState& g,
+                                   const std::unordered_map<const pObject*, pObject*>& domains);
+      // Cut a ~pfft subpatch's compiled render into stages around its
+      // frame-wide objects and carry the cords that skip a stage (issue
+      // #1280); see GraphState::spectralDomain. `follows` is the walk's cord
+      // test. Part of BuildRenderOrder; control-thread only (allocates).
+      static void BuildSpectralStages(
+          GraphState& g, GraphState::spectralDomain& d,
+          const std::function<bool(const pObject*, const PATCHER::inlet*)>& follows);
+      // Fill the render steps' and ~dacs' slices of GraphState::muteChain
+      // (issue #1137). Under mtx.
+      static void BuildMuteChains(GraphState& g);
+      // Every object in `host`'s containment subtree, `host` excluded,
+      // breadth-first and in storage-ID order within each container. Under
+      // mtx.
+      void CollectTemplate(pObject* host, std::vector<pObject*>& out) const;
+      // Every voice copy of every ~poly, voice by voice, appended to `out`.
+      // Under mtx.
+      void CollectVoiceObjects(std::vector<pObject*>& out) const;
       // Stamp lifetime-stable graph ids on a newly added object's inlets/outlets.
       // Pulls a recycled id from the free-list before bumping the counter so a
       // continuously edited patcher reuses the ids of its deleted objects (issue
@@ -619,7 +749,8 @@ namespace YSE {
       // a full graph rebuild. Caller holds mtx.
       int ClaimStorageID() const;
       // Build the next GraphState, publish it with one atomic swap, retire the
-      // previous one, and schedule background reclamation.
+      // previous one, and schedule background reclamation. Brings every
+      // ~poly's voices in line with its contents first (issue #1040).
       void RebuildAndPublish();
 
       // ---- Epoch reclamation on the background pool (issue #227) ----
@@ -682,6 +813,14 @@ namespace YSE {
       // control-thread sends read under a pin (issue #963). Only the control
       // thread writes it, under mtx.
       std::atomic<const GraphState*> active_{nullptr};
+      // See SetDspOn().
+      std::atomic<bool> dspOn_{true};
+      // The switch as the previous block read it; the audio thread only.
+      // DspTimeMs restarts when it goes from off to on (issue #1172).
+      bool dspWasOn_ = true;
+      // See DspTimeMs() and RenderLoad(). The audio thread writes both.
+      std::atomic<double> dspTimeMs_{0.0};
+      std::atomic<float> renderLoad_{0.f};
       // Snapshot pinned for the duration of the block being rendered. Written
       // by the audio thread at the start/end of Calculate, and read only from
       // inside that frame (graphReadScope and the T_DSP dispatch in
@@ -706,6 +845,11 @@ namespace YSE {
       // reads it on the audio thread while the control thread may be adding the
       // first file-capable object; once non-null it never changes again.
       std::atomic<fileScheduler*> fileIO_{nullptr};
+      // The host's path resolver and its timeout (issue #1255), kept here so a
+      // scheduler EnsureFileIO builds after SetPathResolver still gets them.
+      // Under mtx, like EnsureFileIO itself.
+      pathResolver* pathResolver_ = nullptr;
+      unsigned int resolveTimeoutMs_ = 0;
 
       // A deleted object awaiting reclamation. `epoch` is the block count at
       // retirement (the +2 grace is measured from it). `idGen` is the id-space
@@ -727,9 +871,61 @@ namespace YSE {
       std::mutex reclaimMtx_;
       std::vector<std::pair<const GraphState*, std::uint64_t>> retiredGraphs_;
       std::vector<RetiredObject> retiredObjects_;
+
+      // ---- Voices of the ~poly objects (issue #1040) ----
+      //
+      // A ~poly's voices are copies of the objects inside it: made here, owned
+      // here, in no handle and no save. They join the one id space and the one
+      // GraphState like any object, as domains of their own
+      // (GraphState::polyDomain), so an edit stays one atomic publish and a
+      // removed voice goes through the same reclaimer as a deleted object.
+      struct polyInstance {
+        // The dPoly.
+        pObject* host = nullptr;
+        // What the voices were copied from: the template's types, parameters,
+        // containment and cords. Rebuilt when it changes; a new voice count
+        // only adds or removes voices at the end (issue #1294).
+        std::string fingerprint;
+        // The id generation the copies' graph ids belong to (issue #364).
+        std::uint64_t idGen = 0;
+        // Per voice: its polyVoice root, and its copies in template order.
+        std::vector<pObject*> roots;
+        std::vector<std::vector<pObject*>> copies;
+      };
+      std::vector<polyInstance> polyInstances_;
+      // The copies the last sync made, for ParseJSON's loadbang pass.
+      std::vector<pObject*> createdVoiceObjects_;
+      // Make, keep or retire voices so every ~poly has a copy of its current
+      // contents per voice. Retired copies are unwired and appended to
+      // `retiring` (epoch unset): RebuildAndPublish tags them after the
+      // publish that drops them. Caller holds mtx.
+      void SyncPolyVoicesUnlocked(std::vector<RetiredObject>& retiring);
+      // The voices of one ~poly, copied from `tmpl`, after the ones `inst`
+      // has, up to `voices`. Caller holds mtx.
+      void BuildPolyInstanceUnlocked(polyInstance& inst, const std::vector<pObject*>& tmpl,
+                                     int voices);
+      static void RetirePolyInstance(polyInstance& inst, std::vector<RetiredObject>& retiring);
+      // Retires the voices of `inst` from `voices` on (issue #1294).
+      static void TrimPolyInstance(polyInstance& inst, std::size_t voices,
+                                   std::vector<RetiredObject>& retiring);
+
       // Two-element ping-pong so a reclaim pass that still has work can re-arm
       // without re-enqueuing itself (see reclaimJob). Wired up in the ctor.
       reclaimJob reclaimJobs_[2];
+
+      // The signal-bus sync (issue #1136, see RequestSignalBusSync). The flag is
+      // set by a request and cleared by the job before it takes mtx, so a
+      // request that lands while the job runs queues it again rather than being
+      // lost; joined by the destructor with the reclaim jobs.
+      struct signalBusJob : INTERNAL::threadPoolJob {
+        patcherImplementation* owner = nullptr;
+        void run() override {
+          owner->RunSignalBusSync();
+        }
+      };
+      void RunSignalBusSync();
+      signalBusJob signalBusJob_;
+      std::atomic<bool> signalBusSyncRequested_{false};
       // Epoch observed by the previous reclaim pass; a pass re-arms only when the
       // epoch has moved since, so a stalled audio thread can't spin the pool.
       // Guarded by reclaimMtx_.

@@ -603,6 +603,43 @@ TEST_SUITE("patcher") {
     CHECK(Compiled("((((((((1 + 1))))))))").StackDepth() <= YSE::PATCHER::kExprMaxStack);
   }
 
+  // Evaluate() keeps its values above a few guard slots, not at stack[0]
+  // (#1311). The base offset must not cost any usable depth, and every binary
+  // op must still find its operands where the compiler left them, from the
+  // top slot down to the bottom one. Subtraction nested to the right fills
+  // every slot, and its result depends on each operand's position: an
+  // off-by-one at any depth changes the answer.
+  TEST_CASE("expr: a program at the full stack depth evaluates correctly (#1311)") {
+    const int n = YSE::PATCHER::kExprMaxStack;
+    std::string source;
+    for (int k = 1; k < n; k++)
+      source += std::to_string(k) + " - (";
+    source += std::to_string(n);
+    for (int k = 1; k < n; k++)
+      source += ')';
+
+    // 1 - (2 - (3 - ... (31 - 32))), worked from the inside out.
+    int expected = n;
+    for (int k = n - 1; k >= 1; k--)
+      expected = k - expected;
+
+    const ExprProgram p = Compiled(source);
+    CHECK(p.StackDepth() == n);
+    float vars[kExprMaxVars] = {};
+    const ExprValue v = p.Evaluate(vars);
+    CHECK(v.isInt);
+    CHECK(v.AsInt() == expected);
+
+    // One more level is refused at compile time, so the walk never needs a
+    // slot past the top.
+    CHECK_FALSE(CompileError("0 - (" + source + ")").empty());
+
+    // A two-argument function reduces into the bottom slot with its arguments
+    // in order.
+    CHECK(EvalF("pow(2., 10.)") == doctest::Approx(1024.f));
+    CHECK(EvalF("atan2(1., 0.)") == doctest::Approx(1.5707964f));
+  }
+
   TEST_CASE("expr: a rejected expression leaves the program inert (#449)") {
     ExprProgram p;
     REQUIRE(p.Compile("1 + 2"));

@@ -6,7 +6,7 @@ walks through how the existing objects are built: the class and its macros,
 inlets and outlets, creation arguments, the documentation every object
 carries, signal objects, the optional hooks, registration, and the tests. It
 uses two real objects as examples: ``.swap`` (a control object, ``gSwap``) and
-``~saw`` (a signal object, ``dSaw``).
+``~rand`` (a signal object, ``dRand``).
 
 Read :doc:`realtime` first. It explains which thread a handler runs on and the
 rules that follow from that. This page does not repeat them. It shows how an
@@ -28,7 +28,8 @@ files. A new object touches the same set:
    * - ``YseEngine/patcher/<folder>/gSwap.h`` and ``.cpp``
      - The object itself. The folder is the family: ``math``,
        ``genericObjects``, ``guiObjects``, ``midi``, ``time``, ``filters``,
-       ``generatorObjects``.
+       ``generatorObjects``, and the topic folders of the MSP port (see
+       `Porting an MSP object`_).
    * - ``YseEngine/patcher/pObjectList.hpp``
      - The type name constant: ``DEFOBJ(G_SWAP, ".swap");``. Also add the
        constant to the grouped list in the comment at the top of the file.
@@ -380,7 +381,8 @@ snapshot, so write it for a patch author, not for a reviewer.
    The reference page and palette group it goes in: ``OSC``, ``FILTER``,
    ``MATH``, ``GUI``, ``TIME``, ``MIDI``, ``ROUTING``, ``CONTROL``, ``LIST``,
    ``STRING``, ``COLLECTION``, ``DICT``, ``ARRAY``, ``RANDOM``, ``IO``,
-   ``ENCAPSULATION`` or ``SEQUENCE``. ``GENERIC`` is refused by a test. Pick
+   ``ENCAPSULATION``, ``SEQUENCE``, ``DELAY``, ``DYNAMICS``, ``SAMPLING``,
+   ``SPECTRAL`` or ``ANALYSIS``. ``GENERIC`` is refused by a test. Pick
    the closest real category instead.
 ``INLET_DOC(index, label, doc, range)`` and ``OUTLET_DOC(...)``
    One for every pin the constructor creates. The label is a short name
@@ -390,6 +392,13 @@ snapshot, so write it for a patch author, not for a reviewer.
    One for every ``ADD_PARAM``, in the same order. The name is the one a
    patch author sees, and need not be the field's name: ``.swap`` registers
    ``argument`` and documents it as ``"right"``.
+``ADD_DSP_CLASS(DSP::...)``
+   The ``YSE::DSP`` class the object runs, written relative to ``YSE``
+   (``ADD_DSP_CLASS(DSP::bandLimitedRandom)``): once per class, the main one
+   first. The object's reference entry links to the class, and
+   :doc:`/api/dsp_classes` lists the object under it. A ``~`` object must
+   name its class; only a graph object that runs none (audio in and out, the
+   subpatch boundary) is listed as such in ``test_doc_coverage.cpp``.
 
 Every ``INLET_DOC`` and ``OUTLET_DOC`` indexes into the pins, so call them
 after the pins exist.
@@ -461,23 +470,20 @@ Signal objects
 --------------
 
 A signal object passes a buffer of 128 samples along each signal cord, once
-per block. ``~saw`` is the smallest complete one. Its header:
+per block. ``~rand`` is a small complete one. Its header:
 
 .. code-block:: cpp
 
-   PATCHER_CLASS(dSaw, YSE::OBJ::D_SAW)
+   PATCHER_CLASS(dRand, YSE::OBJ::D_RAND)
    _NO_MESSAGES
    _DO_CALCULATE
-   _DO_RESET
 
    _FLOAT_IN(SetFrequency)
-   _BUFFER_IN(SetFrequencyBuffer)
+   _INT_IN(SetFrequencyInt)
 
    private:
-     DSP::saw saw;
-
+     DSP::bandLimitedRandom random;
      aFlt frequency;
-     DSP::buffer* freqBuffer;
    };
 
 And its source:
@@ -485,68 +491,563 @@ And its source:
 .. code-block:: cpp
 
    CONSTRUCT_DSP() {
-     frequency = 440.f;
-     freqBuffer = nullptr;
+     frequency = 0.f;
 
+     // in 0: frequency (signal, float or int)
      ADD_IN_0;
-     REG_BUFFER_IN(SetFrequencyBuffer);
+     REG_SIGNAL_IN;
      REG_FLOAT_IN(SetFrequency);
+     REG_INT_IN(SetFrequencyInt);
 
+     // out 0: the random signal
      ADD_OUT_BUFFER;
 
      ADD_PARAM(frequency);
 
-     ADD_DESCRIPTION("Audio-rate sawtooth oscillator. Frequency can be set with a float or modulated "
-                     "with a DSP buffer.");
+     ADD_DESCRIPTION("Band-limited random signal: picks a new random value at a given frequency and "
+                     "glides to it in a straight line. Smooth random modulation for vibrato drift or "
+                     "a wandering filter.");
      ADD_CATEGORY(pCategory::OSC);
-     INLET_DOC(0, "freq", "Oscillator frequency in Hz. Accepts a DSP buffer (FM) or a float.",
-               "0-20000 Hz");
-     OUTLET_DOC(0, "out", "Sawtooth wave audio output.", "-1.0 to 1.0");
-     PARAM_DOC("frequency", "440", "Initial frequency in Hz.", "0-20000 Hz");
-   }
-
-   RESET() // {
-   freqBuffer = nullptr;
+     ADD_DSP_CLASS(DSP::bandLimitedRandom);
+     INLET_DOC(0, "freq",
+               "How often a new random value is picked, in Hz: a signal, or a number used while no "
+               "signal is connected. The sign is ignored; 0 holds the current value.",
+               "0 to the sample rate");
+     OUTLET_DOC(0, "out", "The random signal, starting at 0.", "-1 to 1");
+     PARAM_DOC("frequency", "0", "Frequency in Hz used while no signal is connected.",
+               "0 to the sample rate");
    }
 
    FLOAT_IN(SetFrequency) {
      frequency = value;
    }
 
-   BUFFER_IN(SetFrequencyBuffer) {
-     freqBuffer = buffer;
+   INT_IN(SetFrequencyInt) {
+     frequency = static_cast<float>(value);
    }
 
    CALC() {
-     // DSP::saw is a phasor (0..1). Rescale it in place to a bipolar -1..1 saw.
-     DSP::buffer& out = freqBuffer != nullptr ? saw(*freqBuffer) : saw(frequency);
-     Flt* ptr = out.getPtr();
-     for (UInt i = 0; i < out.getLength(); ++i)
-       ptr[i] = 2.f * ptr[i] - 1.f;
+     // A connected frequency signal wins over the number (issue #1036).
+     DSP::buffer& out =
+         inputs[0].IsConstant() ? random(frequency) : random(inputs[0].Signal(frequency));
      outputs[0].SendBuffer(&out, thread);
    }
 
 How the render drives it:
 
 - ``CONSTRUCT_DSP()`` marks the object as a signal object.
+- ``REG_SIGNAL_IN`` makes the inlet a signal inlet. ``CALC()`` reads it with
+  ``inputs[n].Signal(fallback)``, which never returns null: it is the buffer
+  that arrived, the sum when several cords end on the inlet, or, with no
+  cord, the inlet's own buffer filled with ``fallback``.
+  ``inputs[n].IsConstant()`` says which, so an object can take a scalar path
+  (here ``random(frequency)``) instead of reading a buffer of identical samples.
+  The rules a patch author sees are in :ref:`patcher-signal-inlets`.
+- Pass the object's float for that inlet as the fallback. The inlet then
+  follows the rule for patch authors: the last number sent to it, else the
+  creation argument (``ADD_PARAM``), else the default. A connected signal
+  wins over it.
 - At the start of every block the patcher calls ``ResetDSP()`` on every
-  object. The base version marks each input buffer as not yet arrived.
-  ``RESET()`` adds your own reset to it. It already contains the opening
-  brace and the call to the base, which is why ``dSaw`` writes ``// {``
-  after it and ends with a plain ``}``.
+  object, which marks each signal inlet as not yet arrived. An object that
+  keeps per-block state of its own adds to it with ``_DO_RESET`` and
+  ``RESET()``. The macro already contains the opening brace and the call to
+  the base, so the body is written ``RESET() // {`` and ends with a plain
+  ``}``.
 - A signal object with no signal cord into it is a **start point**, and the
   patcher calls its ``Calculate()`` directly. Any other signal object
-  computes when its last signal input has arrived. Either way it runs once
-  per block, on the audio thread, and it must send a buffer on every signal
-  outlet.
-- A buffer inlet that also takes a float is the usual pattern: with a cord,
-  the buffer wins; without one, the float is used.
+  computes when every cord into its signal inlets has delivered. Either way
+  it runs once per block, on the audio thread, and it must send a buffer on
+  every signal outlet.
+- ``REG_BUFFER_IN(f)`` registers a handler instead, called with the buffer
+  (or the sum) as it arrives. ``~dac`` uses it to keep its channel
+  pointers; new objects should read ``Signal()``.
 - A number that arrives with ``T_GUI`` on a signal object's hot inlet only
   stores. It does not compute a block early. The next block uses it.
 - ``frequency`` is an ``aFlt`` (an atomic float), because a control thread
   writes it while the audio thread reads it.
-- The output buffer belongs to the object (here, inside ``DSP::saw``). It is
+- The output buffer belongs to the object (here, inside ``DSP::bandLimitedRandom``). It is
   allocated once, when the object is built.
+
+Control outlets on a signal object
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+A signal object that reports to the message side of a patch (a level, a
+detected edge, the end of a ramp) has a control outlet (``ADD_OUT_FLOAT``,
+``ADD_OUT_INT``, ``ADD_OUT_BANG``). ``CALC()`` never calls ``Send*`` on it.
+A send runs the receiving handlers at once, in the middle of the block's
+traversal, while other signal objects are still waiting for their inputs.
+``CALC()`` **arms** the outlet instead, and the patcher sends what was armed
+when the traversal is done (issue `#1037
+<https://github.com/yvanvds/yse-soundengine/issues/1037>`_). ``~snapshot``
+is the reference object:
+
+.. code-block:: cpp
+
+   CALC() {
+     DSP::buffer& in = inputs[0].Signal(0.f);
+     ...
+     if (samplesLeft <= 0.0) {
+       outputs[0].ArmFloat(sample);  // sent after the block, not now
+       ...
+     }
+   }
+
+The rules:
+
+- **One message per outlet per block.** ``ArmFloat`` and ``ArmInt`` keep the
+  latest value, and any number of ``ArmBang`` calls send one bang. An object
+  that has to report how many things happened sends the count.
+- **No sample offset.** A message does not say where in the block it
+  happened. An object that needs sample accuracy (an interval between two
+  edges) counts samples itself and sends the result.
+- **When.** After the traversal and before the block's output is summed, on
+  the audio thread, dispatched with ``T_GUI`` like the message drains at the
+  top of the block. A control object downstream runs as for any message. A
+  signal object downstream only stores the value and uses it next block.
+- **Order.** Objects flush in storage-ID order, which is the same every time
+  a patch is loaded. Within one object the outlets flush right to left. One
+  object's flush is one logical message event.
+- **Cost.** The patcher only visits signal objects that have a control
+  outlet, and one that armed nothing costs one flag test. Arming and flushing
+  allocate nothing and take no lock.
+- A message handler (a bang asking for a report) is not ``CALC()``, and may
+  send at once, as ``~snapshot``'s bang does.
+- A test drives a standalone object by calling ``Calculate()`` and then
+  ``FlushArmedOutlets(YSE::T_GUI)``, which is what the patcher does.
+
+State that only a host draws, such as a meter's level, a scope's trace or
+the number a ``~number`` box shows, is not a message. Keep it in atomics and
+report it through ``GetGuiValue()`` (see `GUI objects`_ and the GUI value
+protocol in ``pObject.h``). Arm an outlet only for values the patch itself
+receives.
+
+Feedback and link cords
+~~~~~~~~~~~~~~~~~~~~~~~
+
+The signal graph never has a loop: ``Connect`` refuses a signal cord that
+would close one (issue `#1038
+<https://github.com/yvanvds/yse-soundengine/issues/1038>`_, and
+:ref:`patcher-signal-loops` for what a patch author sees). The traversal
+therefore needs no loop handling of its own.
+
+Feedback goes through objects that share a resource instead of passing
+samples. ``~tapin`` and ``~tapout`` are the reference pair:
+
+- ``ADD_OUT_LINK`` adds a **link outlet**. It reports ``BUFFER``, so a host
+  draws a signal cord, but it carries no samples. It is never pushed
+  (``SendBuffer`` on it does nothing) and it is not a dependency, so it
+  never holds the reader back and never closes a loop.
+- ``REG_LINK_IN`` lets the last inlet added take one link cord, on top of
+  whatever else it takes. A link outlet connects to no other inlet.
+- The reader finds the object at the other end with
+  ``inputs[n].LinkedObject()`` in ``CALC()``. It reads the pinned snapshot,
+  so the object it returns stays allocated for the block. Check its
+  ``Type()`` before casting.
+
+Because the reader does not wait, it may run before or after the writer in
+a block, and that order is not fixed. The shared resource must give the
+same result either way. ``DSP::delayLine`` does it like this: the writer
+calls ``beginBlock()`` in ``ResetDSP()``, at the top of the block, and taps
+read relative to that point and never closer than one block, so they only
+see samples written before the block began. Requests that change the line
+(``clear``, a new length) are applied in the same ``ResetDSP()``, so every
+reader sees them in the same block.
+
+**Named pairs (``~send`` / ``~receive``, #1136).** A pair matched by name
+has no cord, so it needs an ordering of its own. The rule decided in #1038:
+within one patcher, ``~receive`` runs after the ``~send`` objects of its
+name and hears this block's signal, unless that order would close a loop.
+Then, and for a ``~send`` in another patcher, it hears the previous block.
+The order is decided when the graph is rebuilt, the same way for a given
+patch every time, so the sound is deterministic. How it is built:
+
+- ``BuildRenderOrder`` adds a *soft edge* from each ``~send`` to each
+  ``~receive`` of its name, taken in storage-ID order. A soft edge holds the
+  receive back in the compiled order like a cord, but carries nothing. One
+  that would close a loop with the cords and the soft edges already taken
+  is cut.
+- The samples go through ``DSP::signalBus`` (``dsp/routing/signalBus.hpp``),
+  not through the graph. Each sender keeps two blocks. A receiver reads a
+  sender of its own patcher (the same *context*) at its latest block, which
+  is this block's when the order put the sender first and the previous one
+  when a cut put it after. Any other sender it reads at exactly the previous
+  block, by the bus's block clock, which the engine advances between
+  blocks, so two render workers can run the two patchers at once in either
+  order.
+- A ``set`` may arrive on the audio thread, while rebinding looks a bus up
+  and the new name changes the soft edges. The object stores the name in a
+  fixed slot and calls ``RequestSignalBusSync``. A background job then takes
+  the patcher's lock, rebinds and rebuilds the graph.
+
+Reading a sample buffer
+~~~~~~~~~~~~~~~~~~~~~~~
+
+The sampling objects (``~play``, ``~groove``, ``~index``, ``~wave`` and the
+rest) read a ``DSP::sampleBuffer`` by name, the buffer ``~buffer`` holds
+(issue `#1039 <https://github.com/yvanvds/yse-soundengine/issues/1039>`_,
+design in ``docs/design/sample_buffers.md``). The buffer can be resized or
+reloaded from another thread at any moment; a ``DSP::sampleBufferReader``
+makes that safe without a lock:
+
+.. code-block:: cpp
+
+   // header
+   DSP::sampleBufferReader reader;
+   std::string bufferName;
+
+   // PARM_PARSE: control thread. Registering the parse callback makes a
+   // name change rebuild the object, so a running block never sees a rebind.
+   PARM_PARSE() {
+     reader.bind(DSP::sampleBufferRegistry::acquire(bufferName));
+   }
+
+   CALC() {
+     DSP::sampleView view = reader.pin();  // once per block
+     if (view.empty()) { /* send silence */ }
+     const Flt* left = view.channel(0);
+     Flt speed = view.sampleRate() / static_cast<Flt>(SAMPLERATE);
+     ...
+   }  // the view goes here, and with it the claim on the samples
+
+The rules:
+
+- **Pin once per block, at the top of** ``CALC()``. The view shows one
+  version of the buffer for the whole block; the next block's ``pin`` sees
+  any change. Never keep a view past the end of ``CALC()``: while it exists
+  the storage it shows cannot be freed.
+- **One reader per object.** A reader is a single claim, so it is pinned
+  from one thread at a time.
+- ``acquire`` creates an empty buffer when the name is not held yet, so the
+  object works before its ``~buffer`` exists and plays silence until it is
+  filled. Names are process-wide, not scoped to the patcher.
+- ``view.sampleRate()`` is the rate the samples are at; play at
+  ``view.sampleRate() / SAMPLERATE``. Cache neither across blocks.
+- The DSP class takes the view (or the reader) per block, not the buffer,
+  so it stays a one-thread class. It never edits the buffer: edits allocate.
+  To write samples, see `Writing a sample buffer`_.
+- A control object that only reports on a buffer, such as ``~info``
+  (issue `#1138 <https://github.com/yvanvds/yse-soundengine/issues/1138>`_),
+  needs no reader. ``DSP::sampleBuffer::info()`` returns the shape, the rate
+  and the last file's path, channels, loops and instrument data in one
+  consistent ``DSP::sampleBufferInfo``, but it locks and copies, so call it
+  in a ``fileScheduler`` task (``RequestTask``), never in a message handler.
+  The task looks the buffer up by name with ``sampleBufferRegistry::find``
+  and writes the answer into its fixed record; ``DeliverFileResult`` sends
+  it.
+
+Writing a sample buffer
+~~~~~~~~~~~~~~~~~~~~~~~
+
+An object that writes samples at audio rate, such as ``~poke`` (issue
+`#1144 <https://github.com/yvanvds/yse-soundengine/issues/1144>`_) or
+``~record``, holds a ``DSP::sampleBufferWriter``. It is used like the
+reader: bind it in ``PARM_PARSE``, pin it once per block at the top of
+``CALC()``, and write through the ``DSP::sampleWriteView`` it returns:
+
+.. code-block:: cpp
+
+   CALC() {
+     DSP::sampleWriteView view = writer.pin();
+     if (view.empty()) return;
+     view.write(channel, position, block.getPtr(), block.getLength());
+   }
+
+- Writes go into the buffer in place: no copy, no lock, no allocation. Every
+  reader of the buffer sees them at once, and they keep its shape (a write
+  outside it is dropped).
+- Every access is a relaxed atomic one, so a reader on another render
+  thread may read the same samples meanwhile. Read with ``at`` and
+  ``linear``; a plain loop over ``sampleView::channel()`` is only safe from
+  the writer's own thread.
+- A ``~buffer`` edit made while the object writes wins: what was written
+  into the old samples after the edit copied them is lost, and the next
+  block writes the edited buffer.
+- One writer is one claim. An object that also writes from a message, which
+  may arrive on any thread, gives the message path a second writer behind
+  an ``exchange(true)`` guard, as ``~poke`` does for its list.
+- Loop points in milliseconds become frames through
+  ``DSP::sampleRegion::fromMs`` (``dsp/sampling/sampleRegion.hpp``), once
+  per block from the pinned view's rate and length, with an end of 0 for the
+  buffer's end. ``phase(frame)`` gives the 0-1 sync signal. ``~record``
+  (``DSP::bufferRecorder``) is the reference; a player that loops a region
+  uses the same helper.
+- An interpolating player reads with ``sampleView::cubic``, the 4-point
+  kernel of ``interpolate4`` with positions held inside the buffer, and
+  crossfades a loop across its jump with ``DSP::loopCrossfade``
+  (``dsp/sampling/loopCrossfade.hpp``, Max's ``loopinterp`` and
+  ``interptime``). ``~play`` (``DSP::bufferPlayer``, issue
+  `#1140 <https://github.com/yvanvds/yse-soundengine/issues/1140>`_) is the
+  reference; its done bang is an armed outlet. The output channels and the
+  read that mixes buffer channels into them (with the crossfade) are
+  ``DSP::playerOutputs`` (``dsp/sampling/playerOutputs.hpp``), shared by
+  ``~play`` and ``~groove`` (``DSP::groovePlayer``, issue
+  `#1141 <https://github.com/yvanvds/yse-soundengine/issues/1141>`_, the
+  reference for a speed-driven player with loop points and a sync outlet).
+  ``~phasegroove`` (issue
+  `#1142 <https://github.com/yvanvds/yse-soundengine/issues/1142>`_) is that
+  same class driven by a phase, through ``groovePlayer::phase``.
+
+Switching buffers with ``set``
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+Binding a reader or a writer locks and allocates, and a ``set <name>``
+message may arrive on the audio thread, so a sampling object never binds in
+a message handler. It holds its reader or writer in a
+``PATCHER::bufferBinding`` (``patcher/sampling/bufferBinding.h``, issue
+`#1256 <https://github.com/yvanvds/yse-soundengine/issues/1256>`_), which
+binds in a ``fileScheduler`` task and hands the result over through a
+one-slot mailbox:
+
+.. code-block:: cpp
+
+   // header
+   bufferBinding<DSP::sampleBufferReader> binding;  // or a writer
+
+   void SetParent(pObject* p) override {
+     pObject::SetParent(p);
+     EnableFileIO();  // the scheduler the task goes through
+   }
+   PARM_PARSE() { binding.Bind(bufferName); }
+   MESSAGES() {
+     if (binding.HandleSet(*this, message)) return;
+     ...
+   }
+   CALC() {
+     binding.Take(*this);  // a waiting rebind, at the top of the block
+     DSP::sampleView view = binding.Current().pin();
+     ...
+   }
+
+- ``Take`` and ``Current`` belong to one thread at a time, the one that
+  pins. An object whose message handlers read too (``~peek``) takes under
+  its ``exchange(true)`` guard; one whose message path holds a second claim
+  (``~poke``'s list) bundles both in one struct with a ``bind`` that binds
+  each, and ``CALC()`` takes only when it wins the guard.
+- The binding let go is freed by a further task, never on the audio
+  thread. The swap needs the patcher to render, since the scheduler hands
+  its slots back there.
+- A ``set`` is not saved: ``DumpJSON`` writes the name argument. Say so in
+  the object's notes.
+
+Porting an MSP object
+---------------------
+
+The MSP port (issue `#1034
+<https://github.com/yvanvds/yse-soundengine/issues/1034>`_) builds every
+object in two layers, decided in `#1035
+<https://github.com/yvanvds/yse-soundengine/issues/1035>`_:
+
+- A public ``YSE::DSP`` class does all the signal processing. It works from
+  C++ without a patcher.
+- A thin ``~`` object maps inlets, outlets and parameters onto that class,
+  the way ``~vcf`` wraps ``DSP::vcf``. The wrapper contains no sample math.
+
+Each object issue under #1034 lists the MSP surface to cover (arguments,
+messages, attributes). Map every item onto a setter of the DSP class and an
+inlet, message or parameter of the wrapper, or say in the PR why it is
+dropped. Signal inlets follow `Signal objects`_: unconnected ones read as
+the wrapper's float, several cords are summed, and a connected signal wins.
+Control outlets follow `Control outlets on a signal object`_: armed in
+``CALC()``, sent after the block, and GUI-only state (meters, scopes) goes
+through ``GetGuiValue()`` rather than an outlet.
+
+The C API exposes the DSP classes as ``YseDspProcessor`` handles, one header
+per category (``yse_dsp_filters.h``, ``yse_dsp_sampling.h`` …; see "Signal
+processors" in :doc:`/api/c_api`). The ``~`` object itself needs no C API
+change, but a new public DSP class has no C wrapper until one is added to the
+header of its category, the way #1296 to #1305 wrapped the existing classes.
+Add it in the same PR, or file an issue for it.
+
+Where the files go
+~~~~~~~~~~~~~~~~~~
+
+.. list-table::
+   :header-rows: 1
+   :widths: 44 56
+
+   * - File
+     - Rule
+   * - ``YseEngine/dsp/<topic>/<class>.hpp`` and ``.cpp``
+     - One pair per class, or per small family that shares code (the
+       comparison operators). ``<topic>`` is one of ``operators``,
+       ``generators``, ``filters``, ``delay``, ``dynamics``, ``sampling``,
+       ``spectral``, ``analysis``, ``routing``. The existing flat files in
+       ``dsp/`` stay where they are.
+   * - ``YseEngine/yse.hpp``
+     - An ``#include`` of every new public header, so ``#include "yse.hpp"``
+       is all a C++ user needs.
+   * - ``YseEngine/CMakeLists.txt``
+     - The DSP ``.cpp`` in ``YSE_SRCS`` only. The wrapper ``.cpp`` goes in
+       both lists, as for any patcher object.
+   * - ``YseEngine/patcher/<folder>/d<Name>.h`` and ``.cpp``
+     - The wrapper. Operators go in ``math``, generators in
+       ``generatorObjects``, filters in ``filters``. The other topics get a
+       folder of their own with the topic's name (``patcher/analysis/``).
+
+What the DSP class looks like
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+Follow the existing classes in ``dsp/oscillators.hpp`` and
+``dsp/filters.hpp``:
+
+- **Names.** The class is a lowerCamel noun for what it is
+  (``DSP::phasor``, ``DSP::stateVariableFilter``), not the MSP name. It is
+  declared ``class API`` in ``namespace YSE::DSP`` and documented in its
+  header with Doxygen comments.
+- **Per block.** ``buffer& operator()(buffer& in)`` processes one block and
+  returns a reference to an output buffer the class owns. The reference
+  stays valid until the next call.
+- **Modulated parameters.** A parameter that MSP accepts as a signal gets a
+  scalar and a buffer overload, as ``saw(Flt)`` and ``saw(buffer&)`` do. A
+  parameter that is only ever a number gets a plain setter.
+- **Per sample.** Where the algorithm is naturally per sample (filters,
+  envelope followers), add ``Flt process(Flt)`` as well, and build
+  ``operator()`` on it.
+- **More than one output.** ``operator()`` returns the first output. The
+  others are named accessors returning ``buffer&`` (``peak()``,
+  ``index()``), filled by the same call.
+- **One thread.** The class is not thread-safe and holds plain ``Flt``
+  members. The wrapper owns the ``aFlt`` atomics that the control thread
+  writes, and passes their values into the class at the start of
+  ``CALC()``.
+
+Parameters and smoothing
+~~~~~~~~~~~~~~~~~~~~~~~~
+
+There is no smoothing by default: a patch that needs clean modulation feeds
+a signal into the inlet, or uses ``~line``. A class whose parameter would
+click or zipper when it jumps (a gain, a cutoff) smooths it itself, with
+``onePoleCoef`` and ``onePoleSmooth`` from ``dsp/smoother.hpp``, and says
+so in its header. Compute the coefficient at block rate, never per sample.
+The wrapper never smooths.
+
+Sample rate
+~~~~~~~~~~~
+
+Never derive state once from ``SAMPLERATE`` in the constructor. The engine
+can restart at another rate, and state baked at the old rate goes wrong
+silently (issues #634 and #636). Instead the class remembers the rate it
+built its state for, and rebuilds when the rate changes:
+
+.. code-block:: cpp
+
+   buffer& phasor::operator()(Flt frequency) {
+     if (builtRate != SAMPLERATE) prepare();  // recompute rate-derived state
+     ...
+   }
+
+That is one compare per block. ``ADSRenvelope`` already works this way. The rebuild must itself follow the rules below. Anything
+that would need an allocation at the new rate (a delay line sized in
+seconds) is sized in the constructor for the highest rate the class
+supports, and the rebuild only changes how much of it is used.
+
+Real-time rules
+~~~~~~~~~~~~~~~
+
+Processing never allocates, locks or blocks on I/O. In practice:
+
+- The constructor sizes the output buffers, and any internal state, to
+  ``STANDARD_BUFFERSIZE``. A delay or a sample buffer takes its maximum size
+  as a constructor argument.
+- A shorter block resizes the output down with ``buffer::resize``. Resizing
+  within the capacity the buffer has held never allocates; a test in
+  ``Tests/dsp/test_buffer.cpp`` keeps that true.
+- A block is at most ``STANDARD_BUFFERSIZE`` samples, which is what the
+  patcher always delivers. A C++ caller with a longer block calls the class
+  once per slice of ``STANDARD_BUFFERSIZE`` samples and copies each result
+  out. The class never grows its output to fit a longer input.
+
+Frame-domain objects
+~~~~~~~~~~~~~~~~~~~~
+
+Objects that work on spectral frames (``~framedelta``, ``~frameaccum``,
+``~frameaverage``, ``~frame``, ``~framesnap`` ...) run inside a ``~pfft``.
+A ``~pfft`` renders its contents once per frame, as passes of at most
+``STANDARD_BUFFERSIZE`` bins in bin order (see :doc:`subpatchers`), so such
+an object gets ordinary signal blocks and nothing in the real-time rules
+above changes. What it needs besides is to know which bins a block holds:
+
+- The DSP class works on a ``DSP::stftFrame``, a run of bins: ``real[i]``
+  and ``imaginary[i]`` are bin ``firstBin + i``, ``count`` of them, of a
+  frame of ``bins`` bins (``dsp/spectral/stft.hpp``). Per-bin state (the
+  previous frame, a running sum) is indexed with ``firstBin + i``. The same
+  class then runs on the whole frame a ``DSP::stft`` callback gets
+  (``firstBin`` 0, ``count`` = ``bins``) and on a ``~pfft`` pass.
+- The wrapper reads ``PATCHER::CurrentSpectralPass()``
+  (``patcher/spectral/spectralPass.h``) in ``CALC()``. Inside a ``~pfft``
+  pass it describes the pass (FFT size, frame size, hop, first bin, count,
+  pass and frame number), and ``Frame(real, imaginary)`` turns it into the
+  ``stftFrame`` over the pass's buffers. Outside a ``~pfft`` it is null;
+  the object then decides what a frame is (MSP treats the signal vector as
+  the frame).
+- Per-bin state is sized when the object is built, from an argument (the
+  largest frame it serves), never on the audio thread. A pass with bins
+  past the capacity is ignored by the class.
+
+An object whose output bin needs an input bin of a later pass (a centred
+smoothing, a bin shift or pitch shift downwards) cannot work pass by pass. It
+is *frame-wide* instead (issue #1280), as ``~framesmooth``, ``~gizmo`` and ``~fbinshift`` are:
+
+- It answers ``SpectralFrameWide()`` true (a ``pObject`` virtual, false by
+  default). The ``~pfft`` then cuts its subpatch into stages (see
+  :doc:`subpatchers`) and runs the object twice per pass: a *consume* step in
+  its own stage and an *emit* step in the next, told apart by
+  ``CurrentSpectralPass()->emitting``.
+- It keeps a ``PATCHER::spectralFrameStore``
+  (``patcher/spectral/spectralFrameStore.h``), sized from an argument when
+  the object is built. On a consume step it calls ``consume(*pass, channel,
+  buffer)`` for each signal input and sends nothing. On an emit step,
+  ``if (store.due())`` (the first emit of the frame) it runs its DSP class
+  once on the whole frame, ``frame(*pass, ...)`` over ``input(c)`` into
+  ``output(c)``, and then sends ``slice(*pass, c)`` on each signal outlet.
+- The DSP class works on whole frames (``firstBin`` 0, ``count`` = the
+  frame's bins, up to the capacity), as a ``DSP::stft`` callback hands them.
+
+Patcher names
+~~~~~~~~~~~~~
+
+- The type name is ``~`` plus the MSP name without its trailing ``~``:
+  ``phasor~`` becomes ``~phasor``. Operators follow ``~+``: ``~!-``,
+  ``~==``.
+- Names that already exist keep their name. ``~saw``, ``~line``, ``~dac``,
+  ``~adc``, ``~+``, ``~-``, ``~*`` and ``~/`` were brought in line with MSP
+  behaviour under their old names. ``~noise`` and ``~clip`` keep their
+  behaviour. ``~sine``, ``~lp``, ``~hp``, ``~bp`` and ``~vcf`` keep their
+  Pd-style behaviour, next to the new ``~cycle``, ``~onepole`` and
+  ``~reson``.
+- MSP aliases (``s~``, ``r~``) are not registered. Each object has one name.
+- The class, constant and files follow `Names`_: ``dPhasor``,
+  ``YSE::OBJ::D_PHASOR``, ``dPhasor.h``.
+
+Categories
+~~~~~~~~~~
+
+Use the closest of: ``OSC`` (generators), ``FILTER``, ``MATH`` (operators
+and conversions), ``DELAY`` (delay lines, taps, combs), ``DYNAMICS``
+(compressors, limiters, gates, envelope followers), ``SAMPLING`` (recording
+into and playing back from buffers), ``SPECTRAL`` (FFT and
+frequency-domain work), ``ANALYSIS`` (levels, pitch, zero crossings,
+snapshots), ``IO`` and ``ROUTING``. Each has a notes file in
+``documentation/source/_data/patcher_notes/``.
+
+Tests
+~~~~~
+
+Two test files per port:
+
+- ``Tests/dsp/test_<class>.cpp``, in ``TEST_SUITE("dsp")``, tests the class
+  without a patcher against reference output: an impulse response, a known
+  sine, or values in closed form. It also changes ``SAMPLERATE`` after
+  construction (restore it with a guard, as
+  ``test_lfo_rate_robustness.cpp`` does) and checks that the class follows,
+  and runs blocks inside a ``TestHelpers::ProbeScope`` to check that
+  nothing allocates.
+- ``Tests/patcher/test_patcher_<name>.cpp`` tests the wrapper as any object
+  (see `The object's own test file`_), through ``Tests/patcher/sinks.hpp``.
+  It only needs to show that the pins and parameters reach the class; the
+  sample math is already covered.
+
+Both files go in both lists in ``Tests/CMakeLists.txt``.
 
 Optional hooks
 --------------
@@ -710,10 +1211,14 @@ for its metadata calls (``yse_patcher_get_type_count``,
 rest; see :doc:`c_api`). Your object appears there as soon as it is
 registered, with the documentation from its constructor.
 
-Only a new **category** needs C API work: ``pCategory`` has a mirror in the
-C header (``YsePCategory``), a name in ``tools/dump_patcher_metadata`` and a
-page in ``documentation/source/conf.py``. Adding a category is a change of its
-own, not part of adding an object.
+Only a new **category** needs C API work. A new ``pCategory`` value goes
+before ``COUNT_`` and needs a mirror in ``YsePCategory`` (``yse_enums.h``,
+with the next number), a ``YSE_ASSERT_ENUM`` line in ``yse_enums_check.cpp``,
+both switches in ``c_api/yse_patcher.cpp``, a name in
+``tools/dump_patcher_metadata``, the name table in
+``Tests/patcher/test_c_api_metadata.cpp``, an entry in
+``_PATCHER_CATEGORIES`` in ``documentation/source/conf.py`` and a notes file.
+Adding a category is a change of its own, not part of adding an object.
 
 Tests
 -----
@@ -742,6 +1247,10 @@ What the registry-wide tests catch
    * - ``test_doc_coverage.cpp``: "no registered object falls back to
        GENERIC"
      - The category is ``GENERIC``.
+   * - ``test_doc_coverage.cpp``: "every ~ object names the DSP classes it
+       runs"
+     - A ``~`` object has no ``ADD_DSP_CLASS`` and is not on the test's list
+       of graph objects, or a class name does not start with ``YSE::DSP::``.
    * - ``test_doc_coverage.cpp``: "every registered object reports its own
        name"
      - ``Type()`` differs from the registry key.
@@ -853,3 +1362,5 @@ Checklist
 - [ ] The ``.cpp`` in both lists in ``YseEngine/CMakeLists.txt``.
 - [ ] ``test_patcher_x.cpp`` in both lists in ``Tests/CMakeLists.txt``.
 - [ ] ``python yse.py dump-patcher-meta`` run and the JSON committed.
+- [ ] For an MSP port: the DSP class and its test as well, following
+  `Porting an MSP object`_.

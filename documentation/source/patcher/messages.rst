@@ -110,6 +110,57 @@ object's hot inlet (for example the frequency inlet of ``~sine``), the value
 is stored and takes effect in the next audio block. Signal objects only
 compute while a block is rendering.
 
+.. _patcher-signal-inlets:
+
+Signal inlets
+-------------
+
+A signal inlet (one that takes ``BUFFER``) follows three rules:
+
+- **Several cords are summed.** Any number of signal cords may end on one
+  inlet. The object hears their sum, once per block, after the last of them
+  has arrived. ``~dac`` follows the same rule, so several voices can be wired
+  straight into one output channel.
+- **An unconnected signal inlet reads as a constant.** It is the last number
+  sent to that inlet, or else the creation argument, or else 0. ``[~+ 0.25]``
+  with nothing connected outputs 0.25 every block, and ``~vcf`` with only its
+  audio input wired filters at the center frequency set by a number. A signal
+  object with no signal cords into it at all still computes every block.
+- **A connected signal wins over a number.** A number sent to a signal inlet
+  that has a cord does not change the sound. It is stored, and becomes the
+  constant as soon as the last cord is removed.
+
+Cords can be drawn and removed while the patch plays. Each block hears the
+cords that existed when it started.
+
+.. _patcher-signal-loops:
+
+Signal loops and feedback
+-------------------------
+
+A signal object computes a block once every cord into it has delivered. In a
+loop of signal cords (``A`` into ``B`` into ``A``) each object waits for the
+other, so none could ever run. ``Connect`` therefore **refuses the cord that
+would close a signal loop**, and logs the loop it would have made, for
+example ``~* #1 -> ~* #2 -> ~* #1``. The rest of the patch keeps sounding. A
+patch file that contains such a loop loses that cord when it is loaded, with
+the same message.
+
+Feedback goes through a delay line instead: ``~tapout`` -> ... -> ``~tapin``
+is allowed. The cord from ``~tapin`` to ``~tapout`` is a *link* that shares
+the line rather than carrying samples, so neither object waits for the
+other. ``~tapout``'s shortest delay is one block, so it always reads audio
+that was recorded before the block started, and the sound is the same
+whichever of the two runs first.
+
+A named pair works too: ``~receive fb`` -> ... -> ``~send fb``. A
+``~receive`` normally hears its ``~send`` objects in the same block, but in
+a loop like this one it hears the previous block, so the loop has one block
+of delay (see ``~receive`` in :doc:`objects/routing`).
+
+Only signal cords count. A control cord back up the chain (from
+``~snapshot``, say) is not a loop: its message is sent after the block.
+
 Dispatch is synchronous and depth first
 ---------------------------------------
 
@@ -325,11 +376,12 @@ inlet reads the text by the same rules as the list objects above:
 - the single word ``bang`` is a **bang**;
 - text that starts with a number is a **list** (``1 2 3``);
 - text that starts with any other word (``stop``, ``note 60 100``) is a
-  *command*. The objects that take commands get it as one: ``~line``
-  (``stop``), ``.midiout`` (``allnotesoff`` and the other control words),
-  ``.midiinfo``, ``.loadmess`` (``set ...``), ``.print``, ``.m`` and ``.l``.
-  Every other object gets it as a list, which is how ``.route`` and ``.sel``
-  see it.
+  *command*. An object that takes word messages gets it as a command, for
+  example ``~line`` (``stop``, ``pause``), ``~buffer`` (``read ...``),
+  ``.midiout`` (``allnotesoff`` and the other control words), ``.loadmess``
+  (``set ...``), ``.print``, ``.m`` and ``.l``. Each object's entry in
+  :doc:`objects/index` lists the words it takes. Every other object gets it
+  as a list, which is how ``.route`` and ``.sel`` see it.
 
 So a ``.m 60`` wired into ``.mtof`` sends the frequency of note 60, and a
 ``.m note 60`` into ``.route note`` sends the int 60. A message that the
@@ -338,6 +390,18 @@ compute. The one exception is an object that takes commands: a message its
 inlet has no handler for reaches it as a command instead. That is how a
 number still reaches ``.m`` and ``.l``, which have no number handler:
 ``.m 60`` into a ``.m`` stores ``60``.
+
+Text that arrives as a list follows the same rule for commands. Host text
+passed to a ``.r`` and a list from any other object reach the next object as
+lists, so ``set 440`` through a ``.r`` is a command to an object that takes
+commands, just as it is from a ``.m``. Text that starts with a number stays a
+list.
+
+.. versionchanged:: 3.0
+   Before this change, a word-first list reached an object's list handler
+   whenever it had one, so ``allnotesoff`` through a ``.r`` into ``.midiout``
+   went out as the bytes of its letters (issue
+   `#1199 <https://github.com/yvanvds/yse-soundengine/issues/1199>`_).
 
 .. versionchanged:: 3.0
    ``.m`` used to hand its text only to the seven objects above, and a

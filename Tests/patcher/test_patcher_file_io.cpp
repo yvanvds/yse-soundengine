@@ -28,11 +28,16 @@
 #include <atomic>
 #include <chrono>
 #include <cstddef>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <iterator>
+#include <mutex>
 #include <string>
 #include <system_error>
 #include <thread>
+#include <utility>
+#include <vector>
 
 #include "internal/global.h"
 #include "internal/threadPool.h"
@@ -41,6 +46,7 @@
 #include "patcher/pObject.h"
 #include "patcher/pObjectList.hpp"
 #include "patcher/patcherImplementation.h"
+#include "support/scoped_cwd.hpp"
 #include "support/timer_pacing.hpp"
 #include "patcher/sinks.hpp"
 
@@ -66,6 +72,59 @@ namespace {
     std::error_code ec;
     std::filesystem::remove(path, ec);
     return path.string();
+  }
+
+  std::string ReadAll(const std::string& path) {
+    std::ifstream in(path, std::ios::binary);
+    return std::string((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+  }
+
+  // A host's path resolver (issue #1255) that writes down every request and,
+  // when told to, answers it from inside Resolve the way a synchronous C/C++
+  // host would. Otherwise the test answers later, as an asynchronous host does.
+  struct RecordingResolver : YSE::pathResolver {
+    struct Seen {
+      unsigned int id;
+      std::string name;
+      YSE::PATH_ACCESS access;
+      std::string objectType;
+      unsigned int objectId;
+    };
+    std::mutex mutex;
+    std::vector<Seen> seen;
+    std::string answerInline; // empty: answer later
+
+    void Resolve(const YSE::pathRequest& r) override {
+      {
+        const std::lock_guard<std::mutex> lock(mutex);
+        seen.push_back({r.id, r.name, r.access, r.objectType, r.objectId});
+      }
+      if (!answerInline.empty()) {
+        CHECK(YSE::patcher::ResolveReply(r.id, answerInline.c_str()));
+      }
+    }
+
+    Seen last() {
+      const std::lock_guard<std::mutex> lock(mutex);
+      REQUIRE_FALSE(seen.empty());
+      return seen.back();
+    }
+    std::size_t count() {
+      const std::lock_guard<std::mutex> lock(mutex);
+      return seen.size();
+    }
+  };
+
+  // What a path task was handed, written by the task on the background pool
+  // and read after WaitIdle has joined it.
+  std::string gTaskPath;
+  bool gTaskGotNull = false;
+  int gTaskCalls = 0;
+  bool RecordPathTask(char*, std::size_t, const char* path) {
+    gTaskCalls++;
+    gTaskGotNull = path == nullptr;
+    gTaskPath = path != nullptr ? path : "";
+    return true;
   }
 
 } // namespace
@@ -119,7 +178,10 @@ TEST_SUITE("patcher") {
     // The plumbing on its own, with no object in the way: what goes into a
     // request is what ends up in the file. Binary rather than text, because a
     // consumer that writes a standard MIDI file (#692) needs the bytes untouched.
-    const std::string path = TempFile("yse_file_io_bytes_683.bin");
+    // Relative, inside the working directory: without a resolver an absolute
+    // write is refused (issue #1315).
+    const TestHelpers::ScopedWorkingDirectory cwd("yse_file_io_bytes_683");
+    const std::string path = "yse_file_io_bytes_683.bin";
     std::string payload;
     for (int i = 0; i < 256; i++)
       payload.push_back((char)i);
@@ -135,9 +197,46 @@ TEST_SUITE("patcher") {
                               std::istreambuf_iterator<char>());
     CHECK(written.size() == payload.size());
     CHECK(written == payload);
+  }
 
-    std::error_code ec;
-    std::filesystem::remove(path, ec);
+  // ─── tasks (issue #1039) ────────────────────────────────────────────────────
+
+  TEST_CASE("fileScheduler: a task without a function or with too many bytes is refused (#1039)") {
+    fileScheduler io;
+    Target target;
+    const std::string big(fileScheduler::BYTES_CAPACITY + 1, 'x');
+    auto task = [](char*, std::size_t) { return true; };
+    CHECK_FALSE(io.RequestTask(&target, 0, nullptr, "a", 1));
+    CHECK_FALSE(io.RequestTask(nullptr, 0, task, "a", 1));
+    CHECK_FALSE(io.RequestTask(&target, 0, task, big.data(), big.size()));
+    CHECK_FALSE(io.RequestTask(&target, 0, task, nullptr, 4));
+    CHECK(io.Dropped() == 4);
+    // No arguments at all is a valid task.
+    CHECK(io.RequestTask(&target, 0, task, nullptr, 0));
+    io.WaitIdle();
+  }
+
+  TEST_CASE("fileScheduler: tasks run in request order on a copy of their arguments (#1039)") {
+    // ~buffer relies on the order: `clear` then `fill` then a query must not be
+    // reordered. The arguments are copied at request time, so the caller's
+    // buffer can change at once.
+    static std::string order;
+    order.clear();
+    auto task = [](char* args, std::size_t bytes) {
+      order.append(args, bytes);
+      args[0] = '!'; // a reply, in place
+      return true;
+    };
+    fileScheduler io;
+    Target target;
+    char word[2] = {'a', '\0'};
+    for (char c : {'a', 'b', 'c', 'd'}) {
+      word[0] = c;
+      REQUIRE(io.RequestTask(&target, 0, task, word, 1));
+    }
+    word[0] = 'z';
+    io.WaitIdle();
+    CHECK(order == "abcd");
   }
 
   // ─── lifetime ───────────────────────────────────────────────────────────────
@@ -272,5 +371,404 @@ TEST_SUITE("patcher") {
 
     std::error_code ec;
     std::filesystem::remove(path, ec);
+  }
+
+  // ─── the host's path resolver (issue #1255) ─────────────────────────────────
+
+  TEST_CASE("fileScheduler: a resolver places a write, and the request waits for it (#1255)") {
+    // The asynchronous shape a Dart host needs: the job posts the name and
+    // parks, the answer comes later from another thread, and only then does the
+    // disk work happen — at the path the host gave, not the one the patch named.
+    const std::string mapped = TempFile("yse_resolver_write_1255.txt");
+    fileScheduler io;
+    RecordingResolver resolver;
+    io.SetResolver(&resolver, 0);
+    Target target;
+    target.SetStorageID(7);
+
+    const std::string name = "notes_1255.txt";
+    REQUIRE(io.RequestWrite(&target, 0, name.c_str(), name.size(), "abc", 3));
+    io.WaitIdle();
+
+    REQUIRE(resolver.count() == 1);
+    const RecordingResolver::Seen asked = resolver.last();
+    CHECK(asked.id != 0u);
+    CHECK(asked.name == name);
+    CHECK(asked.access == YSE::PA_WRITE);
+    CHECK(asked.objectType == "file_io_target");
+    CHECK(asked.objectId == 7u);
+    // Parked, not failed and not written: the slot waits for the host.
+    CHECK(io.PendingCount() == 1);
+    CHECK_FALSE(std::filesystem::exists(mapped));
+
+    // The reply may come from any thread.
+    bool answered = false;
+    std::thread host([&] { answered = YSE::patcher::ResolveReply(asked.id, mapped.c_str()); });
+    host.join();
+    CHECK(answered);
+    io.WaitIdle();
+    CHECK(ReadAll(mapped) == "abc");
+    // Answered once: a second answer finds nothing waiting.
+    CHECK_FALSE(YSE::patcher::ResolveReply(asked.id, mapped.c_str()));
+
+    io.DeliverComplete(nullptr, YSE::T_GUI);
+    CHECK(io.PendingCount() == 0);
+    std::error_code ec;
+    std::filesystem::remove(mapped, ec);
+  }
+
+  TEST_CASE("fileScheduler: a synchronous resolver answers from inside Resolve (#1255)") {
+    // A C/C++ host answers before Resolve returns. The reply lands while the
+    // job is still running; the job runs again and opens the answer. Absolute
+    // names are asked about too, and a path task gets the answer as its path.
+    const std::string mapped = TempFile("yse_resolver_sync_1255.wav");
+    const std::string absolute = TempFile("yse_resolver_absolute_1255.wav");
+    fileScheduler io;
+    RecordingResolver resolver;
+    resolver.answerInline = mapped;
+    io.SetResolver(&resolver, 0);
+    Target target;
+
+    gTaskPath.clear();
+    gTaskGotNull = true;
+    REQUIRE(io.RequestPathTask(&target, 0, YSE::PA_READ, absolute.c_str(), absolute.size(),
+                               &RecordPathTask, nullptr, 0));
+    io.WaitIdle();
+    REQUIRE(resolver.count() == 1);
+    CHECK(resolver.last().name == absolute);
+    CHECK(resolver.last().access == YSE::PA_READ);
+    CHECK_FALSE(gTaskGotNull);
+    CHECK(gTaskPath == mapped);
+    io.DeliverComplete(nullptr, YSE::T_GUI);
+    CHECK(io.PendingCount() == 0);
+
+    // Without a resolver nothing is asked, and the task is told so with a null
+    // path: it opens the name it carries, as before #1255. (A read: an
+    // absolute write is refused without a resolver since #1321.)
+    io.SetResolver(nullptr, 0);
+    CHECK_FALSE(io.HasResolver());
+    REQUIRE(io.RequestPathTask(&target, 0, YSE::PA_READ, absolute.c_str(), absolute.size(),
+                               &RecordPathTask, nullptr, 0));
+    io.WaitIdle();
+    CHECK(resolver.count() == 1);
+    CHECK(gTaskGotNull);
+    io.DeliverComplete(nullptr, YSE::T_GUI);
+
+    // A path task needs a path and a function.
+    CHECK_FALSE(
+        io.RequestPathTask(&target, 0, YSE::PA_READ, nullptr, 0, &RecordPathTask, nullptr, 0));
+    CHECK_FALSE(io.RequestPathTask(&target, 0, YSE::PA_READ, "x", 1, nullptr, nullptr, 0));
+  }
+
+  TEST_CASE("fileScheduler: a refused, unanswered or orphaned request fails cleanly (#1255)") {
+    const std::string mapped = TempFile("yse_resolver_fail_1255.txt");
+    const std::string name = "fail_1255.txt";
+    RecordingResolver resolver;
+    Target target;
+
+    SUBCASE("refused") {
+      fileScheduler io;
+      io.SetResolver(&resolver, 0);
+      REQUIRE(io.RequestWrite(&target, 0, name.c_str(), name.size(), "x", 1));
+      io.WaitIdle();
+      const unsigned int id = resolver.last().id;
+      CHECK(YSE::patcher::ResolveReply(id, nullptr));
+      io.WaitIdle();
+      CHECK_FALSE(std::filesystem::exists(mapped));
+      // Completed as a failure: the next block frees the slot.
+      io.DeliverComplete(nullptr, YSE::T_GUI);
+      CHECK(io.PendingCount() == 0);
+      CHECK_FALSE(YSE::patcher::ResolveReply(id, mapped.c_str()));
+    }
+
+    SUBCASE("an empty or over-long answer refuses") {
+      fileScheduler io;
+      io.SetResolver(&resolver, 0);
+      const std::string tooLong(fileScheduler::PATH_CAPACITY, 'x');
+      for (const std::string& answer : {std::string(), tooLong}) {
+        REQUIRE(io.RequestWrite(&target, 0, name.c_str(), name.size(), "x", 1));
+        io.WaitIdle();
+        CHECK(YSE::patcher::ResolveReply(resolver.last().id, answer.c_str()));
+        io.WaitIdle();
+        io.DeliverComplete(nullptr, YSE::T_GUI);
+        CHECK(io.PendingCount() == 0);
+      }
+    }
+
+    SUBCASE("timed out") {
+      fileScheduler io;
+      io.SetResolver(&resolver, 1);
+      REQUIRE(io.RequestWrite(&target, 0, name.c_str(), name.size(), "x", 1));
+      io.WaitIdle();
+      const unsigned int id = resolver.last().id;
+      // Before the deadline a block leaves it parked; after it, the block
+      // fails it. Paced rather than slept for one fixed span (#753).
+      TestHelpers::pacedUntil(5000, [&] {
+        io.DeliverComplete(nullptr, YSE::T_GUI);
+        return io.PendingCount() == 0;
+      });
+      CHECK(io.PendingCount() == 0);
+      // Too late: nothing waits under the id any more, and nothing is written.
+      CHECK_FALSE(YSE::patcher::ResolveReply(id, mapped.c_str()));
+      io.WaitIdle();
+      CHECK_FALSE(std::filesystem::exists(mapped));
+    }
+
+    SUBCASE("its scheduler is gone") {
+      unsigned int id = 0;
+      {
+        fileScheduler io;
+        io.SetResolver(&resolver, 0);
+        REQUIRE(io.RequestWrite(&target, 0, name.c_str(), name.size(), "x", 1));
+        io.WaitIdle();
+        id = resolver.last().id;
+      }
+      CHECK_FALSE(YSE::patcher::ResolveReply(id, mapped.c_str()));
+      CHECK_FALSE(std::filesystem::exists(mapped));
+    }
+
+    CHECK_FALSE(YSE::patcher::ResolveReply(0, mapped.c_str()));
+  }
+
+  TEST_CASE("fileScheduler: a patcher hands its resolver to a file table built later (#1255)") {
+    // The host installs the resolver on a fresh patch, before any file-capable
+    // object has joined it and built the table.
+    const std::string mapped = TempFile("yse_resolver_patcher_1255.txt");
+    RecordingResolver resolver;
+    patcherImplementation p(1, nullptr);
+    p.SetPathResolver(&resolver, 0);
+    YSE::pHandle* text = p.CreateObject(YSE::OBJ::G_TEXTFILE, "");
+    REQUIRE(text != nullptr);
+    fileScheduler* io = p.FileIO();
+    REQUIRE(io != nullptr);
+    CHECK(io->HasResolver());
+
+    text->SetListData(0, "kept");
+    text->SetListData(0, "write later_1255.txt");
+    io->WaitIdle();
+    REQUIRE(resolver.count() == 1);
+    CHECK(resolver.last().name == "later_1255.txt");
+    CHECK(resolver.last().objectType == YSE::OBJ::G_TEXTFILE);
+    CHECK(resolver.last().objectId == text->GetID());
+    CHECK(YSE::patcher::ResolveReply(resolver.last().id, mapped.c_str()));
+    io->WaitIdle();
+    CHECK(ReadAll(mapped) == "kept");
+
+    p.SetPathResolver(nullptr, 0);
+    CHECK_FALSE(io->HasResolver());
+    std::error_code ec;
+    std::filesystem::remove(mapped, ec);
+  }
+
+  // ─── unresolved writes are confined (issue #1315) ───────────────────────────
+  //
+  // A patch is data the user may have downloaded, and a write truncates what it
+  // names. Without a host resolver the engine applies its own policy: a write
+  // stays inside the working directory. Reads stay permissive.
+
+  TEST_CASE("fileScheduler: without a resolver, an absolute or escaping write is refused (#1315)") {
+    const TestHelpers::ScopedWorkingDirectory cwd("yse_confine_refused_1315");
+    std::filesystem::create_directories("songs");
+    const std::filesystem::path outside = cwd.path().parent_path() / "yse_confine_escape_1315.txt";
+    std::error_code ec;
+    std::filesystem::remove(outside, ec);
+    const std::string absolute = TempFile("yse_confine_absolute_1315.txt");
+
+    fileScheduler io;
+    Target target;
+    const std::vector<std::string> refused = {
+        absolute,
+        "../yse_confine_escape_1315.txt",
+        "songs/../../yse_confine_escape_1315.txt",
+        "./songs/../../yse_confine_escape_1315.txt",
+#ifdef _WIN32
+        // A root of any kind: drive-relative, rooted and UNC names.
+        "C:yse_confine_drive_1315.txt",
+        "\\yse_confine_rooted_1315.txt",
+        "\\\\server\\share\\yse_confine_unc_1315.txt",
+        "songs\\..\\..\\yse_confine_escape_1315.txt",
+#endif
+        // Names that normalise to the working directory itself.
+        ".",
+        "songs/..",
+    };
+    for (const std::string& name : refused) {
+      CAPTURE(name);
+      // Accepted as a request: the refusal is the disk half's, on the pool.
+      REQUIRE(io.RequestWrite(&target, 0, name.c_str(), name.size(), "pwned", 5));
+      io.WaitIdle();
+      io.DeliverComplete(nullptr, YSE::T_GUI);
+      CHECK(io.PendingCount() == 0);
+    }
+    CHECK_FALSE(std::filesystem::exists(absolute));
+    CHECK_FALSE(std::filesystem::exists(outside));
+    // Nothing landed inside either, under any of the names above. (Not a count
+    // of entries: the first log line of a fresh process opens its log file in
+    // the working directory.)
+    for (const auto& entry : std::filesystem::directory_iterator(cwd.path())) {
+      CAPTURE(entry.path().string());
+      CHECK(entry.path().filename().string().find("1315") == std::string::npos);
+    }
+
+    // Reads are not confined: an absolute name still reads (the maintainer's
+    // decision on #1315).
+    {
+      std::ofstream seed(absolute, std::ios::binary);
+      seed << "readable";
+    }
+    REQUIRE(io.RequestRead(&target, 0, absolute.c_str(), absolute.size()));
+    io.WaitIdle();
+    CHECK(ReadAll(absolute) == "readable");
+    io.DeliverComplete(nullptr, YSE::T_GUI);
+    std::filesystem::remove(absolute, ec);
+  }
+
+  TEST_CASE(
+      "fileScheduler: without a resolver, a write inside the working directory lands (#1315)") {
+    const TestHelpers::ScopedWorkingDirectory cwd("yse_confine_allowed_1315");
+    std::filesystem::create_directories("songs");
+
+    fileScheduler io;
+    Target target;
+    const std::vector<std::pair<std::string, std::filesystem::path>> allowed = {
+        {"plain_1315.txt", cwd.path() / "plain_1315.txt"},
+        {"songs/nested_1315.txt", cwd.path() / "songs" / "nested_1315.txt"},
+        {"./songs/../dotted_1315.txt", cwd.path() / "dotted_1315.txt"},
+        // On POSIX a backslash is part of the name, not a separator: this is
+        // one file in songs/, and its `..` is no parent.
+        {"songs/..\\x_1315.txt", cwd.path() / "songs" / "..\\x_1315.txt"},
+    };
+    for (const auto& entry : allowed) {
+      const std::string& name = entry.first;
+      const std::filesystem::path& landed = entry.second;
+      CAPTURE(name);
+#ifdef _WIN32
+      if (name.find('\\') != std::string::npos) continue; // a separator there
+#endif
+      REQUIRE(io.RequestWrite(&target, 0, name.c_str(), name.size(), "abc", 3));
+      io.WaitIdle();
+      io.DeliverComplete(nullptr, YSE::T_GUI);
+      CHECK(ReadAll(landed.string()) == "abc");
+    }
+  }
+
+  TEST_CASE("fileScheduler: with a resolver, the host decides, absolute or not (#1315)") {
+    // The confinement is the engine's policy for when the host has none. With
+    // a resolver installed the host owns the policy: a name that climbs out is
+    // asked about like any other, and an absolute answer is written.
+    const std::string mapped = TempFile("yse_confine_resolved_1315.txt");
+    fileScheduler io;
+    RecordingResolver resolver;
+    resolver.answerInline = mapped;
+    io.SetResolver(&resolver, 0);
+    Target target;
+
+    const std::string name = "../../escape_1315.txt";
+    REQUIRE(io.RequestWrite(&target, 0, name.c_str(), name.size(), "host", 4));
+    io.WaitIdle();
+    REQUIRE(resolver.count() == 1);
+    CHECK(resolver.last().name == name);
+    CHECK(ReadAll(mapped) == "host");
+    io.DeliverComplete(nullptr, YSE::T_GUI);
+
+    // An absolute name from the patch, answered with itself, is written too.
+    const std::string absolute = TempFile("yse_confine_resolved_abs_1315.txt");
+    resolver.answerInline = absolute;
+    REQUIRE(io.RequestWrite(&target, 0, absolute.c_str(), absolute.size(), "also", 4));
+    io.WaitIdle();
+    CHECK(resolver.count() == 2);
+    CHECK(ReadAll(absolute) == "also");
+    io.DeliverComplete(nullptr, YSE::T_GUI);
+
+    io.SetResolver(nullptr, 0);
+    std::error_code ec;
+    std::filesystem::remove(mapped, ec);
+    std::filesystem::remove(absolute, ec);
+  }
+
+  // ─── unresolved sound-file writes are confined too (issue #1321) ───────────
+  //
+  // ~sfrecord's open and ~buffer's and ~polybuffer's write are path tasks, not
+  // WRITE requests. Without a resolver a PA_WRITE task gets the same check, in
+  // the scheduler, before the task runs: refused, the task is never called.
+
+  TEST_CASE("fileScheduler: without a resolver, a write task outside the working directory is "
+            "refused (#1321)") {
+    const TestHelpers::ScopedWorkingDirectory cwd("yse_confine_task_1321");
+    std::filesystem::create_directories("songs");
+    const std::string absolute = TempFile("yse_confine_task_abs_1321.wav");
+    fileScheduler io;
+    Target target;
+
+    const std::vector<std::string> refused = {
+        absolute,
+        "../escape_1321.wav",
+        "songs/../../escape_1321.wav",
+#ifdef _WIN32
+        "C:drive_1321.wav",
+        "\\rooted_1321.wav",
+        "\\\\server\\share\\unc_1321.wav",
+#endif
+        ".",
+        "songs/..",
+    };
+    for (const std::string& name : refused) {
+      CAPTURE(name);
+      gTaskCalls = 0;
+      REQUIRE(io.RequestPathTask(&target, 0, YSE::PA_WRITE, name.c_str(), name.size(),
+                                 &RecordPathTask, nullptr, 0));
+      io.WaitIdle();
+      CHECK(gTaskCalls == 0);
+      io.DeliverComplete(nullptr, YSE::T_GUI);
+      CHECK(io.PendingCount() == 0);
+    }
+
+    // Inside the working directory the task runs and opens its own name.
+    for (const char* name : {"take_1321.wav", "songs/take_1321.wav", "./songs/../take_1321.wav"}) {
+      CAPTURE(name);
+      gTaskCalls = 0;
+      gTaskGotNull = false;
+      REQUIRE(io.RequestPathTask(&target, 0, YSE::PA_WRITE, name, std::strlen(name),
+                                 &RecordPathTask, nullptr, 0));
+      io.WaitIdle();
+      CHECK(gTaskCalls == 1);
+      CHECK(gTaskGotNull);
+      io.DeliverComplete(nullptr, YSE::T_GUI);
+    }
+
+    // Reads are not confined: an absolute read task still runs.
+    gTaskCalls = 0;
+    REQUIRE(io.RequestPathTask(&target, 0, YSE::PA_READ, absolute.c_str(), absolute.size(),
+                               &RecordPathTask, nullptr, 0));
+    io.WaitIdle();
+    CHECK(gTaskCalls == 1);
+    io.DeliverComplete(nullptr, YSE::T_GUI);
+  }
+
+  TEST_CASE("fileScheduler: with a resolver, a write task goes where the host says (#1321)") {
+    // The host owns the policy: a name that climbs out is asked about, and the
+    // task gets the answer, absolute or not.
+    const std::string mapped = TempFile("yse_confine_task_resolved_1321.wav");
+    fileScheduler io;
+    RecordingResolver resolver;
+    resolver.answerInline = mapped;
+    io.SetResolver(&resolver, 0);
+    Target target;
+
+    for (const std::string& name : {std::string("../../escape_1321.wav"), mapped}) {
+      CAPTURE(name);
+      gTaskCalls = 0;
+      gTaskPath.clear();
+      REQUIRE(io.RequestPathTask(&target, 0, YSE::PA_WRITE, name.c_str(), name.size(),
+                                 &RecordPathTask, nullptr, 0));
+      io.WaitIdle();
+      CHECK(resolver.last().name == name);
+      CHECK(resolver.last().access == YSE::PA_WRITE);
+      CHECK(gTaskCalls == 1);
+      CHECK(gTaskPath == mapped);
+      io.DeliverComplete(nullptr, YSE::T_GUI);
+    }
+    CHECK(resolver.count() == 2);
+    io.SetResolver(nullptr, 0);
   }
 }

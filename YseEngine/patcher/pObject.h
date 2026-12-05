@@ -3,6 +3,7 @@
 #include <chrono>
 #include <cstdint>
 #include <thread>
+#include <type_traits>
 #include <vector>
 #include <string>
 #include <map>
@@ -36,6 +37,8 @@ namespace YSE {
     class fileScheduler;
     struct fileResult;
     class clockBridge;
+    class polyVoice;
+    struct voiceEvent;
 
     typedef std::function<void(int, int)> intCallbackFunc;
     typedef std::function<void(int, float)> floatCallbackFunc;
@@ -209,6 +212,48 @@ namespace YSE {
         return false;
       }
 
+      // Whether, inside a ~pfft, this object needs every bin of a spectral
+      // frame before it can put out any (issue #1280): a centred smoothing
+      // along the frame, a bin or pitch shift down. The ~pfft then renders
+      // what follows it in a later stage (GraphState::spectralDomain) and
+      // runs the object twice per pass: once to consume the pass's input
+      // (CurrentSpectralPass()->emitting false; it stores the bins and sends
+      // nothing), once in the next stage to emit (emitting true; at the first
+      // emit of a frame it computes the frame, then it sends the pass's
+      // bins). spectralFrameStore (patcher/spectral) does the storing.
+      // Outside a ~pfft it means nothing. A property of the type: constant.
+      virtual bool SpectralFrameWide() const {
+        return false;
+      }
+
+      // ─── Voices of a ~poly (issue #1040) ────────────────────────────────
+      //
+      // A ~poly's voices are copies of the objects inside it, made by the
+      // patcher. JoinVoice tells a copy which voice it belongs to: called on
+      // the control thread, under the patcher's mtx, once, before the copy is
+      // published; never for the objects inside the ~poly themselves (the
+      // template, which does not run). Default: nothing. The boundary objects
+      // (.in, .out, ~in, ~out) and ~thispoly keep the voice to reach their
+      // ~poly through it.
+      virtual void JoinVoice(polyVoice* voice) {
+        (void)voice;
+      }
+      // Whether this object takes events its ~poly sends a voice out of band,
+      // without a cord (DeliverVoiceEvent). The patcher lists such objects
+      // per voice in GraphState::polyDomain. ~thispoly is one (it reports a
+      // voice's mute); `.polymidiin` (#756) is another (the voice's MIDI). A
+      // property of the type: constant.
+      virtual bool VoiceEventSink() const {
+        return false;
+      }
+      // An event for the voice this object is in, delivered on whichever
+      // thread runs the ~poly's message handler (the audio thread included):
+      // everything RT-applicable applies. Default: ignore.
+      virtual void DeliverVoiceEvent(const voiceEvent& event, YSE::THREAD thread) {
+        (void)event;
+        (void)thread;
+      }
+
       virtual void SetMessage(const std::string& message, float value) = 0;
 
       // Whether SetMessage above does anything (issue #933). A message box's
@@ -237,15 +282,21 @@ namespace YSE {
       int BuildParamPlan(const pObject& staged, ParamOp* ops, int cap) {
         return parms.BuildPlanFrom(staged.parms, ops, cap);
       }
-      // True when no parameter of this object is ever read on the audio
-      // thread, so a live scalar re-parse is applied at once on the control
+      // True when no reader of this object's parameters needs the block
+      // boundary, so a live scalar re-parse is applied at once on the control
       // thread instead of being queued for the next rendered block (issue
       // #941). The subpatcher boundary objects answer true: their index is
       // read only by the control thread's boundary resolution, under the
       // patcher's mtx, and deferring it left Connect and SubpatcherInlets on
       // the old number until a block ran — or forever, on a patcher that is
-      // not rendering. An object that answers true must register only atomic
-      // scalars, because the write happens while the object is published.
+      // not rendering. The timer-driven `.metro` and `.clocker` answer true as
+      // well (issue #1218): every reader of their intervals loads the atomic per
+      // use on whichever thread it runs, so a store landing mid-block is as good
+      // as one at the block boundary, and a patcher that never renders would
+      // otherwise keep them on the old interval for good. An object that
+      // answers true must register only atomic scalars, because the write
+      // happens while the object is published, and must not need a plan's
+      // stores to land together at a block boundary.
       virtual bool ParamsAreControlSide() const {
         return false;
       }
@@ -278,8 +329,10 @@ namespace YSE {
       // nested. So this is a control-thread annotation and nothing more — it is
       // read by `Connect`/`Disconnect` (to resolve a subpatcher façade to the
       // `.inlet` / `.outlet` object that carries the pin), by `DeleteObject`
-      // (to collect the containment subtree), and by `DumpJson` / `ParseJSON`.
-      // The audio thread never reads it, which is why it needs no
+      // (to collect the containment subtree), by `DumpJson` / `ParseJSON`, and
+      // by `BuildGraph`, which copies the enclosing subpatchers' mute words
+      // into the snapshot (issue #1137). The audio thread never reads it,
+      // which is why it needs no
       // synchronisation of its own beyond the patcher's mutex.
       //
       // Written only by `patcherImplementation::SetObjectContainer`, which
@@ -341,6 +394,59 @@ namespace YSE {
 
       virtual void ResetDSP();
       void CalculateIfReady(THREAD thread);
+      // What the render does instead of computing an object in a muted
+      // subpatcher (issue #1137): silence on every signal outlet, so what it
+      // feeds still runs and hears zeros. Audio thread; allocation-free.
+      void SendSilence(THREAD thread);
+
+      // ─── Signal-to-control output (issue #1037) ─────────────────────────
+      //
+      // A signal object sends control messages by arming its outlets in
+      // CALC() (outlet::ArmFloat / ArmInt / ArmBang, see outlet.h), never by
+      // calling Send* there. Sending runs the downstream handlers right away,
+      // in the middle of the DSP traversal, and with T_DSP it makes a signal
+      // object downstream compute again.
+      //
+      // The patcher calls FlushArmedOutlets on its *emitters* (the signal
+      // objects with at least one control outlet, collected in
+      // GraphState::emitters) once per block, after the DSP traversal and
+      // before the block's output is summed:
+      //
+      //  - On the audio thread, with T_GUI, the same dispatch as the value
+      //    and deferred-message drains at the top of the block. A control
+      //    object downstream runs as it would for any message; a signal
+      //    object downstream only stores the value and uses it next block.
+      //  - In storage-ID order, which is fixed for a given patch.
+      //    Within one object, outlets go right to left, as every
+      //    multi-outlet object sends. One object's flush is one logical
+      //    message event.
+      //  - An object that armed nothing costs one flag test.
+      //
+      // Nothing on the path allocates, locks or does I/O beyond what the
+      // downstream handlers do, and they already run on the audio thread
+      // from the drains. The flag and slots are plain fields: CALC() and the
+      // flush both run on the thread rendering the patcher.
+      //
+      // A standalone object outside a patcher is never flushed. A test rig
+      // calls FlushArmedOutlets itself after Calculate.
+      //
+      // State that only a host draws (a meter level, a scope trace) is not a
+      // message: keep it in atomics and report it through GetGuiValue(), per
+      // the GUI value protocol below. Arm an outlet only for what the patch
+      // itself receives.
+      //
+      // An object with more to send than one message per outlet per block
+      // (``~seq``'s events, issue #1069) overrides FlushArmedMessages and
+      // calls MarkOutletArmed() from CALC() itself. The hook runs after the
+      // armed outlets, inside the same message event, under the same rules:
+      // audio thread, no allocation, sends right to left.
+      void FlushArmedOutlets(THREAD thread);
+      virtual void FlushArmedMessages(THREAD thread) {
+        (void)thread;
+      }
+      inline void MarkOutletArmed() {
+        outletArmed = true;
+      }
       bool IsDSPStartPoint();
       inline bool IsDSPObject() {
         return DSP;
@@ -378,6 +484,13 @@ namespace YSE {
       //                        host repainting one cell of a 16x16 matrix
       //                        does not re-parse the whole state.
       //   GuiValueIsSettable() Whether the write half below holds.
+      //
+      // ONE READ-ONLY EXCEPTION to "GetGuiValue() is every cell": `.preset`
+      // (issue #1229). Its bulk read was the active slot alone before it grew
+      // cells, and hosts parse it as one number, so it stays that — cell 0 —
+      // while cells 1..N carry slot occupancy for a host to read by index. It
+      // is not settable, so no `.preset` snapshot or round trip ever reads its
+      // bulk form; a host wanting the occupancy uses the per-cell reads.
       //
       // Cells are strings rather than a typed payload because the controls
       // that need this share no element type — `.rslider` a float pair,
@@ -650,6 +763,12 @@ namespace YSE {
       std::size_t GetParamCount() const {
         return parms.Count();
       }
+      // The YSE::DSP classes the object runs, fully qualified, in the order
+      // ADD_DSP_CLASS named them; empty for an object that runs none. The
+      // documentation links each object to these classes and back (#1174).
+      const std::vector<std::string>& GetDspClasses() const {
+        return dspClasses;
+      }
 
     protected:
       std::vector<inlet> inputs;
@@ -666,6 +785,8 @@ namespace YSE {
       // path's cost depend on nesting depth.
       pObject* container = nullptr;
       bool DSP;
+      // Some outlet holds an armed message (issue #1037). Render thread only.
+      bool outletArmed = false;
 
       // for storage — see GetID() / kNoStorageID above
       int ID = kNoStorageID;
@@ -682,6 +803,14 @@ namespace YSE {
       // Documentation metadata — see GetDescription() / GetCategory().
       std::string description;
       pCategory category = pCategory::UNSET;
+      std::vector<std::string> dspClasses;
+
+      // ADD_DSP_CLASS's body. Taking the type keeps the name honest: a class
+      // that is renamed or removed stops the wrapper from compiling. RT-cold.
+      template <class T> void AddDspClass(const char* name) {
+        static_assert(std::is_class<T>::value, "ADD_DSP_CLASS names a YSE::DSP class");
+        dspClasses.emplace_back(name);
+      }
     };
 
   }
@@ -751,6 +880,9 @@ namespace YSE {
 #define REG_BUFFER_IN(funcName)                                                                    \
   inputs.back().RegisterBuffer(std::bind(&className::funcName, this, std::placeholders::_1,        \
                                          std::placeholders::_2, std::placeholders::_3))
+// A signal inlet the object reads with inputs[n].Signal(fallback) in CALC()
+// rather than through a buffer handler (issue #1036).
+#define REG_SIGNAL_IN inputs.back().RegisterSignal()
 #define REG_FLOAT_IN(funcName)                                                                     \
   inputs.back().RegisterFloat(std::bind(&className::funcName, this, std::placeholders::_1,         \
                                         std::placeholders::_2, std::placeholders::_3))
@@ -765,6 +897,13 @@ namespace YSE {
       std::bind(&className::funcName, this, std::placeholders::_1, std::placeholders::_2))
 
 #define ADD_OUT_BUFFER outputs.emplace_back(this, OUT_TYPE::BUFFER)
+// A link outlet (issue #1038): see outlet::IsLink. Reported as BUFFER, the
+// cord a host draws as a signal cord, as Max draws tapin~ -> tapout~.
+#define ADD_OUT_LINK                                                                               \
+  outputs.emplace_back(this, OUT_TYPE::BUFFER);                                                    \
+  outputs.back().MarkLink()
+// The inlet the last ADD_IN_* added takes a link cord (inlet::RegisterLink).
+#define REG_LINK_IN inputs.back().RegisterLink()
 #define ADD_OUT_FLOAT outputs.emplace_back(this, OUT_TYPE::FLOAT)
 #define ADD_OUT_INT outputs.emplace_back(this, OUT_TYPE::INT)
 #define ADD_OUT_BANG outputs.emplace_back(this, OUT_TYPE::BANG)
@@ -782,6 +921,10 @@ namespace YSE {
 #define INLET_DOC(idx, label, doc, range) inputs[(idx)].SetDoc((label), (doc), (range))
 #define OUTLET_DOC(idx, label, doc, range) outputs[(idx)].SetDoc((label), (doc), (range))
 #define PARAM_DOC(name, defaultVal, doc, range) parms.SetDoc((name), (defaultVal), (doc), (range))
+// The YSE::DSP class the object runs, relative to YSE (``ADD_DSP_CLASS(DSP::comb)``).
+// Once per class, the main one first. The documentation links the object's
+// reference entry to the class and lists the object under the class (#1174).
+#define ADD_DSP_CLASS(cls) AddDspClass<YSE::cls>("YSE::" #cls)
 
 #define _HAS_GUI std::string GetGuiValue() override;
 #define GUI_VALUE() std::string className::GetGuiValue()

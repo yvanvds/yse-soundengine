@@ -23,12 +23,69 @@ namespace YSE {
         return type;
       }
 
+      // A link outlet (issue #1038, ADD_OUT_LINK): a BUFFER outlet whose cord
+      // shares a resource by reference instead of carrying samples, as
+      // ~tapin's shares its delay line with ~tapout. It connects only to an
+      // inlet that accepts links (inlet::RegisterLink), it is never pushed,
+      // and the cord is not a sample dependency, so a loop through it is legal.
+      // Its owner never calls SendBuffer on it.
+      inline bool IsLink() const {
+        return link;
+      }
+      inline void MarkLink() {
+        link = true;
+      }
+      inline pObject* Owner() const {
+        return owner;
+      }
+
       void SendBang(THREAD thread);
       void SendFloat(float value, THREAD thread);
       void SendInt(int value, THREAD thread);
       void SendList(const std::string& value, THREAD thread);
       void SendMessage(const std::string& value, THREAD thread);
       void SendBuffer(DSP::buffer* value, THREAD thread);
+      // A block of silence on a signal outlet whose owner is muted (issue
+      // #1137): every target inlet counts it as this outlet's buffer and reads
+      // zeros (inlet::SetSilence). Nothing on a link or a control outlet.
+      void SendSilence(THREAD thread);
+      // ~mute's send (issue #1137): set (@p on) or clear the bits in @p mask
+      // on the mute word of every subpatcher whose boundary object a cord of
+      // this outlet ends on (GraphState::inletSubpatcher). Cords to anything
+      // else are ignored, and nothing is delivered to any inlet. Read from the
+      // snapshot the calling thread pins; a standalone object, with none,
+      // reaches nothing. Any thread; lock-free and allocation-free.
+      void SendSubpatchMute(unsigned int mask, bool on);
+
+      // ─── Armed control output (issue #1037) ─────────────────────────────
+      //
+      // How a signal object sends a control message. CALC() must not call
+      // Send* on a control outlet: that runs the downstream handlers mid
+      // traversal, while other signal objects are still waiting on their
+      // inputs. It arms the outlet instead, and the patcher sends what was
+      // armed once the block's traversal has finished (see
+      // pObject::FlushArmedOutlets for when, in what order and on which
+      // thread).
+      //
+      // One slot per outlet, holding one message. Arming again in the same
+      // block replaces it: the latest float or int wins, and any number of
+      // bangs is one bang. A message carries no sample offset; an object that
+      // needs sample accuracy (an interval, a count) computes it itself and
+      // sends the result.
+      //
+      // Audio thread only, and only the thread rendering the owning patcher:
+      // CALC() writes the slot and the flush, later in the same block, reads
+      // it. Plain fields, no atomics, no allocation. Ignored on a BUFFER
+      // outlet.
+      void ArmBang();
+      void ArmFloat(float value);
+      void ArmInt(int value);
+      inline bool Armed() const {
+        return armed != armedKind::NONE;
+      }
+      // Send what is armed, if anything, and disarm. Called by
+      // pObject::FlushArmedOutlets.
+      void FlushArmed(THREAD thread);
 
       void Connect(inlet* in);
       void Disconnect(inlet* in);
@@ -81,6 +138,14 @@ namespace YSE {
       bool OwnedBy(const GraphState* graph) const;
 
       OUT_TYPE type;
+      // See IsLink().
+      bool link = false;
+
+      // The armed slot (issue #1037). See ArmBang above.
+      enum class armedKind : unsigned char { NONE, BANG, FLOAT, INT };
+      armedKind armed = armedKind::NONE;
+      float armedFloat = 0.f;
+      int armedInt = 0;
 
       // Owning object; the hop to the patcher's pinned GraphState. Never null
       // for outlets created through the ADD_OUT_* macros.

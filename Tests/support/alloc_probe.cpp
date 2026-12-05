@@ -32,6 +32,9 @@ namespace TestHelpers {
     thread_local std::size_t t_watch_new_size = 0;
     thread_local std::size_t t_watch_delete_size = 0;
     thread_local bool t_watch_sized_delete = false;
+
+    // Allocation failure — see AllocFailScope in the header (issue #1314).
+    thread_local bool t_fail_active = false;
   } // namespace
 
   namespace detail {
@@ -65,6 +68,13 @@ namespace TestHelpers {
     }
     bool watchSawSizedDelete() noexcept {
       return t_watch_sized_delete;
+    }
+
+    void failArm() noexcept {
+      t_fail_active = true;
+    }
+    void failDisarm() noexcept {
+      t_fail_active = false;
     }
   } // namespace detail
 } // namespace TestHelpers
@@ -171,6 +181,7 @@ namespace TestHelpers {
 
 void* operator new(std::size_t n) {
   TestHelpers::count_new();
+  if (TestHelpers::t_fail_active) throw std::bad_alloc{};
   if (void* p = std::malloc(n == 0 ? 1 : n)) {
     TestHelpers::watch_new(p, n);
     return p;
@@ -185,6 +196,7 @@ void* operator new(std::size_t n) {
 // as an alloc-dealloc-mismatch (issue #219).
 void* operator new(std::size_t n, const std::nothrow_t&) noexcept {
   TestHelpers::count_new();
+  if (TestHelpers::t_fail_active) return nullptr;
   void* p = std::malloc(n == 0 ? 1 : n);
   TestHelpers::watch_new(p, n);
   return p;
@@ -203,12 +215,14 @@ void* operator new(std::size_t n, const std::nothrow_t&) noexcept {
 // "the next operator new" would only let unrelated traffic steal the watch.
 void* operator new[](std::size_t n) {
   TestHelpers::count_new();
+  if (TestHelpers::t_fail_active) throw std::bad_alloc{};
   if (void* p = std::malloc(n == 0 ? 1 : n)) return p;
   throw std::bad_alloc{};
 }
 
 void* operator new[](std::size_t n, const std::nothrow_t&) noexcept {
   TestHelpers::count_new();
+  if (TestHelpers::t_fail_active) return nullptr;
   return std::malloc(n == 0 ? 1 : n);
 }
 
@@ -287,6 +301,24 @@ namespace TestHelpers {
       return g_alloc_count.load() > 0;
     }();
     return counted;
+  }
+
+  bool probeCanFailAllocations() {
+    static const bool fails = [] {
+      bool threw = false;
+      {
+        AllocFailScope refuse;
+        try {
+          g_canary_ptr = ::operator new(g_canary_size);
+          ::operator delete(g_canary_ptr);
+          g_canary_ptr = nullptr;
+        } catch (const std::bad_alloc&) {
+          threw = true;
+        }
+      }
+      return threw;
+    }();
+    return fails;
   }
 
 } // namespace TestHelpers

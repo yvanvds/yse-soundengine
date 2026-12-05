@@ -61,8 +61,9 @@ rules:
   both mean ``0 10``, and leading or trailing whitespace is ignored. An
   argument string that is only whitespace is the same as ``""``. The string
   itself is still stored as you passed it.
-- ``~dac`` and ``~adc`` ignore their arguments. Their channel count is
-  always the one passed to ``patcher::create``.
+- ``~dac``, ``~adc``, ``~ezdac`` and ``~ezadc`` take channel numbers as
+  arguments. Without them, they have one pin per channel passed to
+  ``patcher::create``.
 
 ``GetParams()`` returns the current argument string, and ``Type()`` returns
 the type name.
@@ -87,10 +88,11 @@ patcher writes a log line and leaves the graph as it was. That happens when:
 
 - the outlet or inlet number does not exist on that object;
 - the same cord already exists (drawing it twice does not double it);
-- the inlet already has a **signal** cord. A signal inlet takes exactly one
-  signal source, so to mix two signals, send them into the two inlets of a
-  ``~+`` and connect its outlet instead. Message inlets accept any number of
-  cords.
+- it is a signal cord that would close a loop of signal objects. The log
+  line names the loop (see :ref:`patcher-signal-loops`).
+
+Any inlet accepts any number of cords. Several signal cords into one inlet
+are summed (see :ref:`signal inlets <patcher-signal-inlets>`).
 
 ``Connect`` does not compare types. A cord from an outlet whose messages
 the inlet cannot handle is drawn, but nothing arrives along it (see
@@ -134,10 +136,10 @@ happens depends on the object's parameters:
      - Objects with a text argument, or whose arguments set their number of
        pins
    * - Examples
-     - Every signal object (``~sine``, ``~lp``, ``~*`` …), ``.metro``,
+     - Most signal objects (``~sine``, ``~lp``, ``~*`` …), ``.metro``,
        ``.clip``, ``.+``
      - ``.gate``, ``.switch``, ``.route``, ``.sel``, ``.trigger``, ``.r``,
-       ``.s``, ``.coll``
+       ``.s``, ``.coll``, ``~dac``, ``~adc``, ``~buffer``, ``~send``
    * - What happens
      - The new values are written into the running object.
      - A new object of the same type is built with the new arguments and

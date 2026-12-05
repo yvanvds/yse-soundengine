@@ -7,12 +7,88 @@ set(YSE_TEST_SOURCES
   test_sanity.cpp
   support/alloc_probe.cpp
   support/test_alloc_probe.cpp
+  support/test_tsan_runtime.cpp
+  support/test_timeout_report.cpp
+  support/thread_names.cpp
   dsp/test_buffer.cpp
   dsp/test_file_buffer.cpp
   dsp/test_ramp.cpp
   dsp/test_math_scalars.cpp
   dsp/test_math_converters.cpp
   dsp/test_oscillators.cpp
+  dsp/test_phasor.cpp
+  dsp/test_cycle.cpp
+  dsp/test_pink_noise.cpp
+  dsp/test_band_limited_random.cpp
+  dsp/test_band_limited_oscillators.cpp
+  dsp/test_click.cpp
+  dsp/test_kink.cpp
+  dsp/test_oscillator_bank.cpp
+  dsp/test_phase_shapes.cpp
+  dsp/test_sample_counter.cpp
+  dsp/test_techno.cpp
+  dsp/test_updown.cpp
+  dsp/test_shape_envelope.cpp
+  dsp/test_triggered_ramp.cpp
+  dsp/test_phasor_rate.cpp
+  dsp/test_phasor_subdiv.cpp
+  dsp/test_phasor_stepdiv.cpp
+  dsp/test_phasor_swing.cpp
+  dsp/test_phasor_twist.cpp
+  dsp/test_phasor_what.cpp
+  dsp/test_phasor_where.cpp
+  dsp/test_step_counter.cpp
+  dsp/test_step_function.cpp
+  dsp/test_arithmetic_operators.cpp
+  dsp/test_accumulator.cpp
+  dsp/test_delta.cpp
+  dsp/test_degrade.cpp
+  dsp/test_downsample.cpp
+  dsp/test_overdrive.cpp
+  dsp/test_fold.cpp
+  dsp/test_scale.cpp
+  dsp/test_normalize.cpp
+  dsp/test_lookahead_limiter.cpp
+  dsp/test_multiband_compressor.cpp
+  dsp/test_gain_fader.cpp
+  dsp/test_direction.cpp
+  dsp/test_edge_detector.cpp
+  dsp/test_schmitt_trigger.cpp
+  dsp/test_spike_detector.cpp
+  dsp/test_zero_crossing.cpp
+  dsp/test_peak_tracker.cpp
+  dsp/test_moving_average.cpp
+  dsp/test_min_max.cpp
+  dsp/test_loudness_meter.cpp
+  dsp/test_level_meter.cpp
+  dsp/test_scope_capture.cpp
+  dsp/test_spectrum_analyzer.cpp
+  dsp/test_plot_data.cpp
+  dsp/test_waveform_view.cpp
+  dsp/test_sample_buffer_set.cpp
+  dsp/test_file_stream_player.cpp
+  dsp/test_file_playlist.cpp
+  dsp/test_sfz_sampler.cpp
+  dsp/test_file_recorder.cpp
+  dsp/test_pitch_tracker.cpp
+  dsp/test_sample_capture.cpp
+  dsp/test_compare.cpp
+  dsp/test_trig.cpp
+  dsp/test_rounding.cpp
+  dsp/test_bitwise.cpp
+  dsp/test_units.cpp
+  dsp/test_polar.cpp
+  dsp/test_delayLine.cpp
+  dsp/test_sampleBuffer.cpp
+  dsp/test_sample_access.cpp
+  dsp/test_table_lookup.cpp
+  dsp/test_transfer_lookup.cpp
+  dsp/test_wave_reader.cpp
+  dsp/test_fir_filter.cpp
+  dsp/test_stutter.cpp
+  dsp/test_buffer_recorder.cpp
+  dsp/test_buffer_player.cpp
+  dsp/test_groove_player.cpp
   dsp/test_smoother.cpp
   utils/test_atomic.cpp
   utils/test_vector.cpp
@@ -21,13 +97,79 @@ set(YSE_TEST_SOURCES
   utils/test_interpolators.cpp
   utils/test_intrusive_list.cpp
   utils/test_random.cpp
+  utils/test_file_functions.cpp
   internal/test_threadpool.cpp
   internal/test_render_scheduler.cpp
+  internal/test_thread_name.cpp
   internal/test_cpu_topology.cpp
   internal/test_log_nothrow.cpp
   internal/test_log_sink_concurrency.cpp
+  internal/test_log_injection.cpp
   internal/test_time.cpp
   dsp/test_filters.cpp
+  dsp/test_sample_hold.cpp
+  dsp/test_sample_hold_memory.cpp
+  dsp/test_signal_stash.cpp
+  dsp/test_snowfall.cpp
+  dsp/test_pulse_train.cpp
+  dsp/test_adsr.cpp
+  dsp/test_curve_segments.cpp
+  dsp/test_line_segments.cpp
+  dsp/test_clock_follower.cpp
+  dsp/test_beat_span.cpp
+  dsp/test_zigzag.cpp
+  dsp/test_event_sequencer.cpp
+  dsp/test_one_pole.cpp
+  dsp/test_lores.cpp
+  dsp/test_c_api_dsp_filters.cpp
+  dsp/test_c_api_dsp_filter_design.cpp
+  dsp/test_c_api_dsp_oscillators.cpp
+  dsp/test_c_api_dsp_envelopes.cpp
+  dsp/test_c_api_dsp_phasor_toolkit.cpp
+  dsp/test_c_api_dsp_operators.cpp
+  dsp/test_c_api_dsp_analysis.cpp
+  dsp/test_c_api_dsp_delay.cpp
+  dsp/test_c_api_dsp_dynamics.cpp
+  dsp/test_c_api_dsp_sample_buffer.cpp
+  dsp/test_c_api_dsp_sampling.cpp
+  dsp/test_c_api_dsp_streaming.cpp
+  dsp/test_c_api_dsp_routing.cpp
+  dsp/test_c_api_dsp_spectral.cpp
+  dsp/test_reson.cpp
+  dsp/test_state_variable_filter.cpp
+  dsp/test_biquad_coefficients.cpp
+  dsp/test_allpass.cpp
+  dsp/test_comb.cpp
+  dsp/test_dsp_class_guide.cpp
+  dsp/test_sample_delay.cpp
+  dsp/test_biquad_cascade.cpp
+  dsp/test_filter_coefficients.cpp
+  dsp/test_crossover.cpp
+  dsp/test_filter_bank.cpp
+  dsp/test_hilbert.cpp
+  dsp/test_frequency_shifter.cpp
+  dsp/test_phase_shift.cpp
+  dsp/test_slide.cpp
+  dsp/test_slew_limiter.cpp
+  dsp/test_ramp_smooth.cpp
+  dsp/test_signal_selector.cpp
+  dsp/test_mix_matrix.cpp
+  dsp/test_voice_allocator.cpp
+  dsp/test_signal_bus.cpp
+  dsp/test_streaming_fft.cpp
+  dsp/test_stft.cpp
+  dsp/test_vectral.cpp
+  dsp/test_frame_delta.cpp
+  dsp/test_frame_average.cpp
+  dsp/test_frame_list.cpp
+  dsp/test_spectral_pitch_shift.cpp
+  dsp/test_spectral_freq_shift.cpp
+  dsp/test_pitch_shifter.cpp
+  dsp/test_retune.cpp
+  dsp/test_time_stretch.cpp
+  dsp/test_filter_design.cpp
+  dsp/test_filter_bands.cpp
+  dsp/test_zplane.cpp
   dsp/test_delay.cpp
   dsp/test_envelope.cpp
   dsp/test_lfo_rate_robustness.cpp
@@ -153,6 +295,137 @@ set(YSE_TEST_SOURCES
   patcher/test_patcher_bondo.cpp
   patcher/test_patcher_buddy.cpp
   patcher/test_patcher_swap.cpp
+  patcher/test_patcher_phasor.cpp
+  patcher/test_patcher_signal_cycle.cpp
+  patcher/test_patcher_signal_pink.cpp
+  patcher/test_patcher_signal_rand.cpp
+  patcher/test_patcher_signal_bl_oscillators.cpp
+  patcher/test_patcher_signal_click.cpp
+  patcher/test_patcher_signal_kink.cpp
+  patcher/test_patcher_signal_oscbank.cpp
+  patcher/test_patcher_signal_phase_shapes.cpp
+  patcher/test_patcher_signal_count.cpp
+  patcher/test_patcher_signal_techno.cpp
+  patcher/test_patcher_signal_updown.cpp
+  patcher/test_patcher_signal_shape.cpp
+  patcher/test_patcher_signal_ramp.cpp
+  patcher/test_patcher_signal_rate.cpp
+  patcher/test_patcher_signal_subdiv.cpp
+  patcher/test_patcher_signal_stepcounter.cpp
+  patcher/test_patcher_signal_stepdiv.cpp
+  patcher/test_patcher_signal_stepfun.cpp
+  patcher/test_patcher_signal_swing.cpp
+  patcher/test_patcher_signal_twist.cpp
+  patcher/test_patcher_signal_what.cpp
+  patcher/test_patcher_signal_where.cpp
+  patcher/test_patcher_signal_sah.cpp
+  patcher/test_patcher_signal_sash.cpp
+  patcher/test_patcher_signal_stash.cpp
+  patcher/test_patcher_signal_snowfall.cpp
+  patcher/test_patcher_signal_train.cpp
+  patcher/test_patcher_signal_adsr.cpp
+  patcher/test_patcher_signal_curve.cpp
+  patcher/test_patcher_signal_line.cpp
+  patcher/test_patcher_signal_zigzag.cpp
+  patcher/test_patcher_signal_seq.cpp
+  patcher/test_patcher_signal_onepole.cpp
+  patcher/test_patcher_signal_lores.cpp
+  patcher/test_patcher_signal_reson.cpp
+  patcher/test_patcher_signal_svf.cpp
+  patcher/test_patcher_signal_biquad.cpp
+  patcher/test_patcher_signal_allpass.cpp
+  patcher/test_patcher_signal_comb.cpp
+  patcher/test_patcher_signal_delay.cpp
+  patcher/test_patcher_signal_cascade.cpp
+  patcher/test_patcher_signal_filtercoeff.cpp
+  patcher/test_patcher_signal_cross.cpp
+  patcher/test_patcher_signal_fffb.cpp
+  patcher/test_patcher_signal_hilbert.cpp
+  patcher/test_patcher_signal_freqshift.cpp
+  patcher/test_patcher_signal_phaseshift.cpp
+  patcher/test_patcher_signal_slide.cpp
+  patcher/test_patcher_signal_rampsmooth.cpp
+  patcher/test_patcher_signal_gate_selector.cpp
+  patcher/test_patcher_signal_matrix.cpp
+  patcher/test_patcher_signal_typeroute.cpp
+  patcher/test_patcher_signal_send_receive.cpp
+  patcher/test_patcher_signal_fft.cpp
+  patcher/test_patcher_pfft.cpp
+  patcher/test_patcher_signal_vectral.cpp
+  patcher/test_patcher_frame_delta.cpp
+  patcher/test_patcher_frame_average.cpp
+  patcher/test_patcher_frame_list.cpp
+  patcher/test_patcher_gizmo.cpp
+  patcher/test_patcher_fbinshift.cpp
+  patcher/test_patcher_pitchshift.cpp
+  patcher/test_patcher_retune.cpp
+  patcher/test_patcher_signal_deltaclip.cpp
+  patcher/test_patcher_filterdesign.cpp
+  patcher/test_patcher_filtergraph.cpp
+  patcher/test_patcher_zplane.cpp
+  patcher/test_patcher_reverse_modulo.cpp
+  patcher/test_patcher_plusequals.cpp
+  patcher/test_patcher_signal_delta.cpp
+  patcher/test_patcher_signal_degrade.cpp
+  patcher/test_patcher_signal_downsamp.cpp
+  patcher/test_patcher_signal_overdrive.cpp
+  patcher/test_patcher_signal_pong.cpp
+  patcher/test_patcher_signal_scale.cpp
+  patcher/test_patcher_signal_normalize.cpp
+  patcher/test_patcher_signal_limiters.cpp
+  patcher/test_patcher_signal_comp.cpp
+  patcher/test_patcher_signal_multiband.cpp
+  patcher/test_patcher_signal_gain.cpp
+  patcher/test_patcher_signal_change.cpp
+  patcher/test_patcher_signal_edge.cpp
+  patcher/test_patcher_signal_thresh.cpp
+  patcher/test_patcher_signal_spike.cpp
+  patcher/test_patcher_signal_zerox.cpp
+  patcher/test_patcher_signal_peakamp.cpp
+  patcher/test_patcher_signal_average.cpp
+  patcher/test_patcher_signal_avg.cpp
+  patcher/test_patcher_signal_minmax.cpp
+  patcher/test_patcher_signal_loudness.cpp
+  patcher/test_patcher_signal_meters.cpp
+  patcher/test_patcher_signal_scope.cpp
+  patcher/test_patcher_signal_spectroscope.cpp
+  patcher/test_patcher_signal_plot.cpp
+  patcher/test_patcher_waveform.cpp
+  patcher/test_patcher_polybuffer.cpp
+  patcher/test_patcher_sfplay.cpp
+  patcher/test_patcher_playlist.cpp
+  patcher/test_patcher_sfizz.cpp
+  patcher/test_patcher_sfrecord.cpp
+  patcher/test_patcher_signal_number.cpp
+  patcher/test_patcher_signal_fzero.cpp
+  patcher/test_patcher_signal_capture.cpp
+  patcher/test_patcher_signal_compare.cpp
+  patcher/test_patcher_signal_trig.cpp
+  patcher/test_patcher_signal_math.cpp
+  patcher/test_patcher_signal_bitwise.cpp
+  patcher/test_patcher_signal_convert.cpp
+  patcher/test_patcher_signal_polar.cpp
+  patcher/test_patcher_signal_arithmetic.cpp
+  patcher/test_patcher_signal_sig.cpp
+  patcher/test_patcher_signal_loops.cpp
+  patcher/test_patcher_tapin_tapout.cpp
+  patcher/test_patcher_buffer.cpp
+  patcher/test_patcher_info.cpp
+  patcher/test_patcher_stretch.cpp
+  patcher/test_patcher_sfinfo.cpp
+  patcher/test_patcher_peek_poke.cpp
+  patcher/test_patcher_index.cpp
+  patcher/test_patcher_signal_table.cpp
+  patcher/test_patcher_lookup.cpp
+  patcher/test_patcher_wave.cpp
+  patcher/test_patcher_buffir.cpp
+  patcher/test_patcher_stutter.cpp
+  patcher/test_patcher_record.cpp
+  patcher/test_patcher_play.cpp
+  patcher/test_patcher_groove.cpp
+  patcher/test_patcher_phasegroove.cpp
+  patcher/test_patcher_snapshot.cpp
+  patcher/test_patcher_armed_outlets.cpp
   patcher/test_patcher_cycle.cpp
   patcher/test_patcher_bucket.cpp
   patcher/test_patcher_spray.cpp
@@ -174,8 +447,10 @@ set(YSE_TEST_SOURCES
   patcher/test_patcher_value.cpp
   patcher/test_message_scheduler.cpp
   patcher/test_patcher_clock_bridge.cpp
+  patcher/test_patcher_signal_clock.cpp
   patcher/test_patcher_transport.cpp
   patcher/test_patcher_setclock.cpp
+  patcher/test_patcher_host_owned_clock.cpp
   patcher/test_patcher_when.cpp
   patcher/test_patcher_translate.cpp
   patcher/test_patcher_timepoint.cpp
@@ -236,12 +511,20 @@ set(YSE_TEST_SOURCES
   patcher/test_c_api_metadata.cpp
   patcher/test_patcher_bus.cpp
   patcher/test_patcher_graphstate.cpp
+  patcher/test_patcher_signal_inlets.cpp
   patcher/test_patcher_setparams.cpp
   patcher/test_patcher_value_queue.cpp
   patcher/test_patcher_concurrency.cpp
   patcher/test_patcher_object_races.cpp
   patcher/test_patcher_feedback_loop.cpp
   patcher/test_patcher_adc.cpp
+  patcher/test_patcher_audio_io.cpp
+  patcher/test_patcher_subpatch_mute.cpp
+  patcher/test_patcher_poly_voices.cpp
+  patcher/test_patcher_polymidiin.cpp
+  patcher/test_patcher_poly_surface.cpp
+  patcher/test_patcher_dsp_status.cpp
+  patcher/test_patcher_sync.cpp
   patcher/test_timerthread.cpp
   channel/test_channel.cpp
   channel/test_channel_concurrency.cpp
@@ -423,6 +706,11 @@ if(NOT ANDROID)
   set_source_files_properties(system/test_device_refresh.cpp PROPERTIES
     COMPILE_DEFINITIONS PORTAUDIO_BACKEND
   )
+  # integration/test_device.cpp (issue #1214) reads the width of the stream a
+  # real open started, which DEVICE::Manager() reports.
+  set_source_files_properties(integration/test_device.cpp PROPERTIES
+    COMPILE_DEFINITIONS PORTAUDIO_BACKEND
+  )
   target_include_directories(yse_tests PRIVATE ${PortAudio_INCLUDE_DIRS})
 endif()
 
@@ -533,7 +821,19 @@ add_test(
   COMMAND yse_tests --test-suite-exclude=integration,lifecycle,synthlifecycle,synthpositioning,synthhandlers,synthbus,synthcapi,instrumentcapi,midisynth,playersynth,playercapi,sendstress,channelcapi,synthdemos,clock,clip,buscapi,capisurface,logsafety,devicelayer,offlinesession,devicerefresh,capilowcov,capilowcovlife --duration=true
   WORKING_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
 )
-set_tests_properties(yse_unit_tests PROPERTIES TIMEOUT 600)
+# The timeout kills a hung process, not a slow one, so it is sized like the
+# workflow caps (#621): at least 3x the observed p90 and 2x the worst observed
+# run, rounded up to 5 minutes. The slowest build is the coverage one of
+# build.yml's "Build and analyze" job. There this entry took 100 s at the end
+# of October and 256-310 s by 2026-12-04 on GitHub's fast runner tier, 470-512 s
+# on the middle tier, and on the slow tier (yse_tests_clock ~42 s instead of
+# ~13) it ran past the old 600 s on 2026-12-04: run 47448920122 was killed
+# after 586 s of completed cases, still going. Its yse_tests_dsp and
+# yse_tests_patcher took 2.9x their fast-tier times, so the whole entry needs
+# about 800 s there (issue #1327). p90 505 -> 1515, worst ~800 -> 1600, so 1800.
+# Re-check it when the fast-tier time has moved by more than ~25%: the suite
+# grew 2.6x in the five weeks before #1327.
+set_tests_properties(yse_unit_tests PROPERTIES TIMEOUT 1800)
 
 # The refusal that keeps the entry above from being bypassed (issue #712).
 #
@@ -620,12 +920,27 @@ add_test(
 )
 set_tests_properties(yse_tests_probe PROPERTIES LABELS tests)
 
+# The TSan runtime's destroy-of-a-locked-mutex path (issue #1263), registered on
+# its own because a failure wedges the runtime: the short timeout is the failure
+# signal, and no other suite shares the process. The one case compiles only under
+# TSan, so this entry matches nothing in the other builds. Needs no engine session.
+add_test(
+  NAME    yse_tests_tsanruntime
+  COMMAND yse_tests --test-suite=tsanruntime
+  WORKING_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
+)
+set_tests_properties(yse_tests_tsanruntime PROPERTIES LABELS tests TIMEOUT 60)
+
 add_test(
   NAME    yse_tests_patcher
   COMMAND yse_tests --test-suite=patcher --duration=true
   WORKING_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
 )
-set_tests_properties(yse_tests_patcher PROPERTIES LABELS patcher TIMEOUT 300)
+# Sized by the same rule as yse_unit_tests above (issue #1327). In the coverage
+# job this entry takes 78-91 s on the fast runner tier, 144-159 s on the middle
+# one and 227 s on the slow one (run 47448920122), which left 300 s with 1.3x
+# headroom. p90 152 -> 456, worst 227 -> 454, so 600.
+set_tests_properties(yse_tests_patcher PROPERTIES LABELS patcher TIMEOUT 600)
 
 # Patcher concurrency stress test (issue #229), registered on its own so the
 # TSan CI leg can target just it (`ctest -R yse_tests_patcher_concurrency`)
@@ -1117,6 +1432,44 @@ if(NOT ANDROID)
     WORKING_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
   )
   set_tests_properties(yse_tests_contentpack PROPERTIES LABELS "contentpack;infra")
+
+  # Checks the block below end to end: it times a case out under
+  # yse_unit_tests' signal settings and needs the log to name it, and it fails
+  # if any entry here lacks those settings (support/timeout_report_check.cmake).
+  # Not under TSan: its runtime holds an asynchronous signal until the thread it
+  # landed on next enters an intercepted call, and a render worker parked in a
+  # raw futex syscall never does, so the SIGTERM can sit there until ctest's
+  # SIGKILL. When it does reach the main thread, TSan reports doctest's handler
+  # for allocating. A timed-out TSan entry is still killed, only unnamed.
+  if(UNIX AND CMAKE_VERSION VERSION_GREATER_EQUAL 3.27
+     AND NOT CMAKE_CXX_FLAGS MATCHES "-fsanitize=thread")
+    add_test(
+      NAME    yse_tests_timeout_report
+      COMMAND "${CMAKE_COMMAND}"
+              "-DCTEST=${CMAKE_CTEST_COMMAND}"
+              "-DTESTS_DIR=${CMAKE_CURRENT_BINARY_DIR}"
+              "-DYSE_TESTS=$<TARGET_FILE:yse_tests>"
+              "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/timeout_report"
+              -P "${CMAKE_CURRENT_SOURCE_DIR}/support/timeout_report_check.cmake"
+    )
+    set_tests_properties(yse_tests_timeout_report PROPERTIES LABELS tests TIMEOUT 150)
+  endif()
+
+  # A timed-out entry names the case it was in (issue #1327). On a timeout ctest
+  # sends SIGKILL by default, and whatever stdout still held is lost: the test
+  # binary's output is a pipe, so it is block-buffered, and the log ends
+  # wherever the last full buffer did. #1327 read such a cut-off log as a hang
+  # in the case whose header happened to be last. SIGTERM first lets doctest's
+  # signal handler report "test case CRASHED: SIGTERM" under the running case
+  # and flush; ctest still SIGKILLs after the grace period if that handler does
+  # not return. POSIX only (ctest has no signals on Windows); a ctest older than
+  # 3.27 ignores both properties, which is why the check above needs 3.27.
+  if(UNIX)
+    get_property(_yse_ctest_entries DIRECTORY PROPERTY TESTS)
+    set_tests_properties(${_yse_ctest_entries} PROPERTIES
+      TIMEOUT_SIGNAL_NAME SIGTERM
+      TIMEOUT_SIGNAL_GRACE_PERIOD 10)
+  endif()
 endif()
 
 # Patcher test TUs include pObject.h and concrete node headers that use the
@@ -1232,6 +1585,128 @@ set_source_files_properties(
   patcher/test_patcher_bondo.cpp
   patcher/test_patcher_buddy.cpp
   patcher/test_patcher_swap.cpp
+  patcher/test_patcher_phasor.cpp
+  patcher/test_patcher_signal_cycle.cpp
+  patcher/test_patcher_signal_pink.cpp
+  patcher/test_patcher_signal_rand.cpp
+  patcher/test_patcher_signal_bl_oscillators.cpp
+  patcher/test_patcher_signal_click.cpp
+  patcher/test_patcher_signal_kink.cpp
+  patcher/test_patcher_signal_oscbank.cpp
+  patcher/test_patcher_signal_phase_shapes.cpp
+  patcher/test_patcher_signal_count.cpp
+  patcher/test_patcher_signal_techno.cpp
+  patcher/test_patcher_signal_updown.cpp
+  patcher/test_patcher_signal_shape.cpp
+  patcher/test_patcher_signal_ramp.cpp
+  patcher/test_patcher_signal_rate.cpp
+  patcher/test_patcher_signal_subdiv.cpp
+  patcher/test_patcher_signal_stepcounter.cpp
+  patcher/test_patcher_signal_stepdiv.cpp
+  patcher/test_patcher_signal_stepfun.cpp
+  patcher/test_patcher_signal_swing.cpp
+  patcher/test_patcher_signal_twist.cpp
+  patcher/test_patcher_signal_what.cpp
+  patcher/test_patcher_signal_where.cpp
+  patcher/test_patcher_signal_sah.cpp
+  patcher/test_patcher_signal_sash.cpp
+  patcher/test_patcher_signal_stash.cpp
+  patcher/test_patcher_signal_snowfall.cpp
+  patcher/test_patcher_signal_train.cpp
+  patcher/test_patcher_signal_adsr.cpp
+  patcher/test_patcher_signal_curve.cpp
+  patcher/test_patcher_signal_line.cpp
+  patcher/test_patcher_signal_zigzag.cpp
+  patcher/test_patcher_signal_seq.cpp
+  patcher/test_patcher_signal_onepole.cpp
+  patcher/test_patcher_signal_lores.cpp
+  patcher/test_patcher_signal_reson.cpp
+  patcher/test_patcher_signal_svf.cpp
+  patcher/test_patcher_signal_biquad.cpp
+  patcher/test_patcher_signal_allpass.cpp
+  patcher/test_patcher_signal_comb.cpp
+  patcher/test_patcher_signal_delay.cpp
+  patcher/test_patcher_signal_cascade.cpp
+  patcher/test_patcher_signal_filtercoeff.cpp
+  patcher/test_patcher_signal_cross.cpp
+  patcher/test_patcher_signal_fffb.cpp
+  patcher/test_patcher_signal_hilbert.cpp
+  patcher/test_patcher_signal_freqshift.cpp
+  patcher/test_patcher_signal_phaseshift.cpp
+  patcher/test_patcher_signal_slide.cpp
+  patcher/test_patcher_signal_rampsmooth.cpp
+  patcher/test_patcher_signal_gate_selector.cpp
+  patcher/test_patcher_signal_matrix.cpp
+  patcher/test_patcher_signal_typeroute.cpp
+  patcher/test_patcher_signal_send_receive.cpp
+  patcher/test_patcher_signal_fft.cpp
+  patcher/test_patcher_pfft.cpp
+  patcher/test_patcher_signal_vectral.cpp
+  patcher/test_patcher_frame_delta.cpp
+  patcher/test_patcher_frame_average.cpp
+  patcher/test_patcher_frame_list.cpp
+  patcher/test_patcher_gizmo.cpp
+  patcher/test_patcher_fbinshift.cpp
+  patcher/test_patcher_pitchshift.cpp
+  patcher/test_patcher_retune.cpp
+  patcher/test_patcher_signal_deltaclip.cpp
+  patcher/test_patcher_filterdesign.cpp
+  patcher/test_patcher_filtergraph.cpp
+  patcher/test_patcher_zplane.cpp
+  patcher/test_patcher_reverse_modulo.cpp
+  patcher/test_patcher_plusequals.cpp
+  patcher/test_patcher_signal_delta.cpp
+  patcher/test_patcher_signal_degrade.cpp
+  patcher/test_patcher_signal_downsamp.cpp
+  patcher/test_patcher_signal_overdrive.cpp
+  patcher/test_patcher_signal_pong.cpp
+  patcher/test_patcher_signal_scale.cpp
+  patcher/test_patcher_signal_normalize.cpp
+  patcher/test_patcher_signal_limiters.cpp
+  patcher/test_patcher_signal_comp.cpp
+  patcher/test_patcher_signal_multiband.cpp
+  patcher/test_patcher_signal_gain.cpp
+  patcher/test_patcher_signal_change.cpp
+  patcher/test_patcher_signal_edge.cpp
+  patcher/test_patcher_signal_thresh.cpp
+  patcher/test_patcher_signal_spike.cpp
+  patcher/test_patcher_signal_zerox.cpp
+  patcher/test_patcher_signal_peakamp.cpp
+  patcher/test_patcher_signal_average.cpp
+  patcher/test_patcher_signal_avg.cpp
+  patcher/test_patcher_signal_minmax.cpp
+  patcher/test_patcher_signal_loudness.cpp
+  patcher/test_patcher_signal_meters.cpp
+  patcher/test_patcher_signal_number.cpp
+  patcher/test_patcher_signal_fzero.cpp
+  patcher/test_patcher_signal_capture.cpp
+  patcher/test_patcher_signal_compare.cpp
+  patcher/test_patcher_signal_trig.cpp
+  patcher/test_patcher_signal_math.cpp
+  patcher/test_patcher_signal_bitwise.cpp
+  patcher/test_patcher_signal_convert.cpp
+  patcher/test_patcher_signal_polar.cpp
+  patcher/test_patcher_signal_arithmetic.cpp
+  patcher/test_patcher_signal_sig.cpp
+  patcher/test_patcher_signal_loops.cpp
+  patcher/test_patcher_tapin_tapout.cpp
+  patcher/test_patcher_buffer.cpp
+  patcher/test_patcher_info.cpp
+  patcher/test_patcher_stretch.cpp
+  patcher/test_patcher_sfinfo.cpp
+  patcher/test_patcher_peek_poke.cpp
+  patcher/test_patcher_index.cpp
+  patcher/test_patcher_signal_table.cpp
+  patcher/test_patcher_lookup.cpp
+  patcher/test_patcher_wave.cpp
+  patcher/test_patcher_buffir.cpp
+  patcher/test_patcher_stutter.cpp
+  patcher/test_patcher_record.cpp
+  patcher/test_patcher_play.cpp
+  patcher/test_patcher_groove.cpp
+  patcher/test_patcher_phasegroove.cpp
+  patcher/test_patcher_snapshot.cpp
+  patcher/test_patcher_armed_outlets.cpp
   patcher/test_patcher_cycle.cpp
   patcher/test_patcher_bucket.cpp
   patcher/test_patcher_spray.cpp
@@ -1253,8 +1728,10 @@ set_source_files_properties(
   patcher/test_patcher_value.cpp
   patcher/test_message_scheduler.cpp
   patcher/test_patcher_clock_bridge.cpp
+  patcher/test_patcher_signal_clock.cpp
   patcher/test_patcher_transport.cpp
   patcher/test_patcher_setclock.cpp
+  patcher/test_patcher_host_owned_clock.cpp
   patcher/test_patcher_when.cpp
   patcher/test_patcher_translate.cpp
   patcher/test_patcher_timepoint.cpp
@@ -1315,12 +1792,20 @@ set_source_files_properties(
   patcher/test_c_api_metadata.cpp
   patcher/test_patcher_bus.cpp
   patcher/test_patcher_graphstate.cpp
+  patcher/test_patcher_signal_inlets.cpp
   patcher/test_patcher_setparams.cpp
   patcher/test_patcher_value_queue.cpp
   patcher/test_patcher_concurrency.cpp
   patcher/test_patcher_object_races.cpp
   patcher/test_patcher_feedback_loop.cpp
   patcher/test_patcher_adc.cpp
+  patcher/test_patcher_audio_io.cpp
+  patcher/test_patcher_subpatch_mute.cpp
+  patcher/test_patcher_poly_voices.cpp
+  patcher/test_patcher_polymidiin.cpp
+  patcher/test_patcher_poly_surface.cpp
+  patcher/test_patcher_dsp_status.cpp
+  patcher/test_patcher_sync.cpp
   patcher/test_timerthread.cpp
   PROPERTIES COMPILE_FLAGS "${_patcher_test_suppress}"
 )

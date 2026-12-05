@@ -848,6 +848,45 @@ TEST_SUITE("patcher") {
     metro.GetInlet(0)->SetInt(0, YSE::T_GUI);
   }
 
+  TEST_CASE("gMetro: a tick's period refresh never overwrites a newer cold-inlet retime (#1206)") {
+    // The interleaving behind the load-only failure of the case above, scripted
+    // on the bridge so it is deterministic. Bang() re-asserts `period` on every
+    // tick for the SetParams route; it used to read `period` and then publish
+    // it with RequestPeriod. A cold inlet that stored 5000 and retimed eagerly
+    // between those two steps was then overwritten with the 10 the tick had
+    // read, so the pool put the timer back on 10 ms and the metro banged once
+    // more after the growth — `6 <= 5`. The refresh now publishes only over the
+    // wanted interval it saw before reading `period`.
+    auto noop = [](void*) {};
+    YSE::PATCHER::timerBridge& bridge = YSE::PATCHER::TimerBridge();
+    const YSE::PATCHER::timerBridge::Handle h = bridge.Claim(noop, nullptr);
+    REQUIRE(h != 0);
+    bridge.ApplyStart(h, 1'000'000);
+
+    // The tick: wanted interval first, then the owner's field (still the old).
+    const std::int64_t seen = bridge.WantedPeriod(h);
+    const YSE::PATCHER::timerThread::millisec stale = 1'000'000;
+    REQUIRE(seen == stale);
+
+    // The cold inlet lands in between and retimes eagerly.
+    bridge.ApplyPeriod(h, 5000);
+    REQUIRE(bridge.WantedPeriod(h) == 5000);
+
+    // The tick's publish of what it read must lose to it.
+    bridge.RefreshPeriod(h, seen, stale);
+    bridge.WaitIdle();
+    CHECK(bridge.WantedPeriod(h) == 5000);
+
+    // ... while the route it exists for still works: a tick that saw the
+    // current wanted interval and reads a field moved behind the bridge's back
+    // (a live SetParams store) publishes it.
+    bridge.RefreshPeriod(h, bridge.WantedPeriod(h), 20);
+    bridge.WaitIdle();
+    CHECK(bridge.WantedPeriod(h) == 20);
+
+    bridge.Release(h);
+  }
+
   TEST_CASE("gMetro: a live SetParams re-parse retimes a running metro (#625)") {
     // The user-visible flow behind yvanvds/phi#438: a metro wired up inside a
     // real patcher, started, and then re-argued from the object box while it
@@ -898,6 +937,42 @@ TEST_SUITE("patcher") {
     // From here the metro is a 10 ms metronome, so a 10 ms reference armed
     // after the count is read bounds how far that count moves from below —
     // at the old 150 ms it could move at most twice.
+    const int base = sink.count();
+    refTimer younger(10);
+    REQUIRE(younger.WaitTicks(20));
+    const int paced = younger.n();
+    CHECK(sink.count() - base >= paced);
+
+    metro->SetIntData(0, 0);
+  }
+
+  TEST_CASE("gMetro: a live SetParams retimes a metro in a patcher nobody renders (#1218)") {
+    // The same edit as the case above, on a patcher that is never rendered —
+    // an editor's patch not mounted on any sound or insert. The metro's timer
+    // runs regardless, but the period store used to be queued for the next
+    // block, and with no block it never landed: GetParams answered "10" while
+    // the metro stayed on 150 ms for good. There is no Calculate anywhere here.
+    AtomicBangSink sink;
+    YSE::PATCHER::patcherImplementation p(1, nullptr);
+    YSE::pHandle* metro = p.CreateObject(YSE::OBJ::G_METRO, "150");
+    REQUIRE(metro != nullptr);
+
+    YSE::pHandle hSink(&sink);
+    p.Connect(metro, 0, &hSink, 0);
+
+    metro->SetIntData(0, 1); // start; immediate bang
+    REQUIRE(sink.count() == 1);
+
+    metro->SetParams("10");
+    CHECK(metro->GetParams() == "10");
+
+    // The cycle in flight runs out at 150 ms and the tick that ends it asks for
+    // the new interval; budgets and the join exactly as in the case above.
+    refTimer ref(10);
+    REQUIRE(waitPaced(ref, 20, [&] { return sink.count() >= 2; }));
+    YSE::PATCHER::TimerBridge().WaitIdle();
+
+    // On the old 150 ms the count could move at most twice in this window.
     const int base = sink.count();
     refTimer younger(10);
     REQUIRE(younger.WaitTicks(20));

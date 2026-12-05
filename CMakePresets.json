@@ -352,6 +352,9 @@
       "displayName": "TSan gate (whole ctest set minus the exclusions below)",
       "configurePreset": "tests-tsan",
       "output": { "outputOnFailure": true },
+      "environment": {
+        "TSAN_OPTIONS": "$penv{TSAN_OPTIONS} suppressions=${sourceDir}/tools/tsan/pulse.supp"
+      },
       "description": "The per-PR data-race gate (issue #824). This filter used to be an *include* of two entries (yse_tests_patcher_concurrency|yse_tests_sendstress), which is why #819 (soundFile::channels() racing loadStreaming()) and #820 (the unsynchronised log sink) both lived in the tree until someone ran TSan unfiltered by hand. An include list also decays silently: every suite added after it was written is ungated by default. It is an exclude list now, so a new ctest entry is gated unless somebody opts it out here and says why. Measured on the tools/ci-linux/Dockerfile.sanitizers image (Ubuntu 24.04, clang, serial ctest under setarch -R): the whole 42-entry set costs 860 s, of which yse_unit_tests is 393 s and yse_tests_contentpack 303 s. The other 40 entries together are 163 s, so dropping those two buys back 81% of the runtime for coverage that is duplicated (yse_unit_tests re-runs the per-suite cases in one shared process) or race-poor (contentpack is offline file decoding); both still run in the tests-tsan-full sweep below. That leaves 40 of the 42 entries gated: runtime is the only reason anything is off this list. The four synth suites that used to be excluded here — yse_tests_synthhandlers / synthcapi / playercapi / midisynth — are back in as of issue #828, whose fix stopped the setup pool resizing synthImplementation's output.samples under a concurrent renderBlock(). Note for whoever excludes something next: midisynth was red on CI while passing 4 local sweeps, so read a green suite as 'not caught today', not as 'clean', and prefer fixing the race to widening this regex.",
       "filter": {
         "exclude": {
@@ -365,10 +368,38 @@
       }
     },
     {
+      "name": "tests-tsan-local",
+      "displayName": "TSan gate, local run with the host audio server hidden",
+      "inherits": "tests-tsan",
+      "configurePreset": "tests-tsan",
+      "description": "What `python yse.py test --sanitizer tsan` runs (issue #1219): the tests-tsan gate (same build, same filter) with two changes so a desktop matches CI's device-less runners. (1) The host audio server is hidden: an empty ALSA config, with PipeWire, PulseAudio and JACK pointed at servers that don't exist, so PortAudio finds no device and the device-dependent cases return early as they do on CI. (2) tools/tsan/host-audio.supp is loaded for the uninstrumented libasound / libpipewire / libspa (the device-refresh suite still drives Pa_Initialize, which reaches libspa). CI runs tests-tsan / tests-tsan-full directly and does not use this preset. Use tests-tsan-host (`--host-audio`) to keep the live server. configurePreset is restated beside inherits because yse.py's test_preset_build_dir() does not follow inherits.",
+      "environment": {
+        "TSAN_OPTIONS": "$penv{TSAN_OPTIONS} suppressions=${sourceDir}/tools/tsan/host-audio.supp",
+        "ALSA_CONFIG_PATH": "/dev/null",
+        "PIPEWIRE_REMOTE": "/nonexistent/yse-tsan",
+        "PULSE_SERVER": "unix:/nonexistent/yse-tsan",
+        "JACK_DEFAULT_SERVER": "yse-tsan-nonexistent",
+        "JACK_NO_START_SERVER": "1"
+      }
+    },
+    {
+      "name": "tests-tsan-host",
+      "displayName": "TSan gate against the live host audio server (local)",
+      "inherits": "tests-tsan",
+      "configurePreset": "tests-tsan",
+      "description": "The tests-tsan gate with tools/tsan/host-audio.supp loaded and the host audio server left reachable (issue #1219, `python yse.py test --sanitizer tsan --host-audio`). This is the only TSan run that drives a real stream, so it is how engine bugs on the device path get found: #1222 (channel-manager arrays over-read when a device widens the layout) and #1223 (a custom-IO buffer freed under a streaming refill) both surfaced here. Without the file, a PipeWire desktop failed 13 of the gated entries on reports inside the uninstrumented libasound / libpipewire / libspa. The suppressions name only library functions and modules, never a YSE frame. They do not use called_from_lib for libpipewire or libspa, because that would also stop TSan tracking those libraries' frees, which is exactly how #1222 showed up. Expect the device-timing assertions in yse_tests_integration and yse_tests_devicerefresh (missedCallbacks, cpuLoad bounds) to be unreliable here: TSan's slowdown on a real stream can make PortAudio's callback-thread start time out (paTimedOut).",
+      "environment": {
+        "TSAN_OPTIONS": "$penv{TSAN_OPTIONS} suppressions=${sourceDir}/tools/tsan/host-audio.supp"
+      }
+    },
+    {
       "name": "tests-tsan-full",
       "displayName": "TSan full sweep (adds the two slow entries)",
       "configurePreset": "tests-tsan",
       "output": { "outputOnFailure": true },
+      "environment": {
+        "TSAN_OPTIONS": "$penv{TSAN_OPTIONS} suppressions=${sourceDir}/tools/tsan/pulse.supp"
+      },
       "description": "The other half of the #824 split: everything the per-PR gate above runs, plus yse_unit_tests and yse_tests_contentpack. 860 s of ctest against the gate's 163 s, which is why it runs on pushes to dev rather than on every PR (see the build-sanitizers job in .github/workflows/build.yml). yse_unit_tests is the entry that earns the sweep: it is the warm-heap, thread-churning shared process that exposed #336, and no per-suite entry reproduces those cross-suite interleavings. Unfiltered: all 42 entries, including the four synth suites carved out while #828 was open — a sweep is allowed to be slow, it is not allowed to be knowingly red.",
       "condition": {
         "type": "equals",

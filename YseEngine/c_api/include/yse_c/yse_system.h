@@ -48,7 +48,9 @@ YSE_C_API YseSystem* yse_system_get(void);
    device is running. With no default device, or one that refuses to open or
    start the stream, it returns YSE_ERR_AUDIO_DEVICE and leaves the engine
    closed; yse_system_init_offline() runs the engine without a device
-   (issue #973). */
+   (issue #973), at the rate set with yse_system_request_sample_rate() or at
+   48000 Hz when none is requested, whatever rate an earlier session in the
+   process ran at (issue #1033). */
 YSE_C_API YseStatus yse_system_init(YseSystem* sys);
 YSE_C_API YseStatus yse_system_init_offline(YseSystem* sys);
 YSE_C_API void yse_system_render_offline(YseSystem* sys, int blocks);
@@ -80,9 +82,10 @@ YSE_C_API float yse_system_cpu_load(YseSystem* sys);
    negotiate a different rate — the negotiated result stays authoritative and
    is reported by yse_system_get_sample_rate(); a refused request is a log
    line plus the negotiated fallback, never an error. Offline / headless
-   sessions run exactly at the requested rate. Pass 0 to clear the request
-   (the backend then opens at the device default; the pre-negotiation initial
-   value is 48000). Changing a running session's rate means yse_system_close()
+   sessions run exactly at the requested rate. Pass 0 to clear the request:
+   the backend then opens at the device default, and an offline session runs
+   at 48000 Hz, whatever rate an earlier session in the process ran at
+   (issue #1033). Changing a running session's rate means yse_system_close()
    followed by a new init; calling this mid-session only stores the request
    for the next session. The request survives close. */
 YSE_C_API void yse_system_request_sample_rate(YseSystem* sys, unsigned int rate_hz);
@@ -226,7 +229,14 @@ YSE_C_API YseStatus yse_system_refresh_devices(YseSystem* sys);
    open_device does not start it on demand: call yse_system_refresh_devices()
    first to start it and pick the device from a current list. The
    stream opens at the locked session rate; a device that refuses that rate is
-   a logged YSE_ERR_AUDIO_DEVICE (issue #972). */
+   a logged YSE_ERR_AUDIO_DEVICE (issue #972).
+
+   The stream opens with the outputs `layout` uses, never more than the device
+   has (issue #1214): YSE_CT_MONO to YSE_CT_71 take their own speaker count,
+   YSE_CT_AUTO takes every output when the count has a layout of its own (1,
+   2, 4, 6, 7 or 8) and two otherwise, and YSE_CT_CUSTOM takes every output.
+   A device's count can be a plugin ceiling rather than speakers — ALSA's
+   `default` and `pipewire` PCMs report 128 on a PipeWire desktop. */
 YSE_C_API YseStatus yse_system_open_device(YseSystem* sys, const YseDeviceSetup* setup,
                                            YseChannelType layout);
 YSE_C_API void yse_system_close_current_device(YseSystem* sys);
@@ -238,8 +248,10 @@ YSE_C_API void yse_system_close_current_device(YseSystem* sys);
    CI, yse_system_render_offline() benchmarks — otherwise stays on the stereo
    layout init installs. Call this after init/init_offline (initialisation
    installs the stereo default itself, so an earlier call is overwritten); the
-   next audio callback or render_offline block picks the new layout up and
-   resizes the mixer to match.
+   next audio callback or render_offline block that mixes a sound picks the
+   new layout up and resizes the mixer to match. A block with no sound alive
+   skips the mix, so until a sound exists yse_channel_get_num_outputs() on the
+   master keeps reporting the previous layout (issue #1033).
 
    `outputs` is the number of output channels and must be at least 1; a
    zero-output layout would silence the engine, so it is refused with a log
@@ -271,7 +283,8 @@ YSE_C_API size_t yse_system_midi_out_device_name(YseSystem* sys, unsigned int id
    exact. Tempo is a playable, rampable control and is not clamped: 0 pauses a
    clock, a negative tempo runs it backwards.
 
-   Threading: create/destroy/set_tempo are control-thread calls; beat_position
+   Threading: create/destroy/set_tempo/set_clock_host_owned are control-thread
+   calls; beat_position
    and current_tempo may be read from the UI thread at frame rate. None run on
    or block the audio callback. `name` is a NUL-terminated UTF-8 string. */
 
@@ -291,6 +304,24 @@ YSE_C_API int yse_system_clock_exists(YseSystem* sys, const char* name);
    No-op for an unknown name or NULL args. */
 YSE_C_API void yse_system_set_tempo(YseSystem* sys, const char* name, float bpm,
                                     float ramp_seconds);
+
+/** Make the named clock's tempo the host's alone (`host_owned` non-zero), or
+   share it again (0) (issue #1254). Patch objects (.transport, .setclock,
+   .tempo) cannot set the tempo of a host-owned clock: their writes are ignored
+   and each object logs one warning naming the clock. Patches can still bind to
+   it and read and count on it, and yse_system_set_tempo still works. Works on
+   any live clock, including one a patch created first; a clock destroyed and
+   created again starts shared.
+
+   YSE_OK on success; YSE_ERR_INVALID_HANDLE on a NULL `sys`;
+   YSE_ERR_INVALID_ARGUMENT when `name` is NULL or empty or no live clock has
+   it. Every failure leaves its reason in yse_last_error(). */
+YSE_C_API YseStatus yse_system_set_clock_host_owned(YseSystem* sys, const char* name,
+                                                    int host_owned);
+
+/** Returns 1 if the named clock is host-owned, else 0 (also for an unknown
+   name or NULL args). */
+YSE_C_API int yse_system_clock_host_owned(YseSystem* sys, const char* name);
 
 /** Current beat position (running integral of tempo) of the named clock, or 0
    for an unknown name or NULL args. */

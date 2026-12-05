@@ -51,6 +51,7 @@
 #include "patcher/patcher.hpp"
 #include "patcher/patcherImplementation.h"
 #include "support/alloc_probe.hpp"
+#include "support/log_sink_mutex.hpp"
 
 using YSE::PATCHER::dictStore;
 using YSE::PATCHER::DictStoreAt;
@@ -84,7 +85,7 @@ namespace {
     LogCapture& operator=(LogCapture&&) = delete;
 
     void AddMessage(const std::string& message) override {
-      const std::lock_guard<std::mutex> lock(mutex);
+      const std::lock_guard<TestHelpers::LogSinkMutex> lock(mutex);
       lines.push_back(message);
     }
 
@@ -96,7 +97,7 @@ namespace {
     }
 
     bool Saw(const std::string& needle) const {
-      const std::lock_guard<std::mutex> lock(mutex);
+      const std::lock_guard<TestHelpers::LogSinkMutex> lock(mutex);
       for (const std::string& line : lines) {
         if (line.find(needle) != std::string::npos) return true;
       }
@@ -110,7 +111,7 @@ namespace {
     std::vector<std::string> Body(const std::string& label) const {
       std::vector<std::string> body;
       const std::string mark = label + ": ";
-      const std::lock_guard<std::mutex> lock(mutex);
+      const std::lock_guard<TestHelpers::LogSinkMutex> lock(mutex);
       for (const std::string& line : lines) {
         const std::size_t at = line.find(mark);
         if (at == std::string::npos) continue;
@@ -129,12 +130,12 @@ namespace {
     }
 
     void Clear() {
-      const std::lock_guard<std::mutex> lock(mutex);
+      const std::lock_guard<TestHelpers::LogSinkMutex> lock(mutex);
       lines.clear();
     }
 
   private:
-    mutable std::mutex mutex;
+    mutable TestHelpers::LogSinkMutex mutex; // not std::mutex: see log_sink_mutex.hpp (#1308)
     std::vector<std::string> lines;
   };
 
@@ -401,6 +402,31 @@ TEST_SUITE("patcher") {
     log.Drain();
     CHECK(log.Body("d776d").empty());
     CHECK(rig.print.Dropped() == before + 2);
+  }
+
+  TEST_CASE("dict.print: a row too long for the record is cut at its width and marked (#1312)") {
+    // The label takes its own length plus ": ", the body runs up to the
+    // ellipsis, and the ellipsis ends the record: one line exactly
+    // kLineCapacity long, whatever length the label took.
+    LogCapture log;
+    Rig rig("dp1312", "d1312");
+    // The longest value a dictionary takes, which is longer than a line.
+    static_assert(gDict::VALUE_CAPACITY > YSE::INTERNAL::rtLogQueue::kLineCapacity);
+    rig.Store("set k " + std::string(gDict::VALUE_CAPACITY, 'z'));
+
+    log.Clear();
+    rig.Bang();
+    log.Drain();
+
+    const std::size_t width = YSE::INTERNAL::rtLogQueue::kLineCapacity;
+    const std::string label = "d1312";
+    const std::string row = "  \"k\": \"";
+    const std::string cut =
+        row + std::string(width - (label.size() + 2) - row.size() - 3, 'z') + "...";
+    bool exact = false;
+    for (const std::string& body : log.Body(label))
+      if (body == cut) exact = true;
+    CHECK(exact);
   }
 
   // ─── flooding ───────────────────────────────────────────────────────────────

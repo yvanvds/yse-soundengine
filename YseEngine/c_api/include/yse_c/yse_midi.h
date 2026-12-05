@@ -145,10 +145,20 @@ YSE_C_API void yse_midi_in_open(YseMidiIn* m, unsigned int port);
 YSE_C_API void yse_midi_in_close(YseMidiIn* m);
 YSE_C_API int yse_midi_in_is_open(YseMidiIn* m);
 
-/** Register a raw callback. Pass NULL to detach. */
+/** Register a raw callback. Pass NULL to detach.
+
+   When this replaces or detaches a callback, it first waits for any call into
+   the old callback that is in flight on the input thread to return. Once it
+   returns, no thread is inside the old callback or about to call it, so the
+   host may free the old user_data or close the old callback (e.g. a Dart
+   NativeCallable) right away. Calling a setter from inside a callback on the
+   same handle does not wait for that call. Do not call a setter while holding
+   a lock the callback may take: the wait would deadlock. */
 YSE_C_API void yse_midi_in_set_raw_callback(YseMidiIn* m, YseMidiInRawCallback cb, void* user_data);
 
-/** Register a parsed callback. Pass NULL to detach. */
+/** Register a parsed callback. Pass NULL to detach. Gives the same guarantee
+   as yse_midi_in_set_raw_callback: once it returns, the old parsed callback is
+   neither running nor about to run. */
 YSE_C_API void yse_midi_in_set_parsed_callback(YseMidiIn* m, YseMidiInParsedCallback cb,
                                                void* user_data);
 
@@ -169,6 +179,30 @@ YSE_C_API void yse_midi_in_connect_synth(YseMidiIn* m, YseSynth* synth, int chan
 /** Stop routing incoming device MIDI into `synth` (issue #155). Safe to call for
    a synth that was never connected. */
 YSE_C_API void yse_midi_in_disconnect_synth(YseMidiIn* m, YseSynth* synth);
+
+/** Hand `length` bytes to the patcher's MIDI input objects (.notein, .ctlin,
+   .midiin, .sysexin, ...) listening on `port`, as if they had arrived on that
+   input port (issue #1247). It is the entry point a real port's input thread
+   uses, so the objects decode, filter and emit exactly as they would for
+   hardware: the message reaches them on the next audio block that runs their
+   patcher. This is the hook a host uses to test or drive a patch's MIDI input
+   without a device or a loopback port.
+
+   `port` is the number the objects were given (their `port` argument), 0..7.
+   Pass one complete message per call; a SysEx dump may be long and is
+   delivered whole or, if it does not fit an object's queue, not at all. A port
+   no object listens to accepts the message and drops it.
+
+   Threading: call it from one non-audio thread at a time per port. Each
+   object's input queue has a single producer, so the call is refused with
+   YSE_ERR_MIDI on a port the engine holds open on a real device, whose input
+   thread is already that producer — inject on a port with no device behind it.
+
+   Returns YSE_OK when the message was handed over, YSE_ERR_INVALID_ARGUMENT
+   for NULL / empty bytes or a port past 7, and YSE_ERR_MIDI for an open port
+   or a build without MIDI device support. */
+YSE_C_API YseStatus yse_midi_in_inject(unsigned int port, const unsigned char* bytes,
+                                       size_t length);
 
 /* ─── midiNote convenience value ──────────────────────────────────── */
 

@@ -1,7 +1,8 @@
 Time, scheduling and clocks
 ===========================
 
-Every timed object in a patch gets its timing from one of three sources.
+Every timed control object in a patch gets its timing from one of three
+sources.
 Knowing which one an object uses tells you how accurate it is, whether it keeps
 running while the engine is paused, and which thread its output runs on.
 
@@ -35,6 +36,13 @@ running while the engine is paused, and which thread its output runs on.
      - ``.metro`` and ``.clocker`` in milliseconds
      - ``.tempo``, ``.timepoint``, and ``.metro``, ``.delay``, ``.clocker``,
        ``.qlim`` and ``.speedlim`` once they are given a beat time
+
+Signal objects (``~line``, ``~phasor``, ``~adsr`` …) are not in this table.
+They compute every sample, so their timing is exact to the sample. Some of
+them can also follow a domain clock, by naming it with ``transport <clock>``:
+``~phasor`` can run at a note value on the clock and lock its phase to the
+beat, ``~sync`` outputs the clock's beat as a ramp, and ``~stretch`` can fit
+a loop to the clock's tempo.
 
 The rest of this page explains each source, lists the objects, and ends with
 the limits. :doc:`objects/time` has the full reference for every object named
@@ -280,6 +288,12 @@ to milliseconds. ``.tempo``, ``.timepoint``, ``.when``, ``.timer`` and
 
 Only ``.transport`` and ``.setclock`` create clocks, and neither one ever
 destroys a clock. All other objects only use a clock that already exists.
+
+The host can mark a clock **host-owned** with ``System::setClockHostOwned``.
+A patch can still bind to that clock, read it and count on it, but
+``.transport``, ``.setclock`` and ``.tempo`` cannot change its tempo. Their
+writes are ignored, and each object logs one warning naming the clock. A
+``.transport`` on a host-owned clock therefore cannot stop it.
 
 .. _time-clock-resolution:
 

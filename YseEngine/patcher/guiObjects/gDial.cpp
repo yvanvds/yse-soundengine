@@ -65,7 +65,7 @@ namespace {
     const float rounded = std::round(value);
     if (rounded >= 2147483648.f) return std::numeric_limits<int>::max();
     if (rounded <= -2147483648.f) return std::numeric_limits<int>::min();
-    if (!(rounded == rounded)) return 0;
+    if (std::isnan(rounded)) return 0;
     return (int)rounded;
   }
 

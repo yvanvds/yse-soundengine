@@ -10,6 +10,8 @@ Author:  yvan
 
 #include "internalHeaders.h"
 #include "patcher/time/TimerThread.h"
+#include "dsp/sampling/sampleBuffer.hpp"
+#include "dsp/routing/signalBus.hpp"
 #include "device/portaudioDeviceManager.h"
 
 #include <chrono>
@@ -37,6 +39,11 @@ namespace {
   // enough that a device which opens but never delivers is still reconnected
   // promptly. It is a floor under the user's `delay`, not an addition to it.
   constexpr unsigned long long kFirstCallbackGraceMs = 500;
+
+  // The rate a session starts from when the application requests none (issue
+  // #1033): the documented pre-negotiation value of SAMPLERATE, and therefore
+  // the rate of an offline session with no request.
+  constexpr UInt DEFAULT_SAMPLERATE = 48000;
 
   using reopenOutcome = YSE::DEVICE::deviceManager::reopenOutcome;
 
@@ -83,14 +90,16 @@ Bool YSE::system::initShared(bool openDevice) {
   // device negotiation (the #637 init window) then already see the requested
   // rate. The backend stays authoritative — if a device opens below, it
   // rewrites SAMPLERATE with the negotiated rate; when no device opens
-  // (initOffline), the requested rate IS the session rate. The previous value
-  // is kept so a failed init() can put it back (issue #973).
+  // (initOffline), the requested rate IS the session rate. With no request
+  // the seed is the 48000 default rather than whatever the previous session
+  // ran at (issue #1033), so an offline session's rate never depends on the
+  // process's history; a device session rewrites it with the negotiated rate
+  // either way. The previous value is kept so a failed init() can put it back
+  // (issue #973).
   const UInt rateBeforeInit = SAMPLERATE;
-  {
+  if (!INTERNAL::Global().isSampleRateLocked()) {
     const UInt requested = DEVICE::Manager().getRequestedSampleRate();
-    if (requested != 0 && !INTERNAL::Global().isSampleRateLocked()) {
-      SAMPLERATE = requested;
-    }
+    SAMPLERATE = requested != 0 ? requested : DEFAULT_SAMPLERATE;
   }
 
   // global objects should always be loaded before anything else!
@@ -162,6 +171,13 @@ Bool YSE::system::initShared(bool openDevice) {
     return true;
   }
   INTERNAL::LogImpl().emit(E_ERROR, "YSE System object failed to initialize");
+  // The backend itself did not come up (Pa_Initialize failed — PortAudio 19.7
+  // on a headless host reports paUnanticipatedHostError). Global().init() above
+  // already revived the pools and created the global reverbs, so undo it like
+  // the addCallback() branch does through close(), or the next init() /
+  // initOffline() re-runs it and asserts in reverb::create() (issue #1282).
+  INTERNAL::Global().close();
+  SAMPLERATE = rateBeforeInit;
   return false;
 }
 /// @endcond
@@ -183,6 +199,14 @@ void YSE::system::update() {
   // run, and the writing — a std::string, a file, possibly a host handler —
   // happens here on the control thread. Cheap when empty: one lock-free peek.
   INTERNAL::RtLog().drain();
+  // Free sample-buffer storage that a change replaced while a reader was
+  // still holding it (issue #1039). The audio thread never frees it; this is
+  // the tick that catches what the change itself could not. Cheap when no
+  // buffer has any waiting: one lock and an empty check.
+  DSP::sampleBufferRegistry::collect();
+  // Free what a named signal bus endpoint let go when it was rebound (issue
+  // #1136), once two blocks have passed. One lock and a scan of a short list.
+  DSP::signalBus::collect();
   // Wake the script thread once per tick so future scheduled work can advance
   // (issue #124 establishes the wake; #126/#127 add the scheduling). No-op
   // unless built with YSE_ENABLE_PYTHON.
@@ -479,6 +503,14 @@ YSE::system& YSE::system::setTempo(const std::string& name, float bpm, float ram
   return *this;
 }
 
+bool YSE::system::setClockHostOwned(const std::string& name, bool hostOwned) {
+  return CLOCK::Manager().setHostOwned(name, hostOwned);
+}
+
+bool YSE::system::isClockHostOwned(const std::string& name) {
+  return CLOCK::Manager().isHostOwned(name);
+}
+
 double YSE::system::beatPosition(const std::string& name) {
   return CLOCK::Manager().beatPosition(name);
 }
@@ -534,7 +566,13 @@ bool YSE::system::openDevice(const deviceSetup& object, CHANNEL_TYPE conf) {
   // into the two-channel stream that is still live. Leave the layout the
   // running device negotiated. The refusal is reported to the caller so the C
   // API can turn it into a status instead of YSE_OK (issue #900).
-  if (!DEVICE::Manager().openDevice(object)) return false;
+  //
+  // The stream opens with the outputs the layout uses, not every output the
+  // device advertises (issue #1214): ALSA's `default` and `pipewire` PCMs on a
+  // PipeWire desktop report 128, and a stereo layout on them rendered and
+  // metered 128 outputs. The layout is set for the same count below.
+  const int outputs = CHANNEL::managerObject::outputsForLayout(conf, object.getOutputChannels());
+  if (!DEVICE::Manager().openDevice(object, outputs)) return false;
 
   // The session now has a device, whatever it was started with (issue #719).
   //
@@ -559,7 +597,6 @@ bool YSE::system::openDevice(const deviceSetup& object, CHANNEL_TYPE conf) {
   // reading the setup at all, so the zero-output guard from #661 still has to
   // stand on its own: a zero-output layout silences the engine on the next
   // callback, by the same doOnCallback() resize.
-  const int outputs = object.getOutputChannels();
   if (outputs > 0) CHANNEL::Manager().setChannelConf(conf, outputs);
   return true;
 }

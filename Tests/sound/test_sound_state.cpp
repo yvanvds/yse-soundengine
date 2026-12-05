@@ -27,6 +27,7 @@
 #include "internal/time.h"
 #include "log.hpp"
 #include "support/null_device.hpp"
+#include "support/log_sink_mutex.hpp"
 #include "support/timer_pacing.hpp"
 
 // Minimal no-op DSP source used to create sounds without file I/O.
@@ -48,11 +49,11 @@ namespace {
   class RecordingHandler : public YSE::logHandler {
   public:
     void AddMessage(const std::string& message) override {
-      const std::lock_guard<std::mutex> lock(mutex);
+      const std::lock_guard<TestHelpers::LogSinkMutex> lock(mutex);
       messages.push_back(message);
     }
     bool sawSubstring(const std::string& needle) const {
-      const std::lock_guard<std::mutex> lock(mutex);
+      const std::lock_guard<TestHelpers::LogSinkMutex> lock(mutex);
       for (const std::string& m : messages) {
         if (m.find(needle) != std::string::npos) return true;
       }
@@ -60,7 +61,7 @@ namespace {
     }
 
   private:
-    mutable std::mutex mutex;
+    mutable TestHelpers::LogSinkMutex mutex; // not std::mutex: see log_sink_mutex.hpp (#1308)
     std::vector<std::string> messages;
   };
 

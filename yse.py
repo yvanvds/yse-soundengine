@@ -16,6 +16,7 @@ are propagated unchanged.
 import argparse
 import datetime
 import fnmatch
+import importlib.util
 import io
 import json
 import os
@@ -499,6 +500,9 @@ def cmd_build(args):
 
 def cmd_test(args):
     sanitizer = getattr(args, "sanitizer", None)
+    if getattr(args, "host_audio", False) and sanitizer != "tsan":
+        print("error: --host-audio only applies to --sanitizer tsan.")
+        sys.exit(1)
     if sanitizer:
         # Sanitizer gates. The two presets scope differently (CMakePresets.json):
         #   - tests-asan (Linux) is the #229 patcher concurrency gate: its test
@@ -520,11 +524,22 @@ def cmd_test(args):
             sys.exit(1)
         if sanitizer == "asan":
             preset = "tests-asan-windows" if IS_WINDOWS else "tests-asan"
+            test_preset = preset
         else:
             preset = "tests-tsan"
+            # Same build and filter as CI's tests-tsan gate (issue #1219). A
+            # desktop's PortAudio can reach a live PipeWire server, and the
+            # uninstrumented libasound / libpipewire / libspa then report
+            # races TSan can't order. tests-tsan-local hides the server, so the
+            # run matches CI's device-less runners. tests-tsan-host
+            # (--host-audio) keeps the server and drives a real stream. Both
+            # load tools/tsan/host-audio.supp. CI runs
+            # `ctest --preset tests-tsan` directly and uses neither.
+            test_preset = ("tests-tsan-host" if getattr(args, "host_audio", False)
+                           else "tests-tsan-local")
         run(["cmake", "--preset", preset])
         run(["cmake", "--build", "--preset", preset])
-        run_ctest(preset)
+        run_ctest(test_preset)
         return
 
     # The ctest run includes yse_tests_integration (label `integration`): it
@@ -850,6 +865,30 @@ def cmd_dump_patcher_meta(args):
     if result.returncode != 0:
         sys.exit(result.returncode)
     print(f"\nPatcher metadata snapshot written to {out_path}")
+
+
+def cmd_docs(args):
+    # Same two steps as the "Build (Doxygen + Sphinx)" job in
+    # .github/workflows/documentation.yml, so the conf.py checks (the
+    # patcher-notes forbidden-word rule among them) fail here before CI.
+    # See #1201.
+    docs_dir = ROOT / "documentation"
+    doxygen = shutil.which("doxygen")
+    if doxygen is None:
+        print("error: doxygen not found on PATH (CI pins 1.17.0; older versions "
+              "emit a different warning set).")
+        print("  Install: https://www.doxygen.nl/download.html")
+        sys.exit(1)
+    if importlib.util.find_spec("sphinx") is None:
+        print("error: Sphinx is not installed for this Python.")
+        print(f"  Install: {Path(sys.executable).name} -m pip install -r "
+              "documentation/requirements.txt")
+        sys.exit(1)
+
+    run([doxygen, "Doxyfile"], cwd=docs_dir)
+    run([sys.executable, "-m", "sphinx", "-W", "--keep-going",
+         "-b", "html", "source", "build/html"], cwd=docs_dir)
+    print(f"\nDocs built cleanly: {docs_dir / 'build' / 'html' / 'index.html'}")
 
 
 def cmd_format(args):
@@ -1272,6 +1311,7 @@ def _make_release_readme(version, platform_name, dlls):
     if platform_name == "windows":
         layout = (
             "    include/        Public C++ headers (use `#include \"yse.hpp\"`)\n"
+            "    include/yse_c/  Public C API headers (use `#include \"yse_c/yse_all.h\"`)\n"
             "    bin/            libyse.dll + bundled runtime dependencies\n"
             "    lib/            libyse.dll.a (MinGW import library)\n"
             "    licenses/       License texts of the bundled DLLs (see BUNDLED-DLLS.txt)\n"
@@ -1295,21 +1335,29 @@ def _make_release_readme(version, platform_name, dlls):
             "Run:     ensure `<archive>/bin/` is on `PATH` or copy its contents next to your `.exe`."
         )
     elif platform_name == "android":
+        tag = f"v{version}"
+        sndfile_asset = _sndfile_src_asset(_fetchcontent_pin("sndfile")[1])
         layout = (
             "    include/                Public C++ headers (use `#include \"yse.hpp\"`)\n"
-            "    lib/<abi>/libyse.so     One libyse.so per Android ABI shipped"
+            "    include/yse_c/          Public C API headers (use `#include \"yse_c/yse_all.h\"`)\n"
+            "    lib/<abi>/libyse.so     One stripped libyse.so per Android ABI shipped"
         )
         layout += (
-            "\n    licenses/               License texts of the statically linked libraries\n"
-            "    third_party/            Source of libsndfile, as linked (LGPL-2.1, see NOTICE)"
+            "\n    licenses/               License texts of the statically linked libraries"
         )
         deps_section = (
             "libYSE on Android uses Oboe for audio I/O — it is statically linked\n"
             "into `libyse.so`, so the only system requirement is `android-26` (API 26\n"
             "/ Android 8.0 Oreo) or newer.\n\n"
             "libsndfile (LGPL-2.1-or-later) is also statically linked into\n"
-            "`libyse.so`. Its complete source is in `third_party/` and `NOTICE`\n"
-            "explains how to relink `libyse.so` against a modified libsndfile."
+            "`libyse.so`. Its complete source is the release asset\n"
+            f"`{sndfile_asset}`, attached to the same GitHub release as this\n"
+            f"archive:\n<{REPO_URL}/releases/tag/{tag}>\n"
+            "`NOTICE` explains how to relink `libyse.so` against a modified\n"
+            "libsndfile.\n\n"
+            "The libraries in `lib/` are stripped. The unstripped builds, with full\n"
+            "debug info for symbolicating native crashes, are the release asset\n"
+            f"`libyse-{tag}-android-symbols.tar.gz` (same `lib/<abi>/` layout)."
         )
         link_hint = (
             "Gradle:   copy the `lib/` directory into your module's\n"
@@ -1321,6 +1369,7 @@ def _make_release_readme(version, platform_name, dlls):
     else:  # linux
         layout = (
             "    include/        Public C++ headers (use `#include \"yse.hpp\"`)\n"
+            "    include/yse_c/  Public C API headers (use `#include \"yse_c/yse_all.h\"`)\n"
             "    lib/            libyse.so"
         )
         deps_section = (
@@ -1382,6 +1431,24 @@ text. Third-party components keep their own licenses; see `NOTICE`.
 """
 
 
+def _make_android_symbols_readme(version):
+    return f"""# libYSE v{version} — Android debug symbols
+
+The unstripped `lib/<abi>/libyse.so` files of the libYSE v{version} Android
+release, with full debug info. They are the exact builds the stripped
+libraries in `libyse-v{version}-android.tar.gz` were made from (they share
+the GNU build-id), for symbolicating native crash stacks, e.g. with
+`ndk-stack -sym lib/<abi>` or as native debug symbols in the Play Console.
+
+Do not ship these in an app; use the stripped libraries instead.
+
+libYSE is MIT-licensed; see `LICENSE.md`, and `NOTICE` and `licenses/` for
+the statically linked libraries. libsndfile (LGPL-2.1-or-later) is one of
+them; its complete source is attached to the same GitHub release:
+<{REPO_URL}/releases/tag/v{version}>
+"""
+
+
 def _fetchcontent_pin(name):
     """Return (GIT_REPOSITORY, GIT_TAG) of `FetchContent_Declare(<name> ...)` in
     the top-level CMakeLists.txt, so packaging uses the exact pinned source."""
@@ -1400,8 +1467,8 @@ def _fetchcontent_pin(name):
 def _android_third_party(args, out_root):
     """Resolve the libsndfile and Oboe source trees the Android archive needs to
     meet their licenses (#892): libsndfile is LGPL-2.1 and statically linked, so
-    its full source ships in the archive; Oboe is Apache-2.0, so its license
-    text does. Trees come from --sndfile-src / --oboe-src, or are shallow-cloned
+    its full source ships next to the archive (#1187); Oboe is Apache-2.0, so
+    its license text ships in it. Trees come from --sndfile-src / --oboe-src, or are shallow-cloned
     at the CMakeLists.txt pins. Returns {name: (path, tag)}."""
     trees = {}
     for name, given in (("sndfile", args.sndfile_src), ("oboe", args.oboe_src)):
@@ -1442,8 +1509,13 @@ def _android_third_party(args, out_root):
     return trees
 
 
-def _add_android_license_files(stage, trees):
-    """Ship the Android archive's third-party license texts and the LGPL source."""
+def _add_android_license_files(stage, trees, out_root):
+    """Ship the Android archive's third-party license texts, and write the LGPL
+    libsndfile source as its own release asset next to the archive (#1187).
+    The source used to sit in the archive's third_party/, so every consumer
+    downloading the binaries paid for it; LGPL-2.1 section 6(d) is met by
+    offering it from the same place (the same GitHub release). Returns the
+    source tarball's path."""
     sndfile, sndfile_tag = trees["sndfile"]
     oboe, _ = trees["oboe"]
 
@@ -1452,16 +1524,49 @@ def _add_android_license_files(stage, trees):
     shutil.copy2(sndfile / "COPYING", licenses / "libsndfile-COPYING.txt")
     shutil.copy2(oboe / "LICENSE", licenses / "oboe-LICENSE.txt")
 
-    third_party = stage / "third_party"
-    third_party.mkdir()
-    tarball = third_party / f"libsndfile-{sndfile_tag}-src.tar.gz"
+    tarball = out_root / _sndfile_src_asset(sndfile_tag)
+    if tarball.exists():
+        tarball.unlink()
 
     def _skip_git(info):
         return None if ".git" in Path(info.name).parts else info
 
     with tarfile.open(tarball, "w:gz") as tf:
         tf.add(sndfile, arcname=f"libsndfile-{sndfile_tag}", filter=_skip_git)
-    print(f"Added licenses/ and third_party/{tarball.name}.")
+    print(f"Added licenses/; libsndfile source written to {tarball.name}.")
+    return tarball
+
+
+def _sndfile_src_asset(sndfile_tag):
+    """File name of the libsndfile source release asset (#1187)."""
+    return f"libsndfile-{sndfile_tag}-src.tar.gz"
+
+
+def _find_llvm_strip(given):
+    """Resolve the llvm-strip that strips the Android libyse.so files (#1187):
+    --strip-tool if given, else an NDK's under $ANDROID_NDK_HOME /
+    $ANDROID_NDK_ROOT / $ANDROID_NDK, else llvm-strip on PATH. Exits when none
+    is found: an Android archive never ships unstripped libraries."""
+    if given:
+        tool = Path(given)
+        if not tool.is_file():
+            print(f"error: --strip-tool {tool} not found.")
+            sys.exit(1)
+        return tool
+    exe = "llvm-strip.exe" if IS_WINDOWS else "llvm-strip"
+    for var in ("ANDROID_NDK_HOME", "ANDROID_NDK_ROOT", "ANDROID_NDK"):
+        ndk = os.environ.get(var)
+        if not ndk:
+            continue
+        hits = sorted(Path(ndk).glob(f"toolchains/llvm/prebuilt/*/bin/{exe}"))
+        if hits:
+            return hits[0]
+    on_path = shutil.which("llvm-strip")
+    if on_path:
+        return Path(on_path)
+    print("error: llvm-strip not found. Pass --strip-tool <ndk>/toolchains/llvm/"
+          "prebuilt/<host>/bin/llvm-strip or set ANDROID_NDK_HOME.")
+    sys.exit(1)
 
 
 def cmd_package(args):
@@ -1538,6 +1643,7 @@ def cmd_package(args):
             print(f"error: no per-ABI libyse.so found under {libs_root}.")
             sys.exit(1)
         print(f"Including ABIs: {', '.join(sorted(abi_libs))}")
+        strip_tool = _find_llvm_strip(args.strip_tool)
     else:
         print(f"error: unknown platform {platform_name!r}.")
         sys.exit(1)
@@ -1556,16 +1662,32 @@ def cmd_package(args):
     stage.mkdir(parents=True)
 
     # Copy headers — every .hpp under YseEngine/, preserving subdirectory layout.
+    # The C API's *_internal.hpp files are implementation details of the
+    # c_api/ translation units, not part of any public contract (#1184).
     src_engine = ROOT / "YseEngine"
     include_root = stage / "include"
     header_count = 0
     for hpp in sorted(src_engine.rglob("*.hpp")):
+        if hpp.name.endswith("_internal.hpp"):
+            continue
         rel = hpp.relative_to(src_engine)
         target = include_root / rel
         target.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(hpp, target)
         header_count += 1
     print(f"Copied {header_count} header(s) into include/.")
+
+    # Public C API headers -> include/yse_c/, so a binding can generate its
+    # FFI from the archive alone (#1184). Consumers include "yse_c/yse_all.h".
+    c_api_src = src_engine / "c_api" / "include" / "yse_c"
+    c_headers = sorted(c_api_src.glob("*.h"))
+    if not c_headers:
+        print(f"error: no C API headers found in {c_api_src}.")
+        sys.exit(1)
+    (include_root / "yse_c").mkdir(parents=True, exist_ok=True)
+    for h in c_headers:
+        shutil.copy2(h, include_root / "yse_c" / h.name)
+    print(f"Copied {len(c_headers)} C API header(s) into include/yse_c/.")
 
     # Copy the library + (Windows only) bundled runtime DLLs.
     bundled = []
@@ -1603,14 +1725,29 @@ def cmd_package(args):
         print(f"Bundled {len(bundled)} runtime DLL(s) into bin/.")
     elif platform_name == "android":
         # JNI-convention lib/<abi>/libyse.so layout. Apps can drop the lib
-        # tree straight into src/main/jniLibs/.
+        # tree straight into src/main/jniLibs/. The archive ships stripped
+        # libraries (--strip-unneeded, as the Android Gradle plugin strips
+        # them); the unstripped ones, with full debug info for symbolication,
+        # go into a separate -symbols archive with the same layout (#1187).
+        # Stripping keeps the GNU build-id note, so the two match by build-id.
         out_lib = stage / "lib"
         out_lib.mkdir()
+        symbols_stage = out_root / f"{pkg_name}-symbols"
+        if symbols_stage.exists():
+            shutil.rmtree(symbols_stage)
         for abi, so in abi_libs.items():
             abi_dir = out_lib / abi
             abi_dir.mkdir()
-            shutil.copy2(so, abi_dir / "libyse.so")
-            print(f"Copied lib/{abi}/libyse.so.")
+            sym_dir = symbols_stage / "lib" / abi
+            sym_dir.mkdir(parents=True)
+            shutil.copy2(so, sym_dir / "libyse.so")
+            stripped = abi_dir / "libyse.so"
+            subprocess.run(
+                [str(strip_tool), "--strip-unneeded", "-o", str(stripped), str(so)],
+                check=True,
+            )
+            print(f"Stripped lib/{abi}/libyse.so: {so.stat().st_size // 1024} KiB -> "
+                  f"{stripped.stat().st_size // 1024} KiB (unstripped copy in symbols archive).")
     else:  # linux
         out_lib = stage / "lib"
         out_lib.mkdir()
@@ -1633,14 +1770,23 @@ def cmd_package(args):
     if platform_name == "windows":
         _add_windows_license_files(stage, bundled, mingw_prefix,
                                    out_root / "_third_party" / "msys2")
+    sndfile_src = None
     if android_trees is not None:
-        _add_android_license_files(stage, android_trees)
+        sndfile_src = _add_android_license_files(stage, android_trees, out_root)
 
     # Generated README.md
     (stage / "README.md").write_text(
         _make_release_readme(version, platform_name, bundled),
         encoding="utf-8",
     )
+    if platform_name == "android":
+        # The symbols archive is a binary distribution of the same libraries,
+        # so it carries the same license texts and NOTICE.
+        shutil.copy2(stage / "LICENSE.md", symbols_stage / "LICENSE.md")
+        shutil.copy2(stage / "NOTICE", symbols_stage / "NOTICE")
+        shutil.copytree(stage / "licenses", symbols_stage / "licenses")
+        (symbols_stage / "README.md").write_text(
+            _make_android_symbols_readme(version), encoding="utf-8")
 
     # Archive — .zip on Windows, .tar.gz on Linux.
     if platform_name == "windows":
@@ -1660,6 +1806,14 @@ def cmd_package(args):
 
     print(f"\nPackage written to {archive}")
     print(f"Staging dir:       {stage}")
+    if platform_name == "android":
+        symbols_archive = out_root / f"{pkg_name}-symbols.tar.gz"
+        if symbols_archive.exists():
+            symbols_archive.unlink()
+        with tarfile.open(symbols_archive, "w:gz") as tf:
+            tf.add(symbols_stage, arcname=f"{pkg_name}-symbols")
+        print(f"Debug symbols:     {symbols_archive}")
+        print(f"LGPL source:       {sndfile_src}")
 
 
 
@@ -1689,7 +1843,8 @@ def build_parser():
   python yse.py analyze YseEngine/sound.cpp  same, limited to a single file
   python yse.py format             run clang-format on YseEngine/ and Tests/
   python yse.py dump-patcher-meta  regenerate documentation/source/_data/patcher_objects.json
-  python yse.py package            build a release archive in dist/ (used by CI)
+  python yse.py docs               Doxygen + Sphinx -W, the same docs build CI runs
+  python yse.py package          build a release archive in dist/ (used by CI)
   python yse.py package --platform linux    explicit target platform
   python yse.py package --platform android --android-libs <dir>   multi-ABI bundle from CI per-ABI artefacts
   python yse.py release patch --bump-only   on release/vX.Y.Z-prep: bump VERSION + commit (no tag/push)
@@ -1756,6 +1911,14 @@ def build_parser():
              "runs; desktop only)",
     )
     p.add_argument(
+        "--host-audio", action="store_true",
+        help="With --sanitizer tsan: run the tests-tsan-host ctest preset, which "
+             "keeps the host audio server reachable so the device cases drive a "
+             "real stream. tools/tsan/host-audio.supp filters out the "
+             "uninstrumented libasound/libpipewire/libspa (#1219). Device-timing "
+             "assertions are unreliable under TSan on a real stream.",
+    )
+    p.add_argument(
         "--sanitizer", choices=["asan", "tsan"],
         help="Build the test binary under Address- or ThreadSanitizer. asan: on "
              "Linux the tests-asan preset, filtered to the patcher + send/return "
@@ -1763,7 +1926,9 @@ def build_parser():
              "tests-asan-windows preset, which runs the whole suite. tsan: the "
              "tests-tsan preset, which runs the whole ctest set minus "
              "yse_unit_tests and yse_tests_contentpack (the engine-wide race "
-             "gate, #824); Linux/clang only.",
+             "gate, #824). Locally it runs through the tests-tsan-local ctest "
+             "preset, which hides the host audio server so the run matches CI's "
+             "device-less runners (#1219). Linux/clang only.",
     )
     p.set_defaults(func=cmd_test)
 
@@ -1908,6 +2073,24 @@ def build_parser():
     )
     p.set_defaults(func=cmd_dump_patcher_meta)
 
+    # docs
+    p = sub.add_parser(
+        "docs",
+        help="Build the docs exactly as CI does (Doxygen + Sphinx -W)",
+        description=(
+            "Runs `doxygen Doxyfile` and then `sphinx-build -W --keep-going -b "
+            "html source build/html` in documentation/, the same steps as the "
+            "Build (Doxygen + Sphinx) CI job.  Any Doxygen or Sphinx warning "
+            "fails the command, including the conf.py checks on "
+            "documentation/source/_data/patcher_notes/ (unknown, duplicate or "
+            "miscategorised objects, or notes that name Max).  Run it after "
+            "touching documentation/ or any patcher object's metadata or notes.  "
+            "Requires doxygen on PATH (CI pins 1.17.0) and the packages in "
+            "documentation/requirements.txt."
+        ),
+    )
+    p.set_defaults(func=cmd_docs)
+
     # format
     p = sub.add_parser(
         "format",
@@ -1934,6 +2117,10 @@ def build_parser():
             "is drop-in on any Windows machine.  Linux packages do not bundle "
             "deps — consumers install libportaudio2/libsndfile1/librtmidi6 from "
             "their distro package manager.\n\n"
+            "Android packages (multi-ABI, from --android-libs) ship stripped "
+            "libraries; next to the archive they write a -symbols archive with the "
+            "unstripped ones and the LGPL libsndfile source tarball, each its own "
+            "release asset.\n\n"
             "The version is read from YseEngine/system.hpp (`VERSION = \"X.Y.Z\"`)."
         ),
     )
@@ -1969,6 +2156,13 @@ def build_parser():
     p.add_argument(
         "--oboe-src", default=None,
         help="Oboe source tree at the pinned tag (android only; default: clone it)",
+    )
+    # The Android archive ships stripped libraries; the unstripped ones go into
+    # a separate -symbols archive (#1187).
+    p.add_argument(
+        "--strip-tool", default=None,
+        help="llvm-strip used to strip the Android libyse.so files (android only; "
+             "default: from $ANDROID_NDK_HOME/ROOT, else llvm-strip on PATH)",
     )
     p.set_defaults(func=cmd_package)
 

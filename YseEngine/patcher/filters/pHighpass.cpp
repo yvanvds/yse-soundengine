@@ -11,7 +11,7 @@ CONSTRUCT_DSP() {
 
   // out 0: audio output
   ADD_IN_0;
-  REG_BUFFER_IN(SetBuffer);
+  REG_SIGNAL_IN;
 
   ADD_IN_1;
   REG_FLOAT_IN(SetFrequency);
@@ -20,23 +20,15 @@ CONSTRUCT_DSP() {
 
   ADD_PARAM(frequency);
 
-  buffer = nullptr;
   frequency = 0.f;
 
   ADD_DESCRIPTION("Single-pole highpass filter. Attenuates content below the cutoff frequency.");
   ADD_CATEGORY(pCategory::FILTER);
+  ADD_DSP_CLASS(DSP::highPass);
   INLET_DOC(0, "in", "Audio input buffer.", "-1.0 to 1.0");
   INLET_DOC(1, "cutoff", "Cutoff frequency in Hz.", "0-20000 Hz");
   OUTLET_DOC(0, "out", "Filtered audio output.", "-1.0 to 1.0");
   PARAM_DOC("frequency", "0", "Initial cutoff frequency in Hz.", "0-20000 Hz");
-}
-
-RESET() // {
-buffer = nullptr;
-}
-
-BUFFER_IN(SetBuffer) {
-  this->buffer = buffer;
 }
 
 FLOAT_IN(SetFrequency) {
@@ -44,7 +36,8 @@ FLOAT_IN(SetFrequency) {
 }
 
 CALC() {
-  if (buffer == nullptr) return;
+  // Unconnected, the input reads as silence (issue #1036).
+  DSP::buffer& in = inputs[0].Signal(0.f);
   filter.setFrequency(frequency);
-  outputs[0].SendBuffer(&filter(*buffer), thread);
+  outputs[0].SendBuffer(&filter(in), thread);
 }

@@ -382,8 +382,11 @@ void gDictPrint::PostRaw(const char* body, std::size_t bodyLength) {
   char line[YSE::INTERNAL::rtLogQueue::kLineCapacity + 1];
   std::size_t written = 0;
 
-  const char* label = dictName.empty() ? DEFAULT_LABEL : dictName.data();
-  std::size_t labelLength = dictName.empty() ? std::strlen(DEFAULT_LABEL) : dictName.size();
+  // Asked once (#1312): two separate empty() tests let an analyzer take the
+  // default label with the bound name's length and read past the literal.
+  const bool unnamed = dictName.empty();
+  const char* label = unnamed ? DEFAULT_LABEL.data() : dictName.data();
+  std::size_t labelLength = unnamed ? DEFAULT_LABEL.size() : dictName.size();
   if (labelLength > LABEL_CAPACITY) labelLength = LABEL_CAPACITY;
   std::memcpy(line, label, labelLength);
   written = labelLength;
@@ -397,9 +400,14 @@ void gDictPrint::PostRaw(const char* body, std::size_t bodyLength) {
     if (bodyLength > 0) std::memcpy(line + written, body, bodyLength);
     written += bodyLength;
   } else {
-    const std::size_t keep = room - kEllipsisLength;
-    std::memcpy(line + written, body, keep);
-    written += keep;
+    // The kept part of the body ends where the ellipsis starts, a fixed column.
+    // Spelled as that column rather than as `room - kEllipsisLength` (the same
+    // number) so the end of the copy is a constant: an analyzer that loses
+    // `written <= LABEL_CAPACITY + 2` through the subtraction cannot then prove the
+    // copy stays inside `line` (#1312).
+    const std::size_t end = YSE::INTERNAL::rtLogQueue::kLineCapacity - kEllipsisLength;
+    std::memcpy(line + written, body, end - written);
+    written = end;
     line[written++] = '.';
     line[written++] = '.';
     line[written++] = '.';

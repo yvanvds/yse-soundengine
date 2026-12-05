@@ -82,6 +82,11 @@
 #include "genericObjects/gOutlet.h"
 #include "genericObjects/dInlet.h"
 #include "genericObjects/dOutlet.h"
+#include "genericObjects/pMute.h"
+#include "genericObjects/dPoly.h"
+#include "genericObjects/pDspStatus.h"
+#include "genericObjects/pPass.h"
+#include "genericObjects/pBegin.h"
 #include "genericObjects/gFunbuff.h"
 #include "genericObjects/gTable.h"
 #include "genericObjects/gMtr.h"
@@ -114,7 +119,110 @@
 
 #include "generatorObjects/pSine.h"
 #include "generatorObjects/dSaw.h"
+#include "generatorObjects/dRect.h"
+#include "generatorObjects/dTri.h"
+#include "generatorObjects/dClick.h"
+#include "generatorObjects/dKink.h"
+#include "generatorObjects/dOscbank.h"
+#include "generatorObjects/dPhaseShapes.h"
+#include "generatorObjects/dCount.h"
+#include "generatorObjects/dTechno.h"
+#include "generatorObjects/dUpdown.h"
+#include "generatorObjects/dShape.h"
+#include "generatorObjects/dRamp.h"
+#include "generatorObjects/dRate.h"
+#include "generatorObjects/dSubdiv.h"
+#include "generatorObjects/dStepDiv.h"
+#include "generatorObjects/dStepFun.h"
+#include "generatorObjects/dSwing.h"
+#include "generatorObjects/dTwist.h"
+#include "generatorObjects/dSnowfall.h"
+#include "generatorObjects/dTrain.h"
+#include "generatorObjects/dAdsr.h"
+#include "generatorObjects/dCurve.h"
+#include "generatorObjects/dZigzag.h"
+#include "generatorObjects/dSeq.h"
+#include "generatorObjects/dSync.h"
+#include "generatorObjects/dPhasor.h"
+#include "generatorObjects/dCycle.h"
 #include "generatorObjects/dNoise.h"
+#include "generatorObjects/dPink.h"
+#include "generatorObjects/dRand.h"
+#include "generatorObjects/dSig.h"
+
+#include "analysis/dSnapshot.h"
+#include "analysis/dWhere.h"
+#include "analysis/dWhat.h"
+#include "analysis/dStepCounter.h"
+#include "analysis/dChange.h"
+#include "analysis/dEdge.h"
+#include "analysis/dThresh.h"
+#include "analysis/dSpike.h"
+#include "analysis/dZerox.h"
+#include "analysis/dPeakamp.h"
+#include "analysis/dAverage.h"
+#include "analysis/dAvg.h"
+#include "analysis/dMinmax.h"
+#include "analysis/dLoudness.h"
+#include "analysis/dFzero.h"
+#include "analysis/dMeter.h"
+#include "analysis/dLevelmeter.h"
+#include "analysis/dGridmeter.h"
+#include "analysis/dNumber.h"
+#include "analysis/dCapture.h"
+#include "analysis/dScope.h"
+#include "analysis/dSpectroscope.h"
+#include "analysis/dPlot.h"
+#include "delay/dTapin.h"
+#include "delay/dTapout.h"
+#include "delay/dComb.h"
+#include "delay/dTeeth.h"
+#include "delay/dPitchshift.h"
+#include "delay/dRetune.h"
+#include "dynamics/dNormalize.h"
+#include "dynamics/dLimi.h"
+#include "dynamics/dPeaklim.h"
+#include "dynamics/dComp.h"
+#include "dynamics/dMultiband.h"
+#include "dynamics/dGain.h"
+#include "delay/dDelay.h"
+#include "sampling/dBuffer.h"
+#include "sampling/dInfo.h"
+#include "sampling/dPeek.h"
+#include "sampling/dPoke.h"
+#include "sampling/dIndex.h"
+#include "sampling/dTable.h"
+#include "sampling/dLookup.h"
+#include "sampling/dWave.h"
+#include "sampling/dBuffir.h"
+#include "sampling/dStutter.h"
+#include "sampling/dStretch.h"
+#include "sampling/dWaveform.h"
+#include "sampling/dPolybuffer.h"
+#include "sampling/dSfplay.h"
+#include "sampling/dSflist.h"
+#include "sampling/dSfrecord.h"
+#include "sampling/dPlaylist.h"
+#include "sampling/dSfizz.h"
+#include "sampling/dRecord.h"
+#include "sampling/dPlay.h"
+#include "sampling/dGroove.h"
+#include "sampling/dPhaseGroove.h"
+#include "sampling/dSfinfo.h"
+#include "routing/dGate.h"
+#include "routing/dSelector.h"
+#include "routing/dMatrix.h"
+#include "routing/dTypeRoute.h"
+#include "routing/dSend.h"
+#include "routing/dReceive.h"
+#include "spectral/dFft.h"
+#include "spectral/dPfft.h"
+#include "spectral/dVectral.h"
+#include "spectral/dFrameDelta.h"
+#include "spectral/dFrameAverage.h"
+#include "spectral/dFrame.h"
+#include "spectral/dGizmo.h"
+#include "spectral/dFbinshift.h"
 
 #include "guiObjects/gInt.h"
 #include "guiObjects/gFloat.h"
@@ -158,6 +266,22 @@
 #include "math/dClip.h"
 #include "math/dSubstract.h"
 #include "math/dDivide.h"
+#include "math/dReverseSubstract.h"
+#include "math/dReverseDivide.h"
+#include "math/dModulo.h"
+#include "math/dPlusEquals.h"
+#include "math/dDelta.h"
+#include "math/dDegrade.h"
+#include "math/dDownsample.h"
+#include "math/dOverdrive.h"
+#include "math/dPong.h"
+#include "math/dScale.h"
+#include "math/dCompare.h"
+#include "math/dTrig.h"
+#include "math/dSignalMath.h"
+#include "math/dBitwise.h"
+#include "math/dConvert.h"
+#include "math/dPolar.h"
 #include "math/dMultiply.h"
 #include "math/pMidiToFrequency.h"
 #include "math/pFrequencyToMidi.h"
@@ -166,6 +290,29 @@
 #include "filters/pHighpass.h"
 #include "filters/pLowpass.h"
 #include "filters/dVcf.h"
+#include "filters/dSah.h"
+#include "filters/dSash.h"
+#include "filters/dStash.h"
+#include "filters/dOnePole.h"
+#include "filters/dLores.h"
+#include "filters/dReson.h"
+#include "filters/dSvf.h"
+#include "filters/dBiquad.h"
+#include "filters/dAllpass.h"
+#include "filters/dCascade.h"
+#include "filters/dFiltercoeff.h"
+#include "filters/dCross.h"
+#include "filters/dFffb.h"
+#include "filters/dHilbert.h"
+#include "filters/dFreqshift.h"
+#include "filters/dPhaseshift.h"
+#include "filters/dSlide.h"
+#include "filters/dRampsmooth.h"
+#include "filters/dDeltaclip.h"
+#include "filters/gFilterdesign.h"
+#include "filters/gFilterdetail.h"
+#include "filters/dFiltergraph.h"
+#include "filters/dZplane.h"
 
 #include "math/gAdd.h"
 #include "math/gDivide.h"
@@ -312,9 +459,132 @@ pRegistry::pRegistry() {
   // patcherImplementation::CreateObjectUnlocked rather than via this Create().
   Add(OBJ::D_ADC, pAdc::Create);
 
+  // ~dac / ~adc as on/off buttons (issue #1043): built channel-matched by
+  // patcherImplementation::NewObjectUnlocked, like the two above.
+  Add(OBJ::D_EZDAC, pEzdac::Create);
+  Add(OBJ::D_EZADC, pEzadc::Create);
+
+  // DSP status reports (issue #1172).
+  Add(OBJ::D_DSPSTATE, pDspstate::Create);
+  Add(OBJ::D_DSPTIME, pDsptime::Create);
+  Add(OBJ::D_DSPSTRESS, pDspstress::Create);
+
   Add(OBJ::D_SINE, pSine::Create);
   Add(OBJ::D_SAW, dSaw::Create);
+  Add(OBJ::D_RECT, dRect::Create);
+  Add(OBJ::D_TRI, dTri::Create);
+  Add(OBJ::D_PHASOR, dPhasor::Create);
+  Add(OBJ::D_CYCLE, dCycle::Create);
   Add(OBJ::D_NOISE, dNoise::Create);
+  Add(OBJ::D_PINK, dPink::Create);
+  Add(OBJ::D_RAND, dRand::Create);
+  Add(OBJ::D_CLICK, dClick::Create);
+  Add(OBJ::D_KINK, dKink::Create);
+  Add(OBJ::D_OSCBANK, dOscbank::Create);
+  Add(OBJ::D_IOSCBANK, dIoscbank::Create);
+  Add(OBJ::D_TRIANGLE, dTriangle::Create);
+  Add(OBJ::D_TRAPEZOID, dTrapezoid::Create);
+  Add(OBJ::D_COUNT, dCount::Create);
+  Add(OBJ::D_TECHNO, dTechno::Create);
+  Add(OBJ::D_UPDOWN, dUpdown::Create);
+  Add(OBJ::D_SHAPE, dShape::Create);
+  Add(OBJ::D_RAMP, dRamp::Create);
+  Add(OBJ::D_RATE, dRate::Create);
+  Add(OBJ::D_SUBDIV, dSubdiv::Create);
+  Add(OBJ::D_STEPDIV, dStepDiv::Create);
+  Add(OBJ::D_STEPFUN, dStepFun::Create);
+  Add(OBJ::D_SWING, dSwing::Create);
+  Add(OBJ::D_TWIST, dTwist::Create);
+  Add(OBJ::D_SNOWFALL, dSnowfall::Create);
+  Add(OBJ::D_TRAIN, dTrain::Create);
+  Add(OBJ::D_ADSR, dAdsr::Create);
+  Add(OBJ::D_CURVE, dCurve::Create);
+  Add(OBJ::D_ZIGZAG, dZigzag::Create);
+  Add(OBJ::D_SEQ, dSeq::Create);
+  Add(OBJ::D_SYNC, dSync::Create);
+  Add(OBJ::D_SIG, dSig::Create);
+
+  Add(OBJ::D_SNAPSHOT, dSnapshot::Create);
+  Add(OBJ::D_WHERE, dWhere::Create);
+  Add(OBJ::D_WHAT, dWhat::Create);
+  Add(OBJ::D_STEPCOUNTER, dStepCounter::Create);
+  Add(OBJ::D_CHANGE, dChange::Create);
+  Add(OBJ::D_EDGE, dEdge::Create);
+  Add(OBJ::D_THRESH, dThresh::Create);
+  Add(OBJ::D_SPIKE, dSpike::Create);
+  Add(OBJ::D_ZEROX, dZerox::Create);
+  Add(OBJ::D_PEAKAMP, dPeakamp::Create);
+  Add(OBJ::D_AVERAGE, dAverage::Create);
+  Add(OBJ::D_AVG, dAvg::Create);
+  Add(OBJ::D_MINMAX, dMinmax::Create);
+  Add(OBJ::D_LOUDNESS, dLoudness::Create);
+  Add(OBJ::D_FZERO, dFzero::Create);
+  Add(OBJ::D_METER, dMeter::Create);
+  Add(OBJ::D_LEVELMETER, dLevelmeter::Create);
+  Add(OBJ::D_GRIDMETER, dGridmeter::Create);
+  Add(OBJ::D_NUMBER, dNumber::Create);
+  Add(OBJ::D_CAPTURE, dCapture::Create);
+  Add(OBJ::D_SCOPE, dScope::Create);
+  Add(OBJ::D_SPECTROSCOPE, dSpectroscope::Create);
+  Add(OBJ::D_PLOT, dPlot::Create);
+  Add(OBJ::D_TAPIN, dTapin::Create);
+  Add(OBJ::D_TAPOUT, dTapout::Create);
+  Add(OBJ::D_COMB, dComb::Create);
+  Add(OBJ::D_TEETH, dTeeth::Create);
+  Add(OBJ::D_DELAY, dDelay::Create);
+  Add(OBJ::D_PITCHSHIFT, dPitchshift::Create);
+  Add(OBJ::D_RETUNE, dRetune::Create);
+  Add(OBJ::D_NORMALIZE, dNormalize::Create);
+  Add(OBJ::D_LIMI, dLimi::Create);
+  Add(OBJ::D_PEAKLIM, dPeaklim::Create);
+  Add(OBJ::D_COMP, dComp::Create);
+  Add(OBJ::D_MULTIBAND, dMultiband::Create);
+  Add(OBJ::D_GAIN, dGain::Create);
+  Add(OBJ::D_BUFFER, dBuffer::Create);
+  Add(OBJ::D_INFO, dInfo::Create);
+  Add(OBJ::D_PEEK, dPeek::Create);
+  Add(OBJ::D_POKE, dPoke::Create);
+  Add(OBJ::D_INDEX, dIndex::Create);
+  Add(OBJ::D_TABLE, dTable::Create);
+  Add(OBJ::D_LOOKUP, dLookup::Create);
+  Add(OBJ::D_RECORD, dRecord::Create);
+  Add(OBJ::D_PLAY, dPlay::Create);
+  Add(OBJ::D_GROOVE, dGroove::Create);
+  Add(OBJ::D_PHASEGROOVE, dPhaseGroove::Create);
+  Add(OBJ::D_SFINFO, dSfinfo::Create);
+  Add(OBJ::D_WAVE, dWave::Create);
+  Add(OBJ::D_WAVE2D, dWave2d::Create);
+  Add(OBJ::D_BUFFIR, dBuffir::Create);
+  Add(OBJ::D_STUTTER, dStutter::Create);
+  Add(OBJ::D_STRETCH, dStretch::Create);
+  Add(OBJ::D_WAVEFORM, dWaveform::Create);
+  Add(OBJ::D_POLYBUFFER, dPolybuffer::Create);
+  Add(OBJ::D_SFPLAY, dSfplay::Create);
+  Add(OBJ::D_SFLIST, dSflist::Create);
+  Add(OBJ::D_SFRECORD, dSfrecord::Create);
+  Add(OBJ::D_PLAYLIST, dPlaylist::Create);
+  Add(OBJ::D_SFIZZ, dSfizz::Create);
+  Add(OBJ::D_GATE, dGate::Create);
+  Add(OBJ::D_SELECTOR, dSelector::Create);
+  Add(OBJ::D_MATRIX, dMatrix::Create);
+  Add(OBJ::D_TYPEROUTE, dTypeRoute::Create);
+  Add(OBJ::D_SEND, dSend::Create);
+  Add(OBJ::D_RECEIVE, dReceive::Create);
+  Add(OBJ::D_FFT, dFft::Create);
+  Add(OBJ::D_IFFT, dIfft::Create);
+  Add(OBJ::D_PFFT, dPfft::Create);
+  Add(OBJ::D_FFTIN, dFftin::Create);
+  Add(OBJ::D_FFTOUT, dFftout::Create);
+  Add(OBJ::D_FFTINFO, dFftinfo::Create);
+  Add(OBJ::D_VECTRAL, dVectral::Create);
+  Add(OBJ::D_FRAMEDELTA, dFramedelta::Create);
+  Add(OBJ::D_FRAMEACCUM, dFrameaccum::Create);
+  Add(OBJ::D_FRAMEAVERAGE, dFrameaverage::Create);
+  Add(OBJ::D_FRAMESMOOTH, dFramesmooth::Create);
+  Add(OBJ::D_FRAME, dFrame::Create);
+  Add(OBJ::D_FRAMESNAP, dFramesnap::Create);
+  Add(OBJ::D_GIZMO, dGizmo::Create);
+  Add(OBJ::D_FBINSHIFT, dFbinshift::Create);
 
   Add(OBJ::G_SWITCH, gSwitch::Create);
   Add(OBJ::G_GATE, gGate::Create);
@@ -856,6 +1126,17 @@ pRegistry::pRegistry() {
   Add(OBJ::G_OUTLET, gOutlet::Create);
   Add(OBJ::D_INLET, dInlet::Create);
   Add(OBJ::D_OUTLET, dOutlet::Create);
+  // Subpatch DSP enable (issue #1137).
+  Add(OBJ::D_MUTE, pMute::Create);
+  Add(OBJ::D_PASS, pPass::Create);
+  Add(OBJ::D_BEGIN, pBegin::Create);
+  // Voice instancing (issue #1040).
+  Add(OBJ::D_POLY, dPoly::Create);
+  Add(OBJ::G_VOICE_IN, gVoiceIn::Create);
+  Add(OBJ::G_VOICE_OUT, gVoiceOut::Create);
+  Add(OBJ::D_VOICE_IN, dVoiceIn::Create);
+  Add(OBJ::D_VOICE_OUT, dVoiceOut::Create);
+  Add(OBJ::D_THISPOLY, dThisPoly::Create);
 
   // A sparse function: x,y pairs kept sorted by x, with a floor lookup and
   // linear interpolation between the stored points — the store behind every
@@ -899,6 +1180,59 @@ pRegistry::pRegistry() {
   Add(OBJ::D_SUBSTRACT, dSubstract::Create);
   Add(OBJ::D_MULTIPLY, dMultiply::Create);
   Add(OBJ::D_DIVIDE, dDivide::Create);
+  Add(OBJ::D_REVERSESUBSTRACT, dReverseSubstract::Create);
+  Add(OBJ::D_REVERSEDIVIDE, dReverseDivide::Create);
+  Add(OBJ::D_MODULO, dModulo::Create);
+  Add(OBJ::D_PLUSEQUALS, dPlusEquals::Create);
+  Add(OBJ::D_DELTA, dDelta::Create);
+  Add(OBJ::D_DEGRADE, dDegrade::Create);
+  Add(OBJ::D_DOWNSAMPLE, dDownsample::Create);
+  Add(OBJ::D_OVERDRIVE, dOverdrive::Create);
+  Add(OBJ::D_PONG, dPong::Create);
+  Add(OBJ::D_SCALE, dScale::Create);
+  Add(OBJ::D_EQUAL, dEqual::Create);
+  Add(OBJ::D_NOTEQUAL, dNotEqual::Create);
+  Add(OBJ::D_GREATER, dGreater::Create);
+  Add(OBJ::D_GREATEREQUAL, dGreaterEqual::Create);
+  Add(OBJ::D_LESS, dLess::Create);
+  Add(OBJ::D_LESSEQUAL, dLessEqual::Create);
+  Add(OBJ::D_MINIMUM, dMinimum::Create);
+  Add(OBJ::D_MAXIMUM, dMaximum::Create);
+  Add(OBJ::D_COS, dCos::Create);
+  Add(OBJ::D_COSX, dCosx::Create);
+  Add(OBJ::D_SINX, dSinx::Create);
+  Add(OBJ::D_TANX, dTanx::Create);
+  Add(OBJ::D_ACOS, dAcos::Create);
+  Add(OBJ::D_ASIN, dAsin::Create);
+  Add(OBJ::D_ATAN, dAtan::Create);
+  Add(OBJ::D_ATAN2, dAtan2::Create);
+  Add(OBJ::D_COSH, dCosh::Create);
+  Add(OBJ::D_SINH, dSinh::Create);
+  Add(OBJ::D_TANH, dTanh::Create);
+  Add(OBJ::D_ACOSH, dAcosh::Create);
+  Add(OBJ::D_ASINH, dAsinh::Create);
+  Add(OBJ::D_ATANH, dAtanh::Create);
+  Add(OBJ::D_ABS, dAbs::Create);
+  Add(OBJ::D_SQRT, dSqrt::Create);
+  Add(OBJ::D_POW, dPow::Create);
+  Add(OBJ::D_LOG, dLog::Create);
+  Add(OBJ::D_ROUND, dRound::Create);
+  Add(OBJ::D_TRUNC, dTrunc::Create);
+  Add(OBJ::D_BITAND, dBitAnd::Create);
+  Add(OBJ::D_BITOR, dBitOr::Create);
+  Add(OBJ::D_BITXOR, dBitXor::Create);
+  Add(OBJ::D_BITNOT, dBitNot::Create);
+  Add(OBJ::D_BITSHIFT, dBitShift::Create);
+  Add(OBJ::D_BITSAFE, dBitSafe::Create);
+  Add(OBJ::D_MTOF, dMtof::Create);
+  Add(OBJ::D_FTOM, dFtom::Create);
+  Add(OBJ::D_ATODB, dAtoDb::Create);
+  Add(OBJ::D_DBTOA, dDbtoA::Create);
+  Add(OBJ::D_MSTOSAMPS, dMsToSamps::Create);
+  Add(OBJ::D_SAMPSTOMS, dSampsToMs::Create);
+  Add(OBJ::D_CARTOPOL, dCarToPol::Create);
+  Add(OBJ::D_POLTOCAR, dPolToCar::Create);
+  Add(OBJ::D_PHASEWRAP, dPhaseWrap::Create);
   Add(OBJ::D_CLIP, dClip::Create);
 
   // Generic GUI
@@ -1174,6 +1508,29 @@ pRegistry::pRegistry() {
   Add(OBJ::D_BANDPASS, pBandpass::Create);
   Add(OBJ::D_HIGHPASS, pHighpass::Create);
   Add(OBJ::D_VCF, dVcf::Create);
+  Add(OBJ::D_SAH, dSah::Create);
+  Add(OBJ::D_SASH, dSash::Create);
+  Add(OBJ::D_STASH, dStash::Create);
+  Add(OBJ::D_ONEPOLE, dOnePole::Create);
+  Add(OBJ::D_LORES, dLores::Create);
+  Add(OBJ::D_RESON, dReson::Create);
+  Add(OBJ::D_SVF, dSvf::Create);
+  Add(OBJ::D_BIQUAD, dBiquad::Create);
+  Add(OBJ::D_ALLPASS, dAllpass::Create);
+  Add(OBJ::D_CASCADE, dCascade::Create);
+  Add(OBJ::D_FILTERCOEFF, dFiltercoeff::Create);
+  Add(OBJ::D_CROSS, dCross::Create);
+  Add(OBJ::D_FFFB, dFffb::Create);
+  Add(OBJ::D_HILBERT, dHilbert::Create);
+  Add(OBJ::D_FREQSHIFT, dFreqshift::Create);
+  Add(OBJ::D_PHASESHIFT, dPhaseshift::Create);
+  Add(OBJ::D_SLIDE, dSlide::Create);
+  Add(OBJ::D_RAMPSMOOTH, dRampsmooth::Create);
+  Add(OBJ::D_DELTACLIP, dDeltaclip::Create);
+  Add(OBJ::G_FILTERDESIGN, gFilterdesign::Create);
+  Add(OBJ::G_FILTERDETAIL, gFilterdetail::Create);
+  Add(OBJ::D_FILTERGRAPH, dFiltergraph::Create);
+  Add(OBJ::D_ZPLANE, dZplane::Create);
 
   // The MIDI sender family. Unconditional since issue #746: these format
   // bytes onto a list outlet and open nothing, so there is no platform they
@@ -1210,12 +1567,12 @@ pRegistry::pRegistry() {
   // sounding note, so that bend, pressure and controller 74 become per-note —
   // which is why all three of these are ordinary formatters and decoders rather
   // than anything that needs a backend. `.polymidiin`, the fourth object issue
-  // #535 names, is not here: in Max it lives inside a `poly~` and receives that
-  // object's `mpeevent` routing, and this patcher has no `poly~` for it to live
-  // in.
+  // #535 names, waited for `~poly` (#1040): it lives inside a voice and outputs
+  // what the ~poly's `midievent` / `mpeevent` routing gives that voice (#756).
   Add(OBJ::M_MPECONFIG, mMpeConfig::Create);
   Add(OBJ::M_MPEFORMAT, mMpeFormat::Create);
   Add(OBJ::M_MPEPARSE, mMpeParse::Create);
+  Add(OBJ::M_POLYMIDIIN, mPolyMidiIn::Create);
 
 #if YSE_ENABLE_MIDI_DEVICE
   // The one sender that holds a device port, so the one that stays guarded.

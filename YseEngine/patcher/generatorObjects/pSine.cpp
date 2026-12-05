@@ -9,10 +9,9 @@ using namespace YSE::PATCHER;
 
 CONSTRUCT_DSP() {
   frequency = 440.f;
-  freqBuffer = nullptr;
 
   ADD_IN_0;
-  REG_BUFFER_IN(SetFrequencyBuffer);
+  REG_SIGNAL_IN;
   REG_FLOAT_IN(SetFrequency);
 
   ADD_OUT_BUFFER;
@@ -22,27 +21,22 @@ CONSTRUCT_DSP() {
   ADD_DESCRIPTION("Audio-rate sine oscillator. Frequency can be set with a float or modulated with "
                   "a DSP buffer.");
   ADD_CATEGORY(pCategory::OSC);
+  ADD_DSP_CLASS(DSP::sine);
   INLET_DOC(0, "freq", "Oscillator frequency in Hz. Accepts a DSP buffer (FM) or a float.",
             "0-20000 Hz");
   OUTLET_DOC(0, "out", "Sine wave audio output.", "-1.0 to 1.0");
   PARAM_DOC("frequency", "440", "Initial frequency in Hz.", "0-20000 Hz");
 }
 
-RESET() // {
-freqBuffer = nullptr;
-}
-
 FLOAT_IN(SetFrequency) {
   frequency = value;
 }
 
-BUFFER_IN(SetFrequencyBuffer) {
-  freqBuffer = buffer;
-}
-
 CALC() {
-  if (freqBuffer != nullptr) {
-    outputs[0].SendBuffer(&sine(*freqBuffer), thread);
+  // A connected frequency signal wins; unconnected, the float is the constant
+  // and the scalar overload computes it without a buffer (issue #1036).
+  if (!inputs[0].IsConstant()) {
+    outputs[0].SendBuffer(&sine(inputs[0].Signal(frequency)), thread);
   } else {
     DSP::buffer& buffer = sine(frequency);
     outputs[0].SendBuffer(&buffer, thread);

@@ -35,7 +35,11 @@
 #include <doctest/doctest.h>
 
 #include "log.hpp"
+#include "support/log_sink_mutex.hpp"
 
+#include <cstddef>
+#include <mutex>
+#include <new>
 #include <set>
 #include <string>
 #include <thread>
@@ -75,6 +79,54 @@ namespace {
 
   constexpr int kEmitters = 4;
   constexpr int kLinesPerEmitter = 250;
+
+  // A handler whose lock lives wherever the case puts it (#1308).
+  template <typename Mutex> class LockingHandler : public YSE::logHandler {
+  public:
+    explicit LockingHandler(Mutex& lock) : lock_(lock) {}
+    void AddMessage(const std::string& message) override {
+      const std::lock_guard<Mutex> guard(lock_);
+      messages.push_back(message);
+    }
+    std::vector<std::string> messages;
+
+  private:
+    Mutex& lock_;
+  };
+
+  // The two lives of one stack slot in the shared yse_unit_tests process
+  // (#1308), played back to back in one frame, so the reuse is certain rather
+  // than a matter of how deep two test cases' frames happen to be. First an
+  // engine lock that is held while the engine logs (filePlaylist::edit, which
+  // append() holds while a soundFile constructor logs): `slot -> sink`.
+  // Then a test sink's lock on the same bytes, taken inside AddMessage(), so
+  // under the engine's sink mutex: `sink -> slot`. With a plain std::mutex in
+  // the second life, TSan has never seen the first one destroyed, takes both
+  // for one mutex, and reports a lock-order inversion. TestHelpers::LogSinkMutex
+  // keeps its state on the heap, so the second life is a new mutex as far as
+  // TSan is concerned.
+  template <typename SinkMutex> void ReuseOneSlot() {
+    constexpr std::size_t kSlot =
+        sizeof(std::mutex) > sizeof(SinkMutex) ? sizeof(std::mutex) : sizeof(SinkMutex);
+    alignas(std::mutex) alignas(SinkMutex) unsigned char slot[kSlot];
+
+    // The engine's lock, held across a line of log.
+    auto* engineLock = new (slot) std::mutex();
+    engineLock->lock();
+    YSE::Log().sendMessage("1308 logged under an engine lock");
+    engineLock->unlock();
+    engineLock->~mutex();
+
+    // The test sink's lock, in the same bytes.
+    auto* sinkLock = new (slot) SinkMutex();
+    {
+      LockingHandler<SinkMutex> handler(*sinkLock);
+      ScopedSink sink(&handler);
+      YSE::Log().sendMessage("1308 logged into a locking sink");
+      CHECK(handler.messages.size() == 1);
+    }
+    sinkLock->~SinkMutex();
+  }
 
 } // namespace
 
@@ -147,5 +199,12 @@ TEST_SUITE("logsafety") {
     for (const std::string& m : handler.messages) {
       CHECK(m.find("820 swap ") != std::string::npos);
     }
+  }
+
+  TEST_CASE("a test sink's lock does not take on a dead stack mutex's lock order (#1308)") {
+    // Under TSan, a regression here is a lock-order-inversion report and exit
+    // code 66, not a failed CHECK. ReuseOneSlot<std::mutex>() is the unfixed
+    // shape and reports.
+    ReuseOneSlot<TestHelpers::LogSinkMutex>();
   }
 }

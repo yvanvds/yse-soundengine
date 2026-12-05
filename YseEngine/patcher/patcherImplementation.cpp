@@ -11,6 +11,11 @@
 #include "genericObjects/dOutlet.h"
 #include "genericObjects/gInlet.h"
 #include "genericObjects/gOutlet.h"
+#include "genericObjects/gSubpatcher.h"
+#include "routing/dSend.h"
+#include "routing/dReceive.h"
+#include "spectral/dPfft.h"
+#include "genericObjects/dPoly.h"
 #include "pHandle.hpp"
 #include "../utils/json.hpp"
 #include <algorithm>
@@ -22,6 +27,7 @@
 #include <mutex>
 #include <string>
 #include <thread>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 #include "../implementations/logImplementation.h"
@@ -47,6 +53,19 @@ namespace {
   // kinds (Bang/Int/Float), so those paths pass a std::string& without building
   // a temporary. Never read for those kinds.
   const std::string kEmptyList;
+
+  // An object leaving the patch (deleted, replaced by a structural SetParams,
+  // cleared) leaves its named signal bus at once (issue #1136). It is retired,
+  // not freed, so without this a ~send would stay on the bus until the
+  // reclaimer frees it, and a ~receive in this patcher would go on hearing its
+  // last block. Caller holds mtx, as every bind of these objects does.
+  void LeaveSignalBus(pObject* object) {
+    if (strcmp(object->Type(), YSE::OBJ::D_SEND) == 0) {
+      static_cast<dSend*>(object)->Leave();
+    } else if (strcmp(object->Type(), YSE::OBJ::D_RECEIVE) == 0) {
+      static_cast<dReceive*>(object)->Leave();
+    }
+  }
 
   // The patcher whose Calculate() this thread is currently inside, or null
   // (issue #690). This is the thread-identity half of what THREAD used to be
@@ -237,6 +256,7 @@ patcherImplementation::patcherImplementation(int mainOutputs, YSE::patcher* head
   reclaimJobs_[0].sibling = &reclaimJobs_[1];
   reclaimJobs_[1].owner = this;
   reclaimJobs_[1].sibling = &reclaimJobs_[0];
+  signalBusJob_.owner = this;
 }
 
 // The whole scoped address — not just its slot — has to fit the bus's fixed
@@ -279,6 +299,11 @@ void patcherImplementation::SetName(const std::string& requested) {
   // the object's own subscription / binding, so iterating is safe.
   for (auto& x : objects)
     x.second->OnPatcherRenamed();
+  // A ~poly's voices address the same scope (issue #1040).
+  std::vector<pObject*> voices;
+  CollectVoiceObjects(voices);
+  for (pObject* object : voices)
+    object->OnPatcherRenamed();
   mtx.unlock();
 }
 
@@ -304,9 +329,16 @@ patcherImplementation::~patcherImplementation() {
     // the retire lists; wait for both halves of the ping-pong to finish before we
     // free those lists from under them. shuttingDown_ guarantees neither re-arms.
     // These joins are a spin-wait on an atomic flag (INTERNAL::threadPoolJob), not
-    // std::thread::join, so they carry no system_error of their own.
+    // std::thread::join, so they carry no system_error of their own. This
+    // destructor is not always on a control thread: a patcher a sound owns is
+    // freed by the sound manager's delete job on the background pool's one
+    // worker, and there the joins run a still-queued pass themselves rather
+    // than wait for that worker to reach it (issue #1257).
     reclaimJobs_[0].join();
     reclaimJobs_[1].join();
+    // A signal-bus sync (issue #1136) takes mtx and walks the objects; it saw
+    // shuttingDown_ or ran before Clear(), and nothing queues another now.
+    signalBusJob_.join();
     // FreeAllRetired ignores pins, so let a control thread still inside a
     // pinned use (issue #961) — one that looked an object up before Clear()
     // removed it — finish first. Every object's Teardown has run, so nothing
@@ -334,7 +366,26 @@ void patcherImplementation::EnsureFileIO() {
   // Control thread, under mtx (see the header). Idempotent: the first
   // file-capable object to join builds the table and every later one finds it.
   if (fileIO_.load(std::memory_order_acquire) != nullptr) return;
-  fileIO_.store(new fileScheduler(), std::memory_order_release);
+  auto* io = new fileScheduler();
+  // A resolver the host installed before any file-capable object joined
+  // (issue #1255). The scheduler is not published yet, so nothing can be
+  // inside a resolver on its behalf and the grace wait is immediate.
+  io->SetResolver(pathResolver_, resolveTimeoutMs_);
+  fileIO_.store(io, std::memory_order_release);
+}
+
+void patcherImplementation::SetPathResolver(pathResolver* resolver, unsigned int timeoutMs) {
+  fileScheduler* io = nullptr;
+  {
+    const std::lock_guard<std::mutex> lock(mtx);
+    pathResolver_ = resolver;
+    resolveTimeoutMs_ = timeoutMs;
+    io = fileIO_.load(std::memory_order_acquire);
+  }
+  // Outside mtx: the grace wait below waits for a Resolve call in progress on
+  // the background pool, and a resolver that calls back into this patcher
+  // would take mtx. Once built, the scheduler lives as long as the patcher.
+  if (io != nullptr) io->SetResolver(resolver, timeoutMs);
 }
 
 const char* patcherImplementation::Type() const {
@@ -349,8 +400,18 @@ void patcherImplementation::Calculate(YSE::THREAD thread) {
   // of the published GraphState, pinned for the whole block so every send and
   // readiness query the traversal makes resolves against a coherent snapshot.
   const GraphState* g = active_.load(std::memory_order_acquire);
+  // The render load (issue #1172), timed only while a ~dspstress asks for it:
+  // two steady_clock reads per block, the clock the render scheduler and the
+  // device callbacks already read on this thread. No syscall that can block.
+  const bool timed = g != nullptr && g->measureLoad;
+  std::chrono::steady_clock::time_point blockStart;
+  if (timed) blockStart = std::chrono::steady_clock::now();
   audioBlock_.fetch_add(1, std::memory_order_acq_rel);
   currentBlockGraph_.store(g, std::memory_order_release);
+  // The DSP switch (issue #1043), read once after the drains below so a
+  // `start` or `stop` they deliver applies to this block, and a `stop` sent
+  // during the render cannot silence half of it.
+  bool dspOn = false;
 
   // Mark the frame, after the pin so "inside this patcher's Calculate" always
   // implies "this patcher has a snapshot pinned". This is what lets a handler
@@ -399,15 +460,57 @@ void patcherImplementation::Calculate(YSE::THREAD thread) {
     for (unsigned int i = 0; i < g->pollers.size(); i++) {
       g->pollers[i]->Calculate(YSE::T_GUI);
     }
+    dspOn = DspOn();
+    // ~dsptime counts from the first block after the switch comes back on
+    // (issue #1172).
+    if (dspOn && !dspWasOn_) dspTimeMs_.store(0.0, std::memory_order_release);
+    dspWasOn_ = dspOn;
 
-    // invalidate all dsp buffers
-    for (unsigned int i = 0; i < g->objects.size(); i++) {
-      g->objects[i]->ResetDSP();
-    }
+    // While the patcher's DSP is off (issue #1043), the drains above still
+    // run, so a `start` can arrive, but no signal object computes and the
+    // output below stays silent.
+    if (dspOn) {
+      // invalidate all dsp buffers
+      for (unsigned int i = 0; i < g->objects.size(); i++) {
+        g->objects[i]->ResetDSP();
+      }
 
-    // calculate all dsp start points; the push traversal fans out from here
-    for (unsigned int i = 0; i < g->startPoints.size(); i++) {
-      g->startPoints[i]->Calculate(thread);
+      // Render the signal graph in the order compiled at publish time (issue
+      // #1185): each start point, then everything it completes, depth-first, as
+      // the recursive push used to visit them. A buffer arriving during the walk
+      // is stored without computing its object; the walk reaches that object
+      // itself. CalculateIfReady still checks every input, so an object whose
+      // source sent nothing this block is skipped, as it was. A DSP object is
+      // never computed from a T_GUI delivery (inlet::SetBuffer), and the walk
+      // keeps that.
+      {
+        renderOrderScope order;
+        for (const GraphState::renderStep& step : g->renderOrder) {
+          // In a muted subpatcher (issue #1137): no computing, and silence
+          // on its signal outlets so what it feeds still runs.
+          if (g->Muted(step.muteBegin, step.muteEnd)) {
+            step.object->SendSilence(thread);
+          } else if (step.startPoint) {
+            step.object->Calculate(thread);
+          } else if (thread != YSE::T_GUI || !step.object->IsDSPObject()) {
+            step.object->CalculateIfReady(thread);
+          }
+        }
+      }
+      // This block's length at the live sample rate (issue #1172). Single
+      // writer, so a load and a store do.
+      const double blockMs = static_cast<double>(YSE::STANDARD_BUFFERSIZE) * 1000.0 /
+                             static_cast<double>(YSE::SAMPLERATE);
+      dspTimeMs_.store(dspTimeMs_.load(std::memory_order_relaxed) + blockMs,
+                       std::memory_order_release);
+    } // dspOn
+
+    // Then the control messages the signal objects armed while rendering
+    // (issue #1037), now that no signal object is waiting on an input. T_GUI,
+    // like the drains above: a signal object downstream stores the value for
+    // the next block instead of computing this one again.
+    for (unsigned int i = 0; i < g->emitters.size(); i++) {
+      g->emitters[i]->FlushArmedOutlets(YSE::T_GUI);
     }
   }
 
@@ -423,16 +526,38 @@ void patcherImplementation::Calculate(YSE::THREAD thread) {
   // place. Accumulating into the cleared, pre-sized output buffers neither
   // allocates nor depends on ~dac creation order. There is no normalisation:
   // levels add, and keeping them in range is the patch's job.
-  if (g != nullptr) {
+  //
+  // Each inlet goes to the channel its route names (issue #1043): inlet n on
+  // channel n unless arguments or `set` said otherwise. Two inlets on one
+  // channel add too; a route the patcher has no channel for is silent. The
+  // route is one relaxed atomic load.
+  if (g != nullptr && dspOn) {
+    const unsigned int outs = static_cast<unsigned int>(output.size());
     for (unsigned int d = 0; d < g->dacs.size(); d++) {
+      // A ~dac in a muted subpatcher adds nothing (issue #1137), even one
+      // fed straight from outside it.
+      if (g->Muted(g->dacMutes[d].begin, g->dacMutes[d].end)) continue;
       pDac* dac = static_cast<pDac*>(g->dacs[d]);
-      for (unsigned int i = 0; i < output.size(); i++) {
+      const unsigned int inlets = dac->NumRoutes();
+      for (unsigned int i = 0; i < inlets; i++) {
         YSE::DSP::buffer* ptr = dac->GetBuffer(i);
-        if (ptr != nullptr) {
-          output[i] += *ptr;
+        if (ptr == nullptr) continue;
+        const int channel = dac->Route(i);
+        if (channel >= 0 && static_cast<unsigned int>(channel) < outs) {
+          output[static_cast<unsigned int>(channel)] += *ptr;
         }
       }
     }
+  }
+
+  if (timed) {
+    const double elapsedNs =
+        static_cast<double>(std::chrono::duration_cast<std::chrono::nanoseconds>(
+                                std::chrono::steady_clock::now() - blockStart)
+                                .count());
+    const double blockNs = static_cast<double>(YSE::STANDARD_BUFFERSIZE) * 1.0e9 /
+                           static_cast<double>(YSE::SAMPLERATE);
+    renderLoad_.store(static_cast<float>(elapsedNs / blockNs), std::memory_order_relaxed);
   }
 
   // Unpin: nothing on this thread may read this block's snapshot once the
@@ -445,6 +570,12 @@ void patcherImplementation::ResetDSP() {
   for (const auto& any : objects) {
     any.second->ResetDSP();
   }
+  for (const polyInstance& inst : polyInstances_) {
+    for (const std::vector<pObject*>& voice : inst.copies) {
+      for (pObject* object : voice)
+        object->ResetDSP();
+    }
+  }
 }
 
 void patcherImplementation::ProcessAsInsert(MULTICHANNELBUFFER& io) {
@@ -453,9 +584,10 @@ void patcherImplementation::ProcessAsInsert(MULTICHANNELBUFFER& io) {
   // render, then copy the summed ~dac output back over `io`.
   //
   // Channel-count contract between the host buffer and the graph I/O:
-  //   - Input:  ADC channel `ch` is fed io[ch] when ch < io.size(), else it is
-  //             left silent (null) — the graph simply gets no input on that
-  //             channel.
+  //   - Input:  ADC outlet `n` is fed io[ch], ch being the channel its route
+  //             names (n unless arguments or `set` said otherwise, issue
+  //             #1043), when ch < io.size(); else it is left silent (null) —
+  //             the graph simply gets no input on that outlet.
   //   - Output: only the channels the graph produces are written back
   //             (min(io.size(), output.size())). Host channels beyond the
   //             graph's output count pass through unchanged (dry).
@@ -465,11 +597,14 @@ void patcherImplementation::ProcessAsInsert(MULTICHANNELBUFFER& io) {
     for (pObject* obj : g->adcs) {
       pAdc* adc = static_cast<pAdc*>(obj);
       const unsigned int n = adc->NumChannels();
-      for (unsigned int ch = 0; ch < n; ch++) {
+      for (unsigned int out = 0; out < n; out++) {
         // The ADC pointers survive Calculate()'s ResetDSP pass (the ADC has no
-        // inlets to clear), so setting them here — just before the render — is
-        // exactly the ordering the graph traversal expects.
-        adc->SetChannelBuffer(ch, ch < hostChannels ? &io[ch] : nullptr);
+        // signal inlets to clear), so setting them here — just before the
+        // render — is exactly the ordering the graph traversal expects.
+        const int ch = adc->Route(out);
+        adc->SetChannelBuffer(out, ch >= 0 && static_cast<unsigned int>(ch) < hostChannels
+                                       ? &io[static_cast<unsigned int>(ch)]
+                                       : nullptr);
       }
     }
   }
@@ -487,6 +622,68 @@ void patcherImplementation::ProcessAsInsert(MULTICHANNELBUFFER& io) {
 
 bool patcherImplementation::IsSubpatcher(pObject* obj) {
   return obj != nullptr && strcmp(obj->Type(), YSE::OBJ::PATCHER) == 0;
+}
+
+bool patcherImplementation::IsSpectralHost(const pObject* obj) {
+  return obj != nullptr && strcmp(obj->Type(), YSE::OBJ::D_PFFT) == 0;
+}
+
+bool patcherImplementation::IsPolyHost(const pObject* obj) {
+  return obj != nullptr && strcmp(obj->Type(), YSE::OBJ::D_POLY) == 0;
+}
+
+bool patcherImplementation::IsVoiceRoot(const pObject* obj) {
+  return obj != nullptr && strcmp(obj->Type(), polyVoice::TYPE) == 0;
+}
+
+bool patcherImplementation::IsContainer(pObject* obj) {
+  return IsSubpatcher(obj) || IsSpectralHost(obj) || IsPolyHost(obj);
+}
+
+pObject* patcherImplementation::PolyTemplateOf(const pObject* obj) {
+  // A voice copy's containment ends at its voice root, which has no
+  // container; only the objects the user placed reach a ~poly (issue #1040).
+  for (pObject* c = obj->Container(); c != nullptr; c = c->Container()) {
+    if (IsPolyHost(c)) return c;
+  }
+  return nullptr;
+}
+
+pObject* patcherImplementation::DomainOf(const pObject* obj) {
+  for (pObject* c = obj->Container(); c != nullptr; c = c->Container()) {
+    if (IsSpectralHost(c) || IsPolyHost(c) || IsVoiceRoot(c)) return c;
+  }
+  return nullptr;
+}
+
+bool patcherImplementation::PolyNestingRefused(pObject* obj, pObject* container) const {
+  // Caller holds mtx. Refused when the move would put a ~poly (obj, or one
+  // inside it) inside a ~poly or a ~pfft (issue #1040).
+  bool enclosed = false;
+  for (pObject* c = container; c != nullptr; c = c->Container()) {
+    if (IsPolyHost(c) || IsSpectralHost(c)) {
+      enclosed = true;
+      break;
+    }
+  }
+  if (!enclosed) return false;
+  if (IsPolyHost(obj)) return true;
+  for (const auto& any : objects) {
+    if (!IsPolyHost(any.second)) continue;
+    for (pObject* c = any.second->Container(); c != nullptr; c = c->Container()) {
+      if (c == obj) return true;
+    }
+  }
+  return false;
+}
+
+pObject* patcherImplementation::SpectralDomainOf(const pObject* obj) {
+  // The nearest ~pfft around the object (issue #1041). A `patcher` between
+  // the two is only grouping: its contents still run in the ~pfft's frames.
+  for (pObject* c = obj->Container(); c != nullptr; c = c->Container()) {
+    if (IsSpectralHost(c)) return c;
+  }
+  return nullptr;
 }
 
 bool patcherImplementation::ContainmentWouldCycle(pObject* obj, pObject* container) {
@@ -581,7 +778,7 @@ void patcherImplementation::CollectSubtree(YSE::pHandle* root,
   out.push_back(root);
   for (std::size_t frontier = 0; frontier < out.size(); frontier++) {
     pObject* parentObj = out[frontier]->object;
-    if (!IsSubpatcher(parentObj)) continue;
+    if (!IsContainer(parentObj)) continue;
     for (const auto& any : objects) {
       if (any.second->Container() == parentObj) out.push_back(any.first);
     }
@@ -599,14 +796,27 @@ void patcherImplementation::SetObjectContainer(YSE::pHandle* obj, YSE::pHandle* 
   }
   if (container == nullptr) {
     obj->ObjectUnderLock()->SetContainer(nullptr);
+    // The snapshot holds each object's enclosing mute words (issue #1137).
+    RebuildAndPublish();
     return;
   }
   if (objects.find(container) == objects.end()) {
     INTERNAL::LogImpl().emit(E_ERROR, "Patcher: SetContainer target is not in this patcher");
     return;
   }
-  if (!IsSubpatcher(container->ObjectUnderLock())) {
-    INTERNAL::LogImpl().emit(E_ERROR, "Patcher: SetContainer target is not a 'patcher' object");
+  // A `patcher` groups; a `~pfft` runs its contents once per spectral frame
+  // (issue #1041). Nothing else holds objects.
+  if (!IsContainer(container->ObjectUnderLock())) {
+    INTERNAL::LogImpl().emit(
+        E_ERROR, "Patcher: SetContainer target is not a 'patcher', '~pfft' or '~poly' object");
+    return;
+  }
+  // A ~poly copies its voices whole; a ~poly inside one (or inside a ~pfft)
+  // would need copies of copies (issue #1040).
+  if (PolyNestingRefused(obj->ObjectUnderLock(), container->ObjectUnderLock())) {
+    INTERNAL::LogImpl().emit(E_ERROR,
+                             "Patcher: SetContainer refused: a ~poly cannot be put inside a ~poly "
+                             "or a ~pfft");
     return;
   }
   // A subpatcher may not end up inside itself or inside one of its own
@@ -617,6 +827,10 @@ void patcherImplementation::SetObjectContainer(YSE::pHandle* obj, YSE::pHandle* 
     return;
   }
   obj->ObjectUnderLock()->SetContainer(container->ObjectUnderLock());
+  // Containment used to be control-side only. The render now reads which
+  // subpatchers enclose each object from the snapshot, for muting (issue
+  // #1137), so a move publishes like any other structural edit.
+  RebuildAndPublish();
 }
 
 YSE::pHandle* patcherImplementation::GetObjectContainer(YSE::pHandle* obj) {
@@ -722,22 +936,100 @@ void patcherImplementation::ConnectUnlocked(YSE::pHandle* from, int outlet, YSE:
   PATCHER::outlet* out = source->GetOutlet(sourcePin);
   PATCHER::inlet* in = target->GetInlet(targetPin);
   if (out != nullptr && in != nullptr) {
-    // Ask the inlet first: it refuses a second buffer source (and duplicate
-    // edges). Only record the edge on the outlet when the inlet accepted it —
+    // No cord crosses a ~poly's boundary (issue #1040): what is inside is the
+    // definition its voices are copied from and does not run itself, so a
+    // cord to it would carry nothing. The ~poly's own pins and .in / .out /
+    // ~in / ~out inside are what cross over.
+    if (PolyTemplateOf(source) != PolyTemplateOf(target)) {
+      INTERNAL::LogImpl().emit(E_ERROR, "Patcher: connection refused: a cord cannot cross a ~poly "
+                                        "boundary; connect to the ~poly's inlets and outlets, and "
+                                        "use .in / .out / ~in / ~out inside it");
+      return;
+    }
+    // A signal cord into or out of a ~pfft subpatch is refused (issue
+    // #1041): the subpatch runs on frames of bins, the patch around it on
+    // blocks of samples, and its inlets and outlets are what cross over
+    // (~fftin, ~fftout).
+    if (out->Type() == OUT_TYPE::BUFFER && !out->IsLink() && in->AcceptsDSP() &&
+        SpectralDomainOf(source) != SpectralDomainOf(target)) {
+      INTERNAL::LogImpl().emit(E_ERROR, "Patcher: connection refused: a signal cord cannot cross "
+                                        "a ~pfft boundary; connect to the ~pfft's inlets and "
+                                        "outlets, and use ~fftin / ~fftout inside it");
+      return;
+    }
+    // A signal loop is refused here, where the user makes it (issue #1038).
+    // Each object in it would wait for the others to deliver a block first,
+    // so none would ever run, and neither would anything downstream. A loop
+    // is legal only through a link (~tapin -> ~tapout), which reads the past
+    // and holds nothing back. Checking every new cord keeps the signal graph
+    // loop-free, so the traversal needs no check of its own; a saved patch
+    // with a loop loses the cord that closed it, with this message, on load.
+    std::vector<pObject*> loop;
+    if (out->Type() == OUT_TYPE::BUFFER && !out->IsLink() && in->AcceptsDSP() &&
+        SignalPathUnlocked(target, source, loop)) {
+      std::string names;
+      for (pObject* o : loop) {
+        names += std::string(o->Type()) + " #" + std::to_string(o->GetID()) + " -> ";
+      }
+      names += std::string(target->Type()) + " #" + std::to_string(target->GetID());
+      INTERNAL::LogImpl().emit(E_ERROR, "Patcher: connection refused: it would close a signal "
+                                        "loop (" +
+                                            names +
+                                            "). A signal loop needs a delay line: "
+                                            "~tapin -> ~tapout.");
+      return;
+    }
+    // Ask the inlet first: it refuses a duplicate edge and a second link.
+    // Only record the edge on the outlet when the inlet accepted it —
     // a one-sided outlet->inlet edge survives Disconnect/UnwireFromPeers (both
     // clean up from the inlet's records) and gets compiled into every later
     // GraphState, so once the target object is deleted and reclaimed the audio
     // thread reads a freed inlet through the *live* snapshot (issue #237).
     if (target->ConnectInlet(out, targetPin)) {
       source->ConnectOutlet(in, sourcePin);
+    } else if (out->IsLink() && !in->AcceptsLink()) {
+      INTERNAL::LogImpl().emit(E_ERROR, "Patcher: connection refused: a delay-line link only "
+                                        "connects to an inlet that reads the line (the left "
+                                        "inlet of ~tapout)");
     } else {
-      INTERNAL::LogImpl().emit(E_ERROR,
-                               "Patcher: connection refused (duplicate edge or inlet already has "
-                               "a buffer source)");
+      INTERNAL::LogImpl().emit(E_ERROR, "Patcher: connection refused (duplicate edge, or the "
+                                        "inlet already has a delay-line link)");
     }
   } else {
     INTERNAL::LogImpl().emit(E_ERROR, "Patcher: Invalid Connection");
   }
+}
+
+bool patcherImplementation::SignalPathUnlocked(pObject* from, pObject* to,
+                                               std::vector<pObject*>& path) {
+  // Breadth-first over the live signal cords, keeping each object's
+  // predecessor so the loop can be named in the log. Control thread, under
+  // mtx: it may allocate. The predecessor map is only looked up, never
+  // iterated, so address order cannot leak into the result.
+  std::unordered_map<pObject*, pObject*> previous;
+  std::vector<pObject*> frontier{from};
+  previous[from] = nullptr;
+  for (std::size_t next = 0; next < frontier.size(); next++) {
+    pObject* object = frontier[next];
+    if (object == to) {
+      for (pObject* o = to; o != nullptr; o = previous[o])
+        path.push_back(o);
+      std::reverse(path.begin(), path.end());
+      return true;
+    }
+    for (int i = 0; i < object->NumOutputs(); i++) {
+      PATCHER::outlet* out = object->GetOutlet(i);
+      if (out == nullptr || out->Type() != OUT_TYPE::BUFFER || out->IsLink()) continue;
+      for (PATCHER::inlet* in : out->Targets()) {
+        if (!in->AcceptsDSP()) continue;
+        pObject* successor = in->Owner();
+        if (previous.find(successor) != previous.end()) continue;
+        previous[successor] = object;
+        frontier.push_back(successor);
+      }
+    }
+  }
+  return false;
 }
 
 bool patcherImplementation::AcceptsHandlesUnlocked(YSE::pHandle* from, YSE::pHandle* to,
@@ -781,8 +1073,8 @@ void patcherImplementation::Disconnect(YSE::pHandle* from, int outlet, YSE::pHan
   if (!AcceptsHandlesUnlocked(from, to, "Disconnect")) return;
   // Mirror ConnectUnlocked's guard: GetOutlet/GetInlet return null for an
   // out-of-range pin. Passing a null outlet into inlet::Disconnect segfaults
-  // (a disconnected inlet has dspConnection == nullptr, so `dspConnection ==
-  // out` is true and it derefs the null outlet), and an out-of-range inlet
+  // (before #1036 a disconnected inlet had dspConnection == nullptr, so
+  // `dspConnection == out` was true and it derefed the null outlet), and an out-of-range inlet
   // indexes inputs[] out of bounds (issue #235).
   // Same façade resolution Connect does (issue #545), and it has to be here
   // too: the edge that exists is the resolved one, so a Disconnect written
@@ -808,26 +1100,31 @@ void patcherImplementation::Disconnect(YSE::pHandle* from, int outlet, YSE::pHan
   RebuildAndPublish();
 }
 
+pObject* patcherImplementation::NewObjectUnlocked(const std::string& type) const {
+  // The audio I/O objects are built with the patcher's real channel count
+  // rather than the registry's default-channel Create() (issues #167, #1043):
+  // without arguments they have one pin per channel. The registry entries
+  // exist so the types are valid and documented.
+  const int channels = static_cast<int>(output.size());
+  if (type == OBJ::D_DAC) return new pDac(channels);
+  if (type == OBJ::D_ADC) return new pAdc(channels);
+  if (type == OBJ::D_EZDAC) return new pEzdac(channels);
+  if (type == OBJ::D_EZADC) return new pEzadc(channels);
+  return Register().Get(type);
+}
+
 YSE::pHandle* patcherImplementation::CreateObjectUnlocked(const std::string& type,
                                                           const std::string& args) {
   pObject* object = nullptr;
   INTERNAL::LogImpl().emit(E_DEBUG, "Patcher: Trying to create " + type);
 
-  if (type == OBJ::D_DAC) {
-    object = new pDac((int)output.size());
-  } else if (type == OBJ::D_ADC) {
-    // Like the DAC, the ADC is built with the patcher's real channel count
-    // rather than the registry's default-channel Create() (issue #167). The
-    // registry entry exists only so ~adc is a valid, documented type; the
-    // rendered graph always uses this channel-matched instance.
-    object = new pAdc((int)output.size());
-  } else {
+  {
     // SetParams is the step that can throw (std::stoi/std::stof on a malformed
     // token), so the new object stays owned until it has succeeded: a throw
     // frees it (issue #919). Nothing shared has been touched yet — no storage
     // ID, no parent, no handle, no graph ids — so the delete is a complete
     // undo and a failed create leaves the patcher exactly as it was.
-    std::unique_ptr<pObject> staged(Register().Get(type));
+    std::unique_ptr<pObject> staged(NewObjectUnlocked(type));
     if (staged != nullptr) staged->SetParams(args);
     object = staged.release();
   }
@@ -905,6 +1202,15 @@ void patcherImplementation::DeleteObject(YSE::pHandle* handle) {
     stopping.reserve(doomedHandles.size());
     for (YSE::pHandle* h : doomedHandles)
       stopping.push_back(h->ObjectUnderLock());
+    // A ~poly deleted with the subtree takes its voices with it (issue
+    // #1040): they get the same last chance.
+    for (YSE::pHandle* h : doomedHandles) {
+      for (const polyInstance& inst : polyInstances_) {
+        if (inst.host != h->ObjectUnderLock()) continue;
+        for (const std::vector<pObject*>& voice : inst.copies)
+          stopping.insert(stopping.end(), voice.begin(), voice.end());
+      }
+    }
   }
 
   // Teardown pass, before the lock and before anything is unwired (issue #758),
@@ -937,6 +1243,7 @@ void patcherImplementation::DeleteObject(YSE::pHandle* handle) {
     // not free it yet — an in-flight audio block may still walk the retired
     // snapshot that references it. The free is deferred to the reclaimer.
     object->UnwireFromPeers();
+    LeaveSignalBus(object);
     doomed.push_back(object);
   }
   // Capture the id generation these objects' ids belong to *before* a possible
@@ -974,7 +1281,11 @@ void patcherImplementation::SetObjectParams(YSE::pHandle* handle, const std::str
   if (object == nullptr) return;
 
   std::unique_ptr<pObject> staged;
-  if (!object->ParamsNeedRebuild()) staged.reset(Register().Get(object->Type()));
+  // An object inside a ~poly does not run: what a new parameter changes is
+  // its voices, which the rebuild's publish copies again (issue #1040).
+  if (!object->ParamsNeedRebuild() && PolyTemplateOf(object) == nullptr) {
+    staged.reset(Register().Get(object->Type()));
+  }
   if (staged != nullptr) {
     // Scalar-only params: parse `args` into a fresh object of the same type,
     // exactly as a rebuild or a reload would (parse errors throw here, never
@@ -990,9 +1301,10 @@ void patcherImplementation::SetObjectParams(YSE::pHandle* handle, const std::str
     const int count = object->BuildParamPlan(*staged, msg.ops, (int)kParamOpsCap);
     if (count == 0) return; // no parameters: only the stored string changes
     if (count > 0 && object->ParamsAreControlSide()) {
-      // Nothing on the audio thread reads these parameters, so there is no
-      // block boundary to wait for: apply now, under mtx, which is where
-      // every reader of them runs (issue #941). The stores are atomic.
+      // No reader of these parameters needs the block boundary, so there is
+      // nothing to wait for: apply now, under mtx (issue #941). The stores
+      // are atomic. This is also what lets the edit land on a patcher that
+      // is not rendering, where a queued plan would never drain (#1218).
       ApplyParamOps(msg.ops, count);
       return;
     }
@@ -1059,10 +1371,11 @@ void patcherImplementation::ApplyParamOps(const ParamOp* ops, int count) {
 
 void patcherImplementation::ReplaceObjectUnlocked(YSE::pHandle* handle, const std::string& args) {
   pObject* old = handle->ObjectUnderLock();
-  std::unique_ptr<pObject> staged(Register().Get(old->Type()));
+  std::unique_ptr<pObject> staged(NewObjectUnlocked(old->Type()));
   if (staged == nullptr) {
-    // Not registry-built (the DAC) — but the DAC registers no params, so a
-    // re-parse can never legitimately land here. Leave the object untouched.
+    // Every live type is either registered or one of the audio I/O objects,
+    // so a re-parse can never legitimately land here. Leave the object
+    // untouched.
     INTERNAL::LogImpl().emit(E_ERROR, "Patcher: cannot rebuild " + std::string(old->Type()) +
                                           " for a live SetParams; params unchanged");
     return;
@@ -1097,8 +1410,11 @@ void patcherImplementation::ReplaceObjectUnlocked(YSE::pHandle* handle, const st
     for (PATCHER::outlet* src : oldIn->Sources()) {
       if (freshIn->Connect(src)) src->Connect(freshIn);
     }
-    if (PATCHER::outlet* dsp = oldIn->DspSource()) {
+    for (PATCHER::outlet* dsp : oldIn->DspSources()) {
       if (freshIn->Connect(dsp)) dsp->Connect(freshIn);
+    }
+    if (PATCHER::outlet* link = oldIn->LinkSource()) {
+      if (freshIn->Connect(link)) link->Connect(freshIn);
     }
   }
   const int outs = std::min(old->NumOutputs(), fresh->NumOutputs());
@@ -1106,6 +1422,17 @@ void patcherImplementation::ReplaceObjectUnlocked(YSE::pHandle* handle, const st
     PATCHER::outlet* oldOut = old->GetOutlet(o);
     PATCHER::outlet* freshOut = fresh->GetOutlet(o);
     if (oldOut == nullptr || freshOut == nullptr) continue;
+    if (oldOut->IsLink()) {
+      // An inlet holds one link (issue #1038), and the old outlet still holds
+      // it, so hand it over rather than add a second. A copy, because the
+      // Disconnect erases from the list being walked.
+      const std::vector<PATCHER::inlet*> dests = oldOut->Targets();
+      for (PATCHER::inlet* dest : dests) {
+        dest->Disconnect(oldOut);
+        if (dest->Connect(freshOut)) freshOut->Connect(dest);
+      }
+      continue;
+    }
     for (PATCHER::inlet* dest : oldOut->Targets()) {
       if (dest->Connect(freshOut)) freshOut->Connect(dest);
     }
@@ -1116,6 +1443,7 @@ void patcherImplementation::ReplaceObjectUnlocked(YSE::pHandle* handle, const st
   // once the audio thread has provably advanced past every snapshot that
   // could still reference it — exactly like DeleteObject.
   old->UnwireFromPeers();
+  LeaveSignalBus(old);
   objects[handle] = fresh;
   // seq_cst, before the retirement below: a pHandle getter pins and then
   // loads without mtx, and this ordering is what makes the pin cover the old
@@ -1124,10 +1452,9 @@ void patcherImplementation::ReplaceObjectUnlocked(YSE::pHandle* handle, const st
   // Anything that named the old object as its container now names the
   // replacement (issue #545). `CopyStorageIdentity` already moved the object's
   // own containment across; this is the other direction, and it is what stops a
-  // re-parse of a container from orphaning everything inside it. A `patcher`
-  // object registers no parameters, so it cannot reach this path today — the
-  // loop is here so that it stays true if one ever does, rather than as a fix
-  // for something reachable now.
+  // re-parse of a container from orphaning everything inside it: a `patcher`
+  // object's `name` is a string parameter (issue #1260), so renaming a
+  // subpatcher live comes through here.
   for (auto& any : objects) {
     if (any.second->Container() == old) any.second->SetContainer(fresh);
   }
@@ -1253,6 +1580,7 @@ void patcherImplementation::DiscardLoadedUnlocked(const std::vector<YSE::pHandle
     pObject* object = it->second;
     objects.erase(it);
     object->UnwireFromPeers();
+    LeaveSignalBus(object);
     doomed.push_back(object);
     delete h; // handle: never referenced by a GraphState
   }
@@ -1317,6 +1645,9 @@ void patcherImplementation::TeardownObjects() {
     stopping.reserve(objects.size());
     for (const auto& any : objects)
       stopping.push_back(any.second);
+    // A ~poly's voices go with it, and release what they hold the same way
+    // (issue #1040).
+    CollectVoiceObjects(stopping);
   }
   for (pObject* obj : stopping) {
     obj->Teardown(YSE::T_GUI);
@@ -1335,6 +1666,7 @@ void patcherImplementation::Clear() {
   doomed.reserve(objects.size());
   for (auto it = objects.begin(); it != objects.end(); ++it) {
     it->second->UnwireFromPeers();
+    LeaveSignalBus(it->second);
     doomed.push_back(it->second);
     delete it->first; // handle: not referenced by a GraphState
   }
@@ -1351,6 +1683,9 @@ void patcherImplementation::Clear() {
   // recompact it before the empty graph is built so later rebuilds restart from
   // a small id range instead of extending it every Clear (issue #355).
   CompactGraphIdsIfEmpty();
+  // An empty patcher plays: a `stop` from the patch that was here does not
+  // silence the next one loaded into it (issue #1043).
+  SetDspOn(true);
   RebuildAndPublish();
   // Tag the removed objects only after their covering graph has been retired by
   // RebuildAndPublish, so each object's epoch is >= that graph's (see the
@@ -1586,8 +1921,14 @@ void patcherImplementation::BuildParsedGraph(json& j, std::vector<pObject*>& loa
       auto owner = OldIDs.find(stored->get<int>());
       if (self == OldIDs.end() || owner == OldIDs.end()) continue;
       if (self->second == nullptr || owner->second == nullptr) continue;
-      if (!IsSubpatcher(owner->second->ObjectUnderLock())) {
-        INTERNAL::LogImpl().emit(E_ERROR, "Patcher: stored container is not a 'patcher' object");
+      if (!IsContainer(owner->second->ObjectUnderLock())) {
+        INTERNAL::LogImpl().emit(
+            E_ERROR, "Patcher: stored container is not a 'patcher', '~pfft' or '~poly' object");
+        continue;
+      }
+      if (PolyNestingRefused(self->second->ObjectUnderLock(), owner->second->ObjectUnderLock())) {
+        INTERNAL::LogImpl().emit(E_ERROR, "Patcher: stored containment puts a ~poly inside a ~poly "
+                                          "or a ~pfft; object loaded at the top level");
         continue;
       }
       if (ContainmentWouldCycle(self->second->ObjectUnderLock(),
@@ -1656,6 +1997,13 @@ void patcherImplementation::BuildParsedGraph(json& j, std::vector<pObject*>& loa
   // has happened the audio thread can be rendering these objects, so a throw
   // after it must not free them.
   RebuildAndPublish();
+  // A ~poly's contents do not run; its voices, made by that publish, are
+  // what loaded (issue #1040), so they take the loadbang instead.
+  loaded.erase(
+      std::remove_if(loaded.begin(), loaded.end(),
+                     [](const pObject* object) { return PolyTemplateOf(object) != nullptr; }),
+      loaded.end());
+  loaded.insert(loaded.end(), createdVoiceObjects_.begin(), createdVoiceObjects_.end());
 }
 
 // The three enumeration calls take mtx like every edit does (issue #937): an
@@ -1839,11 +2187,17 @@ bool patcherImplementation::DispatchToReceiver(const GraphState* g, ValueKind ki
                                                int intVal, float floatVal,
                                                const std::string& listVal, YSE::THREAD thread) {
   if (g == nullptr) return false;
+  // Every matching .r gets the value, not only the first one in the snapshot
+  // (issue #1239): `.s p` with four `.r p` beside it fires all four, as in Max
+  // and Pd. The walk is over the pinned snapshot, so it neither allocates nor
+  // locks, and a receiver whose cascade sends again only nests another walk.
+  bool matched = false;
   for (pObject* obj : g->objects) {
     if (strcmp(obj->Type(), OBJ::G_RECEIVE) != 0) continue;
     if (obj->DataName() != to) continue;
+    matched = true;
     PATCHER::inlet* in = obj->GetInlet(0);
-    if (in == nullptr) return true; // matched, but nothing to deliver into
+    if (in == nullptr) continue; // matched, but nothing to deliver into
     switch (kind) {
     case ValueKind::Bang:
       in->SetBang(thread);
@@ -1858,9 +2212,8 @@ bool patcherImplementation::DispatchToReceiver(const GraphState* g, ValueKind ki
       in->SetList(listVal, thread);
       break;
     }
-    return true;
   }
-  return false;
+  return matched;
 }
 
 bool patcherImplementation::EnqueueValue(ValueMsg& msg, const std::string& to) {
@@ -2052,43 +2405,843 @@ void patcherImplementation::CompactGraphIdsIfEmpty() {
 YSE::PATCHER::GraphState* patcherImplementation::BuildGraph() {
   GraphState* g = new GraphState();
   g->outletTargets.resize(nextOutletId_);
-  g->inletHasDsp.assign(nextInletId_, 0);
+  g->inletDspSources.assign(nextInletId_, 0);
+  g->inletLinkSources.assign(nextInletId_, nullptr);
   g->outletOwner.assign(nextOutletId_, nullptr);
   g->inletOwner.assign(nextInletId_, nullptr);
+  g->inletSubpatcher.assign(nextInletId_, nullptr);
 
+  // Which ~pfft subpatch each object runs in, null for the top level (issue
+  // #1041). A signal cord only counts within one domain: one between two is
+  // left out of the compiled graph below.
+  //
+  // The objects inside a ~poly are the definition of its voices and do not
+  // run (issue #1040): they are left out of everything below but the owner
+  // tables, which say their pins belong to this snapshot and have no cords
+  // in it, so a send from one (a host pushing a value in) reaches nothing.
+  // The voices' copies take their place, each voice a domain of its own.
+  std::vector<pObject*> live;
+  live.reserve(objects.size());
   for (const auto& any : objects) {
     pObject* object = any.second;
+    if (PolyTemplateOf(object) == nullptr) {
+      live.push_back(object);
+      continue;
+    }
+    for (int i = 0; i < object->NumOutputs(); i++) {
+      PATCHER::outlet* out = object->GetOutlet(i);
+      const int id = out != nullptr ? out->GraphId() : -1;
+      if (id >= 0 && id < nextOutletId_) g->outletOwner[id] = out;
+    }
+    for (int i = 0; i < object->NumInputs(); i++) {
+      PATCHER::inlet* in = object->GetInlet(i);
+      const int id = in != nullptr ? in->GraphId() : -1;
+      if (id >= 0 && id < nextInletId_) g->inletOwner[id] = in;
+    }
+  }
+  CollectVoiceObjects(live);
+
+  std::unordered_map<const pObject*, pObject*> domains;
+  domains.reserve(live.size());
+  for (pObject* object : live) {
+    domains.emplace(object, DomainOf(object));
+  }
+  const auto domainOf = [&domains](const pObject* object) -> pObject* {
+    auto it = domains.find(object);
+    return it == domains.end() ? nullptr : it->second;
+  };
+
+  for (pObject* object : live) {
+    pObject* domain = domainOf(object);
     g->objects.push_back(object);
-    if (object->IsDSPStartPoint()) g->startPoints.push_back(object);
     // Objects driven from outside the patch rather than by an inlet or a DSP
     // edge (issue #529). Collected here so Calculate() never scans for them.
     if (object->WantsBlockPoll()) g->pollers.push_back(object);
-    if (strcmp(object->Type(), YSE::OBJ::D_DAC) == 0) g->dacs.push_back(object);
-    if (strcmp(object->Type(), YSE::OBJ::D_ADC) == 0) g->adcs.push_back(object);
+    if (object->IsDSPObject()) {
+      for (int i = 0; i < object->NumOutputs(); i++) {
+        if (object->GetOutputType(i) != YSE::OUT_TYPE::BUFFER) {
+          g->emitters.push_back(object);
+          break;
+        }
+      }
+    }
+    // ~ezdac / ~ezadc are a pDac / pAdc with a GUI value (issue #1043).
+    const char* type = object->Type();
+    // Only at the top level: a ~pfft subpatch renders bins, not the
+    // patcher's blocks (issue #1041).
+    if (domain == nullptr) {
+      if (strcmp(type, YSE::OBJ::D_DAC) == 0 || strcmp(type, YSE::OBJ::D_EZDAC) == 0)
+        g->dacs.push_back(object);
+      if (strcmp(type, YSE::OBJ::D_ADC) == 0 || strcmp(type, YSE::OBJ::D_EZADC) == 0)
+        g->adcs.push_back(object);
+    }
+    if (strcmp(type, YSE::OBJ::D_DSPSTRESS) == 0) g->measureLoad = true;
 
     for (int i = 0; i < object->NumOutputs(); i++) {
       PATCHER::outlet* out = object->GetOutlet(i);
       if (out == nullptr) continue;
       int id = out->GraphId();
       if (id >= 0 && id < nextOutletId_) {
-        g->outletTargets[id] = out->Targets();
+        // A link is never pushed (issue #1038): the reader finds its source
+        // through inletLinkSources instead.
+        if (!out->IsLink()) {
+          g->outletTargets[id] = out->Targets();
+          // A cord into a ~poly's contents (made before a SetContainer
+          // moved its end inside) carries nothing: they do not run (#1040).
+          auto& all = g->outletTargets[id];
+          all.erase(std::remove_if(all.begin(), all.end(),
+                                   [](const PATCHER::inlet* in) {
+                                     return PolyTemplateOf(in->Owner()) != nullptr;
+                                   }),
+                    all.end());
+          // A signal cord into another domain is not compiled (#1041).
+          if (out->Type() == YSE::OUT_TYPE::BUFFER) {
+            auto& targets = g->outletTargets[id];
+            targets.erase(std::remove_if(targets.begin(), targets.end(),
+                                         [&](const PATCHER::inlet* in) {
+                                           return domainOf(in->Owner()) != domain;
+                                         }),
+                          targets.end());
+          }
+        }
         g->outletOwner[id] = out;
       }
     }
+    // A DSP object with no signal source in its own domain is where that
+    // domain's render starts (IsDSPStartPoint, minus the cords that cross a
+    // ~pfft boundary, issue #1041).
+    bool fed = false;
     for (int i = 0; i < object->NumInputs(); i++) {
       PATCHER::inlet* in = object->GetInlet(i);
       if (in == nullptr) continue;
+      unsigned int sources = 0;
+      for (const PATCHER::outlet* source : in->DspSources()) {
+        if (domainOf(source->Owner()) == domain) sources++;
+      }
+      if (sources > 0) fed = true;
       int id = in->GraphId();
       if (id >= 0 && id < nextInletId_) {
-        g->inletHasDsp[id] = in->HasActiveDSPConnection() ? 1 : 0;
+        g->inletDspSources[id] = sources;
+        if (in->LinkSource() != nullptr) g->inletLinkSources[id] = in->LinkSource()->Owner();
         g->inletOwner[id] = in;
       }
     }
+    if (object->IsDSPObject() && !fed) g->startPoints.push_back(object);
+    // A boundary inlet stands for its subpatcher's pin: what a ~mute cord
+    // ending on it mutes (issue #1137).
+    if (BoundaryIndexOf(object, BoundarySide::INLETS) >= 0 && IsSubpatcher(object->Container())) {
+      for (int i = 0; i < object->NumInputs(); i++) {
+        PATCHER::inlet* in = object->GetInlet(i);
+        const int id = in != nullptr ? in->GraphId() : -1;
+        if (id >= 0 && id < nextInletId_) {
+          g->inletSubpatcher[id] = static_cast<gSubpatcher*>(object->Container());
+        }
+      }
+    }
   }
+  // The voices of every ~poly, in storage-ID order of the ~poly objects
+  // (issue #1040); BuildRenderOrder fills in each voice's render.
+  for (const polyInstance& inst : polyInstances_) {
+    GraphState::polyDomain d;
+    d.host = inst.host;
+    for (std::size_t v = 0; v < inst.roots.size(); v++) {
+      GraphState::polyVoiceDomain voice;
+      voice.root = inst.roots[v];
+      for (pObject* object : inst.copies[v]) {
+        const char* type = object->Type();
+        if (strcmp(type, YSE::OBJ::D_VOICE_IN) == 0) voice.signalInputs.push_back(object);
+        if (strcmp(type, YSE::OBJ::D_VOICE_OUT) == 0) voice.signalOutputs.push_back(object);
+        if (strcmp(type, YSE::OBJ::G_VOICE_IN) == 0) voice.messageInputs.push_back(object);
+        if (object->VoiceEventSink()) voice.sinks.push_back(object);
+      }
+      d.voices.push_back(std::move(voice));
+    }
+    g->poly.push_back(std::move(d));
+  }
+  BuildRenderOrder(*g, domains);
+  BuildMuteChains(*g);
+  // Flush order (issue #1037): storage IDs are fixed for a given patch, the
+  // handle addresses `objects` is keyed by are not. The check below fires on
+  // any sort of pointers; this one compares IDs, never addresses.
+  // NOLINTNEXTLINE(bugprone-nondeterministic-pointer-iteration-order)
+  // Stable: a ~poly's copies carry their template's storage ID and come in
+  // voice order (issue #1040).
+  std::stable_sort(g->emitters.begin(), g->emitters.end(),
+                   [](pObject* a, pObject* b) { return a->GetID() < b->GetID(); });
   return g;
 }
 
+namespace {
+  // A sample-carrying cord: what SetBuffer counts and a loop check follows.
+  bool SignalCord(const YSE::PATCHER::outlet* out) {
+    return out != nullptr && out->Type() == YSE::OUT_TYPE::BUFFER && !out->IsLink();
+  }
+
+  // The name a ~send or ~receive uses now, or null for any other object or
+  // an empty name. Control thread, under mtx (the names are control-side).
+  const std::string* SignalBusName(pObject* object, bool& sends) {
+    const std::string* name = nullptr;
+    if (strcmp(object->Type(), YSE::OBJ::D_SEND) == 0) {
+      sends = true;
+      name = &static_cast<dSend*>(object)->BusName();
+    } else if (strcmp(object->Type(), YSE::OBJ::D_RECEIVE) == 0) {
+      sends = false;
+      name = &static_cast<dReceive*>(object)->BusName();
+    }
+    return name != nullptr && !name->empty() ? name : nullptr;
+  }
+
+  using softEdges = std::unordered_map<const pObject*, std::vector<pObject*>>;
+
+  // Whether `to` can be reached from `from` along signal cords and the soft
+  // edges accepted so far. Breadth-first; the visited set is only looked up,
+  // so address order cannot leak into the answer.
+  bool Reaches(pObject* from, const pObject* to, const softEdges& soft) {
+    std::unordered_map<const pObject*, bool> seen;
+    std::vector<pObject*> frontier{from};
+    seen[from] = true;
+    for (std::size_t next = 0; next < frontier.size(); next++) {
+      pObject* object = frontier[next];
+      if (object == to) return true;
+      const auto visit = [&](pObject* successor) {
+        if (seen.emplace(successor, true).second) frontier.push_back(successor);
+      };
+      for (int i = 0; i < object->NumOutputs(); i++) {
+        const YSE::PATCHER::outlet* out = object->GetOutlet(i);
+        if (!SignalCord(out)) continue;
+        for (YSE::PATCHER::inlet* in : out->Targets()) {
+          if (in->AcceptsDSP()) visit(in->Owner());
+        }
+      }
+      auto it = soft.find(object);
+      if (it != soft.end()) {
+        for (pObject* successor : it->second)
+          visit(successor);
+      }
+    }
+    return false;
+  }
+} // namespace
+
+void patcherImplementation::BuildRenderOrder(
+    GraphState& g, const std::unordered_map<const pObject*, pObject*>& domains) {
+  // Compile the signal traversal (issue #1185). Control thread, under mtx, like
+  // the rest of BuildGraph: the allocations here never reach the audio thread.
+  //
+  // This replays the recursive push the render used to make, without the
+  // recursion: a start point runs, sends each buffer outlet in order to each of
+  // its cords in order, and an object runs the moment the last cord it waits
+  // for has delivered — before the sender's next cord. So an object is emitted
+  // when its last incoming signal cord is visited, and its own cords are
+  // visited next, depth-first, through an explicit stack. Only the cords
+  // SetBuffer counts are counted: a buffer outlet's, not a link's (#1038), to
+  // an inlet that takes a signal. An object a start point never completes is
+  // never emitted, as the push never reached it either.
+  //
+  // Named pairs (issue #1136) add *soft* edges on top: a ~send before every
+  // ~receive of its name, so the receive hears this block. A soft edge holds
+  // the receive back like a cord, but carries nothing: the receive is still a
+  // start point, emitted once its senders are. Pairs are taken in storage-ID
+  // order, and one that would close a loop with the cords and the soft edges
+  // already taken is cut: that receive runs first and hears the previous
+  // block (the rule decided in #1038). Storage IDs and reachability do not
+  // depend on handle addresses, so the cut is the same every time the patch
+  // is loaded.
+  //
+  // Each ~pfft subpatch (issue #1041) is a domain of its own: compiled the
+  // same way from its own start points into GraphState::spectral, never into
+  // renderOrder. Only cords within one domain are followed, as BuildGraph
+  // only compiles those.
+  const auto domainOf = [&domains](const pObject* object) -> pObject* {
+    auto it = domains.find(object);
+    return it == domains.end() ? nullptr : it->second;
+  };
+  // A cord the walk follows: one that carries samples, into a signal inlet,
+  // within one domain.
+  const auto follows = [&domainOf](const pObject* from, const PATCHER::inlet* in) {
+    return in->AcceptsDSP() && domainOf(in->Owner()) == domainOf(from);
+  };
+  std::unordered_map<const pObject*, unsigned int> cords;
+  cords.reserve(g.objects.size());
+  for (pObject* object : g.objects) {
+    cords.emplace(object, 0U);
+  }
+  for (pObject* object : g.objects) {
+    for (int i = 0; i < object->NumOutputs(); i++) {
+      const PATCHER::outlet* out = object->GetOutlet(i);
+      if (!SignalCord(out)) continue;
+      for (const PATCHER::inlet* in : out->Targets()) {
+        if (!follows(object, in)) continue;
+        auto it = cords.find(in->Owner());
+        if (it != cords.end()) it->second++;
+      }
+    }
+  }
+
+  struct frame {
+    pObject* object;
+    int outlet;
+    std::size_t cord;
+    std::size_t soft;
+  };
+  const auto walk = [&cords, &follows](const std::vector<pObject*>& starts, const softEdges& soft,
+                                       std::vector<GraphState::renderStep>& order) {
+    std::unordered_map<const pObject*, unsigned int> waiting = cords;
+    for (const auto& edges : soft) {
+      for (pObject* receiver : edges.second)
+        waiting[receiver]++;
+    }
+    std::vector<frame> stack;
+    order.reserve(cords.size());
+    const auto emit = [&](pObject* next) {
+      order.push_back({next, cords[next] == 0});
+      stack.push_back({next, 0, 0, 0});
+    };
+    for (pObject* start : starts) {
+      // A start point held back by a soft edge comes when its senders have.
+      if (waiting[start] != 0) continue;
+      emit(start);
+      while (!stack.empty()) {
+        frame& top = stack.back();
+        pObject* next = nullptr;
+        if (top.outlet < top.object->NumOutputs()) {
+          const PATCHER::outlet* out = top.object->GetOutlet(top.outlet);
+          if (!SignalCord(out) || top.cord >= out->Targets().size()) {
+            top.outlet++;
+            top.cord = 0;
+            continue;
+          }
+          const PATCHER::inlet* in = out->Targets()[top.cord++];
+          if (!follows(top.object, in)) continue;
+          next = in->Owner();
+        } else {
+          auto edges = soft.find(top.object);
+          if (edges == soft.end() || top.soft >= edges->second.size()) {
+            stack.pop_back();
+            continue;
+          }
+          next = edges->second[top.soft++];
+        }
+        auto it = waiting.find(next);
+        if (it == waiting.end() || it->second == 0) continue;
+        if (--it->second == 0) emit(next); // invalidates `top`; not read again
+      }
+    }
+  };
+
+  // Each ~pfft's subpatch, from its own start points (issue #1041), in
+  // storage-ID order of the ~pfft objects. Named signal pairs are not ordered
+  // inside one: a ~send there runs once per pass, not once per block.
+  std::vector<pObject*> top;
+  std::vector<pObject*> hosts;
+  for (pObject* start : g.startPoints) {
+    if (domainOf(start) == nullptr) top.push_back(start);
+  }
+  for (pObject* object : g.objects) {
+    if (IsSpectralHost(object)) hosts.push_back(object);
+  }
+  std::sort(hosts.begin(), hosts.end(),
+            [](pObject* a, pObject* b) { return a->GetID() < b->GetID(); });
+  for (pObject* host : hosts) {
+    GraphState::spectralDomain d;
+    d.host = host;
+    std::vector<pObject*> starts;
+    for (pObject* start : g.startPoints) {
+      if (domainOf(start) == host) starts.push_back(start);
+    }
+    walk(starts, softEdges{}, d.renderOrder);
+    for (pObject* object : g.objects) {
+      if (domainOf(object) != host) continue;
+      d.objects.push_back(object);
+      if (strcmp(object->Type(), YSE::OBJ::D_FFTIN) == 0) d.inputs.push_back(object);
+      if (strcmp(object->Type(), YSE::OBJ::D_FFTOUT) == 0) d.outputs.push_back(object);
+    }
+    const auto byId = [](pObject* a, pObject* b) { return a->GetID() < b->GetID(); };
+    std::sort(d.inputs.begin(), d.inputs.end(), byId);
+    std::sort(d.outputs.begin(), d.outputs.end(), byId);
+    BuildSpectralStages(g, d, follows);
+    g.spectral.push_back(std::move(d));
+  }
+
+  // Each voice of each ~poly (issue #1040), from its own start points, like
+  // a ~pfft subpatch. Named signal pairs are not ordered inside one either.
+  for (GraphState::polyDomain& d : g.poly) {
+    for (GraphState::polyVoiceDomain& voice : d.voices) {
+      std::vector<pObject*> starts;
+      for (pObject* start : g.startPoints) {
+        if (domainOf(start) == voice.root) starts.push_back(start);
+      }
+      walk(starts, softEdges{}, voice.renderOrder);
+    }
+  }
+
+  // The order without soft edges, which also says which objects run at all.
+  walk(top, softEdges{}, g.renderOrder);
+
+  // The named pairs among the objects that run. A ~send that never runs has
+  // nothing to order a receive after.
+  struct pair {
+    pObject* sender;
+    pObject* receiver;
+  };
+  std::vector<pObject*> senders;
+  std::vector<pObject*> receivers;
+  for (const GraphState::renderStep& step : g.renderOrder) {
+    bool sends = false;
+    if (SignalBusName(step.object, sends) != nullptr) {
+      (sends ? senders : receivers).push_back(step.object);
+    }
+  }
+  std::vector<pair> pairs;
+  for (pObject* sender : senders) {
+    bool sends = true;
+    const std::string* name = SignalBusName(sender, sends);
+    for (pObject* receiver : receivers) {
+      if (*SignalBusName(receiver, sends) == *name) pairs.push_back({sender, receiver});
+    }
+  }
+  if (pairs.empty()) return;
+  std::sort(pairs.begin(), pairs.end(), [](const pair& a, const pair& b) {
+    if (a.sender->GetID() != b.sender->GetID()) return a.sender->GetID() < b.sender->GetID();
+    return a.receiver->GetID() < b.receiver->GetID();
+  });
+  softEdges soft;
+  for (const pair& p : pairs) {
+    if (!Reaches(p.receiver, p.sender, soft)) soft[p.sender].push_back(p.receiver);
+  }
+  if (soft.empty()) return;
+  g.renderOrder.clear();
+  walk(top, soft, g.renderOrder);
+}
+
+void patcherImplementation::BuildSpectralStages(
+    GraphState& g, GraphState::spectralDomain& d,
+    const std::function<bool(const pObject*, const PATCHER::inlet*)>& follows) {
+  // Cut a ~pfft subpatch's render into stages (issue #1280); see
+  // GraphState::spectralDomain. Control thread, under mtx.
+  //
+  // The walk's order is topological: every object comes after all its
+  // sources. So one pass over it settles each object's stage (a start point
+  // 0, else the largest stage its sources put out in), and the steps of each
+  // stage keep the walk's order: first the emit steps of the frame-wide
+  // objects of the stage before, which are start points, then the stage's
+  // own objects. A cord whose source puts out in an earlier stage than its
+  // target runs in is carried (spectralCarry).
+  const auto wide = [](const pObject* object) { return object->SpectralFrameWide(); };
+  std::unordered_map<const pObject*, std::uint32_t> stage;
+  stage.reserve(d.renderOrder.size());
+  for (const GraphState::renderStep& step : d.renderOrder) {
+    stage.emplace(step.object, 0U);
+  }
+  // The stage an object's cords deliver in.
+  const auto putsOut = [&](const pObject* object) {
+    return stage[object] + (wide(object) ? 1U : 0U);
+  };
+  std::uint32_t last = 0;
+  for (const GraphState::renderStep& step : d.renderOrder) {
+    pObject* object = step.object;
+    last = std::max(last, putsOut(object));
+    for (int i = 0; i < object->NumOutputs(); i++) {
+      const PATCHER::outlet* out = object->GetOutlet(i);
+      if (!SignalCord(out)) continue;
+      for (const PATCHER::inlet* in : out->Targets()) {
+        if (!follows(object, in)) continue;
+        auto it = stage.find(in->Owner());
+        if (it != stage.end()) it->second = std::max(it->second, putsOut(object));
+      }
+    }
+  }
+  if (last == 0) {
+    // No frame-wide object: one stage, the walk as it is.
+    d.stageEnds.assign(1, static_cast<std::uint32_t>(d.renderOrder.size()));
+    d.outputStages.assign(d.outputs.size(), 0U);
+    return;
+  }
+
+  std::vector<GraphState::renderStep> staged;
+  staged.reserve(d.renderOrder.size() * 2);
+  for (std::uint32_t s = 0; s <= last; s++) {
+    for (const GraphState::renderStep& step : d.renderOrder) {
+      if (s > 0 && wide(step.object) && stage[step.object] == s - 1) {
+        GraphState::renderStep emit = step;
+        emit.startPoint = true;
+        emit.emit = true;
+        staged.push_back(emit);
+      }
+    }
+    for (const GraphState::renderStep& step : d.renderOrder) {
+      if (stage[step.object] == s) staged.push_back(step);
+    }
+    d.stageEnds.push_back(static_cast<std::uint32_t>(staged.size()));
+  }
+  d.renderOrder = std::move(staged);
+
+  d.outputStages.reserve(d.outputs.size());
+  for (pObject* object : d.outputs) {
+    auto it = stage.find(object);
+    d.outputStages.push_back(it == stage.end() ? 0U : it->second);
+  }
+
+  // The cords into a later stage than their source delivers in, in walk
+  // order of the source, outlet by outlet, cord by cord.
+  const UInt bins = static_cast<dPfft*>(d.host)->Bins();
+  for (std::size_t k = 0; k < d.renderOrder.size(); k++) {
+    const GraphState::renderStep& step = d.renderOrder[k];
+    // One look per object: at its own step (the consume step of a
+    // frame-wide one), not its emit step.
+    if (step.emit) continue;
+    pObject* object = step.object;
+    const std::uint32_t from = putsOut(object);
+    for (int i = 0; i < object->NumOutputs(); i++) {
+      const PATCHER::outlet* out = object->GetOutlet(i);
+      if (!SignalCord(out)) continue;
+      const int id = out->GraphId();
+      if (id < 0 || id >= static_cast<int>(g.outletTargets.size())) continue;
+      for (PATCHER::inlet* in : out->Targets()) {
+        if (!follows(object, in)) continue;
+        auto it = stage.find(in->Owner());
+        if (it == stage.end() || it->second <= from) continue;
+        auto carry = std::make_shared<spectralCarry>(d.host, in, bins, it->second);
+        auto& targets = g.outletTargets[id];
+        auto at = std::find(targets.begin(), targets.end(), in);
+        if (at == targets.end()) continue;
+        *at = &carry->tap;
+        d.carries.push_back(std::move(carry));
+      }
+    }
+  }
+  std::stable_sort(d.carries.begin(), d.carries.end(),
+                   [](const std::shared_ptr<spectralCarry>& a,
+                      const std::shared_ptr<spectralCarry>& b) { return a->stage < b->stage; });
+}
+
+void patcherImplementation::BuildMuteChains(GraphState& g) {
+  // Each render step and ~dac gets the mute words of the subpatchers around
+  // it, innermost first (issue #1137), so the render tests a few atomics
+  // instead of walking the control-side containment. Control thread, under
+  // mtx; a top-level object gets an empty slice and costs the render nothing.
+  const auto chain = [&g](const pObject* object, std::uint32_t& begin, std::uint32_t& end) {
+    begin = static_cast<std::uint32_t>(g.muteChain.size());
+    for (pObject* c = object->Container(); c != nullptr; c = c->Container()) {
+      if (IsSubpatcher(c)) g.muteChain.push_back(static_cast<gSubpatcher*>(c)->MuteWord());
+      // A ~poly voice's root has the same two bits (issue #1040).
+      if (IsVoiceRoot(c)) g.muteChain.push_back(static_cast<polyVoice*>(c)->MuteWord());
+    }
+    end = static_cast<std::uint32_t>(g.muteChain.size());
+  };
+  for (GraphState::renderStep& step : g.renderOrder) {
+    chain(step.object, step.muteBegin, step.muteEnd);
+  }
+  // A ~pfft subpatch's steps likewise (issue #1041): a `patcher` inside the
+  // subpatch mutes its contents in every pass.
+  for (GraphState::spectralDomain& d : g.spectral) {
+    for (GraphState::renderStep& step : d.renderOrder) {
+      chain(step.object, step.muteBegin, step.muteEnd);
+    }
+  }
+  // And each ~poly voice's (issue #1040).
+  for (GraphState::polyDomain& d : g.poly) {
+    for (GraphState::polyVoiceDomain& voice : d.voices) {
+      for (GraphState::renderStep& step : voice.renderOrder) {
+        chain(step.object, step.muteBegin, step.muteEnd);
+      }
+    }
+  }
+  g.dacMutes.resize(g.dacs.size());
+  for (std::size_t d = 0; d < g.dacs.size(); d++) {
+    chain(g.dacs[d], g.dacMutes[d].begin, g.dacMutes[d].end);
+  }
+}
+
+void patcherImplementation::CollectTemplate(pObject* host, std::vector<pObject*>& out) const {
+  // Caller holds mtx. Breadth-first from the ~poly, each container's direct
+  // contents in storage-ID order, so the same contents always give the same
+  // list (and the same copies, in the same order).
+  out.clear();
+  std::vector<pObject*> containers{host};
+  std::vector<pObject*> inside;
+  for (std::size_t next = 0; next < containers.size(); next++) {
+    inside.clear();
+    for (const auto& any : objects) {
+      if (any.second->Container() == containers[next]) inside.push_back(any.second);
+    }
+    std::sort(inside.begin(), inside.end(),
+              [](pObject* a, pObject* b) { return a->GetID() < b->GetID(); });
+    for (pObject* object : inside) {
+      out.push_back(object);
+      if (IsContainer(object)) containers.push_back(object);
+    }
+  }
+}
+
+void patcherImplementation::CollectVoiceObjects(std::vector<pObject*>& out) const {
+  for (const polyInstance& inst : polyInstances_) {
+    for (const std::vector<pObject*>& voice : inst.copies) {
+      out.insert(out.end(), voice.begin(), voice.end());
+    }
+  }
+}
+
+namespace {
+  // What a ~poly's voices are copied from (issue #1040): for each object of
+  // the template, its type, parameters, container and cords within the
+  // template, by position in the list. Equal strings mean the copies made
+  // last time are still copies of it. The voice count is not in it: a new
+  // count adds or removes voices and keeps the rest (issue #1294).
+  std::string PolyFingerprint(const pObject* host, const std::vector<pObject*>& tmpl) {
+    std::unordered_map<const pObject*, std::size_t> position;
+    position.reserve(tmpl.size());
+    for (std::size_t i = 0; i < tmpl.size(); i++) {
+      position.emplace(tmpl[i], i);
+    }
+    std::string text;
+    for (pObject* object : tmpl) {
+      text += object->Type();
+      text += '\x1f';
+      text += object->GetParams();
+      text += '\x1f';
+      auto container = position.find(object->Container());
+      text += object->Container() == host || container == position.end()
+                  ? std::string("-")
+                  : std::to_string(container->second);
+      for (int o = 0; o < object->NumOutputs(); o++) {
+        const YSE::PATCHER::outlet* out = object->GetOutlet(o);
+        if (out == nullptr) continue;
+        for (YSE::PATCHER::inlet* in : out->Targets()) {
+          auto target = position.find(in->Owner());
+          if (target == position.end()) continue;
+          text += '\x1f';
+          text += std::to_string(o) + ">" + std::to_string(target->second) + "." +
+                  std::to_string(in->GetPosition());
+        }
+      }
+      text += '\n';
+    }
+    return text;
+  }
+} // namespace
+
+void patcherImplementation::RetirePolyInstance(polyInstance& inst,
+                                               std::vector<RetiredObject>& retiring) {
+  // Unwired now, so the next snapshot names none of them; freed by the
+  // reclaimer once no snapshot that did can still be read. No Teardown: a
+  // rebuilt voice is replaced like an object a structural SetParams rebuilds.
+  for (std::vector<pObject*>& voice : inst.copies) {
+    for (pObject* object : voice) {
+      object->UnwireFromPeers();
+      LeaveSignalBus(object);
+      retiring.push_back({object, 0, inst.idGen});
+    }
+  }
+  for (pObject* root : inst.roots) {
+    retiring.push_back({root, 0, inst.idGen});
+  }
+  inst.copies.clear();
+  inst.roots.clear();
+}
+
+void patcherImplementation::TrimPolyInstance(polyInstance& inst, std::size_t voices,
+                                             std::vector<RetiredObject>& retiring) {
+  // The voices from `voices` on go as RetirePolyInstance's do (issue #1294).
+  for (std::size_t v = voices; v < inst.copies.size(); v++) {
+    for (pObject* object : inst.copies[v]) {
+      object->UnwireFromPeers();
+      LeaveSignalBus(object);
+      retiring.push_back({object, 0, inst.idGen});
+    }
+  }
+  for (std::size_t v = voices; v < inst.roots.size(); v++) {
+    retiring.push_back({inst.roots[v], 0, inst.idGen});
+  }
+  if (inst.copies.size() > voices) inst.copies.resize(voices);
+  if (inst.roots.size() > voices) inst.roots.resize(voices);
+}
+
+void patcherImplementation::BuildPolyInstanceUnlocked(polyInstance& inst,
+                                                      const std::vector<pObject*>& tmpl,
+                                                      int voices) {
+  // Caller holds mtx. Each copy is made the way a load makes an object —
+  // created from the registry, given the template's parameters and saved
+  // state, parented, numbered — then wired to the other copies of its voice
+  // the way the template is wired. Nothing is published yet. Voices the
+  // instance already has are kept: only the ones after them are made.
+  auto* host = static_cast<dPoly*>(inst.host);
+  std::unordered_map<const pObject*, pObject*> copyOf;
+  copyOf.reserve(tmpl.size());
+  for (int v = static_cast<int>(inst.roots.size()); v < voices; v++) {
+    auto* root = new polyVoice(host, v + 1);
+    root->SetParent(this);
+    inst.roots.push_back(root);
+    inst.copies.emplace_back();
+    std::vector<pObject*>& copies = inst.copies.back();
+    copies.reserve(tmpl.size());
+    copyOf.clear();
+    for (pObject* object : tmpl) {
+      std::unique_ptr<pObject> staged(NewObjectUnlocked(object->Type()));
+      if (staged == nullptr) continue;
+      try {
+        staged->SetParams(object->GetParams());
+      } catch (...) {
+        continue;
+      }
+      pObject* copy = staged.release();
+      // The template's number, so the copies sort where it would (the
+      // emitters' flush order); copies are never saved or looked up by it.
+      copy->SetStorageID(static_cast<int>(object->GetID()));
+      copy->SetParent(this);
+      nlohmann::json state;
+      if (object->DumpState(state) && !state.is_null()) copy->RestoreState(state);
+      auto container = copyOf.find(object->Container());
+      copy->SetContainer(container != copyOf.end() ? container->second : root);
+      AssignGraphIds(copy);
+      copyOf.emplace(object, copy);
+      copies.push_back(copy);
+    }
+    for (pObject* object : tmpl) {
+      auto from = copyOf.find(object);
+      if (from == copyOf.end()) continue;
+      for (int o = 0; o < object->NumOutputs(); o++) {
+        const PATCHER::outlet* out = object->GetOutlet(o);
+        PATCHER::outlet* copyOut = from->second->GetOutlet(o);
+        if (out == nullptr || copyOut == nullptr) continue;
+        for (PATCHER::inlet* in : out->Targets()) {
+          auto to = copyOf.find(in->Owner());
+          if (to == copyOf.end()) continue;
+          const int pin = in->GetPosition();
+          PATCHER::inlet* copyIn = to->second->GetInlet(pin);
+          if (copyIn == nullptr) continue;
+          if (to->second->ConnectInlet(copyOut, pin)) from->second->ConnectOutlet(copyIn, o);
+        }
+      }
+    }
+    for (pObject* copy : copies) {
+      copy->JoinVoice(root);
+    }
+    createdVoiceObjects_.insert(createdVoiceObjects_.end(), copies.begin(), copies.end());
+  }
+}
+
+void patcherImplementation::SyncPolyVoicesUnlocked(std::vector<RetiredObject>& retiring) {
+  // Caller holds mtx (issue #1040). Linear in the objects inside the ~poly
+  // objects, on the control thread beside a graph rebuild that is linear
+  // anyway; the copies are rebuilt only when their ~poly or what it holds
+  // changed.
+  createdVoiceObjects_.clear();
+  std::vector<pObject*> hosts;
+  for (const auto& any : objects) {
+    if (IsPolyHost(any.second)) hosts.push_back(any.second);
+  }
+  if (hosts.empty() && polyInstances_.empty()) return;
+  std::sort(hosts.begin(), hosts.end(),
+            [](pObject* a, pObject* b) { return a->GetID() < b->GetID(); });
+
+  std::uint64_t generation = 0;
+  {
+    std::scoped_lock rlk(reclaimMtx_);
+    generation = idGeneration_;
+  }
+  std::vector<polyInstance> kept;
+  std::vector<pObject*> tmpl;
+  for (pObject* host : hosts) {
+    CollectTemplate(host, tmpl);
+    auto* poly = static_cast<dPoly*>(host);
+    const int voices = poly->WantedVoices();
+    std::string fingerprint = PolyFingerprint(host, tmpl);
+    auto it = std::find_if(polyInstances_.begin(), polyInstances_.end(),
+                           [host](const polyInstance& inst) { return inst.host == host; });
+    if (it != polyInstances_.end() && it->fingerprint == fingerprint && it->idGen == generation) {
+      // The same contents. A new voice count (the `voices` message, issue
+      // #1294) removes voices from the end or adds new ones after the
+      // others; the voices that stay are untouched, running state and all.
+      const int had = static_cast<int>(it->roots.size());
+      if (voices < had) {
+        TrimPolyInstance(*it, static_cast<std::size_t>(voices), retiring);
+      } else if (voices > had) {
+        poly->ClearVoices(had, voices);
+        BuildPolyInstanceUnlocked(*it, tmpl, voices);
+      }
+      kept.push_back(std::move(*it));
+      polyInstances_.erase(it);
+      continue;
+    }
+    // A rebuilt voice keeps its mute, which is the ~poly's state, not the
+    // copies'.
+    std::vector<bool> muted(static_cast<std::size_t>(voices), false);
+    if (it != polyInstances_.end()) {
+      for (std::size_t v = 0; v < it->roots.size() && v < muted.size(); v++) {
+        muted[v] = static_cast<polyVoice*>(it->roots[v])->Muted();
+      }
+      poly->ClearVoices(static_cast<int>(it->roots.size()), voices);
+      RetirePolyInstance(*it, retiring);
+      polyInstances_.erase(it);
+    }
+    polyInstance inst;
+    inst.host = host;
+    inst.fingerprint = std::move(fingerprint);
+    inst.idGen = generation;
+    BuildPolyInstanceUnlocked(inst, tmpl, voices);
+    for (std::size_t v = 0; v < inst.roots.size(); v++) {
+      static_cast<polyVoice*>(inst.roots[v])->SetMute(muted[v]);
+    }
+    kept.push_back(std::move(inst));
+  }
+  // Whatever is left belongs to a ~poly that is gone.
+  for (polyInstance& gone : polyInstances_) {
+    RetirePolyInstance(gone, retiring);
+  }
+  polyInstances_ = std::move(kept);
+}
+
+void patcherImplementation::RequestSignalBusSync() {
+  // Any thread, the audio callback included: two atomic operations and a
+  // wait-free push onto the background ring.
+  if (shuttingDown_.load(std::memory_order_acquire)) return;
+  if (signalBusSyncRequested_.exchange(true, std::memory_order_acq_rel)) return;
+  INTERNAL::Global().addSlowJob(&signalBusJob_);
+  // An inactive pool drops the job (after System::close()): let the next
+  // request try again rather than wait forever on a flag nothing clears.
+  if (!signalBusJob_.isQueued()) signalBusSyncRequested_.store(false, std::memory_order_release);
+}
+
+void patcherImplementation::SettleSignalBus() {
+  signalBusJob_.join();
+}
+
+void patcherImplementation::RunSignalBusSync() {
+  // Background pool. Cleared first: a request from here on queues the job
+  // again, so a `set` stored after the walk below is never lost.
+  signalBusSyncRequested_.store(false, std::memory_order_release);
+  if (shuttingDown_.load(std::memory_order_acquire)) return;
+  const std::scoped_lock lk(mtx);
+  bool changed = false;
+  std::vector<pObject*> all;
+  all.reserve(objects.size());
+  for (const auto& any : objects)
+    all.push_back(any.second);
+  CollectVoiceObjects(all);
+  for (pObject* object : all) {
+    if (strcmp(object->Type(), YSE::OBJ::D_SEND) == 0) {
+      changed = static_cast<dSend*>(object)->ApplySet() || changed;
+    } else if (strcmp(object->Type(), YSE::OBJ::D_RECEIVE) == 0) {
+      changed = static_cast<dReceive*>(object)->ApplySet() || changed;
+    }
+  }
+  // A ~poly's `voices` message (issue #1294) asks for this sync too: a count
+  // that differs from the voices it has is a rebuild.
+  for (const polyInstance& inst : polyInstances_) {
+    if (static_cast<dPoly*>(inst.host)->WantedVoices() != static_cast<int>(inst.roots.size())) {
+      changed = true;
+    }
+  }
+  // A new name pairs other objects: order them (BuildRenderOrder).
+  if (changed) RebuildAndPublish();
+}
+
 void patcherImplementation::RebuildAndPublish() {
+  // Every ~poly's voices copy its current contents (issue #1040) before the
+  // graph that renders them is built.
+  std::vector<RetiredObject> voicesRetiring;
+  SyncPolyVoicesUnlocked(voicesRetiring);
   GraphState* next = BuildGraph();
   // Only the control thread writes active_ (under mtx), so a relaxed load of
   // the prior pointer is fine; the audio thread reads it with acquire. The
@@ -2096,9 +3249,25 @@ void patcherImplementation::RebuildAndPublish() {
   // graphReadScope's constructor for the ordering argument it completes.
   const GraphState* old = active_.load(std::memory_order_relaxed);
   active_.store(next, std::memory_order_seq_cst);
+  // Each ~poly learns how many voices the graph now has (issue #1294), after
+  // the publish: an allocator that grew before it could put a note in a
+  // voice no snapshot renders yet.
+  for (const polyInstance& inst : polyInstances_) {
+    static_cast<dPoly*>(inst.host)->PublishVoices(static_cast<int>(inst.roots.size()));
+  }
   if (old != nullptr) {
     std::scoped_lock lk(reclaimMtx_);
     retiredGraphs_.emplace_back(old, audioBlock_.load(std::memory_order_acquire));
+  }
+  if (!voicesRetiring.empty()) {
+    // Tagged after the publish that dropped them, as DeleteObject tags its
+    // objects, so no retired graph outlives a copy it points into.
+    std::scoped_lock lk(reclaimMtx_);
+    const std::uint64_t at = audioBlock_.load(std::memory_order_acquire);
+    for (RetiredObject& r : voicesRetiring) {
+      r.epoch = at;
+      retiredObjects_.push_back(r);
+    }
   }
   ScheduleReclaim();
 }

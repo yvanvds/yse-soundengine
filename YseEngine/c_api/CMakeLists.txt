@@ -23,6 +23,21 @@ set(YSE_C_API_SRCS
   yse_device.cpp
   yse_dsp.cpp
   yse_dsp_modules.cpp
+  yse_dsp_processor.cpp
+  yse_dsp_filters.cpp
+  yse_dsp_filter_design.cpp
+  yse_dsp_oscillators.cpp
+  yse_dsp_envelopes.cpp
+  yse_dsp_phasor_toolkit.cpp
+  yse_dsp_operators.cpp
+  yse_dsp_analysis.cpp
+  yse_dsp_delay.cpp
+  yse_dsp_dynamics.cpp
+  yse_dsp_sample_buffer.cpp
+  yse_dsp_sampling.cpp
+  yse_dsp_streaming.cpp
+  yse_dsp_routing.cpp
+  yse_dsp_spectral.cpp
   yse_patcher.cpp
   yse_midi.cpp
   yse_clip.cpp

@@ -27,6 +27,23 @@ set(YSE_SRCS
   dsp/envelope.cpp
   dsp/fileBuffer.cpp
   dsp/filters.cpp
+  dsp/filters/onePole.cpp
+  dsp/filters/lores.cpp
+  dsp/filters/reson.cpp
+  dsp/filters/stateVariableFilter.cpp
+  dsp/filters/allpass.cpp
+  dsp/filters/biquadCascade.cpp
+  dsp/filters/filterCoefficients.cpp
+  dsp/filters/crossover.cpp
+  dsp/filters/filterBank.cpp
+  dsp/filters/phaseShift.cpp
+  dsp/filters/slide.cpp
+  dsp/filters/rampSmooth.cpp
+  dsp/filters/slewLimiter.cpp
+  dsp/filters/filterDesign.cpp
+  dsp/filters/filterResponse.cpp
+  dsp/filters/filterBands.cpp
+  dsp/filters/zPlane.cpp
   dsp/fourier/fft.cpp
   dsp/fourier/mayer.cpp
   dsp/interpolate4.cpp
@@ -47,8 +64,13 @@ set(YSE_SRCS
   dsp/modules/fm/difference.cpp
   dsp/modules/granulator.cpp
   dsp/modules/hilbert.cpp
+  dsp/modules/frequencyShifter.cpp
   dsp/modules/chorus.cpp
   dsp/modules/compressor.cpp
+  dsp/modules/normalize.cpp
+  dsp/dynamics/lookaheadLimiter.cpp
+  dsp/dynamics/multibandCompressor.cpp
+  dsp/dynamics/gainFader.cpp
   dsp/modules/morphingReverb.cpp
   dsp/modules/parametricEQ.cpp
   dsp/modules/phaser.cpp
@@ -69,9 +91,108 @@ set(YSE_SRCS
   dsp/fm/msfa/fm_core.cc
   dsp/fm/msfa/dx7note.cc
   dsp/oscillators.cpp
+  dsp/generators/phasor.cpp
+  dsp/generators/cycle.cpp
+  dsp/generators/pinkNoise.cpp
+  dsp/generators/bandLimitedRandom.cpp
+  dsp/generators/bandLimitedOscillators.cpp
+  dsp/generators/click.cpp
+  dsp/generators/kink.cpp
+  dsp/generators/oscillatorBank.cpp
+  dsp/generators/phaseShapes.cpp
+  dsp/generators/sampleCounter.cpp
+  dsp/generators/techno.cpp
+  dsp/generators/updown.cpp
+  dsp/generators/shapeEnvelope.cpp
+  dsp/generators/triggeredRamp.cpp
+  dsp/generators/phasorRate.cpp
+  dsp/generators/phasorSubdiv.cpp
+  dsp/generators/phasorStepDiv.cpp
+  dsp/generators/phasorSwing.cpp
+  dsp/generators/phasorTwist.cpp
+  dsp/generators/phasorWhat.cpp
+  dsp/generators/phasorWhere.cpp
+  dsp/generators/stepCounter.cpp
+  dsp/generators/stepFunction.cpp
+  dsp/generators/sampleHoldMemory.cpp
+  dsp/generators/signalStash.cpp
+  dsp/generators/snowfall.cpp
+  dsp/generators/pulseTrain.cpp
+  dsp/generators/adsr.cpp
+  dsp/generators/curveSegments.cpp
+  dsp/generators/lineSegments.cpp
+  dsp/generators/zigzag.cpp
+  dsp/generators/eventSequencer.cpp
+  dsp/generators/clockFollower.cpp
+  dsp/generators/beatSpan.cpp
+  dsp/operators/arithmetic.cpp
+  dsp/operators/accumulator.cpp
+  dsp/operators/delta.cpp
+  dsp/operators/degrade.cpp
+  dsp/operators/downsample.cpp
+  dsp/operators/overdrive.cpp
+  dsp/operators/fold.cpp
+  dsp/operators/scale.cpp
+  dsp/analysis/direction.cpp
+  dsp/analysis/edgeDetector.cpp
+  dsp/analysis/schmittTrigger.cpp
+  dsp/analysis/spikeDetector.cpp
+  dsp/analysis/zeroCrossing.cpp
+  dsp/analysis/peakTracker.cpp
+  dsp/analysis/movingAverage.cpp
+  dsp/analysis/minMax.cpp
+  dsp/analysis/loudnessMeter.cpp
+  dsp/analysis/pitchTracker.cpp
+  dsp/analysis/sampleCapture.cpp
+  dsp/analysis/levelMeter.cpp
+  dsp/analysis/scopeCapture.cpp
+  dsp/analysis/spectrumAnalyzer.cpp
+  dsp/analysis/plotData.cpp
+  dsp/operators/compare.cpp
+  dsp/operators/trig.cpp
+  dsp/operators/rounding.cpp
+  dsp/operators/bitwise.cpp
+  dsp/operators/units.cpp
+  dsp/operators/polar.cpp
+  dsp/delay/delayLine.cpp
+  dsp/delay/delayTap.cpp
+  dsp/delay/comb.cpp
+  dsp/delay/sampleDelay.cpp
+  dsp/delay/pitchShifter.cpp
+  dsp/delay/retune.cpp
   dsp/ramp.cpp
   dsp/rawFilters.cpp
   dsp/sample_functions.cpp
+  dsp/sampling/sampleBuffer.cpp
+  dsp/sampling/sampleBufferSet.cpp
+  dsp/sampling/fileStreamPlayer.cpp
+  dsp/sampling/filePlaylist.cpp
+  dsp/sampling/sfzSampler.cpp
+  dsp/sampling/fileRecorder.cpp
+  dsp/sampling/sampleAccess.cpp
+  dsp/sampling/tableLookup.cpp
+  dsp/sampling/transferLookup.cpp
+  dsp/sampling/waveReader.cpp
+  dsp/sampling/firFilter.cpp
+  dsp/sampling/stutter.cpp
+  dsp/sampling/bufferRecorder.cpp
+  dsp/sampling/playerOutputs.cpp
+  dsp/sampling/bufferPlayer.cpp
+  dsp/sampling/groovePlayer.cpp
+  dsp/sampling/timeStretch.cpp
+  dsp/sampling/waveformView.cpp
+  dsp/routing/signalSelector.cpp
+  dsp/routing/mixMatrix.cpp
+  dsp/routing/signalBus.cpp
+  dsp/routing/voiceAllocator.cpp
+  dsp/spectral/streamingFft.cpp
+  dsp/spectral/stft.cpp
+  dsp/spectral/vectral.cpp
+  dsp/spectral/frameDelta.cpp
+  dsp/spectral/frameAverage.cpp
+  dsp/spectral/frameList.cpp
+  dsp/spectral/spectralPitchShift.cpp
+  dsp/spectral/spectralFreqShift.cpp
   dsp/sfzModel.cpp
   dsp/wavetable.cpp
   implementations/listenerImplementation.cpp
@@ -91,6 +212,8 @@ set(YSE_SRCS
   internal/reverbDSP.cpp
   internal/settings.cpp
   internal/thread.cpp
+  # OS-visible thread names (issue #1259).
+  internal/threadName.cpp
   internal/threadPool.cpp
   internal/time.cpp
   internal/underWaterEffect.cpp
@@ -107,13 +230,144 @@ set(YSE_SRCS
   music/scale/scaleImplementation.cpp
   music/scale/scaleInterface.cpp
   music/scale/scaleManager.cpp
+  patcher/analysis/dChange.cpp
+  patcher/analysis/dEdge.cpp
+  patcher/analysis/dSnapshot.cpp
+  patcher/analysis/dStepCounter.cpp
+  patcher/analysis/dThresh.cpp
+  patcher/analysis/dSpike.cpp
+  patcher/analysis/dZerox.cpp
+  patcher/analysis/dPeakamp.cpp
+  patcher/analysis/dAverage.cpp
+  patcher/analysis/dAvg.cpp
+  patcher/analysis/dMinmax.cpp
+  patcher/analysis/dLoudness.cpp
+  patcher/analysis/dFzero.cpp
+  patcher/analysis/dCapture.cpp
+  patcher/analysis/dScope.cpp
+  patcher/analysis/dSpectroscope.cpp
+  patcher/analysis/dPlot.cpp
+  patcher/analysis/dMeter.cpp
+  patcher/analysis/dLevelmeter.cpp
+  patcher/analysis/dGridmeter.cpp
+  patcher/analysis/dNumber.cpp
+  patcher/analysis/dWhat.cpp
+  patcher/analysis/dWhere.cpp
+  patcher/delay/dTapin.cpp
+  patcher/delay/dTapout.cpp
+  patcher/delay/dComb.cpp
+  patcher/delay/dDelay.cpp
+  patcher/delay/dTeeth.cpp
+  patcher/delay/dPitchshift.cpp
+  patcher/delay/dRetune.cpp
+  patcher/dynamics/dNormalize.cpp
+  patcher/dynamics/dLimi.cpp
+  patcher/dynamics/dPeaklim.cpp
+  patcher/dynamics/dComp.cpp
+  patcher/dynamics/dMultiband.cpp
+  patcher/dynamics/dGain.cpp
+  patcher/sampling/bufferBinding.cpp
+  patcher/sampling/bufferMessage.cpp
+  patcher/sampling/dBuffer.cpp
+  patcher/sampling/dPolybuffer.cpp
+  patcher/sampling/dSfplay.cpp
+  patcher/sampling/dSflist.cpp
+  patcher/sampling/dPlaylist.cpp
+  patcher/sampling/dSfizz.cpp
+  patcher/sampling/dSfrecord.cpp
+  patcher/sampling/dInfo.cpp
+  patcher/sampling/dPeek.cpp
+  patcher/sampling/dPoke.cpp
+  patcher/sampling/dIndex.cpp
+  patcher/sampling/dTable.cpp
+  patcher/sampling/dLookup.cpp
+  patcher/sampling/dWave.cpp
+  patcher/sampling/dBuffir.cpp
+  patcher/sampling/dStutter.cpp
+  patcher/sampling/dRecord.cpp
+  patcher/sampling/dPlay.cpp
+  patcher/sampling/dGroove.cpp
+  patcher/sampling/dPhaseGroove.cpp
+  patcher/sampling/dSfinfo.cpp
+  patcher/sampling/dStretch.cpp
+  patcher/sampling/dWaveform.cpp
+  patcher/routing/selectorControl.cpp
+  patcher/routing/dGate.cpp
+  patcher/routing/dSelector.cpp
+  patcher/routing/matrixControl.cpp
+  patcher/routing/dMatrix.cpp
+  patcher/routing/dTypeRoute.cpp
+  patcher/routing/signalBusPort.cpp
+  patcher/spectral/dFft.cpp
+  patcher/spectral/dPfft.cpp
+  patcher/spectral/dVectral.cpp
+  patcher/spectral/dFrameDelta.cpp
+  patcher/spectral/dFrameAverage.cpp
+  patcher/spectral/dFrame.cpp
+  patcher/spectral/dGizmo.cpp
+  patcher/spectral/dFbinshift.cpp
+  patcher/routing/dSend.cpp
+  patcher/routing/dReceive.cpp
   patcher/filters/dVcf.cpp
+  patcher/filters/dSah.cpp
+  patcher/filters/dSash.cpp
+  patcher/filters/dStash.cpp
+  patcher/filters/dOnePole.cpp
+  patcher/filters/dLores.cpp
+  patcher/filters/dReson.cpp
+  patcher/filters/dSvf.cpp
+  patcher/filters/dBiquad.cpp
+  patcher/filters/dAllpass.cpp
+  patcher/filters/dCascade.cpp
+  patcher/filters/dFiltercoeff.cpp
+  patcher/filters/dCross.cpp
+  patcher/filters/dFffb.cpp
+  patcher/filters/dHilbert.cpp
+  patcher/filters/dFreqshift.cpp
+  patcher/filters/dPhaseshift.cpp
+  patcher/filters/dSlide.cpp
+  patcher/filters/dRampsmooth.cpp
+  patcher/filters/dDeltaclip.cpp
+  patcher/filters/gFilterdesign.cpp
+  patcher/filters/gFilterdetail.cpp
+  patcher/filters/dFiltergraph.cpp
+  patcher/filters/dZplane.cpp
   patcher/filters/pBandpass.cpp
   patcher/filters/pHighpass.cpp
   patcher/filters/pLowpass.cpp
   patcher/generatorObjects/dNoise.cpp
+  patcher/generatorObjects/dPink.cpp
+  patcher/generatorObjects/dRand.cpp
   patcher/generatorObjects/dSaw.cpp
+  patcher/generatorObjects/dRect.cpp
+  patcher/generatorObjects/dTri.cpp
+  patcher/generatorObjects/dClick.cpp
+  patcher/generatorObjects/dKink.cpp
+  patcher/generatorObjects/dOscbank.cpp
+  patcher/generatorObjects/oscillatorBankControl.cpp
+  patcher/generatorObjects/dPhaseShapes.cpp
+  patcher/generatorObjects/dCount.cpp
+  patcher/generatorObjects/dTechno.cpp
+  patcher/generatorObjects/dUpdown.cpp
+  patcher/generatorObjects/dShape.cpp
+  patcher/generatorObjects/dRamp.cpp
+  patcher/generatorObjects/dRate.cpp
+  patcher/generatorObjects/dSubdiv.cpp
+  patcher/generatorObjects/dStepDiv.cpp
+  patcher/generatorObjects/dStepFun.cpp
+  patcher/generatorObjects/dSwing.cpp
+  patcher/generatorObjects/dTwist.cpp
+  patcher/generatorObjects/dSnowfall.cpp
+  patcher/generatorObjects/dTrain.cpp
+  patcher/generatorObjects/dAdsr.cpp
+  patcher/generatorObjects/dCurve.cpp
+  patcher/generatorObjects/dZigzag.cpp
+  patcher/generatorObjects/dSeq.cpp
+  patcher/generatorObjects/dSync.cpp
+  patcher/generatorObjects/dPhasor.cpp
+  patcher/generatorObjects/dCycle.cpp
   patcher/generatorObjects/pSine.cpp
+  patcher/generatorObjects/dSig.cpp
   patcher/genericObjects/gAffix.cpp
   patcher/genericObjects/gBag.cpp
   patcher/genericObjects/gBangBang.cpp
@@ -229,8 +483,14 @@ set(YSE_SRCS
   patcher/genericObjects/gIter.cpp
   patcher/genericObjects/gListFunnel.cpp
   patcher/genericObjects/pAdc.cpp
+  patcher/genericObjects/pAudioIO.cpp
+  patcher/genericObjects/pBegin.cpp
   patcher/genericObjects/pDac.cpp
+  patcher/genericObjects/pDspStatus.cpp
   patcher/genericObjects/pLine.cpp
+  patcher/genericObjects/pMute.cpp
+  patcher/genericObjects/dPoly.cpp
+  patcher/genericObjects/pPass.cpp
   patcher/guiObjects/gButton.cpp
   patcher/guiObjects/gDial.cpp
   patcher/guiObjects/gFloat.cpp
@@ -257,6 +517,22 @@ set(YSE_SRCS
   patcher/math/dAdd.cpp
   patcher/math/dClip.cpp
   patcher/math/dDivide.cpp
+  patcher/math/dReverseSubstract.cpp
+  patcher/math/dReverseDivide.cpp
+  patcher/math/dModulo.cpp
+  patcher/math/dPlusEquals.cpp
+  patcher/math/dDelta.cpp
+  patcher/math/dDegrade.cpp
+  patcher/math/dDownsample.cpp
+  patcher/math/dOverdrive.cpp
+  patcher/math/dPong.cpp
+  patcher/math/dScale.cpp
+  patcher/math/dCompare.cpp
+  patcher/math/dTrig.cpp
+  patcher/math/dSignalMath.cpp
+  patcher/math/dBitwise.cpp
+  patcher/math/dConvert.cpp
+  patcher/math/dPolar.cpp
   patcher/math/dMultiply.cpp
   patcher/math/dSubstract.cpp
   patcher/math/gAccum.cpp
@@ -311,6 +587,7 @@ set(YSE_SRCS
   patcher/pRegistry.cpp
   patcher/io/fileScheduler.cpp
   patcher/time/clockBridge.cpp
+  patcher/time/signalClock.cpp
   patcher/time/gClocker.cpp
   patcher/time/gDelay.cpp
   patcher/time/gLine.cpp
@@ -491,13 +768,144 @@ set_source_files_properties(
   patcher/inlet.cpp
   patcher/outlet.cpp
   patcher/parameters.cpp
+  patcher/analysis/dChange.cpp
+  patcher/analysis/dEdge.cpp
+  patcher/analysis/dSnapshot.cpp
+  patcher/analysis/dStepCounter.cpp
+  patcher/analysis/dThresh.cpp
+  patcher/analysis/dSpike.cpp
+  patcher/analysis/dZerox.cpp
+  patcher/analysis/dPeakamp.cpp
+  patcher/analysis/dAverage.cpp
+  patcher/analysis/dAvg.cpp
+  patcher/analysis/dMinmax.cpp
+  patcher/analysis/dLoudness.cpp
+  patcher/analysis/dFzero.cpp
+  patcher/analysis/dCapture.cpp
+  patcher/analysis/dScope.cpp
+  patcher/analysis/dSpectroscope.cpp
+  patcher/analysis/dPlot.cpp
+  patcher/analysis/dMeter.cpp
+  patcher/analysis/dLevelmeter.cpp
+  patcher/analysis/dGridmeter.cpp
+  patcher/analysis/dNumber.cpp
+  patcher/analysis/dWhat.cpp
+  patcher/analysis/dWhere.cpp
+  patcher/delay/dTapin.cpp
+  patcher/delay/dTapout.cpp
+  patcher/delay/dComb.cpp
+  patcher/delay/dDelay.cpp
+  patcher/delay/dTeeth.cpp
+  patcher/delay/dPitchshift.cpp
+  patcher/delay/dRetune.cpp
+  patcher/dynamics/dNormalize.cpp
+  patcher/dynamics/dLimi.cpp
+  patcher/dynamics/dPeaklim.cpp
+  patcher/dynamics/dComp.cpp
+  patcher/dynamics/dMultiband.cpp
+  patcher/dynamics/dGain.cpp
+  patcher/sampling/bufferBinding.cpp
+  patcher/sampling/bufferMessage.cpp
+  patcher/sampling/dBuffer.cpp
+  patcher/sampling/dPolybuffer.cpp
+  patcher/sampling/dSfplay.cpp
+  patcher/sampling/dSflist.cpp
+  patcher/sampling/dPlaylist.cpp
+  patcher/sampling/dSfizz.cpp
+  patcher/sampling/dSfrecord.cpp
+  patcher/sampling/dInfo.cpp
+  patcher/sampling/dPeek.cpp
+  patcher/sampling/dPoke.cpp
+  patcher/sampling/dIndex.cpp
+  patcher/sampling/dTable.cpp
+  patcher/sampling/dLookup.cpp
+  patcher/sampling/dWave.cpp
+  patcher/sampling/dBuffir.cpp
+  patcher/sampling/dStutter.cpp
+  patcher/sampling/dRecord.cpp
+  patcher/sampling/dPlay.cpp
+  patcher/sampling/dGroove.cpp
+  patcher/sampling/dPhaseGroove.cpp
+  patcher/sampling/dSfinfo.cpp
+  patcher/sampling/dStretch.cpp
+  patcher/sampling/dWaveform.cpp
+  patcher/routing/selectorControl.cpp
+  patcher/routing/dGate.cpp
+  patcher/routing/dSelector.cpp
+  patcher/routing/matrixControl.cpp
+  patcher/routing/dMatrix.cpp
+  patcher/routing/dTypeRoute.cpp
+  patcher/routing/signalBusPort.cpp
+  patcher/spectral/dFft.cpp
+  patcher/spectral/dPfft.cpp
+  patcher/spectral/dVectral.cpp
+  patcher/spectral/dFrameDelta.cpp
+  patcher/spectral/dFrameAverage.cpp
+  patcher/spectral/dFrame.cpp
+  patcher/spectral/dGizmo.cpp
+  patcher/spectral/dFbinshift.cpp
+  patcher/routing/dSend.cpp
+  patcher/routing/dReceive.cpp
   patcher/filters/dVcf.cpp
+  patcher/filters/dSah.cpp
+  patcher/filters/dSash.cpp
+  patcher/filters/dStash.cpp
+  patcher/filters/dOnePole.cpp
+  patcher/filters/dLores.cpp
+  patcher/filters/dReson.cpp
+  patcher/filters/dSvf.cpp
+  patcher/filters/dBiquad.cpp
+  patcher/filters/dAllpass.cpp
+  patcher/filters/dCascade.cpp
+  patcher/filters/dFiltercoeff.cpp
+  patcher/filters/dCross.cpp
+  patcher/filters/dFffb.cpp
+  patcher/filters/dHilbert.cpp
+  patcher/filters/dFreqshift.cpp
+  patcher/filters/dPhaseshift.cpp
+  patcher/filters/dSlide.cpp
+  patcher/filters/dRampsmooth.cpp
+  patcher/filters/dDeltaclip.cpp
+  patcher/filters/gFilterdesign.cpp
+  patcher/filters/gFilterdetail.cpp
+  patcher/filters/dFiltergraph.cpp
+  patcher/filters/dZplane.cpp
   patcher/filters/pBandpass.cpp
   patcher/filters/pHighpass.cpp
   patcher/filters/pLowpass.cpp
   patcher/generatorObjects/dNoise.cpp
+  patcher/generatorObjects/dPink.cpp
+  patcher/generatorObjects/dRand.cpp
   patcher/generatorObjects/dSaw.cpp
+  patcher/generatorObjects/dRect.cpp
+  patcher/generatorObjects/dTri.cpp
+  patcher/generatorObjects/dClick.cpp
+  patcher/generatorObjects/dKink.cpp
+  patcher/generatorObjects/dOscbank.cpp
+  patcher/generatorObjects/oscillatorBankControl.cpp
+  patcher/generatorObjects/dPhaseShapes.cpp
+  patcher/generatorObjects/dCount.cpp
+  patcher/generatorObjects/dTechno.cpp
+  patcher/generatorObjects/dUpdown.cpp
+  patcher/generatorObjects/dShape.cpp
+  patcher/generatorObjects/dRamp.cpp
+  patcher/generatorObjects/dRate.cpp
+  patcher/generatorObjects/dSubdiv.cpp
+  patcher/generatorObjects/dStepDiv.cpp
+  patcher/generatorObjects/dStepFun.cpp
+  patcher/generatorObjects/dSwing.cpp
+  patcher/generatorObjects/dTwist.cpp
+  patcher/generatorObjects/dSnowfall.cpp
+  patcher/generatorObjects/dTrain.cpp
+  patcher/generatorObjects/dAdsr.cpp
+  patcher/generatorObjects/dCurve.cpp
+  patcher/generatorObjects/dZigzag.cpp
+  patcher/generatorObjects/dSeq.cpp
+  patcher/generatorObjects/dSync.cpp
+  patcher/generatorObjects/dPhasor.cpp
+  patcher/generatorObjects/dCycle.cpp
   patcher/generatorObjects/pSine.cpp
+  patcher/generatorObjects/dSig.cpp
   patcher/genericObjects/gAffix.cpp
   patcher/genericObjects/gBag.cpp
   patcher/genericObjects/gBangBang.cpp
@@ -601,8 +1009,14 @@ set_source_files_properties(
   patcher/genericObjects/gIter.cpp
   patcher/genericObjects/gListFunnel.cpp
   patcher/genericObjects/pAdc.cpp
+  patcher/genericObjects/pAudioIO.cpp
+  patcher/genericObjects/pBegin.cpp
   patcher/genericObjects/pDac.cpp
+  patcher/genericObjects/pDspStatus.cpp
   patcher/genericObjects/pLine.cpp
+  patcher/genericObjects/pMute.cpp
+  patcher/genericObjects/dPoly.cpp
+  patcher/genericObjects/pPass.cpp
   patcher/guiObjects/gButton.cpp
   patcher/guiObjects/gDial.cpp
   patcher/guiObjects/gFloat.cpp
@@ -628,6 +1042,22 @@ set_source_files_properties(
   patcher/math/dAdd.cpp
   patcher/math/dClip.cpp
   patcher/math/dDivide.cpp
+  patcher/math/dReverseSubstract.cpp
+  patcher/math/dReverseDivide.cpp
+  patcher/math/dModulo.cpp
+  patcher/math/dPlusEquals.cpp
+  patcher/math/dDelta.cpp
+  patcher/math/dDegrade.cpp
+  patcher/math/dDownsample.cpp
+  patcher/math/dOverdrive.cpp
+  patcher/math/dPong.cpp
+  patcher/math/dScale.cpp
+  patcher/math/dCompare.cpp
+  patcher/math/dTrig.cpp
+  patcher/math/dSignalMath.cpp
+  patcher/math/dBitwise.cpp
+  patcher/math/dConvert.cpp
+  patcher/math/dPolar.cpp
   patcher/math/dMultiply.cpp
   patcher/math/dSubstract.cpp
   patcher/math/gAccum.cpp
@@ -701,6 +1131,7 @@ set_source_files_properties(
   patcher/midi/midiPortScanner.cpp
   patcher/io/fileScheduler.cpp
   patcher/time/clockBridge.cpp
+  patcher/time/signalClock.cpp
   patcher/time/gClocker.cpp
   patcher/time/gDelay.cpp
   patcher/time/gLine.cpp

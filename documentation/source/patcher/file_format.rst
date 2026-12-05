@@ -223,9 +223,10 @@ The cord entries are read by counting from 0 up to ``Count``, so the numbers
 must be consecutive.
 
 A cord whose target ID is not in the file is dropped. A cord that the live
-``Connect`` would refuse (an outlet or inlet that does not exist, a second
-signal source on a signal inlet, a duplicate cord) is refused the same way,
-with a log line, and the rest of the patch loads.
+``Connect`` would refuse (an outlet or inlet that does not exist, a duplicate
+cord, a signal cord that would close a loop; see
+:ref:`patcher-signal-loops`) is refused the same way, with a log line, and
+the rest of the patch loads.
 
 Subpatchers
 ~~~~~~~~~~~
@@ -301,6 +302,37 @@ under ``state``. Each one writes nothing when it has nothing to save.
        it still points at the right object after the load renumbers the
        patch.
      - a slot is filled or one is active
+   * - ``.nodes``
+     - ``{"nodes": [{"x": …, "y": …, "radius": …}, …]}``, one entry per
+       node
+     - always
+   * - ``~filtergraph``
+     - ``{"bands": 1, "edited": …, "highlighted": …, "band": [{"mode": …,
+       "frequency": …, "gain": …, "q": …, …}]}``, one entry per band. A band
+       in display mode also has its ``coefficients``.
+     - always
+   * - ``~zplane``
+     - ``{"pconstrain": …, "section": [[a0, a1, a2, b1, b2], …]}``, one
+       array per biquad section
+     - always
+   * - ``~polybuffer``
+     - ``{"buffers": [{"file": …, "ms": …, "channels": …}, …]}``, one entry
+       per buffer. ``file`` is left out for a buffer that holds no file.
+     - the object's ``embed`` flag is on
+   * - ``~sflist``, ``~sfplay``
+     - ``{"embed": 1, "file": …, "cues": [{"cue": 2, "file": …, "start": …,
+       "end": …, "speed": …}, …]}``. A cue played backward also has
+       ``"reverse": 1``. An ``~sfplay`` that uses an ``~sflist``'s cues saves
+       no cues of its own.
+     - the object's ``embed`` flag is on
+   * - ``~playlist``
+     - ``{"clips": [{"file": …, "name": …, "start": …, "end": …}, …]}``.
+       ``start`` and ``end`` are written for a clip with a selection, and each
+       clip setting only when it was set.
+     - it has clips
+   * - ``~sfizz``
+     - ``{"file": …}``
+     - it plays a different instrument from the one its argument names
 
 What each object does with these contents is described on its object page
 and in :doc:`data` and :doc:`gui`. Two rules apply to all of them:
@@ -310,6 +342,10 @@ and in :doc:`data` and :doc:`gui`. Two rules apply to all of them:
   name in a file load the contents once. If a store of that name already
   exists in the engine when the patch loads, the patch joins it and the
   saved contents are not applied.
+- ``~polybuffer`` sets and ``~sflist`` cue tables are shared by name too. A
+  ``~polybuffer`` loads its saved buffers only into a set it created itself
+  and that is still empty. An ``~sflist`` loads its cues only into an empty
+  table.
 - A ``state`` key on a type that does not save anything is ignored.
 
 A save can run while the patch plays. If a message is inside one of these
@@ -506,6 +542,21 @@ so older files keep loading:
    saves of the same patch did not match. Files written by earlier versions
    still load, and are renumbered from 0 when saved again.
 
+.. versionchanged:: 3.2
+   The file format is unchanged, but some objects that older patches use now
+   behave as their MSP counterparts do, so an older patch can sound
+   different:
+
+   - ``~line``'s first argument is the value the output starts at. Before, the
+     output ramped to it.
+   - ``~saw`` is band-limited and starts at 0 instead of -1.
+   - ``~/`` with a divisor number of 0 outputs 0. Before, it passed the signal
+     through.
+   - Several signal cords into one inlet are summed. Before, the loader
+     refused every cord after the first.
+   - A signal cord that would close a loop is dropped on load, with a log
+     line. Before, the loop and everything after it went silent.
+
 An older engine reading a newer file ignores keys it does not know, so a
 patch with subpatchers loads flat and a ``.coll`` loads empty. An older
 engine reading a file with a top-level ``"name"`` key fails, because before
@@ -532,9 +583,10 @@ each record, plus ``outputs`` where there are cords:
 Load it into a patcher created with two channels, and it plays a 220 Hz sine
 on both. Check the pin numbers against :doc:`objects/index`. Keep in mind:
 
-- Pass ``~dac`` and ``~adc`` an empty argument string. They take their
-  channel count from ``patcher::create``, not from the file, so a patch
-  saved from a stereo patcher and loaded into a mono one loses its cords to
-  inlet 1.
+- With an empty argument string, ``~dac`` and ``~adc`` take their channel
+  count from ``patcher::create``, not from the file, so a patch saved from a
+  stereo patcher and loaded into a mono one loses its cords to inlet 1.
+  Channel arguments (``"parms": "1 2"``) fix the pins whatever the patcher's
+  channel count.
 - Load and save once to get the canonical form, with keys sorted and IDs
   counted from 0.

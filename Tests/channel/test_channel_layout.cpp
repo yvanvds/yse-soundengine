@@ -206,6 +206,100 @@ TEST_SUITE("channel") {
     restoreStereo();
   }
 
+  // ─── A wider count is never published over narrower arrays (#1222) ────────
+  //
+  // openDevice() calls setChannelConf() with the device's output count (128 on
+  // a PipeWire ALSA PCM, #1214) on the control thread, and changeChannelConf()
+  // only runs later, from the audio callback. Every reader in between — a
+  // slow-pool CHANNEL::implementationObject::setup(), a panner — loops to
+  // getNumberOfOutputs() and indexes getOutputAngle()/getOutputIsLFE(). Those
+  // read the arrays the previous changeChannelConf() sized, two entries wide
+  // after initShared(), so ASan reported a heap-buffer-overflow at index 2.
+  // Here no callback runs (engineInit() pauses the stream), so the window is
+  // held open deterministically: every index below the published count must
+  // read in bounds, as 0° / not-LFE until the audio thread applies the preset.
+
+  TEST_CASE("channel layout: outputs published by setChannelConf read in bounds before "
+            "changeChannelConf (#1222)") {
+    if (!TestHelpers::engineInit()) return;
+    auto& m = YSE::CHANNEL::Manager();
+    applyLayout(YSE::CT_STEREO, 2);
+
+    // The 2 -> 128 widening from the issue, then a further widening while the
+    // first is still unapplied, so a count beyond any earlier layout is covered
+    // too.
+    for (const int outputs : {128, 200}) {
+      m.setChannelConf(YSE::CT_AUTO, outputs);
+      REQUIRE(m.getNumberOfOutputs() == static_cast<UInt>(outputs));
+      bool angleInRange = true;
+      bool lfeClear = true;
+      for (UInt i = 2; i < m.getNumberOfOutputs(); ++i) {
+        if (m.getOutputAngle(i) != 0.f) angleInRange = false;
+        if (m.getOutputIsLFE(i)) lfeClear = false;
+      }
+      CHECK(angleInRange);
+      CHECK(lfeClear);
+    }
+
+    // The audio thread's half: no allocation, just the preset on the layout
+    // setChannelConf() sized. 200 outputs have no defined order, so stereo.
+    YSE::CHANNEL::Manager().changeChannelConf();
+    CHECK(m.getNumberOfOutputs() == 200u);
+    CHECK(m.getOutputAngle(0) == doctest::Approx(rad(-90.f)));
+    CHECK(m.getOutputAngle(1) == doctest::Approx(rad(90.f)));
+    CHECK(m.getOutputAngle(199) == doctest::Approx(0.f));
+    CHECK(m.getOutputAngle(200) == doctest::Approx(0.f));
+
+    // Narrowing reuses the wide layout; a value an earlier, wider preset left
+    // behind must not leak into the narrower one.
+    applyLayout(YSE::CT_51, 6);
+    applyLayout(YSE::CT_QUAD, 4);
+    CHECK(m.getNumberOfOutputs() == 4u);
+    for (UInt i = 0; i < 4; ++i)
+      CHECK(m.getOutputIsLFE(i) == false);
+    CHECK(m.getOutputAngle(4) == doctest::Approx(0.f));
+
+    restoreStereo();
+  }
+
+  // ─── Stream width for a layout (#1214) ───────────────────────────────────────
+  //
+  // openDevice() used to open every output a device advertises, whatever the
+  // layout. ALSA's `default` and `pipewire` PCMs report 128 on a PipeWire
+  // desktop, so a stereo or auto open sized the master to 128 outputs.
+  // outputsForLayout() is the stream width openDevice() and addCallback() now
+  // use; it is pure, so it is driven without an engine.
+
+  TEST_CASE("channel layout: a named layout opens its own speaker count, clamped to the device "
+            "(#1214)") {
+    using M = YSE::CHANNEL::managerObject;
+    CHECK(M::outputsForLayout(YSE::CT_MONO, 128) == 1);
+    CHECK(M::outputsForLayout(YSE::CT_STEREO, 128) == 2);
+    CHECK(M::outputsForLayout(YSE::CT_QUAD, 128) == 4);
+    CHECK(M::outputsForLayout(YSE::CT_51, 128) == 6);
+    CHECK(M::outputsForLayout(YSE::CT_51SIDE, 128) == 6);
+    CHECK(M::outputsForLayout(YSE::CT_61, 128) == 7);
+    CHECK(M::outputsForLayout(YSE::CT_71, 128) == 8);
+    // Never wider than the device: a 5.1 request on a stereo device is two.
+    CHECK(M::outputsForLayout(YSE::CT_51, 2) == 2);
+    CHECK(M::outputsForLayout(YSE::CT_STEREO, 1) == 1);
+    CHECK(M::outputsForLayout(YSE::CT_STEREO, 0) == 0);
+    CHECK(M::outputsForLayout(YSE::CT_STEREO, -1) == 0);
+  }
+
+  TEST_CASE("channel layout: CT_AUTO opens the outputs setAuto places, CT_CUSTOM all of them "
+            "(#1214)") {
+    using M = YSE::CHANNEL::managerObject;
+    for (const int n : {1, 2, 4, 6, 7, 8})
+      CHECK(M::outputsForLayout(YSE::CT_AUTO, n) == n);
+    // Counts setAuto() places as stereo: only two outputs carry sound.
+    for (const int n : {3, 5, 9, 16, 128})
+      CHECK(M::outputsForLayout(YSE::CT_AUTO, n) == 2);
+    CHECK(M::outputsForLayout(YSE::CT_AUTO, 0) == 0);
+    CHECK(M::outputsForLayout(YSE::CT_CUSTOM, 128) == 128);
+    CHECK(M::outputsForLayout(YSE::CT_CUSTOM, 3) == 3);
+  }
+
   // ─── Precomputed speaker-density weights (#211) ──────────────────────────────
   //
   // effective[i] = Σ_j overlap(angle_i, angle_j) over the non-LFE speakers is

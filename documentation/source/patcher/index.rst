@@ -4,7 +4,7 @@ Patcher
 A :cpp:class:`YSE::patcher` is a graph of small objects wired together by
 cords. The object set is modelled on Max and Pure Data. Each object has
 **inlets** that take input and **outlets** that send output.
-``Connect(from, outlet, to, inlet)`` draws a cord from one outlet to one inlet. The engine currently registers 305
+``Connect(from, outlet, to, inlet)`` draws a cord from one outlet to one inlet. The engine currently registers 508
 object types: oscillators, filters, math, routing, lists, timing, data stores,
 MIDI, GUI controls and more. :doc:`objects/index` lists every one of them.
 
@@ -20,14 +20,14 @@ The first character of an object's type name tells you which kind it is.
 
 ``~`` **signal objects** (``~sine``, ``~lp``, ``~*``, ``~dac`` …)
    Signal objects run once per audio block and pass whole buffers of samples
-   along their cords. There are 17 of them. Many of their inlets also accept a
+   along their cords. There are 215 of them. Many of their inlets also accept a
    plain number: the inlet of ``~sine`` takes either an audio buffer (for FM)
    or a float frequency.
 
 ``.`` **control objects** (``.r``, ``.mtof``, ``.metro``, ``.coll`` …)
    Control objects only do something when a message arrives, such as a bang,
    a number or a list. The object handles it and may send new messages from
-   its outlets. All other objects are control objects, 287 of them.
+   its outlets. All other objects are control objects, 292 of them.
 
 ``patcher`` (no prefix)
    A subpatcher: a box that groups part of a graph behind its own inlets and
@@ -56,9 +56,9 @@ and signal objects make the sound:
 Type names can be passed as literal strings (``"~sine"``) or as the matching
 ``YSE::OBJ`` constant (``YSE::OBJ::D_SINE``). Both do the same thing.
 
-Audio enters and leaves the graph through two objects. They have one pin per
-channel, and the number of channels is the count you pass to
-``patcher::create``:
+Audio enters and leaves the graph through two objects. Without arguments
+they have one pin per channel, and the number of channels is the count you
+pass to ``patcher::create``:
 
 - ``~dac`` is the graph's audio **output**. Each inlet is one output channel.
   A patch is silent until something reaches a ``~dac``. A patch can hold
@@ -67,6 +67,21 @@ channel, and the number of channels is the count you pass to
 - ``~adc`` is the graph's audio **input**. Each outlet carries one channel of
   the host's incoming audio. It only has something to carry when the patcher
   runs as an insert (see below).
+
+Arguments pick the channels instead, counted from 1: ``~dac 3 4`` has two
+inlets that go to channels 3 and 4, and ``~adc 2`` has two outlets that
+carry channels 1 and 2. A ``set`` message or a list changes them while the
+patch runs.
+
+Both objects also switch the patcher's audio on and off: ``stop`` (or 0)
+silences the patcher, and ``start`` (or any other number) turns it back on.
+While it is off, messages are still handled, but no signal object computes
+and the patcher outputs silence. A patcher starts with its audio on.
+``~ezdac`` and ``~ezadc`` are the same objects as an on/off button: their
+GUI value is ``on`` or ``off``. ``~dspstate`` reports the switch, the sample
+rate and the block size, ``~dsptime`` the milliseconds of audio processed
+since the audio was turned on, and ``~dspstress`` how much of the available
+time the patcher takes to process its audio.
 
 Hosting a patcher
 -----------------

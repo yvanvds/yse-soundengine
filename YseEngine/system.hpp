@@ -19,7 +19,7 @@
 #include <string>
 
 namespace YSE {
-  const std::string VERSION = "3.1.0";
+  const std::string VERSION = "3.2.0";
 
   /** @brief Signature of a user-supplied sound-occlusion callback.
    *
@@ -78,6 +78,10 @@ namespace YSE {
      *  tree, same DSP graph, no audio thread. Once initialised this way,
      *  drive the engine via ``System().renderOffline(blocks)`` rather
      *  than the audio callback.
+     *
+     *  The session runs at the rate set with ``requestSampleRate()``, or at
+     *  48000 Hz when no rate is requested — whatever rate an earlier session
+     *  in the process ran at (issue #1033).
      *
      *  @return ``true`` on success.
      */
@@ -263,6 +267,15 @@ namespace YSE {
      *  that rate is reported with a log line and nothing opens; choose the rate
      *  with ``requestSampleRate()`` before ``init()`` / ``initOffline()``.
      *
+     *  The stream opens with the outputs the layout uses, never more than the
+     *  device has (issue #1214): ``CT_MONO`` to ``CT_71`` take their own
+     *  speaker count, ``CT_AUTO`` takes every output when the count has a
+     *  layout of its own (1, 2, 4, 6, 7 or 8) and two otherwise, and
+     *  ``CT_CUSTOM`` takes every output the device has. A device's output
+     *  count can be a plugin ceiling rather than a set of speakers — ALSA's
+     *  ``default`` and ``pipewire`` PCMs report 128 on a PipeWire desktop — so
+     *  pass ``CT_CUSTOM`` only to address all of them.
+     *
      *  @param object Device + host + sample-rate configuration.
      *  @param conf   Speaker layout. ``CT_AUTO`` picks stereo when possible.
      *  @return ``true`` when the backend opened a stream for ``object``.
@@ -286,8 +299,10 @@ namespace YSE {
      *
      *  Call it after ``init()`` / ``initOffline()`` — initialisation installs
      *  the default stereo layout itself, so an earlier call is overwritten. The
-     *  new layout is picked up by the next audio callback (or the next
-     *  ``renderOffline()`` block), which resizes the master to match.
+     *  new layout is picked up by the next audio callback (or
+     *  ``renderOffline()`` block) that mixes a sound, which resizes the master
+     *  to match. A block with no sound alive skips the mix, so until a sound
+     *  exists the master keeps its previous layout (issue #1033).
      *
      *  On a session that *does* have a device open, this configures the mixer
      *  for a channel count the running stream may not have — that is the
@@ -553,7 +568,8 @@ namespace YSE {
      *  and run exactly at the requested rate.
      *
      *  Pass 0 to clear the request; the backend then opens at the device
-     *  default (the engine's pre-negotiation initial value is 48000).
+     *  default, and an offline session runs at 48000 Hz, whatever rate an
+     *  earlier session in the process ran at (issue #1033).
      *
      *  Changing the rate of a running session means ``close()`` followed by
      *  ``init()`` — calling this mid-session only stores the request for the
@@ -653,10 +669,10 @@ namespace YSE {
     /// clocks derive from the single sample clock, polytemporal relationships
     /// stay exact and deterministic. Tempo is a playable, rampable control.
     ///
-    /// **Threading.** ``createClock`` / ``destroyClock`` / ``setTempo`` are
-    /// control-thread operations; ``beatPosition`` / ``currentTempo`` may be
-    /// read from the UI thread at frame rate (e.g. for a playhead). None of
-    /// them run on or block the audio callback.
+    /// **Threading.** ``createClock`` / ``destroyClock`` / ``setTempo`` /
+    /// ``setClockHostOwned`` are control-thread operations; ``beatPosition`` / ``currentTempo`` may
+    /// be read from the UI thread at frame rate (e.g. for a playhead). None of them run on or block
+    /// the audio callback.
     /// @{
 
     /** @brief Create a domain clock.
@@ -686,6 +702,29 @@ namespace YSE {
      *  unknown name.
      */
     system& setTempo(const std::string& name, float bpm, float rampSeconds = 0.f);
+
+    /** @brief Make a clock's tempo the host's alone, or share it again
+     *         (issue #1254).
+     *
+     *  By default a clock is a shared lever: the host and any patch naming it
+     *  (``.transport``, ``.setclock``, ``.tempo``) may all set its tempo. A
+     *  **host-owned** clock refuses tempo writes from patch objects — each
+     *  object logs one warning naming the clock — while patches can still bind
+     *  to it and read and count on it (``.when``, ``.timepoint``,
+     *  ``.translate``, ``.metro`` / ``.delay`` / ``.clocker`` after
+     *  ``clock <name>``). ``setTempo`` from the host keeps working.
+     *
+     *  Works on any live clock, including one a patch created first. The flag
+     *  belongs to the clock: destroy it and create it again and the new clock
+     *  starts shared.
+     *
+     *  @return ``false`` for an unknown name; nothing changes.
+     */
+    bool setClockHostOwned(const std::string& name, bool hostOwned = true);
+
+    /** @brief Whether a clock is host-owned (see ``setClockHostOwned``).
+     *         ``false`` for an unknown name. */
+    bool isClockHostOwned(const std::string& name);
 
     /** @brief Current beat position (running integral of tempo) of a clock, or
      *         0 for an unknown name. */

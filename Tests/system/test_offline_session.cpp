@@ -56,6 +56,7 @@
 #include <vector>
 
 #include "support/timer_pacing.hpp"
+#include "support/log_sink_mutex.hpp"
 
 #include "yse.hpp"
 #include "channel/channelInterface.hpp"
@@ -119,18 +120,18 @@ namespace {
   class CapturingLog : public YSE::logHandler {
   public:
     void AddMessage(const std::string& message) override {
-      const std::lock_guard<std::mutex> lock(mutex);
+      const std::lock_guard<TestHelpers::LogSinkMutex> lock(mutex);
       messages.push_back(message);
     }
     bool contains(const std::string& fragment) const {
-      const std::lock_guard<std::mutex> lock(mutex);
+      const std::lock_guard<TestHelpers::LogSinkMutex> lock(mutex);
       for (const std::string& m : messages)
         if (m.find(fragment) != std::string::npos) return true;
       return false;
     }
 
   private:
-    mutable std::mutex mutex;
+    mutable TestHelpers::LogSinkMutex mutex; // not std::mutex: see log_sink_mutex.hpp (#1308)
     std::vector<std::string> messages;
   };
 
@@ -443,7 +444,10 @@ TEST_SUITE("offlinesession") {
 
     CHECK(ok == (active > 0.0));
     if (!ok) {
-      CHECK(log.contains("no audio output device could be opened"));
+      // Either failure branch: no device to open (#973), or the backend
+      // itself failing to initialise — Pa_Initialize on a headless
+      // ubuntu-26.04 runner (issue #1282). Both must leave nothing behind.
+      CHECK(log.contains("YSE System object failed to initialize"));
       // Torn down, not left as an active session with no stream.
       CHECK_FALSE(channelsUp);
       CHECK(sessionRate == 0.0);
