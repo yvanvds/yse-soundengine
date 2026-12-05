@@ -8,6 +8,7 @@ set(YSE_TEST_SOURCES
   support/alloc_probe.cpp
   support/test_alloc_probe.cpp
   support/test_tsan_runtime.cpp
+  support/test_timeout_report.cpp
   support/thread_names.cpp
   dsp/test_buffer.cpp
   dsp/test_file_buffer.cpp
@@ -820,7 +821,19 @@ add_test(
   COMMAND yse_tests --test-suite-exclude=integration,lifecycle,synthlifecycle,synthpositioning,synthhandlers,synthbus,synthcapi,instrumentcapi,midisynth,playersynth,playercapi,sendstress,channelcapi,synthdemos,clock,clip,buscapi,capisurface,logsafety,devicelayer,offlinesession,devicerefresh,capilowcov,capilowcovlife --duration=true
   WORKING_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
 )
-set_tests_properties(yse_unit_tests PROPERTIES TIMEOUT 600)
+# The timeout kills a hung process, not a slow one, so it is sized like the
+# workflow caps (#621): at least 3x the observed p90 and 2x the worst observed
+# run, rounded up to 5 minutes. The slowest build is the coverage one of
+# build.yml's "Build and analyze" job. There this entry took 100 s at the end
+# of October and 256-310 s by 2026-12-04 on GitHub's fast runner tier, 470-512 s
+# on the middle tier, and on the slow tier (yse_tests_clock ~42 s instead of
+# ~13) it ran past the old 600 s on 2026-12-04: run 47448920122 was killed
+# after 586 s of completed cases, still going. Its yse_tests_dsp and
+# yse_tests_patcher took 2.9x their fast-tier times, so the whole entry needs
+# about 800 s there (issue #1327). p90 505 -> 1515, worst ~800 -> 1600, so 1800.
+# Re-check it when the fast-tier time has moved by more than ~25%: the suite
+# grew 2.6x in the five weeks before #1327.
+set_tests_properties(yse_unit_tests PROPERTIES TIMEOUT 1800)
 
 # The refusal that keeps the entry above from being bypassed (issue #712).
 #
@@ -923,7 +936,11 @@ add_test(
   COMMAND yse_tests --test-suite=patcher --duration=true
   WORKING_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
 )
-set_tests_properties(yse_tests_patcher PROPERTIES LABELS patcher TIMEOUT 300)
+# Sized by the same rule as yse_unit_tests above (issue #1327). In the coverage
+# job this entry takes 78-91 s on the fast runner tier, 144-159 s on the middle
+# one and 227 s on the slow one (run 47448920122), which left 300 s with 1.3x
+# headroom. p90 152 -> 456, worst 227 -> 454, so 600.
+set_tests_properties(yse_tests_patcher PROPERTIES LABELS patcher TIMEOUT 600)
 
 # Patcher concurrency stress test (issue #229), registered on its own so the
 # TSan CI leg can target just it (`ctest -R yse_tests_patcher_concurrency`)
@@ -1415,6 +1432,44 @@ if(NOT ANDROID)
     WORKING_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
   )
   set_tests_properties(yse_tests_contentpack PROPERTIES LABELS "contentpack;infra")
+
+  # Checks the block below end to end: it times a case out under
+  # yse_unit_tests' signal settings and needs the log to name it, and it fails
+  # if any entry here lacks those settings (support/timeout_report_check.cmake).
+  # Not under TSan: its runtime holds an asynchronous signal until the thread it
+  # landed on next enters an intercepted call, and a render worker parked in a
+  # raw futex syscall never does, so the SIGTERM can sit there until ctest's
+  # SIGKILL. When it does reach the main thread, TSan reports doctest's handler
+  # for allocating. A timed-out TSan entry is still killed, only unnamed.
+  if(UNIX AND CMAKE_VERSION VERSION_GREATER_EQUAL 3.27
+     AND NOT CMAKE_CXX_FLAGS MATCHES "-fsanitize=thread")
+    add_test(
+      NAME    yse_tests_timeout_report
+      COMMAND "${CMAKE_COMMAND}"
+              "-DCTEST=${CMAKE_CTEST_COMMAND}"
+              "-DTESTS_DIR=${CMAKE_CURRENT_BINARY_DIR}"
+              "-DYSE_TESTS=$<TARGET_FILE:yse_tests>"
+              "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/timeout_report"
+              -P "${CMAKE_CURRENT_SOURCE_DIR}/support/timeout_report_check.cmake"
+    )
+    set_tests_properties(yse_tests_timeout_report PROPERTIES LABELS tests TIMEOUT 150)
+  endif()
+
+  # A timed-out entry names the case it was in (issue #1327). On a timeout ctest
+  # sends SIGKILL by default, and whatever stdout still held is lost: the test
+  # binary's output is a pipe, so it is block-buffered, and the log ends
+  # wherever the last full buffer did. #1327 read such a cut-off log as a hang
+  # in the case whose header happened to be last. SIGTERM first lets doctest's
+  # signal handler report "test case CRASHED: SIGTERM" under the running case
+  # and flush; ctest still SIGKILLs after the grace period if that handler does
+  # not return. POSIX only (ctest has no signals on Windows); a ctest older than
+  # 3.27 ignores both properties, which is why the check above needs 3.27.
+  if(UNIX)
+    get_property(_yse_ctest_entries DIRECTORY PROPERTY TESTS)
+    set_tests_properties(${_yse_ctest_entries} PROPERTIES
+      TIMEOUT_SIGNAL_NAME SIGTERM
+      TIMEOUT_SIGNAL_GRACE_PERIOD 10)
+  endif()
 endif()
 
 # Patcher test TUs include pObject.h and concrete node headers that use the
