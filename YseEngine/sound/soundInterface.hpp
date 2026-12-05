@@ -96,6 +96,13 @@ namespace YSE {
      *  Useful when the audio data is generated or decoded by the application and
      *  also needs to be played back. The same buffer can back multiple sounds.
      *
+     *  The sound reads ``buffer`` in place rather than copying it, so the
+     *  buffer must outlive the sound. Destroying the sound is enough: once
+     *  ``~sound()`` returns, the engine no longer reads the buffer, and it may
+     *  be freed at once. Plain scoping (the buffer declared before the sound)
+     *  is therefore safe. A sound destroyed while it plays fades out over the
+     *  next block without reading the buffer again.
+     *
      *  @param buffer The audio data. The buffer must outlive the sound.
      *  @param ch     Channel to attach to. ``nullptr`` uses ``MainMix``.
      *  @param loop   Loop continuously when ``true``.
@@ -107,7 +114,9 @@ namespace YSE {
     /** @brief Multichannel variant of the buffer-based ``create``.
      *
      *  Identical to the single-buffer overload except that the source carries
-     *  multiple channels (stereo or surround).
+     *  multiple channels (stereo or surround). The same lifetime applies:
+     *  ``buffer`` must outlive the sound, and may be freed as soon as
+     *  ``~sound()`` returns.
      */
     void create(MULTICHANNELBUFFER& buffer, channel* ch = nullptr, bool loop = false,
                 float volume = 1.0f);

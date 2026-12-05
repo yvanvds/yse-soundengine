@@ -69,8 +69,12 @@ YSE_C_API YseStatus yse_sound_load_file(YseSound* s, const char* filename, YseCh
                                         float volume, int streaming);
 
 /** Initialize a sound from an in-memory DSP buffer. The buffer must outlive
-   the sound — the engine keeps a reference to it for as long as the sound
-   is live. Same lifetime contract as the C++ overload. */
+   the sound — the engine reads it in place for as long as the sound is live.
+   Destroying the sound is enough: once yse_sound_destroy() returns, the engine
+   no longer reads the buffer, so yse_dsp_buffer_destroy() may follow at once
+   (issue #1337). A sound destroyed while it plays fades out over the next
+   block without reading the buffer again. Same lifetime contract as the C++
+   overload. */
 YSE_C_API YseStatus yse_sound_load_buffer(YseSound* s, YseDspBuffer* buf, YseChannel* ch, int loop,
                                           float volume);
 
@@ -79,7 +83,8 @@ YSE_C_API YseStatus yse_sound_load_buffer(YseSound* s, YseDspBuffer* buf, YseCha
    feeds the sound's channel i, so a two-channel buffer plays as a stereo
    source. Build `mb` with yse_dsp_multi_buffer_create() (see yse_dsp.h). The
    engine reads `mb` for as long as the sound plays, so it must outlive the
-   sound — the same lifetime contract as yse_sound_load_buffer(). */
+   sound — the same lifetime contract as yse_sound_load_buffer(): once
+   yse_sound_destroy() returns, `mb` may be destroyed. */
 YSE_C_API YseStatus yse_sound_load_multi_buffer(YseSound* s, YseDspMultiBuffer* mb, YseChannel* ch,
                                                 int loop, float volume);
 

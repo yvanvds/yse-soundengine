@@ -13,6 +13,8 @@
 #include "../patcher/patcherImplementation.h"
 #include "../dsp/panner.hpp"
 
+#include <algorithm> // std::reverse / std::fill in fadeOutReleasedSource() (#1337)
+#include <thread> // std::this_thread::yield in releaseBorrowedSource() (#1337)
 #include <cmath> // std::cos / std::pow float overloads in the panner hot path (#214)
 
 namespace {
@@ -244,6 +246,8 @@ release:
 Bool YSE::SOUND::implementationObject::create(YSE::DSP::buffer& buffer, channel* ch, Bool loop,
                                               Flt volume) {
   parent = ch->pimpl;
+  // The caller owns `buffer`: ~sound() must release it (issue #1337).
+  borrowedSource = true;
   looping = loop;
   fader.set(volume);
   playerType = PT_FILE;
@@ -269,6 +273,8 @@ Bool YSE::SOUND::implementationObject::create(YSE::DSP::buffer& buffer, channel*
 Bool YSE::SOUND::implementationObject::create(MULTICHANNELBUFFER& buffer, channel* ch, Bool loop,
                                               Flt volume) {
   parent = ch->pimpl;
+  // The caller owns `buffer`: ~sound() must release it (issue #1337).
+  borrowedSource = true;
   looping = loop;
   fader.set(volume);
   playerType = PT_FILE;
@@ -818,13 +824,17 @@ Bool YSE::SOUND::implementationObject::dsp() {
   // else if (synth != nullptr) {
   //   synth->process(status_dsp);
   // }
-  else if (playerType == PT_FILE &&
-           file->read(filebuffer, filePtr, STANDARD_BUFFERSIZE, playbackRate, looping, status_dsp,
-                      bufferVolume) == false) {
-    // non looping sound has reached end of file
-    /*filePtr = 0;
-    _status = SS_STOPPED;
-    if (_streaming) file->needsReset = true;*/
+  else if (playerType == PT_FILE) {
+    if (borrowedSource) {
+      // The caller's buffer: read it only while ~sound() has not released it
+      // (issue #1337).
+      readBorrowedSource(playbackRate);
+    } else {
+      // An engine-owned file. A non-looping sound at the end of it reports
+      // false here and stops by itself through status_dsp.
+      file->read(filebuffer, filePtr, STANDARD_BUFFERSIZE, playbackRate, looping, status_dsp,
+                 bufferVolume);
+    }
   }
 
   // update file position for query by frontend
@@ -1151,7 +1161,71 @@ bool YSE::SOUND::implementationObject::sortSoundObjects(implementationObject* lh
 }
 
 void YSE::SOUND::implementationObject::removeInterface() {
+  // Release a caller-owned buffer first, so that once ~sound() returns the
+  // caller may free it (issue #1337).
+  releaseBorrowedSource();
   head.store(nullptr);
+}
+
+void YSE::SOUND::implementationObject::releaseBorrowedSource() {
+  if (!borrowedSource) return;
+  // Control thread. The CAS succeeds at once unless the audio thread is inside
+  // one block's read of this sound's source, and then as soon as that read
+  // ends: the audio thread never waits, so this cannot deadlock. The acquire
+  // side pairs with readBorrowedSource()'s release store of SOURCE_IDLE, so
+  // every read of the buffer happens before this returns.
+  uint8_t expected = SOURCE_IDLE;
+  while (!sourceAccess.compare_exchange_weak(
+      expected, SOURCE_RELEASED, std::memory_order_acq_rel,
+      std::memory_order_acquire)) { // NOSONAR S8417: intentional acq_rel — pairs with the
+                                    // audio thread's release store after a read
+    if (expected == SOURCE_RELEASED) return;
+    expected = SOURCE_IDLE;
+    std::this_thread::yield();
+  }
+}
+
+void YSE::SOUND::implementationObject::readBorrowedSource(Flt playbackRate) {
+  // Audio thread. One CAS and one store per block; never waits.
+  uint8_t expected = SOURCE_IDLE;
+  if (sourceAccess.compare_exchange_strong(
+          expected, SOURCE_READING, std::memory_order_acquire,
+          std::memory_order_relaxed)) { // NOSONAR S8417: intentional acquire — claim the source
+                                        // for this block's read
+    file->read(filebuffer, filePtr, STANDARD_BUFFERSIZE, playbackRate, looping, status_dsp,
+               bufferVolume);
+    sourceAccess.store(
+        SOURCE_IDLE,
+        std::memory_order_release); // NOSONAR S8417: intentional release — orders this read
+                                    // before releaseBorrowedSource()'s acquire
+    return;
+  }
+  fadeOutReleasedSource();
+}
+
+void YSE::SOUND::implementationObject::fadeOutReleasedSource() {
+  // Whether the block before this one carried the source's audio. In these
+  // states it did: the sound was playing, or had a stop or a pause still to
+  // fade out. In the others (stopped, paused, or a play or restart that never
+  // rendered) there is nothing to fade from.
+  const Bool audible = status_dsp == SS_PLAYING || status_dsp == SS_PLAYING_FULL_VOLUME ||
+                       status_dsp == SS_WANTSTOSTOP || status_dsp == SS_WANTSTOPAUSE;
+  for (DSP::buffer& b : filebuffer) {
+    Flt* p = b.getPtr();
+    const UInt n = b.getLength();
+    if (!audible || n == 0) {
+      std::fill(p, p + n, 0.f);
+      continue;
+    }
+    std::reverse(p, p + n);
+    const Flt step = 1.f / static_cast<Flt>(n);
+    Flt gain = 1.f;
+    for (UInt i = 0; i < n; i++) {
+      p[i] *= gain;
+      gain -= step;
+    }
+  }
+  status_dsp = SS_STOPPED;
 }
 
 YSE::OBJECT_IMPLEMENTATION_STATE YSE::SOUND::implementationObject::getStatus() {

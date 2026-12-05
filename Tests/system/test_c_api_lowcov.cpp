@@ -1492,6 +1492,79 @@ TEST_SUITE("capilowcov") {
     yse_dsp_buffer_destroy(buf); // the buffer must outlive every sound using it
   }
 
+  // Regression for issue #1337, the issue's own C repro. A buffer-backed sound
+  // kept reading its YseDspBuffer after yse_sound_destroy(): in the render
+  // before the next update, and in the fade-out render after it. So the buffer
+  // had to outlive two more updates, and a host that destroyed the sound and
+  // then the buffer read freed memory on the audio thread. Now
+  // yse_sound_destroy() returns only once the engine has stopped reading it.
+  //
+  // Oracle: after the destroy a value 8x louder goes into the buffer. Verified
+  // fail-without-fix: the block straight after the destroy, and the one after
+  // the next update, metered at 8x the playing level. The second half destroys
+  // the buffer right after its sound and renders on, which an ASan build checks.
+  TEST_CASE("c-api sound: yse_sound_destroy stops reading the buffer at once (#1337)") {
+    if (!capilowcov::ensureOffline()) return;
+    YseSystem* sys = yse_system_get();
+
+    const unsigned int len = 4096;
+    YseDspBuffer* buf = yse_dsp_buffer_create(len, 0);
+    REQUIRE(buf != nullptr);
+    yse_dsp_buffer_fill(buf, 0.1f);
+    YseChannel* ch = yse_channel_create("capi_bufrelease1337", yse_channel_master());
+    REQUIRE(ch != nullptr);
+    capilowcov::pump(5);
+
+    YseSound* s = yse_sound_create();
+    REQUIRE(s != nullptr);
+    REQUIRE(yse_sound_load_buffer(s, buf, ch, /*loop=*/1, /*volume=*/1.f) == YSE_OK);
+    pumpUntilReady(s);
+    REQUIRE(yse_sound_is_ready(s) == 1);
+    yse_sound_play(s);
+    capilowcov::pump(10);
+    REQUIRE(yse_sound_is_playing(s) == 1);
+    const float playing = yse_channel_get_peak_linear_post(ch);
+    REQUIRE(playing > 0.01f);
+
+    yse_sound_destroy(s);
+    yse_dsp_buffer_fill(buf, 0.8f);
+
+    // The render before any update: a fade from the block rendered last, not
+    // the buffer's new value.
+    yse_system_render_offline(sys, 1);
+    const float first = yse_channel_get_peak_linear_post(ch);
+    CHECK(first <= playing * 1.01f);
+    CHECK(first > playing * 0.5f); // a fade, not a cut to silence
+    for (int i = 0; i < 4; ++i) {
+      yse_system_update(sys);
+      yse_system_render_offline(sys, 1);
+      CHECK(yse_channel_get_peak_linear_post(ch) <= playing * 1.01f);
+    }
+    yse_dsp_buffer_destroy(buf);
+
+    // Destroy the sound, then its buffer, then render: the order the issue
+    // reported as a use-after-free.
+    YseDspBuffer* buf2 = yse_dsp_buffer_create(len, 0);
+    REQUIRE(buf2 != nullptr);
+    yse_dsp_buffer_fill(buf2, 0.5f);
+    YseSound* s2 = yse_sound_create();
+    REQUIRE(s2 != nullptr);
+    REQUIRE(yse_sound_load_buffer(s2, buf2, ch, /*loop=*/1, /*volume=*/1.f) == YSE_OK);
+    pumpUntilReady(s2);
+    REQUIRE(yse_sound_is_ready(s2) == 1);
+    yse_sound_play(s2);
+    capilowcov::pump(5);
+    yse_sound_destroy(s2);
+    yse_dsp_buffer_destroy(buf2);
+    yse_system_render_offline(sys, 4);
+    yse_system_update(sys);
+    yse_system_render_offline(sys, 4);
+    capilowcov::pump(10);
+
+    yse_channel_destroy(ch);
+    capilowcov::pump(10);
+  }
+
   // Regression for issue #864. yse_channel_set_virtual(ch, 0) forwards to
   // channel::setVirtual(false), which used to send its message with a
   // hard-coded `true`: get_virtual() read back 0 while the engine kept

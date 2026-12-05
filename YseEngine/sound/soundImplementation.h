@@ -11,6 +11,8 @@
 #ifndef SOUNDIMPLEMENTATION_H_INCLUDED
 #define SOUNDIMPLEMENTATION_H_INCLUDED
 
+#include <atomic>
+#include <cstdint>
 #include <forward_list>
 #ifndef NDEBUG
 #include <thread>
@@ -282,6 +284,9 @@ namespace YSE {
       static void gainAccumulate(const Flt* src, const Flt* fader, Flt* dest, UInt length,
                                  Flt& lastGain, Flt finalGain);
 
+      // Detach the user interface. For a sound that plays a caller-owned buffer
+      // this also releases the buffer (releaseBorrowedSource()), so the engine
+      // has stopped reading it by the time this returns. Control thread only.
       void removeInterface();
 
       OBJECT_IMPLEMENTATION_STATE getStatus();
@@ -341,6 +346,48 @@ namespace YSE {
       CHANNEL::voiceSlice* slice = nullptr;
 
       void dspFunc_parseIntent();
+
+      // ── Caller-owned buffer source (issue #1337) ─────────────────────────
+      //
+      // A sound created from a DSP::buffer or a MULTICHANNELBUFFER reads the
+      // caller's storage: the soundFile keeps a pointer to it, not a copy. The
+      // impl outlives ~sound() by at least one update (sync() only sees the
+      // null head then, and a playing sound fades out over the render after
+      // it), so without a handshake the audio thread kept reading the buffer
+      // after ~sound() returned. A caller that freed it next got a heap
+      // use-after-free on the audio thread.
+      //
+      // `sourceAccess` is the handshake. The audio thread CASes IDLE ->
+      // READING around each read of the source and stores IDLE (release)
+      // after it; it never waits. removeInterface() CASes IDLE -> RELEASED on
+      // the control thread, retrying only while a read is in flight (one
+      // block of one sound), and its acquire pairs with that release store:
+      // every read of the buffer happens before ~sound() returns. Once
+      // RELEASED the audio thread's CAS fails and it never touches the source
+      // again.
+      enum SOURCE_ACCESS : uint8_t { SOURCE_IDLE, SOURCE_READING, SOURCE_RELEASED };
+      std::atomic<uint8_t> sourceAccess{SOURCE_IDLE};
+      // Set by the buffer create() overloads on the control thread, before
+      // setup() publishes the impl to the audio thread.
+      Bool borrowedSource = false;
+
+      // Control thread: stop the audio thread reading the caller's buffer.
+      // Returns once no read is in flight and none can start.
+      void releaseBorrowedSource();
+
+      // Audio thread: read the next block from the caller's buffer, unless it
+      // was released. Then, instead, fadeOutReleasedSource().
+      void readBorrowedSource(Flt playbackRate);
+
+      // Audio thread, once the source is released. The fade a destroyed sound
+      // used to get by reading on from the source has to come from audio the
+      // engine owns: the block rendered last, still in `filebuffer`. Played
+      // back in reverse it starts on the sample the previous block ended on,
+      // so ramping it down to silence over one block ends the sound without
+      // a click. A sound that was not audible in the previous block (stopped,
+      // paused, or only now starting) gets silence. Either way it is stopped
+      // after this block. No allocation, no lock.
+      void fadeOutReleasedSource();
 
       /** Recompute the cached per-speaker gain vectors (finalGainCache) from the
           current pan inputs (angle / distance / spread / horizFraction / size /
