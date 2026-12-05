@@ -118,3 +118,28 @@ for the full toolchain matrix.
 There is a Claude Code memory store for this project under
 `~/.claude/projects/d--yse-soundengine/memory/`. It captures durable
 preferences and project facts that survive between sessions.
+
+## Workflow
+
+Read by the global `/work-issues` skill and its per-issue workers.
+
+- Integration branch: `dev` (`master` is release-only).
+- Gates: the clang-format check exactly as `format.yml` runs it (clang-format
+  22.1.4):
+  `find YseEngine Tests \( -name '*.cpp' -o -name '*.hpp' -o -name '*.h' \) -print0 | xargs -0 clang-format --style=file --dry-run --Werror`;
+  `python yse.py test`; and `python yse.py docs` when the diff reaches
+  `documentation/`, a patcher object's metadata or its notes.
+
+### Parallel
+
+- max-lanes: 2
+- Env for parallel runs: `CMAKE_BUILD_PARALLEL_LEVEL=10`. Without it ninja
+  takes every core in every lane.
+- Setup: none. The first `python yse.py test` in a new lane is a full build
+  of `build-tests/` (~2.5 GB); later batches reuse it, because lane worktrees
+  persist.
+- Isolation: tests run on the null device and the offline engine, so lanes
+  share no audio hardware. Timing-sensitive suites (deadlines, real-time
+  threads, ctest `TIMEOUT`s) can fail under the load of a second lane: re-run
+  alone before blame-hunting. Run the sanitizer presets in a lane only when
+  the issue needs them.
