@@ -1553,17 +1553,13 @@ bool patcherImplementation::ReplaceObjectUnlocked(YSE::pHandle* handle, const st
     }
   }
 
-  // Detach the old object so the next snapshot holds no reference to it, swap
-  // the handle over, and publish. The old object is freed by the reclaimer
-  // once the audio thread has provably advanced past every snapshot that
-  // could still reference it — exactly like DeleteObject.
+  // Detach the old object so the next snapshot holds no reference to it,
+  // publish, and only then swap the handle over. The old object is freed by
+  // the reclaimer once the audio thread has provably advanced past every
+  // snapshot that could still reference it — exactly like DeleteObject.
   old->UnwireFromPeers();
   LeaveSignalBus(old);
   objects[handle] = fresh;
-  // seq_cst, before the retirement below: a pHandle getter pins and then
-  // loads without mtx, and this ordering is what makes the pin cover the old
-  // object whenever the getter can still load it (issue #968, pHandle.cpp).
-  handle->object.store(fresh, std::memory_order_seq_cst);
   // Anything that named the old object as its container now names the
   // replacement (issue #545). `CopyStorageIdentity` already moved the object's
   // own containment across; this is the other direction, and it is what stops a
@@ -1574,6 +1570,26 @@ bool patcherImplementation::ReplaceObjectUnlocked(YSE::pHandle* handle, const st
     if (any.second->Container() == old) any.second->SetContainer(fresh);
   }
   RebuildAndPublish();
+  // The handle moves to the replacement only after the snapshot that holds it
+  // is published (issue #1350's TSan run). A host send through the handle
+  // (pHandle::SetIntData and the rest) takes no lock: it loads the object,
+  // runs it, and resolves each outlet's fan-out through the published
+  // snapshot, falling back to the live `connections` for an outlet the
+  // snapshot does not own (outlet::resolveTargets). Swapped before the
+  // publish, a send could load the replacement while the published snapshot
+  // still predates it and walk the replacement's live wiring — which the next
+  // structural edit of this object unwires and frees under mtx while the send
+  // is still in it. Both stores are seq_cst, so a send that loads the
+  // replacement also loads this snapshot or a later one: one that owns the
+  // replacement's outlets, or one published after it was unwired again.
+  //
+  // seq_cst, and still before the retirement below: a pHandle getter pins and
+  // then loads without mtx, and this ordering is what makes the pin cover the
+  // old object whenever the getter can still load it (issue #968, pHandle.cpp).
+  // A send that loaded the old object before this store reads its outlets from
+  // a snapshot that owns them, or — from the snapshot above, published after
+  // the unwire — its empty live wiring.
+  handle->object.store(fresh, std::memory_order_seq_cst);
   {
     // No recompaction happens here (the patcher is never empty during a
     // replace), so the current generation is the one the old object's ids belong
