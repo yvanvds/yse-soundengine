@@ -9,8 +9,12 @@
 // of ~buffer ~polybuffer ~sflist nothing at all. Issue #1367: the other
 // inlets of ~comb ~teeth ~delay and of thirteen filter objects document the
 // left inlet's lists and words but reported only a signal and numbers.
+// Issue #1370: ~thresh documents a list on all three inlets but reported
+// none, and passed both guards above (its left inlet reports numbers, and
+// neither it nor the others reported LIST).
 
 #include <doctest/doctest.h>
+#include <cctype>
 #include <cmath>
 #include <memory>
 #include <string>
@@ -41,6 +45,28 @@ namespace {
     REQUIRE(obj != nullptr);
     REQUIRE(inlet < obj->NumInputs());
     return obj->GetInlet(inlet)->GetAcceptedTypes();
+  }
+
+  // Whether an inlet's doc says it takes a list: "a list" or "same list" as
+  // whole words, in any case ("A list of two numbers ...", "Takes the same
+  // list as the left inlet"). Other uses of the word ("the next lists start
+  // at", "sends the list") name a list the inlet does not take.
+  bool NamesAList(std::string_view doc) {
+    std::string text(doc);
+    for (char& c : text)
+      c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    const auto isWordChar = [](char c) { return std::isalnum(static_cast<unsigned char>(c)) != 0; };
+    for (const std::string_view phrase :
+         {std::string_view("a list"), std::string_view("same list")}) {
+      for (std::size_t at = text.find(phrase); at != std::string::npos;
+           at = text.find(phrase, at + 1)) {
+        const std::size_t end = at + phrase.size();
+        if ((at == 0 || !isWordChar(text[at - 1])) &&
+            (end == text.size() || !isWordChar(text[end])))
+          return true;
+      }
+    }
+    return false;
   }
 
   // A test signal: two sines, one low and one high.
@@ -264,6 +290,37 @@ TEST_SUITE("patcher") {
       CHECK(left == right);
       CHECK(left != untouched);
     }
+  }
+
+  TEST_CASE("inlet accepts: ~thresh's three inlets report a list (#1370)") {
+    // 'A list of two numbers (low, high) sets the thresholds' on the left
+    // inlet, 'takes the same list as the left inlet' on the others. The
+    // signal and numbers stay; the list is added.
+    for (int i = 0; i < 3; ++i) {
+      CAPTURE(i);
+      CHECK(Accepts("~thresh", i) == (IT_BUFFER | IT_FLOAT | IT_INT | IT_LIST));
+    }
+  }
+
+  TEST_CASE("inlet accepts: an inlet whose doc names a list it takes reports a list (#1370)") {
+    // A host refuses a list cord into an inlet that does not report LIST,
+    // whatever its doc promises. Unlike the guards above, this one holds for
+    // any inlet of any object, whatever its left inlet reports.
+    unsigned int checked = 0;
+    for (const auto& name : YSE::PATCHER::Register().AllNames()) {
+      auto obj = Make(name.c_str());
+      REQUIRE(obj != nullptr);
+      for (int i = 0; i < obj->NumInputs(); ++i) {
+        if (!NamesAList(obj->GetInlet(i)->GetDocDescription())) continue;
+        CAPTURE(name);
+        CAPTURE(i);
+        ++checked;
+        CHECK((obj->GetInlet(i)->GetAcceptedTypes() & IT_LIST) != 0);
+      }
+    }
+    // ~thresh 0-2, the ~comb and ~teeth right inlets, .pack, .iter, ... : the
+    // walk found them (129 when written).
+    CHECK(checked >= 120);
   }
 
 } // TEST_SUITE("patcher")

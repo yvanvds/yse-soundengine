@@ -33,23 +33,29 @@ namespace {
 #define className dThresh
 
 CONSTRUCT_DSP() {
+  // A list on any inlet reaches MESSAGES() and sets both thresholds; the list
+  // handlers make the inlets report LIST so a host lets a list cord be drawn
+  // into them (#1370).
   // in 0: the input (signal, float or int); lists
   ADD_IN_0;
   REG_SIGNAL_IN;
   REG_FLOAT_IN(SetIn);
   REG_INT_IN(SetInInt);
+  REG_MESSAGE_LIST_IN;
 
   // in 1: the low (reset) threshold, a number or a signal; lists
   ADD_IN_1;
   REG_SIGNAL_IN;
   REG_FLOAT_IN(SetLow);
   REG_INT_IN(SetLowInt);
+  REG_MESSAGE_LIST_IN;
 
   // in 2: the high (set) threshold, a number or a signal; lists
   ADD_IN_2;
   REG_SIGNAL_IN;
   REG_FLOAT_IN(SetHigh);
   REG_INT_IN(SetHighInt);
+  REG_MESSAGE_LIST_IN;
 
   // out 0: 1 or 0
   ADD_OUT_BUFFER;
