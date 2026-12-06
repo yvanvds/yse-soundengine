@@ -11,11 +11,12 @@ patcher::patcher() : pimpl(nullptr) {}
 patcher::~patcher() {
   if (pimpl != nullptr) {
     INTERNAL::LogImpl().emit(E_DEBUG, "Deleting Patcher.");
-    if (pimpl->controlledBySound) {
-      pimpl->head.store(nullptr);
-    } else {
-      delete pimpl;
-    }
+    // Before the release: once a mounted graph is handed over, the sound side
+    // may delete it at any moment.
+    pimpl->head.store(nullptr);
+    // One exchange decides who deletes the graph (issue #1359): here when no
+    // sound holds it, else the sound manager when it releases the sound.
+    if (pimpl->ReleaseFromHost()) delete pimpl;
   }
 }
 
@@ -42,10 +43,10 @@ void patcher::create(int mainOutputs) {
 }
 
 bool patcher::IsMounted() const {
-  // ~implementationObject stores false as its last touch of the patcher
-  // (soundImplementation.cpp), so an acquire load that reads false also sees
-  // everything the sound side did with the graph before it let go.
-  return pimpl != nullptr && pimpl->controlledBySound.load(std::memory_order_acquire);
+  // ~implementationObject's ReleaseFromSound() is its last touch of the
+  // patcher (soundImplementation.cpp), so an acquire load that reads false
+  // also sees everything the sound side did with the graph before it let go.
+  return pimpl != nullptr && pimpl->IsMounted();
 }
 
 patcher& patcher::name(const std::string& n) {

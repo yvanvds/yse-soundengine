@@ -46,6 +46,7 @@
 #include "c_api/yse_c_internal.hpp"
 #include "patcher/io/fileScheduler.h"
 #include "patcher/patcher.hpp"
+#include "patcher/patcherImplementation.h"
 
 #include "yse_c/yse_channel.h"
 #include "yse_c/yse_common.h"
@@ -947,6 +948,153 @@ TEST_SUITE("capilowcov") {
 
     // Unmounted, so this frees the patch here rather than on the pool.
     yse_patcher_destroy(p);
+  }
+
+  // ─── who deletes a mounted patch (issue #1359) ─────────────────────────────
+
+  TEST_CASE("patcher ownership: exactly one side deletes the graph (#1359)") {
+    using YSE::PATCHER::patcherImplementation;
+
+    SUBCASE("never mounted: the host deletes") {
+      patcherImplementation g(1, nullptr);
+      CHECK_FALSE(g.IsMounted());
+      CHECK(g.ReleaseFromHost());
+    }
+
+    SUBCASE("host lets go first: the sound deletes") {
+      patcherImplementation g(1, nullptr);
+      REQUIRE(g.Mount());
+      CHECK(g.IsMounted());
+      CHECK_FALSE(g.Mount()); // one patcher per sound (#287)
+      CHECK_FALSE(g.ReleaseFromHost());
+      CHECK(g.ReleaseFromSound());
+    }
+
+    SUBCASE("sound lets go first: the host deletes, and may mount again before") {
+      patcherImplementation g(1, nullptr);
+      REQUIRE(g.Mount());
+      CHECK_FALSE(g.ReleaseFromSound());
+      CHECK_FALSE(g.IsMounted());
+      REQUIRE(g.Mount());
+      CHECK_FALSE(g.ReleaseFromSound());
+      CHECK(g.ReleaseFromHost());
+    }
+
+    SUBCASE("both let go at once") {
+      // The two releases race on two threads, released together by a spin
+      // barrier. Whatever the interleaving, exactly one of them must claim the
+      // delete: none leaks the graph, two would free it twice.
+      constexpr int kRounds = 20000;
+      std::atomic<patcherImplementation*> graph{nullptr};
+      std::atomic<int> round{-1};
+      std::atomic<int> done{0};
+      std::atomic<int> claims{0};
+      int badRounds = 0;
+      auto side = [&](bool host) {
+        for (int r = 0; r < kRounds; ++r) {
+          while (round.load(std::memory_order_acquire) != r)
+            std::this_thread::yield();
+          patcherImplementation* g = graph.load(std::memory_order_acquire);
+          if (host ? g->ReleaseFromHost() : g->ReleaseFromSound())
+            claims.fetch_add(1, std::memory_order_acq_rel);
+          done.fetch_add(1, std::memory_order_acq_rel);
+        }
+      };
+      std::thread hostSide(side, true);
+      std::thread soundSide(side, false);
+      for (int r = 0; r < kRounds; ++r) {
+        auto* g = new patcherImplementation(1, nullptr);
+        REQUIRE(g->Mount());
+        graph.store(g, std::memory_order_release);
+        claims.store(0, std::memory_order_release);
+        done.store(0, std::memory_order_release);
+        round.store(r, std::memory_order_release);
+        while (done.load(std::memory_order_acquire) != 2)
+          std::this_thread::yield();
+        if (claims.load(std::memory_order_acquire) != 1) ++badRounds;
+        delete g; // the claiming side's delete, made here once both are done
+      }
+      hostSide.join();
+      soundSide.join();
+      CHECK(badRounds == 0);
+    }
+  }
+
+  TEST_CASE("c-api patcher: a destroyed mounted patcher is freed exactly once (#1359)") {
+    if (!capilowcov::ensureOffline()) return; // engine unavailable → skip
+    using YSE::PATCHER::patcherImplementation;
+    const std::size_t baseline = patcherImplementation::LiveCount();
+    auto waitLive = [](std::size_t want) {
+      for (int i = 0; i < 500 && patcherImplementation::LiveCount() != want; ++i)
+        capilowcov::pump(1);
+      return patcherImplementation::LiveCount() == want;
+    };
+
+    SUBCASE("patcher destroyed first: the sound manager frees it") {
+      YsePatcher* p = yse_patcher_create();
+      REQUIRE(yse_patcher_init(p, 1) == YSE_OK);
+      CHECK(patcherImplementation::LiveCount() == baseline + 1);
+      YseSound* s = yse_sound_create();
+      REQUIRE(yse_sound_load_patcher(s, p, yse_channel_master(), 0.f) == YSE_OK);
+      capilowcov::pump(2);
+      yse_patcher_destroy(p); // still mounted: only detaches
+      CHECK(patcherImplementation::LiveCount() == baseline + 1);
+      yse_sound_destroy(s);
+      CHECK(waitLive(baseline));
+    }
+
+    SUBCASE("sound released first: the host frees it on its own thread") {
+      YsePatcher* p = yse_patcher_create();
+      REQUIRE(yse_patcher_init(p, 1) == YSE_OK);
+      YseSound* s = yse_sound_create();
+      REQUIRE(yse_sound_load_patcher(s, p, yse_channel_master(), 0.f) == YSE_OK);
+      capilowcov::pump(2);
+      yse_sound_destroy(s);
+      for (int i = 0; i < 500 && yse_patcher_is_mounted(p) != 0; ++i)
+        capilowcov::pump(1);
+      REQUIRE(yse_patcher_is_mounted(p) == 0);
+      CHECK(patcherImplementation::LiveCount() == baseline + 1);
+      yse_patcher_destroy(p);
+      CHECK(patcherImplementation::LiveCount() == baseline);
+    }
+
+    SUBCASE("patcher destroyed while the manager releases the sound") {
+      // The race the issue describes: the host destroys the patcher on its own
+      // thread while this thread keeps the engine running and the slow pool's
+      // delete job tears the sound down. The delay walks the destroy across the
+      // job's run, so some rounds land before the sound lets go, some after,
+      // and some inside the handoff. With the two-flag handoff this leaked
+      // 10-15 graphs in 3000 rounds; each leak stays counted in LiveCount().
+      YseSystem* sys = yse_system_get();
+      constexpr int kRounds = 3000;
+      constexpr int kJitterNs = 8000;
+      for (int r = 0; r < kRounds; ++r) {
+        YsePatcher* p = yse_patcher_create();
+        REQUIRE(yse_patcher_init(p, 1) == YSE_OK);
+        YseSound* s = yse_sound_create();
+        REQUIRE(yse_sound_load_patcher(s, p, yse_channel_master(), 0.f) == YSE_OK);
+        yse_system_update(sys);
+        yse_system_render_offline(sys, 1);
+        std::atomic<bool> go{false};
+        std::atomic<bool> destroyed{false};
+        std::thread host([&go, &destroyed, p, r] {
+          while (!go.load(std::memory_order_acquire)) {}
+          const auto until =
+              std::chrono::steady_clock::now() + std::chrono::nanoseconds((r * 263) % kJitterNs);
+          while (std::chrono::steady_clock::now() < until) {}
+          yse_patcher_destroy(p);
+          destroyed.store(true, std::memory_order_release);
+        });
+        yse_sound_destroy(s);
+        go.store(true, std::memory_order_release);
+        while (!destroyed.load(std::memory_order_acquire)) {
+          yse_system_update(sys);
+          yse_system_render_offline(sys, 1);
+        }
+        host.join();
+      }
+      CHECK(waitLive(baseline));
+    }
   }
 
   // ─── value path (PassBang / PassData) ──────────────────────────────────────

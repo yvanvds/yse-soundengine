@@ -42,6 +42,8 @@ namespace {
   // patcher's *own* default name has to be distinct from every other patcher's
   // in the process, because it is the bus prefix inner gSend/gReceive route on.
   std::atomic<unsigned int> g_nextPatcherIndex{0};
+  // patcherImplementation::LiveCount() (issue #1359).
+  std::atomic<std::size_t> g_livePatchers{0};
 
   // Process-wide source of patcher bus origins (issue #943) — distinct from
   // every other patcher's for the same reason, and 64-bit so it never wraps
@@ -240,7 +242,6 @@ void graphReadScope::Release() {
 
 patcherImplementation::patcherImplementation(int mainOutputs, YSE::patcher* head)
   : pObject(false),
-    controlledBySound(false),
     head(head),
     autoName_("patcher_" +
               std::to_string(g_nextPatcherIndex.fetch_add(1, std::memory_order_relaxed))),
@@ -258,6 +259,32 @@ patcherImplementation::patcherImplementation(int mainOutputs, YSE::patcher* head
   reclaimJobs_[1].sibling = &reclaimJobs_[0];
   signalBusJob_.owner = this;
   outgoingJob_.owner = this;
+  g_livePatchers.fetch_add(1, std::memory_order_relaxed);
+}
+
+bool patcherImplementation::Mount() {
+  Owner expected = Owner::HOST;
+  return owner_.compare_exchange_strong(expected, Owner::SHARED, std::memory_order_acq_rel);
+}
+
+bool patcherImplementation::IsMounted() const {
+  return owner_.load(std::memory_order_acquire) == Owner::SHARED;
+}
+
+bool patcherImplementation::ReleaseFromHost() {
+  // HOST: no sound has the graph, so the host deletes it. SHARED: the sound
+  // still does, and SOUND tells it to delete when it lets go.
+  return owner_.exchange(Owner::SOUND, std::memory_order_acq_rel) == Owner::HOST;
+}
+
+bool patcherImplementation::ReleaseFromSound() {
+  // SOUND: the host's patcher is gone, so the sound side deletes. SHARED: the
+  // host still owns it, and HOST leaves the delete to it.
+  return owner_.exchange(Owner::HOST, std::memory_order_acq_rel) == Owner::SOUND;
+}
+
+std::size_t patcherImplementation::LiveCount() {
+  return g_livePatchers.load(std::memory_order_relaxed);
 }
 
 // The whole scoped address — not just its slot — has to fit the bus's fixed
@@ -363,6 +390,7 @@ patcherImplementation::~patcherImplementation() {
   // throw: the join is a spin on an atomic flag, and no object can still ask for
   // a file because Clear() ran above.
   delete fileIO_.exchange(nullptr, std::memory_order_acq_rel);
+  g_livePatchers.fetch_sub(1, std::memory_order_relaxed);
 }
 
 void patcherImplementation::EnsureFileIO() {

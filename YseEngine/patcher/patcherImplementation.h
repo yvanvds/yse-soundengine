@@ -388,7 +388,31 @@ namespace YSE {
 
       std::vector<YSE::DSP::buffer> output;
 
-      aBool controlledBySound;
+      // Who owns the graph (issue #1359). The host's patcher owns it from
+      // create(), and a sound that mounts it shares it until the sound's
+      // implementation lets go. Each side hands its share back with one
+      // exchange on owner_, so when both let go at once exactly one of them
+      // finds the other gone and deletes the graph. Two separate flags, read
+      // and written apart, let an interleaving leave it to neither side.
+      //
+      // Mount(): a sound takes the graph. False when a sound already owns it
+      // (one patcher per sound, issue #287). Control thread.
+      bool Mount();
+      // True between Mount() and ReleaseFromSound(). Acquire: once it reads
+      // false the sound side's last touch of the graph happened before.
+      bool IsMounted() const;
+      // The host's patcher lets go. True when no sound shares the graph, and
+      // the caller deletes it; false when the sound side will. Control thread.
+      bool ReleaseFromHost();
+      // The sound's implementation lets go, the last thing it does with the
+      // graph. True when the host has already let go, and the caller deletes
+      // it; false when the host still owns it. Slow pool.
+      bool ReleaseFromSound();
+
+      // patcherImplementations constructed and not yet destroyed, process wide.
+      // Diagnostics / tests only (issue #1359): a leaked graph shows up here.
+      static std::size_t LiveCount();
+
       std::atomic<patcher*> head;
 
       // for external data input. These run on the control/GUI thread: they no
@@ -489,6 +513,12 @@ namespace YSE {
       void EnsureFileIO();
 
     private:
+      // The three owner states (issue #1359). HOST: only the host's patcher
+      // holds the graph. SHARED: a sound has it mounted too. SOUND: the host's
+      // patcher is gone and the sound will delete the graph.
+      enum class Owner : std::uint8_t { HOST, SHARED, SOUND };
+      std::atomic<Owner> owner_{Owner::HOST};
+
       // Kinds of deferred value message carried on the SPSC command queue
       // (issue #225). One per PassBang / PassData overload.
       enum class ValueKind : std::uint8_t { Bang, Int, Float, List };
