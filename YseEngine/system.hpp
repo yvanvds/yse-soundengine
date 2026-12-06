@@ -19,7 +19,7 @@
 #include <string>
 
 namespace YSE {
-  const std::string VERSION = "3.2.0";
+  const std::string VERSION = "3.2.1";
 
   /** @brief Signature of a user-supplied sound-occlusion callback.
    *
