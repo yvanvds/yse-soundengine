@@ -32,9 +32,12 @@ namespace {
 #define className dSlide
 
 CONSTRUCT_DSP() {
-  // in 0: the signal to smooth; messages
+  // in 0: the signal to smooth; a number sets the slide-up amount; messages
   ADD_IN_0;
   REG_SIGNAL_IN;
+  REG_FLOAT_IN(SetUp);
+  REG_INT_IN(SetUpInt);
+  REG_MESSAGE_LIST_IN;
 
   // in 1: the slide-up amount, a number or a signal; messages
   ADD_IN_1;

@@ -241,11 +241,13 @@ namespace YSE {
 
     /// @name Output peak metering
     /// Lock-free getters returning the latest per-block peak of this channel's
-    /// output buffers. Refresh granularity is one audio block (so polling
-    /// faster than the audio block rate yields no new data). ``Pre`` reads
-    /// the peak measured at the end of ``dsp()`` (after inserts and reverb,
-    /// before the channel volume is applied); ``Post`` reads the peak
-    /// measured immediately after ``adjustVolume()`` — what listeners hear.
+    /// output buffers: the largest absolute sample value, so a signal below 0
+    /// reads its magnitude, not silence. Refresh granularity is one audio
+    /// block (so polling faster than the audio block rate yields no new
+    /// data). ``Pre`` reads the peak measured at the end of ``dsp()`` (after
+    /// inserts and reverb, before the channel volume is applied); ``Post``
+    /// reads the peak measured immediately after ``adjustVolume()`` — what
+    /// listeners hear.
     /// Per-output overloads take an index in ``[0, getNumOutputs())``;
     /// out-of-range indices return 0. dB getters convert the linear value on
     /// the fly with a -120 dB floor for silence. Returns 0 on an invalid

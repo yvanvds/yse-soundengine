@@ -84,7 +84,7 @@ CONSTRUCT() {
             "");
   OUTLET_DOC(0, "sections",
              "The second-order sections, five coefficients a0 a1 a2 b1 b2 per section, the overall "
-             "gain in the first; sent when sos_output is on (the default).",
+             "gain shared evenly between them; sent when sos_output is on (the default).",
              "a list of coefficients in sets of five");
   OUTLET_DOC(1, "details",
              "With zpk_output on: 'zeros' and 'poles' followed by real and imaginary parts, and "

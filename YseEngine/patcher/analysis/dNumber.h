@@ -32,8 +32,11 @@ namespace YSE {
      *    ``ft1 <ms>`` (the ramp time).
      *  - Right inlet: the ramp time in milliseconds, as Max's ``ft1``.
      *  - Left outlet: the constant signal, ramped linearly over the ramp
-     *    time to each new number by ``DSP::rampSmooth``. It ignores the
-     *    signal input and the mode, as in Max.
+     *    time to each new number by ``DSP::rampSmooth``'s step. Every number
+     *    starts a new ramp from the current output, as in Max, so a number
+     *    equal to the running ramp's target with a new ramp time takes that
+     *    time at once (issue #1361). It ignores the signal input and the
+     *    mode, as in Max.
      *  - Right outlet: the monitored input, one sample every update interval,
      *    armed in CALC() and sent after the traversal (issue #1037), in
      *    either mode.
@@ -77,10 +80,18 @@ namespace YSE {
     // A number from the left inlet: clamped, shown and, unless `showOnly`,
     // the new output. NaN is ignored. Any thread.
     void Take(float number, bool showOnly);
+    // `number` becomes the output and starts a new ramp. Any thread.
+    void Start(float number);
 
-    DSP::rampSmooth fn;
-    // The output value as a block, filled every CALC().
-    DSP::buffer target;
+    // The ramp, stepped with DSP::rampSmooth::Advance. Audio thread only.
+    DSP::rampSmooth::state fn;
+    // The output, filled every CALC().
+    DSP::buffer out;
+    // Counts the numbers that start a ramp, so a number equal to the
+    // running target restarts it too (#1361). `started` is the count the
+    // audio thread last acted on.
+    aUInt starts{0};
+    UInt started = 0;
 
     aFlt ramp;
     aFlt interval;

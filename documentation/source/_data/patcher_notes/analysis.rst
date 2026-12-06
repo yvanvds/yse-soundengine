@@ -420,8 +420,10 @@ ms unless the second argument says otherwise, it takes one sample of it and
 sends it out the right outlet. And it generates a signal: the left outlet is
 the last number sent to the left inlet as a constant, ramping to each new
 number over the ramp time, the first argument or the right inlet, in
-milliseconds (0 jumps). A list ``<value> <ramp>`` sets both. The output
-ignores the monitored signal.
+milliseconds (0 jumps). A list ``<value> <ramp>`` sets both. Every number
+starts a new ramp from where the output is, so sending the target of a slow
+fade again with a short ramp time cuts the fade short. The output ignores
+the monitored signal.
 
 The engine keeps the state; the host draws the box. Its GUI value is three
 numbers: the value shown, the display mode and the modes allowed. In monitor

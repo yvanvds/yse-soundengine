@@ -36,6 +36,7 @@ CONSTRUCT_DSP() {
   // in 0: the signal to filter; messages
   ADD_IN_0;
   REG_SIGNAL_IN;
+  REG_MESSAGE_LIST_IN;
 
   // in 1-5: the coefficients a0 a1 a2 b1 b2, each a number or a signal;
   // messages

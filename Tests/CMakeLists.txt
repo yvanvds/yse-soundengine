@@ -337,6 +337,7 @@ set(YSE_TEST_SOURCES
   patcher/test_patcher_signal_comb.cpp
   patcher/test_patcher_signal_delay.cpp
   patcher/test_patcher_signal_cascade.cpp
+  patcher/test_patcher_filter_accepts.cpp
   patcher/test_patcher_signal_filtercoeff.cpp
   patcher/test_patcher_signal_cross.cpp
   patcher/test_patcher_signal_fffb.cpp
@@ -1629,6 +1630,7 @@ set_source_files_properties(
   patcher/test_patcher_signal_comb.cpp
   patcher/test_patcher_signal_delay.cpp
   patcher/test_patcher_signal_cascade.cpp
+  patcher/test_patcher_filter_accepts.cpp
   patcher/test_patcher_signal_filtercoeff.cpp
   patcher/test_patcher_signal_cross.cpp
   patcher/test_patcher_signal_fffb.cpp

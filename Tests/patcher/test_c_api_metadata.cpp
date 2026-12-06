@@ -179,6 +179,28 @@ TEST_SUITE("patcher") {
     }
   }
 
+  TEST_CASE("c-api metadata: ~cascade and ~biquad report the lists their inlets take (#1357)") {
+    // A host gates the cords a user draws on these: .filterdesign, ~filtergraph
+    // or ~zplane -> ~cascade's right inlet, a message box -> either left inlet.
+    const auto accepts = [](const char* type, int inlet) {
+      unsigned int mask = 0;
+      yse_patcher_get_inlet_info(type, inlet, nullptr, nullptr, nullptr, &mask);
+      return mask;
+    };
+    CHECK(accepts("~cascade", 1) == YSE_IN_ACCEPTS_LIST);
+    CHECK(accepts("~cascade", 0) == (YSE_IN_ACCEPTS_BUFFER | YSE_IN_ACCEPTS_LIST));
+    CHECK(accepts("~biquad", 0) == (YSE_IN_ACCEPTS_BUFFER | YSE_IN_ACCEPTS_LIST));
+
+    // The bulk JSON says the same.
+    char* json = yse_patcher_get_metadata_json();
+    REQUIRE(json != nullptr);
+    auto parsed = nlohmann::json::parse(json, nullptr, false);
+    yse_free_string(json);
+    REQUIRE_FALSE(parsed.is_discarded());
+    CHECK(parsed["~cascade"]["inlets"][1]["accepts"] == nlohmann::json::array({"LIST"}));
+    CHECK(parsed["~biquad"]["inlets"][0]["accepts"] == nlohmann::json::array({"BUFFER", "LIST"}));
+  }
+
   TEST_CASE("c-api metadata: the patcher type lists its name argument (#1260)") {
     // A host that checks typed creation arguments against these parameters
     // must accept `patcher gain`: one free-text `name`, empty by default.

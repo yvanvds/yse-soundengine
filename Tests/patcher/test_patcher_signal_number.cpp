@@ -199,6 +199,71 @@ TEST_SUITE("patcher") {
     }
   }
 
+  TEST_CASE("~number: a number equal to the running ramp's target starts a new ramp at the "
+            "current ramp time (#1361)") {
+    ScopedSampleRate rate(1000); // one sample per millisecond
+    // Four blocks into a 2000 ms fade from 0.2 to 0: 0.2 - 4N / 10000.
+    const float fading = 0.2f - static_cast<float>(4 * N) / 10000.f;
+    auto Fade = [&](Rig& rig) {
+      rig.number.GetInlet(0)->SetFloat(0.2f, YSE::T_GUI);
+      rig.Block();
+      rig.number.GetInlet(0)->SetList("0 2000", YSE::T_GUI);
+      for (int b = 0; b < 4; ++b)
+        rig.Block();
+      CHECK(rig.Out(N - 1) == doctest::Approx(fading).epsilon(1e-4));
+    };
+    // A 50 ms ramp from where the fade is: 0 on sample 49.
+    auto Cut = [&](Rig& rig) {
+      CHECK(rig.Out(0) == doctest::Approx(fading * 49.f / 50.f).epsilon(1e-4));
+      CHECK(rig.Out(24) == doctest::Approx(fading * 25.f / 50.f).epsilon(1e-4));
+      CHECK(rig.Out(48) > 0.f);
+      CHECK(rig.Out(49) == 0.f);
+      CHECK(rig.Out(N - 1) == 0.f);
+    };
+
+    SUBCASE("a list with the same target and a short ramp") {
+      Rig rig;
+      Fade(rig);
+      rig.number.GetInlet(0)->SetList("0 50", YSE::T_GUI);
+      rig.Block();
+      Cut(rig);
+    }
+    SUBCASE("the ramp time on the right inlet, then the same target") {
+      Rig rig;
+      Fade(rig);
+      rig.number.GetInlet(1)->SetFloat(50.f, YSE::T_GUI);
+      rig.Block(); // the ramp time alone does not cut the running fade
+      CHECK(rig.Out(N - 1) ==
+            doctest::Approx(fading - static_cast<float>(N) / 10000.f).epsilon(1e-4));
+      rig.number.GetInlet(0)->SetInt(0, YSE::T_GUI);
+      rig.Block();
+      const float from = fading - static_cast<float>(N) / 10000.f;
+      CHECK(rig.Out(0) == doctest::Approx(from * 49.f / 50.f).epsilon(1e-4));
+      CHECK(rig.Out(48) > 0.f);
+      CHECK(rig.Out(49) == 0.f);
+    }
+    SUBCASE("a bang in output mode after 'set' with the same target") {
+      Rig rig;
+      rig.Send("mode 1");
+      Fade(rig);
+      rig.number.GetInlet(1)->SetFloat(50.f, YSE::T_GUI);
+      rig.Send("set 0");
+      rig.number.GetInlet(0)->SetBang(YSE::T_GUI);
+      rig.Block();
+      Cut(rig);
+    }
+    SUBCASE("at rest, the same number again holds") {
+      Rig rig;
+      rig.number.GetInlet(1)->SetFloat(50.f, YSE::T_GUI);
+      rig.number.GetInlet(0)->SetFloat(0.5f, YSE::T_GUI);
+      rig.Block();
+      rig.number.GetInlet(0)->SetFloat(0.5f, YSE::T_GUI);
+      rig.Block();
+      for (unsigned int i = 0; i < N; ++i)
+        CHECK(rig.Out(i) == 0.5f);
+    }
+  }
+
   TEST_CASE("~number: 'set' shows without outputting, a bang in output mode outputs, 'min' and "
             "'max' clamp (#1167)") {
     ScopedSampleRate rate(1000);

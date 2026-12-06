@@ -22,6 +22,7 @@
 
 #include <doctest/doctest.h>
 
+#include <algorithm>
 #include <chrono>
 #include <cmath>
 #include <string>
@@ -598,6 +599,179 @@ TEST_SUITE("channelcapi") {
     yse_channel_destroy(b);
     pump();
     yse_dsp_buffer_destroy(dc);
+  }
+
+  // ─── Peak meters read magnitude, not the largest sample (#1360) ─────────────
+  //
+  // The meters stored the block's largest sample, so a signal that stays below
+  // 0 read as silence: [~cycle] -> [~abs] -> [~* -0.5] on the master read 0
+  // every block, and ~allpass's opening -g term read as nothing (#1355). Each
+  // subcase renders a negative signal next to (or in place of) its positive
+  // mirror and checks the meters read the same level for both.
+  TEST_CASE("c-api channel: peak meters read a negative signal's magnitude (#1360)") {
+    REQUIRE(ensureOffline());
+    YseSystem* sys = yse_system_get();
+    YseChannel* master = yse_channel_master();
+
+    YseChannel* neg = yse_channel_create("capi_meter_neg", master);
+    YseChannel* pos = yse_channel_create("capi_meter_pos", master);
+    REQUIRE(neg != nullptr);
+    REQUIRE(pos != nullptr);
+    pump();
+    const int outs = yse_channel_get_num_outputs(master);
+    REQUIRE(outs > 0);
+
+    // One update, one block: the host's frame loop.
+    auto tick = [sys](int n) {
+      for (int k = 0; k < n; ++k) {
+        yse_system_update(sys);
+        yse_system_render_offline(sys, 1);
+      }
+    };
+
+    // A patch on its own sound, and the hand-back once that sound is gone:
+    // the patcher must outlive the sound, and is the host's again once
+    // yse_patcher_is_mounted() reads 0.
+    struct Patch {
+      YsePatcher* p = nullptr;
+      YseSound* s = nullptr;
+    };
+    auto unload = [](Patch& pt) {
+      yse_sound_destroy(pt.s);
+      for (int i = 0; i < 500 && yse_patcher_is_mounted(pt.p) != 0; ++i)
+        pump(1);
+      CHECK(yse_patcher_is_mounted(pt.p) == 0);
+      yse_patcher_destroy(pt.p);
+    };
+
+    SUBCASE("a looping DC buffer at -0.5 meters like one at +0.5") {
+      const unsigned int len = 2048;
+      YseDspBuffer* low = yse_dsp_buffer_create(len, 0);
+      YseDspBuffer* high = yse_dsp_buffer_create(len, 0);
+      REQUIRE(low != nullptr);
+      REQUIRE(high != nullptr);
+      const std::vector<float> minusHalf(len, -0.5f);
+      const std::vector<float> plusHalf(len, 0.5f);
+      yse_dsp_buffer_write(low, 0, minusHalf.data(), len);
+      yse_dsp_buffer_write(high, 0, plusHalf.data(), len);
+
+      YseSound* a = yse_sound_create();
+      YseSound* b = yse_sound_create();
+      REQUIRE(yse_sound_load_buffer(a, low, neg, /*loop*/ 1, /*volume*/ 1.0f) == YSE_OK);
+      REQUIRE(yse_sound_load_buffer(b, high, pos, /*loop*/ 1, /*volume*/ 1.0f) == YSE_OK);
+      pump();
+      yse_sound_play(a);
+      yse_sound_play(b);
+      pump();
+
+      CHECK(yse_channel_get_peak_linear_pre(neg) > 0.2f);
+      CHECK(yse_channel_get_peak_linear_post(neg) > 0.2f);
+      CHECK(yse_channel_get_peak_db_post(neg) > -20.f);
+      CHECK(yse_channel_get_peak_linear_pre(neg) ==
+            doctest::Approx(yse_channel_get_peak_linear_pre(pos)).epsilon(1e-4));
+      CHECK(yse_channel_get_peak_linear_post(neg) ==
+            doctest::Approx(yse_channel_get_peak_linear_post(pos)).epsilon(1e-4));
+      for (int i = 0; i < outs; ++i) {
+        CAPTURE(i);
+        CHECK(yse_channel_get_peak_linear_post_output(neg, i) ==
+              doctest::Approx(yse_channel_get_peak_linear_post_output(pos, i)).epsilon(1e-4));
+      }
+
+      yse_sound_destroy(a);
+      yse_sound_destroy(b);
+      pump();
+      yse_dsp_buffer_destroy(low);
+      yse_dsp_buffer_destroy(high);
+    }
+
+    SUBCASE("[~cycle 220] -> [~abs] -> [~* -0.5] meters like [~* 0.5], on the master too") {
+      // The issue's reproduction. |cos| at 220 Hz repeats every ~100 samples,
+      // so every block holds its peak; a centred mono patch reads 0.5 through
+      // the pan law.
+      auto build = [](YseChannel* ch, const char* gain) {
+        Patch pt;
+        pt.p = yse_patcher_create();
+        REQUIRE(pt.p != nullptr);
+        REQUIRE(yse_patcher_init(pt.p, 1) == YSE_OK);
+        YsePHandle* osc = yse_patcher_create_object(pt.p, "~cycle", "220");
+        YsePHandle* rect = yse_patcher_create_object(pt.p, "~abs", nullptr);
+        YsePHandle* mul = yse_patcher_create_object(pt.p, "~*", gain);
+        YsePHandle* dac = yse_patcher_create_object(pt.p, "~dac", nullptr);
+        REQUIRE(osc != nullptr);
+        REQUIRE(rect != nullptr);
+        REQUIRE(mul != nullptr);
+        REQUIRE(dac != nullptr);
+        yse_patcher_connect(pt.p, osc, 0, rect, 0);
+        yse_patcher_connect(pt.p, rect, 0, mul, 0);
+        yse_patcher_connect(pt.p, mul, 0, dac, 0);
+        pt.s = yse_sound_create();
+        REQUIRE(pt.s != nullptr);
+        REQUIRE(yse_sound_load_patcher(pt.s, pt.p, ch, 1.0f) == YSE_OK);
+        return pt;
+      };
+      Patch down = build(neg, "-0.5");
+      Patch up = build(pos, "0.5");
+      pump();
+      yse_sound_play(down.s);
+      yse_sound_play(up.s);
+      pump();
+
+      const float upPeak = yse_channel_get_peak_linear_post(pos);
+      REQUIRE(upPeak > 0.3f);
+      CHECK(yse_channel_get_peak_linear_pre(neg) > 0.3f);
+      CHECK(yse_channel_get_peak_linear_post(neg) == doctest::Approx(upPeak).epsilon(1e-2));
+
+      // Only the negative patch left: the master meter shows it.
+      unload(up);
+      tick(8);
+      CHECK(yse_channel_get_peak_linear_post(master) == doctest::Approx(upPeak).epsilon(1e-2));
+      CHECK(yse_channel_get_peak_db_post(master) > -12.f);
+
+      unload(down);
+      pump();
+    }
+
+    SUBCASE("~allpass's opening -g reads on the meter (#1355)") {
+      // ~sig 1 -> ~allpass 500 100 0.7: the step response is -g for the first
+      // 100 ms delay, then 1 - (1 + g) g^k for the k-th, which stays at or
+      // below 0.6 through k = 4. Only the opening -0.7 reaches a magnitude
+      // past that, so the meter's highest reading over the first two delays
+      // is the opening term (0.7 through the pan law) or the meter missed it.
+      Patch pt;
+      pt.p = yse_patcher_create();
+      REQUIRE(pt.p != nullptr);
+      REQUIRE(yse_patcher_init(pt.p, 1) == YSE_OK);
+      YsePHandle* sig = yse_patcher_create_object(pt.p, "~sig", "1");
+      YsePHandle* filter = yse_patcher_create_object(pt.p, "~allpass", "500 100 0.7");
+      YsePHandle* dac = yse_patcher_create_object(pt.p, "~dac", nullptr);
+      REQUIRE(sig != nullptr);
+      REQUIRE(filter != nullptr);
+      REQUIRE(dac != nullptr);
+      yse_patcher_connect(pt.p, sig, 0, filter, 0);
+      yse_patcher_connect(pt.p, filter, 0, dac, 0);
+      pt.s = yse_sound_create();
+      REQUIRE(pt.s != nullptr);
+      REQUIRE(yse_sound_load_patcher(pt.s, pt.p, neg, 1.0f) == YSE_OK);
+      pump();
+      yse_sound_play(pt.s);
+
+      // One delay is 100 ms; watch the first two, block by block, from play.
+      const double rate = yse_system_get_sample_rate(sys);
+      const int blocks = static_cast<int>(0.2 * rate / 128.0) + 1;
+      float highest = 0.f;
+      for (int k = 0; k < blocks; ++k) {
+        tick(1);
+        highest = std::max(highest, yse_channel_get_peak_linear_post(neg));
+      }
+      CHECK(highest == doctest::Approx(0.7f * std::sqrt(0.5f)).epsilon(2e-2));
+
+      unload(pt);
+      pump();
+    }
+
+    yse_channel_destroy(neg);
+    yse_channel_destroy(pos);
+    pump();
   }
 
   // Module setters/getters are null-safe like the rest of the module surface.

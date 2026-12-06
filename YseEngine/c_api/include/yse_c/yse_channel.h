@@ -147,6 +147,8 @@ YSE_C_API void yse_channel_set_name(YseChannel* ch, const char* name);
 
 /** Output peak metering — see channelInterface.hpp for semantics.
  *
+ * A peak is the block's largest absolute sample value, so a signal below 0
+ * reads its magnitude, not silence.
  * "Pre" reads the peak measured at the end of dsp() (after inserts and reverb,
  * before the channel volume is applied); "Post" reads the peak measured
  * immediately after adjustVolume() — what listeners hear. Per-output overloads
