@@ -43,11 +43,32 @@ namespace YSE {
      *  complete sets becomes the number of sections in use, at most
      *  ``capacity()``; an incomplete trailing set and sets beyond the
      *  capacity are ignored, and a list without one complete set changes
-     *  nothing. A section that was in use moves to its new coefficients
+     *  nothing. A section that goes out of use is no longer run.
+     *
+     *  **A new list on a running cascade** (#1354). When the list has as
+     *  many sections as are running and moves each of them only a little,
+     *  the sections keep their state and move to the new coefficients
      *  smoothly while ``smooth()`` is on (as ``biQuad`` smooths, over
-     *  ``biQuad::SMOOTH_SAMPLES`` samples); a section that comes into use
-     *  starts from silence at its new coefficients at once. A section that
-     *  goes out of use is no longer run.
+     *  ``biQuad::SMOOTH_SAMPLES`` samples), at once while it is off, so a
+     *  filter swept in small steps does not click. Otherwise, with another
+     *  number of sections or a section that moves far, every section starts
+     *  from silence at its new coefficients at once, as after ``clear()``.
+     *  A section's state is at the level its old coefficients put it, and
+     *  under coefficients that filter very differently the sections after it
+     *  can amplify that state by orders of magnitude: a design that has its
+     *  whole gain in the first section, as ``filterDesign`` writes it,
+     *  arriving after one of another order, response or band, would make
+     *  the cascade blow up rather than take over. A section moves only a
+     *  little when each of these stays within a factor of two of what it
+     *  was, with the same sign: its gain (the numerator coefficient largest
+     *  in size); the denominator ``z^2 + b1 z + b2`` at ``z = 1`` and
+     *  ``z = -1`` and ``1 - b2``, which say how near the poles are to 0 Hz,
+     *  to the Nyquist frequency and to the unit circle; and the numerator
+     *  divided by the gain at ``z = 1`` and ``z = -1`` and ``a0 - a2``,
+     *  which say the same of the zeroes. All but the gain also count as
+     *  staying when they move by less than ``1e-5``, so rounding does not
+     *  move a value that is 0, as the numerator's at ``z = -1`` for a zero
+     *  there.
      *
      *  With no section in use the cascade passes its input unchanged (the
      *  empty product of transfer functions is 1).

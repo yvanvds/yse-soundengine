@@ -388,10 +388,18 @@ object. A list with more sets than that uses only as many as fit. Starting
 coefficients and ``smooth 0`` may follow (``~cascade 2`` and then two sets of
 five).
 
-A section already running moves to its new coefficients in a straight line over
-64 samples, so a new design does not click; ``smooth 0`` makes changes apply at
-once, ``smooth 1`` turns the smoothing back on. A section that starts running
-starts from silence at its coefficients. ``clear`` sets every coefficient and
+A list with as many sections as are running, each changed only a little, as
+when a cutoff is swept in small steps, moves the running sections to their new
+coefficients in a straight line over 64 samples, so the sweep does not click;
+``smooth 0`` makes such changes apply at once, ``smooth 1`` turns the smoothing
+back on. Any other list, with another number of sections or a section that
+changes a lot (another order, response, topology or band from
+``.filterdesign``), starts every section again from silence at its new
+coefficients, as ``clear`` followed by the list would. Carrying the old
+sections' state into a design that filters that differently can make the output
+blow up. A section changes only a little when its gain, how near its poles are
+to 0 Hz, to the Nyquist frequency and to the unit circle, and the same for its
+zeroes, each stay within a factor of two. ``clear`` sets every coefficient and
 the previous inputs and outputs to 0, which silences the output until the next
 list, which then applies at once. ``bypass 1`` passes the input unfiltered and
 ``zero 1`` silences the output, each turned off again with 0; bypass wins over

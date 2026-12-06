@@ -3,8 +3,10 @@
 // independent direct-form loop and closed forms; a fourth-order Butterworth
 // lowpass against its magnitude response; the list grammar (sets of five,
 // capacity, incomplete sets); smoothing of running sections and fresh starts
-// of new ones; clear, bypass and zero; non-finite values; block size
-// independence, copies and allocation freedom.
+// of new ones; a list that moves a section far, or has another number of
+// sections, restarting them all, so a new filterDesign design takes over a
+// running cascade without blowing up (#1354); clear, bypass and zero;
+// non-finite values; block size independence, copies and allocation freedom.
 
 #include <doctest/doctest.h>
 #include <algorithm>
@@ -15,6 +17,7 @@
 #include <vector>
 #include "dsp/filters.hpp"
 #include "dsp/filters/biquadCascade.hpp"
+#include "dsp/filters/filterDesign.hpp"
 #include "headers/constants.hpp"
 #include "support/alloc_probe.hpp"
 #include "support/audio_helpers.hpp"
@@ -273,27 +276,27 @@ TEST_SUITE("dsp") {
       fn.coefficients(ring.data(), 5);
       CHECK(fn.sections() == 1);
       CHECK(fn.coefficients(1).a0 == 0.f);
-      // Back to two: section 1 starts from silence at its coefficients, no
-      // ramp, as a fresh cascade's would. Section 0 runs on as it was.
-      biquadCascade first;
-      first.coefficients(ring.data(), 5);
-      (void)Run(first, Noise(2 * N, 5));
+      // Another number of sections restarts every section from silence at
+      // its coefficients, no ramp, as a fresh cascade's (#1354): section 0
+      // too, though its coefficients did not change.
+      biquadCascade fresh;
+      fresh.coefficients(ring.data(), 5);
+      auto in = Noise(N, 6);
+      CHECK(Run(fn, in) == Run(fresh, in));
       fn.coefficients(ring.data(), 10);
-      first.coefficients(ring.data(), 5);
-      biQuad second;
-      second.coefficients(ring[5], ring[6], ring[7], ring[8], ring[9]);
-      const auto in = Noise(N, 6);
-      const auto out = Run(fn, in);
-      for (unsigned int i = 0; i < N; ++i) {
-        CAPTURE(i);
-        CHECK(out[i] == second.process(first.process(in[i])));
-      }
+      biquadCascade both;
+      both.coefficients(ring.data(), 10);
+      in = Noise(N, 7);
+      CHECK(Run(fn, in) == Run(both, in));
     }
   }
 
   TEST_CASE("biquadCascade: smoothing of running sections (#1091)") {
     const float from[10] = {0.5f, 0.f, 0.f, -0.5f, 0.f, 1.f, 0.2f, 0.f, 0.3f, 0.f};
-    const float to[10] = {0.1f, 0.3f, 0.1f, -0.2f, 0.4f, 0.4f, 0.f, 0.4f, -0.6f, 0.2f};
+    // Near enough to keep the state (#1354): each section's gain and its
+    // denominator and numerator at z = 1 and z = -1 and their 1 - b2 and
+    // a0 - a2 stay within a factor of two.
+    const float to[10] = {0.4f, 0.05f, 0.f, -0.4f, 0.05f, 0.8f, 0.2f, 0.05f, 0.2f, 0.1f};
     for (bool smooth : {true, false}) {
       CAPTURE(smooth);
       biquadCascade fn;
@@ -335,6 +338,155 @@ TEST_SUITE("dsp") {
     direct.coefficients(to, 10);
     const auto in = Impulse(N);
     CHECK(Run(fn, in) == Run(direct, in));
+  }
+
+  TEST_CASE("biquadCascade: a list that moves a section far restarts every section (#1354)") {
+    // Whether a list kept the running state: the output from then on is a
+    // fresh cascade's exactly when every section restarted from silence.
+    const auto restarts = [](const std::vector<float>& from, const std::vector<float>& to,
+                             bool smooth) {
+      biquadCascade fn;
+      fn.smooth(smooth);
+      fn.coefficients(from.data(), static_cast<unsigned int>(from.size()));
+      (void)Run(fn, Noise(2 * N, 20));
+      fn.coefficients(to.data(), static_cast<unsigned int>(to.size()));
+      biquadCascade fresh;
+      fresh.coefficients(to.data(), static_cast<unsigned int>(to.size()));
+      const auto in = Noise(N, 21);
+      return Run(fn, in) == Run(fresh, in);
+    };
+
+    SUBCASE("each value that says how a section filters") {
+      // Denominator at z = 1: 0.3, at z = -1: 2.7, 1 - b2: 0.5. Gain 0.5;
+      // numerator over it at z = 1: 1.6, at z = -1: 0.8, a0 - a2: 0.8.
+      const std::vector<float> base = {0.5f, 0.2f, 0.1f, -1.2f, 0.5f};
+      struct Case {
+        const char* name;
+        std::vector<float> to;
+        bool far;
+      };
+      const Case cases[] = {
+          {"the same", base, false},
+          {"gain x1.2", {0.6f, 0.24f, 0.12f, -1.2f, 0.5f}, false},
+          {"gain x3", {1.5f, 0.6f, 0.3f, -1.2f, 0.5f}, true},
+          {"gain negated", {-0.5f, -0.2f, -0.1f, -1.2f, 0.5f}, true},
+          {"poles a little nearer 0 Hz", {0.5f, 0.2f, 0.1f, -1.15f, 0.5f}, false},
+          {"poles three times nearer 0 Hz", {0.5f, 0.2f, 0.1f, -1.4f, 0.5f}, true},
+          {"poles nearer the unit circle", {0.5f, 0.2f, 0.1f, -1.5f, 0.8f}, true},
+          {"zeroes nearer the unit circle", {0.5f, 0.2f, 0.4f, -1.2f, 0.5f}, true},
+          {"zeroes nearer Nyquist", {0.5f, 0.45f, 0.1f, -1.2f, 0.5f}, true},
+      };
+      for (const Case& c : cases) {
+        CAPTURE(c.name);
+        for (bool smooth : {true, false}) {
+          CAPTURE(smooth);
+          CHECK(restarts(base, c.to, smooth) == c.far);
+        }
+      }
+    }
+
+    SUBCASE("one section far restarts them all; another number of sections too") {
+      const std::vector<float> from = {0.5f, 0.f, 0.f, -0.5f, 0.f, 1.f, 0.2f, 0.f, 0.3f, 0.f};
+      // Section 0 unchanged, section 1's poles moved far.
+      const std::vector<float> to = {0.5f, 0.f, 0.f, -0.5f, 0.f, 1.f, 0.2f, 0.f, -0.6f, 0.2f};
+      CHECK(restarts(from, to, true));
+      CHECK(restarts(from, to, false));
+      const std::vector<float> longer = {0.5f, 0.f, 0.f, -0.5f, 0.f, 1.f,  0.2f, 0.f,
+                                         0.3f, 0.f, 1.f, 0.f,   0.f, 0.1f, 0.f};
+      CHECK(restarts(from, longer, true));
+      CHECK_FALSE(restarts(from, from, true));
+    }
+
+    SUBCASE("a non-finite value is read as the coefficient it leaves") {
+      const float nan = std::nanf("");
+      const std::vector<float> from = {0.5f, 0.2f, 0.1f, -1.2f, 0.5f};
+      CHECK_FALSE(restarts(from, {nan, 0.2f, 0.1f, nan, 0.5f}, true));
+    }
+
+    SUBCASE("a new design from filterDesign takes over without blowing up") {
+      // The sequence of the report: a sixth-order bandpass, then another
+      // response, order, topology and response, each sent to the running
+      // cascade; then changes of every kind at random. Each design on its
+      // own stays near the level of the noise.
+      using YSE::DSP::filterDesign;
+      for (bool smooth : {true, false}) {
+        CAPTURE(smooth);
+        biquadCascade fn;
+        fn.smooth(smooth);
+        filterDesign d;
+        d.sampleRate(48000.f)
+            .response(filterDesign::RESPONSE::BANDPASS)
+            .order(6)
+            .frequency(400.f, 1200.f);
+        float c[5 * filterDesign::MAX_SECTIONS];
+        const auto send = [&]() {
+          REQUIRE(d.design());
+          fn.coefficients(c, d.coefficients(c, 5 * filterDesign::MAX_SECTIONS));
+          float peak = 0.f;
+          for (float v : Run(fn, Noise(8 * N, 22)))
+            peak = std::max(peak, std::fabs(v));
+          return peak;
+        };
+        CHECK(send() < 4.f);
+        d.response(filterDesign::RESPONSE::LOWPASS);
+        CHECK(send() < 4.f);
+        d.order(8);
+        CHECK(send() < 4.f);
+        d.topology(filterDesign::TOPOLOGY::CHEBYSHEV_1);
+        CHECK(send() < 4.f);
+        d.response(filterDesign::RESPONSE::HIGHPASS);
+        CHECK(send() < 4.f);
+
+        std::mt19937 gen(23); // NOLINT(cert-msc51-cpp,bugprone-random-generator-seed): repeatable
+        std::uniform_int_distribution<int> pick(0, 3);
+        std::uniform_int_distribution<unsigned int> order(1, 16);
+        std::uniform_real_distribution<float> octave(0.f, 8.f);
+        float worst = 0.f;
+        for (int change = 0; change < 100; ++change) {
+          switch (pick(gen)) {
+          case 0:
+            d.response(static_cast<filterDesign::RESPONSE>(pick(gen)));
+            break;
+          case 1:
+            d.order(order(gen));
+            break;
+          case 2:
+            d.topology(static_cast<filterDesign::TOPOLOGY>(pick(gen) % 3));
+            break;
+          default: {
+            const float low = 40.f * std::exp2(octave(gen));
+            d.frequency(low, 2.f * low);
+            break;
+          }
+          }
+          worst = std::max(worst, send());
+        }
+        CHECK(worst < 10.f);
+      }
+    }
+
+    SUBCASE("a design swept in small steps keeps running") {
+      using YSE::DSP::filterDesign;
+      biquadCascade fn;
+      filterDesign d;
+      d.sampleRate(48000.f).response(filterDesign::RESPONSE::LOWPASS).order(8).frequency(1000.f);
+      float c[5 * filterDesign::MAX_SECTIONS];
+      REQUIRE(d.design());
+      unsigned int count = d.coefficients(c, 5 * filterDesign::MAX_SECTIONS);
+      fn.coefficients(c, count);
+      (void)Run(fn, Noise(4 * N, 24));
+      for (int step = 1; step <= 40; ++step) {
+        CAPTURE(step);
+        d.frequency(1000.f * std::pow(1.01f, static_cast<float>(step)));
+        REQUIRE(d.design());
+        count = d.coefficients(c, 5 * filterDesign::MAX_SECTIONS);
+        fn.coefficients(c, count);
+        biquadCascade fresh;
+        fresh.coefficients(c, count);
+        const auto in = Noise(N, 25 + static_cast<unsigned int>(step));
+        CHECK(Run(fn, in) != Run(fresh, in));
+      }
+    }
   }
 
   TEST_CASE("biquadCascade: clear, bypass and zero (#1091)") {
