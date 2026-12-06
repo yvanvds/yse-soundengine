@@ -23,8 +23,10 @@
 //     background pool. `isPrepared` lazily constructs the RtMidi backends and
 //     `getMidiOutPort` mutates a std::map, so the unsynchronised version was a
 //     plain data race. The case below is written for the sanitizer job: on an
-//     ordinary run it only proves the calls return, but under TSan it is what
-//     fails if the lock is dropped.
+//     ordinary run it only proves the calls return and the host-independent
+//     answers hold, but under TSan it is what fails if the lock is dropped. It
+//     does not compare port counts or names across calls, since another
+//     process can add or remove a port at any moment (issue #1358).
 //
 // The whole TU is guarded by the same YSE_ENABLE_MIDI_DEVICE option that
 // gates midiDeviceManager.cpp and device.cpp — when the option is OFF those
@@ -42,6 +44,7 @@
 #include "midi/device.hpp"
 #include "RtMidi.h"
 
+#include <algorithm>
 #include <atomic>
 #include <string>
 #include <thread>
@@ -165,28 +168,21 @@ TEST_SUITE("midi") {
     // into a std::map). The out-of-range port ids keep the map's failure path
     // busy without opening real hardware.
     //
-    // The assertion an ordinary run can make is only that every call returns a
-    // consistent answer; the one that matters runs under TSan in CI, where an
-    // unsynchronised deviceManager reports a race here.
+    // The check that matters runs under TSan in CI, where an unsynchronised
+    // deviceManager reports a race here. What an ordinary run can assert is
+    // limited to answers that do not depend on the host (issue #1358): the
+    // port count and names are read live from the system MIDI backend (the ALSA
+    // sequencer on Linux), so any other process opening or closing a port
+    // mid-test — a second test run on the same machine creating virtual ports,
+    // a synth starting — changes them. Comparing against a pre-storm snapshot
+    // asserted that the host's MIDI topology holds still, which a shared
+    // machine does not promise. The live getters are still called every round
+    // so they contend for the lock; only their answers go unchecked.
     constexpr int kThreads = 4;
     constexpr int kRounds = 64;
-
-    const unsigned int expectedIn = YSE::MIDI::DeviceManager().getNumMidiInDevices();
-    const unsigned int expectedOut = YSE::MIDI::DeviceManager().getNumMidiOutDevices();
-
-    // Baseline names taken single-threaded, so the workers below can assert the
-    // getters answer the same thing under contention as they do alone. (This
-    // used to compare against the "Invalid Call" sentinel the not-prepared path
-    // returned; #585 replaced it with an empty string, and the port names
-    // themselves are the stronger check anyway.)
-    std::vector<std::string> namesIn;
-    std::vector<std::string> namesOut;
-    namesIn.reserve(expectedIn);
-    namesOut.reserve(expectedOut);
-    for (unsigned int i = 0; i < expectedIn; i++)
-      namesIn.push_back(YSE::MIDI::DeviceManager().getMidiInDeviceName(i));
-    for (unsigned int i = 0; i < expectedOut; i++)
-      namesOut.push_back(YSE::MIDI::DeviceManager().getMidiOutDeviceName(i));
+    // No host has this many ports, so these ids are out of range whatever
+    // happens to the port list while the test runs.
+    constexpr unsigned int kNoSuchPort = 1u << 20;
 
     std::atomic<int> mismatches{0};
     std::vector<std::thread> workers;
@@ -194,22 +190,29 @@ TEST_SUITE("midi") {
 
     for (int t = 0; t < kThreads; t++) {
       workers.emplace_back([&, t] {
+        // Host-independent answer: no port this far out has a name. Probed
+        // once per thread rather than every round, because on a live backend
+        // each out-of-range lookup prints an RtMidi warning.
+        if (!YSE::MIDI::DeviceManager().getMidiInDeviceName(kNoSuchPort).empty())
+          mismatches.fetch_add(1, std::memory_order_relaxed);
+        if (!YSE::MIDI::DeviceManager().getMidiOutDeviceName(kNoSuchPort).empty())
+          mismatches.fetch_add(1, std::memory_order_relaxed);
+
         for (int round = 0; round < kRounds; round++) {
-          if (YSE::MIDI::DeviceManager().getNumMidiInDevices() != expectedIn)
-            mismatches.fetch_add(1, std::memory_order_relaxed);
-          if (YSE::MIDI::DeviceManager().getNumMidiOutDevices() != expectedOut)
-            mismatches.fetch_add(1, std::memory_order_relaxed);
-          for (unsigned int i = 0; i < expectedIn; i++) {
-            if (YSE::MIDI::DeviceManager().getMidiInDeviceName(i) != namesIn[i])
-              mismatches.fetch_add(1, std::memory_order_relaxed);
-          }
-          for (unsigned int i = 0; i < expectedOut; i++) {
-            if (YSE::MIDI::DeviceManager().getMidiOutDeviceName(i) != namesOut[i])
-              mismatches.fetch_add(1, std::memory_order_relaxed);
-          }
-          // A distinct out-of-range id per thread, so the map is written from
-          // four threads rather than four times from one.
-          if (YSE::MIDI::DeviceManager().getMidiOutPort(9000u + static_cast<unsigned>(t)) !=
+          // At least index 0, so the name getters contend for the lock on a
+          // host without ports or without a backend too.
+          const unsigned int numIn = std::max(YSE::MIDI::DeviceManager().getNumMidiInDevices(), 1u);
+          const unsigned int numOut =
+              std::max(YSE::MIDI::DeviceManager().getNumMidiOutDevices(), 1u);
+          for (unsigned int i = 0; i < numIn; i++)
+            (void)YSE::MIDI::DeviceManager().getMidiInDeviceName(i);
+          for (unsigned int i = 0; i < numOut; i++)
+            (void)YSE::MIDI::DeviceManager().getMidiOutDeviceName(i);
+
+          // Opening a port that does not exist fails, whatever the host has. A
+          // distinct id per thread, so the map is written from four threads
+          // rather than four times from one.
+          if (YSE::MIDI::DeviceManager().getMidiOutPort(kNoSuchPort + static_cast<unsigned>(t)) !=
               nullptr) {
             mismatches.fetch_add(1, std::memory_order_relaxed);
           }
@@ -221,9 +224,12 @@ TEST_SUITE("midi") {
       worker.join();
 
     CHECK(mismatches.load() == 0);
-    // Still answering after the storm, and with the same answer.
-    CHECK(YSE::MIDI::DeviceManager().getNumMidiInDevices() == expectedIn);
-    CHECK(YSE::MIDI::DeviceManager().getNumMidiOutDevices() == expectedOut);
+    // Still answering after the storm, and no thread's failed open left a
+    // cached entry behind (the #32 failure mode, here under contention).
+    for (int t = 0; t < kThreads; t++) {
+      CHECK(YSE::MIDI::DeviceManager().getMidiOutPort(kNoSuchPort + static_cast<unsigned>(t)) ==
+            nullptr);
+    }
   }
 
   // ─── GenerateMidiError: every Type enum arm ─────────────────────────────────
