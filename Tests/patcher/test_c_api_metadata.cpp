@@ -223,6 +223,23 @@ TEST_SUITE("patcher") {
     CHECK(parsed["~fzero"]["inlets"][0]["accepts"] == nlohmann::json::array({"BUFFER", "LIST"}));
   }
 
+  TEST_CASE("c-api metadata: the right inlets of ~comb, ~teeth, ~delay and ~biquad report a "
+            "list (#1367)") {
+    // Each documents the left inlet's lists and words; a host gates a list
+    // cord on these.
+    const auto accepts = [](const char* type, int inlet) {
+      unsigned int mask = 0;
+      yse_patcher_get_inlet_info(type, inlet, nullptr, nullptr, nullptr, &mask);
+      return mask;
+    };
+    const unsigned int numbersAndList =
+        YSE_IN_ACCEPTS_BUFFER | YSE_IN_ACCEPTS_FLOAT | YSE_IN_ACCEPTS_INT | YSE_IN_ACCEPTS_LIST;
+    CHECK(accepts("~comb", 3) == numbersAndList);
+    CHECK(accepts("~teeth", 5) == numbersAndList);
+    CHECK(accepts("~delay", 1) == numbersAndList);
+    CHECK(accepts("~biquad", 1) == numbersAndList);
+  }
+
   TEST_CASE("c-api metadata: the patcher type lists its name argument (#1260)") {
     // A host that checks typed creation arguments against these parameters
     // must accept `patcher gain`: one free-text `name`, empty by default.

@@ -44,12 +44,14 @@ CONSTRUCT_DSP() {
   REG_SIGNAL_IN;
   REG_FLOAT_IN(SetMinimum);
   REG_INT_IN(SetMinimumInt);
+  REG_MESSAGE_LIST_IN;
 
   // in 2: the maximum change, a number or a signal; messages
   ADD_IN_2;
   REG_SIGNAL_IN;
   REG_FLOAT_IN(SetMaximum);
   REG_INT_IN(SetMaximumInt);
+  REG_MESSAGE_LIST_IN;
 
   // out 0: the limited signal
   ADD_OUT_BUFFER;

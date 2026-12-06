@@ -44,22 +44,27 @@ CONSTRUCT_DSP() {
   REG_SIGNAL_IN;
   REG_FLOAT_IN(SetCoefficient);
   REG_INT_IN(SetCoefficientInt);
+  REG_MESSAGE_LIST_IN;
   ADD_IN_2;
   REG_SIGNAL_IN;
   REG_FLOAT_IN(SetCoefficient);
   REG_INT_IN(SetCoefficientInt);
+  REG_MESSAGE_LIST_IN;
   ADD_IN_3;
   REG_SIGNAL_IN;
   REG_FLOAT_IN(SetCoefficient);
   REG_INT_IN(SetCoefficientInt);
+  REG_MESSAGE_LIST_IN;
   ADD_IN_4;
   REG_SIGNAL_IN;
   REG_FLOAT_IN(SetCoefficient);
   REG_INT_IN(SetCoefficientInt);
+  REG_MESSAGE_LIST_IN;
   ADD_IN_5;
   REG_SIGNAL_IN;
   REG_FLOAT_IN(SetCoefficient);
   REG_INT_IN(SetCoefficientInt);
+  REG_MESSAGE_LIST_IN;
 
   // out 0: the filtered signal
   ADD_OUT_BUFFER;

@@ -16030,7 +16030,8 @@
         "accepts": [
           "BUFFER",
           "FLOAT",
-          "INT"
+          "INT",
+          "LIST"
         ],
         "doc": "The delay in ms, a number or a signal read per sample (unconnected, the last number sent here or the creation argument). Fractional delays are interpolated. Clamped to one sample at the least and the maximum delay at the most. 'clear' and a list of two numbers act as in the left inlet.",
         "index": 1,
@@ -16041,7 +16042,8 @@
         "accepts": [
           "BUFFER",
           "FLOAT",
-          "INT"
+          "INT",
+          "LIST"
         ],
         "doc": "The gain, a number or a signal read per sample (unconnected, the last number sent here or the creation argument): how much of each echo feeds back. 0 is a plain delay; at 1 or -1 the filter passes the signal times -gain. Clamped to -1 to 1. 'clear' and a list of two numbers act as in the left inlet.",
         "index": 2,
@@ -16398,7 +16400,8 @@
         "accepts": [
           "BUFFER",
           "FLOAT",
-          "INT"
+          "INT",
+          "LIST"
         ],
         "doc": "The coefficient a0 of the current input, a number or a signal read per sample (unconnected, the last number sent here or the creation argument). Takes the same words as the left inlet.",
         "index": 1,
@@ -16409,7 +16412,8 @@
         "accepts": [
           "BUFFER",
           "FLOAT",
-          "INT"
+          "INT",
+          "LIST"
         ],
         "doc": "The coefficient a1 of the previous input, a number or a signal read per sample (unconnected, the last number sent here or the creation argument). Takes the same words as the left inlet.",
         "index": 2,
@@ -16420,7 +16424,8 @@
         "accepts": [
           "BUFFER",
           "FLOAT",
-          "INT"
+          "INT",
+          "LIST"
         ],
         "doc": "The coefficient a2 of the input two samples back, a number or a signal read per sample (unconnected, the last number sent here or the creation argument). Takes the same words as the left inlet.",
         "index": 3,
@@ -16431,7 +16436,8 @@
         "accepts": [
           "BUFFER",
           "FLOAT",
-          "INT"
+          "INT",
+          "LIST"
         ],
         "doc": "The coefficient b1 of the previous output, subtracted, a number or a signal read per sample (unconnected, the last number sent here or the creation argument). Takes the same words as the left inlet.",
         "index": 4,
@@ -16442,7 +16448,8 @@
         "accepts": [
           "BUFFER",
           "FLOAT",
-          "INT"
+          "INT",
+          "LIST"
         ],
         "doc": "The coefficient b2 of the output two samples back, subtracted, a number or a signal read per sample (unconnected, the last number sent here or the creation argument). Takes the same words as the left inlet.",
         "index": 5,
@@ -17267,7 +17274,8 @@
         "accepts": [
           "BUFFER",
           "FLOAT",
-          "INT"
+          "INT",
+          "LIST"
         ],
         "doc": "The delay D in ms, a number or a signal read per sample (unconnected, the last number sent here or the creation argument). Fractional delays are interpolated. Clamped to one sample at the least and the maximum delay at the most. 'clear' and a list act as in the left inlet.",
         "index": 1,
@@ -17278,7 +17286,8 @@
         "accepts": [
           "BUFFER",
           "FLOAT",
-          "INT"
+          "INT",
+          "LIST"
         ],
         "doc": "The gain a of the direct input, a number or a signal read per sample (unconnected, the last number sent here or the creation argument). 'clear' and a list act as in the left inlet.",
         "index": 2,
@@ -17289,7 +17298,8 @@
         "accepts": [
           "BUFFER",
           "FLOAT",
-          "INT"
+          "INT",
+          "LIST"
         ],
         "doc": "The gain b of the input D ms ago, a number or a signal read per sample (unconnected, the last number sent here or the creation argument). 'clear' and a list act as in the left inlet.",
         "index": 3,
@@ -17300,7 +17310,8 @@
         "accepts": [
           "BUFFER",
           "FLOAT",
-          "INT"
+          "INT",
+          "LIST"
         ],
         "doc": "The gain c of the output D ms ago, a number or a signal read per sample (unconnected, the last number sent here or the creation argument): how much of each echo returns. Clamped to -1 to 1; at 1 or -1 it rings until 'clear'. 'clear' and a list act as in the left inlet.",
         "index": 4,
@@ -17595,7 +17606,8 @@
         "accepts": [
           "BUFFER",
           "FLOAT",
-          "INT"
+          "INT",
+          "LIST"
         ],
         "doc": "The cutoff in Hz for both bands, a number or a signal read per sample (unconnected, the last number sent here or the creation argument). Clamped to 0.49 times the sample rate; at 0 the lowpass is silent and the highpass passes the input. Takes the same words as the left inlet.",
         "index": 1,
@@ -17951,7 +17963,8 @@
         "accepts": [
           "BUFFER",
           "FLOAT",
-          "INT"
+          "INT",
+          "LIST"
         ],
         "doc": "The delay time. A number is samples, the fraction dropped, and crossfades over the ramp time; a signal is read per sample in samples, interpolated, and wins while it is connected. Clamped to 0 and the longest delay. Takes the same words as the left inlet.",
         "index": 1,
@@ -18036,7 +18049,8 @@
         "accepts": [
           "BUFFER",
           "FLOAT",
-          "INT"
+          "INT",
+          "LIST"
         ],
         "doc": "The smallest change per sample, normally negative: the steepest fall. A number or a signal read per sample (unconnected, the last number sent here or the creation argument). Takes the same words as the left inlet.",
         "index": 1,
@@ -18047,7 +18061,8 @@
         "accepts": [
           "BUFFER",
           "FLOAT",
-          "INT"
+          "INT",
+          "LIST"
         ],
         "doc": "The largest change per sample, normally positive: the steepest rise. A number or a signal read per sample (unconnected, the last number sent here or the creation argument). Above the minimum, as a rule; below it the output always moves by the maximum. Takes the same words as the left inlet.",
         "index": 2,
@@ -18747,7 +18762,8 @@
         "accepts": [
           "BUFFER",
           "FLOAT",
-          "INT"
+          "INT",
+          "LIST"
         ],
         "doc": "The linear gain, a number or a signal read per sample (unconnected, the last number sent here; 1 at first). Read by peaknotch, the shelves and the gain types only. Takes the same words as the left inlet.",
         "index": 1,
@@ -18758,7 +18774,8 @@
         "accepts": [
           "BUFFER",
           "FLOAT",
-          "INT"
+          "INT",
+          "LIST"
         ],
         "doc": "The Q, or the slope of a shelf, a number or a signal read per sample (unconnected, the last number sent here; 0.7071 at first). Clamped to 0.01-10000. Takes the same words as the left inlet.",
         "index": 2,
@@ -19300,7 +19317,8 @@
         "accepts": [
           "BUFFER",
           "FLOAT",
-          "INT"
+          "INT",
+          "LIST"
         ],
         "doc": "The shift in Hz, a number or a signal read per sample (unconnected, the last number sent here or the creation argument). Negative swaps the outlets. Takes the same words as the left inlet.",
         "index": 1,
@@ -20674,7 +20692,8 @@
         "accepts": [
           "BUFFER",
           "FLOAT",
-          "INT"
+          "INT",
+          "LIST"
         ],
         "doc": "The cutoff in Hz, a number or a signal read per sample (unconnected, the last number sent here or the creation argument). Clamped to half the sample rate; 0 passes nothing. Takes the same words as the left inlet.",
         "index": 1,
@@ -20685,7 +20704,8 @@
         "accepts": [
           "BUFFER",
           "FLOAT",
-          "INT"
+          "INT",
+          "LIST"
         ],
         "doc": "The resonance, a number or a signal read per sample (unconnected, the last number sent here or the creation argument): 0 is a flat roll-off, values toward 1 a sharper peak at the cutoff, clamped to 0.999. Takes the same words as the left inlet.",
         "index": 2,
@@ -21471,7 +21491,8 @@
         "accepts": [
           "BUFFER",
           "FLOAT",
-          "INT"
+          "INT",
+          "LIST"
         ],
         "doc": "The cutoff, a number or a signal read once per block (unconnected, the last number sent here or the creation argument). In hz mode 0 to a quarter of the sample rate; in linear mode 0-1 across that range; in radians mode 0-1 as the filter coefficient. Takes the same words as the left inlet.",
         "index": 1,
@@ -22116,7 +22137,8 @@
         "accepts": [
           "BUFFER",
           "FLOAT",
-          "INT"
+          "INT",
+          "LIST"
         ],
         "doc": "The center frequency in Hz, where the phase is -180 degrees, a number or a signal read per sample (unconnected, the last number sent here or the creation argument). Clamped to just inside 0 to half the sample rate. Takes the same words as the left inlet.",
         "index": 1,
@@ -22127,7 +22149,8 @@
         "accepts": [
           "BUFFER",
           "FLOAT",
-          "INT"
+          "INT",
+          "LIST"
         ],
         "doc": "The Q, a number or a signal read per sample (unconnected, the last number sent here or the creation argument): higher turns the phase over a narrower band. Clamped to 0.01-10000. Takes the same words as the left inlet.",
         "index": 2,
@@ -23098,7 +23121,8 @@
         "accepts": [
           "BUFFER",
           "FLOAT",
-          "INT"
+          "INT",
+          "LIST"
         ],
         "doc": "Ramp-up length in whole samples, used when the input moves above the output: a number or a signal read per sample (unconnected, the last number sent here or the creation argument). Below 1 counts as 1. A ramp keeps the length it started with. Takes the same words as the left inlet.",
         "index": 1,
@@ -23109,7 +23133,8 @@
         "accepts": [
           "BUFFER",
           "FLOAT",
-          "INT"
+          "INT",
+          "LIST"
         ],
         "doc": "Ramp-down length in whole samples, used when the input moves to or below the output: a number or a signal read per sample (unconnected, the last number sent here or the creation argument). Below 1 counts as 1. A ramp keeps the length it started with. Takes the same words as the left inlet.",
         "index": 2,
@@ -23456,7 +23481,8 @@
         "accepts": [
           "BUFFER",
           "FLOAT",
-          "INT"
+          "INT",
+          "LIST"
         ],
         "doc": "The gain at the center frequency, a number or a signal read per sample (unconnected, the last number sent here or the creation argument). Takes the same words as the left inlet.",
         "index": 1,
@@ -23467,7 +23493,8 @@
         "accepts": [
           "BUFFER",
           "FLOAT",
-          "INT"
+          "INT",
+          "LIST"
         ],
         "doc": "The center frequency in Hz, a number or a signal read per sample (unconnected, the last number sent here or the creation argument). Clamped to half the sample rate; 0 passes nothing. Takes the same words as the left inlet.",
         "index": 2,
@@ -23478,7 +23505,8 @@
         "accepts": [
           "BUFFER",
           "FLOAT",
-          "INT"
+          "INT",
+          "LIST"
         ],
         "doc": "The Q, the center frequency over the bandwidth, a number or a signal read per sample (unconnected, the last number sent here or the creation argument): higher is narrower and rings longer. Clamped to 0.01-10000. Takes the same words as the left inlet.",
         "index": 3,
@@ -24753,7 +24781,8 @@
         "accepts": [
           "BUFFER",
           "FLOAT",
-          "INT"
+          "INT",
+          "LIST"
         ],
         "doc": "Slide-up amount in samples, used while the input is above the output: a number or a signal read per sample (unconnected, the last number sent here or the creation argument). Below 1 counts as 1. Takes the same words as the left inlet.",
         "index": 1,
@@ -24764,7 +24793,8 @@
         "accepts": [
           "BUFFER",
           "FLOAT",
-          "INT"
+          "INT",
+          "LIST"
         ],
         "doc": "Slide-down amount in samples, used while the input is at or below the output: a number or a signal read per sample (unconnected, the last number sent here or the creation argument). Below 1 counts as 1. Takes the same words as the left inlet.",
         "index": 2,
@@ -25479,7 +25509,8 @@
         "accepts": [
           "BUFFER",
           "FLOAT",
-          "INT"
+          "INT",
+          "LIST"
         ],
         "doc": "The center frequency, a number or a signal read per sample (unconnected, the last number sent here or the creation argument). In hz mode 0 to a quarter of the sample rate; in linear mode 0-1 across that range; in radians mode 0-1 as the sine of the frequency in radians per sample. Takes the same words as the left inlet.",
         "index": 1,
@@ -25490,7 +25521,8 @@
         "accepts": [
           "BUFFER",
           "FLOAT",
-          "INT"
+          "INT",
+          "LIST"
         ],
         "doc": "The resonance, a number or a signal read per sample (unconnected, the last number sent here or the creation argument): 0 is no peak, 0.5 a Q of 1, 1 a Q of 1000. Clamped to 0-1. Takes the same words as the left inlet.",
         "index": 2,
@@ -25994,7 +26026,8 @@
         "accepts": [
           "BUFFER",
           "FLOAT",
-          "INT"
+          "INT",
+          "LIST"
         ],
         "doc": "The feedforward delay F in ms, a number or a signal read per sample (unconnected, the last number sent here or the creation argument). Fractional delays are interpolated. Clamped to one sample at the least and the maximum delay at the most. 'clear' and a list act as in the left inlet.",
         "index": 1,
@@ -26005,7 +26038,8 @@
         "accepts": [
           "BUFFER",
           "FLOAT",
-          "INT"
+          "INT",
+          "LIST"
         ],
         "doc": "The feedback delay B in ms, a number or a signal read per sample (unconnected, the last number sent here or the creation argument). Interpolated and clamped as the feedforward delay. 'clear' and a list act as in the left inlet.",
         "index": 2,
@@ -26016,7 +26050,8 @@
         "accepts": [
           "BUFFER",
           "FLOAT",
-          "INT"
+          "INT",
+          "LIST"
         ],
         "doc": "The gain a of the direct input, a number or a signal read per sample (unconnected, the last number sent here or the creation argument). 'clear' and a list act as in the left inlet.",
         "index": 3,
@@ -26027,7 +26062,8 @@
         "accepts": [
           "BUFFER",
           "FLOAT",
-          "INT"
+          "INT",
+          "LIST"
         ],
         "doc": "The gain b of the input F ms ago, a number or a signal read per sample (unconnected, the last number sent here or the creation argument). 'clear' and a list act as in the left inlet.",
         "index": 4,
@@ -26038,7 +26074,8 @@
         "accepts": [
           "BUFFER",
           "FLOAT",
-          "INT"
+          "INT",
+          "LIST"
         ],
         "doc": "The gain c of the output B ms ago, a number or a signal read per sample (unconnected, the last number sent here or the creation argument): how much of each echo returns. Clamped to -1 to 1; at 1 or -1 it rings until 'clear'. 'clear' and a list act as in the left inlet.",
         "index": 5,

@@ -64,6 +64,7 @@ CONSTRUCT_DSP() {
   REG_SIGNAL_IN;
   REG_FLOAT_IN(SetDelay);
   REG_INT_IN(SetDelayInt);
+  REG_MESSAGE_LIST_IN;
 
   // out 0: the delayed signal
   ADD_OUT_BUFFER;

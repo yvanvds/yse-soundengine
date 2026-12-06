@@ -44,12 +44,14 @@ CONSTRUCT_DSP() {
   REG_SIGNAL_IN;
   REG_FLOAT_IN(SetUp);
   REG_INT_IN(SetUpInt);
+  REG_MESSAGE_LIST_IN;
 
   // in 2: the slide-down amount, a number or a signal; messages
   ADD_IN_2;
   REG_SIGNAL_IN;
   REG_FLOAT_IN(SetDown);
   REG_INT_IN(SetDownInt);
+  REG_MESSAGE_LIST_IN;
 
   // out 0: the smoothed signal
   ADD_OUT_BUFFER;

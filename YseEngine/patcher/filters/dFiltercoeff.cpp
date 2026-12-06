@@ -76,12 +76,14 @@ CONSTRUCT_DSP() {
   REG_SIGNAL_IN;
   REG_FLOAT_IN(SetGain);
   REG_INT_IN(SetGainInt);
+  REG_MESSAGE_LIST_IN;
 
   // in 2: the Q, a number or a signal; messages
   ADD_IN_2;
   REG_SIGNAL_IN;
   REG_FLOAT_IN(SetQ);
   REG_INT_IN(SetQInt);
+  REG_MESSAGE_LIST_IN;
 
   // out 0-4: a0 a1 a2 b1 b2
   ADD_OUT_BUFFER;

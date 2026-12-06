@@ -20,6 +20,7 @@ CONSTRUCT_DSP() {
   REG_SIGNAL_IN;
   REG_FLOAT_IN(SetShift);
   REG_INT_IN(SetShiftInt);
+  REG_MESSAGE_LIST_IN;
 
   // out 0-1: shifted up, shifted down
   ADD_OUT_BUFFER;

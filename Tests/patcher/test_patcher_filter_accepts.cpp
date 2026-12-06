@@ -6,12 +6,15 @@
 // The host's view of the same reports is checked in test_c_api_metadata.cpp.
 // Issue #1365 found the same mismatch outside FILTER: the left inlets of
 // ~comb ~teeth ~delay ~fzero ~spectroscope reported only a signal and those
-// of ~buffer ~polybuffer ~sflist nothing at all.
+// of ~buffer ~polybuffer ~sflist nothing at all. Issue #1367: the other
+// inlets of ~comb ~teeth ~delay and of thirteen filter objects document the
+// left inlet's lists and words but reported only a signal and numbers.
 
 #include <doctest/doctest.h>
 #include <cmath>
 #include <memory>
 #include <string>
+#include <string_view>
 #include <vector>
 #include "patcher/pRegistry.h"
 #include "headers/constants.hpp"
@@ -50,15 +53,18 @@ namespace {
 
   // What outlet 0 of a fresh `type` sends over a few blocks of the test
   // signal, after `value` arrived on `inlet` (none when negative) as a float,
-  // or as an int when `asInt`.
-  std::vector<float> Render(const char* type, int inlet, int value, bool asInt) {
+  // or as an int when `asInt`; or, when `list` is set, after that list did.
+  std::vector<float> Render(const char* type, int inlet, int value, bool asInt,
+                            const char* list = nullptr) {
     auto obj = Make(type);
     REQUIRE(obj != nullptr);
     BufferSink sink;
     obj->ConnectOutlet(sink.GetInlet(0), 0);
     sink.ConnectInlet(obj->GetOutlet(0), 0);
     if (inlet >= 0) {
-      if (asInt)
+      if (list != nullptr)
+        obj->GetInlet(inlet)->SetList(list, YSE::T_GUI);
+      else if (asInt)
         obj->GetInlet(inlet)->SetInt(value, YSE::T_GUI);
       else
         obj->GetInlet(inlet)->SetFloat(static_cast<float>(value), YSE::T_GUI);
@@ -86,10 +92,11 @@ TEST_SUITE("patcher") {
     CHECK(Accepts("~cascade", 1) == IT_LIST);
     CHECK(Accepts("~cascade", 0) == (IT_BUFFER | IT_LIST));
     CHECK(Accepts("~biquad", 0) == (IT_BUFFER | IT_LIST));
-    // The coefficient inlets are unchanged: a number or a signal.
+    // The coefficient inlets: a number or a signal, and the left inlet's
+    // words and lists (#1367).
     for (int i = 1; i <= 5; ++i) {
       CAPTURE(i);
-      CHECK(Accepts("~biquad", i) == (IT_BUFFER | IT_FLOAT | IT_INT));
+      CHECK(Accepts("~biquad", i) == (IT_BUFFER | IT_FLOAT | IT_INT | IT_LIST));
     }
   }
 
@@ -158,9 +165,10 @@ TEST_SUITE("patcher") {
       CAPTURE(type);
       CHECK(Accepts(type, 0) == IT_LIST);
     }
-    // The other inlets are unchanged.
-    CHECK(Accepts("~delay", 1) == (IT_BUFFER | IT_FLOAT | IT_INT));
-    CHECK(Accepts("~comb", 1) == (IT_BUFFER | IT_FLOAT | IT_INT));
+    // ~spectroscope's other inlet is a plain signal. Those of ~delay and
+    // ~comb take the left inlet's messages too (#1367).
+    CHECK(Accepts("~delay", 1) == (IT_BUFFER | IT_FLOAT | IT_INT | IT_LIST));
+    CHECK(Accepts("~comb", 1) == (IT_BUFFER | IT_FLOAT | IT_INT | IT_LIST));
     CHECK(Accepts("~spectroscope", 1) == IT_BUFFER);
   }
 
@@ -197,6 +205,62 @@ TEST_SUITE("patcher") {
       CAPTURE(asInt);
       const std::vector<float> left = Render("~delay", 0, 100, asInt);
       const std::vector<float> right = Render("~delay", 1, 100, asInt);
+      CHECK(left == right);
+      CHECK(left != untouched);
+    }
+  }
+
+  TEST_CASE("inlet accepts: an inlet documented to take the left inlet's lists or words reports "
+            "a list when the left inlet does (#1367)") {
+    // The right inlets of ~comb and ~teeth say "'clear' and a list act as in
+    // the left inlet", those of ~delay, ~biquad and most filters "takes the
+    // same words as the left inlet". The engine hands a list there to
+    // SetMessage, as on the left, but they reported only a signal and
+    // numbers, so a host refused a list cord into them.
+    unsigned int checked = 0;
+    for (const auto& name : YSE::PATCHER::Register().AllNames()) {
+      auto obj = Make(name.c_str());
+      REQUIRE(obj != nullptr);
+      if (obj->NumInputs() < 2) continue;
+      const bool leftTakesList = (obj->GetInlet(0)->GetAcceptedTypes() & IT_LIST) != 0;
+      for (int i = 1; i < obj->NumInputs(); ++i) {
+        const std::string_view doc = obj->GetInlet(i)->GetDocDescription();
+        if (doc.find("as in the left inlet") == std::string_view::npos &&
+            doc.find("same words as the left inlet") == std::string_view::npos &&
+            doc.find("same list as the left inlet") == std::string_view::npos)
+          continue;
+        CAPTURE(name);
+        CAPTURE(i);
+        ++checked;
+        CHECK(((obj->GetInlet(i)->GetAcceptedTypes() & IT_LIST) != 0) == leftTakesList);
+      }
+    }
+    // ~comb 1-4, ~teeth 1-5, ~delay 1, ~biquad 1-5 and the filters: the walk
+    // found them.
+    CHECK(checked >= 37);
+  }
+
+  TEST_CASE("inlet accepts: a list on a right inlet sets what it sets on the left one (#1367)") {
+    // Delivery is unchanged by the list handler: the list still reaches the
+    // object's messages, whichever inlet it arrives on.
+    TestHelpers::ScopedSampleRate rate(48000);
+    struct Case {
+      const char* type;
+      int inlet;
+      const char* list;
+    };
+    const Case cases[] = {
+        {"~biquad", 3, "0.5 0.25 0 -0.5 0"}, // a0 a1 a2 b1 b2
+        {"~reson", 3, "1 300 5"}, // gain, center frequency, Q
+        {"~allpass", 2, "3 0.6"}, // delay in ms, gain
+        {"~delay", 1, "100 samples"}, // the delay
+        {"~comb", 4, "2 0.5 0.3 0.4"}, // delay in ms, a, b, c
+    };
+    for (const auto& c : cases) {
+      CAPTURE(c.type);
+      const std::vector<float> untouched = Render(c.type, -1, 0, false);
+      const std::vector<float> left = Render(c.type, 0, 0, false, c.list);
+      const std::vector<float> right = Render(c.type, c.inlet, 0, false, c.list);
       CHECK(left == right);
       CHECK(left != untouched);
     }
