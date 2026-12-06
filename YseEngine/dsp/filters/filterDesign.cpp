@@ -398,11 +398,27 @@ namespace YSE {
               -(pairs[j].a + pairs[j].b).real(), (pairs[j].a * pairs[j].b).real());
       }
       sectionCount = written;
+      if (sectionCount == 0) return false;
 
-      // The overall gain goes in the first section.
-      for (unsigned int i = 0; i < 3; ++i)
-        sos[i] *= gainZ;
-      return sectionCount > 0;
+      // The overall gain, spread evenly over the sections (#1363), its sign
+      // in the first. It shrinks roughly as (cutoff / rate)^order, so whole
+      // in one section it underflows a float at high orders and low cutoffs
+      // (7.9e-40 for an order 16 Chebyshev type 1 lowpass at 100 Hz /
+      // 48 kHz); its root per section stays well within a float. An even
+      // share rather than unity gain per section at a frequency the filter
+      // passes: that would scale each section's numerator by its own pole
+      // and zero positions, so the numerators of two nearby designs (another
+      // topology) could differ by more than the state of a running
+      // biquadCascade carries over smoothly, and a design that takes over
+      // with the state kept (#1354) would ring out of proportion.
+      const double share = std::pow(std::fabs(gainZ), 1.0 / sectionCount);
+      for (unsigned int j = 0; j < sectionCount; ++j)
+        for (unsigned int i = 0; i < 3; ++i)
+          sos[5 * j + i] *= share;
+      if (gainZ < 0.0)
+        for (unsigned int i = 0; i < 3; ++i)
+          sos[i] = -sos[i];
+      return true;
     }
 
     void filterDesign::BuildTransferFunction() {

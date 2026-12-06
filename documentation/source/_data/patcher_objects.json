@@ -6919,7 +6919,7 @@
     "name": ".filterdesign",
     "outlets": [
       {
-        "doc": "The second-order sections, five coefficients a0 a1 a2 b1 b2 per section, the overall gain in the first; sent when sos_output is on (the default).",
+        "doc": "The second-order sections, five coefficients a0 a1 a2 b1 b2 per section, the overall gain shared evenly between them; sent when sos_output is on (the default).",
         "index": 0,
         "label": "sections",
         "range": "a list of coefficients in sets of five",

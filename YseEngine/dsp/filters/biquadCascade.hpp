@@ -56,9 +56,9 @@ namespace YSE {
      *  A section's state is at the level its old coefficients put it, and
      *  under coefficients that filter very differently the sections after it
      *  can amplify that state by orders of magnitude: a design that has its
-     *  whole gain in the first section, as ``filterDesign`` writes it,
-     *  arriving after one of another order, response or band, would make
-     *  the cascade blow up rather than take over. A section moves only a
+     *  whole gain in the first section (as ``filterDesign`` wrote it before
+     *  #1363), arriving after one of another order, response or band, would
+     *  make the cascade blow up rather than take over. A section moves only a
      *  little when each of these stays within a factor of two of what it
      *  was, with the same sign: its gain (the numerator coefficient largest
      *  in size); the denominator ``z^2 + b1 z + b2`` at ``z = 1`` and

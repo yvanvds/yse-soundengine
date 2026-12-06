@@ -680,7 +680,10 @@ inlet reads 0.
 Designs a classic filter and sends it as second-order sections: a list of
 coefficients in sets of five, ``a0 a1 a2 b1 b2`` per section, which
 ``~cascade`` runs and ``.filterdetail`` analyses as they are. Nothing is sent
-until a bang; the settings only change what the next bang designs.
+until a bang; the settings only change what the next bang designs. The overall
+gain is shared evenly between the sections, so even a high order at a low
+cutoff, where that gain is tiny, keeps every coefficient well within what a
+float holds.
 
 Settings are a word and a value, several in one list if you like, and the
 creation arguments use the same words:

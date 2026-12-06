@@ -466,26 +466,89 @@ TEST_SUITE("dsp") {
     }
 
     SUBCASE("a design swept in small steps keeps running") {
+      // An order 16 lowpass at 100 Hz in steps of 5% too (#1363): with the
+      // whole gain in the first section that gain moved by 1.05^16, more
+      // than a factor of two, each step, and every step restarted the
+      // cascade. Shared evenly between the sections, each moves 1.05^2.
       using YSE::DSP::filterDesign;
-      biquadCascade fn;
-      filterDesign d;
-      d.sampleRate(48000.f).response(filterDesign::RESPONSE::LOWPASS).order(8).frequency(1000.f);
-      float c[5 * filterDesign::MAX_SECTIONS];
-      REQUIRE(d.design());
-      unsigned int count = d.coefficients(c, 5 * filterDesign::MAX_SECTIONS);
-      fn.coefficients(c, count);
-      (void)Run(fn, Noise(4 * N, 24));
-      for (int step = 1; step <= 40; ++step) {
-        CAPTURE(step);
-        d.frequency(1000.f * std::pow(1.01f, static_cast<float>(step)));
+      struct Sweep {
+        unsigned int order;
+        float from;
+        float ratio;
+      };
+      for (const Sweep sweep : {Sweep{8, 1000.f, 1.01f}, Sweep{16, 100.f, 1.05f}}) {
+        CAPTURE(sweep.order);
+        biquadCascade fn;
+        filterDesign d;
+        d.sampleRate(48000.f)
+            .response(filterDesign::RESPONSE::LOWPASS)
+            .order(sweep.order)
+            .frequency(sweep.from);
+        float c[5 * filterDesign::MAX_SECTIONS];
         REQUIRE(d.design());
-        count = d.coefficients(c, 5 * filterDesign::MAX_SECTIONS);
+        unsigned int count = d.coefficients(c, 5 * filterDesign::MAX_SECTIONS);
         fn.coefficients(c, count);
-        biquadCascade fresh;
-        fresh.coefficients(c, count);
-        const auto in = Noise(N, 25 + static_cast<unsigned int>(step));
-        CHECK(Run(fn, in) != Run(fresh, in));
+        (void)Run(fn, Noise(4 * N, 24));
+        for (int step = 1; step <= 40; ++step) {
+          CAPTURE(step);
+          d.frequency(sweep.from * std::pow(sweep.ratio, static_cast<float>(step)));
+          REQUIRE(d.design());
+          count = d.coefficients(c, 5 * filterDesign::MAX_SECTIONS);
+          fn.coefficients(c, count);
+          biquadCascade fresh;
+          fresh.coefficients(c, count);
+          const auto in = Noise(N, 25 + static_cast<unsigned int>(step));
+          CHECK(Run(fn, in) != Run(fresh, in));
+        }
       }
+    }
+
+    SUBCASE("another topology over the same band takes over in proportion (#1363)") {
+      // A Butterworth and a Chebyshev type 2 bandstop over the same band
+      // have sections near enough to keep the state. With the gain shared
+      // evenly, the numerators of the two stay alike and the cascade takes
+      // over at the level of the noise, smoothing off too. Scaled to unity
+      // gain at 0 Hz each, the numerators followed their own poles and
+      // zeroes and differed by up to 1.6x, and the kept state rang at up to
+      // 68 times the level of the noise.
+      using YSE::DSP::filterDesign;
+      using TOPOLOGY = filterDesign::TOPOLOGY;
+      for (const bool smooth : {true, false})
+        for (const unsigned int order : {13u, 16u})
+          for (const float low : {80.f, 324.f})
+            for (const bool forward : {true, false}) {
+              CAPTURE(smooth);
+              CAPTURE(order);
+              CAPTURE(low);
+              CAPTURE(forward);
+              const TOPOLOGY from = forward ? TOPOLOGY::BUTTERWORTH : TOPOLOGY::CHEBYSHEV_2;
+              const TOPOLOGY to = forward ? TOPOLOGY::CHEBYSHEV_2 : TOPOLOGY::BUTTERWORTH;
+              biquadCascade fn;
+              fn.smooth(smooth);
+              filterDesign d;
+              d.sampleRate(48000.f)
+                  .response(filterDesign::RESPONSE::BANDSTOP)
+                  .topology(from)
+                  .order(order)
+                  .frequency(low, 2.f * low);
+              float c[5 * filterDesign::MAX_SECTIONS];
+              REQUIRE(d.design());
+              fn.coefficients(c, d.coefficients(c, 5 * filterDesign::MAX_SECTIONS));
+              (void)Run(fn, Noise(16 * N, 26));
+              d.topology(to);
+              REQUIRE(d.design());
+              const unsigned int count = d.coefficients(c, 5 * filterDesign::MAX_SECTIONS);
+              fn.coefficients(c, count);
+              biquadCascade fresh;
+              fresh.coefficients(c, count);
+              const auto in = Noise(8 * N, 27);
+              const auto out = Run(fn, in);
+              CHECK(out != Run(fresh, in)); // the state was kept
+              float peak = 0.f;
+              for (const float v : out)
+                peak = std::max(peak, std::fabs(v));
+              CHECK(peak < 4.f);
+            }
     }
   }
 
