@@ -127,6 +127,28 @@ namespace {
     return true;
   }
 
+  // Holds the background pool's one worker until released, so a request armed
+  // behind it stays ARMED for as long as a test needs (issue #1371). Started
+  // and waited for by Hold(), which reports whether the worker ever got to it.
+  struct PoolBlocker : YSE::INTERNAL::threadPoolJob {
+    std::atomic<bool> running{false};
+    std::atomic<bool> release{false};
+    void run() override {
+      running.store(true, std::memory_order_release);
+      while (!release.load(std::memory_order_acquire))
+        std::this_thread::yield();
+    }
+    bool Hold() {
+      YSE::INTERNAL::Global().addSlowJob(this);
+      TestHelpers::pacedUntil(5000, [&] { return running.load(std::memory_order_acquire); });
+      return running.load(std::memory_order_acquire);
+    }
+    void Release() {
+      release.store(true, std::memory_order_release);
+      join();
+    }
+  };
+
 } // namespace
 
 TEST_SUITE("patcher") {
@@ -558,6 +580,100 @@ TEST_SUITE("patcher") {
     CHECK_FALSE(io->HasResolver());
     std::error_code ec;
     std::filesystem::remove(mapped, ec);
+  }
+
+  TEST_CASE("fileScheduler: the in-flight count covers every request not finished yet (#1371)") {
+    // What a host polls before destroying a patcher: a request waiting for the
+    // pool, one parked on the resolver, and one being answered all count; a
+    // finished one waiting only for a render to deliver it does not, since an
+    // unmounted patcher never renders.
+    const std::string mapped = TempFile("yse_in_flight_1371.txt");
+    fileScheduler io;
+    CHECK(io.InFlightCount() == 0);
+    RecordingResolver resolver;
+    io.SetResolver(&resolver, 0);
+    Target target;
+    const std::string name = "in_flight_1371.txt";
+
+    PoolBlocker blocker;
+    REQUIRE(blocker.Hold());
+    REQUIRE(io.RequestWrite(&target, 0, name.c_str(), name.size(), "abc", 3));
+    // Queued behind the blocker: armed, not run.
+    CHECK(io.InFlightCount() == 1);
+    CHECK(resolver.count() == 0);
+    blocker.Release();
+    io.WaitIdle();
+
+    // Parked on the resolver.
+    REQUIRE(resolver.count() == 1);
+    CHECK(io.InFlightCount() == 1);
+    CHECK(YSE::patcher::ResolveReply(resolver.last().id, mapped.c_str()));
+    io.WaitIdle();
+    CHECK(ReadAll(mapped) == "abc");
+
+    // Finished: no longer in flight, though it still waits for delivery.
+    CHECK(io.InFlightCount() == 0);
+    CHECK(io.PendingCount() == 1);
+    io.DeliverComplete(nullptr, YSE::T_GUI);
+    CHECK(io.PendingCount() == 0);
+    CHECK(io.InFlightCount() == 0);
+    std::error_code ec;
+    std::filesystem::remove(mapped, ec);
+  }
+
+  TEST_CASE("fileScheduler: a request made under a resolver never falls back when it goes "
+            "(#1371)") {
+    // The host removes its resolver at teardown while a request made under it
+    // is still queued on the pool. The job then finds no resolver. It used to
+    // take the unresolved path and write the name into the working directory,
+    // a place the host never agreed to; now it fails like an unanswered one.
+    const TestHelpers::ScopedWorkingDirectory cwd("yse_unasked_1371");
+    RecordingResolver resolver;
+    Target target;
+    const std::string name = "unasked_1371.txt";
+
+    SUBCASE("a write") {
+      fileScheduler io;
+      io.SetResolver(&resolver, 0);
+      PoolBlocker blocker;
+      REQUIRE(blocker.Hold());
+      REQUIRE(io.RequestWrite(&target, 0, name.c_str(), name.size(), "lost", 4));
+      io.SetResolver(nullptr, 0);
+      blocker.Release();
+      io.WaitIdle();
+      CHECK(resolver.count() == 0);
+      CHECK_FALSE(std::filesystem::exists(cwd.path() / name));
+      CHECK(io.InFlightCount() == 0);
+      io.DeliverComplete(nullptr, YSE::T_GUI);
+      CHECK(io.PendingCount() == 0);
+
+      // Made without a resolver, the same name is the engine's to place.
+      REQUIRE(io.RequestWrite(&target, 0, name.c_str(), name.size(), "kept", 4));
+      io.WaitIdle();
+      CHECK(ReadAll((cwd.path() / name).string()) == "kept");
+      io.DeliverComplete(nullptr, YSE::T_GUI);
+    }
+
+    SUBCASE("a path task, written or read") {
+      for (const YSE::PATH_ACCESS access : {YSE::PA_WRITE, YSE::PA_READ}) {
+        CAPTURE(access);
+        fileScheduler io;
+        io.SetResolver(&resolver, 0);
+        gTaskCalls = 0;
+        PoolBlocker blocker;
+        REQUIRE(blocker.Hold());
+        REQUIRE(io.RequestPathTask(&target, 0, access, name.c_str(), name.size(), &RecordPathTask,
+                                   nullptr, 0));
+        io.SetResolver(nullptr, 0);
+        blocker.Release();
+        io.WaitIdle();
+        // Failed without running: the task would have opened the bare name.
+        CHECK(gTaskCalls == 0);
+        CHECK(resolver.count() == 0);
+        io.DeliverComplete(nullptr, YSE::T_GUI);
+        CHECK(io.PendingCount() == 0);
+      }
+    }
   }
 
   // ─── unresolved writes are confined (issue #1315) ───────────────────────────

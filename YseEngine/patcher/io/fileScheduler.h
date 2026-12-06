@@ -194,6 +194,12 @@ namespace YSE {
      *  reply for a scheduler that is gone, or a slot that timed out or was
      *  answered already, finds nothing and is refused.
      *
+     *  The resolver a request was made under is the policy it keeps (issue
+     *  #1371). Removing the resolver before the job has asked it fails the
+     *  request, the way an unanswered one fails, rather than opening the name
+     *  under the engine's own rules. ``InFlightCount`` tells a host whether
+     *  any request still needs its resolver.
+     *
      *  ### The recipe for a consuming object
      *
      *  Four issues are queued on this — #687 (``.textfile``), #689
@@ -306,7 +312,9 @@ namespace YSE {
        *
        *  Control thread. Returns once no other thread is still inside the
        *  resolver it replaced. Requests already posted stay parked and can
-       *  still be answered with ``Reply`` or time out.
+       *  still be answered with ``Reply`` or time out. A request made under
+       *  a resolver that is cleared before its job posts it fails rather than
+       *  opening its name unresolved (issue #1371).
        */
       void SetResolver(pathResolver* resolver, unsigned int timeoutMs);
 
@@ -337,6 +345,22 @@ namespace YSE {
 
       /** @brief Requests made and not yet delivered. Diagnostics / tests. */
       std::size_t PendingCount() const;
+
+      /**
+       *  @brief Requests whose file work is not finished yet (issue #1371).
+       *         Any thread; wait-free.
+       *
+       *  Counts the slots that are waiting for the background pool, running
+       *  on it, or parked on the host's path resolver, but not the finished
+       *  ones that only wait for a render to deliver them: an unmounted
+       *  patcher never renders, and a finished request has nothing left to
+       *  lose. A host that wants a patcher's file requests to land keeps its
+       *  resolver installed and answering until this reads 0, then destroys
+       *  the patcher. A parked request counts until it is answered or its
+       *  timeout is checked, which only a render does, so that wait needs a
+       *  bound of its own.
+       */
+      std::size_t InFlightCount() const;
 
       /**
        *  @brief Requests refused so far (full table, over-long path, over-large
@@ -425,6 +449,11 @@ namespace YSE {
         std::atomic<std::int64_t> deadline{0};
         // Set by Reply in REPLYING: `resolvedPath` is the path to open.
         bool resolved = false;
+        // A resolver was installed when the request was made (issue #1371).
+        // Such a request is never handed to the engine's own rules: if the
+        // resolver is gone by the time the job would ask it, the request
+        // fails instead of opening the unresolved name.
+        bool underResolver = false;
         bool ok = false;
         std::uint32_t byteCount = 0;
         char path[PATH_CAPACITY] = {};
@@ -449,6 +478,10 @@ namespace YSE {
 
       // Re-arm a slot Reply moved to REPLYING with a path, or fail it.
       static void Resume(Entry& entry, const char* path, std::size_t pathLength);
+
+      // Background pool: fail a slot made under a resolver that was removed
+      // before the job could ask it (issue #1371), and log why.
+      static void FailUnasked(Entry& entry);
 
       // Background pool: do @p entry's I/O and publish the outcome.
       void RunSlot(Entry& entry);

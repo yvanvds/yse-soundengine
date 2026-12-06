@@ -136,6 +136,22 @@ answer within the timeout given at installation (5 seconds by default). The
 timeout is checked while the patcher renders. An answer for a request that
 has already failed, or whose patcher has been destroyed, is refused.
 
+A request made while the resolver is installed is always answered by that
+host. If the resolver is removed before the engine has asked it, the request
+fails and a warning is logged. The engine does not fall back to its own rules
+for it, so a ``write`` never lands in the working directory because the
+resolver went away in the meantime.
+
+Destroying a patcher fails every request that is still waiting. To let a
+request the user just triggered land, such as a ``write`` sent right before
+the patch closes, keep the resolver installed and keep answering until
+``patcher::FileRequestsInFlight`` / ``yse_patcher_file_requests_in_flight``
+reads 0, and only then destroy the patcher. That count covers every request
+that is waiting for the background thread, running on it, or waiting for the
+host's answer. A request that waits for an answer stays in the count until it
+is answered or its timeout is checked, and the timeout is only checked while
+the patcher renders, so put a limit on the wait.
+
 With a resolver installed, ``~buffer`` reads its file argument in the
 background as well, after the host has answered. Its *loaded* outlet bangs
 when the file is in. Without a resolver it reads the file while the patch
@@ -196,7 +212,9 @@ Every failure is reported the same way, whatever the cause:
 - a ``write``, without a path resolver, to an absolute path or one that
   leaves the working directory (see :ref:`files-trust`),
 - the request was refused (see *Limits*),
-- the host's path resolver refused the name or did not answer in time.
+- the host's path resolver refused the name or did not answer in time,
+- the host's path resolver was removed before the engine asked it about a
+  request made while it was installed.
 
 **A failed read changes nothing.** The object keeps its current contents and
 its *file* outlet stays silent. Nothing is logged, because the failure is

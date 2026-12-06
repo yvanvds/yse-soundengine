@@ -651,6 +651,11 @@ YSE_C_API int yse_patcher_is_mounted(const YsePatcher* p) {
   return reinterpret_cast<const YsePatcherImpl*>(p)->cpp.IsMounted() ? 1 : 0;
 }
 
+YSE_C_API unsigned int yse_patcher_file_requests_in_flight(const YsePatcher* p) {
+  if (!p) return 0;
+  return reinterpret_cast<const YsePatcherImpl*>(p)->cpp.FileRequestsInFlight();
+}
+
 // The engine's name() refuses rather than throws (issue #921) — it logs and
 // keeps the old name — so a refusal is read back off name() afterwards instead
 // of re-checking the length here, which would restate the engine's rule in a

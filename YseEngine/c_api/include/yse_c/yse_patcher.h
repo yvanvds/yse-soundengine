@@ -338,6 +338,24 @@ YSE_C_API YseStatus yse_patcher_set_path_resolver(YsePatcher* p, YsePatcherPathR
    that has not ended by then is refused, not read past. */
 YSE_C_API YseStatus yse_patcher_resolve_reply(unsigned int request_id, const char* path);
 
+/** How many of this patcher's file requests are not finished yet (issue
+   #1371): waiting for the engine's background file thread, running on it,
+   or waiting for the resolver's answer. A finished request that only waits
+   for a render to reach its object is not counted. 0 on NULL, before
+   yse_patcher_init, and for a patch with no object that reads or writes
+   files.
+
+   A request made while a resolver is installed must be answered by it.
+   Removing the resolver before the engine has asked fails the request
+   instead of opening the name in the working directory, and
+   yse_patcher_destroy fails every request still waiting. To let a request
+   the user just triggered (a `write` before the patch closes) land, keep
+   the resolver installed and the host thread answering until this reads 0,
+   then destroy the patcher. A request waiting for an answer counts until it
+   is answered, or until its timeout is checked, which happens only while
+   the patcher renders: bound the wait. Any non-audio thread. */
+YSE_C_API unsigned int yse_patcher_file_requests_in_flight(const YsePatcher* p);
+
 /* ─── handle accessors ───────────────────────────────────────────── */
 
 YSE_C_API size_t yse_phandle_get_type(YsePHandle* h, char* buf, size_t cap);
