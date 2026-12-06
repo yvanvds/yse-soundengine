@@ -133,6 +133,49 @@ TEST_SUITE("dsp") {
     CHECK(b.maxValue() == doctest::Approx(-100.0f));
   }
 
+  // peakMagnitude() is what the channel meters read (#1360): the largest |x|,
+  // not the largest x, so a signal below 0 does not read as silence.
+  TEST_CASE("buffer: peakMagnitude reads a negative signal's magnitude (#1360)") {
+    YSE::DSP::buffer b(YSE::STANDARD_BUFFERSIZE);
+    b = -0.5f;
+    CHECK(b.maxValue() == doctest::Approx(-0.5f)); // signed, by contract
+    CHECK(b.peakMagnitude() == doctest::Approx(0.5f));
+
+    b = 0.5f;
+    CHECK(b.peakMagnitude() == doctest::Approx(0.5f));
+
+    b = 0.0f;
+    CHECK(b.peakMagnitude() == 0.0f);
+  }
+
+  TEST_CASE("buffer: peakMagnitude takes the larger of the positive and negative peaks (#1360)") {
+    // Every position of a length that is not a multiple of 8, so an unrolled
+    // or vectorised loop and its tail are both covered.
+    const UInt len = 13;
+    for (UInt at = 0; at < len; ++at) {
+      CAPTURE(at);
+      YSE::DSP::buffer b(len);
+      b = 0.25f;
+      b.getPtr()[(at + 1) % len] = -0.1f;
+      b.getPtr()[at] = -0.75f;
+      CHECK(b.peakMagnitude() == doctest::Approx(0.75f));
+      b.getPtr()[at] = 0.75f;
+      CHECK(b.peakMagnitude() == doctest::Approx(0.75f));
+    }
+  }
+
+  TEST_CASE("buffer: peakMagnitude of an empty buffer is 0 and skips the overflow tail") {
+    YSE::DSP::buffer empty(0);
+    CHECK(empty.peakMagnitude() == 0.0f);
+
+    // The overflow tail repeats the head for interpolating readers;
+    // peakMagnitude reads only the getLength() samples.
+    YSE::DSP::buffer b(4, 2);
+    b = 0.1f;
+    b.getPtr()[4] = -0.9f; // tail, past getLength()
+    CHECK(b.peakMagnitude() == doctest::Approx(0.1f));
+  }
+
   TEST_CASE("buffer: copy constructor") {
     YSE::DSP::buffer a(5);
     a = 3.14f;

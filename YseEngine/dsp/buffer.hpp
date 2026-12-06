@@ -72,8 +72,20 @@ namespace YSE {
       /** @brief Whether every sample in the buffer is zero. */
       bool isSilent() const;
 
-      /** @brief Peak absolute sample value. */
+      /** @brief Largest sample value, sign included.
+       *
+       *  Not a magnitude: a buffer that stays below 0 returns its value
+       *  closest to 0, and the search starts at -100, so a buffer that stays
+       *  below -100 returns -100. For a level meter use peakMagnitude().
+       */
       float maxValue() const;
+
+      /** @brief Largest absolute sample value over the ``getLength()`` samples.
+       *
+       *  The peak a level meter shows, whatever the sign: ``-0.5`` everywhere
+       *  returns ``0.5``. An empty buffer returns 0. Does not allocate.
+       */
+      float peakMagnitude() const;
 
       /** @brief Direct write access to the underlying storage.
        *

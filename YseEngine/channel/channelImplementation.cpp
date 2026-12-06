@@ -427,14 +427,15 @@ void YSE::CHANNEL::implementationObject::postMixProcess() {
 
   REVERB::Manager().process(this);
 
-  // Publish pre-volume peak for VU consumers. The meter block is published
-  // atomically and never resized in place (issue #839); the std::min guards
-  // against a block whose count lags an `out` resize within the same
-  // reconfiguration tick.
+  // Publish pre-volume peak for VU consumers: the largest magnitude, so a
+  // block that stays below 0 does not read as silence (#1360). The meter
+  // block is published atomically and never resized in place (issue #839);
+  // the std::min guards against a block whose count lags an `out` resize
+  // within the same reconfiguration tick.
   if (meterBlock* m = meters.load(std::memory_order_acquire)) {
     const UInt n = (UInt)std::min(out.size(), (std::size_t)m->count);
     for (UInt i = 0; i < n; ++i) {
-      m->pre[i].v.store(out[i].maxValue(), std::memory_order_release);
+      m->pre[i].v.store(out[i].peakMagnitude(), std::memory_order_release);
     }
   }
 }
@@ -445,7 +446,7 @@ void YSE::CHANNEL::implementationObject::publishPostPeak() {
   if (meterBlock* m = meters.load(std::memory_order_acquire)) {
     const UInt n = (UInt)std::min(out.size(), (std::size_t)m->count);
     for (UInt i = 0; i < n; ++i) {
-      m->post[i].v.store(out[i].maxValue(), std::memory_order_release);
+      m->post[i].v.store(out[i].peakMagnitude(), std::memory_order_release);
     }
   }
 }
