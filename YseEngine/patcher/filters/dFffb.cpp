@@ -63,12 +63,12 @@ CONSTRUCT_DSP() {
                   "frequency, Q, gain and outlet: vocoders, spectral shaping, resonator banks.");
   ADD_CATEGORY(pCategory::FILTER);
   ADD_DSP_CLASS(DSP::filterBank);
-  PARAM_DOC("arguments", "4 100 2 10 1",
-            "The number of filters (1-128, also the number of outlets), the first filter's "
-            "frequency in Hz, the ratio between successive frequencies or H for a harmonic "
-            "series, the Q and the gain of every filter ('~fffb 8 200 H 20 0.5'). Later "
-            "messages do not change what is saved.",
-            "a count, then frequency, ratio, Q and gain");
+  PARAM_DOC_REST("arguments", "4 100 2 10 1",
+                 "The number of filters (1-128, also the number of outlets), the first filter's "
+                 "frequency in Hz, the ratio between successive frequencies or H for a harmonic "
+                 "series, the Q and the gain of every filter ('~fffb 8 200 H 20 0.5'). Later "
+                 "messages do not change what is saved.",
+                 "a count, then frequency, ratio, Q and gain");
 }
 
 void dFffb::ShapePorts() {

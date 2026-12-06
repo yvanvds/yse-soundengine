@@ -49,9 +49,9 @@ CONSTRUCT() {
             "any list of floats");
   OUTLET_DOC(0, "cross",
              "Bang when every item has reached its threshold, having not done so before.", "bang");
-  PARAM_DOC("thresholds", "0",
-            "The thresholds, one per list position. A single 0 by default; at most 256.",
-            "any list of floats");
+  PARAM_DOC_REST("thresholds", "0",
+                 "The thresholds, one per list position. A single 0 by default; at most 256.",
+                 "any list of floats");
 }
 
 PARM_CLEAR() {

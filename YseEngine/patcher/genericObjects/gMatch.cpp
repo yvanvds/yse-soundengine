@@ -67,10 +67,11 @@ CONSTRUCT() {
              "The values that matched, in arrival order and spelling, as a list as long as the "
              "pattern.",
              "list of numbers");
-  PARAM_DOC("pattern", "",
-            "The sequence to watch for: numbers, matched exactly, and 'nn' for any number. At most "
-            "256 elements.",
-            "any list of numbers and nn");
+  PARAM_DOC_REST(
+      "pattern", "",
+      "The sequence to watch for: numbers, matched exactly, and 'nn' for any number. At most "
+      "256 elements.",
+      "any list of numbers and nn");
 }
 
 // ─── the pattern ──────────────────────────────────────────────────────────────

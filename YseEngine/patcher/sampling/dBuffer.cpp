@@ -63,10 +63,10 @@ CONSTRUCT_DSP() {
             "The name sampling objects and the host use for this buffer. Without one the "
             "buffer is private.",
             "any symbol");
-  PARAM_DOC("file", "",
-            "Optional: an audio file to load when the object is created, then the size in ms "
-            "and the number of channels. A number in the file's place is the size.",
-            "file, ms, count");
+  PARAM_DOC_REST("file", "",
+                 "Optional: an audio file to load when the object is created, then the size in ms "
+                 "and the number of channels. A number in the file's place is the size.",
+                 "file, ms, count");
 }
 
 PARM_CLEAR() {

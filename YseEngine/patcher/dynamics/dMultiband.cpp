@@ -55,15 +55,16 @@ CONSTRUCT_DSP(), stereo(2) {
                   "gain reduction of every band.");
   ADD_CATEGORY(pCategory::DYNAMICS);
   ADD_DSP_CLASS(DSP::multibandCompressor);
-  PARAM_DOC("settings", "4",
-            "The band count (2-5, default 4), then any of 'threshold <dB>' (-18, -60 to 0), "
-            "'ratio <n>' (4, 1 to 20), 'attack <ms>' (10), 'release <ms>' (100), 'makeup <dB>' "
-            "(0, -24 to 24), 'drive <dB>' (0) and 'level <dB>' (0, both -96 to 24) for every "
-            "band, or for one band with its number after the word ('threshold2 -24'); 'freq1' "
-            "to 'freq4 <Hz>' (the crossovers, default 200 1000 5000 for 4 bands, 120 500 2000 "
-            "8000 for 5); 'output <dB>' (0); 'detector <0|1>' (0: peak, 1: RMS); 'bypass "
-            "<0|1>' (0); 'meters <0|1>' (1) and 'meterrate <ms>' (100).",
-            "a number, then words and values");
+  PARAM_DOC_REST(
+      "settings", "4",
+      "The band count (2-5, default 4), then any of 'threshold <dB>' (-18, -60 to 0), "
+      "'ratio <n>' (4, 1 to 20), 'attack <ms>' (10), 'release <ms>' (100), 'makeup <dB>' "
+      "(0, -24 to 24), 'drive <dB>' (0) and 'level <dB>' (0, both -96 to 24) for every "
+      "band, or for one band with its number after the word ('threshold2 -24'); 'freq1' "
+      "to 'freq4 <Hz>' (the crossovers, default 200 1000 5000 for 4 bands, 120 500 2000 "
+      "8000 for 5); 'output <dB>' (0); 'detector <0|1>' (0: peak, 1: RMS); 'bypass "
+      "<0|1>' (0); 'meters <0|1>' (1) and 'meterrate <ms>' (100).",
+      "a number, then words and values");
 }
 
 bool dMultiband::ApplyWord(std::string_view word, float value) {

@@ -98,10 +98,11 @@ CONSTRUCT() {
   OUTLET_DOC(0, "out", "The stored value, on a bang. Nothing until a value has been stored.", "");
   PARAM_DOC("valueName", "", "The shared name. Without one the object has a private value.",
             "any name");
-  PARAM_DOC("initial", "",
-            "The starting value: the rest of the arguments, so '0 0' is a list. Only the first "
-            ".value with this name applies it.",
-            "any int, float or list");
+  PARAM_DOC_REST(
+      "initial", "",
+      "The starting value: the rest of the arguments, so '0 0' is a list. Only the first "
+      ".value with this name applies it.",
+      "any int, float or list");
 }
 
 // A re-parse must not leave half of the previous configuration standing:

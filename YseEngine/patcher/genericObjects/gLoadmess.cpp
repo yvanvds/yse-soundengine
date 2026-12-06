@@ -69,7 +69,7 @@ CONSTRUCT() {
 
   INLET_DOC(0, "trigger/set", kInletDoc, "bang, or 'set <message>'");
   OUTLET_DOC(0, "out", kOutletDoc, "any");
-  PARAM_DOC("message", "", kMessageDoc, "any message, up to 256 characters");
+  PARAM_DOC_REST("message", "", kMessageDoc, "any message, up to 256 characters");
 }
 
 // ─── creation arguments ───────────────────────────────────────────────────────

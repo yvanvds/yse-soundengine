@@ -392,6 +392,15 @@ snapshot, so write it for a patch author, not for a reviewer.
    One for every ``ADD_PARAM``, in the same order. The name is the one a
    patch author sees, and need not be the field's name: ``.swap`` registers
    ``argument`` and documents it as ``"right"``.
+``PARAM_DOC_REST(name, default, doc, range)``
+   The same, for a last ``std::vector<std::string>`` parameter that takes
+   every remaining word: ``.pack``'s ``elements``, ``.prepend``'s
+   ``message``, ``~lores``'s ``cutoff`` and resonance. The metadata marks it
+   variadic (``yse_patcher_get_param_variadic``, ``"variadic"`` in the
+   JSON), so a host checking typed arguments accepts ``.pack 0 0 0`` and
+   still flags the ``999`` in ``~sine 440 999``. A list parameter whose
+   object reads only its first word keeps ``PARAM_DOC`` and is named in the
+   test's ``oneWordLists``.
 ``ADD_DSP_CLASS(DSP::...)``
    The ``YSE::DSP`` class the object runs, written relative to ``YSE``
    (``ADD_DSP_CLASS(DSP::bandLimitedRandom)``): once per class, the main one
@@ -1244,6 +1253,11 @@ What the registry-wide tests catch
      - The object registers a different number of parameters with
        ``ADD_PARAM`` than it documents with ``PARAM_DOC``. The failure lists
        every such object with both counts.
+   * - ``test_doc_coverage.cpp``: "a parameter that takes the rest of the
+       words says so"
+     - The last ``ADD_PARAM`` is a list, documented with ``PARAM_DOC``, and
+       the object is not in ``oneWordLists``; or ``PARAM_DOC_REST`` is on a
+       parameter that is not a last list.
    * - ``test_doc_coverage.cpp``: "no registered object falls back to
        GENERIC"
      - The category is ``GENERIC``.
@@ -1354,7 +1368,8 @@ Checklist
   every pin with an ``INLET_DOC`` or ``OUTLET_DOC``.
 - [ ] ``ADD_DESCRIPTION`` (a summary of at most 300 characters),
   ``ADD_CATEGORY`` (not ``GENERIC``), and one ``PARAM_DOC`` per
-  ``ADD_PARAM`` in the same order. Anything longer goes in the category's
+  ``ADD_PARAM`` in the same order (``PARAM_DOC_REST`` for a last list that
+  takes the rest of the words). Anything longer goes in the category's
   notes file. No mention of Max.
 - [ ] No allocation, lock, I/O or log line in any handler or ``Calculate()``.
 - [ ] ``DEFOBJ`` in ``pObjectList.hpp``, ``#include`` and ``Add`` in

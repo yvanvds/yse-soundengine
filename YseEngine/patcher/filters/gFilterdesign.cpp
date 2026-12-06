@@ -91,12 +91,13 @@ CONSTRUCT() {
              "'gain'. With tf_output on: 'numerator' and 'denominator', the coefficients of z^0, "
              "z^-1, ... Sent before the sections.",
              "");
-  PARAM_DOC("settings", "",
-            "Starting settings in the words of the inlet ('.filterdesign response bandpass order "
-            "4 frequency 500 2000'). The defaults: a Butterworth lowpass of order 2 at 1000 Hz "
-            "(band edges 1000 and 2000), 1 dB ripple, 40 dB attenuation, sections only. Later "
-            "messages do not change what is saved.",
-            "words and values");
+  PARAM_DOC_REST(
+      "settings", "",
+      "Starting settings in the words of the inlet ('.filterdesign response bandpass order "
+      "4 frequency 500 2000'). The defaults: a Butterworth lowpass of order 2 at 1000 Hz "
+      "(band edges 1000 and 2000), 1 dB ripple, 40 dB attenuation, sections only. Later "
+      "messages do not change what is saved.",
+      "words and values");
 }
 
 void gFilterdesign::ResetSettings() {

@@ -132,10 +132,11 @@ CONSTRUCT() {
              "Stored values; the results of 'min', 'max', 'sum', 'length' and 'getbits'; an "
              "address for bang, 'quantile', 'fquantile' and 'inv'.",
              "any int");
-  PARAM_DOC("name size", "128",
-            "A number sets the size, clamped to 1-4096. A word is a name, kept for compatibility: "
-            "tables with the same name do not share values.",
-            "optional name, optional size 1-4096");
+  PARAM_DOC_REST(
+      "name size", "128",
+      "A number sets the size, clamped to 1-4096. A word is a name, kept for compatibility: "
+      "tables with the same name do not share values.",
+      "optional name, optional size 1-4096");
 }
 
 // ─── parameters ───────────────────────────────────────────────────────────────

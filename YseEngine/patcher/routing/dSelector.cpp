@@ -16,11 +16,12 @@ CONSTRUCT_DSP() {
                   "clicks.");
   ADD_CATEGORY(pCategory::ROUTING);
   ADD_DSP_CLASS(DSP::signalSelector);
-  PARAM_DOC("arguments", "1 0",
-            "The number of signal inputs (1-128) and the input open at the start (0 closes them "
-            "all), with 'ramptime <ms>' and 'stepmode <0|1>' among them ('~selector 4 1 "
-            "ramptime 10'). Later messages do not change what is saved.",
-            "a count, then an input, then the keywords");
+  PARAM_DOC_REST(
+      "arguments", "1 0",
+      "The number of signal inputs (1-128) and the input open at the start (0 closes them "
+      "all), with 'ramptime <ms>' and 'stepmode <0|1>' among them ('~selector 4 1 "
+      "ramptime 10'). Later messages do not change what is saved.",
+      "a count, then an input, then the keywords");
 }
 
 void dSelector::ShapePorts() {

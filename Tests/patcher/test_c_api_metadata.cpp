@@ -259,6 +259,49 @@ TEST_SUITE("patcher") {
     CHECK(std::strlen(pdoc) > 0);
   }
 
+  TEST_CASE("c-api metadata: a parameter that takes the rest of the words is variadic (#1372)") {
+    // A host checking typed arguments allows any number of words from a
+    // variadic parameter on, and flags words past a fixed last parameter.
+    const auto variadic = [](const char* type) {
+      const int n = yse_patcher_get_param_count(type);
+      REQUIRE(n > 0);
+      for (int j = 0; j < n - 1; ++j)
+        CHECK(yse_patcher_get_param_variadic(type, j) == 0);
+      return yse_patcher_get_param_variadic(type, n - 1);
+    };
+    CHECK(variadic(".pack") == 1); // one word per inlet
+    CHECK(variadic(".prepend") == 1); // the whole message
+    CHECK(variadic(".print") == 1); // a name, then a line budget
+    CHECK(variadic("~lores") == 1); // a cutoff, then a resonance
+    CHECK(variadic("~sine") == 0); // `~sine 440 999` ignores the 999
+    CHECK(variadic(".decode") == 0); // a list parameter that reads one word
+
+    // Out of range and unknown types are 0, like the other getters.
+    CHECK(yse_patcher_get_param_variadic(".pack", -1) == 0);
+    CHECK(yse_patcher_get_param_variadic(".pack", yse_patcher_get_param_count(".pack")) == 0);
+    CHECK(yse_patcher_get_param_variadic("no_such_object_for_test", 0) == 0);
+    CHECK(yse_patcher_get_param_variadic(nullptr, 0) == 0);
+
+    // The bulk JSON carries the same flag on every parameter.
+    char* json = yse_patcher_get_metadata_json();
+    REQUIRE(json != nullptr);
+    auto parsed = nlohmann::json::parse(json, nullptr, false);
+    yse_free_string(json);
+    REQUIRE_FALSE(parsed.is_discarded());
+    for (auto it = parsed.begin(); it != parsed.end(); ++it) {
+      const std::string& name = it.key();
+      CAPTURE(name);
+      const auto& params = it.value()["params"];
+      for (std::size_t j = 0; j < params.size(); ++j) {
+        REQUIRE(params[j].find("variadic") != params[j].end());
+        CHECK(params[j]["variadic"] ==
+              (yse_patcher_get_param_variadic(name.c_str(), static_cast<int>(j)) == 1));
+      }
+    }
+    CHECK(parsed[".unpack"]["params"][0]["variadic"] == true);
+    CHECK(parsed["~sine"]["params"][0]["variadic"] == false);
+  }
+
   TEST_CASE("c-api metadata: optional out-pointers may be null") {
     const int n = yse_patcher_get_type_count();
     REQUIRE(n > 0);

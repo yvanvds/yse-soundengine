@@ -111,10 +111,11 @@ CONSTRUCT() {
             "a number, a note value, '<n> ticks', bang, 'in|out <format>', 'clock <name>'");
   OUTLET_DOC(0, "converted",
              "The value in the output format. Nothing when the conversion cannot be made.", "");
-  PARAM_DOC("in out clock", "ms ticks",
-            "The input format, the output format and the clock name, in any order: the first two "
-            "format words are input and output, any other word is the clock.",
-            "[<format>] [<format>] [<clock name>]");
+  PARAM_DOC_REST(
+      "in out clock", "ms ticks",
+      "The input format, the output format and the clock name, in any order: the first two "
+      "format words are input and output, any other word is the clock.",
+      "[<format>] [<format>] [<clock name>]");
 }
 
 // ─── the creation arguments ─────────────────────────────────────────────────

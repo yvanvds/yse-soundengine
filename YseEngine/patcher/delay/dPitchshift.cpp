@@ -62,12 +62,12 @@ CONSTRUCT_DSP() {
                   "for steadier tone at more latency. The last outlet reports the latency.");
   ADD_CATEGORY(pCategory::DELAY);
   ADD_DSP_CLASS(DSP::pitchShifter);
-  PARAM_DOC("settings", "1",
-            "The channel count (1-16, default 1), then any of 'pitchshift <ratio>' (1), "
-            "'pitchshiftcent <cents>', 'quality <basic|good|better|best>' (basic), "
-            "'constantlatency <0|1>' (0), 'enabled <0|1>' (1), 'reportlatency <0|1>' (0) and "
-            "'usecents <0|1>' (0).",
-            "a number, then words and values");
+  PARAM_DOC_REST("settings", "1",
+                 "The channel count (1-16, default 1), then any of 'pitchshift <ratio>' (1), "
+                 "'pitchshiftcent <cents>', 'quality <basic|good|better|best>' (basic), "
+                 "'constantlatency <0|1>' (0), 'enabled <0|1>' (1), 'reportlatency <0|1>' (0) and "
+                 "'usecents <0|1>' (0).",
+                 "a number, then words and values");
 }
 
 bool dPitchshift::ApplyWord(std::string_view word, std::string_view value) {

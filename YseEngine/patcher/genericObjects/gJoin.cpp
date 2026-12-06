@@ -80,11 +80,12 @@ CONSTRUCT() {
 
   ADD_CATEGORY(pCategory::LIST);
 
-  PARAM_DOC("inlets triggers", "2",
-            "The number of inlets, each starting out holding 0. Any further arguments name the "
-            "inlets, counted from 0, that send the list when written; -1 makes every inlet send. "
-            "Without them only the leftmost inlet sends.",
-            "inlets 1-256, then any number of triggers -1 or 0 to inlets-1");
+  PARAM_DOC_REST(
+      "inlets triggers", "2",
+      "The number of inlets, each starting out holding 0. Any further arguments name the "
+      "inlets, counted from 0, that send the list when written; -1 makes every inlet send. "
+      "Without them only the leftmost inlet sends.",
+      "inlets 1-256, then any number of triggers -1 or 0 to inlets-1");
 }
 
 // ─── the creation arguments ─────────────────────────────────────────────────

@@ -131,8 +131,9 @@ CONSTRUCT() {
       "messages. Any inlet can reach any number of outlets, and the routing can change while the "
       "patch runs.");
   ADD_CATEGORY(pCategory::ROUTING);
-  PARAM_DOC("inlets", "2", "How many data inlets, then how many data outlets (2 each by default).",
-            "1-256, optional outlets 1-256");
+  PARAM_DOC_REST("inlets", "2",
+                 "How many data inlets, then how many data outlets (2 each by default).",
+                 "1-256, optional outlets 1-256");
 }
 
 void gRouter::ShapePorts() {

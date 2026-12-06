@@ -61,7 +61,7 @@ void gAffixBase::Document(const char* summary, const char* dataDoc, const char* 
             "message kept.",
             "any message, at most 256 characters");
   OUTLET_DOC(0, "out", outDoc, "");
-  PARAM_DOC("message", "", paramDoc, "any message, at most 256 characters");
+  PARAM_DOC_REST("message", "", paramDoc, "any message, at most 256 characters");
 }
 
 // A re-parse must not leave half of the previous configuration standing:

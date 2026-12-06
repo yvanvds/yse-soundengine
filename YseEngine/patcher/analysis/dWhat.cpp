@@ -73,11 +73,12 @@ CONSTRUCT_DSP() {
             "'syncupdate <0|1>' (1: a new list waits for the ramp to wrap).",
             "0-1");
   OUTLET_DOC(0, "out", "1 for one sample each time the ramp passes a value, 0 otherwise.", "0-1");
-  PARAM_DOC("values", "",
-            "The phase values to watch, up to 64, each wrapped into 0-1. 'triggermode <n>' and "
-            "'syncupdate <n>' among them set those modes (default 2 and 0). Messages do not "
-            "change what is saved.",
-            "list of floats, 0 to 1");
+  PARAM_DOC_REST(
+      "values", "",
+      "The phase values to watch, up to 64, each wrapped into 0-1. 'triggermode <n>' and "
+      "'syncupdate <n>' among them set those modes (default 2 and 0). Messages do not "
+      "change what is saved.",
+      "list of floats, 0 to 1");
 }
 
 // Control thread: a list parameter rebuilds the object, so these run on one

@@ -110,7 +110,7 @@ without a patcher.
      - Default
      - Range
      - Description
-{% for param in obj.params %}   * - {{ param.name }}
+{% for param in obj.params %}   * - {{ param.name }}{% if param.variadic %} (and the rest){% endif %}
      - {{ param.default or '—' }}
      - {{ param.range or '—' }}
      - {{ param.doc or '—' }}

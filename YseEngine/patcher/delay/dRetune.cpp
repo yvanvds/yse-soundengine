@@ -142,15 +142,16 @@ CONSTRUCT_DSP() {
              "The latency in samples: when reportlatency is turned on, whenever it changes while "
              "it is on, and on getlatency.",
              "0 or more");
-  PARAM_DOC("settings", "440",
-            "The standard pitch (the A in Hz, default 440), then any of 'correction_amount "
-            "<0-100>' (100), 'correction_threshold <cents>' (0), "
-            "'correction_ambience_threshold <0-1>' (0.3), 'correction_bypass <percent>' (100), "
-            "'notelist <cents or a/b>...' (chromatic), 'notebase <0-11>' (0), 'enablednotes "
-            "all|<degree>...' (all), 'quality <basic|good|better|best>' (basic), 'retune <0|1>' "
-            "(1), 'pitchdetection <0|1>' (0), 'windowsize <samples>' (256), 'reportlatency "
-            "<0|1>' (0) and 'use_16bit <0|1>' (ignored).",
-            "a number, then words and values");
+  PARAM_DOC_REST(
+      "settings", "440",
+      "The standard pitch (the A in Hz, default 440), then any of 'correction_amount "
+      "<0-100>' (100), 'correction_threshold <cents>' (0), "
+      "'correction_ambience_threshold <0-1>' (0.3), 'correction_bypass <percent>' (100), "
+      "'notelist <cents or a/b>...' (chromatic), 'notebase <0-11>' (0), 'enablednotes "
+      "all|<degree>...' (all), 'quality <basic|good|better|best>' (basic), 'retune <0|1>' "
+      "(1), 'pitchdetection <0|1>' (0), 'windowsize <samples>' (256), 'reportlatency "
+      "<0|1>' (0) and 'use_16bit <0|1>' (ignored).",
+      "a number, then words and values");
 }
 
 bool dRetune::BeginEdit() {

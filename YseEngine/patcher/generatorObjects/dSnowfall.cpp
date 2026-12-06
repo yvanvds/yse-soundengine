@@ -130,13 +130,14 @@ CONSTRUCT_DSP() {
             "the end value, 1 the last value), 'startmode <0-1>' where a particle starts (0 "
             "the initial value, 1 where the last one left).",
             "0-1");
-  PARAM_DOC("dimensions", "1",
-            "The number of dimensions and outlets, 1 to 4 (also 'dimensions <n>'; set only "
-            "here). The keywords of the inlet's messages follow it, with their values (defaults: "
-            "direction 1, deviations 0, energyramp 0, initial 0, min 0, max 1, scalemin 0, "
-            "scalemax 1, squish 1, wanderprob 0, endvalue 0, interval 100, boundarymode 0, "
-            "endmode 0, startmode 0). Messages are not saved.",
-            "1-4, then keywords");
+  PARAM_DOC_REST(
+      "dimensions", "1",
+      "The number of dimensions and outlets, 1 to 4 (also 'dimensions <n>'; set only "
+      "here). The keywords of the inlet's messages follow it, with their values (defaults: "
+      "direction 1, deviations 0, energyramp 0, initial 0, min 0, max 1, scalemin 0, "
+      "scalemax 1, squish 1, wanderprob 0, endvalue 0, interval 100, boundarymode 0, "
+      "endmode 0, startmode 0). Messages are not saved.",
+      "1-4, then keywords");
 }
 
 void dSnowfall::ShapePorts(unsigned int dims) {

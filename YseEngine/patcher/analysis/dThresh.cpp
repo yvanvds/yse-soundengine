@@ -87,11 +87,12 @@ CONSTRUCT_DSP() {
              "1 from the first sample at or above the high threshold until the first at or "
              "below the low one; with equal thresholds, 1 while at or above it.",
              "0 or 1");
-  PARAM_DOC("thresh", "0 0",
-            "The low and high thresholds, up to two numbers ('~thresh 0.1 0.5'; both default to "
-            "0). A low threshold above the high one is used as the high one. Later numbers and "
-            "lists do not change what is saved.",
-            "a low threshold, then a high threshold");
+  PARAM_DOC_REST(
+      "thresh", "0 0",
+      "The low and high thresholds, up to two numbers ('~thresh 0.1 0.5'; both default to "
+      "0). A low threshold above the high one is used as the high one. Later numbers and "
+      "lists do not change what is saved.",
+      "a low threshold, then a high threshold");
 }
 
 // Control thread: a list parameter rebuilds the object, so these run on one

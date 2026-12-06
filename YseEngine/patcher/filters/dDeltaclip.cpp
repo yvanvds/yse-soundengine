@@ -83,11 +83,12 @@ CONSTRUCT_DSP() {
             "maximum. Takes the same words as the left inlet.",
             "any float");
   OUTLET_DOC(0, "out", "The limited signal.", "");
-  PARAM_DOC("limits", "0 0",
-            "The minimum and maximum change per sample, up to two numbers ('~deltaclip -0.01 "
-            "0.01'; they default to 0 and 0). Later numbers and messages do not change what is "
-            "saved.",
-            "a minimum, then a maximum");
+  PARAM_DOC_REST(
+      "limits", "0 0",
+      "The minimum and maximum change per sample, up to two numbers ('~deltaclip -0.01 "
+      "0.01'; they default to 0 and 0). Later numbers and messages do not change what is "
+      "saved.",
+      "a minimum, then a maximum");
 }
 
 // Control thread: a list parameter rebuilds the object, so these run on one

@@ -141,11 +141,11 @@ CONSTRUCT_DSP() {
   OUTLET_DOC(2, "poles", "The poles, two per section, as real and imaginary parts.",
              "real imaginary pairs");
   OUTLET_DOC(3, "gains", "The gain (a0) of each section.", "one number per section");
-  PARAM_DOC("settings", "",
-            "'order <n>', the number of poles (2-48, two per section, default 2), and "
-            "'pconstrain <0|1>', keep moved poles inside the unit circle (default 0). The "
-            "sections are saved with the patch.",
-            "words and values");
+  PARAM_DOC_REST("settings", "",
+                 "'order <n>', the number of poles (2-48, two per section, default 2), and "
+                 "'pconstrain <0|1>', keep moved poles inside the unit circle (default 0). The "
+                 "sections are saved with the patch.",
+                 "words and values");
 }
 
 // Control thread: a list parameter rebuilds the object, so these run on one

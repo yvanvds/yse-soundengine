@@ -86,11 +86,12 @@ CONSTRUCT_DSP() {
             "the threshold.",
             "");
   OUTLET_DOC(0, "out", "The value held since the last trigger.", "");
-  PARAM_DOC("thresh", "0",
-            "The threshold, the first number. 'thresh <x>', 'triggermode <n>' and "
-            "'duration <n>' (or 'dur <n>') among the arguments set those attributes (default 0, "
-            "0 and 0). Messages do not change what is saved.",
-            "a number, then keywords");
+  PARAM_DOC_REST(
+      "thresh", "0",
+      "The threshold, the first number. 'thresh <x>', 'triggermode <n>' and "
+      "'duration <n>' (or 'dur <n>') among the arguments set those attributes (default 0, "
+      "0 and 0). Messages do not change what is saved.",
+      "a number, then keywords");
 }
 
 // Control thread: a list parameter rebuilds the object, so these run on one

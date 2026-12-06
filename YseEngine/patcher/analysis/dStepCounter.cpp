@@ -95,12 +95,13 @@ CONSTRUCT_DSP() {
   OUTLET_DOC(0, "out", "1 for one sample each time a step's count is reached, 0 otherwise.", "0-1");
   OUTLET_DOC(1, "count", "The jumps counted in the step playing, from 0.", "0 or more");
   OUTLET_DOC(2, "step", "The index of the step playing, its place in the sequence.", "0 or more");
-  PARAM_DOC("seq", "",
-            "The counts of the sequence, up to 64, each rounded and at least 1; empty, every "
-            "jump is a step. 'direction <n>', 'startmode <n>', 'syncupdate <n>' and 'thresh <x>' "
-            "among them set those attributes (default 0, 1, 0 and 0.75). Messages do not change "
-            "what is saved.",
-            "list of whole numbers, 1 or more");
+  PARAM_DOC_REST(
+      "seq", "",
+      "The counts of the sequence, up to 64, each rounded and at least 1; empty, every "
+      "jump is a step. 'direction <n>', 'startmode <n>', 'syncupdate <n>' and 'thresh <x>' "
+      "among them set those attributes (default 0, 1, 0 and 0.75). Messages do not change "
+      "what is saved.",
+      "list of whole numbers, 1 or more");
 }
 
 // Control thread: a list parameter rebuilds the object, so these run on one

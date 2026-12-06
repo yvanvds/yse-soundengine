@@ -149,11 +149,11 @@ CONSTRUCT() {
                   "inlet; inlet 0 formats and sends, the others only store.");
   ADD_CATEGORY(pCategory::STRING);
 
-  PARAM_DOC("format", "",
-            "The format: text with placeholders in it. Each placeholder gets one inlet, in "
-            "order. Supports %d, %f, %s, %c and %%, with the - and 0 flags, a width and a "
-            ".precision. Anything else after a % is logged and copied through as text.",
-            "printf-style format, at most 32 placeholders");
+  PARAM_DOC_REST("format", "",
+                 "The format: text with placeholders in it. Each placeholder gets one inlet, in "
+                 "order. Supports %d, %f, %s, %c and %%, with the - and 0 flags, a width and a "
+                 ".precision. Anything else after a % is logged and copied through as text.",
+                 "printf-style format, at most 32 placeholders");
 }
 
 void gSprintf::ShapePorts() {

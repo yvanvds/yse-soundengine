@@ -270,6 +270,7 @@ namespace {
     std::string defaultValue;
     std::string doc;
     std::string range;
+    bool variadic;
   };
   struct TypeMeta {
     std::string name;
@@ -472,6 +473,7 @@ namespace {
           pm.defaultValue = pd.defaultValue;
           pm.doc = pd.doc;
           pm.range = pd.range;
+          pm.variadic = pd.variadic;
           tm.params.push_back(std::move(pm));
         }
 
@@ -1125,6 +1127,12 @@ YSE_C_API void yse_patcher_get_param_info(const char* type_name, int idx, const 
   if (range) *range = pm.range.c_str();
 }
 
+YSE_C_API int yse_patcher_get_param_variadic(const char* type_name, int idx) {
+  const TypeMeta* t = findType(type_name);
+  if (!t || idx < 0 || static_cast<size_t>(idx) >= t->params.size()) return 0;
+  return t->params[static_cast<size_t>(idx)].variadic ? 1 : 0;
+}
+
 YSE_C_API char* yse_patcher_get_metadata_json(void) {
   // Mirrors tools/dump_patcher_metadata/main.cpp exactly so binding-side
   // consumers can swap between the file-on-disk snapshot and the in-memory
@@ -1180,6 +1188,7 @@ YSE_C_API char* yse_patcher_get_metadata_json(void) {
         p["default"] = pm.defaultValue;
         p["doc"] = pm.doc;
         p["range"] = pm.range;
+        p["variadic"] = pm.variadic;
         params.push_back(std::move(p));
       }
       entry["params"] = std::move(params);

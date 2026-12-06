@@ -55,10 +55,10 @@ CONSTRUCT() {
             "any list of floats");
   OUTLET_DOC(0, "out", "One result per item, as a list; a single result as an int or a float.",
              "any list of floats");
-  PARAM_DOC("expression", "",
-            "The expression to evaluate for every item, for example \"$f1 * $f2\". Its "
-            "placeholders decide how many inlets there are.",
-            "any expression");
+  PARAM_DOC_REST("expression", "",
+                 "The expression to evaluate for every item, for example \"$f1 * $f2\". Its "
+                 "placeholders decide how many inlets there are.",
+                 "any expression");
 }
 
 void gVexpr::ResizeStorage() {

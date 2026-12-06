@@ -81,11 +81,12 @@ CONSTRUCT_DSP() {
             "creation argument). Below 1 counts as 1. Takes the same words as the left inlet.",
             "1+");
   OUTLET_DOC(0, "out", "The smoothed signal.", "");
-  PARAM_DOC("slide", "1 1",
-            "The slide-up and slide-down amounts in samples, up to two numbers ('~slide 10 "
-            "1000'; they default to 1 and 1). Later numbers and messages do not change what is "
-            "saved.",
-            "a slide-up amount, then a slide-down amount");
+  PARAM_DOC_REST(
+      "slide", "1 1",
+      "The slide-up and slide-down amounts in samples, up to two numbers ('~slide 10 "
+      "1000'; they default to 1 and 1). Later numbers and messages do not change what is "
+      "saved.",
+      "a slide-up amount, then a slide-down amount");
 }
 
 // Control thread: a list parameter rebuilds the object, so these run on one

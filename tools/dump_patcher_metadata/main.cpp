@@ -1,8 +1,8 @@
 // dump_patcher_metadata — walks the patcher registry and emits a JSON
 // description of every registered object's in-code documentation
-// (description, category, inlet/outlet/parameter docs with ranges and
-// accepted message types, whether the object needs the MIDI device
-// backend, and the YSE::DSP classes it runs). The output is the source of truth for the auto-generated
+// (description, category, inlet/outlet/parameter docs with ranges,
+// accepted message types and variadic parameters, whether the object
+// needs the MIDI device backend, and the YSE::DSP classes it runs). The output is the source of truth for the auto-generated
 // per-category pages under documentation/source/patcher/objects/; see
 // issues #103 and #870.
 //
@@ -168,6 +168,7 @@ int main(int argc, char ** argv) {
             p["default"] = pdoc.defaultValue;
             p["doc"] = pdoc.doc;
             p["range"] = pdoc.range;
+            p["variadic"] = pdoc.variadic;
             params.push_back(std::move(p));
         }
         entry["params"] = std::move(params);

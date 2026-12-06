@@ -87,11 +87,11 @@ CONSTRUCT_DSP() {
             "inlet.",
             "0-1");
   OUTLET_DOC(0, "out", "The filtered signal.", "");
-  PARAM_DOC("cutoff", "0",
-            "The cutoff in Hz and the resonance, two numbers ('~lores 800 0.7'; the resonance "
-            "defaults to 0), or 'cutoff <x>' and 'resonance <x>'. Later numbers and messages "
-            "do not change what is saved.",
-            "a cutoff, then a resonance");
+  PARAM_DOC_REST("cutoff", "0",
+                 "The cutoff in Hz and the resonance, two numbers ('~lores 800 0.7'; the resonance "
+                 "defaults to 0), or 'cutoff <x>' and 'resonance <x>'. Later numbers and messages "
+                 "do not change what is saved.",
+                 "a cutoff, then a resonance");
 }
 
 // Control thread: a list parameter rebuilds the object, so these run on one

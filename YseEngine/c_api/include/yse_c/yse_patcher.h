@@ -564,6 +564,15 @@ YSE_C_API void yse_patcher_get_param_info(const char* type_name, int idx, const 
                                           const char** doc, const char** default_value,
                                           const char** range);
 
+/** 1 when parameter `idx` of `type_name` takes every remaining word of the
+   argument line rather than one: `.pack 0 0 0` gives all three words to
+   `elements`, `.prepend set 1` gives both to `message`. Only an object's
+   last parameter can be variadic; a host checking typed arguments allows
+   any number of words from there on, and flags words past the last
+   parameter otherwise (`~sine 440 999` ignores `999`). 0 for an unknown
+   type or index. The bulk JSON carries the same flag as "variadic". */
+YSE_C_API int yse_patcher_get_param_variadic(const char* type_name, int idx);
+
 /** Returns a fresh malloc'd JSON snapshot of every registered object's
    metadata. One-stop shop for bindings that want to cache the metadata
    or regenerate their own reference at build time. The caller must
@@ -573,10 +582,12 @@ YSE_C_API void yse_patcher_get_param_info(const char* type_name, int idx, const 
    Each object entry carries "name", "category" (the YsePCategory name
    without its YSE_PCAT_ prefix, e.g. "ROUTING"), "is_dsp",
    "requires_midi_device", "dsp_classes", "description", "inlets",
-   "outlets" and "params". "requires_midi_device" is true for the objects
-   that hold a MIDI device port; those exist only in builds with
-   YSE_ENABLE_MIDI_DEVICE (not macOS or Android), so a palette built from
-   one platform's metadata can mark them as non-portable. "dsp_classes"
+   "outlets" and "params"; each param carries "name", "default", "doc",
+   "range" and "variadic" (see yse_patcher_get_param_variadic).
+   "requires_midi_device" is true for the objects that hold a MIDI device
+   port; those exist only in builds with YSE_ENABLE_MIDI_DEVICE (not macOS
+   or Android), so a palette built from one platform's metadata can mark
+   them as non-portable. "dsp_classes"
    lists the C++ classes the object runs, fully qualified
    ("YSE::DSP::comb" for ~comb), main one first; it is empty for an object
    that runs none, such as ~dac or ~inlet. */

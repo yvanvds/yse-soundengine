@@ -766,6 +766,12 @@ namespace YSE {
       std::size_t GetParamCount() const {
         return parms.Count();
       }
+      // Whether the last ADD_PARAM is a list, which takes every word past the
+      // other parameters. The doc-coverage test holds it against the
+      // PARAM_DOC_REST marks (#1372).
+      bool LastParamIsList() const {
+        return parms.LastIsList();
+      }
       // The YSE::DSP classes the object runs, fully qualified, in the order
       // ADD_DSP_CLASS named them; empty for an object that runs none. The
       // documentation links each object to these classes and back (#1174).
@@ -933,6 +939,12 @@ namespace YSE {
 #define INLET_DOC(idx, label, doc, range) inputs[(idx)].SetDoc((label), (doc), (range))
 #define OUTLET_DOC(idx, label, doc, range) outputs[(idx)].SetDoc((label), (doc), (range))
 #define PARAM_DOC(name, defaultVal, doc, range) parms.SetDoc((name), (defaultVal), (doc), (range))
+// PARAM_DOC for a last parameter that takes every remaining word of the
+// argument line (`.pack 0 0 0`, `.prepend set 1`). Its ADD_PARAM must be a
+// std::vector<std::string>, registered last; the metadata reports it as
+// variadic (#1372).
+#define PARAM_DOC_REST(name, defaultVal, doc, range)                                               \
+  parms.SetDoc((name), (defaultVal), (doc), (range), true)
 // The YSE::DSP class the object runs, relative to YSE (``ADD_DSP_CLASS(DSP::comb)``).
 // Once per class, the main one first. The documentation links the object's
 // reference entry to the class and lists the object under the class (#1174).
