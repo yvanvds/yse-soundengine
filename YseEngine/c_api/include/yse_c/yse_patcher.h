@@ -86,6 +86,22 @@ YSE_C_API void yse_patcher_destroy(YsePatcher* p);
    leaves its reason in yse_last_error(). Control thread only. */
 YSE_C_API YseStatus yse_patcher_init(YsePatcher* p, int main_outputs);
 
+/** Non-zero while a sound loaded with yse_sound_load_patcher still owns this
+   patcher (issue #1351). 0 before yse_patcher_init, for a patcher no sound
+   ever played, and on NULL.
+
+   It does not drop to 0 when yse_sound_destroy returns: the engine releases
+   the sound's implementation later, on its own pool, and letting go of the
+   patcher is the last thing it does. While this reads non-zero,
+   yse_patcher_destroy only detaches the patch and the engine frees it later
+   on that pool. Once it reads 0 the host owns the patch again, and
+   yse_patcher_destroy frees it, with everything its objects hold, on the
+   calling thread. A host that wants to choose that thread polls this after
+   yse_sound_destroy, while the engine keeps running (audio playing,
+   yse_system_update called as usual), before destroying the patcher. Any
+   non-audio thread. */
+YSE_C_API int yse_patcher_is_mounted(const YsePatcher* p);
+
 /* ─── naming ──────────────────────────────────────────────────────── */
 
 /** Name the patcher (issue #896). The name scopes every bus slot and shared

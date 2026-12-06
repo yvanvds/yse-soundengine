@@ -41,6 +41,13 @@ void patcher::create(int mainOutputs) {
   }
 }
 
+bool patcher::IsMounted() const {
+  // ~implementationObject stores false as its last touch of the patcher
+  // (soundImplementation.cpp), so an acquire load that reads false also sees
+  // everything the sound side did with the graph before it let go.
+  return pimpl != nullptr && pimpl->controlledBySound.load(std::memory_order_acquire);
+}
+
 patcher& patcher::name(const std::string& n) {
   if (pimpl != nullptr) {
     pimpl->SetName(n);

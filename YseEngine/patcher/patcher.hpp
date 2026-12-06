@@ -106,6 +106,23 @@ namespace YSE {
     void create(int mainOutputs);
 
     /**
+     *  @brief Whether a sound still owns this patcher (issue #1351).
+     *
+     *  True from a successful ``sound::create(patcher&, ...)`` until the
+     *  sound's implementation lets go of the patcher. That is later than the
+     *  moment the ``sound`` is destroyed: the sound manager releases the
+     *  implementation afterwards, on its own pool, and letting go of the
+     *  patcher is the last thing it does with it. While this reads true,
+     *  destroying the patcher only detaches it, and the manager frees the
+     *  graph later. Once it reads false, no sound holds the graph any more,
+     *  and destroying the patcher frees it on the calling thread.
+     *
+     *  False before ``create()`` and for a patcher no sound ever played. Any
+     *  non-audio thread.
+     */
+    bool IsMounted() const;
+
+    /**
      *  @brief Set the patcher's name (used as the prefix on the global bus).
      *
      *  Every ``gSend`` inside this patcher publishes its value to the global

@@ -842,6 +842,68 @@ TEST_SUITE("capilowcov") {
     yse_patcher_destroy(p);
   }
 
+  // ─── mount state (issue #1351) ─────────────────────────────────────────────
+
+  TEST_CASE("c-api patcher: is_mounted follows the sound that owns the patcher (#1351)") {
+    if (!capilowcov::ensureOffline()) return; // engine unavailable → skip
+    CHECK(yse_patcher_is_mounted(nullptr) == 0);
+
+    YsePatcher* p = yse_patcher_create();
+    REQUIRE(p != nullptr);
+    CHECK(yse_patcher_is_mounted(p) == 0); // before init
+    REQUIRE(yse_patcher_init(p, 2) == YSE_OK);
+    CHECK(yse_patcher_is_mounted(p) == 0); // no sound has it yet
+    YsePHandle* osc = yse_patcher_create_object(p, kSine, "440");
+    YsePHandle* dac = yse_patcher_create_object(p, "~dac", nullptr);
+    REQUIRE(osc != nullptr);
+    REQUIRE(dac != nullptr);
+    yse_patcher_connect(p, osc, 0, dac, 0);
+
+    // A pump between steps lets the slow pool take each one, so the poll
+    // below is a bounded wait, not a single read.
+    auto waitUnmounted = [p] {
+      for (int i = 0; i < 500 && yse_patcher_is_mounted(p) != 0; ++i)
+        capilowcov::pump(1);
+      return yse_patcher_is_mounted(p) == 0;
+    };
+
+    YseSound* first = yse_sound_create();
+    REQUIRE(first != nullptr);
+    REQUIRE(yse_sound_load_patcher(first, p, yse_channel_master(), 0.f) == YSE_OK);
+    // Mounted from the load on, before the sound has played a block.
+    CHECK(yse_patcher_is_mounted(p) != 0);
+    yse_sound_play(first);
+    capilowcov::pump(10);
+    CHECK(yse_patcher_is_mounted(p) != 0);
+
+    // A second sound is refused (one patcher per sound, #287) and changes
+    // nothing about who owns the patcher.
+    YseSound* second = yse_sound_create();
+    REQUIRE(second != nullptr);
+    CHECK(yse_sound_load_patcher(second, p, yse_channel_master(), 0.f) != YSE_OK);
+    CHECK(yse_patcher_is_mounted(p) != 0);
+    yse_sound_destroy(second);
+
+    // Destroying the sound hands the patcher back once the manager has
+    // released the sound's implementation.
+    yse_sound_stop(first);
+    capilowcov::pump(5);
+    yse_sound_destroy(first);
+    REQUIRE(waitUnmounted());
+
+    // 0 means no sound holds it: another sound may take it, which a still
+    // mounted patcher would refuse.
+    YseSound* third = yse_sound_create();
+    REQUIRE(third != nullptr);
+    REQUIRE(yse_sound_load_patcher(third, p, yse_channel_master(), 0.f) == YSE_OK);
+    CHECK(yse_patcher_is_mounted(p) != 0);
+    yse_sound_destroy(third);
+    REQUIRE(waitUnmounted());
+
+    // Unmounted, so this frees the patch here rather than on the pool.
+    yse_patcher_destroy(p);
+  }
+
   // ─── value path (PassBang / PassData) ──────────────────────────────────────
 
   TEST_CASE("c-api patcher: pass_* reports whether a receiver exists") {
