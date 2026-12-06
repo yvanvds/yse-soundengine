@@ -14,6 +14,7 @@
 #include <doctest/doctest.h>
 #include <atomic>
 #include <cmath>
+#include <cstdint>
 #include <filesystem>
 #include <memory>
 #include <sstream>
@@ -356,6 +357,29 @@ TEST_SUITE("patcher") {
     r.Send("mouse 0.4005 0.5 1");
     CHECK(At(*b, 0, 400) == 0.f);
     CHECK(Cells(*r.handle)[CHANNEL] == 2.0);
+  }
+
+  TEST_CASE("~waveform: a draw counts in the buffer's writes; a selection does not (#1369)") {
+    auto b = Silent("wf_writes_1369");
+    const std::uint64_t version = b->version();
+    Rig r("wf_writes_1369");
+    r.Send("mouse 0.1005 0.5 1"); // not in draw mode: a selection
+    r.Send("drag 0.2005 0.5");
+    r.Send("mouse 0.2005 0.5 0");
+    CHECK(b->writes() == 0);
+    r.Send("mode draw");
+    r.Send("mouse 0.1005 0.5 1");
+    CHECK(At(*b, 0, 100) == 0.5f);
+    CHECK(b->writes() == 1);
+    r.Send("drag 0.1105 -0.5");
+    CHECK(b->writes() == 2);
+    r.Send("mouse 0.1105 -0.5 0");
+    const std::uint64_t drawn = b->writes();
+    CHECK(drawn >= 2);
+    r.Send("chanoffset 2"); // a channel the buffer lacks draws nothing
+    r.Send("mouse 0.4005 0.5 1");
+    CHECK(b->writes() == drawn);
+    CHECK(b->version() == version);
   }
 
   TEST_CASE("~waveform: the settings by message (#1151)") {

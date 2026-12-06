@@ -37,8 +37,8 @@
   "Control thread" below) may allocate, lock or touch the disk: never call one
   from the audio callback. They are safe from several control threads at once
   (the engine serialises changes). The shape getters (_get_channels,
-  _get_frames, _get_sample_rate, _get_length_ms, _get_version, _get_id,
-  _get_name) are lock-free and safe from any thread; read one by one they can
+  _get_frames, _get_sample_rate, _get_length_ms, _get_version, _get_writes,
+  _get_id, _get_name) are lock-free and safe from any thread; read one by one they can
   disagree for a moment during a change, which a sample reader's
   yse_dsp_sample_reader_get_shape never does. Handle constructors allocate.
 
@@ -198,6 +198,13 @@ YSE_C_API float yse_dsp_sample_buffer_get_length_ms(YseDspSampleBuffer* buffer);
 /** How many times the buffer has changed; 0 before the first change. A
    sample writer's writes do not count. Any thread. */
 YSE_C_API unsigned long long yse_dsp_sample_buffer_get_version(YseDspSampleBuffer* buffer);
+/** How many times the samples were written in place, by a sample writer or
+   a patch's ~record, ~poke, ~peek or ~waveform; 0 before the first such
+   write. Each call or block that writes at least one sample counts once.
+   A host that draws the buffer compares it, with the version, against what
+   it last drew. A thread that sees it move sees the samples it counts.
+   Any thread. */
+YSE_C_API unsigned long long yse_dsp_sample_buffer_get_writes(YseDspSampleBuffer* buffer);
 /** The shape, rate and file details at one moment. Returns 1, or 0 (`out`
    untouched) for a NULL handle or `out`. Control thread. */
 YSE_C_API int yse_dsp_sample_buffer_get_info(YseDspSampleBuffer* buffer,
