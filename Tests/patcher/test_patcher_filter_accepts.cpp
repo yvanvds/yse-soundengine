@@ -4,6 +4,9 @@
 // ~cascade and ~biquad), or reports nothing (~cascade's coefficient inlet),
 // cannot be wired in an editor although the engine takes what arrives there.
 // The host's view of the same reports is checked in test_c_api_metadata.cpp.
+// Issue #1365 found the same mismatch outside FILTER: the left inlets of
+// ~comb ~teeth ~delay ~fzero ~spectroscope reported only a signal and those
+// of ~buffer ~polybuffer ~sflist nothing at all.
 
 #include <doctest/doctest.h>
 #include <cmath>
@@ -138,6 +141,64 @@ TEST_SUITE("patcher") {
         CHECK(left == right);
         CHECK(left != untouched);
       }
+    }
+  }
+
+  TEST_CASE("inlet accepts: the message inlets of ~comb ~teeth ~delay ~fzero ~spectroscope "
+            "~buffer ~polybuffer ~sflist report a list (#1365)") {
+    // A signal and messages: the signal stays, the list is added.
+    for (const char* type : {"~comb", "~teeth", "~fzero", "~spectroscope"}) {
+      CAPTURE(type);
+      CHECK(Accepts(type, 0) == (IT_BUFFER | IT_LIST));
+    }
+    // '<n>' on the left inlet sets the delay: a typed number does too.
+    CHECK(Accepts("~delay", 0) == (IT_BUFFER | IT_FLOAT | IT_INT | IT_LIST));
+    // Messages only: they reported nothing.
+    for (const char* type : {"~buffer", "~polybuffer", "~sflist"}) {
+      CAPTURE(type);
+      CHECK(Accepts(type, 0) == IT_LIST);
+    }
+    // The other inlets are unchanged.
+    CHECK(Accepts("~delay", 1) == (IT_BUFFER | IT_FLOAT | IT_INT));
+    CHECK(Accepts("~comb", 1) == (IT_BUFFER | IT_FLOAT | IT_INT));
+    CHECK(Accepts("~spectroscope", 1) == IT_BUFFER);
+  }
+
+  TEST_CASE("inlet accepts: in every category, the left inlet of an object that takes messages "
+            "reports more than a signal, and no inlet of one reports nothing (#1365)") {
+    // A host refuses a message box's cord into an inlet that reports only a
+    // signal, or nothing, although the engine routes the message to
+    // SetMessage. The left inlet is where an object's messages are
+    // documented; the other inlets may be pure signals (the sync inlets of
+    // ~rect, ~saw and ~tri, ~gate's and ~selector's signal inlets).
+    unsigned int checked = 0;
+    for (const auto& name : YSE::PATCHER::Register().AllNames()) {
+      auto obj = Make(name.c_str());
+      REQUIRE(obj != nullptr);
+      if (!obj->HandlesMessages() || obj->NumInputs() == 0) continue;
+      CAPTURE(name);
+      ++checked;
+      CHECK((obj->GetInlet(0)->GetAcceptedTypes() & ~static_cast<unsigned int>(IT_BUFFER)) != 0);
+      for (int i = 0; i < obj->NumInputs(); ++i) {
+        CAPTURE(i);
+        CHECK(obj->GetInlet(i)->GetAcceptedTypes() != 0);
+      }
+    }
+    CHECK(checked > 16);
+  }
+
+  TEST_CASE("inlet accepts: a number on ~delay's left inlet sets what one on inlet 1 sets "
+            "(#1365)") {
+    // Its left inlet documents '<n>' as the delay in samples. A typed number
+    // there was dropped: only a message box's text reached the object.
+    TestHelpers::ScopedSampleRate rate(48000);
+    const std::vector<float> untouched = Render("~delay", -1, 0, false);
+    for (const bool asInt : {false, true}) {
+      CAPTURE(asInt);
+      const std::vector<float> left = Render("~delay", 0, 100, asInt);
+      const std::vector<float> right = Render("~delay", 1, 100, asInt);
+      CHECK(left == right);
+      CHECK(left != untouched);
     }
   }
 

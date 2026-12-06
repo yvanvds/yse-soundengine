@@ -16831,7 +16831,9 @@
     ],
     "inlets": [
       {
-        "accepts": [],
+        "accepts": [
+          "LIST"
+        ],
         "doc": "read, replace, readagain, write (writewave, writeaiff, writeflac), clear, fill, apply, normalize, setsize, sizeinsamps, crop, crop_samples, duplicate, sr, and the queries getsamps, getsize, getsr, getchans. Each runs in the background, in the order sent.",
         "index": 0,
         "label": "messages",
@@ -17253,7 +17255,8 @@
     "inlets": [
       {
         "accepts": [
-          "BUFFER"
+          "BUFFER",
+          "LIST"
         ],
         "doc": "The signal to filter (unconnected reads 0). 'clear' silences the delay lines; a list of up to four numbers (delay in ms, a, b, c) sets the numbers the other inlets read.",
         "index": 0,
@@ -17934,7 +17937,10 @@
     "inlets": [
       {
         "accepts": [
-          "BUFFER"
+          "BUFFER",
+          "FLOAT",
+          "INT",
+          "LIST"
         ],
         "doc": "The signal to delay (unconnected reads 0). 'clear' silences the line, 'maxsize <n>' sets the longest delay in samples (up to the memory) and clears it, 'ramp <ms>' sets the crossfade time, and '<n>', '<n> samples', '<n> ms' or 'delay <time>' set the delay.",
         "index": 0,
@@ -19385,7 +19391,8 @@
     "inlets": [
       {
         "accepts": [
-          "BUFFER"
+          "BUFFER",
+          "LIST"
         ],
         "doc": "The signal to analyse; unconnected it reads as silence. Takes 'size <n>', 'period <n>', 'freqmin <hz>', 'freqmax <hz>', 'threshold <x>', 'onsetamp <x>', 'onsetpitch <semitones>', 'onsetperiod <n>', 'onsetlist <0/1>' and 'tolerance <x>' (not saved).",
         "index": 0,
@@ -22785,7 +22792,9 @@
     ],
     "inlets": [
       {
-        "accepts": [],
+        "accepts": [
+          "LIST"
+        ],
         "doc": "append <file>, appendempty <ms> <channels>, readfolder <folder>, writetofolder <folder>, clear, send <index> <buffer message> (index 0 is every buffer), and the queries dump, getbufferlist, getcount, getshortname, getsize. Each runs in the background, in the order sent.",
         "index": 0,
         "label": "messages",
@@ -24326,7 +24335,9 @@
     "dsp_classes": [],
     "inlets": [
       {
-        "accepts": [],
+        "accepts": [
+          "LIST"
+        ],
         "doc": "'open <file>' (the file a preload without one uses), 'fclose [file]' (its cues removed; none: the open file), 'preload <cue> [file] [start ms] [end ms] [direction] [speed]', 'preloadn' (the same with start and end from 0 to 1), 'clear [cues]' and 'embed <0/1>'.",
         "index": 0,
         "label": "messages",
@@ -24887,7 +24898,8 @@
     "inlets": [
       {
         "accepts": [
-          "BUFFER"
+          "BUFFER",
+          "LIST"
         ],
         "doc": "The signal to analyse; unconnected it reads as silence. Inside a ~pfft, the real part of the bins, from ~fftin's left outlet. Also takes 'interval <ms>', 'phasespect <0|1>' and 'size <n>'.",
         "index": 0,
@@ -25970,7 +25982,8 @@
     "inlets": [
       {
         "accepts": [
-          "BUFFER"
+          "BUFFER",
+          "LIST"
         ],
         "doc": "The signal to filter (unconnected reads 0). 'clear' silences the delay lines; a list of up to five numbers (feedforward delay, feedback delay, a, b, c) sets the numbers the other inlets read.",
         "index": 0,

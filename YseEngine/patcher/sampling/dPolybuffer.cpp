@@ -87,7 +87,9 @@ CONSTRUCT_DSP() {
   restoreRequest = std::make_unique<polyTask>();
   line.reserve(REPLY_CAPACITY);
 
+  // in 0: the collection's messages
   ADD_IN_0;
+  REG_MESSAGE_LIST_IN;
 
   ADD_OUT_LIST;
   ADD_OUT_BANG;

@@ -52,6 +52,7 @@ CONSTRUCT_DSP() {
   // in 0: the signal, or the real part inside a ~pfft; the word messages
   ADD_IN_0;
   REG_SIGNAL_IN;
+  REG_MESSAGE_LIST_IN;
 
   // in 1: the imaginary part inside a ~pfft
   ADD_IN_1;

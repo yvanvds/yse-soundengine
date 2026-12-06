@@ -61,6 +61,7 @@ CONSTRUCT_DSP() {
   // in 0: the signal; attribute messages
   ADD_IN_0;
   REG_SIGNAL_IN;
+  REG_MESSAGE_LIST_IN;
 
   // out 0 - 2: pitch, peak amplitude, onset; sent after the block (#1037)
   ADD_OUT_FLOAT;
