@@ -39,16 +39,28 @@ connected.
 
 Samples the left inlet each time the trigger signal in the right inlet
 meets the trigger condition, and outputs that value until the next
-trigger. Clocked by a ``~phasor`` it latches one value per cycle: a stepped
-random melody from noise, or one LFO value per beat. A number in the right
-inlet, ``thresh <x>`` or the first creation argument sets the threshold
-(default 0).
+trigger. Clocked by a ``~phasor`` with ``triggermode 6`` it latches one
+value per cycle: a stepped random melody from noise, or one LFO value per
+beat. A number in the right inlet, ``thresh <x>`` or the first creation
+argument sets the threshold (default 0).
+
+.. note::
+
+   The defaults, threshold 0 and trigger mode 0, wait for the trigger to
+   rise from 0 or below to above 0. A ``~phasor`` never goes below 0 and
+   after a reset it starts just above 0 rather than on it, so with the
+   defaults it triggers on its first step only and misses its resets. Use
+   ``triggermode 6`` (``~sah triggermode 6``), or fall through a threshold
+   inside the ramp with ``~sah 0.5 triggermode 1``. The defaults suit a
+   trigger that starts from 0 or swings below it, such as a gate, a
+   ``~train`` or a sine.
 
 ``triggermode`` sets the condition:
 
 - 0, the default: the trigger rises from at or below the threshold to above
-  it. On a rising ``~phasor`` with threshold 0 that is the first sample of
-  each cycle after the reset.
+  it. A rising ``~phasor`` does that once a cycle for a threshold inside the
+  ramp, such as 0.5, half a cycle after the reset; with threshold 0 it
+  triggers only where a reset lands exactly on 0, which most do not.
 - 1: it falls from at or above the threshold to below it.
 - 2: either of the two.
 - 3: it is exactly the threshold. Every such sample is taken, so the output
@@ -69,7 +81,7 @@ the patch, later messages are not.
 
 .. code-block:: text
 
-   [~noise] -> [~sah]   right inlet: [~phasor 4]   four new values a second
+   [~noise] -> [~sah triggermode 6]   right inlet: [~phasor 4]   four new values a second
 
 .. patcher-object:: ~sash
 

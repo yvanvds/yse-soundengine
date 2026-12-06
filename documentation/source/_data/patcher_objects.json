@@ -23635,7 +23635,7 @@
   },
   "~sah": {
     "category": "FILTER",
-    "description": "Samples its input each time a trigger signal crosses a threshold and holds that value until the next trigger: classic sample-and-hold modulation, or latching one value per step of a ~phasor.",
+    "description": "Samples its input each time a trigger signal crosses a threshold and holds that value until the next trigger: classic sample-and-hold modulation, or, with triggermode 6, latching one value per cycle of a ~phasor.",
     "dsp_classes": [
       "YSE::DSP::sampleHold"
     ],
@@ -23647,7 +23647,7 @@
           "INT",
           "LIST"
         ],
-        "doc": "The signal to sample (unconnected, the last number sent here, 0 at first). 'thresh <x>' sets the threshold; 'triggermode <0-6>' (0 rising above the threshold, 1 falling below it, 2 either, 3 equal to it, 4 from zero to nonzero, 5 from nonzero to zero, 6 passing it as a phase, so threshold 0 triggers at each reset of a ~phasor); 'duration <samples>' or 'dur <samples>' (above 0, the held value lasts that many samples, then 0).",
+        "doc": "The signal to sample (unconnected, the last number sent here, 0 at first). 'thresh <x>' sets the threshold; 'triggermode <0-6>' (0 rising from at or below the threshold to above it, which a ~phasor's resets miss at threshold 0, 1 falling below it, 2 either, 3 equal to it, 4 from zero to nonzero, 5 from nonzero to zero, 6 passing it as a phase, so threshold 0 triggers at each reset of a ~phasor); 'duration <samples>' or 'dur <samples>' (above 0, the held value lasts that many samples, then 0).",
         "index": 0,
         "label": "in",
         "range": ""
