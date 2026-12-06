@@ -64,6 +64,53 @@ namespace YSE {
     /** @brief Write a GUI property. */
     void SetGuiProperty(const std::string& key, const std::string& value);
 
+    /** @brief Read the contents this object saves with a patch (issue #1350).
+     *
+     *  Writes into ``state`` the JSON that ``patcher::DumpJSON`` writes under
+     *  this object's ``"state"`` key — a ``.coll``'s entries, a ``.function``'s
+     *  points — or an empty string for an object that has nothing to save.
+     *
+     *  Returns false, with ``state`` empty, when the contents could not be
+     *  read: a message held the object's store through every retry, the
+     *  #940 case a whole-patch save logs. Empty with true means "nothing
+     *  saved"; empty with false means "try again".
+     *
+     *  One difference from the record in a dump: a ``.preset`` names the
+     *  objects in its slots by their storage ID (``GetID``) here, not by their
+     *  rank in the dump. A rank only means something against a whole-patch
+     *  load; an ID means the same thing to the host as to the engine, so a
+     *  host copying a ``.preset`` remaps the IDs to its copies.
+     *
+     *  Takes the patcher's lock. Control threads only.
+     */
+    bool GetState(std::string& state);
+
+    /** @brief Replace the contents this object saves with a patch (issue #1350).
+     *
+     *  ``state`` is what ``GetState`` returns, in the same format. Applied the
+     *  way a load applies it: the object is rebuilt with its current
+     *  parameters, GUI properties, cords, ID and container, ``state`` is
+     *  restored into the rebuilt object before the audio thread can see it,
+     *  and the rebuilt object replaces this one behind the handle, exactly as
+     *  a ``SetParams`` that changes the object's shape does. So it is safe on
+     *  a playing patch, and what the object picked up at run time without
+     *  saving it (a ``.number``'s value, a filter's memory, a playing file's
+     *  position) starts over, as it would after a load.
+     *
+     *  The load rules hold. Contents shared by name — a named ``.coll``,
+     *  ``.dict`` or ``.array``, a ``~polybuffer`` set, an ``~sflist`` cue
+     *  table — belong to the name, which is still bound while the object is
+     *  rebuilt, so they are kept as they are rather than overwritten (change
+     *  them with messages). A ``state`` an object does not save is ignored.
+     *
+     *  An empty string (or JSON ``null``) is "nothing to restore": true, and
+     *  the object is left alone. Throws ``std::exception`` on malformed JSON
+     *  or a state the object cannot read, with the object left as it was.
+     *  Returns false when there is no object to rebuild. Takes the patcher's
+     *  lock. Control threads only.
+     */
+    bool SetState(const std::string& state);
+
     /** @brief Number of inlets on this object. */
     int GetInputs();
 

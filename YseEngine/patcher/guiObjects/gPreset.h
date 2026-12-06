@@ -183,6 +183,12 @@ namespace YSE {
      *  carries for cached IDs, and the type check turns most of it into
      *  skips rather than misdirected writes.
      *
+     *  A one-object read (``pHandle::GetState``, ``yse_phandle_get_state``)
+     *  writes the storage ID itself instead (issue #1350): a rank only lines
+     *  up with a whole-patch load, and the ID is what a host holds and remaps
+     *  when it copies the object. ``RestoreState`` reads either the same way,
+     *  as storage IDs.
+     *
      *  ### The GUI value
      *
      *  The active slot number, ``-1`` when none — what a host highlights in a

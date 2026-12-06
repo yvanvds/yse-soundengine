@@ -153,13 +153,17 @@ is not 0. Pass a ``NULL`` buffer to ask for the size first:
 
 The same pattern works for ``yse_patcher_get_name``,
 ``yse_phandle_get_type``, ``yse_phandle_get_params``,
-``yse_phandle_get_gui_value``, ``yse_phandle_get_gui_value_at`` and
-``yse_phandle_get_gui_property``. A value can change between the size query
+``yse_phandle_get_gui_value``, ``yse_phandle_get_gui_value_at``,
+``yse_phandle_get_gui_property`` and ``yse_phandle_get_state``. A value can change between the size query
 and the read, for example when a control moves, so compare the second return
 value against your buffer size before trusting the copy. The two GUI-value
 reads are the exception: a size query or a read into a buffer that is too
 small keeps what it read, and the next read of the same value returns it, so
 the pair sees one poll. :doc:`gui` explains why that matters for ``.b``.
+``yse_phandle_get_state`` has one answer that is not a length:
+``YSE_PHANDLE_STATE_UNREADABLE``, when the object stayed busy (see
+:doc:`file_format`). An empty state, length 0, means the object has nothing
+saved.
 
 ``yse_phandle_get_name`` currently returns the type name, the same string as
 ``yse_phandle_get_type``.
@@ -192,6 +196,9 @@ The header by task
      - :doc:`subpatchers`
    * - Save and load
      - ``yse_patcher_dump_json``, ``yse_patcher_parse_json``
+     - :doc:`file_format`
+   * - Copy one object's saved contents
+     - ``yse_phandle_get_state``, ``yse_phandle_set_state``
      - :doc:`file_format`
    * - Walk the graph
      - ``yse_patcher_objects``, ``yse_patcher_get_handle_from_list``,

@@ -88,6 +88,9 @@ namespace {
   // then one occupancy flag per slot.
   constexpr const char* kPreset = ".preset";
   constexpr const char* kXYSlider = ".xyslider";
+  // One object's saved state (issue #1350): a collection whose contents are
+  // its state.
+  constexpr const char* kColl = ".coll";
 
   // Read a snprintf-convention getter into a std::string, using the two-call
   // size-then-fill pattern a binding would use.
@@ -1569,6 +1572,212 @@ TEST_SUITE("capilowcov") {
 
     // Past the last slot is "", as for every object.
     CHECK(yse_phandle_get_gui_value_at(preset, 5, nullptr, 0) == 0u);
+
+    yse_patcher_destroy(p);
+  }
+
+  // ─── one object's saved state (issue #1350) ────────────────────────────────
+
+  TEST_CASE("c-api phandle: get_state / set_state carry a .coll's contents to a copy (#1350)") {
+    // The host's duplicate: a copy built from type and parameters starts
+    // empty, and set_state hands it the original's contents.
+    YsePatcher* p = yse_patcher_create();
+    REQUIRE(p != nullptr);
+    REQUIRE(yse_patcher_init(p, 2) == YSE_OK);
+    YsePHandle* coll = yse_patcher_create_object(p, kColl, nullptr);
+    YsePHandle* copy = yse_patcher_create_object(p, kColl, nullptr);
+    YsePHandle* sink = yse_patcher_create_object(p, kInt, nullptr);
+    REQUIRE(coll != nullptr);
+    REQUIRE(copy != nullptr);
+    REQUIRE(sink != nullptr);
+    yse_phandle_set_list(coll, 0, "1 60 64 67");
+    yse_phandle_set_list(coll, 0, "2 72");
+
+    const auto state = [](YsePHandle* h) {
+      return readString([h](char* b, size_t c) { return yse_phandle_get_state(h, b, c); });
+    };
+
+    // The "state" value of the object's dump record.
+    const std::string saved = state(coll);
+    CHECK(saved.find("\"entries\"") != std::string::npos);
+    CHECK(saved.find("60 64 67") != std::string::npos);
+    const std::string dump =
+        readString([p](char* b, size_t c) { return yse_patcher_dump_json(p, b, c); });
+    CHECK(dump.find("60 64 67") != std::string::npos);
+
+    // snprintf convention: full length on a size query and on truncation.
+    const size_t need = yse_phandle_get_state(coll, nullptr, 0);
+    CHECK(need == saved.size());
+    char small[8];
+    std::memset(small, '\1', sizeof(small));
+    CHECK(yse_phandle_get_state(coll, small, sizeof(small)) == need);
+    CHECK(std::strlen(small) == sizeof(small) - 1);
+
+    // Nothing saved is the empty string, not a failure.
+    CHECK(state(copy).empty());
+    CHECK(yse_phandle_get_state(sink, nullptr, 0) == 0u);
+
+    // The copy is rebuilt with the state and keeps its handle, ID and cords.
+    yse_patcher_connect(p, copy, 0, sink, 0);
+    const unsigned int id = yse_phandle_get_id(copy);
+    CHECK(yse_phandle_set_state(copy, saved.c_str()) == 1);
+    CHECK(state(copy) == saved);
+    CHECK(yse_phandle_get_id(copy) == id);
+    CHECK(yse_patcher_get_handle_from_id(p, id) == copy);
+    CHECK(yse_phandle_get_connections(copy, 0) == 1u);
+    CHECK(yse_phandle_get_connection_target(copy, 0, 0) == yse_phandle_get_id(sink));
+    // And it answers from the restored contents.
+    yse_phandle_set_int(copy, 0, 2);
+    CHECK(readString([sink](char* b, size_t c) { return yse_phandle_get_gui_value(sink, b, c); }) ==
+          "72");
+    // The original is untouched.
+    CHECK(state(coll) == saved);
+
+    // Empty and null restore nothing and succeed.
+    CHECK(yse_phandle_set_state(copy, "") == 1);
+    CHECK(yse_phandle_set_state(copy, "null") == 1);
+    CHECK(state(copy) == saved);
+
+    // Refusals leave the object as it was and say why.
+    yse_clear_last_error();
+    CHECK(yse_phandle_set_state(copy, "{ not json") == 0);
+    CHECK_FALSE(std::string(yse_last_error()).empty());
+    yse_clear_last_error();
+    CHECK(yse_phandle_set_state(copy, "{\"entries\": 5, \"x\": [1}") == 0);
+    CHECK_FALSE(std::string(yse_last_error()).empty());
+    yse_clear_last_error();
+    CHECK(yse_phandle_set_state(copy, nullptr) == 0);
+    CHECK_FALSE(std::string(yse_last_error()).empty());
+    yse_clear_last_error();
+    CHECK(yse_phandle_set_state(nullptr, saved.c_str()) == 0);
+    CHECK_FALSE(std::string(yse_last_error()).empty());
+    yse_clear_last_error();
+    CHECK(state(copy) == saved);
+    CHECK(yse_phandle_get_connections(copy, 0) == 1u);
+
+    // A NULL handle clears the buffer and reports nothing.
+    char scratch[4] = {'a', 'b', 'c', '\0'};
+    CHECK(yse_phandle_get_state(nullptr, scratch, sizeof(scratch)) == 0u);
+    CHECK(scratch[0] == '\0');
+
+    yse_patcher_destroy(p);
+  }
+
+  TEST_CASE("c-api phandle: a state the object cannot read leaves it as it was (#1350)") {
+    // A RestoreState that throws on the rebuilt object: the rebuild is thrown
+    // away before it is wired or published, and the live object stays.
+    YsePatcher* p = yse_patcher_create();
+    REQUIRE(p != nullptr);
+    REQUIRE(yse_patcher_init(p, 2) == YSE_OK);
+    YsePHandle* coll = yse_patcher_create_object(p, kColl, nullptr);
+    YsePHandle* sink = yse_patcher_create_object(p, kInt, nullptr);
+    REQUIRE(coll != nullptr);
+    REQUIRE(sink != nullptr);
+    yse_phandle_set_list(coll, 0, "1 5");
+    yse_patcher_connect(p, coll, 0, sink, 0);
+    const std::string saved =
+        readString([coll](char* b, size_t c) { return yse_phandle_get_state(coll, b, c); });
+
+    // Valid JSON, but an entry key of the wrong type: nlohmann's value()
+    // throws a type error inside RestoreState.
+    yse_clear_last_error();
+    CHECK(yse_phandle_set_state(coll, "{\"entries\": [{\"key\": 1, \"value\": \"7\"}]}") == 0);
+    CHECK_FALSE(std::string(yse_last_error()).empty());
+    yse_clear_last_error();
+    CHECK(readString([coll](char* b, size_t c) { return yse_phandle_get_state(coll, b, c); }) ==
+          saved);
+    CHECK(yse_phandle_get_connections(coll, 0) == 1u);
+    yse_phandle_set_int(coll, 0, 1);
+    CHECK(readString([sink](char* b, size_t c) { return yse_phandle_get_gui_value(sink, b, c); }) ==
+          "5");
+
+    yse_patcher_destroy(p);
+  }
+
+  TEST_CASE("c-api phandle: a named .coll keeps the contents its name holds (#1350)") {
+    // Contents shared by name belong to the name: a set_state on one of its
+    // objects is the load rule's "join, don't overwrite".
+    YsePatcher* p = yse_patcher_create();
+    REQUIRE(p != nullptr);
+    REQUIRE(yse_patcher_init(p, 2) == YSE_OK);
+    YsePHandle* first = yse_patcher_create_object(p, kColl, "shared1350");
+    YsePHandle* second = yse_patcher_create_object(p, kColl, "shared1350");
+    YsePHandle* other = yse_patcher_create_object(p, kColl, nullptr);
+    REQUIRE(first != nullptr);
+    REQUIRE(second != nullptr);
+    REQUIRE(other != nullptr);
+    yse_phandle_set_list(first, 0, "1 11");
+    yse_phandle_set_list(other, 0, "1 99");
+    const auto state = [](YsePHandle* h) {
+      return readString([h](char* b, size_t c) { return yse_phandle_get_state(h, b, c); });
+    };
+    const std::string shared = state(first);
+    CHECK(state(second) == shared);
+
+    CHECK(yse_phandle_set_state(second, state(other).c_str()) == 1);
+    CHECK(state(first) == shared);
+    CHECK(state(second) == shared);
+
+    yse_patcher_destroy(p);
+  }
+
+  TEST_CASE("c-api phandle: a .preset's state names objects by ID, not dump rank (#1350)") {
+    YsePatcher* p = yse_patcher_create();
+    REQUIRE(p != nullptr);
+    REQUIRE(yse_patcher_init(p, 2) == YSE_OK);
+    // IDs 0..3, then a hole at 1: the pad's ID (2) and its dump rank (1)
+    // differ.
+    REQUIRE(yse_patcher_create_object(p, kInt, nullptr) != nullptr);
+    YsePHandle* gap = yse_patcher_create_object(p, kInt, nullptr);
+    YsePHandle* pad = yse_patcher_create_object(p, kXYSlider, "0 127 0 127");
+    YsePHandle* preset = yse_patcher_create_object(p, kPreset, "4");
+    REQUIRE(gap != nullptr);
+    REQUIRE(pad != nullptr);
+    REQUIRE(preset != nullptr);
+    // The .i at 0 is settable too and lands in the slot; delete the gap
+    // before the store so only live objects are captured.
+    yse_patcher_delete_object(p, gap);
+    REQUIRE(yse_phandle_get_id(pad) == 2u);
+
+    yse_phandle_set_list(pad, 0, "10 20");
+    yse_phandle_set_list(preset, 0, "store 0");
+    const std::string padValue =
+        readString([pad](char* b, size_t c) { return yse_phandle_get_gui_value(pad, b, c); });
+
+    const std::string saved =
+        readString([preset](char* b, size_t c) { return yse_phandle_get_state(preset, b, c); });
+    CHECK(saved.find("\"object\":2,") != std::string::npos);
+    CHECK(saved.find("\"object\":1,") == std::string::npos);
+    // The whole-patch dump still ranks, so a load renumbering the patch
+    // lines up.
+    const std::string dump =
+        readString([p](char* b, size_t c) { return yse_patcher_dump_json(p, b, c); });
+    CHECK(dump.find("\"object\": 1,") != std::string::npos);
+    CHECK(dump.find("\"object\": 2,") == std::string::npos);
+
+    // A host copying pad and preset remaps the pad's ID to its copy's.
+    YsePHandle* padCopy = yse_patcher_create_object(p, kXYSlider, "0 127 0 127");
+    YsePHandle* presetCopy = yse_patcher_create_object(p, kPreset, "4");
+    REQUIRE(padCopy != nullptr);
+    REQUIRE(presetCopy != nullptr);
+    const std::string copyId = std::to_string(yse_phandle_get_id(padCopy));
+    std::string remapped = saved;
+    const std::size_t at = remapped.find("\"object\":2,");
+    REQUIRE(at != std::string::npos);
+    remapped.replace(at, std::strlen("\"object\":2,"), "\"object\":" + copyId + ",");
+    CHECK(yse_phandle_set_state(presetCopy, remapped.c_str()) == 1);
+    CHECK(readString([presetCopy](char* b, size_t c) {
+            return yse_phandle_get_state(presetCopy, b, c);
+          }) == remapped);
+
+    // Recalling the copy's slot moves the copied pad, not the original.
+    yse_phandle_set_list(pad, 0, "1 2");
+    yse_phandle_set_int(presetCopy, 0, 0);
+    CHECK(readString([padCopy](char* b, size_t c) {
+            return yse_phandle_get_gui_value(padCopy, b, c);
+          }) == padValue);
+    CHECK(readString([pad](char* b, size_t c) { return yse_phandle_get_gui_value(pad, b, c); }) !=
+          padValue);
 
     yse_patcher_destroy(p);
   }

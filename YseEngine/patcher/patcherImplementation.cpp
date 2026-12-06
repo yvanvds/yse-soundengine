@@ -915,6 +915,65 @@ std::string patcherImplementation::ObjectParams(YSE::pHandle* handle) {
   return handle->ObjectUnderLock()->GetParams();
 }
 
+bool patcherImplementation::ObjectState(YSE::pHandle* handle, std::string& state) {
+  state.clear();
+  // DumpJSON's #940 loop for one object: a DumpState that could not take its
+  // store within saveGuard's budget is tried again with mtx released in
+  // between, because the holder may be a control-side thread waiting on mtx (a
+  // `.preset` recall looking an object up). Only this thread waits.
+  constexpr int kStatePasses = 50;
+  for (int pass = 0; pass < kStatePasses; pass++) {
+    if (pass > 0) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    nlohmann::json j;
+    bool complete = false;
+    {
+      std::scoped_lock lk(mtx);
+      pObject* object = handle->ObjectUnderLock();
+      if (object == nullptr) return true;
+      // A rank means something only against a whole-patch load; for one
+      // object the host is handed storage IDs (issue #1350). Restored on every
+      // way out, so a DumpState that throws leaves later dumps ranking.
+      struct byId {
+        bool& flag;
+        explicit byId(bool& f) : flag(f) {
+          flag = false;
+        }
+        ~byId() {
+          flag = true;
+        }
+        byId(const byId&) = delete;
+        byId& operator=(const byId&) = delete;
+        byId(byId&&) = delete;
+        byId& operator=(byId&&) = delete;
+      } const ids(stateIdsByRank_);
+      complete = object->DumpState(j);
+    }
+    if (complete) {
+      // The record's own spelling: DumpJSON escapes non-ASCII too.
+      if (!j.is_null()) state = j.dump(-1, ' ', true);
+      return true;
+    }
+  }
+  return false;
+}
+
+bool patcherImplementation::SetObjectState(YSE::pHandle* handle, const std::string& state) {
+  // Parsed before the lock, so malformed JSON throws with nothing touched.
+  const nlohmann::json j = state.empty() ? nlohmann::json() : nlohmann::json::parse(state);
+  // What ObjectState hands back for an object with nothing saved: nothing to
+  // restore, so nothing is rebuilt.
+  if (j.is_null()) return true;
+
+  std::scoped_lock lk(mtx);
+  pObject* object = handle->ObjectUnderLock();
+  if (object == nullptr) return false;
+  // Never RestoreState into the live object — it may be rendering, and most
+  // RestoreStates write what the audio thread reads without a guard. A
+  // rebuild with the current parameters puts the state into an object no
+  // other thread can see yet and swaps it in like a structural SetParams.
+  return ReplaceObjectUnlocked(handle, object->GetParams(), &j);
+}
+
 void patcherImplementation::ConnectUnlocked(YSE::pHandle* from, int outlet, YSE::pHandle* to,
                                             int inlet) {
   // Resolve subpatcher façades to the boundary objects that carry the pins
@@ -1369,7 +1428,8 @@ void patcherImplementation::ApplyParamOps(const ParamOp* ops, int count) {
   }
 }
 
-void patcherImplementation::ReplaceObjectUnlocked(YSE::pHandle* handle, const std::string& args) {
+bool patcherImplementation::ReplaceObjectUnlocked(YSE::pHandle* handle, const std::string& args,
+                                                  const nlohmann::json* state) {
   pObject* old = handle->ObjectUnderLock();
   std::unique_ptr<pObject> staged(NewObjectUnlocked(old->Type()));
   if (staged == nullptr) {
@@ -1377,8 +1437,8 @@ void patcherImplementation::ReplaceObjectUnlocked(YSE::pHandle* handle, const st
     // so a re-parse can never legitimately land here. Leave the object
     // untouched.
     INTERNAL::LogImpl().emit(E_ERROR, "Patcher: cannot rebuild " + std::string(old->Type()) +
-                                          " for a live SetParams; params unchanged");
-    return;
+                                          " for a live edit; object unchanged");
+    return false;
   }
 
   // Params first, then parent — the same order as CreateObjectUnlocked, so a
@@ -1397,6 +1457,30 @@ void patcherImplementation::ReplaceObjectUnlocked(YSE::pHandle* handle, const st
   fresh->CopyStorageIdentity(*old);
   fresh->SetParent(this);
   AssignGraphIds(fresh);
+
+  // A per-object SetState (issue #1350): the saved state goes into the
+  // replacement here, where ParseJSON restores it — after the parent and the
+  // ids, before any cord or publish — so RestoreState keeps its contract of
+  // running on an object no other thread can see. A throw (a state the object
+  // cannot read) retires the replacement the way DiscardLoadedUnlocked retires
+  // an unpublished load: it has a parent and graph ids but no edge, no handle
+  // and no place in `objects` or in any snapshot, so the old object is exactly
+  // as it was. The reclaimer frees it, because SetParent may have registered
+  // it beyond the graph.
+  if (state != nullptr) {
+    try {
+      fresh->RestoreState(*state);
+    } catch (...) {
+      LeaveSignalBus(fresh);
+      {
+        std::scoped_lock rlk(reclaimMtx_);
+        retiredObjects_.push_back(
+            {fresh, audioBlock_.load(std::memory_order_acquire), idGeneration_});
+      }
+      ScheduleReclaim();
+      throw;
+    }
+  }
 
   // Rewire the peers' edges onto the replacement for every pin index that
   // survives the re-parse; edges on removed pins are dropped, like the old
@@ -1467,6 +1551,7 @@ void patcherImplementation::ReplaceObjectUnlocked(YSE::pHandle* handle, const st
     retiredObjects_.push_back({old, audioBlock_.load(std::memory_order_acquire), idGeneration_});
   }
   ScheduleReclaim();
+  return true;
 }
 
 void patcherImplementation::LoadbangObjects(const std::vector<pObject*>& loaded) {

@@ -261,6 +261,35 @@ namespace YSE {
                                 const std::string& value);
       std::string ObjectParams(YSE::pHandle* handle);
 
+      // `pHandle::GetState` / `SetState` for an object this patcher owns
+      // (issue #1350): one object's "state" record without the whole dump or
+      // load. Control thread, never from under mtx.
+      //
+      // ObjectState reads under mtx, retrying with mtx released the way
+      // DumpJSON does (issue #940), and returns false — `state` empty — when
+      // the object's store stayed busy through every pass. `.preset` names
+      // its slot objects by storage ID here rather than by dump rank (see
+      // StateIdsByRankUnlocked).
+      //
+      // SetObjectState never restores into the live object: RestoreState is
+      // only safe on an object the audio thread cannot see. It rebuilds the
+      // object through ReplaceObjectUnlocked with its current parameters and
+      // restores `state` into the replacement before the publish. Empty or
+      // `null` restores nothing and changes nothing. Throws on malformed JSON
+      // or a RestoreState that throws, with the object left in place; false
+      // when the object could not be rebuilt.
+      bool ObjectState(YSE::pHandle* handle, std::string& state);
+      bool SetObjectState(YSE::pHandle* handle, const std::string& state);
+
+      // How an object's DumpState names other objects of this patcher — only
+      // `.preset` does. True (the default, and every whole-patch dump): by
+      // rank among the live objects, which a load turns back into the fresh
+      // storage IDs it hands out. False while ObjectState reads one object:
+      // by storage ID, which is what a host holds. Caller holds mtx.
+      bool StateIdsByRankUnlocked() const {
+        return stateIdsByRank_;
+      }
+
       std::string DumpJSON();
       void ParseJSON(const std::string& content);
 
@@ -537,7 +566,14 @@ namespace YSE {
       // off the live path, transfer identity (storage ID, GUI properties, the
       // pHandle), rewire surviving pin indices, publish, and retire the old
       // object through the epoch reclaimer. Caller holds mtx.
-      void ReplaceObjectUnlocked(YSE::pHandle* handle, const std::string& args);
+      //
+      // With `state`, the replacement is also given that saved state, after
+      // its parent and graph ids and before any cord or publish — where a load
+      // restores it (issue #1350). A RestoreState that throws retires the
+      // replacement and rethrows, with the old object untouched. False when
+      // the type cannot be rebuilt at all (logged; nothing changed).
+      bool ReplaceObjectUnlocked(YSE::pHandle* handle, const std::string& args,
+                                 const nlohmann::json* state = nullptr);
 
       // The last pass of a load (issue #547): tell every object this ParseJSON
       // created that the patch it is in has finished loading. Called by
@@ -797,6 +833,8 @@ namespace YSE {
 
       std::mutex mtx;
       std::map<pHandle*, pObject*> objects;
+      // See StateIdsByRankUnlocked. Read and written under mtx only.
+      bool stateIdsByRank_ = true;
       // Outgoing-message handler (issue #907). Atomic because it is read on
       // whichever non-audio thread emits an unmatched send — the host's, or the
       // `.metro` timer worker's — while the host may install or clear it from

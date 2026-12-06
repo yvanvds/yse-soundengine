@@ -399,6 +399,53 @@ YSE_C_API size_t yse_phandle_get_gui_property(YsePHandle* h, const char* key, ch
                                               size_t cap);
 YSE_C_API void yse_phandle_set_gui_property(YsePHandle* h, const char* key, const char* value);
 
+/* ─── saved state ─────────────────────────────────────────────────── */
+
+/** "Could not read the state" — the answer from yse_phandle_get_state when
+   the object's contents stayed busy through every retry (issue #940), or on
+   an error (reason in yse_last_error()). Not a length: the buffer is left
+   empty. 0 is not the failure marker, because an object with nothing saved
+   has an empty state. Try again later. */
+#define YSE_PHANDLE_STATE_UNREADABLE ((size_t)-1)
+
+/** The contents this object saves with the patch, as JSON — the "state"
+   value of its yse_patcher_dump_json record: a ".coll"'s entries, a
+   ".function"'s points, a ".preset"'s slots (issue #1350). Empty for an
+   object that has nothing to save, and on NULL. snprintf style — returns
+   the full length and accepts a NULL buffer as a size query; the contents
+   can change between the query and the read, so compare the second return
+   against the buffer size. YSE_PHANDLE_STATE_UNREADABLE when it could not
+   be read.
+
+   A ".preset" names the objects in its slots by storage ID here
+   (yse_phandle_get_id), not by the record rank a dump uses: a host copying
+   a preset remaps those IDs to its copies before yse_phandle_set_state.
+
+   Takes the patcher's lock; host thread. */
+YSE_C_API size_t yse_phandle_get_state(YsePHandle* h, char* buf, size_t cap);
+
+/** Replace the contents this object saves with `json`, in the format
+   yse_phandle_get_state returns. 1 on success; 0, with the reason in
+   yse_last_error(), on NULL, malformed JSON, or a state the object cannot
+   read — the object is then left as it was.
+
+   Applied the way yse_patcher_parse_json applies it, and safe on a playing
+   patch: the object is rebuilt with its current parameters, GUI properties,
+   cords, ID and container; the state goes into the rebuilt object before
+   the audio thread can see it; and the rebuilt object takes the old one's
+   place behind the same handle, as a yse_phandle_set_params that changes
+   the object's shape does. What the object picked up at run time without
+   saving it (a ".number"'s value, a filter's memory, a playing file's
+   position) starts over, as after a load.
+
+   The load rules hold. Contents shared by name — a named ".coll", ".dict"
+   or ".array", a "~polybuffer" set, an "~sflist" cue table — belong to the
+   name, which stays bound while the object is rebuilt, so they are kept,
+   not overwritten; change them with messages. A state the object does not
+   save is ignored. An empty string or "null" restores nothing and changes
+   nothing, and returns 1. */
+YSE_C_API int yse_phandle_set_state(YsePHandle* h, const char* json);
+
 YSE_C_API void yse_phandle_set_bang(YsePHandle* h, unsigned int inlet);
 YSE_C_API void yse_phandle_set_int(YsePHandle* h, unsigned int inlet, int value);
 YSE_C_API void yse_phandle_set_float(YsePHandle* h, unsigned int inlet, float value);

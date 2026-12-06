@@ -880,6 +880,39 @@ YSE_C_API int yse_phandle_gui_value_is_settable(YsePHandle* h) {
   if (!h) return 0;
   return to_cpp(h)->GuiValueIsSettable() ? 1 : 0;
 }
+// One object's saved state (issue #1350). Not guard_string: its failure answer
+// is 0, which here is a real answer — "nothing saved" — so every failure, a
+// busy store or a throw, comes back as YSE_PHANDLE_STATE_UNREADABLE instead.
+YSE_C_API size_t yse_phandle_get_state(YsePHandle* h, char* buf, size_t cap) {
+  if (buf && cap > 0) buf[0] = '\0';
+  if (!h) return 0;
+  return yse_c::guard("yse_phandle_get_state", YSE_PHANDLE_STATE_UNREADABLE, [&] {
+    std::string state;
+    if (!to_cpp(h)->GetState(state)) {
+      yse_c::set_last_error("yse_phandle_get_state: the object stayed busy through every retry; "
+                            "try again");
+      return YSE_PHANDLE_STATE_UNREADABLE;
+    }
+    return copy_string(state, buf, cap);
+  });
+}
+YSE_C_API int yse_phandle_set_state(YsePHandle* h, const char* json) {
+  if (!h) {
+    yse_c::set_last_error("yse_phandle_set_state: handle is NULL");
+    return 0;
+  }
+  if (!json) {
+    yse_c::set_last_error("yse_phandle_set_state: json is NULL");
+    return 0;
+  }
+  return yse_c::guard("yse_phandle_set_state", 0, [&] {
+    if (!to_cpp(h)->SetState(json)) {
+      yse_c::set_last_error("yse_phandle_set_state: the object could not be rebuilt");
+      return 0;
+    }
+    return 1;
+  });
+}
 YSE_C_API size_t yse_phandle_get_gui_property(YsePHandle* h, const char* key, char* buf,
                                               size_t cap) {
   if (!h || !key) {
