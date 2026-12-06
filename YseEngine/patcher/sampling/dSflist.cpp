@@ -42,6 +42,7 @@ CONSTRUCT() {
   table = fileStreamCues::acquire(std::string());
 
   ADD_IN_0;
+  REG_MESSAGE_LIST_IN;
   INLET_DOC(0, "messages",
             "'open <file>' (the file a preload without one uses), 'fclose [file]' (its cues "
             "removed; none: the open file), 'preload <cue> [file] [start ms] [end ms] "

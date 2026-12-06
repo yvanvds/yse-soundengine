@@ -2997,6 +2997,46 @@ TEST_SUITE("capilowcov") {
     CHECK(yse_patcher_resolve_reply(0, "/x") == YSE_ERR_INVALID_ARGUMENT);
   }
 
+  TEST_CASE("c-api patcher: a host waits for in-flight file requests before destroy (#1371)") {
+    // The teardown phi needs: the user sends a write, the patch is closed
+    // before the host's resolver has answered. The host keeps answering until
+    // the count reads 0 and only then destroys the patcher, so the write lands.
+    REQUIRE(capilowcov::ensureOffline());
+    namespace fs = std::filesystem;
+    const fs::path stored = fs::temp_directory_path() / "yse_capi_in_flight_1371.txt";
+    std::error_code ec;
+    fs::remove(stored, ec);
+
+    CHECK(yse_patcher_file_requests_in_flight(nullptr) == 0u);
+    YsePatcher* p = yse_patcher_create();
+    REQUIRE(p != nullptr);
+    CHECK(yse_patcher_file_requests_in_flight(p) == 0u); // before init
+    REQUIRE(yse_patcher_init(p, 1) == YSE_OK);
+    CHECK(yse_patcher_file_requests_in_flight(p) == 0u); // no file table yet
+    AsyncHost host;
+    REQUIRE(yse_patcher_set_path_resolver(p, &AsyncHost::record, &host, 0) == YSE_OK);
+    YsePHandle* coll = yse_patcher_create_object(p, ".coll", nullptr);
+    REQUIRE(coll != nullptr);
+    CHECK(yse_patcher_file_requests_in_flight(p) == 0u);
+
+    yse_phandle_set_list(coll, 0, "1 cue");
+    yse_phandle_set_list(coll, 0, "write cues.txt");
+    REQUIRE(host.waitFor(1));
+    CHECK(host.last().access == YSE_PATH_WRITE);
+    // Parked on the host: in flight until it is answered.
+    capilowcov::pump(5);
+    CHECK(yse_patcher_file_requests_in_flight(p) == 1u);
+    CHECK_FALSE(fs::exists(stored));
+
+    CHECK(yse_patcher_resolve_reply(host.last().id, stored.string().c_str()) == YSE_OK);
+    for (int i = 0; i < 500 && yse_patcher_file_requests_in_flight(p) != 0u; ++i)
+      capilowcov::pump(1);
+    CHECK(yse_patcher_file_requests_in_flight(p) == 0u);
+    yse_patcher_destroy(p);
+    CHECK(fileText(stored).find("cue") != std::string::npos);
+    fs::remove(stored, ec);
+  }
+
   TEST_CASE("c-api patcher: an unterminated reply path is refused, not read past (#1323)") {
     // The FFI caller's string is not trusted to end. The engine carries at
     // most PATH_CAPACITY bytes, so the reply reads no further than that: a

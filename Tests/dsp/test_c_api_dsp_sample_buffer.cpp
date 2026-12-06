@@ -26,6 +26,7 @@
 #include <algorithm>
 #include <atomic>
 #include <cmath>
+#include <cstddef>
 #include <cstdint>
 #include <cstring>
 #include <filesystem>
@@ -47,6 +48,19 @@
 
 namespace {
   namespace DSP = YSE::DSP;
+
+  // YseDspSampleBufferInfo shipped in v3.2.0 and the host allocates it: a
+  // field appended to it makes yse_dsp_sample_buffer_get_info write past the
+  // end of a struct a host built against an older header passes (#1369). The
+  // instrument stays its last field; new values get their own getters.
+  constexpr std::size_t RoundUp(std::size_t n, std::size_t to) {
+    return (n + to - 1) / to * to;
+  }
+  static_assert(sizeof(YseDspSampleBufferInfo) ==
+                    RoundUp(offsetof(YseDspSampleBufferInfo, instrument) +
+                                sizeof(YseDspSampleInstrument),
+                            alignof(YseDspSampleBufferInfo)),
+                "YseDspSampleBufferInfo is caller-allocated ABI: do not append fields");
 
   std::string TempPath(const char* name) {
     const std::filesystem::path path = std::filesystem::temp_directory_path() / name;
@@ -214,6 +228,7 @@ TEST_SUITE("dsp") {
     CHECK(yse_dsp_sample_buffer_get_sample_rate(nullptr) == 0.f);
     CHECK(yse_dsp_sample_buffer_get_length_ms(nullptr) == 0.f);
     CHECK(yse_dsp_sample_buffer_get_version(nullptr) == 0u);
+    CHECK(yse_dsp_sample_buffer_get_writes(nullptr) == 0u);
     CHECK(yse_dsp_sample_buffer_get_info(nullptr, &info) == 0);
     CHECK(yse_dsp_sample_buffer_get_file_path(nullptr, text, sizeof text) == 0u);
     CHECK(yse_dsp_sample_buffer_get_file_name(nullptr, text, sizeof text) == 0u);
@@ -579,17 +594,26 @@ TEST_SUITE("dsp") {
     CHECK(yse_dsp_sample_writer_read(w, 0, 48, out.data(), 4) == 2u);
     CHECK(Same(out[1], view.at(0, 49)));
 
-    // Writes are in place: the reader sees them, the version stays.
+    // Writes are in place: the reader sees them, the version stays, and
+    // each call that stored a sample counts once in writes (#1369).
+    CHECK(yse_dsp_sample_buffer_get_writes(h) == 0u); // reads are not writes
     const float three[3] = {0.1f, 0.2f, 0.3f};
     CHECK(yse_dsp_sample_writer_write(w, 1, 48, three, 3) == 2u);
+    CHECK(yse_dsp_sample_buffer_get_writes(h) == 1u);
     CHECK(yse_dsp_sample_writer_write(w, 2, 0, three, 3) == 0u);
     CHECK(yse_dsp_sample_writer_write(w, 0, 0, nullptr, 3) == 0u);
+    CHECK(yse_dsp_sample_buffer_get_writes(h) == 1u);
     CHECK(yse_dsp_sample_writer_set(w, 0, 5, -2.f) == 1);
     CHECK(yse_dsp_sample_writer_set(w, 0, 50, -2.f) == 0);
+    CHECK(yse_dsp_sample_buffer_get_writes(h) == 2u);
     CHECK(yse_dsp_sample_writer_at(w, 0, 5) == -2.f);
     CHECK(yse_dsp_sample_reader_at(r, 1, 49) == 0.2f);
     CHECK(yse_dsp_sample_reader_at(r, 0, 5) == -2.f);
     CHECK(yse_dsp_sample_buffer_get_version(h) == 1u);
+    CHECK(yse_dsp_sample_buffer_get_writes(h) == 2u);
+    YseDspSampleBufferInfo info{};
+    REQUIRE(yse_dsp_sample_buffer_get_info(h, &info) == 1);
+    CHECK(info.version == 1u);
     CHECK(Channel(h, 1)[48] == 0.1f); // the control side sees them too
 
     // The class check: a reader is not a writer, a filter is neither.
@@ -687,6 +711,7 @@ TEST_SUITE("dsp") {
       (void)yse_dsp_sample_buffer_get_sample_rate(a);
       (void)yse_dsp_sample_buffer_get_length_ms(a);
       (void)yse_dsp_sample_buffer_get_version(a);
+      (void)yse_dsp_sample_buffer_get_writes(a);
       (void)yse_dsp_sample_buffer_get_id(a);
       char name[8];
       (void)yse_dsp_sample_buffer_get_name(a, name, sizeof name);

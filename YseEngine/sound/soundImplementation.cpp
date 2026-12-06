@@ -377,9 +377,18 @@ void YSE::SOUND::implementationObject::setup() {
       // caller that destroys the sound and then the source at once is never
       // read here (issue #1340). The impl is not rendered yet, so the claim
       // fails only once ~sound() has released the source.
+      //
+      // A failed claim does not make the impl deletable (issue #1364): the
+      // release is the first step of removeInterface(), which then still reads
+      // post_dsp and stores `head`. Parking OBJECT_DELETE_PENDING here let the
+      // next update() promote the impl and the delete job free it while
+      // ~sound() was inside those steps. Hand it back to OBJECT_CREATED
+      // instead: the next setup job claims it again, and the head check above,
+      // the only setup-failure exit for a destroyed interface, retires it once
+      // removeInterface() has returned.
       const bool dspSource = playerType == PT_DSP;
       if (dspSource && !beginSourceRead()) {
-        objectStatus = OBJECT_DELETE_PENDING;
+        objectStatus = OBJECT_CREATED;
         return;
       }
       resize();

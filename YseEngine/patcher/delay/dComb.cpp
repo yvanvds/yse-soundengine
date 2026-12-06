@@ -35,30 +35,35 @@ CONSTRUCT_DSP() {
   // in 0: the signal to filter; messages
   ADD_IN_0;
   REG_SIGNAL_IN;
+  REG_MESSAGE_LIST_IN;
 
   // in 1: the delay in ms, a number or a signal; messages
   ADD_IN_1;
   REG_SIGNAL_IN;
   REG_FLOAT_IN(SetDelay);
   REG_INT_IN(SetDelayInt);
+  REG_MESSAGE_LIST_IN;
 
   // in 2: the gain a, a number or a signal; messages
   ADD_IN_2;
   REG_SIGNAL_IN;
   REG_FLOAT_IN(SetGain);
   REG_INT_IN(SetGainInt);
+  REG_MESSAGE_LIST_IN;
 
   // in 3: the feedforward gain b, a number or a signal; messages
   ADD_IN_3;
   REG_SIGNAL_IN;
   REG_FLOAT_IN(SetFeedforward);
   REG_INT_IN(SetFeedforwardInt);
+  REG_MESSAGE_LIST_IN;
 
   // in 4: the feedback gain c, a number or a signal; messages
   ADD_IN_4;
   REG_SIGNAL_IN;
   REG_FLOAT_IN(SetFeedback);
   REG_INT_IN(SetFeedbackInt);
+  REG_MESSAGE_LIST_IN;
 
   // out 0: the filtered signal
   ADD_OUT_BUFFER;

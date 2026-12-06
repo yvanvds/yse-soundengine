@@ -44,6 +44,7 @@ CONSTRUCT_DSP() {
   REG_SIGNAL_IN;
   REG_FLOAT_IN(SetCutoff);
   REG_INT_IN(SetCutoffInt);
+  REG_MESSAGE_LIST_IN;
 
   // out 0-1: lowpass, highpass
   ADD_OUT_BUFFER;

@@ -200,6 +200,13 @@ void patcher::SetPathResolver(pathResolver* resolver, unsigned int timeoutMs) {
   pimpl->SetPathResolver(resolver, timeoutMs);
 }
 
+unsigned int patcher::FileRequestsInFlight() const {
+  if (pimpl == nullptr) return 0;
+  // The table is built once and lives as long as the patcher (EnsureFileIO).
+  const PATCHER::fileScheduler* io = pimpl->FileIO();
+  return io != nullptr ? static_cast<unsigned int>(io->InFlightCount()) : 0;
+}
+
 bool patcher::ResolveReply(unsigned int requestId, const char* path) {
   return PATCHER::fileScheduler::Reply(requestId, path);
 }

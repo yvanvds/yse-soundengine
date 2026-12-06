@@ -331,6 +331,28 @@ namespace YSE {
      */
     static bool ResolveReply(unsigned int requestId, const char* path);
 
+    /**
+     *  @brief How many of this patcher's file requests are not finished yet
+     *         (issue #1371).
+     *
+     *  Counts the requests waiting for the engine's background thread,
+     *  running on it, or waiting for the path resolver's answer. A finished
+     *  request that only waits for a render to reach its object is not
+     *  counted. 0 before ``create()`` and for a patch with no object that
+     *  reads or writes files.
+     *
+     *  A request made while a resolver is installed must be answered by it:
+     *  removing the resolver before the engine has asked fails the request,
+     *  and destroying the patcher fails every request still waiting. A host
+     *  that wants a request the user just triggered (a ``write`` before the
+     *  patch closes) to land keeps its resolver installed and answering
+     *  until this reads 0, then destroys the patcher. A request waiting for
+     *  an answer counts until it is answered, or until its timeout is
+     *  checked, which only happens while the patcher renders, so bound that
+     *  wait. Any non-audio thread.
+     */
+    unsigned int FileRequestsInFlight() const;
+
     /** @brief The timeout ``SetPathResolver`` applies when given 0. */
     static constexpr unsigned int DEFAULT_RESOLVE_TIMEOUT_MS = 5000;
 

@@ -52,15 +52,19 @@ namespace {
 #define className dDelay
 
 CONSTRUCT_DSP() {
-  // in 0: the signal to delay; messages
+  // in 0: the signal to delay; a number sets the delay in samples; messages
   ADD_IN_0;
   REG_SIGNAL_IN;
+  REG_FLOAT_IN(SetDelay);
+  REG_INT_IN(SetDelayInt);
+  REG_MESSAGE_LIST_IN;
 
   // in 1: the delay time in samples, a number or a signal; messages
   ADD_IN_1;
   REG_SIGNAL_IN;
   REG_FLOAT_IN(SetDelay);
   REG_INT_IN(SetDelayInt);
+  REG_MESSAGE_LIST_IN;
 
   // out 0: the delayed signal
   ADD_OUT_BUFFER;

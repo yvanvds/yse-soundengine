@@ -42,12 +42,30 @@
 #include "dsp/dspObject.hpp"
 #include "channel/channelInterface.hpp"
 #include "sound/soundInterface.hpp"
+#include "sound/soundImplementation.h"
 #include "support/null_device.hpp"
 #include "support/timer_pacing.hpp"
 
 #ifndef YSE_TEST_FIXTURES_DIR
 #define YSE_TEST_FIXTURES_DIR "../../Tests/support/fixtures"
 #endif
+
+// Test seam for issue #1364 (friend of SOUND::implementationObject): runs
+// removeInterface()'s two steps apart, so a case can stop between them.
+struct SoundRemoveInterfaceTester {
+  using Impl = YSE::SOUND::implementationObject;
+  // removeInterface()'s first step: release the caller's source and insert.
+  static void releaseSource(Impl& impl) {
+    impl.releaseBorrowedSource();
+  }
+  // Its last step: detach the interface. removeInterface() has returned.
+  static void detachHead(Impl& impl) {
+    impl.head.store(nullptr);
+  }
+  static YSE::OBJECT_IMPLEMENTATION_STATE status(const Impl& impl) {
+    return impl.objectStatus.load();
+  }
+};
 
 namespace {
 
@@ -216,6 +234,38 @@ TEST_SUITE("sound") {
     CountingSource src; // outlives every sound below
     insertStopsAtOnce("fxrelease1340dsp",
                       [&](YSE::sound& s, YSE::channel& ch) { s.create(src, &ch, /*volume=*/1.f); });
+  }
+
+  TEST_CASE("sound: setup() keeps an impl whose ~sound is still inside removeInterface (#1364)") {
+    if (!TestHelpers::engineInit()) return;
+
+    // removeInterface() releases a DSP source first and stores `head` last, and
+    // a setup job that claims the impl in between finds the source released.
+    // Before #1364 that parked the impl at OBJECT_DELETE_PENDING, which the next
+    // update() promotes to OBJECT_DELETE for the delete job: the impl was freed
+    // while ~sound() still read post_dsp and stored `head` (TSan, in
+    // "setup-failure impls unlink before becoming deletable"). Stopping
+    // removeInterface() between its steps makes that window deterministic.
+    using Tester = SoundRemoveInterfaceTester;
+    CountingSource src;
+    YSE::sound iface; // the interface the impl points at; never created
+    {
+      YSE::SOUND::implementationObject impl(&iface);
+      impl.create(src, &YSE::ChannelMaster(), /*volume=*/1.f);
+      impl.setStatus(YSE::OBJECT_CREATED);
+
+      Tester::releaseSource(impl); // ~sound() is between its two steps
+      REQUIRE(impl.tryClaimForSetup());
+      impl.setup();
+      // Not deletable: it goes back to be claimed again.
+      CHECK(Tester::status(impl) == YSE::OBJECT_CREATED);
+
+      Tester::detachHead(impl); // removeInterface() has returned
+      REQUIRE(impl.tryClaimForSetup());
+      impl.setup();
+      // Now the setup-failure path retires it.
+      CHECK(Tester::status(impl) == YSE::OBJECT_DELETE_PENDING);
+    }
   }
 
   TEST_CASE(

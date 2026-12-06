@@ -262,6 +262,10 @@ bool fileScheduler::Arm(pObject* target, int tag, FILE_OP op, const char* path,
     e.objectType = target->Type();
     e.objectId = target->GetID();
     e.resolved = false;
+    // The host's policy for this request is chosen now (issue #1371): a
+    // resolver installed at request time is the one it must ask. One atomic
+    // load, as wait-free as the rest of the claim.
+    e.underResolver = resolver_.load(std::memory_order_acquire) != nullptr;
     e.ok = false;
 
     // Publish. The release pairs with the job's acquire CAS, which is what
@@ -324,7 +328,18 @@ void fileScheduler::RunSlot(Entry& e) {
   // Posted, the slot is parked and this run is over; a reply re-arms the job,
   // which comes back here with `resolved` set.
   const bool namesFile = e.op != FILE_OP::TASK || e.pathTask != nullptr;
-  if (namesFile && !e.resolved && PostToResolver(e)) return;
+  if (namesFile && !e.resolved) {
+    if (PostToResolver(e)) return;
+    if (e.underResolver) {
+      // Made while a resolver was installed, which is gone before it could be
+      // asked (issue #1371): a host removing its resolver at teardown. The
+      // host chose a policy for this request, so it fails as an unanswered
+      // request does rather than falling back to the engine's rules, which
+      // would put a write in the working directory.
+      FailUnasked(e);
+      return;
+    }
+  }
 
   switch (e.op) {
   case FILE_OP::READ:
@@ -399,6 +414,19 @@ bool fileScheduler::PostToResolver(Entry& e) {
                                     std::memory_order_relaxed);
   }
   return true;
+}
+
+void fileScheduler::FailUnasked(Entry& e) {
+  // The type is a string literal (Arm copies pObject::Type()), so the line
+  // carries nothing from the patch's own text and needs no sanitizing.
+  char line[160];
+  std::snprintf(line, sizeof(line),
+                "patcher: a %s file request failed: its path resolver was removed before it "
+                "was asked",
+                e.objectType);
+  YSE::INTERNAL::EmitNoThrow(YSE::E_WARNING, line);
+  e.ok = false;
+  e.state.store(STATE_COMPLETE, std::memory_order_release);
 }
 
 void fileScheduler::Resume(Entry& e, const char* path, std::size_t pathLength) {
@@ -595,6 +623,15 @@ std::size_t fileScheduler::PendingCount() const {
   std::size_t count = 0;
   for (std::size_t i = 0; i < CAPACITY; ++i) {
     if (entries_[i].state.load(std::memory_order_acquire) != STATE_FREE) ++count;
+  }
+  return count;
+}
+
+std::size_t fileScheduler::InFlightCount() const {
+  std::size_t count = 0;
+  for (std::size_t i = 0; i < CAPACITY; ++i) {
+    const std::uint32_t state = entries_[i].state.load(std::memory_order_acquire);
+    if (state != STATE_FREE && state != STATE_COMPLETE) ++count;
   }
   return count;
 }

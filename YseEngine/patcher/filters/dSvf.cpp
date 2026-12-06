@@ -76,12 +76,14 @@ CONSTRUCT_DSP() {
   REG_SIGNAL_IN;
   REG_FLOAT_IN(SetFrequency);
   REG_INT_IN(SetFrequencyInt);
+  REG_MESSAGE_LIST_IN;
 
   // in 2: the resonance, a number or a signal; messages
   ADD_IN_2;
   REG_SIGNAL_IN;
   REG_FLOAT_IN(SetResonance);
   REG_INT_IN(SetResonanceInt);
+  REG_MESSAGE_LIST_IN;
 
   // out 0-3: lowpass, highpass, bandpass, notch
   ADD_OUT_BUFFER;

@@ -231,7 +231,8 @@ The header by task
        values sent on the bus, ``yse_bus_subscribe`` in ``yse_c/yse_bus.h``
      - :doc:`host_io`
    * - Decide where patch files live
-     - ``yse_patcher_set_path_resolver``, ``yse_patcher_resolve_reply``
+     - ``yse_patcher_set_path_resolver``, ``yse_patcher_resolve_reply``,
+       ``yse_patcher_file_requests_in_flight``
      - :doc:`files`
    * - Draw controls
      - ``yse_phandle_get_gui_value``, ``yse_phandle_get_gui_value_count``,

@@ -328,6 +328,12 @@ std::uint64_t sampleBuffer::version() const {
   return changes.load(std::memory_order_acquire);
 }
 
+std::uint64_t sampleBuffer::writes() const {
+  // Pairs with the release in ~sampleWriteView: the samples a counted view
+  // stored are visible to a reader that sees the count.
+  return inPlaceWrites.load(std::memory_order_acquire);
+}
+
 sampleBufferInfo sampleBuffer::info() const {
   sampleBufferInfo out;
   const std::lock_guard<std::mutex> lock(mutex);
@@ -336,6 +342,7 @@ sampleBufferInfo sampleBuffer::info() const {
   out.sampleRate = owner->rate > 0.f ? owner->rate : EngineRate();
   out.lengthMs = out.framesToMs(owner->frames);
   out.version = owner->version;
+  out.writes = writes();
   out.filePath = lastFilePath;
   out.fileChannels = lastFileChannels;
   out.instrument = lastFileInstrument;
@@ -873,15 +880,22 @@ sampleView sampleBufferReader::pin() const {
 
 sampleWriteView::sampleWriteView(sampleWriteView&& other) noexcept
   : slot(other.slot),
+    writeCount(other.writeCount),
     samples(other.samples),
     numChannels(other.numChannels),
     numFrames(other.numFrames),
     rate(other.rate),
-    storageVersion(other.storageVersion) {
+    storageVersion(other.storageVersion),
+    wrote(other.wrote) {
   other.slot = nullptr;
+  other.wrote = false;
 }
 
 sampleWriteView::~sampleWriteView() {
+  // Counted before the storage is let go, and released, so whoever sees the
+  // count sees the samples (issue #1369). One atomic add per view that wrote:
+  // no lock, no allocation, fine on the audio thread.
+  if (wrote && writeCount != nullptr) writeCount->fetch_add(1, std::memory_order_release);
   if (slot != nullptr) slot->store(nullptr, std::memory_order_release);
 }
 
@@ -891,6 +905,7 @@ UInt sampleWriteView::write(UInt c, UInt startFrame, const Flt* values, UInt cou
   Flt* out = samples + static_cast<std::size_t>(c) * numFrames + startFrame;
   for (UInt i = 0; i < n; ++i)
     detail::StoreSample(out + i, values[i]);
+  if (n > 0) wrote = true;
   return n;
 }
 
@@ -924,6 +939,7 @@ sampleWriteView sampleBufferWriter::pin() const {
   const sampleBuffer::storage* data = Claim(target->published, slot->held);
 
   view.slot = &slot->held;
+  view.writeCount = &target->inPlaceWrites;
   // Every storage is made non-const (make_shared<storage>) and only published
   // as const, so writing its samples is defined. The shape stays as it is.
   view.samples =
