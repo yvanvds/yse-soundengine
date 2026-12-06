@@ -397,7 +397,10 @@ namespace YSE {
       // message is enqueued on a lock-free queue and delivered to the inlet on
       // the audio thread at the top of the next Calculate. The bool return still
       // means "a matching gReceive exists in this patcher (message enqueued)";
-      // when none exists the call falls back to the OSC handler as before.
+      // when none exists the call falls back to the OSC handler as before. On
+      // the audio thread (a .s firing while the patch renders) a match is
+      // delivered at once, and an unmatched message is queued for the handler,
+      // which the background pool calls (issue #1353).
       bool PassBang(const std::string& to, THREAD thread);
       bool PassData(int value, const std::string& to, THREAD thread);
       bool PassData(float value, const std::string& to, THREAD thread);
@@ -837,14 +840,18 @@ namespace YSE {
       bool stateIdsByRank_ = true;
       // Outgoing-message handler (issue #907). Atomic because it is read on
       // whichever non-audio thread emits an unmatched send — the host's, or the
-      // `.metro` timer worker's — while the host may install or clear it from
-      // another. Each dispatch loads it once, inside SendToHandler.
+      // `.metro` timer worker's, the background pool draining render-path
+      // sends — while the host may install or clear it from another. Each
+      // dispatch loads it once, inside SendToHandler. The audio thread loads it
+      // too, never to call it: only to tell whether a render-path send is worth
+      // queueing (issue #1353).
       std::atomic<oscHandler*> oscHandle{nullptr};
       // Dispatches currently between their load of oscHandle and the return of
       // the handler call — what SetHandler's grace period waits on.
       std::atomic<unsigned int> oscInFlight_{0};
       // Deliver an unmatched message to oscHandle, if one is installed; false
-      // when none is. Control / timer threads only, never the audio callback.
+      // when none is. Control / timer threads and the background pool, never
+      // the audio callback.
       template <typename F> bool SendToHandler(F&& send);
 
       // Published topology snapshot the audio thread reads (issue #226), and
@@ -964,6 +971,37 @@ namespace YSE {
       void RunSignalBusSync();
       signalBusJob signalBusJob_;
       std::atomic<bool> signalBusSyncRequested_{false};
+
+      // ---- Render-path sends to the host (issue #1353) ----
+      //
+      // A .s that fires while the patch renders and finds no .r cannot call
+      // the send handler there: the handler allocates, and so does the C
+      // bridge. It is put in this fixed-size queue instead and handed to the
+      // handler on the background pool, in order, shortly after the block.
+      // Audio thread: QueueOutgoing, a lock-free push and a coalesced
+      // wait-free job request. A full queue, an over-long name or list drops
+      // the message and counts it; the drain logs the count.
+      static constexpr std::size_t kOutgoingQueueCapacity = 256;
+      struct outgoingJob : INTERNAL::threadPoolJob {
+        patcherImplementation* owner = nullptr;
+        void run() override {
+          owner->RunOutgoingDrain();
+        }
+      };
+      // Audio thread. True when the message was queued for the handler; false
+      // when none is installed, or the message was dropped.
+      bool QueueOutgoing(ValueKind kind, const char* to, std::size_t toLength, int intVal,
+                         float floatVal, const std::string& listVal);
+      // Background pool. Hands every queued message to the handler, then logs
+      // the messages dropped since the last drain.
+      void RunOutgoingDrain();
+      YSE::mpmcQueue<ValueMsg> outgoingQueue_{kOutgoingQueueCapacity};
+      outgoingJob outgoingJob_;
+      std::atomic<bool> outgoingRequested_{false};
+      // Dropped by QueueOutgoing, all time. The drain reads it and reports the
+      // difference from outgoingReported_ (background pool only).
+      std::atomic<std::uint64_t> outgoingDropped_{0};
+      std::uint64_t outgoingReported_ = 0;
       // Epoch observed by the previous reclaim pass; a pass re-arms only when the
       // epoch has moved since, so a stalled audio thread can't spin the pool.
       // Guarded by reclaimMtx_.

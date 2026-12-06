@@ -192,6 +192,51 @@ namespace {
     }
   };
 
+  // ─── render-path send recorder (issue #1353) ───────────────────────────────
+
+  // Records every delivery with the thread it came on. A message to `holdAt`
+  // parks the calling thread until release(), so a test can keep the engine's
+  // drain busy while the patch goes on sending.
+  struct RenderLog {
+    std::mutex mtx;
+    std::vector<SendMsg> msgs;
+    std::vector<std::thread::id> threads;
+    std::string holdAt;
+    std::atomic<bool> holding{false};
+    std::atomic<bool> released{false};
+
+    static void YSE_C_CALLBACK record(void* ud, char* address, YseOutType kind, int i, float f,
+                                      char* s) {
+      auto* self = static_cast<RenderLog*>(ud);
+      SendMsg m{address != nullptr ? address : "", kind, i, f, s != nullptr, s != nullptr ? s : ""};
+      yse_patcher_free_message(address);
+      const bool hold = !self->holdAt.empty() && m.address == self->holdAt;
+      {
+        const std::lock_guard<std::mutex> lk(self->mtx);
+        self->msgs.push_back(std::move(m));
+        self->threads.push_back(std::this_thread::get_id());
+      }
+      if (hold) {
+        self->holding.store(true);
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+        while (!self->released.load() && std::chrono::steady_clock::now() < deadline)
+          std::this_thread::sleep_for(std::chrono::milliseconds(1));
+      }
+    }
+
+    std::size_t count() {
+      const std::lock_guard<std::mutex> lk(mtx);
+      return msgs.size();
+    }
+    // Pump the offline engine until n messages have arrived, bounded: the
+    // drain runs on the engine's background thread.
+    bool waitFor(std::size_t n) {
+      for (int i = 0; i < 500 && count() < n; ++i)
+        capilowcov::pump(1);
+      return count() >= n;
+    }
+  };
+
   // ─── path-resolver hosts (issue #1255) ─────────────────────────────────────
 
   // One request as the callback delivered it, copied out before the strings are
@@ -1107,6 +1152,199 @@ TEST_SUITE("capilowcov") {
     const int after = a.calls.load() + b.calls.load();
     std::this_thread::sleep_for(std::chrono::milliseconds(20));
     CHECK(a.calls.load() + b.calls.load() == after);
+  }
+
+  // ─── render-path sends (issue #1353) ───────────────────────────────────────
+
+  TEST_CASE("c-api patcher: a .s fired while the patch renders reaches the send callback "
+            "(#1353)") {
+    // pass_* values reach their .r at the top of a block, on the audio thread,
+    // so the .s behind it fires while the patch renders. With no .r for its
+    // name, every kind reaches the host, in order, on an engine thread.
+    REQUIRE(capilowcov::ensureOffline());
+    YsePatcher* p = yse_patcher_create();
+    REQUIRE(p != nullptr);
+    REQUIRE(yse_patcher_init(p, 1) == YSE_OK);
+    YsePHandle* in = yse_patcher_create_object(p, kReceive, "in");
+    YsePHandle* out = yse_patcher_create_object(p, ".s", "out");
+    REQUIRE(in != nullptr);
+    REQUIRE(out != nullptr);
+    yse_patcher_connect(p, in, 0, out, 0);
+
+    RenderLog log;
+    REQUIRE(yse_patcher_set_send_callback(p, &RenderLog::record, &log) == YSE_OK);
+
+    YseSound* snd = yse_sound_create();
+    REQUIRE(snd != nullptr);
+    REQUIRE(yse_sound_load_patcher(snd, p, yse_channel_master(), 0.f) == YSE_OK);
+    yse_sound_play(snd);
+    capilowcov::pump(10);
+
+    CHECK(yse_patcher_pass_bang(p, "in") == 1);
+    CHECK(yse_patcher_pass_int(p, 42, "in") == 1);
+    CHECK(yse_patcher_pass_float(p, 0.25f, "in") == 1);
+    CHECK(yse_patcher_pass_string(p, "open sesame", "in") == 1);
+    REQUIRE(log.waitFor(4));
+    capilowcov::pump(5); // nothing more arrives
+
+    {
+      const std::lock_guard<std::mutex> lk(log.mtx);
+      REQUIRE(log.msgs.size() == 4u);
+      for (const SendMsg& m : log.msgs)
+        CHECK(m.address == "out");
+      CHECK(log.msgs[0].kind == YSE_OUT_BANG);
+      CHECK(log.msgs[1].kind == YSE_OUT_INT);
+      CHECK(log.msgs[1].i == 42);
+      CHECK(log.msgs[2].kind == YSE_OUT_FLOAT);
+      CHECK(log.msgs[2].f == 0.25f);
+      CHECK(log.msgs[3].kind == YSE_OUT_LIST);
+      CHECK(log.msgs[3].s == "open sesame");
+      for (const std::thread::id& t : log.threads)
+        CHECK(t != std::this_thread::get_id());
+    }
+
+    // Once a .r in the patch answers the name, the value stays inside.
+    REQUIRE(yse_patcher_create_object(p, kReceive, "out") != nullptr);
+    CHECK(yse_patcher_pass_int(p, 7, "in") == 1);
+    capilowcov::pump(20);
+    CHECK(log.count() == 4u);
+
+    yse_sound_stop(snd);
+    capilowcov::pump(5);
+    yse_sound_destroy(snd);
+    capilowcov::pump(5);
+    yse_patcher_destroy(p);
+  }
+
+  TEST_CASE("c-api patcher: a .coll read's file outlet reaches the send callback (#1353)") {
+    // The flow dart-yse needs: the file outlet is the only sign a read has
+    // landed, and it fires while the patch renders. Both the bare bang and a
+    // number made from it reach the host.
+    REQUIRE(capilowcov::ensureOffline());
+    namespace fs = std::filesystem;
+    const fs::path folder = fs::temp_directory_path() / "yse_capi_render_send_1353";
+    std::error_code ec;
+    fs::remove_all(folder, ec);
+    fs::create_directories(folder);
+    const fs::path file = folder / "notes.coll";
+    {
+      std::ofstream f(file, std::ios::binary);
+      f << "0, 60;\n";
+    }
+
+    YsePatcher* p = yse_patcher_create();
+    REQUIRE(p != nullptr);
+    REQUIRE(yse_patcher_init(p, 1) == YSE_OK);
+    YsePHandle* coll = yse_patcher_create_object(p, kColl, nullptr);
+    YsePHandle* loaded = yse_patcher_create_object(p, ".s", "loaded");
+    YsePHandle* seven = yse_patcher_create_object(p, kInt, "7");
+    YsePHandle* loadedInt = yse_patcher_create_object(p, ".s", "loadedInt");
+    REQUIRE(coll != nullptr);
+    REQUIRE(loaded != nullptr);
+    REQUIRE(seven != nullptr);
+    REQUIRE(loadedInt != nullptr);
+    yse_patcher_connect(p, coll, 3, loaded, 0);
+    yse_patcher_connect(p, coll, 3, seven, 0);
+    yse_patcher_connect(p, seven, 0, loadedInt, 0);
+
+    RenderLog log;
+    REQUIRE(yse_patcher_set_send_callback(p, &RenderLog::record, &log) == YSE_OK);
+
+    YseSound* snd = yse_sound_create();
+    REQUIRE(snd != nullptr);
+    REQUIRE(yse_sound_load_patcher(snd, p, yse_channel_master(), 0.f) == YSE_OK);
+    yse_sound_play(snd);
+    capilowcov::pump(10);
+
+    const std::string read = "read " + file.string();
+    yse_phandle_set_list(coll, 0, read.c_str());
+    REQUIRE(log.waitFor(2));
+    capilowcov::pump(5);
+    {
+      const std::lock_guard<std::mutex> lk(log.mtx);
+      REQUIRE(log.msgs.size() == 2u);
+      // Fan-out order is the patch's business; each arrives once.
+      int bangs = 0;
+      int ints = 0;
+      for (const SendMsg& m : log.msgs) {
+        if (m.address == "loaded" && m.kind == YSE_OUT_BANG) ++bangs;
+        if (m.address == "loadedInt" && m.kind == YSE_OUT_INT && m.i == 7) ++ints;
+      }
+      CHECK(bangs == 1);
+      CHECK(ints == 1);
+    }
+
+    yse_sound_stop(snd);
+    capilowcov::pump(5);
+    yse_sound_destroy(snd);
+    capilowcov::pump(5);
+    yse_patcher_destroy(p);
+    fs::remove_all(folder, ec);
+  }
+
+  TEST_CASE("c-api patcher: render-path sends keep their order and drop past a full queue "
+            "(#1353)") {
+    // The host holds the engine's drain inside its callback while one block
+    // sends 300 numbers. The queue keeps the first 256 and drops the rest;
+    // once released, the host gets exactly those, in order.
+    REQUIRE(capilowcov::ensureOffline());
+    YsePatcher* p = yse_patcher_create();
+    REQUIRE(p != nullptr);
+    REQUIRE(yse_patcher_init(p, 1) == YSE_OK);
+    YsePHandle* first = yse_patcher_create_object(p, kReceive, "first");
+    YsePHandle* hold = yse_patcher_create_object(p, ".s", "hold");
+    YsePHandle* go = yse_patcher_create_object(p, kReceive, "go");
+    YsePHandle* uzi = yse_patcher_create_object(p, ".uzi", "300");
+    YsePHandle* out = yse_patcher_create_object(p, ".s", "out");
+    REQUIRE(first != nullptr);
+    REQUIRE(hold != nullptr);
+    REQUIRE(go != nullptr);
+    REQUIRE(uzi != nullptr);
+    REQUIRE(out != nullptr);
+    yse_patcher_connect(p, first, 0, hold, 0);
+    yse_patcher_connect(p, go, 0, uzi, 0);
+    yse_patcher_connect(p, uzi, 2, out, 0); // the index, 1 to 300
+
+    RenderLog log;
+    log.holdAt = "hold";
+    REQUIRE(yse_patcher_set_send_callback(p, &RenderLog::record, &log) == YSE_OK);
+
+    YseSound* snd = yse_sound_create();
+    REQUIRE(snd != nullptr);
+    REQUIRE(yse_sound_load_patcher(snd, p, yse_channel_master(), 0.f) == YSE_OK);
+    yse_sound_play(snd);
+    capilowcov::pump(10);
+
+    CHECK(yse_patcher_pass_bang(p, "first") == 1);
+    for (int i = 0; i < 500 && !log.holding.load(); ++i)
+      capilowcov::pump(1);
+    REQUIRE(log.holding.load());
+
+    CHECK(yse_patcher_pass_bang(p, "go") == 1);
+    capilowcov::pump(5); // the .uzi runs in one of these blocks
+    log.released.store(true);
+    REQUIRE(log.waitFor(1 + 256));
+    capilowcov::pump(10); // and nothing past the queue's size arrives later
+
+    {
+      const std::lock_guard<std::mutex> lk(log.mtx);
+      REQUIRE(log.msgs.size() == 1u + 256u);
+      CHECK(log.msgs[0].address == "hold");
+      bool inOrder = true;
+      for (std::size_t n = 1; n < log.msgs.size(); ++n) {
+        const SendMsg& m = log.msgs[n];
+        if (m.address != "out" || m.kind != YSE_OUT_INT || m.i != static_cast<int>(n)) {
+          inOrder = false;
+        }
+      }
+      CHECK(inOrder);
+    }
+
+    yse_sound_stop(snd);
+    capilowcov::pump(5);
+    yse_sound_destroy(snd);
+    capilowcov::pump(5);
+    yse_patcher_destroy(p);
   }
 
   // ─── engine RNG seeding (issue #908) ───────────────────────────────────────

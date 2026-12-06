@@ -345,7 +345,9 @@ And for the send callback:
 
 - It runs **synchronously on the thread that sent the message**: yours for a
   ``yse_patcher_pass_*`` or ``yse_phandle_set_*`` call, the engine's timer
-  thread for a millisecond ``.metro``. Never the audio thread.
+  thread for a millisecond ``.metro``. A ``.s`` that fires while the patch
+  renders is queued instead, and the engine's background thread calls back
+  shortly after that block. Never the audio thread.
 - It may be called from several threads at once. Keep it short and thread
   safe.
 - Installing or clearing it may still let one call that had already started

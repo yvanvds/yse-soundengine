@@ -257,6 +257,7 @@ patcherImplementation::patcherImplementation(int mainOutputs, YSE::patcher* head
   reclaimJobs_[1].owner = this;
   reclaimJobs_[1].sibling = &reclaimJobs_[0];
   signalBusJob_.owner = this;
+  outgoingJob_.owner = this;
 }
 
 // The whole scoped address — not just its slot — has to fit the bus's fixed
@@ -339,6 +340,8 @@ patcherImplementation::~patcherImplementation() {
     // A signal-bus sync (issue #1136) takes mtx and walks the objects; it saw
     // shuttingDown_ or ran before Clear(), and nothing queues another now.
     signalBusJob_.join();
+    // A render-path send drain (issue #1353) saw shuttingDown_ or finished.
+    outgoingJob_.join();
     // FreeAllRetired ignores pins, so let a control thread still inside a
     // pinned use (issue #961) — one that looked an object up before Clear()
     // removed it — finish first. Every object's Teardown has run, so nothing
@@ -2194,9 +2197,14 @@ bool patcherImplementation::PassBang(const std::string& to, YSE::THREAD thread) 
     // on untouched, so a deferred delivery keeps its T_GUI semantics downstream
     // (set state; the block's own traversal renders it) while using the
     // audio-thread mechanism. Nothing below this branch — mtx, the log string,
-    // the OSC socket — may run on the audio callback.
-    return DispatchToReceiver(currentBlockGraph_.load(std::memory_order_acquire), ValueKind::Bang,
-                              to.c_str(), 0, 0.f, kEmptyList, thread);
+    // the OSC socket — may run on the audio callback. A name no .r answers is
+    // queued for the send handler instead, which runs off this thread (issue
+    // #1353).
+    if (DispatchToReceiver(currentBlockGraph_.load(std::memory_order_acquire), ValueKind::Bang,
+                           to.c_str(), 0, 0.f, kEmptyList, thread)) {
+      return true;
+    }
+    return QueueOutgoing(ValueKind::Bang, to.c_str(), to.size(), 0, 0.f, kEmptyList);
   }
   ValueMsg msg{};
   msg.kind = ValueKind::Bang;
@@ -2210,8 +2218,11 @@ bool patcherImplementation::PassBang(const std::string& to, YSE::THREAD thread) 
 bool patcherImplementation::PassData(int value, const std::string& to, YSE::THREAD thread) {
   // See PassBang for why the branch asks CallingThread rather than the tag.
   if (CallingThread(thread) == YSE::T_DSP) {
-    return DispatchToReceiver(currentBlockGraph_.load(std::memory_order_acquire), ValueKind::Int,
-                              to.c_str(), value, 0.f, kEmptyList, thread);
+    if (DispatchToReceiver(currentBlockGraph_.load(std::memory_order_acquire), ValueKind::Int,
+                           to.c_str(), value, 0.f, kEmptyList, thread)) {
+      return true;
+    }
+    return QueueOutgoing(ValueKind::Int, to.c_str(), to.size(), value, 0.f, kEmptyList);
   }
   ValueMsg msg{};
   msg.kind = ValueKind::Int;
@@ -2226,8 +2237,11 @@ bool patcherImplementation::PassData(int value, const std::string& to, YSE::THRE
 bool patcherImplementation::PassData(float value, const std::string& to, YSE::THREAD thread) {
   // See PassBang for why the branch asks CallingThread rather than the tag.
   if (CallingThread(thread) == YSE::T_DSP) {
-    return DispatchToReceiver(currentBlockGraph_.load(std::memory_order_acquire), ValueKind::Float,
-                              to.c_str(), 0, value, kEmptyList, thread);
+    if (DispatchToReceiver(currentBlockGraph_.load(std::memory_order_acquire), ValueKind::Float,
+                           to.c_str(), 0, value, kEmptyList, thread)) {
+      return true;
+    }
+    return QueueOutgoing(ValueKind::Float, to.c_str(), to.size(), 0, value, kEmptyList);
   }
   ValueMsg msg{};
   msg.kind = ValueKind::Float;
@@ -2244,9 +2258,12 @@ bool patcherImplementation::PassData(const std::string& value, const std::string
   // See PassBang for why the branch asks CallingThread rather than the tag.
   if (CallingThread(thread) == YSE::T_DSP) {
     // Synchronous audio-thread delivery takes the value by reference — no inline
-    // buffer, so no length limit on this path.
-    return DispatchToReceiver(currentBlockGraph_.load(std::memory_order_acquire), ValueKind::List,
-                              to.c_str(), 0, 0.f, value, thread);
+    // buffer, so no length limit to a .r here. The host's queue has one.
+    if (DispatchToReceiver(currentBlockGraph_.load(std::memory_order_acquire), ValueKind::List,
+                           to.c_str(), 0, 0.f, value, thread)) {
+      return true;
+    }
+    return QueueOutgoing(ValueKind::List, to.c_str(), to.size(), 0, 0.f, value);
   }
   // The deferred payload rides the queue inline; over-long values can't take the
   // RT-safe path. Log and drop rather than truncate or allocate — but still let
@@ -2355,6 +2372,86 @@ void patcherImplementation::DeliverPendingValues(const GraphState* g) {
       DispatchToReceiver(g, msg.kind, msg.target, 0, 0.f, listScratch_, YSE::T_GUI);
     } else {
       DispatchToReceiver(g, msg.kind, msg.target, msg.intVal, msg.floatVal, kEmptyList, YSE::T_GUI);
+    }
+  }
+}
+
+bool patcherImplementation::QueueOutgoing(ValueKind kind, const char* to, std::size_t toLength,
+                                          int intVal, float floatVal, const std::string& listVal) {
+  // Audio thread (issue #1353). One atomic load says whether anyone listens;
+  // the handler itself is never called here. Nothing below allocates, locks
+  // or logs: a message that cannot ride the queue is counted, and the drain
+  // reports the count from the background pool.
+  if (oscHandle.load(std::memory_order_acquire) == nullptr) return false;
+  if (shuttingDown_.load(std::memory_order_acquire)) return false;
+  if (toLength >= kValueNameCap || (kind == ValueKind::List && listVal.size() >= kValueListCap)) {
+    outgoingDropped_.fetch_add(1, std::memory_order_relaxed);
+    return false;
+  }
+  ValueMsg msg{};
+  msg.kind = kind;
+  msg.intVal = intVal;
+  msg.floatVal = floatVal;
+  std::memcpy(msg.target, to, toLength + 1);
+  if (kind == ValueKind::List) std::memcpy(msg.listVal, listVal.c_str(), listVal.size() + 1);
+  if (!outgoingQueue_.try_push(msg)) {
+    outgoingDropped_.fetch_add(1, std::memory_order_relaxed);
+    return false;
+  }
+  // Coalesced, as RequestSignalBusSync: one pending drain takes everything
+  // queued before it starts, and the drain clears the flag before it pops, so
+  // a message pushed while it runs asks for another one.
+  if (!outgoingRequested_.exchange(true, std::memory_order_acq_rel)) {
+    INTERNAL::Global().addSlowJob(&outgoingJob_);
+    // An inactive pool drops the job (after System::close()): let the next
+    // send ask again rather than wait on a flag nothing clears.
+    if (!outgoingJob_.isQueued()) outgoingRequested_.store(false, std::memory_order_release);
+  }
+  return true;
+}
+
+void patcherImplementation::RunOutgoingDrain() {
+  // Background pool: the one worker, so drains never overlap and the handler
+  // sees the messages in the order the audio thread queued them.
+  outgoingRequested_.store(false, std::memory_order_seq_cst);
+  if (shuttingDown_.load(std::memory_order_acquire)) return;
+  ValueMsg msg;
+  while (outgoingQueue_.try_pop(msg)) {
+    // A C++ handler may throw, and nothing may escape a background job: the
+    // message is lost, the ones after it are still delivered.
+    try {
+      // Copies here, off the audio thread, because the handler takes strings.
+      const std::string to(msg.target);
+      switch (msg.kind) {
+      case ValueKind::Bang:
+        SendToHandler([&](oscHandler& handler) { handler.Send(to); });
+        break;
+      case ValueKind::Int:
+        SendToHandler([&](oscHandler& handler) { handler.Send(to, msg.intVal); });
+        break;
+      case ValueKind::Float:
+        SendToHandler([&](oscHandler& handler) { handler.Send(to, msg.floatVal); });
+        break;
+      case ValueKind::List: {
+        const std::string list(msg.listVal);
+        SendToHandler([&](oscHandler& handler) { handler.Send(to, list); });
+        break;
+      }
+      }
+    } catch (...) {
+      INTERNAL::EmitNoThrow(E_ERROR, "Patcher: the send handler threw on a render-path message");
+    }
+  }
+  const std::uint64_t dropped = outgoingDropped_.load(std::memory_order_relaxed);
+  if (dropped != outgoingReported_) {
+    const std::uint64_t count = dropped - outgoingReported_;
+    outgoingReported_ = dropped;
+    try {
+      INTERNAL::LogImpl().emit(E_ERROR, "Patcher: " + std::to_string(count) +
+                                            " message(s) sent to the host while rendering were "
+                                            "dropped (queue full, or name or list too long)");
+    } catch (...) {
+      INTERNAL::EmitNoThrow(E_ERROR, "Patcher: render-path messages to the host were dropped");
     }
   }
 }

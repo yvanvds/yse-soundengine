@@ -236,8 +236,11 @@ YSE_C_API int yse_patcher_pass_string(YsePatcher* p, const char* value, const ch
    Threading: called synchronously on whichever thread emitted the message —
    the host's own for a pass_* or a yse_phandle_set_* that drives a ".s", an
    engine worker for a timer-driven one (a millisecond ".metro"). Never the
-   audio callback: a ".s" fired while the patch renders stays inside it. Keep
-   it cheap and thread-safe. */
+   audio callback: a ".s" fired while the patch renders (a file outlet, a
+   chain driven by pass_*, a signal object) is queued, and the engine's
+   background thread calls back with it shortly after the block, in order.
+   One that does not fit the queue is dropped and logged. Keep it cheap and
+   thread-safe. */
 typedef void(YSE_C_CALLBACK* YsePatcherSendCallback)(void* user_data, char* address,
                                                      YseOutType kind, int i, float f, char* s);
 
