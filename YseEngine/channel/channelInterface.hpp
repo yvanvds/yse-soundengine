@@ -221,7 +221,17 @@ namespace YSE {
     /** @brief Whether virtualisation is permitted on this channel. */
     bool getVirtual();
 
-    /** @brief Whether this channel has a live implementation. */
+    /**
+     *  @brief Whether this channel has a live implementation.
+     *
+     *  False outside a session: before ``System().init()`` / ``initOffline()``,
+     *  after ``System().close()`` (the pre-built channels such as
+     *  ``ChannelMaster()`` included), and for a channel that outlived the
+     *  session it was created in. While false, ``setVolume``, ``moveTo``,
+     *  ``setVirtual``, ``attachReverb``, ``setDSP`` and the send calls are
+     *  no-ops and leave the getters unchanged. ``moveTo`` is also a no-op when
+     *  the new parent is not valid.
+     */
     bool isValid();
 
     /** @brief Channel name (the value passed to ``create``). */

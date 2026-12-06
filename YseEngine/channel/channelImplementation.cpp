@@ -848,7 +848,9 @@ void YSE::CHANNEL::implementationObject::parseMessage(const messageObject& messa
     break;
   case MOVE: {
     channel* ptr = (channel*)message.ptrValue;
-    if (ptr != nullptr) {
+    // moveTo() refuses an impl-less parent; the pimpl check is a cheap backstop
+    // (issue #1352).
+    if (ptr != nullptr && ptr->pimpl != nullptr) {
       ptr->pimpl->connect(this);
     }
     break;

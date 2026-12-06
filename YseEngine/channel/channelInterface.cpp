@@ -120,7 +120,13 @@ void YSE::channel::createGlobal() {
   CHANNEL::Manager().setMaster(pimpl);
 }
 
+// The writers below are no-ops while pimpl is null: before the first
+// System::init*(), after System::close() (CHANNEL::Manager().destroy() nulls the
+// pre-built channels' impls), or on a channel that outlived its session. The
+// interface-side mirror is left untouched, matching send() and the sound
+// writers (issue #1352).
 YSE::channel& YSE::channel::setVolume(Flt value) {
+  if (pimpl == nullptr) return *this;
   Clamp(value, 0.f, 1.f);
   CHANNEL::messageObject m;
   m.ID = CHANNEL::VOLUME;
@@ -180,6 +186,9 @@ void YSE::channel::unregisterFromBus() {
 }
 
 YSE::channel& YSE::channel::moveTo(channel& parent) {
+  // A parent without an impl (outside a session, or left over from an earlier
+  // one) has nothing for the audio thread's MOVE handler to connect to.
+  if (pimpl == nullptr || parent.pimpl == nullptr) return *this;
   CHANNEL::messageObject m;
   m.ID = CHANNEL::MOVE;
   m.ptrValue = &parent;
@@ -188,6 +197,7 @@ YSE::channel& YSE::channel::moveTo(channel& parent) {
 }
 
 YSE::channel& YSE::channel::setVirtual(Bool value) {
+  if (pimpl == nullptr) return *this;
   CHANNEL::messageObject m;
   m.ID = CHANNEL::VIRTUAL;
   m.boolValue = value;
@@ -205,6 +215,7 @@ bool YSE::channel::isValid() {
 }
 
 YSE::channel& YSE::channel::attachReverb() {
+  if (pimpl == nullptr) return *this;
   CHANNEL::messageObject m;
   m.ID = CHANNEL::ATTACH_REVERB;
   m.boolValue = true;
@@ -213,6 +224,7 @@ YSE::channel& YSE::channel::attachReverb() {
 }
 
 YSE::channel& YSE::channel::setDSP(YSE::DSP::dspObject* value) {
+  if (pimpl == nullptr) return *this;
   if (_dsp != value) {
     _dsp = value;
     CHANNEL::messageObject m;

@@ -8,6 +8,14 @@
   Convention: every void-returning function in this header is a null-safe
   no-op when called with a NULL handle. Status queries (is_valid, get_*)
   return 0 / false / NULL on NULL.
+
+  Outside a session — before yse_system_init / _init_offline, after
+  yse_system_close, or on a channel that outlived its session — a channel
+  handle is not valid (yse_channel_is_valid returns 0) and the setters
+  (set_volume, move_to, set_virtual, attach_reverb, set_dsp, the send calls)
+  are no-ops that leave the getters unchanged. move_to is also a no-op when the
+  new parent is not valid. Calling yse_channel_master() and the other
+  pre-built accessors is safe at any time.
 */
 
 #ifndef YSE_C_CHANNEL_H_INCLUDED
