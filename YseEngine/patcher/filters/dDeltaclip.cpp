@@ -32,9 +32,12 @@ namespace {
 #define className dDeltaclip
 
 CONSTRUCT_DSP() {
-  // in 0: the signal to limit; messages
+  // in 0: the signal to limit; a number sets the minimum; messages
   ADD_IN_0;
   REG_SIGNAL_IN;
+  REG_FLOAT_IN(SetMinimum);
+  REG_INT_IN(SetMinimumInt);
+  REG_MESSAGE_LIST_IN;
 
   // in 1: the minimum change, a number or a signal; messages
   ADD_IN_1;

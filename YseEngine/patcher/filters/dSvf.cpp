@@ -69,6 +69,7 @@ CONSTRUCT_DSP() {
   // in 0: the signal to filter; messages
   ADD_IN_0;
   REG_SIGNAL_IN;
+  REG_MESSAGE_LIST_IN;
 
   // in 1: the center frequency, a number or a signal; messages
   ADD_IN_1;

@@ -13,6 +13,7 @@ CONSTRUCT_DSP() {
   // in 0: the signal to shift; messages
   ADD_IN_0;
   REG_SIGNAL_IN;
+  REG_MESSAGE_LIST_IN;
 
   // in 1: the shift in Hz, a number or a signal; messages
   ADD_IN_1;

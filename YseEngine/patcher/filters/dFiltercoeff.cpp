@@ -69,6 +69,7 @@ CONSTRUCT_DSP() {
   REG_SIGNAL_IN;
   REG_FLOAT_IN(SetFrequency);
   REG_INT_IN(SetFrequencyInt);
+  REG_MESSAGE_LIST_IN;
 
   // in 1: the gain, a number or a signal; messages
   ADD_IN_1;

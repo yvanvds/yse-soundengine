@@ -32,9 +32,12 @@ namespace {
 #define className dRampsmooth
 
 CONSTRUCT_DSP() {
-  // in 0: the signal to smooth; messages
+  // in 0: the signal to smooth; a number sets the ramp-up length; messages
   ADD_IN_0;
   REG_SIGNAL_IN;
+  REG_FLOAT_IN(SetUp);
+  REG_INT_IN(SetUpInt);
+  REG_MESSAGE_LIST_IN;
 
   // in 1: the ramp-up length, a number or a signal; messages
   ADD_IN_1;

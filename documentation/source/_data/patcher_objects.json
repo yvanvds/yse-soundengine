@@ -16018,7 +16018,8 @@
     "inlets": [
       {
         "accepts": [
-          "BUFFER"
+          "BUFFER",
+          "LIST"
         ],
         "doc": "The signal to filter (unconnected reads 0). 'clear' silences the delay lines; a list of up to two numbers (delay in ms, gain) sets the numbers the other inlets read.",
         "index": 0,
@@ -16385,7 +16386,8 @@
     "inlets": [
       {
         "accepts": [
-          "BUFFER"
+          "BUFFER",
+          "LIST"
         ],
         "doc": "The signal to filter (unconnected reads 0). 'clear' sets the previous inputs and outputs to 0 (it recovers a filter made to explode); 'smooth 0' or 'smooth 1' turns the smoothing of number changes off or on; 'stoke <y1> <y2> <x1> <x2>' preloads the previous outputs and inputs (missing ones 0); a list of up to five numbers (a0, a1, a2, b1, b2) sets the numbers the coefficient inlets read.",
         "index": 0,
@@ -17065,7 +17067,8 @@
     "inlets": [
       {
         "accepts": [
-          "BUFFER"
+          "BUFFER",
+          "LIST"
         ],
         "doc": "The signal to filter (unconnected reads 0). A list of coefficients in sets of five (a0 a1 a2 b1 b2 per section) sets the sections; 'clear' sets every coefficient and the previous inputs and outputs to 0; 'bypass 1' passes the input unfiltered; 'zero 1' silences the output; 'smooth 0' or 'smooth 1' turns the smoothing of coefficient changes off or on.",
         "index": 0,
@@ -17073,7 +17076,9 @@
         "range": ""
       },
       {
-        "accepts": [],
+        "accepts": [
+          "LIST"
+        ],
         "doc": "A list of coefficients in sets of five, a0 a1 a2 b1 b2 per section, the first five for the first section; an incomplete last set is ignored. Takes the same words as the left inlet.",
         "index": 1,
         "label": "coefficients",
@@ -17573,7 +17578,10 @@
     "inlets": [
       {
         "accepts": [
-          "BUFFER"
+          "BUFFER",
+          "FLOAT",
+          "INT",
+          "LIST"
         ],
         "doc": "The signal to split (unconnected reads 0). 'clear' sets the filter state to 0; a number sets the cutoff the right inlet reads.",
         "index": 0,
@@ -18008,7 +18016,10 @@
     "inlets": [
       {
         "accepts": [
-          "BUFFER"
+          "BUFFER",
+          "FLOAT",
+          "INT",
+          "LIST"
         ],
         "doc": "The signal to limit (unconnected reads 0). 'reset' sets both limit numbers to 0; a number, or a list of up to two numbers (minimum, maximum), sets the numbers the other inlets read.",
         "index": 0,
@@ -18436,7 +18447,8 @@
     "inlets": [
       {
         "accepts": [
-          "BUFFER"
+          "BUFFER",
+          "LIST"
         ],
         "doc": "The signal every filter reads (unconnected reads 0), and the messages, indexes from 0: 'freq <index> <hz>...', 'q <index> <q>...' and 'gain <index> <gain>...' set filters from the index on; 'freqall', 'qall' and 'gainall' set every filter; 'freqratio <first> <ratio>' spreads the frequencies as first * ratio^i, 'freqratio <first> H' as a harmonic series; a list '<index> <hz> [<q>]' sets one filter; 'clear' sets every filter's state to 0.",
         "index": 0,
@@ -18717,7 +18729,8 @@
         "accepts": [
           "BUFFER",
           "FLOAT",
-          "INT"
+          "INT",
+          "LIST"
         ],
         "doc": "The cutoff or center frequency in Hz, a number or a signal read per sample (unconnected, the last number sent here; 1000 at first). A filter type word ('lowpass', 'peaknotch', 'off' ...) sets the type, followed by the frequency and the Q, or the frequency, the gain and the Q for a type with a gain; 'resamp <n>' computes on one sample in n; a list of up to three numbers sets the frequency, the gain and the Q.",
         "index": 0,
@@ -19269,7 +19282,8 @@
     "inlets": [
       {
         "accepts": [
-          "BUFFER"
+          "BUFFER",
+          "LIST"
         ],
         "doc": "The signal to shift (unconnected reads 0). 'clear' sets the filter state to 0; 'resetphase' sets the oscillator phase to 0.",
         "index": 0,
@@ -19823,7 +19837,8 @@
     "inlets": [
       {
         "accepts": [
-          "BUFFER"
+          "BUFFER",
+          "LIST"
         ],
         "doc": "The signal to transform (unconnected reads 0). 'clear' sets the filter state to 0.",
         "index": 0,
@@ -20640,7 +20655,8 @@
     "inlets": [
       {
         "accepts": [
-          "BUFFER"
+          "BUFFER",
+          "LIST"
         ],
         "doc": "The signal to filter (unconnected reads 0). 'clear' sets the filter state to 0; 'cutoff <x>' and 'resonance <x>' set the numbers the other inlets read.",
         "index": 0,
@@ -21436,7 +21452,8 @@
     "inlets": [
       {
         "accepts": [
-          "BUFFER"
+          "BUFFER",
+          "LIST"
         ],
         "doc": "The signal to filter (unconnected reads 0). 'hz', 'linear' and 'radians' set how the frequency is read; 'clear' sets the filter state to 0.",
         "index": 0,
@@ -22078,7 +22095,10 @@
     "inlets": [
       {
         "accepts": [
-          "BUFFER"
+          "BUFFER",
+          "FLOAT",
+          "INT",
+          "LIST"
         ],
         "doc": "The signal to filter (unconnected reads 0). 'clear' sets the filter state to 0; a number, or a list of up to two numbers (center frequency, Q), sets the numbers the other inlets read.",
         "index": 0,
@@ -23055,7 +23075,10 @@
     "inlets": [
       {
         "accepts": [
-          "BUFFER"
+          "BUFFER",
+          "FLOAT",
+          "INT",
+          "LIST"
         ],
         "doc": "The signal to smooth (unconnected reads 0). 'ramp <n>' sets both lengths, 'rampup <n>' and 'rampdown <n>' one each; a number, or a list of up to two numbers (ramp up, ramp down), sets the numbers the other inlets read.",
         "index": 0,
@@ -23412,7 +23435,8 @@
     "inlets": [
       {
         "accepts": [
-          "BUFFER"
+          "BUFFER",
+          "LIST"
         ],
         "doc": "The signal to filter (unconnected reads 0). 'clear' sets the filter state to 0; 'gain <x>', 'cf <x>' (or 'freq <x>') and 'q <x>', or a list of up to three numbers (gain, center frequency, Q), set the numbers the other inlets read.",
         "index": 0,
@@ -24704,7 +24728,10 @@
     "inlets": [
       {
         "accepts": [
-          "BUFFER"
+          "BUFFER",
+          "FLOAT",
+          "INT",
+          "LIST"
         ],
         "doc": "The signal to smooth (unconnected reads 0). 'reset' sets the output to 0; 'slideup <n>' and 'slidedown <n>' set the amounts; a number, or a list of up to two numbers (slide up, slide down), sets the numbers the other inlets read.",
         "index": 0,
@@ -25428,7 +25455,8 @@
     "inlets": [
       {
         "accepts": [
-          "BUFFER"
+          "BUFFER",
+          "LIST"
         ],
         "doc": "The signal to filter (unconnected reads 0). 'hz', 'linear' and 'radians' set how the frequency is read; 'clear' sets the filter state to 0; 'freq <x>' (or 'cf <x>') and 'q <x>' (or 'resonance <x>'), or a list of up to two numbers (frequency, resonance), set the numbers the other inlets read.",
         "index": 0,

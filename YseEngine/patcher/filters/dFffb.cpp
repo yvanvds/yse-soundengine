@@ -112,6 +112,7 @@ void dFffb::ShapePorts() {
   outputs.clear();
   ADD_IN_0;
   REG_SIGNAL_IN;
+  REG_MESSAGE_LIST_IN;
   INLET_DOC(0, "in",
             "The signal every filter reads (unconnected reads 0), and the messages, indexes from "
             "0: 'freq <index> <hz>...', 'q <index> <q>...' and 'gain <index> <gain>...' set "

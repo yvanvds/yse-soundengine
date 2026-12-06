@@ -895,6 +895,15 @@ namespace YSE {
 #define REG_LIST_IN(funcName)                                                                      \
   inputs.back().RegisterList(std::bind(&className::funcName, this, std::placeholders::_1,          \
                                        std::placeholders::_2, std::placeholders::_3))
+// The inlet the last ADD_IN_* added takes the object's messages, its lists
+// included, and says so (issue #1357). A list here reaches SetMessage as it
+// would with no list handler; registering one makes the inlet report LIST, so
+// a host that gates cords on the reported types lets one be drawn into it.
+// Only for an object with _DO_MESSAGES. RT-safe: the text is passed on by
+// reference.
+#define REG_MESSAGE_LIST_IN                                                                        \
+  inputs.back().RegisterList(                                                                      \
+      [this](const std::string& value, int, YSE::THREAD) { SetMessage(value, 0.f); })
 #define REG_BANG_IN(funcName)                                                                      \
   inputs.back().RegisterBang(                                                                      \
       std::bind(&className::funcName, this, std::placeholders::_1, std::placeholders::_2))

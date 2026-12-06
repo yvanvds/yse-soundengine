@@ -1,0 +1,144 @@
+// Tests for issue #1357: a filter object's inlets report the types they
+// take. A host gates the cords a user draws on these reports, so an inlet
+// that takes lists and words but reports only a signal (the left inlets of
+// ~cascade and ~biquad), or reports nothing (~cascade's coefficient inlet),
+// cannot be wired in an editor although the engine takes what arrives there.
+// The host's view of the same reports is checked in test_c_api_metadata.cpp.
+
+#include <doctest/doctest.h>
+#include <cmath>
+#include <memory>
+#include <string>
+#include <vector>
+#include "patcher/pRegistry.h"
+#include "headers/constants.hpp"
+#include "support/audio_helpers.hpp"
+#include "sinks.hpp"
+
+using TestHelpers::BufferSink;
+using YSE::DSP::buffer;
+using YSE::PATCHER::IT_BUFFER;
+using YSE::PATCHER::IT_FLOAT;
+using YSE::PATCHER::IT_INT;
+using YSE::PATCHER::IT_LIST;
+using YSE::PATCHER::pObject;
+
+namespace {
+  constexpr unsigned int N = YSE::STANDARD_BUFFERSIZE;
+
+  std::unique_ptr<pObject> Make(const char* type) {
+    return std::unique_ptr<pObject>(YSE::PATCHER::Register().Get(type));
+  }
+
+  unsigned int Accepts(const char* type, int inlet) {
+    auto obj = Make(type);
+    REQUIRE(obj != nullptr);
+    REQUIRE(inlet < obj->NumInputs());
+    return obj->GetInlet(inlet)->GetAcceptedTypes();
+  }
+
+  // A test signal: two sines, one low and one high.
+  void Fill(buffer& b, unsigned int start) {
+    for (unsigned int i = 0; i < b.getLength(); ++i) {
+      const auto n = static_cast<float>(start + i);
+      b.getPtr()[i] = std::sin(n * 0.01f) + 0.5f * std::sin(n * 2.1f);
+    }
+  }
+
+  // What outlet 0 of a fresh `type` sends over a few blocks of the test
+  // signal, after `value` arrived on `inlet` (none when negative) as a float,
+  // or as an int when `asInt`.
+  std::vector<float> Render(const char* type, int inlet, int value, bool asInt) {
+    auto obj = Make(type);
+    REQUIRE(obj != nullptr);
+    BufferSink sink;
+    obj->ConnectOutlet(sink.GetInlet(0), 0);
+    sink.ConnectInlet(obj->GetOutlet(0), 0);
+    if (inlet >= 0) {
+      if (asInt)
+        obj->GetInlet(inlet)->SetInt(value, YSE::T_GUI);
+      else
+        obj->GetInlet(inlet)->SetFloat(static_cast<float>(value), YSE::T_GUI);
+    }
+    std::vector<float> sent;
+    buffer in(N);
+    for (unsigned int block = 0; block < 4; ++block) {
+      obj->ResetDSP(); // as the patcher does before every block
+      Fill(in, block * N);
+      obj->GetInlet(0)->SetBuffer(&in, YSE::T_GUI);
+      obj->Calculate(YSE::T_DSP);
+      REQUIRE(sink.received != nullptr);
+      sent.insert(sent.end(), sink.received->getPtr(), sink.received->getPtr() + N);
+    }
+    return sent;
+  }
+} // namespace
+
+TEST_SUITE("patcher") {
+
+  TEST_CASE("filter inlets: ~cascade and ~biquad take lists where they report a list (#1357)") {
+    // The coefficient lists from .filterdesign, ~filtergraph and ~zplane go
+    // into ~cascade's right inlet; a message box's 'clear' or list into either
+    // left inlet.
+    CHECK(Accepts("~cascade", 1) == IT_LIST);
+    CHECK(Accepts("~cascade", 0) == (IT_BUFFER | IT_LIST));
+    CHECK(Accepts("~biquad", 0) == (IT_BUFFER | IT_LIST));
+    // The coefficient inlets are unchanged: a number or a signal.
+    for (int i = 1; i <= 5; ++i) {
+      CAPTURE(i);
+      CHECK(Accepts("~biquad", i) == (IT_BUFFER | IT_FLOAT | IT_INT));
+    }
+  }
+
+  TEST_CASE("filter inlets: every inlet of a filter object that takes messages reports more "
+            "than a signal, and the left one a list (#1357)") {
+    unsigned int checked = 0;
+    for (const auto& name : YSE::PATCHER::Register().AllNames()) {
+      auto obj = Make(name.c_str());
+      REQUIRE(obj != nullptr);
+      if (obj->GetCategory() != YSE::PATCHER::pCategory::FILTER || !obj->HandlesMessages())
+        continue;
+      CAPTURE(name);
+      ++checked;
+      REQUIRE(obj->NumInputs() > 0);
+      CHECK((obj->GetInlet(0)->GetAcceptedTypes() & IT_LIST) != 0);
+      for (int i = 0; i < obj->NumInputs(); ++i) {
+        CAPTURE(i);
+        CHECK((obj->GetInlet(i)->GetAcceptedTypes() & ~static_cast<unsigned int>(IT_BUFFER)) != 0);
+      }
+    }
+    // ~allpass, ~biquad, ~cascade, ~cross, ... : the walk found them.
+    CHECK(checked >= 16);
+  }
+
+  TEST_CASE("filter inlets: a number on the left inlet sets what one on inlet 1 sets (#1357)") {
+    // Each documents 'a number ... sets the numbers the other inlets read' on
+    // its left inlet. A typed number there was dropped: only a message box's
+    // text reached the object.
+    TestHelpers::ScopedSampleRate rate(48000);
+    struct Case {
+      const char* type;
+      int value;
+    };
+    const Case cases[] = {
+        {"~cross", 300}, // cutoff, 1000 at first
+        {"~deltaclip", -1}, // minimum change, 0 at first
+        {"~phaseshift", 300}, // center frequency
+        {"~rampsmooth", 10}, // ramp-up length, 0 at first
+        {"~slide", 10}, // slide-up amount
+    };
+    for (const auto& c : cases) {
+      CAPTURE(c.type);
+      CHECK((Accepts(c.type, 0) & (IT_FLOAT | IT_INT)) == (IT_FLOAT | IT_INT));
+      const std::vector<float> untouched = Render(c.type, -1, 0, false);
+      for (const bool asInt : {false, true}) {
+        CAPTURE(asInt);
+        const std::vector<float> left = Render(c.type, 0, c.value, asInt);
+        const std::vector<float> right = Render(c.type, 1, c.value, asInt);
+        CHECK(left == right);
+        CHECK(left != untouched);
+      }
+    }
+  }
+
+} // TEST_SUITE("patcher")
