@@ -67,11 +67,14 @@ namespace YSE {
                                              int lowestNote, int highestNote) {
       if (prototype == nullptr || numVoices <= 0) return;
       std::scoped_lock lk(buildMutex);
-      if (objectStatus.load(std::memory_order_acquire) >= OBJECT_SETUP) {
+      if (isSealed()) {
         // Voice groups are immutable once built: the audio thread reads them
         // lock-free. Growing the pool at runtime is an explicit non-goal (§1);
-        // reject rather than race the reader.
-        INTERNAL::LogImpl().emit(E_WARNING, "SYNTH: addVoices() after setup is not supported");
+        // reject rather than race the reader. The attach is the cut-off, not
+        // the setup pass, so the outcome never depends on when setup runs
+        // (issue #1336).
+        INTERNAL::LogImpl().emit(E_WARNING,
+                                 "SYNTH: addVoices() after attaching to a sound is not supported");
         return;
       }
       pendingGroups.push_back({prototype, numVoices, channel, lowestNote, highestNote});
@@ -79,11 +82,12 @@ namespace YSE {
 
     void implementationObject::setPositionHandler(positionHandler* prototype) {
       std::scoped_lock lk(buildMutex);
-      if (objectStatus.load(std::memory_order_acquire) >= OBJECT_SETUP) {
+      if (isSealed()) {
         // Handlers, like voice groups, are immutable once built: the audio
-        // thread reads them lock-free. Reject rather than race the reader (§8).
-        INTERNAL::LogImpl().emit(E_WARNING,
-                                 "SYNTH: positionHandler() after setup is not supported");
+        // thread reads them lock-free. Reject rather than race the reader (§8),
+        // from the attach on, like addVoiceGroup() (issue #1336).
+        INTERNAL::LogImpl().emit(
+            E_WARNING, "SYNTH: positionHandler() after attaching to a sound is not supported");
         return;
       }
       handlerPrototype = prototype; // caller-owned; cloned per slot in setup()
@@ -151,6 +155,14 @@ namespace YSE {
       // that sees the attach also sees every addVoiceGroup() made before it
       // (those are additionally serialised on buildMutex).
       attached.store(true, std::memory_order_release);
+    }
+
+    bool implementationObject::isSealed() const {
+      // The attach seals the groups (issue #1336). The status check is the
+      // backstop: setup only ever claims an attached impl, so a built pool
+      // implies the attach — but a late call must never reach a built pool.
+      return attached.load(std::memory_order_acquire) ||
+             objectStatus.load(std::memory_order_acquire) >= OBJECT_SETUP;
     }
 
     bool implementationObject::awaitsSetup() const {

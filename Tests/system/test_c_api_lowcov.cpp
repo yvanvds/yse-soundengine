@@ -46,6 +46,7 @@
 #include <atomic>
 #include <chrono>
 #include <cmath>
+#include <cstddef>
 #include <cstring>
 #include <string>
 #include <thread>
@@ -64,6 +65,9 @@
 #include "headers/types.hpp"
 #include "channel/channelMessage.h"
 #include "channel/channelManager.h"
+// Engine-side readback for the reverb-detach cases (issue #1341): the C API
+// has no getter for the channel the global reverb is attached to.
+#include "reverb/reverbManager.h"
 
 #include "yse_c/yse_channel.h"
 #include "yse_c/yse_common.h"
@@ -71,6 +75,7 @@
 #include "yse_c/yse_dsp.h"
 #include "yse_c/yse_dsp_modules.h"
 #include "yse_c/yse_enums.h"
+#include "yse_c/yse_reverb.h"
 #include "yse_c/yse_patcher.h"
 #include "yse_c/yse_sound.h"
 #include "yse_c/yse_system.h"
@@ -986,6 +991,40 @@ TEST_SUITE("capilowcov") {
     capilowcov::pump(5);
   }
 
+  // Regression for issue #1341. The global reverb kept a raw pointer to the
+  // channel it was attached to, and destroying that channel left it set. A
+  // channel created later at the same address then inherited the reverb. That
+  // reuse is heap-layout luck, so the oracle reads the pointer instead: once
+  // the channel is destroyed and released, the reverb sits on no channel.
+  // Verified fail-without-fix: the pointer still held the destroyed channel
+  // after its impl was freed.
+  TEST_CASE("c-api channel: destroying the reverb's channel detaches the reverb (#1341)") {
+    if (!capilowcov::ensureOffline()) return;
+    const auto& reverb = YSE::REVERB::Manager();
+    const YSE::CHANNEL::implementationObject* before = reverb.attachedChannel();
+
+    YseChannel* ch = yse_channel_create("capilowcov.reverb1341", yse_channel_master());
+    REQUIRE(ch != nullptr);
+    capilowcov::pump(5);
+    yse_channel_attach_reverb(ch);
+    TestHelpers::pacedPump(
+        2000,
+        [&] { return reverb.attachedChannel() != nullptr && reverb.attachedChannel() != before; },
+        [] { capilowcov::pump(1); });
+    REQUIRE(reverb.attachedChannel() != nullptr);
+    REQUIRE(reverb.attachedChannel() != before);
+
+    const std::size_t count = YSE::CHANNEL::Manager().implementationCount();
+    yse_channel_destroy(ch);
+    // Wait until the slow pool has freed the impl: that is when a stale
+    // pointer becomes one a new channel can land on.
+    TestHelpers::pacedPump(
+        2000, [&] { return YSE::CHANNEL::Manager().implementationCount() < count; },
+        [] { capilowcov::pump(1); });
+    CHECK(YSE::CHANNEL::Manager().implementationCount() < count);
+    CHECK(reverb.attachedChannel() == nullptr);
+  }
+
   TEST_CASE("c-api channel: return bus and send slots") {
     if (!capilowcov::ensureOffline()) return;
 
@@ -1492,6 +1531,235 @@ TEST_SUITE("capilowcov") {
     yse_dsp_buffer_destroy(buf); // the buffer must outlive every sound using it
   }
 
+  // Regression for issue #1337, the issue's own C repro. A buffer-backed sound
+  // kept reading its YseDspBuffer after yse_sound_destroy(): in the render
+  // before the next update, and in the fade-out render after it. So the buffer
+  // had to outlive two more updates, and a host that destroyed the sound and
+  // then the buffer read freed memory on the audio thread. Now
+  // yse_sound_destroy() returns only once the engine has stopped reading it.
+  //
+  // Oracle: after the destroy a value 8x louder goes into the buffer. Verified
+  // fail-without-fix: the block straight after the destroy, and the one after
+  // the next update, metered at 8x the playing level. The second half destroys
+  // the buffer right after its sound and renders on, which an ASan build checks.
+  TEST_CASE("c-api sound: yse_sound_destroy stops reading the buffer at once (#1337)") {
+    if (!capilowcov::ensureOffline()) return;
+    YseSystem* sys = yse_system_get();
+
+    const unsigned int len = 4096;
+    YseDspBuffer* buf = yse_dsp_buffer_create(len, 0);
+    REQUIRE(buf != nullptr);
+    yse_dsp_buffer_fill(buf, 0.1f);
+    YseChannel* ch = yse_channel_create("capi_bufrelease1337", yse_channel_master());
+    REQUIRE(ch != nullptr);
+    capilowcov::pump(5);
+
+    YseSound* s = yse_sound_create();
+    REQUIRE(s != nullptr);
+    REQUIRE(yse_sound_load_buffer(s, buf, ch, /*loop=*/1, /*volume=*/1.f) == YSE_OK);
+    pumpUntilReady(s);
+    REQUIRE(yse_sound_is_ready(s) == 1);
+    yse_sound_play(s);
+    capilowcov::pump(10);
+    REQUIRE(yse_sound_is_playing(s) == 1);
+    const float playing = yse_channel_get_peak_linear_post(ch);
+    REQUIRE(playing > 0.01f);
+
+    yse_sound_destroy(s);
+    yse_dsp_buffer_fill(buf, 0.8f);
+
+    // The render before any update: a fade from the block rendered last, not
+    // the buffer's new value.
+    yse_system_render_offline(sys, 1);
+    const float first = yse_channel_get_peak_linear_post(ch);
+    CHECK(first <= playing * 1.01f);
+    CHECK(first > playing * 0.5f); // a fade, not a cut to silence
+    for (int i = 0; i < 4; ++i) {
+      yse_system_update(sys);
+      yse_system_render_offline(sys, 1);
+      CHECK(yse_channel_get_peak_linear_post(ch) <= playing * 1.01f);
+    }
+    yse_dsp_buffer_destroy(buf);
+
+    // Destroy the sound, then its buffer, then render: the order the issue
+    // reported as a use-after-free.
+    YseDspBuffer* buf2 = yse_dsp_buffer_create(len, 0);
+    REQUIRE(buf2 != nullptr);
+    yse_dsp_buffer_fill(buf2, 0.5f);
+    YseSound* s2 = yse_sound_create();
+    REQUIRE(s2 != nullptr);
+    REQUIRE(yse_sound_load_buffer(s2, buf2, ch, /*loop=*/1, /*volume=*/1.f) == YSE_OK);
+    pumpUntilReady(s2);
+    REQUIRE(yse_sound_is_ready(s2) == 1);
+    yse_sound_play(s2);
+    capilowcov::pump(5);
+    yse_sound_destroy(s2);
+    yse_dsp_buffer_destroy(buf2);
+    yse_system_render_offline(sys, 4);
+    yse_system_update(sys);
+    yse_system_render_offline(sys, 4);
+    capilowcov::pump(10);
+
+    yse_channel_destroy(ch);
+    capilowcov::pump(10);
+  }
+
+  // Regression for issue #1340, the C side. An effect set with
+  // yse_sound_set_dsp() stayed attached after yse_sound_destroy(): the engine
+  // ran it in the render before the next update and again in the sound's
+  // fade-out render. Now yse_sound_destroy() returns only once the engine has
+  // stopped running it, so it may be destroyed at once.
+  //
+  // Oracle: a highpass on a DC buffer, at impact 0 while the sound plays (fully
+  // dry, so the sound plays at the buffer's level). After the destroy its
+  // impact goes to 1: a render that still ran it would filter the DC away.
+  // Verified fail-without-fix: the block straight after the destroy came out
+  // near silence instead of fading from the playing level. The second half
+  // destroys the effect right after its sound and renders on, which an ASan
+  // build checks.
+  TEST_CASE("c-api sound: yse_sound_destroy stops running the sound's effect at once (#1340)") {
+    if (!capilowcov::ensureOffline()) return;
+    YseSystem* sys = yse_system_get();
+
+    const unsigned int len = 4096;
+    YseDspBuffer* buf = yse_dsp_buffer_create(len, 0);
+    REQUIRE(buf != nullptr);
+    yse_dsp_buffer_fill(buf, 0.1f);
+    YseChannel* ch = yse_channel_create("capi_fxrelease1340", yse_channel_master());
+    REQUIRE(ch != nullptr);
+    capilowcov::pump(5);
+
+    YseDspObject* fx = yse_dsp_highpass_create();
+    REQUIRE(fx != nullptr);
+    yse_dsp_highpass_set_frequency(fx, 2000.f);
+    yse_dsp_object_set_impact(fx, 0.f);
+
+    YseSound* s = yse_sound_create();
+    REQUIRE(s != nullptr);
+    REQUIRE(yse_sound_load_buffer(s, buf, ch, /*loop=*/1, /*volume=*/1.f) == YSE_OK);
+    yse_sound_set_dsp(s, fx);
+    pumpUntilReady(s);
+    REQUIRE(yse_sound_is_ready(s) == 1);
+    yse_sound_play(s);
+    capilowcov::pump(10);
+    REQUIRE(yse_sound_is_playing(s) == 1);
+    const float playing = yse_channel_get_peak_linear_post(ch);
+    REQUIRE(playing > 0.01f);
+
+    yse_sound_destroy(s);
+    yse_dsp_object_set_impact(fx, 1.f);
+
+    // The render before any update: a fade from the block rendered last, which
+    // the effect does not touch again.
+    yse_system_render_offline(sys, 1);
+    const float first = yse_channel_get_peak_linear_post(ch);
+    CHECK(first <= playing * 1.01f);
+    CHECK(first > playing * 0.5f);
+    for (int i = 0; i < 4; ++i) {
+      yse_system_update(sys);
+      yse_system_render_offline(sys, 1);
+    }
+    yse_dsp_object_destroy(fx);
+
+    // Destroy the sound, then its effect, then render.
+    YseDspObject* fx2 = yse_dsp_highpass_create();
+    REQUIRE(fx2 != nullptr);
+    YseSound* s2 = yse_sound_create();
+    REQUIRE(s2 != nullptr);
+    REQUIRE(yse_sound_load_buffer(s2, buf, ch, /*loop=*/1, /*volume=*/1.f) == YSE_OK);
+    yse_sound_set_dsp(s2, fx2);
+    pumpUntilReady(s2);
+    REQUIRE(yse_sound_is_ready(s2) == 1);
+    yse_sound_play(s2);
+    capilowcov::pump(5);
+    yse_sound_destroy(s2);
+    yse_dsp_object_destroy(fx2);
+    yse_system_render_offline(sys, 4);
+    yse_system_update(sys);
+    yse_system_render_offline(sys, 4);
+    capilowcov::pump(10);
+
+    yse_dsp_buffer_destroy(buf);
+    yse_channel_destroy(ch);
+    capilowcov::pump(10);
+  }
+
+  // Regression for issue #1344, the C side. One effect set with
+  // yse_sound_set_dsp() on sound A and then on sound B belongs to B, while A
+  // still holds it too. yse_sound_set_dsp(A, NULL) then cleared the effect's
+  // back-reference to B, so yse_dsp_object_destroy() no longer detached it from
+  // B, and B kept running the freed effect.
+  //
+  // Oracle: a highpass on a DC buffer at full impact filters B's channel down.
+  // Once the effect is destroyed B must play dry, at the level of A, which
+  // plays dry once it has dropped the effect. Verified fail-without-fix: the
+  // unfixed engine ran the freed effect on B, and the case crashed (SIGSEGV).
+  TEST_CASE(
+      "c-api sound: an effect moved to another sound survives the first one's detach (#1344)") {
+    if (!capilowcov::ensureOffline()) return;
+    YseSystem* sys = yse_system_get();
+
+    const unsigned int len = 4096;
+    YseDspBuffer* buf = yse_dsp_buffer_create(len, 0);
+    REQUIRE(buf != nullptr);
+    yse_dsp_buffer_fill(buf, 0.1f);
+    YseChannel* chA = yse_channel_create("capi_fxmoveA1344", yse_channel_master());
+    YseChannel* chB = yse_channel_create("capi_fxmoveB1344", yse_channel_master());
+    REQUIRE(chA != nullptr);
+    REQUIRE(chB != nullptr);
+    capilowcov::pump(5);
+
+    YseDspObject* fx = yse_dsp_highpass_create();
+    REQUIRE(fx != nullptr);
+    yse_dsp_highpass_set_frequency(fx, 2000.f);
+    yse_dsp_object_set_impact(fx, 1.f);
+
+    YseSound* a = yse_sound_create();
+    YseSound* b = yse_sound_create();
+    REQUIRE(a != nullptr);
+    REQUIRE(b != nullptr);
+    REQUIRE(yse_sound_load_buffer(a, buf, chA, /*loop=*/1, /*volume=*/1.f) == YSE_OK);
+    REQUIRE(yse_sound_load_buffer(b, buf, chB, /*loop=*/1, /*volume=*/1.f) == YSE_OK);
+    pumpUntilReady(a);
+    pumpUntilReady(b);
+    REQUIRE(yse_sound_is_ready(a) == 1);
+    REQUIRE(yse_sound_is_ready(b) == 1);
+    // A holds the effect but does not play until it has dropped it: two
+    // playing sounds would run the one effect at once, from the render's
+    // parallel sound jobs.
+    yse_sound_play(b);
+
+    yse_sound_set_dsp(a, fx);
+    capilowcov::pump(5);
+    yse_sound_set_dsp(b, fx); // B owns the effect's back-reference now
+    capilowcov::pump(5);
+    yse_sound_set_dsp(a, nullptr);
+    capilowcov::pump(5);
+    yse_sound_play(a);
+    capilowcov::pump(10);
+    REQUIRE(yse_sound_is_playing(a) == 1);
+    REQUIRE(yse_sound_is_playing(b) == 1);
+    const float dry = yse_channel_get_peak_linear_post(chA);
+    REQUIRE(dry > 0.01f);
+    CHECK(yse_channel_get_peak_linear_post(chB) < dry * 0.5f); // B runs the highpass
+
+    // Destroying the effect detaches it from B, its owner.
+    yse_dsp_object_destroy(fx);
+    for (int i = 0; i < 4; ++i) {
+      yse_system_update(sys);
+      yse_system_render_offline(sys, 2);
+    }
+    CHECK(yse_channel_get_peak_linear_post(chB) == doctest::Approx(dry).epsilon(0.05));
+
+    yse_sound_destroy(a);
+    yse_sound_destroy(b);
+    capilowcov::pump(10);
+    yse_dsp_buffer_destroy(buf);
+    yse_channel_destroy(chA);
+    yse_channel_destroy(chB);
+    capilowcov::pump(10);
+  }
+
   // Regression for issue #864. yse_channel_set_virtual(ch, 0) forwards to
   // channel::setVirtual(false), which used to send its message with a
   // hard-coded `true`: get_virtual() read back 0 while the engine kept
@@ -1628,6 +1896,26 @@ TEST_SUITE("capilowcovlife") {
     yse_system_close(sys);
     yse_system_close(sys); // idempotent
     CHECK(true); // reached here without a crash on the teardown path
+  }
+
+  // Issue #1341, the session half: close frees every channel without the
+  // release path that detaches the reverb, so close must drop the pointer too
+  // or the next session starts with a reverb on a freed address.
+  TEST_CASE("c-api system: close detaches the reverb from its channel (#1341)") {
+    YseSystem* sys = yse_system_get();
+    REQUIRE(sys != nullptr);
+    yse_system_close(sys);
+    if (yse_system_init_offline(sys) != YSE_OK) return; // unavailable → skip
+
+    yse_channel_attach_reverb(yse_channel_master());
+    for (int i = 0; i < 10 && YSE::REVERB::Manager().attachedChannel() == nullptr; ++i) {
+      yse_system_update(sys);
+      yse_system_render_offline(sys, 2);
+    }
+    REQUIRE(YSE::REVERB::Manager().attachedChannel() != nullptr);
+
+    yse_system_close(sys);
+    CHECK(YSE::REVERB::Manager().attachedChannel() == nullptr);
   }
 
   TEST_CASE("c-api system: the render thread count survives close and init (#861)") {

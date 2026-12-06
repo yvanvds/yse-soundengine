@@ -13,8 +13,10 @@
   yse_synth_get_num_voices() for the cloned count) — exactly like a
   file-backed sound is not playable until its buffer finishes loading.
   Attaching seals the voice pool: every add-voices call made before
-  yse_synth_attach_to_sound() is cloned, and one made after it is rejected.
-  A synth that is never attached is never set up (issue #1177).
+  yse_synth_attach_to_sound() is cloned, and one made after it returns
+  YSE_ERR_GENERIC and adds nothing, whether or not the pool has been built
+  yet. The same holds for yse_synth_set_position_handler (issue #1336). A
+  synth that is never attached is never set up (issue #1177).
 
   Scope: the BUILT-IN voice types are exposed via yse_synth_add_voices_*: the
   reference sine + ADSR voice (issue #152), and the three instruments (issue
@@ -142,8 +144,9 @@ YSE_C_API void yse_synth_set_name(YseSynth* h, const char* name);
    by an ADSR envelope) responding to note numbers in
    [lowest_note, highest_note] on `channel` (0 = omni). May be called several
    times to build layered or split keyboards. attack / decay / release are in
-   seconds; sustain is a level in [0, 1]. Must be called before the synth is
-   played; adding voices after the pool is built is rejected (a non-goal, see
+   seconds; sustain is a level in [0, 1]. Must be called before
+   yse_synth_attach_to_sound(); once the synth is attached the call returns
+   YSE_ERR_GENERIC (growing the pool at runtime is a non-goal, see
    docs/design/synth_core.md §1). Returns YseStatus; on failure yse_last_error()
    is set and no group is added. */
 YSE_C_API YseStatus yse_synth_add_voices_sine(YseSynth* h, int num_voices, int channel,
@@ -158,9 +161,10 @@ YSE_C_API YseStatus yse_synth_add_voices_sine(YseSynth* h, int num_voices, int c
    behaviour. The channel + note-range window is the voice group's allocation
    filter; within that window the SFZ regions / patch still decide how a note
    actually sounds. Like add_voices_sine, they may be called several times to
-   build layered, split, or multitimbral pools, and must be called BEFORE the
-   synth is played; adding voices after the pool is built is rejected. Return
-   YseStatus; on failure yse_last_error() is set and no group is added. */
+   build layered, split, or multitimbral pools, and must be called BEFORE
+   yse_synth_attach_to_sound(); once the synth is attached they return
+   YSE_ERR_GENERIC. Return YseStatus; on failure yse_last_error() is set and no
+   group is added. */
 
 /** Add a group of SFZ sampler voices rendering `instrument` (loaded via
    yse_sfz_load / yse_sfz_load_config). The instrument's region table and PCM
@@ -314,7 +318,8 @@ YSE_C_API void yse_synth_set_note_callback(YseSynth* h, YseSynthNoteCallback cb)
 /** Render this synth behind `sound`, which supplies the single 3D position,
    channel routing and master play/stop intent (mirrors the C++
    YSE::sound::create(synth&, channel*, volume)). Build the synth's voices
-   with yse_synth_add_voices_* before calling this. `channel` may be NULL for
+   with yse_synth_add_voices_* (and pick a position handler) before calling
+   this: the attach seals both. `channel` may be NULL for
    the master channel. volume is a linear gain.
 
    Lifetime: the synth must outlive the sound — destroy the sound before the
@@ -356,11 +361,10 @@ typedef struct YseSynthPositionParams {
    it (NULL = engine defaults for that kind). The handle keeps the prototype
    alive; the engine clones it once per voice slot on the setup pool.
 
-   Must be called BEFORE the synth is attached/played — like add-voices, the
-   engine rejects a handler swap after the voice pool is built (it logs a
-   warning and keeps the existing handler; the call still returns YSE_OK).
-   Returns YSE_ERR_INVALID_ARGUMENT for an unknown `kind`; yse_last_error() is
-   set on failure.
+   Must be called BEFORE yse_synth_attach_to_sound() — like add-voices, a
+   handler swap on an attached synth returns YSE_ERR_GENERIC and keeps the
+   existing handler (issue #1336). Returns YSE_ERR_INVALID_ARGUMENT for an
+   unknown `kind`; yse_last_error() is set on failure.
 
    Custom C-side handlers (subclassing YSE::SYNTH::positionHandler from C) are
    DEFERRED — the hooks run on the AUDIO THREAD, the same callback-plumbing gap

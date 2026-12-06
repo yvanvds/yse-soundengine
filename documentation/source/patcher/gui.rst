@@ -122,14 +122,16 @@ clears it in the same step, so the next read says ``off``. A ``.led`` or
 ``.textbutton`` created with the ``momentary`` keyword does the same with
 ``1`` and ``0``. Poll each of these from one place only, or presses get lost.
 
-.. warning::
+.. note::
 
-   The C API's size query is a read too. Calling
-   ``yse_phandle_get_gui_value(h, NULL, 0)`` to learn the length and then
-   again to fetch the text polls the object **twice**, and a ``.b`` press is
-   consumed by the first call. Poll with a buffer that is large enough (a
-   few bytes suffice for ``.b``). If the result is longer than the buffer,
-   the second call is a new poll, not a re-read of the first.
+   The C API's size query polls the object once and keeps what it read.
+   Calling ``yse_phandle_get_gui_value(h, NULL, 0)`` to learn the length and
+   then again to fetch the text gives you the result of one poll, so a
+   ``.b`` press reaches the second call. The same holds when the buffer is
+   too small: the next call for the same value returns the kept text instead
+   of polling again. Don't ask for the size and then skip the fetch. The
+   kept text waits on the handle, and the next read of that value returns
+   it however late it comes.
 
 **An empty read can be transient.** ``.function`` guards its breakpoints with
 a flag that a reader does not wait for. When a write holds it at the moment

@@ -11,6 +11,7 @@
 #ifndef SOURCE_H_INCLUDED
 #define SOURCE_H_INCLUDED
 
+#include <atomic>
 #include <vector>
 #include <memory>
 #include "buffer.hpp"
@@ -164,8 +165,14 @@ namespace YSE {
         return _lfoFrequency;
       }
 
-      /** @internal Engine-managed back-pointer. Treat as private. */
-      dspObject** calledfrom;
+      /** @internal Engine-managed back-pointer. Treat as private.
+       *
+       *  Atomic (issue #1342): the thread that destroys a sound clears it
+       *  while the audio thread can attach the same object to another sound.
+       *  The engine clears it only with a compare-exchange against its own
+       *  slot. It has the size and alignment of a plain pointer.
+       */
+      std::atomic<dspObject**> calledfrom;
 
     protected:
       /** @brief Subclass helper: run ``create`` lazily on first ``process`` call. */
@@ -189,6 +196,15 @@ namespace YSE {
       LFO_TYPE _lfoType;
       aFlt _lfoFrequency;
     };
+
+    // dspObject::calledfrom became atomic in issue #1342. Keep the class
+    // layout what it was with a plain pointer, and the audio thread's access
+    // to it lock-free.
+    static_assert(sizeof(std::atomic<dspObject**>) == sizeof(dspObject**) &&
+                      alignof(std::atomic<dspObject**>) == alignof(dspObject**),
+                  "dspObject::calledfrom must keep the layout of a plain pointer");
+    static_assert(std::atomic<dspObject**>::is_always_lock_free,
+                  "dspObject::calledfrom must be lock-free on the audio thread");
 
     /**
      *  @brief Base class for DSP-driven sound sources.

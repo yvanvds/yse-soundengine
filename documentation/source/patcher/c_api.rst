@@ -156,7 +156,10 @@ The same pattern works for ``yse_patcher_get_name``,
 ``yse_phandle_get_gui_value``, ``yse_phandle_get_gui_value_at`` and
 ``yse_phandle_get_gui_property``. A value can change between the size query
 and the read, for example when a control moves, so compare the second return
-value against your buffer size before trusting the copy.
+value against your buffer size before trusting the copy. The two GUI-value
+reads are the exception: a size query or a read into a buffer that is too
+small keeps what it read, and the next read of the same value returns it, so
+the pair sees one poll. :doc:`gui` explains why that matters for ``.b``.
 
 ``yse_phandle_get_name`` currently returns the type name, the same string as
 ``yse_phandle_get_type``.

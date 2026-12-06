@@ -263,6 +263,61 @@ TEST_SUITE("channel") {
     CHECK(allEqual(bufs, 0.5f));
   }
 
+  TEST_CASE("channel dsp: replacing a moved plugin keeps the new owner's calledfrom (#1344)") {
+    // Regression for #1344: addDSP() cleared the old plugin's back-reference
+    // without an ownership test. A plugin attached to channel A and then to
+    // channel B has `calledfrom` pointing at B's slot, while A's insert_dsp
+    // still holds it. Replacing or detaching it on A then nulled B's
+    // back-reference, so destroying the plugin left B's insert_dsp dangling.
+    //
+    // Verified fail-without-fix: the CHECKs on `slotB` failed (calledfrom was
+    // null).
+    if (!TestHelpers::engineInit()) return;
+    YSE::CHANNEL::implementationObject implA(nullptr);
+    YSE::CHANNEL::implementationObject implB(nullptr);
+    primeImpl(implA);
+    primeImpl(implB);
+    auto& bufsB = implB.GetBuffers();
+
+    GainDsp other(3.0f);
+    {
+      GainDsp moved(2.0f);
+      attach(implA, &moved);
+      YSE::DSP::dspObject** slotA = moved.calledfrom;
+      REQUIRE(slotA != nullptr);
+      attach(implB, &moved); // the same plugin, now on B as well: B owns calledfrom
+      YSE::DSP::dspObject** slotB = moved.calledfrom;
+      REQUIRE(slotB != nullptr);
+      REQUIRE(slotB != slotA);
+
+      // The replace path, then the detach path, on A.
+      attach(implA, &other);
+      CHECK(moved.calledfrom == slotB);
+      CHECK(other.calledfrom == slotA);
+      attach(implA, &moved);
+      attach(implB, &moved);
+      REQUIRE(moved.calledfrom == slotB);
+      attach(implA, nullptr);
+      CHECK(moved.calledfrom == slotB);
+      CHECK(other.calledfrom == nullptr);
+
+      fill(bufsB, 0.5f);
+      implB.processInsertDSP();
+      CHECK(allEqual(bufsB, 1.0f)); // B still runs it
+      if (moved.calledfrom != slotB) {
+        // The bug: the plugin's destructor would no longer null B's slot. Detach
+        // it by hand so the failing run does not render or tear down through a
+        // dead plugin.
+        attach(implB, nullptr);
+      }
+    } // ~GainDsp writes *calledfrom = nullptr -> implB's insert_dsp becomes nullptr
+
+    // B's chain is empty now, not a dangling plugin.
+    fill(bufsB, 0.5f);
+    implB.processInsertDSP();
+    CHECK(allEqual(bufsB, 0.5f));
+  }
+
   // ─── Forward-edge detach: dspObject::unlink (#391) ─────────────────────────
 
   TEST_CASE("channel dsp: unlink detaches the forward edge and is a no-op when unlinked") {

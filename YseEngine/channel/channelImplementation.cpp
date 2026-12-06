@@ -509,13 +509,24 @@ void YSE::CHANNEL::implementationObject::addDSP(DSP::dspObject* ptr) {
   // SOUND::implementationObject::addDSP (the sound-path UAF, #298). Pointer
   // swap only: safe on the audio thread, no allocation or locking. A null
   // `ptr` simply detaches the chain.
+  // calledfrom is atomic (issue #1342), as a sound's destroy clears it from
+  // the control thread. The old plugin's back-reference is cleared only while
+  // it still points at our own slot (issue #1344), the same ownership test as
+  // detachInsertDSP(): a plugin since attached to another sound or channel
+  // keeps that owner's back-reference.
   if (insert_dsp != nullptr) {
-    insert_dsp->calledfrom = nullptr;
+    DSP::dspObject** expected = &insert_dsp;
+    insert_dsp->calledfrom.compare_exchange_strong(
+        expected, nullptr, std::memory_order_acq_rel,
+        std::memory_order_acquire); // NOSONAR S8417: intentional acq_rel — the ownership test
+                                    // as one atomic step, as in detachInsertDSP() (#1344)
   }
 
   insert_dsp = ptr;
   if (insert_dsp != nullptr) {
-    insert_dsp->calledfrom = &insert_dsp;
+    insert_dsp->calledfrom.store(
+        &insert_dsp, std::memory_order_release); // NOSONAR S8417: intentional release — pairs
+                                                 // with ~dspObject()'s acquire load (#1342)
   }
 }
 
@@ -523,8 +534,12 @@ void YSE::CHANNEL::implementationObject::detachInsertDSP() {
   // Only clear the back-reference while it still points at our own slot: a
   // plugin already re-attached elsewhere keeps its fresh one (same ownership
   // test as SOUND::Manager's post_dsp detach, #838).
-  if (insert_dsp != nullptr && insert_dsp->calledfrom == &insert_dsp) {
-    insert_dsp->calledfrom = nullptr;
+  if (insert_dsp != nullptr) {
+    DSP::dspObject** expected = &insert_dsp;
+    insert_dsp->calledfrom.compare_exchange_strong(
+        expected, nullptr, std::memory_order_acq_rel,
+        std::memory_order_acquire); // NOSONAR S8417: intentional acq_rel — the ownership test
+                                    // as one atomic step, as in the sound path (#1342)
   }
   insert_dsp = nullptr;
 }

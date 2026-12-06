@@ -339,7 +339,18 @@ YSE_C_API size_t yse_phandle_get_params(YsePHandle* h, char* buf, size_t cap);
    consume-on-read object reports its event to one and not the other. The
    per-cell reads are also not atomic across cells — a repaint may see one
    cell from before an edit and the next from after it. Use the
-   whole-state read when a coherent snapshot matters. */
+   whole-state read when a coherent snapshot matters.
+
+   The size query is safe on a destructive object (issue #1338). A read
+   that does not fit — a NULL buffer, or a cap too small for the value and
+   its terminator — polls once and holds what it read on the handle, and
+   the next read of the same value (the whole state, or the same cell)
+   returns that held string instead of polling again. So the size query
+   and the fill that follows it see one poll: a ".b" press reaches the
+   fill, and a moving value (a "~scope" trace) is not re-sampled into a
+   longer string. A read that fits releases the hold; a read of the other
+   form drops it and polls. A hold that is never filled is returned by the
+   next read of that value, however much later it comes. */
 
 /** The whole state as one string: the value for a scalar control, or every
    cell space separated in index order for a structured one — except

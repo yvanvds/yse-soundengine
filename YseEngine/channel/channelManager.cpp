@@ -152,6 +152,9 @@ void YSE::CHANNEL::managerObject::update() {
         // then raced the user destroying the plugin. The setStatus(OBJECT_DELETE)
         // store below publishes this to the slow pool.
         ptr->detachInsertDSP();
+        // Detach the global reverb if it sits on this channel, so a channel
+        // created later at the same address does not inherit it (issue #1341).
+        REVERB::Manager().channelReleased(ptr);
         ptr->setStatus(OBJECT_DELETE);
         runDelete = true;
         continue; // c already refers to the successor after erase()
