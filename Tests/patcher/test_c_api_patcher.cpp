@@ -46,6 +46,7 @@
 #include "c_api/yse_c_internal.hpp"
 #include "patcher/io/fileScheduler.h"
 #include "patcher/patcher.hpp"
+#include "patcher/patcherImplementation.h"
 
 #include "yse_c/yse_channel.h"
 #include "yse_c/yse_common.h"
@@ -88,6 +89,9 @@ namespace {
   // then one occupancy flag per slot.
   constexpr const char* kPreset = ".preset";
   constexpr const char* kXYSlider = ".xyslider";
+  // One object's saved state (issue #1350): a collection whose contents are
+  // its state.
+  constexpr const char* kColl = ".coll";
 
   // Read a snprintf-convention getter into a std::string, using the two-call
   // size-then-fill pattern a binding would use.
@@ -186,6 +190,51 @@ namespace {
     }
     static void YSE_C_CALLBACK recordB(void* ud, char* address, YseOutType, int, float, char*) {
       check(ud, address, 'B');
+    }
+  };
+
+  // ─── render-path send recorder (issue #1353) ───────────────────────────────
+
+  // Records every delivery with the thread it came on. A message to `holdAt`
+  // parks the calling thread until release(), so a test can keep the engine's
+  // drain busy while the patch goes on sending.
+  struct RenderLog {
+    std::mutex mtx;
+    std::vector<SendMsg> msgs;
+    std::vector<std::thread::id> threads;
+    std::string holdAt;
+    std::atomic<bool> holding{false};
+    std::atomic<bool> released{false};
+
+    static void YSE_C_CALLBACK record(void* ud, char* address, YseOutType kind, int i, float f,
+                                      char* s) {
+      auto* self = static_cast<RenderLog*>(ud);
+      SendMsg m{address != nullptr ? address : "", kind, i, f, s != nullptr, s != nullptr ? s : ""};
+      yse_patcher_free_message(address);
+      const bool hold = !self->holdAt.empty() && m.address == self->holdAt;
+      {
+        const std::lock_guard<std::mutex> lk(self->mtx);
+        self->msgs.push_back(std::move(m));
+        self->threads.push_back(std::this_thread::get_id());
+      }
+      if (hold) {
+        self->holding.store(true);
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+        while (!self->released.load() && std::chrono::steady_clock::now() < deadline)
+          std::this_thread::sleep_for(std::chrono::milliseconds(1));
+      }
+    }
+
+    std::size_t count() {
+      const std::lock_guard<std::mutex> lk(mtx);
+      return msgs.size();
+    }
+    // Pump the offline engine until n messages have arrived, bounded: the
+    // drain runs on the engine's background thread.
+    bool waitFor(std::size_t n) {
+      for (int i = 0; i < 500 && count() < n; ++i)
+        capilowcov::pump(1);
+      return count() >= n;
     }
   };
 
@@ -839,6 +888,215 @@ TEST_SUITE("capilowcov") {
     yse_patcher_destroy(p);
   }
 
+  // ─── mount state (issue #1351) ─────────────────────────────────────────────
+
+  TEST_CASE("c-api patcher: is_mounted follows the sound that owns the patcher (#1351)") {
+    if (!capilowcov::ensureOffline()) return; // engine unavailable → skip
+    CHECK(yse_patcher_is_mounted(nullptr) == 0);
+
+    YsePatcher* p = yse_patcher_create();
+    REQUIRE(p != nullptr);
+    CHECK(yse_patcher_is_mounted(p) == 0); // before init
+    REQUIRE(yse_patcher_init(p, 2) == YSE_OK);
+    CHECK(yse_patcher_is_mounted(p) == 0); // no sound has it yet
+    YsePHandle* osc = yse_patcher_create_object(p, kSine, "440");
+    YsePHandle* dac = yse_patcher_create_object(p, "~dac", nullptr);
+    REQUIRE(osc != nullptr);
+    REQUIRE(dac != nullptr);
+    yse_patcher_connect(p, osc, 0, dac, 0);
+
+    // A pump between steps lets the slow pool take each one, so the poll
+    // below is a bounded wait, not a single read.
+    auto waitUnmounted = [p] {
+      for (int i = 0; i < 500 && yse_patcher_is_mounted(p) != 0; ++i)
+        capilowcov::pump(1);
+      return yse_patcher_is_mounted(p) == 0;
+    };
+
+    YseSound* first = yse_sound_create();
+    REQUIRE(first != nullptr);
+    REQUIRE(yse_sound_load_patcher(first, p, yse_channel_master(), 0.f) == YSE_OK);
+    // Mounted from the load on, before the sound has played a block.
+    CHECK(yse_patcher_is_mounted(p) != 0);
+    yse_sound_play(first);
+    capilowcov::pump(10);
+    CHECK(yse_patcher_is_mounted(p) != 0);
+
+    // A second sound is refused (one patcher per sound, #287) and changes
+    // nothing about who owns the patcher.
+    YseSound* second = yse_sound_create();
+    REQUIRE(second != nullptr);
+    CHECK(yse_sound_load_patcher(second, p, yse_channel_master(), 0.f) != YSE_OK);
+    CHECK(yse_patcher_is_mounted(p) != 0);
+    yse_sound_destroy(second);
+
+    // Destroying the sound hands the patcher back once the manager has
+    // released the sound's implementation.
+    yse_sound_stop(first);
+    capilowcov::pump(5);
+    yse_sound_destroy(first);
+    REQUIRE(waitUnmounted());
+
+    // 0 means no sound holds it: another sound may take it, which a still
+    // mounted patcher would refuse.
+    YseSound* third = yse_sound_create();
+    REQUIRE(third != nullptr);
+    REQUIRE(yse_sound_load_patcher(third, p, yse_channel_master(), 0.f) == YSE_OK);
+    CHECK(yse_patcher_is_mounted(p) != 0);
+    yse_sound_destroy(third);
+    REQUIRE(waitUnmounted());
+
+    // Unmounted, so this frees the patch here rather than on the pool.
+    yse_patcher_destroy(p);
+  }
+
+  // ─── who deletes a mounted patch (issue #1359) ─────────────────────────────
+
+  TEST_CASE("patcher ownership: exactly one side deletes the graph (#1359)") {
+    using YSE::PATCHER::patcherImplementation;
+
+    SUBCASE("never mounted: the host deletes") {
+      patcherImplementation g(1, nullptr);
+      CHECK_FALSE(g.IsMounted());
+      CHECK(g.ReleaseFromHost());
+    }
+
+    SUBCASE("host lets go first: the sound deletes") {
+      patcherImplementation g(1, nullptr);
+      REQUIRE(g.Mount());
+      CHECK(g.IsMounted());
+      CHECK_FALSE(g.Mount()); // one patcher per sound (#287)
+      CHECK_FALSE(g.ReleaseFromHost());
+      CHECK(g.ReleaseFromSound());
+    }
+
+    SUBCASE("sound lets go first: the host deletes, and may mount again before") {
+      patcherImplementation g(1, nullptr);
+      REQUIRE(g.Mount());
+      CHECK_FALSE(g.ReleaseFromSound());
+      CHECK_FALSE(g.IsMounted());
+      REQUIRE(g.Mount());
+      CHECK_FALSE(g.ReleaseFromSound());
+      CHECK(g.ReleaseFromHost());
+    }
+
+    SUBCASE("both let go at once") {
+      // The two releases race on two threads, released together by a spin
+      // barrier. Whatever the interleaving, exactly one of them must claim the
+      // delete: none leaks the graph, two would free it twice.
+      constexpr int kRounds = 20000;
+      std::atomic<patcherImplementation*> graph{nullptr};
+      std::atomic<int> round{-1};
+      std::atomic<int> done{0};
+      std::atomic<int> claims{0};
+      int badRounds = 0;
+      auto side = [&](bool host) {
+        for (int r = 0; r < kRounds; ++r) {
+          while (round.load(std::memory_order_acquire) != r)
+            std::this_thread::yield();
+          patcherImplementation* g = graph.load(std::memory_order_acquire);
+          if (host ? g->ReleaseFromHost() : g->ReleaseFromSound())
+            claims.fetch_add(1, std::memory_order_acq_rel);
+          done.fetch_add(1, std::memory_order_acq_rel);
+        }
+      };
+      std::thread hostSide(side, true);
+      std::thread soundSide(side, false);
+      for (int r = 0; r < kRounds; ++r) {
+        auto* g = new patcherImplementation(1, nullptr);
+        REQUIRE(g->Mount());
+        graph.store(g, std::memory_order_release);
+        claims.store(0, std::memory_order_release);
+        done.store(0, std::memory_order_release);
+        round.store(r, std::memory_order_release);
+        while (done.load(std::memory_order_acquire) != 2)
+          std::this_thread::yield();
+        if (claims.load(std::memory_order_acquire) != 1) ++badRounds;
+        delete g; // the claiming side's delete, made here once both are done
+      }
+      hostSide.join();
+      soundSide.join();
+      CHECK(badRounds == 0);
+    }
+  }
+
+  TEST_CASE("c-api patcher: a destroyed mounted patcher is freed exactly once (#1359)") {
+    if (!capilowcov::ensureOffline()) return; // engine unavailable → skip
+    using YSE::PATCHER::patcherImplementation;
+    const std::size_t baseline = patcherImplementation::LiveCount();
+    auto waitLive = [](std::size_t want) {
+      for (int i = 0; i < 500 && patcherImplementation::LiveCount() != want; ++i)
+        capilowcov::pump(1);
+      return patcherImplementation::LiveCount() == want;
+    };
+
+    SUBCASE("patcher destroyed first: the sound manager frees it") {
+      YsePatcher* p = yse_patcher_create();
+      REQUIRE(yse_patcher_init(p, 1) == YSE_OK);
+      CHECK(patcherImplementation::LiveCount() == baseline + 1);
+      YseSound* s = yse_sound_create();
+      REQUIRE(yse_sound_load_patcher(s, p, yse_channel_master(), 0.f) == YSE_OK);
+      capilowcov::pump(2);
+      yse_patcher_destroy(p); // still mounted: only detaches
+      CHECK(patcherImplementation::LiveCount() == baseline + 1);
+      yse_sound_destroy(s);
+      CHECK(waitLive(baseline));
+    }
+
+    SUBCASE("sound released first: the host frees it on its own thread") {
+      YsePatcher* p = yse_patcher_create();
+      REQUIRE(yse_patcher_init(p, 1) == YSE_OK);
+      YseSound* s = yse_sound_create();
+      REQUIRE(yse_sound_load_patcher(s, p, yse_channel_master(), 0.f) == YSE_OK);
+      capilowcov::pump(2);
+      yse_sound_destroy(s);
+      for (int i = 0; i < 500 && yse_patcher_is_mounted(p) != 0; ++i)
+        capilowcov::pump(1);
+      REQUIRE(yse_patcher_is_mounted(p) == 0);
+      CHECK(patcherImplementation::LiveCount() == baseline + 1);
+      yse_patcher_destroy(p);
+      CHECK(patcherImplementation::LiveCount() == baseline);
+    }
+
+    SUBCASE("patcher destroyed while the manager releases the sound") {
+      // The race the issue describes: the host destroys the patcher on its own
+      // thread while this thread keeps the engine running and the slow pool's
+      // delete job tears the sound down. The delay walks the destroy across the
+      // job's run, so some rounds land before the sound lets go, some after,
+      // and some inside the handoff. With the two-flag handoff this leaked
+      // 10-15 graphs in 3000 rounds; each leak stays counted in LiveCount().
+      YseSystem* sys = yse_system_get();
+      constexpr int kRounds = 3000;
+      constexpr int kJitterNs = 8000;
+      for (int r = 0; r < kRounds; ++r) {
+        YsePatcher* p = yse_patcher_create();
+        REQUIRE(yse_patcher_init(p, 1) == YSE_OK);
+        YseSound* s = yse_sound_create();
+        REQUIRE(yse_sound_load_patcher(s, p, yse_channel_master(), 0.f) == YSE_OK);
+        yse_system_update(sys);
+        yse_system_render_offline(sys, 1);
+        std::atomic<bool> go{false};
+        std::atomic<bool> destroyed{false};
+        std::thread host([&go, &destroyed, p, r] {
+          while (!go.load(std::memory_order_acquire)) {}
+          const auto until =
+              std::chrono::steady_clock::now() + std::chrono::nanoseconds((r * 263) % kJitterNs);
+          while (std::chrono::steady_clock::now() < until) {}
+          yse_patcher_destroy(p);
+          destroyed.store(true, std::memory_order_release);
+        });
+        yse_sound_destroy(s);
+        go.store(true, std::memory_order_release);
+        while (!destroyed.load(std::memory_order_acquire)) {
+          yse_system_update(sys);
+          yse_system_render_offline(sys, 1);
+        }
+        host.join();
+      }
+      CHECK(waitLive(baseline));
+    }
+  }
+
   // ─── value path (PassBang / PassData) ──────────────────────────────────────
 
   TEST_CASE("c-api patcher: pass_* reports whether a receiver exists") {
@@ -1042,6 +1300,199 @@ TEST_SUITE("capilowcov") {
     const int after = a.calls.load() + b.calls.load();
     std::this_thread::sleep_for(std::chrono::milliseconds(20));
     CHECK(a.calls.load() + b.calls.load() == after);
+  }
+
+  // ─── render-path sends (issue #1353) ───────────────────────────────────────
+
+  TEST_CASE("c-api patcher: a .s fired while the patch renders reaches the send callback "
+            "(#1353)") {
+    // pass_* values reach their .r at the top of a block, on the audio thread,
+    // so the .s behind it fires while the patch renders. With no .r for its
+    // name, every kind reaches the host, in order, on an engine thread.
+    REQUIRE(capilowcov::ensureOffline());
+    YsePatcher* p = yse_patcher_create();
+    REQUIRE(p != nullptr);
+    REQUIRE(yse_patcher_init(p, 1) == YSE_OK);
+    YsePHandle* in = yse_patcher_create_object(p, kReceive, "in");
+    YsePHandle* out = yse_patcher_create_object(p, ".s", "out");
+    REQUIRE(in != nullptr);
+    REQUIRE(out != nullptr);
+    yse_patcher_connect(p, in, 0, out, 0);
+
+    RenderLog log;
+    REQUIRE(yse_patcher_set_send_callback(p, &RenderLog::record, &log) == YSE_OK);
+
+    YseSound* snd = yse_sound_create();
+    REQUIRE(snd != nullptr);
+    REQUIRE(yse_sound_load_patcher(snd, p, yse_channel_master(), 0.f) == YSE_OK);
+    yse_sound_play(snd);
+    capilowcov::pump(10);
+
+    CHECK(yse_patcher_pass_bang(p, "in") == 1);
+    CHECK(yse_patcher_pass_int(p, 42, "in") == 1);
+    CHECK(yse_patcher_pass_float(p, 0.25f, "in") == 1);
+    CHECK(yse_patcher_pass_string(p, "open sesame", "in") == 1);
+    REQUIRE(log.waitFor(4));
+    capilowcov::pump(5); // nothing more arrives
+
+    {
+      const std::lock_guard<std::mutex> lk(log.mtx);
+      REQUIRE(log.msgs.size() == 4u);
+      for (const SendMsg& m : log.msgs)
+        CHECK(m.address == "out");
+      CHECK(log.msgs[0].kind == YSE_OUT_BANG);
+      CHECK(log.msgs[1].kind == YSE_OUT_INT);
+      CHECK(log.msgs[1].i == 42);
+      CHECK(log.msgs[2].kind == YSE_OUT_FLOAT);
+      CHECK(log.msgs[2].f == 0.25f);
+      CHECK(log.msgs[3].kind == YSE_OUT_LIST);
+      CHECK(log.msgs[3].s == "open sesame");
+      for (const std::thread::id& t : log.threads)
+        CHECK(t != std::this_thread::get_id());
+    }
+
+    // Once a .r in the patch answers the name, the value stays inside.
+    REQUIRE(yse_patcher_create_object(p, kReceive, "out") != nullptr);
+    CHECK(yse_patcher_pass_int(p, 7, "in") == 1);
+    capilowcov::pump(20);
+    CHECK(log.count() == 4u);
+
+    yse_sound_stop(snd);
+    capilowcov::pump(5);
+    yse_sound_destroy(snd);
+    capilowcov::pump(5);
+    yse_patcher_destroy(p);
+  }
+
+  TEST_CASE("c-api patcher: a .coll read's file outlet reaches the send callback (#1353)") {
+    // The flow dart-yse needs: the file outlet is the only sign a read has
+    // landed, and it fires while the patch renders. Both the bare bang and a
+    // number made from it reach the host.
+    REQUIRE(capilowcov::ensureOffline());
+    namespace fs = std::filesystem;
+    const fs::path folder = fs::temp_directory_path() / "yse_capi_render_send_1353";
+    std::error_code ec;
+    fs::remove_all(folder, ec);
+    fs::create_directories(folder);
+    const fs::path file = folder / "notes.coll";
+    {
+      std::ofstream f(file, std::ios::binary);
+      f << "0, 60;\n";
+    }
+
+    YsePatcher* p = yse_patcher_create();
+    REQUIRE(p != nullptr);
+    REQUIRE(yse_patcher_init(p, 1) == YSE_OK);
+    YsePHandle* coll = yse_patcher_create_object(p, kColl, nullptr);
+    YsePHandle* loaded = yse_patcher_create_object(p, ".s", "loaded");
+    YsePHandle* seven = yse_patcher_create_object(p, kInt, "7");
+    YsePHandle* loadedInt = yse_patcher_create_object(p, ".s", "loadedInt");
+    REQUIRE(coll != nullptr);
+    REQUIRE(loaded != nullptr);
+    REQUIRE(seven != nullptr);
+    REQUIRE(loadedInt != nullptr);
+    yse_patcher_connect(p, coll, 3, loaded, 0);
+    yse_patcher_connect(p, coll, 3, seven, 0);
+    yse_patcher_connect(p, seven, 0, loadedInt, 0);
+
+    RenderLog log;
+    REQUIRE(yse_patcher_set_send_callback(p, &RenderLog::record, &log) == YSE_OK);
+
+    YseSound* snd = yse_sound_create();
+    REQUIRE(snd != nullptr);
+    REQUIRE(yse_sound_load_patcher(snd, p, yse_channel_master(), 0.f) == YSE_OK);
+    yse_sound_play(snd);
+    capilowcov::pump(10);
+
+    const std::string read = "read " + file.string();
+    yse_phandle_set_list(coll, 0, read.c_str());
+    REQUIRE(log.waitFor(2));
+    capilowcov::pump(5);
+    {
+      const std::lock_guard<std::mutex> lk(log.mtx);
+      REQUIRE(log.msgs.size() == 2u);
+      // Fan-out order is the patch's business; each arrives once.
+      int bangs = 0;
+      int ints = 0;
+      for (const SendMsg& m : log.msgs) {
+        if (m.address == "loaded" && m.kind == YSE_OUT_BANG) ++bangs;
+        if (m.address == "loadedInt" && m.kind == YSE_OUT_INT && m.i == 7) ++ints;
+      }
+      CHECK(bangs == 1);
+      CHECK(ints == 1);
+    }
+
+    yse_sound_stop(snd);
+    capilowcov::pump(5);
+    yse_sound_destroy(snd);
+    capilowcov::pump(5);
+    yse_patcher_destroy(p);
+    fs::remove_all(folder, ec);
+  }
+
+  TEST_CASE("c-api patcher: render-path sends keep their order and drop past a full queue "
+            "(#1353)") {
+    // The host holds the engine's drain inside its callback while one block
+    // sends 300 numbers. The queue keeps the first 256 and drops the rest;
+    // once released, the host gets exactly those, in order.
+    REQUIRE(capilowcov::ensureOffline());
+    YsePatcher* p = yse_patcher_create();
+    REQUIRE(p != nullptr);
+    REQUIRE(yse_patcher_init(p, 1) == YSE_OK);
+    YsePHandle* first = yse_patcher_create_object(p, kReceive, "first");
+    YsePHandle* hold = yse_patcher_create_object(p, ".s", "hold");
+    YsePHandle* go = yse_patcher_create_object(p, kReceive, "go");
+    YsePHandle* uzi = yse_patcher_create_object(p, ".uzi", "300");
+    YsePHandle* out = yse_patcher_create_object(p, ".s", "out");
+    REQUIRE(first != nullptr);
+    REQUIRE(hold != nullptr);
+    REQUIRE(go != nullptr);
+    REQUIRE(uzi != nullptr);
+    REQUIRE(out != nullptr);
+    yse_patcher_connect(p, first, 0, hold, 0);
+    yse_patcher_connect(p, go, 0, uzi, 0);
+    yse_patcher_connect(p, uzi, 2, out, 0); // the index, 1 to 300
+
+    RenderLog log;
+    log.holdAt = "hold";
+    REQUIRE(yse_patcher_set_send_callback(p, &RenderLog::record, &log) == YSE_OK);
+
+    YseSound* snd = yse_sound_create();
+    REQUIRE(snd != nullptr);
+    REQUIRE(yse_sound_load_patcher(snd, p, yse_channel_master(), 0.f) == YSE_OK);
+    yse_sound_play(snd);
+    capilowcov::pump(10);
+
+    CHECK(yse_patcher_pass_bang(p, "first") == 1);
+    for (int i = 0; i < 500 && !log.holding.load(); ++i)
+      capilowcov::pump(1);
+    REQUIRE(log.holding.load());
+
+    CHECK(yse_patcher_pass_bang(p, "go") == 1);
+    capilowcov::pump(5); // the .uzi runs in one of these blocks
+    log.released.store(true);
+    REQUIRE(log.waitFor(1 + 256));
+    capilowcov::pump(10); // and nothing past the queue's size arrives later
+
+    {
+      const std::lock_guard<std::mutex> lk(log.mtx);
+      REQUIRE(log.msgs.size() == 1u + 256u);
+      CHECK(log.msgs[0].address == "hold");
+      bool inOrder = true;
+      for (std::size_t n = 1; n < log.msgs.size(); ++n) {
+        const SendMsg& m = log.msgs[n];
+        if (m.address != "out" || m.kind != YSE_OUT_INT || m.i != static_cast<int>(n)) {
+          inOrder = false;
+        }
+      }
+      CHECK(inOrder);
+    }
+
+    yse_sound_stop(snd);
+    capilowcov::pump(5);
+    yse_sound_destroy(snd);
+    capilowcov::pump(5);
+    yse_patcher_destroy(p);
   }
 
   // ─── engine RNG seeding (issue #908) ───────────────────────────────────────
@@ -1569,6 +2020,212 @@ TEST_SUITE("capilowcov") {
 
     // Past the last slot is "", as for every object.
     CHECK(yse_phandle_get_gui_value_at(preset, 5, nullptr, 0) == 0u);
+
+    yse_patcher_destroy(p);
+  }
+
+  // ─── one object's saved state (issue #1350) ────────────────────────────────
+
+  TEST_CASE("c-api phandle: get_state / set_state carry a .coll's contents to a copy (#1350)") {
+    // The host's duplicate: a copy built from type and parameters starts
+    // empty, and set_state hands it the original's contents.
+    YsePatcher* p = yse_patcher_create();
+    REQUIRE(p != nullptr);
+    REQUIRE(yse_patcher_init(p, 2) == YSE_OK);
+    YsePHandle* coll = yse_patcher_create_object(p, kColl, nullptr);
+    YsePHandle* copy = yse_patcher_create_object(p, kColl, nullptr);
+    YsePHandle* sink = yse_patcher_create_object(p, kInt, nullptr);
+    REQUIRE(coll != nullptr);
+    REQUIRE(copy != nullptr);
+    REQUIRE(sink != nullptr);
+    yse_phandle_set_list(coll, 0, "1 60 64 67");
+    yse_phandle_set_list(coll, 0, "2 72");
+
+    const auto state = [](YsePHandle* h) {
+      return readString([h](char* b, size_t c) { return yse_phandle_get_state(h, b, c); });
+    };
+
+    // The "state" value of the object's dump record.
+    const std::string saved = state(coll);
+    CHECK(saved.find("\"entries\"") != std::string::npos);
+    CHECK(saved.find("60 64 67") != std::string::npos);
+    const std::string dump =
+        readString([p](char* b, size_t c) { return yse_patcher_dump_json(p, b, c); });
+    CHECK(dump.find("60 64 67") != std::string::npos);
+
+    // snprintf convention: full length on a size query and on truncation.
+    const size_t need = yse_phandle_get_state(coll, nullptr, 0);
+    CHECK(need == saved.size());
+    char small[8];
+    std::memset(small, '\1', sizeof(small));
+    CHECK(yse_phandle_get_state(coll, small, sizeof(small)) == need);
+    CHECK(std::strlen(small) == sizeof(small) - 1);
+
+    // Nothing saved is the empty string, not a failure.
+    CHECK(state(copy).empty());
+    CHECK(yse_phandle_get_state(sink, nullptr, 0) == 0u);
+
+    // The copy is rebuilt with the state and keeps its handle, ID and cords.
+    yse_patcher_connect(p, copy, 0, sink, 0);
+    const unsigned int id = yse_phandle_get_id(copy);
+    CHECK(yse_phandle_set_state(copy, saved.c_str()) == 1);
+    CHECK(state(copy) == saved);
+    CHECK(yse_phandle_get_id(copy) == id);
+    CHECK(yse_patcher_get_handle_from_id(p, id) == copy);
+    CHECK(yse_phandle_get_connections(copy, 0) == 1u);
+    CHECK(yse_phandle_get_connection_target(copy, 0, 0) == yse_phandle_get_id(sink));
+    // And it answers from the restored contents.
+    yse_phandle_set_int(copy, 0, 2);
+    CHECK(readString([sink](char* b, size_t c) { return yse_phandle_get_gui_value(sink, b, c); }) ==
+          "72");
+    // The original is untouched.
+    CHECK(state(coll) == saved);
+
+    // Empty and null restore nothing and succeed.
+    CHECK(yse_phandle_set_state(copy, "") == 1);
+    CHECK(yse_phandle_set_state(copy, "null") == 1);
+    CHECK(state(copy) == saved);
+
+    // Refusals leave the object as it was and say why.
+    yse_clear_last_error();
+    CHECK(yse_phandle_set_state(copy, "{ not json") == 0);
+    CHECK_FALSE(std::string(yse_last_error()).empty());
+    yse_clear_last_error();
+    CHECK(yse_phandle_set_state(copy, "{\"entries\": 5, \"x\": [1}") == 0);
+    CHECK_FALSE(std::string(yse_last_error()).empty());
+    yse_clear_last_error();
+    CHECK(yse_phandle_set_state(copy, nullptr) == 0);
+    CHECK_FALSE(std::string(yse_last_error()).empty());
+    yse_clear_last_error();
+    CHECK(yse_phandle_set_state(nullptr, saved.c_str()) == 0);
+    CHECK_FALSE(std::string(yse_last_error()).empty());
+    yse_clear_last_error();
+    CHECK(state(copy) == saved);
+    CHECK(yse_phandle_get_connections(copy, 0) == 1u);
+
+    // A NULL handle clears the buffer and reports nothing.
+    char scratch[4] = {'a', 'b', 'c', '\0'};
+    CHECK(yse_phandle_get_state(nullptr, scratch, sizeof(scratch)) == 0u);
+    CHECK(scratch[0] == '\0');
+
+    yse_patcher_destroy(p);
+  }
+
+  TEST_CASE("c-api phandle: a state the object cannot read leaves it as it was (#1350)") {
+    // A RestoreState that throws on the rebuilt object: the rebuild is thrown
+    // away before it is wired or published, and the live object stays.
+    YsePatcher* p = yse_patcher_create();
+    REQUIRE(p != nullptr);
+    REQUIRE(yse_patcher_init(p, 2) == YSE_OK);
+    YsePHandle* coll = yse_patcher_create_object(p, kColl, nullptr);
+    YsePHandle* sink = yse_patcher_create_object(p, kInt, nullptr);
+    REQUIRE(coll != nullptr);
+    REQUIRE(sink != nullptr);
+    yse_phandle_set_list(coll, 0, "1 5");
+    yse_patcher_connect(p, coll, 0, sink, 0);
+    const std::string saved =
+        readString([coll](char* b, size_t c) { return yse_phandle_get_state(coll, b, c); });
+
+    // Valid JSON, but an entry key of the wrong type: nlohmann's value()
+    // throws a type error inside RestoreState.
+    yse_clear_last_error();
+    CHECK(yse_phandle_set_state(coll, "{\"entries\": [{\"key\": 1, \"value\": \"7\"}]}") == 0);
+    CHECK_FALSE(std::string(yse_last_error()).empty());
+    yse_clear_last_error();
+    CHECK(readString([coll](char* b, size_t c) { return yse_phandle_get_state(coll, b, c); }) ==
+          saved);
+    CHECK(yse_phandle_get_connections(coll, 0) == 1u);
+    yse_phandle_set_int(coll, 0, 1);
+    CHECK(readString([sink](char* b, size_t c) { return yse_phandle_get_gui_value(sink, b, c); }) ==
+          "5");
+
+    yse_patcher_destroy(p);
+  }
+
+  TEST_CASE("c-api phandle: a named .coll keeps the contents its name holds (#1350)") {
+    // Contents shared by name belong to the name: a set_state on one of its
+    // objects is the load rule's "join, don't overwrite".
+    YsePatcher* p = yse_patcher_create();
+    REQUIRE(p != nullptr);
+    REQUIRE(yse_patcher_init(p, 2) == YSE_OK);
+    YsePHandle* first = yse_patcher_create_object(p, kColl, "shared1350");
+    YsePHandle* second = yse_patcher_create_object(p, kColl, "shared1350");
+    YsePHandle* other = yse_patcher_create_object(p, kColl, nullptr);
+    REQUIRE(first != nullptr);
+    REQUIRE(second != nullptr);
+    REQUIRE(other != nullptr);
+    yse_phandle_set_list(first, 0, "1 11");
+    yse_phandle_set_list(other, 0, "1 99");
+    const auto state = [](YsePHandle* h) {
+      return readString([h](char* b, size_t c) { return yse_phandle_get_state(h, b, c); });
+    };
+    const std::string shared = state(first);
+    CHECK(state(second) == shared);
+
+    CHECK(yse_phandle_set_state(second, state(other).c_str()) == 1);
+    CHECK(state(first) == shared);
+    CHECK(state(second) == shared);
+
+    yse_patcher_destroy(p);
+  }
+
+  TEST_CASE("c-api phandle: a .preset's state names objects by ID, not dump rank (#1350)") {
+    YsePatcher* p = yse_patcher_create();
+    REQUIRE(p != nullptr);
+    REQUIRE(yse_patcher_init(p, 2) == YSE_OK);
+    // IDs 0..3, then a hole at 1: the pad's ID (2) and its dump rank (1)
+    // differ.
+    REQUIRE(yse_patcher_create_object(p, kInt, nullptr) != nullptr);
+    YsePHandle* gap = yse_patcher_create_object(p, kInt, nullptr);
+    YsePHandle* pad = yse_patcher_create_object(p, kXYSlider, "0 127 0 127");
+    YsePHandle* preset = yse_patcher_create_object(p, kPreset, "4");
+    REQUIRE(gap != nullptr);
+    REQUIRE(pad != nullptr);
+    REQUIRE(preset != nullptr);
+    // The .i at 0 is settable too and lands in the slot; delete the gap
+    // before the store so only live objects are captured.
+    yse_patcher_delete_object(p, gap);
+    REQUIRE(yse_phandle_get_id(pad) == 2u);
+
+    yse_phandle_set_list(pad, 0, "10 20");
+    yse_phandle_set_list(preset, 0, "store 0");
+    const std::string padValue =
+        readString([pad](char* b, size_t c) { return yse_phandle_get_gui_value(pad, b, c); });
+
+    const std::string saved =
+        readString([preset](char* b, size_t c) { return yse_phandle_get_state(preset, b, c); });
+    CHECK(saved.find("\"object\":2,") != std::string::npos);
+    CHECK(saved.find("\"object\":1,") == std::string::npos);
+    // The whole-patch dump still ranks, so a load renumbering the patch
+    // lines up.
+    const std::string dump =
+        readString([p](char* b, size_t c) { return yse_patcher_dump_json(p, b, c); });
+    CHECK(dump.find("\"object\": 1,") != std::string::npos);
+    CHECK(dump.find("\"object\": 2,") == std::string::npos);
+
+    // A host copying pad and preset remaps the pad's ID to its copy's.
+    YsePHandle* padCopy = yse_patcher_create_object(p, kXYSlider, "0 127 0 127");
+    YsePHandle* presetCopy = yse_patcher_create_object(p, kPreset, "4");
+    REQUIRE(padCopy != nullptr);
+    REQUIRE(presetCopy != nullptr);
+    const std::string copyId = std::to_string(yse_phandle_get_id(padCopy));
+    std::string remapped = saved;
+    const std::size_t at = remapped.find("\"object\":2,");
+    REQUIRE(at != std::string::npos);
+    remapped.replace(at, std::strlen("\"object\":2,"), "\"object\":" + copyId + ",");
+    CHECK(yse_phandle_set_state(presetCopy, remapped.c_str()) == 1);
+    CHECK(readString([presetCopy](char* b, size_t c) {
+            return yse_phandle_get_state(presetCopy, b, c);
+          }) == remapped);
+
+    // Recalling the copy's slot moves the copied pad, not the original.
+    yse_phandle_set_list(pad, 0, "1 2");
+    yse_phandle_set_int(presetCopy, 0, 0);
+    CHECK(readString([padCopy](char* b, size_t c) {
+            return yse_phandle_get_gui_value(padCopy, b, c);
+          }) == padValue);
+    CHECK(readString([pad](char* b, size_t c) { return yse_phandle_get_gui_value(pad, b, c); }) !=
+          padValue);
 
     yse_patcher_destroy(p);
   }

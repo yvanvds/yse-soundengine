@@ -228,12 +228,12 @@ thread, just like a ``pHandle::Set*`` call. It does not use the
 
 Not every value survives the trip from the audio thread. The audio thread
 may not allocate, so it can only put ints and floats on the bus. A bang or a
-list sent by a ``.s`` while the patch renders reaches only the patcher's own
-``.r`` objects: bus subscribers, other patchers and the host never see it.
-That includes any ``.s`` driven by a ``PassData`` value, because those run
-while the patch renders. When the host must see such an event, send a number
-instead, for example ``.trigger i`` → ``.s``, which turns a bang into a
-``0``.
+list sent by a ``.s`` while the patch renders reaches the patcher's own
+``.r`` objects but no bus subscriber and no other patcher. That includes any
+``.s`` driven by a ``PassData`` value, because those run while the patch
+renders. When the host must see such an event, install a send callback
+(see `The send callback`_), or send a number instead, for example
+``.trigger i`` → ``.s``, which turns a bang into a ``0``.
 
 ``.r`` objects subscribe to the bus when they are created, but only while
 the engine is running. Create patchers after ``System().init()``.
@@ -284,11 +284,16 @@ The callback runs **synchronously on the thread that sent the message**.
 That is the host's own thread for a ``PassData`` call or for a
 ``pHandle::Set*`` call that sets off a ``.s``. It is an engine timer thread
 for a ``.s`` driven by a millisecond ``.metro``. It is **never** the audio
-thread: a ``.s`` that runs while the patch renders keeps its message inside
-the patch, and the callback does not fire. Values that come in through
-``PassData`` are processed while rendering, so a chain like
-``PassData`` → ``.r`` → ``.s`` does not reach the callback either. Use a bus
-subscription for numbers from the render path. Keep the callback short and
+thread. A ``.s`` that runs while the patch renders puts its message in a
+queue instead, and the engine's background thread calls back with it shortly
+after that block. That covers a ``.s`` at the end of a chain like
+``PassData`` → ``.r`` → ``.s``, and one fed by the *file* outlet of
+``.coll``, ``.textfile`` and the other objects that read files, by the
+bang of a ``~buffer`` that has loaded, or by a signal object such as
+``~snapshot~``. Messages from the render path keep their
+order. The queue holds 256 messages. A message that does not fit, or whose
+name is 64 characters or more, or whose list is 256 characters or more, is
+dropped, and the engine logs how many were. Keep the callback short and
 thread safe.
 
 ``SetOscHandler`` returns once no other thread is still inside the handler it

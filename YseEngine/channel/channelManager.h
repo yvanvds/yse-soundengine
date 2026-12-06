@@ -69,6 +69,13 @@ namespace YSE {
           SOUND (issue #817; here issue #842). */
       std::size_t implementationCount();
 
+      /** Zero the published peaks of the master and every live channel (issue
+          #1349). The device manager calls it on a callback that renders no
+          block because no sound is left, so the meters fall to 0 instead of
+          holding the last rendered block. Audio thread; walks the
+          audio-thread-owned `inUse` list, atomic stores only. */
+      void clearMeters();
+
       // channel output configuration from interface
       void setChannelConf(CHANNEL_TYPE type, Int outputs = 2);
 

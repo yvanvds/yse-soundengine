@@ -42,6 +42,8 @@ namespace {
   // patcher's *own* default name has to be distinct from every other patcher's
   // in the process, because it is the bus prefix inner gSend/gReceive route on.
   std::atomic<unsigned int> g_nextPatcherIndex{0};
+  // patcherImplementation::LiveCount() (issue #1359).
+  std::atomic<std::size_t> g_livePatchers{0};
 
   // Process-wide source of patcher bus origins (issue #943) — distinct from
   // every other patcher's for the same reason, and 64-bit so it never wraps
@@ -240,7 +242,6 @@ void graphReadScope::Release() {
 
 patcherImplementation::patcherImplementation(int mainOutputs, YSE::patcher* head)
   : pObject(false),
-    controlledBySound(false),
     head(head),
     autoName_("patcher_" +
               std::to_string(g_nextPatcherIndex.fetch_add(1, std::memory_order_relaxed))),
@@ -257,6 +258,33 @@ patcherImplementation::patcherImplementation(int mainOutputs, YSE::patcher* head
   reclaimJobs_[1].owner = this;
   reclaimJobs_[1].sibling = &reclaimJobs_[0];
   signalBusJob_.owner = this;
+  outgoingJob_.owner = this;
+  g_livePatchers.fetch_add(1, std::memory_order_relaxed);
+}
+
+bool patcherImplementation::Mount() {
+  Owner expected = Owner::HOST;
+  return owner_.compare_exchange_strong(expected, Owner::SHARED, std::memory_order_acq_rel);
+}
+
+bool patcherImplementation::IsMounted() const {
+  return owner_.load(std::memory_order_acquire) == Owner::SHARED;
+}
+
+bool patcherImplementation::ReleaseFromHost() {
+  // HOST: no sound has the graph, so the host deletes it. SHARED: the sound
+  // still does, and SOUND tells it to delete when it lets go.
+  return owner_.exchange(Owner::SOUND, std::memory_order_acq_rel) == Owner::HOST;
+}
+
+bool patcherImplementation::ReleaseFromSound() {
+  // SOUND: the host's patcher is gone, so the sound side deletes. SHARED: the
+  // host still owns it, and HOST leaves the delete to it.
+  return owner_.exchange(Owner::HOST, std::memory_order_acq_rel) == Owner::SOUND;
+}
+
+std::size_t patcherImplementation::LiveCount() {
+  return g_livePatchers.load(std::memory_order_relaxed);
 }
 
 // The whole scoped address — not just its slot — has to fit the bus's fixed
@@ -339,6 +367,8 @@ patcherImplementation::~patcherImplementation() {
     // A signal-bus sync (issue #1136) takes mtx and walks the objects; it saw
     // shuttingDown_ or ran before Clear(), and nothing queues another now.
     signalBusJob_.join();
+    // A render-path send drain (issue #1353) saw shuttingDown_ or finished.
+    outgoingJob_.join();
     // FreeAllRetired ignores pins, so let a control thread still inside a
     // pinned use (issue #961) — one that looked an object up before Clear()
     // removed it — finish first. Every object's Teardown has run, so nothing
@@ -360,6 +390,7 @@ patcherImplementation::~patcherImplementation() {
   // throw: the join is a spin on an atomic flag, and no object can still ask for
   // a file because Clear() ran above.
   delete fileIO_.exchange(nullptr, std::memory_order_acq_rel);
+  g_livePatchers.fetch_sub(1, std::memory_order_relaxed);
 }
 
 void patcherImplementation::EnsureFileIO() {
@@ -915,6 +946,65 @@ std::string patcherImplementation::ObjectParams(YSE::pHandle* handle) {
   return handle->ObjectUnderLock()->GetParams();
 }
 
+bool patcherImplementation::ObjectState(YSE::pHandle* handle, std::string& state) {
+  state.clear();
+  // DumpJSON's #940 loop for one object: a DumpState that could not take its
+  // store within saveGuard's budget is tried again with mtx released in
+  // between, because the holder may be a control-side thread waiting on mtx (a
+  // `.preset` recall looking an object up). Only this thread waits.
+  constexpr int kStatePasses = 50;
+  for (int pass = 0; pass < kStatePasses; pass++) {
+    if (pass > 0) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    nlohmann::json j;
+    bool complete = false;
+    {
+      std::scoped_lock lk(mtx);
+      pObject* object = handle->ObjectUnderLock();
+      if (object == nullptr) return true;
+      // A rank means something only against a whole-patch load; for one
+      // object the host is handed storage IDs (issue #1350). Restored on every
+      // way out, so a DumpState that throws leaves later dumps ranking.
+      struct byId {
+        bool& flag;
+        explicit byId(bool& f) : flag(f) {
+          flag = false;
+        }
+        ~byId() {
+          flag = true;
+        }
+        byId(const byId&) = delete;
+        byId& operator=(const byId&) = delete;
+        byId(byId&&) = delete;
+        byId& operator=(byId&&) = delete;
+      } const ids(stateIdsByRank_);
+      complete = object->DumpState(j);
+    }
+    if (complete) {
+      // The record's own spelling: DumpJSON escapes non-ASCII too.
+      if (!j.is_null()) state = j.dump(-1, ' ', true);
+      return true;
+    }
+  }
+  return false;
+}
+
+bool patcherImplementation::SetObjectState(YSE::pHandle* handle, const std::string& state) {
+  // Parsed before the lock, so malformed JSON throws with nothing touched.
+  const nlohmann::json j = state.empty() ? nlohmann::json() : nlohmann::json::parse(state);
+  // What ObjectState hands back for an object with nothing saved: nothing to
+  // restore, so nothing is rebuilt.
+  if (j.is_null()) return true;
+
+  std::scoped_lock lk(mtx);
+  pObject* object = handle->ObjectUnderLock();
+  if (object == nullptr) return false;
+  // Never RestoreState into the live object — it may be rendering, and most
+  // RestoreStates write what the audio thread reads without a guard. A
+  // rebuild with the current parameters puts the state into an object no
+  // other thread can see yet and swaps it in like a structural SetParams.
+  return ReplaceObjectUnlocked(handle, object->GetParams(), &j);
+}
+
 void patcherImplementation::ConnectUnlocked(YSE::pHandle* from, int outlet, YSE::pHandle* to,
                                             int inlet) {
   // Resolve subpatcher façades to the boundary objects that carry the pins
@@ -1369,7 +1459,8 @@ void patcherImplementation::ApplyParamOps(const ParamOp* ops, int count) {
   }
 }
 
-void patcherImplementation::ReplaceObjectUnlocked(YSE::pHandle* handle, const std::string& args) {
+bool patcherImplementation::ReplaceObjectUnlocked(YSE::pHandle* handle, const std::string& args,
+                                                  const nlohmann::json* state) {
   pObject* old = handle->ObjectUnderLock();
   std::unique_ptr<pObject> staged(NewObjectUnlocked(old->Type()));
   if (staged == nullptr) {
@@ -1377,8 +1468,8 @@ void patcherImplementation::ReplaceObjectUnlocked(YSE::pHandle* handle, const st
     // so a re-parse can never legitimately land here. Leave the object
     // untouched.
     INTERNAL::LogImpl().emit(E_ERROR, "Patcher: cannot rebuild " + std::string(old->Type()) +
-                                          " for a live SetParams; params unchanged");
-    return;
+                                          " for a live edit; object unchanged");
+    return false;
   }
 
   // Params first, then parent — the same order as CreateObjectUnlocked, so a
@@ -1397,6 +1488,30 @@ void patcherImplementation::ReplaceObjectUnlocked(YSE::pHandle* handle, const st
   fresh->CopyStorageIdentity(*old);
   fresh->SetParent(this);
   AssignGraphIds(fresh);
+
+  // A per-object SetState (issue #1350): the saved state goes into the
+  // replacement here, where ParseJSON restores it — after the parent and the
+  // ids, before any cord or publish — so RestoreState keeps its contract of
+  // running on an object no other thread can see. A throw (a state the object
+  // cannot read) retires the replacement the way DiscardLoadedUnlocked retires
+  // an unpublished load: it has a parent and graph ids but no edge, no handle
+  // and no place in `objects` or in any snapshot, so the old object is exactly
+  // as it was. The reclaimer frees it, because SetParent may have registered
+  // it beyond the graph.
+  if (state != nullptr) {
+    try {
+      fresh->RestoreState(*state);
+    } catch (...) {
+      LeaveSignalBus(fresh);
+      {
+        std::scoped_lock rlk(reclaimMtx_);
+        retiredObjects_.push_back(
+            {fresh, audioBlock_.load(std::memory_order_acquire), idGeneration_});
+      }
+      ScheduleReclaim();
+      throw;
+    }
+  }
 
   // Rewire the peers' edges onto the replacement for every pin index that
   // survives the re-parse; edges on removed pins are dropped, like the old
@@ -1438,17 +1553,13 @@ void patcherImplementation::ReplaceObjectUnlocked(YSE::pHandle* handle, const st
     }
   }
 
-  // Detach the old object so the next snapshot holds no reference to it, swap
-  // the handle over, and publish. The old object is freed by the reclaimer
-  // once the audio thread has provably advanced past every snapshot that
-  // could still reference it — exactly like DeleteObject.
+  // Detach the old object so the next snapshot holds no reference to it,
+  // publish, and only then swap the handle over. The old object is freed by
+  // the reclaimer once the audio thread has provably advanced past every
+  // snapshot that could still reference it — exactly like DeleteObject.
   old->UnwireFromPeers();
   LeaveSignalBus(old);
   objects[handle] = fresh;
-  // seq_cst, before the retirement below: a pHandle getter pins and then
-  // loads without mtx, and this ordering is what makes the pin cover the old
-  // object whenever the getter can still load it (issue #968, pHandle.cpp).
-  handle->object.store(fresh, std::memory_order_seq_cst);
   // Anything that named the old object as its container now names the
   // replacement (issue #545). `CopyStorageIdentity` already moved the object's
   // own containment across; this is the other direction, and it is what stops a
@@ -1459,6 +1570,26 @@ void patcherImplementation::ReplaceObjectUnlocked(YSE::pHandle* handle, const st
     if (any.second->Container() == old) any.second->SetContainer(fresh);
   }
   RebuildAndPublish();
+  // The handle moves to the replacement only after the snapshot that holds it
+  // is published (issue #1350's TSan run). A host send through the handle
+  // (pHandle::SetIntData and the rest) takes no lock: it loads the object,
+  // runs it, and resolves each outlet's fan-out through the published
+  // snapshot, falling back to the live `connections` for an outlet the
+  // snapshot does not own (outlet::resolveTargets). Swapped before the
+  // publish, a send could load the replacement while the published snapshot
+  // still predates it and walk the replacement's live wiring — which the next
+  // structural edit of this object unwires and frees under mtx while the send
+  // is still in it. Both stores are seq_cst, so a send that loads the
+  // replacement also loads this snapshot or a later one: one that owns the
+  // replacement's outlets, or one published after it was unwired again.
+  //
+  // seq_cst, and still before the retirement below: a pHandle getter pins and
+  // then loads without mtx, and this ordering is what makes the pin cover the
+  // old object whenever the getter can still load it (issue #968, pHandle.cpp).
+  // A send that loaded the old object before this store reads its outlets from
+  // a snapshot that owns them, or — from the snapshot above, published after
+  // the unwire — its empty live wiring.
+  handle->object.store(fresh, std::memory_order_seq_cst);
   {
     // No recompaction happens here (the patcher is never empty during a
     // replace), so the current generation is the one the old object's ids belong
@@ -1467,6 +1598,7 @@ void patcherImplementation::ReplaceObjectUnlocked(YSE::pHandle* handle, const st
     retiredObjects_.push_back({old, audioBlock_.load(std::memory_order_acquire), idGeneration_});
   }
   ScheduleReclaim();
+  return true;
 }
 
 void patcherImplementation::LoadbangObjects(const std::vector<pObject*>& loaded) {
@@ -2109,9 +2241,14 @@ bool patcherImplementation::PassBang(const std::string& to, YSE::THREAD thread) 
     // on untouched, so a deferred delivery keeps its T_GUI semantics downstream
     // (set state; the block's own traversal renders it) while using the
     // audio-thread mechanism. Nothing below this branch — mtx, the log string,
-    // the OSC socket — may run on the audio callback.
-    return DispatchToReceiver(currentBlockGraph_.load(std::memory_order_acquire), ValueKind::Bang,
-                              to.c_str(), 0, 0.f, kEmptyList, thread);
+    // the OSC socket — may run on the audio callback. A name no .r answers is
+    // queued for the send handler instead, which runs off this thread (issue
+    // #1353).
+    if (DispatchToReceiver(currentBlockGraph_.load(std::memory_order_acquire), ValueKind::Bang,
+                           to.c_str(), 0, 0.f, kEmptyList, thread)) {
+      return true;
+    }
+    return QueueOutgoing(ValueKind::Bang, to.c_str(), to.size(), 0, 0.f, kEmptyList);
   }
   ValueMsg msg{};
   msg.kind = ValueKind::Bang;
@@ -2125,8 +2262,11 @@ bool patcherImplementation::PassBang(const std::string& to, YSE::THREAD thread) 
 bool patcherImplementation::PassData(int value, const std::string& to, YSE::THREAD thread) {
   // See PassBang for why the branch asks CallingThread rather than the tag.
   if (CallingThread(thread) == YSE::T_DSP) {
-    return DispatchToReceiver(currentBlockGraph_.load(std::memory_order_acquire), ValueKind::Int,
-                              to.c_str(), value, 0.f, kEmptyList, thread);
+    if (DispatchToReceiver(currentBlockGraph_.load(std::memory_order_acquire), ValueKind::Int,
+                           to.c_str(), value, 0.f, kEmptyList, thread)) {
+      return true;
+    }
+    return QueueOutgoing(ValueKind::Int, to.c_str(), to.size(), value, 0.f, kEmptyList);
   }
   ValueMsg msg{};
   msg.kind = ValueKind::Int;
@@ -2141,8 +2281,11 @@ bool patcherImplementation::PassData(int value, const std::string& to, YSE::THRE
 bool patcherImplementation::PassData(float value, const std::string& to, YSE::THREAD thread) {
   // See PassBang for why the branch asks CallingThread rather than the tag.
   if (CallingThread(thread) == YSE::T_DSP) {
-    return DispatchToReceiver(currentBlockGraph_.load(std::memory_order_acquire), ValueKind::Float,
-                              to.c_str(), 0, value, kEmptyList, thread);
+    if (DispatchToReceiver(currentBlockGraph_.load(std::memory_order_acquire), ValueKind::Float,
+                           to.c_str(), 0, value, kEmptyList, thread)) {
+      return true;
+    }
+    return QueueOutgoing(ValueKind::Float, to.c_str(), to.size(), 0, value, kEmptyList);
   }
   ValueMsg msg{};
   msg.kind = ValueKind::Float;
@@ -2159,9 +2302,12 @@ bool patcherImplementation::PassData(const std::string& value, const std::string
   // See PassBang for why the branch asks CallingThread rather than the tag.
   if (CallingThread(thread) == YSE::T_DSP) {
     // Synchronous audio-thread delivery takes the value by reference — no inline
-    // buffer, so no length limit on this path.
-    return DispatchToReceiver(currentBlockGraph_.load(std::memory_order_acquire), ValueKind::List,
-                              to.c_str(), 0, 0.f, value, thread);
+    // buffer, so no length limit to a .r here. The host's queue has one.
+    if (DispatchToReceiver(currentBlockGraph_.load(std::memory_order_acquire), ValueKind::List,
+                           to.c_str(), 0, 0.f, value, thread)) {
+      return true;
+    }
+    return QueueOutgoing(ValueKind::List, to.c_str(), to.size(), 0, 0.f, value);
   }
   // The deferred payload rides the queue inline; over-long values can't take the
   // RT-safe path. Log and drop rather than truncate or allocate — but still let
@@ -2270,6 +2416,86 @@ void patcherImplementation::DeliverPendingValues(const GraphState* g) {
       DispatchToReceiver(g, msg.kind, msg.target, 0, 0.f, listScratch_, YSE::T_GUI);
     } else {
       DispatchToReceiver(g, msg.kind, msg.target, msg.intVal, msg.floatVal, kEmptyList, YSE::T_GUI);
+    }
+  }
+}
+
+bool patcherImplementation::QueueOutgoing(ValueKind kind, const char* to, std::size_t toLength,
+                                          int intVal, float floatVal, const std::string& listVal) {
+  // Audio thread (issue #1353). One atomic load says whether anyone listens;
+  // the handler itself is never called here. Nothing below allocates, locks
+  // or logs: a message that cannot ride the queue is counted, and the drain
+  // reports the count from the background pool.
+  if (oscHandle.load(std::memory_order_acquire) == nullptr) return false;
+  if (shuttingDown_.load(std::memory_order_acquire)) return false;
+  if (toLength >= kValueNameCap || (kind == ValueKind::List && listVal.size() >= kValueListCap)) {
+    outgoingDropped_.fetch_add(1, std::memory_order_relaxed);
+    return false;
+  }
+  ValueMsg msg{};
+  msg.kind = kind;
+  msg.intVal = intVal;
+  msg.floatVal = floatVal;
+  std::memcpy(msg.target, to, toLength + 1);
+  if (kind == ValueKind::List) std::memcpy(msg.listVal, listVal.c_str(), listVal.size() + 1);
+  if (!outgoingQueue_.try_push(msg)) {
+    outgoingDropped_.fetch_add(1, std::memory_order_relaxed);
+    return false;
+  }
+  // Coalesced, as RequestSignalBusSync: one pending drain takes everything
+  // queued before it starts, and the drain clears the flag before it pops, so
+  // a message pushed while it runs asks for another one.
+  if (!outgoingRequested_.exchange(true, std::memory_order_acq_rel)) {
+    INTERNAL::Global().addSlowJob(&outgoingJob_);
+    // An inactive pool drops the job (after System::close()): let the next
+    // send ask again rather than wait on a flag nothing clears.
+    if (!outgoingJob_.isQueued()) outgoingRequested_.store(false, std::memory_order_release);
+  }
+  return true;
+}
+
+void patcherImplementation::RunOutgoingDrain() {
+  // Background pool: the one worker, so drains never overlap and the handler
+  // sees the messages in the order the audio thread queued them.
+  outgoingRequested_.store(false, std::memory_order_seq_cst);
+  if (shuttingDown_.load(std::memory_order_acquire)) return;
+  ValueMsg msg;
+  while (outgoingQueue_.try_pop(msg)) {
+    // A C++ handler may throw, and nothing may escape a background job: the
+    // message is lost, the ones after it are still delivered.
+    try {
+      // Copies here, off the audio thread, because the handler takes strings.
+      const std::string to(msg.target);
+      switch (msg.kind) {
+      case ValueKind::Bang:
+        SendToHandler([&](oscHandler& handler) { handler.Send(to); });
+        break;
+      case ValueKind::Int:
+        SendToHandler([&](oscHandler& handler) { handler.Send(to, msg.intVal); });
+        break;
+      case ValueKind::Float:
+        SendToHandler([&](oscHandler& handler) { handler.Send(to, msg.floatVal); });
+        break;
+      case ValueKind::List: {
+        const std::string list(msg.listVal);
+        SendToHandler([&](oscHandler& handler) { handler.Send(to, list); });
+        break;
+      }
+      }
+    } catch (...) {
+      INTERNAL::EmitNoThrow(E_ERROR, "Patcher: the send handler threw on a render-path message");
+    }
+  }
+  const std::uint64_t dropped = outgoingDropped_.load(std::memory_order_relaxed);
+  if (dropped != outgoingReported_) {
+    const std::uint64_t count = dropped - outgoingReported_;
+    outgoingReported_ = dropped;
+    try {
+      INTERNAL::LogImpl().emit(E_ERROR, "Patcher: " + std::to_string(count) +
+                                            " message(s) sent to the host while rendering were "
+                                            "dropped (queue full, or name or list too long)");
+    } catch (...) {
+      INTERNAL::EmitNoThrow(E_ERROR, "Patcher: render-path messages to the host were dropped");
     }
   }
 }

@@ -106,6 +106,23 @@ namespace YSE {
     void create(int mainOutputs);
 
     /**
+     *  @brief Whether a sound still owns this patcher (issue #1351).
+     *
+     *  True from a successful ``sound::create(patcher&, ...)`` until the
+     *  sound's implementation lets go of the patcher. That is later than the
+     *  moment the ``sound`` is destroyed: the sound manager releases the
+     *  implementation afterwards, on its own pool, and letting go of the
+     *  patcher is the last thing it does with it. While this reads true,
+     *  destroying the patcher only detaches it, and the manager frees the
+     *  graph later. Once it reads false, no sound holds the graph any more,
+     *  and destroying the patcher frees it on the calling thread.
+     *
+     *  False before ``create()`` and for a patcher no sound ever played. Any
+     *  non-audio thread.
+     */
+    bool IsMounted() const;
+
+    /**
      *  @brief Set the patcher's name (used as the prefix on the global bus).
      *
      *  Every ``gSend`` inside this patcher publishes its value to the global
@@ -270,8 +287,10 @@ namespace YSE {
      *  ``.r`` in this patcher answers, and it makes those calls return true.
      *  It is called synchronously on the thread that emitted the message: the
      *  host's own, or an engine worker such as the timer thread behind a
-     *  millisecond ``.metro``. Never the audio callback — a send made while
-     *  rendering stays in the patch.
+     *  millisecond ``.metro``. Never the audio callback: a send made while
+     *  rendering is queued, and the engine's background thread calls the
+     *  handler with it shortly after the block, in order (issue #1353). A
+     *  render-path message that does not fit the queue is dropped and logged.
      *
      *  Returns once no other thread is still inside the handler it replaced,
      *  so that handler may be destroyed afterwards (issue #907). The patcher

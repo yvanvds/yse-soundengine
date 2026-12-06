@@ -300,7 +300,8 @@ under ``state``. Each one writes nothing when it has nothing to save.
      - ``{"active": 2, "slots": [{"slot": 0, "objects": [{"object": 3, "type": ".number", "value": "64"}]}]}``.
        ``object`` is the target's position in the file's own record order, so
        it still points at the right object after the load renumbers the
-       patch.
+       patch. A one-object read writes the target's ID instead (see `One
+       object's contents`_).
      - a slot is filled or one is active
    * - ``.nodes``
      - ``{"nodes": [{"x": …, "y": …, "radius": …}, …]}``, one entry per
@@ -354,6 +355,39 @@ before it reads the contents. The audio thread never waits for the save. If
 an object stays busy through all of the save's retries (roughly 100 ms), the file is still
 written without that object's ``state``, and an error naming the object is
 logged.
+
+One object's contents
+~~~~~~~~~~~~~~~~~~~~~
+
+A host that copies objects inside a live patch, to duplicate or paste them,
+creates each copy from its type and arguments, which leaves its contents
+empty. ``pHandle::GetState`` / ``SetState`` (``yse_phandle_get_state`` /
+``yse_phandle_set_state``) read and write one object's ``state`` without
+saving or loading the whole patch:
+
+- **Reading** returns the JSON a save writes under the object's ``state``
+  key, or an empty string when the object has nothing to save. It waits for
+  a busy object the way a save does. If the object stays busy through every
+  retry, the read fails (``GetState`` returns false,
+  ``yse_phandle_get_state`` returns ``YSE_PHANDLE_STATE_UNREADABLE``)
+  instead of returning an empty state.
+- **Writing** applies the state the way a load does. The object is rebuilt
+  with its current arguments, GUI properties, cords, ID and container, and
+  the state goes into the rebuilt object before the audio thread can see it.
+  The rebuilt object then takes the old one's place behind the same handle,
+  as a ``SetParams`` that changes an object's inlets does. Writing is safe
+  while the patch plays. Values the object does not save start over, as they
+  do after a load (see `The round-trip guarantee`_). The rules above still
+  apply. Contents shared by name are not overwritten, because the name is
+  still bound while the object is rebuilt, and a ``state`` on a type that
+  saves nothing is ignored. An empty string or ``null`` changes nothing.
+  Malformed JSON, or a state the object cannot read, changes nothing either
+  and reports an error.
+- ``.preset`` names the objects in its slots by their ID here
+  (``GetID``), not by their position in the file. A position only lines up
+  with a whole-patch load. A host that copies a preset together with the
+  objects it stores replaces each ID with the ID of that object's copy before
+  writing the state.
 
 The round-trip guarantee
 ------------------------

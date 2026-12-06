@@ -150,6 +150,31 @@ void YSE::pHandle::SetGuiProperty(const std::string& key, const std::string& val
   }
 }
 
+// One object's saved state (issue #1350). An owned object is read and rebuilt
+// by its patcher under mtx — see SetObjectState for why a live object is never
+// restored in place. A standalone object (unit-test rig) has no audio thread
+// and no other writer, so it is read and restored directly.
+bool YSE::pHandle::GetState(std::string& state) {
+  if (owner != nullptr) return owner->ObjectState(this, state);
+  state.clear();
+  PATCHER::pObject* obj = ObjectUnderLock();
+  if (obj == nullptr) return true;
+  nlohmann::json j;
+  if (!obj->DumpState(j)) return false;
+  if (!j.is_null()) state = j.dump(-1, ' ', true);
+  return true;
+}
+
+bool YSE::pHandle::SetState(const std::string& state) {
+  if (owner != nullptr) return owner->SetObjectState(this, state);
+  const nlohmann::json j = state.empty() ? nlohmann::json() : nlohmann::json::parse(state);
+  if (j.is_null()) return true;
+  PATCHER::pObject* obj = ObjectUnderLock();
+  if (obj == nullptr) return false;
+  obj->RestoreState(j);
+  return true;
+}
+
 bool YSE::pHandle::IsDSPInput(unsigned int inlet) {
   // Resolved like the setters above, and null-guarded for the same reason: a
   // subpatcher has no pins of its own, so asking one about inlet 0 used to

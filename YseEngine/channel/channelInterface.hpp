@@ -221,7 +221,17 @@ namespace YSE {
     /** @brief Whether virtualisation is permitted on this channel. */
     bool getVirtual();
 
-    /** @brief Whether this channel has a live implementation. */
+    /**
+     *  @brief Whether this channel has a live implementation.
+     *
+     *  False outside a session: before ``System().init()`` / ``initOffline()``,
+     *  after ``System().close()`` (the pre-built channels such as
+     *  ``ChannelMaster()`` included), and for a channel that outlived the
+     *  session it was created in. While false, ``setVolume``, ``moveTo``,
+     *  ``setVirtual``, ``attachReverb``, ``setDSP`` and the send calls are
+     *  no-ops and leave the getters unchanged. ``moveTo`` is also a no-op when
+     *  the new parent is not valid.
+     */
     bool isValid();
 
     /** @brief Channel name (the value passed to ``create``). */
@@ -239,7 +249,9 @@ namespace YSE {
     /// Per-output overloads take an index in ``[0, getNumOutputs())``;
     /// out-of-range indices return 0. dB getters convert the linear value on
     /// the fly with a -120 dB floor for silence. Returns 0 on an invalid
-    /// channel.
+    /// channel. A channel that renders nothing in a block (no sound or
+    /// subchannel connected, or no sound left in the session) reads 0, not
+    /// the last block it rendered.
     /// @{
 
     /** @brief Number of output channels currently allocated (matches the open device's layout). */

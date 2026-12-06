@@ -261,6 +261,35 @@ namespace YSE {
                                 const std::string& value);
       std::string ObjectParams(YSE::pHandle* handle);
 
+      // `pHandle::GetState` / `SetState` for an object this patcher owns
+      // (issue #1350): one object's "state" record without the whole dump or
+      // load. Control thread, never from under mtx.
+      //
+      // ObjectState reads under mtx, retrying with mtx released the way
+      // DumpJSON does (issue #940), and returns false — `state` empty — when
+      // the object's store stayed busy through every pass. `.preset` names
+      // its slot objects by storage ID here rather than by dump rank (see
+      // StateIdsByRankUnlocked).
+      //
+      // SetObjectState never restores into the live object: RestoreState is
+      // only safe on an object the audio thread cannot see. It rebuilds the
+      // object through ReplaceObjectUnlocked with its current parameters and
+      // restores `state` into the replacement before the publish. Empty or
+      // `null` restores nothing and changes nothing. Throws on malformed JSON
+      // or a RestoreState that throws, with the object left in place; false
+      // when the object could not be rebuilt.
+      bool ObjectState(YSE::pHandle* handle, std::string& state);
+      bool SetObjectState(YSE::pHandle* handle, const std::string& state);
+
+      // How an object's DumpState names other objects of this patcher — only
+      // `.preset` does. True (the default, and every whole-patch dump): by
+      // rank among the live objects, which a load turns back into the fresh
+      // storage IDs it hands out. False while ObjectState reads one object:
+      // by storage ID, which is what a host holds. Caller holds mtx.
+      bool StateIdsByRankUnlocked() const {
+        return stateIdsByRank_;
+      }
+
       std::string DumpJSON();
       void ParseJSON(const std::string& content);
 
@@ -359,7 +388,31 @@ namespace YSE {
 
       std::vector<YSE::DSP::buffer> output;
 
-      aBool controlledBySound;
+      // Who owns the graph (issue #1359). The host's patcher owns it from
+      // create(), and a sound that mounts it shares it until the sound's
+      // implementation lets go. Each side hands its share back with one
+      // exchange on owner_, so when both let go at once exactly one of them
+      // finds the other gone and deletes the graph. Two separate flags, read
+      // and written apart, let an interleaving leave it to neither side.
+      //
+      // Mount(): a sound takes the graph. False when a sound already owns it
+      // (one patcher per sound, issue #287). Control thread.
+      bool Mount();
+      // True between Mount() and ReleaseFromSound(). Acquire: once it reads
+      // false the sound side's last touch of the graph happened before.
+      bool IsMounted() const;
+      // The host's patcher lets go. True when no sound shares the graph, and
+      // the caller deletes it; false when the sound side will. Control thread.
+      bool ReleaseFromHost();
+      // The sound's implementation lets go, the last thing it does with the
+      // graph. True when the host has already let go, and the caller deletes
+      // it; false when the host still owns it. Slow pool.
+      bool ReleaseFromSound();
+
+      // patcherImplementations constructed and not yet destroyed, process wide.
+      // Diagnostics / tests only (issue #1359): a leaked graph shows up here.
+      static std::size_t LiveCount();
+
       std::atomic<patcher*> head;
 
       // for external data input. These run on the control/GUI thread: they no
@@ -368,7 +421,10 @@ namespace YSE {
       // message is enqueued on a lock-free queue and delivered to the inlet on
       // the audio thread at the top of the next Calculate. The bool return still
       // means "a matching gReceive exists in this patcher (message enqueued)";
-      // when none exists the call falls back to the OSC handler as before.
+      // when none exists the call falls back to the OSC handler as before. On
+      // the audio thread (a .s firing while the patch renders) a match is
+      // delivered at once, and an unmatched message is queued for the handler,
+      // which the background pool calls (issue #1353).
       bool PassBang(const std::string& to, THREAD thread);
       bool PassData(int value, const std::string& to, THREAD thread);
       bool PassData(float value, const std::string& to, THREAD thread);
@@ -457,6 +513,12 @@ namespace YSE {
       void EnsureFileIO();
 
     private:
+      // The three owner states (issue #1359). HOST: only the host's patcher
+      // holds the graph. SHARED: a sound has it mounted too. SOUND: the host's
+      // patcher is gone and the sound will delete the graph.
+      enum class Owner : std::uint8_t { HOST, SHARED, SOUND };
+      std::atomic<Owner> owner_{Owner::HOST};
+
       // Kinds of deferred value message carried on the SPSC command queue
       // (issue #225). One per PassBang / PassData overload.
       enum class ValueKind : std::uint8_t { Bang, Int, Float, List };
@@ -537,7 +599,14 @@ namespace YSE {
       // off the live path, transfer identity (storage ID, GUI properties, the
       // pHandle), rewire surviving pin indices, publish, and retire the old
       // object through the epoch reclaimer. Caller holds mtx.
-      void ReplaceObjectUnlocked(YSE::pHandle* handle, const std::string& args);
+      //
+      // With `state`, the replacement is also given that saved state, after
+      // its parent and graph ids and before any cord or publish — where a load
+      // restores it (issue #1350). A RestoreState that throws retires the
+      // replacement and rethrows, with the old object untouched. False when
+      // the type cannot be rebuilt at all (logged; nothing changed).
+      bool ReplaceObjectUnlocked(YSE::pHandle* handle, const std::string& args,
+                                 const nlohmann::json* state = nullptr);
 
       // The last pass of a load (issue #547): tell every object this ParseJSON
       // created that the patch it is in has finished loading. Called by
@@ -797,16 +866,22 @@ namespace YSE {
 
       std::mutex mtx;
       std::map<pHandle*, pObject*> objects;
+      // See StateIdsByRankUnlocked. Read and written under mtx only.
+      bool stateIdsByRank_ = true;
       // Outgoing-message handler (issue #907). Atomic because it is read on
       // whichever non-audio thread emits an unmatched send — the host's, or the
-      // `.metro` timer worker's — while the host may install or clear it from
-      // another. Each dispatch loads it once, inside SendToHandler.
+      // `.metro` timer worker's, the background pool draining render-path
+      // sends — while the host may install or clear it from another. Each
+      // dispatch loads it once, inside SendToHandler. The audio thread loads it
+      // too, never to call it: only to tell whether a render-path send is worth
+      // queueing (issue #1353).
       std::atomic<oscHandler*> oscHandle{nullptr};
       // Dispatches currently between their load of oscHandle and the return of
       // the handler call — what SetHandler's grace period waits on.
       std::atomic<unsigned int> oscInFlight_{0};
       // Deliver an unmatched message to oscHandle, if one is installed; false
-      // when none is. Control / timer threads only, never the audio callback.
+      // when none is. Control / timer threads and the background pool, never
+      // the audio callback.
       template <typename F> bool SendToHandler(F&& send);
 
       // Published topology snapshot the audio thread reads (issue #226), and
@@ -926,6 +1001,37 @@ namespace YSE {
       void RunSignalBusSync();
       signalBusJob signalBusJob_;
       std::atomic<bool> signalBusSyncRequested_{false};
+
+      // ---- Render-path sends to the host (issue #1353) ----
+      //
+      // A .s that fires while the patch renders and finds no .r cannot call
+      // the send handler there: the handler allocates, and so does the C
+      // bridge. It is put in this fixed-size queue instead and handed to the
+      // handler on the background pool, in order, shortly after the block.
+      // Audio thread: QueueOutgoing, a lock-free push and a coalesced
+      // wait-free job request. A full queue, an over-long name or list drops
+      // the message and counts it; the drain logs the count.
+      static constexpr std::size_t kOutgoingQueueCapacity = 256;
+      struct outgoingJob : INTERNAL::threadPoolJob {
+        patcherImplementation* owner = nullptr;
+        void run() override {
+          owner->RunOutgoingDrain();
+        }
+      };
+      // Audio thread. True when the message was queued for the handler; false
+      // when none is installed, or the message was dropped.
+      bool QueueOutgoing(ValueKind kind, const char* to, std::size_t toLength, int intVal,
+                         float floatVal, const std::string& listVal);
+      // Background pool. Hands every queued message to the handler, then logs
+      // the messages dropped since the last drain.
+      void RunOutgoingDrain();
+      YSE::mpmcQueue<ValueMsg> outgoingQueue_{kOutgoingQueueCapacity};
+      outgoingJob outgoingJob_;
+      std::atomic<bool> outgoingRequested_{false};
+      // Dropped by QueueOutgoing, all time. The drain reads it and reports the
+      // difference from outgoingReported_ (background pool only).
+      std::atomic<std::uint64_t> outgoingDropped_{0};
+      std::uint64_t outgoingReported_ = 0;
       // Epoch observed by the previous reclaim pass; a pass re-arms only when the
       // epoch has moved since, so a stalled audio thread can't spin the pool.
       // Guarded by reclaimMtx_.

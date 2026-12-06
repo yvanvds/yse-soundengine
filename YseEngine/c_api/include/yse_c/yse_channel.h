@@ -8,6 +8,14 @@
   Convention: every void-returning function in this header is a null-safe
   no-op when called with a NULL handle. Status queries (is_valid, get_*)
   return 0 / false / NULL on NULL.
+
+  Outside a session — before yse_system_init / _init_offline, after
+  yse_system_close, or on a channel that outlived its session — a channel
+  handle is not valid (yse_channel_is_valid returns 0) and the setters
+  (set_volume, move_to, set_virtual, attach_reverb, set_dsp, the send calls)
+  are no-ops that leave the getters unchanged. move_to is also a no-op when the
+  new parent is not valid. Calling yse_channel_master() and the other
+  pre-built accessors is safe at any time.
 */
 
 #ifndef YSE_C_CHANNEL_H_INCLUDED
@@ -144,7 +152,9 @@ YSE_C_API void yse_channel_set_name(YseChannel* ch, const char* name);
  * immediately after adjustVolume() — what listeners hear. Per-output overloads
  * take an index in [0, yse_channel_get_num_outputs()); out-of-range indices
  * return 0. dB getters convert the linear value on the fly with a -120 dB
- * floor for silence. All getters return 0 on a NULL or invalid channel. */
+ * floor for silence. All getters return 0 on a NULL or invalid channel. A
+ * channel that renders nothing in a block (no sound or subchannel connected,
+ * or no sound left in the session) reads 0, not the last block it rendered. */
 YSE_C_API int yse_channel_get_num_outputs(YseChannel* ch);
 
 YSE_C_API float yse_channel_get_peak_linear_pre(YseChannel* ch);

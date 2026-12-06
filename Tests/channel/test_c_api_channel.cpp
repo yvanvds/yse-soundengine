@@ -510,6 +510,96 @@ TEST_SUITE("channelcapi") {
     yse_dsp_buffer_destroy(tone);
   }
 
+  // ─── Peak meters fall to 0 once nothing renders (#1349) ─────────────────────
+  //
+  // With no sound left in the session the callback skips the mix, so no
+  // channel published a peak and the meters kept the last rendered block's
+  // level forever. Likewise a channel whose last sound went away while other
+  // channels kept playing published its stale buffer. Both now read 0.
+  //
+  // The removals are driven one update per block, as a host's frame loop
+  // does. pump() renders two blocks per update, so the stopped sound renders
+  // one silent block before its release and the stale level is a zero one:
+  // it would not catch the bug.
+  TEST_CASE("c-api channel: peak meters fall to 0 when nothing renders (#1349)") {
+    REQUIRE(ensureOffline());
+    YseSystem* sys = yse_system_get();
+    YseChannel* master = yse_channel_master();
+
+    // A looping DC buffer: every rendered block peaks at the same level.
+    const unsigned int len = 2048;
+    YseDspBuffer* dc = yse_dsp_buffer_create(len, 0);
+    REQUIRE(dc != nullptr);
+    const std::vector<float> half(len, 0.5f);
+    yse_dsp_buffer_write(dc, 0, half.data(), len);
+
+    YseChannel* a = yse_channel_create("capi_meter_a", master);
+    YseChannel* b = yse_channel_create("capi_meter_b", master);
+    REQUIRE(a != nullptr);
+    REQUIRE(b != nullptr);
+    pump();
+
+    YseSound* loud = yse_sound_create();
+    YseSound* quiet = yse_sound_create();
+    REQUIRE(loud != nullptr);
+    REQUIRE(quiet != nullptr);
+    REQUIRE(yse_sound_load_buffer(loud, dc, a, /*loop*/ 1, /*volume*/ 1.0f) == YSE_OK);
+    REQUIRE(yse_sound_load_buffer(quiet, dc, b, /*loop*/ 1, /*volume*/ 0.1f) == YSE_OK);
+    pump();
+    yse_sound_play(loud);
+    yse_sound_play(quiet);
+    pump();
+
+    const int outs = yse_channel_get_num_outputs(master);
+    REQUIRE(outs > 0);
+    REQUIRE(yse_channel_get_peak_linear_post(a) > 0.2f);
+    REQUIRE(yse_channel_get_peak_linear_pre(a) > 0.2f);
+    REQUIRE(yse_channel_get_peak_linear_post(b) > 0.f);
+    const float masterBoth = yse_channel_get_peak_linear_post(master);
+    REQUIRE(masterBoth > 0.2f);
+
+    // One update, one block: the host's frame loop.
+    auto tick = [sys](int n) {
+      for (int k = 0; k < n; ++k) {
+        yse_system_update(sys);
+        yse_system_render_offline(sys, 1);
+      }
+    };
+
+    // Channel A loses its only sound while B keeps rendering: A reads 0 and
+    // the master falls to B's level.
+    yse_sound_destroy(loud);
+    tick(8);
+    CHECK(yse_channel_get_peak_linear_pre(a) == 0.f);
+    CHECK(yse_channel_get_peak_linear_post(a) == 0.f);
+    for (int i = 0; i < outs; ++i) {
+      CHECK(yse_channel_get_peak_linear_pre_output(a, i) == 0.f);
+      CHECK(yse_channel_get_peak_linear_post_output(a, i) == 0.f);
+    }
+    CHECK(yse_channel_get_peak_linear_post(b) > 0.f);
+    CHECK(yse_channel_get_peak_linear_post(master) < masterBoth);
+    CHECK(yse_channel_get_peak_linear_post(master) > 0.f);
+
+    // The last sound goes: no block renders any more, and every meter reads 0
+    // rather than the last rendered block's level.
+    yse_sound_destroy(quiet);
+    tick(8);
+    for (YseChannel* ch : {master, a, b}) {
+      CHECK(yse_channel_get_peak_linear_pre(ch) == 0.f);
+      CHECK(yse_channel_get_peak_linear_post(ch) == 0.f);
+      CHECK(yse_channel_get_peak_db_post(ch) == doctest::Approx(-120.f));
+      for (int i = 0; i < outs; ++i) {
+        CHECK(yse_channel_get_peak_linear_pre_output(ch, i) == 0.f);
+        CHECK(yse_channel_get_peak_linear_post_output(ch, i) == 0.f);
+      }
+    }
+
+    yse_channel_destroy(a);
+    yse_channel_destroy(b);
+    pump();
+    yse_dsp_buffer_destroy(dc);
+  }
+
   // Module setters/getters are null-safe like the rest of the module surface.
   TEST_CASE("c-api dsp: new module setters/getters are null-safe") {
     yse_dsp_feedback_delay_set_time(nullptr, 1.f);

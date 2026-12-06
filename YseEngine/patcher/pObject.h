@@ -714,9 +714,12 @@ namespace YSE {
       // change the arguments the author typed. `.coll` is the first object
       // whose contents are the thing worth saving.
       //
-      // Both are control thread only. DumpState runs inside
-      // patcherImplementation::DumpJSON under its mtx; RestoreState runs inside
-      // ParseJSON, on a freshly built object the audio thread cannot see yet.
+      // Both are control thread only. DumpState runs under the patcher's mtx,
+      // inside patcherImplementation::DumpJSON or a host's one-object
+      // ObjectState. RestoreState only ever runs on a freshly built object the
+      // audio thread cannot see yet: inside ParseJSON, and in a host's
+      // one-object SetObjectState (issue #1350), which rebuilds the object and
+      // restores into the replacement before publishing it.
       //
       // DumpState returns false when it could not read the state at all — its
       // store guard stayed held by a message for the whole of saveGuard's

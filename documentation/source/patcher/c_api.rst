@@ -103,6 +103,17 @@ patcher must outlive it.
 once no other thread is still inside it. Do not call it from inside that
 callback.
 
+Destroying a patcher that a sound still owns does not free it on your thread.
+``yse_patcher_destroy`` then only detaches the patch, and the engine frees it
+later on its own pool, together with everything its objects hold. A sound lets
+go of its patcher some time after ``yse_sound_destroy`` returns, when the
+engine releases the sound's implementation. ``yse_patcher_is_mounted`` tells
+you which case you are in: it answers 1 from ``yse_sound_load_patcher`` until
+the sound has let go, and 0 after that. To free a patch on a thread you
+choose, destroy the sound, keep the engine running (audio playing and
+``yse_system_update`` called as usual) until ``yse_patcher_is_mounted``
+answers 0, and then call ``yse_patcher_destroy`` on that thread.
+
 Errors and "no such" answers
 ----------------------------
 
@@ -153,13 +164,17 @@ is not 0. Pass a ``NULL`` buffer to ask for the size first:
 
 The same pattern works for ``yse_patcher_get_name``,
 ``yse_phandle_get_type``, ``yse_phandle_get_params``,
-``yse_phandle_get_gui_value``, ``yse_phandle_get_gui_value_at`` and
-``yse_phandle_get_gui_property``. A value can change between the size query
+``yse_phandle_get_gui_value``, ``yse_phandle_get_gui_value_at``,
+``yse_phandle_get_gui_property`` and ``yse_phandle_get_state``. A value can change between the size query
 and the read, for example when a control moves, so compare the second return
 value against your buffer size before trusting the copy. The two GUI-value
 reads are the exception: a size query or a read into a buffer that is too
 small keeps what it read, and the next read of the same value returns it, so
 the pair sees one poll. :doc:`gui` explains why that matters for ``.b``.
+``yse_phandle_get_state`` has one answer that is not a length:
+``YSE_PHANDLE_STATE_UNREADABLE``, when the object stayed busy (see
+:doc:`file_format`). An empty state, length 0, means the object has nothing
+saved.
 
 ``yse_phandle_get_name`` currently returns the type name, the same string as
 ``yse_phandle_get_type``.
@@ -177,7 +192,7 @@ The header by task
    * - Create, name, destroy
      - ``yse_patcher_create``, ``yse_patcher_init``,
        ``yse_patcher_set_name``, ``yse_patcher_get_name``,
-       ``yse_patcher_destroy``
+       ``yse_patcher_is_mounted``, ``yse_patcher_destroy``
      - :doc:`host_io` (the name as bus scope)
    * - Build and edit
      - ``yse_patcher_create_object``, ``yse_patcher_delete_object``,
@@ -192,6 +207,9 @@ The header by task
      - :doc:`subpatchers`
    * - Save and load
      - ``yse_patcher_dump_json``, ``yse_patcher_parse_json``
+     - :doc:`file_format`
+   * - Copy one object's saved contents
+     - ``yse_phandle_get_state``, ``yse_phandle_set_state``
      - :doc:`file_format`
    * - Walk the graph
      - ``yse_patcher_objects``, ``yse_patcher_get_handle_from_list``,
@@ -327,7 +345,9 @@ And for the send callback:
 
 - It runs **synchronously on the thread that sent the message**: yours for a
   ``yse_patcher_pass_*`` or ``yse_phandle_set_*`` call, the engine's timer
-  thread for a millisecond ``.metro``. Never the audio thread.
+  thread for a millisecond ``.metro``. A ``.s`` that fires while the patch
+  renders is queued instead, and the engine's background thread calls back
+  shortly after that block. Never the audio thread.
 - It may be called from several threads at once. Keep it short and thread
   safe.
 - Installing or clearing it may still let one call that had already started

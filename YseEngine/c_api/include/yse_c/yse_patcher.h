@@ -86,6 +86,22 @@ YSE_C_API void yse_patcher_destroy(YsePatcher* p);
    leaves its reason in yse_last_error(). Control thread only. */
 YSE_C_API YseStatus yse_patcher_init(YsePatcher* p, int main_outputs);
 
+/** Non-zero while a sound loaded with yse_sound_load_patcher still owns this
+   patcher (issue #1351). 0 before yse_patcher_init, for a patcher no sound
+   ever played, and on NULL.
+
+   It does not drop to 0 when yse_sound_destroy returns: the engine releases
+   the sound's implementation later, on its own pool, and letting go of the
+   patcher is the last thing it does. While this reads non-zero,
+   yse_patcher_destroy only detaches the patch and the engine frees it later
+   on that pool. Once it reads 0 the host owns the patch again, and
+   yse_patcher_destroy frees it, with everything its objects hold, on the
+   calling thread. A host that wants to choose that thread polls this after
+   yse_sound_destroy, while the engine keeps running (audio playing,
+   yse_system_update called as usual), before destroying the patcher. Any
+   non-audio thread. */
+YSE_C_API int yse_patcher_is_mounted(const YsePatcher* p);
+
 /* ─── naming ──────────────────────────────────────────────────────── */
 
 /** Name the patcher (issue #896). The name scopes every bus slot and shared
@@ -220,8 +236,11 @@ YSE_C_API int yse_patcher_pass_string(YsePatcher* p, const char* value, const ch
    Threading: called synchronously on whichever thread emitted the message —
    the host's own for a pass_* or a yse_phandle_set_* that drives a ".s", an
    engine worker for a timer-driven one (a millisecond ".metro"). Never the
-   audio callback: a ".s" fired while the patch renders stays inside it. Keep
-   it cheap and thread-safe. */
+   audio callback: a ".s" fired while the patch renders (a file outlet, a
+   chain driven by pass_*, a signal object) is queued, and the engine's
+   background thread calls back with it shortly after the block, in order.
+   One that does not fit the queue is dropped and logged. Keep it cheap and
+   thread-safe. */
 typedef void(YSE_C_CALLBACK* YsePatcherSendCallback)(void* user_data, char* address,
                                                      YseOutType kind, int i, float f, char* s);
 
@@ -398,6 +417,53 @@ YSE_C_API int yse_phandle_gui_value_is_settable(YsePHandle* h);
 YSE_C_API size_t yse_phandle_get_gui_property(YsePHandle* h, const char* key, char* buf,
                                               size_t cap);
 YSE_C_API void yse_phandle_set_gui_property(YsePHandle* h, const char* key, const char* value);
+
+/* ─── saved state ─────────────────────────────────────────────────── */
+
+/** "Could not read the state" — the answer from yse_phandle_get_state when
+   the object's contents stayed busy through every retry (issue #940), or on
+   an error (reason in yse_last_error()). Not a length: the buffer is left
+   empty. 0 is not the failure marker, because an object with nothing saved
+   has an empty state. Try again later. */
+#define YSE_PHANDLE_STATE_UNREADABLE ((size_t)-1)
+
+/** The contents this object saves with the patch, as JSON — the "state"
+   value of its yse_patcher_dump_json record: a ".coll"'s entries, a
+   ".function"'s points, a ".preset"'s slots (issue #1350). Empty for an
+   object that has nothing to save, and on NULL. snprintf style — returns
+   the full length and accepts a NULL buffer as a size query; the contents
+   can change between the query and the read, so compare the second return
+   against the buffer size. YSE_PHANDLE_STATE_UNREADABLE when it could not
+   be read.
+
+   A ".preset" names the objects in its slots by storage ID here
+   (yse_phandle_get_id), not by the record rank a dump uses: a host copying
+   a preset remaps those IDs to its copies before yse_phandle_set_state.
+
+   Takes the patcher's lock; host thread. */
+YSE_C_API size_t yse_phandle_get_state(YsePHandle* h, char* buf, size_t cap);
+
+/** Replace the contents this object saves with `json`, in the format
+   yse_phandle_get_state returns. 1 on success; 0, with the reason in
+   yse_last_error(), on NULL, malformed JSON, or a state the object cannot
+   read — the object is then left as it was.
+
+   Applied the way yse_patcher_parse_json applies it, and safe on a playing
+   patch: the object is rebuilt with its current parameters, GUI properties,
+   cords, ID and container; the state goes into the rebuilt object before
+   the audio thread can see it; and the rebuilt object takes the old one's
+   place behind the same handle, as a yse_phandle_set_params that changes
+   the object's shape does. What the object picked up at run time without
+   saving it (a ".number"'s value, a filter's memory, a playing file's
+   position) starts over, as after a load.
+
+   The load rules hold. Contents shared by name — a named ".coll", ".dict"
+   or ".array", a "~polybuffer" set, an "~sflist" cue table — belong to the
+   name, which stays bound while the object is rebuilt, so they are kept,
+   not overwritten; change them with messages. A state the object does not
+   save is ignored. An empty string or "null" restores nothing and changes
+   nothing, and returns 1. */
+YSE_C_API int yse_phandle_set_state(YsePHandle* h, const char* json);
 
 YSE_C_API void yse_phandle_set_bang(YsePHandle* h, unsigned int inlet);
 YSE_C_API void yse_phandle_set_int(YsePHandle* h, unsigned int inlet, int value);

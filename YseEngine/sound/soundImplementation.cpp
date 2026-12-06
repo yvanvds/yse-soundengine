@@ -158,13 +158,10 @@ YSE::SOUND::implementationObject::~implementationObject() {
     h->pimpl = nullptr;
   }
 
-  if (patcher != nullptr && patcher->controlledBySound) {
-    if (patcher->head != nullptr) {
-      patcher->controlledBySound = false;
-    } else {
-      delete patcher;
-    }
-  }
+  // patcher is set only by a create() whose Mount() succeeded. One exchange
+  // decides who deletes the graph (issue #1359): here when the host's patcher
+  // is already gone, else the host when it destroys the patcher.
+  if (patcher != nullptr && patcher->ReleaseFromSound()) delete patcher;
 }
 
 ///
@@ -325,8 +322,10 @@ bool YSE::SOUND::implementationObject::create(PATCHER::patcherImplementation* pt
   // and breaking the #227 epoch-reclaim proof (use-after-free / heap
   // corruption). Refuse rather than let user API misuse become a crash. A null
   // impl (patcher never create()-d) is rejected here too, before the
-  // controlledBySound read that would otherwise dereference it.
-  if (ptr == nullptr || ptr->controlledBySound) {
+  // Mount() that would otherwise dereference it. Mount() checks and claims the
+  // patcher in one step (issue #1359), and nothing after it can fail, so a
+  // refused create() never holds a claim.
+  if (ptr == nullptr || !ptr->Mount()) {
     INTERNAL::LogImpl().emit(
         E_ERROR, "sound: patcher is already controlled by another sound (one patcher per sound)");
     return false;
@@ -341,7 +340,6 @@ bool YSE::SOUND::implementationObject::create(PATCHER::patcherImplementation* pt
   status_upd = SS_STOPPED;
 
   patcher = ptr;
-  patcher->controlledBySound = true;
   buffer = &patcher->output;
   return true;
 }
