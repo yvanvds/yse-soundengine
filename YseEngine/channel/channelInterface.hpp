@@ -239,7 +239,9 @@ namespace YSE {
     /// Per-output overloads take an index in ``[0, getNumOutputs())``;
     /// out-of-range indices return 0. dB getters convert the linear value on
     /// the fly with a -120 dB floor for silence. Returns 0 on an invalid
-    /// channel.
+    /// channel. A channel that renders nothing in a block (no sound or
+    /// subchannel connected, or no sound left in the session) reads 0, not
+    /// the last block it rendered.
     /// @{
 
     /** @brief Number of output channels currently allocated (matches the open device's layout). */

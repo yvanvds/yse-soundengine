@@ -450,6 +450,15 @@ void YSE::CHANNEL::implementationObject::publishPostPeak() {
   }
 }
 
+void YSE::CHANNEL::implementationObject::clearMeters() {
+  if (meterBlock* m = meters.load(std::memory_order_acquire)) {
+    for (UInt i = 0; i < m->count; ++i) {
+      m->pre[i].v.store(0.f, std::memory_order_release);
+      m->post[i].v.store(0.f, std::memory_order_release);
+    }
+  }
+}
+
 void YSE::CHANNEL::implementationObject::renderMix() {
   // Mixer bus order (D3 on issue #859): fold the voice slices (#860) and the
   // children, then insert chain and reverb, then sends and fader.
@@ -481,7 +490,13 @@ void YSE::CHANNEL::implementationObject::renderMix() {
   }
 
   adjustVolume();
-  publishPostPeak();
+  // The stale `out` is no reading of this block (issue #1349): a channel that
+  // rendered nothing meters silence.
+  if (working) {
+    publishPostPeak();
+  } else {
+    clearMeters();
+  }
 
   // Post-fader send taps read the faded `out` (the default aux-send behaviour).
   if (working && !sends.empty()) runSendTaps(false);

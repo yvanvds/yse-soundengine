@@ -144,7 +144,9 @@ YSE_C_API void yse_channel_set_name(YseChannel* ch, const char* name);
  * immediately after adjustVolume() — what listeners hear. Per-output overloads
  * take an index in [0, yse_channel_get_num_outputs()); out-of-range indices
  * return 0. dB getters convert the linear value on the fly with a -120 dB
- * floor for silence. All getters return 0 on a NULL or invalid channel. */
+ * floor for silence. All getters return 0 on a NULL or invalid channel. A
+ * channel that renders nothing in a block (no sound or subchannel connected,
+ * or no sound left in the session) reads 0, not the last block it rendered. */
 YSE_C_API int yse_channel_get_num_outputs(YseChannel* ch);
 
 YSE_C_API float yse_channel_get_peak_linear_pre(YseChannel* ch);

@@ -55,6 +55,9 @@ bool YSE::DEVICE::deviceManager::doOnCallback(int numSamples) {
     // whether or not a sound is playing (issue #249), so advance them here by
     // the whole callback.
     advanceDomainClocks(numSamples);
+    // No channel publishes a peak without a rendered block, so the meters
+    // would hold the last block's level for good (issue #1349). Silence them.
+    CHANNEL::Manager().clearMeters();
     return false;
   }
 
