@@ -670,4 +670,30 @@ TEST_SUITE("patcher") {
     }
     CHECK(r.p.FileIO()->Dropped() < 100);
   }
+
+  // ─── more messages than the patcher has file slots (issue #1377) ──────────
+
+  TEST_CASE("~playlist: a message box of appends longer than the four file slots loses none, "
+            "in order (#1377)") {
+    TempFolder dir("yse_playlist_burst_1377");
+    WriteRamp(dir / "a.wav", 300);
+    WriteRamp(dir / "b.wav", 300, 10000.f);
+    WriteRamp(dir / "c.wav", 300, 20000.f);
+    Rig r("1");
+    for (int i = 0; i < 2; ++i) {
+      r.Message("append " + (dir / "a.wav"));
+      r.Message("append " + (dir / "b.wav"));
+      r.Message("append " + (dir / "c.wav"));
+    }
+    r.Message("remove 1");
+    CHECK(r.pl->Waiting() == 3);
+    YSE::PATCHER::fileScheduler* io = r.p.FileIO();
+    REQUIRE(io != nullptr);
+    for (int i = 0; i < 100 && (r.pl->Waiting() > 0 || io->PendingCount() > 0); ++i)
+      r.Settle();
+    CHECK(r.pl->Waiting() == 0);
+    CHECK(r.pl->FailedTasks() == 0);
+    CHECK(io->Dropped() == 0);
+    CHECK(r.Names() == std::vector<std::string>{"b.wav", "c.wav", "a.wav", "b.wav", "c.wav"});
+  }
 }

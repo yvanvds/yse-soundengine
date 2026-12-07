@@ -91,12 +91,14 @@ struct dSfplay::sfTask {
   float speed = 1.f;
   std::int32_t count = 0;
   std::int32_t cues[CLEAR_CAPACITY] = {};
+  std::uint8_t resolve = 0; // the name is a file for the host's resolver
   char name[fileScheduler::PATH_CAPACITY] = {}; // a file, or a cue table's name
 };
 
 #define className dSfplay
 
 CONSTRUCT_DSP() {
+  backlog = std::make_unique<fileBacklog<sfTask>>();
   loop = 0;
   loopOne = 0;
   speed = 1.f;
@@ -229,29 +231,64 @@ PARM_PARSE() {
 
 // ─── requests ─────────────────────────────────────────────────────────────────
 
-bool dSfplay::Submit(sfTask& task, bool resolve) {
+FILE_REQUEST dSfplay::Offer(fileScheduler& io, sfTask& task) {
+  const int tag = TAG_BASE + static_cast<int>(task.op);
+  // Bounded by the record's capacity: an unterminated name reads as
+  // over-long, which the scheduler refuses.
+  const std::size_t length = strnlen(task.name, sizeof(task.name));
+  return task.resolve != 0 && length > 0
+             ? io.OfferPathTask(this, tag, PA_READ, task.name, length, &dSfplay::RunPathTask, &task,
+                                sizeof(task))
+             : io.OfferTask(this, tag, &dSfplay::RunTask, &task, sizeof(task));
+}
+
+bool dSfplay::Submit(sfTask& task, bool resolve, const std::string& text) {
   fileScheduler* io = FileIO();
   if (io == nullptr) {
     failed.fetch_add(1, std::memory_order_relaxed);
     return false;
   }
   task.id = id;
-  const int tag = TAG_BASE + static_cast<int>(task.op);
-  // A transport request waits for this one: counted before it can complete.
+  task.resolve = resolve ? 1 : 0;
+  // A transport request waits for this one, also while it waits for a slot:
+  // counted before it can complete.
+  inFlight.fetch_add(1, std::memory_order_acq_rel);
+  FILE_LOSS why = FILE_LOSS::REFUSED;
+  switch (backlog->Submit(*io, task, [&](sfTask& t) { return Offer(*io, t); })) {
+  case fileBacklog<sfTask>::SUBMIT::ARMED:
+  case fileBacklog<sfTask>::SUBMIT::WAITING:
+    return true;
+  case fileBacklog<sfTask>::SUBMIT::REFUSED:
+    break;
+  case fileBacklog<sfTask>::SUBMIT::LOST:
+    why = FILE_LOSS::QUEUE_FULL;
+    break;
+  }
+  inFlight.fetch_sub(1, std::memory_order_acq_rel);
+  failed.fetch_add(1, std::memory_order_relaxed);
+  notice.Report("~sfplay", listName.c_str(), listName.size(), text.c_str(), text.size(), why);
+  return false;
+}
+
+bool dSfplay::SubmitHousekeeping(sfTask& task) {
+  fileScheduler* io = FileIO();
+  if (io == nullptr) {
+    failed.fetch_add(1, std::memory_order_relaxed);
+    return false;
+  }
+  task.id = id;
+  // A transport request waits for a SYNC: counted before it can complete.
   const bool counted = task.op != SF_OP::RELEASE;
   if (counted) inFlight.fetch_add(1, std::memory_order_acq_rel);
-  // Bounded by the record's capacity: an unterminated name reads as
-  // over-long, which the scheduler refuses.
-  const std::size_t length = strnlen(task.name, sizeof(task.name));
-  const bool ok = resolve && length > 0
-                      ? io->RequestPathTask(this, tag, PA_READ, task.name, length,
-                                            &dSfplay::RunPathTask, &task, sizeof(task))
-                      : io->RequestTask(this, tag, &dSfplay::RunTask, &task, sizeof(task));
-  if (!ok) {
-    if (counted) inFlight.fetch_sub(1, std::memory_order_acq_rel);
-    failed.fetch_add(1, std::memory_order_relaxed);
-  }
-  return ok;
+  const FILE_REQUEST outcome = Offer(*io, task);
+  if (outcome == FILE_REQUEST::ARMED) return true;
+  if (counted) inFlight.fetch_sub(1, std::memory_order_acq_rel);
+  if (outcome == FILE_REQUEST::REFUSED) failed.fetch_add(1, std::memory_order_relaxed);
+  return false;
+}
+
+std::size_t dSfplay::Waiting() const {
+  return backlog->Waiting();
 }
 
 void dSfplay::Post(int what, int cue, float start, float end) {
@@ -348,11 +385,11 @@ MESSAGES() {
     // `open` alone opens a file dialog in Max; the engine has none.
     sfTask task;
     task.op = SF_OP::OPEN;
-    if (argBegin < argEnd && nameInto(task)) Submit(task, true);
+    if (argBegin < argEnd && nameInto(task)) Submit(task, true, message);
   } else if (Is(text, begin, end, "fclose")) {
     sfTask task;
     task.op = SF_OP::CLOSE;
-    if (nameInto(task)) Submit(task, true);
+    if (nameInto(task)) Submit(task, true, message);
   } else if (Is(text, begin, end, "preload") || Is(text, begin, end, "preloadn")) {
     sfcues::preloadArgs args;
     if (!sfcues::ParsePreload(text, length, end, args)) return;
@@ -368,7 +405,7 @@ MESSAGES() {
     if (n >= sizeof(task.name)) return;
     std::memcpy(task.name, text + args.fileBegin, n);
     task.name[n] = '\0';
-    Submit(task, true);
+    Submit(task, true, message);
   } else if (Is(text, begin, end, "clear")) {
     sfTask task;
     task.op = SF_OP::CLEAR;
@@ -382,11 +419,11 @@ MESSAGES() {
       task.cues[task.count++] = static_cast<std::int32_t>(cue);
       pos = e;
     }
-    Submit(task, false);
+    Submit(task, false, message);
   } else if (Is(text, begin, end, "set")) {
     sfTask task;
     task.op = SF_OP::SET;
-    if (nameInto(task)) Submit(task, false);
+    if (nameInto(task)) Submit(task, false, message);
   } else if (Is(text, begin, end, "seek")) {
     if (!hasNumber) return;
     std::size_t b = 0;
@@ -426,6 +463,22 @@ MESSAGES() {
 // ─── the block ────────────────────────────────────────────────────────────────
 
 CALC() {
+  // The block poll (WantsBlockPoll), after the file results have freed their
+  // slots: move the waiting messages on (issue #1377), the queue's one
+  // consumer. The render is told T_DSP.
+  if (thread == YSE::T_GUI) {
+    fileScheduler* io = FileIO();
+    if (io == nullptr || backlog->Waiting() == 0) return;
+    backlog->Drain([&](sfTask& t) { return Offer(*io, t); },
+                   [&](sfTask&) {
+                     inFlight.fetch_sub(1, std::memory_order_acq_rel);
+                     failed.fetch_add(1, std::memory_order_relaxed);
+                     notice.Report("~sfplay", listName.c_str(), listName.size(), nullptr, 0,
+                                   FILE_LOSS::REFUSED);
+                   });
+    return;
+  }
+
   fileStreamPlayer& p = *player;
   p.loop(loop.load() != 0)
       .loopOne(loopOne.load())
@@ -481,12 +534,12 @@ CALC() {
   if (p.releasePending() && !releaseQueued.exchange(true, std::memory_order_acq_rel)) {
     sfTask task;
     task.op = SF_OP::RELEASE;
-    if (!Submit(task, false)) releaseQueued.store(false, std::memory_order_release);
+    if (!SubmitHousekeeping(task)) releaseQueued.store(false, std::memory_order_release);
   }
   if (p.stale() && !syncQueued.exchange(true, std::memory_order_acq_rel)) {
     sfTask task;
     task.op = SF_OP::SYNC;
-    if (!Submit(task, false)) syncQueued.store(false, std::memory_order_release);
+    if (!SubmitHousekeeping(task)) syncQueued.store(false, std::memory_order_release);
   }
 }
 

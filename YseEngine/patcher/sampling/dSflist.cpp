@@ -40,6 +40,7 @@ struct dSflist::listTask {
 CONSTRUCT() {
   embed = 0;
   table = fileStreamCues::acquire(std::string());
+  backlog = std::make_unique<fileBacklog<listTask>>();
 
   ADD_IN_0;
   REG_MESSAGE_LIST_IN;
@@ -80,7 +81,19 @@ void dSflist::SetParent(pObject* newParent) {
   EnableFileIO();
 }
 
-bool dSflist::Submit(listTask& task, bool resolve) {
+dSflist::~dSflist() = default;
+
+// A file goes to the host's resolver first (issue #1255); `clear` names none.
+FILE_REQUEST dSflist::Offer(fileScheduler& io, listTask& task) {
+  // Bounded by the record's capacity: an unterminated name reads as
+  // over-long, which the scheduler refuses.
+  const std::size_t length = strnlen(task.name, sizeof(task.name));
+  return length > 0 ? io.OfferPathTask(this, TAG, PA_READ, task.name, length, &dSflist::RunPathTask,
+                                       &task, sizeof(task))
+                    : io.OfferTask(this, TAG, &dSflist::RunTask, &task, sizeof(task));
+}
+
+bool dSflist::Submit(listTask& task, const std::string& text) {
   fileScheduler* io = FileIO();
   const std::size_t tableLength = tableName.size();
   if (io == nullptr || tableLength == 0 || tableLength >= sizeof(task.table)) {
@@ -88,15 +101,38 @@ bool dSflist::Submit(listTask& task, bool resolve) {
     return false;
   }
   std::memcpy(task.table, tableName.c_str(), tableLength + 1);
-  // Bounded by the record's capacity: an unterminated name reads as
-  // over-long, which the scheduler refuses.
-  const std::size_t length = strnlen(task.name, sizeof(task.name));
-  const bool ok = resolve && length > 0
-                      ? io->RequestPathTask(this, TAG, PA_READ, task.name, length,
-                                            &dSflist::RunPathTask, &task, sizeof(task))
-                      : io->RequestTask(this, TAG, &dSflist::RunTask, &task, sizeof(task));
-  if (!ok) failed.fetch_add(1, std::memory_order_relaxed);
-  return ok;
+  FILE_LOSS why = FILE_LOSS::REFUSED;
+  switch (backlog->Submit(*io, task, [&](listTask& t) { return Offer(*io, t); })) {
+  case fileBacklog<listTask>::SUBMIT::ARMED:
+  case fileBacklog<listTask>::SUBMIT::WAITING:
+    return true;
+  case fileBacklog<listTask>::SUBMIT::REFUSED:
+    break;
+  case fileBacklog<listTask>::SUBMIT::LOST:
+    why = FILE_LOSS::QUEUE_FULL;
+    break;
+  }
+  failed.fetch_add(1, std::memory_order_relaxed);
+  notice.Report("~sflist", tableName.c_str(), tableLength, text.c_str(), text.size(), why);
+  return false;
+}
+
+std::size_t dSflist::Waiting() const {
+  return backlog->Waiting();
+}
+
+// The block poll (WantsBlockPoll), after the file results have freed their
+// slots: the one consumer of the wait queue (issue #1377).
+CALC() {
+  if (thread != YSE::T_GUI || backlog->Waiting() == 0) return;
+  fileScheduler* io = FileIO();
+  if (io == nullptr) return;
+  backlog->Drain([&](listTask& t) { return Offer(*io, t); },
+                 [&](listTask&) {
+                   failed.fetch_add(1, std::memory_order_relaxed);
+                   notice.Report("~sflist", tableName.c_str(), tableName.size(), nullptr, 0,
+                                 FILE_LOSS::REFUSED);
+                 });
 }
 
 // Any thread. Read in place: nothing allocates.
@@ -124,11 +160,11 @@ MESSAGES() {
   if (Is(text, begin, end, "open")) {
     listTask task;
     task.op = LIST_OP::OPEN;
-    if (argBegin < argEnd && nameInto(task, argBegin, argEnd)) Submit(task, true);
+    if (argBegin < argEnd && nameInto(task, argBegin, argEnd)) Submit(task, message);
   } else if (Is(text, begin, end, "fclose")) {
     listTask task;
     task.op = LIST_OP::CLOSE;
-    if (nameInto(task, argBegin, argEnd)) Submit(task, true);
+    if (nameInto(task, argBegin, argEnd)) Submit(task, message);
   } else if (Is(text, begin, end, "preload") || Is(text, begin, end, "preloadn")) {
     sfcues::preloadArgs args;
     if (!sfcues::ParsePreload(text, length, end, args)) return;
@@ -140,7 +176,7 @@ MESSAGES() {
     task.end = args.end;
     task.speed = args.speed;
     task.reverse = args.reverse ? 1 : 0;
-    if (nameInto(task, args.fileBegin, args.fileEnd)) Submit(task, true);
+    if (nameInto(task, args.fileBegin, args.fileEnd)) Submit(task, message);
   } else if (Is(text, begin, end, "clear")) {
     listTask task;
     task.op = LIST_OP::CLEAR;
@@ -154,7 +190,7 @@ MESSAGES() {
       task.cues[task.count++] = static_cast<std::int32_t>(cue);
       pos = e;
     }
-    Submit(task, false);
+    Submit(task, message);
   } else if (Is(text, begin, end, "embed")) {
     float number = 0.f;
     if (sfcues::Number(text, argBegin, argEnd, number)) embed = number != 0.f ? 1 : 0;

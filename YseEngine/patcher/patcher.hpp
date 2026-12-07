@@ -353,16 +353,19 @@ namespace YSE {
      *
      *  A finished request keeps its place among the patcher's four until a
      *  render delivers it (issue #1374), so this is not the room the next
-     *  request has. ``~buffer`` messages that find no room wait in the
-     *  object instead, and are not counted here either.
+     *  request has. Messages that find no room and wait in their object
+     *  (``~buffer``, ``~polybuffer``, ``~waveform``, ``~sfplay``,
+     *  ``~sflist``, ``~playlist``; issue #1377) are not counted here
+     *  either.
      */
     unsigned int FileRequestsInFlight() const;
 
     /**
      *  @brief How many of this patcher's file requests were lost (issue
      *         #1374): refused because all four places were taken, a path was
-     *         empty or too long, or the data was too large, and ``~buffer``
-     *         messages that found the object's own queue of 64 full as well.
+     *         empty or too long, or the data was too large, and messages
+     *         that found their object's own queue of 64 full as well. A lost
+     *         message is also logged (issue #1377).
      *         Counts from the patcher's first file-capable object; 0 before
      *         ``create()`` and for a patch with no such object. Any thread.
      */

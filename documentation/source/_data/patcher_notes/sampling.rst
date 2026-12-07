@@ -104,7 +104,11 @@ The arguments are ``name [embed] [quiet]``.
 The answers come out of the left outlet. The right outlet bangs when a change
 has finished. As with ``~buffer``, every message is carried out in the
 background, in the order it was sent; a file that cannot be read sends no
-bang. An answer is limited to 16 KB; lines past that are left out.
+bang. An answer is limited to 16 KB; lines past that are left out. A message
+that finds the patch's four places for background work taken waits in the
+``~polybuffer`` and moves on at a later block, still in order, as it does in
+a ``~buffer``: up to 64 of them, and a message sent while 64 are waiting is
+dropped, with a line in the log.
 
 With ``embed`` 1 the patch saves the collection: the file each buffer was
 loaded from, or the length and channel count of an empty one, never the
@@ -872,7 +876,11 @@ Files are opened in the background; names are found the way the other file
 objects find them (see :doc:`/patcher/files`), the host's path resolver
 included. A number, a list, ``seek``, ``pause`` or ``resume`` waits until the
 files sent before it are open, so ``[open song.wav, 1(`` plays the song. A file
-that cannot be opened changes nothing. To correct its pitch, send it into
+that cannot be opened changes nothing. A message box of more ``preload``
+lines than the patch's four places for background work holds loses none: the
+rest wait in the ``~sfplay``, up to 64, and move on at later blocks in
+order. A message sent while 64 are waiting is dropped, with a line in the
+log. To correct its pitch, send it into
 ``~retune``.
 
 .. code-block:: text
@@ -903,7 +911,9 @@ opens them again when they change. The arguments are ``name buffersize``;
 
 A file is checked in the background before its cue is defined; one that
 cannot be opened defines nothing. Without a name there is nothing for an
-``~sfplay`` to find.
+``~sfplay`` to find. Messages past the patch's four places for background
+work wait in the ``~sflist``, up to 64, and move on at later blocks in
+order; one sent while 64 are waiting is dropped, with a line in the log.
 
 .. code-block:: text
 
@@ -965,7 +975,10 @@ Files are opened in the background; names are found the way the other file
 objects find them (see :doc:`/patcher/files`), the host's path resolver
 included. A file that cannot be opened adds nothing. A clip number,
 ``next``, ``pause``, ``resume`` or ``getcontent`` waits until the files sent
-before it are open, so ``[append song.wav, 1(`` plays the song.
+before it are open, so ``[append song.wav, 1(`` plays the song. Messages past
+the patch's four places for background work wait in the ``~playlist``, up to
+64, and move on at later blocks in order; one sent while 64 are waiting is
+dropped, with a line in the log.
 
 **Playing**
 
@@ -1268,9 +1281,11 @@ the same way: a clock in YSE has a tempo but no meter to count bars by.
 is shifted with the formants, so a voice moved up sounds smaller. Messages
 are not saved with the patch: a reloaded ``~stretch`` uses its argument.
 
-The work for one patcher waits in a queue of four, with the buffer objects'
-loading and editing: a bang sent while four are waiting is ignored. A
-``~stretch`` deleted while working stops.
+The work goes through the patch's four places for background work, shared
+with the buffer objects' loading and editing, and a place stays taken until
+the next audio block has collected its result. A bang sent while all four are
+taken is dropped, and a line in the log says so. A ``~stretch`` deleted while
+working stops.
 
 .. patcher-object:: ~waveform
 
@@ -1350,8 +1365,10 @@ message or audio block. ``chanoffset`` picks the channel, from 1.
 ``crop`` keeps only the selection, ``normalize [peak]`` scales the buffer so
 its largest sample is ``peak`` (1 by default), and ``replacebuffercontents
 <file>`` reads a sound file into it. They run in the background, in the
-order sent, in the same queue of four as the buffer objects' work; the
-display then shows the whole buffer.
+order sent, through the same four places for background work as the buffer
+objects' work; the display then shows the whole buffer. An edit that finds
+them all taken waits in the ``~waveform``, up to 64, and moves on at a later
+block; one sent while 64 are waiting is dropped, with a line in the log.
 
 Every parameter can also be sent as a message by its name. Messages are not
 saved with the patch: a reloaded ``~waveform`` uses its arguments.

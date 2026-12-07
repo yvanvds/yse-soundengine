@@ -132,7 +132,7 @@ bool dInfo::SetName(const char* text, std::size_t length) {
 BANG_IN(Bang) {
   (void)inlet;
   (void)thread;
-  Request();
+  Request("bang", 4);
 }
 
 // `bang` and `set [name]`, read in place: no copy, no allocation.
@@ -156,7 +156,7 @@ MESSAGES() {
   std::size_t begin = 0;
   const std::size_t n = word(begin);
   if (is(begin, n, "bang")) {
-    Request();
+    Request(text, length);
   } else if (is(begin, n, "set")) {
     std::size_t argBegin = 0;
     const std::size_t argLength = word(argBegin);
@@ -164,13 +164,14 @@ MESSAGES() {
   }
 }
 
-void dInfo::Request() {
+void dInfo::Request(const char* text, std::size_t textLength) {
   if (name[0] == '\0') return;
   fileScheduler* io = FileIO();
   if (io == nullptr) return;
   infoTask task;
   std::memcpy(task.name, name, sizeof(task.name));
-  io->RequestTask(this, 0, &dInfo::RunTask, &task, sizeof(task));
+  (void)SettleFileRequest(*io, io->OfferTask(this, 0, &dInfo::RunTask, &task, sizeof(task)), notice,
+                          "~info", text, textLength);
 }
 
 // ─── the background half ──────────────────────────────────────────────────────

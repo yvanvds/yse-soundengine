@@ -328,7 +328,8 @@ namespace YSE {
        *  The same claim, wait-free and allocation-free, but it says why it
        *  failed, and a full table is not counted in ``Dropped``: the request
        *  is not lost yet. A requester that does give up on one calls
-       *  ``CountDropped``. ``~buffer`` queues its messages this way.
+       *  ``CountDropped``. ``fileBacklog`` queues an object's messages
+       *  this way (issue #1377).
        */
       FILE_REQUEST OfferTask(pObject* target, int tag, fileTaskFunction task, const void* args,
                              std::size_t argBytes);
@@ -341,8 +342,8 @@ namespace YSE {
 
       /**
        *  @brief Count a request its object gave up on after the table had
-       *         no slot for it (issue #1374), in ``Dropped``: ``~buffer``'s
-       *         own queue was full too. Any thread; wait-free.
+       *         no slot for it (issue #1374), in ``Dropped``: its own queue
+       *         was full too, or it keeps no queue. Any thread; wait-free.
        */
       void CountDropped();
 

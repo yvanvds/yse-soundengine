@@ -7,9 +7,9 @@
 #include <string>
 #include <vector>
 #include "../pObject.h"
+#include "../io/fileBacklog.h"
 #include "../io/fileScheduler.h"
 #include "../../dsp/sampling/sampleBuffer.hpp"
-#include "../../utils/mpmcQueue.hpp"
 #include "bufferMessage.h"
 
 namespace YSE {
@@ -114,11 +114,11 @@ namespace YSE {
     }
 
     /** @brief Most messages that wait for a scheduler slot (issue #1374). */
-    static constexpr std::size_t BACKLOG_CAPACITY = 64;
+    static constexpr std::size_t BACKLOG_CAPACITY = FILE_BACKLOG_CAPACITY;
 
     /** @brief Messages waiting for a scheduler slot. Any thread; tests. */
     std::size_t Waiting() const {
-      return waiting.load(std::memory_order_acquire);
+      return backlog.Waiting();
     }
 
     /** @brief Messages lost because the wait queue was full, or refused by
@@ -154,7 +154,7 @@ namespace YSE {
     // finds no slot. The patcher's render thread only: the one consumer.
     void DrainBacklog();
     // Count a lost message, and log it at most once per log drain.
-    void ReportDrop(const char* text, std::size_t textLength, bool queueFull);
+    void ReportDrop(const char* text, std::size_t textLength, FILE_LOSS why);
 
     // The fileTaskFunction: background pool, never touches the object.
     static bool RunTask(char* args, std::size_t argBytes);
@@ -187,20 +187,12 @@ namespace YSE {
     std::atomic<std::uint64_t> failed{0};
 
     // Messages that found every scheduler slot taken (issue #1374), in the
-    // order sent. Any thread pushes; only the block poll pops.
-    YSE::mpmcQueue<bufferMessage> backlog{BACKLOG_CAPACITY};
-    // Messages in `backlog` plus `head`. Raised before the push and lowered
-    // after the slot is armed, so a sender that reads 0 knows nothing older
-    // is still waiting and may go straight to the scheduler.
-    std::atomic<std::size_t> waiting{0};
-    // The oldest waiting message, popped but not yet armed: the queue cannot
-    // put one back. The block poll's alone.
-    bufferMessage head;
-    bool hasHead = false;
+    // order sent. Any thread submits; only the block poll drains.
+    fileBacklog<bufferMessage> backlog{BACKLOG_CAPACITY};
 
     std::atomic<std::uint64_t> dropped{0};
-    // The RtLog tick of the last drop line, so a flood logs one per drain.
-    std::atomic<std::uint64_t> dropNoticeTick{0};
+    // One log line per drain for the lost ones (issue #1377).
+    fileLossNotice notice;
   };
 
 } // namespace PATCHER

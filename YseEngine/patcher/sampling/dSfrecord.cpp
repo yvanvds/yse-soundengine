@@ -274,7 +274,7 @@ void dSfrecord::Apply() {
 
 // ─── requests ─────────────────────────────────────────────────────────────────
 
-bool dSfrecord::Submit(sfTask& task, bool resolve) {
+bool dSfrecord::Submit(sfTask& task, bool resolve, const char* text, std::size_t textLength) {
   fileScheduler* io = FileIO();
   if (io == nullptr) {
     failed.fetch_add(1, std::memory_order_relaxed);
@@ -288,15 +288,18 @@ bool dSfrecord::Submit(sfTask& task, bool resolve) {
   // Bounded by the record's capacity: an unterminated name reads as
   // over-long, which the scheduler refuses.
   const std::size_t length = strnlen(task.name, sizeof(task.name));
-  const bool ok = resolve && length > 0
-                      ? io->RequestPathTask(this, tag, PA_WRITE, task.name, length,
-                                            &dSfrecord::RunPathTask, &task, sizeof(task))
-                      : io->RequestTask(this, tag, &dSfrecord::RunTask, &task, sizeof(task));
-  if (!ok) {
-    if (counted) inFlight.fetch_sub(1, std::memory_order_acq_rel);
-    if (counted) failed.fetch_add(1, std::memory_order_relaxed);
-  }
-  return ok;
+  const FILE_REQUEST outcome =
+      resolve && length > 0 ? io->OfferPathTask(this, tag, PA_WRITE, task.name, length,
+                                                &dSfrecord::RunPathTask, &task, sizeof(task))
+                            : io->OfferTask(this, tag, &dSfrecord::RunTask, &task, sizeof(task));
+  if (outcome == FILE_REQUEST::ARMED) return true;
+  // A WRITE is asked again by a later block while its flag is down: a full
+  // table loses nothing (issue #1377).
+  if (!counted) return false;
+  inFlight.fetch_sub(1, std::memory_order_acq_rel);
+  failed.fetch_add(1, std::memory_order_relaxed);
+  (void)SettleFileRequest(*io, outcome, notice, "~sfrecord", text, textLength);
+  return false;
 }
 
 void dSfrecord::Post(int what, float ms) {
@@ -357,7 +360,7 @@ bool dSfrecord::OpenFrom(const char* text, std::size_t length, std::size_t pos, 
   task.name[n] = '\0';
   task.sampleType = static_cast<std::uint8_t>(sampleType.load());
   task.byteSwap = byteSwap.load() != 0 ? 1 : 0;
-  return Submit(task, true);
+  return Submit(task, true, text, length);
 }
 
 // The word messages, on any thread. Read in place: nothing allocates.
@@ -475,7 +478,7 @@ CALC() {
   if (r.pending() && !drainQueued.exchange(true, std::memory_order_acq_rel)) {
     sfTask task;
     task.op = SF_OP::WRITE;
-    if (!Submit(task, false)) drainQueued.store(false, std::memory_order_release);
+    if (!Submit(task, false, nullptr, 0)) drainQueued.store(false, std::memory_order_release);
   }
 }
 

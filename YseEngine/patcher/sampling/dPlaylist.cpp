@@ -129,6 +129,7 @@ struct dPlaylist::plTask {
 #define className dPlaylist
 
 CONSTRUCT_DSP() {
+  backlog = std::make_unique<fileBacklog<plTask>>();
   loop = 0;
   speed = 1.f;
   timeStretch = 0;
@@ -264,29 +265,59 @@ PARM_PARSE() {
 
 // ─── requests ─────────────────────────────────────────────────────────────────
 
-bool dPlaylist::Submit(plTask& task, bool resolve) {
+// Only an appended file has a name, and it goes to the host's resolver first
+// (issue #1255).
+FILE_REQUEST dPlaylist::Offer(fileScheduler& io, plTask& task) {
+  const int tag = TAG_BASE + static_cast<int>(task.op);
+  // Bounded by the record's capacity: an unterminated name reads as
+  // over-long, which the scheduler refuses.
+  const std::size_t length = strnlen(task.name, sizeof(task.name));
+  return length > 0 ? io.OfferPathTask(this, tag, PA_READ, task.name, length,
+                                       &dPlaylist::RunPathTask, &task, sizeof(task))
+                    : io.OfferTask(this, tag, &dPlaylist::RunTask, &task, sizeof(task));
+}
+
+bool dPlaylist::Submit(plTask& task, const std::string& text) {
   fileScheduler* io = FileIO();
   if (io == nullptr) {
     failed.fetch_add(1, std::memory_order_relaxed);
     return false;
   }
   task.id = id;
-  const int tag = TAG_BASE + static_cast<int>(task.op);
-  // A transport request waits for this one: counted before it can complete.
-  const bool counted = task.op != PL_OP::RELEASE;
-  if (counted) inFlight.fetch_add(1, std::memory_order_acq_rel);
-  // Bounded by the record's capacity: an unterminated name reads as
-  // over-long, which the scheduler refuses.
-  const std::size_t length = strnlen(task.name, sizeof(task.name));
-  const bool ok = resolve && length > 0
-                      ? io->RequestPathTask(this, tag, PA_READ, task.name, length,
-                                            &dPlaylist::RunPathTask, &task, sizeof(task))
-                      : io->RequestTask(this, tag, &dPlaylist::RunTask, &task, sizeof(task));
-  if (!ok) {
-    if (counted) inFlight.fetch_sub(1, std::memory_order_acq_rel);
-    failed.fetch_add(1, std::memory_order_relaxed);
+  // A transport request waits for this one, also while it waits for a slot:
+  // counted before it can complete.
+  inFlight.fetch_add(1, std::memory_order_acq_rel);
+  FILE_LOSS why = FILE_LOSS::REFUSED;
+  switch (backlog->Submit(*io, task, [&](plTask& t) { return Offer(*io, t); })) {
+  case fileBacklog<plTask>::SUBMIT::ARMED:
+  case fileBacklog<plTask>::SUBMIT::WAITING:
+    return true;
+  case fileBacklog<plTask>::SUBMIT::REFUSED:
+    break;
+  case fileBacklog<plTask>::SUBMIT::LOST:
+    why = FILE_LOSS::QUEUE_FULL;
+    break;
   }
-  return ok;
+  inFlight.fetch_sub(1, std::memory_order_acq_rel);
+  failed.fetch_add(1, std::memory_order_relaxed);
+  notice.Report("~playlist", nullptr, 0, text.c_str(), text.size(), why);
+  return false;
+}
+
+bool dPlaylist::SubmitRelease(plTask& task) {
+  fileScheduler* io = FileIO();
+  if (io == nullptr) {
+    failed.fetch_add(1, std::memory_order_relaxed);
+    return false;
+  }
+  task.id = id;
+  const FILE_REQUEST outcome = Offer(*io, task);
+  if (outcome == FILE_REQUEST::REFUSED) failed.fetch_add(1, std::memory_order_relaxed);
+  return outcome == FILE_REQUEST::ARMED;
+}
+
+std::size_t dPlaylist::Waiting() const {
+  return backlog->Waiting();
 }
 
 void dPlaylist::Post(int what, int clip) {
@@ -373,24 +404,24 @@ MESSAGES() {
     NextToken(text, length, argEnd, b, e);
     float place = 0.f;
     if (sfcues::Number(text, b, e, place) && place >= 1.f) task.place = static_cast<int>(place);
-    Submit(task, true);
+    Submit(task, message);
   } else if (Is(text, begin, end, "remove")) {
     if (count < 1) return;
     plTask task;
     task.op = PL_OP::REMOVE;
     task.clip = static_cast<int>(numbers[0]);
-    Submit(task, false);
+    Submit(task, message);
   } else if (Is(text, begin, end, "clear")) {
     plTask task;
     task.op = PL_OP::CLEAR;
-    Submit(task, false);
+    Submit(task, message);
   } else if (Is(text, begin, end, "move")) {
     if (count < 2) return;
     plTask task;
     task.op = PL_OP::MOVE;
     task.clip = static_cast<int>(numbers[0]);
     task.place = static_cast<int>(numbers[1]);
-    Submit(task, false);
+    Submit(task, message);
   } else if (Is(text, begin, end, "selection") || Is(text, begin, end, "selectionms")) {
     if (count < 1) return;
     plTask task;
@@ -405,7 +436,7 @@ MESSAGES() {
       task.start = count == 3 ? numbers[1] : numbers[0];
       task.end = count == 3 ? numbers[2] : numbers[1];
     }
-    Submit(task, false);
+    Submit(task, message);
   } else if (Is(text, begin, end, "setclip")) {
     if (count < 1) return;
     std::size_t clipBegin = 0;
@@ -435,7 +466,7 @@ MESSAGES() {
       }
       task.value = v;
     }
-    Submit(task, false);
+    Submit(task, message);
   } else if (Is(text, begin, end, "next")) {
     Post(REQUEST_NEXT);
   } else if (Is(text, begin, end, "pause")) {
@@ -469,6 +500,21 @@ MESSAGES() {
 // ─── the block ────────────────────────────────────────────────────────────────
 
 CALC() {
+  // The block poll (WantsBlockPoll), after the file results have freed their
+  // slots: move the waiting messages on (issue #1377), the queue's one
+  // consumer. The render is told T_DSP.
+  if (thread == YSE::T_GUI) {
+    fileScheduler* io = FileIO();
+    if (io == nullptr || backlog->Waiting() == 0) return;
+    backlog->Drain([&](plTask& t) { return Offer(*io, t); },
+                   [&](plTask&) {
+                     inFlight.fetch_sub(1, std::memory_order_acq_rel);
+                     failed.fetch_add(1, std::memory_order_relaxed);
+                     notice.Report("~playlist", nullptr, 0, nullptr, 0, FILE_LOSS::REFUSED);
+                   });
+    return;
+  }
+
   filePlaylist& p = *list;
   p.loop(loop.load() != 0)
       .speed(speed.load())
@@ -522,7 +568,7 @@ CALC() {
   if (p.releasePending() && !releaseQueued.exchange(true, std::memory_order_acq_rel)) {
     plTask task;
     task.op = PL_OP::RELEASE;
-    if (!Submit(task, false)) releaseQueued.store(false, std::memory_order_release);
+    if (!SubmitRelease(task)) releaseQueued.store(false, std::memory_order_release);
   }
 }
 

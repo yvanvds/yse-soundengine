@@ -237,7 +237,7 @@ void dSfizz::LoadArgumentFile() {
 
 // ─── requests ─────────────────────────────────────────────────────────────────
 
-bool dSfizz::Submit(sfTask& task, bool resolve) {
+bool dSfizz::Submit(sfTask& task, bool resolve, const char* text, std::size_t textLength) {
   fileScheduler* io = FileIO();
   if (io == nullptr) {
     failed.fetch_add(1, std::memory_order_relaxed);
@@ -251,15 +251,18 @@ bool dSfizz::Submit(sfTask& task, bool resolve) {
   // Bounded by the record's capacity: an unterminated name reads as
   // over-long, which the scheduler refuses.
   const std::size_t length = strnlen(task.name, sizeof(task.name));
-  const bool ok = resolve && length > 0
-                      ? io->RequestPathTask(this, tag, PA_READ, task.name, length,
-                                            &dSfizz::RunPathTask, &task, sizeof(task))
-                      : io->RequestTask(this, tag, &dSfizz::RunTask, &task, sizeof(task));
-  if (!ok && counted) {
-    inFlight.fetch_sub(1, std::memory_order_acq_rel);
-    failed.fetch_add(1, std::memory_order_relaxed);
-  }
-  return ok;
+  const FILE_REQUEST outcome =
+      resolve && length > 0 ? io->OfferPathTask(this, tag, PA_READ, task.name, length,
+                                                &dSfizz::RunPathTask, &task, sizeof(task))
+                            : io->OfferTask(this, tag, &dSfizz::RunTask, &task, sizeof(task));
+  if (outcome == FILE_REQUEST::ARMED) return true;
+  // COLLECT is asked again by a later block while its flag is down: a full
+  // table loses nothing (issue #1377).
+  if (!counted) return false;
+  inFlight.fetch_sub(1, std::memory_order_acq_rel);
+  failed.fetch_add(1, std::memory_order_relaxed);
+  (void)SettleFileRequest(*io, outcome, notice, "~sfizz", text, textLength);
+  return false;
 }
 
 bool dSfizz::FileTask(int op, const char* text, std::size_t length, std::size_t pos) {
@@ -277,7 +280,7 @@ bool dSfizz::FileTask(int op, const char* text, std::size_t length, std::size_t 
   }
   std::memcpy(task.name, text + begin, n);
   task.name[n] = '\0';
-  return Submit(task, true);
+  return Submit(task, true, text, length);
 }
 
 void dSfizz::Push(const noteEvent& event) {
@@ -421,7 +424,7 @@ MESSAGES() {
   if (Is(text, begin, end, "readagain")) {
     sfTask task;
     task.op = SF_OP::READAGAIN;
-    Submit(task, false);
+    Submit(task, false, text, length);
     return;
   }
   if (Is(text, begin, end, "midievent")) {
@@ -446,7 +449,7 @@ MESSAGES() {
     sfTask task;
     task.op = SF_OP::VOICES;
     task.count = count;
-    Submit(task, false);
+    Submit(task, false, text, length);
   } else if (Is(text, begin, end, "volume")) {
     volume = number;
   } else if (Is(text, begin, end, "base")) {
@@ -497,7 +500,7 @@ CALC() {
   if (s.collectPending() && !collectQueued.exchange(true, std::memory_order_acq_rel)) {
     sfTask task;
     task.op = SF_OP::COLLECT;
-    if (!Submit(task, false)) collectQueued.store(false, std::memory_order_release);
+    if (!Submit(task, false, nullptr, 0)) collectQueued.store(false, std::memory_order_release);
   }
 }
 

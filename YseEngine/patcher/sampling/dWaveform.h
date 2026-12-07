@@ -5,6 +5,7 @@
 #include <memory>
 #include <string>
 #include "../pObject.h"
+#include "../io/fileBacklog.h"
 #include "../io/fileScheduler.h"
 #include "../../dsp/sampling/sampleBuffer.hpp"
 #include "../../dsp/sampling/waveformView.hpp"
@@ -67,7 +68,12 @@ namespace YSE {
      *  ``replacebuffercontents`` change the buffer's storage, which
      *  allocates, so they are tasks on the patcher's ``fileScheduler``, as
      *  ``~buffer``'s messages are: they find the buffer by id and run in
-     *  order in the background. ``name`` and ``set`` rebind through a
+     *  order in the background. One that finds every scheduler slot taken
+     *  waits in the object, as ``~buffer``'s messages do (issues #1374,
+     *  #1377): up to ``FILE_BACKLOG_CAPACITY``, in order, moved on by the
+     *  block poll. Only one past those is lost, counted in
+     *  ``EditsDropped()`` and the scheduler's ``Dropped()``, and logged.
+     *  ``name`` and ``set`` rebind through a
      *  ``bufferBinding`` (#1256); the binding is taken by the next message,
      *  or by the block that delivers the rebind. A rebind is not saved.
      *
@@ -89,7 +95,7 @@ namespace YSE {
      */
     PATCHER_CLASS(dWaveform, YSE::OBJ::D_WAVEFORM)
     _NO_MESSAGES
-    _NO_CALCULATE
+    _DO_CALCULATE
 
     _PARM_PARSE
 
@@ -103,8 +109,30 @@ namespace YSE {
     unsigned int GetGuiValueCount() const override;
     std::string GetGuiValueAt(unsigned int index) override;
 
+    ~dWaveform() override;
+    dWaveform(const dWaveform&) = delete;
+    dWaveform& operator=(const dWaveform&) = delete;
+    dWaveform(dWaveform&&) = delete;
+    dWaveform& operator=(dWaveform&&) = delete;
+
     void SetParent(pObject* newParent) override;
     void DeliverFileResult(const fileResult& result, YSE::THREAD thread) override;
+
+    /** @brief Yes: the poll moves waiting edits into the slots the file
+     *         results have freed (issue #1377). */
+    bool WantsBlockPoll() const override {
+      return true;
+    }
+
+    /** @brief Edits waiting for a scheduler slot (issue #1377). Any thread;
+     *         tests. */
+    std::size_t Waiting() const;
+
+    /** @brief Edits lost: refused by the scheduler, or past a full wait
+     *         queue (issue #1377). Diagnostics and tests. */
+    std::uint64_t EditsDropped() const {
+      return editsDropped.load(std::memory_order_relaxed);
+    }
 
     /** @brief The cells of the GUI value. */
     static constexpr unsigned int CELLS = 18;
@@ -142,7 +170,11 @@ namespace YSE {
     void Publish();
     // Words to any inlet: one message.
     void Message(const std::string& text, YSE::THREAD thread);
-    bool Submit(editTask& task);
+    // Send `task` to the scheduler, or queue it behind the edits already
+    // waiting (issue #1377). `text` names it in a loss's log line. Any
+    // thread, no allocation.
+    bool Submit(editTask& task, const std::string& text);
+    FILE_REQUEST Offer(fileScheduler& io, editTask& task);
     static bool RunTask(char* args, std::size_t argBytes);
     static bool RunPathTask(char* args, std::size_t argBytes, const char* path);
 
@@ -179,6 +211,12 @@ namespace YSE {
     std::atomic<bool> busy{false};
     std::atomic<unsigned int> dropped{0};
     std::atomic<unsigned int> failed{0};
+
+    // Edits that found every scheduler slot taken (issue #1377): any thread
+    // submits, the block poll drains.
+    std::unique_ptr<fileBacklog<editTask>> backlog;
+    std::atomic<std::uint64_t> editsDropped{0};
+    fileLossNotice notice;
   };
 
 } // namespace PATCHER

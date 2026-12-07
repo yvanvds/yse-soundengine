@@ -82,9 +82,20 @@ struct dPolybuffer::polyTask {
   char reply[REPLY_CAPACITY] = {};
 };
 
+// A message waiting for a scheduler slot (issue #1377): the head alone, the
+// reply being the task's to write.
+struct dPolybuffer::waitingTask {
+  polyTask::header head;
+  std::int32_t tag = TAG_MESSAGE;
+  PATH_ACCESS access = PA_READ;
+  std::uint8_t path = 0; // the head's text is a file for the resolver
+};
+
 CONSTRUCT_DSP() {
   request = std::make_unique<polyTask>();
   restoreRequest = std::make_unique<polyTask>();
+  backlog = std::make_unique<fileBacklog<waitingTask>>();
+  drainRequest = std::make_unique<polyTask>();
   line.reserve(REPLY_CAPACITY);
 
   // in 0: the collection's messages
@@ -168,17 +179,65 @@ void dPolybuffer::SetParent(pObject* newParent) {
 
 // ─── messages ─────────────────────────────────────────────────────────────────
 
-bool dPolybuffer::Submit(polyTask& task, int tag, const char* path, PATH_ACCESS access) {
+FILE_REQUEST dPolybuffer::Offer(fileScheduler& io, polyTask& slot, const waitingTask& waiting) {
+  slot.head = waiting.head;
+  slot.head.setId = setId;
+  if (waiting.path != 0) {
+    const char* path = slot.head.message.text;
+    return io.OfferPathTask(this, waiting.tag, waiting.access, path,
+                            strnlen(path, fileScheduler::PATH_CAPACITY), &dPolybuffer::RunPathTask,
+                            &slot, sizeof(slot));
+  }
+  return io.OfferTask(this, waiting.tag, &dPolybuffer::RunTask, &slot, sizeof(slot));
+}
+
+bool dPolybuffer::Submit(polyTask& task, int tag, bool path, PATH_ACCESS access, const char* text,
+                         std::size_t textLength) {
   fileScheduler* io = FileIO();
   if (io == nullptr) return false;
-  task.head.setId = setId;
-  const bool sent = path != nullptr
-                        ? io->RequestPathTask(this, tag, access, path,
-                                              strnlen(path, fileScheduler::PATH_CAPACITY),
-                                              &dPolybuffer::RunPathTask, &task, sizeof(task))
-                        : io->RequestTask(this, tag, &dPolybuffer::RunTask, &task, sizeof(task));
-  if (!sent) dropped.fetch_add(1, std::memory_order_relaxed);
-  return sent;
+  waitingTask waiting;
+  waiting.head = task.head;
+  waiting.tag = tag;
+  waiting.access = access;
+  waiting.path = path ? 1 : 0;
+  FILE_LOSS why = FILE_LOSS::REFUSED;
+  switch (backlog->Submit(*io, waiting, [&](waitingTask& w) { return Offer(*io, task, w); })) {
+  case fileBacklog<waitingTask>::SUBMIT::ARMED:
+  case fileBacklog<waitingTask>::SUBMIT::WAITING:
+    return true;
+  case fileBacklog<waitingTask>::SUBMIT::REFUSED:
+    break;
+  case fileBacklog<waitingTask>::SUBMIT::LOST:
+    why = FILE_LOSS::QUEUE_FULL;
+    break;
+  }
+  dropped.fetch_add(1, std::memory_order_relaxed);
+  notice.Report("~polybuffer", setName.c_str(), setName.size(), text, textLength, why);
+  return false;
+}
+
+std::size_t dPolybuffer::Waiting() const {
+  return backlog->Waiting();
+}
+
+// The block poll (WantsBlockPoll), after the file results have freed their
+// slots: the one consumer of the wait queue (issue #1377). The render and a
+// T_DSP message reach this too; they leave the queue to the poll.
+CALC() {
+  if (thread != YSE::T_GUI || backlog->Waiting() == 0) return;
+  fileScheduler* io = FileIO();
+  if (io == nullptr) return;
+  backlog->Drain([&](waitingTask& w) { return Offer(*io, *drainRequest, w); },
+                 [&](waitingTask& w) {
+                   dropped.fetch_add(1, std::memory_order_relaxed);
+                   notice.Report("~polybuffer", setName.c_str(), setName.size(), nullptr, 0,
+                                 FILE_LOSS::REFUSED);
+                   // An embedded file that will not load: on to the next.
+                   if (w.tag == TAG_RESTORE) {
+                     failed.fetch_add(1, std::memory_order_relaxed);
+                     if (!ContinueRestore()) outputs[1].SendBang(thread);
+                   }
+                 });
 }
 
 // Every message becomes one task, built in the object's own record: nothing is
@@ -226,7 +285,7 @@ MESSAGES() {
     // Without a name Max opens a dialog, which is the host's.
     if (!takeName()) return;
     task.head.op = POLY_OP::APPEND;
-    Submit(task, TAG_MESSAGE, text, PA_READ);
+    Submit(task, TAG_MESSAGE, true, PA_READ, message.c_str(), message.size());
   } else if (word("appendempty")) {
     float ms = 0.f;
     float channels = 1.f;
@@ -234,15 +293,15 @@ MESSAGES() {
     task.head.op = POLY_OP::APPEND_EMPTY;
     task.head.ms = ms > 0.f ? ms : 0.f;
     task.head.channels = channels >= 1.f ? static_cast<std::int32_t>(channels) : 1;
-    Submit(task, TAG_MESSAGE, nullptr, PA_READ);
+    Submit(task, TAG_MESSAGE, false, PA_READ, message.c_str(), message.size());
   } else if (word("readfolder") || word("writetofolder")) {
     if (!takeName()) return;
     const bool write = word("writetofolder");
     task.head.op = write ? POLY_OP::WRITE_FOLDER : POLY_OP::READ_FOLDER;
-    Submit(task, TAG_MESSAGE, text, write ? PA_WRITE : PA_READ);
+    Submit(task, TAG_MESSAGE, true, write ? PA_WRITE : PA_READ, message.c_str(), message.size());
   } else if (word("clear")) {
     task.head.op = POLY_OP::CLEAR;
-    Submit(task, TAG_MESSAGE, nullptr, PA_READ);
+    Submit(task, TAG_MESSAGE, false, PA_READ, message.c_str(), message.size());
   } else if (word("send")) {
     float index = 0.f;
     if (!takeNumber(index) || index < 0.f) return;
@@ -254,9 +313,10 @@ MESSAGES() {
     task.head.op = POLY_OP::SEND;
     task.head.index = static_cast<std::uint32_t>(index);
     if (BufferMessageOpensFile(task.head.message)) {
-      Submit(task, TAG_MESSAGE, text, BufferMessageAccess(task.head.message));
+      Submit(task, TAG_MESSAGE, true, BufferMessageAccess(task.head.message), message.c_str(),
+             message.size());
     } else {
-      Submit(task, TAG_MESSAGE, nullptr, PA_READ);
+      Submit(task, TAG_MESSAGE, false, PA_READ, message.c_str(), message.size());
     }
   } else if (word("dump") || word("getbufferlist") || word("getcount") || word("getshortname") ||
              word("getsize")) {
@@ -266,7 +326,7 @@ MESSAGES() {
     if (word("getshortname")) op = POLY_OP::SHORT_NAMES;
     if (word("getsize")) op = POLY_OP::SIZE;
     task.head.op = op;
-    Submit(task, TAG_MESSAGE, nullptr, PA_READ);
+    Submit(task, TAG_MESSAGE, false, PA_READ, message.c_str(), message.size());
   }
   // open, wclose, mouse, drag and anything else: nothing.
 }
@@ -346,7 +406,7 @@ bool dPolybuffer::ContinueRestore() {
       continue;
     }
     std::memcpy(task.head.message.text, next.path.c_str(), next.path.size() + 1);
-    if (Submit(task, TAG_RESTORE, task.head.message.text, PA_READ)) return true;
+    if (Submit(task, TAG_RESTORE, true, PA_READ, next.path.c_str(), next.path.size())) return true;
     failed.fetch_add(1, std::memory_order_relaxed);
   }
   return false;

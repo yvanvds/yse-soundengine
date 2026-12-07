@@ -76,7 +76,7 @@ namespace {
     return *instance;
   }
 
-  bool Submit(pObject& owner, std::uint64_t box, bindingTask& task);
+  FILE_REQUEST Offer(fileScheduler& io, pObject& owner, std::uint64_t box, bindingTask& task);
 
   // The fileTaskFunction: background pool, never touches the object.
   bool RunTask(char* args, std::size_t argBytes) {
@@ -107,11 +107,9 @@ namespace {
     return true;
   }
 
-  bool Submit(pObject& owner, std::uint64_t box, bindingTask& task) {
-    fileScheduler* io = owner.FileIO();
-    if (io == nullptr) return false;
+  FILE_REQUEST Offer(fileScheduler& io, pObject& owner, std::uint64_t box, bindingTask& task) {
     task.box = box;
-    return io->RequestTask(&owner, BUFFER_BINDING_TAG, &RunTask, &task, sizeof(task));
+    return io.OfferTask(&owner, BUFFER_BINDING_TAG, &RunTask, &task, sizeof(task));
   }
 } // namespace
 
@@ -159,13 +157,23 @@ bool bufferBindingCore::ReleasePending() const {
 }
 
 bool bufferBindingCore::Request(pObject& owner, const char* name, std::size_t length) {
+  return Ask(owner, name, length, name, length);
+}
+
+bool bufferBindingCore::Ask(pObject& owner, const char* name, std::size_t length, const char* text,
+                            std::size_t textLength) {
   // The record lives on the stack and the scheduler copies it into a slot it
   // already owns: no allocation on the sending thread.
   bindingTask task;
   if (length >= sizeof(task.name)) return false;
   if (length > 0) std::memcpy(task.name, name, length);
   task.name[length] = '\0';
-  return Submit(owner, box->id, task);
+  fileScheduler* io = owner.FileIO();
+  if (io == nullptr) return false;
+  // A later bind supersedes a lost one, so it does not wait; it is counted
+  // and logged (issue #1377).
+  return SettleFileRequest(*io, Offer(*io, owner, box->id, task), notice, owner.Type(), text,
+                           textLength);
 }
 
 bool bufferBindingCore::RequestSet(pObject& owner, const std::string& message, bool& isSet) {
@@ -185,7 +193,7 @@ bool bufferBindingCore::RequestSet(pObject& owner, const std::string& message, b
   const std::size_t nameBegin = at;
   while (at < length && !IsSelectorSeparator(text[at]))
     at++;
-  return Request(owner, text + nameBegin, at - nameBegin);
+  return Ask(owner, text + nameBegin, at - nameBegin, text, length);
 }
 
 // The taking thread: wait-free. Takes a waiting binding only while the
@@ -209,7 +217,10 @@ bool bufferBindingCore::Take(pObject& owner) {
       !b.releaseQueued.exchange(true, std::memory_order_acq_rel)) {
     bindingTask release;
     release.op = BINDING_OP::RELEASE;
-    if (!Submit(owner, b.id, release)) b.releaseQueued.store(false, std::memory_order_release);
+    // A full table loses nothing: the next Take() asks again (issue #1377).
+    fileScheduler* io = owner.FileIO();
+    if (io == nullptr || Offer(*io, owner, b.id, release) != FILE_REQUEST::ARMED)
+      b.releaseQueued.store(false, std::memory_order_release);
   }
   return swapped;
 }

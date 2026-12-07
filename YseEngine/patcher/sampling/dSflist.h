@@ -6,6 +6,7 @@
 #include <memory>
 #include <string>
 #include "../pObject.h"
+#include "../io/fileBacklog.h"
 #include "../io/fileScheduler.h"
 #include "../../dsp/sampling/fileStreamPlayer.hpp"
 
@@ -35,16 +36,28 @@ namespace YSE {
      *  finds the table by name. Without a name there is nothing for an
      *  ``~sfplay`` to find, and the messages do nothing.
      *
+     *  A message that finds every scheduler slot taken (a message box of
+     *  ``preload`` lines) waits in the object, as ``~buffer``'s do (issues
+     *  #1374, #1377): up to ``FILE_BACKLOG_CAPACITY``, in order, moved on by
+     *  the block poll. Only one past those is lost, counted in
+     *  ``FailedTasks()`` and the scheduler's ``Dropped()``, and logged.
+     *
      *  **Saving.** The arguments are saved; with ``embed 1`` the cues and
      *  the open file too, and loading defines them again in a table that
      *  has none yet.
      */
     PATCHER_CLASS(dSflist, YSE::OBJ::D_SFLIST)
     _DO_MESSAGES
-    _NO_CALCULATE
+    _DO_CALCULATE
 
     _PARM_CLEAR
     _PARM_PARSE
+
+    ~dSflist() override;
+    dSflist(const dSflist&) = delete;
+    dSflist& operator=(const dSflist&) = delete;
+    dSflist(dSflist&&) = delete;
+    dSflist& operator=(dSflist&&) = delete;
 
     void SetParent(pObject* newParent) override;
     void DeliverFileResult(const fileResult& result, YSE::THREAD thread) override;
@@ -56,17 +69,31 @@ namespace YSE {
       return table;
     }
 
-    /** @brief Requests refused, or whose file could not be opened.
+    /** @brief Requests refused or lost, or whose file could not be opened.
      *         Diagnostics and tests. */
     std::uint64_t FailedTasks() const {
       return failed.load(std::memory_order_relaxed);
+    }
+
+    /** @brief Messages waiting for a scheduler slot (issue #1377). Any
+     *         thread; tests. */
+    std::size_t Waiting() const;
+
+    /** @brief Yes: the poll moves waiting messages into the slots the file
+     *         results have freed (issue #1377). */
+    bool WantsBlockPoll() const override {
+      return true;
     }
 
   private:
     struct listTask;
     static bool RunTask(char* args, std::size_t argBytes);
     static bool RunPathTask(char* args, std::size_t argBytes, const char* path);
-    bool Submit(listTask& task, bool resolve);
+    // Send `task` to the scheduler, or queue it behind the messages already
+    // waiting (issue #1377). `text` names it in a loss's log line. Any
+    // thread, no allocation.
+    bool Submit(listTask& task, const std::string& text);
+    FILE_REQUEST Offer(fileScheduler& io, listTask& task);
 
     std::string tableName; // argument
     int bufferSize = 0; // argument, without effect
@@ -74,6 +101,9 @@ namespace YSE {
     std::shared_ptr<DSP::fileStreamCues> table;
     aInt embed;
     std::atomic<std::uint64_t> failed{0};
+    // Messages that found every slot taken (issue #1377).
+    std::unique_ptr<fileBacklog<listTask>> backlog;
+    fileLossNotice notice;
   };
 
 } // namespace PATCHER

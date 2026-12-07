@@ -6,6 +6,7 @@
 #include <cstdint>
 #include <memory>
 #include "../pObject.h"
+#include "../io/fileBacklog.h"
 #include "../io/fileScheduler.h"
 #include "../../dsp/sampling/fileRecorder.hpp"
 
@@ -93,7 +94,10 @@ namespace YSE {
 
     void ShapePorts();
     void Apply();
-    bool Submit(sfTask& task, bool resolve);
+    // Hand `task` to the scheduler; an `open` lost to a full table is
+    // counted and logged, naming `text` (issue #1377). Any thread, no
+    // allocation.
+    bool Submit(sfTask& task, bool resolve, const char* text, std::size_t textLength);
     void Post(int what, float ms = 0.f);
     // `open` / `start`: the file (and type, and channels) after the word
     // ending at `pos`. False without a file.
@@ -127,6 +131,7 @@ namespace YSE {
     std::atomic<int> inFlight{0};
     std::atomic<bool> drainQueued{false};
     std::atomic<std::uint64_t> failed{0};
+    fileLossNotice notice; // a lost request's log line (issue #1377)
     std::uint64_t lastDropped = 0; // the audio thread's
   };
 

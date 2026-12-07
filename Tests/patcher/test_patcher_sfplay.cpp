@@ -951,4 +951,58 @@ TEST_SUITE("patcher") {
     }
     CHECK(r.p.FileIO()->Dropped() < 100);
   }
+
+  // ─── more messages than the patcher has file slots (issue #1377) ──────────
+
+  TEST_CASE("~sfplay: a message box of preloads longer than the four file slots loses none, "
+            "and a cue waits for them (#1377)") {
+    TempFolder dir("yse_sfplay_burst_1377");
+    WriteRamp(dir / "a.wav", 3000);
+    Rig r("");
+    r.Message("open " + (dir / "a.wav"));
+    for (int cue = 2; cue <= 9; ++cue)
+      r.Message("preload " + std::to_string(cue) + " " + std::to_string(cue * 100));
+    CHECK(r.sf->Waiting() == 5);
+    r.Cue(9); // waits for every file task, the waiting ones too
+    YSE::PATCHER::fileScheduler* io = r.p.FileIO();
+    REQUIRE(io != nullptr);
+    for (int i = 0; i < 100 && (r.sf->Waiting() > 0 || io->PendingCount() > 0); ++i)
+      r.Settle();
+    CHECK(r.sf->Waiting() == 0);
+    for (int cue = 2; cue <= 9; ++cue)
+      CHECK(r.sf->Player().hasCue(cue));
+    CHECK(r.sf->FailedTasks() == 0);
+    CHECK(io->Dropped() == 0);
+    // Cue 9 plays: had the cue not waited for its preload, nothing would.
+    CHECK(r.sf->Player().playing());
+    CHECK(r.Block()[0] > Ramp(900));
+  }
+
+  TEST_CASE("~sflist: a message box of preloads longer than the four file slots loses none "
+            "(#1377)") {
+    TempFolder dir("yse_sflist_burst_1377");
+    WriteRamp(dir / "a.wav", 3000);
+    Rig r("burst_1377");
+    YSE::pHandle* lh = r.p.CreateObject(YSE::OBJ::D_SFLIST, "burst_1377");
+    REQUIRE(lh != nullptr);
+    auto* list = static_cast<dSflist*>(r.p.GetObjectFromID(lh->GetID()));
+    lh->SetListData(0, "open " + (dir / "a.wav"));
+    for (int cue = 2; cue <= 9; ++cue)
+      lh->SetListData(0, "preload " + std::to_string(cue) + " " + std::to_string(cue * 100));
+    lh->SetListData(0, "clear 4");
+    CHECK(list->Waiting() == 6);
+    YSE::PATCHER::fileScheduler* io = r.p.FileIO();
+    REQUIRE(io != nullptr);
+    for (int i = 0; i < 100 && (list->Waiting() > 0 || io->PendingCount() > 0); ++i)
+      r.Settle();
+    CHECK(list->Waiting() == 0);
+    CHECK(list->FailedTasks() == 0);
+    CHECK(io->Dropped() == 0);
+    // The clear came last.
+    CHECK(list->Cues()->count() == 7);
+    r.Settle();
+    r.Settle();
+    for (int cue = 2; cue <= 9; ++cue)
+      CHECK(r.sf->Player().hasCue(cue) == (cue != 4));
+  }
 }
