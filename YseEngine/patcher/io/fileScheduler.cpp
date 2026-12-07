@@ -209,9 +209,10 @@ void fileScheduler::fileJob::run() {
   owner->RunSlot(*slot);
 }
 
-bool fileScheduler::Arm(pObject* target, int tag, FILE_OP op, const char* path,
-                        std::size_t pathLength, const char* bytes, std::size_t byteCount,
-                        fileTaskFunction task, filePathTaskFunction pathTask, PATH_ACCESS access) {
+FILE_REQUEST fileScheduler::Arm(pObject* target, int tag, FILE_OP op, const char* path,
+                                std::size_t pathLength, const char* bytes, std::size_t byteCount,
+                                fileTaskFunction task, filePathTaskFunction pathTask,
+                                PATH_ACCESS access) {
   // A task carries its own arguments and needs no path (issue #1039), unless
   // it opens a file by name (issue #1255).
   const bool pathRequired = op != FILE_OP::TASK || pathTask != nullptr;
@@ -219,14 +220,14 @@ bool fileScheduler::Arm(pObject* target, int tag, FILE_OP op, const char* path,
       (pathRequired && (path == nullptr || pathLength == 0)) ||
       (op == FILE_OP::TASK && task == nullptr && pathTask == nullptr)) {
     dropped_.fetch_add(1, std::memory_order_relaxed);
-    return false;
+    return FILE_REQUEST::REFUSED;
   }
   const bool carriesBytes = op != FILE_OP::READ;
   if (carriesBytes && (byteCount > BYTES_CAPACITY || (byteCount > 0 && bytes == nullptr))) {
     // Refused rather than truncated: half a collection is a different
     // collection, and the caller cannot tell a clipped file from a saved one.
     dropped_.fetch_add(1, std::memory_order_relaxed);
-    return false;
+    return FILE_REQUEST::REFUSED;
   }
 
   // One CAS attempt per slot, CAPACITY slots: a bounded, lock-free walk. A
@@ -283,38 +284,62 @@ bool fileScheduler::Arm(pObject* target, int tag, FILE_OP op, const char* path,
       e.state.compare_exchange_strong(armed, STATE_COMPLETE, std::memory_order_acq_rel,
                                       std::memory_order_relaxed);
     }
-    return true;
+    return FILE_REQUEST::ARMED;
   }
 
-  dropped_.fetch_add(1, std::memory_order_relaxed);
-  return false;
+  // Every slot is taken. Not counted here: an offer keeps the request and
+  // tries again (issue #1374), and only the Request* fronts lose it.
+  return FILE_REQUEST::FULL;
+}
+
+bool fileScheduler::Counted(FILE_REQUEST outcome) {
+  // A Request* caller does not keep what the table turned away, so a full
+  // table loses the request and counts as a refusal.
+  if (outcome == FILE_REQUEST::FULL) dropped_.fetch_add(1, std::memory_order_relaxed);
+  return outcome == FILE_REQUEST::ARMED;
 }
 
 bool fileScheduler::RequestRead(pObject* target, int tag, const char* path,
                                 std::size_t pathLength) {
-  return Arm(target, tag, FILE_OP::READ, path, pathLength, nullptr, 0);
+  return Counted(Arm(target, tag, FILE_OP::READ, path, pathLength, nullptr, 0));
 }
 
 bool fileScheduler::RequestWrite(pObject* target, int tag, const char* path, std::size_t pathLength,
                                  const char* bytes, std::size_t byteCount) {
-  return Arm(target, tag, FILE_OP::WRITE, path, pathLength, bytes, byteCount);
+  return Counted(Arm(target, tag, FILE_OP::WRITE, path, pathLength, bytes, byteCount));
 }
 
 bool fileScheduler::RequestTask(pObject* target, int tag, fileTaskFunction task, const void* args,
                                 std::size_t argBytes) {
-  return Arm(target, tag, FILE_OP::TASK, nullptr, 0, static_cast<const char*>(args), argBytes,
-             task);
+  return Counted(OfferTask(target, tag, task, args, argBytes));
 }
 
 bool fileScheduler::RequestPathTask(pObject* target, int tag, PATH_ACCESS access, const char* path,
                                     std::size_t pathLength, filePathTaskFunction task,
                                     const void* args, std::size_t argBytes) {
+  return Counted(OfferPathTask(target, tag, access, path, pathLength, task, args, argBytes));
+}
+
+FILE_REQUEST fileScheduler::OfferTask(pObject* target, int tag, fileTaskFunction task,
+                                      const void* args, std::size_t argBytes) {
+  return Arm(target, tag, FILE_OP::TASK, nullptr, 0, static_cast<const char*>(args), argBytes,
+             task);
+}
+
+FILE_REQUEST fileScheduler::OfferPathTask(pObject* target, int tag, PATH_ACCESS access,
+                                          const char* path, std::size_t pathLength,
+                                          filePathTaskFunction task, const void* args,
+                                          std::size_t argBytes) {
   if (task == nullptr) {
     dropped_.fetch_add(1, std::memory_order_relaxed);
-    return false;
+    return FILE_REQUEST::REFUSED;
   }
   return Arm(target, tag, FILE_OP::TASK, path, pathLength, static_cast<const char*>(args), argBytes,
              nullptr, task, access);
+}
+
+void fileScheduler::CountDropped() {
+  dropped_.fetch_add(1, std::memory_order_relaxed);
 }
 
 void fileScheduler::RunSlot(Entry& e) {

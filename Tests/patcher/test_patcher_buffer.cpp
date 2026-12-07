@@ -6,6 +6,7 @@
 // name.
 
 #include <doctest/doctest.h>
+#include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <filesystem>
@@ -16,6 +17,8 @@
 #include <vector>
 #include "dsp/sampling/sampleBuffer.hpp"
 #include "headers/constants.hpp"
+#include "implementations/logImplementation.h"
+#include "internal/rtLogQueue.h"
 #include "patcher/io/fileScheduler.h"
 #include "patcher/pHandle.hpp"
 #include "patcher/pObjectList.hpp"
@@ -24,6 +27,7 @@
 #include "patcher/patcherImplementation.h"
 #include "patcher/sampling/dBuffer.h"
 #include "support/alloc_probe.hpp"
+#include "support/log_sink_mutex.hpp"
 #include "support/scoped_cwd.hpp"
 #include "support/work_file.hpp"
 #include "sinks.hpp"
@@ -88,6 +92,17 @@ namespace {
       p.Calculate(YSE::T_DSP);
     }
 
+    // Until nothing is in a slot or waiting in the object (issue #1374): a
+    // message that waited is armed by one block and delivered by the next.
+    void SettleAll() {
+      YSE::PATCHER::fileScheduler* io = p.FileIO();
+      REQUIRE(io != nullptr);
+      for (int i = 0; i < 100 && (buffer->Waiting() > 0 || io->PendingCount() > 0); ++i)
+        Settle();
+      REQUIRE(buffer->Waiting() == 0);
+      REQUIRE(io->PendingCount() == 0);
+    }
+
     // A query's answer, as sent out of outlet 1.
     std::string Ask(const std::string& query) {
       info.gotList = false;
@@ -116,6 +131,44 @@ namespace {
       REQUIRE_FALSE(asked.empty());
       return asked.back();
     }
+  };
+
+  float Peak(const sampleBuffer& b) {
+    float peak = 0.f;
+    for (float v : Channel(b, 0))
+      peak = std::max(peak, std::fabs(v));
+    return peak;
+  }
+
+  // The engine log, as a host sees it (cf. test_patcher_print).
+  struct LogCapture : YSE::logHandler {
+    LogCapture() {
+      YSE::INTERNAL::RtLog().drain();
+      YSE::Log().setHandler(this);
+    }
+    ~LogCapture() override {
+      YSE::Log().setHandler(nullptr);
+    }
+    LogCapture(const LogCapture&) = delete;
+    LogCapture& operator=(const LogCapture&) = delete;
+    LogCapture(LogCapture&&) = delete;
+    LogCapture& operator=(LogCapture&&) = delete;
+
+    void AddMessage(const std::string& message) override {
+      const std::lock_guard<TestHelpers::LogSinkMutex> lock(mutex);
+      lines.push_back(message);
+    }
+    std::size_t Count(const std::string& needle) const {
+      const std::lock_guard<TestHelpers::LogSinkMutex> lock(mutex);
+      std::size_t found = 0;
+      for (const std::string& line : lines) {
+        if (line.find(needle) != std::string::npos) found++;
+      }
+      return found;
+    }
+
+    mutable TestHelpers::LogSinkMutex mutex; // not std::mutex: see log_sink_mutex.hpp (#1308)
+    std::vector<std::string> lines;
   };
 
 } // namespace
@@ -503,6 +556,125 @@ TEST_SUITE("patcher") {
 
     Remove(stored);
     Remove(written);
+  }
+
+  // ─── more messages than the patcher has file slots (issue #1374) ──────────
+
+  TEST_CASE("buffer: a fifth message in one burst waits for a slot (#1374)") {
+    // Phi's buffer-info tutorial: five messages from one message box, no
+    // render in between. The fifth used to be refused and lost.
+    Rig r("burst_1374 100");
+    r.Message("fill sin 220");
+    r.Message("apply hanning");
+    r.Message("fill sin 220");
+    r.Message("apply hanning half");
+    r.Message("normalize 0.3");
+    CHECK(r.buffer->Waiting() == 1);
+    r.SettleAll();
+    CHECK(Peak(*r.buffer->Buffer()) == doctest::Approx(0.3f));
+    CHECK(r.buffer->Dropped() == 0);
+    CHECK(r.p.FileIO()->Dropped() == 0);
+  }
+
+  TEST_CASE("buffer: finished jobs that wait for a render do not cost a message (#1374)") {
+    // A slot stays taken after its job has run, until a render delivers it.
+    // A host that waits without rendering and sends again used to lose the
+    // fifth message although every job before it was done.
+    Rig r("undelivered_1374 100");
+    r.Message("fill sin 220");
+    r.Message("apply hanning");
+    r.p.FileIO()->WaitIdle();
+    r.Message("fill sin 220");
+    r.Message("apply hanning half");
+    r.p.FileIO()->WaitIdle();
+    CHECK(r.p.FileIO()->InFlightCount() == 0);
+    CHECK(r.p.FileIO()->PendingCount() == 4);
+    r.Message("normalize 0.3");
+    CHECK(r.buffer->Waiting() == 1);
+    r.SettleAll();
+    CHECK(Peak(*r.buffer->Buffer()) == doctest::Approx(0.3f));
+    CHECK(r.buffer->Dropped() == 0);
+  }
+
+  TEST_CASE("buffer: waiting messages run in the order sent (#1374)") {
+    // x -> (x + 1) * 2 ten times from 0 gives 2046 only in this order.
+    Rig r("order_1374 0");
+    r.Message("sizeinsamps 1");
+    r.Message("fill 0");
+    for (int i = 0; i < 10; ++i) {
+      r.Message("apply offset 1");
+      r.Message("apply gain 2");
+    }
+    CHECK(r.buffer->Waiting() == 18);
+
+    // One block moves what fits; a message sent now goes behind the rest.
+    r.Settle();
+    CHECK(r.buffer->Waiting() > 0);
+    r.Message("apply offset 1");
+    r.Message("getsamps");
+    r.SettleAll();
+    REQUIRE(Channel(*r.buffer->Buffer(), 0).size() == 1);
+    CHECK(Channel(*r.buffer->Buffer(), 0)[0] == doctest::Approx(2047.f));
+    CHECK(r.info.received == "samps 1");
+    CHECK(r.buffer->Dropped() == 0);
+  }
+
+  TEST_CASE("buffer: a message past the wait queue is dropped, counted and logged (#1374)") {
+    LogCapture log;
+    Rig r("overflow_1374 0");
+    r.Message("sizeinsamps 1");
+    r.Message("fill 0");
+    const std::size_t room = YSE::PATCHER::fileScheduler::CAPACITY - 2 + dBuffer::BACKLOG_CAPACITY;
+    for (std::size_t i = 0; i < room; ++i)
+      r.Message("apply offset 1");
+    CHECK(r.buffer->Waiting() == dBuffer::BACKLOG_CAPACITY);
+    CHECK(r.buffer->Dropped() == 0);
+
+    r.Message("normalize 0.25");
+    r.Message("apply gain 0");
+    CHECK(r.buffer->Waiting() == dBuffer::BACKLOG_CAPACITY);
+    CHECK(r.buffer->Dropped() == 2);
+    CHECK(r.p.FileIO()->Dropped() == 2);
+
+    // One line for the flood, from the control-thread drain.
+    YSE::INTERNAL::RtLog().drain();
+    CHECK(log.Count("~buffer overflow_1374: message 'normalize 0.25' dropped, 64 messages "
+                    "already waiting") == 1);
+    CHECK(log.Count("apply gain 0") == 0);
+
+    // A drop after the next drain is logged again.
+    r.Message("apply gain 0");
+    YSE::INTERNAL::RtLog().drain();
+    CHECK(log.Count("message 'apply gain 0' dropped") == 1);
+
+    // Everything that waited runs, and nothing that was dropped.
+    r.SettleAll();
+    CHECK(Channel(*r.buffer->Buffer(), 0)[0] == doctest::Approx(static_cast<float>(room)));
+  }
+
+  TEST_CASE("buffer: waiting and dropping allocate nothing on the audio thread (#1374)") {
+    Rig r("rt_1374 10");
+    const std::size_t total = YSE::PATCHER::fileScheduler::CAPACITY + dBuffer::BACKLOG_CAPACITY + 1;
+    const std::string message = "apply offset 1";
+    r.p.Calculate(YSE::T_DSP);
+    {
+      TestHelpers::ProbeScope probe;
+      for (std::size_t i = 0; i < total; ++i)
+        r.Message(message, YSE::T_DSP);
+      CHECK(TestHelpers::g_alloc_count.load() == 0);
+    }
+    CHECK(r.buffer->Waiting() == dBuffer::BACKLOG_CAPACITY);
+    CHECK(r.buffer->Dropped() == 1);
+    r.p.FileIO()->WaitIdle();
+    {
+      // Delivers four and moves four waiting messages into their slots.
+      TestHelpers::ProbeScope probe;
+      r.p.Calculate(YSE::T_DSP);
+      CHECK(TestHelpers::g_alloc_count.load() == 0);
+    }
+    CHECK(r.buffer->Waiting() == dBuffer::BACKLOG_CAPACITY - 4);
+    YSE::INTERNAL::RtLog().drain();
+    r.SettleAll();
   }
 
 } // TEST_SUITE("patcher")

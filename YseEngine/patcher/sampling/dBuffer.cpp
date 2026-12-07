@@ -2,6 +2,7 @@
 #include "../pListArgs.h"
 #include "../pSelector.h"
 #include "../../implementations/logImplementation.h"
+#include "../../internal/rtLogQueue.h"
 #include <cstdio>
 #include <cstring>
 #include <string_view>
@@ -28,6 +29,9 @@ namespace {
 
 CONSTRUCT_DSP() {
   reply.reserve(REPLY_CAPACITY);
+  // A lost message is logged through the real-time log queue, whose first
+  // use allocates it: make that this control-thread call (issue #1374).
+  (void)YSE::INTERNAL::RtLog().capacity();
 
   // in 0: the buffer messages
   ADD_IN_0;
@@ -146,7 +150,7 @@ void dBuffer::LoadArgumentFile() {
     std::memcpy(task.text, file.c_str(), file.size() + 1);
     task.op = BUFFER_OP::READ;
     task.channels = argChannels;
-    if (!Submit(task)) failed.fetch_add(1, std::memory_order_relaxed);
+    if (!Submit(task, file.c_str(), file.size())) failed.fetch_add(1, std::memory_order_relaxed);
     return;
   }
 
@@ -160,20 +164,101 @@ void dBuffer::LoadArgumentFile() {
 
 // ─── messages ─────────────────────────────────────────────────────────────────
 
-bool dBuffer::Submit(bufferMessage& task) {
-  fileScheduler* io = FileIO();
-  if (io == nullptr) return false;
-  task.id = bufferId;
+FILE_REQUEST dBuffer::Offer(fileScheduler& io, bufferMessage& task) {
   // A read or a write names a file, which the host's path resolver gets to
   // place (issue #1255). Every other task carries a buffer name or nothing.
   if (BufferMessageOpensFile(task)) {
     // Bounded by the record's own capacity; a name that fills it unterminated
     // is refused as over-long rather than read past.
-    return io->RequestPathTask(this, 0, BufferMessageAccess(task), task.text,
-                               strnlen(task.text, sizeof(task.text)), &dBuffer::RunPathTask, &task,
-                               sizeof(task));
+    return io.OfferPathTask(this, 0, BufferMessageAccess(task), task.text,
+                            strnlen(task.text, sizeof(task.text)), &dBuffer::RunPathTask, &task,
+                            sizeof(task));
   }
-  return io->RequestTask(this, 0, &dBuffer::RunTask, &task, sizeof(task));
+  return io.OfferTask(this, 0, &dBuffer::RunTask, &task, sizeof(task));
+}
+
+bool dBuffer::Submit(bufferMessage& task, const char* text, std::size_t textLength) {
+  fileScheduler* io = FileIO();
+  if (io == nullptr) return false;
+  task.id = bufferId;
+
+  // Straight to the scheduler while nothing waits. Once one message waits,
+  // every later one queues behind it, so none overtakes another (issue #1374).
+  if (waiting.load(std::memory_order_acquire) == 0) {
+    const FILE_REQUEST outcome = Offer(*io, task);
+    if (outcome == FILE_REQUEST::ARMED) return true;
+    if (outcome == FILE_REQUEST::REFUSED) {
+      // Counted in the scheduler's Dropped() already.
+      ReportDrop(text, textLength, false);
+      return false;
+    }
+  }
+
+  // Every slot is taken: wait for one. A bounded copy into a ring allocated
+  // at construction, so this is as free of the heap as the offer.
+  waiting.fetch_add(1, std::memory_order_acq_rel);
+  if (backlog.try_push(task)) return true;
+  waiting.fetch_sub(1, std::memory_order_acq_rel);
+  io->CountDropped();
+  ReportDrop(text, textLength, true);
+  return false;
+}
+
+void dBuffer::DrainBacklog() {
+  if (waiting.load(std::memory_order_acquire) == 0) return;
+  fileScheduler* io = FileIO();
+  if (io == nullptr) return;
+  while (waiting.load(std::memory_order_acquire) > 0) {
+    // A sender may have raised the count and not pushed yet: its message
+    // moves next block.
+    if (!hasHead && !backlog.try_pop(head)) return;
+    hasHead = true;
+    const FILE_REQUEST outcome = Offer(*io, head);
+    if (outcome == FILE_REQUEST::FULL) return; // the next block, then
+    // Armed, or refused for good (counted in the scheduler's Dropped()).
+    // Lowered only now, after the arm, so a sender that reads 0 next comes
+    // after this message.
+    if (outcome == FILE_REQUEST::REFUSED) ReportDrop(nullptr, 0, false);
+    hasHead = false;
+    waiting.fetch_sub(1, std::memory_order_acq_rel);
+  }
+}
+
+void dBuffer::ReportDrop(const char* text, std::size_t textLength, bool queueFull) {
+  dropped.fetch_add(1, std::memory_order_relaxed);
+
+  // One line per log drain, claimed with one exchange, so a flood cannot
+  // fill the process-wide queue. The rest are counted above.
+  const std::uint64_t now = YSE::INTERNAL::RtLog().tick();
+  if (dropNoticeTick.exchange(now, std::memory_order_relaxed) == now) return;
+
+  // On the stack: this may be the audio thread. The log sink sanitizes the
+  // patch's text.
+  constexpr int SHOWN = 64;
+  const int shown =
+      textLength > static_cast<std::size_t>(SHOWN) ? SHOWN : static_cast<int>(textLength);
+  const char* body = text != nullptr ? text : "";
+  const char* cut = shown < static_cast<int>(textLength) ? "..." : "";
+  const char* space = bufferName.empty() ? "" : " ";
+  char line[YSE::INTERNAL::rtLogQueue::kLineCapacity + 1];
+  int length = 0;
+  if (queueFull) {
+    length = std::snprintf(
+        line, sizeof(line), "~buffer%s%s: message '%.*s%s' dropped, %u messages already waiting",
+        space, bufferName.c_str(), shown, body, cut, static_cast<unsigned>(BACKLOG_CAPACITY));
+  } else if (textLength > 0) {
+    length = std::snprintf(line, sizeof(line), "~buffer%s%s: message '%.*s%s' refused", space,
+                           bufferName.c_str(), shown, body, cut);
+  } else {
+    // From the block poll, which no longer has the message's text.
+    length = std::snprintf(line, sizeof(line), "~buffer%s%s: a waiting message was refused", space,
+                           bufferName.c_str());
+  }
+  if (length <= 0) return;
+  const std::size_t written = static_cast<std::size_t>(length) < sizeof(line)
+                                  ? static_cast<std::size_t>(length)
+                                  : sizeof(line) - 1;
+  YSE::INTERNAL::RtLog().post(line, written);
 }
 
 // Every message becomes one task. No allocation here: the record lives on
@@ -201,7 +286,16 @@ MESSAGES() {
     }
   }
 
-  Submit(task);
+  Submit(task, message.c_str(), message.size());
+}
+
+// The block poll (WantsBlockPoll), after the file results have freed their
+// slots: the one consumer of the wait queue. The poll calls with T_GUI. A
+// ~buffer is a DSP object with no signal input, so the render and a T_DSP
+// message reach this too; they leave the queue to the poll.
+CALC() {
+  if (thread != YSE::T_GUI) return;
+  DrainBacklog();
 }
 
 // ─── the background half ──────────────────────────────────────────────────────

@@ -48,8 +48,15 @@ gives only a name keeps whatever the buffer already holds.
 Every message is carried out in the background, in the order it was sent,
 so the audio never waits for a file. A query answers after the messages sent
 before it. The left outlet bangs when a ``read``, ``replace`` or
-``readagain`` has finished; a file that cannot be read sends nothing. Up to
-four messages can be waiting at once in one patcher; more are ignored.
+``readagain`` has finished; a file that cannot be read sends nothing.
+
+The background work of one patcher goes through four places, shared by every
+object that loads or saves files, and a place stays taken until the next
+audio block has collected its result. A message that finds them all taken
+waits in the ``~buffer`` and moves on at a later block, still in order. Up to
+64 messages can wait in one ``~buffer``. A message sent while 64 are waiting
+is dropped, and a line in the log names the ``~buffer`` and the message.
+Waiting messages move only while the patch renders.
 
 .. code-block:: text
 

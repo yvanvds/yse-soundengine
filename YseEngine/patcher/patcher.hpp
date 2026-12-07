@@ -350,8 +350,23 @@ namespace YSE {
      *  an answer counts until it is answered, or until its timeout is
      *  checked, which only happens while the patcher renders, so bound that
      *  wait. Any non-audio thread.
+     *
+     *  A finished request keeps its place among the patcher's four until a
+     *  render delivers it (issue #1374), so this is not the room the next
+     *  request has. ``~buffer`` messages that find no room wait in the
+     *  object instead, and are not counted here either.
      */
     unsigned int FileRequestsInFlight() const;
+
+    /**
+     *  @brief How many of this patcher's file requests were lost (issue
+     *         #1374): refused because all four places were taken, a path was
+     *         empty or too long, or the data was too large, and ``~buffer``
+     *         messages that found the object's own queue of 64 full as well.
+     *         Counts from the patcher's first file-capable object; 0 before
+     *         ``create()`` and for a patch with no such object. Any thread.
+     */
+    unsigned long long FileRequestsDropped() const;
 
     /** @brief The timeout ``SetPathResolver`` applies when given 0. */
     static constexpr unsigned int DEFAULT_RESOLVE_TIMEOUT_MS = 5000;

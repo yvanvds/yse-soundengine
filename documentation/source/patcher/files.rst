@@ -76,9 +76,17 @@ file-capable object joins it.
    * - Largest file that can be read or written
      - 128 KiB (131072 bytes)
 
+A slot is busy from the request until the next audio block hands its result
+to the object, so it stays taken after the work itself has finished.
+
 A request is **refused** when all four slots are busy, when the path is
 empty or too long, or when the text to write is larger than 128 KiB. A
-refused request does nothing at all. A file larger than 128 KiB is refused
+refused request does nothing at all, and
+``patcher::FileRequestsDropped`` / ``yse_patcher_file_requests_dropped``
+counts it. ``~buffer`` is the exception to the first rule: a message that
+finds every slot busy waits in the object, up to 64 of them, and is sent at a
+later block in the order it came. Only a message past those 64 is dropped,
+and that is logged. A file larger than 128 KiB is refused
 whole on reading. It is never cut short, because half a collection is a
 different collection. ``.coll`` at its full size of 256 entries writes less
 than 100 KiB, so this limit is only reached by files written elsewhere.
@@ -150,7 +158,9 @@ reads 0, and only then destroy the patcher. That count covers every request
 that is waiting for the background thread, running on it, or waiting for the
 host's answer. A request that waits for an answer stays in the count until it
 is answered or its timeout is checked, and the timeout is only checked while
-the patcher renders, so put a limit on the wait.
+the patcher renders, so put a limit on the wait. A finished request that
+waits for a render to deliver it is not in the count, though it still holds
+its slot, and neither is a ``~buffer`` message that waits for a slot.
 
 With a resolver installed, ``~buffer`` reads its file argument in the
 background as well, after the host has answered. Its *loaded* outlet bangs

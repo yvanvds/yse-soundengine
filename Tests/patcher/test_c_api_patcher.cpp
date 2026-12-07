@@ -24,8 +24,10 @@
 
 #include <doctest/doctest.h>
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <cmath>
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
@@ -50,6 +52,7 @@
 
 #include "yse_c/yse_channel.h"
 #include "yse_c/yse_common.h"
+#include "yse_c/yse_dsp_sample_buffer.h"
 #include "yse_c/yse_enums.h"
 #include "yse_c/yse_patcher.h"
 #include "yse_c/yse_sound.h"
@@ -3035,6 +3038,68 @@ TEST_SUITE("capilowcov") {
     yse_patcher_destroy(p);
     CHECK(fileText(stored).find("cue") != std::string::npos);
     fs::remove(stored, ec);
+  }
+
+  TEST_CASE("c-api patcher: a ~buffer message box of five loses nothing (#1374)") {
+    // Phi's buffer-info tutorial through the C API on the offline engine: five
+    // messages reach the ~buffer in one block. The patcher has four file
+    // slots, so the fifth waits in the object for a later block.
+    REQUIRE(capilowcov::ensureOffline());
+    CHECK(yse_patcher_file_requests_dropped(nullptr) == 0u);
+    YsePatcher* p = yse_patcher_create();
+    REQUIRE(p != nullptr);
+    CHECK(yse_patcher_file_requests_dropped(p) == 0u); // before init
+    REQUIRE(yse_patcher_init(p, 1) == YSE_OK);
+    CHECK(yse_patcher_file_requests_dropped(p) == 0u); // no file table yet
+    YsePHandle* tone = yse_patcher_create_object(p, "~buffer", "tone_1374 1000");
+    REQUIRE(tone != nullptr);
+    // Results are delivered, and waiting messages move, only while the patch
+    // renders: play it.
+    YseSound* sound = yse_sound_create();
+    REQUIRE(sound != nullptr);
+    REQUIRE(yse_sound_load_patcher(sound, p, yse_channel_master(), 0.f) == YSE_OK);
+    yse_sound_play(sound);
+    YseDspSampleBuffer* b = yse_dsp_sample_buffer_find("tone_1374");
+    REQUIRE(b != nullptr);
+
+    for (const char* m :
+         {"fill sin 220", "apply hanning", "fill sin 220", "apply hanning half", "normalize 0.3"})
+      yse_phandle_set_list(tone, 0, m);
+
+    std::vector<float> samples(yse_dsp_sample_buffer_get_frames(b));
+    const auto peak = [&] {
+      const unsigned int n = yse_dsp_sample_buffer_get_samples(
+          b, 0, 0, samples.data(), static_cast<unsigned int>(samples.size()));
+      float top = 0.f;
+      for (unsigned int i = 0; i < n; ++i)
+        top = std::max(top, std::fabs(samples[i]));
+      return top;
+    };
+    for (int i = 0; i < 500 && std::fabs(peak() - 0.3f) > 1e-4f; ++i)
+      capilowcov::pump(1);
+    CHECK(peak() == doctest::Approx(0.3f));
+    CHECK(yse_patcher_file_requests_dropped(p) == 0u);
+
+    // A request that finds every slot taken and is not kept is lost and
+    // counted: five reads into a .coll in one block.
+    YsePHandle* coll = yse_patcher_create_object(p, ".coll", nullptr);
+    REQUIRE(coll != nullptr);
+    for (int i = 0; i < 500 && yse_patcher_file_requests_in_flight(p) != 0u; ++i)
+      capilowcov::pump(1);
+    capilowcov::pump(2); // deliver what finished, so all four slots are free
+    for (int i = 0; i < 5; ++i)
+      yse_phandle_set_list(coll, 0, "read no_such_file_1374.txt");
+    capilowcov::pump(1);
+    CHECK(yse_patcher_file_requests_dropped(p) == 1u);
+
+    yse_dsp_sample_buffer_destroy(b);
+    yse_sound_stop(sound);
+    capilowcov::pump(5);
+    yse_sound_destroy(sound);
+    for (int i = 0; i < 500 && yse_patcher_is_mounted(p) != 0; ++i)
+      capilowcov::pump(1);
+    REQUIRE(yse_patcher_is_mounted(p) == 0);
+    yse_patcher_destroy(p);
   }
 
   TEST_CASE("c-api patcher: an unterminated reply path is refused, not read past (#1323)") {

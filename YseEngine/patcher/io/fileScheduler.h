@@ -52,6 +52,22 @@ namespace YSE {
     using filePathTaskFunction = bool (*)(char* args, std::size_t argBytes, const char* path);
 
     /**
+     *  @brief What became of an ``OfferTask`` / ``OfferPathTask`` (issue
+     *         #1374).
+     *
+     *  ``FULL`` is the one refusal that passes: every slot was taken, so the
+     *  same request can be offered again once a render has delivered one.
+     *  ``REFUSED`` never passes (a null task or target, a path that is empty
+     *  or too long, arguments over ``BYTES_CAPACITY``) and is counted in
+     *  ``Dropped`` like any refusal.
+     */
+    enum class FILE_REQUEST : std::uint8_t {
+      ARMED,
+      FULL,
+      REFUSED,
+    };
+
+    /**
      *  @brief One finished file request, as ``pObject::DeliverFileResult``
      *         receives it (issue #683).
      *
@@ -306,6 +322,31 @@ namespace YSE {
                            std::size_t argBytes);
 
       /**
+       *  @brief ``RequestTask`` for a requester that keeps what a full table
+       *         turns away and offers it again (issue #1374).
+       *
+       *  The same claim, wait-free and allocation-free, but it says why it
+       *  failed, and a full table is not counted in ``Dropped``: the request
+       *  is not lost yet. A requester that does give up on one calls
+       *  ``CountDropped``. ``~buffer`` queues its messages this way.
+       */
+      FILE_REQUEST OfferTask(pObject* target, int tag, fileTaskFunction task, const void* args,
+                             std::size_t argBytes);
+
+      /** @brief ``RequestPathTask`` as an offer (issue #1374): see
+       *         ``OfferTask``. */
+      FILE_REQUEST OfferPathTask(pObject* target, int tag, PATH_ACCESS access, const char* path,
+                                 std::size_t pathLength, filePathTaskFunction task,
+                                 const void* args, std::size_t argBytes);
+
+      /**
+       *  @brief Count a request its object gave up on after the table had
+       *         no slot for it (issue #1374), in ``Dropped``: ``~buffer``'s
+       *         own queue was full too. Any thread; wait-free.
+       */
+      void CountDropped();
+
+      /**
        *  @brief Install (or clear, with null) the host's path resolver and its
        *         timeout in milliseconds, 0 meaning
        *         ``patcher::DEFAULT_RESOLVE_TIMEOUT_MS`` (issue #1255).
@@ -359,14 +400,20 @@ namespace YSE {
        *  the patcher. A parked request counts until it is answered or its
        *  timeout is checked, which only a render does, so that wait needs a
        *  bound of its own.
+       *
+       *  A finished request still holds its slot until that render (issue
+       *  #1374), so ``CAPACITY - InFlightCount()`` is not the room a new
+       *  request has: ``PendingCount`` counts every taken slot.
        */
       std::size_t InFlightCount() const;
 
       /**
-       *  @brief Requests refused so far (full table, over-long path, over-large
-       *         payload). A counter rather than a log line because the
-       *         refusing thread may be the audio callback. Diagnostics /
-       *         tests.
+       *  @brief Requests lost so far (full table, over-long path, over-large
+       *         payload, and the ones an offering object gave up on). A
+       *         counter rather than a log line because the refusing thread
+       *         may be the audio callback. A full table met by
+       *         ``OfferTask`` / ``OfferPathTask`` is not counted (issue
+       *         #1374). Any thread.
        */
       std::uint64_t Dropped() const;
 
@@ -466,10 +513,15 @@ namespace YSE {
         fileJob job;
       };
 
-      // Shared claim path behind every Request* front.
-      bool Arm(pObject* target, int tag, FILE_OP op, const char* path, std::size_t pathLength,
-               const char* bytes, std::size_t byteCount, fileTaskFunction task = nullptr,
-               filePathTaskFunction pathTask = nullptr, PATH_ACCESS access = PA_READ);
+      // Shared claim path behind every Request* and Offer* front. Counts a
+      // REFUSED in dropped_; a FULL is the front's to count or not.
+      FILE_REQUEST Arm(pObject* target, int tag, FILE_OP op, const char* path,
+                       std::size_t pathLength, const char* bytes, std::size_t byteCount,
+                       fileTaskFunction task = nullptr, filePathTaskFunction pathTask = nullptr,
+                       PATH_ACCESS access = PA_READ);
+
+      // A Request* front's answer: a full table counts as dropped there.
+      bool Counted(FILE_REQUEST outcome);
 
       // Background pool: hand @p entry's name to the installed resolver and
       // park it. False when no resolver is installed, and the job goes on with
