@@ -62,11 +62,12 @@ CONSTRUCT() {
              "symbol");
   PARAM_DOC("pattern", "", "The regular expression, as one token. Write \\s or \\x20 for a space.",
             "any pattern");
-  PARAM_DOC("substitution", "",
-            "Optional replacement text: everything after the pattern, joined with single spaces. "
-            "%1-%9 insert a capture group, %0 the whole match and %% a percent sign. Without it, "
-            "outlet 0 never sends.",
-            "any text");
+  PARAM_DOC_REST(
+      "substitution", "",
+      "Optional replacement text: everything after the pattern, joined with single spaces. "
+      "%1-%9 insert a capture group, %0 the whole match and %% a percent sign. Without it, "
+      "outlet 0 never sends.",
+      "any text");
 }
 
 PARM_CLEAR() {

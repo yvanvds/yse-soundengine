@@ -440,16 +440,16 @@ CONSTRUCT() {
              "with progress_enable 1.",
              "0-1");
   PARAM_DOC("name", "", "The buffer to process.", "any symbol");
-  PARAM_DOC("settings", "",
-            "Any of 'stretch <factor>' (1), 'pitchshift <factor>' (1), 'pitchshiftcent "
-            "<cents>' (0), 'quality <basic|good|better|best>' (better), 'mode "
-            "<basic|monophonic|rhythmic|general|polyphonic|pads|extremestretch|efficient>' "
-            "(basic), 'readagain <0|1>' (1), 'pitchcorrection <0|1>' (0), 'basictuning <Hz>' "
-            "(440), 'slurtime <ms>' (0), 'dictionary <name>', 'followglobaltempo <0|1>' (0), "
-            "'originaltempo "
-            "<bpm>' (120), 'originallength <beats>' (0), 'transport <clock>' and "
-            "'progress_enable <0|1>' (1).",
-            "words and values");
+  PARAM_DOC_REST("settings", "",
+                 "Any of 'stretch <factor>' (1), 'pitchshift <factor>' (1), 'pitchshiftcent "
+                 "<cents>' (0), 'quality <basic|good|better|best>' (better), 'mode "
+                 "<basic|monophonic|rhythmic|general|polyphonic|pads|extremestretch|efficient>' "
+                 "(basic), 'readagain <0|1>' (1), 'pitchcorrection <0|1>' (0), 'basictuning <Hz>' "
+                 "(440), 'slurtime <ms>' (0), 'dictionary <name>', 'followglobaltempo <0|1>' (0), "
+                 "'originaltempo "
+                 "<bpm>' (120), 'originallength <beats>' (0), 'transport <clock>' and "
+                 "'progress_enable <0|1>' (1).",
+                 "words and values");
 }
 
 dStretch::~dStretch() {

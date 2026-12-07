@@ -148,10 +148,11 @@ CONSTRUCT() {
       ".router, but each connection has a gain that scales the numbers passing through. At a "
       "gain of 1 messages pass unchanged.");
   ADD_CATEGORY(pCategory::ROUTING);
-  PARAM_DOC("inputs", "2",
-            "How many data inlets, then how many data outlets (2 each by default), then the gain "
-            "'connect' uses when none is given (1 by default).",
-            "1-256, optional outputs 1-256, optional default gain");
+  PARAM_DOC_REST(
+      "inputs", "2",
+      "How many data inlets, then how many data outlets (2 each by default), then the gain "
+      "'connect' uses when none is given (1 by default).",
+      "1-256, optional outputs 1-256, optional default gain");
 }
 
 void gMatrix::ShapePorts() {

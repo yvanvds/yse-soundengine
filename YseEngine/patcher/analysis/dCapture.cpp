@@ -75,12 +75,12 @@ CONSTRUCT_DSP() {
              "large store goes out over several blocks.",
              "list");
   OUTLET_DOC(1, "count", "On a dump, how many values follow, before the first list.", "0 and up");
-  PARAM_DOC("capture", "4096",
-            "An optional 'f' to keep the first samples instead of the most recent ones, the "
-            "number of samples to keep (clamped to 1-1048576), then up to 10 positions in "
-            "each block, counted from 0, to store instead of every sample ('~capture f 1000 "
-            "0 64'). The stored samples are not saved with the patch.",
-            "'f', a sample count, then block positions");
+  PARAM_DOC_REST("capture", "4096",
+                 "An optional 'f' to keep the first samples instead of the most recent ones, the "
+                 "number of samples to keep (clamped to 1-1048576), then up to 10 positions in "
+                 "each block, counted from 0, to store instead of every sample ('~capture f 1000 "
+                 "0 64'). The stored samples are not saved with the patch.",
+                 "'f', a sample count, then block positions");
 }
 
 void dCapture::SetParent(pObject* newParent) {

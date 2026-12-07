@@ -202,6 +202,55 @@ TEST_SUITE("patcher") {
     CHECK(mismatches.empty());
   }
 
+  TEST_CASE("doc coverage: a parameter that takes the rest of the words says so (#1372)") {
+    // A host checking typed arguments against the documented parameters reads
+    // the variadic flag to tell `.pack 0 0 0` (three elements) from `~sine 440
+    // 999` (the 999 is ignored). Parameters::Set gives every surplus word to a
+    // last LIST parameter, so an object that registers one either documents it
+    // with PARAM_DOC_REST or reads only its first word and is named here.
+    // Either way the choice is made once per object, not guessed from the
+    // wording of its docs. Sorted.
+    // clang-format off
+    const std::set<std::string> oneWordLists = {
+      ".buddy", ".decode", ".dict.print", ".listfunnel", ".mtr", ".preset", ".seq", ".textfile",
+      "~cross",
+    };
+    // clang-format on
+
+    std::string misplaced;
+    std::string undecided;
+    std::string stale;
+    for (const auto& name : Register().AllNames()) {
+      std::unique_ptr<pObject> obj(Register().Get(name));
+      REQUIRE(obj != nullptr);
+      const auto& docs = obj->GetParamDocs();
+      for (std::size_t i = 0; i < docs.size(); ++i) {
+        // Only the last parameter can take the rest, and only a list can hold it.
+        if (docs[i].variadic && (i + 1 != docs.size() || !obj->LastParamIsList()))
+          misplaced.append("\n  ").append(name).append(": ").append(docs[i].name);
+      }
+      const bool restDocumented = !docs.empty() && docs.back().variadic;
+      const bool listed = oneWordLists.count(name) != 0;
+      if (obj->LastParamIsList() && !restDocumented && !listed)
+        undecided.append("\n  ").append(name);
+      if (listed && (restDocumented || !obj->LastParamIsList())) stale.append("\n  ").append(name);
+    }
+    {
+      INFO("PARAM_DOC_REST on a parameter that is not a last ADD_PARAM list:", misplaced);
+      CHECK(misplaced.empty());
+    }
+    {
+      INFO("objects whose last ADD_PARAM is a list, documented with PARAM_DOC (use "
+           "PARAM_DOC_REST, or name the object in oneWordLists if it reads one word):",
+           undecided);
+      CHECK(undecided.empty());
+    }
+    {
+      INFO("objects in oneWordLists that no longer belong there:", stale);
+      CHECK(stale.empty());
+    }
+  }
+
   TEST_CASE("doc coverage: no registered object falls back to GENERIC (#870)") {
     // The category is the page an object lands on in the reference and the
     // palette group an editor shows it in. GENERIC used to hold 133 objects —

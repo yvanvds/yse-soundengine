@@ -84,11 +84,12 @@ CONSTRUCT_DSP() {
             "started with. Takes the same words as the left inlet.",
             "1+");
   OUTLET_DOC(0, "out", "The smoothed signal.", "");
-  PARAM_DOC("ramp", "1 1",
-            "The ramp-up and ramp-down lengths in samples, up to two numbers ('~rampsmooth 100 "
-            "1000'; they default to 1 and 1). Later numbers and messages do not change what is "
-            "saved.",
-            "a ramp-up length, then a ramp-down length");
+  PARAM_DOC_REST(
+      "ramp", "1 1",
+      "The ramp-up and ramp-down lengths in samples, up to two numbers ('~rampsmooth 100 "
+      "1000'; they default to 1 and 1). Later numbers and messages do not change what is "
+      "saved.",
+      "a ramp-up length, then a ramp-down length");
 }
 
 // Control thread: a list parameter rebuilds the object, so these run on one

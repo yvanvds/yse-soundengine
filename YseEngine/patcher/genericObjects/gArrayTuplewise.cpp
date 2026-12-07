@@ -44,11 +44,12 @@ gArrayTuplewise::gArrayTuplewise() : gArraySetOpBase(false) {
   PARAM_DOC("right", "",
             "Name of the right array, found the same way. Empty uses a private, empty array.",
             "any identifier");
-  PARAM_DOC("expression", "",
-            "The expression: the rest of the arguments, in .expr syntax. $f1 or $i1 is the left "
-            "element, $f2 or $i2 the right element and $f3 or $i3 their position. A malformed "
-            "expression is logged and the object then does nothing.",
-            "any expression over $1..$3");
+  PARAM_DOC_REST(
+      "expression", "",
+      "The expression: the rest of the arguments, in .expr syntax. $f1 or $i1 is the left "
+      "element, $f2 or $i2 the right element and $f3 or $i3 their position. A malformed "
+      "expression is logged and the object then does nothing.",
+      "any expression over $1..$3");
 }
 
 // A re-parse must not leave half of the previous configuration standing:

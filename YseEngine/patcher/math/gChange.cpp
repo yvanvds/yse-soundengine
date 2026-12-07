@@ -85,10 +85,11 @@ CONSTRUCT() {
              "any float");
   OUTLET_DOC(1, "rising", "1 when the value changes from 0 to anything else.", "1");
   OUTLET_DOC(2, "falling", "1 when the value changes from anything else to 0.", "1");
-  PARAM_DOC("initial mode", "0",
-            "The value the first number is compared with, 0 by default, optionally followed by "
-            "+ or - to start in that mode.",
-            "a float, optionally followed by + or -");
+  PARAM_DOC_REST(
+      "initial mode", "0",
+      "The value the first number is compared with, 0 by default, optionally followed by "
+      "+ or - to start in that mode.",
+      "a float, optionally followed by + or -");
 }
 
 PARM_CLEAR() {

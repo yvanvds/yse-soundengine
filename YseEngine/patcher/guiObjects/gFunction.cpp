@@ -117,10 +117,10 @@ CONSTRUCT() {
   OUTLET_DOC(0, "y", kYOutDoc, "minimum-maximum");
   OUTLET_DOC(1, "ramp", kRampOutDoc, "target time pairs");
   OUTLET_DOC(2, "dump", kDumpOutDoc, "index x y curve");
-  PARAM_DOC("points", "128",
-            "How many points the function can hold, then optionally the lowest and highest y "
-            "(default 0 and 1).",
-            "2-1024, optional minimum, optional maximum");
+  PARAM_DOC_REST("points", "128",
+                 "How many points the function can hold, then optionally the lowest and highest y "
+                 "(default 0 and 1).",
+                 "2-1024, optional minimum, optional maximum");
 }
 
 // ─── the store ────────────────────────────────────────────────────────────────

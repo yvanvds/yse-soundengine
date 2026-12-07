@@ -113,11 +113,11 @@ CONSTRUCT_DSP() {
             "left inlet.",
             "0.01-10000");
   OUTLET_DOC(0, "out", "The filtered signal.", "");
-  PARAM_DOC("gain", "0",
-            "The gain, the center frequency in Hz and the Q, up to three numbers ('~reson 1 "
-            "800 20'; they default to 0, 0 and 0.01), or 'gain <x>', 'cf <x>' and 'q <x>'. "
-            "Later numbers and messages do not change what is saved.",
-            "a gain, a center frequency, then a Q");
+  PARAM_DOC_REST("gain", "0",
+                 "The gain, the center frequency in Hz and the Q, up to three numbers ('~reson 1 "
+                 "800 20'; they default to 0, 0 and 0.01), or 'gain <x>', 'cf <x>' and 'q <x>'. "
+                 "Later numbers and messages do not change what is saved.",
+                 "a gain, a center frequency, then a Q");
 }
 
 // Control thread: a list parameter rebuilds the object, so these run on one

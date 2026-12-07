@@ -82,12 +82,13 @@ CONSTRUCT_DSP() {
             "'clear' and a list of two numbers act as in the left inlet.",
             "-1 to 1");
   OUTLET_DOC(0, "out", "The filtered signal.", "");
-  PARAM_DOC("maxdelay", "10",
-            "The maximum delay in ms, the initial delay in ms and the gain, up to three numbers "
-            "('~allpass 50 12.5 0.7'; they default to 10, 0 and 0). The maximum delay sizes the "
-            "delay lines, for up to 192 kHz, and is clamped to 0-60000. Later numbers and "
-            "messages do not change what is saved.",
-            "a maximum delay, a delay, then a gain");
+  PARAM_DOC_REST(
+      "maxdelay", "10",
+      "The maximum delay in ms, the initial delay in ms and the gain, up to three numbers "
+      "('~allpass 50 12.5 0.7'; they default to 10, 0 and 0). The maximum delay sizes the "
+      "delay lines, for up to 192 kHz, and is clamped to 0-60000. Later numbers and "
+      "messages do not change what is saved.",
+      "a maximum delay, a delay, then a gain");
 }
 
 // Control thread: a list parameter rebuilds the object, so these run on one

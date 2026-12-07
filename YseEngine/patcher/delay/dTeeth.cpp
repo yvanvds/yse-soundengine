@@ -117,13 +117,14 @@ CONSTRUCT_DSP() {
             "list act as in the left inlet.",
             "-1 to 1");
   OUTLET_DOC(0, "out", "The filtered signal.", "");
-  PARAM_DOC("maxdelay", "10",
-            "The maximum delay in ms, the feedforward and the feedback delay in ms, then the "
-            "gains a, b and c, up to six numbers ('~teeth 50 3 7 1 0.5 0.8'; they default to 10 "
-            "and zeros, which is silent). The maximum delay sizes the delay lines, for up to "
-            "192 kHz, and is clamped to 0-60000. Later numbers and messages do not change what "
-            "is saved.",
-            "a maximum delay, two delays, then the gains a, b and c");
+  PARAM_DOC_REST(
+      "maxdelay", "10",
+      "The maximum delay in ms, the feedforward and the feedback delay in ms, then the "
+      "gains a, b and c, up to six numbers ('~teeth 50 3 7 1 0.5 0.8'; they default to 10 "
+      "and zeros, which is silent). The maximum delay sizes the delay lines, for up to "
+      "192 kHz, and is clamped to 0-60000. Later numbers and messages do not change what "
+      "is saved.",
+      "a maximum delay, two delays, then the gains a, b and c");
 }
 
 // Control thread: a list parameter rebuilds the object, so these run on one

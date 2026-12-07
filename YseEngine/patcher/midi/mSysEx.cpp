@@ -93,7 +93,7 @@ CONSTRUCT() {
             "clamped.",
             "-1 to 127");
   OUTLET_DOC(0, "sysex", "The message as a list of byte values, such as 240 67 0 1 247.", "0-255");
-  PARAM_DOC("sysex", "", kTemplateDoc, "0-255, $i1-$i9, sumstart, sum");
+  PARAM_DOC_REST("sysex", "", kTemplateDoc, "0-255, $i1-$i9, sumstart, sum");
 }
 
 PARM_CLEAR() {

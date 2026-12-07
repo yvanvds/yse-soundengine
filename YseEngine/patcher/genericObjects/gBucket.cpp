@@ -80,10 +80,11 @@ CONSTRUCT() {
       "A shift register for numbers. Each number pushes the stored values one outlet along and "
       "every outlet sends what it holds, each one a step older than the outlet to its left.");
   ADD_CATEGORY(pCategory::ROUTING);
-  PARAM_DOC("outlets", "1",
-            "How many outlets (stages) to build. A non-zero second number turns on echo mode: the "
-            "number that just arrived is sent in the same burst instead of the next one.",
-            "1-256, optional echo flag");
+  PARAM_DOC_REST(
+      "outlets", "1",
+      "How many outlets (stages) to build. A non-zero second number turns on echo mode: the "
+      "number that just arrived is sent in the same burst instead of the next one.",
+      "1-256, optional echo flag");
 }
 
 void gBucket::ShapePorts() {

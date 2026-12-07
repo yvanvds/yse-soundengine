@@ -61,12 +61,13 @@ CONSTRUCT_DSP() {
                   "effects.");
   ADD_CATEGORY(pCategory::SAMPLING);
   ADD_DSP_CLASS(DSP::stutter);
-  PARAM_DOC("stutter", "88200 4410 1 0 1",
-            "The record buffer in samples (at most 4194304), the samples a trigger copies, the "
-            "trigger polarity (above 0 positive, else negative), the samples copied per block "
-            "(0 all at once) and the number of outputs (1-30): '~stutter 44100 2205 1 0 2'. "
-            "Later numbers and messages do not change what is saved.",
-            "five numbers");
+  PARAM_DOC_REST(
+      "stutter", "88200 4410 1 0 1",
+      "The record buffer in samples (at most 4194304), the samples a trigger copies, the "
+      "trigger polarity (above 0 positive, else negative), the samples copied per block "
+      "(0 all at once) and the number of outputs (1-30): '~stutter 44100 2205 1 0 2'. "
+      "Later numbers and messages do not change what is saved.",
+      "five numbers");
 }
 
 void dStutter::SetParent(pObject* newParent) {

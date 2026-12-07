@@ -91,12 +91,13 @@ CONSTRUCT_DSP() {
             "inlet.",
             "0 to the longest delay");
   OUTLET_DOC(0, "out", "The delayed signal.", "");
-  PARAM_DOC("delay", "512 0 0",
-            "The memory in samples, the initial delay in samples and the ramp time in ms, up to "
-            "three numbers ('~delay 44100 200 10'; they default to 512, 0 and 0). The memory is "
-            "allocated when the object is made and is clamped to 0-11520000. Later numbers and "
-            "messages do not change what is saved.",
-            "a memory, a delay, then a ramp time");
+  PARAM_DOC_REST(
+      "delay", "512 0 0",
+      "The memory in samples, the initial delay in samples and the ramp time in ms, up to "
+      "three numbers ('~delay 44100 200 10'; they default to 512, 0 and 0). The memory is "
+      "allocated when the object is made and is clamped to 0-11520000. Later numbers and "
+      "messages do not change what is saved.",
+      "a memory, a delay, then a ramp time");
 }
 
 std::uint64_t dDelay::Pack(float value, bool ms) {

@@ -61,11 +61,12 @@ CONSTRUCT() {
       "Takes a list whose first number is an outlet index and sends the values after it out that "
       "outlet and the ones to its right. The inverse of .funnel.");
   ADD_CATEGORY(pCategory::ROUTING);
-  PARAM_DOC("outlets", "2",
-            "How many outlets to build. A second number is the offset: an index equal to it "
-            "reaches outlet 0. A non-zero third number turns on list mode, which sends the whole "
-            "rest of the list out the one indicated outlet.",
-            "1-256, optional offset and list mode");
+  PARAM_DOC_REST(
+      "outlets", "2",
+      "How many outlets to build. A second number is the offset: an index equal to it "
+      "reaches outlet 0. A non-zero third number turns on list mode, which sends the whole "
+      "rest of the list out the one indicated outlet.",
+      "1-256, optional offset and list mode");
 }
 
 void gSpray::ShapePorts() {

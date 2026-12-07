@@ -68,7 +68,7 @@ gArrayRoutepass::gArrayRoutepass() : gArrayEndsBase() {
   INLET_DOC(0, "route", kTriggerInletDoc, "");
   INLET_DOC(1, "array reference", kReferenceInletDoc, "");
   PARAM_DOC("name", "", kNameParamDoc, "any identifier");
-  PARAM_DOC("values", "", kValuesParamDoc, "any list of numbers and symbols");
+  PARAM_DOC_REST("values", "", kValuesParamDoc, "any list of numbers and symbols");
 }
 
 // ─── creation arguments ───────────────────────────────────────────────────────

@@ -92,17 +92,18 @@ CONSTRUCT_DSP(), fn(MAX_DELAY_SAMPLES, 2), stereo(2), key(1) {
              "block: every meterrate ms while meters is on, and after the next block on "
              "meterdata.",
              "0 or less");
-  PARAM_DOC("settings", "",
-            "Any of 'threshold <dB>' (-18, -60 to 0), 'ratio <n>' (4, 1 to 20), 'attack <ms>' "
-            "(10), 'release <ms>' (100), 'makeup <dB>' (0, -24 to 24), 'detector <0|1>' (0: "
-            "peak, 1: RMS), 'mix <0-1>' (1, fully compressed), 'bypass <0|1>' (0), 'meters "
-            "<0|1>' (1), 'meterrate <ms>' (100), 'range <dB>' (120, no limit, 0 to 120), "
-            "'smoothgain <ms>' (0, off, to 1000), 'freezelevel <0|1>' (0), "
-            "'progressiverelease <0|1>' (0), 'ngenabled <0|1>' (0), 'ngthreshold <dB>' (-60, "
-            "-96 to 0), 'delay <ms>' (0, lookahead, at most 4096 samples), "
-            "'sidechainfilterenabled <0|1>' (0), 'sidechainfilterfreq <Hz>' (100, 10 to 20000) "
-            "and 'channelcoupling <0|1>' (1: linked, 0: each channel on its own).",
-            "words and values");
+  PARAM_DOC_REST(
+      "settings", "",
+      "Any of 'threshold <dB>' (-18, -60 to 0), 'ratio <n>' (4, 1 to 20), 'attack <ms>' "
+      "(10), 'release <ms>' (100), 'makeup <dB>' (0, -24 to 24), 'detector <0|1>' (0: "
+      "peak, 1: RMS), 'mix <0-1>' (1, fully compressed), 'bypass <0|1>' (0), 'meters "
+      "<0|1>' (1), 'meterrate <ms>' (100), 'range <dB>' (120, no limit, 0 to 120), "
+      "'smoothgain <ms>' (0, off, to 1000), 'freezelevel <0|1>' (0), "
+      "'progressiverelease <0|1>' (0), 'ngenabled <0|1>' (0), 'ngthreshold <dB>' (-60, "
+      "-96 to 0), 'delay <ms>' (0, lookahead, at most 4096 samples), "
+      "'sidechainfilterenabled <0|1>' (0), 'sidechainfilterfreq <Hz>' (100, 10 to 20000) "
+      "and 'channelcoupling <0|1>' (1: linked, 0: each channel on its own).",
+      "words and values");
 }
 
 void dComp::Defaults() {

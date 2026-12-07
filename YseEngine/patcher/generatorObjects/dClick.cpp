@@ -35,10 +35,10 @@ CONSTRUCT_DSP() {
             "block; the signal is sample-accurate.",
             "any float");
   OUTLET_DOC(0, "out", "The waveform after each trigger, silence in between.", "any float");
-  PARAM_DOC("waveform", "1",
-            "The waveform played on a trigger, up to 256 values. None is the single-sample "
-            "impulse 1. A set message does not change what is saved.",
-            "list of floats, usually 0 to 1");
+  PARAM_DOC_REST("waveform", "1",
+                 "The waveform played on a trigger, up to 256 values. None is the single-sample "
+                 "impulse 1. A set message does not change what is saved.",
+                 "list of floats, usually 0 to 1");
 }
 
 // Control thread: a list parameter rebuilds the object, so these run on one

@@ -83,10 +83,11 @@ CONSTRUCT() {
       "explicit.");
   ADD_CATEGORY(pCategory::CONTROL);
   INLET_DOC(0, "in", "Bang, int, float or list, sent out every outlet, right to left.", "any");
-  PARAM_DOC("formats", "i i",
-            "One argument per outlet: 'i', 'f', 'b', 'l' or 's' to convert the input, or any other "
-            "token as a constant. Two 'i' outlets by default, at most 256.",
-            "any list of i/f/b/l/s letters and constants");
+  PARAM_DOC_REST(
+      "formats", "i i",
+      "One argument per outlet: 'i', 'f', 'b', 'l' or 's' to convert the input, or any other "
+      "token as a constant. Two 'i' outlets by default, at most 256.",
+      "any list of i/f/b/l/s letters and constants");
 }
 
 void gTrigger::ResetToDefaultSlots() {

@@ -77,11 +77,11 @@ CONSTRUCT_DSP() {
             "coefficient. Takes the same words as the left inlet.",
             "0 to samplerate/4 Hz, or 0-1");
   OUTLET_DOC(0, "out", "The filtered signal.", "");
-  PARAM_DOC("frequency", "0",
-            "The cutoff, the first number, read in the mode a word among the arguments names: "
-            "'hz' (the default), 'linear' or 'radians', e.g. '~onepole 0.5 linear'. Later "
-            "numbers and messages do not change what is saved.",
-            "a number, then a mode word");
+  PARAM_DOC_REST("frequency", "0",
+                 "The cutoff, the first number, read in the mode a word among the arguments names: "
+                 "'hz' (the default), 'linear' or 'radians', e.g. '~onepole 0.5 linear'. Later "
+                 "numbers and messages do not change what is saved.",
+                 "a number, then a mode word");
 }
 
 // Control thread: a list parameter rebuilds the object, so these run on one

@@ -51,10 +51,11 @@ CONSTRUCT() {
             "any float");
   OUTLET_DOC(0, "out", "The result: an int when the expression's type is int, otherwise a float.",
              "any float");
-  PARAM_DOC("expression", "",
-            "The expression, for example \"($f1 * 0.5) + pow($f2, 2)\". Its placeholders decide "
-            "how many inlets there are.",
-            "any expression");
+  PARAM_DOC_REST(
+      "expression", "",
+      "The expression, for example \"($f1 * 0.5) + pow($f2, 2)\". Its placeholders decide "
+      "how many inlets there are.",
+      "any expression");
 }
 
 PARM_CLEAR() {

@@ -96,10 +96,10 @@ CONSTRUCT() {
   OUTLET_DOC(3, "group delay", "The group delay at the same frequencies, in samples.", "");
   OUTLET_DOC(4, "impulse", "The impulse response, one value per sample.", "");
   OUTLET_DOC(5, "step", "The step response, one value per sample.", "");
-  PARAM_DOC("numpoints", "256",
-            "The number of values per list, 1-256, optionally after the word numpoints "
-            "('.filterdetail 128'). A later numpoints message does not change what is saved.",
-            "1-256");
+  PARAM_DOC_REST("numpoints", "256",
+                 "The number of values per list, 1-256, optionally after the word numpoints "
+                 "('.filterdetail 128'). A later numpoints message does not change what is saved.",
+                 "1-256");
 }
 
 // Control thread: a list parameter rebuilds the object, so these run on one
