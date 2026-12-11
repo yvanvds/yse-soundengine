@@ -47,6 +47,7 @@
 #include "patcher/pObject.h"
 #include "patcher/pObjectList.hpp"
 #include "patcher/patcherImplementation.h"
+#include "support/pool_blocker.hpp"
 #include "support/scoped_cwd.hpp"
 #include "support/timer_pacing.hpp"
 #include "patcher/sinks.hpp"
@@ -160,27 +161,7 @@ namespace {
     return true;
   }
 
-  // Holds the background pool's one worker until released, so a request armed
-  // behind it stays ARMED for as long as a test needs (issue #1371). Started
-  // and waited for by Hold(), which reports whether the worker ever got to it.
-  struct PoolBlocker : YSE::INTERNAL::threadPoolJob {
-    std::atomic<bool> running{false};
-    std::atomic<bool> release{false};
-    void run() override {
-      running.store(true, std::memory_order_release);
-      while (!release.load(std::memory_order_acquire))
-        std::this_thread::yield();
-    }
-    bool Hold() {
-      YSE::INTERNAL::Global().addSlowJob(this);
-      TestHelpers::pacedUntil(5000, [&] { return running.load(std::memory_order_acquire); });
-      return running.load(std::memory_order_acquire);
-    }
-    void Release() {
-      release.store(true, std::memory_order_release);
-      join();
-    }
-  };
+  using TestHelpers::PoolBlocker;
 
 } // namespace
 
