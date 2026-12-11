@@ -38,6 +38,7 @@ void dGate::ShapePorts() {
   REG_FLOAT_IN(SetOpen);
   REG_INT_IN(SetOpenInt);
   REG_BANG_IN(SetNext);
+  REG_MESSAGE_WORDS_IN;
   INLET_DOC(0, "outlet",
             "The open outlet, from 1, as a number (truncated) or a signal read per sample; 0 or "
             "less closes every outlet, above the count opens the last. Unconnected, the last "

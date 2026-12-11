@@ -585,6 +585,7 @@ set(YSE_SRCS
   patcher/pHandle.cpp
   patcher/pObject.cpp
   patcher/pRegistry.cpp
+  patcher/io/fileBacklog.cpp
   patcher/io/fileScheduler.cpp
   patcher/time/clockBridge.cpp
   patcher/time/signalClock.cpp
@@ -1129,6 +1130,7 @@ set_source_files_properties(
   patcher/midi/mSysEx.cpp
   patcher/midi/midiPortOpener.cpp
   patcher/midi/midiPortScanner.cpp
+  patcher/io/fileBacklog.cpp
   patcher/io/fileScheduler.cpp
   patcher/time/clockBridge.cpp
   patcher/time/signalClock.cpp

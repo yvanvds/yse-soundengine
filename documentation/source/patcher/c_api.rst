@@ -232,7 +232,8 @@ The header by task
      - :doc:`host_io`
    * - Decide where patch files live
      - ``yse_patcher_set_path_resolver``, ``yse_patcher_resolve_reply``,
-       ``yse_patcher_file_requests_in_flight``
+       ``yse_patcher_file_requests_in_flight``,
+       ``yse_patcher_file_requests_dropped``
      - :doc:`files`
    * - Draw controls
      - ``yse_phandle_get_gui_value``, ``yse_phandle_get_gui_value_count``,

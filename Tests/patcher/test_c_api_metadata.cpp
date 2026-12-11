@@ -223,6 +223,30 @@ TEST_SUITE("patcher") {
     CHECK(parsed["~fzero"]["inlets"][0]["accepts"] == nlohmann::json::array({"BUFFER", "LIST"}));
   }
 
+  TEST_CASE("c-api metadata: the word-message inlets of ~vectral, ~normalize and ~phasor "
+            "report a list (#1370)") {
+    // A message box's 'clear' or 'reset' reaches a host's cord as a list; a
+    // host gates the cord on these.
+    const auto accepts = [](const char* type, int inlet) {
+      unsigned int mask = 0;
+      yse_patcher_get_inlet_info(type, inlet, nullptr, nullptr, nullptr, &mask);
+      return mask;
+    };
+    const unsigned int numbers = YSE_IN_ACCEPTS_BUFFER | YSE_IN_ACCEPTS_FLOAT | YSE_IN_ACCEPTS_INT;
+    CHECK(accepts("~vectral", 0) == (numbers | YSE_IN_ACCEPTS_LIST));
+    CHECK(accepts("~normalize", 1) == (numbers | YSE_IN_ACCEPTS_LIST));
+    CHECK(accepts("~phasor", 1) == (YSE_IN_ACCEPTS_FLOAT | YSE_IN_ACCEPTS_INT));
+
+    char* json = yse_patcher_get_metadata_json();
+    REQUIRE(json != nullptr);
+    auto parsed = nlohmann::json::parse(json, nullptr, false);
+    yse_free_string(json);
+    REQUIRE_FALSE(parsed.is_discarded());
+    CHECK(parsed["~phasor"]["inlets"][0]["accepts"] ==
+          nlohmann::json::array({"BUFFER", "FLOAT", "INT", "BANG", "LIST"}));
+    CHECK(parsed["~info"]["inlets"][0]["accepts"] == nlohmann::json::array({"BANG", "LIST"}));
+  }
+
   TEST_CASE("c-api metadata: the right inlets of ~comb, ~teeth, ~delay and ~biquad report a "
             "list (#1367)") {
     // Each documents the left inlet's lists and words; a host gates a list

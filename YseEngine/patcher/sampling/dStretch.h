@@ -8,6 +8,7 @@
 #include <string_view>
 #include <vector>
 #include "../pObject.h"
+#include "../io/fileBacklog.h"
 #include "../io/fileScheduler.h"
 #include "../../dsp/sampling/timeStretch.hpp"
 
@@ -181,8 +182,9 @@ namespace YSE {
     // Apply one word with its values, from the settings or a message.
     // False when it is not one of ours.
     bool ApplyWord(std::string_view word, const std::string_view* values, std::size_t count);
-    // Hand a job to the scheduler. Any thread, no allocation.
-    void Request();
+    // Hand a job to the scheduler; one lost to a full table is counted and
+    // logged, naming `text` (issue #1377). Any thread, no allocation.
+    void Request(const char* text, std::size_t textLength);
     // Stop every job requested so far. Any thread, wait-free.
     void Cancel();
     // The patcher's scope prefix for the dictionary's address. Control
@@ -239,6 +241,7 @@ namespace YSE {
     std::atomic<std::uint64_t> failed{0};
     std::atomic<std::uint64_t> cancelled{0};
     std::atomic<std::uint64_t> refused{0};
+    fileLossNotice notice; // a lost job's log line (issue #1377)
     std::atomic<std::uint64_t> markerErrors{0};
   };
 

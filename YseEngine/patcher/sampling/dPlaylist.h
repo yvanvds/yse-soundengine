@@ -7,6 +7,7 @@
 #include <string>
 #include <vector>
 #include "../pObject.h"
+#include "../io/fileBacklog.h"
 #include "../io/fileScheduler.h"
 #include "../../dsp/sampling/filePlaylist.hpp"
 
@@ -58,8 +59,13 @@ namespace YSE {
      *
      *  Limits, the scheduler's: at most ``fileScheduler::CAPACITY`` requests
      *  in flight per patcher, results only while the patcher renders,
-     *  nothing outside a patcher. A refused or failed request counts in
-     *  ``FailedTasks``.
+     *  nothing outside a patcher. A message that finds them all taken (a
+     *  message box of ``append`` lines) waits in the object, as
+     *  ``~buffer``'s do (issues #1374, #1377): up to
+     *  ``FILE_BACKLOG_CAPACITY``, in order, moved on by the block poll, and
+     *  a transport message waits for it too. Only one past those is lost,
+     *  counted in the scheduler's ``Dropped()`` and logged. A refused, lost
+     *  or failed request counts in ``FailedTasks``.
      *
      *  **GUI value**, read only: ``<serial> <clips> <playing> <paused>
      *  <where>`` and then per clip ``<name> <length ms> <start ms> <end
@@ -88,6 +94,10 @@ namespace YSE {
     _LIST_IN(SetList)
 
     ~dPlaylist() override;
+    dPlaylist(const dPlaylist&) = delete;
+    dPlaylist& operator=(const dPlaylist&) = delete;
+    dPlaylist(dPlaylist&&) = delete;
+    dPlaylist& operator=(dPlaylist&&) = delete;
 
     // Read only: no _HAS_GUI_CELLS, which promises the write half.
     std::string GetGuiValue() override;
@@ -116,10 +126,21 @@ namespace YSE {
       return channelCount;
     }
 
-    /** @brief Requests refused by the scheduler, or that failed. Diagnostics
-     *         and tests. */
+    /** @brief Requests refused by the scheduler or lost, or that failed.
+     *         Diagnostics and tests. */
     std::uint64_t FailedTasks() const {
       return failed.load(std::memory_order_relaxed);
+    }
+
+    /** @brief Messages waiting for a scheduler slot (issue #1377). Any
+     *         thread; tests. */
+    std::size_t Waiting() const;
+
+    /** @brief Yes: the poll moves waiting messages into the slots the file
+     *         results have freed (issue #1377). The poll's ``Calculate`` is
+     *         told ``T_GUI`` and renders nothing. */
+    bool WantsBlockPoll() const override {
+      return true;
     }
 
   private:
@@ -128,9 +149,15 @@ namespace YSE {
     static bool RunPathTask(char* args, std::size_t argBytes, const char* path);
 
     void ShapePorts();
-    // Hand `task` to the scheduler (with its name through the resolver when
-    // `resolve`). Any thread, no allocation. False when refused.
-    bool Submit(plTask& task, bool resolve);
+    // Hand `task` to the scheduler, its file through the resolver, or queue
+    // it behind the messages already waiting (issue #1377); `text` names it
+    // in a loss's log line. Any thread, no allocation. False when refused or
+    // lost.
+    bool Submit(plTask& task, const std::string& text);
+    // RELEASE, which a later block asks for again while its flag is down:
+    // it never waits, and a full table loses nothing. Audio thread.
+    bool SubmitRelease(plTask& task);
+    FILE_REQUEST Offer(fileScheduler& io, plTask& task, FILE_POLICY policy = FILE_POLICY::CURRENT);
     void Post(int what, int clip = 0);
     // The cells of the GUI value, built from one read of the list.
     std::vector<std::string> Cells() const;
@@ -162,6 +189,11 @@ namespace YSE {
     std::atomic<int> inFlight{0};
     std::atomic<bool> releaseQueued{false};
     std::atomic<std::uint64_t> failed{0};
+
+    // Messages that found every slot taken (issue #1377), counted in
+    // `inFlight` while they wait.
+    std::unique_ptr<fileBacklog<plTask>> backlog;
+    fileLossNotice notice;
 
     // What the last block has for FlushArmedMessages to send. Audio thread.
     Int startedClip = 0;

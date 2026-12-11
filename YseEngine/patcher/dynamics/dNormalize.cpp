@@ -35,12 +35,14 @@ CONSTRUCT_DSP() {
   REG_SIGNAL_IN;
   REG_FLOAT_IN(SetFloat);
   REG_INT_IN(SetInt);
+  REG_MESSAGE_WORDS_IN;
 
   // in 1: the target amplitude, a number or a signal; 'reset [peak]'
   ADD_IN_1;
   REG_SIGNAL_IN;
   REG_FLOAT_IN(SetFloat);
   REG_INT_IN(SetInt);
+  REG_MESSAGE_WORDS_IN;
 
   // out 0: the normalized signal
   ADD_OUT_BUFFER;

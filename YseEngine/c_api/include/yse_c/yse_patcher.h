@@ -340,8 +340,9 @@ YSE_C_API YseStatus yse_patcher_resolve_reply(unsigned int request_id, const cha
 
 /** How many of this patcher's file requests are not finished yet (issue
    #1371): waiting for the engine's background file thread, running on it,
-   or waiting for the resolver's answer. A finished request that only waits
-   for a render to reach its object is not counted. 0 on NULL, before
+   waiting for the resolver's answer, or waiting for an earlier request of
+   the patcher to finish first (issue #1376). A finished request that only
+   waits for a render to reach its object is not counted. 0 on NULL, before
    yse_patcher_init, and for a patch with no object that reads or writes
    files.
 
@@ -353,8 +354,22 @@ YSE_C_API YseStatus yse_patcher_resolve_reply(unsigned int request_id, const cha
    the resolver installed and the host thread answering until this reads 0,
    then destroy the patcher. A request waiting for an answer counts until it
    is answered, or until its timeout is checked, which happens only while
-   the patcher renders: bound the wait. Any non-audio thread. */
+   the patcher renders: bound the wait. Any non-audio thread.
+
+   A finished request keeps its place among the patcher's four until a
+   render delivers it (issue #1374), so this is not the room the next
+   request has. Messages that find no room and wait in their object
+   (`~buffer`, `~polybuffer`, `~waveform`, `~sfplay`, `~sflist`,
+   `~playlist`; issue #1377) are not counted here either. */
 YSE_C_API unsigned int yse_patcher_file_requests_in_flight(const YsePatcher* p);
+
+/** How many of this patcher's file requests were lost (issue #1374):
+   refused because all four places were taken, a path was empty or too
+   long, or the data was too large, and messages that found their object's
+   own queue of 64 full as well. A lost message is also logged (issue
+   #1377). 0 on NULL, before yse_patcher_init, and for a patch with no object
+   that reads or writes files. Any thread. */
+YSE_C_API unsigned long long yse_patcher_file_requests_dropped(const YsePatcher* p);
 
 /* ─── handle accessors ───────────────────────────────────────────── */
 

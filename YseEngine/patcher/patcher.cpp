@@ -207,6 +207,12 @@ unsigned int patcher::FileRequestsInFlight() const {
   return io != nullptr ? static_cast<unsigned int>(io->InFlightCount()) : 0;
 }
 
+unsigned long long patcher::FileRequestsDropped() const {
+  if (pimpl == nullptr) return 0;
+  const PATCHER::fileScheduler* io = pimpl->FileIO();
+  return io != nullptr ? static_cast<unsigned long long>(io->Dropped()) : 0;
+}
+
 bool patcher::ResolveReply(unsigned int requestId, const char* path) {
   return PATCHER::fileScheduler::Reply(requestId, path);
 }

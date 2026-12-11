@@ -6,6 +6,7 @@
 #include <memory>
 #include <string>
 #include "../pObject.h"
+#include "../io/fileBacklog.h"
 #include "../io/fileScheduler.h"
 #include "../../dsp/sampling/fileStreamPlayer.hpp"
 
@@ -56,8 +57,13 @@ namespace YSE {
      *
      *  Limits, the scheduler's: at most ``fileScheduler::CAPACITY`` requests
      *  in flight per patcher, results only while the patcher renders,
-     *  nothing outside a patcher. A refused or failed request counts in
-     *  ``FailedTasks``.
+     *  nothing outside a patcher. A message that finds them all taken (a
+     *  message box of ``preload`` lines) waits in the object, as
+     *  ``~buffer``'s do (issues #1374, #1377): up to
+     *  ``FILE_BACKLOG_CAPACITY``, in order, moved on by the block poll, and
+     *  a transport message waits for it too. Only one past those is lost,
+     *  counted in the scheduler's ``Dropped()`` and logged. A refused, lost
+     *  or failed request counts in ``FailedTasks``.
      *
      *  **Saving.** The arguments are saved. With ``embed 1`` the patch also
      *  saves the open file and the object's own cues (not those of an
@@ -77,6 +83,10 @@ namespace YSE {
     _INT_IN(SetSpeedInt)
 
     ~dSfplay() override;
+    dSfplay(const dSfplay&) = delete;
+    dSfplay& operator=(const dSfplay&) = delete;
+    dSfplay(dSfplay&&) = delete;
+    dSfplay& operator=(dSfplay&&) = delete;
 
     void SetParent(pObject* newParent) override;
     void DeliverFileResult(const fileResult& result, YSE::THREAD thread) override;
@@ -99,10 +109,21 @@ namespace YSE {
       return positionOutlet != 0;
     }
 
-    /** @brief Requests refused by the scheduler, or whose file could not be
-     *         opened. Diagnostics and tests. */
+    /** @brief Requests refused by the scheduler or lost, or whose file
+     *         could not be opened. Diagnostics and tests. */
     std::uint64_t FailedTasks() const {
       return failed.load(std::memory_order_relaxed);
+    }
+
+    /** @brief Messages waiting for a scheduler slot (issue #1377). Any
+     *         thread; tests. */
+    std::size_t Waiting() const;
+
+    /** @brief Yes: the poll moves waiting messages into the slots the file
+     *         results have freed (issue #1377). The poll's ``Calculate`` is
+     *         told ``T_GUI`` and renders nothing. */
+    bool WantsBlockPoll() const override {
+      return true;
     }
 
   private:
@@ -112,8 +133,15 @@ namespace YSE {
 
     void ShapePorts();
     // Hand `task` to the scheduler (with its name through the resolver when
-    // `resolve`). Any thread, no allocation. False when refused.
-    bool Submit(sfTask& task, bool resolve);
+    // `resolve`), or queue a message behind the ones already waiting (issue
+    // #1377); `text` names it in a loss's log line. Any thread, no
+    // allocation. False when refused or lost.
+    bool Submit(sfTask& task, bool resolve, const std::string& text);
+    // The block's own requests (RELEASE, SYNC): a later block asks again
+    // while their flag is down, so they never wait, and a full table loses
+    // nothing. Audio thread.
+    bool SubmitHousekeeping(sfTask& task);
+    FILE_REQUEST Offer(fileScheduler& io, sfTask& task, FILE_POLICY policy = FILE_POLICY::CURRENT);
     void Post(int what, int cue = 0, float start = 0.f, float end = 0.f);
 
     std::shared_ptr<DSP::fileStreamPlayer> player; // made at construction, never replaced
@@ -152,6 +180,11 @@ namespace YSE {
     std::atomic<bool> syncQueued{false};
     std::atomic<bool> releaseQueued{false};
     std::atomic<std::uint64_t> failed{0};
+
+    // Messages that found every slot taken (issue #1377), counted in
+    // `inFlight` while they wait.
+    std::unique_ptr<fileBacklog<sfTask>> backlog;
+    fileLossNotice notice;
   };
 
 } // namespace PATCHER

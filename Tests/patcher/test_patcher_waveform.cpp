@@ -770,4 +770,24 @@ TEST_SUITE("patcher") {
     CHECK(r.wf->Buffer() == other);
   }
 
+  // ─── more edits than the patcher has file slots (issue #1377) ─────────────
+
+  TEST_CASE("~waveform: edits past the four file slots wait and run in order (#1377)") {
+    auto b = Named("wf_burst_1377", 100, [](UInt n) { return static_cast<Flt>(n) / 200.f; });
+    Rig r("wf_burst_1377");
+    // Six edits from one message box, no render in between: the fifth and
+    // sixth used to be lost. Only the order sent leaves 0.6 last.
+    for (int i = 1; i <= 6; ++i)
+      r.Send("normalize 0." + std::to_string(i));
+    CHECK(r.wf->Waiting() == 2);
+    YSE::PATCHER::fileScheduler* io = r.p.FileIO();
+    REQUIRE(io != nullptr);
+    for (int i = 0; i < 100 && (r.wf->Waiting() > 0 || io->PendingCount() > 0); ++i)
+      r.Settle();
+    CHECK(r.wf->Waiting() == 0);
+    CHECK(At(*b, 0, 99) == doctest::Approx(0.6));
+    CHECK(r.wf->EditsDropped() == 0);
+    CHECK(io->Dropped() == 0);
+  }
+
 } // TEST_SUITE("patcher")

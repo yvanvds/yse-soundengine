@@ -38,6 +38,7 @@ CONSTRUCT_DSP(), fn(2, LOOKAHEAD) {
   REG_SIGNAL_IN;
   REG_FLOAT_IN(SetFloat);
   REG_INT_IN(SetInt);
+  REG_MESSAGE_WORDS_IN;
 
   // in 1: right
   ADD_IN_1;

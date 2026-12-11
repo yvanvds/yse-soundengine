@@ -156,6 +156,7 @@ void dMultiband::ShapePorts() {
   REG_SIGNAL_IN;
   REG_FLOAT_IN(SetFloat);
   REG_INT_IN(SetInt);
+  REG_MESSAGE_WORDS_IN;
   inputs.back().SetDoc("left",
                        "The left signal (unconnected, the last number sent here, else 0). Takes "
                        "the settings as messages: threshold, ratio, attack, release, makeup, "

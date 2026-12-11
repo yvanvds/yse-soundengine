@@ -5,6 +5,7 @@
 #include <memory>
 #include <string>
 #include "../pObject.h"
+#include "../io/fileBacklog.h"
 #include "../../dsp/generators/cycle.hpp"
 #include "../../dsp/sampling/sampleBuffer.hpp"
 
@@ -65,7 +66,8 @@ namespace YSE {
      *
      *  Limits, the scheduler's: the request is refused when the patcher has
      *  ``fileScheduler::CAPACITY`` requests in flight (counted in
-     *  ``FileIO()->Dropped()``), it takes effect only while the patcher
+     *  ``FileIO()->Dropped()`` and logged, issue #1377: a later rebind
+     *  supersedes it anyway), it takes effect only while the patcher
      *  renders, and outside a patcher the three messages do nothing. Of
      *  several rebinds sent before a block, the last wins.
      *
@@ -114,8 +116,10 @@ namespace YSE {
 
   private:
     struct rebindTask;
-    // Pack `task` and hand it to the scheduler. Any thread, no allocation.
-    bool Submit(rebindTask& task);
+    // Pack `task` and hand it to the scheduler; a rebind lost to a full
+    // table is counted and logged, naming `text` (issue #1377). Any thread,
+    // no allocation.
+    bool Submit(rebindTask& task, const char* text, std::size_t textLength);
     // CALC(): take a waiting table, and ask for the old one to be freed.
     void TakeRebind();
 
@@ -140,6 +144,8 @@ namespace YSE {
     // Mirrors the current table's `active`: set in PARM_PARSE, then by
     // CALC() when a rebind takes effect.
     std::atomic<bool> usesBuffer{false};
+
+    fileLossNotice notice; // a lost rebind's log line (issue #1377)
   };
 
 } // namespace PATCHER

@@ -118,6 +118,7 @@ void dStutter::ShapePorts() {
   REG_BANG_IN(Bang);
   REG_FLOAT_IN(SetSizeFloat);
   REG_INT_IN(SetSize);
+  REG_MESSAGE_WORDS_IN;
   INLET_DOC(0, "input",
             "The signal recorded, all the time; unconnected it records silence. A bang copies "
             "the most recent samples into the fragment at the next block; a number sets how "

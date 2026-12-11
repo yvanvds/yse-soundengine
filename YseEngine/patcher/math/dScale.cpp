@@ -60,6 +60,7 @@ CONSTRUCT_DSP() {
   REG_SIGNAL_IN;
   REG_FLOAT_IN(SetFloat);
   REG_INT_IN(SetInt);
+  REG_MESSAGE_WORDS_IN;
 
   // in 1-5: inLow, inHigh, outLow, outHigh, exponent; numbers or signals
   ADD_IN_1;

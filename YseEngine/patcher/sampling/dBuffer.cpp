@@ -146,7 +146,7 @@ void dBuffer::LoadArgumentFile() {
     std::memcpy(task.text, file.c_str(), file.size() + 1);
     task.op = BUFFER_OP::READ;
     task.channels = argChannels;
-    if (!Submit(task)) failed.fetch_add(1, std::memory_order_relaxed);
+    if (!Submit(task, file.c_str(), file.size())) failed.fetch_add(1, std::memory_order_relaxed);
     return;
   }
 
@@ -160,20 +160,51 @@ void dBuffer::LoadArgumentFile() {
 
 // ─── messages ─────────────────────────────────────────────────────────────────
 
-bool dBuffer::Submit(bufferMessage& task) {
-  fileScheduler* io = FileIO();
-  if (io == nullptr) return false;
-  task.id = bufferId;
+FILE_REQUEST dBuffer::Offer(fileScheduler& io, bufferMessage& task, FILE_POLICY policy) {
   // A read or a write names a file, which the host's path resolver gets to
   // place (issue #1255). Every other task carries a buffer name or nothing.
   if (BufferMessageOpensFile(task)) {
     // Bounded by the record's own capacity; a name that fills it unterminated
     // is refused as over-long rather than read past.
-    return io->RequestPathTask(this, 0, BufferMessageAccess(task), task.text,
-                               strnlen(task.text, sizeof(task.text)), &dBuffer::RunPathTask, &task,
-                               sizeof(task));
+    return io.OfferPathTask(this, 0, BufferMessageAccess(task), task.text,
+                            strnlen(task.text, sizeof(task.text)), &dBuffer::RunPathTask, &task,
+                            sizeof(task), policy);
   }
-  return io->RequestTask(this, 0, &dBuffer::RunTask, &task, sizeof(task));
+  return io.OfferTask(this, 0, &dBuffer::RunTask, &task, sizeof(task), policy);
+}
+
+bool dBuffer::Submit(bufferMessage& task, const char* text, std::size_t textLength) {
+  fileScheduler* io = FileIO();
+  if (io == nullptr) return false;
+  task.id = bufferId;
+  // A message that finds every slot taken waits in `backlog` (issue #1374),
+  // a bounded copy into a ring allocated at construction.
+  switch (backlog.Submit(
+      *io, task, [&](bufferMessage& t, FILE_POLICY policy) { return Offer(*io, t, policy); })) {
+  case fileBacklog<bufferMessage>::SUBMIT::ARMED:
+  case fileBacklog<bufferMessage>::SUBMIT::WAITING:
+    return true;
+  case fileBacklog<bufferMessage>::SUBMIT::REFUSED:
+    ReportDrop(text, textLength, FILE_LOSS::REFUSED);
+    return false;
+  case fileBacklog<bufferMessage>::SUBMIT::LOST:
+    ReportDrop(text, textLength, FILE_LOSS::QUEUE_FULL);
+    return false;
+  }
+  return false;
+}
+
+void dBuffer::DrainBacklog() {
+  if (backlog.Waiting() == 0) return;
+  fileScheduler* io = FileIO();
+  if (io == nullptr) return;
+  backlog.Drain([&](bufferMessage& t, FILE_POLICY policy) { return Offer(*io, t, policy); },
+                [&](bufferMessage&) { ReportDrop(nullptr, 0, FILE_LOSS::REFUSED); });
+}
+
+void dBuffer::ReportDrop(const char* text, std::size_t textLength, FILE_LOSS why) {
+  dropped.fetch_add(1, std::memory_order_relaxed);
+  notice.Report("~buffer", bufferName.c_str(), bufferName.size(), text, textLength, why);
 }
 
 // Every message becomes one task. No allocation here: the record lives on
@@ -201,7 +232,16 @@ MESSAGES() {
     }
   }
 
-  Submit(task);
+  Submit(task, message.c_str(), message.size());
+}
+
+// The block poll (WantsBlockPoll), after the file results have freed their
+// slots: the one consumer of the wait queue. The poll calls with T_GUI. A
+// ~buffer is a DSP object with no signal input, so the render and a T_DSP
+// message reach this too; they leave the queue to the poll.
+CALC() {
+  if (thread != YSE::T_GUI) return;
+  DrainBacklog();
 }
 
 // ─── the background half ──────────────────────────────────────────────────────

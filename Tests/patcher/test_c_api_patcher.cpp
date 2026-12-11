@@ -24,8 +24,10 @@
 
 #include <doctest/doctest.h>
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <cmath>
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
@@ -40,6 +42,8 @@
 
 #include "support/capilowcov_offline.hpp"
 #include "support/guarded_bytes.hpp"
+#include "support/pool_blocker.hpp"
+#include "support/scoped_cwd.hpp"
 
 // Engine-side only for #953's test: a C++ oscHandler that throws, installed on
 // the engine patcher behind a C handle. No C host can write one.
@@ -50,6 +54,7 @@
 
 #include "yse_c/yse_channel.h"
 #include "yse_c/yse_common.h"
+#include "yse_c/yse_dsp_sample_buffer.h"
 #include "yse_c/yse_enums.h"
 #include "yse_c/yse_patcher.h"
 #include "yse_c/yse_sound.h"
@@ -3035,6 +3040,223 @@ TEST_SUITE("capilowcov") {
     yse_patcher_destroy(p);
     CHECK(fileText(stored).find("cue") != std::string::npos);
     fs::remove(stored, ec);
+  }
+
+  TEST_CASE("c-api patcher: a write orphaned by destroy never lands in the working directory "
+            "(#1378)") {
+    // Phi's teardown of a tutorial it never rendered: a `.loadmess` sends a
+    // .textfile some words and then `write sine.sfz` as the patch loads, and
+    // the host disposes the patcher at once, the way dart-yse does: resolver
+    // removed, then destroy. The write was made under the resolver but its
+    // job had not run yet. It used to run with no resolver and take the
+    // engine's own rules, so the file landed in the working directory; the
+    // host only saw it there once it went on to create another patcher. It
+    // fails instead (#1371), and nothing is written anywhere.
+    REQUIRE(capilowcov::ensureOffline());
+    namespace fs = std::filesystem;
+    const TestHelpers::ScopedWorkingDirectory cwd("yse_capi_orphan_1378");
+    const fs::path store = fs::temp_directory_path() / "yse_capi_orphan_1378_store";
+    std::error_code ec;
+    fs::remove_all(store, ec);
+    fs::create_directories(store);
+
+    // The patch, built live so the loadbang pass does not fire while it is.
+    YsePatcher* src = yse_patcher_create();
+    REQUIRE(src != nullptr);
+    REQUIRE(yse_patcher_init(src, 1) == YSE_OK);
+    YsePHandle* text = yse_patcher_create_object(src, ".textfile", nullptr);
+    YsePHandle* words = yse_patcher_create_object(src, ".loadmess", "sine 440");
+    YsePHandle* write = yse_patcher_create_object(src, ".loadmess", "write sine.sfz");
+    REQUIRE(text != nullptr);
+    REQUIRE(words != nullptr);
+    REQUIRE(write != nullptr);
+    yse_patcher_connect(src, words, 0, text, 0);
+    yse_patcher_connect(src, write, 0, text, 0);
+    const std::string json =
+        readString([src](char* b, size_t c) { return yse_patcher_dump_json(src, b, c); });
+    yse_patcher_destroy(src);
+    REQUIRE(!json.empty());
+    // Any other patch, for the second patcher the host creates.
+    YsePatcher* other = yse_patcher_create();
+    REQUIRE(other != nullptr);
+    REQUIRE(yse_patcher_init(other, 1) == YSE_OK);
+    REQUIRE(yse_patcher_create_object(other, ".textfile", nullptr) != nullptr);
+    const std::string plain =
+        readString([other](char* b, size_t c) { return yse_patcher_dump_json(other, b, c); });
+    yse_patcher_destroy(other);
+
+    SyncHost host;
+    host.folder = store.string();
+    YsePatcher* p = yse_patcher_create();
+    REQUIRE(p != nullptr);
+    REQUIRE(yse_patcher_init(p, 1) == YSE_OK);
+    REQUIRE(yse_patcher_set_path_resolver(p, &SyncHost::answer, &host, 0) == YSE_OK);
+    {
+      // The write's job waits behind the pool's one worker until the resolver
+      // is gone: the window between the request and its job.
+      TestHelpers::PoolBlocker blocker;
+      REQUIRE(blocker.Hold());
+      REQUIRE(yse_patcher_parse_json(p, json.c_str()) == YSE_OK);
+      CHECK(yse_patcher_file_requests_in_flight(p) == 1u);
+      REQUIRE(yse_patcher_set_path_resolver(p, nullptr, nullptr, 0) == YSE_OK);
+      blocker.Release();
+    }
+    yse_patcher_destroy(p);
+
+    YsePatcher* q = yse_patcher_create();
+    REQUIRE(q != nullptr);
+    REQUIRE(yse_patcher_init(q, 1) == YSE_OK);
+    REQUIRE(yse_patcher_parse_json(q, plain.c_str()) == YSE_OK);
+    capilowcov::pump(20);
+    yse_patcher_destroy(q);
+
+    CHECK(host.calls.load() == 0); // made under the resolver, never asked
+    CHECK_FALSE(fs::exists(cwd.path() / "sine.sfz"));
+    CHECK_FALSE(fs::exists(store / "sine.sfz"));
+
+    // The same patch with the resolver kept writes, and where the host says.
+    YsePatcher* kept = yse_patcher_create();
+    REQUIRE(kept != nullptr);
+    REQUIRE(yse_patcher_init(kept, 1) == YSE_OK);
+    REQUIRE(yse_patcher_set_path_resolver(kept, &SyncHost::answer, &host, 0) == YSE_OK);
+    REQUIRE(yse_patcher_parse_json(kept, json.c_str()) == YSE_OK);
+    for (int i = 0; i < 500 && yse_patcher_file_requests_in_flight(kept) != 0u; ++i)
+      capilowcov::pump(1);
+    CHECK(yse_patcher_file_requests_in_flight(kept) == 0u);
+    yse_patcher_destroy(kept);
+    CHECK(host.calls.load() == 1);
+    CHECK(fileText(store / "sine.sfz").find("sine 440") != std::string::npos);
+    CHECK_FALSE(fs::exists(cwd.path() / "sine.sfz"));
+    fs::remove_all(store, ec);
+  }
+
+  TEST_CASE("c-api patcher: a ~buffer message box of five loses nothing (#1374)") {
+    // Phi's buffer-info tutorial through the C API on the offline engine: five
+    // messages reach the ~buffer in one block. The patcher has four file
+    // slots, so the fifth waits in the object for a later block.
+    REQUIRE(capilowcov::ensureOffline());
+    CHECK(yse_patcher_file_requests_dropped(nullptr) == 0u);
+    YsePatcher* p = yse_patcher_create();
+    REQUIRE(p != nullptr);
+    CHECK(yse_patcher_file_requests_dropped(p) == 0u); // before init
+    REQUIRE(yse_patcher_init(p, 1) == YSE_OK);
+    CHECK(yse_patcher_file_requests_dropped(p) == 0u); // no file table yet
+    YsePHandle* tone = yse_patcher_create_object(p, "~buffer", "tone_1374 1000");
+    REQUIRE(tone != nullptr);
+    // Results are delivered, and waiting messages move, only while the patch
+    // renders: play it.
+    YseSound* sound = yse_sound_create();
+    REQUIRE(sound != nullptr);
+    REQUIRE(yse_sound_load_patcher(sound, p, yse_channel_master(), 0.f) == YSE_OK);
+    yse_sound_play(sound);
+    YseDspSampleBuffer* b = yse_dsp_sample_buffer_find("tone_1374");
+    REQUIRE(b != nullptr);
+
+    for (const char* m :
+         {"fill sin 220", "apply hanning", "fill sin 220", "apply hanning half", "normalize 0.3"})
+      yse_phandle_set_list(tone, 0, m);
+
+    std::vector<float> samples(yse_dsp_sample_buffer_get_frames(b));
+    const auto peak = [&] {
+      const unsigned int n = yse_dsp_sample_buffer_get_samples(
+          b, 0, 0, samples.data(), static_cast<unsigned int>(samples.size()));
+      float top = 0.f;
+      for (unsigned int i = 0; i < n; ++i)
+        top = std::max(top, std::fabs(samples[i]));
+      return top;
+    };
+    for (int i = 0; i < 500 && std::fabs(peak() - 0.3f) > 1e-4f; ++i)
+      capilowcov::pump(1);
+    CHECK(peak() == doctest::Approx(0.3f));
+    CHECK(yse_patcher_file_requests_dropped(p) == 0u);
+
+    // A request that finds every slot taken and is not kept is lost and
+    // counted: five reads into a .coll in one block.
+    YsePHandle* coll = yse_patcher_create_object(p, ".coll", nullptr);
+    REQUIRE(coll != nullptr);
+    for (int i = 0; i < 500 && yse_patcher_file_requests_in_flight(p) != 0u; ++i)
+      capilowcov::pump(1);
+    capilowcov::pump(2); // deliver what finished, so all four slots are free
+    for (int i = 0; i < 5; ++i)
+      yse_phandle_set_list(coll, 0, "read no_such_file_1374.txt");
+    capilowcov::pump(1);
+    CHECK(yse_patcher_file_requests_dropped(p) == 1u);
+
+    yse_dsp_sample_buffer_destroy(b);
+    yse_sound_stop(sound);
+    capilowcov::pump(5);
+    yse_sound_destroy(sound);
+    for (int i = 0; i < 500 && yse_patcher_is_mounted(p) != 0; ++i)
+      capilowcov::pump(1);
+    REQUIRE(yse_patcher_is_mounted(p) == 0);
+    yse_patcher_destroy(p);
+  }
+
+  TEST_CASE("c-api patcher: a ~buffer write that waited for a slot keeps the host's resolver "
+            "(#1379)") {
+    // A host with an asynchronous resolver has four reads unanswered, so the
+    // patcher's four file slots are taken and a `write` waits in the ~buffer.
+    // The host then removes its resolver and refuses the reads. The write was
+    // sent under the resolver: it fails (#1371) and is not put in the working
+    // directory by the engine's own rules.
+    REQUIRE(capilowcov::ensureOffline());
+    namespace fs = std::filesystem;
+    const TestHelpers::ScopedWorkingDirectory cwd("yse_capi_backlog_1379");
+    YsePatcher* p = yse_patcher_create();
+    REQUIRE(p != nullptr);
+    REQUIRE(yse_patcher_init(p, 1) == YSE_OK);
+    AsyncHost host;
+    REQUIRE(yse_patcher_set_path_resolver(p, &AsyncHost::record, &host, 0) == YSE_OK);
+    YsePHandle* tone = yse_patcher_create_object(p, "~buffer", "tone_1379 100");
+    REQUIRE(tone != nullptr);
+    // Results are delivered, and waiting messages move, only while the patch
+    // renders: play it.
+    YseSound* sound = yse_sound_create();
+    REQUIRE(sound != nullptr);
+    REQUIRE(yse_sound_load_patcher(sound, p, yse_channel_master(), 0.f) == YSE_OK);
+    yse_sound_play(sound);
+    capilowcov::pump(2);
+
+    for (int i = 0; i < 4; ++i)
+      yse_phandle_set_list(tone, 0, ("read in_" + std::to_string(i) + "_1379.wav").c_str());
+    yse_phandle_set_list(tone, 0, "write tone_1379.wav");
+    REQUIRE(host.waitFor(4));
+    capilowcov::pump(5);
+    CHECK(host.count() == 4u); // the write waits for a slot, not for the host
+    CHECK(yse_patcher_file_requests_in_flight(p) == 4u);
+
+    REQUIRE(yse_patcher_set_path_resolver(p, nullptr, nullptr, 0) == YSE_OK);
+    std::vector<unsigned int> ids;
+    {
+      const std::lock_guard<std::mutex> lk(host.mtx);
+      for (const PathAsk& a : host.asks)
+        ids.push_back(a.id);
+    }
+    for (unsigned int id : ids)
+      CHECK(yse_patcher_resolve_reply(id, nullptr) == YSE_OK);
+    // The reads are delivered and the write armed in the same block, so the
+    // count only reaches 0 once the write is done too.
+    capilowcov::pump(10);
+    for (int i = 0; i < 500 && yse_patcher_file_requests_in_flight(p) != 0u; ++i)
+      capilowcov::pump(1);
+    CHECK(yse_patcher_file_requests_in_flight(p) == 0u);
+    CHECK(host.count() == 4u);
+    CHECK_FALSE(fs::exists(cwd.path() / "tone_1379.wav"));
+
+    // The same write sent with no resolver installed takes the engine's rules
+    // and lands in the working directory: the check above can see it.
+    yse_phandle_set_list(tone, 0, "write tone_1379.wav");
+    for (int i = 0; i < 500 && !fs::exists(cwd.path() / "tone_1379.wav"); ++i)
+      capilowcov::pump(1);
+    CHECK(fs::exists(cwd.path() / "tone_1379.wav"));
+
+    yse_sound_stop(sound);
+    capilowcov::pump(5);
+    yse_sound_destroy(sound);
+    for (int i = 0; i < 500 && yse_patcher_is_mounted(p) != 0; ++i)
+      capilowcov::pump(1);
+    REQUIRE(yse_patcher_is_mounted(p) == 0);
+    yse_patcher_destroy(p);
   }
 
   TEST_CASE("c-api patcher: an unterminated reply path is refused, not read past (#1323)") {

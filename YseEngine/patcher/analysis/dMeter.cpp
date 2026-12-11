@@ -20,6 +20,7 @@ CONSTRUCT_DSP() {
   REG_SIGNAL_IN;
   REG_FLOAT_IN(SetLevel);
   REG_INT_IN(SetLevelInt);
+  REG_MESSAGE_WORDS_IN;
 
   // out 0: the peak of every interval, sent after the block (issue #1037)
   ADD_OUT_FLOAT;

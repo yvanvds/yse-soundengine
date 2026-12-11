@@ -76,9 +76,21 @@ file-capable object joins it.
    * - Largest file that can be read or written
      - 128 KiB (131072 bytes)
 
+A slot is busy from the request until the next audio block hands its result
+to the object, so it stays taken after the work itself has finished.
+
 A request is **refused** when all four slots are busy, when the path is
 empty or too long, or when the text to write is larger than 128 KiB. A
-refused request does nothing at all. A file larger than 128 KiB is refused
+refused request does nothing at all, and
+``patcher::FileRequestsDropped`` / ``yse_patcher_file_requests_dropped``
+counts it. The sampling objects that take a message box full of file work,
+``~buffer``, ``~polybuffer``, ``~waveform``, ``~sfplay``, ``~sflist`` and
+``~playlist``, are the exception to the first rule: a message that finds
+every slot busy waits in the object, up to 64 of them, and is sent at a
+later block in the order it came. Only a message past those 64 is dropped.
+Any other object's request that finds every slot busy is dropped at once.
+Either way the log names the object and the message, one line per object
+until the host next reads the log. A file larger than 128 KiB is refused
 whole on reading. It is never cut short, because half a collection is a
 different collection. ``.coll`` at its full size of 256 entries writes less
 than 100 KiB, so this limit is only reached by files written elsewhere.
@@ -121,7 +133,11 @@ is read or written, and the requesting patcher and object (type and ID). The
 host answers with the path to use, or refuses:
 
 1. The background thread hands the request to the resolver and parks that
-   file job. Other file jobs keep running.
+   file job. Other patchers' file jobs keep running. This patcher's later
+   requests are put to the host too, but none of them does its work before
+   the parked one has. So a patch's file work happens in the order it was
+   sent, whether a message names a file or not, and in whatever order the
+   host answers. Its results also reach the objects in that order.
 2. The host answers with ``patcher::ResolveReply`` /
    ``yse_patcher_resolve_reply``, from any thread: from inside the callback, or
    later. A host whose language cannot answer a callback on a foreign thread,
@@ -140,7 +156,8 @@ A request made while the resolver is installed is always answered by that
 host. If the resolver is removed before the engine has asked it, the request
 fails and a warning is logged. The engine does not fall back to its own rules
 for it, so a ``write`` never lands in the working directory because the
-resolver went away in the meantime.
+resolver went away in the meantime. A message that waits in its object for a
+file slot counts as made when it arrived, not when it gets its slot.
 
 Destroying a patcher fails every request that is still waiting. To let a
 request the user just triggered land, such as a ``write`` sent right before
@@ -150,7 +167,10 @@ reads 0, and only then destroy the patcher. That count covers every request
 that is waiting for the background thread, running on it, or waiting for the
 host's answer. A request that waits for an answer stays in the count until it
 is answered or its timeout is checked, and the timeout is only checked while
-the patcher renders, so put a limit on the wait.
+the patcher renders, so put a limit on the wait. A finished request that
+waits for a render to deliver it is not in the count, though it still holds
+its slot, and neither is a message that waits in one of those objects for a
+slot.
 
 With a resolver installed, ``~buffer`` reads its file argument in the
 background as well, after the host has answered. Its *loaded* outlet bangs

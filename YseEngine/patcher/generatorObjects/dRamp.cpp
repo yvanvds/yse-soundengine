@@ -49,6 +49,7 @@ CONSTRUCT_DSP() {
   REG_SIGNAL_IN;
   REG_FLOAT_IN(SetFloat);
   REG_INT_IN(SetInt);
+  REG_MESSAGE_WORDS_IN;
 
   // in 1-3: duration, start and end (signal, or a number while unconnected)
   ADD_IN_1;

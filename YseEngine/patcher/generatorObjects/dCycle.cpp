@@ -147,6 +147,7 @@ CONSTRUCT_DSP() {
   REG_SIGNAL_IN;
   REG_FLOAT_IN(SetFrequency);
   REG_INT_IN(SetFrequencyInt);
+  REG_MESSAGE_WORDS_IN;
 
   // in 1: phase (signal, float or int)
   ADD_IN_1;
@@ -231,11 +232,15 @@ INT_IN(SetPhaseInt) {
   phase = static_cast<float>(value);
 }
 
-bool dCycle::Submit(rebindTask& task) {
+bool dCycle::Submit(rebindTask& task, const char* text, std::size_t textLength) {
   fileScheduler* io = FileIO();
   if (io == nullptr) return false;
   task.box = box->id;
-  return io->RequestTask(this, 0, &dCycle::RunTask, &task, sizeof(task));
+  const FILE_REQUEST outcome = io->OfferTask(this, 0, &dCycle::RunTask, &task, sizeof(task));
+  // RELEASE is asked again next block while its flag is down: a full table
+  // loses nothing (issue #1377).
+  if (text == nullptr) return outcome == FILE_REQUEST::ARMED;
+  return SettleFileRequest(*io, outcome, notice, Type(), text, textLength);
 }
 
 MESSAGES() {
@@ -277,7 +282,7 @@ MESSAGES() {
       task.setSize = 1;
       task.size = -1;
     }
-    Submit(task);
+    Submit(task, message.c_str(), message.size());
     return;
   }
 
@@ -369,7 +374,7 @@ void dCycle::TakeRebind() {
       !b.releaseQueued.exchange(true, std::memory_order_acq_rel)) {
     rebindTask release;
     release.op = REBIND_OP::RELEASE;
-    if (!Submit(release)) b.releaseQueued.store(false, std::memory_order_release);
+    if (!Submit(release, nullptr, 0)) b.releaseQueued.store(false, std::memory_order_release);
   }
 }
 

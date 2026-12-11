@@ -336,10 +336,11 @@ namespace YSE {
      *         (issue #1371).
      *
      *  Counts the requests waiting for the engine's background thread,
-     *  running on it, or waiting for the path resolver's answer. A finished
-     *  request that only waits for a render to reach its object is not
-     *  counted. 0 before ``create()`` and for a patch with no object that
-     *  reads or writes files.
+     *  running on it, or waiting for the path resolver's answer, and those
+     *  waiting for an earlier request of the patcher to finish first (issue
+     *  #1376). A finished request that only waits for a render to reach
+     *  its object is not counted. 0 before ``create()`` and for a patch with
+     *  no object that reads or writes files.
      *
      *  A request made while a resolver is installed must be answered by it:
      *  removing the resolver before the engine has asked fails the request,
@@ -350,8 +351,26 @@ namespace YSE {
      *  an answer counts until it is answered, or until its timeout is
      *  checked, which only happens while the patcher renders, so bound that
      *  wait. Any non-audio thread.
+     *
+     *  A finished request keeps its place among the patcher's four until a
+     *  render delivers it (issue #1374), so this is not the room the next
+     *  request has. Messages that find no room and wait in their object
+     *  (``~buffer``, ``~polybuffer``, ``~waveform``, ``~sfplay``,
+     *  ``~sflist``, ``~playlist``; issue #1377) are not counted here
+     *  either.
      */
     unsigned int FileRequestsInFlight() const;
+
+    /**
+     *  @brief How many of this patcher's file requests were lost (issue
+     *         #1374): refused because all four places were taken, a path was
+     *         empty or too long, or the data was too large, and messages
+     *         that found their object's own queue of 64 full as well. A lost
+     *         message is also logged (issue #1377).
+     *         Counts from the patcher's first file-capable object; 0 before
+     *         ``create()`` and for a patch with no such object. Any thread.
+     */
+    unsigned long long FileRequestsDropped() const;
 
     /** @brief The timeout ``SetPathResolver`` applies when given 0. */
     static constexpr unsigned int DEFAULT_RESOLVE_TIMEOUT_MS = 5000;

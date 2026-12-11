@@ -19,6 +19,7 @@ CONSTRUCT_DSP(), line(DEFAULT_MAXDELAY) {
   REG_SIGNAL_IN;
   REG_FLOAT_IN(SetMaximum);
   REG_INT_IN(SetMaximumInt);
+  REG_MESSAGE_WORDS_IN;
 
   // out 0: the link to ~tapout
   ADD_OUT_LINK;

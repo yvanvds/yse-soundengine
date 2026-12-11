@@ -5,6 +5,7 @@
 #include <cstdint>
 #include <string>
 #include "../pObject.h"
+#include "../io/fileBacklog.h"
 #include "../io/fileScheduler.h"
 
 namespace YSE {
@@ -75,8 +76,10 @@ namespace YSE {
     }
 
   private:
-    // Hand a report request to the scheduler. Any thread, no allocation.
-    void Request();
+    // Hand a report request to the scheduler; one lost to a full table is
+    // counted and logged, naming `text` (issue #1377). Any thread, no
+    // allocation.
+    void Request(const char* text, std::size_t textLength);
 
     // Copy `text` (of `length`) into `name`; false, and no change, when it
     // is empty or does not fit.
@@ -97,6 +100,7 @@ namespace YSE {
     std::string reply;
 
     std::atomic<std::uint64_t> failed{0};
+    fileLossNotice notice; // a lost request's log line (issue #1377)
   };
 
 } // namespace PATCHER

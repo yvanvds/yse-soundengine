@@ -101,6 +101,7 @@ CONSTRUCT_DSP() {
 
   ADD_IN_0;
   REG_BANG_IN(Bang);
+  REG_MESSAGE_WORDS_IN;
 
   ADD_OUT_INT; // 0 channels
   ADD_OUT_INT; // 1 sample size
@@ -160,7 +161,7 @@ bool dSfinfo::SetName(const char* text, std::size_t length) {
 BANG_IN(Bang) {
   (void)inlet;
   (void)thread;
-  Request();
+  Request("bang", 4);
 }
 
 // `bang` and `open <file>`, read in place: no copy, no allocation.
@@ -184,16 +185,16 @@ MESSAGES() {
   std::size_t begin = 0;
   const std::size_t n = word(begin);
   if (is(begin, n, "bang")) {
-    Request();
+    Request(text, length);
   } else if (is(begin, n, "open")) {
     std::size_t argBegin = 0;
     const std::size_t argLength = word(argBegin);
     // `open` alone opens a file dialog in Max; the engine has none.
-    if (SetName(text + argBegin, argLength)) Request();
+    if (SetName(text + argBegin, argLength)) Request(text, length);
   }
 }
 
-void dSfinfo::Request() {
+void dSfinfo::Request(const char* text, std::size_t textLength) {
   if (name[0] == '\0') return;
   fileScheduler* io = FileIO();
   if (io == nullptr) return;
@@ -201,8 +202,11 @@ void dSfinfo::Request() {
   std::memcpy(task.name, name, sizeof(task.name));
   // The name goes through the host's path resolver when one is installed
   // (issue #1255); the task then opens the path it answers.
-  io->RequestPathTask(this, 0, PA_READ, task.name, strnlen(task.name, sizeof(task.name)),
-                      &dSfinfo::RunTask, &task, sizeof(task));
+  (void)SettleFileRequest(*io,
+                          io->OfferPathTask(this, 0, PA_READ, task.name,
+                                            strnlen(task.name, sizeof(task.name)),
+                                            &dSfinfo::RunTask, &task, sizeof(task)),
+                          notice, "~sfinfo", text, textLength);
 }
 
 // ─── the background half ──────────────────────────────────────────────────────

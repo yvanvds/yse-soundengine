@@ -20,6 +20,7 @@
 #include "dsp/sampling/sampleBuffer.hpp"
 #include "dsp/sampling/sampleBufferSet.hpp"
 #include "headers/constants.hpp"
+#include "patcher/io/fileBacklog.h"
 #include "patcher/io/fileScheduler.h"
 #include "patcher/pHandle.hpp"
 #include "patcher/pObjectList.hpp"
@@ -136,6 +137,17 @@ namespace {
       REQUIRE(io != nullptr);
       io->WaitIdle();
       p.Calculate(YSE::T_DSP);
+    }
+
+    // Until nothing is in a slot or waiting in the object (issue #1377): a
+    // message that waited is armed by one block and delivered by the next.
+    void SettleAll() {
+      YSE::PATCHER::fileScheduler* io = p.FileIO();
+      REQUIRE(io != nullptr);
+      for (int i = 0; i < 100 && (poly->Waiting() > 0 || io->PendingCount() > 0); ++i)
+        Settle();
+      REQUIRE(poly->Waiting() == 0);
+      REQUIRE(io->PendingCount() == 0);
     }
 
     // A query's answer: every line it sent.
@@ -808,6 +820,47 @@ TEST_SUITE("patcher") {
     CHECK(poly->Set()->buffer(1)->frames() == 10);
     p.Disconnect(h, 0, &infoHandle, 0);
     p.Disconnect(h, 1, &doneHandle, 0);
+  }
+
+  // ─── more messages than the patcher has file slots (issue #1377) ──────────
+
+  TEST_CASE("~polybuffer: a message box longer than the four file slots loses nothing, and "
+            "runs in order (#1377)") {
+    ScopedSampleRate rate(1000);
+    Rig r("burst_1377");
+    // One message box, no render in between: the fifth used to be lost.
+    for (int ms = 1; ms <= 7; ++ms)
+      r.Message("appendempty " + std::to_string(ms * 10));
+    r.Message("send 0 sizeinsamps 5");
+    r.Message("appendempty 80");
+    r.Message("getcount");
+    CHECK(r.poly->Waiting() == 6);
+    r.SettleAll();
+    CHECK(r.poly->Dropped() == 0);
+    CHECK(r.p.FileIO()->Dropped() == 0);
+    REQUIRE(r.Set().count() == 8);
+    // The send came after the seventh and before the eighth.
+    for (std::size_t i = 1; i <= 7; ++i)
+      CHECK(r.Set().buffer(i)->frames() == 5);
+    CHECK(r.Set().buffer(8)->frames() == 80);
+    REQUIRE(r.info.lines.size() == 1);
+    CHECK(r.info.lines[0] == "count 8");
+    CHECK(r.done.bangCount == 9);
+  }
+
+  TEST_CASE("~polybuffer: past its wait queue a message is dropped and counted (#1377)") {
+    ScopedSampleRate rate(1000);
+    Rig r("overflow_1377");
+    const std::size_t room =
+        YSE::PATCHER::fileScheduler::CAPACITY + YSE::PATCHER::FILE_BACKLOG_CAPACITY;
+    for (std::size_t i = 0; i < room; ++i)
+      r.Message("appendempty 1");
+    CHECK(r.poly->Waiting() == YSE::PATCHER::FILE_BACKLOG_CAPACITY);
+    r.Message("appendempty 2");
+    CHECK(r.poly->Dropped() == 1);
+    CHECK(r.p.FileIO()->Dropped() == 1);
+    r.SettleAll();
+    CHECK(r.Set().count() == room);
   }
 
 } // TEST_SUITE("patcher")
