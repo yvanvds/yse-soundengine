@@ -93,7 +93,8 @@ namespace YSE {
     // waiting (issue #1377). `text` names it in a loss's log line. Any
     // thread, no allocation.
     bool Submit(listTask& task, const std::string& text);
-    FILE_REQUEST Offer(fileScheduler& io, listTask& task);
+    FILE_REQUEST Offer(fileScheduler& io, listTask& task,
+                       FILE_POLICY policy = FILE_POLICY::CURRENT);
 
     std::string tableName; // argument
     int bufferSize = 0; // argument, without effect

@@ -527,12 +527,12 @@ void dWaveform::Message(const std::string& text, YSE::THREAD thread) {
 
 // ─── edits, in the background ─────────────────────────────────────────────────
 
-FILE_REQUEST dWaveform::Offer(fileScheduler& io, editTask& task) {
+FILE_REQUEST dWaveform::Offer(fileScheduler& io, editTask& task, FILE_POLICY policy) {
   if (task.op == EDIT_OP::REPLACE) {
     return io.OfferPathTask(this, 0, PA_READ, task.text, strnlen(task.text, sizeof(task.text)),
-                            &dWaveform::RunPathTask, &task, sizeof(task));
+                            &dWaveform::RunPathTask, &task, sizeof(task), policy);
   }
-  return io.OfferTask(this, 0, &dWaveform::RunTask, &task, sizeof(task));
+  return io.OfferTask(this, 0, &dWaveform::RunTask, &task, sizeof(task), policy);
 }
 
 bool dWaveform::Submit(editTask& task, const std::string& text) {
@@ -541,7 +541,8 @@ bool dWaveform::Submit(editTask& task, const std::string& text) {
   if (io == nullptr || shown == nullptr) return false;
   task.id = shown->id();
   FILE_LOSS why = FILE_LOSS::REFUSED;
-  switch (backlog->Submit(*io, task, [&](editTask& t) { return Offer(*io, t); })) {
+  switch (backlog->Submit(*io, task,
+                          [&](editTask& t, FILE_POLICY policy) { return Offer(*io, t, policy); })) {
   case fileBacklog<editTask>::SUBMIT::ARMED:
   case fileBacklog<editTask>::SUBMIT::WAITING:
     return true;
@@ -567,7 +568,7 @@ CALC() {
   if (thread != YSE::T_GUI || backlog->Waiting() == 0) return;
   fileScheduler* io = FileIO();
   if (io == nullptr) return;
-  backlog->Drain([&](editTask& t) { return Offer(*io, t); },
+  backlog->Drain([&](editTask& t, FILE_POLICY policy) { return Offer(*io, t, policy); },
                  [&](editTask&) {
                    editsDropped.fetch_add(1, std::memory_order_relaxed);
                    notice.Report("~waveform", bufferName.c_str(), bufferName.size(), nullptr, 0,

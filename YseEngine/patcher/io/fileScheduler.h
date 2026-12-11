@@ -68,6 +68,21 @@ namespace YSE {
     };
 
     /**
+     *  @brief Whose rules a request is held to (issues #1371, #1379).
+     *
+     *  A request made while the host's path resolver is installed asks that
+     *  resolver, or fails if it is gone by then; one made without a resolver
+     *  takes the engine's own rules. The policy is the one in force when the
+     *  request was made, which for a request that waited for a slot in a
+     *  ``fileBacklog`` is when its message arrived, not when it was armed.
+     */
+    enum class FILE_POLICY : std::uint8_t {
+      CURRENT, ///< whatever is installed when the request takes its slot
+      RESOLVER, ///< made while a resolver was installed
+      ENGINE, ///< made while none was
+    };
+
+    /**
      *  @brief One finished file request, as ``pObject::DeliverFileResult``
      *         receives it (issue #683).
      *
@@ -344,13 +359,21 @@ namespace YSE {
        *  this way (issue #1377).
        */
       FILE_REQUEST OfferTask(pObject* target, int tag, fileTaskFunction task, const void* args,
-                             std::size_t argBytes);
+                             std::size_t argBytes, FILE_POLICY policy = FILE_POLICY::CURRENT);
 
-      /** @brief ``RequestPathTask`` as an offer (issue #1374): see
-       *         ``OfferTask``. */
+      /**
+       *  @brief ``RequestPathTask`` as an offer (issue #1374): see
+       *         ``OfferTask``.
+       *
+       *  @p policy is the one the request was made under (issue #1379): a
+       *  requester that kept it waiting passes what ``Policy()`` said when
+       *  it arrived, so a resolver removed in between fails it rather than
+       *  handing it to the engine's rules. ``CURRENT`` takes ``Policy()`` now.
+       */
       FILE_REQUEST OfferPathTask(pObject* target, int tag, PATH_ACCESS access, const char* path,
                                  std::size_t pathLength, filePathTaskFunction task,
-                                 const void* args, std::size_t argBytes);
+                                 const void* args, std::size_t argBytes,
+                                 FILE_POLICY policy = FILE_POLICY::CURRENT);
 
       /**
        *  @brief Count a request its object gave up on after the table had
@@ -374,6 +397,13 @@ namespace YSE {
 
       /** @brief True while a path resolver is installed. Any thread. */
       bool HasResolver() const;
+
+      /**
+       *  @brief The policy a request made now is held to (issue #1379):
+       *         ``RESOLVER`` while a path resolver is installed, ``ENGINE``
+       *         otherwise. Any thread; one atomic load.
+       */
+      FILE_POLICY Policy() const;
 
       /**
        *  @brief Answer the parked request @p requestId with @p path, or refuse
@@ -546,7 +576,7 @@ namespace YSE {
       FILE_REQUEST Arm(pObject* target, int tag, FILE_OP op, const char* path,
                        std::size_t pathLength, const char* bytes, std::size_t byteCount,
                        fileTaskFunction task = nullptr, filePathTaskFunction pathTask = nullptr,
-                       PATH_ACCESS access = PA_READ);
+                       PATH_ACCESS access = PA_READ, FILE_POLICY policy = FILE_POLICY::CURRENT);
 
       // A Request* front's answer: a full table counts as dropped there.
       bool Counted(FILE_REQUEST outcome);

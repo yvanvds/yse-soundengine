@@ -212,7 +212,7 @@ void fileScheduler::fileJob::run() {
 FILE_REQUEST fileScheduler::Arm(pObject* target, int tag, FILE_OP op, const char* path,
                                 std::size_t pathLength, const char* bytes, std::size_t byteCount,
                                 fileTaskFunction task, filePathTaskFunction pathTask,
-                                PATH_ACCESS access) {
+                                PATH_ACCESS access, FILE_POLICY policy) {
   // A task carries its own arguments and needs no path (issue #1039), unless
   // it opens a file by name (issue #1255).
   const bool pathRequired = op != FILE_OP::TASK || pathTask != nullptr;
@@ -263,10 +263,13 @@ FILE_REQUEST fileScheduler::Arm(pObject* target, int tag, FILE_OP op, const char
     e.objectType = target->Type();
     e.objectId = target->GetID();
     e.resolved = false;
-    // The host's policy for this request is chosen now (issue #1371): a
-    // resolver installed at request time is the one it must ask. One atomic
-    // load, as wait-free as the rest of the claim.
-    e.underResolver = resolver_.load(std::memory_order_acquire) != nullptr;
+    // The host's policy for this request (issue #1371): a resolver installed
+    // at request time is the one it must ask. Chosen now, unless the request
+    // waited for this slot and its requester kept the policy it was made
+    // under (issue #1379). At most one atomic load, as wait-free as the rest
+    // of the claim.
+    if (policy == FILE_POLICY::CURRENT) policy = Policy();
+    e.underResolver = policy == FILE_POLICY::RESOLVER;
     e.pastResolver = false;
     e.ok = false;
     // Its place in the patcher's order (issue #1376). Requests from one thread
@@ -329,21 +332,21 @@ bool fileScheduler::RequestPathTask(pObject* target, int tag, PATH_ACCESS access
 }
 
 FILE_REQUEST fileScheduler::OfferTask(pObject* target, int tag, fileTaskFunction task,
-                                      const void* args, std::size_t argBytes) {
-  return Arm(target, tag, FILE_OP::TASK, nullptr, 0, static_cast<const char*>(args), argBytes,
-             task);
+                                      const void* args, std::size_t argBytes, FILE_POLICY policy) {
+  return Arm(target, tag, FILE_OP::TASK, nullptr, 0, static_cast<const char*>(args), argBytes, task,
+             nullptr, PA_READ, policy);
 }
 
 FILE_REQUEST fileScheduler::OfferPathTask(pObject* target, int tag, PATH_ACCESS access,
                                           const char* path, std::size_t pathLength,
                                           filePathTaskFunction task, const void* args,
-                                          std::size_t argBytes) {
+                                          std::size_t argBytes, FILE_POLICY policy) {
   if (task == nullptr) {
     dropped_.fetch_add(1, std::memory_order_relaxed);
     return FILE_REQUEST::REFUSED;
   }
   return Arm(target, tag, FILE_OP::TASK, path, pathLength, static_cast<const char*>(args), argBytes,
-             nullptr, task, access);
+             nullptr, task, access, policy);
 }
 
 void fileScheduler::CountDropped() {
@@ -607,6 +610,10 @@ void fileScheduler::SetResolver(pathResolver* resolver, unsigned int timeoutMs) 
 
 bool fileScheduler::HasResolver() const {
   return resolver_.load(std::memory_order_acquire) != nullptr;
+}
+
+FILE_POLICY fileScheduler::Policy() const {
+  return HasResolver() ? FILE_POLICY::RESOLVER : FILE_POLICY::ENGINE;
 }
 
 bool fileScheduler::ReadSlot(Entry& e) {

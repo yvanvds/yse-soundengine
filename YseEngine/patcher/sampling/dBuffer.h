@@ -149,7 +149,8 @@ namespace YSE {
     // False when it is lost. Any thread, no allocation.
     bool Submit(bufferMessage& task, const char* text, std::size_t textLength);
     // One offer to the scheduler. Any thread, no allocation.
-    FILE_REQUEST Offer(fileScheduler& io, bufferMessage& task);
+    FILE_REQUEST Offer(fileScheduler& io, bufferMessage& task,
+                       FILE_POLICY policy = FILE_POLICY::CURRENT);
     // The block poll: offer the waiting messages, oldest first, until one
     // finds no slot. The patcher's render thread only: the one consumer.
     void DrainBacklog();

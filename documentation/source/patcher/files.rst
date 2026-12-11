@@ -156,7 +156,8 @@ A request made while the resolver is installed is always answered by that
 host. If the resolver is removed before the engine has asked it, the request
 fails and a warning is logged. The engine does not fall back to its own rules
 for it, so a ``write`` never lands in the working directory because the
-resolver went away in the meantime.
+resolver went away in the meantime. A message that waits in its object for a
+file slot counts as made when it arrived, not when it gets its slot.
 
 Destroying a patcher fails every request that is still waiting. To let a
 request the user just triggered land, such as a ``write`` sent right before

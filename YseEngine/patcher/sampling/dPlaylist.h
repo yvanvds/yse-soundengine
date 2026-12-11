@@ -157,7 +157,7 @@ namespace YSE {
     // RELEASE, which a later block asks for again while its flag is down:
     // it never waits, and a full table loses nothing. Audio thread.
     bool SubmitRelease(plTask& task);
-    FILE_REQUEST Offer(fileScheduler& io, plTask& task);
+    FILE_REQUEST Offer(fileScheduler& io, plTask& task, FILE_POLICY policy = FILE_POLICY::CURRENT);
     void Post(int what, int clip = 0);
     // The cells of the GUI value, built from one read of the list.
     std::vector<std::string> Cells() const;

@@ -69,8 +69,12 @@ namespace YSE {
      *  offers the waiting ones, oldest first, until one finds no slot.
      *
      *  ``Record`` is trivially copyable. The offer is a callable
-     *  ``FILE_REQUEST(Record&)`` that hands the record to the scheduler with
-     *  ``OfferTask`` / ``OfferPathTask``. Neither half allocates or locks.
+     *  ``FILE_REQUEST(Record&, FILE_POLICY)`` that hands the record to the
+     *  scheduler with ``OfferTask`` / ``OfferPathTask``, passing the policy
+     *  on. That policy is the scheduler's ``Policy()`` when ``Submit`` was
+     *  called, kept with a waiting record, so a resolver the host removes
+     *  while the request waits still fails it (issue #1379). Neither half
+     *  allocates or locks.
      */
     template <typename Record> class fileBacklog {
     public:
@@ -89,15 +93,18 @@ namespace YSE {
        *         waiting. Any thread, any number of them.
        */
       template <class Offer> SUBMIT Submit(fileScheduler& io, Record& record, Offer&& offer) {
+        // The request is made now, under the host's policy of now (issue
+        // #1379), however long it waits for a slot.
+        const FILE_POLICY policy = io.Policy();
         // Straight to the scheduler while nothing waits. Once one request
         // waits, every later one queues behind it, so none overtakes another.
         if (waiting.load(std::memory_order_acquire) == 0) {
-          const FILE_REQUEST outcome = offer(record);
+          const FILE_REQUEST outcome = offer(record, policy);
           if (outcome == FILE_REQUEST::ARMED) return SUBMIT::ARMED;
           if (outcome == FILE_REQUEST::REFUSED) return SUBMIT::REFUSED;
         }
         waiting.fetch_add(1, std::memory_order_acq_rel);
-        if (queue.try_push(record)) return SUBMIT::WAITING;
+        if (queue.try_push(entry{record, policy})) return SUBMIT::WAITING;
         waiting.fetch_sub(1, std::memory_order_acq_rel);
         io.CountDropped();
         return SUBMIT::LOST;
@@ -115,9 +122,9 @@ namespace YSE {
           // request moves next block.
           if (!hasHead && !queue.try_pop(head)) return;
           hasHead = true;
-          const FILE_REQUEST outcome = offer(head);
+          const FILE_REQUEST outcome = offer(head.record, head.policy);
           if (outcome == FILE_REQUEST::FULL) return; // the next block, then
-          if (outcome == FILE_REQUEST::REFUSED) refused(head);
+          if (outcome == FILE_REQUEST::REFUSED) refused(head.record);
           // Lowered only now, after the arm, so a sender that reads 0 next
           // comes after this request.
           hasHead = false;
@@ -131,14 +138,20 @@ namespace YSE {
       }
 
     private:
-      YSE::mpmcQueue<Record> queue;
+      // A waiting request and the policy it was made under (issue #1379).
+      struct entry {
+        Record record;
+        FILE_POLICY policy;
+      };
+
+      YSE::mpmcQueue<entry> queue;
       // Requests in `queue` plus `head`. Raised before the push and lowered
       // after the slot is armed, so a sender that reads 0 knows nothing older
       // is still waiting and may go straight to the scheduler.
       std::atomic<std::size_t> waiting{0};
       // The oldest waiting request, popped but not yet armed: the queue
       // cannot put one back. Drain's alone.
-      Record head{};
+      entry head{};
       bool hasHead = false;
     };
 

@@ -3192,6 +3192,73 @@ TEST_SUITE("capilowcov") {
     yse_patcher_destroy(p);
   }
 
+  TEST_CASE("c-api patcher: a ~buffer write that waited for a slot keeps the host's resolver "
+            "(#1379)") {
+    // A host with an asynchronous resolver has four reads unanswered, so the
+    // patcher's four file slots are taken and a `write` waits in the ~buffer.
+    // The host then removes its resolver and refuses the reads. The write was
+    // sent under the resolver: it fails (#1371) and is not put in the working
+    // directory by the engine's own rules.
+    REQUIRE(capilowcov::ensureOffline());
+    namespace fs = std::filesystem;
+    const TestHelpers::ScopedWorkingDirectory cwd("yse_capi_backlog_1379");
+    YsePatcher* p = yse_patcher_create();
+    REQUIRE(p != nullptr);
+    REQUIRE(yse_patcher_init(p, 1) == YSE_OK);
+    AsyncHost host;
+    REQUIRE(yse_patcher_set_path_resolver(p, &AsyncHost::record, &host, 0) == YSE_OK);
+    YsePHandle* tone = yse_patcher_create_object(p, "~buffer", "tone_1379 100");
+    REQUIRE(tone != nullptr);
+    // Results are delivered, and waiting messages move, only while the patch
+    // renders: play it.
+    YseSound* sound = yse_sound_create();
+    REQUIRE(sound != nullptr);
+    REQUIRE(yse_sound_load_patcher(sound, p, yse_channel_master(), 0.f) == YSE_OK);
+    yse_sound_play(sound);
+    capilowcov::pump(2);
+
+    for (int i = 0; i < 4; ++i)
+      yse_phandle_set_list(tone, 0, ("read in_" + std::to_string(i) + "_1379.wav").c_str());
+    yse_phandle_set_list(tone, 0, "write tone_1379.wav");
+    REQUIRE(host.waitFor(4));
+    capilowcov::pump(5);
+    CHECK(host.count() == 4u); // the write waits for a slot, not for the host
+    CHECK(yse_patcher_file_requests_in_flight(p) == 4u);
+
+    REQUIRE(yse_patcher_set_path_resolver(p, nullptr, nullptr, 0) == YSE_OK);
+    std::vector<unsigned int> ids;
+    {
+      const std::lock_guard<std::mutex> lk(host.mtx);
+      for (const PathAsk& a : host.asks)
+        ids.push_back(a.id);
+    }
+    for (unsigned int id : ids)
+      CHECK(yse_patcher_resolve_reply(id, nullptr) == YSE_OK);
+    // The reads are delivered and the write armed in the same block, so the
+    // count only reaches 0 once the write is done too.
+    capilowcov::pump(10);
+    for (int i = 0; i < 500 && yse_patcher_file_requests_in_flight(p) != 0u; ++i)
+      capilowcov::pump(1);
+    CHECK(yse_patcher_file_requests_in_flight(p) == 0u);
+    CHECK(host.count() == 4u);
+    CHECK_FALSE(fs::exists(cwd.path() / "tone_1379.wav"));
+
+    // The same write sent with no resolver installed takes the engine's rules
+    // and lands in the working directory: the check above can see it.
+    yse_phandle_set_list(tone, 0, "write tone_1379.wav");
+    for (int i = 0; i < 500 && !fs::exists(cwd.path() / "tone_1379.wav"); ++i)
+      capilowcov::pump(1);
+    CHECK(fs::exists(cwd.path() / "tone_1379.wav"));
+
+    yse_sound_stop(sound);
+    capilowcov::pump(5);
+    yse_sound_destroy(sound);
+    for (int i = 0; i < 500 && yse_patcher_is_mounted(p) != 0; ++i)
+      capilowcov::pump(1);
+    REQUIRE(yse_patcher_is_mounted(p) == 0);
+    yse_patcher_destroy(p);
+  }
+
   TEST_CASE("c-api patcher: an unterminated reply path is refused, not read past (#1323)") {
     // The FFI caller's string is not trusted to end. The engine carries at
     // most PATH_CAPACITY bytes, so the reply reads no further than that: a

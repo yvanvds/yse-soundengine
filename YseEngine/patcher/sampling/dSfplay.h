@@ -141,7 +141,7 @@ namespace YSE {
     // while their flag is down, so they never wait, and a full table loses
     // nothing. Audio thread.
     bool SubmitHousekeeping(sfTask& task);
-    FILE_REQUEST Offer(fileScheduler& io, sfTask& task);
+    FILE_REQUEST Offer(fileScheduler& io, sfTask& task, FILE_POLICY policy = FILE_POLICY::CURRENT);
     void Post(int what, int cue = 0, float start = 0.f, float end = 0.f);
 
     std::shared_ptr<DSP::fileStreamPlayer> player; // made at construction, never replaced

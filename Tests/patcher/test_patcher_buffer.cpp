@@ -594,6 +594,50 @@ TEST_SUITE("patcher") {
     Remove(stored);
   }
 
+  TEST_CASE("buffer: a write that waited for a slot keeps the resolver it was sent under "
+            "(#1379)") {
+    // Four reads the host has not answered take every slot, so `write` waits
+    // in the object. The host removes its resolver before the slots free.
+    // The write was sent under the resolver: it fails (#1371) rather than
+    // taking the engine's rules, which would put it in the working directory.
+    const TestHelpers::ScopedWorkingDirectory cwd("yse_buffer_backlog_1379");
+    HostResolver host;
+    Rig r("backlog_1379 10", &host);
+    YSE::PATCHER::fileScheduler* io = r.p.FileIO();
+    REQUIRE(io != nullptr);
+    r.SettleAll();
+    for (std::size_t i = 0; i < YSE::PATCHER::fileScheduler::CAPACITY; ++i)
+      r.Message("read in_" + std::to_string(i) + "_1379.wav");
+    r.Message("write tone_1379.wav");
+    io->WaitIdle();
+    CHECK(r.buffer->Waiting() == 1);
+    std::vector<unsigned int> parked;
+    {
+      const std::lock_guard<std::mutex> lock(host.mutex);
+      for (const HostResolver::Asked& a : host.asked)
+        parked.push_back(a.id);
+    }
+    REQUIRE(parked.size() == YSE::PATCHER::fileScheduler::CAPACITY);
+
+    r.p.SetPathResolver(nullptr, 0);
+    for (unsigned int id : parked)
+      CHECK(YSE::patcher::ResolveReply(id, nullptr));
+    r.SettleAll();
+
+    CHECK(r.buffer->FailedTasks() == YSE::PATCHER::fileScheduler::CAPACITY + 1);
+    CHECK_FALSE(std::filesystem::exists(cwd.path() / "tone_1379.wav"));
+    {
+      const std::lock_guard<std::mutex> lock(host.mutex);
+      CHECK(host.asked.size() == YSE::PATCHER::fileScheduler::CAPACITY);
+    }
+
+    // A write sent with no resolver installed still takes the engine's rules.
+    r.Message("write tone_1379.wav");
+    r.SettleAll();
+    CHECK(r.buffer->FailedTasks() == YSE::PATCHER::fileScheduler::CAPACITY + 1);
+    CHECK(std::filesystem::exists(cwd.path() / "tone_1379.wav"));
+  }
+
   // ─── more messages than the patcher has file slots (issue #1374) ──────────
 
   TEST_CASE("buffer: a fifth message in one burst waits for a slot (#1374)") {

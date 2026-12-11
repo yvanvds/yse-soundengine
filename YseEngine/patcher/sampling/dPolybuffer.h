@@ -151,7 +151,8 @@ namespace YSE {
                 std::size_t textLength);
     // One offer: `waiting` copied into `slot`, the record the scheduler
     // copies. Any thread, no allocation.
-    FILE_REQUEST Offer(fileScheduler& io, polyTask& slot, const waitingTask& waiting);
+    FILE_REQUEST Offer(fileScheduler& io, polyTask& slot, const waitingTask& waiting,
+                       FILE_POLICY policy = FILE_POLICY::CURRENT);
     // Send the next embedded file to load through the resolver; false when
     // none is left.
     bool ContinueRestore();

@@ -174,7 +174,8 @@ namespace YSE {
     // waiting (issue #1377). `text` names it in a loss's log line. Any
     // thread, no allocation.
     bool Submit(editTask& task, const std::string& text);
-    FILE_REQUEST Offer(fileScheduler& io, editTask& task);
+    FILE_REQUEST Offer(fileScheduler& io, editTask& task,
+                       FILE_POLICY policy = FILE_POLICY::CURRENT);
     static bool RunTask(char* args, std::size_t argBytes);
     static bool RunPathTask(char* args, std::size_t argBytes, const char* path);
 

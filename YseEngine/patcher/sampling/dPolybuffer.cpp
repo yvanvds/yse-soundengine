@@ -179,16 +179,17 @@ void dPolybuffer::SetParent(pObject* newParent) {
 
 // ─── messages ─────────────────────────────────────────────────────────────────
 
-FILE_REQUEST dPolybuffer::Offer(fileScheduler& io, polyTask& slot, const waitingTask& waiting) {
+FILE_REQUEST dPolybuffer::Offer(fileScheduler& io, polyTask& slot, const waitingTask& waiting,
+                                FILE_POLICY policy) {
   slot.head = waiting.head;
   slot.head.setId = setId;
   if (waiting.path != 0) {
     const char* path = slot.head.message.text;
     return io.OfferPathTask(this, waiting.tag, waiting.access, path,
                             strnlen(path, fileScheduler::PATH_CAPACITY), &dPolybuffer::RunPathTask,
-                            &slot, sizeof(slot));
+                            &slot, sizeof(slot), policy);
   }
-  return io.OfferTask(this, waiting.tag, &dPolybuffer::RunTask, &slot, sizeof(slot));
+  return io.OfferTask(this, waiting.tag, &dPolybuffer::RunTask, &slot, sizeof(slot), policy);
 }
 
 bool dPolybuffer::Submit(polyTask& task, int tag, bool path, PATH_ACCESS access, const char* text,
@@ -201,7 +202,9 @@ bool dPolybuffer::Submit(polyTask& task, int tag, bool path, PATH_ACCESS access,
   waiting.access = access;
   waiting.path = path ? 1 : 0;
   FILE_LOSS why = FILE_LOSS::REFUSED;
-  switch (backlog->Submit(*io, waiting, [&](waitingTask& w) { return Offer(*io, task, w); })) {
+  switch (backlog->Submit(*io, waiting, [&](waitingTask& w, FILE_POLICY policy) {
+    return Offer(*io, task, w, policy);
+  })) {
   case fileBacklog<waitingTask>::SUBMIT::ARMED:
   case fileBacklog<waitingTask>::SUBMIT::WAITING:
     return true;
@@ -227,17 +230,18 @@ CALC() {
   if (thread != YSE::T_GUI || backlog->Waiting() == 0) return;
   fileScheduler* io = FileIO();
   if (io == nullptr) return;
-  backlog->Drain([&](waitingTask& w) { return Offer(*io, *drainRequest, w); },
-                 [&](waitingTask& w) {
-                   dropped.fetch_add(1, std::memory_order_relaxed);
-                   notice.Report("~polybuffer", setName.c_str(), setName.size(), nullptr, 0,
-                                 FILE_LOSS::REFUSED);
-                   // An embedded file that will not load: on to the next.
-                   if (w.tag == TAG_RESTORE) {
-                     failed.fetch_add(1, std::memory_order_relaxed);
-                     if (!ContinueRestore()) outputs[1].SendBang(thread);
-                   }
-                 });
+  backlog->Drain(
+      [&](waitingTask& w, FILE_POLICY policy) { return Offer(*io, *drainRequest, w, policy); },
+      [&](waitingTask& w) {
+        dropped.fetch_add(1, std::memory_order_relaxed);
+        notice.Report("~polybuffer", setName.c_str(), setName.size(), nullptr, 0,
+                      FILE_LOSS::REFUSED);
+        // An embedded file that will not load: on to the next.
+        if (w.tag == TAG_RESTORE) {
+          failed.fetch_add(1, std::memory_order_relaxed);
+          if (!ContinueRestore()) outputs[1].SendBang(thread);
+        }
+      });
 }
 
 // Every message becomes one task, built in the object's own record: nothing is

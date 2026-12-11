@@ -267,14 +267,14 @@ PARM_PARSE() {
 
 // Only an appended file has a name, and it goes to the host's resolver first
 // (issue #1255).
-FILE_REQUEST dPlaylist::Offer(fileScheduler& io, plTask& task) {
+FILE_REQUEST dPlaylist::Offer(fileScheduler& io, plTask& task, FILE_POLICY policy) {
   const int tag = TAG_BASE + static_cast<int>(task.op);
   // Bounded by the record's capacity: an unterminated name reads as
   // over-long, which the scheduler refuses.
   const std::size_t length = strnlen(task.name, sizeof(task.name));
   return length > 0 ? io.OfferPathTask(this, tag, PA_READ, task.name, length,
-                                       &dPlaylist::RunPathTask, &task, sizeof(task))
-                    : io.OfferTask(this, tag, &dPlaylist::RunTask, &task, sizeof(task));
+                                       &dPlaylist::RunPathTask, &task, sizeof(task), policy)
+                    : io.OfferTask(this, tag, &dPlaylist::RunTask, &task, sizeof(task), policy);
 }
 
 bool dPlaylist::Submit(plTask& task, const std::string& text) {
@@ -288,7 +288,8 @@ bool dPlaylist::Submit(plTask& task, const std::string& text) {
   // counted before it can complete.
   inFlight.fetch_add(1, std::memory_order_acq_rel);
   FILE_LOSS why = FILE_LOSS::REFUSED;
-  switch (backlog->Submit(*io, task, [&](plTask& t) { return Offer(*io, t); })) {
+  switch (backlog->Submit(*io, task,
+                          [&](plTask& t, FILE_POLICY policy) { return Offer(*io, t, policy); })) {
   case fileBacklog<plTask>::SUBMIT::ARMED:
   case fileBacklog<plTask>::SUBMIT::WAITING:
     return true;
@@ -506,7 +507,7 @@ CALC() {
   if (thread == YSE::T_GUI) {
     fileScheduler* io = FileIO();
     if (io == nullptr || backlog->Waiting() == 0) return;
-    backlog->Drain([&](plTask& t) { return Offer(*io, t); },
+    backlog->Drain([&](plTask& t, FILE_POLICY policy) { return Offer(*io, t, policy); },
                    [&](plTask&) {
                      inFlight.fetch_sub(1, std::memory_order_acq_rel);
                      failed.fetch_add(1, std::memory_order_relaxed);

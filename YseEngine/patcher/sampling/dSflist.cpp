@@ -84,13 +84,13 @@ void dSflist::SetParent(pObject* newParent) {
 dSflist::~dSflist() = default;
 
 // A file goes to the host's resolver first (issue #1255); `clear` names none.
-FILE_REQUEST dSflist::Offer(fileScheduler& io, listTask& task) {
+FILE_REQUEST dSflist::Offer(fileScheduler& io, listTask& task, FILE_POLICY policy) {
   // Bounded by the record's capacity: an unterminated name reads as
   // over-long, which the scheduler refuses.
   const std::size_t length = strnlen(task.name, sizeof(task.name));
   return length > 0 ? io.OfferPathTask(this, TAG, PA_READ, task.name, length, &dSflist::RunPathTask,
-                                       &task, sizeof(task))
-                    : io.OfferTask(this, TAG, &dSflist::RunTask, &task, sizeof(task));
+                                       &task, sizeof(task), policy)
+                    : io.OfferTask(this, TAG, &dSflist::RunTask, &task, sizeof(task), policy);
 }
 
 bool dSflist::Submit(listTask& task, const std::string& text) {
@@ -102,7 +102,8 @@ bool dSflist::Submit(listTask& task, const std::string& text) {
   }
   std::memcpy(task.table, tableName.c_str(), tableLength + 1);
   FILE_LOSS why = FILE_LOSS::REFUSED;
-  switch (backlog->Submit(*io, task, [&](listTask& t) { return Offer(*io, t); })) {
+  switch (backlog->Submit(*io, task,
+                          [&](listTask& t, FILE_POLICY policy) { return Offer(*io, t, policy); })) {
   case fileBacklog<listTask>::SUBMIT::ARMED:
   case fileBacklog<listTask>::SUBMIT::WAITING:
     return true;
@@ -127,7 +128,7 @@ CALC() {
   if (thread != YSE::T_GUI || backlog->Waiting() == 0) return;
   fileScheduler* io = FileIO();
   if (io == nullptr) return;
-  backlog->Drain([&](listTask& t) { return Offer(*io, t); },
+  backlog->Drain([&](listTask& t, FILE_POLICY policy) { return Offer(*io, t, policy); },
                  [&](listTask&) {
                    failed.fetch_add(1, std::memory_order_relaxed);
                    notice.Report("~sflist", tableName.c_str(), tableName.size(), nullptr, 0,

@@ -160,7 +160,7 @@ void dBuffer::LoadArgumentFile() {
 
 // ─── messages ─────────────────────────────────────────────────────────────────
 
-FILE_REQUEST dBuffer::Offer(fileScheduler& io, bufferMessage& task) {
+FILE_REQUEST dBuffer::Offer(fileScheduler& io, bufferMessage& task, FILE_POLICY policy) {
   // A read or a write names a file, which the host's path resolver gets to
   // place (issue #1255). Every other task carries a buffer name or nothing.
   if (BufferMessageOpensFile(task)) {
@@ -168,9 +168,9 @@ FILE_REQUEST dBuffer::Offer(fileScheduler& io, bufferMessage& task) {
     // is refused as over-long rather than read past.
     return io.OfferPathTask(this, 0, BufferMessageAccess(task), task.text,
                             strnlen(task.text, sizeof(task.text)), &dBuffer::RunPathTask, &task,
-                            sizeof(task));
+                            sizeof(task), policy);
   }
-  return io.OfferTask(this, 0, &dBuffer::RunTask, &task, sizeof(task));
+  return io.OfferTask(this, 0, &dBuffer::RunTask, &task, sizeof(task), policy);
 }
 
 bool dBuffer::Submit(bufferMessage& task, const char* text, std::size_t textLength) {
@@ -179,7 +179,8 @@ bool dBuffer::Submit(bufferMessage& task, const char* text, std::size_t textLeng
   task.id = bufferId;
   // A message that finds every slot taken waits in `backlog` (issue #1374),
   // a bounded copy into a ring allocated at construction.
-  switch (backlog.Submit(*io, task, [&](bufferMessage& t) { return Offer(*io, t); })) {
+  switch (backlog.Submit(
+      *io, task, [&](bufferMessage& t, FILE_POLICY policy) { return Offer(*io, t, policy); })) {
   case fileBacklog<bufferMessage>::SUBMIT::ARMED:
   case fileBacklog<bufferMessage>::SUBMIT::WAITING:
     return true;
@@ -197,7 +198,7 @@ void dBuffer::DrainBacklog() {
   if (backlog.Waiting() == 0) return;
   fileScheduler* io = FileIO();
   if (io == nullptr) return;
-  backlog.Drain([&](bufferMessage& t) { return Offer(*io, t); },
+  backlog.Drain([&](bufferMessage& t, FILE_POLICY policy) { return Offer(*io, t, policy); },
                 [&](bufferMessage&) { ReportDrop(nullptr, 0, FILE_LOSS::REFUSED); });
 }
 

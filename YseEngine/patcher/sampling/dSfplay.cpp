@@ -231,15 +231,15 @@ PARM_PARSE() {
 
 // ─── requests ─────────────────────────────────────────────────────────────────
 
-FILE_REQUEST dSfplay::Offer(fileScheduler& io, sfTask& task) {
+FILE_REQUEST dSfplay::Offer(fileScheduler& io, sfTask& task, FILE_POLICY policy) {
   const int tag = TAG_BASE + static_cast<int>(task.op);
   // Bounded by the record's capacity: an unterminated name reads as
   // over-long, which the scheduler refuses.
   const std::size_t length = strnlen(task.name, sizeof(task.name));
   return task.resolve != 0 && length > 0
              ? io.OfferPathTask(this, tag, PA_READ, task.name, length, &dSfplay::RunPathTask, &task,
-                                sizeof(task))
-             : io.OfferTask(this, tag, &dSfplay::RunTask, &task, sizeof(task));
+                                sizeof(task), policy)
+             : io.OfferTask(this, tag, &dSfplay::RunTask, &task, sizeof(task), policy);
 }
 
 bool dSfplay::Submit(sfTask& task, bool resolve, const std::string& text) {
@@ -254,7 +254,8 @@ bool dSfplay::Submit(sfTask& task, bool resolve, const std::string& text) {
   // counted before it can complete.
   inFlight.fetch_add(1, std::memory_order_acq_rel);
   FILE_LOSS why = FILE_LOSS::REFUSED;
-  switch (backlog->Submit(*io, task, [&](sfTask& t) { return Offer(*io, t); })) {
+  switch (backlog->Submit(*io, task,
+                          [&](sfTask& t, FILE_POLICY policy) { return Offer(*io, t, policy); })) {
   case fileBacklog<sfTask>::SUBMIT::ARMED:
   case fileBacklog<sfTask>::SUBMIT::WAITING:
     return true;
@@ -469,7 +470,7 @@ CALC() {
   if (thread == YSE::T_GUI) {
     fileScheduler* io = FileIO();
     if (io == nullptr || backlog->Waiting() == 0) return;
-    backlog->Drain([&](sfTask& t) { return Offer(*io, t); },
+    backlog->Drain([&](sfTask& t, FILE_POLICY policy) { return Offer(*io, t, policy); },
                    [&](sfTask&) {
                      inFlight.fetch_sub(1, std::memory_order_acq_rel);
                      failed.fetch_add(1, std::memory_order_relaxed);
