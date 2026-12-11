@@ -201,14 +201,23 @@ namespace YSE {
      *  that names a file — a ``READ``, a ``WRITE``, or a ``TASK`` armed with
      *  ``RequestPathTask`` — asks it before the disk is touched. The job posts
      *  the name to the resolver on the background pool, parks its slot in
-     *  ``STATE_RESOLVING`` and returns, so other jobs keep running while the
-     *  host thinks. ``Reply`` (any thread) resumes the slot: with a path it
-     *  re-arms the slot's job, which then opens exactly that path; with a
-     *  refusal it completes the slot as a failure. ``DeliverComplete`` fails a
-     *  slot still parked at its deadline. A reply is matched to its slot by a
+     *  ``STATE_RESOLVING`` and returns, so the pool's one worker is not held
+     *  while the host thinks. ``Reply`` (any thread) resumes the slot: with a
+     *  path it re-arms the slot's job, which then opens exactly that path;
+     *  with a refusal it completes the slot as a failure. ``DeliverComplete``
+     *  fails a slot still parked at its deadline. A reply is matched to its slot by a
      *  process-wide request id through a registry of live schedulers, so a
      *  reply for a scheduler that is gone, or a slot that timed out or was
      *  answered already, finds nothing and is refused.
+     *
+     *  Parking does not reorder a patcher's requests (issue #1376). Every
+     *  request that names a file is posted to the resolver as its job comes
+     *  up, so the host is asked about several at once. But a request's work
+     *  — its disk access, its task — waits until every request made before it
+     *  is finished: a plain ``RequestTask`` behind a parked path task, or a
+     *  path task the host answered before an earlier one, is held in
+     *  ``STATE_HELD`` and re-armed by the slot whose finishing makes it next.
+     *  Results are delivered in request order too.
      *
      *  The resolver a request was made under is the policy it keeps (issue
      *  #1371). Removing the resolver before the job has asked it fails the
@@ -303,7 +312,10 @@ namespace YSE {
        *  ``RequestRead``: any thread, wait-free, no allocation, refused when
        *  the table is full, @p task is null, or @p argBytes is over
        *  ``BYTES_CAPACITY``. Tasks run one at a time, in the order they were
-       *  requested, because the background pool has one worker.
+       *  requested, because the background pool has one worker, and a task
+       *  requested after one that waits for the host's path resolver waits
+       *  for it in turn (issue #1376). The same holds for every request of a
+       *  patcher, reads and writes included, and for their results.
        */
       bool RequestTask(pObject* target, int tag, fileTaskFunction task, const void* args,
                        std::size_t argBytes);
@@ -393,7 +405,8 @@ namespace YSE {
        *         Any thread; wait-free.
        *
        *  Counts the slots that are waiting for the background pool, running
-       *  on it, or parked on the host's path resolver, but not the finished
+       *  on it, parked on the host's path resolver or held behind an earlier
+       *  request that is (issue #1376), but not the finished
        *  ones that only wait for a render to deliver them: an unmounted
        *  patcher never renders, and a finished request has nothing left to
        *  lose. A host that wants a patcher's file requests to land keeps its
@@ -422,8 +435,9 @@ namespace YSE {
        *  @brief Block until no request is still waiting on the background pool.
        *
        *  Control thread only — it spins. Delivers nothing: after this returns,
-       *  every request has either finished or been abandoned, and the next
-       *  ``DeliverComplete`` hands the results out. Written so a test can
+       *  every request has either finished, been abandoned, or is parked on
+       *  the host's path resolver or held behind one that is (issue #1376),
+       *  and the next ``DeliverComplete`` hands the finished ones out. Written so a test can
        *  assert on a file round trip without sleeping.
        */
       void WaitIdle();
@@ -443,6 +457,12 @@ namespace YSE {
       //     --> ARMED (resolved; the job runs again and does the disk work)
       //   RESOLVING --Reply(refusal) / deadline--> COMPLETE (failed)
       //
+      // A slot whose work is due while a request made before it is not
+      // finished yet waits its turn (issue #1376):
+      //
+      //   RUNNING --an earlier request unfinished--> HELD
+      //     --the last earlier one finishes--> ARMED (the job runs the work)
+      //
       // Payload fields are written only in CLAIMED (and `resolved` /
       // `resolvedPath` only in REPLYING), read only in RUNNING, and read again
       // only in COMPLETE, so they are never touched concurrently. While a slot
@@ -455,6 +475,7 @@ namespace YSE {
       static constexpr std::uint32_t STATE_COMPLETE = 4;
       static constexpr std::uint32_t STATE_RESOLVING = 5;
       static constexpr std::uint32_t STATE_REPLYING = 6;
+      static constexpr std::uint32_t STATE_HELD = 7;
 
       struct Entry;
 
@@ -491,6 +512,9 @@ namespace YSE {
         // answers a string literal, so the pointer outlives any object.
         const char* objectType = "";
         unsigned int objectId = 0;
+        // The request's place in the patcher's order (issue #1376), from
+        // `nextSequence_`, written in CLAIMED before the slot is published.
+        std::atomic<std::uint64_t> sequence{0};
         // The request the slot is parked under while RESOLVING; 0 otherwise.
         std::atomic<unsigned int> requestId{0};
         // steady_clock nanoseconds after which a parked slot fails.
@@ -502,6 +526,9 @@ namespace YSE {
         // resolver is gone by the time the job would ask it, the request
         // fails instead of opening the unresolved name.
         bool underResolver = false;
+        // Set when the slot was HELD (issue #1376): it has been past the
+        // resolver step already, and runs its work when its job comes back.
+        bool pastResolver = false;
         bool ok = false;
         std::uint32_t byteCount = 0;
         char path[PATH_CAPACITY] = {};
@@ -539,6 +566,22 @@ namespace YSE {
       // Background pool: do @p entry's I/O and publish the outcome.
       void RunSlot(Entry& entry);
 
+      // Issue #1376. True while a request made before @p entry is not
+      // finished: armed, running, parked on the resolver or held itself.
+      bool HasEarlierWork(const Entry& entry) const;
+
+      // Background pool, in RunSlot: true when @p entry may do its work now.
+      // Otherwise the slot is HELD and the run is over; the slot that
+      // finishes last before it re-arms it.
+      bool TakeTurn(Entry& entry);
+
+      // Mark @p entry finished and re-arm the slot that was waiting for it.
+      void Finish(Entry& entry);
+
+      // Re-arm the held slot that has no earlier request left, if any. Any
+      // thread, the audio thread included: wait-free, no allocation.
+      void ReleaseHeld();
+
       // The two halves of the disk work. Background pool only — both block.
       static bool ReadSlot(Entry& entry);
       static bool WriteSlot(Entry& entry);
@@ -549,6 +592,8 @@ namespace YSE {
       // (issue #706), so nothing is left reading a slot when it goes.
       std::unique_ptr<Entry[]> entries_;
       std::atomic<std::uint64_t> dropped_{0};
+      // The last request's place in order (issue #1376).
+      std::atomic<std::uint64_t> nextSequence_{0};
 
       // The host's path resolver (issue #1255). Read once per post, inside the
       // `resolving_` bracket SetResolver's grace period waits on — the same

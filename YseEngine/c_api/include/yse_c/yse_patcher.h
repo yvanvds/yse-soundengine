@@ -340,8 +340,9 @@ YSE_C_API YseStatus yse_patcher_resolve_reply(unsigned int request_id, const cha
 
 /** How many of this patcher's file requests are not finished yet (issue
    #1371): waiting for the engine's background file thread, running on it,
-   or waiting for the resolver's answer. A finished request that only waits
-   for a render to reach its object is not counted. 0 on NULL, before
+   waiting for the resolver's answer, or waiting for an earlier request of
+   the patcher to finish first (issue #1376). A finished request that only
+   waits for a render to reach its object is not counted. 0 on NULL, before
    yse_patcher_init, and for a patch with no object that reads or writes
    files.
 

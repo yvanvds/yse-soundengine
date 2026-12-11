@@ -41,6 +41,7 @@
 
 #include "internal/global.h"
 #include "internal/threadPool.h"
+#include "patcher/graphState.h"
 #include "patcher/io/fileScheduler.h"
 #include "patcher/pHandle.hpp"
 #include "patcher/pObject.h"
@@ -113,7 +114,39 @@ namespace {
       const std::lock_guard<std::mutex> lock(mutex);
       return seen.size();
     }
+    // The id the request for @p name was posted under.
+    unsigned int idOf(const std::string& name) {
+      const std::lock_guard<std::mutex> lock(mutex);
+      for (const Seen& s : seen) {
+        if (s.name == name) return s.id;
+      }
+      FAIL("never asked about " << name);
+      return 0;
+    }
   };
+
+  // A target that writes down the tags of the results handed to it, in the
+  // order they come (issue #1376).
+  struct OrderTarget : Target {
+    std::string delivered;
+    std::string failed;
+    void DeliverFileResult(const YSE::PATCHER::fileResult& r, YSE::THREAD) override {
+      delivered.push_back(static_cast<char>('0' + r.tag));
+      if (!r.ok) failed.push_back(static_cast<char>('0' + r.tag));
+    }
+  };
+
+  // The order the tasks of an ordering test ran in, written on the
+  // background pool and read after WaitIdle has joined them (issue #1376).
+  std::string gRan;
+  bool AppendTask(char* args, std::size_t bytes) {
+    gRan.append(args, bytes);
+    return true;
+  }
+  bool AppendPathTask(char* args, std::size_t bytes, const char*) {
+    gRan.append(args, bytes);
+    return true;
+  }
 
   // What a path task was handed, written by the task on the background pool
   // and read after WaitIdle has joined it.
@@ -886,5 +919,126 @@ TEST_SUITE("patcher") {
     }
     CHECK(resolver.count() == 2);
     io.SetResolver(nullptr, 0);
+  }
+
+  // ─── the order of a patcher's requests (issue #1376) ───────────────────────
+  //
+  // A request the host's resolver has not answered parks its slot so the
+  // pool's one worker moves on. It must not move on to the patcher's *later*
+  // requests: ~sflist's `open note.wav` then `preload 2` lost cue 2 because
+  // the preload ran while the open waited for the host.
+
+  TEST_CASE("fileScheduler: a request waits for every one made before it, answered or not "
+            "(#1376)") {
+    fileScheduler io;
+    RecordingResolver resolver;
+    io.SetResolver(&resolver, 0);
+    OrderTarget target;
+    YSE::PATCHER::GraphState graph;
+    graph.objects.push_back(&target);
+    gRan.clear();
+
+    REQUIRE(io.RequestPathTask(&target, 0, YSE::PA_READ, "a.wav", 5, &AppendPathTask, "a", 1));
+    REQUIRE(io.RequestTask(&target, 1, &AppendTask, "b", 1));
+    REQUIRE(io.RequestPathTask(&target, 2, YSE::PA_READ, "c.wav", 5, &AppendPathTask, "c", 1));
+    REQUIRE(io.RequestTask(&target, 3, &AppendTask, "d", 1));
+    io.WaitIdle();
+    // Both names are put to the host at once, but nothing has run: the plain
+    // task waits for the path task before it.
+    CHECK(resolver.count() == 2);
+    CHECK(gRan.empty());
+    CHECK(io.InFlightCount() == 4);
+
+    // The host answers the later name first. It still waits for `a` and `b`.
+    CHECK(YSE::patcher::ResolveReply(resolver.idOf("c.wav"), "/host/c.wav"));
+    io.WaitIdle();
+    CHECK(gRan.empty());
+    io.DeliverComplete(&graph, YSE::T_GUI);
+    CHECK(target.delivered.empty());
+    CHECK(io.InFlightCount() == 4);
+
+    CHECK(YSE::patcher::ResolveReply(resolver.idOf("a.wav"), "/host/a.wav"));
+    io.WaitIdle();
+    CHECK(gRan == "abcd");
+    CHECK(io.InFlightCount() == 0);
+    io.DeliverComplete(&graph, YSE::T_GUI);
+    CHECK(target.delivered == "0123");
+    CHECK(target.failed.empty());
+    CHECK(io.PendingCount() == 0);
+    io.SetResolver(nullptr, 0);
+  }
+
+  TEST_CASE("fileScheduler: results come back in request order, whichever slots they took "
+            "(#1376)") {
+    // `x` frees slot 0 while `y` still waits for the host in slot 1, so `z`
+    // takes slot 0. Walking the slots would hand `z` out before `y`.
+    fileScheduler io;
+    RecordingResolver resolver;
+    io.SetResolver(&resolver, 0);
+    OrderTarget target;
+    YSE::PATCHER::GraphState graph;
+    graph.objects.push_back(&target);
+    gRan.clear();
+
+    REQUIRE(io.RequestTask(&target, 0, &AppendTask, "x", 1));
+    REQUIRE(io.RequestPathTask(&target, 1, YSE::PA_READ, "y.wav", 5, &AppendPathTask, "y", 1));
+    io.WaitIdle();
+    io.DeliverComplete(&graph, YSE::T_GUI);
+    CHECK(target.delivered == "0");
+    REQUIRE(io.RequestTask(&target, 2, &AppendTask, "z", 1));
+    io.WaitIdle();
+    CHECK(gRan == "x");
+
+    CHECK(YSE::patcher::ResolveReply(resolver.idOf("y.wav"), "/host/y.wav"));
+    io.WaitIdle();
+    CHECK(gRan == "xyz");
+    io.DeliverComplete(&graph, YSE::T_GUI);
+    CHECK(target.delivered == "012");
+    CHECK(io.PendingCount() == 0);
+    io.SetResolver(nullptr, 0);
+  }
+
+  TEST_CASE("fileScheduler: a request refused or timed out by the host lets the next one go "
+            "(#1376)") {
+    OrderTarget target;
+    YSE::PATCHER::GraphState graph;
+    graph.objects.push_back(&target);
+    RecordingResolver resolver;
+    gRan.clear();
+
+    SUBCASE("refused") {
+      fileScheduler io;
+      io.SetResolver(&resolver, 0);
+      REQUIRE(io.RequestPathTask(&target, 0, YSE::PA_READ, "a.wav", 5, &AppendPathTask, "a", 1));
+      REQUIRE(io.RequestTask(&target, 1, &AppendTask, "b", 1));
+      io.WaitIdle();
+      CHECK(gRan.empty());
+      CHECK(YSE::patcher::ResolveReply(resolver.idOf("a.wav"), nullptr));
+      io.WaitIdle();
+      CHECK(gRan == "b");
+      io.DeliverComplete(&graph, YSE::T_GUI);
+      CHECK(target.delivered == "01");
+      CHECK(target.failed == "0");
+      io.SetResolver(nullptr, 0);
+    }
+
+    SUBCASE("timed out") {
+      fileScheduler io;
+      io.SetResolver(&resolver, 1);
+      REQUIRE(io.RequestPathTask(&target, 0, YSE::PA_READ, "a.wav", 5, &AppendPathTask, "a", 1));
+      REQUIRE(io.RequestTask(&target, 1, &AppendTask, "b", 1));
+      io.WaitIdle();
+      CHECK(gRan.empty());
+      // The block that fails `a` at its deadline sends `b` to the pool.
+      TestHelpers::pacedUntil(5000, [&] {
+        io.DeliverComplete(&graph, YSE::T_GUI);
+        io.WaitIdle();
+        return io.PendingCount() == 0;
+      });
+      CHECK(gRan == "b");
+      CHECK(target.delivered == "01");
+      CHECK(target.failed == "0");
+      io.SetResolver(nullptr, 0);
+    }
   }
 }

@@ -558,6 +558,42 @@ TEST_SUITE("patcher") {
     Remove(written);
   }
 
+  TEST_CASE("buffer: edits sent right after a read the host has not answered wait for it "
+            "(#1376)") {
+    // `read` then `normalize` and `getsamps`, with the host's resolver
+    // installed: the edits used to run while the read waited for the host,
+    // on the empty buffer, and the query answered before the file was in.
+    const std::string stored = TempFile("yse_buffer_order_1376.wav");
+    {
+      auto source = sampleBuffer::create(1, 16, 22050.f);
+      source->fill(0.25f);
+      REQUIRE(source->write(stored.c_str()));
+    }
+    HostResolver host;
+    Rig r("order_1376", &host);
+    YSE::PATCHER::fileScheduler* io = r.p.FileIO();
+    REQUIRE(io != nullptr);
+
+    r.Message("read tone_1376.wav");
+    r.Message("normalize 0.5");
+    r.Message("getsamps");
+    io->WaitIdle();
+    CHECK(host.last().name == "tone_1376.wav");
+    // A block while the host thinks: nothing has happened yet.
+    r.Settle();
+    CHECK_FALSE(r.info.gotList);
+    CHECK(r.buffer->Buffer()->frames() == 0);
+
+    CHECK(YSE::patcher::ResolveReply(host.last().id, stored.c_str()));
+    r.SettleAll();
+    CHECK(r.loaded.bangCount == 1);
+    REQUIRE(r.info.gotList);
+    CHECK(r.info.received == "samps 16");
+    CHECK(Peak(*r.buffer->Buffer()) == doctest::Approx(0.5f));
+    CHECK(r.buffer->FailedTasks() == 0);
+    Remove(stored);
+  }
+
   // ─── more messages than the patcher has file slots (issue #1374) ──────────
 
   TEST_CASE("buffer: a fifth message in one burst waits for a slot (#1374)") {

@@ -133,7 +133,11 @@ is read or written, and the requesting patcher and object (type and ID). The
 host answers with the path to use, or refuses:
 
 1. The background thread hands the request to the resolver and parks that
-   file job. Other file jobs keep running.
+   file job. Other patchers' file jobs keep running. This patcher's later
+   requests are put to the host too, but none of them does its work before
+   the parked one has. So a patch's file work happens in the order it was
+   sent, whether a message names a file or not, and in whatever order the
+   host answers. Its results also reach the objects in that order.
 2. The host answers with ``patcher::ResolveReply`` /
    ``yse_patcher_resolve_reply``, from any thread: from inside the callback, or
    later. A host whose language cannot answer a callback on a foreign thread,

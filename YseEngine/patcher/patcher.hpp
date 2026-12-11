@@ -336,10 +336,11 @@ namespace YSE {
      *         (issue #1371).
      *
      *  Counts the requests waiting for the engine's background thread,
-     *  running on it, or waiting for the path resolver's answer. A finished
-     *  request that only waits for a render to reach its object is not
-     *  counted. 0 before ``create()`` and for a patch with no object that
-     *  reads or writes files.
+     *  running on it, or waiting for the path resolver's answer, and those
+     *  waiting for an earlier request of the patcher to finish first (issue
+     *  #1376). A finished request that only waits for a render to reach
+     *  its object is not counted. 0 before ``create()`` and for a patch with
+     *  no object that reads or writes files.
      *
      *  A request made while a resolver is installed must be answered by it:
      *  removing the resolver before the engine has asked fails the request,
