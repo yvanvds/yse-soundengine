@@ -55,6 +55,7 @@ CONSTRUCT_DSP() {
   REG_SIGNAL_IN;
   REG_FLOAT_IN(SetFloat);
   REG_INT_IN(SetInt);
+  REG_MESSAGE_WORDS_IN;
 
   // out 0: the change per bin
   ADD_OUT_BUFFER;
@@ -127,6 +128,7 @@ CONSTRUCT_DSP() {
   REG_SIGNAL_IN;
   REG_FLOAT_IN(SetFloat);
   REG_INT_IN(SetInt);
+  REG_MESSAGE_WORDS_IN;
 
   // out 0: the running sum per bin
   ADD_OUT_BUFFER;

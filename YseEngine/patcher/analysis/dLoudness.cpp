@@ -130,6 +130,7 @@ void dLoudness::ShapePorts() {
       REG_BANG_IN(Report);
       REG_FLOAT_IN(SetChannel);
       REG_INT_IN(SetChannelInt);
+      REG_MESSAGE_WORDS_IN;
       INLET_DOC(0, count == 1 ? "signal" : "signal 1",
                 "A signal to measure; unconnected it reads as silence. A bang reports; a "
                 "number picks the channel whose peaks are reported (0 the highest of all) "

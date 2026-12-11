@@ -141,6 +141,7 @@ oscillatorBankObject::oscillatorBankObject(bool interpolating)
   REG_SIGNAL_IN;
   REG_FLOAT_IN(SetFloat);
   REG_INT_IN(SetInt);
+  REG_MESSAGE_WORDS_IN;
   ADD_IN_1;
   REG_SIGNAL_IN;
   REG_FLOAT_IN(SetFloat);

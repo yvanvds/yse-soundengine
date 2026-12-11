@@ -147,6 +147,7 @@ CONSTRUCT_DSP() {
   REG_SIGNAL_IN;
   REG_FLOAT_IN(SetFrequency);
   REG_INT_IN(SetFrequencyInt);
+  REG_MESSAGE_WORDS_IN;
 
   // in 1: phase (signal, float or int)
   ADD_IN_1;

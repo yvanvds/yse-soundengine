@@ -62,6 +62,7 @@ CONSTRUCT_DSP() {
   REG_SIGNAL_IN;
   REG_FLOAT_IN(SetInterval);
   REG_INT_IN(SetIntervalInt);
+  REG_MESSAGE_WORDS_IN;
 
   // out 0: the average
   ADD_OUT_BUFFER;

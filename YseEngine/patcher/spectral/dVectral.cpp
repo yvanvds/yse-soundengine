@@ -45,18 +45,21 @@ CONSTRUCT_DSP() {
   REG_SIGNAL_IN;
   REG_FLOAT_IN(SetFloat);
   REG_INT_IN(SetInt);
+  REG_MESSAGE_WORDS_IN;
 
   // in 1: the input index; messages
   ADD_IN_1;
   REG_SIGNAL_IN;
   REG_FLOAT_IN(SetFloat);
   REG_INT_IN(SetInt);
+  REG_MESSAGE_WORDS_IN;
 
   // in 2: the frame values; messages
   ADD_IN_2;
   REG_SIGNAL_IN;
   REG_FLOAT_IN(SetFloat);
   REG_INT_IN(SetInt);
+  REG_MESSAGE_WORDS_IN;
 
   // out 0: the smoothed frames
   ADD_OUT_BUFFER;

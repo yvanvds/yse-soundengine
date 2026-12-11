@@ -219,6 +219,7 @@ void dSfrecord::ShapePorts() {
       REG_SIGNAL_IN;
       REG_FLOAT_IN(SetRecord);
       REG_INT_IN(SetRecordInt);
+      REG_MESSAGE_WORDS_IN;
       INLET_DOC(
           0, channels == 1 ? "signal" : "signal 1",
           "The signal to record into channel 1; unconnected it records silence. A number "

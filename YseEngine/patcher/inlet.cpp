@@ -110,6 +110,7 @@ inlet::inlet(inlet&& other) noexcept
     signal(other.signal),
     active(other.active),
     linkTarget(other.linkTarget),
+    messageWords(other.messageWords),
     position(other.position),
     graphId(other.graphId),
     onInt(std::move(other.onInt)),
@@ -525,6 +526,6 @@ unsigned int inlet::GetAcceptedTypes() const {
   if (onFloat) mask |= IT_FLOAT;
   if (onInt) mask |= IT_INT;
   if (onBang) mask |= IT_BANG;
-  if (onList) mask |= IT_LIST;
+  if (onList || messageWords) mask |= IT_LIST;
   return mask;
 }

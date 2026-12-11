@@ -50,6 +50,7 @@ CONSTRUCT_DSP() {
   REG_BANG_IN(Dump);
   REG_FLOAT_IN(SetIn);
   REG_INT_IN(SetInInt);
+  REG_MESSAGE_WORDS_IN;
 
   // out 0: the stored values as lists; out 1: how many, first. Sent after
   // the block (issue #1037).

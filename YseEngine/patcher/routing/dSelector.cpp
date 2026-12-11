@@ -39,6 +39,7 @@ void dSelector::ShapePorts() {
   REG_FLOAT_IN(SetOpen);
   REG_INT_IN(SetOpenInt);
   REG_BANG_IN(SetNext);
+  REG_MESSAGE_WORDS_IN;
   INLET_DOC(0, "input",
             "The open input, from 1, as a number (truncated) or a signal read per sample; 0 or "
             "less closes every input, above the count opens the last. Unconnected, the last "

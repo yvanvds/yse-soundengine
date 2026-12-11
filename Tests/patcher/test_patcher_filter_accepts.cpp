@@ -11,7 +11,9 @@
 // left inlet's lists and words but reported only a signal and numbers.
 // Issue #1370: ~thresh documents a list on all three inlets but reported
 // none, and passed both guards above (its left inlet reports numbers, and
-// neither it nor the others reported LIST).
+// neither it nor the others reported LIST). The rest of #1370: the inlets
+// of a word-message object that document its words ('clear', 'size <n>')
+// report LIST too, as a word message arrives as a list from `.pack` or a host.
 
 #include <doctest/doctest.h>
 #include <cctype>
@@ -27,6 +29,7 @@
 
 using TestHelpers::BufferSink;
 using YSE::DSP::buffer;
+using YSE::PATCHER::IT_BANG;
 using YSE::PATCHER::IT_BUFFER;
 using YSE::PATCHER::IT_FLOAT;
 using YSE::PATCHER::IT_INT;
@@ -67,6 +70,42 @@ namespace {
       }
     }
     return false;
+  }
+
+  // Whether an inlet's doc names a word message it takes: a quoted word
+  // ('clear', 'size <n>'), an unquoted word with an argument (threshold <dB>,
+  // set <name>), or the words or messages of another inlet ("Takes the same
+  // words as the left inlet", "the attribute messages"). A possessive
+  // ("~fftin's outlet") is not a quote.
+  bool NamesAWord(std::string_view doc) {
+    const auto isLower = [](char c) { return std::islower(static_cast<unsigned char>(c)) != 0; };
+    const auto isWordChar = [](char c) { return std::isalnum(static_cast<unsigned char>(c)) != 0; };
+    for (std::size_t at = 0; at + 1 < doc.size(); ++at) {
+      if (doc[at] == '\'' && (at == 0 || !isWordChar(doc[at - 1])) && isLower(doc[at + 1]))
+        return true;
+      if (doc[at] == ' ' && doc[at + 1] == '<' && at > 0 && isLower(doc[at - 1])) return true;
+    }
+    for (const std::string_view word : {std::string_view("words"), std::string_view("messages")}) {
+      for (std::size_t at = doc.find(word); at != std::string_view::npos;
+           at = doc.find(word, at + 1)) {
+        const std::size_t end = at + word.size();
+        if ((at == 0 || !isWordChar(doc[at - 1])) && (end == doc.size() || !isWordChar(doc[end])))
+          return true;
+      }
+    }
+    return false;
+  }
+
+  // The first sample outlet 0 of `obj` sends in one block, its inlets
+  // unconnected.
+  float FirstSample(pObject& obj) {
+    BufferSink sink;
+    obj.ConnectOutlet(sink.GetInlet(0), 0);
+    sink.ConnectInlet(obj.GetOutlet(0), 0);
+    obj.ResetDSP();
+    obj.Calculate(YSE::T_DSP);
+    REQUIRE(sink.received != nullptr);
+    return sink.received->getPtr()[0];
   }
 
   // A test signal: two sines, one low and one high.
@@ -321,6 +360,78 @@ TEST_SUITE("patcher") {
     // ~thresh 0-2, the ~comb and ~teeth right inlets, .pack, .iter, ... : the
     // walk found them (129 when written).
     CHECK(checked >= 120);
+  }
+
+  TEST_CASE("inlet accepts: the word-message inlets of ~vectral ~normalize ~phasor ~play "
+            "~groove ~record ~comp ~info report a list (#1370)") {
+    // What each took before stays; the list is added. A signal or number
+    // inlet that documents no word is left as it was.
+    const unsigned int numbers = IT_BUFFER | IT_FLOAT | IT_INT;
+    for (int i = 0; i < 3; ++i) {
+      CAPTURE(i); // 'rampsmooth <up> [down]', ...; the others "the same words"
+      CHECK(Accepts("~vectral", i) == (numbers | IT_LIST));
+    }
+    CHECK(Accepts("~normalize", 0) == (numbers | IT_LIST)); // 'reset'
+    CHECK(Accepts("~normalize", 1) == (numbers | IT_LIST)); // 'reset' as the left
+    CHECK(Accepts("~phasor", 0) == (numbers | IT_BANG | IT_LIST));
+    CHECK(Accepts("~phasor", 1) == (IT_FLOAT | IT_INT)); // a phase, no word
+    for (const char* type : {"~play", "~groove", "~record", "~comp", "~cycle"}) {
+      CAPTURE(type);
+      CHECK(Accepts(type, 0) == (numbers | IT_LIST));
+    }
+    CHECK(Accepts("~groove", 1) == numbers); // the loop start
+    CHECK(Accepts("~comp", 2) == IT_BUFFER); // the sidechain signal
+    CHECK(Accepts("~rect", 2) == IT_BUFFER); // the sync signal
+    CHECK(Accepts("~info", 0) == (IT_BANG | IT_LIST)); // set <name>
+  }
+
+  TEST_CASE("inlet accepts: an inlet of a word-message object that documents a word reports a "
+            "list (#1370)") {
+    // A message box's 'clear' or 'size 8' reaches a host's cord as a list,
+    // and a host refuses a list cord into an inlet that does not report
+    // LIST, although the engine hands the words to the object's messages.
+    // Holds for every inlet of every object that takes word messages, so a
+    // new one cannot leave its words unreported.
+    unsigned int checked = 0;
+    for (const auto& name : YSE::PATCHER::Register().AllNames()) {
+      auto obj = Make(name.c_str());
+      REQUIRE(obj != nullptr);
+      if (!obj->HandlesMessages()) continue;
+      for (int i = 0; i < obj->NumInputs(); ++i) {
+        if (!NamesAWord(obj->GetInlet(i)->GetDocDescription())) continue;
+        CAPTURE(name);
+        CAPTURE(i);
+        ++checked;
+        CHECK((obj->GetInlet(i)->GetAcceptedTypes() & IT_LIST) != 0);
+      }
+    }
+    // ~vectral 0-2, ~normalize 0-1, ~phasor, ~buffer, .line, ... : the walk
+    // found them (167 when written, 78 of them reporting no list before).
+    CHECK(checked >= 160);
+  }
+
+  TEST_CASE("inlet accepts: a list into a word-message inlet is delivered as before (#1370)") {
+    // The inlet reports LIST without a list handler, so a list reaches the
+    // object as a message box's text does: a lone number the number handler,
+    // a word the object's messages. ~mtof's left inlet takes both.
+    TestHelpers::ScopedSampleRate rate(48000);
+    for (const bool asList : {false, true}) {
+      CAPTURE(asList);
+      auto obj = Make("~mtof");
+      REQUIRE(obj != nullptr);
+      const auto send = [&](const char* text) {
+        if (asList)
+          obj->GetInlet(0)->SetList(text, YSE::T_GUI);
+        else
+          obj->GetInlet(0)->SetMessage(text, YSE::T_GUI);
+      };
+      send("69"); // A4
+      CHECK(FirstSample(*obj) == doctest::Approx(440.f));
+      send("base 432");
+      CHECK(FirstSample(*obj) == doctest::Approx(432.f));
+      send("57"); // an octave down
+      CHECK(FirstSample(*obj) == doctest::Approx(216.f));
+    }
   }
 
 } // TEST_SUITE("patcher")

@@ -51,6 +51,7 @@ CONSTRUCT_DSP() {
   REG_BANG_IN(Restart);
   REG_FLOAT_IN(SetInput);
   REG_INT_IN(SetInputInt);
+  REG_MESSAGE_WORDS_IN;
 
   ADD_OUT_BUFFER;
 

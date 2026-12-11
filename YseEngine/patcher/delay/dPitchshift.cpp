@@ -141,6 +141,8 @@ void dPitchshift::ShapePorts() {
     REG_SIGNAL_IN;
     REG_FLOAT_IN(SetFloat);
     REG_INT_IN(SetInt);
+    // Every inlet takes the attribute messages, so each reports LIST (#1370).
+    REG_MESSAGE_WORDS_IN;
     if (i < channels) {
       const std::string n = std::to_string(i + 1);
       inputs.back().SetDoc("channel " + n,

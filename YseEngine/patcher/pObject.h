@@ -910,6 +910,13 @@ namespace YSE {
 #define REG_MESSAGE_LIST_IN                                                                        \
   inputs.back().RegisterList(                                                                      \
       [this](const std::string& value, int, YSE::THREAD) { SetMessage(value, 0.f); })
+// The inlet the last ADD_IN_* added takes the object's word messages, and
+// reports LIST because a word message arrives as a list from `.pack` or a
+// host (issue #1370). Unlike REG_MESSAGE_LIST_IN it registers no handler, so
+// delivery does not change: a list reaches SetMessage through inlet::SetList
+// and is read as a message box's text, a lone number still reaching the
+// inlet's float or int handler. Only for an object with _DO_MESSAGES.
+#define REG_MESSAGE_WORDS_IN inputs.back().RegisterMessageWords()
 #define REG_BANG_IN(funcName)                                                                      \
   inputs.back().RegisterBang(                                                                      \
       std::bind(&className::funcName, this, std::placeholders::_1, std::placeholders::_2))

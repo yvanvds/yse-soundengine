@@ -123,6 +123,7 @@ void dLimi::ShapePorts() {
   for (UInt i = 0; i < channels; i++) {
     if (i == 0) {
       ADD_IN_0;
+      REG_MESSAGE_WORDS_IN;
     } else {
       inputs.emplace_back(this, false, static_cast<int>(i));
     }

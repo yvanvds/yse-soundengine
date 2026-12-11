@@ -15,6 +15,7 @@ CONSTRUCT_DSP() {
   REG_BANG_IN(Trigger);
   REG_FLOAT_IN(TriggerFloat);
   REG_INT_IN(TriggerInt);
+  REG_MESSAGE_WORDS_IN;
 
   // out 0: the clicks
   ADD_OUT_BUFFER;

@@ -101,6 +101,7 @@ CONSTRUCT_DSP() {
 
   ADD_IN_0;
   REG_BANG_IN(Bang);
+  REG_MESSAGE_WORDS_IN;
 
   ADD_OUT_INT; // 0 channels
   ADD_OUT_INT; // 1 sample size

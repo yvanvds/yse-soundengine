@@ -74,6 +74,7 @@ CONSTRUCT_DSP() {
   REG_FLOAT_IN(SetInput);
   REG_INT_IN(SetInputInt);
   REG_BANG_IN(Bang);
+  REG_MESSAGE_WORDS_IN;
 
   // out 0: the values read
   ADD_OUT_BUFFER;

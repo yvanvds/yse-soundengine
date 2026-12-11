@@ -15614,7 +15614,8 @@
           "BUFFER",
           "FLOAT",
           "INT",
-          "BANG"
+          "BANG",
+          "LIST"
         ],
         "doc": "The signal summed: a signal, or a number used while no signal is connected. A bang sets the sum to 0; 'set <x>' sets it to x.",
         "index": 0,
@@ -16727,7 +16728,8 @@
         "accepts": [
           "BUFFER",
           "FLOAT",
-          "INT"
+          "INT",
+          "LIST"
         ],
         "doc": "The signal to average; unconnected it reads as silence. A number sets the averaging interval in samples, clamped to 1 and the maximum. 'bipolar', 'absolute' and 'rms' set the mode, as does 'mode' followed by one of them.",
         "index": 0,
@@ -16919,7 +16921,8 @@
         "accepts": [
           "BUFFER",
           "FLOAT",
-          "INT"
+          "INT",
+          "LIST"
         ],
         "doc": "The input: a signal, or a number used while no signal is connected. 'bits' and up to 32 ones and zeros (most significant first) set the mask; 'mode 0-3' sets the mode.",
         "index": 0,
@@ -16978,7 +16981,8 @@
         "accepts": [
           "BUFFER",
           "FLOAT",
-          "INT"
+          "INT",
+          "LIST"
         ],
         "doc": "The input: a signal, or a number used while no signal is connected. 'mode 0' or 'mode 1' sets the mode.",
         "index": 0,
@@ -17019,7 +17023,8 @@
         "accepts": [
           "BUFFER",
           "FLOAT",
-          "INT"
+          "INT",
+          "LIST"
         ],
         "doc": "The input: a signal, or a number used while no signal is connected. 'bits' and up to 32 ones and zeros (most significant first) set the mask; 'mode 0-3' sets the mode.",
         "index": 0,
@@ -17111,7 +17116,8 @@
         "accepts": [
           "BUFFER",
           "FLOAT",
-          "INT"
+          "INT",
+          "LIST"
         ],
         "doc": "The input: a signal, or a number used while no signal is connected. 'shift n' sets the shift, 'mode 0' or 'mode 1' the mode.",
         "index": 0,
@@ -17159,7 +17165,8 @@
         "accepts": [
           "BUFFER",
           "FLOAT",
-          "INT"
+          "INT",
+          "LIST"
         ],
         "doc": "The input: a signal, or a number used while no signal is connected. 'bits' and up to 32 ones and zeros (most significant first) set the mask; 'mode 0-3' sets the mode.",
         "index": 0,
@@ -17335,7 +17342,8 @@
         "accepts": [
           "BUFFER",
           "FLOAT",
-          "INT"
+          "INT",
+          "LIST"
         ],
         "doc": "The signal filtered, or a number used while no signal is connected. 'clear' sets the filter's input history to 0. 'chan <n>', 'offset <n>' and 'size <n>' change the channel and the taps; 'set <name> [offset] [size]' switches to another buffer from a later block (none of them saved with the patch).",
         "index": 0,
@@ -17420,7 +17428,8 @@
           "BUFFER",
           "FLOAT",
           "INT",
-          "BANG"
+          "BANG",
+          "LIST"
         ],
         "doc": "The signal to store, or a number used while no signal is connected. A bang or 'dump' sends the stored values; 'clear' empties the store; 'write' followed by a file name saves them as text, one value per line.",
         "index": 0,
@@ -17610,7 +17619,8 @@
           "BUFFER",
           "FLOAT",
           "INT",
-          "BANG"
+          "BANG",
+          "LIST"
         ],
         "doc": "A bang plays the waveform once; a number plays it scaled by that number; 'set <values...>' stores a new waveform of up to 256 values ('set' alone is the single-sample impulse again). A signal triggers it at every sample where it moves from 0 to a value that is not 0. A bang or a number lands at the start of the next block; the signal is sample-accurate.",
         "index": 0,
@@ -17805,7 +17815,8 @@
         "accepts": [
           "BUFFER",
           "FLOAT",
-          "INT"
+          "INT",
+          "LIST"
         ],
         "doc": "The left signal (unconnected, the last number sent here, else 0). Takes threshold <dB>, ratio <n>, attack <ms>, release <ms>, makeup <dB>, detector <0|1>, mix <0-1>, bypass <0|1>, range <dB>, smoothgain <ms>, freezelevel <0|1>, progressiverelease <0|1>, ngenabled <0|1>, ngthreshold <dB>, delay <ms>, sidechainfilterenabled <0|1>, sidechainfilterfreq <Hz>, channelcoupling <0|1>, meters <0|1>, meterrate <ms> and meterdata.",
         "index": 0,
@@ -17980,7 +17991,8 @@
           "BUFFER",
           "FLOAT",
           "INT",
-          "BANG"
+          "BANG",
+          "LIST"
         ],
         "doc": "A signal counts while it is not 0. bang restarts from the initial value; an int sets it and restarts; a float, 'min <n>' and 'set <n>' set it without a restart; 'stop' stops; '<initial> <limit> <enable>' sets all three.",
         "index": 0,
@@ -18202,7 +18214,8 @@
         "accepts": [
           "BUFFER",
           "FLOAT",
-          "INT"
+          "INT",
+          "LIST"
         ],
         "doc": "Frequency in Hz: a signal, or a number used while no signal is connected. Also takes 'reset [phase]', 'frequency <hz>', 'phase <0-1>', 'buffer_offset <n>', 'buffer_sizeinsamps <n>', and 'set [name] [offset]', 'setall <name>' and 'buffer <name>' to read another buffer (in the background, from a later block; not saved with the patch).",
         "index": 0,
@@ -18870,7 +18883,8 @@
         "accepts": [
           "BUFFER",
           "FLOAT",
-          "INT"
+          "INT",
+          "LIST"
         ],
         "doc": "The real parts of the frames, from ~fftin's outlet 0. A signal; unconnected, the last number sent here (0). 'clip 1' drops the bins moved below 0 Hz or above Nyquist, 'clip 0' (the default) folds them back as they would alias. Not saved.",
         "index": 0,
@@ -19008,7 +19022,8 @@
         "accepts": [
           "BUFFER",
           "FLOAT",
-          "INT"
+          "INT",
+          "LIST"
         ],
         "doc": "The signal to transform (its real part). A signal; unconnected, the last number sent here (0). Also takes 'phase <n>' or 'offset <n>': a new offset in samples, taken modulo the interval, from the next block on (not saved).",
         "index": 0,
@@ -19541,7 +19556,8 @@
         "accepts": [
           "BUFFER",
           "FLOAT",
-          "INT"
+          "INT",
+          "LIST"
         ],
         "doc": "The frames, one value per bin: inside a ~pfft its spectral frames, elsewhere every block counts as a frame. A signal; unconnected, the last number sent here (0). 'clear' sets every sum to 0.",
         "index": 0,
@@ -19589,7 +19605,8 @@
         "accepts": [
           "BUFFER",
           "FLOAT",
-          "INT"
+          "INT",
+          "LIST"
         ],
         "doc": "The frames, one value per bin: inside a ~pfft its spectral frames, elsewhere frames of framesize samples, or every block with framesize 0. A signal; unconnected, the last number sent here (0). 'clear' sets the stored frames to 0.",
         "index": 0,
@@ -19644,7 +19661,8 @@
         "accepts": [
           "BUFFER",
           "FLOAT",
-          "INT"
+          "INT",
+          "LIST"
         ],
         "doc": "The frames, one value per bin: inside a ~pfft its spectral frames, elsewhere every block counts as a frame. A signal; unconnected, the last number sent here (0). 'clear' sets the stored frame to 0.",
         "index": 0,
@@ -19685,7 +19703,8 @@
         "accepts": [
           "BUFFER",
           "FLOAT",
-          "INT"
+          "INT",
+          "LIST"
         ],
         "doc": "The frames, one value per bin: inside a ~pfft its spectral frames, elsewhere frames of framesize samples, or every block with framesize 0. A signal; unconnected, the last number sent here (0). 'clear' forgets the values before, so the next starts a new window (outside a ~pfft; inside, every frame is smoothed on its own).",
         "index": 0,
@@ -19741,7 +19760,8 @@
           "BUFFER",
           "FLOAT",
           "INT",
-          "BANG"
+          "BANG",
+          "LIST"
         ],
         "doc": "The frames, a signal: inside a ~pfft its spectral frames, elsewhere every block. A bang reports the last whole frame; a non-zero number starts interval reporting and 0 stops it. Also takes 'start' (a bang when there is no interval), 'stop', 'active <0|1>', 'interval <ms>' and 'sampleinterval <samples>'.",
         "index": 0,
@@ -19865,7 +19885,8 @@
         "accepts": [
           "BUFFER",
           "FLOAT",
-          "INT"
+          "INT",
+          "LIST"
         ],
         "doc": "A frequency in Hz: a signal, or a number used while no signal is connected. 'base <Hz>' and 'ref <note>' retune.",
         "index": 0,
@@ -20112,7 +20133,8 @@
           "BUFFER",
           "FLOAT",
           "INT",
-          "BANG"
+          "BANG",
+          "LIST"
         ],
         "doc": "The open outlet, from 1, as a number (truncated) or a signal read per sample; 0 or less closes every outlet, above the count opens the last. Unconnected, the last number sent here. 'next' or bang opens the next outlet, wrapping; 'ramptime <ms>' crossfades each switch over that time (0, the default, switches hard); 'stepmode 1' makes each whole-number change of the signal open the next outlet.",
         "index": 0,
@@ -20162,7 +20184,8 @@
         "accepts": [
           "BUFFER",
           "FLOAT",
-          "INT"
+          "INT",
+          "LIST"
         ],
         "doc": "The real parts of the frames, from ~fftin's outlet 0. A signal; unconnected, the last number sent here (0). 'clip 1' drops the bins moved below 0 Hz or above Nyquist, 'clip 0' (the default) folds them back as they would alias. 'freqshift <Hz>' adds a frequency shift, either sign, to every transposed peak (0). Neither is saved.",
         "index": 0,
@@ -20279,7 +20302,8 @@
         "accepts": [
           "BUFFER",
           "FLOAT",
-          "INT"
+          "INT",
+          "LIST"
         ],
         "doc": "The speed to play at, a signal: 1 is normal speed, 2 twice as fast, -1 backward, 0 holds the sample at the position. Unconnected, the speed is 0. A number jumps to that position, in milliseconds into the buffer, and plays from there, also after a stop. Also takes 'setloop <start> <end>', 'startloop' and 'endloop' (jump to a loop point and play), 'stop', 'reset' (the loop is the whole buffer), 'loop <0/1/2>', 'loopinterp <0/1>', 'interptime <ms>', 'loopstart <ms>', 'loopend <ms>' and 'set <name>' (another buffer, from a later block). None of them is saved.",
         "index": 0,
@@ -20478,7 +20502,8 @@
         "accepts": [
           "BUFFER",
           "FLOAT",
-          "INT"
+          "INT",
+          "LIST"
         ],
         "doc": "The real part of the bins, bin k at sample k of a frame. A signal; unconnected, the last number sent here (0). Also takes 'phase <n>' or 'offset <n>': a new offset in samples, taken modulo the interval, from the next block on (not saved).",
         "index": 0,
@@ -20585,7 +20610,8 @@
         "accepts": [
           "BUFFER",
           "FLOAT",
-          "INT"
+          "INT",
+          "LIST"
         ],
         "doc": "Where to read, in samples from 0: a signal, or a number used while no signal is connected. Below 0 reads the first sample, past the end the last. 'set <name>' switches to another buffer (from a later block; not saved with the patch).",
         "index": 0,
@@ -20641,7 +20667,8 @@
     "inlets": [
       {
         "accepts": [
-          "BANG"
+          "BANG",
+          "LIST"
         ],
         "doc": "bang reports on the buffer; set <name> picks another buffer (set alone, none).",
         "index": 0,
@@ -20782,7 +20809,8 @@
         "accepts": [
           "BUFFER",
           "FLOAT",
-          "INT"
+          "INT",
+          "LIST"
         ],
         "doc": "Frequency in Hz of the oscillator the index names. A signal sets it sample by sample; a number sets it once while no inlet carries a signal. Also takes 'set f m f m ...', 'clear', 'silence', 'size <n>', 'freqsmooth <n>', 'magsmooth <n>' and 'framesync <0/1>', and 'copybuf <buffer> [offset]' to make the table from a buffer's first channel (in the background, from a later block; not saved with the patch).",
         "index": 0,
@@ -20923,7 +20951,8 @@
           "BUFFER",
           "FLOAT",
           "INT",
-          "BANG"
+          "BANG",
+          "LIST"
         ],
         "doc": "The signal to measure; unconnected it reads as silence. A bang sends the latest reading; a number is shown as that reading in dB and sent out. Also takes 'mode <0-5>', 'attack <ms>', 'release <ms>', 'offset <dB>', 'interval <ms>', 'hold <ms>' and 'clear', which turns the clip indicator off and drops the held peak.",
         "index": 0,
@@ -20978,7 +21007,8 @@
         "accepts": [
           "BUFFER",
           "FLOAT",
-          "INT"
+          "INT",
+          "LIST"
         ],
         "doc": "The signal of channel 1 (unconnected, the last number sent here, else 0). Takes the settings as messages: threshold <dB>, release <ms>, lookahead <samples>, preamp <dB>, postamp <dB>, mode <0|1>, dcblock <0|1>, bypass <0|1>, and clear.",
         "index": 0,
@@ -21150,7 +21180,8 @@
         "accepts": [
           "BUFFER",
           "FLOAT",
-          "INT"
+          "INT",
+          "LIST"
         ],
         "doc": "The signal looked up, -1 to 1, or a number used while no signal is connected. Beyond -1 or 1 outputs 0. 'chan <n>', 'offset <n>' and 'size <n>' change the channel and the table; 'set <name>' switches to another buffer from a later block (none of them saved with the patch).",
         "index": 0,
@@ -21299,7 +21330,8 @@
           "BUFFER",
           "FLOAT",
           "INT",
-          "BANG"
+          "BANG",
+          "LIST"
         ],
         "doc": "A signal to measure; unconnected it reads as silence. A bang reports; a number picks the channel whose peaks are reported (0 the highest of all) and reports. Also takes 'channel <n>', 'interval <ms>' (0 stops automatic reports) and 'reset', which starts the integrated loudness and the loudness range and the peaks over.",
         "index": 0,
@@ -21522,7 +21554,8 @@
         "accepts": [
           "BUFFER",
           "FLOAT",
-          "INT"
+          "INT",
+          "LIST"
         ],
         "doc": "The signal to measure; unconnected it reads as silence. A number is shown as if a signal with that peak had arrived, and is sent out. Also takes 'interval <ms>', 'hold <ms>' and 'clear', which turns the clip indicator off and drops the held peak.",
         "index": 0,
@@ -21623,7 +21656,8 @@
           "BUFFER",
           "FLOAT",
           "INT",
-          "BANG"
+          "BANG",
+          "LIST"
         ],
         "doc": "The signal to measure, or a number used while no signal is connected. A bang reports the minimum and maximum so far; 'reset' starts over.",
         "index": 0,
@@ -21729,7 +21763,8 @@
         "accepts": [
           "BUFFER",
           "FLOAT",
-          "INT"
+          "INT",
+          "LIST"
         ],
         "doc": "A MIDI note number, fractions allowed: a signal, or a number used while no signal is connected. 'base <Hz>' and 'ref <note>' retune.",
         "index": 0,
@@ -21777,7 +21812,8 @@
         "accepts": [
           "BUFFER",
           "FLOAT",
-          "INT"
+          "INT",
+          "LIST"
         ],
         "doc": "The left signal (unconnected, the last number sent here, else 0). Takes the settings as messages: threshold, ratio, attack, release, makeup, drive and level <value> (every band, or one with its number after the word: threshold2 <dB>), freq1-freq4 <Hz>, output <dB>, detector <0|1>, bypass <0|1>, meters <0|1>, meterrate <ms>, and meterdata.",
         "index": 0,
@@ -21916,7 +21952,8 @@
         "accepts": [
           "BUFFER",
           "FLOAT",
-          "INT"
+          "INT",
+          "LIST"
         ],
         "doc": "The signal to normalize (unconnected reads 0). A number sets the peak, the largest input amplitude so far. 'reset' sets the peak to 0.000001, 'reset <peak>' to that value.",
         "index": 0,
@@ -21927,7 +21964,8 @@
         "accepts": [
           "BUFFER",
           "FLOAT",
-          "INT"
+          "INT",
+          "LIST"
         ],
         "doc": "The amplitude the peak is scaled to, a number or a signal read per sample (unconnected, the last number sent here or the creation argument). Negative inverts the signal. Takes 'reset' as the left inlet does.",
         "index": 1,
@@ -22101,7 +22139,8 @@
         "accepts": [
           "BUFFER",
           "FLOAT",
-          "INT"
+          "INT",
+          "LIST"
         ],
         "doc": "Frequency in Hz of the oscillator the index names. A signal sets it sample by sample; a number sets it once while no inlet carries a signal. Also takes 'set f m f m ...', 'clear', 'silence', 'size <n>', 'freqsmooth <n>', 'magsmooth <n>' and 'framesync <0/1>', 'tabpoints <n>', and 'copybuf <buffer> [offset]' to make the table from a buffer's first channel (in the background, from a later block; not saved with the patch).",
         "index": 0,
@@ -22342,7 +22381,8 @@
           "BUFFER",
           "FLOAT",
           "INT",
-          "BANG"
+          "BANG",
+          "LIST"
         ],
         "doc": "The signal to measure. A bang reports the peak so far and starts again; a number sets the reporting interval in milliseconds, 0 stops it. Also takes 'interval <ms>' and 'signed <0|1>'.",
         "index": 0,
@@ -22390,7 +22430,8 @@
         "accepts": [
           "BUFFER",
           "FLOAT",
-          "INT"
+          "INT",
+          "LIST"
         ],
         "doc": "The left signal (unconnected, the last number sent here, else 0). Takes threshold <dB>, ingain <dB>, outgain <dB>, mode <0|1>, bypass <0|1>, meters <0|1>, meterrate <ms> and meterdata.",
         "index": 0,
@@ -22532,7 +22573,8 @@
         "accepts": [
           "BUFFER",
           "FLOAT",
-          "INT"
+          "INT",
+          "LIST"
         ],
         "doc": "A signal, analysed frame by frame for the ~fftin objects with this index inside; unconnected, the last number sent here (0). Also 'clear' (clears every frame) and 'mute 1' / 'mute 0' (stops and restarts the subpatch); not saved.",
         "index": 0,
@@ -22615,7 +22657,8 @@
         "accepts": [
           "BUFFER",
           "FLOAT",
-          "INT"
+          "INT",
+          "LIST"
         ],
         "doc": "Where in the loop to read, a signal: 0 is the loop start, rising to 1 at the loop end, and a phase outside that wraps round the loop. Unconnected, it is the last number sent, else 0. Also takes 'setloop <start> <end>', 'reset' (the loop is the whole buffer), 'loopinterp <0/1>', 'interptime <ms>', 'loopstart <ms>', 'loopend <ms>' and 'set <name>' (another buffer, from a later block). None of them is saved.",
         "index": 0,
@@ -22820,7 +22863,8 @@
           "BUFFER",
           "FLOAT",
           "INT",
-          "BANG"
+          "BANG",
+          "LIST"
         ],
         "doc": "Frequency in Hz: a signal, or a number used while no signal is connected. A note value such as '4n' or '8nt', or '<n> ticks', sets an interval on the transport clock instead; a number sets it back to 0. Also takes 'reset' (jump to phaseoffset), 'phaseoffset <0-1>', 'lock <0/1>', 'syncupdate <0/1>' and bang (take a held frequency now).",
         "index": 0,
@@ -22927,7 +22971,8 @@
         "accepts": [
           "BUFFER",
           "FLOAT",
-          "INT"
+          "INT",
+          "LIST"
         ],
         "doc": "The signal of channel 1 (unconnected, the last number sent here, else 0). Takes the attribute messages, as every inlet does.",
         "index": 0,
@@ -22938,7 +22983,8 @@
         "accepts": [
           "BUFFER",
           "FLOAT",
-          "INT"
+          "INT",
+          "LIST"
         ],
         "doc": "The shift, a ratio (2 an octave up) or, with usecents 1, cents (100 a semitone up): a number or a signal read per sample. Takes pitchshift <ratio>, pitchshiftcent <cents>, quality <basic|good|better|best>, constantlatency, enabled, reportlatency and usecents <0|1>, and getlatency.",
         "index": 1,
@@ -22986,7 +23032,8 @@
         "accepts": [
           "BUFFER",
           "FLOAT",
-          "INT"
+          "INT",
+          "LIST"
         ],
         "doc": "A connected signal is the position to play, in milliseconds into the buffer: rising plays forward, falling backward. Unconnected, a number other than 0 plays the whole buffer and 0 stops. Also takes 'start [start] [end] [duration]' (in ms: from start to end, backward when end comes first, over duration or at normal speed), 'stop', 'pause', 'resume', 'loop <0/1>', 'loopinterp <0/1>', 'interptime <ms>' and 'set <name>' (another buffer, from a later block). None of them is saved.",
         "index": 0,
@@ -23508,7 +23555,8 @@
         "accepts": [
           "BUFFER",
           "FLOAT",
-          "INT"
+          "INT",
+          "LIST"
         ],
         "doc": "The signal to keep in range, or a number used while no signal is connected (unconnected reads 0). 'mode fold', 'mode wrap' or 'mode clip' (or 'mode 0' to 'mode 2') sets the mode; 'range' with two numbers sets both limits.",
         "index": 0,
@@ -23637,7 +23685,8 @@
         "accepts": [
           "BUFFER",
           "FLOAT",
-          "INT"
+          "INT",
+          "LIST"
         ],
         "doc": "A signal; a ramp starts when it goes from 0 to non-zero (unconnected reads 0). A number sets the duration. 'duration <ms>', 'start <x>', 'end <x>', 'curve <x>', 'mode <0|1>', 'reset <0|1>' and 'retrigger <0|1>' set the attributes (not saved); 'interval <n>' is accepted and ignored.",
         "index": 0,
@@ -23860,7 +23909,8 @@
         "accepts": [
           "BUFFER",
           "FLOAT",
-          "INT"
+          "INT",
+          "LIST"
         ],
         "doc": "The ramp to follow, a signal from 0 to 1 (unconnected reads 0). A number jumps the output to it. 'goto <value> [<time>]' jumps now, or when the input reaches time; 'reset' restarts in phase on the next input wrap; 'oneshot <0|1>'; 'sync <0|1|2>' or 'sync <cycle|lock|off>'.",
         "index": 0,
@@ -23965,7 +24015,8 @@
         "accepts": [
           "BUFFER",
           "FLOAT",
-          "INT"
+          "INT",
+          "LIST"
         ],
         "doc": "The signal to record into channel 1; unconnected it records silence. A number other than 0 starts recording, 0 stops it. Also takes 'append <0/1>', 'loop <0/1>', 'loopstart <ms>', 'loopend <ms>', 'reset' (the whole buffer again) and 'set <name>' (another buffer, from a later block). None of them is saved.",
         "index": 0,
@@ -24061,7 +24112,8 @@
         "accepts": [
           "BUFFER",
           "FLOAT",
-          "INT"
+          "INT",
+          "LIST"
         ],
         "doc": "Frequency in Hz: a signal (FM), or a number used while no signal is connected. Also takes 'synctrig <x>', the level the sync signal must rise across.",
         "index": 0,
@@ -24284,7 +24336,8 @@
         "accepts": [
           "BUFFER",
           "FLOAT",
-          "INT"
+          "INT",
+          "LIST"
         ],
         "doc": "The input: a signal, or a number used while no signal is connected. 'nearest 1' rounds to the nearest multiple, 'nearest 0' rounds down.",
         "index": 0,
@@ -24501,7 +24554,8 @@
         "accepts": [
           "BUFFER",
           "FLOAT",
-          "INT"
+          "INT",
+          "LIST"
         ],
         "doc": "Frequency in Hz: a signal (FM), or a number used while no signal is connected. A negative frequency runs the ramp backwards. Also takes 'synctrig <x>', the level the sync signal must rise across.",
         "index": 0,
@@ -24551,7 +24605,8 @@
         "accepts": [
           "BUFFER",
           "FLOAT",
-          "INT"
+          "INT",
+          "LIST"
         ],
         "doc": "The signal to map, or a number used while no signal is connected (unconnected reads 0). 'classic 0', 'classic 1' or 'classic 2' sets the formula.",
         "index": 0,
@@ -24682,7 +24737,8 @@
         "accepts": [
           "BUFFER",
           "FLOAT",
-          "INT"
+          "INT",
+          "LIST"
         ],
         "doc": "The signal to show, or X when the right inlet has a cord; unconnected it reads as silence. An int (or the whole part of a float) sets calccount. Also takes 'calccount <n>', 'bufsize <n>', 'delay <ms>', 'trigger <0|1|2>' and 'triglevel <x>'.",
         "index": 0,
@@ -24755,7 +24811,8 @@
           "BUFFER",
           "FLOAT",
           "INT",
-          "BANG"
+          "BANG",
+          "LIST"
         ],
         "doc": "The open input, from 1, as a number (truncated) or a signal read per sample; 0 or less closes every input, above the count opens the last. Unconnected, the last number sent here. 'next' or bang opens the next input, wrapping; 'ramptime <ms>' crossfades each switch over that time (0, the default, switches hard); 'stepmode 1' makes each whole-number change of the signal open the next input.",
         "index": 0,
@@ -24884,7 +24941,8 @@
     "inlets": [
       {
         "accepts": [
-          "BANG"
+          "BANG",
+          "LIST"
         ],
         "doc": "open <file> names a sound file and reports on it; bang reports on the last file named.",
         "index": 0,
@@ -25168,7 +25226,8 @@
         "accepts": [
           "BUFFER",
           "FLOAT",
-          "INT"
+          "INT",
+          "LIST"
         ],
         "doc": "The signal to record into channel 1; unconnected it records silence. A number other than 0 starts recording into the open file, 0 stops it and closes the file. Also takes 'open <file> [type]', 'start [file] [channels]', 'stop', 'record <ms>', 'loop <ms>', 'samptype <int8|int16|int24|int32|float32|float64|mulaw|alaw> [swap]', 'bitdepth <bits>', 'beginramp <ms>', 'endramp <ms>', 'dither <0-2>', 'quantization <0/1>', 'nchans <n>' and 'sortloop <0/1>'.",
         "index": 0,
@@ -25539,7 +25598,8 @@
           "BUFFER",
           "FLOAT",
           "INT",
-          "BANG"
+          "BANG",
+          "LIST"
         ],
         "doc": "The signal to sample. A bang reports the current value; a non-zero number starts interval reporting and 0 stops it. Also takes 'start', 'stop', 'interval <ms>', 'sampleinterval <samples>' and 'offset <index>'.",
         "index": 0,
@@ -26037,7 +26097,8 @@
     "inlets": [
       {
         "accepts": [
-          "BANG"
+          "BANG",
+          "LIST"
         ],
         "doc": "bang or apply processes the buffer; cancel stops it; set <name> picks another buffer. Also the attribute messages: stretch, pitchshift, pitchshiftcent, quality, mode, readagain, pitchcorrection, basictuning, slurtime, dictionary <name> (a .dict of markers mapping source times to destination times), followglobaltempo, originaltempo, originallength, transport and progress_enable.",
         "index": 0,
@@ -26093,7 +26154,8 @@
           "BUFFER",
           "FLOAT",
           "INT",
-          "BANG"
+          "BANG",
+          "LIST"
         ],
         "doc": "The signal recorded, all the time; unconnected it records silence. A bang copies the most recent samples into the fragment at the next block; a number sets how many a trigger copies. 'clear' sets the recording and the fragment to 0; 'maxsize <n>' holds the size to n (within the first argument); 'polarity <0|1>' picks negative or positive triggers; 'ampvar <0-1>' varies each trigger's gain at random; 'dropout <%>' and 'repeat <%>' are the chances that a trigger silences the outputs or keeps the old fragment; 'setbuf <name> [offset] [chan]' writes the fragment into a buffer. None of them is saved with the patch.",
         "index": 0,
@@ -26156,7 +26218,8 @@
         "accepts": [
           "BUFFER",
           "FLOAT",
-          "INT"
+          "INT",
+          "LIST"
         ],
         "doc": "The ramp to subdivide, a signal from 0 to 1 (unconnected reads 0). A number sets the subdivisions. 'div <n>'; 'pattern <steps...>' sets step lengths in subdivisions (none clears); 'prob <chances...>' sets a chance 0-1 per step ('prob none' clears); 'lockprob <0|1>'; 'silentmode <0|1>'; 'syncupdate <0|1|2>'.",
         "index": 0,
@@ -26310,7 +26373,8 @@
         "accepts": [
           "BUFFER",
           "FLOAT",
-          "INT"
+          "INT",
+          "LIST"
         ],
         "doc": "The ramp to swing, a signal from 0 to 1 (unconnected reads 0). A number sets the swing. 'swing <value>'; 'syncupdate <0|1>'.",
         "index": 0,
@@ -26359,7 +26423,8 @@
           "BUFFER",
           "FLOAT",
           "INT",
-          "BANG"
+          "BANG",
+          "LIST"
         ],
         "doc": "A click track (a signal with a peak above 0.1 on every beat); a bang is a tap; an int is a MIDI byte (248 tick, 250 start, 251 continue, 252 stop); a float sets the tempo. Takes 'bpm <x>', 'offset <0-1>', 'midioffset <0-1>', 'ppq <n>', 'start' and 'stop' (not saved).",
         "index": 0,
@@ -26450,7 +26515,8 @@
           "BUFFER",
           "FLOAT",
           "INT",
-          "BANG"
+          "BANG",
+          "LIST"
         ],
         "doc": "A signal, or a number used while no signal is connected. In inputmode 0 the index to read, in 1 and 2 a trigger. 'bang' jumps to a random entry; 'goto <index>', 'next' and 'prev' move the position. 'interp', 'extend', 'inmap', 'outscale', 'inputmode', 'triggermode', 'range' and 'signed' set the attributes, 'name <name>' or 'set <name>' switches buffers (none of them saved with the patch).",
         "index": 0,
@@ -26627,7 +26693,8 @@
         "accepts": [
           "BUFFER",
           "FLOAT",
-          "INT"
+          "INT",
+          "LIST"
         ],
         "doc": "The signal to record. A number sets the maximum delay in ms (up to the maxdelay argument) and clears the line. Also takes 'clear' and 'freeze <0/1>'.",
         "index": 0,
@@ -26710,7 +26777,8 @@
         "accepts": [
           "BUFFER",
           "FLOAT",
-          "INT"
+          "INT",
+          "LIST"
         ],
         "doc": "The phase over the whole sequence, clamped to 0-1 (a ~phasor); a number while no signal is connected. Also takes 'pitch', 'amplitude', 'curve', 'attack', 'decay' and 'pos', each '<step> <value>', 'length <n>' and 'repeatpos <v> ...'.",
         "index": 0,
@@ -26979,7 +27047,8 @@
           "BUFFER",
           "FLOAT",
           "INT",
-          "BANG"
+          "BANG",
+          "LIST"
         ],
         "doc": "Period in milliseconds: a signal, or a number used while no signal is connected. 0 stops the train. A bang restarts the cycle so a pulse begins at the next block. Also takes 'interval <ms>', 'width <0-1>', 'phase <0-1>' and 'resetmode <0|1>'.",
         "index": 0,
@@ -27070,7 +27139,8 @@
         "accepts": [
           "BUFFER",
           "FLOAT",
-          "INT"
+          "INT",
+          "LIST"
         ],
         "doc": "The phase: a signal, or a number used while no signal is connected. Wrapped into 0-1, or clipped with wrapmode 0. 'lo <x>', 'hi <x>' and 'wrapmode <0|1>' set the range and the wrap mode (not saved).",
         "index": 0,
@@ -27161,7 +27231,8 @@
         "accepts": [
           "BUFFER",
           "FLOAT",
-          "INT"
+          "INT",
+          "LIST"
         ],
         "doc": "Frequency in Hz: a signal (FM), or a number used while no signal is connected. Also takes 'synctrig <x>', the level the sync signal must rise across.",
         "index": 0,
@@ -27229,7 +27300,8 @@
         "accepts": [
           "BUFFER",
           "FLOAT",
-          "INT"
+          "INT",
+          "LIST"
         ],
         "doc": "The phase, wrapped into 0-1: a signal, or a number used while no signal is connected. 'lo <x>' and 'hi <x>' set the output range (not saved).",
         "index": 0,
@@ -27328,7 +27400,8 @@
         "accepts": [
           "BUFFER",
           "FLOAT",
-          "INT"
+          "INT",
+          "LIST"
         ],
         "doc": "The ramp to bend, a signal from 0 to 1 (unconnected reads 0). A number sets the curve. 'curve <value>'; 'shapemode <0|1>'; 'syncupdate <0|1>'.",
         "index": 0,
@@ -27424,7 +27497,8 @@
           "BUFFER",
           "FLOAT",
           "INT",
-          "BANG"
+          "BANG",
+          "LIST"
         ],
         "doc": "A 0-1 or 1-0 ramp, or a gate: a signal, or a number used while no signal is connected. The rise starts when it leaves 0 or jumps by more than reset; while it is 0 the envelope falls to 0. bang restarts the rise from 0. 'up <ms>', 'down <ms>', 'level <x>' and 'reset <x>' set the attributes (not saved).",
         "index": 0,
@@ -27558,7 +27632,8 @@
         "accepts": [
           "BUFFER",
           "FLOAT",
-          "INT"
+          "INT",
+          "LIST"
         ],
         "doc": "The output index: which stored value each output sample reads, usually a frame's bin index. A signal; unconnected, the last number sent here (0). Also takes 'rampsmooth <up> [down]', 'slide <up> [down]', 'deltaclip <lowest> <highest>', 'size <n>' and 'clear'.",
         "index": 0,
@@ -27569,7 +27644,8 @@
         "accepts": [
           "BUFFER",
           "FLOAT",
-          "INT"
+          "INT",
+          "LIST"
         ],
         "doc": "The input index: where each input sample is smoothed and stored. Equal to the output index, frames come out smoothed in the frame they arrive in; ahead of it by d, shifted by d places. A signal; unconnected, the last number sent here (0). Takes the same words as the left inlet.",
         "index": 1,
@@ -27580,7 +27656,8 @@
         "accepts": [
           "BUFFER",
           "FLOAT",
-          "INT"
+          "INT",
+          "LIST"
         ],
         "doc": "The frame values to smooth, one per sample. A signal; unconnected, the last number sent here (0). Takes the same words as the left inlet.",
         "index": 2,
@@ -28034,7 +28111,8 @@
         "accepts": [
           "BUFFER",
           "FLOAT",
-          "INT"
+          "INT",
+          "LIST"
         ],
         "doc": "The input: a signal, or a number used while no signal is connected. 'set <volume>' sets the height of the clicks.",
         "index": 0,

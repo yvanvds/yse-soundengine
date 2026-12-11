@@ -54,6 +54,7 @@ CONSTRUCT_DSP() {
 
   ADD_IN_0;
   REG_BANG_IN(Bang);
+  REG_MESSAGE_WORDS_IN;
 
   ADD_OUT_FLOAT; // 0 sample rate
   ADD_OUT_LIST; // 1 instrument

@@ -22,6 +22,7 @@ CONSTRUCT_DSP() {
   REG_FLOAT_IN(SetFrequency);
   REG_INT_IN(SetFrequencyInt);
   REG_BANG_IN(Update);
+  REG_MESSAGE_WORDS_IN;
 
   // in 1: phase jump (float or int)
   ADD_IN_1;

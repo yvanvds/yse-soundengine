@@ -27,6 +27,7 @@ CONSTRUCT_DSP() {
   REG_BANG_IN(Report);
   REG_FLOAT_IN(SetReading);
   REG_INT_IN(SetReadingInt);
+  REG_MESSAGE_WORDS_IN;
 
   // out 0: the reading in dB every interval, sent after the block (#1037)
   ADD_OUT_FLOAT;

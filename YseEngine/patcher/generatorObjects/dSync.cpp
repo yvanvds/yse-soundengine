@@ -67,6 +67,7 @@ CONSTRUCT_DSP() {
   REG_BANG_IN(Tap);
   REG_INT_IN(Midi);
   REG_FLOAT_IN(Tempo);
+  REG_MESSAGE_WORDS_IN;
 
   // out 0: the ramp; out 1: reports; out 2: MIDI clock (sent after the block, #1037)
   ADD_OUT_BUFFER;

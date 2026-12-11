@@ -48,6 +48,7 @@ CONSTRUCT_DSP() {
   REG_SIGNAL_IN;
   REG_FLOAT_IN(SetInput);
   REG_INT_IN(SetInputInt);
+  REG_MESSAGE_WORDS_IN;
 
   // in 1: the offset (signal, float or int)
   ADD_IN_1;

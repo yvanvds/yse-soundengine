@@ -156,6 +156,15 @@ namespace YSE {
       inline bool AcceptsLink() const {
         return linkTarget;
       }
+      // Says this inlet takes its object's word messages ('clear', 'size 8'),
+      // which arrive as a list from a `.pack` or a host's list cord (issue
+      // #1370): the inlet reports LIST, so a host that gates drawn cords on
+      // the reported types lets one be drawn. Registers no handler, so a list
+      // here is delivered as before: SetList hands it to SetMessage, read as
+      // a message box's text. Only for an object that HandlesMessages().
+      inline void RegisterMessageWords() {
+        messageWords = true;
+      }
 
       void SetBang(THREAD thread);
       void SetInt(int value, THREAD thread);
@@ -288,6 +297,8 @@ namespace YSE {
       // See RegisterLink(). At most one link cord, held apart from the signal
       // and control sources so nothing that counts or pushes those sees it.
       bool linkTarget = false;
+      // See RegisterMessageWords(). Reported as LIST; no handler.
+      bool messageWords = false;
       int position;
       // See GraphId(). -1 = unassigned (standalone object, no patcher).
       int graphId = -1;
