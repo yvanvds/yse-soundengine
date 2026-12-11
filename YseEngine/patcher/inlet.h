@@ -156,12 +156,14 @@ namespace YSE {
       inline bool AcceptsLink() const {
         return linkTarget;
       }
-      // Says this inlet takes its object's word messages ('clear', 'size 8'),
-      // which arrive as a list from a `.pack` or a host's list cord (issue
-      // #1370): the inlet reports LIST, so a host that gates drawn cords on
-      // the reported types lets one be drawn. Registers no handler, so a list
-      // here is delivered as before: SetList hands it to SetMessage, read as
-      // a message box's text. Only for an object that HandlesMessages().
+      // Says this inlet takes its object's messages, words ('clear', 'size 8')
+      // or lists of numbers, which arrive as a list from a `.pack` or a host's
+      // list cord (issues #1357, #1370): the inlet reports LIST, so a host
+      // that gates drawn cords on the reported types lets one be drawn.
+      // Registers no handler, so a list here is delivered as before: SetList
+      // hands it to SetMessage, read as a message box's text, and a lone
+      // number reaches the float or int handler (issue #1382). Only for an
+      // object that HandlesMessages().
       inline void RegisterMessageWords() {
         messageWords = true;
       }

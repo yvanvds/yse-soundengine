@@ -902,20 +902,22 @@ namespace YSE {
   inputs.back().RegisterList(std::bind(&className::funcName, this, std::placeholders::_1,          \
                                        std::placeholders::_2, std::placeholders::_3))
 // The inlet the last ADD_IN_* added takes the object's messages, its lists
-// included, and says so (issue #1357). A list here reaches SetMessage as it
-// would with no list handler; registering one makes the inlet report LIST, so
-// a host that gates cords on the reported types lets one be drawn into it.
-// Only for an object with _DO_MESSAGES. RT-safe: the text is passed on by
-// reference.
-#define REG_MESSAGE_LIST_IN                                                                        \
-  inputs.back().RegisterList(                                                                      \
-      [this](const std::string& value, int, YSE::THREAD) { SetMessage(value, 0.f); })
+// included, and says so (issue #1357): it reports LIST, so a host that gates
+// cords on the reported types lets one be drawn into it. Like
+// REG_MESSAGE_WORDS_IN it registers no handler (issue #1382), so a list is
+// delivered as it is with none: inlet::SetList reads it as a message box's
+// text, a lone number reaching the inlet's float or int handler and anything
+// else SetMessage. A list handler that passed the text straight to SetMessage
+// sent a one-number list ("0.9" into ~thresh's high inlet) to MESSAGES()
+// instead. Only for an object with _DO_MESSAGES.
+#define REG_MESSAGE_LIST_IN inputs.back().RegisterMessageWords()
 // The inlet the last ADD_IN_* added takes the object's word messages, and
 // reports LIST because a word message arrives as a list from `.pack` or a
-// host (issue #1370). Unlike REG_MESSAGE_LIST_IN it registers no handler, so
-// delivery does not change: a list reaches SetMessage through inlet::SetList
-// and is read as a message box's text, a lone number still reaching the
-// inlet's float or int handler. Only for an object with _DO_MESSAGES.
+// host (issue #1370). It registers no handler, so delivery does not change: a
+// list reaches SetMessage through inlet::SetList and is read as a message
+// box's text, a lone number still reaching the inlet's float or int handler.
+// The same registration as REG_MESSAGE_LIST_IN, which names an inlet whose
+// messages are lists of numbers. Only for an object with _DO_MESSAGES.
 #define REG_MESSAGE_WORDS_IN inputs.back().RegisterMessageWords()
 #define REG_BANG_IN(funcName)                                                                      \
   inputs.back().RegisterBang(                                                                      \
