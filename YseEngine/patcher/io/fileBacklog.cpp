@@ -1,5 +1,6 @@
 #include "fileBacklog.h"
 #include <cstdio>
+#include "../../implementations/logImplementation.h"
 #include "../../internal/rtLogQueue.h"
 
 using namespace YSE::PATCHER;
@@ -17,37 +18,40 @@ void fileLossNotice::Report(const char* type, const char* name, std::size_t name
   const std::uint64_t now = YSE::INTERNAL::RtLog().tick();
   if (tick.exchange(now, std::memory_order_relaxed) == now) return;
 
-  // On the stack: this may be the audio thread. The log sink sanitizes the
-  // patch's text.
-  constexpr int SHOWN = 64;
-  const int shown =
-      textLength > static_cast<std::size_t>(SHOWN) ? SHOWN : static_cast<int>(textLength);
-  const char* body = text != nullptr ? text : "";
-  const char* cut = shown < static_cast<int>(textLength) ? "..." : "";
-  const int named =
-      nameLength > static_cast<std::size_t>(SHOWN) ? SHOWN : static_cast<int>(nameLength);
-  const char* space = named > 0 ? " " : "";
-  const char* nameText = name != nullptr ? name : "";
+  // On the stack: this may be the audio thread. The name and the text are the
+  // patch's own, so they are sanitized here, where they are formatted, into
+  // fixed buffers (issue #1388), and again by the log sink (issue #1325): the
+  // output is a fixed point, so the second pass changes nothing. Each is cut
+  // at 64 bytes, never inside an escape or a UTF-8 sequence.
+  constexpr std::size_t SHOWN = 64;
+  char nameText[SHOWN + 1];
+  const YSE::INTERNAL::sanitizedLogText named =
+      YSE::INTERNAL::SanitizeLogTextInto(name, nameLength, nameText, sizeof(nameText));
+  char body[SHOWN + 1];
+  const YSE::INTERNAL::sanitizedLogText shown =
+      YSE::INTERNAL::SanitizeLogTextInto(text, textLength, body, sizeof(body));
+  const char* cut = shown.consumed < textLength ? "..." : "";
+  const char* space = named.written > 0 ? " " : "";
   char line[YSE::INTERNAL::rtLogQueue::kLineCapacity + 1];
   int length = 0;
   if (text == nullptr) {
     // From the block poll, which no longer has the message's text: only a
     // refusal reaches it.
-    length = std::snprintf(line, sizeof(line), "%s%s%.*s: a waiting message was refused", type,
-                           space, named, nameText);
+    length = std::snprintf(line, sizeof(line), "%s%s%s: a waiting message was refused", type, space,
+                           nameText);
   } else if (why == FILE_LOSS::QUEUE_FULL) {
     length = std::snprintf(
-        line, sizeof(line), "%s%s%.*s: message '%.*s%s' dropped, %u messages already waiting", type,
-        space, named, nameText, shown, body, cut, static_cast<unsigned>(FILE_BACKLOG_CAPACITY));
+        line, sizeof(line), "%s%s%s: message '%s%s' dropped, %u messages already waiting", type,
+        space, nameText, body, cut, static_cast<unsigned>(FILE_BACKLOG_CAPACITY));
   } else if (why == FILE_LOSS::SLOTS_BUSY) {
     length = std::snprintf(line, sizeof(line),
-                           "%s%s%.*s: message '%.*s%s' dropped, all %u file slots of the patch "
+                           "%s%s%s: message '%s%s' dropped, all %u file slots of the patch "
                            "are busy",
-                           type, space, named, nameText, shown, body, cut,
+                           type, space, nameText, body, cut,
                            static_cast<unsigned>(fileScheduler::CAPACITY));
   } else {
-    length = std::snprintf(line, sizeof(line), "%s%s%.*s: message '%.*s%s' refused", type, space,
-                           named, nameText, shown, body, cut);
+    length = std::snprintf(line, sizeof(line), "%s%s%s: message '%s%s' refused", type, space,
+                           nameText, body, cut);
   }
   if (length <= 0) return;
   const std::size_t written = static_cast<std::size_t>(length) < sizeof(line)

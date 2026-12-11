@@ -530,13 +530,17 @@ bool fileScheduler::PostToResolver(Entry& e) {
 }
 
 void fileScheduler::FailUnasked(Entry& e) {
-  // The type is a string literal (Arm copies pObject::Type()), so the line
-  // carries nothing from the patch's own text and needs no sanitizing.
+  // The type is the object's (Arm copies pObject::Type()), not the patch's
+  // text, but it is sanitized where it is formatted all the same, as every
+  // name in a log line is (issues #1325, #1388): into a fixed buffer, so this
+  // stays free of the heap and cannot throw on the pool's worker.
+  char type[48];
+  YSE::INTERNAL::SanitizeLogTextInto(e.objectType, std::strlen(e.objectType), type, sizeof(type));
   char line[160];
   std::snprintf(line, sizeof(line),
                 "patcher: a %s file request failed: its path resolver was removed before it "
                 "was asked",
-                e.objectType);
+                type);
   YSE::INTERNAL::EmitNoThrow(YSE::E_WARNING, line);
   e.ok = false;
   e.job.owner->Finish(e);

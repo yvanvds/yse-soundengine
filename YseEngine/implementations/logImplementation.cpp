@@ -54,7 +54,7 @@ namespace {
   // second byte above 0x9F), anything past U+10FFFF, or a sequence cut short by
   // the end of the message. The second-byte ranges are Table 3-7 (well-formed
   // UTF-8 byte sequences) in section 3.9 of the Unicode Standard.
-  std::size_t utf8SequenceLength(const std::string& message, std::size_t at) {
+  std::size_t utf8SequenceLength(const char* message, std::size_t size, std::size_t at) {
     const auto lead = static_cast<unsigned char>(message[at]);
     std::size_t length = 0;
     unsigned char low = 0x80;
@@ -72,7 +72,7 @@ namespace {
     } else {
       return 0;
     }
-    if (message.size() - at < length) return 0;
+    if (size - at < length) return 0;
     const auto second = static_cast<unsigned char>(message[at + 1]);
     if (second < low || second > high) return 0;
     for (std::size_t k = 2; k < length; k++) {
@@ -81,7 +81,7 @@ namespace {
     return length;
   }
 
-  char32_t decodeUtf8(const std::string& message, std::size_t at, std::size_t length) {
+  char32_t decodeUtf8(const char* message, std::size_t at, std::size_t length) {
     static const unsigned char leadMask[] = {0, 0, 0x1F, 0x0F, 0x07};
     char32_t cp = static_cast<unsigned char>(message[at]) & leadMask[length];
     for (std::size_t k = 1; k < length; k++) {
@@ -92,7 +92,7 @@ namespace {
 
   // The bytes a sanitized line may carry as themselves, each mapped to itself;
   // every other byte (C0 controls, DEL, and 0xC0, 0xC1, 0xF5-0xFF, which never
-  // occur in well-formed UTF-8) maps to 0. SanitizeLogText() writes every byte
+  // occur in well-formed UTF-8) maps to 0. sanitizeInto() writes every byte
   // it lets through from this table, never from the raw message, so each
   // output byte is a constant chosen by the sanitizer rather than a copy of
   // the input. That is also what lets SonarCloud's taint analysis see the
@@ -109,63 +109,127 @@ namespace {
   }
   constexpr std::array<char, 256> kLogByte = makeLogByteTable();
 
+  constexpr char kHex[] = "0123456789ABCDEF";
+
+  // The two outputs of sanitizeInto(). `Room(n)` says whether n more bytes
+  // fit; an escape or a UTF-8 sequence is written whole or not at all.
+  struct stringOutput {
+    std::string& text;
+    bool Room(std::size_t) const {
+      return true;
+    }
+    void Put(char c) {
+      text.push_back(c);
+    }
+  };
+
+  // A fixed buffer, for SanitizeLogTextInto() on the audio thread: no heap.
+  struct bufferOutput {
+    char* text;
+    std::size_t capacity; // the terminator excluded
+    std::size_t written;
+    bool Room(std::size_t n) const {
+      return capacity - written >= n;
+    }
+    void Put(char c) {
+      text[written++] = c;
+    }
+  };
+
+  template <class Output> void putNamedEscape(Output& out, char name) {
+    out.Put('\\');
+    out.Put(name);
+  }
+
+  template <class Output> void putByteEscape(Output& out, unsigned char byte) {
+    out.Put('\\');
+    out.Put('x');
+    out.Put(kHex[byte >> 4]);
+    out.Put(kHex[byte & 0x0F]);
+  }
+
+  // The one sanitizing loop behind both SanitizeLogText() and
+  // SanitizeLogTextInto() (see logImplementation.h for the escapes). Stops at
+  // the first escape or sequence that does not fit, and returns how many
+  // input bytes it consumed. Backslashes are not doubled: the point is that
+  // one message is one line, not a reversible encoding, and doubling them
+  // would mangle every Windows path in the log.
+  template <class Output>
+  std::size_t sanitizeInto(const char* message, std::size_t size, Output& out) {
+    std::size_t i = 0;
+    while (i < size) {
+      const char c = message[i];
+      const auto byte = static_cast<unsigned char>(c);
+      if (c == '\n') {
+        if (!out.Room(2)) break;
+        putNamedEscape(out, 'n');
+        i++;
+      } else if (c == '\r') {
+        if (!out.Room(2)) break;
+        putNamedEscape(out, 'r');
+        i++;
+      } else if (c == '\t') {
+        if (!out.Room(2)) break;
+        putNamedEscape(out, 't');
+        i++;
+      } else if (isLogControl(byte)) {
+        if (!out.Room(4)) break;
+        putByteEscape(out, byte);
+        i++;
+      } else if (byte < 0x80) {
+        if (!out.Room(1)) break;
+        out.Put(kLogByte[byte]);
+        i++;
+      } else {
+        const std::size_t length = utf8SequenceLength(message, size, i);
+        if (length == 0) {
+          if (!out.Room(4)) break;
+          putByteEscape(out, byte);
+          i++;
+          continue;
+        }
+        const char32_t cp = decodeUtf8(message, i, length);
+        if (isLogHazard(cp)) {
+          // Every hazard lies in the BMP, so four digits always suffice.
+          if (!out.Room(8)) break;
+          out.Put('\\');
+          out.Put('u');
+          out.Put('{');
+          out.Put(kHex[(cp >> 12) & 0x0F]);
+          out.Put(kHex[(cp >> 8) & 0x0F]);
+          out.Put(kHex[(cp >> 4) & 0x0F]);
+          out.Put(kHex[cp & 0x0F]);
+          out.Put('}');
+        } else {
+          if (!out.Room(length)) break;
+          for (std::size_t k = 0; k < length; k++) {
+            out.Put(kLogByte[static_cast<unsigned char>(message[i + k])]);
+          }
+        }
+        i += length;
+      }
+    }
+    return i;
+  }
+
 } // namespace
 
-// See logImplementation.h for the escapes. Backslashes are not doubled: the
-// point is that one message is one line, not a reversible encoding, and
-// doubling them would mangle every Windows path in the log.
 std::string YSE::INTERNAL::SanitizeLogText(const std::string& message) {
-  static const char hex[] = "0123456789ABCDEF";
   std::string out;
   out.reserve(message.size() + 8);
-  std::size_t i = 0;
-  while (i < message.size()) {
-    const char c = message[i];
-    const auto byte = static_cast<unsigned char>(c);
-    if (c == '\n') {
-      out += "\\n";
-      i++;
-    } else if (c == '\r') {
-      out += "\\r";
-      i++;
-    } else if (c == '\t') {
-      out += "\\t";
-      i++;
-    } else if (isLogControl(byte)) {
-      out += "\\x";
-      out += hex[byte >> 4];
-      out += hex[byte & 0x0F];
-      i++;
-    } else if (byte < 0x80) {
-      out.push_back(kLogByte[byte]);
-      i++;
-    } else {
-      const std::size_t length = utf8SequenceLength(message, i);
-      if (length == 0) {
-        out += "\\x";
-        out += hex[byte >> 4];
-        out += hex[byte & 0x0F];
-        i++;
-        continue;
-      }
-      const char32_t cp = decodeUtf8(message, i, length);
-      if (isLogHazard(cp)) {
-        // Every hazard lies in the BMP, so four digits always suffice.
-        out += "\\u{";
-        out += hex[(cp >> 12) & 0x0F];
-        out += hex[(cp >> 8) & 0x0F];
-        out += hex[(cp >> 4) & 0x0F];
-        out += hex[cp & 0x0F];
-        out += '}';
-      } else {
-        for (std::size_t k = 0; k < length; k++) {
-          out.push_back(kLogByte[static_cast<unsigned char>(message[i + k])]);
-        }
-      }
-      i += length;
-    }
-  }
+  stringOutput output{out};
+  sanitizeInto(message.data(), message.size(), output);
   return out;
+}
+
+YSE::INTERNAL::sanitizedLogText YSE::INTERNAL::SanitizeLogTextInto(const char* text,
+                                                                   std::size_t length, char* out,
+                                                                   std::size_t capacity) noexcept {
+  if (out == nullptr || capacity == 0) return {0, 0};
+  bufferOutput output{out, capacity - 1, 0};
+  const std::size_t consumed = text != nullptr ? sanitizeInto(text, length, output) : 0;
+  out[output.written] = '\0';
+  return {consumed, output.written};
 }
 
 YSE::INTERNAL::logImplementation& YSE::INTERNAL::LogImpl() {

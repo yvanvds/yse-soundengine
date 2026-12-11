@@ -6,6 +6,7 @@ set(YSE_TEST_SOURCES
   main.cpp
   test_sanity.cpp
   support/alloc_probe.cpp
+  support/guarded_bytes.cpp
   support/test_alloc_probe.cpp
   support/test_tsan_runtime.cpp
   support/test_timeout_report.cpp

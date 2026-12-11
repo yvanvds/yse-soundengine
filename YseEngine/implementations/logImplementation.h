@@ -15,6 +15,7 @@
 #include "../headers/types.hpp"
 #include "../log.hpp"
 #include <atomic>
+#include <cstddef>
 #include <fstream>
 #include <mutex>
 #include <string>
@@ -113,9 +114,33 @@ namespace YSE {
      *  a message may apply it too, at the point of formatting: the output is
      *  a fixed point, so sanitizing twice changes nothing.
      *
-     *  Allocates, so it may throw `std::bad_alloc`. Never on the audio thread.
+     *  Allocates, so it may throw `std::bad_alloc`. Never on the audio thread:
+     *  `SanitizeLogTextInto()` is the form for that.
      */
     std::string SanitizeLogText(const std::string& text);
+
+    /** What `SanitizeLogTextInto()` took and wrote. */
+    struct sanitizedLogText {
+      std::size_t consumed; ///< input bytes taken; less than the length when cut
+      std::size_t written; ///< bytes written to the buffer, the terminator excluded
+    };
+
+    /**
+     *  `SanitizeLogText()` into a fixed buffer, for text formatted into a log
+     *  line where the heap is off limits: the audio thread, or a path that
+     *  must not throw (issue #1388). Same escapes, same loop.
+     *
+     *  Writes at most `capacity - 1` bytes and a terminator to `out`. An
+     *  escape or a UTF-8 sequence is written whole or not at all, so a cut
+     *  never leaves half of one, and the output is still a fixed point of
+     *  `SanitizeLogText()`. `consumed < length` means the text was cut there.
+     *  A null `text` writes the empty string; a null `out` or a zero
+     *  `capacity` writes nothing.
+     *
+     *  No allocation, no lock, no I/O: safe on any thread.
+     */
+    sanitizedLogText SanitizeLogTextInto(const char* text, std::size_t length, char* out,
+                                         std::size_t capacity) noexcept;
 
     /**
      *  Exception-safe log entry point for destructors and other noexcept
