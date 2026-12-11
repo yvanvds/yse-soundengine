@@ -44,9 +44,10 @@ namespace YSE {
        *         posted one since the last log drain.
        *
        *  ``type`` is the object's (``~buffer``), ``name`` the name it was
-       *  given, possibly empty. ``text`` is the message as it was sent, cut
-       *  at 64 characters; null for a request that waited, whose text is no
-       *  longer known. Any thread, no allocation.
+       *  given, possibly empty. ``text`` is the message as it was sent; null
+       *  for a request that waited, whose text is no longer known. Both are
+       *  sanitized for the log, then cut at 64 bytes. Any thread, no
+       *  allocation.
        */
       void Report(const char* type, const char* name, std::size_t nameLength, const char* text,
                   std::size_t textLength, FILE_LOSS why);

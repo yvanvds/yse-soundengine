@@ -47,6 +47,8 @@
 #include "patcher/pObject.h"
 #include "patcher/pObjectList.hpp"
 #include "patcher/patcherImplementation.h"
+#include "log.hpp"
+#include "support/log_sink_mutex.hpp"
 #include "support/pool_blocker.hpp"
 #include "support/scoped_cwd.hpp"
 #include "support/timer_pacing.hpp"
@@ -688,6 +690,62 @@ TEST_SUITE("patcher") {
         CHECK(io.PendingCount() == 0);
       }
     }
+  }
+
+  TEST_CASE("fileScheduler: the line for an unasked request is one line, whatever the type "
+            "says (#1388)") {
+    // FailUnasked() formats the requester's type into its log line. A type is
+    // a literal, but one carrying a line break must still not forge a line.
+    struct ForgingTarget : Target {
+      const char* Type() const override {
+        return "evil\n(Error) forged";
+      }
+    };
+    struct Capture : YSE::logHandler {
+      void AddMessage(const std::string& message) override {
+        const std::lock_guard<TestHelpers::LogSinkMutex> lock(mutex);
+        lines.push_back(message);
+      }
+      std::vector<std::string> Matching(const std::string& needle) {
+        const std::lock_guard<TestHelpers::LogSinkMutex> lock(mutex);
+        std::vector<std::string> found;
+        for (const std::string& line : lines) {
+          if (line.find(needle) != std::string::npos) found.push_back(line);
+        }
+        return found;
+      }
+      TestHelpers::LogSinkMutex mutex; // not std::mutex: see log_sink_mutex.hpp (#1308)
+      std::vector<std::string> lines;
+    };
+
+    const TestHelpers::ScopedWorkingDirectory cwd("yse_unasked_1388");
+    const YSE::ERROR_LEVEL previous = YSE::Log().getLevel();
+    YSE::Log().setLevel(YSE::EL_DEBUG);
+    Capture capture;
+    YSE::Log().setHandler(&capture);
+    {
+      RecordingResolver resolver;
+      ForgingTarget target;
+      const std::string name = "unasked_1388.txt";
+      fileScheduler io;
+      io.SetResolver(&resolver, 0);
+      PoolBlocker blocker;
+      REQUIRE(blocker.Hold());
+      REQUIRE(io.RequestWrite(&target, 0, name.c_str(), name.size(), "lost", 4));
+      io.SetResolver(nullptr, 0);
+      blocker.Release();
+      io.WaitIdle();
+      io.DeliverComplete(nullptr, YSE::T_GUI);
+    }
+    YSE::Log().setHandler(nullptr);
+    YSE::Log().setLevel(previous);
+
+    const std::vector<std::string> lines = capture.Matching("path resolver was removed");
+    REQUIRE(lines.size() == 1);
+    CHECK(lines.front().find("patcher: a evil\\n(Error) forged file request failed") !=
+          std::string::npos);
+    CHECK(lines.front().find('\n') == std::string::npos);
+    CHECK(capture.Matching("(Error) forged").size() == 1);
   }
 
   // ─── unresolved writes are confined (issue #1315) ───────────────────────────
