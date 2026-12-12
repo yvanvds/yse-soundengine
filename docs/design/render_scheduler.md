@@ -244,6 +244,23 @@ measurable. The #860 build did not reproduce its recorded W = 8 regression
 remainder is six more spinning workers on a ~1.4 us block; back to back, so it
 stays parallel, `serial` = 0); `BM_VaVoice_SingleSaw` 4.13 -> 4.09 us.
 
+Real-time cadence did not always mean parked workers (#1398). A device
+callback larger than one block renders its blocks back to back too (1136
+frames, ~9 blocks, on a Windows 11 host), with the workers parked since the
+previous callback, and
+each such light block opened *and woke* them. The wake (~30–50 us there)
+outlasted the ~7 us block, so the workers found it closed, parked again, and
+the next block woke them again: ~300 of ~346 blocks a second paid a wasted
+wake, a stopped scene cost ~60 us a block instead of ~7 us, and the #82
+cpuLoad-recovery case failed on that host. Now a light block wakes nobody, but
+a back-to-back run whose workers have all parked renders alone until its serial
+work reaches one wake's cost and then wakes them once for the run (ski
+rental). Offline rendering pays that one wake early and keeps the spinning
+workers; a callback pays at most one, none when its light work is under a
+wake. On the same host the #82 case's reading 5 s after stop fell from
+~2.1–2.3 % to ~0.45–0.6 % (11 of 12 isolated runs failing before, 0 of 12
+after). The playing level stays ~2x #860's: that is #1399.
+
 ## Topology-aware placement (#862)
 
 **Topology-aware render workers (#862).** `INTERNAL::cpuTopology` reads the
@@ -354,11 +371,13 @@ block — and the block after a rebuild or a sound connect/disconnect — each t
 are subtracted), and `renderScheduler::blockCost()` the block's total. `wakeCost()` is measured on
 sampled blocks that wake a parked worker (wake call → first woken worker joining; a block that
 closes before any woken worker joins only ever raises it). When `blockCost() < wakeCost()` (a light
-block; heavy again above 1.5×) nobody is woken for it: blocks arriving back to back (within the
-workers' 50 µs post-block spin — offline rendering) still open, since spinning workers join for a
-cache miss and that measured faster than serial even for the ~2 µs 100-sound scene; otherwise a
-worker not yet parked may join; once every worker has parked (real-time cadence) the audio thread
-renders the block alone without opening it (serial gating), so a light scene pays no wake. Gating
+block; heavy again above 1.5×) nobody is woken for it: a worker not yet parked (one still in its
+50 µs post-block spin, as in offline rendering) may join, since spinning workers join for a cache
+miss and that measured faster than serial even for the ~2 µs 100-sound scene; once every worker has
+parked the audio thread renders the block alone without opening it (serial gating), so a light
+scene pays no wake. A back-to-back run that starts with every worker parked (offline rendering, but
+also the blocks of one device callback, #1398) wakes them once, after it has rendered one wake's
+worth of work alone. Gating
 changes who runs a task, never what it computes. `setSerialGating(false)` is the test hook that
 forces blocks open.
 

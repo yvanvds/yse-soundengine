@@ -384,6 +384,82 @@ TEST_SUITE("internal") {
     CHECK(g.allRan(97));
   }
 
+  TEST_CASE("renderScheduler: a callback's back-to-back light blocks wake nobody (#1398)") {
+    // A device callback larger than one block renders its blocks back to
+    // back (1136 frames, ~9 blocks of 128, on the Windows host of #1398),
+    // with the workers parked since the previous callback. Each of those
+    // light blocks used to open and wake every parked worker: a real wake per
+    // block, which outlasted the block, so the workers parked again and the
+    // next block woke them again. A light block now wakes nobody until its
+    // back-to-back run has rendered a wake's worth of work alone.
+    renderScheduler s(2);
+    TreeGraph g(2, 2);
+    g.build(s);
+    s.setWakeCost(50.0e6f); // pinned light, as in the case above
+    // Measure the block (the first one opens unmeasured), then let the
+    // workers park.
+    for (int b = 0; b < 4; ++b)
+      s.run(*g.root);
+    REQUIRE(s.blockCost() > 0.f);
+    REQUIRE(s.blockCost() < s.wakeCost());
+    const bool parked = waitFor([&s] { return s.parkedWorkers() == 2; });
+    REQUIRE(parked);
+
+    int opened = 0;
+    for (int cb = 0; cb < 16; ++cb) {
+      busyWait(std::chrono::microseconds(200)); // the gap between callbacks
+      for (int b = 0; b < 8; ++b) { // one callback: 8 blocks back to back
+        s.run(*g.root);
+        if (!s.lastBlockSerial()) ++opened;
+      }
+    }
+    CHECK(opened == 0);
+    CHECK(s.parkedWorkers() == 2);
+    CHECK(g.allRan(4 + 16 * 8));
+    CHECK(g.violations.load() == 0);
+  }
+
+  TEST_CASE("renderScheduler: a back-to-back run wakes the parked workers once (#1398)") {
+    // The other side of the rule above: offline rendering is one long
+    // back-to-back run, and joining spinning workers beats rendering alone
+    // there. A run that starts with every worker parked renders alone until
+    // its serial work reaches one wake (here 1 ms against ~100 us blocks),
+    // then wakes them once; from there blocks open to the spinning workers.
+    renderScheduler s(2);
+    s.setWakeCost(1.0e6f);
+    CountRoot root;
+    std::vector<std::unique_ptr<BusyTask>> leaves;
+    s.beginBuild();
+    for (int i = 0; i < 4; ++i) {
+      leaves.push_back(std::make_unique<BusyTask>());
+      leaves.back()->work = std::chrono::microseconds(25);
+      leaves.back()->successor = &root;
+      s.addLeaf(*leaves.back());
+    }
+    s.setDependencies(root, 4);
+    s.endBuild();
+    for (int b = 0; b < 4; ++b)
+      s.run(root);
+    REQUIRE(s.blockCost() < s.wakeCost());
+    const bool parked = waitFor([&s] { return s.parkedWorkers() == 2; });
+    REQUIRE(parked);
+
+    // The first block of the run (not back to back) and the next few (well
+    // under a wake of work so far) render alone.
+    for (int b = 0; b < 4; ++b) {
+      s.run(root);
+      CHECK(s.lastBlockSerial());
+    }
+    // Some block within ~4 wakes' worth of work opens.
+    bool opened = false;
+    for (int b = 0; b < 40 && !opened; ++b) {
+      s.run(root);
+      opened = !s.lastBlockSerial();
+    }
+    CHECK(opened);
+    CHECK(root.runs.load() >= 9);
+  }
+
   TEST_CASE("renderScheduler: a block heavier than a wake fans out to the workers (#861)") {
     // Four 300 us leaves (1.2 ms of work) under one root: above the pinned
     // 100 us wake cost, so the gate keeps opening blocks and the workers take

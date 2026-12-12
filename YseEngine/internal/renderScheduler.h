@@ -114,7 +114,9 @@ namespace YSE {
         is woken for it: it goes to workers still spinning from the previous
         block (always the case when blocks arrive back to back, as in offline
         rendering), and when every worker has parked the calling thread
-        renders it alone — serial gating. Gating changes who runs a task,
+        renders it alone — serial gating. A back-to-back run that starts with
+        every worker parked wakes them once, after it has rendered one wake's
+        worth of work alone (issue #1398). Gating changes who runs a task,
         never what it computes, so the output is identical either way.
     */
     class renderScheduler {
@@ -378,6 +380,11 @@ namespace YSE {
       std::atomic<float> blockCostNs{-1.f};
       std::atomic<float> wakeCostNs{INITIAL_WAKE_COST_NS};
       bool lightMode = false; // gating hysteresis state, calling thread only
+      // The current back-to-back run of light blocks with every worker parked
+      // (issue #1398, see decideGate()): estimated serial work rendered so
+      // far, and whether the run has had its one wake. Calling thread only.
+      float runSerialNs = 0.f;
+      bool runKicked = false;
       std::atomic<bool> forceSample{true}; // see requestSample()
       bool rebalanceAfterSample = false; // calling thread only
       bool buildUnmeasured = false; // build only: a leaf had no cost yet

@@ -494,6 +494,11 @@ void YSE::INTERNAL::renderScheduler::run(renderTask& rootTask) {
 }
 
 YSE::INTERNAL::renderScheduler::gate YSE::INTERNAL::renderScheduler::decideGate(bool backToBack) {
+  // A block that is not back to back ends the current back-to-back run.
+  if (!backToBack) {
+    runSerialNs = 0.f;
+    runKicked = false;
+  }
   // Serial gating (issue #861). No workers (or workers shut down): the calling
   // thread runs everything, which is the serial path. Before the first
   // measurement, and with gating off, blocks open and wake as before.
@@ -510,17 +515,31 @@ YSE::INTERNAL::renderScheduler::gate YSE::INTERNAL::renderScheduler::decideGate(
   const float wake = wakeCostNs.load(std::memory_order_relaxed);
   lightMode = lightMode ? block <= wake * GATE_REOPEN_FACTOR : block < wake;
   if (!lightMode) return gate::openAndWake;
-  // A light block still opens when the workers are cheap to reach. Blocks
-  // arriving back to back (offline rendering) keep the workers in their
-  // post-block spin, where joining costs a cache miss rather than a wake:
-  // measured on the 100-sound scene, that beats rendering alone even for a
-  // couple of microseconds of work, so such blocks open and wake — only the
-  // first wake is a real one. Otherwise a worker that has not parked yet is
-  // still welcome, but nobody is woken for a light block. Once every worker
-  // has parked and blocks are far apart — real-time rendering, a block every
-  // few milliseconds — the calling thread renders alone.
-  if (backToBack) return gate::openAndWake;
+  // A light block still opens when the workers are cheap to reach: a worker
+  // still in its post-block spin joins for a cache miss rather than a wake.
+  // Measured on the 100-sound scene rendered back to back (offline), that
+  // beats rendering alone even for a couple of microseconds of work. Nobody is
+  // woken for a light block, though — with one exception below.
   if (parked.load(std::memory_order_relaxed) < numWorkers) return gate::openNoWake;
+  // Every worker has parked. A back-to-back run that started with them parked
+  // (offline rendering, or a batch of offline blocks after a pause) needs one
+  // real wake to put them in their spin, and from then on they join for free.
+  // But "back to back" is seen from this thread only: a device callback larger
+  // than one block renders its blocks back to back too (issue #1398: 1136
+  // frames, ~9 blocks, on a Windows host), and its workers park between
+  // callbacks — or between blocks, when a wake outlasts a light block. Waking
+  // for every such block put a wasted wake (~30-50 us on that host) on a
+  // ~7 us block. So the wake is rented like a pair of skis: the run renders
+  // alone until its serial work has reached one wake's cost, then wakes —
+  // once per run. A long offline run pays one wake, early; a short callback
+  // run pays at most one, and none at all when its light work is under a wake.
+  if (backToBack && !runKicked) {
+    runSerialNs += block;
+    if (runSerialNs >= wake) {
+      runKicked = true;
+      return gate::openAndWake;
+    }
+  }
   return gate::serial;
 }
 
