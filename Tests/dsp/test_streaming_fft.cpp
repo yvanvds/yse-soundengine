@@ -9,8 +9,11 @@
 // freedom.
 
 #include <doctest/doctest.h>
+#include <algorithm>
 #include <atomic>
 #include <cmath>
+#include <cstddef>
+#include <functional>
 #include <thread>
 #include <vector>
 #include "dsp/fourier/fft.hpp"
