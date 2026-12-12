@@ -129,6 +129,18 @@ Read by the global `/work-issues` skill and its per-issue workers.
   `find YseEngine Tests \( -name '*.cpp' -o -name '*.hpp' -o -name '*.h' \) -print0 | xargs -0 clang-format --style=file --dry-run --Werror`;
   `python yse.py test`; and `python yse.py docs` when the diff reaches
   `documentation/`, a patcher object's metadata or its notes.
+- Windows gate, only where the local `win11-test` VM exists (see
+  `~/claude-config/scripts/win11-vm/README.md`; elsewhere `windows.yml` on
+  `dev` stays the backstop): `~/claude-config/scripts/win11-vm/msys2-run.sh
+  python yse.py test` when the diff reaches code Windows compiles
+  (`YseEngine/`, `Tests/`, `Bench/`, `cmake/`, `CMakeLists.txt`,
+  `CMakePresets.json`). Docs-, Python- or Android-only diffs skip it. It builds
+  and runs ctest in MSYS2 CLANG64 in a VM reset to a snapshot, so it takes
+  about 12 minutes (a full build every run). Expect 45 tests. Exit 124 is a
+  timeout and 125 a VM or setup failure, not a test result. PR CI only
+  syntax-checks against mingw headers, the VM's packages are newer than
+  `windows.yml`'s, and it has a real audio device, so this gate catches what
+  the Linux gates and CI miss (#1396, #1397, #1398).
 
 ### Parallel
 
@@ -143,3 +155,6 @@ Read by the global `/work-issues` skill and its per-issue workers.
   threads, ctest `TIMEOUT`s) can fail under the load of a second lane: re-run
   alone before blame-hunting. Run the sanitizer presets in a lane only when
   the issue needs them.
+- The Windows gate's VM is one machine shared by every lane and session: runs
+  queue on `~/.cache/win11-test.lock`. Run it once per commit, after the Linux
+  gates pass, not while iterating.
