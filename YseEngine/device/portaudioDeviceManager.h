@@ -64,12 +64,14 @@ namespace YSE {
         return streamChannels.load(std::memory_order_acquire);
       }
 
-      // A PaDeviceInfo defaultLow*Latency (seconds) as the samples a
-      // YSE::device descriptor reports (issue #1215). PortAudio reports a
-      // negative latency (ALSA: -1) for a direction the device has no
-      // channels in; that, a non-positive rate, or a non-finite input reads
-      // 0, the descriptor's "unspecified" value.
-      static int latencyToSamples(double seconds, double sampleRate);
+      // A PaDeviceInfo defaultLow*Latency (seconds) for a direction with
+      // `channels` channels, as the samples a YSE::device descriptor reports
+      // (issue #1215). A direction without channels has no latency, whatever
+      // the host API says: ALSA reports -1 there, MME and DirectSound a
+      // positive default (issue #1397). That, a negative latency, a
+      // non-positive rate, or a non-finite input reads 0, the descriptor's
+      // "unspecified" value.
+      static int latencyToSamples(int channels, double seconds, double sampleRate);
 
       // Live device-state getters (see deviceManager.h for contract).
       double getActiveSampleRate() const override;

@@ -125,11 +125,38 @@ namespace {
   // inline, so each task is charged only its own work.
   thread_local std::int64_t tlsTimedNs = 0;
 
+  // Sampled blocks (issue #1399): the task this thread is timing right now,
+  // so that its arrivals can carry the longest path so far to its successors.
+  // Lives on runTimed()'s stack; nullptr outside a timed task.
+  struct timedFrame {
+    std::int64_t start; // when the task started
+    float pathIn; // the longest path that arrived at it
+  };
+  thread_local const timedFrame* tlsFrame = nullptr;
+
+  // Raise `a` to `v` if `v` is larger. Lock-free; contended only by the
+  // arrivals at one task, on sampled blocks.
+  inline void raiseTo(std::atomic<float>& a, float v) {
+    float cur = a.load(std::memory_order_relaxed);
+    while (v > cur && !a.compare_exchange_weak(cur, v, std::memory_order_relaxed)) {}
+  }
+
   constexpr float TASK_COST_WEIGHT = 0.25f; // EMA weight of a new task sample
   constexpr float BLOCK_COST_FALL = 0.125f; // EMA weight when a block got cheaper
   constexpr float WAKE_COST_WEIGHT = 0.25f;
-  // Gating hysteresis: serial below one wake, parallel again only above 1.5.
+  constexpr float OPEN_COST_WEIGHT = 0.25f;
+  // Gating hysteresis: serial when the saving is below one open cost,
+  // parallel again only above 1.5.
   constexpr float GATE_REOPEN_FACTOR = 1.5f;
+  // A heavy sampled block whose serial estimate is within this many open
+  // costs of the measured open block's wall time is rendered alone, as a
+  // solo sample (issue #1399, see decideGate()).
+  constexpr float SOLO_BUDGET = 4.f;
+  // Back-to-back runs (issue #1399, see decideGate()): the EMA weight of a
+  // finished run's saving in the typical run, and how many open costs of
+  // saving a typical run must hold for a run to buy its one wake.
+  constexpr float RUN_WEIGHT = 0.25f;
+  constexpr float LONG_RUN_OPENS = 3.f;
 
   // How long a worker spins for the next block before it parks (#858). Also
   // what makes two blocks "back to back" for the serial gate (#861).
@@ -361,11 +388,21 @@ void YSE::INTERNAL::renderScheduler::runTimed(renderTask& task) {
   // this task runs inline through arrive() time themselves and add their
   // elapsed time to tlsTimedNs, which is subtracted here: each task's cost is
   // its own work, and the nesting level above sees the whole elapsed time.
+  //
+  // The critical path (issue #1399) rides along: the longest path that
+  // arrived at this task (every arrival happened before the last one, which
+  // let this task run) is read and cleared for the next sampled block, and
+  // the task's own arrivals add its work to it (arrive()).
   const std::int64_t outer = tlsTimedNs;
+  const timedFrame* const outerFrame = tlsFrame;
   tlsTimedNs = 0;
-  const std::int64_t start = nowNs();
+  const float pathIn = task.pathNs.load(std::memory_order_relaxed);
+  task.pathNs.store(0.f, std::memory_order_relaxed);
+  const timedFrame frame{nowNs(), pathIn};
+  tlsFrame = &frame;
   task.execute(*this);
-  const std::int64_t elapsed = nowNs() - start;
+  tlsFrame = outerFrame;
+  const std::int64_t elapsed = nowNs() - frame.start;
   const std::int64_t own = elapsed - tlsTimedNs;
   tlsTimedNs = outer + elapsed;
 
@@ -377,9 +414,21 @@ void YSE::INTERNAL::renderScheduler::runTimed(renderTask& task) {
   const float prev = task.costNs.load(std::memory_order_relaxed);
   const float next = prev <= 0.f ? sample : prev + TASK_COST_WEIGHT * (sample - prev);
   task.costNs.store(next, std::memory_order_relaxed);
+  // The root is the graph's single sink: its path is the block's critical
+  // path. Published to the calling thread by runTask()'s rootDone store.
+  if (&task == root) blockPathNs.store(pathIn + sample, std::memory_order_relaxed);
 }
 
 void YSE::INTERNAL::renderScheduler::arrive(renderTask& task) {
+  // Sampled block (issue #1399): carry the arriving task's path — the longest
+  // path into it plus its own work so far — to its successor, before the
+  // fetch_sub below publishes it to whoever runs the successor.
+  if (sampling.load(std::memory_order_relaxed)) {
+    if (const timedFrame* f = tlsFrame) {
+      const std::int64_t own = nowNs() - f->start - tlsTimedNs;
+      raiseTo(task.pathNs, f->pathIn + (float)(own > 0 ? own : 0));
+    }
+  }
   // acq_rel: each arrival publishes the finished dependency's writes, and the
   // thread that takes the count to zero acquires all of them before it runs
   // the task.
@@ -442,7 +491,7 @@ void YSE::INTERNAL::renderScheduler::run(renderTask& rootTask) {
   const std::int64_t blockStart = nowNs();
   const bool backToBack =
       lastBlockEndNs != 0 && blockStart - lastBlockEndNs < WORKER_SPIN_WINDOW_NS;
-  const gate g = decideGate(backToBack);
+  const gate g = decideGate(backToBack, sample);
   const bool serial = g == gate::serial;
   lastSerial.store(serial, std::memory_order_relaxed);
 
@@ -493,7 +542,18 @@ void YSE::INTERNAL::renderScheduler::run(renderTask& rootTask) {
   if (sample) finishSample(woke, blockStart, lastBlockEndNs);
 }
 
-YSE::INTERNAL::renderScheduler::gate YSE::INTERNAL::renderScheduler::decideGate(bool backToBack) {
+YSE::INTERNAL::renderScheduler::gate YSE::INTERNAL::renderScheduler::decideGate(bool backToBack,
+                                                                                bool sample) {
+  soloSample = false;
+  // A block that is not back to back ends the current back-to-back run.
+  if (!backToBack) {
+    if (runTotalNs >= 0.f)
+      typicalRunNs =
+          typicalRunNs < 0.f ? runTotalNs : typicalRunNs + RUN_WEIGHT * (runTotalNs - typicalRunNs);
+    runTotalNs = 0.f;
+    runSerialNs = 0.f;
+    runKicked = false;
+  }
   // Serial gating (issue #861). No workers (or workers shut down): the calling
   // thread runs everything, which is the serial path. Before the first
   // measurement, and with gating off, blocks open and wake as before.
@@ -503,25 +563,96 @@ YSE::INTERNAL::renderScheduler::gate YSE::INTERNAL::renderScheduler::decideGate(
     lightMode = false;
     return gate::openAndWake;
   }
-  // A block is "light" when it is estimated to cost less than one wake:
-  // signalling a parked worker would cost more than it could save.
-  // Hysteresis keeps a scene near the threshold from flapping: once light, it
-  // turns heavy again only above 1.5 wakes.
-  const float wake = wakeCostNs.load(std::memory_order_relaxed);
-  lightMode = lightMode ? block <= wake * GATE_REOPEN_FACTOR : block < wake;
-  if (!lightMode) return gate::openAndWake;
-  // A light block still opens when the workers are cheap to reach. Blocks
-  // arriving back to back (offline rendering) keep the workers in their
-  // post-block spin, where joining costs a cache miss rather than a wake:
-  // measured on the 100-sound scene, that beats rendering alone even for a
-  // couple of microseconds of work, so such blocks open and wake — only the
-  // first wake is a real one. Otherwise a worker that has not parked yet is
-  // still welcome, but nobody is woken for a light block. Once every worker
-  // has parked and blocks are far apart — real-time rendering, a block every
-  // few milliseconds — the calling thread renders alone.
-  if (backToBack) return gate::openAndWake;
+  // A block is "light" when opening it and waking the workers is estimated
+  // to cost the calling thread more than they could take off it (issue
+  // #1399). What they could take is the work outside the block's critical
+  // path, bounded by an even share; what opening costs is measured on real
+  // wakes. Measuring the whole block against the wake latency alone opened
+  // blocks that cannot be shared: the #82 scene, one sound of ~27 us in one
+  // task, woke the workers every block on a Windows host and took 60-95 us
+  // where serial took ~27. Hysteresis keeps a scene near the threshold from
+  // flapping: once light, it turns heavy again only above 1.5 open costs.
+  const float open = openCostNs.load(std::memory_order_relaxed);
+  const float saving = parallelSaving();
+  lightMode = lightMode ? saving <= open * GATE_REOPEN_FACTOR : saving < open;
+  if (!lightMode) {
+    // A sample taken while the block ran in parallel overstates what the
+    // calling thread would spend on it alone: the workers run their tasks
+    // just out of a park, on cold caches. It overstates the work outside the
+    // critical path most, which keeps the block parallel, and the next
+    // parallel sample keeps it high — on the Windows host of #1399 the #82
+    // scene never left parallel rendering. So a sampled block that would
+    // cost the calling thread at most SOLO_BUDGET open costs more alone than
+    // the measured open block did is rendered alone instead: a solo sample,
+    // whose warm measurement replaces the estimates. A scene clearly worth
+    // opening never pays one; one near the threshold is measured as it
+    // would render alone.
+    if (sample && openWallNs > 0.f && block <= openWallNs + SOLO_BUDGET * open) {
+      soloSample = true;
+      return gate::serial;
+    }
+    return gate::openAndWake;
+  }
+  runTotalNs += saving;
+  // A light block still opens when the workers are cheap to reach: a worker
+  // still in its post-block spin joins for a cache miss rather than a wake.
+  // Measured on the 100-sound scene rendered back to back (offline), that
+  // beats rendering alone even for a couple of microseconds of work. Nobody is
+  // woken for a light block, though — with one exception below.
   if (parked.load(std::memory_order_relaxed) < numWorkers) return gate::openNoWake;
+  // Every worker has parked. A back-to-back run that started with them parked
+  // (offline rendering, or a batch of offline blocks after a pause) needs one
+  // real wake to put them in their spin, and from then on they join for free.
+  // But "back to back" is seen from this thread only: a device callback larger
+  // than one block renders its blocks back to back too (issue #1398: 1136
+  // frames, ~9 blocks, on a Windows host), and its workers park between
+  // callbacks — or between blocks, when a wake outlasts a light block. Waking
+  // for every such block put a wasted wake (~30-50 us on that host) on a
+  // ~7 us block. So the wake is rented like a pair of skis: the run renders
+  // alone until the saving it forwent by doing so has reached one open's
+  // cost, then wakes — once per run. A long offline run pays one wake,
+  // early; a short callback run pays at most one, and none at all when its
+  // light blocks could save less than an open.
+  //
+  // At most one is still one too many when every run is a callback's: the
+  // wake lands near the run's end, with too little of the run left to win it
+  // back. On the Windows host of #1399 the #82 scene's ~9-block callbacks
+  // reached an open's worth of saving at about their eighth block, and the
+  // one wake per callback kept it ~15% slower than rendering alone. So a run
+  // buys only when buying is likely to pay. Renting one open and buying
+  // another breaks even on a run of two opens' saving, and the saving is an
+  // upper bound (it takes the spinning workers to join for free), so a run
+  // buys when runs typically hold LONG_RUN_OPENS opens of saving, or when
+  // this one has outgrown the typical run by two — the start of a long
+  // offline run after short callbacks. Before any run has ended, runs are
+  // taken to be long.
+  if (backToBack && !runKicked) {
+    runSerialNs += saving;
+    const bool longRuns = typicalRunNs < 0.f || typicalRunNs >= LONG_RUN_OPENS * open ||
+                          runTotalNs >= typicalRunNs + 2.f * open;
+    if (runSerialNs >= open && longRuns) {
+      runKicked = true;
+      return gate::openAndWake;
+    }
+  }
   return gate::serial;
+}
+
+float YSE::INTERNAL::renderScheduler::threadShare() const {
+  // The calling thread and every worker, but no more threads than leaves: a
+  // block's work starts at its leaves.
+  const Int threads = numWorkers + 1 < leafCount ? numWorkers + 1 : leafCount;
+  return threads > 1 ? (float)threads : 1.f;
+}
+
+float YSE::INTERNAL::renderScheduler::parallelSaving() const {
+  const float block = blockCostNs.load(std::memory_order_relaxed);
+  if (block <= 0.f) return 0.f;
+  // Even shared perfectly, the calling thread keeps 1/threads of the work;
+  // and nobody can take the critical path off it.
+  const float shared = block - block / threadShare();
+  const float outsidePath = parallelCostNs.load(std::memory_order_relaxed);
+  return outsidePath < shared ? outsidePath : shared;
 }
 
 void YSE::INTERNAL::renderScheduler::runSerial(bool sample) {
@@ -549,12 +680,38 @@ void YSE::INTERNAL::renderScheduler::finishSample(bool woke, std::int64_t blockS
   const float work = (float)total;
   // The block estimate rises at once and falls slowly: a scene that just got
   // heavy must leave serial rendering at the next decision, a lighter one can
-  // wait a few samples.
+  // wait a few samples. A solo sample (issue #1399, see decideGate()) is the
+  // block rendered alone, on warm caches, where the estimate it replaces may
+  // have been taken on cold workers: it replaces both estimates outright.
   const float prev = blockCostNs.load(std::memory_order_relaxed);
-  const float next = (prev < 0.f || work > prev) ? work : prev + BLOCK_COST_FALL * (work - prev);
+  const float next =
+      (prev < 0.f || work > prev || soloSample) ? work : prev + BLOCK_COST_FALL * (work - prev);
   blockCostNs.store(next, std::memory_order_relaxed);
+  // The work outside the critical path (issue #1399), estimated the same way
+  // and from the same block, so the two stay comparable: a sample taken while
+  // the workers ran cold inflates both.
+  float path = blockPathNs.load(std::memory_order_relaxed);
+  if (path > work) path = work;
+  const float outside = work - path;
+  const float prevOutside = parallelCostNs.load(std::memory_order_relaxed);
+  parallelCostNs.store((prev < 0.f || outside > prevOutside || soloSample)
+                           ? outside
+                           : prevOutside + BLOCK_COST_FALL * (outside - prevOutside),
+                       std::memory_order_relaxed);
 
   if (woke) {
+    // The open cost (issue #1399): what the block cost the calling thread
+    // beyond its ideal parallel time — the longer of its critical path and
+    // an even share of its work. And the wall time itself, which bounds what
+    // a solo sample may cost (see decideGate()).
+    const auto wall = (float)(blockEnd - blockStart);
+    const float shared = work / threadShare();
+    const float ideal = path > shared ? path : shared;
+    const float over = wall > ideal ? wall - ideal : 0.f;
+    const float o = openCostNs.load(std::memory_order_relaxed);
+    openCostNs.store(o + OPEN_COST_WEIGHT * (over - o), std::memory_order_relaxed);
+    openWallNs = openWallNs < 0.f ? wall : openWallNs + OPEN_COST_WEIGHT * (wall - openWallNs);
+
     // The wake cost: from the wake call to the first parked worker joining.
     // If none joined before the block closed, the wake took longer than the
     // whole block — the block's duration is only a lower bound, so it may
