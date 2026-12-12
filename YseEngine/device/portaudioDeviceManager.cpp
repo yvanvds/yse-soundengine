@@ -440,7 +440,10 @@ unsigned int YSE::DEVICE::managerObject::GetCallbacksSinceLastUpdate() {
   return callbacksSinceLastUpdate.exchange(0);
 }
 
-int YSE::DEVICE::managerObject::latencyToSamples(double seconds, double sampleRate) {
+int YSE::DEVICE::managerObject::latencyToSamples(int channels, double seconds, double sampleRate) {
+  // A direction without channels: the host API's figure is no latency of
+  // anything (issue #1397).
+  if (channels <= 0) return 0;
   // The negated comparisons also reject NaN.
   if (!(seconds > 0.0) || !(sampleRate > 0.0)) return 0;
   const double samples = std::round(seconds * sampleRate);
@@ -481,9 +484,13 @@ void YSE::DEVICE::managerObject::updateDeviceList() {
 
     // Seconds from PortAudio, samples on the descriptor (issue #1215). A bare
     // (Int) cast truncated every real latency to 0 and let ALSA's -1 "no
-    // channels in this direction" sentinel through as a latency.
-    d.setInputLatency(latencyToSamples(info->defaultLowInputLatency, info->defaultSampleRate));
-    d.setOutputLatency(latencyToSamples(info->defaultLowOutputLatency, info->defaultSampleRate));
+    // channels in this direction" sentinel through as a latency. A direction
+    // without channels reads 0 on every host API, not only ALSA: MME and
+    // DirectSound report a positive default there (issue #1397).
+    d.setInputLatency(latencyToSamples(info->maxInputChannels, info->defaultLowInputLatency,
+                                       info->defaultSampleRate));
+    d.setOutputLatency(latencyToSamples(info->maxOutputChannels, info->defaultLowOutputLatency,
+                                        info->defaultSampleRate));
     d.addAvailableSampleRate((Int)info->defaultSampleRate);
 
     devices.push_back(d);

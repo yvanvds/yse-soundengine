@@ -196,9 +196,9 @@ TEST_SUITE("integration") {
       // than carrying the constructor's default through.
       CHECK(d.getID() == (int)i);
       // Latencies are samples, 0 meaning "unspecified" (deviceInterface.hpp).
-      // PortAudio's ALSA backend reports -1 seconds for a direction the device
-      // has no channels in; updateDeviceList() maps that to 0 rather than
-      // passing the sentinel through as a latency (#1215).
+      // A host API reports something for a direction the device has no
+      // channels in: ALSA -1 seconds (#1215), MME and DirectSound a positive
+      // default (#1397). updateDeviceList() reports 0 there on every backend.
       CHECK(d.getInputLatency() >= 0);
       CHECK(d.getOutputLatency() >= 0);
       if (d.getNumInputChannelNames() == 0) CHECK(d.getInputLatency() == 0);
