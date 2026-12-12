@@ -150,6 +150,19 @@ namespace {
     }
   };
 
+  // A task that works only off the calling thread: a stand-in for a task
+  // that a worker just out of its park runs on cold caches (issue #1399),
+  // much slower than the calling thread would.
+  struct ColdTask : renderTask {
+    std::chrono::microseconds coldWork{0};
+    std::thread::id caller;
+    renderTask* successor = nullptr;
+    void execute(renderScheduler& s) override {
+      if (std::this_thread::get_id() != caller) busyWait(coldWork);
+      if (successor != nullptr) s.arrive(*successor);
+    }
+  };
+
 } // namespace
 
 TEST_SUITE("internal") {
@@ -336,29 +349,36 @@ TEST_SUITE("internal") {
   }
 
   TEST_CASE("renderScheduler: a block cheaper than a wake renders serially (#861)") {
-    // Serial gating: in real-time cadence, a scene whose whole block costs
-    // less than waking a worker is rendered by the calling thread alone, and
+    // Serial gating: in real-time cadence, a scene whose block could save
+    // less than opening it costs is rendered by the calling thread alone, and
     // no worker is signalled. These nodes cost well under a microsecond; a
-    // park/wake round trip costs microseconds at best, and the estimate
-    // starts at INITIAL_WAKE_COST_NS.
+    // park/wake round trip costs microseconds at best.
     renderScheduler s(2);
     TreeGraph g(2, 2);
     g.build(s);
-    // Pin "light": a sanitizer build can make even these nodes cost more than
-    // this machine's measured wake. A 50 ms wake keeps them far below it (the
-    // one real wake below averages in a quarter of its latency).
-    s.setWakeCost(50.0e6f);
 
-    // Back to back (offline rendering), even a light block opens: the workers
-    // are still in their post-block spin and join for a cache miss.
-    for (int b = 0; b < 64; ++b)
+    // Back to back (offline rendering), a light block still opens: to the
+    // workers still in their post-block spin, who join for a cache miss, and,
+    // when they have all parked, once the run has forgone an open's worth of
+    // saving alone (#1398). The open is pinned at 2 us so that a run of these
+    // blocks gets there; with 6f6e0c3d's pinned 50 ms it never could, and a
+    // worker descheduled past its spin window left the rest of the run serial
+    // (~1 run in 4 on a busy host read a serial last block).
+    constexpr int kRun = 256;
+    int opened = 0;
+    for (int b = 0; b < kRun; ++b) {
+      s.setWakeCost(2000.f);
       s.run(*g.root);
-    CHECK(g.allRan(64));
+      if (b > 0 && !s.lastBlockSerial()) ++opened; // block 0 opens unmeasured
+    }
+    CHECK(g.allRan(kRun));
     CHECK(g.violations.load() == 0);
     CHECK(s.blockCost() > 0.f);
-    CHECK(s.blockCost() < s.wakeCost());
-    CHECK_FALSE(s.lastBlockSerial());
+    CHECK(opened > 0);
 
+    // Pin "light": a sanitizer build can make even these nodes cost more than
+    // this machine's measured wake. A 50 ms open keeps them far below it.
+    s.setWakeCost(50.0e6f);
     // Real-time cadence: blocks far apart, every worker parked. Now the light
     // block is rendered by this thread alone and nobody is woken for it.
     const bool parked = waitFor([&s] { return s.parkedWorkers() == 2; });
@@ -368,8 +388,9 @@ TEST_SUITE("internal") {
       s.run(*g.root);
       CHECK(s.lastBlockSerial());
     }
+    CHECK(s.parallelSaving() < s.openCost());
     CHECK(s.parkedWorkers() == 2);
-    CHECK(g.allRan(96));
+    CHECK(g.allRan(kRun + 32));
     CHECK(g.violations.load() == 0);
     // The last block ran entirely on this thread.
     for (const auto& n : g.nodes) {
@@ -381,7 +402,7 @@ TEST_SUITE("internal") {
     s.setSerialGating(false);
     s.run(*g.root);
     CHECK_FALSE(s.lastBlockSerial());
-    CHECK(g.allRan(97));
+    CHECK(g.allRan(kRun + 33));
   }
 
   TEST_CASE("renderScheduler: a callback's back-to-back light blocks wake nobody (#1398)") {
@@ -450,14 +471,63 @@ TEST_SUITE("internal") {
       s.run(root);
       CHECK(s.lastBlockSerial());
     }
-    // Some block within ~4 wakes' worth of work opens.
+    // Some block within a few wakes' worth of work opens: the run holds more
+    // saving than the short measuring run before it, so it buys once it has
+    // outgrown that by two opens (#1399).
     bool opened = false;
-    for (int b = 0; b < 40 && !opened; ++b) {
+    for (int b = 0; b < 80 && !opened; ++b) {
       s.run(root);
       opened = !s.lastBlockSerial();
     }
     CHECK(opened);
     CHECK(root.runs.load() >= 9);
+  }
+
+  TEST_CASE("renderScheduler: callbacks too short to win back a wake stop buying one (#1399)") {
+    // The rental above pays at most one wake per run, which is still a wake
+    // per device callback: on the Windows host of #1399 the #82 scene's
+    // ~9-block callbacks reached an open's worth of forgone saving near their
+    // end, so each paid a wake it could not win back. Here: 100 us blocks
+    // that could save ~67 us each with every worker in, an open pinned at
+    // 300 us, and callbacks of 8 blocks — ~530 us of saving, past one open
+    // but short of the three a run must typically hold to buy. So after the
+    // first callback (whose history is the short measuring run) none does.
+    renderScheduler s(2);
+    CountRoot root;
+    std::vector<std::unique_ptr<BusyTask>> leaves;
+    s.beginBuild();
+    for (int i = 0; i < 4; ++i) {
+      leaves.push_back(std::make_unique<BusyTask>());
+      leaves.back()->work = std::chrono::microseconds(25);
+      leaves.back()->successor = &root;
+      s.addLeaf(*leaves.back());
+    }
+    s.setDependencies(root, 4);
+    s.endBuild();
+    for (int b = 0; b < 4; ++b) {
+      s.setWakeCost(300000.f);
+      s.run(root);
+    }
+    REQUIRE(s.parallelSaving() < s.openCost());
+    REQUIRE(s.parallelSaving() * 8.f > s.openCost());
+    const bool parked = waitFor([&s] { return s.parkedWorkers() == 2; });
+    REQUIRE(parked);
+
+    int openedAfterFirst = 0;
+    for (int cb = 0; cb < 12; ++cb) {
+      busyWait(std::chrono::microseconds(200)); // the gap between callbacks
+      for (int b = 0; b < 8; ++b) { // one callback: 8 blocks back to back
+        s.setWakeCost(300000.f);
+        s.run(root);
+        if (cb > 0 && !s.lastBlockSerial()) ++openedAfterFirst;
+      }
+      // Whatever the callback woke parks again before the next one.
+      const bool reparked = waitFor([&s] { return s.parkedWorkers() == 2; });
+      REQUIRE(reparked);
+    }
+    INFO("saving ns: " << s.parallelSaving() << ", open cost ns: " << s.openCost());
+    CHECK(openedAfterFirst == 0);
+    CHECK(root.runs.load() == 4 + 12 * 8);
   }
 
   TEST_CASE("renderScheduler: a block heavier than a wake fans out to the workers (#861)") {
@@ -489,6 +559,134 @@ TEST_SUITE("internal") {
     CHECK(s.blockCost() > s.wakeCost());
     CHECK_FALSE(s.lastBlockSerial());
     CHECK(sawWorker);
+  }
+
+  TEST_CASE("renderScheduler: only work off the critical path counts as parallel (#1399)") {
+    // a (200 us) -> mid (100 us) -> root, and b (50 us) -> root. The block is
+    // ~350 us of work, but a, mid and root form a ~300 us chain that no
+    // number of threads can shorten: only b's ~50 us could leave the calling
+    // thread. With no workers there is nothing to share at all.
+    renderScheduler s(0);
+    CountRoot root;
+    BusyTask mid;
+    mid.work = std::chrono::microseconds(100);
+    mid.successor = &root;
+    BusyTask a;
+    a.work = std::chrono::microseconds(200);
+    a.successor = &mid;
+    BusyTask b;
+    b.work = std::chrono::microseconds(50);
+    b.successor = &root;
+    s.beginBuild();
+    s.addLeaf(a);
+    s.addLeaf(b);
+    s.setDependencies(mid, 1);
+    s.setDependencies(root, 2);
+    s.endBuild();
+    for (int blk = 0; blk < 2 * static_cast<int>(renderScheduler::COST_SAMPLE_PERIOD); ++blk)
+      s.run(root);
+    INFO("block cost ns: " << s.blockCost() << ", parallel cost ns: " << s.parallelCost());
+    CHECK(root.runs.load() == 32);
+    CHECK(s.blockCost() >= 340000.f);
+    CHECK(s.parallelCost() >= 45000.f);
+    CHECK(s.parallelCost() < 120000.f); // ~350 us if the chain counted
+    CHECK(s.parallelSaving() == 0.f);
+  }
+
+  TEST_CASE(
+      "renderScheduler: a block whose work is one task renders alone, however heavy (#1399)") {
+    // The #82 scene's shape: one sound (~27 us on the Windows host of #1399)
+    // in one voice slice, beside the empty slices of the default channels.
+    // Its whole cost was weighed against a wake, so it opened and woke the
+    // workers every block — and rendered ~3x slower than alone, since nobody
+    // can share a single task. Here: one 300 us leaf and three empty ones,
+    // with an open pinned at 100 us. The workers could take nothing worth
+    // that off the calling thread, so the block renders alone.
+    renderScheduler s(2);
+    CountRoot root;
+    std::vector<std::unique_ptr<BusyTask>> leaves;
+    s.beginBuild();
+    for (int i = 0; i < 4; ++i) {
+      leaves.push_back(std::make_unique<BusyTask>());
+      leaves.back()->work = std::chrono::microseconds(i == 0 ? 300 : 0);
+      leaves.back()->successor = &root;
+      s.addLeaf(*leaves.back());
+    }
+    s.setDependencies(root, 4);
+    s.endBuild();
+    // Measure it (the first block opens unmeasured), then let the workers park.
+    for (int b = 0; b < 4; ++b) {
+      s.setWakeCost(100000.f);
+      s.run(root);
+    }
+    REQUIRE(s.blockCost() > s.wakeCost()); // heavier than a wake...
+    const bool parked = waitFor([&s] { return s.parkedWorkers() == 2; });
+    REQUIRE(parked);
+
+    // ...yet at real-time cadence it never opens.
+    int opened = 0;
+    for (int b = 0; b < 32; ++b) {
+      busyWait(std::chrono::microseconds(200)); // past the 50 us spin window
+      s.setWakeCost(100000.f);
+      s.run(root);
+      if (!s.lastBlockSerial()) ++opened;
+    }
+    INFO("block cost ns: " << s.blockCost() << ", parallel cost ns: " << s.parallelCost()
+                           << ", saving ns: " << s.parallelSaving());
+    CHECK(opened == 0);
+    CHECK(s.parkedWorkers() == 2);
+    CHECK(root.runs.load() == 36);
+  }
+
+  TEST_CASE("renderScheduler: a block that is parallel only on cold workers returns to serial "
+            "(#1399)") {
+    // A sample taken while the block ran in parallel times each task on the
+    // thread that ran it: a worker just out of its park runs on cold caches.
+    // That overstates the work the workers could take, the block stays open,
+    // and the next parallel sample overstates it again — the #82 scene never
+    // left parallel rendering on the Windows host of #1399. ColdTask makes it
+    // explicit: free on the calling thread, 150 us on a worker. The block is
+    // a 200 us leaf on the calling thread's list and two cold leaves on the
+    // workers' lists. In parallel it samples as 500 us with 300 us off the
+    // critical path; alone it is 200 us with nothing to share. A sampled
+    // block near the threshold is rendered alone (a solo sample), which
+    // returns it to serial.
+    renderScheduler s(2);
+    CountRoot root;
+    BusyTask heavy;
+    heavy.work = std::chrono::microseconds(200);
+    heavy.successor = &root;
+    std::array<ColdTask, 2> cold;
+    s.beginBuild();
+    s.addLeaf(heavy); // dealt round-robin while unmeasured: list 0
+    for (ColdTask& c : cold) {
+      c.coldWork = std::chrono::microseconds(150);
+      c.caller = std::this_thread::get_id();
+      c.successor = &root;
+      s.addLeaf(c); // lists 1 and 2
+    }
+    s.setDependencies(root, 3);
+    s.endBuild();
+
+    std::vector<int> serial;
+    for (int b = 0; b < 64; ++b) {
+      // Real-time cadence: past the spin window, so every block that opens
+      // wakes parked workers.
+      busyWait(std::chrono::microseconds(200));
+      s.setWakeCost(100000.f);
+      s.run(root);
+      serial.push_back(s.lastBlockSerial() ? 1 : 0);
+    }
+    INFO("block cost ns: " << s.blockCost() << ", parallel cost ns: " << s.parallelCost()
+                           << ", saving ns: " << s.parallelSaving());
+    CHECK(root.runs.load() == 64);
+    CHECK(serial.front() == 0); // the unmeasured first block opens
+    // Within a sample period or two it renders alone, and stays there.
+    int tailSerial = 0;
+    for (std::size_t b = 40; b < serial.size(); ++b)
+      tailSerial += serial[b];
+    CHECK(tailSerial == 24);
+    CHECK(s.blockCost() < 300000.f); // the warm estimate, not 500 us
   }
 
   TEST_CASE("renderScheduler: a task's cost is its own time, not its continuations' (#861)") {

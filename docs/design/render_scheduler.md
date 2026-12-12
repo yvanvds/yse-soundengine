@@ -261,6 +261,46 @@ wake. On the same host the #82 case's reading 5 s after stop fell from
 ~2.1–2.3 % to ~0.45–0.6 % (11 of 12 isolated runs failing before, 0 of 12
 after). The playing level stays ~2x #860's: that is #1399.
 
+Measuring the whole block against a wake was the wrong question (#1399). The
+#82 scene is one sound, ~27 us of work in one voice slice beside the default
+channels' empty slices, so no number of workers can shorten it, yet at ~1.5-3x
+the wake latency it counted as heavy: on the same host every block opened and
+woke the workers. And once parallel, its samples kept it there: they time each
+task on the thread that ran it, the woken workers ran theirs on cold caches,
+the estimate rose at once on a high sample and fell slowly, and the next
+parallel sample was high again. Three changes. The gate weighs what opening
+could take off the calling thread — the work outside the block's critical
+path, which a sampled block now measures by carrying the longest path along
+its arrivals, bounded by an even share over the threads — against what opening
+measurably costs it: `openCost()`, the wall time of sampled blocks that woke a
+worker minus the longer of the critical path and an even share. A heavy
+sampled block whose cost estimate is within four open costs of the measured
+open block's wall time renders alone, a solo sample whose warm measurement
+replaces the estimates, so a scene near the threshold is not judged by cold
+samples. And the #1398 rental buys its wake only when runs are long enough to
+win it back: a typical run (an EMA over finished runs) of three opens' saving,
+or a run that outgrows the typical one by two. Without that last rule the #82
+scene's ~9-block callbacks reached an open's worth of forgone saving near
+their eighth block and paid a wake per callback anyway. Windows VM, debug
+`tests-debug`, the #82 case with per-block wall time on the calling thread
+(instrumented build, not committed), isolated runs, medians:
+
+| build | runs | block wall | blocks rendered alone | cpuLoad at 5 s playing |
+|---|---|---|---|---|
+| 6f6e0c3d (#1398) | 10 | 37.8 us (19-73) | 7% | 1.34% (0.68-2.64) |
+| this change | 12 | 26.4 us (23-29) | 99% | 1.01% (0.85-1.13) |
+| `renderThreads(0)`, same VM boot | 12 | 26.8 us (20-29) | 100% | 0.96% (0.87-1.17) |
+
+An earlier cut without the run-length rule read 31.0 us against 27.2 us
+serial; with a two-open threshold, 28.1 against 26.1. The heavy scenes keep
+#861's gain (Linux, 24 logical CPUs, Release `bench`, three interleaved rounds
+of three, medians, before -> after): `RenderHeavy_Channels` W = 1/2/4/8
+14.6/9.83/7.14/4.67 -> 14.7/9.84/7.25/4.65 ms, `RenderHeavy_Swarm`
+14.7/10.5/8.70/6.69 -> 14.8/10.5/8.34/6.88 ms, all still `serial` = 0 (W = 0,
+which the gate never reaches, moved 28.6 -> 29.4 and 28.6 -> 28.8 ms: the
+noise floor); `RenderOffline_100Sounds` 93.5 -> 96.1 us, still parallel;
+`RenderPaced_100Sounds` auto 1.61 -> 1.65 us against 1.60 us at W = 0, serial.
+
 ## Topology-aware placement (#862)
 
 **Topology-aware render workers (#862).** `INTERNAL::cpuTopology` reads the
@@ -370,16 +410,26 @@ block — and the block after a rebuild or a sound connect/disconnect — each t
 `steady_clock` pair; `renderTask::cost()` is an EMA of its *own* time (continuations it ran inline
 are subtracted), and `renderScheduler::blockCost()` the block's total. `wakeCost()` is measured on
 sampled blocks that wake a parked worker (wake call → first woken worker joining; a block that
-closes before any woken worker joins only ever raises it). When `blockCost() < wakeCost()` (a light
-block; heavy again above 1.5×) nobody is woken for it: a worker not yet parked (one still in its
-50 µs post-block spin, as in offline rendering) may join, since spinning workers join for a cache
-miss and that measured faster than serial even for the ~2 µs 100-sound scene; once every worker has
-parked the audio thread renders the block alone without opening it (serial gating), so a light
-scene pays no wake. A back-to-back run that starts with every worker parked (offline rendering, but
-also the blocks of one device callback, #1398) wakes them once, after it has rendered one wake's
-worth of work alone. Gating
-changes who runs a task, never what it computes. `setSerialGating(false)` is the test hook that
-forces blocks open.
+closes before any woken worker joins only ever raises it). A sampled block also carries its
+critical path (#1399): each arrival raises its successor's path to the arriving task's path plus
+its own work, and the root's path is the block's; `parallelCost()` is the work outside it, and
+`parallelSaving()` that, bounded by an even share of the block over the calling thread and the
+workers — what opening could take off the calling thread. `openCost()` is what opening cost it,
+measured on sampled blocks that woke a worker: their wall time minus the longer of the critical
+path and an even share. When `parallelSaving() < openCost()` (a light block; heavy again above
+1.5×) nobody is woken for it: a worker not yet parked (one still in its 50 µs post-block spin, as
+in offline rendering) may join, since spinning workers join for a cache miss and that measured
+faster than serial even for the ~2 µs 100-sound scene; once every worker has parked the audio
+thread renders the block alone without opening it (serial gating), so a light scene pays no wake.
+A back-to-back run that starts with every worker parked (offline rendering, but also the blocks of
+one device callback, #1398) wakes them once, after it has forgone one open's worth of saving alone,
+and only when that is likely to pay (#1399): a typical run (an EMA over finished runs) holds three
+opens of saving, or this run has outgrown the typical one by two.
+A heavy sampled block whose cost estimate is within four open costs of the measured open block's
+wall time is rendered alone instead (a solo sample, #1399) and its warm sample replaces the
+estimates, since a sample taken on workers just out of a park overstates the work they could take.
+Gating changes who runs a task, never what it computes. `setSerialGating(false)` is the test hook
+that forces blocks open.
 
 **Mixer bus order (behaviour change in #859).** A channel's mix task sums its voice slices 1..n and
 its children *first* (fixed slice and list order), then runs its insert chain, reverb and pre-fader
