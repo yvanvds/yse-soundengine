@@ -42,7 +42,7 @@ documentation/                   # Doxygen + Sphinx + Breathe (sphinx-book-theme
 docs/                            # project_vision.md, design records (design/), release notes (release-notes/)
 content/                         # Instrument content pack: committed CC0 seed + fetched assets (pack-manifest.cmake)
 cmake/                           # YseContentPack.cmake, YsePython.cmake, demo_main.cpp.in
-tools/ci-linux/                  # Docker images for local Linux CI reproduction (Dockerfile, .audio, .sanitizers); check_glibc_baseline.sh (release gate)
+tools/ci-linux/                  # Docker images for local Linux CI reproduction (Dockerfile, .audio, .sanitizers); check_glibc_baseline.sh (release gate); mingw_syntax_check.py (windows-headers.yml, #1389)
 tools/dump_patcher_metadata/     # dump_patcher_meta — emits the patcher_objects.json snapshot used by the docs hook
 tools/lsan/                      # LeakSanitizer suppressions for the embedded CPython interpreter
 tools/tsan/                      # ThreadSanitizer suppressions for the uninstrumented host audio libs (local tests-tsan-local/-host, #1219)
@@ -56,7 +56,7 @@ yse.py                           # Python CLI wrapper over cmake --preset / ctes
 .clang-tidy                      # Opt-in baseline; analyze-before-commit workflow via yse.py analyze
 .clang-format                    # Repo style: 2-space indent, K&R/attach braces, 100-col (used by yse.py format)
 sonar-project.properties         # SonarCloud analysis configuration
-.github/workflows/               # build, format, release, benchmark, documentation (see CI / Distribution)
+.github/workflows/               # build, windows, windows-headers, format, release, benchmark, documentation (see CI / Distribution)
 .github/actions/                 # ccache-restore, ccache-save: the compile cache build.yml's PR jobs share (#1271)
 `
 
@@ -168,7 +168,7 @@ For `YSE_ENABLE_PYTHON=ON` add the Python embedding headers + libpython:
 
 ## CI / Distribution
 
-Six GitHub Actions workflows under `.github/workflows/`. PR-event runs whose head is `dev` or `master` (release/sync PRs) are skipped where the push already ran the same SHAs.
+Seven GitHub Actions workflows under `.github/workflows/`. PR-event runs whose head is `dev` or `master` (release/sync PRs) are skipped where the push already ran the same SHAs.
 
 The `build.yml` jobs PRs wait on (`build-gcc`, `build-sanitizers`, `build-python` and the x86_64 leg of `build-android`) use ccache through the `ccache-restore` and `ccache-save` actions (#1271). It is enabled with the `CMAKE_<LANG>_COMPILER_LAUNCHER` environment variables, so the presets don't mention it. Each job and leg has its own cache, keyed on the compiler's `--version`. Pushes to `dev` save, and PRs restore from their base branch. `ccache -s` at the end of each job shows the hit rate. `build` (Sonar build-wrapper plus `--coverage`), arm64-v8a and `windows.yml` are not cached, because none of them affects a PR into `dev`.
 
@@ -176,6 +176,7 @@ The `build.yml` jobs PRs wait on (`build-gcc`, `build-sanitizers`, `build-python
 |----------|----------|--------------|
 | `build.yml` | push (master/dev), PR | `build` (pushes only, #1269): Linux Debug + `YSE_ENABLE_COVERAGE=ON`, two full ctest passes (native + forced 44.1 kHz), gcovr, SonarCloud scan (`yvanvds_yse-soundengine`, skipped on master), so Sonar findings and sample-rate bugs surface on `dev`, not on the PR. Reproduce the forced-rate pass locally with `YSE_TEST_FORCED_RATE=44100 python yse.py test`. `build-gcc`: `tests-debug` under GCC, one full ctest pass, on feature-branch PRs and pushes to dev. `android-gate` + `build-android`: NDK cross-compile of `libyse.so` + `libyse_tests.so` (both ABIs on push/PR to master, x86_64 only on path-matched PRs to dev, #630). `build-python`: `tests-debug-python` and `tests-debug-python-asan` on Linux/clang, `ctest -L python`. `build-sanitizers`: ASan over the patcher suite (+ lifecycle/logsafety), TSan over every ctest entry bar `yse_unit_tests` and `yse_tests_contentpack` (#824), widened on a push to `dev` to the `tests-tsan-full` sweep |
 | `windows.yml` | push to dev, manual, PRs that change the workflow file | `tests-debug` on MSYS2 Clang64 on a real Windows runner: the full ctest set through `python yse.py test` (#1266). Not on ordinary PRs, so it adds no time to them |
+| `windows-headers.yml` | push to dev, PR | `tools/ci-linux/mingw_syntax_check.py` on a Linux runner (#1389): every `YseEngine/` and `Tests/` TU from a Linux configure's `compile_commands.json`, compiled with `clang++ --target=x86_64-w64-mingw32 -fsyntax-only` against Ubuntu's mingw-w64 headers and Win32-thread-model libstdc++. Catches Windows header and macro breakage (`<windows.h>`'s `RELATIVE`, `min`/`max`, ...) and `_WIN32`-only branches on the PR, a few minutes, no link. Not a substitute for `windows.yml`: MSYS2 clang64 uses libc++. Same command locally |
 | `format.yml` | push (master/dev), PR | `clang-format --dry-run --Werror` over `YseEngine/` + `Tests/`, pinned to clang-format 22.1.4 |
 | `release.yml` | tag `v*`, manual | Builds Linux x64 (on pinned `ubuntu-24.04`; fails if `libyse.so` needs glibc > 2.39), Windows x64, and Android multi-ABI release archives (Android: stripped libs, plus a separate `-android-symbols` archive and the LGPL `libsndfile-*-src.tar.gz`) → `dist/` → uploaded as GH release assets |
 | `benchmark.yml` | push (master/dev), PR to master, manual | Runs google-benchmark; results pushed to the `bench-history` orphan branch; PR comments on regressions |

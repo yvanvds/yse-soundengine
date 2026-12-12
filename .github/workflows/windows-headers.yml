@@ -1,0 +1,81 @@
+name: Windows headers
+
+# A cheap Windows compile check for PRs (#1389). windows.yml is the only job
+# that builds on Windows, and it runs on pushes to dev (#1266), so a change that
+# breaks only the Windows build merges with a green PR. #1387 did: a test header
+# pulled in <windows.h>, and wingdi.h's RELATIVE macro broke sound/sound.hpp.
+#
+# This job compiles every YseEngine/ and Tests/ TU as x86_64-w64-mingw32 code
+# with `clang++ -fsyntax-only`, against Ubuntu's mingw-w64 headers and
+# libstdc++, on a Linux runner. The TU list and flags come from a Linux CMake
+# configure's compile_commands.json, so new sources are picked up without
+# editing anything. No link, no run. It catches <windows.h> macro collisions
+# (RELATIVE, ERROR, min/max, near/far), missing Windows includes and _WIN32-only
+# branches that no longer compile. It does not replace windows.yml: MSYS2
+# clang64 uses libc++, not libstdc++, and nothing here links or runs.
+#
+# Run it locally on Ubuntu (or in an ubuntu container) with the packages the
+# install step below names:
+#   python3 tools/ci-linux/mingw_syntax_check.py
+# With a mingw sysroot clang can't find on its own, add --sysroot <dir>.
+# Fedora's mingw64-gcc-c++ is posix-thread-model only, which fails
+# internal/thread.cpp for a reason that isn't a Windows bug (see the install
+# step); the rest of the result holds there.
+on:
+  push:
+    branches:
+      - dev
+  pull_request:
+    types: [opened, synchronize, reopened]
+
+jobs:
+  mingw-syntax:
+    # Same release-flow gate as format.yml: the push that put these SHAs on dev
+    # or master already ran it, so skip dev -> master and master -> dev PRs. Not
+    # on pushes to master: everything there arrived through dev.
+    if: github.event_name == 'push' || (github.head_ref != 'dev' && github.head_ref != 'master')
+    name: Syntax-check as mingw-w64
+    runs-on: ubuntu-latest
+    # Provisional, sized by the #621 rule (see the build job in build.yml)
+    # against a local measurement in an ubuntu:26.04 container with these
+    # packages: 96 s for all 1281 TUs on 10 threads, ~16 CPU-minutes, so
+    # ~4-6 min on a 4-vCPU runner. 30 covers 3x a slow-tier run. Re-measure
+    # once the job has a history.
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+
+      - name: Install the mingw-w64 toolchain
+        # The runner image's packages.microsoft.com source has answered 403 at
+        # times, and one failing source fails `apt-get update`. This job needs
+        # nothing from it, so it drops that source before updating.
+        #
+        # g++-mingw-w64-x86-64-win32 is the libstdc++ built on the Win32 thread
+        # model, where std::thread::native_handle() is a HANDLE as it is under
+        # MSYS2's libc++. The posix variant makes it a pthread_t, and
+        # internal/thread.cpp would fail here and nowhere else. Only one variant
+        # is installed so clang can't pick the other.
+        #
+        # cmake, pkg-config and the three -dev packages are for the Linux
+        # configure that produces compile_commands.json; sndfile.hh and
+        # portaudio.h also come from them.
+        run: |
+          grep -rlE 'packages\.microsoft\.com' /etc/apt/sources.list.d/ | xargs -r sudo rm -f
+          sudo apt-get update -y
+          sudo apt-get install -y --no-install-recommends \
+            clang \
+            mingw-w64-x86-64-dev \
+            g++-mingw-w64-x86-64-win32 \
+            cmake \
+            pkg-config \
+            portaudio19-dev \
+            libsndfile1-dev \
+            librtmidi-dev
+      - name: Report versions
+        run: |
+          clang++ --version
+          ls /usr/lib/gcc/x86_64-w64-mingw32/
+      - name: Syntax-check every engine and test TU as x86_64-w64-mingw32
+        run: python3 tools/ci-linux/mingw_syntax_check.py --jobs "$(nproc)"

@@ -70,6 +70,7 @@ build-tests/
 build-coverage/
 build-bench/
 build-bench-linux/
+build-mingw-check/
 build-asan/
 build-linux/
 build-linux-asan/
