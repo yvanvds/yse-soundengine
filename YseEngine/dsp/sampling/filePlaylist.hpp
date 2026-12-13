@@ -143,6 +143,10 @@ namespace YSE {
       struct clip {
         /** @brief The file it plays. */
         std::string file;
+        /** @brief The name it was appended by, before a host's path
+         *         resolver turned it into ``file`` (issue #1392): what a
+         *         saved patch keeps. ``file`` when none was given. */
+        std::string source;
         /** @brief The name it is reported by. */
         std::string name;
         /** @brief The length of the file, in ms. */
@@ -183,11 +187,14 @@ namespace YSE {
        *         the end: at the end), the clips from there on moving up one.
        *
        *  @p name is what the clip is reported by; empty, the last part of
-       *  the file's path. Returns the clip's number, or 0, and no change,
-       *  when the file cannot be opened or the list holds ``MAX_CLIPS``.
-       *  Blocks on the disk.
+       *  the file's path. @p source is the name the file was asked for by,
+       *  kept as the clip's ``source`` (issue #1392); empty, @p file.
+       *  Returns the clip's number, or 0, and no change, when the file
+       *  cannot be opened or the list holds ``MAX_CLIPS``. Blocks on the
+       *  disk.
        */
-      Int append(const std::string& file, Int at = 0, const std::string& name = std::string());
+      Int append(const std::string& file, Int at = 0, const std::string& name = std::string(),
+                 const std::string& source = std::string());
       /** @brief Take clip @p number out; false when there is none. */
       bool remove(Int number);
       /** @brief Take every clip out; how many there were. */

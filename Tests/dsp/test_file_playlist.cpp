@@ -168,6 +168,8 @@ TEST_SUITE("dsp") {
     CHECK(c[1].name == "a.wav");
     CHECK(c[2].name == "b.wav");
     CHECK(c[1].file == dir / "a.wav");
+    // Without a source, the file is the clip's source (#1392).
+    CHECK(c[1].source == dir / "a.wav");
     CHECK(c[0].lengthMs == doctest::Approx(500.f));
     CHECK(c[1].lengthMs == doctest::Approx(1000.f));
     CHECK(c[2].lengthMs == doctest::Approx(1000.f));
@@ -195,6 +197,13 @@ TEST_SUITE("dsp") {
     CHECK(l.clips()[1].name == "a.wav");
     CHECK_FALSE(l.move(0, 1));
     CHECK_FALSE(l.move(1, 4));
+
+    // The name a file was asked for by, kept apart from the file (#1392).
+    CHECK(l.append(dir / "c.wav", 0, "", "songs/c.wav") == 4);
+    CHECK(l.clips()[3].source == "songs/c.wav");
+    CHECK(l.clips()[3].file == dir / "c.wav");
+    CHECK(l.clips()[3].name == "c.wav");
+    CHECK(l.remove(4));
 
     // Selections: fractions, milliseconds, every clip, cleared.
     CHECK(l.selection(2, 0.25f, 0.5f));

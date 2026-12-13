@@ -80,10 +80,16 @@ namespace YSE {
      *  cell past the clips the list holds now is empty.
      *
      *  **Saving.** The parameters, and the clips with their files,
-     *  selections and settings; loading opens them again. A name is one
-     *  word, as ``append`` makes it: a loaded name's whitespace becomes
-     *  ``_``, so the GUI value and the notifications keep one word per
-     *  name.
+     *  selections and settings; loading opens them again. A clip's file is
+     *  saved as the name ``append`` gave it, not the path the host's
+     *  resolver answered, and loading asks the resolver about each saved
+     *  name again, one clip at a time, so a project that moved finds its
+     *  files (issue #1392). Until the last has landed a transport message
+     *  waits, and a save keeps the clips not yet restored as they were
+     *  saved. Without a resolver, loading opens the files at once, as an
+     *  absolute path always was. A name is one word, as ``append`` makes
+     *  it: a loaded name's whitespace becomes ``_``, so the GUI value and
+     *  the notifications keep one word per name.
      *
      *  Not mapped: the colours, ``candycane``, ``clipheight``,
      *  ``expansion``, ``showname``, ``waveformdisplay``, the shadow and
@@ -153,6 +159,7 @@ namespace YSE {
 
   private:
     struct plTask;
+    struct restoreEntry;
     static bool RunTask(char* args, std::size_t argBytes);
     static bool RunPathTask(char* args, std::size_t argBytes, const char* path);
 
@@ -162,6 +169,11 @@ namespace YSE {
     // in a loss's log line. Any thread, no allocation. False when refused or
     // lost.
     bool Submit(plTask& task, const std::string& text);
+    bool Submit(plTask& task, const char* text, std::size_t textLength);
+    // Send the next saved clip a load restores through the host's resolver
+    // (issue #1392). RestoreState, then the audio thread. No allocation.
+    bool ContinueRestore();
+    void RestoreLanded();
     // RELEASE, which a later block asks for again while its flag is down:
     // it never waits, and a full table loses nothing. Audio thread.
     bool SubmitRelease(plTask& task);
@@ -200,6 +212,16 @@ namespace YSE {
     // `inFlight` while they wait.
     std::unique_ptr<fileBacklog<plTask>> backlog;
     fileLossNotice notice;
+
+    // The saved clips a load restores through the host's resolver (issue
+    // #1392): filled by RestoreState before the object is published, then
+    // read only. `restoreAt` holds, in one word for a save to read, how many
+    // were sent (low 32 bits) and the place of the one in flight (high 32
+    // bits; 0: none). `restorePlaced` counts those restored, so the next
+    // goes after them. Advanced by the audio thread.
+    std::vector<restoreEntry> restoring;
+    std::atomic<std::uint64_t> restoreAt{0};
+    int restorePlaced = 0;
 
     // What the last block has for FlushArmedMessages to send. Audio thread.
     Int startedClip = 0;
