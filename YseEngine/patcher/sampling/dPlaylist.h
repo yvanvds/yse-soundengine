@@ -86,7 +86,10 @@ namespace YSE {
      *  name again, one clip at a time, so a project that moved finds its
      *  files (issue #1392). Until the last has landed a transport message
      *  waits, and a save keeps the clips not yet restored as they were
-     *  saved. Without a resolver, loading opens the files at once, as an
+     *  saved: each clip once, whatever messages edit the list meanwhile, as
+     *  a restored clip is placed under a lock the save copies the list
+     *  under (issue #1405), so a save made then waits for that one file to
+     *  load. Without a resolver, loading opens the files at once, as an
      *  absolute path always was. A name is one word, as ``append`` makes
      *  it: a loaded name's whitespace becomes ``_``, so the GUI value and
      *  the notifications keep one word per name.
@@ -157,6 +160,9 @@ namespace YSE {
       return true;
     }
 
+    // What the object and its tasks share, found by id (issue #1405).
+    struct state;
+
   private:
     struct plTask;
     struct restoreEntry;
@@ -173,14 +179,15 @@ namespace YSE {
     // Send the next saved clip a load restores through the host's resolver
     // (issue #1392). RestoreState, then the audio thread. No allocation.
     bool ContinueRestore();
-    void RestoreLanded();
     // RELEASE, which a later block asks for again while its flag is down:
     // it never waits, and a full table loses nothing. Audio thread.
     bool SubmitRelease(plTask& task);
     FILE_REQUEST Offer(fileScheduler& io, plTask& task, FILE_POLICY policy = FILE_POLICY::CURRENT);
     void Post(int what, int clip = 0);
 
-    std::shared_ptr<DSP::filePlaylist> list; // made at construction, never replaced
+    // Made at construction, never replaced; `list` is its playlist.
+    std::shared_ptr<state> shared;
+    DSP::filePlaylist* list = nullptr;
     std::uint64_t id = 0; // how a task finds the playlist
 
     // Parameters. channelCount is written by PARM_PARSE only, before any
@@ -215,12 +222,12 @@ namespace YSE {
 
     // The saved clips a load restores through the host's resolver (issue
     // #1392): filled by RestoreState before the object is published, then
-    // read only. `restoreAt` holds, in one word for a save to read, how many
-    // were sent (low 32 bits) and the place of the one in flight (high 32
-    // bits; 0: none). `restorePlaced` counts those restored, so the next
-    // goes after them. Advanced by the audio thread.
+    // read only. `restoreNext` is the next to send, `restorePlaced` counts
+    // those restored, so the next goes after them; advanced by the audio
+    // thread. Which ones a save still writes as saved is the shared state's
+    // (issue #1405).
     std::vector<restoreEntry> restoring;
-    std::atomic<std::uint64_t> restoreAt{0};
+    std::size_t restoreNext = 0;
     int restorePlaced = 0;
 
     // What the last block has for FlushArmedMessages to send. Audio thread.

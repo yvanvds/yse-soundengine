@@ -216,7 +216,27 @@ namespace {
       REQUIRE_FALSE(asked.empty());
       return asked.back();
     }
+    // The id of the last request about `name`.
+    unsigned int last(const std::string& name) {
+      const std::lock_guard<std::mutex> lock(mutex);
+      for (auto it = asked.rbegin(); it != asked.rend(); ++it)
+        if (it->second == name) return it->first;
+      FAIL("no request about " << name);
+      return 0;
+    }
   };
+
+  // The files a save of `pl` writes, in order.
+  std::vector<std::string> SavedFiles(dPlaylist& pl) {
+    nlohmann::json json = nlohmann::json::object();
+    REQUIRE(pl.DumpState(json));
+    std::vector<std::string> out;
+    const auto clips = json.find("clips");
+    if (clips == json.end()) return out;
+    for (const auto& entry : *clips)
+      out.push_back(entry.value("file", std::string()));
+    return out;
+  }
 
   // A host that keeps a project's files in one folder and answers at once,
   // from inside Resolve: a relative name is in `folder`, an absolute one is
@@ -830,6 +850,88 @@ TEST_SUITE("patcher") {
     CHECK(c[0].source == dir / "a.wav");
     CHECK(c[1].source == "b.wav");
     CHECK(c[1].file == dir / "b.wav");
+    r.p.SetPathResolver(nullptr, 0);
+  }
+
+  TEST_CASE("~playlist: a save during a load's restore writes a clip once, though a clear and "
+            "appends took the place the clip in flight was sent to (#1405)") {
+    TempFolder dir("yse_playlist_restore_clear_1405");
+    for (const char* f : {"a.wav", "b.wav", "x.wav", "y.wav"})
+      WriteRamp(dir / f, 300);
+    HostResolver host;
+    Rig r("1", &host);
+    YSE::PATCHER::fileScheduler* io = r.p.FileIO();
+    REQUIRE(io != nullptr);
+    nlohmann::json state;
+    state["clips"].push_back({{"file", "a.wav"}, {"name", "a.wav"}});
+    state["clips"].push_back({{"file", "b.wav"}, {"name", "b.wav"}});
+    r.pl->RestoreState(state);
+    io->WaitIdle();
+    CHECK(host.last().second == "a.wav");
+
+    // a.wav, sent for place 1, is parked; the messages queue behind it.
+    r.Message("clear");
+    r.Message("append x.wav");
+    r.Message("append y.wav");
+    io->WaitIdle();
+    CHECK(YSE::patcher::ResolveReply(host.last("x.wav"), (dir / "x.wav").c_str()));
+    CHECK(YSE::patcher::ResolveReply(host.last("y.wav"), (dir / "y.wav").c_str()));
+    CHECK(YSE::patcher::ResolveReply(host.last("a.wav"), (dir / "a.wav").c_str()));
+    io->WaitIdle();
+    Drain();
+    // a.wav was restored, then cleared; no block has delivered it yet.
+    CHECK(r.Names() == std::vector<std::string>{"x.wav", "y.wav"});
+    CHECK(SavedFiles(*r.pl) == std::vector<std::string>{"x.wav", "y.wav", "b.wav"});
+
+    // b.wav is sent, for place 2, which holds y.wav.
+    r.p.Calculate(YSE::T_DSP);
+    Drain();
+    io->WaitIdle();
+    CHECK(host.last().second == "b.wav");
+    CHECK(SavedFiles(*r.pl) == std::vector<std::string>{"x.wav", "y.wav", "b.wav"});
+    CHECK(YSE::patcher::ResolveReply(host.last("b.wav"), (dir / "b.wav").c_str()));
+    SettleAll(r.p, *r.pl);
+    CHECK(r.Names() == std::vector<std::string>{"x.wav", "b.wav", "y.wav"});
+    CHECK(SavedFiles(*r.pl) == std::vector<std::string>{"x.wav", "b.wav", "y.wav"});
+    CHECK(r.pl->FailedTasks() == 0);
+    r.p.SetPathResolver(nullptr, 0);
+  }
+
+  TEST_CASE("~playlist: a save during a load's restore keeps the clip in flight, though a clip "
+            "of its name was appended at its place (#1405)") {
+    TempFolder dir("yse_playlist_restore_same_1405");
+    WriteRamp(dir / "a.wav", 300);
+    WriteRamp(dir / "b.wav", 300);
+    HostResolver host;
+    Rig r("1", &host);
+    YSE::PATCHER::fileScheduler* io = r.p.FileIO();
+    REQUIRE(io != nullptr);
+    nlohmann::json state;
+    state["clips"].push_back({{"file", "a.wav"}, {"name", "a.wav"}});
+    state["clips"].push_back({{"file", "b.wav"}, {"name", "b.wav"}});
+    r.pl->RestoreState(state);
+    io->WaitIdle();
+    CHECK(host.last().second == "a.wav");
+
+    // Made while a.wav is in flight, so it runs before b.wav is sent, at the
+    // place b.wav will be sent to.
+    r.Message("append b.wav 2");
+    io->WaitIdle();
+    CHECK(YSE::patcher::ResolveReply(host.last("b.wav"), (dir / "b.wav").c_str()));
+    CHECK(YSE::patcher::ResolveReply(host.last("a.wav"), (dir / "a.wav").c_str()));
+    io->WaitIdle();
+    Drain();
+    r.p.Calculate(YSE::T_DSP);
+    Drain();
+    io->WaitIdle();
+    // The saved b.wav is parked, for place 2, which holds the appended one.
+    CHECK(r.Names() == std::vector<std::string>{"a.wav", "b.wav"});
+    CHECK(SavedFiles(*r.pl) == std::vector<std::string>{"a.wav", "b.wav", "b.wav"});
+    CHECK(YSE::patcher::ResolveReply(host.last("b.wav"), (dir / "b.wav").c_str()));
+    SettleAll(r.p, *r.pl);
+    CHECK(r.Names() == std::vector<std::string>{"a.wav", "b.wav", "b.wav"});
+    CHECK(SavedFiles(*r.pl) == std::vector<std::string>{"a.wav", "b.wav", "b.wav"});
+    CHECK(r.pl->FailedTasks() == 0);
     r.p.SetPathResolver(nullptr, 0);
   }
 

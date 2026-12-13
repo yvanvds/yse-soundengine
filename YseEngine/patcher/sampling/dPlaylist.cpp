@@ -55,7 +55,7 @@ namespace {
   // or a task holds it. Control and background threads only (it locks).
   struct playlistTable {
     std::mutex mutex;
-    std::unordered_map<std::uint64_t, std::weak_ptr<filePlaylist>> lists;
+    std::unordered_map<std::uint64_t, std::weak_ptr<dPlaylist::state>> lists;
     std::uint64_t next = 1;
   };
 
@@ -67,7 +67,7 @@ namespace {
     return *instance;
   }
 
-  std::shared_ptr<filePlaylist> FindList(std::uint64_t id) {
+  std::shared_ptr<dPlaylist::state> FindList(std::uint64_t id) {
     playlistTable& t = Lists();
     const std::lock_guard<std::mutex> lock(t.mutex);
     auto it = t.lists.find(id);
@@ -123,6 +123,20 @@ namespace {
 
 } // namespace
 
+// What the object and its tasks share, found by id (issue #1405): the list,
+// and how far a load's restore has got, which a RESTORE task records under the
+// same lock as it places its clip, so a save that copies the list under that
+// lock knows exactly which saved clips the copy holds.
+struct dPlaylist::state {
+  explicit state(UInt channels) : list(channels) {}
+  filePlaylist list;
+  std::mutex restoreMutex;
+  // The saved clips before this one have settled: restored (placed or not),
+  // failed or refused. Raised by the RESTORE task under `restoreMutex`, and by
+  // the audio thread before it sends the next.
+  std::atomic<std::size_t> settled{0};
+};
+
 // The record a request becomes. Copied whole into a scheduler slot, so it
 // stays trivially copyable.
 struct dPlaylist::plTask {
@@ -132,6 +146,8 @@ struct dPlaylist::plTask {
   std::uint8_t setting = 0;
   std::int32_t clip = 0;
   std::int32_t place = 0;
+  // RESTORE: the saved clip's index in `restoring` (issue #1405).
+  std::uint32_t entry = 0;
   float start = 0.f;
   float end = 0.f;
   float value = 0.f;
@@ -164,12 +180,13 @@ CONSTRUCT_DSP() {
   reportProgress = 0;
   line.reserve(LINE_CAPACITY);
 
-  list = std::make_shared<filePlaylist>(2);
+  shared = std::make_shared<state>(2);
+  list = &shared->list;
   {
     playlistTable& t = Lists();
     const std::lock_guard<std::mutex> lock(t.mutex);
     id = t.next++;
-    t.lists[id] = list;
+    t.lists[id] = shared;
   }
 
   // The outlets follow the channel count: built in ShapePorts.
@@ -339,24 +356,18 @@ bool dPlaylist::Submit(plTask& task, const char* text, std::size_t textLength) {
 // Sent before the one that landed is counted off `inFlight`, so a transport
 // message waits for the whole list. Returns whether one was sent.
 bool dPlaylist::ContinueRestore() {
-  std::size_t next =
-      static_cast<std::size_t>(restoreAt.load(std::memory_order_relaxed) & 0xffffffffu);
-  while (next < restoring.size()) {
-    plTask task = restoring[next].task;
+  while (restoreNext < restoring.size()) {
+    plTask task = restoring[restoreNext].task;
     task.place = restorePlaced + 1;
-    // In flight before it is sent: a save from now on asks the list for it.
-    restoreAt.store(++next | (static_cast<std::uint64_t>(task.place) << 32),
-                    std::memory_order_release);
+    task.entry = static_cast<std::uint32_t>(restoreNext);
+    // Every one before it has settled: one refused here is never placed, so
+    // a save leaves it out, as it leaves out one whose file failed.
+    shared->settled.store(restoreNext, std::memory_order_release);
+    ++restoreNext;
     if (Submit(task, task.name, strnlen(task.name, sizeof(task.name)))) return true;
   }
-  restoreAt.store(next, std::memory_order_release);
+  shared->settled.store(restoreNext, std::memory_order_release);
   return false;
-}
-
-// The saved clip in flight has landed, placed or not. Audio thread.
-void dPlaylist::RestoreLanded() {
-  restoreAt.store(restoreAt.load(std::memory_order_relaxed) & 0xffffffffu,
-                  std::memory_order_release);
 }
 
 bool dPlaylist::SubmitRelease(plTask& task) {
@@ -563,10 +574,7 @@ CALC() {
     if (io == nullptr || backlog->Waiting() == 0) return;
     backlog->Drain([&](plTask& t, FILE_POLICY policy) { return Offer(*io, t, policy); },
                    [&](plTask& t) {
-                     if (t.op == PL_OP::RESTORE) {
-                       RestoreLanded();
-                       (void)ContinueRestore();
-                     }
+                     if (t.op == PL_OP::RESTORE) (void)ContinueRestore();
                      inFlight.fetch_sub(1, std::memory_order_acq_rel);
                      failed.fetch_add(1, std::memory_order_relaxed);
                      notice.Report("~playlist", nullptr, 0, nullptr, 0, FILE_LOSS::REFUSED);
@@ -711,7 +719,6 @@ void dPlaylist::DeliverFileResult(const fileResult& result, YSE::THREAD thread) 
       std::memcpy(&done, result.bytes, sizeof(done));
       if (done.clip != 0) restorePlaced++;
     }
-    RestoreLanded();
     (void)ContinueRestore();
   }
   inFlight.fetch_sub(1, std::memory_order_acq_rel);
@@ -733,8 +740,9 @@ bool dPlaylist::RunPathTask(char* args, std::size_t argBytes, const char* path) 
   task.name[sizeof(task.name) - 1] = '\0';
 
   // By id, not through the object: it may have been deleted since.
-  std::shared_ptr<filePlaylist> found = FindList(task.id);
-  if (found == nullptr) return false;
+  const std::shared_ptr<state> shared = FindList(task.id);
+  if (shared == nullptr) return false;
+  filePlaylist* found = &shared->list;
 
   switch (task.op) {
   case PL_OP::APPEND: {
@@ -745,6 +753,11 @@ bool dPlaylist::RunPathTask(char* args, std::size_t argBytes, const char* path) 
     return found->append(file, task.place, LastPart(task.name), task.name) != 0;
   }
   case PL_OP::RESTORE: {
+    // The clip, its selection and settings, and the mark that this saved
+    // clip has settled, as one step for a save (issue #1405). A save made
+    // meanwhile waits for this file to load.
+    const std::lock_guard<std::mutex> settling(shared->restoreMutex);
+    shared->settled.store(task.entry + std::size_t{1}, std::memory_order_release);
     const std::string file = path != nullptr ? std::string(path) : std::string(task.name);
     const std::size_t sourceLength = strnlen(task.name, sizeof(task.name));
     // The clip's name after the file's '\0', terminated by the record's last
@@ -881,10 +894,16 @@ std::string dPlaylist::GetGuiValueAt(unsigned int index) {
 // the path the host's resolver answered, so a moved project finds it again
 // (issue #1392).
 bool dPlaylist::DumpState(nlohmann::json::value_type& json) {
-  // The restore's progress before the list: a clip it places in between is
-  // in the list and placed below.
-  const std::uint64_t at = restoreAt.load(std::memory_order_acquire);
-  const std::vector<filePlaylist::clip> clips = list->clips();
+  // The list and the restore's progress as one state (issue #1405): a saved
+  // clip has settled exactly when the copy holds what its task placed, whatever
+  // messages have edited the list since.
+  std::vector<filePlaylist::clip> clips;
+  std::size_t from = 0;
+  {
+    const std::lock_guard<std::mutex> lock(shared->restoreMutex);
+    clips = list->clips();
+    from = shared->settled.load(std::memory_order_acquire);
+  }
   for (const filePlaylist::clip& c : clips) {
     nlohmann::json entry;
     entry["file"] = c.source;
@@ -898,13 +917,7 @@ bool dPlaylist::DumpState(nlohmann::json::value_type& json) {
     json["clips"].push_back(entry);
   }
   // The saved clips a load has not restored yet, as they were saved, so a
-  // save before the host has answered keeps them (issue #1392). The one in
-  // flight is restored once the list holds a clip of its name at its place.
-  std::size_t from = static_cast<std::size_t>(at & 0xffffffffu);
-  const auto place = static_cast<std::size_t>(at >> 32);
-  if (place != 0 && from > 0 &&
-      !(place <= clips.size() && clips[place - 1].source == restoring[from - 1].task.name))
-    from--;
+  // save before the host has answered keeps them (issue #1392).
   for (std::size_t k = from; k < restoring.size(); ++k)
     json["clips"].push_back(restoring[k].saved);
   return true;
