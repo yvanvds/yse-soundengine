@@ -58,10 +58,20 @@ the reset.
 
 ``triggermode`` says what counts as passing a value: 0 rising past it, 1
 falling past it, 2 either (the default, for a ``~phasor`` with a positive
-or a negative frequency) and 3 being exactly equal to it, which a ramp
-seldom is. When rising or falling, a sample that lands exactly on a value
-fires on the next sample, the one that moves on from it. The reset of a
-ramp counts as moving on through 1 to 0, not as a fall through every value.
+or a negative frequency) and 3 being exactly equal to it. When rising or
+falling, a sample that lands exactly on a value fires on the next sample,
+the one that moves on from it. The reset of a ramp counts as moving on
+through 1 to 0, not as a fall through every value.
+
+Exactly equal means equal to within 2^-24 of a cycle, the precision of a
+phase sample, with 1 the same as 0. Mode 3 fires only in a cycle where one
+of the ramp's samples lands on a value. A ``~phasor`` whose cycle is a whole
+number of samples, such as 0.5 Hz at 48 kHz (96000 samples), lands on the
+same phases every cycle: it fires every cycle on each value a whole number
+of samples into the cycle (0, 0.25 or 0.1, which is sample 9600) and never on
+any other. At other frequencies the samples drift from cycle to cycle and
+seldom land on a value. Mode 3 suits stepped signals; for an impulse every
+cycle of a ramp, use 0, 1 or 2.
 
 With ``syncupdate 1`` a new list waits for the ramp to wrap, so a rhythm
 changes on the beat. The creation arguments are the first values, with

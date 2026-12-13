@@ -37,9 +37,19 @@ namespace YSE {
      *    current one below it.
      *  - ``BOTH``: either of the two, so a ramp rising or falling (a phasor
      *    with a positive or a negative frequency) triggers alike.
-     *  - ``EQUALS``: the current sample is exactly the value, at every such
-     *    sample. A ramp seldom lands on a value exactly, so this suits
-     *    stepped inputs better than ramps.
+     *  - ``EQUALS``: the current sample is on the value, at every such
+     *    sample. On is equal to within 2^-24 of a cycle (the spacing of
+     *    floats just below 1, the precision of a phase sample), measured
+     *    round the cycle, so a sample a hair above 0 and the float just
+     *    below 1 are both on 0 (issue #1380). A ramp is on a value only in a
+     *    cycle where one of its samples lands there. A ``phasor`` whose
+     *    cycle is a whole number of samples (0.5 Hz at 48 kHz: 96000) lands
+     *    on the same phases every cycle, so it fires every cycle on each
+     *    value a whole number of samples into the cycle (0.1 is sample 9600,
+     *    and 0 is sample 0) and never on any other value. At other
+     *    frequencies the samples drift from cycle to cycle and seldom land
+     *    on a value. So this mode suits stepped inputs; for an impulse every
+     *    cycle of a ramp use the other three.
      *
      *  So in the first three modes a sample that lands exactly on a value
      *  fires on the sample after it, the one that moves on from it.
