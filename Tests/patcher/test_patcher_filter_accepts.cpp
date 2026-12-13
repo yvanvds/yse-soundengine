@@ -17,6 +17,8 @@
 // Issue #1382: the list handler #1357 added sent a one-number list to the
 // object's messages instead of the inlet's number handler, on every inlet
 // that also takes numbers (~thresh, ~biquad, ~comb, ...).
+// Issue #1386: the number inlets of ~sine ~bp ~lp ~hp ~vcf took a float and
+// dropped an int, the kind a message box, `.in`, `.i` or `.route` sends.
 
 #include <doctest/doctest.h>
 #include <cctype>
@@ -611,6 +613,82 @@ TEST_SUITE("patcher") {
       const auto number = render(false);
       const auto text = render(true);
       CHECK(Same(text, number));
+    }
+  }
+
+  TEST_CASE("inlet accepts: every inlet that takes a float takes an int too (#1386)") {
+    // Most message sources send a whole number as an int: an inlet that
+    // reports a float and not an int drops it without a word.
+    unsigned int checked = 0;
+    for (const auto& name : YSE::PATCHER::Register().AllNames()) {
+      auto obj = Make(name.c_str());
+      REQUIRE(obj != nullptr);
+      for (int i = 0; i < obj->NumInputs(); ++i) {
+        const unsigned int accepts = obj->GetInlet(i)->GetAcceptedTypes();
+        if ((accepts & IT_FLOAT) == 0) continue;
+        CAPTURE(name);
+        CAPTURE(i);
+        ++checked;
+        CHECK((accepts & IT_INT) != 0);
+      }
+    }
+    CHECK(checked > 100);
+  }
+
+  TEST_CASE("inlet accepts: in a rendered patch, an int on the number inlets of ~sine ~bp ~lp "
+            "~hp ~vcf sets what the float does (#1386)") {
+    // The report: `~saw 110` into `~bp 1000 20`, and 330 sent to the
+    // frequency inlet as an int left the band where it was.
+    TestHelpers::ScopedSampleRate rate(48000);
+    struct Case {
+      const char* type;
+      const char* args;
+      int inlet;
+      int value;
+    };
+    const Case cases[] = {
+        {YSE::OBJ::D_SINE, "440", 0, 330},       {YSE::OBJ::D_BANDPASS, "1000 20", 1, 330},
+        {YSE::OBJ::D_BANDPASS, "1000 20", 2, 5}, {YSE::OBJ::D_LOWPASS, "1000", 1, 330},
+        {YSE::OBJ::D_HIGHPASS, "1000", 1, 330},  {YSE::OBJ::D_VCF, "20 1000", 1, 330},
+        {YSE::OBJ::D_VCF, "20 1000", 2, 5},
+    };
+    enum class Send { Nothing, Float, Int };
+    for (const auto& c : cases) {
+      const std::string type(c.type);
+      CAPTURE(type);
+      CAPTURE(c.inlet);
+      // What the patch sends over eight blocks, the value passed through a
+      // `.r` at block 3. ~sine has no audio input: its left inlet is the
+      // number one.
+      const auto render = [&](Send send) {
+        patcherImplementation patch(1, nullptr);
+        YSE::pHandle* osc = patch.CreateObject(YSE::OBJ::D_SAW, "110");
+        YSE::pHandle* obj = patch.CreateObject(c.type, c.args);
+        YSE::pHandle* recv = patch.CreateObject(YSE::OBJ::G_RECEIVE, "value1386");
+        YSE::pHandle* dac = patch.CreateObject(YSE::OBJ::D_DAC, "");
+        REQUIRE(osc != nullptr);
+        REQUIRE(obj != nullptr);
+        REQUIRE(recv != nullptr);
+        REQUIRE(dac != nullptr);
+        if (c.inlet != 0) patch.Connect(osc, 0, obj, 0);
+        patch.Connect(recv, 0, obj, c.inlet);
+        patch.Connect(obj, 0, dac, 0);
+        std::vector<float> sent;
+        for (int block = 0; block < 8; ++block) {
+          if (block == 3 && send == Send::Int)
+            REQUIRE(patch.PassData(c.value, "value1386", YSE::T_GUI));
+          if (block == 3 && send == Send::Float)
+            REQUIRE(patch.PassData(static_cast<float>(c.value), "value1386", YSE::T_GUI));
+          patch.Calculate(YSE::T_DSP);
+          sent.insert(sent.end(), patch.output[0].getPtr(), patch.output[0].getPtr() + N);
+        }
+        return sent;
+      };
+      const auto untouched = render(Send::Nothing);
+      const auto asFloat = render(Send::Float);
+      const auto asInt = render(Send::Int);
+      CHECK(!Same(asFloat, untouched));
+      CHECK(Same(asInt, asFloat));
     }
   }
 
