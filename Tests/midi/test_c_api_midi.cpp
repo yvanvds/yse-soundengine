@@ -47,7 +47,9 @@
 #include <vector>
 
 #include "c_api/yse_c_internal.hpp"
+#include "midi/midiDeviceManager.h"
 #include "support/midi_dispatch_tester.hpp"
+#include "support/timer_pacing.hpp"
 #endif
 
 #ifndef YSE_TEST_FIXTURES_DIR
@@ -210,6 +212,28 @@ TEST_SUITE("capilowcov") {
     yse_midi_out_destroy(m);
     CHECK(true); // the whole surface ran without an open port
   }
+
+#if YSE_ENABLE_MIDI_DEVICE
+  TEST_CASE("c-api midi out: destroy gives the device port back (#1407)") {
+    // The binding's dispose path (Dart MidiOut.dispose()). The port used to
+    // stay open until the process exited. Needs a port 0 that opens; without
+    // one there is nothing to give back.
+    auto& devices = YSE::MIDI::DeviceManager();
+    const std::size_t before = devices.openMidiOutPortCount();
+    YseMidiOut* m = yse_midi_out_create();
+    REQUIRE(m != nullptr);
+    yse_midi_out_open(m, 0);
+    if (devices.openMidiOutPortCount() == before) {
+      MESSAGE("port 0 did not open a port of its own on this host: nothing to give back");
+      yse_midi_out_destroy(m);
+      return;
+    }
+    CHECK(devices.openMidiOutPortCount() == before + 1);
+
+    yse_midi_out_destroy(m);
+    CHECK(TestHelpers::pacedUntil(5000, [&] { return devices.openMidiOutPortCount() == before; }));
+  }
+#endif
 
   TEST_CASE("c-api midi out: raw sends any length and refuses empty input (#903)") {
     // Clear any error a previous case left behind so the check below sees only

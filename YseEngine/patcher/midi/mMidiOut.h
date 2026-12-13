@@ -123,8 +123,10 @@ namespace YSE {
     std::atomic<bool> ready{false};
 
     // The port the open produced, cached when the latch is set so a send needs
-    // no access to `out` at all. Device-manager-owned, open until process exit
-    // — which is what makes it safe to queue for the sender thread.
+    // no access to `out` at all. Device-manager-owned and held by `out`; when
+    // `out` gives it back the device manager leaves the close to the sender,
+    // after everything queued here is sent (issue #1407) — which is what makes
+    // it safe to queue for the sender thread.
     std::atomic<RtMidiOut*> sendPort{nullptr};
 
     std::atomic<std::uint64_t> deferred{0};

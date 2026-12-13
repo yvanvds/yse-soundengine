@@ -17,6 +17,7 @@
 #include <chrono>
 #include <cstdint>
 #include <mutex>
+#include <string>
 #include <thread>
 #include <vector>
 
@@ -195,6 +196,163 @@ TEST_SUITE("midi") {
     CHECK(sender.tryEnqueue(YSE::MIDI::makeNoteOn(nullptr, YSE::MIDI::nowNs(), 1, 72, 1.f)));
     REQUIRE(awaitCount(rec, 1));
     CHECK(rec.at(0).event.bytes[1] == 72);
+    sender.stop();
+  }
+
+} // TEST_SUITE("midi")
+
+// ─── closing a released port (issue #1407) ───────────────────────────────────
+//
+// The device manager hands a released port to the sender rather than closing
+// it, because messages for it may still be queued. These pin the sender's half:
+// the close comes after every message queued before the request, from either
+// queue, and right away when nothing is owed. The close hook stands in for the
+// device manager, so no port is opened and the fake one is never dereferenced.
+
+namespace {
+
+  // One timeline for sends and closes, so a test can assert their order.
+  struct CloseLog {
+    std::mutex m;
+    std::vector<std::string> events;
+    std::vector<std::int64_t> closedAtNs;
+
+    void add(const std::string& what) {
+      std::scoped_lock lk(m);
+      events.push_back(what);
+    }
+    static void sendHook(const outEvent& e, void* user) {
+      static_cast<CloseLog*>(user)->add("send " + std::to_string(e.bytes[1]));
+    }
+    static void rawHook(const YSE::MIDI::rawEvent& e, void* user) {
+      static_cast<CloseLog*>(user)->add("raw " + std::to_string(e.bytes[1]));
+    }
+    static void closeHook(RtMidiOut*, std::uint64_t generation, void* user) {
+      auto* self = static_cast<CloseLog*>(user);
+      std::scoped_lock lk(self->m);
+      self->events.push_back("close " + std::to_string(generation));
+      self->closedAtNs.push_back(YSE::MIDI::nowNs());
+    }
+    std::vector<std::string> snapshot() {
+      std::scoped_lock lk(m);
+      return events;
+    }
+    bool awaitEvents(std::size_t n) {
+      return TestHelpers::pacedUntil(5000, [&] { return snapshot().size() >= n; });
+    }
+  };
+
+  alignas(16) unsigned char fakeCloseStorage[16];
+  RtMidiOut* const kClosePort = reinterpret_cast<RtMidiOut*>(fakeCloseStorage);
+
+  void hookAll(YSE::MIDI::outSender& sender, CloseLog& log) {
+    sender.setSendHookForTest(&CloseLog::sendHook, &log);
+    sender.setRawSendHookForTest(&CloseLog::rawHook, &log);
+    sender.setCloseHookForTest(&CloseLog::closeHook, &log);
+  }
+
+} // namespace
+
+TEST_SUITE("midi") {
+
+  TEST_CASE("midiout close: nothing queued and no worker closes at once (#1407)") {
+    // The `midiOut` used on its own: it sends directly and never starts the
+    // worker, so a close that waited for the worker would never happen — the
+    // port would stay open until process exit, which is the bug.
+    CloseLog log;
+    YSE::MIDI::outSender sender;
+    hookAll(sender, log);
+
+    sender.requestClose(kClosePort, 7);
+    const std::vector<std::string> events = log.snapshot();
+    REQUIRE(events.size() == 1u);
+    CHECK(events[0] == "close 7");
+    CHECK(sender.pendingCloses() == 0u);
+  }
+
+  TEST_CASE("midiout close: a stopped sender holds the close until its queue is sent (#1407)") {
+    // A message queued while the worker is down still owes the port its send,
+    // so the request waits — and the next start() sends first, then closes.
+    CloseLog log;
+    YSE::MIDI::outSender sender;
+    hookAll(sender, log);
+
+    const unsigned char note[3] = {0x90, 61, 100};
+    REQUIRE(sender.tryEnqueueNow(kClosePort, note, 3));
+    sender.requestClose(kClosePort, 1);
+    CHECK(log.snapshot().empty());
+    CHECK(sender.pendingCloses() == 1u);
+
+    sender.start();
+    REQUIRE(log.awaitEvents(2));
+    const std::vector<std::string> events = log.snapshot();
+    CHECK(events[0] == "raw 61");
+    CHECK(events[1] == "close 1");
+    sender.stop();
+    CHECK(sender.pendingCloses() == 0u);
+  }
+
+  TEST_CASE("midiout close: a running sender closes after a message not yet due (#1407)") {
+    // The clip-transport case: a note-off stamped a block ahead is still in the
+    // scheduled queue when its port is released. The close waits for it.
+    CloseLog log;
+    YSE::MIDI::outSender sender;
+    hookAll(sender, log);
+    sender.start();
+
+    const std::int64_t due = YSE::MIDI::nowNs() + 50'000'000; // now + 50 ms
+    REQUIRE(sender.tryEnqueue(YSE::MIDI::makeNoteOff(kClosePort, due, 1, 62, 0.f)));
+    sender.requestClose(kClosePort, 2);
+
+    REQUIRE(log.awaitEvents(2));
+    const std::vector<std::string> events = log.snapshot();
+    CHECK(events[0] == "send 62");
+    CHECK(events[1] == "close 2");
+    // One-sided, like the deadline test above: the close cannot precede the
+    // message it waited for.
+    {
+      std::scoped_lock lk(log.m);
+      REQUIRE(log.closedAtNs.size() == 1u);
+      CHECK(log.closedAtNs[0] >= due);
+    }
+    sender.stop();
+  }
+
+  TEST_CASE("midiout close: stop() flushes, then closes (#1407)") {
+    // Shutdown sends what was queued (the #350 guarantee) and only then gives
+    // the released port back.
+    CloseLog log;
+    YSE::MIDI::outSender sender;
+    hookAll(sender, log);
+    sender.start();
+
+    const std::int64_t due = YSE::MIDI::nowNs() + 3600LL * 1000000000LL;
+    REQUIRE(sender.tryEnqueue(YSE::MIDI::makeNoteOff(kClosePort, due, 1, 63, 0.f)));
+    const unsigned char note[3] = {0x80, 64, 0};
+    REQUIRE(sender.tryEnqueueNow(kClosePort, note, 3));
+    sender.requestClose(kClosePort, 3);
+
+    sender.stop();
+    const std::vector<std::string> events = log.snapshot();
+    REQUIRE(events.size() == 3u);
+    CHECK(events[2] == "close 3");
+    CHECK(sender.pendingCloses() == 0u);
+  }
+
+  TEST_CASE("midiout close: a message queued after the request does not hold it up (#1407)") {
+    // The marks are taken at the request, so traffic queued later — here a
+    // message not due for an hour — cannot postpone the close.
+    CloseLog log;
+    YSE::MIDI::outSender sender;
+    hookAll(sender, log);
+    sender.start();
+
+    sender.requestClose(kClosePort, 4);
+    const std::int64_t due = YSE::MIDI::nowNs() + 3600LL * 1000000000LL;
+    REQUIRE(sender.tryEnqueue(YSE::MIDI::makeNoteOn(kClosePort, due, 1, 66, 0.5f)));
+
+    REQUIRE(log.awaitEvents(1));
+    CHECK(log.snapshot()[0] == "close 4");
     sender.stop();
   }
 

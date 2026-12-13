@@ -68,12 +68,16 @@ namespace YSE {
 
 #if YSE_ENABLE_MIDI_DEVICE
       /** Route playback to an external MIDI-out port (issue #350). `port` is a
-          device-manager-owned RtMidi port (alive until process exit), resolved
-          on the control thread. Lazily starts the engine-wide sender thread.
+          device-manager-owned RtMidi port, resolved on the control thread; the
+          transport takes its own reference on it (issue #1407), so the port
+          stays open while connected even if the `midiOut` that opened it is
+          destroyed. Lazily starts the engine-wide sender thread.
           The audio thread never touches RtMidi: fired events are stamped with
           the block's absolute send time and handed to MIDI::OutSender()'s
           bounded lock-free queue. */
       void connectMidiOut(RtMidiOut* port);
+      /** Control thread. Clear the slot, wait out an audio-thread fanout that
+          may still have read it, then give the transport's reference back. */
       void disconnectMidiOut(RtMidiOut* port);
 #endif
 
@@ -275,9 +279,21 @@ namespace YSE {
 
 #if YSE_ENABLE_MIDI_DEVICE
       // Connected external MIDI-out ports (issue #350). Device-manager-owned
-      // RtMidi ports; same fixed atomic table pattern as `synths`.
+      // RtMidi ports; same fixed atomic table pattern as `synths`. Each slot
+      // holds one device-manager reference, given back by disconnectMidiOut or
+      // the destructor (issue #1407).
       static constexpr std::size_t kMaxMidiOuts = 4;
       std::array<std::atomic<RtMidiOut*>, kMaxMidiOuts> midiPorts;
+
+      // True while the audio thread is inside advance() or retire(), the only
+      // places that read `midiPorts` and queue messages for them. A disconnect
+      // clears its slot and then waits for this to read false before releasing
+      // the port, so no message for it can be queued after the release — which
+      // is what lets the sender close the port once its queue has drained
+      // (issue #1407). Both sides are seq_cst: the store-then-load pairs on the
+      // two threads need a single total order to rule out both missing each
+      // other.
+      std::atomic<bool> midiFanoutBusy{false};
 
       // Audio-thread: absolute send deadline for the next firing block. All
       // events fired in one block share the block's deadline — block-accurate,

@@ -6,12 +6,30 @@
 #include "synth/synthInterface.hpp"
 #include "midi/midiSynthRouting.hpp"
 #include "internal/threadName.h"
+#include "implementations/logImplementation.h"
 #include <thread>
 
 YSE::midiOut::midiOut() : device(nullptr) {}
 
+YSE::midiOut::~midiOut() {
+  if (device == nullptr) return;
+  // Issue #1407: this object's reference on the port. The last one closes the
+  // device, but only after MIDI::outSender has sent what is queued for it.
+  // A destructor is implicitly noexcept and the release takes locks and may
+  // allocate a close request, so nothing may escape (issue #414).
+  try {
+    MIDI::DeviceManager().releaseMidiOutPort(device);
+  } catch (...) {
+    INTERNAL::EmitNoThrow(E_ERROR, "midiOut destructor swallowed exception");
+  }
+}
+
 void YSE::midiOut::create(unsigned int port) {
-  device = MIDI::DeviceManager().getMidiOutPort(port);
+  // Acquire before releasing, so reopening the same index keeps the device
+  // open rather than closing and reopening it.
+  RtMidiOut* previous = device;
+  device = MIDI::DeviceManager().acquireMidiOutPort(port);
+  MIDI::DeviceManager().releaseMidiOutPort(previous);
 }
 
 void YSE::midiOut::NoteOn(MIDI::M_CHANNEL channel, MIDI::M_PITCH pitch, unsigned char velocity) {

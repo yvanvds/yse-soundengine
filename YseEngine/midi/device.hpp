@@ -33,12 +33,22 @@ namespace YSE {
   public:
     midiOut();
 
+    /** @brief Give the port back. The device closes once nothing else holds
+     *         it — another ``midiOut`` on the same index, or a clip connected
+     *         to it — and every message already queued for it has been sent
+     *         (issue #1407). */
+    ~midiOut();
+
     midiOut(const midiOut&) = delete;
     midiOut& operator=(const midiOut&) = delete;
     midiOut(midiOut&&) = delete;
     midiOut& operator=(midiOut&&) = delete;
 
-    /** @brief Open the MIDI device at the given port index. */
+    /** @brief Open the MIDI device at the given port index.
+     *
+     *  ``midiOut`` objects that open the same index share one device port.
+     *  Calling this again moves the object to the new index and gives the
+     *  previous port back. */
     void create(unsigned int port);
 
     /** @brief Send a Note-On message with a typed pitch enum. */
@@ -114,8 +124,9 @@ namespace YSE {
 
     /// @cond INTERNAL
     /** Engine-internal (issue #350): the underlying RtMidi port. Owned by the
-        MIDI device manager (alive until process exit); nullptr until create()
-        has opened a port. Used by the clip transport's MIDI-out sink. */
+        MIDI device manager, which keeps it open while this object (or a clip
+        connected to it) holds a reference; nullptr until create() has opened
+        a port. Used by the clip transport's MIDI-out sink. */
     RtMidiOut* rawPort() const {
       return device;
     }
