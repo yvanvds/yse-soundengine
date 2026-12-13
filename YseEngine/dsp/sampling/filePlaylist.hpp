@@ -223,6 +223,10 @@ namespace YSE {
 
       /** @brief The clips, in order. A copy. */
       std::vector<clip> clips() const;
+      /** @brief Copy clip @p number (from 1) into @p out, without copying
+       *         the others; false, and @p out untouched, when there is no
+       *         such clip. Takes the lock ``clips()`` takes. */
+      bool clipCopy(Int number, clip& out) const;
       /** @brief How many clips there are. */
       UInt count() const;
       /** @brief Counts the changes to the list: one more after each that

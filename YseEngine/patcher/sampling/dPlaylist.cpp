@@ -1,6 +1,7 @@
 #include "dPlaylist.h"
 #include "sfCues.h"
 #include <algorithm>
+#include <cctype>
 #include <cmath>
 #include <cstring>
 #include <limits>
@@ -8,6 +9,7 @@
 #include <string_view>
 #include <type_traits>
 #include <unordered_map>
+#include <utility>
 #include "../math/gExprEval.h"
 #include "../pListArgs.h"
 
@@ -107,6 +109,14 @@ namespace {
     for (const char* c = name; *c != '\0'; ++c)
       if (*c == '/' || *c == '\\') last = c + 1;
     return last;
+  }
+
+  // A clip's name is one word in the GUI value and the lines that carry it
+  // (issue #1391): a restored name's whitespace becomes '_'.
+  std::string OneWord(std::string name) {
+    for (char& c : name)
+      if (std::isspace(static_cast<unsigned char>(c)) != 0) c = '_';
+    return name;
   }
 
 } // namespace
@@ -698,36 +708,67 @@ bool dPlaylist::RunPathTask(char* args, std::size_t argBytes, const char* path) 
 
 // ─── the GUI value ────────────────────────────────────────────────────────────
 
-// Host thread: one read of the list, under its own lock only.
-std::vector<std::string> dPlaylist::Cells() const {
-  std::vector<std::string> cells;
+namespace {
+
+  // Clip cell `field` (0 to CLIP_CELLS - 1) of `c`.
+  void AppendClipCell(std::string& out, const filePlaylist::clip& c, unsigned int field) {
+    switch (field) {
+    case 0:
+      out.append(c.name);
+      break;
+    case 1:
+      AppendNumber(out, c.lengthMs);
+      break;
+    case 2:
+      AppendNumber(out, c.startMs);
+      break;
+    default:
+      AppendNumber(out, c.endMs);
+      break;
+    }
+  }
+
+  // Head cell `index` (below HEAD_CELLS): the serial and the clip count as
+  // given, the playhead from the atomics.
+  void AppendHeadCell(std::string& out, const filePlaylist& list, unsigned int index,
+                      std::uint64_t serial, std::size_t clips) {
+    switch (index) {
+    case 0:
+      out.append(std::to_string(serial));
+      break;
+    case 1:
+      out.append(std::to_string(clips));
+      break;
+    case 2:
+      AppendInt(out, list.playing());
+      break;
+    case 3:
+      out.push_back(list.paused() ? '1' : '0');
+      break;
+    default:
+      AppendNumber(out, list.where());
+      break;
+    }
+  }
+
+} // namespace
+
+// Host thread: one copy of the list, under its own lock only, so the clips
+// are one state of it. The serial is read first: it may be older than the
+// clips, never newer, so a host that redraws on a new serial misses no edit.
+std::string dPlaylist::GetGuiValue() {
   const std::uint64_t serial = list->version();
   const std::vector<filePlaylist::clip> clips = list->clips();
-  auto number = [](float v) {
-    std::string s;
-    AppendNumber(s, v);
-    return s;
-  };
-  cells.reserve(HEAD_CELLS + CLIP_CELLS * clips.size());
-  cells.push_back(std::to_string(serial));
-  cells.push_back(std::to_string(clips.size()));
-  cells.push_back(std::to_string(list->playing()));
-  cells.push_back(list->paused() ? "1" : "0");
-  cells.push_back(number(list->where()));
-  for (const filePlaylist::clip& c : clips) {
-    cells.push_back(c.name);
-    cells.push_back(number(c.lengthMs));
-    cells.push_back(number(c.startMs));
-    cells.push_back(number(c.endMs));
-  }
-  return cells;
-}
-
-std::string dPlaylist::GetGuiValue() {
   std::string out;
-  for (const std::string& cell : Cells()) {
-    if (!out.empty()) out.push_back(' ');
-    out.append(cell);
+  for (unsigned int i = 0; i < HEAD_CELLS; ++i) {
+    if (i > 0) out.push_back(' ');
+    AppendHeadCell(out, *list, i, serial, clips.size());
+  }
+  for (const filePlaylist::clip& c : clips) {
+    for (unsigned int field = 0; field < CLIP_CELLS; ++field) {
+      out.push_back(' ');
+      AppendClipCell(out, c, field);
+    }
   }
   return out;
 }
@@ -736,9 +777,22 @@ unsigned int dPlaylist::GetGuiValueCount() const {
   return HEAD_CELLS + CLIP_CELLS * list->count();
 }
 
+// Host thread: one cell, copying at most the one clip it is in (issue
+// #1391). The cells are read one call at a time, so they can mix two states
+// of the list, as the GUI value protocol allows; a cell past the clips the
+// list holds now is "".
 std::string dPlaylist::GetGuiValueAt(unsigned int index) {
-  const std::vector<std::string> cells = Cells();
-  return index < cells.size() ? cells[index] : std::string();
+  std::string out;
+  if (index < HEAD_CELLS) {
+    AppendHeadCell(out, *list, index, index == 0 ? list->version() : 0,
+                   index == 1 ? list->count() : 0);
+    return out;
+  }
+  const unsigned int cell = index - HEAD_CELLS;
+  filePlaylist::clip c;
+  if (list->clipCopy(static_cast<Int>(cell / CLIP_CELLS) + 1, c))
+    AppendClipCell(out, c, cell % CLIP_CELLS);
+  return out;
 }
 
 // ─── saving ───────────────────────────────────────────────────────────────────
@@ -768,8 +822,10 @@ void dPlaylist::RestoreState(const nlohmann::json::value_type& json) {
   if (stored == json.end() || !stored->is_array()) return;
   for (const auto& entry : *stored) {
     if (!entry.is_object()) continue;
-    const Int n =
-        list->append(entry.value("file", std::string()), 0, entry.value("name", std::string()));
+    const std::string file = entry.value("file", std::string());
+    std::string name = entry.value("name", std::string());
+    if (name.empty()) name = LastPart(file.c_str());
+    const Int n = list->append(file, 0, OneWord(std::move(name)));
     if (n == 0) {
       failed.fetch_add(1, std::memory_order_relaxed);
       continue;

@@ -465,6 +465,82 @@ TEST_SUITE("patcher") {
     CHECK(r.pl->GetGuiValueAt(3) == "1");
   }
 
+  TEST_CASE("~playlist: a cell read copies only the clip the cell is in and answers what the "
+            "whole read does (#1391)") {
+    TempFolder dir("yse_playlist_cells_1391");
+    WriteRamp(dir / "a.wav", 1000);
+    WriteRamp(dir / "b.wav", 500);
+    Rig r("");
+    // What reading clip `clip`'s length cell allocates. The clip copy holds
+    // the file's path, longer than a short string, so a read that copied
+    // every clip would allocate once more per clip.
+    auto allocations = [&](unsigned int clip) {
+      const unsigned int index = dPlaylist::HEAD_CELLS + (clip - 1) * dPlaylist::CLIP_CELLS + 1;
+      std::string cell;
+      int count = 0;
+      {
+        TestHelpers::ProbeScope probe;
+        cell = r.pl->GetGuiValueAt(index);
+        count = TestHelpers::g_alloc_count.load();
+      }
+      CHECK_FALSE(cell.empty());
+      return count;
+    };
+    r.Message("append " + (dir / "a.wav"));
+    r.Settle();
+    const int one = allocations(1);
+    // At most fileScheduler::CAPACITY requests in flight: settled between.
+    for (int round = 0; round < 2; ++round) {
+      for (int k = 0; k < 4; ++k)
+        r.Message("append " + (dir / (k % 2 == 0 ? "b.wav" : "a.wav")));
+      r.Settle();
+    }
+    REQUIRE(r.pl->Playlist().count() == 9);
+    CHECK(allocations(1) == one);
+    CHECK(allocations(9) == one);
+
+    r.Message("selectionms 4 100 300");
+    r.Settle();
+    const std::vector<std::string> cells = Words(r.pl->GetGuiValue());
+    REQUIRE(r.pl->GetGuiValueCount() == cells.size());
+    for (unsigned int i = 0; i < cells.size(); ++i) {
+      CAPTURE(i);
+      CHECK(r.pl->GetGuiValueAt(i) == cells[i]);
+    }
+    // A cell past the clips the list holds now is empty.
+    r.Message("clear");
+    r.Settle();
+    CHECK(r.pl->GetGuiValueCount() == dPlaylist::HEAD_CELLS);
+    CHECK(r.pl->GetGuiValueAt(1) == "0");
+    CHECK(r.pl->GetGuiValueAt(dPlaylist::HEAD_CELLS).empty());
+  }
+
+  TEST_CASE("~playlist: a loaded name is one word, so the GUI value keeps four cells per clip "
+            "(#1391)") {
+    TempFolder dir("yse_playlist_names_1391");
+    WriteRamp(dir / "a.wav", 1000);
+    WriteRamp(dir / "my take.wav", 500);
+    ScopedSampleRate rate(1000);
+    patcherImplementation p(1, nullptr);
+    YSE::pHandle* handle = p.CreateObject(YSE::OBJ::D_PLAYLIST, "1");
+    REQUIRE(handle != nullptr);
+    auto* pl = static_cast<dPlaylist*>(p.GetObjectFromID(handle->GetID()));
+    // A name with whitespace, and a file with a space and no name.
+    nlohmann::json state;
+    state["clips"].push_back({{"file", dir / "a.wav"}, {"name", "my\tfirst clip"}});
+    state["clips"].push_back({{"file", dir / "my take.wav"}});
+    pl->RestoreState(state);
+    const std::vector<filePlaylist::clip> c = pl->Playlist().clips();
+    REQUIRE(c.size() == 2);
+    CHECK(c[0].name == "my_first_clip");
+    CHECK(c[1].name == "my_take.wav");
+    CHECK(c[1].file == dir / "my take.wav");
+    const std::vector<std::string> cells = Words(pl->GetGuiValue());
+    REQUIRE(cells.size() == dPlaylist::HEAD_CELLS + 2 * dPlaylist::CLIP_CELLS);
+    CHECK(cells[5] == "my_first_clip");
+    CHECK(cells[9] == "my_take.wav");
+  }
+
   TEST_CASE("~playlist: parameters and clips survive a DumpJSON / ParseJSON round trip; the "
             "rendered patch plays a restored clip's selection at its own settings (#1158)") {
     TempFolder dir("yse_playlist_json_1158");

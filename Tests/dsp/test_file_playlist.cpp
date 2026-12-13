@@ -177,6 +177,16 @@ TEST_SUITE("dsp") {
     for (int k = 0; k < filePlaylist::SETTINGS; ++k)
       CHECK(std::isnan(c[1].settings[k]));
 
+    // One clip copied alone (#1391); no such clip leaves the copy as it was.
+    filePlaylist::clip one;
+    CHECK(l.clipCopy(2, one));
+    CHECK(one.name == "a.wav");
+    CHECK(one.file == dir / "a.wav");
+    CHECK(one.lengthMs == doctest::Approx(1000.f));
+    CHECK_FALSE(l.clipCopy(0, one));
+    CHECK_FALSE(l.clipCopy(4, one));
+    CHECK(one.name == "a.wav");
+
     // Moving: to the end, and back to the front.
     CHECK(l.move(1, 3));
     CHECK(l.clips()[2].name == "first");

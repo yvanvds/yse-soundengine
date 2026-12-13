@@ -72,10 +72,18 @@ namespace YSE {
      *  ms>``. ``serial`` counts the changes to the list; ``playing`` is the
      *  clip that plays (0: none), ``where`` how far into its file (0 to
      *  1). Host reads take only the list's own lock, never one the audio
-     *  thread takes.
+     *  thread takes. The whole read copies the list once, so its clips are
+     *  one state of it; ``serial`` is read before them, never newer. A cell
+     *  read copies only the clip the cell is in (issue #1391), so a host
+     *  can read every cell each frame; as the GUI value protocol allows,
+     *  cells read one call at a time can mix two states of the list, and a
+     *  cell past the clips the list holds now is empty.
      *
      *  **Saving.** The parameters, and the clips with their files,
-     *  selections and settings; loading opens them again.
+     *  selections and settings; loading opens them again. A name is one
+     *  word, as ``append`` makes it: a loaded name's whitespace becomes
+     *  ``_``, so the GUI value and the notifications keep one word per
+     *  name.
      *
      *  Not mapped: the colours, ``candycane``, ``clipheight``,
      *  ``expansion``, ``showname``, ``waveformdisplay``, the shadow and
@@ -159,8 +167,6 @@ namespace YSE {
     bool SubmitRelease(plTask& task);
     FILE_REQUEST Offer(fileScheduler& io, plTask& task, FILE_POLICY policy = FILE_POLICY::CURRENT);
     void Post(int what, int clip = 0);
-    // The cells of the GUI value, built from one read of the list.
-    std::vector<std::string> Cells() const;
 
     std::shared_ptr<DSP::filePlaylist> list; // made at construction, never replaced
     std::uint64_t id = 0; // how a task finds the playlist

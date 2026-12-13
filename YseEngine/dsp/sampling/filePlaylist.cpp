@@ -263,6 +263,13 @@ std::vector<filePlaylist::clip> filePlaylist::clips() const {
   return out;
 }
 
+bool filePlaylist::clipCopy(Int number, clip& out) const {
+  const std::lock_guard<std::mutex> lock(view);
+  if (number < 1 || number > static_cast<Int>(slots.size())) return false;
+  out = slots[static_cast<std::size_t>(number - 1)].c;
+  return true;
+}
+
 UInt filePlaylist::count() const {
   const std::lock_guard<std::mutex> lock(view);
   return static_cast<UInt>(slots.size());
