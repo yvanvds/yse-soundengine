@@ -33,9 +33,17 @@ to 30 or below.
 The elapsed time is counted from the moment the ramp wrapped, between two
 samples if need be, and keeps counting if the ramp slows down or stops. The
 remaining time is a prediction from how fast the ramp moved on its last
-step, so it follows a change of speed at once; while the ramp stands still
-it keeps its last value. At a constant speed the two add up to the length of
-a cycle.
+step, so it follows a slow-down, or a speed-up to at most twice the speed,
+at once; while the ramp stands still it keeps its last value. At a constant
+speed the two add up to the length of a cycle.
+
+A jump of the ramp, such as a number in a ``~phasor``'s right inlet, is not
+taken for a change of speed: a step more than twice as far as the ramp moves
+keeps the speed it had, so the remaining time is the time from the new phase
+to the reset and a "30 ms before the reset" trigger does not fire mid-cycle.
+The elapsed time is then estimated from the new phase. A ramp that really
+speeds up more than twice shows it on the next step too, and the outlets
+follow it one sample late.
 
 A falling ramp, from a ``~phasor`` with a negative frequency, works the same
 way: its cycle starts at 1 and ends at 0. When the ramp turns around without

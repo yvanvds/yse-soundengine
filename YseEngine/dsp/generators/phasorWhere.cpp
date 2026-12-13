@@ -20,6 +20,26 @@ namespace {
     const Dbl rate = static_cast<Dbl>(YSE::SAMPLERATE);
     return rate > 0.0 ? 1000.0 / rate : 0.0;
   }
+
+  // The part of the cycle done at input x, for a ramp moving in `direction`.
+  inline Dbl Done(int direction, Flt x) {
+    const Dbl xd = static_cast<Dbl>(x);
+    return direction > 0 ? xd : 1.0 - xd;
+  }
+
+  // A step of `size` cycles is in keeping with a ramp moving `speed` cycles a
+  // sample when it is at most twice as far, plus 2^-22 of a cycle (four
+  // floats just below 1) for the rounding of float phases: a slow phasor's
+  // last sample before the reset is clamped to the float below 1 (#1380),
+  // which can make the steps round it nearly three times the one before. A
+  // further step is a jump of the phase, or the first step of a speed-up
+  // (#1381).
+  constexpr Dbl JUMP_RATIO = 2.0;
+  constexpr Dbl STEP_ROUNDING = 1.0 / 4194304.0;
+
+  inline bool InKeeping(Dbl size, Dbl speed) {
+    return size <= JUMP_RATIO * speed + STEP_ROUNDING;
+  }
 } // namespace
 
 namespace YSE {
@@ -28,30 +48,45 @@ namespace YSE {
     phasorWhere::phasorWhere()
       : elapsedOutput(STANDARD_BUFFERSIZE), remainingOutput(STANDARD_BUFFERSIZE) {}
 
-    // The part of the cycle done at input x, in the current direction.
-    Dbl phasorWhere::Progress(Flt x) const {
-      const Dbl xd = static_cast<Dbl>(x);
-      return direction > 0 ? xd : 1.0 - xd;
-    }
-
     void phasorWhere::Step(Flt in, Dbl& elapsedOut, Dbl& remainingOut) {
       const Flt x = std::isfinite(in) ? static_cast<Flt>(phaseStep::Wrap(in)) : previous;
       if (started) {
         const phaseStep::step s = phaseStep::Of(previous, x);
         if (s.delta != 0.0) {
           const int moved = s.delta > 0.0 ? 1 : -1;
-          const bool first = speed == 0.0;
-          speed = std::fabs(s.delta);
-          if (s.wrap != 0 || moved != direction || first) {
-            // A new cycle: from the wrap, the reset lies progress / speed
-            // samples back; without one, that is the estimate.
+          const Dbl size = std::fabs(s.delta);
+          if (speed == 0.0 || InKeeping(size, speed)) {
+            // The first step, or one at about the known speed. A wrap or a
+            // turn starts a new cycle: from the wrap, the reset lies
+            // progress / speed samples back; without one, that is the
+            // estimate.
+            const bool restart = s.wrap != 0 || moved != direction || speed == 0.0;
             direction = moved;
-            elapsed = Progress(x) / speed;
+            speed = size;
+            elapsed = restart ? Done(direction, x) / speed : elapsed + 1.0;
+            pending = false;
+          } else if (pending && moved == pendingDirection && InKeeping(size, pendingSpeed) &&
+                     InKeeping(pendingSpeed, size)) {
+            // A second fast step like the one before: the ramp did speed up,
+            // so take the speed and the elapsed time that step implied.
+            direction = moved;
+            speed = size;
+            elapsed = s.wrap != 0 ? Done(direction, x) / speed : pendingElapsed + 1.0;
+            pending = false;
           } else {
-            elapsed += 1.0;
+            // Far faster than the ramp moves: a jump of the phase until the
+            // next step shows otherwise. Keep the speed and direction, and
+            // estimate elapsed from where the phase landed.
+            pending = true;
+            pendingDirection = moved;
+            pendingSpeed = size;
+            pendingElapsed =
+                s.wrap != 0 || moved != direction ? Done(moved, x) / size : elapsed + 1.0;
+            elapsed = Done(direction, x) / speed;
           }
         } else if (speed > 0.0) {
           elapsed += 1.0;
+          pendingElapsed += 1.0;
         }
       }
       previous = x;
@@ -63,7 +98,7 @@ namespace YSE {
         return;
       }
       elapsedOut = elapsed;
-      remainingOut = (1.0 - Progress(x)) / speed;
+      remainingOut = (1.0 - Done(direction, x)) / speed;
     }
 
     Flt phasorWhere::process(Flt phase) {
