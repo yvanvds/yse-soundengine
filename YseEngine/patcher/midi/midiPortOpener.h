@@ -32,7 +32,7 @@ namespace YSE {
      *  at the top of ``patcherImplementation::Calculate`` dispatch ``T_GUI``
      *  *from the audio callback*, so the first list a patch sends to
      *  ``.midiout`` routinely arrives on the audio thread. Opening is the one
-     *  thing that may not happen there: ``deviceManager::getMidiOutPort``
+     *  thing that may not happen there: ``deviceManager::acquireMidiOutPort``
      *  constructs an ``RtMidiOut``, calls ``openPort`` — a driver call that can
      *  block for as long as the platform's MIDI service takes — inserts into a
      *  ``std::map``, and since #757 takes ``MIDI::deviceManager``'s mutex on

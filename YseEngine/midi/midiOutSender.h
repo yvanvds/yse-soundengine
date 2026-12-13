@@ -25,6 +25,11 @@
     multi-producer queue of full-length messages that the same worker drains
     first on every pass. Sends from one producer keep their order.
 
+    Closing a port (issue #1407): a port's last holder releasing it does not
+    close it, because messages for it may still be queued here. The release
+    asks this sender instead (``requestClose``), which closes the port once
+    it has sent everything either queue held when the request was made.
+
   ==============================================================================
 */
 
@@ -38,7 +43,9 @@
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <mutex>
 #include <thread>
+#include <vector>
 
 #include "../utils/lfQueue.hpp"
 #include "../utils/mpmcQueue.hpp"
@@ -60,9 +67,10 @@ namespace YSE {
     /** @brief One scheduled outbound MIDI message.
      *
      *  ``port`` is a device-manager-owned RtMidi port (see
-     *  ``MIDI::deviceManager::getMidiOutPort``), which stays open until process
-     *  exit — so a queued pointer cannot dangle even if the caller destroys the
-     *  ``YSE::midiOut`` wrapper that resolved it. ``dueNs`` is an absolute
+     *  ``MIDI::deviceManager::acquireMidiOutPort``). It stays open while this
+     *  event is queued even if every holder releases it, because the device
+     *  manager leaves the close to the sender, which makes it only after the
+     *  event is sent (issue #1407). ``dueNs`` is an absolute
      *  steady_clock deadline (see ``nowNs()``); the sender never sends early. */
     struct outEvent {
       std::int64_t dueNs = 0;
@@ -79,7 +87,7 @@ namespace YSE {
      *         sent as soon as the sender reaches it (issue #949).
      *
      *  ``port`` carries the same lifetime guarantee as ``outEvent::port``: a
-     *  device-manager-owned port, open until process exit. */
+     *  device-manager-owned port that is not closed while this is queued. */
     struct rawEvent {
       RtMidiOut* port = nullptr;
       std::uint16_t len = 0;
@@ -110,6 +118,11 @@ namespace YSE {
      *  and then flushes everything still queued immediately (chiefly the
      *  note-offs a stopping clip released), so shutdown never leaves notes
      *  hanging on external hardware.
+     *
+     *  ``requestClose`` is how a released port gets closed (issue #1407): the
+     *  request records how many messages each queue had taken in, and the
+     *  port is closed once that many have been sent — both queues are FIFO, so
+     *  that covers every message queued for it before the release.
      */
     class outSender {
     public:
@@ -127,8 +140,9 @@ namespace YSE {
       /** Control thread. Spawn the worker; idempotent while running. */
       void start();
 
-      /** Control thread. Stop + join the worker, then flush the queue. Safe to
-          call when never started; a later start() spawns a fresh worker. */
+      /** Control thread. Stop + join the worker, then flush the queue and
+          close every released port it held up. Safe to call when never
+          started; a later start() spawns a fresh worker. */
       void stop();
 
       bool isRunning() const {
@@ -137,7 +151,9 @@ namespace YSE {
 
       /** Audio thread. Wait-free enqueue; false = queue full, message dropped. */
       bool tryEnqueue(const outEvent& e) {
-        return queue.try_push(e);
+        if (!queue.try_push(e)) return false;
+        scheduledTaken.fetch_add(1, std::memory_order_release);
+        return true;
       }
 
       /** Any thread, including the audio callback (issue #949). Queue
@@ -147,8 +163,25 @@ namespace YSE {
           full queue; the caller has already refused the first three. */
       bool tryEnqueueNow(RtMidiOut* port, const unsigned char* data, std::size_t length);
 
+      /** Never the audio thread (it takes a lock and may allocate). Close
+          @p port once every message either queue took in before this call
+          has been sent, by calling
+          ``deviceManager::finishMidiOutPortClose(port, generation)`` — on the
+          worker, or right here when the worker is not running and nothing
+          queued is still owed to the wire. Called by
+          ``deviceManager::releaseMidiOutPort`` (issue #1407). */
+      void requestClose(RtMidiOut* port, std::uint64_t generation);
+
+      /** Close requests still waiting for their messages to be sent.
+          Diagnostics / tests. */
+      std::size_t pendingCloses();
+
       /** Test seam for the immediate lane, like ``setSendHookForTest``. */
       using RawSendHook = void (*)(const rawEvent&, void* user);
+
+      /** Test seam: when installed, a due close is delivered to the hook
+          instead of the device manager. */
+      using CloseHook = void (*)(RtMidiOut* port, std::uint64_t generation, void* user);
 
       void setSendHookForTest(SendHook h, void* user) {
         hookUser.store(user, std::memory_order_release);
@@ -160,6 +193,11 @@ namespace YSE {
         rawHook.store(h, std::memory_order_release);
       }
 
+      void setCloseHookForTest(CloseHook h, void* user) {
+        closeHookUser.store(user, std::memory_order_release);
+        closeHook.store(h, std::memory_order_release);
+      }
+
     private:
       void run();
       void send(const outEvent& e);
@@ -167,6 +205,12 @@ namespace YSE {
       // Pop and send everything on the immediate lane. Sole consumer: the
       // worker, or stop() once the worker is joined.
       void drainImmediate();
+      // stop() without the close pass: what the destructor runs, because during
+      // static destruction the device manager may already be gone (and its own
+      // destructor closes every port anyway).
+      void halt();
+      // Close every requested port whose messages have all been sent.
+      void processCloses();
 
       // Bounded: the audio thread only ever try_pushes. 1024 in-flight messages
       // is far beyond a block's worth of clip events; overflow drops.
@@ -180,6 +224,25 @@ namespace YSE {
       static constexpr std::size_t kImmediateCapacity = 512;
       mpmcQueue<rawEvent> immediate{kImmediateCapacity};
 
+      // Messages taken in by `queue` (producer side) and sent from each queue
+      // (consumer side), all wrapping. A close request snapshots the two
+      // taken-in counts; the port closes once the sent counts reach them.
+      std::atomic<std::size_t> scheduledTaken{0};
+      std::atomic<std::size_t> scheduledSent{0};
+      std::atomic<std::size_t> immediateSent{0};
+
+      struct closeRequest {
+        RtMidiOut* port = nullptr;
+        std::uint64_t generation = 0;
+        std::size_t scheduledMark = 0;
+        std::size_t immediateMark = 0;
+      };
+      std::mutex closeMutex;
+      std::vector<closeRequest> closes; // guarded by closeMutex
+      // closes.size(), readable without the lock so the worker's pass costs
+      // one load when nothing is waiting.
+      std::atomic<std::size_t> closesWaiting{0};
+
       std::thread worker;
       std::atomic<bool> running{false};
 
@@ -187,6 +250,8 @@ namespace YSE {
       std::atomic<void*> hookUser{nullptr};
       std::atomic<RawSendHook> rawHook{nullptr};
       std::atomic<void*> rawHookUser{nullptr};
+      std::atomic<CloseHook> closeHook{nullptr};
+      std::atomic<void*> closeHookUser{nullptr};
     };
 
     /** @brief The engine-wide sender instance. Lazily started by the first

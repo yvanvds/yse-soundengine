@@ -13,6 +13,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <type_traits>
 
 #include "RtMidi.h"
 #include "implementations/logImplementation.h"
@@ -32,6 +33,12 @@ namespace {
 
   unsigned char velocity7(float normalized) {
     return data7(static_cast<int>(std::lround(normalized * 127.f)));
+  }
+
+  // Whether a wrapping sent-count has caught up with a wrapping mark. The
+  // counters are size_t, which is 32 bits on 32-bit Android.
+  bool reached(std::size_t sent, std::size_t mark) {
+    return static_cast<std::make_signed_t<std::size_t>>(sent - mark) >= 0;
   }
 
 } // namespace
@@ -85,7 +92,10 @@ YSE::MIDI::outSender::~outSender() {
   // engine down (issue #414). stop() joins the worker and then drains the queue,
   // and the drain still touches RtMidi — neither is nothrow.
   try {
-    stop();
+    // halt(), not stop(): no close pass here. This runs during static
+    // destruction, where the device manager — another function-local static —
+    // may already be gone, and its destructor closes every port regardless.
+    halt();
   } catch (...) {
     // PR #432 had to leave this handler silent where the sibling manager
     // destructors logged: this one is reached through the function-local static
@@ -104,7 +114,13 @@ void YSE::MIDI::outSender::start() {
 }
 
 void YSE::MIDI::outSender::stop() {
-  running.store(false, std::memory_order_release);
+  halt();
+  // Everything queued is sent, so every port released meanwhile can close now.
+  processCloses();
+}
+
+void YSE::MIDI::outSender::halt() {
+  running.store(false, std::memory_order_seq_cst);
   // Never join the worker from the worker itself — that is the one join() error
   // a caller can actually provoke (std::system_error /
   // resource_deadlock_would_occur), reachable through the send hook, which runs
@@ -116,8 +132,63 @@ void YSE::MIDI::outSender::stop() {
   // clip's releaseAll note-offs must reach the hardware even at shutdown.
   drainImmediate();
   outEvent e;
-  while (queue.try_pop(e))
+  while (queue.try_pop(e)) {
     send(e);
+    scheduledSent.fetch_add(1, std::memory_order_release);
+  }
+}
+
+void YSE::MIDI::outSender::requestClose(RtMidiOut* port, std::uint64_t generation) {
+  if (port == nullptr) return;
+  closeRequest request;
+  request.port = port;
+  request.generation = generation;
+  // Every message queued for this port before its release is counted here: the
+  // releasing thread is ordered after the producers that queued them (a
+  // `.midiout` is freed only once no handler can run on it; a clip transport
+  // waits out its audio-thread fanout before releasing).
+  request.scheduledMark = scheduledTaken.load(std::memory_order_acquire);
+  request.immediateMark = immediate.claimed();
+  {
+    const std::scoped_lock lock(closeMutex);
+    closes.push_back(request);
+    closesWaiting.store(closes.size(), std::memory_order_release);
+  }
+  // A worker that is running closes it on its next pass. One that is not may
+  // never run again — a `midiOut` used on its own never starts it — so try now:
+  // with nothing owed to the wire the port closes here, and with messages still
+  // queued from before a stop() it waits for the next start() or stop().
+  if (!running.load(std::memory_order_seq_cst)) processCloses();
+}
+
+std::size_t YSE::MIDI::outSender::pendingCloses() {
+  const std::scoped_lock lock(closeMutex);
+  return closes.size();
+}
+
+void YSE::MIDI::outSender::processCloses() {
+  const std::scoped_lock lock(closeMutex);
+  if (closes.empty()) return;
+  const std::size_t scheduled = scheduledSent.load(std::memory_order_acquire);
+  const std::size_t immediateDone = immediateSent.load(std::memory_order_acquire);
+  const CloseHook h = closeHook.load(std::memory_order_acquire);
+  void* const user = closeHookUser.load(std::memory_order_acquire);
+
+  auto due = [&](const closeRequest& r) {
+    return reached(scheduled, r.scheduledMark) && reached(immediateDone, r.immediateMark);
+  };
+  for (const closeRequest& r : closes) {
+    if (!due(r)) continue;
+    if (h != nullptr) {
+      h(r.port, r.generation, user);
+    } else {
+      // Lock order closeMutex -> deviceManager::mutex_; the device manager
+      // never calls in here while holding its own.
+      DeviceManager().finishMidiOutPortClose(r.port, r.generation);
+    }
+  }
+  closes.erase(std::remove_if(closes.begin(), closes.end(), due), closes.end());
+  closesWaiting.store(closes.size(), std::memory_order_release);
 }
 
 bool YSE::MIDI::outSender::tryEnqueueNow(RtMidiOut* port, const unsigned char* data,
@@ -132,8 +203,12 @@ bool YSE::MIDI::outSender::tryEnqueueNow(RtMidiOut* port, const unsigned char* d
 
 void YSE::MIDI::outSender::drainImmediate() {
   rawEvent e;
-  while (immediate.try_pop(e))
+  while (immediate.try_pop(e)) {
     sendRaw(e);
+    // Counted after the send: a close waiting on this message must not see it
+    // as done while the port is still in use.
+    immediateSent.fetch_add(1, std::memory_order_release);
+  }
 }
 
 void YSE::MIDI::outSender::run() {
@@ -144,6 +219,7 @@ void YSE::MIDI::outSender::run() {
     // The immediate lane first: it has no deadline, and every sleep below is
     // capped at 1 ms, so a patcher message waits at most about that long.
     drainImmediate();
+    if (closesWaiting.load(std::memory_order_acquire) != 0) processCloses();
     outEvent* next = queue.peek();
     if (next == nullptr) {
       std::this_thread::sleep_for(std::chrono::milliseconds(1));
@@ -158,7 +234,10 @@ void YSE::MIDI::outSender::run() {
       continue;
     }
     outEvent e;
-    if (queue.try_pop(e)) send(e);
+    if (queue.try_pop(e)) {
+      send(e);
+      scheduledSent.fetch_add(1, std::memory_order_release);
+    }
   }
 }
 

@@ -522,7 +522,11 @@ TEST_SUITE("patcher") {
     // thread, after the pool has had its try: a port only the pool cannot open
     // must still fail the first branch. A port the pool opened is simply found
     // in the manager's cache.
-    if (YSE::MIDI::DeviceManager().getMidiOutPort(0) != nullptr) {
+    // A reference of the test's own (issue #1407), given back below so the
+    // port closes with the object rather than outliving the test.
+    RtMidiOut* const probe = YSE::MIDI::DeviceManager().acquireMidiOutPort(0);
+    if (probe != nullptr) {
+      YSE::MIDI::DeviceManager().releaseMidiOutPort(probe);
       CHECK(object.PortOpen());
       // And the thread that will make its sends is up (#949): the open job
       // starts it, since a handler may not spawn a thread.
@@ -547,6 +551,34 @@ TEST_SUITE("patcher") {
     const std::uint64_t opened = MidiPortOpener().Opened();
     object.GetInlet(0)->SetList(kRefusedList, YSE::T_DSP);
     CHECK(MidiPortOpener().Opened() == opened);
+  }
+
+  TEST_CASE("midiout: freeing the object gives its port back (#1407)") {
+    // Closing a patch frees its `.midiout`, and the device used to stay open
+    // until the process exited — an exclusive Windows driver kept from every
+    // other application, an ALSA client left in every device list. Nothing is
+    // played: the first message only opens, and the second is refused.
+    using YSE::PATCHER::MidiPortOpener;
+    using YSE::PATCHER::mMidiOut;
+
+    auto& devices = YSE::MIDI::DeviceManager();
+    const std::size_t before = devices.openMidiOutPortCount();
+    {
+      mMidiOut object;
+      object.GetInlet(0)->SetList("144 60 100", YSE::T_DSP);
+      MidiPortOpener().WaitIdle();
+      object.GetInlet(0)->SetList(kRefusedList, YSE::T_DSP);
+      REQUIRE(object.PortSettled());
+      if (!object.PortOpen()) {
+        MESSAGE("port 0 cannot open on this host: nothing to give back");
+        return;
+      }
+      if (devices.openMidiOutPortCount() == before) {
+        MESSAGE("port 0 is held elsewhere in this process: it stays open regardless");
+        return;
+      }
+    }
+    CHECK(TestHelpers::pacedUntil(5000, [&] { return devices.openMidiOutPortCount() == before; }));
   }
 
   TEST_CASE("midiout: a message arriving down a real cord defers the open (#759)") {

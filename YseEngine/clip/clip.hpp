@@ -135,9 +135,10 @@ namespace YSE {
      *  the RtMidi send never happens on the audio callback.
      *
      *  ``out`` must have opened a port (``midiOut::create``) before connecting;
-     *  connecting an unopened ``midiOut`` is ignored. The underlying device
-     *  port is engine-owned and stays open, so the ``midiOut`` object itself
-     *  may be destroyed after connecting. May be called for several ports.
+     *  connecting an unopened ``midiOut`` is ignored. The clip holds the
+     *  device port open while connected, so the ``midiOut`` object itself may
+     *  be destroyed after connecting; the port closes once neither holds it
+     *  (issue #1407). May be called for several ports.
      *  Control thread only. */
     clip& connect(midiOut& out);
 
