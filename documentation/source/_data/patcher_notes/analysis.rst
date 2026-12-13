@@ -453,6 +453,12 @@ bang in output mode then sends it. ``min`` and ``max`` clamp the numbers; on
 their own they remove the limit. How many decimals to show, and in which
 colours, is up to the host.
 
+The box shows 0 for a value that is not a finite number: an infinite
+sample, after a signal overflowed, or an undefined one (NaN). The right
+outlet sends the sample as it is, so a patch that needs to catch these
+tests that number, or the signal itself: ``~> 3.4e38`` is 1 for positive
+infinity, and ``~!=`` with the same signal in both inlets is 1 for NaN.
+
 .. code-block:: text
 
    [.f] -> [~number 50 100 1] -> [~number] -> [.f]   ramps in 50 ms, then shows it

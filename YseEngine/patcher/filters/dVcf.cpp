@@ -6,8 +6,8 @@ using namespace YSE::PATCHER;
 
 CONSTRUCT_DSP() {
   // in 0: audio buffer
-  // in 1: center frequency (buffer, or a float while unconnected)
-  // in 2: Q / sharpness (float)
+  // in 1: center frequency (buffer, or a number while unconnected)
+  // in 2: Q / sharpness (float or int)
 
   // out 0: audio out
   // out 2: audio out
@@ -18,9 +18,11 @@ CONSTRUCT_DSP() {
   ADD_IN_1;
   REG_SIGNAL_IN;
   REG_FLOAT_IN(SetCenter);
+  REG_INT_IN(SetCenterInt);
 
   ADD_IN_2;
   REG_FLOAT_IN(SetSharpness);
+  REG_INT_IN(SetSharpnessInt);
 
   ADD_OUT_BUFFER;
   ADD_OUT_BUFFER;
@@ -58,8 +60,16 @@ FLOAT_IN(SetCenter) {
   this->center = value;
 }
 
+INT_IN(SetCenterInt) {
+  this->center = static_cast<float>(value);
+}
+
 FLOAT_IN(SetSharpness) {
   this->sharpness = value;
+}
+
+INT_IN(SetSharpnessInt) {
+  this->sharpness = static_cast<float>(value);
 }
 
 CALC() {

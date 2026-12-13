@@ -220,11 +220,26 @@ stored frame to 0 from the start of the next frame; it is not saved.
 Puts out a running sum of every bin over successive frames: each value plus
 the sum of the values at the same place in the frames before. After a
 ``~framedelta`` on the phases of a spectrum it gives the running phase of a
-phase vocoder: change the phase deviations between the two (scaled, they
-move every bin's frequency, a simple spectral pitch shift), and
+phase vocoder: change the phase deviations between the two, and
 ``~frameaccum`` builds up the new phases.
 ``~framedelta`` followed by ``~frameaccum`` with nothing in between gives
 the frames back.
+
+Scaling the deviations is not a pitch shift. It changes only how fast each
+bin's phase moves on, while every magnitude stays in its own bin: a partial
+at 220 Hz with its deviations doubled still sounds at 220 Hz, but its phase
+runs as 440 Hz would, so successive frames no longer line up and the
+overlap-add smears it into components the frame rate apart. A pitch shift
+also has to move the magnitudes to the bins of the new frequency, which is
+what ``~gizmo`` does. A scale of 0 freezes every phase, so each frame comes
+out with the same phases and the sound takes the pitch of the frame rate,
+the sample rate over the hop: a robot voice.
+
+After a scale other than 1 has run for a while, going back to 1 does not
+always give the frames back whole: each bin's sum keeps an offset of its
+own, the scale less 1 times that bin's phase in the last scaled frame,
+which can put the bins of one partial out of line with each other. ``clear``
+on both objects at once restores them.
 
 Frames, the first frame, a change of frame size, non-finite values and
 ``clear`` work as for ``~framedelta``. The first argument switches on phase
@@ -238,9 +253,11 @@ argument is the largest frame kept, in bins, 4096 by default.
    inside [~pfft pv 2048 4]:
    [~fftin 0] real, imaginary -> [~cartopol]
    [~cartopol] magnitude -> left inlet of [~poltocar]
-   [~cartopol] phase -> [~framedelta] -> [~* 1.5] -> [~frameaccum 1]
+   [~cartopol] phase -> [~framedelta] -> [~* 0] -> [~frameaccum 1]
    [~frameaccum 1] -> right inlet of [~poltocar]
    [~poltocar] real, imaginary -> [~fftout 0]
+   [~* 1] gives the sound back; [~* 0] is a robot voice on the hop of
+   2048 / 4 = 512 samples, 93.75 Hz at 48000 Hz
 
 .. patcher-object:: ~frameaverage
 

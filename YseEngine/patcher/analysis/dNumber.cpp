@@ -72,7 +72,8 @@ CONSTRUCT_DSP() {
              "the monitored signal and the mode.",
              "any float");
   OUTLET_DOC(1, "monitor",
-             "The monitored signal, one sample every update interval, in either mode.",
+             "The monitored signal, one sample every update interval, in either mode. An "
+             "infinite or NaN sample goes out as it is, though the box shows it as 0.",
              "any float");
   PARAM_DOC("ramp", "0",
             "The ramp time in milliseconds ('~number 50'); the right inlet and 'ft1 <ms>' set "

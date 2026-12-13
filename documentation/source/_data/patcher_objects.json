@@ -17232,7 +17232,8 @@
       },
       {
         "accepts": [
-          "FLOAT"
+          "FLOAT",
+          "INT"
         ],
         "doc": "Center frequency in Hz.",
         "index": 1,
@@ -17241,7 +17242,8 @@
       },
       {
         "accepts": [
-          "FLOAT"
+          "FLOAT",
+          "INT"
         ],
         "doc": "Resonance / inverse bandwidth — higher narrows the band.",
         "index": 2,
@@ -20461,7 +20463,8 @@
       },
       {
         "accepts": [
-          "FLOAT"
+          "FLOAT",
+          "INT"
         ],
         "doc": "Cutoff frequency in Hz.",
         "index": 1,
@@ -21414,7 +21417,8 @@
       },
       {
         "accepts": [
-          "FLOAT"
+          "FLOAT",
+          "INT"
         ],
         "doc": "Cutoff frequency in Hz.",
         "index": 1,
@@ -22037,7 +22041,7 @@
         "type": "BUFFER"
       },
       {
-        "doc": "The monitored signal, one sample every update interval, in either mode.",
+        "doc": "The monitored signal, one sample every update interval, in either mode. An infinite or NaN sample goes out as it is, though the box shows it as 0.",
         "index": 1,
         "label": "monitor",
         "range": "any float",
@@ -25426,9 +25430,10 @@
       {
         "accepts": [
           "BUFFER",
-          "FLOAT"
+          "FLOAT",
+          "INT"
         ],
-        "doc": "Oscillator frequency in Hz. Accepts a DSP buffer (FM) or a float.",
+        "doc": "Oscillator frequency in Hz. Accepts a DSP buffer (FM) or a number.",
         "index": 0,
         "label": "freq",
         "range": "0-20000 Hz"
@@ -27568,7 +27573,8 @@
       {
         "accepts": [
           "BUFFER",
-          "FLOAT"
+          "FLOAT",
+          "INT"
         ],
         "doc": "Center frequency in Hz: a signal, or a number used while no signal is connected.",
         "index": 1,
@@ -27577,7 +27583,8 @@
       },
       {
         "accepts": [
-          "FLOAT"
+          "FLOAT",
+          "INT"
         ],
         "doc": "How narrow the band is: higher is narrower. 0 turns filtering off.",
         "index": 2,
