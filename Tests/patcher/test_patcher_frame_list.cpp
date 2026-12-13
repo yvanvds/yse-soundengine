@@ -599,6 +599,73 @@ TEST_SUITE("patcher") {
     }
   }
 
+  TEST_CASE("~frame: a spectrum drawn in a rendered ~pfft sounds on the hop's harmonics at "
+            "8 * v / (3 * size) under the Hann windows (#1393)") {
+    // What the ~frame note tells a reader: a value v in bin k comes out as a
+    // cosine of 8 * v / (3 * size) when k is a multiple of the overlap, and
+    // the output repeats every hop, so bin 6 at an overlap of 4 cancels out.
+    struct setting {
+      UInt size;
+      UInt overlap;
+      UInt bin;
+      float value;
+      float amplitude; // 0: silent
+    };
+    const setting settings[] = {
+        {1024, 4, 4, 96.f, 0.25f}, // the note's example, its first harmonic
+        {1024, 4, 8, 48.f, 0.125f}, // its second
+        {1024, 4, 6, 384.f, 0.f}, // between the hop's harmonics: silent
+        {512, 8, 8, 96.f, 0.5f}, // another size and overlap
+    };
+    for (const setting& s : settings) {
+      CAPTURE(s.size);
+      CAPTURE(s.overlap);
+      CAPTURE(s.bin);
+      patcherImplementation p(1, nullptr);
+      YSE::pHandle* pfft = p.CreateObject(YSE::OBJ::D_PFFT, "draw " + std::to_string(s.size) + " " +
+                                                                std::to_string(s.overlap));
+      YSE::pHandle* dac = p.CreateObject(YSE::OBJ::D_DAC, "");
+      YSE::pHandle* frame = p.CreateObject(YSE::OBJ::D_FRAME, "");
+      YSE::pHandle* out = p.CreateObject(YSE::OBJ::D_FFTOUT, "0");
+      for (YSE::pHandle* h : {pfft, dac, frame, out})
+        REQUIRE(h != nullptr);
+      p.SetObjectContainer(frame, pfft);
+      p.SetObjectContainer(out, pfft);
+      p.Connect(frame, 0, out, 0);
+      p.Connect(pfft, 0, dac, 0);
+
+      std::vector<float> v(s.bin + 1, 0.f);
+      v[s.bin] = s.value;
+      frame->SetListData(0, ListText(v));
+      std::size_t at = 0;
+      std::vector<float> got;
+      for (unsigned int block = 0; block < 48; ++block) {
+        const std::vector<float> o = RenderBlock(p, at);
+        got.insert(got.end(), o.begin(), o.end());
+      }
+      // From well after the first frames have filled the overlap-add.
+      const std::size_t from = 3 * s.size;
+      REQUIRE(from + s.size < got.size());
+      const std::size_t hop = s.size / s.overlap;
+      float level = 0.f;
+      float worst = 0.f;
+      for (std::size_t n = from; n + hop < got.size(); ++n) {
+        level = std::max(level, std::abs(got[n]));
+        worst = std::max(worst, std::abs(got[n] - got[n + hop]));
+      }
+      CHECK(worst < 1e-4f);
+      if (s.amplitude > 0.f) {
+        CHECK(level == doctest::Approx(s.amplitude).epsilon(1e-3));
+        // A cosine at bin k: it repeats every size / k samples.
+        const std::size_t period = s.size / s.bin;
+        for (std::size_t n = from; n + period < got.size(); ++n)
+          REQUIRE(std::abs(got[n] - got[n + period]) < 1e-4f);
+      } else {
+        CHECK(level < 1e-4f);
+      }
+    }
+  }
+
   TEST_CASE("~framesnap: in a rendered ~pfft, reports DSP::stft's frame bin by bin across "
             "passes, on a bang and on an interval (#1163)") {
     struct setting {
