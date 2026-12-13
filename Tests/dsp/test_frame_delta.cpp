@@ -139,6 +139,51 @@ TEST_SUITE("dsp") {
     CHECK(worst < 1e-5f);
   }
 
+  TEST_CASE("frameDelta / frameAccumulate: deviations scaled and set back to 1 keep an offset "
+            "per bin until clear on both (#1385)") {
+    // What the ~frameaccum reference promises: the sums telescope to the
+    // scale times the last scaled phase, so back at 1 each bin is off by
+    // (scale - 1) times its own phase at the switch; clear on both objects
+    // gives the frames back whole.
+    constexpr float SCALE = 1.5f;
+    constexpr std::size_t SCALED = 10;
+    const Frames in = Noise(30, 64, 9, 3.14f);
+    frameDelta d;
+    frameAccumulate a;
+    std::vector<float> delta(64);
+    std::vector<float> out(64);
+    const auto Frame = [&](std::size_t m, float scale) {
+      d(Run(0, 64, 64), in[m].data(), delta.data());
+      for (float& v : delta)
+        v *= scale;
+      a(Run(0, 64, 64), delta.data(), out.data());
+    };
+    for (std::size_t m = 0; m < SCALED; ++m)
+      Frame(m, SCALE);
+    float worst = 0.f;
+    float spread = 0.f;
+    for (std::size_t m = SCALED; m < 20; ++m) {
+      Frame(m, 1.f);
+      for (std::size_t k = 0; k < 64; ++k) {
+        const float offset = (SCALE - 1.f) * in[SCALED - 1][k];
+        worst = std::max(worst, std::abs(out[k] - (in[m][k] + offset)));
+        spread = std::max(spread, std::abs(offset - (SCALE - 1.f) * in[SCALED - 1][0]));
+      }
+    }
+    CHECK(worst < 1e-4f);
+    CHECK(spread > 0.5f); // the bins are off by different amounts
+
+    d.clear();
+    a.clear();
+    worst = 0.f;
+    for (std::size_t m = 20; m < in.size(); ++m) {
+      Frame(m, 1.f);
+      for (std::size_t k = 0; k < 64; ++k)
+        worst = std::max(worst, std::abs(out[k] - in[m][k]));
+    }
+    CHECK(worst < 1e-5f);
+  }
+
   TEST_CASE("frameAccumulate: wrapped sums stay in -pi .. pi and follow the unwrapped one "
             "(#1161)") {
     // A phase that keeps advancing: a bin's deviation every frame.
