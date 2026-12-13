@@ -168,6 +168,8 @@ TEST_SUITE("dsp") {
     CHECK(c[1].name == "a.wav");
     CHECK(c[2].name == "b.wav");
     CHECK(c[1].file == dir / "a.wav");
+    // Without a source, the file is the clip's source (#1392).
+    CHECK(c[1].source == dir / "a.wav");
     CHECK(c[0].lengthMs == doctest::Approx(500.f));
     CHECK(c[1].lengthMs == doctest::Approx(1000.f));
     CHECK(c[2].lengthMs == doctest::Approx(1000.f));
@@ -177,6 +179,16 @@ TEST_SUITE("dsp") {
     for (int k = 0; k < filePlaylist::SETTINGS; ++k)
       CHECK(std::isnan(c[1].settings[k]));
 
+    // One clip copied alone (#1391); no such clip leaves the copy as it was.
+    filePlaylist::clip one;
+    CHECK(l.clipCopy(2, one));
+    CHECK(one.name == "a.wav");
+    CHECK(one.file == dir / "a.wav");
+    CHECK(one.lengthMs == doctest::Approx(1000.f));
+    CHECK_FALSE(l.clipCopy(0, one));
+    CHECK_FALSE(l.clipCopy(4, one));
+    CHECK(one.name == "a.wav");
+
     // Moving: to the end, and back to the front.
     CHECK(l.move(1, 3));
     CHECK(l.clips()[2].name == "first");
@@ -185,6 +197,13 @@ TEST_SUITE("dsp") {
     CHECK(l.clips()[1].name == "a.wav");
     CHECK_FALSE(l.move(0, 1));
     CHECK_FALSE(l.move(1, 4));
+
+    // The name a file was asked for by, kept apart from the file (#1392).
+    CHECK(l.append(dir / "c.wav", 0, "", "songs/c.wav") == 4);
+    CHECK(l.clips()[3].source == "songs/c.wav");
+    CHECK(l.clips()[3].file == dir / "c.wav");
+    CHECK(l.clips()[3].name == "c.wav");
+    CHECK(l.remove(4));
 
     // Selections: fractions, milliseconds, every clip, cleared.
     CHECK(l.selection(2, 0.25f, 0.5f));

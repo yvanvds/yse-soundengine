@@ -1291,6 +1291,12 @@ TEST_SUITE("dsp") {
     CHECK(std::string(text) == "bee");
     CHECK(yse_dsp_file_playlist_get_clip_name(p, 1, text, sizeof text) == 5u); // "a.wav"
     CHECK(yse_dsp_file_playlist_get_clip_name(p, 3, text, sizeof text) == 0u);
+    CHECK(yse_dsp_file_playlist_get_clip_name(p, 0, text, sizeof text) == 0u);
+    CHECK(yse_dsp_file_playlist_get_clip_name(p, -1, text, sizeof text) == 0u);
+    CHECK(yse_dsp_file_playlist_get_clip_file(p, 1, text, sizeof text) == (dir / "a.wav").size());
+    CHECK(std::string(text) == dir / "a.wav");
+    CHECK(yse_dsp_file_playlist_get_clip_file(p, 3, text, sizeof text) == 0u);
+    CHECK(yse_dsp_file_playlist_get_clip_file(p, 0, text, sizeof text) == 0u);
 
     // Playing, with the events of each call gathered.
     struct events {

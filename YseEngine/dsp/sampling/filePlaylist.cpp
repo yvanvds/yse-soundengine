@@ -102,7 +102,8 @@ bool filePlaylist::Read(slot& s) const {
   return false;
 }
 
-Int filePlaylist::append(const std::string& file, Int at, const std::string& name) {
+Int filePlaylist::append(const std::string& file, Int at, const std::string& name,
+                         const std::string& source) {
   if (file.empty()) return 0;
   const std::lock_guard<std::mutex> lock(edit);
   if (slots.size() >= MAX_CLIPS) return 0;
@@ -111,6 +112,7 @@ Int filePlaylist::append(const std::string& file, Int at, const std::string& nam
   // Checks the header and holds the whole file: blocks on the disk.
   if (!player.cueList()->preload(s.cue, file)) return 0;
   s.c.file = file;
+  s.c.source = source.empty() ? file : source;
   s.c.name = name.empty() ? LastPart(file) : name;
   Read(s);
   s.c.lengthMs = s.c.endMs;
@@ -261,6 +263,13 @@ std::vector<filePlaylist::clip> filePlaylist::clips() const {
   for (const slot& s : slots)
     out.push_back(s.c);
   return out;
+}
+
+bool filePlaylist::clipCopy(Int number, clip& out) const {
+  const std::lock_guard<std::mutex> lock(view);
+  if (number < 1 || number > static_cast<Int>(slots.size())) return false;
+  out = slots[static_cast<std::size_t>(number - 1)].c;
+  return true;
 }
 
 UInt filePlaylist::count() const {
