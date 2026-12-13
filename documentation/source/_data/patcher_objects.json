@@ -22037,7 +22037,7 @@
         "type": "BUFFER"
       },
       {
-        "doc": "The monitored signal, one sample every update interval, in either mode.",
+        "doc": "The monitored signal, one sample every update interval, in either mode. An infinite or NaN sample goes out as it is, though the box shows it as 0.",
         "index": 1,
         "label": "monitor",
         "range": "any float",

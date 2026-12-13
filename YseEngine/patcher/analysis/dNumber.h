@@ -18,7 +18,9 @@ namespace YSE {
      *  (signal monitor), and allow is which modes there are (1 output only,
      *  2 monitor only, 3 both). It is not settable: a host that lets the user
      *  type a number sends it to inlet 0, and a click on the mode triangle
-     *  sends ``mode``.
+     *  sends ``mode``. A value that is not a finite number shows as 0, the
+     *  spelling every GUI value cell gives it (``ExprFormatValue``); the
+     *  monitor outlet sends the sample as it is (issue #1384).
      *
      *  - Left inlet: the signal to monitor; unconnected it reads as silence.
      *    A number (float or int) is clamped to the minimum and maximum,
