@@ -24,16 +24,18 @@ unchanged.
 
 .. patcher-object:: ~vcf
 
-Unlike ``~bp``, the center frequency comes in as a signal, in Hz, so it can
-be swept smoothly or modulated at audio rate. Feed it from ``~line`` or an
-oscillator scaled to a frequency range.
+Unlike ``~bp``, the center frequency, in Hz, can come in as a signal, so it
+can be swept smoothly or modulated at audio rate. Feed it from ``~line`` or
+an oscillator scaled to a frequency range.
+
+While no signal is connected to the center inlet, a number sets the center
+frequency instead: the second creation argument, or a number sent to that
+inlet (``~vcf 5 1000`` filters at 1000 Hz with sharpness 5). It defaults to
+0 Hz. A connected signal wins over the number.
 
 ``sharpness`` sets how narrow the band is: higher is narrower. At 0, the
 default, the left outlet passes the input unchanged and the right outlet is
 silent.
-
-Nothing comes out unless both the audio input and the center frequency are
-connected.
 
 .. patcher-object:: ~sah
 
