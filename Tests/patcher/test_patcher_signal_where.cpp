@@ -5,6 +5,7 @@
 // ~where) after a JSON round trip.
 
 #include <doctest/doctest.h>
+#include <cmath>
 #include <memory>
 #include <string>
 #include "patcher/patcher.hpp"
@@ -131,6 +132,66 @@ TEST_SUITE("patcher") {
       CHECK(dst.output[0].getPtr()[100] == doctest::Approx(100 * MS));
       CHECK(dst.output[1].getPtr()[100] == doctest::Approx(28 * MS));
     }
+  }
+
+  TEST_CASE("~where: a ~phasor 1 jumped through its right inlet mid-cycle predicts no reset "
+            "there (#1381)") {
+    // The issue's patch: remaining below 1 ms counts as a reset coming, the
+    // way ~< 1 -> ~edge would. Jumps to 0.3, 0.6, 0.0 and 0.9 halfway through
+    // a cycle used to drop remaining to about 0 for one sample each.
+    TestHelpers::ScopedSampleRate rate(48000);
+    patcherImplementation patch(3, nullptr);
+    YSE::pHandle* ramp = patch.CreateObject(YSE::OBJ::D_PHASOR, "1");
+    YSE::pHandle* where = patch.CreateObject(YSE::OBJ::D_WHERE, "");
+    YSE::pHandle* dac = patch.CreateObject(YSE::OBJ::D_DAC, "");
+    REQUIRE(ramp != nullptr);
+    REQUIRE(where != nullptr);
+    REQUIRE(dac != nullptr);
+    patch.Connect(ramp, 0, where, 0);
+    patch.Connect(where, 0, dac, 0);
+    patch.Connect(where, 1, dac, 1);
+    patch.Connect(ramp, 0, dac, 2);
+
+    constexpr unsigned int CYCLE = 48000 / N; // 375 blocks
+    unsigned int predicted = 0; // remaining falling below 1 ms
+    unsigned int wraps = 0; // the ramp's own resets
+    bool below = true; // both outlets give 0 until the ramp first moves
+    bool jumped = false; // the next sample is a jump, not a reset
+    float last = 0.f;
+    float minRemaining = 1e9f;
+    auto render = [&](unsigned int blocks) {
+      minRemaining = 1e9f;
+      for (unsigned int b = 0; b < blocks; ++b) {
+        patch.Calculate(YSE::T_DSP);
+        const float* remaining = patch.output[1].getPtr();
+        const float* phase = patch.output[2].getPtr();
+        for (unsigned int i = 0; i < N; ++i) {
+          if (remaining[i] < 1.f && !below) ++predicted;
+          below = remaining[i] < 1.f;
+          if (phase[i] < last - 0.5f && !jumped) ++wraps;
+          jumped = false;
+          last = phase[i];
+          if (remaining[i] < minRemaining) minRemaining = remaining[i];
+        }
+      }
+    };
+
+    render(CYCLE + CYCLE / 2); // a cycle and a half: one reset
+    for (const float to : {0.3f, 0.6f, 0.0f, 0.9f}) {
+      CAPTURE(to);
+      ramp->SetFloatData(1, to);
+      jumped = true;
+      render(3);
+      // Three blocks on from `to`: at least (1 - to) s less 8 ms to go.
+      CHECK(minRemaining > (1.f - to) * 1000.f - 9.f);
+      // Elapsed restarted from `to`, estimated from the speed of one float
+      // step (within 0.3% at 1 Hz), and counts on.
+      const double expected = to * 1000.0 + 3 * N * MS;
+      CHECK(std::fabs(patch.output[0].getPtr()[N - 1] - expected) < 0.003 * expected + 2 * MS);
+      render(CYCLE / 2);
+    }
+    CHECK(wraps > 0);
+    CHECK(predicted == wraps);
   }
 
   TEST_CASE("~where: blocks on the audio thread allocate nothing (#1078)") {

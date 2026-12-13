@@ -164,6 +164,58 @@ TEST_SUITE("dsp") {
     CHECK(Fired(Process(moving, {0.25f, 0.25f, 0.25f, 0.5f})) == std::vector<unsigned int>{3});
   }
 
+  TEST_CASE("phasorWhat: equals mode is on a value to 2^-24 of a cycle, round the cycle (#1380)") {
+    // Stepped input: one float step either side of 0.75 is on it, two not.
+    const float p24 = std::ldexp(1.f, -24);
+    const float p23 = std::ldexp(1.f, -23);
+    phasorWhat fn;
+    const float threeQuarters[] = {0.75f};
+    fn.matches(threeQuarters, 1).triggerMode(phasorWhat::EQUALS);
+    CHECK(Fired(Process(fn, {0.75f, 0.75f + p24, 0.75f + p23, 0.75f - p24, 0.75f - p23})) ==
+          std::vector<unsigned int>{0, 1, 3});
+
+    // Round the cycle: the float just below 1 and a hair above 0 are on 0,
+    // as is 1 itself; 2^-23 either side is not.
+    phasorWhat zero;
+    const float z[] = {0.f};
+    zero.matches(z, 1).triggerMode(phasorWhat::EQUALS);
+    CHECK(Fired(Process(zero, {1.f - p24, 1e-12f, 1.f, p23, 1.f - p23, 0.5f})) ==
+          std::vector<unsigned int>{0, 1, 2});
+  }
+
+  TEST_CASE("phasorWhat: equals mode on a phasor with a whole number of samples per cycle fires "
+            "every cycle, at 0 too (#1380)") {
+    // A ramp at these frequencies lands on the same phases every cycle. Its
+    // reset leaves the phase a hair above 0 (0.5, 1 Hz) or its last sample
+    // the float just below 1 (3 Hz, -1 Hz): either is on 0.
+    for (float hz : {0.5f, 1.f, 3.f, -1.f}) {
+      CAPTURE(hz);
+      const unsigned int period = static_cast<unsigned int>(48000.f / std::fabs(hz));
+      const std::vector<float> in = Ramp(4 * period, hz);
+      phasorWhat fn;
+      const float z[] = {0.f};
+      fn.matches(z, 1).triggerMode(phasorWhat::EQUALS);
+      CHECK(Fired(Process(fn, in)) == std::vector<unsigned int>{0, period, 2 * period, 3 * period});
+    }
+
+    // 0.5 Hz: 96000 samples a cycle, so 0.1 is sample 9600 and 0.375 is
+    // 36000, every cycle; 0.123456 is not a whole number of samples.
+    const unsigned int period = 96000;
+    const std::vector<float> in = Ramp(4 * period, 0.5f);
+    for (float value : {0.1f, 0.25f, 0.375f}) {
+      CAPTURE(value);
+      phasorWhat fn;
+      fn.matches(&value, 1).triggerMode(phasorWhat::EQUALS);
+      const auto at = static_cast<unsigned int>(std::lround(value * period));
+      CHECK(Fired(Process(fn, in)) ==
+            std::vector<unsigned int>{at, period + at, 2 * period + at, 3 * period + at});
+    }
+    phasorWhat off;
+    const float between[] = {0.123456f};
+    off.matches(between, 1).triggerMode(phasorWhat::EQUALS);
+    CHECK(Fired(Process(off, in)).empty());
+  }
+
   TEST_CASE("phasorWhat: the first sample, several values in one step, odd input (#1079)") {
     const float v[] = {0.25f, 0.3f, 0.35f};
     {

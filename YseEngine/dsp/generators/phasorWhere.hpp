@@ -35,11 +35,22 @@ namespace YSE {
      *
      *  **Remaining** is a prediction: the part of the cycle still to go
      *  divided by the speed of the last input step that moved. It follows a
-     *  change of speed on the next sample. While the input holds still it
-     *  keeps the last prediction (the reference leaves a stopped ramp
-     *  unspecified; a value that never runs out would be useless as a
-     *  trigger). For a ramp of constant speed, elapsed plus remaining is the
-     *  length of a cycle.
+     *  slow-down, or a speed-up to at most twice the speed, on the next
+     *  sample. While the input holds still it keeps the last prediction (the
+     *  reference leaves a stopped ramp unspecified; a value that never runs
+     *  out would be useless as a trigger). For a ramp of constant speed,
+     *  elapsed plus remaining is the length of a cycle.
+     *
+     *  **Jumps** (a ``phasor`` set to a new phase): a step more than twice
+     *  as far as the ramp moves (plus 2^-22 of a cycle for the rounding of
+     *  float phases) is read as a jump, not as a measure of speed. The speed
+     *  and direction stay those of the ramp, so remaining is the time from
+     *  the new phase to the reset, and elapsed is estimated from the new
+     *  phase, as after a turn (#1381). The reference does not cover jumps;
+     *  this keeps "N ms before the reset" triggers from firing mid-cycle. If
+     *  the next step is as fast, the ramp did speed up: both outputs take the
+     *  new speed from that sample on, one sample late, and elapsed goes on as
+     *  if the first fast step had been taken.
      *
      *  **Falling ramps** (a ``phasor`` with a negative frequency) are
      *  measured the same way: the direction is that of the last step that
@@ -91,7 +102,6 @@ namespace YSE {
     private:
       // One input sample; elapsed and remaining in samples.
       void Step(Flt in, Dbl& elapsedOut, Dbl& remainingOut);
-      Dbl Progress(Flt x) const;
 
       buffer elapsedOutput;
       buffer remainingOutput;
@@ -103,6 +113,14 @@ namespace YSE {
       bool started = false;
       int direction = 1;
       Dbl speed = 0.0;
+
+      // A step far faster than `speed`, held as a jump until the next step:
+      // its direction and speed, and the elapsed time (counted on since) if
+      // it turns out to be a speed-up.
+      bool pending = false;
+      int pendingDirection = 1;
+      Dbl pendingSpeed = 0.0;
+      Dbl pendingElapsed = 0.0;
 
       // Samples since the cycle started.
       Dbl elapsed = 0.0;

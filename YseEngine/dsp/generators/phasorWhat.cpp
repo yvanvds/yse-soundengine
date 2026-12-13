@@ -26,6 +26,20 @@ namespace {
   inline bool Falls(Dbl a, Dbl b, Dbl t) {
     return (b < t && t <= a) || (b < t - 1.0 && t - 1.0 <= a);
   }
+
+  // The spacing of floats just below 1, 2^-24 of a cycle: the precision of a
+  // phase sample anywhere in 0..1, as the spacing near 0 is far finer.
+  constexpr Dbl RESOLUTION = 1.0 / 16777216.0;
+
+  // Sample x is on phase t (#1380): at most RESOLUTION apart, measured round
+  // the cycle. So a ramp's reset matches 0 alike whether it leaves a hair
+  // above 0 (its phase accumulated a remainder) or its last sample is the
+  // float just below 1 (its phase came out a hair below 1).
+  inline bool Lands(Dbl x, Dbl t) {
+    Dbl d = std::fabs(x - t);
+    if (d > 0.5) d = 1.0 - d;
+    return d <= RESOLUTION;
+  }
 } // namespace
 
 namespace YSE {
@@ -76,7 +90,7 @@ namespace YSE {
 
       if (mode == EQUALS) {
         for (UInt i = 0; i < active.count; ++i)
-          if (x == active.values[i]) return 1.f;
+          if (Lands(static_cast<Dbl>(x), static_cast<Dbl>(active.values[i]))) return 1.f;
         return 0.f;
       }
       if (first || s.delta == 0.0) return 0.f;

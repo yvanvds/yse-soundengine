@@ -206,6 +206,154 @@ TEST_SUITE("dsp") {
     }
   }
 
+  TEST_CASE("phasorWhere: a jump of the phase keeps the speed; remaining runs from the new "
+            "phase (#1381)") {
+    TestHelpers::ScopedSampleRate rate(48000);
+    // Steps of 1/128 through positions k (phase k mod 128 / 128), jumping
+    // forward, forward over the wrap, back, to 0, and back over the wrap.
+    // Every sample after the first then has k mod 128 samples elapsed and
+    // 128 - k mod 128 to go: a jump restarts elapsed from the new phase and
+    // never shortens remaining to a step's worth.
+    std::vector<unsigned int> k;
+    auto run = [&k](unsigned int from, unsigned int to) {
+      for (unsigned int i = from; i <= to; ++i)
+        k.push_back(i);
+    };
+    run(0, 64); // then +0.25:
+    run(96, 120); // then 120 -> 16, over the wrap:
+    run(144, 168); // (16 .. 40) then back to 20:
+    run(20, 30); // then to 0:
+    run(128, 200); // (0 .. 72) then forward to 110:
+    run(110, 133); // (110 .. 5, a wrap) then back over the wrap to 120:
+    run(120, 260);
+    std::vector<float> in;
+    in.reserve(k.size());
+    for (unsigned int i : k)
+      in.push_back(static_cast<float>(i % PERIOD) / static_cast<float>(PERIOD));
+    phasorWhere fn;
+    const whereTimes t = Process(fn, in);
+    for (unsigned int n = 1; n < in.size(); ++n) {
+      CAPTURE(n);
+      CAPTURE(k[n]);
+      CHECK(Near(t.elapsed[n], k[n] % PERIOD));
+      CHECK(Near(t.remaining[n], PERIOD - k[n] % PERIOD));
+    }
+
+    // Jumped while the ramp stands still: the speed it had still holds.
+    {
+      std::vector<float> held;
+      for (unsigned int n = 0; n <= 32; ++n)
+        held.push_back(static_cast<float>(n) / 128.f);
+      for (unsigned int n = 0; n < 10; ++n)
+        held.push_back(0.75f);
+      phasorWhere still;
+      const whereTimes u = Process(still, held);
+      for (unsigned int n = 33; n < held.size(); ++n) {
+        CAPTURE(n);
+        CHECK(Near(u.elapsed[n], 96 + (n - 33)));
+        CHECK(Near(u.remaining[n], 32));
+      }
+    }
+  }
+
+  TEST_CASE("phasorWhere: a speed-up of more than twice is taken on its second step (#1381)") {
+    TestHelpers::ScopedSampleRate rate(48000);
+
+    // 64 steps of 1/128 to 0.5, then steps of 4/128: the first fast step
+    // reads as a jump to 68/128; the second shows the speed, and elapsed
+    // goes on counting as if the first had been taken.
+    {
+      std::vector<float> in;
+      for (unsigned int n = 0; n <= 64; ++n)
+        in.push_back(static_cast<float>(n) / 128.f);
+      for (unsigned int n = 1; n < 16; ++n)
+        in.push_back(0.5f + static_cast<float>(4 * n) / 128.f);
+      phasorWhere fn;
+      const whereTimes t = Process(fn, in);
+      CHECK(Near(t.elapsed[65], 68));
+      CHECK(Near(t.remaining[65], 60));
+      for (unsigned int n = 66; n < in.size(); ++n) {
+        CAPTURE(n);
+        CHECK(Near(t.elapsed[n], n));
+        CHECK(Near(t.remaining[n], 16.0 - (n - 64)));
+      }
+    }
+
+    // Rise to 0.5, then fall four times as fast: the turn is taken on the
+    // second fast step, with elapsed estimated from the first (17 samples
+    // of a 32-sample cycle at 60/128, falling) and counted on.
+    {
+      std::vector<float> in;
+      for (unsigned int n = 0; n <= 64; ++n)
+        in.push_back(static_cast<float>(n) / 128.f);
+      for (unsigned int n = 1; n < 12; ++n)
+        in.push_back(0.5f - static_cast<float>(4 * n) / 128.f);
+      phasorWhere fn;
+      const whereTimes t = Process(fn, in);
+      CHECK(Near(t.elapsed[65], 60));
+      CHECK(Near(t.remaining[65], 68));
+      for (unsigned int n = 66; n < in.size(); ++n) {
+        CAPTURE(n);
+        CHECK(Near(t.elapsed[n], 17.0 + (n - 65)));
+        CHECK(Near(t.remaining[n], 32.0 - 17.0 - (n - 65)));
+      }
+    }
+
+    // Slow ramps whose float samples step unevenly on the float grid (one
+    // float's spacing, then two, or none) are never read as jumping: elapsed
+    // counts every sample.
+    for (const double hz : {0.0007, 0.001, 0.0015, 0.002, 0.003}) {
+      CAPTURE(hz);
+      const double step = hz / 48000.0;
+      std::vector<float> in;
+      in.reserve(4000);
+      for (unsigned int n = 0; n < 4000; ++n)
+        in.push_back(static_cast<float>(0.5 + (static_cast<double>(n) - 2000.0) * step));
+      phasorWhere fn;
+      const whereTimes t = Process(fn, in);
+      unsigned int first = 1;
+      while (first < in.size() && in[first] == in[0])
+        ++first;
+      REQUIRE(first < 100);
+      // Some 10^5 to 10^6 ms in: compared to the float precision there.
+      bool counts = true;
+      for (unsigned int n = first + 1; n < in.size(); ++n) {
+        const double since = static_cast<double>(t.elapsed[n]) - t.elapsed[first];
+        if (std::fabs(since - (n - first) * MS) > 0.5) counts = false;
+      }
+      CHECK(counts);
+    }
+
+    // A slow DSP::phasor's last sample before the reset is clamped to the
+    // float just below 1 (#1380), so the steps round the reset can be
+    // nearly three times as long as the one before (0.006 Hz at 48 kHz):
+    // within the rounding allowed, so the reset is a reset, not a jump.
+    for (const double hz : {0.0055, 0.006, 0.0065}) {
+      CAPTURE(hz);
+      const double step = hz / 48000.0;
+      std::vector<float> in;
+      for (unsigned int n = 0; n < 120; ++n) {
+        double p = 1.0 - 60.0 * step + (5.0 / 6.0) * step + n * step;
+        p -= std::floor(p);
+        const float v = static_cast<float>(p);
+        in.push_back(v < 1.f ? v : 0.99999994f);
+      }
+      phasorWhere fn;
+      const whereTimes t = Process(fn, in);
+      unsigned int wrap = 0;
+      while (wrap < in.size() && in[wrap] > 0.5f)
+        ++wrap;
+      REQUIRE(wrap < in.size());
+      // The reset lies at most a step and a bit back; from there it counts.
+      CHECK(t.elapsed[wrap] < 2 * MS);
+      bool counts = true;
+      for (unsigned int n = wrap + 1; n < in.size(); ++n)
+        if (std::fabs(static_cast<double>(t.elapsed[n] - t.elapsed[n - 1]) - MS) > 1e-4)
+          counts = false;
+      CHECK(counts);
+    }
+  }
+
   TEST_CASE("phasorWhere: out-of-range and non-finite input (#1078)") {
     TestHelpers::ScopedSampleRate rate(48000);
     const std::vector<float> rising = Ramp(3 * PERIOD);
@@ -234,9 +382,10 @@ TEST_SUITE("dsp") {
     CHECK(h.elapsed[0] == 0.f);
     CHECK(Near(h.elapsed[72], 72));
     CHECK(Near(h.remaining[72], PERIOD - 69));
-    // Sample 73 jumps four steps at once: four times the speed.
+    // Sample 73 jumps four steps at once: read as a jump, not as four times
+    // the speed (#1381), so it lands on the right times.
     CHECK(Near(h.elapsed[73], 73));
-    CHECK(Near(h.remaining[73], (PERIOD - 73) / 4.0));
+    CHECK(Near(h.remaining[73], PERIOD - 73));
     CHECK(Near(h.remaining[74], PERIOD - 74));
     for (unsigned int n = 0; n < holes.size(); ++n) {
       CHECK(std::isfinite(h.elapsed[n]));
