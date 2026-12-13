@@ -962,9 +962,11 @@ namespace {
   std::size_t clip_string(const char* where, YseDspProcessor* p, int number, char* buf,
                           std::size_t cap, F&& field) noexcept {
     return string_of<Playlist>(where, p, buf, cap, [&](DSP::filePlaylist& f) {
-      const std::vector<DSP::filePlaylist::clip> all = f.clips();
-      if (number < 1 || number > static_cast<int>(all.size())) return std::string();
-      return std::string(field(all[static_cast<std::size_t>(number - 1)]));
+      // One clip, not the list: a host reading every clip by number would
+      // otherwise copy the whole list once per clip (#1404).
+      DSP::filePlaylist::clip one;
+      if (!f.clipCopy(number, one)) return std::string();
+      return std::string(field(one));
     });
   }
 } // namespace
