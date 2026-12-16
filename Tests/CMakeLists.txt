@@ -592,6 +592,7 @@ set(YSE_TEST_SOURCES
   system/test_offline_session.cpp
   system/test_device_refresh.cpp
   system/test_lifecycle.cpp
+  system/test_log_file_sink.cpp
   system/test_render_placement.cpp
   clock/test_domain_clocks.cpp
   clip/test_clip_transport.cpp

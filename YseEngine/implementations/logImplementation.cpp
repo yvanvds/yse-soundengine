@@ -262,10 +262,10 @@ YSE::INTERNAL::logImplementation::logImplementation() : handler(nullptr) {
   toDebugger = false;
 #endif
 
-  // internal logger used if no funcPtr has been set
+  // The default file sink, relative to the working directory. Not opened
+  // here: the first line bound for it does that (issue #1413), so touching the
+  // logger, or logging through a handler, never creates the file.
   logFileName = "YSElog.txt";
-  logFile.open("YSElog.txt", std::ios::out | std::ios::app);
-  logFile << "=== start of YSE log ===" << std::endl;
 }
 
 YSE::INTERNAL::logImplementation::~logImplementation() {
@@ -281,8 +281,7 @@ YSE::INTERNAL::logImplementation::~logImplementation() {
     // Taken like any other write to the sink, so a line still in flight on
     // another thread finishes before the stream is closed under it.
     const std::lock_guard<std::mutex> lock(sinkMutex);
-    logFile << "=== end of YSE log ===" << std::endl;
-    logFile.close();
+    closeLogfileLocked();
   } catch (...) { // NOSONAR NOLINT(bugprone-empty-catch): swallowing *is* the handling
     // Deliberately silent, as in EmitNoThrow(): the logger is the only channel
     // there is to report on, and it is the object being destroyed.
@@ -307,10 +306,37 @@ void YSE::INTERNAL::logImplementation::setHandler(logHandler* handler) {
 
 void YSE::INTERNAL::logImplementation::setLogfile(const char* path) {
   std::lock_guard<std::mutex> lock(sinkMutex);
+  // The new file opens with the next line bound for it (issue #1413); an
+  // empty path switches the file sink off.
   logFile.close();
-  logFileName = path;
-  logFile.open(path, std::ios::out | std::ios::app);
+  logFileOpenFailed = false;
+  logFileName = path != nullptr ? path : "";
+}
+
+void YSE::INTERNAL::logImplementation::closeLogfile() {
+  std::lock_guard<std::mutex> lock(sinkMutex);
+  closeLogfileLocked();
+}
+
+void YSE::INTERNAL::logImplementation::closeLogfileLocked() {
+  if (logFile.is_open()) {
+    logFile << "=== end of YSE log ===" << std::endl;
+    logFile.close();
+  }
+  logFileOpenFailed = false;
+}
+
+bool YSE::INTERNAL::logImplementation::ensureLogfileOpen() {
+  if (logFile.is_open()) return true;
+  if (logFileOpenFailed || logFileName.empty()) return false;
+  logFile.clear();
+  logFile.open(logFileName, std::ios::out | std::ios::app);
+  if (!logFile.is_open()) {
+    logFileOpenFailed = true;
+    return false;
+  }
   logFile << "=== start of YSE log ===" << std::endl;
+  return true;
 }
 
 const std::string& YSE::INTERNAL::logImplementation::getLogfile() {
@@ -340,7 +366,7 @@ void YSE::INTERNAL::logImplementation::logMessage(const std::string& message) {
     std::lock_guard<std::mutex> lock(sinkMutex);
     if (handler != nullptr) {
       handler->AddMessage(line);
-    } else {
+    } else if (ensureLogfileOpen()) {
       logFile << line << std::endl;
     }
   }
