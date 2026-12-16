@@ -141,7 +141,45 @@ RtMidiOut* YSE::MIDI::deviceManager::acquireMidiOutPort(unsigned int ID) {
   }
 }
 
-std::map<unsigned int, YSE::MIDI::deviceManager::outPort>::iterator
+bool YSE::MIDI::ApiHasVirtualPorts(RtMidi::Api api) {
+  return api == RtMidi::LINUX_ALSA || api == RtMidi::UNIX_JACK || api == RtMidi::MACOSX_CORE;
+}
+
+RtMidiOut* YSE::MIDI::deviceManager::acquireVirtualMidiOutPort(const std::string& name,
+                                                               M_VIRTUAL_PORT& result) {
+  result = VP_FAILED;
+  std::unique_ptr<RtMidiOut> port;
+  try {
+    // The client takes the port's name too, so the port is listed as
+    // "<name>:<name> ..." on ALSA rather than under RtMidi's default client.
+    port = std::make_unique<RtMidiOut>(RtMidi::UNSPECIFIED, name);
+  } catch (RtMidiError& error) {
+    MIDI::GenerateMidiError(error);
+    return nullptr;
+  }
+  // Windows MM only warns that it has no virtual ports, so ask the backend
+  // rather than wait for an error that never comes.
+  if (!ApiHasVirtualPorts(port->getCurrentApi())) {
+    result = VP_UNSUPPORTED;
+    return nullptr;
+  }
+  try {
+    port->openVirtualPort(name);
+  } catch (RtMidiError& error) {
+    MIDI::GenerateMidiError(error);
+    return nullptr;
+  }
+
+  const std::scoped_lock lock(mutex_);
+  outPort entry;
+  entry.port = std::move(port);
+  entry.references = 1;
+  auto [iter, ok] = midiOutPorts.emplace(nextVirtualKey--, std::move(entry));
+  result = VP_OPENED;
+  return iter->second.port.get();
+}
+
+YSE::MIDI::deviceManager::outPortMap::iterator
 YSE::MIDI::deviceManager::findOutPort(RtMidiOut* port) {
   // A linear walk: one entry per open device, and never on the audio thread.
   for (auto it = midiOutPorts.begin(); it != midiOutPorts.end(); ++it) {

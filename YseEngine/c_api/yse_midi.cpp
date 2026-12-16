@@ -31,6 +31,33 @@ namespace {
   inline YSE::midiOut* to_cpp(YseMidiOut* m) {
     return reinterpret_cast<YSE::midiOut*>(m);
   }
+  // Shared tail of yse_midi_{in,out}_open_virtual (#1411): the engine's
+  // outcome as a status, with the last error set on failure.
+  YseStatus virtual_status(const char* fn, YSE::MIDI::M_VIRTUAL_PORT result, const char* name) {
+    switch (result) {
+    case YSE::MIDI::VP_OPENED:
+      return YSE_OK;
+    case YSE::MIDI::VP_UNSUPPORTED:
+      yse_c::set_last_error(std::string(fn) + ": this MIDI backend has no virtual ports");
+      return YSE_ERR_UNSUPPORTED;
+    case YSE::MIDI::VP_FAILED:
+      break;
+    }
+    yse_c::set_last_error(std::string(fn) + ": the MIDI backend refused virtual port '" + name +
+                          "' (the log says why)");
+    return YSE_ERR_MIDI;
+  }
+
+  // Argument checks shared by both open_virtual calls; YSE_OK to go on.
+  YseStatus virtual_args(const char* fn, const void* handle, const char* name) {
+    if (handle == nullptr) return YSE_ERR_INVALID_HANDLE;
+    if (name == nullptr || name[0] == '\0') {
+      yse_c::set_last_error(std::string(fn) + ": name is NULL or empty");
+      return YSE_ERR_INVALID_ARGUMENT;
+    }
+    return YSE_OK;
+  }
+
   inline YSE::MIDI::M_CHANNEL ch(int channel) {
     if (channel < 0) channel = 0;
     if (channel > 15) channel = 15;
@@ -255,6 +282,20 @@ YSE_C_API void yse_midi_out_open(YseMidiOut* m, unsigned int port) {
   if (m) to_cpp(m)->create(port);
 }
 
+YSE_C_API YseStatus yse_midi_out_open_virtual(YseMidiOut* m, const char* name) {
+  static constexpr const char* fn = "yse_midi_out_open_virtual";
+  if (const YseStatus st = virtual_args(fn, m, name); st != YSE_OK) return st;
+  try {
+    return virtual_status(fn, to_cpp(m)->createVirtual(name), name);
+  } catch (const std::exception& e) {
+    yse_c::set_last_error(e.what());
+    return YSE_ERR_EXCEPTION;
+  } catch (...) {
+    yse_c::set_last_error("yse_midi_out_open_virtual: unknown C++ exception");
+    return YSE_ERR_EXCEPTION;
+  }
+}
+
 YSE_C_API void yse_midi_out_note_on(YseMidiOut* m, int channel, int pitch, int velocity) {
   if (m)
     to_cpp(m)->NoteOn(ch(channel), static_cast<unsigned char>(pitch),
@@ -335,6 +376,20 @@ YSE_C_API void yse_midi_in_destroy(YseMidiIn* m) {
 
 YSE_C_API void yse_midi_in_open(YseMidiIn* m, unsigned int port) {
   if (m) to_impl(m)->cpp.create(port);
+}
+
+YSE_C_API YseStatus yse_midi_in_open_virtual(YseMidiIn* m, const char* name) {
+  static constexpr const char* fn = "yse_midi_in_open_virtual";
+  if (const YseStatus st = virtual_args(fn, m, name); st != YSE_OK) return st;
+  try {
+    return virtual_status(fn, to_impl(m)->cpp.createVirtual(name), name);
+  } catch (const std::exception& e) {
+    yse_c::set_last_error(e.what());
+    return YSE_ERR_EXCEPTION;
+  } catch (...) {
+    yse_c::set_last_error("yse_midi_in_open_virtual: unknown C++ exception");
+    return YSE_ERR_EXCEPTION;
+  }
 }
 
 YSE_C_API void yse_midi_in_close(YseMidiIn* m) {
@@ -443,6 +498,11 @@ YSE_C_API YseMidiOut* yse_midi_out_create(void) {
 }
 YSE_C_API void yse_midi_out_destroy(YseMidiOut*) {}
 YSE_C_API void yse_midi_out_open(YseMidiOut*, unsigned int) {}
+YSE_C_API YseStatus yse_midi_out_open_virtual(YseMidiOut* m, const char*) {
+  if (m == nullptr) return YSE_ERR_INVALID_HANDLE;
+  yse_c::set_last_error("yse_midi_out_open_virtual: MIDI output is Windows/Linux only");
+  return YSE_ERR_UNSUPPORTED;
+}
 YSE_C_API void yse_midi_out_note_on(YseMidiOut*, int, int, int) {}
 YSE_C_API void yse_midi_out_note_off(YseMidiOut*, int, int, int) {}
 YSE_C_API void yse_midi_out_poly_pressure(YseMidiOut*, int, int, int) {}
@@ -466,6 +526,11 @@ YSE_C_API YseMidiIn* yse_midi_in_create(void) {
 }
 YSE_C_API void yse_midi_in_destroy(YseMidiIn*) {}
 YSE_C_API void yse_midi_in_open(YseMidiIn*, unsigned int) {}
+YSE_C_API YseStatus yse_midi_in_open_virtual(YseMidiIn* m, const char*) {
+  if (m == nullptr) return YSE_ERR_INVALID_HANDLE;
+  yse_c::set_last_error("yse_midi_in_open_virtual: MIDI input is Windows/Linux only");
+  return YSE_ERR_UNSUPPORTED;
+}
 YSE_C_API void yse_midi_in_close(YseMidiIn*) {}
 YSE_C_API int yse_midi_in_is_open(YseMidiIn*) {
   return 0;

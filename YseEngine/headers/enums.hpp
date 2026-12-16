@@ -465,6 +465,14 @@ namespace YSE {
       CH_15,
       CH_16,
     };
+
+    /** @brief What ``midiIn::createVirtual`` / ``midiOut::createVirtual``
+     *         did (issue #1411). */
+    enum M_VIRTUAL_PORT {
+      VP_OPENED, ///< The virtual port is open.
+      VP_UNSUPPORTED, ///< The MIDI backend has no virtual ports (Windows MM).
+      VP_FAILED, ///< The backend refused the port; the log says why.
+    };
   } // namespace MIDI
 } // namespace YSE
 

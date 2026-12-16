@@ -285,6 +285,42 @@ TEST_SUITE("midi") {
     if (wasRunning) sender.start();
   }
 
+  // ─── virtual output ports (issue #1411) ─────────────────────────────────────
+
+  TEST_CASE("midiOut: a virtual port is its own, held and closed like a device port (#1411)") {
+    REQUIRE(outPortsClosed());
+    {
+      YSE::midiOut a;
+      const YSE::MIDI::M_VIRTUAL_PORT result = a.createVirtual("yse-test-virtual-a");
+      if (result != YSE::MIDI::VP_OPENED) {
+        CHECK(a.rawPort() == nullptr);
+        CHECK(YSE::MIDI::DeviceManager().openMidiOutPortCount() == 0u);
+        MESSAGE("no virtual MIDI ports on this host");
+        return;
+      }
+      REQUIRE(a.rawPort() != nullptr);
+      CHECK(YSE::MIDI::DeviceManager().midiOutPortReferences(a.rawPort()) == 1u);
+
+      // The same name is still a port of its own: virtual ports are not shared.
+      YSE::midiOut b;
+      CHECK(b.createVirtual("yse-test-virtual-a") == YSE::MIDI::VP_OPENED);
+      CHECK(b.rawPort() != a.rawPort());
+      CHECK(YSE::MIDI::DeviceManager().openMidiOutPortCount() == 2u);
+
+      // A clip connected to it holds a reference, as on a device port.
+      YSE::MIDI::DeviceManager().retainMidiOutPort(a.rawPort());
+      CHECK(YSE::MIDI::DeviceManager().midiOutPortReferences(a.rawPort()) == 2u);
+      YSE::MIDI::DeviceManager().releaseMidiOutPort(a.rawPort());
+
+      // Moving to a port that does not exist gives the virtual one back.
+      b.create(9999);
+      CHECK(b.rawPort() == nullptr);
+      CHECK(TestHelpers::pacedUntil(
+          5000, [] { return YSE::MIDI::DeviceManager().openMidiOutPortCount() == 1u; }));
+    }
+    CHECK(outPortsClosed());
+  }
+
   // ─── concurrent access (issue #757) ─────────────────────────────────────────
 
   TEST_CASE("midi deviceManager: concurrent callers are safe (#757)") {
