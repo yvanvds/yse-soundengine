@@ -387,6 +387,9 @@ namespace YSE {
     // create().
     pathResolver* pendingResolver = nullptr;
     unsigned int pendingResolveTimeoutMs = 0;
+    // DSP::patcherInsert objects built on this patcher before create(), which
+    // hands the count to the graph it builds (issue #1409).
+    unsigned int pendingInserts = 0;
     friend class YSE::sound;
     // The insert adapter reaches through to pimpl to render the graph in place
     // (issue #167).

@@ -117,6 +117,19 @@ existing objects" to the value-command regime. Concretely:
   run after the value drain and before the DSP traversal, so every one of
   them already sees this block's params.
 
+- **No renderer ([#1409][gh-1409]):** the drain above only runs when a
+  block does, and a patcher no sound has mounted and no `patcherInsert` is
+  built on it renders none, so its plans never landed (and after 64 the
+  queue dropped them). `SetObjectParams` checks for a renderer under `mtx`
+  (`owner_` for the mount, a count of live `patcherInsert`s); with none,
+  it applies the plan at once instead of queueing it, after draining
+  whatever a former renderer left queued against the published graph, so
+  the newest edit is the one that stays. Nothing can be reading the
+  fields: `Mount`, `AttachInserts` and `DetachInsert` take `mtx`, so a
+  renderer cannot appear between the check and the stores, and the
+  acquire load of `owner_` orders the stores after a released sound's
+  last block.
+
 Why the dangling-`target` ABA cannot happen: the queue is drained in
 full at the top of *every* block, so a msg never survives past the first
 `Calculate` after its enqueue; a deleted object's free is gated on the
@@ -185,7 +198,8 @@ object; Max preserves connections, which this does too).
 
 ## Behavioral notes
 
-- Scalar params take effect at the top of the **next rendered block**;
+- Scalar params take effect at the top of the **next rendered block**, or
+  before `SetParams` returns on a patcher nothing renders ([#1409][gh-1409]);
   `GetParams`/`DumpJSON` reflect the new string immediately. Structural
   re-parses are visible immediately (`GetOutputs`/`GetInputs` query the
   fresh object through the same handle).
@@ -225,6 +239,7 @@ replaced/deleted `gReceive` instances.
 [gh-237]: https://github.com/yvanvds/yse-soundengine/issues/237
 [gh-935]: https://github.com/yvanvds/yse-soundengine/issues/935
 [gh-529]: https://github.com/yvanvds/yse-soundengine/issues/529
+[gh-1409]: https://github.com/yvanvds/yse-soundengine/issues/1409
 [doc-realtime]: ../../documentation/source/patcher/realtime.rst
 [doc-capi]: ../../documentation/source/patcher/c_api.rst
 [src-parameters]: ../../YseEngine/patcher/parameters.cpp

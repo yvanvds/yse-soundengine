@@ -263,8 +263,30 @@ patcherImplementation::patcherImplementation(int mainOutputs, YSE::patcher* head
 }
 
 bool patcherImplementation::Mount() {
+  // Under mtx (issue #1409): SetObjectParams writes a scalar plan straight
+  // into a patcher it finds without a renderer, under mtx. A mount between
+  // that check and those stores would let the sound's first block read the
+  // fields mid-write; taking the lock puts the stores before the mount, and so
+  // before anything the sound renders.
+  std::scoped_lock lk(mtx);
   Owner expected = Owner::HOST;
   return owner_.compare_exchange_strong(expected, Owner::SHARED, std::memory_order_acq_rel);
+}
+
+void patcherImplementation::AttachInserts(unsigned int count) {
+  std::scoped_lock lk(mtx);
+  inserts_ += count;
+}
+
+void patcherImplementation::DetachInsert() {
+  std::scoped_lock lk(mtx);
+  if (inserts_ > 0) --inserts_;
+}
+
+bool patcherImplementation::HasRendererUnlocked() const {
+  // HOST is the only state without a sound: SHARED has one mounted, and SOUND
+  // means the host's patcher is gone and the sound alone holds the graph.
+  return owner_.load(std::memory_order_acquire) != Owner::HOST || inserts_ != 0;
 }
 
 bool patcherImplementation::IsMounted() const {
@@ -1383,18 +1405,33 @@ void patcherImplementation::SetObjectParams(YSE::pHandle* handle, const std::str
     // parameter from it — the ones `args` left out included, which take their
     // defaults as they would on a rebuild (issue #935). The POD plan is
     // applied allocation-free by the audio thread at the top of the next
-    // block. The stored param string is updated eagerly, so GetParams/DumpJSON
+    // block, or at once when nothing renders the patcher (issue #1409). The
+    // stored param string is updated eagerly, so GetParams/DumpJSON
     // reflect the new args immediately and reload to the same live state.
     staged->SetParams(args);
     ParamMsg msg{};
     msg.target = object;
     const int count = object->BuildParamPlan(*staged, msg.ops, (int)kParamOpsCap);
     if (count == 0) return; // no parameters: only the stored string changes
+    if (count > 0 && !HasRendererUnlocked()) {
+      // Nothing can render this patcher (issue #1409): no sound has it
+      // mounted and no insert is built on it, so no block will come to drain
+      // a queued plan, and none can be reading the fields. Apply now, under
+      // mtx, which a renderer has to take to appear. Plans a renderer left
+      // queued go first, in order, so this edit is the one that stays; each
+      // is checked against the published graph the way a block checks it
+      // against its snapshot. A deleted target cannot have been freed: that
+      // takes two blocks after its retirement, and those would have drained
+      // its plan.
+      ApplyPendingParams(active_.load(std::memory_order_acquire));
+      ApplyParamOps(msg.ops, count);
+      return;
+    }
     if (count > 0 && object->ParamsAreControlSide()) {
       // No reader of these parameters needs the block boundary, so there is
       // nothing to wait for: apply now, under mtx (issue #941). The stores
-      // are atomic. This is also what lets the edit land on a patcher that
-      // is not rendering, where a queued plan would never drain (#1218).
+      // are atomic. This is also what lets the edit land on a mounted
+      // patcher whose sound is not playing (#1218).
       ApplyParamOps(msg.ops, count);
       return;
     }
@@ -1416,7 +1453,8 @@ void patcherImplementation::SetObjectParams(YSE::pHandle* handle, const std::str
 }
 
 void patcherImplementation::ApplyPendingParams(const GraphState* g) {
-  // Audio thread. Drain the whole queue every block so it can't grow
+  // Audio thread, or the control thread under mtx when nothing renders the
+  // patcher (issue #1409). Drain the whole queue every block so it can't grow
   // unbounded. A plan is applied only when its target is still in the pinned
   // snapshot: a replaced/deleted object is simply absent and the plan is
   // dropped. The pointer is compared, never dereferenced, and a retired

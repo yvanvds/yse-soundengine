@@ -37,6 +37,12 @@ void patcher::create(int mainOutputs) {
       pimpl->SetPathResolver(pendingResolver, pendingResolveTimeoutMs);
       pendingResolver = nullptr;
     }
+    // Inserts built before the graph existed render it once it does (issue
+    // #1409).
+    if (pendingInserts != 0) {
+      pimpl->AttachInserts(pendingInserts);
+      pendingInserts = 0;
+    }
   } else {
     INTERNAL::LogImpl().emit(E_ERROR, "Patcher could not be Created.");
   }

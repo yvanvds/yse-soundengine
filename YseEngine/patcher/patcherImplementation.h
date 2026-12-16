@@ -396,7 +396,9 @@ namespace YSE {
       // and written apart, let an interleaving leave it to neither side.
       //
       // Mount(): a sound takes the graph. False when a sound already owns it
-      // (one patcher per sound, issue #287). Control thread.
+      // (one patcher per sound, issue #287). Control thread. Takes mtx, so a
+      // mount is ordered against SetObjectParams's check for a renderer
+      // (issue #1409).
       bool Mount();
       // True between Mount() and ReleaseFromSound(). Acquire: once it reads
       // false the sound side's last touch of the graph happened before.
@@ -408,6 +410,15 @@ namespace YSE {
       // graph. True when the host has already let go, and the caller deletes
       // it; false when the host still owns it. Slow pool.
       bool ReleaseFromSound();
+
+      // The other renderer (issue #1409): a DSP::patcherInsert built on this
+      // patcher counts from its construction to its destruction, whether it
+      // is attached to a sound or channel yet or not. AttachInserts adds
+      // `count` (a patcher::create hands over the inserts built before it),
+      // DetachInsert takes one away. Control thread; both take mtx, which
+      // orders them against SetObjectParams's check for a renderer.
+      void AttachInserts(unsigned int count);
+      void DetachInsert();
 
       // patcherImplementations constructed and not yet destroyed, process wide.
       // Diagnostics / tests only (issue #1359): a leaked graph shows up here.
@@ -518,6 +529,9 @@ namespace YSE {
       // patcher is gone and the sound will delete the graph.
       enum class Owner : std::uint8_t { HOST, SHARED, SOUND };
       std::atomic<Owner> owner_{Owner::HOST};
+      // Live DSP::patcherInsert objects built on this patcher (issue #1409).
+      // Guarded by mtx; see AttachInserts and HasRendererUnlocked.
+      unsigned int inserts_ = 0;
 
       // Kinds of deferred value message carried on the SPSC command queue
       // (issue #225). One per PassBang / PassData overload.
@@ -586,14 +600,26 @@ namespace YSE {
 
       // Audio thread, top of Calculate (before the value drain): apply every
       // queued scalar plan whose target is still in the pinned snapshot.
-      // Plain/atomic stores only — no allocation, no locks.
+      // Plain/atomic stores only — no allocation, no locks. Also called by
+      // SetObjectParams on the control thread, under mtx, when the patcher
+      // has no renderer (issue #1409), to land what a renderer left queued.
       void ApplyPendingParams(const GraphState* g);
 
-      // The stores of one scalar plan. Called by ApplyPendingParams on the
-      // audio thread, and by SetObjectParams on the control thread for an
-      // object whose parameters are control-side (issue #941). No allocation,
-      // no locks.
+      // The stores of one scalar plan. Called by ApplyPendingParams, and by
+      // SetObjectParams on the control thread for an object whose parameters
+      // are control-side (issue #941) or a patcher with no renderer (issue
+      // #1409). No allocation, no locks.
       static void ApplyParamOps(const ParamOp* ops, int count);
+
+      // Whether anything can render this patcher (issue #1409): a sound has
+      // mounted it, or a DSP::patcherInsert is built on it. While neither
+      // holds, no Calculate can run, so SetObjectParams writes a scalar plan
+      // into the object at once instead of queueing it for a block that would
+      // never come. Caller holds mtx, which Mount, AttachInserts and
+      // DetachInsert take: a renderer cannot appear between this check and
+      // the stores that follow it. The acquire load of owner_ also orders the
+      // stores after a sound's last block, which ReleaseFromSound follows.
+      bool HasRendererUnlocked() const;
 
       // Structural re-parse: build a replacement object with the new params
       // off the live path, transfer identity (storage ID, GUI properties, the

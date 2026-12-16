@@ -648,6 +648,9 @@ TEST_SUITE("patcher") {
     // which is also what makes the placed nodes survive the resize.
     MultiSink weights;
     patcherImplementation p(1, nullptr);
+    // Running: a sound has it. One nothing renders takes the plan at once
+    // (issue #1409).
+    REQUIRE(p.Mount());
     YSE::pHandle* field = p.CreateObject(YSE::OBJ::G_NODES, "3");
     REQUIRE(field != nullptr);
 

@@ -402,6 +402,9 @@ TEST_SUITE("patcher") {
     // consequences a patch cares about.
     MultiSink sink;
     patcherImplementation p(1, nullptr);
+    // Running: a sound has it. One nothing renders takes the plan at once
+    // (issue #1409).
+    REQUIRE(p.Mount());
     YSE::pHandle* dial = p.CreateObject(YSE::OBJ::G_DIAL, "0 100");
     REQUIRE(dial != nullptr);
 

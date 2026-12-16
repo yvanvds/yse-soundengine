@@ -145,7 +145,8 @@ happens depends on the object's parameters:
      - A new object of the same type is built with the new arguments and
        swapped in for the old one.
    * - When it takes effect
-     - At the start of the next audio block the patcher renders.
+     - At the start of the next audio block the patcher renders, or
+       immediately if nothing renders the patcher.
      - Immediately. ``GetInputs()`` and ``GetOutputs()`` already report the
        new pin counts when the call returns.
    * - Internal state
@@ -186,12 +187,18 @@ Some rules to keep in mind:
   safely for a pin that no longer exists.
 - **In-place updates travel in a queue** that the audio thread empties once
   per block. It holds 64 updates. If more arrive before the next block, for
-  example because the patcher is not attached to anything yet, the extra ones
+  example because the sound playing the patcher is stopped, the extra ones
   are dropped with a log line while ``GetParams()`` already reports them.
   Changing a value on every GUI frame is well within this limit. The
   subpatcher boundary objects (``.inlet``, ``.outlet``, ``~inlet``,
   ``~outlet``) skip the queue: their index changes before the call returns
   (see :doc:`subpatchers`).
+- **A patcher that nothing renders skips the queue too.** While no sound has
+  the patcher and no ``DSP::patcherInsert`` is built on it, no block can come,
+  so ``SetParams`` writes the new values into the object before it returns.
+  An editor's patch that only runs control objects sees the edit at once.
+  Building a ``patcherInsert`` counts as rendering from its construction to
+  its destruction, whether or not it is attached yet.
 
 ``SetParams`` changes an object's *creation arguments*. To change a value
 the object also accepts on an inlet, such as the frequency of ``~sine``,

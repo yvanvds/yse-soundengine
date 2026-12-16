@@ -4,7 +4,26 @@
 
 using namespace YSE::DSP;
 
-patcherInsert::patcherInsert(YSE::patcher& p) : patch(&p) {}
+patcherInsert::patcherInsert(YSE::patcher& p) : patch(&p) {
+  // Count as a renderer from now on (issue #1409), so a live SetParams queues
+  // its numbers for this insert's blocks rather than writing them into objects
+  // a block may be reading. A patcher not created yet keeps the count until
+  // create() hands it to the graph it builds.
+  if (p.pimpl != nullptr) {
+    p.pimpl->AttachInserts(1);
+  } else {
+    ++p.pendingInserts;
+  }
+}
+
+patcherInsert::~patcherInsert() {
+  if (patch == nullptr) return;
+  if (patch->pimpl != nullptr) {
+    patch->pimpl->DetachInsert();
+  } else if (patch->pendingInserts > 0) {
+    --patch->pendingInserts;
+  }
+}
 
 void patcherInsert::create() {
   // Nothing to allocate here: the wrapped patcher already owns its graph and

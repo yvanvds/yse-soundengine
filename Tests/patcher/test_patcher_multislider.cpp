@@ -513,6 +513,9 @@ TEST_SUITE("patcher") {
     // makes the values survive the resize.
     MultiSink sink;
     patcherImplementation p(1, nullptr);
+    // Running: a sound has it. One nothing renders takes the plan at once
+    // (issue #1409).
+    REQUIRE(p.Mount());
     YSE::pHandle* bank = p.CreateObject(YSE::OBJ::G_MULTISLIDER, "4 0 127");
     REQUIRE(bank != nullptr);
 

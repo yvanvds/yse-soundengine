@@ -292,8 +292,10 @@ namespace YSE {
       // not rendering. The timer-driven `.metro` and `.clocker` answer true as
       // well (issue #1218): every reader of their intervals loads the atomic per
       // use on whichever thread it runs, so a store landing mid-block is as good
-      // as one at the block boundary, and a patcher that never renders would
-      // otherwise keep them on the old interval for good. An object that
+      // as one at the block boundary, and a mounted patcher whose sound is not
+      // playing would otherwise keep them on the old interval until it plays.
+      // (A patcher with no renderer at all applies every object's plan at
+      // once, control-side or not: issue #1409.) An object that
       // answers true must register only atomic scalars, because the write
       // happens while the object is published, and must not need a plan's
       // stores to land together at a block boundary.
