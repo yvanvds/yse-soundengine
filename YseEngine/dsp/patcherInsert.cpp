@@ -5,10 +5,11 @@
 using namespace YSE::DSP;
 
 patcherInsert::patcherInsert(YSE::patcher& p) : patch(&p) {
-  // Count as a renderer from now on (issue #1409), so a live SetParams queues
-  // its numbers for this insert's blocks rather than writing them into objects
-  // a block may be reading. A patcher not created yet keeps the count until
-  // create() hands it to the graph it builds.
+  // Count as a renderer from now on (issue #1409), so a live SetParams goes
+  // through the render claim, and queues its numbers for this insert's blocks
+  // once the first of them has started a run (issue #1414) rather than write
+  // them into objects a block may be reading. A patcher not created yet keeps
+  // the count until create() hands it to the graph it builds.
   if (p.pimpl != nullptr) {
     p.pimpl->AttachInserts(1);
   } else {

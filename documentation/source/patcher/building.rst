@@ -162,8 +162,8 @@ happens depends on the object's parameters:
      - A new object of the same type is built with the new arguments and
        swapped in for the old one.
    * - When it takes effect
-     - At the start of the next audio block the patcher renders, or
-       immediately if nothing renders the patcher.
+     - At the start of the next audio block while the patcher plays, or
+       immediately while it does not.
      - Immediately. ``GetInputs()`` and ``GetOutputs()`` already report the
        new pin counts when the call returns.
    * - Internal state
@@ -202,20 +202,24 @@ Some rules to keep in mind:
   pins than before. Read ``GetOutputs()`` and ``GetInputs()`` again rather
   than reusing numbers from before the call. The edge queries below answer
   safely for a pin that no longer exists.
-- **In-place updates travel in a queue** that the audio thread empties once
-  per block. It holds 64 updates. If more arrive before the next block, for
-  example because the sound playing the patcher is stopped, the extra ones
-  are dropped with a log line while ``GetParams()`` already reports them.
-  Changing a value on every GUI frame is well within this limit. The
-  subpatcher boundary objects (``.inlet``, ``.outlet``, ``~inlet``,
-  ``~outlet``) skip the queue: their index changes before the call returns
-  (see :doc:`subpatchers`).
-- **A patcher that nothing renders skips the queue too.** While no sound has
-  the patcher and no ``DSP::patcherInsert`` is built on it, no block can come,
-  so ``SetParams`` writes the new values into the object before it returns.
-  An editor's patch that only runs control objects sees the edit at once.
-  Building a ``patcherInsert`` counts as rendering from its construction to
-  its destruction, whether or not it is attached yet.
+- **In-place updates travel in a queue** while the patcher plays, and the
+  audio thread empties it once per block. It holds 64 updates. If more
+  arrive before the next block, for example because the host of a
+  ``DSP::patcherInsert`` built on the patcher stopped processing it, the
+  extra ones are dropped with a log line while ``GetParams()`` already
+  reports them. Changing a value on every GUI frame is well within this
+  limit. The subpatcher boundary objects (``.inlet``, ``.outlet``,
+  ``~inlet``, ``~outlet``) skip the queue: their index changes before the
+  call returns (see :doc:`subpatchers`).
+- **A patcher that is not playing skips the queue too.** While no sound has
+  the patcher and no ``DSP::patcherInsert`` is built on it, or the sound
+  that has it is stopped, paused or virtual, ``SetParams`` writes the new
+  values into the object before it returns. An editor's patch that only runs
+  control objects sees the edit at once, and so does a ``SetIntData`` sent
+  right after it. Once the sound plays again, edits wait for its next block.
+  A ``patcherInsert`` skips the queue until it processes its first block.
+  From then on its edits wait for its next block, even after its host has
+  stopped processing it, which the insert cannot tell.
 
 ``SetParams`` changes an object's *creation arguments*. To change a value
 the object also accepts on an inlet, such as the frequency of ``~sine``,

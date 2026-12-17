@@ -107,6 +107,15 @@ namespace YSE {
       // See the definition for the host/graph channel-count contract.
       void ProcessAsInsert(MULTICHANNELBUFFER& io);
 
+      // The renderer that calls Calculate did not render this block (issue
+      // #1414): its sound is stopped, paused or virtual. Ends the render run
+      // the blocks before it held, so a live SetParams writes its numbers at
+      // once again instead of queueing them for a block that may never come;
+      // what the run left queued lands here first. Audio thread, the
+      // renderer's own: no lock, no allocation, no wait. A no-op outside a
+      // run, so a stopped sound calls it every block.
+      void EndRun();
+
       // The patcher's DSP switch (issue #1043): `start` / `stop` on a ~dac,
       // ~adc, ~ezdac or ~ezadc. While it is off, Calculate still delivers
       // messages, polls and deferred work but renders no signal object, and
@@ -154,10 +163,12 @@ namespace YSE {
       void Clear();
 
       // Live SetParams re-parse on an object this patcher owns (issue #234).
-      // Never mutates a published object: scalar params are pre-parsed into a
-      // ParamMsg and applied by the audio thread at the top of the next block;
-      // pin-count / string re-parses build a replacement object off the live
-      // path and publish it with the usual GraphState swap. Control thread.
+      // Never mutates an object a block may be reading: scalar params are
+      // pre-parsed into a ParamMsg and applied by the audio thread at the top
+      // of the next block while a renderer is in a run, and at once otherwise
+      // (issues #1409, #1414); pin-count / string re-parses build a
+      // replacement object off the live path and publish it with the usual
+      // GraphState swap. Control thread.
       void SetObjectParams(YSE::pHandle* handle, const std::string& args);
 
       // Both refuse, with a log and without publishing, a null handle or one
@@ -400,7 +411,8 @@ namespace YSE {
       // Mount(): a sound takes the graph. False when a sound already owns it
       // (one patcher per sound, issue #287). Control thread. Takes mtx, so a
       // mount is ordered against SetObjectParams's check for a renderer
-      // (issue #1409).
+      // (issue #1409). The sound starts outside a render run (issue #1414):
+      // until it plays, a live SetParams lands at once.
       bool Mount();
       // True between Mount() and ReleaseFromSound(). Acquire: once it reads
       // false the sound side's last touch of the graph happened before.
@@ -418,7 +430,8 @@ namespace YSE {
       // is attached to a sound or channel yet or not. AttachInserts adds
       // `count` (a patcher::create hands over the inserts built before it),
       // DetachInsert takes one away. Control thread; both take mtx, which
-      // orders them against SetObjectParams's check for a renderer.
+      // orders them against SetObjectParams's check for a renderer. An
+      // insert's run starts at the first block it processes (issue #1414).
       void AttachInserts(unsigned int count);
       void DetachInsert();
 
@@ -535,6 +548,45 @@ namespace YSE {
       // Guarded by mtx; see AttachInserts and HasRendererUnlocked.
       unsigned int inserts_ = 0;
 
+      // The render claim (issue #1414): who may touch the objects' parameter
+      // fields right now, the renderer's blocks or a control thread's
+      // SetParams. A renderer (a sound, or a DSP::patcherInsert) is in a *run*
+      // from the first block it renders to the first it does not render (the
+      // sound is stopped, paused or virtual), and holds kClaimRun for all of
+      // it, between blocks too: a block can start at any moment of a run, so
+      // a control thread may not write then, and queues instead. Outside a
+      // run, SetObjectParams takes kClaimControl for the few stores of a plan
+      // and writes them at once. A block that finds kClaimControl does not
+      // wait for it: it renders silence and tries again next block, which
+      // can only happen at the very start of a run. kClaimPending, beside
+      // kClaimRun, marks a plan queued during the run: EnterRun clears it
+      // before the block's drain, and EndRun drains once more for it, so a
+      // plan queued as the run ends still lands before the claim is free.
+      //
+      //   renderer: FREE -> RUN (EnterRun), RUN -> FREE (EndRun), clears PENDING
+      //   control:  FREE -> CONTROL -> FREE, RUN -> RUN|PENDING (under mtx)
+      //
+      // Mount and AttachInserts reset it to FREE when the patcher had no
+      // renderer (LeaveStaleRunUnlocked), so a renderer that went away mid-run
+      // (a sound deleted while playing, an insert) does not leave the next
+      // one in a run it never started.
+      static constexpr std::uint8_t kClaimFree = 0;
+      static constexpr std::uint8_t kClaimControl = 1;
+      static constexpr std::uint8_t kClaimRun = 2;
+      static constexpr std::uint8_t kClaimPending = 4;
+      std::atomic<std::uint8_t> claim_{kClaimFree};
+
+      // Control thread, under mtx, when a renderer appears on a patcher that
+      // had none (Mount, AttachInserts): land what a run the last renderer
+      // left behind still has queued, and free the claim.
+      void LeaveStaleRunUnlocked();
+
+      // Audio thread, at the top of a block, before anything in it reads an
+      // object. True when the renderer is (now) in a run and may render;
+      // false when a control thread is writing a plan, and the block must
+      // render nothing. Never waits.
+      bool EnterRun();
+
       // Kinds of deferred value message carried on the SPSC command queue
       // (issue #225). One per PassBang / PassData overload.
       enum class ValueKind : std::uint8_t { Bang, Int, Float, List };
@@ -603,15 +655,25 @@ namespace YSE {
       // Audio thread, top of Calculate (before the value drain): apply every
       // queued scalar plan whose target is still in the pinned snapshot.
       // Plain/atomic stores only — no allocation, no locks. Also called by
-      // SetObjectParams on the control thread, under mtx, when the patcher
-      // has no renderer (issue #1409), to land what a renderer left queued.
+      // EndRun on the audio thread as a run ends, and by SetObjectParams on
+      // the control thread, under mtx, when the patcher has no renderer
+      // (issue #1409) or holds the claim outside a run (issue #1414), to land
+      // what a renderer left queued.
       void ApplyPendingParams(const GraphState* g);
 
       // The stores of one scalar plan. Called by ApplyPendingParams, and by
       // SetObjectParams on the control thread for an object whose parameters
-      // are control-side (issue #941) or a patcher with no renderer (issue
-      // #1409). No allocation, no locks.
+      // are control-side (issue #941), a patcher with no renderer (issue
+      // #1409) or one whose renderer is not in a run (issue #1414). No
+      // allocation, no locks.
       static void ApplyParamOps(const ParamOp* ops, int count);
+
+      // The control thread's side of the render claim (issue #1414), for a
+      // patcher that has a renderer. Caller holds mtx. Outside a run, take
+      // the claim, land what a run left queued and then `msg`, and give the
+      // claim back; in a run, queue `msg` for the next block and mark it
+      // pending. Logs and drops `msg` when the queue is full.
+      void ApplyOrQueueParams(ParamMsg& msg);
 
       // Whether anything can render this patcher (issue #1409): a sound has
       // mounted it, or a DSP::patcherInsert is built on it. While neither

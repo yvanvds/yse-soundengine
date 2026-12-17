@@ -1143,6 +1143,111 @@ TEST_SUITE("capilowcov") {
     }
   }
 
+  TEST_CASE("c-api patcher: set_params on a mounted patch lands at once while its sound is "
+            "silent (#1414)") {
+    // #1409 landed an edit at once only on a patch no sound has. A sound that
+    // has the patch and is not playing renders no block either, so there the
+    // edit still waited: the object kept its old arguments while get_params
+    // reported the new ones, a set_int computed with the old ones, and past 64
+    // edits the queue dropped them. The sound now ends its patcher's render
+    // run on the first block it does not render. Each row is edited mounted
+    // and never played, playing, stopped, playing again and paused.
+    if (!capilowcov::ensureOffline()) return; // engine unavailable → skip
+    struct Row {
+      const char* type;
+      const char* args;
+      const char* edited;
+      int input;
+      float before;
+      float after;
+    };
+    const Row rows[] = {
+        {".+", "5", "100", 1, 6.f, 101.f},
+        {".clip", "0 10", "0 2", 7, 7.f, 2.f},
+    };
+    // What the object sends for `input`, as a number; NAN when it sent nothing.
+    auto sendThrough = [](YsePHandle* object, SendLog& log, int input) {
+      yse_phandle_set_int(object, 0, input);
+      const std::vector<SendMsg> got = log.take();
+      if (got.size() != 1u) return NAN;
+      return got[0].kind == YSE_OUT_FLOAT ? got[0].f : static_cast<float>(got[0].i);
+    };
+    // Playing: an edit waits for the next block, and that block lands it.
+    auto deferred = [&](YsePHandle* object, SendLog& log, const Row& row, const char* args,
+                        float was, float now) {
+      yse_phandle_set_params(object, args);
+      CHECK(sendThrough(object, log, row.input) == doctest::Approx(was));
+      float landed = NAN;
+      for (int i = 0; i < 200; ++i) {
+        capilowcov::pump(1);
+        landed = sendThrough(object, log, row.input);
+        if (landed == now) break;
+      }
+      CHECK(landed == doctest::Approx(now));
+    };
+
+    for (const Row& row : rows) {
+      CAPTURE(row.type);
+      SendLog log;
+      YsePatcher* p = yse_patcher_create();
+      REQUIRE(p != nullptr);
+      REQUIRE(yse_patcher_init(p, 1) == YSE_OK);
+      REQUIRE(yse_patcher_set_send_callback(p, &SendLog::record, &log) == YSE_OK);
+      YsePHandle* object = yse_patcher_create_object(p, row.type, row.args);
+      YsePHandle* send = yse_patcher_create_object(p, ".s", "out");
+      REQUIRE(object != nullptr);
+      REQUIRE(send != nullptr);
+      yse_patcher_connect(p, object, 0, send, 0);
+
+      // Mounted, never played (the issue's repro): at once.
+      YseSound* s = yse_sound_create();
+      REQUIRE(s != nullptr);
+      REQUIRE(yse_sound_load_patcher(s, p, yse_channel_master(), 0.f) == YSE_OK);
+      capilowcov::pump(5);
+      REQUIRE(yse_patcher_is_mounted(p) != 0);
+      CHECK(sendThrough(object, log, row.input) == doctest::Approx(row.before));
+      yse_phandle_set_params(object, row.edited);
+      char params[64] = {};
+      (void)yse_phandle_get_params(object, params, sizeof(params));
+      CHECK(std::string(params) == row.edited);
+      CHECK(sendThrough(object, log, row.input) == doctest::Approx(row.after));
+
+      // Playing: the edit waits for the next block.
+      yse_sound_play(s);
+      capilowcov::pump(5);
+      deferred(object, log, row, row.args, row.after, row.before);
+
+      // Stopped: at once again, every edit, past the queue's 64.
+      yse_sound_stop(s);
+      for (int i = 0; i < 200 && yse_sound_is_stopped(s) == 0; ++i)
+        capilowcov::pump(1);
+      capilowcov::pump(2);
+      REQUIRE(yse_sound_is_stopped(s) != 0);
+      for (int i = 0; i < 100; ++i) {
+        yse_phandle_set_params(object, i % 2 == 0 ? row.edited : row.args);
+        CHECK(sendThrough(object, log, row.input) ==
+              doctest::Approx(i % 2 == 0 ? row.after : row.before));
+      }
+
+      // Playing again: waits again. Then paused: at once again.
+      yse_sound_play(s);
+      capilowcov::pump(5);
+      deferred(object, log, row, row.edited, row.before, row.after);
+      yse_sound_pause(s);
+      for (int i = 0; i < 200 && yse_sound_is_paused(s) == 0; ++i)
+        capilowcov::pump(1);
+      capilowcov::pump(2);
+      REQUIRE(yse_sound_is_paused(s) != 0);
+      yse_phandle_set_params(object, row.args);
+      CHECK(sendThrough(object, log, row.input) == doctest::Approx(row.before));
+
+      yse_sound_destroy(s);
+      for (int i = 0; i < 500 && yse_patcher_is_mounted(p) != 0; ++i)
+        capilowcov::pump(1);
+      yse_patcher_destroy(p);
+    }
+  }
+
   // ─── who deletes a mounted patch (issue #1359) ─────────────────────────────
 
   TEST_CASE("patcher ownership: exactly one side deletes the graph (#1359)") {

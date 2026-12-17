@@ -269,13 +269,27 @@ bool patcherImplementation::Mount() {
   // fields mid-write; taking the lock puts the stores before the mount, and so
   // before anything the sound renders.
   std::scoped_lock lk(mtx);
+  // A sound starts outside a render run (issue #1414).
+  if (!HasRendererUnlocked()) LeaveStaleRunUnlocked();
   Owner expected = Owner::HOST;
   return owner_.compare_exchange_strong(expected, Owner::SHARED, std::memory_order_acq_rel);
 }
 
 void patcherImplementation::AttachInserts(unsigned int count) {
   std::scoped_lock lk(mtx);
+  // As in Mount (issue #1414): an insert starts outside a run.
+  if (!HasRendererUnlocked()) LeaveStaleRunUnlocked();
   inserts_ += count;
+}
+
+void patcherImplementation::LeaveStaleRunUnlocked() {
+  // Nothing renders the patcher (the caller checked, under mtx), so the claim
+  // can only be a run a renderer left behind when it went away mid-run: a
+  // sound deleted while playing, an insert. Nothing is reading the fields, as
+  // in SetObjectParams's no-renderer path, so land what that run left queued
+  // and free the claim: free means nothing waits in the queue.
+  ApplyPendingParams(active_.load(std::memory_order_acquire));
+  claim_.store(kClaimFree, std::memory_order_release);
 }
 
 void patcherImplementation::DetachInsert() {
@@ -287,6 +301,52 @@ bool patcherImplementation::HasRendererUnlocked() const {
   // HOST is the only state without a sound: SHARED has one mounted, and SOUND
   // means the host's patcher is gone and the sound alone holds the graph.
   return owner_.load(std::memory_order_acquire) != Owner::HOST || inserts_ != 0;
+}
+
+bool patcherImplementation::EnterRun() {
+  // Audio thread (issue #1414). Only the renderer sets kClaimRun and only it
+  // takes it away, so once in a run this is one relaxed load per block.
+  std::uint8_t claim = claim_.load(std::memory_order_relaxed);
+  if ((claim & kClaimRun) != 0) {
+    // A plan was queued during the run. Clear the mark before this block's
+    // drain, acquiring the control thread's release of it, so the drain sees
+    // every plan whose mark it clears. A plan marked after this is EndRun's.
+    if ((claim & kClaimPending) != 0) {
+      claim_.fetch_and(static_cast<std::uint8_t>(~kClaimPending), std::memory_order_acquire);
+    }
+    return true;
+  }
+  // The run starts here, unless a control thread holds the claim. Acquire:
+  // the stores of a plan written outside the run come before this block.
+  std::uint8_t expected = kClaimFree;
+  return claim_.compare_exchange_strong(expected, kClaimRun, std::memory_order_acquire,
+                                        std::memory_order_relaxed);
+}
+
+void patcherImplementation::EndRun() {
+  // Audio thread, the renderer's (issue #1414). Outside a run there is
+  // nothing to end, and a control thread's kClaimControl is not ours to free.
+  std::uint8_t claim = claim_.load(std::memory_order_relaxed);
+  if ((claim & kClaimRun) == 0) return;
+  for (;;) {
+    if ((claim & kClaimPending) != 0) {
+      // A plan queued since the last block's drain: land it now, at this
+      // block boundary, rather than leave it for a run that may not come.
+      // The published graph needs no pin here: a graph is freed two blocks
+      // after its retirement, and no block runs while this renderer is here.
+      claim_.fetch_and(static_cast<std::uint8_t>(~kClaimPending), std::memory_order_acquire);
+      ApplyPendingParams(active_.load(std::memory_order_acquire));
+    }
+    // Release: every read of the run's blocks, and the stores of the drain
+    // above, come before a control thread's next write. A control thread
+    // that marks a new plan pending first makes this fail, and the loop
+    // drains it too: each pass needs a SetParams to land in between.
+    claim = kClaimRun;
+    if (claim_.compare_exchange_strong(claim, kClaimFree, std::memory_order_release,
+                                       std::memory_order_relaxed)) {
+      return;
+    }
+  }
 }
 
 bool patcherImplementation::IsMounted() const {
@@ -449,6 +509,18 @@ void patcherImplementation::Calculate(YSE::THREAD thread) {
   // works a bit different in case of patchers!
   // only called by the main patcher to generate output.
   //
+  // The render claim first (issue #1414), before anything below reads an
+  // object. A control thread writing a SetParams plan into a patcher outside
+  // a run holds it for a few stores; the block does not wait for them. It
+  // renders silence, touches nothing else (no counter, no pin), and the next
+  // block tries again. Only the first block of a run can meet this.
+  if (!EnterRun()) {
+    for (unsigned int i = 0; i < output.size(); i++) {
+      output[i] = 0;
+    }
+    return;
+  }
+
   // No mutex here (issue #226): the topology is read through one atomic load
   // of the published GraphState, pinned for the whole block so every send and
   // readiness query the traversal makes resolves against a coherent snapshot.
@@ -644,6 +716,11 @@ void patcherImplementation::ProcessAsInsert(MULTICHANNELBUFFER& io) {
   //   - Output: only the channels the graph produces are written back
   //             (min(io.size(), output.size())). Host channels beyond the
   //             graph's output count pass through unchanged (dry).
+  //
+  // The render claim before the ~adc objects are touched (issue #1414): a
+  // block that meets a control thread's SetParams leaves `io` dry and starts
+  // its run next block. Calculate below finds the run already held.
+  if (!EnterRun()) return;
   const GraphState* g = active_.load(std::memory_order_acquire);
   if (g != nullptr) {
     const unsigned int hostChannels = static_cast<unsigned int>(io.size());
@@ -1418,8 +1495,9 @@ void patcherImplementation::SetObjectParams(YSE::pHandle* handle, const std::str
     // parameter from it — the ones `args` left out included, which take their
     // defaults as they would on a rebuild (issue #935). The POD plan is
     // applied allocation-free by the audio thread at the top of the next
-    // block, or at once when nothing renders the patcher (issue #1409). The
-    // stored param string is updated eagerly, so GetParams/DumpJSON
+    // block while a renderer is in a run, and at once when nothing renders
+    // the patcher (issue #1409) or its renderer is not in a run (issue
+    // #1414). The stored param string is updated eagerly, so GetParams/DumpJSON
     // reflect the new args immediately and reload to the same live state.
     staged->SetParams(args);
     ParamMsg msg{};
@@ -1443,20 +1521,14 @@ void patcherImplementation::SetObjectParams(YSE::pHandle* handle, const std::str
     if (count > 0 && object->ParamsAreControlSide()) {
       // No reader of these parameters needs the block boundary, so there is
       // nothing to wait for: apply now, under mtx (issue #941). The stores
-      // are atomic. This is also what lets the edit land on a mounted
-      // patcher whose sound is not playing (#1218).
+      // are atomic, and they land during a run as well (#1218).
       ApplyParamOps(msg.ops, count);
       return;
     }
     if (count > 0) {
+      // A renderer exists: whether it is in a run decides (issue #1414).
       msg.count = count;
-      if (!paramQueue_.try_push(msg)) {
-        // Backpressure: never block or allocate — drop and log, like the
-        // value queue. The queue drains every block, so sustained loss means
-        // the audio thread is stalled.
-        INTERNAL::LogImpl().emit(E_ERROR, "Patcher: param queue full; dropped SetParams for " +
-                                              std::string(object->Type()));
-      }
+      ApplyOrQueueParams(msg);
       return;
     }
     // count < 0: the plan overflowed the inline cap. Fall through to the
@@ -1465,9 +1537,57 @@ void patcherImplementation::SetObjectParams(YSE::pHandle* handle, const std::str
   ReplaceObjectUnlocked(handle, args);
 }
 
+void patcherImplementation::ApplyOrQueueParams(ParamMsg& msg) {
+  // Control thread, under mtx (issue #1414). kClaimControl is only ever taken
+  // here, so this thread never finds it; the claim is free or in a run.
+  bool queued = false;
+  std::uint8_t claim = claim_.load(std::memory_order_acquire);
+  for (;;) {
+    if ((claim & kClaimRun) != 0) {
+      // In a run: a block can start at any moment, so the plan waits for one.
+      if (!queued) {
+        if (!paramQueue_.try_push(msg)) {
+          // Backpressure: never block or allocate — drop and log, like the
+          // value queue. The queue drains every block, so sustained loss
+          // means the audio thread is stalled.
+          INTERNAL::LogImpl().emit(E_ERROR, "Patcher: param queue full; dropped SetParams for " +
+                                                std::string(msg.target->Type()));
+          return;
+        }
+        queued = true;
+      }
+      // Mark it, so a run that ends before its next block lands it in EndRun.
+      // Release: the push comes before the renderer's acquire of the mark.
+      // Fails only when the run ended since the load, and then the plan is
+      // landed below instead.
+      if (claim_.compare_exchange_strong(claim, static_cast<std::uint8_t>(claim | kClaimPending),
+                                         std::memory_order_acq_rel, std::memory_order_acquire)) {
+        return;
+      }
+      continue;
+    }
+    // Outside a run: take the claim for the stores. A block starting now
+    // finds it and renders silence instead of reading the fields mid-write.
+    // Acquire: the reads of the run that ended (EndRun's release) come first.
+    if (claim_.compare_exchange_strong(claim, kClaimControl, std::memory_order_acquire,
+                                       std::memory_order_acquire)) {
+      // Plans a run left queued first, in order, so this edit is the one that
+      // stays; ours is among them when it was queued above. Checked against
+      // the published graph as a block checks against its snapshot, and as
+      // in the no-renderer path a deleted target cannot have been freed.
+      ApplyPendingParams(active_.load(std::memory_order_acquire));
+      if (!queued) ApplyParamOps(msg.ops, msg.count);
+      claim_.store(kClaimFree, std::memory_order_release);
+      return;
+    }
+    // A run started since the load: queue instead.
+  }
+}
+
 void patcherImplementation::ApplyPendingParams(const GraphState* g) {
-  // Audio thread, or the control thread under mtx when nothing renders the
-  // patcher (issue #1409). Drain the whole queue every block so it can't grow
+  // Audio thread (a block, or EndRun), or the control thread under mtx when
+  // nothing renders the patcher (issue #1409) or it holds the render claim
+  // outside a run (issue #1414). Drain the whole queue every block so it can't grow
   // unbounded. A plan is applied only when its target is still in the pinned
   // snapshot: a replaced/deleted object is simply absent and the plan is
   // dropped. The pointer is compared, never dereferenced, and a retired

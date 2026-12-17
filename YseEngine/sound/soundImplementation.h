@@ -359,6 +359,9 @@ namespace YSE {
       CHANNEL::voiceSlice* slice = nullptr;
 
       void dspFunc_parseIntent();
+      // The body of dsp(): true when the sound rendered this block, which for
+      // a patcher sound means its patcher's Calculate ran (issue #1414).
+      Bool dspFunc_render();
 
       // ── Caller-owned source and insert (issues #1337, #1340) ─────────────
       //

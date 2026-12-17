@@ -38,11 +38,12 @@ namespace YSE {
     public:
       /** @brief Wrap ``patch`` as an insert. ``patch`` must outlive this object.
        *
-       *  From here until the insert is destroyed, the patcher counts as
-       *  rendered (issue #1409), attached to a sound or channel yet or not: a
-       *  ``pHandle::SetParams`` that changes numbers only then waits for the
-       *  next block the insert renders, instead of landing at once as it does
-       *  on a patcher nothing renders.
+       *  From here until the insert is destroyed, the insert is the
+       *  patcher's renderer (issue #1409). A ``pHandle::SetParams`` that
+       *  changes numbers still lands at once until the insert processes its
+       *  first block (issue #1414), attached to a sound or channel yet or
+       *  not. From that block on it waits for the next block the insert
+       *  renders: the insert cannot tell when its host stops processing it.
        */
       explicit patcherInsert(YSE::patcher& patch);
 

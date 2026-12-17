@@ -504,9 +504,11 @@ TEST_SUITE("patcher") {
     // thread rather than replace the object (issue #234).
     MultiSink sink;
     patcherImplementation p(1, nullptr);
-    // Running: a sound has it. One nothing renders takes the plan at once
-    // (issue #1409).
+    // Running: a sound has it and plays it, so a first block has started its
+    // render run. One nothing renders, or whose sound is not playing, takes
+    // the plan at once (issues #1409, #1414).
     REQUIRE(p.Mount());
+    p.Calculate(YSE::T_DSP);
     YSE::pHandle* pad = p.CreateObject(YSE::OBJ::G_XYSLIDER, "0 127 0 127");
     REQUIRE(pad != nullptr);
 

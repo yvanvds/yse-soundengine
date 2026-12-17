@@ -402,9 +402,11 @@ TEST_SUITE("patcher") {
     // consequences a patch cares about.
     MultiSink sink;
     patcherImplementation p(1, nullptr);
-    // Running: a sound has it. One nothing renders takes the plan at once
-    // (issue #1409).
+    // Running: a sound has it and plays it, so a first block has started its
+    // render run. One nothing renders, or whose sound is not playing, takes
+    // the plan at once (issues #1409, #1414).
     REQUIRE(p.Mount());
+    p.Calculate(YSE::T_DSP);
     YSE::pHandle* dial = p.CreateObject(YSE::OBJ::G_DIAL, "0 100");
     REQUIRE(dial != nullptr);
 

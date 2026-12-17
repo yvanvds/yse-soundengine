@@ -130,13 +130,37 @@ existing objects" to the value-command regime. Concretely:
   acquire load of `owner_` orders the stores after a released sound's
   last block.
 
+- **A renderer that is not rendering ([#1414][gh-1414]):** a sound that
+  has the patcher mounted renders no block while it is stopped, paused or
+  virtual, and an insert none while its host does not process it, so the
+  queue had the same problem there. The control thread cannot check that
+  on its own: the sound can start playing at any moment. A *render claim*
+  (`claim_`, one atomic byte) settles it without the audio thread ever
+  waiting. A renderer is in a *run* from the first block it renders to
+  the first it does not (the sound's `dsp()` calls `EndRun()` then), and
+  holds `kClaimRun` for the whole run, between blocks too. In a run,
+  `SetObjectParams` queues as before and sets `kClaimPending`; `EndRun`
+  drains once more for it before it frees the claim, so a plan queued as
+  the run ends lands then rather than at the next play. Outside a run,
+  `SetObjectParams` takes `kClaimControl`, drains what a run left queued,
+  writes the plan and frees the claim. A block that finds `kClaimControl`
+  renders silence and tries again next block (an insert passes the block
+  through dry); only the first block of a run can meet it. `Mount` and
+  `AttachInserts` reset the claim when the patcher had no renderer, so a
+  renderer that went away mid-run does not leave the next one in a run.
+  An insert never ends its run, because it cannot tell when its host
+  stops processing it: on an insert, only the time before its first
+  block lands edits at once ([#1415][gh-1415]).
+
 Why the dangling-`target` ABA cannot happen: the queue is drained in
-full at the top of *every* block, so a msg never survives past the first
-`Calculate` after its enqueue; a deleted object's free is gated on the
-audio epoch advancing **two further blocks** past retirement
-([#227][gh-227]). Enqueue happens-before the delete (the caller holds a
-live `pHandle`), so the pointer is compared — never dereferenced — while
-the allocation is still parked in the retire list.
+full at the top of *every* block (and by `EndRun` and the control
+thread's claim, neither of which advances the epoch), so a msg never
+survives past the first `Calculate` after its enqueue; a deleted
+object's free is gated on the audio epoch advancing **two further
+blocks** past retirement ([#227][gh-227]). Enqueue happens-before the
+delete (the caller holds a live `pHandle`), so the pointer is compared —
+never dereferenced — while the allocation is still parked in the retire
+list.
 
 Ops per msg are capped (`kParamOpsCap = 8`; one op per registered
 param). An object that ever exceeds the cap falls back to
@@ -198,8 +222,10 @@ object; Max preserves connections, which this does too).
 
 ## Behavioral notes
 
-- Scalar params take effect at the top of the **next rendered block**, or
-  before `SetParams` returns on a patcher nothing renders ([#1409][gh-1409]);
+- Scalar params take effect at the top of the **next rendered block**
+  while a renderer is in a run, and before `SetParams` returns on a
+  patcher nothing renders ([#1409][gh-1409]) or whose sound is not playing
+  ([#1414][gh-1414]);
   `GetParams`/`DumpJSON` reflect the new string immediately. Structural
   re-parses are visible immediately (`GetOutputs`/`GetInputs` query the
   fresh object through the same handle).
@@ -240,6 +266,8 @@ replaced/deleted `gReceive` instances.
 [gh-935]: https://github.com/yvanvds/yse-soundengine/issues/935
 [gh-529]: https://github.com/yvanvds/yse-soundengine/issues/529
 [gh-1409]: https://github.com/yvanvds/yse-soundengine/issues/1409
+[gh-1414]: https://github.com/yvanvds/yse-soundengine/issues/1414
+[gh-1415]: https://github.com/yvanvds/yse-soundengine/issues/1415
 [doc-realtime]: ../../documentation/source/patcher/realtime.rst
 [doc-capi]: ../../documentation/source/patcher/c_api.rst
 [src-parameters]: ../../YseEngine/patcher/parameters.cpp
