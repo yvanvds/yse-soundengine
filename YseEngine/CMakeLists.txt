@@ -1194,11 +1194,6 @@ target_compile_features(yse_objects PUBLIC cxx_std_17)
 
 # Expose YseEngine/ as the public include root so consumers can use
 #   #include "yse.hpp"
-# The same path also lets midiDeviceManager.h's include of
-#   "../dependencies/rtmidi/include/RtMidi.h"
-# resolve via the compiler's include-directory search as:
-#   <YseEngine_dir>/../dependencies/rtmidi/include/RtMidi.h
-# which is ${CMAKE_SOURCE_DIR}/dependencies/rtmidi/include/RtMidi.h.
 target_include_directories(yse_objects
   PUBLIC
     ${CMAKE_SOURCE_DIR}/YseEngine
@@ -1208,15 +1203,6 @@ target_include_directories(yse_objects
     # We still link against the system library — only the headers are borrowed.
     ${CMAKE_SOURCE_DIR}/dependencies/portaudio/include
 )
-
-if(YSE_ENABLE_MIDI_DEVICE)
-  target_include_directories(yse_objects PRIVATE
-    # midiDeviceManager.h uses "../dependencies/rtmidi/include/RtMidi.h" as a
-    # relative path; device.cpp uses a bare "RtMidi.h". Both resolve once this
-    # directory is in the include search path.
-    ${CMAKE_SOURCE_DIR}/dependencies/rtmidi/include
-  )
-endif()
 
 target_compile_definitions(yse_objects
   PRIVATE
@@ -1273,11 +1259,14 @@ target_link_libraries(yse_objects
     yse::sndfile
 )
 
+# yse::rtmidi (root CMakeLists.txt) carries RtMidi's include directory as well
+# as the library, so the TUs that include "RtMidi.h" all see one header.
+if(YSE_ENABLE_MIDI_DEVICE)
+  target_link_libraries(yse_objects PUBLIC yse::rtmidi)
+endif()
+
 if(NOT ANDROID)
   target_link_libraries(yse_objects PUBLIC PkgConfig::PortAudio)
-  if(YSE_ENABLE_MIDI_DEVICE)
-    target_link_libraries(yse_objects PUBLIC PkgConfig::RtMidi)
-  endif()
 else()
   # Oboe is the audio I/O backend (transparently uses AAudio on API 26+ and
   # falls back to OpenSL ES on rare devices). `log` provides __android_log_print
@@ -1320,6 +1309,15 @@ endif()
 
 # Pull in the compiled objects and their transitive link dependencies.
 target_link_libraries(yse PRIVATE yse_objects)
+
+# Keep a statically linked RtMidi internal to libyse.so (#1412). RtMidi.h marks
+# its classes visibility("default"), which -fvisibility=hidden does not
+# override, so libyse.so would export RtMidi's symbols. A process that also
+# loads a distro librtmidi could then bind libyse's RtMidi calls to that
+# library, another RtMidi version.
+if(YSE_ENABLE_MIDI_DEVICE AND YSE_STATIC_RTMIDI)
+  target_link_options(yse PRIVATE "LINKER:--exclude-libs,$<TARGET_FILE_NAME:yse_rtmidi>")
+endif()
 
 # Re-expose the public interface that consumers of yse need directly.
 target_compile_features(yse PUBLIC cxx_std_17)

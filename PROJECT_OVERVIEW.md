@@ -39,10 +39,10 @@ documentation/                   # Doxygen + Sphinx + Breathe (sphinx-book-theme
   source/upgrading.rst           # 2.4 → 3.0 upgrade guide
   source/_data/                  # Inputs to the Sphinx patcher-reference hook: patcher_objects.json + patcher_notes/<slug>.rst
   source/_templates/             # Jinja templates rendered by the pre-build hook in conf.py
-docs/                            # project_vision.md, design records (design/), release notes (release-notes/)
+docs/                            # project_vision.md, design records (design/), release notes (release-notes/; its linux-runtime-deps.md heads every release's notes, #1412)
 content/                         # Instrument content pack: committed CC0 seed + fetched assets (pack-manifest.cmake)
-cmake/                           # YseContentPack.cmake, YsePython.cmake, demo_main.cpp.in
-tools/ci-linux/                  # Docker images for local Linux CI reproduction (Dockerfile, .audio, .sanitizers); check_glibc_baseline.sh (release gate); mingw_syntax_check.py (windows-headers.yml, #1389)
+cmake/                           # YseContentPack.cmake, YsePython.cmake, YseRtMidi.cmake, demo_main.cpp.in
+tools/ci-linux/                  # Docker images for local Linux CI reproduction (Dockerfile, .audio, .sanitizers); check_glibc_baseline.sh, check_linux_needed.sh, smoke_load_libyse.py (release gates); mingw_syntax_check.py (windows-headers.yml, #1389)
 tools/dump_patcher_metadata/     # dump_patcher_meta — emits the patcher_objects.json snapshot used by the docs hook
 tools/lsan/                      # LeakSanitizer suppressions for the embedded CPython interpreter
 tools/tsan/                      # ThreadSanitizer suppressions for the uninstrumented host audio libs (local tests-tsan-local/-host, #1219)
@@ -122,6 +122,7 @@ Direct `cmake -B build ...` invocations remain fully valid — the presets are a
 | `YSE_BUILD_C_API` | **ON** | Fold the `extern "C"` ABI bridge (yse_*) into `libyse` so language bindings (Dart FFI, Python ctypes, …) can consume the DLL without C++ ABI compatibility |
 | `YSE_BUILD_TOOLS` | OFF | Build developer tools under `tools/` (currently `dump_patcher_meta`). Enabled automatically by `python yse.py dump-patcher-meta` |
 | `YSE_ENABLE_MIDI_DEVICE` | ON on desktop, OFF on Android | RtMidi-backed MIDI device backend. OFF compiles MIDI device source files out and skips the RtMidi configure-time dependency |
+| `YSE_STATIC_RTMIDI` | ON (Linux only) | Fetch RtMidi 6.0.0 and link it statically into `libyse.so` (`cmake/YseRtMidi.cmake`), so the Linux release does not need a distro `librtmidi` soname (#1412). OFF links the system `librtmidi` with the vendored `RtMidi.h` |
 | `YSE_ENABLE_LTO` | OFF | Link-time optimization for Release builds |
 | `YSE_NATIVE_ARCH` | OFF | `-march=native` (local dev only — not distributable) |
 | `YSE_ENABLE_COVERAGE` | OFF | gcov/gcovr coverage; forces `YSE_BUILD_TESTS=ON`; Linux only (GCC/Clang) |
@@ -156,8 +157,10 @@ pacman -S mingw-w64-clang-x86_64-portaudio \
 
 ```
 sudo apt install cmake ninja-build clang \
-                 libportaudio-dev libsndfile1-dev librtmidi-dev
+                 libportaudio-dev libsndfile1-dev libasound2-dev libjack-jackd2-dev
 ```
+
+On Linux, RtMidi 6.0.0 is fetched at configure time and linked statically (`YSE_STATIC_RTMIDI`, `cmake/YseRtMidi.cmake`, #1412); ALSA headers are required, JACK headers optional. `-DYSE_STATIC_RTMIDI=OFF` links the system `librtmidi` (`librtmidi-dev`) instead.
 
 For `YSE_ENABLE_PYTHON=ON` add the Python embedding headers + libpython:
 `mingw-w64-clang-x86_64-python` (MSYS2 Clang64) or `python3-dev` (Debian/Ubuntu).
@@ -178,7 +181,7 @@ The `build.yml` jobs PRs wait on (`build-gcc`, `build-sanitizers`, `build-python
 | `windows.yml` | push to dev, manual, PRs that change the workflow file | `tests-debug` on MSYS2 Clang64 on a real Windows runner: the full ctest set through `python yse.py test` (#1266). Not on ordinary PRs, so it adds no time to them |
 | `windows-headers.yml` | push to dev, PR | `tools/ci-linux/mingw_syntax_check.py` on a Linux runner (#1389): every `YseEngine/` and `Tests/` TU from a Linux configure's `compile_commands.json`, compiled with `clang++ --target=x86_64-w64-mingw32 -fsyntax-only` against Ubuntu's mingw-w64 headers and Win32-thread-model libstdc++. Catches Windows header and macro breakage (`<windows.h>`'s `RELATIVE`, `min`/`max`, ...) and `_WIN32`-only branches on the PR, a few minutes, no link. Not a substitute for `windows.yml`: MSYS2 clang64 uses libc++. Same command locally |
 | `format.yml` | push (master/dev), PR | `clang-format --dry-run --Werror` over `YseEngine/` + `Tests/`, pinned to clang-format 22.1.4 |
-| `release.yml` | tag `v*`, manual | Builds Linux x64 (on pinned `ubuntu-24.04`; fails if `libyse.so` needs glibc > 2.39), Windows x64, and Android multi-ABI release archives (Android: stripped libs, plus a separate `-android-symbols` archive and the LGPL `libsndfile-*-src.tar.gz`) → `dist/` → uploaded as GH release assets |
+| `release.yml` | tag `v*`, manual | Builds Linux x64 (on pinned `ubuntu-24.04`, RtMidi linked statically; fails if `libyse.so` needs glibc > 2.39 or a library outside `check_linux_needed.sh`'s soname list; `smoke-linux` then loads it with `smoke_load_libyse.py` in stock `ubuntu:24.04` and `ubuntu:26.04` containers that have only the documented packages, and gates publishing, #1412), Windows x64, and Android multi-ABI release archives (Android: stripped libs, plus a separate `-android-symbols` archive and the LGPL `libsndfile-*-src.tar.gz`) → `dist/` → uploaded as GH release assets |
 | `benchmark.yml` | push (master/dev), PR to master, manual | Runs google-benchmark; results pushed to the `bench-history` orphan branch; PR comments on regressions |
 | `documentation.yml` | push to dev/master, PR to dev (docs/engine paths), manual | Doxygen 1.17.0 (pinned) + Sphinx `-W`; GitHub Pages deploy on master only |
 
@@ -672,7 +675,8 @@ The version string in `conf.py` is auto-synced from `YseEngine/system.hpp` so th
 | Library | Source | Used for |
 |---------|--------|---------|
 | PortAudio headers | `dependencies/portaudio/include/` | Windows-specific extension headers not shipped by the MSYS2 package; the library itself comes from the system |
-| RtMidi headers | `dependencies/rtmidi/include/` | Header search path that resolves both `"RtMidi.h"` and the vendored copy; library comes from the system |
+| RtMidi headers | `dependencies/rtmidi/include/` | `RtMidi.h` (4.0.0) for builds that link the system librtmidi (Windows; Linux with `YSE_STATIC_RTMIDI=OFF`) |
+| RtMidi 6.0.0 | FetchContent (`cmake/YseRtMidi.cmake`, Linux with `YSE_STATIC_RTMIDI=ON`, the default) | `RtMidi.cpp` built as a static PIC library with ALSA (+ JACK when found), linked into `libyse.so` with its symbols kept local (`--exclude-libs`) |
 | libsndfile (prebuilt) | `dependencies/libsndfile/`, `dependencies/libsndfile64/` | Headers + import libs for the legacy Visual Studio projects only; the CMake build uses the system libsndfile on desktop |
 | libsndfile 1.2.2 | FetchContent (Android only) | WAV-only static build, no external codec libs |
 | Oboe 1.9.3 | FetchContent (Android only) | Audio I/O — AAudio with OpenSL ES fallback |

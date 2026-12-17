@@ -14,11 +14,13 @@ on:
 jobs:
   build-linux:
     name: Build (Linux x64)
-    # Pinned, not ubuntu-latest: the Linux asset links whatever glibc and
-    # librtmidi soname the runner ships. ubuntu-latest moved to 26.04 before
-    # v3.2.0, which then needed GLIBC_2.43 + librtmidi.so.7 and would not load
-    # on Ubuntu 24.04, the documented baseline (#1335). Keep this on the
-    # oldest supported image; the archive README names librtmidi6 to match.
+    # Pinned, not ubuntu-latest: the Linux asset needs the glibc of the runner
+    # it was built on. ubuntu-latest moved to 26.04 before v3.2.0, which then
+    # needed GLIBC_2.43 and would not load on Ubuntu 24.04, the documented
+    # baseline (#1335). Keep this on the oldest supported image.
+    # RtMidi is linked statically (YSE_STATIC_RTMIDI): a distro librtmidi's
+    # soname differs between 24.04 (.so.6) and 26.04 (.so.7), so a dynamic
+    # link loads on only one of them (#1412).
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
@@ -37,16 +39,24 @@ jobs:
             clang \
             portaudio19-dev \
             libsndfile1-dev \
-            librtmidi-dev
+            libasound2-dev \
+            libjack-jackd2-dev
 
+      # The ALSA and JACK headers are for RtMidi, which CMake fetches at its
+      # pinned release and links statically (cmake/YseRtMidi.cmake).
       - name: Configure & build (release)
         run: |
-          cmake --preset release
+          cmake --preset release -DYSE_STATIC_RTMIDI=ON
           cmake --build --preset release
 
       # Fails if libyse.so needs a glibc symbol newer than Ubuntu 24.04's 2.39.
       - name: Check glibc baseline
         run: bash tools/ci-linux/check_glibc_baseline.sh build/bin/libyse.so 2.39
+
+      # Fails if libyse.so needs a library outside the sonames that Ubuntu
+      # 24.04 and 26.04 both ship, a librtmidi.so.N for one (#1412).
+      - name: Check needed libraries
+        run: bash tools/ci-linux/check_linux_needed.sh build/bin/libyse.so
 
       - name: Package
         run: python3 yse.py package --platform linux
@@ -56,6 +66,45 @@ jobs:
           name: libyse-linux-x64
           path: dist/libyse-*-linux-x64.tar.gz
           if-no-files-found: error
+
+  smoke-linux:
+    # The Linux archive has to load on every supported Ubuntu release with
+    # only the packages its README and the release notes name installed
+    # (#1412). Stock images, not runners: a runner has many more libraries
+    # installed, which would hide one the archive forgets to name.
+    name: Load test (Linux x64, ${{ matrix.image }})
+    needs: build-linux
+    runs-on: ubuntu-24.04
+    container: ${{ matrix.image }}
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        image: ['ubuntu:24.04', 'ubuntu:26.04']
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          ref: ${{ inputs.tag || github.ref }}
+
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: libyse-linux-x64
+          path: artifact
+
+      # The apt line of docs/release-notes/linux-runtime-deps.md, so the
+      # documented list is what gets tested. python3 runs the smoke script.
+      - name: Install the documented runtime packages
+        run: |
+          PKGS=$(sed -n 's/^sudo apt install //p' docs/release-notes/linux-runtime-deps.md)
+          test -n "$PKGS"
+          apt-get update -y
+          # shellcheck disable=SC2086 # PKGS is a list of package names
+          apt-get install -y --no-install-recommends $PKGS python3
+
+      - name: Load libyse.so and call into it
+        run: |
+          tar -xzf artifact/libyse-*-linux-x64.tar.gz
+          python3 tools/ci-linux/smoke_load_libyse.py libyse-*-linux-x64/lib/libyse.so
 
   build-windows:
     name: Build (Windows x64)
@@ -199,7 +248,7 @@ jobs:
 
   publish:
     name: Publish GitHub Release
-    needs: [build-linux, build-windows, package-android]
+    needs: [build-linux, smoke-linux, build-windows, package-android]
     runs-on: ubuntu-latest
     # Was the only job in this workflow with no cap at all, so it inherited
     # GitHub's 360-minute default. Observed p90 0.32 min over 7 runs (checkout,
@@ -227,9 +276,12 @@ jobs:
           TAG="${{ inputs.tag || github.ref_name }}"
           echo "Publishing release for tag: $TAG"
           ls -la artifacts/
+          # --notes-file goes above the generated notes: the Linux runtime
+          # packages, as in the Linux archive's README (#1412).
           gh release create "$TAG" \
             --title "libYSE $TAG" \
             --generate-notes \
+            --notes-file docs/release-notes/linux-runtime-deps.md \
             artifacts/libyse-*-linux-x64.tar.gz \
             artifacts/libyse-*-windows-x64.zip \
             artifacts/libyse-*-android.tar.gz \

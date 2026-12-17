@@ -50,7 +50,8 @@ jobs:
             pkg-config \
             portaudio19-dev \
             libsndfile1-dev \
-            librtmidi-dev
+            libasound2-dev \
+            libjack-jackd2-dev
 
       # google-benchmark is fetched on first configure (~30 s); cache it so
       # repeat runs reuse the clone. The cache key intentionally pins to the

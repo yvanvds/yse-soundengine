@@ -90,7 +90,8 @@ jobs:
             pkg-config \
             portaudio19-dev \
             libsndfile1-dev \
-            librtmidi-dev \
+            libasound2-dev \
+            libjack-jackd2-dev \
             gcovr
       # NOTE: headless audio playback (JACK dummy / PulseAudio null sink /
       # snd-aloop) was investigated to unlock audio-thread DSP coverage on
@@ -253,7 +254,8 @@ jobs:
             pkg-config \
             portaudio19-dev \
             libsndfile1-dev \
-            librtmidi-dev
+            libasound2-dev \
+            libjack-jackd2-dev
       - name: Restore compile cache
         id: ccache
         uses: ./.github/actions/ccache-restore
@@ -456,7 +458,8 @@ jobs:
             libclang-rt-dev \
             portaudio19-dev \
             libsndfile1-dev \
-            librtmidi-dev \
+            libasound2-dev \
+            libjack-jackd2-dev \
             python3-dev
       - name: Restore compile cache
         id: ccache
@@ -556,7 +559,8 @@ jobs:
             llvm \
             portaudio19-dev \
             libsndfile1-dev \
-            librtmidi-dev
+            libasound2-dev \
+            libjack-jackd2-dev
       - name: Lower ASLR entropy for the sanitizer runtime
         # ubuntu-latest runners ship vm.mmap_rnd_bits=32, which the ASan/TSan
         # shadow mapping cannot accommodate ("unexpected memory mapping" abort).
