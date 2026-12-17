@@ -36,6 +36,11 @@
 
 using namespace YSE::PATCHER;
 
+// The patchers with an insert built on them (issue #1415). Constant-initialised,
+// so the audio thread can walk the list from the first callback on.
+std::atomic<bool> patcherImplementation::insertListBusy_{false};
+patcherImplementation* patcherImplementation::insertListHead_ = nullptr;
+
 namespace {
   // Process-wide counter feeding the auto-generated "patcher_<N>" default
   // name (issue #122). Object storage IDs became per-patcher in #730, but a
@@ -279,6 +284,9 @@ void patcherImplementation::AttachInserts(unsigned int count) {
   std::scoped_lock lk(mtx);
   // As in Mount (issue #1414): an insert starts outside a run.
   if (!HasRendererUnlocked()) LeaveStaleRunUnlocked();
+  // The first insert puts the patcher on the list whose runs the engine ends
+  // between blocks (issue #1415).
+  if (inserts_ == 0 && count != 0) JoinInsertList();
   inserts_ += count;
 }
 
@@ -294,7 +302,58 @@ void patcherImplementation::LeaveStaleRunUnlocked() {
 
 void patcherImplementation::DetachInsert() {
   std::scoped_lock lk(mtx);
-  if (inserts_ > 0) --inserts_;
+  if (inserts_ == 0) return;
+  // The last insert takes the patcher off the engine's list (issue #1415)
+  // before the patcher can be destroyed. A run it leaves behind is a stale
+  // one, which the next Mount or AttachInserts clears.
+  if (--inserts_ == 0) LeaveInsertList();
+}
+
+void patcherImplementation::JoinInsertList() {
+  // Control thread, under mtx. insertListBusy_ is held only for a few stores
+  // here or for one walk on the audio thread, so the spin is short.
+  while (insertListBusy_.exchange(true, std::memory_order_acquire))
+    std::this_thread::yield();
+  insertPrev_ = nullptr;
+  insertNext_ = insertListHead_;
+  if (insertListHead_ != nullptr) insertListHead_->insertPrev_ = this;
+  insertListHead_ = this;
+  // Release: the links above come before the walk that acquires the flag.
+  insertListBusy_.store(false, std::memory_order_release);
+}
+
+void patcherImplementation::LeaveInsertList() {
+  // Control thread, under mtx, or the destructor. Once the flag is ours no
+  // walk is inside the list, and none can reach this patcher after the
+  // unlink: it may be freed as soon as this returns.
+  while (insertListBusy_.exchange(true, std::memory_order_acquire))
+    std::this_thread::yield();
+  if (insertPrev_ != nullptr) {
+    insertPrev_->insertNext_ = insertNext_;
+  } else {
+    insertListHead_ = insertNext_;
+  }
+  if (insertNext_ != nullptr) insertNext_->insertPrev_ = insertPrev_;
+  insertPrev_ = nullptr;
+  insertNext_ = nullptr;
+  insertListBusy_.store(false, std::memory_order_release);
+}
+
+void patcherImplementation::EndIdleInsertRuns() {
+  // Audio thread, between blocks (issue #1415): the device manager calls this
+  // after each block it renders, and on a callback that renders none, once
+  // the render workers have left the block. Never waits: a control thread
+  // joining or leaving the list holds the flag for a few stores, and then
+  // this block ends no run. The next call does, for every patcher no insert
+  // processed in between, so a run ends at most one block late.
+  if (insertListBusy_.exchange(true, std::memory_order_acquire)) return;
+  for (patcherImplementation* p = insertListHead_; p != nullptr; p = p->insertNext_) {
+    // Not processed since the last walk: its host stopped processing it, or
+    // it was bypassed or detached. EndRun lands what the run left queued and
+    // frees the claim; outside a run it does nothing.
+    if (!p->insertProcessed_.exchange(false, std::memory_order_relaxed)) p->EndRun();
+  }
+  insertListBusy_.store(false, std::memory_order_release);
 }
 
 bool patcherImplementation::HasRendererUnlocked() const {
@@ -305,7 +364,9 @@ bool patcherImplementation::HasRendererUnlocked() const {
 
 bool patcherImplementation::EnterRun() {
   // Audio thread (issue #1414). Only the renderer sets kClaimRun and only it
-  // takes it away, so once in a run this is one relaxed load per block.
+  // takes it away, so once in a run this is one relaxed load per block. For an
+  // insert that is EndIdleInsertRuns (issue #1415), between blocks on the
+  // thread that drives them: the render scheduler orders it before this.
   std::uint8_t claim = claim_.load(std::memory_order_relaxed);
   if ((claim & kClaimRun) != 0) {
     // A plan was queued during the run. Clear the mark before this block's
@@ -324,7 +385,8 @@ bool patcherImplementation::EnterRun() {
 }
 
 void patcherImplementation::EndRun() {
-  // Audio thread, the renderer's (issue #1414). Outside a run there is
+  // Audio thread, the renderer's (issue #1414), or for an insert the engine's
+  // between blocks (EndIdleInsertRuns, issue #1415). Outside a run there is
   // nothing to end, and a control thread's kClaimControl is not ours to free.
   std::uint8_t claim = claim_.load(std::memory_order_relaxed);
   if ((claim & kClaimRun) == 0) return;
@@ -418,6 +480,10 @@ void patcherImplementation::SetName(const std::string& requested) {
 }
 
 patcherImplementation::~patcherImplementation() {
+  // Off the engine's insert list before anything else (issue #1415), in case
+  // the patcher goes before an insert built on it: the audio thread's walk
+  // must not reach freed memory.
+  if (inserts_ != 0) LeaveInsertList();
   // Stop scheduling and re-arming reclaim passes first, so the joins below
   // terminate instead of chasing a self-perpetuating ping-pong.
   shuttingDown_.store(true, std::memory_order_release);
@@ -719,7 +785,10 @@ void patcherImplementation::ProcessAsInsert(MULTICHANNELBUFFER& io) {
   //
   // The render claim before the ~adc objects are touched (issue #1414): a
   // block that meets a control thread's SetParams leaves `io` dry and starts
-  // its run next block. Calculate below finds the run already held.
+  // its run next block. Calculate below finds the run already held. Processed
+  // either way, so the engine's walk after this block keeps the run (issue
+  // #1415).
+  insertProcessed_.store(true, std::memory_order_relaxed);
   if (!EnterRun()) return;
   const GraphState* g = active_.load(std::memory_order_acquire);
   if (g != nullptr) {

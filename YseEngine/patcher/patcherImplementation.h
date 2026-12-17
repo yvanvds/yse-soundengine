@@ -113,8 +113,24 @@ namespace YSE {
       // once again instead of queueing them for a block that may never come;
       // what the run left queued lands here first. Audio thread, the
       // renderer's own: no lock, no allocation, no wait. A no-op outside a
-      // run, so a stopped sound calls it every block.
+      // run, so a stopped sound calls it every block. An insert's run is
+      // ended by EndIdleInsertRuns instead, between the engine's blocks.
       void EndRun();
+
+      // EndRun for the patchers a DSP::patcherInsert renders (issue #1415).
+      // An insert cannot tell when its host stops processing it (the sound is
+      // stopped, paused or virtual, a channel skips its insert chain, the
+      // insert is bypassed or detached), and no host says so. The engine
+      // calls this instead, on its audio thread between blocks: after every
+      // block it renders, and on every callback that renders none. It ends
+      // the run of every patcher with an insert built on it that no insert
+      // processed since the last call, so what a sound's run does on the
+      // first block the sound does not render, an insert's does on the
+      // first block the engine renders without it. Never waits and allocates
+      // nothing: a call that finds a control thread adding a patcher to the
+      // list it walks, or taking one out, does nothing, and the next one
+      // ends those runs.
+      static void EndIdleInsertRuns();
 
       // The patcher's DSP switch (issue #1043): `start` / `stop` on a ~dac,
       // ~adc, ~ezdac or ~ezadc. While it is off, Calculate still delivers
@@ -431,7 +447,10 @@ namespace YSE {
       // `count` (a patcher::create hands over the inserts built before it),
       // DetachInsert takes one away. Control thread; both take mtx, which
       // orders them against SetObjectParams's check for a renderer. An
-      // insert's run starts at the first block it processes (issue #1414).
+      // insert's run starts at the first block it processes (issue #1414)
+      // and ends at the first block the engine renders without it
+      // (EndIdleInsertRuns, issue #1415), whose list the patcher is on while
+      // an insert is built on it.
       void AttachInserts(unsigned int count);
       void DetachInsert();
 
@@ -548,17 +567,40 @@ namespace YSE {
       // Guarded by mtx; see AttachInserts and HasRendererUnlocked.
       unsigned int inserts_ = 0;
 
+      // The patchers EndIdleInsertRuns walks (issue #1415): every one with an
+      // insert built on it, linked through insertPrev_ / insertNext_, so
+      // joining and leaving allocate nothing. AttachInserts adds a patcher
+      // when its first insert arrives, and DetachInsert takes it out when the
+      // last one goes (the destructor too, for a patcher destroyed before its
+      // inserts). insertListBusy_ guards the list as a lock that the audio
+      // thread only tries: a control thread spins for it, yielding, for at
+      // most one walk; the walk skips a block when it finds it taken.
+      static std::atomic<bool> insertListBusy_;
+      static patcherImplementation* insertListHead_;
+      patcherImplementation* insertPrev_ = nullptr;
+      patcherImplementation* insertNext_ = nullptr;
+      // Whether an insert processed this patcher since the last walk: every
+      // ProcessAsInsert sets it during a block, and EndIdleInsertRuns reads
+      // and clears it after the block, on the thread that waited for the
+      // block's render workers. That wait orders the two: relaxed is enough.
+      std::atomic<bool> insertProcessed_{false};
+      // Control thread, under mtx (or in the destructor): join or leave the
+      // list, taking insertListBusy_ for it.
+      void JoinInsertList();
+      void LeaveInsertList();
+
       // The render claim (issue #1414): who may touch the objects' parameter
       // fields right now, the renderer's blocks or a control thread's
       // SetParams. A renderer (a sound, or a DSP::patcherInsert) is in a *run*
       // from the first block it renders to the first it does not render (the
-      // sound is stopped, paused or virtual), and holds kClaimRun for all of
-      // it, between blocks too: a block can start at any moment of a run, so
-      // a control thread may not write then, and queues instead. Outside a
-      // run, SetObjectParams takes kClaimControl for the few stores of a plan
-      // and writes them at once. A block that finds kClaimControl does not
-      // wait for it: it renders silence and tries again next block, which
-      // can only happen at the very start of a run. kClaimPending, beside
+      // sound is stopped, paused or virtual; the engine rendered a block
+      // without processing the insert, issue #1415), and holds kClaimRun for
+      // all of it, between blocks too: a block can start at any moment of a
+      // run, so a control thread may not write then, and queues instead.
+      // Outside a run, SetObjectParams takes kClaimControl for the few stores
+      // of a plan and writes them at once. A block that finds kClaimControl
+      // does not wait for it: it renders silence and tries again next block,
+      // which can only happen at the very start of a run. kClaimPending, beside
       // kClaimRun, marks a plan queued during the run: EnterRun clears it
       // before the block's drain, and EndRun drains once more for it, so a
       // plan queued as the run ends still lands before the claim is free.
@@ -566,10 +608,13 @@ namespace YSE {
       //   renderer: FREE -> RUN (EnterRun), RUN -> FREE (EndRun), clears PENDING
       //   control:  FREE -> CONTROL -> FREE, RUN -> RUN|PENDING (under mtx)
       //
+      // An insert's EndRun comes from EndIdleInsertRuns, on the thread that
+      // drives the engine's blocks, between two of them (issue #1415).
+      //
       // Mount and AttachInserts reset it to FREE when the patcher had no
       // renderer (LeaveStaleRunUnlocked), so a renderer that went away mid-run
-      // (a sound deleted while playing, an insert) does not leave the next
-      // one in a run it never started.
+      // (a sound deleted while playing, an insert destroyed before a block
+      // ended its run) does not leave the next one in a run it never started.
       static constexpr std::uint8_t kClaimFree = 0;
       static constexpr std::uint8_t kClaimControl = 1;
       static constexpr std::uint8_t kClaimRun = 2;
