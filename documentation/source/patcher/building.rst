@@ -83,13 +83,28 @@ outlets to one of ``to``'s inlets. Pins are numbered from 0, left to right.
 
    patch.Disconnect(amp, 0, dac, 1);  // back to the left channel only
 
-Neither call returns a result. When a connection cannot be made, the
-patcher writes a log line and leaves the graph as it was. That happens when:
+When a connection cannot be made, the patcher writes a log line and leaves
+the graph as it was. ``Connect`` also returns why, as a
+``YSE::CONNECT_RESULT``: ``CR_OK`` when the cord is drawn, otherwise one of
+the reasons below (``yse_patcher_connect_ex`` in the C API returns the same
+values as ``YSE_CONNECT_*``). A cord is refused when:
 
-- the outlet or inlet number does not exist on that object;
-- the same cord already exists (drawing it twice does not double it);
-- it is a signal cord that would close a loop of signal objects. The log
-  line names the loop (see :ref:`patcher-signal-loops`).
+- the outlet or inlet number does not exist on that object
+  (``CR_INVALID_PIN``);
+- the same cord already exists, since drawing it twice does not double it
+  (``CR_DUPLICATE``);
+- it is a signal cord that would close a loop of signal objects
+  (``CR_SIGNAL_LOOP``). The log line names the loop (see
+  :ref:`patcher-signal-loops`);
+- it comes from a link outlet, such as ``~tapin``'s, and goes anywhere other
+  than the left inlet of a ``~tapout`` (``CR_LINK_TARGET``), or that inlet
+  already has a link (``CR_LINK_OCCUPIED``);
+- it crosses the boundary of a ``~poly`` (``CR_POLY_BOUNDARY``), or it is a
+  signal cord that crosses the boundary of a ``~pfft``
+  (``CR_PFFT_BOUNDARY``);
+- a handle is ``nullptr`` (``CR_INVALID_HANDLE``) or belongs to another
+  patcher (``CR_FOREIGN_HANDLE``), or the patcher has not been created yet
+  (``CR_NOT_INITIALIZED``).
 
 Any inlet accepts any number of cords. Several signal cords into one inlet
 are summed (see :ref:`signal inlets <patcher-signal-inlets>`).
@@ -98,7 +113,9 @@ are summed (see :ref:`signal inlets <patcher-signal-inlets>`).
 the inlet cannot handle is drawn, but nothing arrives along it (see
 :doc:`messages`). Use ``pHandle::IsDSPInput`` and
 ``pHandle::OutputDataType``, or the object reference, if an editor has to
-prevent such cords.
+prevent such cords. A link outlet reports ``BUFFER`` but carries no samples
+and closes no loop: ``pHandle::IsLinkOutput`` tells it apart, and
+``pHandle::AcceptsLinkInput`` names the inlets it can connect to.
 
 ``Disconnect`` for a cord that does not exist does nothing. Both handles must
 be objects of the patcher you call the method on. A call with a handle from

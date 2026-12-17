@@ -94,7 +94,7 @@ without a patcher.
      - Description
 {% for outlet in obj.outlets %}   * - {{ outlet.index }}
      - {{ outlet.label or '—' }}
-     - {{ outlet.type }}
+     - {{ outlet.type }}{% if outlet.link %} (link){% endif %}
      - {{ outlet.range or '—' }}
      - {{ outlet.doc or '—' }}
 {% endfor %}

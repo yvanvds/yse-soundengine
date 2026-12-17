@@ -152,6 +152,24 @@ namespace YSE {
     OUT_TYPE_COUNT_, ///< Sentinel: the number of types, not a valid value.
   };
 
+  /** @brief What ``patcher::Connect`` did with a cord (issue #1410): drew it,
+   *         or why it refused it. Every refusal is also logged, and leaves the
+   *         graph as it was. */
+  enum CONNECT_RESULT {
+    CR_OK, ///< The cord is drawn.
+    CR_NOT_INITIALIZED, ///< The patcher has not been created yet.
+    CR_INVALID_HANDLE, ///< A handle is null.
+    CR_FOREIGN_HANDLE, ///< A handle is an object of another patcher.
+    CR_INVALID_PIN, ///< No such outlet or inlet on that object.
+    CR_DUPLICATE, ///< The same cord already exists.
+    CR_LINK_OCCUPIED, ///< The inlet already has a delay-line link.
+    CR_LINK_TARGET, ///< A link outlet (``~tapin``) into an inlet that reads no link.
+    CR_SIGNAL_LOOP, ///< The signal cord would close a loop.
+    CR_POLY_BOUNDARY, ///< The cord would cross a ``~poly`` boundary.
+    CR_PFFT_BOUNDARY, ///< The signal cord would cross a ``~pfft`` boundary.
+    CR_COUNT_, ///< Sentinel: the number of results, not a valid value.
+  };
+
   /** @brief The thread a patcher object is called on: the audio thread
    *         (``T_DSP``) or a control thread (``T_GUI``). */
   enum THREAD {

@@ -129,6 +129,21 @@ namespace YSE {
      */
     YSE::OUT_TYPE OutputDataType(unsigned int pin);
 
+    /** @brief Whether outlet ``pin`` is a link outlet (issue #1410).
+     *
+     *  A link outlet, such as ``~tapin``'s, reports ``BUFFER`` but carries no
+     *  samples: its cord shares a delay line, connects only to an inlet for
+     *  which ``AcceptsLinkInput`` is true, and is no sample dependency, so a
+     *  loop through it is legal. False for a pin that names nothing and on a
+     *  subpatcher, whose boundary objects carry no link.
+     */
+    bool IsLinkOutput(unsigned int pin);
+
+    /** @brief Whether inlet ``inlet`` takes a link cord (issue #1410): the
+     *  left inlet of ``~tapout``. Resolved through a subpatcher's boundary like
+     *  ``IsDSPInput``; false for a pin that names nothing. */
+    bool AcceptsLinkInput(unsigned int inlet);
+
     /** @brief Display name of this object (set in the patcher source). */
     std::string GetName();
 

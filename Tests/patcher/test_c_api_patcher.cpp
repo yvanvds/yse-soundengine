@@ -492,6 +492,110 @@ TEST_SUITE("capilowcov") {
     yse_patcher_destroy(p);
   }
 
+  // Issue #1410: a host that checks cords before they reach the engine needs to
+  // tell a link cord from an audio cord, and the reason for a refusal.
+  TEST_CASE("c-api patcher: connect_ex answers why a cord was refused (#1410)") {
+    YsePatcher* p = yse_patcher_create();
+    REQUIRE(p != nullptr);
+    yse_patcher_init(p, 1);
+
+    YsePHandle* tapin = yse_patcher_create_object(p, "~tapin", "1000");
+    YsePHandle* other = yse_patcher_create_object(p, "~tapin", "1000");
+    YsePHandle* tapout = yse_patcher_create_object(p, "~tapout", "10");
+    YsePHandle* a = yse_patcher_create_object(p, "~*", "0.5");
+    YsePHandle* b = yse_patcher_create_object(p, "~*", "0.5");
+    REQUIRE(tapin != nullptr);
+    REQUIRE(other != nullptr);
+    REQUIRE(tapout != nullptr);
+    REQUIRE(a != nullptr);
+    REQUIRE(b != nullptr);
+
+    // The issue's repro: ~tapin into ~* is refused, and now says why.
+    CHECK(yse_patcher_connect_ex(p, tapin, 0, a, 0) == YSE_CONNECT_LINK_TARGET);
+    CHECK(yse_phandle_get_connections(tapin, 0) == 0u);
+    CHECK(yse_patcher_connect_ex(p, tapin, 0, tapout, 0) == YSE_CONNECT_OK);
+    CHECK(yse_patcher_connect_ex(p, tapin, 0, tapout, 0) == YSE_CONNECT_DUPLICATE);
+    CHECK(yse_patcher_connect_ex(p, other, 0, tapout, 0) == YSE_CONNECT_LINK_OCCUPIED);
+    CHECK(yse_patcher_connect_ex(p, a, 0, b, 0) == YSE_CONNECT_OK);
+    CHECK(yse_patcher_connect_ex(p, b, 0, a, 0) == YSE_CONNECT_SIGNAL_LOOP);
+    CHECK(yse_patcher_connect_ex(p, a, 3, b, 0) == YSE_CONNECT_INVALID_PIN);
+    // The legal feedback path: ~tapout -> ~* -> ~tapin.
+    CHECK(yse_patcher_connect_ex(p, tapout, 0, b, 1) == YSE_CONNECT_OK);
+    CHECK(yse_patcher_connect_ex(p, b, 0, tapin, 0) == YSE_CONNECT_OK);
+
+    CHECK(yse_patcher_connect_ex(nullptr, a, 0, b, 0) == YSE_CONNECT_INVALID_HANDLE);
+    CHECK(yse_patcher_connect_ex(p, nullptr, 0, b, 0) == YSE_CONNECT_INVALID_HANDLE);
+    CHECK(yse_patcher_connect_ex(p, a, 0, nullptr, 0) == YSE_CONNECT_INVALID_HANDLE);
+
+    YsePatcher* q = yse_patcher_create();
+    REQUIRE(q != nullptr);
+    yse_patcher_init(q, 1);
+    YsePHandle* foreign = yse_patcher_create_object(q, "~*", "1");
+    REQUIRE(foreign != nullptr);
+    CHECK(yse_patcher_connect_ex(p, a, 0, foreign, 0) == YSE_CONNECT_FOREIGN_HANDLE);
+
+    // The link pins, live.
+    CHECK(yse_phandle_output_data_type(tapin, 0) == YSE_OUT_BUFFER);
+    CHECK(yse_phandle_is_link_output(tapin, 0) == 1);
+    CHECK(yse_phandle_is_link_output(tapin, 1) == 0);
+    CHECK(yse_phandle_is_link_output(tapout, 0) == 0);
+    CHECK(yse_phandle_is_link_output(nullptr, 0) == 0);
+    CHECK(yse_phandle_accepts_link_input(tapout, 0) == 1);
+    CHECK(yse_phandle_accepts_link_input(tapout, 1) == 0);
+    CHECK(yse_phandle_accepts_link_input(a, 0) == 0);
+    CHECK(yse_phandle_accepts_link_input(nullptr, 0) == 0);
+
+    yse_patcher_destroy(q);
+    yse_patcher_destroy(p);
+  }
+
+  TEST_CASE("c-api patcher: parse_json_ex counts the saved cords it dropped (#1410)") {
+    // A saved patch with a cord from ~tapin into ~* (as an older build could
+    // not write, but a hand-edited file can): the cord does not come back.
+    YsePatcher* src = yse_patcher_create();
+    REQUIRE(src != nullptr);
+    yse_patcher_init(src, 1);
+    YsePHandle* tapin = yse_patcher_create_object(src, "~tapin", "1000");
+    YsePHandle* tapout = yse_patcher_create_object(src, "~tapout", "10");
+    REQUIRE(tapin != nullptr);
+    REQUIRE(tapout != nullptr);
+    REQUIRE(yse_patcher_connect_ex(src, tapin, 0, tapout, 0) == YSE_CONNECT_OK);
+    const size_t len = yse_patcher_dump_json(src, nullptr, 0);
+    std::string clean(len + 1, '\0');
+    yse_patcher_dump_json(src, clean.data(), clean.size());
+    clean.resize(len);
+    yse_patcher_destroy(src);
+
+    YsePatcher* dst = yse_patcher_create();
+    REQUIRE(dst != nullptr);
+    unsigned int dropped = 99;
+    // Before init: a failure, and the count says nothing was loaded.
+    CHECK(yse_patcher_parse_json_ex(dst, clean.c_str(), &dropped) == YSE_ERR_NOT_INITIALIZED);
+    CHECK(dropped == 0u);
+    yse_patcher_init(dst, 1);
+    dropped = 99;
+    CHECK(yse_patcher_parse_json_ex(dst, clean.c_str(), &dropped) == YSE_OK);
+    CHECK(dropped == 0u);
+    yse_patcher_clear(dst);
+
+    // The same file with the link retargeted at ~tapout's right inlet.
+    std::string bad = clean;
+    const std::string inlet0 = "\"Inlet\": 0";
+    const size_t at = bad.find(inlet0);
+    REQUIRE(at != std::string::npos);
+    bad.replace(at, inlet0.size(), "\"Inlet\": 1");
+    dropped = 99;
+    CHECK(yse_patcher_parse_json_ex(dst, bad.c_str(), &dropped) == YSE_OK);
+    CHECK(dropped == 1u);
+    CHECK(yse_patcher_objects(dst) == 2u);
+    CHECK(yse_patcher_parse_json_ex(dst, bad.c_str(), nullptr) == YSE_OK);
+
+    dropped = 99;
+    CHECK(yse_patcher_parse_json_ex(nullptr, clean.c_str(), &dropped) == YSE_ERR_INVALID_HANDLE);
+    CHECK(dropped == 0u);
+    yse_patcher_destroy(dst);
+  }
+
   // Issue #966 at the C boundary: a binding's editor thread reading the cords
   // while another thread edits the patch. The three queries read the outlet's
   // live wiring, which delete / create / connect rewrite on the editing thread;

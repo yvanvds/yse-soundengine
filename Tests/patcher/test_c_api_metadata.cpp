@@ -17,6 +17,7 @@
 //     UNSET sentinels.
 
 #include <doctest/doctest.h>
+#include <algorithm>
 #include <cstdlib>
 #include <cstring>
 #include <fstream>
@@ -177,6 +178,56 @@ TEST_SUITE("patcher") {
         CHECK(std::strlen(pdoc) > 0);
       }
     }
+  }
+
+  TEST_CASE("c-api metadata: link outlets and link inlets are named (#1410)") {
+    // ~tapin's outlet reports BUFFER, the cord an editor draws as a signal
+    // cord, but it is a link: only ~tapout's left inlet takes it, and a loop
+    // through it is legal.
+    YseOutType type = YSE_OUT_INVALID;
+    yse_patcher_get_outlet_info("~tapin", 0, nullptr, nullptr, nullptr, &type);
+    CHECK(type == YSE_OUT_BUFFER);
+    CHECK(yse_patcher_get_outlet_is_link("~tapin", 0) == 1);
+    CHECK(yse_patcher_get_outlet_is_link("~tapin", 1) == 0);
+    CHECK(yse_patcher_get_outlet_is_link("~tapin", -1) == 0);
+    CHECK(yse_patcher_get_outlet_is_link("~tapout", 0) == 0);
+    CHECK(yse_patcher_get_outlet_is_link("~sine", 0) == 0);
+    CHECK(yse_patcher_get_outlet_is_link("no_such_type", 0) == 0);
+    CHECK(yse_patcher_get_outlet_is_link(nullptr, 0) == 0);
+
+    unsigned int mask = 0;
+    yse_patcher_get_inlet_info("~tapout", 0, nullptr, nullptr, nullptr, &mask);
+    CHECK((mask & YSE_IN_ACCEPTS_LINK) != 0);
+    CHECK((mask & YSE_IN_ACCEPTS_BUFFER) != 0); // the delay time, as a signal
+    yse_patcher_get_inlet_info("~tapin", 0, nullptr, nullptr, nullptr, &mask);
+    CHECK((mask & YSE_IN_ACCEPTS_LINK) == 0);
+
+    // Exactly one link outlet and one link inlet in the registry today.
+    int linkOutlets = 0;
+    int linkInlets = 0;
+    for (int t = 0; t < yse_patcher_get_type_count(); ++t) {
+      const char* name = yse_patcher_get_type_name(t);
+      for (int o = 0; o < yse_patcher_get_outlet_count(name); ++o)
+        linkOutlets += yse_patcher_get_outlet_is_link(name, o);
+      for (int i = 0; i < yse_patcher_get_inlet_count(name); ++i) {
+        yse_patcher_get_inlet_info(name, i, nullptr, nullptr, nullptr, &mask);
+        if ((mask & YSE_IN_ACCEPTS_LINK) != 0) ++linkInlets;
+      }
+    }
+    CHECK(linkOutlets == 1);
+    CHECK(linkInlets == 1);
+
+    // The bulk JSON says the same.
+    char* json = yse_patcher_get_metadata_json();
+    REQUIRE(json != nullptr);
+    auto parsed = nlohmann::json::parse(json, nullptr, false);
+    yse_free_string(json);
+    REQUIRE_FALSE(parsed.is_discarded());
+    CHECK(parsed["~tapin"]["outlets"][0]["type"] == "BUFFER");
+    CHECK(parsed["~tapin"]["outlets"][0]["link"] == true);
+    CHECK(parsed["~tapout"]["outlets"][0]["link"] == false);
+    const auto& accepts = parsed["~tapout"]["inlets"][0]["accepts"];
+    CHECK(std::find(accepts.begin(), accepts.end(), "LINK") != accepts.end());
   }
 
   TEST_CASE("c-api metadata: ~cascade and ~biquad report the lists their inlets take (#1357)") {

@@ -95,9 +95,9 @@ void patcher::Clear() {
   pimpl->Clear();
 }
 
-void patcher::Connect(pHandle* from, int outlet, pHandle* to, int inlet) {
-  if (pimpl == nullptr) return;
-  pimpl->Connect(from, outlet, to, inlet);
+YSE::CONNECT_RESULT patcher::Connect(pHandle* from, int outlet, pHandle* to, int inlet) {
+  if (pimpl == nullptr) return CR_NOT_INITIALIZED;
+  return pimpl->Connect(from, outlet, to, inlet);
 }
 
 void patcher::Disconnect(pHandle* from, int outlet, pHandle* to, int inlet) {
@@ -135,9 +135,9 @@ std::string patcher::DumpJSON() {
   return result;
 }
 
-void patcher::ParseJSON(const std::string& content) {
-  if (pimpl == nullptr) return;
-  pimpl->ParseJSON(content);
+unsigned int patcher::ParseJSON(const std::string& content) {
+  if (pimpl == nullptr) return 0;
+  return pimpl->ParseJSON(content);
 }
 
 unsigned int patcher::Objects() {

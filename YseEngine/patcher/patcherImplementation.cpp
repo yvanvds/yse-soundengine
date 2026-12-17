@@ -1027,8 +1027,8 @@ bool patcherImplementation::SetObjectState(YSE::pHandle* handle, const std::stri
   return ReplaceObjectUnlocked(handle, object->GetParams(), &j);
 }
 
-void patcherImplementation::ConnectUnlocked(YSE::pHandle* from, int outlet, YSE::pHandle* to,
-                                            int inlet) {
+YSE::CONNECT_RESULT patcherImplementation::ConnectUnlocked(YSE::pHandle* from, int outlet,
+                                                           YSE::pHandle* to, int inlet) {
   // Resolve subpatcher façades to the boundary objects that carry the pins
   // before any wiring happens (issue #545), so what gets recorded is an
   // ordinary edge between ordinary objects. A non-subpatcher passes through
@@ -1042,7 +1042,7 @@ void patcherImplementation::ConnectUnlocked(YSE::pHandle* from, int outlet, YSE:
   if (!ResolveOutletPin(source, sourcePin) || !ResolveInletPin(target, targetPin)) {
     INTERNAL::LogImpl().emit(E_ERROR,
                              "Patcher: subpatcher has no boundary object for that pin number");
-    return;
+    return CR_INVALID_PIN;
   }
 
   PATCHER::outlet* out = source->GetOutlet(sourcePin);
@@ -1056,7 +1056,7 @@ void patcherImplementation::ConnectUnlocked(YSE::pHandle* from, int outlet, YSE:
       INTERNAL::LogImpl().emit(E_ERROR, "Patcher: connection refused: a cord cannot cross a ~poly "
                                         "boundary; connect to the ~poly's inlets and outlets, and "
                                         "use .in / .out / ~in / ~out inside it");
-      return;
+      return CR_POLY_BOUNDARY;
     }
     // A signal cord into or out of a ~pfft subpatch is refused (issue
     // #1041): the subpatch runs on frames of bins, the patch around it on
@@ -1067,7 +1067,7 @@ void patcherImplementation::ConnectUnlocked(YSE::pHandle* from, int outlet, YSE:
       INTERNAL::LogImpl().emit(E_ERROR, "Patcher: connection refused: a signal cord cannot cross "
                                         "a ~pfft boundary; connect to the ~pfft's inlets and "
                                         "outlets, and use ~fftin / ~fftout inside it");
-      return;
+      return CR_PFFT_BOUNDARY;
     }
     // A signal loop is refused here, where the user makes it (issue #1038).
     // Each object in it would wait for the others to deliver a block first,
@@ -1089,7 +1089,7 @@ void patcherImplementation::ConnectUnlocked(YSE::pHandle* from, int outlet, YSE:
                                             names +
                                             "). A signal loop needs a delay line: "
                                             "~tapin -> ~tapout.");
-      return;
+      return CR_SIGNAL_LOOP;
     }
     // Ask the inlet first: it refuses a duplicate edge and a second link.
     // Only record the edge on the outlet when the inlet accepted it —
@@ -1099,17 +1099,26 @@ void patcherImplementation::ConnectUnlocked(YSE::pHandle* from, int outlet, YSE:
     // thread reads a freed inlet through the *live* snapshot (issue #237).
     if (target->ConnectInlet(out, targetPin)) {
       source->ConnectOutlet(in, sourcePin);
-    } else if (out->IsLink() && !in->AcceptsLink()) {
+      return CR_OK;
+    }
+    if (out->IsLink() && !in->AcceptsLink()) {
       INTERNAL::LogImpl().emit(E_ERROR, "Patcher: connection refused: a delay-line link only "
                                         "connects to an inlet that reads the line (the left "
                                         "inlet of ~tapout)");
-    } else {
-      INTERNAL::LogImpl().emit(E_ERROR, "Patcher: connection refused (duplicate edge, or the "
-                                        "inlet already has a delay-line link)");
+      return CR_LINK_TARGET;
     }
-  } else {
-    INTERNAL::LogImpl().emit(E_ERROR, "Patcher: Invalid Connection");
+    // A link inlet reads one line: a second link is refused, and the same
+    // link again is a duplicate like any other cord.
+    if (out->IsLink() && in->LinkSource() != out) {
+      INTERNAL::LogImpl().emit(E_ERROR, "Patcher: connection refused: the inlet already has a "
+                                        "delay-line link");
+      return CR_LINK_OCCUPIED;
+    }
+    INTERNAL::LogImpl().emit(E_ERROR, "Patcher: connection refused: the cord already exists");
+    return CR_DUPLICATE;
   }
+  INTERNAL::LogImpl().emit(E_ERROR, "Patcher: Invalid Connection");
+  return CR_INVALID_PIN;
 }
 
 bool patcherImplementation::SignalPathUnlocked(pObject* from, pObject* to,
@@ -1144,8 +1153,9 @@ bool patcherImplementation::SignalPathUnlocked(pObject* from, pObject* to,
   return false;
 }
 
-bool patcherImplementation::AcceptsHandlesUnlocked(YSE::pHandle* from, YSE::pHandle* to,
-                                                   const char* what) const {
+YSE::CONNECT_RESULT patcherImplementation::AcceptsHandlesUnlocked(YSE::pHandle* from,
+                                                                  YSE::pHandle* to,
+                                                                  const char* what) const {
   // A null handle is what CreateObject returns for an unknown type, and would
   // be dereferenced below. A handle whose object another patcher owns would
   // record an edge into an object whose lifetime and render schedule this
@@ -1162,27 +1172,30 @@ bool patcherImplementation::AcceptsHandlesUnlocked(YSE::pHandle* from, YSE::pHan
   };
   if (from == nullptr || to == nullptr) {
     INTERNAL::LogImpl().emit(E_ERROR, std::string("Patcher: ") + what + " refused: null handle");
-    return false;
+    return CR_INVALID_HANDLE;
   }
   if (foreign(from) || foreign(to)) {
     INTERNAL::LogImpl().emit(E_ERROR, std::string("Patcher: ") + what +
                                           " refused: the object belongs to another patcher");
-    return false;
+    return CR_FOREIGN_HANDLE;
   }
-  return true;
+  return CR_OK;
 }
 
-void patcherImplementation::Connect(YSE::pHandle* from, int outlet, YSE::pHandle* to, int inlet) {
+YSE::CONNECT_RESULT patcherImplementation::Connect(YSE::pHandle* from, int outlet, YSE::pHandle* to,
+                                                   int inlet) {
   std::scoped_lock lk(mtx);
-  if (!AcceptsHandlesUnlocked(from, to, "Connect")) return;
-  ConnectUnlocked(from, outlet, to, inlet);
+  const CONNECT_RESULT accepted = AcceptsHandlesUnlocked(from, to, "Connect");
+  if (accepted != CR_OK) return accepted;
+  const CONNECT_RESULT result = ConnectUnlocked(from, outlet, to, inlet);
   RebuildAndPublish();
+  return result;
 }
 
 void patcherImplementation::Disconnect(YSE::pHandle* from, int outlet, YSE::pHandle* to,
                                        int inlet) {
   std::scoped_lock lk(mtx);
-  if (!AcceptsHandlesUnlocked(from, to, "Disconnect")) return;
+  if (AcceptsHandlesUnlocked(from, to, "Disconnect") != CR_OK) return;
   // Mirror ConnectUnlocked's guard: GetOutlet/GetInlet return null for an
   // out-of-range pin. Passing a null outlet into inlet::Disconnect segfaults
   // (before #1036 a disconnected inlet had dspConnection == nullptr, so
@@ -1946,7 +1959,7 @@ std::string patcherImplementation::DumpJSON() {
   return result;
 }
 
-void patcherImplementation::ParseJSON(const std::string& content) {
+unsigned int patcherImplementation::ParseJSON(const std::string& content) {
   auto j = json::parse(content);
 
   // Restore the saved name (issue #897) — but only onto a patcher that still has
@@ -1984,8 +1997,9 @@ void patcherImplementation::ParseJSON(const std::string& content) {
   // removes those objects while still holding mtx, so no other edit can
   // publish them in between; the outer one restores the name, which has to
   // wait until mtx is released because SetName takes it.
+  unsigned int droppedCords = 0;
   try {
-    BuildParsedGraph(j, loaded);
+    BuildParsedGraph(j, loaded, droppedCords);
   } catch (...) {
     if (patcherName != previousName) SetName(previousName);
     throw;
@@ -1996,9 +2010,11 @@ void patcherImplementation::ParseJSON(const std::string& content) {
   // true (issue #547). Everything this parse created hears about it, once, on
   // this thread and outside the lock.
   LoadbangObjects(loaded);
+  return droppedCords;
 }
 
-void patcherImplementation::BuildParsedGraph(json& j, std::vector<pObject*>& loaded) {
+void patcherImplementation::BuildParsedGraph(json& j, std::vector<pObject*>& loaded,
+                                             unsigned int& droppedCords) {
   std::map<int, pHandle*> OldIDs;
 
   // Create in stored-ID order, not in the order the records come out of the
@@ -2148,8 +2164,12 @@ void patcherImplementation::BuildParsedGraph(json& j, std::vector<pObject*>& loa
             targetHandle = b->second;
           }
 
-          if (targetHandle != nullptr && sourceHandle != nullptr) {
-            ConnectUnlocked(sourceHandle, outlet, targetHandle, inlet);
+          // A saved cord that does not come back is counted for the host
+          // (issue #1410): ConnectUnlocked refused it, and logged why, or an
+          // end of it is an object the load could not create.
+          if (targetHandle == nullptr || sourceHandle == nullptr ||
+              ConnectUnlocked(sourceHandle, outlet, targetHandle, inlet) != CR_OK) {
+            droppedCords++;
           }
         }
       }

@@ -171,8 +171,11 @@ namespace YSE {
      *  Both handles must be objects of this patcher. A ``nullptr`` handle or
      *  one from another patcher is refused: an error is logged and the graph
      *  is left unchanged. The same holds for ``Disconnect``.
+     *
+     *  @return ``CR_OK`` when the cord is drawn; otherwise the reason it was
+     *          refused (issue #1410), which is also logged.
      */
-    void Connect(YSE::pHandle* from, int outlet, YSE::pHandle* to, int inlet);
+    YSE::CONNECT_RESULT Connect(YSE::pHandle* from, int outlet, YSE::pHandle* to, int inlet);
 
     /** @brief Remove the connection from ``from``'s outlet to ``to``'s inlet. */
     void Disconnect(YSE::pHandle* from, int outlet, YSE::pHandle* to, int inlet);
@@ -247,8 +250,13 @@ namespace YSE {
      *  Throws on a malformed file. A load is all-or-nothing: on a throw the
      *  patcher is left exactly as it was, with the objects the load had created
      *  removed and a name it applied taken back (issue #938).
+     *
+     *  @return How many saved cords did not come back (issue #1410): cords
+     *          ``Connect`` refuses, such as one that closes a signal loop, and
+     *          cords to an object the load could not create. Each is logged.
+     *          0 before ``create``.
      */
-    void ParseJSON(const std::string& content);
+    unsigned int ParseJSON(const std::string& content);
 
     /** @brief Number of objects in the patcher.
      *  @note Most useful after ``ParseJSON`` to walk the loaded graph.

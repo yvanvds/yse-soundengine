@@ -161,8 +161,9 @@ namespace YSE {
       void SetObjectParams(YSE::pHandle* handle, const std::string& args);
 
       // Both refuse, with a log and without publishing, a null handle or one
-      // whose object another patcher owns (issue #934).
-      void Connect(pHandle* from, int outlet, pHandle* to, int inlet);
+      // whose object another patcher owns (issue #934). Connect says what it
+      // did with the cord (issue #1410).
+      YSE::CONNECT_RESULT Connect(pHandle* from, int outlet, pHandle* to, int inlet);
       void Disconnect(pHandle* from, int outlet, pHandle* to, int inlet);
 
       // ---- Subpatchers (issue #545) ----
@@ -291,7 +292,8 @@ namespace YSE {
       }
 
       std::string DumpJSON();
-      void ParseJSON(const std::string& content);
+      // Returns how many saved cords did not come back (issue #1410).
+      unsigned int ParseJSON(const std::string& content);
 
       // Take mtx (issue #937), so control-thread only and never from under mtx.
       unsigned int Objects();
@@ -651,8 +653,10 @@ namespace YSE {
       // ParseJSON's build: create, nest and wire every record of `j` under
       // mtx, then publish once. Appends each object it created to `loaded`
       // for the loadbang pass. On a throw it has already rolled the objects
-      // back (DiscardLoadedUnlocked) and left `loaded` empty.
-      void BuildParsedGraph(nlohmann::json& j, std::vector<pObject*>& loaded);
+      // back (DiscardLoadedUnlocked) and left `loaded` empty. Adds every saved
+      // cord that did not come back to `droppedCords`.
+      void BuildParsedGraph(nlohmann::json& j, std::vector<pObject*>& loaded,
+                            unsigned int& droppedCords);
 
       // Pass one of teardown (issue #758): tell every object in this patcher
       // that it is about to go away, while the patch is still whole. Called by
@@ -673,7 +677,9 @@ namespace YSE {
       // Shared by CreateObjectUnlocked and ReplaceObjectUnlocked, so a live
       // re-parse of a ~dac keeps that count (issue #1043). Caller holds mtx.
       pObject* NewObjectUnlocked(const std::string& type) const;
-      void ConnectUnlocked(pHandle* from, int outlet, pHandle* to, int inlet);
+      // CR_OK when the cord is drawn, else the reason it was refused (also
+      // logged).
+      YSE::CONNECT_RESULT ConnectUnlocked(pHandle* from, int outlet, pHandle* to, int inlet);
 
       // The signal-loop check (issue #1038), caller holds mtx. Fills `path`
       // with a chain of signal cords from `from` to `to` (both ends included)
@@ -682,10 +688,11 @@ namespace YSE {
       // cords are not dependencies.
       static bool SignalPathUnlocked(pObject* from, pObject* to, std::vector<pObject*>& path);
 
-      // Connect / Disconnect guard (issue #934), caller holds mtx: false, with
-      // a log naming `what`, when a handle is null or its object belongs to
-      // another patcher.
-      bool AcceptsHandlesUnlocked(pHandle* from, pHandle* to, const char* what) const;
+      // Connect / Disconnect guard (issue #934), caller holds mtx: CR_OK, or,
+      // with a log naming `what`, CR_INVALID_HANDLE when a handle is null and
+      // CR_FOREIGN_HANDLE when its object belongs to another patcher.
+      YSE::CONNECT_RESULT AcceptsHandlesUnlocked(pHandle* from, pHandle* to,
+                                                 const char* what) const;
 
       // ---- Subpatcher boundary resolution (issues #545, #764), caller holds mtx ----
       //

@@ -197,6 +197,7 @@ The header by task
    * - Build and edit
      - ``yse_patcher_create_object``, ``yse_patcher_delete_object``,
        ``yse_patcher_clear``, ``yse_patcher_connect``,
+       ``yse_patcher_connect_ex`` (says why a cord was refused),
        ``yse_patcher_disconnect``, ``yse_patcher_is_valid_object``,
        ``yse_phandle_set_params``
      - :doc:`building`
@@ -206,7 +207,8 @@ The header by task
        ``yse_patcher_subpatcher_outlets``
      - :doc:`subpatchers`
    * - Save and load
-     - ``yse_patcher_dump_json``, ``yse_patcher_parse_json``
+     - ``yse_patcher_dump_json``, ``yse_patcher_parse_json``,
+       ``yse_patcher_parse_json_ex`` (counts the cords it dropped)
      - :doc:`file_format`
    * - Copy one object's saved contents
      - ``yse_phandle_get_state``, ``yse_phandle_set_state``
@@ -217,6 +219,7 @@ The header by task
        ``yse_phandle_get_type``, ``yse_phandle_get_params``,
        ``yse_phandle_get_inputs``, ``yse_phandle_get_outputs``,
        ``yse_phandle_is_dsp_input``, ``yse_phandle_output_data_type``,
+       ``yse_phandle_is_link_output``, ``yse_phandle_accepts_link_input``,
        ``yse_phandle_get_connections``,
        ``yse_phandle_get_connection_target``,
        ``yse_phandle_get_connection_target_inlet``
@@ -299,7 +302,13 @@ The rules:
 - An unknown type name answers 0, ``""``, ``YSE_PCAT_UNSET`` or
   ``YSE_OUT_INVALID``. Out-pointers you pass as ``NULL`` are skipped.
 - The accept mask of an inlet is a combination of ``YSE_IN_ACCEPTS_BUFFER``,
-  ``_FLOAT``, ``_INT``, ``_BANG`` and ``_LIST``.
+  ``_FLOAT``, ``_INT``, ``_BANG``, ``_LIST`` and ``_LINK``.
+- A **link outlet** (``~tapin``'s) reports ``YSE_OUT_BUFFER`` but carries no
+  samples: ``yse_patcher_get_outlet_is_link`` answers 1 for it. Its cord
+  connects only to an inlet with ``YSE_IN_ACCEPTS_LINK`` (the left inlet of
+  ``~tapout``) and is not a sample dependency, so a signal loop through it
+  is legal. Leave link cords out of a loop check, and draw them however you
+  like.
 - These counts describe a type created **without arguments**. Objects whose
   arguments set their pin count (``.gate``, ``.route``, ``.trigger``) have a
   different count once created; ask the handle with
@@ -310,7 +319,8 @@ The rules:
 ``yse_patcher_get_metadata_json`` returns all of this as one JSON document,
 keyed by type name, with the fields ``name``, ``category``, ``is_dsp``,
 ``requires_midi_device``, ``description``, ``inlets``, ``outlets`` and
-``params``. It is the same layout ``python yse.py dump-patcher-meta`` writes,
+``params``. Each outlet has a ``link`` flag, and an inlet's ``accepts`` lists
+``"LINK"`` when it takes one. It is the same layout ``python yse.py dump-patcher-meta`` writes,
 so a binding can generate code from a file at build time and read the live
 data at run time. ``requires_midi_device`` marks the objects that exist only
 in builds with MIDI device support, so a palette built on one platform can
