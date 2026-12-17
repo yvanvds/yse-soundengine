@@ -116,13 +116,17 @@ pacman -S --needed \
   mingw-w64-clang-x86_64-clang \
   mingw-w64-clang-x86_64-portaudio \
   mingw-w64-clang-x86_64-libsndfile \
-  mingw-w64-clang-x86_64-rtmidi
+  git
 ```
 
-`rtmidi` is required when the MIDI device backend is enabled (the default on
-desktop). To build without it, configure with `-DYSE_ENABLE_MIDI_DEVICE=OFF` —
-the rest of the engine (MIDI file playback, music primitives, patcher) is
-unaffected and still builds.
+The MIDI device backend (on by default on desktop) uses RtMidi. As on Linux,
+CMake fetches RtMidi 6.0.0 from GitHub at configure time (hence `git`) and links
+it statically into `libyse.dll`, with its Windows MultiMedia backend
+(`YSE_STATIC_RTMIDI`, #1418). Configure with `-DYSE_STATIC_RTMIDI=OFF` to link
+MSYS2's `librtmidi` instead (`mingw-w64-clang-x86_64-rtmidi`), or with
+`-DYSE_ENABLE_MIDI_DEVICE=OFF` to build without MIDI device I/O — the rest of
+the engine (MIDI file playback, music primitives, patcher) is unaffected and
+still builds.
 
 ### Configure and build
 
@@ -165,7 +169,7 @@ cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo
 | `YSE_BUILD_TOOLS` | `OFF` | Build developer tools (`dump_patcher_meta`); turned on by `python yse.py dump-patcher-meta` |
 | `YSE_ENABLE_PYTHON` | `OFF` | Embed CPython for the live-coding DSL (desktop only; fails on Android) |
 | `YSE_ENABLE_MIDI_DEVICE` | `ON` (desktop) | RtMidi-backed MIDI device backend |
-| `YSE_STATIC_RTMIDI` | `ON` (Linux) | Build RtMidi 6.0.0 from source (fetched at configure time) and link it statically; `OFF` links the system `librtmidi` |
+| `YSE_STATIC_RTMIDI` | `ON` (Linux, Windows) | Build RtMidi 6.0.0 from source (fetched at configure time) and link it statically; `OFF` links the system `librtmidi` |
 | `YSE_ENABLE_COVERAGE` | `OFF` | gcov/gcovr coverage instrumentation (Linux, GCC or Clang); implies `YSE_BUILD_TESTS` |
 | `YSE_LLVM_COVERAGE` | `OFF` | LLVM source-based coverage (Windows/Clang); implies `YSE_BUILD_TESTS` |
 | `YSE_FETCH_CONTENT_PACK` | `OFF` | Download the optional instrument [content pack](#content-pack-optional-instrument-assets) (SFZ instruments, wavetables, DX7/FM banks) |

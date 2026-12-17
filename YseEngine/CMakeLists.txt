@@ -1314,8 +1314,10 @@ target_link_libraries(yse PRIVATE yse_objects)
 # its classes visibility("default"), which -fvisibility=hidden does not
 # override, so libyse.so would export RtMidi's symbols. A process that also
 # loads a distro librtmidi could then bind libyse's RtMidi calls to that
-# library, another RtMidi version.
-if(YSE_ENABLE_MIDI_DEVICE AND YSE_STATIC_RTMIDI)
+# library, another RtMidi version. libyse.dll needs nothing here: on Windows
+# RtMidi.h marks nothing for export, and the DLL exports only what is marked
+# __declspec(dllexport) (#1418).
+if(YSE_ENABLE_MIDI_DEVICE AND YSE_STATIC_RTMIDI AND NOT WIN32)
   target_link_options(yse PRIVATE "LINKER:--exclude-libs,$<TARGET_FILE_NAME:yse_rtmidi>")
 endif()
 
