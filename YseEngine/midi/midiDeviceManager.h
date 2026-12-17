@@ -2,7 +2,7 @@
 #include "headers/defines.hpp"
 #if YSE_ENABLE_MIDI_DEVICE
 
-#include "../dependencies/rtmidi/include/RtMidi.h"
+#include "RtMidi.h" // include path from yse::rtmidi (root CMakeLists.txt)
 #include "../midi/midiMessage.hpp"
 #include "../headers/enums.hpp"
 #include <cstddef>

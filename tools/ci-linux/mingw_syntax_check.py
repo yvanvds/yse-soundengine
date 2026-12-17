@@ -97,6 +97,9 @@ def configure(build_dir: Path) -> None:
     cmd = [
         "cmake", "-S", str(REPO), "-B", str(build_dir),
         "-DYSE_BUILD_TESTS=ON", "-DCMAKE_EXPORT_COMPILE_COMMANDS=ON",
+        # Windows compiles against the vendored RtMidi.h, not the RtMidi a
+        # Linux build fetches and links statically (#1412).
+        "-DYSE_STATIC_RTMIDI=OFF",
     ]
     print("+ " + shlex.join(cmd), flush=True)
     result = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)

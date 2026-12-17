@@ -9,7 +9,7 @@ reach a shipped binary:
 
   1. Compiled into every libyse binary
   2. Statically linked into the Android archive (libyse.so)
-  3. Dynamically linked on desktop, and the DLLs bundled in the Windows archive
+  3. Linked on desktop (Linux, Windows), and the DLLs bundled in the Windows archive
   4. Compiled in only by the optional embedded-Python build
   5. Build- and test-only (never part of a shipped binary)
 
@@ -173,11 +173,13 @@ to build an Android archive without them.
 
 
 ################################################################################
-3. DYNAMICALLY LINKED ON DESKTOP (LINUX, WINDOWS)
+3. LINKED ON DESKTOP (LINUX, WINDOWS)
 ################################################################################
 
-On Linux and Windows, libyse links the system builds of PortAudio, libsndfile
-and RtMidi as shared libraries. The Linux archive does not include them. The
+On Linux and Windows, libyse links the system builds of PortAudio and
+libsndfile as shared libraries. RtMidi is a shared library on Windows. On
+Linux, RtMidi 6.0.0 is built from source and linked statically into
+libyse.so. The Linux archive includes none of the shared libraries. The
 Windows archive bundles them as DLLs in bin/, together with their transitive
 dependencies from MSYS2 Clang64 (listed after the notices below).
 
@@ -214,8 +216,10 @@ RtMidi
 
     https://github.com/thestk/rtmidi
 
+    Statically linked into the Linux libyse.so; a DLL in the Windows archive.
+
     RtMidi: realtime MIDI i/o C++ classes
-    Copyright (c) 2003-2019 Gary P. Scavone
+    Copyright (c) 2003-2023 Gary P. Scavone
 
     Permission is hereby granted, free of charge, to any person
     obtaining a copy of this software and associated documentation files
