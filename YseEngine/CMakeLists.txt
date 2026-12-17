@@ -1310,15 +1310,24 @@ endif()
 # Pull in the compiled objects and their transitive link dependencies.
 target_link_libraries(yse PRIVATE yse_objects)
 
-# Keep a statically linked RtMidi internal to libyse.so (#1412). RtMidi.h marks
-# its classes visibility("default"), which -fvisibility=hidden does not
+# Keep a statically linked RtMidi internal to libyse.so (#1412, #1420). RtMidi.h
+# marks its classes visibility("default"), which -fvisibility=hidden does not
 # override, so libyse.so would export RtMidi's symbols. A process that also
 # loads a distro librtmidi could then bind libyse's RtMidi calls to that
-# library, another RtMidi version. libyse.dll needs nothing here: on Windows
-# RtMidi.h marks nothing for export, and the DLL exports only what is marked
-# __declspec(dllexport) (#1418).
+# library, another RtMidi version. --exclude-libs keeps the yse_rtmidi
+# archive's symbols local. RtMidi.h's inline members, RtMidiError's typeinfo
+# and std templates instantiated on RtMidi's classes are emitted into YSE's own
+# objects instead, so the version script makes those local too (#1420).
+# tools/ci-linux/check_rtmidi_local.sh checks the result.
+# libyse.dll needs nothing here: on Windows RtMidi.h marks nothing for export,
+# and the DLL exports only what is marked __declspec(dllexport) (#1418).
 if(YSE_ENABLE_MIDI_DEVICE AND YSE_STATIC_RTMIDI AND NOT WIN32)
-  target_link_options(yse PRIVATE "LINKER:--exclude-libs,$<TARGET_FILE_NAME:yse_rtmidi>")
+  set(_yse_rtmidi_map "${CMAKE_SOURCE_DIR}/cmake/YseRtMidiLocal.map")
+  target_link_options(yse PRIVATE
+    "LINKER:--exclude-libs,$<TARGET_FILE_NAME:yse_rtmidi>"
+    "LINKER:--version-script=${_yse_rtmidi_map}")
+  set_property(TARGET yse APPEND PROPERTY LINK_DEPENDS "${_yse_rtmidi_map}")
+  unset(_yse_rtmidi_map)
 endif()
 
 # Re-expose the public interface that consumers of yse need directly.

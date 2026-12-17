@@ -1438,6 +1438,19 @@ if(NOT ANDROID)
   )
   set_tests_properties(yse_tests_contentpack PROPERTIES LABELS "contentpack;infra")
 
+  # libyse.so keeps a statically linked RtMidi's symbols local (#1420): its
+  # dynamic symbol table holds none, so libyse's calls into RtMidi.h's inline
+  # members bind to its own copies (cmake/YseRtMidiLocal.map). Same condition
+  # as the link options in YseEngine/CMakeLists.txt.
+  if(YSE_ENABLE_MIDI_DEVICE AND YSE_STATIC_RTMIDI AND NOT WIN32)
+    add_test(
+      NAME    yse_rtmidi_local
+      COMMAND bash "${CMAKE_SOURCE_DIR}/tools/ci-linux/check_rtmidi_local.sh"
+              "$<TARGET_FILE:yse>"
+    )
+    set_tests_properties(yse_rtmidi_local PROPERTIES LABELS "midi;infra")
+  endif()
+
   # Checks the block below end to end: it times a case out under
   # yse_unit_tests' signal settings and needs the log to name it, and it fails
   # if any entry here lacks those settings (support/timeout_report_check.cmake).
