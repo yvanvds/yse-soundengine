@@ -122,7 +122,7 @@ Direct `cmake -B build ...` invocations remain fully valid — the presets are a
 | `YSE_BUILD_C_API` | **ON** | Fold the `extern "C"` ABI bridge (yse_*) into `libyse` so language bindings (Dart FFI, Python ctypes, …) can consume the DLL without C++ ABI compatibility |
 | `YSE_BUILD_TOOLS` | OFF | Build developer tools under `tools/` (currently `dump_patcher_meta`). Enabled automatically by `python yse.py dump-patcher-meta` |
 | `YSE_ENABLE_MIDI_DEVICE` | ON on desktop, OFF on Android | RtMidi-backed MIDI device backend. OFF compiles MIDI device source files out and skips the RtMidi configure-time dependency |
-| `YSE_STATIC_RTMIDI` | ON (Linux only) | Fetch RtMidi 6.0.0 and link it statically into `libyse.so` (`cmake/YseRtMidi.cmake`), so the Linux release does not need a distro `librtmidi` soname (#1412). OFF links the system `librtmidi` with the vendored `RtMidi.h` |
+| `YSE_STATIC_RTMIDI` | ON (Linux, Windows) | Fetch RtMidi 6.0.0 and link it statically into `libyse.so` / `libyse.dll` (`cmake/YseRtMidi.cmake`), so the Linux release does not need a distro `librtmidi` soname (#1412) and every TU compiles against the `RtMidi.h` of the RtMidi it links (#1418). OFF links the system `librtmidi` with the `RtMidi.h` its pkg-config file points at |
 | `YSE_ENABLE_LTO` | OFF | Link-time optimization for Release builds |
 | `YSE_NATIVE_ARCH` | OFF | `-march=native` (local dev only — not distributable) |
 | `YSE_ENABLE_COVERAGE` | OFF | gcov/gcovr coverage; forces `YSE_BUILD_TESTS=ON`; Linux only (GCC/Clang) |
@@ -150,8 +150,10 @@ Optional embedded CPython for the live-coding DSL (epic [#119](https://github.co
 ```
 pacman -S mingw-w64-clang-x86_64-portaudio \
           mingw-w64-clang-x86_64-libsndfile \
-          mingw-w64-clang-x86_64-rtmidi
+          git
 ```
+
+On Windows, RtMidi 6.0.0 is fetched (hence `git`) and linked statically into `libyse.dll` with its WinMM backend (`YSE_STATIC_RTMIDI`, #1418); the release archive bundles no `librtmidi` DLL. `-DYSE_STATIC_RTMIDI=OFF` links MSYS2's `mingw-w64-clang-x86_64-rtmidi` instead.
 
 **Debian/Ubuntu (Linux):**
 
@@ -675,8 +677,8 @@ The version string in `conf.py` is auto-synced from `YseEngine/system.hpp` so th
 | Library | Source | Used for |
 |---------|--------|---------|
 | PortAudio headers | `dependencies/portaudio/include/` | Windows-specific extension headers not shipped by the MSYS2 package; the library itself comes from the system |
-| RtMidi headers | `dependencies/rtmidi/include/` | `RtMidi.h` (4.0.0) for builds that link the system librtmidi (Windows; Linux with `YSE_STATIC_RTMIDI=OFF`) |
-| RtMidi 6.0.0 | FetchContent (`cmake/YseRtMidi.cmake`, Linux with `YSE_STATIC_RTMIDI=ON`, the default) | `RtMidi.cpp` built as a static PIC library with ALSA (+ JACK when found), linked into `libyse.so` with its symbols kept local (`--exclude-libs`) |
+| RtMidi (prebuilt) | `dependencies/rtmidi/` | `RtMidi.h` 4.0.0 + the matching `.lib` files for the legacy Visual Studio project only; the CMake build never uses them (#1418) |
+| RtMidi 6.0.0 | FetchContent (`cmake/YseRtMidi.cmake`, Linux and Windows with `YSE_STATIC_RTMIDI=ON`, the default) | `RtMidi.cpp` built as a static library, linked into `libyse`. Linux: PIC, ALSA (+ JACK when found), symbols kept local (`--exclude-libs`). Windows: WinMM; nothing is exported, as RtMidi.h marks nothing `dllexport` |
 | libsndfile (prebuilt) | `dependencies/libsndfile/`, `dependencies/libsndfile64/` | Headers + import libs for the legacy Visual Studio projects only; the CMake build uses the system libsndfile on desktop |
 | libsndfile 1.2.2 | FetchContent (Android only) | WAV-only static build, no external codec libs |
 | Oboe 1.9.3 | FetchContent (Android only) | Audio I/O — AAudio with OpenSL ES fallback |

@@ -177,11 +177,11 @@ to build an Android archive without them.
 ################################################################################
 
 On Linux and Windows, libyse links the system builds of PortAudio and
-libsndfile as shared libraries. RtMidi is a shared library on Windows. On
-Linux, RtMidi 6.0.0 is built from source and linked statically into
-libyse.so. The Linux archive includes none of the shared libraries. The
-Windows archive bundles them as DLLs in bin/, together with their transitive
-dependencies from MSYS2 Clang64 (listed after the notices below).
+libsndfile as shared libraries. RtMidi 6.0.0 is built from source and linked
+statically into libyse.so and libyse.dll. The Linux archive includes none of
+the shared libraries. The Windows archive bundles them as DLLs in bin/,
+together with their transitive dependencies from MSYS2 Clang64 (listed after
+the notices below).
 
 ================================================================================
 PortAudio
@@ -216,7 +216,7 @@ RtMidi
 
     https://github.com/thestk/rtmidi
 
-    Statically linked into the Linux libyse.so; a DLL in the Windows archive.
+    Statically linked into libyse.so (Linux) and libyse.dll (Windows).
 
     RtMidi: realtime MIDI i/o C++ classes
     Copyright (c) 2003-2023 Gary P. Scavone
@@ -268,7 +268,6 @@ package, version, license and license files.
     DLL                 Project (MSYS2 package)   License
     ------------------  ------------------------  ----------------------------
     libportaudio.dll    PortAudio                 MIT-style (above)
-    librtmidi-*.dll     RtMidi                    MIT-style (above)
     libsndfile-1.dll    libsndfile                LGPL-2.1-or-later
     libFLAC.dll         FLAC                      BSD-3-Clause (Xiph)
     libogg-0.dll        libogg                    BSD-3-Clause

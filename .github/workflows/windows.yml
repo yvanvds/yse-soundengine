@@ -36,6 +36,8 @@ jobs:
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
 
+      # No rtmidi package: CMake fetches RtMidi at its pinned release with git
+      # and links it statically (cmake/YseRtMidi.cmake, #1418).
       - name: Setup MSYS2 (CLANG64)
         uses: msys2/setup-msys2@e9898307ac31d1a803454791be09ab9973336e1c # v2.31.1
         with:
@@ -49,8 +51,8 @@ jobs:
             mingw-w64-clang-x86_64-pkgconf
             mingw-w64-clang-x86_64-portaudio
             mingw-w64-clang-x86_64-libsndfile
-            mingw-w64-clang-x86_64-rtmidi
             mingw-w64-clang-x86_64-python
+            git
 
       - name: Build and run the full ctest set
         run: python yse.py test

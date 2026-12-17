@@ -14,7 +14,9 @@ headers and libstdc++. The TU list and each TU's flags come from the
 compile_commands.json of a normal Linux configure with YSE_BUILD_TESTS=ON, so
 a source added to YSE_TEST_SOURCES or the engine is checked without editing
 anything here. Per-file definitions (PORTAUDIO_BACKEND, LIBSOUNDFILE_BACKEND,
-YSE_REPO_ROOT) come along with it.
+YSE_REPO_ROOT) come along with it, and so does RtMidi's include directory: the
+configure fetches the pinned RtMidi.h that Windows compiles against too
+(YSE_STATIC_RTMIDI, #1418).
 
 What it does not cover: MSYS2 clang64 builds against libc++, and this uses the
 distribution's mingw libstdc++, so a libc++-only error still waits for
@@ -23,8 +25,8 @@ a Windows-only CMake branch is not exercised either.
 
 Toolchain:
   Ubuntu: apt-get install clang mingw-w64-x86-64-dev g++-mingw-w64-x86-64-win32
-          (plus cmake, pkg-config, portaudio19-dev, libsndfile1-dev,
-          librtmidi-dev for the configure step)
+          (plus cmake, git, pkg-config, portaudio19-dev, libsndfile1-dev,
+          libasound2-dev for the configure step)
   Other:  any mingw-w64 sysroot clang can use, passed with --sysroot.
   Use the Win32 thread model libstdc++. With the posix one (winpthreads, the
   only one Fedora ships) std::thread::native_handle() is a pthread_t, not the
@@ -97,16 +99,17 @@ def configure(build_dir: Path) -> None:
     cmd = [
         "cmake", "-S", str(REPO), "-B", str(build_dir),
         "-DYSE_BUILD_TESTS=ON", "-DCMAKE_EXPORT_COMPILE_COMMANDS=ON",
-        # Windows compiles against the vendored RtMidi.h, not the RtMidi a
-        # Linux build fetches and links statically (#1412).
-        "-DYSE_STATIC_RTMIDI=OFF",
+        # The TUs see the RtMidi.h of the pinned release, the header Windows
+        # compiles against (#1418). Spelled out, so a build dir configured
+        # with OFF earlier does not keep the system header from its cache.
+        "-DYSE_STATIC_RTMIDI=ON",
     ]
     print("+ " + shlex.join(cmd), flush=True)
     result = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
     if result.returncode != 0:
         print(result.stdout)
         sys.exit("error: CMake configure failed (are portaudio19-dev, libsndfile1-dev "
-                 "and librtmidi-dev installed?)")
+                 "and libasound2-dev installed, and can git reach GitHub?)")
 
 
 def stage_host_headers(dest: Path) -> None:

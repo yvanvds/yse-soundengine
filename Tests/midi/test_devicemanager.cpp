@@ -54,6 +54,33 @@
 
 TEST_SUITE("midi") {
 
+  // ─── The RtMidi this build compiles against and links (#1418) ───────────────
+  //
+  // RtMidi.h's inline members call through the backend classes' vtables, so a
+  // TU compiled against one release's header and linked to another's library
+  // calls whatever sits in those slots now. Windows did that until #1418: the
+  // vendored RtMidi.h 4.0.0 with MSYS2's librtmidi 6.0.0. RTMIDI_VERSION is the
+  // header this TU sees, through yse::rtmidi as the engine's own TUs do;
+  // getVersion() is compiled into the library.
+
+  TEST_CASE("midi rtmidi: every TU sees the RtMidi.h of the RtMidi it links (#1418)") {
+    CHECK(RtMidi::getVersion() == std::string(RTMIDI_VERSION));
+  }
+
+  // A static RtMidi built without its backend macro falls back to the dummy
+  // API without a word: every port count is 0 and nothing fails.
+  TEST_CASE("midi rtmidi: the platform's native MIDI backend is compiled in (#1418)") {
+    std::vector<RtMidi::Api> apis;
+    RtMidi::getCompiledApi(apis);
+#if YSE_WINDOWS
+    const RtMidi::Api native = RtMidi::WINDOWS_MM;
+#else
+    const RtMidi::Api native = RtMidi::LINUX_ALSA;
+#endif
+    CHECK(std::find(apis.begin(), apis.end(), native) != apis.end());
+    CHECK(std::find(apis.begin(), apis.end(), RtMidi::RTMIDI_DUMMY) == apis.end());
+  }
+
   // ─── DeviceManager singleton ─────────────────────────────────────────────────
 
   TEST_CASE("midi deviceManager: DeviceManager() returns the same instance") {

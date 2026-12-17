@@ -8,10 +8,10 @@ is gated by the ``YSE_ENABLE_MIDI_DEVICE`` CMake option — on by default on
 Windows/Linux, off on Android. Configure with ``-DYSE_ENABLE_MIDI_DEVICE=OFF``
 to build without RtMidi.
 
-On Linux, CMake fetches RtMidi 6.0.0 at configure time and links it
-statically into ``libyse.so``, which then does not depend on a distribution's
-``librtmidi`` (``YSE_STATIC_RTMIDI``, on by default). It needs the ALSA
-development files; the JACK ones are optional. Configure with
+On Linux and Windows, CMake fetches RtMidi 6.0.0 at configure time and links
+it statically into ``libyse.so`` / ``libyse.dll``, which then does not depend
+on the system's ``librtmidi`` (``YSE_STATIC_RTMIDI``, on by default). On Linux
+it needs the ALSA development files; the JACK ones are optional. Configure with
 ``-DYSE_STATIC_RTMIDI=OFF`` to link the system ``librtmidi`` instead.
 
 Linux (Debian / Ubuntu)
@@ -52,7 +52,7 @@ Open an **MSYS2 CLANG64** shell:
      mingw-w64-clang-x86_64-clang \
      mingw-w64-clang-x86_64-portaudio \
      mingw-w64-clang-x86_64-libsndfile \
-     mingw-w64-clang-x86_64-rtmidi
+     git
 
    cmake -B build -G Ninja
    cmake --build build

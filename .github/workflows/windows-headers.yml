@@ -60,7 +60,9 @@ jobs:
         #
         # cmake, pkg-config and the three -dev packages are for the Linux
         # configure that produces compile_commands.json; sndfile.hh and
-        # portaudio.h also come from them.
+        # portaudio.h also come from them. libasound2-dev is there because the
+        # configure builds RtMidi with ALSA. It fetches RtMidi's pinned release,
+        # whose RtMidi.h is the one Windows compiles against (#1418).
         run: |
           grep -rlE 'packages\.microsoft\.com' /etc/apt/sources.list.d/ | xargs -r sudo rm -f
           sudo apt-get update -y
@@ -72,7 +74,7 @@ jobs:
             pkg-config \
             portaudio19-dev \
             libsndfile1-dev \
-            librtmidi-dev
+            libasound2-dev
       - name: Report versions
         run: |
           clang++ --version
