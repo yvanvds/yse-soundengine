@@ -148,9 +148,36 @@ existing objects" to the value-command regime. Concretely:
   through dry); only the first block of a run can meet it. `Mount` and
   `AttachInserts` reset the claim when the patcher had no renderer, so a
   renderer that went away mid-run does not leave the next one in a run.
-  An insert never ends its run, because it cannot tell when its host
-  stops processing it: on an insert, only the time before its first
-  block lands edits at once ([#1415][gh-1415]).
+
+- **An insert whose host stopped processing it ([#1415][gh-1415]):** an
+  insert's run starts at the first block its host processes it, but the
+  insert cannot tell when the host stops (the sound is stopped, paused or
+  virtual, a channel has no sound to render, the insert is bypassed or
+  detached): its `process()` is simply not called. No host says so
+  either. The engine does: `patcherImplementation::EndIdleInsertRuns()`
+  runs on the thread that drives the blocks, after every block
+  `deviceManager::renderOneBlock` renders (once the render workers have
+  left it) and on every callback that renders none. It walks the
+  patchers with an insert built on them and calls `EndRun` on each one no
+  insert processed since the last walk; `ProcessAsInsert` sets a flag for
+  it every block. The list is intrusive (a patcher joins when its first
+  insert is built and leaves with its last one, or in its destructor), so
+  joining and leaving allocate nothing. An atomic flag guards it as a lock
+  the audio thread only tries: a control thread spins for it for at most
+  one walk, and a walk that finds it taken does nothing, so the run ends
+  one block later.
+  - *Why not a hook on `dspObject`:* the hosts could call a no-op virtual
+    on each chained object they skip, but that changes the vtable of an
+    exported class, which breaks every subclass compiled against the old
+    header, and a detached chain has no host left to call it. The walk
+    needs neither, and catches every way a host can stop.
+  - *The cost:* `process()` of an insert belongs to the engine while a
+    session renders. A program that calls it itself on another thread
+    while the engine renders would have the walk end its run under it.
+    Without a session the walk never runs, and an insert processed that
+    way keeps its run until it is destroyed, as before; on the thread that
+    renders an offline session the walk runs between that thread's own
+    calls, never beside them.
 
 Why the dangling-`target` ABA cannot happen: the queue is drained in
 full at the top of *every* block (and by `EndRun` and the control
@@ -224,8 +251,9 @@ object; Max preserves connections, which this does too).
 
 - Scalar params take effect at the top of the **next rendered block**
   while a renderer is in a run, and before `SetParams` returns on a
-  patcher nothing renders ([#1409][gh-1409]) or whose sound is not playing
-  ([#1414][gh-1414]);
+  patcher nothing renders ([#1409][gh-1409]), whose sound is not playing
+  ([#1414][gh-1414]) or whose insert the engine's last block did not
+  process ([#1415][gh-1415]);
   `GetParams`/`DumpJSON` reflect the new string immediately. Structural
   re-parses are visible immediately (`GetOutputs`/`GetInputs` query the
   fresh object through the same handle).

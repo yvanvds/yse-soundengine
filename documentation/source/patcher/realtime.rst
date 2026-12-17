@@ -142,10 +142,13 @@ Both queues are emptied at the start of every block. A patcher that nothing
 renders (no sound has it, and no ``DSP::patcherInsert`` is built on it) has no
 block to wait for, and no audio thread to race, so ``SetParams`` writes its
 numbers into the object at once instead. So does a patcher whose sound is
-stopped, paused or virtual. The sound holds a claim on the patcher from the
+stopped, paused or virtual, or whose ``DSP::patcherInsert`` the engine's last
+block did not process. The sound holds a claim on the patcher from the
 first block it renders to the first one it does not, its *render run*, and
 outside a run ``SetParams`` takes the claim for its few stores rather than
-queue them. A block that starts while ``SetParams`` holds the claim does not
+queue them. An insert cannot tell when its host skips it, so the engine ends
+the insert's run itself, between blocks, on the first block it renders
+without the insert. A block that starts while ``SetParams`` holds the claim does not
 wait for it: it renders silence (an insert passes its block through dry), and
 the run starts one block later. A queued item names its
 target by name or by address, and the audio thread looks it up again in the

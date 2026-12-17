@@ -54,6 +54,7 @@
 
 #include "yse_c/yse_channel.h"
 #include "yse_c/yse_common.h"
+#include "yse_c/yse_dsp_modules.h"
 #include "yse_c/yse_dsp_sample_buffer.h"
 #include "yse_c/yse_enums.h"
 #include "yse_c/yse_patcher.h"
@@ -1246,6 +1247,173 @@ TEST_SUITE("capilowcov") {
         capilowcov::pump(1);
       yse_patcher_destroy(p);
     }
+  }
+
+  TEST_CASE("c-api patcher: set_params on a patcher insert lands at once while its host does not "
+            "process it (#1415)") {
+    // #1414 ends a sound's render run on the first block the sound does not
+    // render. An insert's run, started by the first block its host processed
+    // it, never ended: once the host stopped processing it, an edit waited
+    // for a block that did not come, get_params reported arguments the
+    // object did not use, a set_int computed with the old ones, and past 64
+    // edits the queue dropped them. The engine now ends the run on the first
+    // block it renders without the insert. The `.+` here is edited in an
+    // insert on a sound (never played, playing, stopped, paused, bypassed,
+    // detached) and then on a channel (processed, bypassed, detached, left
+    // without a sound).
+    if (!capilowcov::ensureOffline()) return; // engine unavailable → skip
+    static constexpr const char* kArgs = "5";
+    static constexpr const char* kEdited = "100";
+    // What the `.+` sends for 1, as a number; NAN when it sent nothing.
+    auto sendThrough = [](YsePHandle* object, SendLog& log) {
+      yse_phandle_set_int(object, 0, 1);
+      const std::vector<SendMsg> got = log.take();
+      if (got.size() != 1u) return NAN;
+      return got[0].kind == YSE_OUT_FLOAT ? got[0].f : static_cast<float>(got[0].i);
+    };
+    // Not processed: each edit lands before set_params returns, past the
+    // queue's 64. Leaves the object at kArgs.
+    auto atOnce = [&](YsePHandle* object, SendLog& log) {
+      for (int i = 0; i < 80; ++i) {
+        const bool edited = i % 2 == 0;
+        yse_phandle_set_params(object, edited ? kEdited : kArgs);
+        CHECK(sendThrough(object, log) == doctest::Approx(edited ? 101.f : 6.f));
+      }
+    };
+    // Processed: the edit waits for the next block, and that block lands it.
+    // Starts at kArgs, leaves the object at kEdited.
+    auto deferred = [&](YsePHandle* object, SendLog& log) {
+      yse_phandle_set_params(object, kEdited);
+      CHECK(sendThrough(object, log) == doctest::Approx(6.f));
+      float landed = NAN;
+      for (int i = 0; i < 200; ++i) {
+        capilowcov::pump(1);
+        landed = sendThrough(object, log);
+        if (landed == 101.f) break;
+      }
+      CHECK(landed == doctest::Approx(101.f));
+    };
+    // A playing sound for a host: an empty patch on `ch`, silent.
+    auto hostSound = [](YsePatcher* host, YseChannel* ch) {
+      YseSound* s = yse_sound_create();
+      REQUIRE(s != nullptr);
+      REQUIRE(yse_sound_load_patcher(s, host, ch, 0.f) == YSE_OK);
+      capilowcov::pump(5);
+      yse_sound_play(s);
+      capilowcov::pump(5);
+      return s;
+    };
+
+    SendLog log;
+    YsePatcher* p = yse_patcher_create();
+    REQUIRE(p != nullptr);
+    REQUIRE(yse_patcher_init(p, 1) == YSE_OK);
+    REQUIRE(yse_patcher_set_send_callback(p, &SendLog::record, &log) == YSE_OK);
+    YsePHandle* add = yse_patcher_create_object(p, kAdd, kArgs);
+    YsePHandle* send = yse_patcher_create_object(p, ".s", "out");
+    REQUIRE(add != nullptr);
+    REQUIRE(send != nullptr);
+    yse_patcher_connect(p, add, 0, send, 0);
+    YseDspObject* insert = yse_dsp_patcher_insert_create(p);
+    REQUIRE(insert != nullptr);
+
+    // ── On a sound ──
+    YsePatcher* host = yse_patcher_create();
+    REQUIRE(host != nullptr);
+    REQUIRE(yse_patcher_init(host, 1) == YSE_OK);
+    YseSound* s = yse_sound_create();
+    REQUIRE(s != nullptr);
+    REQUIRE(yse_sound_load_patcher(s, host, yse_channel_master(), 0.f) == YSE_OK);
+    yse_sound_set_dsp(s, insert);
+    capilowcov::pump(5);
+
+    // Attached, never played: never processed, at once.
+    atOnce(add, log);
+
+    // Playing: waits for a block.
+    yse_sound_play(s);
+    capilowcov::pump(5);
+    deferred(add, log);
+
+    // Stopped (the issue's repro): at once again.
+    yse_sound_stop(s);
+    for (int i = 0; i < 200 && yse_sound_is_stopped(s) == 0; ++i)
+      capilowcov::pump(1);
+    capilowcov::pump(2);
+    REQUIRE(yse_sound_is_stopped(s) != 0);
+    atOnce(add, log);
+
+    // Playing again, then paused.
+    yse_sound_play(s);
+    capilowcov::pump(5);
+    deferred(add, log);
+    yse_sound_pause(s);
+    for (int i = 0; i < 200 && yse_sound_is_paused(s) == 0; ++i)
+      capilowcov::pump(1);
+    capilowcov::pump(2);
+    REQUIRE(yse_sound_is_paused(s) != 0);
+    atOnce(add, log);
+
+    // Playing, then the insert bypassed: the sound skips it.
+    yse_sound_play(s);
+    capilowcov::pump(5);
+    deferred(add, log);
+    yse_dsp_object_set_bypass(insert, 1);
+    capilowcov::pump(2);
+    atOnce(add, log);
+    yse_dsp_object_set_bypass(insert, 0);
+    capilowcov::pump(2);
+    deferred(add, log);
+
+    // Detached from the playing sound.
+    yse_sound_set_dsp(s, nullptr);
+    capilowcov::pump(3);
+    atOnce(add, log);
+    yse_sound_destroy(s);
+    for (int i = 0; i < 500 && yse_patcher_is_mounted(host) != 0; ++i)
+      capilowcov::pump(1);
+
+    // ── On a channel ──
+    YseChannel* ch = yse_channel_create("capi_1415", yse_channel_master());
+    REQUIRE(ch != nullptr);
+    yse_channel_set_dsp(ch, insert);
+    capilowcov::pump(3);
+    // A channel with no sound renders nothing: the insert is not processed.
+    atOnce(add, log);
+
+    // A playing sound on the channel: the channel processes its inserts.
+    s = hostSound(host, ch);
+    deferred(add, log);
+    yse_dsp_object_set_bypass(insert, 1);
+    capilowcov::pump(2);
+    atOnce(add, log);
+    yse_dsp_object_set_bypass(insert, 0);
+    capilowcov::pump(2);
+    deferred(add, log);
+
+    // The channel's last sound goes: nothing left for it to process.
+    yse_sound_destroy(s);
+    for (int i = 0; i < 500 && yse_patcher_is_mounted(host) != 0; ++i)
+      capilowcov::pump(1);
+    capilowcov::pump(3);
+    atOnce(add, log);
+
+    // Back with a sound, then detached from the channel.
+    s = hostSound(host, ch);
+    deferred(add, log);
+    yse_channel_set_dsp(ch, nullptr);
+    capilowcov::pump(3);
+    atOnce(add, log);
+
+    yse_sound_destroy(s);
+    for (int i = 0; i < 500 && yse_patcher_is_mounted(host) != 0; ++i)
+      capilowcov::pump(1);
+    yse_channel_destroy(ch);
+    capilowcov::pump(3);
+    // The insert before the patcher it borrows.
+    yse_dsp_object_destroy(insert);
+    yse_patcher_destroy(host);
+    yse_patcher_destroy(p);
   }
 
   // ─── who deletes a mounted patch (issue #1359) ─────────────────────────────

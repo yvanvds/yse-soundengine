@@ -8,8 +8,10 @@ patcherInsert::patcherInsert(YSE::patcher& p) : patch(&p) {
   // Count as a renderer from now on (issue #1409), so a live SetParams goes
   // through the render claim, and queues its numbers for this insert's blocks
   // once the first of them has started a run (issue #1414) rather than write
-  // them into objects a block may be reading. A patcher not created yet keeps
-  // the count until create() hands it to the graph it builds.
+  // them into objects a block may be reading. The engine ends the run on the
+  // first block it renders without this insert (issue #1415). A patcher not
+  // created yet keeps the count until create() hands it to the graph it
+  // builds.
   if (p.pimpl != nullptr) {
     p.pimpl->AttachInserts(1);
   } else {

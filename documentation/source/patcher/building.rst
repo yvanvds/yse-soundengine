@@ -204,11 +204,10 @@ Some rules to keep in mind:
   safely for a pin that no longer exists.
 - **In-place updates travel in a queue** while the patcher plays, and the
   audio thread empties it once per block. It holds 64 updates. If more
-  arrive before the next block, for example because the host of a
-  ``DSP::patcherInsert`` built on the patcher stopped processing it, the
-  extra ones are dropped with a log line while ``GetParams()`` already
-  reports them. Changing a value on every GUI frame is well within this
-  limit. The subpatcher boundary objects (``.inlet``, ``.outlet``,
+  arrive before the next block, because the audio thread stalled or the
+  engine stopped rendering while the patcher played, the extra ones are
+  dropped with a log line while ``GetParams()`` already reports them.
+  Changing a value on every GUI frame is well within this limit. The subpatcher boundary objects (``.inlet``, ``.outlet``,
   ``~inlet``, ``~outlet``) skip the queue: their index changes before the
   call returns (see :doc:`subpatchers`).
 - **A patcher that is not playing skips the queue too.** While no sound has
@@ -217,9 +216,10 @@ Some rules to keep in mind:
   values into the object before it returns. An editor's patch that only runs
   control objects sees the edit at once, and so does a ``SetIntData`` sent
   right after it. Once the sound plays again, edits wait for its next block.
-  A ``patcherInsert`` skips the queue until it processes its first block.
-  From then on its edits wait for its next block, even after its host has
-  stopped processing it, which the insert cannot tell.
+  A ``patcherInsert`` plays from the first block its host processes it to
+  the first block the engine renders without it: its sound is stopped,
+  paused or virtual, its channel has no sound to render, or the insert is
+  bypassed or detached. Outside that, its edits skip the queue as well.
 
 ``SetParams`` changes an object's *creation arguments*. To change a value
 the object also accepts on an inlet, such as the frequency of ``~sine``,
