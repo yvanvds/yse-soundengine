@@ -23,6 +23,8 @@
 //     YSE_ENABLE_MIDI_DEVICE. The cases below call them unconditionally and
 //     only assert what holds on both sides of that gate, so the same source
 //     covers whichever branch the build selected.
+//   * The virtual-port cases (#1411) open real ports where the backend has a
+//     sequencer to open them on, and stop with a message where it has none.
 //
 // No engine initialisation is required: the MIDI subsystem stands on its own.
 
@@ -40,10 +42,14 @@
 #include "yse_c/yse_midi.h"
 #include "yse_c/yse_patcher.h"
 #include "yse_c/yse_sound.h"
+#include "yse_c/yse_system.h"
 
 #if YSE_ENABLE_MIDI_DEVICE
+#include <chrono>
 #include <cstddef>
 #include <cstring>
+#include <mutex>
+#include <utility>
 #include <vector>
 
 #include "c_api/yse_c_internal.hpp"
@@ -79,6 +85,58 @@ namespace {
       static_cast<KeptMessages*>(ud)->kept.push_back({ts, bytes, len, ud});
     }
   };
+#endif
+
+#if YSE_ENABLE_MIDI_DEVICE
+  // Raw deliveries collected from RtMidi's input thread (#1411): copied and
+  // freed in the callback, read back by the test thread under the lock.
+  struct ReceivedMessages {
+    std::mutex mtx;
+    std::vector<std::vector<unsigned char>> msgs;
+
+    static void YSE_C_CALLBACK receive(double, unsigned char* bytes, std::size_t len, void* ud) {
+      auto* self = static_cast<ReceivedMessages*>(ud);
+      {
+        const std::scoped_lock lock(self->mtx);
+        self->msgs.emplace_back(bytes, bytes + len);
+      }
+      yse_midi_in_free_message(bytes);
+    }
+    std::size_t count() {
+      const std::scoped_lock lock(mtx);
+      return msgs.size();
+    }
+    std::vector<std::vector<unsigned char>> take() {
+      const std::scoped_lock lock(mtx);
+      return std::exchange(msgs, {});
+    }
+  };
+
+  // A port name no other process or earlier case uses.
+  std::string uniquePortName(const char* prefix) {
+    static int serial = 0;
+    return std::string(prefix) + "-" +
+           std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()) + "-" +
+           std::to_string(++serial);
+  }
+
+  // The index of the first device whose listed name contains `name`, in the
+  // output list or the input list; -1 when there is none. The listed name is
+  // the backend's ("<client>:<port> <id>" on ALSA), so this matches a part.
+  int findPort(const std::string& name, bool outputs) {
+    YseSystem* sys = yse_system_get();
+    const unsigned int n =
+        outputs ? yse_system_num_midi_out_devices(sys) : yse_system_num_midi_in_devices(sys);
+    for (unsigned int i = 0; i < n; ++i) {
+      char buf[256];
+      if (outputs)
+        yse_system_midi_out_device_name(sys, i, buf, sizeof(buf));
+      else
+        yse_system_midi_in_device_name(sys, i, buf, sizeof(buf));
+      if (std::string(buf).find(name) != std::string::npos) return static_cast<int>(i);
+    }
+    return -1;
+  }
 #endif
 
   // A GUI value read the way a C host reads it: size query, then fill.
@@ -491,6 +549,120 @@ TEST_SUITE("capilowcov") {
     capilowcov::pump(5);
     yse_patcher_destroy(b.patch);
     yse_patcher_destroy(c.patch);
+  }
+#endif
+
+  // ─── virtual ports (#1411) ──────────────────────────────────────────────────
+  //
+  // A virtual port is a private wire: a host opens one under a name of its own
+  // and anything that opens it by index (a patch's .midiout, another process)
+  // talks to it alone, unlike a shared loopback such as ALSA's Midi Through.
+  // The round trips need a backend with virtual ports and a running sequencer
+  // (ALSA on Linux); where there is none they say so and stop.
+
+  TEST_CASE("c-api midi virtual ports: argument errors are reported (#1411)") {
+    CHECK(yse_midi_in_open_virtual(nullptr, "yse-test") == YSE_ERR_INVALID_HANDLE);
+    CHECK(yse_midi_out_open_virtual(nullptr, "yse-test") == YSE_ERR_INVALID_HANDLE);
+#if YSE_ENABLE_MIDI_DEVICE
+    YseMidiIn* in = yse_midi_in_create();
+    YseMidiOut* out = yse_midi_out_create();
+    REQUIRE(in != nullptr);
+    REQUIRE(out != nullptr);
+    CHECK(yse_midi_in_open_virtual(in, nullptr) == YSE_ERR_INVALID_ARGUMENT);
+    CHECK(yse_midi_in_open_virtual(in, "") == YSE_ERR_INVALID_ARGUMENT);
+    CHECK(std::string(yse_last_error()).find("yse_midi_in_open_virtual") != std::string::npos);
+    CHECK(yse_midi_out_open_virtual(out, nullptr) == YSE_ERR_INVALID_ARGUMENT);
+    CHECK(yse_midi_out_open_virtual(out, "") == YSE_ERR_INVALID_ARGUMENT);
+    CHECK(std::string(yse_last_error()).find("yse_midi_out_open_virtual") != std::string::npos);
+    CHECK(yse_midi_in_is_open(in) == 0);
+    yse_midi_in_destroy(in);
+    yse_midi_out_destroy(out);
+#endif
+  }
+
+#if YSE_ENABLE_MIDI_DEVICE
+  TEST_CASE("c-api midi virtual input: a midiOut opened on it by index reaches it (#1411)") {
+    // The issue's acceptance case: open a virtual input, find its index by name
+    // in the output device list, send through a midiOut on that index, and read
+    // the bytes back on the virtual input.
+    const std::string name = uniquePortName("yse-vin");
+    YseMidiIn* in = yse_midi_in_create();
+    REQUIRE(in != nullptr);
+    const YseStatus st = yse_midi_in_open_virtual(in, name.c_str());
+    if (st != YSE_OK) {
+      // No sequencer (headless CI) or a backend without virtual ports.
+      CHECK((st == YSE_ERR_MIDI || st == YSE_ERR_UNSUPPORTED));
+      MESSAGE("no virtual MIDI ports on this host: " << yse_last_error());
+      CHECK(yse_midi_in_is_open(in) == 0);
+      yse_midi_in_destroy(in);
+      return;
+    }
+    CHECK(yse_midi_in_is_open(in) == 1);
+    ReceivedMessages got;
+    yse_midi_in_set_raw_callback(in, &ReceivedMessages::receive, &got);
+
+    // Listed without any refresh: the device lists are read live.
+    const int index = findPort(name, /*outputs=*/true);
+    REQUIRE(index >= 0);
+
+    YseMidiOut* out = yse_midi_out_create();
+    REQUIRE(out != nullptr);
+    yse_midi_out_open(out, static_cast<unsigned int>(index));
+    const unsigned char program[] = {0xC3, 0x2A};
+    const unsigned char sysex[] = {0xF0, 0x7D, 0x01, 0x02, 0x03, 0xF7};
+    yse_midi_out_note_on(out, 2, 64, 99);
+    yse_midi_out_raw(out, program, sizeof(program));
+    yse_midi_out_raw(out, sysex, sizeof(sysex));
+
+    REQUIRE(TestHelpers::pacedUntil(5000, [&] { return got.count() >= 3; }));
+    const auto msgs = got.take();
+    REQUIRE(msgs.size() == 3u);
+    CHECK(msgs[0] == std::vector<unsigned char>{0x92, 64, 99});
+    CHECK(msgs[1] == std::vector<unsigned char>(program, program + sizeof(program)));
+    CHECK(msgs[2] == std::vector<unsigned char>(sysex, sysex + sizeof(sysex)));
+
+    yse_midi_out_destroy(out);
+    yse_midi_in_close(in);
+    CHECK(yse_midi_in_is_open(in) == 0);
+    // Closed means gone from the list, not just unused.
+    CHECK(findPort(name, /*outputs=*/true) < 0);
+    yse_midi_in_destroy(in);
+  }
+
+  TEST_CASE("c-api midi virtual output: a midiIn opened on it by index hears it (#1411)") {
+    auto& devices = YSE::MIDI::DeviceManager();
+    REQUIRE(TestHelpers::pacedUntil(5000, [&] { return devices.openMidiOutPortCount() == 0; }));
+    const std::string name = uniquePortName("yse-vout");
+    YseMidiOut* out = yse_midi_out_create();
+    REQUIRE(out != nullptr);
+    const YseStatus st = yse_midi_out_open_virtual(out, name.c_str());
+    if (st != YSE_OK) {
+      CHECK((st == YSE_ERR_MIDI || st == YSE_ERR_UNSUPPORTED));
+      MESSAGE("no virtual MIDI ports on this host: " << yse_last_error());
+      CHECK(devices.openMidiOutPortCount() == 0u);
+      yse_midi_out_destroy(out);
+      return;
+    }
+    CHECK(devices.openMidiOutPortCount() == 1u);
+
+    const int index = findPort(name, /*outputs=*/false);
+    REQUIRE(index >= 0);
+    YseMidiIn* in = yse_midi_in_create();
+    REQUIRE(in != nullptr);
+    ReceivedMessages got;
+    yse_midi_in_set_raw_callback(in, &ReceivedMessages::receive, &got);
+    yse_midi_in_open(in, static_cast<unsigned int>(index));
+    REQUIRE(yse_midi_in_is_open(in) == 1);
+
+    yse_midi_out_control_change(out, 0, 7, 100);
+    REQUIRE(TestHelpers::pacedUntil(5000, [&] { return got.count() >= 1; }));
+    CHECK(got.take().at(0) == std::vector<unsigned char>{0xB0, 7, 100});
+
+    yse_midi_in_destroy(in);
+    // The virtual port is held and given back like a device port.
+    yse_midi_out_destroy(out);
+    CHECK(TestHelpers::pacedUntil(5000, [&] { return devices.openMidiOutPortCount() == 0; }));
+    CHECK(TestHelpers::pacedUntil(5000, [&] { return findPort(name, /*outputs=*/false) < 0; }));
   }
 #endif
 

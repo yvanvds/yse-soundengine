@@ -402,4 +402,128 @@ TEST_SUITE("patcher") {
     CHECK(bad.load() == 0);
   }
 
+  TEST_CASE("connect result: Connect says why it refused a cord (#1410)") {
+    patcherImplementation p(1, nullptr);
+    YSE::pHandle* src = p.CreateObject(YSE::OBJ::D_ADD, "0.25");
+    YSE::pHandle* a = p.CreateObject(YSE::OBJ::D_MULTIPLY, "1");
+    YSE::pHandle* b = p.CreateObject(YSE::OBJ::D_MULTIPLY, "1");
+    YSE::pHandle* tapin = p.CreateObject(YSE::OBJ::D_TAPIN, "100");
+    YSE::pHandle* other = p.CreateObject(YSE::OBJ::D_TAPIN, "100");
+    YSE::pHandle* tapout = p.CreateObject(YSE::OBJ::D_TAPOUT, "10 20");
+
+    CHECK(p.Connect(src, 0, a, 0) == YSE::CR_OK);
+    CHECK(p.Connect(a, 0, b, 0) == YSE::CR_OK);
+    CHECK(p.Connect(a, 0, b, 0) == YSE::CR_DUPLICATE);
+    CHECK(p.Connect(b, 0, a, 0) == YSE::CR_SIGNAL_LOOP);
+    CHECK(p.Connect(a, 0, a, 1) == YSE::CR_SIGNAL_LOOP);
+    CHECK(p.Connect(a, 7, b, 0) == YSE::CR_INVALID_PIN);
+    CHECK(p.Connect(a, 0, b, 7) == YSE::CR_INVALID_PIN);
+    CHECK(p.Connect(a, -1, b, 0) == YSE::CR_INVALID_PIN);
+    CHECK(p.Connect(nullptr, 0, b, 0) == YSE::CR_INVALID_HANDLE);
+    CHECK(p.Connect(a, 0, nullptr, 0) == YSE::CR_INVALID_HANDLE);
+
+    // A link goes to ~tapout's left inlet and nowhere else, once.
+    CHECK(p.Connect(tapin, 0, a, 0) == YSE::CR_LINK_TARGET);
+    CHECK(p.Connect(tapin, 0, tapout, 1) == YSE::CR_LINK_TARGET);
+    CHECK(p.Connect(tapin, 0, tapout, 0) == YSE::CR_OK);
+    CHECK(p.Connect(tapin, 0, tapout, 0) == YSE::CR_DUPLICATE);
+    CHECK(p.Connect(other, 0, tapout, 0) == YSE::CR_LINK_OCCUPIED);
+    // Feedback through the link is no loop.
+    CHECK(p.Connect(tapout, 0, b, 1) == YSE::CR_OK);
+    CHECK(p.Connect(b, 0, tapin, 0) == YSE::CR_OK);
+
+    // Only the cords that returned CR_OK were drawn.
+    CHECK(a->GetConnections(0) == 1);
+    CHECK(b->GetConnections(0) == 1);
+    CHECK(tapin->GetConnections(0) == 1);
+    CHECK(other->GetConnections(0) == 0);
+
+    patcherImplementation elsewhere(1, nullptr);
+    YSE::pHandle* foreign = elsewhere.CreateObject(YSE::OBJ::D_MULTIPLY, "1");
+    CHECK(p.Connect(a, 0, foreign, 0) == YSE::CR_FOREIGN_HANDLE);
+    CHECK(p.Connect(foreign, 0, a, 1) == YSE::CR_FOREIGN_HANDLE);
+  }
+
+  TEST_CASE("connect result: a cord across a ~poly or ~pfft boundary says so (#1410)") {
+    patcherImplementation p(1, nullptr);
+    YSE::pHandle* outside = p.CreateObject(YSE::OBJ::D_MULTIPLY, "1");
+    YSE::pHandle* poly = p.CreateObject(YSE::OBJ::D_POLY, "v 2 1 1 1");
+    YSE::pHandle* voiced = p.CreateObject(YSE::OBJ::D_SIG, "0.5");
+    p.SetObjectContainer(voiced, poly);
+    REQUIRE(p.GetObjectContainer(voiced) == poly);
+    CHECK(p.Connect(voiced, 0, outside, 0) == YSE::CR_POLY_BOUNDARY);
+
+    YSE::pHandle* pfft = p.CreateObject(YSE::OBJ::D_PFFT, "");
+    YSE::pHandle* spectral = p.CreateObject(YSE::OBJ::D_SIG, "0.5");
+    p.SetObjectContainer(spectral, pfft);
+    REQUIRE(p.GetObjectContainer(spectral) == pfft);
+    CHECK(p.Connect(spectral, 0, outside, 0) == YSE::CR_PFFT_BOUNDARY);
+    CHECK(outside->GetConnections(0) == 0);
+  }
+
+  TEST_CASE("connect result: a patcher not created yet refuses every cord (#1410)") {
+    YSE::patcher p;
+    CHECK(p.Connect(nullptr, 0, nullptr, 0) == YSE::CR_NOT_INITIALIZED);
+  }
+
+  TEST_CASE("connect result: ParseJSON counts the saved cords it dropped (#1410)") {
+    std::string dump;
+    {
+      patcherImplementation src(1, nullptr);
+      YSE::pHandle* c = src.CreateObject(YSE::OBJ::D_ADD, "0.25");
+      YSE::pHandle* a = src.CreateObject(YSE::OBJ::D_MULTIPLY, "1");
+      YSE::pHandle* b = src.CreateObject(YSE::OBJ::D_MULTIPLY, "1");
+      YSE::pHandle* dac = src.CreateObject(YSE::OBJ::D_DAC, "");
+      src.Connect(c, 0, a, 0);
+      src.Connect(a, 0, b, 0);
+      src.Connect(b, 0, dac, 0);
+      // Clean: nothing dropped.
+      patcherImplementation clean(1, nullptr);
+      CHECK(clean.ParseJSON(src.DumpJSON()) == 0);
+      // A file with a loop, wired past Connect: the cord closing it is dropped.
+      TestHelpers::Wire(*src.GetObjectFromID(b->GetID()), 0, *src.GetObjectFromID(a->GetID()), 0);
+      dump = src.DumpJSON();
+      src.GetObjectFromID(a->GetID())
+          ->DisconnectInlet(src.GetObjectFromID(b->GetID())->GetOutlet(0), 0);
+    }
+    patcherImplementation dst(1, nullptr);
+    CHECK(dst.ParseJSON(dump) == 1);
+    // The feedback patch loses nothing: its loop runs through the link.
+    patcherImplementation feedbackSrc(1, nullptr);
+    Build(feedbackSrc, 2 * N, false);
+    patcherImplementation feedbackDst(1, nullptr);
+    CHECK(feedbackDst.ParseJSON(feedbackSrc.DumpJSON()) == 0);
+  }
+
+  TEST_CASE("link pins: handles and inlet masks name the link ends (#1410)") {
+    patcherImplementation p(1, nullptr);
+    YSE::pHandle* tapin = p.CreateObject(YSE::OBJ::D_TAPIN, "100");
+    YSE::pHandle* tapout = p.CreateObject(YSE::OBJ::D_TAPOUT, "10 20");
+    YSE::pHandle* mul = p.CreateObject(YSE::OBJ::D_MULTIPLY, "1");
+
+    CHECK(tapin->OutputDataType(0) == YSE::BUFFER); // still drawn as a signal cord
+    CHECK(tapin->IsLinkOutput(0));
+    CHECK_FALSE(tapin->IsLinkOutput(1));
+    CHECK_FALSE(tapout->IsLinkOutput(0));
+    CHECK_FALSE(mul->IsLinkOutput(0));
+
+    CHECK(tapout->AcceptsLinkInput(0));
+    CHECK_FALSE(tapout->AcceptsLinkInput(1));
+    CHECK_FALSE(tapout->AcceptsLinkInput(99));
+    CHECK_FALSE(tapin->AcceptsLinkInput(0));
+    CHECK_FALSE(mul->AcceptsLinkInput(0));
+
+    using YSE::PATCHER::IT_LINK;
+    CHECK((p.GetObjectFromID(tapout->GetID())->GetInlet(0)->GetAcceptedTypes() & IT_LINK) != 0);
+    CHECK((p.GetObjectFromID(tapout->GetID())->GetInlet(1)->GetAcceptedTypes() & IT_LINK) == 0);
+    CHECK((p.GetObjectFromID(mul->GetID())->GetInlet(0)->GetAcceptedTypes() & IT_LINK) == 0);
+
+    // A subpatcher's pins resolve through its boundary, which carries no link.
+    YSE::pHandle* group = p.CreateObject(YSE::OBJ::PATCHER, "");
+    YSE::pHandle* boundary = p.CreateObject(YSE::OBJ::D_INLET, "0");
+    p.SetObjectContainer(boundary, group);
+    CHECK_FALSE(group->AcceptsLinkInput(0));
+    CHECK_FALSE(group->IsLinkOutput(0));
+  }
+
 } // TEST_SUITE("patcher")

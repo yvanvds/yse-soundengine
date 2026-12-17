@@ -226,7 +226,9 @@ A cord whose target ID is not in the file is dropped. A cord that the live
 ``Connect`` would refuse (an outlet or inlet that does not exist, a duplicate
 cord, a signal cord that would close a loop; see
 :ref:`patcher-signal-loops`) is refused the same way, with a log line, and
-the rest of the patch loads.
+the rest of the patch loads. ``ParseJSON`` returns how many saved cords did
+not come back, these and the cords to an object the load could not create;
+in the C API, ``yse_patcher_parse_json_ex`` reports the same count.
 
 Subpatchers
 ~~~~~~~~~~~

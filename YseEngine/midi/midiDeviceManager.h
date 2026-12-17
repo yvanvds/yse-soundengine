@@ -4,11 +4,13 @@
 
 #include "../dependencies/rtmidi/include/RtMidi.h"
 #include "../midi/midiMessage.hpp"
+#include "../headers/enums.hpp"
 #include <cstddef>
 #include <cstdint>
 #include <map>
 #include <memory>
 #include <mutex>
+#include <string>
 
 namespace YSE {
   namespace MIDI {
@@ -54,7 +56,9 @@ namespace YSE {
      *  ``.midiout`` box holds) and each clip transport connected to one — owns
      *  one reference, taken by ``acquireMidiOutPort`` or ``retainMidiOutPort``
      *  and given back by ``releaseMidiOutPort``. Holders that ask for the same
-     *  device index share one ``RtMidiOut``.
+     *  device index share one ``RtMidiOut``. A virtual output port
+     *  (``acquireVirtualMidiOutPort``, issue #1411) is the process's own port,
+     *  never shared, but held and closed the same way.
      *
      *  Releasing the last reference does not close the port on the spot. The
      *  pointer may still sit in ``MIDI::outSender``'s queues — a ``.midiout``
@@ -89,6 +93,15 @@ namespace YSE {
           take one reference on it. nullptr (and no reference) when the port
           cannot be opened. Never the audio thread. */
       RtMidiOut* acquireMidiOutPort(unsigned int ID);
+
+      /** Open a virtual output port of this process's own, called @p name, and
+          take one reference on it (issue #1411). Every call opens a new port:
+          virtual ports are never shared by name. It is released, retained and
+          closed like a device port. nullptr (and no reference) when it cannot
+          open, with @p result saying whether the backend has no virtual ports
+          at all (``VP_UNSUPPORTED``) or refused this one (``VP_FAILED``).
+          Never the audio thread. */
+      RtMidiOut* acquireVirtualMidiOutPort(const std::string& name, M_VIRTUAL_PORT& result);
 
       /** Take one more reference on a port this manager already holds open —
           a clip transport connecting to a ``midiOut``'s port. A pointer this
@@ -136,10 +149,17 @@ namespace YSE {
         std::uint64_t closeGeneration = 0;
       };
 
-      // Caller holds `mutex_`. midiOutPorts.end() for a pointer not owned here.
-      std::map<unsigned int, outPort>::iterator findOutPort(RtMidiOut* port);
+      // Device ports are keyed by their index (0 and up); virtual ports by a
+      // negative key of their own, so an index can never find one (#1411).
+      using outPortMap = std::map<std::int64_t, outPort>;
 
-      std::map<unsigned int, outPort> midiOutPorts;
+      // Caller holds `mutex_`. midiOutPorts.end() for a pointer not owned here.
+      outPortMap::iterator findOutPort(RtMidiOut* port);
+
+      outPortMap midiOutPorts;
+
+      // The key of the next virtual port: -1, -2, ...
+      std::int64_t nextVirtualKey = -1;
 
       // Process-wide so a stale close request can never match a port opened
       // later at a recycled address.
@@ -149,6 +169,10 @@ namespace YSE {
     deviceManager& DeviceManager();
 
     void GenerateMidiError(const RtMidiError& error);
+
+    /** Whether RtMidi's @p api can open virtual ports: ALSA, JACK and CoreMIDI
+        can; Windows MM (and the dummy backend) cannot (issue #1411). */
+    bool ApiHasVirtualPorts(RtMidi::Api api);
   } // namespace MIDI
 } // namespace YSE
 

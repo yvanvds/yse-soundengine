@@ -50,6 +50,9 @@ namespace YSE {
       IT_INT = 1u << 2,
       IT_BANG = 1u << 3,
       IT_LIST = 1u << 4,
+      // Takes a link cord (issue #1410): the left inlet of ~tapout, which a
+      // ~tapin's link outlet connects to (inlet::AcceptsLink).
+      IT_LINK = 1u << 5,
     };
 
   } // namespace PATCHER

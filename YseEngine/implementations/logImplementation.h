@@ -59,6 +59,12 @@ namespace YSE {
       const std::string& getLogfile();
       void setLogfile(const char* path);
 
+      // Closes the log file, if it is open, with the end marker (issue
+      // #1413). System().close() calls it, so a session's file handle does
+      // not outlive the session; the next line bound for the file opens it
+      // again, in append mode.
+      void closeLogfile();
+
       void emit(ERROR_CODE value, const std::string& info = "");
       void logMessage(const std::string& message);
 
@@ -73,8 +79,19 @@ namespace YSE {
       // object.
       std::mutex sinkMutex;
 
+      // Opens logFile on the first line bound for it (issue #1413): never at
+      // construction, never while a handler is installed, never with an empty
+      // logFileName (the file sink switched off). A failed open is not retried
+      // until the path changes or the file is closed, so an unwritable path
+      // costs one attempt, not one per line. Caller holds sinkMutex.
+      bool ensureLogfileOpen();
+      // Writes the end marker and closes logFile if it is open. Caller holds
+      // sinkMutex.
+      void closeLogfileLocked();
+
       logHandler* handler; // guarded by sinkMutex
       std::ofstream logFile; // guarded by sinkMutex
+      bool logFileOpenFailed = false; // guarded by sinkMutex
 
       // Read on every emit from every engine thread and written by any of them
       // through setLevel(), but it gates the message rather than delivering it:
@@ -83,6 +100,7 @@ namespace YSE {
       std::atomic<ERROR_LEVEL> level;
 
       // Configuration, not sink state: written by setLogfile() under the lock
+      // (and read under it by ensureLogfileOpen()); empty means no file sink
       // (it swaps the stream) and read back by getLogfile(). getLogfile()
       // returns a reference that outlives any lock this class could take, so
       // synchronising the read here would buy the caller nothing — setting the

@@ -198,6 +198,24 @@ YSE::OUT_TYPE YSE::pHandle::OutputDataType(unsigned int pin) {
   return owner->ResolveOutputType(obj.get(), static_cast<int>(pin));
 }
 
+bool YSE::pHandle::IsLinkOutput(unsigned int pin) {
+  // A subpatcher has no outlets of its own and its boundary objects carry no
+  // link, so the object's own outlet answers for every handle. Whether an
+  // outlet is a link is fixed when the object is built.
+  const pinnedRead obj(*this);
+  if (obj.get() == nullptr) return false;
+  const PATCHER::outlet* out = obj->GetOutlet(static_cast<int>(pin));
+  return out != nullptr && out->IsLink();
+}
+
+bool YSE::pHandle::AcceptsLinkInput(unsigned int inlet) {
+  // Resolved and read like IsDSPInput.
+  bool accepts = false;
+  const pinnedRead obj(*this);
+  deliver(owner, obj.get(), inlet, [&accepts](PATCHER::inlet& in) { accepts = in.AcceptsLink(); });
+  return accepts;
+}
+
 int YSE::pHandle::GetInputs() {
   const pinnedRead obj(*this);
   return obj->NumInputs();

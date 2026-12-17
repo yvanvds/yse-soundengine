@@ -5,6 +5,7 @@
 
 #include <atomic>
 #include <cstddef>
+#include <string>
 #include <vector>
 
 #include "midiMessage.hpp"
@@ -50,6 +51,21 @@ namespace YSE {
      *  Calling this again moves the object to the new index and gives the
      *  previous port back. */
     void create(unsigned int port);
+
+    /** @brief Open a virtual output port of this process's own, called
+     *         @p name (issue #1411).
+     *
+     *  Other applications, and this process's own ``midiIn`` objects, see the
+     *  port in their MIDI input device lists and can open it by index; what
+     *  this object sends reaches whoever has. On ALSA the port is listed as
+     *  ``<name>:<name> <client>:<port>``. Each call opens a new port. Like
+     *  ``create``, it gives the previous port back, and the port closes when
+     *  this object (and any clip connected to it) lets go of it.
+     *
+     *  @return ``VP_OPENED``; ``VP_UNSUPPORTED`` on a MIDI backend without
+     *          virtual ports (Windows MM); ``VP_FAILED`` when the backend
+     *          refused it, with the reason logged. On failure no port is open. */
+    MIDI::M_VIRTUAL_PORT createVirtual(const std::string& name);
 
     /** @brief Send a Note-On message with a typed pitch enum. */
     void NoteOn(MIDI::M_CHANNEL channel, MIDI::M_PITCH pitch, unsigned char velocity);
@@ -187,6 +203,21 @@ namespace YSE {
     /** @brief Open the MIDI input device at the given port index. */
     void create(unsigned int port);
 
+    /** @brief Open a virtual input port of this process's own, called
+     *         @p name, instead of a device (issue #1411).
+     *
+     *  Other applications, and this process's own ``midiOut`` objects (a
+     *  patch's ``.midiout`` among them), see the port in their MIDI output
+     *  device lists and can open it by index; what they send arrives here,
+     *  through the callbacks and connected synths as from a device. On ALSA
+     *  the port is listed as ``<name>:<name> <client>:<port>``. Closes the
+     *  port open before, like ``create``.
+     *
+     *  @return ``VP_OPENED``; ``VP_UNSUPPORTED`` on a MIDI backend without
+     *          virtual ports (Windows MM); ``VP_FAILED`` when the backend
+     *          refused it, with the reason logged. On failure no port is open. */
+    MIDI::M_VIRTUAL_PORT createVirtual(const std::string& name);
+
     /** @brief Close the currently open port. Safe to call when nothing is open. */
     void close();
 
@@ -237,6 +268,10 @@ namespace YSE {
     void dispatch(double timestampSec, const unsigned char* bytes, std::size_t len);
 
     RtMidiIn* device;
+
+    // Whether `device` is a virtual port (#1411). RtMidi reports a virtual
+    // port as not open, so isOpen() asks this instead.
+    bool virtualPort = false;
 
     // Each host callback and its user_data are published together, as one
     // immutable pair behind one atomic pointer, so a dispatch can never call

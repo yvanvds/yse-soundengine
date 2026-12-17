@@ -36,8 +36,20 @@ namespace YSE {
      */
     class API patcherInsert : public dspObject {
     public:
-      /** @brief Wrap ``patch`` as an insert. ``patch`` must outlive this object. */
+      /** @brief Wrap ``patch`` as an insert. ``patch`` must outlive this object.
+       *
+       *  From here until the insert is destroyed, the insert is the
+       *  patcher's renderer (issue #1409). A ``pHandle::SetParams`` that
+       *  changes numbers still lands at once until the insert processes its
+       *  first block (issue #1414), attached to a sound or channel yet or
+       *  not. From that block on it waits for the next block the insert
+       *  renders: the insert cannot tell when its host stops processing it.
+       */
       explicit patcherInsert(YSE::patcher& patch);
+
+      /** @brief Stop counting as the patcher's renderer. Destroy the insert
+       *  only once it is no longer processed, as for any ``dspObject``. */
+      ~patcherInsert() override;
 
       /** @brief No-op: the wrapped patcher owns its own graph and buffers. */
       void create() override;

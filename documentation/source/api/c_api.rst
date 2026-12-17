@@ -600,6 +600,13 @@ on failure instead.
    * - ``YSE_ERR_AUDIO_DEVICE``
      - ``yse_system_open_device`` could not open the setup you gave it. The
        running stream is left alone.
+   * - ``YSE_ERR_MIDI``
+     - The MIDI backend refused the call, or the build has no MIDI device
+       support where the call needs it.
+   * - ``YSE_ERR_UNSUPPORTED``
+     - The platform cannot do this for any input: a MIDI virtual port
+       (``yse_midi_in_open_virtual``, ``yse_midi_out_open_virtual``) on
+       Windows MM, which has none, or on a build without MIDI device support.
    * - ``YSE_ERR_EXCEPTION``
      - The engine threw a C++ exception. The library catches it at the ABI
        boundary and reports it as this status.

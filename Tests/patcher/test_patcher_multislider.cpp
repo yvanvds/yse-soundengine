@@ -513,6 +513,11 @@ TEST_SUITE("patcher") {
     // makes the values survive the resize.
     MultiSink sink;
     patcherImplementation p(1, nullptr);
+    // Running: a sound has it and plays it, so a first block has started its
+    // render run. One nothing renders, or whose sound is not playing, takes
+    // the plan at once (issues #1409, #1414).
+    REQUIRE(p.Mount());
+    p.Calculate(YSE::T_DSP);
     YSE::pHandle* bank = p.CreateObject(YSE::OBJ::G_MULTISLIDER, "4 0 127");
     REQUIRE(bank != nullptr);
 

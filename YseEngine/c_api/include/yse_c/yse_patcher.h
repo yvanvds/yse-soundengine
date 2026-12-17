@@ -134,6 +134,16 @@ YSE_C_API void yse_patcher_clear(YsePatcher* p);
    refusal) and the graph is left unchanged. */
 YSE_C_API void yse_patcher_connect(YsePatcher* p, YsePHandle* from, int outlet, YsePHandle* to,
                                    int inlet);
+
+/** yse_patcher_connect, answering what it did with the cord (issue #1410):
+   YSE_CONNECT_OK when it is drawn, otherwise the reason it was refused —
+   the same reason the engine logs. A refused cord leaves the graph as it
+   was. YSE_CONNECT_INVALID_HANDLE on a NULL patcher or handle,
+   YSE_CONNECT_NOT_INITIALIZED before yse_patcher_init, and
+   YSE_CONNECT_ERROR, with the reason in yse_last_error(), if the engine
+   threw. Control thread only. */
+YSE_C_API YsePatcherConnectResult yse_patcher_connect_ex(YsePatcher* p, YsePHandle* from,
+                                                         int outlet, YsePHandle* to, int inlet);
 YSE_C_API void yse_patcher_disconnect(YsePatcher* p, YsePHandle* from, int outlet, YsePHandle* to,
                                       int inlet);
 
@@ -199,6 +209,15 @@ YSE_C_API size_t yse_patcher_dump_json(YsePatcher* p, char* buf, size_t cap);
    yse_last_error() and the patcher exactly as it was: nothing of the file
    is loaded (issue #938). Control thread only. */
 YSE_C_API YseStatus yse_patcher_parse_json(YsePatcher* p, const char* content);
+
+/** yse_patcher_parse_json, also reporting in *dropped_cords how many saved
+   cords did not come back (issue #1410): cords yse_patcher_connect_ex would
+   refuse — one that closes a signal loop, crosses a ~poly or ~pfft
+   boundary, or names a pin the object no longer has — and cords to an
+   object the load could not create. Each one is logged with its reason.
+   *dropped_cords is 0 on every failure. dropped_cords may be NULL. */
+YSE_C_API YseStatus yse_patcher_parse_json_ex(YsePatcher* p, const char* content,
+                                              unsigned int* dropped_cords);
 
 /* ─── enumeration ─────────────────────────────────────────────────── */
 
@@ -508,6 +527,17 @@ YSE_C_API int yse_phandle_get_inputs(YsePHandle* h);
 YSE_C_API int yse_phandle_get_outputs(YsePHandle* h);
 YSE_C_API int yse_phandle_is_dsp_input(YsePHandle* h, unsigned int inlet);
 YSE_C_API YseOutType yse_phandle_output_data_type(YsePHandle* h, unsigned int pin);
+/** 1 when outlet `pin` is a link outlet (issue #1410), such as ~tapin's. It
+   reports YSE_OUT_BUFFER but carries no samples: its cord shares a delay
+   line, connects only to an inlet for which yse_phandle_accepts_link_input
+   is 1, and is not a sample dependency, so a signal loop through it is
+   legal. 0 otherwise, on NULL, for a pin past the outlet count, and on a
+   subpatcher. */
+YSE_C_API int yse_phandle_is_link_output(YsePHandle* h, unsigned int pin);
+/** 1 when inlet `inlet` takes a link cord (issue #1410): the left inlet of
+   ~tapout. A subpatcher's pin is resolved through its boundary, as
+   yse_phandle_is_dsp_input does. 0 otherwise and on NULL. */
+YSE_C_API int yse_phandle_accepts_link_input(YsePHandle* h, unsigned int inlet);
 /** Storage ID of this object within its patcher — the number the object is
    written as by yse_patcher_dump_json, and the key
    yse_patcher_get_handle_from_id takes. YSE_PATCHER_ID_NONE on NULL.
@@ -588,6 +618,15 @@ YSE_C_API void yse_patcher_get_param_info(const char* type_name, int idx, const 
    type or index. The bulk JSON carries the same flag as "variadic". */
 YSE_C_API int yse_patcher_get_param_variadic(const char* type_name, int idx);
 
+/** 1 when outlet `idx` of `type_name` is a link outlet (issue #1410): ~tapin's.
+   yse_patcher_get_outlet_info reports it as YSE_OUT_BUFFER, the cord an
+   editor draws as a signal cord, but it carries no samples. It connects
+   only to an inlet whose accepts mask has YSE_IN_ACCEPTS_LINK (~tapout's
+   left inlet), and it is not a sample dependency: a signal loop through it
+   is legal. 0 for an unknown type or index. The bulk JSON carries the same
+   flag as the outlet's "link". */
+YSE_C_API int yse_patcher_get_outlet_is_link(const char* type_name, int idx);
+
 /** Returns a fresh malloc'd JSON snapshot of every registered object's
    metadata. One-stop shop for bindings that want to cache the metadata
    or regenerate their own reference at build time. The caller must
@@ -598,7 +637,10 @@ YSE_C_API int yse_patcher_get_param_variadic(const char* type_name, int idx);
    without its YSE_PCAT_ prefix, e.g. "ROUTING"), "is_dsp",
    "requires_midi_device", "dsp_classes", "description", "inlets",
    "outlets" and "params"; each param carries "name", "default", "doc",
-   "range" and "variadic" (see yse_patcher_get_param_variadic).
+   "range" and "variadic" (see yse_patcher_get_param_variadic), and each
+   outlet "index", "label", "doc", "range", "type" and "link" (see
+   yse_patcher_get_outlet_is_link). An inlet's "accepts" names the bits of
+   its accepts mask: "BUFFER", "FLOAT", "INT", "BANG", "LIST", "LINK".
    "requires_midi_device" is true for the objects that hold a MIDI device
    port; those exist only in builds with YSE_ENABLE_MIDI_DEVICE (not macOS
    or Android), so a palette built from one platform's metadata can mark

@@ -6,7 +6,11 @@
   Two ways to consume log output:
 
     1. Default file sink (set with yse_log_set_logfile / inspect with
-       yse_log_get_logfile).
+       yse_log_get_logfile). The default path is "YSElog.txt", relative to
+       the process working directory. The file is opened by the first
+       message written to it, never while a callback is installed, and
+       yse_system_close() closes it; a later message reopens it, appending.
+       An empty path ("") switches the file sink off; a NULL path is ignored.
     2. C callback installed via yse_log_set_callback. The callback is
        invoked from whichever engine thread emitted the log entry (never
        the audio thread), one call at a time, with the engine's log lock

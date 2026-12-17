@@ -527,5 +527,6 @@ unsigned int inlet::GetAcceptedTypes() const {
   if (onInt) mask |= IT_INT;
   if (onBang) mask |= IT_BANG;
   if (onList || messageWords) mask |= IT_LIST;
+  if (linkTarget) mask |= IT_LINK;
   return mask;
 }
