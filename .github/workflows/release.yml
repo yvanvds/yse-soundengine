@@ -58,6 +58,11 @@ jobs:
       - name: Check needed libraries
         run: bash tools/ci-linux/check_linux_needed.sh build/bin/libyse.so
 
+      # Fails if libyse.so's dynamic symbol table holds an RtMidi symbol: the
+      # statically linked RtMidi stays internal to libyse (#1420).
+      - name: Check RtMidi symbols are local
+        run: bash tools/ci-linux/check_rtmidi_local.sh build/bin/libyse.so
+
       - name: Package
         run: python3 yse.py package --platform linux
 
