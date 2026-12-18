@@ -50,7 +50,9 @@
 #include "internal/time.h"
 #include "internal/underWaterEffect.h"
 #include "dsp/ADSRenvelope.hpp"
+#include "dsp/dspObject.hpp"
 #include "headers/constants.hpp"
+#include "yse_c/yse_channel.h"
 #include "yse_c/yse_clip.h"
 #include "yse_c/yse_common.h"
 #include "yse_c/yse_system.h"
@@ -706,6 +708,116 @@ TEST_SUITE("lifecycle") {
     delete c; // use-after-free before the fix
     REQUIRE(YSE::System().initOffline());
     YSE::System().renderOffline(4);
+    YSE::System().close();
+  }
+
+  // Regression test for issue #1352: the pre-built channels (ChannelMaster() and
+  // the named ones) are members of the channel-manager singleton and outlive a
+  // session, but their pimpl only exists between init*() and close(). setVolume,
+  // moveTo, setVirtual, attachReverb and setDSP dereferenced it unguarded, so
+  // any of them outside a session — here after close(), the same null-pimpl
+  // state as before the first init — segfaulted. Each is now a no-op that
+  // leaves the interface mirror alone, like send() and the sound writers.
+  TEST_CASE("lifecycle: channel writers are no-ops outside a session (issue #1352)") {
+    struct NopDsp : YSE::DSP::dspObject {
+      void create() override {}
+      void process(std::vector<YSE::DSP::buffer>&) override {}
+    };
+    NopDsp dsp;
+
+    YSE::System().close(); // normalize to a closed engine
+
+    if (!YSE::System().initOffline()) return; // no offline device on this host
+    // A user channel that will outlive this session.
+    auto survivor = std::make_unique<YSE::channel>();
+    survivor->create("lifecycle.survivor", YSE::ChannelMaster());
+    YSE::System().close();
+
+    YSE::channel& master = YSE::ChannelMaster();
+    REQUIRE_FALSE(master.isValid());
+    REQUIRE_FALSE(survivor->isValid());
+
+    // C++ surface: each call crashed before the fix.
+    for (YSE::channel* ch : {&master, &YSE::ChannelFX(), survivor.get()}) {
+      const float vol = ch->getVolume();
+      const bool virt = ch->getVirtual();
+      ch->setVolume(vol * 0.5f);
+      ch->moveTo(YSE::ChannelMusic());
+      ch->setVirtual(!virt);
+      ch->attachReverb();
+      ch->setDSP(&dsp);
+      CHECK(ch->getVolume() == doctest::Approx(vol));
+      CHECK(ch->getVirtual() == virt);
+      CHECK(ch->getDSP() == nullptr);
+    }
+
+    // C surface: the shim only null-checks the handle, so the same calls reach
+    // the engine writers. yse_channel_set_volume on master is the reported repro.
+    YseChannel* cmaster = yse_channel_master();
+    REQUIRE(cmaster != nullptr);
+    CHECK(yse_channel_is_valid(cmaster) == 0);
+    const float cvol = yse_channel_get_volume(cmaster);
+    yse_channel_set_volume(cmaster, cvol * 0.5f);
+    yse_channel_move_to(cmaster, yse_channel_fx());
+    yse_channel_set_virtual(cmaster, 0);
+    yse_channel_attach_reverb(cmaster);
+    yse_channel_set_dsp(cmaster, reinterpret_cast<YseDspObject*>(&dsp));
+    CHECK(yse_channel_get_volume(cmaster) == doctest::Approx(cvol));
+    CHECK(yse_channel_get_virtual(cmaster) == 1);
+    CHECK(yse_channel_get_dsp(cmaster) == nullptr);
+
+    // Next session: the writers work again on the re-created master.
+    REQUIRE(YSE::System().initOffline());
+    REQUIRE(master.isValid());
+    master.setVolume(0.25f);
+    CHECK(master.getVolume() == doctest::Approx(0.25f));
+    master.setVolume(1.f);
+    survivor.reset(); // destroyed during a live session, impl-less
+    YSE::System().update();
+    YSE::System().renderOffline(4);
+    YSE::System().close();
+  }
+
+  // Second half of #1352: moveTo() posts the parent to the audio thread, whose
+  // MOVE handler ran ptr->pimpl->connect(this). Moving a live channel under a
+  // channel left over from an earlier session (pimpl null) crashed the audio
+  // tick. moveTo() now refuses an impl-less parent, so the live channel stays
+  // where it is and the session keeps rendering.
+  TEST_CASE("lifecycle: moveTo under a channel from an earlier session is refused (issue #1352)") {
+    YSE::System().close(); // normalize to a closed engine
+
+    if (!YSE::System().initOffline()) return; // no offline device on this host
+    auto stale = std::make_unique<YSE::channel>();
+    stale->create("lifecycle.stale", YSE::ChannelMaster());
+    YSE::System().close();
+    REQUIRE(YSE::System().initOffline());
+    REQUIRE_FALSE(stale->isValid());
+
+    auto pump = []() {
+      for (int i = 0; i < 20; ++i) {
+        YSE::System().update();
+        YSE::System().renderOffline(2);
+        TestHelpers::paceWindow(2);
+      }
+    };
+
+    {
+      YSE::channel live;
+      live.create("lifecycle.live", YSE::ChannelMaster());
+      pump(); // let the slow pool set it up and the audio tick adopt it
+      REQUIRE(live.isValid());
+
+      live.moveTo(*stale);
+      pump(); // the audio thread dereferenced the stale parent's null pimpl here
+
+      CHECK(live.isValid());
+      // A valid move still goes through after the refused one.
+      live.moveTo(YSE::ChannelFX());
+      pump();
+      CHECK(live.isValid());
+    }
+    stale.reset();
+    pump();
     YSE::System().close();
   }
 

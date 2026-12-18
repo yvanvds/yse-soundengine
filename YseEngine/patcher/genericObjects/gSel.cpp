@@ -51,10 +51,11 @@ CONSTRUCT() {
             "Bang, int, float or list to match. A list is matched on its first item, and the rest "
             "is dropped on a match.",
             "any");
-  PARAM_DOC("selectors", "0",
-            "The selectors, one outlet each, at most 256. A number matches by value, anything else "
-            "by exact text. With no argument the object matches 0.",
-            "any list of numbers and symbols");
+  PARAM_DOC_REST(
+      "selectors", "0",
+      "The selectors, one outlet each, at most 256. A number matches by value, anything else "
+      "by exact text. With no argument the object matches 0.",
+      "any list of numbers and symbols");
 }
 
 void gSel::ShapePorts() {

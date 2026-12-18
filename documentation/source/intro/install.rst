@@ -8,6 +8,12 @@ is gated by the ``YSE_ENABLE_MIDI_DEVICE`` CMake option — on by default on
 Windows/Linux, off on Android. Configure with ``-DYSE_ENABLE_MIDI_DEVICE=OFF``
 to build without RtMidi.
 
+On Linux and Windows, CMake fetches RtMidi 6.0.0 at configure time and links
+it statically into ``libyse.so`` / ``libyse.dll``, which then does not depend
+on the system's ``librtmidi`` (``YSE_STATIC_RTMIDI``, on by default). On Linux
+it needs the ALSA development files; the JACK ones are optional. Configure with
+``-DYSE_STATIC_RTMIDI=OFF`` to link the system ``librtmidi`` instead.
+
 Linux (Debian / Ubuntu)
 -----------------------
 
@@ -15,7 +21,7 @@ Linux (Debian / Ubuntu)
 
    sudo apt install \
      cmake ninja-build clang \
-     libportaudio-dev libsndfile1-dev librtmidi-dev
+     libportaudio-dev libsndfile1-dev libasound2-dev libjack-jackd2-dev
 
    cmake -B build -G Ninja
    cmake --build build
@@ -27,7 +33,8 @@ Linux (Fedora / RHEL)
 
    sudo dnf install \
      cmake ninja-build clang \
-     portaudio-devel libsndfile-devel rtmidi-devel
+     portaudio-devel libsndfile-devel alsa-lib-devel \
+     pipewire-jack-audio-connection-kit-devel
 
    cmake -B build -G Ninja
    cmake --build build
@@ -45,7 +52,7 @@ Open an **MSYS2 CLANG64** shell:
      mingw-w64-clang-x86_64-clang \
      mingw-w64-clang-x86_64-portaudio \
      mingw-w64-clang-x86_64-libsndfile \
-     mingw-w64-clang-x86_64-rtmidi
+     git
 
    cmake -B build -G Ninja
    cmake --build build

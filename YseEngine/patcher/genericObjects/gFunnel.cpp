@@ -64,10 +64,10 @@ CONSTRUCT() {
       "Merges several inlets onto one outlet, putting the inlet's number in front of each "
       "message so the receiver knows where it came from. The inverse of .spray.");
   ADD_CATEGORY(pCategory::ROUTING);
-  PARAM_DOC("inlets", "2",
-            "How many inlets to build. A second number is the offset added to every inlet's "
-            "number, so inlet 0 sends that value.",
-            "1-256, optional offset");
+  PARAM_DOC_REST("inlets", "2",
+                 "How many inlets to build. A second number is the offset added to every inlet's "
+                 "number, so inlet 0 sends that value.",
+                 "1-256, optional offset");
 }
 
 void gFunnel::ShapePorts() {

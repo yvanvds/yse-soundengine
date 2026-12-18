@@ -43,18 +43,21 @@ CONSTRUCT_DSP() {
   // in 0: the signal to filter; messages
   ADD_IN_0;
   REG_SIGNAL_IN;
+  REG_MESSAGE_LIST_IN;
 
   // in 1: the cutoff, a number or a signal; messages
   ADD_IN_1;
   REG_SIGNAL_IN;
   REG_FLOAT_IN(SetCutoff);
   REG_INT_IN(SetCutoffInt);
+  REG_MESSAGE_LIST_IN;
 
   // in 2: the resonance, a number or a signal; messages
   ADD_IN_2;
   REG_SIGNAL_IN;
   REG_FLOAT_IN(SetResonance);
   REG_INT_IN(SetResonanceInt);
+  REG_MESSAGE_LIST_IN;
 
   // out 0: the filtered signal
   ADD_OUT_BUFFER;
@@ -84,11 +87,11 @@ CONSTRUCT_DSP() {
             "inlet.",
             "0-1");
   OUTLET_DOC(0, "out", "The filtered signal.", "");
-  PARAM_DOC("cutoff", "0",
-            "The cutoff in Hz and the resonance, two numbers ('~lores 800 0.7'; the resonance "
-            "defaults to 0), or 'cutoff <x>' and 'resonance <x>'. Later numbers and messages "
-            "do not change what is saved.",
-            "a cutoff, then a resonance");
+  PARAM_DOC_REST("cutoff", "0",
+                 "The cutoff in Hz and the resonance, two numbers ('~lores 800 0.7'; the resonance "
+                 "defaults to 0), or 'cutoff <x>' and 'resonance <x>'. Later numbers and messages "
+                 "do not change what is saved.",
+                 "a cutoff, then a resonance");
 }
 
 // Control thread: a list parameter rebuilds the object, so these run on one

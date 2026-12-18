@@ -1,11 +1,13 @@
 // Tests for the ~sah patcher object (patcher/filters/dSah), issue #1082. The
 // sampling is DSP::sampleHold's and is tested in Tests/dsp/test_sample_hold.cpp;
 // these show that the signals, numbers, messages and arguments reach it,
-// alone and in a rendered patch after a JSON round trip.
+// alone and in a rendered patch after a JSON round trip, and which settings
+// catch a ~phasor clock's wraps (#1356).
 
 #include <doctest/doctest.h>
 #include <memory>
 #include <string>
+#include <vector>
 #include "patcher/patcher.hpp"
 #include "patcher/patcherImplementation.h"
 #include "patcher/pHandle.hpp"
@@ -274,6 +276,73 @@ TEST_SUITE("patcher") {
         CHECK(dst.output[0].getPtr()[97] == 0.f);
       }
     }
+  }
+
+  TEST_CASE("~sah: a ~phasor's wraps take triggermode 6 or a falling threshold, not the default "
+            "(#1356)") {
+    TestHelpers::ScopedSampleRate rate(48000);
+    // Two seconds of a ~phasor 4 clock: 12000 samples a cycle, seven wraps.
+    constexpr unsigned int blocks = 96000 / N;
+    std::vector<float> clock;
+    {
+      phasor reference;
+      for (unsigned int block = 0; block < blocks; ++block) {
+        buffer& out = reference(4.f, N);
+        clock.insert(clock.end(), out.getPtr(), out.getPtr() + N);
+      }
+    }
+    std::vector<unsigned int> wraps;
+    std::vector<unsigned int> risesAboveZero;
+    float previous = 0.f; // ~sah's previous trigger sample starts at 0
+    for (unsigned int n = 0; n < clock.size(); ++n) {
+      if (clock[n] < previous) wraps.push_back(n);
+      if (previous <= 0.f && clock[n] > 0.f) risesAboveZero.push_back(n);
+      previous = clock[n];
+    }
+    REQUIRE(wraps.size() == 7);
+
+    // The samples where the output changes, sampling ~phasor 0.25: a ramp
+    // that rises through the two seconds, so every trigger is a new value.
+    const auto triggers = [&](const std::string& args) {
+      CAPTURE(args);
+      patcherImplementation patch(1, nullptr);
+      YSE::pHandle* in = patch.CreateObject(YSE::OBJ::D_PHASOR, "0.25");
+      YSE::pHandle* trigger = patch.CreateObject(YSE::OBJ::D_PHASOR, "4");
+      YSE::pHandle* sah = patch.CreateObject(YSE::OBJ::D_SAH, args);
+      YSE::pHandle* dac = patch.CreateObject(YSE::OBJ::D_DAC, "");
+      REQUIRE(in != nullptr);
+      REQUIRE(trigger != nullptr);
+      REQUIRE(sah != nullptr);
+      REQUIRE(dac != nullptr);
+      patch.Connect(in, 0, sah, 0);
+      patch.Connect(trigger, 0, sah, 1);
+      patch.Connect(sah, 0, dac, 0);
+      std::vector<unsigned int> at;
+      float held = 0.f;
+      for (unsigned int block = 0; block < blocks; ++block) {
+        patch.Calculate(YSE::T_DSP);
+        for (unsigned int i = 0; i < N; ++i) {
+          const float sample = patch.output[0].getPtr()[i];
+          if (sample != held) at.push_back(block * N + i);
+          held = sample;
+        }
+      }
+      return at;
+    };
+
+    // A fall below 0.5 is each wrap. Read as a phase, the clock also passes 0
+    // as it leaves it on its first step.
+    CHECK(triggers("0.5 triggermode 1") == wraps);
+    std::vector<unsigned int> phaseZero{1};
+    phaseZero.insert(phaseZero.end(), wraps.begin(), wraps.end());
+    CHECK(triggers("triggermode 6") == phaseZero);
+
+    // The default rises from at or below 0 to above it. A ~phasor never goes
+    // below 0, so that is its first step, then only a wrap that lands
+    // exactly on 0. At 4 Hz none does: the default triggers once.
+    const std::vector<unsigned int> rising = triggers("");
+    CHECK(rising == risesAboveZero);
+    CHECK(rising == std::vector<unsigned int>{1});
   }
 
   TEST_CASE("~sah: numbers, messages and blocks on the audio thread allocate nothing (#1082)") {

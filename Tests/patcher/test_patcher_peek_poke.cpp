@@ -11,6 +11,7 @@
 
 #include <doctest/doctest.h>
 #include <atomic>
+#include <cstdint>
 #include <memory>
 #include <string>
 #include <thread>
@@ -439,6 +440,42 @@ TEST_SUITE("patcher") {
     peekObject->GetInlet(1)->SetFloat(0.125f, YSE::T_GUI);
     peekObject->GetInlet(0)->SetInt(2, YSE::T_GUI);
     CHECK(At(*rec, 0, 2) == 0.125f);
+  }
+
+  TEST_CASE("~peek and ~poke writes count in the buffer's writes; reads do not (#1369)") {
+    auto b = Counting("writes_1369", 2, 8);
+    const std::uint64_t version = b->version();
+    PeekRig r("writes_1369");
+    r.Index(3); // a read
+    CHECK(r.sink.lastFloat == 13.f);
+    CHECK(b->writes() == 0);
+    r.Value(0.5f);
+    r.Index(2); // a write
+    CHECK(At(*b, 0, 2) == 0.5f);
+    CHECK(b->writes() == 1);
+    r.Value(0.5f);
+    r.Index(99); // outside the buffer: nothing written
+    CHECK(b->writes() == 1);
+    r.peek->GetInlet(0)->SetList("1 0.25", YSE::T_GUI); // a list writes at once
+    CHECK(b->writes() == 2);
+
+    dPoke poke;
+    poke.SetParams("writes_1369");
+    poke.Calculate(YSE::T_DSP); // the index starts at -1: nothing written
+    CHECK(b->writes() == 2);
+    poke.GetInlet(0)->SetFloat(0.75f, YSE::T_GUI);
+    poke.GetInlet(1)->SetInt(4, YSE::T_GUI);
+    poke.Calculate(YSE::T_DSP);
+    CHECK(At(*b, 0, 4) == 0.75f);
+    CHECK(b->writes() == 3);
+    poke.Calculate(YSE::T_DSP); // written again each block
+    CHECK(b->writes() == 4);
+    poke.GetInlet(0)->SetList("0.25 1", YSE::T_GUI);
+    CHECK(b->writes() == 5);
+    poke.GetInlet(1)->SetInt(-1, YSE::T_GUI);
+    poke.Calculate(YSE::T_DSP);
+    CHECK(b->writes() == 5);
+    CHECK(b->version() == version);
   }
 
   TEST_CASE("~poke: arguments survive a DumpJSON / ParseJSON round trip (#1144)") {

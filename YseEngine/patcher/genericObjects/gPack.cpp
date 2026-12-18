@@ -59,8 +59,8 @@ void gPackBase::Document(const char* summary, const char* leftInlet, const char*
   outletDoc = outlet;
   ApplyDocs();
 
-  PARAM_DOC("elements", "0 0", paramDoc,
-            "one argument per inlet, 1-256; int / float / symbol by spelling");
+  PARAM_DOC_REST("elements", "0 0", paramDoc,
+                 "one argument per inlet, 1-256; int / float / symbol by spelling");
 }
 
 void gPackBase::ApplyDocs() {

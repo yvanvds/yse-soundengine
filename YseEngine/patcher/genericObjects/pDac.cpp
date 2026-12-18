@@ -27,10 +27,11 @@ pDac::pDac(int channelCount) : pAudioIO(channelCount) {
                   "the sound or insert that hosts the patcher. Also turns the patcher's audio on "
                   "and off.");
   ADD_CATEGORY(pCategory::IO);
-  PARAM_DOC("channels", "",
-            "The output channel of each inlet, from 1, one inlet per number. Without them, one "
-            "inlet per patcher channel. A channel the patcher does not have is silent.",
-            "1 to 1024, one or more");
+  PARAM_DOC_REST(
+      "channels", "",
+      "The output channel of each inlet, from 1, one inlet per number. Without them, one "
+      "inlet per patcher channel. A channel the patcher does not have is silent.",
+      "1 to 1024, one or more");
 }
 
 void pDac::ShapePorts() {

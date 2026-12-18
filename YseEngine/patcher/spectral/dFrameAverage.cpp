@@ -65,6 +65,7 @@ CONSTRUCT_DSP() {
   REG_SIGNAL_IN;
   REG_FLOAT_IN(SetFloat);
   REG_INT_IN(SetInt);
+  REG_MESSAGE_WORDS_IN;
 
   // out 0: the average per bin
   ADD_OUT_BUFFER;
@@ -151,6 +152,7 @@ CONSTRUCT_DSP() {
   REG_SIGNAL_IN;
   REG_FLOAT_IN(SetFloat);
   REG_INT_IN(SetInt);
+  REG_MESSAGE_WORDS_IN;
 
   // out 0: the frames smoothed along themselves
   ADD_OUT_BUFFER;

@@ -1,8 +1,8 @@
 // dump_patcher_metadata — walks the patcher registry and emits a JSON
 // description of every registered object's in-code documentation
-// (description, category, inlet/outlet/parameter docs with ranges and
-// accepted message types, whether the object needs the MIDI device
-// backend, and the YSE::DSP classes it runs). The output is the source of truth for the auto-generated
+// (description, category, inlet/outlet/parameter docs with ranges,
+// accepted message types and variadic parameters, whether the object
+// needs the MIDI device backend, and the YSE::DSP classes it runs). The output is the source of truth for the auto-generated
 // per-category pages under documentation/source/patcher/objects/; see
 // issues #103 and #870.
 //
@@ -93,7 +93,7 @@ const char * OutTypeName(OUT_TYPE t) {
 }
 
 // Mirrors the InletType bitmask order. The output array is sorted by
-// the enum's natural order (BUFFER, FLOAT, INT, BANG, LIST) so two
+// the enum's natural order (BUFFER, FLOAT, INT, BANG, LIST, LINK) so two
 // objects with the same accept set serialize identically.
 json AcceptedTypes(unsigned int mask) {
     json arr = json::array();
@@ -102,11 +102,13 @@ json AcceptedTypes(unsigned int mask) {
     using YSE::PATCHER::IT_INT;
     using YSE::PATCHER::IT_BANG;
     using YSE::PATCHER::IT_LIST;
+    using YSE::PATCHER::IT_LINK;
     if (mask & IT_BUFFER) arr.push_back("BUFFER");
     if (mask & IT_FLOAT)  arr.push_back("FLOAT");
     if (mask & IT_INT)    arr.push_back("INT");
     if (mask & IT_BANG)   arr.push_back("BANG");
     if (mask & IT_LIST)   arr.push_back("LIST");
+    if (mask & IT_LINK)   arr.push_back("LINK");
     return arr;
 }
 
@@ -157,6 +159,8 @@ int main(int argc, char ** argv) {
             p["doc"] = port->GetDocDescription();
             p["range"] = port->GetRange();
             p["type"] = OutTypeName(obj->GetOutputType(i));
+            // A link outlet (issue #1410): BUFFER, but no samples.
+            p["link"] = port->IsLink();
             outlets.push_back(std::move(p));
         }
         entry["outlets"] = std::move(outlets);
@@ -168,6 +172,7 @@ int main(int argc, char ** argv) {
             p["default"] = pdoc.defaultValue;
             p["doc"] = pdoc.doc;
             p["range"] = pdoc.range;
+            p["variadic"] = pdoc.variadic;
             params.push_back(std::move(p));
         }
         entry["params"] = std::move(params);

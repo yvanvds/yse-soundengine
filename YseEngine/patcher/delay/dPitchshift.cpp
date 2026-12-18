@@ -62,12 +62,12 @@ CONSTRUCT_DSP() {
                   "for steadier tone at more latency. The last outlet reports the latency.");
   ADD_CATEGORY(pCategory::DELAY);
   ADD_DSP_CLASS(DSP::pitchShifter);
-  PARAM_DOC("settings", "1",
-            "The channel count (1-16, default 1), then any of 'pitchshift <ratio>' (1), "
-            "'pitchshiftcent <cents>', 'quality <basic|good|better|best>' (basic), "
-            "'constantlatency <0|1>' (0), 'enabled <0|1>' (1), 'reportlatency <0|1>' (0) and "
-            "'usecents <0|1>' (0).",
-            "a number, then words and values");
+  PARAM_DOC_REST("settings", "1",
+                 "The channel count (1-16, default 1), then any of 'pitchshift <ratio>' (1), "
+                 "'pitchshiftcent <cents>', 'quality <basic|good|better|best>' (basic), "
+                 "'constantlatency <0|1>' (0), 'enabled <0|1>' (1), 'reportlatency <0|1>' (0) and "
+                 "'usecents <0|1>' (0).",
+                 "a number, then words and values");
 }
 
 bool dPitchshift::ApplyWord(std::string_view word, std::string_view value) {
@@ -141,6 +141,8 @@ void dPitchshift::ShapePorts() {
     REG_SIGNAL_IN;
     REG_FLOAT_IN(SetFloat);
     REG_INT_IN(SetInt);
+    // Every inlet takes the attribute messages, so each reports LIST (#1370).
+    REG_MESSAGE_WORDS_IN;
     if (i < channels) {
       const std::string n = std::to_string(i + 1);
       inputs.back().SetDoc("channel " + n,

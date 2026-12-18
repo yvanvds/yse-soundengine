@@ -427,14 +427,15 @@ void YSE::CHANNEL::implementationObject::postMixProcess() {
 
   REVERB::Manager().process(this);
 
-  // Publish pre-volume peak for VU consumers. The meter block is published
-  // atomically and never resized in place (issue #839); the std::min guards
-  // against a block whose count lags an `out` resize within the same
-  // reconfiguration tick.
+  // Publish pre-volume peak for VU consumers: the largest magnitude, so a
+  // block that stays below 0 does not read as silence (#1360). The meter
+  // block is published atomically and never resized in place (issue #839);
+  // the std::min guards against a block whose count lags an `out` resize
+  // within the same reconfiguration tick.
   if (meterBlock* m = meters.load(std::memory_order_acquire)) {
     const UInt n = (UInt)std::min(out.size(), (std::size_t)m->count);
     for (UInt i = 0; i < n; ++i) {
-      m->pre[i].v.store(out[i].maxValue(), std::memory_order_release);
+      m->pre[i].v.store(out[i].peakMagnitude(), std::memory_order_release);
     }
   }
 }
@@ -445,7 +446,16 @@ void YSE::CHANNEL::implementationObject::publishPostPeak() {
   if (meterBlock* m = meters.load(std::memory_order_acquire)) {
     const UInt n = (UInt)std::min(out.size(), (std::size_t)m->count);
     for (UInt i = 0; i < n; ++i) {
-      m->post[i].v.store(out[i].maxValue(), std::memory_order_release);
+      m->post[i].v.store(out[i].peakMagnitude(), std::memory_order_release);
+    }
+  }
+}
+
+void YSE::CHANNEL::implementationObject::clearMeters() {
+  if (meterBlock* m = meters.load(std::memory_order_acquire)) {
+    for (UInt i = 0; i < m->count; ++i) {
+      m->pre[i].v.store(0.f, std::memory_order_release);
+      m->post[i].v.store(0.f, std::memory_order_release);
     }
   }
 }
@@ -481,7 +491,13 @@ void YSE::CHANNEL::implementationObject::renderMix() {
   }
 
   adjustVolume();
-  publishPostPeak();
+  // The stale `out` is no reading of this block (issue #1349): a channel that
+  // rendered nothing meters silence.
+  if (working) {
+    publishPostPeak();
+  } else {
+    clearMeters();
+  }
 
   // Post-fader send taps read the faded `out` (the default aux-send behaviour).
   if (working && !sends.empty()) runSendTaps(false);
@@ -833,7 +849,9 @@ void YSE::CHANNEL::implementationObject::parseMessage(const messageObject& messa
     break;
   case MOVE: {
     channel* ptr = (channel*)message.ptrValue;
-    if (ptr != nullptr) {
+    // moveTo() refuses an impl-less parent; the pimpl check is a cheap backstop
+    // (issue #1352).
+    if (ptr != nullptr && ptr->pimpl != nullptr) {
       ptr->pimpl->connect(this);
     }
     break;

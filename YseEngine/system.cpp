@@ -339,6 +339,12 @@ void YSE::system::close() {
     CHANNEL::Manager().destroy();
   }
 
+  // The session's log file goes with it (issue #1413): a handle left open
+  // past close() keeps a host from deleting the folder on Windows. Last, so
+  // the teardown above still logs into it; the next line bound for the file
+  // reopens it.
+  INTERNAL::LogImpl().closeLogfile();
+
 #ifdef YSE_WINDOWS
   timeEndPeriod(1);
 #endif

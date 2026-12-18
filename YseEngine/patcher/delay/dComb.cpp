@@ -35,30 +35,35 @@ CONSTRUCT_DSP() {
   // in 0: the signal to filter; messages
   ADD_IN_0;
   REG_SIGNAL_IN;
+  REG_MESSAGE_LIST_IN;
 
   // in 1: the delay in ms, a number or a signal; messages
   ADD_IN_1;
   REG_SIGNAL_IN;
   REG_FLOAT_IN(SetDelay);
   REG_INT_IN(SetDelayInt);
+  REG_MESSAGE_LIST_IN;
 
   // in 2: the gain a, a number or a signal; messages
   ADD_IN_2;
   REG_SIGNAL_IN;
   REG_FLOAT_IN(SetGain);
   REG_INT_IN(SetGainInt);
+  REG_MESSAGE_LIST_IN;
 
   // in 3: the feedforward gain b, a number or a signal; messages
   ADD_IN_3;
   REG_SIGNAL_IN;
   REG_FLOAT_IN(SetFeedforward);
   REG_INT_IN(SetFeedforwardInt);
+  REG_MESSAGE_LIST_IN;
 
   // in 4: the feedback gain c, a number or a signal; messages
   ADD_IN_4;
   REG_SIGNAL_IN;
   REG_FLOAT_IN(SetFeedback);
   REG_INT_IN(SetFeedbackInt);
+  REG_MESSAGE_LIST_IN;
 
   // out 0: the filtered signal
   ADD_OUT_BUFFER;
@@ -100,12 +105,13 @@ CONSTRUCT_DSP() {
             "list act as in the left inlet.",
             "-1 to 1");
   OUTLET_DOC(0, "out", "The filtered signal.", "");
-  PARAM_DOC("maxdelay", "10",
-            "The maximum delay in ms, the initial delay in ms, then the gains a, b and c, up to "
-            "five numbers ('~comb 50 5 1 0 0.9'; they default to 10, 0, 0, 0 and 0, which is "
-            "silent). The maximum delay sizes the delay lines, for up to 192 kHz, and is clamped "
-            "to 0-60000. Later numbers and messages do not change what is saved.",
-            "a maximum delay, a delay, then the gains a, b and c");
+  PARAM_DOC_REST(
+      "maxdelay", "10",
+      "The maximum delay in ms, the initial delay in ms, then the gains a, b and c, up to "
+      "five numbers ('~comb 50 5 1 0 0.9'; they default to 10, 0, 0, 0 and 0, which is "
+      "silent). The maximum delay sizes the delay lines, for up to 192 kHz, and is clamped "
+      "to 0-60000. Later numbers and messages do not change what is saved.",
+      "a maximum delay, a delay, then the gains a, b and c");
 }
 
 // Control thread: a list parameter rebuilds the object, so these run on one

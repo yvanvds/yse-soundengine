@@ -77,10 +77,11 @@ CONSTRUCT() {
             "any");
   OUTLET_DOC(0, "dump", "The recorded items, oldest first, one at a time on 'dump'.", "any");
   OUTLET_DOC(1, "count", "How many items arrived since the last 'count', on 'count'.", "any int");
-  PARAM_DOC("maximum", "512",
-            "How many items the record holds, 1-512. A display-format letter may follow; it is "
-            "ignored.",
-            "1-512, optional display format");
+  PARAM_DOC_REST(
+      "maximum", "512",
+      "How many items the record holds, 1-512. A display-format letter may follow; it is "
+      "ignored.",
+      "1-512, optional display format");
 }
 
 // ─── parameters ───────────────────────────────────────────────────────────────

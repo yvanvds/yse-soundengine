@@ -67,7 +67,12 @@ namespace YSE {
      *  single real pole left over gives one first-order section
      *  (``a2 = b2 = 0``), the first in the list. The other sections follow
      *  in order of their poles' distance to the unit circle, the sharpest
-     *  resonance last, and the first section carries the overall gain.
+     *  resonance last. The overall gain is spread evenly over the
+     *  sections (#1363): each numerator is ``|gain()|^(1 / sections())``
+     *  times a monic one (``a0`` = 1 before the scaling), and the first also
+     *  carries the sign. Whole in one section the gain, which shrinks
+     *  roughly as (cutoff / rate)^order, would underflow a float at high
+     *  orders and low cutoffs.
      *
      *  **Frequencies** are read in ``units()``: hertz against
      *  ``sampleRate()``, normalized (1 is the Nyquist frequency) or radians

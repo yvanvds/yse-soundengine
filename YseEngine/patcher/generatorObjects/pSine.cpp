@@ -13,6 +13,7 @@ CONSTRUCT_DSP() {
   ADD_IN_0;
   REG_SIGNAL_IN;
   REG_FLOAT_IN(SetFrequency);
+  REG_INT_IN(SetFrequencyInt);
 
   ADD_OUT_BUFFER;
 
@@ -22,7 +23,7 @@ CONSTRUCT_DSP() {
                   "a DSP buffer.");
   ADD_CATEGORY(pCategory::OSC);
   ADD_DSP_CLASS(DSP::sine);
-  INLET_DOC(0, "freq", "Oscillator frequency in Hz. Accepts a DSP buffer (FM) or a float.",
+  INLET_DOC(0, "freq", "Oscillator frequency in Hz. Accepts a DSP buffer (FM) or a number.",
             "0-20000 Hz");
   OUTLET_DOC(0, "out", "Sine wave audio output.", "-1.0 to 1.0");
   PARAM_DOC("frequency", "440", "Initial frequency in Hz.", "0-20000 Hz");
@@ -30,6 +31,10 @@ CONSTRUCT_DSP() {
 
 FLOAT_IN(SetFrequency) {
   frequency = value;
+}
+
+INT_IN(SetFrequencyInt) {
+  frequency = static_cast<float>(value);
 }
 
 CALC() {

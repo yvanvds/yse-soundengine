@@ -36,7 +36,8 @@ RUN apt-get update -y && apt-get install -y --no-install-recommends \
         pkg-config \
         portaudio19-dev \
         libsndfile1-dev \
-        librtmidi-dev \
+        libasound2-dev \
+        libjack-jackd2-dev \
         util-linux \
         ca-certificates \
         git \

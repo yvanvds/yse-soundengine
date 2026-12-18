@@ -36,6 +36,8 @@
 #include <cstdint>
 #include <mutex>
 #include <thread>
+#include "midi/device.hpp"
+#include "midi/midiDeviceManager.h"
 #include "midi/midiOutSender.h"
 #include "support/timer_pacing.hpp"
 #endif
@@ -570,6 +572,65 @@ TEST_SUITE("clip") {
       return TestHelpers::pacedUntil(ticks, [&] { return count() >= n; });
     }
   };
+
+  // ─── the clip's reference on its MIDI-out port (issue #1407) ──────────────
+  //
+  // A connected clip holds the port open on its own, so the `midiOut` that
+  // opened it may go; disconnecting, or freeing the transport, gives it back.
+  // These open a real port 0 when the host has one (the ALSA `Midi Through`
+  // port on a Linux workstation) and nothing is ever played: the transports
+  // never start.
+
+  namespace {
+    bool noOutPortOpen() {
+      return TestHelpers::pacedUntil(
+          5000, [] { return YSE::MIDI::DeviceManager().openMidiOutPortCount() == 0; });
+    }
+  } // namespace
+
+  TEST_CASE("clip: a connected clip holds its MIDI-out port, disconnect gives it back (#1407)") {
+    auto& devices = YSE::MIDI::DeviceManager();
+    REQUIRE(noOutPortOpen());
+
+    YSE::CLIP::transport t(nullptr);
+    RtMidiOut* port = nullptr;
+    {
+      YSE::midiOut out;
+      out.create(0);
+      port = out.rawPort();
+      if (port == nullptr) {
+        MESSAGE("port 0 cannot open on this host: nothing to hold");
+        return;
+      }
+      t.connectMidiOut(port);
+      CHECK(devices.midiOutPortReferences(port) == 2u);
+      t.connectMidiOut(port); // already connected: no second reference
+      CHECK(devices.midiOutPortReferences(port) == 2u);
+    }
+    // The midiOut is gone; the clip's reference keeps the device open.
+    CHECK(devices.openMidiOutPortCount() == 1u);
+    CHECK(devices.midiOutPortReferences(port) == 1u);
+
+    t.disconnectMidiOut(port);
+    CHECK(noOutPortOpen());
+    YSE::MIDI::OutSender().stop();
+  }
+
+  TEST_CASE("clip: a freed transport gives its MIDI-out port back (#1407)") {
+    REQUIRE(noOutPortOpen());
+    {
+      YSE::CLIP::transport t(nullptr);
+      YSE::midiOut out; // destroyed first, so the transport holds the last reference
+      out.create(0);
+      if (out.rawPort() == nullptr) {
+        MESSAGE("port 0 cannot open on this host: nothing to hold");
+        return;
+      }
+      t.connectMidiOut(out.rawPort());
+    }
+    CHECK(noOutPortOpen());
+    YSE::MIDI::OutSender().stop();
+  }
 
   TEST_CASE("clip: a connected MIDI-out port receives time-stamped note bytes") {
     auto& clocks = YSE::CLOCK::Manager();

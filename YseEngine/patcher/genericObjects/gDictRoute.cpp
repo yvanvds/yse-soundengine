@@ -92,7 +92,7 @@ CONSTRUCT() {
   ADD_CATEGORY(pCategory::DICT);
   INLET_DOC(0, "route", kInletDoc, "");
   PARAM_DOC("name", "", kNameDoc, "any identifier");
-  PARAM_DOC("keys", "", kKeysDoc, "key paths");
+  PARAM_DOC_REST("keys", "", kKeysDoc, "key paths");
 }
 
 // ─── creation arguments ───────────────────────────────────────────────────────

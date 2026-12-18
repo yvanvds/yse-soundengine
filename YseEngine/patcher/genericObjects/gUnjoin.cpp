@@ -120,10 +120,11 @@ CONSTRUCT() {
   INLET_DOC(0, "in", kInletDoc, "any");
 
   // One entry for the one LIST parameter, which carries both arguments (#954).
-  PARAM_DOC("groups size", "2 1",
-            "The number of group outlets; the object has one more, for the remainder. The second "
-            "argument is the number of items in each group.",
-            "groups 1-256, optional size 1-256");
+  PARAM_DOC_REST(
+      "groups size", "2 1",
+      "The number of group outlets; the object has one more, for the remainder. The second "
+      "argument is the number of items in each group.",
+      "groups 1-256, optional size 1-256");
 }
 
 // ─── the creation arguments ─────────────────────────────────────────────────

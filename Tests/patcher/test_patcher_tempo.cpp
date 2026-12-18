@@ -38,6 +38,7 @@
 // deterministically, which would race a live audio thread from another suite in
 // the shared monolithic process. No audio device required.
 
+#include <cstdint>
 #include <doctest/doctest.h>
 #include <string>
 #include <vector>
@@ -497,11 +498,21 @@ TEST_SUITE("clock") {
     CHECK_FALSE(mgr.clockExists("tc.never"));
 
     // The clock appears — stopped, which is how `.transport` makes one — and
-    // the object starts counting. clockBridge::Poll retries an unresolved
-    // binding every RESOLVE_INTERVAL_BLOCKS blocks.
+    // the object starts counting. Calculate's poll of the bridge retries an
+    // unresolved binding only every RESOLVE_INTERVAL_BLOCKS blocks, so this many
+    // ticks is what it takes for the retry to come round. The lookup itself runs
+    // on the background pool, and this loop is synchronous with no wall-clock
+    // wait in it, so no budget of ticks bounds when a pool thread gets scheduled
+    // (issues #740, #1366): the joins are what make the resolve deterministic.
+    // The first drains a resolve an earlier poll armed, so it cannot still be
+    // on the pool — and refuse the re-arm — when the retry comes round; the
+    // second waits for the retry the ticks armed. The clock is created at tempo
+    // 0, so no number of ticks moves its beat while the wait plays out.
+    rig.patcher.Clocks()->WaitIdle();
     REQUIRE(mgr.createClock("tc.never", 0.f));
-    for (int i = 0; i < 400 && !rig.patcher.Clocks()->Resolved(1); i++)
+    for (std::uint64_t i = 0; i < YSE::PATCHER::clockBridge::RESOLVE_INTERVAL_BLOCKS + 2; i++)
       rig.Tick();
+    rig.patcher.Clocks()->WaitIdle();
     REQUIRE(rig.patcher.Clocks()->Resolved(1));
     CHECK(rig.out.values == std::vector<int>{0});
 

@@ -3,6 +3,7 @@
 #if YSE_ENABLE_MIDI_DEVICE
 
 #include "midiDeviceManager.h"
+#include "midiOutSender.h"
 #include "internalHeaders.h"
 
 #include <mutex>
@@ -71,8 +72,8 @@ YSE::MIDI::deviceManager::~deviceManager() {
   //
   // unique_ptr members handle midiIn/midiOut cleanup automatically;
   // only the explicit closePort() side-effect on map entries needs ordering.
-  for (const auto& [id, port] : midiOutPorts) {
-    port->closePort();
+  for (const auto& [id, entry] : midiOutPorts) {
+    entry.port->closePort();
   }
 }
 
@@ -116,21 +117,121 @@ const std::string YSE::MIDI::deviceManager::getMidiOutDeviceName(unsigned int ID
   return "";
 }
 
-RtMidiOut* YSE::MIDI::deviceManager::getMidiOutPort(unsigned int ID) {
+RtMidiOut* YSE::MIDI::deviceManager::acquireMidiOutPort(unsigned int ID) {
   const std::scoped_lock lock(mutex_);
   if (auto existing = midiOutPorts.find(ID); existing != midiOutPorts.end()) {
-    return existing->second.get();
+    // Possibly one released and still waiting for the sender to close it: taking
+    // a reference keeps it open, and the close request it already made no longer
+    // finds zero references when it comes due.
+    existing->second.references++;
+    return existing->second.port.get();
   }
 
   try {
     auto port = std::make_unique<RtMidiOut>();
     port->openPort(ID);
-    auto [iter, ok] = midiOutPorts.emplace(ID, std::move(port));
-    return iter->second.get();
+    outPort entry;
+    entry.port = std::move(port);
+    entry.references = 1;
+    auto [iter, ok] = midiOutPorts.emplace(ID, std::move(entry));
+    return iter->second.port.get();
   } catch (RtMidiError& error) {
     MIDI::GenerateMidiError(error);
     return nullptr;
   }
+}
+
+bool YSE::MIDI::ApiHasVirtualPorts(RtMidi::Api api) {
+  return api == RtMidi::LINUX_ALSA || api == RtMidi::UNIX_JACK || api == RtMidi::MACOSX_CORE;
+}
+
+RtMidiOut* YSE::MIDI::deviceManager::acquireVirtualMidiOutPort(const std::string& name,
+                                                               M_VIRTUAL_PORT& result) {
+  result = VP_FAILED;
+  std::unique_ptr<RtMidiOut> port;
+  try {
+    // The client takes the port's name too, so the port is listed as
+    // "<name>:<name> ..." on ALSA rather than under RtMidi's default client.
+    port = std::make_unique<RtMidiOut>(RtMidi::UNSPECIFIED, name);
+  } catch (RtMidiError& error) {
+    MIDI::GenerateMidiError(error);
+    return nullptr;
+  }
+  // Windows MM only warns that it has no virtual ports, so ask the backend
+  // rather than wait for an error that never comes.
+  if (!ApiHasVirtualPorts(port->getCurrentApi())) {
+    result = VP_UNSUPPORTED;
+    return nullptr;
+  }
+  try {
+    port->openVirtualPort(name);
+  } catch (RtMidiError& error) {
+    MIDI::GenerateMidiError(error);
+    return nullptr;
+  }
+
+  const std::scoped_lock lock(mutex_);
+  outPort entry;
+  entry.port = std::move(port);
+  entry.references = 1;
+  auto [iter, ok] = midiOutPorts.emplace(nextVirtualKey--, std::move(entry));
+  result = VP_OPENED;
+  return iter->second.port.get();
+}
+
+YSE::MIDI::deviceManager::outPortMap::iterator
+YSE::MIDI::deviceManager::findOutPort(RtMidiOut* port) {
+  // A linear walk: one entry per open device, and never on the audio thread.
+  for (auto it = midiOutPorts.begin(); it != midiOutPorts.end(); ++it) {
+    if (it->second.port.get() == port) return it;
+  }
+  return midiOutPorts.end();
+}
+
+void YSE::MIDI::deviceManager::retainMidiOutPort(RtMidiOut* port) {
+  if (port == nullptr) return;
+  const std::scoped_lock lock(mutex_);
+  if (auto it = findOutPort(port); it != midiOutPorts.end()) it->second.references++;
+}
+
+void YSE::MIDI::deviceManager::releaseMidiOutPort(RtMidiOut* port) {
+  if (port == nullptr) return;
+  std::uint64_t generation = 0;
+  {
+    const std::scoped_lock lock(mutex_);
+    auto it = findOutPort(port);
+    if (it == midiOutPorts.end() || it->second.references == 0) return;
+    if (--it->second.references > 0) return;
+    generation = ++nextCloseGeneration;
+    it->second.closeGeneration = generation;
+  }
+  // Outside `mutex_`: the sender may close inline (when its worker is not
+  // running), which calls straight back into finishMidiOutPortClose.
+  OutSender().requestClose(port, generation);
+}
+
+void YSE::MIDI::deviceManager::finishMidiOutPortClose(RtMidiOut* port, std::uint64_t generation) {
+  const std::scoped_lock lock(mutex_);
+  auto it = findOutPort(port);
+  if (it == midiOutPorts.end()) return;
+  // Acquired again since this close was asked for (and perhaps released again,
+  // which made a newer request that carries a newer generation).
+  if (it->second.references != 0 || it->second.closeGeneration != generation) return;
+  // Destroying the RtMidiOut is what gives the device back: closePort alone
+  // leaves the backend's client (the ALSA sequencer client, for one) in place.
+  it->second.port->closePort();
+  midiOutPorts.erase(it);
+}
+
+std::size_t YSE::MIDI::deviceManager::openMidiOutPortCount() {
+  const std::scoped_lock lock(mutex_);
+  return midiOutPorts.size();
+}
+
+unsigned int YSE::MIDI::deviceManager::midiOutPortReferences(RtMidiOut* port) {
+  const std::scoped_lock lock(mutex_);
+  auto it = findOutPort(port);
+  return it == midiOutPorts.end() ? 0 : it->second.references;
 }
 
 bool YSE::MIDI::deviceManager::isPrepared() {

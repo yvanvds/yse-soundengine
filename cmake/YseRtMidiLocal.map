@@ -1,0 +1,34 @@
+/* Linker version script for libyse.so with a statically linked RtMidi (#1420).
+ *
+ * --exclude-libs (YseEngine/CMakeLists.txt) keeps the yse_rtmidi archive's own
+ * symbols local, but not what the compiler emits from RtMidi.h into YSE's own
+ * objects: its inline members, RtMidiError's typeinfo, and, under clang, std
+ * templates instantiated on its classes, such as std::make_unique<RtMidiIn>().
+ * RtMidi.h marks its classes visibility("default"), which overrides
+ * -fvisibility=hidden and -fvisibility-inlines-hidden. Exported, libyse's
+ * calls to them bind at load time, and a module earlier in the lookup order
+ * that exports the same symbol, compiled against another RtMidi release's
+ * class layout, takes them over. Local, they bind at link time to libyse's own
+ * copies.
+ *
+ * local: every symbol whose demangled name names a class RtMidi.h declares:
+ * RtMidi, RtMidiIn, RtMidiOut, RtMidiError, MidiApi, MidiInApi or MidiOutApi.
+ * global: YSE's own names, kept exported even when they name an RtMidi type
+ * (a match here takes precedence over one under local:).
+ * tools/ci-linux/check_rtmidi_local.sh fails on those instead, as YSE's API
+ * should not name RtMidi's types. Every other symbol keeps the visibility the
+ * compiler gave it.
+ */
+{
+  global:
+    extern "C++" {
+      YSE::*;
+    };
+  local:
+    extern "C++" {
+      *RtMidi*;
+      *MidiApi*;
+      *MidiInApi*;
+      *MidiOutApi*;
+    };
+};

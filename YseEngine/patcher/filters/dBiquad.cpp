@@ -36,6 +36,7 @@ CONSTRUCT_DSP() {
   // in 0: the signal to filter; messages
   ADD_IN_0;
   REG_SIGNAL_IN;
+  REG_MESSAGE_LIST_IN;
 
   // in 1-5: the coefficients a0 a1 a2 b1 b2, each a number or a signal;
   // messages
@@ -43,22 +44,27 @@ CONSTRUCT_DSP() {
   REG_SIGNAL_IN;
   REG_FLOAT_IN(SetCoefficient);
   REG_INT_IN(SetCoefficientInt);
+  REG_MESSAGE_LIST_IN;
   ADD_IN_2;
   REG_SIGNAL_IN;
   REG_FLOAT_IN(SetCoefficient);
   REG_INT_IN(SetCoefficientInt);
+  REG_MESSAGE_LIST_IN;
   ADD_IN_3;
   REG_SIGNAL_IN;
   REG_FLOAT_IN(SetCoefficient);
   REG_INT_IN(SetCoefficientInt);
+  REG_MESSAGE_LIST_IN;
   ADD_IN_4;
   REG_SIGNAL_IN;
   REG_FLOAT_IN(SetCoefficient);
   REG_INT_IN(SetCoefficientInt);
+  REG_MESSAGE_LIST_IN;
   ADD_IN_5;
   REG_SIGNAL_IN;
   REG_FLOAT_IN(SetCoefficient);
   REG_INT_IN(SetCoefficientInt);
+  REG_MESSAGE_LIST_IN;
 
   // out 0: the filtered signal
   ADD_OUT_BUFFER;
@@ -105,11 +111,12 @@ CONSTRUCT_DSP() {
             "argument). Takes the same words as the left inlet.",
             "any number; stable inside the triangle |b2| < 1, |b1| < 1 + b2");
   OUTLET_DOC(0, "out", "The filtered signal.", "");
-  PARAM_DOC("a0", "0",
-            "Up to five coefficients, a0 a1 a2 b1 b2 ('~biquad 0.5 0 0 -0.5 0'; they default to "
-            "0), and 'smooth 0' to turn the smoothing of number changes off (it is on by "
-            "default). Later numbers and messages do not change what is saved.",
-            "the coefficients a0 a1 a2 b1 b2, then smooth 0 or 1");
+  PARAM_DOC_REST(
+      "a0", "0",
+      "Up to five coefficients, a0 a1 a2 b1 b2 ('~biquad 0.5 0 0 -0.5 0'; they default to "
+      "0), and 'smooth 0' to turn the smoothing of number changes off (it is on by "
+      "default). Later numbers and messages do not change what is saved.",
+      "the coefficients a0 a1 a2 b1 b2, then smooth 0 or 1");
 }
 
 // Control thread: a list parameter rebuilds the object, so these run on one

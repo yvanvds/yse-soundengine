@@ -154,13 +154,14 @@ CONSTRUCT_DSP() {
             "write; a bang moves it one place on.",
             "");
   OUTLET_DOC(0, "out", "The value read from the memory.", "");
-  PARAM_DOC("samplelevel", "0.5",
-            "The sample level, the first number; a second number is the advance level (default "
-            "0.5 and 0.5). The keywords of the left inlet's messages set those attributes "
-            "(defaults: trigger modes 0, dir 0, mode 0, writemode 0, extend 2, interp 0, "
-            "duration 0, size 1), and 'maxsize <n>' the capacity (default 1000, set only here). "
-            "Messages and the memory are not saved.",
-            "numbers, then keywords");
+  PARAM_DOC_REST(
+      "samplelevel", "0.5",
+      "The sample level, the first number; a second number is the advance level (default "
+      "0.5 and 0.5). The keywords of the left inlet's messages set those attributes "
+      "(defaults: trigger modes 0, dir 0, mode 0, writemode 0, extend 2, interp 0, "
+      "duration 0, size 1), and 'maxsize <n>' the capacity (default 1000, set only here). "
+      "Messages and the memory are not saved.",
+      "numbers, then keywords");
 }
 
 void dStash::Allocate(unsigned int capacity) {

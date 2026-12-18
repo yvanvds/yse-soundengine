@@ -24,10 +24,10 @@ CONSTRUCT_DSP(), silence(YSE::STANDARD_BUFFERSIZE) {
                   "back into the ~tapin is allowed.");
   ADD_CATEGORY(pCategory::DELAY);
   ADD_DSP_CLASS(DSP::delayTap);
-  PARAM_DOC("delays", "0",
-            "The starting delay of each tap in ms, one argument per tap (at most 64). The "
-            "number of arguments is the number of taps.",
-            "one or more ms values");
+  PARAM_DOC_REST("delays", "0",
+                 "The starting delay of each tap in ms, one argument per tap (at most 64). The "
+                 "number of arguments is the number of taps.",
+                 "one or more ms values");
 }
 
 void dTapout::ShapePorts() {

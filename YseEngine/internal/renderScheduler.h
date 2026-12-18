@@ -79,6 +79,11 @@ namespace YSE {
       std::atomic<Int> pending{0}; // dependencies still outstanding this block
       Int dependencies = 0; // pending's value at the start of every block
       std::atomic<float> costNs{0.f}; // see cost()
+      // Sampled blocks (issue #1399): the longest chain of own work, in
+      // nanoseconds, that has arrived at this task so far this block — the
+      // longest path through its dependencies. Raised by each arrival, read
+      // and cleared by the thread that runs the task.
+      std::atomic<float> pathNs{0.f};
     };
 
     /** The render scheduler (issue #859, design decisions D1-D6 on the issue).
@@ -109,13 +114,19 @@ namespace YSE {
         block after a rebuild or a requestSample()) each task is timed — one
         steady_clock pair per task — into its cost() average, and the block's
         total work into blockCost(). Leaves are dealt to the least-loaded list
-        by measured cost. When the whole block is estimated to cost less than
-        waking a worker (wakeCost(), itself measured from real wakes), nobody
-        is woken for it: it goes to workers still spinning from the previous
-        block (always the case when blocks arrive back to back, as in offline
-        rendering), and when every worker has parked the calling thread
-        renders it alone — serial gating. Gating changes who runs a task,
-        never what it computes, so the output is identical either way.
+        by measured cost. When the work that opening the block could take off
+        the calling thread (parallelSaving(): the work outside the block's
+        critical path, bounded by what the threads can share) is estimated to
+        be less than what opening costs it (openCost(), measured on real
+        wakes, issue #1399), nobody is woken for the block: it goes to workers
+        still spinning from the previous block (always the case when blocks
+        arrive back to back, as in offline rendering), and when every worker
+        has parked the calling thread renders it alone — serial gating. A
+        back-to-back run that starts with every worker parked wakes them once,
+        after it has rendered one open's worth of saving alone (issue #1398),
+        if runs are typically long enough to win that wake back (issue #1399).
+        Gating changes who runs a task, never what it computes, so the output
+        is identical either way.
     */
     class renderScheduler {
     public:
@@ -193,6 +204,20 @@ namespace YSE {
         return blockCostNs.load(std::memory_order_relaxed);
       }
 
+      // Estimated work of one block outside its critical path, in
+      // nanoseconds (issue #1399): blockCost() minus the longest chain of
+      // dependent tasks. No number of threads can take more than this off
+      // the calling thread. 0 before the first measurement. Diagnostic.
+      float parallelCost() const {
+        return parallelCostNs.load(std::memory_order_relaxed);
+      }
+
+      // What rendering the next block in parallel could save the calling
+      // thread at best, in nanoseconds (issue #1399): parallelCost(), bounded
+      // by the share of blockCost() the other threads could take with every
+      // list equally loaded. What the serial gate weighs against openCost().
+      float parallelSaving() const;
+
       // Measured latency from a wake call to the first woken worker taking
       // part in the block, in nanoseconds. INITIAL_WAKE_COST_NS until a wake
       // has been measured. Diagnostic, and the voice-slice size target.
@@ -200,11 +225,24 @@ namespace YSE {
         return wakeCostNs.load(std::memory_order_relaxed);
       }
 
-      // Overwrite the wake-cost estimate (later wakes keep averaging into it).
-      // Test hook: makes "light" and "heavy" independent of how fast this
-      // machine — or a sanitizer build — happens to wake a thread.
+      // What opening a block and waking its workers costs the calling thread
+      // beyond the block's ideal parallel time, in nanoseconds (issue #1399):
+      // the wake call, the woken workers' latency and cold caches, waiting
+      // on a task a late worker took, and the drain. Measured on sampled
+      // blocks that woke a worker, as their wall time minus the longer of
+      // the critical path and an even share of the work.
+      // INITIAL_WAKE_COST_NS until such a block has been measured.
+      float openCost() const {
+        return openCostNs.load(std::memory_order_relaxed);
+      }
+
+      // Overwrite the wake-cost and open-cost estimates (later wakes keep
+      // averaging into them). Test hook: makes "light" and "heavy"
+      // independent of how fast this machine — or a sanitizer build —
+      // happens to wake a thread.
       void setWakeCost(float ns) {
         wakeCostNs.store(ns, std::memory_order_relaxed);
+        openCostNs.store(ns, std::memory_order_relaxed);
       }
 
       // Time the tasks of the next block, whatever the sample period says. For
@@ -325,9 +363,10 @@ namespace YSE {
       // open it only to workers that have not parked yet, or open it and
       // wake parked workers.
       enum class gate { serial, openNoWake, openAndWake };
-      gate decideGate(bool backToBack);
+      gate decideGate(bool backToBack, bool sample);
       void runSerial(bool sample);
       void finishSample(bool woke, std::int64_t blockStart, std::int64_t blockEnd);
+      float threadShare() const; // the calling thread + workers a block can use
       renderTask* claim(Int list);
       // Own list, then steal from the others; true if any leaf ran. A worker
       // woken by a partial wake passes it on at its first claim (passWake).
@@ -376,8 +415,29 @@ namespace YSE {
       std::atomic<bool> sampling{false};
       std::atomic<bool> lastSerial{false};
       std::atomic<float> blockCostNs{-1.f};
+      std::atomic<float> parallelCostNs{0.f};
       std::atomic<float> wakeCostNs{INITIAL_WAKE_COST_NS};
+      std::atomic<float> openCostNs{INITIAL_WAKE_COST_NS};
+      // Sampled blocks: the critical path of the block, in nanoseconds of own
+      // work, stored by whichever thread ran the root (published by rootDone,
+      // or it ran on the calling thread).
+      std::atomic<float> blockPathNs{0.f};
       bool lightMode = false; // gating hysteresis state, calling thread only
+      // Wall time of a sampled block that woke workers (EMA, ns; -1 until
+      // one is measured), and whether the current block is a solo sample
+      // (issue #1399, see decideGate()). Calling thread only.
+      float openWallNs = -1.f;
+      bool soloSample = false;
+      // The current back-to-back run of light blocks (issues #1398, #1399, see
+      // decideGate()): estimated saving forgone by rendering alone with every
+      // worker parked so far, and whether the run has had its one wake. And
+      // the estimated saving of all of the run's light blocks so far, and of
+      // a typical run (an EMA over finished runs; -1 before a run has ended).
+      // Calling thread only.
+      float runSerialNs = 0.f;
+      float runTotalNs = -1.f;
+      float typicalRunNs = -1.f;
+      bool runKicked = false;
       std::atomic<bool> forceSample{true}; // see requestSample()
       bool rebalanceAfterSample = false; // calling thread only
       bool buildUnmeasured = false; // build only: a leaf had no cost yet

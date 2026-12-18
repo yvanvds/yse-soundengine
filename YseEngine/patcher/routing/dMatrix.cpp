@@ -24,11 +24,11 @@ CONSTRUCT_DSP() {
                   "inputs. Gain changes ramp, so switching does not click.");
   ADD_CATEGORY(pCategory::ROUTING);
   ADD_DSP_CLASS(DSP::mixMatrix);
-  PARAM_DOC("arguments", "1 1 1",
-            "The number of inputs and of outputs (1-128 each) and the gain 'connect' uses, "
-            "with 'ramp <ms>' (default 10) and 'exclusive <0-3>' among them ('~matrix 4 2 1 "
-            "ramp 50'). Later messages and the connections are not saved.",
-            "inputs, outputs, gain, then the keywords");
+  PARAM_DOC_REST("arguments", "1 1 1",
+                 "The number of inputs and of outputs (1-128 each) and the gain 'connect' uses, "
+                 "with 'ramp <ms>' (default 10) and 'exclusive <0-3>' among them ('~matrix 4 2 1 "
+                 "ramp 50'). Later messages and the connections are not saved.",
+                 "inputs, outputs, gain, then the keywords");
 }
 
 void dMatrix::ShapePorts() {

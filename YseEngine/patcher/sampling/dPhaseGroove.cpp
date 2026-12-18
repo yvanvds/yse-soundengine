@@ -87,6 +87,7 @@ void dPhaseGroove::ShapePorts() {
   REG_SIGNAL_IN;
   REG_FLOAT_IN(SetPhase);
   REG_INT_IN(SetPhaseInt);
+  REG_MESSAGE_WORDS_IN;
   INLET_DOC(0, "phase",
             "Where in the loop to read, a signal: 0 is the loop start, rising to 1 at the loop "
             "end, and a phase outside that wraps round the loop. Unconnected, it is the last "

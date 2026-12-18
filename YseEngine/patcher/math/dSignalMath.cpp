@@ -178,6 +178,7 @@ CONSTRUCT_DSP() {
   REG_SIGNAL_IN;
   REG_FLOAT_IN(SetInputFloat);
   REG_INT_IN(SetInputInt);
+  REG_MESSAGE_WORDS_IN;
 
   // in 1: the step (signal, float or int)
   ADD_IN_1;

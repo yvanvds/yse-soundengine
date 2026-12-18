@@ -65,7 +65,10 @@ typedef enum YseStatus {
   YSE_ERR_FILE_NOT_FOUND = 5,
   YSE_ERR_AUDIO_DEVICE = 6,
   YSE_ERR_MIDI = 7,
-  YSE_ERR_EXCEPTION = 8
+  YSE_ERR_EXCEPTION = 8,
+  /* The platform cannot do what was asked, on any input: a MIDI virtual
+     port on Windows MM, or on a build without MIDI device support (#1411). */
+  YSE_ERR_UNSUPPORTED = 9
 } YseStatus;
 
 typedef struct yse_pos_t {

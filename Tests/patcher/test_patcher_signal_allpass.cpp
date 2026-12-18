@@ -353,4 +353,66 @@ TEST_SUITE("patcher") {
     }
   }
 
+  TEST_CASE("~allpass: an impulse opens at -g and a step reads -g for the first delay, in a "
+            "rendered patch (#1355)") {
+    // y(n) = -g x(n) + x(n-D) + g y(n-D): while the line still holds silence
+    // the output is the direct term alone. A meter that reads only the
+    // largest sample hides it (#1360); the output buffer shows it.
+    TestHelpers::ScopedSampleRate rate(48000);
+    constexpr float g = 0.7f;
+    constexpr unsigned int D = 960; // 20 ms at 48 kHz
+    constexpr unsigned int blocks = (3 * D) / N + 2;
+
+    SUBCASE("~click: -g at n = 0, then echoes D apart, each g times the last") {
+      patcherImplementation p(1, nullptr);
+      YSE::pHandle* click = p.CreateObject(YSE::OBJ::D_CLICK, "");
+      YSE::pHandle* filter = p.CreateObject(YSE::OBJ::D_ALLPASS, "200 20 0.7");
+      YSE::pHandle* dac = p.CreateObject(YSE::OBJ::D_DAC, "");
+      REQUIRE(click != nullptr);
+      REQUIRE(filter != nullptr);
+      REQUIRE(dac != nullptr);
+      p.Connect(click, 0, filter, 0);
+      p.Connect(filter, 0, dac, 0);
+      click->SetBang(0);
+      for (unsigned int block = 0; block < blocks; ++block) {
+        p.Calculate(YSE::T_DSP);
+        for (unsigned int i = 0; i < N; ++i) {
+          const unsigned int n = block * N + i;
+          CAPTURE(n);
+          const unsigned int echo = n / D; // whole delays elapsed
+          float want = 0.f;
+          if (n == 0)
+            want = -g;
+          else if (n % D == 0)
+            want = (1.f - g * g) * std::pow(g, static_cast<float>(echo - 1));
+          CHECK(p.output[0].getPtr()[i] == doctest::Approx(want).epsilon(1e-5));
+        }
+      }
+    }
+
+    SUBCASE("~sig 1: -g for the first D samples, then toward 1 a delay at a time") {
+      patcherImplementation p(1, nullptr);
+      YSE::pHandle* sig = p.CreateObject(YSE::OBJ::D_SIG, "1");
+      YSE::pHandle* filter = p.CreateObject(YSE::OBJ::D_ALLPASS, "200 20 0.7");
+      YSE::pHandle* dac = p.CreateObject(YSE::OBJ::D_DAC, "");
+      REQUIRE(sig != nullptr);
+      REQUIRE(filter != nullptr);
+      REQUIRE(dac != nullptr);
+      p.Connect(sig, 0, filter, 0);
+      p.Connect(filter, 0, dac, 0);
+      // Step response, constant within each delay: s(k) = 1 - (1 + g) g^k
+      // for the k-th delay (s(0) = -g).
+      for (unsigned int block = 0; block < blocks; ++block) {
+        p.Calculate(YSE::T_DSP);
+        for (unsigned int i = 0; i < N; ++i) {
+          const unsigned int n = block * N + i;
+          CAPTURE(n);
+          const unsigned int k = n / D; // whole delays elapsed
+          const float want = 1.f - (1.f + g) * std::pow(g, static_cast<float>(k));
+          CHECK(p.output[0].getPtr()[i] == doctest::Approx(want).epsilon(1e-5));
+        }
+      }
+    }
+  }
+
 } // TEST_SUITE("patcher")

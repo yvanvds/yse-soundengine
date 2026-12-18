@@ -144,6 +144,8 @@ namespace YSE {
       Flt lengthMs = 0.f;
       /** @brief The buffer's ``version`` this snapshot belongs to. */
       std::uint64_t version = 0;
+      /** @brief The buffer's ``writes`` when the snapshot was taken. */
+      std::uint64_t writes = 0;
 
       /**
        *  @brief The path of the file last read into the buffer, as ``read``
@@ -209,7 +211,8 @@ namespace YSE {
      *  in place, into the storage that is published, without a copy, a
      *  lock or an allocation: what ``~poke``, ``~peek`` and ``~record``
      *  use. Its writes change the samples but not the shape, and do not
-     *  count as a change (``version`` stays). Readers see them at once.
+     *  count as a change (``version`` stays); ``writes`` counts them
+     *  instead. Readers see them at once.
      *  A change made while a writer writes wins: what the writer wrote
      *  into the old storage after the change copied it is not in the new
      *  one.
@@ -217,8 +220,8 @@ namespace YSE {
      *  Every member that changes the buffer, loads or saves a file, or calls
      *  ``collect`` may allocate, lock or touch the disk: never call one from
      *  the audio callback. ``channels``, ``frames``, ``sampleRate``,
-     *  ``lengthMs``, ``version``, ``id`` and ``name`` are lock-free and safe
-     *  from any thread.
+     *  ``lengthMs``, ``version``, ``writes``, ``id`` and ``name`` are
+     *  lock-free and safe from any thread.
      */
     class API sampleBuffer {
     public:
@@ -274,6 +277,25 @@ namespace YSE {
        *  ``sampleView`` never does.
        */
       std::uint64_t version() const;
+
+      /**
+       *  @brief How many times a ``sampleBufferWriter`` has written the
+       *         samples in place (issue #1369). 0 before the first such
+       *         write.
+       *
+       *  ``version`` counts changes of the buffer, not these writes: what
+       *  ``~record``, ``~poke``, ``~peek`` and ``~waveform``'s draw mode
+       *  write. A ``sampleWriteView`` that wrote at least one sample adds 1
+       *  when it goes, so a block a recorder writes counts once, however
+       *  many samples it holds. Compare it with what a display last drew to
+       *  know the samples changed without reading them again. A change of
+       *  the buffer may leave it as it is: watch ``version`` too.
+       *
+       *  The count moves after the samples it counts were stored: a thread
+       *  that sees it move and then reads the samples sees those writes, or
+       *  later ones. Lock-free, any thread.
+       */
+      std::uint64_t writes() const;
 
       /**
        *  @brief The shape, rate and file details at one moment: what Max's
@@ -547,6 +569,9 @@ namespace YSE {
       std::atomic<UInt> shapeFrames{0};
       std::atomic<Flt> shapeRate{0.f};
       std::atomic<std::uint64_t> changes{0};
+      // In-place writes (writes()): a sampleWriteView that wrote adds 1 when
+      // it goes, on whatever thread it ran, the audio thread included.
+      std::atomic<std::uint64_t> inPlaceWrites{0};
     };
 
     /**
@@ -740,6 +765,10 @@ namespace YSE {
      *  so readers and other writers on other threads may use the same
      *  samples at the same moment; of two writes to one sample, one wins.
      *  Keep a view for one block at most, as a ``sampleView``.
+     *
+     *  A view through which at least one sample was written (``set`` or
+     *  ``write``) adds 1 to the buffer's ``writes`` when it goes: one
+     *  relaxed counter update, no lock, no allocation.
      */
     class API sampleWriteView {
     public:
@@ -787,6 +816,7 @@ namespace YSE {
       bool set(UInt c, UInt frame, Flt value) {
         if (c >= numChannels || frame >= numFrames) return false;
         detail::StoreSample(samples + static_cast<std::size_t>(c) * numFrames + frame, value);
+        wrote = true;
         return true;
       }
 
@@ -813,11 +843,15 @@ namespace YSE {
       sampleWriteView() = default;
 
       std::atomic<const sampleBuffer::storage*>* slot = nullptr;
+      // The buffer's writes() counter, and whether this view stored a sample:
+      // the destructor counts the view once when it did (issue #1369).
+      std::atomic<std::uint64_t>* writeCount = nullptr;
       Flt* samples = nullptr;
       UInt numChannels = 0;
       UInt numFrames = 0;
       Flt rate = 0.f;
       std::uint64_t storageVersion = 0;
+      bool wrote = false;
     };
 
     /**

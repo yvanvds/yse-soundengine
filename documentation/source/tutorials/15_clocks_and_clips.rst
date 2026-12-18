@@ -203,9 +203,11 @@ up to 4 ports per clip:
 The audio thread still decides when each note fires. It stamps the message
 with the time it should be sent and hands it to a separate sender thread,
 which makes the actual MIDI call, so the audio callback never waits on the
-device. The port stays open inside the engine, so you may destroy the
-``midiOut`` object after connecting. If the sender's queue is full, a message
-is dropped rather than making the audio thread wait.
+device. The clip keeps the port open while it is connected, so you may
+destroy the ``midiOut`` object after connecting. Once no clip and no
+``midiOut`` uses the port, the engine sends what is still queued for it and
+then closes it. If the sender's queue is full, a message is dropped rather
+than making the audio thread wait.
 
 Connecting more than 8 synths or 4 ports to one clip does nothing. There is
 no error, and the extra targets get no notes.

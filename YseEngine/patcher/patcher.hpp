@@ -106,6 +106,23 @@ namespace YSE {
     void create(int mainOutputs);
 
     /**
+     *  @brief Whether a sound still owns this patcher (issue #1351).
+     *
+     *  True from a successful ``sound::create(patcher&, ...)`` until the
+     *  sound's implementation lets go of the patcher. That is later than the
+     *  moment the ``sound`` is destroyed: the sound manager releases the
+     *  implementation afterwards, on its own pool, and letting go of the
+     *  patcher is the last thing it does with it. While this reads true,
+     *  destroying the patcher only detaches it, and the manager frees the
+     *  graph later. Once it reads false, no sound holds the graph any more,
+     *  and destroying the patcher frees it on the calling thread.
+     *
+     *  False before ``create()`` and for a patcher no sound ever played. Any
+     *  non-audio thread.
+     */
+    bool IsMounted() const;
+
+    /**
      *  @brief Set the patcher's name (used as the prefix on the global bus).
      *
      *  Every ``gSend`` inside this patcher publishes its value to the global
@@ -154,8 +171,11 @@ namespace YSE {
      *  Both handles must be objects of this patcher. A ``nullptr`` handle or
      *  one from another patcher is refused: an error is logged and the graph
      *  is left unchanged. The same holds for ``Disconnect``.
+     *
+     *  @return ``CR_OK`` when the cord is drawn; otherwise the reason it was
+     *          refused (issue #1410), which is also logged.
      */
-    void Connect(YSE::pHandle* from, int outlet, YSE::pHandle* to, int inlet);
+    YSE::CONNECT_RESULT Connect(YSE::pHandle* from, int outlet, YSE::pHandle* to, int inlet);
 
     /** @brief Remove the connection from ``from``'s outlet to ``to``'s inlet. */
     void Disconnect(YSE::pHandle* from, int outlet, YSE::pHandle* to, int inlet);
@@ -230,8 +250,13 @@ namespace YSE {
      *  Throws on a malformed file. A load is all-or-nothing: on a throw the
      *  patcher is left exactly as it was, with the objects the load had created
      *  removed and a name it applied taken back (issue #938).
+     *
+     *  @return How many saved cords did not come back (issue #1410): cords
+     *          ``Connect`` refuses, such as one that closes a signal loop, and
+     *          cords to an object the load could not create. Each is logged.
+     *          0 before ``create``.
      */
-    void ParseJSON(const std::string& content);
+    unsigned int ParseJSON(const std::string& content);
 
     /** @brief Number of objects in the patcher.
      *  @note Most useful after ``ParseJSON`` to walk the loaded graph.
@@ -270,8 +295,10 @@ namespace YSE {
      *  ``.r`` in this patcher answers, and it makes those calls return true.
      *  It is called synchronously on the thread that emitted the message: the
      *  host's own, or an engine worker such as the timer thread behind a
-     *  millisecond ``.metro``. Never the audio callback — a send made while
-     *  rendering stays in the patch.
+     *  millisecond ``.metro``. Never the audio callback: a send made while
+     *  rendering is queued, and the engine's background thread calls the
+     *  handler with it shortly after the block, in order (issue #1353). A
+     *  render-path message that does not fit the queue is dropped and logged.
      *
      *  Returns once no other thread is still inside the handler it replaced,
      *  so that handler may be destroyed afterwards (issue #907). The patcher
@@ -312,6 +339,47 @@ namespace YSE {
      */
     static bool ResolveReply(unsigned int requestId, const char* path);
 
+    /**
+     *  @brief How many of this patcher's file requests are not finished yet
+     *         (issue #1371).
+     *
+     *  Counts the requests waiting for the engine's background thread,
+     *  running on it, or waiting for the path resolver's answer, and those
+     *  waiting for an earlier request of the patcher to finish first (issue
+     *  #1376). A finished request that only waits for a render to reach
+     *  its object is not counted. 0 before ``create()`` and for a patch with
+     *  no object that reads or writes files.
+     *
+     *  A request made while a resolver is installed must be answered by it:
+     *  removing the resolver before the engine has asked fails the request,
+     *  and destroying the patcher fails every request still waiting. A host
+     *  that wants a request the user just triggered (a ``write`` before the
+     *  patch closes) to land keeps its resolver installed and answering
+     *  until this reads 0, then destroys the patcher. A request waiting for
+     *  an answer counts until it is answered, or until its timeout is
+     *  checked, which only happens while the patcher renders, so bound that
+     *  wait. Any non-audio thread.
+     *
+     *  A finished request keeps its place among the patcher's four until a
+     *  render delivers it (issue #1374), so this is not the room the next
+     *  request has. Messages that find no room and wait in their object
+     *  (``~buffer``, ``~polybuffer``, ``~waveform``, ``~sfplay``,
+     *  ``~sflist``, ``~playlist``; issue #1377) are not counted here
+     *  either.
+     */
+    unsigned int FileRequestsInFlight() const;
+
+    /**
+     *  @brief How many of this patcher's file requests were lost (issue
+     *         #1374): refused because all four places were taken, a path was
+     *         empty or too long, or the data was too large, and messages
+     *         that found their object's own queue of 64 full as well. A lost
+     *         message is also logged (issue #1377).
+     *         Counts from the patcher's first file-capable object; 0 before
+     *         ``create()`` and for a patch with no such object. Any thread.
+     */
+    unsigned long long FileRequestsDropped() const;
+
     /** @brief The timeout ``SetPathResolver`` applies when given 0. */
     static constexpr unsigned int DEFAULT_RESOLVE_TIMEOUT_MS = 5000;
 
@@ -327,6 +395,9 @@ namespace YSE {
     // create().
     pathResolver* pendingResolver = nullptr;
     unsigned int pendingResolveTimeoutMs = 0;
+    // DSP::patcherInsert objects built on this patcher before create(), which
+    // hands the count to the graph it builds (issue #1409).
+    unsigned int pendingInserts = 0;
     friend class YSE::sound;
     // The insert adapter reaches through to pimpl to render the graph in place
     // (issue #167).

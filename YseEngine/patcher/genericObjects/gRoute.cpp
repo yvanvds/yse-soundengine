@@ -52,10 +52,11 @@ CONSTRUCT() {
   ADD_CATEGORY(pCategory::ROUTING);
   INLET_DOC(0, "in", "Bang, int, float or list. Its first item is matched against the selectors.",
             "");
-  PARAM_DOC("list", "0",
-            "The selectors, one outlet each. A number matches by value, anything else by exact "
-            "text. With no argument the object matches 0.",
-            "any tokens");
+  PARAM_DOC_REST(
+      "list", "0",
+      "The selectors, one outlet each. A number matches by value, anything else by exact "
+      "text. With no argument the object matches 0.",
+      "any tokens");
 }
 
 void gRoute::ShapePorts() {

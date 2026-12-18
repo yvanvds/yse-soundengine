@@ -105,6 +105,7 @@ void dGroove::ShapePorts() {
   REG_SIGNAL_IN;
   REG_FLOAT_IN(SetPosition);
   REG_INT_IN(SetPositionInt);
+  REG_MESSAGE_WORDS_IN;
   INLET_DOC(0, "speed",
             "The speed to play at, a signal: 1 is normal speed, 2 twice as fast, -1 backward, 0 "
             "holds the sample at the position. Unconnected, the speed is 0. A number jumps to "

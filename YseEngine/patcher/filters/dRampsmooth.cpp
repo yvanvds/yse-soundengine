@@ -32,21 +32,26 @@ namespace {
 #define className dRampsmooth
 
 CONSTRUCT_DSP() {
-  // in 0: the signal to smooth; messages
+  // in 0: the signal to smooth; a number sets the ramp-up length; messages
   ADD_IN_0;
   REG_SIGNAL_IN;
+  REG_FLOAT_IN(SetUp);
+  REG_INT_IN(SetUpInt);
+  REG_MESSAGE_LIST_IN;
 
   // in 1: the ramp-up length, a number or a signal; messages
   ADD_IN_1;
   REG_SIGNAL_IN;
   REG_FLOAT_IN(SetUp);
   REG_INT_IN(SetUpInt);
+  REG_MESSAGE_LIST_IN;
 
   // in 2: the ramp-down length, a number or a signal; messages
   ADD_IN_2;
   REG_SIGNAL_IN;
   REG_FLOAT_IN(SetDown);
   REG_INT_IN(SetDownInt);
+  REG_MESSAGE_LIST_IN;
 
   // out 0: the smoothed signal
   ADD_OUT_BUFFER;
@@ -79,11 +84,12 @@ CONSTRUCT_DSP() {
             "started with. Takes the same words as the left inlet.",
             "1+");
   OUTLET_DOC(0, "out", "The smoothed signal.", "");
-  PARAM_DOC("ramp", "1 1",
-            "The ramp-up and ramp-down lengths in samples, up to two numbers ('~rampsmooth 100 "
-            "1000'; they default to 1 and 1). Later numbers and messages do not change what is "
-            "saved.",
-            "a ramp-up length, then a ramp-down length");
+  PARAM_DOC_REST(
+      "ramp", "1 1",
+      "The ramp-up and ramp-down lengths in samples, up to two numbers ('~rampsmooth 100 "
+      "1000'; they default to 1 and 1). Later numbers and messages do not change what is "
+      "saved.",
+      "a ramp-up length, then a ramp-down length");
 }
 
 // Control thread: a list parameter rebuilds the object, so these run on one

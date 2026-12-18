@@ -70,7 +70,11 @@ bytes, stamps every event fired in a block with the block's absolute send deadli
 per rendered block, resynced when the audio thread falls behind), and `try_push`es them onto
 `MIDI::outSender`'s bounded lock-free SPSC queue; a dedicated sender thread drains the queue and
 performs the sends when each message comes due (`midi/midiOutSender.h`, lazily started on first
-connect, stopped + flushed from `global::close`). Per-block deadlines keep the transport's
+connect, stopped + flushed from `global::close`). Each connected port slot holds a device-manager
+reference on the port (issue [#1407](https://github.com/yvanvds/yse-soundengine/issues/1407)), given
+back on disconnect — after waiting out an audio-thread fanout that may still have read the slot — or
+when the transport is freed; the last release hands the close to the sender, which makes it once
+every message queued for the port before the release has been sent. Per-block deadlines keep the transport's
 note-off-before-note-on ordering intact (per-event sub-block stamps could reorder same-pitch off/on
 pairs and hang hardware notes). Lifecycle mirrors the CLOCK / MIDI-file managers (canonical
 `forward_list` under a mutex → SPSC inbox → audio-owned `inUse` working list → slow-pool delete

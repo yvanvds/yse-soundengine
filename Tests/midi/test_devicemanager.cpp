@@ -9,7 +9,7 @@
 //     manager did not count has no name at all — empty on a live backend and
 //     on one that failed to initialise alike (issue #585; the latter used to
 //     hand back the literal string "Invalid Call")
-//   - getMidiOutPort(ID) — cache hit on repeat call, nullptr on invalid port
+//   - acquireMidiOutPort(ID) — cache hit on repeat call, nullptr on invalid port
 //   - GenerateMidiError(RtMidiError) drives every RtMidiError::Type switch arm
 //   - midiOut default state and isPrepared() early-return on every send method
 //   - midiOut::create(port) attempt; downstream message sends are no-ops when
@@ -21,10 +21,12 @@
 //     than one thread — system.cpp on the control thread, inHub while opening a
 //     port, `.midiout` from its list handler, and `.midiinfo`'s rescan on the
 //     background pool. `isPrepared` lazily constructs the RtMidi backends and
-//     `getMidiOutPort` mutates a std::map, so the unsynchronised version was a
+//     `acquireMidiOutPort` mutates a std::map, so the unsynchronised version was a
 //     plain data race. The case below is written for the sanitizer job: on an
-//     ordinary run it only proves the calls return, but under TSan it is what
-//     fails if the lock is dropped.
+//     ordinary run it only proves the calls return and the host-independent
+//     answers hold, but under TSan it is what fails if the lock is dropped. It
+//     does not compare port counts or names across calls, since another
+//     process can add or remove a port at any moment (issue #1358).
 //
 // The whole TU is guarded by the same YSE_ENABLE_MIDI_DEVICE option that
 // gates midiDeviceManager.cpp and device.cpp — when the option is OFF those
@@ -40,14 +42,44 @@
 
 #include "midi/midiDeviceManager.h"
 #include "midi/device.hpp"
+#include "midi/midiOutSender.h"
+#include "support/timer_pacing.hpp"
 #include "RtMidi.h"
 
+#include <algorithm>
 #include <atomic>
 #include <string>
 #include <thread>
 #include <vector>
 
 TEST_SUITE("midi") {
+
+  // ─── The RtMidi this build compiles against and links (#1418) ───────────────
+  //
+  // RtMidi.h's inline members call through the backend classes' vtables, so a
+  // TU compiled against one release's header and linked to another's library
+  // calls whatever sits in those slots now. Windows did that until #1418: the
+  // vendored RtMidi.h 4.0.0 with MSYS2's librtmidi 6.0.0. RTMIDI_VERSION is the
+  // header this TU sees, through yse::rtmidi as the engine's own TUs do;
+  // getVersion() is compiled into the library.
+
+  TEST_CASE("midi rtmidi: every TU sees the RtMidi.h of the RtMidi it links (#1418)") {
+    CHECK(RtMidi::getVersion() == std::string(RTMIDI_VERSION));
+  }
+
+  // A static RtMidi built without its backend macro falls back to the dummy
+  // API without a word: every port count is 0 and nothing fails.
+  TEST_CASE("midi rtmidi: the platform's native MIDI backend is compiled in (#1418)") {
+    std::vector<RtMidi::Api> apis;
+    RtMidi::getCompiledApi(apis);
+#if YSE_WINDOWS
+    const RtMidi::Api native = RtMidi::WINDOWS_MM;
+#else
+    const RtMidi::Api native = RtMidi::LINUX_ALSA;
+#endif
+    CHECK(std::find(apis.begin(), apis.end(), native) != apis.end());
+    CHECK(std::find(apis.begin(), apis.end(), RtMidi::RTMIDI_DUMMY) == apis.end());
+  }
 
   // ─── DeviceManager singleton ─────────────────────────────────────────────────
 
@@ -132,17 +164,17 @@ TEST_SUITE("midi") {
     }
   }
 
-  // ─── getMidiOutPort: cache + invalid-port path ───────────────────────────────
+  // ─── acquireMidiOutPort: cache + invalid-port path ───────────────────────────────
 
-  TEST_CASE("midi deviceManager: getMidiOutPort(invalid) returns nullptr") {
+  TEST_CASE("midi deviceManager: acquireMidiOutPort(invalid) returns nullptr") {
     // Port id 9999 is virtually guaranteed to be out of range on any host;
     // RtMidiOut::openPort throws INVALID_PARAMETER, which deviceManager
     // catches and converts to nullptr via the catch arm.
-    RtMidiOut* port = YSE::MIDI::DeviceManager().getMidiOutPort(9999);
+    RtMidiOut* port = YSE::MIDI::DeviceManager().acquireMidiOutPort(9999);
     CHECK(port == nullptr);
   }
 
-  TEST_CASE("midi deviceManager: getMidiOutPort(invalid) does not cache on failure") {
+  TEST_CASE("midi deviceManager: acquireMidiOutPort(invalid) does not cache on failure") {
     // Regression test for issue #32.  Prior to the fix the impl emplaced the
     // new RtMidiOut into midiOutPorts *before* calling openPort, so when
     // openPort threw the catch returned nullptr but left a partially
@@ -150,10 +182,170 @@ TEST_SUITE("midi") {
     // cache-hit branch and returned a non-null but useless pointer.  After
     // the fix the cache is only populated on success, so every retry of an
     // invalid ID must return nullptr.
-    RtMidiOut* first = YSE::MIDI::DeviceManager().getMidiOutPort(9998);
-    RtMidiOut* second = YSE::MIDI::DeviceManager().getMidiOutPort(9998);
+    RtMidiOut* first = YSE::MIDI::DeviceManager().acquireMidiOutPort(9998);
+    RtMidiOut* second = YSE::MIDI::DeviceManager().acquireMidiOutPort(9998);
     CHECK(first == nullptr);
     CHECK(second == nullptr);
+  }
+
+  // ─── reference-counted output ports (issue #1407) ───────────────────────────
+  //
+  // Before #1407 an output port, once opened, stayed open until process exit:
+  // destroying the `midiOut` (Dart: MidiOut.dispose()) or closing the patch
+  // holding a `.midiout` left an exclusive Windows driver taken and an ALSA
+  // client in every other process's device list.
+
+  namespace {
+
+    // Whether the manager holds no open output port, waiting for the sender to
+    // finish a close if it is running. Paced like the rest of the suite.
+    bool outPortsClosed() {
+      return TestHelpers::pacedUntil(
+          5000, [] { return YSE::MIDI::DeviceManager().openMidiOutPortCount() == 0; });
+    }
+
+    // Port 0 opened by the test, or nullptr (with a message) on a host where it
+    // cannot open. Requires that nothing else in this process holds a port, so
+    // the counts below are the test's own.
+    RtMidiOut* acquirePortZero() {
+      REQUIRE(outPortsClosed());
+      RtMidiOut* port = YSE::MIDI::DeviceManager().acquireMidiOutPort(0);
+      if (port == nullptr) MESSAGE("port 0 cannot open on this host: nothing to close");
+      return port;
+    }
+
+  } // namespace
+
+  TEST_CASE("midi deviceManager: holders of one index share a port, the last release closes it "
+            "(#1407)") {
+    RtMidiOut* first = acquirePortZero();
+    if (first == nullptr) return;
+    RtMidiOut* second = YSE::MIDI::DeviceManager().acquireMidiOutPort(0);
+    CHECK(second == first);
+    CHECK(YSE::MIDI::DeviceManager().midiOutPortReferences(first) == 2u);
+    CHECK(YSE::MIDI::DeviceManager().openMidiOutPortCount() == 1u);
+
+    YSE::MIDI::DeviceManager().releaseMidiOutPort(second);
+    // One holder left: the port stays open.
+    CHECK(YSE::MIDI::DeviceManager().midiOutPortReferences(first) == 1u);
+    CHECK(YSE::MIDI::DeviceManager().openMidiOutPortCount() == 1u);
+
+    YSE::MIDI::DeviceManager().releaseMidiOutPort(first);
+    CHECK(outPortsClosed());
+  }
+
+  TEST_CASE("midiOut: destroying the last midiOut on a port closes it (#1407)") {
+    // The issue's repro: MidiOut.open(0) then dispose(). The port used to stay.
+    REQUIRE(outPortsClosed());
+    {
+      YSE::midiOut a;
+      a.create(0);
+      if (a.rawPort() == nullptr) {
+        MESSAGE("port 0 cannot open on this host: nothing to close");
+        return;
+      }
+      {
+        YSE::midiOut b;
+        b.create(0);
+        CHECK(b.rawPort() == a.rawPort());
+      }
+      // `b` is gone, `a` still holds the port.
+      CHECK(YSE::MIDI::DeviceManager().openMidiOutPortCount() == 1u);
+      CHECK(YSE::MIDI::DeviceManager().midiOutPortReferences(a.rawPort()) == 1u);
+    }
+    CHECK(outPortsClosed());
+  }
+
+  TEST_CASE("midiOut: create() on another index gives the previous port back (#1407)") {
+    REQUIRE(outPortsClosed());
+    YSE::midiOut out;
+    out.create(0);
+    if (out.rawPort() == nullptr) {
+      MESSAGE("port 0 cannot open on this host: nothing to close");
+      return;
+    }
+    // Reopening the same index keeps the one port and the one reference.
+    RtMidiOut* const opened = out.rawPort();
+    out.create(0);
+    CHECK(out.rawPort() == opened);
+    CHECK(YSE::MIDI::DeviceManager().midiOutPortReferences(opened) == 1u);
+
+    out.create(9999); // no such port: the object ends up closed
+    CHECK(out.rawPort() == nullptr);
+    CHECK(outPortsClosed());
+  }
+
+  TEST_CASE("midi deviceManager: a port acquired again before its close is kept (#1407)") {
+    // The release hands the close to the sender; a holder that comes back
+    // first takes the still-open port, and the stale request is ignored.
+    RtMidiOut* first = acquirePortZero();
+    if (first == nullptr) return;
+
+    // Hold the close: with the worker stopped and a message queued for the
+    // port, the sender owes it that message and cannot close it yet. The raw
+    // hook keeps the message off the wire.
+    YSE::MIDI::outSender& sender = YSE::MIDI::OutSender();
+    const bool wasRunning = sender.isRunning();
+    sender.stop();
+    struct Sink {
+      static void hook(const YSE::MIDI::rawEvent&, void*) {}
+    };
+    sender.setRawSendHookForTest(&Sink::hook, nullptr);
+    const unsigned char note[3] = {0x90, 60, 100};
+    REQUIRE(sender.tryEnqueueNow(first, note, 3));
+
+    YSE::MIDI::DeviceManager().releaseMidiOutPort(first);
+    CHECK(sender.pendingCloses() == 1u);
+    CHECK(YSE::MIDI::DeviceManager().openMidiOutPortCount() == 1u);
+
+    RtMidiOut* again = YSE::MIDI::DeviceManager().acquireMidiOutPort(0);
+    CHECK(again == first);
+
+    sender.stop(); // sends the message, then runs the stale close: a no-op
+    CHECK(sender.pendingCloses() == 0u);
+    CHECK(YSE::MIDI::DeviceManager().openMidiOutPortCount() == 1u);
+    CHECK(YSE::MIDI::DeviceManager().midiOutPortReferences(again) == 1u);
+
+    YSE::MIDI::DeviceManager().releaseMidiOutPort(again);
+    CHECK(outPortsClosed());
+    sender.setRawSendHookForTest(nullptr, nullptr);
+    if (wasRunning) sender.start();
+  }
+
+  // ─── virtual output ports (issue #1411) ─────────────────────────────────────
+
+  TEST_CASE("midiOut: a virtual port is its own, held and closed like a device port (#1411)") {
+    REQUIRE(outPortsClosed());
+    {
+      YSE::midiOut a;
+      const YSE::MIDI::M_VIRTUAL_PORT result = a.createVirtual("yse-test-virtual-a");
+      if (result != YSE::MIDI::VP_OPENED) {
+        CHECK(a.rawPort() == nullptr);
+        CHECK(YSE::MIDI::DeviceManager().openMidiOutPortCount() == 0u);
+        MESSAGE("no virtual MIDI ports on this host");
+        return;
+      }
+      REQUIRE(a.rawPort() != nullptr);
+      CHECK(YSE::MIDI::DeviceManager().midiOutPortReferences(a.rawPort()) == 1u);
+
+      // The same name is still a port of its own: virtual ports are not shared.
+      YSE::midiOut b;
+      CHECK(b.createVirtual("yse-test-virtual-a") == YSE::MIDI::VP_OPENED);
+      CHECK(b.rawPort() != a.rawPort());
+      CHECK(YSE::MIDI::DeviceManager().openMidiOutPortCount() == 2u);
+
+      // A clip connected to it holds a reference, as on a device port.
+      YSE::MIDI::DeviceManager().retainMidiOutPort(a.rawPort());
+      CHECK(YSE::MIDI::DeviceManager().midiOutPortReferences(a.rawPort()) == 2u);
+      YSE::MIDI::DeviceManager().releaseMidiOutPort(a.rawPort());
+
+      // Moving to a port that does not exist gives the virtual one back.
+      b.create(9999);
+      CHECK(b.rawPort() == nullptr);
+      CHECK(TestHelpers::pacedUntil(
+          5000, [] { return YSE::MIDI::DeviceManager().openMidiOutPortCount() == 1u; }));
+    }
+    CHECK(outPortsClosed());
   }
 
   // ─── concurrent access (issue #757) ─────────────────────────────────────────
@@ -161,32 +353,25 @@ TEST_SUITE("midi") {
   TEST_CASE("midi deviceManager: concurrent callers are safe (#757)") {
     // Four threads hammering all five entry points at once, including the two
     // that mutate state: `isPrepared` (which lazily constructs RtMidiIn /
-    // RtMidiOut and flips `initialized`) and `getMidiOutPort` (which inserts
+    // RtMidiOut and flips `initialized`) and `acquireMidiOutPort` (which inserts
     // into a std::map). The out-of-range port ids keep the map's failure path
     // busy without opening real hardware.
     //
-    // The assertion an ordinary run can make is only that every call returns a
-    // consistent answer; the one that matters runs under TSan in CI, where an
-    // unsynchronised deviceManager reports a race here.
+    // The check that matters runs under TSan in CI, where an unsynchronised
+    // deviceManager reports a race here. What an ordinary run can assert is
+    // limited to answers that do not depend on the host (issue #1358): the
+    // port count and names are read live from the system MIDI backend (the ALSA
+    // sequencer on Linux), so any other process opening or closing a port
+    // mid-test — a second test run on the same machine creating virtual ports,
+    // a synth starting — changes them. Comparing against a pre-storm snapshot
+    // asserted that the host's MIDI topology holds still, which a shared
+    // machine does not promise. The live getters are still called every round
+    // so they contend for the lock; only their answers go unchecked.
     constexpr int kThreads = 4;
     constexpr int kRounds = 64;
-
-    const unsigned int expectedIn = YSE::MIDI::DeviceManager().getNumMidiInDevices();
-    const unsigned int expectedOut = YSE::MIDI::DeviceManager().getNumMidiOutDevices();
-
-    // Baseline names taken single-threaded, so the workers below can assert the
-    // getters answer the same thing under contention as they do alone. (This
-    // used to compare against the "Invalid Call" sentinel the not-prepared path
-    // returned; #585 replaced it with an empty string, and the port names
-    // themselves are the stronger check anyway.)
-    std::vector<std::string> namesIn;
-    std::vector<std::string> namesOut;
-    namesIn.reserve(expectedIn);
-    namesOut.reserve(expectedOut);
-    for (unsigned int i = 0; i < expectedIn; i++)
-      namesIn.push_back(YSE::MIDI::DeviceManager().getMidiInDeviceName(i));
-    for (unsigned int i = 0; i < expectedOut; i++)
-      namesOut.push_back(YSE::MIDI::DeviceManager().getMidiOutDeviceName(i));
+    // No host has this many ports, so these ids are out of range whatever
+    // happens to the port list while the test runs.
+    constexpr unsigned int kNoSuchPort = 1u << 20;
 
     std::atomic<int> mismatches{0};
     std::vector<std::thread> workers;
@@ -194,23 +379,30 @@ TEST_SUITE("midi") {
 
     for (int t = 0; t < kThreads; t++) {
       workers.emplace_back([&, t] {
+        // Host-independent answer: no port this far out has a name. Probed
+        // once per thread rather than every round, because on a live backend
+        // each out-of-range lookup prints an RtMidi warning.
+        if (!YSE::MIDI::DeviceManager().getMidiInDeviceName(kNoSuchPort).empty())
+          mismatches.fetch_add(1, std::memory_order_relaxed);
+        if (!YSE::MIDI::DeviceManager().getMidiOutDeviceName(kNoSuchPort).empty())
+          mismatches.fetch_add(1, std::memory_order_relaxed);
+
         for (int round = 0; round < kRounds; round++) {
-          if (YSE::MIDI::DeviceManager().getNumMidiInDevices() != expectedIn)
-            mismatches.fetch_add(1, std::memory_order_relaxed);
-          if (YSE::MIDI::DeviceManager().getNumMidiOutDevices() != expectedOut)
-            mismatches.fetch_add(1, std::memory_order_relaxed);
-          for (unsigned int i = 0; i < expectedIn; i++) {
-            if (YSE::MIDI::DeviceManager().getMidiInDeviceName(i) != namesIn[i])
-              mismatches.fetch_add(1, std::memory_order_relaxed);
-          }
-          for (unsigned int i = 0; i < expectedOut; i++) {
-            if (YSE::MIDI::DeviceManager().getMidiOutDeviceName(i) != namesOut[i])
-              mismatches.fetch_add(1, std::memory_order_relaxed);
-          }
-          // A distinct out-of-range id per thread, so the map is written from
-          // four threads rather than four times from one.
-          if (YSE::MIDI::DeviceManager().getMidiOutPort(9000u + static_cast<unsigned>(t)) !=
-              nullptr) {
+          // At least index 0, so the name getters contend for the lock on a
+          // host without ports or without a backend too.
+          const unsigned int numIn = std::max(YSE::MIDI::DeviceManager().getNumMidiInDevices(), 1u);
+          const unsigned int numOut =
+              std::max(YSE::MIDI::DeviceManager().getNumMidiOutDevices(), 1u);
+          for (unsigned int i = 0; i < numIn; i++)
+            (void)YSE::MIDI::DeviceManager().getMidiInDeviceName(i);
+          for (unsigned int i = 0; i < numOut; i++)
+            (void)YSE::MIDI::DeviceManager().getMidiOutDeviceName(i);
+
+          // Opening a port that does not exist fails, whatever the host has. A
+          // distinct id per thread, so the map is written from four threads
+          // rather than four times from one.
+          if (YSE::MIDI::DeviceManager().acquireMidiOutPort(kNoSuchPort +
+                                                            static_cast<unsigned>(t)) != nullptr) {
             mismatches.fetch_add(1, std::memory_order_relaxed);
           }
         }
@@ -221,9 +413,12 @@ TEST_SUITE("midi") {
       worker.join();
 
     CHECK(mismatches.load() == 0);
-    // Still answering after the storm, and with the same answer.
-    CHECK(YSE::MIDI::DeviceManager().getNumMidiInDevices() == expectedIn);
-    CHECK(YSE::MIDI::DeviceManager().getNumMidiOutDevices() == expectedOut);
+    // Still answering after the storm, and no thread's failed open left a
+    // cached entry behind (the #32 failure mode, here under contention).
+    for (int t = 0; t < kThreads; t++) {
+      CHECK(YSE::MIDI::DeviceManager().acquireMidiOutPort(kNoSuchPort + static_cast<unsigned>(t)) ==
+            nullptr);
+    }
   }
 
   // ─── GenerateMidiError: every Type enum arm ─────────────────────────────────

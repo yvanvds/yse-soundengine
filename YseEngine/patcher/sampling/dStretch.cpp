@@ -419,6 +419,7 @@ CONSTRUCT() {
 
   ADD_IN_0;
   REG_BANG_IN(Bang);
+  REG_MESSAGE_WORDS_IN;
 
   ADD_OUT_BANG;
   ADD_OUT_FLOAT;
@@ -440,16 +441,16 @@ CONSTRUCT() {
              "with progress_enable 1.",
              "0-1");
   PARAM_DOC("name", "", "The buffer to process.", "any symbol");
-  PARAM_DOC("settings", "",
-            "Any of 'stretch <factor>' (1), 'pitchshift <factor>' (1), 'pitchshiftcent "
-            "<cents>' (0), 'quality <basic|good|better|best>' (better), 'mode "
-            "<basic|monophonic|rhythmic|general|polyphonic|pads|extremestretch|efficient>' "
-            "(basic), 'readagain <0|1>' (1), 'pitchcorrection <0|1>' (0), 'basictuning <Hz>' "
-            "(440), 'slurtime <ms>' (0), 'dictionary <name>', 'followglobaltempo <0|1>' (0), "
-            "'originaltempo "
-            "<bpm>' (120), 'originallength <beats>' (0), 'transport <clock>' and "
-            "'progress_enable <0|1>' (1).",
-            "words and values");
+  PARAM_DOC_REST("settings", "",
+                 "Any of 'stretch <factor>' (1), 'pitchshift <factor>' (1), 'pitchshiftcent "
+                 "<cents>' (0), 'quality <basic|good|better|best>' (better), 'mode "
+                 "<basic|monophonic|rhythmic|general|polyphonic|pads|extremestretch|efficient>' "
+                 "(basic), 'readagain <0|1>' (1), 'pitchcorrection <0|1>' (0), 'basictuning <Hz>' "
+                 "(440), 'slurtime <ms>' (0), 'dictionary <name>', 'followglobaltempo <0|1>' (0), "
+                 "'originaltempo "
+                 "<bpm>' (120), 'originallength <beats>' (0), 'transport <clock>' and "
+                 "'progress_enable <0|1>' (1).",
+                 "words and values");
 }
 
 dStretch::~dStretch() {
@@ -631,7 +632,7 @@ void dStretch::RefreshScope() {
 BANG_IN(Bang) {
   (void)inlet;
   (void)thread;
-  Request();
+  Request("bang", 4);
 }
 
 MESSAGES() {
@@ -641,7 +642,7 @@ MESSAGES() {
   if (count == 0) return;
   const std::string_view word = tokens[0];
   if (word == "bang" || word == "apply") {
-    Request();
+    Request(message.c_str(), message.size());
   } else if (word == "cancel") {
     Cancel();
   } else if (word == "set") {
@@ -655,7 +656,7 @@ MESSAGES() {
   }
 }
 
-void dStretch::Request() {
+void dStretch::Request(const char* text, std::size_t textLength) {
   fileScheduler* io = FileIO();
   if (name[0] == '\0' || io == nullptr) {
     refused.fetch_add(1, std::memory_order_relaxed);
@@ -688,7 +689,8 @@ void dStretch::Request() {
     task.dict[scopeLength + nameLength] = '\0';
     task.dictNameAt = static_cast<std::uint16_t>(scopeLength);
   }
-  if (!io->RequestTask(this, 0, &dStretch::RunTask, &task, sizeof(task)))
+  if (!SettleFileRequest(*io, io->OfferTask(this, 0, &dStretch::RunTask, &task, sizeof(task)),
+                         notice, "~stretch", text, textLength))
     refused.fetch_add(1, std::memory_order_relaxed);
 }
 

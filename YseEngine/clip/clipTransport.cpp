@@ -12,9 +12,14 @@
 #include "../clock/clockManager.h"
 #include "../clock/domainClock.h"
 #include "../implementations/logImplementation.h"
+#if YSE_ENABLE_MIDI_DEVICE
+#include "../midi/midiDeviceManager.h"
+#endif
 #include "../synth/synthImplementation.h"
 #include "../synth/synthInterface.hpp"
 #include "../synth/synthMessage.h"
+
+#include <thread>
 
 namespace {
 
@@ -130,6 +135,23 @@ namespace {
     }
     return anyMidi;
   }
+
+  // Marks the audio thread as inside a transport's MIDI fanout for the scope of
+  // advance() / retire(); see transport::midiFanoutBusy (issue #1407). One
+  // seq_cst store on entry and one on exit, no lock and no allocation.
+  struct midiFanoutScope {
+    std::atomic<bool>& busy;
+    explicit midiFanoutScope(std::atomic<bool>& flag) : busy(flag) {
+      busy.store(true, std::memory_order_seq_cst);
+    }
+    ~midiFanoutScope() {
+      busy.store(false, std::memory_order_seq_cst);
+    }
+    midiFanoutScope(const midiFanoutScope&) = delete;
+    midiFanoutScope& operator=(const midiFanoutScope&) = delete;
+    midiFanoutScope(midiFanoutScope&&) = delete;
+    midiFanoutScope& operator=(midiFanoutScope&&) = delete;
+  };
 #endif
 
   // The transport's real output sink: internal synths + external MIDI-out
@@ -182,6 +204,13 @@ YSE::CLIP::transport::~transport() {
     delete current;
     current = nullptr;
     delete incoming.exchange(nullptr, std::memory_order_acquire);
+#if YSE_ENABLE_MIDI_DEVICE
+    // The audio thread is done with this transport, so its last messages are
+    // already queued: give each port back, and the sender closes the ones
+    // nothing else holds once those are sent (issue #1407).
+    for (auto& slot : midiPorts)
+      MIDI::DeviceManager().releaseMidiOutPort(slot.exchange(nullptr, std::memory_order_acq_rel));
+#endif
   } catch (...) {
     INTERNAL::EmitNoThrow(E_ERROR, "CLIP::transport destructor swallowed exception");
   }
@@ -258,6 +287,9 @@ void YSE::CLIP::transport::connectMidiOut(RtMidiOut* port) {
     if (cur == nullptr && freeIdx < 0) freeIdx = static_cast<int>(i);
   }
   if (freeIdx < 0) return; // table full — ignore rather than grow a lock-free table
+  // The slot's own reference (issue #1407), taken before the audio thread can
+  // see the port, so the `midiOut` that opened it may go away while connected.
+  MIDI::DeviceManager().retainMidiOutPort(port);
   // Spin up the sender before the audio thread can see the port, so the first
   // fired events find a live consumer (they would only be delayed, not lost,
   // but the ordering keeps the contract simple).
@@ -269,7 +301,15 @@ void YSE::CLIP::transport::disconnectMidiOut(RtMidiOut* port) {
   if (port == nullptr) return;
   for (auto& slot : midiPorts) {
     if (slot.load(std::memory_order_acquire) == port) {
-      slot.store(nullptr, std::memory_order_release);
+      slot.store(nullptr, std::memory_order_seq_cst);
+      // A fanout that read the slot before the store above may still be
+      // queueing messages for the port. Wait it out — at most the rest of one
+      // transport's block — so every message for it is queued before the
+      // release below, and the sender's close comes after all of them. With no
+      // audio thread running the flag is already false.
+      while (midiFanoutBusy.load(std::memory_order_seq_cst))
+        std::this_thread::yield();
+      MIDI::DeviceManager().releaseMidiOutPort(port);
       return;
     }
   }
@@ -293,7 +333,9 @@ void YSE::CLIP::transport::retire() {
   clipSink<synthImplFanout> sink{};
   sink.synths.synths = &retireSynths;
 #if YSE_ENABLE_MIDI_DEVICE
-  // MIDI-out ports are device-manager owned and live until process exit.
+  // The transport still holds its references on these ports; it gives them
+  // back when it is freed, after these note-offs are queued (issue #1407).
+  const midiFanoutScope fanout(midiFanoutBusy);
   primeMidi(sink.midi, midiPorts, nextDueNs);
 #endif
   releaseAll(sink);
@@ -305,6 +347,7 @@ void YSE::CLIP::transport::advance() {
   clipSink<synthFanout> sink{};
   sink.synths.synths = &synths;
 #if YSE_ENABLE_MIDI_DEVICE
+  const midiFanoutScope fanout(midiFanoutBusy);
   // Absolute send deadline shared by every event this block fires.
   const bool anyMidi = primeMidi(sink.midi, midiPorts, nextDueNs);
 #endif

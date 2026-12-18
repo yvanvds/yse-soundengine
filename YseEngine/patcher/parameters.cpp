@@ -60,8 +60,8 @@ void Parameters::RegisterParse(parmFunc f) {
 }
 
 void Parameters::SetDoc(const std::string& name, const std::string& defaultValue,
-                        const std::string& doc, const std::string& range) {
-  docs.push_back({name, defaultValue, doc, range});
+                        const std::string& doc, const std::string& range, bool variadic) {
+  docs.push_back({name, defaultValue, doc, range, variadic});
 }
 
 const std::string& Parameters::Get() {

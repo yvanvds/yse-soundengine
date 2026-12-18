@@ -91,7 +91,7 @@ CONSTRUCT() {
   INLET_DOC(0, "state", kInDoc, "0 or 1");
   OUTLET_DOC(0, "state", kStateOutDoc, "0 or 1");
   OUTLET_DOC(1, "label", kLabelOutDoc, "the label, or empty");
-  PARAM_DOC("label", "", kLabelParamDoc, "optional 'momentary', then any text");
+  PARAM_DOC_REST("label", "", kLabelParamDoc, "optional 'momentary', then any text");
 }
 
 void gLabelSwitchBase::Document(const char* summary) {

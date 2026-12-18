@@ -292,8 +292,10 @@ namespace YSE {
       // not rendering. The timer-driven `.metro` and `.clocker` answer true as
       // well (issue #1218): every reader of their intervals loads the atomic per
       // use on whichever thread it runs, so a store landing mid-block is as good
-      // as one at the block boundary, and a patcher that never renders would
-      // otherwise keep them on the old interval for good. An object that
+      // as one at the block boundary, and the edit need not wait for one.
+      // (A patcher with no renderer, or whose renderer is not in a render
+      // run, applies every object's plan at once, control-side or not: issues
+      // #1409, #1414.) An object that
       // answers true must register only atomic scalars, because the write
       // happens while the object is published, and must not need a plan's
       // stores to land together at a block boundary.
@@ -714,9 +716,12 @@ namespace YSE {
       // change the arguments the author typed. `.coll` is the first object
       // whose contents are the thing worth saving.
       //
-      // Both are control thread only. DumpState runs inside
-      // patcherImplementation::DumpJSON under its mtx; RestoreState runs inside
-      // ParseJSON, on a freshly built object the audio thread cannot see yet.
+      // Both are control thread only. DumpState runs under the patcher's mtx,
+      // inside patcherImplementation::DumpJSON or a host's one-object
+      // ObjectState. RestoreState only ever runs on a freshly built object the
+      // audio thread cannot see yet: inside ParseJSON, and in a host's
+      // one-object SetObjectState (issue #1350), which rebuilds the object and
+      // restores into the replacement before publishing it.
       //
       // DumpState returns false when it could not read the state at all — its
       // store guard stayed held by a message for the whole of saveGuard's
@@ -762,6 +767,12 @@ namespace YSE {
       // doc-coverage test holds it equal to GetParamDocs().size() (#954).
       std::size_t GetParamCount() const {
         return parms.Count();
+      }
+      // Whether the last ADD_PARAM is a list, which takes every word past the
+      // other parameters. The doc-coverage test holds it against the
+      // PARAM_DOC_REST marks (#1372).
+      bool LastParamIsList() const {
+        return parms.LastIsList();
       }
       // The YSE::DSP classes the object runs, fully qualified, in the order
       // ADD_DSP_CLASS named them; empty for an object that runs none. The
@@ -892,6 +903,24 @@ namespace YSE {
 #define REG_LIST_IN(funcName)                                                                      \
   inputs.back().RegisterList(std::bind(&className::funcName, this, std::placeholders::_1,          \
                                        std::placeholders::_2, std::placeholders::_3))
+// The inlet the last ADD_IN_* added takes the object's messages, its lists
+// included, and says so (issue #1357): it reports LIST, so a host that gates
+// cords on the reported types lets one be drawn into it. Like
+// REG_MESSAGE_WORDS_IN it registers no handler (issue #1382), so a list is
+// delivered as it is with none: inlet::SetList reads it as a message box's
+// text, a lone number reaching the inlet's float or int handler and anything
+// else SetMessage. A list handler that passed the text straight to SetMessage
+// sent a one-number list ("0.9" into ~thresh's high inlet) to MESSAGES()
+// instead. Only for an object with _DO_MESSAGES.
+#define REG_MESSAGE_LIST_IN inputs.back().RegisterMessageWords()
+// The inlet the last ADD_IN_* added takes the object's word messages, and
+// reports LIST because a word message arrives as a list from `.pack` or a
+// host (issue #1370). It registers no handler, so delivery does not change: a
+// list reaches SetMessage through inlet::SetList and is read as a message
+// box's text, a lone number still reaching the inlet's float or int handler.
+// The same registration as REG_MESSAGE_LIST_IN, which names an inlet whose
+// messages are lists of numbers. Only for an object with _DO_MESSAGES.
+#define REG_MESSAGE_WORDS_IN inputs.back().RegisterMessageWords()
 #define REG_BANG_IN(funcName)                                                                      \
   inputs.back().RegisterBang(                                                                      \
       std::bind(&className::funcName, this, std::placeholders::_1, std::placeholders::_2))
@@ -921,6 +950,12 @@ namespace YSE {
 #define INLET_DOC(idx, label, doc, range) inputs[(idx)].SetDoc((label), (doc), (range))
 #define OUTLET_DOC(idx, label, doc, range) outputs[(idx)].SetDoc((label), (doc), (range))
 #define PARAM_DOC(name, defaultVal, doc, range) parms.SetDoc((name), (defaultVal), (doc), (range))
+// PARAM_DOC for a last parameter that takes every remaining word of the
+// argument line (`.pack 0 0 0`, `.prepend set 1`). Its ADD_PARAM must be a
+// std::vector<std::string>, registered last; the metadata reports it as
+// variadic (#1372).
+#define PARAM_DOC_REST(name, defaultVal, doc, range)                                               \
+  parms.SetDoc((name), (defaultVal), (doc), (range), true)
 // The YSE::DSP class the object runs, relative to YSE (``ADD_DSP_CLASS(DSP::comb)``).
 // Once per class, the main one first. The documentation links the object's
 // reference entry to the class and lists the object under the class (#1174).

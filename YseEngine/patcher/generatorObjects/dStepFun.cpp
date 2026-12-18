@@ -105,14 +105,15 @@ CONSTRUCT_DSP() {
              "The function: step k travels from value k-1 to value k as the ramp goes from 0 to "
              "1, step 0 from the last value to the first.",
              "");
-  PARAM_DOC("pattern", "",
-            "The values of the pattern, up to 64. 'curvepattern' makes the numbers after it the "
-            "curves of the steps (-1 to 1, 0 linear) and 'pattern' makes them values again; "
-            "'curvemode <n>' (how a list is read: 0 value-time pairs, 1 value-time-curve "
-            "triples, 2 auto, pairs as .function sends; default 2) and 'syncupdate <n>' (a new "
-            "pattern lands 0 at once, 1 when the ramp wraps, 2 when the sequence ends; default "
-            "0) set those attributes. Messages do not change what is saved.",
-            "list of numbers");
+  PARAM_DOC_REST(
+      "pattern", "",
+      "The values of the pattern, up to 64. 'curvepattern' makes the numbers after it the "
+      "curves of the steps (-1 to 1, 0 linear) and 'pattern' makes them values again; "
+      "'curvemode <n>' (how a list is read: 0 value-time pairs, 1 value-time-curve "
+      "triples, 2 auto, pairs as .function sends; default 2) and 'syncupdate <n>' (a new "
+      "pattern lands 0 at once, 1 when the ramp wraps, 2 when the sequence ends; default "
+      "0) set those attributes. Messages do not change what is saved.",
+      "list of numbers");
 }
 
 // Control thread: a list parameter rebuilds the object, so these run on one

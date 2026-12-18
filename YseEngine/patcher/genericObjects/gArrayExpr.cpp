@@ -185,7 +185,7 @@ gArrayExpr::gArrayExpr() : gArrayExprBase(2) {
              "");
   OUTLET_DOC(1, "empty", "Bang when the array is empty.", "");
   PARAM_DOC("name", "", kNameParamDoc, "any identifier");
-  PARAM_DOC("expression", "", kExprParamDoc, "any expression over $1 and $2");
+  PARAM_DOC_REST("expression", "", kExprParamDoc, "any expression over $1 and $2");
 }
 
 void gArrayExpr::Trigger(YSE::THREAD thread) {
@@ -293,7 +293,7 @@ gArrayMap::gArrayMap() : gArrayExprMutateBase(2) {
   INLET_DOC(1, "array reference", kReferenceInletDoc, "");
   OUTLET_DOC(0, "reference", kMutateOutletDoc, "");
   PARAM_DOC("name", "", kNameParamDoc, "any identifier");
-  PARAM_DOC("expression", "", kExprParamDoc, "any expression over $1 and $2");
+  PARAM_DOC_REST("expression", "", kExprParamDoc, "any expression over $1 and $2");
 }
 
 void gArrayMap::ApplyLocked() {
@@ -337,7 +337,7 @@ gArrayFilter::gArrayFilter() : gArrayExprMutateBase(2) {
   INLET_DOC(1, "array reference", kReferenceInletDoc, "");
   OUTLET_DOC(0, "reference", kMutateOutletDoc, "");
   PARAM_DOC("name", "", kNameParamDoc, "any identifier");
-  PARAM_DOC("expression", "", kExprParamDoc, "any expression over $1 and $2");
+  PARAM_DOC_REST("expression", "", kExprParamDoc, "any expression over $1 and $2");
 }
 
 void gArrayFilter::ApplyLocked() {
@@ -385,7 +385,7 @@ gArrayReduce::gArrayReduce() : gArrayExprBase(3) {
              "");
   OUTLET_DOC(1, "empty", "Bang when the array holds no numbers.", "");
   PARAM_DOC("name", "", kNameParamDoc, "any identifier");
-  PARAM_DOC("expression", "", kFoldParamDoc, "any expression over $1, $2 and $3");
+  PARAM_DOC_REST("expression", "", kFoldParamDoc, "any expression over $1, $2 and $3");
 }
 
 void gArrayReduce::Trigger(YSE::THREAD thread) {
@@ -487,7 +487,7 @@ gArrayEvery::gArrayEvery() : gArrayQuantifierBase(true) {
              "without numbers gives 1.",
              "0 or 1");
   PARAM_DOC("name", "", kNameParamDoc, "any identifier");
-  PARAM_DOC("expression", "", kExprParamDoc, "any expression over $1 and $2");
+  PARAM_DOC_REST("expression", "", kExprParamDoc, "any expression over $1 and $2");
 }
 
 // ─── .array.some ──────────────────────────────────────────────────────────────
@@ -507,7 +507,7 @@ gArraySome::gArraySome() : gArrayQuantifierBase(false) {
              "array without numbers gives 0.",
              "0 or 1");
   PARAM_DOC("name", "", kNameParamDoc, "any identifier");
-  PARAM_DOC("expression", "", kExprParamDoc, "any expression over $1 and $2");
+  PARAM_DOC_REST("expression", "", kExprParamDoc, "any expression over $1 and $2");
 }
 
 // ─── .array.foreach ───────────────────────────────────────────────────────────
@@ -538,7 +538,7 @@ gArrayForeach::gArrayForeach() : gArrayExprBase(2) {
              "");
   OUTLET_DOC(1, "done", "Bang after the last result, also when the array is empty.", "");
   PARAM_DOC("name", "", kNameParamDoc, "any identifier");
-  PARAM_DOC("expression", "", kExprParamDoc, "any expression over $1 and $2");
+  PARAM_DOC_REST("expression", "", kExprParamDoc, "any expression over $1 and $2");
 }
 
 void gArrayForeach::Trigger(YSE::THREAD thread) {

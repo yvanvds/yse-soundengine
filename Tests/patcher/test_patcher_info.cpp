@@ -8,11 +8,14 @@
 #include <doctest/doctest.h>
 #include <filesystem>
 #include <memory>
+#include <mutex>
 #include <string>
 #include <system_error>
 #include <vector>
 #include "dsp/sampling/sampleBuffer.hpp"
 #include "headers/constants.hpp"
+#include "implementations/logImplementation.h"
+#include "internal/rtLogQueue.h"
 #include "patcher/io/fileScheduler.h"
 #include "patcher/pHandle.hpp"
 #include "patcher/pObjectList.hpp"
@@ -21,6 +24,7 @@
 #include "patcher/patcherImplementation.h"
 #include "patcher/sampling/dInfo.h"
 #include "support/alloc_probe.hpp"
+#include "support/log_sink_mutex.hpp"
 #include "support/sample_fixtures.hpp"
 #include "sinks.hpp"
 
@@ -111,6 +115,37 @@ namespace {
     const OrderSink& Out(int i) const {
       return sinks[i];
     }
+  };
+
+  // The engine log, as a host sees it (cf. test_patcher_buffer).
+  struct LogCapture : YSE::logHandler {
+    LogCapture() {
+      YSE::INTERNAL::RtLog().drain();
+      YSE::Log().setHandler(this);
+    }
+    ~LogCapture() override {
+      YSE::Log().setHandler(nullptr);
+    }
+    LogCapture(const LogCapture&) = delete;
+    LogCapture& operator=(const LogCapture&) = delete;
+    LogCapture(LogCapture&&) = delete;
+    LogCapture& operator=(LogCapture&&) = delete;
+
+    void AddMessage(const std::string& message) override {
+      const std::lock_guard<TestHelpers::LogSinkMutex> lock(mutex);
+      lines.push_back(message);
+    }
+    std::size_t Count(const std::string& needle) const {
+      const std::lock_guard<TestHelpers::LogSinkMutex> lock(mutex);
+      std::size_t found = 0;
+      for (const std::string& line : lines) {
+        if (line.find(needle) != std::string::npos) found++;
+      }
+      return found;
+    }
+
+    mutable TestHelpers::LogSinkMutex mutex; // not std::mutex: see log_sink_mutex.hpp (#1308)
+    std::vector<std::string> lines;
   };
 
 } // namespace
@@ -349,6 +384,33 @@ TEST_SUITE("patcher") {
     }
     CHECK(r.Order() == "9876543210");
     Remove(path);
+  }
+
+  TEST_CASE("info: a bang that finds the four file slots taken is counted and logged "
+            "(#1377)") {
+    LogCapture log;
+    Rig r("lost_1377", "lost_1377 100");
+    // Four bangs fill the slots until a render delivers them.
+    for (int i = 0; i < 4; ++i)
+      r.Bang();
+    YSE::PATCHER::fileScheduler* io = r.p.FileIO();
+    REQUIRE(io != nullptr);
+    CHECK(io->Dropped() == 0);
+    r.Bang();
+    r.Message("bang");
+    CHECK(io->Dropped() == 2);
+
+    // One line for both, from the control-thread drain.
+    YSE::INTERNAL::RtLog().drain();
+    CHECK(log.Count("~info: message 'bang' dropped, all 4 file slots of the patch are busy") == 1);
+
+    // The four that found a slot report.
+    r.Settle();
+    CHECK(r.Out(0).count == 4);
+    r.Bang();
+    r.Settle();
+    CHECK(r.Out(0).count == 5);
+    CHECK(io->Dropped() == 2);
   }
 
 } // TEST_SUITE("patcher")

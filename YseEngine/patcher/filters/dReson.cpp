@@ -56,24 +56,28 @@ CONSTRUCT_DSP() {
   // in 0: the signal to filter; messages
   ADD_IN_0;
   REG_SIGNAL_IN;
+  REG_MESSAGE_LIST_IN;
 
   // in 1: the gain, a number or a signal; messages
   ADD_IN_1;
   REG_SIGNAL_IN;
   REG_FLOAT_IN(SetGain);
   REG_INT_IN(SetGainInt);
+  REG_MESSAGE_LIST_IN;
 
   // in 2: the center frequency, a number or a signal; messages
   ADD_IN_2;
   REG_SIGNAL_IN;
   REG_FLOAT_IN(SetFrequency);
   REG_INT_IN(SetFrequencyInt);
+  REG_MESSAGE_LIST_IN;
 
   // in 3: the Q, a number or a signal; messages
   ADD_IN_3;
   REG_SIGNAL_IN;
   REG_FLOAT_IN(SetQ);
   REG_INT_IN(SetQInt);
+  REG_MESSAGE_LIST_IN;
 
   // out 0: the filtered signal
   ADD_OUT_BUFFER;
@@ -109,11 +113,11 @@ CONSTRUCT_DSP() {
             "left inlet.",
             "0.01-10000");
   OUTLET_DOC(0, "out", "The filtered signal.", "");
-  PARAM_DOC("gain", "0",
-            "The gain, the center frequency in Hz and the Q, up to three numbers ('~reson 1 "
-            "800 20'; they default to 0, 0 and 0.01), or 'gain <x>', 'cf <x>' and 'q <x>'. "
-            "Later numbers and messages do not change what is saved.",
-            "a gain, a center frequency, then a Q");
+  PARAM_DOC_REST("gain", "0",
+                 "The gain, the center frequency in Hz and the Q, up to three numbers ('~reson 1 "
+                 "800 20'; they default to 0, 0 and 0.01), or 'gain <x>', 'cf <x>' and 'q <x>'. "
+                 "Later numbers and messages do not change what is saved.",
+                 "a gain, a center frequency, then a Q");
 }
 
 // Control thread: a list parameter rebuilds the object, so these run on one

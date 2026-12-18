@@ -12,6 +12,7 @@ namespace YSE {
     _DO_CALCULATE
 
     _FLOAT_IN(SetFrequency)
+    _INT_IN(SetFrequencyInt)
 
   private:
     DSP::sine sine;

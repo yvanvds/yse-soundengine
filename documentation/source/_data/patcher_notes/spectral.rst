@@ -220,11 +220,26 @@ stored frame to 0 from the start of the next frame; it is not saved.
 Puts out a running sum of every bin over successive frames: each value plus
 the sum of the values at the same place in the frames before. After a
 ``~framedelta`` on the phases of a spectrum it gives the running phase of a
-phase vocoder: change the phase deviations between the two (scaled, they
-move every bin's frequency, a simple spectral pitch shift), and
+phase vocoder: change the phase deviations between the two, and
 ``~frameaccum`` builds up the new phases.
 ``~framedelta`` followed by ``~frameaccum`` with nothing in between gives
 the frames back.
+
+Scaling the deviations is not a pitch shift. It changes only how fast each
+bin's phase moves on, while every magnitude stays in its own bin: a partial
+at 220 Hz with its deviations doubled still sounds at 220 Hz, but its phase
+runs as 440 Hz would, so successive frames no longer line up and the
+overlap-add smears it into components the frame rate apart. A pitch shift
+also has to move the magnitudes to the bins of the new frequency, which is
+what ``~gizmo`` does. A scale of 0 freezes every phase, so each frame comes
+out with the same phases and the sound takes the pitch of the frame rate,
+the sample rate over the hop: a robot voice.
+
+After a scale other than 1 has run for a while, going back to 1 does not
+always give the frames back whole: each bin's sum keeps an offset of its
+own, the scale less 1 times that bin's phase in the last scaled frame,
+which can put the bins of one partial out of line with each other. ``clear``
+on both objects at once restores them.
 
 Frames, the first frame, a change of frame size, non-finite values and
 ``clear`` work as for ``~framedelta``. The first argument switches on phase
@@ -238,9 +253,11 @@ argument is the largest frame kept, in bins, 4096 by default.
    inside [~pfft pv 2048 4]:
    [~fftin 0] real, imaginary -> [~cartopol]
    [~cartopol] magnitude -> left inlet of [~poltocar]
-   [~cartopol] phase -> [~framedelta] -> [~* 1.5] -> [~frameaccum 1]
+   [~cartopol] phase -> [~framedelta] -> [~* 0] -> [~frameaccum 1]
    [~frameaccum 1] -> right inlet of [~poltocar]
    [~poltocar] real, imaginary -> [~fftout 0]
+   [~* 1] gives the sound back; [~* 0] is a robot voice on the hop of
+   2048 / 4 = 512 samples, 93.75 Hz at 48000 Hz
 
 .. patcher-object:: ~frameaverage
 
@@ -339,11 +356,25 @@ New values take effect at the start of the next frame, never halfway
 through one. The argument is the most values kept, 4096 by default; the
 values, the fill value and the mirror setting are not saved with the patch.
 
+A spectrum drawn inside a ``~pfft`` goes out unchanged in every frame, one
+hop after the frame before, and each frame starts its cosines over. The
+output therefore repeats every hop and sounds only on multiples of the
+sample rate over the hop, as the robot voice of ``~frameaccum`` with a scale
+of 0 does. A bin on a multiple of the overlap sounds at its own frequency;
+any other bin lands on the multiples next to it or cancels out (at an
+overlap of 4, bin 6 is silent). ``~fftout`` divides by the size and by the
+overlap of the windows, so with the default Hann windows at an overlap of 4
+or more a value of v in one bin above 0 comes out as a cosine of amplitude
+8 * v / (3 * size): v / 384 at a size of 1024. Values in the hundreds make
+an audible level there.
+
 .. code-block:: text
 
    inside [~pfft draw 1024 4]:
-   [.m 0 0 0 1 0.5 0.25 0.5 1] -> [~frame]
+   [.m 0 0 0 0 96 0 0 0 48 0 0 0 32 0 0 0 24] -> [~frame]
    [~frame] -> left inlet of [~fftout 0]
+   at 48000 Hz: harmonics of 187.5 Hz (the hop of 256 samples) at 0.25,
+   0.125, 0.083 and 0.0625
 
 .. patcher-object:: ~framesnap
 
@@ -368,14 +399,25 @@ for the first. A frame of more than 4096 values goes out over several
 blocks. The second argument is the largest frame kept, in bins, 4096 by
 default; bins past it are not reported.
 
+To freeze a sound, snapshot both parts of the spectrum on the same bang and
+send each into a ``~frame`` of its own, the real part to the left inlet of a
+``~fftout`` and the imaginary part to the right. The real part alone keeps
+only each bin's magnitude times the cosine of its phase at the moment of the
+snapshot, which is not the sound: its level and shape change from one freeze
+to the next. A frozen frame goes out unchanged every hop, so, as a drawn
+spectrum does (see ``~frame``), it sounds only on multiples of the sample
+rate over the hop; a partial between them comes out on its neighbours.
+
 .. code-block:: text
 
    inside [~pfft freeze 1024 4]:
-   [~fftin 0] real -> [~framesnap]
-   [.r freeze] -> [~framesnap]
-   [~framesnap] values -> left inlet of [~frame]
-   [~framesnap] offset -> right inlet of [~frame]
-   [~frame] -> left inlet of [~fftout 0]
+   [~fftin 0] real -> [~framesnap] A
+   [~fftin 0] imaginary -> [~framesnap] B
+   [.r freeze] -> [~framesnap] A and [~framesnap] B
+   [~framesnap] A values, offset -> left, right inlets of [~frame] A
+   [~framesnap] B values, offset -> left, right inlets of [~frame] B
+   [~frame] A -> left inlet of [~fftout 0]
+   [~frame] B -> right inlet of [~fftout 0]
 
 .. patcher-object:: ~gizmo
 

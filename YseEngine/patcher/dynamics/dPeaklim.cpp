@@ -38,6 +38,7 @@ CONSTRUCT_DSP(), fn(2, LOOKAHEAD) {
   REG_SIGNAL_IN;
   REG_FLOAT_IN(SetFloat);
   REG_INT_IN(SetInt);
+  REG_MESSAGE_WORDS_IN;
 
   // in 1: right
   ADD_IN_1;
@@ -71,11 +72,11 @@ CONSTRUCT_DSP(), fn(2, LOOKAHEAD) {
              "The deepest gain reduction since the last report, in dB: every meterrate ms "
              "while meters is on, and after the next block on meterdata.",
              "0 or less");
-  PARAM_DOC("settings", "",
-            "Any of 'threshold <dB>' (0), 'ingain <dB>' (0), 'outgain <dB>' (0), 'mode <0|1>' "
-            "(1, the release curve: 0 linear, 1 exponential), 'bypass <0|1>' (0), 'meters "
-            "<0|1>' (1) and 'meterrate <ms>' (100).",
-            "words and values");
+  PARAM_DOC_REST("settings", "",
+                 "Any of 'threshold <dB>' (0), 'ingain <dB>' (0), 'outgain <dB>' (0), 'mode <0|1>' "
+                 "(1, the release curve: 0 linear, 1 exponential), 'bypass <0|1>' (0), 'meters "
+                 "<0|1>' (1) and 'meterrate <ms>' (100).",
+                 "words and values");
 }
 
 void dPeaklim::Defaults() {

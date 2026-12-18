@@ -10,6 +10,7 @@
 
 #include "../internalHeaders.h"
 #include "../dsp/routing/signalBus.hpp"
+#include "../patcher/patcherImplementation.h"
 
 YSE::DEVICE::deviceManager::deviceManager()
   : master(nullptr), currentInputChannels(0), currentOutputChannels(2) {}
@@ -55,6 +56,12 @@ bool YSE::DEVICE::deviceManager::doOnCallback(int numSamples) {
     // whether or not a sound is playing (issue #249), so advance them here by
     // the whole callback.
     advanceDomainClocks(numSamples);
+    // No channel publishes a peak without a rendered block, so the meters
+    // would hold the last block's level for good (issue #1349). Silence them.
+    CHANNEL::Manager().clearMeters();
+    // No host processed a patcher insert either: end their render runs
+    // (issue #1415).
+    PATCHER::patcherImplementation::EndIdleInsertRuns();
     return false;
   }
 
@@ -93,6 +100,10 @@ void YSE::DEVICE::deviceManager::renderOneBlock() {
   // this one, whichever render thread gets to either first.
   DSP::signalBus::advance();
   CHANNEL::Manager().render(*master);
+  // Every render worker has left the block. A patcher insert no host
+  // processed in it ends its render run, as a sound's dsp() ends its
+  // patcher's on a block it does not render (issue #1415).
+  PATCHER::patcherImplementation::EndIdleInsertRuns();
 }
 
 void YSE::DEVICE::deviceManager::renderOffline(int blocks) {

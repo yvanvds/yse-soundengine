@@ -99,6 +99,24 @@ YSE_C_API YseMidiOut* yse_midi_out_create(void);
 YSE_C_API void yse_midi_out_destroy(YseMidiOut* m);
 YSE_C_API void yse_midi_out_open(YseMidiOut* m, unsigned int port);
 
+/** Open a virtual output port of this process's own, called `name`, instead
+   of a device (issue #1411, mirrors YSE::midiOut::createVirtual). Other
+   applications, and this process's own input ports, see it in their MIDI
+   input device lists (yse_system_num_midi_in_devices /
+   yse_system_midi_in_device_name) and can open it by index; what this handle
+   sends reaches whoever has. The listed name contains `name`; on ALSA it is
+   "<name>:<name> <client>:<port>". Each call opens a new port and gives back
+   the one open before; yse_midi_out_open and yse_midi_out_destroy give it
+   back like a device port.
+
+   Returns YSE_OK when the port is open; YSE_ERR_INVALID_HANDLE for a NULL
+   handle; YSE_ERR_INVALID_ARGUMENT for a NULL or empty name;
+   YSE_ERR_UNSUPPORTED where the MIDI backend has no virtual ports (RtMidi has
+   them on ALSA, JACK and CoreMIDI, not on Windows MM) or the build has no
+   MIDI device support; YSE_ERR_MIDI when the backend refused the port (no
+   ALSA sequencer, for one). On failure no port is open. */
+YSE_C_API YseStatus yse_midi_out_open_virtual(YseMidiOut* m, const char* name);
+
 YSE_C_API void yse_midi_out_note_on(YseMidiOut* m, int channel, int pitch, int velocity);
 YSE_C_API void yse_midi_out_note_off(YseMidiOut* m, int channel, int pitch, int velocity);
 YSE_C_API void yse_midi_out_poly_pressure(YseMidiOut* m, int channel, int pitch, int value);
@@ -142,6 +160,24 @@ typedef void(YSE_C_CALLBACK* YseMidiInParsedCallback)(double timestamp_sec, unsi
 YSE_C_API YseMidiIn* yse_midi_in_create(void);
 YSE_C_API void yse_midi_in_destroy(YseMidiIn* m);
 YSE_C_API void yse_midi_in_open(YseMidiIn* m, unsigned int port);
+
+/** Open a virtual input port of this process's own, called `name`, instead of
+   a device (issue #1411, mirrors YSE::midiIn::createVirtual). Other
+   applications, and this process's own output ports (a patch's .midiout
+   among them), see it in their MIDI output device lists
+   (yse_system_num_midi_out_devices / yse_system_midi_out_device_name) and can
+   open it by index; what they send arrives on this handle's callbacks and
+   connected synths as from a device. The listed name contains `name`; on
+   ALSA it is "<name>:<name> <client>:<port>". Closes the port open before;
+   yse_midi_in_close closes it.
+
+   Returns YSE_OK when the port is open; YSE_ERR_INVALID_HANDLE for a NULL
+   handle; YSE_ERR_INVALID_ARGUMENT for a NULL or empty name;
+   YSE_ERR_UNSUPPORTED where the MIDI backend has no virtual ports (RtMidi has
+   them on ALSA, JACK and CoreMIDI, not on Windows MM) or the build has no
+   MIDI device support; YSE_ERR_MIDI when the backend refused the port (no
+   ALSA sequencer, for one). On failure no port is open. */
+YSE_C_API YseStatus yse_midi_in_open_virtual(YseMidiIn* m, const char* name);
 YSE_C_API void yse_midi_in_close(YseMidiIn* m);
 YSE_C_API int yse_midi_in_is_open(YseMidiIn* m);
 

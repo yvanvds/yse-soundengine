@@ -35,6 +35,7 @@ CONSTRUCT_DSP() {
   REG_SIGNAL_IN;
   REG_FLOAT_IN(SetIn);
   REG_INT_IN(SetInInt);
+  REG_MESSAGE_WORDS_IN;
 
   // out 0: the crossing count of the block, as a signal
   ADD_OUT_BUFFER;

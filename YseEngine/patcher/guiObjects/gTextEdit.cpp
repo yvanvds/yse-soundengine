@@ -33,7 +33,7 @@ CONSTRUCT() {
             "a bang sends the text again. An empty list clears it.",
             "any text up to 256 characters");
   OUTLET_DOC(0, "out", "The text, as a list, after every message.", "");
-  PARAM_DOC("text", "", "The text the field starts with.", "any text up to 256 characters");
+  PARAM_DOC_REST("text", "", "The text the field starts with.", "any text up to 256 characters");
 }
 
 // A re-parse must not leave the previous text standing: Parameters::Set() calls

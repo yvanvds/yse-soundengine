@@ -47,10 +47,11 @@ CONSTRUCT() {
       "receives one. Keeps a set of related values together, so nothing downstream sees half an "
       "update.");
   ADD_CATEGORY(pCategory::CONTROL);
-  PARAM_DOC("ports", "2",
-            "Number of inlet/outlet pairs (1-256), then an optional delay in ms, and 'n' to store "
-            "lists whole.",
-            "1-256, optional delay in ms, optional 'n'");
+  PARAM_DOC_REST(
+      "ports", "2",
+      "Number of inlet/outlet pairs (1-256), then an optional delay in ms, and 'n' to store "
+      "lists whole.",
+      "1-256, optional delay in ms, optional 'n'");
 }
 
 void gBondo::ShapePorts() {

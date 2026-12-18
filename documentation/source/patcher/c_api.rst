@@ -103,6 +103,17 @@ patcher must outlive it.
 once no other thread is still inside it. Do not call it from inside that
 callback.
 
+Destroying a patcher that a sound still owns does not free it on your thread.
+``yse_patcher_destroy`` then only detaches the patch, and the engine frees it
+later on its own pool, together with everything its objects hold. A sound lets
+go of its patcher some time after ``yse_sound_destroy`` returns, when the
+engine releases the sound's implementation. ``yse_patcher_is_mounted`` tells
+you which case you are in: it answers 1 from ``yse_sound_load_patcher`` until
+the sound has let go, and 0 after that. To free a patch on a thread you
+choose, destroy the sound, keep the engine running (audio playing and
+``yse_system_update`` called as usual) until ``yse_patcher_is_mounted``
+answers 0, and then call ``yse_patcher_destroy`` on that thread.
+
 Errors and "no such" answers
 ----------------------------
 
@@ -153,13 +164,17 @@ is not 0. Pass a ``NULL`` buffer to ask for the size first:
 
 The same pattern works for ``yse_patcher_get_name``,
 ``yse_phandle_get_type``, ``yse_phandle_get_params``,
-``yse_phandle_get_gui_value``, ``yse_phandle_get_gui_value_at`` and
-``yse_phandle_get_gui_property``. A value can change between the size query
+``yse_phandle_get_gui_value``, ``yse_phandle_get_gui_value_at``,
+``yse_phandle_get_gui_property`` and ``yse_phandle_get_state``. A value can change between the size query
 and the read, for example when a control moves, so compare the second return
 value against your buffer size before trusting the copy. The two GUI-value
 reads are the exception: a size query or a read into a buffer that is too
 small keeps what it read, and the next read of the same value returns it, so
 the pair sees one poll. :doc:`gui` explains why that matters for ``.b``.
+``yse_phandle_get_state`` has one answer that is not a length:
+``YSE_PHANDLE_STATE_UNREADABLE``, when the object stayed busy (see
+:doc:`file_format`). An empty state, length 0, means the object has nothing
+saved.
 
 ``yse_phandle_get_name`` currently returns the type name, the same string as
 ``yse_phandle_get_type``.
@@ -177,11 +192,12 @@ The header by task
    * - Create, name, destroy
      - ``yse_patcher_create``, ``yse_patcher_init``,
        ``yse_patcher_set_name``, ``yse_patcher_get_name``,
-       ``yse_patcher_destroy``
+       ``yse_patcher_is_mounted``, ``yse_patcher_destroy``
      - :doc:`host_io` (the name as bus scope)
    * - Build and edit
      - ``yse_patcher_create_object``, ``yse_patcher_delete_object``,
        ``yse_patcher_clear``, ``yse_patcher_connect``,
+       ``yse_patcher_connect_ex`` (says why a cord was refused),
        ``yse_patcher_disconnect``, ``yse_patcher_is_valid_object``,
        ``yse_phandle_set_params``
      - :doc:`building`
@@ -191,7 +207,11 @@ The header by task
        ``yse_patcher_subpatcher_outlets``
      - :doc:`subpatchers`
    * - Save and load
-     - ``yse_patcher_dump_json``, ``yse_patcher_parse_json``
+     - ``yse_patcher_dump_json``, ``yse_patcher_parse_json``,
+       ``yse_patcher_parse_json_ex`` (counts the cords it dropped)
+     - :doc:`file_format`
+   * - Copy one object's saved contents
+     - ``yse_phandle_get_state``, ``yse_phandle_set_state``
      - :doc:`file_format`
    * - Walk the graph
      - ``yse_patcher_objects``, ``yse_patcher_get_handle_from_list``,
@@ -199,6 +219,7 @@ The header by task
        ``yse_phandle_get_type``, ``yse_phandle_get_params``,
        ``yse_phandle_get_inputs``, ``yse_phandle_get_outputs``,
        ``yse_phandle_is_dsp_input``, ``yse_phandle_output_data_type``,
+       ``yse_phandle_is_link_output``, ``yse_phandle_accepts_link_input``,
        ``yse_phandle_get_connections``,
        ``yse_phandle_get_connection_target``,
        ``yse_phandle_get_connection_target_inlet``
@@ -213,7 +234,9 @@ The header by task
        values sent on the bus, ``yse_bus_subscribe`` in ``yse_c/yse_bus.h``
      - :doc:`host_io`
    * - Decide where patch files live
-     - ``yse_patcher_set_path_resolver``, ``yse_patcher_resolve_reply``
+     - ``yse_patcher_set_path_resolver``, ``yse_patcher_resolve_reply``,
+       ``yse_patcher_file_requests_in_flight``,
+       ``yse_patcher_file_requests_dropped``
      - :doc:`files`
    * - Draw controls
      - ``yse_phandle_get_gui_value``, ``yse_phandle_get_gui_value_count``,
@@ -279,7 +302,13 @@ The rules:
 - An unknown type name answers 0, ``""``, ``YSE_PCAT_UNSET`` or
   ``YSE_OUT_INVALID``. Out-pointers you pass as ``NULL`` are skipped.
 - The accept mask of an inlet is a combination of ``YSE_IN_ACCEPTS_BUFFER``,
-  ``_FLOAT``, ``_INT``, ``_BANG`` and ``_LIST``.
+  ``_FLOAT``, ``_INT``, ``_BANG``, ``_LIST`` and ``_LINK``.
+- A **link outlet** (``~tapin``'s) reports ``YSE_OUT_BUFFER`` but carries no
+  samples: ``yse_patcher_get_outlet_is_link`` answers 1 for it. Its cord
+  connects only to an inlet with ``YSE_IN_ACCEPTS_LINK`` (the left inlet of
+  ``~tapout``) and is not a sample dependency, so a signal loop through it
+  is legal. Leave link cords out of a loop check, and draw them however you
+  like.
 - These counts describe a type created **without arguments**. Objects whose
   arguments set their pin count (``.gate``, ``.route``, ``.trigger``) have a
   different count once created; ask the handle with
@@ -290,7 +319,8 @@ The rules:
 ``yse_patcher_get_metadata_json`` returns all of this as one JSON document,
 keyed by type name, with the fields ``name``, ``category``, ``is_dsp``,
 ``requires_midi_device``, ``description``, ``inlets``, ``outlets`` and
-``params``. It is the same layout ``python yse.py dump-patcher-meta`` writes,
+``params``. Each outlet has a ``link`` flag, and an inlet's ``accepts`` lists
+``"LINK"`` when it takes one. It is the same layout ``python yse.py dump-patcher-meta`` writes,
 so a binding can generate code from a file at build time and read the live
 data at run time. ``requires_midi_device`` marks the objects that exist only
 in builds with MIDI device support, so a palette built on one platform can
@@ -327,7 +357,9 @@ And for the send callback:
 
 - It runs **synchronously on the thread that sent the message**: yours for a
   ``yse_patcher_pass_*`` or ``yse_phandle_set_*`` call, the engine's timer
-  thread for a millisecond ``.metro``. Never the audio thread.
+  thread for a millisecond ``.metro``. A ``.s`` that fires while the patch
+  renders is queued instead, and the engine's background thread calls back
+  shortly after that block. Never the audio thread.
 - It may be called from several threads at once. Keep it short and thread
   safe.
 - Installing or clearing it may still let one call that had already started

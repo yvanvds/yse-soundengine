@@ -68,6 +68,21 @@ option(YSE_ENABLE_MIDI_DEVICE
   "Build the RtMidi-backed MIDI device backend (Windows/Linux). When OFF, libyse builds without MIDI device I/O and does not require RtMidi at configure time."
   ${_yse_midi_device_default})
 unset(_yse_midi_device_default)
+# YSE_STATIC_RTMIDI (Linux and Windows): build RtMidi from a pinned upstream
+# release (cmake/YseRtMidi.cmake) and link it into libyse statically, rather
+# than the system's librtmidi. On Linux that soname follows the distro release
+# (librtmidi.so.6 on Ubuntu 24.04, .so.7 on 26.04), so a libyse.so linked to one
+# does not load on the other (#1412). Statically linked, libyse.so needs only
+# libasound.so.2 and libjack.so.0 for MIDI, sonames that have not moved in over
+# a decade. On Windows the MIDI backend then needs only winmm.dll, and libyse
+# no longer depends on, or bundles, whichever librtmidi DLL MSYS2 ships (#1418).
+# ON by default, so the tests run the RtMidi the release ships. OFF links the
+# system librtmidi through pkg-config, as builds did before.
+if(WIN32 OR (UNIX AND NOT APPLE AND NOT ANDROID))
+  option(YSE_STATIC_RTMIDI
+    "Linux/Windows: build RtMidi from source and link it statically into libyse (OFF: link the system librtmidi)"
+    ON)
+endif()
 
 # Export compile_commands.json for SonarCloud's C++ analyser and clangd.
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
@@ -157,7 +172,9 @@ else()
   # midi/midiDeviceManager.cpp). Required when YSE_ENABLE_MIDI_DEVICE is ON,
   # which is the default on Windows/Linux. Set the option OFF to build libyse
   # on a desktop without RtMidi installed — at the cost of no MIDI device I/O.
-  if(YSE_ENABLE_MIDI_DEVICE)
+  if(YSE_ENABLE_MIDI_DEVICE AND YSE_STATIC_RTMIDI)
+    include(${CMAKE_SOURCE_DIR}/cmake/YseRtMidi.cmake)
+  elseif(YSE_ENABLE_MIDI_DEVICE)
     pkg_check_modules(RtMidi REQUIRED IMPORTED_TARGET rtmidi)
     message(STATUS "RtMidi found — MIDI device backend enabled")
   else()
@@ -178,6 +195,25 @@ else()
   target_link_libraries(yse_sndfile_iface INTERFACE PkgConfig::SndFile)
 endif()
 add_library(yse::sndfile ALIAS yse_sndfile_iface)
+
+# yse::rtmidi — the RtMidi that the MIDI device backend and its tests compile
+# and link against, header and library from one release, so every TU sees the
+# RtMidi.h of the RtMidi it links. RtMidi.h's inline members call through the
+# backend classes' vtables, so a header from another release bakes the wrong
+# class layout into libyse (#1418). With YSE_STATIC_RTMIDI that is the static
+# yse_rtmidi from cmake/YseRtMidi.cmake. Otherwise it is the system librtmidi
+# with the RtMidi.h its pkg-config file points at. The vendored 4.0.0 header in
+# dependencies/rtmidi/include is only for the legacy Visual Studio project,
+# which links the 4.0.0 .lib files next to it.
+if(YSE_ENABLE_MIDI_DEVICE)
+  add_library(yse_rtmidi_iface INTERFACE)
+  if(YSE_STATIC_RTMIDI)
+    target_link_libraries(yse_rtmidi_iface INTERFACE yse_rtmidi)
+  elseif(NOT ANDROID)
+    target_link_libraries(yse_rtmidi_iface INTERFACE PkgConfig::RtMidi)
+  endif()
+  add_library(yse::rtmidi ALIAS yse_rtmidi_iface)
+endif()
 
 # ── Compiler flags ────────────────────────────────────────────────────────────
 if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")

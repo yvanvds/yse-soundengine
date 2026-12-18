@@ -45,12 +45,14 @@ CONSTRUCT_DSP() {
   // in 0: the signal to filter; messages
   ADD_IN_0;
   REG_SIGNAL_IN;
+  REG_MESSAGE_LIST_IN;
 
   // in 1: the frequency, a number or a signal; messages
   ADD_IN_1;
   REG_SIGNAL_IN;
   REG_FLOAT_IN(SetFrequency);
   REG_INT_IN(SetFrequencyInt);
+  REG_MESSAGE_LIST_IN;
 
   // out 0: the filtered signal
   ADD_OUT_BUFFER;
@@ -75,11 +77,11 @@ CONSTRUCT_DSP() {
             "coefficient. Takes the same words as the left inlet.",
             "0 to samplerate/4 Hz, or 0-1");
   OUTLET_DOC(0, "out", "The filtered signal.", "");
-  PARAM_DOC("frequency", "0",
-            "The cutoff, the first number, read in the mode a word among the arguments names: "
-            "'hz' (the default), 'linear' or 'radians', e.g. '~onepole 0.5 linear'. Later "
-            "numbers and messages do not change what is saved.",
-            "a number, then a mode word");
+  PARAM_DOC_REST("frequency", "0",
+                 "The cutoff, the first number, read in the mode a word among the arguments names: "
+                 "'hz' (the default), 'linear' or 'radians', e.g. '~onepole 0.5 linear'. Later "
+                 "numbers and messages do not change what is saved.",
+                 "a number, then a mode word");
 }
 
 // Control thread: a list parameter rebuilds the object, so these run on one

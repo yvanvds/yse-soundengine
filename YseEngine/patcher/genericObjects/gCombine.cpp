@@ -69,11 +69,12 @@ CONSTRUCT() {
                   "default inlet 0 sends and the other inlets only store.");
   ADD_CATEGORY(pCategory::STRING);
 
-  PARAM_DOC("items", "",
-            "An optional 'triggers <n>' followed by the items, one inlet each. 'triggers -1' "
-            "makes every inlet hot and 'triggers <n>' makes inlet n the only hot one; without it "
-            "inlet 0 is hot. An item longer than 64 characters is logged and left empty.",
-            "optional 'triggers <n>' then up to 32 items of at most 64 characters");
+  PARAM_DOC_REST(
+      "items", "",
+      "An optional 'triggers <n>' followed by the items, one inlet each. 'triggers -1' "
+      "makes every inlet hot and 'triggers <n>' makes inlet n the only hot one; without it "
+      "inlet 0 is hot. An item longer than 64 characters is logged and left empty.",
+      "optional 'triggers <n>' then up to 32 items of at most 64 characters");
 }
 
 void gCombine::ShapePorts() {

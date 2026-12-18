@@ -20,6 +20,7 @@ dPitchConvertBase::dPitchConvertBase() : pObject(true) {
   REG_SIGNAL_IN;
   REG_FLOAT_IN(SetFloat);
   REG_INT_IN(SetInt);
+  REG_MESSAGE_WORDS_IN;
 
   // out 0: the converted signal
   ADD_OUT_BUFFER;

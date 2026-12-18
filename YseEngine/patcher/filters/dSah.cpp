@@ -68,14 +68,15 @@ CONSTRUCT_DSP() {
   ADD_PARAM(arguments);
 
   ADD_DESCRIPTION("Samples its input each time a trigger signal crosses a threshold and holds that "
-                  "value until the next trigger: classic sample-and-hold modulation, or latching "
-                  "one value per step of a ~phasor.");
+                  "value until the next trigger: classic sample-and-hold modulation, or, with "
+                  "triggermode 6, latching one value per cycle of a ~phasor.");
   ADD_CATEGORY(pCategory::FILTER);
   ADD_DSP_CLASS(DSP::sampleHold);
   INLET_DOC(0, "in",
             "The signal to sample (unconnected, the last number sent here, 0 at first). "
-            "'thresh <x>' sets the threshold; 'triggermode <0-6>' (0 rising above the "
-            "threshold, 1 falling below it, 2 either, 3 equal to it, 4 from zero to nonzero, 5 "
+            "'thresh <x>' sets the threshold; 'triggermode <0-6>' (0 rising from at or below the "
+            "threshold to above it, which a ~phasor's resets miss at threshold 0, 1 falling below "
+            "it, 2 either, 3 equal to it, 4 from zero to nonzero, 5 "
             "from nonzero to zero, 6 passing it as a phase, so threshold 0 triggers at each reset "
             "of a ~phasor); 'duration <samples>' or 'dur <samples>' (above 0, the held value "
             "lasts that many samples, then 0).",
@@ -85,11 +86,12 @@ CONSTRUCT_DSP() {
             "the threshold.",
             "");
   OUTLET_DOC(0, "out", "The value held since the last trigger.", "");
-  PARAM_DOC("thresh", "0",
-            "The threshold, the first number. 'thresh <x>', 'triggermode <n>' and "
-            "'duration <n>' (or 'dur <n>') among the arguments set those attributes (default 0, "
-            "0 and 0). Messages do not change what is saved.",
-            "a number, then keywords");
+  PARAM_DOC_REST(
+      "thresh", "0",
+      "The threshold, the first number. 'thresh <x>', 'triggermode <n>' and "
+      "'duration <n>' (or 'dur <n>') among the arguments set those attributes (default 0, "
+      "0 and 0). Messages do not change what is saved.",
+      "a number, then keywords");
 }
 
 // Control thread: a list parameter rebuilds the object, so these run on one

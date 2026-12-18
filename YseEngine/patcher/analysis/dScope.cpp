@@ -52,6 +52,7 @@ CONSTRUCT_DSP() {
   REG_SIGNAL_IN;
   REG_FLOAT_IN(SetPeriod);
   REG_INT_IN(SetPeriodInt);
+  REG_MESSAGE_WORDS_IN;
 
   // in 1: Y; an int sets bufsize
   ADD_IN_1;

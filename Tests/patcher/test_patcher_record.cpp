@@ -11,6 +11,7 @@
 
 #include <doctest/doctest.h>
 #include <atomic>
+#include <cstdint>
 #include <memory>
 #include <string>
 #include <thread>
@@ -221,6 +222,37 @@ TEST_SUITE("patcher") {
     CHECK(At(*b, 0, STANDARD_BUFFERSIZE - 1) == 0.f);
     CHECK(At(*b, 0, STANDARD_BUFFERSIZE) == -1.f);
     CHECK(Out(r.p, 64) == doctest::Approx(64.f / 500.f));
+  }
+
+  TEST_CASE("~record: each block it records counts in the buffer's writes, as a host drawing "
+            "it sees (#1369)") {
+    // A host that caches a drawing of the buffer redraws when writes moves:
+    // the recording appears while it is made, and the count stops with it.
+    const UInt frames = 2 * STANDARD_BUFFERSIZE + 10;
+    auto b = Filled("writes_1369", 1, frames, 0.f);
+    const std::uint64_t version = b->version();
+    RecordRig r("writes_1369", YSE::OBJ::D_SIG, "0.5");
+    r.p.Calculate(YSE::T_DSP); // not started: nothing written
+    CHECK(b->writes() == 0);
+
+    r.Switch(1);
+    r.p.Calculate(YSE::T_DSP);
+    CHECK(b->writes() == 1);
+    // What the host draws once it sees the count move: the first block.
+    std::vector<Flt> lo(4), hi(4);
+    REQUIRE(b->peaksMs(0, 0.f, 0.f, 4, lo.data(), hi.data()) == 4);
+    CHECK(hi[0] == 0.5f);
+    CHECK(hi[3] == 0.f);
+    r.p.Calculate(YSE::T_DSP);
+    CHECK(b->writes() == 2);
+    r.p.Calculate(YSE::T_DSP); // the last 10 frames, then the end: stopped
+    CHECK(b->writes() == 3);
+    CHECK_FALSE(r.record->Recorder().recording());
+    REQUIRE(b->peaksMs(0, 0.f, 0.f, 4, lo.data(), hi.data()) == 4);
+    CHECK(lo[3] == 0.5f);
+    r.p.Calculate(YSE::T_DSP);
+    CHECK(b->writes() == 3); // stopped: nothing written, nothing counted
+    CHECK(b->version() == version); // recording is not a change
   }
 
   TEST_CASE("~record: the loop points by inlet, by message and by argument (#1143)") {

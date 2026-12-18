@@ -7,7 +7,7 @@ using namespace YSE::PATCHER;
 CONSTRUCT_DSP() {
 
   // in 0: audio buffer
-  // in 1: frequency (float)
+  // in 1: frequency (float or int)
 
   // out 0: audio output
   ADD_IN_0;
@@ -15,6 +15,7 @@ CONSTRUCT_DSP() {
 
   ADD_IN_1;
   REG_FLOAT_IN(SetFrequency);
+  REG_INT_IN(SetFrequencyInt);
 
   ADD_OUT_BUFFER;
 
@@ -33,6 +34,10 @@ CONSTRUCT_DSP() {
 
 FLOAT_IN(SetFrequency) {
   frequency = value;
+}
+
+INT_IN(SetFrequencyInt) {
+  frequency = static_cast<float>(value);
 }
 
 CALC() {

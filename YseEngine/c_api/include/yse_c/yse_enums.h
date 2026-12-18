@@ -794,8 +794,34 @@ typedef enum YseInletAccepts {
   YSE_IN_ACCEPTS_FLOAT = 1u << 1,
   YSE_IN_ACCEPTS_INT = 1u << 2,
   YSE_IN_ACCEPTS_BANG = 1u << 3,
-  YSE_IN_ACCEPTS_LIST = 1u << 4
+  YSE_IN_ACCEPTS_LIST = 1u << 4,
+  /** Takes a link cord (issue #1410): the left inlet of ~tapout. A link
+     outlet (~tapin's; see yse_patcher_get_outlet_is_link) connects only to
+     an inlet with this bit. */
+  YSE_IN_ACCEPTS_LINK = 1u << 5
 } YseInletAccepts;
+
+/** What yse_patcher_connect_ex did with a cord (issue #1410); mirrors
+   YSE::CONNECT_RESULT in headers/enums.hpp, except YSE_CONNECT_ERROR, which
+   only the C API answers. Every refusal leaves the graph as it was and is
+   also logged. Values are only ever appended. */
+typedef enum YsePatcherConnectResult {
+  /** The engine threw; the reason is in yse_last_error(). C API only. */
+  YSE_CONNECT_ERROR = -1,
+  YSE_CONNECT_OK = 0, /**< The cord is drawn. */
+  YSE_CONNECT_NOT_INITIALIZED = 1, /**< Before yse_patcher_init. */
+  YSE_CONNECT_INVALID_HANDLE = 2, /**< A NULL patcher or handle. */
+  YSE_CONNECT_FOREIGN_HANDLE = 3, /**< A handle of another patcher. */
+  YSE_CONNECT_INVALID_PIN = 4, /**< No such outlet or inlet on that object. */
+  YSE_CONNECT_DUPLICATE = 5, /**< The same cord already exists. */
+  YSE_CONNECT_LINK_OCCUPIED = 6, /**< The inlet already has a delay-line link. */
+  /** A link outlet into an inlet without YSE_IN_ACCEPTS_LINK. */
+  YSE_CONNECT_LINK_TARGET = 7,
+  /** The signal cord would close a loop; a loop needs ~tapin -> ~tapout. */
+  YSE_CONNECT_SIGNAL_LOOP = 8,
+  YSE_CONNECT_POLY_BOUNDARY = 9, /**< The cord would cross a ~poly boundary. */
+  YSE_CONNECT_PFFT_BOUNDARY = 10 /**< The signal cord would cross a ~pfft boundary. */
+} YsePatcherConnectResult;
 
 /** Selects which built-in per-note position handler
    yse_synth_set_position_handler attaches. Mirrors the three shipped handler

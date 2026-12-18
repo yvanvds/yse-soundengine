@@ -50,10 +50,11 @@ CONSTRUCT() {
             "Bang, int, float or list. Its first item is matched against the selectors, and the "
             "message leaves unchanged.",
             "any");
-  PARAM_DOC("selectors", "",
-            "The selectors, one outlet each, at most 256. A number matches by value, anything else "
-            "by exact text. With no argument there is only the rightmost outlet.",
-            "any list of numbers and symbols");
+  PARAM_DOC_REST(
+      "selectors", "",
+      "The selectors, one outlet each, at most 256. A number matches by value, anything else "
+      "by exact text. With no argument there is only the rightmost outlet.",
+      "any list of numbers and symbols");
 }
 
 void gRoutePass::ShapePorts() {

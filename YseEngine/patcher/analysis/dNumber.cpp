@@ -72,7 +72,8 @@ CONSTRUCT_DSP() {
              "the monitored signal and the mode.",
              "any float");
   OUTLET_DOC(1, "monitor",
-             "The monitored signal, one sample every update interval, in either mode.",
+             "The monitored signal, one sample every update interval, in either mode. An "
+             "infinite or NaN sample goes out as it is, though the box shows it as 0.",
              "any float");
   PARAM_DOC("ramp", "0",
             "The ramp time in milliseconds ('~number 50'); the right inlet and 'ft1 <ms>' set "
@@ -103,7 +104,15 @@ void dNumber::Take(float number, bool showOnly) {
   if (hasMinimum.load() && number < minimum.load()) number = minimum.load();
   if (hasMaximum.load() && number > maximum.load()) number = maximum.load();
   shownNumber = number;
-  if (!showOnly) value = number;
+  if (!showOnly) Start(number);
+}
+
+// The new output, and a new ramp to it from wherever the output is, even
+// when the number is the target already (#1361). The value is stored first,
+// so a CALC() that sees the new count sees the new value.
+void dNumber::Start(float number) {
+  value = number;
+  starts.fetch_add(1);
 }
 
 // Max: "In output mode, outputs the current signal value": the shown number
@@ -111,7 +120,7 @@ void dNumber::Take(float number, bool showOnly) {
 BANG_IN(Output) {
   (void)inlet;
   (void)thread;
-  if (Mode() == OUTPUT) value = shownNumber.load();
+  if (Mode() == OUTPUT) Start(shownNumber.load());
 }
 
 FLOAT_IN(SetValue) {
@@ -199,20 +208,33 @@ MESSAGES() {
 CALC() {
   // The output: the last number, ramped over the ramp time at the live
   // sample rate. It ignores the input and the mode.
-  fn.ramp(static_cast<Flt>(static_cast<double>(ramp.load()) * YSE::SAMPLERATE / 1000.0));
-  target = value.load();
-  outputs[0].SendBuffer(&fn(target), thread);
+  const auto length = static_cast<Flt>(static_cast<double>(ramp.load()) * YSE::SAMPLERATE / 1000.0);
+  const UInt count = starts.load();
+  const Flt to = value.load();
+  if (count != started) {
+    // A number arrived: rest the ramp where the output is, so the first
+    // sample starts a new one from there at the current ramp time, also
+    // towards the target it was already heading for (#1361).
+    started = count;
+    fn.target = static_cast<Flt>(fn.current);
+    fn.remaining = 0;
+    fn.increment = 0.0;
+  }
+  Flt* y = out.getPtr();
+  for (UInt i = 0; i < out.getLength(); ++i)
+    y[i] = DSP::rampSmooth::Advance(fn, to, length, length);
+  outputs[0].SendBuffer(&out, thread);
 
   // The monitor. Unconnected, the inlet reads as silence (#1036).
   DSP::buffer& in = inputs[0].Signal(0.f);
-  const auto length = static_cast<double>(in.getLength());
-  if (length <= 0.0) return;
+  const auto samples = static_cast<double>(in.getLength());
+  if (samples <= 0.0) return;
   // The period follows the live sample rate, so it is worked out every block.
   const double period = static_cast<double>(Interval(interval.load())) * YSE::SAMPLERATE / 1000.0;
   // samplesLeft counts from the start of this block to the next report.
-  if (samplesLeft < length) {
+  if (samplesLeft < samples) {
     // Several reports due in one block are one: the last of them.
-    const double due = std::ceil((length - samplesLeft) / period);
+    const double due = std::ceil((samples - samplesLeft) / period);
     const double at = samplesLeft + (due - 1.0) * period;
     const float sample = in.getPtr()[static_cast<std::size_t>(at)];
     shownInput = sample;
@@ -220,7 +242,7 @@ CALC() {
     outputs[1].ArmFloat(sample);
     samplesLeft += due * period;
   }
-  samplesLeft -= length;
+  samplesLeft -= samples;
 }
 
 // Host thread: the three cells.

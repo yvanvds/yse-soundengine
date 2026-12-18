@@ -51,6 +51,7 @@ CONSTRUCT_DSP() {
   REG_SIGNAL_IN;
   REG_FLOAT_IN(SetPhase);
   REG_INT_IN(SetPhaseInt);
+  REG_MESSAGE_WORDS_IN;
 
   // in 1: the multiplier (signal, or a number while unconnected)
   ADD_IN_1;

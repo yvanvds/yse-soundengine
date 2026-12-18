@@ -52,15 +52,19 @@ namespace {
 #define className dDelay
 
 CONSTRUCT_DSP() {
-  // in 0: the signal to delay; messages
+  // in 0: the signal to delay; a number sets the delay in samples; messages
   ADD_IN_0;
   REG_SIGNAL_IN;
+  REG_FLOAT_IN(SetDelay);
+  REG_INT_IN(SetDelayInt);
+  REG_MESSAGE_LIST_IN;
 
   // in 1: the delay time in samples, a number or a signal; messages
   ADD_IN_1;
   REG_SIGNAL_IN;
   REG_FLOAT_IN(SetDelay);
   REG_INT_IN(SetDelayInt);
+  REG_MESSAGE_LIST_IN;
 
   // out 0: the delayed signal
   ADD_OUT_BUFFER;
@@ -87,12 +91,13 @@ CONSTRUCT_DSP() {
             "inlet.",
             "0 to the longest delay");
   OUTLET_DOC(0, "out", "The delayed signal.", "");
-  PARAM_DOC("delay", "512 0 0",
-            "The memory in samples, the initial delay in samples and the ramp time in ms, up to "
-            "three numbers ('~delay 44100 200 10'; they default to 512, 0 and 0). The memory is "
-            "allocated when the object is made and is clamped to 0-11520000. Later numbers and "
-            "messages do not change what is saved.",
-            "a memory, a delay, then a ramp time");
+  PARAM_DOC_REST(
+      "delay", "512 0 0",
+      "The memory in samples, the initial delay in samples and the ramp time in ms, up to "
+      "three numbers ('~delay 44100 200 10'; they default to 512, 0 and 0). The memory is "
+      "allocated when the object is made and is clamped to 0-11520000. Later numbers and "
+      "messages do not change what is saved.",
+      "a memory, a delay, then a ramp time");
 }
 
 std::uint64_t dDelay::Pack(float value, bool ms) {

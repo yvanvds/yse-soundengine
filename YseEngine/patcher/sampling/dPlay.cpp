@@ -89,6 +89,7 @@ void dPlay::ShapePorts() {
   REG_SIGNAL_IN;
   REG_FLOAT_IN(SetPlay);
   REG_INT_IN(SetPlayInt);
+  REG_MESSAGE_WORDS_IN;
   INLET_DOC(0, "position",
             "A connected signal is the position to play, in milliseconds into the buffer: rising "
             "plays forward, falling backward. Unconnected, a number other than 0 plays the whole "

@@ -66,7 +66,7 @@ gArrayFlatten::gArrayFlatten() : gArrayEndsBase() {
              "");
   OUTLET_DOC(1, "empty", kFlattenEmptyOutletDoc, "");
   PARAM_DOC("first", "", kFlattenFirstParamDoc, "any identifier");
-  PARAM_DOC("others", "", kFlattenOthersParamDoc, "up to 15 identifiers");
+  PARAM_DOC_REST("others", "", kFlattenOthersParamDoc, "up to 15 identifiers");
 }
 
 // A re-parse must not leave half of the previous configuration standing:

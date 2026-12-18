@@ -15,6 +15,7 @@
 #include "../headers/types.hpp"
 #include "../log.hpp"
 #include <atomic>
+#include <cstddef>
 #include <fstream>
 #include <mutex>
 #include <string>
@@ -58,6 +59,12 @@ namespace YSE {
       const std::string& getLogfile();
       void setLogfile(const char* path);
 
+      // Closes the log file, if it is open, with the end marker (issue
+      // #1413). System().close() calls it, so a session's file handle does
+      // not outlive the session; the next line bound for the file opens it
+      // again, in append mode.
+      void closeLogfile();
+
       void emit(ERROR_CODE value, const std::string& info = "");
       void logMessage(const std::string& message);
 
@@ -72,8 +79,19 @@ namespace YSE {
       // object.
       std::mutex sinkMutex;
 
+      // Opens logFile on the first line bound for it (issue #1413): never at
+      // construction, never while a handler is installed, never with an empty
+      // logFileName (the file sink switched off). A failed open is not retried
+      // until the path changes or the file is closed, so an unwritable path
+      // costs one attempt, not one per line. Caller holds sinkMutex.
+      bool ensureLogfileOpen();
+      // Writes the end marker and closes logFile if it is open. Caller holds
+      // sinkMutex.
+      void closeLogfileLocked();
+
       logHandler* handler; // guarded by sinkMutex
       std::ofstream logFile; // guarded by sinkMutex
+      bool logFileOpenFailed = false; // guarded by sinkMutex
 
       // Read on every emit from every engine thread and written by any of them
       // through setLevel(), but it gates the message rather than delivering it:
@@ -82,6 +100,7 @@ namespace YSE {
       std::atomic<ERROR_LEVEL> level;
 
       // Configuration, not sink state: written by setLogfile() under the lock
+      // (and read under it by ensureLogfileOpen()); empty means no file sink
       // (it swaps the stream) and read back by getLogfile(). getLogfile()
       // returns a reference that outlives any lock this class could take, so
       // synchronising the read here would buy the caller nothing — setting the
@@ -113,9 +132,33 @@ namespace YSE {
      *  a message may apply it too, at the point of formatting: the output is
      *  a fixed point, so sanitizing twice changes nothing.
      *
-     *  Allocates, so it may throw `std::bad_alloc`. Never on the audio thread.
+     *  Allocates, so it may throw `std::bad_alloc`. Never on the audio thread:
+     *  `SanitizeLogTextInto()` is the form for that.
      */
     std::string SanitizeLogText(const std::string& text);
+
+    /** What `SanitizeLogTextInto()` took and wrote. */
+    struct sanitizedLogText {
+      std::size_t consumed; ///< input bytes taken; less than the length when cut
+      std::size_t written; ///< bytes written to the buffer, the terminator excluded
+    };
+
+    /**
+     *  `SanitizeLogText()` into a fixed buffer, for text formatted into a log
+     *  line where the heap is off limits: the audio thread, or a path that
+     *  must not throw (issue #1388). Same escapes, same loop.
+     *
+     *  Writes at most `capacity - 1` bytes and a terminator to `out`. An
+     *  escape or a UTF-8 sequence is written whole or not at all, so a cut
+     *  never leaves half of one, and the output is still a fixed point of
+     *  `SanitizeLogText()`. `consumed < length` means the text was cut there.
+     *  A null `text` writes the empty string; a null `out` or a zero
+     *  `capacity` writes nothing.
+     *
+     *  No allocation, no lock, no I/O: safe on any thread.
+     */
+    sanitizedLogText SanitizeLogTextInto(const char* text, std::size_t length, char* out,
+                                         std::size_t capacity) noexcept;
 
     /**
      *  Exception-safe log entry point for destructors and other noexcept

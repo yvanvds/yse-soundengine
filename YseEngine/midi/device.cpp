@@ -6,12 +6,41 @@
 #include "synth/synthInterface.hpp"
 #include "midi/midiSynthRouting.hpp"
 #include "internal/threadName.h"
+#include "implementations/logImplementation.h"
+#include <memory>
 #include <thread>
 
 YSE::midiOut::midiOut() : device(nullptr) {}
 
+YSE::midiOut::~midiOut() {
+  if (device == nullptr) return;
+  // Issue #1407: this object's reference on the port. The last one closes the
+  // device, but only after MIDI::outSender has sent what is queued for it.
+  // A destructor is implicitly noexcept and the release takes locks and may
+  // allocate a close request, so nothing may escape (issue #414).
+  try {
+    MIDI::DeviceManager().releaseMidiOutPort(device);
+  } catch (...) {
+    INTERNAL::EmitNoThrow(E_ERROR, "midiOut destructor swallowed exception");
+  }
+}
+
 void YSE::midiOut::create(unsigned int port) {
-  device = MIDI::DeviceManager().getMidiOutPort(port);
+  // Acquire before releasing, so reopening the same index keeps the device
+  // open rather than closing and reopening it.
+  RtMidiOut* previous = device;
+  device = MIDI::DeviceManager().acquireMidiOutPort(port);
+  MIDI::DeviceManager().releaseMidiOutPort(previous);
+}
+
+YSE::MIDI::M_VIRTUAL_PORT YSE::midiOut::createVirtual(const std::string& name) {
+  // Every virtual port is a new one, so there is nothing to keep open across
+  // the swap: give the previous port back once the new one is in place.
+  MIDI::M_VIRTUAL_PORT result = MIDI::VP_FAILED;
+  RtMidiOut* previous = device;
+  device = MIDI::DeviceManager().acquireVirtualMidiOutPort(name, result);
+  MIDI::DeviceManager().releaseMidiOutPort(previous);
+  return result;
 }
 
 void YSE::midiOut::NoteOn(MIDI::M_CHANNEL channel, MIDI::M_PITCH pitch, unsigned char velocity) {
@@ -248,6 +277,35 @@ void YSE::midiIn::create(unsigned int port) {
   }
 }
 
+YSE::MIDI::M_VIRTUAL_PORT YSE::midiIn::createVirtual(const std::string& name) {
+  close();
+
+  std::unique_ptr<RtMidiIn> in;
+  try {
+    // The client takes the port's name too, so the port is listed as
+    // "<name>:<name> ..." on ALSA rather than under RtMidi's default client.
+    in = std::make_unique<RtMidiIn>(RtMidi::UNSPECIFIED, name);
+  } catch (RtMidiError& error) {
+    MIDI::GenerateMidiError(error);
+    return MIDI::VP_FAILED;
+  }
+  // Windows MM only warns that it has no virtual ports, so ask the backend
+  // rather than wait for an error that never comes.
+  if (!MIDI::ApiHasVirtualPorts(in->getCurrentApi())) return MIDI::VP_UNSUPPORTED;
+
+  try {
+    in->openVirtualPort(name);
+    in->setCallback(&rtMidiTrampoline, this);
+    in->ignoreTypes(false, false, true); // as create() does
+  } catch (RtMidiError& error) {
+    MIDI::GenerateMidiError(error);
+    return MIDI::VP_FAILED;
+  }
+  device = in.release();
+  virtualPort = true;
+  return MIDI::VP_OPENED;
+}
+
 void YSE::midiIn::close() {
   if (device == nullptr) return;
   try {
@@ -260,10 +318,11 @@ void YSE::midiIn::close() {
   }
   delete device;
   device = nullptr;
+  virtualPort = false;
 }
 
 bool YSE::midiIn::isOpen() const {
-  return device != nullptr && device->isPortOpen();
+  return device != nullptr && (virtualPort || device->isPortOpen());
 }
 
 // ### One pair, one pointer (issue #917)

@@ -7,6 +7,7 @@
 #include <doctest/doctest.h>
 #include <memory>
 #include <string>
+#include <vector>
 #include "patcher/patcher.hpp"
 #include "patcher/patcherImplementation.h"
 #include "patcher/pHandle.hpp"
@@ -264,6 +265,37 @@ TEST_SUITE("patcher") {
       if (block == 3) CHECK(Impulses(dst.output[0]) == N / 128);
       if (block == 4) CHECK(dst.output[0].getPtr()[17] == 1.f);
     }
+  }
+
+  TEST_CASE("~what: triggermode 3 on a ~phasor 0.5 in a rendered patch fires every cycle on each "
+            "quarter, the downbeat too (#1380)") {
+    // The issue's patch: 96000 samples a cycle at 48 kHz, so each quarter is
+    // a whole number of samples into it and lands every cycle. Before #1380
+    // the downbeat, 0, never matched after the first cycle.
+    TestHelpers::ScopedSampleRate rate(48000);
+    patcherImplementation patch(1, nullptr);
+    YSE::pHandle* ramp = patch.CreateObject(YSE::OBJ::D_PHASOR, "0.5");
+    YSE::pHandle* what = patch.CreateObject(YSE::OBJ::D_WHAT, "triggermode 3 0 0.25 0.5 0.75");
+    YSE::pHandle* dac = patch.CreateObject(YSE::OBJ::D_DAC, "");
+    REQUIRE(ramp != nullptr);
+    REQUIRE(what != nullptr);
+    REQUIRE(dac != nullptr);
+    patch.Connect(ramp, 0, what, 0);
+    patch.Connect(what, 0, dac, 0);
+
+    constexpr unsigned int PERIOD = 96000;
+    std::vector<unsigned int> fired;
+    for (unsigned int block = 0; block < 4 * PERIOD / N; ++block) {
+      patch.Calculate(YSE::T_DSP);
+      const float* out = patch.output[0].getPtr();
+      for (unsigned int i = 0; i < N; ++i)
+        if (out[i] > 0.5f) fired.push_back(block * N + i);
+    }
+    std::vector<unsigned int> expected;
+    for (unsigned int cycle = 0; cycle < 4; ++cycle)
+      for (unsigned int quarter = 0; quarter < 4; ++quarter)
+        expected.push_back(cycle * PERIOD + quarter * PERIOD / 4);
+    CHECK(fired == expected);
   }
 
   TEST_CASE("~what: numbers, lists, messages and blocks on the audio thread allocate nothing "

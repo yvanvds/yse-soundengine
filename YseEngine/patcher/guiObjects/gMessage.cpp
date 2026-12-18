@@ -29,7 +29,7 @@ CONSTRUCT() {
              "with any other word is a command to objects that take one ('stop' to '~line', "
              "'allnotesoff' to '.midiout') and a list to every other object.",
              "");
-  PARAM_DOC("message", "", "The text the box starts with.", "any text");
+  PARAM_DOC_REST("message", "", "The text the box starts with.", "any text");
 }
 
 // Parameters::Set calls this before parsing, so a re-parse replaces the text

@@ -118,10 +118,10 @@ CONSTRUCT() {
   INLET_DOC(0, "grid", kInDoc, "minimum-maximum");
   OUTLET_DOC(0, "cell", kCellOutDoc, "column row value");
   OUTLET_DOC(1, "line", kLineOutDoc, "minimum-maximum");
-  PARAM_DOC("columns", "8",
-            "The number of columns, then optionally the number of rows (default 8) and the "
-            "lowest and highest value a cell can hold (default 0 and 1).",
-            "1-256, optional rows 1-256, optional minimum, optional maximum");
+  PARAM_DOC_REST("columns", "8",
+                 "The number of columns, then optionally the number of rows (default 8) and the "
+                 "lowest and highest value a cell can hold (default 0 and 1).",
+                 "1-256, optional rows 1-256, optional minimum, optional maximum");
 }
 
 // ─── the grid ─────────────────────────────────────────────────────────────────

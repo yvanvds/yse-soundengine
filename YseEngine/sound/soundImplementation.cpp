@@ -158,13 +158,10 @@ YSE::SOUND::implementationObject::~implementationObject() {
     h->pimpl = nullptr;
   }
 
-  if (patcher != nullptr && patcher->controlledBySound) {
-    if (patcher->head != nullptr) {
-      patcher->controlledBySound = false;
-    } else {
-      delete patcher;
-    }
-  }
+  // patcher is set only by a create() whose Mount() succeeded. One exchange
+  // decides who deletes the graph (issue #1359): here when the host's patcher
+  // is already gone, else the host when it destroys the patcher.
+  if (patcher != nullptr && patcher->ReleaseFromSound()) delete patcher;
 }
 
 ///
@@ -325,8 +322,10 @@ bool YSE::SOUND::implementationObject::create(PATCHER::patcherImplementation* pt
   // and breaking the #227 epoch-reclaim proof (use-after-free / heap
   // corruption). Refuse rather than let user API misuse become a crash. A null
   // impl (patcher never create()-d) is rejected here too, before the
-  // controlledBySound read that would otherwise dereference it.
-  if (ptr == nullptr || ptr->controlledBySound) {
+  // Mount() that would otherwise dereference it. Mount() checks and claims the
+  // patcher in one step (issue #1359), and nothing after it can fail, so a
+  // refused create() never holds a claim.
+  if (ptr == nullptr || !ptr->Mount()) {
     INTERNAL::LogImpl().emit(
         E_ERROR, "sound: patcher is already controlled by another sound (one patcher per sound)");
     return false;
@@ -341,7 +340,6 @@ bool YSE::SOUND::implementationObject::create(PATCHER::patcherImplementation* pt
   status_upd = SS_STOPPED;
 
   patcher = ptr;
-  patcher->controlledBySound = true;
   buffer = &patcher->output;
   return true;
 }
@@ -379,9 +377,18 @@ void YSE::SOUND::implementationObject::setup() {
       // caller that destroys the sound and then the source at once is never
       // read here (issue #1340). The impl is not rendered yet, so the claim
       // fails only once ~sound() has released the source.
+      //
+      // A failed claim does not make the impl deletable (issue #1364): the
+      // release is the first step of removeInterface(), which then still reads
+      // post_dsp and stores `head`. Parking OBJECT_DELETE_PENDING here let the
+      // next update() promote the impl and the delete job free it while
+      // ~sound() was inside those steps. Hand it back to OBJECT_CREATED
+      // instead: the next setup job claims it again, and the head check above,
+      // the only setup-failure exit for a destroyed interface, retires it once
+      // removeInterface() has returned.
       const bool dspSource = playerType == PT_DSP;
       if (dspSource && !beginSourceRead()) {
-        objectStatus = OBJECT_DELETE_PENDING;
+        objectStatus = OBJECT_CREATED;
         return;
       }
       resize();
@@ -705,6 +712,17 @@ void YSE::SOUND::implementationObject::update() {
 }
 
 Bool YSE::SOUND::implementationObject::dsp() {
+  const Bool rendered = dspFunc_render();
+  // A patcher sound renders its patcher exactly when this block returns true.
+  // Any other way out (stopped, paused, virtual, faded out, being deleted)
+  // ends the patcher's render run (issue #1414), so a live SetParams lands at
+  // once while the sound is silent instead of waiting for it to play again.
+  // A no-op from the second such block on.
+  if (!rendered && playerType == PT_PATCHER && patcher != nullptr) patcher->EndRun();
+  return rendered;
+}
+
+Bool YSE::SOUND::implementationObject::dspFunc_render() {
   if (objectStatus == OBJECT_DELETE) return false;
   ///////////////////////////////////////////
   // handle play status

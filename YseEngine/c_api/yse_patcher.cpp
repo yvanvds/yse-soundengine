@@ -264,12 +264,14 @@ namespace {
     std::string doc;
     std::string range;
     YseOutType type;
+    bool link; // a link outlet (issue #1410): reports BUFFER, carries no samples
   };
   struct ParamMeta {
     std::string name;
     std::string defaultValue;
     std::string doc;
     std::string range;
+    bool variadic;
   };
   struct TypeMeta {
     std::string name;
@@ -456,6 +458,7 @@ namespace {
           auto* port = obj->GetOutlet(i);
           OutletMeta om;
           om.type = static_cast<YseOutType>(obj->GetOutputType(static_cast<unsigned int>(i)));
+          om.link = port != nullptr && port->IsLink();
           if (port) {
             om.label = port->GetDocLabel();
             om.doc = port->GetDocDescription();
@@ -472,6 +475,7 @@ namespace {
           pm.defaultValue = pd.defaultValue;
           pm.doc = pd.doc;
           pm.range = pd.range;
+          pm.variadic = pd.variadic;
           tm.params.push_back(std::move(pm));
         }
 
@@ -646,6 +650,21 @@ YSE_C_API YseStatus yse_patcher_init(YsePatcher* p, int main_outputs) {
   });
 }
 
+YSE_C_API int yse_patcher_is_mounted(const YsePatcher* p) {
+  if (!p) return 0;
+  return reinterpret_cast<const YsePatcherImpl*>(p)->cpp.IsMounted() ? 1 : 0;
+}
+
+YSE_C_API unsigned int yse_patcher_file_requests_in_flight(const YsePatcher* p) {
+  if (!p) return 0;
+  return reinterpret_cast<const YsePatcherImpl*>(p)->cpp.FileRequestsInFlight();
+}
+
+YSE_C_API unsigned long long yse_patcher_file_requests_dropped(const YsePatcher* p) {
+  if (!p) return 0;
+  return reinterpret_cast<const YsePatcherImpl*>(p)->cpp.FileRequestsDropped();
+}
+
 // The engine's name() refuses rather than throws (issue #921) — it logs and
 // keeps the old name — so a refusal is read back off name() afterwards instead
 // of re-checking the length here, which would restate the engine's rule in a
@@ -706,6 +725,15 @@ YSE_C_API void yse_patcher_connect(YsePatcher* p, YsePHandle* from, int outlet, 
                     [&] { to_cpp(p)->Connect(to_cpp(from), outlet, to_cpp(to), inlet); });
 }
 
+YSE_C_API YsePatcherConnectResult yse_patcher_connect_ex(YsePatcher* p, YsePHandle* from,
+                                                         int outlet, YsePHandle* to, int inlet) {
+  if (!p || !from || !to) return YSE_CONNECT_INVALID_HANDLE;
+  return yse_c::guard("yse_patcher_connect_ex", YSE_CONNECT_ERROR, [&] {
+    return static_cast<YsePatcherConnectResult>(
+        to_cpp(p)->Connect(to_cpp(from), outlet, to_cpp(to), inlet));
+  });
+}
+
 YSE_C_API void yse_patcher_disconnect(YsePatcher* p, YsePHandle* from, int outlet, YsePHandle* to,
                                       int inlet) {
   if (!p || !from || !to) return;
@@ -759,6 +787,12 @@ YSE_C_API size_t yse_patcher_dump_json(YsePatcher* p, char* buf, size_t cap) {
 }
 
 YSE_C_API YseStatus yse_patcher_parse_json(YsePatcher* p, const char* content) {
+  return yse_patcher_parse_json_ex(p, content, nullptr);
+}
+
+YSE_C_API YseStatus yse_patcher_parse_json_ex(YsePatcher* p, const char* content,
+                                              unsigned int* dropped_cords) {
+  if (dropped_cords) *dropped_cords = 0;
   if (!p) {
     yse_c::set_last_error("yse_patcher_parse_json: patcher handle is NULL");
     return YSE_ERR_INVALID_HANDLE;
@@ -776,7 +810,8 @@ YSE_C_API YseStatus yse_patcher_parse_json(YsePatcher* p, const char* content) {
   // the engine's parser; the barrier turns that into YSE_ERR_EXCEPTION with
   // the parser's message.
   return yse_c::guard("yse_patcher_parse_json", YSE_ERR_EXCEPTION, [&] {
-    to_cpp(p)->ParseJSON(content);
+    const unsigned int dropped = to_cpp(p)->ParseJSON(content);
+    if (dropped_cords) *dropped_cords = dropped;
     return YSE_OK;
   });
 }
@@ -880,6 +915,39 @@ YSE_C_API int yse_phandle_gui_value_is_settable(YsePHandle* h) {
   if (!h) return 0;
   return to_cpp(h)->GuiValueIsSettable() ? 1 : 0;
 }
+// One object's saved state (issue #1350). Not guard_string: its failure answer
+// is 0, which here is a real answer — "nothing saved" — so every failure, a
+// busy store or a throw, comes back as YSE_PHANDLE_STATE_UNREADABLE instead.
+YSE_C_API size_t yse_phandle_get_state(YsePHandle* h, char* buf, size_t cap) {
+  if (buf && cap > 0) buf[0] = '\0';
+  if (!h) return 0;
+  return yse_c::guard("yse_phandle_get_state", YSE_PHANDLE_STATE_UNREADABLE, [&] {
+    std::string state;
+    if (!to_cpp(h)->GetState(state)) {
+      yse_c::set_last_error("yse_phandle_get_state: the object stayed busy through every retry; "
+                            "try again");
+      return YSE_PHANDLE_STATE_UNREADABLE;
+    }
+    return copy_string(state, buf, cap);
+  });
+}
+YSE_C_API int yse_phandle_set_state(YsePHandle* h, const char* json) {
+  if (!h) {
+    yse_c::set_last_error("yse_phandle_set_state: handle is NULL");
+    return 0;
+  }
+  if (!json) {
+    yse_c::set_last_error("yse_phandle_set_state: json is NULL");
+    return 0;
+  }
+  return yse_c::guard("yse_phandle_set_state", 0, [&] {
+    if (!to_cpp(h)->SetState(json)) {
+      yse_c::set_last_error("yse_phandle_set_state: the object could not be rebuilt");
+      return 0;
+    }
+    return 1;
+  });
+}
 YSE_C_API size_t yse_phandle_get_gui_property(YsePHandle* h, const char* key, char* buf,
                                               size_t cap) {
   if (!h || !key) {
@@ -943,6 +1011,19 @@ YSE_C_API YseOutType yse_phandle_output_data_type(YsePHandle* h, unsigned int pi
   if (!h) return YSE_OUT_INVALID;
   return yse_c::guard("yse_phandle_output_data_type", YSE_OUT_INVALID,
                       [&] { return static_cast<YseOutType>(to_cpp(h)->OutputDataType(pin)); });
+}
+// Issue #1410. The inlet one resolves a subpatcher's pin like
+// yse_phandle_is_dsp_input, so it shares that barrier; the outlet one reads a
+// flag fixed at construction and is guarded for symmetry.
+YSE_C_API int yse_phandle_is_link_output(YsePHandle* h, unsigned int pin) {
+  if (!h) return 0;
+  return yse_c::guard("yse_phandle_is_link_output", 0,
+                      [&] { return to_cpp(h)->IsLinkOutput(pin) ? 1 : 0; });
+}
+YSE_C_API int yse_phandle_accepts_link_input(YsePHandle* h, unsigned int inlet) {
+  if (!h) return 0;
+  return yse_c::guard("yse_phandle_accepts_link_input", 0,
+                      [&] { return to_cpp(h)->AcceptsLinkInput(inlet) ? 1 : 0; });
 }
 // Object IDs are per-patcher and start at 0 (issue #730), so 0 is the first
 // object in every patch and cannot also mean "no object" — these two answer
@@ -1082,6 +1163,18 @@ YSE_C_API void yse_patcher_get_param_info(const char* type_name, int idx, const 
   if (range) *range = pm.range.c_str();
 }
 
+YSE_C_API int yse_patcher_get_param_variadic(const char* type_name, int idx) {
+  const TypeMeta* t = findType(type_name);
+  if (!t || idx < 0 || static_cast<size_t>(idx) >= t->params.size()) return 0;
+  return t->params[static_cast<size_t>(idx)].variadic ? 1 : 0;
+}
+
+YSE_C_API int yse_patcher_get_outlet_is_link(const char* type_name, int idx) {
+  const TypeMeta* t = findType(type_name);
+  if (!t || idx < 0 || static_cast<size_t>(idx) >= t->outlets.size()) return 0;
+  return t->outlets[static_cast<size_t>(idx)].link ? 1 : 0;
+}
+
 YSE_C_API char* yse_patcher_get_metadata_json(void) {
   // Mirrors tools/dump_patcher_metadata/main.cpp exactly so binding-side
   // consumers can swap between the file-on-disk snapshot and the in-memory
@@ -1112,6 +1205,7 @@ YSE_C_API char* yse_patcher_get_metadata_json(void) {
         if (in.accepts & YSE_IN_ACCEPTS_INT) accepts.push_back("INT");
         if (in.accepts & YSE_IN_ACCEPTS_BANG) accepts.push_back("BANG");
         if (in.accepts & YSE_IN_ACCEPTS_LIST) accepts.push_back("LIST");
+        if (in.accepts & YSE_IN_ACCEPTS_LINK) accepts.push_back("LINK");
         p["accepts"] = std::move(accepts);
         inlets.push_back(std::move(p));
       }
@@ -1126,6 +1220,7 @@ YSE_C_API char* yse_patcher_get_metadata_json(void) {
         p["doc"] = out.doc;
         p["range"] = out.range;
         p["type"] = outTypeName(out.type);
+        p["link"] = out.link;
         outlets.push_back(std::move(p));
       }
       entry["outlets"] = std::move(outlets);
@@ -1137,6 +1232,7 @@ YSE_C_API char* yse_patcher_get_metadata_json(void) {
         p["default"] = pm.defaultValue;
         p["doc"] = pm.doc;
         p["range"] = pm.range;
+        p["variadic"] = pm.variadic;
         params.push_back(std::move(p));
       }
       entry["params"] = std::move(params);

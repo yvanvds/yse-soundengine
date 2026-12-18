@@ -1,13 +1,16 @@
 #include "dPlaylist.h"
 #include "sfCues.h"
 #include <algorithm>
+#include <cctype>
 #include <cmath>
 #include <cstring>
+#include <iterator>
 #include <limits>
 #include <mutex>
 #include <string_view>
 #include <type_traits>
 #include <unordered_map>
+#include <utility>
 #include "../math/gExprEval.h"
 #include "../pListArgs.h"
 
@@ -35,9 +38,10 @@ namespace {
     UNSELECT,
     SETCLIP,
     RELEASE,
+    RESTORE, // a saved clip, through the host's resolver (issue #1392)
   };
   constexpr int TAG_BASE = 1158000;
-  constexpr int OP_COUNT = 8;
+  constexpr int OP_COUNT = 9;
 
   // Room for a notification or a content line: a name and a file of a path's
   // size each, and the numbers.
@@ -51,7 +55,7 @@ namespace {
   // or a task holds it. Control and background threads only (it locks).
   struct playlistTable {
     std::mutex mutex;
-    std::unordered_map<std::uint64_t, std::weak_ptr<filePlaylist>> lists;
+    std::unordered_map<std::uint64_t, std::weak_ptr<dPlaylist::state>> lists;
     std::uint64_t next = 1;
   };
 
@@ -63,7 +67,7 @@ namespace {
     return *instance;
   }
 
-  std::shared_ptr<filePlaylist> FindList(std::uint64_t id) {
+  std::shared_ptr<dPlaylist::state> FindList(std::uint64_t id) {
     playlistTable& t = Lists();
     const std::lock_guard<std::mutex> lock(t.mutex);
     auto it = t.lists.find(id);
@@ -109,7 +113,29 @@ namespace {
     return last;
   }
 
+  // A clip's name is one word in the GUI value and the lines that carry it
+  // (issue #1391): a restored name's whitespace becomes '_'.
+  std::string OneWord(std::string name) {
+    for (char& c : name)
+      if (std::isspace(static_cast<unsigned char>(c)) != 0) c = '_';
+    return name;
+  }
+
 } // namespace
+
+// What the object and its tasks share, found by id (issue #1405): the list,
+// and how far a load's restore has got, which a RESTORE task records under the
+// same lock as it places its clip, so a save that copies the list under that
+// lock knows exactly which saved clips the copy holds.
+struct dPlaylist::state {
+  explicit state(UInt channels) : list(channels) {}
+  filePlaylist list;
+  std::mutex restoreMutex;
+  // The saved clips before this one have settled: restored (placed or not),
+  // failed or refused. Raised by the RESTORE task under `restoreMutex`, and by
+  // the audio thread before it sends the next.
+  std::atomic<std::size_t> settled{0};
+};
 
 // The record a request becomes. Copied whole into a scheduler slot, so it
 // stays trivially copyable.
@@ -120,15 +146,30 @@ struct dPlaylist::plTask {
   std::uint8_t setting = 0;
   std::int32_t clip = 0;
   std::int32_t place = 0;
+  // RESTORE: the saved clip's index in `restoring` (issue #1405).
+  std::uint32_t entry = 0;
   float start = 0.f;
   float end = 0.f;
   float value = 0.f;
-  char name[fileScheduler::PATH_CAPACITY] = {}; // a file, as the patch gave it
+  // RESTORE: the saved selection, when `selected`, and settings (NaN: none).
+  std::uint8_t selected = 0;
+  float settings[filePlaylist::SETTINGS] = {};
+  // A file, as the patch gave it. RESTORE: then, after its '\0', the clip's
+  // name, when both fit.
+  char name[fileScheduler::PATH_CAPACITY] = {};
+};
+
+// A saved clip a load restores through the host's resolver (issue #1392): its
+// task, and its entry as saved, for a save made before it is restored.
+struct dPlaylist::restoreEntry {
+  plTask task;
+  nlohmann::json saved;
 };
 
 #define className dPlaylist
 
 CONSTRUCT_DSP() {
+  backlog = std::make_unique<fileBacklog<plTask>>();
   loop = 0;
   speed = 1.f;
   timeStretch = 0;
@@ -139,12 +180,13 @@ CONSTRUCT_DSP() {
   reportProgress = 0;
   line.reserve(LINE_CAPACITY);
 
-  list = std::make_shared<filePlaylist>(2);
+  shared = std::make_shared<state>(2);
+  list = &shared->list;
   {
     playlistTable& t = Lists();
     const std::lock_guard<std::mutex> lock(t.mutex);
     id = t.next++;
-    t.lists[id] = list;
+    t.lists[id] = shared;
   }
 
   // The outlets follow the channel count: built in ShapePorts.
@@ -264,29 +306,84 @@ PARM_PARSE() {
 
 // ─── requests ─────────────────────────────────────────────────────────────────
 
-bool dPlaylist::Submit(plTask& task, bool resolve) {
+// Only an appended file has a name, and it goes to the host's resolver first
+// (issue #1255).
+FILE_REQUEST dPlaylist::Offer(fileScheduler& io, plTask& task, FILE_POLICY policy) {
+  const int tag = TAG_BASE + static_cast<int>(task.op);
+  // Bounded by the record's capacity: an unterminated name reads as
+  // over-long, which the scheduler refuses.
+  const std::size_t length = strnlen(task.name, sizeof(task.name));
+  return length > 0 ? io.OfferPathTask(this, tag, PA_READ, task.name, length,
+                                       &dPlaylist::RunPathTask, &task, sizeof(task), policy)
+                    : io.OfferTask(this, tag, &dPlaylist::RunTask, &task, sizeof(task), policy);
+}
+
+bool dPlaylist::Submit(plTask& task, const std::string& text) {
+  return Submit(task, text.c_str(), text.size());
+}
+
+bool dPlaylist::Submit(plTask& task, const char* text, std::size_t textLength) {
   fileScheduler* io = FileIO();
   if (io == nullptr) {
     failed.fetch_add(1, std::memory_order_relaxed);
     return false;
   }
   task.id = id;
-  const int tag = TAG_BASE + static_cast<int>(task.op);
-  // A transport request waits for this one: counted before it can complete.
-  const bool counted = task.op != PL_OP::RELEASE;
-  if (counted) inFlight.fetch_add(1, std::memory_order_acq_rel);
-  // Bounded by the record's capacity: an unterminated name reads as
-  // over-long, which the scheduler refuses.
-  const std::size_t length = strnlen(task.name, sizeof(task.name));
-  const bool ok = resolve && length > 0
-                      ? io->RequestPathTask(this, tag, PA_READ, task.name, length,
-                                            &dPlaylist::RunPathTask, &task, sizeof(task))
-                      : io->RequestTask(this, tag, &dPlaylist::RunTask, &task, sizeof(task));
-  if (!ok) {
-    if (counted) inFlight.fetch_sub(1, std::memory_order_acq_rel);
-    failed.fetch_add(1, std::memory_order_relaxed);
+  // A transport request waits for this one, also while it waits for a slot:
+  // counted before it can complete.
+  inFlight.fetch_add(1, std::memory_order_acq_rel);
+  FILE_LOSS why = FILE_LOSS::REFUSED;
+  switch (backlog->Submit(*io, task,
+                          [&](plTask& t, FILE_POLICY policy) { return Offer(*io, t, policy); })) {
+  case fileBacklog<plTask>::SUBMIT::ARMED:
+  case fileBacklog<plTask>::SUBMIT::WAITING:
+    return true;
+  case fileBacklog<plTask>::SUBMIT::REFUSED:
+    break;
+  case fileBacklog<plTask>::SUBMIT::LOST:
+    why = FILE_LOSS::QUEUE_FULL;
+    break;
   }
-  return ok;
+  inFlight.fetch_sub(1, std::memory_order_acq_rel);
+  failed.fetch_add(1, std::memory_order_relaxed);
+  notice.Report("~playlist", nullptr, 0, text, textLength, why);
+  return false;
+}
+
+// RestoreState, then the audio thread as each restored clip lands: the saved
+// clips go to the host one at a time, so a long list never fills the
+// scheduler and its backlog. Each goes after the clips restored before it.
+// Sent before the one that landed is counted off `inFlight`, so a transport
+// message waits for the whole list. Returns whether one was sent.
+bool dPlaylist::ContinueRestore() {
+  while (restoreNext < restoring.size()) {
+    plTask task = restoring[restoreNext].task;
+    task.place = restorePlaced + 1;
+    task.entry = static_cast<std::uint32_t>(restoreNext);
+    // Every one before it has settled: one refused here is never placed, so
+    // a save leaves it out, as it leaves out one whose file failed.
+    shared->settled.store(restoreNext, std::memory_order_release);
+    ++restoreNext;
+    if (Submit(task, task.name, strnlen(task.name, sizeof(task.name)))) return true;
+  }
+  shared->settled.store(restoreNext, std::memory_order_release);
+  return false;
+}
+
+bool dPlaylist::SubmitRelease(plTask& task) {
+  fileScheduler* io = FileIO();
+  if (io == nullptr) {
+    failed.fetch_add(1, std::memory_order_relaxed);
+    return false;
+  }
+  task.id = id;
+  const FILE_REQUEST outcome = Offer(*io, task);
+  if (outcome == FILE_REQUEST::REFUSED) failed.fetch_add(1, std::memory_order_relaxed);
+  return outcome == FILE_REQUEST::ARMED;
+}
+
+std::size_t dPlaylist::Waiting() const {
+  return backlog->Waiting();
 }
 
 void dPlaylist::Post(int what, int clip) {
@@ -373,24 +470,24 @@ MESSAGES() {
     NextToken(text, length, argEnd, b, e);
     float place = 0.f;
     if (sfcues::Number(text, b, e, place) && place >= 1.f) task.place = static_cast<int>(place);
-    Submit(task, true);
+    Submit(task, message);
   } else if (Is(text, begin, end, "remove")) {
     if (count < 1) return;
     plTask task;
     task.op = PL_OP::REMOVE;
     task.clip = static_cast<int>(numbers[0]);
-    Submit(task, false);
+    Submit(task, message);
   } else if (Is(text, begin, end, "clear")) {
     plTask task;
     task.op = PL_OP::CLEAR;
-    Submit(task, false);
+    Submit(task, message);
   } else if (Is(text, begin, end, "move")) {
     if (count < 2) return;
     plTask task;
     task.op = PL_OP::MOVE;
     task.clip = static_cast<int>(numbers[0]);
     task.place = static_cast<int>(numbers[1]);
-    Submit(task, false);
+    Submit(task, message);
   } else if (Is(text, begin, end, "selection") || Is(text, begin, end, "selectionms")) {
     if (count < 1) return;
     plTask task;
@@ -405,7 +502,7 @@ MESSAGES() {
       task.start = count == 3 ? numbers[1] : numbers[0];
       task.end = count == 3 ? numbers[2] : numbers[1];
     }
-    Submit(task, false);
+    Submit(task, message);
   } else if (Is(text, begin, end, "setclip")) {
     if (count < 1) return;
     std::size_t clipBegin = 0;
@@ -435,7 +532,7 @@ MESSAGES() {
       }
       task.value = v;
     }
-    Submit(task, false);
+    Submit(task, message);
   } else if (Is(text, begin, end, "next")) {
     Post(REQUEST_NEXT);
   } else if (Is(text, begin, end, "pause")) {
@@ -469,6 +566,22 @@ MESSAGES() {
 // ─── the block ────────────────────────────────────────────────────────────────
 
 CALC() {
+  // The block poll (WantsBlockPoll), after the file results have freed their
+  // slots: move the waiting messages on (issue #1377), the queue's one
+  // consumer. The render is told T_DSP.
+  if (thread == YSE::T_GUI) {
+    fileScheduler* io = FileIO();
+    if (io == nullptr || backlog->Waiting() == 0) return;
+    backlog->Drain([&](plTask& t, FILE_POLICY policy) { return Offer(*io, t, policy); },
+                   [&](plTask& t) {
+                     if (t.op == PL_OP::RESTORE) (void)ContinueRestore();
+                     inFlight.fetch_sub(1, std::memory_order_acq_rel);
+                     failed.fetch_add(1, std::memory_order_relaxed);
+                     notice.Report("~playlist", nullptr, 0, nullptr, 0, FILE_LOSS::REFUSED);
+                   });
+    return;
+  }
+
   filePlaylist& p = *list;
   p.loop(loop.load() != 0)
       .speed(speed.load())
@@ -522,7 +635,7 @@ CALC() {
   if (p.releasePending() && !releaseQueued.exchange(true, std::memory_order_acq_rel)) {
     plTask task;
     task.op = PL_OP::RELEASE;
-    if (!Submit(task, false)) releaseQueued.store(false, std::memory_order_release);
+    if (!SubmitRelease(task)) releaseQueued.store(false, std::memory_order_release);
   }
 }
 
@@ -599,6 +712,15 @@ void dPlaylist::DeliverFileResult(const fileResult& result, YSE::THREAD thread) 
     releaseQueued.store(false, std::memory_order_release);
     return;
   }
+  if (static_cast<PL_OP>(op) == PL_OP::RESTORE) {
+    // The task left the clip's number in its record: 0 when it placed none.
+    plTask done;
+    if (result.bytes != nullptr && result.byteCount == sizeof(done)) {
+      std::memcpy(&done, result.bytes, sizeof(done));
+      if (done.clip != 0) restorePlaced++;
+    }
+    (void)ContinueRestore();
+  }
   inFlight.fetch_sub(1, std::memory_order_acq_rel);
   if (!result.ok) failed.fetch_add(1, std::memory_order_relaxed);
 }
@@ -618,15 +740,42 @@ bool dPlaylist::RunPathTask(char* args, std::size_t argBytes, const char* path) 
   task.name[sizeof(task.name) - 1] = '\0';
 
   // By id, not through the object: it may have been deleted since.
-  std::shared_ptr<filePlaylist> found = FindList(task.id);
-  if (found == nullptr) return false;
+  const std::shared_ptr<state> shared = FindList(task.id);
+  if (shared == nullptr) return false;
+  filePlaylist* found = &shared->list;
 
   switch (task.op) {
   case PL_OP::APPEND: {
     // The host resolver's answer, or the name as the patch gave it; the clip
     // is called by the last part of the name the patch gave.
     const std::string file = path != nullptr ? std::string(path) : std::string(task.name);
-    return found->append(file, task.place, LastPart(task.name)) != 0;
+    // The name the patch gave is kept, for saving (issue #1392).
+    return found->append(file, task.place, LastPart(task.name), task.name) != 0;
+  }
+  case PL_OP::RESTORE: {
+    // The clip, its selection and settings, and the mark that this saved
+    // clip has settled, as one step for a save (issue #1405). A save made
+    // meanwhile waits for this file to load.
+    const std::lock_guard<std::mutex> settling(shared->restoreMutex);
+    shared->settled.store(task.entry + std::size_t{1}, std::memory_order_release);
+    const std::string file = path != nullptr ? std::string(path) : std::string(task.name);
+    const std::size_t sourceLength = strnlen(task.name, sizeof(task.name));
+    // The clip's name after the file's '\0', terminated by the record's last
+    // byte (above); none when the file fills the record.
+    const char* label = sourceLength + 1 < sizeof(task.name) ? task.name + sourceLength + 1 : "";
+    const Int n = found->append(file, task.place,
+                                *label != '\0' ? std::string(label) : OneWord(LastPart(task.name)),
+                                task.name);
+    if (n == 0) return false;
+    // A selection that no longer fits fails the request; the clip stays.
+    const bool ok = task.selected == 0 || found->selectionMs(n, task.start, task.end);
+    for (int k = 0; k < filePlaylist::SETTINGS; ++k)
+      if (!std::isnan(task.settings[k]))
+        found->setting(n, static_cast<filePlaylist::SETTING>(k), task.settings[k]);
+    // The clip's number, for DeliverFileResult to place the next one after.
+    task.clip = static_cast<std::int32_t>(n);
+    std::memcpy(args, &task, sizeof(task));
+    return ok;
   }
   case PL_OP::REMOVE:
     return found->remove(task.clip);
@@ -651,36 +800,67 @@ bool dPlaylist::RunPathTask(char* args, std::size_t argBytes, const char* path) 
 
 // ─── the GUI value ────────────────────────────────────────────────────────────
 
-// Host thread: one read of the list, under its own lock only.
-std::vector<std::string> dPlaylist::Cells() const {
-  std::vector<std::string> cells;
+namespace {
+
+  // Clip cell `field` (0 to CLIP_CELLS - 1) of `c`.
+  void AppendClipCell(std::string& out, const filePlaylist::clip& c, unsigned int field) {
+    switch (field) {
+    case 0:
+      out.append(c.name);
+      break;
+    case 1:
+      AppendNumber(out, c.lengthMs);
+      break;
+    case 2:
+      AppendNumber(out, c.startMs);
+      break;
+    default:
+      AppendNumber(out, c.endMs);
+      break;
+    }
+  }
+
+  // Head cell `index` (below HEAD_CELLS): the serial and the clip count as
+  // given, the playhead from the atomics.
+  void AppendHeadCell(std::string& out, const filePlaylist& list, unsigned int index,
+                      std::uint64_t serial, std::size_t clips) {
+    switch (index) {
+    case 0:
+      out.append(std::to_string(serial));
+      break;
+    case 1:
+      out.append(std::to_string(clips));
+      break;
+    case 2:
+      AppendInt(out, list.playing());
+      break;
+    case 3:
+      out.push_back(list.paused() ? '1' : '0');
+      break;
+    default:
+      AppendNumber(out, list.where());
+      break;
+    }
+  }
+
+} // namespace
+
+// Host thread: one copy of the list, under its own lock only, so the clips
+// are one state of it. The serial is read first: it may be older than the
+// clips, never newer, so a host that redraws on a new serial misses no edit.
+std::string dPlaylist::GetGuiValue() {
   const std::uint64_t serial = list->version();
   const std::vector<filePlaylist::clip> clips = list->clips();
-  auto number = [](float v) {
-    std::string s;
-    AppendNumber(s, v);
-    return s;
-  };
-  cells.reserve(HEAD_CELLS + CLIP_CELLS * clips.size());
-  cells.push_back(std::to_string(serial));
-  cells.push_back(std::to_string(clips.size()));
-  cells.push_back(std::to_string(list->playing()));
-  cells.push_back(list->paused() ? "1" : "0");
-  cells.push_back(number(list->where()));
-  for (const filePlaylist::clip& c : clips) {
-    cells.push_back(c.name);
-    cells.push_back(number(c.lengthMs));
-    cells.push_back(number(c.startMs));
-    cells.push_back(number(c.endMs));
-  }
-  return cells;
-}
-
-std::string dPlaylist::GetGuiValue() {
   std::string out;
-  for (const std::string& cell : Cells()) {
-    if (!out.empty()) out.push_back(' ');
-    out.append(cell);
+  for (unsigned int i = 0; i < HEAD_CELLS; ++i) {
+    if (i > 0) out.push_back(' ');
+    AppendHeadCell(out, *list, i, serial, clips.size());
+  }
+  for (const filePlaylist::clip& c : clips) {
+    for (unsigned int field = 0; field < CLIP_CELLS; ++field) {
+      out.push_back(' ');
+      AppendClipCell(out, c, field);
+    }
   }
   return out;
 }
@@ -689,19 +869,44 @@ unsigned int dPlaylist::GetGuiValueCount() const {
   return HEAD_CELLS + CLIP_CELLS * list->count();
 }
 
+// Host thread: one cell, copying at most the one clip it is in (issue
+// #1391). The cells are read one call at a time, so they can mix two states
+// of the list, as the GUI value protocol allows; a cell past the clips the
+// list holds now is "".
 std::string dPlaylist::GetGuiValueAt(unsigned int index) {
-  const std::vector<std::string> cells = Cells();
-  return index < cells.size() ? cells[index] : std::string();
+  std::string out;
+  if (index < HEAD_CELLS) {
+    AppendHeadCell(out, *list, index, index == 0 ? list->version() : 0,
+                   index == 1 ? list->count() : 0);
+    return out;
+  }
+  const unsigned int cell = index - HEAD_CELLS;
+  filePlaylist::clip c;
+  if (list->clipCopy(static_cast<Int>(cell / CLIP_CELLS) + 1, c))
+    AppendClipCell(out, c, cell % CLIP_CELLS);
+  return out;
 }
 
 // ─── saving ───────────────────────────────────────────────────────────────────
 
 // Control thread, under DumpJSON. Nothing for an empty list, so a new object
-// dumps as it always did.
+// dumps as it always did. A clip keeps the name the patch gave its file, not
+// the path the host's resolver answered, so a moved project finds it again
+// (issue #1392).
 bool dPlaylist::DumpState(nlohmann::json::value_type& json) {
-  for (const filePlaylist::clip& c : list->clips()) {
+  // The list and the restore's progress as one state (issue #1405): a saved
+  // clip has settled exactly when the copy holds what its task placed, whatever
+  // messages have edited the list since.
+  std::vector<filePlaylist::clip> clips;
+  std::size_t from = 0;
+  {
+    const std::lock_guard<std::mutex> lock(shared->restoreMutex);
+    clips = list->clips();
+    from = shared->settled.load(std::memory_order_acquire);
+  }
+  for (const filePlaylist::clip& c : clips) {
     nlohmann::json entry;
-    entry["file"] = c.file;
+    entry["file"] = c.source;
     entry["name"] = c.name;
     if (c.selected) {
       entry["start"] = c.startMs;
@@ -711,31 +916,72 @@ bool dPlaylist::DumpState(nlohmann::json::value_type& json) {
       if (!std::isnan(c.settings[k])) entry[std::string(SETTING_NAMES[k])] = c.settings[k];
     json["clips"].push_back(entry);
   }
+  // The saved clips a load has not restored yet, as they were saved, so a
+  // save before the host has answered keeps them (issue #1392).
+  for (std::size_t k = from; k < restoring.size(); ++k)
+    json["clips"].push_back(restoring[k].saved);
   return true;
 }
 
 // Control thread, on a fresh object the audio thread cannot see yet, after
-// SetParent and PARM_PARSE. The files are opened here and now.
+// SetParent and PARM_PARSE. Without the host's path resolver the files are
+// opened here and now. With one, each saved file goes to it as `append`'s
+// does (issue #1392), one clip at a time (ContinueRestore).
 void dPlaylist::RestoreState(const nlohmann::json::value_type& json) {
   const auto stored = json.find("clips");
   if (stored == json.end() || !stored->is_array()) return;
+  fileScheduler* io = FileIO();
+  const bool resolve = io != nullptr && io->HasResolver();
   for (const auto& entry : *stored) {
     if (!entry.is_object()) continue;
-    const Int n =
-        list->append(entry.value("file", std::string()), 0, entry.value("name", std::string()));
+    const std::string file = entry.value("file", std::string());
+    std::string name = entry.value("name", std::string());
+    if (name.empty()) name = LastPart(file.c_str());
+    name = OneWord(std::move(name));
+    const bool selected = entry.find("start") != entry.end();
+    const float start = entry.value("start", 0.f);
+    const float end = entry.value("end", 0.f);
+    float settings[filePlaylist::SETTINGS];
+    for (int k = 0; k < filePlaylist::SETTINGS; ++k) {
+      const auto v = entry.find(std::string(SETTING_NAMES[k]));
+      settings[k] = v != entry.end() && v->is_number() ? v->get<float>()
+                                                       : std::numeric_limits<float>::quiet_NaN();
+    }
+
+    if (resolve) {
+      restoreEntry r;
+      plTask& task = r.task;
+      if (file.empty() || file.size() >= sizeof(task.name)) {
+        failed.fetch_add(1, std::memory_order_relaxed);
+        continue;
+      }
+      task.op = PL_OP::RESTORE;
+      std::memcpy(task.name, file.c_str(), file.size() + 1);
+      // The name after the file's '\0', when it fits; the task falls back to
+      // the file's last part.
+      if (file.size() + 1 + name.size() < sizeof(task.name))
+        std::memcpy(task.name + file.size() + 1, name.c_str(), name.size() + 1);
+      task.selected = selected ? 1 : 0;
+      task.start = start;
+      task.end = end;
+      std::copy(std::begin(settings), std::end(settings), std::begin(task.settings));
+      r.saved = entry;
+      restoring.push_back(std::move(r));
+      continue;
+    }
+
+    const Int n = list->append(file, 0, name);
     if (n == 0) {
       failed.fetch_add(1, std::memory_order_relaxed);
       continue;
     }
-    if (entry.find("start") != entry.end() &&
-        !list->selectionMs(n, entry.value("start", 0.f), entry.value("end", 0.f)))
+    if (selected && !list->selectionMs(n, start, end))
       failed.fetch_add(1, std::memory_order_relaxed);
-    for (int k = 0; k < filePlaylist::SETTINGS; ++k) {
-      const auto v = entry.find(std::string(SETTING_NAMES[k]));
-      if (v != entry.end() && v->is_number())
-        list->setting(n, static_cast<filePlaylist::SETTING>(k), v->get<float>());
-    }
+    for (int k = 0; k < filePlaylist::SETTINGS; ++k)
+      if (!std::isnan(settings[k]))
+        list->setting(n, static_cast<filePlaylist::SETTING>(k), settings[k]);
   }
+  if (!restoring.empty()) (void)ContinueRestore();
 }
 
 #undef className

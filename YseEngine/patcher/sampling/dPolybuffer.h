@@ -7,6 +7,7 @@
 #include <string>
 #include <vector>
 #include "../pObject.h"
+#include "../io/fileBacklog.h"
 #include "../io/fileScheduler.h"
 #include "../../dsp/sampling/sampleBufferSet.hpp"
 #include "bufferMessage.h"
@@ -58,6 +59,14 @@ namespace YSE {
      *  (``Dropped()``). An answer is at most ``REPLY_CAPACITY`` bytes: the
      *  lines past it are left out and counted (``Truncated()``).
      *
+     *  A message that finds every scheduler slot taken waits in the object,
+     *  as ``~buffer``'s do (issues #1374, #1377): up to
+     *  ``FILE_BACKLOG_CAPACITY``, in the order sent, moved on by the block
+     *  poll. Only one past those is lost: counted in ``Dropped()`` and the
+     *  scheduler's ``Dropped()``, and logged, one line per log drain. The
+     *  embedded files a patch restores through the resolver wait the same
+     *  way.
+     *
      *  ### embed
      *
      *  With ``embed`` 1 the patch saves the buffers: the file each was read
@@ -75,7 +84,7 @@ namespace YSE {
      */
     PATCHER_CLASS(dPolybuffer, YSE::OBJ::D_POLYBUFFER)
     _DO_MESSAGES
-    _NO_CALCULATE
+    _DO_CALCULATE
 
     _PARM_CLEAR
     _PARM_PARSE
@@ -105,10 +114,20 @@ namespace YSE {
       return failed.load(std::memory_order_relaxed);
     }
 
-    /** @brief Messages dropped because another was being handled, or
-     *         refused by a full scheduler. */
+    /** @brief Messages dropped because another was being handled, refused
+     *         by the scheduler, or past a full wait queue (issue #1377). */
     std::uint64_t Dropped() const {
       return dropped.load(std::memory_order_relaxed);
+    }
+
+    /** @brief Messages waiting for a scheduler slot (issue #1377). Any
+     *         thread; tests. */
+    std::size_t Waiting() const;
+
+    /** @brief Yes: the poll moves waiting messages into the slots the file
+     *         results have freed (issue #1377). */
+    bool WantsBlockPoll() const override {
+      return true;
     }
 
     /** @brief Answers that did not fit in ``REPLY_CAPACITY``. */
@@ -118,13 +137,22 @@ namespace YSE {
 
   private:
     struct polyTask;
+    // A message waiting for a slot: polyTask's head without the reply.
+    struct waitingTask;
 
     // Control thread: the set the name argument names.
     void Bind();
 
-    // Hand `task` to the scheduler; `path` (may be null) goes to the host's
-    // resolver first. Any thread, no allocation.
-    bool Submit(polyTask& task, int tag, const char* path, PATH_ACCESS access);
+    // Hand `task` to the scheduler, or queue it behind the messages already
+    // waiting (issue #1377); the path in its text goes to the host's
+    // resolver first when `path`. `text` names it in a loss's log line.
+    // False when it is lost. Any thread, no allocation.
+    bool Submit(polyTask& task, int tag, bool path, PATH_ACCESS access, const char* text,
+                std::size_t textLength);
+    // One offer: `waiting` copied into `slot`, the record the scheduler
+    // copies. Any thread, no allocation.
+    FILE_REQUEST Offer(fileScheduler& io, polyTask& slot, const waitingTask& waiting,
+                       FILE_POLICY policy = FILE_POLICY::CURRENT);
     // Send the next embedded file to load through the resolver; false when
     // none is left.
     bool ContinueRestore();
@@ -143,6 +171,12 @@ namespace YSE {
     // The record the message handlers fill, under `busy`.
     std::unique_ptr<polyTask> request;
     std::atomic<bool> busy{false};
+
+    // Messages that found every slot taken (issue #1377), and the record the
+    // block poll offers them through, its alone.
+    std::unique_ptr<fileBacklog<waitingTask>> backlog;
+    std::unique_ptr<polyTask> drainRequest;
+    fileLossNotice notice;
 
     // An embedded patch's files waiting for the resolver, loaded one at a
     // time: filled by RestoreState before the object is published, then read

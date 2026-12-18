@@ -4,9 +4,9 @@
 //
 // Four groups: the edits in closed form, the registry's naming and lifetime
 // rules, the reader's promise that a pinned view stays readable while the
-// buffer changes underneath it, and the writer's in-place writes (#1144). The
-// reader and writer stress cases hammer that from several threads so ASan /
-// TSan can see a freed or racing storage.
+// buffer changes underneath it, and the writer's in-place writes (#1144) and
+// the count of them (#1369). The reader and writer stress cases hammer that
+// from several threads so ASan / TSan can see a freed or racing storage.
 
 #include <doctest/doctest.h>
 #include <atomic>
@@ -16,6 +16,7 @@
 #include <string>
 #include <system_error>
 #include <thread>
+#include <utility>
 #include <vector>
 #include "dsp/sampling/sampleBuffer.hpp"
 #include "headers/constants.hpp"
@@ -808,6 +809,76 @@ TEST_SUITE("dsp") {
     CHECK(Channel(*b, 0).back() == WRITTEN);
     b->collect();
     CHECK(b->retiredCount() == 0);
+  }
+
+  // ─── the write counter (issue #1369) ──────────────────────────────────────
+
+  TEST_CASE("sampleBuffer: writes counts each view that wrote, once, when it goes (#1369)") {
+    auto b = sampleBuffer::create(2, 8);
+    CHECK(b->writes() == 0);
+    sampleBufferWriter writer(b);
+    {
+      sampleWriteView w = writer.pin();
+      CHECK(w.set(0, 1, 0.5f));
+      CHECK(w.set(1, 2, 0.25f));
+      const float values[4] = {1.f, 2.f, 3.f, 4.f};
+      CHECK(w.write(0, 4, values, 4) == 4);
+      CHECK(b->writes() == 0); // counted when the view goes, not per sample
+    }
+    CHECK(b->writes() == 1);
+    { CHECK(writer.pin().set(0, 0, 1.f)); }
+    CHECK(b->writes() == 2);
+    // A view moved from counts nothing; the one it moved into counts once.
+    {
+      sampleWriteView w = writer.pin();
+      CHECK(w.set(0, 0, 2.f));
+      const sampleWriteView moved(std::move(w));
+    }
+    CHECK(b->writes() == 3);
+    // A write is not a change, and info reports the count beside version.
+    CHECK(b->version() == 0);
+    CHECK(b->info().writes == 3);
+  }
+
+  TEST_CASE("sampleBuffer: writes stays put while nothing writes (#1369)") {
+    auto b = sampleBuffer::create(1, 4);
+    sampleBufferWriter writer(b);
+    sampleBufferReader reader(b);
+    float out[4] = {};
+    const float values[2] = {1.f, 2.f};
+    {
+      // Pinned and read, and every write outside the buffer: nothing stored.
+      sampleWriteView w = writer.pin();
+      CHECK(w.at(0, 0) == 0.f);
+      CHECK(w.read(0, 0, out, 4) == 4);
+      CHECK_FALSE(w.set(0, 4, 1.f));
+      CHECK_FALSE(w.set(1, 0, 1.f));
+      CHECK(w.write(0, 4, values, 2) == 0);
+      CHECK(w.write(1, 0, values, 2) == 0);
+      CHECK(w.write(0, 0, nullptr, 2) == 0);
+    }
+    { const sampleView r = reader.pin(); }
+    CHECK(b->writes() == 0);
+    // A change counts in version, not in writes.
+    b->fill(0.5f);
+    b->setSize(8);
+    CHECK(b->version() == 2);
+    CHECK(b->writes() == 0);
+  }
+
+  TEST_CASE("sampleBuffer: counting a write allocates nothing (#1369)") {
+    auto b = sampleBuffer::create(1, 64);
+    sampleBufferWriter writer(b);
+    const float block[64] = {};
+    {
+      TestHelpers::ProbeScope probe;
+      for (int k = 0; k < 4; ++k) {
+        sampleWriteView w = writer.pin();
+        w.write(0, 0, block, 64);
+      }
+      CHECK(TestHelpers::g_alloc_count.load() == 0);
+    }
+    CHECK(b->writes() == 4);
   }
 
 } // TEST_SUITE

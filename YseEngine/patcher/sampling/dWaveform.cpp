@@ -132,6 +132,7 @@ CONSTRUCT_DSP() {
     cell.store(0.f, std::memory_order_relaxed);
   mouseText.reserve(TEXT_CAPACITY);
   linkText.reserve(TEXT_CAPACITY);
+  backlog = std::make_unique<fileBacklog<editTask>>();
 
   // in 0-3: display start, display length, selection start, selection end
   for (int i = 0; i < 4; ++i) {
@@ -236,6 +237,8 @@ CONSTRUCT_DSP() {
   // The GUI value of an object made without arguments, which never parses.
   Publish();
 }
+
+dWaveform::~dWaveform() = default;
 
 void dWaveform::SetParent(pObject* newParent) {
   pObject::SetParent(newParent);
@@ -502,20 +505,20 @@ void dWaveform::Message(const std::string& text, YSE::THREAD thread) {
       task.op = EDIT_OP::CROP;
       task.a = static_cast<float>(lo);
       task.b = static_cast<float>(hi);
-      if (!Submit(task)) return none;
+      if (!Submit(task, text)) return none;
       return fn.reset();
     } else if (word == "normalize") {
       editTask task;
       task.op = EDIT_OP::NORMALIZE;
       task.a = hasA ? a : 1.f;
-      Submit(task);
+      Submit(task, text);
     } else if (word == "replacebuffercontents") {
       editTask task;
       if (arg.empty() || arg.size() >= sizeof(task.text)) return none;
       std::memcpy(task.text, arg.data(), arg.size());
       task.text[arg.size()] = '\0';
       task.op = EDIT_OP::REPLACE;
-      if (!Submit(task)) return none;
+      if (!Submit(task, text)) return none;
       return fn.reset();
     }
     return none;
@@ -524,16 +527,53 @@ void dWaveform::Message(const std::string& text, YSE::THREAD thread) {
 
 // ─── edits, in the background ─────────────────────────────────────────────────
 
-bool dWaveform::Submit(editTask& task) {
+FILE_REQUEST dWaveform::Offer(fileScheduler& io, editTask& task, FILE_POLICY policy) {
+  if (task.op == EDIT_OP::REPLACE) {
+    return io.OfferPathTask(this, 0, PA_READ, task.text, strnlen(task.text, sizeof(task.text)),
+                            &dWaveform::RunPathTask, &task, sizeof(task), policy);
+  }
+  return io.OfferTask(this, 0, &dWaveform::RunTask, &task, sizeof(task), policy);
+}
+
+bool dWaveform::Submit(editTask& task, const std::string& text) {
   fileScheduler* io = FileIO();
   const std::shared_ptr<DSP::sampleBuffer>& shown = binding.Current().buffer();
   if (io == nullptr || shown == nullptr) return false;
   task.id = shown->id();
-  if (task.op == EDIT_OP::REPLACE) {
-    return io->RequestPathTask(this, 0, PA_READ, task.text, strnlen(task.text, sizeof(task.text)),
-                               &dWaveform::RunPathTask, &task, sizeof(task));
+  FILE_LOSS why = FILE_LOSS::REFUSED;
+  switch (backlog->Submit(*io, task,
+                          [&](editTask& t, FILE_POLICY policy) { return Offer(*io, t, policy); })) {
+  case fileBacklog<editTask>::SUBMIT::ARMED:
+  case fileBacklog<editTask>::SUBMIT::WAITING:
+    return true;
+  case fileBacklog<editTask>::SUBMIT::REFUSED:
+    break;
+  case fileBacklog<editTask>::SUBMIT::LOST:
+    why = FILE_LOSS::QUEUE_FULL;
+    break;
   }
-  return io->RequestTask(this, 0, &dWaveform::RunTask, &task, sizeof(task));
+  editsDropped.fetch_add(1, std::memory_order_relaxed);
+  notice.Report("~waveform", bufferName.c_str(), bufferName.size(), text.c_str(), text.size(), why);
+  return false;
+}
+
+std::size_t dWaveform::Waiting() const {
+  return backlog->Waiting();
+}
+
+// The block poll (WantsBlockPoll), after the file results have freed their
+// slots: the one consumer of the wait queue (issue #1377). Takes no guard:
+// it touches neither the view nor the binding.
+CALC() {
+  if (thread != YSE::T_GUI || backlog->Waiting() == 0) return;
+  fileScheduler* io = FileIO();
+  if (io == nullptr) return;
+  backlog->Drain([&](editTask& t, FILE_POLICY policy) { return Offer(*io, t, policy); },
+                 [&](editTask&) {
+                   editsDropped.fetch_add(1, std::memory_order_relaxed);
+                   notice.Report("~waveform", bufferName.c_str(), bufferName.size(), nullptr, 0,
+                                 FILE_LOSS::REFUSED);
+                 });
 }
 
 bool dWaveform::RunTask(char* args, std::size_t argBytes) {

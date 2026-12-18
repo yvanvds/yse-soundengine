@@ -17,6 +17,7 @@ CONSTRUCT_DSP() {
   REG_FLOAT_IN(SetInputFloat);
   REG_INT_IN(SetInputInt);
   REG_BANG_IN(Reset);
+  REG_MESSAGE_WORDS_IN;
 
   // in 1: reset signal
   ADD_IN_1;

@@ -39,11 +39,18 @@ namespace YSE {
     // Per-parameter documentation entry. Populated via PARAM_DOC in object
     // constructors; the order is expected to match the Register() call order
     // for the corresponding object.
+    //
+    // `variadic` marks the parameter that takes every remaining word of the
+    // argument line (PARAM_DOC_REST, issue #1372): `.pack 0 0 0` hands all
+    // three words to `elements`. Only the last documented parameter can be
+    // variadic, and only when the last registered one is a LIST, since that
+    // is the only field Set() gives the surplus words to.
     struct ParamDoc {
       std::string name;
       std::string defaultValue;
       std::string doc;
       std::string range;
+      bool variadic = false;
     };
 
     class Parameters {
@@ -107,12 +114,17 @@ namespace YSE {
       // Documentation surface. SetDoc() appends a ParamDoc entry; call once
       // per ADD_PARAM in the same order. RT-cold: only called at construction.
       void SetDoc(const std::string& name, const std::string& defaultValue, const std::string& doc,
-                  const std::string& range);
+                  const std::string& range, bool variadic = false);
       const std::vector<ParamDoc>& GetDocs() const {
         return docs;
       }
       std::size_t Count() const {
         return parms.size();
+      }
+      // Whether the last registered parameter is a LIST, the one Set() hands
+      // every surplus word to (issue #1372).
+      bool LastIsList() const {
+        return !parms.empty() && parms.back().type == LIST;
       }
 
     private:

@@ -11,11 +11,12 @@ patcher::patcher() : pimpl(nullptr) {}
 patcher::~patcher() {
   if (pimpl != nullptr) {
     INTERNAL::LogImpl().emit(E_DEBUG, "Deleting Patcher.");
-    if (pimpl->controlledBySound) {
-      pimpl->head.store(nullptr);
-    } else {
-      delete pimpl;
-    }
+    // Before the release: once a mounted graph is handed over, the sound side
+    // may delete it at any moment.
+    pimpl->head.store(nullptr);
+    // One exchange decides who deletes the graph (issue #1359): here when no
+    // sound holds it, else the sound manager when it releases the sound.
+    if (pimpl->ReleaseFromHost()) delete pimpl;
   }
 }
 
@@ -36,9 +37,22 @@ void patcher::create(int mainOutputs) {
       pimpl->SetPathResolver(pendingResolver, pendingResolveTimeoutMs);
       pendingResolver = nullptr;
     }
+    // Inserts built before the graph existed render it once it does (issue
+    // #1409).
+    if (pendingInserts != 0) {
+      pimpl->AttachInserts(pendingInserts);
+      pendingInserts = 0;
+    }
   } else {
     INTERNAL::LogImpl().emit(E_ERROR, "Patcher could not be Created.");
   }
+}
+
+bool patcher::IsMounted() const {
+  // ~implementationObject's ReleaseFromSound() is its last touch of the
+  // patcher (soundImplementation.cpp), so an acquire load that reads false
+  // also sees everything the sound side did with the graph before it let go.
+  return pimpl != nullptr && pimpl->IsMounted();
 }
 
 patcher& patcher::name(const std::string& n) {
@@ -81,9 +95,9 @@ void patcher::Clear() {
   pimpl->Clear();
 }
 
-void patcher::Connect(pHandle* from, int outlet, pHandle* to, int inlet) {
-  if (pimpl == nullptr) return;
-  pimpl->Connect(from, outlet, to, inlet);
+YSE::CONNECT_RESULT patcher::Connect(pHandle* from, int outlet, pHandle* to, int inlet) {
+  if (pimpl == nullptr) return CR_NOT_INITIALIZED;
+  return pimpl->Connect(from, outlet, to, inlet);
 }
 
 void patcher::Disconnect(pHandle* from, int outlet, pHandle* to, int inlet) {
@@ -121,9 +135,9 @@ std::string patcher::DumpJSON() {
   return result;
 }
 
-void patcher::ParseJSON(const std::string& content) {
-  if (pimpl == nullptr) return;
-  pimpl->ParseJSON(content);
+unsigned int patcher::ParseJSON(const std::string& content) {
+  if (pimpl == nullptr) return 0;
+  return pimpl->ParseJSON(content);
 }
 
 unsigned int patcher::Objects() {
@@ -190,6 +204,19 @@ void patcher::SetPathResolver(pathResolver* resolver, unsigned int timeoutMs) {
     return;
   }
   pimpl->SetPathResolver(resolver, timeoutMs);
+}
+
+unsigned int patcher::FileRequestsInFlight() const {
+  if (pimpl == nullptr) return 0;
+  // The table is built once and lives as long as the patcher (EnsureFileIO).
+  const PATCHER::fileScheduler* io = pimpl->FileIO();
+  return io != nullptr ? static_cast<unsigned int>(io->InFlightCount()) : 0;
+}
+
+unsigned long long patcher::FileRequestsDropped() const {
+  if (pimpl == nullptr) return 0;
+  const PATCHER::fileScheduler* io = pimpl->FileIO();
+  return io != nullptr ? static_cast<unsigned long long>(io->Dropped()) : 0;
 }
 
 bool patcher::ResolveReply(unsigned int requestId, const char* path) {

@@ -23,6 +23,9 @@
 #include "../dsp/ramp.hpp"
 #include "../utils/lfQueue.hpp"
 
+// Test seam (issue #1364), defined in Tests/sound/test_sound_dsp_release.cpp.
+struct SoundRemoveInterfaceTester;
+
 namespace YSE {
   namespace CHANNEL {
     class voiceSlice;
@@ -356,6 +359,9 @@ namespace YSE {
       CHANNEL::voiceSlice* slice = nullptr;
 
       void dspFunc_parseIntent();
+      // The body of dsp(): true when the sound rendered this block, which for
+      // a patcher sound means its patcher's Calculate ran (issue #1414).
+      Bool dspFunc_render();
 
       // ── Caller-owned source and insert (issues #1337, #1340) ─────────────
       //
@@ -601,6 +607,9 @@ namespace YSE {
       friend class YSE::SOUND::managerObject;
       friend class YSE::CHANNEL::implementationObject;
       friend class YSE::CHANNEL::voiceSlice;
+      // Test-only: Tests/sound/test_sound_dsp_release.cpp stops removeInterface()
+      // between its two steps to pin setup()'s answer there (issue #1364).
+      friend struct ::SoundRemoveInterfaceTester;
     };
   } // namespace SOUND
 

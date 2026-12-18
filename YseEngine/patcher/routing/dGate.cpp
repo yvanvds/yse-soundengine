@@ -16,11 +16,11 @@ CONSTRUCT_DSP() {
                   "a ramp time to avoid clicks.");
   ADD_CATEGORY(pCategory::ROUTING);
   ADD_DSP_CLASS(DSP::signalSelector);
-  PARAM_DOC("arguments", "1 0",
-            "The number of outlets (1-128) and the outlet open at the start (0 closes them "
-            "all), with 'ramptime <ms>' and 'stepmode <0|1>' among them ('~gate 4 1 ramptime "
-            "10'). Later messages do not change what is saved.",
-            "a count, then an outlet, then the keywords");
+  PARAM_DOC_REST("arguments", "1 0",
+                 "The number of outlets (1-128) and the outlet open at the start (0 closes them "
+                 "all), with 'ramptime <ms>' and 'stepmode <0|1>' among them ('~gate 4 1 ramptime "
+                 "10'). Later messages do not change what is saved.",
+                 "a count, then an outlet, then the keywords");
 }
 
 void dGate::ShapePorts() {
@@ -38,6 +38,7 @@ void dGate::ShapePorts() {
   REG_FLOAT_IN(SetOpen);
   REG_INT_IN(SetOpenInt);
   REG_BANG_IN(SetNext);
+  REG_MESSAGE_WORDS_IN;
   INLET_DOC(0, "outlet",
             "The open outlet, from 1, as a number (truncated) or a signal read per sample; 0 or "
             "less closes every outlet, above the count opens the last. Unconnected, the last "

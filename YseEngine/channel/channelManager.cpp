@@ -202,6 +202,14 @@ Bool YSE::CHANNEL::managerObject::empty() {
   return toLoad.empty() && inUse.empty();
 }
 
+void YSE::CHANNEL::managerObject::clearMeters() {
+  // The master is not in inUse (see update()). Returns are, so they are
+  // cleared with the rest.
+  DEVICE::Manager().getMaster().clearMeters();
+  for (auto c = inUse.front(); c.valid(); c.next())
+    c.get()->clearMeters();
+}
+
 std::size_t YSE::CHANNEL::managerObject::implementationCount() {
   std::scoped_lock lk(implementationsMutex);
   return static_cast<std::size_t>(std::distance(implementations.begin(), implementations.end()));

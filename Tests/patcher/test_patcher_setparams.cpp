@@ -19,10 +19,13 @@
 #include <atomic>
 #include <chrono>
 #include <climits>
+#include <memory>
 #include <string>
 #include <thread>
 #include <vector>
+#include "dsp/patcherInsert.hpp"
 #include "patcher/parameters.h"
+#include "patcher/patcher.hpp"
 #include "patcher/patcherImplementation.h"
 #include "patcher/pHandle.hpp"
 #include "patcher/pObjectList.hpp"
@@ -39,6 +42,11 @@ TEST_SUITE("patcher") {
 
   TEST_CASE("setparams: scalar params defer to the next Calculate") {
     patcherImplementation p(1, nullptr);
+    // A sound has the patcher and plays it: only a patcher in a render run
+    // defers. One nothing renders, or whose sound is not playing, applies the
+    // plan at once (issues #1409, #1414, below).
+    REQUIRE(p.Mount());
+    p.Calculate(YSE::T_DSP);
     YSE::pHandle* f = p.CreateObject(YSE::OBJ::G_FLOAT, "1.5");
     REQUIRE(f != nullptr);
     CHECK(std::stof(f->GetGuiValue()) == doctest::Approx(1.5f));
@@ -102,6 +110,427 @@ TEST_SUITE("patcher") {
     CHECK(f->GetParams().empty());
     p.Calculate(YSE::T_DSP);
     CHECK(f->GetGuiValue() == bare->GetGuiValue());
+  }
+
+  // ---- A patcher nothing renders (issue #1409) ----
+  //
+  // The queued plan is drained by the next block, and a patcher that is not
+  // mounted on a sound and has no insert built on it renders none: the edit
+  // never landed, GetParams() answered the new args while the object kept the
+  // old ones, and after 64 edits further ones were dropped with "param queue
+  // full". Such a patcher has no reader on another thread, so the plan is now
+  // written at once, under the patcher's lock. #1218 had fixed `.metro` and
+  // `.clocker` alone, by making their parameters control-side.
+
+  namespace {
+    // What the object sends for `input` on its hot inlet, as a number.
+    float SendThrough(YSE::pHandle* object, MultiSink& sink, int input) {
+      sink.reset();
+      object->SetIntData(0, input);
+      if (sink.gotFloat) return sink.floatValue;
+      if (sink.gotInt) return static_cast<float>(sink.intValue);
+      FAIL_CHECK("the object sent no number");
+      return -1.f;
+    }
+  } // namespace
+
+  TEST_CASE("setparams: a scalar edit lands at once on a patcher nothing renders (#1409)") {
+    // The objects and numbers of the issue's table, through the host's
+    // YSE::patcher as in its repro: created, never given to a sound or an
+    // insert, no Calculate anywhere.
+    struct Row {
+      const char* type;
+      const char* args;
+      const char* edited;
+      int input;
+      float before;
+      float after;
+    };
+    const Row rows[] = {
+        {YSE::OBJ::G_ADD, "5", "100", 1, 6.f, 101.f},
+        {YSE::OBJ::G_MULTIPLY, "2", "10", 3, 6.f, 30.f},
+        {YSE::OBJ::G_CLIP, "0 10", "0 2", 7, 7.f, 2.f},
+        {YSE::OBJ::G_SCALE, "0 10 0 100", "0 10 0 1000", 5, 50.f, 500.f},
+        {YSE::OBJ::G_POW, "2", "3", 2, 4.f, 8.f},
+    };
+    for (const Row& row : rows) {
+      CAPTURE(row.type);
+      MultiSink sink;
+      YSE::pHandle hSink(&sink);
+      YSE::patcher patch;
+      patch.create(1);
+      YSE::pHandle* object = patch.CreateObject(row.type, row.args);
+      REQUIRE(object != nullptr);
+      patch.Connect(object, 0, &hSink, 0);
+      CHECK_FALSE(patch.IsMounted());
+
+      CHECK(SendThrough(object, sink, row.input) == doctest::Approx(row.before));
+      object->SetParams(row.edited);
+      CHECK(object->GetParams() == row.edited);
+      CHECK(SendThrough(object, sink, row.input) == doctest::Approx(row.after));
+
+      patch.Disconnect(object, 0, &hSink, 0);
+    }
+  }
+
+  TEST_CASE("setparams: every edit to a patcher nothing renders lands, past the queue's 64 "
+            "(#1409)") {
+    patcherImplementation p(1, nullptr);
+    YSE::pHandle* f = p.CreateObject(YSE::OBJ::G_FLOAT, "0");
+    REQUIRE(f != nullptr);
+    int landed = 0;
+    for (int i = 1; i <= 200; ++i) {
+      f->SetParams(std::to_string(i));
+      if (std::stof(f->GetGuiValue()) == static_cast<float>(i)) ++landed;
+    }
+    CHECK(landed == 200);
+    CHECK(f->GetParams() == "200");
+  }
+
+  TEST_CASE("setparams: a patcher a sound let go of applies at once, after what was queued "
+            "(#1409)") {
+    patcherImplementation p(1, nullptr);
+    YSE::pHandle* f = p.CreateObject(YSE::OBJ::G_FLOAT, "1");
+    YSE::pHandle* gone = p.CreateObject(YSE::OBJ::G_FLOAT, "0");
+    REQUIRE(f != nullptr);
+    REQUIRE(gone != nullptr);
+
+    // Mounted and playing: a block has started the sound's render run, so
+    // the edits wait for the next one.
+    REQUIRE(p.Mount());
+    p.Calculate(YSE::T_DSP);
+    f->SetParams("2");
+    gone->SetParams("5");
+    CHECK(std::stof(f->GetGuiValue()) == doctest::Approx(1.f));
+    p.DeleteObject(gone); // its plan stays queued, for an object no longer in the graph
+
+    // The sound lets go in the middle of its run (deleted while playing, so
+    // no block ended the run), with both plans still queued. The next edit
+    // lands at once, and lands last: the stale "2" goes first, and the
+    // deleted object's plan is dropped.
+    CHECK_FALSE(p.ReleaseFromSound());
+    f->SetParams("3");
+    CHECK(std::stof(f->GetGuiValue()) == doctest::Approx(3.f));
+
+    // A sound mounting it again starts outside a run, whatever run the last
+    // one left behind (issue #1414): until it plays, an edit lands at once.
+    REQUIRE(p.Mount());
+    f->SetParams("4");
+    CHECK(std::stof(f->GetGuiValue()) == doctest::Approx(4.f));
+    // And its first block finds nothing queued to bring the "2" back.
+    p.Calculate(YSE::T_DSP);
+    CHECK(std::stof(f->GetGuiValue()) == doctest::Approx(4.f));
+    CHECK(f->GetParams() == "4");
+  }
+
+  TEST_CASE("setparams: a patcher with an insert built on it defers once the insert renders, "
+            "before create() too (#1409, #1414)") {
+    MULTICHANNELBUFFER io(1);
+    io[0].resize(128);
+
+    SUBCASE("insert built after create()") {
+      YSE::patcher patch;
+      patch.create(1);
+      YSE::pHandle* f = patch.CreateObject(YSE::OBJ::G_FLOAT, "1.5");
+      REQUIRE(f != nullptr);
+      {
+        YSE::DSP::patcherInsert insert(patch);
+        // Built, not processed yet (not attached, or its host is not
+        // rendering): no block has started a run, so the edit lands at once
+        // (issue #1414).
+        f->SetParams("2.5");
+        CHECK(std::stof(f->GetGuiValue()) == doctest::Approx(2.5f));
+        // From its first block on, the insert renders the graph whenever its
+        // host does: the plan waits for its block, as it does for a sound's.
+        insert.process(io);
+        f->SetParams("42.5");
+        CHECK(std::stof(f->GetGuiValue()) == doctest::Approx(2.5f));
+        insert.process(io);
+        CHECK(std::stof(f->GetGuiValue()) == doctest::Approx(42.5f));
+      }
+      // The insert is gone, and with it the last renderer.
+      f->SetParams("7");
+      CHECK(std::stof(f->GetGuiValue()) == doctest::Approx(7.f));
+    }
+
+    SUBCASE("insert built before create()") {
+      YSE::patcher patch;
+      YSE::DSP::patcherInsert insert(patch);
+      patch.create(1);
+      YSE::pHandle* f = patch.CreateObject(YSE::OBJ::G_FLOAT, "1.5");
+      REQUIRE(f != nullptr);
+      f->SetParams("2.5");
+      CHECK(std::stof(f->GetGuiValue()) == doctest::Approx(2.5f));
+      insert.process(io);
+      f->SetParams("42.5");
+      CHECK(std::stof(f->GetGuiValue()) == doctest::Approx(2.5f));
+      insert.process(io);
+      CHECK(std::stof(f->GetGuiValue()) == doctest::Approx(42.5f));
+    }
+
+    SUBCASE("a new insert on a patcher an insert rendered") {
+      // The first insert rendered and went away in its run; the next one
+      // starts outside a run, like a sound mounting the patcher.
+      YSE::patcher patch;
+      patch.create(1);
+      YSE::pHandle* f = patch.CreateObject(YSE::OBJ::G_FLOAT, "1.5");
+      REQUIRE(f != nullptr);
+      {
+        YSE::DSP::patcherInsert first(patch);
+        first.process(io);
+      }
+      YSE::DSP::patcherInsert second(patch);
+      f->SetParams("3.5");
+      CHECK(std::stof(f->GetGuiValue()) == doctest::Approx(3.5f));
+    }
+  }
+
+  // ---- A mounted patcher whose sound is not playing (issue #1414) ----
+  //
+  // A sound renders its patcher only while it plays: stopped, paused or
+  // virtual, its dsp() returns before Calculate. #1409 applied an edit at once
+  // only on a patcher nothing has mounted, so a mounted, silent patcher still
+  // queued it: the object kept its old arguments while GetParams() reported
+  // the new ones, a host-side SetIntData computed with the old ones, and past
+  // 64 edits the queue dropped them. The render claim tells the two apart: a
+  // renderer holds it from its first rendered block to the first it does not
+  // render (EndRun, which the sound calls), and outside that run a control
+  // thread takes it for the stores.
+
+  TEST_CASE("setparams: a mounted patcher whose sound is not playing applies at once (#1414)") {
+    MultiSink sink;
+    YSE::pHandle hSink(&sink);
+    patcherImplementation p(1, nullptr);
+    YSE::pHandle* add = p.CreateObject(YSE::OBJ::G_ADD, "5");
+    REQUIRE(add != nullptr);
+    p.Connect(add, 0, &hSink, 0);
+
+    // The issue's repro: mounted, never played.
+    REQUIRE(p.Mount());
+    CHECK(SendThrough(add, sink, 1) == doctest::Approx(6.f));
+    add->SetParams("100");
+    CHECK(add->GetParams() == "100");
+    CHECK(SendThrough(add, sink, 1) == doctest::Approx(101.f));
+
+    // Playing: the edit waits for the next block.
+    p.Calculate(YSE::T_DSP);
+    add->SetParams("20");
+    CHECK(SendThrough(add, sink, 1) == doctest::Approx(101.f));
+    p.Calculate(YSE::T_DSP);
+    CHECK(SendThrough(add, sink, 1) == doctest::Approx(21.f));
+
+    // An edit queued in the last block of the run lands when the run ends,
+    // not at the next play: the first block the sound does not render.
+    add->SetParams("30");
+    CHECK(SendThrough(add, sink, 1) == doctest::Approx(21.f));
+    p.EndRun();
+    CHECK(SendThrough(add, sink, 1) == doctest::Approx(31.f));
+    p.EndRun(); // every silent block calls it: nothing more to do
+
+    // Stopped: at once again, every edit, well past the queue's 64.
+    for (int i = 1; i <= 200; ++i) {
+      add->SetParams(std::to_string(i));
+      CHECK(SendThrough(add, sink, 1) == doctest::Approx(static_cast<float>(i + 1)));
+    }
+
+    // Playing again: the run is back, and with it the wait for a block.
+    p.Calculate(YSE::T_DSP);
+    add->SetParams("50");
+    CHECK(SendThrough(add, sink, 1) == doctest::Approx(201.f));
+    p.Calculate(YSE::T_DSP);
+    CHECK(SendThrough(add, sink, 1) == doctest::Approx(51.f));
+    CHECK(add->GetParams() == "50");
+
+    p.Disconnect(add, 0, &hSink, 0);
+  }
+
+  TEST_CASE("setparams: a sound's run ends with its plans landed in order (#1414)") {
+    // Several plans for two objects queued during a run all land when it
+    // ends, in order, so the newest edit of each object is the one that stays;
+    // a plan for an object deleted meanwhile is dropped.
+    patcherImplementation p(1, nullptr);
+    YSE::pHandle* a = p.CreateObject(YSE::OBJ::G_FLOAT, "0");
+    YSE::pHandle* b = p.CreateObject(YSE::OBJ::G_FLOAT, "0");
+    YSE::pHandle* gone = p.CreateObject(YSE::OBJ::G_FLOAT, "0");
+    REQUIRE(a != nullptr);
+    REQUIRE(b != nullptr);
+    REQUIRE(gone != nullptr);
+    REQUIRE(p.Mount());
+    p.Calculate(YSE::T_DSP);
+
+    a->SetParams("1");
+    b->SetParams("10");
+    gone->SetParams("5");
+    a->SetParams("2");
+    b->SetParams("20");
+    p.DeleteObject(gone);
+    CHECK(std::stof(a->GetGuiValue()) == doctest::Approx(0.f));
+    CHECK(std::stof(b->GetGuiValue()) == doctest::Approx(0.f));
+
+    p.EndRun();
+    CHECK(std::stof(a->GetGuiValue()) == doctest::Approx(2.f));
+    CHECK(std::stof(b->GetGuiValue()) == doctest::Approx(20.f));
+
+    // Nothing is left for the next run to bring back.
+    a->SetParams("3");
+    CHECK(std::stof(a->GetGuiValue()) == doctest::Approx(3.f));
+    p.Calculate(YSE::T_DSP);
+    CHECK(std::stof(a->GetGuiValue()) == doctest::Approx(3.f));
+    CHECK(std::stof(b->GetGuiValue()) == doctest::Approx(20.f));
+  }
+
+  TEST_CASE("setparams: a sound mounting a patcher another left mid-run starts outside a run "
+            "(#1414)") {
+    // The first sound is deleted while it plays: no silent block ends its
+    // run, and an edit is still queued for its next block. The next sound to
+    // mount the patcher lands that edit and starts outside a run, so the
+    // patcher takes edits at once until it plays.
+    patcherImplementation p(1, nullptr);
+    YSE::pHandle* f = p.CreateObject(YSE::OBJ::G_FLOAT, "1");
+    REQUIRE(f != nullptr);
+    REQUIRE(p.Mount());
+    p.Calculate(YSE::T_DSP);
+    f->SetParams("2");
+    CHECK(std::stof(f->GetGuiValue()) == doctest::Approx(1.f));
+    CHECK_FALSE(p.ReleaseFromSound());
+
+    REQUIRE(p.Mount());
+    CHECK(std::stof(f->GetGuiValue()) == doctest::Approx(2.f));
+    f->SetParams("3");
+    CHECK(std::stof(f->GetGuiValue()) == doctest::Approx(3.f));
+    p.Calculate(YSE::T_DSP);
+    f->SetParams("4");
+    CHECK(std::stof(f->GetGuiValue()) == doctest::Approx(3.f));
+    p.EndRun();
+    CHECK(std::stof(f->GetGuiValue()) == doctest::Approx(4.f));
+  }
+
+  // ---- An insert whose host stopped processing it (issue #1415) ----
+  //
+  // #1414 gives an insert a render run from the first block it processes, but
+  // nothing ended it: when the host stops processing the insert (its sound is
+  // stopped, paused or virtual, a channel skips its inserts, it is bypassed
+  // or detached), process() is simply no longer called. The run went on, and
+  // with it the queue: the object kept its old arguments while GetParams()
+  // reported the new ones, a host-side SetIntData computed with the old ones,
+  // and past 64 edits the queue dropped them. The engine now ends the run
+  // between blocks, on the first block it renders without the insert
+  // (EndIdleInsertRuns). These cases play the engine: a block processes the
+  // insert or not, then the engine's walk runs.
+
+  namespace {
+    // One block of the engine: the host processes `insert` or skips it, and
+    // the engine's walk follows, as deviceManager::renderOneBlock does.
+    void EngineBlock(YSE::DSP::patcherInsert& insert, MULTICHANNELBUFFER& io, bool processed) {
+      if (processed) insert.process(io);
+      patcherImplementation::EndIdleInsertRuns();
+    }
+  } // namespace
+
+  TEST_CASE("setparams: an insert's run ends on the first block its host does not process it "
+            "(#1415)") {
+    MultiSink sink;
+    YSE::pHandle hSink(&sink);
+    YSE::patcher patch;
+    patch.create(1);
+    YSE::pHandle* add = patch.CreateObject(YSE::OBJ::G_ADD, "5");
+    REQUIRE(add != nullptr);
+    patch.Connect(add, 0, &hSink, 0);
+    MULTICHANNELBUFFER io(1);
+    io[0].resize(128);
+    YSE::DSP::patcherInsert insert(patch);
+
+    // Processed: the edit waits for the next block, and the walk after a
+    // block that processed the insert leaves the run alone.
+    EngineBlock(insert, io, true);
+    add->SetParams("100");
+    CHECK(SendThrough(add, sink, 1) == doctest::Approx(6.f));
+    EngineBlock(insert, io, true);
+    CHECK(SendThrough(add, sink, 1) == doctest::Approx(101.f));
+
+    // An edit queued after the last block the host processed lands when the
+    // run ends: on the first block the engine renders without the insert.
+    add->SetParams("20");
+    CHECK(SendThrough(add, sink, 1) == doctest::Approx(101.f));
+    EngineBlock(insert, io, false);
+    CHECK(SendThrough(add, sink, 1) == doctest::Approx(21.f));
+
+    // The issue's repro: no longer processed, so every edit lands at once,
+    // well past the queue's 64, whether more blocks go by or not.
+    for (int i = 1; i <= 200; ++i) {
+      add->SetParams(std::to_string(i));
+      CHECK(add->GetParams() == std::to_string(i));
+      CHECK(SendThrough(add, sink, 1) == doctest::Approx(static_cast<float>(i + 1)));
+      if (i % 50 == 0) EngineBlock(insert, io, false);
+    }
+
+    // Processed again: the run is back, and with it the wait for a block.
+    EngineBlock(insert, io, true);
+    add->SetParams("50");
+    CHECK(SendThrough(add, sink, 1) == doctest::Approx(201.f));
+    EngineBlock(insert, io, true);
+    CHECK(SendThrough(add, sink, 1) == doctest::Approx(51.f));
+
+    patch.Disconnect(add, 0, &hSink, 0);
+  }
+
+  TEST_CASE("setparams: a patcher is on the engine's insert list while an insert is built on it "
+            "(#1415)") {
+    // Four patchers join the list the engine walks and leave it from its
+    // middle, its head, its tail and as its only entry, and the walk still
+    // ends the run of every patcher left on it. One that is gone must not be
+    // reached: under ASan, a walk over a freed patcher is a use after free.
+    MULTICHANNELBUFFER io(1);
+    io[0].resize(128);
+    struct Rig {
+      YSE::patcher patch;
+      YSE::pHandle* f = nullptr;
+      std::unique_ptr<YSE::DSP::patcherInsert> insert;
+      std::unique_ptr<YSE::DSP::patcherInsert> second;
+    };
+    std::vector<std::unique_ptr<Rig>> rigs;
+    for (int i = 0; i < 4; ++i) {
+      rigs.push_back(std::make_unique<Rig>());
+      Rig& rig = *rigs.back();
+      rig.patch.create(1);
+      rig.f = rig.patch.CreateObject(YSE::OBJ::G_FLOAT, "0");
+      REQUIRE(rig.f != nullptr);
+      rig.insert = std::make_unique<YSE::DSP::patcherInsert>(rig.patch);
+      rig.second = std::make_unique<YSE::DSP::patcherInsert>(rig.patch);
+    }
+    // One engine block that processes every insert left, then an edit to
+    // each, which waits in its run; then a block that processes none, whose
+    // walk ends every run and lands the edits.
+    auto round = [&](float value) {
+      for (auto& rig : rigs) {
+        if (rig != nullptr) rig->insert->process(io);
+      }
+      patcherImplementation::EndIdleInsertRuns();
+      for (auto& rig : rigs) {
+        if (rig == nullptr) continue;
+        rig->f->SetParams(std::to_string(value));
+        CHECK(std::stof(rig->f->GetGuiValue()) != doctest::Approx(value));
+      }
+      patcherImplementation::EndIdleInsertRuns();
+      for (auto& rig : rigs) {
+        if (rig != nullptr) CHECK(std::stof(rig->f->GetGuiValue()) == doctest::Approx(value));
+      }
+    };
+
+    // A second insert going leaves its patcher on the list: the first one
+    // still renders it.
+    for (auto& rig : rigs)
+      rig->second.reset();
+    round(1.f);
+
+    // Joining puts a patcher at the head, so the list runs 3, 2, 1, 0. Take
+    // out 2 (the middle), then 3 (the head), then 0 (the tail), then 1 (the
+    // last one), a round after each.
+    for (std::size_t gone : {2u, 3u, 0u, 1u}) {
+      CAPTURE(gone);
+      rigs[gone].reset();
+      round(static_cast<float>(gone + 10));
+    }
   }
 
   // ---- Structural path: replacement object + swap ----
@@ -309,6 +738,10 @@ TEST_SUITE("patcher") {
     p.Connect(recvSel, 0, gate, 0);
     p.Connect(recvVal, 0, gate, 1);
 
+    // The render thread stands in for a sound, so it mounts the patcher: a
+    // patcher nothing renders takes a scalar plan at once (issue #1409), which
+    // is only safe because nothing can be reading it.
+    REQUIRE(p.Mount());
     std::atomic<bool> stop{false};
     std::thread render([&] {
       while (!stop.load(std::memory_order_acquire)) {
@@ -340,6 +773,179 @@ TEST_SUITE("patcher") {
     p.Calculate(YSE::T_DSP);
     p.Calculate(YSE::T_DSP);
     CHECK_FALSE(p.output[0].isSilent());
+  }
+
+  // A sound that mounts the patcher while a SetParams finds it unrendered must
+  // not start reading the object before that SetParams has written it (issue
+  // #1409). Mount takes the patcher's lock for this: the stores happen under
+  // it, so they come before the mount and before every block after it.
+  //
+  // Here a thread plays the sound. Before it lets go, it queues a value for
+  // the `.+` (PassData takes the lock, so it does that while it still has the
+  // patcher), and the first block after its next mount delivers that value,
+  // which reads the field the control thread's edits write. Between the two,
+  // the sound thread takes no lock but Mount's, so with an unlocked Mount an
+  // edit landing while the patcher is unmounted is unordered with that read,
+  // and TSan reports it.
+  TEST_CASE("concurrency: setparams racing a sound that mounts and lets go of the patcher "
+            "(#1409)") {
+    MultiSink sink;
+    YSE::pHandle hSink(&sink);
+    patcherImplementation p(1, nullptr);
+    YSE::pHandle* recv = p.CreateObject(YSE::OBJ::G_RECEIVE, "x");
+    YSE::pHandle* add = p.CreateObject(YSE::OBJ::G_ADD, "5");
+    REQUIRE(recv != nullptr);
+    REQUIRE(add != nullptr);
+    p.Connect(recv, 0, add, 0);
+
+    std::atomic<bool> stop{false};
+    std::atomic<int> mounts{0};
+    std::thread sound([&] {
+      while (!stop.load(std::memory_order_acquire)) {
+        if (!p.Mount()) continue;
+        p.Calculate(YSE::T_DSP); // delivers the value queued last time round
+        p.Calculate(YSE::T_DSP);
+        p.PassData(1, "x", YSE::T_GUI);
+        p.ReleaseFromSound();
+        mounts.fetch_add(1, std::memory_order_relaxed);
+        // Stay away a moment, so edits find the patcher unmounted. A sleep,
+        // not a handshake: an atomic the control thread released would order
+        // its edit before the next mount and hide the race this looks for.
+        std::this_thread::sleep_for(std::chrono::microseconds(200));
+      }
+    });
+
+    for (int i = 0; i < 4000; ++i)
+      add->SetParams(i % 2 == 0 ? "100" : "5");
+    // Let the sound come and go a few times after the last edit too.
+    const int seen = mounts.load(std::memory_order_relaxed);
+    while (mounts.load(std::memory_order_relaxed) < seen + 4)
+      std::this_thread::yield();
+    stop.store(true, std::memory_order_release);
+    sound.join();
+
+    // Nothing renders now: the next edit is the live value at once.
+    REQUIRE_FALSE(p.IsMounted());
+    add->SetParams("7");
+    p.Connect(add, 0, &hSink, 0);
+    add->SetIntData(0, 1);
+    CHECK(sink.floatValue == doctest::Approx(8.f));
+  }
+
+  // A mounted sound that starts and stops playing while a control thread edits
+  // (issue #1414). Outside a run the control thread writes the `.+` field
+  // itself; in one, the blocks read it, delivering the values the control
+  // thread queues. The render claim orders the two without a block ever
+  // waiting (one that meets a write in progress renders silence and tries
+  // again), so a broken claim is a race TSan reports.
+  TEST_CASE("concurrency: setparams racing a mounted sound that starts and stops (#1414)") {
+    MultiSink sink;
+    YSE::pHandle hSink(&sink);
+    patcherImplementation p(1, nullptr);
+    YSE::pHandle* recv = p.CreateObject(YSE::OBJ::G_RECEIVE, "x");
+    YSE::pHandle* add = p.CreateObject(YSE::OBJ::G_ADD, "5");
+    REQUIRE(recv != nullptr);
+    REQUIRE(add != nullptr);
+    p.Connect(recv, 0, add, 0);
+    REQUIRE(p.Mount());
+
+    std::atomic<bool> stop{false};
+    std::atomic<int> runs{0};
+    std::thread sound([&] {
+      while (!stop.load(std::memory_order_acquire)) {
+        // Playing: a few blocks, each delivering what was queued for it.
+        for (int b = 0; b < 3; ++b)
+          p.Calculate(YSE::T_DSP);
+        // Stopped: the sound's dsp() returns before Calculate, every block.
+        p.EndRun();
+        runs.fetch_add(1, std::memory_order_relaxed);
+        // Silent for a moment, so edits find the run over. A sleep, not a
+        // handshake, for the reason the test above gives.
+        std::this_thread::sleep_for(std::chrono::microseconds(100));
+        p.EndRun();
+      }
+    });
+
+    for (int i = 0; i < 4000; ++i) {
+      add->SetParams(i % 2 == 0 ? "100" : "5");
+      if (i % 16 == 0) p.PassData(1, "x", YSE::T_GUI);
+    }
+    const int seen = runs.load(std::memory_order_relaxed);
+    while (runs.load(std::memory_order_relaxed) < seen + 4)
+      std::this_thread::yield();
+    stop.store(true, std::memory_order_release);
+    sound.join();
+
+    // Still mounted, and stopped: the next edit is the live value at once.
+    REQUIRE(p.IsMounted());
+    add->SetParams("7");
+    p.Connect(add, 0, &hSink, 0);
+    add->SetIntData(0, 1);
+    CHECK(sink.floatValue == doctest::Approx(8.f));
+  }
+
+  // An insert whose host starts and stops processing it while a control
+  // thread edits (issue #1415). The engine thread processes the insert for a
+  // few blocks and then skips it, walking the engine's insert list after
+  // every block, so the walk ends the run that EnterRun started; the control
+  // thread writes the `.+` field outside the run and queues for it in one.
+  // Meanwhile a second patcher's insert comes and goes, joining and leaving
+  // the list the walk reads. A broken claim or list is a race TSan reports.
+  TEST_CASE("concurrency: setparams racing an insert whose host starts and stops processing it "
+            "(#1415)") {
+    MultiSink sink;
+    YSE::pHandle hSink(&sink);
+    YSE::patcher patch;
+    patch.create(1);
+    YSE::pHandle* recv = patch.CreateObject(YSE::OBJ::G_RECEIVE, "x");
+    YSE::pHandle* add = patch.CreateObject(YSE::OBJ::G_ADD, "5");
+    REQUIRE(recv != nullptr);
+    REQUIRE(add != nullptr);
+    patch.Connect(recv, 0, add, 0);
+    YSE::DSP::patcherInsert insert(patch);
+
+    std::atomic<bool> stop{false};
+    std::atomic<int> runs{0};
+    std::thread engine([&] {
+      MULTICHANNELBUFFER io(1);
+      io[0].resize(128);
+      while (!stop.load(std::memory_order_acquire)) {
+        // The host processes the insert: a few blocks, each delivering what
+        // was queued for it.
+        for (int b = 0; b < 3; ++b)
+          EngineBlock(insert, io, true);
+        // Then it stops: the first block without the insert ends the run.
+        EngineBlock(insert, io, false);
+        runs.fetch_add(1, std::memory_order_relaxed);
+        // Silent for a moment, so edits find the run over. A sleep, not a
+        // handshake, for the reason the #1409 case above gives.
+        std::this_thread::sleep_for(std::chrono::microseconds(100));
+        EngineBlock(insert, io, false);
+      }
+    });
+
+    for (int i = 0; i < 4000; ++i) {
+      add->SetParams(i % 2 == 0 ? "100" : "5");
+      if (i % 16 == 0) patch.PassData(1, "x");
+      if (i % 64 == 0) {
+        YSE::patcher other;
+        other.create(1);
+        YSE::DSP::patcherInsert transient(other);
+      }
+    }
+    const int seen = runs.load(std::memory_order_relaxed);
+    while (runs.load(std::memory_order_relaxed) < seen + 4)
+      std::this_thread::yield();
+    stop.store(true, std::memory_order_release);
+    engine.join();
+
+    // The engine's last block skipped the insert: the next edit is the live
+    // value at once.
+    add->SetParams("7");
+    patch.Connect(add, 0, &hSink, 0);
+    add->SetIntData(0, 1);
+    CHECK(sink.floatValue == doctest::Approx(8.f));
+    patch.Disconnect(add, 0, &hSink, 0);
   }
 
   // ---- Objects that register no parameters (issue #627) ----

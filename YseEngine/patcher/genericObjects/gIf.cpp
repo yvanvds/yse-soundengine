@@ -70,10 +70,10 @@ CONSTRUCT() {
              "The then or else message, unless it starts with out2. One item is sent as an int or "
              "float, several as a list, 'bang' as a bang.",
              "any");
-  PARAM_DOC("statement", "",
-            "<condition> then <message> [else <message>], e.g. '$i1 > 64 then bang else out2 "
-            "$i1'.",
-            "any statement");
+  PARAM_DOC_REST("statement", "",
+                 "<condition> then <message> [else <message>], e.g. '$i1 > 64 then bang else out2 "
+                 "$i1'.",
+                 "any statement");
 }
 
 PARM_CLEAR() {

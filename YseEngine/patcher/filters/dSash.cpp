@@ -105,12 +105,12 @@ CONSTRUCT_DSP() {
             "reads 0). A number sets advancelevel.",
             "");
   OUTLET_DOC(0, "out", "The value at the place played.", "");
-  PARAM_DOC("attributes", "",
-            "Keywords and their numbers: 'samplelevel <x>', 'advancelevel <x>' (default 0.5 "
-            "and 0.5), 'dir <n>', 'mode <n>' (default 0 and 0), 'size <n>' (default 1) and "
-            "'maxsize <n>' (the capacity, default 1000, set only here). Messages and the "
-            "memory are not saved.",
-            "keywords and numbers");
+  PARAM_DOC_REST("attributes", "",
+                 "Keywords and their numbers: 'samplelevel <x>', 'advancelevel <x>' (default 0.5 "
+                 "and 0.5), 'dir <n>', 'mode <n>' (default 0 and 0), 'size <n>' (default 1) and "
+                 "'maxsize <n>' (the capacity, default 1000, set only here). Messages and the "
+                 "memory are not saved.",
+                 "keywords and numbers");
 }
 
 void dSash::Allocate(unsigned int capacity) {

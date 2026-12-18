@@ -7,6 +7,7 @@
 #include <memory>
 #include <string>
 #include "../pObject.h"
+#include "../io/fileBacklog.h"
 #include "../io/fileScheduler.h"
 #include "../../dsp/sampling/sfzSampler.hpp"
 #include "../../utils/mpmcQueue.hpp"
@@ -122,7 +123,9 @@ namespace YSE {
     static bool RunTask(char* args, std::size_t argBytes);
     static bool RunPathTask(char* args, std::size_t argBytes, const char* path);
 
-    bool Submit(sfTask& task, bool resolve);
+    // Hand `task` to the scheduler; one lost to a full table is counted and
+    // logged, naming `text` (issue #1377). Any thread, no allocation.
+    bool Submit(sfTask& task, bool resolve, const char* text, std::size_t textLength);
     // A task naming the file after the word ending at `pos`.
     bool FileTask(int op, const char* text, std::size_t length, std::size_t pos);
     void Push(const noteEvent& event);
@@ -159,6 +162,7 @@ namespace YSE {
     std::atomic<int> inFlight{0};
     std::atomic<bool> collectQueued{false};
     std::atomic<std::uint64_t> failed{0};
+    fileLossNotice notice; // a lost request's log line (issue #1377)
     std::atomic<std::uint64_t> dropped{0};
   };
 

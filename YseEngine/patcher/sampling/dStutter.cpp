@@ -61,12 +61,13 @@ CONSTRUCT_DSP() {
                   "effects.");
   ADD_CATEGORY(pCategory::SAMPLING);
   ADD_DSP_CLASS(DSP::stutter);
-  PARAM_DOC("stutter", "88200 4410 1 0 1",
-            "The record buffer in samples (at most 4194304), the samples a trigger copies, the "
-            "trigger polarity (above 0 positive, else negative), the samples copied per block "
-            "(0 all at once) and the number of outputs (1-30): '~stutter 44100 2205 1 0 2'. "
-            "Later numbers and messages do not change what is saved.",
-            "five numbers");
+  PARAM_DOC_REST(
+      "stutter", "88200 4410 1 0 1",
+      "The record buffer in samples (at most 4194304), the samples a trigger copies, the "
+      "trigger polarity (above 0 positive, else negative), the samples copied per block "
+      "(0 all at once) and the number of outputs (1-30): '~stutter 44100 2205 1 0 2'. "
+      "Later numbers and messages do not change what is saved.",
+      "five numbers");
 }
 
 void dStutter::SetParent(pObject* newParent) {
@@ -117,6 +118,7 @@ void dStutter::ShapePorts() {
   REG_BANG_IN(Bang);
   REG_FLOAT_IN(SetSizeFloat);
   REG_INT_IN(SetSize);
+  REG_MESSAGE_WORDS_IN;
   INLET_DOC(0, "input",
             "The signal recorded, all the time; unconnected it records silence. A bang copies "
             "the most recent samples into the fragment at the next block; a number sets how "

@@ -38,6 +38,7 @@ CONSTRUCT_DSP() {
   REG_BANG_IN(Report);
   REG_FLOAT_IN(SetInterval);
   REG_INT_IN(SetIntervalInt);
+  REG_MESSAGE_WORDS_IN;
 
   // out 0: the peak, sent after the block (issue #1037)
   ADD_OUT_FLOAT;

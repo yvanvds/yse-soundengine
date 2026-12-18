@@ -50,6 +50,8 @@
 #include <vector>
 
 #include "patcher/patcherImplementation.h"
+#include "patcher/namedStore.h"
+#include "patcher/genericObjects/gColl.h"
 #include "patcher/pHandle.hpp"
 #include "patcher/pObjectList.hpp"
 #include "dsp/buffer.hpp"
@@ -436,6 +438,127 @@ TEST_SUITE("patcher") {
 
     CHECK(writes.load() > 0);
     CHECK(missing == 0);
+  }
+
+  // Issue #1350: one object's state read (pHandle::GetState) is held to the
+  // #940 contract the whole-patch save is — a message inside the store is
+  // waited out, never reported as "nothing saved".
+  TEST_CASE("concurrency: reading one object's state while a message is using it (#1350)") {
+    LogSilencer silence;
+
+    patcherImplementation p(1, nullptr);
+    YSE::pHandle* coll = p.CreateObject(YSE::OBJ::G_COLL, "");
+    REQUIRE(coll != nullptr);
+    coll->SetListData(0, "1 60 100");
+
+    std::atomic<bool> stop{false};
+    std::atomic<std::uint64_t> writes{0};
+    std::thread writer([&] {
+      while (!stop.load(std::memory_order_relaxed)) {
+        coll->SetListData(0, "1 60 100");
+        writes.fetch_add(1, std::memory_order_relaxed);
+      }
+    });
+
+    waitForProgress(writes);
+
+    int missing = 0;
+    for (int i = 0; i < 400; i++) {
+      std::string state;
+      if (!coll->GetState(state) || state.find("60 100") == std::string::npos) missing++;
+    }
+
+    stop.store(true, std::memory_order_relaxed);
+    writer.join();
+
+    CHECK(writes.load() > 0);
+    CHECK(missing == 0);
+  }
+
+  // Issue #1350: a store that stays busy through every retry is reported as
+  // unreadable — false and empty — and reads again once it is free.
+  TEST_CASE("concurrency: an object whose store never frees reports its state unreadable (#1350)") {
+    LogSilencer silence;
+
+    patcherImplementation p(1, nullptr);
+    YSE::pHandle* coll = p.CreateObject(YSE::OBJ::G_COLL, "held1350");
+    REQUIRE(coll != nullptr);
+    coll->SetListData(0, "1 60 100");
+
+    // The store the .coll bound to, reached the way a second .coll of the
+    // name would; holding its guard is a message that never finishes.
+    bool created = true;
+    std::shared_ptr<YSE::PATCHER::collStore> store =
+        YSE::PATCHER::AcquireNamedStore<YSE::PATCHER::collStore>(p.ScopedAddress("held1350"),
+                                                                 created);
+    REQUIRE_FALSE(created);
+    REQUIRE_FALSE(store->busy.exchange(true));
+
+    std::string state = "stale";
+    CHECK_FALSE(coll->GetState(state));
+    CHECK(state.empty());
+
+    store->busy.store(false);
+    CHECK(coll->GetState(state));
+    CHECK(state.find("60 100") != std::string::npos);
+  }
+
+  // Issue #1350: SetState on an object the audio thread is rendering and a
+  // control thread is sending through. It never restores into the live
+  // object; it rebuilds it and swaps the rebuild in like a structural
+  // SetParams, so no RestoreState write can race the render or the send.
+  TEST_CASE("concurrency: SetState on an object the patch is using (#1350)") {
+    LogSilencer silence;
+
+    patcherImplementation p(1, nullptr);
+    YSE::pHandle* source = p.CreateObject(YSE::OBJ::G_COLL, "");
+    YSE::pHandle* target = p.CreateObject(YSE::OBJ::G_COLL, "");
+    YSE::pHandle* sink = p.CreateObject(YSE::OBJ::G_INT, "");
+    REQUIRE(source != nullptr);
+    REQUIRE(target != nullptr);
+    REQUIRE(sink != nullptr);
+    p.Connect(target, 0, sink, 0);
+    source->SetListData(0, "1 25");
+    source->SetListData(0, "2 75");
+    std::string saved;
+    REQUIRE(source->GetState(saved));
+    REQUIRE_FALSE(saved.empty());
+
+    std::atomic<bool> stop{false};
+    std::atomic<std::uint64_t> blocks{0};
+    std::atomic<std::uint64_t> sends{0};
+    std::thread render([&] {
+      while (!stop.load(std::memory_order_relaxed)) {
+        p.Calculate(YSE::T_DSP);
+        blocks.fetch_add(1, std::memory_order_relaxed);
+      }
+    });
+    std::thread sender([&] {
+      int i = 0;
+      while (!stop.load(std::memory_order_relaxed)) {
+        target->SetIntData(0, 1 + (i++ % 2));
+        sends.fetch_add(1, std::memory_order_relaxed);
+      }
+    });
+
+    waitForProgress(blocks, sends);
+
+    int failed = 0;
+    for (int i = 0; i < 300; i++) {
+      if (!target->SetState(saved)) failed++;
+    }
+
+    stop.store(true, std::memory_order_relaxed);
+    sender.join();
+    render.join();
+
+    CHECK(failed == 0);
+    std::string state;
+    CHECK(target->GetState(state));
+    CHECK(state == saved);
+    // Still wired to the sink, and answering from the restored contents.
+    target->SetIntData(0, 2);
+    CHECK(std::stof(sink->GetGuiValue()) == doctest::Approx(75.f));
   }
 
   // Issue #962: a control-thread send made while a block was rendering read

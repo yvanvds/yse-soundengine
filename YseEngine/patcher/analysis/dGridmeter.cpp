@@ -47,12 +47,13 @@ CONSTRUCT_DSP() {
              "The mute state of every cell, 1 muted and 0 active, sent after the block that "
              "follows a mute, muteall, solo or list.",
              "a list of 0 or 1");
-  PARAM_DOC("gridmeter", "1 60 300 300 20",
-            "The number of cells, one signal inlet each (1-64), the range in dB that the "
-            "brightness covers below 0 dB, the attack and the release in milliseconds, and the "
-            "update interval in milliseconds (10-2000): '~gridmeter 8 48'. Later messages do "
-            "not change what is saved.",
-            "a cell count, a range in dB, then times in ms");
+  PARAM_DOC_REST(
+      "gridmeter", "1 60 300 300 20",
+      "The number of cells, one signal inlet each (1-64), the range in dB that the "
+      "brightness covers below 0 dB, the attack and the release in milliseconds, and the "
+      "update interval in milliseconds (10-2000): '~gridmeter 8 48'. Later messages do "
+      "not change what is saved.",
+      "a cell count, a range in dB, then times in ms");
 }
 
 void dGridmeter::ShapePorts() {

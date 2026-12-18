@@ -86,6 +86,22 @@ YSE_C_API void yse_patcher_destroy(YsePatcher* p);
    leaves its reason in yse_last_error(). Control thread only. */
 YSE_C_API YseStatus yse_patcher_init(YsePatcher* p, int main_outputs);
 
+/** Non-zero while a sound loaded with yse_sound_load_patcher still owns this
+   patcher (issue #1351). 0 before yse_patcher_init, for a patcher no sound
+   ever played, and on NULL.
+
+   It does not drop to 0 when yse_sound_destroy returns: the engine releases
+   the sound's implementation later, on its own pool, and letting go of the
+   patcher is the last thing it does. While this reads non-zero,
+   yse_patcher_destroy only detaches the patch and the engine frees it later
+   on that pool. Once it reads 0 the host owns the patch again, and
+   yse_patcher_destroy frees it, with everything its objects hold, on the
+   calling thread. A host that wants to choose that thread polls this after
+   yse_sound_destroy, while the engine keeps running (audio playing,
+   yse_system_update called as usual), before destroying the patcher. Any
+   non-audio thread. */
+YSE_C_API int yse_patcher_is_mounted(const YsePatcher* p);
+
 /* ─── naming ──────────────────────────────────────────────────────── */
 
 /** Name the patcher (issue #896). The name scopes every bus slot and shared
@@ -118,6 +134,16 @@ YSE_C_API void yse_patcher_clear(YsePatcher* p);
    refusal) and the graph is left unchanged. */
 YSE_C_API void yse_patcher_connect(YsePatcher* p, YsePHandle* from, int outlet, YsePHandle* to,
                                    int inlet);
+
+/** yse_patcher_connect, answering what it did with the cord (issue #1410):
+   YSE_CONNECT_OK when it is drawn, otherwise the reason it was refused —
+   the same reason the engine logs. A refused cord leaves the graph as it
+   was. YSE_CONNECT_INVALID_HANDLE on a NULL patcher or handle,
+   YSE_CONNECT_NOT_INITIALIZED before yse_patcher_init, and
+   YSE_CONNECT_ERROR, with the reason in yse_last_error(), if the engine
+   threw. Control thread only. */
+YSE_C_API YsePatcherConnectResult yse_patcher_connect_ex(YsePatcher* p, YsePHandle* from,
+                                                         int outlet, YsePHandle* to, int inlet);
 YSE_C_API void yse_patcher_disconnect(YsePatcher* p, YsePHandle* from, int outlet, YsePHandle* to,
                                       int inlet);
 
@@ -184,6 +210,15 @@ YSE_C_API size_t yse_patcher_dump_json(YsePatcher* p, char* buf, size_t cap);
    is loaded (issue #938). Control thread only. */
 YSE_C_API YseStatus yse_patcher_parse_json(YsePatcher* p, const char* content);
 
+/** yse_patcher_parse_json, also reporting in *dropped_cords how many saved
+   cords did not come back (issue #1410): cords yse_patcher_connect_ex would
+   refuse — one that closes a signal loop, crosses a ~poly or ~pfft
+   boundary, or names a pin the object no longer has — and cords to an
+   object the load could not create. Each one is logged with its reason.
+   *dropped_cords is 0 on every failure. dropped_cords may be NULL. */
+YSE_C_API YseStatus yse_patcher_parse_json_ex(YsePatcher* p, const char* content,
+                                              unsigned int* dropped_cords);
+
 /* ─── enumeration ─────────────────────────────────────────────────── */
 
 YSE_C_API unsigned int yse_patcher_objects(YsePatcher* p);
@@ -220,8 +255,11 @@ YSE_C_API int yse_patcher_pass_string(YsePatcher* p, const char* value, const ch
    Threading: called synchronously on whichever thread emitted the message —
    the host's own for a pass_* or a yse_phandle_set_* that drives a ".s", an
    engine worker for a timer-driven one (a millisecond ".metro"). Never the
-   audio callback: a ".s" fired while the patch renders stays inside it. Keep
-   it cheap and thread-safe. */
+   audio callback: a ".s" fired while the patch renders (a file outlet, a
+   chain driven by pass_*, a signal object) is queued, and the engine's
+   background thread calls back with it shortly after the block, in order.
+   One that does not fit the queue is dropped and logged. Keep it cheap and
+   thread-safe. */
 typedef void(YSE_C_CALLBACK* YsePatcherSendCallback)(void* user_data, char* address,
                                                      YseOutType kind, int i, float f, char* s);
 
@@ -319,6 +357,39 @@ YSE_C_API YseStatus yse_patcher_set_path_resolver(YsePatcher* p, YsePatcherPathR
    that has not ended by then is refused, not read past. */
 YSE_C_API YseStatus yse_patcher_resolve_reply(unsigned int request_id, const char* path);
 
+/** How many of this patcher's file requests are not finished yet (issue
+   #1371): waiting for the engine's background file thread, running on it,
+   waiting for the resolver's answer, or waiting for an earlier request of
+   the patcher to finish first (issue #1376). A finished request that only
+   waits for a render to reach its object is not counted. 0 on NULL, before
+   yse_patcher_init, and for a patch with no object that reads or writes
+   files.
+
+   A request made while a resolver is installed must be answered by it.
+   Removing the resolver before the engine has asked fails the request
+   instead of opening the name in the working directory, and
+   yse_patcher_destroy fails every request still waiting. To let a request
+   the user just triggered (a `write` before the patch closes) land, keep
+   the resolver installed and the host thread answering until this reads 0,
+   then destroy the patcher. A request waiting for an answer counts until it
+   is answered, or until its timeout is checked, which happens only while
+   the patcher renders: bound the wait. Any non-audio thread.
+
+   A finished request keeps its place among the patcher's four until a
+   render delivers it (issue #1374), so this is not the room the next
+   request has. Messages that find no room and wait in their object
+   (`~buffer`, `~polybuffer`, `~waveform`, `~sfplay`, `~sflist`,
+   `~playlist`; issue #1377) are not counted here either. */
+YSE_C_API unsigned int yse_patcher_file_requests_in_flight(const YsePatcher* p);
+
+/** How many of this patcher's file requests were lost (issue #1374):
+   refused because all four places were taken, a path was empty or too
+   long, or the data was too large, and messages that found their object's
+   own queue of 64 full as well. A lost message is also logged (issue
+   #1377). 0 on NULL, before yse_patcher_init, and for a patch with no object
+   that reads or writes files. Any thread. */
+YSE_C_API unsigned long long yse_patcher_file_requests_dropped(const YsePatcher* p);
+
 /* ─── handle accessors ───────────────────────────────────────────── */
 
 YSE_C_API size_t yse_phandle_get_type(YsePHandle* h, char* buf, size_t cap);
@@ -399,6 +470,53 @@ YSE_C_API size_t yse_phandle_get_gui_property(YsePHandle* h, const char* key, ch
                                               size_t cap);
 YSE_C_API void yse_phandle_set_gui_property(YsePHandle* h, const char* key, const char* value);
 
+/* ─── saved state ─────────────────────────────────────────────────── */
+
+/** "Could not read the state" — the answer from yse_phandle_get_state when
+   the object's contents stayed busy through every retry (issue #940), or on
+   an error (reason in yse_last_error()). Not a length: the buffer is left
+   empty. 0 is not the failure marker, because an object with nothing saved
+   has an empty state. Try again later. */
+#define YSE_PHANDLE_STATE_UNREADABLE ((size_t)-1)
+
+/** The contents this object saves with the patch, as JSON — the "state"
+   value of its yse_patcher_dump_json record: a ".coll"'s entries, a
+   ".function"'s points, a ".preset"'s slots (issue #1350). Empty for an
+   object that has nothing to save, and on NULL. snprintf style — returns
+   the full length and accepts a NULL buffer as a size query; the contents
+   can change between the query and the read, so compare the second return
+   against the buffer size. YSE_PHANDLE_STATE_UNREADABLE when it could not
+   be read.
+
+   A ".preset" names the objects in its slots by storage ID here
+   (yse_phandle_get_id), not by the record rank a dump uses: a host copying
+   a preset remaps those IDs to its copies before yse_phandle_set_state.
+
+   Takes the patcher's lock; host thread. */
+YSE_C_API size_t yse_phandle_get_state(YsePHandle* h, char* buf, size_t cap);
+
+/** Replace the contents this object saves with `json`, in the format
+   yse_phandle_get_state returns. 1 on success; 0, with the reason in
+   yse_last_error(), on NULL, malformed JSON, or a state the object cannot
+   read — the object is then left as it was.
+
+   Applied the way yse_patcher_parse_json applies it, and safe on a playing
+   patch: the object is rebuilt with its current parameters, GUI properties,
+   cords, ID and container; the state goes into the rebuilt object before
+   the audio thread can see it; and the rebuilt object takes the old one's
+   place behind the same handle, as a yse_phandle_set_params that changes
+   the object's shape does. What the object picked up at run time without
+   saving it (a ".number"'s value, a filter's memory, a playing file's
+   position) starts over, as after a load.
+
+   The load rules hold. Contents shared by name — a named ".coll", ".dict"
+   or ".array", a "~polybuffer" set, an "~sflist" cue table — belong to the
+   name, which stays bound while the object is rebuilt, so they are kept,
+   not overwritten; change them with messages. A state the object does not
+   save is ignored. An empty string or "null" restores nothing and changes
+   nothing, and returns 1. */
+YSE_C_API int yse_phandle_set_state(YsePHandle* h, const char* json);
+
 YSE_C_API void yse_phandle_set_bang(YsePHandle* h, unsigned int inlet);
 YSE_C_API void yse_phandle_set_int(YsePHandle* h, unsigned int inlet, int value);
 YSE_C_API void yse_phandle_set_float(YsePHandle* h, unsigned int inlet, float value);
@@ -409,6 +527,17 @@ YSE_C_API int yse_phandle_get_inputs(YsePHandle* h);
 YSE_C_API int yse_phandle_get_outputs(YsePHandle* h);
 YSE_C_API int yse_phandle_is_dsp_input(YsePHandle* h, unsigned int inlet);
 YSE_C_API YseOutType yse_phandle_output_data_type(YsePHandle* h, unsigned int pin);
+/** 1 when outlet `pin` is a link outlet (issue #1410), such as ~tapin's. It
+   reports YSE_OUT_BUFFER but carries no samples: its cord shares a delay
+   line, connects only to an inlet for which yse_phandle_accepts_link_input
+   is 1, and is not a sample dependency, so a signal loop through it is
+   legal. 0 otherwise, on NULL, for a pin past the outlet count, and on a
+   subpatcher. */
+YSE_C_API int yse_phandle_is_link_output(YsePHandle* h, unsigned int pin);
+/** 1 when inlet `inlet` takes a link cord (issue #1410): the left inlet of
+   ~tapout. A subpatcher's pin is resolved through its boundary, as
+   yse_phandle_is_dsp_input does. 0 otherwise and on NULL. */
+YSE_C_API int yse_phandle_accepts_link_input(YsePHandle* h, unsigned int inlet);
 /** Storage ID of this object within its patcher — the number the object is
    written as by yse_patcher_dump_json, and the key
    yse_patcher_get_handle_from_id takes. YSE_PATCHER_ID_NONE on NULL.
@@ -480,6 +609,24 @@ YSE_C_API void yse_patcher_get_param_info(const char* type_name, int idx, const 
                                           const char** doc, const char** default_value,
                                           const char** range);
 
+/** 1 when parameter `idx` of `type_name` takes every remaining word of the
+   argument line rather than one: `.pack 0 0 0` gives all three words to
+   `elements`, `.prepend set 1` gives both to `message`. Only an object's
+   last parameter can be variadic; a host checking typed arguments allows
+   any number of words from there on, and flags words past the last
+   parameter otherwise (`~sine 440 999` ignores `999`). 0 for an unknown
+   type or index. The bulk JSON carries the same flag as "variadic". */
+YSE_C_API int yse_patcher_get_param_variadic(const char* type_name, int idx);
+
+/** 1 when outlet `idx` of `type_name` is a link outlet (issue #1410): ~tapin's.
+   yse_patcher_get_outlet_info reports it as YSE_OUT_BUFFER, the cord an
+   editor draws as a signal cord, but it carries no samples. It connects
+   only to an inlet whose accepts mask has YSE_IN_ACCEPTS_LINK (~tapout's
+   left inlet), and it is not a sample dependency: a signal loop through it
+   is legal. 0 for an unknown type or index. The bulk JSON carries the same
+   flag as the outlet's "link". */
+YSE_C_API int yse_patcher_get_outlet_is_link(const char* type_name, int idx);
+
 /** Returns a fresh malloc'd JSON snapshot of every registered object's
    metadata. One-stop shop for bindings that want to cache the metadata
    or regenerate their own reference at build time. The caller must
@@ -489,10 +636,15 @@ YSE_C_API void yse_patcher_get_param_info(const char* type_name, int idx, const 
    Each object entry carries "name", "category" (the YsePCategory name
    without its YSE_PCAT_ prefix, e.g. "ROUTING"), "is_dsp",
    "requires_midi_device", "dsp_classes", "description", "inlets",
-   "outlets" and "params". "requires_midi_device" is true for the objects
-   that hold a MIDI device port; those exist only in builds with
-   YSE_ENABLE_MIDI_DEVICE (not macOS or Android), so a palette built from
-   one platform's metadata can mark them as non-portable. "dsp_classes"
+   "outlets" and "params"; each param carries "name", "default", "doc",
+   "range" and "variadic" (see yse_patcher_get_param_variadic), and each
+   outlet "index", "label", "doc", "range", "type" and "link" (see
+   yse_patcher_get_outlet_is_link). An inlet's "accepts" names the bits of
+   its accepts mask: "BUFFER", "FLOAT", "INT", "BANG", "LIST", "LINK".
+   "requires_midi_device" is true for the objects that hold a MIDI device
+   port; those exist only in builds with YSE_ENABLE_MIDI_DEVICE (not macOS
+   or Android), so a palette built from one platform's metadata can mark
+   them as non-portable. "dsp_classes"
    lists the C++ classes the object runs, fully qualified
    ("YSE::DSP::comb" for ~comb), main one first; it is empty for an object
    that runs none, such as ~dac or ~inlet. */

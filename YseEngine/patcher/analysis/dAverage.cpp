@@ -62,6 +62,7 @@ CONSTRUCT_DSP() {
   REG_SIGNAL_IN;
   REG_FLOAT_IN(SetInterval);
   REG_INT_IN(SetIntervalInt);
+  REG_MESSAGE_WORDS_IN;
 
   // out 0: the average
   ADD_OUT_BUFFER;
@@ -85,12 +86,13 @@ CONSTRUCT_DSP() {
              "mode, their mean absolute value in absolute mode, their root mean square in rms "
              "mode. Before a full interval has arrived the missing samples count as 0.",
              "any float");
-  PARAM_DOC("average", "100 bipolar",
-            "The maximum averaging interval in samples, which is also the initial interval, "
-            "then the mode: bipolar, absolute or rms ('~average 1000 rms'). The maximum sizes "
-            "the history and is clamped to 1-1048576. Later numbers and messages do not change "
-            "what is saved.",
-            "a maximum interval, then a mode");
+  PARAM_DOC_REST(
+      "average", "100 bipolar",
+      "The maximum averaging interval in samples, which is also the initial interval, "
+      "then the mode: bipolar, absolute or rms ('~average 1000 rms'). The maximum sizes "
+      "the history and is clamped to 1-1048576. Later numbers and messages do not change "
+      "what is saved.",
+      "a maximum interval, then a mode");
 }
 
 // Control thread: a list parameter rebuilds the object, so these run on one

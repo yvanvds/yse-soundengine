@@ -68,6 +68,7 @@ dBitwiseBase::dBitwiseBase(DSP::bitwise::OP op) : pObject(true), fn(op) {
   REG_SIGNAL_IN;
   REG_FLOAT_IN(SetLeftFloat);
   REG_INT_IN(SetLeftInt);
+  REG_MESSAGE_WORDS_IN;
 
   // in 1: the mask (int or float) or a second signal
   ADD_IN_1;
@@ -205,6 +206,7 @@ CONSTRUCT_DSP() {
   REG_SIGNAL_IN;
   REG_FLOAT_IN(SetInputFloat);
   REG_INT_IN(SetInputInt);
+  REG_MESSAGE_WORDS_IN;
 
   // out 0: the inverted input
   ADD_OUT_BUFFER;
@@ -264,6 +266,7 @@ CONSTRUCT_DSP() {
   REG_SIGNAL_IN;
   REG_FLOAT_IN(SetInputFloat);
   REG_INT_IN(SetInputInt);
+  REG_MESSAGE_WORDS_IN;
 
   // out 0: the shifted input
   ADD_OUT_BUFFER;

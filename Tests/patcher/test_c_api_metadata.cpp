@@ -17,6 +17,7 @@
 //     UNSET sentinels.
 
 #include <doctest/doctest.h>
+#include <algorithm>
 #include <cstdlib>
 #include <cstring>
 #include <fstream>
@@ -179,6 +180,141 @@ TEST_SUITE("patcher") {
     }
   }
 
+  TEST_CASE("c-api metadata: link outlets and link inlets are named (#1410)") {
+    // ~tapin's outlet reports BUFFER, the cord an editor draws as a signal
+    // cord, but it is a link: only ~tapout's left inlet takes it, and a loop
+    // through it is legal.
+    YseOutType type = YSE_OUT_INVALID;
+    yse_patcher_get_outlet_info("~tapin", 0, nullptr, nullptr, nullptr, &type);
+    CHECK(type == YSE_OUT_BUFFER);
+    CHECK(yse_patcher_get_outlet_is_link("~tapin", 0) == 1);
+    CHECK(yse_patcher_get_outlet_is_link("~tapin", 1) == 0);
+    CHECK(yse_patcher_get_outlet_is_link("~tapin", -1) == 0);
+    CHECK(yse_patcher_get_outlet_is_link("~tapout", 0) == 0);
+    CHECK(yse_patcher_get_outlet_is_link("~sine", 0) == 0);
+    CHECK(yse_patcher_get_outlet_is_link("no_such_type", 0) == 0);
+    CHECK(yse_patcher_get_outlet_is_link(nullptr, 0) == 0);
+
+    unsigned int mask = 0;
+    yse_patcher_get_inlet_info("~tapout", 0, nullptr, nullptr, nullptr, &mask);
+    CHECK((mask & YSE_IN_ACCEPTS_LINK) != 0);
+    CHECK((mask & YSE_IN_ACCEPTS_BUFFER) != 0); // the delay time, as a signal
+    yse_patcher_get_inlet_info("~tapin", 0, nullptr, nullptr, nullptr, &mask);
+    CHECK((mask & YSE_IN_ACCEPTS_LINK) == 0);
+
+    // Exactly one link outlet and one link inlet in the registry today.
+    int linkOutlets = 0;
+    int linkInlets = 0;
+    for (int t = 0; t < yse_patcher_get_type_count(); ++t) {
+      const char* name = yse_patcher_get_type_name(t);
+      for (int o = 0; o < yse_patcher_get_outlet_count(name); ++o)
+        linkOutlets += yse_patcher_get_outlet_is_link(name, o);
+      for (int i = 0; i < yse_patcher_get_inlet_count(name); ++i) {
+        yse_patcher_get_inlet_info(name, i, nullptr, nullptr, nullptr, &mask);
+        if ((mask & YSE_IN_ACCEPTS_LINK) != 0) ++linkInlets;
+      }
+    }
+    CHECK(linkOutlets == 1);
+    CHECK(linkInlets == 1);
+
+    // The bulk JSON says the same.
+    char* json = yse_patcher_get_metadata_json();
+    REQUIRE(json != nullptr);
+    auto parsed = nlohmann::json::parse(json, nullptr, false);
+    yse_free_string(json);
+    REQUIRE_FALSE(parsed.is_discarded());
+    CHECK(parsed["~tapin"]["outlets"][0]["type"] == "BUFFER");
+    CHECK(parsed["~tapin"]["outlets"][0]["link"] == true);
+    CHECK(parsed["~tapout"]["outlets"][0]["link"] == false);
+    const auto& accepts = parsed["~tapout"]["inlets"][0]["accepts"];
+    CHECK(std::find(accepts.begin(), accepts.end(), "LINK") != accepts.end());
+  }
+
+  TEST_CASE("c-api metadata: ~cascade and ~biquad report the lists their inlets take (#1357)") {
+    // A host gates the cords a user draws on these: .filterdesign, ~filtergraph
+    // or ~zplane -> ~cascade's right inlet, a message box -> either left inlet.
+    const auto accepts = [](const char* type, int inlet) {
+      unsigned int mask = 0;
+      yse_patcher_get_inlet_info(type, inlet, nullptr, nullptr, nullptr, &mask);
+      return mask;
+    };
+    CHECK(accepts("~cascade", 1) == YSE_IN_ACCEPTS_LIST);
+    CHECK(accepts("~cascade", 0) == (YSE_IN_ACCEPTS_BUFFER | YSE_IN_ACCEPTS_LIST));
+    CHECK(accepts("~biquad", 0) == (YSE_IN_ACCEPTS_BUFFER | YSE_IN_ACCEPTS_LIST));
+
+    // The bulk JSON says the same.
+    char* json = yse_patcher_get_metadata_json();
+    REQUIRE(json != nullptr);
+    auto parsed = nlohmann::json::parse(json, nullptr, false);
+    yse_free_string(json);
+    REQUIRE_FALSE(parsed.is_discarded());
+    CHECK(parsed["~cascade"]["inlets"][1]["accepts"] == nlohmann::json::array({"LIST"}));
+    CHECK(parsed["~biquad"]["inlets"][0]["accepts"] == nlohmann::json::array({"BUFFER", "LIST"}));
+  }
+
+  TEST_CASE("c-api metadata: the message inlets of ~comb, ~delay and ~buffer report a list "
+            "(#1365)") {
+    // A host gates a message box's cord on these.
+    const auto accepts = [](const char* type, int inlet) {
+      unsigned int mask = 0;
+      yse_patcher_get_inlet_info(type, inlet, nullptr, nullptr, nullptr, &mask);
+      return mask;
+    };
+    CHECK(accepts("~comb", 0) == (YSE_IN_ACCEPTS_BUFFER | YSE_IN_ACCEPTS_LIST));
+    CHECK(accepts("~delay", 0) == (YSE_IN_ACCEPTS_BUFFER | YSE_IN_ACCEPTS_FLOAT |
+                                   YSE_IN_ACCEPTS_INT | YSE_IN_ACCEPTS_LIST));
+    CHECK(accepts("~buffer", 0) == YSE_IN_ACCEPTS_LIST);
+
+    char* json = yse_patcher_get_metadata_json();
+    REQUIRE(json != nullptr);
+    auto parsed = nlohmann::json::parse(json, nullptr, false);
+    yse_free_string(json);
+    REQUIRE_FALSE(parsed.is_discarded());
+    CHECK(parsed["~sflist"]["inlets"][0]["accepts"] == nlohmann::json::array({"LIST"}));
+    CHECK(parsed["~fzero"]["inlets"][0]["accepts"] == nlohmann::json::array({"BUFFER", "LIST"}));
+  }
+
+  TEST_CASE("c-api metadata: the word-message inlets of ~vectral, ~normalize and ~phasor "
+            "report a list (#1370)") {
+    // A message box's 'clear' or 'reset' reaches a host's cord as a list; a
+    // host gates the cord on these.
+    const auto accepts = [](const char* type, int inlet) {
+      unsigned int mask = 0;
+      yse_patcher_get_inlet_info(type, inlet, nullptr, nullptr, nullptr, &mask);
+      return mask;
+    };
+    const unsigned int numbers = YSE_IN_ACCEPTS_BUFFER | YSE_IN_ACCEPTS_FLOAT | YSE_IN_ACCEPTS_INT;
+    CHECK(accepts("~vectral", 0) == (numbers | YSE_IN_ACCEPTS_LIST));
+    CHECK(accepts("~normalize", 1) == (numbers | YSE_IN_ACCEPTS_LIST));
+    CHECK(accepts("~phasor", 1) == (YSE_IN_ACCEPTS_FLOAT | YSE_IN_ACCEPTS_INT));
+
+    char* json = yse_patcher_get_metadata_json();
+    REQUIRE(json != nullptr);
+    auto parsed = nlohmann::json::parse(json, nullptr, false);
+    yse_free_string(json);
+    REQUIRE_FALSE(parsed.is_discarded());
+    CHECK(parsed["~phasor"]["inlets"][0]["accepts"] ==
+          nlohmann::json::array({"BUFFER", "FLOAT", "INT", "BANG", "LIST"}));
+    CHECK(parsed["~info"]["inlets"][0]["accepts"] == nlohmann::json::array({"BANG", "LIST"}));
+  }
+
+  TEST_CASE("c-api metadata: the right inlets of ~comb, ~teeth, ~delay and ~biquad report a "
+            "list (#1367)") {
+    // Each documents the left inlet's lists and words; a host gates a list
+    // cord on these.
+    const auto accepts = [](const char* type, int inlet) {
+      unsigned int mask = 0;
+      yse_patcher_get_inlet_info(type, inlet, nullptr, nullptr, nullptr, &mask);
+      return mask;
+    };
+    const unsigned int numbersAndList =
+        YSE_IN_ACCEPTS_BUFFER | YSE_IN_ACCEPTS_FLOAT | YSE_IN_ACCEPTS_INT | YSE_IN_ACCEPTS_LIST;
+    CHECK(accepts("~comb", 3) == numbersAndList);
+    CHECK(accepts("~teeth", 5) == numbersAndList);
+    CHECK(accepts("~delay", 1) == numbersAndList);
+    CHECK(accepts("~biquad", 1) == numbersAndList);
+  }
+
   TEST_CASE("c-api metadata: the patcher type lists its name argument (#1260)") {
     // A host that checks typed creation arguments against these parameters
     // must accept `patcher gain`: one free-text `name`, empty by default.
@@ -196,6 +332,49 @@ TEST_SUITE("patcher") {
     CHECK(std::string(pdef).empty());
     CHECK(std::string(prange) == "any text");
     CHECK(std::strlen(pdoc) > 0);
+  }
+
+  TEST_CASE("c-api metadata: a parameter that takes the rest of the words is variadic (#1372)") {
+    // A host checking typed arguments allows any number of words from a
+    // variadic parameter on, and flags words past a fixed last parameter.
+    const auto variadic = [](const char* type) {
+      const int n = yse_patcher_get_param_count(type);
+      REQUIRE(n > 0);
+      for (int j = 0; j < n - 1; ++j)
+        CHECK(yse_patcher_get_param_variadic(type, j) == 0);
+      return yse_patcher_get_param_variadic(type, n - 1);
+    };
+    CHECK(variadic(".pack") == 1); // one word per inlet
+    CHECK(variadic(".prepend") == 1); // the whole message
+    CHECK(variadic(".print") == 1); // a name, then a line budget
+    CHECK(variadic("~lores") == 1); // a cutoff, then a resonance
+    CHECK(variadic("~sine") == 0); // `~sine 440 999` ignores the 999
+    CHECK(variadic(".decode") == 0); // a list parameter that reads one word
+
+    // Out of range and unknown types are 0, like the other getters.
+    CHECK(yse_patcher_get_param_variadic(".pack", -1) == 0);
+    CHECK(yse_patcher_get_param_variadic(".pack", yse_patcher_get_param_count(".pack")) == 0);
+    CHECK(yse_patcher_get_param_variadic("no_such_object_for_test", 0) == 0);
+    CHECK(yse_patcher_get_param_variadic(nullptr, 0) == 0);
+
+    // The bulk JSON carries the same flag on every parameter.
+    char* json = yse_patcher_get_metadata_json();
+    REQUIRE(json != nullptr);
+    auto parsed = nlohmann::json::parse(json, nullptr, false);
+    yse_free_string(json);
+    REQUIRE_FALSE(parsed.is_discarded());
+    for (auto it = parsed.begin(); it != parsed.end(); ++it) {
+      const std::string& name = it.key();
+      CAPTURE(name);
+      const auto& params = it.value()["params"];
+      for (std::size_t j = 0; j < params.size(); ++j) {
+        REQUIRE(params[j].find("variadic") != params[j].end());
+        CHECK(params[j]["variadic"] ==
+              (yse_patcher_get_param_variadic(name.c_str(), static_cast<int>(j)) == 1));
+      }
+    }
+    CHECK(parsed[".unpack"]["params"][0]["variadic"] == true);
+    CHECK(parsed["~sine"]["params"][0]["variadic"] == false);
   }
 
   TEST_CASE("c-api metadata: optional out-pointers may be null") {

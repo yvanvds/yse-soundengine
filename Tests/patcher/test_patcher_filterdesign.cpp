@@ -2,10 +2,12 @@
 // (patcher/filters/gFilterdesign, gFilterdetail), issue #1101. The design and
 // the analysis are DSP::filterDesign's and DSP::filterResponse's and are
 // tested in Tests/dsp/test_filter_design.cpp; these show that the settings,
-// arguments and outputs reach them, and that a designed filter drives
-// ~cascade and .filterdetail in a rendered patch after a JSON round trip.
+// arguments and outputs reach them, that a designed filter drives ~cascade
+// and .filterdetail in a rendered patch after a JSON round trip, and that a
+// new design takes over a running ~cascade without blowing up (#1354).
 
 #include <doctest/doctest.h>
+#include <algorithm>
 #include <cmath>
 #include <memory>
 #include <string>
@@ -501,6 +503,62 @@ TEST_SUITE("patcher") {
     for (unsigned int i = 0; i < N; ++i)
       sum += dst.output[0].getPtr()[i];
     CHECK(std::fabs(sum / N) < 0.1);
+  }
+
+  TEST_CASE(".filterdesign -> ~cascade: a new design while the cascade runs takes over without "
+            "blowing up (#1354)") {
+    // The patch of the report: ~noise through a ~cascade that a running
+    // .filterdesign feeds, each change of the design sent while the noise
+    // plays. Before #1354 the master peak reached millions within a few
+    // changes, with smoothing and without.
+    TestHelpers::ScopedSampleRate rate(48000);
+    for (const char* args : {"16", "16 smooth 0"}) {
+      CAPTURE(args);
+      patcherImplementation patch(1, nullptr);
+      YSE::pHandle* noise = patch.CreateObject(YSE::OBJ::D_NOISE, "");
+      YSE::pHandle* cmd = patch.CreateObject(YSE::OBJ::G_RECEIVE, "design1354");
+      YSE::pHandle* design = patch.CreateObject(YSE::OBJ::G_FILTERDESIGN,
+                                                "response bandpass order 6 frequency 400 1200");
+      YSE::pHandle* filter = patch.CreateObject(YSE::OBJ::D_CASCADE, args);
+      YSE::pHandle* dac = patch.CreateObject(YSE::OBJ::D_DAC, "");
+      REQUIRE(noise != nullptr);
+      REQUIRE(cmd != nullptr);
+      REQUIRE(design != nullptr);
+      REQUIRE(filter != nullptr);
+      REQUIRE(dac != nullptr);
+      patch.Connect(noise, 0, filter, 0);
+      patch.Connect(cmd, 0, design, 0);
+      patch.Connect(design, 0, filter, 1);
+      patch.Connect(filter, 0, dac, 0);
+      REQUIRE(patch.PassData("bang", "design1354", YSE::T_GUI));
+
+      const char* changes[] = {"response lowpass",
+                               "order 8",
+                               "topology chebyshev-1",
+                               "response highpass",
+                               "order 3",
+                               "frequency 60 120",
+                               "response bandstop",
+                               "topology chebyshev-2",
+                               "order 16",
+                               "frequency 5000 9000",
+                               "response lowpass",
+                               "topology butterworth"};
+      float worst = 0.f;
+      for (const char* change : changes) {
+        CAPTURE(change);
+        REQUIRE(patch.PassData(change, "design1354", YSE::T_GUI));
+        REQUIRE(patch.PassData("bang", "design1354", YSE::T_GUI));
+        for (int block = 0; block < 8; ++block) {
+          patch.Calculate(YSE::T_DSP);
+          const float* out = patch.output[0].getPtr();
+          for (unsigned int i = 0; i < patch.output[0].getLength(); ++i)
+            worst = std::max(worst, std::fabs(out[i]));
+        }
+      }
+      CHECK(worst > 0.f);
+      CHECK(worst < 4.f);
+    }
   }
 
   TEST_CASE(".filterdesign / .filterdetail: bangs, settings and lists on the audio thread "

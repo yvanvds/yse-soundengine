@@ -508,17 +508,34 @@ TEST_SUITE("devicelayer") {
       "device manager: enumerated latency is converted from seconds to samples (issue #1215)") {
     using YSE::DEVICE::managerObject;
     // A typical ALSA low latency: 0.0087 s at 48 kHz is 417.6 samples, not 0.
-    CHECK(managerObject::latencyToSamples(0.0087, 48000.0) == 418);
-    CHECK(managerObject::latencyToSamples(0.01, 44100.0) == 441);
+    CHECK(managerObject::latencyToSamples(2, 0.0087, 48000.0) == 418);
+    CHECK(managerObject::latencyToSamples(2, 0.01, 44100.0) == 441);
     // The -1 sentinel for a direction without channels is "unspecified".
-    CHECK(managerObject::latencyToSamples(-1.0, 48000.0) == 0);
-    CHECK(managerObject::latencyToSamples(0.0, 48000.0) == 0);
+    CHECK(managerObject::latencyToSamples(2, -1.0, 48000.0) == 0);
+    CHECK(managerObject::latencyToSamples(2, 0.0, 48000.0) == 0);
     // No usable rate to convert with.
-    CHECK(managerObject::latencyToSamples(0.01, 0.0) == 0);
-    CHECK(managerObject::latencyToSamples(0.01, -1.0) == 0);
-    CHECK(managerObject::latencyToSamples(std::nan(""), 48000.0) == 0);
-    CHECK(managerObject::latencyToSamples(0.01, std::nan("")) == 0);
-    CHECK(managerObject::latencyToSamples(1e300, 48000.0) == 0);
+    CHECK(managerObject::latencyToSamples(2, 0.01, 0.0) == 0);
+    CHECK(managerObject::latencyToSamples(2, 0.01, -1.0) == 0);
+    CHECK(managerObject::latencyToSamples(2, std::nan(""), 48000.0) == 0);
+    CHECK(managerObject::latencyToSamples(2, 0.01, std::nan("")) == 0);
+    CHECK(managerObject::latencyToSamples(2, 1e300, 48000.0) == 0);
+  }
+
+  // Issue #1397. The #1215 conversion mapped only a negative latency to 0, which
+  // covers ALSA's -1 for a direction the device has no channels in. MME and
+  // DirectSound report a positive default there instead (0.09 s, 0.01 s), so an
+  // output-only device on Windows reported an input latency of 3969 samples.
+  // A direction without channels has no latency on any host API.
+  TEST_CASE("device manager: a direction without channels reports latency 0 (issue #1397)") {
+    using YSE::DEVICE::managerObject;
+    // Windows host APIs' defaults for a channel-less direction, at 44.1 kHz.
+    CHECK(managerObject::latencyToSamples(0, 0.09, 44100.0) == 0);
+    CHECK(managerObject::latencyToSamples(0, 0.01, 44100.0) == 0);
+    // ALSA's sentinel, still 0.
+    CHECK(managerObject::latencyToSamples(0, -1.0, 48000.0) == 0);
+    CHECK(managerObject::latencyToSamples(-1, 0.01, 44100.0) == 0);
+    // One channel is enough for the host's figure to be a latency.
+    CHECK(managerObject::latencyToSamples(1, 0.01, 44100.0) == 441);
   }
 
   TEST_CASE("device manager: enumeration fails closed when PortAudio is not initialised") {

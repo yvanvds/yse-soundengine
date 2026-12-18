@@ -103,6 +103,14 @@ namespace YSE {
       return capacityMask_ + 1;
     }
 
+    // Pushes that have claimed a cell so far (wrapping). Every push that
+    // returned before this call is counted, and pops take cells in claim order,
+    // so once a consumer has popped this many values, every one of those pushes
+    // has been popped (issue #1407).
+    std::size_t claimed() const {
+      return enqueuePos_.load(std::memory_order_acquire);
+    }
+
   private:
     // Producer and consumer cursors — and each ring cell — live on separate
     // cache lines so the two cursors never share a line, and concurrent

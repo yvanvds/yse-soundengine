@@ -6,25 +6,16 @@
 // into whatever follows and usually finds a zero. Here the bytes are placed at
 // the end of a page whose successor is mapped inaccessible, so one byte too
 // many faults in every build, sanitized or not.
+//
+// The platform code lives in guarded_bytes.cpp, so <windows.h> stays out of
+// the test files that include this (issue #1387): its wingdi.h defines
+// RELATIVE, which clobbers YSE::SOUND::RELATIVE in any engine header that
+// comes after it.
 
 #ifndef YSE_TESTS_SUPPORT_GUARDED_BYTES_HPP
 #define YSE_TESTS_SUPPORT_GUARDED_BYTES_HPP
 
 #include <cstddef>
-#include <cstring>
-
-#if defined(_WIN32)
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#ifndef WIN32_LEAN_AND_MEAN
-#define WIN32_LEAN_AND_MEAN
-#endif
-#include <windows.h>
-#else
-#include <sys/mman.h>
-#include <unistd.h>
-#endif
 
 namespace TestHelpers {
 
@@ -32,42 +23,8 @@ namespace TestHelpers {
   public:
     // `count` copies of `fill`, no terminator, the last one right before the
     // inaccessible page. `count` must fit one page.
-    GuardedBytes(std::size_t count, char fill) : count_(count) {
-#if defined(_WIN32)
-      SYSTEM_INFO info;
-      GetSystemInfo(&info);
-      page_ = info.dwPageSize;
-      auto* base = static_cast<char*>(
-          VirtualAlloc(nullptr, page_ * 2, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
-      if (base != nullptr) {
-        DWORD old = 0;
-        if (VirtualProtect(base + page_, page_, PAGE_NOACCESS, &old) == 0) {
-          VirtualFree(base, 0, MEM_RELEASE);
-          base = nullptr;
-        }
-      }
-#else
-      page_ = static_cast<std::size_t>(sysconf(_SC_PAGESIZE));
-      void* mapped =
-          mmap(nullptr, page_ * 2, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
-      auto* base = mapped == MAP_FAILED ? nullptr : static_cast<char*>(mapped);
-      if (base != nullptr && mprotect(base + page_, page_, PROT_NONE) != 0) {
-        munmap(base, page_ * 2);
-        base = nullptr;
-      }
-#endif
-      if (base == nullptr || count_ > page_) {
-        release(base);
-        return;
-      }
-      base_ = base;
-      data_ = base_ + page_ - count_;
-      std::memset(data_, fill, count_);
-    }
-
-    ~GuardedBytes() {
-      release(base_);
-    }
+    GuardedBytes(std::size_t count, char fill);
+    ~GuardedBytes();
 
     GuardedBytes(const GuardedBytes&) = delete;
     GuardedBytes& operator=(const GuardedBytes&) = delete;
@@ -83,14 +40,7 @@ namespace TestHelpers {
     }
 
   private:
-    void release(char* base) const {
-      if (base == nullptr) return;
-#if defined(_WIN32)
-      VirtualFree(base, 0, MEM_RELEASE);
-#else
-      munmap(base, page_ * 2);
-#endif
-    }
+    void release(char* base) const;
 
     std::size_t count_ = 0;
     std::size_t page_ = 0;

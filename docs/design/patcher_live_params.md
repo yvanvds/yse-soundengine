@@ -117,13 +117,77 @@ existing objects" to the value-command regime. Concretely:
   run after the value drain and before the DSP traversal, so every one of
   them already sees this block's params.
 
+- **No renderer ([#1409][gh-1409]):** the drain above only runs when a
+  block does, and a patcher no sound has mounted and no `patcherInsert` is
+  built on it renders none, so its plans never landed (and after 64 the
+  queue dropped them). `SetObjectParams` checks for a renderer under `mtx`
+  (`owner_` for the mount, a count of live `patcherInsert`s); with none,
+  it applies the plan at once instead of queueing it, after draining
+  whatever a former renderer left queued against the published graph, so
+  the newest edit is the one that stays. Nothing can be reading the
+  fields: `Mount`, `AttachInserts` and `DetachInsert` take `mtx`, so a
+  renderer cannot appear between the check and the stores, and the
+  acquire load of `owner_` orders the stores after a released sound's
+  last block.
+
+- **A renderer that is not rendering ([#1414][gh-1414]):** a sound that
+  has the patcher mounted renders no block while it is stopped, paused or
+  virtual, and an insert none while its host does not process it, so the
+  queue had the same problem there. The control thread cannot check that
+  on its own: the sound can start playing at any moment. A *render claim*
+  (`claim_`, one atomic byte) settles it without the audio thread ever
+  waiting. A renderer is in a *run* from the first block it renders to
+  the first it does not (the sound's `dsp()` calls `EndRun()` then), and
+  holds `kClaimRun` for the whole run, between blocks too. In a run,
+  `SetObjectParams` queues as before and sets `kClaimPending`; `EndRun`
+  drains once more for it before it frees the claim, so a plan queued as
+  the run ends lands then rather than at the next play. Outside a run,
+  `SetObjectParams` takes `kClaimControl`, drains what a run left queued,
+  writes the plan and frees the claim. A block that finds `kClaimControl`
+  renders silence and tries again next block (an insert passes the block
+  through dry); only the first block of a run can meet it. `Mount` and
+  `AttachInserts` reset the claim when the patcher had no renderer, so a
+  renderer that went away mid-run does not leave the next one in a run.
+
+- **An insert whose host stopped processing it ([#1415][gh-1415]):** an
+  insert's run starts at the first block its host processes it, but the
+  insert cannot tell when the host stops (the sound is stopped, paused or
+  virtual, a channel has no sound to render, the insert is bypassed or
+  detached): its `process()` is simply not called. No host says so
+  either. The engine does: `patcherImplementation::EndIdleInsertRuns()`
+  runs on the thread that drives the blocks, after every block
+  `deviceManager::renderOneBlock` renders (once the render workers have
+  left it) and on every callback that renders none. It walks the
+  patchers with an insert built on them and calls `EndRun` on each one no
+  insert processed since the last walk; `ProcessAsInsert` sets a flag for
+  it every block. The list is intrusive (a patcher joins when its first
+  insert is built and leaves with its last one, or in its destructor), so
+  joining and leaving allocate nothing. An atomic flag guards it as a lock
+  the audio thread only tries: a control thread spins for it for at most
+  one walk, and a walk that finds it taken does nothing, so the run ends
+  one block later.
+  - *Why not a hook on `dspObject`:* the hosts could call a no-op virtual
+    on each chained object they skip, but that changes the vtable of an
+    exported class, which breaks every subclass compiled against the old
+    header, and a detached chain has no host left to call it. The walk
+    needs neither, and catches every way a host can stop.
+  - *The cost:* `process()` of an insert belongs to the engine while a
+    session renders. A program that calls it itself on another thread
+    while the engine renders would have the walk end its run under it.
+    Without a session the walk never runs, and an insert processed that
+    way keeps its run until it is destroyed, as before; on the thread that
+    renders an offline session the walk runs between that thread's own
+    calls, never beside them.
+
 Why the dangling-`target` ABA cannot happen: the queue is drained in
-full at the top of *every* block, so a msg never survives past the first
-`Calculate` after its enqueue; a deleted object's free is gated on the
-audio epoch advancing **two further blocks** past retirement
-([#227][gh-227]). Enqueue happens-before the delete (the caller holds a
-live `pHandle`), so the pointer is compared — never dereferenced — while
-the allocation is still parked in the retire list.
+full at the top of *every* block (and by `EndRun` and the control
+thread's claim, neither of which advances the epoch), so a msg never
+survives past the first `Calculate` after its enqueue; a deleted
+object's free is gated on the audio epoch advancing **two further
+blocks** past retirement ([#227][gh-227]). Enqueue happens-before the
+delete (the caller holds a live `pHandle`), so the pointer is compared —
+never dereferenced — while the allocation is still parked in the retire
+list.
 
 Ops per msg are capped (`kParamOpsCap = 8`; one op per registered
 param). An object that ever exceeds the cap falls back to
@@ -185,7 +249,11 @@ object; Max preserves connections, which this does too).
 
 ## Behavioral notes
 
-- Scalar params take effect at the top of the **next rendered block**;
+- Scalar params take effect at the top of the **next rendered block**
+  while a renderer is in a run, and before `SetParams` returns on a
+  patcher nothing renders ([#1409][gh-1409]), whose sound is not playing
+  ([#1414][gh-1414]) or whose insert the engine's last block did not
+  process ([#1415][gh-1415]);
   `GetParams`/`DumpJSON` reflect the new string immediately. Structural
   re-parses are visible immediately (`GetOutputs`/`GetInputs` query the
   fresh object through the same handle).
@@ -225,6 +293,9 @@ replaced/deleted `gReceive` instances.
 [gh-237]: https://github.com/yvanvds/yse-soundengine/issues/237
 [gh-935]: https://github.com/yvanvds/yse-soundengine/issues/935
 [gh-529]: https://github.com/yvanvds/yse-soundengine/issues/529
+[gh-1409]: https://github.com/yvanvds/yse-soundengine/issues/1409
+[gh-1414]: https://github.com/yvanvds/yse-soundengine/issues/1414
+[gh-1415]: https://github.com/yvanvds/yse-soundengine/issues/1415
 [doc-realtime]: ../../documentation/source/patcher/realtime.rst
 [doc-capi]: ../../documentation/source/patcher/c_api.rst
 [src-parameters]: ../../YseEngine/patcher/parameters.cpp

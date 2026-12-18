@@ -471,6 +471,11 @@ namespace YSE {
       /** @brief Latest post-volume peak combined across all outputs (max). */
       float getPeakLinearPostCombined() const;
 
+      /** Zero the published pre- and post-volume peaks (issue #1349), so a
+          channel that renders nothing reads 0 instead of the last block it did
+          render. Audio thread; atomic stores only, no allocation. */
+      void clearMeters();
+
       /////////////////////////////////////////////////////
       // static functions for remove_if
       /////////////////////////////////////////////////////

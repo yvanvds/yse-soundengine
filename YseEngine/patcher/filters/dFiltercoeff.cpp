@@ -69,18 +69,21 @@ CONSTRUCT_DSP() {
   REG_SIGNAL_IN;
   REG_FLOAT_IN(SetFrequency);
   REG_INT_IN(SetFrequencyInt);
+  REG_MESSAGE_LIST_IN;
 
   // in 1: the gain, a number or a signal; messages
   ADD_IN_1;
   REG_SIGNAL_IN;
   REG_FLOAT_IN(SetGain);
   REG_INT_IN(SetGainInt);
+  REG_MESSAGE_LIST_IN;
 
   // in 2: the Q, a number or a signal; messages
   ADD_IN_2;
   REG_SIGNAL_IN;
   REG_FLOAT_IN(SetQ);
   REG_INT_IN(SetQInt);
+  REG_MESSAGE_LIST_IN;
 
   // out 0-4: a0 a1 a2 b1 b2
   ADD_OUT_BUFFER;
@@ -121,11 +124,12 @@ CONSTRUCT_DSP() {
   OUTLET_DOC(2, "a2", "The a2 coefficient, for the a2 inlet of ~biquad.", "");
   OUTLET_DOC(3, "b1", "The b1 coefficient, for the b1 inlet of ~biquad.", "");
   OUTLET_DOC(4, "b2", "The b2 coefficient, for the b2 inlet of ~biquad.", "");
-  PARAM_DOC("type", "lowpass",
-            "The filter type word ('~filtercoeff peaknotch 4'; lowpass when left out), then a "
-            "resampling factor, 1 to 4096 (1 when left out). Later messages do not change what "
-            "is saved.",
-            "a filter type, then a resampling factor");
+  PARAM_DOC_REST(
+      "type", "lowpass",
+      "The filter type word ('~filtercoeff peaknotch 4'; lowpass when left out), then a "
+      "resampling factor, 1 to 4096 (1 when left out). Later messages do not change what "
+      "is saved.",
+      "a filter type, then a resampling factor");
 }
 
 // Control thread: a list parameter rebuilds the object, so these run on one

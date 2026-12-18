@@ -32,15 +32,19 @@ namespace {
 #define className dCross
 
 CONSTRUCT_DSP() {
-  // in 0: the signal to split; messages
+  // in 0: the signal to split; a number sets the cutoff; messages
   ADD_IN_0;
   REG_SIGNAL_IN;
+  REG_FLOAT_IN(SetCutoff);
+  REG_INT_IN(SetCutoffInt);
+  REG_MESSAGE_LIST_IN;
 
   // in 1: the cutoff, a number or a signal; messages
   ADD_IN_1;
   REG_SIGNAL_IN;
   REG_FLOAT_IN(SetCutoff);
   REG_INT_IN(SetCutoffInt);
+  REG_MESSAGE_LIST_IN;
 
   // out 0-1: lowpass, highpass
   ADD_OUT_BUFFER;

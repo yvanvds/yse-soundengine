@@ -18,6 +18,7 @@ CONSTRUCT_DSP() {
   REG_BANG_IN(Report);
   REG_FLOAT_IN(SetActive);
   REG_INT_IN(SetActiveInt);
+  REG_MESSAGE_WORDS_IN;
 
   // in 1: the interval in ms
   ADD_IN_1;

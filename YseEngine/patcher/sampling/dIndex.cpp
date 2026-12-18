@@ -12,6 +12,7 @@ CONSTRUCT_DSP() {
   REG_SIGNAL_IN;
   REG_FLOAT_IN(SetIndex);
   REG_INT_IN(SetIndexInt);
+  REG_MESSAGE_WORDS_IN;
 
   // in 1: the channel, from 1
   ADD_IN_1;

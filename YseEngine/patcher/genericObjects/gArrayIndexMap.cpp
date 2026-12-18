@@ -87,10 +87,10 @@ gArrayIndexMap::gArrayIndexMap() : gArrayEndsBase() {
             "Name of the array to reorder: the .array with this name in the same patcher. "
             "Empty uses a private, empty array.",
             "any identifier");
-  PARAM_DOC("map", "",
-            "The positions a bang applies before a map arrives on the middle inlet. Without a "
-            "map, a bang is refused.",
-            "0-255 each");
+  PARAM_DOC_REST("map", "",
+                 "The positions a bang applies before a map arrives on the middle inlet. Without a "
+                 "map, a bang is refused.",
+                 "0-255 each");
 }
 
 // A re-parse must not leave half of the previous configuration standing: the

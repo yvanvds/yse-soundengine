@@ -32,21 +32,26 @@ namespace {
 #define className dPhaseshift
 
 CONSTRUCT_DSP() {
-  // in 0: the signal to filter; messages
+  // in 0: the signal to filter; a number sets the center frequency; messages
   ADD_IN_0;
   REG_SIGNAL_IN;
+  REG_FLOAT_IN(SetFrequency);
+  REG_INT_IN(SetFrequencyInt);
+  REG_MESSAGE_LIST_IN;
 
   // in 1: the center frequency, a number or a signal; messages
   ADD_IN_1;
   REG_SIGNAL_IN;
   REG_FLOAT_IN(SetFrequency);
   REG_INT_IN(SetFrequencyInt);
+  REG_MESSAGE_LIST_IN;
 
   // in 2: the Q, a number or a signal; messages
   ADD_IN_2;
   REG_SIGNAL_IN;
   REG_FLOAT_IN(SetQ);
   REG_INT_IN(SetQInt);
+  REG_MESSAGE_LIST_IN;
 
   // out 0: the phase-shifted signal
   ADD_OUT_BUFFER;
@@ -78,11 +83,11 @@ CONSTRUCT_DSP() {
             "Clamped to 0.01-10000. Takes the same words as the left inlet.",
             "0.01-10000");
   OUTLET_DOC(0, "out", "The phase-shifted signal, at the level of the input.", "");
-  PARAM_DOC("frequency", "1000",
-            "The center frequency in Hz and the Q, up to two numbers ('~phaseshift 800 2'; "
-            "they default to 1000 and 1). Later numbers and messages do not change what is "
-            "saved.",
-            "a center frequency, then a Q");
+  PARAM_DOC_REST("frequency", "1000",
+                 "The center frequency in Hz and the Q, up to two numbers ('~phaseshift 800 2'; "
+                 "they default to 1000 and 1). Later numbers and messages do not change what is "
+                 "saved.",
+                 "a center frequency, then a Q");
 }
 
 // Control thread: a list parameter rebuilds the object, so these run on one

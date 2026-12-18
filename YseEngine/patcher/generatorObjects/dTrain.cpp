@@ -40,6 +40,7 @@ CONSTRUCT_DSP() {
   REG_BANG_IN(Restart);
   REG_FLOAT_IN(SetInterval);
   REG_INT_IN(SetIntervalInt);
+  REG_MESSAGE_WORDS_IN;
 
   // in 1: the pulse width (signal, float or int)
   ADD_IN_1;

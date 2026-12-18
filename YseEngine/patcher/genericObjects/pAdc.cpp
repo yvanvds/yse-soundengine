@@ -39,10 +39,11 @@ pAdc::pAdc(int channelCount) : pAudioIO(channelCount) {
             "'set <outlet> <channel>' routes one outlet, a list of channels the outlets from the "
             "first.",
             "0 or 1, or a message");
-  PARAM_DOC("channels", "",
-            "The input channel of each outlet, from 1, one outlet per number; one number N alone "
-            "is channels 1 to N. Without them, one outlet per patcher channel.",
-            "1 to 1024, one or more");
+  PARAM_DOC_REST(
+      "channels", "",
+      "The input channel of each outlet, from 1, one outlet per number; one number N alone "
+      "is channels 1 to N. Without them, one outlet per patcher channel.",
+      "1 to 1024, one or more");
 }
 
 void pAdc::ShapePorts() {

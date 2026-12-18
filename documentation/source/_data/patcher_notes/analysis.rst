@@ -33,9 +33,17 @@ to 30 or below.
 The elapsed time is counted from the moment the ramp wrapped, between two
 samples if need be, and keeps counting if the ramp slows down or stops. The
 remaining time is a prediction from how fast the ramp moved on its last
-step, so it follows a change of speed at once; while the ramp stands still
-it keeps its last value. At a constant speed the two add up to the length of
-a cycle.
+step, so it follows a slow-down, or a speed-up to at most twice the speed,
+at once; while the ramp stands still it keeps its last value. At a constant
+speed the two add up to the length of a cycle.
+
+A jump of the ramp, such as a number in a ``~phasor``'s right inlet, is not
+taken for a change of speed: a step more than twice as far as the ramp moves
+keeps the speed it had, so the remaining time is the time from the new phase
+to the reset and a "30 ms before the reset" trigger does not fire mid-cycle.
+The elapsed time is then estimated from the new phase. A ramp that really
+speeds up more than twice shows it on the next step too, and the outlets
+follow it one sample late.
 
 A falling ramp, from a ``~phasor`` with a negative frequency, works the same
 way: its cycle starts at 1 and ends at 0. When the ramp turns around without
@@ -58,10 +66,20 @@ the reset.
 
 ``triggermode`` says what counts as passing a value: 0 rising past it, 1
 falling past it, 2 either (the default, for a ``~phasor`` with a positive
-or a negative frequency) and 3 being exactly equal to it, which a ramp
-seldom is. When rising or falling, a sample that lands exactly on a value
-fires on the next sample, the one that moves on from it. The reset of a
-ramp counts as moving on through 1 to 0, not as a fall through every value.
+or a negative frequency) and 3 being exactly equal to it. When rising or
+falling, a sample that lands exactly on a value fires on the next sample,
+the one that moves on from it. The reset of a ramp counts as moving on
+through 1 to 0, not as a fall through every value.
+
+Exactly equal means equal to within 2^-24 of a cycle, the precision of a
+phase sample, with 1 the same as 0. Mode 3 fires only in a cycle where one
+of the ramp's samples lands on a value. A ``~phasor`` whose cycle is a whole
+number of samples, such as 0.5 Hz at 48 kHz (96000 samples), lands on the
+same phases every cycle: it fires every cycle on each value a whole number
+of samples into the cycle (0, 0.25 or 0.1, which is sample 9600) and never on
+any other. At other frequencies the samples drift from cycle to cycle and
+seldom land on a value. Mode 3 suits stepped signals; for an impulse every
+cycle of a ramp, use 0, 1 or 2.
 
 With ``syncupdate 1`` a new list waits for the ramp to wrap, so a rhythm
 changes on the beat. The creation arguments are the first values, with
@@ -420,8 +438,10 @@ ms unless the second argument says otherwise, it takes one sample of it and
 sends it out the right outlet. And it generates a signal: the left outlet is
 the last number sent to the left inlet as a constant, ramping to each new
 number over the ramp time, the first argument or the right inlet, in
-milliseconds (0 jumps). A list ``<value> <ramp>`` sets both. The output
-ignores the monitored signal.
+milliseconds (0 jumps). A list ``<value> <ramp>`` sets both. Every number
+starts a new ramp from where the output is, so sending the target of a slow
+fade again with a short ramp time cuts the fade short. The output ignores
+the monitored signal.
 
 The engine keeps the state; the host draws the box. Its GUI value is three
 numbers: the value shown, the display mode and the modes allowed. In monitor
@@ -432,6 +452,12 @@ half of that on or off. ``set`` shows a number without sending it out, and a
 bang in output mode then sends it. ``min`` and ``max`` clamp the numbers; on
 their own they remove the limit. How many decimals to show, and in which
 colours, is up to the host.
+
+The box shows 0 for a value that is not a finite number: an infinite
+sample, after a signal overflowed, or an undefined one (NaN). The right
+outlet sends the sample as it is, so a patch that needs to catch these
+tests that number, or the signal itself: ``~> 3.4e38`` is 1 for positive
+infinity, and ``~!=`` with the same signal in both inlets is 1 for NaN.
 
 .. code-block:: text
 

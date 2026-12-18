@@ -331,13 +331,14 @@ CONSTRUCT() {
   OUTLET_DOC(0, "result", kOutletDocLeft, "any");
   OUTLET_DOC(1, "rest", kOutletDocRight, "any");
 
-  PARAM_DOC("maxsize mode argument", "",
-            "An optional maximum list length, then the mode word, then the mode's argument, which "
-            "the right inlet replaces later. Without a mode word the object stores lists and "
-            "sends nothing.",
-            "[<1-256>] [len|rev|nth|mth|rot|scramble|sort|slice|swap|indexmap|sub|lookup|sect|"
-            "union|unique|thin|filter|compare|change|reg|iter|join|lace|delace|ecils|group|stream|"
-            "queue|stack|sum|median] [<argument> ...]");
+  PARAM_DOC_REST(
+      "maxsize mode argument", "",
+      "An optional maximum list length, then the mode word, then the mode's argument, which "
+      "the right inlet replaces later. Without a mode word the object stores lists and "
+      "sends nothing.",
+      "[<1-256>] [len|rev|nth|mth|rot|scramble|sort|slice|swap|indexmap|sub|lookup|sect|"
+      "union|unique|thin|filter|compare|change|reg|iter|join|lace|delace|ecils|group|stream|"
+      "queue|stack|sum|median] [<argument> ...]");
 }
 
 // ─── the mode vocabulary ────────────────────────────────────────────────────

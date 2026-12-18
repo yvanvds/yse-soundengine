@@ -107,6 +107,31 @@ namespace YSE {
       // See the definition for the host/graph channel-count contract.
       void ProcessAsInsert(MULTICHANNELBUFFER& io);
 
+      // The renderer that calls Calculate did not render this block (issue
+      // #1414): its sound is stopped, paused or virtual. Ends the render run
+      // the blocks before it held, so a live SetParams writes its numbers at
+      // once again instead of queueing them for a block that may never come;
+      // what the run left queued lands here first. Audio thread, the
+      // renderer's own: no lock, no allocation, no wait. A no-op outside a
+      // run, so a stopped sound calls it every block. An insert's run is
+      // ended by EndIdleInsertRuns instead, between the engine's blocks.
+      void EndRun();
+
+      // EndRun for the patchers a DSP::patcherInsert renders (issue #1415).
+      // An insert cannot tell when its host stops processing it (the sound is
+      // stopped, paused or virtual, a channel skips its insert chain, the
+      // insert is bypassed or detached), and no host says so. The engine
+      // calls this instead, on its audio thread between blocks: after every
+      // block it renders, and on every callback that renders none. It ends
+      // the run of every patcher with an insert built on it that no insert
+      // processed since the last call, so what a sound's run does on the
+      // first block the sound does not render, an insert's does on the
+      // first block the engine renders without it. Never waits and allocates
+      // nothing: a call that finds a control thread adding a patcher to the
+      // list it walks, or taking one out, does nothing, and the next one
+      // ends those runs.
+      static void EndIdleInsertRuns();
+
       // The patcher's DSP switch (issue #1043): `start` / `stop` on a ~dac,
       // ~adc, ~ezdac or ~ezadc. While it is off, Calculate still delivers
       // messages, polls and deferred work but renders no signal object, and
@@ -154,15 +179,18 @@ namespace YSE {
       void Clear();
 
       // Live SetParams re-parse on an object this patcher owns (issue #234).
-      // Never mutates a published object: scalar params are pre-parsed into a
-      // ParamMsg and applied by the audio thread at the top of the next block;
-      // pin-count / string re-parses build a replacement object off the live
-      // path and publish it with the usual GraphState swap. Control thread.
+      // Never mutates an object a block may be reading: scalar params are
+      // pre-parsed into a ParamMsg and applied by the audio thread at the top
+      // of the next block while a renderer is in a run, and at once otherwise
+      // (issues #1409, #1414); pin-count / string re-parses build a
+      // replacement object off the live path and publish it with the usual
+      // GraphState swap. Control thread.
       void SetObjectParams(YSE::pHandle* handle, const std::string& args);
 
       // Both refuse, with a log and without publishing, a null handle or one
-      // whose object another patcher owns (issue #934).
-      void Connect(pHandle* from, int outlet, pHandle* to, int inlet);
+      // whose object another patcher owns (issue #934). Connect says what it
+      // did with the cord (issue #1410).
+      YSE::CONNECT_RESULT Connect(pHandle* from, int outlet, pHandle* to, int inlet);
       void Disconnect(pHandle* from, int outlet, pHandle* to, int inlet);
 
       // ---- Subpatchers (issue #545) ----
@@ -261,8 +289,38 @@ namespace YSE {
                                 const std::string& value);
       std::string ObjectParams(YSE::pHandle* handle);
 
+      // `pHandle::GetState` / `SetState` for an object this patcher owns
+      // (issue #1350): one object's "state" record without the whole dump or
+      // load. Control thread, never from under mtx.
+      //
+      // ObjectState reads under mtx, retrying with mtx released the way
+      // DumpJSON does (issue #940), and returns false — `state` empty — when
+      // the object's store stayed busy through every pass. `.preset` names
+      // its slot objects by storage ID here rather than by dump rank (see
+      // StateIdsByRankUnlocked).
+      //
+      // SetObjectState never restores into the live object: RestoreState is
+      // only safe on an object the audio thread cannot see. It rebuilds the
+      // object through ReplaceObjectUnlocked with its current parameters and
+      // restores `state` into the replacement before the publish. Empty or
+      // `null` restores nothing and changes nothing. Throws on malformed JSON
+      // or a RestoreState that throws, with the object left in place; false
+      // when the object could not be rebuilt.
+      bool ObjectState(YSE::pHandle* handle, std::string& state);
+      bool SetObjectState(YSE::pHandle* handle, const std::string& state);
+
+      // How an object's DumpState names other objects of this patcher — only
+      // `.preset` does. True (the default, and every whole-patch dump): by
+      // rank among the live objects, which a load turns back into the fresh
+      // storage IDs it hands out. False while ObjectState reads one object:
+      // by storage ID, which is what a host holds. Caller holds mtx.
+      bool StateIdsByRankUnlocked() const {
+        return stateIdsByRank_;
+      }
+
       std::string DumpJSON();
-      void ParseJSON(const std::string& content);
+      // Returns how many saved cords did not come back (issue #1410).
+      unsigned int ParseJSON(const std::string& content);
 
       // Take mtx (issue #937), so control-thread only and never from under mtx.
       unsigned int Objects();
@@ -359,7 +417,47 @@ namespace YSE {
 
       std::vector<YSE::DSP::buffer> output;
 
-      aBool controlledBySound;
+      // Who owns the graph (issue #1359). The host's patcher owns it from
+      // create(), and a sound that mounts it shares it until the sound's
+      // implementation lets go. Each side hands its share back with one
+      // exchange on owner_, so when both let go at once exactly one of them
+      // finds the other gone and deletes the graph. Two separate flags, read
+      // and written apart, let an interleaving leave it to neither side.
+      //
+      // Mount(): a sound takes the graph. False when a sound already owns it
+      // (one patcher per sound, issue #287). Control thread. Takes mtx, so a
+      // mount is ordered against SetObjectParams's check for a renderer
+      // (issue #1409). The sound starts outside a render run (issue #1414):
+      // until it plays, a live SetParams lands at once.
+      bool Mount();
+      // True between Mount() and ReleaseFromSound(). Acquire: once it reads
+      // false the sound side's last touch of the graph happened before.
+      bool IsMounted() const;
+      // The host's patcher lets go. True when no sound shares the graph, and
+      // the caller deletes it; false when the sound side will. Control thread.
+      bool ReleaseFromHost();
+      // The sound's implementation lets go, the last thing it does with the
+      // graph. True when the host has already let go, and the caller deletes
+      // it; false when the host still owns it. Slow pool.
+      bool ReleaseFromSound();
+
+      // The other renderer (issue #1409): a DSP::patcherInsert built on this
+      // patcher counts from its construction to its destruction, whether it
+      // is attached to a sound or channel yet or not. AttachInserts adds
+      // `count` (a patcher::create hands over the inserts built before it),
+      // DetachInsert takes one away. Control thread; both take mtx, which
+      // orders them against SetObjectParams's check for a renderer. An
+      // insert's run starts at the first block it processes (issue #1414)
+      // and ends at the first block the engine renders without it
+      // (EndIdleInsertRuns, issue #1415), whose list the patcher is on while
+      // an insert is built on it.
+      void AttachInserts(unsigned int count);
+      void DetachInsert();
+
+      // patcherImplementations constructed and not yet destroyed, process wide.
+      // Diagnostics / tests only (issue #1359): a leaked graph shows up here.
+      static std::size_t LiveCount();
+
       std::atomic<patcher*> head;
 
       // for external data input. These run on the control/GUI thread: they no
@@ -368,7 +466,10 @@ namespace YSE {
       // message is enqueued on a lock-free queue and delivered to the inlet on
       // the audio thread at the top of the next Calculate. The bool return still
       // means "a matching gReceive exists in this patcher (message enqueued)";
-      // when none exists the call falls back to the OSC handler as before.
+      // when none exists the call falls back to the OSC handler as before. On
+      // the audio thread (a .s firing while the patch renders) a match is
+      // delivered at once, and an unmatched message is queued for the handler,
+      // which the background pool calls (issue #1353).
       bool PassBang(const std::string& to, THREAD thread);
       bool PassData(int value, const std::string& to, THREAD thread);
       bool PassData(float value, const std::string& to, THREAD thread);
@@ -457,6 +558,80 @@ namespace YSE {
       void EnsureFileIO();
 
     private:
+      // The three owner states (issue #1359). HOST: only the host's patcher
+      // holds the graph. SHARED: a sound has it mounted too. SOUND: the host's
+      // patcher is gone and the sound will delete the graph.
+      enum class Owner : std::uint8_t { HOST, SHARED, SOUND };
+      std::atomic<Owner> owner_{Owner::HOST};
+      // Live DSP::patcherInsert objects built on this patcher (issue #1409).
+      // Guarded by mtx; see AttachInserts and HasRendererUnlocked.
+      unsigned int inserts_ = 0;
+
+      // The patchers EndIdleInsertRuns walks (issue #1415): every one with an
+      // insert built on it, linked through insertPrev_ / insertNext_, so
+      // joining and leaving allocate nothing. AttachInserts adds a patcher
+      // when its first insert arrives, and DetachInsert takes it out when the
+      // last one goes (the destructor too, for a patcher destroyed before its
+      // inserts). insertListBusy_ guards the list as a lock that the audio
+      // thread only tries: a control thread spins for it, yielding, for at
+      // most one walk; the walk skips a block when it finds it taken.
+      static std::atomic<bool> insertListBusy_;
+      static patcherImplementation* insertListHead_;
+      patcherImplementation* insertPrev_ = nullptr;
+      patcherImplementation* insertNext_ = nullptr;
+      // Whether an insert processed this patcher since the last walk: every
+      // ProcessAsInsert sets it during a block, and EndIdleInsertRuns reads
+      // and clears it after the block, on the thread that waited for the
+      // block's render workers. That wait orders the two: relaxed is enough.
+      std::atomic<bool> insertProcessed_{false};
+      // Control thread, under mtx (or in the destructor): join or leave the
+      // list, taking insertListBusy_ for it.
+      void JoinInsertList();
+      void LeaveInsertList();
+
+      // The render claim (issue #1414): who may touch the objects' parameter
+      // fields right now, the renderer's blocks or a control thread's
+      // SetParams. A renderer (a sound, or a DSP::patcherInsert) is in a *run*
+      // from the first block it renders to the first it does not render (the
+      // sound is stopped, paused or virtual; the engine rendered a block
+      // without processing the insert, issue #1415), and holds kClaimRun for
+      // all of it, between blocks too: a block can start at any moment of a
+      // run, so a control thread may not write then, and queues instead.
+      // Outside a run, SetObjectParams takes kClaimControl for the few stores
+      // of a plan and writes them at once. A block that finds kClaimControl
+      // does not wait for it: it renders silence and tries again next block,
+      // which can only happen at the very start of a run. kClaimPending, beside
+      // kClaimRun, marks a plan queued during the run: EnterRun clears it
+      // before the block's drain, and EndRun drains once more for it, so a
+      // plan queued as the run ends still lands before the claim is free.
+      //
+      //   renderer: FREE -> RUN (EnterRun), RUN -> FREE (EndRun), clears PENDING
+      //   control:  FREE -> CONTROL -> FREE, RUN -> RUN|PENDING (under mtx)
+      //
+      // An insert's EndRun comes from EndIdleInsertRuns, on the thread that
+      // drives the engine's blocks, between two of them (issue #1415).
+      //
+      // Mount and AttachInserts reset it to FREE when the patcher had no
+      // renderer (LeaveStaleRunUnlocked), so a renderer that went away mid-run
+      // (a sound deleted while playing, an insert destroyed before a block
+      // ended its run) does not leave the next one in a run it never started.
+      static constexpr std::uint8_t kClaimFree = 0;
+      static constexpr std::uint8_t kClaimControl = 1;
+      static constexpr std::uint8_t kClaimRun = 2;
+      static constexpr std::uint8_t kClaimPending = 4;
+      std::atomic<std::uint8_t> claim_{kClaimFree};
+
+      // Control thread, under mtx, when a renderer appears on a patcher that
+      // had none (Mount, AttachInserts): land what a run the last renderer
+      // left behind still has queued, and free the claim.
+      void LeaveStaleRunUnlocked();
+
+      // Audio thread, at the top of a block, before anything in it reads an
+      // object. True when the renderer is (now) in a run and may render;
+      // false when a control thread is writing a plan, and the block must
+      // render nothing. Never waits.
+      bool EnterRun();
+
       // Kinds of deferred value message carried on the SPSC command queue
       // (issue #225). One per PassBang / PassData overload.
       enum class ValueKind : std::uint8_t { Bang, Int, Float, List };
@@ -524,20 +699,49 @@ namespace YSE {
 
       // Audio thread, top of Calculate (before the value drain): apply every
       // queued scalar plan whose target is still in the pinned snapshot.
-      // Plain/atomic stores only — no allocation, no locks.
+      // Plain/atomic stores only — no allocation, no locks. Also called by
+      // EndRun on the audio thread as a run ends, and by SetObjectParams on
+      // the control thread, under mtx, when the patcher has no renderer
+      // (issue #1409) or holds the claim outside a run (issue #1414), to land
+      // what a renderer left queued.
       void ApplyPendingParams(const GraphState* g);
 
-      // The stores of one scalar plan. Called by ApplyPendingParams on the
-      // audio thread, and by SetObjectParams on the control thread for an
-      // object whose parameters are control-side (issue #941). No allocation,
-      // no locks.
+      // The stores of one scalar plan. Called by ApplyPendingParams, and by
+      // SetObjectParams on the control thread for an object whose parameters
+      // are control-side (issue #941), a patcher with no renderer (issue
+      // #1409) or one whose renderer is not in a run (issue #1414). No
+      // allocation, no locks.
       static void ApplyParamOps(const ParamOp* ops, int count);
+
+      // The control thread's side of the render claim (issue #1414), for a
+      // patcher that has a renderer. Caller holds mtx. Outside a run, take
+      // the claim, land what a run left queued and then `msg`, and give the
+      // claim back; in a run, queue `msg` for the next block and mark it
+      // pending. Logs and drops `msg` when the queue is full.
+      void ApplyOrQueueParams(ParamMsg& msg);
+
+      // Whether anything can render this patcher (issue #1409): a sound has
+      // mounted it, or a DSP::patcherInsert is built on it. While neither
+      // holds, no Calculate can run, so SetObjectParams writes a scalar plan
+      // into the object at once instead of queueing it for a block that would
+      // never come. Caller holds mtx, which Mount, AttachInserts and
+      // DetachInsert take: a renderer cannot appear between this check and
+      // the stores that follow it. The acquire load of owner_ also orders the
+      // stores after a sound's last block, which ReleaseFromSound follows.
+      bool HasRendererUnlocked() const;
 
       // Structural re-parse: build a replacement object with the new params
       // off the live path, transfer identity (storage ID, GUI properties, the
       // pHandle), rewire surviving pin indices, publish, and retire the old
       // object through the epoch reclaimer. Caller holds mtx.
-      void ReplaceObjectUnlocked(YSE::pHandle* handle, const std::string& args);
+      //
+      // With `state`, the replacement is also given that saved state, after
+      // its parent and graph ids and before any cord or publish — where a load
+      // restores it (issue #1350). A RestoreState that throws retires the
+      // replacement and rethrows, with the old object untouched. False when
+      // the type cannot be rebuilt at all (logged; nothing changed).
+      bool ReplaceObjectUnlocked(YSE::pHandle* handle, const std::string& args,
+                                 const nlohmann::json* state = nullptr);
 
       // The last pass of a load (issue #547): tell every object this ParseJSON
       // created that the patch it is in has finished loading. Called by
@@ -556,8 +760,10 @@ namespace YSE {
       // ParseJSON's build: create, nest and wire every record of `j` under
       // mtx, then publish once. Appends each object it created to `loaded`
       // for the loadbang pass. On a throw it has already rolled the objects
-      // back (DiscardLoadedUnlocked) and left `loaded` empty.
-      void BuildParsedGraph(nlohmann::json& j, std::vector<pObject*>& loaded);
+      // back (DiscardLoadedUnlocked) and left `loaded` empty. Adds every saved
+      // cord that did not come back to `droppedCords`.
+      void BuildParsedGraph(nlohmann::json& j, std::vector<pObject*>& loaded,
+                            unsigned int& droppedCords);
 
       // Pass one of teardown (issue #758): tell every object in this patcher
       // that it is about to go away, while the patch is still whole. Called by
@@ -578,7 +784,9 @@ namespace YSE {
       // Shared by CreateObjectUnlocked and ReplaceObjectUnlocked, so a live
       // re-parse of a ~dac keeps that count (issue #1043). Caller holds mtx.
       pObject* NewObjectUnlocked(const std::string& type) const;
-      void ConnectUnlocked(pHandle* from, int outlet, pHandle* to, int inlet);
+      // CR_OK when the cord is drawn, else the reason it was refused (also
+      // logged).
+      YSE::CONNECT_RESULT ConnectUnlocked(pHandle* from, int outlet, pHandle* to, int inlet);
 
       // The signal-loop check (issue #1038), caller holds mtx. Fills `path`
       // with a chain of signal cords from `from` to `to` (both ends included)
@@ -587,10 +795,11 @@ namespace YSE {
       // cords are not dependencies.
       static bool SignalPathUnlocked(pObject* from, pObject* to, std::vector<pObject*>& path);
 
-      // Connect / Disconnect guard (issue #934), caller holds mtx: false, with
-      // a log naming `what`, when a handle is null or its object belongs to
-      // another patcher.
-      bool AcceptsHandlesUnlocked(pHandle* from, pHandle* to, const char* what) const;
+      // Connect / Disconnect guard (issue #934), caller holds mtx: CR_OK, or,
+      // with a log naming `what`, CR_INVALID_HANDLE when a handle is null and
+      // CR_FOREIGN_HANDLE when its object belongs to another patcher.
+      YSE::CONNECT_RESULT AcceptsHandlesUnlocked(pHandle* from, pHandle* to,
+                                                 const char* what) const;
 
       // ---- Subpatcher boundary resolution (issues #545, #764), caller holds mtx ----
       //
@@ -797,16 +1006,22 @@ namespace YSE {
 
       std::mutex mtx;
       std::map<pHandle*, pObject*> objects;
+      // See StateIdsByRankUnlocked. Read and written under mtx only.
+      bool stateIdsByRank_ = true;
       // Outgoing-message handler (issue #907). Atomic because it is read on
       // whichever non-audio thread emits an unmatched send — the host's, or the
-      // `.metro` timer worker's — while the host may install or clear it from
-      // another. Each dispatch loads it once, inside SendToHandler.
+      // `.metro` timer worker's, the background pool draining render-path
+      // sends — while the host may install or clear it from another. Each
+      // dispatch loads it once, inside SendToHandler. The audio thread loads it
+      // too, never to call it: only to tell whether a render-path send is worth
+      // queueing (issue #1353).
       std::atomic<oscHandler*> oscHandle{nullptr};
       // Dispatches currently between their load of oscHandle and the return of
       // the handler call — what SetHandler's grace period waits on.
       std::atomic<unsigned int> oscInFlight_{0};
       // Deliver an unmatched message to oscHandle, if one is installed; false
-      // when none is. Control / timer threads only, never the audio callback.
+      // when none is. Control / timer threads and the background pool, never
+      // the audio callback.
       template <typename F> bool SendToHandler(F&& send);
 
       // Published topology snapshot the audio thread reads (issue #226), and
@@ -926,6 +1141,37 @@ namespace YSE {
       void RunSignalBusSync();
       signalBusJob signalBusJob_;
       std::atomic<bool> signalBusSyncRequested_{false};
+
+      // ---- Render-path sends to the host (issue #1353) ----
+      //
+      // A .s that fires while the patch renders and finds no .r cannot call
+      // the send handler there: the handler allocates, and so does the C
+      // bridge. It is put in this fixed-size queue instead and handed to the
+      // handler on the background pool, in order, shortly after the block.
+      // Audio thread: QueueOutgoing, a lock-free push and a coalesced
+      // wait-free job request. A full queue, an over-long name or list drops
+      // the message and counts it; the drain logs the count.
+      static constexpr std::size_t kOutgoingQueueCapacity = 256;
+      struct outgoingJob : INTERNAL::threadPoolJob {
+        patcherImplementation* owner = nullptr;
+        void run() override {
+          owner->RunOutgoingDrain();
+        }
+      };
+      // Audio thread. True when the message was queued for the handler; false
+      // when none is installed, or the message was dropped.
+      bool QueueOutgoing(ValueKind kind, const char* to, std::size_t toLength, int intVal,
+                         float floatVal, const std::string& listVal);
+      // Background pool. Hands every queued message to the handler, then logs
+      // the messages dropped since the last drain.
+      void RunOutgoingDrain();
+      YSE::mpmcQueue<ValueMsg> outgoingQueue_{kOutgoingQueueCapacity};
+      outgoingJob outgoingJob_;
+      std::atomic<bool> outgoingRequested_{false};
+      // Dropped by QueueOutgoing, all time. The drain reads it and reports the
+      // difference from outgoingReported_ (background pool only).
+      std::atomic<std::uint64_t> outgoingDropped_{0};
+      std::uint64_t outgoingReported_ = 0;
       // Epoch observed by the previous reclaim pass; a pass re-arms only when the
       // epoch has moved since, so a stalled audio thread can't spin the pool.
       // Guarded by reclaimMtx_.

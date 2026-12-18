@@ -46,6 +46,7 @@ CONSTRUCT_DSP() {
   REG_SIGNAL_IN;
   REG_FLOAT_IN(SetPhase);
   REG_INT_IN(SetPhaseInt);
+  REG_MESSAGE_WORDS_IN;
 
   // out 0: pitch; out 1: amplitude envelope; out 2: position in steps
   ADD_OUT_BUFFER;

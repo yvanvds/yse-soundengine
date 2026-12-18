@@ -90,11 +90,11 @@ CONSTRUCT_DSP() {
              "The true peak since the start or the last reset in dBTP, 4 times oversampled "
              "(ITU-R BS.1770), of the chosen channel or of all channels. -200 for none.",
              "-200 or more dBTP");
-  PARAM_DOC("loudness", "1 0",
-            "The number of signal inlets, measured together (1-64), then the reporting "
-            "interval in milliseconds, 0 to report only on a bang ('~loudness 2 100'). Later "
-            "numbers and messages do not change what is saved.",
-            "a channel count, then an interval in ms");
+  PARAM_DOC_REST("loudness", "1 0",
+                 "The number of signal inlets, measured together (1-64), then the reporting "
+                 "interval in milliseconds, 0 to report only on a bang ('~loudness 2 100'). Later "
+                 "numbers and messages do not change what is saved.",
+                 "a channel count, then an interval in ms");
 }
 
 void dLoudness::ShapePorts() {
@@ -130,6 +130,7 @@ void dLoudness::ShapePorts() {
       REG_BANG_IN(Report);
       REG_FLOAT_IN(SetChannel);
       REG_INT_IN(SetChannelInt);
+      REG_MESSAGE_WORDS_IN;
       INLET_DOC(0, count == 1 ? "signal" : "signal 1",
                 "A signal to measure; unconnected it reads as silence. A bang reports; a "
                 "number picks the channel whose peaks are reported (0 the highest of all) "

@@ -194,8 +194,9 @@ void YSE::INTERNAL::global::close() {
   // Stop the clip-transport MIDI-out sender thread (issue #350). The device is
   // closed and the pools are joined, so nothing can still enqueue; stop() also
   // flushes queued messages (chiefly note-offs from stopping clips) to their
-  // ports, which the MIDI device manager keeps open until process exit. A
-  // later init() + clip connect lazily restarts the sender.
+  // ports — a port released meanwhile stays open until then — and closes the
+  // ports nothing holds any more (issue #1407). A later init() + clip connect
+  // lazily restarts the sender.
   MIDI::OutSender().stop();
 #endif
   // Tear down the bus last — by this point the audio device is already

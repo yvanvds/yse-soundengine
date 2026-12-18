@@ -636,6 +636,9 @@ bool gPreset::DumpState(nlohmann::json::value_type& json) {
   if (!anySlot || p == nullptr) return true;
 
   const unsigned int count = p->ObjectsUnlocked();
+  // A whole-patch dump ranks; a one-object read (pHandle::GetState) writes
+  // the storage ID (issue #1350).
+  const bool byRank = p->StateIdsByRankUnlocked();
   for (int i = 0; i < capacity; i++) {
     const std::vector<Entry>& stored = slots[(std::size_t)i];
     if (stored.empty()) continue;
@@ -655,15 +658,21 @@ bool gPreset::DumpState(nlohmann::json::value_type& json) {
       // order ("object 0", "object 1", ...), which is exactly the fresh
       // numbering ParseJSON hands out (issue #730). Spelled as the rank
       // rather than the raw ID so a patch whose IDs went sparse through
-      // deletes still recalls correctly after a save and a load.
-      unsigned int rank = 0;
-      for (unsigned int o = 0; o < count; o++) {
-        YSE::pHandle* other = p->GetHandleFromListUnlocked(o);
-        if (other != nullptr && other->GetID() < entry.id) rank++;
+      // deletes still recalls correctly after a save and a load. A one-object
+      // read (pHandle::GetState) keeps the ID itself: there is no load for a
+      // rank to line up with, and the ID is what the host holds and remaps
+      // when it copies the preset (issue #1350).
+      unsigned int named = entry.id;
+      if (byRank) {
+        named = 0;
+        for (unsigned int o = 0; o < count; o++) {
+          YSE::pHandle* other = p->GetHandleFromListUnlocked(o);
+          if (other != nullptr && other->GetID() < entry.id) named++;
+        }
       }
 
       nlohmann::json entryJson;
-      entryJson["object"] = rank;
+      entryJson["object"] = named;
       entryJson["type"] = entry.type;
       entryJson["value"] = entry.value;
       slotJson["objects"].push_back(entryJson);

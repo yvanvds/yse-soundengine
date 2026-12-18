@@ -19,10 +19,11 @@ CONSTRUCT_DSP() {
   ADD_DESCRIPTION("Turns numbers into constant audio signals: one outlet per argument, each "
                   "holding its value until a number changes it.");
   ADD_CATEGORY(pCategory::OSC);
-  PARAM_DOC("values", "0",
-            "The starting value of each outlet, one argument per outlet (at most 64). The number "
-            "of arguments is the number of outlets.",
-            "one or more numbers");
+  PARAM_DOC_REST(
+      "values", "0",
+      "The starting value of each outlet, one argument per outlet (at most 64). The number "
+      "of arguments is the number of outlets.",
+      "one or more numbers");
 }
 
 void dSig::ShapePorts() {

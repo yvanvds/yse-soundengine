@@ -16,10 +16,11 @@ With ``globalOnly`` set to 1 (``.s <name> 1``) the value only goes out on the
 bus, and the patcher's own ``.r`` objects get it from there too.
 
 The audio thread can only put ints and floats on the bus. A bang or list sent
-while the patch renders reaches the patcher's own ``.r`` objects and nothing
-else, and with ``globalOnly`` set it reaches nothing at all. When nothing in
-the patcher listens to the name, the host's send callback gets the value
-instead, unless it was sent while the patch renders.
+while the patch renders reaches the patcher's own ``.r`` objects and the
+host's send callback, but no other patcher, and with ``globalOnly`` set it
+reaches no ``.r`` at all. When nothing in the patcher listens to the name,
+the host's send callback gets the value instead. A value sent while the patch
+renders reaches the callback shortly after that block, on an engine thread.
 
 :doc:`/patcher/host_io` covers the bus, the send callback, the scope rules
 and the length limits.

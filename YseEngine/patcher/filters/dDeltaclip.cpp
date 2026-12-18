@@ -32,21 +32,26 @@ namespace {
 #define className dDeltaclip
 
 CONSTRUCT_DSP() {
-  // in 0: the signal to limit; messages
+  // in 0: the signal to limit; a number sets the minimum; messages
   ADD_IN_0;
   REG_SIGNAL_IN;
+  REG_FLOAT_IN(SetMinimum);
+  REG_INT_IN(SetMinimumInt);
+  REG_MESSAGE_LIST_IN;
 
   // in 1: the minimum change, a number or a signal; messages
   ADD_IN_1;
   REG_SIGNAL_IN;
   REG_FLOAT_IN(SetMinimum);
   REG_INT_IN(SetMinimumInt);
+  REG_MESSAGE_LIST_IN;
 
   // in 2: the maximum change, a number or a signal; messages
   ADD_IN_2;
   REG_SIGNAL_IN;
   REG_FLOAT_IN(SetMaximum);
   REG_INT_IN(SetMaximumInt);
+  REG_MESSAGE_LIST_IN;
 
   // out 0: the limited signal
   ADD_OUT_BUFFER;
@@ -78,11 +83,12 @@ CONSTRUCT_DSP() {
             "maximum. Takes the same words as the left inlet.",
             "any float");
   OUTLET_DOC(0, "out", "The limited signal.", "");
-  PARAM_DOC("limits", "0 0",
-            "The minimum and maximum change per sample, up to two numbers ('~deltaclip -0.01 "
-            "0.01'; they default to 0 and 0). Later numbers and messages do not change what is "
-            "saved.",
-            "a minimum, then a maximum");
+  PARAM_DOC_REST(
+      "limits", "0 0",
+      "The minimum and maximum change per sample, up to two numbers ('~deltaclip -0.01 "
+      "0.01'; they default to 0 and 0). Later numbers and messages do not change what is "
+      "saved.",
+      "a minimum, then a maximum");
 }
 
 // Control thread: a list parameter rebuilds the object, so these run on one

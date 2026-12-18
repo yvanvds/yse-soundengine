@@ -21,7 +21,7 @@ CONSTRUCT() {
   ADD_CATEGORY(pCategory::GUI);
   INLET_DOC(0, "trigger/set", "A bang sends the stored list; a list replaces it silently.", "");
   OUTLET_DOC(0, "out", "The stored list.", "");
-  PARAM_DOC("message", "", "The list the box starts with.", "any text");
+  PARAM_DOC_REST("message", "", "The list the box starts with.", "any text");
 }
 
 // Parameters::Set calls this before parsing, so a re-parse replaces the list

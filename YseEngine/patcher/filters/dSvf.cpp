@@ -69,18 +69,21 @@ CONSTRUCT_DSP() {
   // in 0: the signal to filter; messages
   ADD_IN_0;
   REG_SIGNAL_IN;
+  REG_MESSAGE_LIST_IN;
 
   // in 1: the center frequency, a number or a signal; messages
   ADD_IN_1;
   REG_SIGNAL_IN;
   REG_FLOAT_IN(SetFrequency);
   REG_INT_IN(SetFrequencyInt);
+  REG_MESSAGE_LIST_IN;
 
   // in 2: the resonance, a number or a signal; messages
   ADD_IN_2;
   REG_SIGNAL_IN;
   REG_FLOAT_IN(SetResonance);
   REG_INT_IN(SetResonanceInt);
+  REG_MESSAGE_LIST_IN;
 
   // out 0-3: lowpass, highpass, bandpass, notch
   ADD_OUT_BUFFER;
@@ -119,12 +122,12 @@ CONSTRUCT_DSP() {
   OUTLET_DOC(1, "highpass", "The highpass output.", "");
   OUTLET_DOC(2, "bandpass", "The bandpass output, with a gain of the Q at the center.", "");
   OUTLET_DOC(3, "notch", "The notch (band-reject) output.", "");
-  PARAM_DOC("frequency", "0",
-            "The center frequency and the resonance, up to two numbers (they default to 0 and "
-            "0.01), and a mode word: 'hz' (the default), 'linear' or 'radians', e.g. '~svf "
-            "0.25 0.8 linear'; or 'freq <x>' and 'q <x>'. Later numbers and messages do not "
-            "change what is saved.",
-            "a frequency, a resonance, then a mode word");
+  PARAM_DOC_REST("frequency", "0",
+                 "The center frequency and the resonance, up to two numbers (they default to 0 and "
+                 "0.01), and a mode word: 'hz' (the default), 'linear' or 'radians', e.g. '~svf "
+                 "0.25 0.8 linear'; or 'freq <x>' and 'q <x>'. Later numbers and messages do not "
+                 "change what is saved.",
+                 "a frequency, a resonance, then a mode word");
 }
 
 // Control thread: a list parameter rebuilds the object, so these run on one

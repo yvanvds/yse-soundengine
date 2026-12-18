@@ -104,8 +104,8 @@ CONSTRUCT() {
   OUTLET_DOC(0, "index", kIndexOutDoc, "0 to item count - 1");
   OUTLET_DOC(1, "item", kItemOutDoc, "one item name");
   OUTLET_DOC(2, "state", kStateOutDoc, "the index, or one flag per item");
-  PARAM_DOC("items", "", kItemsParamDoc,
-            "optional 'multi', then either item names or a single item count 1-256");
+  PARAM_DOC_REST("items", "", kItemsParamDoc,
+                 "optional 'multi', then either item names or a single item count 1-256");
 }
 
 void gItemListBase::Document(const char* summary) {

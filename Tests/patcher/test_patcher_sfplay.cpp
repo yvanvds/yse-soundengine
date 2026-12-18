@@ -951,4 +951,129 @@ TEST_SUITE("patcher") {
     }
     CHECK(r.p.FileIO()->Dropped() < 100);
   }
+
+  // ─── more messages than the patcher has file slots (issue #1377) ──────────
+
+  TEST_CASE("~sfplay: a message box of preloads longer than the four file slots loses none, "
+            "and a cue waits for them (#1377)") {
+    TempFolder dir("yse_sfplay_burst_1377");
+    WriteRamp(dir / "a.wav", 3000);
+    Rig r("");
+    r.Message("open " + (dir / "a.wav"));
+    for (int cue = 2; cue <= 9; ++cue)
+      r.Message("preload " + std::to_string(cue) + " " + std::to_string(cue * 100));
+    CHECK(r.sf->Waiting() == 5);
+    r.Cue(9); // waits for every file task, the waiting ones too
+    YSE::PATCHER::fileScheduler* io = r.p.FileIO();
+    REQUIRE(io != nullptr);
+    for (int i = 0; i < 100 && (r.sf->Waiting() > 0 || io->PendingCount() > 0); ++i)
+      r.Settle();
+    CHECK(r.sf->Waiting() == 0);
+    for (int cue = 2; cue <= 9; ++cue)
+      CHECK(r.sf->Player().hasCue(cue));
+    CHECK(r.sf->FailedTasks() == 0);
+    CHECK(io->Dropped() == 0);
+    // Cue 9 plays: had the cue not waited for its preload, nothing would.
+    CHECK(r.sf->Player().playing());
+    CHECK(r.Block()[0] > Ramp(900));
+  }
+
+  TEST_CASE("~sflist: a message box of preloads longer than the four file slots loses none "
+            "(#1377)") {
+    TempFolder dir("yse_sflist_burst_1377");
+    WriteRamp(dir / "a.wav", 3000);
+    Rig r("burst_1377");
+    YSE::pHandle* lh = r.p.CreateObject(YSE::OBJ::D_SFLIST, "burst_1377");
+    REQUIRE(lh != nullptr);
+    auto* list = static_cast<dSflist*>(r.p.GetObjectFromID(lh->GetID()));
+    lh->SetListData(0, "open " + (dir / "a.wav"));
+    for (int cue = 2; cue <= 9; ++cue)
+      lh->SetListData(0, "preload " + std::to_string(cue) + " " + std::to_string(cue * 100));
+    lh->SetListData(0, "clear 4");
+    CHECK(list->Waiting() == 6);
+    YSE::PATCHER::fileScheduler* io = r.p.FileIO();
+    REQUIRE(io != nullptr);
+    for (int i = 0; i < 100 && (list->Waiting() > 0 || io->PendingCount() > 0); ++i)
+      r.Settle();
+    CHECK(list->Waiting() == 0);
+    CHECK(list->FailedTasks() == 0);
+    CHECK(io->Dropped() == 0);
+    // The clear came last.
+    CHECK(list->Cues()->count() == 7);
+    r.Settle();
+    r.Settle();
+    for (int cue = 2; cue <= 9; ++cue)
+      CHECK(r.sf->Player().hasCue(cue) == (cue != 4));
+  }
+
+  // ─── a host's resolver does not reorder a patch's messages (issue #1376) ───
+
+  TEST_CASE("~sflist: a preload without a file, sent right after an open the host has not "
+            "answered, waits for it and defines its cue (#1376)") {
+    // `open note.wav` then `preload 2` from one message box, with Phi's
+    // resolver installed: the preload ran while the open waited for the host,
+    // found no open file, and cue 2 never played.
+    TempFolder dir("yse_sflist_order_1376");
+    WriteRamp(dir / "a.wav", 3000);
+    HostResolver host;
+    Rig r("order_1376", &host);
+    YSE::pHandle* lh = r.p.CreateObject(YSE::OBJ::D_SFLIST, "order_1376");
+    REQUIRE(lh != nullptr);
+    auto* list = static_cast<dSflist*>(r.p.GetObjectFromID(lh->GetID()));
+    YSE::PATCHER::fileScheduler* io = r.p.FileIO();
+    REQUIRE(io != nullptr);
+
+    lh->SetListData(0, "open note.wav");
+    lh->SetListData(0, "preload 2 500");
+    io->WaitIdle();
+    CHECK(host.last().second == "note.wav");
+    // Blocks while the host thinks: the preload has not run without its file.
+    r.Settle();
+    r.Settle();
+    CHECK(list->Cues()->count() == 0);
+    CHECK(list->FailedTasks() == 0);
+
+    CHECK(YSE::patcher::ResolveReply(host.last().first, (dir / "a.wav").c_str()));
+    for (int i = 0; i < 100 && io->PendingCount() > 0; ++i)
+      r.Settle();
+    CHECK(list->FailedTasks() == 0);
+    CHECK(list->Cues()->count() == 1);
+    r.Settle(); // the ~sfplay sees the list changed
+    r.Settle(); // and opens its streams
+    REQUIRE(r.sf->Player().hasCue(2));
+
+    // Cue 2 plays the open file from 500 ms.
+    r.Cue(2);
+    r.Block();
+    r.Block();
+    CHECK(r.Block()[0] == Ramp(500 + 2 * N));
+  }
+
+  TEST_CASE("~sfplay: a preload without a file, sent right after an open the host has not "
+            "answered, waits for it (#1376)") {
+    TempFolder dir("yse_sfplay_order_1376");
+    WriteRamp(dir / "a.wav", 3000);
+    HostResolver host;
+    Rig r("", &host);
+    YSE::PATCHER::fileScheduler* io = r.p.FileIO();
+    REQUIRE(io != nullptr);
+
+    r.Message("open song.wav");
+    r.Message("preload 2 500");
+    io->WaitIdle();
+    CHECK(host.last().second == "song.wav");
+    r.Settle();
+    CHECK_FALSE(r.sf->Player().hasCue(2));
+    CHECK(r.sf->FailedTasks() == 0);
+
+    CHECK(YSE::patcher::ResolveReply(host.last().first, (dir / "a.wav").c_str()));
+    for (int i = 0; i < 100 && io->PendingCount() > 0; ++i)
+      r.Settle();
+    CHECK(r.sf->FailedTasks() == 0);
+    REQUIRE(r.sf->Player().hasCue(2));
+    r.Cue(2);
+    r.Block();
+    r.Block();
+    CHECK(r.Block()[0] == Ramp(500 + 2 * N));
+  }
 }

@@ -36,9 +36,11 @@ CONSTRUCT_DSP() {
   // in 0: the signal to filter; messages
   ADD_IN_0;
   REG_SIGNAL_IN;
+  REG_MESSAGE_LIST_IN;
 
   // in 1: messages (coefficient lists and commands)
   ADD_IN_1;
+  REG_MESSAGE_LIST_IN;
 
   // out 0: the filtered signal
   ADD_OUT_BUFFER;
@@ -65,13 +67,14 @@ CONSTRUCT_DSP() {
             "the left inlet.",
             "up to the number of sections of the creation argument");
   OUTLET_DOC(0, "out", "The filtered signal.", "");
-  PARAM_DOC("sections", "16",
-            "The number of sections the object has room for (1-64; more coefficient sets than "
-            "this in the arguments raise it), then optionally the starting coefficients in sets "
-            "of five and 'smooth 0' to turn the smoothing of coefficient changes off "
-            "('~cascade 4 0.5 0 0 -0.5 0'). Later lists and messages do not change what is "
-            "saved.",
-            "a number of sections, then coefficients a0 a1 a2 b1 b2 per section");
+  PARAM_DOC_REST(
+      "sections", "16",
+      "The number of sections the object has room for (1-64; more coefficient sets than "
+      "this in the arguments raise it), then optionally the starting coefficients in sets "
+      "of five and 'smooth 0' to turn the smoothing of coefficient changes off "
+      "('~cascade 4 0.5 0 0 -0.5 0'). Later lists and messages do not change what is "
+      "saved.",
+      "a number of sections, then coefficients a0 a1 a2 b1 b2 per section");
 }
 
 bool dCascade::Publish(const float* values, unsigned int count, bool clear) {

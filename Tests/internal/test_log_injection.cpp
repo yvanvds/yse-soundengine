@@ -13,14 +13,22 @@
 // and invalid UTF-8 still reached the sink. The sink now decodes UTF-8, escapes
 // each invalid byte as \xHH and each of those code points as \u{XXXX}.
 //
+// #1388: text formatted into a log line on the audio thread, the name and
+// message of a lost file request, is sanitized where it is formatted too, by
+// SanitizeLogTextInto(): the same loop into a fixed buffer, with no heap.
+//
 // Runs in the isolated yse_tests_logsafety process, like the other log-sink
 // cases next door: it swaps the process-global log sink and log file.
 
 #include <doctest/doctest.h>
 
 #include "implementations/logImplementation.h"
+#include "internal/rtLogQueue.h"
 #include "log.hpp"
+#include "patcher/io/fileBacklog.h"
+#include "support/alloc_probe.hpp"
 
+#include <cstddef>
 #include <filesystem>
 #include <fstream>
 #include <string>
@@ -127,6 +135,32 @@ namespace {
     CHECK(loggedAs(in + "x") == out + "x");
     CHECK(loggedAs("a" + in + "b") == "a" + out + "b");
     CHECK(loggedAs("x" + in) == "x" + out);
+  }
+
+  // One of each hazard class, and text that needs nothing (#1388).
+  // NOLINTBEGIN(misc-misleading-bidirectional): deliberate bidi test inputs
+  const std::vector<std::string> kHazards = {
+      kForged,
+      "C:\\samples\\caf\xC3\xA9.wav",
+      std::string("a\x9B") + "31m\x85\x01\x7F",
+      "\xC2\x85\xE2\x80\xA8\xE2\x80\xA9",
+      "\xD8\x9C\xE2\x80\x8E\xE2\x80\xAE\xE2\x81\xA6",
+      "\xC0\xAF\xE0\x80\xAF\xED\xA0\x80\xF4\x90\x80\x80\xFF",
+      std::string("nul\0in the middle", 17),
+      "\xF0\x9F\x8E\xB5 tail \xE2\x80",
+  };
+  // NOLINTEND(misc-misleading-bidirectional)
+
+  std::string intoBuffer(const std::string& input, std::size_t capacity,
+                         YSE::INTERNAL::sanitizedLogText* result = nullptr) {
+    std::vector<char> buffer(capacity + 1, '#');
+    const YSE::INTERNAL::sanitizedLogText r =
+        YSE::INTERNAL::SanitizeLogTextInto(input.data(), input.size(), buffer.data(), capacity);
+    if (result != nullptr) *result = r;
+    REQUIRE(r.written < capacity);
+    CHECK(buffer[r.written] == '\0');
+    CHECK(buffer[capacity] == '#'); // nothing past the capacity
+    return std::string(buffer.data(), r.written);
   }
 
 } // namespace
@@ -380,6 +414,105 @@ TEST_SUITE("logsafety") {
       CHECK(loggedAs(once) == once);
       // And the same line the sink alone makes of the raw text.
       CHECK(loggedAs(input) == once);
+    }
+  }
+
+  TEST_CASE("SanitizeLogTextInto writes what SanitizeLogText makes, given room (#1388)") {
+    for (const std::string& input : kHazards) {
+      CAPTURE(input);
+      YSE::INTERNAL::sanitizedLogText r{};
+      const std::string full = YSE::INTERNAL::SanitizeLogText(input);
+      CHECK(intoBuffer(input, full.size() + 1, &r) == full);
+      CHECK(r.consumed == input.size());
+      CHECK(r.written == full.size());
+    }
+  }
+
+  TEST_CASE("SanitizeLogTextInto cuts between escapes and UTF-8 sequences, never in one (#1388)") {
+    for (const std::string& input : kHazards) {
+      const std::string full = YSE::INTERNAL::SanitizeLogText(input);
+      for (std::size_t capacity = 1; capacity <= full.size() + 1; capacity++) {
+        CAPTURE(input);
+        CAPTURE(capacity);
+        YSE::INTERNAL::sanitizedLogText r{};
+        const std::string out = intoBuffer(input, capacity, &r);
+        // What it wrote is exactly the sanitized form of what it took...
+        CHECK(out == YSE::INTERNAL::SanitizeLogText(input.substr(0, r.consumed)));
+        // ...a prefix of the whole...
+        CHECK(full.compare(0, out.size(), out) == 0);
+        // ...and still a fixed point: no half escape, no cut sequence.
+        CHECK(YSE::INTERNAL::SanitizeLogText(out) == out);
+      }
+    }
+  }
+
+  TEST_CASE("SanitizeLogTextInto takes null text as empty and a null buffer as no room (#1388)") {
+    char buffer[8] = "xxxxxxx";
+    YSE::INTERNAL::sanitizedLogText r =
+        YSE::INTERNAL::SanitizeLogTextInto(nullptr, 5, buffer, sizeof(buffer));
+    CHECK(r.consumed == 0);
+    CHECK(r.written == 0);
+    CHECK(buffer[0] == '\0');
+    r = YSE::INTERNAL::SanitizeLogTextInto("abc", 3, nullptr, 8);
+    CHECK(r.consumed == 0);
+    CHECK(r.written == 0);
+    buffer[0] = 'x';
+    r = YSE::INTERNAL::SanitizeLogTextInto("abc", 3, buffer, 0);
+    CHECK(r.written == 0);
+    CHECK(buffer[0] == 'x'); // a zero capacity writes nothing, not even the terminator
+  }
+
+  TEST_CASE("SanitizeLogTextInto allocates nothing (#1388)") {
+    char buffer[128];
+    std::size_t written = 0;
+    {
+      TestHelpers::ProbeScope probe;
+      for (const std::string& input : kHazards) {
+        written +=
+            YSE::INTERNAL::SanitizeLogTextInto(input.data(), input.size(), buffer, sizeof(buffer))
+                .written;
+      }
+      CHECK(TestHelpers::g_alloc_count.load() == 0);
+    }
+    CHECK(written > 0);
+  }
+
+  TEST_CASE("a lost file request's name and message cannot forge a log line (#1388)") {
+    ScopedLevel level;
+    YSE::INTERNAL::RtLog().drain(); // nothing earlier in the queue, and a fresh tick
+    RecordingHandler handler;
+    ScopedHandler sink(&handler);
+
+    SUBCASE("line breaks in the name and the message are escaped where they are formatted") {
+      YSE::PATCHER::fileLossNotice notice;
+      const std::string name = "evil\n(Error) forged\xE2\x80\xA8";
+      const std::string text = "read x\r\n(Error) also forged";
+      {
+        // Report() may run on the audio thread.
+        TestHelpers::ProbeScope probe;
+        notice.Report("~buffer", name.data(), name.size(), text.data(), text.size(),
+                      YSE::PATCHER::FILE_LOSS::REFUSED);
+        CHECK(TestHelpers::g_alloc_count.load() == 0);
+      }
+      YSE::INTERNAL::RtLog().drain();
+      REQUIRE(handler.messages.size() == 1);
+      CHECK(handler.messages.front() ==
+            kAppPrefix + "~buffer evil\\n(Error) forged\\u{2028}: message 'read x\\r\\n(Error) "
+                         "also forged' refused");
+    }
+
+    SUBCASE("a message cut at 64 bytes is cut between escapes, and marked") {
+      YSE::PATCHER::fileLossNotice notice;
+      const std::string text(40, '\n');
+      notice.Report("~buffer", nullptr, 0, text.data(), text.size(),
+                    YSE::PATCHER::FILE_LOSS::SLOTS_BUSY);
+      YSE::INTERNAL::RtLog().drain();
+      REQUIRE(handler.messages.size() == 1);
+      std::string escaped;
+      for (int i = 0; i < 32; i++)
+        escaped += "\\n";
+      CHECK(handler.messages.front() == kAppPrefix + "~buffer: message '" + escaped +
+                                            "...' dropped, all 4 file slots of the patch are busy");
     }
   }
 }

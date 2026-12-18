@@ -36,12 +36,19 @@
 
 using namespace YSE::PATCHER;
 
+// The patchers with an insert built on them (issue #1415). Constant-initialised,
+// so the audio thread can walk the list from the first callback on.
+std::atomic<bool> patcherImplementation::insertListBusy_{false};
+patcherImplementation* patcherImplementation::insertListHead_ = nullptr;
+
 namespace {
   // Process-wide counter feeding the auto-generated "patcher_<N>" default
   // name (issue #122). Object storage IDs became per-patcher in #730, but a
   // patcher's *own* default name has to be distinct from every other patcher's
   // in the process, because it is the bus prefix inner gSend/gReceive route on.
   std::atomic<unsigned int> g_nextPatcherIndex{0};
+  // patcherImplementation::LiveCount() (issue #1359).
+  std::atomic<std::size_t> g_livePatchers{0};
 
   // Process-wide source of patcher bus origins (issue #943) — distinct from
   // every other patcher's for the same reason, and 64-bit so it never wraps
@@ -240,7 +247,6 @@ void graphReadScope::Release() {
 
 patcherImplementation::patcherImplementation(int mainOutputs, YSE::patcher* head)
   : pObject(false),
-    controlledBySound(false),
     head(head),
     autoName_("patcher_" +
               std::to_string(g_nextPatcherIndex.fetch_add(1, std::memory_order_relaxed))),
@@ -257,6 +263,172 @@ patcherImplementation::patcherImplementation(int mainOutputs, YSE::patcher* head
   reclaimJobs_[1].owner = this;
   reclaimJobs_[1].sibling = &reclaimJobs_[0];
   signalBusJob_.owner = this;
+  outgoingJob_.owner = this;
+  g_livePatchers.fetch_add(1, std::memory_order_relaxed);
+}
+
+bool patcherImplementation::Mount() {
+  // Under mtx (issue #1409): SetObjectParams writes a scalar plan straight
+  // into a patcher it finds without a renderer, under mtx. A mount between
+  // that check and those stores would let the sound's first block read the
+  // fields mid-write; taking the lock puts the stores before the mount, and so
+  // before anything the sound renders.
+  std::scoped_lock lk(mtx);
+  // A sound starts outside a render run (issue #1414).
+  if (!HasRendererUnlocked()) LeaveStaleRunUnlocked();
+  Owner expected = Owner::HOST;
+  return owner_.compare_exchange_strong(expected, Owner::SHARED, std::memory_order_acq_rel);
+}
+
+void patcherImplementation::AttachInserts(unsigned int count) {
+  std::scoped_lock lk(mtx);
+  // As in Mount (issue #1414): an insert starts outside a run.
+  if (!HasRendererUnlocked()) LeaveStaleRunUnlocked();
+  // The first insert puts the patcher on the list whose runs the engine ends
+  // between blocks (issue #1415).
+  if (inserts_ == 0 && count != 0) JoinInsertList();
+  inserts_ += count;
+}
+
+void patcherImplementation::LeaveStaleRunUnlocked() {
+  // Nothing renders the patcher (the caller checked, under mtx), so the claim
+  // can only be a run a renderer left behind when it went away mid-run: a
+  // sound deleted while playing, an insert. Nothing is reading the fields, as
+  // in SetObjectParams's no-renderer path, so land what that run left queued
+  // and free the claim: free means nothing waits in the queue.
+  ApplyPendingParams(active_.load(std::memory_order_acquire));
+  claim_.store(kClaimFree, std::memory_order_release);
+}
+
+void patcherImplementation::DetachInsert() {
+  std::scoped_lock lk(mtx);
+  if (inserts_ == 0) return;
+  // The last insert takes the patcher off the engine's list (issue #1415)
+  // before the patcher can be destroyed. A run it leaves behind is a stale
+  // one, which the next Mount or AttachInserts clears.
+  if (--inserts_ == 0) LeaveInsertList();
+}
+
+void patcherImplementation::JoinInsertList() {
+  // Control thread, under mtx. insertListBusy_ is held only for a few stores
+  // here or for one walk on the audio thread, so the spin is short.
+  while (insertListBusy_.exchange(true, std::memory_order_acquire))
+    std::this_thread::yield();
+  insertPrev_ = nullptr;
+  insertNext_ = insertListHead_;
+  if (insertListHead_ != nullptr) insertListHead_->insertPrev_ = this;
+  insertListHead_ = this;
+  // Release: the links above come before the walk that acquires the flag.
+  insertListBusy_.store(false, std::memory_order_release);
+}
+
+void patcherImplementation::LeaveInsertList() {
+  // Control thread, under mtx, or the destructor. Once the flag is ours no
+  // walk is inside the list, and none can reach this patcher after the
+  // unlink: it may be freed as soon as this returns.
+  while (insertListBusy_.exchange(true, std::memory_order_acquire))
+    std::this_thread::yield();
+  if (insertPrev_ != nullptr) {
+    insertPrev_->insertNext_ = insertNext_;
+  } else {
+    insertListHead_ = insertNext_;
+  }
+  if (insertNext_ != nullptr) insertNext_->insertPrev_ = insertPrev_;
+  insertPrev_ = nullptr;
+  insertNext_ = nullptr;
+  insertListBusy_.store(false, std::memory_order_release);
+}
+
+void patcherImplementation::EndIdleInsertRuns() {
+  // Audio thread, between blocks (issue #1415): the device manager calls this
+  // after each block it renders, and on a callback that renders none, once
+  // the render workers have left the block. Never waits: a control thread
+  // joining or leaving the list holds the flag for a few stores, and then
+  // this block ends no run. The next call does, for every patcher no insert
+  // processed in between, so a run ends at most one block late.
+  if (insertListBusy_.exchange(true, std::memory_order_acquire)) return;
+  for (patcherImplementation* p = insertListHead_; p != nullptr; p = p->insertNext_) {
+    // Not processed since the last walk: its host stopped processing it, or
+    // it was bypassed or detached. EndRun lands what the run left queued and
+    // frees the claim; outside a run it does nothing.
+    if (!p->insertProcessed_.exchange(false, std::memory_order_relaxed)) p->EndRun();
+  }
+  insertListBusy_.store(false, std::memory_order_release);
+}
+
+bool patcherImplementation::HasRendererUnlocked() const {
+  // HOST is the only state without a sound: SHARED has one mounted, and SOUND
+  // means the host's patcher is gone and the sound alone holds the graph.
+  return owner_.load(std::memory_order_acquire) != Owner::HOST || inserts_ != 0;
+}
+
+bool patcherImplementation::EnterRun() {
+  // Audio thread (issue #1414). Only the renderer sets kClaimRun and only it
+  // takes it away, so once in a run this is one relaxed load per block. For an
+  // insert that is EndIdleInsertRuns (issue #1415), between blocks on the
+  // thread that drives them: the render scheduler orders it before this.
+  std::uint8_t claim = claim_.load(std::memory_order_relaxed);
+  if ((claim & kClaimRun) != 0) {
+    // A plan was queued during the run. Clear the mark before this block's
+    // drain, acquiring the control thread's release of it, so the drain sees
+    // every plan whose mark it clears. A plan marked after this is EndRun's.
+    if ((claim & kClaimPending) != 0) {
+      claim_.fetch_and(static_cast<std::uint8_t>(~kClaimPending), std::memory_order_acquire);
+    }
+    return true;
+  }
+  // The run starts here, unless a control thread holds the claim. Acquire:
+  // the stores of a plan written outside the run come before this block.
+  std::uint8_t expected = kClaimFree;
+  return claim_.compare_exchange_strong(expected, kClaimRun, std::memory_order_acquire,
+                                        std::memory_order_relaxed);
+}
+
+void patcherImplementation::EndRun() {
+  // Audio thread, the renderer's (issue #1414), or for an insert the engine's
+  // between blocks (EndIdleInsertRuns, issue #1415). Outside a run there is
+  // nothing to end, and a control thread's kClaimControl is not ours to free.
+  std::uint8_t claim = claim_.load(std::memory_order_relaxed);
+  if ((claim & kClaimRun) == 0) return;
+  for (;;) {
+    if ((claim & kClaimPending) != 0) {
+      // A plan queued since the last block's drain: land it now, at this
+      // block boundary, rather than leave it for a run that may not come.
+      // The published graph needs no pin here: a graph is freed two blocks
+      // after its retirement, and no block runs while this renderer is here.
+      claim_.fetch_and(static_cast<std::uint8_t>(~kClaimPending), std::memory_order_acquire);
+      ApplyPendingParams(active_.load(std::memory_order_acquire));
+    }
+    // Release: every read of the run's blocks, and the stores of the drain
+    // above, come before a control thread's next write. A control thread
+    // that marks a new plan pending first makes this fail, and the loop
+    // drains it too: each pass needs a SetParams to land in between.
+    claim = kClaimRun;
+    if (claim_.compare_exchange_strong(claim, kClaimFree, std::memory_order_release,
+                                       std::memory_order_relaxed)) {
+      return;
+    }
+  }
+}
+
+bool patcherImplementation::IsMounted() const {
+  return owner_.load(std::memory_order_acquire) == Owner::SHARED;
+}
+
+bool patcherImplementation::ReleaseFromHost() {
+  // HOST: no sound has the graph, so the host deletes it. SHARED: the sound
+  // still does, and SOUND tells it to delete when it lets go.
+  return owner_.exchange(Owner::SOUND, std::memory_order_acq_rel) == Owner::HOST;
+}
+
+bool patcherImplementation::ReleaseFromSound() {
+  // SOUND: the host's patcher is gone, so the sound side deletes. SHARED: the
+  // host still owns it, and HOST leaves the delete to it.
+  return owner_.exchange(Owner::HOST, std::memory_order_acq_rel) == Owner::SOUND;
+}
+
+std::size_t patcherImplementation::LiveCount() {
+  return g_livePatchers.load(std::memory_order_relaxed);
 }
 
 // The whole scoped address — not just its slot — has to fit the bus's fixed
@@ -308,6 +480,10 @@ void patcherImplementation::SetName(const std::string& requested) {
 }
 
 patcherImplementation::~patcherImplementation() {
+  // Off the engine's insert list before anything else (issue #1415), in case
+  // the patcher goes before an insert built on it: the audio thread's walk
+  // must not reach freed memory.
+  if (inserts_ != 0) LeaveInsertList();
   // Stop scheduling and re-arming reclaim passes first, so the joins below
   // terminate instead of chasing a self-perpetuating ping-pong.
   shuttingDown_.store(true, std::memory_order_release);
@@ -339,6 +515,8 @@ patcherImplementation::~patcherImplementation() {
     // A signal-bus sync (issue #1136) takes mtx and walks the objects; it saw
     // shuttingDown_ or ran before Clear(), and nothing queues another now.
     signalBusJob_.join();
+    // A render-path send drain (issue #1353) saw shuttingDown_ or finished.
+    outgoingJob_.join();
     // FreeAllRetired ignores pins, so let a control thread still inside a
     // pinned use (issue #961) — one that looked an object up before Clear()
     // removed it — finish first. Every object's Teardown has run, so nothing
@@ -360,6 +538,7 @@ patcherImplementation::~patcherImplementation() {
   // throw: the join is a spin on an atomic flag, and no object can still ask for
   // a file because Clear() ran above.
   delete fileIO_.exchange(nullptr, std::memory_order_acq_rel);
+  g_livePatchers.fetch_sub(1, std::memory_order_relaxed);
 }
 
 void patcherImplementation::EnsureFileIO() {
@@ -396,6 +575,18 @@ void patcherImplementation::Calculate(YSE::THREAD thread) {
   // works a bit different in case of patchers!
   // only called by the main patcher to generate output.
   //
+  // The render claim first (issue #1414), before anything below reads an
+  // object. A control thread writing a SetParams plan into a patcher outside
+  // a run holds it for a few stores; the block does not wait for them. It
+  // renders silence, touches nothing else (no counter, no pin), and the next
+  // block tries again. Only the first block of a run can meet this.
+  if (!EnterRun()) {
+    for (unsigned int i = 0; i < output.size(); i++) {
+      output[i] = 0;
+    }
+    return;
+  }
+
   // No mutex here (issue #226): the topology is read through one atomic load
   // of the published GraphState, pinned for the whole block so every send and
   // readiness query the traversal makes resolves against a coherent snapshot.
@@ -591,6 +782,14 @@ void patcherImplementation::ProcessAsInsert(MULTICHANNELBUFFER& io) {
   //   - Output: only the channels the graph produces are written back
   //             (min(io.size(), output.size())). Host channels beyond the
   //             graph's output count pass through unchanged (dry).
+  //
+  // The render claim before the ~adc objects are touched (issue #1414): a
+  // block that meets a control thread's SetParams leaves `io` dry and starts
+  // its run next block. Calculate below finds the run already held. Processed
+  // either way, so the engine's walk after this block keeps the run (issue
+  // #1415).
+  insertProcessed_.store(true, std::memory_order_relaxed);
+  if (!EnterRun()) return;
   const GraphState* g = active_.load(std::memory_order_acquire);
   if (g != nullptr) {
     const unsigned int hostChannels = static_cast<unsigned int>(io.size());
@@ -915,8 +1114,67 @@ std::string patcherImplementation::ObjectParams(YSE::pHandle* handle) {
   return handle->ObjectUnderLock()->GetParams();
 }
 
-void patcherImplementation::ConnectUnlocked(YSE::pHandle* from, int outlet, YSE::pHandle* to,
-                                            int inlet) {
+bool patcherImplementation::ObjectState(YSE::pHandle* handle, std::string& state) {
+  state.clear();
+  // DumpJSON's #940 loop for one object: a DumpState that could not take its
+  // store within saveGuard's budget is tried again with mtx released in
+  // between, because the holder may be a control-side thread waiting on mtx (a
+  // `.preset` recall looking an object up). Only this thread waits.
+  constexpr int kStatePasses = 50;
+  for (int pass = 0; pass < kStatePasses; pass++) {
+    if (pass > 0) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    nlohmann::json j;
+    bool complete = false;
+    {
+      std::scoped_lock lk(mtx);
+      pObject* object = handle->ObjectUnderLock();
+      if (object == nullptr) return true;
+      // A rank means something only against a whole-patch load; for one
+      // object the host is handed storage IDs (issue #1350). Restored on every
+      // way out, so a DumpState that throws leaves later dumps ranking.
+      struct byId {
+        bool& flag;
+        explicit byId(bool& f) : flag(f) {
+          flag = false;
+        }
+        ~byId() {
+          flag = true;
+        }
+        byId(const byId&) = delete;
+        byId& operator=(const byId&) = delete;
+        byId(byId&&) = delete;
+        byId& operator=(byId&&) = delete;
+      } const ids(stateIdsByRank_);
+      complete = object->DumpState(j);
+    }
+    if (complete) {
+      // The record's own spelling: DumpJSON escapes non-ASCII too.
+      if (!j.is_null()) state = j.dump(-1, ' ', true);
+      return true;
+    }
+  }
+  return false;
+}
+
+bool patcherImplementation::SetObjectState(YSE::pHandle* handle, const std::string& state) {
+  // Parsed before the lock, so malformed JSON throws with nothing touched.
+  const nlohmann::json j = state.empty() ? nlohmann::json() : nlohmann::json::parse(state);
+  // What ObjectState hands back for an object with nothing saved: nothing to
+  // restore, so nothing is rebuilt.
+  if (j.is_null()) return true;
+
+  std::scoped_lock lk(mtx);
+  pObject* object = handle->ObjectUnderLock();
+  if (object == nullptr) return false;
+  // Never RestoreState into the live object — it may be rendering, and most
+  // RestoreStates write what the audio thread reads without a guard. A
+  // rebuild with the current parameters puts the state into an object no
+  // other thread can see yet and swaps it in like a structural SetParams.
+  return ReplaceObjectUnlocked(handle, object->GetParams(), &j);
+}
+
+YSE::CONNECT_RESULT patcherImplementation::ConnectUnlocked(YSE::pHandle* from, int outlet,
+                                                           YSE::pHandle* to, int inlet) {
   // Resolve subpatcher façades to the boundary objects that carry the pins
   // before any wiring happens (issue #545), so what gets recorded is an
   // ordinary edge between ordinary objects. A non-subpatcher passes through
@@ -930,7 +1188,7 @@ void patcherImplementation::ConnectUnlocked(YSE::pHandle* from, int outlet, YSE:
   if (!ResolveOutletPin(source, sourcePin) || !ResolveInletPin(target, targetPin)) {
     INTERNAL::LogImpl().emit(E_ERROR,
                              "Patcher: subpatcher has no boundary object for that pin number");
-    return;
+    return CR_INVALID_PIN;
   }
 
   PATCHER::outlet* out = source->GetOutlet(sourcePin);
@@ -944,7 +1202,7 @@ void patcherImplementation::ConnectUnlocked(YSE::pHandle* from, int outlet, YSE:
       INTERNAL::LogImpl().emit(E_ERROR, "Patcher: connection refused: a cord cannot cross a ~poly "
                                         "boundary; connect to the ~poly's inlets and outlets, and "
                                         "use .in / .out / ~in / ~out inside it");
-      return;
+      return CR_POLY_BOUNDARY;
     }
     // A signal cord into or out of a ~pfft subpatch is refused (issue
     // #1041): the subpatch runs on frames of bins, the patch around it on
@@ -955,7 +1213,7 @@ void patcherImplementation::ConnectUnlocked(YSE::pHandle* from, int outlet, YSE:
       INTERNAL::LogImpl().emit(E_ERROR, "Patcher: connection refused: a signal cord cannot cross "
                                         "a ~pfft boundary; connect to the ~pfft's inlets and "
                                         "outlets, and use ~fftin / ~fftout inside it");
-      return;
+      return CR_PFFT_BOUNDARY;
     }
     // A signal loop is refused here, where the user makes it (issue #1038).
     // Each object in it would wait for the others to deliver a block first,
@@ -977,7 +1235,7 @@ void patcherImplementation::ConnectUnlocked(YSE::pHandle* from, int outlet, YSE:
                                             names +
                                             "). A signal loop needs a delay line: "
                                             "~tapin -> ~tapout.");
-      return;
+      return CR_SIGNAL_LOOP;
     }
     // Ask the inlet first: it refuses a duplicate edge and a second link.
     // Only record the edge on the outlet when the inlet accepted it —
@@ -987,17 +1245,26 @@ void patcherImplementation::ConnectUnlocked(YSE::pHandle* from, int outlet, YSE:
     // thread reads a freed inlet through the *live* snapshot (issue #237).
     if (target->ConnectInlet(out, targetPin)) {
       source->ConnectOutlet(in, sourcePin);
-    } else if (out->IsLink() && !in->AcceptsLink()) {
+      return CR_OK;
+    }
+    if (out->IsLink() && !in->AcceptsLink()) {
       INTERNAL::LogImpl().emit(E_ERROR, "Patcher: connection refused: a delay-line link only "
                                         "connects to an inlet that reads the line (the left "
                                         "inlet of ~tapout)");
-    } else {
-      INTERNAL::LogImpl().emit(E_ERROR, "Patcher: connection refused (duplicate edge, or the "
-                                        "inlet already has a delay-line link)");
+      return CR_LINK_TARGET;
     }
-  } else {
-    INTERNAL::LogImpl().emit(E_ERROR, "Patcher: Invalid Connection");
+    // A link inlet reads one line: a second link is refused, and the same
+    // link again is a duplicate like any other cord.
+    if (out->IsLink() && in->LinkSource() != out) {
+      INTERNAL::LogImpl().emit(E_ERROR, "Patcher: connection refused: the inlet already has a "
+                                        "delay-line link");
+      return CR_LINK_OCCUPIED;
+    }
+    INTERNAL::LogImpl().emit(E_ERROR, "Patcher: connection refused: the cord already exists");
+    return CR_DUPLICATE;
   }
+  INTERNAL::LogImpl().emit(E_ERROR, "Patcher: Invalid Connection");
+  return CR_INVALID_PIN;
 }
 
 bool patcherImplementation::SignalPathUnlocked(pObject* from, pObject* to,
@@ -1032,8 +1299,9 @@ bool patcherImplementation::SignalPathUnlocked(pObject* from, pObject* to,
   return false;
 }
 
-bool patcherImplementation::AcceptsHandlesUnlocked(YSE::pHandle* from, YSE::pHandle* to,
-                                                   const char* what) const {
+YSE::CONNECT_RESULT patcherImplementation::AcceptsHandlesUnlocked(YSE::pHandle* from,
+                                                                  YSE::pHandle* to,
+                                                                  const char* what) const {
   // A null handle is what CreateObject returns for an unknown type, and would
   // be dereferenced below. A handle whose object another patcher owns would
   // record an edge into an object whose lifetime and render schedule this
@@ -1050,27 +1318,30 @@ bool patcherImplementation::AcceptsHandlesUnlocked(YSE::pHandle* from, YSE::pHan
   };
   if (from == nullptr || to == nullptr) {
     INTERNAL::LogImpl().emit(E_ERROR, std::string("Patcher: ") + what + " refused: null handle");
-    return false;
+    return CR_INVALID_HANDLE;
   }
   if (foreign(from) || foreign(to)) {
     INTERNAL::LogImpl().emit(E_ERROR, std::string("Patcher: ") + what +
                                           " refused: the object belongs to another patcher");
-    return false;
+    return CR_FOREIGN_HANDLE;
   }
-  return true;
+  return CR_OK;
 }
 
-void patcherImplementation::Connect(YSE::pHandle* from, int outlet, YSE::pHandle* to, int inlet) {
+YSE::CONNECT_RESULT patcherImplementation::Connect(YSE::pHandle* from, int outlet, YSE::pHandle* to,
+                                                   int inlet) {
   std::scoped_lock lk(mtx);
-  if (!AcceptsHandlesUnlocked(from, to, "Connect")) return;
-  ConnectUnlocked(from, outlet, to, inlet);
+  const CONNECT_RESULT accepted = AcceptsHandlesUnlocked(from, to, "Connect");
+  if (accepted != CR_OK) return accepted;
+  const CONNECT_RESULT result = ConnectUnlocked(from, outlet, to, inlet);
   RebuildAndPublish();
+  return result;
 }
 
 void patcherImplementation::Disconnect(YSE::pHandle* from, int outlet, YSE::pHandle* to,
                                        int inlet) {
   std::scoped_lock lk(mtx);
-  if (!AcceptsHandlesUnlocked(from, to, "Disconnect")) return;
+  if (AcceptsHandlesUnlocked(from, to, "Disconnect") != CR_OK) return;
   // Mirror ConnectUnlocked's guard: GetOutlet/GetInlet return null for an
   // out-of-range pin. Passing a null outlet into inlet::Disconnect segfaults
   // (before #1036 a disconnected inlet had dspConnection == nullptr, so
@@ -1293,30 +1564,40 @@ void patcherImplementation::SetObjectParams(YSE::pHandle* handle, const std::str
     // parameter from it — the ones `args` left out included, which take their
     // defaults as they would on a rebuild (issue #935). The POD plan is
     // applied allocation-free by the audio thread at the top of the next
-    // block. The stored param string is updated eagerly, so GetParams/DumpJSON
+    // block while a renderer is in a run, and at once when nothing renders
+    // the patcher (issue #1409) or its renderer is not in a run (issue
+    // #1414). The stored param string is updated eagerly, so GetParams/DumpJSON
     // reflect the new args immediately and reload to the same live state.
     staged->SetParams(args);
     ParamMsg msg{};
     msg.target = object;
     const int count = object->BuildParamPlan(*staged, msg.ops, (int)kParamOpsCap);
     if (count == 0) return; // no parameters: only the stored string changes
+    if (count > 0 && !HasRendererUnlocked()) {
+      // Nothing can render this patcher (issue #1409): no sound has it
+      // mounted and no insert is built on it, so no block will come to drain
+      // a queued plan, and none can be reading the fields. Apply now, under
+      // mtx, which a renderer has to take to appear. Plans a renderer left
+      // queued go first, in order, so this edit is the one that stays; each
+      // is checked against the published graph the way a block checks it
+      // against its snapshot. A deleted target cannot have been freed: that
+      // takes two blocks after its retirement, and those would have drained
+      // its plan.
+      ApplyPendingParams(active_.load(std::memory_order_acquire));
+      ApplyParamOps(msg.ops, count);
+      return;
+    }
     if (count > 0 && object->ParamsAreControlSide()) {
       // No reader of these parameters needs the block boundary, so there is
       // nothing to wait for: apply now, under mtx (issue #941). The stores
-      // are atomic. This is also what lets the edit land on a patcher that
-      // is not rendering, where a queued plan would never drain (#1218).
+      // are atomic, and they land during a run as well (#1218).
       ApplyParamOps(msg.ops, count);
       return;
     }
     if (count > 0) {
+      // A renderer exists: whether it is in a run decides (issue #1414).
       msg.count = count;
-      if (!paramQueue_.try_push(msg)) {
-        // Backpressure: never block or allocate — drop and log, like the
-        // value queue. The queue drains every block, so sustained loss means
-        // the audio thread is stalled.
-        INTERNAL::LogImpl().emit(E_ERROR, "Patcher: param queue full; dropped SetParams for " +
-                                              std::string(object->Type()));
-      }
+      ApplyOrQueueParams(msg);
       return;
     }
     // count < 0: the plan overflowed the inline cap. Fall through to the
@@ -1325,8 +1606,57 @@ void patcherImplementation::SetObjectParams(YSE::pHandle* handle, const std::str
   ReplaceObjectUnlocked(handle, args);
 }
 
+void patcherImplementation::ApplyOrQueueParams(ParamMsg& msg) {
+  // Control thread, under mtx (issue #1414). kClaimControl is only ever taken
+  // here, so this thread never finds it; the claim is free or in a run.
+  bool queued = false;
+  std::uint8_t claim = claim_.load(std::memory_order_acquire);
+  for (;;) {
+    if ((claim & kClaimRun) != 0) {
+      // In a run: a block can start at any moment, so the plan waits for one.
+      if (!queued) {
+        if (!paramQueue_.try_push(msg)) {
+          // Backpressure: never block or allocate — drop and log, like the
+          // value queue. The queue drains every block, so sustained loss
+          // means the audio thread is stalled.
+          INTERNAL::LogImpl().emit(E_ERROR, "Patcher: param queue full; dropped SetParams for " +
+                                                std::string(msg.target->Type()));
+          return;
+        }
+        queued = true;
+      }
+      // Mark it, so a run that ends before its next block lands it in EndRun.
+      // Release: the push comes before the renderer's acquire of the mark.
+      // Fails only when the run ended since the load, and then the plan is
+      // landed below instead.
+      if (claim_.compare_exchange_strong(claim, static_cast<std::uint8_t>(claim | kClaimPending),
+                                         std::memory_order_acq_rel, std::memory_order_acquire)) {
+        return;
+      }
+      continue;
+    }
+    // Outside a run: take the claim for the stores. A block starting now
+    // finds it and renders silence instead of reading the fields mid-write.
+    // Acquire: the reads of the run that ended (EndRun's release) come first.
+    if (claim_.compare_exchange_strong(claim, kClaimControl, std::memory_order_acquire,
+                                       std::memory_order_acquire)) {
+      // Plans a run left queued first, in order, so this edit is the one that
+      // stays; ours is among them when it was queued above. Checked against
+      // the published graph as a block checks against its snapshot, and as
+      // in the no-renderer path a deleted target cannot have been freed.
+      ApplyPendingParams(active_.load(std::memory_order_acquire));
+      if (!queued) ApplyParamOps(msg.ops, msg.count);
+      claim_.store(kClaimFree, std::memory_order_release);
+      return;
+    }
+    // A run started since the load: queue instead.
+  }
+}
+
 void patcherImplementation::ApplyPendingParams(const GraphState* g) {
-  // Audio thread. Drain the whole queue every block so it can't grow
+  // Audio thread (a block, or EndRun), or the control thread under mtx when
+  // nothing renders the patcher (issue #1409) or it holds the render claim
+  // outside a run (issue #1414). Drain the whole queue every block so it can't grow
   // unbounded. A plan is applied only when its target is still in the pinned
   // snapshot: a replaced/deleted object is simply absent and the plan is
   // dropped. The pointer is compared, never dereferenced, and a retired
@@ -1369,7 +1699,8 @@ void patcherImplementation::ApplyParamOps(const ParamOp* ops, int count) {
   }
 }
 
-void patcherImplementation::ReplaceObjectUnlocked(YSE::pHandle* handle, const std::string& args) {
+bool patcherImplementation::ReplaceObjectUnlocked(YSE::pHandle* handle, const std::string& args,
+                                                  const nlohmann::json* state) {
   pObject* old = handle->ObjectUnderLock();
   std::unique_ptr<pObject> staged(NewObjectUnlocked(old->Type()));
   if (staged == nullptr) {
@@ -1377,8 +1708,8 @@ void patcherImplementation::ReplaceObjectUnlocked(YSE::pHandle* handle, const st
     // so a re-parse can never legitimately land here. Leave the object
     // untouched.
     INTERNAL::LogImpl().emit(E_ERROR, "Patcher: cannot rebuild " + std::string(old->Type()) +
-                                          " for a live SetParams; params unchanged");
-    return;
+                                          " for a live edit; object unchanged");
+    return false;
   }
 
   // Params first, then parent — the same order as CreateObjectUnlocked, so a
@@ -1397,6 +1728,30 @@ void patcherImplementation::ReplaceObjectUnlocked(YSE::pHandle* handle, const st
   fresh->CopyStorageIdentity(*old);
   fresh->SetParent(this);
   AssignGraphIds(fresh);
+
+  // A per-object SetState (issue #1350): the saved state goes into the
+  // replacement here, where ParseJSON restores it — after the parent and the
+  // ids, before any cord or publish — so RestoreState keeps its contract of
+  // running on an object no other thread can see. A throw (a state the object
+  // cannot read) retires the replacement the way DiscardLoadedUnlocked retires
+  // an unpublished load: it has a parent and graph ids but no edge, no handle
+  // and no place in `objects` or in any snapshot, so the old object is exactly
+  // as it was. The reclaimer frees it, because SetParent may have registered
+  // it beyond the graph.
+  if (state != nullptr) {
+    try {
+      fresh->RestoreState(*state);
+    } catch (...) {
+      LeaveSignalBus(fresh);
+      {
+        std::scoped_lock rlk(reclaimMtx_);
+        retiredObjects_.push_back(
+            {fresh, audioBlock_.load(std::memory_order_acquire), idGeneration_});
+      }
+      ScheduleReclaim();
+      throw;
+    }
+  }
 
   // Rewire the peers' edges onto the replacement for every pin index that
   // survives the re-parse; edges on removed pins are dropped, like the old
@@ -1438,17 +1793,13 @@ void patcherImplementation::ReplaceObjectUnlocked(YSE::pHandle* handle, const st
     }
   }
 
-  // Detach the old object so the next snapshot holds no reference to it, swap
-  // the handle over, and publish. The old object is freed by the reclaimer
-  // once the audio thread has provably advanced past every snapshot that
-  // could still reference it — exactly like DeleteObject.
+  // Detach the old object so the next snapshot holds no reference to it,
+  // publish, and only then swap the handle over. The old object is freed by
+  // the reclaimer once the audio thread has provably advanced past every
+  // snapshot that could still reference it — exactly like DeleteObject.
   old->UnwireFromPeers();
   LeaveSignalBus(old);
   objects[handle] = fresh;
-  // seq_cst, before the retirement below: a pHandle getter pins and then
-  // loads without mtx, and this ordering is what makes the pin cover the old
-  // object whenever the getter can still load it (issue #968, pHandle.cpp).
-  handle->object.store(fresh, std::memory_order_seq_cst);
   // Anything that named the old object as its container now names the
   // replacement (issue #545). `CopyStorageIdentity` already moved the object's
   // own containment across; this is the other direction, and it is what stops a
@@ -1459,6 +1810,26 @@ void patcherImplementation::ReplaceObjectUnlocked(YSE::pHandle* handle, const st
     if (any.second->Container() == old) any.second->SetContainer(fresh);
   }
   RebuildAndPublish();
+  // The handle moves to the replacement only after the snapshot that holds it
+  // is published (issue #1350's TSan run). A host send through the handle
+  // (pHandle::SetIntData and the rest) takes no lock: it loads the object,
+  // runs it, and resolves each outlet's fan-out through the published
+  // snapshot, falling back to the live `connections` for an outlet the
+  // snapshot does not own (outlet::resolveTargets). Swapped before the
+  // publish, a send could load the replacement while the published snapshot
+  // still predates it and walk the replacement's live wiring — which the next
+  // structural edit of this object unwires and frees under mtx while the send
+  // is still in it. Both stores are seq_cst, so a send that loads the
+  // replacement also loads this snapshot or a later one: one that owns the
+  // replacement's outlets, or one published after it was unwired again.
+  //
+  // seq_cst, and still before the retirement below: a pHandle getter pins and
+  // then loads without mtx, and this ordering is what makes the pin cover the
+  // old object whenever the getter can still load it (issue #968, pHandle.cpp).
+  // A send that loaded the old object before this store reads its outlets from
+  // a snapshot that owns them, or — from the snapshot above, published after
+  // the unwire — its empty live wiring.
+  handle->object.store(fresh, std::memory_order_seq_cst);
   {
     // No recompaction happens here (the patcher is never empty during a
     // replace), so the current generation is the one the old object's ids belong
@@ -1467,6 +1838,7 @@ void patcherImplementation::ReplaceObjectUnlocked(YSE::pHandle* handle, const st
     retiredObjects_.push_back({old, audioBlock_.load(std::memory_order_acquire), idGeneration_});
   }
   ScheduleReclaim();
+  return true;
 }
 
 void patcherImplementation::LoadbangObjects(const std::vector<pObject*>& loaded) {
@@ -1776,7 +2148,7 @@ std::string patcherImplementation::DumpJSON() {
   return result;
 }
 
-void patcherImplementation::ParseJSON(const std::string& content) {
+unsigned int patcherImplementation::ParseJSON(const std::string& content) {
   auto j = json::parse(content);
 
   // Restore the saved name (issue #897) — but only onto a patcher that still has
@@ -1814,8 +2186,9 @@ void patcherImplementation::ParseJSON(const std::string& content) {
   // removes those objects while still holding mtx, so no other edit can
   // publish them in between; the outer one restores the name, which has to
   // wait until mtx is released because SetName takes it.
+  unsigned int droppedCords = 0;
   try {
-    BuildParsedGraph(j, loaded);
+    BuildParsedGraph(j, loaded, droppedCords);
   } catch (...) {
     if (patcherName != previousName) SetName(previousName);
     throw;
@@ -1826,9 +2199,11 @@ void patcherImplementation::ParseJSON(const std::string& content) {
   // true (issue #547). Everything this parse created hears about it, once, on
   // this thread and outside the lock.
   LoadbangObjects(loaded);
+  return droppedCords;
 }
 
-void patcherImplementation::BuildParsedGraph(json& j, std::vector<pObject*>& loaded) {
+void patcherImplementation::BuildParsedGraph(json& j, std::vector<pObject*>& loaded,
+                                             unsigned int& droppedCords) {
   std::map<int, pHandle*> OldIDs;
 
   // Create in stored-ID order, not in the order the records come out of the
@@ -1978,8 +2353,12 @@ void patcherImplementation::BuildParsedGraph(json& j, std::vector<pObject*>& loa
             targetHandle = b->second;
           }
 
-          if (targetHandle != nullptr && sourceHandle != nullptr) {
-            ConnectUnlocked(sourceHandle, outlet, targetHandle, inlet);
+          // A saved cord that does not come back is counted for the host
+          // (issue #1410): ConnectUnlocked refused it, and logged why, or an
+          // end of it is an object the load could not create.
+          if (targetHandle == nullptr || sourceHandle == nullptr ||
+              ConnectUnlocked(sourceHandle, outlet, targetHandle, inlet) != CR_OK) {
+            droppedCords++;
           }
         }
       }
@@ -2109,9 +2488,14 @@ bool patcherImplementation::PassBang(const std::string& to, YSE::THREAD thread) 
     // on untouched, so a deferred delivery keeps its T_GUI semantics downstream
     // (set state; the block's own traversal renders it) while using the
     // audio-thread mechanism. Nothing below this branch — mtx, the log string,
-    // the OSC socket — may run on the audio callback.
-    return DispatchToReceiver(currentBlockGraph_.load(std::memory_order_acquire), ValueKind::Bang,
-                              to.c_str(), 0, 0.f, kEmptyList, thread);
+    // the OSC socket — may run on the audio callback. A name no .r answers is
+    // queued for the send handler instead, which runs off this thread (issue
+    // #1353).
+    if (DispatchToReceiver(currentBlockGraph_.load(std::memory_order_acquire), ValueKind::Bang,
+                           to.c_str(), 0, 0.f, kEmptyList, thread)) {
+      return true;
+    }
+    return QueueOutgoing(ValueKind::Bang, to.c_str(), to.size(), 0, 0.f, kEmptyList);
   }
   ValueMsg msg{};
   msg.kind = ValueKind::Bang;
@@ -2125,8 +2509,11 @@ bool patcherImplementation::PassBang(const std::string& to, YSE::THREAD thread) 
 bool patcherImplementation::PassData(int value, const std::string& to, YSE::THREAD thread) {
   // See PassBang for why the branch asks CallingThread rather than the tag.
   if (CallingThread(thread) == YSE::T_DSP) {
-    return DispatchToReceiver(currentBlockGraph_.load(std::memory_order_acquire), ValueKind::Int,
-                              to.c_str(), value, 0.f, kEmptyList, thread);
+    if (DispatchToReceiver(currentBlockGraph_.load(std::memory_order_acquire), ValueKind::Int,
+                           to.c_str(), value, 0.f, kEmptyList, thread)) {
+      return true;
+    }
+    return QueueOutgoing(ValueKind::Int, to.c_str(), to.size(), value, 0.f, kEmptyList);
   }
   ValueMsg msg{};
   msg.kind = ValueKind::Int;
@@ -2141,8 +2528,11 @@ bool patcherImplementation::PassData(int value, const std::string& to, YSE::THRE
 bool patcherImplementation::PassData(float value, const std::string& to, YSE::THREAD thread) {
   // See PassBang for why the branch asks CallingThread rather than the tag.
   if (CallingThread(thread) == YSE::T_DSP) {
-    return DispatchToReceiver(currentBlockGraph_.load(std::memory_order_acquire), ValueKind::Float,
-                              to.c_str(), 0, value, kEmptyList, thread);
+    if (DispatchToReceiver(currentBlockGraph_.load(std::memory_order_acquire), ValueKind::Float,
+                           to.c_str(), 0, value, kEmptyList, thread)) {
+      return true;
+    }
+    return QueueOutgoing(ValueKind::Float, to.c_str(), to.size(), 0, value, kEmptyList);
   }
   ValueMsg msg{};
   msg.kind = ValueKind::Float;
@@ -2159,9 +2549,12 @@ bool patcherImplementation::PassData(const std::string& value, const std::string
   // See PassBang for why the branch asks CallingThread rather than the tag.
   if (CallingThread(thread) == YSE::T_DSP) {
     // Synchronous audio-thread delivery takes the value by reference — no inline
-    // buffer, so no length limit on this path.
-    return DispatchToReceiver(currentBlockGraph_.load(std::memory_order_acquire), ValueKind::List,
-                              to.c_str(), 0, 0.f, value, thread);
+    // buffer, so no length limit to a .r here. The host's queue has one.
+    if (DispatchToReceiver(currentBlockGraph_.load(std::memory_order_acquire), ValueKind::List,
+                           to.c_str(), 0, 0.f, value, thread)) {
+      return true;
+    }
+    return QueueOutgoing(ValueKind::List, to.c_str(), to.size(), 0, 0.f, value);
   }
   // The deferred payload rides the queue inline; over-long values can't take the
   // RT-safe path. Log and drop rather than truncate or allocate — but still let
@@ -2270,6 +2663,86 @@ void patcherImplementation::DeliverPendingValues(const GraphState* g) {
       DispatchToReceiver(g, msg.kind, msg.target, 0, 0.f, listScratch_, YSE::T_GUI);
     } else {
       DispatchToReceiver(g, msg.kind, msg.target, msg.intVal, msg.floatVal, kEmptyList, YSE::T_GUI);
+    }
+  }
+}
+
+bool patcherImplementation::QueueOutgoing(ValueKind kind, const char* to, std::size_t toLength,
+                                          int intVal, float floatVal, const std::string& listVal) {
+  // Audio thread (issue #1353). One atomic load says whether anyone listens;
+  // the handler itself is never called here. Nothing below allocates, locks
+  // or logs: a message that cannot ride the queue is counted, and the drain
+  // reports the count from the background pool.
+  if (oscHandle.load(std::memory_order_acquire) == nullptr) return false;
+  if (shuttingDown_.load(std::memory_order_acquire)) return false;
+  if (toLength >= kValueNameCap || (kind == ValueKind::List && listVal.size() >= kValueListCap)) {
+    outgoingDropped_.fetch_add(1, std::memory_order_relaxed);
+    return false;
+  }
+  ValueMsg msg{};
+  msg.kind = kind;
+  msg.intVal = intVal;
+  msg.floatVal = floatVal;
+  std::memcpy(msg.target, to, toLength + 1);
+  if (kind == ValueKind::List) std::memcpy(msg.listVal, listVal.c_str(), listVal.size() + 1);
+  if (!outgoingQueue_.try_push(msg)) {
+    outgoingDropped_.fetch_add(1, std::memory_order_relaxed);
+    return false;
+  }
+  // Coalesced, as RequestSignalBusSync: one pending drain takes everything
+  // queued before it starts, and the drain clears the flag before it pops, so
+  // a message pushed while it runs asks for another one.
+  if (!outgoingRequested_.exchange(true, std::memory_order_acq_rel)) {
+    INTERNAL::Global().addSlowJob(&outgoingJob_);
+    // An inactive pool drops the job (after System::close()): let the next
+    // send ask again rather than wait on a flag nothing clears.
+    if (!outgoingJob_.isQueued()) outgoingRequested_.store(false, std::memory_order_release);
+  }
+  return true;
+}
+
+void patcherImplementation::RunOutgoingDrain() {
+  // Background pool: the one worker, so drains never overlap and the handler
+  // sees the messages in the order the audio thread queued them.
+  outgoingRequested_.store(false, std::memory_order_seq_cst);
+  if (shuttingDown_.load(std::memory_order_acquire)) return;
+  ValueMsg msg;
+  while (outgoingQueue_.try_pop(msg)) {
+    // A C++ handler may throw, and nothing may escape a background job: the
+    // message is lost, the ones after it are still delivered.
+    try {
+      // Copies here, off the audio thread, because the handler takes strings.
+      const std::string to(msg.target);
+      switch (msg.kind) {
+      case ValueKind::Bang:
+        SendToHandler([&](oscHandler& handler) { handler.Send(to); });
+        break;
+      case ValueKind::Int:
+        SendToHandler([&](oscHandler& handler) { handler.Send(to, msg.intVal); });
+        break;
+      case ValueKind::Float:
+        SendToHandler([&](oscHandler& handler) { handler.Send(to, msg.floatVal); });
+        break;
+      case ValueKind::List: {
+        const std::string list(msg.listVal);
+        SendToHandler([&](oscHandler& handler) { handler.Send(to, list); });
+        break;
+      }
+      }
+    } catch (...) {
+      INTERNAL::EmitNoThrow(E_ERROR, "Patcher: the send handler threw on a render-path message");
+    }
+  }
+  const std::uint64_t dropped = outgoingDropped_.load(std::memory_order_relaxed);
+  if (dropped != outgoingReported_) {
+    const std::uint64_t count = dropped - outgoingReported_;
+    outgoingReported_ = dropped;
+    try {
+      INTERNAL::LogImpl().emit(E_ERROR, "Patcher: " + std::to_string(count) +
+                                            " message(s) sent to the host while rendering were "
+                                            "dropped (queue full, or name or list too long)");
+    } catch (...) {
+      INTERNAL::EmitNoThrow(E_ERROR, "Patcher: render-path messages to the host were dropped");
     }
   }
 }

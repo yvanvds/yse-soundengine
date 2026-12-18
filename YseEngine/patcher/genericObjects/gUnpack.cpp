@@ -92,12 +92,13 @@ CONSTRUCT() {
             "every outlet again.",
             "any");
 
-  PARAM_DOC("elements", "0 0",
-            "One argument per outlet, setting its type and starting value: a whole number makes an "
-            "int outlet, a number with a decimal point or exponent a float outlet, anything else "
-            "an outlet that passes items unchanged. Without arguments: two int outlets starting at "
-            "0.",
-            "one argument per outlet, 1-256; int / float / symbol by spelling");
+  PARAM_DOC_REST(
+      "elements", "0 0",
+      "One argument per outlet, setting its type and starting value: a whole number makes an "
+      "int outlet, a number with a decimal point or exponent a float outlet, anything else "
+      "an outlet that passes items unchanged. Without arguments: two int outlets starting at "
+      "0.",
+      "one argument per outlet, 1-256; int / float / symbol by spelling");
 }
 
 // ─── the creation arguments ─────────────────────────────────────────────────

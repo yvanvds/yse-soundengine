@@ -11,6 +11,7 @@ CONSTRUCT_DSP() {
   // in 0: the signal to transform; messages
   ADD_IN_0;
   REG_SIGNAL_IN;
+  REG_MESSAGE_LIST_IN;
 
   // out 0-1: real, imaginary
   ADD_OUT_BUFFER;

@@ -5,6 +5,7 @@
 #include <string>
 #include <utility>
 #include "../../dsp/sampling/sampleBuffer.hpp"
+#include "../io/fileBacklog.h"
 
 namespace YSE {
   namespace PATCHER {
@@ -43,7 +44,13 @@ namespace YSE {
         bool ReleasePending() const;
 
       private:
+        // Hand a bind for `name` to the scheduler; one lost to a full table
+        // is counted and logged, naming `text` (issue #1377).
+        bool Ask(pObject& owner, const char* name, std::size_t length, const char* text,
+                 std::size_t textLength);
+
         std::shared_ptr<bindingMailbox> box; // made at construction, never replaced
+        fileLossNotice notice; // a lost bind's log line (issue #1377)
       };
     } // namespace detail
 

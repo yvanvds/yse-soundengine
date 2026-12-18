@@ -44,6 +44,8 @@ VERSION_RE = re.compile(
 )
 VERSION_FILE = ROOT / "YseEngine" / "system.hpp"
 REPO_URL = "https://github.com/yvanvds/yse-soundengine"
+# Runtime packages of the Linux archive: its README and the release notes.
+LINUX_RUNTIME_DEPS = ROOT / "docs" / "release-notes" / "linux-runtime-deps.md"
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -1306,6 +1308,18 @@ def _add_windows_license_files(stage, bundled, mingw_prefix, cache):
           f"LGPL sources: {', '.join(shipped) or 'none'}.")
 
 
+def _linux_runtime_deps():
+    """The Linux archive's runtime packages, from LINUX_RUNTIME_DEPS (#1412).
+    release.yml puts the same file at the top of the GitHub release notes, so
+    the two cannot disagree. Its heading is for the release notes; the README
+    has its own."""
+    text = LINUX_RUNTIME_DEPS.read_text(encoding="utf-8").strip()
+    lines = text.splitlines()
+    if lines and lines[0].startswith("#"):
+        lines = lines[1:]
+    return "\n".join(lines).strip()
+
+
 def _make_release_readme(version, platform_name, dlls):
     today = datetime.date.today().isoformat()
     if platform_name == "windows":
@@ -1372,15 +1386,7 @@ def _make_release_readme(version, platform_name, dlls):
             "    include/yse_c/  Public C API headers (use `#include \"yse_c/yse_all.h\"`)\n"
             "    lib/            libyse.so"
         )
-        deps_section = (
-            "Install the system runtime packages:\n\n"
-            "```sh\n"
-            "# Debian/Ubuntu\n"
-            "sudo apt install libportaudio2 libsndfile1 librtmidi6\n\n"
-            "# Fedora/RHEL\n"
-            "sudo dnf install portaudio libsndfile rtmidi\n"
-            "```"
-        )
+        deps_section = _linux_runtime_deps()
         link_hint = (
             "Compile: `-I<archive>/include`\n"
             "Link:    `-L<archive>/lib -lyse`\n"
@@ -2115,8 +2121,9 @@ def build_parser():
             "Windows packages bundle every runtime DLL libyse.dll depends on "
             "(walked from objdump -p, filtered to MINGW_PREFIX/bin/) so the zip "
             "is drop-in on any Windows machine.  Linux packages do not bundle "
-            "deps — consumers install libportaudio2/libsndfile1/librtmidi6 from "
-            "their distro package manager.\n\n"
+            "deps — consumers install PortAudio, libsndfile, ALSA and JACK from "
+            "their distro package manager (RtMidi is linked statically; the "
+            "packages are in docs/release-notes/linux-runtime-deps.md).\n\n"
             "Android packages (multi-ABI, from --android-libs) ship stripped "
             "libraries; next to the archive they write a -symbols archive with the "
             "unstripped ones and the LGPL libsndfile source tarball, each its own "

@@ -181,6 +181,10 @@ void dPfft::Configure() {
     REG_SIGNAL_IN;
     REG_FLOAT_IN(SetFloat);
     REG_INT_IN(SetInt);
+    // The left inlet takes 'clear' and 'mute', so it reports LIST (#1370).
+    if (i == 0) {
+      REG_MESSAGE_WORDS_IN;
+    }
     inputs.back().SetDoc(
         i == 0 ? "in 0" : "in",
         i == 0 ? "A signal, analysed frame by frame for the ~fftin objects with this index "

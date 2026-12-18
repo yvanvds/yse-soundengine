@@ -520,6 +520,119 @@ TEST_SUITE("dsp") {
     CHECK(level(0.3 * kPi) < 0.0011);
   }
 
+  TEST_CASE("filterDesign: high orders at low cutoffs keep every float coefficient at full "
+            "precision (#1363)") {
+    // The whole gain in the first section shrinks roughly as
+    // (cutoff / rate)^order: 7.9e-40 for the report's order 16 Chebyshev
+    // type 1 lowpass at 100 Hz / 48 kHz, a denormal float, and 0 at order 32
+    // and 20 Hz. Spread over the sections, every coefficient the float list
+    // carries is a normal float, rounded to within half a float's step.
+    const RESPONSE responses[] = {RESPONSE::LOWPASS, RESPONSE::HIGHPASS, RESPONSE::BANDPASS,
+                                  RESPONSE::BANDSTOP};
+    const TOPOLOGY topologies[] = {TOPOLOGY::BUTTERWORTH, TOPOLOGY::CHEBYSHEV_1,
+                                   TOPOLOGY::CHEBYSHEV_2};
+    struct Edges {
+      float lo;
+      float hi;
+    };
+    const Edges edges[] = {{100.f, 200.f}, {20.f, 30.f}, {15000.f, 23900.f}};
+    const unsigned int orders[] = {16, 24, 32};
+    for (const RESPONSE response : responses)
+      for (const TOPOLOGY topology : topologies)
+        for (const unsigned int order : orders)
+          for (const Edges& edge : edges) {
+            CAPTURE(Name(response));
+            CAPTURE(Name(topology));
+            CAPTURE(order);
+            CAPTURE(edge.lo);
+            filterDesign d;
+            d.sampleRate(48000.f).response(response).topology(topology).order(order).frequency(
+                edge.lo, edge.hi);
+            REQUIRE(d.design());
+            const auto exact = Sections(d);
+            float c[filterDesign::MAX_SECTIONS * 5];
+            const UInt n = d.coefficients(c, filterDesign::MAX_SECTIONS * 5);
+            REQUIRE(n == exact.size());
+            bool precise = true;
+            for (UInt i = 0; i < n; ++i) {
+              // a2 and b2 of a first-order section are 0, and so, up to
+              // rounding, are a1 of a section with zeroes at +-1 or +-j and
+              // b1 of one with its poles at +-j: tiny next to the
+              // numerator's largest coefficient, or next to 1.
+              const UInt s = i - i % 5;
+              const double scale = i % 5 < 3
+                                       ? std::max({std::fabs(exact[s]), std::fabs(exact[s + 1]),
+                                                   std::fabs(exact[s + 2])})
+                                       : 1.0;
+              if (std::fabs(exact[i]) <= 1e-9 * scale) continue;
+              const double v = c[i];
+              if (!(std::fabs(v) >= static_cast<double>(std::numeric_limits<float>::min())) ||
+                  std::fabs(v - exact[i]) > 6e-8 * std::fabs(exact[i])) {
+                precise = false;
+                CAPTURE(i);
+                CAPTURE(exact[i]);
+                CAPTURE(v);
+                CHECK(precise);
+                break;
+              }
+            }
+            CHECK(precise);
+            // A section whose numerator is 0 silences the cascade.
+            for (UInt s = 0; s < n; s += 5)
+              CHECK(c[s] != 0.f);
+          }
+
+    // The report's design.
+    filterDesign d;
+    d.sampleRate(48000.f).topology(TOPOLOGY::CHEBYSHEV_1).order(16).frequency(100.f);
+    REQUIRE(d.design());
+    CHECK(d.gain() < 1e-30); // gain() is still the overall gain
+    float c[filterDesign::MAX_SECTIONS * 5];
+    const UInt n = d.coefficients(c, filterDesign::MAX_SECTIONS * 5);
+    REQUIRE(n == 40);
+    for (UInt s = 0; s < n; s += 5)
+      CHECK(std::fabs(c[s]) > 1e-6f);
+  }
+
+  TEST_CASE("filterDesign: the overall gain is shared evenly between the sections, its sign in "
+            "the first (#1363)") {
+    // Each numerator is a monic one (a0 = 1) times |gain|^(1 / sections);
+    // the first also carries the sign, so the a0 multiply to the gain.
+    const RESPONSE responses[] = {RESPONSE::LOWPASS, RESPONSE::HIGHPASS, RESPONSE::BANDPASS,
+                                  RESPONSE::BANDSTOP};
+    const TOPOLOGY topologies[] = {TOPOLOGY::BUTTERWORTH, TOPOLOGY::CHEBYSHEV_1,
+                                   TOPOLOGY::CHEBYSHEV_2};
+    const unsigned int orders[] = {1, 2, 3, 6, 11, 16, 32};
+    const double edges[][2] = {{0.01, 0.02}, {0.3, 0.5}, {0.7, 0.95}};
+    for (const RESPONSE response : responses)
+      for (const TOPOLOGY topology : topologies)
+        for (const unsigned int order : orders)
+          for (const auto& edge : edges) {
+            CAPTURE(Name(response));
+            CAPTURE(Name(topology));
+            CAPTURE(order);
+            CAPTURE(edge[0]);
+            filterDesign d;
+            d.response(response)
+                .topology(topology)
+                .order(order)
+                .units(UNITS::NORMALIZED)
+                .frequency(static_cast<float>(edge[0]), static_cast<float>(edge[1]));
+            REQUIRE(d.design());
+            const auto c = Sections(d);
+            REQUIRE(!c.empty());
+            const double share = std::pow(std::fabs(d.gain()), 1.0 / d.sections());
+            double product = 1.0;
+            for (std::size_t s = 0; s < c.size(); s += 5) {
+              CAPTURE(s / 5);
+              const double sign = s == 0 && d.gain() < 0.0 ? -1.0 : 1.0;
+              CHECK(c[s] == doctest::Approx(sign * share).epsilon(1e-12));
+              product *= c[s];
+            }
+            CHECK(product == doctest::Approx(d.gain()).epsilon(1e-9));
+          }
+  }
+
   TEST_CASE("filterDesign: design() allocates nothing (#1101)") {
     filterDesign d;
     d.response(RESPONSE::BANDSTOP).topology(TOPOLOGY::CHEBYSHEV_2).order(31);

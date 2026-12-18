@@ -74,10 +74,10 @@ CONSTRUCT() {
             "The name of the dictionary to read. Empty reads an empty dictionary, so nothing is "
             "sent.",
             "any identifier");
-  PARAM_DOC("keys", "",
-            "One key path per outlet, in order. Paths nest with '::'. A path longer than 128 "
-            "characters is logged and gets no outlet.",
-            "key paths");
+  PARAM_DOC_REST("keys", "",
+                 "One key path per outlet, in order. Paths nest with '::'. A path longer than 128 "
+                 "characters is logged and gets no outlet.",
+                 "key paths");
 }
 
 // ─── the creation arguments ───────────────────────────────────────────────────

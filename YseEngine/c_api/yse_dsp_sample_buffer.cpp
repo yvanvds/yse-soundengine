@@ -190,6 +190,9 @@ YSE_C_API float yse_dsp_sample_buffer_get_length_ms(YseDspSampleBuffer* buffer) 
 YSE_C_API unsigned long long yse_dsp_sample_buffer_get_version(YseDspSampleBuffer* buffer) {
   return buffer != nullptr ? buffer->buffer->version() : 0ULL;
 }
+YSE_C_API unsigned long long yse_dsp_sample_buffer_get_writes(YseDspSampleBuffer* buffer) {
+  return buffer != nullptr ? buffer->buffer->writes() : 0ULL;
+}
 YSE_C_API int yse_dsp_sample_buffer_get_info(YseDspSampleBuffer* buffer,
                                              YseDspSampleBufferInfo* out) {
   if (buffer == nullptr || out == nullptr) return 0;

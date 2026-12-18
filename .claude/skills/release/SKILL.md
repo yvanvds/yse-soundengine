@@ -28,9 +28,12 @@ that string.
   still there, but it can't push to the protected `master`. Don't use it
   for releases.
 - `.github/workflows/release.yml` — fires on `v*` tag push. Builds Linux
-  x64, Windows x64, and Android multi-ABI archives and publishes them as
-  GitHub release assets, with `--generate-notes` as the body (step 9
-  replaces it).
+  x64, Windows x64, and Android multi-ABI archives, load-tests the Linux one
+  in stock `ubuntu:24.04` and `ubuntu:26.04` containers (`smoke-linux`), and
+  publishes them as GitHub release assets. The body is
+  `docs/release-notes/linux-runtime-deps.md` (the Linux archive's runtime
+  packages, #1412) above the `--generate-notes` output (step 9 replaces the
+  latter).
 - `.github/workflows/build.yml`, `benchmark.yml`, `documentation.yml`,
   `format.yml` — the prep PR runs them, except "Build and analyze"
   (coverage, Sonar, the forced 44.1 kHz pass), which does not run on PRs
@@ -272,13 +275,16 @@ commit, and the next release's prep branch picks it up (step 5).
 
 ### 9. Publish the release notes
 
-`release.yml` publishes the release with `--generate-notes`. For a
-release with a `docs/release-notes/vX.Y.md` file, replace that body once
+`release.yml` publishes the release with the Linux runtime packages
+(`docs/release-notes/linux-runtime-deps.md`) above `--generate-notes`. For
+a release with a `docs/release-notes/vX.Y.md` file, replace that body once
 the release exists (`gh release view vX.Y.Z` succeeds). The body is
-everything below the first `---` rule:
+everything below the first `---` rule, with the Linux runtime packages kept
+at the end (#1412):
 
 ```sh
-sed '1,/^---$/d' docs/release-notes/vX.Y.md > "$SCRATCH/notes-vX.Y.Z.md"
+{ sed '1,/^---$/d' docs/release-notes/vX.Y.md; echo
+  cat docs/release-notes/linux-runtime-deps.md; } > "$SCRATCH/notes-vX.Y.Z.md"
 gh release edit vX.Y.Z --notes-file "$SCRATCH/notes-vX.Y.Z.md"
 ```
 

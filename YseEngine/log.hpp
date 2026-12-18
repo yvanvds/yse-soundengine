@@ -63,9 +63,14 @@ namespace YSE {
   /**
    *  @brief Singleton logging facility.
    *
-   *  By default the engine writes messages to a text file in the working
-   *  directory. Use ``setLogfile`` to redirect that file, or ``setHandler``
-   *  to bypass the file entirely and feed log lines into your own sink.
+   *  By default the engine writes messages to a text file, ``YSElog.txt``,
+   *  in the process working directory. Use ``setLogfile`` to redirect that
+   *  file or switch it off, or ``setHandler`` to bypass the file entirely and
+   *  feed log lines into your own sink.
+   *
+   *  The file is opened on the first message written to it, never while a
+   *  handler is installed, and ``System().close()`` closes it. A message
+   *  bound for the file after that opens it again, appending.
    *
    *  @note Logging is only active between ``System().init()`` and
    *        ``System().close()``.
@@ -99,8 +104,12 @@ namespace YSE {
 
     /** @brief Change the path of the default log file.
      *
-     *  Defaults to ``YSElog.txt`` in the process working directory. Has no
-     *  effect after a custom handler has been installed via ``setHandler``.
+     *  Defaults to ``YSElog.txt``, a path relative to the process working
+     *  directory. Closes the current file if it is open; the new one is
+     *  opened, in append mode, by the first message written to it. An empty
+     *  path switches the file sink off: messages then reach only a handler
+     *  installed with ``setHandler``. While a handler is installed the file is
+     *  not written, and not opened.
      */
     log& setLogfile(const char* path);
 

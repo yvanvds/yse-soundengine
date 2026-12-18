@@ -55,10 +55,11 @@ CONSTRUCT() {
       "Sends each message out the next outlet in turn, going back to outlet 0 after the last. Use "
       "it to deal notes across a bank of voices or to alternate between processing chains.");
   ADD_CATEGORY(pCategory::ROUTING);
-  PARAM_DOC("outlets", "1",
-            "How many outlets to build. A non-zero second number turns on event mode: each new "
-            "event starts again at outlet 0.",
-            "1-256, optional mode");
+  PARAM_DOC_REST(
+      "outlets", "1",
+      "How many outlets to build. A non-zero second number turns on event mode: each new "
+      "event starts again at outlet 0.",
+      "1-256, optional mode");
 }
 
 void gCycle::ShapePorts() {

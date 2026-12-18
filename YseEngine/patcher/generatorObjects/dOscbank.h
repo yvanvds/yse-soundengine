@@ -4,6 +4,7 @@
 #include <memory>
 #include <string>
 #include "../pObject.h"
+#include "../io/fileBacklog.h"
 #include "../../dsp/generators/oscillatorBank.hpp"
 #include "oscillatorBankControl.h"
 
@@ -69,7 +70,8 @@ namespace YSE {
      *  happened when it copies.
      *
      *  Limits, the scheduler's: refused when the patcher has
-     *  ``fileScheduler::CAPACITY`` requests in flight, takes effect only
+     *  ``fileScheduler::CAPACITY`` requests in flight (counted in
+     *  ``FileIO()->Dropped()`` and logged, issue #1377), takes effect only
      *  while the patcher renders, and does nothing outside a patcher. Not
      *  saved: ``DumpJSON`` keeps the arguments, and a reload starts from the
      *  sine.
@@ -115,8 +117,10 @@ namespace YSE {
       void SetInt(int value, int inlet, YSE::THREAD thread);
 
       struct copyTask;
-      // Pack `task` and hand it to the scheduler. Any thread, no allocation.
-      bool Submit(copyTask& task);
+      // Pack `task` and hand it to the scheduler; a copybuf lost to a full
+      // table is counted and logged, naming `text` (issue #1377). Any
+      // thread, no allocation.
+      bool Submit(copyTask& task, const char* text, std::size_t textLength);
       // `copybuf <name> [offset]`: true when the message was one.
       bool CopyBuffer(const std::string& message);
       // CALC(): take a waiting table, and ask for the old one to be freed.
@@ -134,6 +138,8 @@ namespace YSE {
       int freqsmooth = 1;
       int magsmooth = 0;
       int tablesize = static_cast<int>(DSP::oscillatorBank::DEFAULT_TABLE_SIZE);
+
+      fileLossNotice notice; // a lost copybuf's log line (issue #1377)
     };
 
     /** @brief ``~oscbank``: a non-interpolating oscillator bank (Max's

@@ -83,8 +83,8 @@ CONSTRUCT() {
   ADD_CATEGORY(pCategory::IO);
 
   INLET_DOC(0, "in", kInletDoc, "any");
-  PARAM_DOC("name lines", "print 16", kArgsDoc,
-            "name: any symbol, up to 32 characters; optional lines 1-256");
+  PARAM_DOC_REST("name lines", "print 16", kArgsDoc,
+                 "name: any symbol, up to 32 characters; optional lines 1-256");
 }
 
 // ─── creation arguments ───────────────────────────────────────────────────────

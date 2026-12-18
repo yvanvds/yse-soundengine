@@ -63,6 +63,7 @@ CONSTRUCT_DSP() {
   REG_SIGNAL_IN;
   REG_FLOAT_IN(SetInput);
   REG_INT_IN(SetInputInt);
+  REG_MESSAGE_WORDS_IN;
 
   // in 1: the lower limit, a number or a signal
   ADD_IN_1;

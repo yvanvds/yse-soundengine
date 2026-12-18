@@ -8,6 +8,7 @@
   ==============================================================================
 */
 
+#include <cmath>
 #include <cstddef>
 #include "buffer.hpp"
 
@@ -307,6 +308,17 @@ namespace YSE {
         ptr1++;
       }
       return max;
+    }
+
+    float buffer::peakMagnitude() const {
+      float peak = 0.f;
+      const UInt l = getLength();
+      const Flt* ptr = storage.data();
+      for (UInt i = 0; i < l; ++i) {
+        const float a = std::fabs(ptr[i]);
+        if (a > peak) peak = a;
+      }
+      return peak;
     }
 
     buffer& buffer::copyFrom(const buffer& s, UInt sourcePos, UInt destPos, UInt length) {

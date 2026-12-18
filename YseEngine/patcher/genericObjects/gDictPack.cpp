@@ -65,10 +65,10 @@ CONSTRUCT() {
             "The name of the dictionary to write. Empty writes a private dictionary and sends "
             "nothing.",
             "any identifier");
-  PARAM_DOC("keys", "",
-            "One key path per inlet, in order. Paths nest with '::'. A path longer than 128 "
-            "characters is logged and gets no inlet.",
-            "key paths");
+  PARAM_DOC_REST("keys", "",
+                 "One key path per inlet, in order. Paths nest with '::'. A path longer than 128 "
+                 "characters is logged and gets no inlet.",
+                 "key paths");
 }
 
 // A re-parse must not leave half of the previous configuration standing:

@@ -32,21 +32,26 @@ namespace {
 #define className dSlide
 
 CONSTRUCT_DSP() {
-  // in 0: the signal to smooth; messages
+  // in 0: the signal to smooth; a number sets the slide-up amount; messages
   ADD_IN_0;
   REG_SIGNAL_IN;
+  REG_FLOAT_IN(SetUp);
+  REG_INT_IN(SetUpInt);
+  REG_MESSAGE_LIST_IN;
 
   // in 1: the slide-up amount, a number or a signal; messages
   ADD_IN_1;
   REG_SIGNAL_IN;
   REG_FLOAT_IN(SetUp);
   REG_INT_IN(SetUpInt);
+  REG_MESSAGE_LIST_IN;
 
   // in 2: the slide-down amount, a number or a signal; messages
   ADD_IN_2;
   REG_SIGNAL_IN;
   REG_FLOAT_IN(SetDown);
   REG_INT_IN(SetDownInt);
+  REG_MESSAGE_LIST_IN;
 
   // out 0: the smoothed signal
   ADD_OUT_BUFFER;
@@ -76,11 +81,12 @@ CONSTRUCT_DSP() {
             "creation argument). Below 1 counts as 1. Takes the same words as the left inlet.",
             "1+");
   OUTLET_DOC(0, "out", "The smoothed signal.", "");
-  PARAM_DOC("slide", "1 1",
-            "The slide-up and slide-down amounts in samples, up to two numbers ('~slide 10 "
-            "1000'; they default to 1 and 1). Later numbers and messages do not change what is "
-            "saved.",
-            "a slide-up amount, then a slide-down amount");
+  PARAM_DOC_REST(
+      "slide", "1 1",
+      "The slide-up and slide-down amounts in samples, up to two numbers ('~slide 10 "
+      "1000'; they default to 1 and 1). Later numbers and messages do not change what is "
+      "saved.",
+      "a slide-up amount, then a slide-down amount");
 }
 
 // Control thread: a list parameter rebuilds the object, so these run on one

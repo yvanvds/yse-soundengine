@@ -174,11 +174,11 @@ CONSTRUCT_DSP() {
              "that frequency.",
              "amplitude phase");
   OUTLET_DOC(6, "band", "On a bang, the index of the edited band.", "0-23");
-  PARAM_DOC("settings", "",
-            "'nfilters <n>', the number of bands (1-24, default 1), and 'autoout <0|1>', send "
-            "the coefficients when the patch loads (default 0). The bands are saved with the "
-            "patch.",
-            "words and values");
+  PARAM_DOC_REST("settings", "",
+                 "'nfilters <n>', the number of bands (1-24, default 1), and 'autoout <0|1>', send "
+                 "the coefficients when the patch loads (default 0). The bands are saved with the "
+                 "patch.",
+                 "words and values");
 }
 
 // Control thread: a list parameter rebuilds the object, so these run on one

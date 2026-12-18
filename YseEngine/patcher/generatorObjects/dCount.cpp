@@ -49,6 +49,7 @@ CONSTRUCT_DSP() {
   REG_BANG_IN(Restart);
   REG_INT_IN(StartAt);
   REG_FLOAT_IN(SetMinimum);
+  REG_MESSAGE_WORDS_IN;
 
   // in 1: the limit (int or float)
   ADD_IN_1;
