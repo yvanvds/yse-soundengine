@@ -70,6 +70,10 @@ typedef struct YseSynth YseSynth;
 /* ─── standard MIDI file playback ─────────────────────────────────── */
 
 YSE_C_API YseMidiFile* yse_midi_file_create(void);
+/** Destroy the file and stop its playback. Waits for the audio thread to finish
+   the block it is playing from this file, if any: once this returns, the file no
+   longer uses any connected synth, so they may be destroyed (issue #1440). This
+   is a control-thread call; do not call it from the audio thread. */
 YSE_C_API void yse_midi_file_destroy(YseMidiFile* f);
 YSE_C_API YseStatus yse_midi_file_load(YseMidiFile* f, const char* filename);
 YSE_C_API void yse_midi_file_play(YseMidiFile* f);

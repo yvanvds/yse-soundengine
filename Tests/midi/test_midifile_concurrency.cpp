@@ -191,4 +191,48 @@ TEST_SUITE("midi") {
     CHECK(played.load() > 0);
   }
 
+  // ─── Regression: destroying a file the audio thread is playing ──────────────
+
+  TEST_CASE("midifile concurrency: a synth can be destroyed right after the file that plays "
+            "into it (#1440)") {
+    // ~file() used to return with the synths still in the impl's table, and the
+    // audio thread walks the impl until its next update(). ASan and TSan see
+    // the use after free here.
+    if (!TestHelpers::engineInit()) return;
+    const std::size_t before = YSE::MIDI::Manager().implementationCount();
+    const std::string fixture = std::string(YSE_TEST_FIXTURES_DIR) + "/test_type0.mid";
+
+    std::atomic<bool> stop{false};
+    std::atomic<unsigned> blocks{0};
+    // Stands in for the audio thread: each block spans the whole fixture, so a
+    // file told to play delivers all its notes in the next one.
+    std::thread audio([&] {
+      while (!stop.load(std::memory_order_acquire)) {
+        YSE::MIDI::Manager().update();
+        YSE::MIDI::Manager().updatePlayback(1 << 24);
+        blocks.fetch_add(1, std::memory_order_relaxed);
+      }
+    });
+
+    bool loaded = true;
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+    for (int i = 0; i < 5000 && loaded && std::chrono::steady_clock::now() < deadline; ++i) {
+      auto syn = std::make_unique<YSE::synth>();
+      auto f = std::make_unique<YSE::MIDI::file>();
+      loaded = f->create(fixture);
+      f->connect(*syn);
+      // Keep it playing until the audio thread has taken the file into its list
+      // and played it, so it is destroyed in mid-playback.
+      const unsigned start = blocks.load(std::memory_order_relaxed);
+      while (blocks.load(std::memory_order_relaxed) - start < 3)
+        f->play();
+      f.reset();
+      syn.reset();
+    }
+    stop.store(true, std::memory_order_release);
+    audio.join();
+    CHECK(loaded);
+    CHECK(drainUntil([before] { return reclaimedTo(before); }));
+  }
+
 } // TEST_SUITE("midi")

@@ -306,11 +306,15 @@ void YSE::MIDI::fileImpl::disconnect(SYNTH::interfaceObject* target) {
       // access in the handshake is seq_cst, so either the audio thread loads
       // the cleared slot, or this sees its raise of `readers` and waits.
       slot.store(nullptr, std::memory_order_seq_cst);
-      while (readers.load(std::memory_order_seq_cst) != 0)
-        std::this_thread::yield();
+      awaitNoReaders();
       return;
     }
   }
+}
+
+void YSE::MIDI::fileImpl::awaitNoReaders() const {
+  while (readers.load(std::memory_order_seq_cst) != 0)
+    std::this_thread::yield();
 }
 
 // ---- playback (audio thread) -----------------------------------------------
@@ -398,6 +402,13 @@ void YSE::MIDI::fileImpl::allNotesOffToSynths() {
 // ---- lifecycle -------------------------------------------------------------
 
 void YSE::MIDI::fileImpl::removeInterface() {
+  // Issue #1440: the host may destroy the connected synths once ~file()
+  // returns, but this impl stays in the audio thread's list until the next
+  // managerObject::update(). Let go of every synth first, as disconnect() does.
+  for (auto& slot : synths)
+    slot.store(nullptr, std::memory_order_seq_cst);
+  awaitNoReaders();
+  // Last: from here on the manager may retire and free this impl.
   head.store(nullptr);
 }
 
