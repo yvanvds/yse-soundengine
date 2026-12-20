@@ -1163,6 +1163,179 @@ TEST_SUITE("clip") {
     clocks.update(0.01f);
   }
 
+  // ─── Regression: disconnecting a port the clip is sounding notes on ───────
+  //
+  // disconnectMidiOut() used to clear the slot and give the reference back, so
+  // a note the clip had started on the port never got its note-off there
+  // (issue #1443).
+
+  TEST_CASE("clip: a disconnected MIDI-out port gets its note-offs (#1443)") {
+    auto& clocks = YSE::CLOCK::Manager();
+    REQUIRE(clocks.createClock("clip.midiout.letgo", 60.f)); // 1 beat / second
+
+    MidiHookRecorder rec;
+    auto& sender = YSE::MIDI::OutSender();
+    sender.setSendHookForTest(&MidiHookRecorder::hook, &rec);
+    int dummy = 0;
+    auto* fakePort = reinterpret_cast<RtMidiOut*>(&dummy);
+    int otherDummy = 0;
+    auto* otherPort = reinterpret_cast<RtMidiOut*>(&otherDummy);
+
+    {
+      YSE::CLIP::transport t(nullptr);
+      REQUIRE(t.bind("clip.midiout.letgo"));
+      t.connectMidiOut(fakePort);
+      t.connectMidiOut(otherPort); // stays connected
+      t.setLoopForTest(0.0);
+      const double start = clocks.beatPosition("clip.midiout.letgo") + 0.5;
+      t.setEvents({ev(start, 100.0, 1, 64)}); // long note: sounding at disconnect
+      t.play();
+      for (int i = 0; i < 4; ++i) { // note-on fired, note-off far ahead
+        clocks.update(0.25f);
+        t.advance();
+      }
+      REQUIRE(rec.await(2)); // one note-on per port
+
+      t.disconnectMidiOut(fakePort);
+      clocks.update(0.25f);
+      t.advance(); // the release block
+      REQUIRE(rec.await(3));
+      const auto off = rec.at(2);
+      CHECK(off.event.port == fakePort);
+      CHECK(off.event.bytes[0] == 0x80);
+      CHECK(off.event.bytes[1] == 64);
+
+      // The note plays on in the port still connected, and its end goes there
+      // only.
+      t.stop();
+      clocks.update(0.25f);
+      t.advance();
+      sender.stop(); // joins and flushes: everything handed over is recorded
+      REQUIRE(rec.count() == 4);
+      CHECK(rec.at(3).event.port == otherPort);
+      CHECK(rec.at(3).event.bytes[0] == 0x80);
+      sender.start();
+      t.disconnectMidiOut(otherPort);
+    }
+
+    sender.setSendHookForTest(nullptr, nullptr);
+    sender.stop();
+    clocks.destroyClock("clip.midiout.letgo");
+    clocks.update(0.01f);
+  }
+
+  TEST_CASE("clip: a port disconnected before ~clip gets its note-offs (#1443)") {
+    // The release block never comes: retire() is the clip's last one.
+    auto& mgr = YSE::CLIP::Manager();
+    auto& clocks = YSE::CLOCK::Manager();
+    mgr.clear();
+    const std::size_t base = mgr.implementationCountForTest();
+    REQUIRE(clocks.createClock("clip.midiout.letgo.retire", 60.f));
+
+    MidiHookRecorder rec;
+    auto& sender = YSE::MIDI::OutSender();
+    sender.setSendHookForTest(&MidiHookRecorder::hook, &rec);
+    int dummyPort = 0;
+    auto* fakePort = reinterpret_cast<RtMidiOut*>(&dummyPort);
+    int dummyHead = 0;
+    auto* fakeHead = reinterpret_cast<YSE::clip*>(&dummyHead);
+
+    YSE::CLIP::transport* t = mgr.addImplementation(fakeHead);
+    REQUIRE(t->bind("clip.midiout.letgo.retire"));
+    t->connectMidiOut(fakePort);
+    const double start = clocks.beatPosition("clip.midiout.letgo.retire") + 0.5;
+    t->setEvents({ev(start, 100.0, 1, 64)});
+    t->play();
+    for (int i = 0; i < 4; ++i) {
+      clocks.update(0.25f);
+      mgr.update();
+    }
+    REQUIRE(rec.await(1));
+
+    t->disconnectMidiOut(fakePort);
+    t->removeInterface(); // what ~clip does
+    clocks.update(0.25f);
+    mgr.update(); // retire
+    sender.stop();
+    REQUIRE(rec.count() == 2);
+    CHECK(rec.at(1).event.port == fakePort);
+    CHECK(rec.at(1).event.bytes[0] == 0x80);
+    CHECK(rec.at(1).event.bytes[1] == 64);
+    sender.setSendHookForTest(nullptr, nullptr);
+
+    for (int i = 0; i < 3 && mgr.implementationCountForTest() != base; ++i) {
+      REQUIRE(DrainSlowPool());
+      mgr.update();
+    }
+    REQUIRE(DrainSlowPool());
+    CHECK(mgr.implementationCountForTest() == base);
+    clocks.destroyClock("clip.midiout.letgo.retire");
+    clocks.update(0.01f);
+  }
+
+  TEST_CASE("clip: a port owed note-offs is given back once they are queued (#1443)") {
+    // disconnectMidiOut() keeps the reference while the clip still owes the
+    // port note-offs, and the manager's delete pass gives it back after the
+    // block that queues them. A real port 0, as in the #1407 cases; the send
+    // hook keeps the notes off the wire.
+    auto& devices = YSE::MIDI::DeviceManager();
+    REQUIRE(noOutPortOpen());
+    auto& mgr = YSE::CLIP::Manager();
+    auto& clocks = YSE::CLOCK::Manager();
+    mgr.clear();
+    const std::size_t base = mgr.implementationCountForTest();
+    REQUIRE(clocks.createClock("clip.midiout.letgo.ref", 60.f));
+
+    MidiHookRecorder rec;
+    auto& sender = YSE::MIDI::OutSender();
+    sender.setSendHookForTest(&MidiHookRecorder::hook, &rec);
+    int dummyHead = 0;
+    auto* fakeHead = reinterpret_cast<YSE::clip*>(&dummyHead);
+
+    YSE::CLIP::transport* t = mgr.addImplementation(fakeHead);
+    RtMidiOut* port = nullptr;
+    {
+      YSE::midiOut out;
+      out.create(0);
+      port = out.rawPort();
+      if (port != nullptr) t->connectMidiOut(port);
+    } // the clip holds the last reference
+    if (port == nullptr) {
+      MESSAGE("port 0 cannot open on this host: nothing to hold");
+    } else {
+      REQUIRE(t->bind("clip.midiout.letgo.ref"));
+      const double start = clocks.beatPosition("clip.midiout.letgo.ref") + 0.5;
+      t->setEvents({ev(start, 100.0, 1, 64)});
+      t->play();
+      for (int i = 0; i < 4; ++i) {
+        clocks.update(0.25f);
+        mgr.update();
+      }
+      REQUIRE(rec.await(1));
+
+      t->disconnectMidiOut(port);
+      CHECK(devices.midiOutPortReferences(port) == 1u); // owed a note-off
+      clocks.update(0.25f);
+      mgr.update(); // queues it, and asks for a delete pass
+      REQUIRE(rec.await(2));
+      CHECK(rec.at(1).event.bytes[0] == 0x80);
+      mgr.update(); // queues the pass
+      REQUIRE(DrainSlowPool());
+      CHECK(noOutPortOpen());
+    }
+
+    sender.setSendHookForTest(nullptr, nullptr);
+    t->removeInterface();
+    for (int i = 0; i < 4 && mgr.implementationCountForTest() != base; ++i) {
+      mgr.update();
+      REQUIRE(DrainSlowPool());
+    }
+    CHECK(mgr.implementationCountForTest() == base);
+    sender.stop();
+    clocks.destroyClock("clip.midiout.letgo.ref");
+    clocks.update(0.01f);
+  }
+
   TEST_CASE("clip: a transport on a destroyed clock stops firing rather than dangling (#707)") {
     // The behavioural half of #707. The transport is bound to a clock that is
     // then destroyed and reaped, and a *new* clock of the same name is run well

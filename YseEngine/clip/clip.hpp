@@ -132,7 +132,9 @@ namespace YSE {
      *
      *  Waits for the audio thread to finish the block it is playing from this
      *  clip, if any. Once this returns, the clip no longer uses ``synth``, so it
-     *  may be destroyed (issue #1439). Control thread only. */
+     *  may be destroyed (issue #1439). The notes the clip was sounding in it
+     *  are released on the next block, as ``stop`` would (issue #1443).
+     *  Control thread only. */
     clip& disconnect(YSE::synth& synth);
 
 #if YSE_ENABLE_MIDI_DEVICE
@@ -153,7 +155,11 @@ namespace YSE {
      *  Control thread only. */
     clip& connect(midiOut& out);
 
-    /** @brief Stop routing this clip's playback to ``out``'s port. */
+    /** @brief Stop routing this clip's playback to ``out``'s port.
+     *
+     *  The notes the clip was sounding on it get their note-offs on the next
+     *  block (issue #1443); the clip holds the port open until they are
+     *  queued. Control thread only. */
     clip& disconnect(midiOut& out);
 #endif
 

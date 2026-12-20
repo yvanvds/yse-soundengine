@@ -92,6 +92,9 @@ void YSE::CLIP::managerObject::update() {
       continue;
     }
     (*i)->advanceReleases();
+    // A port the clip let go of has its note-offs queued: the delete pass
+    // gives its reference back (issue #1443).
+    if ((*i)->takeReclaimRequest()) runDelete = true;
     previous = i;
     ++i;
   }

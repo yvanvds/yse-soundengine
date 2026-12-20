@@ -73,6 +73,21 @@ namespace YSE {
         }
       }
 
+      /** Audio thread. As drain(), but an entry for which ``keep(impl)`` is
+          true stays queued for a later drain: the producer is still playing
+          into that synth, because the slot store that follows post() has not
+          happened yet (issue #1443). Only drain() empties an entry and post()
+          only fills an empty one, so the entry cannot change in between. */
+      template <class Keep, class Release> void drainUnless(Keep&& keep, Release&& release) {
+        for (auto& entry : entries) {
+          implementationObject* impl = entry.load(std::memory_order_seq_cst);
+          if (impl == nullptr || keep(*impl)) continue;
+          entry.store(nullptr, std::memory_order_seq_cst);
+          release(*impl);
+          letGo(*impl);
+        }
+      }
+
     private:
       // Drops the reference and asks the synth manager for a delete pass: one
       // may already have skipped the implementation on our account.

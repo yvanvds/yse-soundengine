@@ -25,6 +25,7 @@
 #include "../headers/enums.hpp"
 #include "../utils/lfQueue.hpp"
 #include "../synth/synth.hpp"
+#include "../synth/synthReleaseQueue.h"
 #if YSE_ENABLE_MIDI_DEVICE
 #include "../midi/midiOutSender.h" // outEvent encoders + the sender hand-off (#350)
 #endif
@@ -65,8 +66,10 @@ namespace YSE {
       }
 
       void connect(SYNTH::interfaceObject* target);
-      /** Clear the slot, then wait out an audio-thread fanout that may still be
-          using the synth (issue #1439). The audio thread never waits. */
+      /** Queue the synth in `released`, clear the slot, then wait out an
+          audio-thread fanout that may still be using the synth (issue #1439).
+          The next block releases the notes the clip is sounding in it (issue
+          #1443). The audio thread never waits. */
       void disconnect(SYNTH::interfaceObject* target);
 
 #if YSE_ENABLE_MIDI_DEVICE
@@ -79,10 +82,28 @@ namespace YSE {
           the block's absolute send time and handed to MIDI::OutSender()'s
           bounded lock-free queue. */
       void connectMidiOut(RtMidiOut* port);
-      /** Control thread. Clear the slot, wait out an audio-thread fanout that
-          may still have read it, then give the transport's reference back. */
+      /** Control thread. Move the slot's reference to `leavingPorts`, clear
+          the slot and wait out an audio-thread fanout that may still have read
+          it. The next block queues a note-off for each note the clip is
+          sounding, and the reference is given back after that (issue #1443):
+          here, if the clip never sent the port a note, otherwise by
+          reclaimFlushedPorts(). */
       void disconnectMidiOut(RtMidiOut* port);
 #endif
+
+      /** Give back the references of let-go ports whose note-offs the audio
+          thread has queued (issue #1443). Control thread or slow pool: the
+          CLIP manager's delete pass runs it for every transport it keeps. A
+          no-op without the MIDI device backend. */
+      void reclaimFlushedPorts();
+
+      /** Audio thread: whether a block since the last call queued note-offs
+          for a let-go port, so a reclaimFlushedPorts() pass is due. */
+      bool takeReclaimRequest() {
+        const bool wanted = reclaimWanted;
+        reclaimWanted = false;
+        return wanted;
+      }
 
       void play() {
         intent.store(SS_WANTSTOPLAY, std::memory_order_release);
@@ -135,7 +156,9 @@ namespace YSE {
           Called by the manager on the audio thread just before it retires the
           transport. Synth note-offs go to the implementations snapshotted in
           removeInterface(), never through the synth interfaces: the caller may
-          destroy a synth right after the clip, before this block runs. */
+          destroy a synth right after the clip, before this block runs. The
+          synths and ports disconnected before the clip went, and not yet
+          released, get their note-offs here too (issue #1443). */
       void retire();
 
       // ---- lifecycle (mirrors MIDI::fileImpl) ------------------------------
@@ -153,8 +176,14 @@ namespace YSE {
       void setStatus(OBJECT_IMPLEMENTATION_STATE value) {
         objectStatus.store(value);
       }
-      static bool canBeDeleted(const transport& t) {
-        return t.objectStatus.load() == OBJECT_DELETE;
+      /** The CLIP manager's delete-pass predicate. A transport that stays
+          gives back the ports it has finished with on the way (issue #1443):
+          the pass is the slow-pool visit the audio thread asks for through
+          takeReclaimRequest(). */
+      static bool canBeDeleted(transport& t) {
+        if (t.objectStatus.load() == OBJECT_DELETE) return true;
+        t.reclaimFlushedPorts();
+        return false;
       }
 
       // ---- timing core (audio thread; templated for unit tests) ------------
@@ -219,6 +248,15 @@ namespace YSE {
             sink.noteOff(n.channel, n.pitch, 0.f);
             n.active = false;
           }
+        }
+      }
+
+      /** Call ``noteOff(channel, pitch)`` for every sounding note, which stays
+          sounding: the targets the clip still plays into end it as usual. For
+          a target the clip has let go of (issue #1443). */
+      template <class NoteOff> void releaseInto(NoteOff&& noteOff) const {
+        for (const auto& n : sounding) {
+          if (n.active) noteOff(n.channel, n.pitch);
         }
       }
 
@@ -420,6 +458,16 @@ namespace YSE {
       // slot, or `detached`, before this call changed it (control thread only).
       void awaitFanout() const;
 
+      // Audio thread, first thing in a fanout: copy the slots into
+      // `blockSynths` / `blockPorts`.
+      void loadBlockSynths();
+      void loadBlockPorts();
+
+      // Audio thread: release the clip's sounding notes in the synths and ports
+      // it has let go of (issue #1443). A target still in this block's tables
+      // keeps its entry, unless `all` (retire(), which reads no slot).
+      template <class Midi> void releaseLetGo(bool all, Midi& midi);
+
       // Drain the audio-thread-retired buffers and delete them (control thread).
       void reclaimRetired();
 
@@ -502,6 +550,24 @@ namespace YSE {
       // runs in that callback at the latest, while the implementation lives.
       std::array<std::atomic<SYNTH::implementationObject*>, kMaxSynths> retireSynths;
 
+      // Audio thread: the synth slots as advanceReleases() loaded them. The
+      // whole of advanceReleases() plays into these, and advanceNotes() into
+      // those that are still in their slot. So a synth has every note-off this
+      // clip sends until the first block that starts without it, and that
+      // block finds it in `released` (issue #1443).
+      std::array<SYNTH::interfaceObject*, kMaxSynths> blockSynths{};
+
+      // Synths disconnect() let go of, waiting for the audio thread to release
+      // the notes this clip sounds in them (issue #1443). Holds their
+      // implementations, since the host may destroy the interfaces once
+      // disconnect() returns. An entry stays while its synth is still in
+      // `blockSynths`: disconnect() queues it before clearing the slot.
+      SYNTH::releaseQueue released;
+
+      // Audio thread: a block queued note-offs for a let-go port since the
+      // last takeReclaimRequest().
+      bool reclaimWanted = false;
+
       // True while the audio thread is inside advanceReleases(), advanceNotes()
       // or retire(), the only places that read `synths` and `midiPorts` and
       // deliver to them. A disconnect clears its slot and then waits for this to
@@ -524,6 +590,31 @@ namespace YSE {
       // the destructor (issue #1407).
       static constexpr std::size_t kMaxMidiOuts = 4;
       std::array<std::atomic<RtMidiOut*>, kMaxMidiOuts> midiPorts;
+
+      // Audio thread: the port slots as advanceReleases() loaded them, used as
+      // `blockSynths` is (issue #1443).
+      std::array<RtMidiOut*, kMaxMidiOuts> blockPorts{};
+
+      // Set by the audio thread when it sends a note-on to the port in the
+      // same slot, cleared by connectMidiOut(). A port that never had one is
+      // owed no note-off, so disconnectMidiOut() can give it back at once.
+      std::array<std::atomic<bool>, kMaxMidiOuts> portNoted;
+
+      // Ports disconnectMidiOut() let go of, each with the slot's reference,
+      // until the audio thread has queued their note-offs (issue #1443). The
+      // phase says who may touch an entry: the control thread fills a FREE one
+      // and makes it PENDING; the audio thread claims a PENDING one
+      // (FLUSHING), queues the note-offs and leaves it FLUSHED; whoever moves
+      // it from FLUSHED (or, for a port owed nothing, from PENDING) back to
+      // FREE gives the reference back. More entries than slots, so a port
+      // let go of, reconnected and let go of again before a block still finds
+      // room.
+      enum leavingPhase : int { LEAVING_FREE, LEAVING_PENDING, LEAVING_FLUSHING, LEAVING_FLUSHED };
+      static constexpr std::size_t kMaxLeavingPorts = 8;
+      std::array<std::atomic<RtMidiOut*>, kMaxLeavingPorts> leavingPorts;
+      std::array<std::atomic<int>, kMaxLeavingPorts> leavingPhases;
+      // Serialises the control thread and the delete pass over the entries.
+      std::mutex leavingMutex;
 
       // Audio-thread: absolute send deadline for the next firing block. All
       // events fired in one block share the block's deadline — block-accurate,
