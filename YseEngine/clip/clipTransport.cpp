@@ -256,8 +256,9 @@ bool YSE::CLIP::transport::bind(const std::string& clockName) {
     if (!held) boundClocks.push_back(found);
   }
   // An unknown name unbinds, as before.
-  clock = found.get();
-  return clock != nullptr;
+  CLOCK::domainClock* const c = found.get();
+  clock.store(c, std::memory_order_release);
+  return c != nullptr;
 }
 
 void YSE::CLIP::transport::reclaimRetired() {
@@ -476,7 +477,7 @@ void YSE::CLIP::transport::openBlock() {
     current = pending;
   }
 
-  const CLOCK::domainClock* const c = clock;
+  const CLOCK::domainClock* const c = clock.load(std::memory_order_acquire);
   windowOpen = c != nullptr;
   if (windowOpen) {
     // The window is followed while the clip is stopped too, so a start can fall

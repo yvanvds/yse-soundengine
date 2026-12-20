@@ -980,16 +980,15 @@ TEST_SUITE("clip") {
 
     std::atomic<bool> stop{false};
     std::atomic<unsigned> blocks{0};
-    std::mutex setup; // keeps create() out of a block; the destruction is not under it
+    // Nothing keeps create() out of a block: the constructor already hands the
+    // transport to the audio thread, so bind() races openBlock()'s read of the
+    // clock pointer (#1444). TSan sees that race without the atomic.
     std::thread audio([&] { // stands in for the audio thread
       while (!stop.load(std::memory_order_acquire)) {
-        {
-          const std::scoped_lock lk(setup);
-          clocks.update(1.f);
-          mgr.update();
-        }
+        clocks.update(1.f);
+        mgr.update();
         blocks.fetch_add(1, std::memory_order_relaxed);
-        std::this_thread::yield(); // let the control thread have the mutex
+        std::this_thread::yield();
       }
     });
 
@@ -997,12 +996,8 @@ TEST_SUITE("clip") {
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
     for (int i = 0; i < 5000 && bound && std::chrono::steady_clock::now() < deadline; ++i) {
       auto syn = std::make_unique<YSE::synth>();
-      std::unique_ptr<YSE::clip> c;
-      {
-        const std::scoped_lock lk(setup);
-        c = std::make_unique<YSE::clip>();
-        bound = c->create("clip.destroy");
-      }
+      auto c = std::make_unique<YSE::clip>();
+      bound = c->create("clip.destroy");
       c->loopLength(0.25).setEvents(denseEvents()).connect(*syn).play();
       // Destroy it in mid-playback: the first block only seeds play().
       const unsigned start = blocks.load(std::memory_order_relaxed);

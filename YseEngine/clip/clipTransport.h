@@ -477,10 +477,12 @@ namespace YSE {
       std::atomic<clip*> head;
       std::atomic<OBJECT_IMPLEMENTATION_STATE> objectStatus;
 
-      // Bound domain clock. Resolved on the control thread in bind(); read
-      // (beatPosition) on the audio thread, which is why the read path stays a
-      // plain pointer.
-      CLOCK::domainClock* clock = nullptr;
+      // Bound domain clock. Stored with release on the control thread in bind()
+      // and loaded with acquire on the audio thread in openBlock(): a clip hands
+      // its transport to the audio thread in its constructor, so a block can
+      // read this while create() writes it (issue #1444). The acquire load also
+      // orders the clock's construction before the audio thread's first use.
+      std::atomic<CLOCK::domainClock*> clock{nullptr};
 
       // The transport's share of the lifetime of every clock it has bound
       // (issue #707). Holding a share is what stops `destroyClock` freeing the
