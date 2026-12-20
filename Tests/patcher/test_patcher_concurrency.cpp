@@ -1152,4 +1152,80 @@ TEST_SUITE("patcher") {
       YSE::INTERNAL::Bus().unsubscribe(sub);
   }
 
+  // Issue #1441: .table keeps the name and address of a `send` in members, so a
+  // send on a control thread and one in the render wrote the same two strings.
+  // The loser drops now; what does arrive has to be under its own name.
+  TEST_CASE("concurrency: two threads sending through one .table never cross names (#1441)") {
+    REQUIRE(TestHelpers::engineInit());
+    LogSilencer silence;
+
+    patcherImplementation p(1, nullptr);
+    p.SetName("t1441");
+    YSE::pHandle* command = p.CreateObject(YSE::OBJ::G_RECEIVE, "command");
+    YSE::pHandle* table = p.CreateObject(YSE::OBJ::G_TABLE, "8");
+    REQUIRE(command != nullptr);
+    REQUIRE(table != nullptr);
+    REQUIRE(p.Connect(command, 0, table, 0) == YSE::CR_OK);
+    table->SetListData(0, "set 0 10 20");
+
+    int rendered = 0;
+    int direct = 0;
+    int crossed = 0;
+    const auto expectOnly = [&](const char* slot, int expected, int& count) {
+      return YSE::INTERNAL::Bus().subscribe(
+          p.ScopedAddress(slot), [&count, &crossed, expected](const YSE::INTERNAL::BusValue& v) {
+            const int* i = std::get_if<int>(&v);
+            if (i != nullptr && *i == expected)
+              count++;
+            else
+              crossed++;
+          });
+    };
+    const YSE::INTERNAL::SubHandle subs[] = {expectOnly("rendered", 10, rendered),
+                                             expectOnly("direct", 20, direct)};
+
+    std::atomic<bool> stop{false};
+    std::atomic<std::uint64_t> blocks{0};
+    std::atomic<std::uint64_t> sends{0};
+    std::thread render([&] {
+      while (!stop.load(std::memory_order_relaxed)) {
+        p.PassData(std::string("send rendered 0"), "command", YSE::T_GUI);
+        p.Calculate(YSE::T_DSP);
+        blocks.fetch_add(1, std::memory_order_relaxed);
+      }
+    });
+    std::thread sender([&] {
+      while (!stop.load(std::memory_order_relaxed)) {
+        table->SetListData(0, "send direct 1");
+        sends.fetch_add(1, std::memory_order_relaxed);
+        std::this_thread::yield();
+      }
+    });
+
+    waitForProgress(blocks, sends);
+    for (int i = 0; i < 2000; i++) {
+      YSE::INTERNAL::Bus().drainPending();
+      std::this_thread::yield();
+    }
+
+    stop.store(true, std::memory_order_relaxed);
+    sender.join();
+    render.join();
+    YSE::INTERNAL::Bus().drainPending();
+    CHECK(crossed == 0);
+
+    // The guard is free again for both.
+    rendered = 0;
+    direct = 0;
+    table->SetListData(0, "send direct 1");
+    CHECK(direct == 1);
+    REQUIRE(p.PassData(std::string("send rendered 0"), "command", YSE::T_GUI));
+    p.Calculate(YSE::T_DSP);
+    YSE::INTERNAL::Bus().drainPending();
+    CHECK(rendered == 1);
+    CHECK(crossed == 0);
+    for (const YSE::INTERNAL::SubHandle sub : subs)
+      YSE::INTERNAL::Bus().unsubscribe(sub);
+  }
+
 } // TEST_SUITE("patcher")
