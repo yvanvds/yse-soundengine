@@ -340,6 +340,13 @@ still touch it.
 > name over a separate reference to the memory, so a new patcher that takes
 > the old name at once starts with stores of its own.
 
+> **Update ([#1435], landed):** so do the addresses. `.s`, `.forward`, `.bag`,
+> `.table` and `~stretch` cache the patcher's scope as text, and `SetName`
+> rewrote it under the messages reading it. The text is now an
+> `addressBinding` (namedStore.h): immutable once published, swapped with one
+> pointer store and retired, so a message uses the old address or the new one
+> and nobody waits. The buffers a message fills are never touched by a rename.
+
 ## Scope of #226
 
 **In scope:**
@@ -392,6 +399,7 @@ still touch it.
 [#963]: https://github.com/yvanvds/yse-soundengine/issues/963
 [#1426]: https://github.com/yvanvds/yse-soundengine/issues/1426
 [#1427]: https://github.com/yvanvds/yse-soundengine/issues/1427
+[#1435]: https://github.com/yvanvds/yse-soundengine/issues/1435
 [gh-151]: https://github.com/yvanvds/yse-soundengine/issues/151
 [gh-120]: https://github.com/yvanvds/yse-soundengine/issues/120
 [doc-synth]: synth_core.md

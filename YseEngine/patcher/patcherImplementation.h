@@ -41,12 +41,13 @@ namespace YSE {
       // MAX_SCOPED_ADDRESS_LENGTH (issue #921). An empty name restores the
       // auto-generated "patcher_<N>" name (issue #896) rather than producing
       // a "patcher..<slot>" address. Control thread only. Safe while the
-      // patcher renders as far as the shared stores go: each object swaps to
-      // the store of the new name between two messages, and the old one goes
-      // through the reclaimer (storeBinding in namedStore.h, issue #1427).
+      // patcher renders: each object swaps to the store and the cached address
+      // of the new name between two messages, and the old ones go through the
+      // reclaimer (storeBinding and addressBinding in namedStore.h, issues
+      // #1427 and #1435).
       void SetName(const std::string& requested);
 
-      // Take over a shared store an object no longer points at, and free it
+      // Take over a shared store or address an object no longer points at, and free it
       // once no block or control-side pin can reach it (issue #1427). Control
       // thread; RetireStore in namedStore.h is the objects' way in.
       void RetireStoreMemory(std::shared_ptr<const void> memory);
@@ -73,9 +74,9 @@ namespace YSE {
       // Every bus / shared-store address an object inside this patcher uses is
       // ScopedAddress(name); objects that append a runtime name on the audio
       // thread (gBag, gForward, gTable) cache ScopedAddressPrefix() instead and
-      // reserve prefix.size() + MAX_SLOT_NAME_LENGTH up front so the append never
-      // allocates. Both allocate, so they are control thread only — reached
-      // from SetParams / SetParent / OnPatcherRenamed, never from Calculate.
+      // append into room for MAX_SCOPED_ADDRESS_LENGTH, so that never allocates.
+      // What a message reads is cached in an addressBinding. Both allocate, so they are control
+      // thread only — reached from SetParams / SetParent / OnPatcherRenamed, never from Calculate.
       // Form: "patcher.<patcherName>.<name>" (issue #894). Patchers with the
       // same name share one scope; the auto-name keeps anonymous ones apart.
       std::string ScopedAddressPrefix() const;

@@ -1,4 +1,5 @@
 #pragma once
+#include "../namedStore.h"
 #include "../pObject.h"
 
 namespace YSE {
@@ -38,10 +39,10 @@ namespace YSE {
     // constructor argument (issue #122).
     int globalOnly = 0;
 
-    // Precomputed "patcher.<patcherName>.<dataName>" bus address. Written on the main
-    // thread (SetParent / RefreshBusAddress), read on the audio thread under
-    // the owning patcher's lock; empty until a parent is assigned.
-    std::string busAddress_;
+    // Precomputed "patcher.<patcherName>.<dataName>" bus address. Replaced on the
+    // control thread (SetParent / RefreshBusAddress) while a message may be
+    // reading it (issue #1435); empty until a parent is assigned.
+    addressBinding busAddress_;
   };
 }
 }

@@ -1,4 +1,6 @@
 #pragma once
+#include "../../internal/namedBus.h"
+#include "../namedStore.h"
 #include "../pObject.h"
 #include <cstddef>
 #include <string>
@@ -182,22 +184,29 @@ namespace YSE {
     // reason (issue #187).
     void SetParent(pObject* parent) override;
 
-    // Recompute the cached prefix and address after a patcher rename. Mirrors
+    // Recompute the cached prefix after a patcher rename. Mirrors
     // gSend::RefreshBusAddress(); called from patcherImplementation::SetName so
     // forwards keep matching the re-anchored receivers.
-    void RefreshBusAddress();
+    void RefreshBusPrefix();
     // The rename hook (issue #893): a patcher rename re-anchors this object.
     void OnPatcherRenamed() override {
-      RefreshBusAddress();
+      RefreshBusPrefix();
     }
 
   private:
-    // Point at the first MAX_NAME_LENGTH-or-fewer characters at `text`, and
-    // refill the cached address. Refuses — silently, this may be the audio
-    // thread — a longer name, and any name that is only whitespace. Runs on
-    // whichever thread sent the message, so it neither allocates nor logs:
-    // both strings were reserved on the control thread.
+    // Point at the first MAX_NAME_LENGTH-or-fewer characters at `text`.
+    // Refuses — silently, this may be the audio thread — a longer name, and any
+    // name that is only whitespace. Runs on whichever thread sent the message,
+    // so it neither allocates nor logs: the string was reserved on the control
+    // thread.
     void SetDestination(const char* text, std::size_t length);
+
+    // Publish `value` on the bus as "patcher.<patcherName>.<destination>". The
+    // address is put together here, per message, rather than cached: a rename
+    // then only has to replace the prefix, and never touches text a message on
+    // another thread reads or refills (issue #1435). `physical` is
+    // CallingThread's answer; on T_DSP nothing is allocated.
+    void Publish(const INTERNAL::BusValue& value, YSE::THREAD physical);
 
     // True when there is somewhere to send to at all: a parent to reach the
     // in-patcher receivers through, and a destination to name them by.
@@ -215,14 +224,10 @@ namespace YSE {
     // construction so the inlet path refills it without allocating.
     std::string destination;
 
-    // "patcher.<patcherName>.", precomputed on the control thread (SetParent /
-    // RefreshBusAddress) and empty until a parent is assigned.
-    std::string busPrefix;
-
-    // busPrefix + destination — the address a publish uses. Refilled by
-    // SetDestination on whichever thread set the name, into capacity reserved
-    // for the longest destination the object will accept.
-    std::string busAddress;
+    // "patcher.<patcherName>.", replaced on the control thread (SetParent /
+    // RefreshBusPrefix) while a message may be reading it (issue #1435); empty
+    // until a parent is assigned.
+    addressBinding busPrefix;
   };
 } // namespace PATCHER
 } // namespace YSE
