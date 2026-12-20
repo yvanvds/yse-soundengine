@@ -54,6 +54,10 @@ typedef struct YseClipEvent {
 } YseClipEvent;
 
 YSE_C_API YseClip* yse_clip_create(void);
+/** Destroy the clip and stop its playback. Waits for the audio thread to finish
+   the block it is playing from this clip, if any: once this returns, the clip no
+   longer uses any connected synth, so they may be destroyed (issue #1439). This
+   is a control-thread call; do not call it from the audio thread. */
 YSE_C_API void yse_clip_destroy(YseClip* c);
 
 /** Bind the clip to a live domain clock by name. YSE_OK on success;
@@ -75,6 +79,10 @@ YSE_C_API void yse_clip_set_loop_length(YseClip* c, double beats);
 /** Route this clip's playback into a synth (may be called for several synths).
    The synth must outlive the connection. */
 YSE_C_API void yse_clip_connect_synth(YseClip* c, YseSynth* synth);
+/** Stop routing this clip's playback into `synth`. Waits for the audio thread to
+   finish the block it is playing from this clip, if any: once this returns, the
+   clip no longer uses the synth, so it may be destroyed (issue #1439). This is a
+   control-thread call; do not call it from the audio thread. */
 YSE_C_API void yse_clip_disconnect_synth(YseClip* c, YseSynth* synth);
 
 /** Route this clip's playback to an external MIDI output port (issue #350).

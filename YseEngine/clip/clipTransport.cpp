@@ -25,25 +25,26 @@ namespace {
 
   // Audio-thread sink that fans one fired note out to every connected synth.
   // Reads the transport's atomic synth table; each synth call is a lock-free
-  // push onto the synth's inbox (RT-safe, mirrors MIDI-file playback).
+  // push onto the synth's inbox (RT-safe, mirrors MIDI-file playback). The loads
+  // are seq_cst: they pair with disconnect() (issue #1439).
   struct synthFanout {
     std::array<std::atomic<YSE::SYNTH::interfaceObject*>, 8>* synths;
 
     void noteOn(int channel, int pitch, float velocity) {
       for (auto& slot : *synths) {
-        YSE::SYNTH::interfaceObject* s = slot.load(std::memory_order_acquire);
+        YSE::SYNTH::interfaceObject* s = slot.load(std::memory_order_seq_cst);
         if (s != nullptr) s->noteOn(channel, pitch, velocity);
       }
     }
     void noteOff(int channel, int pitch, float velocity) {
       for (auto& slot : *synths) {
-        YSE::SYNTH::interfaceObject* s = slot.load(std::memory_order_acquire);
+        YSE::SYNTH::interfaceObject* s = slot.load(std::memory_order_seq_cst);
         if (s != nullptr) s->noteOff(channel, pitch, velocity);
       }
     }
     void pitchWheel(int channel, float value) {
       for (auto& slot : *synths) {
-        YSE::SYNTH::interfaceObject* s = slot.load(std::memory_order_acquire);
+        YSE::SYNTH::interfaceObject* s = slot.load(std::memory_order_seq_cst);
         if (s != nullptr) s->pitchWheel(channel, value);
       }
     }
@@ -135,24 +136,25 @@ namespace {
     }
     return anyMidi;
   }
+#endif
 
-  // Marks the audio thread as inside a transport's MIDI fanout for the scope of
-  // advance() / retire(); see transport::midiFanoutBusy (issue #1407). One
-  // seq_cst store on entry and one on exit, no lock and no allocation.
-  struct midiFanoutScope {
+  // Marks the audio thread as inside a transport's fanout for the scope of
+  // advanceReleases() / advanceNotes() / retire(); see transport::fanoutBusy
+  // (issues #1407, #1439). One seq_cst store on entry and one on exit, no lock
+  // and no allocation.
+  struct fanoutScope {
     std::atomic<bool>& busy;
-    explicit midiFanoutScope(std::atomic<bool>& flag) : busy(flag) {
+    explicit fanoutScope(std::atomic<bool>& flag) : busy(flag) {
       busy.store(true, std::memory_order_seq_cst);
     }
-    ~midiFanoutScope() {
+    ~fanoutScope() {
       busy.store(false, std::memory_order_seq_cst);
     }
-    midiFanoutScope(const midiFanoutScope&) = delete;
-    midiFanoutScope& operator=(const midiFanoutScope&) = delete;
-    midiFanoutScope(midiFanoutScope&&) = delete;
-    midiFanoutScope& operator=(midiFanoutScope&&) = delete;
+    fanoutScope(const fanoutScope&) = delete;
+    fanoutScope& operator=(const fanoutScope&) = delete;
+    fanoutScope(fanoutScope&&) = delete;
+    fanoutScope& operator=(fanoutScope&&) = delete;
   };
-#endif
 
   // The transport's real output sink: internal synths + external MIDI-out
   // queue, both fed from the same evaluateWindow firing.
@@ -270,10 +272,18 @@ void YSE::CLIP::transport::disconnect(SYNTH::interfaceObject* target) {
   if (target == nullptr) return;
   for (auto& slot : synths) {
     if (slot.load(std::memory_order_acquire) == target) {
-      slot.store(nullptr, std::memory_order_release);
+      // Issue #1439: the host may destroy the synth once this returns, so wait
+      // for a fanout that read the slot before the store.
+      slot.store(nullptr, std::memory_order_seq_cst);
+      awaitFanout();
       return;
     }
   }
+}
+
+void YSE::CLIP::transport::awaitFanout() const {
+  while (fanoutBusy.load(std::memory_order_seq_cst))
+    std::this_thread::yield();
 }
 
 #if YSE_ENABLE_MIDI_DEVICE
@@ -307,8 +317,7 @@ void YSE::CLIP::transport::disconnectMidiOut(RtMidiOut* port) {
       // transport's block — so every message for it is queued before the
       // release below, and the sender's close comes after all of them. With no
       // audio thread running the flag is already false.
-      while (midiFanoutBusy.load(std::memory_order_seq_cst))
-        std::this_thread::yield();
+      awaitFanout();
       MIDI::DeviceManager().releaseMidiOutPort(port);
       return;
     }
@@ -326,16 +335,24 @@ void YSE::CLIP::transport::removeInterface() {
     SYNTH::interfaceObject* s = synths[i].load(std::memory_order_acquire);
     retireSynths[i].store(s != nullptr ? s->pimpl : nullptr, std::memory_order_relaxed);
   }
+  // Issue #1439: a block in progress has already seen the head, and still uses
+  // the synth interfaces, which the host may destroy once this returns. From
+  // here on it leaves the transport alone. The slots are not cleared instead: a
+  // note-off due in that block would then reach nobody and its note would hang,
+  // while retire() now finds it still sounding.
+  detached.store(true, std::memory_order_seq_cst);
+  awaitFanout();
+  // Last: from here on the manager may retire and free this transport.
   head.store(nullptr, std::memory_order_release);
 }
 
 void YSE::CLIP::transport::retire() {
   clipSink<synthImplFanout> sink{};
   sink.synths.synths = &retireSynths;
+  const fanoutScope fanout(fanoutBusy);
 #if YSE_ENABLE_MIDI_DEVICE
   // The transport still holds its references on these ports; it gives them
   // back when it is freed, after these note-offs are queued (issue #1407).
-  const midiFanoutScope fanout(midiFanoutBusy);
   primeMidi(sink.midi, midiPorts, nextDueNs);
 #endif
   releaseAll(sink);
@@ -365,10 +382,12 @@ void YSE::CLIP::transport::openBlock() {
 }
 
 void YSE::CLIP::transport::advanceReleases() {
+  const fanoutScope fanout(fanoutBusy);
+  if (detached.load(std::memory_order_seq_cst)) return; // retire() follows
+
   clipSink<synthFanout> sink{};
   sink.synths.synths = &synths;
 #if YSE_ENABLE_MIDI_DEVICE
-  const midiFanoutScope fanout(midiFanoutBusy);
   // Absolute send deadline shared by every event this block fires.
   blockHasMidi = primeMidi(sink.midi, midiPorts, nextDueNs);
   blockDueNs = sink.midi.dueNs;
@@ -380,11 +399,12 @@ void YSE::CLIP::transport::advanceReleases() {
 
 void YSE::CLIP::transport::advanceNotes() {
   if (!firing) return;
+  const fanoutScope fanout(fanoutBusy);
+  if (detached.load(std::memory_order_seq_cst)) return; // retire() follows
 
   clipSink<synthFanout> sink{};
   sink.synths.synths = &synths;
 #if YSE_ENABLE_MIDI_DEVICE
-  const midiFanoutScope fanout(midiFanoutBusy);
   sink.midi.ports = &midiPorts;
   sink.midi.sender = &YSE::MIDI::OutSender();
   sink.midi.dueNs = blockDueNs;
