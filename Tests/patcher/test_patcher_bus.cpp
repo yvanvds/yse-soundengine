@@ -14,12 +14,14 @@
 #include "yse.hpp"
 #include "internal/namedBus.h"
 #include "patcher/genericObjects/gColl.h"
+#include "patcher/genericObjects/gForward.h"
 #include "patcher/namedStore.h"
 #include "patcher/patcher.hpp"
 #include "patcher/patcherImplementation.h"
 #include "patcher/pHandle.hpp"
 #include "patcher/pObjectList.hpp"
 #include "patcher/sinks.hpp"
+#include "support/alloc_probe.hpp"
 #include "support/null_device.hpp"
 #include "utils/json.hpp"
 
@@ -903,6 +905,41 @@ TEST_SUITE("patcher") {
 
     YSE::INTERNAL::Bus().unsubscribe(sub);
     YSE::INTERNAL::Bus().unsubscribe(cutSub);
+  }
+
+  TEST_CASE("bus routing: a .forward on the audio thread publishes the longest address, before "
+            "and after a rename, and allocates nothing (#1435)") {
+    REQUIRE(TestHelpers::engineInit());
+    using YSE::PATCHER::patcherImplementation;
+
+    const std::string slot(patcherImplementation::MAX_SLOT_NAME_LENGTH, 's');
+    YSE::PATCHER::gForward forward;
+    patcherImplementation p(1, nullptr);
+    p.SetName("fwd1435");
+    forward.SetParams(slot);
+    forward.SetParent(&p);
+
+    const auto expectPublish = [&] {
+      int value = 0;
+      const YSE::INTERNAL::SubHandle sub = YSE::INTERNAL::Bus().subscribe(
+          p.ScopedAddress(slot), [&value](const YSE::INTERNAL::BusValue& v) {
+            if (const int* i = std::get_if<int>(&v)) value = *i;
+          });
+      {
+        TestHelpers::ProbeScope probe;
+        forward.GetInlet(0)->SetInt(1435, YSE::T_DSP);
+        CHECK(TestHelpers::g_alloc_count.load() == 0);
+      }
+      YSE::INTERNAL::Bus().drainPending();
+      CHECK(value == 1435);
+      YSE::INTERNAL::Bus().unsubscribe(sub);
+    };
+    expectPublish();
+
+    p.SetName(std::string(patcherImplementation::MAX_PATCHER_NAME_LENGTH, 'p'));
+    forward.OnPatcherRenamed(); // not one of the patcher's own objects
+    expectPublish();
+    forward.SetParent(nullptr);
   }
 
   TEST_CASE("patcher: a name past MAX_PATCHER_NAME_LENGTH is refused, the old one kept (#921)") {

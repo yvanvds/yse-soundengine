@@ -1,5 +1,6 @@
 #pragma once
 #include "../math/gRandomSource.h"
+#include "../namedStore.h"
 #include "../pObject.h"
 #include <atomic>
 #include <cstddef>
@@ -436,10 +437,12 @@ namespace YSE {
     // tables do not share contents here. Control thread only.
     std::string tableName;
 
-    // "patcher.<patcherName>.", built in SetParent and prefixed to a `send` destination.
-    // Reserved for the longest destination this object accepts, so the message
-    // path only ever refills the address rather than growing it.
-    std::string busPrefix;
+    // "patcher.<patcherName>.", prefixed to a `send` destination. Replaced on the
+    // control thread by SetParent / RefreshBusPrefix while a `send` may be
+    // reading it (issue #1435).
+    addressBinding busPrefix;
+    // The address a `send` publishes under. Reserved for the longest there is,
+    // so the message path only ever refills it. Only `send` touches it.
     std::string busAddress;
     // The destination `send` was handed, held as a member for the same reason:
     // PassData takes a std::string and building one per message would allocate.

@@ -106,12 +106,8 @@ void gSend::SetParent(pObject* newParent) {
 }
 
 void gSend::RefreshBusAddress() {
-  if (parent == nullptr) {
-    busAddress_.clear();
-    return;
-  }
   auto* p = static_cast<patcherImplementation*>(parent);
-  busAddress_ = p->ScopedAddress(dataName);
+  busAddress_.Bind(p == nullptr ? std::string() : p->ScopedAddress(dataName), parent);
 }
 
 BANG_IN(SetBangValue) {
@@ -122,7 +118,7 @@ BANG_IN(SetBangValue) {
   }
   if (busAvailable() && p->CallingThread(thread) == YSE::T_GUI) {
     // Bang on the bus is a monostate publish — only delivered on T_GUI.
-    Bus().publish(busAddress_, BusValue{}, thread, OriginFor(globalOnly, p));
+    Bus().publish(busAddress_.Get(), BusValue{}, thread, OriginFor(globalOnly, p));
   }
 }
 
@@ -133,7 +129,8 @@ INT_IN(SetIntValue) {
     p->PassData(value, dataName, thread);
   }
   if (busAvailable()) {
-    Bus().publish(busAddress_, BusValue{value}, p->CallingThread(thread), OriginFor(globalOnly, p));
+    Bus().publish(busAddress_.Get(), BusValue{value}, p->CallingThread(thread),
+                  OriginFor(globalOnly, p));
   }
 }
 
@@ -144,7 +141,8 @@ FLOAT_IN(SetFloatValue) {
     p->PassData(value, dataName, thread);
   }
   if (busAvailable()) {
-    Bus().publish(busAddress_, BusValue{value}, p->CallingThread(thread), OriginFor(globalOnly, p));
+    Bus().publish(busAddress_.Get(), BusValue{value}, p->CallingThread(thread),
+                  OriginFor(globalOnly, p));
   }
 }
 
@@ -156,6 +154,6 @@ LIST_IN(SetListValue) {
   }
   // Built only when it can be delivered: the variant copy is the allocation.
   if (busAvailable() && p->CallingThread(thread) == YSE::T_GUI) {
-    Bus().publish(busAddress_, BusValue{value}, thread, OriginFor(globalOnly, p));
+    Bus().publish(busAddress_.Get(), BusValue{value}, thread, OriginFor(globalOnly, p));
   }
 }

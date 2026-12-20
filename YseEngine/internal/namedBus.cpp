@@ -104,35 +104,7 @@ namespace YSE {
     void NamedBus::publish(const std::string& name, const BusValue& value, YSE::THREAD thread,
                            BusOrigin origin) {
       if (thread == T_DSP) {
-        // Audio-thread path: must not allocate, must not lock. The queue entry
-        // has a fixed footprint, so we accept only int and float.
-        PooledMessage msg;
-        msg.origin = origin;
-        if (const int* ip = std::get_if<int>(&value)) {
-          msg.kind = PooledMessage::Kind::Int;
-          msg.value.i = *ip;
-        } else if (const float* fp = std::get_if<float>(&value)) {
-          msg.kind = PooledMessage::Kind::Float;
-          msg.value.f = *fp;
-        } else {
-          // Unsupported payload on the audio path. Drop silently — callers
-          // route strings and lists through the main-thread publish path.
-          return;
-        }
-
-        // Route to this thread's own SPSC queue. producerQueue() returns null
-        // only if more render threads publish than were provisioned — drop
-        // rather than share a queue and break the single-producer contract.
-        lfQueue<PooledMessage>* queue = producerQueue();
-        if (queue == nullptr) return;
-
-        const std::size_t n = name.size() < kNameCapacity ? name.size() : kNameCapacity;
-        std::memcpy(msg.nameStorage, name.data(), n);
-        msg.nameStorage[n] = '\0';
-
-        // try_push never allocates; if the queue is saturated the message is
-        // dropped rather than blocking the audio callback.
-        queue->try_push(msg);
+        publishAudio(name, value, origin);
         return;
       }
 
@@ -156,6 +128,38 @@ namespace YSE {
         std::lock_guard<std::mutex> lock(pendingMutex_);
         pendingControl_.push_back(PendingControl{name, value, origin});
       }
+    }
+
+    void NamedBus::publishAudio(std::string_view name, const BusValue& value, BusOrigin origin) {
+      // Audio-thread path: must not allocate, must not lock. The queue entry
+      // has a fixed footprint, so we accept only int and float.
+      PooledMessage msg;
+      msg.origin = origin;
+      if (const int* ip = std::get_if<int>(&value)) {
+        msg.kind = PooledMessage::Kind::Int;
+        msg.value.i = *ip;
+      } else if (const float* fp = std::get_if<float>(&value)) {
+        msg.kind = PooledMessage::Kind::Float;
+        msg.value.f = *fp;
+      } else {
+        // Unsupported payload on the audio path. Drop silently — callers
+        // route strings and lists through the main-thread publish path.
+        return;
+      }
+
+      // Route to this thread's own SPSC queue. producerQueue() returns null
+      // only if more render threads publish than were provisioned — drop
+      // rather than share a queue and break the single-producer contract.
+      lfQueue<PooledMessage>* queue = producerQueue();
+      if (queue == nullptr) return;
+
+      const std::size_t n = name.size() < kNameCapacity ? name.size() : kNameCapacity;
+      std::memcpy(msg.nameStorage, name.data(), n);
+      msg.nameStorage[n] = '\0';
+
+      // try_push never allocates; if the queue is saturated the message is
+      // dropped rather than blocking the audio callback.
+      queue->try_push(msg);
     }
 
     SubHandle NamedBus::subscribe(const std::string& name, Subscriber callback,

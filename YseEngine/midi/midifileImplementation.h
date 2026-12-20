@@ -50,7 +50,9 @@ namespace YSE {
           destroy the file, before destroying the synth). Main-thread only. */
       void connect(SYNTH::interfaceObject* target);
 
-      /** Stop delivering this file's events to ``target``. Main-thread only. */
+      /** Stop delivering this file's events to ``target``, and wait for an
+          advance() that may still be using it (issue #1436). Main-thread only;
+          the audio thread never waits. */
       void disconnect(SYNTH::interfaceObject* target);
 
       // ---- audio thread ----------------------------------------------------
@@ -64,8 +66,10 @@ namespace YSE {
 
       // ---- lifecycle -------------------------------------------------------
 
-      // Called by the main thread from ~file(); publishes head==null so the
-      // audio thread observes the orphaned impl on its next update() tick.
+      // Called by the main thread from ~file(). Lets go of every connected synth
+      // and waits for an advance() that may still be using one (issue #1440),
+      // then publishes head==null so the audio thread observes the orphaned impl
+      // on its next update() tick. The impl may be freed once that is published.
       void removeInterface();
 
       // Read by the audio thread in managerObject::update() to detect orphans.
@@ -118,6 +122,10 @@ namespace YSE {
       // Release every held note on every connected synth (pause / stop / EOT).
       void allNotesOffToSynths();
 
+      // Wait until no advance() can still be using a synth that was cleared from
+      // `synths` before this call. Main thread only.
+      void awaitNoReaders() const;
+
       // Interface object. Atomic: the main thread nulls it in removeInterface()
       // while the audio thread reads it in hasInterface() (issue #190).
       std::atomic<file*> head;
@@ -147,6 +155,12 @@ namespace YSE {
       // each event's status byte, so no per-connection channel filter is needed.
       static constexpr std::size_t kMaxSynths = 8;
       std::array<std::atomic<SYNTH::interfaceObject*>, kMaxSynths> synths;
+
+      // Raised by advance() for as long as it may use a synth it loaded from
+      // `synths`; disconnect() (issue #1436) and removeInterface() (issue #1440)
+      // wait for it to drop. Same handshake as midiIn::readers, see the notes in
+      // device.cpp.
+      std::atomic<unsigned int> readers{0};
 
       // Grants the manager access to the intrusive `_mgrNext` link (issue #266).
       friend class managerObject;

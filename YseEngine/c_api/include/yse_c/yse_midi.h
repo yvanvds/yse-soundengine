@@ -70,6 +70,10 @@ typedef struct YseSynth YseSynth;
 /* ─── standard MIDI file playback ─────────────────────────────────── */
 
 YSE_C_API YseMidiFile* yse_midi_file_create(void);
+/** Destroy the file and stop its playback. Waits for the audio thread to finish
+   the block it is playing from this file, if any: once this returns, the file no
+   longer uses any connected synth, so they may be destroyed (issue #1440). This
+   is a control-thread call; do not call it from the audio thread. */
 YSE_C_API void yse_midi_file_destroy(YseMidiFile* f);
 YSE_C_API YseStatus yse_midi_file_load(YseMidiFile* f, const char* filename);
 YSE_C_API void yse_midi_file_play(YseMidiFile* f);
@@ -90,7 +94,10 @@ YSE_C_API void yse_midi_file_stop(YseMidiFile* f);
 YSE_C_API void yse_midi_file_connect_synth(YseMidiFile* f, YseSynth* synth);
 
 /** Stop routing this file's playback into `synth` (issue #372). Safe to call for
-   a synth that was never connected. */
+   a synth that was never connected. Waits for the audio thread to finish the
+   block it is playing from this file, if any: once this returns, the file no
+   longer uses the synth, so it may be destroyed (issue #1436). This is a
+   control-thread call; do not call it from the audio thread. */
 YSE_C_API void yse_midi_file_disconnect_synth(YseMidiFile* f, YseSynth* synth);
 
 /* ─── MIDI device output ──────────────────────────────────────────── */
@@ -213,7 +220,10 @@ YSE_C_API void yse_midi_in_free_message(unsigned char* bytes);
 YSE_C_API void yse_midi_in_connect_synth(YseMidiIn* m, YseSynth* synth, int channel_filter);
 
 /** Stop routing incoming device MIDI into `synth` (issue #155). Safe to call for
-   a synth that was never connected. */
+   a synth that was never connected. Waits for a message being delivered on the
+   input thread, callbacks included: once this returns, the port no longer uses
+   the synth, so it may be destroyed (issue #1436). Do not call it while holding
+   a lock a callback may take. */
 YSE_C_API void yse_midi_in_disconnect_synth(YseMidiIn* m, YseSynth* synth);
 
 /** Hand `length` bytes to the patcher's MIDI input objects (.notein, .ctlin,

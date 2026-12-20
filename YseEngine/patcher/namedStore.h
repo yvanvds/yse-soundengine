@@ -312,5 +312,46 @@ namespace YSE {
       std::shared_ptr<Store> owned_;
     };
 
+    /**
+     *  @brief The scoped address or address prefix an object caches,
+     *         replaceable while messages read it (issue #1435).
+     *
+     *  ``storeBinding`` for text that is never written once published, so a
+     *  reader needs no guard: a message that meets a rename uses the old text
+     *  or the new one, whole, and nobody waits. The old text goes through the
+     *  patcher's reclaimer, on the terms ``storeBinding`` gives: ``Get`` is
+     *  called inside a block or under a control-side pin, and the reference is
+     *  not kept past it.
+     */
+    class addressBinding {
+    public:
+      addressBinding() = default;
+      addressBinding(const addressBinding&) = delete;
+      addressBinding& operator=(const addressBinding&) = delete;
+      addressBinding(addressBinding&&) = delete;
+      addressBinding& operator=(addressBinding&&) = delete;
+
+      // Empty until the first Bind. Any thread; wait-free. Two calls may give
+      // two texts, so a message that needs one text throughout calls it once.
+      const std::string& Get() const {
+        return *live_.load(std::memory_order_seq_cst);
+      }
+
+      // Publish `next` and retire the text bound before. Control thread only,
+      // under the patcher's mtx once the object is in one.
+      void Bind(std::string next, pObject* parent) {
+        auto fresh = std::make_shared<const std::string>(std::move(next));
+        live_.store(fresh.get(), std::memory_order_seq_cst);
+        if (owned_ != nullptr) RetireStore(parent, std::move(owned_));
+        owned_ = std::move(fresh);
+      }
+
+    private:
+      const std::string unbound_;
+      std::atomic<const std::string*> live_{&unbound_};
+      // Control thread only.
+      std::shared_ptr<const std::string> owned_;
+    };
+
   } // namespace PATCHER
 } // namespace YSE

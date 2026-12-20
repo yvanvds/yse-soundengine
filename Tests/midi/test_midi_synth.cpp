@@ -212,6 +212,47 @@ TEST_SUITE("midisynth") {
     CHECK(g_noteLog[1].note == 60);
   }
 
+  TEST_CASE("midisynth: a destroyed MIDI file sends nothing more to its synth (#1440)") {
+    // The host may destroy the synth as soon as the file is gone, but the audio
+    // thread keeps the file's implementation in its list until it handles the
+    // next System::update(). No update() runs here between the two, so every
+    // block below is rendered with the implementation still listed.
+    YSE::System().close();
+    if (!YSE::System().initOffline()) return;
+
+    YSE::SYNTH::sineVoice proto; // declared first: outlives the synth
+    proto.attack(0.005f).release(0.05f);
+    {
+      YSE::synth syn;
+      syn.create().addVoices(proto, 8);
+      syn.onNoteEvent(logNote);
+      {
+        YSE::sound snd;
+        snd.create(syn);
+        REQUIRE(bringReady(syn, 8));
+        snd.play();
+        g_noteLog.clear();
+
+        {
+          YSE::MIDI::file mf;
+          REQUIRE(mf.create(std::string(YSE_TEST_FIXTURES_DIR) + "/test_type0.mid"));
+          mf.connect(syn);
+          YSE::System().update(); // puts the file in the audio thread's list
+          YSE::System().renderOffline(1);
+          mf.play();
+        }
+        YSE::System().renderOffline(400); // past the fixture's last event
+        CHECK(g_noteLog.empty());
+
+        snd.stop();
+        YSE::System().renderOffline(8);
+      } // sound destroyed first (§9 order)
+      drain();
+    } // synth destroyed after its sound
+    drain();
+    YSE::System().close();
+  }
+
   // ─── C API surface: yse_midi_file_connect_synth / disconnect_synth (#372) ───
   //
   // Drives the SAME MIDI file -> synth route as the engine-level case above, but

@@ -1451,6 +1451,21 @@ if(NOT ANDROID)
     set_tests_properties(yse_rtmidi_local PROPERTIES LABELS "midi;infra")
   endif()
 
+  # Recreated MIDI ports on RtMidi's JACK backend (#1433), against a
+  # private PipeWire daemon. Skipped where there is no PipeWire JACK. Not under
+  # a sanitizer, whose runtime has to load before the library preloaded here.
+  if(YSE_ENABLE_MIDI_DEVICE AND TARGET PkgConfig::YseJack
+     AND NOT CMAKE_CXX_FLAGS MATCHES "-fsanitize")
+    add_library(yse_alsa_without_ports MODULE support/alsa_without_ports.cpp)
+    add_test(
+      NAME    yse_midi_on_jack
+      COMMAND bash "${CMAKE_CURRENT_SOURCE_DIR}/support/run_midi_on_jack.sh"
+              "$<TARGET_FILE:yse_tests>" "$<TARGET_FILE:yse_alsa_without_ports>"
+    )
+    set_tests_properties(yse_midi_on_jack PROPERTIES
+      LABELS midi SKIP_RETURN_CODE 77 TIMEOUT 120)
+  endif()
+
   # Checks the block below end to end: it times a case out under
   # yse_unit_tests' signal settings and needs the log to name it, and it fails
   # if any entry here lacks those settings (support/timeout_report_check.cmake).

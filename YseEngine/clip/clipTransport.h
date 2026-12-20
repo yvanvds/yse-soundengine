@@ -65,6 +65,8 @@ namespace YSE {
       }
 
       void connect(SYNTH::interfaceObject* target);
+      /** Clear the slot, then wait out an audio-thread fanout that may still be
+          using the synth (issue #1439). The audio thread never waits. */
       void disconnect(SYNTH::interfaceObject* target);
 
 #if YSE_ENABLE_MIDI_DEVICE
@@ -139,9 +141,11 @@ namespace YSE {
       // ---- lifecycle (mirrors MIDI::fileImpl) ------------------------------
 
       /** Orphan the transport (control thread, from ~clip). Snapshots the
-          connected synths' implementations for retire() first; the head store
-          that follows publishes the snapshot to the audio thread, which only
-          reads it after seeing the null head. */
+          connected synths' implementations for retire() first, then stops the
+          audio thread using the synth interfaces and waits for a block that
+          still may (issue #1439). The head store that follows publishes the
+          snapshot to the audio thread, which only reads it after seeing the
+          null head; the transport may be freed once that is stored. */
       void removeInterface();
       bool hasInterface() const {
         return head.load() != nullptr;
@@ -412,6 +416,10 @@ namespace YSE {
         slot->offBeat = offBeat;
       }
 
+      // Wait until the audio thread is out of any fanout that may have read a
+      // slot, or `detached`, before this call changed it (control thread only).
+      void awaitFanout() const;
+
       // Drain the audio-thread-retired buffers and delete them (control thread).
       void reclaimRetired();
 
@@ -494,6 +502,21 @@ namespace YSE {
       // runs in that callback at the latest, while the implementation lives.
       std::array<std::atomic<SYNTH::implementationObject*>, kMaxSynths> retireSynths;
 
+      // True while the audio thread is inside advanceReleases(), advanceNotes()
+      // or retire(), the only places that read `synths` and `midiPorts` and
+      // deliver to them. A disconnect clears its slot and then waits for this to
+      // read false: after that the audio thread no longer uses the synth (issue
+      // #1439), and no message for a port can still be queued, which is what
+      // lets the sender close the port once its queue has drained (issue #1407).
+      // Both sides are seq_cst: the store-then-load pairs on the two threads
+      // need a single total order to rule out both missing each other.
+      std::atomic<bool> fanoutBusy{false};
+
+      // Set by removeInterface(), same handshake: from then on the audio thread
+      // only runs retire() on this transport (issue #1439). `head` cannot play
+      // this part, because the manager may free the transport once it is null.
+      std::atomic<bool> detached{false};
+
 #if YSE_ENABLE_MIDI_DEVICE
       // Connected external MIDI-out ports (issue #350). Device-manager-owned
       // RtMidi ports; same fixed atomic table pattern as `synths`. Each slot
@@ -501,16 +524,6 @@ namespace YSE {
       // the destructor (issue #1407).
       static constexpr std::size_t kMaxMidiOuts = 4;
       std::array<std::atomic<RtMidiOut*>, kMaxMidiOuts> midiPorts;
-
-      // True while the audio thread is inside advance() or retire(), the only
-      // places that read `midiPorts` and queue messages for them. A disconnect
-      // clears its slot and then waits for this to read false before releasing
-      // the port, so no message for it can be queued after the release — which
-      // is what lets the sender close the port once its queue has drained
-      // (issue #1407). Both sides are seq_cst: the store-then-load pairs on the
-      // two threads need a single total order to rule out both missing each
-      // other.
-      std::atomic<bool> midiFanoutBusy{false};
 
       // Audio-thread: absolute send deadline for the next firing block. All
       // events fired in one block share the block's deadline — block-accurate,

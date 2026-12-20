@@ -320,6 +320,37 @@ TEST_SUITE("patcher") {
     CHECK(TestHelpers::pacedUntil(2000, [&] { return p.PendingRetired() == 0; }));
   }
 
+  TEST_CASE("reclaim: a rename holds the old addresses until the block in flight ends (#1435)") {
+    // A block parked in the gate may be reading the address text of any of
+    // these; the rename used to overwrite it on the spot.
+    TestHelpers::GateSink gate; // before the patcher: outlives it
+    YSE::pHandle gateHandle(&gate);
+    patcherImplementation p(1, nullptr);
+    p.SetName("ren1435a");
+    YSE::pHandle* receive = p.CreateObject(YSE::OBJ::G_RECEIVE, "in");
+    REQUIRE(receive != nullptr);
+    REQUIRE(p.CreateObject(YSE::OBJ::G_SEND, "out") != nullptr);
+    REQUIRE(p.CreateObject(YSE::OBJ::G_FORWARD, "out") != nullptr);
+    REQUIRE(p.CreateObject(YSE::OBJ::G_BAG, "") != nullptr);
+    REQUIRE(p.CreateObject(YSE::OBJ::G_TABLE, "") != nullptr);
+    REQUIRE(p.CreateObject(YSE::OBJ::D_STRETCH, "") != nullptr);
+    p.Connect(receive, 0, &gateHandle, 0);
+    REQUIRE(TestHelpers::pacedUntil(2000, [&] { return p.PendingRetired() == 0; }));
+    REQUIRE(p.PassData(1, "in", YSE::T_GUI));
+
+    std::thread renderer([&] { p.Calculate(YSE::T_DSP); });
+    REQUIRE(gate.WaitEntered());
+    p.SetName("ren1435b");
+    for (int i = 0; i < 50; i++) {
+      std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    CHECK(p.PendingRetired() == 5);
+
+    gate.Release();
+    renderer.join();
+    CHECK(TestHelpers::pacedUntil(2000, [&] { return p.PendingRetired() == 0; }));
+  }
+
   TEST_CASE("reclaim: a rename waits out the message using the old store (#1427)") {
     patcherImplementation p(1, nullptr);
     p.SetName("ren1427c");

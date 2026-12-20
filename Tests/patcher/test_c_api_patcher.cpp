@@ -44,6 +44,7 @@
 #include "support/guarded_bytes.hpp"
 #include "support/pool_blocker.hpp"
 #include "support/scoped_cwd.hpp"
+#include "support/timer_pacing.hpp"
 
 // Engine-side only for #953's test: a C++ oscHandler that throws, installed on
 // the engine patcher behind a C handle. No C host can write one.
@@ -3040,7 +3041,14 @@ TEST_SUITE("capilowcov") {
       REQUIRE(snd != nullptr);
       REQUIRE(yse_sound_load_patcher(snd, patch, yse_channel_master(), 0.f) == YSE_OK);
       yse_sound_play(snd);
-      capilowcov::pump(10);
+
+      // The sound is set up on the background pool, so how many blocks pass
+      // before it renders depends on the machine (issue #1432). Wait for the
+      // thing itself, here and for each value below.
+      const auto pumpUntil = [](const auto& pred) {
+        return TestHelpers::pacedPump(3000, pred, [] { capilowcov::pump(1); }, 0);
+      };
+      REQUIRE(pumpUntil([&] { return yse_sound_is_playing(snd) != 0; }));
 
       for (int value = 1; value <= 3; value++) {
         if (v.drive == Drive::Host) {
@@ -3048,7 +3056,14 @@ TEST_SUITE("capilowcov") {
         } else {
           CHECK(yse_patcher_pass_int(patch, 5, "trig") != 0);
         }
-        capilowcov::pump(10);
+        // A lost value runs the budget out, and the checks below name the
+        // counter that missed it.
+        pumpUntil([&] {
+          return std::all_of(counters.begin(), counters.end(), [&](YsePHandle* c) {
+            return std::strtol(counterValue(c).c_str(), nullptr, 10) >= value;
+          });
+        });
+        capilowcov::pump(5); // a second delivery of the same value would land here
         for (std::size_t i = 0; i < counters.size(); i++) {
           CAPTURE(i);
           CHECK(counterValue(counters[i]) == std::to_string(value));

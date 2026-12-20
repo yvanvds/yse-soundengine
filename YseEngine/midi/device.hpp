@@ -258,7 +258,12 @@ namespace YSE {
      *           is a control-thread call; do not call it from the callbacks. */
     void connect(YSE::synth& synth, int channelFilter = 0);
 
-    /** @brief Stop routing incoming device MIDI into ``synth``. */
+    /** @brief Stop routing incoming device MIDI into ``synth``.
+     *
+     *  Waits for a message being delivered on the input thread, callbacks
+     *  included. Once this returns, no thread is using ``synth`` through this
+     *  port, so it may be destroyed (issue #1436). Do not call it while holding
+     *  a lock a callback may take. */
     void disconnect(YSE::synth& synth);
 
   private:
@@ -283,7 +288,8 @@ namespace YSE {
     // dispatch() copies both pairs out and calls both callbacks while it
     // holds `readers` raised; a setter frees the pair it replaced, and
     // returns, only once no other thread's dispatch holds `readers` (#1176).
-    // close() waits for the same before it returns (#1434).
+    // close() (#1434) and disconnect() (#1436) wait for the same before they
+    // return.
     // See the notes above awaitNoReaders() in device.cpp.
     struct rawPair {
       RawCallback cb;

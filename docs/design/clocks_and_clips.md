@@ -94,7 +94,9 @@ clips run concurrently, each on its own clock.
 Output targets two sinks behind the same templated seam (the firing core is templated over the sink
 type, unit-tested against a recording sink). **Internal synths:** one or more `YSE::synth`
 instances, reached through the same RT-safe `SYNTH::interfaceObject` note API MIDI-file playback
-uses. **External MIDI-out** (issue [#350](https://github.com/yvanvds/yse-soundengine/issues/350),
+uses. Disconnecting a synth, or destroying the clip, waits until the audio thread is done with the
+synth, so the host may destroy it next (issue
+[#1439](https://github.com/yvanvds/yse-soundengine/issues/1439)). **External MIDI-out** (issue [#350](https://github.com/yvanvds/yse-soundengine/issues/350),
 builds with `YSE_ENABLE_MIDI_DEVICE`): `clip::connect(midiOut&)` routes playback to an RtMidi output
 port — but an RtMidi send cannot happen on the audio callback, so the audio thread encodes the wire
 bytes, stamps every event fired in a block with the block's absolute send deadline (paced one block

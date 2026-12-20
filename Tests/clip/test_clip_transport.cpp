@@ -16,10 +16,13 @@
 
 #include <doctest/doctest.h>
 #include <atomic>
+#include <chrono>
 #include <cstddef>
 #include <limits>
 #include <memory>
+#include <mutex>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include "yse.hpp"
@@ -34,10 +37,7 @@
 #include "support/timer_pacing.hpp"
 
 #if YSE_ENABLE_MIDI_DEVICE
-#include <chrono>
 #include <cstdint>
-#include <mutex>
-#include <thread>
 #include "midi/device.hpp"
 #include "midi/midiDeviceManager.h"
 #include "midi/midiOutSender.h"
@@ -854,6 +854,112 @@ TEST_SUITE("clip") {
     clocks.update(0.01f);
   }
 
+  // ─── Regression: letting go of a synth the audio thread is playing into ─────
+
+  namespace {
+    // Eight notes, each starting and ending inside every quarter-beat loop, so a
+    // one-beat block keeps the transport delivering for most of its length.
+    std::vector<YSE::clipEvent> denseEvents() {
+      std::vector<YSE::clipEvent> events;
+      events.reserve(8);
+      for (int i = 0; i < 8; ++i)
+        events.push_back(ev(i * 0.03, 0.01, 1, 60 + i));
+      return events;
+    }
+  } // namespace
+
+  TEST_CASE("clip: a synth can be destroyed right after disconnect while the clip plays (#1439)") {
+    // disconnect() used to return while a block could still be using the synth
+    // it had loaded. ASan and TSan see the use after free here.
+    auto& clocks = YSE::CLOCK::Manager();
+    REQUIRE(clocks.createClock("clip.disconnect", 60.f)); // 1 beat / second
+    {
+      YSE::CLIP::transport t(nullptr);
+      REQUIRE(t.bind("clip.disconnect"));
+      t.loopLength(0.25);
+      t.setEvents(denseEvents());
+      t.play();
+
+      std::atomic<bool> stop{false};
+      std::atomic<int> blocks{0};
+      std::thread audio([&] { // stands in for the audio thread
+        while (!stop.load(std::memory_order_acquire)) {
+          clocks.update(1.f);
+          t.advance();
+          blocks.fetch_add(1, std::memory_order_relaxed);
+        }
+      });
+      const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+      for (int i = 0; std::chrono::steady_clock::now() < deadline; ++i) {
+        auto syn = std::make_unique<YSE::synth>();
+        t.connect(syn.get());
+        t.disconnect(syn.get());
+        syn.reset();
+        if (i >= 20000 && blocks.load(std::memory_order_relaxed) >= 5000) break;
+      }
+      stop.store(true, std::memory_order_release);
+      audio.join();
+      CHECK(blocks.load() > 0);
+    }
+    clocks.destroyClock("clip.disconnect");
+    clocks.update(0.01f);
+  }
+
+  TEST_CASE("clip: a synth can be destroyed right after the clip that plays into it (#1439)") {
+    // ~clip() used to return while a block that had already seen the interface
+    // could still be using the synths. ASan and TSan see the use after free here.
+    auto& mgr = YSE::CLIP::Manager();
+    auto& clocks = YSE::CLOCK::Manager();
+    mgr.clear();
+    const std::size_t base = mgr.implementationCountForTest();
+    REQUIRE(clocks.createClock("clip.destroy", 60.f)); // 1 beat / second
+
+    std::atomic<bool> stop{false};
+    std::atomic<unsigned> blocks{0};
+    std::mutex setup; // keeps create() out of a block; the destruction is not under it
+    std::thread audio([&] { // stands in for the audio thread
+      while (!stop.load(std::memory_order_acquire)) {
+        {
+          const std::scoped_lock lk(setup);
+          clocks.update(1.f);
+          mgr.update();
+        }
+        blocks.fetch_add(1, std::memory_order_relaxed);
+        std::this_thread::yield(); // let the control thread have the mutex
+      }
+    });
+
+    bool bound = true;
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+    for (int i = 0; i < 5000 && bound && std::chrono::steady_clock::now() < deadline; ++i) {
+      auto syn = std::make_unique<YSE::synth>();
+      std::unique_ptr<YSE::clip> c;
+      {
+        const std::scoped_lock lk(setup);
+        c = std::make_unique<YSE::clip>();
+        bound = c->create("clip.destroy");
+      }
+      c->loopLength(0.25).setEvents(denseEvents()).connect(*syn).play();
+      // Destroy it in mid-playback: the first block only seeds play().
+      const unsigned start = blocks.load(std::memory_order_relaxed);
+      while (blocks.load(std::memory_order_relaxed) - start < 3)
+        std::this_thread::yield();
+      c.reset();
+      syn.reset();
+    }
+    stop.store(true, std::memory_order_release);
+    audio.join();
+    CHECK(bound);
+
+    for (int i = 0; i < 5 && mgr.implementationCountForTest() != base; ++i) {
+      mgr.update();
+      REQUIRE(DrainSlowPool());
+    }
+    CHECK(mgr.implementationCountForTest() == base);
+    clocks.destroyClock("clip.destroy");
+    clocks.update(0.01f);
+  }
+
 #if YSE_ENABLE_MIDI_DEVICE
 
   // ─── external MIDI-out sink (issue #350) ──────────────────────────────────
@@ -1195,6 +1301,59 @@ TEST_SUITE("clip") {
     }
 
     clocks.destroyClock("clip.retire");
+    clocks.update(0.01f);
+  }
+
+  TEST_CASE("clip: a block in progress leaves a destroyed clip to retire() (#1439)") {
+    // The manager checks once per block whether the interface still exists, so
+    // ~clip can come between that check and either half of the block. By then
+    // the host may have destroyed the synths, so neither half may deliver
+    // anything; what they skip must not be lost either, or a note would hang.
+    // The MIDI port stands in for the synths: both are fed by the same sink.
+    auto& clocks = YSE::CLOCK::Manager();
+    REQUIRE(clocks.createClock("clip.detach", 60.f)); // 1 beat / second
+    auto& sender = YSE::MIDI::OutSender();
+    int dummyPort = 0;
+    auto* fakePort = reinterpret_cast<RtMidiOut*>(&dummyPort);
+
+    for (const bool betweenPasses : {false, true}) {
+      CAPTURE(betweenPasses);
+      MidiHookRecorder rec;
+      sender.setSendHookForTest(&MidiHookRecorder::hook, &rec);
+      {
+        YSE::CLIP::transport t(nullptr);
+        REQUIRE(t.bind("clip.detach"));
+        t.connectMidiOut(fakePort); // (re)starts the sender thread
+        const double start = clocks.beatPosition("clip.detach") + 0.5;
+        // The last block below holds the second note's start, and the first
+        // note's end only when the clip goes before the note-offs are sent.
+        t.setEvents({ev(start, betweenPasses ? 100.0 : 1.0, 1, 64), ev(start + 1.0, 100.0, 1, 67)});
+        t.play();
+        for (int i = 0; i < 4; ++i) { // -> start + 0.5: the first note sounds
+          clocks.update(0.25f);
+          t.advance();
+        }
+        REQUIRE(rec.await(1));
+
+        clocks.update(0.75f); // -> start + 1.25
+        if (betweenPasses) t.advanceReleases();
+        t.removeInterface(); // what ~clip does
+        if (!betweenPasses) t.advanceReleases();
+        t.advanceNotes();
+        sender.stop(); // joins and flushes: everything handed over is recorded
+        CHECK(rec.count() == 1);
+
+        sender.start();
+        t.retire(); // the next block
+        sender.stop();
+        REQUIRE(rec.count() == 2);
+        CHECK(rec.at(1).event.bytes[0] == 0x80);
+        CHECK(rec.at(1).event.bytes[1] == 64);
+      }
+      sender.setSendHookForTest(nullptr, nullptr);
+    }
+
+    clocks.destroyClock("clip.detach");
     clocks.update(0.01f);
   }
 

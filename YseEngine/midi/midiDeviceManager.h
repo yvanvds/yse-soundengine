@@ -6,11 +6,13 @@
 #include "../midi/midiMessage.hpp"
 #include "../headers/enums.hpp"
 #include "alsaConnections.h"
+#include "jackConnections.h"
 #include <cstddef>
 #include <cstdint>
 #include <map>
 #include <memory>
 #include <mutex>
+#include <set>
 #include <string>
 
 namespace YSE {
@@ -25,9 +27,9 @@ namespace YSE {
       // "" when the index named no port.
       std::string name;
 #if YSE_LINUX
-      // The device's own ALSA client, as the port it listens to sees it; -1
-      // when that could not be told.
-      int alsaClient = -1;
+      // The device's own end of the connection, as the port it listens to sees
+      // it (see deviceManager::connectionsOf); "" when that could not be told.
+      std::string connection;
 #endif
     };
 
@@ -74,11 +76,11 @@ namespace YSE {
      *  and given back by ``releaseMidiOutPort``. Holders that ask for the same
      *  device index share one ``RtMidiOut``, as long as that index still names
      *  the port it was opened on: indices shift when a port disappears, so a
-     *  changed name opens a new port (issue #1425). On ALSA the connection must
-     *  also still exist, since a port recreated under the same name can take
-     *  over both name and index (issue #1429). A virtual output port
-     *  (``acquireVirtualMidiOutPort``, issue #1411) is the process's own port,
-     *  never shared, but held and closed the same way.
+     *  changed name opens a new port (issue #1425). On ALSA and JACK the
+     *  connection must also still exist, since a port recreated under the same
+     *  name can take over both name and index (issues #1429, #1433). A virtual
+     *  output port (``acquireVirtualMidiOutPort``, issue #1411) is the
+     *  process's own port, never shared, but held and closed the same way.
      *
      *  Releasing the last reference does not close the port on the spot. The
      *  pointer may still sit in ``MIDI::outSender``'s queues — a ``.midiout``
@@ -115,9 +117,9 @@ namespace YSE {
       inSource openMidiInPort(YSE::midiIn& device, unsigned int ID);
 
       /** Whether @p ID still names the port @p source was opened on, and on
-          ALSA whether that connection still exists: a port recreated under the
-          same name is another one. A source without a name matches an index
-          that names no port. Never the audio thread. */
+          ALSA and JACK whether that connection still exists: a port recreated
+          under the same name is another one. A source without a name matches
+          an index that names no port. Never the audio thread. */
       bool isMidiInPort(unsigned int ID, const inSource& source);
 
       /** Open the output port at @p ID, or share the one already open if the
@@ -185,9 +187,9 @@ namespace YSE {
         // What a device port's index was called when it was opened (#1425).
         std::string name;
 #if YSE_LINUX
-        // The port's own ALSA client, as its destination sees it; -1 when that
-        // could not be told (#1429).
-        int alsaClient = -1;
+        // The port's own end of the connection, as its destination sees it (see
+        // connectionsOf); "" when that could not be told (#1429).
+        std::string connection;
 #endif
       };
 
@@ -201,14 +203,29 @@ namespace YSE {
       outPortMap::iterator findOutPort(RtMidiOut* port);
 
       // Caller holds `mutex_`. Whether @p entry, opened under the name its
-      // index still carries, still reaches that port. Only ALSA can be asked;
-      // elsewhere the name is all there is.
+      // index still carries, still reaches that port. Only ALSA and JACK can
+      // be asked; elsewhere the name is all there is.
       bool isConnected(const outPort& entry);
 
       outPortMap midiOutPorts;
 
 #if YSE_LINUX
-      alsaConnections connections;
+      alsaConnections alsa;
+      jackConnections jack;
+
+      // Which way MIDI flows through a listed port, seen from this process.
+      enum class direction { IN, OUT };
+
+      // Caller holds `mutex_`. What is connected to the port @p api lists as
+      // @p name: ALSA client numbers, or JACK port names. Empty when that
+      // cannot be told, and then nothing on the port is shared.
+      std::set<std::string> connectionsOf(RtMidi::Api api, const std::string& name, direction way);
+
+      // Caller holds `mutex_`. The one connection the port gained since
+      // @p before, or "" when there is none or more than one. RtMidi does not
+      // say which client it is, so this is how opening a port finds out.
+      std::string addedConnection(RtMidi::Api api, const std::string& name, direction way,
+                                  const std::set<std::string>& before);
 #endif
 
       // The key of the next virtual port: -1, -2, ...

@@ -23,11 +23,6 @@ namespace YSE {
         (``"<client>:<port> 129:0"``), or no address when there is none. */
     alsaAddress ParseAlsaAddress(const std::string& listedName);
 
-    /** The one client in @p after that is not in @p before, or -1 when there is
-        none or more than one. RtMidi does not say which ALSA client it is, so
-        this is how opening a port finds out. */
-    int AddedClient(const std::set<int>& before, const std::set<int>& after);
-
     /**
      *  @brief Asks the ALSA sequencer which clients are connected to a port.
      *

@@ -139,6 +139,13 @@ namespace {
     }
     return -1;
   }
+
+  // The same, once the port is listed. ALSA lists a new port at once, PipeWire's
+  // JACK a moment later.
+  int awaitPort(const std::string& name, bool outputs) {
+    TestHelpers::pacedUntil(5000, [&] { return findPort(name, outputs) >= 0; });
+    return findPort(name, outputs);
+  }
 #endif
 
   // A GUI value read the way a C host reads it: size query, then fill.
@@ -766,7 +773,7 @@ TEST_SUITE("capilowcov") {
         yse_midi_in_destroy(after);
         return;
       }
-      const int index = findPort(name, /*outputs=*/true);
+      const int index = awaitPort(name, /*outputs=*/true);
       REQUIRE(index >= 0);
       const auto id = static_cast<unsigned int>(index);
       const std::string listed = devices.getMidiOutDeviceName(id);
@@ -790,7 +797,9 @@ TEST_SUITE("capilowcov") {
       }
 
       yse_midi_in_destroy(before);
+      CHECK(TestHelpers::pacedUntil(5000, [&] { return findPort(name, /*outputs=*/true) < 0; }));
       REQUIRE(yse_midi_in_open_virtual(after, name.c_str()) == YSE_OK);
+      CHECK(awaitPort(name, /*outputs=*/true) >= 0);
       ReceivedMessages got;
       yse_midi_in_set_raw_callback(after, &ReceivedMessages::receive, &got);
       if (devices.getMidiOutDeviceName(id) == listed) {

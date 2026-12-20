@@ -453,7 +453,10 @@ void YSE::midiIn::disconnect(YSE::synth& synth) {
   for (auto& sub : synthSubs) {
     if (sub.synth.load(std::memory_order_acquire) == &synth) {
       sub.channel.store(0, std::memory_order_relaxed); // reset filter for reuse
-      sub.synth.store(nullptr, std::memory_order_release);
+      // Issue #1436: the host may destroy the synth once this returns, so wait
+      // for a dispatch that loaded the pointer before it was cleared.
+      sub.synth.store(nullptr, std::memory_order_seq_cst);
+      awaitNoReaders();
       return;
     }
   }
@@ -479,8 +482,9 @@ void YSE::midiIn::dispatch(double timestampSec, const unsigned char* bytes, std:
   //
   // Both host pairs are copied out, and both callbacks run, with `readers`
   // raised (issues #917, #1176 — see the notes above awaitNoReaders()). It
-  // stays raised for the synths below too, because close() relies on it for
-  // everything a dispatch reads from this object (issue #1434).
+  // stays raised for the synths below too: close() relies on it for everything
+  // a dispatch reads from this object (issue #1434), and disconnect() for the
+  // synth it lets go of (issue #1436).
   const dispatchScope scope(this, readers);
   const rawPair* rp = raw.load(std::memory_order_seq_cst);
   const parsedPair* pp = parsed.load(std::memory_order_seq_cst);
@@ -516,7 +520,9 @@ void YSE::midiIn::dispatch(double timestampSec, const unsigned char* bytes, std:
     const unsigned char d1 = len > 1 ? bytes[1] : 0;
     const unsigned char d2 = len > 2 ? bytes[2] : 0;
     for (auto& sub : synthSubs) {
-      SYNTH::interfaceObject* s = sub.synth.load(std::memory_order_acquire);
+      // seq_cst: pairs with disconnect(), as the loads of the pairs above do
+      // with their setters.
+      SYNTH::interfaceObject* s = sub.synth.load(std::memory_order_seq_cst);
       if (s == nullptr) continue;
       const int filter = sub.channel.load(std::memory_order_relaxed);
       if (filter == 0 || filter == synthChannel)

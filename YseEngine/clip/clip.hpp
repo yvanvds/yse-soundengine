@@ -87,6 +87,12 @@ namespace YSE {
   class API clip {
   public:
     clip();
+
+    /** @brief Stop playback and let go of every connected synth.
+     *
+     *  Waits for the audio thread to finish the block it is playing from this
+     *  clip, if any. Once this returns, the clip no longer uses any synth, so
+     *  they may be destroyed (issue #1439). Control thread only. */
     ~clip();
 
     clip(const clip&) = delete;
@@ -122,7 +128,11 @@ namespace YSE {
      *           only. */
     clip& connect(YSE::synth& synth);
 
-    /** @brief Stop routing this clip's playback into ``synth``. */
+    /** @brief Stop routing this clip's playback into ``synth``.
+     *
+     *  Waits for the audio thread to finish the block it is playing from this
+     *  clip, if any. Once this returns, the clip no longer uses ``synth``, so it
+     *  may be destroyed (issue #1439). Control thread only. */
     clip& disconnect(YSE::synth& synth);
 
 #if YSE_ENABLE_MIDI_DEVICE

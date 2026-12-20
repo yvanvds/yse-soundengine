@@ -89,11 +89,11 @@ CONSTRUCT() {
   entries.resize(MAX_ENTRIES);
 
   // The two allocations `send` would otherwise need on the message path. Taken
-  // here, on the control thread, for the longest name the object will accept;
-  // RefreshBusPrefix() grows the address again once the patcher name it is
-  // prefixed with is known — gForward's and gTable's pattern.
+  // here, on the control thread, for the longest name the object will accept
+  // under the longest patcher name, so a rename never has to touch either
+  // buffer (issue #1435) — gTable's pattern.
   sendName.reserve(MAX_NAME_LENGTH);
-  busAddress.reserve(MAX_NAME_LENGTH);
+  busAddress.reserve(patcherImplementation::MAX_SCOPED_ADDRESS_LENGTH);
 
   ADD_DESCRIPTION(
       "Holds a collection of numbers that a patch adds to and removes from, such as the notes "
@@ -137,15 +137,8 @@ void gBag::SetParent(pObject* newParent) {
 }
 
 void gBag::RefreshBusPrefix() {
-  if (parent == nullptr) {
-    busPrefix.clear();
-  } else {
-    auto* p = static_cast<patcherImplementation*>(parent);
-    busPrefix = p->ScopedAddressPrefix();
-  }
-  // Control thread. Size the address for the longest name `send` will ever
-  // accept under the current prefix, so the message path only refills it.
-  busAddress.reserve(busPrefix.size() + MAX_NAME_LENGTH);
+  auto* p = static_cast<patcherImplementation*>(parent);
+  busPrefix.Bind(p == nullptr ? std::string() : p->ScopedAddressPrefix(), parent);
 }
 
 // ─── the store ────────────────────────────────────────────────────────────────
@@ -231,7 +224,7 @@ void gBag::SendTo(const char* name, std::size_t nameLength, YSE::THREAD thread) 
   // Both strings were reserved for this on the control thread, so refilling them
   // here allocates nothing.
   sendName.assign(name, nameLength);
-  busAddress.assign(busPrefix);
+  busAddress.assign(busPrefix.Get());
   busAddress.append(sendName);
 
   auto* p = static_cast<patcherImplementation*>(parent);
