@@ -29,6 +29,7 @@
 #include <atomic>
 #include <chrono>
 #include <cstring>
+#include <memory>
 #include <string>
 #include <thread>
 #include <vector>
@@ -40,6 +41,7 @@
 #include "c_api/yse_c_internal.hpp"
 #include "midi/device.hpp"
 #include "midi/midiDeviceManager.h"
+#include "synth/synthInterface.hpp"
 #include "yse_c/yse_midi.h"
 #include "support/midi_dispatch_tester.hpp"
 #include "support/timer_pacing.hpp"
@@ -285,9 +287,23 @@ namespace {
     ctx->port->setParsedCallback(nullptr, nullptr);
   }
 
+  // Issue #1436: the same for a callback that disconnects a synth.
+  struct SelfDisconnectCtx {
+    YSE::midiIn* port = nullptr;
+    YSE::synth* synth = nullptr;
+    std::atomic<int> calls{0};
+  };
+
+  void selfDisconnect(double, const unsigned char*, std::size_t, void* user_data) {
+    auto* ctx = static_cast<SelfDisconnectCtx*>(user_data);
+    ctx->calls.fetch_add(1, std::memory_order_relaxed);
+    ctx->port->disconnect(*ctx->synth);
+    ctx->port->setRawCallback(nullptr, nullptr);
+  }
+
   // Dispatches `port` twice on a worker thread and fails (rather than hanging
   // the suite) if the self-detaching callback deadlocks on its own dispatch.
-  void runSelfDetach(YSE::midiIn& port, SelfDetachCtx& ctx) {
+  template <typename Ctx> void runSelfDetach(YSE::midiIn& port, Ctx& ctx) {
     const unsigned char msg[3] = {0x90, 0x3C, 0x64};
     std::atomic<bool> done{false};
     std::thread input([&] {
@@ -705,6 +721,57 @@ TEST_SUITE("midi") {
     ctx.port = &in;
     in.setParsedCallback(&selfDetachEngineParsed, &ctx);
     runSelfDetach(in, ctx);
+  }
+
+  // ─── disconnecting a synth that is still receiving (issue #1436) ──────────
+
+  TEST_CASE("midiIn: disconnecting a synth waits for an in-flight dispatch (#1436)") {
+    // The host may destroy the synth once disconnect() returns, so it must not
+    // return while the input thread is still inside a dispatch.
+    YSE::midiIn in;
+    YSE::synth syn;
+    in.connect(syn);
+    Gate gate;
+    in.setRawCallback(&gatedEngineRaw, &gate);
+    runDetachWaitsForInFlightCall(in, gate, [&] { in.disconnect(syn); });
+  }
+
+  TEST_CASE("midiIn: a callback can disconnect a synth from inside the call (#1436)") {
+    YSE::midiIn in;
+    YSE::synth syn;
+    in.connect(syn);
+    SelfDisconnectCtx ctx;
+    ctx.port = &in;
+    ctx.synth = &syn;
+    in.setRawCallback(&selfDisconnect, &ctx);
+    runSelfDetach(in, ctx);
+  }
+
+  TEST_CASE("midiIn: a synth can be destroyed right after disconnect while messages keep "
+            "arriving (#1436)") {
+    // ASan and TSan see the input thread use a freed synth here if disconnect()
+    // does not wait.
+    YSE::midiIn in;
+    std::atomic<bool> stop{false};
+    std::atomic<int> sent{0};
+    std::thread input([&] {
+      const unsigned char msg[3] = {0x90, 0x3C, 0x64};
+      while (!stop.load(std::memory_order_acquire)) {
+        MidiInDispatchTester::dispatch(in, 0.0, msg, 3);
+        sent.fetch_add(1, std::memory_order_relaxed);
+      }
+    });
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+    for (int i = 0; std::chrono::steady_clock::now() < deadline; ++i) {
+      auto syn = std::make_unique<YSE::synth>();
+      in.connect(*syn);
+      in.disconnect(*syn);
+      syn.reset();
+      if (i >= 20000 && sent.load(std::memory_order_relaxed) >= 5000) break;
+    }
+    stop.store(true, std::memory_order_release);
+    input.join();
+    CHECK(sent.load() > 0);
   }
 
   // ─── closing a port that is still receiving (issue #1434) ─────────────────

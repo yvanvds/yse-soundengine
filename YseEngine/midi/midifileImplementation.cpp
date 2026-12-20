@@ -20,6 +20,7 @@
 #include <algorithm>
 #include <cstdint>
 #include <fstream>
+#include <thread>
 
 // The header now pulls only the public umbrella (issue #266); the definitions
 // this TU needs (INTERNAL::LogImpl) still come from internalHeaders.h.
@@ -301,7 +302,12 @@ void YSE::MIDI::fileImpl::disconnect(SYNTH::interfaceObject* target) {
   if (target == nullptr) return;
   for (auto& slot : synths) {
     if (slot.load(std::memory_order_acquire) == target) {
-      slot.store(nullptr, std::memory_order_release);
+      // Issue #1436: the host may destroy the synth once this returns. Every
+      // access in the handshake is seq_cst, so either the audio thread loads
+      // the cleared slot, or this sees its raise of `readers` and waits.
+      slot.store(nullptr, std::memory_order_seq_cst);
+      while (readers.load(std::memory_order_seq_cst) != 0)
+        std::this_thread::yield();
       return;
     }
   }
@@ -309,7 +315,26 @@ void YSE::MIDI::fileImpl::disconnect(SYNTH::interfaceObject* target) {
 
 // ---- playback (audio thread) -----------------------------------------------
 
+namespace {
+  // Keeps `readers` raised for the scope of an advance(), whichever way it
+  // returns. Lock-free, and never waits.
+  struct readerScope {
+    std::atomic<unsigned int>& readers;
+    explicit readerScope(std::atomic<unsigned int>& count) : readers(count) {
+      readers.fetch_add(1, std::memory_order_seq_cst);
+    }
+    ~readerScope() {
+      readers.fetch_sub(1, std::memory_order_release);
+    }
+    readerScope(const readerScope&) = delete;
+    readerScope& operator=(const readerScope&) = delete;
+    readerScope(readerScope&&) = delete;
+    readerScope& operator=(readerScope&&) = delete;
+  };
+} // namespace
+
 void YSE::MIDI::fileImpl::advance(int numSamples) {
+  const readerScope scope(readers);
   switch (intent.load(std::memory_order_acquire)) {
   case SS_WANTSTOPLAY:
     intent.store(SS_PLAYING, std::memory_order_release);
@@ -357,7 +382,7 @@ void YSE::MIDI::fileImpl::dispatchEvent(const fileEvent& event) {
   const unsigned char statusNibble = event.status & 0xF0;
   const unsigned char channelNibble = event.status & 0x0F;
   for (auto& slot : synths) {
-    SYNTH::interfaceObject* s = slot.load(std::memory_order_acquire);
+    SYNTH::interfaceObject* s = slot.load(std::memory_order_seq_cst);
     if (s != nullptr)
       routeChannelVoiceMessage(*s, statusNibble, channelNibble, event.data1, event.data2);
   }
@@ -365,7 +390,7 @@ void YSE::MIDI::fileImpl::dispatchEvent(const fileEvent& event) {
 
 void YSE::MIDI::fileImpl::allNotesOffToSynths() {
   for (auto& slot : synths) {
-    SYNTH::interfaceObject* s = slot.load(std::memory_order_acquire);
+    SYNTH::interfaceObject* s = slot.load(std::memory_order_seq_cst);
     if (s != nullptr) s->allNotesOff(0);
   }
 }

@@ -24,11 +24,14 @@
 #include <chrono>
 #include <cstddef>
 #include <memory>
+#include <string>
 #include <thread>
 #include <vector>
 #include "yse.hpp"
 #include "midi/midifile.hpp"
+#include "midi/midifileImplementation.h"
 #include "midi/midifileManager.h"
+#include "synth/synthInterface.hpp"
 #include "support/inflight_delete.hpp"
 #include "support/null_device.hpp"
 #include "support/timer_pacing.hpp"
@@ -153,6 +156,39 @@ TEST_SUITE("midi") {
       CHECK_MESSAGE(reclaimed, "round " << round << " stranded a released midifile impl");
       if (!reclaimed) break;
     }
+  }
+
+  // ─── Regression: disconnecting a synth the audio thread is playing into ─────
+
+  TEST_CASE("midifile concurrency: a synth can be destroyed right after disconnect while the "
+            "file plays (#1436)") {
+    // disconnect() used to return while advance() could still be using the
+    // synth it had loaded. ASan and TSan see the use after free here.
+    YSE::MIDI::fileImpl impl(nullptr);
+    REQUIRE(impl.create(std::string(YSE_TEST_FIXTURES_DIR) + "/test_type0.mid"));
+
+    std::atomic<bool> stop{false};
+    std::atomic<int> played{0};
+    // Stands in for the audio thread: each block spans the whole fixture, so
+    // every advance() delivers all its notes and rewinds.
+    std::thread audio([&] {
+      while (!stop.load(std::memory_order_acquire)) {
+        impl.play();
+        impl.advance(1 << 24);
+        played.fetch_add(1, std::memory_order_relaxed);
+      }
+    });
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+    for (int i = 0; std::chrono::steady_clock::now() < deadline; ++i) {
+      auto syn = std::make_unique<YSE::synth>();
+      impl.connect(syn.get());
+      impl.disconnect(syn.get());
+      syn.reset();
+      if (i >= 20000 && played.load(std::memory_order_relaxed) >= 5000) break;
+    }
+    stop.store(true, std::memory_order_release);
+    audio.join();
+    CHECK(played.load() > 0);
   }
 
 } // TEST_SUITE("midi")

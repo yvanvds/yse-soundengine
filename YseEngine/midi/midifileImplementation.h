@@ -50,7 +50,9 @@ namespace YSE {
           destroy the file, before destroying the synth). Main-thread only. */
       void connect(SYNTH::interfaceObject* target);
 
-      /** Stop delivering this file's events to ``target``. Main-thread only. */
+      /** Stop delivering this file's events to ``target``, and wait for an
+          advance() that may still be using it (issue #1436). Main-thread only;
+          the audio thread never waits. */
       void disconnect(SYNTH::interfaceObject* target);
 
       // ---- audio thread ----------------------------------------------------
@@ -147,6 +149,11 @@ namespace YSE {
       // each event's status byte, so no per-connection channel filter is needed.
       static constexpr std::size_t kMaxSynths = 8;
       std::array<std::atomic<SYNTH::interfaceObject*>, kMaxSynths> synths;
+
+      // Raised by advance() for as long as it may use a synth it loaded from
+      // `synths`; disconnect() waits for it to drop (issue #1436). Same
+      // handshake as midiIn::readers, see the notes in device.cpp.
+      std::atomic<unsigned int> readers{0};
 
       // Grants the manager access to the intrusive `_mgrNext` link (issue #266).
       friend class managerObject;

@@ -56,7 +56,11 @@ namespace YSE {
        *           destroy this file) before destroying the synth. */
       void connect(YSE::synth& synth);
 
-      /** @brief Stop routing this file's playback into ``synth``. */
+      /** @brief Stop routing this file's playback into ``synth``.
+       *
+       *  Waits for the audio thread to finish the block it is playing from this
+       *  file, if any. Once this returns, the file no longer uses ``synth``, so
+       *  it may be destroyed (issue #1436). Control-thread call. */
       void disconnect(YSE::synth& synth);
 
     private:
