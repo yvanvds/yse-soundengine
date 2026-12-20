@@ -139,19 +139,22 @@ void gDictSlice::Rebind() {
   // a Set() makes (clear, then parse).
   bool created = false;
   if (sourceStore == nullptr || sourceAddress != boundSourceAddress) {
-    sourceStore = sourceAddress.empty() ? std::make_shared<dictStore>()
-                                        : AcquireNamedStore<dictStore>(sourceAddress, created);
+    sourceStore.Bind(sourceAddress.empty() ? std::make_shared<dictStore>()
+                                           : AcquireNamedStore<dictStore>(sourceAddress, created),
+                     parent);
     boundSourceAddress = sourceAddress;
   }
   if (sliceStore == nullptr || sliceAddress != boundSliceAddress) {
-    sliceStore = sliceAddress.empty() ? std::make_shared<dictStore>()
-                                      : AcquireNamedStore<dictStore>(sliceAddress, created);
+    sliceStore.Bind(sliceAddress.empty() ? std::make_shared<dictStore>()
+                                         : AcquireNamedStore<dictStore>(sliceAddress, created),
+                    parent);
     boundSliceAddress = sliceAddress;
   }
   if (remainderStore == nullptr || remainderAddress != boundRemainderAddress) {
-    remainderStore = remainderAddress.empty()
-                         ? std::make_shared<dictStore>()
-                         : AcquireNamedStore<dictStore>(remainderAddress, created);
+    remainderStore.Bind(remainderAddress.empty()
+                            ? std::make_shared<dictStore>()
+                            : AcquireNamedStore<dictStore>(remainderAddress, created),
+                        parent);
     boundRemainderAddress = remainderAddress;
   }
 }
@@ -222,7 +225,7 @@ void gDictSlice::Slice(YSE::THREAD thread) {
   // or remainder) would trip over their own try-lock. Bounded assigns into
   // rows reserved at construction — no allocation.
   {
-    const dictStoreGuard guard(sourceStore->busy);
+    const dictStoreGuard guard(sourceStore);
     if (!guard.Held()) {
       Refuse();
       return;
@@ -242,7 +245,7 @@ void gDictSlice::Slice(YSE::THREAD thread) {
   // count is dropped.
   const std::size_t skip = slicePath.size() + kSeparatorLength;
   {
-    const dictStoreGuard guard(sliceStore->busy);
+    const dictStoreGuard guard(sliceStore);
     if (!guard.Held()) {
       Refuse();
       return;
@@ -273,7 +276,7 @@ void gDictSlice::Slice(YSE::THREAD thread) {
   // the first, the remainder winning; the snapshot design keeps even that
   // case guard-safe.
   {
-    const dictStoreGuard guard(remainderStore->busy);
+    const dictStoreGuard guard(remainderStore);
     if (!guard.Held()) {
       Refuse();
       return;

@@ -217,7 +217,7 @@ void gArraySort::SortOrder(std::size_t count, bool descending) {
 
 void gArraySort::Sort(int by, YSE::THREAD thread) {
   {
-    const arrayStoreGuard guard(store->busy);
+    const arrayStoreGuard guard(store);
     if (!guard.Held()) {
       Refuse();
       return;

@@ -81,7 +81,7 @@ void gArrayConvertBase::Ask(YSE::THREAD thread) {
   std::size_t lost = 0;
   emitList.Clear();
   {
-    const arrayStoreGuard guard(store->busy);
+    const arrayStoreGuard guard(store);
     if (!guard.Held()) {
       Refuse();
       return;

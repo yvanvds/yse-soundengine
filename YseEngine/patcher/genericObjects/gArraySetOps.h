@@ -161,7 +161,7 @@ namespace YSE {
       // protected exactly as that trio is, for the CollectLocked override).
       std::string rightName;
       std::string boundRightAddress;
-      std::shared_ptr<arrayStore> rightStore;
+      storeBinding<arrayStore> rightStore;
 
       // Where the left array is copied while its guard is held, so the right
       // store's guard is never nested inside it. Allocated whole by

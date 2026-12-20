@@ -143,8 +143,9 @@ void gDictRoute::Rebind() {
   if (store != nullptr && address == boundAddress) return;
 
   bool created = false;
-  store = address.empty() ? std::make_shared<dictStore>()
-                          : AcquireNamedStore<dictStore>(address, created);
+  store.Bind(address.empty() ? std::make_shared<dictStore>()
+                             : AcquireNamedStore<dictStore>(address, created),
+             parent);
   boundAddress = address;
 }
 
@@ -242,7 +243,7 @@ void gDictRoute::Route(YSE::THREAD thread) {
   // thing the try-lock drops.
   int hit = -1;
   {
-    const dictStoreGuard guard(store->busy);
+    const dictStoreGuard guard(store);
     if (!guard.Held()) {
       Refuse();
       busy.store(false, std::memory_order_release);

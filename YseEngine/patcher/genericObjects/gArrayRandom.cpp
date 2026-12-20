@@ -128,7 +128,7 @@ LIST_IN(ListIn) {
 void gArrayRandom::Pick(YSE::THREAD thread) {
   bool empty = false;
   {
-    const arrayStoreGuard guard(store->busy);
+    const arrayStoreGuard guard(store);
     if (!guard.Held()) {
       // The array's state is unknown, so neither outlet fires — and no draw
       // is taken, which keeps a seeded stream aligned with the elements

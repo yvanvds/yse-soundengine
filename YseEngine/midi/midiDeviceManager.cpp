@@ -3,10 +3,12 @@
 #if YSE_ENABLE_MIDI_DEVICE
 
 #include "midiDeviceManager.h"
+#include "device.hpp"
 #include "midiOutSender.h"
 #include "internalHeaders.h"
 
 #include <mutex>
+#include <set>
 
 YSE::MIDI::deviceManager& YSE::MIDI::DeviceManager() {
   static deviceManager d;
@@ -117,23 +119,78 @@ const std::string YSE::MIDI::deviceManager::getMidiOutDeviceName(unsigned int ID
   return "";
 }
 
+std::string YSE::MIDI::deviceManager::listedMidiIn(unsigned int ID) {
+  // The count first: RtMidi prints a warning when asked for a port that is not
+  // there.
+  return isPrepared() && ID < midiIn->getPortCount() ? midiIn->getPortName(ID) : "";
+}
+
+YSE::MIDI::inSource YSE::MIDI::deviceManager::openMidiInPort(YSE::midiIn& device, unsigned int ID) {
+  const std::scoped_lock lock(mutex_);
+  inSource source;
+  source.name = listedMidiIn(ID);
+  // Asked before opening rather than instead of checking the result: RtMidi
+  // reports "no MIDI input sources found" by printing to stderr from inside
+  // openPort, once per attempt, which on a machine with no hardware turns every
+  // subscription into console noise nothing can filter.
+  if (!isPrepared() || ID >= midiIn->getPortCount()) return source;
+#if YSE_LINUX
+  const bool alsa = midiIn->getCurrentApi() == RtMidi::LINUX_ALSA;
+  const alsaAddress address = alsa ? ParseAlsaAddress(source.name) : alsaAddress();
+  const std::set<int> before = connections.receiversOf(address);
+#endif
+  device.create(ID);
+#if YSE_LINUX
+  source.alsaClient = AddedClient(before, connections.receiversOf(address));
+#endif
+  return source;
+}
+
+bool YSE::MIDI::deviceManager::isMidiInPort(unsigned int ID, const inSource& source) {
+  const std::scoped_lock lock(mutex_);
+  if (listedMidiIn(ID) != source.name) return false;
+#if YSE_LINUX
+  if (!source.name.empty() && midiIn->getCurrentApi() == RtMidi::LINUX_ALSA) {
+    return connections.receiversOf(ParseAlsaAddress(source.name)).count(source.alsaClient) != 0;
+  }
+#endif
+  return true;
+}
+
 RtMidiOut* YSE::MIDI::deviceManager::acquireMidiOutPort(unsigned int ID) {
   const std::scoped_lock lock(mutex_);
-  if (auto existing = midiOutPorts.find(ID); existing != midiOutPorts.end()) {
-    // Possibly one released and still waiting for the sender to close it: taking
-    // a reference keeps it open, and the close request it already made no longer
-    // finds zero references when it comes due.
-    existing->second.references++;
-    return existing->second.port.get();
-  }
-
   try {
-    auto port = std::make_unique<RtMidiOut>();
-    port->openPort(ID);
+    // An index only says where a port is listed now: it names another one as
+    // soon as a port before it goes away (issue #1425). So an open port is
+    // shared only while its index still carries the name it was opened under,
+    // and only while it is still connected (issue #1429).
+    const std::string name = isPrepared() ? midiOut->getPortName(ID) : "";
+    const auto [first, last] = midiOutPorts.equal_range(ID);
+    for (auto it = first; it != last; ++it) {
+      if (name.empty() || it->second.name != name || !isConnected(it->second)) continue;
+      // Possibly one released and still waiting for the sender to close it:
+      // taking a reference keeps it open, and the close request it already made
+      // no longer finds zero references when it comes due.
+      it->second.references++;
+      return it->second.port.get();
+    }
+
     outPort entry;
-    entry.port = std::move(port);
+    entry.port = std::make_unique<RtMidiOut>();
     entry.references = 1;
-    auto [iter, ok] = midiOutPorts.emplace(ID, std::move(entry));
+    entry.name = name;
+#if YSE_LINUX
+    const bool alsa = entry.port->getCurrentApi() == RtMidi::LINUX_ALSA;
+    const alsaAddress destination = alsa ? ParseAlsaAddress(name) : alsaAddress();
+    const std::set<int> before = connections.sendersTo(destination);
+#endif
+    entry.port->openPort(ID);
+#if YSE_LINUX
+    // Another process connecting at the same moment leaves it undecided (-1):
+    // the port works, but is not shared.
+    entry.alsaClient = AddedClient(before, connections.sendersTo(destination));
+#endif
+    auto iter = midiOutPorts.emplace(ID, std::move(entry));
     return iter->second.port.get();
   } catch (RtMidiError& error) {
     MIDI::GenerateMidiError(error);
@@ -174,9 +231,19 @@ RtMidiOut* YSE::MIDI::deviceManager::acquireVirtualMidiOutPort(const std::string
   outPort entry;
   entry.port = std::move(port);
   entry.references = 1;
-  auto [iter, ok] = midiOutPorts.emplace(nextVirtualKey--, std::move(entry));
+  auto iter = midiOutPorts.emplace(nextVirtualKey--, std::move(entry));
   result = VP_OPENED;
   return iter->second.port.get();
+}
+
+bool YSE::MIDI::deviceManager::isConnected(const outPort& entry) {
+#if YSE_LINUX
+  if (entry.port->getCurrentApi() != RtMidi::LINUX_ALSA) return true;
+  return connections.sendersTo(ParseAlsaAddress(entry.name)).count(entry.alsaClient) != 0;
+#else
+  (void)entry;
+  return true;
+#endif
 }
 
 YSE::MIDI::deviceManager::outPortMap::iterator

@@ -25,7 +25,7 @@ namespace YSE {
      *  A dictionary never travels down a cord — an ``OUT_TYPE`` carries a
      *  value, not an identity (see gDict.h for the whole argument) — so the
      *  dictionary is **bound from the creation argument**, on the control
-     *  thread: ``.dict.iter <name>`` holds one ``shared_ptr<dictStore>``
+     *  thread: ``.dict.iter <name>`` holds one ``storeBinding<dictStore>``
      *  resolved in ``SetParent`` / ``PARM_PARSE`` / ``RefreshBinding``,
      *  exactly as ``gDict``, ``gDictCompare`` and ``gDictGroup`` resolve
      *  theirs.
@@ -203,7 +203,7 @@ namespace YSE {
 
     // The dictionary. Never null once the object has been constructed, so no
     // message handler needs a null check.
-    std::shared_ptr<dictStore> store;
+    storeBinding<dictStore> store;
 
     // What the walk actually walks: the dictionary as it stood at the
     // trigger, copied out under the store's guard so no mutation from the

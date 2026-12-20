@@ -288,9 +288,9 @@ void gArray::Rebind() {
 
   bool created = false;
   if (address.empty()) {
-    store = std::make_shared<arrayStore>();
+    store.Bind(std::make_shared<arrayStore>(), parent);
   } else {
-    store = AcquireNamedStore<arrayStore>(address, created);
+    store.Bind(AcquireNamedStore<arrayStore>(address, created), parent);
   }
   boundAddress = address;
   // Only the first .array on the store restores saved contents into it; one
@@ -382,7 +382,7 @@ void gArray::HandleSet(const std::string& text, std::size_t argOffset) {
     return;
   }
 
-  const arrayStoreGuard guard(store->busy);
+  const arrayStoreGuard guard(store);
   if (!guard.Held()) {
     Refuse();
     return;
@@ -399,7 +399,7 @@ void gArray::HandleGet(const std::string& text, std::size_t argOffset, YSE::THRE
 
   bool found = false;
   {
-    const arrayStoreGuard guard(store->busy);
+    const arrayStoreGuard guard(store);
     if (!guard.Held()) {
       Refuse();
       return;
@@ -424,7 +424,7 @@ void gArray::HandleGet(const std::string& text, std::size_t argOffset, YSE::THRE
 }
 
 void gArray::HandleAppend(const std::string& text, std::size_t argOffset) {
-  const arrayStoreGuard guard(store->busy);
+  const arrayStoreGuard guard(store);
   if (!guard.Held()) {
     Refuse();
     return;
@@ -452,7 +452,7 @@ void gArray::HandleInsert(const std::string& text, std::size_t argOffset) {
     return;
   }
 
-  const arrayStoreGuard guard(store->busy);
+  const arrayStoreGuard guard(store);
   if (!guard.Held()) {
     Refuse();
     return;
@@ -482,7 +482,7 @@ void gArray::HandleDelete(const std::string& text, std::size_t argOffset) {
     return;
   }
 
-  const arrayStoreGuard guard(store->busy);
+  const arrayStoreGuard guard(store);
   if (!guard.Held()) {
     Refuse();
     return;
@@ -495,7 +495,7 @@ void gArray::HandleDelete(const std::string& text, std::size_t argOffset) {
 }
 
 void gArray::HandleClear() {
-  const arrayStoreGuard guard(store->busy);
+  const arrayStoreGuard guard(store);
   if (!guard.Held()) {
     Refuse();
     return;
@@ -510,7 +510,7 @@ void gArray::HandleClear() {
 void gArray::HandleGetSize(YSE::THREAD thread) {
   std::size_t size = 0;
   {
-    const arrayStoreGuard guard(store->busy);
+    const arrayStoreGuard guard(store);
     if (!guard.Held()) {
       Refuse();
       return;
@@ -523,7 +523,7 @@ void gArray::HandleGetSize(YSE::THREAD thread) {
 void gArray::HandleGetValue(YSE::THREAD thread) {
   emitList.Clear();
   {
-    const arrayStoreGuard guard(store->busy);
+    const arrayStoreGuard guard(store);
     if (!guard.Held()) {
       Refuse();
       return;
@@ -574,7 +574,7 @@ void gArray::RestoreState(const nlohmann::json::value_type& json) {
   const auto stored = json.find("contents");
   if (stored == json.end() || !stored->is_array()) return;
 
-  const arrayStoreGuard guard(store->busy);
+  const arrayStoreGuard guard(store);
   if (!guard.Held()) return;
   // A store some .array.* binder created and filled before any .array arrived is
   // live data, and the first .array adopts it rather than rewinding it — the
@@ -587,7 +587,7 @@ void gArray::RestoreState(const nlohmann::json::value_type& json) {
 // ─── diagnostics ──────────────────────────────────────────────────────────────
 
 std::string gArray::ElementAt(std::size_t index) const {
-  const arrayStoreGuard guard(store->busy);
+  const arrayStoreGuard guard(store);
   if (!guard.Held()) return std::string();
   if (index >= store->count) return std::string();
   return store->elements[index];

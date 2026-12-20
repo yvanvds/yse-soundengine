@@ -20,7 +20,7 @@ namespace YSE {
      *  ``OUT_TYPE`` carries a value, not an identity (see gDict.h for the whole
      *  argument) — so both dictionaries are **bound from the creation
      *  arguments**, on the control thread: ``.dict.compare <left> <right>``
-     *  holds two ``shared_ptr<dictStore>`` resolved in ``SetParent`` /
+     *  holds two ``storeBinding<dictStore>`` resolved in ``SetParent`` /
      *  ``PARM_PARSE`` / ``RefreshBinding``, exactly as ``gDict`` resolves its
      *  one.
      *
@@ -194,8 +194,8 @@ namespace YSE {
 
     // The two dictionaries. Never null once the object has been constructed,
     // so no message handler needs a null check.
-    std::shared_ptr<dictStore> leftStore;
-    std::shared_ptr<dictStore> rightStore;
+    storeBinding<dictStore> leftStore;
+    storeBinding<dictStore> rightStore;
 
     // Where the left dictionary is copied to while its guard is held, so the
     // right store's guard is never nested inside it. Allocated whole by

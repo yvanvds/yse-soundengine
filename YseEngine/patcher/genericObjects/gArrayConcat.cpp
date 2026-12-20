@@ -157,7 +157,7 @@ void gArrayJoin::Ask(YSE::THREAD thread) {
   bool hasElements = false;
   joined.clear();
   {
-    const arrayStoreGuard guard(store->busy);
+    const arrayStoreGuard guard(store);
     if (!guard.Held()) {
       Refuse();
       return;

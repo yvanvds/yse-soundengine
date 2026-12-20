@@ -126,8 +126,9 @@ void gDictUnpack::Rebind() {
   if (store != nullptr && address == boundAddress) return;
 
   bool created = false;
-  store = address.empty() ? std::make_shared<dictStore>()
-                          : AcquireNamedStore<dictStore>(address, created);
+  store.Bind(address.empty() ? std::make_shared<dictStore>()
+                             : AcquireNamedStore<dictStore>(address, created),
+             parent);
   boundAddress = address;
 }
 
@@ -233,7 +234,7 @@ void gDictUnpack::Unpack(YSE::THREAD thread) {
   // try-lock drops. Refused whole on a lost guard: no outlet fires with
   // half a snapshot.
   {
-    const dictStoreGuard guard(store->busy);
+    const dictStoreGuard guard(store);
     if (!guard.Held()) {
       Refuse();
       busy.store(false, std::memory_order_release);

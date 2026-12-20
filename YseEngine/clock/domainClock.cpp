@@ -20,6 +20,7 @@ static_assert(std::atomic<Dbl>::is_always_lock_free,
 YSE::CLOCK::domainClock::domainClock(const std::string& name, Flt initialTempo)
   : name(name),
     beat(0.0),
+    beatBefore(0.0),
     tempo(initialTempo),
     tempoTarget(initialTempo),
     tempoRate(0.0),
@@ -74,6 +75,7 @@ bool YSE::CLOCK::domainClock::update(Flt delta) {
 
   // Beat is the integral of tempo/60 over the block. Tempo is piecewise-linear
   // within a block, so the exact integral is the midpoint (average) tempo.
+  beatBefore = beat;
   beat += static_cast<Dbl>(delta) * (tempoBefore + tempoAfter) * 0.5 / 60.0;
 
   beatOut.store(beat, std::memory_order_release);

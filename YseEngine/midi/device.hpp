@@ -218,7 +218,11 @@ namespace YSE {
      *          refused it, with the reason logged. On failure no port is open. */
     MIDI::M_VIRTUAL_PORT createVirtual(const std::string& name);
 
-    /** @brief Close the currently open port. Safe to call when nothing is open. */
+    /** @brief Close the currently open port. Safe to call when nothing is open.
+     *
+     *  Messages can still reach the callbacks and connected synths until this
+     *  returns, and none do after. It waits for a callback in flight, so do not
+     *  call it from a callback, or while holding a lock the callback may take. */
     void close();
 
     /** @brief Whether a port is currently open. */
@@ -279,6 +283,7 @@ namespace YSE {
     // dispatch() copies both pairs out and calls both callbacks while it
     // holds `readers` raised; a setter frees the pair it replaced, and
     // returns, only once no other thread's dispatch holds `readers` (#1176).
+    // close() waits for the same before it returns (#1434).
     // See the notes above awaitNoReaders() in device.cpp.
     struct rawPair {
       RawCallback cb;

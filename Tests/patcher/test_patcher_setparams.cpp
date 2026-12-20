@@ -61,6 +61,27 @@ TEST_SUITE("patcher") {
     CHECK(std::stof(f->GetGuiValue()) == doctest::Approx(42.5f));
   }
 
+  TEST_CASE("setparams: a plan queued for a deleted object never lands on a newer one (#1426)") {
+    // A deleted object can be freed with its plan still queued, when the run
+    // it waits for renders no further block. An object allocated at the same
+    // address is another one, and keeps its own value.
+    patcherImplementation p(1, nullptr);
+    REQUIRE(p.Mount());
+    p.Calculate(YSE::T_DSP); // in a run: a plan waits for the next block
+    for (int i = 0; i < 20; i++) {
+      YSE::pHandle* doomed = p.CreateObject(YSE::OBJ::G_FLOAT, "1");
+      REQUIRE(doomed != nullptr);
+      doomed->SetParams("99");
+      p.DeleteObject(doomed);
+      REQUIRE(TestHelpers::pacedUntil(2000, [&] { return p.PendingRetired() == 0; }));
+      YSE::pHandle* fresh = p.CreateObject(YSE::OBJ::G_FLOAT, "1");
+      REQUIRE(fresh != nullptr);
+      p.Calculate(YSE::T_DSP);
+      CHECK(std::stof(fresh->GetGuiValue()) == doctest::Approx(1.f));
+      p.DeleteObject(fresh);
+    }
+  }
+
   TEST_CASE("setparams: a scalar re-parse does not republish or retire anything") {
     patcherImplementation p(1, nullptr);
     YSE::pHandle* sine = p.CreateObject(YSE::OBJ::D_SINE, "440");
@@ -73,6 +94,8 @@ TEST_SUITE("patcher") {
     // replaced, so the retire lists must not grow — that is the observable
     // difference from the structural path (and it is why in-flight DSP state
     // survives a frequency tweak).
+    // Pinned, so the background pool frees nothing between the two counts.
+    const YSE::PATCHER::patcherImplementation::objectPin pin(p);
     const std::size_t retiredBefore = p.PendingRetired();
     const unsigned int idBefore = sine->GetID();
     sine->SetParams("880");

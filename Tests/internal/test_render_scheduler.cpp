@@ -157,9 +157,32 @@ namespace {
     std::chrono::microseconds coldWork{0};
     std::thread::id caller;
     renderTask* successor = nullptr;
+    std::atomic<int>* started = nullptr;
+    std::atomic<std::thread::id> ranOn{};
     void execute(renderScheduler& s) override {
+      started->fetch_add(1, std::memory_order_relaxed);
       if (std::this_thread::get_id() != caller) busyWait(coldWork);
+      ranOn.store(std::this_thread::get_id(), std::memory_order_relaxed);
       if (successor != nullptr) s.arrive(*successor);
+    }
+  };
+
+  // A BusyTask that, the first time it runs, also holds its thread until
+  // `expected` ColdTasks have started (or a timeout). The calling thread is
+  // then busy while the workers wake, so it cannot take their leaves itself.
+  struct HoldingTask : renderTask {
+    std::chrono::microseconds work{0};
+    renderTask* successor = nullptr;
+    std::atomic<int>* started = nullptr;
+    int expected = 0;
+    bool held = false;
+    void execute(renderScheduler& s) override {
+      busyWait(work);
+      if (!held) {
+        held = true;
+        waitFor([this] { return started->load(std::memory_order_relaxed) >= expected; });
+      }
+      s.arrive(*successor);
     }
   };
 
@@ -653,9 +676,12 @@ TEST_SUITE("internal") {
     // returns it to serial.
     renderScheduler s(2);
     CountRoot root;
-    BusyTask heavy;
+    std::atomic<int> coldStarted{0};
+    HoldingTask heavy; // the first block always gets its cold sample (#1431)
     heavy.work = std::chrono::microseconds(200);
     heavy.successor = &root;
+    heavy.started = &coldStarted;
+    heavy.expected = 2;
     std::array<ColdTask, 2> cold;
     s.beginBuild();
     s.addLeaf(heavy); // dealt round-robin while unmeasured: list 0
@@ -663,22 +689,45 @@ TEST_SUITE("internal") {
       c.coldWork = std::chrono::microseconds(150);
       c.caller = std::this_thread::get_id();
       c.successor = &root;
+      c.started = &coldStarted;
       s.addLeaf(c); // lists 1 and 2
     }
     s.setDependencies(root, 3);
     s.endBuild();
 
+    // The longest sampled block that ran no cold leaf on a worker: the ceiling
+    // for a warm estimate. A block's cost is the sum of its tasks' own times,
+    // so such a block cannot cost more than the time run() took, and a gap in
+    // which the OS deschedules this thread counts in both (issue #1431).
+    float warmWallNs = 0.f;
+    const std::thread::id caller = std::this_thread::get_id();
     std::vector<int> serial;
     for (int b = 0; b < 64; ++b) {
       // Real-time cadence: past the spin window, so every block that opens
-      // wakes parked workers.
+      // wakes parked workers. On a loaded machine a worker can be descheduled
+      // in its spin and park much later, and a light block opens while one is
+      // still spinning, so wait until both really are parked (issue #1431).
       busyWait(std::chrono::microseconds(200));
+      const bool parked = waitFor([&s] { return s.parkedWorkers() == 2; });
+      REQUIRE(parked);
       s.setWakeCost(100000.f);
+      const auto start = std::chrono::steady_clock::now();
       s.run(root);
+      const std::chrono::duration<float, std::nano> wall = std::chrono::steady_clock::now() - start;
       serial.push_back(s.lastBlockSerial() ? 1 : 0);
+      const bool sampled = b % static_cast<int>(renderScheduler::COST_SAMPLE_PERIOD) == 0;
+      const bool warm = cold[0].ranOn.load() == caller && cold[1].ranOn.load() == caller;
+      if (sampled && warm && wall.count() > warmWallNs) warmWallNs = wall.count();
+      if (sampled && s.lastBlockSerial()) {
+        // Back in serial on the warm estimate, not the cold 500 us. Checked at
+        // every sample, since a gap in a later one raises the ceiling.
+        INFO("block " << b << ", warm wall ns: " << warmWallNs);
+        CHECK(s.blockCost() <= warmWallNs);
+      }
     }
     INFO("block cost ns: " << s.blockCost() << ", parallel cost ns: " << s.parallelCost()
-                           << ", saving ns: " << s.parallelSaving());
+                           << ", saving ns: " << s.parallelSaving()
+                           << ", warm wall ns: " << warmWallNs);
     CHECK(root.runs.load() == 64);
     CHECK(serial.front() == 0); // the unmeasured first block opens
     // Within a sample period or two it renders alone, and stays there.
@@ -686,7 +735,6 @@ TEST_SUITE("internal") {
     for (std::size_t b = 40; b < serial.size(); ++b)
       tailSerial += serial[b];
     CHECK(tailSerial == 24);
-    CHECK(s.blockCost() < 300000.f); // the warm estimate, not 500 us
   }
 
   TEST_CASE("renderScheduler: a task's cost is its own time, not its continuations' (#861)") {

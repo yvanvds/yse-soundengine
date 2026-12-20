@@ -142,8 +142,9 @@ void gDictPrint::Rebind() {
   if (store != nullptr && address == boundAddress) return;
 
   bool created = false;
-  store = address.empty() ? std::make_shared<dictStore>()
-                          : AcquireNamedStore<dictStore>(address, created);
+  store.Bind(address.empty() ? std::make_shared<dictStore>()
+                             : AcquireNamedStore<dictStore>(address, created),
+             parent);
   boundAddress = address;
 }
 
@@ -189,7 +190,7 @@ void gDictPrint::Dump() {
   // try-lock to a printout. gDictIter's move, and what makes the dump one
   // consistent document.
   {
-    const dictStoreGuard guard(store->busy);
+    const dictStoreGuard guard(store);
     if (!guard.Held()) {
       Refuse();
       busy.store(false, std::memory_order_release);

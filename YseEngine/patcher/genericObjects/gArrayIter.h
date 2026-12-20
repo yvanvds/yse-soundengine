@@ -24,7 +24,7 @@ namespace YSE {
      *  An array never travels down a cord — an ``OUT_TYPE`` carries a value,
      *  not an identity (see gArray.h for the whole argument) — so the array is
      *  **bound from the creation argument**, on the control thread:
-     *  ``.array.iter <name>`` holds one ``shared_ptr<arrayStore>`` resolved in
+     *  ``.array.iter <name>`` holds one ``storeBinding<arrayStore>`` resolved in
      *  ``SetParent`` / ``PARM_PARSE`` / ``RefreshBinding`` on
      *  ``gArrayEndsBase``, exactly as the rest of the family, and
      *  ``patcherImplementation::SetName`` re-anchors it through the shared

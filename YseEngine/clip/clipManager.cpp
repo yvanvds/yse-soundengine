@@ -72,11 +72,14 @@ void YSE::CLIP::managerObject::update() {
   }
 
   ///////////////////////////////////////////
-  // advance each transport; retire orphans (interface destroyed) from the
-  // working list. An orphan first releases the notes it is still sounding
-  // (issue #975) — the same RT-safe sink pushes a stop() makes — then is
-  // flagged OBJECT_DELETE and left in `implementations` for the slow-pool
-  // deleteJob to reap.
+  // advance each transport in two passes over the whole list: first every
+  // transport's note-offs, then the note-ons, so a clip stopping on a beat
+  // releases a pitch before a clip starting there plays it, whatever their
+  // order in the list (issue #1428). The first pass retires orphans (interface
+  // destroyed) from the working list. An orphan first releases the notes it is
+  // still sounding (issue #975) — the same RT-safe sink pushes a stop() makes —
+  // then is flagged OBJECT_DELETE and left in `implementations` for the
+  // slow-pool deleteJob to reap.
   ///////////////////////////////////////////
   auto previous = inUse.before_begin();
   for (auto i = inUse.begin(); i != inUse.end();) {
@@ -88,10 +91,12 @@ void YSE::CLIP::managerObject::update() {
       runDelete = true;
       continue;
     }
-    (*i)->advance();
+    (*i)->advanceReleases();
     previous = i;
     ++i;
   }
+  for (transport* t : inUse)
+    t->advanceNotes();
 }
 
 void YSE::CLIP::managerObject::clear() {

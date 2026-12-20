@@ -526,6 +526,8 @@ TEST_SUITE("patcher") {
     stepper->SetListData(0, "inc");
     CHECK(sink.intValue == 3);
 
+    // Pinned, so the background pool frees nothing between the two counts.
+    const YSE::PATCHER::patcherImplementation::objectPin pin(p);
     const std::size_t retiredBefore = p.PendingRetired();
     const unsigned int idBefore = stepper->GetID();
     stepper->SetParams("1 0 100");

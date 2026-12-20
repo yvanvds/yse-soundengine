@@ -534,6 +534,8 @@ TEST_SUITE("patcher") {
     board->SetIntData(0, 60);
     CHECK(sink.intValue == 64);
 
+    // Pinned, so the background pool frees nothing between the two counts.
+    const YSE::PATCHER::patcherImplementation::objectPin pin(p);
     const std::size_t retiredBefore = p.PendingRetired();
     const unsigned int idBefore = board->GetID();
     board->SetParams("30");

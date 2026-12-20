@@ -199,8 +199,8 @@ sudo dnf install \
 The MIDI device backend (on by default on Linux) uses RtMidi. CMake fetches
 RtMidi 6.0.0 from GitHub at configure time and links it statically into
 `libyse.so`, so the library does not depend on a distribution's `librtmidi`
-soname (`YSE_STATIC_RTMIDI`, #1412). RtMidi needs the ALSA development files;
-the JACK ones are optional and add its JACK MIDI backend. Configure with
+soname (`YSE_STATIC_RTMIDI`, #1412). The backend needs the ALSA development
+files; the JACK ones are optional and add its JACK MIDI backend. Configure with
 `-DYSE_STATIC_RTMIDI=OFF` to link the system `librtmidi` instead
 (`librtmidi-dev` / `rtmidi-devel`), or with `-DYSE_ENABLE_MIDI_DEVICE=OFF` to
 build without MIDI device I/O.

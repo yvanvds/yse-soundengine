@@ -222,7 +222,7 @@ void gArrayInsert::Apply(YSE::THREAD thread) {
   }
 
   {
-    const arrayStoreGuard guard(store->busy);
+    const arrayStoreGuard guard(store);
     if (!guard.Held()) {
       Refuse();
       return;
@@ -348,7 +348,7 @@ void gArrayRemove::RemoveAtIndex(YSE::THREAD thread) {
 void gArrayRemove::Remove(std::size_t position, YSE::THREAD thread) {
   bool miss = false;
   {
-    const arrayStoreGuard guard(store->busy);
+    const arrayStoreGuard guard(store);
     if (!guard.Held()) {
       Refuse();
       return;

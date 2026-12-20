@@ -123,11 +123,33 @@ YSE_C_API void yse_clip_disconnect_midi_out(YseClip* c, YseMidiOut* m) {
 }
 
 YSE_C_API void yse_clip_play(YseClip* c) {
-  if (c) to_cpp(c)->play();
+  if (!c) return;
+  yse_c::guard_void("yse_clip_play", [&] { to_cpp(c)->play(); });
 }
 
 YSE_C_API void yse_clip_stop(YseClip* c) {
-  if (c) to_cpp(c)->stop();
+  if (!c) return;
+  yse_c::guard_void("yse_clip_stop", [&] { to_cpp(c)->stop(); });
+}
+
+YSE_C_API void yse_clip_play_at(YseClip* c, double beat) {
+  if (!c) return;
+  yse_c::guard_void("yse_clip_play_at", [&] { to_cpp(c)->playAt(beat); });
+}
+
+YSE_C_API void yse_clip_cancel_play_at(YseClip* c) {
+  if (!c) return;
+  yse_c::guard_void("yse_clip_cancel_play_at", [&] { to_cpp(c)->cancelPlayAt(); });
+}
+
+YSE_C_API void yse_clip_stop_at(YseClip* c, double beat) {
+  if (!c) return;
+  yse_c::guard_void("yse_clip_stop_at", [&] { to_cpp(c)->stopAt(beat); });
+}
+
+YSE_C_API void yse_clip_cancel_stop_at(YseClip* c) {
+  if (!c) return;
+  yse_c::guard_void("yse_clip_cancel_stop_at", [&] { to_cpp(c)->cancelStopAt(); });
 }
 
 YSE_C_API int yse_clip_is_playing(YseClip* c) {

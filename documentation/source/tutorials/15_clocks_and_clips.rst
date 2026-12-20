@@ -150,12 +150,52 @@ every note still sounding. ``play()`` starts again. ``isPlaying()`` reports
 the state; it turns ``false`` as soon as you call ``stop()``, before the
 note-offs have gone out.
 
+Starting and stopping on a beat
+-------------------------------
+
+``playAt(beat)`` starts a clip when the clock reaches ``beat``, and the clip
+then plays from its own beat 0. ``stopAt(beat)`` ends it on a beat. To launch a
+clip on the next bar of a clock that has been running for a while, in 4/4:
+
+.. code-block:: cpp
+
+   double now = YSE::System().beatPosition("main");
+   double bar = (std::floor(now / 4.0) + 1.0) * 4.0;
+
+   oldClip.stopAt(bar);      // plays up to the bar line
+   newClip.playAt(bar);      // its beat 0 is on the bar line
+
+- Event times and loop passes count from the beat you give, which need not be
+  a multiple of the loop length. An event at ``startBeat`` 0 plays on it.
+- When the clock is already past ``beat``, ``playAt`` starts at once, at the
+  point the clip would have reached by now. The events before that point are
+  skipped. ``stopAt`` stops at once.
+- ``stopAt`` plays no note at or after ``beat`` and releases the notes still
+  sounding there.
+- Two clips that hand over on the same beat may share a synth or a MIDI port.
+  The old clip's note-offs arrive before the new clip's note-ons, so a pitch
+  they share is not cut off.
+- ``playAt`` on a clip that is playing lets it play on until ``beat``, where it
+  starts over.
+- ``cancelPlayAt()`` and ``cancelStopAt()`` drop a pending start or stop.
+  ``stop()`` drops both. ``play()`` starts at once and drops a pending start,
+  but a pending stop stays.
+- ``isPlaying()`` changes when the start or stop happens, not when you schedule
+  it.
+
+The beats are positions on the clock, so a tempo change or a pause on the way
+there moves the start along with the music.
+
+.. versionadded:: 3.4
+   ``playAt``, ``stopAt``, ``cancelPlayAt`` and ``cancelStopAt`` (issue `#1428
+   <https://github.com/yvanvds/yse-soundengine/issues/1428>`_).
+
 Timing rules
 ------------
 
-Event times are measured on the **clock**, not from the moment you call
-``play()``. That keeps clips in step with each other, but it has some
-consequences:
+After ``play()``, event times are measured on the **clock**, not from the
+moment you call it. That keeps clips in step with each other, but it has some
+consequences. The first three do not apply to a clip started with ``playAt``:
 
 - **Loops line up with the clock.** A 4-beat loop plays its beat-0 event at
   clock beats 0, 4, 8 and so on. A clip started at clock beat 5.5 first plays
@@ -163,8 +203,9 @@ consequences:
   the same clock are always in phase, however far apart you start them.
 - **A clip without a loop plays each event when the clock reaches its
   ``startBeat``.** An event whose ``startBeat`` the clock has already passed
-  never plays. To play a phrase once starting "now", add the current
-  position: ``startBeat = System().beatPosition("main") + offset``.
+  never plays. To play a phrase once starting "now", use
+  ``playAt(System().beatPosition("main") + 0.1)``. The small margin matters: the
+  clock moves on between the two calls, and a start it has passed skips beat 0.
 - **The first block after** ``play()`` only records where the clock is.
   Firing starts from the next block, so an event exactly on the clock
   position at that moment is skipped.
@@ -335,6 +376,8 @@ The differences from C++:
   On failure the reason is in ``yse_last_error()``.
 - ``yse_clip_set_events`` copies the array, so you can reuse or free it
   after the call. Pass ``NULL`` with a count of 0 to clear the list.
+- The scheduled calls are ``yse_clip_play_at``, ``yse_clip_stop_at``,
+  ``yse_clip_cancel_play_at`` and ``yse_clip_cancel_stop_at``.
 - ``yse_clip_connect_midi_out`` takes a ``YseMidiOut*`` opened with
   ``yse_midi_out_open``. On builds without MIDI device support it does
   nothing and sets ``yse_last_error()``.
@@ -346,7 +389,9 @@ What you learned
   and run backwards, and its beat position never jumps.
 - A clip plays a list of beat-timed notes against a clock, on the audio
   thread, accurate to one block.
-- Loops line up with the clock's beats, not with the moment you press play.
+- After ``play()``, loops line up with the clock's beats, not with the moment
+  you press play. ``playAt`` starts a clip from its own beat 0 on a beat you
+  choose, and ``stopAt`` ends it on one.
 - ``setEvents`` swaps the list while the clip plays, and sounding notes still
   end on time.
 - A clip and its clock can be destroyed in either order. Stopping or

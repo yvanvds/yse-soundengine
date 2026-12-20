@@ -5,6 +5,7 @@
 #include "RtMidi.h" // include path from yse::rtmidi (root CMakeLists.txt)
 #include "../midi/midiMessage.hpp"
 #include "../headers/enums.hpp"
+#include "alsaConnections.h"
 #include <cstddef>
 #include <cstdint>
 #include <map>
@@ -13,7 +14,22 @@
 #include <string>
 
 namespace YSE {
+  class midiIn;
+
   namespace MIDI {
+
+    /** What an input port index named when a device was opened on it, so that a
+        later look at the index can tell whether it still names that port
+        (issue #1430). */
+    struct inSource {
+      // "" when the index named no port.
+      std::string name;
+#if YSE_LINUX
+      // The device's own ALSA client, as the port it listens to sees it; -1
+      // when that could not be told.
+      int alsaClient = -1;
+#endif
+    };
 
     /**
      *  @brief The process's one handle on RtMidi's view of the machine — how
@@ -24,8 +40,8 @@ namespace YSE {
      *
      *  This was reachable from more than one thread long before it was
      *  synchronised (issue #757): ``system.cpp``'s public queries run on the
-     *  control thread, ``inHub::OpenPortIfNeeded`` asks for the input count
-     *  while holding the hub's own lock, ``.midiout`` opens its port from a
+     *  control thread, ``inHub::ConnectionFor`` opens an input port while
+     *  holding the hub's own lock, ``.midiout`` opens its port from a
      *  message handler, and ``.midiinfo``'s rescan enumerates on the background
      *  pool. Meanwhile ``isPrepared`` lazily constructs the ``RtMidiIn`` /
      *  ``RtMidiOut`` members and flips ``initialized``, and ``acquireMidiOutPort``
@@ -56,7 +72,11 @@ namespace YSE {
      *  ``.midiout`` box holds) and each clip transport connected to one — owns
      *  one reference, taken by ``acquireMidiOutPort`` or ``retainMidiOutPort``
      *  and given back by ``releaseMidiOutPort``. Holders that ask for the same
-     *  device index share one ``RtMidiOut``. A virtual output port
+     *  device index share one ``RtMidiOut``, as long as that index still names
+     *  the port it was opened on: indices shift when a port disappears, so a
+     *  changed name opens a new port (issue #1425). On ALSA the connection must
+     *  also still exist, since a port recreated under the same name can take
+     *  over both name and index (issue #1429). A virtual output port
      *  (``acquireVirtualMidiOutPort``, issue #1411) is the process's own port,
      *  never shared, but held and closed the same way.
      *
@@ -89,9 +109,21 @@ namespace YSE {
       const std::string getMidiInDeviceName(unsigned int ID);
       const std::string getMidiOutDeviceName(unsigned int ID);
 
-      /** Open the output port at @p ID, or share the one already open, and
-          take one reference on it. nullptr (and no reference) when the port
-          cannot be opened. Never the audio thread. */
+      /** Open @p device on the input port at @p ID and say which port that is.
+          When no such port is listed @p device stays closed and the name is
+          empty. Never the audio thread. */
+      inSource openMidiInPort(YSE::midiIn& device, unsigned int ID);
+
+      /** Whether @p ID still names the port @p source was opened on, and on
+          ALSA whether that connection still exists: a port recreated under the
+          same name is another one. A source without a name matches an index
+          that names no port. Never the audio thread. */
+      bool isMidiInPort(unsigned int ID, const inSource& source);
+
+      /** Open the output port at @p ID, or share the one already open if the
+          index still names that port and it is still connected, and take one
+          reference on it. nullptr (and no reference) when the port cannot be
+          opened. Never the audio thread. */
       RtMidiOut* acquireMidiOutPort(unsigned int ID);
 
       /** Open a virtual output port of this process's own, called @p name, and
@@ -133,6 +165,9 @@ namespace YSE {
       // use and flips `initialized`, which is exactly what the lock is for.
       bool isPrepared();
 
+      // Caller holds `mutex_`. The name of input port `ID`, "" when not listed.
+      std::string listedMidiIn(unsigned int ID);
+
       // Serialises every public entry point. Recursive locking is impossible:
       // nothing below the lock re-enters this class from the outside.
       std::mutex mutex_;
@@ -147,16 +182,34 @@ namespace YSE {
         unsigned int references = 0;
         // Which release asked for the pending close; see finishMidiOutPortClose.
         std::uint64_t closeGeneration = 0;
+        // What a device port's index was called when it was opened (#1425).
+        std::string name;
+#if YSE_LINUX
+        // The port's own ALSA client, as its destination sees it; -1 when that
+        // could not be told (#1429).
+        int alsaClient = -1;
+#endif
       };
 
       // Device ports are keyed by their index (0 and up); virtual ports by a
-      // negative key of their own, so an index can never find one (#1411).
-      using outPortMap = std::map<std::int64_t, outPort>;
+      // negative key of their own, so an index can never find one (#1411). A
+      // multimap, since a port still held keeps its key after the device list
+      // shifts and another port takes over the index (#1425).
+      using outPortMap = std::multimap<std::int64_t, outPort>;
 
       // Caller holds `mutex_`. midiOutPorts.end() for a pointer not owned here.
       outPortMap::iterator findOutPort(RtMidiOut* port);
 
+      // Caller holds `mutex_`. Whether @p entry, opened under the name its
+      // index still carries, still reaches that port. Only ALSA can be asked;
+      // elsewhere the name is all there is.
+      bool isConnected(const outPort& entry);
+
       outPortMap midiOutPorts;
+
+#if YSE_LINUX
+      alsaConnections connections;
+#endif
 
       // The key of the next virtual port: -1, -2, ...
       std::int64_t nextVirtualKey = -1;

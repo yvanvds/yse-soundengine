@@ -11,7 +11,9 @@
 
 #if YSE_ENABLE_MIDI_DEVICE
 
+#include <algorithm>
 #include <string>
+#include <thread>
 
 #include "../implementations/logImplementation.h"
 #include "midiDeviceManager.h"
@@ -38,34 +40,28 @@ bool YSE::MIDI::inHub::SplitHandle(Handle handle, unsigned int& port, unsigned i
 void YSE::MIDI::inHub::RawTrampoline(double, const unsigned char* bytes, std::size_t len,
                                      void* user) {
   if (user == nullptr) return;
-  auto* ctx = static_cast<portContext*>(user);
-  if (ctx->hub == nullptr) return;
-  ctx->hub->Deliver(ctx->port, bytes, len);
+  const auto* from = static_cast<const connection*>(user);
+  from->hub->Deliver(from->port, from, bytes, len);
 }
 
-void YSE::MIDI::inHub::OpenPortIfNeeded(unsigned int port) {
-  portSlot& slot = ports[port];
-  if (slot.device != nullptr) return;
+YSE::MIDI::inHub::connection& YSE::MIDI::inHub::ConnectionFor(unsigned int port) {
+  // An index only says where a port is listed now, so a connection is joined
+  // only while the index still names the port it was opened on (issue #1430).
+  for (const auto& open : connections[port]) {
+    if (YSE::MIDI::DeviceManager().isMidiInPort(port, open->source)) return *open;
+  }
 
-  slot.context.hub = this;
-  slot.context.port = port;
-  slot.device = std::make_unique<YSE::midiIn>();
+  connection& added = *connections[port].emplace_back(std::make_unique<connection>());
+  added.hub = this;
+  added.port = port;
   // The raw callback rather than the parsed one: this hub is the *transport*
   // and must not decide what a message means. `.midiin` wants the bytes as they
   // arrived, `.sysexin` (issue #531) wants a stream the parsed nibble split
   // cannot express, and every channel-voice object can read its own fields out
   // of three bytes far more cheaply than a second fan-out would cost.
-  slot.device->setRawCallback(&inHub::RawTrampoline, &slot.context);
-  // Asked before opening rather than instead of checking the result: RtMidi
-  // reports "no MIDI input sources found" by printing to stderr from inside
-  // openPort, once per attempt, which on a machine with no hardware turns every
-  // subscription into console noise nothing can filter. The count comes from
-  // the device manager, which holds one RtMidiIn for the life of the process,
-  // so asking is a port-count query rather than another device open.
-  if (port < YSE::MIDI::DeviceManager().getNumMidiInDevices()) {
-    slot.device->create(port);
-  }
-  if (!slot.device->isOpen()) {
+  added.device.setRawCallback(&inHub::RawTrampoline, &added);
+  added.source = YSE::MIDI::DeviceManager().openMidiInPort(added.device, port);
+  if (!added.device.isOpen()) {
     // Not fatal, and deliberately not a reason to refuse the subscription: a
     // machine with no MIDI hardware, or a port another client already holds
     // exclusively, leaves an object that receives nothing rather than an object
@@ -75,17 +71,19 @@ void YSE::MIDI::inHub::OpenPortIfNeeded(unsigned int port) {
                                                  std::to_string(port) +
                                                  "; patcher objects on it will receive nothing");
   }
+  return added;
 }
 
-void YSE::MIDI::inHub::ClosePortIfUnused(unsigned int port) {
-  portSlot& slot = ports[port];
-  if (slot.subscribers != 0 || slot.device == nullptr) return;
+void YSE::MIDI::inHub::CloseConnection(unsigned int port, const connection* closing) {
+  auto& open = connections[port];
+  const auto it =
+      std::find_if(open.begin(), open.end(), [&](const auto& c) { return c.get() == closing; });
+  if (it == open.end()) return;
   // Detach before destroying, so the RtMidi thread cannot be inside the
-  // trampoline with a context that is about to go. `~midiIn` calls
-  // `cancelCallback()`, which is what actually waits the callback out; clearing
-  // the pointer first only removes the fan-out.
-  slot.device->setRawCallback(nullptr, nullptr);
-  slot.device.reset();
+  // trampoline with a connection that is about to go: this waits the callback
+  // out, and `~midiIn` then ends the thread.
+  (*it)->device.setRawCallback(nullptr, nullptr);
+  open.erase(it);
 }
 
 YSE::MIDI::inHub::Handle YSE::MIDI::inHub::Subscribe(unsigned int port, const char* listener) {
@@ -110,20 +108,23 @@ YSE::MIDI::inHub::Handle YSE::MIDI::inHub::Subscribe(unsigned int port, const ch
     subscription& sub = subscriptions[port][i];
     if (sub.inUse.load(std::memory_order_relaxed)) continue;
 
-    // Claimed but not yet live: the producer skips it while the previous
-    // owner's leftovers are cleared out. Draining here rather than in
-    // Unsubscribe is what makes the clear-out safe — the producer may still
-    // have been mid-push when the last owner let go.
-    sub.inUse.store(true, std::memory_order_relaxed);
     sub.queue.Reserve();
+    connection& from = ConnectionFor(port);
+    from.subscribers++;
+
+    // Claimed but not yet live: the producer skips it while the previous
+    // owner's leftovers are cleared out. The previous producer may still be
+    // mid-push, and may be another connection's thread than the new one (issue
+    // #1430), so wait it out. That is one bounded copy, with no log call in it.
+    sub.inUse.store(true, std::memory_order_relaxed);
+    while (sub.producers.load(std::memory_order_seq_cst) != 0)
+      std::this_thread::yield();
     inEvent discard;
     while (sub.queue.TryPop(discard)) {}
     sub.dropped.store(0, std::memory_order_relaxed);
     sub.overflowReported.store(false, std::memory_order_relaxed);
-    sub.live.store(true, std::memory_order_release);
-
-    ports[port].subscribers++;
-    OpenPortIfNeeded(port);
+    sub.source.store(&from, std::memory_order_seq_cst);
+    sub.live.store(true, std::memory_order_seq_cst);
     return MakeHandle(port, i);
   }
 
@@ -142,13 +143,17 @@ void YSE::MIDI::inHub::Unsubscribe(Handle handle) {
   subscription& sub = subscriptions[port][index];
   if (!sub.inUse.load(std::memory_order_relaxed)) return;
 
-  // live first: from here the producer skips this slot, so the next Subscribe
-  // is the only thread that will touch the queue again.
-  sub.live.store(false, std::memory_order_release);
+  // live first: from here the producer skips this slot, save for a push it was
+  // already in, which the next Subscribe waits out.
+  sub.live.store(false, std::memory_order_seq_cst);
   sub.inUse.store(false, std::memory_order_relaxed);
 
-  if (ports[port].subscribers > 0) ports[port].subscribers--;
-  ClosePortIfUnused(port);
+  const connection* const from = sub.source.load(std::memory_order_relaxed);
+  for (const auto& open : connections[port]) {
+    if (open.get() != from) continue;
+    if (--open->subscribers == 0) CloseConnection(port, from);
+    break;
+  }
 }
 
 bool YSE::MIDI::inHub::TryPop(Handle handle, inEvent& event) {
@@ -161,7 +166,17 @@ bool YSE::MIDI::inHub::TryPop(Handle handle, inEvent& event) {
 }
 
 void YSE::MIDI::inHub::Deliver(unsigned int port, const unsigned char* bytes, std::size_t len) {
+  Deliver(port, nullptr, bytes, len);
+}
+
+void YSE::MIDI::inHub::Deliver(unsigned int port, const connection* from,
+                               const unsigned char* bytes, std::size_t len) {
   if (port >= kMaxPorts || bytes == nullptr || len == 0) return;
+
+  const auto feeds = [from](const subscription& sub) {
+    return sub.live.load(std::memory_order_seq_cst) &&
+           (from == nullptr || sub.source.load(std::memory_order_seq_cst) == from);
+  };
 
   const std::size_t chunks = (len + inEvent::kMaxBytes - 1) / inEvent::kMaxBytes;
 
@@ -172,7 +187,7 @@ void YSE::MIDI::inHub::Deliver(unsigned int port, const unsigned char* bytes, st
     bool anyone = false;
     for (unsigned int i = 0; i < kMaxSubscriptionsPerPort; i++) {
       subscription& sub = subscriptions[port][i];
-      if (!sub.live.load(std::memory_order_acquire)) continue;
+      if (!feeds(sub)) continue;
       sub.dropped.fetch_add(1, std::memory_order_relaxed);
       anyone = true;
     }
@@ -190,7 +205,14 @@ void YSE::MIDI::inHub::Deliver(unsigned int port, const unsigned char* bytes, st
 
   for (unsigned int i = 0; i < kMaxSubscriptionsPerPort; i++) {
     subscription& sub = subscriptions[port][i];
-    if (!sub.live.load(std::memory_order_acquire)) continue;
+    if (!feeds(sub)) continue;
+    // Asked again with `producers` raised: the slot may have been handed to
+    // another connection in between. See `subscription::producers`.
+    sub.producers.fetch_add(1, std::memory_order_seq_cst);
+    if (!feeds(sub)) {
+      sub.producers.fetch_sub(1, std::memory_order_seq_cst);
+      continue;
+    }
 
     // Whole or not at all (issue #950). A dump cut where the queue ran out
     // would reach `.sysexin` / `.xmidiin` with no 247 and look like a message
@@ -211,6 +233,7 @@ void YSE::MIDI::inHub::Deliver(unsigned int port, const unsigned char* bytes, st
         sub.queue.Push(e);
       }
     }
+    sub.producers.fetch_sub(1, std::memory_order_seq_cst);
 
     if (lost) {
       // Once per episode. This is the RtMidi input thread, not the audio
@@ -240,18 +263,25 @@ std::uint64_t YSE::MIDI::inHub::Dropped(Handle handle) const {
 bool YSE::MIDI::inHub::PortIsOpen(unsigned int port) const {
   if (port >= kMaxPorts) return false;
   std::scoped_lock lk(mtx);
-  return ports[port].device != nullptr && ports[port].device->isOpen();
+  return std::any_of(connections[port].begin(), connections[port].end(),
+                     [](const auto& open) { return open->device.isOpen(); });
+}
+
+std::size_t YSE::MIDI::inHub::ConnectionCount(unsigned int port) const {
+  if (port >= kMaxPorts) return 0;
+  const std::scoped_lock lk(mtx);
+  return connections[port].size();
 }
 
 void YSE::MIDI::inHub::Close() {
   std::scoped_lock lk(mtx);
   for (unsigned int p = 0; p < kMaxPorts; p++) {
     for (unsigned int i = 0; i < kMaxSubscriptionsPerPort; i++) {
-      subscriptions[p][i].live.store(false, std::memory_order_release);
+      subscriptions[p][i].live.store(false, std::memory_order_seq_cst);
       subscriptions[p][i].inUse.store(false, std::memory_order_relaxed);
     }
-    ports[p].subscribers = 0;
-    ClosePortIfUnused(p);
+    while (!connections[p].empty())
+      CloseConnection(p, connections[p].back().get());
   }
 }
 

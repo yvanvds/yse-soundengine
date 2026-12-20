@@ -115,7 +115,7 @@ void gArrayReplace::ParamsChanged() {
   // over-long one cannot be an element at all, so it becomes no value too —
   // and is counted, where the absent case is simply the object's initial
   // state. gArrayFindBase's sync, once per seed.
-  const arrayStoreGuard guard(store->busy);
+  const arrayStoreGuard guard(store);
   if (!guard.Held()) {
     Refuse();
     return;
@@ -150,13 +150,13 @@ void gArrayReplace::RefreshReference() {
 }
 
 std::string gArrayReplace::FindValue() const {
-  const arrayStoreGuard guard(store->busy);
+  const arrayStoreGuard guard(store);
   if (!guard.Held()) return std::string();
   return std::string(storedFind, storedFindLength);
 }
 
 std::string gArrayReplace::ReplaceValue() const {
-  const arrayStoreGuard guard(store->busy);
+  const arrayStoreGuard guard(store);
   if (!guard.Held()) return std::string();
   return std::string(storedReplace, storedReplaceLength);
 }
@@ -259,7 +259,7 @@ LIST_IN(ListIn) {
 void gArrayReplace::ReplaceWith(const char* text, std::size_t length, YSE::THREAD thread) {
   std::size_t replaced = 0;
   {
-    const arrayStoreGuard guard(store->busy);
+    const arrayStoreGuard guard(store);
     if (!guard.Held()) {
       // Refused whole: neither the value nor a rewrite — the stored values
       // are guarded by this same hold, so a message that cannot take it
@@ -290,7 +290,7 @@ void gArrayReplace::ReplaceStored(YSE::THREAD thread) {
   std::size_t replaced = 0;
   bool missing = false;
   {
-    const arrayStoreGuard guard(store->busy);
+    const arrayStoreGuard guard(store);
     if (!guard.Held()) {
       Refuse();
       return;
@@ -318,7 +318,7 @@ void gArrayReplace::StoreReplacement(const char* text, std::size_t length) {
   // leaves. Under the guard, because a trigger on another thread is reading
   // this buffer inside its own hold; a lost try-lock refuses rather than
   // tearing the value under a running replace.
-  const arrayStoreGuard guard(store->busy);
+  const arrayStoreGuard guard(store);
   if (!guard.Held()) {
     Refuse();
     return;

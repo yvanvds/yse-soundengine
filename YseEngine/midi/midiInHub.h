@@ -24,10 +24,18 @@
     producer of a given queue would change from one RtMidi thread to another
     while a push was in flight.
 
-    So a subscription slot belongs to a port for the whole life of the hub:
-    `subscriptions[port][index]`. The producer of any one queue is therefore
-    always the same RtMidi input thread, whatever objects come and go, and the
+    So a subscription slot belongs to a port index for the whole life of the
+    hub: `subscriptions[port][index]`. The producer of any one queue is the
+    RtMidi input thread of the connection its subscriber listens to, and the
     consumer is always the audio thread of the patcher that owns the object.
+
+    An index can have more than one connection (issue #1430). Indices shift when
+    a port disappears, so an object joins an open connection only while the
+    index still names that port; otherwise a new one is opened, and the objects
+    already listening keep the port they were opened on, as output ports do
+    (#1425). A freed slot can thus move to another connection, so `Subscribe`
+    first waits until the previous producer is out of the queue.
+
     The cost is a fixed ceiling — `kMaxPorts` ports and
     `kMaxSubscriptionsPerPort` objects listening to each — which is what buys
     a table the RtMidi thread can walk without a lock.
@@ -64,8 +72,10 @@
 #include <cstdint>
 #include <memory>
 #include <mutex>
+#include <vector>
 
 #include "device.hpp"
+#include "midiDeviceManager.h"
 
 namespace YSE {
   namespace MIDI {
@@ -91,10 +101,11 @@ namespace YSE {
      *  **RtMidi input thread**'s entry point and `TryPop` is the **audio
      *  thread**'s: both are wait-free and neither touches the mutex.
      *
-     *  The hub opens its own `YSE::midiIn` per port. That is a second client on
-     *  the same hardware port when a host has opened one itself; on backends
-     *  that allow only one opener the second `create()` fails and the port
-     *  simply produces nothing, which `Subscribe` reports through the log.
+     *  The hub opens its own `YSE::midiIn` per port listened to. That is a
+     *  second client on the same hardware port when a host has opened one
+     *  itself; on backends that allow only one opener the second `create()`
+     *  fails and the port simply produces nothing, which `Subscribe` reports
+     *  through the log.
      */
     class inHub {
     public:
@@ -145,8 +156,11 @@ namespace YSE {
       inHub(inHub&&) = delete;
       inHub& operator=(inHub&&) = delete;
 
-      /** @brief Control thread. Claim a queue on `port`, opening the device the
-       *         first time anything asks for it.
+      /** @brief Control thread. Claim a queue on `port`, opening the device
+       *         unless the port the index names now is open already.
+       *
+       *  The subscription stays with that port, also when the device list
+       *  shifts and the index comes to name another one (issue #1430).
        *
        *  Returns `kNoHandle` when `port` is past `kMaxPorts` or the port's
        *  slots are all taken — both logged, naming `listener` (the object's
@@ -167,8 +181,9 @@ namespace YSE {
       /** @brief Audio thread. Wait-free pop; false when nothing is waiting. */
       bool TryPop(Handle handle, inEvent& event);
 
-      /** @brief RtMidi input thread (and tests). Copy one incoming message to
-       *         every subscription on `port`, splitting it into `inEvent`
+      /** @brief Injection and tests. Copy one incoming message to every
+       *         subscription on `port`, as the RtMidi input thread does for the
+       *         subscriptions on its own connection, splitting it into `inEvent`
        *         chunks if it does not fit one.
        *
        *  Wait-free: a bounded walk of the port's slots and a bounded copy
@@ -186,6 +201,11 @@ namespace YSE {
        *         `kMaxMessageBytes`, ever. 0 for an invalid handle. Diagnostic /
        *         test surface. */
       std::uint64_t Dropped(Handle handle) const;
+
+      /** @brief Connections the hub holds for `port`, open or not: more than
+       *         one after the index came to name another port. Diagnostic /
+       *         test surface. */
+      std::size_t ConnectionCount(unsigned int port) const;
 
       /** @brief Whether the hub holds an open device for `port`. False in a
        *         test rig with no MIDI hardware, where `Deliver` is the only
@@ -250,14 +270,22 @@ namespace YSE {
         alignas(64) std::atomic<std::size_t> read{0};
       };
 
-      // One object's queue. Never destroyed and never moved between ports —
-      // see the header for why that is what makes the SPSC contract hold.
+      struct connection;
+
+      // One object's queue. Never destroyed and never moved between port
+      // indices — see the header for what makes the SPSC contract hold.
       struct subscription {
         std::atomic<bool> inUse{false};
         // Set to true only once the queue has been drained of whatever the
         // previous owner left behind, so a producer never hands a fresh
         // subscriber a stale event.
         std::atomic<bool> live{false};
+        // The connection that feeds this queue. Written before `live`.
+        std::atomic<const connection*> source{nullptr};
+        // Producers inside the queue. Raised before `live` and `source` are
+        // read (all seq_cst), so once `Subscribe` sees zero on a slot that is
+        // not live, no producer is or will be in the queue.
+        std::atomic<unsigned int> producers{0};
         std::atomic<std::uint64_t> dropped{0};
         // Whether the current overflow episode has already been logged. Reset
         // when a push succeeds again, so a stall reports once rather than once
@@ -266,19 +294,15 @@ namespace YSE {
         eventRing queue;
       };
 
-      // What `midiIn::setRawCallback` carries as its user pointer: the hub and
-      // which port the message arrived on. One per port, allocated once and
-      // never moved, so the pointer the RtMidi thread holds cannot dangle while
-      // the port is open.
-      struct portContext {
+      // One device opened on a port index. It is also what
+      // `midiIn::setRawCallback` carries as its user pointer, so it is never
+      // moved; `device` goes first on destruction, which ends RtMidi's thread.
+      struct connection {
         inHub* hub = nullptr;
         unsigned int port = 0;
-      };
-
-      struct portSlot {
-        std::unique_ptr<YSE::midiIn> device;
-        portContext context;
         unsigned int subscribers = 0;
+        inSource source;
+        YSE::midiIn device;
       };
 
       static void RawTrampoline(double timestampSec, const unsigned char* bytes, std::size_t len,
@@ -290,12 +314,19 @@ namespace YSE {
       // False when `handle` names no slot, which covers kNoHandle.
       static bool SplitHandle(Handle handle, unsigned int& port, unsigned int& index);
 
+      // `Deliver` for the subscriptions on `from`, or for all on the port when
+      // it is null.
+      void Deliver(unsigned int port, const connection* from, const unsigned char* bytes,
+                   std::size_t len);
+
+      // Control thread, mutex held. The connection to the port `port` names
+      // now, opened if there is none.
+      connection& ConnectionFor(unsigned int port);
       // Control thread, mutex held.
-      void OpenPortIfNeeded(unsigned int port);
-      void ClosePortIfUnused(unsigned int port);
+      void CloseConnection(unsigned int port, const connection* closing);
 
       mutable std::mutex mtx;
-      portSlot ports[kMaxPorts];
+      std::vector<std::unique_ptr<connection>> connections[kMaxPorts];
       subscription subscriptions[kMaxPorts][kMaxSubscriptionsPerPort];
     };
 

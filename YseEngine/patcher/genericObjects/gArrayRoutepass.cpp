@@ -191,7 +191,7 @@ void gArrayRoutepass::Route(YSE::THREAD thread) {
   // write would be the one thing the try-lock drops.
   int hit = -1;
   {
-    const arrayStoreGuard guard(store->busy);
+    const arrayStoreGuard guard(store);
     if (!guard.Held()) {
       Refuse();
       busy.store(false, std::memory_order_release);

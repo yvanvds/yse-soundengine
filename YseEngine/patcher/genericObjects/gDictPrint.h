@@ -35,7 +35,7 @@ namespace YSE {
      *  value, not an identity (see gDict.h for the whole argument) — so the
      *  dictionary is **bound from the first creation argument**, on the
      *  control thread: ``.dict.print <name>`` holds one
-     *  ``shared_ptr<dictStore>`` resolved in ``SetParent`` / ``PARM_PARSE`` /
+     *  ``storeBinding<dictStore>`` resolved in ``SetParent`` / ``PARM_PARSE`` /
      *  ``RefreshBinding``, exactly as ``gDict`` and the rest of the family
      *  resolve theirs.
      *
@@ -281,7 +281,7 @@ namespace YSE {
 
     // The dictionary. Never null once the object has been constructed, so no
     // message handler needs a null check.
-    std::shared_ptr<dictStore> store;
+    storeBinding<dictStore> store;
 
     // What the dump actually prints: the dictionary as it stood at the
     // trigger, copied out under the store's guard so the lines describe one

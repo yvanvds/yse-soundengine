@@ -23,6 +23,7 @@
 #include <vector>
 
 #include "yse.hpp"
+#include "clip/clip.hpp"
 #include "headers/defines.hpp"
 #include "sound/soundInterface.hpp"
 #include "synth/sineVoice.hpp"
@@ -98,6 +99,71 @@ namespace {
 } // namespace
 
 TEST_SUITE("midisynth") {
+
+  // ─── clip -> synth ────────────────────────────────────────────────────────
+
+  TEST_CASE("midisynth: a clip handover releases a shared pitch before playing it (#1428)") {
+    // Two clips on one synth with the same pitch: the old one stops on the beat
+    // the new one starts on. The synth must get the note-off first, or it cuts
+    // the note that has just started. Creation order decides the order the
+    // engine advances the two in, so both are run.
+    YSE::System().close();
+    if (!YSE::System().initOffline()) return;
+
+    YSE::SYNTH::sineVoice proto; // declared first: outlives the synth
+    proto.attack(0.005f).release(0.05f);
+    {
+      YSE::synth syn;
+      syn.create().addVoices(proto, 8);
+      syn.onNoteEvent(logNote);
+      {
+        YSE::sound snd;
+        snd.create(syn);
+        REQUIRE(bringReady(syn, 8));
+        snd.play();
+
+        for (const bool oldFirst : {false, true}) {
+          CAPTURE(oldFirst);
+          g_noteLog.clear();
+          REQUIRE(YSE::System().createClock("midisynth.handover", 600.f));
+          YSE::clip a;
+          YSE::clip b;
+          YSE::clip& from = oldFirst ? a : b;
+          YSE::clip& to = oldFirst ? b : a;
+          for (YSE::clip* c : {&a, &b}) {
+            REQUIRE(c->create("midisynth.handover"));
+            YSE::clipEvent e;
+            e.durationBeats = 4.0; // beat 0, pitch 60
+            c->setEvents({e}).loopLength(4.0).connect(syn);
+          }
+          from.playAt(1.0).stopAt(2.5);
+          to.playAt(2.5);
+          YSE::System().update(); // hands the sound's play() to the engine
+          for (int i = 0; i < 4000 && YSE::System().beatPosition("midisynth.handover") < 3.0; ++i)
+            YSE::System().renderOffline(1);
+
+          CHECK_FALSE(from.isPlaying());
+          CHECK(to.isPlaying());
+          REQUIRE(g_noteLog.size() == 3);
+          CHECK(g_noteLog[0].on);
+          CHECK_FALSE(g_noteLog[1].on);
+          CHECK(g_noteLog[2].on);
+
+          to.stop();
+          YSE::System().renderOffline(2);
+          CHECK(g_noteLog.size() == 4);
+          YSE::System().destroyClock("midisynth.handover");
+          YSE::System().renderOffline(2);
+        }
+
+        snd.stop();
+        YSE::System().renderOffline(8);
+      } // sound destroyed first (§9 order)
+      drain();
+    } // synth destroyed after its sound
+    drain();
+    YSE::System().close();
+  }
 
   // ─── MIDI file -> synth ───────────────────────────────────────────────────
 

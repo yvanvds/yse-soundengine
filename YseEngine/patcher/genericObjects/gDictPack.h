@@ -293,7 +293,7 @@ namespace YSE {
 
     // The dictionary the pack writes. Never null once the object has been
     // constructed, so no message handler needs a null check.
-    std::shared_ptr<dictStore> store;
+    storeBinding<dictStore> store;
 
     // "dictionary <name>", built once per rebind so a trigger is a send of
     // a string the object already owns rather than a concatenation on

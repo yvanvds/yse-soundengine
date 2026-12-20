@@ -1,4 +1,5 @@
 #pragma once
+#include "../namedStore.h"
 #include "../pObject.h"
 #include <atomic>
 #include <cstddef>
@@ -78,10 +79,9 @@ namespace YSE {
      */
     class valueSlotGuard {
     public:
-      explicit valueSlotGuard(valueSlot& slot)
-        : slot_(slot), held_(!slot.busy.exchange(true, std::memory_order_acquire)) {}
+      explicit valueSlotGuard(const storeBinding<valueSlot>& binding) : held_(binding.TryHold()) {}
       ~valueSlotGuard() {
-        if (held_) slot_.busy.store(false, std::memory_order_release);
+        if (held_ != nullptr) held_->busy.store(false, std::memory_order_release);
       }
       valueSlotGuard(const valueSlotGuard&) = delete;
       valueSlotGuard& operator=(const valueSlotGuard&) = delete;
@@ -89,12 +89,11 @@ namespace YSE {
       valueSlotGuard& operator=(valueSlotGuard&&) = delete;
 
       bool Held() const {
-        return held_;
+        return held_ != nullptr;
       }
 
     private:
-      valueSlot& slot_;
-      bool held_;
+      valueSlot* held_;
     };
 
     /**
@@ -292,7 +291,7 @@ namespace YSE {
 
     // The cell. Never null once the object has been constructed, so no message
     // handler needs a null check.
-    std::shared_ptr<valueSlot> slot;
+    storeBinding<valueSlot> slot;
 
     // Read-out buffer for a stored list, reserved to kTextCapacity at
     // construction so copying the cell's payload out never allocates.

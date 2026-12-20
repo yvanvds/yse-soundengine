@@ -519,6 +519,8 @@ TEST_SUITE("patcher") {
     pad->SetListData(0, "100 100");
     CHECK(sink.floatValue == doctest::Approx(100.f));
 
+    // Pinned, so the background pool frees nothing between the two counts.
+    const YSE::PATCHER::patcherImplementation::objectPin pin(p);
     const std::size_t retiredBefore = p.PendingRetired();
     const unsigned int idBefore = pad->GetID();
     pad->SetParams("0 50 0 127");

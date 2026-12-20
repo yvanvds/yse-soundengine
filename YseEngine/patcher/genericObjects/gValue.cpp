@@ -58,7 +58,7 @@ std::shared_ptr<valueSlot> YSE::PATCHER::AcquireValueSlot(const std::string& add
 
   if (registry.slots.size() >= kPruneThreshold) PruneExpired(registry);
 
-  auto slot = std::make_shared<valueSlot>();
+  std::shared_ptr<valueSlot> slot = LeaseStore(std::make_shared<valueSlot>());
   registry.slots[address] = slot;
   created = true;
   return slot;
@@ -153,10 +153,10 @@ void gValue::Rebind() {
 
   bool created = false;
   if (address.empty()) {
-    slot = std::make_shared<valueSlot>();
+    slot.Bind(std::make_shared<valueSlot>(), parent);
     created = true;
   } else {
-    slot = AcquireValueSlot(address, created);
+    slot.Bind(AcquireValueSlot(address, created), parent);
   }
   boundAddress = address;
 
@@ -194,7 +194,7 @@ void gValue::ApplyInitial() {
 }
 
 bool gValue::StoreScalar(valueKind kind, int intPart, float floatPart) {
-  const valueSlotGuard guard(*slot);
+  const valueSlotGuard guard(slot);
   if (!guard.Held()) return false;
   slot->kind = kind;
   slot->intValue = intPart;
@@ -208,7 +208,7 @@ bool gValue::StoreText(const char* text, std::size_t length) {
   // because this may be the audio thread.
   if (length > valueSlot::kTextCapacity) return false;
 
-  const valueSlotGuard guard(*slot);
+  const valueSlotGuard guard(slot);
   if (!guard.Held()) return false;
   std::memcpy(slot->text, text, length);
   slot->text[length] = '\0';
@@ -218,7 +218,7 @@ bool gValue::StoreText(const char* text, std::size_t length) {
 }
 
 valueKind gValue::Kind() const {
-  const valueSlotGuard guard(*slot);
+  const valueSlotGuard guard(slot);
   if (!guard.Held()) return valueKind::None;
   return slot->kind;
 }
@@ -231,7 +231,7 @@ BANG_IN(Emit) {
   int intPart = 0;
   float floatPart = 0.0f;
   {
-    const valueSlotGuard guard(*slot);
+    const valueSlotGuard guard(slot);
     if (!guard.Held()) return;
     kind = slot->kind;
     intPart = slot->intValue;

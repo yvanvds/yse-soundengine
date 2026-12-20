@@ -416,6 +416,8 @@ TEST_SUITE("patcher") {
     dial->SetFloatData(0, 0.5f);
     CHECK(sink.floatValue == doctest::Approx(50.f));
 
+    // Pinned, so the background pool frees nothing between the two counts.
+    const YSE::PATCHER::patcherImplementation::objectPin pin(p);
     const std::size_t retiredBefore = p.PendingRetired();
     const unsigned int idBefore = dial->GetID();
     dial->SetParams("0 1000");
