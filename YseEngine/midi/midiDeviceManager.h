@@ -56,7 +56,9 @@ namespace YSE {
      *  ``.midiout`` box holds) and each clip transport connected to one — owns
      *  one reference, taken by ``acquireMidiOutPort`` or ``retainMidiOutPort``
      *  and given back by ``releaseMidiOutPort``. Holders that ask for the same
-     *  device index share one ``RtMidiOut``. A virtual output port
+     *  device index share one ``RtMidiOut``, as long as that index still names
+     *  the port it was opened on: indices shift when a port disappears, so a
+     *  changed name opens a new port (issue #1425). A virtual output port
      *  (``acquireVirtualMidiOutPort``, issue #1411) is the process's own port,
      *  never shared, but held and closed the same way.
      *
@@ -89,9 +91,10 @@ namespace YSE {
       const std::string getMidiInDeviceName(unsigned int ID);
       const std::string getMidiOutDeviceName(unsigned int ID);
 
-      /** Open the output port at @p ID, or share the one already open, and
-          take one reference on it. nullptr (and no reference) when the port
-          cannot be opened. Never the audio thread. */
+      /** Open the output port at @p ID, or share the one already open if the
+          index still names that port, and take one reference on it. nullptr
+          (and no reference) when the port cannot be opened. Never the audio
+          thread. */
       RtMidiOut* acquireMidiOutPort(unsigned int ID);
 
       /** Open a virtual output port of this process's own, called @p name, and
@@ -147,11 +150,15 @@ namespace YSE {
         unsigned int references = 0;
         // Which release asked for the pending close; see finishMidiOutPortClose.
         std::uint64_t closeGeneration = 0;
+        // What a device port's index was called when it was opened (#1425).
+        std::string name;
       };
 
       // Device ports are keyed by their index (0 and up); virtual ports by a
-      // negative key of their own, so an index can never find one (#1411).
-      using outPortMap = std::map<std::int64_t, outPort>;
+      // negative key of their own, so an index can never find one (#1411). A
+      // multimap, since a port still held keeps its key after the device list
+      // shifts and another port takes over the index (#1425).
+      using outPortMap = std::multimap<std::int64_t, outPort>;
 
       // Caller holds `mutex_`. midiOutPorts.end() for a pointer not owned here.
       outPortMap::iterator findOutPort(RtMidiOut* port);
