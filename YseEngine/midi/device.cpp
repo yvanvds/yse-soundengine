@@ -255,13 +255,19 @@ YSE::midiIn::~midiIn() {
 }
 
 void YSE::midiIn::create(unsigned int port) {
+  // The backend the device list comes from, so the index names the port it
+  // names there (issue #1445).
+  open(port, MIDI::DeviceManager().backend());
+}
+
+void YSE::midiIn::open(unsigned int port, int api) {
   // One RtMidiIn per midiIn instance: RtMidi keeps a single callback per
   // instance, and each midiIn carries its own subscribers — sharing a
   // single RtMidiIn across multiple midiIn objects would lose callbacks.
   close();
 
   try {
-    auto in = std::make_unique<RtMidiIn>();
+    auto in = std::make_unique<RtMidiIn>(static_cast<RtMidi::Api>(api));
     // Everything the input thread reads is set before openPort() starts it
     // (issue #1434). RtMidi guards none of it with a lock.
     in->setCallback(&rtMidiTrampoline, this);
@@ -286,7 +292,9 @@ YSE::MIDI::M_VIRTUAL_PORT YSE::midiIn::createVirtual(const std::string& name) {
   try {
     // The client takes the port's name too, so the port is listed as
     // "<name>:<name> ..." on ALSA rather than under RtMidi's default client.
-    in = std::make_unique<RtMidiIn>(RtMidi::UNSPECIFIED, name);
+    // On the backend this process lists (issue #1445), so it finds its own
+    // port.
+    in = std::make_unique<RtMidiIn>(MIDI::DeviceManager().backend(), name);
   } catch (RtMidiError& error) {
     MIDI::GenerateMidiError(error);
     return MIDI::VP_FAILED;

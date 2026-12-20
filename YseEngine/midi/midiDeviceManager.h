@@ -26,6 +26,9 @@ namespace YSE {
     struct inSource {
       // "" when the index named no port.
       std::string name;
+      // The backend that listed it (issue #1445). The list moves to another
+      // backend only while it is empty, and then the index names another port.
+      RtMidi::Api api = RtMidi::UNSPECIFIED;
 #if YSE_LINUX
       // The device's own end of the connection, as the port it listens to sees
       // it (see deviceManager::connectionsOf); "" when that could not be told.
@@ -94,6 +97,17 @@ namespace YSE {
      *  Before this every port stayed open until process exit, which kept an
      *  exclusive Windows driver from every other application and left an ALSA
      *  client in every other process's device list.
+     *
+     *  ### One backend for the list and every port opened (issue #1445)
+     *
+     *  A Linux build can have both ALSA and JACK. Left to itself, every
+     *  ``RtMidiIn`` / ``RtMidiOut`` built without an API takes the first backend
+     *  that lists a port *at that moment*, so the list and a port opened later
+     *  by one of its indices could land on different backends. Here the backend
+     *  is chosen once, by the same rule over both directions, and every port is
+     *  built with it explicitly: by index, virtual, in or out. The choice is
+     *  looked at again while the chosen backend lists no port at all, so a
+     *  device plugged in after a first look at an empty list still shows up.
      */
     class deviceManager {
     public:
@@ -122,6 +136,10 @@ namespace YSE {
           an index that names no port. Never the audio thread. */
       bool isMidiInPort(unsigned int ID, const inSource& source);
 
+      /** The backend the device lists come from and every port is opened on
+          (issue #1445); ``RtMidi::UNSPECIFIED`` when no backend comes up. Never
+          the audio thread. */
+      RtMidi::Api backend();
       /** Open the output port at @p ID, or share the one already open if the
           index still names that port and it is still connected, and take one
           reference on it. nullptr (and no reference) when the port cannot be
@@ -164,8 +182,13 @@ namespace YSE {
 
     private:
       // Caller holds `mutex_`: this constructs the RtMidi backends on first
-      // use and flips `initialized`, which is exactly what the lock is for.
+      // use and flips `initialized`, which is exactly what the lock is for. It
+      // chooses the backend again while the chosen one lists no port (#1445).
       bool isPrepared();
+      // Caller holds `mutex_`. Builds `midiIn` / `midiOut` on the first
+      // compiled backend that lists a port, in RtMidi's order. With none, the
+      // last one on a first choice (as RtMidi does), and the current one after.
+      bool chooseBackend();
 
       // Caller holds `mutex_`. The name of input port `ID`, "" when not listed.
       std::string listedMidiIn(unsigned int ID);

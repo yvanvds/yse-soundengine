@@ -20,6 +20,12 @@ struct MidiInDispatchTester;
 
 namespace YSE {
 
+  /// @cond INTERNAL
+  namespace MIDI {
+    class deviceManager;
+  }
+  /// @endcond
+
   /**
    *  @brief MIDI output port.
    *
@@ -267,6 +273,12 @@ namespace YSE {
     void disconnect(YSE::synth& synth);
 
   private:
+    // create(), on the backend @p api (an RtMidi::Api) rather than the one the
+    // device manager lists: the manager calls this holding its own lock, after
+    // reading the index from its list (issue #1445).
+    void open(unsigned int port, int api);
+    friend class MIDI::deviceManager;
+
     // RtMidi's setCallback entry point. Forwards to dispatch() so the
     // raw / parsed subscribers are not coupled to the trampoline; this
     // leaves room for future internal subscribers (patcher midiIn node,
