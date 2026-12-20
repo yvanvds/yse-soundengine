@@ -28,7 +28,8 @@ namespace YSE {
    *  event repeats every loop.
    */
   struct clipEvent {
-    /** Beat within the loop at which the note starts (>= 0). */
+    /** Beat within the loop at which the note starts (>= 0). Counts from the
+        clock's beat 0 after ``play``, from the given beat after ``playAt``. */
     double startBeat = 0.0;
     /** Note length in beats. The note-off fires ``durationBeats`` after each
         note-on, independent of the event list — so a note still sounding when
@@ -146,11 +147,48 @@ namespace YSE {
     clip& disconnect(midiOut& out);
 #endif
 
-    /** @brief Start (or restart) playback from the clock's current beat. */
+    /** @brief Start (or restart) playback now, in step with the clock: event
+     *         times count from the clock's beat 0, so a loop comes in wherever
+     *         the clock is. Replaces a pending ``playAt``. */
     clip& play();
 
-    /** @brief Stop playback; emits note-offs for everything currently sounding. */
+    /** @brief Start playback when the clock reaches ``beat``, with the clip's
+     *         beat 0 at ``beat`` (issue #1428).
+     *
+     *  Event times and loop passes count from ``beat``: an event at
+     *  ``startBeat`` 0 plays there, with or without a loop, whatever ``beat``
+     *  is relative to the loop length. A ``beat`` the clock has already passed
+     *  starts the clip at once, in phase with that origin; the events it missed
+     *  are not played.
+     *
+     *  A clip that is already playing plays on until ``beat``, releases its
+     *  notes there and starts over. ``isPlaying`` turns true when the start
+     *  happens, not when it is scheduled. A new call replaces the pending
+     *  beat; ``play``, ``stop`` and ``cancelPlayAt`` drop it. A ``beat`` that
+     *  is not finite is ignored. Control thread only. */
+    clip& playAt(double beat);
+
+    /** @brief Drop a pending ``playAt``. No effect once the start happened. */
+    clip& cancelPlayAt();
+
+    /** @brief Stop playback at once; emits note-offs for everything currently
+     *         sounding. Also drops a pending ``playAt`` or ``stopAt``. */
     clip& stop();
+
+    /** @brief Stop playback when the clock reaches ``beat`` (issue #1428): no
+     *         note starts at or after ``beat``, and notes still sounding are
+     *         released there. A ``beat`` already passed stops at once.
+     *
+     *  A pending ``playAt`` on the same or a later beat stays and starts the
+     *  clip again. On one clock, a clip with ``stopAt(b)`` hands over to one
+     *  with ``playAt(b)``: the first clip's note-offs reach a shared synth or
+     *  MIDI port before the second clip's note-ons. A new call replaces the
+     *  pending beat; ``stop`` and ``cancelStopAt`` drop it, ``play`` does not.
+     *  A ``beat`` that is not finite is ignored. Control thread only. */
+    clip& stopAt(double beat);
+
+    /** @brief Drop a pending ``stopAt``. No effect once the stop happened. */
+    clip& cancelStopAt();
 
     /** @brief Whether the clip is currently playing. */
     bool isPlaying() const;

@@ -80,6 +80,39 @@ TEST_SUITE("clip") {
     pump(1, 0.01f); // let the audio side retire the clock
   }
 
+  TEST_CASE("c-api clip: play_at and stop_at run between two clock beats (#1428)") {
+    YseSystem* sys = yse_system_get();
+    REQUIRE(yse_system_create_clock(sys, "capi.clip.at", 60.f) == YSE_OK);
+    YseClip* c = yse_clip_create();
+    REQUIRE(c != nullptr);
+    REQUIRE(yse_clip_bind(c, "capi.clip.at") == YSE_OK);
+
+    yse_clip_play_at(c, 1.0);
+    yse_clip_stop_at(c, 2.0);
+    pump(3); // -> beat 0.75
+    CHECK(yse_clip_is_playing(c) == 0);
+    pump(1); // -> beat 1
+    CHECK(yse_clip_is_playing(c) == 1);
+    pump(4); // -> beat 2
+    CHECK(yse_clip_is_playing(c) == 0);
+
+    yse_clip_play_at(c, 3.0);
+    yse_clip_cancel_play_at(c);
+    pump(8); // -> beat 4
+    CHECK(yse_clip_is_playing(c) == 0);
+
+    yse_clip_play(c);
+    yse_clip_stop_at(c, 5.0);
+    pump(1);
+    yse_clip_cancel_stop_at(c);
+    pump(8);
+    CHECK(yse_clip_is_playing(c) == 1);
+
+    yse_clip_destroy(c);
+    yse_system_destroy_clock(sys, "capi.clip.at");
+    pump(1, 0.01f);
+  }
+
   TEST_CASE("c-api clip: bind rejects an unknown clock and NULL arguments") {
     YseSystem* sys = yse_system_get();
     REQUIRE(yse_system_create_clock(sys, "capi.clip.bind", 120.f) == YSE_OK);
@@ -150,6 +183,10 @@ TEST_SUITE("clip") {
     yse_clip_disconnect_midi_out(nullptr, nullptr);
     yse_clip_play(nullptr);
     yse_clip_stop(nullptr);
+    yse_clip_play_at(nullptr, 1.0);
+    yse_clip_cancel_play_at(nullptr);
+    yse_clip_stop_at(nullptr, 1.0);
+    yse_clip_cancel_stop_at(nullptr);
     CHECK(yse_clip_is_playing(nullptr) == 0);
   }
 

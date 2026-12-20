@@ -52,12 +52,43 @@ exactly the events whose crossings fall inside it — events are *evaluated per 
 scheduled ahead in absolute time, so tempo changes on the clock bend the clip immediately with no
 rescheduling. `startBeat` is taken modulo the loop length, so events repeat every loop.
 
+**Origin rule** (issue [#1428](https://github.com/yvanvds/yse-soundengine/issues/1428)). Event times
+and loop passes count from the transport's *origin* on the clock. `play()` sets it to the clock's
+beat 0: clips with the same loop length are in phase however far apart they start, and a clip without
+a loop plays nothing on a clock already past its events. `playAt(beat)` sets it to `beat`, whatever
+that is relative to the loop length, and nothing plays before it. An event exactly on the origin
+fires: the window is closed at that end in the block that holds the start. A `beat` the clock has
+already passed starts at once, in phase, without the missed events. A clip that is playing plays on
+until `beat`, releases its notes and starts over.
+
+**Scheduled stop.** `stopAt(beat)` closes the window just before `beat`, fires what the block still
+holds before it, and releases everything sounding. Due starts and stops run in beat order, and a stop
+goes before a start on the same beat, so `stopAt(b)` with `playAt(b)` on one clip restarts it.
+`cancelPlayAt` / `cancelStopAt` drop a pending one; `stop()` drops both; `play()` replaces a pending
+start only. While the clock is paused or runs backwards a pending start waits, but a stop whose beat
+has been reached still acts. Beats are compared against the window, never turned into times, so tempo
+changes and pauses before the target need no handling.
+
+**Commands** travel through one queue per transport, applied in call order at the top of the next
+block. Separate atomics could not tell `stop()` followed by `playAt(b)` from the reverse. The
+transport follows its clock's window while it is stopped too, so a start can fall anywhere inside the
+block that picks the command up; on a clock it has not read before it takes the window from
+`domainClock::blockStartBeat()`, which is what makes `playAt(0)` on a fresh clock sound.
+
+**Handover.** `CLIP::Manager().update()` advances the transports in two passes: `advanceReleases()`
+for all of them (commands, starts and stops, note-offs), then `advanceNotes()` (note-ons). A clip
+stopping on a beat therefore releases a pitch before another clip starting there plays it, on a
+shared synth and on MIDI out (whose sender queue is first in, first out), in any transport order. The
+exception is a clip's last note-ons in the block where it ends: they go out in the first pass, ahead
+of the note-offs that end them.
+
 The event list is **replaceable while playing**: `setEvents` publishes a new immutable list that the
 audio thread swaps in at the next block boundary through an atomic single-slot handoff plus a
 lock-free `retired` queue the control thread reclaims — no allocation, lock, or free on the audio
 thread. **Sounding-note bookkeeping survives the swap**: each note-on records its own absolute
 off-beat in a bounded audio-thread-owned set, so a note that vanished from the new list still gets
-its note-off on time. `play` / `stop` / `isPlaying`; `stop` releases everything sounding. Multiple
+its note-off on time. `play` / `playAt` / `stop` / `stopAt` / `isPlaying`; a stop releases everything sounding, and
+`isPlaying` follows a scheduled start or stop when it happens. Multiple
 clips run concurrently, each on its own clock.
 
 Output targets two sinks behind the same templated seam (the firing core is templated over the sink

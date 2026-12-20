@@ -339,35 +339,11 @@ void YSE::CLIP::transport::retire() {
   primeMidi(sink.midi, midiPorts, nextDueNs);
 #endif
   releaseAll(sink);
-  started = false;
+  running = false;
   intent.store(SS_STOPPED, std::memory_order_release);
 }
 
-void YSE::CLIP::transport::advance() {
-  clipSink<synthFanout> sink{};
-  sink.synths.synths = &synths;
-#if YSE_ENABLE_MIDI_DEVICE
-  const midiFanoutScope fanout(midiFanoutBusy);
-  // Absolute send deadline shared by every event this block fires.
-  const bool anyMidi = primeMidi(sink.midi, midiPorts, nextDueNs);
-#endif
-
-  switch (intent.load(std::memory_order_acquire)) {
-  case SS_WANTSTOPLAY:
-    started = false; // reseed the beat window on the first playing block
-    intent.store(SS_PLAYING, std::memory_order_release);
-    break;
-  case SS_PLAYING:
-    break;
-  case SS_WANTSTOSTOP:
-    releaseAll(sink);
-    started = false;
-    intent.store(SS_STOPPED, std::memory_order_release);
-    return;
-  default: // SS_STOPPED / paused — idle
-    return;
-  }
-
+void YSE::CLIP::transport::openBlock() {
   // Adopt a pending event list at this block boundary. Push the displaced
   // buffer to `retired` for the control thread to delete — never free here.
   const EventList* pending = incoming.exchange(nullptr, std::memory_order_acquire);
@@ -376,34 +352,56 @@ void YSE::CLIP::transport::advance() {
     current = pending;
   }
 
-  if (clock == nullptr) return;
-
-  const double curBeat = clock->beatPosition();
-  if (!started) {
-    lastBeat = curBeat;
-    started = true;
-    return; // no firing on the seeding block
+  const CLOCK::domainClock* const c = clock;
+  windowOpen = c != nullptr;
+  if (windowOpen) {
+    // The window is followed while the clip is stopped too, so a start can fall
+    // anywhere inside the block that picks it up. On a clock this transport has
+    // not read before, the window is the clock's own last block.
+    window.from = c == windowClock ? window.to : c->blockStartBeat();
+    window.to = c->beatPosition();
   }
-  if (curBeat <= lastBeat) {
-    // Clock paused (tempo 0) or running backwards: resync without firing.
-    lastBeat = curBeat;
-    return;
-  }
+  windowClock = c;
+}
 
-  evaluateWindow(sink, lastBeat, curBeat);
+void YSE::CLIP::transport::advanceReleases() {
+  clipSink<synthFanout> sink{};
+  sink.synths.synths = &synths;
+#if YSE_ENABLE_MIDI_DEVICE
+  const midiFanoutScope fanout(midiFanoutBusy);
+  // Absolute send deadline shared by every event this block fires.
+  blockHasMidi = primeMidi(sink.midi, midiPorts, nextDueNs);
+  blockDueNs = sink.midi.dueNs;
+#endif
+
+  openBlock();
+  releasePass(sink);
+}
+
+void YSE::CLIP::transport::advanceNotes() {
+  if (!firing) return;
+
+  clipSink<synthFanout> sink{};
+  sink.synths.synths = &synths;
+#if YSE_ENABLE_MIDI_DEVICE
+  const midiFanoutScope fanout(midiFanoutBusy);
+  sink.midi.ports = &midiPorts;
+  sink.midi.sender = &YSE::MIDI::OutSender();
+  sink.midi.dueNs = blockDueNs;
+#endif
+
+  startPass(sink);
 
 #if YSE_ENABLE_MIDI_DEVICE
-  if (anyMidi) {
+  if (blockHasMidi) {
     // Pace the next block's deadline one block ahead. Block duration derives
     // from the beat window at the clock's current tempo (a ramping tempo makes
     // this approximate — well within the block-accurate contract).
-    const double tempo = clock->currentTempo();
+    const double tempo = windowClock->currentTempo();
     if (tempo > 0.0) {
       nextDueNs =
-          sink.midi.dueNs + static_cast<std::int64_t>((curBeat - lastBeat) * 60.0e9 / tempo);
+          blockDueNs + static_cast<std::int64_t>((window.to - window.from) * 60.0e9 / tempo);
     }
   }
 #endif
-
-  lastBeat = curBeat;
 }

@@ -16,6 +16,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <mutex>
 #include <string>
 #include <vector>
 
@@ -83,9 +84,24 @@ namespace YSE {
 
       void play() {
         intent.store(SS_WANTSTOPLAY, std::memory_order_release);
+        post(commandType::PLAY);
       }
       void stop() {
         intent.store(SS_WANTSTOSTOP, std::memory_order_release);
+        post(commandType::STOP);
+      }
+      // Scheduled start and stop (issue #1428); see YSE::clip for the rules.
+      void playAt(double beat) {
+        if (std::isfinite(beat)) post(commandType::PLAY_AT, beat);
+      }
+      void stopAt(double beat) {
+        if (std::isfinite(beat)) post(commandType::STOP_AT, beat);
+      }
+      void cancelPlayAt() {
+        post(commandType::CANCEL_PLAY_AT);
+      }
+      void cancelStopAt() {
+        post(commandType::CANCEL_STOP_AT);
       }
       bool isPlaying() const {
         const SOUND_STATUS s = intent.load(std::memory_order_acquire);
@@ -95,8 +111,22 @@ namespace YSE {
       // ---- audio thread ----------------------------------------------------
 
       /** Advance one audio block: read the clock's beat window and fire the
-          events (and note-offs) that fall inside it. */
-      void advance();
+          events (and note-offs) that fall inside it. The two halves below, for
+          a transport that shares its targets with no other. */
+      void advance() {
+        advanceReleases();
+        advanceNotes();
+      }
+
+      /** First half of a block: act on the commands, starts and stops that are
+          due and send the note-offs. The manager runs it for every transport
+          before any advanceNotes(), so a clip that stops on a beat releases its
+          notes ahead of the note-ons of a clip that starts there, whatever
+          order the transports are in (issue #1428). */
+      void advanceReleases();
+
+      /** Second half: send the note-ons of a transport that plays on. */
+      void advanceNotes();
 
       /** Last block of an orphaned transport (interface destroyed, issue #975):
           release every note still sounding, as a processed stop() does.
@@ -131,40 +161,51 @@ namespace YSE {
           ``sink`` must expose the YSE::synth note API (noteOn / noteOff /
           pitchWheel) — the real audio path passes a synth fan-out; tests pass a
           recording sink. Pure function of the audio-thread-owned state; no
-          allocation, no locking. */
+          allocation, no locking. The block path below runs the same two steps
+          apart, with the scheduled starts and stops in between. */
       template <class Sink> void evaluateWindow(Sink& sink, double from, double to) {
-        const double loop = loopBeats.load(std::memory_order_relaxed);
+        releaseDue(sink, to);
+        fireRange(sink, {from, false}, {to, true});
+      }
 
-        // 1) Release notes whose scheduled off-beat has passed. Driven by each
-        //    note's own recorded off-beat, so a note dropped from a swapped-in
-        //    list is still released on time.
-        for (auto& n : sounding) {
-          if (n.active && n.offBeat <= to) {
-            sink.noteOff(n.channel, n.pitch, 0.f);
-            n.active = false;
+      /** Read the bound clock's beat window for this block and adopt a pending
+          event list. First step of a block; releasePass and startPass follow. */
+      void openBlock();
+
+      /** Apply the queued commands, then walk the block's beat window: send the
+          note-offs that are due and act on a scheduled start or stop inside it
+          (issue #1428). Playback that ends in this block fires its last
+          note-ons here as well, because they have to go out before the
+          note-offs that end it. */
+      template <class Sink> void releasePass(Sink& sink) {
+        firing = false;
+        bool seeding = false; // play() in this block: firing starts with the next
+        command c;
+        while (commands.try_pop(c))
+          apply(sink, c, seeding);
+
+        if (windowOpen) {
+          if (window.to > window.from) {
+            walkWindow(sink, seeding);
+          } else if (stopPending && stopBeat <= window.to) {
+            // Clock paused (tempo 0) or running backwards: nothing new fires and
+            // a start keeps waiting, but a stop whose beat has been reached must
+            // not leave its notes hanging until the clock moves on.
+            if (startPending && startBeat < stopBeat) startPending = false;
+            stopPending = false;
+            if (running) releaseAll(sink);
+            running = false;
           }
         }
+        publishRunning();
+      }
 
-        // 2) Fire note-ons for every event occurrence in (from, to].
-        if (current == nullptr) return;
-        for (const clipEvent& e : *current) {
-          if (loop > 0.0) {
-            double s0 = std::fmod(e.startBeat, loop);
-            if (s0 < 0.0) s0 += loop;
-            // First occurrence strictly greater than `from`.
-            double k = std::floor((from - s0) / loop) + 1.0;
-            for (int guard = 0; guard < kMaxOccurrencesPerBlock; ++guard) {
-              const double occ = s0 + k * loop;
-              if (occ > to) break;
-              fireNoteOn(sink, e, occ + e.durationBeats);
-              k += 1.0;
-            }
-          } else {
-            // No looping: fire once when its absolute start falls in the window.
-            if (e.startBeat > from && e.startBeat <= to)
-              fireNoteOn(sink, e, e.startBeat + e.durationBeats);
-          }
-        }
+      /** Fire the note-ons of a transport that is still playing at the end of
+          the block. Last step of a block. */
+      template <class Sink> void startPass(Sink& sink) {
+        if (!firing) return;
+        firing = false;
+        fireRange(sink, fireFrom, {window.to, true});
       }
 
       /** Release every sounding note (stop / teardown). */
@@ -187,6 +228,158 @@ namespace YSE {
       }
 
     private:
+      // One end of a beat range, and whether the beat itself belongs to it.
+      struct beatEdge {
+        double beat = 0.0;
+        bool inclusive = false;
+      };
+      struct beatWindow {
+        double from = 0.0; // exclusive
+        double to = 0.0; // inclusive
+      };
+
+      enum class commandType { PLAY, STOP, PLAY_AT, STOP_AT, CANCEL_PLAY_AT, CANCEL_STOP_AT };
+      struct command {
+        commandType type = commandType::STOP;
+        double beat = 0.0;
+      };
+
+      void post(commandType type, double beat = 0.0) {
+        std::scoped_lock lk(commandMutex);
+        commands.push({type, beat});
+      }
+
+      // Release notes whose scheduled off-beat has passed. Driven by each note's
+      // own recorded off-beat, so a note dropped from a swapped-in list is still
+      // released on time.
+      template <class Sink> void releaseDue(Sink& sink, double to) {
+        for (auto& n : sounding) {
+          if (n.active && n.offBeat <= to) {
+            sink.noteOff(n.channel, n.pitch, 0.f);
+            n.active = false;
+          }
+        }
+      }
+
+      // Fire note-ons for every event occurrence between two clock beats. Event
+      // times count from `origin`. A clip started with playAt has no
+      // occurrences before its origin, also when the clock is run back past it.
+      template <class Sink> void fireRange(Sink& sink, beatEdge from, beatEdge to) {
+        if (current == nullptr) return;
+        if (anchored && origin > from.beat) from = {origin, true};
+        const auto started = [&](double b) {
+          return from.inclusive ? b >= from.beat : b > from.beat;
+        };
+        const auto ended = [&](double b) { return to.inclusive ? b > to.beat : b >= to.beat; };
+
+        const double loop = loopBeats.load(std::memory_order_relaxed);
+        for (const clipEvent& e : *current) {
+          if (loop > 0.0) {
+            double s0 = std::fmod(e.startBeat, loop);
+            if (s0 < 0.0) s0 += loop;
+            const double first = origin + s0;
+            // The last occurrence at or before `from`, give or take one when the
+            // division rounds; step on to the first one in range.
+            double k = std::floor((from.beat - first) / loop);
+            for (int step = 0; step < 2 && !started(first + k * loop); ++step)
+              k += 1.0;
+            for (int guard = 0; guard < kMaxOccurrencesPerBlock; ++guard) {
+              const double occ = first + k * loop;
+              if (ended(occ)) break;
+              fireNoteOn(sink, e, occ + e.durationBeats);
+              k += 1.0;
+            }
+          } else {
+            // No looping: fire once when its start falls in the range.
+            const double start = origin + e.startBeat;
+            if (started(start) && !ended(start)) fireNoteOn(sink, e, start + e.durationBeats);
+          }
+        }
+      }
+
+      template <class Sink> void apply(Sink& sink, const command& c, bool& seeding) {
+        switch (c.type) {
+        case commandType::PLAY:
+          running = true;
+          anchored = false;
+          origin = 0.0;
+          startPending = false;
+          seeding = true;
+          settle(SS_WANTSTOPLAY, SS_PLAYING);
+          break;
+        case commandType::STOP:
+          releaseAll(sink);
+          running = false;
+          startPending = false;
+          stopPending = false;
+          settle(SS_WANTSTOSTOP, SS_STOPPED);
+          break;
+        case commandType::PLAY_AT:
+          startBeat = c.beat;
+          startPending = true;
+          break;
+        case commandType::STOP_AT:
+          stopBeat = c.beat;
+          stopPending = true;
+          break;
+        case commandType::CANCEL_PLAY_AT:
+          startPending = false;
+          break;
+        case commandType::CANCEL_STOP_AT:
+          stopPending = false;
+          break;
+        }
+      }
+
+      // Act on the starts and stops due in this block, in beat order. A stop and
+      // a start on the same beat restart the clip, so the stop goes first.
+      template <class Sink> void walkWindow(Sink& sink, bool seeding) {
+        if (running) releaseDue(sink, window.to);
+        fireFrom = {seeding ? window.to : window.from, false};
+        for (;;) {
+          const bool stopDue = stopPending && stopBeat <= window.to;
+          const bool startDue = startPending && startBeat <= window.to;
+          if (stopDue && (!startDue || stopBeat <= startBeat)) {
+            stopPending = false;
+            endRun(sink, stopBeat);
+          } else if (startDue) {
+            startPending = false;
+            endRun(sink, startBeat); // a clip that plays already starts over here
+            running = true;
+            anchored = true;
+            origin = startBeat;
+            // A start at or after the window's first beat plays its own beat 0;
+            // one further back joins in phase, without the events it missed.
+            fireFrom = {window.from, startBeat >= window.from};
+          } else {
+            break;
+          }
+        }
+        firing = running;
+      }
+
+      // End the current run at `beat`: fire what this block still holds before
+      // it, then release everything.
+      template <class Sink> void endRun(Sink& sink, double beat) {
+        if (!running) return;
+        fireRange(sink, fireFrom, {beat, false});
+        releaseAll(sink);
+        running = false;
+      }
+
+      // Move `intent` on from `from`, unless the control thread has asked for
+      // something else in the meantime: its command is still in the queue then.
+      void settle(SOUND_STATUS from, SOUND_STATUS to) {
+        intent.compare_exchange_strong(from, to, std::memory_order_acq_rel);
+      }
+      // Show a scheduled start or stop that took effect in isPlaying().
+      void publishRunning() {
+        if (running)
+          settle(SS_STOPPED, SS_PLAYING);
+        else
+          settle(SS_PLAYING, SS_STOPPED);
+      }
+
       struct soundingNote {
         bool active = false;
         int channel = 0;
@@ -247,10 +440,34 @@ namespace YSE {
       // binds — rebinding the same clock adds nothing. Control thread only.
       std::vector<std::shared_ptr<CLOCK::domainClock>> boundClocks;
 
-      // Play intent (control -> audio), same handshake as MIDI::fileImpl.
+      // What isPlaying() reports. The control thread stores the WANTS* values,
+      // the audio thread settles them; what to do travels through `commands`.
       std::atomic<SOUND_STATUS> intent;
-      bool started = false; // audio-thread: has playback been seeded this run?
-      double lastBeat = 0.0; // audio-thread: window start (previous block end)
+
+      // Transport commands (control -> audio), applied in the order they were
+      // given at the top of the next block (issue #1428). A queue rather than
+      // one atomic per setting, because a start and a stop only mean something
+      // in order: stop() cancels the playAt before it and not the one after.
+      // The mutex serialises the producers only, the audio thread never takes
+      // it; pushing may allocate, which is fine on a control thread.
+      lfQueue<command> commands;
+      std::mutex commandMutex;
+
+      // ---- audio-thread playback state ---------------------------------------
+      bool running = false; // between a start and a stop
+      bool anchored = false; // started by playAt, so nothing lies before `origin`
+      double origin = 0.0; // clock beat the event times count from
+      bool startPending = false;
+      double startBeat = 0.0;
+      bool stopPending = false;
+      double stopBeat = 0.0;
+
+      // This block's window on the clock, set by openBlock().
+      const CLOCK::domainClock* windowClock = nullptr; // clock `window` was read from
+      bool windowOpen = false; // a clock is bound
+      beatWindow window;
+      bool firing = false; // startPass has note-ons to look for ...
+      beatEdge fireFrom; // ... from here to the end of the window
 
       std::atomic<double> loopBeats;
 
@@ -305,6 +522,9 @@ namespace YSE {
       // one large callback, or a burst of catch-up callbacks, do not bunch
       // messages on the wire.
       std::int64_t nextDueNs = 0;
+      // This block's deadline, carried from advanceReleases() to advanceNotes().
+      std::int64_t blockDueNs = 0;
+      bool blockHasMidi = false;
 #endif
     };
 

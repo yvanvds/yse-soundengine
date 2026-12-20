@@ -17,6 +17,7 @@
 #include <doctest/doctest.h>
 #include <atomic>
 #include <cstddef>
+#include <limits>
 #include <memory>
 #include <string>
 #include <vector>
@@ -28,6 +29,7 @@
 #include "clock/clockManager.h"
 #include "internal/global.h"
 #include "internal/threadPool.h"
+#include "support/alloc_probe.hpp"
 #include "support/inflight_delete.hpp"
 #include "support/timer_pacing.hpp"
 
@@ -145,6 +147,61 @@ namespace {
       YSE::CLOCK::Manager().destroyClock(FillerName(i));
     YSE::CLOCK::Manager().update(0.01f);
   }
+
+  // A transport on its own clock, driven block by block into a recording sink
+  // (issue #1428). At 60 BPM a block of 0.25 s is exactly 0.25 beats, so block
+  // ends and event beats compare exactly. Every note is kept with the clock
+  // beat at the end of the block it was fired in.
+  struct ScheduleRig {
+    struct Note {
+      bool on;
+      int pitch;
+      double blockEnd;
+      bool operator==(const Note& o) const {
+        return on == o.on && pitch == o.pitch && blockEnd == o.blockEnd;
+      }
+    };
+    std::string name;
+    YSE::CLIP::transport t{nullptr};
+    std::vector<Note> notes;
+
+    explicit ScheduleRig(const std::string& clockName, double startAt = 0.0) : name(clockName) {
+      REQUIRE(YSE::CLOCK::Manager().createClock(name, 60.f));
+      REQUIRE(t.bind(name));
+      runTo(startAt);
+    }
+    ~ScheduleRig() {
+      YSE::CLOCK::Manager().destroyClock(name);
+      YSE::CLOCK::Manager().update(0.01f);
+    }
+    ScheduleRig(const ScheduleRig&) = delete;
+    ScheduleRig& operator=(const ScheduleRig&) = delete;
+    ScheduleRig(ScheduleRig&&) = delete;
+    ScheduleRig& operator=(ScheduleRig&&) = delete;
+
+    double beat() const {
+      return YSE::CLOCK::Manager().beatPosition(name);
+    }
+    void block(float seconds = 0.25f) {
+      YSE::CLOCK::Manager().update(seconds);
+      RecordingSink s;
+      t.openBlock();
+      t.releasePass(s);
+      t.startPass(s);
+      for (const auto& c : s.calls)
+        notes.push_back({c.kind == RecordingSink::NoteOn, c.pitch, beat()});
+    }
+    void runTo(double target) {
+      while (beat() < target)
+        block();
+    }
+    std::vector<double> onsOf(int pitch) const {
+      std::vector<double> at;
+      for (const auto& n : notes)
+        if (n.on && n.pitch == pitch) at.push_back(n.blockEnd);
+      return at;
+    }
+  };
 
 } // namespace
 
@@ -290,6 +347,269 @@ TEST_SUITE("clip") {
     t.evaluateWindow(s, 0.5, 1.5);
     CHECK(s.count(RecordingSink::PitchWheel) == 0);
     CHECK(s.count(RecordingSink::NoteOn) == 1);
+  }
+
+  // ─── scheduled start and stop (issue #1428) ───────────────────────────────
+
+  using Beats = std::vector<double>;
+  using Notes = std::vector<ScheduleRig::Note>;
+
+  TEST_CASE("clip: playAt anchors the loop to a beat that is no multiple of it (#1428)") {
+    ScheduleRig r("clip.at.loop", 5.0);
+    r.t.setLoopForTest(4.0);
+    r.t.setEvents({ev(0.0, 0.5, 1, 60), ev(1.0, 0.5, 1, 64)});
+    r.t.playAt(6.5);
+    r.runTo(6.25);
+    CHECK(r.notes.empty());
+    CHECK_FALSE(r.t.isPlaying()); // scheduled, not started
+    r.runTo(15.0);
+    CHECK(r.t.isPlaying());
+    CHECK(r.onsOf(60) == Beats{6.5, 10.5, 14.5});
+    CHECK(r.onsOf(64) == Beats{7.5, 11.5});
+  }
+
+  TEST_CASE("clip: playAt plays a clip without a loop on an advanced clock (#1428)") {
+    ScheduleRig r("clip.at.once", 100.0);
+    r.t.setLoopForTest(0.0);
+    r.t.setEvents({ev(0.0, 0.5, 1, 60), ev(2.0, 0.5, 1, 64)});
+    r.t.playAt(101.0);
+    r.runTo(110.0);
+    CHECK(r.notes ==
+          Notes{{true, 60, 101.0}, {false, 60, 101.5}, {true, 64, 103.0}, {false, 64, 103.5}});
+  }
+
+  TEST_CASE("clip: an event at the origin fires wherever the start falls in a block (#1428)") {
+    for (const double offset : {0.0, 0.1, 0.25}) { // block start, inside, block end
+      CAPTURE(offset);
+      ScheduleRig r("clip.at.origin", 2.0);
+      r.t.setLoopForTest(0.3); // rounds in every pass
+      r.t.setEvents({ev(0.0, 0.05, 1, 60)});
+      r.t.playAt(2.0 + offset);
+      r.block();
+      CHECK(r.onsOf(60) == Beats{2.25});
+      // Passes at offset + 0.3 k up to 5 beats on, each fired once.
+      r.runTo(7.0);
+      int passes = 0;
+      while (offset + passes * 0.3 <= 5.0)
+        ++passes;
+      CHECK(r.onsOf(60).size() == static_cast<std::size_t>(passes));
+    }
+  }
+
+  TEST_CASE("clip: playAt(0) catches beat 0 of a clock that has not run yet (#1428)") {
+    ScheduleRig r("clip.at.zero");
+    r.t.setEvents({ev(0.0, 0.5, 1, 60)});
+    r.t.playAt(0.0);
+    r.block(); // the transport's and the clock's first block: beats 0 to 0.25
+    CHECK(r.onsOf(60) == Beats{0.25});
+  }
+
+  TEST_CASE("clip: playAt on a past beat joins in phase without the missed events (#1428)") {
+    ScheduleRig r("clip.at.past", 10.0);
+    r.t.setLoopForTest(4.0);
+    r.t.setEvents({ev(0.0, 0.5, 1, 60), ev(1.0, 0.5, 1, 64), ev(3.0, 0.5, 1, 67)});
+    r.t.playAt(8.5); // 1.5 beats in: 60 and 64 are gone, 67 is at 11.5
+    r.block();
+    CHECK(r.t.isPlaying());
+    CHECK(r.notes.empty());
+    r.runTo(13.5);
+    CHECK(r.onsOf(67) == Beats{11.5});
+    CHECK(r.onsOf(60) == Beats{12.5});
+    CHECK(r.onsOf(64) == Beats{13.5});
+  }
+
+  TEST_CASE("clip: stopAt inside a block ends the clip on that beat (#1428)") {
+    ScheduleRig r("clip.at.stop");
+    r.t.setLoopForTest(0.0);
+    // The block that ends at 2.25 holds 62 (before the stop), 64 (on it) and 65.
+    r.t.setEvents({ev(1.0, 50.0, 1, 60), ev(2.05, 50.0, 1, 62), ev(2.125, 50.0, 1, 64),
+                   ev(2.2, 50.0, 1, 65)});
+    r.t.playAt(0.0);
+    r.t.stopAt(2.125);
+    r.runTo(2.0);
+    CHECK(r.t.isPlaying());
+    CHECK(r.notes == Notes{{true, 60, 1.0}});
+    r.runTo(4.0);
+    CHECK_FALSE(r.t.isPlaying());
+    REQUIRE(r.notes.size() == 4);
+    CHECK(r.notes[1] == ScheduleRig::Note{true, 62, 2.25});
+    CHECK_FALSE(r.notes[2].on);
+    CHECK_FALSE(r.notes[3].on);
+    CHECK(r.notes[3].blockEnd == 2.25);
+  }
+
+  TEST_CASE("clip: stopAt on a block boundary or a past beat (#1428)") {
+    ScheduleRig r("clip.at.stop.edge");
+    r.t.setLoopForTest(1.0);
+    r.t.setEvents({ev(0.0, 50.0, 1, 60)});
+    r.t.playAt(0.0);
+    r.t.stopAt(1.0); // the next pass starts on the same beat, and must not
+    r.runTo(2.0);
+    CHECK(r.notes == Notes{{true, 60, 0.25}, {false, 60, 1.0}});
+
+    r.notes.clear();
+    r.t.playAt(3.0);
+    r.runTo(3.25);
+    r.t.stopAt(2.0);
+    r.block();
+    CHECK(r.notes == Notes{{true, 60, 3.0}, {false, 60, 3.5}});
+    CHECK_FALSE(r.t.isPlaying());
+  }
+
+  TEST_CASE("clip: a pending start or stop can be cancelled (#1428)") {
+    ScheduleRig r("clip.at.cancel");
+    r.t.setLoopForTest(1.0);
+    r.t.setEvents({ev(0.0, 0.5, 1, 60)});
+
+    r.t.playAt(2.0);
+    r.runTo(1.0);
+    r.t.cancelPlayAt();
+    r.runTo(3.0);
+    CHECK(r.notes.empty());
+
+    r.t.playAt(4.0);
+    r.block();
+    r.t.stop(); // a plain stop cancels it too ...
+    r.t.playAt(5.0); // ... but not the start that comes after it
+    r.runTo(5.0);
+    CHECK(r.onsOf(60) == Beats{5.0});
+
+    r.t.stopAt(6.0);
+    r.block();
+    r.t.cancelStopAt();
+    r.runTo(7.0);
+    CHECK(r.onsOf(60) == Beats{5.0, 6.0, 7.0});
+
+    // Nothing survives a stop: the next play() runs on past the old stop beat.
+    r.t.stopAt(8.5);
+    r.t.stop();
+    r.t.play();
+    r.runTo(10.0);
+    CHECK(r.t.isPlaying());
+
+    // A beat that is no number is ignored.
+    r.t.stopAt(std::numeric_limits<double>::quiet_NaN());
+    r.t.playAt(-std::numeric_limits<double>::infinity());
+    r.notes.clear();
+    r.runTo(12.0);
+    CHECK(r.onsOf(60) == Beats{11.0, 12.0});
+  }
+
+  TEST_CASE("clip: a scheduled start and stop follow tempo changes and a pause (#1428)") {
+    auto& clocks = YSE::CLOCK::Manager();
+    ScheduleRig r("clip.at.tempo");
+    r.t.setLoopForTest(0.0);
+    r.t.setEvents({ev(0.0, 50.0, 1, 60)});
+    r.t.playAt(2.0);
+    r.t.stopAt(4.0);
+    r.runTo(1.0);
+
+    clocks.setTempo(r.name, 0.f, 0.f);
+    for (int i = 0; i < 20; ++i)
+      r.block();
+    CHECK(r.beat() == 1.0);
+    CHECK(r.notes.empty());
+
+    clocks.setTempo(r.name, 120.f, 0.f); // half a beat a block
+    r.runTo(3.0);
+    CHECK(r.notes == Notes{{true, 60, 2.0}});
+
+    clocks.setTempo(r.name, 0.f, 0.f);
+    for (int i = 0; i < 20; ++i)
+      r.block();
+    CHECK(r.notes.size() == 1);
+    CHECK(r.t.isPlaying());
+
+    clocks.setTempo(r.name, 30.f, 0.f);
+    r.runTo(5.0);
+    CHECK(r.notes == Notes{{true, 60, 2.0}, {false, 60, 4.0}});
+  }
+
+  TEST_CASE("clip: on a paused clock a start on its beat waits, a reached stop acts (#1428)") {
+    auto& clocks = YSE::CLOCK::Manager();
+    ScheduleRig r("clip.at.paused", 2.0);
+    r.t.setLoopForTest(0.0);
+    r.t.setEvents({ev(0.0, 50.0, 1, 60)});
+    clocks.setTempo(r.name, 0.f, 0.f);
+    r.t.playAt(2.0);
+    r.block();
+    r.block();
+    CHECK(r.notes.empty());
+    CHECK_FALSE(r.t.isPlaying());
+    clocks.setTempo(r.name, 60.f, 0.f);
+    r.block();
+    CHECK(r.notes == Notes{{true, 60, 2.25}});
+
+    clocks.setTempo(r.name, 0.f, 0.f);
+    r.t.stopAt(2.0);
+    r.block();
+    CHECK(r.notes == Notes{{true, 60, 2.25}, {false, 60, 2.25}});
+    CHECK_FALSE(r.t.isPlaying());
+  }
+
+  TEST_CASE("clip: a playing clip starts over on a scheduled beat (#1428)") {
+    // Once with playAt alone, and with a stopAt on the same beat in both orders.
+    for (const int variant : {0, 1, 2}) {
+      CAPTURE(variant);
+      ScheduleRig r("clip.at.restart");
+      r.t.setLoopForTest(4.0);
+      r.t.setEvents({ev(0.0, 4.0, 1, 60)});
+      r.t.playAt(0.5);
+      r.runTo(1.0);
+      if (variant == 1) r.t.stopAt(3.0);
+      r.t.playAt(3.0);
+      if (variant == 2) r.t.stopAt(3.0);
+      r.runTo(7.0);
+      CHECK(r.t.isPlaying());
+      CHECK(r.notes == Notes{{true, 60, 0.5},
+                             {false, 60, 3.0},
+                             {true, 60, 3.0},
+                             {false, 60, 7.0},
+                             {true, 60, 7.0}});
+    }
+  }
+
+  TEST_CASE("clip: play() keeps counting from the clock's beat 0 (#1428)") {
+    ScheduleRig r("clip.at.plain", 5.0);
+    r.t.setLoopForTest(4.0);
+    r.t.setEvents({ev(0.0, 0.5, 1, 60)});
+    r.t.playAt(6.0);
+    r.runTo(7.0);
+    r.t.play(); // drops the origin at 6
+    r.runTo(13.0);
+    CHECK(r.onsOf(60) == Beats{6.0, 8.0, 12.0});
+  }
+
+  TEST_CASE("clip: scheduled starts and stops do not allocate on the audio thread (#1428)") {
+    auto& clocks = YSE::CLOCK::Manager();
+    auto& mgr = YSE::CLIP::Manager();
+    mgr.clear();
+    REQUIRE(clocks.createClock("clip.at.alloc", 60.f));
+    clocks.update(0.25f);
+    {
+      YSE::clip c;
+      REQUIRE(c.create("clip.at.alloc"));
+      c.loopLength(1.0).setEvents({ev(0.0, 0.5, 1, 60), ev(0.5, 0.5, 1, 64)});
+      mgr.update(); // takes the new transport in
+      c.playAt(1.0).stopAt(2.5);
+      bool played = false;
+      int allocations = 0;
+      {
+        TestHelpers::ProbeScope probe;
+        for (int i = 0; i < 12; ++i) {
+          clocks.update(0.25f);
+          mgr.update();
+          played = played || c.isPlaying();
+        }
+        allocations = TestHelpers::g_alloc_count.load();
+      }
+      CHECK(allocations == 0);
+      CHECK(played);
+      CHECK_FALSE(c.isPlaying());
+    }
+    mgr.update();
+    clocks.destroyClock("clip.at.alloc");
+    clocks.update(0.01f);
   }
 
   // ─── releaseAll (stop) ───────────────────────────────────────────────────
@@ -876,6 +1196,61 @@ TEST_SUITE("clip") {
 
     clocks.destroyClock("clip.retire");
     clocks.update(0.01f);
+  }
+
+  TEST_CASE("clip: a handover on one beat releases before it plays on MIDI out (#1428)") {
+    // Two clips on one port with the same pitch, one stopping where the other
+    // starts. The manager hands transports to the audio thread in reverse order
+    // of creation; both orders must put the note-off on the wire first.
+    auto& mgr = YSE::CLIP::Manager();
+    auto& clocks = YSE::CLOCK::Manager();
+    auto& sender = YSE::MIDI::OutSender();
+    mgr.clear();
+    int dummyPort = 0;
+    auto* fakePort = reinterpret_cast<RtMidiOut*>(&dummyPort);
+    int dummyHead = 0;
+    auto* fakeHead = reinterpret_cast<YSE::clip*>(&dummyHead);
+
+    for (const bool oldFirst : {false, true}) {
+      CAPTURE(oldFirst);
+      REQUIRE(clocks.createClock("clip.handover", 60.f));
+      MidiHookRecorder rec;
+      sender.setSendHookForTest(&MidiHookRecorder::hook, &rec);
+
+      YSE::CLIP::transport* a = mgr.addImplementation(fakeHead);
+      YSE::CLIP::transport* b = mgr.addImplementation(fakeHead);
+      YSE::CLIP::transport* from = oldFirst ? a : b;
+      YSE::CLIP::transport* to = oldFirst ? b : a;
+      for (auto* t : {a, b}) {
+        REQUIRE(t->bind("clip.handover"));
+        t->connectMidiOut(fakePort);
+        t->loopLength(4.0);
+        t->setEvents({ev(0.0, 4.0, 1, 60)});
+      }
+      from->playAt(0.0);
+      from->stopAt(2.6);
+      to->playAt(2.6);
+      for (int i = 0; i < 12; ++i) { // -> beat 3
+        clocks.update(0.25f);
+        mgr.update();
+      }
+      CHECK_FALSE(from->isPlaying());
+      CHECK(to->isPlaying());
+      sender.stop(); // joins and flushes: everything handed over is recorded
+      REQUIRE(rec.count() == 3);
+      CHECK(rec.at(0).event.bytes[0] == 0x90);
+      CHECK(rec.at(1).event.bytes[0] == 0x80);
+      CHECK(rec.at(2).event.bytes[0] == 0x90);
+
+      a->removeInterface();
+      b->removeInterface();
+      mgr.update();
+      sender.stop();
+      sender.setSendHookForTest(nullptr, nullptr);
+      mgr.clear();
+      clocks.destroyClock("clip.handover");
+      clocks.update(0.01f);
+    }
   }
 
 #endif // YSE_ENABLE_MIDI_DEVICE
