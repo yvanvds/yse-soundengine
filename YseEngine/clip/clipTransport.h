@@ -154,21 +154,22 @@ namespace YSE {
       /** Last block of an orphaned transport (interface destroyed, issue #975):
           release every note still sounding, as a processed stop() does.
           Called by the manager on the audio thread just before it retires the
-          transport. Synth note-offs go to the implementations snapshotted in
-          removeInterface(), never through the synth interfaces: the caller may
-          destroy a synth right after the clip, before this block runs. The
-          synths and ports disconnected before the clip went, and not yet
-          released, get their note-offs here too (issue #1443). */
+          transport. Synth note-offs go to the implementations in `released`,
+          never through the synth interfaces: the caller may destroy a synth
+          right after the clip, before this block runs. That holds the synths
+          connected when the clip went, which removeInterface() queued (issue
+          #1447), and those disconnected before and not yet released (issue
+          #1443). */
       void retire();
 
       // ---- lifecycle (mirrors MIDI::fileImpl) ------------------------------
 
-      /** Orphan the transport (control thread, from ~clip). Snapshots the
-          connected synths' implementations for retire() first, then stops the
-          audio thread using the synth interfaces and waits for a block that
-          still may (issue #1439). The head store that follows publishes the
-          snapshot to the audio thread, which only reads it after seeing the
-          null head; the transport may be freed once that is stored. */
+      /** Orphan the transport (control thread, from ~clip). Queues the
+          connected synths in `released` for retire() first, while their
+          interfaces are alive (issue #1447), then stops the audio thread using
+          the synth interfaces and waits for a block that still may (issue
+          #1439). Last, the head store: the transport may be freed once that is
+          stored. */
       void removeInterface();
       bool hasInterface() const {
         return head.load() != nullptr;
@@ -541,15 +542,6 @@ namespace YSE {
       static constexpr std::size_t kMaxSynths = 8;
       std::array<std::atomic<SYNTH::interfaceObject*>, kMaxSynths> synths;
 
-      // The connected synths' implementations, captured by removeInterface()
-      // while the synth interfaces are still alive, for retire()'s note-offs
-      // (issue #975). A synth's implementation outlives its interface: the
-      // synth manager retires it no earlier than the callback in which it
-      // first sees the interface gone, and frees it on the slow pool later
-      // still. The clip was destroyed first, so this transport's retire()
-      // runs in that callback at the latest, while the implementation lives.
-      std::array<std::atomic<SYNTH::implementationObject*>, kMaxSynths> retireSynths;
-
       // Audio thread: the synth slots as advanceReleases() loaded them. The
       // whole of advanceReleases() plays into these, and advanceNotes() into
       // those that are still in their slot. So a synth has every note-off this
@@ -562,6 +554,11 @@ namespace YSE {
       // implementations, since the host may destroy the interfaces once
       // disconnect() returns. An entry stays while its synth is still in
       // `blockSynths`: disconnect() queues it before clearing the slot.
+      // removeInterface() queues every connected synth here too, for retire()
+      // (issue #1447). The queue's reference is what keeps each implementation
+      // alive until then: the synth manager may retire a destroyed synth's
+      // implementation, and its delete job free it, earlier in the very
+      // callback that runs retire().
       SYNTH::releaseQueue released;
 
       // Audio thread: a block queued note-offs for a let-go port since the

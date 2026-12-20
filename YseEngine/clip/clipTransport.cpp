@@ -113,21 +113,13 @@ namespace {
     impl.sendMessage(m);
   }
 
-  // retire()'s synth half (issue #975): the same note-offs, pushed straight
-  // onto the synth implementations snapshotted in removeInterface(), because
-  // the synth interfaces may already be gone. sendMessage is the same bounded
-  // lock-free push the interface's noteOff() makes. Only releaseAll() runs
-  // through this sink, so the note-on / pitch-wheel halves never fire.
-  struct synthImplFanout {
-    std::array<std::atomic<YSE::SYNTH::implementationObject*>, 8>* synths;
-
+  // retire()'s synth half: none. The synth interfaces may already be gone, so
+  // retire() releases the notes in the implementations removeInterface()
+  // queued instead (issues #975, #1447), before releaseAll() runs through this
+  // sink for the ports.
+  struct noSynthFanout {
     void noteOn(int, int, float) {}
-    void noteOff(int channel, int pitch, float velocity) {
-      for (auto& slot : *synths) {
-        YSE::SYNTH::implementationObject* s = slot.load(std::memory_order_acquire);
-        if (s != nullptr) pushNoteOff(*s, channel, pitch, velocity);
-      }
-    }
+    void noteOff(int, int, float) {}
     void pitchWheel(int, float) {}
   };
 
@@ -202,8 +194,6 @@ YSE::CLIP::transport::transport(clip* head)
   // std::atomic has no zero-initializing default constructor (pre-C++20), so the
   // synth table must be explicitly cleared before the audio thread reads it.
   for (auto& slot : synths)
-    slot.store(nullptr, std::memory_order_relaxed);
-  for (auto& slot : retireSynths)
     slot.store(nullptr, std::memory_order_relaxed);
 #if YSE_ENABLE_MIDI_DEVICE
   for (auto& slot : midiPorts)
@@ -436,12 +426,15 @@ void YSE::CLIP::transport::reclaimFlushedPorts() {
 
 void YSE::CLIP::transport::removeInterface() {
   // The synth interfaces are alive here (the documented contract: a synth
-  // outlives its connection to a clip), so reading their implementation
-  // pointers is safe. Relaxed stores: the head store below is the release that
-  // publishes them.
-  for (std::size_t i = 0; i < kMaxSynths; ++i) {
-    SYNTH::interfaceObject* s = synths[i].load(std::memory_order_acquire);
-    retireSynths[i].store(s != nullptr ? s->pimpl : nullptr, std::memory_order_relaxed);
+  // outlives its connection to a clip), so posting them is safe. The queue
+  // takes a reference on each implementation (issue #1447): the host may
+  // destroy the synth once this returns, and the synth manager may then retire
+  // and free its implementation before retire() runs, even earlier in the same
+  // callback. A block until `detached` keeps the entries, because the synths
+  // are still in their slots.
+  for (auto& slot : synths) {
+    SYNTH::interfaceObject* s = slot.load(std::memory_order_acquire);
+    if (s != nullptr) released.post(*s);
   }
   // Issue #1439: a block in progress has already seen the head, and still uses
   // the synth interfaces, which the host may destroy once this returns. From
@@ -455,8 +448,7 @@ void YSE::CLIP::transport::removeInterface() {
 }
 
 void YSE::CLIP::transport::retire() {
-  clipSink<synthImplFanout> sink{};
-  sink.synths.synths = &retireSynths;
+  clipSink<noSynthFanout> sink{};
   const fanoutScope fanout(fanoutBusy);
 #if YSE_ENABLE_MIDI_DEVICE
   // The transport still holds its references on these ports, and on the ones
@@ -465,9 +457,10 @@ void YSE::CLIP::transport::retire() {
   loadBlockPorts();
   primeMidi(sink.midi, blockPorts, portNoted, true, nextDueNs);
 #endif
-  // The synths and ports disconnected before the clip was destroyed. All of
-  // them: nothing reads a slot after removeInterface(), and the synth
-  // interfaces may be gone.
+  // Every synth, the connected ones included (removeInterface() queued them),
+  // and the ports disconnected before the clip was destroyed. All of them:
+  // nothing reads a slot after removeInterface(), and the synth interfaces may
+  // be gone. Before releaseAll(), which ends the notes.
   releaseLetGo(true, sink.midi);
   releaseAll(sink);
   running = false;

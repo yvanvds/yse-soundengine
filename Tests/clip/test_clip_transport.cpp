@@ -32,6 +32,7 @@
 #include "clock/clockManager.h"
 #include "internal/global.h"
 #include "internal/threadPool.h"
+#include "synth/synthManager.h"
 #include "support/alloc_probe.hpp"
 #include "support/inflight_delete.hpp"
 #include "support/timer_pacing.hpp"
@@ -851,6 +852,69 @@ TEST_SUITE("clip") {
     CHECK(mgr.implementationCountForTest() == base);
 
     clocks.destroyClock("clip.retire.synth");
+    clocks.update(0.01f);
+  }
+
+  TEST_CASE("clip: a destroyed clip's synth outlives the synth's delete job (#1447)") {
+    // ~clip, then ~synth, then one callback in which the synth manager runs
+    // first: it retires the synth's implementation (never attached to a sound,
+    // so in one update()) and queues its delete job, which finishes before the
+    // CLIP manager's retire() pushes the clip's note-off onto it. Only the
+    // reference removeInterface() takes keeps the implementation alive: the
+    // count after the job fails without it, and ASan sees the use after free.
+    // The last count fails if retire() never gives the reference back.
+    auto& mgr = YSE::CLIP::Manager();
+    auto& clocks = YSE::CLOCK::Manager();
+    auto& synthMgr = YSE::SYNTH::Manager();
+    mgr.clear();
+    const std::size_t base = mgr.implementationCountForTest();
+    REQUIRE(clocks.createClock("clip.retire.reaped", 60.f)); // 1 beat / second
+
+    // Reap the synths earlier cases left behind, so the count moves for ours only.
+    const auto synthPass = [&synthMgr] {
+      synthMgr.update();
+      return DrainSlowPool();
+    };
+    for (int i = 0; i < 3; ++i)
+      REQUIRE(synthPass());
+    const std::size_t synths = synthMgr.implementationCount();
+
+    auto* s = new YSE::synth;
+    s->create();
+    REQUIRE(synthPass()); // into the synth manager's loading list
+    REQUIRE(synthMgr.implementationCount() == synths + 1);
+
+    int dummyHead = 0;
+    YSE::CLIP::transport* t = mgr.addImplementation(reinterpret_cast<YSE::clip*>(&dummyHead));
+    REQUIRE(t->bind("clip.retire.reaped"));
+    t->connect(s);
+    t->setEvents({ev(0.5, 100.0, 1, 64)}); // long note: still sounding at destroy
+    t->play();
+    for (int i = 0; i < 4; ++i) { // -> beat 1: the note-on went to the synth
+      clocks.update(0.25f);
+      mgr.update();
+    }
+
+    t->removeInterface(); // ~clip ...
+    delete s; // ... then ~synth, before the engine runs another block
+    // The next callback: the synth manager first, its delete job done ...
+    REQUIRE(synthPass());
+    CHECK(synthMgr.implementationCount() == synths + 1); // freed before the fix
+    // ... then the clips: retire() pushes the note-off onto the implementation.
+    clocks.update(0.25f);
+    mgr.update();
+
+    for (int i = 0; i < 3 && synthMgr.implementationCount() != synths; ++i)
+      REQUIRE(synthPass());
+    CHECK(synthMgr.implementationCount() == synths);
+    for (int i = 0; i < 3 && mgr.implementationCountForTest() != base; ++i) {
+      REQUIRE(DrainSlowPool());
+      mgr.update();
+    }
+    REQUIRE(DrainSlowPool());
+    CHECK(mgr.implementationCountForTest() == base);
+
+    clocks.destroyClock("clip.retire.reaped");
     clocks.update(0.01f);
   }
 
