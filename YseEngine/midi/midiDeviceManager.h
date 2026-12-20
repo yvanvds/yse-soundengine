@@ -14,7 +14,22 @@
 #include <string>
 
 namespace YSE {
+  class midiIn;
+
   namespace MIDI {
+
+    /** What an input port index named when a device was opened on it, so that a
+        later look at the index can tell whether it still names that port
+        (issue #1430). */
+    struct inSource {
+      // "" when the index named no port.
+      std::string name;
+#if YSE_LINUX
+      // The device's own ALSA client, as the port it listens to sees it; -1
+      // when that could not be told.
+      int alsaClient = -1;
+#endif
+    };
 
     /**
      *  @brief The process's one handle on RtMidi's view of the machine — how
@@ -25,8 +40,8 @@ namespace YSE {
      *
      *  This was reachable from more than one thread long before it was
      *  synchronised (issue #757): ``system.cpp``'s public queries run on the
-     *  control thread, ``inHub::OpenPortIfNeeded`` asks for the input count
-     *  while holding the hub's own lock, ``.midiout`` opens its port from a
+     *  control thread, ``inHub::ConnectionFor`` opens an input port while
+     *  holding the hub's own lock, ``.midiout`` opens its port from a
      *  message handler, and ``.midiinfo``'s rescan enumerates on the background
      *  pool. Meanwhile ``isPrepared`` lazily constructs the ``RtMidiIn`` /
      *  ``RtMidiOut`` members and flips ``initialized``, and ``acquireMidiOutPort``
@@ -94,6 +109,17 @@ namespace YSE {
       const std::string getMidiInDeviceName(unsigned int ID);
       const std::string getMidiOutDeviceName(unsigned int ID);
 
+      /** Open @p device on the input port at @p ID and say which port that is.
+          When no such port is listed @p device stays closed and the name is
+          empty. Never the audio thread. */
+      inSource openMidiInPort(YSE::midiIn& device, unsigned int ID);
+
+      /** Whether @p ID still names the port @p source was opened on, and on
+          ALSA whether that connection still exists: a port recreated under the
+          same name is another one. A source without a name matches an index
+          that names no port. Never the audio thread. */
+      bool isMidiInPort(unsigned int ID, const inSource& source);
+
       /** Open the output port at @p ID, or share the one already open if the
           index still names that port and it is still connected, and take one
           reference on it. nullptr (and no reference) when the port cannot be
@@ -138,6 +164,9 @@ namespace YSE {
       // Caller holds `mutex_`: this constructs the RtMidi backends on first
       // use and flips `initialized`, which is exactly what the lock is for.
       bool isPrepared();
+
+      // Caller holds `mutex_`. The name of input port `ID`, "" when not listed.
+      std::string listedMidiIn(unsigned int ID);
 
       // Serialises every public entry point. Recursive locking is impossible:
       // nothing below the lock re-enters this class from the outside.
