@@ -305,19 +305,38 @@ namespace {
     int captured = 0;
     int minVoiceBlocks = 0;
     int maxVoiceBlocks = 0;
+    int serialBlocks = 0; // blocks rendered on the test thread alone
+    bool allParked = true; // pinned runs: every block started from parked workers
   };
 
   // Render kBlocks with `workers` render workers from freshly reset voices.
-  RunResult renderWith(int workers, std::size_t width) {
+  //
+  // With `pinnedWakeNs` > 0 the gate's decision depends on the scene only, not
+  // on how fast this machine wakes a thread just now (issue #1437): every block
+  // starts with that wake and open cost, and with all workers parked after a
+  // pause longer than their spin window. Without the pause a block the gate
+  // holds light would still open, to workers that are spinning anyway, and
+  // could not be told from a heavy one.
+  RunResult renderWith(int workers, std::size_t width, float pinnedWakeNs = 0.f) {
+    auto& renderer = YSE::INTERNAL::Global().renderer();
     YSE::INTERNAL::Global().setRenderWorkerCount(workers);
     for (auto& v : g_voices)
       v.reset();
     g_capture.arm(width);
-    for (int b = 0; b < kBlocks; ++b)
+    RunResult r;
+    for (int b = 0; b < kBlocks; ++b) {
+      if (pinnedWakeNs > 0.f) {
+        std::this_thread::sleep_for(std::chrono::microseconds(200));
+        r.allParked = r.allParked && TestHelpers::pacedUntil(3000, [&renderer, workers] {
+                        return renderer.parkedWorkers() == workers;
+                      });
+        renderer.setWakeCost(pinnedWakeNs);
+      }
       YSE::System().renderOffline(1);
+      if (renderer.lastBlockSerial()) ++r.serialBlocks;
+    }
     g_capture.disarm();
 
-    RunResult r;
     r.samples = g_capture.samples();
     r.captured = g_capture.capturedBlocks();
     r.minVoiceBlocks = kBlocks * 2;
@@ -470,19 +489,38 @@ TEST_SUITE("rendergolden") {
     }
 
     // Gating back on (issue #861): whatever the gate decides block by block —
-    // serial or fanned out — the mix is the same. And a scene of this weight
-    // (~90 filtered voices) costs more than a wake, so the gate opens it.
+    // serial or fanned out — the mix is the same. On the costs measured here
+    // either decision can be right: workers that start late on a loaded machine
+    // raise the open cost (issue #1437).
     renderer.setSerialGating(true);
     {
       const RunResult run = renderWith(n, width);
-      INFO("gated run, render workers: " << n << ", block cost ns: " << renderer.blockCost()
-                                         << ", wake cost ns: " << renderer.wakeCost());
+      INFO("gated run, render workers: " << n << ", serial blocks: " << run.serialBlocks);
       CHECK(run.captured == kBlocks);
       CHECK(run.minVoiceBlocks == kBlocks);
       CHECK(run.maxVoiceBlocks == kBlocks);
       CHECK(firstDifference(reference.samples, run.samples) == -1);
-      CHECK(renderer.blockCost() > renderer.wakeCost());
-      CHECK_FALSE(renderer.lastBlockSerial());
+    }
+
+    // And a scene of this weight (~90 filtered voices) is worth opening: with
+    // the cost of doing so pinned to a fast wake, the gate opens every block
+    // but solo samples (issue #1399). Those are sampled blocks: one per sample
+    // period, the first one after the graph was rebuilt for `n` workers, and
+    // one more if that sample rebalances the graph.
+    {
+      const float previousWakeNs = renderer.wakeCost();
+      const RunResult run = renderWith(n, width, 5000.f);
+      INFO("pinned gated run, render workers: " << n << ", serial blocks: " << run.serialBlocks
+                                                << ", block cost ns: " << renderer.blockCost()
+                                                << ", saving ns: " << renderer.parallelSaving());
+      renderer.setWakeCost(previousWakeNs);
+      CHECK(run.allParked);
+      CHECK(run.captured == kBlocks);
+      CHECK(run.minVoiceBlocks == kBlocks);
+      CHECK(run.maxVoiceBlocks == kBlocks);
+      CHECK(firstDifference(reference.samples, run.samples) == -1);
+      constexpr int kPeriod = static_cast<int>(YSE::INTERNAL::renderScheduler::COST_SAMPLE_PERIOD);
+      CHECK(run.serialBlocks <= kBlocks / kPeriod + 2);
     }
 
     // Tear down: auto-sized pool and the process's virtual-sound limit back,
