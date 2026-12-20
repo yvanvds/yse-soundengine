@@ -175,6 +175,8 @@ else()
   if(YSE_ENABLE_MIDI_DEVICE AND NOT WIN32)
     # For the static RtMidi and for midi/alsaConnections.cpp.
     pkg_check_modules(YseAlsa REQUIRED IMPORTED_TARGET alsa)
+    # Optional: the static RtMidi's JACK backend and midi/jackConnections.cpp.
+    pkg_check_modules(YseJack QUIET IMPORTED_TARGET jack)
   endif()
   if(YSE_ENABLE_MIDI_DEVICE AND YSE_STATIC_RTMIDI)
     include(${CMAKE_SOURCE_DIR}/cmake/YseRtMidi.cmake)

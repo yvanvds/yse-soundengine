@@ -6,11 +6,8 @@
 
 #include <alsa/asoundlib.h>
 
-#include <algorithm>
 #include <charconv>
-#include <iterator>
 #include <system_error>
-#include <vector>
 
 YSE::MIDI::alsaAddress YSE::MIDI::ParseAlsaAddress(const std::string& listedName) {
   const std::size_t space = listedName.rfind(' ');
@@ -22,13 +19,6 @@ YSE::MIDI::alsaAddress YSE::MIDI::ParseAlsaAddress(const std::string& listedName
   const auto port = std::from_chars(client.ptr + 1, end, address.port);
   if (port.ec != std::errc() || port.ptr != end) return {};
   return address;
-}
-
-int YSE::MIDI::AddedClient(const std::set<int>& before, const std::set<int>& after) {
-  std::vector<int> added;
-  std::set_difference(after.begin(), after.end(), before.begin(), before.end(),
-                      std::back_inserter(added));
-  return added.size() == 1 ? added.front() : -1;
 }
 
 void YSE::MIDI::alsaConnections::closer::operator()(_snd_seq* handle) const {

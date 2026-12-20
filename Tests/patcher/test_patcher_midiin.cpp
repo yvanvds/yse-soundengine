@@ -245,6 +245,13 @@ namespace {
     return -1;
   }
 
+  // The same, once the port is listed. ALSA lists a new port at once, PipeWire's
+  // JACK a moment later.
+  int awaitInput(const std::string& name) {
+    TestHelpers::pacedUntil(5000, [&] { return findInput(name) >= 0; });
+    return findInput(name);
+  }
+
   bool openVirtual(YSE::midiOut& port, const std::string& name) {
     if (port.createVirtual(name) == YSE::MIDI::VP_OPENED) return true;
     MESSAGE("no virtual MIDI ports on this host");
@@ -692,7 +699,7 @@ TEST_SUITE("patcher") {
     const std::string name = uniquePortName("yse-in-again");
     auto before = std::make_unique<YSE::midiOut>();
     if (!openVirtual(*before, name)) return;
-    const int index = findInput(name);
+    const int index = awaitInput(name);
     REQUIRE(index >= 0);
     if (index >= static_cast<int>(inHub::kMaxPorts)) {
       MESSAGE("too many MIDI inputs on this host");
@@ -706,6 +713,7 @@ TEST_SUITE("patcher") {
     REQUIRE(TestHelpers::pacedUntil(5000, [&] { return findInput(name) < 0; }));
     YSE::midiOut after;
     REQUIRE(after.createVirtual(name) == YSE::MIDI::VP_OPENED);
+    CHECK(awaitInput(name) >= 0);
     if (YSE::MIDI::DeviceManager().getMidiInDeviceName(port) != listed) {
       MESSAGE("the port came back under another listing: nothing to mix up");
       return;

@@ -7,8 +7,13 @@
 #include "midiOutSender.h"
 #include "internalHeaders.h"
 
+#include <algorithm>
+#include <chrono>
+#include <iterator>
 #include <mutex>
 #include <set>
+#include <thread>
+#include <vector>
 
 YSE::MIDI::deviceManager& YSE::MIDI::DeviceManager() {
   static deviceManager d;
@@ -125,6 +130,41 @@ std::string YSE::MIDI::deviceManager::listedMidiIn(unsigned int ID) {
   return isPrepared() && ID < midiIn->getPortCount() ? midiIn->getPortName(ID) : "";
 }
 
+#if YSE_LINUX
+std::set<std::string>
+YSE::MIDI::deviceManager::connectionsOf(RtMidi::Api api, const std::string& name, direction way) {
+  if (api == RtMidi::UNIX_JACK) return jack.connectedTo(name);
+  std::set<std::string> clients;
+  if (api != RtMidi::LINUX_ALSA) return clients;
+  const alsaAddress address = ParseAlsaAddress(name);
+  for (const int client :
+       way == direction::OUT ? alsa.sendersTo(address) : alsa.receiversOf(address))
+    clients.insert(std::to_string(client));
+  return clients;
+}
+
+std::string YSE::MIDI::deviceManager::addedConnection(RtMidi::Api api, const std::string& name,
+                                                      direction way,
+                                                      const std::set<std::string>& before) {
+  // PipeWire's JACK tells each client about a new connection separately, so
+  // `jack` can hear of it a moment after RtMidi's client made it. ALSA and
+  // JACK2 answer with it at once.
+  const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(200);
+  for (;;) {
+    const std::set<std::string> after = connectionsOf(api, name, way);
+    std::vector<std::string> added;
+    std::set_difference(after.begin(), after.end(), before.begin(), before.end(),
+                        std::back_inserter(added));
+    if (added.size() == 1) return added.front();
+    if (!added.empty() || api != RtMidi::UNIX_JACK || name.empty() || !jack.isReady() ||
+        std::chrono::steady_clock::now() >= deadline) {
+      return "";
+    }
+    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+  }
+}
+#endif
+
 YSE::MIDI::inSource YSE::MIDI::deviceManager::openMidiInPort(YSE::midiIn& device, unsigned int ID) {
   const std::scoped_lock lock(mutex_);
   inSource source;
@@ -135,13 +175,14 @@ YSE::MIDI::inSource YSE::MIDI::deviceManager::openMidiInPort(YSE::midiIn& device
   // subscription into console noise nothing can filter.
   if (!isPrepared() || ID >= midiIn->getPortCount()) return source;
 #if YSE_LINUX
-  const bool alsa = midiIn->getCurrentApi() == RtMidi::LINUX_ALSA;
-  const alsaAddress address = alsa ? ParseAlsaAddress(source.name) : alsaAddress();
-  const std::set<int> before = connections.receiversOf(address);
+  const RtMidi::Api api = midiIn->getCurrentApi();
+  const std::set<std::string> before = connectionsOf(api, source.name, direction::IN);
 #endif
   device.create(ID);
 #if YSE_LINUX
-  source.alsaClient = AddedClient(before, connections.receiversOf(address));
+  if (device.isOpen()) {
+    source.connection = addedConnection(api, source.name, direction::IN, before);
+  }
 #endif
   return source;
 }
@@ -150,8 +191,9 @@ bool YSE::MIDI::deviceManager::isMidiInPort(unsigned int ID, const inSource& sou
   const std::scoped_lock lock(mutex_);
   if (listedMidiIn(ID) != source.name) return false;
 #if YSE_LINUX
-  if (!source.name.empty() && midiIn->getCurrentApi() == RtMidi::LINUX_ALSA) {
-    return connections.receiversOf(ParseAlsaAddress(source.name)).count(source.alsaClient) != 0;
+  if (!source.name.empty()) {
+    return connectionsOf(midiIn->getCurrentApi(), source.name, direction::IN)
+               .count(source.connection) != 0;
   }
 #endif
   return true;
@@ -180,15 +222,14 @@ RtMidiOut* YSE::MIDI::deviceManager::acquireMidiOutPort(unsigned int ID) {
     entry.references = 1;
     entry.name = name;
 #if YSE_LINUX
-    const bool alsa = entry.port->getCurrentApi() == RtMidi::LINUX_ALSA;
-    const alsaAddress destination = alsa ? ParseAlsaAddress(name) : alsaAddress();
-    const std::set<int> before = connections.sendersTo(destination);
+    const RtMidi::Api api = entry.port->getCurrentApi();
+    const std::set<std::string> before = connectionsOf(api, name, direction::OUT);
 #endif
     entry.port->openPort(ID);
 #if YSE_LINUX
-    // Another process connecting at the same moment leaves it undecided (-1):
+    // Another process connecting at the same moment leaves it undecided (""):
     // the port works, but is not shared.
-    entry.alsaClient = AddedClient(before, connections.sendersTo(destination));
+    entry.connection = addedConnection(api, name, direction::OUT, before);
 #endif
     auto iter = midiOutPorts.emplace(ID, std::move(entry));
     return iter->second.port.get();
@@ -238,8 +279,8 @@ RtMidiOut* YSE::MIDI::deviceManager::acquireVirtualMidiOutPort(const std::string
 
 bool YSE::MIDI::deviceManager::isConnected(const outPort& entry) {
 #if YSE_LINUX
-  if (entry.port->getCurrentApi() != RtMidi::LINUX_ALSA) return true;
-  return connections.sendersTo(ParseAlsaAddress(entry.name)).count(entry.alsaClient) != 0;
+  return connectionsOf(entry.port->getCurrentApi(), entry.name, direction::OUT)
+             .count(entry.connection) != 0;
 #else
   (void)entry;
   return true;

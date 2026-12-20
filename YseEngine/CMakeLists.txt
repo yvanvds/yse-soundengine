@@ -698,6 +698,8 @@ if(YSE_ENABLE_MIDI_DEVICE)
     midi/midiDeviceManager.cpp
     # Which ALSA clients are connected to a port (issue #1429). Empty off Linux.
     midi/alsaConnections.cpp
+    # The same for JACK ports (issue #1433).
+    midi/jackConnections.cpp
     midi/device.cpp
     # Clip-transport external MIDI-out sender thread (issue #350).
     midi/midiOutSender.cpp
@@ -1268,6 +1270,12 @@ if(YSE_ENABLE_MIDI_DEVICE)
   # midi/alsaConnections.cpp calls libasound itself (issue #1429).
   if(TARGET PkgConfig::YseAlsa)
     target_link_libraries(yse_objects PUBLIC PkgConfig::YseAlsa)
+  endif()
+  # midi/jackConnections.cpp calls libjack itself (issue #1433), which the
+  # static RtMidi needs already.
+  if(TARGET PkgConfig::YseJack)
+    target_link_libraries(yse_objects PUBLIC PkgConfig::YseJack)
+    target_compile_definitions(yse_objects PRIVATE YSE_MIDI_JACK=1)
   endif()
 endif()
 
