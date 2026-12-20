@@ -31,6 +31,7 @@
 #include "midi/midifile.hpp"
 #include "midi/midifileImplementation.h"
 #include "midi/midifileManager.h"
+#include "synth/synthManager.h"
 #include "synth/synthInterface.hpp"
 #include "support/inflight_delete.hpp"
 #include "support/null_device.hpp"
@@ -233,6 +234,66 @@ TEST_SUITE("midi") {
     audio.join();
     CHECK(loaded);
     CHECK(drainUntil([before] { return reclaimedTo(before); }));
+  }
+
+  // ─── Regression: releasing the notes in a synth the file let go of ─────────
+
+  TEST_CASE("midifile: a let-go synth's implementation outlives its interface (#1442)") {
+    // disconnect() and ~file() queue the synth's implementation, and the audio
+    // thread releases the file's notes in it on its next block. Here the host
+    // destroys the synth first, and the synth manager's delete job runs before
+    // that block: a synth that was never attached is retired and its job queued
+    // in one update(). Only the queue's reference keeps the implementation
+    // alive. ASan sees the use after free without it; the final count fails if
+    // the reference is never dropped.
+    if (!TestHelpers::engineInit()) return;
+    const std::size_t files = YSE::MIDI::Manager().implementationCount();
+    const std::size_t synths = YSE::SYNTH::Manager().implementationCount();
+
+    // One block, as the audio callback runs it, with every slow-pool job the
+    // synth manager queued finished before the MIDI file's turn. The pool has
+    // one worker, so the blocker runs after them.
+    const auto block = [] {
+      YSE::SYNTH::Manager().update();
+      TestHelpers::PoolBlocker flush;
+      const bool ran = flush.Park(); // PoolBlocker comes with inflight_delete.hpp
+      flush.Unpark();
+      YSE::MIDI::Manager().update();
+      YSE::MIDI::Manager().updatePlayback(static_cast<int>(YSE::SAMPLERATE / 4));
+      return ran;
+    };
+
+    for (const bool destroyFile : {false, true}) {
+      CAPTURE(destroyFile);
+      auto syn = std::make_unique<YSE::synth>();
+      syn->create();
+      auto f = std::make_unique<YSE::MIDI::file>();
+      REQUIRE(f->create(std::string(YSE_TEST_FIXTURES_DIR) + "/test_type0.mid"));
+      f->connect(*syn);
+      f->play();
+      REQUIRE(block()); // the note-on: the note-off is half a second in
+
+      if (destroyFile)
+        f.reset();
+      else
+        f->disconnect(*syn);
+      syn.reset();
+      REQUIRE(block()); // the release, after the delete job
+      f.reset();
+    }
+
+    const bool reclaimed = TestHelpers::pacedPump(
+        5000,
+        [files, synths] {
+          return YSE::MIDI::Manager().implementationCount() <= files &&
+                 YSE::SYNTH::Manager().implementationCount() <= synths;
+        },
+        [] {
+          YSE::SYNTH::Manager().update();
+          YSE::MIDI::Manager().update();
+        },
+        2);
+    CHECK(reclaimed);
   }
 
 } // TEST_SUITE("midi")

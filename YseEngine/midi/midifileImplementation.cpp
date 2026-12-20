@@ -25,7 +25,9 @@
 // The header now pulls only the public umbrella (issue #266); the definitions
 // this TU needs (INTERNAL::LogImpl) still come from internalHeaders.h.
 #include "../internalHeaders.h"
+#include "../synth/synthImplementation.h"
 #include "../synth/synthInterface.hpp"
+#include "../synth/synthMessage.h"
 #include "midiBytes.hpp"
 #include "midiSynthRouting.hpp"
 
@@ -305,11 +307,22 @@ void YSE::MIDI::fileImpl::disconnect(SYNTH::interfaceObject* target) {
       // Issue #1436: the host may destroy the synth once this returns. Every
       // access in the handshake is seq_cst, so either the audio thread loads
       // the cleared slot, or this sees its raise of `readers` and waits.
-      slot.store(nullptr, std::memory_order_seq_cst);
+      letGo(slot);
       awaitNoReaders();
       return;
     }
   }
+}
+
+void YSE::MIDI::fileImpl::letGo(std::atomic<SYNTH::interfaceObject*>& slot) {
+  SYNTH::interfaceObject* s = slot.load(std::memory_order_seq_cst);
+  if (s == nullptr) return;
+  // Issue #1442: the notes this file sounds in the synth still need their
+  // note-offs, and only the audio thread may push them. Queued before the slot
+  // is cleared: a block that loads the cleared slot finds the synth in
+  // `released` instead, so the last all-notes-off reaches it either way.
+  released.post(*s);
+  slot.store(nullptr, std::memory_order_seq_cst);
 }
 
 void YSE::MIDI::fileImpl::awaitNoReaders() const {
@@ -339,6 +352,7 @@ namespace {
 
 void YSE::MIDI::fileImpl::advance(int numSamples) {
   const readerScope scope(readers);
+  releaseLetGo(false);
   switch (intent.load(std::memory_order_acquire)) {
   case SS_WANTSTOPLAY:
     intent.store(SS_PLAYING, std::memory_order_release);
@@ -383,6 +397,7 @@ void YSE::MIDI::fileImpl::advance(int numSamples) {
 }
 
 void YSE::MIDI::fileImpl::dispatchEvent(const fileEvent& event) {
+  sounding = true;
   const unsigned char statusNibble = event.status & 0xF0;
   const unsigned char channelNibble = event.status & 0x0F;
   for (auto& slot : synths) {
@@ -397,6 +412,22 @@ void YSE::MIDI::fileImpl::allNotesOffToSynths() {
     SYNTH::interfaceObject* s = slot.load(std::memory_order_seq_cst);
     if (s != nullptr) s->allNotesOff(0);
   }
+  // A synth let go of after this file sounded notes in it, which the loop
+  // above can no longer reach.
+  releaseLetGo(true);
+  sounding = false;
+}
+
+void YSE::MIDI::fileImpl::releaseLetGo(bool force) {
+  // The same message the interface's allNotesOff(0) pushes, sent to the
+  // implementation: the interface may be gone (issue #1442).
+  released.drain([this, force](SYNTH::implementationObject& impl) {
+    if (!force && !sounding) return;
+    SYNTH::messageObject m;
+    m.ID = SYNTH::ALL_NOTES_OFF;
+    m.allOff.channel = 0;
+    impl.sendMessage(m);
+  });
 }
 
 // ---- lifecycle -------------------------------------------------------------
@@ -406,10 +437,16 @@ void YSE::MIDI::fileImpl::removeInterface() {
   // returns, but this impl stays in the audio thread's list until the next
   // managerObject::update(). Let go of every synth first, as disconnect() does.
   for (auto& slot : synths)
-    slot.store(nullptr, std::memory_order_seq_cst);
+    letGo(slot);
   awaitNoReaders();
   // Last: from here on the manager may retire and free this impl.
   head.store(nullptr);
+}
+
+void YSE::MIDI::fileImpl::retire() {
+  // A stop() the audio thread has not handled yet left `sounding` set, so its
+  // all-notes-off happens here.
+  releaseLetGo(false);
 }
 
 bool YSE::MIDI::fileImpl::hasInterface() {
