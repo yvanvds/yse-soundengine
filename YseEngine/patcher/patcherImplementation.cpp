@@ -242,7 +242,15 @@ const YSE::PATCHER::GraphState* graphReadScope::Latest() const {
 void graphReadScope::Release() {
   tControlPatcher = savedPatcher_;
   tControlGraph = savedGraph_;
-  pinned_->objectPins_.fetch_sub(1, std::memory_order_seq_cst);
+  pinned_->ReleasePin();
+}
+
+void patcherImplementation::ReleasePin() {
+  // One step from "pinned" to "leaving", so the destructor never sees neither
+  // while this thread still has the patcher to touch.
+  const std::uint64_t before = objectPins_.fetch_add(kPinLeaving - 1, std::memory_order_seq_cst);
+  if ((before & kPinMask) == 1) WakeReclaim();
+  objectPins_.fetch_sub(kPinLeaving, std::memory_order_release);
 }
 
 patcherImplementation::patcherImplementation(int mainOutputs, YSE::patcher* head)
@@ -256,12 +264,7 @@ patcherImplementation::patcherImplementation(int mainOutputs, YSE::patcher* head
   // Pre-size the audio-thread list-delivery scratch so SetList never allocates
   // on the callback path (issue #225).
   listScratch_.reserve(kValueListCap);
-  // Wire the two reclaim jobs into a ping-pong pair (issue #227): each re-arms
-  // the other so a reclaim pass with remaining work never re-enqueues itself.
-  reclaimJobs_[0].owner = this;
-  reclaimJobs_[0].sibling = &reclaimJobs_[1];
-  reclaimJobs_[1].owner = this;
-  reclaimJobs_[1].sibling = &reclaimJobs_[0];
+  reclaimJob_.owner = this;
   signalBusJob_.owner = this;
   outgoingJob_.owner = this;
   g_livePatchers.fetch_add(1, std::memory_order_relaxed);
@@ -394,10 +397,11 @@ void patcherImplementation::EndRun() {
     if ((claim & kClaimPending) != 0) {
       // A plan queued since the last block's drain: land it now, at this
       // block boundary, rather than leave it for a run that may not come.
-      // The published graph needs no pin here: a graph is freed two blocks
-      // after its retirement, and no block runs while this renderer is here.
+      // Outside any block, so it marks its own read of the published graph
+      // (issue #1426).
       claim_.fetch_and(static_cast<std::uint8_t>(~kClaimPending), std::memory_order_acquire);
-      ApplyPendingParams(active_.load(std::memory_order_acquire));
+      const renderScope reading(*this);
+      ApplyPendingParams(active_.load(std::memory_order_seq_cst));
     }
     // Release: every read of the run's blocks, and the stores of the drain
     // above, come before a control thread's next write. A control thread
@@ -484,8 +488,7 @@ patcherImplementation::~patcherImplementation() {
   // the patcher goes before an insert built on it: the audio thread's walk
   // must not reach freed memory.
   if (inserts_ != 0) LeaveInsertList();
-  // Stop scheduling and re-arming reclaim passes first, so the joins below
-  // terminate instead of chasing a self-perpetuating ping-pong.
+  // Stop scheduling reclaim passes first, so the joins below terminate.
   shuttingDown_.store(true, std::memory_order_release);
   // A destructor is implicitly noexcept, so anything escaping the teardown below
   // would call std::terminate() and take the host process down instead of
@@ -502,16 +505,15 @@ patcherImplementation::~patcherImplementation() {
   }
   try {
     // A reclaim pass already handed to the background pool may still be draining
-    // the retire lists; wait for both halves of the ping-pong to finish before we
-    // free those lists from under them. shuttingDown_ guarantees neither re-arms.
+    // the retire lists; wait for it to finish before we free those lists from
+    // under it. shuttingDown_ guarantees no new one is asked for.
     // These joins are a spin-wait on an atomic flag (INTERNAL::threadPoolJob), not
     // std::thread::join, so they carry no system_error of their own. This
     // destructor is not always on a control thread: a patcher a sound owns is
     // freed by the sound manager's delete job on the background pool's one
     // worker, and there the joins run a still-queued pass themselves rather
     // than wait for that worker to reach it (issue #1257).
-    reclaimJobs_[0].join();
-    reclaimJobs_[1].join();
+    reclaimJob_.join();
     // A signal-bus sync (issue #1136) takes mtx and walks the objects; it saw
     // shuttingDown_ or ran before Clear(), and nothing queues another now.
     signalBusJob_.join();
@@ -523,6 +525,9 @@ patcherImplementation::~patcherImplementation() {
     // in the patch can start a new one.
     while (objectPins_.load(std::memory_order_acquire) != 0)
       std::this_thread::yield();
+    // One of them may have asked for a pass as it left, having read
+    // shuttingDown_ before it was set.
+    reclaimJob_.join();
     // The audio thread is stopped at destruction, so reclaim unconditionally:
     // the remaining retire lists (and the final published snapshot) are freed
     // here rather than waiting on the block counter.
@@ -531,7 +536,7 @@ patcherImplementation::~patcherImplementation() {
     INTERNAL::EmitNoThrow(E_ERROR, "PATCHER::patcherImplementation destructor swallowed exception");
   }
   // Last, and outside the guard above rather than inside it: ~fileScheduler
-  // joins the background jobs still holding its slots and the reclaim ping-pong
+  // joins the background jobs still holding its slots and the reclaim job
   // shares that one worker thread, so the reclaim joins have to come first — but
   // the file table must be freed even when the step before it failed, exactly as
   // those joins must run even when Clear() failed (issue #683). Nothing here can
@@ -590,7 +595,10 @@ void patcherImplementation::Calculate(YSE::THREAD thread) {
   // No mutex here (issue #226): the topology is read through one atomic load
   // of the published GraphState, pinned for the whole block so every send and
   // readiness query the traversal makes resolves against a coherent snapshot.
-  const GraphState* g = active_.load(std::memory_order_acquire);
+  // The scope comes before the load and goes after everything that reads the
+  // snapshot: while it is open the reclaimer counts blocks (issue #1426).
+  const renderScope rendering(*this);
+  const GraphState* g = active_.load(std::memory_order_seq_cst);
   // The render load (issue #1172), timed only while a ~dspstress asks for it:
   // two steady_clock reads per block, the clock the render scheduler and the
   // device callbacks already read on this thread. No syscall that can block.
@@ -790,7 +798,8 @@ void patcherImplementation::ProcessAsInsert(MULTICHANNELBUFFER& io) {
   // #1415).
   insertProcessed_.store(true, std::memory_order_relaxed);
   if (!EnterRun()) return;
-  const GraphState* g = active_.load(std::memory_order_acquire);
+  const renderScope rendering(*this);
+  const GraphState* g = active_.load(std::memory_order_seq_cst);
   if (g != nullptr) {
     const unsigned int hostChannels = static_cast<unsigned int>(io.size());
     for (pObject* obj : g->adcs) {
@@ -1463,6 +1472,9 @@ void patcherImplementation::DeleteObject(YSE::pHandle* handle) {
   // is exactly what it was.
   std::vector<YSE::pHandle*> doomedHandles;
   std::vector<pObject*> stopping;
+  // Taken before the lookup: the teardown pass walks `stopping` outside mtx,
+  // and what it sends may delete an object further down the list.
+  const objectPin pin(*this);
   {
     std::scoped_lock lk(mtx);
     if (objects.find(handle) == objects.end()) return;
@@ -1571,6 +1583,7 @@ void patcherImplementation::SetObjectParams(YSE::pHandle* handle, const std::str
     staged->SetParams(args);
     ParamMsg msg{};
     msg.target = object;
+    msg.targetTag = object->InstanceTag();
     const int count = object->BuildParamPlan(*staged, msg.ops, (int)kParamOpsCap);
     if (count == 0) return; // no parameters: only the stored string changes
     if (count > 0 && !HasRendererUnlocked()) {
@@ -1580,9 +1593,7 @@ void patcherImplementation::SetObjectParams(YSE::pHandle* handle, const std::str
       // mtx, which a renderer has to take to appear. Plans a renderer left
       // queued go first, in order, so this edit is the one that stays; each
       // is checked against the published graph the way a block checks it
-      // against its snapshot. A deleted target cannot have been freed: that
-      // takes two blocks after its retirement, and those would have drained
-      // its plan.
+      // against its snapshot.
       ApplyPendingParams(active_.load(std::memory_order_acquire));
       ApplyParamOps(msg.ops, count);
       return;
@@ -1642,8 +1653,7 @@ void patcherImplementation::ApplyOrQueueParams(ParamMsg& msg) {
                                        std::memory_order_acquire)) {
       // Plans a run left queued first, in order, so this edit is the one that
       // stays; ours is among them when it was queued above. Checked against
-      // the published graph as a block checks against its snapshot, and as
-      // in the no-renderer path a deleted target cannot have been freed.
+      // the published graph as a block checks against its snapshot.
       ApplyPendingParams(active_.load(std::memory_order_acquire));
       if (!queued) ApplyParamOps(msg.ops, msg.count);
       claim_.store(kClaimFree, std::memory_order_release);
@@ -1659,15 +1669,15 @@ void patcherImplementation::ApplyPendingParams(const GraphState* g) {
   // outside a run (issue #1414). Drain the whole queue every block so it can't grow
   // unbounded. A plan is applied only when its target is still in the pinned
   // snapshot: a replaced/deleted object is simply absent and the plan is
-  // dropped. The pointer is compared, never dereferenced, and a retired
-  // object outlives any block that could still pin a snapshot holding it
-  // (issue #227's two-block grace), so the comparison itself is safe.
+  // dropped. The plan's pointer is compared, never dereferenced, and the
+  // instance tag tells the target from a newer object at the address it was
+  // freed from (issue #1426).
   ParamMsg msg;
   while (paramQueue_.try_pop(msg)) {
     if (g == nullptr) continue;
     bool present = false;
     for (pObject* obj : g->objects) {
-      if (obj == msg.target) {
+      if (obj == msg.target && obj->InstanceTag() == msg.targetTag) {
         present = true;
         break;
       }
@@ -1918,6 +1928,10 @@ void patcherImplementation::LoadbangObjects(const std::vector<pObject*>& loaded)
   // else does. Here the manual trigger is the inlet: a bang into a `.loadbang`
   // or a `.loadmess` makes it output, which is Max's documented behaviour and
   // is the whole of what a host needs to initialise a live-edited patch.
+  //
+  // The caller holds an objectPin from before it gave up mtx, so an object
+  // that another thread, or one of these bangs, deletes meanwhile is still
+  // allocated when the pass reaches it (issue #1426).
   for (pObject* obj : loaded) {
     obj->Loadbang(YSE::T_GUI);
   }
@@ -2012,6 +2026,9 @@ void patcherImplementation::TeardownObjects() {
   // stays shut and the message is dropped, which is the honest answer — nothing
   // was ever sent through it, so it is holding nothing.
   std::vector<pObject*> stopping;
+  // Taken before the lookup: the sends below run outside mtx, and one of them
+  // may delete an object further down the list (issue #1426).
+  const objectPin pin(*this);
   {
     std::scoped_lock lk(mtx);
     stopping.reserve(objects.size());
@@ -2187,6 +2204,8 @@ unsigned int patcherImplementation::ParseJSON(const std::string& content) {
   // publish them in between; the outer one restores the name, which has to
   // wait until mtx is released because SetName takes it.
   unsigned int droppedCords = 0;
+  // For the loadbang pass, which walks `loaded` outside mtx.
+  const objectPin pin(*this);
   try {
     BuildParsedGraph(j, loaded, droppedCords);
   } catch (...) {
@@ -3747,22 +3766,37 @@ void patcherImplementation::RebuildAndPublish() {
 
 void patcherImplementation::ScheduleReclaim() {
   if (shuttingDown_.load(std::memory_order_acquire)) return;
-  // One pending pass is enough: it drains everything currently safe. isQueued()
-  // covers both a job waiting in the ring and one mid-run, so either half of the
-  // ping-pong being live suppresses a duplicate enqueue.
-  if (reclaimJobs_[0].isQueued() || reclaimJobs_[1].isQueued()) return;
+  // One queued pass is enough: it clears the flag before it looks, so it sees
+  // everything retired before this request. A set flag with no job behind it is
+  // one a pool shutdown dropped.
+  if (reclaimRequested_.exchange(true, std::memory_order_acq_rel) && reclaimJob_.isQueued()) return;
   // A background job: never runs inline on the caller and never blocks the audio
   // thread. If the pool is inactive the job is simply not queued; the retire
   // lists then wait for the next edit or for the destructor's FreeAllRetired.
-  INTERNAL::Global().addSlowJob(&reclaimJobs_[0]);
+  INTERNAL::Global().addSlowJob(&reclaimJob_);
 }
 
-bool patcherImplementation::ReclaimElapsed(std::uint64_t now) {
+void patcherImplementation::WakeReclaim() {
+  // The caller has just given up its renderScope or pin, seq_cst; a pass sets
+  // the flag, seq_cst, before it looks for either. So one of the two sees the
+  // other, and nothing is left behind unasked for. One load when nothing waits.
+  if (!reclaimWaiting_.load(std::memory_order_seq_cst)) return;
+  if (reclaimWaiting_.exchange(false, std::memory_order_acq_rel)) ScheduleReclaim();
+}
+
+bool patcherImplementation::ReclaimElapsed() {
   // A snapshot retired at block C is safe to free once the audio thread has
   // started at least two later blocks: the last block that could still hold it
   // finished its render before block C+2's counter bump, which this pass's
   // acquire load of audioBlock_ synchronizes-with. Free graphs before the
   // objects they point into.
+  //
+  // With no renderScope open it is safe at once (issue #1426), by
+  // graphReadScope's argument: the publish that retired it happens-before the
+  // load of rendering_ here. A scope opened after that load therefore reads
+  // active_ after the publish in the single seq_cst order, and so never gets
+  // the retired snapshot; one opened before it has closed, and its decrement
+  // puts everything it read before this load.
   //
   // A control-side pin (issue #961's objectPin, #963's graphReadScope) holds
   // everything back. An objectPin holder may be using an object it found live
@@ -3773,9 +3807,11 @@ bool patcherImplementation::ReclaimElapsed(std::uint64_t now) {
   // see graphReadScope's constructor for why this load sees that pin. Either
   // way the load sees the pin — or a later count, which is 0 only once every
   // such pin has been released.
-  const bool pinned = objectPins_.load(std::memory_order_seq_cst) != 0;
+  const bool pinned = (objectPins_.load(std::memory_order_seq_cst) & kPinMask) != 0;
+  const bool idle = rendering_.load(std::memory_order_seq_cst) == 0;
+  const std::uint64_t now = audioBlock_.load(std::memory_order_acquire);
   for (std::size_t i = 0; i < retiredGraphs_.size();) {
-    if (!pinned && now >= retiredGraphs_[i].second + 2) {
+    if (!pinned && (idle || now >= retiredGraphs_[i].second + 2)) {
       delete retiredGraphs_[i].first;
       retiredGraphs_.erase(retiredGraphs_.begin() + i);
     } else {
@@ -3783,7 +3819,7 @@ bool patcherImplementation::ReclaimElapsed(std::uint64_t now) {
     }
   }
   for (std::size_t i = 0; i < retiredObjects_.size();) {
-    if (!pinned && now >= retiredObjects_[i].epoch + 2) {
+    if (!pinned && (idle || now >= retiredObjects_[i].epoch + 2)) {
       // No live or retired snapshot can still index this object's ids now, so
       // hand them back to the free-list for reuse before freeing it (issue #364).
       RecycleObjectIds(retiredObjects_[i].object, retiredObjects_[i].idGen);
@@ -3796,23 +3832,13 @@ bool patcherImplementation::ReclaimElapsed(std::uint64_t now) {
   return !retiredGraphs_.empty() || !retiredObjects_.empty();
 }
 
-void patcherImplementation::RunReclaimPass(reclaimJob* next) {
-  bool remaining;
-  bool advancing;
-  {
-    std::scoped_lock lk(reclaimMtx_);
-    const std::uint64_t now = audioBlock_.load(std::memory_order_acquire);
-    remaining = ReclaimElapsed(now);
-    // The epoch moved since the previous pass -> the audio thread is live and
-    // will keep crossing retirement thresholds, so it is worth another pass. A
-    // frozen epoch means the engine is paused/stopped (leftovers aren't being
-    // raced) or nothing new became safe; either way, stop.
-    advancing = (now != lastReclaimEpoch_);
-    lastReclaimEpoch_ = now;
-  }
-  if (remaining && advancing && !shuttingDown_.load(std::memory_order_acquire)) {
-    INTERNAL::Global().addSlowJob(next);
-  }
+void patcherImplementation::RunReclaimPass() {
+  // Before anything else: a request from here on queues another pass.
+  reclaimRequested_.exchange(false, std::memory_order_acq_rel);
+  std::scoped_lock lk(reclaimMtx_);
+  // Before the pass looks for a block or a pin (see WakeReclaim).
+  reclaimWaiting_.store(true, std::memory_order_seq_cst);
+  if (!ReclaimElapsed()) reclaimWaiting_.store(false, std::memory_order_relaxed);
 }
 
 void patcherImplementation::FreeAllRetired() {

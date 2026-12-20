@@ -527,6 +527,8 @@ TEST_SUITE("patcher") {
     bank->SetListData(0, "10 20 30 40");
     CHECK(sink.listValue == Bank({10.f, 20.f, 30.f, 40.f}));
 
+    // Pinned, so the background pool frees nothing between the two counts.
+    const YSE::PATCHER::patcherImplementation::objectPin pin(p);
     const std::size_t retiredBefore = p.PendingRetired();
     const unsigned int idBefore = bank->GetID();
     bank->SetParams("2 0 127");

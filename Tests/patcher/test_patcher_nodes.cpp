@@ -663,6 +663,8 @@ TEST_SUITE("patcher") {
     field->SetListData(0, "0 0");
     CHECK(weights.listValue == List({1.f, 0.f, 0.f}));
 
+    // Pinned, so the background pool frees nothing between the two counts.
+    const YSE::PATCHER::patcherImplementation::objectPin pin(p);
     const std::size_t retiredBefore = p.PendingRetired();
     const unsigned int idBefore = field->GetID();
     field->SetParams("2");

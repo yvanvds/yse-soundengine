@@ -186,6 +186,94 @@ TEST_SUITE("patcher") {
     CHECK(p.PendingRetired() <= 4);
   }
 
+  // ---- The last edit's leftovers are freed without another edit (#1426) ----
+
+  TEST_CASE("reclaim: a patcher nothing renders frees a deleted object (#1426)") {
+    // The block count never moves here, and the two-block grace used to be the
+    // only way out of the retire lists: the object, and whatever device it
+    // held, stayed until the patcher was destroyed.
+    patcherImplementation p(1, nullptr);
+    YSE::pHandle* keep = p.CreateObject(YSE::OBJ::G_INT, "");
+    YSE::pHandle* gone = p.CreateObject(YSE::OBJ::G_INT, "");
+    REQUIRE(keep != nullptr);
+    REQUIRE(gone != nullptr);
+
+    p.DeleteObject(gone);
+    CHECK(TestHelpers::pacedUntil(2000, [&] { return p.PendingRetired() == 0; }));
+    CHECK(p.FreeIdCount() > 0);
+
+    p.Clear();
+    CHECK(TestHelpers::pacedUntil(2000, [&] { return p.PendingRetired() == 0; }));
+  }
+
+  TEST_CASE("reclaim: a rendering patcher frees a deleted object without another edit (#1426)") {
+    // The passes used to run back to back, far quicker than a block, and stop
+    // at the first that saw no new block.
+    patcherImplementation p(1, nullptr);
+    YSE::pHandle* noise = p.CreateObject(YSE::OBJ::D_NOISE, "");
+    YSE::pHandle* dac = p.CreateObject(YSE::OBJ::D_DAC, "");
+    p.Connect(noise, 0, dac, 0);
+    REQUIRE(p.Mount());
+    const auto block = [&] { p.Calculate(YSE::T_DSP); };
+    block();
+
+    p.DeleteObject(noise);
+    CHECK(TestHelpers::pacedPump(2000, [&] { return p.PendingRetired() == 0; }, block));
+    CHECK(p.FreeIdCount() > 0);
+
+    p.Clear();
+    CHECK(TestHelpers::pacedPump(2000, [&] { return p.PendingRetired() == 0; }, block));
+  }
+
+  TEST_CASE("reclaim: a block in flight holds a deleted object until it ends (#1426)") {
+    // The block delivers a queued value into `.r`, whose outlet parks it in the
+    // gate, so it is inside the snapshot that still names the deleted objects.
+    TestHelpers::GateSink gate; // before the patcher: outlives it
+    YSE::pHandle gateHandle(&gate);
+    patcherImplementation p(1, nullptr);
+    YSE::pHandle* receive = p.CreateObject(YSE::OBJ::G_RECEIVE, "in");
+    YSE::pHandle* keep = p.CreateObject(YSE::OBJ::G_INT, "");
+    REQUIRE(receive != nullptr);
+    REQUIRE(keep != nullptr);
+    p.Connect(receive, 0, &gateHandle, 0);
+    REQUIRE(TestHelpers::pacedUntil(2000, [&] { return p.PendingRetired() == 0; }));
+    REQUIRE(p.PassData(1, "in", YSE::T_GUI));
+
+    std::thread renderer([&] { p.Calculate(YSE::T_DSP); });
+    REQUIRE(gate.WaitEntered());
+    p.DeleteObject(receive);
+    for (int i = 0; i < 50; i++) {
+      std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    CHECK(p.PendingRetired() >= 2);
+    CHECK(p.FreeIdCount() == 0);
+
+    gate.Release();
+    renderer.join();
+    // No other block and no other edit: the end of that one frees them.
+    CHECK(TestHelpers::pacedUntil(2000, [&] { return p.PendingRetired() == 0; }));
+    CHECK(p.FreeIdCount() > 0);
+  }
+
+  TEST_CASE("reclaim: the last control-side pin to go frees what it held back (#1426)") {
+    patcherImplementation p(1, nullptr);
+    YSE::pHandle* keep = p.CreateObject(YSE::OBJ::G_INT, "");
+    YSE::pHandle* gone = p.CreateObject(YSE::OBJ::G_INT, "");
+    REQUIRE(keep != nullptr);
+    REQUIRE(gone != nullptr);
+    {
+      const patcherImplementation::objectPin pin(p);
+      p.DeleteObject(gone);
+      for (int i = 0; i < 50; i++) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+      }
+      CHECK(p.PendingRetired() >= 2);
+      CHECK(p.FreeIdCount() == 0);
+    }
+    CHECK(TestHelpers::pacedUntil(2000, [&] { return p.PendingRetired() == 0; }));
+    CHECK(p.FreeIdCount() > 0);
+  }
+
   TEST_CASE("graphstate: ParseJSON publishes a renderable graph in one swap") {
     patcherImplementation src(1, nullptr);
     YSE::pHandle* noise = src.CreateObject(YSE::OBJ::D_NOISE, "");
@@ -213,8 +301,12 @@ TEST_SUITE("patcher") {
     std::string dump = src.DumpJSON();
 
     patcherImplementation dst(1, nullptr);
-    dst.ParseJSON(dump);
-    CHECK(dst.PendingRetired() == 0);
+    {
+      // Pinned, so a graph the parse did retire is still there to be counted.
+      const patcherImplementation::objectPin pin(dst);
+      dst.ParseJSON(dump);
+      CHECK(dst.PendingRetired() == 0);
+    }
     dst.Calculate(YSE::T_DSP);
     CHECK_FALSE(dst.output[0].isSilent());
   }
@@ -580,10 +672,11 @@ TEST_SUITE("patcher") {
     YSE::pHandle* first = p.CreateObject(YSE::OBJ::G_SLIDER, "");
     REQUIRE(first != nullptr);
     p.Connect(first, 0, &oldSinkHandle, 0);
+    // Before the lookup: it keeps the deleted slider allocated.
+    const patcherImplementation::objectPin pin(p);
     YSE::PATCHER::pObject* deleted = p.GetObjectFromID(first->GetID());
     REQUIRE(deleted != nullptr);
 
-    // No block is rendered, so the retired slider stays allocated.
     p.Clear();
     YSE::pHandle* second = p.CreateObject(YSE::OBJ::G_SLIDER, "");
     REQUIRE(second != nullptr);

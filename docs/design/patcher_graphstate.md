@@ -313,6 +313,20 @@ still touch it.
 > control-side pin held ([#961], [#963]) frees nothing and leaves the
 > items for a later pass.
 
+> **Update ([#1426], landed):** the hand-off chain is gone. Its passes ran
+> back to back, far quicker than a block, so it nearly always stopped at
+> the first pass that saw no new block, and what the last edit retired
+> waited for the next edit; on a patcher nothing rendered it waited for the
+> destructor. A deleted `.midiout` kept its port open that long. Now the
+> audio thread brackets its reads of a snapshot with a `renderScope` (a
+> `seq_cst` counter), and a pass that finds none open frees everything
+> retired at once, by the ordering argument the control-side pin uses.
+> While blocks are in flight the `+2` rule still applies. A pass that has
+> to leave something sets `reclaimWaiting_`; the end of that block, or the
+> last pin to go, then queues the next pass (wait-free). Since an object
+> can now be freed while a `SetParams` plan for it is still queued, the
+> plan carries the target's instance tag as well as its address.
+
 ## Scope of #226
 
 **In scope:**
@@ -363,6 +377,7 @@ still touch it.
 [gh-229]: https://github.com/yvanvds/yse-soundengine/issues/229
 [#961]: https://github.com/yvanvds/yse-soundengine/issues/961
 [#963]: https://github.com/yvanvds/yse-soundengine/issues/963
+[#1426]: https://github.com/yvanvds/yse-soundengine/issues/1426
 [gh-151]: https://github.com/yvanvds/yse-soundengine/issues/151
 [gh-120]: https://github.com/yvanvds/yse-soundengine/issues/120
 [doc-synth]: synth_core.md

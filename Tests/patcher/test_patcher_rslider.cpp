@@ -481,6 +481,8 @@ TEST_SUITE("patcher") {
     slider->SetListData(0, "0 100");
     CHECK(sink.floatValue == doctest::Approx(100.f));
 
+    // Pinned, so the background pool frees nothing between the two counts.
+    const YSE::PATCHER::patcherImplementation::objectPin pin(p);
     const std::size_t retiredBefore = p.PendingRetired();
     const unsigned int idBefore = slider->GetID();
     slider->SetParams("0 50");

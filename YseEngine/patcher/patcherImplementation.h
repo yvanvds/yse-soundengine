@@ -343,7 +343,7 @@ namespace YSE {
       // objectPin across lookup *and* use, taking it before the lookup. While
       // any pin is held the reclaimer frees nothing retired, so an object
       // found live under mtx stays allocated until the pin is dropped; the
-      // pass that runs after the last pin goes frees it as usual.
+      // last pin to go asks for the pass that frees it (issue #1426).
       //
       // The same counter is the control-side pin every control-thread send
       // holds (graphReadScope, issue #963), which is why graphs are held back
@@ -353,7 +353,8 @@ namespace YSE {
       // object a structural SetParams has just swapped out stays allocated
       // under them (issue #968).
       //
-      // Lock-free — one atomic add, one atomic sub — and it never waits. The
+      // Lock-free — an atomic add, and two more on the way out (ReleasePin) —
+      // and it never waits. The
       // audio thread never pins while rendering its own patcher and is never
       // made to wait by a pin. Handles are not covered: DeleteObject frees a
       // pHandle at once, so a pinned caller keeps the pObject*, never the
@@ -372,7 +373,7 @@ namespace YSE {
           // pHandle::pinnedRead's std::optional<objectPin>, which runs only for
           // an engaged optional, and emplace() always binds owner_. The
           // analyzer models the disengaged case as reaching it.
-          owner_.objectPins_.fetch_sub(1, std::memory_order_seq_cst); // NOSONAR S836
+          owner_.ReleasePin(); // NOSONAR S836
         }
         objectPin(const objectPin&) = delete;
         objectPin& operator=(const objectPin&) = delete;
@@ -686,13 +687,17 @@ namespace YSE {
 
       // Scalar param writes staged per SetParams call. POD so it rides the
       // lock-free queue by value — nothing to reclaim. `target` is compared
-      // (never dereferenced) against the pinned snapshot's object list before
+      // (never dereferenced) against the pinned snapshot's object list, its
+      // instance tag against the tag of the object found there, before
       // the ops are applied, which makes delivery safe across a concurrent
       // DeleteObject, exactly like the by-name value messages.
       static constexpr std::size_t kParamOpsCap = 8;
       static constexpr std::size_t kParamQueueCapacity = 64;
       struct ParamMsg {
         pObject* target;
+        // pObject::InstanceTag() of the target: a plan can outlive it in the
+        // queue, and the address may by then be another object's (issue #1426).
+        std::uint64_t targetTag;
         int count;
         ParamOp ops[kParamOpsCap];
       };
@@ -968,38 +973,65 @@ namespace YSE {
       // referenced by an audio block in flight, so it must be freed neither on
       // the audio thread nor on the control thread the instant it is retired.
       // Instead it is parked, tagged with the block count at retirement, and
-      // freed on the background pool once the audio thread has provably advanced
-      // two blocks past that epoch — at which point no in-flight Calculate can
-      // still hold it (the `+2` grace is proven in the .cpp). The audio thread
-      // only bumps audioBlock_; it never allocates, frees, or waits.
+      // freed on the background pool once no block can still hold it: either
+      // none is in flight (renderScope, issue #1426), or the audio thread has
+      // advanced two blocks past that epoch. Both are proven in the .cpp. The
+      // audio thread never allocates, frees, or waits for this.
+      //
+      // A pass that has to leave something behind, because a block is in flight
+      // or a control-side pin is held, does not poll for it. It sets
+      // reclaimWaiting_, and the end of that block or of the last pin asks for
+      // the next pass (WakeReclaim). So what the last edit retired goes shortly
+      // after it, whether or not anything renders the patcher, with no further
+      // edit: a deleted `.midiout` gives its port back (issue #1426).
       struct reclaimJob : INTERNAL::threadPoolJob {
         patcherImplementation* owner = nullptr;
-        // The other half of a ping-pong pair. A threadPoolJob cannot re-enqueue
-        // *itself* from inside run() (activate() clears its queued/done flags
-        // after run() returns, which would swallow the re-enqueue), so a pass
-        // that still has work hands off to its sibling instead.
-        reclaimJob* sibling = nullptr;
         void run() override {
-          owner->RunReclaimPass(sibling);
+          owner->RunReclaimPass();
         }
       };
 
-      // Free every retired item whose grace period has elapsed relative to
-      // `now`; returns true if any retired items are still pending. Frees graphs
+      // Brackets every read the audio thread makes of a published snapshot: a
+      // block (Process, Calculate) and the drain in EndRun. Open it before
+      // loading active_, with a seq_cst load. Counted, because Process wraps
+      // Calculate. Wait-free: two atomic operations and a load.
+      class renderScope {
+      public:
+        explicit renderScope(patcherImplementation& owner) : owner_(owner) {
+          owner_.rendering_.fetch_add(1, std::memory_order_seq_cst);
+        }
+        ~renderScope() {
+          if (owner_.rendering_.fetch_sub(1, std::memory_order_seq_cst) == 1) owner_.WakeReclaim();
+        }
+        renderScope(const renderScope&) = delete;
+        renderScope& operator=(const renderScope&) = delete;
+        renderScope(renderScope&&) = delete;
+        renderScope& operator=(renderScope&&) = delete;
+
+      private:
+        patcherImplementation& owner_;
+      };
+
+      // Free every retired item no block or pin can still reach; returns true
+      // if any retired items are still pending. Frees graphs
       // before objects — a graph holds inlet* into the objects, and an object is
       // always tagged at an epoch >= the graph that last referenced it, so any
       // graph still pointing into an object freed here is freed in the same pass.
       // Caller holds reclaimMtx_.
-      bool ReclaimElapsed(std::uint64_t now);
-      // Background-pool body: drain what is safe now and, while the audio epoch
-      // keeps advancing and items remain, hand off to `next` so the final edit's
-      // items are reclaimed without waiting for another edit. A stalled epoch
-      // (engine paused/stopped) ends the chain — leftovers aren't being raced
-      // and are freed at the next edit or at teardown.
-      void RunReclaimPass(reclaimJob* next);
-      // Control thread: enqueue a reclaim pass on the background pool unless one
-      // is already pending or the patcher is being torn down. Coalesced.
+      bool ReclaimElapsed();
+      // Background-pool body: free what is safe now, and leave reclaimWaiting_
+      // set when something remains.
+      void RunReclaimPass();
+      // Any thread, the audio callback included: ask for a reclaim pass on the
+      // background pool, unless one is already queued or the patcher is being
+      // torn down. Wait-free.
       void ScheduleReclaim();
+      // The end of a block or of the last pin: ask for a pass if the previous
+      // one left something behind. Any thread; wait-free.
+      void WakeReclaim();
+      // Drop one control-side pin, and wake the reclaimer if it was the last.
+      // Any thread; lock-free.
+      void ReleasePin();
       // Unconditionally free everything retired plus the active graph. Called
       // from the destructor, where the audio thread is already stopped.
       void FreeAllRetired();
@@ -1044,6 +1076,8 @@ namespace YSE {
       // Monotonic count of rendered blocks; the reclaimer reads it (acquire) to
       // tell when the audio thread has advanced past a retired snapshot.
       std::atomic<std::uint64_t> audioBlock_{0};
+      // Open renderScopes. Zero means the audio thread is reading no snapshot.
+      std::atomic<unsigned int> rendering_{0};
 
       // Domain-clock bindings (issue #688). Declared before the scheduler on
       // purpose, for the same reason audioBlock_ is: the scheduler holds a
@@ -1124,14 +1158,18 @@ namespace YSE {
       static void TrimPolyInstance(polyInstance& inst, std::size_t voices,
                                    std::vector<RetiredObject>& retiring);
 
-      // Two-element ping-pong so a reclaim pass that still has work can re-arm
-      // without re-enqueuing itself (see reclaimJob). Wired up in the ctor.
-      reclaimJob reclaimJobs_[2];
+      // The reclaim pass. reclaimRequested_ is set by a request and cleared as
+      // a pass starts, so a request that lands while one runs queues another
+      // rather than being lost. reclaimWaiting_ is set by a pass that left
+      // something behind and taken by WakeReclaim.
+      reclaimJob reclaimJob_;
+      std::atomic<bool> reclaimRequested_{false};
+      std::atomic<bool> reclaimWaiting_{false};
 
       // The signal-bus sync (issue #1136, see RequestSignalBusSync). The flag is
       // set by a request and cleared by the job before it takes mtx, so a
       // request that lands while the job runs queues it again rather than being
-      // lost; joined by the destructor with the reclaim jobs.
+      // lost; joined by the destructor with the reclaim job.
       struct signalBusJob : INTERNAL::threadPoolJob {
         patcherImplementation* owner = nullptr;
         void run() override {
@@ -1172,17 +1210,17 @@ namespace YSE {
       // difference from outgoingReported_ (background pool only).
       std::atomic<std::uint64_t> outgoingDropped_{0};
       std::uint64_t outgoingReported_ = 0;
-      // Epoch observed by the previous reclaim pass; a pass re-arms only when the
-      // epoch has moved since, so a stalled audio thread can't spin the pool.
-      // Guarded by reclaimMtx_.
-      std::uint64_t lastReclaimEpoch_ = 0;
-      // Set once at teardown to stop scheduling and re-arming reclaim passes so
-      // the destructor's joins terminate. Read on the background pool.
+      // Set once at teardown to stop scheduling reclaim passes so the
+      // destructor's joins terminate. Read on any thread.
       std::atomic<bool> shuttingDown_{false};
-      // Held objectPins (issue #961) and control-thread graphReadScopes (issue
-      // #963). Non-zero keeps ReclaimElapsed from freeing anything retired;
-      // read on the background pool.
-      std::atomic<unsigned int> objectPins_{0};
+      // The low half counts held objectPins (issue #961) and control-thread
+      // graphReadScopes (issue #963). Non-zero there keeps ReclaimElapsed from
+      // freeing anything retired; read on the background pool. The high half
+      // counts threads still inside ReleasePin, which touch the patcher after
+      // their pin is gone: the destructor waits for both halves.
+      static constexpr std::uint64_t kPinMask = 0xffffffffu;
+      static constexpr std::uint64_t kPinLeaving = kPinMask + 1;
+      std::atomic<std::uint64_t> objectPins_{0};
       // Per-patcher dense id counters for inlets / outlets. An id is fixed for a
       // live object's lifetime (the audio thread reads it unsynchronised to
       // index the pinned snapshot), so ids are never re-stamped while an object
