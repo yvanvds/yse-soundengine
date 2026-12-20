@@ -172,6 +172,10 @@ else()
   # midi/midiDeviceManager.cpp). Required when YSE_ENABLE_MIDI_DEVICE is ON,
   # which is the default on Windows/Linux. Set the option OFF to build libyse
   # on a desktop without RtMidi installed — at the cost of no MIDI device I/O.
+  if(YSE_ENABLE_MIDI_DEVICE AND NOT WIN32)
+    # For the static RtMidi and for midi/alsaConnections.cpp.
+    pkg_check_modules(YseAlsa REQUIRED IMPORTED_TARGET alsa)
+  endif()
   if(YSE_ENABLE_MIDI_DEVICE AND YSE_STATIC_RTMIDI)
     include(${CMAKE_SOURCE_DIR}/cmake/YseRtMidi.cmake)
   elseif(YSE_ENABLE_MIDI_DEVICE)

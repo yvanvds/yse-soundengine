@@ -696,6 +696,8 @@ set(YSE_SRCS
 if(YSE_ENABLE_MIDI_DEVICE)
   list(APPEND YSE_SRCS
     midi/midiDeviceManager.cpp
+    # Which ALSA clients are connected to a port (issue #1429). Empty off Linux.
+    midi/alsaConnections.cpp
     midi/device.cpp
     # Clip-transport external MIDI-out sender thread (issue #350).
     midi/midiOutSender.cpp
@@ -1263,6 +1265,10 @@ target_link_libraries(yse_objects
 # as the library, so the TUs that include "RtMidi.h" all see one header.
 if(YSE_ENABLE_MIDI_DEVICE)
   target_link_libraries(yse_objects PUBLIC yse::rtmidi)
+  # midi/alsaConnections.cpp calls libasound itself (issue #1429).
+  if(TARGET PkgConfig::YseAlsa)
+    target_link_libraries(yse_objects PUBLIC PkgConfig::YseAlsa)
+  endif()
 endif()
 
 if(NOT ANDROID)

@@ -7,6 +7,7 @@
 #include "internalHeaders.h"
 
 #include <mutex>
+#include <set>
 
 YSE::MIDI::deviceManager& YSE::MIDI::DeviceManager() {
   static deviceManager d;
@@ -122,11 +123,12 @@ RtMidiOut* YSE::MIDI::deviceManager::acquireMidiOutPort(unsigned int ID) {
   try {
     // An index only says where a port is listed now: it names another one as
     // soon as a port before it goes away (issue #1425). So an open port is
-    // shared only while its index still carries the name it was opened under.
+    // shared only while its index still carries the name it was opened under,
+    // and only while it is still connected (issue #1429).
     const std::string name = isPrepared() ? midiOut->getPortName(ID) : "";
     const auto [first, last] = midiOutPorts.equal_range(ID);
     for (auto it = first; it != last; ++it) {
-      if (name.empty() || it->second.name != name) continue;
+      if (name.empty() || it->second.name != name || !isConnected(it->second)) continue;
       // Possibly one released and still waiting for the sender to close it:
       // taking a reference keeps it open, and the close request it already made
       // no longer finds zero references when it comes due.
@@ -134,12 +136,26 @@ RtMidiOut* YSE::MIDI::deviceManager::acquireMidiOutPort(unsigned int ID) {
       return it->second.port.get();
     }
 
-    auto port = std::make_unique<RtMidiOut>();
-    port->openPort(ID);
     outPort entry;
-    entry.port = std::move(port);
+    entry.port = std::make_unique<RtMidiOut>();
     entry.references = 1;
     entry.name = name;
+#if YSE_LINUX
+    // RtMidi does not say which ALSA client it is, so see which one opening
+    // the port adds to the destination.
+    const bool alsa = entry.port->getCurrentApi() == RtMidi::LINUX_ALSA;
+    const alsaAddress destination = alsa ? ParseAlsaAddress(name) : alsaAddress();
+    const std::set<int> before = connections.sendersTo(destination);
+#endif
+    entry.port->openPort(ID);
+#if YSE_LINUX
+    std::set<int> added = connections.sendersTo(destination);
+    for (const int client : before)
+      added.erase(client);
+    // Another process connecting at the same moment leaves it undecided: the
+    // port works, but is not shared.
+    if (added.size() == 1) entry.alsaClient = *added.begin();
+#endif
     auto iter = midiOutPorts.emplace(ID, std::move(entry));
     return iter->second.port.get();
   } catch (RtMidiError& error) {
@@ -184,6 +200,16 @@ RtMidiOut* YSE::MIDI::deviceManager::acquireVirtualMidiOutPort(const std::string
   auto iter = midiOutPorts.emplace(nextVirtualKey--, std::move(entry));
   result = VP_OPENED;
   return iter->second.port.get();
+}
+
+bool YSE::MIDI::deviceManager::isConnected(const outPort& entry) {
+#if YSE_LINUX
+  if (entry.port->getCurrentApi() != RtMidi::LINUX_ALSA) return true;
+  return connections.sendersTo(ParseAlsaAddress(entry.name)).count(entry.alsaClient) != 0;
+#else
+  (void)entry;
+  return true;
+#endif
 }
 
 YSE::MIDI::deviceManager::outPortMap::iterator

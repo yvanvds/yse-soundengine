@@ -744,6 +744,87 @@ TEST_SUITE("capilowcov") {
       CHECK(TestHelpers::pacedUntil(5000, [&] { return devices.openMidiOutPortCount() == 0; }));
     }
   }
+
+  TEST_CASE("c-api midi out: a port recreated under the same name is opened anew (#1429)") {
+    // ALSA hands out the lowest free client number, so a port that goes away
+    // and comes back can be listed exactly as before. The connection to the
+    // old one is gone all the same, and used to be handed out again.
+    auto& devices = YSE::MIDI::DeviceManager();
+    REQUIRE(TestHelpers::pacedUntil(5000, [&] { return devices.openMidiOutPortCount() == 0; }));
+    // First pass: the old port's output is still held. Second: it was
+    // released, but its close is still pending in the sender.
+    for (const bool released : {false, true}) {
+      CAPTURE(released);
+      const std::string name = uniquePortName("yse-again");
+      YseMidiIn* before = yse_midi_in_create();
+      YseMidiIn* after = yse_midi_in_create();
+      REQUIRE(before != nullptr);
+      REQUIRE(after != nullptr);
+      if (yse_midi_in_open_virtual(before, name.c_str()) != YSE_OK) {
+        MESSAGE("no virtual MIDI ports on this host: " << yse_last_error());
+        yse_midi_in_destroy(before);
+        yse_midi_in_destroy(after);
+        return;
+      }
+      const int index = findPort(name, /*outputs=*/true);
+      REQUIRE(index >= 0);
+      const auto id = static_cast<unsigned int>(index);
+      const std::string listed = devices.getMidiOutDeviceName(id);
+      YseMidiOut* outA = yse_midi_out_create();
+      YseMidiOut* outB = yse_midi_out_create();
+      REQUIRE(outA != nullptr);
+      REQUIRE(outB != nullptr);
+      yse_midi_out_open(outA, id);
+      CHECK(devices.openMidiOutPortCount() == 1u);
+
+      YSE::MIDI::outSender& sender = YSE::MIDI::OutSender();
+      const bool wasRunning = sender.isRunning();
+      if (released) {
+        // A stopped worker with a message queued cannot close the port yet.
+        sender.stop();
+        const unsigned char note[3] = {0x90, 60, 100};
+        REQUIRE(sender.tryEnqueueNow(reinterpret_cast<YSE::midiOut*>(outA)->rawPort(), note, 3));
+        yse_midi_out_destroy(outA);
+        outA = nullptr;
+        CHECK(sender.pendingCloses() == 1u);
+      }
+
+      yse_midi_in_destroy(before);
+      REQUIRE(yse_midi_in_open_virtual(after, name.c_str()) == YSE_OK);
+      ReceivedMessages got;
+      yse_midi_in_set_raw_callback(after, &ReceivedMessages::receive, &got);
+      if (devices.getMidiOutDeviceName(id) == listed) {
+        yse_midi_out_open(outB, id);
+        CHECK(devices.openMidiOutPortCount() == 2u);
+        const unsigned char program[] = {0xC0, 2};
+        yse_midi_out_raw(outB, program, sizeof(program));
+        CHECK(TestHelpers::pacedUntil(5000, [&] { return got.count() >= 1; }));
+        const auto msgs = got.take();
+        CHECK(msgs.size() == 1u);
+        if (!msgs.empty()) {
+          CHECK(msgs[0] == std::vector<unsigned char>(program, program + sizeof(program)));
+        }
+
+        // The new connection is alive, so it is the one shared from here on.
+        YseMidiOut* again = yse_midi_out_create();
+        yse_midi_out_open(again, id);
+        CHECK(reinterpret_cast<YSE::midiOut*>(again)->rawPort() ==
+              reinterpret_cast<YSE::midiOut*>(outB)->rawPort());
+        yse_midi_out_destroy(again);
+      } else {
+        MESSAGE("the port came back under another listing: nothing to mix up");
+      }
+
+      if (released) {
+        sender.stop(); // sends what is queued and runs the pending close
+        if (wasRunning) sender.start();
+      }
+      if (outA != nullptr) yse_midi_out_destroy(outA);
+      yse_midi_out_destroy(outB);
+      yse_midi_in_destroy(after);
+      CHECK(TestHelpers::pacedUntil(5000, [&] { return devices.openMidiOutPortCount() == 0; }));
+    }
+  }
 #endif
 
   // ─── midiNote ──────────────────────────────────────────────────────────────

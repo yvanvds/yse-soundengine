@@ -5,6 +5,7 @@
 #include "RtMidi.h" // include path from yse::rtmidi (root CMakeLists.txt)
 #include "../midi/midiMessage.hpp"
 #include "../headers/enums.hpp"
+#include "alsaConnections.h"
 #include <cstddef>
 #include <cstdint>
 #include <map>
@@ -58,7 +59,9 @@ namespace YSE {
      *  and given back by ``releaseMidiOutPort``. Holders that ask for the same
      *  device index share one ``RtMidiOut``, as long as that index still names
      *  the port it was opened on: indices shift when a port disappears, so a
-     *  changed name opens a new port (issue #1425). A virtual output port
+     *  changed name opens a new port (issue #1425). On ALSA the connection must
+     *  also still exist, since a port recreated under the same name can take
+     *  over both name and index (issue #1429). A virtual output port
      *  (``acquireVirtualMidiOutPort``, issue #1411) is the process's own port,
      *  never shared, but held and closed the same way.
      *
@@ -92,9 +95,9 @@ namespace YSE {
       const std::string getMidiOutDeviceName(unsigned int ID);
 
       /** Open the output port at @p ID, or share the one already open if the
-          index still names that port, and take one reference on it. nullptr
-          (and no reference) when the port cannot be opened. Never the audio
-          thread. */
+          index still names that port and it is still connected, and take one
+          reference on it. nullptr (and no reference) when the port cannot be
+          opened. Never the audio thread. */
       RtMidiOut* acquireMidiOutPort(unsigned int ID);
 
       /** Open a virtual output port of this process's own, called @p name, and
@@ -152,6 +155,11 @@ namespace YSE {
         std::uint64_t closeGeneration = 0;
         // What a device port's index was called when it was opened (#1425).
         std::string name;
+#if YSE_LINUX
+        // The port's own ALSA client, as its destination sees it; -1 when that
+        // could not be told (#1429).
+        int alsaClient = -1;
+#endif
       };
 
       // Device ports are keyed by their index (0 and up); virtual ports by a
@@ -163,7 +171,16 @@ namespace YSE {
       // Caller holds `mutex_`. midiOutPorts.end() for a pointer not owned here.
       outPortMap::iterator findOutPort(RtMidiOut* port);
 
+      // Caller holds `mutex_`. Whether @p entry, opened under the name its
+      // index still carries, still reaches that port. Only ALSA can be asked;
+      // elsewhere the name is all there is.
+      bool isConnected(const outPort& entry);
+
       outPortMap midiOutPorts;
+
+#if YSE_LINUX
+      alsaConnections connections;
+#endif
 
       // The key of the next virtual port: -1, -2, ...
       std::int64_t nextVirtualKey = -1;

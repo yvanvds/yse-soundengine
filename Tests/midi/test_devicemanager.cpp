@@ -312,6 +312,24 @@ TEST_SUITE("midi") {
     if (wasRunning) sender.start();
   }
 
+#if YSE_LINUX
+  TEST_CASE("midi deviceManager: the ALSA address is read off a port's listed name (#1429)") {
+    const YSE::MIDI::alsaAddress through =
+        YSE::MIDI::ParseAlsaAddress("Midi Through:Midi Through Port-0 14:0");
+    CHECK(through.client == 14);
+    CHECK(through.port == 0);
+    const YSE::MIDI::alsaAddress second = YSE::MIDI::ParseAlsaAddress("a 1:2 b:c 129:13");
+    CHECK(second.client == 129);
+    CHECK(second.port == 13);
+    for (const char* const none : {"", "system:midi_playback_1", "name 14", "name 14:", "name :0",
+                                   "name 14:0x", "name x:0"}) {
+      CAPTURE(none);
+      const YSE::MIDI::alsaAddress address = YSE::MIDI::ParseAlsaAddress(none);
+      CHECK((address.client < 0 || address.port < 0));
+    }
+  }
+#endif
+
   // ─── virtual output ports (issue #1411) ─────────────────────────────────────
 
   TEST_CASE("midiOut: a virtual port is its own, held and closed like a device port (#1411)") {
