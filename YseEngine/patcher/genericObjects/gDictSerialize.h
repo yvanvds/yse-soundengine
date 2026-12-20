@@ -27,7 +27,7 @@ namespace YSE {
      *  A dictionary never travels down a cord — an ``OUT_TYPE`` carries a
      *  value, not an identity (see gDict.h for the whole argument) — so the
      *  dictionary is **bound from the creation argument**, on the control
-     *  thread: ``.dict.serialize <name>`` holds one ``shared_ptr<dictStore>``
+     *  thread: ``.dict.serialize <name>`` holds one ``storeBinding<dictStore>``
      *  resolved in ``SetParent`` / ``PARM_PARSE`` / ``RefreshBinding``,
      *  exactly as the rest of the family resolves theirs.
      *
@@ -284,7 +284,7 @@ namespace YSE {
 
     // The dictionary. Never null once the object has been constructed, so no
     // message handler needs a null check.
-    std::shared_ptr<dictStore> store;
+    storeBinding<dictStore> store;
 
     // What the emitter actually reads: the dictionary as it stood at the
     // trigger, copied out under the store's guard so the document describes

@@ -192,7 +192,7 @@ namespace YSE {
       // operation ever lands on the audio thread.
       struct extraSource {
         std::string address;
-        std::shared_ptr<arrayStore> store;
+        storeBinding<arrayStore> store;
       };
       extraSource extras[MAX_SOURCES - 1];
       std::size_t extraCount = 0;

@@ -27,7 +27,7 @@ namespace YSE {
      *  value, not an identity (see gDict.h for the whole argument) — so the
      *  dictionary is **bound from the first creation argument**, on the
      *  control thread: ``.dict.unpack <name> <path> [<path> ...]`` holds one
-     *  ``shared_ptr<dictStore>`` resolved in ``SetParent`` / ``PARM_PARSE``
+     *  ``storeBinding<dictStore>`` resolved in ``SetParent`` / ``PARM_PARSE``
      *  / ``RefreshBinding``, exactly as the rest of the family resolves
      *  theirs.
      *
@@ -258,7 +258,7 @@ namespace YSE {
 
     // The dictionary the unpack reads. Never null once the object has been
     // constructed, so no message handler needs a null check.
-    std::shared_ptr<dictStore> store;
+    storeBinding<dictStore> store;
 
     // Where a send is rendered on SendAtom's symbol path. Reserved by the
     // constructor to AtomList::RENDER_CAPACITY, so sending allocates

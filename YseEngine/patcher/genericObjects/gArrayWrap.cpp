@@ -170,7 +170,7 @@ void gArrayWrap::Fetch(const int* indices, std::size_t count, YSE::THREAD thread
   bool refused = false;
   emitList.Clear();
   {
-    const arrayStoreGuard guard(store->busy);
+    const arrayStoreGuard guard(store);
     if (!guard.Held()) {
       Refuse();
       return;

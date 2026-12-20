@@ -98,7 +98,10 @@ void gArrayFlatten::RebindExtras() {
   // More arrays than the slot table holds is the configuration refused
   // whole: nothing beyond the first is bound, and Ask() refuses — counted
   // there, at the moment a patch can observe it. See the class notes.
-  overflowed = moreNames.size() > MAX_SOURCES - 1;
+  const bool tooMany = moreNames.size() > MAX_SOURCES - 1;
+  // A rename leaves the names alone and runs this while messages read the two
+  // flags, so they are written only when they change (issue #1427).
+  if (overflowed != tooMany) overflowed = tooMany;
   const std::size_t wanted = overflowed ? 0 : moreNames.size();
 
   for (std::size_t i = 0; i < wanted; i++) {
@@ -117,18 +120,19 @@ void gArrayFlatten::RebindExtras() {
     if (extras[i].store != nullptr && address == extras[i].address) continue;
 
     bool created = false;
-    extras[i].store = address.empty() ? std::make_shared<arrayStore>()
-                                      : AcquireNamedStore<arrayStore>(address, created);
+    extras[i].store.Bind(address.empty() ? std::make_shared<arrayStore>()
+                                         : AcquireNamedStore<arrayStore>(address, created),
+                         parent);
     extras[i].address = address;
   }
 
   // Slots past the current configuration release their stores — a shorter
   // creation line must not keep the longer one's arrays alive.
   for (std::size_t i = wanted; i < MAX_SOURCES - 1; i++) {
-    extras[i].store.reset();
+    extras[i].store.Reset(parent);
     extras[i].address.clear();
   }
-  extraCount = wanted;
+  if (extraCount != wanted) extraCount = wanted;
 }
 
 std::string gArrayFlatten::ExtraName(std::size_t index) const {
@@ -189,8 +193,8 @@ void gArrayFlatten::Ask(YSE::THREAD thread) {
   bool collected = true;
   result.Clear();
   for (std::size_t source = 0; source <= extraCount && collected; source++) {
-    arrayStore* table = source == 0 ? store.get() : extras[source - 1].store.get();
-    const arrayStoreGuard guard(table->busy);
+    const storeBinding<arrayStore>& table = source == 0 ? store : extras[source - 1].store;
+    const arrayStoreGuard guard(table);
     if (!guard.Held()) {
       Refuse();
       return;

@@ -23,7 +23,7 @@ namespace YSE {
      *  An array never travels down a cord — an ``OUT_TYPE`` carries a value,
      *  not an identity (see gArray.h for the whole argument) — so the array
      *  is **bound from the creation argument**, on the control thread:
-     *  ``.array.at <name> [<index>]`` holds one ``shared_ptr<arrayStore>``
+     *  ``.array.at <name> [<index>]`` holds one ``storeBinding<arrayStore>``
      *  resolved in ``SetParent`` / ``PARM_PARSE`` / ``RefreshBinding``,
      *  exactly as ``gArray`` and the ``dict.*`` family resolve theirs.
      *
@@ -198,7 +198,7 @@ namespace YSE {
 
     // The array. Never null once the object has been constructed, so no
     // message handler needs a null check.
-    std::shared_ptr<arrayStore> store;
+    storeBinding<arrayStore> store;
 
     // The positions a list fetch asked for, parsed before the guard is
     // taken. Fixed storage — the price of never allocating on a message

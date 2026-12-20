@@ -29,7 +29,7 @@ namespace YSE {
      *  value, not an identity (see gDict.h for the whole argument) — so the
      *  target dictionary is **bound from the creation argument**, on the
      *  control thread: ``.dict.deserialize <name>`` holds one
-     *  ``shared_ptr<dictStore>`` resolved in ``SetParent`` / ``PARM_PARSE``
+     *  ``storeBinding<dictStore>`` resolved in ``SetParent`` / ``PARM_PARSE``
      *  / ``RefreshBinding``, exactly as the rest of the family resolves
      *  theirs.
      *
@@ -272,7 +272,7 @@ namespace YSE {
 
     // The dictionary a parsed document replaces. Never null once the object
     // has been constructed, so no message handler needs a null check.
-    std::shared_ptr<dictStore> store;
+    storeBinding<dictStore> store;
 
     // "dictionary <name>", built once per rebind so the announcement is a
     // send of a string the object already owns rather than a concatenation

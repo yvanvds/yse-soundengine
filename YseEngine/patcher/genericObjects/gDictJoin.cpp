@@ -114,18 +114,21 @@ void gDictJoin::Rebind() {
   // a Set() makes (clear, then parse).
   bool created = false;
   if (leftStore == nullptr || leftAddress != boundLeftAddress) {
-    leftStore = leftAddress.empty() ? std::make_shared<dictStore>()
-                                    : AcquireNamedStore<dictStore>(leftAddress, created);
+    leftStore.Bind(leftAddress.empty() ? std::make_shared<dictStore>()
+                                       : AcquireNamedStore<dictStore>(leftAddress, created),
+                   parent);
     boundLeftAddress = leftAddress;
   }
   if (rightStore == nullptr || rightAddress != boundRightAddress) {
-    rightStore = rightAddress.empty() ? std::make_shared<dictStore>()
-                                      : AcquireNamedStore<dictStore>(rightAddress, created);
+    rightStore.Bind(rightAddress.empty() ? std::make_shared<dictStore>()
+                                         : AcquireNamedStore<dictStore>(rightAddress, created),
+                    parent);
     boundRightAddress = rightAddress;
   }
   if (targetStore == nullptr || targetAddress != boundTargetAddress) {
-    targetStore = targetAddress.empty() ? std::make_shared<dictStore>()
-                                        : AcquireNamedStore<dictStore>(targetAddress, created);
+    targetStore.Bind(targetAddress.empty() ? std::make_shared<dictStore>()
+                                           : AcquireNamedStore<dictStore>(targetAddress, created),
+                     parent);
     boundTargetAddress = targetAddress;
   }
 }
@@ -177,7 +180,7 @@ void gDictJoin::Join(YSE::THREAD thread) {
   //
   // The left dictionary first, copied whole: the base of the join.
   {
-    const dictStoreGuard guard(leftStore->busy);
+    const dictStoreGuard guard(leftStore);
     if (!guard.Held()) {
       Refuse();
       return;
@@ -195,7 +198,7 @@ void gDictJoin::Join(YSE::THREAD thread) {
   // the bound is refused whole and counted, never truncated, and the rest of
   // the join still lands: the partial merge the docs promise.
   {
-    const dictStoreGuard guard(rightStore->busy);
+    const dictStoreGuard guard(rightStore);
     if (!guard.Held()) {
       Refuse();
       return;
@@ -215,7 +218,7 @@ void gDictJoin::Join(YSE::THREAD thread) {
   // entry from the last run cannot survive into this one. The rows keep
   // their reserved storage; only the live count is dropped.
   {
-    const dictStoreGuard guard(targetStore->busy);
+    const dictStoreGuard guard(targetStore);
     if (!guard.Held()) {
       Refuse();
       return;

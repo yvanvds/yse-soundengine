@@ -897,4 +897,133 @@ TEST_SUITE("patcher") {
     CHECK(gate->GetConnectionTarget(0, 0) == sink->GetID());
   }
 
+  // Issue #1427: SetName re-anchored the shared stores of a patcher by
+  // assigning each object's shared_ptr while messages on the audio thread and
+  // on other control threads read through it, and freed the old table under
+  // them. Here the render thread delivers messages to one set of objects, a
+  // control thread sends to a second set on the same names, and the test thread
+  // renames. The two sets are separate because an object's own send buffers
+  // take one sender at a time; the stores behind them are shared.
+  TEST_CASE("concurrency: a rename races no message using a shared store (#1427)") {
+    LogSilencer silence;
+
+    patcherImplementation p(1, nullptr);
+    p.SetName("race1427a");
+
+    struct Reader {
+      const char* type;
+      const char* args;
+    };
+    // Everything here reads or writes its stores on a bang.
+    const Reader readers[] = {
+        {YSE::OBJ::G_COLL, "notes"},
+        {YSE::OBJ::G_VALUE, "level 3"},
+        {YSE::OBJ::G_DICT_COMPARE, "conf other"},
+        {YSE::OBJ::G_DICT_GROUP, "conf grouped a"},
+        {YSE::OBJ::G_DICT_ITER, "conf"},
+        {YSE::OBJ::G_DICT_JOIN, "conf other joined"},
+        {YSE::OBJ::G_DICT_PACK, "conf b"},
+        {YSE::OBJ::G_DICT_PRINT, "conf"},
+        {YSE::OBJ::G_DICT_ROUTE, "conf a"},
+        {YSE::OBJ::G_DICT_SERIALIZE, "conf"},
+        {YSE::OBJ::G_DICT_SLICE, "conf cut rest a"},
+        {YSE::OBJ::G_DICT_STRIP, "conf zz"},
+        {YSE::OBJ::G_DICT_UNPACK, "conf a"},
+        {YSE::OBJ::G_ARRAY_AT, "seq 0"},
+        {YSE::OBJ::G_ARRAY_LENGTH, "seq"},
+        {YSE::OBJ::G_ARRAY_POP, "seq"},
+        {YSE::OBJ::G_ARRAY_CHANGE, "seq"},
+        {YSE::OBJ::G_ARRAY_COMPARE, "seq more"},
+        {YSE::OBJ::G_ARRAY_UNION, "seq more"},
+        {YSE::OBJ::G_ARRAY_CONCAT, "seq more"},
+        {YSE::OBJ::G_ARRAY_FLATTEN, "seq more"},
+        {YSE::OBJ::G_ARRAY_SORT, "seq"},
+    };
+    YSE::pHandle* bang = p.CreateObject(YSE::OBJ::G_RECEIVE, "bang");
+    REQUIRE(bang != nullptr);
+    std::vector<YSE::pHandle*> direct;
+    for (const Reader& reader : readers) {
+      YSE::pHandle* rendered = p.CreateObject(reader.type, reader.args);
+      YSE::pHandle* sent = p.CreateObject(reader.type, reader.args);
+      REQUIRE(rendered != nullptr);
+      REQUIRE(sent != nullptr);
+      REQUIRE(p.Connect(bang, 0, rendered, 0) == YSE::CR_OK);
+      direct.push_back(sent);
+    }
+    // The stores' writers, each behind its own .r.
+    const auto writer = [&](const char* receiver, const char* type, const char* args) {
+      YSE::pHandle* in = p.CreateObject(YSE::OBJ::G_RECEIVE, receiver);
+      YSE::pHandle* object = p.CreateObject(type, args);
+      REQUIRE(in != nullptr);
+      REQUIRE(object != nullptr);
+      REQUIRE(p.Connect(in, 0, object, 0) == YSE::CR_OK);
+    };
+    writer("coll", YSE::OBJ::G_COLL, "notes");
+    writer("value", YSE::OBJ::G_VALUE, "level");
+    writer("dict", YSE::OBJ::G_DICT, "conf");
+    writer("array", YSE::OBJ::G_ARRAY_PUSH, "seq");
+    writer("json", YSE::OBJ::G_DICT_DESERIALIZE, "other");
+
+    std::atomic<bool> stop{false};
+    std::atomic<std::uint64_t> blocks{0};
+    std::atomic<std::uint64_t> feeds{0};
+    std::atomic<std::uint64_t> sends{0};
+    std::thread render([&] {
+      while (!stop.load(std::memory_order_relaxed)) {
+        p.Calculate(YSE::T_DSP);
+        blocks.fetch_add(1, std::memory_order_relaxed);
+      }
+    });
+    std::thread feeder([&] {
+      int i = 0;
+      while (!stop.load(std::memory_order_relaxed)) {
+        i++;
+        p.PassData(std::to_string(i % 8) + " 60 100 with a tail past any small string", "coll",
+                   YSE::T_GUI);
+        p.PassData(std::string("dump"), "coll", YSE::T_GUI);
+        p.PassData(i, "value", YSE::T_GUI);
+        p.PassData("set a " + std::to_string(i), "dict", YSE::T_GUI);
+        p.PassData(std::to_string(i % 8), "array", YSE::T_GUI);
+        p.PassData(std::string("{\"a\": 1}"), "json", YSE::T_GUI);
+        p.PassBang("bang", YSE::T_GUI);
+        feeds.fetch_add(1, std::memory_order_relaxed);
+        // A full queue drops, so a feeder that never rests is only noise.
+        std::this_thread::yield();
+      }
+    });
+    std::thread sender([&] {
+      while (!stop.load(std::memory_order_relaxed)) {
+        for (YSE::pHandle* object : direct)
+          object->SetBang(0);
+        sends.fetch_add(1, std::memory_order_relaxed);
+      }
+    });
+
+    waitForProgress(blocks, feeds, sends);
+
+    for (int i = 0; i < 300; i++) {
+      p.SetName(i % 2 == 0 ? "race1427b" : "race1427a");
+    }
+
+    stop.store(true, std::memory_order_relaxed);
+    sender.join();
+    feeder.join();
+    render.join();
+
+    // Every rename let go of every store, and none of them waits for the
+    // patcher's end.
+    CHECK(TestHelpers::pacedUntil(2000, [&] { return p.PendingRetired() == 0; }));
+    // The objects agree on the stores of the last name.
+    YSE::pHandle* level = p.CreateObject(YSE::OBJ::G_VALUE, "level");
+    REQUIRE(level != nullptr);
+    level->SetIntData(0, 1427);
+    for (YSE::pHandle* object : direct) {
+      if (std::string(object->Type()) != YSE::OBJ::G_VALUE) continue;
+      YSE::pHandle* out = p.CreateObject(YSE::OBJ::G_INT, "");
+      REQUIRE(p.Connect(object, 0, out, 0) == YSE::CR_OK);
+      object->SetBang(0);
+      CHECK(out->GetGuiValue() == "1427");
+    }
+  }
+
 } // TEST_SUITE("patcher")

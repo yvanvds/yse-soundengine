@@ -14,13 +14,17 @@
 
 #include <doctest/doctest.h>
 #include "patcher/patcherImplementation.h"
+#include "patcher/namedStore.h"
+#include "patcher/genericObjects/gColl.h"
 #include "patcher/pHandle.hpp"
 #include "patcher/pObject.h"
 #include "patcher/pObjectList.hpp"
 #include "dsp/buffer.hpp"
 #include "sinks.hpp"
 #include "support/timer_pacing.hpp"
+#include <atomic>
 #include <chrono>
+#include <memory>
 #include <string>
 #include <thread>
 
@@ -272,6 +276,76 @@ TEST_SUITE("patcher") {
     }
     CHECK(TestHelpers::pacedUntil(2000, [&] { return p.PendingRetired() == 0; }));
     CHECK(p.FreeIdCount() > 0);
+  }
+
+  // ---- A rename leaves the old shared store to the reclaimer (#1427) ----
+
+  TEST_CASE("reclaim: a rename holds the old store until the block in flight ends (#1427)") {
+    // A block parked in the gate may have read the .coll's store already; the
+    // rename used to free it on the spot.
+    TestHelpers::GateSink gate; // before the patcher: outlives it
+    YSE::pHandle gateHandle(&gate);
+    patcherImplementation p(1, nullptr);
+    p.SetName("ren1427a");
+    YSE::pHandle* receive = p.CreateObject(YSE::OBJ::G_RECEIVE, "in");
+    YSE::pHandle* coll = p.CreateObject(YSE::OBJ::G_COLL, "notes");
+    REQUIRE(receive != nullptr);
+    REQUIRE(coll != nullptr);
+    coll->SetListData(0, "1 60 100");
+    p.Connect(receive, 0, &gateHandle, 0);
+    REQUIRE(TestHelpers::pacedUntil(2000, [&] { return p.PendingRetired() == 0; }));
+    REQUIRE(p.PassData(1, "in", YSE::T_GUI));
+
+    std::thread renderer([&] { p.Calculate(YSE::T_DSP); });
+    REQUIRE(gate.WaitEntered());
+    p.SetName("ren1427b");
+    for (int i = 0; i < 50; i++) {
+      std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    CHECK(p.PendingRetired() == 1);
+
+    // Held in memory, but the old name is free at once: a patcher that takes
+    // the name now starts with a store of its own.
+    {
+      bool created = false;
+      const std::shared_ptr<YSE::PATCHER::collStore> next =
+          YSE::PATCHER::AcquireNamedStore<YSE::PATCHER::collStore>("patcher.ren1427a.notes",
+                                                                   created);
+      CHECK(created);
+      CHECK(next->count == 0);
+    }
+
+    gate.Release();
+    renderer.join();
+    CHECK(TestHelpers::pacedUntil(2000, [&] { return p.PendingRetired() == 0; }));
+  }
+
+  TEST_CASE("reclaim: a rename waits out the message using the old store (#1427)") {
+    patcherImplementation p(1, nullptr);
+    p.SetName("ren1427c");
+    REQUIRE(p.CreateObject(YSE::OBJ::G_COLL, "notes") != nullptr);
+
+    // Holding the store's guard is a message in the middle of using it.
+    bool created = true;
+    const std::shared_ptr<YSE::PATCHER::collStore> store =
+        YSE::PATCHER::AcquireNamedStore<YSE::PATCHER::collStore>("patcher.ren1427c.notes", created);
+    REQUIRE_FALSE(created);
+    REQUIRE_FALSE(store->busy.exchange(true));
+
+    std::atomic<bool> renamed{false};
+    std::thread renamer([&] {
+      p.SetName("ren1427d");
+      renamed.store(true);
+    });
+    for (int i = 0; i < 50; i++) {
+      std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    CHECK_FALSE(renamed.load());
+
+    store->busy.store(false);
+    renamer.join();
+    CHECK(renamed.load());
+    CHECK_FALSE(store->busy.load());
   }
 
   TEST_CASE("graphstate: ParseJSON publishes a renderable graph in one swap") {

@@ -33,7 +33,7 @@ namespace YSE {
      *  not an identity (see gArray.h for the whole argument) — so the array
      *  is **bound from the first creation argument**, on the control thread:
      *  ``.array.routepass <name> <value> [<value> ...]`` resolves one
-     *  ``shared_ptr<arrayStore>`` in ``SetParent`` / ``PARM_PARSE`` /
+     *  ``storeBinding<arrayStore>`` in ``SetParent`` / ``PARM_PARSE`` /
      *  ``RefreshBinding``, all of ``gArrayEndsBase``, unchanged. Every
      *  argument after the name is a value to test for, and the outlet count
      *  comes from that list, ``.routepass``'s argument-driven shape: one

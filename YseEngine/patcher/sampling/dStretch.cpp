@@ -190,7 +190,7 @@ namespace {
     }
     for (int attempt = 0; attempt < SNAPSHOT_ATTEMPTS; ++attempt) {
       {
-        const dictStoreGuard guard(store->busy);
+        const dictStoreGuard guard(*store);
         if (guard.Held()) {
           const std::size_t count = std::min(store->count, out.size());
           for (std::size_t i = 0; i < count; ++i) {

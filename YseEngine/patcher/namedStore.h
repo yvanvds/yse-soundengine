@@ -1,12 +1,17 @@
 #pragma once
+#include <atomic>
 #include <cstddef>
 #include <memory>
 #include <mutex>
 #include <string>
+#include <thread>
 #include <unordered_map>
+#include <utility>
 
 namespace YSE {
   namespace PATCHER {
+
+    class pObject;
 
     /**
      *  @brief The patcher's shared-name registry — "give me the store called X"
@@ -48,7 +53,8 @@ namespace YSE {
      *    some object addresses it. Strong ownership would make every name a
      *    patch has ever spelled immortal for the life of the process — an
      *    unbounded leak for a headless engine that opens and closes patchers —
-     *    and would leave one test's contents visible to the next.
+     *    and would leave one test's contents visible to the next. The memory
+     *    may outlive the name for a moment: see ``storeLease``.
      *  - **One namespace per store type.** ``Store`` selects the map, so a
      *    ``.coll`` called ``notes`` and a ``.table`` called ``notes`` are
      *    different things, which is Max's arrangement too.
@@ -108,6 +114,35 @@ namespace YSE {
     } // namespace NAMED_STORE
 
     /**
+     *  @brief What a registry hands out: a pointer that keeps the *name* alive,
+     *         over a second one that keeps the memory alive (issue #1427).
+     *
+     *  A patcher renamed while it renders lets go of its stores at once, so a
+     *  new patcher under the old name does not join them, but a message may
+     *  still be using the memory. So the ``shared_ptr`` the registry knows is a
+     *  lease: when its last holder lets go the name is free, and the memory
+     *  stays for as long as ``StoreMemory``'s pointer is kept as well.
+     */
+    template <class Store> struct storeLease {
+      std::shared_ptr<Store> memory;
+      void operator()(Store*) {
+        memory.reset();
+      }
+    };
+
+    template <class Store> std::shared_ptr<Store> LeaseStore(std::shared_ptr<Store> memory) {
+      Store* const store = memory.get();
+      return std::shared_ptr<Store>(store, storeLease<Store>{std::move(memory)});
+    }
+
+    /** @brief The memory behind @p store without its name; @p store itself when
+     *         it is a private one that never had a name. */
+    template <class Store> std::shared_ptr<Store> StoreMemory(const std::shared_ptr<Store>& store) {
+      const auto* lease = std::get_deleter<storeLease<Store>>(store);
+      return lease != nullptr ? lease->memory : store;
+    }
+
+    /**
      *  @brief The ``Store`` addressed by @p address, created if no object holds
      *         it yet; @p created reports which of the two happened.
      *
@@ -136,7 +171,7 @@ namespace YSE {
 
       if (reg.stores.size() >= NAMED_STORE::kPruneThreshold) NAMED_STORE::PruneExpired(reg);
 
-      auto store = std::make_shared<Store>();
+      std::shared_ptr<Store> store = LeaseStore(std::make_shared<Store>());
       reg.stores[address] = store;
       created = true;
       return store;
@@ -172,6 +207,110 @@ namespace YSE {
       }
       return live;
     }
+
+    /**
+     *  @brief Hand a store an object let go of to the reclaimer of the patcher
+     *         @p parent, which frees it once no block and no control-side pin
+     *         can still reach it (issue #1427). Freed at once for a standalone
+     *         object, which nothing else can be using.
+     */
+    void RetireStore(pObject* parent, std::shared_ptr<const void> memory);
+
+    /**
+     *  @brief An object's store, replaceable while messages use it
+     *         (issue #1427).
+     *
+     *  ``patcherImplementation::SetName`` re-anchors every named store of a
+     *  patcher that may be rendering, and the render takes no lock. Two things
+     *  keep a message whole across that:
+     *
+     *  - **The store does not change under a guard.** ``Bind`` takes the old
+     *    store's ``busy`` flag before it swaps the pointer, and ``TryHold``
+     *    checks the pointer again once it has the flag. So every read of the
+     *    binding made while the guard is held gives the one store, and the
+     *    object's own state that the guard covers keeps a single user. A
+     *    message that meets the swap loses the flag, the ordinary contention
+     *    case. Only ``Bind`` waits, never a message.
+     *  - **The old store outlives its readers.** A message that loaded the
+     *    pointer before the swap still touches the old store's flag, so the
+     *    memory goes through the patcher's reclaimer. Its argument needs the
+     *    load here to be seq_cst, made inside a block or under a control-side
+     *    pin, which every message is.
+     *
+     *  Reading through it without the guard is for the control thread.
+     */
+    template <class Store> class storeBinding {
+    public:
+      storeBinding() = default;
+      storeBinding(const storeBinding&) = delete;
+      storeBinding& operator=(const storeBinding&) = delete;
+      storeBinding(storeBinding&&) = delete;
+      storeBinding& operator=(storeBinding&&) = delete;
+
+      Store* get() const {
+        return live_.load(std::memory_order_seq_cst);
+      }
+      Store* operator->() const {
+        return get();
+      }
+      Store& operator*() const {
+        return *get();
+      }
+      bool operator==(std::nullptr_t) const {
+        return get() == nullptr;
+      }
+      bool operator!=(std::nullptr_t) const {
+        return get() != nullptr;
+      }
+
+      // The bound store with its `busy` flag taken, or null when another thread
+      // had it. Any thread; never waits. The caller clears the flag.
+      Store* TryHold() const {
+        Store* const store = get();
+        if (store->busy.exchange(true, std::memory_order_acquire)) return nullptr;
+        if (get() == store) return store;
+        store->busy.store(false, std::memory_order_release);
+        return nullptr;
+      }
+
+      // The same, waiting for a message that has the flag. Control thread only,
+      // under the patcher's mtx once the object is in one. A holder only
+      // copies, and never sends, waits or takes mtx, so the wait is short.
+      Store* Hold() const {
+        Store* store = TryHold();
+        while (store == nullptr) {
+          std::this_thread::yield();
+          store = TryHold();
+        }
+        return store;
+      }
+
+      // Point at `next` and retire the store bound before. Control thread, as
+      // Hold(), which it uses on the old store.
+      void Bind(std::shared_ptr<Store> next, pObject* parent) {
+        if (owned_ != nullptr) {
+          Store* const old = Hold();
+          live_.store(next.get(), std::memory_order_seq_cst);
+          old->busy.store(false, std::memory_order_release);
+          RetireStore(parent, StoreMemory(owned_));
+        } else {
+          live_.store(next.get(), std::memory_order_seq_cst);
+        }
+        // Drops the lease on the old name.
+        owned_ = std::move(next);
+      }
+
+      // Let go of the store and hold none. Control thread, and only for a
+      // binding no message reads any more.
+      void Reset(pObject* parent) {
+        if (owned_ != nullptr) Bind(nullptr, parent);
+      }
+
+    private:
+      std::atomic<Store*> live_{nullptr};
+      // Control thread only.
+      std::shared_ptr<Store> owned_;
+    };
 
   } // namespace PATCHER
 } // namespace YSE

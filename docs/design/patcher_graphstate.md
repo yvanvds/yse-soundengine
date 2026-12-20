@@ -327,6 +327,19 @@ still touch it.
 > can now be freed while a `SetParams` plan for it is still queued, the
 > plan carries the target's instance tag as well as its address.
 
+> **Update ([#1427], landed):** shared stores go through the same retire
+> lists. `SetName` re-anchors every named store (`.coll`, `.value`, the
+> `.dict` and `.array` families) of a patcher that may be rendering, and it
+> used to assign each object's `shared_ptr` under the messages reading it.
+> An object now holds a `storeBinding` (namedStore.h). The rename takes the
+> old store's `busy` flag, swaps the pointer and gives the flag back, and a
+> message checks the pointer again once it has the flag, so a store never
+> changes under a guard; only the control thread waits. A message that loaded
+> the old pointer still touches that store's flag, so its memory is retired
+> like a graph. Its *name* is not: the registry hands out a lease on the
+> name over a separate reference to the memory, so a new patcher that takes
+> the old name at once starts with stores of its own.
+
 ## Scope of #226
 
 **In scope:**
@@ -378,6 +391,7 @@ still touch it.
 [#961]: https://github.com/yvanvds/yse-soundengine/issues/961
 [#963]: https://github.com/yvanvds/yse-soundengine/issues/963
 [#1426]: https://github.com/yvanvds/yse-soundengine/issues/1426
+[#1427]: https://github.com/yvanvds/yse-soundengine/issues/1427
 [gh-151]: https://github.com/yvanvds/yse-soundengine/issues/151
 [gh-120]: https://github.com/yvanvds/yse-soundengine/issues/120
 [doc-synth]: synth_core.md

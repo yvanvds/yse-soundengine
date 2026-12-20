@@ -154,7 +154,7 @@ void gArraySliceBase::Ask(YSE::THREAD thread) {
   bool collected = false;
   piece.Clear();
   {
-    const arrayStoreGuard guard(store->busy);
+    const arrayStoreGuard guard(store);
     if (!guard.Held()) {
       Refuse();
       return;
@@ -427,7 +427,7 @@ void gArraySplit::Split(YSE::THREAD thread) {
   head.Clear();
   tail.Clear();
   {
-    const arrayStoreGuard guard(store->busy);
+    const arrayStoreGuard guard(store);
     if (!guard.Held()) {
       Refuse();
       return;

@@ -29,7 +29,7 @@ namespace YSE {
      *  An array never travels down a cord — an ``OUT_TYPE`` carries a value,
      *  not an identity (see gArray.h for the whole argument) — so the array is
      *  **bound from the creation argument**, on the control thread:
-     *  ``.array.push <name>`` holds one ``shared_ptr<arrayStore>`` resolved in
+     *  ``.array.push <name>`` holds one ``storeBinding<arrayStore>`` resolved in
      *  ``SetParent`` / ``PARM_PARSE`` / ``RefreshBinding``, exactly as
      *  ``gArray``, ``gArrayAt`` and ``gArrayLength`` resolve theirs, and
      *  ``patcherImplementation::SetName`` re-anchors it on a rename. An
@@ -159,7 +159,7 @@ namespace YSE {
 
       // The array. Never null once the object has been constructed, so no
       // message handler needs a null check.
-      std::shared_ptr<arrayStore> store;
+      storeBinding<arrayStore> store;
 
       // Refusals, published for tests and diagnostics.
       std::atomic<std::uint64_t> dropped{0};

@@ -1,5 +1,6 @@
 
 #include "patcherImplementation.h"
+#include "namedStore.h"
 #include "pRegistry.h"
 #include "pObjectList.hpp"
 #include "../headers/enums.hpp"
@@ -2422,7 +2423,7 @@ unsigned int patcherImplementation::ObjectsUnlocked() const {
 
 std::size_t patcherImplementation::PendingRetired() {
   std::scoped_lock lk(reclaimMtx_);
-  return retiredGraphs_.size() + retiredObjects_.size();
+  return retiredGraphs_.size() + retiredObjects_.size() + retiredStores_.size();
 }
 
 std::size_t patcherImplementation::OutletIdSpace() {
@@ -3829,7 +3830,31 @@ bool patcherImplementation::ReclaimElapsed() {
       ++i;
     }
   }
-  return !retiredGraphs_.empty() || !retiredObjects_.empty();
+  // Shared stores a rename let go of (issue #1427). Both arguments above hold
+  // with the object's storeBinding in the place of active_: its swap comes
+  // before the push here, and every message loads it seq_cst, inside a block or
+  // under a pin.
+  for (std::size_t i = 0; i < retiredStores_.size();) {
+    if (!pinned && (idle || now >= retiredStores_[i].second + 2)) {
+      retiredStores_.erase(retiredStores_.begin() + i);
+    } else {
+      ++i;
+    }
+  }
+  return !retiredGraphs_.empty() || !retiredObjects_.empty() || !retiredStores_.empty();
+}
+
+void patcherImplementation::RetireStoreMemory(std::shared_ptr<const void> memory) {
+  {
+    std::scoped_lock lk(reclaimMtx_);
+    retiredStores_.emplace_back(std::move(memory), audioBlock_.load(std::memory_order_acquire));
+  }
+  ScheduleReclaim();
+}
+
+void YSE::PATCHER::RetireStore(pObject* parent, std::shared_ptr<const void> memory) {
+  if (parent == nullptr) return;
+  static_cast<patcherImplementation*>(parent)->RetireStoreMemory(std::move(memory));
 }
 
 void patcherImplementation::RunReclaimPass() {
@@ -3853,4 +3878,5 @@ void patcherImplementation::FreeAllRetired() {
     delete retiredObjects_[i].object;
   }
   retiredObjects_.clear();
+  retiredStores_.clear();
 }

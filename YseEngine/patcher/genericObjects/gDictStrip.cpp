@@ -108,8 +108,9 @@ void gDictStrip::Rebind() {
   // makes (clear, then parse).
   if (store != nullptr && address == boundAddress) return;
   bool created = false;
-  store = address.empty() ? std::make_shared<dictStore>()
-                          : AcquireNamedStore<dictStore>(address, created);
+  store.Bind(address.empty() ? std::make_shared<dictStore>()
+                             : AcquireNamedStore<dictStore>(address, created),
+             parent);
   boundAddress = address;
 }
 
@@ -164,7 +165,7 @@ void gDictStrip::Strip(YSE::THREAD thread) {
   // allocation. A guard another thread holds refuses the whole strip,
   // counted, so the dictionary is never left half-stripped.
   {
-    const dictStoreGuard guard(store->busy);
+    const dictStoreGuard guard(store);
     if (!guard.Held()) {
       Refuse();
       return;

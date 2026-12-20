@@ -117,8 +117,9 @@ void gDictPack::Rebind() {
   if (store != nullptr && address == boundAddress) return;
 
   bool created = false;
-  store = address.empty() ? std::make_shared<dictStore>()
-                          : AcquireNamedStore<dictStore>(address, created);
+  store.Bind(address.empty() ? std::make_shared<dictStore>()
+                             : AcquireNamedStore<dictStore>(address, created),
+             parent);
   boundAddress = address;
 }
 
@@ -270,7 +271,7 @@ void gDictPack::Pack(YSE::THREAD thread) {
   // before the send, which runs the whole downstream graph and may well
   // store into this same dictionary.
   {
-    const dictStoreGuard guard(store->busy);
+    const dictStoreGuard guard(store);
     if (!guard.Held()) {
       Refuse();
       return;
@@ -375,7 +376,7 @@ std::string gDictPack::ValueAt(std::size_t index) const {
 }
 
 std::string gDictPack::Lookup(const std::string& path) const {
-  const dictStoreGuard guard(store->busy);
+  const dictStoreGuard guard(store);
   if (!guard.Held()) return std::string();
   const std::size_t at = DictFind(*store, path.c_str(), path.size());
   if (at >= store->count) return std::string();

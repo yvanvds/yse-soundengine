@@ -14,6 +14,7 @@
 #include <cstdint>
 #include <functional>
 #include <map>
+#include <memory>
 #include <mutex>
 #include <unordered_map>
 #include <utility>
@@ -39,8 +40,16 @@ namespace YSE {
       // MAX_PATCHER_NAME_LENGTH, so every scoped address stays within
       // MAX_SCOPED_ADDRESS_LENGTH (issue #921). An empty name restores the
       // auto-generated "patcher_<N>" name (issue #896) rather than producing
-      // a "patcher..<slot>" address. Control thread only.
+      // a "patcher..<slot>" address. Control thread only. Safe while the
+      // patcher renders as far as the shared stores go: each object swaps to
+      // the store of the new name between two messages, and the old one goes
+      // through the reclaimer (storeBinding in namedStore.h, issue #1427).
       void SetName(const std::string& requested);
+
+      // Take over a shared store an object no longer points at, and free it
+      // once no block or control-side pin can reach it (issue #1427). Control
+      // thread; RetireStore in namedStore.h is the objects' way in.
+      void RetireStoreMemory(std::shared_ptr<const void> memory);
 
       // Address budget (issue #921). NamedBus copies a T_DSP publish's name
       // into a fixed kNameCapacity-byte slot and truncates anything longer,
@@ -392,11 +401,11 @@ namespace YSE {
       // as GetObjectFromID.
       void CollectObjects(std::vector<pObject*>& out);
 
-      // Number of retired GraphStates + objects still awaiting background
-      // reclamation (issue #227). Diagnostics / tests only: takes reclaimMtx_,
-      // so control-thread only. A value that stays small across many edits shows
-      // the background pool is draining retired state rather than letting it pile
-      // up until teardown.
+      // Number of retired GraphStates + objects + shared stores still awaiting
+      // background reclamation (issue #227). Diagnostics / tests only: takes
+      // reclaimMtx_, so control-thread only. A value that stays small across
+      // many edits shows the background pool is draining retired state rather
+      // than letting it pile up until teardown.
       std::size_t PendingRetired();
 
       // Current outlet / inlet graph-id high-water marks — exactly the sizes
@@ -969,14 +978,15 @@ namespace YSE {
 
       // ---- Epoch reclamation on the background pool (issue #227) ----
       //
-      // A retired GraphState (or object removed by Delete/Clear) can still be
-      // referenced by an audio block in flight, so it must be freed neither on
-      // the audio thread nor on the control thread the instant it is retired.
-      // Instead it is parked, tagged with the block count at retirement, and
-      // freed on the background pool once no block can still hold it: either
-      // none is in flight (renderScope, issue #1426), or the audio thread has
-      // advanced two blocks past that epoch. Both are proven in the .cpp. The
-      // audio thread never allocates, frees, or waits for this.
+      // A retired GraphState (or object removed by Delete/Clear, or shared store
+      // left by a rename, issue #1427) can still be referenced by an audio block
+      // in flight, so it must be freed neither on the audio thread nor on the
+      // control thread the instant it is retired. Instead it is parked, tagged
+      // with the block count at retirement, and freed on the background pool
+      // once no block can still hold it: either none is in flight (renderScope,
+      // issue #1426), or the audio thread has advanced two blocks past that
+      // epoch. Both are proven in the .cpp. The audio thread never allocates,
+      // frees, or waits for this.
       //
       // A pass that has to leave something behind, because a block is in flight
       // or a control-side pin is held, does not poll for it. It sets
@@ -1120,6 +1130,9 @@ namespace YSE {
       std::mutex reclaimMtx_;
       std::vector<std::pair<const GraphState*, std::uint64_t>> retiredGraphs_;
       std::vector<RetiredObject> retiredObjects_;
+      // Shared stores an object was re-anchored away from (issue #1427). The
+      // last reference need not be this one: another object may share it.
+      std::vector<std::pair<std::shared_ptr<const void>, std::uint64_t>> retiredStores_;
 
       // ---- Voices of the ~poly objects (issue #1040) ----
       //

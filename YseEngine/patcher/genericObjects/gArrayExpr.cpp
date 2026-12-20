@@ -192,7 +192,7 @@ void gArrayExpr::Trigger(YSE::THREAD thread) {
   std::size_t lost = 0;
   emitList.Clear();
   {
-    const arrayStoreGuard guard(store->busy);
+    const arrayStoreGuard guard(store);
     if (!guard.Held()) {
       Refuse();
       return;
@@ -258,7 +258,7 @@ void gArrayExprMutateBase::RefreshReference() {
 
 void gArrayExprMutateBase::Trigger(YSE::THREAD thread) {
   {
-    const arrayStoreGuard guard(store->busy);
+    const arrayStoreGuard guard(store);
     if (!guard.Held()) {
       Refuse();
       return;
@@ -391,7 +391,7 @@ gArrayReduce::gArrayReduce() : gArrayExprBase(3) {
 void gArrayReduce::Trigger(YSE::THREAD thread) {
   bool seeded = false;
   {
-    const arrayStoreGuard guard(store->busy);
+    const arrayStoreGuard guard(store);
     if (!guard.Held()) {
       Refuse();
       return;
@@ -449,7 +449,7 @@ void gArrayQuantifierBase::Trigger(YSE::THREAD thread) {
   // ever moves the verdict away from it, once, which is the short-circuit.
   bool verdict = wantAll;
   {
-    const arrayStoreGuard guard(store->busy);
+    const arrayStoreGuard guard(store);
     if (!guard.Held()) {
       Refuse();
       return;
@@ -558,7 +558,7 @@ void gArrayForeach::Trigger(YSE::THREAD thread) {
   // results' sends run with no guard at all and a downstream write into
   // this same array is never the one thing the try-lock drops.
   {
-    const arrayStoreGuard guard(store->busy);
+    const arrayStoreGuard guard(store);
     if (!guard.Held()) {
       Refuse();
       busy.store(false, std::memory_order_release);
