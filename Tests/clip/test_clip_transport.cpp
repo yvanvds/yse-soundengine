@@ -921,11 +921,12 @@ TEST_SUITE("clip") {
   TEST_CASE("clip: a clip freed by the session teardown gives its synths back (#1450)") {
     // A synth disconnected from a clip, and one still connected when the clip
     // goes, both wait in the clip's release queue with a reference on their
-    // implementations. The session closes before another block, so retire()
-    // never runs and clear() frees the transport. Both synths are destroyed
+    // implementations. The session closes before another block, so no block
+    // retires the transport and clear() frees it. Both synths are destroyed
     // too: their implementations must still be reclaimed. Before the fix the
     // references stayed, and the synth manager's delete job skipped both
-    // implementations for good.
+    // implementations for good. (clear() now retires the orphan, issue #1453,
+    // which drops them.)
     auto& mgr = YSE::CLIP::Manager();
     auto& synthMgr = YSE::SYNTH::Manager();
     mgr.clear();
@@ -956,7 +957,7 @@ TEST_SUITE("clip") {
     delete leaving;
     delete staying; // ... and the host destroys both synths
 
-    mgr.clear(); // System::close() before another block: no retire()
+    mgr.clear(); // System::close() before another block
     CHECK(mgr.implementationCountForTest() == base);
 
     for (int i = 0; i < 3 && synthMgr.implementationCount() != synths; ++i)
@@ -1376,6 +1377,64 @@ TEST_SUITE("clip") {
     CHECK(mgr.implementationCountForTest() == base);
     clocks.destroyClock("clip.midiout.letgo.retire");
     clocks.update(0.01f);
+  }
+
+  TEST_CASE("clip: a clip freed by the session teardown sends its ports their note-offs "
+            "(#1453)") {
+    // The clip is destroyed and the session closes before another block, so
+    // no block retires the transport: clear() frees it. One port is still
+    // connected, the other was let go of just before: both are owed the
+    // note-off of the note the clip sounds. Before the fix clear() freed the
+    // transport without them, and hardware behind a port kept the note.
+    auto& mgr = YSE::CLIP::Manager();
+    auto& clocks = YSE::CLOCK::Manager();
+    mgr.clear();
+    const std::size_t base = mgr.implementationCountForTest();
+    REQUIRE(clocks.createClock("clip.midiout.teardown", 60.f));
+
+    MidiHookRecorder rec;
+    auto& sender = YSE::MIDI::OutSender();
+    sender.setSendHookForTest(&MidiHookRecorder::hook, &rec);
+    int dummyStaying = 0;
+    auto* staying = reinterpret_cast<RtMidiOut*>(&dummyStaying);
+    int dummyLeaving = 0;
+    auto* leaving = reinterpret_cast<RtMidiOut*>(&dummyLeaving);
+    int dummyHead = 0;
+    auto* fakeHead = reinterpret_cast<YSE::clip*>(&dummyHead);
+
+    YSE::CLIP::transport* t = mgr.addImplementation(fakeHead);
+    REQUIRE(t->bind("clip.midiout.teardown"));
+    t->connectMidiOut(staying);
+    t->connectMidiOut(leaving);
+    const double start = clocks.beatPosition("clip.midiout.teardown") + 0.5;
+    t->setEvents({ev(start, 100.0, 1, 64)}); // long note: sounding at teardown
+    t->play();
+    for (int i = 0; i < 4; ++i) {
+      clocks.update(0.25f);
+      mgr.update();
+    }
+    REQUIRE(rec.await(2)); // one note-on per port
+
+    t->disconnectMidiOut(leaving);
+    t->removeInterface(); // what ~clip does
+    // Session teardown, in global::close() order: clips, clocks, the sender.
+    mgr.clear();
+    CHECK(mgr.implementationCountForTest() == base);
+    clocks.clear();
+    sender.stop(); // joins and flushes: everything handed over is recorded
+    REQUIRE(rec.count() == 4); // 2 before the fix: no note-off went out
+    bool offStaying = false;
+    bool offLeaving = false;
+    for (std::size_t i = 2; i < 4; ++i) {
+      const auto e = rec.at(i).event;
+      CHECK(e.bytes[0] == 0x80);
+      CHECK(e.bytes[1] == 64);
+      offStaying = offStaying || e.port == staying;
+      offLeaving = offLeaving || e.port == leaving;
+    }
+    CHECK(offStaying);
+    CHECK(offLeaving);
+    sender.setSendHookForTest(nullptr, nullptr);
   }
 
   TEST_CASE("clip: a port owed note-offs is given back once they are queued (#1443)") {

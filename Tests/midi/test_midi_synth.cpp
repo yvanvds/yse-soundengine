@@ -246,6 +246,117 @@ TEST_SUITE("midisynth") {
     YSE::System().close();
   }
 
+  TEST_CASE("midisynth: a player destroyed just before System::close() releases its note "
+            "(#1453)") {
+    // The clip or MIDI file goes and the session closes with no block in
+    // between, while its note sounds in a synth that outlives the session. In
+    // the next session the synth, behind a new sound, must not play the note
+    // on. A clip's release used to be dropped at the close: CLIP::Manager()
+    // freed the transport unretired. A MIDI file is kept for the next session's
+    // first block, which releases it.
+    for (const bool clip : {true, false}) {
+      CAPTURE(clip);
+      YSE::System().close();
+      if (!YSE::System().initOffline()) return;
+
+      YSE::SYNTH::sineVoice proto; // declared first: outlives the synth
+      proto.attack(0.005f).decay(0.001f).sustain(1.f).release(0.05f);
+      {
+        YSE::synth syn;
+        syn.create().addVoices(proto, 8);
+        syn.onNoteEvent(logNote);
+        {
+          auto snd = std::make_unique<YSE::sound>();
+          snd->create(syn);
+          REQUIRE(bringReady(syn, 8));
+          snd->play();
+          g_noteLog.clear();
+
+          std::unique_ptr<YSE::clip> c;
+          std::unique_ptr<YSE::MIDI::file> mf;
+          if (clip) {
+            REQUIRE(YSE::System().createClock("midisynth.close", 120.f));
+            c = std::make_unique<YSE::clip>();
+            REQUIRE(c->create("midisynth.close"));
+            YSE::clipEvent e;
+            e.startBeat = 1.0; // pitch 60
+            e.durationBeats = 1000.0;
+            c->setEvents({e}).connect(syn).play();
+          } else {
+            // The fixture's note-off is half a second after its note-on.
+            mf = std::make_unique<YSE::MIDI::file>();
+            REQUIRE(mf->create(std::string(YSE_TEST_FIXTURES_DIR) + "/test_type0.mid"));
+            mf->connect(syn);
+            mf->play();
+          }
+          YSE::System().update(); // hands the play()s to the engine
+          for (int i = 0; i < 400 && g_noteLog.empty(); ++i)
+            YSE::System().renderOffline(1);
+          REQUIRE(g_noteLog.size() == 1); // the note-on
+          float sounding = 0.f;
+          for (int i = 0; i < 20; ++i) {
+            YSE::System().renderOffline(1);
+            sounding = std::max(sounding, YSE::ChannelMaster().getPeakLinearPost());
+          }
+          REQUIRE(sounding > 0.01f);
+
+          // The sound does not outlive a session, so it goes first (§9 order);
+          // then the player, then the session, with no block in between.
+          snd.reset();
+          c.reset();
+          mf.reset();
+          YSE::System().close();
+        }
+
+        REQUIRE(YSE::System().initOffline());
+        {
+          YSE::sound snd;
+          snd.create(syn);
+          REQUIRE(TestHelpers::pacedPump(
+              2000, [&snd] { return snd.isReady(); },
+              [] {
+                YSE::System().update();
+                YSE::System().renderOffline(1);
+              },
+              5));
+          snd.play();
+          // A fifth of a second: well past the release.
+          const int blocks = static_cast<int>(YSE::SAMPLERATE / 5 / YSE::STANDARD_BUFFERSIZE);
+          for (int i = 0; i < blocks; ++i) {
+            YSE::System().update();
+            YSE::System().renderOffline(1);
+          }
+          float after = 0.f;
+          for (int i = 0; i < 10; ++i) {
+            YSE::System().renderOffline(1);
+            after = std::max(after, YSE::ChannelMaster().getPeakLinearPost());
+          }
+          CHECK(after < 1e-4f); // the note played on before the fix (clip)
+          if (clip) {
+            REQUIRE(g_noteLog.size() >= 2);
+            CHECK_FALSE(g_noteLog[1].on);
+            CHECK(g_noteLog[1].note == 60);
+          }
+
+          // The sound renders the synth: a new note is heard.
+          syn.noteOn(1, 72, 1.f);
+          float played = 0.f;
+          for (int i = 0; i < 20; ++i) {
+            YSE::System().renderOffline(1);
+            played = std::max(played, YSE::ChannelMaster().getPeakLinearPost());
+          }
+          CHECK(played > 0.01f);
+          syn.noteOff(1, 72, 0.f);
+          snd.stop();
+          YSE::System().renderOffline(8);
+        } // sound destroyed first (§9 order)
+        drain();
+      } // synth destroyed after its sound
+      drain();
+    }
+    YSE::System().close();
+  }
+
   // ─── MIDI file -> synth ───────────────────────────────────────────────────
 
   TEST_CASE("midisynth: MIDI file playback drives the note on/off sequence into a synth") {
