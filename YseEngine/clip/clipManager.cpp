@@ -120,6 +120,15 @@ void YSE::CLIP::managerObject::clear() {
     // normal update() / slow-pool path. The transport's clock share (#707) keeps
     // the clock it points at alive past CLOCK::Manager().clear(); that clock no
     // longer advances, so the transport idles until rebound.
+    //
+    // An orphan the audio thread never retired still holds the synth references
+    // its release queue took (issue #1450); retire() would have dropped them.
+    // The audio thread is stopped, and the synth manager and the implementations
+    // those references keep alive are still up, so they go back here. Not in
+    // ~transport: at static destruction the synth manager may be gone.
+    for (auto& t : implementations) {
+      if (!t.hasInterface()) t.discardReleases();
+    }
     implementations.remove_if([](const transport& t) { return !t.hasInterface(); });
     for (auto& t : implementations)
       toLoadInbox.push(&t);

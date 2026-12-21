@@ -216,7 +216,9 @@ YSE::CLIP::transport::~transport() {
   try {
     // The impl is only freed by the slow-pool delete job once the audio thread
     // has retired it from `inUse`, so nothing on the audio thread still touches
-    // these buffers — safe to free here.
+    // these buffers — safe to free here. `released` is left alone: retire() or
+    // the manager's clear() emptied it, and at static destruction the synth
+    // manager may already be gone (issue #1450).
     reclaimRetired();
     delete current;
     current = nullptr;

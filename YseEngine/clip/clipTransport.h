@@ -174,6 +174,14 @@ namespace YSE {
       bool hasInterface() const {
         return head.load() != nullptr;
       }
+      /** Session teardown, for an orphan freed without retire() (issue
+          #1450): gives back the synth references `released` holds, without
+          the note-offs. Control thread, no audio thread running, before the
+          transport is freed. The destructor does not: at static destruction
+          the synth manager may be gone already. */
+      void discardReleases() {
+        released.discard();
+      }
       void setStatus(OBJECT_IMPLEMENTATION_STATE value) {
         objectStatus.store(value);
       }

@@ -918,6 +918,52 @@ TEST_SUITE("clip") {
     clocks.update(0.01f);
   }
 
+  TEST_CASE("clip: a clip freed by the session teardown gives its synths back (#1450)") {
+    // A synth disconnected from a clip, and one still connected when the clip
+    // goes, both wait in the clip's release queue with a reference on their
+    // implementations. The session closes before another block, so retire()
+    // never runs and clear() frees the transport. Both synths are destroyed
+    // too: their implementations must still be reclaimed. Before the fix the
+    // references stayed, and the synth manager's delete job skipped both
+    // implementations for good.
+    auto& mgr = YSE::CLIP::Manager();
+    auto& synthMgr = YSE::SYNTH::Manager();
+    mgr.clear();
+    const std::size_t base = mgr.implementationCountForTest();
+
+    const auto synthPass = [&synthMgr] {
+      synthMgr.update();
+      return DrainSlowPool();
+    };
+    for (int i = 0; i < 3; ++i)
+      REQUIRE(synthPass());
+    const std::size_t synths = synthMgr.implementationCount();
+
+    auto* leaving = new YSE::synth;
+    leaving->create();
+    auto* staying = new YSE::synth;
+    staying->create();
+    REQUIRE(synthPass());
+    REQUIRE(synthMgr.implementationCount() == synths + 2);
+
+    int dummyHead = 0;
+    YSE::CLIP::transport* t = mgr.addImplementation(reinterpret_cast<YSE::clip*>(&dummyHead));
+    t->connect(leaving);
+    t->connect(staying);
+    mgr.update(); // the transport joins the audio thread's list
+    t->disconnect(leaving); // queued for the next block's note-offs
+    t->removeInterface(); // ~clip queues `staying` ...
+    delete leaving;
+    delete staying; // ... and the host destroys both synths
+
+    mgr.clear(); // System::close() before another block: no retire()
+    CHECK(mgr.implementationCountForTest() == base);
+
+    for (int i = 0; i < 3 && synthMgr.implementationCount() != synths; ++i)
+      REQUIRE(synthPass());
+    CHECK(synthMgr.implementationCount() == synths); // both stayed before the fix
+  }
+
   // ─── Regression: letting go of a synth the audio thread is playing into ─────
 
   namespace {

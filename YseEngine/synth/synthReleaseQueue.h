@@ -48,7 +48,7 @@ namespace YSE {
       static constexpr std::size_t kCapacity = 16;
 
       releaseQueue();
-      ~releaseQueue() = default;
+      ~releaseQueue() = default; // leaves its entries alone, see discard()
       releaseQueue(const releaseQueue&) = delete;
       releaseQueue& operator=(const releaseQueue&) = delete;
       releaseQueue(releaseQueue&&) = delete;
@@ -88,12 +88,30 @@ namespace YSE {
         }
       }
 
+      /** Control thread, with no audio thread running (session teardown),
+          for a producer freed without its last drain (issue #1450). Empties
+          every entry without releasing its notes, which only the audio thread
+          may push, and drops the reference post() took, so the synth manager
+          can reclaim the implementation.
+
+          Not from the destructor: a producer freed at static destruction may
+          outlive ``SYNTH::Manager()`` and the implementations it owns. There
+          the entries are left alone, and the synth manager frees the
+          implementations whatever their references. */
+      void discard() {
+        for (auto& entry : entries) {
+          implementationObject* impl = entry.exchange(nullptr, std::memory_order_seq_cst);
+          if (impl != nullptr) letGo(*impl);
+        }
+      }
+
     private:
       // Drops the reference and asks the synth manager for a delete pass: one
       // may already have skipped the implementation on our account.
       static void letGo(implementationObject& impl);
 
-      // Written non-null only by post(), nulled only by drain().
+      // Written non-null only by post(), nulled only by drain() (and discard(),
+      // when no drain can run).
       std::array<std::atomic<implementationObject*>, kCapacity> entries;
     };
 
