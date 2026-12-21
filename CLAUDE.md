@@ -86,6 +86,7 @@ python yse.py run Demo00         # run a demo from build-debug/bin/
 python yse.py analyze            # clang-tidy
 python yse.py format             # clang-format -i
 python yse.py docs               # Doxygen + Sphinx -W, the CI docs job (patcher-notes rules included)
+python yse.py mingw-check        # the CI mingw-w64 syntax check, in a podman/docker image (--native on Ubuntu)
 python yse.py coverage           # gcovr (Linux) / llvm-cov (Windows)
 ```
 
@@ -127,8 +128,19 @@ Read by the global `/work-issues` skill and its per-issue workers.
 - Gates: the clang-format check exactly as `format.yml` runs it (clang-format
   22.1.4):
   `find YseEngine Tests \( -name '*.cpp' -o -name '*.hpp' -o -name '*.h' \) -print0 | xargs -0 clang-format --style=file --dry-run --Werror`;
-  `python yse.py test`; and `python yse.py docs` when the diff reaches
-  `documentation/`, a patcher object's metadata or its notes.
+  `python yse.py test`; `python yse.py mingw-check` when the diff reaches
+  `YseEngine/`, `Tests/`, `cmake/` or a `CMakeLists.txt`; and
+  `python yse.py docs` when the diff reaches `documentation/`, a patcher
+  object's metadata or its notes.
+- The mingw gate is PR CI's `windows-headers.yml` check, run in the
+  `tools/ci-linux/Dockerfile.mingw` image with podman or docker (the first run
+  builds the image). It compiles every engine and test TU as Windows code, so
+  it is the only local gate that sees a source CMake builds only on Linux:
+  #1445's `<dlfcn.h>` passed every other gate, the Windows VM included
+  (#1452). About 2 minutes at `CMAKE_BUILD_PARALLEL_LEVEL=10`, which also sets
+  its `--jobs`. Exit 1 is a failing TU; 2 is a setup problem (no podman or
+  docker, the image build, the toolchain probe, the CMake configure, a missing
+  host header or `compile_commands.json`), not a code result.
 - Windows gate, only where the local `win11-test` VM exists (see
   `~/claude-config/scripts/win11-vm/README.md`; elsewhere `windows.yml` on
   `dev` stays the backstop): `~/claude-config/scripts/win11-vm/msys2-run.sh
@@ -149,7 +161,8 @@ Read by the global `/work-issues` skill and its per-issue workers.
   takes every core in every lane.
 - Setup: none. The first `python yse.py test` in a new lane is a full build
   of `build-tests/` (~2.5 GB); later batches reuse it, because lane worktrees
-  persist.
+  persist. Lanes share the `yse-ci-mingw` image, and each worktree keeps the
+  mingw gate's configure in its own `build-mingw-container/`.
 - Isolation: tests run on the null device and the offline engine, so lanes
   share no audio hardware. Timing-sensitive suites (deadlines, real-time
   threads, ctest `TIMEOUT`s) can fail under the load of a second lane: re-run

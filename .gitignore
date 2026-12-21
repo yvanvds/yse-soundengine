@@ -71,6 +71,7 @@ build-coverage/
 build-bench/
 build-bench-linux/
 build-mingw-check/
+build-mingw-container/
 build-asan/
 build-linux/
 build-linux-asan/

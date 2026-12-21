@@ -275,6 +275,7 @@ python yse.py analyze [path]     # run clang-tidy; path narrows scope (default: 
 python yse.py format             # clang-format on YseEngine/ and Tests/
 python yse.py dump-patcher-meta  # regenerate the patcher object metadata the docs render
 python yse.py docs               # Doxygen + Sphinx -W, the same docs build CI runs
+python yse.py mingw-check        # CI's mingw-w64 syntax check of every TU, in a podman/docker image (--native on Ubuntu)
 python yse.py package            # build a release archive in dist/ (used by CI)
 python yse.py release patch --bump-only  # maintainers: bump + commit on release/vX.Y.Z-prep; then release --tag <commit>
 ```
