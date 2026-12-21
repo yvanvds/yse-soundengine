@@ -48,6 +48,9 @@ namespace YSE {
       static constexpr std::size_t kCapacity = 16;
 
       releaseQueue();
+      // Leaves its entries alone: a producer freed at static destruction may
+      // outlive SYNTH::Manager() and the implementations it owns, which the
+      // synth manager frees whatever their references (issue #1450).
       ~releaseQueue() = default;
       releaseQueue(const releaseQueue&) = delete;
       releaseQueue& operator=(const releaseQueue&) = delete;

@@ -154,12 +154,13 @@ namespace YSE {
       /** Last block of an orphaned transport (interface destroyed, issue #975):
           release every note still sounding, as a processed stop() does.
           Called by the manager on the audio thread just before it retires the
-          transport. Synth note-offs go to the implementations in `released`,
-          never through the synth interfaces: the caller may destroy a synth
-          right after the clip, before this block runs. That holds the synths
-          connected when the clip went, which removeInterface() queued (issue
-          #1447), and those disconnected before and not yet released (issue
-          #1443). */
+          transport, or by its clear() at session teardown, with no audio
+          thread running, for an orphan no block retired (issue #1453). Synth
+          note-offs go to the implementations in `released`, never through the
+          synth interfaces: the caller may destroy a synth right after the
+          clip, before this block runs. That holds the synths connected when
+          the clip went, which removeInterface() queued (issue #1447), and
+          those disconnected before and not yet released (issue #1443). */
       void retire();
 
       // ---- lifecycle (mirrors MIDI::fileImpl) ------------------------------
@@ -173,6 +174,10 @@ namespace YSE {
       void removeInterface();
       bool hasInterface() const {
         return head.load() != nullptr;
+      }
+      /** OBJECT_DELETE once the manager has retired the orphan. */
+      OBJECT_IMPLEMENTATION_STATE getStatus() const {
+        return objectStatus.load();
       }
       void setStatus(OBJECT_IMPLEMENTATION_STATE value) {
         objectStatus.store(value);

@@ -125,13 +125,14 @@ namespace YSE {
       // skip the toLoad stage, so a single link suffices.
       fileImpl* _mgrNext = nullptr;
 
-      // Deliver one decoded event to every connected synth (audio thread).
+      // Deliver one decoded event to every synth in `blockSynths` (audio thread).
       void dispatchEvent(const fileEvent& event);
-      // Release every held note on every connected synth (pause / stop / EOT),
-      // and on every synth waiting in `released`.
+      // Release every held note on every synth in `blockSynths` (pause / stop /
+      // EOT), and on every synth waiting in `released`.
       void allNotesOffToSynths();
       // Drain `released`: release the notes in each queued synth if the file
-      // may be sounding any (always, when `force`). Audio thread only.
+      // may be sounding any (always, when `force`). A queued synth that is
+      // still in `blockSynths` keeps its entry (issue #1449). Audio thread only.
       void releaseLetGo(bool force);
 
       // Let go of the synth in `slot`: queue it in `released`, then clear the
@@ -172,6 +173,14 @@ namespace YSE {
       static constexpr std::size_t kMaxSynths = 8;
       std::array<std::atomic<SYNTH::interfaceObject*>, kMaxSynths> synths;
 
+      // Audio thread: the slots as advance() loaded them, once per block and
+      // inside its `readers` scope. The whole block plays into these, so a
+      // synth has every event this file sends until the first block that
+      // starts without it, and that block finds it in `released` (issue
+      // #1449). retire() empties it: it runs after the last advance(), when
+      // these interfaces may be gone.
+      std::array<SYNTH::interfaceObject*, kMaxSynths> blockSynths{};
+
       // Raised by advance() for as long as it may use a synth it loaded from
       // `synths`; disconnect() (issue #1436) and removeInterface() (issue #1440)
       // wait for it to drop. Same handshake as midiIn::readers, see the notes in
@@ -181,7 +190,8 @@ namespace YSE {
       // Synths disconnect() and removeInterface() let go of, waiting for the
       // audio thread to release the notes this file sounds in them (issue
       // #1442). It holds their implementations, since the host may destroy the
-      // interfaces once those calls return.
+      // interfaces once those calls return. An entry stays while its synth is
+      // still in `blockSynths`: letGo() queues it before clearing the slot.
       SYNTH::releaseQueue released;
 
       // Audio thread only: an event went to the synths since the last

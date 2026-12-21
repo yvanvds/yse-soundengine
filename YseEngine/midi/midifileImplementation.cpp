@@ -320,7 +320,9 @@ void YSE::MIDI::fileImpl::letGo(std::atomic<SYNTH::interfaceObject*>& slot) {
   // Issue #1442: the notes this file sounds in the synth still need their
   // note-offs, and only the audio thread may push them. Queued before the slot
   // is cleared: a block that loads the cleared slot finds the synth in
-  // `released` instead, so the last all-notes-off reaches it either way.
+  // `released` instead, and one that still loads the synth keeps its entry
+  // for a later block (issue #1449). So the release follows the last event
+  // the file sends it.
   released.post(*s);
   slot.store(nullptr, std::memory_order_seq_cst);
 }
@@ -352,6 +354,10 @@ namespace {
 
 void YSE::MIDI::fileImpl::advance(int numSamples) {
   const readerScope scope(readers);
+  // The synths this block plays into, loaded once inside the readers scope so
+  // that a disconnect waits for all of it (issue #1449).
+  for (std::size_t i = 0; i < kMaxSynths; ++i)
+    blockSynths[i] = synths[i].load(std::memory_order_seq_cst);
   releaseLetGo(false);
   switch (intent.load(std::memory_order_acquire)) {
   case SS_WANTSTOPLAY:
@@ -400,16 +406,14 @@ void YSE::MIDI::fileImpl::dispatchEvent(const fileEvent& event) {
   sounding = true;
   const unsigned char statusNibble = event.status & 0xF0;
   const unsigned char channelNibble = event.status & 0x0F;
-  for (auto& slot : synths) {
-    SYNTH::interfaceObject* s = slot.load(std::memory_order_seq_cst);
+  for (SYNTH::interfaceObject* s : blockSynths) {
     if (s != nullptr)
       routeChannelVoiceMessage(*s, statusNibble, channelNibble, event.data1, event.data2);
   }
 }
 
 void YSE::MIDI::fileImpl::allNotesOffToSynths() {
-  for (auto& slot : synths) {
-    SYNTH::interfaceObject* s = slot.load(std::memory_order_seq_cst);
+  for (SYNTH::interfaceObject* s : blockSynths) {
     if (s != nullptr) s->allNotesOff(0);
   }
   // A synth let go of after this file sounded notes in it, which the loop
@@ -419,15 +423,28 @@ void YSE::MIDI::fileImpl::allNotesOffToSynths() {
 }
 
 void YSE::MIDI::fileImpl::releaseLetGo(bool force) {
-  // The same message the interface's allNotesOff(0) pushes, sent to the
-  // implementation: the interface may be gone (issue #1442).
-  released.drain([this, force](SYNTH::implementationObject& impl) {
-    if (!force && !sounding) return;
-    SYNTH::messageObject m;
-    m.ID = SYNTH::ALL_NOTES_OFF;
-    m.allOff.channel = 0;
-    impl.sendMessage(m);
-  });
+  // A queued synth still in this block's table has not had its slot cleared
+  // yet (or was connected again): it keeps hearing this file, all-notes-off
+  // included, so its entry waits (issue #1449). One that is not was in no
+  // table since its slot was cleared, so it has had every event it will get.
+  // Reading pimpl is safe: the interface is alive while in a slot, and this
+  // runs inside the readers scope that loaded it.
+  released.drainUnless(
+      [this](const SYNTH::implementationObject& impl) {
+        for (const SYNTH::interfaceObject* s : blockSynths) {
+          if (s != nullptr && s->pimpl == &impl) return true;
+        }
+        return false;
+      },
+      // The same message the interface's allNotesOff(0) pushes, sent to the
+      // implementation: the interface may be gone (issue #1442).
+      [this, force](SYNTH::implementationObject& impl) {
+        if (!force && !sounding) return;
+        SYNTH::messageObject m;
+        m.ID = SYNTH::ALL_NOTES_OFF;
+        m.allOff.channel = 0;
+        impl.sendMessage(m);
+      });
 }
 
 // ---- lifecycle -------------------------------------------------------------
@@ -445,7 +462,10 @@ void YSE::MIDI::fileImpl::removeInterface() {
 
 void YSE::MIDI::fileImpl::retire() {
   // A stop() the audio thread has not handled yet left `sounding` set, so its
-  // all-notes-off happens here.
+  // all-notes-off happens here. removeInterface() cleared every slot and no
+  // advance() follows, so nothing keeps an entry; the last block's table may
+  // name synths that are gone by now.
+  blockSynths.fill(nullptr);
   releaseLetGo(false);
 }
 
