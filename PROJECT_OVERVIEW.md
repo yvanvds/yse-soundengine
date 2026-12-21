@@ -1,6 +1,6 @@
 <!-- META
-last_updated_commit: 17b23e8e
-last_updated_at: 2026-12-18
+last_updated_commit: f993602b
+last_updated_at: 2026-12-21
 -->
 
 # YSE Sound Engine — Project Overview
