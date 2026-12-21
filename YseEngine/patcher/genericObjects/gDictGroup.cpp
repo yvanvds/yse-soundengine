@@ -117,13 +117,15 @@ void gDictGroup::Rebind() {
   // a Set() makes (clear, then parse).
   bool created = false;
   if (sourceStore == nullptr || sourceAddress != boundSourceAddress) {
-    sourceStore = sourceAddress.empty() ? std::make_shared<dictStore>()
-                                        : AcquireNamedStore<dictStore>(sourceAddress, created);
+    sourceStore.Bind(sourceAddress.empty() ? std::make_shared<dictStore>()
+                                           : AcquireNamedStore<dictStore>(sourceAddress, created),
+                     parent);
     boundSourceAddress = sourceAddress;
   }
   if (targetStore == nullptr || targetAddress != boundTargetAddress) {
-    targetStore = targetAddress.empty() ? std::make_shared<dictStore>()
-                                        : AcquireNamedStore<dictStore>(targetAddress, created);
+    targetStore.Bind(targetAddress.empty() ? std::make_shared<dictStore>()
+                                           : AcquireNamedStore<dictStore>(targetAddress, created),
+                     parent);
     boundTargetAddress = targetAddress;
   }
 }
@@ -172,7 +174,7 @@ void gDictGroup::Group(YSE::THREAD thread) {
   // dictionaries, and the same-store case would trip over its own try-lock.
   // Bounded assigns into rows reserved at construction — no allocation.
   {
-    const dictStoreGuard guard(sourceStore->busy);
+    const dictStoreGuard guard(sourceStore);
     if (!guard.Held()) {
       Refuse();
       return;
@@ -185,7 +187,7 @@ void gDictGroup::Group(YSE::THREAD thread) {
   }
 
   {
-    const dictStoreGuard guard(targetStore->busy);
+    const dictStoreGuard guard(targetStore);
     if (!guard.Held()) {
       Refuse();
       return;

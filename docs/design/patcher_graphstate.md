@@ -313,6 +313,40 @@ still touch it.
 > control-side pin held ([#961], [#963]) frees nothing and leaves the
 > items for a later pass.
 
+> **Update ([#1426], landed):** the hand-off chain is gone. Its passes ran
+> back to back, far quicker than a block, so it nearly always stopped at
+> the first pass that saw no new block, and what the last edit retired
+> waited for the next edit; on a patcher nothing rendered it waited for the
+> destructor. A deleted `.midiout` kept its port open that long. Now the
+> audio thread brackets its reads of a snapshot with a `renderScope` (a
+> `seq_cst` counter), and a pass that finds none open frees everything
+> retired at once, by the ordering argument the control-side pin uses.
+> While blocks are in flight the `+2` rule still applies. A pass that has
+> to leave something sets `reclaimWaiting_`; the end of that block, or the
+> last pin to go, then queues the next pass (wait-free). Since an object
+> can now be freed while a `SetParams` plan for it is still queued, the
+> plan carries the target's instance tag as well as its address.
+
+> **Update ([#1427], landed):** shared stores go through the same retire
+> lists. `SetName` re-anchors every named store (`.coll`, `.value`, the
+> `.dict` and `.array` families) of a patcher that may be rendering, and it
+> used to assign each object's `shared_ptr` under the messages reading it.
+> An object now holds a `storeBinding` (namedStore.h). The rename takes the
+> old store's `busy` flag, swaps the pointer and gives the flag back, and a
+> message checks the pointer again once it has the flag, so a store never
+> changes under a guard; only the control thread waits. A message that loaded
+> the old pointer still touches that store's flag, so its memory is retired
+> like a graph. Its *name* is not: the registry hands out a lease on the
+> name over a separate reference to the memory, so a new patcher that takes
+> the old name at once starts with stores of its own.
+
+> **Update ([#1435], landed):** so do the addresses. `.s`, `.forward`, `.bag`,
+> `.table` and `~stretch` cache the patcher's scope as text, and `SetName`
+> rewrote it under the messages reading it. The text is now an
+> `addressBinding` (namedStore.h): immutable once published, swapped with one
+> pointer store and retired, so a message uses the old address or the new one
+> and nobody waits. The buffers a message fills are never touched by a rename.
+
 ## Scope of #226
 
 **In scope:**
@@ -363,6 +397,9 @@ still touch it.
 [gh-229]: https://github.com/yvanvds/yse-soundengine/issues/229
 [#961]: https://github.com/yvanvds/yse-soundengine/issues/961
 [#963]: https://github.com/yvanvds/yse-soundengine/issues/963
+[#1426]: https://github.com/yvanvds/yse-soundengine/issues/1426
+[#1427]: https://github.com/yvanvds/yse-soundengine/issues/1427
+[#1435]: https://github.com/yvanvds/yse-soundengine/issues/1435
 [gh-151]: https://github.com/yvanvds/yse-soundengine/issues/151
 [gh-120]: https://github.com/yvanvds/yse-soundengine/issues/120
 [doc-synth]: synth_core.md

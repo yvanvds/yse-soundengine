@@ -25,7 +25,7 @@ namespace YSE {
      *  value, not an identity (see gDict.h for the whole argument) — so both
      *  dictionaries are **bound from the creation arguments**, on the control
      *  thread: ``.dict.group <source> <target> [<key>]`` holds two
-     *  ``shared_ptr<dictStore>`` resolved in ``SetParent`` / ``PARM_PARSE`` /
+     *  ``storeBinding<dictStore>`` resolved in ``SetParent`` / ``PARM_PARSE`` /
      *  ``RefreshBinding``, exactly as ``gDict`` and ``gDictCompare`` resolve
      *  theirs. The result goes into the *target* dictionary rather than into
      *  a new anonymous one, because there is no way to hand a fresh
@@ -201,8 +201,8 @@ namespace YSE {
 
     // The two dictionaries. Never null once the object has been constructed,
     // so no message handler needs a null check.
-    std::shared_ptr<dictStore> sourceStore;
-    std::shared_ptr<dictStore> targetStore;
+    storeBinding<dictStore> sourceStore;
+    storeBinding<dictStore> targetStore;
 
     // Where the source dictionary is copied to while its guard is held, so
     // the target store's guard is never nested inside it. Allocated whole by

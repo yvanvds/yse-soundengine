@@ -25,7 +25,7 @@ namespace YSE {
      *  An array never travels down a cord — an ``OUT_TYPE`` carries a value,
      *  not an identity (see gArray.h for the whole argument) — so the array
      *  is **bound from the creation argument**, on the control thread:
-     *  ``.array.change <name>`` holds one ``shared_ptr<arrayStore>`` resolved
+     *  ``.array.change <name>`` holds one ``storeBinding<arrayStore>`` resolved
      *  in ``SetParent`` / ``PARM_PARSE`` / ``RefreshBinding`` on
      *  ``gArrayEndsBase``, exactly as the rest of the family, and
      *  ``patcherImplementation::SetName`` re-anchors it through the shared
@@ -300,7 +300,7 @@ namespace YSE {
       // argument's binding, mirroring the base's left-side trio.
       std::string rightName;
       std::string boundRightAddress;
-      std::shared_ptr<arrayStore> rightStore;
+      storeBinding<arrayStore> rightStore;
 
       // Where the left array is copied while its guard is held, so the right
       // store's guard is never nested inside it. Allocated whole by

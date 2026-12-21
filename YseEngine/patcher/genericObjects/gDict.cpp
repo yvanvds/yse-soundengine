@@ -729,9 +729,9 @@ void gDict::Rebind() {
 
   bool created = false;
   if (address.empty()) {
-    store = std::make_shared<dictStore>();
+    store.Bind(std::make_shared<dictStore>(), parent);
   } else {
-    store = AcquireNamedStore<dictStore>(address, created);
+    store.Bind(AcquireNamedStore<dictStore>(address, created), parent);
   }
   boundAddress = address;
   // Only the first .dict on the store restores saved contents into it; one
@@ -810,7 +810,7 @@ void gDict::HandleSet(const std::string& text, std::size_t argOffset) {
   while (valueEnd > valueBegin && IsSelectorSeparator(text[valueEnd - 1]))
     valueEnd--;
 
-  const dictStoreGuard guard(store->busy);
+  const dictStoreGuard guard(store);
   if (!guard.Held()) {
     Refuse();
     return;
@@ -831,7 +831,7 @@ void gDict::HandleGet(const std::string& text, std::size_t argOffset, YSE::THREA
 
   bool found = false;
   {
-    const dictStoreGuard guard(store->busy);
+    const dictStoreGuard guard(store);
     if (!guard.Held()) {
       Refuse();
       return;
@@ -870,7 +870,7 @@ void gDict::HandleDelete(const std::string& text, std::size_t argOffset) {
     return;
   }
 
-  const dictStoreGuard guard(store->busy);
+  const dictStoreGuard guard(store);
   if (!guard.Held()) {
     Refuse();
     return;
@@ -884,7 +884,7 @@ void gDict::HandleDelete(const std::string& text, std::size_t argOffset) {
 }
 
 void gDict::HandleClear() {
-  const dictStoreGuard guard(store->busy);
+  const dictStoreGuard guard(store);
   if (!guard.Held()) {
     Refuse();
     return;
@@ -901,7 +901,7 @@ void gDict::HandleClear() {
 void gDict::HandleGetSize(YSE::THREAD thread) {
   std::size_t size = 0;
   {
-    const dictStoreGuard guard(store->busy);
+    const dictStoreGuard guard(store);
     if (!guard.Held()) {
       Refuse();
       return;
@@ -914,7 +914,7 @@ void gDict::HandleGetSize(YSE::THREAD thread) {
 void gDict::HandleGetKeys(YSE::THREAD thread) {
   keyScratch.Clear();
   {
-    const dictStoreGuard guard(store->busy);
+    const dictStoreGuard guard(store);
     if (!guard.Held()) {
       Refuse();
       return;
@@ -996,7 +996,7 @@ void gDict::RestoreState(const nlohmann::json::value_type& json) {
     }
   }
 
-  const dictStoreGuard guard(store->busy);
+  const dictStoreGuard guard(store);
   if (!guard.Held()) return;
   // A store some .dict.* binder created and filled before any .dict arrived is
   // live data, and the first .dict adopts it rather than rewinding it — the
@@ -1009,7 +1009,7 @@ void gDict::RestoreState(const nlohmann::json::value_type& json) {
 // ─── diagnostics ──────────────────────────────────────────────────────────────
 
 std::string gDict::Lookup(const std::string& path) const {
-  const dictStoreGuard guard(store->busy);
+  const dictStoreGuard guard(store);
   if (!guard.Held()) return std::string();
   const std::size_t at = DictFind(*store, path.c_str(), path.size());
   if (at >= store->count) return std::string();
@@ -1017,7 +1017,7 @@ std::string gDict::Lookup(const std::string& path) const {
 }
 
 std::string gDict::KeyAt(std::size_t position) const {
-  const dictStoreGuard guard(store->busy);
+  const dictStoreGuard guard(store);
   if (!guard.Held()) return std::string();
   if (position >= store->count) return std::string();
   return store->entries[position].key;

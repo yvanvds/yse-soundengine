@@ -168,8 +168,9 @@ void gDictDeserialize::Rebind() {
   if (store != nullptr && address == boundAddress) return;
 
   bool created = false;
-  store = address.empty() ? std::make_shared<dictStore>()
-                          : AcquireNamedStore<dictStore>(address, created);
+  store.Bind(address.empty() ? std::make_shared<dictStore>()
+                             : AcquireNamedStore<dictStore>(address, created),
+             parent);
   boundAddress = address;
 }
 
@@ -290,7 +291,7 @@ CALC() {
     // construction, under its guard, released before the send. A lost guard
     // leaves the result in the slot for the next block — nothing to refuse,
     // there is a later block to try again in.
-    const dictStoreGuard guard(store->busy);
+    const dictStoreGuard guard(store);
     if (!guard.Held()) return;
     if (!parser.Consume(slot, *store, ok)) return;
   }

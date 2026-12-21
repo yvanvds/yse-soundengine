@@ -150,8 +150,9 @@ void gDictSerialize::Rebind() {
   if (store != nullptr && address == boundAddress) return;
 
   bool created = false;
-  store = address.empty() ? std::make_shared<dictStore>()
-                          : AcquireNamedStore<dictStore>(address, created);
+  store.Bind(address.empty() ? std::make_shared<dictStore>()
+                             : AcquireNamedStore<dictStore>(address, created),
+             parent);
   boundAddress = address;
 }
 
@@ -199,7 +200,7 @@ bool gDictSerialize::ComposeDocument() {
   // held across the send and a concurrent `set` never loses its try-lock to
   // a serialisation. gDictIter's move, and what makes the document atomic.
   {
-    const dictStoreGuard guard(store->busy);
+    const dictStoreGuard guard(store);
     if (!guard.Held()) return false;
     snapshot.count = store->count;
     for (std::size_t i = 0; i < store->count; i++) {

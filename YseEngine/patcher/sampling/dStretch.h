@@ -7,6 +7,7 @@
 #include <string>
 #include <string_view>
 #include <vector>
+#include "../namedStore.h"
 #include "../pObject.h"
 #include "../io/fileBacklog.h"
 #include "../io/fileScheduler.h"
@@ -211,10 +212,10 @@ namespace YSE {
     // the last `set`. Written by PARM_PARSE and the message handlers.
     char name[fileScheduler::PATH_CAPACITY] = {};
     char clock[CLOCK_CAPACITY] = {};
-    // The `dictionary`, and the scope its address is made in (SetParent,
-    // OnPatcherRenamed).
-    char dictName[DICT_NAME_CAPACITY] = {};
-    char scope[SCOPE_CAPACITY] = {};
+    char dictName[DICT_NAME_CAPACITY] = {}; // the `dictionary`
+    // The scope its address is made in: replaced by SetParent and
+    // OnPatcherRenamed while a bang may be reading it (issue #1435).
+    addressBinding scope;
 
     aFlt stretchFactor{1.f};
     aFlt pitchFactor{1.f};

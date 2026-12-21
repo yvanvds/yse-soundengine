@@ -64,7 +64,7 @@ void gArrayFindBase::ParamsChanged() {
   // replacing the value on another thread this very moment. A lost guard
   // keeps the previous value, counted.
   const std::size_t length = seedValue.size();
-  const arrayStoreGuard guard(store->busy);
+  const arrayStoreGuard guard(store);
   if (!guard.Held()) {
     Refuse();
     return;
@@ -84,7 +84,7 @@ void gArrayFindBase::ParamsChanged() {
 }
 
 std::string gArrayFindBase::Value() const {
-  const arrayStoreGuard guard(store->busy);
+  const arrayStoreGuard guard(store);
   if (!guard.Held()) return std::string();
   return std::string(storedValue, storedLength);
 }
@@ -180,7 +180,7 @@ void gArrayFindBase::SearchFor(const char* text, std::size_t length, YSE::THREAD
   bool found = false;
   std::size_t position = 0;
   {
-    const arrayStoreGuard guard(store->busy);
+    const arrayStoreGuard guard(store);
     if (!guard.Held()) {
       // Refused whole: neither the value nor an answer — the stored value
       // is guarded by this same hold, so a message that cannot take it
@@ -206,7 +206,7 @@ void gArrayFindBase::SearchStored(YSE::THREAD thread) {
   bool missing = false;
   std::size_t position = 0;
   {
-    const arrayStoreGuard guard(store->busy);
+    const arrayStoreGuard guard(store);
     if (!guard.Held()) {
       Refuse();
       return;

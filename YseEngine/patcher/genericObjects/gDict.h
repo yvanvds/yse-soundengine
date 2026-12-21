@@ -139,10 +139,13 @@ namespace YSE {
      */
     class dictStoreGuard {
     public:
-      explicit dictStoreGuard(std::atomic<bool>& flag)
-        : flag_(flag), held_(!flag.exchange(true, std::memory_order_acquire)) {}
+      explicit dictStoreGuard(const storeBinding<dictStore>& binding) : held_(binding.TryHold()) {}
+      // A store found by name rather than through an object's binding
+      // (`~stretch`'s dictionary). The caller keeps it alive.
+      explicit dictStoreGuard(dictStore& store)
+        : held_(store.busy.exchange(true, std::memory_order_acquire) ? nullptr : &store) {}
       ~dictStoreGuard() {
-        if (held_) flag_.store(false, std::memory_order_release);
+        if (held_ != nullptr) held_->busy.store(false, std::memory_order_release);
       }
       dictStoreGuard(const dictStoreGuard&) = delete;
       dictStoreGuard& operator=(const dictStoreGuard&) = delete;
@@ -150,12 +153,11 @@ namespace YSE {
       dictStoreGuard& operator=(dictStoreGuard&&) = delete;
 
       bool Held() const {
-        return held_;
+        return held_ != nullptr;
       }
 
     private:
-      std::atomic<bool>& flag_;
-      bool held_;
+      dictStore* held_;
     };
 
     /** @brief The path separator between key segments — Max's own. */
@@ -595,7 +597,7 @@ namespace YSE {
 
     // The dictionary. Never null once the object has been constructed, so no
     // message handler needs a null check.
-    std::shared_ptr<dictStore> store;
+    storeBinding<dictStore> store;
 
     // Whether this object was the first `.dict` to bind `store` — what decides
     // whether it restores saved contents into it. `.coll`'s rule, except that a

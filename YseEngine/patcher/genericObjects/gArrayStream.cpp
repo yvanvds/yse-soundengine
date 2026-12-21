@@ -208,7 +208,7 @@ void gArrayStream::Collect(YSE::THREAD thread) {
 
   std::size_t shortfall = 0;
   {
-    const arrayStoreGuard guard(store->busy);
+    const arrayStoreGuard guard(store);
     if (!guard.Held()) {
       Refuse();
       return;
@@ -252,7 +252,7 @@ void gArrayStream::AnnounceStored(YSE::THREAD thread) {
 
   std::size_t shortfall = 0;
   {
-    const arrayStoreGuard guard(store->busy);
+    const arrayStoreGuard guard(store);
     if (!guard.Held()) {
       Refuse();
       return;

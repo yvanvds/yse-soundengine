@@ -20,6 +20,12 @@ struct MidiInDispatchTester;
 
 namespace YSE {
 
+  /// @cond INTERNAL
+  namespace MIDI {
+    class deviceManager;
+  }
+  /// @endcond
+
   /**
    *  @brief MIDI output port.
    *
@@ -218,7 +224,11 @@ namespace YSE {
      *          refused it, with the reason logged. On failure no port is open. */
     MIDI::M_VIRTUAL_PORT createVirtual(const std::string& name);
 
-    /** @brief Close the currently open port. Safe to call when nothing is open. */
+    /** @brief Close the currently open port. Safe to call when nothing is open.
+     *
+     *  Messages can still reach the callbacks and connected synths until this
+     *  returns, and none do after. It waits for a callback in flight, so do not
+     *  call it from a callback, or while holding a lock the callback may take. */
     void close();
 
     /** @brief Whether a port is currently open. */
@@ -254,10 +264,21 @@ namespace YSE {
      *           is a control-thread call; do not call it from the callbacks. */
     void connect(YSE::synth& synth, int channelFilter = 0);
 
-    /** @brief Stop routing incoming device MIDI into ``synth``. */
+    /** @brief Stop routing incoming device MIDI into ``synth``.
+     *
+     *  Waits for a message being delivered on the input thread, callbacks
+     *  included. Once this returns, no thread is using ``synth`` through this
+     *  port, so it may be destroyed (issue #1436). Do not call it while holding
+     *  a lock a callback may take. */
     void disconnect(YSE::synth& synth);
 
   private:
+    // create(), on the backend @p api (an RtMidi::Api) rather than the one the
+    // device manager lists: the manager calls this holding its own lock, after
+    // reading the index from its list (issue #1445).
+    void open(unsigned int port, int api);
+    friend class MIDI::deviceManager;
+
     // RtMidi's setCallback entry point. Forwards to dispatch() so the
     // raw / parsed subscribers are not coupled to the trampoline; this
     // leaves room for future internal subscribers (patcher midiIn node,
@@ -279,6 +300,8 @@ namespace YSE {
     // dispatch() copies both pairs out and calls both callbacks while it
     // holds `readers` raised; a setter frees the pair it replaced, and
     // returns, only once no other thread's dispatch holds `readers` (#1176).
+    // close() (#1434) and disconnect() (#1436) wait for the same before they
+    // return.
     // See the notes above awaitNoReaders() in device.cpp.
     struct rawPair {
       RawCallback cb;

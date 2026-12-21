@@ -24,6 +24,7 @@
 // sound/reverb impl headers stay off internalHeaders.h.
 #include "../yse.hpp"
 #include "../synth/synth.hpp" // YSE::synth / SYNTH::interfaceObject forward decls
+#include "../synth/synthReleaseQueue.h"
 
 namespace YSE {
   namespace MIDI {
@@ -50,7 +51,10 @@ namespace YSE {
           destroy the file, before destroying the synth). Main-thread only. */
       void connect(SYNTH::interfaceObject* target);
 
-      /** Stop delivering this file's events to ``target``. Main-thread only. */
+      /** Stop delivering this file's events to ``target``, and wait for an
+          advance() that may still be using it (issue #1436). The notes the
+          file is sounding in it are released on the next block (issue #1442).
+          Main-thread only; the audio thread never waits. */
       void disconnect(SYNTH::interfaceObject* target);
 
       // ---- audio thread ----------------------------------------------------
@@ -64,9 +68,17 @@ namespace YSE {
 
       // ---- lifecycle -------------------------------------------------------
 
-      // Called by the main thread from ~file(); publishes head==null so the
-      // audio thread observes the orphaned impl on its next update() tick.
+      // Called by the main thread from ~file(). Lets go of every connected synth
+      // and waits for an advance() that may still be using one (issue #1440),
+      // then publishes head==null so the audio thread observes the orphaned impl
+      // on its next update() tick. The impl may be freed once that is published.
+      // The notes it was sounding are released by retire() (issue #1442).
       void removeInterface();
+
+      // Audio thread, from managerObject::update(), before it drops an orphan
+      // from its list: releases the notes it was sounding in the synths it let
+      // go of (issue #1442), as advance() would have on its next block.
+      void retire();
 
       // Read by the audio thread in managerObject::update() to detect orphans.
       bool hasInterface();
@@ -113,10 +125,23 @@ namespace YSE {
       // skip the toLoad stage, so a single link suffices.
       fileImpl* _mgrNext = nullptr;
 
-      // Deliver one decoded event to every connected synth (audio thread).
+      // Deliver one decoded event to every synth in `blockSynths` (audio thread).
       void dispatchEvent(const fileEvent& event);
-      // Release every held note on every connected synth (pause / stop / EOT).
+      // Release every held note on every synth in `blockSynths` (pause / stop /
+      // EOT), and on every synth waiting in `released`.
       void allNotesOffToSynths();
+      // Drain `released`: release the notes in each queued synth if the file
+      // may be sounding any (always, when `force`). A queued synth that is
+      // still in `blockSynths` keeps its entry (issue #1449). Audio thread only.
+      void releaseLetGo(bool force);
+
+      // Let go of the synth in `slot`: queue it in `released`, then clear the
+      // slot. Main thread; the caller waits for advance() afterwards.
+      void letGo(std::atomic<SYNTH::interfaceObject*>& slot);
+
+      // Wait until no advance() can still be using a synth that was cleared from
+      // `synths` before this call. Main thread only.
+      void awaitNoReaders() const;
 
       // Interface object. Atomic: the main thread nulls it in removeInterface()
       // while the audio thread reads it in hasInterface() (issue #190).
@@ -147,6 +172,31 @@ namespace YSE {
       // each event's status byte, so no per-connection channel filter is needed.
       static constexpr std::size_t kMaxSynths = 8;
       std::array<std::atomic<SYNTH::interfaceObject*>, kMaxSynths> synths;
+
+      // Audio thread: the slots as advance() loaded them, once per block and
+      // inside its `readers` scope. The whole block plays into these, so a
+      // synth has every event this file sends until the first block that
+      // starts without it, and that block finds it in `released` (issue
+      // #1449). retire() empties it: it runs after the last advance(), when
+      // these interfaces may be gone.
+      std::array<SYNTH::interfaceObject*, kMaxSynths> blockSynths{};
+
+      // Raised by advance() for as long as it may use a synth it loaded from
+      // `synths`; disconnect() (issue #1436) and removeInterface() (issue #1440)
+      // wait for it to drop. Same handshake as midiIn::readers, see the notes in
+      // device.cpp.
+      std::atomic<unsigned int> readers{0};
+
+      // Synths disconnect() and removeInterface() let go of, waiting for the
+      // audio thread to release the notes this file sounds in them (issue
+      // #1442). It holds their implementations, since the host may destroy the
+      // interfaces once those calls return. An entry stays while its synth is
+      // still in `blockSynths`: letGo() queues it before clearing the slot.
+      SYNTH::releaseQueue released;
+
+      // Audio thread only: an event went to the synths since the last
+      // all-notes-off, so they may hold notes from this file.
+      bool sounding = false;
 
       // Grants the manager access to the intrusive `_mgrNext` link (issue #266).
       friend class managerObject;

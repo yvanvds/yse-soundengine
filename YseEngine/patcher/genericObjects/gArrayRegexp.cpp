@@ -151,7 +151,7 @@ void gArrayRegexp::Match(YSE::THREAD thread) {
   bool refused = false;
   emitList.Clear();
   {
-    const arrayStoreGuard guard(store->busy);
+    const arrayStoreGuard guard(store);
     if (!guard.Held()) {
       Refuse();
       return;

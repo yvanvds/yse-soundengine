@@ -162,7 +162,7 @@ void gArrayThin::Thin(YSE::THREAD thread) {
 
   std::size_t removed = 0;
   {
-    const arrayStoreGuard guard(store->busy);
+    const arrayStoreGuard guard(store);
     if (!guard.Held()) {
       Refuse();
       return;

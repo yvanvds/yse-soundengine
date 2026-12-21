@@ -61,6 +61,7 @@
 #include "sinks.hpp"
 
 #if YSE_ENABLE_MIDI_DEVICE
+#include <chrono>
 #include <mutex>
 #include <thread>
 
@@ -579,6 +580,62 @@ TEST_SUITE("patcher") {
       }
     }
     CHECK(TestHelpers::pacedUntil(5000, [&] { return devices.openMidiOutPortCount() == before; }));
+  }
+
+  TEST_CASE("midiout: removing it from a live patcher gives its port back (#1426)") {
+    // The object used to wait in the patcher for another edit, or for the
+    // patcher's end, with the device open. Its target is a virtual input of
+    // this test's own, so no other holder can keep the port open.
+    using YSE::PATCHER::MidiPortOpener;
+    using YSE::PATCHER::patcherImplementation;
+
+    auto& devices = YSE::MIDI::DeviceManager();
+    const std::string name =
+        "yse-midiout-" +
+        std::to_string(std::chrono::steady_clock::now().time_since_epoch().count());
+    YSE::midiIn target;
+    if (target.createVirtual(name) != YSE::MIDI::VP_OPENED) {
+      MESSAGE("no virtual MIDI ports on this host");
+      return;
+    }
+    int index = -1;
+    for (unsigned int i = 0; i < devices.getNumMidiOutDevices(); i++) {
+      if (devices.getMidiOutDeviceName(i).find(name) != std::string::npos) {
+        index = static_cast<int>(i);
+      }
+    }
+    REQUIRE(index >= 0);
+
+    // An earlier test's port may still be closing.
+    REQUIRE(TestHelpers::pacedUntil(5000, [&] { return devices.openMidiOutPortCount() == 0; }));
+    for (const bool rendering : {false, true}) {
+      for (const bool clear : {false, true}) {
+        CAPTURE(rendering);
+        CAPTURE(clear);
+        patcherImplementation patch{1, nullptr};
+        if (rendering) REQUIRE(patch.Mount());
+        const auto block = [&] {
+          if (rendering) patch.Calculate(YSE::T_DSP);
+        };
+        REQUIRE(patch.CreateObject(YSE::OBJ::G_INT, "") != nullptr);
+        YSE::pHandle* out = patch.CreateObject(YSE::OBJ::M_OUT, std::to_string(index));
+        REQUIRE(out != nullptr);
+        // Refused lists, so nothing is played: the first opens the port.
+        out->SetListData(0, kRefusedList);
+        MidiPortOpener().WaitIdle();
+        out->SetListData(0, kRefusedList);
+        block();
+        REQUIRE(devices.openMidiOutPortCount() == 1u);
+
+        if (clear) {
+          patch.Clear();
+        } else {
+          patch.DeleteObject(out);
+        }
+        CHECK(TestHelpers::pacedPump(
+            2000, [&] { return devices.openMidiOutPortCount() == 0; }, block));
+      }
+    }
   }
 
   TEST_CASE("midiout: a message arriving down a real cord defers the open (#759)") {

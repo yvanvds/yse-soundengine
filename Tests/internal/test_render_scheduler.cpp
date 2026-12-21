@@ -10,6 +10,7 @@
 
 #include <doctest/doctest.h>
 #include "internal/renderScheduler.h"
+#include <algorithm>
 #include <array>
 #include <atomic>
 #include <chrono>
@@ -157,9 +158,32 @@ namespace {
     std::chrono::microseconds coldWork{0};
     std::thread::id caller;
     renderTask* successor = nullptr;
+    std::atomic<int>* started = nullptr;
+    std::atomic<std::thread::id> ranOn{};
     void execute(renderScheduler& s) override {
+      started->fetch_add(1, std::memory_order_relaxed);
       if (std::this_thread::get_id() != caller) busyWait(coldWork);
+      ranOn.store(std::this_thread::get_id(), std::memory_order_relaxed);
       if (successor != nullptr) s.arrive(*successor);
+    }
+  };
+
+  // A BusyTask that, the first time it runs, also holds its thread until
+  // `expected` ColdTasks have started (or a timeout). The calling thread is
+  // then busy while the workers wake, so it cannot take their leaves itself.
+  struct HoldingTask : renderTask {
+    std::chrono::microseconds work{0};
+    renderTask* successor = nullptr;
+    std::atomic<int>* started = nullptr;
+    int expected = 0;
+    bool held = false;
+    void execute(renderScheduler& s) override {
+      busyWait(work);
+      if (!held) {
+        held = true;
+        waitFor([this] { return started->load(std::memory_order_relaxed) >= expected; });
+      }
+      s.arrive(*successor);
     }
   };
 
@@ -566,7 +590,13 @@ TEST_SUITE("internal") {
     // ~350 us of work, but a, mid and root form a ~300 us chain that no
     // number of threads can shorten: only b's ~50 us could leave the calling
     // thread. With no workers there is nothing to share at all.
-    renderScheduler s(0);
+    //
+    // A gap in which the OS deschedules this thread only ever adds to a
+    // sample, and the estimate takes a higher sample at once, so one gap while
+    // b runs lifts parallelCost() past any tight bound (issue #1448). Each
+    // fresh scheduler below takes one sample, the forced one of its first
+    // block, and the upper bound is put on the smallest. Were the chain
+    // counted, every sample would be at least 340 us.
     CountRoot root;
     BusyTask mid;
     mid.work = std::chrono::microseconds(100);
@@ -577,20 +607,27 @@ TEST_SUITE("internal") {
     BusyTask b;
     b.work = std::chrono::microseconds(50);
     b.successor = &root;
-    s.beginBuild();
-    s.addLeaf(a);
-    s.addLeaf(b);
-    s.setDependencies(mid, 1);
-    s.setDependencies(root, 2);
-    s.endBuild();
-    for (int blk = 0; blk < 2 * static_cast<int>(renderScheduler::COST_SAMPLE_PERIOD); ++blk)
-      s.run(root);
-    INFO("block cost ns: " << s.blockCost() << ", parallel cost ns: " << s.parallelCost());
-    CHECK(root.runs.load() == 32);
-    CHECK(s.blockCost() >= 340000.f);
-    CHECK(s.parallelCost() >= 45000.f);
-    CHECK(s.parallelCost() < 120000.f); // ~350 us if the chain counted
-    CHECK(s.parallelSaving() == 0.f);
+    constexpr int kSamples = 16;
+    float minParallel = 1.0e30f;
+    for (int i = 0; i < kSamples; ++i) {
+      renderScheduler s(0);
+      s.beginBuild();
+      s.addLeaf(a);
+      s.addLeaf(b);
+      s.setDependencies(mid, 1);
+      s.setDependencies(root, 2);
+      s.endBuild();
+      s.run(root); // a fresh build is always sampled
+      INFO("sample " << i << ", block cost ns: " << s.blockCost()
+                     << ", parallel cost ns: " << s.parallelCost());
+      CHECK(s.blockCost() >= 340000.f);
+      CHECK(s.parallelCost() >= 45000.f);
+      CHECK(s.parallelSaving() == 0.f);
+      minParallel = std::min(minParallel, s.parallelCost());
+    }
+    INFO("smallest parallel cost ns: " << minParallel);
+    CHECK(root.runs.load() == kSamples);
+    CHECK(minParallel < 120000.f); // at least 340 us if the chain counted
   }
 
   TEST_CASE(
@@ -653,9 +690,12 @@ TEST_SUITE("internal") {
     // returns it to serial.
     renderScheduler s(2);
     CountRoot root;
-    BusyTask heavy;
+    std::atomic<int> coldStarted{0};
+    HoldingTask heavy; // the first block always gets its cold sample (#1431)
     heavy.work = std::chrono::microseconds(200);
     heavy.successor = &root;
+    heavy.started = &coldStarted;
+    heavy.expected = 2;
     std::array<ColdTask, 2> cold;
     s.beginBuild();
     s.addLeaf(heavy); // dealt round-robin while unmeasured: list 0
@@ -663,22 +703,45 @@ TEST_SUITE("internal") {
       c.coldWork = std::chrono::microseconds(150);
       c.caller = std::this_thread::get_id();
       c.successor = &root;
+      c.started = &coldStarted;
       s.addLeaf(c); // lists 1 and 2
     }
     s.setDependencies(root, 3);
     s.endBuild();
 
+    // The longest sampled block that ran no cold leaf on a worker: the ceiling
+    // for a warm estimate. A block's cost is the sum of its tasks' own times,
+    // so such a block cannot cost more than the time run() took, and a gap in
+    // which the OS deschedules this thread counts in both (issue #1431).
+    float warmWallNs = 0.f;
+    const std::thread::id caller = std::this_thread::get_id();
     std::vector<int> serial;
     for (int b = 0; b < 64; ++b) {
       // Real-time cadence: past the spin window, so every block that opens
-      // wakes parked workers.
+      // wakes parked workers. On a loaded machine a worker can be descheduled
+      // in its spin and park much later, and a light block opens while one is
+      // still spinning, so wait until both really are parked (issue #1431).
       busyWait(std::chrono::microseconds(200));
+      const bool parked = waitFor([&s] { return s.parkedWorkers() == 2; });
+      REQUIRE(parked);
       s.setWakeCost(100000.f);
+      const auto start = std::chrono::steady_clock::now();
       s.run(root);
+      const std::chrono::duration<float, std::nano> wall = std::chrono::steady_clock::now() - start;
       serial.push_back(s.lastBlockSerial() ? 1 : 0);
+      const bool sampled = b % static_cast<int>(renderScheduler::COST_SAMPLE_PERIOD) == 0;
+      const bool warm = cold[0].ranOn.load() == caller && cold[1].ranOn.load() == caller;
+      if (sampled && warm && wall.count() > warmWallNs) warmWallNs = wall.count();
+      if (sampled && s.lastBlockSerial()) {
+        // Back in serial on the warm estimate, not the cold 500 us. Checked at
+        // every sample, since a gap in a later one raises the ceiling.
+        INFO("block " << b << ", warm wall ns: " << warmWallNs);
+        CHECK(s.blockCost() <= warmWallNs);
+      }
     }
     INFO("block cost ns: " << s.blockCost() << ", parallel cost ns: " << s.parallelCost()
-                           << ", saving ns: " << s.parallelSaving());
+                           << ", saving ns: " << s.parallelSaving()
+                           << ", warm wall ns: " << warmWallNs);
     CHECK(root.runs.load() == 64);
     CHECK(serial.front() == 0); // the unmeasured first block opens
     // Within a sample period or two it renders alone, and stays there.
@@ -686,16 +749,23 @@ TEST_SUITE("internal") {
     for (std::size_t b = 40; b < serial.size(); ++b)
       tailSerial += serial[b];
     CHECK(tailSerial == 24);
-    CHECK(s.blockCost() < 300000.f); // the warm estimate, not 500 us
   }
 
   TEST_CASE("renderScheduler: a task's cost is its own time, not its continuations' (#861)") {
-    // leaf (200 us) -> root (60 us), run by the calling thread. The root runs
+    // leaf (200 us) -> root (400 us), run by the calling thread. The root runs
     // inline inside the leaf's arrive(), so the leaf's elapsed time includes
     // it; the measured cost must not.
+    //
+    // A gap in which the OS deschedules this thread only ever adds to a
+    // sample, so a tight bound on one sample assumes the thread was not
+    // preempted (issue #1448). Each sampled block is read on its own (the
+    // estimates are cleared before it, so it stores its sample as is) and the
+    // upper bounds are put on the smallest: one sample in kSamples without a
+    // long gap is enough. Were the root charged to the leaf, every leaf sample
+    // would be at least 600 us.
     renderScheduler s(0);
     BusyTask root;
-    root.work = std::chrono::microseconds(60);
+    root.work = std::chrono::microseconds(400);
     BusyTask leaf;
     leaf.work = std::chrono::microseconds(200);
     leaf.successor = &root;
@@ -704,15 +774,28 @@ TEST_SUITE("internal") {
     s.setDependencies(root, 1);
     s.endBuild();
     CHECK(leaf.cost() == 0.f); // never timed yet
-    for (int b = 0; b < 4 * static_cast<int>(renderScheduler::COST_SAMPLE_PERIOD); ++b)
-      s.run(root);
-    INFO("leaf cost ns: " << leaf.cost() << ", root cost ns: " << root.cost());
-    CHECK(leaf.cost() >= 190000.f);
-    CHECK(leaf.cost() < 245000.f); // 260 us if the root were charged to it
-    CHECK(root.cost() >= 55000.f);
-    CHECK(root.cost() < 150000.f);
+    constexpr int kSamples = 16;
+    float minLeaf = 1.0e30f;
+    float minRoot = 1.0e30f;
+    for (int i = 0; i < kSamples; ++i) {
+      leaf.setCost(0.f);
+      root.setCost(0.f);
+      // At most one sample period of blocks: the first sampled one times both.
+      for (std::uint32_t b = 0; b < renderScheduler::COST_SAMPLE_PERIOD && leaf.cost() == 0.f; ++b)
+        s.run(root);
+      INFO("sample " << i << ", leaf cost ns: " << leaf.cost()
+                     << ", root cost ns: " << root.cost());
+      REQUIRE(leaf.cost() > 0.f);
+      CHECK(leaf.cost() >= 190000.f);
+      CHECK(root.cost() >= 380000.f);
+      minLeaf = std::min(minLeaf, leaf.cost());
+      minRoot = std::min(minRoot, root.cost());
+    }
+    INFO("smallest leaf cost ns: " << minLeaf << ", smallest root cost ns: " << minRoot);
+    CHECK(minLeaf < 400000.f); // at least 600 us if the root were charged to it
+    CHECK(minRoot < 590000.f);
     // The block estimate is the sum of both.
-    CHECK(s.blockCost() >= 250000.f);
+    CHECK(s.blockCost() >= 590000.f);
   }
 
   TEST_CASE("renderScheduler: leaves are dealt by measured cost (#861)") {

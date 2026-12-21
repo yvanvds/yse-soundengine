@@ -104,8 +104,9 @@ void gArraySetOpBase::RebindRight() {
   if (rightStore != nullptr && address == boundRightAddress) return;
 
   bool created = false;
-  rightStore = address.empty() ? std::make_shared<arrayStore>()
-                               : AcquireNamedStore<arrayStore>(address, created);
+  rightStore.Bind(address.empty() ? std::make_shared<arrayStore>()
+                                  : AcquireNamedStore<arrayStore>(address, created),
+                  parent);
   boundRightAddress = address;
 }
 
@@ -146,7 +147,7 @@ void gArraySetOpBase::Ask(YSE::THREAD thread) {
   // try-lock and refuse every ask. Bounded assigns into strings reserved at
   // construction — no allocation. gDictCompare's arrangement, whole.
   {
-    const arrayStoreGuard guard(store->busy);
+    const arrayStoreGuard guard(store);
     if (!guard.Held()) {
       Refuse();
       return;
@@ -159,7 +160,7 @@ void gArraySetOpBase::Ask(YSE::THREAD thread) {
   bool collected = false;
   result.Clear();
   {
-    const arrayStoreGuard guard(rightStore->busy);
+    const arrayStoreGuard guard(rightStore);
     if (!guard.Held()) {
       Refuse();
       return;
@@ -327,7 +328,7 @@ void gArrayUnique::Ask(YSE::THREAD thread) {
   bool collected = true;
   result.Clear();
   {
-    const arrayStoreGuard guard(store->busy);
+    const arrayStoreGuard guard(store);
     if (!guard.Held()) {
       Refuse();
       return;

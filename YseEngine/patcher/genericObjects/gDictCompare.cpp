@@ -111,13 +111,15 @@ void gDictCompare::Rebind() {
   // a Set() makes (clear, then parse).
   bool created = false;
   if (leftStore == nullptr || leftAddress != boundLeftAddress) {
-    leftStore = leftAddress.empty() ? std::make_shared<dictStore>()
-                                    : AcquireNamedStore<dictStore>(leftAddress, created);
+    leftStore.Bind(leftAddress.empty() ? std::make_shared<dictStore>()
+                                       : AcquireNamedStore<dictStore>(leftAddress, created),
+                   parent);
     boundLeftAddress = leftAddress;
   }
   if (rightStore == nullptr || rightAddress != boundRightAddress) {
-    rightStore = rightAddress.empty() ? std::make_shared<dictStore>()
-                                      : AcquireNamedStore<dictStore>(rightAddress, created);
+    rightStore.Bind(rightAddress.empty() ? std::make_shared<dictStore>()
+                                         : AcquireNamedStore<dictStore>(rightAddress, created),
+                    parent);
     boundRightAddress = rightAddress;
   }
 }
@@ -157,7 +159,7 @@ void gDictCompare::Compare(YSE::THREAD thread) {
   // the same-store case would trip over its own try-lock. Bounded assigns
   // into rows reserved at construction — no allocation.
   {
-    const dictStoreGuard guard(leftStore->busy);
+    const dictStoreGuard guard(leftStore);
     if (!guard.Held()) {
       Refuse();
       return;
@@ -182,7 +184,7 @@ void gDictCompare::Compare(YSE::THREAD thread) {
   bool equal = true;
   diffPaths.Clear();
   {
-    const dictStoreGuard guard(rightStore->busy);
+    const dictStoreGuard guard(rightStore);
     if (!guard.Held()) {
       Refuse();
       return;

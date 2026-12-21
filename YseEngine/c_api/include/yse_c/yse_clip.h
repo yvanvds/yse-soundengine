@@ -54,6 +54,10 @@ typedef struct YseClipEvent {
 } YseClipEvent;
 
 YSE_C_API YseClip* yse_clip_create(void);
+/** Destroy the clip and stop its playback. Waits for the audio thread to finish
+   the block it is playing from this clip, if any: once this returns, the clip no
+   longer uses any connected synth, so they may be destroyed (issue #1439). This
+   is a control-thread call; do not call it from the audio thread. */
 YSE_C_API void yse_clip_destroy(YseClip* c);
 
 /** Bind the clip to a live domain clock by name. YSE_OK on success;
@@ -75,6 +79,12 @@ YSE_C_API void yse_clip_set_loop_length(YseClip* c, double beats);
 /** Route this clip's playback into a synth (may be called for several synths).
    The synth must outlive the connection. */
 YSE_C_API void yse_clip_connect_synth(YseClip* c, YseSynth* synth);
+/** Stop routing this clip's playback into `synth`. Waits for the audio thread to
+   finish the block it is playing from this clip, if any: once this returns, the
+   clip no longer uses the synth, so it may be destroyed (issue #1439). The
+   notes the clip was sounding in it are released on the next block, as
+   yse_clip_stop would (issue #1443). This is a control-thread call; do not
+   call it from the audio thread. */
 YSE_C_API void yse_clip_disconnect_synth(YseClip* c, YseSynth* synth);
 
 /** Route this clip's playback to an external MIDI output port (issue #350).
@@ -87,10 +97,41 @@ YSE_C_API void yse_clip_disconnect_synth(YseClip* c, YseSynth* synth);
    performs the send. On builds without MIDI device support these set
    last_error and no-op. */
 YSE_C_API void yse_clip_connect_midi_out(YseClip* c, YseMidiOut* m);
+/** Stop routing this clip's playback to `m`'s port. The notes the clip was
+   sounding on it get their note-offs on the next block (issue #1443), and the
+   clip holds the port open until they are queued. */
 YSE_C_API void yse_clip_disconnect_midi_out(YseClip* c, YseMidiOut* m);
 
+/** Start now, in step with the clock: event times count from the clock's
+   beat 0. Replaces a pending yse_clip_play_at. */
 YSE_C_API void yse_clip_play(YseClip* c);
+/** Stop now and release every sounding note. Also drops a pending
+   yse_clip_play_at or yse_clip_stop_at. */
 YSE_C_API void yse_clip_stop(YseClip* c);
+
+/** Start when the bound clock reaches `beat`, with the clip's beat 0 at `beat`
+   (issue #1428). Event times and loop passes count from there, and an event at
+   start_beat 0 plays. A beat already passed starts at once, in phase with that
+   origin, without the events it missed. A clip that is playing plays on until
+   `beat`, releases its notes and starts over. A new call replaces the pending
+   beat; a beat that is not finite is ignored. */
+YSE_C_API void yse_clip_play_at(YseClip* c, double beat);
+/** Drop a pending yse_clip_play_at. No effect once the start happened. */
+YSE_C_API void yse_clip_cancel_play_at(YseClip* c);
+
+/** Stop when the bound clock reaches `beat` (issue #1428): no note starts at or
+   after `beat`, and notes still sounding are released there. A beat already
+   passed stops at once. A pending yse_clip_play_at on the same or a later beat
+   stays. With one clip stopping and another starting on the same beat, the
+   note-offs of the first reach a shared synth or MIDI port before the note-ons
+   of the second. A new call replaces the pending beat; a beat that is not
+   finite is ignored. */
+YSE_C_API void yse_clip_stop_at(YseClip* c, double beat);
+/** Drop a pending yse_clip_stop_at. No effect once the stop happened. */
+YSE_C_API void yse_clip_cancel_stop_at(YseClip* c);
+
+/** 1 while the clip plays. A scheduled start or stop counts from the moment it
+   happens, not from the call that scheduled it. */
 YSE_C_API int yse_clip_is_playing(YseClip* c);
 
 #ifdef __cplusplus

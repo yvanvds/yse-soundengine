@@ -623,6 +623,7 @@ set(YSE_SRCS
   synth/synthImplementation.cpp
   synth/synthInterface.cpp
   synth/synthManager.cpp
+  synth/synthReleaseQueue.cpp
   utils/fileFunctions.cpp
   utils/interpolators.cpp
   utils/vector.cpp
@@ -696,6 +697,10 @@ set(YSE_SRCS
 if(YSE_ENABLE_MIDI_DEVICE)
   list(APPEND YSE_SRCS
     midi/midiDeviceManager.cpp
+    # Which ALSA clients are connected to a port (issue #1429). Empty off Linux.
+    midi/alsaConnections.cpp
+    # The same for JACK ports (issue #1433).
+    midi/jackConnections.cpp
     midi/device.cpp
     # Clip-transport external MIDI-out sender thread (issue #350).
     midi/midiOutSender.cpp
@@ -1263,6 +1268,16 @@ target_link_libraries(yse_objects
 # as the library, so the TUs that include "RtMidi.h" all see one header.
 if(YSE_ENABLE_MIDI_DEVICE)
   target_link_libraries(yse_objects PUBLIC yse::rtmidi)
+  # midi/alsaConnections.cpp calls libasound itself (issue #1429).
+  if(TARGET PkgConfig::YseAlsa)
+    target_link_libraries(yse_objects PUBLIC PkgConfig::YseAlsa)
+  endif()
+  # midi/jackConnections.cpp calls libjack itself (issue #1433), which the
+  # static RtMidi needs already.
+  if(TARGET PkgConfig::YseJack)
+    target_link_libraries(yse_objects PUBLIC PkgConfig::YseJack)
+    target_compile_definitions(yse_objects PRIVATE YSE_MIDI_JACK=1)
+  endif()
 endif()
 
 if(NOT ANDROID)

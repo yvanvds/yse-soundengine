@@ -48,9 +48,16 @@
 
 #include <algorithm>
 #include <atomic>
+#include <memory>
+#include <mutex>
 #include <string>
 #include <thread>
 #include <vector>
+
+#if YSE_LINUX
+#include <dlfcn.h>
+#include <unistd.h>
+#endif
 
 TEST_SUITE("midi") {
 
@@ -311,6 +318,148 @@ TEST_SUITE("midi") {
     sender.setRawSendHookForTest(nullptr, nullptr);
     if (wasRunning) sender.start();
   }
+
+#if YSE_LINUX
+  TEST_CASE("midi deviceManager: the ALSA address is read off a port's listed name (#1429)") {
+    const YSE::MIDI::alsaAddress through =
+        YSE::MIDI::ParseAlsaAddress("Midi Through:Midi Through Port-0 14:0");
+    CHECK(through.client == 14);
+    CHECK(through.port == 0);
+    const YSE::MIDI::alsaAddress second = YSE::MIDI::ParseAlsaAddress("a 1:2 b:c 129:13");
+    CHECK(second.client == 129);
+    CHECK(second.port == 13);
+    for (const char* const none : {"", "system:midi_playback_1", "name 14", "name 14:", "name :0",
+                                   "name 14:0x", "name x:0"}) {
+      CAPTURE(none);
+      const YSE::MIDI::alsaAddress address = YSE::MIDI::ParseAlsaAddress(none);
+      CHECK((address.client < 0 || address.port < 0));
+    }
+  }
+
+  // ─── one backend for the list and the ports (issue #1445) ──────────────────
+  //
+  // RtMidi without an API takes the first backend that lists a port at that
+  // moment. The list was fixed at its first look and every port opened from it
+  // chose again, so once ALSA gained a port the list's JACK indices opened ALSA
+  // ports, and a list that came up empty on JACK never showed the ALSA device.
+  // Only run_midi_on_jack.sh can hide ALSA's ports and bring them back, through
+  // the switch its preloaded library exports; elsewhere this has nothing to do.
+
+  namespace {
+    struct heardMessages {
+      std::mutex lock;
+      std::vector<std::vector<unsigned char>> messages;
+      void add(const unsigned char* bytes, std::size_t len) {
+        const std::scoped_lock hold(lock);
+        messages.emplace_back(bytes, bytes + len);
+      }
+      std::size_t count() {
+        const std::scoped_lock hold(lock);
+        return messages.size();
+      }
+      std::vector<unsigned char> first() {
+        const std::scoped_lock hold(lock);
+        return messages.at(0);
+      }
+    };
+
+    // The index of the first listed port whose name contains `part`, or -1.
+    int listedPort(const std::string& part, bool outputs) {
+      auto& devices = YSE::MIDI::DeviceManager();
+      const unsigned int n =
+          outputs ? devices.getNumMidiOutDevices() : devices.getNumMidiInDevices();
+      for (unsigned int i = 0; i < n; ++i) {
+        const std::string name =
+            outputs ? devices.getMidiOutDeviceName(i) : devices.getMidiInDeviceName(i);
+        if (name.find(part) != std::string::npos) return static_cast<int>(i);
+      }
+      return -1;
+    }
+
+    int awaitListedPort(const std::string& part, bool outputs) {
+      TestHelpers::pacedUntil(5000, [&] { return listedPort(part, outputs) >= 0; });
+      return listedPort(part, outputs);
+    }
+  } // namespace
+
+  TEST_CASE("midi deviceManager: ports opened by index are on the backend the list comes from "
+            "(#1445)") {
+    using listSwitch = void (*)(int);
+    const auto listAlsaClients =
+        reinterpret_cast<listSwitch>(dlsym(RTLD_DEFAULT, "yse_alsa_list_clients"));
+    if (listAlsaClients == nullptr) {
+      MESSAGE("not under run_midi_on_jack.sh: ALSA's ports cannot be hidden here");
+      return;
+    }
+    std::vector<RtMidi::Api> apis;
+    RtMidi::getCompiledApi(apis);
+    if (std::find(apis.begin(), apis.end(), RtMidi::UNIX_JACK) == apis.end()) {
+      MESSAGE("not under run_midi_on_jack.sh: no JACK backend compiled in");
+      return;
+    }
+    listAlsaClients(0);
+    auto& devices = YSE::MIDI::DeviceManager();
+    REQUIRE(outPortsClosed());
+
+    // Another application's JACK ports, one each way, there before the list
+    // is first looked at: with ALSA listing nothing, the list is on JACK.
+    const std::string tag = "yse-1445-" + std::to_string(getpid());
+    heardMessages fromYse;
+    auto jackSender = std::make_unique<RtMidiOut>(RtMidi::UNIX_JACK, tag + "-sender");
+    auto jackReceiver = std::make_unique<RtMidiIn>(RtMidi::UNIX_JACK, tag + "-receiver");
+    jackReceiver->setCallback(
+        [](double, std::vector<unsigned char>* message, void* user) {
+          static_cast<heardMessages*>(user)->add(message->data(), message->size());
+        },
+        &fromYse);
+    jackSender->openVirtualPort("out");
+    jackReceiver->openVirtualPort("in");
+    const int source = awaitListedPort(tag + "-sender", /*outputs=*/false);
+    const int sink = awaitListedPort(tag + "-receiver", /*outputs=*/true);
+    REQUIRE(source >= 0);
+    REQUIRE(sink >= 0);
+
+    // ALSA lists ports from now on, its own Midi Through and this one at least.
+    listAlsaClients(1);
+    RtMidiOut alsaSender(RtMidi::LINUX_ALSA, tag + "-alsa");
+    alsaSender.openVirtualPort("out");
+
+    {
+      // The list's index opens the JACK port it names, not ALSA's port there.
+      YSE::midiIn in;
+      heardMessages toYse;
+      in.setRawCallback([](double, const unsigned char* bytes, std::size_t len,
+                           void* user) { static_cast<heardMessages*>(user)->add(bytes, len); },
+                        &toYse);
+      in.create(static_cast<unsigned int>(source));
+      REQUIRE(in.isOpen());
+      const std::vector<unsigned char> noteOn{0x90, 60, 100};
+      // Until it arrives: the connection may take a JACK cycle to carry it.
+      CHECK(TestHelpers::pacedUntil(5000, [&] {
+        jackSender->sendMessage(&noteOn);
+        return toYse.count() != 0;
+      }));
+      if (toYse.count() != 0) CHECK(toYse.first() == noteOn);
+      in.close();
+
+      YSE::midiOut out;
+      out.create(static_cast<unsigned int>(sink));
+      CHECK(TestHelpers::pacedUntil(5000, [&] {
+        out.ControlChange(YSE::MIDI::CH_01, 7, 100);
+        return fromYse.count() != 0;
+      }));
+      if (fromYse.count() != 0) CHECK(fromYse.first() == std::vector<unsigned char>{0xB0, 7, 100});
+    }
+
+    // With every JACK port gone the list is empty, so it moves to ALSA, where
+    // a device turned up meanwhile.
+    REQUIRE(outPortsClosed());
+    jackSender.reset();
+    jackReceiver.reset();
+    CHECK(awaitListedPort(tag + "-alsa", /*outputs=*/false) >= 0);
+    listAlsaClients(0);
+  }
+#endif
 
   // ─── virtual output ports (issue #1411) ─────────────────────────────────────
 

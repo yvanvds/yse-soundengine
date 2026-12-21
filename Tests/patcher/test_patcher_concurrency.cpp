@@ -56,6 +56,8 @@
 #include "patcher/pObjectList.hpp"
 #include "dsp/buffer.hpp"
 #include "implementations/logImplementation.h"
+#include "internal/namedBus.h"
+#include "support/null_device.hpp"
 #include "support/timer_pacing.hpp"
 
 using YSE::PATCHER::patcherImplementation;
@@ -895,6 +897,335 @@ TEST_SUITE("patcher") {
     CHECK(gate->GetParams() == "2");
     CHECK(gate->GetGuiProperty("x") == "10");
     CHECK(gate->GetConnectionTarget(0, 0) == sink->GetID());
+  }
+
+  // Issue #1427: SetName re-anchored the shared stores of a patcher by
+  // assigning each object's shared_ptr while messages on the audio thread and
+  // on other control threads read through it, and freed the old table under
+  // them. Here the render thread delivers messages to one set of objects, a
+  // control thread sends to a second set on the same names, and the test thread
+  // renames. The two sets are separate because an object's own send buffers
+  // take one sender at a time; the stores behind them are shared.
+  TEST_CASE("concurrency: a rename races no message using a shared store (#1427)") {
+    LogSilencer silence;
+
+    patcherImplementation p(1, nullptr);
+    p.SetName("race1427a");
+
+    struct Reader {
+      const char* type;
+      const char* args;
+    };
+    // Everything here reads or writes its stores on a bang.
+    const Reader readers[] = {
+        {YSE::OBJ::G_COLL, "notes"},
+        {YSE::OBJ::G_VALUE, "level 3"},
+        {YSE::OBJ::G_DICT_COMPARE, "conf other"},
+        {YSE::OBJ::G_DICT_GROUP, "conf grouped a"},
+        {YSE::OBJ::G_DICT_ITER, "conf"},
+        {YSE::OBJ::G_DICT_JOIN, "conf other joined"},
+        {YSE::OBJ::G_DICT_PACK, "conf b"},
+        {YSE::OBJ::G_DICT_PRINT, "conf"},
+        {YSE::OBJ::G_DICT_ROUTE, "conf a"},
+        {YSE::OBJ::G_DICT_SERIALIZE, "conf"},
+        {YSE::OBJ::G_DICT_SLICE, "conf cut rest a"},
+        {YSE::OBJ::G_DICT_STRIP, "conf zz"},
+        {YSE::OBJ::G_DICT_UNPACK, "conf a"},
+        {YSE::OBJ::G_ARRAY_AT, "seq 0"},
+        {YSE::OBJ::G_ARRAY_LENGTH, "seq"},
+        {YSE::OBJ::G_ARRAY_POP, "seq"},
+        {YSE::OBJ::G_ARRAY_CHANGE, "seq"},
+        {YSE::OBJ::G_ARRAY_COMPARE, "seq more"},
+        {YSE::OBJ::G_ARRAY_UNION, "seq more"},
+        {YSE::OBJ::G_ARRAY_CONCAT, "seq more"},
+        {YSE::OBJ::G_ARRAY_FLATTEN, "seq more"},
+        {YSE::OBJ::G_ARRAY_SORT, "seq"},
+    };
+    YSE::pHandle* bang = p.CreateObject(YSE::OBJ::G_RECEIVE, "bang");
+    REQUIRE(bang != nullptr);
+    std::vector<YSE::pHandle*> direct;
+    for (const Reader& reader : readers) {
+      YSE::pHandle* rendered = p.CreateObject(reader.type, reader.args);
+      YSE::pHandle* sent = p.CreateObject(reader.type, reader.args);
+      REQUIRE(rendered != nullptr);
+      REQUIRE(sent != nullptr);
+      REQUIRE(p.Connect(bang, 0, rendered, 0) == YSE::CR_OK);
+      direct.push_back(sent);
+    }
+    // The stores' writers, each behind its own .r.
+    const auto writer = [&](const char* receiver, const char* type, const char* args) {
+      YSE::pHandle* in = p.CreateObject(YSE::OBJ::G_RECEIVE, receiver);
+      YSE::pHandle* object = p.CreateObject(type, args);
+      REQUIRE(in != nullptr);
+      REQUIRE(object != nullptr);
+      REQUIRE(p.Connect(in, 0, object, 0) == YSE::CR_OK);
+    };
+    writer("coll", YSE::OBJ::G_COLL, "notes");
+    writer("value", YSE::OBJ::G_VALUE, "level");
+    writer("dict", YSE::OBJ::G_DICT, "conf");
+    writer("array", YSE::OBJ::G_ARRAY_PUSH, "seq");
+    writer("json", YSE::OBJ::G_DICT_DESERIALIZE, "other");
+
+    std::atomic<bool> stop{false};
+    std::atomic<std::uint64_t> blocks{0};
+    std::atomic<std::uint64_t> feeds{0};
+    std::atomic<std::uint64_t> sends{0};
+    std::thread render([&] {
+      while (!stop.load(std::memory_order_relaxed)) {
+        p.Calculate(YSE::T_DSP);
+        blocks.fetch_add(1, std::memory_order_relaxed);
+      }
+    });
+    std::thread feeder([&] {
+      int i = 0;
+      while (!stop.load(std::memory_order_relaxed)) {
+        i++;
+        p.PassData(std::to_string(i % 8) + " 60 100 with a tail past any small string", "coll",
+                   YSE::T_GUI);
+        p.PassData(std::string("dump"), "coll", YSE::T_GUI);
+        p.PassData(i, "value", YSE::T_GUI);
+        p.PassData("set a " + std::to_string(i), "dict", YSE::T_GUI);
+        p.PassData(std::to_string(i % 8), "array", YSE::T_GUI);
+        p.PassData(std::string("{\"a\": 1}"), "json", YSE::T_GUI);
+        p.PassBang("bang", YSE::T_GUI);
+        feeds.fetch_add(1, std::memory_order_relaxed);
+        // A full queue drops, so a feeder that never rests is only noise.
+        std::this_thread::yield();
+      }
+    });
+    std::thread sender([&] {
+      while (!stop.load(std::memory_order_relaxed)) {
+        for (YSE::pHandle* object : direct)
+          object->SetBang(0);
+        sends.fetch_add(1, std::memory_order_relaxed);
+      }
+    });
+
+    waitForProgress(blocks, feeds, sends);
+
+    for (int i = 0; i < 300; i++) {
+      p.SetName(i % 2 == 0 ? "race1427b" : "race1427a");
+    }
+
+    stop.store(true, std::memory_order_relaxed);
+    sender.join();
+    feeder.join();
+    render.join();
+
+    // Every rename let go of every store, and none of them waits for the
+    // patcher's end.
+    CHECK(TestHelpers::pacedUntil(2000, [&] { return p.PendingRetired() == 0; }));
+    // The objects agree on the stores of the last name.
+    YSE::pHandle* level = p.CreateObject(YSE::OBJ::G_VALUE, "level");
+    REQUIRE(level != nullptr);
+    level->SetIntData(0, 1427);
+    for (YSE::pHandle* object : direct) {
+      if (std::string(object->Type()) != YSE::OBJ::G_VALUE) continue;
+      YSE::pHandle* out = p.CreateObject(YSE::OBJ::G_INT, "");
+      REQUIRE(p.Connect(object, 0, out, 0) == YSE::CR_OK);
+      object->SetBang(0);
+      CHECK(out->GetGuiValue() == "1427");
+    }
+  }
+
+  // Issue #1435: the objects that cache their address as text had it rewritten
+  // in place by the same rename, under the messages reading it. Two sets of
+  // objects again, for #1427's reason. The engine is up because .s and .forward
+  // read the address only to publish it on the bus.
+  TEST_CASE("concurrency: a rename races no message reading a cached address (#1435)") {
+    REQUIRE(TestHelpers::engineInit());
+    LogSilencer silence;
+
+    // One name in the string's own buffer once prefixed, one that needs the heap.
+    const std::string shortName = "r1435";
+    const std::string longName = "r1435" + std::string(50, 'x');
+    patcherImplementation p(1, nullptr);
+    p.SetName(shortName);
+
+    YSE::pHandle* go = p.CreateObject(YSE::OBJ::G_RECEIVE, "go");
+    YSE::pHandle* command = p.CreateObject(YSE::OBJ::G_RECEIVE, "command");
+    YSE::pHandle* aim = p.CreateObject(YSE::OBJ::G_RECEIVE, "aim");
+    REQUIRE(go != nullptr);
+    REQUIRE(command != nullptr);
+    REQUIRE(aim != nullptr);
+
+    struct Senders {
+      YSE::pHandle* send;
+      YSE::pHandle* forward;
+      YSE::pHandle* bag;
+      YSE::pHandle* table;
+      YSE::pHandle* stretch;
+    };
+    // `out` keeps the two sets' addresses apart.
+    const auto make = [&](const std::string& out) {
+      Senders set{p.CreateObject(YSE::OBJ::G_SEND, out + "send"),
+                  p.CreateObject(YSE::OBJ::G_FORWARD, out + "forward"),
+                  p.CreateObject(YSE::OBJ::G_BAG, ""), p.CreateObject(YSE::OBJ::G_TABLE, "8"),
+                  p.CreateObject(YSE::OBJ::D_STRETCH, "none_1435 dictionary marks")};
+      REQUIRE(set.send != nullptr);
+      REQUIRE(set.forward != nullptr);
+      REQUIRE(set.bag != nullptr);
+      REQUIRE(set.table != nullptr);
+      REQUIRE(set.stretch != nullptr);
+      set.bag->SetIntData(1, 1);
+      set.bag->SetIntData(0, 5);
+      set.table->SetListData(0, "0 5");
+      return set;
+    };
+    const Senders rendered = make("a");
+    const Senders direct = make("b");
+    REQUIRE(p.Connect(go, 0, rendered.send, 0) == YSE::CR_OK);
+    REQUIRE(p.Connect(go, 0, rendered.forward, 0) == YSE::CR_OK);
+    REQUIRE(p.Connect(aim, 0, rendered.forward, 1) == YSE::CR_OK);
+    REQUIRE(p.Connect(command, 0, rendered.bag, 0) == YSE::CR_OK);
+    REQUIRE(p.Connect(command, 0, rendered.table, 0) == YSE::CR_OK);
+    YSE::pHandle* bang = p.CreateObject(YSE::OBJ::G_RECEIVE, "bang");
+    REQUIRE(bang != nullptr);
+    REQUIRE(p.Connect(bang, 0, rendered.stretch, 0) == YSE::CR_OK);
+
+    std::atomic<bool> stop{false};
+    std::atomic<std::uint64_t> blocks{0};
+    std::atomic<std::uint64_t> feeds{0};
+    std::atomic<std::uint64_t> sends{0};
+    std::thread render([&] {
+      while (!stop.load(std::memory_order_relaxed)) {
+        p.Calculate(YSE::T_DSP);
+        blocks.fetch_add(1, std::memory_order_relaxed);
+      }
+    });
+    std::thread feeder([&] {
+      int i = 0;
+      while (!stop.load(std::memory_order_relaxed)) {
+        i++;
+        p.PassData(i, "go", YSE::T_GUI);
+        p.PassData(std::string("aforward"), "aim", YSE::T_GUI);
+        p.PassData(std::string("send acommand 0"), "command", YSE::T_GUI);
+        p.PassBang("bang", YSE::T_GUI);
+        feeds.fetch_add(1, std::memory_order_relaxed);
+        std::this_thread::yield();
+      }
+    });
+    std::thread sender([&] {
+      while (!stop.load(std::memory_order_relaxed)) {
+        direct.send->SetIntData(0, 1);
+        direct.forward->SetIntData(0, 1);
+        direct.bag->SetListData(0, "send bcommand");
+        direct.table->SetListData(0, "send bcommand 0");
+        direct.stretch->SetBang(0);
+        sends.fetch_add(1, std::memory_order_relaxed);
+        // Each publish is parked for the drain below.
+        std::this_thread::yield();
+      }
+    });
+
+    waitForProgress(blocks, feeds, sends);
+
+    for (int i = 0; i < 300; i++) {
+      p.SetName(i % 2 == 0 ? longName : shortName);
+      YSE::INTERNAL::Bus().drainPending();
+    }
+
+    stop.store(true, std::memory_order_relaxed);
+    sender.join();
+    feeder.join();
+    render.join();
+    YSE::INTERNAL::Bus().drainPending();
+
+    CHECK(TestHelpers::pacedUntil(2000, [&] { return p.PendingRetired() == 0; }));
+
+    // Every object publishes under the last name.
+    int received = 0;
+    std::vector<YSE::INTERNAL::SubHandle> subs;
+    for (const char* slot : {"bsend", "bforward", "bcommand"}) {
+      subs.push_back(YSE::INTERNAL::Bus().subscribe(
+          p.ScopedAddress(slot), [&received](const YSE::INTERNAL::BusValue&) { received++; }));
+    }
+    direct.send->SetIntData(0, 1);
+    CHECK(received == 1);
+    direct.forward->SetIntData(0, 1);
+    CHECK(received == 2);
+    direct.bag->SetListData(0, "send bcommand");
+    CHECK(received == 3);
+    direct.table->SetListData(0, "send bcommand 0");
+    CHECK(received == 4);
+    for (const YSE::INTERNAL::SubHandle sub : subs)
+      YSE::INTERNAL::Bus().unsubscribe(sub);
+  }
+
+  // Issue #1441: .table keeps the name and address of a `send` in members, so a
+  // send on a control thread and one in the render wrote the same two strings.
+  // The loser drops now; what does arrive has to be under its own name.
+  TEST_CASE("concurrency: two threads sending through one .table never cross names (#1441)") {
+    REQUIRE(TestHelpers::engineInit());
+    LogSilencer silence;
+
+    patcherImplementation p(1, nullptr);
+    p.SetName("t1441");
+    YSE::pHandle* command = p.CreateObject(YSE::OBJ::G_RECEIVE, "command");
+    YSE::pHandle* table = p.CreateObject(YSE::OBJ::G_TABLE, "8");
+    REQUIRE(command != nullptr);
+    REQUIRE(table != nullptr);
+    REQUIRE(p.Connect(command, 0, table, 0) == YSE::CR_OK);
+    table->SetListData(0, "set 0 10 20");
+
+    int rendered = 0;
+    int direct = 0;
+    int crossed = 0;
+    const auto expectOnly = [&](const char* slot, int expected, int& count) {
+      return YSE::INTERNAL::Bus().subscribe(
+          p.ScopedAddress(slot), [&count, &crossed, expected](const YSE::INTERNAL::BusValue& v) {
+            const int* i = std::get_if<int>(&v);
+            if (i != nullptr && *i == expected)
+              count++;
+            else
+              crossed++;
+          });
+    };
+    const YSE::INTERNAL::SubHandle subs[] = {expectOnly("rendered", 10, rendered),
+                                             expectOnly("direct", 20, direct)};
+
+    std::atomic<bool> stop{false};
+    std::atomic<std::uint64_t> blocks{0};
+    std::atomic<std::uint64_t> sends{0};
+    std::thread render([&] {
+      while (!stop.load(std::memory_order_relaxed)) {
+        p.PassData(std::string("send rendered 0"), "command", YSE::T_GUI);
+        p.Calculate(YSE::T_DSP);
+        blocks.fetch_add(1, std::memory_order_relaxed);
+      }
+    });
+    std::thread sender([&] {
+      while (!stop.load(std::memory_order_relaxed)) {
+        table->SetListData(0, "send direct 1");
+        sends.fetch_add(1, std::memory_order_relaxed);
+        std::this_thread::yield();
+      }
+    });
+
+    waitForProgress(blocks, sends);
+    for (int i = 0; i < 2000; i++) {
+      YSE::INTERNAL::Bus().drainPending();
+      std::this_thread::yield();
+    }
+
+    stop.store(true, std::memory_order_relaxed);
+    sender.join();
+    render.join();
+    YSE::INTERNAL::Bus().drainPending();
+    CHECK(crossed == 0);
+
+    // The guard is free again for both.
+    rendered = 0;
+    direct = 0;
+    table->SetListData(0, "send direct 1");
+    CHECK(direct == 1);
+    REQUIRE(p.PassData(std::string("send rendered 0"), "command", YSE::T_GUI));
+    p.Calculate(YSE::T_DSP);
+    YSE::INTERNAL::Bus().drainPending();
+    CHECK(rendered == 1);
+    CHECK(crossed == 0);
+    for (const YSE::INTERNAL::SubHandle sub : subs)
+      YSE::INTERNAL::Bus().unsubscribe(sub);
   }
 
 } // TEST_SUITE("patcher")

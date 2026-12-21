@@ -133,10 +133,10 @@ namespace YSE {
      */
     class arrayStoreGuard {
     public:
-      explicit arrayStoreGuard(std::atomic<bool>& flag)
-        : flag_(flag), held_(!flag.exchange(true, std::memory_order_acquire)) {}
+      explicit arrayStoreGuard(const storeBinding<arrayStore>& binding)
+        : held_(binding.TryHold()) {}
       ~arrayStoreGuard() {
-        if (held_) flag_.store(false, std::memory_order_release);
+        if (held_ != nullptr) held_->busy.store(false, std::memory_order_release);
       }
       arrayStoreGuard(const arrayStoreGuard&) = delete;
       arrayStoreGuard& operator=(const arrayStoreGuard&) = delete;
@@ -144,12 +144,11 @@ namespace YSE {
       arrayStoreGuard& operator=(arrayStoreGuard&&) = delete;
 
       bool Held() const {
-        return held_;
+        return held_ != nullptr;
       }
 
     private:
-      std::atomic<bool>& flag_;
-      bool held_;
+      arrayStore* held_;
     };
 
     /** @brief The message word an array reference travels as, matching Max's
@@ -522,7 +521,7 @@ namespace YSE {
 
     // The array. Never null once the object has been constructed, so no message
     // handler needs a null check.
-    std::shared_ptr<arrayStore> store;
+    storeBinding<arrayStore> store;
 
     // Whether this object was the first `.array` to bind `store` — what decides
     // whether it restores saved contents into it. `.coll`'s rule, except that an

@@ -57,12 +57,10 @@ CONSTRUCT() {
   REG_PARM_CLEAR;
   REG_PARM_PARSE;
 
-  // The one allocation each would otherwise need on the message path. Reserved
-  // here, on the control thread, for the longest destination the object will
-  // accept; RefreshBusAddress() grows the address buffer again once the patcher
-  // name it is prefixed with is known.
+  // The one allocation a re-aim would otherwise need on the message path.
+  // Reserved here, on the control thread, for the longest destination the
+  // object will accept.
   destination.reserve(MAX_NAME_LENGTH);
-  busAddress.reserve(MAX_NAME_LENGTH);
 
   ADD_DESCRIPTION(
       "Sends what arrives to every .r with a given name, like .s, but the name can be changed "
@@ -88,7 +86,6 @@ CONSTRUCT() {
 PARM_CLEAR() {
   destination.clear();
   globalOnly = 0;
-  RefreshBusAddress();
 }
 
 PARM_PARSE() {
@@ -101,29 +98,34 @@ PARM_PARSE() {
                                           "\" is longer than 63 characters; ignored");
     destination.clear();
   }
-  RefreshBusAddress();
 }
 
 // `parent` is a patcherImplementation by construction (the patcher hands itself
 // to every object via SetParent); the cast mirrors the PassData calls below.
 void gForward::SetParent(pObject* newParent) {
   pObject::SetParent(newParent);
-  RefreshBusAddress();
+  RefreshBusPrefix();
 }
 
-void gForward::RefreshBusAddress() {
-  if (parent == nullptr) {
-    busPrefix.clear();
-  } else {
-    auto* p = static_cast<patcherImplementation*>(parent);
-    busPrefix = p->ScopedAddressPrefix();
+void gForward::RefreshBusPrefix() {
+  auto* p = static_cast<patcherImplementation*>(parent);
+  busPrefix.Bind(p == nullptr ? std::string() : p->ScopedAddressPrefix(), parent);
+}
+
+void gForward::Publish(const BusValue& value, YSE::THREAD physical) {
+  auto* p = static_cast<patcherImplementation*>(parent);
+  const INTERNAL::BusOrigin origin = OriginFor(globalOnly, p);
+  const std::string& prefix = busPrefix.Get();
+  if (physical != YSE::T_DSP) {
+    Bus().publish(prefix + destination, value, physical, origin);
+    return;
   }
-  // Control thread. Size the address for the longest destination this object
-  // will ever accept under the current prefix, so SetDestination() only ever
-  // refills it.
-  busAddress.reserve(busPrefix.size() + MAX_NAME_LENGTH);
-  busAddress.assign(busPrefix);
-  busAddress.append(destination);
+  // SetName bounds the prefix and SetDestination the rest, so the address
+  // always fits; the bus copies it into its queue entry.
+  char address[patcherImplementation::MAX_SCOPED_ADDRESS_LENGTH];
+  std::size_t length = prefix.copy(address, prefix.size());
+  length += destination.copy(address + length, MAX_NAME_LENGTH);
+  Bus().publishAudio({address, length}, value, origin);
 }
 
 void gForward::SetDestination(const char* text, std::size_t length) {
@@ -144,8 +146,6 @@ void gForward::SetDestination(const char* text, std::size_t length) {
   if (size == 0 || size > MAX_NAME_LENGTH) return;
 
   destination.assign(text + begin, size);
-  busAddress.assign(busPrefix);
-  busAddress.append(destination);
 }
 
 LIST_IN(SetDestinationList) {
@@ -172,7 +172,7 @@ BANG_IN(SetBangValue) {
   // takes a mutex and allocates. gSend.cpp carries the full note (issue #690).
   if (busAvailable() && p->CallingThread(thread) == YSE::T_GUI) {
     // Bang on the bus is a monostate publish — only delivered on T_GUI.
-    Bus().publish(busAddress, BusValue{}, thread, OriginFor(globalOnly, p));
+    Publish(BusValue{}, thread);
   }
 }
 
@@ -183,7 +183,7 @@ INT_IN(SetIntValue) {
     p->PassData(value, destination, thread);
   }
   if (busAvailable()) {
-    Bus().publish(busAddress, BusValue{value}, p->CallingThread(thread), OriginFor(globalOnly, p));
+    Publish(BusValue{value}, p->CallingThread(thread));
   }
 }
 
@@ -194,7 +194,7 @@ FLOAT_IN(SetFloatValue) {
     p->PassData(value, destination, thread);
   }
   if (busAvailable()) {
-    Bus().publish(busAddress, BusValue{value}, p->CallingThread(thread), OriginFor(globalOnly, p));
+    Publish(BusValue{value}, p->CallingThread(thread));
   }
 }
 
@@ -206,6 +206,6 @@ LIST_IN(SetListValue) {
   }
   // Built only when it can be delivered: the variant copy is the allocation.
   if (busAvailable() && p->CallingThread(thread) == YSE::T_GUI) {
-    Bus().publish(busAddress, BusValue{value}, thread, OriginFor(globalOnly, p));
+    Publish(BusValue{value}, thread);
   }
 }

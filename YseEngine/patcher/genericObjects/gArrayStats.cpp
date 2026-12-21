@@ -74,7 +74,7 @@ LIST_IN(ListIn) {
 void gArrayStatsBase::Ask(YSE::THREAD thread) {
   bool answered = false;
   {
-    const arrayStoreGuard guard(store->busy);
+    const arrayStoreGuard guard(store);
     if (!guard.Held()) {
       Refuse();
       return;

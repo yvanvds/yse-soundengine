@@ -87,8 +87,9 @@ void gArrayEndsBase::Rebind() {
   if (store != nullptr && address == boundAddress) return;
 
   bool created = false;
-  store = address.empty() ? std::make_shared<arrayStore>()
-                          : AcquireNamedStore<arrayStore>(address, created);
+  store.Bind(address.empty() ? std::make_shared<arrayStore>()
+                             : AcquireNamedStore<arrayStore>(address, created),
+             parent);
   boundAddress = address;
 }
 
@@ -200,7 +201,7 @@ void gArrayEndsWriter::Apply(YSE::THREAD thread) {
   }
 
   {
-    const arrayStoreGuard guard(store->busy);
+    const arrayStoreGuard guard(store);
     if (!guard.Held()) {
       Refuse();
       return;
@@ -287,7 +288,7 @@ LIST_IN(ListIn) {
 void gArrayEndsRemover::Remove(YSE::THREAD thread) {
   bool empty = false;
   {
-    const arrayStoreGuard guard(store->busy);
+    const arrayStoreGuard guard(store);
     if (!guard.Held()) {
       Refuse();
       return;

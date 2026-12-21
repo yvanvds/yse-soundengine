@@ -27,7 +27,7 @@ namespace YSE {
      *  value, not an identity (see gDict.h for the whole argument) — so all
      *  three dictionaries are **bound from the creation arguments**, on the
      *  control thread: ``.dict.slice <source> <slice> <remainder> [<path>]``
-     *  holds three ``shared_ptr<dictStore>`` resolved in ``SetParent`` /
+     *  holds three ``storeBinding<dictStore>`` resolved in ``SetParent`` /
      *  ``PARM_PARSE`` / ``RefreshBinding``, exactly as ``gDict`` and
      *  ``gDictGroup`` resolve theirs. The results go into *bound* targets
      *  rather than into new anonymous dictionaries, for ``gDictGroup``'s
@@ -231,9 +231,9 @@ namespace YSE {
 
     // The three dictionaries. Never null once the object has been
     // constructed, so no message handler needs a null check.
-    std::shared_ptr<dictStore> sourceStore;
-    std::shared_ptr<dictStore> sliceStore;
-    std::shared_ptr<dictStore> remainderStore;
+    storeBinding<dictStore> sourceStore;
+    storeBinding<dictStore> sliceStore;
+    storeBinding<dictStore> remainderStore;
 
     // Where the source dictionary is copied to while its guard is held, so
     // no target's guard is ever nested inside it. Allocated whole by

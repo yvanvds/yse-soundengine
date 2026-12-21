@@ -123,6 +123,14 @@ namespace YSE {
         return beatOut.load(std::memory_order_acquire);
       }
 
+      /** @brief Audio thread only: beat position at the start of the last
+       *         ``update``, so ``(blockStartBeat, beatPosition]`` is the window
+       *         that update covered. Lets a clip transport that meets this
+       *         clock for the first time see the whole block (issue #1428). */
+      Dbl blockStartBeat() const {
+        return beatBefore;
+      }
+
       /** @brief Cross-thread read: current tempo in BPM. */
       Flt currentTempo() const {
         return tempoOut.load(std::memory_order_acquire);
@@ -154,6 +162,7 @@ namespace YSE {
 
       // Authoritative state — only touched on the audio thread in update().
       Dbl beat;
+      Dbl beatBefore; // `beat` before the last update(), see blockStartBeat()
       Dbl tempo;
       Dbl tempoTarget;
       Dbl tempoRate; // BPM per second, signed; 0 when not ramping

@@ -22,7 +22,7 @@ namespace YSE {
      *  value, not an identity (see gDict.h for the whole argument) — so all
      *  three dictionaries are **bound from the creation arguments**, on the
      *  control thread: ``.dict.join <left> <right> <target>`` holds three
-     *  ``shared_ptr<dictStore>`` resolved in ``SetParent`` / ``PARM_PARSE`` /
+     *  ``storeBinding<dictStore>`` resolved in ``SetParent`` / ``PARM_PARSE`` /
      *  ``RefreshBinding``, exactly as ``gDict``, ``gDictCompare`` and
      *  ``gDictGroup`` resolve theirs. Three names rather than an in-place
      *  merge, because the use case is layering — both sources survive the
@@ -202,9 +202,9 @@ namespace YSE {
 
     // The three dictionaries. Never null once the object has been
     // constructed, so no message handler needs a null check.
-    std::shared_ptr<dictStore> leftStore;
-    std::shared_ptr<dictStore> rightStore;
-    std::shared_ptr<dictStore> targetStore;
+    storeBinding<dictStore> leftStore;
+    storeBinding<dictStore> rightStore;
+    storeBinding<dictStore> targetStore;
 
     // Where the join is assembled while the source guards are held one at a
     // time, so no store's guard is ever nested inside another's — and why

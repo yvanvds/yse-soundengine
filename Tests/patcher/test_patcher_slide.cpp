@@ -514,6 +514,8 @@ TEST_SUITE("patcher") {
     REQUIRE(std::stof(h->GetGuiValue()) == doctest::Approx(0.5f));
 
     // A scalar re-parse queues a plan; nothing is replaced or retired.
+    // Pinned, so the background pool frees nothing between the two counts.
+    const YSE::PATCHER::patcherImplementation::objectPin pin(p);
     const std::size_t retiredBefore = p.PendingRetired();
     const unsigned int idBefore = h->GetID();
     h->SetParams("4 4");

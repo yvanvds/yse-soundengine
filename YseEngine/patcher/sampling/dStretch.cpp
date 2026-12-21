@@ -190,7 +190,7 @@ namespace {
     }
     for (int attempt = 0; attempt < SNAPSHOT_ATTEMPTS; ++attempt) {
       {
-        const dictStoreGuard guard(store->busy);
+        const dictStoreGuard guard(*store);
         if (guard.Held()) {
           const std::size_t count = std::min(store->count, out.size());
           for (std::size_t i = 0; i < count; ++i) {
@@ -621,10 +621,8 @@ void dStretch::RefreshScope() {
   static_assert(SCOPE_CAPACITY > patcherImplementation::SCOPED_ADDRESS_PREFIX_OVERHEAD +
                                      patcherImplementation::MAX_PATCHER_NAME_LENGTH,
                 "the scope prefix of any patcher name fits");
-  scope[0] = '\0';
-  if (parent == nullptr) return;
-  const std::string prefix = static_cast<patcherImplementation*>(parent)->ScopedAddressPrefix();
-  SetText(scope, sizeof(scope), prefix.c_str(), prefix.size());
+  auto* p = static_cast<patcherImplementation*>(parent);
+  scope.Bind(p == nullptr ? std::string() : p->ScopedAddressPrefix(), parent);
 }
 
 // ─── messages ─────────────────────────────────────────────────────────────────
@@ -680,11 +678,12 @@ void dStretch::Request(const char* text, std::size_t textLength) {
   std::memcpy(task.name, name, sizeof(task.name));
   std::memcpy(task.clock, clock, sizeof(task.clock));
   if (dictName[0] != '\0') {
-    // Scope and name: each read within its own field, one short of it, so
-    // the address and its terminator always fit `task.dict`.
-    const std::size_t scopeLength = strnlen(scope, sizeof(scope) - 1);
+    // Scope and name: each below its capacity (RefreshScope's asserts), so the
+    // address and its terminator always fit `task.dict`.
+    const std::string& prefix = scope.Get();
+    const std::size_t scopeLength = prefix.size();
     const std::size_t nameLength = strnlen(dictName, sizeof(dictName) - 1);
-    std::memcpy(task.dict, scope, scopeLength);
+    std::memcpy(task.dict, prefix.data(), scopeLength);
     std::memcpy(task.dict + scopeLength, dictName, nameLength);
     task.dict[scopeLength + nameLength] = '\0';
     task.dictNameAt = static_cast<std::uint16_t>(scopeLength);

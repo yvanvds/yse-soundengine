@@ -29,7 +29,12 @@ namespace YSE {
     class transport; // befriended below (issue #975)
   }
 
+  namespace MIDI {
+    class fileImpl; // befriended below (issue #1449)
+  }
+
   namespace SYNTH {
+    class releaseQueue; // befriended below (issue #1442)
 
     /**
      *  @brief A polyphonic synthesiser voice pool rendered behind one ``YSE::sound``.
@@ -242,6 +247,12 @@ namespace YSE {
       // A player binds to pimpl at create() and holds a reference on it, so its
       // retirement note-offs never need this interface (issue #1181).
       friend class YSE::player;
+      // A MIDI file or clip queues pimpl when it lets go of this synth, to
+      // release its notes after this interface may be gone (issue #1442).
+      friend class releaseQueue;
+      // A MIDI file matches a queued pimpl against the synths its block plays
+      // into, so it keeps the entry while one still hears it (issue #1449).
+      friend class MIDI::fileImpl;
     };
 
   } // namespace SYNTH

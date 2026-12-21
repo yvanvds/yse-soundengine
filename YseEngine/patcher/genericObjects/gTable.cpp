@@ -110,11 +110,11 @@ CONSTRUCT() {
   // why Max's second outlet is not here.
   ADD_OUT_INT;
 
-  // The one allocation `send` would otherwise need on the message path. The
-  // address buffer is sized again in RefreshBusPrefix() once the patcher name it
-  // is prefixed with is known.
+  // The allocations `send` would otherwise need on the message path. The
+  // address has room for the longest patcher name, so a rename never has to
+  // touch it (issue #1435).
   sendName.reserve(MAX_NAME_LENGTH);
-  busAddress.reserve(MAX_NAME_LENGTH);
+  busAddress.reserve(patcherImplementation::MAX_SCOPED_ADDRESS_LENGTH);
 
   ADD_DESCRIPTION(
       "A fixed-size array of ints addressed by index, for wavetables, curves and step sequences. "
@@ -211,15 +211,8 @@ void gTable::SetParent(pObject* newParent) {
 }
 
 void gTable::RefreshBusPrefix() {
-  if (parent == nullptr) {
-    busPrefix.clear();
-  } else {
-    auto* p = static_cast<patcherImplementation*>(parent);
-    busPrefix = p->ScopedAddressPrefix();
-  }
-  // Control thread. Size the address for the longest destination `send` will
-  // ever accept under the current prefix, so the message path only refills it.
-  busAddress.reserve(busPrefix.size() + MAX_NAME_LENGTH);
+  auto* p = static_cast<patcherImplementation*>(parent);
+  busPrefix.Bind(p == nullptr ? std::string() : p->ScopedAddressPrefix(), parent);
 }
 
 // ─── reading ──────────────────────────────────────────────────────────────────
@@ -335,6 +328,13 @@ void gTable::SendTo(const char* name, std::size_t nameLength, int address, YSE::
   if (nameLength == 0 || nameLength > MAX_NAME_LENGTH) return;
   if (parent == nullptr) return;
 
+  // .bag's rule, for .bag's reason: the name strings are members, and PassData
+  // delivers synchronously on the audio thread, so a `send` that came back round
+  // into this object would rewrite the name under the one still using it, as
+  // would one from another thread. The second one drops (issue #1441).
+  storeGuard reentry(sending);
+  if (!reentry.Held()) return;
+
   int value = 0;
   {
     storeGuard guard(busy);
@@ -346,7 +346,7 @@ void gTable::SendTo(const char* name, std::size_t nameLength, int address, YSE::
   // Both strings were reserved for this on the control thread, so assigning into
   // them here allocates nothing.
   sendName.assign(name, nameLength);
-  busAddress.assign(busPrefix);
+  busAddress.assign(busPrefix.Get());
   busAddress.append(sendName);
 
   auto* p = static_cast<patcherImplementation*>(parent);

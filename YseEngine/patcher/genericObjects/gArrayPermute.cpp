@@ -159,7 +159,7 @@ LIST_IN(ListIn) {
 
 void gArrayReverse::Flip(YSE::THREAD thread) {
   {
-    const arrayStoreGuard guard(store->busy);
+    const arrayStoreGuard guard(store);
     if (!guard.Held()) {
       Refuse();
       return;
@@ -287,7 +287,7 @@ LIST_IN(ListIn) {
 
 void gArrayRotate::Rotate(int by, YSE::THREAD thread) {
   {
-    const arrayStoreGuard guard(store->busy);
+    const arrayStoreGuard guard(store);
     if (!guard.Held()) {
       Refuse();
       return;
@@ -403,7 +403,7 @@ LIST_IN(ListIn) {
 
 void gArrayScrambleBase::Shuffle(YSE::THREAD thread) {
   {
-    const arrayStoreGuard guard(store->busy);
+    const arrayStoreGuard guard(store);
     if (!guard.Held()) {
       Refuse();
       return;

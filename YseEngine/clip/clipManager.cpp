@@ -72,11 +72,14 @@ void YSE::CLIP::managerObject::update() {
   }
 
   ///////////////////////////////////////////
-  // advance each transport; retire orphans (interface destroyed) from the
-  // working list. An orphan first releases the notes it is still sounding
-  // (issue #975) — the same RT-safe sink pushes a stop() makes — then is
-  // flagged OBJECT_DELETE and left in `implementations` for the slow-pool
-  // deleteJob to reap.
+  // advance each transport in two passes over the whole list: first every
+  // transport's note-offs, then the note-ons, so a clip stopping on a beat
+  // releases a pitch before a clip starting there plays it, whatever their
+  // order in the list (issue #1428). The first pass retires orphans (interface
+  // destroyed) from the working list. An orphan first releases the notes it is
+  // still sounding (issue #975) — the same RT-safe sink pushes a stop() makes —
+  // then is flagged OBJECT_DELETE and left in `implementations` for the
+  // slow-pool deleteJob to reap.
   ///////////////////////////////////////////
   auto previous = inUse.before_begin();
   for (auto i = inUse.begin(); i != inUse.end();) {
@@ -88,10 +91,15 @@ void YSE::CLIP::managerObject::update() {
       runDelete = true;
       continue;
     }
-    (*i)->advance();
+    (*i)->advanceReleases();
+    // A port the clip let go of has its note-offs queued: the delete pass
+    // gives its reference back (issue #1443).
+    if ((*i)->takeReclaimRequest()) runDelete = true;
     previous = i;
     ++i;
   }
+  for (transport* t : inUse)
+    t->advanceNotes();
 }
 
 void YSE::CLIP::managerObject::clear() {
@@ -112,6 +120,20 @@ void YSE::CLIP::managerObject::clear() {
     // normal update() / slow-pool path. The transport's clock share (#707) keeps
     // the clock it points at alive past CLOCK::Manager().clear(); that clock no
     // longer advances, so the transport idles until rebound.
+    //
+    // An orphan the audio thread never retired (its clip went with no block
+    // before the close) still owes the note-offs of what it sounds, and holds
+    // the synth references its release queue took (issues #1450, #1453). Its
+    // last block runs here: retire() pushes the note-offs onto the synth
+    // implementations and the MIDI-out sender, then drops the references. The
+    // audio thread is stopped and both pools are joined, so this thread takes
+    // over as the producer it was; the synth manager and those implementations
+    // are still up, and Global().close() stops the sender after this, which
+    // flushes the port note-offs. Not in ~transport: at static destruction the
+    // synth manager may be gone.
+    for (auto& t : implementations) {
+      if (!t.hasInterface() && t.getStatus() != OBJECT_DELETE) t.retire();
+    }
     implementations.remove_if([](const transport& t) { return !t.hasInterface(); });
     for (auto& t : implementations)
       toLoadInbox.push(&t);

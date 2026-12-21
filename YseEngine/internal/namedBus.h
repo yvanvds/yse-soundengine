@@ -25,6 +25,7 @@
 #include <mutex>
 #include <shared_mutex>
 #include <string>
+#include <string_view>
 #include <thread>
 #include <unordered_map>
 #include <variant>
@@ -91,6 +92,11 @@ namespace YSE {
       // each subscription's ignoreOrigin (issue #943). Taps see every value.
       void publish(const std::string& name, const BusValue& value, YSE::THREAD thread,
                    BusOrigin origin = 0);
+
+      // publish()'s T_DSP half, for a caller on an audio thread whose name is
+      // not a std::string: one put together on the stack for this message
+      // (`.forward`, issue #1435). Same queue, same payload rule, no allocation.
+      void publishAudio(std::string_view name, const BusValue& value, BusOrigin origin = 0);
 
       // Register a subscriber for `name`. A non-zero `ignoreOrigin` makes the
       // subscription skip values published with that same origin (issue #943).

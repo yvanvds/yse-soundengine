@@ -20,11 +20,14 @@
 #include <algorithm>
 #include <cstdint>
 #include <fstream>
+#include <thread>
 
 // The header now pulls only the public umbrella (issue #266); the definitions
 // this TU needs (INTERNAL::LogImpl) still come from internalHeaders.h.
 #include "../internalHeaders.h"
+#include "../synth/synthImplementation.h"
 #include "../synth/synthInterface.hpp"
+#include "../synth/synthMessage.h"
 #include "midiBytes.hpp"
 #include "midiSynthRouting.hpp"
 
@@ -301,15 +304,61 @@ void YSE::MIDI::fileImpl::disconnect(SYNTH::interfaceObject* target) {
   if (target == nullptr) return;
   for (auto& slot : synths) {
     if (slot.load(std::memory_order_acquire) == target) {
-      slot.store(nullptr, std::memory_order_release);
+      // Issue #1436: the host may destroy the synth once this returns. Every
+      // access in the handshake is seq_cst, so either the audio thread loads
+      // the cleared slot, or this sees its raise of `readers` and waits.
+      letGo(slot);
+      awaitNoReaders();
       return;
     }
   }
 }
 
+void YSE::MIDI::fileImpl::letGo(std::atomic<SYNTH::interfaceObject*>& slot) {
+  SYNTH::interfaceObject* s = slot.load(std::memory_order_seq_cst);
+  if (s == nullptr) return;
+  // Issue #1442: the notes this file sounds in the synth still need their
+  // note-offs, and only the audio thread may push them. Queued before the slot
+  // is cleared: a block that loads the cleared slot finds the synth in
+  // `released` instead, and one that still loads the synth keeps its entry
+  // for a later block (issue #1449). So the release follows the last event
+  // the file sends it.
+  released.post(*s);
+  slot.store(nullptr, std::memory_order_seq_cst);
+}
+
+void YSE::MIDI::fileImpl::awaitNoReaders() const {
+  while (readers.load(std::memory_order_seq_cst) != 0)
+    std::this_thread::yield();
+}
+
 // ---- playback (audio thread) -----------------------------------------------
 
+namespace {
+  // Keeps `readers` raised for the scope of an advance(), whichever way it
+  // returns. Lock-free, and never waits.
+  struct readerScope {
+    std::atomic<unsigned int>& readers;
+    explicit readerScope(std::atomic<unsigned int>& count) : readers(count) {
+      readers.fetch_add(1, std::memory_order_seq_cst);
+    }
+    ~readerScope() {
+      readers.fetch_sub(1, std::memory_order_release);
+    }
+    readerScope(const readerScope&) = delete;
+    readerScope& operator=(const readerScope&) = delete;
+    readerScope(readerScope&&) = delete;
+    readerScope& operator=(readerScope&&) = delete;
+  };
+} // namespace
+
 void YSE::MIDI::fileImpl::advance(int numSamples) {
+  const readerScope scope(readers);
+  // The synths this block plays into, loaded once inside the readers scope so
+  // that a disconnect waits for all of it (issue #1449).
+  for (std::size_t i = 0; i < kMaxSynths; ++i)
+    blockSynths[i] = synths[i].load(std::memory_order_seq_cst);
+  releaseLetGo(false);
   switch (intent.load(std::memory_order_acquire)) {
   case SS_WANTSTOPLAY:
     intent.store(SS_PLAYING, std::memory_order_release);
@@ -354,26 +403,70 @@ void YSE::MIDI::fileImpl::advance(int numSamples) {
 }
 
 void YSE::MIDI::fileImpl::dispatchEvent(const fileEvent& event) {
+  sounding = true;
   const unsigned char statusNibble = event.status & 0xF0;
   const unsigned char channelNibble = event.status & 0x0F;
-  for (auto& slot : synths) {
-    SYNTH::interfaceObject* s = slot.load(std::memory_order_acquire);
+  for (SYNTH::interfaceObject* s : blockSynths) {
     if (s != nullptr)
       routeChannelVoiceMessage(*s, statusNibble, channelNibble, event.data1, event.data2);
   }
 }
 
 void YSE::MIDI::fileImpl::allNotesOffToSynths() {
-  for (auto& slot : synths) {
-    SYNTH::interfaceObject* s = slot.load(std::memory_order_acquire);
+  for (SYNTH::interfaceObject* s : blockSynths) {
     if (s != nullptr) s->allNotesOff(0);
   }
+  // A synth let go of after this file sounded notes in it, which the loop
+  // above can no longer reach.
+  releaseLetGo(true);
+  sounding = false;
+}
+
+void YSE::MIDI::fileImpl::releaseLetGo(bool force) {
+  // A queued synth still in this block's table has not had its slot cleared
+  // yet (or was connected again): it keeps hearing this file, all-notes-off
+  // included, so its entry waits (issue #1449). One that is not was in no
+  // table since its slot was cleared, so it has had every event it will get.
+  // Reading pimpl is safe: the interface is alive while in a slot, and this
+  // runs inside the readers scope that loaded it.
+  released.drainUnless(
+      [this](const SYNTH::implementationObject& impl) {
+        for (const SYNTH::interfaceObject* s : blockSynths) {
+          if (s != nullptr && s->pimpl == &impl) return true;
+        }
+        return false;
+      },
+      // The same message the interface's allNotesOff(0) pushes, sent to the
+      // implementation: the interface may be gone (issue #1442).
+      [this, force](SYNTH::implementationObject& impl) {
+        if (!force && !sounding) return;
+        SYNTH::messageObject m;
+        m.ID = SYNTH::ALL_NOTES_OFF;
+        m.allOff.channel = 0;
+        impl.sendMessage(m);
+      });
 }
 
 // ---- lifecycle -------------------------------------------------------------
 
 void YSE::MIDI::fileImpl::removeInterface() {
+  // Issue #1440: the host may destroy the connected synths once ~file()
+  // returns, but this impl stays in the audio thread's list until the next
+  // managerObject::update(). Let go of every synth first, as disconnect() does.
+  for (auto& slot : synths)
+    letGo(slot);
+  awaitNoReaders();
+  // Last: from here on the manager may retire and free this impl.
   head.store(nullptr);
+}
+
+void YSE::MIDI::fileImpl::retire() {
+  // A stop() the audio thread has not handled yet left `sounding` set, so its
+  // all-notes-off happens here. removeInterface() cleared every slot and no
+  // advance() follows, so nothing keeps an entry; the last block's table may
+  // name synths that are gone by now.
+  blockSynths.fill(nullptr);
+  releaseLetGo(false);
 }
 
 bool YSE::MIDI::fileImpl::hasInterface() {

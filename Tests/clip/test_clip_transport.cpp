@@ -16,9 +16,13 @@
 
 #include <doctest/doctest.h>
 #include <atomic>
+#include <chrono>
 #include <cstddef>
+#include <limits>
 #include <memory>
+#include <mutex>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include "yse.hpp"
@@ -28,14 +32,13 @@
 #include "clock/clockManager.h"
 #include "internal/global.h"
 #include "internal/threadPool.h"
+#include "synth/synthManager.h"
+#include "support/alloc_probe.hpp"
 #include "support/inflight_delete.hpp"
 #include "support/timer_pacing.hpp"
 
 #if YSE_ENABLE_MIDI_DEVICE
-#include <chrono>
 #include <cstdint>
-#include <mutex>
-#include <thread>
 #include "midi/device.hpp"
 #include "midi/midiDeviceManager.h"
 #include "midi/midiOutSender.h"
@@ -145,6 +148,61 @@ namespace {
       YSE::CLOCK::Manager().destroyClock(FillerName(i));
     YSE::CLOCK::Manager().update(0.01f);
   }
+
+  // A transport on its own clock, driven block by block into a recording sink
+  // (issue #1428). At 60 BPM a block of 0.25 s is exactly 0.25 beats, so block
+  // ends and event beats compare exactly. Every note is kept with the clock
+  // beat at the end of the block it was fired in.
+  struct ScheduleRig {
+    struct Note {
+      bool on;
+      int pitch;
+      double blockEnd;
+      bool operator==(const Note& o) const {
+        return on == o.on && pitch == o.pitch && blockEnd == o.blockEnd;
+      }
+    };
+    std::string name;
+    YSE::CLIP::transport t{nullptr};
+    std::vector<Note> notes;
+
+    explicit ScheduleRig(const std::string& clockName, double startAt = 0.0) : name(clockName) {
+      REQUIRE(YSE::CLOCK::Manager().createClock(name, 60.f));
+      REQUIRE(t.bind(name));
+      runTo(startAt);
+    }
+    ~ScheduleRig() {
+      YSE::CLOCK::Manager().destroyClock(name);
+      YSE::CLOCK::Manager().update(0.01f);
+    }
+    ScheduleRig(const ScheduleRig&) = delete;
+    ScheduleRig& operator=(const ScheduleRig&) = delete;
+    ScheduleRig(ScheduleRig&&) = delete;
+    ScheduleRig& operator=(ScheduleRig&&) = delete;
+
+    double beat() const {
+      return YSE::CLOCK::Manager().beatPosition(name);
+    }
+    void block(float seconds = 0.25f) {
+      YSE::CLOCK::Manager().update(seconds);
+      RecordingSink s;
+      t.openBlock();
+      t.releasePass(s);
+      t.startPass(s);
+      for (const auto& c : s.calls)
+        notes.push_back({c.kind == RecordingSink::NoteOn, c.pitch, beat()});
+    }
+    void runTo(double target) {
+      while (beat() < target)
+        block();
+    }
+    std::vector<double> onsOf(int pitch) const {
+      std::vector<double> at;
+      for (const auto& n : notes)
+        if (n.on && n.pitch == pitch) at.push_back(n.blockEnd);
+      return at;
+    }
+  };
 
 } // namespace
 
@@ -290,6 +348,269 @@ TEST_SUITE("clip") {
     t.evaluateWindow(s, 0.5, 1.5);
     CHECK(s.count(RecordingSink::PitchWheel) == 0);
     CHECK(s.count(RecordingSink::NoteOn) == 1);
+  }
+
+  // ─── scheduled start and stop (issue #1428) ───────────────────────────────
+
+  using Beats = std::vector<double>;
+  using Notes = std::vector<ScheduleRig::Note>;
+
+  TEST_CASE("clip: playAt anchors the loop to a beat that is no multiple of it (#1428)") {
+    ScheduleRig r("clip.at.loop", 5.0);
+    r.t.setLoopForTest(4.0);
+    r.t.setEvents({ev(0.0, 0.5, 1, 60), ev(1.0, 0.5, 1, 64)});
+    r.t.playAt(6.5);
+    r.runTo(6.25);
+    CHECK(r.notes.empty());
+    CHECK_FALSE(r.t.isPlaying()); // scheduled, not started
+    r.runTo(15.0);
+    CHECK(r.t.isPlaying());
+    CHECK(r.onsOf(60) == Beats{6.5, 10.5, 14.5});
+    CHECK(r.onsOf(64) == Beats{7.5, 11.5});
+  }
+
+  TEST_CASE("clip: playAt plays a clip without a loop on an advanced clock (#1428)") {
+    ScheduleRig r("clip.at.once", 100.0);
+    r.t.setLoopForTest(0.0);
+    r.t.setEvents({ev(0.0, 0.5, 1, 60), ev(2.0, 0.5, 1, 64)});
+    r.t.playAt(101.0);
+    r.runTo(110.0);
+    CHECK(r.notes ==
+          Notes{{true, 60, 101.0}, {false, 60, 101.5}, {true, 64, 103.0}, {false, 64, 103.5}});
+  }
+
+  TEST_CASE("clip: an event at the origin fires wherever the start falls in a block (#1428)") {
+    for (const double offset : {0.0, 0.1, 0.25}) { // block start, inside, block end
+      CAPTURE(offset);
+      ScheduleRig r("clip.at.origin", 2.0);
+      r.t.setLoopForTest(0.3); // rounds in every pass
+      r.t.setEvents({ev(0.0, 0.05, 1, 60)});
+      r.t.playAt(2.0 + offset);
+      r.block();
+      CHECK(r.onsOf(60) == Beats{2.25});
+      // Passes at offset + 0.3 k up to 5 beats on, each fired once.
+      r.runTo(7.0);
+      int passes = 0;
+      while (offset + passes * 0.3 <= 5.0)
+        ++passes;
+      CHECK(r.onsOf(60).size() == static_cast<std::size_t>(passes));
+    }
+  }
+
+  TEST_CASE("clip: playAt(0) catches beat 0 of a clock that has not run yet (#1428)") {
+    ScheduleRig r("clip.at.zero");
+    r.t.setEvents({ev(0.0, 0.5, 1, 60)});
+    r.t.playAt(0.0);
+    r.block(); // the transport's and the clock's first block: beats 0 to 0.25
+    CHECK(r.onsOf(60) == Beats{0.25});
+  }
+
+  TEST_CASE("clip: playAt on a past beat joins in phase without the missed events (#1428)") {
+    ScheduleRig r("clip.at.past", 10.0);
+    r.t.setLoopForTest(4.0);
+    r.t.setEvents({ev(0.0, 0.5, 1, 60), ev(1.0, 0.5, 1, 64), ev(3.0, 0.5, 1, 67)});
+    r.t.playAt(8.5); // 1.5 beats in: 60 and 64 are gone, 67 is at 11.5
+    r.block();
+    CHECK(r.t.isPlaying());
+    CHECK(r.notes.empty());
+    r.runTo(13.5);
+    CHECK(r.onsOf(67) == Beats{11.5});
+    CHECK(r.onsOf(60) == Beats{12.5});
+    CHECK(r.onsOf(64) == Beats{13.5});
+  }
+
+  TEST_CASE("clip: stopAt inside a block ends the clip on that beat (#1428)") {
+    ScheduleRig r("clip.at.stop");
+    r.t.setLoopForTest(0.0);
+    // The block that ends at 2.25 holds 62 (before the stop), 64 (on it) and 65.
+    r.t.setEvents({ev(1.0, 50.0, 1, 60), ev(2.05, 50.0, 1, 62), ev(2.125, 50.0, 1, 64),
+                   ev(2.2, 50.0, 1, 65)});
+    r.t.playAt(0.0);
+    r.t.stopAt(2.125);
+    r.runTo(2.0);
+    CHECK(r.t.isPlaying());
+    CHECK(r.notes == Notes{{true, 60, 1.0}});
+    r.runTo(4.0);
+    CHECK_FALSE(r.t.isPlaying());
+    REQUIRE(r.notes.size() == 4);
+    CHECK(r.notes[1] == ScheduleRig::Note{true, 62, 2.25});
+    CHECK_FALSE(r.notes[2].on);
+    CHECK_FALSE(r.notes[3].on);
+    CHECK(r.notes[3].blockEnd == 2.25);
+  }
+
+  TEST_CASE("clip: stopAt on a block boundary or a past beat (#1428)") {
+    ScheduleRig r("clip.at.stop.edge");
+    r.t.setLoopForTest(1.0);
+    r.t.setEvents({ev(0.0, 50.0, 1, 60)});
+    r.t.playAt(0.0);
+    r.t.stopAt(1.0); // the next pass starts on the same beat, and must not
+    r.runTo(2.0);
+    CHECK(r.notes == Notes{{true, 60, 0.25}, {false, 60, 1.0}});
+
+    r.notes.clear();
+    r.t.playAt(3.0);
+    r.runTo(3.25);
+    r.t.stopAt(2.0);
+    r.block();
+    CHECK(r.notes == Notes{{true, 60, 3.0}, {false, 60, 3.5}});
+    CHECK_FALSE(r.t.isPlaying());
+  }
+
+  TEST_CASE("clip: a pending start or stop can be cancelled (#1428)") {
+    ScheduleRig r("clip.at.cancel");
+    r.t.setLoopForTest(1.0);
+    r.t.setEvents({ev(0.0, 0.5, 1, 60)});
+
+    r.t.playAt(2.0);
+    r.runTo(1.0);
+    r.t.cancelPlayAt();
+    r.runTo(3.0);
+    CHECK(r.notes.empty());
+
+    r.t.playAt(4.0);
+    r.block();
+    r.t.stop(); // a plain stop cancels it too ...
+    r.t.playAt(5.0); // ... but not the start that comes after it
+    r.runTo(5.0);
+    CHECK(r.onsOf(60) == Beats{5.0});
+
+    r.t.stopAt(6.0);
+    r.block();
+    r.t.cancelStopAt();
+    r.runTo(7.0);
+    CHECK(r.onsOf(60) == Beats{5.0, 6.0, 7.0});
+
+    // Nothing survives a stop: the next play() runs on past the old stop beat.
+    r.t.stopAt(8.5);
+    r.t.stop();
+    r.t.play();
+    r.runTo(10.0);
+    CHECK(r.t.isPlaying());
+
+    // A beat that is no number is ignored.
+    r.t.stopAt(std::numeric_limits<double>::quiet_NaN());
+    r.t.playAt(-std::numeric_limits<double>::infinity());
+    r.notes.clear();
+    r.runTo(12.0);
+    CHECK(r.onsOf(60) == Beats{11.0, 12.0});
+  }
+
+  TEST_CASE("clip: a scheduled start and stop follow tempo changes and a pause (#1428)") {
+    auto& clocks = YSE::CLOCK::Manager();
+    ScheduleRig r("clip.at.tempo");
+    r.t.setLoopForTest(0.0);
+    r.t.setEvents({ev(0.0, 50.0, 1, 60)});
+    r.t.playAt(2.0);
+    r.t.stopAt(4.0);
+    r.runTo(1.0);
+
+    clocks.setTempo(r.name, 0.f, 0.f);
+    for (int i = 0; i < 20; ++i)
+      r.block();
+    CHECK(r.beat() == 1.0);
+    CHECK(r.notes.empty());
+
+    clocks.setTempo(r.name, 120.f, 0.f); // half a beat a block
+    r.runTo(3.0);
+    CHECK(r.notes == Notes{{true, 60, 2.0}});
+
+    clocks.setTempo(r.name, 0.f, 0.f);
+    for (int i = 0; i < 20; ++i)
+      r.block();
+    CHECK(r.notes.size() == 1);
+    CHECK(r.t.isPlaying());
+
+    clocks.setTempo(r.name, 30.f, 0.f);
+    r.runTo(5.0);
+    CHECK(r.notes == Notes{{true, 60, 2.0}, {false, 60, 4.0}});
+  }
+
+  TEST_CASE("clip: on a paused clock a start on its beat waits, a reached stop acts (#1428)") {
+    auto& clocks = YSE::CLOCK::Manager();
+    ScheduleRig r("clip.at.paused", 2.0);
+    r.t.setLoopForTest(0.0);
+    r.t.setEvents({ev(0.0, 50.0, 1, 60)});
+    clocks.setTempo(r.name, 0.f, 0.f);
+    r.t.playAt(2.0);
+    r.block();
+    r.block();
+    CHECK(r.notes.empty());
+    CHECK_FALSE(r.t.isPlaying());
+    clocks.setTempo(r.name, 60.f, 0.f);
+    r.block();
+    CHECK(r.notes == Notes{{true, 60, 2.25}});
+
+    clocks.setTempo(r.name, 0.f, 0.f);
+    r.t.stopAt(2.0);
+    r.block();
+    CHECK(r.notes == Notes{{true, 60, 2.25}, {false, 60, 2.25}});
+    CHECK_FALSE(r.t.isPlaying());
+  }
+
+  TEST_CASE("clip: a playing clip starts over on a scheduled beat (#1428)") {
+    // Once with playAt alone, and with a stopAt on the same beat in both orders.
+    for (const int variant : {0, 1, 2}) {
+      CAPTURE(variant);
+      ScheduleRig r("clip.at.restart");
+      r.t.setLoopForTest(4.0);
+      r.t.setEvents({ev(0.0, 4.0, 1, 60)});
+      r.t.playAt(0.5);
+      r.runTo(1.0);
+      if (variant == 1) r.t.stopAt(3.0);
+      r.t.playAt(3.0);
+      if (variant == 2) r.t.stopAt(3.0);
+      r.runTo(7.0);
+      CHECK(r.t.isPlaying());
+      CHECK(r.notes == Notes{{true, 60, 0.5},
+                             {false, 60, 3.0},
+                             {true, 60, 3.0},
+                             {false, 60, 7.0},
+                             {true, 60, 7.0}});
+    }
+  }
+
+  TEST_CASE("clip: play() keeps counting from the clock's beat 0 (#1428)") {
+    ScheduleRig r("clip.at.plain", 5.0);
+    r.t.setLoopForTest(4.0);
+    r.t.setEvents({ev(0.0, 0.5, 1, 60)});
+    r.t.playAt(6.0);
+    r.runTo(7.0);
+    r.t.play(); // drops the origin at 6
+    r.runTo(13.0);
+    CHECK(r.onsOf(60) == Beats{6.0, 8.0, 12.0});
+  }
+
+  TEST_CASE("clip: scheduled starts and stops do not allocate on the audio thread (#1428)") {
+    auto& clocks = YSE::CLOCK::Manager();
+    auto& mgr = YSE::CLIP::Manager();
+    mgr.clear();
+    REQUIRE(clocks.createClock("clip.at.alloc", 60.f));
+    clocks.update(0.25f);
+    {
+      YSE::clip c;
+      REQUIRE(c.create("clip.at.alloc"));
+      c.loopLength(1.0).setEvents({ev(0.0, 0.5, 1, 60), ev(0.5, 0.5, 1, 64)});
+      mgr.update(); // takes the new transport in
+      c.playAt(1.0).stopAt(2.5);
+      bool played = false;
+      int allocations = 0;
+      {
+        TestHelpers::ProbeScope probe;
+        for (int i = 0; i < 12; ++i) {
+          clocks.update(0.25f);
+          mgr.update();
+          played = played || c.isPlaying();
+        }
+        allocations = TestHelpers::g_alloc_count.load();
+      }
+      CHECK(allocations == 0);
+      CHECK(played);
+      CHECK_FALSE(c.isPlaying());
+    }
+    mgr.update();
+    clocks.destroyClock("clip.at.alloc");
+    clocks.update(0.01f);
   }
 
   // ─── releaseAll (stop) ───────────────────────────────────────────────────
@@ -534,6 +855,217 @@ TEST_SUITE("clip") {
     clocks.update(0.01f);
   }
 
+  TEST_CASE("clip: a destroyed clip's synth outlives the synth's delete job (#1447)") {
+    // ~clip, then ~synth, then one callback in which the synth manager runs
+    // first: it retires the synth's implementation (never attached to a sound,
+    // so in one update()) and queues its delete job, which finishes before the
+    // CLIP manager's retire() pushes the clip's note-off onto it. Only the
+    // reference removeInterface() takes keeps the implementation alive: the
+    // count after the job fails without it, and ASan sees the use after free.
+    // The last count fails if retire() never gives the reference back.
+    auto& mgr = YSE::CLIP::Manager();
+    auto& clocks = YSE::CLOCK::Manager();
+    auto& synthMgr = YSE::SYNTH::Manager();
+    mgr.clear();
+    const std::size_t base = mgr.implementationCountForTest();
+    REQUIRE(clocks.createClock("clip.retire.reaped", 60.f)); // 1 beat / second
+
+    // Reap the synths earlier cases left behind, so the count moves for ours only.
+    const auto synthPass = [&synthMgr] {
+      synthMgr.update();
+      return DrainSlowPool();
+    };
+    for (int i = 0; i < 3; ++i)
+      REQUIRE(synthPass());
+    const std::size_t synths = synthMgr.implementationCount();
+
+    auto* s = new YSE::synth;
+    s->create();
+    REQUIRE(synthPass()); // into the synth manager's loading list
+    REQUIRE(synthMgr.implementationCount() == synths + 1);
+
+    int dummyHead = 0;
+    YSE::CLIP::transport* t = mgr.addImplementation(reinterpret_cast<YSE::clip*>(&dummyHead));
+    REQUIRE(t->bind("clip.retire.reaped"));
+    t->connect(s);
+    t->setEvents({ev(0.5, 100.0, 1, 64)}); // long note: still sounding at destroy
+    t->play();
+    for (int i = 0; i < 4; ++i) { // -> beat 1: the note-on went to the synth
+      clocks.update(0.25f);
+      mgr.update();
+    }
+
+    t->removeInterface(); // ~clip ...
+    delete s; // ... then ~synth, before the engine runs another block
+    // The next callback: the synth manager first, its delete job done ...
+    REQUIRE(synthPass());
+    CHECK(synthMgr.implementationCount() == synths + 1); // freed before the fix
+    // ... then the clips: retire() pushes the note-off onto the implementation.
+    clocks.update(0.25f);
+    mgr.update();
+
+    for (int i = 0; i < 3 && synthMgr.implementationCount() != synths; ++i)
+      REQUIRE(synthPass());
+    CHECK(synthMgr.implementationCount() == synths);
+    for (int i = 0; i < 3 && mgr.implementationCountForTest() != base; ++i) {
+      REQUIRE(DrainSlowPool());
+      mgr.update();
+    }
+    REQUIRE(DrainSlowPool());
+    CHECK(mgr.implementationCountForTest() == base);
+
+    clocks.destroyClock("clip.retire.reaped");
+    clocks.update(0.01f);
+  }
+
+  TEST_CASE("clip: a clip freed by the session teardown gives its synths back (#1450)") {
+    // A synth disconnected from a clip, and one still connected when the clip
+    // goes, both wait in the clip's release queue with a reference on their
+    // implementations. The session closes before another block, so no block
+    // retires the transport and clear() frees it. Both synths are destroyed
+    // too: their implementations must still be reclaimed. Before the fix the
+    // references stayed, and the synth manager's delete job skipped both
+    // implementations for good. (clear() now retires the orphan, issue #1453,
+    // which drops them.)
+    auto& mgr = YSE::CLIP::Manager();
+    auto& synthMgr = YSE::SYNTH::Manager();
+    mgr.clear();
+    const std::size_t base = mgr.implementationCountForTest();
+
+    const auto synthPass = [&synthMgr] {
+      synthMgr.update();
+      return DrainSlowPool();
+    };
+    for (int i = 0; i < 3; ++i)
+      REQUIRE(synthPass());
+    const std::size_t synths = synthMgr.implementationCount();
+
+    auto* leaving = new YSE::synth;
+    leaving->create();
+    auto* staying = new YSE::synth;
+    staying->create();
+    REQUIRE(synthPass());
+    REQUIRE(synthMgr.implementationCount() == synths + 2);
+
+    int dummyHead = 0;
+    YSE::CLIP::transport* t = mgr.addImplementation(reinterpret_cast<YSE::clip*>(&dummyHead));
+    t->connect(leaving);
+    t->connect(staying);
+    mgr.update(); // the transport joins the audio thread's list
+    t->disconnect(leaving); // queued for the next block's note-offs
+    t->removeInterface(); // ~clip queues `staying` ...
+    delete leaving;
+    delete staying; // ... and the host destroys both synths
+
+    mgr.clear(); // System::close() before another block
+    CHECK(mgr.implementationCountForTest() == base);
+
+    for (int i = 0; i < 3 && synthMgr.implementationCount() != synths; ++i)
+      REQUIRE(synthPass());
+    CHECK(synthMgr.implementationCount() == synths); // both stayed before the fix
+  }
+
+  // ─── Regression: letting go of a synth the audio thread is playing into ─────
+
+  namespace {
+    // Eight notes, each starting and ending inside every quarter-beat loop, so a
+    // one-beat block keeps the transport delivering for most of its length.
+    std::vector<YSE::clipEvent> denseEvents() {
+      std::vector<YSE::clipEvent> events;
+      events.reserve(8);
+      for (int i = 0; i < 8; ++i)
+        events.push_back(ev(i * 0.03, 0.01, 1, 60 + i));
+      return events;
+    }
+  } // namespace
+
+  TEST_CASE("clip: a synth can be destroyed right after disconnect while the clip plays (#1439)") {
+    // disconnect() used to return while a block could still be using the synth
+    // it had loaded. ASan and TSan see the use after free here.
+    auto& clocks = YSE::CLOCK::Manager();
+    REQUIRE(clocks.createClock("clip.disconnect", 60.f)); // 1 beat / second
+    {
+      YSE::CLIP::transport t(nullptr);
+      REQUIRE(t.bind("clip.disconnect"));
+      t.loopLength(0.25);
+      t.setEvents(denseEvents());
+      t.play();
+
+      std::atomic<bool> stop{false};
+      std::atomic<int> blocks{0};
+      std::thread audio([&] { // stands in for the audio thread
+        while (!stop.load(std::memory_order_acquire)) {
+          clocks.update(1.f);
+          t.advance();
+          blocks.fetch_add(1, std::memory_order_relaxed);
+        }
+      });
+      const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+      for (int i = 0; std::chrono::steady_clock::now() < deadline; ++i) {
+        auto syn = std::make_unique<YSE::synth>();
+        t.connect(syn.get());
+        t.disconnect(syn.get());
+        syn.reset();
+        if (i >= 20000 && blocks.load(std::memory_order_relaxed) >= 5000) break;
+      }
+      stop.store(true, std::memory_order_release);
+      audio.join();
+      CHECK(blocks.load() > 0);
+    }
+    clocks.destroyClock("clip.disconnect");
+    clocks.update(0.01f);
+  }
+
+  TEST_CASE("clip: a synth can be destroyed right after the clip that plays into it (#1439)") {
+    // ~clip() used to return while a block that had already seen the interface
+    // could still be using the synths. ASan and TSan see the use after free here.
+    auto& mgr = YSE::CLIP::Manager();
+    auto& clocks = YSE::CLOCK::Manager();
+    mgr.clear();
+    const std::size_t base = mgr.implementationCountForTest();
+    REQUIRE(clocks.createClock("clip.destroy", 60.f)); // 1 beat / second
+
+    std::atomic<bool> stop{false};
+    std::atomic<unsigned> blocks{0};
+    // Nothing keeps create() out of a block: the constructor already hands the
+    // transport to the audio thread, so bind() races openBlock()'s read of the
+    // clock pointer (#1444). TSan sees that race without the atomic.
+    std::thread audio([&] { // stands in for the audio thread
+      while (!stop.load(std::memory_order_acquire)) {
+        clocks.update(1.f);
+        mgr.update();
+        blocks.fetch_add(1, std::memory_order_relaxed);
+        std::this_thread::yield();
+      }
+    });
+
+    bool bound = true;
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+    for (int i = 0; i < 5000 && bound && std::chrono::steady_clock::now() < deadline; ++i) {
+      auto syn = std::make_unique<YSE::synth>();
+      auto c = std::make_unique<YSE::clip>();
+      bound = c->create("clip.destroy");
+      c->loopLength(0.25).setEvents(denseEvents()).connect(*syn).play();
+      // Destroy it in mid-playback: the first block only seeds play().
+      const unsigned start = blocks.load(std::memory_order_relaxed);
+      while (blocks.load(std::memory_order_relaxed) - start < 3)
+        std::this_thread::yield();
+      c.reset();
+      syn.reset();
+    }
+    stop.store(true, std::memory_order_release);
+    audio.join();
+    CHECK(bound);
+
+    for (int i = 0; i < 5 && mgr.implementationCountForTest() != base; ++i) {
+      mgr.update();
+      REQUIRE(DrainSlowPool());
+    }
+    CHECK(mgr.implementationCountForTest() == base);
+    clocks.destroyClock("clip.destroy");
+    clocks.update(0.01f);
+  }
+
 #if YSE_ENABLE_MIDI_DEVICE
 
   // ─── external MIDI-out sink (issue #350) ──────────────────────────────────
@@ -737,6 +1269,237 @@ TEST_SUITE("clip") {
     clocks.update(0.01f);
   }
 
+  // ─── Regression: disconnecting a port the clip is sounding notes on ───────
+  //
+  // disconnectMidiOut() used to clear the slot and give the reference back, so
+  // a note the clip had started on the port never got its note-off there
+  // (issue #1443).
+
+  TEST_CASE("clip: a disconnected MIDI-out port gets its note-offs (#1443)") {
+    auto& clocks = YSE::CLOCK::Manager();
+    REQUIRE(clocks.createClock("clip.midiout.letgo", 60.f)); // 1 beat / second
+
+    MidiHookRecorder rec;
+    auto& sender = YSE::MIDI::OutSender();
+    sender.setSendHookForTest(&MidiHookRecorder::hook, &rec);
+    int dummy = 0;
+    auto* fakePort = reinterpret_cast<RtMidiOut*>(&dummy);
+    int otherDummy = 0;
+    auto* otherPort = reinterpret_cast<RtMidiOut*>(&otherDummy);
+
+    {
+      YSE::CLIP::transport t(nullptr);
+      REQUIRE(t.bind("clip.midiout.letgo"));
+      t.connectMidiOut(fakePort);
+      t.connectMidiOut(otherPort); // stays connected
+      t.setLoopForTest(0.0);
+      const double start = clocks.beatPosition("clip.midiout.letgo") + 0.5;
+      t.setEvents({ev(start, 100.0, 1, 64)}); // long note: sounding at disconnect
+      t.play();
+      for (int i = 0; i < 4; ++i) { // note-on fired, note-off far ahead
+        clocks.update(0.25f);
+        t.advance();
+      }
+      REQUIRE(rec.await(2)); // one note-on per port
+
+      t.disconnectMidiOut(fakePort);
+      clocks.update(0.25f);
+      t.advance(); // the release block
+      REQUIRE(rec.await(3));
+      const auto off = rec.at(2);
+      CHECK(off.event.port == fakePort);
+      CHECK(off.event.bytes[0] == 0x80);
+      CHECK(off.event.bytes[1] == 64);
+
+      // The note plays on in the port still connected, and its end goes there
+      // only.
+      t.stop();
+      clocks.update(0.25f);
+      t.advance();
+      sender.stop(); // joins and flushes: everything handed over is recorded
+      REQUIRE(rec.count() == 4);
+      CHECK(rec.at(3).event.port == otherPort);
+      CHECK(rec.at(3).event.bytes[0] == 0x80);
+      sender.start();
+      t.disconnectMidiOut(otherPort);
+    }
+
+    sender.setSendHookForTest(nullptr, nullptr);
+    sender.stop();
+    clocks.destroyClock("clip.midiout.letgo");
+    clocks.update(0.01f);
+  }
+
+  TEST_CASE("clip: a port disconnected before ~clip gets its note-offs (#1443)") {
+    // The release block never comes: retire() is the clip's last one.
+    auto& mgr = YSE::CLIP::Manager();
+    auto& clocks = YSE::CLOCK::Manager();
+    mgr.clear();
+    const std::size_t base = mgr.implementationCountForTest();
+    REQUIRE(clocks.createClock("clip.midiout.letgo.retire", 60.f));
+
+    MidiHookRecorder rec;
+    auto& sender = YSE::MIDI::OutSender();
+    sender.setSendHookForTest(&MidiHookRecorder::hook, &rec);
+    int dummyPort = 0;
+    auto* fakePort = reinterpret_cast<RtMidiOut*>(&dummyPort);
+    int dummyHead = 0;
+    auto* fakeHead = reinterpret_cast<YSE::clip*>(&dummyHead);
+
+    YSE::CLIP::transport* t = mgr.addImplementation(fakeHead);
+    REQUIRE(t->bind("clip.midiout.letgo.retire"));
+    t->connectMidiOut(fakePort);
+    const double start = clocks.beatPosition("clip.midiout.letgo.retire") + 0.5;
+    t->setEvents({ev(start, 100.0, 1, 64)});
+    t->play();
+    for (int i = 0; i < 4; ++i) {
+      clocks.update(0.25f);
+      mgr.update();
+    }
+    REQUIRE(rec.await(1));
+
+    t->disconnectMidiOut(fakePort);
+    t->removeInterface(); // what ~clip does
+    clocks.update(0.25f);
+    mgr.update(); // retire
+    sender.stop();
+    REQUIRE(rec.count() == 2);
+    CHECK(rec.at(1).event.port == fakePort);
+    CHECK(rec.at(1).event.bytes[0] == 0x80);
+    CHECK(rec.at(1).event.bytes[1] == 64);
+    sender.setSendHookForTest(nullptr, nullptr);
+
+    for (int i = 0; i < 3 && mgr.implementationCountForTest() != base; ++i) {
+      REQUIRE(DrainSlowPool());
+      mgr.update();
+    }
+    REQUIRE(DrainSlowPool());
+    CHECK(mgr.implementationCountForTest() == base);
+    clocks.destroyClock("clip.midiout.letgo.retire");
+    clocks.update(0.01f);
+  }
+
+  TEST_CASE("clip: a clip freed by the session teardown sends its ports their note-offs "
+            "(#1453)") {
+    // The clip is destroyed and the session closes before another block, so
+    // no block retires the transport: clear() frees it. One port is still
+    // connected, the other was let go of just before: both are owed the
+    // note-off of the note the clip sounds. Before the fix clear() freed the
+    // transport without them, and hardware behind a port kept the note.
+    auto& mgr = YSE::CLIP::Manager();
+    auto& clocks = YSE::CLOCK::Manager();
+    mgr.clear();
+    const std::size_t base = mgr.implementationCountForTest();
+    REQUIRE(clocks.createClock("clip.midiout.teardown", 60.f));
+
+    MidiHookRecorder rec;
+    auto& sender = YSE::MIDI::OutSender();
+    sender.setSendHookForTest(&MidiHookRecorder::hook, &rec);
+    int dummyStaying = 0;
+    auto* staying = reinterpret_cast<RtMidiOut*>(&dummyStaying);
+    int dummyLeaving = 0;
+    auto* leaving = reinterpret_cast<RtMidiOut*>(&dummyLeaving);
+    int dummyHead = 0;
+    auto* fakeHead = reinterpret_cast<YSE::clip*>(&dummyHead);
+
+    YSE::CLIP::transport* t = mgr.addImplementation(fakeHead);
+    REQUIRE(t->bind("clip.midiout.teardown"));
+    t->connectMidiOut(staying);
+    t->connectMidiOut(leaving);
+    const double start = clocks.beatPosition("clip.midiout.teardown") + 0.5;
+    t->setEvents({ev(start, 100.0, 1, 64)}); // long note: sounding at teardown
+    t->play();
+    for (int i = 0; i < 4; ++i) {
+      clocks.update(0.25f);
+      mgr.update();
+    }
+    REQUIRE(rec.await(2)); // one note-on per port
+
+    t->disconnectMidiOut(leaving);
+    t->removeInterface(); // what ~clip does
+    // Session teardown, in global::close() order: clips, clocks, the sender.
+    mgr.clear();
+    CHECK(mgr.implementationCountForTest() == base);
+    clocks.clear();
+    sender.stop(); // joins and flushes: everything handed over is recorded
+    REQUIRE(rec.count() == 4); // 2 before the fix: no note-off went out
+    bool offStaying = false;
+    bool offLeaving = false;
+    for (std::size_t i = 2; i < 4; ++i) {
+      const auto e = rec.at(i).event;
+      CHECK(e.bytes[0] == 0x80);
+      CHECK(e.bytes[1] == 64);
+      offStaying = offStaying || e.port == staying;
+      offLeaving = offLeaving || e.port == leaving;
+    }
+    CHECK(offStaying);
+    CHECK(offLeaving);
+    sender.setSendHookForTest(nullptr, nullptr);
+  }
+
+  TEST_CASE("clip: a port owed note-offs is given back once they are queued (#1443)") {
+    // disconnectMidiOut() keeps the reference while the clip still owes the
+    // port note-offs, and the manager's delete pass gives it back after the
+    // block that queues them. A real port 0, as in the #1407 cases; the send
+    // hook keeps the notes off the wire.
+    auto& devices = YSE::MIDI::DeviceManager();
+    REQUIRE(noOutPortOpen());
+    auto& mgr = YSE::CLIP::Manager();
+    auto& clocks = YSE::CLOCK::Manager();
+    mgr.clear();
+    const std::size_t base = mgr.implementationCountForTest();
+    REQUIRE(clocks.createClock("clip.midiout.letgo.ref", 60.f));
+
+    MidiHookRecorder rec;
+    auto& sender = YSE::MIDI::OutSender();
+    sender.setSendHookForTest(&MidiHookRecorder::hook, &rec);
+    int dummyHead = 0;
+    auto* fakeHead = reinterpret_cast<YSE::clip*>(&dummyHead);
+
+    YSE::CLIP::transport* t = mgr.addImplementation(fakeHead);
+    RtMidiOut* port = nullptr;
+    {
+      YSE::midiOut out;
+      out.create(0);
+      port = out.rawPort();
+      if (port != nullptr) t->connectMidiOut(port);
+    } // the clip holds the last reference
+    if (port == nullptr) {
+      MESSAGE("port 0 cannot open on this host: nothing to hold");
+    } else {
+      REQUIRE(t->bind("clip.midiout.letgo.ref"));
+      const double start = clocks.beatPosition("clip.midiout.letgo.ref") + 0.5;
+      t->setEvents({ev(start, 100.0, 1, 64)});
+      t->play();
+      for (int i = 0; i < 4; ++i) {
+        clocks.update(0.25f);
+        mgr.update();
+      }
+      REQUIRE(rec.await(1));
+
+      t->disconnectMidiOut(port);
+      CHECK(devices.midiOutPortReferences(port) == 1u); // owed a note-off
+      clocks.update(0.25f);
+      mgr.update(); // queues it, and asks for a delete pass
+      REQUIRE(rec.await(2));
+      CHECK(rec.at(1).event.bytes[0] == 0x80);
+      mgr.update(); // queues the pass
+      REQUIRE(DrainSlowPool());
+      CHECK(noOutPortOpen());
+    }
+
+    sender.setSendHookForTest(nullptr, nullptr);
+    t->removeInterface();
+    for (int i = 0; i < 4 && mgr.implementationCountForTest() != base; ++i) {
+      mgr.update();
+      REQUIRE(DrainSlowPool());
+    }
+    CHECK(mgr.implementationCountForTest() == base);
+    sender.stop();
+    clocks.destroyClock("clip.midiout.letgo.ref");
+    clocks.update(0.01f);
+  }
+
   TEST_CASE("clip: a transport on a destroyed clock stops firing rather than dangling (#707)") {
     // The behavioural half of #707. The transport is bound to a clock that is
     // then destroyed and reaped, and a *new* clock of the same name is run well
@@ -876,6 +1639,114 @@ TEST_SUITE("clip") {
 
     clocks.destroyClock("clip.retire");
     clocks.update(0.01f);
+  }
+
+  TEST_CASE("clip: a block in progress leaves a destroyed clip to retire() (#1439)") {
+    // The manager checks once per block whether the interface still exists, so
+    // ~clip can come between that check and either half of the block. By then
+    // the host may have destroyed the synths, so neither half may deliver
+    // anything; what they skip must not be lost either, or a note would hang.
+    // The MIDI port stands in for the synths: both are fed by the same sink.
+    auto& clocks = YSE::CLOCK::Manager();
+    REQUIRE(clocks.createClock("clip.detach", 60.f)); // 1 beat / second
+    auto& sender = YSE::MIDI::OutSender();
+    int dummyPort = 0;
+    auto* fakePort = reinterpret_cast<RtMidiOut*>(&dummyPort);
+
+    for (const bool betweenPasses : {false, true}) {
+      CAPTURE(betweenPasses);
+      MidiHookRecorder rec;
+      sender.setSendHookForTest(&MidiHookRecorder::hook, &rec);
+      {
+        YSE::CLIP::transport t(nullptr);
+        REQUIRE(t.bind("clip.detach"));
+        t.connectMidiOut(fakePort); // (re)starts the sender thread
+        const double start = clocks.beatPosition("clip.detach") + 0.5;
+        // The last block below holds the second note's start, and the first
+        // note's end only when the clip goes before the note-offs are sent.
+        t.setEvents({ev(start, betweenPasses ? 100.0 : 1.0, 1, 64), ev(start + 1.0, 100.0, 1, 67)});
+        t.play();
+        for (int i = 0; i < 4; ++i) { // -> start + 0.5: the first note sounds
+          clocks.update(0.25f);
+          t.advance();
+        }
+        REQUIRE(rec.await(1));
+
+        clocks.update(0.75f); // -> start + 1.25
+        if (betweenPasses) t.advanceReleases();
+        t.removeInterface(); // what ~clip does
+        if (!betweenPasses) t.advanceReleases();
+        t.advanceNotes();
+        sender.stop(); // joins and flushes: everything handed over is recorded
+        CHECK(rec.count() == 1);
+
+        sender.start();
+        t.retire(); // the next block
+        sender.stop();
+        REQUIRE(rec.count() == 2);
+        CHECK(rec.at(1).event.bytes[0] == 0x80);
+        CHECK(rec.at(1).event.bytes[1] == 64);
+      }
+      sender.setSendHookForTest(nullptr, nullptr);
+    }
+
+    clocks.destroyClock("clip.detach");
+    clocks.update(0.01f);
+  }
+
+  TEST_CASE("clip: a handover on one beat releases before it plays on MIDI out (#1428)") {
+    // Two clips on one port with the same pitch, one stopping where the other
+    // starts. The manager hands transports to the audio thread in reverse order
+    // of creation; both orders must put the note-off on the wire first.
+    auto& mgr = YSE::CLIP::Manager();
+    auto& clocks = YSE::CLOCK::Manager();
+    auto& sender = YSE::MIDI::OutSender();
+    mgr.clear();
+    int dummyPort = 0;
+    auto* fakePort = reinterpret_cast<RtMidiOut*>(&dummyPort);
+    int dummyHead = 0;
+    auto* fakeHead = reinterpret_cast<YSE::clip*>(&dummyHead);
+
+    for (const bool oldFirst : {false, true}) {
+      CAPTURE(oldFirst);
+      REQUIRE(clocks.createClock("clip.handover", 60.f));
+      MidiHookRecorder rec;
+      sender.setSendHookForTest(&MidiHookRecorder::hook, &rec);
+
+      YSE::CLIP::transport* a = mgr.addImplementation(fakeHead);
+      YSE::CLIP::transport* b = mgr.addImplementation(fakeHead);
+      YSE::CLIP::transport* from = oldFirst ? a : b;
+      YSE::CLIP::transport* to = oldFirst ? b : a;
+      for (auto* t : {a, b}) {
+        REQUIRE(t->bind("clip.handover"));
+        t->connectMidiOut(fakePort);
+        t->loopLength(4.0);
+        t->setEvents({ev(0.0, 4.0, 1, 60)});
+      }
+      from->playAt(0.0);
+      from->stopAt(2.6);
+      to->playAt(2.6);
+      for (int i = 0; i < 12; ++i) { // -> beat 3
+        clocks.update(0.25f);
+        mgr.update();
+      }
+      CHECK_FALSE(from->isPlaying());
+      CHECK(to->isPlaying());
+      sender.stop(); // joins and flushes: everything handed over is recorded
+      REQUIRE(rec.count() == 3);
+      CHECK(rec.at(0).event.bytes[0] == 0x90);
+      CHECK(rec.at(1).event.bytes[0] == 0x80);
+      CHECK(rec.at(2).event.bytes[0] == 0x90);
+
+      a->removeInterface();
+      b->removeInterface();
+      mgr.update();
+      sender.stop();
+      sender.setSendHookForTest(nullptr, nullptr);
+      mgr.clear();
+      clocks.destroyClock("clip.handover");
+      clocks.update(0.01f);
+    }
   }
 
 #endif // YSE_ENABLE_MIDI_DEVICE

@@ -94,8 +94,11 @@ void gArrayChange::ParamsChanged() {
 void gArrayChange::RefreshBinding() {
   gArrayEndsBase::RefreshBinding();
   // A rename moved the address prefix, so the object now watches a different
-  // array; the local name — and with it the reference — is unchanged.
+  // array; the local name — and with it the reference — is unchanged. The
+  // baseline belongs to whoever holds the store, and a message may (#1427).
+  arrayStore* const held = store.Hold();
   snapshot.count = 0;
+  held->busy.store(false, std::memory_order_release);
 }
 
 void gArrayChange::RefreshReference() {
@@ -139,7 +142,7 @@ LIST_IN(ListIn) {
 void gArrayChange::Poll(YSE::THREAD thread) {
   bool changed = false;
   {
-    const arrayStoreGuard guard(store->busy);
+    const arrayStoreGuard guard(store);
     if (!guard.Held()) {
       Refuse();
       return;
@@ -162,7 +165,7 @@ void gArrayChange::Poll(YSE::THREAD thread) {
 }
 
 void gArrayChange::Rebase() {
-  const arrayStoreGuard guard(store->busy);
+  const arrayStoreGuard guard(store);
   if (!guard.Held()) {
     Refuse();
     return;
@@ -262,8 +265,9 @@ void gArrayCompare::RebindRight() {
   if (rightStore != nullptr && address == boundRightAddress) return;
 
   bool created = false;
-  rightStore = address.empty() ? std::make_shared<arrayStore>()
-                               : AcquireNamedStore<arrayStore>(address, created);
+  rightStore.Bind(address.empty() ? std::make_shared<arrayStore>()
+                                  : AcquireNamedStore<arrayStore>(address, created),
+                  parent);
   boundRightAddress = address;
 }
 
@@ -302,7 +306,7 @@ void gArrayCompare::Compare(YSE::THREAD thread) {
   // try-lock and refuse every ask. Bounded assigns into strings reserved at
   // construction — no allocation. gDictCompare's arrangement, whole.
   {
-    const arrayStoreGuard guard(store->busy);
+    const arrayStoreGuard guard(store);
     if (!guard.Held()) {
       Refuse();
       return;
@@ -312,7 +316,7 @@ void gArrayCompare::Compare(YSE::THREAD thread) {
 
   bool equal = false;
   {
-    const arrayStoreGuard guard(rightStore->busy);
+    const arrayStoreGuard guard(rightStore);
     if (!guard.Held()) {
       Refuse();
       return;

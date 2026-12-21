@@ -1,4 +1,5 @@
 #pragma once
+#include "../namedStore.h"
 #include "../pObject.h"
 #include <atomic>
 #include <cstddef>
@@ -364,13 +365,14 @@ namespace YSE {
     // released before the first send by design.
     std::atomic<bool> sending{false};
 
-    // "patcher.<patcherName>.", built on the control thread by SetParent /
-    // RefreshBusPrefix and empty until a parent is assigned.
-    std::string busPrefix;
+    // "patcher.<patcherName>.", replaced on the control thread by SetParent /
+    // RefreshBusPrefix while a `send` may be reading it (issue #1435); empty
+    // until a parent is assigned.
+    addressBinding busPrefix;
 
     // busPrefix + sendName — the address a `send` publishes under. Reserved at
-    // construction for the longest name the object accepts, so refilling it on
-    // the message path neither allocates nor frees.
+    // construction for the longest address there is, so refilling it on the
+    // message path neither allocates nor frees. Only `send` touches it.
     std::string busAddress;
 
     // The name a `send` was handed, held as a member because PassData wants a

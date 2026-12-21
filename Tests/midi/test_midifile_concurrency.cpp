@@ -24,11 +24,15 @@
 #include <chrono>
 #include <cstddef>
 #include <memory>
+#include <string>
 #include <thread>
 #include <vector>
 #include "yse.hpp"
 #include "midi/midifile.hpp"
+#include "midi/midifileImplementation.h"
 #include "midi/midifileManager.h"
+#include "synth/synthManager.h"
+#include "synth/synthInterface.hpp"
 #include "support/inflight_delete.hpp"
 #include "support/null_device.hpp"
 #include "support/timer_pacing.hpp"
@@ -153,6 +157,143 @@ TEST_SUITE("midi") {
       CHECK_MESSAGE(reclaimed, "round " << round << " stranded a released midifile impl");
       if (!reclaimed) break;
     }
+  }
+
+  // ─── Regression: disconnecting a synth the audio thread is playing into ─────
+
+  TEST_CASE("midifile concurrency: a synth can be destroyed right after disconnect while the "
+            "file plays (#1436)") {
+    // disconnect() used to return while advance() could still be using the
+    // synth it had loaded. ASan and TSan see the use after free here.
+    YSE::MIDI::fileImpl impl(nullptr);
+    REQUIRE(impl.create(std::string(YSE_TEST_FIXTURES_DIR) + "/test_type0.mid"));
+
+    std::atomic<bool> stop{false};
+    std::atomic<int> played{0};
+    // Stands in for the audio thread: each block spans the whole fixture, so
+    // every advance() delivers all its notes and rewinds.
+    std::thread audio([&] {
+      while (!stop.load(std::memory_order_acquire)) {
+        impl.play();
+        impl.advance(1 << 24);
+        played.fetch_add(1, std::memory_order_relaxed);
+      }
+    });
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+    for (int i = 0; std::chrono::steady_clock::now() < deadline; ++i) {
+      auto syn = std::make_unique<YSE::synth>();
+      impl.connect(syn.get());
+      impl.disconnect(syn.get());
+      syn.reset();
+      if (i >= 20000 && played.load(std::memory_order_relaxed) >= 5000) break;
+    }
+    stop.store(true, std::memory_order_release);
+    audio.join();
+    CHECK(played.load() > 0);
+  }
+
+  // ─── Regression: destroying a file the audio thread is playing ──────────────
+
+  TEST_CASE("midifile concurrency: a synth can be destroyed right after the file that plays "
+            "into it (#1440)") {
+    // ~file() used to return with the synths still in the impl's table, and the
+    // audio thread walks the impl until its next update(). ASan and TSan see
+    // the use after free here.
+    if (!TestHelpers::engineInit()) return;
+    const std::size_t before = YSE::MIDI::Manager().implementationCount();
+    const std::string fixture = std::string(YSE_TEST_FIXTURES_DIR) + "/test_type0.mid";
+
+    std::atomic<bool> stop{false};
+    std::atomic<unsigned> blocks{0};
+    // Stands in for the audio thread: each block spans the whole fixture, so a
+    // file told to play delivers all its notes in the next one.
+    std::thread audio([&] {
+      while (!stop.load(std::memory_order_acquire)) {
+        YSE::MIDI::Manager().update();
+        YSE::MIDI::Manager().updatePlayback(1 << 24);
+        blocks.fetch_add(1, std::memory_order_relaxed);
+      }
+    });
+
+    bool loaded = true;
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+    for (int i = 0; i < 5000 && loaded && std::chrono::steady_clock::now() < deadline; ++i) {
+      auto syn = std::make_unique<YSE::synth>();
+      auto f = std::make_unique<YSE::MIDI::file>();
+      loaded = f->create(fixture);
+      f->connect(*syn);
+      // Keep it playing until the audio thread has taken the file into its list
+      // and played it, so it is destroyed in mid-playback.
+      const unsigned start = blocks.load(std::memory_order_relaxed);
+      while (blocks.load(std::memory_order_relaxed) - start < 3)
+        f->play();
+      f.reset();
+      syn.reset();
+    }
+    stop.store(true, std::memory_order_release);
+    audio.join();
+    CHECK(loaded);
+    CHECK(drainUntil([before] { return reclaimedTo(before); }));
+  }
+
+  // ─── Regression: releasing the notes in a synth the file let go of ─────────
+
+  TEST_CASE("midifile: a let-go synth's implementation outlives its interface (#1442)") {
+    // disconnect() and ~file() queue the synth's implementation, and the audio
+    // thread releases the file's notes in it on its next block. Here the host
+    // destroys the synth first, and the synth manager's delete job runs before
+    // that block: a synth that was never attached is retired and its job queued
+    // in one update(). Only the queue's reference keeps the implementation
+    // alive. ASan sees the use after free without it; the final count fails if
+    // the reference is never dropped.
+    if (!TestHelpers::engineInit()) return;
+    const std::size_t files = YSE::MIDI::Manager().implementationCount();
+    const std::size_t synths = YSE::SYNTH::Manager().implementationCount();
+
+    // One block, as the audio callback runs it, with every slow-pool job the
+    // synth manager queued finished before the MIDI file's turn. The pool has
+    // one worker, so the blocker runs after them.
+    const auto block = [] {
+      YSE::SYNTH::Manager().update();
+      TestHelpers::PoolBlocker flush;
+      const bool ran = flush.Park(); // PoolBlocker comes with inflight_delete.hpp
+      flush.Unpark();
+      YSE::MIDI::Manager().update();
+      YSE::MIDI::Manager().updatePlayback(static_cast<int>(YSE::SAMPLERATE / 4));
+      return ran;
+    };
+
+    for (const bool destroyFile : {false, true}) {
+      CAPTURE(destroyFile);
+      auto syn = std::make_unique<YSE::synth>();
+      syn->create();
+      auto f = std::make_unique<YSE::MIDI::file>();
+      REQUIRE(f->create(std::string(YSE_TEST_FIXTURES_DIR) + "/test_type0.mid"));
+      f->connect(*syn);
+      f->play();
+      REQUIRE(block()); // the note-on: the note-off is half a second in
+
+      if (destroyFile)
+        f.reset();
+      else
+        f->disconnect(*syn);
+      syn.reset();
+      REQUIRE(block()); // the release, after the delete job
+      f.reset();
+    }
+
+    const bool reclaimed = TestHelpers::pacedPump(
+        5000,
+        [files, synths] {
+          return YSE::MIDI::Manager().implementationCount() <= files &&
+                 YSE::SYNTH::Manager().implementationCount() <= synths;
+        },
+        [] {
+          YSE::SYNTH::Manager().update();
+          YSE::MIDI::Manager().update();
+        },
+        2);
+    CHECK(reclaimed);
   }
 
 } // TEST_SUITE("midi")

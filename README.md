@@ -2,7 +2,7 @@
   <img src="logo/yse-logo.svg" alt="libYSE" width="520">
 </p>
 
-# libYSE 3.3
+# libYSE 3.4
 
 libYSE is a cross-platform sound engine written in C++. PortAudio handles audio
 I/O on desktop, Oboe (AAudio + OpenSL ES fallback) on Android, and libsndfile
@@ -199,8 +199,8 @@ sudo dnf install \
 The MIDI device backend (on by default on Linux) uses RtMidi. CMake fetches
 RtMidi 6.0.0 from GitHub at configure time and links it statically into
 `libyse.so`, so the library does not depend on a distribution's `librtmidi`
-soname (`YSE_STATIC_RTMIDI`, #1412). RtMidi needs the ALSA development files;
-the JACK ones are optional and add its JACK MIDI backend. Configure with
+soname (`YSE_STATIC_RTMIDI`, #1412). The backend needs the ALSA development
+files; the JACK ones are optional and add its JACK MIDI backend. Configure with
 `-DYSE_STATIC_RTMIDI=OFF` to link the system `librtmidi` instead
 (`librtmidi-dev` / `rtmidi-devel`), or with `-DYSE_ENABLE_MIDI_DEVICE=OFF` to
 build without MIDI device I/O.
@@ -275,6 +275,7 @@ python yse.py analyze [path]     # run clang-tidy; path narrows scope (default: 
 python yse.py format             # clang-format on YseEngine/ and Tests/
 python yse.py dump-patcher-meta  # regenerate the patcher object metadata the docs render
 python yse.py docs               # Doxygen + Sphinx -W, the same docs build CI runs
+python yse.py mingw-check        # CI's mingw-w64 syntax check of every TU, in a podman/docker image (--native on Ubuntu)
 python yse.py package            # build a release archive in dist/ (used by CI)
 python yse.py release patch --bump-only  # maintainers: bump + commit on release/vX.Y.Z-prep; then release --tag <commit>
 ```

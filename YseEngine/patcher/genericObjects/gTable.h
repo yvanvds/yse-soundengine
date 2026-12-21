@@ -1,5 +1,6 @@
 #pragma once
 #include "../math/gRandomSource.h"
+#include "../namedStore.h"
 #include "../pObject.h"
 #include <atomic>
 #include <cstddef>
@@ -77,6 +78,12 @@ namespace YSE {
      *  publish that ``.forward`` (#485) uses for a destination that arrives as a
      *  message, and with ``.forward``'s pre-reserved strings so building the
      *  address allocates nothing.
+     *
+     *  Those strings are members, and on the audio thread ``PassData`` delivers
+     *  *synchronously*, so a ``send`` wired back round through a ``.r`` would
+     *  rewrite the name the first one is still using. A second ``send`` arriving
+     *  while one is still going out, from that loop or from another thread, is
+     *  therefore dropped — ``.bag``'s rule (issue #1441).
      *
      *  ### The two inlets
      *
@@ -404,6 +411,11 @@ namespace YSE {
     // drops. Mutable so the const diagnostic accessors can take it.
     mutable std::atomic<bool> busy{false};
 
+    // The same guard around a whole `send`, protecting the two name strings
+    // below rather than the store (issue #1441). Separate from `busy`, which is
+    // released before the value goes out by design.
+    std::atomic<bool> sending{false};
+
     // The array. Sized to MAX_SIZE at construction and never resized; only the
     // first `size` entries are live, and every one of them is always present —
     // which is what "dense" means and what makes address i slot i.
@@ -436,10 +448,13 @@ namespace YSE {
     // tables do not share contents here. Control thread only.
     std::string tableName;
 
-    // "patcher.<patcherName>.", built in SetParent and prefixed to a `send` destination.
-    // Reserved for the longest destination this object accepts, so the message
-    // path only ever refills the address rather than growing it.
-    std::string busPrefix;
+    // "patcher.<patcherName>.", prefixed to a `send` destination. Replaced on the
+    // control thread by SetParent / RefreshBusPrefix while a `send` may be
+    // reading it (issue #1435).
+    addressBinding busPrefix;
+    // The address a `send` publishes under. Reserved for the longest there is,
+    // so the message path only ever refills it. Only `send` touches it, under
+    // `sending`.
     std::string busAddress;
     // The destination `send` was handed, held as a member for the same reason:
     // PassData takes a std::string and building one per message would allocate.

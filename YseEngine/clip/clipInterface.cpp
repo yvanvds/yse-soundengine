@@ -76,6 +76,26 @@ YSE::clip& YSE::clip::stop() {
   return *this;
 }
 
+YSE::clip& YSE::clip::playAt(double beat) {
+  pimpl->playAt(beat);
+  return *this;
+}
+
+YSE::clip& YSE::clip::cancelPlayAt() {
+  pimpl->cancelPlayAt();
+  return *this;
+}
+
+YSE::clip& YSE::clip::stopAt(double beat) {
+  pimpl->stopAt(beat);
+  return *this;
+}
+
+YSE::clip& YSE::clip::cancelStopAt() {
+  pimpl->cancelStopAt();
+  return *this;
+}
+
 bool YSE::clip::isPlaying() const {
   return pimpl->isPlaying();
 }

@@ -34,8 +34,6 @@ include(FetchContent)
 if(NOT WIN32)
   include(CheckSymbolExists)
   include(CMakePushCheckState)
-  pkg_check_modules(YseAlsa REQUIRED IMPORTED_TARGET alsa)
-  pkg_check_modules(YseJack QUIET IMPORTED_TARGET jack)
 endif()
 
 FetchContent_Declare(

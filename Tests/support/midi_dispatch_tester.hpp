@@ -11,11 +11,20 @@
 #if YSE_ENABLE_MIDI_DEVICE
 
 #include <cstddef>
+#include "RtMidi.h"
 #include "midi/device.hpp"
 
 struct MidiInDispatchTester {
   static void dispatch(YSE::midiIn& m, double ts, const unsigned char* bytes, std::size_t len) {
     m.dispatch(ts, bytes, len);
+  }
+
+  // Hands `m` an RtMidiIn as its open port, wired as create() and
+  // createVirtual() wire theirs (#1434). `m` takes ownership.
+  static void adopt(YSE::midiIn& m, RtMidiIn* in, bool virtualPort) {
+    in->setCallback(&YSE::midiIn::rtMidiTrampoline, &m);
+    m.device = in;
+    m.virtualPort = virtualPort;
   }
 };
 

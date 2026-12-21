@@ -125,7 +125,7 @@ void gArrayIndexMap::ParamsChanged() {
     count++;
   }
 
-  const arrayStoreGuard guard(store->busy);
+  const arrayStoreGuard guard(store);
   if (!guard.Held()) {
     Refuse();
     return;
@@ -154,13 +154,13 @@ void gArrayIndexMap::RefreshReference() {
 }
 
 std::size_t gArrayIndexMap::MapSize() const {
-  const arrayStoreGuard guard(store->busy);
+  const arrayStoreGuard guard(store);
   if (!guard.Held()) return 0;
   return storedCount;
 }
 
 int gArrayIndexMap::MapAt(std::size_t index) const {
-  const arrayStoreGuard guard(store->busy);
+  const arrayStoreGuard guard(store);
   if (!guard.Held() || index >= storedCount) return -1;
   return static_cast<int>(storedMap[index]);
 }
@@ -254,7 +254,7 @@ void gArrayIndexMap::StoreMap(const std::size_t* positions, std::size_t count) {
   // apply that reads it is already inside a hold, so there is no second
   // flag to order against. A lost guard refuses the message whole and the
   // map does not move — gArrayFindBase's rule for its stored value.
-  const arrayStoreGuard guard(store->busy);
+  const arrayStoreGuard guard(store);
   if (!guard.Held()) {
     Refuse();
     return;
@@ -267,7 +267,7 @@ void gArrayIndexMap::StoreMap(const std::size_t* positions, std::size_t count) {
 void gArrayIndexMap::ApplyStored(YSE::THREAD thread) {
   bool missing = false;
   {
-    const arrayStoreGuard guard(store->busy);
+    const arrayStoreGuard guard(store);
     if (!guard.Held()) {
       Refuse();
       return;
@@ -290,7 +290,7 @@ void gArrayIndexMap::ApplyStored(YSE::THREAD thread) {
 
 void gArrayIndexMap::ApplyMap(const std::size_t* positions, std::size_t count, YSE::THREAD thread) {
   {
-    const arrayStoreGuard guard(store->busy);
+    const arrayStoreGuard guard(store);
     if (!guard.Held()) {
       Refuse();
       return;

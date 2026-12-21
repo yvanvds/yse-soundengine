@@ -255,14 +255,21 @@ YSE::midiIn::~midiIn() {
 }
 
 void YSE::midiIn::create(unsigned int port) {
+  // The backend the device list comes from, so the index names the port it
+  // names there (issue #1445).
+  open(port, MIDI::DeviceManager().backend());
+}
+
+void YSE::midiIn::open(unsigned int port, int api) {
   // One RtMidiIn per midiIn instance: RtMidi keeps a single callback per
   // instance, and each midiIn carries its own subscribers — sharing a
   // single RtMidiIn across multiple midiIn objects would lose callbacks.
   close();
 
   try {
-    auto* in = new RtMidiIn();
-    in->openPort(port);
+    auto in = std::make_unique<RtMidiIn>(static_cast<RtMidi::Api>(api));
+    // Everything the input thread reads is set before openPort() starts it
+    // (issue #1434). RtMidi guards none of it with a lock.
     in->setCallback(&rtMidiTrampoline, this);
     // Ignore active-sensing / system-realtime traffic by default — most
     // hosts don't want a torrent of 0xFE messages flooding their queue.
@@ -270,7 +277,8 @@ void YSE::midiIn::create(unsigned int port) {
     // 2nd is "ignoreTime" (timing clock). Match the historical
     // dispatch behaviour of pure host-side MIDI parsers.
     in->ignoreTypes(false, false, true);
-    device = in;
+    in->openPort(port);
+    device = in.release();
   } catch (RtMidiError& error) {
     MIDI::GenerateMidiError(error);
     device = nullptr;
@@ -284,7 +292,9 @@ YSE::MIDI::M_VIRTUAL_PORT YSE::midiIn::createVirtual(const std::string& name) {
   try {
     // The client takes the port's name too, so the port is listed as
     // "<name>:<name> ..." on ALSA rather than under RtMidi's default client.
-    in = std::make_unique<RtMidiIn>(RtMidi::UNSPECIFIED, name);
+    // On the backend this process lists (issue #1445), so it finds its own
+    // port.
+    in = std::make_unique<RtMidiIn>(MIDI::DeviceManager().backend(), name);
   } catch (RtMidiError& error) {
     MIDI::GenerateMidiError(error);
     return MIDI::VP_FAILED;
@@ -294,9 +304,10 @@ YSE::MIDI::M_VIRTUAL_PORT YSE::midiIn::createVirtual(const std::string& name) {
   if (!MIDI::ApiHasVirtualPorts(in->getCurrentApi())) return MIDI::VP_UNSUPPORTED;
 
   try {
-    in->openVirtualPort(name);
+    // Before the port opens, and with the same filter, as create() does.
     in->setCallback(&rtMidiTrampoline, this);
-    in->ignoreTypes(false, false, true); // as create() does
+    in->ignoreTypes(false, false, true);
+    in->openVirtualPort(name);
   } catch (RtMidiError& error) {
     MIDI::GenerateMidiError(error);
     return MIDI::VP_FAILED;
@@ -308,8 +319,12 @@ YSE::MIDI::M_VIRTUAL_PORT YSE::midiIn::createVirtual(const std::string& name) {
 
 void YSE::midiIn::close() {
   if (device == nullptr) return;
+  // No cancelCallback() here (issue #1434): it clears the callback with no
+  // lock, so an input thread that is still running can call a null pointer.
+  // The thread is sure to be gone only once the RtMidiIn is deleted. ALSA and
+  // Windows MM end it in closePort(), JACK in its destructor, and a virtual
+  // port does not count as open here.
   try {
-    device->cancelCallback();
     if (device->isPortOpen()) {
       device->closePort();
     }
@@ -319,6 +334,10 @@ void YSE::midiIn::close() {
   delete device;
   device = nullptr;
   virtualPort = false;
+  // RtMidi does not join an ALSA input thread that finishes just as the port
+  // closes, so nothing would order its last dispatch before the caller frees
+  // this object or what the callbacks use. Reading its drop of `readers` does.
+  awaitNoReaders();
 }
 
 bool YSE::midiIn::isOpen() const {
@@ -442,7 +461,10 @@ void YSE::midiIn::disconnect(YSE::synth& synth) {
   for (auto& sub : synthSubs) {
     if (sub.synth.load(std::memory_order_acquire) == &synth) {
       sub.channel.store(0, std::memory_order_relaxed); // reset filter for reuse
-      sub.synth.store(nullptr, std::memory_order_release);
+      // Issue #1436: the host may destroy the synth once this returns, so wait
+      // for a dispatch that loaded the pointer before it was cleared.
+      sub.synth.store(nullptr, std::memory_order_seq_cst);
+      awaitNoReaders();
       return;
     }
   }
@@ -467,30 +489,31 @@ void YSE::midiIn::dispatch(double timestampSec, const unsigned char* bytes, std:
   // across threads must copy (the C API bridge already does).
   //
   // Both host pairs are copied out, and both callbacks run, with `readers`
-  // raised (issues #917, #1176 — see the notes above awaitNoReaders()).
-  {
-    const dispatchScope scope(this, readers);
-    const rawPair* rp = raw.load(std::memory_order_seq_cst);
-    const parsedPair* pp = parsed.load(std::memory_order_seq_cst);
-    const RawCallback rcb = rp != nullptr ? rp->cb : nullptr;
-    void* const rawUser = rp != nullptr ? rp->user_data : nullptr;
-    const ParsedCallback pcb = pp != nullptr ? pp->cb : nullptr;
-    void* const parsedUser = pp != nullptr ? pp->user_data : nullptr;
+  // raised (issues #917, #1176 — see the notes above awaitNoReaders()). It
+  // stays raised for the synths below too: close() relies on it for everything
+  // a dispatch reads from this object (issue #1434), and disconnect() for the
+  // synth it lets go of (issue #1436).
+  const dispatchScope scope(this, readers);
+  const rawPair* rp = raw.load(std::memory_order_seq_cst);
+  const parsedPair* pp = parsed.load(std::memory_order_seq_cst);
+  const RawCallback rcb = rp != nullptr ? rp->cb : nullptr;
+  void* const rawUser = rp != nullptr ? rp->user_data : nullptr;
+  const ParsedCallback pcb = pp != nullptr ? pp->cb : nullptr;
+  void* const parsedUser = pp != nullptr ? pp->user_data : nullptr;
 
-    if (rcb != nullptr) {
-      rcb(timestampSec, bytes, len, rawUser);
-    }
+  if (rcb != nullptr) {
+    rcb(timestampSec, bytes, len, rawUser);
+  }
 
-    // Parsed subscriber wants the typed nibbles. For 1- and 2-byte messages
-    // (real-time clock, channel pressure, program change) the missing data
-    // bytes are reported as zero.
-    if (pcb != nullptr) {
-      const unsigned char status = static_cast<unsigned char>(bytes[0] & 0xF0);
-      const unsigned char channel = static_cast<unsigned char>(bytes[0] & 0x0F);
-      const unsigned char data1 = len > 1 ? bytes[1] : 0;
-      const unsigned char data2 = len > 2 ? bytes[2] : 0;
-      pcb(timestampSec, status, channel, data1, data2, parsedUser);
-    }
+  // Parsed subscriber wants the typed nibbles. For 1- and 2-byte messages
+  // (real-time clock, channel pressure, program change) the missing data
+  // bytes are reported as zero.
+  if (pcb != nullptr) {
+    const unsigned char status = static_cast<unsigned char>(bytes[0] & 0xF0);
+    const unsigned char channel = static_cast<unsigned char>(bytes[0] & 0x0F);
+    const unsigned char data1 = len > 1 ? bytes[1] : 0;
+    const unsigned char data2 = len > 2 ? bytes[2] : 0;
+    pcb(timestampSec, status, channel, data1, data2, parsedUser);
   }
 
   // Internal synth subscribers (issue #155). This is the additive fan-out the
@@ -505,7 +528,9 @@ void YSE::midiIn::dispatch(double timestampSec, const unsigned char* bytes, std:
     const unsigned char d1 = len > 1 ? bytes[1] : 0;
     const unsigned char d2 = len > 2 ? bytes[2] : 0;
     for (auto& sub : synthSubs) {
-      SYNTH::interfaceObject* s = sub.synth.load(std::memory_order_acquire);
+      // seq_cst: pairs with disconnect(), as the loads of the pairs above do
+      // with their setters.
+      SYNTH::interfaceObject* s = sub.synth.load(std::memory_order_seq_cst);
       if (s == nullptr) continue;
       const int filter = sub.channel.load(std::memory_order_relaxed);
       if (filter == 0 || filter == synthChannel)

@@ -737,10 +737,9 @@ namespace YSE {
      */
     class storeGuard {
     public:
-      explicit storeGuard(std::atomic<bool>& flag)
-        : flag_(flag), held_(!flag.exchange(true, std::memory_order_acquire)) {}
+      explicit storeGuard(const storeBinding<collStore>& binding) : held_(binding.TryHold()) {}
       ~storeGuard() {
-        if (held_) flag_.store(false, std::memory_order_release);
+        if (held_ != nullptr) held_->busy.store(false, std::memory_order_release);
       }
       storeGuard(const storeGuard&) = delete;
       storeGuard& operator=(const storeGuard&) = delete;
@@ -748,12 +747,11 @@ namespace YSE {
       storeGuard& operator=(storeGuard&&) = delete;
 
       bool Held() const {
-        return held_;
+        return held_ != nullptr;
       }
 
     private:
-      std::atomic<bool>& flag_;
-      bool held_;
+      collStore* held_;
     };
 
     // Point at the store the current name and parent address, creating it if
@@ -954,7 +952,7 @@ namespace YSE {
 
     // The table. Never null once the object has been constructed, so no message
     // handler needs a null check.
-    std::shared_ptr<collStore> store;
+    storeBinding<collStore> store;
 
     // Whether this object is the one that brought `store` into existence — the
     // only one that restores saved contents into it. See the persistence

@@ -45,3 +45,17 @@ deadlock:libasound.so
 # checked, so yse_tests turns it off with report_destroy_locked=0 (Tests/main.cpp,
 # issue #1263).
 mutex:libspa-support.so
+
+# RtMidi 6.0.0's own races, on a host with an ALSA sequencer (#1434). RtMidi is
+# instrumented, unlike the libraries above. MidiInAlsa::closePort() clears
+# doInput and reads the thread id with no lock, while its input thread,
+# alsaMidiHandler(), reads the one and resets the other as its last act. When
+# the thread gets there first, closePort() doesn't join it. TSan then reports
+# the finished thread as leaked, and what the destructor closes and frees as
+# races with that thread's last reads. Don't name alsaMidiHandler here: YSE's
+# input callback runs under it, and TSan matches every frame of a stack, so
+# that would hide races in YSE code too.
+race:MidiInAlsa::closePort
+race:MidiInAlsa::~MidiInAlsa
+thread:MidiInAlsa::openPort
+thread:MidiInAlsa::openVirtualPort

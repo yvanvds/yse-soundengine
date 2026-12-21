@@ -127,7 +127,7 @@ CALC() {
     // construction, under its guard, released before the send. A lost guard
     // leaves the result in the slot for the next block — nothing to refuse,
     // there is a later block to try again in.
-    const arrayStoreGuard guard(store->busy);
+    const arrayStoreGuard guard(store);
     if (!guard.Held()) return;
     if (!parser.Consume(slot, *store, ok)) return;
   }

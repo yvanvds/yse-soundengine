@@ -18,6 +18,8 @@
 //   - Detaching or replacing a callback (engine raw / parsed, C raw / parsed)
 //     waits for an in-flight call into the old callback to return, and a
 //     callback may still detach itself from inside a dispatch (#1176)
+//   - A port closes safely while messages keep arriving, against a fake
+//     RtMidi backend and on real virtual ports where there are any (#1434)
 //
 // Windows / Linux only — the entire TU is gated on the same condition that
 // gates device.cpp. No engine initialisation is required (the MIDI subsystem
@@ -27,15 +29,22 @@
 #include <atomic>
 #include <chrono>
 #include <cstring>
+#include <memory>
+#include <string>
 #include <thread>
+#include <vector>
 #include "headers/defines.hpp"
 
 #if YSE_ENABLE_MIDI_DEVICE
 
+#include "RtMidi.h"
 #include "c_api/yse_c_internal.hpp"
 #include "midi/device.hpp"
+#include "midi/midiDeviceManager.h"
+#include "synth/synthInterface.hpp"
 #include "yse_c/yse_midi.h"
 #include "support/midi_dispatch_tester.hpp"
+#include "support/timer_pacing.hpp"
 
 namespace {
 
@@ -278,9 +287,23 @@ namespace {
     ctx->port->setParsedCallback(nullptr, nullptr);
   }
 
+  // Issue #1436: the same for a callback that disconnects a synth.
+  struct SelfDisconnectCtx {
+    YSE::midiIn* port = nullptr;
+    YSE::synth* synth = nullptr;
+    std::atomic<int> calls{0};
+  };
+
+  void selfDisconnect(double, const unsigned char*, std::size_t, void* user_data) {
+    auto* ctx = static_cast<SelfDisconnectCtx*>(user_data);
+    ctx->calls.fetch_add(1, std::memory_order_relaxed);
+    ctx->port->disconnect(*ctx->synth);
+    ctx->port->setRawCallback(nullptr, nullptr);
+  }
+
   // Dispatches `port` twice on a worker thread and fails (rather than hanging
   // the suite) if the self-detaching callback deadlocks on its own dispatch.
-  void runSelfDetach(YSE::midiIn& port, SelfDetachCtx& ctx) {
+  template <typename Ctx> void runSelfDetach(YSE::midiIn& port, Ctx& ctx) {
     const unsigned char msg[3] = {0x90, 0x3C, 0x64};
     std::atomic<bool> done{false};
     std::thread input([&] {
@@ -310,6 +333,104 @@ namespace {
     g_parsed.data1.store(0, std::memory_order_relaxed);
     g_parsed.data2.store(0, std::memory_order_relaxed);
   }
+
+  // Issue #1434: what a port's callback heard, and the messages its backend
+  // had to deliver with no callback set.
+  struct BusyCounts {
+    std::atomic<int> heard{0};
+    int withoutCallback = 0;
+  };
+
+  void countHeard(double, const unsigned char*, std::size_t, void* user_data) {
+    static_cast<BusyCounts*>(user_data)->heard.fetch_add(1, std::memory_order_relaxed);
+  }
+
+  // An RtMidi backend to which a message arrives at every moment its input
+  // thread can still be running. ALSA and Windows MM stop delivering inside
+  // closePort(), JACK only in its destructor.
+  class BusyBackend : public MidiInApi {
+  public:
+    BusyBackend(BusyCounts& c, bool connected) : MidiInApi(0), counts(c) {
+      connected_ = connected;
+    }
+    ~BusyBackend() override {
+      deliver();
+    }
+    BusyBackend(const BusyBackend&) = delete;
+    BusyBackend& operator=(const BusyBackend&) = delete;
+    BusyBackend(BusyBackend&&) = delete;
+    BusyBackend& operator=(BusyBackend&&) = delete;
+
+    void closePort() override {
+      deliver();
+      connected_ = false;
+    }
+    RtMidi::Api getCurrentApi() override {
+      return RtMidi::UNSPECIFIED;
+    }
+    void openPort(unsigned int, const std::string&) override {}
+    void openVirtualPort(const std::string&) override {}
+    void setClientName(const std::string&) override {}
+    void setPortName(const std::string&) override {}
+    unsigned int getPortCount() override {
+      return 1;
+    }
+    std::string getPortName(unsigned int) override {
+      return "busy";
+    }
+
+  protected:
+    void initialize(const std::string&) override {}
+
+  private:
+    // As the backends' input handlers do, but counting the call that would
+    // have crashed.
+    void deliver() {
+      if (!inputData_.usingCallback || inputData_.userCallback == nullptr) {
+        ++counts.withoutCallback;
+        return;
+      }
+      std::vector<unsigned char> note{0x90, 60, 100};
+      inputData_.userCallback(0.0, &note, inputData_.userData);
+    }
+
+    BusyCounts& counts;
+  };
+
+  // RtMidi has no way to pass a backend in, so this swaps the one it opened.
+  // Throws RtMidiError on a host with no sequencer.
+  class BusyRtMidiIn : public RtMidiIn {
+  public:
+    BusyRtMidiIn(BusyCounts& counts, bool connected) {
+      delete rtapi_;
+      rtapi_ = nullptr;
+      rtapi_ = new BusyBackend(counts, connected);
+    }
+  };
+
+  // Sends notes on `out` from a thread of its own for as long as it lives.
+  class MidiStream {
+  public:
+    explicit MidiStream(YSE::midiOut& out)
+      : sender([this, &out] {
+          while (!stop.load(std::memory_order_acquire)) {
+            out.NoteOn(YSE::MIDI::CH_01, static_cast<unsigned char>(60), 100);
+            std::this_thread::sleep_for(std::chrono::microseconds(20));
+          }
+        }) {}
+    ~MidiStream() {
+      stop.store(true, std::memory_order_release);
+      sender.join();
+    }
+    MidiStream(const MidiStream&) = delete;
+    MidiStream& operator=(const MidiStream&) = delete;
+    MidiStream(MidiStream&&) = delete;
+    MidiStream& operator=(MidiStream&&) = delete;
+
+  private:
+    std::atomic<bool> stop{false};
+    std::thread sender;
+  };
 
 } // namespace
 
@@ -600,6 +721,139 @@ TEST_SUITE("midi") {
     ctx.port = &in;
     in.setParsedCallback(&selfDetachEngineParsed, &ctx);
     runSelfDetach(in, ctx);
+  }
+
+  // ─── disconnecting a synth that is still receiving (issue #1436) ──────────
+
+  TEST_CASE("midiIn: disconnecting a synth waits for an in-flight dispatch (#1436)") {
+    // The host may destroy the synth once disconnect() returns, so it must not
+    // return while the input thread is still inside a dispatch.
+    YSE::midiIn in;
+    YSE::synth syn;
+    in.connect(syn);
+    Gate gate;
+    in.setRawCallback(&gatedEngineRaw, &gate);
+    runDetachWaitsForInFlightCall(in, gate, [&] { in.disconnect(syn); });
+  }
+
+  TEST_CASE("midiIn: a callback can disconnect a synth from inside the call (#1436)") {
+    YSE::midiIn in;
+    YSE::synth syn;
+    in.connect(syn);
+    SelfDisconnectCtx ctx;
+    ctx.port = &in;
+    ctx.synth = &syn;
+    in.setRawCallback(&selfDisconnect, &ctx);
+    runSelfDetach(in, ctx);
+  }
+
+  TEST_CASE("midiIn: a synth can be destroyed right after disconnect while messages keep "
+            "arriving (#1436)") {
+    // ASan and TSan see the input thread use a freed synth here if disconnect()
+    // does not wait.
+    YSE::midiIn in;
+    std::atomic<bool> stop{false};
+    std::atomic<int> sent{0};
+    std::thread input([&] {
+      const unsigned char msg[3] = {0x90, 0x3C, 0x64};
+      while (!stop.load(std::memory_order_acquire)) {
+        MidiInDispatchTester::dispatch(in, 0.0, msg, 3);
+        sent.fetch_add(1, std::memory_order_relaxed);
+      }
+    });
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+    for (int i = 0; std::chrono::steady_clock::now() < deadline; ++i) {
+      auto syn = std::make_unique<YSE::synth>();
+      in.connect(*syn);
+      in.disconnect(*syn);
+      syn.reset();
+      if (i >= 20000 && sent.load(std::memory_order_relaxed) >= 5000) break;
+    }
+    stop.store(true, std::memory_order_release);
+    input.join();
+    CHECK(sent.load() > 0);
+  }
+
+  // ─── closing a port that is still receiving (issue #1434) ─────────────────
+
+  TEST_CASE("midiIn: the callback stays set until the backend can deliver no more (#1434)") {
+    // close() used to cancel RtMidi's callback first. A message arriving just
+    // then made the input thread call a null pointer.
+    for (const bool virtualPort : {false, true}) {
+      CAPTURE(virtualPort);
+      BusyCounts counts;
+      YSE::midiIn in;
+      in.setRawCallback(&countHeard, &counts);
+      try {
+        MidiInDispatchTester::adopt(in, new BusyRtMidiIn(counts, !virtualPort), virtualPort);
+      } catch (const RtMidiError&) {
+        MESSAGE("no MIDI sequencer on this host");
+        return;
+      }
+      REQUIRE(in.isOpen());
+      in.close();
+      CHECK_FALSE(in.isOpen());
+      // Once from closePort(), which a virtual port gets from its destructor
+      // only, and once from the destructor.
+      CHECK(counts.heard.load() == (virtualPort ? 1 : 2));
+      CHECK(counts.withoutCallback == 0);
+    }
+  }
+
+  TEST_CASE("midiIn: a port opens and closes while messages keep arriving (#1434)") {
+    // The same on real ports. Under TSan this also checks that both ways to
+    // open set the callback before the input thread starts.
+    const std::string name =
+        "yse-busy-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count());
+    auto& devices = YSE::MIDI::DeviceManager();
+    YSE::midiOut source;
+    if (source.createVirtual(name + "-out") != YSE::MIDI::VP_OPENED) {
+      MESSAGE("no virtual MIDI ports on this host");
+      return;
+    }
+
+    BusyCounts counts;
+    YSE::midiIn in;
+    in.setRawCallback(&countHeard, &counts);
+    // Waits until the open port is receiving, closes it and checks that
+    // nothing arrives any more.
+    const auto closeWhileBusy = [&] {
+      REQUIRE(in.isOpen());
+      const int before = counts.heard.load();
+      CHECK(TestHelpers::pacedUntil(5000, [&] { return counts.heard.load() > before; }));
+      in.close();
+      const int closed = counts.heard.load();
+      std::this_thread::sleep_for(std::chrono::milliseconds(2));
+      CHECK(counts.heard.load() == closed);
+    };
+
+    {
+      const MidiStream stream(source);
+      for (int i = 0; i < 10; ++i) {
+        unsigned int index = 0;
+        const unsigned int inputs = devices.getNumMidiInDevices();
+        while (index < inputs &&
+               devices.getMidiInDeviceName(index).find(name + "-out") == std::string::npos)
+          ++index;
+        REQUIRE(index < inputs);
+        in.create(index);
+        closeWhileBusy();
+      }
+    }
+
+    for (int i = 0; i < 10; ++i) {
+      REQUIRE(in.createVirtual(name + "-in") == YSE::MIDI::VP_OPENED);
+      unsigned int index = 0;
+      const unsigned int outputs = devices.getNumMidiOutDevices();
+      while (index < outputs &&
+             devices.getMidiOutDeviceName(index).find(name + "-in") == std::string::npos)
+        ++index;
+      REQUIRE(index < outputs);
+      YSE::midiOut out;
+      out.create(index);
+      const MidiStream stream(out);
+      closeWhileBusy();
+    }
   }
 
   TEST_CASE("yse_midi_in C API: free_message safely handles nullptr") {

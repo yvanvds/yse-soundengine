@@ -107,7 +107,7 @@ void gArrayGroup::Group(YSE::THREAD thread) {
   // buckets' sends run with no guard at all and a downstream write into this
   // same array is never the one thing the try-lock drops.
   {
-    const arrayStoreGuard guard(store->busy);
+    const arrayStoreGuard guard(store);
     if (!guard.Held()) {
       Refuse();
       busy.store(false, std::memory_order_release);

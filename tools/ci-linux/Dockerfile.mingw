@@ -1,0 +1,43 @@
+# The toolchain of the "Syntax-check as mingw-w64" job (windows-headers.yml,
+# #1389), for running tools/ci-linux/mingw_syntax_check.py on a machine that
+# lacks Ubuntu's mingw-w64 packages (#1452). That check is the only one that
+# compiles a source CMake builds only on Linux as Windows code, so without it a
+# Linux-only file that includes a POSIX header passes every local gate and
+# fails only in PR CI (#1445's <dlfcn.h>).
+#
+# The base image is the job's runner release (ubuntu-latest is ubuntu-26.04),
+# and the first eight packages are its install step's list: keep them in step
+# with windows-headers.yml. The rest (make, git, ca-certificates, python3) come
+# preinstalled on the runner: the configure needs make and git, the latter to
+# fetch RtMidi's pinned release (#1418).
+#
+# `python yse.py mingw-check` builds this image and runs the check in it with
+# podman or docker. By hand, from the repo root:
+#   podman build -t yse-ci-mingw -f tools/ci-linux/Dockerfile.mingw tools/ci-linux
+#   podman run --rm --security-opt label=disable -v "$PWD:/workspace" yse-ci-mingw
+# The build dir is build-mingw-container/, not the script's default
+# build-mingw-check/, so a host configure and a container one never share a
+# CMakeCache.txt.
+
+FROM ubuntu:26.04
+
+ENV DEBIAN_FRONTEND=noninteractive
+
+RUN apt-get update -y && apt-get install -y --no-install-recommends \
+        clang \
+        mingw-w64-x86-64-dev \
+        g++-mingw-w64-x86-64-win32 \
+        cmake \
+        pkg-config \
+        portaudio19-dev \
+        libsndfile1-dev \
+        libasound2-dev \
+        make \
+        git \
+        ca-certificates \
+        python3 \
+    && rm -rf /var/lib/apt/lists/*
+
+WORKDIR /workspace
+
+CMD ["python3", "tools/ci-linux/mingw_syntax_check.py", "--build-dir", "build-mingw-container"]
