@@ -91,6 +91,7 @@ void YSE::MIDI::managerObject::update() {
   for (auto c = inUse.front(); c.valid();) {
     fileImpl* ptr = c.get();
     if (!ptr->hasInterface()) {
+      ptr->retire(); // releases its notes in the synths it let go of (#1442)
       c.erase();
       ptr->setStatus(OBJECT_DELETE);
       runDelete = true;

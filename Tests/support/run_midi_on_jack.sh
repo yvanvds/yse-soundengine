@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Run the recreated MIDI port cases (#1429, #1430) on RtMidi's JACK backend
-# (#1433).
+# (#1433), and the case that brings ALSA's ports back while the list is on
+# JACK (#1445).
 #
 # RtMidi uses JACK only when ALSA lists no port, so in an ordinary run those
 # cases never reach it. Here a preloaded library empties ALSA's list, and the
@@ -85,16 +86,21 @@ if [[ ! -S "$DIR/yse-test" ]]; then
     exit 1
 fi
 
+# Each set in a process of its own: the #1445 case needs the device list's
+# first look to be its own.
 STATUS=0
-JACK_NO_START_SERVER=1 LD_PRELOAD=$PRELOAD \
-    "$TESTS" --test-case='*recreated under the same name*' >"$DIR/tests.log" 2>&1 || STATUS=$?
+for CASES in '*recreated under the same name*' '*backend the list comes from*'; do
+    JACK_NO_START_SERVER=1 LD_PRELOAD=$PRELOAD \
+        "$TESTS" --test-case="$CASES" >>"$DIR/tests.log" 2>&1 || STATUS=$?
+    if [[ $STATUS -ne 0 ]]; then break; fi
+done
 cat "$DIR/tests.log"
 if [[ $STATUS -ne 0 ]]; then
     tail -n 20 "$DIR/pipewire.log"
     exit "$STATUS"
 fi
 # The cases pass without checking anything on a host they cannot use.
-if grep -E 'no virtual MIDI ports|under another listing|too many MIDI inputs' \
+if grep -E 'no virtual MIDI ports|under another listing|too many MIDI inputs|not under run_midi_on_jack' \
     "$DIR/tests.log"; then
     echo "error: a case did not run on JACK" >&2
     exit 1

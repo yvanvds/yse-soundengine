@@ -328,6 +328,13 @@ void gTable::SendTo(const char* name, std::size_t nameLength, int address, YSE::
   if (nameLength == 0 || nameLength > MAX_NAME_LENGTH) return;
   if (parent == nullptr) return;
 
+  // .bag's rule, for .bag's reason: the name strings are members, and PassData
+  // delivers synchronously on the audio thread, so a `send` that came back round
+  // into this object would rewrite the name under the one still using it, as
+  // would one from another thread. The second one drops (issue #1441).
+  storeGuard reentry(sending);
+  if (!reentry.Held()) return;
+
   int value = 0;
   {
     storeGuard guard(busy);

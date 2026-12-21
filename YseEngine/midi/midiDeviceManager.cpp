@@ -174,11 +174,12 @@ YSE::MIDI::inSource YSE::MIDI::deviceManager::openMidiInPort(YSE::midiIn& device
   // openPort, once per attempt, which on a machine with no hardware turns every
   // subscription into console noise nothing can filter.
   if (!isPrepared() || ID >= midiIn->getPortCount()) return source;
-#if YSE_LINUX
   const RtMidi::Api api = midiIn->getCurrentApi();
+  source.api = api;
+#if YSE_LINUX
   const std::set<std::string> before = connectionsOf(api, source.name, direction::IN);
 #endif
-  device.create(ID);
+  device.open(ID, api);
 #if YSE_LINUX
   if (device.isOpen()) {
     source.connection = addedConnection(api, source.name, direction::IN, before);
@@ -190,13 +191,14 @@ YSE::MIDI::inSource YSE::MIDI::deviceManager::openMidiInPort(YSE::midiIn& device
 bool YSE::MIDI::deviceManager::isMidiInPort(unsigned int ID, const inSource& source) {
   const std::scoped_lock lock(mutex_);
   if (listedMidiIn(ID) != source.name) return false;
+  if (source.name.empty()) return true;
+  // Listed now by another backend, under a name that happens to match.
+  if (source.api != midiIn->getCurrentApi()) return false;
 #if YSE_LINUX
-  if (!source.name.empty()) {
-    return connectionsOf(midiIn->getCurrentApi(), source.name, direction::IN)
-               .count(source.connection) != 0;
-  }
-#endif
+  return connectionsOf(source.api, source.name, direction::IN).count(source.connection) != 0;
+#else
   return true;
+#endif
 }
 
 RtMidiOut* YSE::MIDI::deviceManager::acquireMidiOutPort(unsigned int ID) {
@@ -206,10 +208,16 @@ RtMidiOut* YSE::MIDI::deviceManager::acquireMidiOutPort(unsigned int ID) {
     // soon as a port before it goes away (issue #1425). So an open port is
     // shared only while its index still carries the name it was opened under,
     // and only while it is still connected (issue #1429).
-    const std::string name = isPrepared() ? midiOut->getPortName(ID) : "";
+    const bool prepared = isPrepared();
+    const std::string name = prepared ? midiOut->getPortName(ID) : "";
+    // The listing backend, which the port is opened on too (issue #1445).
+    const RtMidi::Api api = prepared ? midiOut->getCurrentApi() : RtMidi::UNSPECIFIED;
     const auto [first, last] = midiOutPorts.equal_range(ID);
     for (auto it = first; it != last; ++it) {
-      if (name.empty() || it->second.name != name || !isConnected(it->second)) continue;
+      if (name.empty() || it->second.name != name || it->second.port->getCurrentApi() != api ||
+          !isConnected(it->second)) {
+        continue;
+      }
       // Possibly one released and still waiting for the sender to close it:
       // taking a reference keeps it open, and the close request it already made
       // no longer finds zero references when it comes due.
@@ -218,11 +226,10 @@ RtMidiOut* YSE::MIDI::deviceManager::acquireMidiOutPort(unsigned int ID) {
     }
 
     outPort entry;
-    entry.port = std::make_unique<RtMidiOut>();
+    entry.port = std::make_unique<RtMidiOut>(api);
     entry.references = 1;
     entry.name = name;
 #if YSE_LINUX
-    const RtMidi::Api api = entry.port->getCurrentApi();
     const std::set<std::string> before = connectionsOf(api, name, direction::OUT);
 #endif
     entry.port->openPort(ID);
@@ -246,11 +253,13 @@ bool YSE::MIDI::ApiHasVirtualPorts(RtMidi::Api api) {
 RtMidiOut* YSE::MIDI::deviceManager::acquireVirtualMidiOutPort(const std::string& name,
                                                                M_VIRTUAL_PORT& result) {
   result = VP_FAILED;
+  // On the backend this process lists (issue #1445), so it finds its own port.
+  const RtMidi::Api api = backend();
   std::unique_ptr<RtMidiOut> port;
   try {
     // The client takes the port's name too, so the port is listed as
     // "<name>:<name> ..." on ALSA rather than under RtMidi's default client.
-    port = std::make_unique<RtMidiOut>(RtMidi::UNSPECIFIED, name);
+    port = std::make_unique<RtMidiOut>(api, name);
   } catch (RtMidiError& error) {
     MIDI::GenerateMidiError(error);
     return nullptr;
@@ -343,36 +352,55 @@ unsigned int YSE::MIDI::deviceManager::midiOutPortReferences(RtMidiOut* port) {
 }
 
 bool YSE::MIDI::deviceManager::isPrepared() {
-  if (initialized) return true;
+  // The input list first: it is the one with a port on nearly every machine
+  // (ALSA's Midi Through), so the output list is seldom asked as well.
+  if (initialized && (midiIn->getPortCount() != 0 || midiOut->getPortCount() != 0)) return true;
+  return chooseBackend();
+}
 
-  try {
-    midiIn = std::make_unique<RtMidiIn>();
-  } catch (RtMidiError& error) {
-    GenerateMidiError(error);
-    RtMidiError::Type type = error.getType();
-
-    // return when this is more than a warning
-    if (type != RtMidiError::Type::WARNING && type != RtMidiError::Type::DEBUG_WARNING) {
-      midiIn.reset();
-      return false;
+bool YSE::MIDI::deviceManager::chooseBackend() {
+  const RtMidi::Api current = initialized ? midiIn->getCurrentApi() : RtMidi::UNSPECIFIED;
+  std::vector<RtMidi::Api> apis;
+  RtMidi::getCompiledApi(apis);
+  std::unique_ptr<RtMidiIn> in;
+  std::unique_ptr<RtMidiOut> out;
+  for (const RtMidi::Api api : apis) {
+    // Known to list nothing: building it again would only open another client.
+    if (api == current) continue;
+    std::unique_ptr<RtMidiIn> probeIn;
+    std::unique_ptr<RtMidiOut> probeOut;
+    // A backend that fails to come up ends the search, as it ends RtMidi's own:
+    // headless Linux has no ALSA sequencer, and there was never a JACK
+    // fallback for that.
+    try {
+      probeIn = std::make_unique<RtMidiIn>(api);
+      probeOut = std::make_unique<RtMidiOut>(api);
+    } catch (RtMidiError& error) {
+      GenerateMidiError(error);
+      const RtMidiError::Type type = error.getType();
+      if (type != RtMidiError::Type::WARNING && type != RtMidiError::Type::DEBUG_WARNING) {
+        return initialized;
+      }
+      continue;
     }
-  }
-
-  try {
-    midiOut = std::make_unique<RtMidiOut>();
-  } catch (RtMidiError& error) {
-    GenerateMidiError(error);
-    RtMidiError::Type type = error.getType();
-
-    // return when this is more than a warning
-    if (type != RtMidiError::Type::WARNING && type != RtMidiError::Type::DEBUG_WARNING) {
-      midiOut.reset();
-      return false;
+    const bool listed = probeIn->getPortCount() != 0 || probeOut->getPortCount() != 0;
+    if (listed || !initialized) {
+      in = std::move(probeIn);
+      out = std::move(probeOut);
     }
+    if (listed) break;
   }
+  if (in && out) {
+    midiIn = std::move(in);
+    midiOut = std::move(out);
+    initialized = true;
+  }
+  return initialized;
+}
 
-  initialized = true;
-  return true;
+RtMidi::Api YSE::MIDI::deviceManager::backend() {
+  const std::scoped_lock lock(mutex_);
+  return isPrepared() ? midiIn->getCurrentApi() : RtMidi::UNSPECIFIED;
 }
 
 #endif

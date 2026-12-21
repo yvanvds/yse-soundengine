@@ -35,7 +35,9 @@ namespace YSE {
        *
        *  Waits for the audio thread to finish the block it is playing from this
        *  file, if any. Once this returns, the file no longer uses any synth, so
-       *  they may be destroyed (issue #1440). Control-thread call. */
+       *  they may be destroyed (issue #1440). The notes the file was sounding
+       *  in them are released on the next block, as ``stop`` would (issue
+       *  #1442). Control-thread call. */
       ~file();
 
       /** @brief Load a standard MIDI file.
@@ -66,7 +68,9 @@ namespace YSE {
        *
        *  Waits for the audio thread to finish the block it is playing from this
        *  file, if any. Once this returns, the file no longer uses ``synth``, so
-       *  it may be destroyed (issue #1436). Control-thread call. */
+       *  it may be destroyed (issue #1436). The notes the file was sounding in
+       *  it are released on the next block, as ``stop`` would (issue #1442).
+       *  Control-thread call. */
       void disconnect(YSE::synth& synth);
 
     private:

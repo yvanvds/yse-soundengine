@@ -72,8 +72,10 @@ typedef struct YseSynth YseSynth;
 YSE_C_API YseMidiFile* yse_midi_file_create(void);
 /** Destroy the file and stop its playback. Waits for the audio thread to finish
    the block it is playing from this file, if any: once this returns, the file no
-   longer uses any connected synth, so they may be destroyed (issue #1440). This
-   is a control-thread call; do not call it from the audio thread. */
+   longer uses any connected synth, so they may be destroyed (issue #1440). The
+   notes the file was sounding in them are released on the next block, as
+   yse_midi_file_stop would (issue #1442). This is a control-thread call; do not
+   call it from the audio thread. */
 YSE_C_API void yse_midi_file_destroy(YseMidiFile* f);
 YSE_C_API YseStatus yse_midi_file_load(YseMidiFile* f, const char* filename);
 YSE_C_API void yse_midi_file_play(YseMidiFile* f);
@@ -96,8 +98,10 @@ YSE_C_API void yse_midi_file_connect_synth(YseMidiFile* f, YseSynth* synth);
 /** Stop routing this file's playback into `synth` (issue #372). Safe to call for
    a synth that was never connected. Waits for the audio thread to finish the
    block it is playing from this file, if any: once this returns, the file no
-   longer uses the synth, so it may be destroyed (issue #1436). This is a
-   control-thread call; do not call it from the audio thread. */
+   longer uses the synth, so it may be destroyed (issue #1436). The notes the
+   file was sounding in it are released on the next block, as yse_midi_file_stop
+   would (issue #1442). This is a control-thread call; do not call it from the
+   audio thread. */
 YSE_C_API void yse_midi_file_disconnect_synth(YseMidiFile* f, YseSynth* synth);
 
 /* ─── MIDI device output ──────────────────────────────────────────── */

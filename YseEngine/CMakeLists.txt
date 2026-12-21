@@ -623,6 +623,7 @@ set(YSE_SRCS
   synth/synthImplementation.cpp
   synth/synthInterface.cpp
   synth/synthManager.cpp
+  synth/synthReleaseQueue.cpp
   utils/fileFunctions.cpp
   utils/interpolators.cpp
   utils/vector.cpp

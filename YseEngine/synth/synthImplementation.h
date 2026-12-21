@@ -172,7 +172,8 @@ namespace YSE {
       /** Control thread: a player bound to this synth takes a reference
           (issue #1181). The impl is not freed while any player holds one, so
           a player can still flush its note-offs here after the synth
-          interface is gone. */
+          interface is gone. A releaseQueue entry takes the same reference
+          (issue #1442). */
       void retainPlayer() {
         playerRefs.fetch_add(1, std::memory_order_relaxed);
       }

@@ -81,8 +81,10 @@ YSE_C_API void yse_clip_set_loop_length(YseClip* c, double beats);
 YSE_C_API void yse_clip_connect_synth(YseClip* c, YseSynth* synth);
 /** Stop routing this clip's playback into `synth`. Waits for the audio thread to
    finish the block it is playing from this clip, if any: once this returns, the
-   clip no longer uses the synth, so it may be destroyed (issue #1439). This is a
-   control-thread call; do not call it from the audio thread. */
+   clip no longer uses the synth, so it may be destroyed (issue #1439). The
+   notes the clip was sounding in it are released on the next block, as
+   yse_clip_stop would (issue #1443). This is a control-thread call; do not
+   call it from the audio thread. */
 YSE_C_API void yse_clip_disconnect_synth(YseClip* c, YseSynth* synth);
 
 /** Route this clip's playback to an external MIDI output port (issue #350).
@@ -95,6 +97,9 @@ YSE_C_API void yse_clip_disconnect_synth(YseClip* c, YseSynth* synth);
    performs the send. On builds without MIDI device support these set
    last_error and no-op. */
 YSE_C_API void yse_clip_connect_midi_out(YseClip* c, YseMidiOut* m);
+/** Stop routing this clip's playback to `m`'s port. The notes the clip was
+   sounding on it get their note-offs on the next block (issue #1443), and the
+   clip holds the port open until they are queued. */
 YSE_C_API void yse_clip_disconnect_midi_out(YseClip* c, YseMidiOut* m);
 
 /** Start now, in step with the clock: event times count from the clock's

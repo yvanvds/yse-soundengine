@@ -29,8 +29,10 @@
 
 #include <doctest/doctest.h>
 #include <string>
+#include <variant>
 #include <vector>
 
+#include "internal/namedBus.h"
 #include "patcher/genericObjects/gTable.h"
 #include "patcher/inlet.h"
 #include "patcher/pEnums.h"
@@ -40,6 +42,7 @@
 #include "patcher/patcher.hpp"
 #include "patcher/patcherImplementation.h"
 #include "patcher/sinks.hpp"
+#include "support/null_device.hpp"
 
 using TestHelpers::MultiSink;
 using TestHelpers::Wire;
@@ -984,5 +987,77 @@ TEST_SUITE("patcher") {
     t->SetListData(0, "send curve 99");
     p.Calculate(YSE::T_DSP);
     CHECK_FALSE(sink.gotInt);
+  }
+
+  TEST_CASE("table: a send that comes back while one is going out drops (#1441)") {
+    // On the audio thread a `send` reaches its .r synchronously, so this .r can
+    // send through the same .table while the first send is still using its name.
+    REQUIRE(TestHelpers::engineInit());
+
+    struct LoopBack : TestHelpers::SinkBase {
+      YSE::pHandle* table = nullptr;
+      std::vector<int> got;
+      LoopBack() : SinkBase(false) {
+        inputs.emplace_back(this, true, 0);
+        inputs.back().RegisterInt([this](int v, int, YSE::THREAD) {
+          got.push_back(v);
+          // Only from inside the block: the .r also hears the bus.
+          if (table != nullptr) table->SetListData(0, "send y 1");
+        });
+      }
+      const char* Type() const override {
+        return "loopback";
+      }
+      void Calculate(YSE::THREAD) override {}
+      void SetMessage(const std::string&, float) override {}
+    };
+
+    // Two receivers, each looping back, so that whichever is found first the
+    // other still has to be matched against the first send's name.
+    LoopBack loops[2];
+    YSE::pHandle loopHandles[2] = {YSE::pHandle(&loops[0]), YSE::pHandle(&loops[1])};
+    YSE::PATCHER::patcherImplementation p{1, nullptr};
+    p.SetName("loop1441");
+    YSE::pHandle* t = p.CreateObject(YSE::OBJ::G_TABLE, "8");
+    YSE::pHandle* command = p.CreateObject(YSE::OBJ::G_RECEIVE, "command");
+    REQUIRE(t != nullptr);
+    REQUIRE(command != nullptr);
+    p.Connect(command, 0, t, 0);
+    for (int i = 0; i < 2; i++) {
+      YSE::pHandle* receiver = p.CreateObject(YSE::OBJ::G_RECEIVE, "x");
+      REQUIRE(receiver != nullptr);
+      p.Connect(receiver, 0, &loopHandles[i], 0);
+      loops[i].table = t;
+    }
+    t->SetListData(0, "set 0 10 20");
+
+    std::vector<int> onX;
+    std::vector<int> onY;
+    const auto record = [&p](const char* slot, std::vector<int>& into) {
+      return YSE::INTERNAL::Bus().subscribe(p.ScopedAddress(slot),
+                                            [&into](const YSE::INTERNAL::BusValue& v) {
+                                              if (const int* i = std::get_if<int>(&v))
+                                                into.push_back(*i);
+                                            });
+    };
+    const YSE::INTERNAL::SubHandle subX = record("x", onX);
+    const YSE::INTERNAL::SubHandle subY = record("y", onY);
+
+    REQUIRE(p.PassData(std::string("send x 0"), "command", YSE::T_GUI));
+    p.Calculate(YSE::T_DSP);
+    for (LoopBack& loop : loops) {
+      CHECK(loop.got == std::vector<int>{10});
+      loop.table = nullptr;
+    }
+    YSE::INTERNAL::Bus().drainPending();
+    CHECK(onX == std::vector<int>{10});
+    CHECK(onY.empty());
+
+    // Dropped, not stuck: the next send goes out.
+    t->SetListData(0, "send y 1");
+    CHECK(onY == std::vector<int>{20});
+
+    YSE::INTERNAL::Bus().unsubscribe(subX);
+    YSE::INTERNAL::Bus().unsubscribe(subY);
   }
 }
