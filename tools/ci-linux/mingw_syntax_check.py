@@ -44,8 +44,9 @@ Usage, from the repo root:
   python3 tools/ci-linux/mingw_syntax_check.py --jobs 10 --filter Tests/patcher
   python3 tools/ci-linux/mingw_syntax_check.py --sysroot /path/to/mingw/sysroot
 
-Exit status: 0 when every TU passes, 1 when a TU fails, 2 when the toolchain
-or the configure step is broken (a probe TU checks the toolchain first, so an
+Exit status: 0 when every TU passes, 1 when a TU fails, 2 when the setup is
+broken: the toolchain, the configure step, a missing host header or
+compile_commands.json (a probe TU checks the toolchain first, so an
 environment problem is reported as one and not as 600 failing TUs).
 """
 
@@ -95,6 +96,10 @@ int probe() { std::string s("x"); std::mutex m; return (int)s.size() + RELATIVE;
 """
 
 
+class SetupError(Exception):
+    """The environment is broken, not the code: main() turns it into exit 2."""
+
+
 def configure(build_dir: Path) -> None:
     cmd = [
         "cmake", "-S", str(REPO), "-B", str(build_dir),
@@ -105,11 +110,14 @@ def configure(build_dir: Path) -> None:
         "-DYSE_STATIC_RTMIDI=ON",
     ]
     print("+ " + shlex.join(cmd), flush=True)
-    result = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    try:
+        result = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    except OSError as e:  # no cmake on PATH
+        raise SetupError(f"cannot run cmake: {e}") from e
     if result.returncode != 0:
         print(result.stdout)
-        sys.exit("error: CMake configure failed (are portaudio19-dev, libsndfile1-dev "
-                 "and libasound2-dev installed, and can git reach GitHub?)")
+        raise SetupError("CMake configure failed (are portaudio19-dev, libsndfile1-dev "
+                         "and libasound2-dev installed, and can git reach GitHub?)")
 
 
 def stage_host_headers(dest: Path) -> None:
@@ -126,8 +134,8 @@ def stage_host_headers(dest: Path) -> None:
                 (dest / name).symlink_to(found)
                 break
         else:
-            sys.exit(f"error: {name} not found under {', '.join(map(str, HOST_INCLUDE_ROOTS))}; "
-                     "install the -dev package that ships it")
+            raise SetupError(f"{name} not found under {', '.join(map(str, HOST_INCLUDE_ROOTS))}; "
+                             "install the -dev package that ships it")
     # Windows looks headers up case-insensitively and system.cpp includes
     # <Windows.h>; mingw-w64 ships only windows.h. Searched after the mingw
     # headers, so this only answers the spelling the sysroot lacks.
@@ -173,7 +181,7 @@ def retarget(args: list[str], src: Path, own_dirs: list[Path], extra: list[str])
 def load_tus(build_dir: Path, pattern: str | None) -> list[tuple[Path, list[str]]]:
     db = build_dir / "compile_commands.json"
     if not db.is_file():
-        sys.exit(f"error: {db} missing after configure")
+        raise SetupError(f"{db} missing after configure")
     seen: dict[Path, list[str]] = {}
     for entry in json.loads(db.read_text()):
         src = Path(entry["directory"], entry["file"]).resolve()
@@ -193,6 +201,15 @@ def run(cmd: list[str], cwd: Path) -> tuple[int, str]:
 
 
 def main() -> int:
+    # sys.exit("message") would exit 1, the status of a failing TU (#1454).
+    try:
+        return check()
+    except SetupError as e:
+        print(f"error: {e}: this is a setup problem, not a code problem", file=sys.stderr)
+        return 2
+
+
+def check() -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("--build-dir", type=Path, default=REPO / "build-mingw-check",
                     help="CMake build dir for the Linux configure (default: build-mingw-check)")

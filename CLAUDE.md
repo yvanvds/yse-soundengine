@@ -139,7 +139,8 @@ Read by the global `/work-issues` skill and its per-issue workers.
   #1445's `<dlfcn.h>` passed every other gate, the Windows VM included
   (#1452). About 2 minutes at `CMAKE_BUILD_PARALLEL_LEVEL=10`, which also sets
   its `--jobs`. Exit 1 is a failing TU; 2 is a setup problem (no podman or
-  docker, the image build, the toolchain probe), not a code result.
+  docker, the image build, the toolchain probe, the CMake configure, a missing
+  host header or `compile_commands.json`), not a code result.
 - Windows gate, only where the local `win11-test` VM exists (see
   `~/claude-config/scripts/win11-vm/README.md`; elsewhere `windows.yml` on
   `dev` stays the backstop): `~/claude-config/scripts/win11-vm/msys2-run.sh
