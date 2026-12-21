@@ -21,6 +21,9 @@ name: Windows headers
 # Fedora's mingw64-gcc-c++ is posix-thread-model only, which fails
 # internal/thread.cpp for a reason that isn't a Windows bug (see the install
 # step); the rest of the result holds there.
+# `python yse.py mingw-check` runs it in tools/ci-linux/Dockerfile.mingw, this
+# job's Ubuntu release with the same packages, on any podman or docker host
+# (#1452).
 on:
   push:
     branches:
@@ -63,6 +66,9 @@ jobs:
         # portaudio.h also come from them. libasound2-dev is there because the
         # configure builds RtMidi with ALSA. It fetches RtMidi's pinned release,
         # whose RtMidi.h is the one Windows compiles against (#1418).
+        #
+        # tools/ci-linux/Dockerfile.mingw installs the same list for the local
+        # gate (#1452): keep the two in step.
         run: |
           grep -rlE 'packages\.microsoft\.com' /etc/apt/sources.list.d/ | xargs -r sudo rm -f
           sudo apt-get update -y

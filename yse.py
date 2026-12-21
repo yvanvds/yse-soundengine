@@ -893,6 +893,72 @@ def cmd_docs(args):
     print(f"\nDocs built cleanly: {docs_dir / 'build' / 'html' / 'index.html'}")
 
 
+# The mingw-w64 syntax check (#1389) and the image that runs it locally (#1452).
+MINGW_CHECK = ROOT / "tools" / "ci-linux" / "mingw_syntax_check.py"
+MINGW_DOCKERFILE = ROOT / "tools" / "ci-linux" / "Dockerfile.mingw"
+MINGW_IMAGE = "yse-ci-mingw"
+# A container configure gets its own build dir: a CMakeCache.txt written in
+# the container names the container's compiler and the /workspace mount.
+MINGW_CONTAINER_BUILD_DIR = "build-mingw-container"
+
+
+def cmd_mingw_check(args):
+    # The "Syntax-check as mingw-w64" job of windows-headers.yml. The Linux
+    # gates build only Linux sources and the Windows build only what CMake
+    # configures for Windows, so a source built only on Linux reaches this job
+    # unchecked: #1445's <dlfcn.h> did (#1452). Exit status is the script's:
+    # 0 every TU passes, 1 a TU fails, 2 a setup problem (here also: no
+    # container engine, or the image build failed).
+    jobs = args.jobs
+    if jobs is None:
+        # The cap a parallel lane sets for its builds (CLAUDE.md, ### Parallel).
+        level = os.environ.get("CMAKE_BUILD_PARALLEL_LEVEL", "")
+        jobs = int(level) if level.isdigit() and int(level) > 0 else (os.cpu_count() or 2)
+    check_args = ["--jobs", str(jobs)]
+    if args.filter:
+        check_args += ["--filter", args.filter]
+
+    if args.native:
+        cmd = [sys.executable, str(MINGW_CHECK), *check_args]
+        _print_cmd(cmd)
+        sys.exit(subprocess.run(cmd, cwd=str(ROOT)).returncode)
+
+    engine = shutil.which("podman") or shutil.which("docker")
+    if engine is None:
+        print("error: mingw-check runs in tools/ci-linux/Dockerfile.mingw and needs "
+              "podman or docker on PATH.")
+        print("  On Ubuntu with windows-headers.yml's packages installed, use --native.")
+        sys.exit(2)
+
+    build = [engine, "build", "-t", MINGW_IMAGE, "-f", str(MINGW_DOCKERFILE)]
+    if args.rebuild_image:
+        build += ["--pull", "--no-cache"]
+    # The Dockerfile copies nothing in, so the context is its own small directory
+    # rather than the repo with its multi-GB build dirs.
+    build.append(str(MINGW_DOCKERFILE.parent))
+    _print_cmd(build)
+    if subprocess.run(build).returncode != 0:
+        print("error: building the image failed: a setup problem, not a code problem.")
+        sys.exit(2)
+
+    # label=disable: an SELinux host (Fedora) refuses the bind mount otherwise,
+    # and the alternative, :z, relabels the whole checkout. Rootless podman
+    # maps the container's root to the caller, so build-mingw-container/ stays
+    # the caller's; docker runs as root unless told the caller's ids.
+    cmd = [engine, "run", "--rm", "--security-opt", "label=disable",
+           "-v", f"{ROOT}:/workspace", "-w", "/workspace"]
+    if Path(engine).stem == "docker" and hasattr(os, "getuid"):
+        cmd += ["--user", f"{os.getuid()}:{os.getgid()}", "-e", "HOME=/tmp"]
+    cmd += [MINGW_IMAGE, "python3", "tools/ci-linux/mingw_syntax_check.py",
+            "--build-dir", MINGW_CONTAINER_BUILD_DIR, *check_args]
+    _print_cmd(cmd)
+    rc = subprocess.run(cmd).returncode
+    if rc not in (0, 1, 2):
+        print(f"error: {Path(engine).stem} run exited {rc}: a setup problem, not a TU result.")
+        sys.exit(2)
+    sys.exit(rc)
+
+
 def cmd_format(args):
     clang_format = shutil.which("clang-format")
     if clang_format is None:
@@ -1850,6 +1916,7 @@ def build_parser():
   python yse.py format             run clang-format on YseEngine/ and Tests/
   python yse.py dump-patcher-meta  regenerate documentation/source/_data/patcher_objects.json
   python yse.py docs               Doxygen + Sphinx -W, the same docs build CI runs
+  python yse.py mingw-check        syntax-check every TU as mingw-w64 code, as CI does (in a container)
   python yse.py package          build a release archive in dist/ (used by CI)
   python yse.py package --platform linux    explicit target platform
   python yse.py package --platform android --android-libs <dir>   multi-ABI bundle from CI per-ABI artefacts
@@ -2096,6 +2163,48 @@ def build_parser():
         ),
     )
     p.set_defaults(func=cmd_docs)
+
+    # mingw-check
+    p = sub.add_parser(
+        "mingw-check",
+        help="Syntax-check every engine and test TU as mingw-w64 code, as CI does",
+        description=(
+            "Runs tools/ci-linux/mingw_syntax_check.py, the \"Syntax-check as "
+            "mingw-w64\" job of windows-headers.yml: a Linux configure's "
+            "compile_commands.json gives every YseEngine/ and Tests/ TU, and each "
+            "is compiled with clang++ --target=x86_64-w64-mingw32 -fsyntax-only "
+            "against Ubuntu's mingw-w64 headers.  It is the only check that "
+            "compiles a source built only on Linux as Windows code (#1452).\n\n"
+            "By default it runs in the tools/ci-linux/Dockerfile.mingw image "
+            "(podman, else docker), which carries the job's Ubuntu release and "
+            "packages; the image is built on first use and the configure goes to "
+            "build-mingw-container/.  --native runs the script on the host "
+            "instead, for Ubuntu with the job's packages installed.\n\n"
+            "Exit status: 0 every TU passes, 1 a TU fails, 2 a setup problem "
+            "(no container engine, the image build, the toolchain probe)."
+        ),
+    )
+    p.add_argument(
+        "--native", action="store_true",
+        help="Run on the host, not in the container (needs the packages "
+             "windows-headers.yml installs)",
+    )
+    p.add_argument(
+        "--filter", default=None,
+        help="Regex on the repo-relative path: check only matching TUs "
+             "(e.g. 'Tests/support')",
+    )
+    p.add_argument(
+        "--jobs", "-j", type=int, default=None,
+        help="TUs compiled at a time (default: CMAKE_BUILD_PARALLEL_LEVEL, else "
+             "the CPU count)",
+    )
+    p.add_argument(
+        "--rebuild-image", action="store_true",
+        help="Rebuild the image from a fresh base with current packages, as CI "
+             "installs them on every run",
+    )
+    p.set_defaults(func=cmd_mingw_check)
 
     # format
     p = sub.add_parser(
