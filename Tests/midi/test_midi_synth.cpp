@@ -410,6 +410,74 @@ TEST_SUITE("midisynth") {
     YSE::System().close();
   }
 
+  TEST_CASE("midisynth: a MIDI file releases a let-go synth only once no block plays into it "
+            "(#1449)") {
+    // A block that runs between disconnect()'s queue post and its slot store
+    // finds the synth in both places. Connecting it again before any block
+    // gives the audio thread the same view, deterministically. Such a block
+    // must leave the entry queued: the synth still hears the file, so a release
+    // now would come before events still to reach it (here it cuts the note the
+    // file is playing). The disconnect that follows must still end the note.
+    YSE::System().close();
+    if (!YSE::System().initOffline()) return;
+
+    YSE::SYNTH::sineVoice proto; // declared first: outlives the synth
+    proto.attack(0.005f).decay(0.001f).sustain(1.f).release(0.05f);
+    {
+      YSE::synth syn;
+      syn.create().addVoices(proto, 8);
+      syn.onNoteEvent(logNote);
+      {
+        YSE::sound snd;
+        snd.create(syn);
+        REQUIRE(bringReady(syn, 8));
+        snd.play();
+        g_noteLog.clear();
+
+        YSE::MIDI::file mf;
+        REQUIRE(mf.create(std::string(YSE_TEST_FIXTURES_DIR) + "/test_type0.mid"));
+        mf.connect(syn);
+        mf.play();
+        YSE::System().update(); // puts the file in the audio thread's list
+        for (int i = 0; i < 400 && g_noteLog.empty(); ++i)
+          YSE::System().renderOffline(1);
+        REQUIRE(g_noteLog.size() == 1); // the note-on: the note-off is half a second in
+
+        const auto peakOver = [](int blocks) {
+          float peak = 0.f;
+          for (int i = 0; i < blocks; ++i) {
+            YSE::System().update();
+            YSE::System().renderOffline(1);
+            peak = std::max(peak, YSE::ChannelMaster().getPeakLinearPost());
+          }
+          return peak;
+        };
+        // A tenth of a second: well past the release, short of the note-off.
+        const int tenth = static_cast<int>(YSE::SAMPLERATE / 10 / YSE::STANDARD_BUFFERSIZE);
+        REQUIRE(peakOver(tenth) > 0.01f);
+
+        mf.disconnect(syn); // queued for release...
+        mf.connect(syn); // ...but in its slot again before any block runs
+        // Only the tail of the window counts: a release would have ended the
+        // note by then.
+        peakOver(tenth);
+        CHECK(peakOver(4) > 0.01f);
+        CHECK(g_noteLog.size() == 1);
+
+        mf.disconnect(syn);
+        peakOver(tenth);
+        CHECK(peakOver(4) < 1e-4f);
+        CHECK(g_noteLog.size() == 1); // ended by the release, not the file's note-off
+
+        snd.stop();
+        YSE::System().renderOffline(8);
+      } // file, then sound destroyed (§9 order)
+      drain();
+    } // synth destroyed after its sound
+    drain();
+    YSE::System().close();
+  }
+
   // ─── C API surface: yse_midi_file_connect_synth / disconnect_synth (#372) ───
   //
   // Drives the SAME MIDI file -> synth route as the engine-level case above, but
