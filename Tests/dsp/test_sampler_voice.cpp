@@ -9,6 +9,7 @@
 //   - layered-region sum (all matching regions sound),
 //   - crossfade gain law (power vs gain curve),
 //   - round-robin 3-sample cycle order,
+//   - random layers: exactly one of a split, repeatable per engine seed (#1470),
 //   - hi-hat choke pair (fast + normal off_mode),
 //   - multi-layer end-of-life (longest layer governs SS_STOPPED),
 //   - clone() shares the immutable instrument (no PCM duplication),
@@ -32,6 +33,7 @@
 #include "headers/constants.hpp"
 #include "support/alloc_probe.hpp"
 #include "support/audio_helpers.hpp"
+#include "utils/misc.hpp"
 
 #ifndef YSE_TEST_FIXTURES_DIR
 #define YSE_TEST_FIXTURES_DIR "../../Tests/support/fixtures"
@@ -399,6 +401,70 @@ TEST_SUITE("dsp") {
       CHECK(v.layerRegion(0) == hit % 3);
       releaseToStop(v);
     }
+  }
+
+  // ─── random layers (issue #1470) ─────────────────────────────────────────
+
+  TEST_CASE("samplerVoice: a loaded lorand/hirand split plays exactly one region per note") {
+    samplerVoice proto;
+    REQUIRE(proto.loadSFZ(fixturesDir() + "/sfz_random.sfz"));
+    REQUIRE(proto.instrument()->model.regions.size() == 2);
+
+    // Play `notes` notes in turn on two clones and return the regions chosen.
+    auto play = [&](int notes) {
+      std::unique_ptr<dspVoice> a(proto.clone());
+      std::unique_ptr<dspVoice> b(proto.clone());
+      std::vector<int> chosen;
+      for (int i = 0; i < notes; ++i) {
+        auto& v = static_cast<samplerVoice&>(i % 2 == 0 ? *a : *b);
+        v.frequency(60.0f);
+        v.velocity(1.0f);
+        SOUND_STATUS intent = YSE::SS_WANTSTOPLAY;
+        v.process(intent);
+        REQUIRE(v.activeLayers() == 1); // never both, never none
+        chosen.push_back(v.layerRegion(0));
+        releaseToStop(v);
+      }
+      return chosen;
+    };
+
+    YSE::RandomSeed(1470);
+    const std::vector<int> first = play(200);
+    const auto low = std::count(first.begin(), first.end(), 0);
+    CHECK(low > 60); // both come up, about evenly
+    CHECK(low < 140);
+
+    // The two voices draw different sequences.
+    std::vector<int> onA, onB;
+    for (size_t i = 0; i < first.size(); ++i)
+      (i % 2 == 0 ? onA : onB).push_back(first[i]);
+    CHECK(onA != onB);
+
+    // The same engine seed repeats the run, another one does not.
+    YSE::RandomSeed(1470);
+    CHECK(play(200) == first);
+    YSE::RandomSeed(1471);
+    CHECK(play(200) != first);
+  }
+
+  TEST_CASE("samplerVoice: a new engine seed restarts a voice that already played") {
+    samplerVoice v;
+    REQUIRE(v.loadSFZ(fixturesDir() + "/sfz_random.sfz"));
+    auto play = [&] {
+      YSE::RandomSeed(7);
+      std::vector<int> chosen;
+      for (int i = 0; i < 64; ++i) {
+        v.frequency(60.0f);
+        v.velocity(1.0f);
+        SOUND_STATUS intent = YSE::SS_WANTSTOPLAY;
+        v.process(intent);
+        chosen.push_back(v.layerRegion(0));
+        releaseToStop(v);
+      }
+      return chosen;
+    };
+    const std::vector<int> first = play();
+    CHECK(play() == first);
   }
 
   // ─── hi-hat choke pair (fast + normal) ───────────────────────────────────

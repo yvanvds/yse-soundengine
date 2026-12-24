@@ -1018,8 +1018,8 @@ opens them again when it loads.
 
 Plays a sampled instrument described by an SFZ file: the regions it lists
 choose a sample by key and velocity, and play it pitched to the key, looped,
-in round robin, with crossfades, choke groups and an amplitude envelope, as
-the file says. Many notes sound at once, out of a left and a right outlet.
+in round robin or at random (``lorand`` / ``hirand``), with crossfades, choke
+groups and an amplitude envelope, as the file says. Many notes sound at once, out of a left and a right outlet.
 
 The arguments are ``filename voices volume base ref mid``, all optional. A
 first argument that is a number is the voice count, so ``[~sfizz 16]`` has

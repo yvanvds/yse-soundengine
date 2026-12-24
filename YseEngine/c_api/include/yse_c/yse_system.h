@@ -377,8 +377,9 @@ YSE_C_API void yse_system_set_occlusion_callback(YseSystem* sys, YseOcclusionCal
 YSE_C_API unsigned int yse_block_size(void);
 
 /** Engine random generator (issue #908) — the one behind the patcher's .random
-   object, granulator jitter, the LFO random shapes and the seed-0 stream of
-   the seedable patcher objects. These run inside the engine library, so they
+   object, granulator jitter, the LFO random shapes, the SFZ sampler's random
+   layers (lorand / hirand) and the seed-0 stream of the seedable patcher
+   objects. These run inside the engine library, so they
    seed the engine's own generator even when the host links it as a shared
    library (the C++ YSE::Randomize() inline would seed the host's copy).
 

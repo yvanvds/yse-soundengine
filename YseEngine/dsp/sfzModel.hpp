@@ -10,8 +10,8 @@
     free functions the sampler voice (#174) calls on the audio thread.
 
     Nothing in this file runs on the audio thread except resolveLayers(),
-    which is allocation-free and takes only integer field compares over the
-    immutable table.
+    which is allocation-free and takes only integer and float field compares
+    over the immutable table.
 
   ==============================================================================
 */
@@ -75,13 +75,15 @@ namespace YSE {
     /// Fully flattened, immutable region. All hierarchy (global/master/group)
     /// has been merged at parse time; the voice never walks a chain. Fields
     /// are the RT-ready shape from spec §13 — integer compares on the audio
-    /// thread, no strings, no allocation on read.
+    /// thread (plus two float compares for the random range), no strings, no
+    /// allocation on read.
     struct sfzRegion {
       // --- selection (integer compares on the audio thread) ---
       int lokey = 0, hikey = 127; ///< Key range, 0..127.
       int lovel = 1, hivel = 127; ///< Velocity range, 1..127.
       int pitchKeycenter = 60; ///< Note that plays the sample at recorded pitch.
       int seqPosition = 1, seqLength = 1; ///< Round-robin (1/1 = always).
+      float lorand = 0.0f, hirand = 1.0f; ///< Random range [lorand, hirand) (0/1 = always).
 
       // --- crossfades (NOTE_ON-time constant gains; 0 = unset) ---
       int xfinLokey = 0, xfinHikey = 0, xfoutLokey = 0, xfoutHikey = 0;
@@ -149,18 +151,21 @@ namespace YSE {
     // ---- Region resolution (audio-thread callable; allocation-free) ---------
 
     /// Whether a region matches a raw (note 0..127, velocity 1..127), ignoring
-    /// round-robin. Pure integer compares.
+    /// round-robin and the random range. Pure integer compares.
     bool regionMatches(const sfzRegion& r, int note, int velocity);
 
     /// Resolve the layer set that sounds for (note, velocity) on hit number
-    /// `hit` (the note's round-robin counter, 0-based). Writes up to
+    /// `hit` (the note's round-robin counter, 0-based) with the random number
+    /// `random` in [0, 1). The caller draws `random` once per note-on, so all
+    /// regions of the note test the same number: a region sounds only when
+    /// lorand <= random < hirand, and hirand = 1 also covers 1. Writes up to
     /// YSE_MAX_REGION_LAYERS region indices into `outIndices` (ascending file
     /// order) and returns the count (0..YSE_MAX_REGION_LAYERS). If more than
     /// the bound match, the set is truncated by the deterministic priority
     /// rule (spec §5): narrowest velocity range, then narrowest key range,
     /// then last-in-file. Allocation-free and O(regions) — safe on the audio
     /// thread over the immutable table.
-    int resolveLayers(const sfzInstrument& inst, int note, int velocity, int hit,
+    int resolveLayers(const sfzInstrument& inst, int note, int velocity, int hit, float random,
                       int outIndices[YSE_MAX_REGION_LAYERS]);
 
   } // namespace DSP

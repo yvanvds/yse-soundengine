@@ -119,11 +119,11 @@ without a new design pass:
   Only the *amplitude* EG (`ampeg_*`) is in v1
   ([§4](#the-opcode-subset-normative-table)). `fil_*`, `cutoff`,
   `lfoN_*`, `pitcheg_*`, `fileg_*`, effect sends → out.
-- **No key/CC switching, no CC crossfades, no random layers.** `sw_*`,
-  `on_locc*`, `locc`/`hicc`, `xfin_locc*`, `lorand`/`hirand` → out, each
+- **No key/CC switching, no CC crossfades.** `sw_*`,
+  `on_locc*`, `locc`/`hicc`, `xfin_locc*` → out, each
   with rationale in [§4](#the-opcode-subset-normative-table). (Round-robin,
   choke groups, and velocity/key crossfades are **IN** — see the
-  amendment note above.)
+  amendment note above — and so are random layers, since #1470.)
 - **Nothing sampler-specific about 3D positioning.** The sampler voice is
   an ordinary `dspVoice`; it inherits whatever spatialization the synth
   core provides — including the per-voice pan/distance of the per-note
@@ -251,7 +251,7 @@ OUT by default.
 | `pitch_keycenter` | **IN** | `60` | The note at which the sample plays at its recorded pitch. |
 | `lovel` | **IN** | `1` | Low end of the velocity range (SFZ uses 1..127). |
 | `hivel` | **IN** | `127` | High end of the velocity range. Together these give velocity layers. |
-| `lorand` / `hirand` | **OUT** | — | Random region gating. Deferred: round-robin ([below](#groups--choke)) covers the deterministic-alternation use case; random selection needs an RNG draw wired into region matching and is the natural next step after it. |
+| `lorand` / `hirand` | **IN** | `0` / `1` | **Random layers.** One random number per note picks among alternative regions ([below](#groups--choke)). |
 | `lochan` / `hichan` | **OUT** | — | Channel filtering is done by the synth-core voice *group* (`addVoices` channel arg), not per region. Rationale: avoids two competing channel filters. |
 | `lobend`/`hibend`, `locc`/`hicc`, `sw_*` | **OUT** | — | Bend/CC/key-switch region gating are v2-flavoured expression features; out for v1. |
 
@@ -336,6 +336,17 @@ only when `(seqCounter[note] % L) + 1 == seq_position`. The per-key
 counter is the normative YSE rule (players differ on counter scope; the
 golden tests encode this rule).
 
+**Random layers (`lorand`/`hirand`) — IN (#1470).** Every NOTE_ON draws one
+number `r` in `[0, 1)`, shared by all regions of that note. A region
+matches only when `lorand <= r < hirand`; a region with `hirand=1` also
+covers the top. Regions that split the range are therefore alternatives:
+exactly one sounds. The filter combines with round-robin and the
+key/velocity ranges, and the per-key round-robin counter advances whatever
+number is drawn. The generator belongs to the voice, so render threads
+share no state. It takes its starting point from the engine generator at
+the voice's first note, and again after `YSE::RandomSeed()` /
+`YSE::Randomize()`, so a seeded run repeats.
+
 **Choke groups (`group`/`off_by`/`off_mode`) — IN.** "Playing a region in
 group N silences sounding regions whose `off_by = N`" (the classic hi-hat
 open/closed choke). The primitive this needs already exists: the
@@ -389,7 +400,10 @@ Selection order of operations:
 2. **Round-robin filter**: drop matching regions whose
    `seq_position`/`seq_length` does not select this hit
    ([§4](#the-opcode-subset-normative-table)).
-3. **All survivors sound**, as layers of the one allocated voice — SFZ
+3. **Random filter**: drop regions whose `lorand`/`hirand` range does not
+   hold this note's random number
+   ([§4](#the-opcode-subset-normative-table)).
+4. **All survivors sound**, as layers of the one allocated voice — SFZ
    v1 semantics — up to the `YSE_MAX_REGION_LAYERS = 4` bound
    ([§2](#how-this-builds-on-the-synth-core)).
 
@@ -714,6 +728,7 @@ struct sfzRegion {
   int   lovel, hivel;          // 1..127
   int   pitchKeycenter;        // 0..127
   int   seqPosition, seqLength;// round-robin (1/1 = always)
+  float lorand, hirand;        // random range (0/1 = always)
   // crossfades (NOTE_ON-time constant gains; 0 = unset)
   int   xfinLokey, xfinHikey, xfoutLokey, xfoutHikey;
   int   xfinLovel, xfinHivel, xfoutLovel, xfoutHivel;
@@ -746,7 +761,7 @@ struct sfzInstrument {
 ```
 
 - **Layer-set resolution per note**: NOTE_ON scans `regions`
-  ([§5](#region-selection)) — match, round-robin filter, truncate to the
+  ([§5](#region-selection)) — match, round-robin and random filters, truncate to the
   4-layer bound — and records the winning `sfzRegion*`s (or copies of
   their scalar fields) into the voice's fixed layer array, computes each
   layer's NOTE_ON-time gains (`amp_veltrack`, `xf*`), arms each layer's
@@ -780,7 +795,7 @@ velocity V" is *testable* against a reference. The strategy
    layered zones; `key=` shorthand; `<master>` inheritance;
    `default_path`; round-robin cycles; choke pairs; crossfaded velocity
    layers; a >4-layer cell; missing sample; unknown opcodes) each paired
-   with a table of `(note, velocity, hit#) → expected region index
+   with a table of `(note, velocity, hit#, random) → expected region index
    set`. The parser resolves each and the test asserts the mapping.
    These are deterministic and need no audio device.
 2. **Cross-check against sfizz.** Expected tables are generated by
@@ -828,7 +843,6 @@ Consolidated for quick reference (each justified in
 - SFZ v2 / ARIA opcodes and headers (`<curve>`, `<effect>`, embedded
   `<sample>`, scripting). (`<master>` is the one ARIA element pulled IN —
   [§3](#file-model-headers-and-inheritance).)
-- Random layers (`lorand`/`hirand`).
 - CC crossfades (`xfin_locc*`/`xfout_locc*`, `xf_cccurve`).
 - Filters (`cutoff`, `fil_*`), LFOs (`lfoN_*`), filter/pitch EGs
   (`fileg_*`, `pitcheg_*`), effect sends.
@@ -844,10 +858,9 @@ Consolidated for quick reference (each justified in
 - A cross-instrument shared sample-buffer cache
   ([§10](#buffer-sharing-and-the-engine-loaders)).
 
-Random layers (`lorand`/`hirand`) and CC-gated regions are the most
-likely next enhancements now that round-robin, choke, and crossfades are
-in; both slot into the [§5](#region-selection) selection pipeline without
-structural change.
+CC-gated regions are the most likely next enhancement now that
+round-robin, random layers, choke, and crossfades are in; they slot into
+the [§5](#region-selection) selection pipeline without structural change.
 
 ---
 

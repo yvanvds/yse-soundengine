@@ -246,7 +246,7 @@ namespace YSE {
             "xf_velcurve",  "xf_keycurve",     "ampeg_delay",   "ampeg_attack",
             "ampeg_hold",   "ampeg_decay",     "ampeg_sustain", "ampeg_release",
             "group",        "polyphony_group", "off_by",        "off_mode",
-            "seq_position", "seq_length",
+            "seq_position", "seq_length",      "lorand",        "hirand",
         };
         for (const char* k : known) {
           if (op == k) return true;
@@ -537,6 +537,16 @@ namespace YSE {
               r.seqLength = i;
             else
               warnBad();
+          } else if (op == "lorand") {
+            if (parseFloatValue(value, f))
+              r.lorand = f;
+            else
+              warnBad();
+          } else if (op == "hirand") {
+            if (parseFloatValue(value, f))
+              r.hirand = f;
+            else
+              warnBad();
           }
           // sample / default_path handled by the caller; unknown handled at
           // tokenise time.
@@ -715,6 +725,35 @@ namespace YSE {
         closeRegion();
       }
 
+      // Round-robin filter: a region sounds only on its slot of the cycle.
+      bool sequenceMatches(const sfzRegion& r, int hit) {
+        const int L = r.seqLength > 0 ? r.seqLength : 1;
+        return (hit % L) == (r.seqPosition - 1);
+      }
+
+      // Random filter: half-open, so regions that split the range never sound
+      // together; a range that ends at 1 also covers the top.
+      bool randomMatches(const sfzRegion& r, float random) {
+        return random >= r.lorand && (random < r.hirand || r.hirand >= 1.0f);
+      }
+
+      // The most regions of `matched` that sound together on round-robin hit
+      // `hit`, over every random number. Ranges are closed at the bottom, so
+      // the count peaks at the start of one of them.
+      int maxSimultaneous(const std::vector<const sfzRegion*>& matched, int hit) {
+        int most = 0;
+        for (const sfzRegion* start : matched) {
+          const float random = std::max(0.0f, start->lorand);
+          if (random >= 1.0f) continue; // never drawn
+          const auto sounding =
+              std::count_if(matched.begin(), matched.end(), [&](const sfzRegion* r) {
+                return sequenceMatches(*r, hit) && randomMatches(*r, random);
+              });
+          most = std::max(most, static_cast<int>(sounding));
+        }
+        return most;
+      }
+
       // Parse-time overflow warning (spec §5): flag when any (note, velocity)
       // cell can exceed the layer bound on some round-robin hit. Offline scan;
       // allocation is fine here (never the audio thread).
@@ -730,9 +769,9 @@ namespace YSE {
             }
             if (matched.size() <= static_cast<size_t>(YSE_MAX_REGION_LAYERS)) continue;
 
-            // Round-robin variants are alternatives, not simultaneous. Walk one
-            // full counter cycle (lcm of seq lengths, capped) and take the max
-            // simultaneous count.
+            // Round-robin and random variants are alternatives, not
+            // simultaneous. Walk one full counter cycle (lcm of seq lengths,
+            // capped) and take the max simultaneous count.
             long cycle = 1;
             for (const sfzRegion* r : matched) {
               long L = r->seqLength > 0 ? r->seqLength : 1;
@@ -743,12 +782,8 @@ namespace YSE {
               }
             }
             for (long hit = 0; hit < cycle && !inst.layerOverflowWarning; ++hit) {
-              int simultaneous = 0;
-              for (const sfzRegion* r : matched) {
-                long L = r->seqLength > 0 ? r->seqLength : 1;
-                if ((hit % L) == (r->seqPosition - 1)) ++simultaneous;
-              }
-              if (simultaneous > YSE_MAX_REGION_LAYERS) inst.layerOverflowWarning = true;
+              if (maxSimultaneous(matched, static_cast<int>(hit)) > YSE_MAX_REGION_LAYERS)
+                inst.layerOverflowWarning = true;
             }
           }
         }
@@ -825,7 +860,7 @@ namespace YSE {
       }
     } // namespace
 
-    int resolveLayers(const sfzInstrument& inst, int note, int velocity, int hit,
+    int resolveLayers(const sfzInstrument& inst, int note, int velocity, int hit, float random,
                       int outIndices[YSE_MAX_REGION_LAYERS]) {
       // Fixed-size priority buffer kept sorted best-first; no allocation.
       int best[YSE_MAX_REGION_LAYERS];
@@ -835,9 +870,7 @@ namespace YSE {
       for (int i = 0; i < n; ++i) {
         const sfzRegion& r = inst.regions[i];
         if (!regionMatches(r, note, velocity)) continue;
-        // Round-robin filter: region sounds only on its slot of the cycle.
-        int L = r.seqLength > 0 ? r.seqLength : 1;
-        if ((hit % L) != (r.seqPosition - 1)) continue;
+        if (!sequenceMatches(r, hit) || !randomMatches(r, random)) continue;
 
         if (count < YSE_MAX_REGION_LAYERS) {
           // insert keeping best[] sorted by descending priority

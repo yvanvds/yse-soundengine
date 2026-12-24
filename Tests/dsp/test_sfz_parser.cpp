@@ -35,9 +35,10 @@ namespace {
   }
 
   // Resolve a layer set and return it as a sorted vector of region indices.
-  std::vector<int> layers(const sfzInstrument& inst, int note, int vel, int hit = 0) {
+  std::vector<int> layers(const sfzInstrument& inst, int note, int vel, int hit = 0,
+                          float random = 0.0f) {
     int out[YSE_MAX_REGION_LAYERS];
-    int n = resolveLayers(inst, note, vel, hit, out);
+    int n = resolveLayers(inst, note, vel, hit, random, out);
     return std::vector<int>(out, out + n);
   }
 
@@ -179,6 +180,62 @@ TEST_SUITE("dsp") {
     CHECK(layers(inst, 61, 64) == std::vector<int>{0, 1}); // outside region 2
   }
 
+  // ─── random layers (issue #1470) ──────────────────────────────────────────
+
+  TEST_CASE("sfz: lorand/hirand select one region by the note's random number") {
+    sfzInstrument inst = parseSFZ("<group> lorand=0.0 hirand=0.5\n<region> sample=*silence\n"
+                                  "<group> lorand=0.5 hirand=1.0\n<region> sample=*silence\n",
+                                  "");
+    REQUIRE(inst.regions.size() == 2);
+    CHECK(inst.regions[0].hirand == doctest::Approx(0.5f));
+    CHECK(inst.regions[1].lorand == doctest::Approx(0.5f));
+
+    CHECK(layers(inst, 60, 64, 0, 0.0f) == std::vector<int>{0});
+    CHECK(layers(inst, 60, 64, 0, 0.4999f) == std::vector<int>{0});
+    CHECK(layers(inst, 60, 64, 0, 0.5f) == std::vector<int>{1}); // half-open
+    CHECK(layers(inst, 60, 64, 0, 0.9999f) == std::vector<int>{1});
+    CHECK(layers(inst, 60, 64, 0, 1.0f) == std::vector<int>{1}); // hirand=1 covers the top
+  }
+
+  TEST_CASE("sfz: random range defaults to always and survives malformed values") {
+    sfzInstrument inst = parseSFZ("<region> sample=*silence\n"
+                                  "<region> sample=*silence lorand=x hirand=y\n",
+                                  "");
+    REQUIRE(inst.regions.size() == 2);
+    CHECK(layers(inst, 60, 64, 0, 0.0f) == std::vector<int>{0, 1});
+    CHECK(layers(inst, 60, 64, 0, 0.9999f) == std::vector<int>{0, 1});
+  }
+
+  TEST_CASE("sfz: random range combines with round-robin, key and velocity") {
+    sfzInstrument inst =
+        parseSFZ("<group> seq_length=2 seq_position=1 hikey=60\n"
+                 "<region> sample=*silence hirand=0.5\n<region> sample=*silence lorand=0.5\n"
+                 "<group> seq_length=2 seq_position=2 lovel=64\n"
+                 "<region> sample=*silence hirand=0.5\n<region> sample=*silence lorand=0.5\n",
+                 "");
+    REQUIRE(inst.regions.size() == 4);
+    CHECK(layers(inst, 60, 64, 0, 0.2f) == std::vector<int>{0});
+    CHECK(layers(inst, 60, 64, 0, 0.7f) == std::vector<int>{1});
+    CHECK(layers(inst, 60, 64, 1, 0.2f) == std::vector<int>{2});
+    CHECK(layers(inst, 60, 64, 1, 0.7f) == std::vector<int>{3});
+    CHECK(layers(inst, 61, 64, 0, 0.2f).empty()); // key outside
+    CHECK(layers(inst, 60, 63, 1, 0.2f).empty()); // velocity outside
+  }
+
+  TEST_CASE("sfz: random alternatives do not count as simultaneous layers") {
+    std::string split;
+    for (int i = 0; i < 5; ++i)
+      split += "<region> sample=*silence lorand=0." + std::to_string(2 * i) +
+               " hirand=" + (i == 4 ? "1" : "0." + std::to_string(2 * i + 2)) + "\n";
+    CHECK_FALSE(parseSFZ(split, "").layerOverflowWarning);
+
+    // Five ranges that all hold 0.4 .. 0.5 do sound together.
+    std::string overlap;
+    for (int i = 0; i < 5; ++i)
+      overlap += "<region> sample=*silence lorand=0." + std::to_string(i) + " hirand=0.5\n";
+    CHECK(parseSFZ(overlap, "").layerOverflowWarning);
+  }
+
   // ─── >4-layer cell: truncation + parse warning ────────────────────────────
 
   TEST_CASE("sfz: over-bound cell truncates by priority and warns at parse time") {
@@ -252,7 +309,7 @@ TEST_SUITE("dsp") {
     CHECK(layers(inst, 60, 64, 0).size() >= 1);
     int out[YSE_MAX_REGION_LAYERS];
     // velocity 0 is below every region's lovel (1) -> no match
-    CHECK(resolveLayers(inst, 60, 0, 0, out) == 0);
+    CHECK(resolveLayers(inst, 60, 0, 0, 0.0f, out) == 0);
   }
 
   // ─── note-name parsing edge cases via a synthetic instrument ──────────────

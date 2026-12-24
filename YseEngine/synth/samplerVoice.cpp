@@ -14,6 +14,7 @@
 #include <cmath>
 
 #include "../headers/constants.hpp"
+#include "../utils/misc.hpp"
 
 namespace YSE {
   namespace SYNTH {
@@ -363,6 +364,20 @@ namespace YSE {
       L.offByBaseline = inst->chokeGen(r.offBy);
     }
 
+    Flt samplerVoice::drawRandom() {
+      // The state is this voice's own, so voices that share the instrument on
+      // different render threads share nothing here. The engine generator is
+      // thread-local; it only picks the starting point, once per engine seed.
+      const UInt epoch = RANDOM::SeedEpoch.load(std::memory_order_relaxed);
+      if (!randomSeeded_ || epoch != randomEpoch_) {
+        randomState_ = RANDOM::Next();
+        randomEpoch_ = epoch;
+        randomSeeded_ = true;
+      }
+      randomState_ += 0x9E3779B97F4A7C15ULL; // SplitMix64
+      return static_cast<Flt>(RANDOM::Mix(randomState_) >> 40) * (1.0f / 16777216.0f);
+    }
+
     void samplerVoice::startNote() {
       // Reset every layer to rest first, so a dropped note leaves no stale state.
       for (auto& L : layers) {
@@ -392,7 +407,7 @@ namespace YSE {
       lastHit_ = hit;
 
       int idx[DSP::YSE_MAX_REGION_LAYERS];
-      const int count = DSP::resolveLayers(inst->model, n, vel, hit, idx);
+      const int count = DSP::resolveLayers(inst->model, n, vel, hit, drawRandom(), idx);
       if (count == 0) return; // no region matched -> voice drops cleanly (§5)
 
       for (int k = 0; k < count; ++k) {

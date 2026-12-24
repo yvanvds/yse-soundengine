@@ -34,7 +34,9 @@ decodes every referenced sample into memory off the audio thread; it returns
    :lines: 40-52
 
 From here it is an ordinary synth: ``noteOn`` plays a mapped region,
-pitch-shifting and layering as the SFZ describes.
+pitch-shifting and layering as the SFZ describes. Regions can also be
+alternatives for the same key: ``seq_position`` / ``seq_length`` play them in
+turn, and ``lorand`` / ``hirand`` pick one at random for each note.
 
 The sustain pedal
 -----------------

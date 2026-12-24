@@ -351,6 +351,7 @@ namespace YSE {
       enum Phase { IDLE, PLAYING, RELEASING };
 
       void startNote(); // resolve layers + arm state at the NOTE_ON edge
+      Flt drawRandom(); // this note's number in [0, 1) for lorand / hirand
       void releaseNote(); // enter release on the held layers (note-off)
       void armLayer(Layer& L, int regionIndex, int note, int velocity);
       bool
@@ -365,6 +366,13 @@ namespace YSE {
       aInt note_{60};
       aFlt tune_{0.f};
       int lastHit_ = 0;
+
+      // Random layers: this voice's own generator, seeded from the engine's at
+      // the first NOTE_ON and again after YSE::RandomSeed() / Randomize(). A
+      // clone does not copy it, so voices draw independent sequences.
+      U64 randomState_ = 0;
+      UInt randomEpoch_ = 0;
+      bool randomSeeded_ = false;
 
       // Fast-choke declick: a short linear fade to silence then settle STOPPED,
       // the voice-side equivalent of the engine steal-fade for off_mode=fast.
