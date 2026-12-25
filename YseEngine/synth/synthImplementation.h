@@ -248,6 +248,14 @@ namespace YSE {
         int pendChannel = 0;
         Flt pendVelocity = 0.f;
         uint64_t pendAge = 0;
+        // Where it starts and with what pressure: messages can address it before
+        // the fade completes (#1500).
+        Pos pendPosition{0.f};
+        Flt pendAftertouch = 0.f;
+        // Whether that note waits here.
+        bool isWaiting(int onChannel, int onNote) const {
+          return stealing && pendChannel == onChannel && pendNote == onNote;
+        }
         // The note the keyboard and the pedals act on: the one that waits for a
         // steal fade, else the one sounding here.
         int keyNote() const {

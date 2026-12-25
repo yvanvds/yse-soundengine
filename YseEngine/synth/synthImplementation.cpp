@@ -470,16 +470,18 @@ namespace YSE {
               slot.age = slot.pendAge;
               slot.releaseNotified = false;
               armVoice(*v, slot.pendChannel, slot.pendNote, slot.pendVelocity);
+              v->_aftertouch.store(slot.pendAftertouch, std::memory_order_relaxed);
               v->keyDown(slot.keyDown); // it can have come up during the fade
               if (slot.slurAfterStart) v->slurAway(legato.crossfade);
               slot.slurAfterStart = false;
               // Re-seed the position: the handler fully re-inits for the new note
-              // (§11), else fall back to the aggregate. buildContext now reads the
-              // new note's freq/velocity set just above.
+              // (§11), else it starts where notePosition() put it during the fade,
+              // by default the aggregate origin. buildContext now reads the new
+              // note's freq/velocity/pressure set just above.
               if (handler != nullptr) {
                 slot.position = handler->noteOn(buildContext(g, i));
               } else {
-                slot.position = Pos(0.f);
+                slot.position = slot.pendPosition;
               }
               // The panner's smoothing ramp starts from the faded-to-zero gain,
               // so the new note fades up from silence at its own direction — no
@@ -589,7 +591,9 @@ namespace YSE {
       // case (the main thread owning the trajectory). §9.
       for (auto& g : groups) {
         for (auto& slot : g.slots) {
-          if (slot.channel == channel && slot.note == note && slot.intent != SS_STOPPED) {
+          if (slot.isWaiting(channel, note)) {
+            slot.pendPosition = pos; // not the old note's, also when that is the same key
+          } else if (slot.channel == channel && slot.note == note && slot.intent != SS_STOPPED) {
             slot.position = pos;
           }
         }
@@ -889,6 +893,11 @@ namespace YSE {
       for (auto& g : groups) {
         for (size_t i = 0; i < g.slots.size(); ++i) {
           voiceSlot& s = g.slots[i];
+          if (note != -1 && s.isWaiting(channel, note)) {
+            s.pendAftertouch = value; // not the old note's, also when that is the same key
+            continue;
+          }
+          if (note == -1 && s.stealing && s.pendChannel == channel) s.pendAftertouch = value;
           if (s.channel != channel || s.intent == SS_STOPPED) continue;
           if (note == -1 || s.note == note) {
             g.voices[i]->_aftertouch.store(value, std::memory_order_relaxed);
@@ -1013,6 +1022,8 @@ namespace YSE {
       s.pendChannel = channel;
       s.pendVelocity = velocity;
       s.pendAge = ++ageCounter;
+      s.pendPosition = Pos(0.f);
+      s.pendAftertouch = channelFor(channel).aftertouch;
       // The key state is the new note's from here on, so that a note-off or a
       // pedal during the fade reaches it (#1488).
       s.keyDown = note >= 0;

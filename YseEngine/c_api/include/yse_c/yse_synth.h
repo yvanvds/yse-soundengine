@@ -405,7 +405,8 @@ YSE_C_API void yse_synth_handler_param(YseSynth* h, int index, float value);
 /** Imperatively place the voice(s) sounding `note_number` on `channel` at
    (x, y, z) — app-driven trajectories (mirrors YSE::synth::notePosition). A
    bounded, allocation-free message. When a handler is attached it re-steers the
-   voice next block, so this is primarily for the no-handler case. */
+   voice next block, so this is primarily for the no-handler case. Right after
+   yse_synth_note_on() it sets where the note starts. */
 YSE_C_API void yse_synth_note_position(YseSynth* h, int channel, int note_number, float x, float y,
                                        float z);
 

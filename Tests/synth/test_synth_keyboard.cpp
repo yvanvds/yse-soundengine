@@ -89,6 +89,17 @@ namespace {
     return m;
   }
 
+  messageObject positionMsg(int channel, int note, const YSE::Pos& pos) {
+    messageObject m;
+    m.ID = YSE::SYNTH::NOTE_POSITION;
+    m.notePosition.channel = channel;
+    m.notePosition.note = note;
+    m.notePosition.x = pos.x;
+    m.notePosition.y = pos.y;
+    m.notePosition.z = pos.z;
+    return m;
+  }
+
   messageObject sustainMsg(int channel, bool down) {
     messageObject m;
     m.ID = YSE::SYNTH::SUSTAIN;
@@ -1459,6 +1470,124 @@ TEST_SUITE("synth") {
       CHECK(level() == doctest::Approx(0.4f).epsilon(1e-3));
       CHECK(impl.getVoicePosition(2, 62).x == doctest::Approx(0.4f));
     }
+  }
+
+  // ─── a waiting note gets its position and pressure (#1500) ────────────────
+
+  TEST_CASE("synth keyboard: position and pressure reach a note that waits for a steal fade") {
+    implementationObject impl(nullptr);
+    probeVoice proto(ProbeInput::Aftertouch);
+    onsetPressureHandler handler;
+    impl.addVoiceGroup(&proto, 1, 0, 0, 127);
+    bool steered = false;
+    SUBCASE("without a handler") {}
+    SUBCASE("with a handler") {
+      steered = true;
+      impl.setPositionHandler(&handler);
+    }
+    CAPTURE(steered);
+    impl.setup();
+    auto pressure = [&] {
+      float sum = 0.f;
+      for (YSE::DSP::buffer& out : impl.getOutputSource().samples) {
+        const float x = out.getPtr()[out.getLength() - 1];
+        sum += x * x;
+      }
+      return std::sqrt(sum);
+    };
+    const int blockLen = static_cast<int>(YSE::STANDARD_BUFFERSIZE);
+    const int fade = (static_cast<int>(YSE::SAMPLERATE * 0.005f) + blockLen - 1) / blockLen;
+    REQUIRE(fade > 1);
+    const YSE::Pos oldPos(-1.f, 0.f, 0.f);
+    const YSE::Pos newPos(3.f, 1.f, -2.f);
+
+    impl.sendMessage(noteOnMsg(1, 60, 1.f));
+    render(impl, 1);
+    if (!steered) {
+      impl.sendMessage(positionMsg(1, 60, oldPos));
+      render(impl, 1);
+      REQUIRE(impl.getVoicePosition(1, 60) == oldPos);
+    }
+
+    // A handler places the note itself, from the pressure it starts with.
+    SUBCASE("in the block of the note-on") {
+      impl.sendMessage(noteOnMsg(1, 72, 1.f));
+      impl.sendMessage(positionMsg(1, 72, newPos));
+      impl.sendMessage(aftertouchMsg(1, 72, 0.5f));
+      render(impl, fade);
+      CHECK(impl.getVoicePosition(1, 72) == (steered ? YSE::Pos(0.5f, 0.f, 0.f) : newPos));
+    }
+    SUBCASE("later in the fade, the stolen note at its end already") {
+      impl.sendMessage(noteOffMsg(1, 60));
+      impl.sendMessage(noteOnMsg(1, 72, 1.f));
+      render(impl, 1);
+      impl.sendMessage(positionMsg(1, 72, newPos));
+      impl.sendMessage(aftertouchMsg(1, 72, 0.5f));
+      render(impl, fade - 1);
+      CHECK(impl.getVoicePosition(1, 72) == (steered ? YSE::Pos(0.5f, 0.f, 0.f) : newPos));
+    }
+    SUBCASE("the same key again: the stolen note stays where it is") {
+      impl.sendMessage(noteOnMsg(1, 60, 1.f));
+      impl.sendMessage(positionMsg(1, 60, newPos));
+      impl.sendMessage(aftertouchMsg(1, 60, 0.5f));
+      render(impl, 1);
+      if (!steered) CHECK(impl.getVoicePosition(1, 60) == oldPos);
+      CHECK(pressure() == 0.f);
+      render(impl, fade - 1);
+      CHECK(impl.getVoicePosition(1, 60) == (steered ? YSE::Pos(0.5f, 0.f, 0.f) : newPos));
+    }
+    SUBCASE("what the stolen note gets is not for the waiting one") {
+      impl.sendMessage(noteOnMsg(1, 72, 1.f));
+      impl.sendMessage(positionMsg(1, 60, newPos));
+      impl.sendMessage(aftertouchMsg(1, 60, 0.5f));
+      impl.sendMessage(positionMsg(2, 72, newPos)); // another channel
+      impl.sendMessage(aftertouchMsg(2, 72, 0.5f));
+      render(impl, 1);
+      if (!steered) CHECK(impl.getVoicePosition(1, 60) == newPos);
+      render(impl, fade);
+      CHECK(impl.getVoicePosition(1, 72) == YSE::Pos(0.f));
+      CHECK(pressure() == 0.f);
+    }
+    SUBCASE("a later note does not start with them") {
+      impl.sendMessage(noteOnMsg(1, 72, 1.f));
+      impl.sendMessage(positionMsg(1, 72, newPos));
+      impl.sendMessage(aftertouchMsg(1, 72, 0.5f));
+      render(impl, fade + 1);
+      impl.sendMessage(noteOnMsg(1, 74, 1.f));
+      render(impl, fade + 1);
+      CHECK(impl.getVoicePosition(1, 74) == YSE::Pos(0.f));
+      CHECK(pressure() == 0.f);
+    }
+  }
+
+  TEST_CASE("synth keyboard: a waiting note starts at the last pressure it was sent") {
+    implementationObject impl(nullptr);
+    probeVoice proto(ProbeInput::Aftertouch);
+    impl.addVoiceGroup(&proto, 1, 0, 0, 127);
+    impl.setup();
+    impl.sendMessage(noteOnMsg(1, 60, 1.f));
+    render(impl, 1);
+    impl.sendMessage(aftertouchMsg(1, -1, 0.2f));
+    impl.sendMessage(noteOnMsg(1, 72, 1.f));
+    float expected = 0.2f;
+    SUBCASE("the channel's") {}
+    SUBCASE("its own") {
+      impl.sendMessage(aftertouchMsg(1, 72, 0.5f));
+      expected = 0.5f;
+    }
+    SUBCASE("its own, then the channel's") {
+      impl.sendMessage(aftertouchMsg(1, 72, 0.5f));
+      impl.sendMessage(aftertouchMsg(1, -1, 0.4f));
+      expected = 0.4f;
+    }
+    SUBCASE("the channel's, then its own") {
+      impl.sendMessage(aftertouchMsg(1, -1, 0.4f));
+      impl.sendMessage(aftertouchMsg(1, 72, 0.5f));
+      expected = 0.5f;
+    }
+    render(impl, 10); // past the fade and the panner's gain ramp
+    CHECK(TestHelpers::combinedRms(impl.getOutputSource().samples) ==
+          doctest::Approx(expected).epsilon(0.02));
   }
 
   // ─── controllers: pedal CCs intercepted, others stored ────────────────────

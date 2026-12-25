@@ -432,7 +432,8 @@ to the voice:
 
 From the moment of the steal, the key and pedal state of the slot is that of
 the new note. A NOTE_OFF, a pedal or ALL_NOTES_OFF during the fade reaches the
-waiting note; the old one only fades (#1488).
+waiting note; the old one only fades (#1488). A position or per-note pressure
+for the waiting note is kept until it starts (#1500).
 
 Consequence, stated plainly: a *stolen* note begins up to `STEAL_FADE`
 (≈ 5 ms) later than a note that lands on a free voice. This latency

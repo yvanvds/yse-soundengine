@@ -231,7 +231,8 @@ namespace YSE {
       /** @brief Imperatively place the voice(s) sounding ``noteNumber`` on
        *  ``channel`` at ``pos`` (app-driven trajectories). A bounded,
        *  allocation-free message. When a handler is attached it re-steers the
-       *  voice next block, so this is primarily for the no-handler case. */
+       *  voice next block, so this is primarily for the no-handler case. Right
+       *  after ``noteOn()`` it sets where the note starts. */
       interfaceObject& notePosition(int channel, int noteNumber, const Pos& pos);
 
       /** @brief Current position of a voice sounding (``channel``, ``noteNumber``),

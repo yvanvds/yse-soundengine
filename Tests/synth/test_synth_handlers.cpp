@@ -468,6 +468,36 @@ TEST_SUITE("synthhandlers") {
     CHECK(true);
   }
 
+  // ── notePosition() right after noteOn() places the note also when it steals a
+  //    voice and has to wait for the old note to fade (#1500). ──
+  TEST_CASE("synthhandlers: notePosition places a note that steals its voice") {
+    YSE::System().close();
+    if (!YSE::System().initOffline()) return;
+
+    YSE::SYNTH::sineVoice voiceProto;
+    voiceProto.attack(0.005f).sustain(0.8f).release(0.05f);
+    {
+      YSE::synth syn;
+      syn.create().addVoices(voiceProto, 1);
+      YSE::sound snd;
+      snd.create(syn);
+      REQUIRE(bringToReady(syn, 1));
+      snd.play();
+
+      syn.noteOn(1, 60, 0.8f);
+      pump(4);
+      syn.noteOn(1, 72, 0.8f);
+      syn.notePosition(1, 72, YSE::Pos(7.f, 0.f, -3.f));
+      pump(8);
+      CHECK(syn.getVoicePosition(1, 72) == YSE::Pos(7.f, 0.f, -3.f));
+
+      snd.stop();
+      pump(4);
+    }
+    pump(4);
+    YSE::System().close();
+  }
+
   // ── Messages sent before setup completes are deferred, not dropped (#352):
   //    a note queued while the voices are still cloning on the setup pool must
   //    survive and arm once the synth is ready. SlowCloneVoice pins the synth
