@@ -39,7 +39,7 @@
 
 #include <chrono>
 
-#include "patcher/pool_blocker.hpp"
+#include "support/pool_blocker.hpp"
 
 namespace TestHelpers {
 

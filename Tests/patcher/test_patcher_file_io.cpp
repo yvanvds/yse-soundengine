@@ -612,12 +612,12 @@ TEST_SUITE("patcher") {
     const std::string name = "in_flight_1371.txt";
 
     PoolBlocker blocker;
-    REQUIRE(blocker.Hold());
+    REQUIRE(blocker.Park());
     REQUIRE(io.RequestWrite(&target, 0, name.c_str(), name.size(), "abc", 3));
     // Queued behind the blocker: armed, not run.
     CHECK(io.InFlightCount() == 1);
     CHECK(resolver.count() == 0);
-    blocker.Release();
+    blocker.Unpark();
     io.WaitIdle();
 
     // Parked on the resolver.
@@ -652,10 +652,10 @@ TEST_SUITE("patcher") {
       fileScheduler io;
       io.SetResolver(&resolver, 0);
       PoolBlocker blocker;
-      REQUIRE(blocker.Hold());
+      REQUIRE(blocker.Park());
       REQUIRE(io.RequestWrite(&target, 0, name.c_str(), name.size(), "lost", 4));
       io.SetResolver(nullptr, 0);
-      blocker.Release();
+      blocker.Unpark();
       io.WaitIdle();
       CHECK(resolver.count() == 0);
       CHECK_FALSE(std::filesystem::exists(cwd.path() / name));
@@ -677,11 +677,11 @@ TEST_SUITE("patcher") {
         io.SetResolver(&resolver, 0);
         gTaskCalls = 0;
         PoolBlocker blocker;
-        REQUIRE(blocker.Hold());
+        REQUIRE(blocker.Park());
         REQUIRE(io.RequestPathTask(&target, 0, access, name.c_str(), name.size(), &RecordPathTask,
                                    nullptr, 0));
         io.SetResolver(nullptr, 0);
-        blocker.Release();
+        blocker.Unpark();
         io.WaitIdle();
         // Failed without running: the task would have opened the bare name.
         CHECK(gTaskCalls == 0);
@@ -730,10 +730,10 @@ TEST_SUITE("patcher") {
       fileScheduler io;
       io.SetResolver(&resolver, 0);
       PoolBlocker blocker;
-      REQUIRE(blocker.Hold());
+      REQUIRE(blocker.Park());
       REQUIRE(io.RequestWrite(&target, 0, name.c_str(), name.size(), "lost", 4));
       io.SetResolver(nullptr, 0);
-      blocker.Release();
+      blocker.Unpark();
       io.WaitIdle();
       io.DeliverComplete(nullptr, YSE::T_GUI);
     }

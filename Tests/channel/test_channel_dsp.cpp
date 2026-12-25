@@ -29,7 +29,7 @@
 #include "channel/channelManager.h"
 #include "channel/channelMessage.h"
 #include "dsp/dspObject.hpp"
-#include "patcher/pool_blocker.hpp"
+#include "support/pool_blocker.hpp"
 #include "sound/soundManager.h"
 #include "internal/time.h"
 #include "support/null_device.hpp"

@@ -11,6 +11,7 @@
 #include <doctest/doctest.h>
 #include "internal/threadPool.h"
 #include "internal/thread.h"
+#include "support/pool_blocker.hpp"
 #include <atomic>
 #include <chrono>
 #include <new>
@@ -322,6 +323,17 @@ TEST_SUITE("internal") {
     CHECK(zero.workerCount() == 1);
     threadPool three(3);
     CHECK(three.workerCount() == 3);
+  }
+
+  TEST_CASE("PoolBlocker: destroying it while parked lets the worker go (#1483)") {
+    // What a failed REQUIRE inside a parked window does. Without the release in
+    // ~PoolBlocker this hangs until the ctest timeout.
+    {
+      TestHelpers::PoolBlocker abandoned;
+      REQUIRE(abandoned.Park());
+    }
+    TestHelpers::PoolBlocker next;
+    CHECK(next.Park()); // the worker is free again
   }
 
 } // TEST_SUITE
