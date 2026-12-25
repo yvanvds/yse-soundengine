@@ -492,6 +492,31 @@ namespace YSE {
         std::map<int, float> controllerStarts;
         std::map<int, std::string> controllerLabels;
 
+        // What was not used, by name.
+        std::map<std::string, sfzSkipped> skipped;
+        std::map<std::string, sfzSkipped> badValues;
+
+        static void note(std::map<std::string, sfzSkipped>& list, const std::string& name,
+                         const std::string& value) {
+          sfzSkipped& entry = list[name];
+          if (entry.count++ == 0) {
+            entry.name = name;
+            entry.value = value;
+          }
+        }
+
+        void badValue(const std::string& op, const std::string& value) {
+          note(badValues, op, value);
+          logSFZ(E_WARNING, source, "malformed value for '" + op + "': '" + value + "'");
+        }
+
+        void finaliseSkipped() {
+          for (const auto& kv : skipped)
+            inst.skipped.push_back(kv.second);
+          for (const auto& kv : badValues)
+            inst.badValues.push_back(kv.second);
+        }
+
         // Resolve a sample= value to a table index, or -1 to drop the region.
         int resolveSample(const std::string& rawValue) {
           std::string value = rawValue;
@@ -528,6 +553,9 @@ namespace YSE {
 
           if (!FileExists(resolved)) {
             logSFZ(E_FILE_NOT_FOUND, source, "sample not found, region dropped: " + resolved);
+            auto& missing = inst.missingSamples;
+            if (std::find(missing.begin(), missing.end(), resolved) == missing.end())
+              missing.push_back(resolved);
             return -1;
           }
 
@@ -555,9 +583,7 @@ namespace YSE {
           long l = 0;
           float f = 0.0f;
 
-          auto warnBad = [&]() {
-            logSFZ(E_WARNING, source, "malformed value for '" + op + "': '" + value + "'");
-          };
+          auto warnBad = [&]() { badValue(op, value); };
           const numberField number = shapeField(r, op);
           if (number.value != nullptr) {
             if (parseFloatValue(value, f) && std::isfinite(f))
@@ -774,11 +800,13 @@ namespace YSE {
             else
               warnBad();
           } else if (op == "trigger") {
-            if (parseTrigger(value, i, r.heldNotes))
+            if (parseTrigger(value, i, r.heldNotes)) {
               r.trigger = i;
-            else
+            } else {
+              note(badValues, op, value);
               logSFZ(E_WARNING, source,
                      "unsupported trigger '" + value + "', region plays at note-on");
+            }
           } else if (op == "rt_decay") {
             if (parseFloatValue(value, f))
               r.rtDecay = std::max(0.0f, f);
@@ -800,8 +828,10 @@ namespace YSE {
             else
               warnBad();
           } else if (op == "fil_type") {
-            if (!parseFilterType(value, r.filterType))
+            if (!parseFilterType(value, r.filterType)) {
+              note(badValues, op, value);
               logSFZ(E_WARNING, source, "unsupported fil_type '" + value + "', no filter");
+            }
           } else if (op == "fil_keycenter") {
             if (parseKeyValue(value, i))
               r.filterKeycenter = i;
@@ -872,10 +902,7 @@ namespace YSE {
             else if (base == "xfout_hicc")
               entryFor(r.ccFades, controller).outHi = i;
           }
-          if (!ok)
-            logSFZ(E_WARNING, source,
-                   "malformed value for '" + base + std::to_string(controller) + "': '" + value +
-                       "'");
+          if (!ok) badValue(base + std::to_string(controller), value);
         }
 
         // set_ccN / label_ccN in <control>.
@@ -888,9 +915,7 @@ namespace YSE {
           if (parseFloatValue(value, f) && std::isfinite(f))
             controllerStarts[controller] = std::max(0.0f, std::min(1.0f, f / 127.0f));
           else
-            logSFZ(E_WARNING, source,
-                   "malformed value for 'set_cc" + std::to_string(controller) + "': '" + value +
-                       "'");
+            badValue(base + std::to_string(controller), value);
         }
 
         // Once all regions are known: list the controllers with their start.
@@ -936,7 +961,7 @@ namespace YSE {
           if (parseSwitchKey(value, key))
             switchDefaults.push_back(key);
           else
-            logSFZ(E_WARNING, source, "malformed value for 'sw_default': '" + value + "'");
+            badValue("sw_default", value);
         }
 
         // Give a sw_last region the slot of its switch range.
@@ -1102,6 +1127,7 @@ namespace YSE {
               scope = S_CONTROL;
             } else {
               logSFZ(E_DEBUG, P.source, "unsupported header <" + name + "> skipped");
+              Parser::note(P.skipped, "<" + name + ">", std::string());
               scope = S_SKIP;
             }
             continue;
@@ -1111,6 +1137,7 @@ namespace YSE {
           size_t eq = tok.find('=');
           if (eq == std::string::npos) {
             logSFZ(E_DEBUG, P.source, "stray token skipped: " + tok);
+            Parser::note(P.skipped, tok, std::string());
             continue;
           }
           std::string op = toLower(tok.substr(0, eq));
@@ -1151,6 +1178,7 @@ namespace YSE {
 
           if (!known) {
             logSFZ(E_DEBUG, P.source, "unknown/unsupported opcode skipped: " + op);
+            Parser::note(P.skipped, op, value);
             continue;
           }
           op = mergedName(op);
@@ -1172,12 +1200,14 @@ namespace YSE {
           case S_NONE:
           default:
             logSFZ(E_DEBUG, P.source, "opcode outside a region context skipped: " + op);
+            Parser::note(P.skipped, op, value);
             break;
           }
         }
         closeRegion();
         P.finaliseSwitches();
         P.finaliseControllers();
+        P.finaliseSkipped();
       }
 
       // Round-robin filter: a region sounds only on its slot of the cycle.

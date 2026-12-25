@@ -43,6 +43,7 @@ docs/                            # project_vision.md, design records (design/), 
 content/                         # Instrument content pack: committed CC0 seed + fetched assets (pack-manifest.cmake)
 cmake/                           # YseContentPack.cmake, YsePython.cmake, YseRtMidi.cmake, YseRtMidiLocal.map (libyse.so version script, #1420), demo_main.cpp.in
 tools/ci-linux/                  # Docker images for local Linux CI reproduction (Dockerfile, .audio, .sanitizers, .mingw: the mingw-w64 syntax check behind `yse.py mingw-check`, #1452); check_glibc_baseline.sh, check_linux_needed.sh, smoke_load_libyse.py (release gates); check_rtmidi_local.sh (release gate and the `yse_rtmidi_local` ctest, #1420); mingw_syntax_check.py (windows-headers.yml, #1389)
+tools/check_sfz/                 # check_sfz — loads and plays every .sfz in a folder and reports dropped regions, skipped opcodes, silent or clipping notes (#1475; content/README.md)
 tools/dump_patcher_metadata/     # dump_patcher_meta — emits the patcher_objects.json snapshot used by the docs hook
 tools/lsan/                      # LeakSanitizer suppressions for the embedded CPython interpreter
 tools/tsan/                      # ThreadSanitizer suppressions for the uninstrumented host audio libs (local tests-tsan-local/-host, #1219)
@@ -109,6 +110,7 @@ python yse.py mingw-check          # windows-headers.yml's mingw-w64 syntax chec
 python yse.py package              # release archive in dist/ (consumed by CI); --platform, --android-libs, --strip-tool
 python yse.py release patch --bump-only  # bump VERSION + commit on release/vX.Y.Z-prep; `release --tag <commit>` tags + pushes; --dry-run
 python yse.py dump-patcher-meta    # regenerate documentation/source/_data/patcher_objects.json
+python yse.py check-sfz <folder>   # check_sfz (Release, build-tools-release/): dropped regions, skipped opcodes, silent or clipping notes per .sfz (#1475)
 python yse.py docs                 # Doxygen + Sphinx -W in documentation/, the CI docs job locally (#1201)
 ```
 
@@ -121,7 +123,7 @@ Direct `cmake -B build ...` invocations remain fully valid — the presets are a
 | `YSE_BUILD_TESTS` | OFF | Build the `Tests/` doctest suite; adds `yse_tests` target and enables CTest |
 | `YSE_BUILD_BENCHMARKS` | OFF | Build the `Bench/` google-benchmark suite (fetched via FetchContent, pinned tag) |
 | `YSE_BUILD_C_API` | **ON** | Fold the `extern "C"` ABI bridge (yse_*) into `libyse` so language bindings (Dart FFI, Python ctypes, …) can consume the DLL without C++ ABI compatibility |
-| `YSE_BUILD_TOOLS` | OFF | Build developer tools under `tools/` (currently `dump_patcher_meta`). Enabled automatically by `python yse.py dump-patcher-meta` |
+| `YSE_BUILD_TOOLS` | OFF | Build developer tools under `tools/` (`dump_patcher_meta`, `check_sfz`). Enabled automatically by `python yse.py dump-patcher-meta` and `check-sfz` |
 | `YSE_ENABLE_MIDI_DEVICE` | ON on desktop, OFF on Android | RtMidi-backed MIDI device backend. OFF compiles MIDI device source files out and skips the RtMidi configure-time dependency |
 | `YSE_STATIC_RTMIDI` | ON (Linux, Windows) | Fetch RtMidi 6.0.0 and link it statically into `libyse.so` / `libyse.dll` (`cmake/YseRtMidi.cmake`), so the Linux release does not need a distro `librtmidi` soname (#1412) and every TU compiles against the `RtMidi.h` of the RtMidi it links (#1418). OFF links the system `librtmidi` with the `RtMidi.h` its pkg-config file points at |
 | `YSE_ENABLE_LTO` | OFF | Link-time optimization for Release builds |

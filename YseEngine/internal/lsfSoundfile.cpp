@@ -146,7 +146,8 @@ void YSE::INTERNAL::soundFile::loadNonStreaming() {
 }
 
 UInt YSE::INTERNAL::soundFile::fillBuffer(Flt* dest, Bool loop, Bool backward) {
-  if (_needsReset.exchange(false, std::memory_order_relaxed)) {
+  if (_needsReset) {
+    _needsReset = false;
     // Seek to the frame armed by the audio thread: the region's start after a
     // stop/reset, or the requested absolute frame after a setFilePos seek
     // (issue #217). A backward fill seeks for each read itself (issue #1288).

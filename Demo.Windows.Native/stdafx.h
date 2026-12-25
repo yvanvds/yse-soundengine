@@ -13,7 +13,5 @@
 #include <conio.h>
 #endif
 
-#include "wincompat.h"
-
 
 // TODO: reference additional headers your program requires here

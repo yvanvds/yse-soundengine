@@ -310,6 +310,14 @@ namespace YSE {
       float previous = 0.0f; ///< Its value before.
     };
 
+    /// Something in the file that the parser did not use, for a host to show or
+    /// a tool to report (issue #1475).
+    struct sfzSkipped {
+      std::string name; ///< The opcode in lower case, or a header as ``<curve>``.
+      std::string value; ///< The first value it was skipped with; empty for a header.
+      int count = 0; ///< How many times.
+    };
+
     /// The parser's output: an immutable flattened region table plus the
     /// de-duplicated sample list. Owned (shared) by the voice-group prototype;
     /// this is an engine asset, not sampler-private (spec §10).
@@ -326,6 +334,10 @@ namespace YSE {
       bool valid = false; ///< True when at least one region loaded.
       int droppedRegions = 0; ///< Regions dropped (missing/disabled sample).
       bool layerOverflowWarning = false; ///< A (note,vel) cell can exceed the layer bound.
+
+      std::vector<sfzSkipped> skipped; ///< Unknown opcodes and headers, by name.
+      std::vector<sfzSkipped> badValues; ///< Known opcodes with a value it cannot use; per region.
+      std::vector<std::string> missingSamples; ///< The files not found, each once, in file order.
     };
 
     // ---- Parsing (offline; slow-pool / setup thread only) -------------------

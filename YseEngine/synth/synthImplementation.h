@@ -368,6 +368,8 @@ namespace YSE {
       // per-note positioning ops (#170)
       void handleHandlerParam(int index, Flt value);
       void handleNotePosition(int channel, int note, const Pos& pos);
+      // the legato mode (issue #1474), times in seconds
+      void handleLegato(bool on, Flt offset, Flt crossfade, Flt glide);
       // Fill a voiceContext for the handler paired with slot i of `group`.
       // Reads the voice's live note atomics and the channel/handler-param state.
       voiceContext buildContext(voiceGroup& group, size_t i);

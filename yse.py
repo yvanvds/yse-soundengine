@@ -723,6 +723,7 @@ def cmd_clean(args):
         ROOT / "build-coverage",
         ROOT / "build-bench",
         ROOT / "build-tools",
+        ROOT / "build-tools-release",
         ROOT / "build-debug-python",
         ROOT / "build-python",
         ROOT / "build-tests-python",
@@ -871,6 +872,26 @@ def cmd_dump_patcher_meta(args):
     print(f"\nPatcher metadata snapshot written to {out_path}")
 
 
+def cmd_check_sfz(args):
+    # A Release build of its own, beside the Debug build-tools/: it decodes and
+    # plays whole libraries.
+    build_dir = ROOT / "build-tools-release"
+    run([
+        "cmake", "-S", str(ROOT), "-B", str(build_dir),
+        "-G", "Ninja",
+        "-DCMAKE_BUILD_TYPE=Release",
+        "-DYSE_BUILD_TOOLS=ON",
+    ])
+    run(["cmake", "--build", str(build_dir), "--target", "check_sfz"])
+
+    exe = build_dir / "bin" / ("check_sfz" + (".exe" if IS_WINDOWS else ""))
+    cmd = [str(exe)] + [str(Path(p).resolve()) for p in args.paths]
+    if args.json:
+        cmd += ["--json", str(Path(args.json).resolve())]
+    _print_cmd(cmd, cwd=exe.parent)
+    sys.exit(subprocess.run(cmd, cwd=str(exe.parent)).returncode)
+
+
 def cmd_docs(args):
     # Same two steps as the "Build (Doxygen + Sphinx)" job in
     # .github/workflows/documentation.yml, so the conf.py checks (the
@@ -951,6 +972,10 @@ def cmd_mingw_check(args):
            "-v", f"{ROOT}:/workspace", "-w", "/workspace"]
     if Path(engine).stem == "docker" and hasattr(os, "getuid"):
         cmd += ["--user", f"{os.getuid()}:{os.getgid()}", "-e", "HOME=/tmp"]
+    elif platform.system() == "Linux" and Path(engine).stem == "podman":
+        # Keep the container in the caller's cgroup, so a job runner that
+        # limits or measures its job by cgroup sees the compilers too.
+        cmd += ["--cgroups=disabled"]
     cmd += [MINGW_IMAGE, "python3", "tools/ci-linux/mingw_syntax_check.py",
             "--build-dir", MINGW_CONTAINER_BUILD_DIR, *check_args]
     _print_cmd(cmd)
@@ -2151,6 +2176,21 @@ def build_parser():
         help="Override the output path (default: documentation/source/_data/patcher_objects.json)",
     )
     p.set_defaults(func=cmd_dump_patcher_meta)
+
+    # check-sfz
+    p = sub.add_parser(
+        "check-sfz",
+        help="Report which .sfz instruments the sampler plays as written",
+        description=(
+            "Builds the check_sfz tool (Release, build-tools-release/) and runs it on "
+            "every .sfz file in the given folders. Prints a Markdown table: dropped "
+            "regions, skipped opcodes, memory, and notes that stay silent or clip. "
+            "See \"Checking instruments\" in content/README.md."
+        ),
+    )
+    p.add_argument("paths", nargs="+", metavar="PATH", help="An .sfz file or a folder")
+    p.add_argument("--json", metavar="FILE", help="Also write everything found to FILE")
+    p.set_defaults(func=cmd_check_sfz)
 
     # docs
     p = sub.add_parser(

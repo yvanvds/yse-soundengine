@@ -1005,6 +1005,10 @@ would make the sampler useless. The policy:
 | File not found (a `sample` path) | Drop that region, log a warning. |
 | `.sfz` file itself unreadable / empty / zero valid regions | The instrument fails to reach `OBJECT_READY`; `synth`/`sound` reports not-valid, logged as an error. This is the *only* hard failure. |
 
+The parser also hands all of it to the caller, in the `skipped`, `badValues`
+and `missingSamples` lists of `sfzInstrument`, so a host can show it and
+`python yse.py check-sfz` can report it for a whole library (#1475).
+
 Logging uses the engine's existing log facility (off the audio thread —
 all parsing is on the slow pool). The log is the primary user-facing
 signal for "why did my instrument sound wrong": a mis-mapped `<master>`

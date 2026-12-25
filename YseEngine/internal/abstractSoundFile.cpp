@@ -153,17 +153,25 @@ void YSE::INTERNAL::abstractSoundFile::requestRefill(Bool loop) {
   // at most one back-buffer refill on the slow pool. Never touches the disk.
   _streamLoop.store(loop, std::memory_order_relaxed);
   // A filled back buffer is already waiting to be swapped in — nothing to do,
-  // unless it is a last buffer read without a loop that holds nothing, and the
-  // stream loops now (issue #1289): it is dropped, so a looping fill takes its
-  // place before the front buffer runs out. Its fill read nothing, so the disk
-  // position is the region's end (backward: its start), where the looping fill
-  // goes on by wrapping. The fields are read after the acquire load of
-  // _backReady, which publishes them.
+  // but for two that are dropped here, so another fill takes their place before
+  // the front buffer runs out:
+  // - One of an older generation (issue #1508): its fill was still running when
+  //   the stream turned around, and landed after. streamSwap() would refuse it,
+  //   but only once there is nothing left to play.
+  // - A last buffer read without a loop that holds nothing, when the stream
+  //   loops now (issue #1289). Its fill read nothing, so the disk position is
+  //   the region's end (backward: its start), where the looping fill goes on by
+  //   wrapping.
+  // The fields are read after the acquire load of _backReady, which publishes
+  // them. No other fill can publish between that load and the store: the one
+  // that published this buffer was the only one, and the next is armed below.
   if (_backReady.load(std::memory_order_acquire)) {
-    if (!loop || !_backTerminal.load(std::memory_order_relaxed) ||
-        _backLooped.load(std::memory_order_relaxed) ||
-        _backValidFrames.load(std::memory_order_relaxed) != 0)
-      return;
+    const Bool stale =
+        _backGen.load(std::memory_order_relaxed) != _fillGen.load(std::memory_order_relaxed);
+    const Bool emptyEnd = loop && _backTerminal.load(std::memory_order_relaxed) &&
+                          !_backLooped.load(std::memory_order_relaxed) &&
+                          _backValidFrames.load(std::memory_order_relaxed) == 0;
+    if (!stale && !emptyEnd) return;
     _backReady.store(false, std::memory_order_relaxed);
   }
   // Self-heal a leaked claim (issue #844): threadPool::addJob drops an enqueue
@@ -223,27 +231,37 @@ void YSE::INTERNAL::abstractSoundFile::requestRefill(Bool loop) {
   }
 }
 
+void YSE::INTERNAL::abstractSoundFile::retarget(Long target) {
+  _seekTarget.store(target, std::memory_order_relaxed);
+  // Before the bump, never after it: a fill can start on the new generation the
+  // moment it is there, and dropping that one would lose the target it read
+  // from (issue #1507). A fill of the old one that still lands is told by its
+  // tag.
+  _backReady.store(false, std::memory_order_relaxed);
+  // Release: a fill that sees the new generation sees the target too.
+  _fillGen.fetch_add(1, std::memory_order_release);
+}
+
 void YSE::INTERNAL::abstractSoundFile::fillBackBuffer() {
   Bool loop = _streamLoop.load(std::memory_order_relaxed);
   // Tag this fill with the generation observed at the start. reset() (on stop)
   // and seek() bump _fillGen, so the audio thread discards a fill that began
   // before the stop/seek instead of playing its stale position (issue #185).
   uint32_t gen = _fillGen.load(std::memory_order_acquire);
+  // The first fill of a generation seeks to its target; the ones after it read
+  // on. The generation alone decides that (issue #1507): a fill that ran while
+  // the target was being handed over is of the old one, whatever it saw of the
+  // new, so the next still seeks. A target stored for a generation yet to come
+  // may be read here, but then this fill is dropped too.
+  if (gen != _filledGen) {
+    _filledGen = gen;
+    _needsReset = true;
+  }
   // The direction, after the generation: a turn or seek stores it before it
   // bumps _fillGen, so a fill that sees the new generation reads the new
   // direction, and one that sees the old one is discarded (issue #1288).
   Bool backward = _streamBackward.load(std::memory_order_relaxed);
   UInt valid = fillBuffer(_iBufferBack, loop, backward);
-  // If a reset()/seek() landed while this fill ran, the fill may have consumed
-  // the reset flag (seeked the handle and filled from the target) even though
-  // its output is tagged with the old generation and will be discarded by
-  // streamSwap. Re-arm the reset so the *accepted* fill seeks to the latest
-  // _seekTarget instead of resuming at this fill's end position (issue #283).
-  // Re-arming is idempotent: the exchange in fillBuffer does not consume
-  // _seekTarget, so the worst case is an extra seek to the already-armed target.
-  if (_fillGen.load(std::memory_order_acquire) != gen) {
-    _needsReset.store(true, std::memory_order_relaxed);
-  }
   // Publish: these are read by the audio thread after its acquire load of
   // _backReady, so the release store below makes them visible.
   _backValidFrames.store((Long)valid, std::memory_order_relaxed);
@@ -610,10 +628,7 @@ void YSE::INTERNAL::abstractSoundFile::streamTurn(abstractSoundFile* file, Flt& 
   file->_streamBackward.store(backward, std::memory_order_relaxed);
   // The last buffer one way is not the last the other way.
   file->_frontTerminal = false;
-  file->_seekTarget.store(target, std::memory_order_relaxed);
-  file->_needsReset.store(true, std::memory_order_relaxed);
-  file->_fillGen.fetch_add(1, std::memory_order_release);
-  file->_backReady.store(false, std::memory_order_relaxed);
+  file->retarget(target);
   // A backward reader waiting below the front buffer starts forward at it.
   if (!backward && pos < 0.f) pos = 0.f;
   file->requestRefill(loop);
@@ -939,10 +954,7 @@ YSE::INTERNAL::abstractSoundFile& YSE::INTERNAL::abstractSoundFile::reset() {
   _frontValidFrames = 0;
   _frontTerminal = false;
   _frontBufferBase = start;
-  _seekTarget.store(start, std::memory_order_relaxed);
-  _needsReset.store(true, std::memory_order_relaxed);
-  _fillGen.fetch_add(1, std::memory_order_release);
-  _backReady.store(false, std::memory_order_relaxed);
+  retarget(start);
   return *this;
 }
 
@@ -973,7 +985,8 @@ void YSE::INTERNAL::abstractSoundFile::prime(Long frame, Bool loop, Bool backwar
   if (frame < 0) frame = 0;
   _streamBackward.store(backward, std::memory_order_relaxed);
   _seekTarget.store(frame, std::memory_order_relaxed);
-  _needsReset.store(true, std::memory_order_relaxed);
+  _needsReset = true;
+  _filledGen = _fillGen.load(std::memory_order_relaxed);
   _backReady.store(false, std::memory_order_relaxed);
   if (!backward) {
     const UInt valid = fillBuffer(_iBuffer, loop, false);
@@ -1012,10 +1025,7 @@ void YSE::INTERNAL::abstractSoundFile::seek(Long frame, Bool loop, Bool backward
   _frontValidFrames = 0;
   _frontTerminal = false;
   _frontBufferBase = frame;
-  _seekTarget.store(frame, std::memory_order_relaxed);
-  _needsReset.store(true, std::memory_order_relaxed);
-  _fillGen.fetch_add(1, std::memory_order_release);
-  _backReady.store(false, std::memory_order_relaxed);
+  retarget(frame);
   // Prompt the from-`frame` refill now so a read() soon after finds it ready.
   // The read() path re-requests if this one is dropped (stale back buffer), so
   // scheduling is guaranteed even under a racing in-flight fill.

@@ -223,7 +223,6 @@ copy ..\dependencies\portaudio\lib\releasedll\portaudio_x86.dll ..\bin\$(Project
     <ClInclude Include="stdafx.h" />
     <ClInclude Include="targetver.h" />
     <ClInclude Include="Test01_Pitch.h" />
-    <ClInclude Include="wincompat.h" />
   </ItemGroup>
   <ItemGroup>
     <ClCompile Include="basePage.cpp" />

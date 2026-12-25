@@ -60,6 +60,36 @@ instruments in `pins/`. To make another instrument available on its own, run
 To install the pack alongside a build, add `-DYSE_INSTALL_CONTENT_PACK=ON`
 (installs to `<prefix>/share/yse/content`).
 
+## Checking instruments
+
+```
+python yse.py check-sfz content/sfz/vsco2 --json report.json
+```
+
+loads every `.sfz` file under a folder, one at a time, and plays each key it
+covers for three seconds, softly (velocity 32) and loudly (127), with every key switch and through
+the whole round robin. No audio device is needed. It prints a Markdown table with
+one row per instrument:
+
+| Column | What it says |
+|---|---|
+| Verdict | `ok`, or `check` when the last column lists a problem |
+| Regions, Dropped | how many regions play, and how many are left out because their sample is missing |
+| Skipped opcodes | what the parser does not know. Labels and `ampeg_dynamic` do not change the sound and are no problem |
+| RAM | what the samples take in memory, as 32-bit floats |
+| Keys | the range that plays |
+| Peak soft, Peak loud | the loudest single note at each velocity |
+
+Problems are: the file does not load, dropped regions, samples that cannot be
+read, skipped opcodes and values that change the sound, more than four regions on
+one note, no sound until a key switch is pressed, a key with gaps (at some
+velocity, round-robin hit or random number no region plays), a note whose peak
+stays under -80 dBFS, one over 0 dBFS, and one that is more than 6 dB louder on
+some repeats. A chord is louder than one note, so leave
+headroom also for an instrument that is `ok`. `--json` writes the same with every
+sample, opcode and note named. The tool can't hear a wrong pitch or a bad
+recording, and it leaves the pedal and the other controllers where they start.
+
 ## Provenance & licenses
 
 Every asset — committed or fetched — is recorded with its source, license, and

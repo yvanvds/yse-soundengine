@@ -75,7 +75,6 @@
     <ClInclude Include="Demo15_RestartAudio.h">
       <Filter>Demos</Filter>
     </ClInclude>
-    <ClInclude Include="wincompat.h" />
     <ClInclude Include="Demo16_Midi.h">
       <Filter>Demos</Filter>
     </ClInclude>
