@@ -182,16 +182,17 @@ namespace YSE {
 
     // ---- samplerCounters --------------------------------------------------
 
-    uint32_t samplerCounters::bumpChoke(int g) {
-      if (g <= 0) return 0;
-      int idx = g >= kMaxChokeGroups ? kMaxChokeGroups - 1 : g;
-      return ++chokeGenerations[static_cast<size_t>(idx)];
+    void samplerCounters::choke(int g, std::uint64_t order) {
+      if (g <= 0) return;
+      const int idx = g >= kMaxChokeGroups ? kMaxChokeGroups - 1 : g;
+      std::uint64_t& below = chokedBelow[static_cast<size_t>(idx)];
+      below = std::max(below, order); // an earlier note can start later
     }
 
-    uint32_t samplerCounters::chokeGen(int g) const {
-      if (g <= 0) return 0;
-      int idx = g >= kMaxChokeGroups ? kMaxChokeGroups - 1 : g;
-      return chokeGenerations[static_cast<size_t>(idx)];
+    bool samplerCounters::choked(int g, std::uint64_t order) const {
+      if (g <= 0) return false;
+      const int idx = g >= kMaxChokeGroups ? kMaxChokeGroups - 1 : g;
+      return order < chokedBelow[static_cast<size_t>(idx)];
     }
 
     // ---- samplerConfig facade ---------------------------------------------
@@ -249,6 +250,7 @@ namespace YSE {
       key &= 127; // as samplerVoice::startNote()
       note.keys = DSP::pressKey(inst->model, keys, key);
       note.event = DSP::sfzControllerEvent{};
+      note.order = ++played.notes;
       std::copy_n(controllers, note.controllers.size(), note.controllers.begin());
       return DSP::needsVoice(inst->model, note.keys, controllers, key, midiVelocity(velocity));
     }
@@ -263,6 +265,7 @@ namespace YSE {
       if (!DSP::needsVoice(inst->model, keys, controllers, event)) return false;
       note.keys = keys;
       note.event = event;
+      note.order = ++played.notes;
       std::copy_n(controllers, note.controllers.size(), note.controllers.begin());
       return true;
     }
@@ -462,11 +465,9 @@ namespace YSE {
                       static_cast<Flt>(SAMPLERATE));
       L.env.gateOn();
 
-      // choke bookkeeping (§4): record the baseline generation this layer will
-      // watch, so a later fire of its off_by group is detected.
+      // the choke group this layer listens to (§4)
       L.offBy = r.offBy;
       L.offMode = r.offMode;
-      L.offByBaseline = counters_->chokeGen(r.offBy);
     }
 
     // ---- controllers (issue #1472) ----------------------------------------
@@ -581,6 +582,7 @@ namespace YSE {
       noteRandom_ = drawRandom();
       const bool given = nextCounters_ != nullptr;
       counters_ = given ? nextCounters_ : unplayed_.get();
+      noteOrder_ = given ? next_.order : ++counters_->notes;
       noteKeys_ = given ? next_.keys : inst->model.initialKeys;
       noteSeconds_ = 0.0;
       const Flt* now = given ? next_.controllers.data() : channelControllers();
@@ -629,12 +631,16 @@ namespace YSE {
     }
 
     void samplerVoice::startSet(int trigger, const int* regionIndices, int count) {
-      // Fire the choke groups before arming: the layers started here take their
-      // baselines after it, so they choke other notes and not each other (§4).
-      for (int k = 0; k < count; ++k) {
-        const int group = inst->model.regions[static_cast<size_t>(regionIndices[k])].chokeGroup;
-        if (group != 0) counters_->bumpChoke(group);
-      }
+      // Fire the choke groups (§4). A note chokes those that arrived before it,
+      // so not itself. A release region chokes every note, its own too, but for
+      // those that arrived in this same block. A player's notes all arrive before
+      // its voices render; without a player they arrive as their voices do.
+      std::uint64_t order = noteOrder_;
+      if (trigger != DSP::SFZ_TRIGGER_ATTACK)
+        order = (counters_ == unplayed_.get() ? counters_->notes : notesSeen_) + 1;
+      for (int k = 0; k < count; ++k)
+        counters_->choke(inst->model.regions[static_cast<size_t>(regionIndices[k])].chokeGroup,
+                         order);
 
       Layer* set = layerSet(trigger);
       for (int k = 0; k < count; ++k) {
@@ -708,7 +714,7 @@ namespace YSE {
       for (int k = 0; k < DSP::YSE_MAX_REGION_LAYERS; ++k) {
         const Layer& L = attack[k];
         if (!L.active || L.finished || L.offBy == 0) continue;
-        if (counters_->chokeGen(L.offBy) != L.offByBaseline) {
+        if (counters_->choked(L.offBy, noteOrder_)) {
           if (L.offMode == DSP::SFZ_OFF_FAST)
             fast = true;
           else
@@ -851,6 +857,7 @@ namespace YSE {
       renderLayers(DSP::SFZ_TRIGGER_RELEASE, blockLen);
       renderLayers(DSP::SFZ_TRIGGER_RELEASE_KEY, blockLen);
       noteSeconds_ += static_cast<double>(blockLen) / static_cast<double>(SAMPLERATE);
+      notesSeen_ = counters_->notes;
 
       // Settle STOPPED only when every layer has finished — i.e. the longest
       // layer governs the voice's end of life (spec §8) — and no release_key

@@ -29,6 +29,7 @@
 #define YSE_SYNTH_SAMPLERVOICE_HPP
 
 #include <array>
+#include <cstdint>
 #include <memory>
 #include <string>
 #include <vector>
@@ -108,18 +109,25 @@ namespace YSE {
        *         (``on_loccN``). */
       std::array<int, DSP::SFZ_CONTROLLERS> controllerSeqCounter{};
 
-      /** @brief Bump the choke generation for group ``g`` (a region fired it).
-       *  Returns the new generation. Groups outside [1,127] clamp into range. */
-      uint32_t bumpChoke(int g);
+      /** @brief The notes so far. A note's own count is its place in the order
+       *         of arrival (``samplerNote::order``), which decides what it
+       *         chokes, whichever voice plays it (issue #1504). */
+      std::uint64_t notes = 0;
 
-      /** @brief Current choke generation for group ``g`` (0 if never fired). */
-      uint32_t chokeGen(int g) const;
+      /** @brief A region of group ``g`` starts: choke the ``off_by=g`` notes
+       *         whose order is below ``order``, also one that has yet to start.
+       *         Groups above 127 share the last one. */
+      void choke(int g, std::uint64_t order);
+
+      /** @brief Whether group ``g`` has choked the note of this ``order``. */
+      bool choked(int g, std::uint64_t order) const;
 
     private:
-      // group id -> generation, direct-indexed and clamped. 128 covers a full
-      // drum kit's worth of choke groups; ids beyond clamp to the last slot.
+      // group id -> the order below which its notes are choked, direct-indexed
+      // and clamped. 128 covers a full drum kit's worth of choke groups; ids
+      // beyond clamp to the last slot.
       static constexpr int kMaxChokeGroups = 128;
-      std::array<uint32_t, kMaxChokeGroups> chokeGenerations{};
+      std::array<std::uint64_t, kMaxChokeGroups> chokedBelow{};
     };
 
     /**
@@ -249,6 +257,7 @@ namespace YSE {
       DSP::sfzKeyState keys;
       DSP::sfzControllerValues controllers{};
       DSP::sfzControllerEvent event; ///< The controller that starts it; none for a key.
+      std::uint64_t order = 0; ///< When it arrived: ``samplerCounters::notes``.
     };
 
     /**
@@ -441,7 +450,6 @@ namespace YSE {
         bool releasing = false;
         // choke
         int offBy = 0, offMode = DSP::SFZ_OFF_FAST;
-        uint32_t offByBaseline = 0;
       };
 
       // Where the voice is in its own note arc (separate from the intent gate).
@@ -499,6 +507,8 @@ namespace YSE {
       // or without one unplayed_, which the clones of one prototype share.
       samplerCounters* counters_ = nullptr;
       std::shared_ptr<samplerCounters> unplayed_;
+      std::uint64_t noteOrder_ = 0; // this note's place among them
+      std::uint64_t notesSeen_ = 0; // samplerCounters::notes at the last block
 
       // The controllers that the regions of this note follow, smoothed.
       std::array<Flt, DSP::SFZ_CONTROLLERS> smooth_{};

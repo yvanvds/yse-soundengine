@@ -648,6 +648,78 @@ TEST_SUITE("synth") {
     }
   }
 
+  TEST_CASE("synth keyboard: a choke group keeps the note that arrived last, also when the "
+            "earlier one starts later (#1504)") {
+    // Key 48 (0.5) only occupies a voice; 60 (0.25) and 72 (0.125) choke each
+    // other.
+    auto inst = std::make_shared<YSE::SYNTH::samplerInstrument>();
+    for (float value : {0.5f, 0.25f, 0.125f}) {
+      YSE::SYNTH::residentSample rs;
+      YSE::DSP::fileBuffer b;
+      b.resize(200000);
+      static_cast<YSE::DSP::buffer&>(b) = value;
+      rs.frames = 200000;
+      rs.loaded = true;
+      rs.channels.push_back(b);
+      const int index = static_cast<int>(inst->samples.size());
+      inst->samples.push_back(std::move(rs));
+      YSE::DSP::sfzRegion r;
+      r.sampleIndex = index;
+      r.lokey = r.hikey = 48 + 12 * index;
+      r.ampVeltrack = 0.f;
+      r.pitchKeytrack = 0.f;
+      r.egRelease = 0.005f;
+      if (index > 0) r.chokeGroup = r.offBy = 1;
+      inst->model.regions.push_back(r);
+    }
+    inst->model.valid = true;
+    YSE::SYNTH::samplerVoice proto;
+    proto.setInstrument(inst);
+
+    // The level once every fade, and the panner's glide, are over.
+    auto level = [](implementationObject& impl) {
+      render(impl, 20);
+      YSE::DSP::buffer& out = impl.getOutputSource().samples[0];
+      return out.getPtr()[out.getLength() - 1];
+    };
+    implementationObject impl(nullptr);
+    SOUND_STATUS intent = YSE::SS_WANTSTOPLAY;
+
+    SUBCASE("a note that waits for a steal fade") {
+      impl.addVoiceGroup(&proto, 1, 0, 0, 71); // one voice for 48 and 60
+      impl.addVoiceGroup(&proto, 1, 0, 72, 127);
+      impl.setup();
+      impl.sendMessage(noteOnMsg(1, 48, 1.f));
+      renderBlock(impl, intent);
+      const float full = level(impl); // 0.5 through the panner
+      REQUIRE(full > 0.f);
+
+      SUBCASE("arrived first: choked, though it starts last") {
+        impl.sendMessage(noteOnMsg(1, 60, 1.f));
+        render(impl, 1);
+        impl.sendMessage(noteOnMsg(1, 72, 1.f));
+        CHECK(level(impl) == doctest::Approx(0.25f * full).epsilon(1e-3));
+      }
+      SUBCASE("arrived last: it chokes the other") {
+        impl.sendMessage(noteOnMsg(1, 72, 1.f));
+        impl.sendMessage(noteOnMsg(1, 60, 1.f));
+        CHECK(level(impl) == doctest::Approx(0.5f * full).epsilon(1e-3));
+      }
+    }
+    SUBCASE("one note in two groups does not choke itself") {
+      impl.addVoiceGroup(&proto, 2, 0, 0, 127);
+      impl.addVoiceGroup(&proto, 2, 0, 60, 127);
+      impl.setup();
+      impl.sendMessage(noteOnMsg(1, 48, 1.f));
+      renderBlock(impl, intent);
+      const float full = level(impl);
+      REQUIRE(full > 0.f);
+      impl.sendMessage(noteOffMsg(1, 48));
+      impl.sendMessage(noteOnMsg(1, 60, 1.f));
+      CHECK(level(impl) == doctest::Approx(full).epsilon(1e-3)); // 0.25 twice
+    }
+  }
+
   // ─── the sampler's key switches (#1471) ───────────────────────────────────
 
   TEST_CASE("synth keyboard: key switches select the articulation, per synth") {

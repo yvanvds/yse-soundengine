@@ -380,9 +380,14 @@ voice holding a layer with `off_by = N` — via the steal fade
 scan is field compares only. This is a small, bounded extension of the
 allocator's existing steal pass, not a new lifecycle.
 
-A NOTE_ON chokes the notes that already sound, not the layers it starts
-itself. So `group=N off_by=N` makes an instrument monophonic, or a cymbal that
-its next hit chokes (#1486).
+A NOTE_ON chokes the notes before it, not the layers it starts itself.
+So `group=N off_by=N` makes an instrument monophonic, or a cymbal that its
+next hit chokes (#1486).
+
+"Before" is the order in which the notes arrive, not the order in which their
+voices render or start (#1504). Of two notes in one block the later one sounds
+on. A note that waits for a steal fade ([synth_core.md §4][doc-synth]) counts
+from its arrival: a note that came after it chokes it, though it starts later.
 
 > **Implementation note (#174, #1489).** The round-robin counters and the choke
 > coordination live in `SYNTH::samplerCounters`, part of the player's
@@ -395,7 +400,9 @@ its next hit chokes (#1486).
 > synth on different channel arguments. Voices that no player drives share
 > theirs with the clones of their prototype. NOTE_ON reads/increments
 > `seqCounter[note]` and fires its layers' choke groups on the voice's own
-> audio-thread `process()` edge; a sounding voice whose `off_by` group's generation has advanced choking itself —
+> audio-thread `process()` edge, with the note's place in the order of arrival,
+> which the keyboard counts at the event (#1504). A sounding voice chokes itself
+> once its `off_by` group was fired by a note with a later place —
 > `off_mode=fast` via a ~5 ms voice-side declick fade (the steal-fade
 > equivalent), `off_mode=normal` via its own `ampeg_release`. The observable
 > behaviour — round-robin cycle order, choke pairs — matches this section; only
@@ -434,8 +441,9 @@ Rules for both:
   `one_shot`, whatever the region says. The voice is free when it and the
   note's own layers have finished. A steal fades it like any other voice.
 - **Choke.** A release region fires its `group`, also at its own note's
-  layers. It is not choked itself, and a choke is not a release: it starts no
-  release regions.
+  layers, but not at a note that arrives in the block in which it starts. It
+  is not choked itself, and a choke is not a release: it starts no release
+  regions.
 
 ### Key switches
 

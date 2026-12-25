@@ -319,6 +319,75 @@ TEST_SUITE("dsp") {
     }
   }
 
+  TEST_CASE("sfzSampler: of two notes in one block a choke group keeps the later one, "
+            "whatever voices they get (#1504)") {
+    ScopedSampleRate rate(48000);
+    // Keys 60 and 61 only occupy voices; 62 (0.2) and 63 (0.4) choke each other.
+    auto inst = Constants({0.1f, 0.1f, 0.2f, 0.4f});
+    sfzRegion& low = inst->model.regions[2];
+    sfzRegion& high = inst->model.regions[3];
+    SUBCASE("group=N off_by=N") {
+      low.chokeGroup = low.offBy = high.chokeGroup = high.offBy = 1;
+    }
+    SUBCASE("a hi-hat pair") {
+      low.chokeGroup = high.offBy = 1;
+      low.offBy = high.chokeGroup = 2;
+    }
+    for (const bool lowerFirst : {false, true}) {
+      CAPTURE(lowerFirst);
+      sfzSampler s(2);
+      REQUIRE(s.instrument(inst));
+      s.noteOn(60, 1.f); // the lower voice
+      s.noteOn(61, 1.f); // the higher one
+      s();
+      REQUIRE(s.active() == 2);
+      s.noteOff(lowerFirst ? 60 : 61); // the first note takes this voice over
+      s.noteOn(62, 1.f);
+      s.noteOn(63, 1.f); // and the second one the other
+      for (int b = 0; b < 10; ++b)
+        s();
+      CHECK(s.active() == 1);
+      CHECK(s.left().getPtr()[N - 1] == doctest::Approx(0.4f));
+    }
+  }
+
+  TEST_CASE("sfzSampler: a release region chokes the notes before it, not one that starts in "
+            "its block (#1504)") {
+    ScopedSampleRate rate(48000);
+    // Key 60 (0.1) only occupies a voice; the release sample of key 61 (0.2) is
+    // silence that chokes key 62 (0.4).
+    auto inst = Constants({0.1f, 0.2f, 0.4f});
+    inst->model.regions[2].offBy = 1;
+    residentSample silence;
+    silence.silence = silence.loaded = true;
+    inst->samples.push_back(silence);
+    sfzRegion release = Region(3, 61, 61);
+    release.trigger = YSE::DSP::SFZ_TRIGGER_RELEASE;
+    release.chokeGroup = 1;
+    inst->model.regions.push_back(release);
+
+    for (const bool releaseFirst : {false, true}) {
+      CAPTURE(releaseFirst); // in the lower voice, so rendered first
+      for (const bool sameBlock : {false, true}) {
+        CAPTURE(sameBlock);
+        sfzSampler s(2);
+        REQUIRE(s.instrument(inst));
+        if (!releaseFirst) s.noteOn(60, 1.f);
+        s.noteOn(61, 1.f);
+        s.noteOff(60);
+        for (int b = 0; b < 10; ++b)
+          s();
+        REQUIRE(s.active() == 1);
+        s.noteOn(62, 1.f);
+        if (!sameBlock) s();
+        s.noteOff(61);
+        for (int b = 0; b < 10; ++b)
+          s();
+        CHECK(s.left().getPtr()[N - 1] == doctest::Approx(sameBlock ? 0.4f : 0.f));
+      }
+    }
+  }
+
   TEST_CASE("sfzSampler: samplers on one instrument have their own round robin and choke "
             "groups (#1489)") {
     ScopedSampleRate rate(48000);
