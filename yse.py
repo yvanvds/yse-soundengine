@@ -951,6 +951,10 @@ def cmd_mingw_check(args):
            "-v", f"{ROOT}:/workspace", "-w", "/workspace"]
     if Path(engine).stem == "docker" and hasattr(os, "getuid"):
         cmd += ["--user", f"{os.getuid()}:{os.getgid()}", "-e", "HOME=/tmp"]
+    elif platform.system() == "Linux" and Path(engine).stem == "podman":
+        # Keep the container in the caller's cgroup, so a job runner that
+        # limits or measures its job by cgroup sees the compilers too.
+        cmd += ["--cgroups=disabled"]
     cmd += [MINGW_IMAGE, "python3", "tools/ci-linux/mingw_syntax_check.py",
             "--build-dir", MINGW_CONTAINER_BUILD_DIR, *check_args]
     _print_cmd(cmd)

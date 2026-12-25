@@ -163,6 +163,11 @@ Read by the global `/work-issues` skill and its per-issue workers.
   of `build-tests/` (~2.5 GB); later batches reuse it, because lane worktrees
   persist. Lanes share the `yse-ci-mingw` image, and each worktree keeps the
   mingw gate's configure in its own `build-mingw-container/`.
+- Memory: 4G (`heavy-run --mem` for `yse.py test`, a build or a benchmark).
+  Others: TSan 5G, ASan 3G, `yse.py docs` 2G, clang-tidy 2G, mingw-check
+  2G. Measured at `CMAKE_BUILD_PARALLEL_LEVEL=10` over 280 runs, one gate
+  per job: give each gate its own `heavy-run`. The Windows gate reserves for
+  its VM itself.
 - Isolation: tests run on the null device and the offline engine, so lanes
   share no audio hardware. Timing-sensitive suites (deadlines, real-time
   threads, ctest `TIMEOUT`s) can fail under the load of a second lane: re-run
