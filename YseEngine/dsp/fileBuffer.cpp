@@ -17,6 +17,24 @@
 #include <sndfile.hh>
 #include <vector>
 
+namespace {
+
+  // The loop a file marks, or -1 and -1. libsndfile gives the end as the frame
+  // after the loop, also for a WAV file, which stores the last frame itself.
+  void readLoop(SndfileHandle& handle, long frames, long& start, long& end) {
+    start = end = -1;
+    SF_INSTRUMENT info{};
+    if (handle.command(SFC_GET_INSTRUMENT, &info, sizeof(info)) != SF_TRUE) return;
+    if (info.loop_count < 1 || info.loops[0].mode == SF_LOOP_NONE) return;
+    const long long first = info.loops[0].start;
+    const long long last = std::min<long long>(info.loops[0].end, frames) - 1;
+    if (first >= last) return; // empty, reversed or past the end of the file
+    start = static_cast<long>(first);
+    end = static_cast<long>(last);
+  }
+
+} // namespace
+
 // Resident full-preload of one channel of an audio file into this buffer
 // (issue #174). #173 deferred PCM decode to the sampler as the first consumer,
 // because this was a non-functional stub. It is now a real libsndfile-backed
@@ -54,6 +72,7 @@ bool YSE::DSP::fileBuffer::load(const char* fileName, UInt channel) {
   // against the live SAMPLERATE after a close()/init() cycle (issue #637).
   fileRate = static_cast<Flt>(handle.samplerate());
   setSampleRateAdjustment(fileRate / static_cast<Flt>(SAMPLERATE));
+  readLoop(handle, frames, loopStart, loopEnd);
   resize(static_cast<UInt>(frames));
   Flt* out = getPtr();
 

@@ -800,6 +800,12 @@ sample file's embedded loop markers (libsndfile exposes these) when the
 opcodes are absent; `loop_start` / `loop_end` override them. Points are
 in frames; `loop_end` is inclusive (SFZ convention).
 
+Each opcode counts by itself: a region with only `loop_mode` takes its points
+from the file, and one with only `loop_start` its mode and its end. Of a file
+with several loops the first counts, always played forward. A marked loop that
+ends past the file ends at the last frame, and past the region's `end` at `end`.
+One that is empty, reversed or starts past the file counts as no marker.
+
 | `loop_mode` | Behaviour |
 |---|---|
 | `no_loop` | Play once from `offset` to `end` (or file end), then the amp EG release governs the tail. Default when the file has **no** loop markers. |
@@ -994,7 +1000,7 @@ behaviour is predictable):
 - `loop_mode` defaults to `no_loop` (the descriptor never exposed
   looping), unless the file carries loop markers, in which case
   `loop_continuous` — matching the parser's file-marker default
-  ([§7](#loop-handling)).
+  ([§7](#loop-handling)). `maxLength` does not apply then.
 - `amp_veltrack` defaults to `100` (velocity is expressive by default),
   matching the SFZ default.
 - The facade builds the instrument through the **same parse/flatten and

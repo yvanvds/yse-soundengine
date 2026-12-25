@@ -64,6 +64,8 @@ namespace YSE {
       SFZ_ONE_SHOT, ///< Play to completion ignoring note-off (drums).
       SFZ_LOOP_CONTINUOUS, ///< Loop while held and through the release tail.
       SFZ_LOOP_SUSTAIN, ///< Loop only while held; play out on release.
+      SFZ_LOOP_FROM_FILE, ///< Not given: loop_continuous when the sample file marks a loop, else
+                          ///< no_loop.
     };
 
     /// What starts a region (the SFZ ``trigger`` opcode).
@@ -231,7 +233,7 @@ namespace YSE {
           SFZ_SILENCE_SAMPLE; ///< Index into sfzInstrument::samples, or SFZ_SILENCE_SAMPLE.
       long offset = 0; ///< Start this many frames in.
       long endFrame = SFZ_UNSET; ///< Last playable frame; SFZ_UNSET = file end.
-      int loopMode = SFZ_NO_LOOP;
+      int loopMode = SFZ_LOOP_FROM_FILE;
       long loopStart = SFZ_UNSET; ///< SFZ_UNSET = file marker / 0.
       long loopEnd = SFZ_UNSET; ///< SFZ_UNSET = file marker / last frame.
 

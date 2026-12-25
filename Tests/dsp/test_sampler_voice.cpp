@@ -4,6 +4,8 @@
 // Coverage (acceptance + amended fixtures):
 //   - pitch accuracy across the key range (±1 cent on the interpolated FFT peak),
 //   - seamless looping (no click at the loop point),
+//   - loops marked in the sample files, against the loop opcodes, frame by frame
+//     for one and two channels and outputs and other file rates (#1522),
 //   - velocity-layer switching,
 //   - ampeg envelope shape (attack rise / sustain / release decay),
 //   - layered-region sum (all matching regions sound),
@@ -32,11 +34,15 @@
 
 #include <algorithm>
 #include <cmath>
+#include <filesystem>
+#include <fstream>
 #include <functional>
 #include <memory>
 #include <string>
 #include <utility>
 #include <vector>
+
+#include <sndfile.hh>
 
 #include "synth/samplerVoice.hpp"
 #include "dsp/fourier/fft.hpp"
@@ -44,6 +50,8 @@
 #include "headers/constants.hpp"
 #include "support/alloc_probe.hpp"
 #include "support/audio_helpers.hpp"
+#include "support/temp_root.hpp"
+#include "support/wav_loop.hpp"
 #include "utils/misc.hpp"
 
 #ifndef YSE_TEST_FIXTURES_DIR
@@ -361,6 +369,26 @@ namespace {
       return most;
     }
   };
+
+  // A file of 1000 frames that plays its own frame number, in thousandths; the
+  // second channel the same, halved and negative.
+  void writeFrameNumbers(const std::string& path, int channels, int rate) {
+    SndfileHandle h(path.c_str(), SFM_WRITE, SF_FORMAT_WAV | SF_FORMAT_FLOAT, channels, rate);
+    REQUIRE(h);
+    std::vector<float> samples;
+    for (int i = 0; i < 1000; ++i) {
+      samples.push_back(static_cast<float>(i) * 0.001f);
+      if (channels > 1) samples.push_back(static_cast<float>(i) * -0.0005f);
+    }
+    REQUIRE(h.writef(samples.data(), 1000) == 1000);
+  }
+
+  // Which frame a note has at `pos` when it loops start..end, or, without a loop
+  // (start < 0), plays up to end; -1 for silence.
+  int frameAt(int pos, int start, int end) {
+    if (pos <= end) return pos;
+    return start < 0 ? -1 : start + (pos - start) % (end - start + 1);
+  }
 
   // The playback speed at the end of a block of a sample that plays its own
   // frame number.
@@ -2372,6 +2400,103 @@ TEST_SUITE("dsp") {
       v.process(intent);
     // The voice resolved a layer and is rendering (PCM decoded, not silent stub).
     CHECK(v.activeLayers() >= 1);
+  }
+
+  // ─── loops marked in the sample files (issue #1522) ──────────────────────
+
+  TEST_CASE("samplerVoice: a region without loop opcodes takes the file's loop (#1522)") {
+    const std::filesystem::path dir = TestHelpers::tempRoot() / "yse_sampler_voice_1522";
+    std::filesystem::create_directories(dir);
+    const std::string wav = (dir / "a.wav").string();
+    const std::string sfz = (dir / "a.sfz").string();
+    struct {
+      const char* opcodes;
+      bool marked; // frames 300..499
+      int start, end;
+    } const cases[] = {
+        {"", true, 300, 499},
+        {"loop_mode=loop_continuous", true, 300, 499},
+        {"loop_mode=loop_sustain", true, 300, 499},
+        {"loop_start=400", true, 400, 499},
+        {"loop_end=450", true, 300, 450},
+        {"loop_start=100 loop_end=199", true, 100, 199},
+        {"loop_mode=no_loop", true, -1, 999},
+        {"loop_mode=one_shot", true, -1, 999},
+        {"loop_start=600", true, -1, 999}, // after the marked end
+        {"end=449", true, 300, 449},
+        {"end=200", true, -1, 200},
+        {"", false, -1, 999},
+        {"loop_start=100 loop_end=199", false, -1, 999}, // points, but no loop
+        {"loop_mode=loop_continuous", false, 0, 999},
+    };
+    const int rate = static_cast<int>(YSE::SAMPLERATE);
+    const int block = static_cast<int>(YSE::STANDARD_BUFFERSIZE);
+    for (int channels : {1, 2}) {
+      // The note moves on by up / down frames per sample.
+      for (const auto& [up, down] : {std::pair(1, 1), std::pair(1, 2), std::pair(2, 1)}) {
+        for (const auto& c : cases) {
+          CAPTURE(channels);
+          CAPTURE(up);
+          CAPTURE(down);
+          CAPTURE(std::string(c.opcodes));
+          CAPTURE(c.marked);
+          writeFrameNumbers(wav, channels, rate * up / down);
+          if (c.marked) REQUIRE(TestHelpers::markWavLoop(wav, 300, 499));
+          std::ofstream(sfz) << "<region> sample=a.wav amp_veltrack=0 " << c.opcodes << "\n";
+          for (int outputs : {1, 2}) {
+            CAPTURE(outputs);
+            samplerVoice v(outputs);
+            REQUIRE(v.loadSFZ(sfz));
+            v.frequency(60.0f);
+            v.velocity(1.0f);
+            SOUND_STATUS intent = YSE::SS_WANTSTOPLAY;
+            float off = 0.0f;
+            for (int b = 0; b < 3000 / block; ++b) {
+              v.process(intent);
+              for (int i = 0; i < block; ++i) {
+                const int at = (b * block + i) * up;
+                if (at % down != 0) continue; // between two frames
+                const int frame = frameAt(at / down, c.start, c.end);
+                const float left = frame < 0 ? 0.0f : static_cast<float>(frame) * 0.001f;
+                const float right = channels > 1 ? -0.5f * left : left;
+                const auto s = static_cast<UInt>(i);
+                if (outputs == 1) {
+                  off = std::max(off, std::fabs(v.samples[0].getPtr()[s] - 0.5f * (left + right)));
+                } else {
+                  off = std::max({off, std::fabs(v.samples[0].getPtr()[s] - left),
+                                  std::fabs(v.samples[1].getPtr()[s] - right)});
+                }
+              }
+            }
+            CHECK(off < 1e-4f);
+          }
+        }
+      }
+    }
+    std::error_code ec;
+    std::filesystem::remove_all(dir, ec); // best effort
+  }
+
+  TEST_CASE("samplerVoice: samplerConfig plays a marked loop past its length cap (#1522)") {
+    const std::string wav = (TestHelpers::tempRoot() / "yse_sampler_config_1522.wav").string();
+    for (bool marked : {false, true}) {
+      CAPTURE(marked);
+      writeFrameNumbers(wav, 1, static_cast<int>(YSE::SAMPLERATE));
+      if (marked) REQUIRE(TestHelpers::markWavLoop(wav, 300, 499));
+      samplerConfig cfg;
+      cfg.file(wav.c_str()).envelope(0.0f, 0.01f, 400.0f / static_cast<float>(YSE::SAMPLERATE));
+      samplerVoice v;
+      REQUIRE(v.configure(cfg));
+      const SOUND_STATUS intent = startHeld(v, 40);
+      CHECK(intent == YSE::SS_PLAYING);
+      const int at = 41 * static_cast<int>(YSE::STANDARD_BUFFERSIZE) - 1;
+      const float expected = marked ? static_cast<float>(frameAt(at, 300, 499)) * 0.001f : 0.0f;
+      CHECK(lastSample(v) == doctest::Approx(expected).epsilon(1e-3));
+      releaseToStop(v); // the release of the envelope ends the loop
+      CHECK(v.activeLayers() == 0);
+    }
+    std::error_code ec;
+    std::filesystem::remove(wav, ec); // best effort
   }
 
   // ─── samplerConfig facade ────────────────────────────────────────────────

@@ -46,6 +46,17 @@ pedal does. ``rt_decay`` makes either softer by that many dB for each second
 the note lasted. The release sample plays to its end in the voice of its note,
 so an instrument that has them keeps its voices a little longer.
 
+Loops
+-----
+
+A sample ends when its recording does, however long the key is down. To hold a
+note, a region loops part of its sample: ``loop_mode=loop_continuous`` (or
+``loop_sustain``, only while the key is down) with ``loop_start`` and
+``loop_end`` in frames. A sample file can mark its own loop, as audio editors do
+in the ``smpl`` chunk of a WAV file. The region then uses that for whatever it
+does not say itself, so it loops without any opcode. ``loop_mode=no_loop`` turns
+that off. A ``YSE::sound`` that plays the same file ignores the mark.
+
 Legato
 ------
 

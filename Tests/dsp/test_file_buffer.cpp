@@ -9,11 +9,14 @@
 
 #include <doctest/doctest.h>
 
+#include <cstdint>
 #include <filesystem>
 #include <string>
+#include <system_error>
 
 #include "dsp/fileBuffer.hpp"
 #include "support/temp_root.hpp"
+#include "support/wav_loop.hpp"
 
 TEST_SUITE("dsp") {
 
@@ -62,6 +65,52 @@ TEST_SUITE("dsp") {
         TestHelpers::tempRoot() / "yse_no_such_dir_580" / "out.wav";
     CHECK_FALSE(b.save(missing.string().c_str()));
     CHECK_FALSE(std::filesystem::exists(missing));
+  }
+
+  TEST_CASE("fileBuffer: load hands over the loop a file marks, if it is a usable one (#1522)") {
+    const std::string path = (TestHelpers::tempRoot() / "yse_file_buffer_1522.wav").string();
+    YSE::DSP::fileBuffer source(100);
+    YSE::DSP::fileBuffer b(1);
+    CHECK(b.getFileLoopStart() == -1);
+    CHECK(b.getFileLoopEnd() == -1);
+
+    struct {
+      std::uint32_t start, end, type; // as in the file: the end is part of the loop
+      long first, last; // what comes out
+    } const cases[] = {
+        {10, 50, 0, 10, 50},          {0, 99, 0, 0, 99}, // the whole file
+        {10, 50, 1, 10, 50},          {10, 50, 2, 10, 50}, // played forward all the same
+        {10, 100, 0, 10, 99},         {10, 5000, 0, 10, 99}, // past the end of the file
+        {98, 99, 0, 98, 99},          {99, 99, 0, -1, -1}, // a single frame is no loop
+        {50, 10, 0, -1, -1}, // reversed
+        {100, 200, 0, -1, -1},        {4000000000u, 4000000001u, 0, -1, -1},
+        {10, 0xffffffffu, 0, -1, -1}, // libsndfile's end wraps to 0
+        {10, 50, 7, -1, -1}, // of no known type
+    };
+    for (const auto& c : cases) {
+      CAPTURE(c.start);
+      CAPTURE(c.end);
+      CAPTURE(c.type);
+      REQUIRE(source.save(path.c_str()));
+      REQUIRE(TestHelpers::markWavLoop(path, c.start, c.end, c.type));
+      REQUIRE(b.load(path.c_str(), 0));
+      CHECK(b.getLength() == 100u);
+      CHECK(b.getFileLoopStart() == c.first);
+      CHECK(b.getFileLoopEnd() == c.last);
+    }
+
+    // The next file has none.
+    REQUIRE(source.save(path.c_str()));
+    REQUIRE(TestHelpers::markWavLoop(path, 10, 50));
+    REQUIRE(b.load(path.c_str(), 0));
+    REQUIRE(b.getFileLoopEnd() == 50);
+    REQUIRE(source.save(path.c_str()));
+    REQUIRE(b.load(path.c_str(), 0));
+    CHECK(b.getFileLoopStart() == -1);
+    CHECK(b.getFileLoopEnd() == -1);
+
+    std::error_code ec;
+    std::filesystem::remove(path, ec); // best effort
   }
 
 } // TEST_SUITE("dsp")

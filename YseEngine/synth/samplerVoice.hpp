@@ -64,6 +64,9 @@ namespace YSE {
        *  When 0 (e.g. a hand-built instrument), the fixed
        *  ``sampleRateAdjustment`` above is used unchanged. */
       Flt fileRate = 0.0f;
+      /** The loop that the file marks, in frames, the end included; SFZ_UNSET =
+       *  none. For what a region's loop opcodes leave open (issue #1522). */
+      long loopStart = DSP::SFZ_UNSET, loopEnd = DSP::SFZ_UNSET;
       bool silence = false; ///< sample=*silence — produces silence, no PCM.
       bool loaded = false; ///< PCM decoded (or silence), ready to render.
     };
@@ -139,7 +142,8 @@ namespace YSE {
      *  Sugar that builds a one-region instrument without an ``.sfz`` file. It
      *  emits the same flattened region model the parser produces, so a
      *  ``samplerConfig`` sampler behaves identically to the equivalent
-     *  hand-written one-region file.
+     *  hand-written one-region file. That includes the loop: a file that marks
+     *  one loops while the note sounds (spec §7).
      */
     class API samplerConfig {
     public:

@@ -69,6 +69,22 @@ namespace YSE {
         return fileRate;
       }
 
+      /** @brief First frame of the loop that the last loaded file marks, such as
+       *         the ``smpl`` chunk of a WAV file; -1 when it marks none.
+       *
+       *  Information only: of what plays files, just the SFZ sampler loops
+       *  because of it. A file with several loops gives its first one. A loop
+       *  that ends past the file ends at its last frame, and one that then has
+       *  fewer than two frames does not count. */
+      long getFileLoopStart() const {
+        return loopStart;
+      }
+
+      /** @brief Last frame of that loop, itself part of it; -1 when there is none. */
+      long getFileLoopEnd() const {
+        return loopEnd;
+      }
+
       // Covariant-return wrappers over the (non-virtual) base assignment
       // operators, same idiom as drawableBuffer -- see the note there.
       // NOLINTBEGIN(bugprone-derived-method-shadowing-base-method)
@@ -87,6 +103,7 @@ namespace YSE {
 
     private:
       Flt fileRate = 0.0f; // native rate of the loaded file, Hz (issue #637)
+      long loopStart = -1, loopEnd = -1; // the loop it marks, both inclusive (issue #1522)
     };
 
   } // namespace DSP

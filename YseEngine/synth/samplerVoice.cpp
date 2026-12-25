@@ -236,6 +236,8 @@ namespace YSE {
         rs.frames = static_cast<long>(ch0.getLength());
         rs.sampleRateAdjustment = ch0.getSampleRateAdjustment();
         rs.fileRate = ch0.getFileSampleRate(); // rate-independent source (#637)
+        rs.loopStart = ch0.getFileLoopStart();
+        rs.loopEnd = ch0.getFileLoopEnd();
         rs.channels.push_back(ch0);
         DSP::fileBuffer ch1;
         if (ch1.load(src.path.c_str(), 1)) rs.channels.push_back(ch1);
@@ -280,7 +282,6 @@ namespace YSE {
       r.egAttack = attack_;
       r.egRelease = release_;
       r.ampVeltrack = 100.0f;
-      r.loopMode = DSP::SFZ_NO_LOOP; // the facade never exposed looping (§11)
       inst.model.regions.push_back(r);
       inst.model.valid = true;
       inst.model.sourceFile = name_;
@@ -288,8 +289,10 @@ namespace YSE {
       if (!inst.load()) return false;
 
       // maxLength caps the one-shot length (§11): clamp `end` to maxLength
-      // seconds of source audio. Not a native SFZ opcode.
-      if (!inst.samples.empty() && inst.samples[0].loaded && inst.samples[0].frames > 0) {
+      // seconds of source audio. Not a native SFZ opcode. A file that marks a
+      // loop plays it for as long as the note sounds, so it has no cap.
+      if (!inst.samples.empty() && inst.samples[0].loaded && inst.samples[0].frames > 0 &&
+          inst.samples[0].loopEnd == DSP::SFZ_UNSET) {
         const long frames = inst.samples[0].frames;
         const Flt sra = rateAdjustment(inst.samples[0]);
         long end = frames - 1;
@@ -423,12 +426,8 @@ namespace YSE {
                             bool looping) {
       const long loopLen = loopEnd - loopStart + 1;
       auto tap = [&](long t) -> Flt {
-        if (looping && loopLen > 0) {
-          if (t > loopEnd)
-            t = loopStart + ((t - loopStart) % loopLen);
-          else if (t < loopStart)
-            t = loopStart; // pre-loop guard; positions only wrap forward
-        }
+        // Before the loop is the attack, which plays as recorded.
+        if (looping && loopLen > 0 && t > loopEnd) t = loopStart + ((t - loopStart) % loopLen);
         if (t < 0) t = 0;
         if (t >= n) t = n - 1;
         return d[t];
@@ -482,16 +481,23 @@ namespace YSE {
       L.offset = clampl(r.offset, 0, lastFrame);
       L.endFrame = (r.endFrame == DSP::SFZ_UNSET) ? lastFrame : clampl(r.endFrame, 0, lastFrame);
       L.pos = static_cast<double>(L.offset);
+      // What the loop opcodes leave open comes from the loop the file marks, as
+      // far as the region plays it.
+      const bool marked = rs.loopEnd != DSP::SFZ_UNSET;
       L.loopMode = r.loopMode;
-      long ls = (r.loopStart == DSP::SFZ_UNSET) ? 0 : r.loopStart;
-      long le = (r.loopEnd == DSP::SFZ_UNSET) ? L.endFrame : r.loopEnd;
+      if (L.loopMode == DSP::SFZ_LOOP_FROM_FILE)
+        L.loopMode = marked ? DSP::SFZ_LOOP_CONTINUOUS : DSP::SFZ_NO_LOOP;
+      long ls = r.loopStart;
+      if (ls == DSP::SFZ_UNSET) ls = marked ? rs.loopStart : 0;
+      long le = r.loopEnd;
+      if (le == DSP::SFZ_UNSET) le = marked ? std::min(rs.loopEnd, L.endFrame) : L.endFrame;
       ls = clampl(ls, 0, lastFrame);
       le = clampl(le, 0, lastFrame);
       L.loopStart = ls;
       L.loopEnd = le;
       L.loopWrap = static_cast<double>(le) + 1.0;
       L.loopFrames = static_cast<double>(le - ls) + 1.0;
-      L.looping = (r.loopMode == DSP::SFZ_LOOP_CONTINUOUS || r.loopMode == DSP::SFZ_LOOP_SUSTAIN) &&
+      L.looping = (L.loopMode == DSP::SFZ_LOOP_CONTINUOUS || L.loopMode == DSP::SFZ_LOOP_SUSTAIN) &&
                   ls < le && frames > 0;
 
       // amplitude: volume * velocity-track * crossfade (constant NOTE_ON gain, §8)

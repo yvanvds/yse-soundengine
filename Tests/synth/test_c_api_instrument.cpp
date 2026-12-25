@@ -31,6 +31,7 @@
 #include <vector>
 
 #include "support/timer_pacing.hpp"
+#include "support/wav_loop.hpp"
 #include "yse_c/yse_channel.h"
 #include "yse_c/yse_instrument.h"
 #include "yse_c/yse_synth.h"
@@ -919,6 +920,80 @@ TEST_SUITE("instrumentcapi") {
     yse_synth_destroy(two);
     yse_sound_destroy(oneSnd);
     yse_synth_destroy(one);
+    drainFor(sys, 300);
+    yse_system_close(sys);
+  }
+
+  TEST_CASE("c-api instrument: a loop marked in a sample holds its note, not a sound (#1522)") {
+    YseSystem* sys = yse_system_get();
+    REQUIRE(sys != nullptr);
+    yse_system_close(sys);
+    if (yse_system_init_offline(sys) != YSE_OK) return; // unavailable → skip
+
+    const std::string wav = "yse_capi_1522.wav";
+    const std::string plain = "yse_capi_1522_plain.wav";
+    const std::string sfz = "yse_capi_1522.sfz";
+    REQUIRE(writeTone(wav, 4800)); // 100 ms, whole periods
+    REQUIRE(writeTone(plain, 4800));
+    REQUIRE(TestHelpers::markWavLoop(wav, 0, 4799));
+    {
+      std::ofstream f(sfz, std::ios::trunc);
+      f << "<global> pitch_keytrack=0\n"
+           "<region> key=60 sample=yse_capi_1522.wav\n"
+           "<region> key=61 sample=yse_capi_1522_plain.wav\n";
+      REQUIRE(static_cast<bool>(f));
+    }
+    YseSfzInstrument* inst = yse_sfz_load(sfz.c_str());
+    REQUIRE(inst != nullptr);
+    YseSynth* syn = yse_synth_create();
+    REQUIRE(yse_synth_add_voices_sampler(syn, inst, 2, 0, 0, 127) == YSE_OK);
+    yse_sfz_destroy(inst);
+    YseSound* snd = yse_sound_create();
+    REQUIRE(yse_synth_attach_to_sound(syn, snd, nullptr, 0.9f) == YSE_OK);
+    yse_sound_play(snd);
+    REQUIRE(drainUntilVoices(sys, syn, 2));
+    drainFor(sys, 50);
+
+    auto peak = [&](int blocks) {
+      float most = 0.f;
+      for (int i = 0; i < blocks; ++i) {
+        render(sys, 1);
+        most = std::max(most, yse_channel_get_peak_linear_post_output(yse_channel_master(), 0));
+      }
+      return most;
+    };
+    // Held for ten times the sample: only the marked one goes on.
+    yse_synth_note_on(syn, 1, 60, 1.f);
+    const float level = peak(20);
+    REQUIRE(level > 0.001f);
+    peak(380);
+    CHECK(peak(40) == doctest::Approx(level).epsilon(0.05));
+    yse_synth_all_notes_off(syn, 0);
+    peak(200);
+    CHECK(peak(20) < 0.001f * level);
+    yse_synth_note_on(syn, 1, 61, 1.f);
+    CHECK(peak(20) > 0.5f * level);
+    peak(380);
+    CHECK(peak(40) < 0.001f * level);
+    yse_synth_all_notes_off(syn, 0);
+    peak(20);
+
+    // The same marked file as a sound of its own ends, unless it is told to loop.
+    YseSound* once = yse_sound_create();
+    REQUIRE(yse_sound_load_file(once, wav.c_str(), nullptr, 0, 0.9f, 0) == YSE_OK);
+    yse_sound_play(once);
+    REQUIRE(TestHelpers::pacedPump(
+        3000, [&] { return yse_sound_is_playing(once) != 0; }, [&] { render(sys, 1); }, 2));
+    peak(400);
+    CHECK(yse_sound_is_playing(once) == 0);
+    CHECK(peak(40) < 0.001f * level);
+
+    std::remove(sfz.c_str());
+    std::remove(wav.c_str());
+    std::remove(plain.c_str());
+    yse_sound_destroy(once);
+    yse_sound_destroy(snd);
+    yse_synth_destroy(syn);
     drainFor(sys, 300);
     yse_system_close(sys);
   }

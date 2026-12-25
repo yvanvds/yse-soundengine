@@ -70,7 +70,8 @@ YSE_C_API YseSfzInstrument* yse_sfz_load(const char* path);
    sample path. `root` is the key that plays the sample untransposed; `low` /
    `high` bound the playable key range. `attack` / `release` are the amplitude
    envelope times in seconds; `max_length` caps a non-looping one-shot in
-   seconds. Mirrors YSE::SYNTH::samplerConfig. */
+   seconds. A file that marks a loop (a WAV `smpl` chunk) loops for as long as
+   the note sounds. Mirrors YSE::SYNTH::samplerConfig. */
 typedef struct YseSamplerConfig {
   const char* name; /**< Instrument label (may be NULL). */
   const char* file; /**< Absolute path to the sample file (sample=). */
