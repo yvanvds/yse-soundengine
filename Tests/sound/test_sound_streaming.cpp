@@ -28,6 +28,7 @@
 #include <limits>
 #include <string>
 #include <thread>
+#include <utility>
 #include <vector>
 
 #include "yse.hpp"
@@ -38,6 +39,7 @@
 #include "sound/soundManager.h"
 #include "dsp/buffer.hpp"
 #include "support/null_device.hpp"
+#include "support/single_step.hpp"
 #include "support/temp_root.hpp"
 #include "support/timer_pacing.hpp"
 
@@ -223,8 +225,8 @@ namespace {
   // publication protocol (abstractSoundFile::fillBackBuffer) is exercised
   // unchanged; only the blocking disk fill is replaced by an emulated file
   // handle, with a hook at the exact interleaving point: after fillBackBuffer()
-  // captured the fill generation, before the fill consumes the reset flag —
-  // where the audio thread's reset()/seek() races in.
+  // captured the fill generation, before the fill reads anything — where the
+  // audio thread's reset()/seek() races in.
   class staleGenFile : public YSE::INTERNAL::abstractSoundFile {
   public:
     staleGenFile() : abstractSoundFile("stale-gen-probe", true) {
@@ -236,7 +238,6 @@ namespace {
     std::function<void()> onFillStart; // runs once, at the race point
     Long handlePos = S; // emulated handle position (front buffer 0 already read)
     Long lastFillStart = -1; // where the most recent fill read from
-    int seeks = 0;
 
     UInt fillBuffer(Flt* /*dest*/, Bool /*loop*/, Bool /*backward*/) override {
       if (onFillStart) {
@@ -245,10 +246,8 @@ namespace {
         hook();
       }
       // Mirror the production backend's reset handling (lsfSoundfile.cpp).
-      if (_needsReset.exchange(false, std::memory_order_relaxed)) {
+      if (std::exchange(_needsReset, false))
         handlePos = _seekTarget.load(std::memory_order_relaxed);
-        ++seeks;
-      }
       lastFillStart = handlePos;
       handlePos += S;
       return YSE::STREAM_BUFFERSIZE;
@@ -268,9 +267,6 @@ namespace {
       _refillJob.activate();
     }
 
-    bool needsReset() {
-      return _needsReset.load(std::memory_order_relaxed);
-    }
     bool backIsStale() {
       return _backGen.load(std::memory_order_relaxed) != _fillGen.load(std::memory_order_relaxed);
     }
@@ -417,7 +413,7 @@ namespace {
         overwrites.fetch_add(1, std::memory_order_relaxed);
       // Mirror the production backend's reset handling (lsfSoundfile.cpp);
       // nothing arms it in this case, but consuming it keeps the protocol real.
-      if (_needsReset.exchange(false, std::memory_order_relaxed))
+      if (std::exchange(_needsReset, false))
         _nextFrame = _seekTarget.load(std::memory_order_relaxed);
       stamp(dest);
       // Random-length spin so the publication that follows this return (in
@@ -489,8 +485,7 @@ namespace {
       (void)dest;
       // Mirror the production backend's reset handling (lsfSoundfile.cpp);
       // nothing arms it in this case, but consuming it keeps the protocol real.
-      if (_needsReset.exchange(false, std::memory_order_relaxed))
-        (void)_seekTarget.load(std::memory_order_relaxed);
+      if (std::exchange(_needsReset, false)) (void)_seekTarget.load(std::memory_order_relaxed);
       fills.fetch_add(1, std::memory_order_relaxed);
       return YSE::STREAM_BUFFERSIZE;
     }
@@ -565,7 +560,7 @@ namespace {
     }
 
     UInt fillBuffer(Flt* dest, Bool /*loop*/, Bool /*backward*/) override {
-      const bool seeked = _needsReset.exchange(false, std::memory_order_relaxed);
+      const bool seeked = std::exchange(_needsReset, false);
       const Flt value = seeked ? marker(_seekTarget.load(std::memory_order_relaxed)) : CONTINUED;
       // Only what the driver reads, so a round costs little.
       std::fill(dest, dest + BLOCK, value);
@@ -578,6 +573,80 @@ namespace {
       return YSE::STREAM_BUFFERSIZE;
     }
   };
+
+#if YSE_TESTS_SINGLE_STEP
+  // In-memory streaming backend for issue #1507, where a fill runs inside a
+  // seek or a seek inside a fill. Every sample is its own frame, so the first
+  // one played tells where the accepted fill read from. The driver runs the
+  // fills itself: the refill job reads as queued (cfr. underrunFile), so
+  // requestRefill() never hands it to the slow pool.
+  class steppedSeekFile : public YSE::INTERNAL::abstractSoundFile {
+  public:
+    steppedSeekFile() : abstractSoundFile("stepped-seek-probe", true) {
+      _streaming = true;
+      _endReached = false;
+      _channels = 1;
+      _length = 20 * static_cast<int>(S);
+      _sampleRateAdjustment = 1.f;
+      _iBuffer = new Flt[static_cast<size_t>(S)]();
+      _iBufferBack = new Flt[static_cast<size_t>(S)]();
+      _refillJob.start();
+      reversible(true);
+      state = YSE::INTERNAL::READY;
+    }
+    ~steppedSeekFile() override {
+      _refillJob.stop();
+      _refillJob.activate();
+      delete[] _iBuffer;
+      delete[] _iBufferBack;
+      _iBuffer = nullptr;
+      _iBufferBack = nullptr;
+    }
+    steppedSeekFile(const steppedSeekFile&) = delete;
+    steppedSeekFile& operator=(const steppedSeekFile&) = delete;
+
+    void loadStreaming() override {}
+    void loadNonStreaming() override {}
+
+    static constexpr UInt BLOCK = 2; // a fill is stepped, so it writes little
+
+    UInt fillBuffer(Flt* dest, Bool /*loop*/, Bool backward) override {
+      // Mirror the production backend's reset handling (lsfSoundfile.cpp).
+      if (std::exchange(_needsReset, false))
+        _nextFrame = _seekTarget.load(std::memory_order_relaxed);
+      if (backward) _nextFrame -= S;
+      // Only the end the driver plays from: 1-based, 0 is an underrun's silence.
+      const long at = backward ? S - static_cast<long>(BLOCK) : 0;
+      for (long i = at; i < at + static_cast<long>(BLOCK); ++i)
+        dest[i] = static_cast<Flt>(1 + _nextFrame + i);
+      if (!backward) _nextFrame += S;
+      return YSE::STREAM_BUFFERSIZE;
+    }
+
+    void fill() {
+      fillBackBuffer();
+    }
+    void turn(Flt& pos, Bool backward) {
+      streamTurn(this, pos, backward, true);
+    }
+    // The first frame played from `pos` on, with the fills read() asks for.
+    Long play(Flt pos, Flt speed) {
+      SOUND_STATUS intent = YSE::SS_PLAYING_FULL_VOLUME;
+      Flt vol = 1.f;
+      for (int block = 0; block < 4; ++block) {
+        read(_out, pos, BLOCK, speed, true, intent, vol);
+        const Flt first = _out[0].getPtr()[0];
+        if (first != 0.f) return static_cast<Long>(first) - 1;
+        if (!_backReady.load(std::memory_order_acquire)) fill();
+      }
+      return -1;
+    }
+
+  private:
+    std::vector<YSE::DSP::buffer> _out = std::vector<YSE::DSP::buffer>(1);
+    Long _nextFrame = 0;
+  };
+#endif // YSE_TESTS_SINGLE_STEP
 
 } // namespace
 
@@ -1011,46 +1080,47 @@ TEST_SUITE("sound") {
   }
 
   // 9. Issue #283 regression: a stop (reset) that lands after an in-flight fill
-  //    captured its generation but before that fill consumed the reset flag must
-  //    not be swallowed. The stale fill's output is (rightly) discarded, so the
-  //    reset must be re-armed for the accepted fill — otherwise the restart
-  //    resumes STREAM_BUFFERSIZE frames late. Reproduced deterministically with
-  //    an in-memory backend; no engine or slow pool involved.
-  TEST_CASE("streaming: reset consumed by a stale-generation fill is re-armed (issue #283)") {
+  //    captured its generation must not be swallowed by that fill. Its output is
+  //    (rightly) discarded, so the next fill, the accepted one, has to seek —
+  //    otherwise the restart resumes STREAM_BUFFERSIZE frames late. The one after
+  //    it reads on: the seek is done once. Reproduced deterministically with an
+  //    in-memory backend; no engine or slow pool involved.
+  TEST_CASE("streaming: a reset during a fill reaches the accepted fill (issue #283)") {
     staleGenFile f;
 
     // F1 starts; the audio thread's stop lands at the race point.
     f.onFillStart = [&f] { f.reset(); };
     f.runFill(); // F1
-    CHECK(f.seeks == 1); // F1 consumed the reset and seeked to 0...
-    CHECK(f.lastFillStart == 0);
-    REQUIRE(f.backIsStale()); // ...but its output is stale-tagged
+    REQUIRE(f.backIsStale()); // its output is stale-tagged
     f.discardStaleBack(); // and streamSwap discards it
 
-    // The reset must have been re-armed so the accepted fill F2 seeks again.
-    CHECK(f.needsReset()); // without the fix: false (F1 swallowed the reset)
     f.runFill(); // F2 — the fill whose output is accepted
     CHECK(f.lastFillStart == 0); // without the fix: S (wrong file position)
     CHECK_FALSE(f.backIsStale());
+
+    f.discardStaleBack(); // played
+    f.runFill(); // F3
+    CHECK(f.lastFillStart == S);
   }
 
   // 10. Same interleaving with a non-zero seek target (the issue-#217 path):
-  //     the re-armed reset must land the accepted fill on the requested frame,
-  //     since _seekTarget is not consumed by the reset exchange.
-  TEST_CASE("streaming: seek consumed by a stale-generation fill is re-armed (issue #283)") {
+  //     the accepted fill lands on the requested frame.
+  TEST_CASE("streaming: a seek during a fill reaches the accepted fill (issue #283)") {
     staleGenFile f;
 
     const Long target = 4321;
     f.onFillStart = [&f, target] { f.seek(target, false); };
-    f.runFill(); // F1 — consumes the seek, output stale-tagged
-    CHECK(f.lastFillStart == target);
+    f.runFill(); // F1 — its output is stale-tagged
     REQUIRE(f.backIsStale());
     f.discardStaleBack();
 
-    CHECK(f.needsReset()); // re-armed; _seekTarget still holds `target`
     f.runFill(); // F2
     CHECK(f.lastFillStart == target); // without the fix: target + S
     CHECK_FALSE(f.backIsStale());
+
+    f.discardStaleBack(); // played
+    f.runFill(); // F3
+    CHECK(f.lastFillStart == target + S);
   }
 
   // 11. Issue #674 regression: an underrun that lands mid-block. STREAM_BUFFERSIZE
@@ -1408,6 +1478,77 @@ TEST_SUITE("sound") {
     INFO("stale swaps: " << stale << " of " << rounds);
     CHECK(stale == 0);
   }
+
+#if YSE_TESTS_SINGLE_STEP
+  // 18. Issue #1507 regression: a fill that runs while a seek is half done does
+  //     not lose the seek's target.
+  //
+  //     seek(), reset() and streamTurn() hand the slow pool a target frame and
+  //     a new generation in separate stores. When the audio thread was off the
+  //     CPU between them for a whole fill, that fill could take the target and
+  //     still be dropped as one from before the seek, and the next one read on
+  //     from where it had ended. Each call is stopped here after every one of
+  //     its instructions in turn, for a fill to run there; and each fill after
+  //     every one of its own, for the call.
+  TEST_CASE("streaming: a seek and a fill interrupt each other anywhere (#1507)") {
+    struct jump {
+      std::string name;
+      std::function<void(steppedSeekFile&, Flt&)> call;
+      Flt speed; // to play on at
+      Long expected; // the first frame played after it
+    };
+    const Long start = 5 * S; // the front buffer holds the frames from here
+    const Long target = 1234;
+    const jump jumps[] = {
+        {"seek", [=](steppedSeekFile& f, Flt&) { f.seek(target, true); }, 1.f, target},
+        {"seek backward",
+         [=](steppedSeekFile& f, Flt& pos) {
+           f.seek(target, true, true);
+           pos = -1.f;
+         },
+         -1.f, target - 1},
+        {"reset", [](steppedSeekFile& f, Flt&) { f.reset(); }, 1.f, 0},
+        {"turn",
+         [](steppedSeekFile& f, Flt& pos) {
+           f.turn(pos, true);
+           pos = -1.f; // at the front buffer's start
+         },
+         -1.f, start - 1},
+    };
+
+    for (const jump& j : jumps) {
+      for (const bool fillInside : {true, false}) {
+        long steps = 0;
+        long lost = 0;
+        long firstLost = 0;
+        Long played = -1;
+        for (bool interrupted = true; interrupted;) {
+          steppedSeekFile f;
+          f.seek(start, true);
+          REQUIRE(f.play(0.f, 1.f) == start); // and its prefetch is requested
+
+          Flt pos = 0.f;
+          const std::function<void()> call = [&] { j.call(f, pos); };
+          const std::function<void()> fill = [&] { f.fill(); };
+          interrupted = TestHelpers::InterruptAfter(++steps, fillInside ? call : fill,
+                                                    fillInside ? fill : call);
+          if (!interrupted) break;
+          const Long first = f.play(pos, j.speed);
+          if (first == j.expected) continue;
+          if (lost++ == 0) {
+            firstLost = steps;
+            played = first;
+          }
+        }
+        INFO(j.name << std::string(fillInside ? ", a fill inside it: " : ", inside a fill: ")
+                    << lost << " of " << steps << " points lost it, the first at " << firstLost
+                    << ", which played " << played << " instead of " << j.expected);
+        CHECK(steps > 50); // it was really stepped
+        CHECK(lost == 0);
+      }
+    }
+  }
+#endif // YSE_TESTS_SINGLE_STEP
 
 } // TEST_SUITE("sound")
 

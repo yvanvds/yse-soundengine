@@ -179,11 +179,16 @@ namespace YSE {
       // helper (called from the audio thread's read()) makes sure exactly one
       // refill of the back buffer is scheduled on the slow pool.
       void requestRefill(Bool loop);
+      // Have the disk fills go on from `target`, and drop what was read or is
+      // being read for the old position: the one way seek(), reset() and
+      // streamTurn() hand the slow pool a new one (issue #1507). Audio thread;
+      // the caller stores what else the fill reads (the direction) first.
+      void retarget(Long target);
       // Fill the back buffer from disk and publish it to the audio thread. Runs
       // on the slow pool via _refillJob; must never be called on the audio
       // thread. The generation-tagged publication protocol (issue #185) and the
-      // reset re-arm (issue #283) live here in the base; the actual disk fill is
-      // the backend's fillBuffer().
+      // decision to seek (issue #1507) live here in the base; the actual disk
+      // fill is the backend's fillBuffer().
       void fillBackBuffer();
       // Backend disk fill: write up to STREAM_BUFFERSIZE frames into `dest` from
       // the current stream position, honoring _needsReset/_seekTarget, the
@@ -233,13 +238,16 @@ namespace YSE {
       UInt _streamSize;
       Bool _endReached;
       Int _streamPos;
-      // Written by the audio thread (reset() on stop), read/cleared by the slow
-      // pool (fillBackBuffer) — must be atomic now that the fill is off-thread.
-      std::atomic<Bool> _needsReset;
-      // Absolute frame the next disk fill should seek to when _needsReset is
-      // observed. Written by the audio thread (reset() -> 0, seek() -> target),
-      // read by the slow pool in fillBuffer(). Atomic for the cross-thread hand-
-      // off. (issue #217)
+      // Tells fillBuffer() to seek to _seekTarget first, and is cleared by it.
+      // The filler's own, as _streamPos is: set by fillBackBuffer() for a new
+      // generation and by prime(), never by the audio thread (issue #1507).
+      Bool _needsReset;
+      // The generation the last fill read for. Also the filler's own.
+      uint32_t _filledGen = 0;
+      // Absolute frame the first disk fill of a generation seeks to. Written by
+      // the audio thread (reset() -> 0, seek() -> target) before it bumps
+      // _fillGen, read by the slow pool in fillBuffer(). Atomic for the cross-
+      // thread hand-off. (issue #217)
       std::atomic<Long> _seekTarget{0};
       // The frames a stream plays (issue #1155): set by region(), read by the
       // disk fill and by reset(). End below 0: the end of the file.
