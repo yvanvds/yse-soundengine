@@ -282,14 +282,21 @@ namespace YSE {
 
     /** @brief Current volume.
      *
-     *  May differ from the most recently requested target volume if a non-zero
-     *  fade time was supplied and the fade is still in progress. Starts at the
-     *  ``volume`` argument a successful ``create`` was given (issue #583); a
-     *  sound that has not been created yet reports ``0``.
+     *  While a fade is in progress this is the volume it fades to, which is 0
+     *  after ``fadeAndStop``. Starts at the ``volume`` argument a successful
+     *  ``create`` was given (issue #583); a sound that has not been created yet
+     *  reports ``0``.
      */
     float volume();
 
-    /** @brief Fade out over ``time`` milliseconds, then stop. */
+    /**
+     *  @brief Fade out over ``time`` milliseconds, then stop.
+     *
+     *  This sets the volume to 0, and ``volume()`` reports 0 from this call on.
+     *  ``play()`` does not bring the old volume back: set a volume first, or the
+     *  sound plays silently. Setting a volume other than 0 before the fade has
+     *  ended cancels both the fade and the stop.
+     */
     void fadeAndStop(unsigned int time);
 
     /** @brief Start playback. */

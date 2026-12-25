@@ -554,6 +554,7 @@ void YSE::SOUND::implementationObject::parseMessage(const messageObject& message
     setVolume = true;
     volumeTime = 0.f; // assume zero, will be set by SM_VOLUME_TIME if needed
     volumeValue = message.floatValue;
+    setFadeAndStop = false; // the volume came later, so it replaces the fade (#1529)
     break;
   }
   case MESSAGE::VOLUME_TIME: {
@@ -809,6 +810,7 @@ Bool YSE::SOUND::implementationObject::dspFunc_render() {
   if (setVolume) {
     fader.set(volumeValue, (Int)volumeTime);
     setVolume = false;
+    stopAfterFade = false; // else a later fade to 0 would stop the sound
   }
   if (setFadeAndStop) {
     fader.set(0, (Int)fadeAndStopTime);

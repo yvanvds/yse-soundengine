@@ -17,9 +17,11 @@
 #include <cmath>
 #include <string>
 #include <thread>
+#include <vector>
 
 #include "support/timer_pacing.hpp"
 #include "yse_c/yse_channel.h"
+#include "yse_c/yse_dsp.h"
 #include "yse_c/yse_music.h"
 #include "yse_c/yse_synth.h"
 #include "yse_c/yse_sound.h"
@@ -518,8 +520,7 @@ TEST_SUITE("synthcapi") {
         yse_sound_fade_and_stop(snd, 20);
         render(sys, 100);
         REQUIRE(yse_sound_is_stopped(snd) == 1);
-        // The volume is 0 now, and the one it had before is ignored (#1529).
-        yse_sound_set_volume(snd, struck ? 0.8f : 0.7f, 0);
+        yse_sound_set_volume(snd, 0.8f, 0); // the fade left it at 0
       } else if (stopped) {
         yse_sound_stop(snd);
       }
@@ -557,6 +558,127 @@ TEST_SUITE("synthcapi") {
     yse_synth_destroy(syn);
     yse_synth_destroy(nearSyn);
     drainFor(sys, 300);
+    yse_system_close(sys);
+  }
+
+  // A plain sound is tested here too: both kinds share the volume and fade code.
+  TEST_CASE("c-api sound: a volume set after fade_and_stop takes effect (#1529)") {
+    YseSystem* sys = yse_system_get();
+    REQUIRE(sys != nullptr);
+    yse_system_close(sys);
+    if (yse_system_init_offline(sys) != YSE_OK) return; // unavailable → skip
+
+    bool isSynth = false;
+    SUBCASE("a plain sound") {}
+    SUBCASE("a synth's sound") {
+      isSynth = true;
+    }
+    CAPTURE(isSynth);
+
+    YseSound* snd = yse_sound_create();
+    YseSynth* syn = nullptr;
+    YseDspBuffer* tone = nullptr;
+    if (isSynth) {
+      syn = yse_synth_create();
+      REQUIRE(yse_synth_add_voices_sine(syn, 4, 0, 0, 127, 0.001f, 0.001f, 1.0f, 0.01f) == YSE_OK);
+      REQUIRE(yse_synth_attach_to_sound(syn, snd, nullptr, 0.8f) == YSE_OK);
+      REQUIRE(drainUntilVoices(sys, syn, 4));
+    } else {
+      const unsigned int len = 4096;
+      tone = yse_dsp_buffer_create(len, 0);
+      REQUIRE(tone != nullptr);
+      std::vector<float> wave(len);
+      for (unsigned int i = 0; i < len; ++i)
+        wave[i] = 0.5f * std::sin(2.0f * 3.14159265f * 32.0f * static_cast<float>(i) /
+                                  static_cast<float>(len));
+      REQUIRE(yse_dsp_buffer_write(tone, 0, wave.data(), len) == len);
+      REQUIRE(yse_sound_load_buffer(snd, tone, yse_channel_master(), 1, 0.8f) == YSE_OK);
+      REQUIRE(TestHelpers::pacedPump(
+          2000, [&] { return yse_sound_is_ready(snd) != 0; }, [&] { render(sys, 1); }, 2));
+    }
+
+    auto peak = [&](int blocks) {
+      float most = 0.f;
+      for (int i = 0; i < blocks; ++i) {
+        render(sys, 1);
+        most = std::max(most, yse_channel_get_peak_linear_post(yse_channel_master()));
+      }
+      return most;
+    };
+    // A stop ends the notes of a synth, so every start strikes a new one.
+    auto play = [&] {
+      yse_sound_play(snd);
+      if (isSynth) yse_synth_note_on(syn, 1, 60, 1.0f);
+      render(sys, 20);
+    };
+
+    play();
+    const float full = peak(40);
+    REQUIRE(full > 0.001f);
+
+    // After the fade. 0.8 is the volume the sound had before it.
+    for (const float volume : {0.8f, 0.4f, 0.8f}) {
+      CAPTURE(volume);
+      yse_sound_fade_and_stop(snd, 20);
+      CHECK(yse_sound_get_volume(snd) == 0.f);
+      render(sys, 100);
+      REQUIRE(yse_sound_is_stopped(snd) == 1);
+      CHECK(yse_sound_get_volume(snd) == 0.f);
+
+      // play() alone does not bring the old volume back.
+      play();
+      CHECK(peak(40) == 0.f);
+      yse_sound_stop(snd);
+      render(sys, 10);
+
+      yse_sound_set_volume(snd, volume, 0);
+      CHECK(yse_sound_get_volume(snd) == doctest::Approx(volume));
+      play();
+      CHECK(peak(40) == doctest::Approx(full * volume / 0.8f).epsilon(0.02));
+    }
+
+    // Before the fade has ended: in the same update, or some blocks later.
+    for (const int blocks : {0, 10}) {
+      for (const float volume : {0.8f, 0.4f, 0.8f}) {
+        CAPTURE(blocks);
+        CAPTURE(volume);
+        yse_sound_fade_and_stop(snd, 200);
+        render(sys, blocks);
+        yse_sound_set_volume(snd, volume, 0);
+        CHECK(yse_sound_get_volume(snd) == doctest::Approx(volume));
+        render(sys, 200);
+        CHECK(yse_sound_is_playing(snd) == 1);
+        CHECK(peak(40) == doctest::Approx(full * volume / 0.8f).epsilon(0.02));
+      }
+    }
+
+    // The stop was cancelled along with the fade: silence does not bring it back.
+    yse_sound_set_volume(snd, 0.f, 0);
+    render(sys, 20);
+    CHECK(yse_sound_is_playing(snd) == 1);
+    yse_sound_set_volume(snd, 0.8f, 0);
+    render(sys, 20);
+    CHECK(peak(40) == doctest::Approx(full).epsilon(0.02));
+
+    // A volume of 0 is where the fade goes already: it still ends in a stop.
+    yse_sound_fade_and_stop(snd, 200);
+    render(sys, 10);
+    yse_sound_set_volume(snd, 0.f, 0);
+    render(sys, 200);
+    CHECK(yse_sound_is_stopped(snd) == 1);
+
+    // A volume before the fade does not cancel it, also not in the same update.
+    yse_sound_set_volume(snd, 0.8f, 0);
+    play();
+    yse_sound_set_volume(snd, 0.4f, 0);
+    yse_sound_fade_and_stop(snd, 20);
+    render(sys, 100);
+    CHECK(yse_sound_is_stopped(snd) == 1);
+
+    yse_sound_destroy(snd);
+    if (syn != nullptr) yse_synth_destroy(syn);
+    drainFor(sys, 300);
+    if (tone != nullptr) yse_dsp_buffer_destroy(tone);
     yse_system_close(sys);
   }
 

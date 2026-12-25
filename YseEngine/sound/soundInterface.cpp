@@ -586,6 +586,9 @@ Bool YSE::sound::isReady() {
 
 void YSE::sound::fadeAndStop(UInt time) {
   if (pimpl == nullptr) return;
+  // The fade leaves the fader at 0. Without this, volume() would skip the value
+  // the sound had before the fade as unchanged (issue #1529).
+  _volume = 0.f;
   SOUND::messageObject m;
   m.ID = SOUND::FADE_AND_STOP;
   m.uintValue = time;
