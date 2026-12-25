@@ -54,8 +54,6 @@ struct sfzSampler::slot {
   bool pedalHeld = false; // released while the pedal was down
   bool releaseAfterStart = false; // released before its first block
   bool fresh = false; // started, not rendered yet
-  Flt left = 1.f;
-  Flt right = 1.f;
 };
 
 // An instrument with its voices, built on the control side and handed over
@@ -88,7 +86,7 @@ sfzSampler::~sfzSampler() {
 bool sfzSampler::Publish(std::shared_ptr<samplerInstrument> playable, const std::string& name,
                          UInt count) {
   auto* next = new pool(playable); // NOLINT(cppcoreguidelines-owning-memory): handed over
-  samplerVoice prototype(1);
+  samplerVoice prototype(2);
   prototype.setInstrument(playable);
   next->voices.reserve(count);
   for (UInt i = 0; i < count; ++i)
@@ -164,9 +162,14 @@ void sfzSampler::Take() {
   if (retired.load(std::memory_order_acquire) != nullptr) return;
   pool* next = incoming.exchange(nullptr, std::memory_order_acq_rel);
   if (next == nullptr) return;
-  // Another voice count for the same instrument keeps its articulation.
-  if (current != nullptr && current->instrument == next->instrument)
+  // Another voice count for the same instrument keeps its articulation and
+  // controllers.
+  if (current != nullptr && current->instrument == next->instrument) {
     next->keyboard.continueFrom(current->keyboard);
+  } else {
+    next->keyboard.startControllers(controllers.data());
+    controllers[64] = pedal ? 1.f : 0.f;
+  }
   retired.store(current, std::memory_order_release);
   current = next;
   sounding = 0;
@@ -208,20 +211,28 @@ void sfzSampler::noteOn(Int note, Flt velocity) {
   if (note < 0 || note > 127) return;
   Take();
   if (current == nullptr || current->slots.empty()) return;
-  if (!current->keyboard.noteOn(note, velocity)) return; // a key switch only
+  if (!current->keyboard.noteOn(note, velocity, controllers.data())) return; // a key switch only
+  Start(note, velocity > 1.f ? 1.f : velocity);
+}
+
+// A voice for what the keyboard heard last. A note of -1 is one that a
+// controller started: no key holds it.
+void sfzSampler::Start(Int note, Flt velocity) {
   UInt index = 0;
   slot& s = *Claim(index);
   samplerVoice& v = *current->voices[index];
-  v.frequency(static_cast<Flt>(note));
-  v.velocity(velocity > 1.f ? 1.f : velocity);
-  v.tune(keyCents[static_cast<std::size_t>(note)]);
+  const bool key = note >= 0;
+  v.frequency(static_cast<Flt>(key ? note : 60));
+  v.velocity(velocity);
+  v.tune(key ? keyCents[static_cast<std::size_t>(note)] : 0.f);
   v.pitchWheel(bend);
-  v.keyDown(true);
+  v.controllers(controllers.data());
+  v.keyDown(key);
   v.noteStarting(current->keyboard);
   s.intent = SS_WANTSTOPLAY;
   s.note = note;
   s.age = ++clock;
-  s.held = true;
+  s.held = key;
   s.pedalHeld = false;
   s.releaseAfterStart = false;
   s.fresh = true;
@@ -244,6 +255,22 @@ void sfzSampler::noteOff(Int note) {
 }
 
 void sfzSampler::sustain(bool down) {
+  controller(64, down ? 1.f : 0.f);
+}
+
+void sfzSampler::controller(Int number, Flt value) {
+  if (number < 0 || number > 127 || !std::isfinite(value)) return;
+  Take();
+  value = value < 0.f ? 0.f : (value > 1.f ? 1.f : value);
+  Flt& stored = controllers[static_cast<std::size_t>(number)];
+  const Flt previous = stored;
+  stored = value;
+  if (number == 64) Pedal(value >= 0.5f);
+  if (current == nullptr || current->slots.empty()) return;
+  if (current->keyboard.controller(number, value, previous, controllers.data())) Start(-1, 1.f);
+}
+
+void sfzSampler::Pedal(bool down) {
   pedal = down;
   if (down || current == nullptr) return;
   for (slot& s : current->slots) {
@@ -263,6 +290,7 @@ void sfzSampler::pitchBend(Flt position) {
 
 void sfzSampler::allNotesOff() {
   pedal = false;
+  controllers[64] = 0.f;
   if (current == nullptr) return;
   current->keyboard.allNotesOff();
   for (std::size_t i = 0; i < current->slots.size(); ++i) {
@@ -301,15 +329,18 @@ void sfzSampler::midi(Int status, Int data1, Int data2) {
     noteOff(data1);
     break;
   case 0xB0:
-    if (data1 == 64)
-      sustain(data2 >= 64);
-    else if (data1 == 120)
+    if (data1 == 120)
       allSoundOff();
     else if (data1 == 121) {
       sustain(false);
       pitchBend(0.f);
+      controllers.fill(0.f);
+      if (current != nullptr) current->keyboard.startControllers(controllers.data());
+      controllers[64] = 0.f;
     } else if (data1 == 123)
       allNotesOff();
+    else
+      controller(data1, static_cast<Flt>(data2) / 127.f);
     break;
   case 0xE0:
     pitchBend(static_cast<Flt>(((data2 << 7) | data1) - 8192) / 8192.f);
@@ -474,33 +505,26 @@ YSE::DSP::buffer& sfzSampler::operator()(UInt length) {
   Flt* l = outLeft.getPtr();
   Flt* r = outRight.getPtr();
   if (current != nullptr) {
-    const std::vector<sfzRegion>& regions = current->instrument->model.regions;
     const std::size_t count = current->slots.size();
     for (std::size_t i = 0; i < count; ++i) {
       slot& s = current->slots[i];
       if (s.intent == SS_STOPPED) continue;
       samplerVoice& v = *current->voices[i];
       v.samples[0].resize(length);
+      v.samples[1].resize(length);
       v.process(s.intent);
       if (s.fresh) {
         s.fresh = false;
-        // The pan of the first region the note plays.
-        const int region = v.layerRegion(0);
-        Flt pan = 0.f;
-        if (region >= 0 && static_cast<std::size_t>(region) < regions.size())
-          pan = regions[static_cast<std::size_t>(region)].pan / 100.f;
-        pan = pan < -1.f ? -1.f : (pan > 1.f ? 1.f : pan);
-        s.left = pan > 0.f ? 1.f - pan : 1.f;
-        s.right = pan < 0.f ? 1.f + pan : 1.f;
         if (s.releaseAfterStart) {
           s.releaseAfterStart = false;
           if (s.intent != SS_STOPPED) s.intent = SS_WANTSTOSTOP;
         }
       }
-      const Flt* in = v.samples[0].getPtr();
+      const Flt* inLeft = v.samples[0].getPtr();
+      const Flt* inRight = v.samples[1].getPtr();
       for (UInt k = 0; k < length; ++k) {
-        l[k] += in[k] * s.left;
-        r[k] += in[k] * s.right;
+        l[k] += inLeft[k];
+        r[k] += inRight[k];
       }
       if (s.intent == SS_STOPPED) {
         s.held = false;

@@ -242,7 +242,8 @@ public:
   // For an instrument that remembers keys between notes (the sampler's key
   // switches): a new keyboardState, or null. Setup thread.
   virtual std::unique_ptr<keyboardState> createKeyboardState() const { return nullptr; }
-  // At the NOTE_ON, after `keyboard` heard its key: copy what the note needs.
+  // At the NOTE_ON, after `keyboard` heard its key (or at the controller that
+  // starts the voice): copy what the note needs.
   // A stolen voice still fades its old note then. Audio thread.
   virtual void noteStarting(const keyboardState& keyboard) {}
 
@@ -259,6 +260,9 @@ public:
   // machine (§5). A voice reads this alongside getFrequency() and chooses its
   // own bend range; the core only delivers the normalised position.
   Flt  getPitchWheel() const{ return _pitchWheel.load(std::memory_order_relaxed); }
+  // Any controller of the voice's channel, [0,1], the pedals' too: the live
+  // value, read in the synth's own table.
+  Flt  getController(int number) const;
   // Whether the note's key is still down. False while a pedal holds the note
   // after its key went up; the intent only changes when the pedal lets go.
   void keyDown(bool down)   { _keyDown.store(down, std::memory_order_relaxed); }
@@ -270,6 +274,7 @@ private:
   aFlt _aftertouch{0.f};
   aFlt _pitchWheel{0.f};
   aBool _keyDown{true};
+  const Flt* _controllers = nullptr;   // the channel's 128 values
   friend class implementationObject;   // sets _aftertouch / _pitchWheel, drives intent
 };
 
@@ -320,6 +325,15 @@ returns false the key sounds nothing and no voice is allocated or stolen.
 Otherwise the chosen voice gets `noteStarting()` at the event itself, so a
 switch later in the same block, or during a steal fade, cannot reach that note.
 
+A `keyboardState` also hears the controllers of its channel (#1472). `noteOn()`
+gets the channel's 128 values. `controller()` hears each change with the value
+before it, and can return true to start a voice without a key: the synth
+allocates one as for a note, in the first group that has this state, with
+velocity 1, the frequency of middle C, note number -1 and its key up. Nothing
+releases it but all-notes-off, so the voice must end by itself. At `setup()`,
+`startControllers()` writes the values the instrument wants before the first
+message into its channel, or into all sixteen for an omni group.
+
 ### Per-voice state delivery
 
 All note data reaches a voice through atomics written by the allocator
@@ -333,6 +347,7 @@ in `process()`:
 | aftertouch [0,1] | allocator on AFTERTOUCH | voice `process()` | `aFlt _aftertouch` |
 | pitch wheel [-1,1] | keyboard on PITCH_WHEEL + primed on NOTE_ON | voice `process()` | `aFlt _pitchWheel` |
 | key down | allocator on NOTE_ON / NOTE_OFF | voice `process()` | `aBool _keyDown` |
+| controllers [0,1] | keyboard on CONTROLLER and the pedal messages | voice `process()` | `getController(n)`: a pointer to the channel's table, set on NOTE_ON |
 | gate / phase | allocator | voice `process()` | the `SOUND_STATUS& intent` argument |
 
 The `intent` argument is the gate. The allocator holds one
@@ -490,10 +505,11 @@ sostenuto).
   `getFrequency()`. A default bend range of ±2 semitones is recommended
   for built-in voices but is not enforced by the core.
 - **Controllers** — `controller(channel, number, value)` with `value` in
-  `[0, 1]`. CC 64/66/67 are intercepted by the pedal logic above; all
-  other CC numbers are stored per channel and made visible to voices as
-  the "last controller value" (voices opt in to whichever CCs they care
-  about). The core does not itself map CCs to synthesis parameters.
+  `[0, 1]`. Every CC number is stored per channel and visible to voices as
+  the last value (`dspVoice::getController`; voices opt in to whichever CCs
+  they care about). CC 64/66/67 also drive the pedal logic above, and the typed
+  pedal messages store 0 or 1 for them. The core does not itself map CCs to
+  synthesis parameters.
 - **Aftertouch** — `aftertouch(channel, note, value)`, `value` in
   `[0, 1]`, delivered to the voice(s) sounding `note` on `channel` via
   the per-voice `_aftertouch` atomic. Channel-wide aftertouch is
@@ -542,7 +558,7 @@ public:
 | `NOTE_OFF` | channel, note, velocity | keyboard NOTE_OFF → release/defer |
 | `ALL_NOTES_OFF` | channel (0 = all) | bulk release on channel(s) |
 | `PITCH_WHEEL` | channel, value [-1,1] | store + forward to channel's voices |
-| `CONTROLLER` | channel, number, value [0,1] | pedals (64/66/67) or store CC |
+| `CONTROLLER` | channel, number, value [0,1] | store CC; also pedals (64/66/67) |
 | `AFTERTOUCH` | channel, note, value [0,1] | per-voice (or channel-wide) pressure |
 | `SUSTAIN` | channel, down | sustain pedal transition |
 | `SOSTENUTO` | channel, down | sostenuto pedal transition + capture |

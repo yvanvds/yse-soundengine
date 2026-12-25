@@ -147,7 +147,7 @@ namespace {
 
   // A minimal voice that renders a DC level equal to whatever expressive input
   // is under test — lets a test read back per-voice atomic delivery as RMS.
-  enum class ProbeInput { Aftertouch };
+  enum class ProbeInput { Aftertouch, ModWheel, SustainPedal };
 
   class probeVoice : public dspVoice {
   public:
@@ -163,7 +163,9 @@ namespace {
 
       float value = 0.f;
       if (intent == YSE::SS_PLAYING || intent == YSE::SS_PLAYING_FULL_VOLUME) {
-        value = (input == ProbeInput::Aftertouch) ? getAftertouch() : 0.f;
+        value = input == ProbeInput::Aftertouch
+                    ? getAftertouch()
+                    : getController(input == ProbeInput::ModWheel ? 1 : 64);
       }
       for (UInt i = 0; i < samples.size(); i++)
         samples[i] = value;
@@ -702,7 +704,7 @@ TEST_SUITE("synth") {
     renderBlock(impl, intent);
     CHECK(impl.getChannelController(1, 20) == doctest::Approx(0.6f));
 
-    // CC 64 IS the sustain pedal — routed, not stored as a plain controller.
+    // CC 64 IS the sustain pedal — it holds notes, and voices can read it.
     impl.sendMessage(ccMsg(1, 64, 1.f));
     impl.sendMessage(noteOnMsg(1, 60, 1.f));
     renderBlock(impl, intent);
@@ -716,6 +718,163 @@ TEST_SUITE("synth") {
     render(impl, 400);
     CHECK_FALSE(impl.getSustain(1));
     CHECK(TestHelpers::decaysToSilence(impl.getOutputSource().samples[0], 1e-4f));
+  }
+
+  // ─── controllers reach the voices (#1472) ─────────────────────────────────
+
+  TEST_CASE("synth keyboard: a user voice reads its channel's controllers, from the first block") {
+    probeVoice proto(ProbeInput::ModWheel);
+    CHECK(proto.getController(1) == 0.f); // no synth
+    implementationObject impl(nullptr);
+    impl.addVoiceGroup(&proto, 1, 0, 0, 127);
+    impl.setup();
+    // The level at the end of the block just rendered: the panner fades a new
+    // note in over its first 50 samples.
+    auto levelOf = [](implementationObject& synth) {
+      float sum = 0.f;
+      for (YSE::DSP::buffer& out : synth.getOutputSource().samples) {
+        const float x = out.getPtr()[out.getLength() - 1];
+        sum += x * x;
+      }
+      return std::sqrt(sum);
+    };
+    auto level = [&] { return levelOf(impl); };
+
+    SOUND_STATUS intent = YSE::SS_WANTSTOPLAY;
+    renderBlock(impl, intent);
+    impl.sendMessage(ccMsg(1, 1, 0.5f));
+    impl.sendMessage(ccMsg(2, 1, 0.25f));
+    impl.sendMessage(noteOnMsg(1, 60, 1.f));
+    render(impl, 1);
+    CHECK(level() == doctest::Approx(0.5f).epsilon(1e-3));
+    impl.sendMessage(ccMsg(1, 1, 0.8f)); // while it sounds
+    render(impl, 1);
+    CHECK(level() == doctest::Approx(0.8f).epsilon(1e-3));
+    impl.sendMessage(ccMsg(2, 1, 0.3f)); // another channel
+    render(impl, 1);
+    CHECK(level() == doctest::Approx(0.8f).epsilon(1e-3));
+
+    impl.sendMessage(noteOnMsg(2, 62, 1.f)); // steals the voice for channel 2
+    render(impl, 20);
+    CHECK(level() == doctest::Approx(0.3f).epsilon(1e-3));
+
+    // The pedals are controllers too, typed or raw.
+    probeVoice pedalProto(ProbeInput::SustainPedal);
+    implementationObject pedal(nullptr);
+    pedal.addVoiceGroup(&pedalProto, 1, 0, 0, 127);
+    pedal.setup();
+    intent = YSE::SS_WANTSTOPLAY;
+    renderBlock(pedal, intent);
+    pedal.sendMessage(sustainMsg(1, true));
+    pedal.sendMessage(noteOnMsg(1, 60, 1.f));
+    render(pedal, 1);
+    CHECK(levelOf(pedal) == doctest::Approx(1.f).epsilon(1e-3));
+    CHECK(pedal.getSustain(1));
+    pedal.sendMessage(ccMsg(1, 64, 0.25f)); // half way up: not held any more
+    render(pedal, 1);
+    CHECK(levelOf(pedal) == doctest::Approx(0.25f).epsilon(1e-3));
+    CHECK_FALSE(pedal.getSustain(1));
+  }
+
+  TEST_CASE("synth keyboard: an instrument's start values, crossfade and pedal noise") {
+    // Two layers on the mod wheel, which starts at the top; the pedal's noise.
+    auto inst = std::make_shared<YSE::SYNTH::samplerInstrument>();
+    inst->model = YSE::DSP::parseSFZ("<control> set_cc1=127\n"
+                                     "<global> sample=*silence amp_veltrack=0\n"
+                                     "<region> xfout_locc1=0 xfout_hicc1=127\n"
+                                     "<region> xfin_locc1=0 xfin_hicc1=127\n"
+                                     "<region> hikey=-1 on_locc64=64 on_hicc64=127\n",
+                                     "");
+    REQUIRE(inst->model.regions.size() == 3);
+    const float values[] = {0.25f, 0.5f, 0.125f};
+    for (int i = 0; i < 3; ++i) {
+      YSE::SYNTH::residentSample rs;
+      YSE::DSP::fileBuffer b;
+      rs.frames = i < 2 ? 2000000 : 5000;
+      b.resize(static_cast<UInt>(rs.frames));
+      static_cast<YSE::DSP::buffer&>(b) = values[i];
+      rs.loaded = true;
+      rs.channels.push_back(b);
+      inst->samples.push_back(std::move(rs));
+      inst->model.regions[static_cast<size_t>(i)].sampleIndex = i;
+    }
+    YSE::SYNTH::samplerVoice proto;
+    proto.setInstrument(inst);
+    auto level = [](implementationObject& impl) {
+      YSE::DSP::buffer& out = impl.getOutputSource().samples[0];
+      return out.getPtr()[out.getLength() - 1];
+    };
+    auto start = [](implementationObject& impl) {
+      SOUND_STATUS intent = YSE::SS_WANTSTOPLAY;
+      renderBlock(impl, intent);
+    };
+
+    implementationObject impl(nullptr);
+    impl.addVoiceGroup(&proto, 2, 3, 0, 127);
+    impl.setup();
+    CHECK(impl.getChannelController(3, 1) == 1.f);
+    CHECK(impl.getChannelController(1, 1) == 0.f); // not its channel
+    start(impl);
+    impl.sendMessage(noteOnMsg(3, 60, 1.f));
+    render(impl, 20);
+    const float loud = level(impl); // 0.5 through the panner
+    REQUIRE(loud > 0.f);
+
+    SUBCASE("the wheel fades to the soft layer without a jump") {
+      impl.sendMessage(ccMsg(3, 1, 0.f));
+      float previous = loud, step = 0.f;
+      for (int b = 0; b < 60; ++b) {
+        render(impl, 1);
+        YSE::DSP::buffer& out = impl.getOutputSource().samples[0];
+        for (UInt k = 0; k < out.getLength(); ++k) {
+          step = std::max(step, std::fabs(out.getPtr()[k] - previous));
+          previous = out.getPtr()[k];
+        }
+      }
+      CHECK(level(impl) == doctest::Approx(0.5f * loud).epsilon(1e-3));
+      CHECK(step < 0.01f * loud);
+    }
+    SUBCASE("the pedal sounds on its way down, typed or raw, and ends by itself") {
+      for (bool typed : {true, false}) {
+        CAPTURE(typed);
+        impl.sendMessage(typed ? sustainMsg(3, true) : ccMsg(3, 64, 0.6f));
+        impl.sendMessage(ccMsg(3, 64, 0.9f)); // further down
+        impl.sendMessage(sustainMsg(1, true)); // another channel
+        render(impl, 5);
+        CHECK(level(impl) == doctest::Approx(1.25f * loud).epsilon(1e-3));
+        impl.sendMessage(sustainMsg(3, false));
+        render(impl, 60);
+        CHECK(level(impl) == doctest::Approx(loud).epsilon(1e-3));
+      }
+    }
+    SUBCASE("the pedal sounds after stealing a voice, whose key then holds nothing") {
+      impl.sendMessage(noteOnMsg(3, 61, 1.f)); // both voices taken
+      impl.sendMessage(sustainMsg(3, true));
+      render(impl, 10);
+      CHECK(level(impl) == doctest::Approx(1.25f * loud).epsilon(1e-3)); // 60 was stolen
+      render(impl, 60);
+      CHECK(level(impl) == doctest::Approx(loud).epsilon(1e-3));
+    }
+    SUBCASE("a split instrument sounds its pedal once") {
+      implementationObject split(nullptr);
+      split.addVoiceGroup(&proto, 1, 3, 0, 59);
+      split.addVoiceGroup(&proto, 1, 3, 60, 127);
+      split.setup();
+      start(split);
+      split.sendMessage(sustainMsg(3, true));
+      render(split, 5);
+      CHECK(level(split) == doctest::Approx(0.25f * loud).epsilon(1e-3));
+    }
+    SUBCASE("nothing allocates") {
+      TestHelpers::ProbeScope probe;
+      for (int i = 0; i < 4; ++i) {
+        impl.sendMessage(ccMsg(3, 1, i % 2 == 0 ? 0.f : 1.f));
+        impl.sendMessage(sustainMsg(3, i % 2 == 0));
+        impl.sendMessage(noteOnMsg(3, 60 + i, 1.f));
+        render(impl, 10);
+      }
+      CHECK(TestHelpers::g_alloc_count.load() == 0);
+    }
   }
 
   // ─── real-time discipline on the keyboard paths ───────────────────────────

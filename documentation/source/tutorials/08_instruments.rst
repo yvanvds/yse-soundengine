@@ -68,6 +68,35 @@ Each synth remembers its own switches, also when several play one loaded
 instrument. A voice group hears only the keys in the note range it was given in
 ``addVoices``, so that range must include the switches.
 
+Controllers
+-----------
+
+An instrument can react to MIDI controllers while its notes sound. Send them
+with ``controller(channel, number, value)``, the value from 0 to 1:
+
+- ``xfin_loccN`` / ``xfout_loccN`` crossfade between recorded dynamics, so the
+  mod wheel or a breath controller swells a held note.
+- ``volume_onccN``, ``amplitude_onccN``, ``pan_onccN`` and ``tune_onccN`` tie a
+  level, the pan or the pitch to a controller. The pan needs a voice with two
+  outputs, ``samplerVoice(2)``.
+- ``loccN`` / ``hiccN`` choose the regions of the next notes, for example other
+  samples while the pedal is down.
+- ``on_loccN`` / ``on_hiccN`` start a region from the controller itself, such as
+  the noise of the pedal. It sounds once each time the controller enters the
+  range.
+
+Changes are smoothed over about 10 ms. The file can set start values
+(``set_ccN``) and names (``label_ccN``), which a program can show as knobs:
+
+.. code-block:: cpp
+
+   for (const auto& c : proto_->instrument()->model.controllers)
+     std::cout << c.number << ' ' << c.label << " starts at " << c.start << '\n';
+
+In C, ``yse_sfz_get_controller_count`` and its companions read the same list.
+``bend_up`` and ``bend_down`` set how far the pitch wheel bends a region, two
+semitones either way without them.
+
 The sustain pedal
 -----------------
 

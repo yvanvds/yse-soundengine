@@ -1034,6 +1034,13 @@ other key, and the notes after it use its regions. Notes that already sound do
 not change. The choice belongs to this object, and another ``read`` starts
 again from the file's default.
 
+Controllers move, choose and start regions as the file says: crossfades between
+dynamics (``xfin_loccN``), levels, pan and tuning (``volume_onccN``,
+``amplitude_onccN``, ``pan_onccN``, ``tune_onccN``), regions for the next notes
+(``loccN``) and sounds such as pedal noise (``on_loccN``). Send them with
+``midievent 176 <controller> <value>``. They start at the file's ``set_ccN``
+values. A pedal noise takes a voice of its own until its sample has ended.
+
 The arguments are ``filename voices volume base ref mid``, all optional. A
 first argument that is a number is the voice count, so ``[~sfizz 16]`` has
 no file yet.
@@ -1046,9 +1053,11 @@ no file yet.
   before the first key. A float is truncated.
 - A list ``key velocity`` does both at once.
 - ``midievent <status> <data1> [data2]`` takes a raw MIDI message, on any
-  channel: note on and off, the sustain pedal (controller 64), all sound off
-  (120), reset (121: the pedal up, the pitch wheel centred), all notes off
-  (123) and the pitch wheel, which bends two semitones either way. A note's
+  channel: note on and off, the controllers and the pitch wheel. Controller 64
+  is the sustain pedal, 120 all sound off, 121 reset (the pedal up, the pitch
+  wheel centred, the controllers at their start values) and 123 all notes off.
+  The wheel bends two semitones either way, unless the file sets ``bend_up`` and
+  ``bend_down``. A note's
   velocity written with a decimal point is 0 to 1 instead of 0 to 127.
 - ``voices <n>`` sets how many notes sound at once (1 to 1024, default 64).
   A note past them takes over the oldest released note, or else the oldest.

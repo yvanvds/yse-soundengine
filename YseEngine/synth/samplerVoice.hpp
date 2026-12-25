@@ -96,6 +96,10 @@ namespace YSE {
        *  the NOTE_ON edge inside process(); the region table stays immutable. */
       std::array<int, 128> seqCounter{};
 
+      /** @brief The same per controller, for the regions one starts
+       *         (``on_loccN``). */
+      std::array<int, DSP::SFZ_CONTROLLERS> controllerSeqCounter{};
+
       /** @brief Bump the choke generation for group ``g`` (a region fired it).
        *  Returns the new generation. Groups outside [1,127] clamp into range. */
       uint32_t bumpChoke(int g);
@@ -231,9 +235,18 @@ namespace YSE {
       Flt rSecs = 0.1f; // release time (seconds); slope resolved at gateOff
     };
 
+    /** @brief What starts a note: the keyboard and the controllers at that
+     *         moment. Plain data, copied without allocating. */
+    struct samplerNote {
+      DSP::sfzKeyState keys;
+      DSP::sfzControllerValues controllers{};
+      DSP::sfzControllerEvent event; ///< The controller that starts it; none for a key.
+    };
+
     /**
      *  @brief The key switches of one instrument as one player presses them
-     *         (``sw_*``, issue #1471).
+     *         (``sw_*``, issue #1471), and the sounds that player's controllers
+     *         start (``on_loccN``, issue #1472).
      *
      *  Each synth (and each ``DSP::sfzSampler``) has its own, so players that
      *  share a ``samplerInstrument`` never switch each other.
@@ -243,16 +256,20 @@ namespace YSE {
       /** @brief The keyboard of @p instrument (not null), its defaults selected. */
       explicit samplerKeyboard(std::shared_ptr<samplerInstrument> instrument);
 
-      bool noteOn(int note, Flt velocity) override;
+      bool noteOn(int note, Flt velocity, const Flt* controllers) override;
       void noteOff(int note) override;
       void allNotesOff() override;
+      bool controller(int number, Flt value, Flt previous, const Flt* controllers) override;
+      void startControllers(Flt* controllers) const override;
       const void* instrument() const override {
         return inst.get();
       }
 
-      /** @brief The keyboard as the regions of the last note-on see it. */
-      const DSP::sfzKeyState& lastNote() const {
-        return noteKeys;
+      /** @brief The keyboard and the controllers as the regions of the last
+       *         note-on, or of the last controller that started a sound, see
+       *         them. */
+      const samplerNote& lastNote() const {
+        return note;
       }
 
       /** @brief Go on from the switches and keys of @p other, a keyboard of
@@ -264,7 +281,8 @@ namespace YSE {
     private:
       std::shared_ptr<samplerInstrument> inst;
       DSP::sfzKeyState keys; // now
-      DSP::sfzKeyState noteKeys; // at the last note-on
+      samplerNote note; // at the last note-on
+      std::array<bool, DSP::SFZ_CONTROLLERS> starts{}; // named by an on_loccN
     };
 
     /**
@@ -274,6 +292,15 @@ namespace YSE {
      *  hand it to ``synth::addVoices``; every clone shares the same immutable
      *  region table and resident PCM (``instrument()``) while keeping its own
      *  independent per-layer playback state.
+     *
+     *  **Channels.** A stereo sample is summed. With one output the regions'
+     *  ``pan`` is ignored; with two each region is placed by the balance law
+     *  ``left = min(1, 1 - pan / 100)``, ``right = min(1, 1 + pan / 100)``.
+     *
+     *  **Controllers.** Volume, amplitude, pan, tuning and crossfades that
+     *  follow a controller read it live (``getController``) through a 10 ms
+     *  smoother, and start at its current value. Without a player the
+     *  instrument's start values hold.
      */
     class API samplerVoice : public dspVoice {
     public:
@@ -315,9 +342,9 @@ namespace YSE {
       /** @brief The key switches of this voice's instrument; null without one. */
       std::unique_ptr<keyboardState> createKeyboardState() const override;
 
-      /** @brief Take the key switches for the next note from @p keyboard, a
-       *         ``samplerKeyboard``. A voice that is never told plays the
-       *         instrument's default switches. */
+      /** @brief Take the key switches and the controllers for the next note from
+       *         @p keyboard, a ``samplerKeyboard``. A voice that is never told
+       *         plays the instrument's default switches. */
       void noteStarting(const keyboardState& keyboard) override;
 
       /** @brief Store the note frequency (Hz, base) and the raw MIDI note the
@@ -350,7 +377,8 @@ namespace YSE {
       int activeLayers() const;
       /** @brief Region-table index of sounding layer ``i`` (-1 if none). */
       int layerRegion(int i) const;
-      /** @brief Constant NOTE_ON amplitude gain of sounding layer ``i``. */
+      /** @brief The gain of sounding layer ``i`` now, before its envelope and
+       *         pan: constant unless controllers move it. */
       Flt layerGain(int i) const;
       /** @brief The round-robin hit number chosen at the last NOTE_ON. */
       int lastHit() const {
@@ -374,7 +402,9 @@ namespace YSE {
         long frames = 0;
         // playback
         double pos = 0.0; // fractional read position, frames
-        double baseSpeed = 1.0; // resample ratio at unity pitch-wheel
+        double baseSpeed = 1.0; // resample ratio with no bend
+        double bendCents = 0.0; // the wheel's and the controllers'
+        double bendRatio = 1.0; // that as a factor on baseSpeed
         long offset = 0;
         long endFrame = 0;
         int loopMode = DSP::SFZ_NO_LOOP;
@@ -382,7 +412,12 @@ namespace YSE {
         long loopStart = 0, loopEnd = 0;
         bool sampleDone = false; // reached endFrame (non-loop / one_shot)
         // amplitude
-        Flt gain = 1.0f; // volume * veltrack * xfade * rt_decay (set when armed)
+        Flt baseGain = 1.0f; // volume * veltrack * xfade * rt_decay (set when armed)
+        Flt gain = 1.0f; // baseGain times what the controllers make of it
+        Flt pan = 0.0f; // -100..100
+        Flt tuneCents = 0.0f; // from the controllers
+        bool controlled = false; // the region follows a controller
+        Flt level[2] = {1.0f, 1.0f}; // per output, where the last block ended
         sfzADSR env;
         bool releasing = false;
         // choke
@@ -393,16 +428,25 @@ namespace YSE {
       // Where the voice is in its own note arc (separate from the intent gate).
       enum Phase { IDLE, PLAYING, RELEASING };
 
+      void clearOutput(); // silence on the outputs this voice writes
       void startNote(); // resolve layers + arm state at the NOTE_ON edge
       Flt drawRandom(); // this note's number in [0, 1) for lorand / hirand
       void releaseKey(); // the key-up edge: start the release_key regions
       void releaseNote(); // the release edge: release the layers, start the release regions
       void gateOffLayers(); // enter release on the attack layers
       Layer* layerSet(int trigger); // the YSE_MAX_REGION_LAYERS layers of one sfzTrigger
-      int resolveSet(int trigger, int out[DSP::YSE_MAX_REGION_LAYERS]) const;
-      int startLayers(int trigger); // arm the regions `trigger` starts; returns how many
-      void armLayer(Layer& L, int regionIndex, int note, int velocity);
-      void renderLayers(int trigger, double wheelRatio, int blockLen); // add into samples[0]
+      int resolveSet(int trigger, const Flt* controllers,
+                     int out[DSP::YSE_MAX_REGION_LAYERS]) const;
+      // Arm the regions `trigger` starts under `controllers`; returns how many.
+      int startLayers(int trigger, const Flt* controllers);
+      void startSet(int trigger, const int* regionIndices, int count);
+      void armLayer(Layer& L, int regionIndex);
+      void renderLayers(int trigger, int blockLen); // add into the outputs
+      const Flt* channelControllers() const; // the player's, else the start values
+      void followControllers(const DSP::sfzRegion& r); // from now on, from their value now
+      void smoothControllers(int blockLen); // one block toward the current values
+      void applyControllers(Layer& L, const DSP::sfzRegion& r) const; // gain, pan, tuneCents
+      void outputLevels(const Layer& L, Flt level[2]) const; // gain and pan, per output
       void applyChoke(); // scan layers for a fired choke group
       static Flt cubic(const Flt* d, long n, double pos, long loopStart, long loopEnd,
                        bool looping);
@@ -422,13 +466,22 @@ namespace YSE {
       int noteVel_ = 127;
       Flt noteRandom_ = 0.f;
       DSP::sfzKeyState noteKeys_; // the key switches at its NOTE_ON
+      bool byController_ = false; // no key: a controller started it (on_loccN)
       double noteSeconds_ = 0.0; // since NOTE_ON (rt_decay)
       bool keyReleasePending_ = false; // release_key regions wait for the key-up
 
-      // The key switches of the next note, given at its NOTE_ON. Apart from
-      // noteKeys_, because a stolen voice still fades the note before it.
-      DSP::sfzKeyState nextKeys_;
-      bool nextKeysGiven_ = false;
+      // The key switches and controllers of the next note, given at its NOTE_ON.
+      // Apart from noteKeys_, because a stolen voice still fades the note before
+      // it.
+      samplerNote next_;
+      bool nextGiven_ = false;
+
+      // The controllers that the regions of this note follow, smoothed.
+      std::array<Flt, DSP::SFZ_CONTROLLERS> smooth_{};
+      std::array<bool, DSP::SFZ_CONTROLLERS> follows_{};
+      std::array<int, DSP::SFZ_CONTROLLERS> followed_{}; // their numbers
+      int followedCount_ = 0;
+      bool controllersMoving_ = false; // this block
 
       // Random layers: this voice's own generator, seeded from the engine's at
       // the first NOTE_ON and again after YSE::RandomSeed() / Randomize(). A

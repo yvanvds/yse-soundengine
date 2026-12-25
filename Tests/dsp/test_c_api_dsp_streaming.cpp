@@ -679,6 +679,8 @@ TEST_SUITE("dsp") {
       yse_dsp_sfz_sampler_note_off(w, 60);
       yse_dsp_sfz_sampler_set_sustain(w, 1);
       CHECK(yse_dsp_sfz_sampler_get_sustain(w) == 0);
+      yse_dsp_sfz_sampler_set_controller(w, 1, 0.5f);
+      CHECK(yse_dsp_sfz_sampler_get_controller(w, 1) == 0.f);
       yse_dsp_sfz_sampler_set_pitch_bend(w, 0.5f);
       CHECK(yse_dsp_sfz_sampler_get_pitch_bend(w) == 0.f);
       yse_dsp_sfz_sampler_all_notes_off(w);

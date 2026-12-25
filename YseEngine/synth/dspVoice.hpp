@@ -44,6 +44,11 @@ namespace YSE {
      *  ``dspVoice::createKeyboardState``; the synth then reports every key of
      *  the voice group's channel and note range to it.
      *
+     *  It also hears the controllers of the channel, which can start a sound
+     *  without a key (the sampler's ``on_loccN``, issue #1472). A
+     *  ``controllers`` argument below points at the channel's 128 values, each
+     *  in [0, 1]; it is valid during the call only.
+     *
      *  Created on the setup thread; every other call comes from the audio
      *  thread and must not allocate, lock or block.
      */
@@ -53,13 +58,33 @@ namespace YSE {
 
       /** @brief A key went down, before any voice starts for it. Return false
        *         for a key that sounds nothing, so that it takes no voice. */
-      virtual bool noteOn(int note, Flt velocity) = 0;
+      virtual bool noteOn(int note, Flt velocity, const Flt* controllers) = 0;
 
       /** @brief A key went up, whatever the pedals do. */
       virtual void noteOff(int note) = 0;
 
       /** @brief Every key went up. */
       virtual void allNotesOff() = 0;
+
+      /** @brief Controller @p number (0..127) went from @p previous to
+       *         @p value, which @p controllers holds already. Return true to
+       *         start a voice for it: the voice gets ``noteStarting``, velocity 1,
+       *         the frequency of middle C and a key that is up. The default
+       *         starts none. */
+      virtual bool controller(int number, Flt value, Flt previous, const Flt* controllers) {
+        (void)number;
+        (void)value;
+        (void)previous;
+        (void)controllers;
+        return false;
+      }
+
+      /** @brief Write the values the instrument wants its controllers to have
+       *         before the first message into @p controllers (128 values), and
+       *         leave the others. The default leaves all. */
+      virtual void startControllers(Flt* controllers) const {
+        (void)controllers;
+      }
 
       /** @brief The instrument this state is for. Voice groups of one synth
        *         with the same instrument and channel share one state. */
@@ -121,9 +146,9 @@ namespace YSE {
 
       /**
        *  @brief A note is about to start on this voice; @p keyboard has just
-       *         been told of its key.
+       *         been told of its key, or of the controller that starts it.
        *
-       *  Called on the audio thread at the NOTE_ON, only for a voice whose type
+       *  Called on the audio thread at that event, only for a voice whose type
        *  returns a ``keyboardState``. Copy what the note needs and use it at the
        *  next ``SS_WANTSTOPLAY``: later keys of the same block may change
        *  @p keyboard before that, and a stolen voice first fades its old note.
@@ -191,6 +216,33 @@ namespace YSE {
       }
 
       /**
+       *  @brief Current value of controller @p number (0..127) on this voice's
+       *         channel, in [0, 1].
+       *
+       *  The mod wheel (1), breath (2), expression (11), the pedals (64, 66, 67)
+       *  and so on, right from the first block of the note and always as last
+       *  received. 0 for a controller that was never received, unless the
+       *  instrument of the voice group gives it a start value; 0 for other
+       *  numbers. Audio thread: read it in ``process()``.
+       */
+      Flt getController(int number) const {
+        if (_controllers == nullptr || number < 0 || number > 127) return 0.f;
+        return _controllers[number];
+      }
+
+      /**
+       *  @brief Give the voice the controllers of its channel: 128 values in
+       *         [0, 1], read where they are for as long as the voice plays.
+       *
+       *  The synth points every voice at its channel. A class that drives voices
+       *  without a ``YSE::synth`` (``DSP::sfzSampler``) does it here, on the
+       *  thread that renders the voice. A clone starts without.
+       */
+      void controllers(const Flt* values) {
+        _controllers = values;
+      }
+
+      /**
        *  @brief Tell the voice whether its key is down.
        *
        *  Set by the allocator: true on NOTE_ON, false on NOTE_OFF, whatever
@@ -214,6 +266,11 @@ namespace YSE {
       }
 
     protected:
+      /** @brief The controllers of the channel, null while the voice has none. */
+      const Flt* controllers() const {
+        return _controllers;
+      }
+
       /**
        *  @brief Copy the note atomics (and base output buffers) into a fresh,
        *         independently-owned voice.
@@ -237,6 +294,7 @@ namespace YSE {
       aFlt _aftertouch{0.f};
       aFlt _pitchWheel{0.f};
       aBool _keyDown{true};
+      const Flt* _controllers = nullptr; // audio thread only, the owner's storage
       friend class implementationObject; // sets _aftertouch / _pitchWheel, drives intent
     };
 

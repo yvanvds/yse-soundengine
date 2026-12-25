@@ -23,6 +23,7 @@
 #include <doctest/doctest.h>
 
 #include <algorithm>
+#include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <fstream>
@@ -30,6 +31,7 @@
 #include <vector>
 
 #include "support/timer_pacing.hpp"
+#include "yse_c/yse_channel.h"
 #include "yse_c/yse_instrument.h"
 #include "yse_c/yse_synth.h"
 #include "yse_c/yse_sound.h"
@@ -142,6 +144,38 @@ namespace {
     return static_cast<bool>(f);
   }
 
+  // Write a 16-bit mono WAV of `frames` samples: a 1 kHz sine at half scale.
+  bool writeTone(const std::string& path, uint32_t frames) {
+    std::vector<uint8_t> b;
+    auto put = [&b](uint32_t value, int bytes) {
+      for (int i = 0; i < bytes; ++i)
+        b.push_back(static_cast<uint8_t>(value >> (8 * i)));
+    };
+    auto tag = [&b](const char* text) { b.insert(b.end(), text, text + 4); };
+    const uint32_t rate = 48000;
+    tag("RIFF");
+    put(36 + frames * 2, 4);
+    tag("WAVE");
+    tag("fmt ");
+    put(16, 4);
+    put(1, 2); // PCM
+    put(1, 2); // mono
+    put(rate, 4);
+    put(rate * 2, 4);
+    put(2, 2);
+    put(16, 2);
+    tag("data");
+    put(frames * 2, 4);
+    for (uint32_t i = 0; i < frames; ++i) {
+      const double phase = 6.283185307179586 * (i % 48) / 48.0;
+      put(static_cast<uint32_t>(static_cast<int32_t>(16384.0 * std::sin(phase))), 2);
+    }
+    std::ofstream f(path, std::ios::binary | std::ios::trunc);
+    if (!f) return false;
+    f.write(reinterpret_cast<const char*>(b.data()), static_cast<std::streamsize>(b.size()));
+    return static_cast<bool>(f);
+  }
+
 } // namespace
 
 TEST_SUITE("instrumentcapi") {
@@ -162,6 +196,10 @@ TEST_SUITE("instrumentcapi") {
     CHECK(yse_sfz_get_key_switch_count(nullptr) == 0);
     CHECK(yse_sfz_get_key_switch_key(nullptr, 0) == -1);
     CHECK(yse_sfz_get_key_switch_is_default(nullptr, 0) == 0);
+    CHECK(yse_sfz_get_controller_count(nullptr) == 0);
+    CHECK(yse_sfz_get_controller_number(nullptr, 0) == -1);
+    CHECK(yse_sfz_get_controller_start(nullptr, 0) == 0.f);
+    CHECK(yse_sfz_get_controller_label(nullptr, 0, nullptr, 0) == 0);
     char buf[32];
     CHECK(yse_sfz_get_key_switch_label(nullptr, 0, buf, sizeof(buf)) == 0);
     CHECK(yse_dx7_get_patch_name(nullptr, 0, buf, sizeof(buf)) == 0);
@@ -264,6 +302,29 @@ TEST_SUITE("instrumentcapi") {
     REQUIRE(plain != nullptr);
     CHECK(yse_sfz_get_key_switch_count(plain) == 0);
     yse_sfz_destroy(plain);
+  }
+
+  TEST_CASE("c-api instrument: a host can list the controllers (#1472)") {
+    YseSfzInstrument* inst = yse_sfz_load((fixturesDir() + "/sfz_controllers.sfz").c_str());
+    REQUIRE(inst != nullptr);
+    REQUIRE(yse_sfz_get_controller_count(inst) == 4);
+    CHECK(yse_sfz_get_controller_number(inst, 0) == 1);
+    CHECK(yse_sfz_get_controller_start(inst, 0) == doctest::Approx(32.f / 127.f));
+    CHECK(yse_sfz_get_controller_number(inst, 3) == 64);
+    char label[32] = {0};
+    CHECK(yse_sfz_get_controller_label(inst, 0, label, sizeof(label)) == 9);
+    CHECK(std::string(label) == "Mod Wheel");
+    CHECK(yse_sfz_get_controller_label(inst, 1, label, 4) == 10); // truncated
+    CHECK(std::string(label) == "Exp");
+    CHECK(yse_sfz_get_controller_label(inst, 3, label, sizeof(label)) == 0); // no label
+    CHECK(std::string(label).empty());
+    for (int index : {-1, 4}) {
+      CHECK(yse_sfz_get_controller_number(inst, index) == -1);
+      CHECK(yse_sfz_get_controller_start(inst, index) == 0.f);
+      CHECK(yse_sfz_get_controller_label(inst, index, label, sizeof(label)) == 0);
+    }
+    yse_sfz_destroy(inst);
+    CHECK(yse_sfz_get_controller_count(inst) == 0); // retired: safe
   }
 
   TEST_CASE("c-api instrument: DX7 bank handle lifetime is enforced") {
@@ -386,6 +447,74 @@ TEST_SUITE("instrumentcapi") {
 
     CHECK(yse_synth_is_valid(syn) == 1);
     CHECK(yse_synth_get_num_voices(syn) == 4);
+
+    yse_sound_destroy(snd);
+    yse_synth_destroy(syn);
+    drainFor(sys, 300);
+    yse_system_close(sys);
+  }
+
+  TEST_CASE("c-api instrument: controllers are heard through the whole engine (#1472)") {
+    YseSystem* sys = yse_system_get();
+    REQUIRE(sys != nullptr);
+    yse_system_close(sys);
+    if (yse_system_init_offline(sys) != YSE_OK) return; // unavailable → skip
+
+    // A held note whose level is the mod wheel, and a sound from the pedal.
+    const std::string tone = "yse_capi_1472.wav";
+    const std::string sfz = "yse_capi_1472.sfz";
+    REQUIRE(writeTone(tone, 4800)); // 100 ms, whole periods
+    {
+      std::ofstream f(sfz, std::ios::trunc);
+      f << "<control> set_cc1=127\n"
+           "<region> sample=yse_capi_1472.wav key=c4 loop_mode=loop_continuous "
+           "xfin_locc1=0 xfin_hicc1=127\n"
+           "<region> sample=yse_capi_1472.wav hikey=-1 on_locc64=64 on_hicc64=127\n";
+      REQUIRE(static_cast<bool>(f));
+    }
+    YseSfzInstrument* inst = yse_sfz_load(sfz.c_str());
+    std::remove(sfz.c_str());
+    std::remove(tone.c_str());
+    REQUIRE(inst != nullptr);
+    REQUIRE(yse_sfz_is_valid(inst) == 1);
+    YseSynth* syn = yse_synth_create();
+    REQUIRE(yse_synth_add_voices_sampler(syn, inst, 4, 1, 0, 127) == YSE_OK);
+    yse_sfz_destroy(inst);
+    YseSound* snd = yse_sound_create();
+    REQUIRE(yse_synth_attach_to_sound(syn, snd, nullptr, 0.9f) == YSE_OK);
+    yse_sound_play(snd);
+    REQUIRE(drainUntilVoices(sys, syn, 4));
+    drainFor(sys, 50);
+
+    // The loudest block of the next `blocks`.
+    auto peak = [&](int blocks) {
+      float most = 0.f;
+      for (int i = 0; i < blocks; ++i) {
+        render(sys, 1);
+        most = std::max(most, yse_channel_get_peak_linear_post(yse_channel_master()));
+      }
+      return most;
+    };
+    REQUIRE(peak(4) == 0.f);
+
+    yse_synth_note_on(syn, 1, 60, 1.f);
+    render(sys, 20);
+    const float loud = peak(20); // the file starts the wheel at its top
+    REQUIRE(loud > 0.001f);
+
+    yse_synth_controller(syn, 1, 1, 0.f);
+    render(sys, 100);
+    CHECK(peak(20) < 0.001f * loud);
+    yse_synth_controller(syn, 1, 1, 0.5f);
+    render(sys, 100);
+    CHECK(peak(20) == doctest::Approx(std::sqrt(0.5f) * loud).epsilon(0.02)); // power curve
+
+    yse_synth_controller(syn, 1, 1, 0.f);
+    render(sys, 100);
+    yse_synth_controller(syn, 1, 64, 1.f); // no key: the pedal sounds by itself
+    CHECK(peak(20) > 0.5f * loud);
+    render(sys, 100);
+    CHECK(peak(20) < 0.001f * loud); // and has ended
 
     yse_sound_destroy(snd);
     yse_synth_destroy(syn);

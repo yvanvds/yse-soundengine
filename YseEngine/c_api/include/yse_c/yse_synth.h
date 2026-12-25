@@ -173,6 +173,10 @@ YSE_C_API YseStatus yse_synth_add_voices_sine(YseSynth* h, int num_voices, int c
    The instrument's key switches (yse_sfz_get_key_switch_key) work through this
    synth's note-ons, so lowest_note..highest_note must hold them too; groups of
    one instrument on one channel are switched together.
+   Its controllers (yse_sfz_get_controller_number) start at the values the file
+   sets, on `channel` or on every channel; move them with
+   yse_synth_controller(). The voices have one output, so the pan of a region is
+   not applied.
    YSE_ERR_INVALID_ARGUMENT if `instrument` is NULL or already destroyed. */
 YSE_C_API YseStatus yse_synth_add_voices_sampler(YseSynth* h, YseSfzInstrument* instrument,
                                                  int num_voices, int channel, int lowest_note,
@@ -292,9 +296,10 @@ YSE_C_API void yse_synth_all_notes_off(YseSynth* h, int channel);
 /** Bend every voice on `channel`. value is normalised to [-1, 1] (0 = centre). */
 YSE_C_API void yse_synth_pitch_wheel(YseSynth* h, int channel, float value);
 
-/** Send a control-change. value is normalised to [0, 1]. CC 64 / 66 / 67 act
-   as the sustain / sostenuto / soft pedals; other CC numbers are stored as
-   the channel's last controller value. */
+/** Send a control-change. value is normalised to [0, 1]. The voices on the
+   channel read it: a sampled instrument reacts to the controllers it lists
+   (yse_sfz_get_controller_number). CC 64 / 66 / 67 also act as the sustain /
+   sostenuto / soft pedals. */
 YSE_C_API void yse_synth_controller(YseSynth* h, int channel, int number, float value);
 
 /** Apply aftertouch pressure, normalised to [0, 1]. note_number == -1 is

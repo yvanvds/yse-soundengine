@@ -102,9 +102,8 @@ namespace YSE {
         break;
 
       case MSG_CONTROL_CHANGE:
-        // CC 64 / 66 / 67 are intercepted by the synth as the sustain /
-        // sostenuto / soft pedals; every other CC is stored per channel. The
-        // synth does that interception itself, so we forward every CC as-is.
+        // The synth stores every CC per channel and also acts on 64 / 66 / 67
+        // as the sustain / sostenuto / soft pedals, so forward each as-is.
         target.controller(channel, note, static_cast<float>(data2) / 127.f);
         break;
 

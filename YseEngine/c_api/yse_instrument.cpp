@@ -116,6 +116,15 @@ namespace {
                                                         : nullptr;
   }
 
+  // Controller `index` of a live handle, else nullptr.
+  const YSE::DSP::sfzController* controllerAt(YseSfzInstrument* h, int index) {
+    if (!isLiveSfz(h) || index < 0 || !toSfz(h)->inst) return nullptr;
+    const auto& controllers = toSfz(h)->inst->model.controllers;
+    return static_cast<size_t>(index) < controllers.size()
+               ? &controllers[static_cast<size_t>(index)]
+               : nullptr;
+  }
+
 } // namespace
 
 // Cross-TU accessors (declared in yse_instrument_internal.hpp) — validate the
@@ -232,6 +241,32 @@ YSE_C_API size_t yse_sfz_get_key_switch_label(YseSfzInstrument* h, int index, ch
 YSE_C_API int yse_sfz_get_key_switch_is_default(YseSfzInstrument* h, int index) {
   const YSE::DSP::sfzKeySwitch* s = keySwitchAt(h, index);
   return s && s->isDefault ? 1 : 0;
+}
+
+YSE_C_API int yse_sfz_get_controller_count(YseSfzInstrument* h) {
+  if (!isLiveSfz(h)) return 0;
+  auto& inst = toSfz(h)->inst;
+  return inst ? static_cast<int>(inst->model.controllers.size()) : 0;
+}
+
+YSE_C_API int yse_sfz_get_controller_number(YseSfzInstrument* h, int index) {
+  const YSE::DSP::sfzController* c = controllerAt(h, index);
+  return c ? c->number : -1;
+}
+
+YSE_C_API size_t yse_sfz_get_controller_label(YseSfzInstrument* h, int index, char* buf,
+                                              size_t cap) {
+  const YSE::DSP::sfzController* c = controllerAt(h, index);
+  if (!c) {
+    if (buf && cap > 0) buf[0] = '\0';
+    return 0;
+  }
+  return copy_string(c->label, buf, cap);
+}
+
+YSE_C_API float yse_sfz_get_controller_start(YseSfzInstrument* h, int index) {
+  const YSE::DSP::sfzController* c = controllerAt(h, index);
+  return c ? c->start : 0.f;
 }
 
 YSE_C_API void yse_sfz_destroy(YseSfzInstrument* h) {

@@ -16,6 +16,7 @@
 #include <algorithm>
 #include <array>
 #include <cctype>
+#include <cmath>
 #include <cstdint>
 #include <cstdlib>
 #include <fstream>
@@ -261,6 +262,49 @@ namespace YSE {
         return false;
       }
 
+      // Split the controller off an opcode: "xfin_locc7" is "xfin_locc" and 7.
+      // False for an opcode that ends in no controller number.
+      bool splitController(const std::string& op, std::string& base, int& number) {
+        const size_t last = op.find_last_not_of("0123456789");
+        if (last == std::string::npos || last + 1 == op.size() || last < 1) return false;
+        if (op.compare(last - 1, 2, "cc") != 0) return false;
+        base = op.substr(0, last + 1);
+        const std::string digits = op.substr(last + 1);
+        number = digits.size() > 4 ? SFZ_CONTROLLERS : std::stoi(digits);
+        return true;
+      }
+
+      // The region opcodes with a controller that we recognise, by one name each:
+      // an opcode with several spellings must merge as one. Empty for others.
+      std::string controllerOpcode(const std::string& base) {
+        static const char* const known[][2] = {
+            {"locc", "locc"},
+            {"hicc", "hicc"},
+            {"on_locc", "on_locc"},
+            {"on_hicc", "on_hicc"},
+            {"xfin_locc", "xfin_locc"},
+            {"xfin_hicc", "xfin_hicc"},
+            {"xfout_locc", "xfout_locc"},
+            {"xfout_hicc", "xfout_hicc"},
+            {"volume_oncc", "volume_oncc"},
+            {"volume_cc", "volume_oncc"},
+            {"gain_oncc", "volume_oncc"},
+            {"gain_cc", "volume_oncc"},
+            {"amplitude_oncc", "amplitude_oncc"},
+            {"amplitude_cc", "amplitude_oncc"},
+            {"pan_oncc", "pan_oncc"},
+            {"pan_cc", "pan_oncc"},
+            {"tune_oncc", "tune_oncc"},
+            {"tune_cc", "tune_oncc"},
+            {"pitch_oncc", "tune_oncc"},
+            {"pitch_cc", "tune_oncc"},
+        };
+        for (const auto& k : known) {
+          if (base == k[0]) return k[1];
+        }
+        return std::string();
+      }
+
       // The set of opcodes we recognise (IN, per spec §4). Anything outside
       // this set is skipped-and-logged rather than failing the parse.
       bool isKnownOpcode(const std::string& op) {
@@ -278,7 +322,8 @@ namespace YSE {
             "seq_position", "seq_length",      "lorand",        "hirand",
             "trigger",      "rt_decay",        "sw_lokey",      "sw_hikey",
             "sw_last",      "sw_down",         "sw_up",         "sw_previous",
-            "sw_default",   "sw_label",
+            "sw_default",   "sw_label",        "xf_cccurve",    "bend_up",
+            "bend_down",
         };
         for (const char* k : known) {
           if (op == k) return true;
@@ -294,6 +339,16 @@ namespace YSE {
       void mergeInto(OpcodeMap& dst, const OpcodeMap& src) {
         for (const auto& kv : src)
           dst[kv.first] = kv.second;
+      }
+
+      // The entry of `controller` in one of a region's lists, added if new.
+      template <typename Entry> Entry& entryFor(std::vector<Entry>& list, int controller) {
+        auto it = std::find_if(list.begin(), list.end(),
+                               [controller](const Entry& e) { return e.controller == controller; });
+        if (it != list.end()) return *it;
+        list.emplace_back();
+        list.back().controller = controller;
+        return list.back();
       }
 
       // Switch key `key` was pressed: it takes over in every range that holds
@@ -339,6 +394,10 @@ namespace YSE {
         std::map<int, std::string> switchLabels;
         std::vector<int> switchDefaults; // in file order
         bool switchRangesFull = false;
+
+        // <control>: set_ccN and label_ccN.
+        std::map<int, float> controllerStarts;
+        std::map<int, std::string> controllerLabels;
 
         // Resolve a sample= value to a table index, or -1 to drop the region.
         int resolveSample(const std::string& rawValue) {
@@ -392,6 +451,13 @@ namespace YSE {
         // Apply one opcode to a region under construction. Malformed known
         // values are logged as warnings and the default is kept.
         void applyOpcode(sfzRegion& r, const std::string& op, const std::string& value) {
+          std::string base;
+          int controller = 0;
+          if (splitController(op, base, controller)) {
+            applyControllerOpcode(r, base, controller, value);
+            return;
+          }
+
           int i = 0;
           long l = 0;
           float f = 0.0f;
@@ -617,6 +683,21 @@ namespace YSE {
               r.rtDecay = std::max(0.0f, f);
             else
               warnBad();
+          } else if (op == "xf_cccurve") {
+            if (parseCurve(value, i))
+              r.xfCccurve = i;
+            else
+              warnBad();
+          } else if (op == "bend_up") {
+            if (parseDepth(value, 12000.0f, f))
+              r.bendUp = f;
+            else
+              warnBad();
+          } else if (op == "bend_down") {
+            if (parseDepth(value, 12000.0f, f))
+              r.bendDown = f;
+            else
+              warnBad();
           } else if (op == "sw_last") {
             setSwitchKey(r.swLast);
           } else if (op == "sw_down") {
@@ -632,6 +713,108 @@ namespace YSE {
           }
           // sample / default_path / sw_label handled by the caller; unknown
           // and sw_default handled at tokenise time.
+        }
+
+        // A finite value, held within +-limit.
+        static bool parseDepth(const std::string& value, float limit, float& out) {
+          float f = 0.0f;
+          if (!parseFloatValue(value, f) || !std::isfinite(f)) return false;
+          out = std::max(-limit, std::min(limit, f));
+          return true;
+        }
+
+        // Apply a controllerOpcode() of `controller` (0..127).
+        void applyControllerOpcode(sfzRegion& r, const std::string& base, int controller,
+                                   const std::string& value) {
+          int i = 0;
+          float f = 0.0f;
+          bool ok = false;
+          if (base == "volume_oncc") {
+            ok = parseDepth(value, 144.0f, f);
+            if (ok) entryFor(r.volumeCC, controller).depth = f;
+          } else if (base == "amplitude_oncc") {
+            ok = parseDepth(value, 10000.0f, f);
+            if (ok) entryFor(r.amplitudeCC, controller).depth = std::max(0.0f, f);
+          } else if (base == "pan_oncc") {
+            ok = parseDepth(value, 200.0f, f);
+            if (ok) entryFor(r.panCC, controller).depth = f;
+          } else if (base == "tune_oncc") {
+            ok = parseDepth(value, 12000.0f, f);
+            if (ok) entryFor(r.tuneCC, controller).depth = f;
+          } else if (parseIntValue(value, i)) {
+            ok = true;
+            if (base == "locc")
+              entryFor(r.ccRanges, controller).lo = i;
+            else if (base == "hicc")
+              entryFor(r.ccRanges, controller).hi = i;
+            else if (base == "on_locc")
+              entryFor(r.ccTriggers, controller).lo = i;
+            else if (base == "on_hicc")
+              entryFor(r.ccTriggers, controller).hi = i;
+            else if (base == "xfin_locc")
+              entryFor(r.ccFades, controller).inLo = i;
+            else if (base == "xfin_hicc")
+              entryFor(r.ccFades, controller).inHi = i;
+            else if (base == "xfout_locc")
+              entryFor(r.ccFades, controller).outLo = i;
+            else if (base == "xfout_hicc")
+              entryFor(r.ccFades, controller).outHi = i;
+          }
+          if (!ok)
+            logSFZ(E_WARNING, source,
+                   "malformed value for '" + base + std::to_string(controller) + "': '" + value +
+                       "'");
+        }
+
+        // set_ccN / label_ccN in <control>.
+        void applyControl(const std::string& base, int controller, const std::string& value) {
+          if (base == "label_cc") {
+            controllerLabels[controller] = value;
+            return;
+          }
+          float f = 0.0f;
+          if (parseFloatValue(value, f) && std::isfinite(f))
+            controllerStarts[controller] = std::max(0.0f, std::min(1.0f, f / 127.0f));
+          else
+            logSFZ(E_WARNING, source,
+                   "malformed value for 'set_cc" + std::to_string(controller) + "': '" + value +
+                       "'");
+        }
+
+        // Once all regions are known: list the controllers with their start.
+        void finaliseControllers() {
+          std::map<int, sfzController> found; // ascending
+          auto collect = [&found](const auto& list) {
+            for (const auto& entry : list)
+              found[entry.controller].number = entry.controller;
+          };
+          for (const sfzRegion& r : inst.regions) {
+            collect(r.ccRanges);
+            collect(r.ccTriggers);
+            collect(r.ccFades);
+            collect(r.volumeCC);
+            collect(r.amplitudeCC);
+            collect(r.panCC);
+            collect(r.tuneCC);
+          }
+          for (const auto& kv : controllerStarts)
+            found[kv.first].number = kv.first;
+          for (const auto& kv : controllerLabels)
+            found[kv.first] = sfzController{kv.first, kv.second, 0.0f};
+
+          // Volume, pan and expression do not rest at 0 (as in sfizz).
+          const std::map<int, float> defaults{{7, 100.0f / 127.0f}, {10, 0.5f}, {11, 1.0f}};
+          for (auto& kv : found) {
+            sfzController& c = kv.second;
+            const auto given = controllerStarts.find(c.number);
+            const auto byMidi = defaults.find(c.number);
+            if (given != controllerStarts.end())
+              c.start = given->second;
+            else if (byMidi != defaults.end())
+              c.start = byMidi->second;
+            inst.startControllers[static_cast<std::size_t>(c.number)] = c.start;
+            inst.controllers.push_back(c);
+          }
         }
 
         // sw_default belongs to the instrument, whichever header sets it.
@@ -837,7 +1020,20 @@ namespace YSE {
             continue;
           }
 
-          if (!isKnownOpcode(op)) {
+          std::string base;
+          int controller = 0;
+          bool known = isKnownOpcode(op);
+          if (splitController(op, base, controller) && controller < SFZ_CONTROLLERS) {
+            if (scope == S_CONTROL && (base == "set_cc" || base == "label_cc")) {
+              P.applyControl(base, controller, value);
+              continue;
+            }
+            base = controllerOpcode(base);
+            known = !base.empty();
+            if (known) op = base + std::to_string(controller);
+          }
+
+          if (!known) {
             logSFZ(E_DEBUG, P.source, "unknown/unsupported opcode skipped: " + op);
             continue;
           }
@@ -855,7 +1051,7 @@ namespace YSE {
           case S_REGION:
             regionOps[op] = value;
             break;
-          case S_CONTROL: // only default_path (handled above) is read here
+          case S_CONTROL: // default_path, set_ccN and label_ccN are handled above
           case S_NONE:
           default:
             logSFZ(E_DEBUG, P.source, "opcode outside a region context skipped: " + op);
@@ -864,6 +1060,7 @@ namespace YSE {
         }
         closeRegion();
         P.finaliseSwitches();
+        P.finaliseControllers();
       }
 
       // Round-robin filter: a region sounds only on its slot of the cycle.
@@ -879,10 +1076,11 @@ namespace YSE {
       }
 
       // A keyboard under construction, for the overflow scan: what the key
-      // switches of the regions taken so far ask of it.
+      // switches of the regions taken so far ask of it, and of the controllers.
       struct keyChoice {
         sfzKeyState keys;
         std::array<std::uint64_t, 2> up{};
+        std::vector<sfzControllerRange> controllers; // what is left of each range
 
         // Take region `r` too, if one keyboard can satisfy it and the others.
         bool take(const sfzRegion& r) {
@@ -893,12 +1091,28 @@ namespace YSE {
             return false;
           if (r.swDown != SFZ_NO_KEY && (r.swDown == r.swUp || holds(up, r.swDown))) return false;
           if (r.swUp != SFZ_NO_KEY && holds(keys.down, r.swUp)) return false;
+          for (const sfzControllerRange& wanted : r.ccRanges) {
+            const sfzControllerRange left = narrowed(wanted);
+            if (left.lo > left.hi) return false;
+          }
 
+          for (const sfzControllerRange& wanted : r.ccRanges)
+            entryFor(controllers, wanted.controller) = narrowed(wanted);
           if (r.swLast != SFZ_NO_KEY) last = r.swLast;
           if (r.swPrevious != SFZ_NO_KEY) keys.previous = r.swPrevious;
           if (r.swDown != SFZ_NO_KEY) add(keys.down, r.swDown);
           if (r.swUp != SFZ_NO_KEY) add(up, r.swUp);
           return true;
+        }
+
+        // The values that `wanted` and the regions taken so far have in common.
+        sfzControllerRange narrowed(sfzControllerRange wanted) const {
+          for (const sfzControllerRange& c : controllers) {
+            if (c.controller != wanted.controller) continue;
+            wanted.lo = std::max(wanted.lo, c.lo);
+            wanted.hi = std::min(wanted.hi, c.hi);
+          }
+          return wanted;
         }
 
         static bool holds(const std::array<std::uint64_t, 2>& set, int key) {
@@ -910,7 +1124,7 @@ namespace YSE {
       };
 
       // The most regions of `sounding` that one keyboard lets through: key-switch
-      // variants are alternatives. Starts from each region in turn and takes
+      // and controller variants are alternatives. Starts from each region in turn and takes
       // whatever fits, so every count is one that can really occur.
       int mostForOneKeyboard(const std::vector<const sfzRegion*>& sounding) {
         auto countWith = [&](keyChoice choice) {
@@ -946,6 +1160,28 @@ namespace YSE {
         return most;
       }
 
+      // Whether `matched`, the regions of one (note, velocity) cell or of one
+      // controller value, can exceed the layer bound on some round-robin hit.
+      // Round-robin, random, key-switch and controller variants are alternatives,
+      // not simultaneous. Walk one full counter cycle (lcm of seq lengths,
+      // capped) and take the max simultaneous count.
+      bool overflows(const std::vector<const sfzRegion*>& matched) {
+        if (matched.size() <= static_cast<size_t>(YSE_MAX_REGION_LAYERS)) return false;
+        long cycle = 1;
+        for (const sfzRegion* r : matched) {
+          long L = r->seqLength > 0 ? r->seqLength : 1;
+          cycle = std::lcm(cycle, L);
+          if (cycle > 512) {
+            cycle = 512;
+            break;
+          }
+        }
+        for (long hit = 0; hit < cycle; ++hit) {
+          if (maxSimultaneous(matched, static_cast<int>(hit)) > YSE_MAX_REGION_LAYERS) return true;
+        }
+        return false;
+      }
+
       // Parse-time overflow warning (spec §5): flag when any (note, velocity)
       // cell can exceed the layer bound on some round-robin hit. Offline scan;
       // allocation is fine here (never the audio thread). Each trigger has a
@@ -968,23 +1204,24 @@ namespace YSE {
             if (matched.size() <= static_cast<size_t>(YSE_MAX_REGION_LAYERS)) continue;
             if (matched == previous) continue; // the same set as a neighbouring cell
             previous = matched;
+            if (overflows(matched)) inst.layerOverflowWarning = true;
+          }
+        }
+      }
 
-            // Round-robin, random and key-switch variants are alternatives, not
-            // simultaneous. Walk one full counter cycle (lcm of seq lengths,
-            // capped) and take the max simultaneous count.
-            long cycle = 1;
-            for (const sfzRegion* r : matched) {
-              long L = r->seqLength > 0 ? r->seqLength : 1;
-              cycle = std::lcm(cycle, L);
-              if (cycle > 512) {
-                cycle = 512;
-                break;
-              }
+      // The same for the regions that a controller starts.
+      void computeControllerOverflow(sfzInstrument& inst) {
+        for (const sfzController& c : inst.controllers) {
+          for (int value = 0; value < SFZ_CONTROLLERS && !inst.layerOverflowWarning; ++value) {
+            std::vector<const sfzRegion*> started;
+            for (const sfzRegion& r : inst.regions) {
+              if (std::any_of(r.ccTriggers.begin(), r.ccTriggers.end(),
+                              [&c, value](const sfzControllerRange& t) {
+                                return t.controller == c.number && value >= t.lo && value <= t.hi;
+                              }))
+                started.push_back(&r);
             }
-            for (long hit = 0; hit < cycle && !inst.layerOverflowWarning; ++hit) {
-              if (maxSimultaneous(matched, static_cast<int>(hit)) > YSE_MAX_REGION_LAYERS)
-                inst.layerOverflowWarning = true;
-            }
+            if (overflows(started)) inst.layerOverflowWarning = true;
           }
         }
       }
@@ -992,10 +1229,12 @@ namespace YSE {
       void computeLayerOverflow(sfzInstrument& inst) {
         for (int trigger = 0; trigger < SFZ_TRIGGER_COUNT; ++trigger)
           computeLayerOverflow(inst, trigger);
+        computeControllerOverflow(inst);
 
         if (inst.layerOverflowWarning) {
           logSFZ(E_WARNING, inst.sourceFile,
-                 "a (note,velocity) cell can exceed " + std::to_string(YSE_MAX_REGION_LAYERS) +
+                 "a (note,velocity) cell or a controller can start more than " +
+                     std::to_string(YSE_MAX_REGION_LAYERS) +
                      " simultaneous layers; extra layers will be truncated by priority");
         }
       }
@@ -1056,6 +1295,28 @@ namespace YSE {
       return r.swPrevious == SFZ_NO_KEY || r.swPrevious == keys.previous;
     }
 
+    bool controllerInRange(const sfzControllerRange& range, float value) {
+      // The small push undoes the rounding of n / 127, so n stays in step n.
+      const float step = std::max(0.0f, std::min(1.0f, value)) * 127.0f + 0.001f;
+      return step >= static_cast<float>(range.lo) && step < static_cast<float>(range.hi) + 1.0f;
+    }
+
+    bool controllersMatch(const sfzRegion& r, const float* controllers) {
+      if (controllers == nullptr) return true;
+      return std::all_of(r.ccRanges.begin(), r.ccRanges.end(),
+                         [controllers](const sfzControllerRange& range) {
+                           return controllerInRange(range, controllers[range.controller]);
+                         });
+    }
+
+    bool controllerStarts(const sfzRegion& r, const sfzControllerEvent& event) {
+      return std::any_of(
+          r.ccTriggers.begin(), r.ccTriggers.end(), [&event](const sfzControllerRange& range) {
+            return range.controller == event.number && controllerInRange(range, event.value) &&
+                   !controllerInRange(range, event.previous);
+          });
+    }
+
     sfzKeyState pressKey(const sfzInstrument& inst, sfzKeyState& keys, int note) {
       selectSwitch(inst, keys, note);
       keys.down[static_cast<std::size_t>(note >> 6)] |= std::uint64_t{1} << (note & 63);
@@ -1068,13 +1329,25 @@ namespace YSE {
       keys.down[static_cast<std::size_t>(note >> 6)] &= ~(std::uint64_t{1} << (note & 63));
     }
 
-    bool needsVoice(const sfzInstrument& inst, const sfzKeyState& keys, int note, int velocity) {
+    bool needsVoice(const sfzInstrument& inst, const sfzKeyState& keys, const float* controllers,
+                    int note, int velocity) {
       bool isSwitch = false;
       for (const sfzRegion& r : inst.regions) {
-        if (regionMatches(r, note, velocity) && switchMatches(r, keys)) return true;
+        // A release region asks the controllers at the release, not now.
+        if (regionMatches(r, note, velocity) && switchMatches(r, keys) &&
+            (r.trigger != SFZ_TRIGGER_ATTACK || controllersMatch(r, controllers)))
+          return true;
         if (r.swLast == note || r.swDown == note || r.swUp == note) isSwitch = true;
       }
       return !isSwitch;
+    }
+
+    bool needsVoice(const sfzInstrument& inst, const sfzKeyState& keys, const float* controllers,
+                    const sfzControllerEvent& event) {
+      return std::any_of(inst.regions.begin(), inst.regions.end(), [&](const sfzRegion& r) {
+        return controllerStarts(r, event) && switchMatches(r, keys) &&
+               controllersMatch(r, controllers);
+      });
     }
 
     namespace {
@@ -1092,46 +1365,65 @@ namespace YSE {
         if (keyA != keyB) return keyA < keyB;
         return a > b; // later in file wins
       }
+
+      // The regions for which `matches` holds, truncated to the layer bound, in
+      // ascending file order.
+      template <typename Matches>
+      int resolveWhere(const sfzInstrument& inst, int outIndices[YSE_MAX_REGION_LAYERS],
+                       Matches matches) {
+        // Fixed-size priority buffer kept sorted best-first; no allocation.
+        int best[YSE_MAX_REGION_LAYERS];
+        int count = 0;
+
+        const int n = static_cast<int>(inst.regions.size());
+        for (int i = 0; i < n; ++i) {
+          if (!matches(inst.regions[i])) continue;
+
+          if (count < YSE_MAX_REGION_LAYERS) {
+            // insert keeping best[] sorted by descending priority
+            int pos = count;
+            while (pos > 0 && higherPriority(inst, i, best[pos - 1])) {
+              best[pos] = best[pos - 1];
+              --pos;
+            }
+            best[pos] = i;
+            ++count;
+          } else if (higherPriority(inst, i, best[count - 1])) {
+            // replace the weakest, then bubble into place
+            int pos = count - 1;
+            while (pos > 0 && higherPriority(inst, i, best[pos - 1])) {
+              best[pos] = best[pos - 1];
+              --pos;
+            }
+            best[pos] = i;
+          }
+        }
+
+        // Return in ascending file order for a stable, set-comparable result.
+        for (int a = 0; a < count; ++a)
+          outIndices[a] = best[a];
+        std::sort(outIndices, outIndices + count);
+        return count;
+      }
     } // namespace
 
     int resolveLayers(const sfzInstrument& inst, int note, int velocity, int hit, float random,
-                      const sfzKeyState& keys, int trigger, int outIndices[YSE_MAX_REGION_LAYERS]) {
-      // Fixed-size priority buffer kept sorted best-first; no allocation.
-      int best[YSE_MAX_REGION_LAYERS];
-      int count = 0;
+                      const sfzKeyState& keys, const float* controllers, int trigger,
+                      int outIndices[YSE_MAX_REGION_LAYERS]) {
+      return resolveWhere(inst, outIndices, [&](const sfzRegion& r) {
+        return r.trigger == trigger && regionMatches(r, note, velocity) &&
+               sequenceMatches(r, hit) && randomMatches(r, random) && switchMatches(r, keys) &&
+               controllersMatch(r, controllers);
+      });
+    }
 
-      const int n = static_cast<int>(inst.regions.size());
-      for (int i = 0; i < n; ++i) {
-        const sfzRegion& r = inst.regions[i];
-        if (r.trigger != trigger || !regionMatches(r, note, velocity)) continue;
-        if (!sequenceMatches(r, hit) || !randomMatches(r, random)) continue;
-        if (!switchMatches(r, keys)) continue;
-
-        if (count < YSE_MAX_REGION_LAYERS) {
-          // insert keeping best[] sorted by descending priority
-          int pos = count;
-          while (pos > 0 && higherPriority(inst, i, best[pos - 1])) {
-            best[pos] = best[pos - 1];
-            --pos;
-          }
-          best[pos] = i;
-          ++count;
-        } else if (higherPriority(inst, i, best[count - 1])) {
-          // replace the weakest, then bubble into place
-          int pos = count - 1;
-          while (pos > 0 && higherPriority(inst, i, best[pos - 1])) {
-            best[pos] = best[pos - 1];
-            --pos;
-          }
-          best[pos] = i;
-        }
-      }
-
-      // Return in ascending file order for a stable, set-comparable result.
-      for (int a = 0; a < count; ++a)
-        outIndices[a] = best[a];
-      std::sort(outIndices, outIndices + count);
-      return count;
+    int resolveLayers(const sfzInstrument& inst, const sfzControllerEvent& event, int hit,
+                      float random, const sfzKeyState& keys, const float* controllers,
+                      int outIndices[YSE_MAX_REGION_LAYERS]) {
+      return resolveWhere(inst, outIndices, [&](const sfzRegion& r) {
+        return controllerStarts(r, event) && sequenceMatches(r, hit) && randomMatches(r, random) &&
+               switchMatches(r, keys) && controllersMatch(r, controllers);
+      });
     }
 
   } // namespace DSP
