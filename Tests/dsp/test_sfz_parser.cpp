@@ -127,6 +127,55 @@ TEST_SUITE("dsp") {
     CHECK(inst.regions[1].loopMode == SFZ_ONE_SHOT);
   }
 
+  TEST_CASE("sfz: key replaces the inherited lokey, hikey and pitch_keycenter") {
+    auto first = [](const std::string& text) {
+      const sfzInstrument inst = parseSFZ(text, "");
+      REQUIRE(inst.regions.size() == 1);
+      return inst.regions[0];
+    };
+    auto checkKeys = [](const sfzRegion& r, int lokey, int hikey, int keycenter) {
+      CHECK(r.lokey == lokey);
+      CHECK(r.hikey == hikey);
+      CHECK(r.pitchKeycenter == keycenter);
+    };
+
+    // From every outer header.
+    checkKeys(first("<global> lokey=48\n<region> sample=*silence key=62\n"), 62, 62, 62);
+    checkKeys(first("<global> lokey=48 <master> pitch_keycenter=50 <group> hikey=70\n"
+                    "<region> sample=*silence key=62\n"),
+              62, 62, 62);
+    // A key that is itself inherited does the same to the headers outside it.
+    checkKeys(first("<global> lokey=48 pitch_keycenter=50 <group> key=62\n"
+                    "<region> sample=*silence\n"),
+              62, 62, 62);
+
+    // In the same header, or further in, the three refine key.
+    checkKeys(first("<region> sample=*silence lokey=60 hikey=65 key=62 pitch_keycenter=61\n"), 60,
+              65, 61);
+    checkKeys(first("<global> key=62\n<region> sample=*silence hikey=70\n"), 62, 70, 62);
+    checkKeys(first("<global> lokey=10 <group> key=62 lokey=60\n"
+                    "<region> sample=*silence hikey=70\n"),
+              60, 70, 62);
+
+    // A malformed key replaces nothing.
+    checkKeys(first("<global> lokey=48 hikey=70 pitch_keycenter=50\n"
+                    "<region> sample=*silence key=nope\n"),
+              48, 70, 50);
+  }
+
+  TEST_CASE("sfz: the spellings of one opcode merge as one, innermost wins") {
+    const sfzInstrument inst = parseSFZ("<global> tune=10 polyphony_group=1\n"
+                                        "<region> sample=*silence pitch=20 group=2\n"
+                                        "<global> pitch=10 group=1\n"
+                                        "<region> sample=*silence tune=20 polyphony_group=2\n",
+                                        "");
+    REQUIRE(inst.regions.size() == 2);
+    for (const sfzRegion& r : inst.regions) {
+      CHECK(r.tuneCents == doctest::Approx(20.0f));
+      CHECK(r.chokeGroup == 2);
+    }
+  }
+
   // ─── round-robin + choke ──────────────────────────────────────────────────
 
   TEST_CASE("sfz: round-robin cycles samples on successive hits (keyed by hit#)") {

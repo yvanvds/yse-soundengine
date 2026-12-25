@@ -414,8 +414,22 @@ namespace YSE {
 
       using OpcodeMap = std::map<std::string, std::string>;
 
-      // Innermost wins: global <- master <- group <- region-own.
+      // The one name under which an opcode with several spellings merges.
+      std::string mergedName(const std::string& op) {
+        if (op == "pitch") return "tune";
+        if (op == "polyphony_group") return "group";
+        return op;
+      }
+
+      // Innermost wins: global <- master <- group <- region-own. `key` is
+      // shorthand for three opcodes, so it replaces those of the outer headers.
       void mergeInto(OpcodeMap& dst, const OpcodeMap& src) {
+        const auto key = src.find("key");
+        int note = 0;
+        if (key != src.end() && parseKeyValue(key->second, note)) {
+          for (const char* replaced : {"lokey", "hikey", "pitch_keycenter"})
+            dst.erase(replaced);
+        }
         for (const auto& kv : src)
           dst[kv.first] = kv.second;
       }
@@ -589,7 +603,7 @@ namespace YSE {
               r.hivel = i;
             else
               warnBad();
-          } else if (op == "tune" || op == "pitch") {
+          } else if (op == "tune") {
             if (parseFloatValue(value, f))
               r.tuneCents = f;
             else
@@ -724,7 +738,7 @@ namespace YSE {
               r.egRelease = f;
             else
               warnBad();
-          } else if (op == "group" || op == "polyphony_group") {
+          } else if (op == "group") {
             if (parseIntValue(value, i))
               r.chokeGroup = i;
             else
@@ -999,8 +1013,11 @@ namespace YSE {
 
           sfzRegion r;
           r.sampleIndex = sampleIdx;
+          // `key` first: a lokey, hikey or pitch_keycenter that is left refines it.
+          const auto keyIt = eff.find("key");
+          if (keyIt != eff.end()) applyOpcode(r, keyIt->first, keyIt->second);
           for (const auto& kv : eff) {
-            if (kv.first == "sample" || kv.first == "default_path") continue;
+            if (kv.first == "sample" || kv.first == "default_path" || kv.first == "key") continue;
             applyOpcode(r, kv.first, kv.second);
           }
 
@@ -1136,6 +1153,7 @@ namespace YSE {
             logSFZ(E_DEBUG, P.source, "unknown/unsupported opcode skipped: " + op);
             continue;
           }
+          op = mergedName(op);
 
           switch (scope) {
           case S_GLOBAL:

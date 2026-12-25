@@ -200,6 +200,9 @@ effective(region) = <global> opcodes
 ```
 
 where `⊕` means "later layer overrides earlier for any opcode it sets".
+The spellings of one opcode (`tune` / `pitch`, `group` / `polyphony_group`)
+are the same opcode here, and `key` sets all three opcodes it stands for: it
+replaces the `lokey`, `hikey` and `pitch_keycenter` of the headers outside it.
 This is computed **once, at parse time**, and each resulting region is
 stored fully flattened — the voice never walks a hierarchy. A `<group>`
 scopes to the regions textually between it and the next `<group>`; a
@@ -248,7 +251,7 @@ OUT by default.
 |---|---|---|---|
 | `lokey` | **IN** | `0` | Low end of the key range. |
 | `hikey` | **IN** | `127` | High end of the key range. |
-| `key` | **IN** | — | Shorthand: sets `lokey = hikey = pitch_keycenter = key`. |
+| `key` | **IN** | — | Shorthand: sets `lokey = hikey = pitch_keycenter = key`. Any of the three in the same header, in whatever order, or in an inner one refines it. |
 | `pitch_keycenter` | **IN** | `60` | The note at which the sample plays at its recorded pitch. |
 | `lovel` | **IN** | `1` | Low end of the velocity range (SFZ uses 1..127). |
 | `hivel` | **IN** | `127` | High end of the velocity range. Together these give velocity layers. |
