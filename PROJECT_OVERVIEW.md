@@ -91,7 +91,7 @@ Every configure preset has a matching build preset; test presets exist for the `
 python yse.py build                # cmake --preset debug + build
 python yse.py build --release      # release variant
 python yse.py build --python       # debug variant with embedded-Python live-coding (YSE_ENABLE_PYTHON=ON, desktop only)
-python yse.py build --content-pack  # also fetch the optional SFZ/DX7/FM content pack (YSE_FETCH_CONTENT_PACK=ON);
+python yse.py build --content-pack  # also fetch the optional SFZ/wavetable content pack (YSE_FETCH_CONTENT_PACK=ON);
                                    # --install-content-pack also installs it (YSE_INSTALL_CONTENT_PACK=ON)
 python yse.py test                 # tests-debug preset + ctest (includes the integration suite)
 python yse.py test --python        # tests-debug-python preset — also runs the embedded-interpreter suite
@@ -129,7 +129,7 @@ Direct `cmake -B build ...` invocations remain fully valid — the presets are a
 | `YSE_ENABLE_COVERAGE` | OFF | gcov/gcovr coverage; forces `YSE_BUILD_TESTS=ON`; Linux only (GCC/Clang) |
 | `YSE_LLVM_COVERAGE` | OFF | LLVM source-based coverage (`-fprofile-instr-generate`); Clang only — mutually exclusive with `YSE_ENABLE_COVERAGE` |
 | `YSE_ENABLE_PYTHON` | OFF | Embed a CPython interpreter for the live-coding DSL (desktop only; fatal error on Android). OFF is byte-for-byte equivalent to a build without the option. See **Python embedding** below |
-| `YSE_FETCH_CONTENT_PACK` / `YSE_INSTALL_CONTENT_PACK` | OFF | Download / install the optional instrument content pack (`cmake/YseContentPack.cmake`, `content/pack-manifest.cmake`) — see [README.md](README.md#content-pack-optional-instrument-assets) |
+| `YSE_FETCH_CONTENT_PACK` / `YSE_INSTALL_CONTENT_PACK` | OFF | Download (what `YSE_CONTENT_PACK_SELECT` names) / install the optional instrument content pack (`cmake/YseContentPack.cmake`, `content/pack-manifest.cmake`) — see [README.md](README.md#content-pack-optional-instrument-assets) |
 
 `CMAKE_EXPORT_COMPILE_COMMANDS=ON` is set unconditionally so `compile_commands.json` is always generated for clangd and SonarCloud.
 

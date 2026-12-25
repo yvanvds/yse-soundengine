@@ -172,7 +172,8 @@ cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo
 | `YSE_STATIC_RTMIDI` | `ON` (Linux, Windows) | Build RtMidi 6.0.0 from source (fetched at configure time) and link it statically; `OFF` links the system `librtmidi` |
 | `YSE_ENABLE_COVERAGE` | `OFF` | gcov/gcovr coverage instrumentation (Linux, GCC or Clang); implies `YSE_BUILD_TESTS` |
 | `YSE_LLVM_COVERAGE` | `OFF` | LLVM source-based coverage (Windows/Clang); implies `YSE_BUILD_TESTS` |
-| `YSE_FETCH_CONTENT_PACK` | `OFF` | Download the optional instrument [content pack](#content-pack-optional-instrument-assets) (SFZ instruments, wavetables, DX7/FM banks) |
+| `YSE_FETCH_CONTENT_PACK` | `OFF` | Download the optional instrument [content pack](#content-pack-optional-instrument-assets) (SFZ instruments, wavetables) |
+| `YSE_CONTENT_PACK_SELECT` | `starter` | Which content pack sources to download |
 | `YSE_INSTALL_CONTENT_PACK` | `OFF` | Install the content pack under `<prefix>/share/yse/content` |
 | `YSE_CONTENT_PACK_DIR` | `content/` | Path where the content pack lives / is assembled |
 
@@ -310,22 +311,23 @@ DX7-class 6-operator **FM voice** (plus its DX7 SysEx bank importer), and the
 present.
 
 What *is* optional is the **content pack**: the factory sounds those voices
-load at runtime — SFZ instruments and samples, single-cycle wavetables, and
-DX7/FM `.SYX` banks. None of it is baked into the binary (`libyse` links no
+load at runtime — SFZ instruments and samples, single-cycle wavetables, and an
+FM `.SYX` bank. None of it is baked into the binary (`libyse` links no
 asset); it is plain data read by the normal file loaders. A small CC0 seed is
-committed under `content/`; the larger third-party collections and the DX7
-factory banks are pulled only on demand by two opt-in CMake options (both
-`OFF` by default):
+committed under `content/`; instruments from the larger third-party collections
+are pulled only on demand, by CMake options that are `OFF` by default:
 
 | Option | Effect |
 |---|---|
-| `YSE_FETCH_CONTENT_PACK` | Download the third-party pack sources into `content/`, verifying each against its SHA-256 pin when one is set (an unpinned source downloads unverified with a warning; pins are optional — never invented) |
+| `YSE_FETCH_CONTENT_PACK` | Download the selected sources into `content/`, each a fixed version verified against its pinned SHA-256 |
+| `YSE_CONTENT_PACK_SELECT` | What to download: `starter` (default: a clarinet and a piano, 313 MB), single instruments such as `vsco2-violins`, complete libraries such as `vsco2-ce` (3.2 GB), or `all` (about 12 GB). [content/README.md](content/README.md#fetching) has the list |
 | `YSE_INSTALL_CONTENT_PACK` | Install the assembled pack to `<prefix>/share/yse/content` |
 
 Enable them through the Python workflow (no need to drop to raw `cmake`):
 
 ```sh
-python yse.py build --content-pack                        # debug build + fetch the pack
+python yse.py build --content-pack                        # debug build + fetch the starter selection
+python yse.py build --content-pack vsco2-cellos vsco2-ce  # fetch these instead
 python yse.py build --release --content-pack              # release build + fetch
 python yse.py build --content-pack --install-content-pack # also install it
 ```
@@ -333,14 +335,10 @@ python yse.py build --content-pack --install-content-pack # also install it
 `--install-content-pack` implies `--content-pack`. The equivalent direct
 invocation is `cmake -B build -G Ninja -DYSE_FETCH_CONTENT_PACK=ON`.
 
-**DX7 factory-bank licensing caveat.** The DX7 factory-style ROM voice banks
-are **tolerated, but not legally cleared** — Yamaha has never released these
-voice data sets under an open license. They are fetched only when
-`YSE_FETCH_CONTENT_PACK` is ON, land in `content/fm/dx7-factory/`, and every
-consumer treats that folder as optional (deleting it is a clean opt-out). For
-an unambiguously CC0 FM bank authored by this project, use
-`content/fm/original/yse_originals.syx`. Full provenance and licenses for every
-asset are in [CONTENT-LICENSES.md](CONTENT-LICENSES.md).
+The FM bank in the pack is `content/fm/original/yse_originals.syx`, CC0 and
+authored by this project; the importer reads any DX7 `.SYX` bank you have.
+Provenance and licenses for every asset are in
+[CONTENT-LICENSES.md](CONTENT-LICENSES.md).
 
 ---
 

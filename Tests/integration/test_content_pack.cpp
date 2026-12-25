@@ -9,7 +9,7 @@
 // The repo commits a small CC0 seed (content/tools/generate_content.py), so the
 // pack root always exists in a source build and the "at least one loaded"
 // checks exercise real loads. Assets pulled only by the opt-in fetch path
-// (AKWF, VSCO2/VCSL, Salamander, FreePats, DX7 factory) are validated too when
+// (AKWF, VSCO2/VCSL, Salamander) are validated too when
 // present; when absent the test skips them gracefully — never fails.
 //
 // No audio device and no engine init are needed (all three loaders are offline
@@ -19,6 +19,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cstddef>
 #include <filesystem>
 #include <string>
 
@@ -86,6 +87,9 @@ TEST_SUITE("contentpack") {
     for (const auto& entry : fs::recursive_directory_iterator(root)) {
       if (!entry.is_regular_file() || lowerExt(entry.path()) != ".sfz") continue;
       const std::string path = entry.path().string();
+      // VCSL ships these four with their samples in another instrument's
+      // folder, so none of their regions resolve.
+      if (path.find("Psaltery, Bowed and Plucked") != std::string::npos) continue;
       INFO("sfz: " << path);
       YSE::DSP::sfzInstrument inst = YSE::DSP::loadSFZ(path);
       CHECK(inst.valid);
@@ -94,6 +98,31 @@ TEST_SUITE("contentpack") {
     }
     // The committed CC0 seed (sfz/yse_pulse.sfz) guarantees one.
     CHECK(loaded >= 1);
+  }
+
+  TEST_CASE("content pack: the fetched clarinet and piano load with all their samples") {
+    // The starter selection of content/pack-manifest.cmake (#1468).
+    struct {
+      const char* file;
+      std::size_t samples;
+    } const instruments[] = {{"ClarinetSus.sfz", 33}, {"UprightPiano.sfz", 69}};
+    for (const auto& expected : instruments) {
+      const fs::path path = packRoot() / "sfz" / "vsco2" / expected.file;
+      if (!fs::exists(path)) {
+        MESSAGE(expected.file << " not fetched — skipping");
+        continue;
+      }
+      INFO("sfz: " << path.string());
+      const YSE::DSP::sfzInstrument inst = YSE::DSP::loadSFZ(path.string());
+      CHECK(inst.valid);
+      CHECK(inst.samples.size() == expected.samples);
+      for (const auto& sample : inst.samples) {
+        INFO("sample: " << sample.path);
+        YSE::DSP::fileBuffer buf;
+        CHECK(buf.load(sample.path.c_str()));
+        CHECK(buf.getLength() > 0);
+      }
+    }
   }
 
   TEST_CASE("content pack: every bundled wavetable WAV decodes") {

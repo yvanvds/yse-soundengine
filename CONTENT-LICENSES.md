@@ -15,9 +15,9 @@ required attribution. Two categories:
   deterministically by [`content/tools/generate_content.py`](content/tools/generate_content.py)
   and committed to the repo. Unambiguously CC0.
 - **Fetched (third-party)** — pulled on demand by the fetch path; **not**
-  committed. Each may carry an optional SHA-256 pin in `pack-manifest.cmake`: a
-  pinned source is verified on fetch, an unpinned one downloads unverified with a
-  warning (hashes are verified, never invented).
+  committed. Every source is a fixed version, verified on fetch against a pinned
+  SHA-256 in `pack-manifest.cmake` or [`content/pins/`](content/pins/) (hashes
+  come from the real download, never invented).
 
 ## Committed CC0 seed (authored by YSE)
 
@@ -32,28 +32,9 @@ required attribution. Two categories:
 
 | Asset | Dest under pack | License | Source URL | Attribution |
 |-------|-----------------|---------|------------|-------------|
-| AKWF single-cycle wavetables (curated subset) | `wavetables/akwf/` | CC0-1.0 | https://github.com/KristofferKarlAxelEkstrand/AKWF-FREE | None (CC0) |
-| VSCO 2 Community Edition (SFZ subset) | `sfz/vsco2/` | CC0-1.0 | https://github.com/sgossner/VSCO-2-CE | None (CC0) |
-| VCSL — Versilian Community Sample Library | `sfz/vcsl/` | CC0-1.0 | https://github.com/sgossner/VCSL | None (CC0) |
+| AKWF single-cycle wavetables | `wavetables/akwf/` | CC0-1.0 | https://github.com/KristofferKarlAxelEkstrand/AKWF-FREE, commit `8de90bf9` | None (CC0) |
+| VSCO 2 Community Edition, complete or single instruments | `sfz/vsco2/` | CC0-1.0 | https://github.com/sgossner/VSCO-2-CE, branch `SFZ`, commit `6dd651d5` | None (CC0) |
+| VCSL — Versilian Community Sample Library, complete or single instruments | `sfz/vcsl/` | CC0-1.0 | https://github.com/sgossner/VCSL, branch `sfz`, commit `dfcf4a49` | None (CC0) |
 | Salamander Grand Piano | `sfz/salamander/` | **CC-BY-3.0** | https://archive.org/details/SalamanderGrandPianoV3 | Required — see [`content/ATTRIBUTION-Salamander.txt`](content/ATTRIBUTION-Salamander.txt) |
-| FreePats selection (CC0 picks only) | `sfz/freepats/` | CC0-1.0 | _disabled (#367): no working CC0 source; FreePats GM is GPLv3_ | None (CC0) |
-| DX7 factory-style `.syx` banks | `fm/dx7-factory/` | **tolerated-unclear** | https://github.com/asb2m10/dexed (`assets/builtin_pgm.zip`) | See risk note below |
 
-## The DX7 factory-bank decision (tolerated, not cleared)
-
-The DX7 factory-style ROM voice banks are **tolerated, not legally cleared** —
-a deliberate maintainer decision taken while scoping this epic. Yamaha never
-released this voice data under an open license; it is bundled because it is the
-de-facto reference material for the FM importer (#177) and is distributed
-widely.
-
-The risk is **contained and reversible**:
-
-- The banks are isolated in `content/fm/dx7-factory/`
-  ([README](content/fm/dx7-factory/README.md)) — deleting that one folder
-  removes the risk entirely.
-- Nothing in the engine, the build, or the smoke test depends on them; all
-  treat the directory as optional.
-- They are never committed to the repo — only fetched on explicit opt-in.
-
-For an unambiguously CC0 FM bank, use `content/fm/original/yse_originals.syx`.
+For FM, the pack has the CC0 bank `content/fm/original/yse_originals.syx`.

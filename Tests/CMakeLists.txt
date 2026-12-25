@@ -865,6 +865,18 @@ set_tests_properties(yse_tests_monolithic_refused PROPERTIES
   LABELS tests
 )
 
+# The opt-in content-pack fetch (issue #1468), against a made-up library served
+# from file:// URLs. Needs neither the network nor yse_tests.
+if(NOT ANDROID)
+  add_test(
+    NAME    yse_content_pack_fetch
+    COMMAND "${CMAKE_COMMAND}"
+            "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/content_pack_fetch"
+            -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/test_content_pack_fetch.cmake"
+  )
+  set_tests_properties(yse_content_pack_fetch PROPERTIES LABELS tests)
+endif()
+
 # Engine init/close lifecycle (issue #132). Isolated in its own process because
 # System::close() tears down process-global state (thread pools, named bus) that
 # the rest of the suite assumes stays up. Uses initOffline(), so no audio
