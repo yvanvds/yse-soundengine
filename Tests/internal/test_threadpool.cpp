@@ -11,8 +11,10 @@
 #include <doctest/doctest.h>
 #include "internal/threadPool.h"
 #include "internal/thread.h"
+#include "support/pool_blocker.hpp"
 #include <atomic>
 #include <chrono>
+#include <functional>
 #include <new>
 #include <thread>
 #include <vector>
@@ -30,6 +32,49 @@ namespace {
       counter->fetch_add(1, std::memory_order_relaxed);
     }
   };
+
+  // Storage that outlives the jobs built in it (issue #1503), as the stack slot
+  // of a patcher's reclaim job does from one test to the next. After
+  // JoinAndReplace() a ring entry left behind by the destroyed job reaches the
+  // one built over it and runs it: `strayRuns`, in any build, sanitized or not.
+  struct ReusedSlot {
+    alignas(CountJob) unsigned char bytes[sizeof(CountJob)];
+    std::atomic<int> runs{0};
+    std::atomic<int> strayRuns{0};
+    CountJob* job;
+
+    ReusedSlot() : job(new (bytes) CountJob(&runs)) {}
+    ~ReusedSlot() {
+      if (job->isQueued()) job->activate(); // the start() below, by hand
+      job->~CountJob();
+    }
+    ReusedSlot(const ReusedSlot&) = delete;
+    ReusedSlot& operator=(const ReusedSlot&) = delete;
+
+    void JoinAndReplace() {
+      job->join();
+      job->~CountJob();
+      job = new (bytes) CountJob(&strayRuns);
+      job->start(); // no ring entry of its own
+    }
+  };
+
+  // Everything pushed onto the pool before this call has left the ring.
+  template <typename Push> void flushPool(Push push) {
+    std::atomic<int> ran{0};
+    CountJob last(&ran);
+    push(&last);
+    last.join();
+  }
+
+  bool waitUntil(const std::function<bool()>& done) {
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+    while (!done()) {
+      if (std::chrono::steady_clock::now() > deadline) return false;
+      std::this_thread::yield();
+    }
+    return true;
+  }
 } // namespace
 
 TEST_SUITE("internal") {
@@ -118,28 +163,26 @@ TEST_SUITE("internal") {
     RequeueJob job;
 
     job.start();
-    job.activate(); // first entry: run() re-queues
+    CHECK(job.activate() == true); // run() re-queues: the job goes back on the ring
     CHECK(job.runs == 1);
     CHECK(job.isQueued() == true); // the re-push survived the epilogue
 
-    job.activate(); // the re-pushed entry
+    CHECK(job.activate() == false); // the re-pushed entry
     CHECK(job.runs == 2);
     CHECK(job.isQueued() == false);
     job.join();
   }
 
   TEST_CASE("threadPool: two start()s before a pop still run the job once (issue #1190)") {
-    // The other half of the old isDone flag: a job pushed twice before a worker
-    // reaches it runs once for both entries; the second entry is a no-op.
+    // The other half of the old isDone flag: a job started twice before a worker
+    // reaches it runs once for both. Only the first start() asks for a ring
+    // entry, so none is left once the count is zero (issue #1503).
     std::atomic<int> counter{0};
     CountJob job(&counter);
 
-    job.start();
-    job.start();
-    job.activate();
-    CHECK(counter.load() == 1);
-    CHECK(job.isQueued() == false);
-    job.activate(); // the second ring entry
+    CHECK(job.start() == true);
+    CHECK(job.start() == false);
+    CHECK(job.activate() == false);
     CHECK(counter.load() == 1);
     CHECK(job.isQueued() == false);
   }
@@ -263,6 +306,150 @@ TEST_SUITE("internal") {
     CHECK(inner.isQueued() == false);
   }
 
+  TEST_CASE("threadPool: a job started twice has left the ring when join() returns (issue #1503)") {
+    // The run for the first entry covered both start()s, so join() returned and
+    // the owner destroyed the job while its second entry was still in the ring;
+    // the worker then read a freed job. Staged with the worker parked: the job,
+    // a gate behind it, and the job again. The gate keeps the worker away from
+    // a second entry until the slot holds another job.
+    ReusedSlot slot;
+    TestHelpers::PoolBlocker parked;
+    TestHelpers::PoolBlocker gate;
+    REQUIRE(parked.Park());
+    auto push = [](threadPoolJob* job) { YSE::INTERNAL::Global().addSlowJob(job); };
+    push(slot.job);
+    push(&gate);
+    push(slot.job);
+
+    parked.Unpark();
+    slot.JoinAndReplace();
+    CHECK(slot.runs.load() == 1);
+
+    gate.Unpark();
+    flushPool(push);
+    CHECK(slot.strayRuns.load() == 0);
+  }
+
+  TEST_CASE("threadPool: a worker's own join() leaves no entry of the job behind (issue #1503)") {
+    // The same through the help-running join of issue #1257, which took one
+    // entry off the ring, ran it for both start()s and returned.
+    struct OwnerJob : threadPoolJob {
+      ReusedSlot* slot = nullptr;
+      std::atomic<bool> entered{false};
+      std::atomic<bool> go{false};
+      void run() override {
+        entered.store(true);
+        while (!go.load())
+          std::this_thread::yield();
+        slot->JoinAndReplace();
+      }
+    };
+
+    ReusedSlot slot;
+    threadPool pool(1);
+    OwnerJob owner;
+    owner.slot = &slot;
+
+    pool.addJob(&owner);
+    const bool entered = waitUntil([&] { return owner.entered.load(); });
+    pool.addJob(slot.job);
+    pool.addJob(slot.job);
+    owner.go.store(true);
+    owner.join();
+    REQUIRE(entered);
+    CHECK(slot.runs.load() == 1);
+
+    flushPool([&](threadPoolJob* job) { pool.addJob(job); });
+    CHECK(slot.strayRuns.load() == 0);
+  }
+
+  TEST_CASE("threadPool: shutdown() does not release a job that is still running (issue #1503)") {
+    // The drain zeroed the count of every entry it popped, also when that job
+    // was inside run() on the worker, so join() returned under it. The start()
+    // made during the run is dropped with the rest of the ring.
+    struct ParkedJob : threadPoolJob {
+      std::atomic<int> entered{0};
+      std::atomic<bool> release{false};
+      void run() override {
+        entered.fetch_add(1);
+        while (!release.load())
+          std::this_thread::yield();
+      }
+    };
+
+    std::atomic<int> markerRuns{0};
+    ParkedJob job;
+    CountJob marker(&markerRuns);
+    threadPool pool(1);
+
+    pool.addJob(&job);
+    const bool entered = waitUntil([&] { return job.entered.load() == 1; });
+    pool.addJob(&job);
+    pool.addJob(&marker); // behind it, so its release means the ring is drained
+
+    std::thread closer([&] { pool.shutdown(); });
+    const bool drained = waitUntil([&] { return !marker.isQueued(); });
+    const bool heldByRun = job.isQueued();
+    job.release.store(true);
+    closer.join();
+    job.join();
+
+    CHECK(entered);
+    CHECK(drained);
+    CHECK(heldByRun);
+    CHECK(markerRuns.load() == 0);
+
+    pool.startup();
+    flushPool([&](threadPoolJob* next) { pool.addJob(next); });
+    CHECK(job.entered.load() == 1); // nothing was left for the next session
+  }
+
+  TEST_CASE("threadPool: start()s from several threads lose no request and overlap no run "
+            "(issue #1503)") {
+    // Producers keep hitting the moment a run ends, where a start() either
+    // leaves its run to the worker or pushes the job itself. Each asks after
+    // raising `asked`, so once the job is joined a run must have seen the last
+    // value. Two workers, so a second entry would show as an overlap.
+    struct SeenJob : threadPoolJob {
+      std::atomic<int> asked{0};
+      std::atomic<int> seen{0};
+      std::atomic<bool> inside{false};
+      std::atomic<bool> overlapped{false};
+      void run() override {
+        if (inside.exchange(true)) overlapped.store(true);
+        seen.store(asked.load());
+        inside.store(false);
+      }
+    };
+
+    constexpr int ROUNDS = 100;
+    constexpr int PRODUCERS = 3;
+    constexpr int REQUESTS = 50;
+    threadPool pool(2);
+    int lost = 0;
+    int overlaps = 0;
+    for (int round = 0; round < ROUNDS; ++round) {
+      SeenJob job;
+      std::vector<std::thread> producers;
+      producers.reserve(PRODUCERS);
+      for (int p = 0; p < PRODUCERS; ++p) {
+        producers.emplace_back([&] {
+          for (int i = 0; i < REQUESTS; ++i) {
+            job.asked.fetch_add(1);
+            pool.addJob(&job);
+          }
+        });
+      }
+      for (auto& t : producers)
+        t.join();
+      job.join();
+      if (job.seen.load() != PRODUCERS * REQUESTS) ++lost;
+      if (job.overlapped.load()) ++overlaps;
+    }
+    CHECK(lost == 0);
+    CHECK(overlaps == 0);
+  }
+
   TEST_CASE("thread: setPriority reports whether the request took effect (issue #284)") {
     // setPriority used to swallow denial silently; the render scheduler's
     // startup() logs the degraded mode, which needs an observable result.
@@ -322,6 +509,17 @@ TEST_SUITE("internal") {
     CHECK(zero.workerCount() == 1);
     threadPool three(3);
     CHECK(three.workerCount() == 3);
+  }
+
+  TEST_CASE("PoolBlocker: destroying it while parked lets the worker go (#1483)") {
+    // What a failed REQUIRE inside a parked window does. Without the release in
+    // ~PoolBlocker this hangs until the ctest timeout.
+    {
+      TestHelpers::PoolBlocker abandoned;
+      REQUIRE(abandoned.Park());
+    }
+    TestHelpers::PoolBlocker next;
+    CHECK(next.Park()); // the worker is free again
   }
 
 } // TEST_SUITE

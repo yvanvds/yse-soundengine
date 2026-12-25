@@ -33,6 +33,7 @@
 #include "patcher/sampling/dWaveform.h"
 #include "support/alloc_probe.hpp"
 #include "support/audio_helpers.hpp"
+#include "support/temp_root.hpp"
 #include "sinks.hpp"
 
 using TestHelpers::OrderSink;
@@ -548,8 +549,7 @@ TEST_SUITE("patcher") {
     // replacebuffercontents reads a file into the buffer and shows it whole.
     auto source = YSE::DSP::sampleBuffer::create(1, 300, 1000.f);
     source->fill(0.25f);
-    const std::filesystem::path path =
-        std::filesystem::temp_directory_path() / "wf_replace_1151.wav";
+    const std::filesystem::path path = TestHelpers::tempRoot() / "wf_replace_1151.wav";
     REQUIRE(source->write(path.string().c_str()));
     r.Number(50.f, 1);
     r.Send("replacebuffercontents " + path.string());

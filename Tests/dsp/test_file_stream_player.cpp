@@ -30,6 +30,8 @@
 #include "internal/threadPool.h"
 #include "support/alloc_probe.hpp"
 #include "support/audio_helpers.hpp"
+#include "support/pool_blocker.hpp"
+#include "support/temp_root.hpp"
 
 using TestHelpers::ScopedSampleRate;
 using YSE::STANDARD_BUFFERSIZE;
@@ -45,7 +47,7 @@ namespace {
 
   struct TempFolder {
     fs::path path;
-    explicit TempFolder(const char* name) : path(fs::temp_directory_path() / name) {
+    explicit TempFolder(const char* name) : path(TestHelpers::tempRoot() / name) {
       std::error_code ec;
       fs::remove_all(path, ec);
       fs::create_directories(path);
@@ -567,19 +569,27 @@ TEST_SUITE("dsp") {
       CHECK(o[k] == doctest::Approx(Ramp(at + k) * out.next() + Ramp(3000 + k) * in.next()));
 
     // The cue that plays, again: from its start, once the disk has read it.
-    p.play(2);
-    std::vector<float> again;
-    for (int b = 0; b < 6; ++b) {
+    // The slow pool is held over the first block. Left free, the read can land
+    // in it, and the start is then mixed with the first cue's fade (issue
+    // #1484).
+    {
+      TestHelpers::PoolBlocker blocker;
+      REQUIRE(blocker.Park());
+      p.play(2);
       p();
-      Drain();
       CHECK(p.cue() == 2);
-      const std::vector<float> o2 = Block(p);
-      // The old cue's fade, then silence until the stream has read its start.
-      if (b > 0 && again.empty() && o2[1] == 0.f) continue;
-      if (b > 0) again.insert(again.end(), o2.begin(), o2.end());
+      // Only the rest of the first cue's fade.
+      const std::vector<float> held = Block(p);
+      for (UInt k = 0; k < N; ++k)
+        CHECK(held[k] == doctest::Approx(Ramp(at + N + k) * out.next()));
     }
-    REQUIRE(again.size() > 2);
-    CHECK(again[1] == doctest::Approx(Ramp(3001) * 0.005f));
+    Drain();
+    p();
+    CHECK(p.cue() == 2);
+    const std::vector<float> again = Block(p);
+    Fade restart(true);
+    for (UInt k = 0; k < N; ++k)
+      CHECK(again[k] == doctest::Approx(Ramp(3000 + k) * restart.next()));
   }
 
   TEST_CASE("fileStreamPlayer: seek plays the open file from a start to an end; 1 plays it "

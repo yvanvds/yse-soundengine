@@ -156,7 +156,8 @@ namespace YSE {
       /** @brief Apply aftertouch pressure, normalised to [0, 1].
        *
        *  ``noteNumber == -1`` is channel-wide (every voice on the channel);
-       *  otherwise only the voice(s) sounding that note receive it. */
+       *  otherwise only the voice(s) sounding that note receive it. A new note
+       *  starts at the channel's last channel-wide value, 0 by default. */
       interfaceObject& aftertouch(int channel, int noteNumber, float value);
 
       /** @brief Sustain pedal (CC 64). Down defers NOTE_OFF releases on the

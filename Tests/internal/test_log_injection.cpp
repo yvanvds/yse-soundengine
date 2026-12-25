@@ -27,6 +27,7 @@
 #include "log.hpp"
 #include "patcher/io/fileBacklog.h"
 #include "support/alloc_probe.hpp"
+#include "support/temp_root.hpp"
 
 #include <cstddef>
 #include <filesystem>
@@ -184,7 +185,7 @@ TEST_SUITE("logsafety") {
 
   TEST_CASE("the log file gets exactly one line for text carrying line breaks (#1316)") {
     ScopedLevel level;
-    const auto file = std::filesystem::temp_directory_path() / "yse_log_injection_1316.txt";
+    const auto file = TestHelpers::tempRoot() / "yse_log_injection_1316.txt";
     ScopedLogfile logfile(file);
 
     YSE::Log().sendMessage(kForged.c_str());
@@ -375,7 +376,7 @@ TEST_SUITE("logsafety") {
       CHECK(handler.messages.front() == kAppPrefix + escaped);
     }
 
-    const auto file = std::filesystem::temp_directory_path() / "yse_log_injection_1325.txt";
+    const auto file = TestHelpers::tempRoot() / "yse_log_injection_1325.txt";
     ScopedLogfile logfile(file);
     YSE::Log().sendMessage(forged.c_str());
     YSE::Log().sendMessage("1325 trailer");

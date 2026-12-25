@@ -29,6 +29,7 @@
 
 #include "../../YseEngine/yse.hpp"
 #include "null_device.hpp"
+#include "temp_root.hpp"
 #include "android_asset_bridge.hpp"
 
 namespace {
@@ -129,6 +130,7 @@ extern "C" void android_main(struct android_app* app) {
   if (TestHelpers::engineInitialized()) {
     YSE::System().close();
   }
+  TestHelpers::removeTempRoot();
 
   __android_log_print(ANDROID_LOG_INFO, kLogTag, "android_main: doctest exit code %d", res);
 

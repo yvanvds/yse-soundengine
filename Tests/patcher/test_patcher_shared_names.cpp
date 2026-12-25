@@ -238,17 +238,17 @@ TEST_SUITE("patcher") {
     YSE::pHandle* handle = closing.CreateObject(YSE::OBJ::D_BUFFER, "names_1459_write");
     Object<dBuffer>(closing, handle)->Buffer()->setSize(1000);
     {
+      patcherImplementation next(1, nullptr); // before the blocker: see pool_blocker.hpp
       TestHelpers::PoolBlocker blocker;
-      REQUIRE(blocker.Hold());
+      REQUIRE(blocker.Park());
       Message(closing, handle, "write " + path);
       REQUIRE(closing.FileIO()->InFlightCount() == 1);
       closing.ReleaseSharedNames();
 
-      patcherImplementation next(1, nullptr);
       std::shared_ptr<sampleBuffer> fresh = Buffer(next, "names_1459_write");
       CHECK(fresh->frames() == 0);
       fresh->setSize(7);
-      blocker.Release();
+      blocker.Unpark();
       closing.FileIO()->WaitIdle();
     }
     auto written = sampleBuffer::create();

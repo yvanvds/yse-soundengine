@@ -44,6 +44,7 @@
 #include "support/guarded_bytes.hpp"
 #include "support/pool_blocker.hpp"
 #include "support/scoped_cwd.hpp"
+#include "support/temp_root.hpp"
 #include "support/timer_pacing.hpp"
 #include "support/work_file.hpp"
 
@@ -1107,7 +1108,7 @@ TEST_SUITE("capilowcov") {
     SUBCASE("a write in flight") {
       {
         TestHelpers::PoolBlocker blocker;
-        REQUIRE(blocker.Hold());
+        REQUIRE(blocker.Park());
         yse_phandle_set_list(drums, 0, ("write " + path).c_str());
         REQUIRE(yse_patcher_file_requests_in_flight(old) == 1u);
         yse_patcher_release_shared_names(old);
@@ -1116,7 +1117,7 @@ TEST_SUITE("capilowcov") {
         CHECK(frames == 0u);
         CHECK(yse_patcher_file_requests_in_flight(old) == 1u);
         // First: destroying a patcher waits for its jobs on the held pool.
-        blocker.Release();
+        blocker.Unpark();
         yse_patcher_destroy(next);
       }
       for (int i = 0; i < 500 && yse_patcher_file_requests_in_flight(old) != 0u; ++i)
@@ -1939,7 +1940,7 @@ TEST_SUITE("capilowcov") {
     // number made from it reach the host.
     REQUIRE(capilowcov::ensureOffline());
     namespace fs = std::filesystem;
-    const fs::path folder = fs::temp_directory_path() / "yse_capi_render_send_1353";
+    const fs::path folder = TestHelpers::tempRoot() / "yse_capi_render_send_1353";
     std::error_code ec;
     fs::remove_all(folder, ec);
     fs::create_directories(folder);
@@ -3430,7 +3431,7 @@ TEST_SUITE("capilowcov") {
     // the callback — or refusing, or not answering in time.
     REQUIRE(capilowcov::ensureOffline());
     namespace fs = std::filesystem;
-    const fs::path folder = fs::temp_directory_path() / "yse_capi_resolver_1255";
+    const fs::path folder = TestHelpers::tempRoot() / "yse_capi_resolver_1255";
     std::error_code ec;
     fs::remove_all(folder, ec);
     fs::create_directories(folder);
@@ -3586,7 +3587,7 @@ TEST_SUITE("capilowcov") {
     // the count reads 0 and only then destroys the patcher, so the write lands.
     REQUIRE(capilowcov::ensureOffline());
     namespace fs = std::filesystem;
-    const fs::path stored = fs::temp_directory_path() / "yse_capi_in_flight_1371.txt";
+    const fs::path stored = TestHelpers::tempRoot() / "yse_capi_in_flight_1371.txt";
     std::error_code ec;
     fs::remove(stored, ec);
 
@@ -3633,7 +3634,7 @@ TEST_SUITE("capilowcov") {
     REQUIRE(capilowcov::ensureOffline());
     namespace fs = std::filesystem;
     const TestHelpers::ScopedWorkingDirectory cwd("yse_capi_orphan_1378");
-    const fs::path store = fs::temp_directory_path() / "yse_capi_orphan_1378_store";
+    const fs::path store = TestHelpers::tempRoot() / "yse_capi_orphan_1378_store";
     std::error_code ec;
     fs::remove_all(store, ec);
     fs::create_directories(store);
@@ -3673,11 +3674,11 @@ TEST_SUITE("capilowcov") {
       // The write's job waits behind the pool's one worker until the resolver
       // is gone: the window between the request and its job.
       TestHelpers::PoolBlocker blocker;
-      REQUIRE(blocker.Hold());
+      REQUIRE(blocker.Park());
       REQUIRE(yse_patcher_parse_json(p, json.c_str()) == YSE_OK);
       CHECK(yse_patcher_file_requests_in_flight(p) == 1u);
       REQUIRE(yse_patcher_set_path_resolver(p, nullptr, nullptr, 0) == YSE_OK);
-      blocker.Release();
+      blocker.Unpark();
     }
     yse_patcher_destroy(p);
 

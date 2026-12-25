@@ -719,6 +719,36 @@ TEST_SUITE("dsp") {
     CHECK(blocksToStop(v, intent) < 5);
   }
 
+  TEST_CASE("samplerVoice: a one-shot region without PCM is finished at once (#1487)") {
+    auto inst = std::make_shared<samplerInstrument>();
+    residentSample none; // as left by a decode that failed
+    SUBCASE("sample=*silence") {
+      none.silence = none.loaded = true;
+    }
+    SUBCASE("the sample failed to decode") {}
+    inst->samples.push_back(none);
+    inst->model.regions.push_back(baseRegion(0));
+    inst->model.regions[0].loopMode = DSP::SFZ_ONE_SHOT;
+    inst->model.valid = true;
+    samplerVoice v;
+    v.setInstrument(inst);
+
+    // Alone: the voice is free, though the key is held.
+    CHECK(startHeld(v, 0) == YSE::SS_STOPPED);
+    CHECK(v.samples[0].isSilent());
+    CHECK(v.activeLayers() == 0);
+
+    // Next to a layer that sounds: that one still plays to its end.
+    inst->model.regions.push_back(baseRegion(addConst(*inst, 0.5f, 1000)));
+    inst->model.regions[1].loopMode = DSP::SFZ_ONE_SHOT;
+    SOUND_STATUS intent = startHeld(v, 0);
+    CHECK(intent == YSE::SS_PLAYING);
+    CHECK(v.activeLayers() == 1);
+    CHECK(v.layerRegion(0) == 1);
+    CHECK(lastSample(v) == doctest::Approx(0.5f));
+    CHECK(blocksToStop(v, intent) <= 1000 / static_cast<int>(YSE::STANDARD_BUFFERSIZE) + 1);
+  }
+
   TEST_CASE("samplerVoice: a choke stops the note but not a release sample; a release region "
             "can choke its own note") {
     auto inst = withRelease(DSP::SFZ_TRIGGER_RELEASE);
@@ -1093,6 +1123,39 @@ TEST_SUITE("dsp") {
       }
       CHECK(iOpen == YSE::SS_STOPPED);
       if (mode == DSP::SFZ_OFF_FAST) CHECK(blocks < 8); // ~5 ms declick
+    }
+  }
+
+  TEST_CASE("samplerVoice: a note chokes other notes of its group, not itself (#1486)") {
+    for (int mode : {DSP::SFZ_OFF_FAST, DSP::SFZ_OFF_NORMAL}) {
+      CAPTURE(mode);
+      auto inst = std::make_shared<samplerInstrument>();
+      const int s = addConst(*inst, 0.25f, 200000);
+      // Two layers that choke each other's group, and the second its own too.
+      DSP::sfzRegion r = baseRegion(s);
+      r.offMode = mode;
+      r.chokeGroup = 1;
+      r.offBy = 2;
+      inst->model.regions.push_back(r);
+      r.chokeGroup = r.offBy = 2;
+      inst->model.regions.push_back(r);
+      inst->model.valid = true;
+
+      samplerVoice first, second;
+      first.setInstrument(inst);
+      second.setInstrument(inst);
+      SOUND_STATUS iFirst = startHeld(first, 10);
+      CHECK(iFirst == YSE::SS_PLAYING);
+      CHECK(first.activeLayers() == 2);
+      CHECK(lastSample(first) == doctest::Approx(0.5f));
+
+      // The next note chokes it, and sounds on itself.
+      SOUND_STATUS iSecond = startHeld(second, 10);
+      for (int i = 0; i < 10; ++i)
+        first.process(iFirst);
+      CHECK(iFirst == YSE::SS_STOPPED);
+      CHECK(iSecond == YSE::SS_PLAYING);
+      CHECK(lastSample(second) == doctest::Approx(0.5f));
     }
   }
 

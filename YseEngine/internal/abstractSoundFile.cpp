@@ -546,16 +546,20 @@ YSE::INTERNAL::abstractSoundFile::streamSwap(abstractSoundFile* file, Flt& pos, 
     file->_frontTerminal = false;
   }
 
-  // Drop a back buffer prefetched before a stop (its stream position is stale)
-  // so it is refilled from the current position instead of played on restart.
-  if (file->_backReady.load(std::memory_order_acquire) &&
-      file->_backGen.load(std::memory_order_relaxed) !=
-          file->_fillGen.load(std::memory_order_relaxed)) {
-    file->_backReady.store(false, std::memory_order_relaxed);
-  }
-
+  // One load of _backReady decides (issue #1484). A second one can see a fill
+  // that landed after the first, and must not skip the generation check: that
+  // fill may have begun before a stop or seek, and would play its stale audio.
   if (!file->_backReady.load(std::memory_order_acquire)) {
     file->requestRefill(loop); // prefetch not ready yet — caller emits silence
+    return SWAP_UNDERRUN;
+  }
+
+  // Drop a back buffer prefetched before a stop (its stream position is stale)
+  // so it is refilled from the current position instead of played on restart.
+  if (file->_backGen.load(std::memory_order_relaxed) !=
+      file->_fillGen.load(std::memory_order_relaxed)) {
+    file->_backReady.store(false, std::memory_order_relaxed);
+    file->requestRefill(loop);
     return SWAP_UNDERRUN;
   }
 

@@ -35,6 +35,7 @@
 #include "patcher/sampling/dPlaylist.h"
 #include "support/alloc_probe.hpp"
 #include "support/audio_helpers.hpp"
+#include "support/temp_root.hpp"
 #include "sinks.hpp"
 
 using TestHelpers::ScopedSampleRate;
@@ -50,7 +51,7 @@ namespace {
 
   struct TempFolder {
     fs::path path;
-    explicit TempFolder(const char* name) : path(fs::temp_directory_path() / name) {
+    explicit TempFolder(const char* name) : path(TestHelpers::tempRoot() / name) {
       std::error_code ec;
       fs::remove_all(path, ec);
       fs::create_directories(path);

@@ -25,6 +25,7 @@
 
 #include "yse.hpp"
 #include "yse_c/yse_log.h"
+#include "support/temp_root.hpp"
 
 namespace {
 
@@ -37,7 +38,7 @@ namespace {
   class ScopedWorkingDir {
   public:
     explicit ScopedWorkingDir(const char* name)
-      : previous(fs::current_path()), dir(fs::temp_directory_path() / name) {
+      : previous(fs::current_path()), dir(TestHelpers::tempRoot() / name) {
       YSE::System().close();
       std::error_code ignored;
       fs::remove_all(dir, ignored);

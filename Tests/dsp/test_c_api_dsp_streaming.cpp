@@ -55,6 +55,7 @@
 
 #include "support/alloc_probe.hpp"
 #include "support/audio_helpers.hpp"
+#include "support/temp_root.hpp"
 
 #include "yse_c/yse_dsp_filters.h"
 #include "yse_c/yse_dsp_processor.h"
@@ -82,7 +83,7 @@ namespace {
 
   struct TempFolder {
     fs::path path;
-    explicit TempFolder(const char* name) : path(fs::temp_directory_path() / name) {
+    explicit TempFolder(const char* name) : path(TestHelpers::tempRoot() / name) {
       std::error_code ec;
       fs::remove_all(path, ec);
       fs::create_directories(path);

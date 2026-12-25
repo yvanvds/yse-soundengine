@@ -10,6 +10,7 @@ set(YSE_TEST_SOURCES
   support/test_alloc_probe.cpp
   support/test_tsan_runtime.cpp
   support/test_timeout_report.cpp
+  support/test_temp_root.cpp
   support/thread_names.cpp
   dsp/test_buffer.cpp
   dsp/test_file_buffer.cpp
@@ -1478,6 +1479,19 @@ if(NOT ANDROID)
     set_tests_properties(yse_midi_on_jack PROPERTIES
       LABELS midi SKIP_RETURN_CODE 77 TIMEOUT 120)
   endif()
+
+  # Scratch files stay in a folder of the test process's own, and that folder is
+  # gone after the run (#1505, support/temp_root_check.cmake).
+  add_test(
+    NAME    yse_tests_temp_root
+    COMMAND "${CMAKE_COMMAND}"
+            "-DTESTS_SOURCE_DIR=${CMAKE_CURRENT_SOURCE_DIR}"
+            "-DYSE_TESTS=$<TARGET_FILE:yse_tests>"
+            "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/temp_root"
+            -P "${CMAKE_CURRENT_SOURCE_DIR}/support/temp_root_check.cmake"
+    WORKING_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
+  )
+  set_tests_properties(yse_tests_temp_root PROPERTIES LABELS tests TIMEOUT 90)
 
   # Checks the block below end to end: it times a case out under
   # yse_unit_tests' signal settings and needs the log to name it, and it fails

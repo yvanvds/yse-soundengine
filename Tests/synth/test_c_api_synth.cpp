@@ -11,6 +11,7 @@
 
 #include <doctest/doctest.h>
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cmath>
@@ -18,6 +19,7 @@
 #include <thread>
 
 #include "support/timer_pacing.hpp"
+#include "yse_c/yse_channel.h"
 #include "yse_c/yse_music.h"
 #include "yse_c/yse_synth.h"
 #include "yse_c/yse_sound.h"
@@ -247,6 +249,55 @@ TEST_SUITE("synthcapi") {
     yse_sound_destroy(snd); // sound must go before the synth it renders
     yse_synth_destroy(syn);
     drainFor(sys, 300); // let the delete jobs free the impls before close
+    yse_system_close(sys);
+  }
+
+  // ─── short notes: heard, and never stuck (#1488) ──────────────────────────
+
+  TEST_CASE("c-api synth: a quick note-off is neither lost nor drops its note (#1488)") {
+    YseSystem* sys = yse_system_get();
+    REQUIRE(sys != nullptr);
+    yse_system_close(sys);
+    if (yse_system_init_offline(sys) != YSE_OK) return; // unavailable → skip
+
+    YseSynth* syn = yse_synth_create();
+    REQUIRE(yse_synth_add_voices_sine(syn, 1, 0, 0, 127, 0.001f, 0.001f, 1.0f, 0.05f) == YSE_OK);
+    YseSound* snd = yse_sound_create();
+    REQUIRE(yse_synth_attach_to_sound(syn, snd, nullptr, 0.8f) == YSE_OK);
+    yse_sound_play(snd);
+    REQUIRE(drainUntilVoices(sys, syn, 1));
+    drainFor(sys, 50);
+
+    // The loudest block of the next `blocks`.
+    auto peak = [&](int blocks) {
+      float most = 0.f;
+      for (int i = 0; i < blocks; ++i) {
+        render(sys, 1);
+        most = std::max(most, yse_channel_get_peak_linear_post(yse_channel_master()));
+      }
+      return most;
+    };
+    REQUIRE(peak(4) == 0.f);
+
+    // Both messages are read in one block.
+    yse_synth_note_on(syn, 1, 60, 1.0f);
+    yse_synth_note_off(syn, 1, 60, 0.0f);
+    CHECK(peak(20) > 0.001f);
+    render(sys, 200);
+    CHECK(peak(4) < 1e-5f);
+
+    // The second note steals the only voice, and ends while that fades.
+    yse_synth_note_on(syn, 1, 60, 1.0f);
+    render(sys, 20);
+    yse_synth_note_on(syn, 1, 72, 1.0f);
+    yse_synth_note_off(syn, 1, 72, 0.0f);
+    yse_synth_note_off(syn, 1, 60, 0.0f);
+    render(sys, 200);
+    CHECK(peak(20) < 1e-5f);
+
+    yse_sound_destroy(snd);
+    yse_synth_destroy(syn);
+    drainFor(sys, 300);
     yse_system_close(sys);
   }
 

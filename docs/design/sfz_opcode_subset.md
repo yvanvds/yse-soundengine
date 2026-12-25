@@ -380,6 +380,10 @@ voice holding a layer with `off_by = N` — via the steal fade
 scan is field compares only. This is a small, bounded extension of the
 allocator's existing steal pass, not a new lifecycle.
 
+A NOTE_ON chokes the notes that already sound, not the layers it starts
+itself. So `group=N off_by=N` makes an instrument monophonic, or a cymbal that
+its next hit chokes (#1486).
+
 > **Implementation note (#174).** The round-robin counters and the choke
 > coordination live in a shared, audio-thread-only state block owned by the
 > `samplerVoice` prototype and carried across `clone()` by shared pointer
@@ -637,7 +641,7 @@ in frames; `loop_end` is inclusive (SFZ convention).
 | `loop_mode` | Behaviour |
 |---|---|
 | `no_loop` | Play once from `offset` to `end` (or file end), then the amp EG release governs the tail. Default when the file has **no** loop markers. |
-| `one_shot` | Play once start→end **ignoring note-off** — the note plays to completion regardless of key release, then settles `SS_STOPPED`. Used for drums/percussion. Note-off does *not* trigger the EG release. |
+| `one_shot` | Play once start→end **ignoring note-off** — the note plays to completion regardless of key release, then settles `SS_STOPPED`. Used for drums/percussion. Note-off does *not* trigger the EG release. A region without PCM (`*silence`, a sample that failed to load) is finished at once. |
 | `loop_continuous` | Loop `[loop_start, loop_end]` indefinitely while the note is held *and* through the release tail, until the amp EG finishes. Default when the file **has** loop markers. |
 | `loop_sustain` | Loop `[loop_start, loop_end]` only while the note is held (EG in sustain); once note-off enters the EG release phase, play through `loop_end` to the sample end (do not loop during release). |
 

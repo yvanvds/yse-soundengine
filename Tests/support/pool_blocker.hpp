@@ -1,11 +1,14 @@
-// Holds the background pool's one worker until released (issue #1371), so a
-// file request armed behind it stays ARMED, its job queued and not yet run,
-// for as long as a test needs. Shared by the fileScheduler suite and the C
-// API patcher suite (issue #1378).
+// Parks the background pool's one worker, for tests that have to state what has
+// *not* happened yet: while a PoolBlocker is inside run(), nothing else the pool
+// has been handed can have started. No bet on how fast a parse or a file request
+// is. The only definition of the struct: yse_tests links every test into one
+// program, so a second one under this name breaks the one-definition rule (#1483).
 //
-// Hold() starts the blocker and reports whether the worker ever got to it.
-// Release() lets the worker go and waits for the blocker to finish; whatever
-// was queued behind it runs after that.
+// While the worker is parked, do not destroy anything that joins a job on this
+// pool: it would wait for a worker that is waiting for the test. A patcher is
+// the usual trap, because ~patcherImplementation joins its reclaim job. Declare
+// it before the blocker, or Unpark() first; a failed REQUIRE destroys the locals
+// in reverse order too.
 
 #ifndef YSE_TESTS_SUPPORT_POOL_BLOCKER_HPP
 #define YSE_TESTS_SUPPORT_POOL_BLOCKER_HPP
@@ -22,17 +25,30 @@ namespace TestHelpers {
   struct PoolBlocker : YSE::INTERNAL::threadPoolJob {
     std::atomic<bool> running{false};
     std::atomic<bool> release{false};
+
+    // Lets the worker go on the way out as well, so a REQUIRE firing inside the
+    // parked window reports its failure instead of hanging. Joins here, not only
+    // in ~threadPoolJob, because by then run() is no longer this one.
+    ~PoolBlocker() override {
+      Unpark();
+    }
+
     void run() override {
       running.store(true, std::memory_order_release);
       while (!release.load(std::memory_order_acquire))
         std::this_thread::yield();
     }
-    bool Hold() {
+
+    // Queue it and wait until the worker is really inside run(): queued is not
+    // parked. False if it never got there, so the caller REQUIREs it.
+    bool Park() {
       YSE::INTERNAL::Global().addSlowJob(this);
-      pacedUntil(5000, [&] { return running.load(std::memory_order_acquire); });
-      return running.load(std::memory_order_acquire);
+      return pacedUntil(5000, [this] { return running.load(std::memory_order_acquire); });
     }
-    void Release() {
+
+    // Let the worker go and wait for it to leave run(), so whatever queued
+    // behind it can start.
+    void Unpark() {
       release.store(true, std::memory_order_release);
       join();
     }
