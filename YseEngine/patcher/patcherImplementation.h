@@ -383,6 +383,9 @@ namespace YSE {
       // object a structural SetParams has just swapped out stays allocated
       // under them (issue #968).
       //
+      // The last pin to go also has a patcher nobody owns any more deleted
+      // (issue #1513, see ReleaseFromSound).
+      //
       // Lock-free — an atomic add, and two more on the way out (ReleasePin) —
       // and it never waits. The
       // audio thread never pins while rendering its own patcher and is never
@@ -469,8 +472,17 @@ namespace YSE {
       bool ReleaseFromHost();
       // The sound's implementation lets go, the last thing it does with the
       // graph. True when the host has already let go, and the caller deletes
-      // it; false when the host still owns it. Slow pool.
+      // it. False when the host still owns it, or when a send is still inside it
+      // (a control-side pin is held). In that case it is torn down here, so that
+      // no new send can start, and the last pin to go has the pool delete it
+      // (issue #1513). Slow pool, which must not wait for a send: a host
+      // callback that send has reached can itself be waiting for the pool.
       bool ReleaseFromSound();
+
+      // Deletes the patchers whose last pin went after ReleaseFromSound. A job on
+      // the background pool, and system::close(), for what a pool shut down
+      // meanwhile did not get to.
+      static void DeleteUnpinned();
 
       // The other renderer (issue #1409): a DSP::patcherInsert built on this
       // patcher counts from its construction to its destruction, whether it
@@ -1062,8 +1074,16 @@ namespace YSE {
       // one left something behind. Any thread; wait-free.
       void WakeReclaim();
       // Drop one control-side pin, and wake the reclaimer if it was the last.
-      // Any thread; lock-free.
+      // The last one out of a patcher ReleaseFromSound left to it queues that
+      // patcher for DeleteUnpinned. Any thread; lock-free.
       void ReleasePin();
+      // The first half of the destructor, which ReleaseFromSound runs early: off
+      // the engine's lists, no more background passes, the patch emptied and off
+      // the buses. False when emptying it threw; the destructor then tries again.
+      bool BeginTeardown();
+      // Any thread, lock-free: this patcher goes to the pool. It may be deleted
+      // before this returns.
+      void QueueDelete();
       // Unconditionally free everything retired plus the active graph. Called
       // from the destructor, where the audio thread is already stopped.
       void FreeAllRetired();
@@ -1249,14 +1269,25 @@ namespace YSE {
       // Set once at teardown to stop scheduling reclaim passes so the
       // destructor's joins terminate. Read on any thread.
       std::atomic<bool> shuttingDown_{false};
+      // BeginTeardown has run. Only the thread that is to delete the patcher
+      // reads or writes it.
+      bool tornDown_ = false;
       // The low half counts held objectPins (issue #961) and control-thread
       // graphReadScopes (issue #963). Non-zero there keeps ReclaimElapsed from
       // freeing anything retired; read on the background pool. The high half
       // counts threads still inside ReleasePin, which touch the patcher after
-      // their pin is gone: the destructor waits for both halves.
+      // their pin is gone: the destructor waits for both halves. The top bit is
+      // ReleaseFromSound's mark that nobody owns the patcher any more (issue
+      // #1513). The ReleasePin that leaves only the mark takes it off in the same
+      // step and queues the delete, so that happens once.
       static constexpr std::uint64_t kPinMask = 0xffffffffu;
       static constexpr std::uint64_t kPinLeaving = kPinMask + 1;
+      static constexpr std::uint64_t kPinLastDeletes = std::uint64_t{1} << 63;
       std::atomic<std::uint64_t> objectPins_{0};
+      // The patchers waiting for DeleteUnpinned, linked through nextUnpinned_ so
+      // that joining allocates nothing.
+      static std::atomic<patcherImplementation*> unpinnedHead_;
+      patcherImplementation* nextUnpinned_ = nullptr;
       // See BusHold(). acquire() is an objectPin's constructor, release() its
       // destructor: neither waits.
       struct busHold final : INTERNAL::BusDeliveryHold {

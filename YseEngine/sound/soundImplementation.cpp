@@ -160,7 +160,8 @@ YSE::SOUND::implementationObject::~implementationObject() {
 
   // patcher is set only by a create() whose Mount() succeeded. One exchange
   // decides who deletes the graph (issue #1359): here when the host's patcher
-  // is already gone, else the host when it destroys the patcher.
+  // is already gone, else the host when it destroys the patcher. While a send is
+  // still inside the graph it is neither, but the last pin (issue #1513).
   if (patcher != nullptr && patcher->ReleaseFromSound()) delete patcher;
 }
 

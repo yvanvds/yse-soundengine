@@ -41,6 +41,8 @@ using namespace YSE::PATCHER;
 // so the audio thread can walk the list from the first callback on.
 std::atomic<bool> patcherImplementation::insertListBusy_{false};
 patcherImplementation* patcherImplementation::insertListHead_ = nullptr;
+// Patchers whose last pin has gone and nobody owns (issue #1513).
+std::atomic<patcherImplementation*> patcherImplementation::unpinnedHead_{nullptr};
 
 namespace {
   // Process-wide counter feeding the auto-generated "patcher_<N>" default
@@ -262,7 +264,46 @@ void patcherImplementation::ReleasePin() {
   // while this thread still has the patcher to touch.
   const std::uint64_t before = objectPins_.fetch_add(kPinLeaving - 1, std::memory_order_seq_cst);
   if ((before & kPinMask) == 1) WakeReclaim();
-  objectPins_.fetch_sub(kPinLeaving, std::memory_order_release);
+  // Then out. Nothing here may touch the patcher after that, unless this was the
+  // last pin of one nobody owns: taking the mark off in the same step makes this
+  // thread, and no other, the one that has it deleted (issue #1513). Acquire:
+  // the delete comes after every use made under the other pins.
+  std::uint64_t pins = objectPins_.load(std::memory_order_relaxed);
+  bool last = false;
+  do {
+    last = pins == (kPinLastDeletes | kPinLeaving);
+  } while (!objectPins_.compare_exchange_weak(
+      pins, last ? 0 : pins - kPinLeaving, std::memory_order_acq_rel, std::memory_order_relaxed));
+  if (last) QueueDelete();
+}
+
+void patcherImplementation::QueueDelete() {
+  patcherImplementation* head = unpinnedHead_.load(std::memory_order_relaxed);
+  do {
+    nextUnpinned_ = head;
+  } while (!unpinnedHead_.compare_exchange_weak(head, this, std::memory_order_release,
+                                                std::memory_order_relaxed));
+  // From here on a job queued for another patcher may have deleted this one. Not
+  // a job of the patcher's own: it would have to outlive its run() to be
+  // released, and run() deletes the patcher.
+  struct deleteJob : INTERNAL::threadPoolJob {
+    void run() override {
+      DeleteUnpinned();
+    }
+  };
+  // Global() first, so that its pool outlives the job at exit.
+  INTERNAL::global& global = INTERNAL::Global();
+  static deleteJob job;
+  global.addSlowJob(&job);
+}
+
+void patcherImplementation::DeleteUnpinned() {
+  patcherImplementation* patcher = unpinnedHead_.exchange(nullptr, std::memory_order_acquire);
+  while (patcher != nullptr) {
+    patcherImplementation* next = patcher->nextUnpinned_;
+    delete patcher;
+    patcher = next;
+  }
 }
 
 patcherImplementation::patcherImplementation(int mainOutputs, YSE::patcher* head)
@@ -339,7 +380,7 @@ void patcherImplementation::JoinInsertList() {
 }
 
 void patcherImplementation::LeaveInsertList() {
-  // Control thread, under mtx, or the destructor. Once the flag is ours no
+  // Control thread, under mtx, or BeginTeardown. Once the flag is ours no
   // walk is inside the list, and none can reach this patcher after the
   // unlink: it may be freed as soon as this returns.
   while (insertListBusy_.exchange(true, std::memory_order_acquire))
@@ -441,7 +482,22 @@ bool patcherImplementation::ReleaseFromHost() {
 bool patcherImplementation::ReleaseFromSound() {
   // SOUND: the host's patcher is gone, so the sound side deletes. SHARED: the
   // host still owns it, and HOST leaves the delete to it.
-  return owner_.exchange(Owner::HOST, std::memory_order_acq_rel) == Owner::SOUND;
+  if (owner_.exchange(Owner::HOST, std::memory_order_acq_rel) != Owner::SOUND) return false;
+  // Nobody else has the graph now, but a send may still be inside it: a value
+  // for a .r that the bus is delivering (issue #1513). The destructor would wait
+  // for it. Tear the patch down first: that takes every .r off the bus, and a
+  // delivery the bus made before that has its pin by then (BusDeliveryHold). So
+  // no pin found here means there is no send, and there will be none. If the
+  // teardown threw, the destructor has to try again, and to wait.
+  if (!BeginTeardown()) return true;
+  std::uint64_t pins = objectPins_.load(std::memory_order_acquire);
+  while (pins != 0) {
+    if (objectPins_.compare_exchange_weak(pins, pins | kPinLastDeletes, std::memory_order_acq_rel,
+                                          std::memory_order_acquire)) {
+      return false;
+    }
+  }
+  return true;
 }
 
 std::size_t patcherImplementation::LiveCount() {
@@ -496,26 +552,34 @@ void patcherImplementation::SetName(const std::string& requested) {
   mtx.unlock();
 }
 
-patcherImplementation::~patcherImplementation() {
+bool patcherImplementation::BeginTeardown() {
+  if (tornDown_) return true;
   // Off the engine's insert list before anything else (issue #1415), in case
   // the patcher goes before an insert built on it: the audio thread's walk
   // must not reach freed memory.
   if (inserts_ != 0) LeaveInsertList();
-  // Stop scheduling reclaim passes first, so the joins below terminate.
+  inserts_ = 0;
+  // Stop scheduling reclaim passes first, so the destructor's joins terminate.
   shuttingDown_.store(true, std::memory_order_release);
-  // A destructor is implicitly noexcept, so anything escaping the teardown below
+  // A destructor is implicitly noexcept, so anything escaping the teardown
   // would call std::terminate() and take the host process down instead of
   // shutting the engine down (issue #414). Clear() locks and allocates, so it is
-  // the one step here that can realistically throw — guard it on its own rather
-  // than wrapping the whole body, because the joins and FreeAllRetired() beneath
-  // it must run even when it fails: a reclaim pass still on the background pool
-  // holds `this` and the retire lists it is draining.
+  // the one step that can realistically throw — guard it on its own, because the
+  // destructor's joins and FreeAllRetired() must run even when it fails: a
+  // reclaim pass still on the background pool holds `this` and the retire lists
+  // it is draining.
   try {
     // memory cleanup
     Clear();
+    tornDown_ = true;
   } catch (...) {
     INTERNAL::EmitNoThrow(E_ERROR, "PATCHER::patcherImplementation Clear swallowed exception");
   }
+  return tornDown_;
+}
+
+patcherImplementation::~patcherImplementation() {
+  BeginTeardown();
   try {
     // A reclaim pass already handed to the background pool may still be draining
     // the retire lists; wait for it to finish before we free those lists from
@@ -535,7 +599,9 @@ patcherImplementation::~patcherImplementation() {
     // FreeAllRetired ignores pins, so let a control thread still inside a
     // pinned use (issue #961) — one that looked an object up before Clear()
     // removed it — finish first. Every object's Teardown has run, so nothing
-    // in the patch can start a new one.
+    // in the patch can start a new one. This waits only in a host's delete: on
+    // the pool ReleaseFromSound has left a pinned patcher to its last pin
+    // (issue #1513).
     while (objectPins_.load(std::memory_order_acquire) != 0)
       std::this_thread::yield();
     // One of them may have asked for a pass as it left, having read
