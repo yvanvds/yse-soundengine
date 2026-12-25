@@ -59,12 +59,12 @@ YSE::INTERNAL::threadPoolJob::~threadPoolJob() {
 
 void YSE::INTERNAL::threadPoolJob::join() {
   // Wait for the queued count to reach zero. The worker's subtraction in
-  // release() is its genuinely last store into this job (issue #239: an earlier
+  // activate() is its genuinely last access to this job (issue #239: an earlier
   // join() returned before the worker's final store, which then landed in freed
-  // memory). A job that was never queued has a zero count and returns
-  // immediately. A start() made while run() is executing keeps the count above
-  // zero, so join() also waits for the extra run that start() asked for
-  // (issue #1190).
+  // memory), and at zero no ring entry points at it either (issue #1503). A job
+  // that was never queued has a zero count and returns immediately. A start()
+  // made while run() is executing keeps the count above zero, so join() also
+  // waits for the extra run that start() asked for (issue #1190).
   //
   // Background jobs are usually joined from control threads and teardown
   // paths, never from the audio callback, so the wait may yield. (The render
@@ -88,34 +88,28 @@ void YSE::INTERNAL::threadPoolJob::join() {
     joinBackoff(spins);
 }
 
-void YSE::INTERNAL::threadPoolJob::release(std::uint32_t n) {
-  // A plain fetch_sub could wrap: shutdown() zeroes the count of a job it
-  // drains from the ring even if a worker is running that job right now, and
-  // that worker then subtracts its own snapshot. Clamp at zero instead.
-  // Lock-free; only contended by a concurrent start() or shutdown().
-  std::uint32_t cur = queued.load();
-  while (!queued.compare_exchange_weak(cur, cur > n ? cur - n : 0)) {}
-}
-
-void YSE::INTERNAL::threadPoolJob::activate() {
+bool YSE::INTERNAL::threadPoolJob::activate() {
   // Snapshot the outstanding start()s, run once for all of them, then subtract
   // exactly that snapshot (issue #1190). A start() that lands while run() is
-  // executing is not in the snapshot, so it leaves the count above zero: its
-  // own ring entry is popped next and runs run() again, and join()/isQueued()
-  // keep reporting the job as queued until it has. The old inQueue/isDone
-  // epilogue overwrote such a start() instead, and the re-pushed entry was then
-  // skipped as already done.
+  // executing is not in the snapshot, so it leaves the count above zero: the
+  // caller puts the job back on the ring, which runs run() again, and
+  // join()/isQueued() keep reporting the job as queued until it has. The old
+  // inQueue/isDone epilogue overwrote such a start() instead, and the re-pushed
+  // entry was then skipped as already done.
   //
-  // A snapshot of zero means an earlier activate() already ran for this entry
-  // (the job was pushed twice before a worker reached it), so there is nothing
-  // to do. A stopped job is not run, but the count is still released on the way
-  // out, or a later join() would spin forever (issue #285).
+  // That start() did not push an entry of its own. When each one did, a job
+  // started twice before a worker reached it was in the ring twice, the first
+  // entry released both counts, and the second still pointed at the job after
+  // join() had let its owner destroy it (issue #1503).
+  //
+  // A stopped job is not run, but the count is still released on the way out, or
+  // a later join() would spin forever (issue #285).
   const std::uint32_t n = queued.load();
-  if (n == 0) return;
+  assert(n != 0 && "threadPoolJob activated without a start()");
   if (!shouldStop) run();
-  // Last store into this job: once the count reaches zero, join() may return and
-  // the owner may destroy it (issue #239).
-  release(n);
+  // Last access to this job unless a start() is left over: once the count
+  // reaches zero, join() may return and the owner may destroy it (issue #239).
+  return queued.fetch_sub(n) != n;
 }
 
 YSE::INTERNAL::threadPoolThread::threadPoolThread(threadPool* pool) : pool(pool) {}
@@ -126,7 +120,7 @@ void YSE::INTERNAL::threadPoolThread::run() {
   while (!threadShouldExit()) {
     threadPoolJob* job = pool->getJob();
     if (job == nullptr) return;
-    job->activate();
+    if (job->activate()) pool->push(job);
   }
 }
 
@@ -155,7 +149,9 @@ void YSE::INTERNAL::threadPool::shutdown() {
   // Release any queued jobs so a pending join() returns instead of spinning
   // forever. Zeroing the queued count is enough (join() exits on zero); we do
   // not run them. getJob() stops popping once active is false. The store is the
-  // last one this drain makes into the job (issue #239).
+  // last one this drain makes into the job (issue #239). A job a worker is
+  // running has no ring entry, so its join() still waits for that run; push()
+  // drops what was start()ed during it (issue #1503).
   drainRing();
 
   for (auto i = threads.begin(); i != threads.end(); ++i) {
@@ -169,16 +165,25 @@ void YSE::INTERNAL::threadPool::shutdown() {
 
 void YSE::INTERNAL::threadPool::addJob(threadPoolJob* job) {
   if (!active) return;
+  // Already queued or running: the thread holding the job runs it for this
+  // start() too, and a second ring entry would outlive join() (issue #1503).
+  if (job->start()) push(job);
+}
 
-  job->start();
-  if (jobs.try_push(job)) return;
-
-  // Ring full. Never run inline (the caller may be the audio thread and the
-  // work touches disk): take back this push's count and drop it; the
-  // manager/refill schedulers are self-healing and re-enqueue next tick.
-  // Effectively unreachable at the chosen capacity.
-  assert(false && "background threadPool ring overflow");
-  job->release(1);
+void YSE::INTERNAL::threadPool::push(threadPoolJob* job) {
+  const bool running = active;
+  if (running && jobs.try_push(job)) {
+    // A shutdown() that drained the ring before this push has left the entry
+    // behind with a live count; drain again so its join() still returns.
+    if (!active) drainRing();
+    return;
+  }
+  // Pool shut down: drop the job as the drain does. Ring full: never run inline
+  // (the caller may be the audio thread and the work touches disk) but drop it
+  // too; the manager/refill schedulers are self-healing and re-enqueue next
+  // tick. Effectively unreachable at the chosen capacity.
+  assert(!running && "background threadPool ring overflow");
+  job->queued.store(0);
 }
 
 YSE::INTERNAL::threadPoolJob* YSE::INTERNAL::threadPool::getJob() {
@@ -214,40 +219,22 @@ void YSE::INTERNAL::threadPool::drainRing() {
 
 void YSE::INTERNAL::threadPool::helpUntilIdle(threadPoolJob& job) {
   // `job` is queued, so it is in the ring or running on another worker. Every
-  // ring entry popped here is either one of `job`'s, which this worker runs
-  // through activate() exactly as getJob()'s caller would, or someone else's,
-  // which goes straight back. Running a foreign job here would nest it inside
-  // the caller's run(), under whatever locks that holds. The order of the
-  // foreign entries changes only by the ones that cycle past `job`'s; nothing
-  // relies on ring order beyond "every pushed job runs", which still holds.
+  // ring entry popped here is either `job`'s, which this worker runs through
+  // activate() exactly as getJob()'s caller would, or someone else's, which goes
+  // straight back. Running a foreign job here would nest it inside the caller's
+  // run(), under whatever locks that holds. The order of the foreign entries
+  // changes only by the ones that cycle past `job`'s; nothing relies on ring
+  // order beyond "every pushed job runs", which still holds.
   int spins = 0;
   while (job.isQueued()) {
     threadPoolJob* next = nullptr;
     if (jobs.try_pop(next)) {
       if (next == &job) {
-        next->activate();
+        if (next->activate()) push(next);
         continue;
       }
-      requeue(next);
+      push(next);
     }
     joinBackoff(spins);
-  }
-}
-
-void YSE::INTERNAL::threadPool::requeue(threadPoolJob* job) {
-  // The entry keeps the queued count addJob() gave it; it only changes place.
-  if (active && jobs.try_push(job)) {
-    // A shutdown() that drained the ring before this push has left it behind
-    // with a live count; drain again so its join() still returns.
-    if (!active) drainRing();
-    return;
-  }
-  // Inactive pool: drop it as shutdown() does. Full ring (effectively
-  // unreachable; this worker just popped a slot): drop this entry as addJob()
-  // does, and let the self-healing schedulers re-enqueue it.
-  if (active) {
-    job->release(1);
-  } else {
-    job->queued.store(0);
   }
 }
