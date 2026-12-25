@@ -520,7 +520,10 @@ sostenuto).
 - **Aftertouch** — `aftertouch(channel, note, value)`, `value` in
   `[0, 1]`, delivered to the voice(s) sounding `note` on `channel` via
   the per-voice `_aftertouch` atomic. Channel-wide aftertouch is
-  expressed as `note == -1` (broadcast to all voices on the channel).
+  expressed as `note == -1` (broadcast to all voices on the channel). A new
+  note, also one that steals a voice, starts at the channel's last
+  channel-wide value, or at 0 if there was none. Per-note pressure ends with
+  its note (#1492).
 
 ---
 

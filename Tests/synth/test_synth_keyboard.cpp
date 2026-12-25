@@ -19,6 +19,7 @@
 
 #include "yse.hpp"
 #include "synth/dspVoice.hpp"
+#include "synth/positionHandler.hpp"
 #include "synth/samplerVoice.hpp"
 #include "synth/sineVoice.hpp"
 #include "synth/synthImplementation.h"
@@ -202,6 +203,24 @@ namespace {
 
   protected:
     levelVoice(const levelVoice& o) : dspVoice(o) {}
+  };
+
+  // Keeps a note at x = the pressure it started with.
+  class onsetPressureHandler : public YSE::SYNTH::positionHandler {
+  public:
+    YSE::SYNTH::positionHandler* clone() override {
+      return new onsetPressureHandler(*this);
+    }
+    YSE::Pos noteOn(const YSE::SYNTH::voiceContext& ctx) override {
+      onset = ctx.aftertouch;
+      return YSE::Pos(onset, 0.f, 0.f);
+    }
+    YSE::Pos update(const YSE::SYNTH::voiceContext&, Flt) override {
+      return YSE::Pos(onset, 0.f, 0.f);
+    }
+
+  private:
+    float onset = 0.f;
   };
 
 } // namespace
@@ -858,7 +877,7 @@ TEST_SUITE("synth") {
     // note's amplitude across the whole bed — combinedRms is pan-invariant.
     impl.sendMessage(aftertouchMsg(1, 60, 0.8f));
     render(impl, 2);
-    CHECK(impl.getChannelAftertouch(1) == doctest::Approx(0.8f));
+    CHECK(impl.getChannelAftertouch(1) == 0.f); // that note's, not the channel's
     CHECK(TestHelpers::combinedRms(impl.getOutputSource().samples) ==
           doctest::Approx(0.8f).epsilon(0.02));
 
@@ -871,8 +890,71 @@ TEST_SUITE("synth") {
     // Channel-wide (note -1) reaches it.
     impl.sendMessage(aftertouchMsg(1, -1, 0.4f));
     render(impl, 2);
+    CHECK(impl.getChannelAftertouch(1) == doctest::Approx(0.4f));
     CHECK(TestHelpers::combinedRms(impl.getOutputSource().samples) ==
           doctest::Approx(0.4f).epsilon(0.02));
+  }
+
+  // ─── a new note does not inherit the pressure of the last one (#1492) ─────
+
+  TEST_CASE("synth keyboard: a new note starts at its channel's pressure, not its voice's last") {
+    implementationObject impl(nullptr);
+    probeVoice proto(ProbeInput::Aftertouch);
+    onsetPressureHandler handler;
+    impl.addVoiceGroup(&proto, 1, 0, 0, 127);
+    impl.setPositionHandler(&handler);
+    impl.setup();
+    // The pressure at the end of the block just rendered: the panner fades a new
+    // note in over its first 50 samples.
+    auto level = [&] {
+      float sum = 0.f;
+      for (YSE::DSP::buffer& out : impl.getOutputSource().samples) {
+        const float x = out.getPtr()[out.getLength() - 1];
+        sum += x * x;
+      }
+      return std::sqrt(sum);
+    };
+    // The blocks of a stolen note's fade; the new one starts in the next.
+    const int blockLen = static_cast<int>(YSE::STANDARD_BUFFERSIZE);
+    const int fade = (static_cast<int>(YSE::SAMPLERATE * 0.005f) + blockLen - 1) / blockLen;
+
+    impl.sendMessage(noteOnMsg(1, 60, 1.f));
+    render(impl, 1);
+    impl.sendMessage(aftertouchMsg(1, 60, 0.8f));
+    render(impl, 1);
+    REQUIRE(level() == doctest::Approx(0.8f).epsilon(1e-3));
+
+    SUBCASE("on a free voice, after per-note pressure") {
+      impl.sendMessage(noteOffMsg(1, 60));
+      render(impl, 2);
+      impl.sendMessage(noteOnMsg(1, 62, 1.f));
+      render(impl, 1);
+      CHECK(level() == 0.f);
+      CHECK(impl.getVoicePosition(1, 62).x == 0.f);
+    }
+    SUBCASE("on a stolen voice, after per-note pressure") {
+      impl.sendMessage(noteOnMsg(1, 62, 1.f));
+      render(impl, fade + 1);
+      CHECK(level() == 0.f);
+      CHECK(impl.getVoicePosition(1, 62).x == 0.f);
+    }
+    SUBCASE("on a free voice, with channel pressure") {
+      impl.sendMessage(noteOffMsg(1, 60));
+      render(impl, 2);
+      impl.sendMessage(aftertouchMsg(1, -1, 0.4f)); // while nothing sounds
+      impl.sendMessage(aftertouchMsg(2, -1, 0.6f)); // another channel
+      impl.sendMessage(noteOnMsg(1, 62, 1.f));
+      render(impl, 1);
+      CHECK(level() == doctest::Approx(0.4f).epsilon(1e-3));
+      CHECK(impl.getVoicePosition(1, 62).x == doctest::Approx(0.4f));
+    }
+    SUBCASE("on a stolen voice, with channel pressure that came in during the fade") {
+      impl.sendMessage(noteOnMsg(2, 62, 1.f));
+      impl.sendMessage(aftertouchMsg(2, -1, 0.4f));
+      render(impl, fade + 1);
+      CHECK(level() == doctest::Approx(0.4f).epsilon(1e-3));
+      CHECK(impl.getVoicePosition(2, 62).x == doctest::Approx(0.4f));
+    }
   }
 
   // ─── controllers: pedal CCs intercepted, others stored ────────────────────

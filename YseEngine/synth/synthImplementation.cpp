@@ -750,6 +750,7 @@ namespace YSE {
     void implementationObject::primeVoice(dspVoice& voice, int channel) {
       const channelState& cs = channelFor(channel);
       voice._pitchWheel.store(cs.pitchWheel, std::memory_order_relaxed);
+      voice._aftertouch.store(cs.aftertouch, std::memory_order_relaxed);
       voice.controllers(cs.controller.data());
     }
 
@@ -805,7 +806,9 @@ namespace YSE {
     }
 
     void implementationObject::handleAftertouch(int channel, int note, Flt value) {
-      channelFor(channel).aftertouch = value; // last channel pressure
+      // Only channel-wide pressure outlives the note it was sent to: the next
+      // notes on the channel start with it (#1492).
+      if (note == -1) channelFor(channel).aftertouch = value;
       // note == -1 broadcasts to every voice on the channel; otherwise it
       // reaches only the voice(s) sounding that note (§5).
       for (auto& g : groups) {

@@ -371,7 +371,8 @@ namespace YSE {
       // Release a slot only if its key is up and no pedal still claims it. A note
       // that has not started yet releases after its first block.
       static void releaseIfUnheld(voiceSlot& slot);
-      // Give a voice that starts a note its channel's wheel and controllers.
+      // Give a voice that starts a note its channel's wheel, pressure and
+      // controllers.
       void primeVoice(dspVoice& voice, int channel);
       // Hand a voice its note: pitch, velocity, key and channel. A note of -1 is
       // a voice that a controller started.

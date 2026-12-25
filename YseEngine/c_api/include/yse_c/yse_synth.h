@@ -303,7 +303,8 @@ YSE_C_API void yse_synth_pitch_wheel(YseSynth* h, int channel, float value);
 YSE_C_API void yse_synth_controller(YseSynth* h, int channel, int number, float value);
 
 /** Apply aftertouch pressure, normalised to [0, 1]. note_number == -1 is
-   channel-wide; otherwise only the voice(s) sounding that note receive it. */
+   channel-wide; otherwise only the voice(s) sounding that note receive it. A
+   new note starts at the channel's last channel-wide value, 0 by default. */
 YSE_C_API void yse_synth_aftertouch(YseSynth* h, int channel, int note_number, float value);
 
 /** Pedals (down is a boolean: non-zero = down). */
