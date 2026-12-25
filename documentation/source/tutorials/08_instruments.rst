@@ -101,8 +101,10 @@ with ``controller(channel, number, value)``, the value from 0 to 1:
 - ``xfin_loccN`` / ``xfout_loccN`` crossfade between recorded dynamics, so the
   mod wheel or a breath controller swells a held note.
 - ``volume_onccN``, ``amplitude_onccN``, ``pan_onccN`` and ``tune_onccN`` tie a
-  level, the pan or the pitch to a controller. The pan needs a voice with two
-  outputs, ``samplerVoice(2)``.
+  level, the pan or the pitch to a controller. The pan, also the fixed ``pan`` of
+  a region, needs a voice with two outputs: ``samplerVoice(2)``, or in C
+  ``yse_synth_add_voices_sampler_ex`` with 2 as its last argument. They play left
+  and right of the position of the note.
 - ``cutoff_onccN`` opens or closes the filter of a region.
 - ``loccN`` / ``hiccN`` choose the regions of the next notes, for example other
   samples while the pedal is down.

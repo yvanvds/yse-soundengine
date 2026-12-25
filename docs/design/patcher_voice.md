@@ -179,12 +179,12 @@ A voice is mono, since the synth gives it one position. The copy is made with as
 source patcher was created with, and the voice adds them up. A stereo `~dac` therefore plays, and
 loses its width. The same signal on both channels is 6 dB louder than on one.
 
-This is also what a voice with two channels would give. The panner gives the channels of one voice the
-same position and the same gains, so adding them first is the same sound for less work. It is what a
-`sound` with a stereo patch and the default spread does too.
+It is what a `sound` with a stereo patch and the default spread does too.
 
-A patch that needs its left channel only, or a wide voice, has to say so itself. Placing the channels
-of a voice apart belongs in the panner, for all voices, and is not part of this.
+A patch that needs its left channel only, or a wide voice, has to say so itself. Since #1490 the panner
+places the channels of a voice with two outputs left and right of its position
+([per_note_positioning.md](per_note_positioning.md#voices-with-two-channels)), so a wide `patcherVoice`
+is possible later. It is not part of this.
 
 ## Names
 

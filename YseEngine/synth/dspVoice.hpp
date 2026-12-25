@@ -125,7 +125,12 @@ namespace YSE {
      */
     class API dspVoice : public DSP::dspSourceObject {
     public:
-      /** @brief Construct a voice with ``outputChannels`` output buffers. */
+      /** @brief Construct a voice with ``outputChannels`` output buffers.
+       *
+       *  Two are the left and right of a stereo voice: the synth places them to
+       *  either side of the position of the note, and the same signal in both
+       *  sounds like a voice with one. Any other number all sound at the
+       *  position itself. */
       dspVoice(int outputChannels = 1) : dspSourceObject(outputChannels) {}
       ~dspVoice() override {}
 

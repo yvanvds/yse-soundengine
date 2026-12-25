@@ -355,7 +355,8 @@ namespace YSE {
      *
      *  **Channels.** A stereo sample is summed. With one output the regions'
      *  ``pan`` is ignored; with two each region is placed by the balance law
-     *  ``left = min(1, 1 - pan / 100)``, ``right = min(1, 1 + pan / 100)``.
+     *  ``left = min(1, 1 - pan / 100)``, ``right = min(1, 1 + pan / 100)``, and
+     *  a synth plays the two left and right of the position of the note.
      *
      *  **Controllers.** Volume, amplitude, pan, tuning and crossfades that
      *  follow a controller read it live (``getController``) through a 10 ms

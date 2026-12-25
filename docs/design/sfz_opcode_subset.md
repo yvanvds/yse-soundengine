@@ -304,7 +304,7 @@ note-name parsing is unambiguous.
 | Opcode | Status | Default | Rationale / notes |
 |---|---|---|---|
 | `volume` | **IN** | `0` | Region gain in dB, applied to output. |
-| `pan` | **IN** | `0` | −100..100. Applied per region when the voice has 2 or more outputs (`samplerVoice(2)`, and always in `DSP::sfzSampler`), by the balance law `left = min(1, 1 - pan/100)`, `right = min(1, 1 + pan/100)`; a mono voice ignores it. |
+| `pan` | **IN** | `0` | −100..100. Applied per region when the voice has 2 or more outputs (`samplerVoice(2)`, `yse_synth_add_voices_sampler_ex` in C, and always in `DSP::sfzSampler`), by the balance law `left = min(1, 1 - pan/100)`, `right = min(1, 1 + pan/100)`; a mono voice ignores it. A synth plays the two outputs left and right of the position of the note ([per_note_positioning.md](per_note_positioning.md#voices-with-two-channels)). |
 | `volume_onccN` (`volume_ccN`, `gain_ccN`, `gain_onccN`) | **IN** | `0` | dB added at the top of controller N ([below](#controllers)). |
 | `amplitude_onccN` (`amplitude_ccN`) | **IN** | — | The level follows controller N, from silence to this percentage ([below](#controllers)). |
 | `pan_onccN` (`pan_ccN`) | **IN** | `0` | Added to `pan` at the top of controller N. |

@@ -208,6 +208,8 @@ TEST_SUITE("instrumentcapi") {
 
     // add-voices reject NULL / invalid arguments.
     CHECK(yse_synth_add_voices_sampler(nullptr, nullptr, 4, 0, 0, 127) == YSE_ERR_INVALID_HANDLE);
+    CHECK(yse_synth_add_voices_sampler_ex(nullptr, nullptr, 4, 0, 0, 127, 2) ==
+          YSE_ERR_INVALID_HANDLE);
     CHECK(yse_synth_add_voices_va(nullptr, 4, 0, 0, 127) == YSE_ERR_INVALID_HANDLE);
     CHECK(yse_synth_add_voices_fm(nullptr, 4, 0, 0, 127) == YSE_ERR_INVALID_HANDLE);
     CHECK(yse_synth_fm_set_patch(nullptr, nullptr, 0) == YSE_ERR_INVALID_HANDLE);
@@ -658,6 +660,138 @@ TEST_SUITE("instrumentcapi") {
     yse_synth_destroy(mono);
     yse_sound_destroy(snd);
     yse_synth_destroy(syn);
+    drainFor(sys, 300);
+    yse_system_close(sys);
+  }
+
+  TEST_CASE("c-api instrument: a sampler voice has one output or two (#1490)") {
+    YseSfzInstrument* inst = yse_sfz_load((fixturesDir() + "/sfz_dedup.sfz").c_str());
+    REQUIRE(inst != nullptr);
+    YseSynth* syn = yse_synth_create();
+    REQUIRE(syn != nullptr);
+    for (const int outputs : {0, 3, -1}) {
+      yse_clear_last_error();
+      CHECK(yse_synth_add_voices_sampler_ex(syn, inst, 4, 0, 0, 127, outputs) ==
+            YSE_ERR_INVALID_ARGUMENT);
+      CHECK_FALSE(std::string(yse_last_error()).empty());
+    }
+    CHECK(yse_synth_add_voices_sampler_ex(syn, inst, 0, 0, 0, 127, 2) == YSE_ERR_INVALID_ARGUMENT);
+    CHECK(yse_synth_add_voices_sampler_ex(syn, nullptr, 4, 0, 0, 127, 2) ==
+          YSE_ERR_INVALID_ARGUMENT);
+    yse_clear_last_error();
+    CHECK(yse_synth_add_voices_sampler_ex(syn, inst, 4, 0, 0, 127, 1) == YSE_OK);
+    CHECK(yse_synth_add_voices_sampler_ex(syn, inst, 4, 0, 0, 127, 2) == YSE_OK);
+    yse_synth_destroy(syn);
+    yse_sfz_destroy(inst);
+  }
+
+  TEST_CASE("c-api instrument: two outputs play the pan of a region in the whole engine (#1490)") {
+    YseSystem* sys = yse_system_get();
+    REQUIRE(sys != nullptr);
+    yse_system_close(sys);
+    if (yse_system_init_offline(sys) != YSE_OK) return; // unavailable → skip
+
+    const std::string tone = "yse_capi_1490.wav";
+    const std::string sfz = "yse_capi_1490.sfz";
+    REQUIRE(writeTone(tone, 4800)); // 100 ms, whole periods
+    {
+      std::ofstream f(sfz, std::ios::trunc);
+      f << "<global> sample=yse_capi_1490.wav loop_mode=loop_continuous pitch_keytrack=0\n"
+           "<region> key=60 pan=-100\n"
+           "<region> key=61 pan=100\n"
+           "<region> key=62\n"
+           "<region> key=63 pan=-100 pan_oncc1=200\n";
+      REQUIRE(static_cast<bool>(f));
+    }
+    YseSfzInstrument* inst = yse_sfz_load(sfz.c_str());
+    std::remove(sfz.c_str());
+    std::remove(tone.c_str());
+    REQUIRE(inst != nullptr);
+    YseSynth* one = yse_synth_create();
+    REQUIRE(yse_synth_add_voices_sampler(one, inst, 2, 0, 0, 127) == YSE_OK);
+    YseSynth* two = yse_synth_create();
+    REQUIRE(yse_synth_add_voices_sampler_ex(two, inst, 2, 0, 0, 127, 2) == YSE_OK);
+    yse_sfz_destroy(inst);
+    YseSound* oneSnd = yse_sound_create();
+    REQUIRE(yse_synth_attach_to_sound(one, oneSnd, nullptr, 0.9f) == YSE_OK);
+    yse_sound_play(oneSnd);
+    YseSound* twoSnd = yse_sound_create();
+    REQUIRE(yse_synth_attach_to_sound(two, twoSnd, nullptr, 0.9f) == YSE_OK);
+    yse_sound_play(twoSnd);
+    REQUIRE(drainUntilVoices(sys, one, 2));
+    REQUIRE(drainUntilVoices(sys, two, 2));
+    drainFor(sys, 50);
+    REQUIRE(yse_channel_get_num_outputs(yse_channel_master()) == 2);
+
+    struct Sides {
+      float left = 0.f;
+      float right = 0.f;
+    };
+    // The loudest block of each speaker, once the controller and panner settled.
+    auto listen = [&] {
+      render(sys, 100);
+      Sides most;
+      for (int i = 0; i < 40; ++i) {
+        render(sys, 1);
+        YseChannel* out = yse_channel_master();
+        most.left = std::max(most.left, yse_channel_get_peak_linear_post_output(out, 0));
+        most.right = std::max(most.right, yse_channel_get_peak_linear_post_output(out, 1));
+      }
+      return most;
+    };
+    // Play one key alone, at x metres to the right of the listener.
+    auto play = [&](YseSynth* syn, int key, float x) {
+      yse_synth_note_on(syn, 1, key, 1.f);
+      yse_synth_note_position(syn, 1, key, x, 0.f, 0.f);
+      const Sides heard = listen();
+      yse_synth_all_notes_off(syn, 0);
+      render(sys, 100);
+      return heard;
+    };
+
+    // One output: no pan, in the middle.
+    const Sides mono = play(one, 60, 0.f);
+    const float level = mono.left;
+    REQUIRE(level > 0.001f);
+    CHECK(mono.right == doctest::Approx(level).epsilon(0.02));
+
+    const Sides left = play(two, 60, 0.f);
+    CHECK(left.left == doctest::Approx(level).epsilon(0.02));
+    CHECK(left.right < 0.001f * level);
+    const Sides right = play(two, 61, 0.f);
+    CHECK(right.left < 0.001f * level);
+    CHECK(right.right == doctest::Approx(level).epsilon(0.02));
+
+    // A region without a pan sounds as it does with one output, also to a side.
+    const Sides middle = play(two, 62, 0.f);
+    CHECK(middle.left == doctest::Approx(level).epsilon(0.02));
+    CHECK(middle.right == doctest::Approx(level).epsilon(0.02));
+    const Sides monoAside = play(one, 62, 1.f);
+    const Sides aside = play(two, 62, 1.f);
+    CHECK(monoAside.right > 1.3f * level);
+    CHECK(aside.left < 0.001f * level);
+    CHECK(aside.right == doctest::Approx(monoAside.right).epsilon(0.02));
+
+    // A region panned away from the side its note is on is softer, not gone.
+    const Sides away = play(two, 60, 1.f);
+    CHECK(away.left < 0.001f * level);
+    CHECK(away.right == doctest::Approx(0.5f * monoAside.right).epsilon(0.02));
+
+    // The pan follows its controller while the note sounds.
+    yse_synth_note_on(two, 1, 63, 1.f);
+    const Sides before = listen();
+    CHECK(before.left == doctest::Approx(level).epsilon(0.02));
+    CHECK(before.right < 0.001f * level);
+    yse_synth_controller(two, 1, 1, 1.f);
+    const Sides after = listen();
+    CHECK(after.left < 0.001f * level);
+    CHECK(after.right == doctest::Approx(level).epsilon(0.02));
+    yse_synth_all_notes_off(two, 0);
+
+    yse_sound_destroy(twoSnd);
+    yse_synth_destroy(two);
+    yse_sound_destroy(oneSnd);
+    yse_synth_destroy(one);
     drainFor(sys, 300);
     yse_system_close(sys);
   }

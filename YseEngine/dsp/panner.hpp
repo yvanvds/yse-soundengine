@@ -39,6 +39,13 @@ namespace YSE {
         source across the current device speaker layout, applying cardioid pan,
         distance rolloff and a 50-sample smoothing ramp — the same derivation
         the sound path uses, kept here as the single shared copy.
+
+        The channels of a source all sit at its position, except two: those are
+        the left and right half of a stereo image around it (issue #1490). Each
+        speaker plays its share of the source as before, and that share is
+        divided between the two channels by how far the speaker lies to the left
+        or right of the direction of the source. The two parts add up to one, so
+        the same signal on both channels sounds exactly like a mono source.
     */
     class panner {
     public:
