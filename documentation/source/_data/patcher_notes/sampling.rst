@@ -1050,7 +1050,8 @@ or band pass or band reject, one or two poles) that follows the key, the
 velocity and controllers (``fil_keytrack``, ``fil_veltrack``, ``cutoff_onccN``).
 Envelopes move its cutoff and the pitch (``fileg_*``, ``pitcheg_*``), and LFOs
 the level, the cutoff and the pitch (``amplfo_*``, ``fillfo_*``,
-``pitchlfo_*``). ``ampeg_vel2attack`` and its family let the velocity change the
+``pitchlfo_*``), with a depth and a speed that controllers can move
+(``pitchlfo_depthccN``, ``pitchlfo_freqccN``). ``ampeg_vel2attack`` and its family let the velocity change the
 amplitude envelope.
 
 The arguments are ``filename voices volume base ref mid``, all optional. A

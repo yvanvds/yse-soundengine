@@ -191,7 +191,10 @@ namespace YSE {
     // ---- sfzLFO -----------------------------------------------------------
 
     void sfzLFO::configure(const DSP::sfzLfo& lfo, Flt sr) {
-      depth = lfo.active() ? lfo.depth : 0.0f;
+      running = lfo.active();
+      rate = sr;
+      depth = depthTarget = lfo.depth;
+      depthLeft = 0;
       wait = static_cast<long>(std::max(0.0f, lfo.delay) * sr);
       phase = 0.0;
       phaseStep = static_cast<double>(lfo.freq) / static_cast<double>(sr);
@@ -199,8 +202,22 @@ namespace YSE {
       fadeStep = lfo.fade > 0.0f ? 1.0f / (lfo.fade * sr) : 0.0f;
     }
 
+    void sfzLFO::follow(Flt newDepth, Flt newFreq, int samples) {
+      depthTarget = newDepth;
+      depthLeft = samples;
+      if (samples == 0) depth = newDepth;
+      phaseStep = static_cast<double>(newFreq) / static_cast<double>(rate);
+    }
+
     Flt sfzLFO::advance(int samples) {
-      if (depth == 0.0f) return 0.0f;
+      if (!running) return 0.0f;
+      if (depthLeft > samples) {
+        depth += (depthTarget - depth) * static_cast<Flt>(samples) / static_cast<Flt>(depthLeft);
+        depthLeft -= samples;
+      } else {
+        depth = depthTarget;
+        depthLeft = 0;
+      }
       const long waited = std::min<long>(wait, samples);
       wait -= waited;
       const long n = samples - waited;
@@ -546,9 +563,11 @@ namespace YSE {
       L.bendRatio = 1.0;
       L.controlled = !r.ccFades.empty() || !r.volumeCC.empty() || !r.amplitudeCC.empty() ||
                      !r.panCC.empty() || !r.tuneCC.empty() || !r.cutoffCC.empty();
+      for (const DSP::sfzLfo* lfo : {&r.ampLfo, &r.filterLfo, &r.pitchLfo})
+        L.controlled = L.controlled || !lfo->freqCC.empty() || !lfo->depthCC.empty();
       if (L.controlled) {
         followControllers(r);
-        applyControllers(L, r);
+        applyControllers(L, r, 0);
       }
 
       // amp EG (§8) — DAHDSR with a ~5 ms release floor.
@@ -745,6 +764,10 @@ namespace YSE {
       follow(r.panCC);
       follow(r.tuneCC);
       follow(r.cutoffCC);
+      for (const DSP::sfzLfo* lfo : {&r.ampLfo, &r.filterLfo, &r.pitchLfo}) {
+        follow(lfo->freqCC);
+        follow(lfo->depthCC);
+      }
     }
 
     void samplerVoice::smoothControllers(int blockLen) {
@@ -765,7 +788,7 @@ namespace YSE {
       }
     }
 
-    void samplerVoice::applyControllers(Layer& L, const DSP::sfzRegion& r) const {
+    void samplerVoice::applyControllers(Layer& L, const DSP::sfzRegion& r, int lfoSamples) const {
       auto sum = [this](const std::vector<DSP::sfzControllerDepth>& list) {
         Flt total = 0.0f;
         for (const DSP::sfzControllerDepth& d : list)
@@ -782,7 +805,16 @@ namespace YSE {
       L.gain = gain;
       L.pan = r.pan + sum(r.panCC);
       L.tuneCents = sum(r.tuneCC);
-      if (L.shape != nullptr) L.shape->controllerCents = sum(r.cutoffCC);
+      if (L.shape == nullptr) return;
+      L.shape->controllerCents = sum(r.cutoffCC);
+      auto move = [&](sfzLFO& lfo, const DSP::sfzLfo& given, Flt limit) {
+        if (given.freqCC.empty() && given.depthCC.empty()) return;
+        lfo.follow(clampf(given.depth + sum(given.depthCC), -limit, limit),
+                   clampf(given.freq + sum(given.freqCC), 0.0f, DSP::SFZ_MAX_LFO_FREQ), lfoSamples);
+      };
+      move(L.shape->ampLfo, r.ampLfo, DSP::SFZ_MAX_LFO_DB);
+      move(L.shape->filterLfo, r.filterLfo, DSP::SFZ_MAX_LFO_CENTS);
+      move(L.shape->pitchLfo, r.pitchLfo, DSP::SFZ_MAX_LFO_CENTS);
     }
 
     void samplerVoice::outputLevels(const Layer& L, Flt level[2]) const {
@@ -1069,7 +1101,7 @@ namespace YSE {
         Layer& L = set[k];
         if (!L.active || L.finished) continue;
         const DSP::sfzRegion& r = inst->model.regions[static_cast<size_t>(L.regionIndex)];
-        if (L.controlled && controllersMoving_) applyControllers(L, r);
+        if (L.controlled && controllersMoving_) applyControllers(L, r, blockLen);
 
         // The level moves over the block, so a controller never makes it jump.
         Flt target[2];

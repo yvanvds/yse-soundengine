@@ -267,24 +267,31 @@ namespace YSE {
 
     /**
      *  @brief A sine LFO for one layer (``amplfo_*``, ``fillfo_*``,
-     *         ``pitchlfo_*``), read every few samples.
+     *         ``pitchlfo_*``), read every few samples. Controllers can move its
+     *         depth and frequency while it runs.
      */
     class sfzLFO {
     public:
       /** @brief (Re)configure and restart, with the delay to come. */
       void configure(const DSP::sfzLfo& lfo, Flt sr);
+      /** @brief Go to another depth in a straight line over the next @p samples
+       *         (0 = at once), and to another frequency from the phase it is at. */
+      void follow(Flt newDepth, Flt newFreq, int samples);
       /** @brief Move @p samples on; return the value there, -depth..depth. */
       Flt advance(int samples);
-      /** @brief Whether it moves anything. */
+      /** @brief Whether it moves anything, or a controller can make it do so. */
       bool active() const {
-        return depth != 0.0f;
+        return running;
       }
 
     private:
       long wait = 0; // samples of the delay still to come
       double phase = 0.0, phaseStep = 0.0; // in cycles
       Flt fade = 1.0f, fadeStep = 0.0f;
-      Flt depth = 0.0f;
+      Flt rate = 48000.0f; // the sample rate
+      Flt depth = 0.0f, depthTarget = 0.0f;
+      int depthLeft = 0; // samples from the one to the other
+      bool running = false; // also at depth 0, while a controller can raise it
     };
 
     /** @brief What starts a note: the keyboard and the controllers at that
@@ -364,10 +371,10 @@ namespace YSE {
      *  ``left = min(1, 1 - pan / 100)``, ``right = min(1, 1 + pan / 100)``. A
      *  synth plays them left and right of the position of the note.
      *
-     *  **Controllers.** Volume, amplitude, pan, tuning and crossfades that
-     *  follow a controller read it live (``getController``) through a 10 ms
-     *  smoother, and start at its current value. Without a player the
-     *  instrument's start values hold.
+     *  **Controllers.** Volume, amplitude, pan, tuning, crossfades, the cutoff and
+     *  the depth and frequency of the LFOs that follow a controller read it live
+     *  (``getController``) through a 10 ms smoother, and start at its current
+     *  value. Without a player the instrument's start values hold.
      *
      *  **Shaping.** A region with a ``cutoff`` plays through a filter, a biquad
      *  before its envelope and level. The filter and pitch envelopes and the LFOs
@@ -569,7 +576,8 @@ namespace YSE {
       const Flt* channelControllers() const; // the player's, else the start values
       void followControllers(const DSP::sfzRegion& r); // from now on, from their value now
       void smoothControllers(int blockLen); // one block toward the current values
-      void applyControllers(Layer& L, const DSP::sfzRegion& r) const; // gain, pan, tuneCents
+      // Gain, pan, tuneCents and the shaping; the LFO depths over `lfoSamples`.
+      void applyControllers(Layer& L, const DSP::sfzRegion& r, int lfoSamples) const;
       void outputLevels(const Layer& L, Flt level[2]) const; // gain and pan, per output
       void applyChoke(); // scan layers for a fired choke group
       static Flt cubic(const Flt* d, long n, double pos, long loopStart, long loopEnd,

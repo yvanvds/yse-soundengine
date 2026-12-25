@@ -253,7 +253,7 @@ namespace {
                                                    const std::function<float(long)>& right = {}) {
     auto inst = std::make_shared<samplerInstrument>();
     inst->model = DSP::loadSFZ(fixturesDir() + "/sfz_filter.sfz");
-    REQUIRE(inst->model.regions.size() == 19);
+    REQUIRE(inst->model.regions.size() == 25);
     const int sample = right ? addStereo(*inst, 200000, gen, right) : addSample(*inst, 200000, gen);
     for (DSP::sfzRegion& r : inst->model.regions)
       r.sampleIndex = sample;
@@ -397,6 +397,51 @@ namespace {
     const unsigned n = v.samples[0].getLength();
     return (o[n - 1] - o[n - 9]) / 8.0f;
   }
+
+  // A note of sfz_filter.sfz with an LFO of 100 cents, 6 dB or an octave, by
+  // `what` it moves, held against where the LFO should be.
+  struct LfoNote {
+    enum target { PITCH, LEVEL, FILTER };
+    target what;
+    samplerVoice v;
+    DSP::sfzControllerValues cc{};
+    SOUND_STATUS intent = YSE::SS_STOPPED;
+    int block = 0; // blocks played
+
+    explicit LfoNote(target t) : what(t) {
+      if (what == PITCH)
+        v.setInstrument(filterFixture([](long i) { return static_cast<float>(i); }));
+      else if (what == LEVEL)
+        v.setInstrument(filterFixture([](long) { return 0.5f; }));
+      else
+        v.setInstrument(filterFixture(sine(2000.0f)));
+      v.controllers(cc.data());
+    }
+
+    void start(int key) {
+      block = what == FILTER ? 8 : 1; // past the start of the tone
+      intent = startKey(v, key, block - 1);
+    }
+
+    // Play on and compare; `swing` gives the LFO, -1..1, after so many blocks.
+    template <typename Fn> void check(Fn swing) {
+      CAPTURE(block);
+      if (what == FILTER) {
+        const float cutoff = 1000.0f * std::pow(2.0f, swing(block + 2));
+        const float gain = decibels(amplitudeOf(v, intent, 2000.0f, 4));
+        CHECK(std::fabs(gain - decibels(lowpassGain(2000.0f, cutoff))) < 0.8f);
+        block += 4;
+        return;
+      }
+      v.process(intent);
+      ++block;
+      if (what == PITCH)
+        CHECK(std::fabs(slope(v) - std::pow(2.0f, swing(block) / 12.0f)) < 0.003f);
+      else
+        CHECK(lastSample(v) ==
+              doctest::Approx(0.5f * std::pow(10.0f, 6.0f * swing(block) / 20.0f)).epsilon(0.005));
+    }
+  };
 
 } // namespace
 
@@ -1324,6 +1369,132 @@ TEST_SUITE("dsp") {
     }
   }
 
+  TEST_CASE("samplerVoice: a controller moves the depth of a running LFO (#1518)") {
+    for (const auto what : {LfoNote::PITCH, LfoNote::LEVEL, LfoNote::FILTER}) {
+      CAPTURE(what);
+      LfoNote note(what);
+      float depth = 0.0f;
+      auto swing = [&](int blocks) {
+        return depth * std::sin(2.0f * 3.14159265f * 5.0f * seconds(blocks));
+      };
+      note.start(73 + what);
+      while (seconds(note.block) < 0.33f)
+        note.check(swing);
+
+      // It comes in where it would be had it been heard from the start.
+      for (float value : {0.5f, 1.0f, 0.0f}) {
+        note.cc[1] = depth = value;
+        for (int i = 0; i < 60; ++i, ++note.block)
+          note.v.process(note.intent);
+        const float from = seconds(note.block);
+        while (seconds(note.block) < from + 0.25f)
+          note.check(swing);
+      }
+
+      // The next note has the depth of the controller at once.
+      note.cc[1] = depth = 1.0f;
+      note.start(73 + what);
+      while (seconds(note.block) < 0.25f)
+        note.check(swing);
+    }
+  }
+
+  TEST_CASE("samplerVoice: a controller moves the frequency of an LFO, not its phase (#1518)") {
+    // From 2 to 8 Hz and back, through the 10 ms of the controllers.
+    const float tau = 0.01f;
+    const float ease = 1.0f - std::exp(-seconds(1) / tau);
+    for (const auto what : {LfoNote::PITCH, LfoNote::LEVEL, LfoNote::FILTER}) {
+      CAPTURE(what);
+      // Whole measurements of the filter, which take four blocks.
+      const int up = 4 * static_cast<int>(0.3f / seconds(4));
+      const int down = 4 * static_cast<int>(0.7f / seconds(4));
+      const int length = static_cast<int>(1.0f / seconds(1));
+      std::vector<float> phase{0.0f}; // after so many blocks
+      float smooth = 0.0f;
+      for (int b = 0; b < length + 8; ++b) {
+        smooth += ((b >= up && b < down ? 1.0f : 0.0f) - smooth) * ease;
+        phase.push_back(phase.back() + (2.0f + 6.0f * smooth) * seconds(1));
+      }
+      LfoNote note(what);
+      note.start(76 + what);
+      while (note.block < length) {
+        note.cc[1] = note.block >= up && note.block < down ? 1.0f : 0.0f;
+        note.check([&](int blocks) {
+          return std::sin(2.0f * 3.14159265f * phase[static_cast<size_t>(blocks)]);
+        });
+      }
+    }
+  }
+
+  TEST_CASE("samplerVoice: an LFO that a controller brings in does not jump (#1518)") {
+    // At its peak, where a jump would be largest: 24 dB up, and back.
+    auto inst = fromText("<region> amplfo_freq=1 amplfo_depthcc1=24", {0.5f});
+    DSP::sfzControllerValues cc{};
+    samplerVoice v;
+    v.setInstrument(inst);
+    v.controllers(cc.data());
+    SOUND_STATUS intent = startHeld(v, static_cast<int>(0.25f / seconds(1)));
+    float last = lastSample(v);
+    CHECK(last == doctest::Approx(0.5f));
+    float step = 0.0f, top = 0.0f;
+    for (float value : {1.0f, 0.0f}) {
+      cc[1] = value;
+      for (int b = 0; b < 10; ++b) {
+        v.process(intent);
+        for (unsigned i = 0; i < v.samples[0].getLength(); ++i) {
+          const float now = v.samples[0].getPtr()[i];
+          step = std::max(step, std::fabs(decibels(now / last)));
+          top = std::max(top, now);
+          last = now;
+        }
+      }
+    }
+    CHECK(top > 0.5f * std::pow(10.0f, 20.0f / 20.0f));
+    // The first block takes a quarter of the way, in a line over its length.
+    CHECK(step < 1.2f * 0.26f * 24.0f / static_cast<float>(YSE::STANDARD_BUFFERSIZE));
+  }
+
+  TEST_CASE("samplerVoice: controllers keep an LFO in its range (#1518)") {
+    DSP::sfzControllerValues cc{};
+    samplerVoice v;
+    auto settle = [&](const char* sfz) {
+      v.setInstrument(fromText(sfz, {0.5f}));
+      v.controllers(cc.data());
+      cc[1] = 0.0f;
+      SOUND_STATUS intent = startHeld(v, 40); // about 0.12 s
+      cc[1] = 1.0f;
+      for (int i = 0; i < 60; ++i)
+        v.process(intent);
+      return intent;
+    };
+
+    SUBCASE("at 0 Hz or below it stands still where it is") {
+      SOUND_STATUS intent = settle("<region> amplfo_freq=1 amplfo_depth=6 amplfo_freqcc1=-50");
+      const float held = lastSample(v);
+      CHECK(held > 0.55f);
+      for (int i = 0; i < 100; ++i)
+        v.process(intent);
+      CHECK(lastSample(v) == doctest::Approx(held));
+    }
+    SUBCASE("depths add up, to a limit") {
+      SOUND_STATUS intent =
+          settle("<region> amplfo_freq=100 amplfo_depth=144 amplfo_depthcc1=144 "
+                 "amplfo_freqcc1=200 pitchlfo_freq=100 pitchlfo_depth=12000 "
+                 "pitchlfo_depthcc1=12000 loop_mode=loop_continuous loop_start=0 loop_end=99");
+      const float most = 0.5f * std::pow(10.0f, 144.0f / 20.0f);
+      for (int b = 0; b < 100; ++b) {
+        v.process(intent);
+        for (UInt i = 0; i < YSE::STANDARD_BUFFERSIZE; ++i)
+          REQUIRE(std::fabs(v.samples[0].getPtr()[i]) <= most * 1.001f);
+      }
+    }
+    SUBCASE("two controllers on one depth add up") {
+      cc[2] = 1.0f;
+      settle("<region> amplfo_freq=1 amplfo_depth=2 amplfo_depthcc1=3 amplfo_depthcc2=-5");
+      CHECK(lastSample(v) == doctest::Approx(0.5f).epsilon(0.0001)); // 2 + 3 - 5
+    }
+  }
+
   TEST_CASE("samplerVoice: a slurred note starts past the attack of all its envelopes") {
     auto inst = std::make_shared<samplerInstrument>();
     const int ramp = addSample(*inst, 200000, [](long i) { return static_cast<float>(i); });
@@ -1545,6 +1716,7 @@ TEST_SUITE("dsp") {
       for (const DSP::sfzRegion& r : v.instrument()->model.regions) {
         SOUND_STATUS intent = startKey(v, r.lokey, 2);
         cc[1] = 1.0f - cc[1];
+        v.process(intent);
         v.process(intent);
         intent = YSE::SS_WANTSTOSTOP;
         v.process(intent);

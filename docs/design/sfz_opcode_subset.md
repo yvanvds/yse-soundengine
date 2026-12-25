@@ -369,7 +369,9 @@ supporting the whole set costs nothing beyond building the breakpoints.
 | LFO `_fade` | **IN** | `0` | Seconds from there to its full depth. |
 | LFO `_freq` | **IN** | `0` | Hz, 0..100. At 0 it does nothing. |
 | LFO `_depth` | **IN** | `0` | How far it swings either way: dB for `amplfo` (±144), cents for the others (±12000). |
-| `_*_onccN`, `_*_ccN`, `_start`, `_*_shape`, `_*aft`, LFO `_wave` | **OUT** | — | Depths, times and rates that follow a controller or the pressure; other shapes. |
+| LFO `_depthccN` (`_depth_onccN`, `_depth_ccN`) | **IN** | `0` | Added to the depth at the top of controller N, in its units and held to the same range ([below](#controllers)). |
+| LFO `_freqccN` (`_freq_onccN`, `_freq_ccN`) | **IN** | `0` | Hz added at the top of controller N, held to ±200. |
+| The other `_*_onccN` and `_*ccN`, `_start`, `_*_shape`, `_*aft`, LFO `_wave` | **OUT** | — | Envelope depths and times, and LFO delays and fades, that follow a controller; anything that follows the pressure; other shapes. |
 
 ### Groups / choke
 
@@ -626,6 +628,12 @@ Opcodes for the extended controllers of ARIA (128 and up) are skipped.
   with each new instrument and at a controller reset (121).
 - **The cutoff** follows `cutoff_onccN` the same way: cents times the value,
   through the same smoother.
+- **LFOs** follow `amplfo_depthccN`, `fillfo_freqccN` and the other four (#1518)
+  through it too: the depth or frequency of the region plus each value times
+  that of the opcode, held to 0..100 Hz, ±144 dB and ±12000 cents. An LFO whose
+  depth is 0 runs all the same, delay and fade included, so a controller brings
+  it in where it is. The depth moves linearly within each block. A new
+  frequency goes on from the phase it finds; at 0 Hz the LFO stands still there.
 - **No default mapping.** Controllers 7, 10 and 11 do nothing unless the file
   ties something to them. ARIA and sfizz move volume, pan and expression with
   them.
@@ -1102,7 +1110,7 @@ struct sfzRegion {
   std::vector<sfzControllerDepth> cutoffCC;
   // modulation (depth 0 = unused)
   sfzEnvelope filterEg, pitchEg;        // six stages, their vel2*, depth, vel2depth
-  sfzLfo ampLfo, filterLfo, pitchLfo;   // delay, fade, freq, depth
+  sfzLfo ampLfo, filterLfo, pitchLfo;   // delay, fade, freq, depth, freqCC, depthCC
 };
 
 struct sfzInstrument {
@@ -1208,8 +1216,9 @@ Consolidated for quick reference (each justified in
 - A second filter, filters past two poles, equalisers, effect sends.
 - SFZ v2 envelopes and LFOs (`egN_*`, `lfoN_*`).
 - Bend gating of regions (`lobend`/`hibend`), and controllers past 127.
-- Envelope segments, LFOs and resonance that follow a controller
-  (`ampeg_*_onccN`, `pitchlfo_depthccN`, `resonance_onccN`), and the
+- Envelope segments and depths and resonance that follow a controller
+  (`ampeg_*_onccN`, `fileg_depthccN`, `resonance_onccN`), anything that follows
+  the channel pressure (`*_depthchanaft`, `cutoff_chanaft`), and the
   smoothing and curve of a modulation (`*_smoothccN`, `*_curveccN`).
 - Disk streaming for the sampler (full preload only in v1; the honest
   cost of flipping later is stated in [§9](#preload-policy)).

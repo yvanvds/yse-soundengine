@@ -998,6 +998,62 @@ TEST_SUITE("instrumentcapi") {
     yse_system_close(sys);
   }
 
+  TEST_CASE("c-api instrument: the mod wheel brings in a tremolo in the whole engine (#1518)") {
+    YseSystem* sys = yse_system_get();
+    REQUIRE(sys != nullptr);
+    yse_system_close(sys);
+    if (yse_system_init_offline(sys) != YSE_OK) return; // unavailable → skip
+
+    const std::string tone = "yse_capi_1518.wav";
+    const std::string sfz = "yse_capi_1518.sfz";
+    REQUIRE(writeTone(tone, 4800)); // whole periods
+    {
+      std::ofstream f(sfz, std::ios::trunc);
+      f << "<region> sample=yse_capi_1518.wav loop_mode=loop_continuous pitch_keytrack=0\n"
+           "amplfo_freq=6 amplfo_depthcc1=6\n";
+      REQUIRE(static_cast<bool>(f));
+    }
+    YseSfzInstrument* inst = yse_sfz_load(sfz.c_str());
+    std::remove(sfz.c_str());
+    std::remove(tone.c_str());
+    REQUIRE(inst != nullptr);
+    CHECK(yse_sfz_get_controller_number(inst, 0) == 1);
+    YseSynth* syn = yse_synth_create();
+    REQUIRE(yse_synth_add_voices_sampler(syn, inst, 2, 0, 0, 127) == YSE_OK);
+    yse_sfz_destroy(inst);
+    YseSound* snd = yse_sound_create();
+    REQUIRE(yse_synth_attach_to_sound(syn, snd, nullptr, 0.9f) == YSE_OK);
+    yse_sound_play(snd);
+    REQUIRE(drainUntilVoices(sys, syn, 2));
+    drainFor(sys, 50);
+
+    // The loudest block over the softest one, in more than a period of the LFO.
+    auto swing = [&] {
+      render(sys, 100);
+      float most = 0.f, least = 1e9f;
+      for (int i = 0; i < 100; ++i) {
+        render(sys, 1);
+        const float level = yse_channel_get_peak_linear_post_output(yse_channel_master(), 0);
+        most = std::max(most, level);
+        least = std::min(least, level);
+      }
+      REQUIRE(most > 0.001f);
+      return 20.f * std::log10(most / least);
+    };
+    yse_synth_note_on(syn, 1, 60, 1.f);
+    CHECK(swing() < 0.5f);
+    yse_synth_controller(syn, 1, 1, 1.f);
+    CHECK(swing() == doctest::Approx(12.f).epsilon(0.05)); // 6 dB either way
+    yse_synth_controller(syn, 1, 1, 0.5f);
+    CHECK(swing() == doctest::Approx(6.f).epsilon(0.08));
+    yse_synth_all_notes_off(syn, 0);
+
+    yse_sound_destroy(snd);
+    yse_synth_destroy(syn);
+    drainFor(sys, 300);
+    yse_system_close(sys);
+  }
+
   // ─── VA voice: full parameter set dialled from C, then rendered ────────────
 
   TEST_CASE("c-api instrument: VA patch set through every setter and rendered") {

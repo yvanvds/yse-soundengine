@@ -115,6 +115,8 @@ with ``controller(channel, number, value)``, the value from 0 to 1:
   level, the pan or the pitch to a controller. The pan, also the fixed ``pan`` of
   a region, needs a voice with two outputs (see `Stereo`_).
 - ``cutoff_onccN`` opens or closes the filter of a region.
+- ``pitchlfo_depthccN`` and ``amplfo_depthccN`` bring in a vibrato or a tremolo,
+  and ``pitchlfo_freqccN`` changes its speed (see `Filter, envelopes and LFOs`_).
 - ``loccN`` / ``hiccN`` choose the regions of the next notes, for example other
   samples while the pedal is down.
 - ``on_loccN`` / ``on_hiccN`` start a region from the controller itself, such as
@@ -173,7 +175,8 @@ further:
   ``ampeg_*`` and a ``depth`` in cents: 1200 is an octave.
 - ``amplfo_*``, ``fillfo_*`` and ``pitchlfo_*`` swing the level (in dB), the
   cutoff and the pitch (in cents) with a ``freq``, a ``depth``, a ``delay`` and a
-  ``fade``.
+  ``fade``. With ``pitchlfo_freq=5 pitchlfo_depthcc1=30`` the mod wheel is the
+  depth of the vibrato: none at the bottom, 30 cents at the top.
 - ``ampeg_vel2attack`` and its family add to a stage by the velocity of the note.
 
 Every region has its own. In the legato mode a slurred note starts past the

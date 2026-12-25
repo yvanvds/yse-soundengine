@@ -36,3 +36,12 @@ ampeg_vel2release=-1.8
 <region> key=70 pitchlfo_freq=5 pitchlfo_depth=100 pitchlfo_delay=0.1 pitchlfo_fade=0.2
 <region> key=71 amplfo_freq=5 amplfo_depth=6 amplfo_delay=0.1 amplfo_fade=0.2
 <region> key=72 cutoff=1000 fillfo_freq=5 fillfo_depth=1200 fillfo_delay=0.1 fillfo_fade=0.2
+
+// LFOs on the mod wheel: their depth, from nothing, and their frequency, from 2 Hz.
+<group>
+<region> key=73 pitchlfo_freq=5 pitchlfo_depthcc1=100
+<region> key=74 amplfo_freq=5 amplfo_depthcc1=6
+<region> key=75 cutoff=1000 fillfo_freq=5 fillfo_depthcc1=1200
+<region> key=76 pitchlfo_depth=100 pitchlfo_freq=2 pitchlfo_freqcc1=6
+<region> key=77 amplfo_depth=6 amplfo_freq=2 amplfo_freqcc1=6
+<region> key=78 cutoff=1000 fillfo_depth=1200 fillfo_freq=2 fillfo_freqcc1=6
