@@ -806,13 +806,15 @@ TEST_SUITE("capilowcov") {
         yse_midi_out_open(outB, id);
         CHECK(devices.openMidiOutPortCount() == 2u);
         const unsigned char program[] = {0xC0, 2};
-        yse_midi_out_raw(outB, program, sizeof(program));
-        CHECK(TestHelpers::pacedUntil(5000, [&] { return got.count() >= 1; }));
-        const auto msgs = got.take();
-        CHECK(msgs.size() == 1u);
-        if (!msgs.empty()) {
-          CHECK(msgs[0] == std::vector<unsigned char>(program, program + sizeof(program)));
-        }
+        // Sent until it arrives (#1485): PipeWire's JACK lists a connection
+        // before it carries anything, and drops what is sent until then. A dead
+        // connection never carries one.
+        CHECK(TestHelpers::pacedUntil(5000, [&] {
+          yse_midi_out_raw(outB, program, sizeof(program));
+          return got.count() >= 1;
+        }));
+        for (const auto& msg : got.take())
+          CHECK(msg == std::vector<unsigned char>(program, program + sizeof(program)));
 
         // The new connection is alive, so it is the one shared from here on.
         YseMidiOut* again = yse_midi_out_create();

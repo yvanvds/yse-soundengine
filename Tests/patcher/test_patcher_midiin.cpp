@@ -719,8 +719,14 @@ TEST_SUITE("patcher") {
       return;
     }
     Rig fresh(YSE::OBJ::M_NOTEIN, std::to_string(index));
-    after.NoteOn(YSE::MIDI::CH_01, static_cast<unsigned char>(64), 100);
-    CHECK(hears(fresh, "o0:64"));
+    // Sent until it arrives (#1485): PipeWire's JACK lists a connection before
+    // it carries anything, and drops what is sent until then. A dead connection
+    // never carries one.
+    CHECK(TestHelpers::pacedUntil(5000, [&] {
+      after.NoteOn(YSE::MIDI::CH_01, static_cast<unsigned char>(64), 100);
+      fresh.Block();
+      return std::find(fresh.log.begin(), fresh.log.end(), "o0:64") != fresh.log.end();
+    }));
 
     // The new connection is alive, so it is the one shared from here on.
     const std::size_t connections = InHub().ConnectionCount(port);
