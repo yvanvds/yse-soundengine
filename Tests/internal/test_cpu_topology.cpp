@@ -17,6 +17,8 @@
 #include <thread>
 #include <vector>
 
+#include "support/temp_root.hpp"
+
 using YSE::INTERNAL::cpuTopology;
 using YSE::INTERNAL::renderScheduler;
 
@@ -45,7 +47,7 @@ namespace {
 
     FakeSysfs() {
       static std::atomic<int> counter{0};
-      root = std::filesystem::temp_directory_path() /
+      root = TestHelpers::tempRoot() /
              ("yse_fake_sysfs_" +
               std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()) + "_" +
               std::to_string(counter.fetch_add(1)));

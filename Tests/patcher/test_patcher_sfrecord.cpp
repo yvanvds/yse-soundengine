@@ -36,6 +36,7 @@
 #include "support/alloc_probe.hpp"
 #include "support/audio_helpers.hpp"
 #include "support/scoped_cwd.hpp"
+#include "support/temp_root.hpp"
 #include "support/work_file.hpp"
 #include "sinks.hpp"
 
@@ -55,7 +56,7 @@ namespace {
   // directory (issue #1321) and the tests use TestHelpers::WorkFolder.
   struct TempFolder {
     fs::path path;
-    explicit TempFolder(const char* name) : path(fs::temp_directory_path() / name) {
+    explicit TempFolder(const char* name) : path(TestHelpers::tempRoot() / name) {
       std::error_code ec;
       fs::remove_all(path, ec);
       fs::create_directories(path);
@@ -527,7 +528,7 @@ TEST_SUITE("patcher") {
             "(#1321)") {
     const TestHelpers::ScopedWorkingDirectory cwd("yse_sfrecord_confine_1321");
     const fs::path escape = cwd.path().parent_path() / "yse_sfrecord_escape_1321.wav";
-    const fs::path absolute = fs::temp_directory_path() / "yse_sfrecord_absolute_1321.wav";
+    const fs::path absolute = TestHelpers::tempRoot() / "yse_sfrecord_absolute_1321.wav";
     std::error_code ec;
     fs::remove(escape, ec);
     fs::remove(absolute, ec);

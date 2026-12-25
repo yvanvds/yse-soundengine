@@ -25,6 +25,8 @@
 #include <thread>
 #include <vector>
 
+#include "support/temp_root.hpp"
+
 TEST_SUITE("io") {
 
   TEST_CASE("BufferIO: public API exercised on a single instance") {
@@ -216,8 +218,7 @@ TEST_SUITE("io") {
       original.getPtr()[i] = 0.25f + static_cast<float>(i) * 0.01f;
     }
 
-    const std::filesystem::path path =
-        std::filesystem::temp_directory_path() / "yse_bufferio_825.wav";
+    const std::filesystem::path path = TestHelpers::tempRoot() / "yse_bufferio_825.wav";
     std::error_code ec;
     std::filesystem::remove(path, ec); // best effort: start from a clean slate
     // save() refuses while a custom IO layer is active (it is read-only), so
@@ -443,8 +444,7 @@ TEST_SUITE("io") {
       original.getPtr()[i] = 0.25f + static_cast<float>(i) * 0.01f;
     }
 
-    const std::filesystem::path path =
-        std::filesystem::temp_directory_path() / "yse_bufferio_826.wav";
+    const std::filesystem::path path = TestHelpers::tempRoot() / "yse_bufferio_826.wav";
     std::error_code ec;
     std::filesystem::remove(path, ec); // best effort: start from a clean slate
     REQUIRE(original.save(path.string().c_str()));

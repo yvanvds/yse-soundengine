@@ -44,6 +44,7 @@
 #include "support/guarded_bytes.hpp"
 #include "support/pool_blocker.hpp"
 #include "support/scoped_cwd.hpp"
+#include "support/temp_root.hpp"
 #include "support/timer_pacing.hpp"
 #include "support/work_file.hpp"
 
@@ -1939,7 +1940,7 @@ TEST_SUITE("capilowcov") {
     // number made from it reach the host.
     REQUIRE(capilowcov::ensureOffline());
     namespace fs = std::filesystem;
-    const fs::path folder = fs::temp_directory_path() / "yse_capi_render_send_1353";
+    const fs::path folder = TestHelpers::tempRoot() / "yse_capi_render_send_1353";
     std::error_code ec;
     fs::remove_all(folder, ec);
     fs::create_directories(folder);
@@ -3430,7 +3431,7 @@ TEST_SUITE("capilowcov") {
     // the callback — or refusing, or not answering in time.
     REQUIRE(capilowcov::ensureOffline());
     namespace fs = std::filesystem;
-    const fs::path folder = fs::temp_directory_path() / "yse_capi_resolver_1255";
+    const fs::path folder = TestHelpers::tempRoot() / "yse_capi_resolver_1255";
     std::error_code ec;
     fs::remove_all(folder, ec);
     fs::create_directories(folder);
@@ -3586,7 +3587,7 @@ TEST_SUITE("capilowcov") {
     // the count reads 0 and only then destroys the patcher, so the write lands.
     REQUIRE(capilowcov::ensureOffline());
     namespace fs = std::filesystem;
-    const fs::path stored = fs::temp_directory_path() / "yse_capi_in_flight_1371.txt";
+    const fs::path stored = TestHelpers::tempRoot() / "yse_capi_in_flight_1371.txt";
     std::error_code ec;
     fs::remove(stored, ec);
 
@@ -3633,7 +3634,7 @@ TEST_SUITE("capilowcov") {
     REQUIRE(capilowcov::ensureOffline());
     namespace fs = std::filesystem;
     const TestHelpers::ScopedWorkingDirectory cwd("yse_capi_orphan_1378");
-    const fs::path store = fs::temp_directory_path() / "yse_capi_orphan_1378_store";
+    const fs::path store = TestHelpers::tempRoot() / "yse_capi_orphan_1378_store";
     std::error_code ec;
     fs::remove_all(store, ec);
     fs::create_directories(store);

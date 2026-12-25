@@ -22,6 +22,7 @@
 #include "patcher/patcherImplementation.h"
 #include "patcher/sampling/dSfinfo.h"
 #include "support/alloc_probe.hpp"
+#include "support/temp_root.hpp"
 #include "sinks.hpp"
 
 using TestHelpers::OrderSink;
@@ -36,7 +37,7 @@ namespace {
   }
 
   std::string TempFile(const char* name) {
-    const std::filesystem::path path = std::filesystem::temp_directory_path() / name;
+    const std::filesystem::path path = TestHelpers::tempRoot() / name;
     std::error_code ec;
     std::filesystem::remove(path, ec);
     return path.string();

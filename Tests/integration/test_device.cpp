@@ -454,7 +454,7 @@ TEST_SUITE("integration") {
   // channelImplementation::dsp(); this test samples cpuLoad once per
   // second through idle → playing → stopped phases and asserts the
   // stopped reading decays back to the idle baseline. CSV trace written
-  // to a deterministic temp path for offline correlation.
+  // to the working directory for offline correlation.
   //
   // The graph mirrors AudioTest (11 sines + low-pass), the same DSP
   // shape from the original repro, so the test also exercises the
@@ -509,10 +509,11 @@ TEST_SUITE("integration") {
       trace.push_back({5 + i, "stopped", sample_cpu()});
     }
 
-    // Drop the trace to a deterministic temp path. Whoever runs the test
+    // Drop the trace in the working directory (build-X/bin/ under ctest),
+    // where it outlives the run and is this build's own. Whoever runs the test
     // can diff this against an external CPU probe to confirm whether the
     // engine reading still drifts up under their setup.
-    const auto log_path = std::filesystem::temp_directory_path() / "yse_cpuload_issue82.csv";
+    const auto log_path = std::filesystem::absolute("yse_cpuload_issue82.csv");
     {
       std::ofstream csv(log_path);
       csv << "t_secs,phase,cpu_load\n";

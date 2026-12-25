@@ -37,6 +37,7 @@
 
 #include "support/alloc_probe.hpp"
 #include "support/audio_helpers.hpp"
+#include "support/temp_root.hpp"
 
 #include "yse_c/yse_common.h"
 #include "yse_c/yse_dsp_filters.h"
@@ -63,7 +64,7 @@ namespace {
                 "YseDspSampleBufferInfo is caller-allocated ABI: do not append fields");
 
   std::string TempPath(const char* name) {
-    const std::filesystem::path path = std::filesystem::temp_directory_path() / name;
+    const std::filesystem::path path = TestHelpers::tempRoot() / name;
     std::error_code ec;
     std::filesystem::remove_all(path, ec);
     return path.string();

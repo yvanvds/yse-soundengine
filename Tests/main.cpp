@@ -22,6 +22,7 @@
 
 #include "yse.hpp"
 #include "support/null_device.hpp"
+#include "support/temp_root.hpp"
 
 #define DOCTEST_CONFIG_IMPLEMENT
 #include <doctest/doctest.h>
@@ -197,11 +198,16 @@ int main(int argc, char** argv) {
   doctest::Context context;
   context.applyCommandLine(argc, argv);
   const int res = context.run();
-  if (context.shouldExit()) return res;
+  if (context.shouldExit()) {
+    TestHelpers::removeTempRoot();
+    return res;
+  }
 
   if (TestHelpers::engineInitialized()) {
     YSE::System().close();
   }
+  // After close(), so no engine thread still has a file open in it.
+  TestHelpers::removeTempRoot();
   return res;
 }
 

@@ -13,6 +13,7 @@
 #include <string>
 
 #include "dsp/fileBuffer.hpp"
+#include "support/temp_root.hpp"
 
 TEST_SUITE("dsp") {
 
@@ -24,8 +25,7 @@ TEST_SUITE("dsp") {
       b.getPtr()[i] = static_cast<float>(i) * 0.25f - 1.75f;
     }
 
-    const std::filesystem::path path =
-        std::filesystem::temp_directory_path() / "yse_file_buffer_580.wav";
+    const std::filesystem::path path = TestHelpers::tempRoot() / "yse_file_buffer_580.wav";
     std::error_code ec;
     std::filesystem::remove(path, ec); // best effort: start from a clean slate
 
@@ -59,7 +59,7 @@ TEST_SUITE("dsp") {
     // A directory that does not exist cannot be written into; the old stub
     // returned true here too.
     const std::filesystem::path missing =
-        std::filesystem::temp_directory_path() / "yse_no_such_dir_580" / "out.wav";
+        TestHelpers::tempRoot() / "yse_no_such_dir_580" / "out.wav";
     CHECK_FALSE(b.save(missing.string().c_str()));
     CHECK_FALSE(std::filesystem::exists(missing));
   }

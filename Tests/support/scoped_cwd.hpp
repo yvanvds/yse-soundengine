@@ -19,13 +19,14 @@
 #include <filesystem>
 #include <system_error>
 
+#include "support/temp_root.hpp"
+
 namespace TestHelpers {
 
   class ScopedWorkingDirectory {
   public:
     explicit ScopedWorkingDirectory(const char* name)
-      : previous_(std::filesystem::current_path()),
-        dir_(std::filesystem::temp_directory_path() / name) {
+      : previous_(std::filesystem::current_path()), dir_(TestHelpers::tempRoot() / name) {
       std::error_code ec;
       std::filesystem::remove_all(dir_, ec);
       std::filesystem::create_directories(dir_);

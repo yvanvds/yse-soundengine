@@ -148,7 +148,7 @@ Read by the global `/work-issues` skill and its per-issue workers.
   (`YseEngine/`, `Tests/`, `Bench/`, `cmake/`, `CMakeLists.txt`,
   `CMakePresets.json`). Docs-, Python- or Android-only diffs skip it. It builds
   and runs ctest in MSYS2 CLANG64 in a VM reset to a snapshot, so it takes
-  about 12 minutes (a full build every run). Expect 46 tests. Exit 124 is a
+  about 12 minutes (a full build every run). Expect 47 tests. Exit 124 is a
   timeout and 125 a VM or setup failure, not a test result. PR CI only
   syntax-checks against mingw headers, the VM's packages are newer than
   `windows.yml`'s, and it has a real audio device, so this gate catches what
