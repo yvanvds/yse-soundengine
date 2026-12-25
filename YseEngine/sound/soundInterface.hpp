@@ -330,6 +330,8 @@ namespace YSE {
      *  @brief Seek to a position in the source file.
      *
      *  Distinct from ``pos`` — that controls position in the virtual scene.
+     *  Does nothing on a sound without a file or buffer: a DSP source, a synth
+     *  or a patcher.
      *
      *  @param value New playhead position in samples, in [0, ``length()``].
      */

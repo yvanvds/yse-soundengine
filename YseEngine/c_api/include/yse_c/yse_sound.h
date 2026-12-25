@@ -148,7 +148,8 @@ YSE_C_API int yse_sound_get_occlusion(YseSound* s);
     and the stop. */
 YSE_C_API void yse_sound_fade_and_stop(YseSound* s, unsigned int time_ms);
 
-/** Playhead. */
+/** Playhead, in samples. Setting it does nothing on a sound without a file or
+    buffer (a synth or a patcher): its time and length stay 0. */
 YSE_C_API void yse_sound_set_time(YseSound* s, float samples);
 YSE_C_API float yse_sound_get_time(YseSound* s);
 YSE_C_API unsigned int yse_sound_length(YseSound* s);

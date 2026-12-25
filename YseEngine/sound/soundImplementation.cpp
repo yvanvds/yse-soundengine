@@ -593,6 +593,7 @@ void YSE::SOUND::implementationObject::parseMessage(const messageObject& message
     break;
   }
   case MESSAGE::TIME: {
+    if (playerType != PT_FILE) break; // no file, so no position (issue #1533)
     newFilePos = message.floatValue;
     setFilePos = true;
     break;
