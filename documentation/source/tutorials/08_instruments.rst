@@ -102,9 +102,7 @@ with ``controller(channel, number, value)``, the value from 0 to 1:
   mod wheel or a breath controller swells a held note.
 - ``volume_onccN``, ``amplitude_onccN``, ``pan_onccN`` and ``tune_onccN`` tie a
   level, the pan or the pitch to a controller. The pan, also the fixed ``pan`` of
-  a region, needs a voice with two outputs: ``samplerVoice(2)``, or in C
-  ``yse_synth_add_voices_sampler_ex`` with 2 as its last argument. They play left
-  and right of the position of the note.
+  a region, needs a voice with two outputs (see `Stereo`_).
 - ``cutoff_onccN`` opens or closes the filter of a region.
 - ``loccN`` / ``hiccN`` choose the regions of the next notes, for example other
   samples while the pedal is down.
@@ -123,6 +121,22 @@ Changes are smoothed over about 10 ms. The file can set start values
 In C, ``yse_sfz_get_controller_count`` and its companions read the same list.
 ``bend_up`` and ``bend_down`` set how far the pitch wheel bends a region, two
 semitones either way without them.
+
+Stereo
+------
+
+``samplerVoice()`` has one output: it adds up the two channels of a stereo
+sample, half of each, and ignores the ``pan`` of the regions. For an instrument
+that was recorded in stereo, make a voice with two:
+
+.. code-block:: cpp
+
+   proto_ = std::make_unique<YSE::SYNTH::samplerVoice>(2);
+
+In C that is ``yse_synth_add_voices_sampler_ex`` with 2 as its last argument.
+Each channel of the sample then has its own output, and ``pan`` is their balance;
+a mono sample plays from both. The synth places the two outputs left and right of
+the position of the note.
 
 Filter, envelopes and LFOs
 --------------------------

@@ -16,6 +16,8 @@
 //   - slurs: where a slurred note starts, its glide, no release sample (#1474),
 //   - filters, filter / pitch envelopes, LFOs, ampeg_vel2*: the values of
 //     sfz_filter.sfz measured on the sound (#1473),
+//   - stereo samples: a channel per output, each as a mono sample would play,
+//     through pan, filters, envelopes, controllers and fades (#1521),
 //   - hi-hat choke pair (fast + normal off_mode),
 //   - multi-layer end-of-life (longest layer governs SS_STOPPED),
 //   - clone() shares the immutable instrument (no PCM duplication),
@@ -89,6 +91,17 @@ namespace {
 
   int addConst(samplerInstrument& inst, float value, long frames) {
     return addSample(inst, frames, [=](long) { return value; });
+  }
+
+  // The same with two channels.
+  template <typename Left, typename Right>
+  int addStereo(samplerInstrument& inst, long frames, Left left, Right right) {
+    const int index = addSample(inst, frames, left);
+    addSample(inst, frames, right);
+    const DSP::fileBuffer second = inst.samples.back().channels[0];
+    inst.samples.pop_back();
+    inst.samples.back().channels.push_back(second);
+    return index;
   }
 
   // A one-region instrument playing sample `sampleIdx`.
@@ -226,12 +239,14 @@ namespace {
     return [step](long i) { return static_cast<float>(std::sin(step * static_cast<double>(i))); };
   }
 
-  // The regions of sfz_filter.sfz, all on one sample; its keys do not transpose.
-  std::shared_ptr<samplerInstrument> filterFixture(const std::function<float(long)>& gen) {
+  // The regions of sfz_filter.sfz, all on one sample, a stereo one with `right`;
+  // its keys do not transpose.
+  std::shared_ptr<samplerInstrument> filterFixture(const std::function<float(long)>& gen,
+                                                   const std::function<float(long)>& right = {}) {
     auto inst = std::make_shared<samplerInstrument>();
     inst->model = DSP::loadSFZ(fixturesDir() + "/sfz_filter.sfz");
     REQUIRE(inst->model.regions.size() == 19);
-    const int sample = addSample(*inst, 200000, gen);
+    const int sample = right ? addStereo(*inst, 200000, gen, right) : addSample(*inst, 200000, gen);
     for (DSP::sfzRegion& r : inst->model.regions)
       r.sampleIndex = sample;
     return inst;
@@ -309,6 +324,43 @@ namespace {
   float fall(float t) {
     return std::max(0.0f, 1.0f - t / 0.2f);
   }
+
+  // Voices that play the same notes: one a stereo sample, two its channels as
+  // mono samples, and a fourth the stereo sample through one output.
+  struct StereoVoices {
+    samplerVoice stereo{2}, left{2}, right{2}, summed{1};
+
+    // `make(left, right)` builds an instrument; without `right` it is mono.
+    template <typename Make>
+    StereoVoices(const Make& make, const std::function<float(long)>& l,
+                 const std::function<float(long)>& r) {
+      stereo.setInstrument(make(l, r));
+      left.setInstrument(make(l, nullptr));
+      right.setInstrument(make(r, nullptr));
+      summed.setInstrument(make(l, r));
+    }
+
+    template <typename Fn> void each(Fn fn) {
+      for (samplerVoice* v : {&stereo, &left, &right, &summed})
+        fn(*v);
+    }
+
+    // The largest difference in the last block between the stereo voice and the
+    // mono ones, and between the sum and theirs.
+    float difference() {
+      const float* s0 = stereo.samples[0].getPtr();
+      const float* s1 = stereo.samples[1].getPtr();
+      const float* l = left.samples[0].getPtr();
+      const float* r = right.samples[1].getPtr();
+      const float* m = summed.samples[0].getPtr();
+      float most = 0.0f;
+      for (unsigned i = 0; i < YSE::STANDARD_BUFFERSIZE; ++i) {
+        most = std::max({most, std::fabs(s0[i] - l[i]), std::fabs(s1[i] - r[i]),
+                         std::fabs(m[i] - 0.5f * (l[i] + r[i]))});
+      }
+      return most;
+    }
+  };
 
   // The playback speed at the end of a block of a sample that plays its own
   // frame number.
@@ -1467,6 +1519,193 @@ TEST_SUITE("dsp") {
         cc[1] = 1.0f - cc[1];
         v.process(intent);
         intent = YSE::SS_WANTSTOSTOP;
+        v.process(intent);
+        v.process(intent);
+      }
+      CHECK(TestHelpers::g_alloc_count.load() == 0);
+    }
+  }
+
+  // ─── stereo samples (issue #1521) ────────────────────────────────────────
+
+  TEST_CASE("samplerVoice: a stereo sample plays each channel on its own side (#1521)") {
+    struct {
+      float pan, left, right;
+    } const cases[] = {{0.0f, 0.5f, -0.25f},
+                       {-100.0f, 0.5f, 0.0f},
+                       {100.0f, 0.0f, -0.25f},
+                       {50.0f, 0.25f, -0.25f}};
+    for (const auto& c : cases) {
+      CAPTURE(c.pan);
+      auto inst = std::make_shared<samplerInstrument>();
+      const int sample =
+          addStereo(*inst, 20000, [](long) { return 0.5f; }, [](long) { return -0.25f; });
+      inst->model.regions.push_back(baseRegion(sample));
+      inst->model.regions[0].pan = c.pan;
+      inst->model.valid = true;
+
+      samplerVoice proto(2);
+      proto.setInstrument(inst);
+      const std::unique_ptr<dspVoice> copy(proto.clone());
+      startHeld(static_cast<samplerVoice&>(*copy), 3);
+      samplerVoice one;
+      one.setInstrument(inst);
+      startHeld(one, 3);
+      for (unsigned i = 0; i < YSE::STANDARD_BUFFERSIZE; ++i) {
+        REQUIRE(copy->samples[0].getPtr()[i] == doctest::Approx(c.left));
+        REQUIRE(copy->samples[1].getPtr()[i] == doctest::Approx(c.right));
+        REQUIRE(one.samples[0].getPtr()[i] == doctest::Approx(0.125f)); // the sum, no pan
+      }
+    }
+  }
+
+  TEST_CASE("samplerVoice: each channel of a stereo sample sounds as a mono sample does (#1521)") {
+    // Every filter, envelope and LFO of the fixture, with a moving controller.
+    // The two channels differ, so a filter that mixes their states is heard.
+    DSP::sfzControllerValues cc{};
+    StereoVoices all([](const auto& l, const auto& r) { return filterFixture(l, r); }, sine(440.0f),
+                     sine(1700.0f));
+    all.each([&](samplerVoice& v) { v.controllers(cc.data()); });
+    const std::vector<DSP::sfzRegion> regions = all.stereo.instrument()->model.regions;
+    for (const DSP::sfzRegion& r : regions) {
+      CAPTURE(r.lokey);
+      float loudest = 0.0f, apart = 0.0f, most = 0.0f;
+      cc[1] = 0.0f;
+      SOUND_STATUS intent = YSE::SS_STOPPED;
+      for (int block = 0; block < 300; ++block) {
+        if (block == 100) cc[1] = 1.0f;
+        all.each([&](samplerVoice& v) {
+          intent = block == 0 ? YSE::SS_WANTSTOPLAY
+                              : (block < 250 ? YSE::SS_PLAYING : YSE::SS_WANTSTOSTOP);
+          v.frequency(static_cast<float>(r.lokey));
+          v.velocity(1.0f);
+          v.process(intent);
+        });
+        most = std::max(most, all.difference());
+        loudest = std::max(loudest, TestHelpers::measureRms(all.stereo.samples[0]));
+        for (unsigned i = 0; i < YSE::STANDARD_BUFFERSIZE; ++i)
+          apart = std::max(apart, std::fabs(all.stereo.samples[0].getPtr()[i] -
+                                            all.stereo.samples[1].getPtr()[i]));
+      }
+      CHECK(most < 1e-5f);
+      CHECK(loudest > 0.01f);
+      CHECK(apart > 0.01f);
+    }
+  }
+
+  TEST_CASE("samplerVoice: loops, bends, glides and fades treat both channels alike (#1521)") {
+    for (const char* opcodes : {"", "cutoff=1200 pitchlfo_freq=6 pitchlfo_depth=40"}) {
+      CAPTURE(opcodes);
+      auto make = [&](const std::function<float(long)>& l, const std::function<float(long)>& r) {
+        auto inst = std::make_shared<samplerInstrument>();
+        const std::string sfz =
+            std::string("<global> sample=*silence amp_veltrack=0 ") + opcodes +
+            "\n<region> key=60 pitch_keytrack=100 loop_mode=loop_continuous loop_start=500 "
+            "loop_end=1500 pan_oncc1=80 off_by=1\n"
+            "<region> key=61 group=1\n"
+            "<region> key=60 trigger=release volume=-6\n";
+        inst->model = DSP::parseSFZ(sfz, "");
+        REQUIRE(inst->model.regions.size() == 3);
+        const int sample = r ? addStereo(*inst, 6000, l, r) : addSample(*inst, 6000, l);
+        for (DSP::sfzRegion& region : inst->model.regions)
+          region.sampleIndex = sample;
+        return inst;
+      };
+      StereoVoices all(make, sine(300.0f), sine(900.0f));
+      DSP::sfzControllerValues cc{};
+      std::vector<SOUND_STATUS> intents(4, YSE::SS_STOPPED);
+      float most = 0.0f;
+      auto run = [&](int blocks, SOUND_STATUS first) {
+        for (int b = 0; b < blocks; ++b) {
+          size_t i = 0;
+          all.each([&](samplerVoice& v) {
+            if (b == 0) intents[i] = first;
+            v.process(intents[i++]);
+          });
+          most = std::max(most, all.difference());
+        }
+      };
+      std::vector<std::unique_ptr<YSE::SYNTH::keyboardState>> keyboards;
+      all.each([&](samplerVoice& v) {
+        keyboards.push_back(v.createKeyboardState());
+        v.controllers(cc.data());
+        v.velocity(1.0f);
+        v.keyDown(true);
+        v.frequency(60.0f);
+      });
+      auto start = [&](int key, bool slurred) {
+        YSE::SYNTH::noteLink link;
+        link.legato = link.slurred = slurred;
+        link.from = 55;
+        link.offset = 0.01f;
+        link.crossfade = 0.02f;
+        link.glide = 0.03f;
+        size_t i = 0;
+        all.each([&](samplerVoice& v) {
+          REQUIRE(keyboards[i]->noteOn(key, 1.0f, cc.data(), link));
+          v.noteStarting(*keyboards[i++]);
+        });
+      };
+
+      // Through the loop, bent, then released, with its release sample.
+      start(60, false);
+      run(30, YSE::SS_WANTSTOPLAY);
+      CHECK(TestHelpers::measureRms(all.stereo.samples[0]) > 0.1f);
+      all.each([](samplerVoice& v) { v.pitchWheel(0.7f); });
+      run(30, YSE::SS_PLAYING);
+      run(80, YSE::SS_WANTSTOSTOP);
+      CHECK(intents[0] == YSE::SS_STOPPED);
+
+      // Slurred in with a glide, and slurred away by the note after it.
+      start(60, true);
+      run(20, YSE::SS_WANTSTOPLAY);
+      all.each([](samplerVoice& v) { v.slurAway(0.02f); });
+      run(20, YSE::SS_WANTSTOSTOP);
+      CHECK(intents[0] == YSE::SS_STOPPED);
+
+      // Choked: a voice of its player starts key 61, which fades this one fast.
+      start(60, false);
+      run(10, YSE::SS_WANTSTOPLAY);
+      size_t i = 0;
+      all.each([&](samplerVoice& v) {
+        const std::unique_ptr<dspVoice> other(v.clone());
+        REQUIRE(keyboards[i]->noteOn(61, 1.0f, cc.data(), {}));
+        other->noteStarting(*keyboards[i++]);
+        other->frequency(61.0f);
+        SOUND_STATUS intent = YSE::SS_WANTSTOPLAY;
+        other->process(intent);
+      });
+      run(4, YSE::SS_PLAYING);
+      CHECK(intents[0] == YSE::SS_STOPPED);
+      CHECK(most < 1e-5f);
+    }
+  }
+
+  TEST_CASE("samplerVoice: a mono and a stereo sample layered in one note (#1521)") {
+    auto inst = std::make_shared<samplerInstrument>();
+    const int stereo =
+        addStereo(*inst, 20000, [](long) { return 0.25f; }, [](long) { return 0.5f; });
+    inst->model.regions.push_back(baseRegion(stereo));
+    inst->model.regions.push_back(baseRegion(addConst(*inst, 0.125f, 20000)));
+    inst->model.valid = true;
+    samplerVoice v(2);
+    v.setInstrument(inst);
+    startHeld(v, 1);
+    REQUIRE(v.activeLayers() == 2);
+    CHECK(v.samples[0].getPtr()[0] == doctest::Approx(0.375f));
+    CHECK(v.samples[1].getPtr()[0] == doctest::Approx(0.625f));
+  }
+
+  TEST_CASE("samplerVoice: a stereo sample does not allocate on the audio thread (#1521)") {
+    samplerVoice proto(2);
+    proto.setInstrument(filterFixture(sine(440.0f), sine(880.0f)));
+    std::unique_ptr<dspVoice> copy(proto.clone());
+    auto& v = static_cast<samplerVoice&>(*copy);
+    {
+      TestHelpers::ProbeScope probe;
+      for (const DSP::sfzRegion& r : v.instrument()->model.regions) {
+        startKey(v, r.lokey, 2);
+        SOUND_STATUS intent = YSE::SS_WANTSTOSTOP;
         v.process(intent);
         v.process(intent);
       }

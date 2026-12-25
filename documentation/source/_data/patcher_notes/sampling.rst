@@ -1020,7 +1020,9 @@ Plays a sampled instrument described by an SFZ file: the regions it lists
 choose a sample by key and velocity, and play it pitched to the key, looped,
 in round robin or at random (``lorand`` / ``hirand``), with crossfades, choke
 groups and an amplitude envelope, as the file says. Many notes sound at once,
-out of a left and a right outlet.
+out of a left and a right outlet. A stereo sample plays its left channel out of
+the left one and its right channel out of the right one, a mono sample plays out
+of both; the ``pan`` of a region is the balance between them.
 
 Regions with ``trigger=release`` play when the note is released, or when the
 sustain pedal comes up if it held the note; ``trigger=release_key`` regions

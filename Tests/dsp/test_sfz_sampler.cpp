@@ -139,11 +139,20 @@ namespace {
     }
   };
 
-  void WriteConstant(const std::string& path, float value, long frames, int rate) {
-    SndfileHandle h(path.c_str(), SFM_WRITE, SF_FORMAT_WAV | SF_FORMAT_FLOAT, 1, rate);
+  // One value per channel.
+  void WriteConstants(const std::string& path, const std::vector<float>& values, long frames,
+                      int rate) {
+    SndfileHandle h(path.c_str(), SFM_WRITE, SF_FORMAT_WAV | SF_FORMAT_FLOAT,
+                    static_cast<int>(values.size()), rate);
     REQUIRE(h);
-    std::vector<float> samples(static_cast<std::size_t>(frames), value);
+    std::vector<float> samples;
+    for (long i = 0; i < frames; ++i)
+      samples.insert(samples.end(), values.begin(), values.end());
     REQUIRE(h.writef(samples.data(), frames) == frames);
+  }
+
+  void WriteConstant(const std::string& path, float value, long frames, int rate) {
+    WriteConstants(path, {value}, frames, rate);
   }
 
   void WriteText(const std::string& path, const std::string& text) {
@@ -952,6 +961,38 @@ TEST_SUITE("dsp") {
 
     sfzSampler none;
     CHECK_FALSE(none.reload());
+  }
+
+  TEST_CASE("sfzSampler: a stereo file plays in stereo, a mono one in the middle (#1521)") {
+    ScopedSampleRate rate(1000);
+    TempFolder dir("yse_sfz_sampler_1521");
+    WriteConstants(dir / "wide.wav", {0.5f, -0.25f}, 4000, 1000);
+    WriteConstant(dir / "mono.wav", 0.125f, 4000, 1000);
+    WriteText(dir / "a.sfz", "<global> sample=wide.wav pitch_keytrack=0 amp_veltrack=0\n"
+                             "<region> key=60\n"
+                             "<region> key=61 pan=-100\n"
+                             "<region> key=62 pan=50\n"
+                             "<region> key=63 sample=mono.wav\n"
+                             "<region> key=64 cutoff=100 fil_type=lpf_1p\n");
+    sfzSampler s;
+    REQUIRE(s.load(dir / "a.sfz"));
+    struct {
+      int key;
+      float left, right;
+    } const cases[] = {{60, 0.5f, -0.25f},
+                       {61, 0.5f, 0.f},
+                       {62, 0.25f, -0.25f},
+                       {63, 0.125f, 0.125f},
+                       {64, 0.5f, -0.25f}};
+    for (const auto& c : cases) {
+      CAPTURE(c.key);
+      s.allSoundOff();
+      s.noteOn(c.key, 1.f);
+      for (int i = 0; i < 4; ++i) // the filter settles on its input
+        s();
+      CHECK(s.left().getPtr()[N - 1] == doctest::Approx(c.left));
+      CHECK(s.right().getPtr()[N - 1] == doctest::Approx(c.right));
+    }
   }
 
   TEST_CASE("sfzSampler: keys, MIDI, settings and blocks allocate nothing (#1159)") {

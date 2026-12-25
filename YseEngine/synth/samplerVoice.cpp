@@ -351,7 +351,7 @@ namespace YSE {
     // ---- samplerVoice -----------------------------------------------------
 
     samplerVoice::samplerVoice(int outputChannels)
-      : dspVoice(outputChannels), shapeIn_(STANDARD_BUFFERSIZE) {
+      : dspVoice(outputChannels), shapeIn_(STANDARD_BUFFERSIZE), shapeRight_(STANDARD_BUFFERSIZE) {
       chokeFadeSamps = std::max(1, static_cast<int>(static_cast<Flt>(SAMPLERATE) * kChokeFadeSec));
     }
 
@@ -359,6 +359,7 @@ namespace YSE {
       : dspVoice(other),
         inst(other.inst), // share the immutable instrument (spec §10)
         shapeIn_(STANDARD_BUFFERSIZE),
+        shapeRight_(STANDARD_BUFFERSIZE),
         unplayed_(other.unplayed_) {
       note_.store(other.note_.load(std::memory_order_relaxed), std::memory_order_relaxed);
       tune_.store(other.tune_.load(std::memory_order_relaxed), std::memory_order_relaxed);
@@ -462,6 +463,7 @@ namespace YSE {
         L.ch[1] = L.numCh > 1 ? rs.channels[1].getPtr() : nullptr;
         L.frames = frames;
       }
+      L.stereo = L.numCh > 1 && samples.size() > 1;
 
       // pitch / tuning (spec §6). A region that a controller starts has no key: it
       // plays at its recorded pitch and full velocity.
@@ -581,12 +583,15 @@ namespace YSE {
           inst && std::any_of(inst->model.regions.begin(), inst->model.regions.end(),
                               [](const DSP::sfzRegion& r) { return r.shaped(); });
       shaping_ = std::vector<Shaping>(wanted ? layers.size() : 0);
+      rightFilters_ = std::vector<DSP::biQuad>(samples.size() > 1 ? shaping_.size() : 0);
     }
 
     // `key` is negative for a region that a controller starts.
     void samplerVoice::armShaping(Layer& L, const DSP::sfzRegion& r, int key, Flt velocity) {
-      Shaping& S = shaping_[static_cast<size_t>(&L - layers.data())];
+      const size_t slot = static_cast<size_t>(&L - layers.data());
+      Shaping& S = shaping_[slot];
       L.shape = &S;
+      S.rightFilter = L.stereo ? &rightFilters_[slot] : nullptr;
       const Flt sr = static_cast<Flt>(SAMPLERATE);
       S.pitchEg.configure(r.pitchEg, velocity);
       S.pitchLfo.configure(r.pitchLfo, sr);
@@ -608,11 +613,13 @@ namespace YSE {
       S.gain = 1.0f;
       if (S.filtered) {
         S.tuned = -1.0;
-        S.filter.smooth(false);
-        S.filter.clear();
+        S.filter.smooth(false).clear();
+        if (S.rightFilter != nullptr) S.rightFilter->smooth(false).clear();
       }
       advanceShaping(S, 1);
-      if (S.filtered) S.filter.smooth(true); // from now on it glides
+      if (!S.filtered) return;
+      S.filter.smooth(true); // from now on it glides
+      if (S.rightFilter != nullptr) S.rightFilter->smooth(true);
     }
 
     void samplerVoice::advanceShaping(Shaping& S, int samples) {
@@ -632,6 +639,7 @@ namespace YSE {
       S.tuned = hz;
       const DSP::biQuad::coefficientSet c = filterSection(S.type, hz, S.q);
       S.filter.coefficients(c.a0, c.a1, c.a2, c.b1, c.b2);
+      if (S.rightFilter != nullptr) S.rightFilter->coefficients(c.a0, c.a1, c.a2, c.b1, c.b2);
     }
 
     // ---- slurs (issue #1474) -----------------------------------------------
@@ -1011,21 +1019,36 @@ namespace YSE {
         // Within the capacity set in the constructor: no allocation.
         if (shapeIn_.getLength() != static_cast<UInt>(n)) shapeIn_.resize(static_cast<UInt>(n));
         Flt* in = shapeIn_.getPtr();
-        for (int s = 0; s < n; ++s)
-          in[s] = readSample(L, from + speedStep * static_cast<double>(s));
-        from = to;
         const Flt* sound = in;
+        const Flt* soundRight = nullptr; // null: the same as the left
+        if (L.stereo) {
+          if (shapeRight_.getLength() != static_cast<UInt>(n))
+            shapeRight_.resize(static_cast<UInt>(n));
+          Flt* inRight = shapeRight_.getPtr();
+          for (int s = 0; s < n; ++s)
+            in[s] = readStereo(L, from + speedStep * static_cast<double>(s), inRight[s]);
+          soundRight = inRight;
+          if (S.filtered)
+            soundRight =
+                (*S.rightFilter)(shapeRight_, nullptr, nullptr, nullptr, nullptr, nullptr).getPtr();
+        } else {
+          for (int s = 0; s < n; ++s)
+            in[s] = readSample(L, from + speedStep * static_cast<double>(s));
+        }
+        from = to;
         if (S.filtered)
           sound = S.filter(shapeIn_, nullptr, nullptr, nullptr, nullptr, nullptr).getPtr();
 
         for (int s = 0; s < n; ++s) {
           gain += gainStep;
-          const Flt value = sound[s] * gain * L.env.tick();
+          const Flt env = L.env.tick();
+          const Flt value = sound[s] * gain * env;
           left += step[0];
           out[at + s] += value * left;
           if (right != nullptr) {
             levelRight += step[1];
-            right[at + s] += value * levelRight;
+            right[at + s] +=
+                (soundRight != nullptr ? soundRight[s] * gain * env : value) * levelRight;
           }
         }
       }
@@ -1070,15 +1093,28 @@ namespace YSE {
             speedStep = speed * (to - from) / static_cast<double>(blockLen);
             speed *= from;
           }
-          for (int s = 0; s < blockLen; ++s) {
-            const Flt env = L.env.tick();
-            const Flt sampleVal = readSample(L, speed);
-            speed += speedStep;
-            level += step;
-            out[s] += sampleVal * level * env;
-            if (right != nullptr) {
+          if (L.stereo) {
+            for (int s = 0; s < blockLen; ++s) {
+              const Flt env = L.env.tick();
+              Flt rightVal = 0.0f;
+              const Flt leftVal = readStereo(L, speed, rightVal);
+              speed += speedStep;
+              level += step;
               levelRight += stepRight;
-              right[s] += sampleVal * levelRight * env;
+              out[s] += leftVal * level * env;
+              right[s] += rightVal * levelRight * env;
+            }
+          } else {
+            for (int s = 0; s < blockLen; ++s) {
+              const Flt env = L.env.tick();
+              const Flt sampleVal = readSample(L, speed);
+              speed += speedStep;
+              level += step;
+              out[s] += sampleVal * level * env;
+              if (right != nullptr) {
+                levelRight += stepRight;
+                right[s] += sampleVal * levelRight * env;
+              }
             }
           }
         }

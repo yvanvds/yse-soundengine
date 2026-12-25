@@ -304,7 +304,7 @@ note-name parsing is unambiguous.
 | Opcode | Status | Default | Rationale / notes |
 |---|---|---|---|
 | `volume` | **IN** | `0` | Region gain in dB, applied to output. |
-| `pan` | **IN** | `0` | −100..100. Applied per region when the voice has 2 or more outputs (`samplerVoice(2)`, `yse_synth_add_voices_sampler_ex` in C, and always in `DSP::sfzSampler`), by the balance law `left = min(1, 1 - pan/100)`, `right = min(1, 1 + pan/100)`; a mono voice ignores it. A synth plays the two outputs left and right of the position of the note ([per_note_positioning.md](per_note_positioning.md#voices-with-two-channels)). |
+| `pan` | **IN** | `0` | −100..100. Applied per region when the voice has 2 or more outputs (`samplerVoice(2)`, `yse_synth_add_voices_sampler_ex` in C, and always in `DSP::sfzSampler`), by the balance law `left = min(1, 1 - pan/100)`, `right = min(1, 1 + pan/100)`; a mono voice ignores it. For a stereo sample it is the balance of its channels ([§4](#stereo-samples)). A synth plays the two outputs left and right of the position of the note ([per_note_positioning.md](per_note_positioning.md#voices-with-two-channels)). |
 | `volume_onccN` (`volume_ccN`, `gain_ccN`, `gain_onccN`) | **IN** | `0` | dB added at the top of controller N ([below](#controllers)). |
 | `amplitude_onccN` (`amplitude_ccN`) | **IN** | — | The level follows controller N, from silence to this percentage ([below](#controllers)). |
 | `pan_onccN` (`pan_ccN`) | **IN** | `0` | Added to `pan` at the top of controller N. |
@@ -636,8 +636,10 @@ Opcodes for the extended controllers of ARIA (128 and up) are skipped.
 `pitchlfo_*` — IN (#1473).** All of it belongs to a layer: two regions of one
 note have a filter and envelopes each.
 
-- **Order.** Sample, filter, amplitude envelope and level, pan. A stereo sample
-  is summed first, so one filter does.
+- **Order.** Sample, filter, amplitude envelope and level, pan.
+- **Stereo samples** ([§4](#stereo-samples)) go through one filter per channel,
+  with the same cutoff at every moment. With one output they are summed first,
+  and one filter does.
 - **The filter** is `DSP::biQuad`. The two-pole types are the cookbook filters
   that sfizz uses, from `DSP::filterCoefficients`, with
   `Q = 10^(resonance / 20)`: at 0 dB a low or high pass has a gain of 1 at its
@@ -667,6 +669,22 @@ note have a filter and envelopes each.
   a quick one. A `trigger=legato` region keeps its envelopes whole.
 - **Cost.** A region with none of these opcodes renders as before, and an
   instrument without them gives its voices no filters.
+
+### Stereo samples
+
+**IN (#1521).** SFZ has no opcode for it: a stereo sample plays in stereo.
+
+- **With two outputs** (`samplerVoice(2)`, `yse_synth_add_voices_sampler_ex` in
+  C, and always in `DSP::sfzSampler`) the left channel plays from the left output
+  and the right one from the right, at full level, and `pan` is their balance: at
+  -100 only the left channel sounds. A mono sample plays from both outputs.
+- **With one output** the channels are summed, half of each. Where the two
+  microphones differ that is softer and sounds different, by 1 to 3 dB for most
+  instruments of VSCO 2 CE and VCSL. In stereo their loudest notes therefore peak
+  higher, by 2 dB in the middle and 8 dB at most (`check-sfz`), so leave headroom.
+- Pitch, loop, envelopes, controllers and fades are of the layer, the same for
+  both channels. Only the filter keeps a state for each.
+- Of a file with more than two channels the first two play.
 
 ---
 
