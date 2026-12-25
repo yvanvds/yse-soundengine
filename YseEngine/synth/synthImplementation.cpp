@@ -468,11 +468,9 @@ namespace YSE {
               slot.note = slot.pendNote;
               slot.channel = slot.pendChannel;
               slot.age = slot.pendAge;
-              slot.keyDown = slot.pendNote >= 0; // the new note's key is down
-              slot.heldBySustain = false;
-              slot.heldBySostenuto = false;
               slot.releaseNotified = false;
               armVoice(*v, slot.pendChannel, slot.pendNote, slot.pendVelocity);
+              v->keyDown(slot.keyDown); // it can have come up during the fade
               // Re-seed the position: the handler fully re-inits for the new note
               // (§11), else fall back to the aggregate. buildContext now reads the
               // new note's freq/velocity set just above.
@@ -504,6 +502,10 @@ namespace YSE {
             }
             slot.panner.update(slot.position);
             slot.panner.spread(v->samples, voiceFader.data(), output.samples);
+            if (slot.releaseAfterStart) {
+              slot.releaseAfterStart = false;
+              releaseIfUnheld(slot); // it has started now
+            }
             if (slot.intent == SS_STOPPED) {
               slot.note = -1; // release tail finished — slot is free again
             }
@@ -541,6 +543,7 @@ namespace YSE {
           slot.keyDown = false;
           slot.heldBySustain = false;
           slot.heldBySostenuto = false;
+          slot.releaseAfterStart = false;
         }
       }
     }
@@ -699,10 +702,10 @@ namespace YSE {
           g.keyboard->state->noteOff(note);
         for (size_t i = 0; i < g.slots.size(); ++i) {
           voiceSlot& slot = g.slots[i];
-          if (slot.stealing || slot.note != note || slot.channel != channel || !slot.keyDown)
-            continue;
+          if (slot.keyNote() != note || slot.keyChannel() != channel || !slot.keyDown) continue;
           slot.keyDown = false;
-          g.voices[i]->keyDown(false);
+          // The voice of a stolen slot still plays the old note.
+          if (!slot.stealing) g.voices[i]->keyDown(false);
           if (cs.sustain) slot.heldBySustain = true;
           // heldBySostenuto is already set (or not) from when the pedal went
           // down; a note played after sostenuto engaged is not captured.
@@ -721,13 +724,12 @@ namespace YSE {
           g.keyboard->state->allNotesOff();
         for (size_t i = 0; i < g.slots.size(); ++i) {
           voiceSlot& slot = g.slots[i];
-          if (slot.stealing || slot.intent == SS_STOPPED || slot.intent == SS_WANTSTOSTOP) continue;
-          if (channel == 0 || slot.channel == channel) {
+          if (channel == 0 || slot.keyChannel() == channel) {
             slot.keyDown = false;
-            g.voices[i]->keyDown(false);
+            if (!slot.stealing) g.voices[i]->keyDown(false);
             slot.heldBySustain = false;
             slot.heldBySostenuto = false;
-            slot.intent = SS_WANTSTOSTOP;
+            releaseIfUnheld(slot);
           }
         }
       }
@@ -735,8 +737,10 @@ namespace YSE {
 
     void implementationObject::releaseIfUnheld(voiceSlot& slot) {
       // A voice releases only once its key is up and no pedal still claims it.
-      if (!slot.keyDown && !slot.heldBySustain && !slot.heldBySostenuto && !slot.stealing &&
-          slot.intent != SS_STOPPED && slot.intent != SS_WANTSTOSTOP) {
+      if (slot.keyDown || slot.heldBySustain || slot.heldBySostenuto) return;
+      if (slot.stealing || slot.intent == SS_WANTSTOPLAY) {
+        slot.releaseAfterStart = true; // an idle voice would drop the note (#1488)
+      } else if (slot.intent != SS_STOPPED) {
         slot.intent = SS_WANTSTOSTOP;
       }
     }
@@ -823,7 +827,7 @@ namespace YSE {
       // whose key is up (and not still held by sostenuto) releases now.
       for (auto& g : groups) {
         for (auto& slot : g.slots) {
-          if (slot.channel == channel && slot.heldBySustain) {
+          if (slot.keyChannel() == channel && slot.heldBySustain) {
             slot.heldBySustain = false;
             releaseIfUnheld(slot);
           }
@@ -838,7 +842,7 @@ namespace YSE {
         // Snapshot the currently-held keys: only these voices are captured.
         for (auto& g : groups) {
           for (auto& slot : g.slots) {
-            if (slot.channel == channel && slot.keyDown) slot.heldBySostenuto = true;
+            if (slot.keyChannel() == channel && slot.keyDown) slot.heldBySostenuto = true;
           }
         }
         return;
@@ -847,7 +851,7 @@ namespace YSE {
       // sustain still holds it); clear the capture.
       for (auto& g : groups) {
         for (auto& slot : g.slots) {
-          if (slot.channel == channel && slot.heldBySostenuto) {
+          if (slot.keyChannel() == channel && slot.heldBySostenuto) {
             slot.heldBySostenuto = false;
             releaseIfUnheld(slot);
           }
@@ -872,6 +876,7 @@ namespace YSE {
           s.keyDown = note >= 0;
           s.heldBySustain = false;
           s.heldBySostenuto = false;
+          s.releaseAfterStart = false;
           s.releaseNotified = false;
           armVoice(*group.voices[i], channel, note, velocity);
           if (group.keyboard != nullptr) group.voices[i]->noteStarting(*group.keyboard->state);
@@ -895,7 +900,7 @@ namespace YSE {
       uint64_t bestAge = UINT64_MAX;
       for (size_t i = 0; i < group.slots.size(); ++i) {
         voiceSlot& s = group.slots[i];
-        if (!s.stealing && s.intent == SS_WANTSTOSTOP && s.age < bestAge) {
+        if (!s.stealing && (s.intent == SS_WANTSTOSTOP || s.releaseAfterStart) && s.age < bestAge) {
           bestAge = s.age;
           stealIdx = static_cast<int>(i);
         }
@@ -924,6 +929,12 @@ namespace YSE {
       s.pendChannel = channel;
       s.pendVelocity = velocity;
       s.pendAge = ++ageCounter;
+      // The key state is the new note's from here on, so that a note-off or a
+      // pedal during the fade reaches it (#1488).
+      s.keyDown = note >= 0;
+      s.heldBySustain = false;
+      s.heldBySostenuto = false;
+      s.releaseAfterStart = false;
       // Now, not when the fade completes: a key switch may follow before that.
       if (group.keyboard != nullptr)
         group.voices[static_cast<size_t>(stealIdx)]->noteStarting(*group.keyboard->state);

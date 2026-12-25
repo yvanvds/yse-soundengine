@@ -119,11 +119,10 @@ namespace YSE {
         intent = SS_PLAYING;
       } else if (intent == SS_WANTSTOSTOP || intent == SS_WANTSTOPAUSE) {
         if (phase == IDLE) {
-          // Released before it ever attacked — the note-on and note-off drained
-          // in the same audio block, or a pedal / all-notes-off release landed
-          // before the first render. Nothing is sounding, so settle at once:
-          // driving the envelope's RELEASE here would read its phase pointer
-          // before ATTACK ever primed it.
+          // Released before it ever attacked. The synth starts every note first
+          // (issue #1488); another driver may not. Nothing is sounding, so settle
+          // at once: driving the envelope's RELEASE here would read its phase
+          // pointer before ATTACK ever primed it.
           intent = (intent == SS_WANTSTOPAUSE) ? SS_PAUSED : SS_STOPPED;
           for (UInt i = 0; i < samples.size(); i++)
             samples[i] = 0.f;

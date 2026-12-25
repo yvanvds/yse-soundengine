@@ -178,6 +178,32 @@ namespace {
     ProbeInput input;
   };
 
+  // Renders a DC level of its note number, from its first block until it is
+  // released, so a test can count the blocks a note is heard. With its key up it
+  // renders the negative level.
+  class levelVoice : public dspVoice {
+  public:
+    levelVoice() : dspVoice(1) {}
+    dspVoice* clone() override {
+      return new levelVoice(*this);
+    }
+    void process(SOUND_STATUS& intent) override {
+      if (intent == YSE::SS_WANTSTOPLAY)
+        intent = YSE::SS_PLAYING;
+      else if (intent != YSE::SS_PLAYING)
+        intent = YSE::SS_STOPPED;
+      float value = 0.f;
+      if (intent == YSE::SS_PLAYING) {
+        value = 69.f + 12.f * std::log2(getFrequency() / 440.f);
+        if (!isKeyDown()) value = -value;
+      }
+      samples[0] = value;
+    }
+
+  protected:
+    levelVoice(const levelVoice& o) : dspVoice(o) {}
+  };
+
 } // namespace
 
 TEST_SUITE("synth") {
@@ -280,6 +306,166 @@ TEST_SUITE("synth") {
     impl.sendMessage(sostenutoMsg(1, false));
     render(impl, 400);
     CHECK(TestHelpers::decaysToSilence(impl.getOutputSource().samples[0], 1e-4f));
+  }
+
+  // ─── a note-off before the note has started (#1488) ───────────────────────
+
+  TEST_CASE("synth keyboard: a note-off in the block of its note-on still sounds the note") {
+    implementationObject impl(nullptr);
+    levelVoice proto;
+    impl.addVoiceGroup(&proto, 2, 0, 0, 127);
+    impl.setup();
+    // One block; its last sample as a note number (the panner scales it).
+    float scale = 1.f;
+    auto level = [&] {
+      render(impl, 1);
+      YSE::DSP::buffer& out = impl.getOutputSource().samples[0];
+      return out.getPtr()[out.getLength() - 1] * scale;
+    };
+    impl.sendMessage(noteOnMsg(1, 60, 1.f));
+    render(impl, 10); // past the panner's gain ramp
+    scale = 60.f / level();
+    impl.sendMessage(noteOffMsg(1, 60));
+    REQUIRE(level() == 0.f);
+
+    SUBCASE("it is heard for one block, then released") {
+      impl.sendMessage(noteOnMsg(1, 60, 1.f));
+      impl.sendMessage(noteOffMsg(1, 60));
+      CHECK(level() != 0.f);
+      for (int i = 0; i < 10; ++i)
+        CHECK(level() == 0.f);
+    }
+    SUBCASE("allNotesOff does the same") {
+      impl.sendMessage(noteOnMsg(1, 60, 1.f));
+      messageObject off;
+      off.ID = YSE::SYNTH::ALL_NOTES_OFF;
+      off.allOff.channel = 0;
+      impl.sendMessage(off);
+      CHECK(level() != 0.f);
+      CHECK(level() == 0.f);
+    }
+    SUBCASE("a pedal still holds it, and can let go in the same block") {
+      impl.sendMessage(sustainMsg(1, true));
+      impl.sendMessage(noteOnMsg(1, 60, 1.f));
+      impl.sendMessage(noteOffMsg(1, 60));
+      render(impl, 20);
+      CHECK(level() == doctest::Approx(-60.f).epsilon(1e-3));
+      impl.sendMessage(sustainMsg(1, false));
+      CHECK(level() == 0.f);
+
+      impl.sendMessage(sustainMsg(1, true));
+      impl.sendMessage(noteOnMsg(1, 60, 1.f));
+      impl.sendMessage(noteOffMsg(1, 60));
+      impl.sendMessage(sustainMsg(1, false));
+      CHECK(level() != 0.f);
+      CHECK(level() == 0.f);
+    }
+    SUBCASE("a new note steals it before a note whose key is down") {
+      impl.sendMessage(noteOnMsg(1, 40, 1.f));
+      impl.sendMessage(noteOnMsg(1, 50, 1.f));
+      impl.sendMessage(noteOffMsg(1, 50));
+      impl.sendMessage(noteOnMsg(1, 72, 1.f));
+      render(impl, 20);
+      CHECK(level() == doctest::Approx(40.f + 72.f).epsilon(1e-3));
+    }
+  }
+
+  TEST_CASE("synth keyboard: a note-off reaches a note that waits for a steal fade") {
+    implementationObject impl(nullptr);
+    levelVoice proto;
+    impl.addVoiceGroup(&proto, 1, 0, 0, 127);
+    impl.setup();
+    float scale = 1.f;
+    auto level = [&] {
+      render(impl, 1);
+      YSE::DSP::buffer& out = impl.getOutputSource().samples[0];
+      return out.getPtr()[out.getLength() - 1] * scale;
+    };
+    impl.sendMessage(noteOnMsg(1, 60, 1.f));
+    render(impl, 10);
+    scale = 60.f / level();
+    // The blocks of the old note's fade; the new one starts in the next.
+    const int blockLen = static_cast<int>(YSE::STANDARD_BUFFERSIZE);
+    const int fade = (static_cast<int>(YSE::SAMPLERATE * 0.005f) + blockLen - 1) / blockLen;
+
+    SUBCASE("it starts, then releases") {
+      impl.sendMessage(noteOnMsg(1, 72, 1.f));
+      impl.sendMessage(noteOffMsg(1, 72));
+      impl.sendMessage(noteOffMsg(1, 60)); // the old note's key is of no interest
+      render(impl, fade);
+      CHECK(level() != 0.f);
+      for (int i = 0; i < 10; ++i)
+        CHECK(level() == 0.f);
+    }
+    SUBCASE("the old note fades as it was") {
+      impl.sendMessage(noteOnMsg(1, 72, 1.f));
+      impl.sendMessage(noteOffMsg(1, 72));
+      render(impl, 1);
+      // Not negative: its voice does not hear the new note's key.
+      CHECK(impl.getOutputSource().samples[0].getPtr()[0] * scale > 0.f);
+    }
+    SUBCASE("only its own note-off releases it") {
+      impl.sendMessage(noteOnMsg(1, 72, 1.f));
+      impl.sendMessage(noteOffMsg(1, 60));
+      impl.sendMessage(noteOffMsg(2, 72));
+      render(impl, fade + 20);
+      CHECK(level() == doctest::Approx(72.f).epsilon(1e-3));
+      impl.sendMessage(noteOffMsg(1, 72));
+      CHECK(level() == 0.f);
+    }
+    SUBCASE("the same key again") {
+      impl.sendMessage(noteOnMsg(1, 60, 1.f));
+      impl.sendMessage(noteOffMsg(1, 60));
+      render(impl, fade + 1);
+      CHECK(level() == 0.f);
+    }
+    SUBCASE("allNotesOff on its channel") {
+      impl.sendMessage(noteOnMsg(2, 72, 1.f));
+      messageObject off;
+      off.ID = YSE::SYNTH::ALL_NOTES_OFF;
+      off.allOff.channel = 1; // the old note's
+      impl.sendMessage(off);
+      render(impl, fade + 20);
+      CHECK(level() == doctest::Approx(72.f).epsilon(1e-3));
+      impl.sendMessage(noteOnMsg(2, 74, 1.f));
+      off.allOff.channel = 2;
+      impl.sendMessage(off);
+      render(impl, fade + 1);
+      CHECK(level() == 0.f);
+    }
+    SUBCASE("sustain holds it, until the pedal lifts") {
+      impl.sendMessage(sustainMsg(1, true));
+      impl.sendMessage(noteOnMsg(1, 72, 1.f));
+      impl.sendMessage(noteOffMsg(1, 72));
+      SUBCASE("while it sounds") {
+        render(impl, fade + 20);
+        CHECK(level() == doctest::Approx(-72.f).epsilon(1e-3)); // the voice knows its key is up
+        impl.sendMessage(sustainMsg(1, false));
+        CHECK(level() == 0.f);
+      }
+      SUBCASE("while it still waits") {
+        impl.sendMessage(sustainMsg(1, false));
+        render(impl, fade);
+        CHECK(level() != 0.f);
+        CHECK(level() == 0.f);
+      }
+    }
+    SUBCASE("sostenuto captures it while its key is down") {
+      impl.sendMessage(noteOnMsg(1, 72, 1.f));
+      impl.sendMessage(sostenutoMsg(1, true));
+      impl.sendMessage(noteOffMsg(1, 72));
+      render(impl, fade + 20);
+      CHECK(level() == doctest::Approx(-72.f).epsilon(1e-3));
+      impl.sendMessage(sostenutoMsg(1, false));
+      CHECK(level() == 0.f);
+    }
+    SUBCASE("sostenuto does not capture it after its key came up") {
+      impl.sendMessage(noteOnMsg(1, 72, 1.f));
+      impl.sendMessage(noteOffMsg(1, 72));
+      impl.sendMessage(sostenutoMsg(1, true));
+      render(impl, fade + 1);
+      CHECK(level() == 0.f);
+    }
   }
 
   // ─── the sampler's release regions follow the keyboard state (#1469) ──────

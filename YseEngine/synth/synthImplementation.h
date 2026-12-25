@@ -226,9 +226,13 @@ namespace YSE {
         // A sounding voice is released (intent -> SS_WANTSTOSTOP) only once its
         // key is up AND no pedal still claims it. keyDown tracks the physical
         // key; heldBySustain / heldBySostenuto track a pedal deferring release.
+        // While the slot is `stealing`, these and releaseAfterStart belong to the
+        // NEW note: the keyboard no longer acts on the old one.
         bool keyDown = false; // physical key is down (NOTE_ON..NOTE_OFF)
         bool heldBySustain = false; // sustain pedal is deferring this release
         bool heldBySostenuto = false; // captured + deferred by the sostenuto pedal
+        // Let go before its first block: the note starts, then releases (#1488).
+        bool releaseAfterStart = false;
         // Position handler edge tracking (#170): set once onRelease() has fired
         // for this note's release, cleared when the slot is (re-)armed. Keeps
         // onRelease a single edge call however many times the slot is scanned.
@@ -240,6 +244,14 @@ namespace YSE {
         int pendChannel = 0;
         Flt pendVelocity = 0.f;
         uint64_t pendAge = 0;
+        // The note the keyboard and the pedals act on: the one that waits for a
+        // steal fade, else the one sounding here.
+        int keyNote() const {
+          return stealing ? pendNote : note;
+        }
+        int keyChannel() const {
+          return stealing ? pendChannel : channel;
+        }
         // ---- per-note 3D positioning (issue #169, Route 2) ----
         // The voice's current position, consumed by its panner. With no position
         // handler attached (this epic is infrastructure only — handlers land in
@@ -356,8 +368,9 @@ namespace YSE {
       void handleSustain(int channel, bool down);
       void handleSostenuto(int channel, bool down);
       void handleSoftPedal(int channel, bool down);
-      // release a slot only if its key is up and no pedal still claims it
-      void releaseIfUnheld(voiceSlot& slot);
+      // Release a slot only if its key is up and no pedal still claims it. A note
+      // that has not started yet releases after its first block.
+      static void releaseIfUnheld(voiceSlot& slot);
       // Give a voice that starts a note its channel's wheel and controllers.
       void primeVoice(dspVoice& voice, int channel);
       // Hand a voice its note: pitch, velocity, key and channel. A note of -1 is
