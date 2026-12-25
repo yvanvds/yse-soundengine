@@ -1096,6 +1096,39 @@ TEST_SUITE("dsp") {
     }
   }
 
+  TEST_CASE("samplerVoice: a note chokes other notes of its group, not itself (#1486)") {
+    for (int mode : {DSP::SFZ_OFF_FAST, DSP::SFZ_OFF_NORMAL}) {
+      CAPTURE(mode);
+      auto inst = std::make_shared<samplerInstrument>();
+      const int s = addConst(*inst, 0.25f, 200000);
+      // Two layers that choke each other's group, and the second its own too.
+      DSP::sfzRegion r = baseRegion(s);
+      r.offMode = mode;
+      r.chokeGroup = 1;
+      r.offBy = 2;
+      inst->model.regions.push_back(r);
+      r.chokeGroup = r.offBy = 2;
+      inst->model.regions.push_back(r);
+      inst->model.valid = true;
+
+      samplerVoice first, second;
+      first.setInstrument(inst);
+      second.setInstrument(inst);
+      SOUND_STATUS iFirst = startHeld(first, 10);
+      CHECK(iFirst == YSE::SS_PLAYING);
+      CHECK(first.activeLayers() == 2);
+      CHECK(lastSample(first) == doctest::Approx(0.5f));
+
+      // The next note chokes it, and sounds on itself.
+      SOUND_STATUS iSecond = startHeld(second, 10);
+      for (int i = 0; i < 10; ++i)
+        first.process(iFirst);
+      CHECK(iFirst == YSE::SS_STOPPED);
+      CHECK(iSecond == YSE::SS_PLAYING);
+      CHECK(lastSample(second) == doctest::Approx(0.5f));
+    }
+  }
+
   // ─── sample-rate change survival (issue #637) ────────────────────────────
 
   TEST_CASE("samplerVoice: playback speed re-derives from the live rate (issue #637)") {

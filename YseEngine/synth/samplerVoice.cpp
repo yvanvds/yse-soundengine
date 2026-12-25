@@ -452,7 +452,6 @@ namespace YSE {
 
       // choke bookkeeping (§4): record the baseline generation this layer will
       // watch, so a later fire of its off_by group is detected.
-      L.chokeGroup = r.chokeGroup;
       L.offBy = r.offBy;
       L.offMode = r.offMode;
       L.offByBaseline = inst->chokeGen(r.offBy);
@@ -616,6 +615,13 @@ namespace YSE {
     }
 
     void samplerVoice::startSet(int trigger, const int* regionIndices, int count) {
+      // Fire the choke groups before arming: the layers started here take their
+      // baselines after it, so they choke other notes and not each other (§4).
+      for (int k = 0; k < count; ++k) {
+        const int group = inst->model.regions[static_cast<size_t>(regionIndices[k])].chokeGroup;
+        if (group != 0) inst->bumpChoke(group);
+      }
+
       Layer* set = layerSet(trigger);
       for (int k = 0; k < count; ++k) {
         Layer& L = set[k];
@@ -637,12 +643,6 @@ namespace YSE {
           L.gain *= fade;
         }
         outputLevels(L, L.level);
-      }
-
-      // Fire choke groups after arming all layers (baselines already recorded),
-      // so this voice never chokes itself off its own fire (§4).
-      for (int k = 0; k < count; ++k) {
-        if (set[k].chokeGroup != 0) inst->bumpChoke(set[k].chokeGroup);
       }
     }
 

@@ -380,6 +380,10 @@ voice holding a layer with `off_by = N` — via the steal fade
 scan is field compares only. This is a small, bounded extension of the
 allocator's existing steal pass, not a new lifecycle.
 
+A NOTE_ON chokes the notes that already sound, not the layers it starts
+itself. So `group=N off_by=N` makes an instrument monophonic, or a cymbal that
+its next hit chokes (#1486).
+
 > **Implementation note (#174).** The round-robin counters and the choke
 > coordination live in a shared, audio-thread-only state block owned by the
 > `samplerVoice` prototype and carried across `clone()` by shared pointer

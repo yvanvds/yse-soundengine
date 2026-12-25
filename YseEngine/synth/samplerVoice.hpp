@@ -421,7 +421,7 @@ namespace YSE {
         sfzADSR env;
         bool releasing = false;
         // choke
-        int chokeGroup = 0, offBy = 0, offMode = DSP::SFZ_OFF_FAST;
+        int offBy = 0, offMode = DSP::SFZ_OFF_FAST;
         uint32_t offByBaseline = 0;
       };
 
