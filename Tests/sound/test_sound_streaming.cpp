@@ -564,14 +564,52 @@ namespace {
       const Flt value = seeked ? marker(_seekTarget.load(std::memory_order_relaxed)) : CONTINUED;
       // Only what the driver reads, so a round costs little.
       std::fill(dest, dest + BLOCK, value);
-      if (hold.load(std::memory_order_acquire)) {
-        held.store(true, std::memory_order_release);
-        while (hold.load(std::memory_order_acquire))
-          std::this_thread::yield();
-        held.store(false, std::memory_order_release);
-      }
+      waitWhileHeld();
       return YSE::STREAM_BUFFERSIZE;
     }
+
+  protected:
+    void waitWhileHeld() {
+      if (!hold.load(std::memory_order_acquire)) return;
+      held.store(true, std::memory_order_release);
+      while (hold.load(std::memory_order_acquire))
+        std::this_thread::yield();
+      held.store(false, std::memory_order_release);
+    }
+  };
+
+  // The same held fill for a stream that turns around (issue #1508). Every
+  // sample is its own frame, 1-based, so what is played can be followed one by
+  // one across a buffer boundary.
+  class heldTurnFile : public staleSwapFile {
+  public:
+    heldTurnFile() {
+      reversible(true);
+    }
+
+    UInt fillBuffer(Flt* dest, Bool /*loop*/, Bool backward) override {
+      // Mirror the production backend's reset handling (lsfSoundfile.cpp).
+      if (std::exchange(_needsReset, false))
+        _nextFrame = _seekTarget.load(std::memory_order_relaxed);
+      if (backward) _nextFrame -= S;
+      for (long i = 0; i < S; ++i)
+        dest[i] = marker(_nextFrame + i);
+      if (!backward) _nextFrame += S;
+      waitWhileHeld();
+      return YSE::STREAM_BUFFERSIZE;
+    }
+
+    // No fill is queued or running: the one asked for has landed.
+    bool waitIdle() {
+      return TestHelpers::pacedUntil(5000, [this] { return !_refillJob.isQueued(); });
+    }
+    bool backIsStale() {
+      return _backReady.load(std::memory_order_acquire) &&
+             _backGen.load(std::memory_order_relaxed) != _fillGen.load(std::memory_order_relaxed);
+    }
+
+  private:
+    Long _nextFrame = 0;
   };
 
 #if YSE_TESTS_SINGLE_STEP
@@ -609,6 +647,7 @@ namespace {
     void loadNonStreaming() override {}
 
     static constexpr UInt BLOCK = 2; // a fill is stepped, so it writes little
+    static constexpr Flt MIDDLE = 20000.f; // well inside a buffer
 
     UInt fillBuffer(Flt* dest, Bool /*loop*/, Bool backward) override {
       // Mirror the production backend's reset handling (lsfSoundfile.cpp).
@@ -628,6 +667,22 @@ namespace {
     }
     void turn(Flt& pos, Bool backward) {
       streamTurn(this, pos, backward, true);
+    }
+    // A block played inside the front buffer, and the fill it asks for. Its
+    // samples are not written by fillBuffer(), so they are not looked at.
+    void playInside(Flt speed) {
+      SOUND_STATUS intent = YSE::SS_PLAYING_FULL_VOLUME;
+      Flt vol = 1.f;
+      Flt pos = MIDDLE;
+      read(_out, pos, BLOCK, speed, true, intent, vol);
+      if (!_backReady.load(std::memory_order_acquire)) fill();
+    }
+    // One block from `pos` on, without a fill: its first frame, -1 for silence.
+    Long playOne(Flt pos, Flt speed) {
+      SOUND_STATUS intent = YSE::SS_PLAYING_FULL_VOLUME;
+      Flt vol = 1.f;
+      read(_out, pos, BLOCK, speed, true, intent, vol);
+      return static_cast<Long>(_out[0].getPtr()[0]) - 1;
     }
     // The first frame played from `pos` on, with the fills read() asks for.
     Long play(Flt pos, Flt speed) {
@@ -1479,8 +1534,63 @@ TEST_SUITE("sound") {
     CHECK(stale == 0);
   }
 
+  // 18. Issue #1508 regression: a stream turned around while its prefetch runs
+  //     plays on without a gap.
+  //
+  //     The prefetch lands after the turn, as a back buffer read for the old
+  //     direction. requestRefill() took it for one waiting to be swapped in, so
+  //     nothing was read for the new direction until the front buffer had run
+  //     out and streamSwap() saw the old generation: silence, for as long as
+  //     the disk took. The turn is made well inside the front buffer, and each
+  //     fill asked for has landed before the reader goes on, so any silence is
+  //     from a fill that was not asked for.
+  TEST_CASE("streaming: a turn during a prefetch leaves no gap (#1508)") {
+    if (!TestHelpers::engineInit()) return;
+
+    heldTurnFile f;
+    std::vector<YSE::DSP::buffer> fb(1);
+    const UInt BLOCK = heldTurnFile::BLOCK;
+    const Long start = 5 * S; // the front buffer holds the frames from here
+    Flt pos = 0.f, vol = 1.f;
+    SOUND_STATUS intent = YSE::SS_PLAYING_FULL_VOLUME;
+
+    f.seek(start, true);
+    REQUIRE(f.waitIdle());
+
+    // Forward into the buffer, its prefetch held.
+    f.hold.store(true, std::memory_order_release);
+    const int blocks = 64;
+    for (int b = 0; b < blocks; ++b)
+      f.read(fb, pos, BLOCK, 1.0f, true, intent, vol);
+    REQUIRE(fb[0].getPtr()[0] == heldTurnFile::marker(start + (blocks - 1) * BLOCK));
+    REQUIRE(TestHelpers::pacedUntil(5000, [&] { return f.held.load(std::memory_order_acquire); }));
+
+    // Back, past the start of the front buffer.
+    Long expected = start + blocks * BLOCK;
+    int silent = 0;
+    int wrong = 0;
+    for (int b = 0; b < 2 * blocks; ++b) {
+      f.read(fb, pos, BLOCK, -1.0f, true, intent, vol);
+      for (UInt i = 0; i < BLOCK; ++i) {
+        const Flt played = fb[0].getPtr()[i];
+        if (played == 0.f)
+          ++silent; // the stream did not advance
+        else if (played != heldTurnFile::marker(expected--))
+          ++wrong;
+      }
+      if (b == 0) { // turned: now the old prefetch lands
+        f.hold.store(false, std::memory_order_release);
+        REQUIRE(f.waitIdle());
+        REQUIRE(f.backIsStale());
+      }
+      REQUIRE(f.waitIdle());
+    }
+    CHECK(silent == 0);
+    CHECK(wrong == 0);
+  }
+
 #if YSE_TESTS_SINGLE_STEP
-  // 18. Issue #1507 regression: a fill that runs while a seek is half done does
+  // 19. Issue #1507 regression: a fill that runs while a seek is half done does
   //     not lose the seek's target.
   //
   //     seek(), reset() and streamTurn() hand the slow pool a target frame and
@@ -1546,6 +1656,37 @@ TEST_SUITE("sound") {
         CHECK(steps > 50); // it was really stepped
         CHECK(lost == 0);
       }
+    }
+  }
+
+  // 20. Issue #1508, at every point a turn and a fill can meet: also where the
+  //     old fill lands inside the turn, between its drop of the back buffer and
+  //     its new generation. One block played inside the front buffer is enough
+  //     to have the fill for the new direction ready at the buffer's edge.
+  TEST_CASE("streaming: a turn and a fill interrupt each other without a gap (#1508)") {
+    const Long start = 5 * S; // the front buffer holds the frames from here
+    for (const bool fillInside : {true, false}) {
+      long steps = 0;
+      long gaps = 0;
+      long firstGap = 0;
+      for (bool interrupted = true; interrupted;) {
+        steppedSeekFile f;
+        f.seek(start, true);
+        REQUIRE(f.play(0.f, 1.f) == start); // and its prefetch is requested
+
+        Flt pos = steppedSeekFile::MIDDLE;
+        const std::function<void()> turn = [&] { f.turn(pos, true); };
+        const std::function<void()> fill = [&] { f.fill(); };
+        interrupted = TestHelpers::InterruptAfter(++steps, fillInside ? turn : fill,
+                                                  fillInside ? fill : turn);
+        if (!interrupted) break;
+        f.playInside(-1.f);
+        if (f.playOne(-1.f, -1.f) != start - 1 && gaps++ == 0) firstGap = steps;
+      }
+      INFO(std::string(fillInside ? "a fill inside a turn: " : "a turn inside a fill: ")
+           << gaps << " of " << steps << " points left a gap, the first at " << firstGap);
+      CHECK(steps > 50); // it was really stepped
+      CHECK(gaps == 0);
     }
   }
 #endif // YSE_TESTS_SINGLE_STEP

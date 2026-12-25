@@ -153,17 +153,25 @@ void YSE::INTERNAL::abstractSoundFile::requestRefill(Bool loop) {
   // at most one back-buffer refill on the slow pool. Never touches the disk.
   _streamLoop.store(loop, std::memory_order_relaxed);
   // A filled back buffer is already waiting to be swapped in — nothing to do,
-  // unless it is a last buffer read without a loop that holds nothing, and the
-  // stream loops now (issue #1289): it is dropped, so a looping fill takes its
-  // place before the front buffer runs out. Its fill read nothing, so the disk
-  // position is the region's end (backward: its start), where the looping fill
-  // goes on by wrapping. The fields are read after the acquire load of
-  // _backReady, which publishes them.
+  // but for two that are dropped here, so another fill takes their place before
+  // the front buffer runs out:
+  // - One of an older generation (issue #1508): its fill was still running when
+  //   the stream turned around, and landed after. streamSwap() would refuse it,
+  //   but only once there is nothing left to play.
+  // - A last buffer read without a loop that holds nothing, when the stream
+  //   loops now (issue #1289). Its fill read nothing, so the disk position is
+  //   the region's end (backward: its start), where the looping fill goes on by
+  //   wrapping.
+  // The fields are read after the acquire load of _backReady, which publishes
+  // them. No other fill can publish between that load and the store: the one
+  // that published this buffer was the only one, and the next is armed below.
   if (_backReady.load(std::memory_order_acquire)) {
-    if (!loop || !_backTerminal.load(std::memory_order_relaxed) ||
-        _backLooped.load(std::memory_order_relaxed) ||
-        _backValidFrames.load(std::memory_order_relaxed) != 0)
-      return;
+    const Bool stale =
+        _backGen.load(std::memory_order_relaxed) != _fillGen.load(std::memory_order_relaxed);
+    const Bool emptyEnd = loop && _backTerminal.load(std::memory_order_relaxed) &&
+                          !_backLooped.load(std::memory_order_relaxed) &&
+                          _backValidFrames.load(std::memory_order_relaxed) == 0;
+    if (!stale && !emptyEnd) return;
     _backReady.store(false, std::memory_order_relaxed);
   }
   // Self-heal a leaked claim (issue #844): threadPool::addJob drops an enqueue
