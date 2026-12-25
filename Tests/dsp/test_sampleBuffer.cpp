@@ -22,6 +22,7 @@
 #include "headers/constants.hpp"
 #include "support/alloc_probe.hpp"
 #include "support/sample_fixtures.hpp"
+#include "support/temp_root.hpp"
 
 using YSE::DSP::sampleBuffer;
 using YSE::DSP::sampleBufferReader;
@@ -41,7 +42,7 @@ namespace {
   };
 
   std::string TempFile(const char* name) {
-    const std::filesystem::path path = std::filesystem::temp_directory_path() / name;
+    const std::filesystem::path path = TestHelpers::tempRoot() / name;
     std::error_code ec;
     std::filesystem::remove(path, ec);
     return path.string();

@@ -33,6 +33,7 @@
 #include <vector>
 
 #include "support/alloc_probe.hpp"
+#include "support/temp_root.hpp"
 
 #include "yse_c/yse_common.h"
 #include "yse_c/yse_dsp.h"
@@ -412,8 +413,7 @@ TEST_SUITE("capilowcov") {
     // save() writes a real file now (issue #580 — it used to write nothing and
     // report YSE_OK), so this is a full round trip: save the loaded fixture,
     // read it back through a second buffer, and compare.
-    const std::filesystem::path tmp =
-        std::filesystem::temp_directory_path() / "yse_c_api_filebuffer_580.wav";
+    const std::filesystem::path tmp = TestHelpers::tempRoot() / "yse_c_api_filebuffer_580.wav";
     std::error_code ec;
     std::filesystem::remove(tmp, ec); // best effort: start from a clean slate
     REQUIRE(yse_dsp_buffer_save_file(buf, tmp.string().c_str()) == YSE_OK);
@@ -504,8 +504,7 @@ TEST_SUITE("capilowcov") {
     CHECK(yse_dsp_buffer_length(table) > 0u);
     CHECK(yse_dsp_buffer_sample_rate_adjustment(table) > 0.0f);
 
-    const std::filesystem::path tmp =
-        std::filesystem::temp_directory_path() / "yse_c_api_wavetable_582.wav";
+    const std::filesystem::path tmp = TestHelpers::tempRoot() / "yse_c_api_wavetable_582.wav";
     std::error_code ec;
     std::filesystem::remove(tmp, ec); // best effort: start from a clean slate
     CHECK(yse_dsp_buffer_save_file(table, tmp.string().c_str()) == YSE_OK);

@@ -51,6 +51,7 @@
 #include "support/log_sink_mutex.hpp"
 #include "support/pool_blocker.hpp"
 #include "support/scoped_cwd.hpp"
+#include "support/temp_root.hpp"
 #include "support/timer_pacing.hpp"
 #include "patcher/sinks.hpp"
 
@@ -72,7 +73,7 @@ namespace {
   };
 
   std::string TempFile(const char* name) {
-    const std::filesystem::path path = std::filesystem::temp_directory_path() / name;
+    const std::filesystem::path path = TestHelpers::tempRoot() / name;
     std::error_code ec;
     std::filesystem::remove(path, ec);
     return path.string();

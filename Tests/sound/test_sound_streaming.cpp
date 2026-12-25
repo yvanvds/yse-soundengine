@@ -38,6 +38,7 @@
 #include "sound/soundManager.h"
 #include "dsp/buffer.hpp"
 #include "support/null_device.hpp"
+#include "support/temp_root.hpp"
 #include "support/timer_pacing.hpp"
 
 using YSE::SOUND_STATUS;
@@ -71,7 +72,7 @@ namespace {
       src[static_cast<size_t>(n)] = sampleAt(n);
 
     namespace fs = std::filesystem;
-    fs::path p = fs::temp_directory_path() / ("yse_stream_" + std::to_string(frames) + ".wav");
+    fs::path p = TestHelpers::tempRoot() / ("yse_stream_" + std::to_string(frames) + ".wav");
     SndfileHandle h(p.string().c_str(), SFM_WRITE, SF_FORMAT_WAV | SF_FORMAT_FLOAT, 1,
                     static_cast<int>(YSE::SAMPLERATE));
     h.writef(src.data(), frames);

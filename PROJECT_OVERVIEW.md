@@ -592,6 +592,7 @@ Tests/
     null_device.hpp                   # engineInit / engineInitWithAudio helpers
     alloc_probe.{hpp,cpp}             # Replaced operator new/new[]; ProbeScope counts RT-path allocations on the arming thread
     test_alloc_probe.cpp              # Self-test: the probe must see every allocation shape it claims to, and only its own thread
+    temp_root.hpp                     # tempRoot(): this process's own scratch folder; use it, never temp_directory_path() (#1505)
     test_tsan_runtime.cpp             # TSan only: destroying a locked mutex must not wedge the runtime (#1263)
     android_asset_bridge.cpp          # Extracts assets/fixtures/ to internal data path
     fixtures/
@@ -603,11 +604,12 @@ Tests/
 
 ### Per-suite CTest entries
 
-`Tests/CMakeLists.txt` registers **44 CTest entries** (43 without `YSE_ENABLE_PYTHON`, which `yse_tests_python` needs; the entries are desktop-only — on Android the APK runs the suite). CTest is the entry point — running `yse_tests` with no `--test-suite=` / `--test-case=` filter is refused (#712; `YSE_TESTS_ALLOW_MONOLITHIC=1` overrides), and `yse_tests_monolithic_refused` pins that refusal.
+`Tests/CMakeLists.txt` registers **51 CTest entries** on Linux (50 without `YSE_ENABLE_PYTHON`, which `yse_tests_python` needs; the entries are desktop-only — on Android the APK runs the suite). CTest is the entry point — running `yse_tests` with no `--test-suite=` / `--test-case=` filter is refused (#712; `YSE_TESTS_ALLOW_MONOLITHIC=1` overrides), and `yse_tests_monolithic_refused` pins that refusal.
 
 - `yse_unit_tests` — the catchall: every suite except the ones that drive `System::close()` / `initOffline()`, mutate process-global engine state, or need a device, which each run in their own process.
 - Per-suite entries with CTest labels, e.g. `yse_tests_patcher`, `_patcher_concurrency`, `_channel`, `_rendergolden` (bit-exact multi-worker mix, #857), `_sendstress`, `_synth*`, `_lifecycle`, `_logsafety`, `_devicelayer`, `_offlinesession`, `_devicerefresh`, `_capilowcov` / `_capilowcovlife` / `_close_interleaving`, `_clock`, `_clip`, `_probe`, `_contentpack`.
 - `yse_tests_integration` (label `integration`) runs in the default ctest set (since 948e1c77); its cases that need a real audio device return early when none opens, so it passes headless. `ctest --preset tests-debug -L integration` runs it alone.
+- `yse_tests_temp_root` fails for a test that uses `temp_directory_path()` directly, or if a run leaves scratch files behind (#1505).
 
 ### Audio-thread allocation probe
 

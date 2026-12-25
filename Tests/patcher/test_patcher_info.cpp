@@ -26,6 +26,7 @@
 #include "support/alloc_probe.hpp"
 #include "support/log_sink_mutex.hpp"
 #include "support/sample_fixtures.hpp"
+#include "support/temp_root.hpp"
 #include "sinks.hpp"
 
 using TestHelpers::OrderSink;
@@ -36,7 +37,7 @@ using YSE::PATCHER::patcherImplementation;
 namespace {
 
   std::string TempFile(const char* name) {
-    const std::filesystem::path path = std::filesystem::temp_directory_path() / name;
+    const std::filesystem::path path = TestHelpers::tempRoot() / name;
     std::error_code ec;
     std::filesystem::remove(path, ec);
     return path.string();
