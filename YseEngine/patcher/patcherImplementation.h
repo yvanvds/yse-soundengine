@@ -994,7 +994,8 @@ namespace YSE {
       int ClaimStorageID() const;
       // Build the next GraphState, publish it with one atomic swap, retire the
       // previous one, and schedule background reclamation. Brings every
-      // ~poly's voices in line with its contents first (issue #1040).
+      // ~poly's voices in line with its contents first (issue #1040), and puts
+      // every new .r on the named bus after the swap (issue #1512).
       void RebuildAndPublish();
 
       // ---- Epoch reclamation on the background pool (issue #227) ----
@@ -1176,7 +1177,8 @@ namespace YSE {
         std::vector<std::vector<pObject*>> copies;
       };
       std::vector<polyInstance> polyInstances_;
-      // The copies the last sync made, for ParseJSON's loadbang pass.
+      // The copies the last sync made: their .r objects join the named bus after
+      // the publish, and ParseJSON's loadbang pass runs over them.
       std::vector<pObject*> createdVoiceObjects_;
       // Make, keep or retire voices so every ~poly has a copy of its current
       // contents per voice. Retired copies are unwired and appended to

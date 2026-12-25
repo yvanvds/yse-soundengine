@@ -8,15 +8,20 @@
 // To exercise the cross-patcher routing we must initialise the engine first.
 
 #include <doctest/doctest.h>
+#include <algorithm>
 #include <atomic>
 #include <cstddef>
+#include <functional>
 #include <memory>
 #include <string>
 #include <thread>
+#include <utility>
 #include <variant>
 
 #include "yse.hpp"
+#include "internal/global.h"
 #include "internal/namedBus.h"
+#include "internal/threadPool.h"
 #include "patcher/genericObjects/gColl.h"
 #include "patcher/genericObjects/gForward.h"
 #include "patcher/namedStore.h"
@@ -31,6 +36,51 @@
 #include "utils/json.hpp"
 
 using TestHelpers::MultiSink;
+
+namespace {
+
+  // A dataName .r refuses, and logs, each time one is made with it: also for
+  // every copy a ~poly voice gets.
+  const std::string kRefusedName(YSE::PATCHER::patcherImplementation::MAX_SLOT_NAME_LENGTH + 1,
+                                 'n');
+  constexpr const char* kRefusedLine = "characters; ignored";
+  constexpr const char* kCreatedLine = "Patcher: .r created";
+
+  // Runs `look` inside a structural edit (issue #1512): at each log line with
+  // `marker` in it, on the thread that makes the edit and before the edit has
+  // published anything. `look` must not log or call the patcher: the engine
+  // holds its log lock, and the edit the patcher's.
+  class EditProbe : public YSE::logHandler {
+  public:
+    EditProbe(std::string marker, std::function<void()> look)
+      : marker_(std::move(marker)), look_(std::move(look)), previous_(YSE::Log().getLevel()) {
+      YSE::Log().setLevel(YSE::EL_DEBUG);
+      YSE::Log().setHandler(this);
+    }
+    ~EditProbe() override {
+      YSE::Log().setHandler(nullptr);
+      YSE::Log().setLevel(previous_);
+    }
+    EditProbe(const EditProbe&) = delete;
+    EditProbe& operator=(const EditProbe&) = delete;
+    EditProbe(EditProbe&&) = delete;
+    EditProbe& operator=(EditProbe&&) = delete;
+
+    void AddMessage(const std::string& message) override {
+      if (message.find(marker_) == std::string::npos) return;
+      ++looks;
+      look_();
+    }
+
+    int looks = 0;
+
+  private:
+    std::string marker_;
+    std::function<void()> look_;
+    YSE::ERROR_LEVEL previous_;
+  };
+
+} // namespace
 
 TEST_SUITE("patcher") {
 
@@ -1432,6 +1482,175 @@ TEST_SUITE("patcher") {
     hold->release();
     owner.join();
     CHECK(destroyed.load(std::memory_order_acquire));
+  }
+
+  TEST_CASE("bus routing: a new .r joins the bus once its patcher has published it (#1512)") {
+    // Before the publish the object is still being wired, and a bus value would
+    // run it on the update thread meanwhile. The probe looks at the bus from
+    // inside each edit that makes a .r.
+    REQUIRE(TestHelpers::engineInit());
+    using YSE::PATCHER::patcherImplementation;
+    auto& bus = YSE::INTERNAL::Bus();
+    patcherImplementation p(1, nullptr);
+    p.SetName("n1512.join");
+    const std::string x = p.ScopedAddress("x");
+    const std::string y = p.ScopedAddress("y");
+    std::size_t early = 0;
+
+    std::string dump;
+    {
+      EditProbe probe(kCreatedLine, [&] { early = bus.subscriberCount(x); });
+      REQUIRE(p.CreateObject(YSE::OBJ::G_RECEIVE, "x") != nullptr);
+      CHECK(probe.looks == 1);
+      CHECK(early == 0);
+      CHECK(bus.subscriberCount(x) == 1);
+
+      dump = p.DumpJSON();
+      p.Clear();
+      REQUIRE(bus.subscriberCount(x) == 0);
+      p.ParseJSON(dump);
+      CHECK(probe.looks == 2);
+      CHECK(early == 0);
+      CHECK(bus.subscriberCount(x) == 1);
+    }
+    p.Clear();
+
+    // The voices of a ~poly. The second .r in it logs as its copy is made,
+    // after the voice's copy of the first.
+    YSE::pHandle* poly = p.CreateObject(YSE::OBJ::D_POLY, "v 2");
+    YSE::pHandle* inner = p.CreateObject(YSE::OBJ::G_RECEIVE, "x");
+    YSE::pHandle* loud = p.CreateObject(YSE::OBJ::G_RECEIVE, kRefusedName);
+    REQUIRE(poly != nullptr);
+    REQUIRE(inner != nullptr);
+    REQUIRE(loud != nullptr);
+    p.SetObjectContainer(inner, poly);
+    {
+      // Only the .r the voices are copied from.
+      std::size_t most = 0;
+      EditProbe probe(kRefusedLine, [&] { most = std::max(most, bus.subscriberCount(x)); });
+      p.SetObjectContainer(loud, poly);
+      CHECK(probe.looks == 2);
+      CHECK(most == 1);
+      CHECK(bus.subscriberCount(x) == 3);
+    }
+    {
+      // The `voices` message: the two voices that stay keep their place.
+      std::size_t most = 0;
+      EditProbe probe(kRefusedLine, [&] { most = std::max(most, bus.subscriberCount(x)); });
+      poly->SetListData(0, "voices 4");
+      p.SettleSignalBus();
+      CHECK(probe.looks == 2);
+      CHECK(most == 3);
+      CHECK(bus.subscriberCount(x) == 5);
+    }
+    {
+      // A structural SetParams, which the voices are rebuilt for before the
+      // publish: neither the replacement nor its copies are on the bus yet.
+      std::size_t most = 0;
+      EditProbe probe(kRefusedLine, [&] { most = std::max(most, bus.subscriberCount(y)); });
+      p.SetObjectParams(inner, "y");
+      CHECK(probe.looks == 4);
+      CHECK(most == 0);
+      CHECK(bus.subscriberCount(y) == 5);
+      CHECK(bus.subscriberCount(x) == 0);
+    }
+    p.Clear();
+    CHECK(bus.subscriberCount(y) == 0);
+  }
+
+  TEST_CASE("bus routing: a .r being replaced takes values until its replacement does (#1512)") {
+    // The replacement joins the bus after the publish, so the .r it replaces has
+    // to stay until then: a value sent during the edit would reach neither.
+    REQUIRE(TestHelpers::engineInit());
+    using YSE::PATCHER::patcherImplementation;
+    auto& bus = YSE::INTERNAL::Bus();
+    patcherImplementation p(1, nullptr);
+    p.SetName("n1512.replace");
+    const std::string x = p.ScopedAddress("x");
+
+    YSE::pHandle* r = p.CreateObject(YSE::OBJ::G_RECEIVE, "x");
+    YSE::pHandle* s = p.CreateObject(YSE::OBJ::G_SEND, "out 1");
+    YSE::pHandle* poly = p.CreateObject(YSE::OBJ::D_POLY, "v 1");
+    YSE::pHandle* loud = p.CreateObject(YSE::OBJ::G_RECEIVE, kRefusedName);
+    REQUIRE(r != nullptr);
+    REQUIRE(s != nullptr);
+    REQUIRE(poly != nullptr);
+    REQUIRE(loud != nullptr);
+    REQUIRE(p.Connect(r, 0, s, 0) == YSE::CR_OK);
+    p.SetObjectContainer(loud, poly);
+
+    int hits = 0;
+    const YSE::INTERNAL::SubHandle out =
+        bus.subscribe(p.ScopedAddress("out"), [&hits](const YSE::INTERNAL::BusValue&) { ++hits; });
+
+    // The new voice is what gives the probe a line inside the SetObjectParams
+    // below. Its own sync waits behind this job, so that edit makes the voice.
+    struct gateJob : YSE::INTERNAL::threadPoolJob {
+      std::atomic<bool> open{false};
+      void run() override {
+        while (!open.load(std::memory_order_acquire))
+          std::this_thread::yield();
+      }
+    } gate;
+    YSE::INTERNAL::Global().addSlowJob(&gate);
+    poly->SetListData(0, "voices 2");
+    {
+      EditProbe probe(kRefusedLine,
+                      [&] { bus.publish(x, YSE::INTERNAL::BusValue{1.f}, YSE::T_GUI); });
+      p.SetObjectParams(r, "x 1");
+      CHECK(probe.looks == 1);
+      CHECK(hits == 1);
+    }
+    gate.open.store(true, std::memory_order_release);
+    gate.join();
+    p.SettleSignalBus();
+
+    CHECK(bus.subscriberCount(x) == 1);
+    bus.publish(x, YSE::INTERNAL::BusValue{2.f}, YSE::T_GUI);
+    CHECK(hits == 2);
+    bus.unsubscribe(out);
+  }
+
+  TEST_CASE("patcher json: a .loadbang reaches a .r of the same load over the bus (#1512)") {
+    // `.s x 1` sends on the bus only, so the .r objects of the load have to be on
+    // it by the time the .loadbang fires, the copies in a ~poly's voices too.
+    REQUIRE(TestHelpers::engineInit());
+    using YSE::PATCHER::patcherImplementation;
+    auto& bus = YSE::INTERNAL::Bus();
+    std::string dump;
+    {
+      patcherImplementation src(1, nullptr);
+      src.SetName("n1512.load");
+      YSE::pHandle* load = src.CreateObject(YSE::OBJ::G_LOADBANG, "");
+      YSE::pHandle* send = src.CreateObject(YSE::OBJ::G_SEND, "x 1");
+      YSE::pHandle* recv = src.CreateObject(YSE::OBJ::G_RECEIVE, "x");
+      YSE::pHandle* top = src.CreateObject(YSE::OBJ::G_SEND, "top 1");
+      YSE::pHandle* poly = src.CreateObject(YSE::OBJ::D_POLY, "v 3");
+      YSE::pHandle* inner = src.CreateObject(YSE::OBJ::G_RECEIVE, "x");
+      YSE::pHandle* voice = src.CreateObject(YSE::OBJ::G_SEND, "voice 1");
+      REQUIRE(voice != nullptr);
+      REQUIRE(src.Connect(load, 0, send, 0) == YSE::CR_OK);
+      REQUIRE(src.Connect(recv, 0, top, 0) == YSE::CR_OK);
+      src.SetObjectContainer(inner, poly);
+      src.SetObjectContainer(voice, poly);
+      REQUIRE(src.Connect(inner, 0, voice, 0) == YSE::CR_OK);
+      dump = src.DumpJSON();
+    }
+
+    int top = 0;
+    int voices = 0;
+    const YSE::INTERNAL::SubHandle topSub =
+        bus.subscribe("patcher.n1512.load.top", [&top](const YSE::INTERNAL::BusValue&) { ++top; });
+    const YSE::INTERNAL::SubHandle voiceSub = bus.subscribe(
+        "patcher.n1512.load.voice", [&voices](const YSE::INTERNAL::BusValue&) { ++voices; });
+
+    patcherImplementation p(1, nullptr);
+    p.ParseJSON(dump);
+    CHECK(top == 1);
+    CHECK(voices == 3);
+
+    bus.unsubscribe(topSub);
+    bus.unsubscribe(voiceSub);
   }
 
 } // TEST_SUITE("patcher")

@@ -80,9 +80,9 @@ either thread races the other. Building the string into a fresh,
 not-yet-published object removes the mutation entirely — published
 objects' strings become immutable, extending the stable-objects
 invariant. It also fixes a latent gap for free: replacing a
-`gReceive`/`gSend` runs `SetParent`, which re-anchors the bus
-subscription / cached bus address under the *new* `dataName` (the old
-in-place write left them stale).
+`gSend` runs `SetParent`, which re-anchors its cached bus address under
+the *new* `dataName`, and publishing a replacement `gReceive` subscribes
+it under that name (the old in-place write left both stale).
 
 ## Scalar path: pre-parsed plan, applied on the audio thread
 
@@ -264,7 +264,11 @@ object; Max preserves connections, which this does too).
   that makes the edit, so a bus publish after the edit reaches only the new
   instance. A delivery to the old one that is already running holds the
   patcher's control-side pin, so the reclaimer frees the object after it
-  ([#1491][gh-1491]). `DeleteObject` and `Clear` do the same.
+  ([#1491][gh-1491]). `DeleteObject` and `Clear` do the same. The new
+  instance joins the bus right after the snapshot that holds it is
+  published, and the old one leaves only then, so values another thread
+  sends during the edit take the old cords until the swap
+  ([#1512][gh-1512]).
 - If the value queue is full the msg is dropped **with a log**, like the
   #225 value path; `GetParams` will already report the new string. The
   queue is drained every block, so sustained loss requires a stalled
@@ -298,6 +302,7 @@ replaced/deleted `gReceive` instances, done since in [#1491][gh-1491].
 [gh-1414]: https://github.com/yvanvds/yse-soundengine/issues/1414
 [gh-1415]: https://github.com/yvanvds/yse-soundengine/issues/1415
 [gh-1491]: https://github.com/yvanvds/yse-soundengine/issues/1491
+[gh-1512]: https://github.com/yvanvds/yse-soundengine/issues/1512
 [doc-realtime]: ../../documentation/source/patcher/realtime.rst
 [doc-capi]: ../../documentation/source/patcher/c_api.rst
 [src-parameters]: ../../YseEngine/patcher/parameters.cpp

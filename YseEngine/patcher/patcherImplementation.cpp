@@ -80,6 +80,12 @@ namespace {
     }
   }
 
+  // The other end, for the named bus alone (issue #1512): a new .r takes its
+  // place there once the snapshot that holds it is published. Caller holds mtx.
+  void JoinBus(pObject* object) {
+    if (strcmp(object->Type(), YSE::OBJ::G_RECEIVE) == 0) static_cast<gReceive*>(object)->Join();
+  }
+
   // The patcher whose Calculate() this thread is currently inside, or null
   // (issue #690). This is the thread-identity half of what THREAD used to be
   // asked for: see patcherImplementation::CallingThread in the header for why
@@ -1734,9 +1740,9 @@ bool patcherImplementation::ReplaceObjectUnlocked(YSE::pHandle* handle, const st
   }
 
   // Params first, then parent — the same order as CreateObjectUnlocked, so a
-  // gReceive/gSend anchors its bus subscription/address under the *new*
-  // dataName. The object is not yet published: pin callbacks may freely
-  // grow/shrink its inlets/outlets here.
+  // gSend anchors its bus address, and a gReceive the subscription it takes
+  // after the publish, under the *new* dataName. The object is not yet
+  // published: pin callbacks may freely grow/shrink its inlets/outlets here.
   //
   // The re-parse is the step that can throw (std::stoi/std::stof on a
   // malformed token), so the replacement stays owned until it has succeeded:
@@ -1819,7 +1825,11 @@ bool patcherImplementation::ReplaceObjectUnlocked(YSE::pHandle* handle, const st
   // the reclaimer once the audio thread has provably advanced past every
   // snapshot that could still reference it — exactly like DeleteObject.
   old->UnwireFromPeers();
-  LeaveBuses(old);
+  // A .r stays on the named bus until its replacement has joined it, which the
+  // publish does (issue #1512), so a value sent during the edit still arrives:
+  // through the old one's cords in the snapshot that is live until then.
+  const bool receiver = strcmp(old->Type(), OBJ::G_RECEIVE) == 0;
+  if (!receiver) LeaveBuses(old);
   objects[handle] = fresh;
   // Anything that named the old object as its container now names the
   // replacement (issue #545). `CopyStorageIdentity` already moved the object's
@@ -1831,6 +1841,9 @@ bool patcherImplementation::ReplaceObjectUnlocked(YSE::pHandle* handle, const st
     if (any.second->Container() == old) any.second->SetContainer(fresh);
   }
   RebuildAndPublish();
+  // Before the retirement below, which is what the reclaimer needs (#1491). A
+  // delivery to it since the publish found no cords.
+  if (receiver) LeaveBuses(old);
   // The handle moves to the replacement only after the snapshot that holds it
   // is published (issue #1350's TSan run). A host send through the handle
   // (pHandle::SetIntData and the rest) takes no lock: it loads the object,
@@ -1965,7 +1978,7 @@ void patcherImplementation::DiscardLoadedUnlocked(const std::vector<YSE::pHandle
   //
   // The free still goes through the reclaimer rather than a plain delete. The
   // objects were never in a GraphState, but some register themselves beyond the
-  // graph while being built — a `.r` on the named bus, a `.seq` with a file
+  // graph while being built — a `~send` on its signal bus, a `.seq` with a file
   // request in flight — and the reclaimer's deferred free is the path every
   // other removal takes for exactly that reason. Their graph ids go back to the
   // free-list with it.
@@ -3758,6 +3771,14 @@ void patcherImplementation::RebuildAndPublish() {
   for (const polyInstance& inst : polyInstances_) {
     static_cast<dPoly*>(inst.host)->PublishVoices(static_cast<int>(inst.roots.size()));
   }
+  // Every .r this publish is the first to hold, in the patch and in the voices
+  // made above, now takes values from the named bus (issue #1512). Not before:
+  // a delivery on the update thread would have run it half-wired, reading cords
+  // this thread was still changing.
+  for (const auto& any : objects)
+    JoinBus(any.second);
+  for (pObject* copy : createdVoiceObjects_)
+    JoinBus(copy);
   if (old != nullptr) {
     std::scoped_lock lk(reclaimMtx_);
     retiredGraphs_.emplace_back(old, audioBlock_.load(std::memory_order_acquire));

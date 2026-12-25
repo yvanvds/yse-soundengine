@@ -12,11 +12,12 @@ publishes each incoming value to the [global named
 bus](../../PROJECT_OVERVIEW.md#10-threading--concurrency-model) under
 `"patcher.<patcherName>.<dataName>"` while still firing the in-patcher `PassData` path for
 back-compat (opt-out with the second `gSend` argument: `"name 1"` skips local delivery). `gReceive`
-subscribes to the same address on construction and unsubscribes on removal, so two patchers with
-the same name route their `gSend`/`gReceive` pairs together while patchers with distinct names stay
-isolated even when their inner `dataName` values collide. Renaming a patcher transparently
-re-subscribes every `gReceive` it owns. Every name-scoped address — bus sends/receives and the
-shared `.value`/`.coll`/`.dict*`/`.array*` stores — is spelled in exactly one place,
+subscribes to the same address once its patcher has published it (issue
+[#1512](https://github.com/yvanvds/yse-soundengine/issues/1512)) and unsubscribes on removal, so two
+patchers with the same name route their `gSend`/`gReceive` pairs together while patchers with
+distinct names stay isolated even when their inner `dataName` values collide. Renaming a patcher
+transparently re-subscribes every `gReceive` it owns. Every name-scoped address — bus sends/receives
+and the shared `.value`/`.coll`/`.dict*`/`.array*` stores — is spelled in exactly one place,
 `patcherImplementation::ScopedAddress(name)` / `ScopedAddressPrefix()` (control thread only), and a
 rename re-anchors objects through the virtual `pObject::OnPatcherRenamed()` hook rather than a
 per-type chain in `SetName` (issue [#893](https://github.com/yvanvds/yse-soundengine/issues/893)).

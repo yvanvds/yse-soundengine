@@ -1333,4 +1333,86 @@ TEST_SUITE("patcher") {
     CHECK(YSE::INTERNAL::Bus().subscriberCount(address) == 0);
   }
 
+  // Issue #1512: a .r joined the named bus as it learned its parent, before the
+  // edit that makes it had wired and published it. A value then ran it while it
+  // was still being built. One control thread is enough: a ~poly's `voices`
+  // message makes the voices, with a copy of the .r in each, on the background
+  // pool.
+  TEST_CASE("concurrency: the bus delivers to no .r of a ~poly voice still being made (#1512)") {
+    REQUIRE(TestHelpers::engineInit());
+    LogSilencer silence;
+
+    patcherImplementation p(1, nullptr);
+    p.SetName("t1512.voices");
+    const std::string address = p.ScopedAddress("x");
+    YSE::pHandle* poly = p.CreateObject(YSE::OBJ::D_POLY, "v 2");
+    YSE::pHandle* r = p.CreateObject(YSE::OBJ::G_RECEIVE, "x");
+    YSE::pHandle* f = p.CreateObject(YSE::OBJ::G_FLOAT, "");
+    REQUIRE(poly != nullptr);
+    REQUIRE(r != nullptr);
+    REQUIRE(f != nullptr);
+    p.SetObjectContainer(r, poly);
+    p.SetObjectContainer(f, poly);
+    REQUIRE(p.Connect(r, 0, f, 0) == YSE::CR_OK);
+
+    for (int i = 0; i < 400; i++) {
+      poly->SetListData(0, i % 2 != 0 ? "voices 8" : "voices 1");
+      for (int k = 0; k < 40; k++)
+        YSE::INTERNAL::Bus().publish(address, YSE::INTERNAL::BusValue{1.f}, YSE::T_GUI);
+    }
+    p.SettleSignalBus();
+
+    CHECK(YSE::INTERNAL::Bus().subscriberCount(address) == 9); // 8 voices and what they copy
+    CHECK(TestHelpers::pacedUntil(2000, [&] { return p.PendingRetired() == 0; }));
+  }
+
+  // The same with a second control thread, which makes a .r in every other way
+  // there is (created, re-parsed, loaded) and rewires and removes it, while the
+  // first thread publishes to it.
+  TEST_CASE("concurrency: the bus delivers to no .r another thread is still wiring (#1512)") {
+    REQUIRE(TestHelpers::engineInit());
+    LogSilencer silence;
+
+    std::string saved;
+    {
+      patcherImplementation seed(1, nullptr);
+      YSE::pHandle* r = seed.CreateObject(YSE::OBJ::G_RECEIVE, "x");
+      YSE::pHandle* f = seed.CreateObject(YSE::OBJ::G_FLOAT, "");
+      REQUIRE(seed.Connect(r, 0, f, 0) == YSE::CR_OK);
+      saved = seed.DumpJSON();
+    }
+
+    patcherImplementation p(1, nullptr);
+    p.SetName("t1512.edit");
+    patcherImplementation loads(1, nullptr);
+    loads.SetName("t1512.edit");
+    const std::string address = p.ScopedAddress("x");
+    YSE::pHandle* f = p.CreateObject(YSE::OBJ::G_FLOAT, "");
+    YSE::pHandle* g = p.CreateObject(YSE::OBJ::G_FLOAT, "");
+    REQUIRE(f != nullptr);
+    REQUIRE(g != nullptr);
+
+    std::atomic<bool> done{false};
+    std::thread editor([&] {
+      for (int i = 0; i < 1500; i++) {
+        YSE::pHandle* r = p.CreateObject(YSE::OBJ::G_RECEIVE, "x");
+        p.Connect(r, 0, f, 0);
+        p.Connect(r, 0, g, 0);
+        p.SetObjectParams(r, "x 1");
+        p.Disconnect(r, 0, f, 0);
+        p.DeleteObject(r);
+        loads.ParseJSON(saved);
+        loads.Clear();
+      }
+      done.store(true, std::memory_order_release);
+    });
+    while (!done.load(std::memory_order_acquire))
+      YSE::INTERNAL::Bus().publish(address, YSE::INTERNAL::BusValue{1.f}, YSE::T_GUI);
+    editor.join();
+
+    CHECK(YSE::INTERNAL::Bus().subscriberCount(address) == 0);
+    CHECK(TestHelpers::pacedUntil(2000, [&] { return p.PendingRetired() == 0; }));
+    CHECK(TestHelpers::pacedUntil(2000, [&] { return loads.PendingRetired() == 0; }));
+  }
+
 } // TEST_SUITE("patcher")
