@@ -798,7 +798,10 @@ Bool YSE::SOUND::implementationObject::dspFunc_render() {
     virtualAction act = computeVirtualAction(real, isVirtual);
     isVirtual = act.nowVirtual;
     virtualFadeOut = act.fadeOut;
-    if (!act.render) return false;
+    if (!act.render) {
+      dspFunc_virtual();
+      return false;
+    }
   } else {
     isVirtual = false;
     virtualFadeOut = false;
@@ -807,24 +810,7 @@ Bool YSE::SOUND::implementationObject::dspFunc_render() {
   ///////////////////////////////////////////
   // set volume at sound level
   ///////////////////////////////////////////
-  if (setVolume) {
-    fader.set(volumeValue, (Int)volumeTime);
-    setVolume = false;
-    stopAfterFade = false; // else a later fade to 0 would stop the sound
-  }
-  if (setFadeAndStop) {
-    fader.set(0, (Int)fadeAndStopTime);
-    stopAfterFade = true;
-    setFadeAndStop = false;
-  }
-  currentVolume_dsp = fader.getValue();
-
-  if (stopAfterFade && currentVolume_dsp == 0) {
-    stopAfterFade = false;
-    status_dsp = SS_STOPPED;
-    stoppedThisBlock = true;
-    return false;
-  }
+  if (!dspFunc_volume()) return false;
 
   ///////////////////////////////////////////
   // set position
@@ -923,6 +909,35 @@ Bool YSE::SOUND::implementationObject::dspFunc_render() {
     }
   }
   return true;
+}
+
+Bool YSE::SOUND::implementationObject::dspFunc_volume() {
+  if (setVolume) {
+    fader.set(volumeValue, (Int)volumeTime);
+    setVolume = false;
+    stopAfterFade = false; // else a later fade to 0 would stop the sound
+  }
+  if (setFadeAndStop) {
+    fader.set(0.f, (Int)fadeAndStopTime);
+    stopAfterFade = true;
+    setFadeAndStop = false;
+  }
+  currentVolume_dsp = fader.getValue();
+
+  if (stopAfterFade && currentVolume_dsp == 0) {
+    stopAfterFade = false;
+    status_dsp = SS_STOPPED;
+    stoppedThisBlock = true;
+    return false;
+  }
+  return true;
+}
+
+void YSE::SOUND::implementationObject::dspFunc_virtual() {
+  // Paused or stopped while virtual: only a rendered block completes that, but
+  // the sound is silent from here on, and a silent sound's fade waits for play().
+  if (status_dsp == SS_WANTSTOPAUSE || status_dsp == SS_WANTSTOSTOP) return;
+  if (dspFunc_volume()) fader.skip();
 }
 
 void YSE::SOUND::implementationObject::dspFunc_parseIntent() {

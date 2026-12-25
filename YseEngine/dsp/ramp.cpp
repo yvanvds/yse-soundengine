@@ -52,20 +52,35 @@ YSE::DSP::ramp& YSE::DSP::ramp::stop() {
   return (*this);
 }
 
-YSE::DSP::ramp& YSE::DSP::ramp::update() {
-  if (reTarget) {
-    // Re-derive the ms->tick factor from the live SAMPLERATE on every retarget
-    // (issue #637): ramps back long-lived channel/sound gain fades that survive
-    // a close()/init() cycle, and the rate can differ across sessions. Plain
-    // arithmetic, so it is audio-thread safe; retargets are control-rate.
-    _dspTickToMSEC = SAMPLERATE / (1000.0f * getLength());
-    nTicks = (Int)(time * _dspTickToMSEC);
-    if (!nTicks) nTicks = 1;
-    ticksLeft = nTicks;
-    bigInc = (target - current) / static_cast<Flt>(nTicks);
-    inc = _1overN * bigInc;
-    reTarget = false;
+void YSE::DSP::ramp::startRamp() {
+  // Re-derive the ms->tick factor from the live SAMPLERATE on every retarget
+  // (issue #637): ramps back long-lived channel/sound gain fades that survive
+  // a close()/init() cycle, and the rate can differ across sessions. Plain
+  // arithmetic, so it is audio-thread safe; retargets are control-rate.
+  _dspTickToMSEC = SAMPLERATE / (1000.0f * getLength());
+  nTicks = (Int)(time * _dspTickToMSEC);
+  if (!nTicks) nTicks = 1;
+  ticksLeft = nTicks;
+  bigInc = (target - current) / static_cast<Flt>(nTicks);
+  inc = _1overN * bigInc;
+  reTarget = false;
+}
+
+YSE::DSP::ramp& YSE::DSP::ramp::skip() {
+  if (reTarget) startRamp();
+  // The same steps as update(). Nothing is stored when no ramp runs: virtual
+  // sounds call this every block (issue #1530).
+  if (ticksLeft) {
+    current.store(current.load() + bigInc);
+    ticksLeft--;
+  } else if (current != target) {
+    current = target.load();
   }
+  return (*this);
+}
+
+YSE::DSP::ramp& YSE::DSP::ramp::update() {
+  if (reTarget) startRamp();
 
   l = getLength();
   ptr = getPtr();

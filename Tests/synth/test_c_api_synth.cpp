@@ -471,6 +471,7 @@ TEST_SUITE("synthcapi") {
       FADED,
       VIRTUAL,
       VIRTUAL_PAUSED,
+      VIRTUAL_FADED,
       NO_STOP,
       VIRTUAL_NO_STOP
     } how = PLAYING;
@@ -486,6 +487,9 @@ TEST_SUITE("synthcapi") {
     }
     SUBCASE("while it was virtual, after a pause") {
       how = VIRTUAL_PAUSED;
+    }
+    SUBCASE("at the end of a fade while it was virtual (#1530)") {
+      how = VIRTUAL_FADED;
     }
     SUBCASE("only paused: it does play on") {
       how = NO_STOP;
@@ -506,7 +510,8 @@ TEST_SUITE("synthcapi") {
       yse_synth_note_off(syn, 1, 64, 0.0f);
       REQUIRE(peak(20) > 0.001f);
 
-      if (how == VIRTUAL || how == VIRTUAL_PAUSED || how == VIRTUAL_NO_STOP) {
+      if (how == VIRTUAL || how == VIRTUAL_PAUSED || how == VIRTUAL_FADED ||
+          how == VIRTUAL_NO_STOP) {
         yse_system_set_max_sounds(sys, 1);
         yse_sound_set_pos(snd, &away);
         render(sys, 10);
@@ -516,7 +521,7 @@ TEST_SUITE("synthcapi") {
         yse_sound_pause(snd);
         render(sys, 10);
       }
-      if (how == FADED) {
+      if (how == FADED || how == VIRTUAL_FADED) {
         yse_sound_fade_and_stop(snd, 20);
         render(sys, 100);
         REQUIRE(yse_sound_is_stopped(snd) == 1);
