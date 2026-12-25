@@ -362,6 +362,13 @@ namespace YSE {
       // The body of dsp(): true when the sound rendered this block, which for
       // a patcher sound means its patcher's Calculate ran (issue #1414).
       Bool dspFunc_render();
+      // A synth frees its voices in the block that stops its sound. When this
+      // sound does not render that block (it was paused or virtual, or has just
+      // faded out), pass the synth the stop on its own (issue #1528). Audio
+      // thread, from dsp().
+      void stopUnrenderedSynth();
+      // Audio thread only: the sound was stopped in the block dsp() is in.
+      Bool stoppedThisBlock = false;
 
       // ── Caller-owned source and insert (issues #1337, #1340) ─────────────
       //

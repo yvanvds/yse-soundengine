@@ -428,6 +428,138 @@ TEST_SUITE("synthcapi") {
     yse_system_close(sys);
   }
 
+  // ─── a stop that finds the sound silent (#1528) ───────────────────────────
+
+  TEST_CASE("c-api synth: a stopped sound does not play on, however it stopped (#1528)") {
+    YseSystem* sys = yse_system_get();
+    REQUIRE(sys != nullptr);
+    yse_system_close(sys);
+    if (yse_system_init_offline(sys) != YSE_OK) return; // unavailable → skip
+
+    YseSynth* syn = yse_synth_create();
+    REQUIRE(yse_synth_add_voices_sine(syn, 4, 0, 0, 127, 0.001f, 0.001f, 1.0f, 0.01f) == YSE_OK);
+    YseSound* snd = yse_sound_create();
+    REQUIRE(yse_synth_attach_to_sound(syn, snd, nullptr, 0.8f) == YSE_OK);
+    yse_sound_play(snd);
+    REQUIRE(drainUntilVoices(sys, syn, 4));
+    // Nobody plays this one: it takes the only place when the first moves away.
+    YseSynth* nearSyn = yse_synth_create();
+    REQUIRE(yse_synth_add_voices_sine(nearSyn, 1, 0, 0, 127, 0.001f, 0.001f, 1.0f, 0.01f) ==
+            YSE_OK);
+    YseSound* nearSnd = yse_sound_create();
+    REQUIRE(yse_synth_attach_to_sound(nearSyn, nearSnd, nullptr, 0.8f) == YSE_OK);
+    yse_sound_play(nearSnd);
+    REQUIRE(drainUntilVoices(sys, nearSyn, 1));
+    drainFor(sys, 50);
+
+    auto peak = [&](int blocks) {
+      float most = 0.f;
+      for (int i = 0; i < blocks; ++i) {
+        render(sys, 1);
+        most = std::max(most, yse_channel_get_peak_linear_post(yse_channel_master()));
+      }
+      return most;
+    };
+    const int maxSounds = yse_system_get_max_sounds(sys);
+    const yse_pos_t here = {0.f, 0.f, 0.f};
+    const yse_pos_t away = {500.f, 0.f, 0.f};
+    enum {
+      PLAYING,
+      PAUSED,
+      FADED,
+      VIRTUAL,
+      VIRTUAL_PAUSED,
+      NO_STOP,
+      VIRTUAL_NO_STOP
+    } how = PLAYING;
+    SUBCASE("while it played") {}
+    SUBCASE("while it was paused") {
+      how = PAUSED;
+    }
+    SUBCASE("at the end of a fade") {
+      how = FADED;
+    }
+    SUBCASE("while it was virtual") {
+      how = VIRTUAL;
+    }
+    SUBCASE("while it was virtual, after a pause") {
+      how = VIRTUAL_PAUSED;
+    }
+    SUBCASE("only paused: it does play on") {
+      how = NO_STOP;
+    }
+    SUBCASE("only virtual: it does play on") {
+      how = VIRTUAL_NO_STOP;
+    }
+    CAPTURE(static_cast<int>(how));
+    const bool stopped = how != NO_STOP && how != VIRTUAL_NO_STOP;
+
+    // Whether a note is struck after the stop. It starts when the sound plays.
+    for (bool struck : {false, true}) {
+      CAPTURE(struck);
+      // Two notes: one that its key holds, and one that the pedal holds.
+      yse_synth_note_on(syn, 1, 60, 1.0f);
+      yse_synth_sustain(syn, 1, 1);
+      yse_synth_note_on(syn, 1, 64, 1.0f);
+      yse_synth_note_off(syn, 1, 64, 0.0f);
+      REQUIRE(peak(20) > 0.001f);
+
+      if (how == VIRTUAL || how == VIRTUAL_PAUSED || how == VIRTUAL_NO_STOP) {
+        yse_system_set_max_sounds(sys, 1);
+        yse_sound_set_pos(snd, &away);
+        render(sys, 10);
+        REQUIRE(peak(4) == 0.f);
+      }
+      if (how == PAUSED || how == VIRTUAL_PAUSED || how == NO_STOP) {
+        yse_sound_pause(snd);
+        render(sys, 10);
+      }
+      if (how == FADED) {
+        yse_sound_fade_and_stop(snd, 20);
+        render(sys, 100);
+        REQUIRE(yse_sound_is_stopped(snd) == 1);
+        // The volume is 0 now, and the one it had before is ignored (#1529).
+        yse_sound_set_volume(snd, struck ? 0.8f : 0.7f, 0);
+      } else if (stopped) {
+        yse_sound_stop(snd);
+      }
+      render(sys, 10);
+      if (struck) yse_synth_note_on(syn, 1, 67, 1.0f);
+      render(sys, 10);
+
+      yse_sound_play(snd);
+      render(sys, 10);
+      yse_system_set_max_sounds(sys, maxSounds);
+      yse_sound_set_pos(snd, &here);
+      const float level = peak(40);
+      if (stopped && !struck)
+        CHECK(level == 0.f);
+      else
+        CHECK(level > 0.001f);
+
+      if (stopped && struck) {
+        // The pedal is still down: it holds the note after its key came up.
+        yse_synth_note_off(syn, 1, 67, 0.0f);
+        render(sys, 100);
+        CHECK(peak(4) > 0.001f);
+        yse_synth_sustain(syn, 1, 0);
+        render(sys, 100);
+        CHECK(peak(4) < 1e-5f);
+      }
+      yse_synth_all_notes_off(syn, 0);
+      yse_synth_sustain(syn, 1, 0);
+      render(sys, 100);
+      REQUIRE(peak(4) < 1e-5f);
+    }
+
+    yse_sound_destroy(snd);
+    yse_sound_destroy(nearSnd);
+    yse_synth_destroy(syn);
+    yse_synth_destroy(nearSyn);
+    drainFor(sys, 300);
+    yse_system_close(sys);
+  }
+
   TEST_CASE("c-api synth: a note sent before the voices are set up is heard, ended or not (#352)") {
     YseSystem* sys = yse_system_get();
     REQUIRE(sys != nullptr);

@@ -496,6 +496,16 @@ their normal release, not an instant cut. A *sound-level* stop
 stopped) is the hard cut: the aggregate applies its own short master
 declink fade over the sum and frees the whole pool.
 
+A sound can also stop without rendering: when it is stopped while paused or
+virtual, or when a `fadeAndStop()` reaches silence. It then calls the synth's
+source once with `SS_WANTSTOSTOP` and mixes nothing, so the pool is freed there
+too (`stopUnrenderedSynth()`, #1528). Other DSP sources get no such call. A held
+note that was sent while the sound was silent has not sounded, so it stays, and
+starts when the sound plays again.
+
+A voice that is freed is not called for it. Its next `SS_WANTSTOPLAY` can
+therefore come in the middle of a note, and has to start from rest.
+
 ---
 
 ## Keyboard and pedal state machine

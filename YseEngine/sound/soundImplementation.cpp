@@ -713,7 +713,10 @@ void YSE::SOUND::implementationObject::update() {
 }
 
 Bool YSE::SOUND::implementationObject::dsp() {
+  stoppedThisBlock = false;
   const Bool rendered = dspFunc_render();
+  // Only a synth has a pre-spatialized bed. Other sources are not told.
+  if (stoppedThisBlock && !rendered && preSpatialized) stopUnrenderedSynth();
   // A patcher sound renders its patcher exactly when this block returns true.
   // Any other way out (stopped, paused, virtual, faded out, being deleted)
   // ends the patcher's render run (issue #1414), so a live SetParams lands at
@@ -721,6 +724,17 @@ Bool YSE::SOUND::implementationObject::dsp() {
   // A no-op from the second such block on.
   if (!rendered && playerType == PT_PATCHER && patcher != nullptr) patcher->EndRun();
   return rendered;
+}
+
+void YSE::SOUND::implementationObject::stopUnrenderedSynth() {
+  if (!beginSourceRead()) return; // ~sound() released it
+  DSP::dspSourceObject* src = source_dsp.load(
+      std::memory_order_acquire); // NOSONAR S8417: intentional acquire — pairs with the release
+                                  // store in create(), as in dspFunc_render()
+  // Not status_dsp: a virtual sound keeps its own until it renders again.
+  SOUND_STATUS stop = SS_WANTSTOSTOP;
+  if (src != nullptr) src->process(stop);
+  endSourceRead();
 }
 
 Bool YSE::SOUND::implementationObject::dspFunc_render() {
@@ -806,6 +820,7 @@ Bool YSE::SOUND::implementationObject::dspFunc_render() {
   if (stopAfterFade && currentVolume_dsp == 0) {
     stopAfterFade = false;
     status_dsp = SS_STOPPED;
+    stoppedThisBlock = true;
     return false;
   }
 
@@ -932,8 +947,10 @@ void YSE::SOUND::implementationObject::dspFunc_parseIntent() {
   case SI_STOP: {
     if (status_dsp != SS_STOPPED && status_dsp != SS_PAUSED) {
       status_dsp = SS_WANTSTOSTOP;
+      stoppedThisBlock = true;
     } else if (status_dsp == SS_PAUSED) {
       status_dsp = SS_STOPPED;
+      stoppedThisBlock = true;
       filePtr = 0;
       if (streaming) file->reset();
     }

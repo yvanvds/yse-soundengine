@@ -239,14 +239,19 @@ namespace YSE {
     void vaVoice::process(SOUND_STATUS& intent) {
       if (samples.empty()) return; // degenerate 0-channel voice — nothing to render
       const UInt n = samples[0].getLength();
+      const bool newNote = intent == SS_WANTSTOPLAY;
 
       // ---- lifecycle / gates -------------------------------------------------
       if (intent == SS_WANTSTOPLAY || intent == SS_WANTSTORESTART) {
-        // Restart oscillator phase and re-gate the envelopes. The ladder state
-        // is deliberately not cleared: on a fresh voice it is already zero
-        // (constructor / clone reset it), and on a retrigger keeping it avoids
-        // a filter click — the amplitude envelope is at zero at this instant
-        // anyway, so any residual is inaudible.
+        // Restart oscillator phase and re-gate the envelopes. A new note starts
+        // from rest: the one before it can have been cut anywhere, by a stop of
+        // the sound (issue #1528) or by stealing, and is not heard any more. A
+        // restart goes on from the current levels and ladder state, which
+        // avoids a click.
+        if (newNote) {
+          ampEnv.reset();
+          filEnv.reset();
+        }
         for (int o = 0; o < vaParams::kNumOsc; o++)
           oscPhase[o] = 0.0;
         ampEnv.gateOn();
@@ -329,6 +334,7 @@ namespace YSE {
           p.cutoff.load(std::memory_order_relaxed) * std::exp2(keyOct + envOct + lfoOct + velOct);
       filter.setResonance(p.resonance.load(std::memory_order_relaxed));
       filter.setCutoff(cutoffHz);
+      if (newNote) filter.reset(); // at that cutoff, not gliding to it
       filEnv.advance(static_cast<int>(n)); // move the filter env on for next block
 
       // Amplitude: velocity blend then master gain.

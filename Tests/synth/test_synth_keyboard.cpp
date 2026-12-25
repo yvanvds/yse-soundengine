@@ -27,8 +27,10 @@
 #include "synth/synthInterface.hpp"
 #include "synth/synthManager.h"
 #include "synth/synthMessage.h"
+#include "synth/vaVoice.hpp"
 #include "sound/soundInterface.hpp"
 #include "sound/soundManager.h"
+#include "dsp/fm/fmVoice.hpp"
 #include "dsp/fourier/fft.hpp"
 #include "internal/time.h"
 #include "support/audio_helpers.hpp"
@@ -852,6 +854,71 @@ TEST_SUITE("synth") {
       CHECK(level(60) == doctest::Approx(0.5f).epsilon(1e-3));
       impl.sendMessage(noteOffMsg(1, 62));
       CHECK(level(20) == 0.f);
+    }
+  }
+
+  // A stop frees the voices in the middle of their notes (#1528).
+  TEST_CASE("synth keyboard: after a stop a voice starts its next note from rest (#1528)") {
+    // The first blocks of a note on the only voice, after another note that was
+    // cut by a stop, or that ended by itself.
+    auto second = [](dspVoice& proto, bool cut) {
+      implementationObject impl(nullptr);
+      impl.addVoiceGroup(&proto, 1, 0, 0, 127);
+      impl.setup();
+      impl.sendMessage(noteOnMsg(1, 40, 1.f));
+      render(impl, 50);
+      if (!cut) {
+        impl.sendMessage(noteOffMsg(1, 40));
+        render(impl, 2000);
+      }
+      SOUND_STATUS intent = YSE::SS_WANTSTOSTOP;
+      renderBlock(impl, intent);
+      impl.sendMessage(noteOnMsg(1, 60, 1.f));
+      intent = YSE::SS_WANTSTOPLAY;
+      std::vector<Flt> heard;
+      for (int i = 0; i < 20; ++i) {
+        renderBlock(impl, intent);
+        YSE::DSP::buffer& out = impl.getOutputSource().samples[0];
+        heard.insert(heard.end(), out.getPtr(), out.getPtr() + out.getLength());
+      }
+      return heard;
+    };
+    auto check = [&](dspVoice& proto) {
+      const std::vector<Flt> expected = second(proto, false);
+      const std::vector<Flt> got = second(proto, true);
+      REQUIRE(got.size() == expected.size());
+      Flt loudest = 0.f, off = 0.f;
+      for (size_t i = 0; i < got.size(); ++i) {
+        loudest = std::max(loudest, std::abs(expected[i]));
+        off = std::max(off, std::abs(got[i] - expected[i]));
+      }
+      CHECK(loudest > 0.01f);
+      CHECK(off < 1e-4f);
+    };
+    SUBCASE("sine") {
+      sineVoice proto;
+      proto.attack(0.02f).decay(0.01f).sustain(0.8f).release(0.02f);
+      check(proto);
+    }
+    SUBCASE("virtual analog") {
+      YSE::SYNTH::vaVoice proto;
+      proto.parameters().ampAttack.store(0.02f);
+      proto.parameters().filterAttack.store(0.02f);
+      check(proto);
+    }
+    SUBCASE("FM") {
+      YSE::SYNTH::fmVoice proto;
+      check(proto);
+    }
+    SUBCASE("sampler") {
+      auto inst = std::make_shared<YSE::SYNTH::samplerInstrument>();
+      YSE::DSP::sfzRegion& r = addRegion(*inst, 200000, [](long i) {
+        return 0.5f * std::sin(static_cast<float>(i % 100) * 0.0628318f);
+      });
+      r.egAttack = 0.02f;
+      YSE::SYNTH::samplerVoice proto;
+      proto.setInstrument(inst);
+      check(proto);
     }
   }
 

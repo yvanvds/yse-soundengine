@@ -209,6 +209,26 @@ TEST_SUITE("sound") {
       block(i % 2 == 0);
   }
 
+  // Only a synth hears of a stop that finds its sound paused (#1528): any other
+  // source is called for the blocks it renders, as before.
+  TEST_CASE("sound: a paused dspSourceObject is not called for a stop") {
+    if (!TestHelpers::engineInit()) return;
+    CountingSource src;
+    YSE::sound s;
+    s.create(src, &YSE::ChannelMaster(), /*volume=*/1.f);
+    playUntil(s, [&] { return src.calls.load() > 2; });
+    s.pause();
+    for (int i = 0; i < 4; i++)
+      block(true);
+    REQUIRE(s.isPaused());
+    const int before = src.calls.load();
+    s.stop();
+    for (int i = 0; i < 4; i++)
+      block(true);
+    CHECK(s.isStopped());
+    CHECK(src.calls.load() == before);
+  }
+
   TEST_CASE("sound: ~sound stops calling a post-DSP insert at once, buffer source (#1340)") {
     if (!TestHelpers::engineInit()) return;
     YSE::DSP::buffer buf(4096);
