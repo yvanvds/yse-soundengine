@@ -56,7 +56,12 @@ without C++ ABI compatibility — enabled by default via ``YSE_BUILD_C_API=ON``.
 Licence
 -------
 
-See ``LICENSE`` at the repository root.
+libYSE is free software under the GNU General Public License, version 3 or any
+later version (``GPL-3.0-or-later``). A program that ships libYSE must be under
+a compatible licence; music made with it is not affected. Releases up to and
+including v3.4.0 stay under the licence they were published with. See
+``LICENSE.md``, and ``NOTICE`` for the third-party components, at the
+repository root.
 
 Where next
 ----------

@@ -446,4 +446,22 @@ Tracked in [GitHub Issues](https://github.com/yvanvds/yse-soundengine/issues).
 
 ## License
 
-libYSE is distributed under the [MIT License](LICENSE.md).
+Copyright (c) 2026 Yvan Vander Sanden
+
+libYSE is free software: you can redistribute it and/or modify it under the
+terms of the GNU General Public License as published by the Free Software
+Foundation, either version 3 of the License, or (at your option) any later
+version (`GPL-3.0-or-later`). It comes without any warranty. The full text is
+in [LICENSE.md](LICENSE.md).
+
+What this means:
+
+- Releases up to and including v3.4.0 are not affected. They stay under the
+  licence they were published with (MIT since v2.3.0).
+- A program that ships a later libYSE must be under a licence compatible with
+  the GPL, version 3 or later.
+- Music and other audio made with libYSE is not affected. It is yours.
+
+Third-party components keep their own licences; see [NOTICE](NOTICE). The
+content pack is separate from the library: the seed in this repository is CC0,
+see [CONTENT-LICENSES.md](CONTENT-LICENSES.md).

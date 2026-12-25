@@ -13,12 +13,10 @@
 #include <iostream>
 #include "../YseEngine/yse.hpp"
 
-/// ctor
 basePage::basePage()
 {
 }
 
-///
 void basePage::ShowMenu()
 {
 	if (title.size() > 0) {
@@ -43,14 +41,13 @@ void basePage::ShowMenu()
 	std::cout << std::endl;
 }
 
-///
 void basePage::AddAction(char key, const std::string & text, func f)
 {
 	Actions.emplace_back(key, text);
 	Actions.back().Connect(f);
 }
 
-/// main loop for selecting choices
+// Shows the menu, then runs the action of each key pressed until '0'.
 void basePage::Run()
 {
 	ShowMenu();

@@ -1,9 +1,16 @@
 YSE Sound Engine
-Copyright (c) the YSE Sound Engine contributors.
+Copyright (c) 2026 Yvan Vander Sanden
 
 This product includes software developed by third parties, listed below.
 
-The YSE Sound Engine itself is licensed under the MIT License (LICENSE.md).
+The YSE Sound Engine is free software: you can redistribute it and/or modify it
+under the terms of the GNU General Public License as published by the Free
+Software Foundation, either version 3 of the License, or (at your option) any
+later version. It is distributed in the hope that it will be useful, but WITHOUT
+ANY WARRANTY; without even the implied warranty of MERCHANTABILITY or FITNESS
+FOR A PARTICULAR PURPOSE. See the GNU General Public License (LICENSE.md) for
+more details.
+
 Third-party components keep their own licenses. They are grouped by how they
 reach a shipped binary:
 
@@ -15,6 +22,43 @@ reach a shipped binary:
 
 The optional content pack (samples, wavetables, FM banks) is not part of any
 binary; its provenance and licenses are in CONTENT-LICENSES.md.
+
+
+################################################################################
+COMPATIBILITY WITH THE GNU GPL, VERSION 3
+################################################################################
+
+libyse as a whole is distributed under the GPL, version 3 or later. This table
+records, for every component below, whether it can be combined with that. The
+basis for each license is the Free Software Foundation's list at
+https://www.gnu.org/licenses/license-list.html.
+
+    Component                     License                         GPLv3
+    ----------------------------  ------------------------------  -----------
+    MSFA                          Apache-2.0                      yes (a)
+    nlohmann/json                 MIT                             yes
+    readerwriterqueue             BSD-2-Clause                    yes
+    Pure Data                     BSD-3-Clause                    yes
+    Mayer FFT                     no formal license               unclear (b)
+    Oboe                          Apache-2.0                      yes (a)
+    libsndfile                    LGPL-2.1-or-later               yes (c)
+    PortAudio                     MIT                             yes
+    RtMidi                        MIT                             yes
+    FLAC, libogg, libvorbis, Opus BSD-3-Clause                    yes
+    mpg123                        LGPL-2.1                        yes (c)
+    LAME                          LGPL                            yes (c)
+    LLVM libc++                   Apache-2.0 WITH LLVM-exception  yes (a)
+    mingw-w64 winpthreads         MIT AND BSD-3-Clause(-Clear)    yes
+    pybind11                      BSD-3-Clause                    yes
+    doctest                       MIT                             yes
+    Google Benchmark              Apache-2.0                      yes (a)
+
+    (a) Apache-2.0 is compatible with version 3 of the GPL, not with version 2.
+    (b) The author's own words allow any use, and a claim under the GPL would
+        not be in the way, but the possible claims of others that the file's
+        header mentions have not been settled. See its entry in section 1.
+    (c) Section 3 of the LGPL, version 2.1, also allows a copy to be used under
+        the terms of the GPL, version 2 or any later version.
 
 
 ################################################################################
@@ -93,6 +137,92 @@ Vendored as YseEngine/utils/json.hpp.
     FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS
     IN THE SOFTWARE.
 
+================================================================================
+readerwriterqueue (moodycamel)
+================================================================================
+
+YseEngine/utils/lfQueue.hpp and YseEngine/utils/atomicOps.hpp are adapted from
+readerwriterqueue.h and atomicops.h of:
+
+    https://github.com/cameron314/readerwriterqueue
+
+    Copyright (c) 2013-2021, Cameron Desrochers
+    All rights reserved.
+
+    Redistribution and use in source and binary forms, with or without modification,
+    are permitted provided that the following conditions are met:
+
+    - Redistributions of source code must retain the above copyright notice, this list of
+    conditions and the following disclaimer.
+    - Redistributions in binary form must reproduce the above copyright notice, this list of
+    conditions and the following disclaimer in the documentation and/or other materials
+    provided with the distribution.
+
+    THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS" AND ANY
+    EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED WARRANTIES OF
+    MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL
+    THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL,
+    SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT
+    OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION)
+    HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR
+    TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE,
+    EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+
+================================================================================
+Pure Data
+================================================================================
+
+Parts of the older DSP code under YseEngine/dsp/ are derived from the signal
+objects of Pure Data, among them YseEngine/dsp/fourier/fft.cpp, oscillators.cpp,
+delay.cpp and math_functions.cpp.
+
+    https://github.com/pure-data/pure-data
+
+    This software is copyrighted by Miller Puckette and others.  The following
+    terms (the "Standard Improved BSD License") apply to all files associated with
+    the software unless explicitly disclaimed in individual files:
+
+    Redistribution and use in source and binary forms, with or without
+    modification, are permitted provided that the following conditions are
+    met:
+
+    1. Redistributions of source code must retain the above copyright
+       notice, this list of conditions and the following disclaimer.
+    2. Redistributions in binary form must reproduce the above
+       copyright notice, this list of conditions and the following
+       disclaimer in the documentation and/or other materials provided
+       with the distribution.
+    3. The name of the author may not be used to endorse or promote
+       products derived from this software without specific prior
+       written permission.
+
+    THIS SOFTWARE IS PROVIDED BY THE AUTHOR ``AS IS'' AND ANY
+    EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO,
+    THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A
+    PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE AUTHOR
+    BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL,
+    EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED
+    TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE,
+    DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND
+    ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT
+    LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING
+    IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF
+    THE POSSIBILITY OF SUCH DAMAGE.
+
+================================================================================
+Mayer FFT
+================================================================================
+
+YseEngine/dsp/fourier/mayer.cpp is Ron Mayer's FFT, in the version slightly
+modified by Miller Puckette for Pure Data.
+
+    Copyright 1988, 1993; Ron Mayer
+
+The file has no formal license. Its header, kept in the source, says that the
+author would let anyone "go do whatever you want with it", that it is "kind of a
+derivative of a routine I once authored and released under the GPL", and that
+Stanford University and the author's employer may claim rights to it.
+
 
 ################################################################################
 2. STATICALLY LINKED INTO THE ANDROID ARCHIVE
@@ -159,8 +289,9 @@ section 6). To let recipients modify libsndfile and relink:
         It is a separate asset, not part of the archive, so that every
         consumer downloading the binaries doesn't download it too.
 
-The rest of libyse.so is open source under the MIT License. Its complete source
-for any release is the tagged commit vX.Y.Z of
+The rest of libyse.so is free software under the GNU General Public License,
+version 3 or later, and the third-party licenses above. Its complete source for
+any release is the tagged commit vX.Y.Z of
 https://github.com/yvanvds/yse-soundengine, and the source archives attached to
 the same GitHub release. To relink with a modified libsndfile: build libsndfile
 from the shipped (or your modified) source, then build libyse for Android from

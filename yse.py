@@ -1481,7 +1481,7 @@ prebuilt shared library and public headers for {platform_blurb}.
 
 ```
 {layout}
-    LICENSE.md      MIT License
+    LICENSE.md      GNU General Public License, version 3
     NOTICE          Third-party attributions and license obligations
     README.md       This file
 ```
@@ -1500,8 +1500,11 @@ surface, and known issues.
 
 ## License
 
-libYSE is distributed under the MIT License. See `LICENSE.md` for the full
-text. Third-party components keep their own licenses; see `NOTICE`.
+libYSE is free software under the GNU General Public License, version 3 or
+any later version (GPL-3.0-or-later). See `LICENSE.md` for the full text. A
+program that ships libYSE must be under a compatible license; audio made with
+it is not affected. The complete source of this version is the tag v{version}
+of <{REPO_URL}>. Third-party components keep their own licenses; see `NOTICE`.
 """
 
 
@@ -1516,9 +1519,10 @@ the GNU build-id), for symbolicating native crash stacks, e.g. with
 
 Do not ship these in an app; use the stripped libraries instead.
 
-libYSE is MIT-licensed; see `LICENSE.md`, and `NOTICE` and `licenses/` for
-the statically linked libraries. libsndfile (LGPL-2.1-or-later) is one of
-them; its complete source is attached to the same GitHub release:
+libYSE is licensed under the GNU GPL, version 3 or any later version; see
+`LICENSE.md`, and `NOTICE` and `licenses/` for the statically linked libraries.
+libsndfile (LGPL-2.1-or-later) is one of them; its complete source is attached
+to the same GitHub release:
 <{REPO_URL}/releases/tag/v{version}>
 """
 

@@ -51,4 +51,17 @@ TEST_SUITE("utils") {
 #endif
     CHECK(YSE::FileExists(YSE::GetCurrentWorkingDirectory() + delim + "here_1249.txt"));
   }
+
+  TEST_CASE("fileFunctions: only a path from the root is absolute (#1467)") {
+#if defined(_WIN32) || defined(_WIN64)
+    CHECK(YSE::IsPathAbsolute("C:\\sounds\\a.wav"));
+#else
+    CHECK(YSE::IsPathAbsolute("/"));
+    CHECK(YSE::IsPathAbsolute("/sounds/a.wav"));
+#endif
+    CHECK_FALSE(YSE::IsPathAbsolute(""));
+    CHECK_FALSE(YSE::IsPathAbsolute("a.wav"));
+    CHECK_FALSE(YSE::IsPathAbsolute("./a.wav"));
+    CHECK_FALSE(YSE::IsPathAbsolute("../sounds/a.wav"));
+  }
 }
