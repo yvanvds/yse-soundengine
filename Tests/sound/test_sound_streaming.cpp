@@ -520,6 +520,64 @@ namespace {
     }
   };
 
+  // In-memory streaming backend for the stale-swap race of issue #1484: a fill
+  // that began before a seek and is held, already read, until the driver lets
+  // it publish. Its samples carry the position it read from, so a swap that
+  // takes it is seen in the first sample played.
+  class staleSwapFile : public YSE::INTERNAL::abstractSoundFile {
+  public:
+    staleSwapFile() : abstractSoundFile("stale-swap-probe", true) {
+      _streaming = true;
+      _endReached = false;
+      _channels = 1;
+      _length = std::numeric_limits<Int>::max(); // looping forever; EOF never in play
+      _sampleRateAdjustment = 1.f;
+      _iBuffer = new Flt[static_cast<size_t>(S)]();
+      _iBufferBack = new Flt[static_cast<size_t>(S)]();
+      state = YSE::INTERNAL::READY;
+    }
+    ~staleSwapFile() override {
+      // A held fill would keep join() waiting (cfr. ~soundFile).
+      hold.store(false, std::memory_order_release);
+      _refillJob.join();
+      delete[] _iBuffer;
+      delete[] _iBufferBack;
+      _iBuffer = nullptr;
+      _iBufferBack = nullptr;
+    }
+    staleSwapFile(const staleSwapFile&) = delete;
+    staleSwapFile& operator=(const staleSwapFile&) = delete;
+
+    void loadStreaming() override {}
+    void loadNonStreaming() override {}
+
+    static constexpr UInt BLOCK = 16;
+    std::atomic<bool> hold{false}; // the next fill waits after reading
+    std::atomic<bool> held{false}; // a fill is waiting
+
+    // The sample a fill that seeked to `frame` starts with; one that read on
+    // from where the last one ended has CONTINUED. Never 0, the silence of an
+    // underrun.
+    static constexpr Flt CONTINUED = -1.f;
+    static Flt marker(Long frame) {
+      return static_cast<Flt>(1 + frame);
+    }
+
+    UInt fillBuffer(Flt* dest, Bool /*loop*/, Bool /*backward*/) override {
+      const bool seeked = _needsReset.exchange(false, std::memory_order_relaxed);
+      const Flt value = seeked ? marker(_seekTarget.load(std::memory_order_relaxed)) : CONTINUED;
+      // Only what the driver reads, so a round costs little.
+      std::fill(dest, dest + BLOCK, value);
+      if (hold.load(std::memory_order_acquire)) {
+        held.store(true, std::memory_order_release);
+        while (hold.load(std::memory_order_acquire))
+          std::this_thread::yield();
+        held.store(false, std::memory_order_release);
+      }
+      return YSE::STREAM_BUFFERSIZE;
+    }
+  };
+
 } // namespace
 
 TEST_SUITE("sound") {
@@ -1295,6 +1353,59 @@ TEST_SUITE("sound") {
     INFO("fills completed: " << f.fills.load() << ", claimed: " << f.refillClaimed());
     CHECK(landed);
     CHECK(f.fills.load() == 1);
+  }
+
+  // 17. Issue #1484 regression: a fill that began before a seek is never played
+  //     as the seek's audio, whenever it lands.
+  //
+  //     streamSwap() read _backReady twice: once to drop a back buffer of an
+  //     older generation, and again to decide whether there is one to swap in.
+  //     A stale fill that published between the two reads passed the second
+  //     without the generation check, so a restarted ~sfplay cue began at the
+  //     frame its old prefetch had read from. The window is a few instructions
+  //     wide, so each round holds one stale fill, seeks past it, and lets it
+  //     publish while the reader spins in read().
+  TEST_CASE("streaming: a fill from before a seek is never swapped in after it (#1484)") {
+    if (!TestHelpers::engineInit()) return;
+
+    staleSwapFile f;
+    std::vector<YSE::DSP::buffer> fb(1);
+    const int rounds = 20000;
+    int stale = 0;
+
+    for (int r = 0; r < rounds; ++r) {
+      Flt pos = 0.f, vol = 1.f;
+      SOUND_STATUS intent = YSE::SS_PLAYING_FULL_VOLUME;
+
+      // Many reads per poll, in both waits: pacedUntil sleeps between polls,
+      // and a reader that sleeps is never inside the window.
+      f.hold.store(true, std::memory_order_release);
+      f.seek(0, true);
+      const bool parked = TestHelpers::pacedUntil(5000, [&] {
+        for (int i = 0; i < 20000 && !f.held.load(std::memory_order_acquire); ++i)
+          f.read(fb, pos, staleSwapFile::BLOCK, 1.0f, true, intent, vol);
+        return f.held.load(std::memory_order_acquire);
+      });
+      REQUIRE(parked);
+
+      const Long target = 1 + r;
+      f.seek(target, true);
+      pos = 0.f;
+      f.hold.store(false, std::memory_order_release);
+      Flt first = 0.f; // stays 0 while the stream underruns
+      const bool played = TestHelpers::pacedUntil(5000, [&] {
+        for (int i = 0; i < 20000 && first == 0.f; ++i) {
+          f.read(fb, pos, staleSwapFile::BLOCK, 1.0f, true, intent, vol);
+          first = fb[0].getPtr()[0];
+        }
+        return first != 0.f;
+      });
+      REQUIRE(played);
+      if (first != staleSwapFile::marker(target)) ++stale;
+    }
+
+    INFO("stale swaps: " << stale << " of " << rounds);
+    CHECK(stale == 0);
   }
 
 } // TEST_SUITE("sound")
