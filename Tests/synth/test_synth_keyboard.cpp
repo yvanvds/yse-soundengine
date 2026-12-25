@@ -10,13 +10,16 @@
 // public YSE::synth interface through the live managers, gated on engineInit().
 
 #include <doctest/doctest.h>
+#include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <memory>
 #include <thread>
 #include <vector>
 
 #include "yse.hpp"
 #include "synth/dspVoice.hpp"
+#include "synth/samplerVoice.hpp"
 #include "synth/sineVoice.hpp"
 #include "synth/synthImplementation.h"
 #include "synth/synthInterface.hpp"
@@ -275,6 +278,92 @@ TEST_SUITE("synth") {
     impl.sendMessage(sostenutoMsg(1, false));
     render(impl, 400);
     CHECK(TestHelpers::decaysToSilence(impl.getOutputSource().samples[0], 1e-4f));
+  }
+
+  // ─── the sampler's release regions follow the keyboard state (#1469) ──────
+
+  TEST_CASE("synth keyboard: release samples follow the key and the pedals; a steal fades them") {
+    // A note (0.5) with a key-up sample (0.125) and a damper sample (0.25).
+    auto inst = std::make_shared<YSE::SYNTH::samplerInstrument>();
+    struct part {
+      float level;
+      long frames;
+      int trigger;
+    };
+    for (const part& p : {part{0.5f, 2000000, YSE::DSP::SFZ_TRIGGER_ATTACK},
+                          part{0.125f, 5000, YSE::DSP::SFZ_TRIGGER_RELEASE_KEY},
+                          part{0.25f, 5000, YSE::DSP::SFZ_TRIGGER_RELEASE}}) {
+      YSE::SYNTH::residentSample rs;
+      YSE::DSP::fileBuffer b;
+      b.resize(static_cast<UInt>(p.frames));
+      static_cast<YSE::DSP::buffer&>(b) = p.level;
+      rs.frames = p.frames;
+      rs.loaded = true;
+      rs.channels.push_back(b);
+      inst->samples.push_back(std::move(rs));
+      YSE::DSP::sfzRegion r;
+      r.sampleIndex = static_cast<int>(inst->samples.size()) - 1;
+      r.ampVeltrack = 0.f;
+      r.pitchKeytrack = 0.f;
+      r.trigger = p.trigger;
+      inst->model.regions.push_back(r);
+    }
+    inst->model.valid = true;
+    YSE::SYNTH::samplerVoice proto;
+    proto.setInstrument(inst);
+    implementationObject impl(nullptr);
+    impl.addVoiceGroup(&proto, 1, 0, 0, 127);
+    impl.setup();
+
+    auto level = [&] {
+      YSE::DSP::buffer& out = impl.getOutputSource().samples[0];
+      return out.getPtr()[out.getLength() - 1];
+    };
+    impl.sendMessage(noteOnMsg(1, 60, 1.f));
+    SOUND_STATUS intent = YSE::SS_WANTSTOPLAY;
+    renderBlock(impl, intent);
+    render(impl, 20);
+    const float note = level(); // 0.5 through the panner
+    REQUIRE(note > 0.f);
+
+    SUBCASE("sustain: the key-up sample at once, the damper when the pedal lifts") {
+      impl.sendMessage(sustainMsg(1, true));
+      impl.sendMessage(noteOffMsg(1, 60));
+      render(impl, 2);
+      CHECK(level() == doctest::Approx(1.25f * note).epsilon(1e-3));
+      render(impl, 60);
+      CHECK(level() == doctest::Approx(note).epsilon(1e-3));
+      impl.sendMessage(sustainMsg(1, false));
+      render(impl, 10); // past the note's own 5 ms release
+      CHECK(level() == doctest::Approx(0.5f * note).epsilon(1e-3));
+      render(impl, 60);
+      CHECK(level() == 0.f);
+    }
+    SUBCASE("no pedal: both at the note-off") {
+      impl.sendMessage(noteOffMsg(1, 60));
+      render(impl, 10);
+      CHECK(level() == doctest::Approx(0.75f * note).epsilon(1e-3));
+    }
+    SUBCASE("a new note steals the ringing release sample without a click") {
+      impl.sendMessage(noteOffMsg(1, 60));
+      render(impl, 10);
+      float previous = level();
+      float step = 0.f;
+      impl.sendMessage(noteOnMsg(1, 72, 1.f));
+      const int fade = static_cast<int>(YSE::SAMPLERATE / 200 / YSE::STANDARD_BUFFERSIZE) + 1;
+      for (int i = 0; i < fade; ++i) {
+        render(impl, 1);
+        YSE::DSP::buffer& out = impl.getOutputSource().samples[0];
+        for (UInt k = 0; k < out.getLength(); ++k) {
+          step = std::max(step, std::fabs(out.getPtr()[k] - previous));
+          previous = out.getPtr()[k];
+        }
+      }
+      CHECK(previous == 0.f); // faded out, not cut
+      CHECK(step < 0.02f * note);
+      render(impl, 10);
+      CHECK(level() == doctest::Approx(note).epsilon(1e-3)); // the new note alone
+    }
   }
 
   // ─── soft pedal scales the velocity of new notes only ─────────────────────

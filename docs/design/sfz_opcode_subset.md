@@ -123,7 +123,8 @@ without a new design pass:
   `on_locc*`, `locc`/`hicc`, `xfin_locc*` → out, each
   with rationale in [§4](#the-opcode-subset-normative-table). (Round-robin,
   choke groups, and velocity/key crossfades are **IN** — see the
-  amendment note above — and so are random layers, since #1470.)
+  amendment note above — and so are random layers, since #1470, and
+  release triggers, since #1469.)
 - **Nothing sampler-specific about 3D positioning.** The sampler voice is
   an ordinary `dspVoice`; it inherits whatever spatialization the synth
   core provides — including the per-voice pan/distance of the per-note
@@ -161,8 +162,9 @@ SFZ — since v1, in every mainstream player — *all* regions matching a
 note sound simultaneously; layering is how real instruments are built
 (hammer-noise + tone layers, blended mics, octave stacks). The voice
 therefore renders up to `YSE_MAX_REGION_LAYERS = 4` matching regions per
-note, each with its own read position, pitch ratio, and amp EG, summed
-inside the voice's `process()`. All layer state is sized in `clone()` on
+note-on (and as many again for each release trigger,
+[§4](#release-triggers)), each with its own read position, pitch ratio, and
+amp EG, summed inside the voice's `process()`. All layer state is sized in `clone()` on
 the slow pool — the layer count is bounded, so this is a constant-size
 extension of the voice, not a lifecycle change. If more than 4 regions
 match, the deterministic priority rule in [§5](#region-selection)
@@ -252,6 +254,7 @@ OUT by default.
 | `lovel` | **IN** | `1` | Low end of the velocity range (SFZ uses 1..127). |
 | `hivel` | **IN** | `127` | High end of the velocity range. Together these give velocity layers. |
 | `lorand` / `hirand` | **IN** | `0` / `1` | **Random layers.** One random number per note picks among alternative regions ([below](#groups--choke)). |
+| `trigger` | **IN** | `attack` | What starts the region: `attack` (the note-on), `release` or `release_key` ([below](#release-triggers)). `first` and `legato` are not supported yet (#1474): logged, and the region plays as `attack`. |
 | `lochan` / `hichan` | **OUT** | — | Channel filtering is done by the synth-core voice *group* (`addVoices` channel arg), not per region. Rationale: avoids two competing channel filters. |
 | `lobend`/`hibend`, `locc`/`hicc`, `sw_*` | **OUT** | — | Bend/CC/key-switch region gating are v2-flavoured expression features; out for v1. |
 
@@ -289,6 +292,8 @@ note-name parsing is unambiguous.
 | `volume` | **IN** | `0` | Region gain in dB, applied to output. |
 | `pan` | **IN** | `0` | −100..100. Applied only when the voice group renders ≥2 channels; mono synths ignore it (logged once). |
 | `amp_veltrack` | **IN** | `100` | Percent of velocity→amplitude tracking. `100` = full velocity dynamics (velocity 127 = 0 dB, lower velocities attenuate per the SFZ curve); `0` = velocity ignored for amplitude. **IN** because it is the single most audible expressive opcode and trivial to apply as a gain — omitting it makes every multisample play flat. |
+| `rt_decay` | **IN** | `0` | Release samples only: dB softer for each second the note lasted ([below](#release-triggers)). Not below 0. |
+| `rt_dead`, `rt_decayN` | **OUT** | — | A `trigger=release` region always behaves as `rt_dead=off`; one decay rate per region. |
 | `amp_keytrack`, `amp_keycenter` | **OUT** | — | Key-dependent gain; niche, out for v1. |
 | `xfin_lovel`/`xfin_hivel`/`xfout_lovel`/`xfout_hivel` | **IN** | — | Velocity **crossfades**. With layering in ([§2](#how-this-builds-on-the-synth-core)) these are nearly free: each is a per-layer constant gain computed once at NOTE_ON from the note's velocity — no per-sample modulation, no extra voices. The crossfade curve follows `xf_velcurve` (default `power`, matching the SFZ default and sfizz). |
 | `xfin_lokey`/`xfin_hikey`/`xfout_lokey`/`xfout_hikey` | **IN** | — | Key crossfades — same mechanism as velocity crossfades, evaluated on the note number at NOTE_ON. Curve per `xf_keycurve` (default `power`). |
@@ -377,6 +382,41 @@ allocator's existing steal pass, not a new lifecycle.
 > the home of the mutable state differs (voice-shared block vs allocator), which
 > keeps the change self-contained and the region table strictly immutable.
 
+### Release triggers
+
+**`trigger=release` / `release_key` / `rt_decay` — IN (#1469).** A region
+with one of these triggers is silent at NOTE_ON and plays later, in the voice
+of its note:
+
+- `trigger=release` plays when the note is released, which is when the synth
+  core gives the voice `SS_WANTSTOSTOP`: at key-up, or, when a pedal (sustain
+  or sostenuto) holds the note, when the pedal lets go. It plays only while an
+  attack region of the note still sounds. Once those samples have run out, or
+  when the note has none, there is no release sample (`rt_dead=off`, as in
+  ARIA and sfizz).
+- `trigger=release_key` plays when the key goes up, whatever the pedals do and
+  whether or not anything still sounds. The synth core tells the voice through
+  `dspVoice::isKeyDown()`. A voice with such a region stays allocated until
+  its key is up, silent if its samples have ended.
+
+Rules for both:
+
+- **Selection** uses the note's own numbers: its key, its NOTE_ON velocity (for
+  the range and for `amp_veltrack`), its round-robin hit and its random number.
+  A release sample recorded for one round-robin or random alternative
+  therefore goes with that alternative.
+- **Layer limit.** Each trigger has its own set of `YSE_MAX_REGION_LAYERS`
+  layers, so release regions never push out an attack layer.
+- **Level.** `rt_decay` lowers the region by that many dB for each second
+  between the NOTE_ON and the moment the region starts, so a pedal-held note
+  counts up to the pedal-up. The time is counted in whole audio blocks.
+- **End.** A release sample plays from `offset` to `end` as if `loop_mode` were
+  `one_shot`, whatever the region says. The voice is free when it and the
+  note's own layers have finished. A steal fades it like any other voice.
+- **Choke.** A release region fires its `group`, also at its own note's
+  layers. It is not choked itself, and a choke is not a release: it starts no
+  release regions.
+
 ---
 
 ## Region selection
@@ -396,7 +436,9 @@ region selection does **not** re-check channel.
 
 Selection order of operations:
 
-1. **Match** on key/velocity as above.
+1. **Match** on key/velocity as above, among the regions of the trigger at
+   hand: `attack` at NOTE_ON, `release_key` at key-up, `release` at the
+   note's release ([§4](#release-triggers)).
 2. **Round-robin filter**: drop matching regions whose
    `seq_position`/`seq_length` does not select this hit
    ([§4](#the-opcode-subset-normative-table)).
@@ -419,7 +461,7 @@ documented priority order (highest first):
 
 The truncation is a corner case, not the norm: the **parser warns at
 parse time** when any `(note, velocity)` cell of the mapping grid can
-exceed 4 simultaneous layers, so an instrument that would be thinned is
+exceed 4 simultaneous layers of one trigger, so an instrument that would be thinned is
 flagged before it ever plays. Raising the bound is a constant change.
 
 The golden-file tests ([§14](#validation-strategy)) pin this section:
@@ -729,6 +771,7 @@ struct sfzRegion {
   int   pitchKeycenter;        // 0..127
   int   seqPosition, seqLength;// round-robin (1/1 = always)
   float lorand, hirand;        // random range (0/1 = always)
+  int   trigger;               // enum { ATTACK, RELEASE, RELEASE_KEY }
   // crossfades (NOTE_ON-time constant gains; 0 = unset)
   int   xfinLokey, xfinHikey, xfoutLokey, xfoutHikey;
   int   xfinLovel, xfinHivel, xfoutLovel, xfoutHivel;
@@ -749,6 +792,7 @@ struct sfzRegion {
   float volumeDb;              // volume
   float pan;                   // -100..100
   float ampVeltrack;           // /100
+  float rtDecay;               // release regions: dB per second of the note
   // amp EG (seconds; sustain 0..1)
   float egDelay, egAttack, egHold, egDecay, egSustain, egRelease;
 };
@@ -843,6 +887,7 @@ Consolidated for quick reference (each justified in
 - SFZ v2 / ARIA opcodes and headers (`<curve>`, `<effect>`, embedded
   `<sample>`, scripting). (`<master>` is the one ARIA element pulled IN —
   [§3](#file-model-headers-and-inheritance).)
+- `trigger=first` / `trigger=legato` (#1474); `rt_dead`, `rt_decayN`.
 - CC crossfades (`xfin_locc*`/`xfout_locc*`, `xf_cccurve`).
 - Filters (`cutoff`, `fil_*`), LFOs (`lfoN_*`), filter/pitch EGs
   (`fileg_*`, `pitcheg_*`), effect sends.
@@ -859,7 +904,7 @@ Consolidated for quick reference (each justified in
   ([§10](#buffer-sharing-and-the-engine-loaders)).
 
 CC-gated regions are the most likely next enhancement now that
-round-robin, random layers, choke, and crossfades are in; they slot into
+round-robin, random layers, release triggers, choke, and crossfades are in; they slot into
 the [§5](#region-selection) selection pipeline without structural change.
 
 ---

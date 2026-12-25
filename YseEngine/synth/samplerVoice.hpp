@@ -5,9 +5,9 @@
     SFZ sampler synthesiser voice for YSE::synth (issue #174).
 
     A SYNTH::dspVoice subclass that renders the #173 RT-ready region table: it
-    resolves the layer set for a note at NOTE_ON (allocation-free), pitch-tracks
-    each layer through the engine's 4-point cubic kernel, loops seamlessly,
-    shapes each layer with its own amplitude EG, and sums up to
+    resolves the layer set for a note at NOTE_ON, and the release samples at the
+    note's release or key-up (allocation-free), pitch-tracks each layer through the engine's 4-point
+  cubic kernel, loops seamlessly, shapes each layer with its own amplitude EG, and sums up to
     YSE_MAX_REGION_LAYERS layers into one voice. Round-robin and choke groups
     are coordinated through a shared, audio-thread-only state block carried
     across clone() by shared pointer — so the generic synth allocator stays
@@ -319,8 +319,7 @@ namespace YSE {
 
     private:
       // Per-layer playback state. All fields are plain values sized once (the
-      // layer array is fixed at YSE_MAX_REGION_LAYERS), so arming a layer at
-      // NOTE_ON allocates nothing.
+      // layer array is fixed), so arming a layer allocates nothing.
       struct Layer {
         bool active = false;
         bool finished = false;
@@ -339,7 +338,7 @@ namespace YSE {
         long loopStart = 0, loopEnd = 0;
         bool sampleDone = false; // reached endFrame (non-loop / one_shot)
         // amplitude
-        Flt gain = 1.0f; // volume * veltrack * xfade (constant, NOTE_ON-time)
+        Flt gain = 1.0f; // volume * veltrack * xfade * rt_decay (set when armed)
         sfzADSR env;
         bool releasing = false;
         // choke
@@ -352,20 +351,34 @@ namespace YSE {
 
       void startNote(); // resolve layers + arm state at the NOTE_ON edge
       Flt drawRandom(); // this note's number in [0, 1) for lorand / hirand
-      void releaseNote(); // enter release on the held layers (note-off)
+      void releaseKey(); // the key-up edge: start the release_key regions
+      void releaseNote(); // the release edge: release the layers, start the release regions
+      void gateOffLayers(); // enter release on the attack layers
+      Layer* layerSet(int trigger); // the YSE_MAX_REGION_LAYERS layers of one sfzTrigger
+      int resolveSet(int trigger, int out[DSP::YSE_MAX_REGION_LAYERS]) const;
+      int startLayers(int trigger); // arm the regions `trigger` starts; returns how many
       void armLayer(Layer& L, int regionIndex, int note, int velocity);
-      bool
-      renderLayers(int blockLen); // sum active layers into samples[0]; returns true if any sound
+      void renderLayers(int trigger, double wheelRatio, int blockLen); // add into samples[0]
       void applyChoke(); // scan layers for a fired choke group
       static Flt cubic(const Flt* d, long n, double pos, long loopStart, long loopEnd,
                        bool looping);
 
       std::shared_ptr<samplerInstrument> inst;
-      std::array<Layer, DSP::YSE_MAX_REGION_LAYERS> layers;
+      // One set of YSE_MAX_REGION_LAYERS per sfzTrigger, in enum order, so a
+      // release sample never takes a layer from the note itself.
+      std::array<Layer, static_cast<size_t>(DSP::YSE_MAX_REGION_LAYERS) * DSP::SFZ_TRIGGER_COUNT>
+          layers;
       Phase phase = IDLE;
       aInt note_{60};
       aFlt tune_{0.f};
       int lastHit_ = 0;
+
+      // The note being played, kept for the release samples it may start.
+      int noteKey_ = 60;
+      int noteVel_ = 127;
+      Flt noteRandom_ = 0.f;
+      double noteSeconds_ = 0.0; // since NOTE_ON (rt_decay)
+      bool keyReleasePending_ = false; // release_key regions wait for the key-up
 
       // Random layers: this voice's own generator, seeded from the engine's at
       // the first NOTE_ON and again after YSE::RandomSeed() / Randomize(). A
@@ -376,6 +389,7 @@ namespace YSE {
 
       // Fast-choke declick: a short linear fade to silence then settle STOPPED,
       // the voice-side equivalent of the engine steal-fade for off_mode=fast.
+      // Attack layers only: a release sample rings on.
       bool chokeFading = false;
       int chokeFadePos = 0;
       int chokeFadeSamps = 1;

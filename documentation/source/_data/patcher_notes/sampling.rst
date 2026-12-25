@@ -1019,7 +1019,14 @@ opens them again when it loads.
 Plays a sampled instrument described by an SFZ file: the regions it lists
 choose a sample by key and velocity, and play it pitched to the key, looped,
 in round robin or at random (``lorand`` / ``hirand``), with crossfades, choke
-groups and an amplitude envelope, as the file says. Many notes sound at once, out of a left and a right outlet.
+groups and an amplitude envelope, as the file says. Many notes sound at once,
+out of a left and a right outlet.
+
+Regions with ``trigger=release`` play when the note is released, or when the
+sustain pedal comes up if it held the note; ``trigger=release_key`` regions
+play when the key goes up, whatever the pedal does. ``rt_decay`` makes them
+softer the longer the note lasted. Such a note keeps its voice until the
+release sample has ended.
 
 The arguments are ``filename voices volume base ref mid``, all optional. A
 first argument that is a number is the voice count, so ``[~sfizz 16]`` has

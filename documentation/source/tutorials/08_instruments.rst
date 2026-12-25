@@ -38,6 +38,14 @@ pitch-shifting and layering as the SFZ describes. Regions can also be
 alternatives for the same key: ``seq_position`` / ``seq_length`` play them in
 turn, and ``lorand`` / ``hirand`` pick one at random for each note.
 
+Regions with ``trigger=release`` play when the note is released, such as the
+damper falling back on a piano string: at the note-off, or when the pedal comes
+up if it held the note. They need the note to be sounding still.
+``trigger=release_key`` regions play when the key itself goes up, whatever the
+pedal does. ``rt_decay`` makes either softer by that many dB for each second
+the note lasted. The release sample plays to its end in the voice of its note,
+so an instrument that has them keeps its voices a little longer.
+
 The sustain pedal
 -----------------
 

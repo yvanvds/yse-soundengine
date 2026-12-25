@@ -340,6 +340,71 @@ TEST_SUITE("dsp") {
     }
   }
 
+  TEST_CASE("sfzSampler: release samples at the key-up and at the pedal-up (#1469)") {
+    ScopedSampleRate rate(1000);
+    TempFolder dir("yse_sfz_sampler_1469");
+    WriteConstant(dir / "note.wav", 0.5f, 100000, 1000);
+    WriteConstant(dir / "damper.wav", 0.25f, 300, 1000);
+    WriteConstant(dir / "key.wav", 0.125f, 300, 1000);
+    WriteText(dir / "a.sfz", "<global> pitch_keycenter=60 amp_veltrack=0\n"
+                             "<group> trigger=attack\n<region> sample=note.wav\n"
+                             "<group> trigger=release rt_decay=10\n<region> sample=damper.wav\n"
+                             "<group> trigger=release_key\n<region> sample=key.wav\n");
+    sfzSampler s;
+    REQUIRE(s.load(dir / "a.sfz"));
+    REQUIRE(s.regions() == 3);
+    auto last = [&] { return s.left().getPtr()[N - 1]; };
+    // 10 dB per second: the damper's level after `blocks` blocks.
+    auto damper = [](int blocks) {
+      return 0.25 * std::pow(10.0, -10.0 * (blocks * static_cast<double>(N) / 1000.0) / 20.0);
+    };
+
+    s.noteOn(60, 1.f);
+    s();
+    s();
+    CHECK(last() == doctest::Approx(0.5f)); // no release sample at the note-on
+
+    SUBCASE("without the pedal both start at the note-off") {
+      s.noteOff(60);
+      s();
+      CHECK(last() == doctest::Approx(0.125 + damper(2)).epsilon(1e-4));
+      CHECK(s.active() == 1);
+      s();
+      s();
+      CHECK(last() == 0.f); // 300 samples
+      CHECK(s.active() == 0);
+    }
+    SUBCASE("under the pedal") {
+      s.sustain(true);
+      s.noteOff(60);
+      s();
+      CHECK(last() == doctest::Approx(0.625f)); // the key only
+      s();
+      s();
+      CHECK(last() == doctest::Approx(0.5f));
+      s.sustain(false);
+      s();
+      CHECK(last() == doctest::Approx(damper(5)).epsilon(1e-4));
+      s();
+      s();
+      CHECK(s.active() == 0);
+    }
+    SUBCASE("all notes off counts as a release") {
+      s.allNotesOff();
+      s();
+      CHECK(last() == doctest::Approx(0.125 + damper(2)).epsilon(1e-4));
+    }
+    SUBCASE("a key on and off before a block plays the note first, then the release") {
+      s.allSoundOff();
+      s.noteOn(60, 1.f);
+      s.noteOff(60);
+      s();
+      CHECK(last() == doctest::Approx(0.5f));
+      s();
+      CHECK(last() == doctest::Approx(0.125 + damper(1)).epsilon(1e-4));
+    }
+  }
+
   TEST_CASE("sfzSampler: keys, the wheel and the tuning set the playback speed (#1159)") {
     ScopedSampleRate rate(1000);
     sfzSampler s;

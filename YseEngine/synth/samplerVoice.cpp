@@ -388,6 +388,7 @@ namespace YSE {
       }
       chokeFading = false;
       chokeFadePos = 0;
+      keyReleasePending_ = false;
       phase = IDLE;
 
       // Re-derive the ~5 ms choke-fade window from the live SAMPLERATE: this
@@ -403,29 +404,82 @@ namespace YSE {
 
       // Round-robin: read + increment the per-key counter in this single-threaded
       // audio pass; the region table stays immutable (spec §4).
-      const int hit = inst->seqCounter[static_cast<size_t>(n)]++;
-      lastHit_ = hit;
+      lastHit_ = inst->seqCounter[static_cast<size_t>(n)]++;
+      noteKey_ = n;
+      noteVel_ = vel;
+      noteRandom_ = drawRandom();
+      noteSeconds_ = 0.0;
 
+      const int count = startLayers(DSP::SFZ_TRIGGER_ATTACK);
       int idx[DSP::YSE_MAX_REGION_LAYERS];
-      const int count = DSP::resolveLayers(inst->model, n, vel, hit, drawRandom(), idx);
-      if (count == 0) return; // no region matched -> voice drops cleanly (§5)
-
-      for (int k = 0; k < count; ++k) {
-        armLayer(layers[static_cast<size_t>(k)], idx[k], n, vel);
-      }
+      keyReleasePending_ = resolveSet(DSP::SFZ_TRIGGER_RELEASE_KEY, idx) > 0;
+      if (count == 0 && !keyReleasePending_) return; // no region -> voice drops cleanly (§5)
       phase = PLAYING;
+    }
+
+    samplerVoice::Layer* samplerVoice::layerSet(int trigger) {
+      return layers.data() + static_cast<size_t>(trigger) * DSP::YSE_MAX_REGION_LAYERS;
+    }
+
+    int samplerVoice::resolveSet(int trigger, int out[DSP::YSE_MAX_REGION_LAYERS]) const {
+      return DSP::resolveLayers(inst->model, noteKey_, noteVel_, lastHit_, noteRandom_, trigger,
+                                out);
+    }
+
+    int samplerVoice::startLayers(int trigger) {
+      int idx[DSP::YSE_MAX_REGION_LAYERS];
+      const int count = resolveSet(trigger, idx);
+      Layer* set = layerSet(trigger);
+      for (int k = 0; k < count; ++k) {
+        Layer& L = set[k];
+        armLayer(L, idx[k], noteKey_, noteVel_);
+        if (trigger == DSP::SFZ_TRIGGER_ATTACK) continue;
+
+        // A release sample plays to its end whatever its loop_mode, and is
+        // rt_decay dB softer for each second the note lasted.
+        L.loopMode = DSP::SFZ_ONE_SHOT;
+        L.looping = false;
+        if (L.numCh == 0) L.finished = true; // silence has no end to play to
+        const Flt decay = inst->model.regions[static_cast<size_t>(idx[k])].rtDecay;
+        if (decay > 0.0f) {
+          L.gain *= std::pow(10.0f, -decay * static_cast<Flt>(noteSeconds_) / 20.0f);
+        }
+      }
 
       // Fire choke groups after arming all layers (baselines already recorded),
       // so this voice never chokes itself off its own fire (§4).
       for (int k = 0; k < count; ++k) {
-        const int g = layers[static_cast<size_t>(k)].chokeGroup;
-        if (g != 0) inst->bumpChoke(g);
+        if (set[k].chokeGroup != 0) inst->bumpChoke(set[k].chokeGroup);
       }
+      return count;
+    }
+
+    void samplerVoice::releaseKey() {
+      if (!keyReleasePending_) return;
+      keyReleasePending_ = false;
+      startLayers(DSP::SFZ_TRIGGER_RELEASE_KEY);
     }
 
     void samplerVoice::releaseNote() {
+      releaseKey(); // a released note's key is up, also for a host that never says so
+
+      // trigger=release belongs to a sounding note: once the samples have run
+      // out there is nothing left for the damper to stop (SFZ's rt_dead=off).
+      bool sounding = false;
+      const Layer* attack = layerSet(DSP::SFZ_TRIGGER_ATTACK);
+      for (int k = 0; k < DSP::YSE_MAX_REGION_LAYERS; ++k) {
+        if (attack[k].active && !attack[k].finished && !attack[k].sampleDone) sounding = true;
+      }
+
       phase = RELEASING;
-      for (auto& L : layers) {
+      gateOffLayers();
+      if (sounding) startLayers(DSP::SFZ_TRIGGER_RELEASE);
+    }
+
+    void samplerVoice::gateOffLayers() {
+      Layer* attack = layerSet(DSP::SFZ_TRIGGER_ATTACK);
+      for (int k = 0; k < DSP::YSE_MAX_REGION_LAYERS; ++k) {
+        Layer& L = attack[k];
         if (!L.active || L.finished) continue;
         if (L.loopMode == DSP::SFZ_ONE_SHOT) continue; // one-shot ignores note-off (§7)
         if (!L.releasing) {
@@ -439,7 +493,9 @@ namespace YSE {
     void samplerVoice::applyChoke() {
       if (phase == IDLE || chokeFading) return;
       bool fast = false, normal = false;
-      for (auto& L : layers) {
+      const Layer* attack = layerSet(DSP::SFZ_TRIGGER_ATTACK); // release samples ring on
+      for (int k = 0; k < DSP::YSE_MAX_REGION_LAYERS; ++k) {
+        const Layer& L = attack[k];
         if (!L.active || L.finished || L.offBy == 0) continue;
         if (inst->chokeGen(L.offBy) != L.offByBaseline) {
           if (L.offMode == DSP::SFZ_OFF_FAST)
@@ -452,22 +508,15 @@ namespace YSE {
         chokeFading = true;
         chokeFadePos = 0;
       } else if (normal) {
-        releaseNote();
+        gateOffLayers();
       }
     }
 
-    bool samplerVoice::renderLayers(int blockLen) {
+    void samplerVoice::renderLayers(int trigger, double wheelRatio, int blockLen) {
       Flt* out = samples[0].getPtr();
-      for (int i = 0; i < blockLen; ++i)
-        out[i] = 0.0f;
-
-      const Flt wheel = getPitchWheel();
-      const double wheelRatio =
-          wheel != 0.0f ? std::pow(2.0, static_cast<double>(wheel) * kBendRangeSemitones / 12.0)
-                        : 1.0;
-
-      bool anySound = false;
-      for (auto& L : layers) {
+      Layer* set = layerSet(trigger);
+      for (int k = 0; k < DSP::YSE_MAX_REGION_LAYERS; ++k) {
+        Layer& L = set[k];
         if (!L.active || L.finished) continue;
         const double speed = L.baseSpeed * wheelRatio;
         const double loopLen = static_cast<double>(L.loopEnd - L.loopStart + 1);
@@ -502,9 +551,7 @@ namespace YSE {
         } else if (L.env.atEnd()) {
           L.finished = true;
         }
-        if (!L.finished) anySound = true;
       }
-      return anySound;
     }
 
     void samplerVoice::process(SOUND_STATUS& intent) {
@@ -530,7 +577,8 @@ namespace YSE {
         }
         if (phase != RELEASING) releaseNote(); // take the release edge once
       } else if (intent == SS_PLAYING || intent == SS_PLAYING_FULL_VOLUME) {
-        // sustaining — fall through to render
+        // sustaining; the key can be up already, with a pedal holding the note
+        if (!isKeyDown()) releaseKey();
       } else {
         // SS_STOPPED / SS_PAUSED — emit silence, keep state.
         for (int i = 0; i < blockLen; ++i)
@@ -542,9 +590,15 @@ namespace YSE {
       // either fast-fades us or triggers our release.
       applyChoke();
 
-      renderLayers(blockLen);
+      for (int i = 0; i < blockLen; ++i)
+        out[i] = 0.0f;
+      const Flt wheel = getPitchWheel();
+      const double wheelRatio =
+          wheel != 0.0f ? std::pow(2.0, static_cast<double>(wheel) * kBendRangeSemitones / 12.0)
+                        : 1.0;
+      renderLayers(DSP::SFZ_TRIGGER_ATTACK, wheelRatio, blockLen);
 
-      // Fast-choke declick overlay.
+      // Fast-choke declick overlay, before the release samples join in.
       if (chokeFading) {
         const Flt fade = static_cast<Flt>(chokeFadeSamps);
         for (int s = 0; s < blockLen; ++s) {
@@ -554,20 +608,20 @@ namespace YSE {
         }
         chokeFadePos += blockLen;
         if (chokeFadePos >= chokeFadeSamps) {
-          for (auto& L : layers)
-            if (L.active) L.finished = true;
+          Layer* attack = layerSet(DSP::SFZ_TRIGGER_ATTACK);
+          for (int k = 0; k < DSP::YSE_MAX_REGION_LAYERS; ++k)
+            if (attack[k].active) attack[k].finished = true;
         }
       }
 
-      // Settle STOPPED only when every sounding layer has finished — i.e. the
-      // longest layer release governs the voice's end of life (spec §8).
-      bool anyActive = false, allDone = true;
-      for (auto& L : layers) {
-        if (!L.active) continue;
-        anyActive = true;
-        if (!L.finished) allDone = false;
-      }
-      if (!anyActive || allDone) {
+      renderLayers(DSP::SFZ_TRIGGER_RELEASE, wheelRatio, blockLen);
+      renderLayers(DSP::SFZ_TRIGGER_RELEASE_KEY, wheelRatio, blockLen);
+      noteSeconds_ += static_cast<double>(blockLen) / static_cast<double>(SAMPLERATE);
+
+      // Settle STOPPED only when every layer has finished — i.e. the longest
+      // layer governs the voice's end of life (spec §8) — and no release_key
+      // region still waits for the key to come up.
+      if (activeLayers() == 0 && !keyReleasePending_) {
         intent = SS_STOPPED;
         phase = IDLE;
       }

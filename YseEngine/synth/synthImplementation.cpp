@@ -451,6 +451,7 @@ namespace YSE {
               slot.releaseNotified = false;
               v->frequency(static_cast<Flt>(slot.pendNote));
               v->velocity(slot.pendVelocity);
+              v->keyDown(true);
               primeVoicePitchWheel(*v, slot.pendChannel); // start in tune (§5)
               // Re-seed the position: the handler fully re-inits for the new note
               // (§11), else fall back to the aggregate. buildContext now reads the
@@ -644,10 +645,12 @@ namespace YSE {
       // captured. A deferred voice keeps sounding until the pedal lets go.
       channelState& cs = channelFor(channel);
       for (auto& g : groups) {
-        for (auto& slot : g.slots) {
+        for (size_t i = 0; i < g.slots.size(); ++i) {
+          voiceSlot& slot = g.slots[i];
           if (slot.stealing || slot.note != note || slot.channel != channel || !slot.keyDown)
             continue;
           slot.keyDown = false;
+          g.voices[i]->keyDown(false);
           if (cs.sustain) slot.heldBySustain = true;
           // heldBySostenuto is already set (or not) from when the pedal went
           // down; a note played after sostenuto engaged is not captured.
@@ -661,10 +664,12 @@ namespace YSE {
       // (§4): voices enter their normal release tail rather than being cut. Any
       // pedal claim is dropped so nothing lingers.
       for (auto& g : groups) {
-        for (auto& slot : g.slots) {
+        for (size_t i = 0; i < g.slots.size(); ++i) {
+          voiceSlot& slot = g.slots[i];
           if (slot.stealing || slot.intent == SS_STOPPED || slot.intent == SS_WANTSTOSTOP) continue;
           if (channel == 0 || slot.channel == channel) {
             slot.keyDown = false;
+            g.voices[i]->keyDown(false);
             slot.heldBySustain = false;
             slot.heldBySostenuto = false;
             slot.intent = SS_WANTSTOSTOP;
@@ -800,6 +805,7 @@ namespace YSE {
           s.releaseNotified = false;
           group.voices[i]->frequency(static_cast<Flt>(note));
           group.voices[i]->velocity(velocity);
+          group.voices[i]->keyDown(true);
           primeVoicePitchWheel(*group.voices[i], channel); // start in tune (§5)
           // Seed the note's position from its handler (#170) — a full re-init,
           // since this slot may have played before; else the aggregate origin.

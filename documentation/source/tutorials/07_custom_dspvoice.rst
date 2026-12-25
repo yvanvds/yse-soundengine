@@ -38,7 +38,9 @@ Reading note state
 
 The engine delivers the current note's parameters as atomics you read inside
 ``process()``: ``getFrequency()`` (Hz), ``getVelocity()`` ([0, 1]),
-``getAftertouch()`` and ``getPitchWheel()`` ([-1, 1]). You never write them.
+``getAftertouch()``, ``getPitchWheel()`` ([-1, 1]) and ``isKeyDown()``, which is
+false once the key is up, also while a pedal still holds the note. You never
+write them.
 
 Allocate everything up front
 ----------------------------

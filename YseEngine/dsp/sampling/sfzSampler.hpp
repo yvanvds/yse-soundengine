@@ -59,11 +59,13 @@ namespace YSE {
      *  starts and stops before a block is still heard (its release starts
      *  after its first block). ``noteOff`` releases every voice holding the
      *  key, unless the sustain pedal is down: then they sound on until it
-     *  comes up. A note with no matching region is silent. ``midi`` reads
-     *  raw channel messages on any channel: note on and off, controllers 64
-     *  (sustain), 120 (all sound off), 121 (reset: pedal up, bend 0) and 123
-     *  (all notes off), and the pitch wheel (two semitones either way, the
-     *  sampler voice's bend range).
+     *  comes up. Regions with ``trigger=release`` start at that release,
+     *  ``trigger=release_key`` ones when the key goes up, pedal or not; the
+     *  voice sounds until they have ended. A note with no matching region is
+     *  silent. ``midi`` reads raw channel messages on any channel: note on
+     *  and off, controllers 64 (sustain), 120 (all sound off), 121 (reset:
+     *  pedal up, bend 0) and 123 (all notes off), and the pitch wheel (two
+     *  semitones either way, the sampler voice's bend range).
      *
      *  **Output.** ``operator()`` renders a block into ``left()`` and
      *  returns it; ``right()`` is filled by the same call. The voice mixes

@@ -219,6 +219,23 @@ namespace YSE {
         return false;
       }
 
+      bool parseTrigger(const std::string& v, int& out) {
+        std::string low = toLower(v);
+        if (low == "attack") {
+          out = SFZ_TRIGGER_ATTACK;
+          return true;
+        }
+        if (low == "release") {
+          out = SFZ_TRIGGER_RELEASE;
+          return true;
+        }
+        if (low == "release_key") {
+          out = SFZ_TRIGGER_RELEASE_KEY;
+          return true;
+        }
+        return false;
+      }
+
       bool parseCurve(const std::string& v, int& out) {
         std::string low = toLower(v);
         if (low == "gain") {
@@ -247,6 +264,7 @@ namespace YSE {
             "ampeg_hold",   "ampeg_decay",     "ampeg_sustain", "ampeg_release",
             "group",        "polyphony_group", "off_by",        "off_mode",
             "seq_position", "seq_length",      "lorand",        "hirand",
+            "trigger",      "rt_decay",
         };
         for (const char* k : known) {
           if (op == k) return true;
@@ -547,6 +565,17 @@ namespace YSE {
               r.hirand = f;
             else
               warnBad();
+          } else if (op == "trigger") {
+            if (parseTrigger(value, i))
+              r.trigger = i;
+            else
+              logSFZ(E_WARNING, source,
+                     "unsupported trigger '" + value + "', region plays at note-on");
+          } else if (op == "rt_decay") {
+            if (parseFloatValue(value, f))
+              r.rtDecay = std::max(0.0f, f);
+            else
+              warnBad();
           }
           // sample / default_path handled by the caller; unknown handled at
           // tokenise time.
@@ -756,16 +785,21 @@ namespace YSE {
 
       // Parse-time overflow warning (spec §5): flag when any (note, velocity)
       // cell can exceed the layer bound on some round-robin hit. Offline scan;
-      // allocation is fine here (never the audio thread).
-      void computeLayerOverflow(sfzInstrument& inst) {
-        if (inst.regions.size() <= static_cast<size_t>(YSE_MAX_REGION_LAYERS)) return;
+      // allocation is fine here (never the audio thread). Each trigger has a
+      // layer set of its own, so its regions are counted on their own.
+      void computeLayerOverflow(sfzInstrument& inst, int trigger) {
+        std::vector<const sfzRegion*> regions;
+        for (const auto& r : inst.regions) {
+          if (r.trigger == trigger) regions.push_back(&r);
+        }
+        if (regions.size() <= static_cast<size_t>(YSE_MAX_REGION_LAYERS)) return;
 
         for (int note = 0; note <= 127 && !inst.layerOverflowWarning; ++note) {
           for (int vel = 1; vel <= 127 && !inst.layerOverflowWarning; ++vel) {
             // Collect matching regions for this cell.
             std::vector<const sfzRegion*> matched;
-            for (const auto& r : inst.regions) {
-              if (regionMatches(r, note, vel)) matched.push_back(&r);
+            for (const sfzRegion* r : regions) {
+              if (regionMatches(*r, note, vel)) matched.push_back(r);
             }
             if (matched.size() <= static_cast<size_t>(YSE_MAX_REGION_LAYERS)) continue;
 
@@ -787,6 +821,11 @@ namespace YSE {
             }
           }
         }
+      }
+
+      void computeLayerOverflow(sfzInstrument& inst) {
+        for (int trigger = 0; trigger < SFZ_TRIGGER_COUNT; ++trigger)
+          computeLayerOverflow(inst, trigger);
 
         if (inst.layerOverflowWarning) {
           logSFZ(E_WARNING, inst.sourceFile,
@@ -861,7 +900,7 @@ namespace YSE {
     } // namespace
 
     int resolveLayers(const sfzInstrument& inst, int note, int velocity, int hit, float random,
-                      int outIndices[YSE_MAX_REGION_LAYERS]) {
+                      int trigger, int outIndices[YSE_MAX_REGION_LAYERS]) {
       // Fixed-size priority buffer kept sorted best-first; no allocation.
       int best[YSE_MAX_REGION_LAYERS];
       int count = 0;
@@ -869,7 +908,7 @@ namespace YSE {
       const int n = static_cast<int>(inst.regions.size());
       for (int i = 0; i < n; ++i) {
         const sfzRegion& r = inst.regions[i];
-        if (!regionMatches(r, note, velocity)) continue;
+        if (r.trigger != trigger || !regionMatches(r, note, velocity)) continue;
         if (!sequenceMatches(r, hit) || !randomMatches(r, random)) continue;
 
         if (count < YSE_MAX_REGION_LAYERS) {

@@ -49,6 +49,14 @@ namespace YSE {
       SFZ_LOOP_SUSTAIN, ///< Loop only while held; play out on release.
     };
 
+    /// What starts a region (the SFZ ``trigger`` opcode).
+    enum sfzTrigger {
+      SFZ_TRIGGER_ATTACK, ///< The note-on.
+      SFZ_TRIGGER_RELEASE, ///< The note's release: key up, and no pedal holds it.
+      SFZ_TRIGGER_RELEASE_KEY, ///< The key going up, whatever the pedals do.
+      SFZ_TRIGGER_COUNT, ///< How many triggers there are.
+    };
+
     /// How a region is silenced when its off_by group chokes it (the SFZ
     /// ``off_mode`` opcode).
     enum sfzOffMode {
@@ -84,6 +92,7 @@ namespace YSE {
       int pitchKeycenter = 60; ///< Note that plays the sample at recorded pitch.
       int seqPosition = 1, seqLength = 1; ///< Round-robin (1/1 = always).
       float lorand = 0.0f, hirand = 1.0f; ///< Random range [lorand, hirand) (0/1 = always).
+      int trigger = SFZ_TRIGGER_ATTACK; ///< What starts the region.
 
       // --- crossfades (NOTE_ON-time constant gains; 0 = unset) ---
       int xfinLokey = 0, xfinHikey = 0, xfoutLokey = 0, xfoutHikey = 0;
@@ -112,6 +121,7 @@ namespace YSE {
       float volumeDb = 0.0f;
       float pan = 0.0f; ///< -100..100.
       float ampVeltrack = 100.0f; ///< percent.
+      float rtDecay = 0.0f; ///< Release regions: dB softer per second the note lasted.
 
       // --- amp EG (seconds; sustain 0..1) ---
       float egDelay = 0.0f, egAttack = 0.0f, egHold = 0.0f, egDecay = 0.0f;
@@ -151,22 +161,21 @@ namespace YSE {
     // ---- Region resolution (audio-thread callable; allocation-free) ---------
 
     /// Whether a region matches a raw (note 0..127, velocity 1..127), ignoring
-    /// round-robin and the random range. Pure integer compares.
+    /// round-robin, the random range and the trigger. Pure integer compares.
     bool regionMatches(const sfzRegion& r, int note, int velocity);
 
-    /// Resolve the layer set that sounds for (note, velocity) on hit number
-    /// `hit` (the note's round-robin counter, 0-based) with the random number
-    /// `random` in [0, 1). The caller draws `random` once per note-on, so all
-    /// regions of the note test the same number: a region sounds only when
-    /// lorand <= random < hirand, and hirand = 1 also covers 1. Writes up to
-    /// YSE_MAX_REGION_LAYERS region indices into `outIndices` (ascending file
-    /// order) and returns the count (0..YSE_MAX_REGION_LAYERS). If more than
-    /// the bound match, the set is truncated by the deterministic priority
-    /// rule (spec §5): narrowest velocity range, then narrowest key range,
-    /// then last-in-file. Allocation-free and O(regions) — safe on the audio
-    /// thread over the immutable table.
+    /// Resolve the layer set that `trigger` (an sfzTrigger) starts for
+    /// (note, velocity) on hit number `hit` (the note's round-robin counter, 0-based) with the
+    /// random number `random` in [0, 1). The caller draws `random` once per note-on, so all regions
+    /// of the note test the same number: a region sounds only when lorand <= random < hirand, and
+    /// hirand = 1 also covers 1. Regions with another trigger do not count, so release regions
+    /// never push out an attack layer. Writes up to YSE_MAX_REGION_LAYERS region indices into
+    /// `outIndices` (ascending file order) and returns the count (0..YSE_MAX_REGION_LAYERS). If
+    /// more than the bound match, the set is truncated by the deterministic priority rule (spec
+    /// §5): narrowest velocity range, then narrowest key range, then last-in-file. Allocation-free
+    /// and O(regions) — safe on the audio thread over the immutable table.
     int resolveLayers(const sfzInstrument& inst, int note, int velocity, int hit, float random,
-                      int outIndices[YSE_MAX_REGION_LAYERS]);
+                      int trigger, int outIndices[YSE_MAX_REGION_LAYERS]);
 
   } // namespace DSP
 } // namespace YSE

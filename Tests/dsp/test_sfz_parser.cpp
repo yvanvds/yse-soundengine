@@ -35,10 +35,11 @@ namespace {
   }
 
   // Resolve a layer set and return it as a sorted vector of region indices.
+  // The default trigger is the note-on.
   std::vector<int> layers(const sfzInstrument& inst, int note, int vel, int hit = 0,
-                          float random = 0.0f) {
+                          float random = 0.0f, int trigger = SFZ_TRIGGER_ATTACK) {
     int out[YSE_MAX_REGION_LAYERS];
-    int n = resolveLayers(inst, note, vel, hit, random, out);
+    int n = resolveLayers(inst, note, vel, hit, random, trigger, out);
     return std::vector<int>(out, out + n);
   }
 
@@ -236,6 +237,49 @@ TEST_SUITE("dsp") {
     CHECK(parseSFZ(overlap, "").layerOverflowWarning);
   }
 
+  // ─── release triggers (issue #1469) ───────────────────────────────────────
+
+  TEST_CASE("sfz: trigger and rt_decay parse, and each trigger resolves its own regions") {
+    sfzInstrument inst = parseSFZ("<global> trigger=attack\n"
+                                  "<region> sample=*silence\n"
+                                  "<group> trigger=release rt_decay=5\n"
+                                  "<region> sample=*silence hivel=63\n"
+                                  "<region> sample=*silence lovel=64 rt_decay=-3\n"
+                                  "<group> trigger=Release_Key\n<region> sample=*silence\n"
+                                  "<group> trigger=legato\n<region> sample=*silence\n",
+                                  "");
+    REQUIRE(inst.regions.size() == 5);
+    CHECK(inst.regions[0].trigger == SFZ_TRIGGER_ATTACK);
+    CHECK(inst.regions[0].rtDecay == 0.0f);
+    CHECK(inst.regions[1].trigger == SFZ_TRIGGER_RELEASE);
+    CHECK(inst.regions[1].rtDecay == doctest::Approx(5.0f));
+    CHECK(inst.regions[2].rtDecay == 0.0f); // never louder
+    CHECK(inst.regions[3].trigger == SFZ_TRIGGER_RELEASE_KEY);
+    CHECK(inst.regions[4].trigger == SFZ_TRIGGER_ATTACK); // not supported: as without it
+
+    CHECK(layers(inst, 60, 40) == std::vector<int>{0, 4});
+    CHECK(layers(inst, 60, 40, 0, 0.0f, SFZ_TRIGGER_RELEASE) == std::vector<int>{1});
+    CHECK(layers(inst, 60, 90, 0, 0.0f, SFZ_TRIGGER_RELEASE) == std::vector<int>{2});
+    CHECK(layers(inst, 60, 40, 0, 0.0f, SFZ_TRIGGER_RELEASE_KEY) == std::vector<int>{3});
+  }
+
+  TEST_CASE("sfz: release regions neither push out attack layers nor count with them") {
+    std::string text;
+    for (int i = 0; i < 4; ++i)
+      text += "<region> sample=*silence trigger=attack\n";
+    // Narrower, so by the priority rule they would win every layer.
+    for (int i = 0; i < 4; ++i)
+      text += "<region> sample=*silence trigger=release key=60\n";
+    sfzInstrument inst = parseSFZ(text, "");
+    CHECK_FALSE(inst.layerOverflowWarning);
+    CHECK(layers(inst, 60, 64) == std::vector<int>{0, 1, 2, 3});
+    CHECK(layers(inst, 60, 64, 0, 0.0f, SFZ_TRIGGER_RELEASE) == std::vector<int>{4, 5, 6, 7});
+
+    // Five release layers on one key do overflow.
+    text += "<region> sample=*silence trigger=release\n";
+    CHECK(parseSFZ(text, "").layerOverflowWarning);
+  }
+
   // ─── >4-layer cell: truncation + parse warning ────────────────────────────
 
   TEST_CASE("sfz: over-bound cell truncates by priority and warns at parse time") {
@@ -309,7 +353,7 @@ TEST_SUITE("dsp") {
     CHECK(layers(inst, 60, 64, 0).size() >= 1);
     int out[YSE_MAX_REGION_LAYERS];
     // velocity 0 is below every region's lovel (1) -> no match
-    CHECK(resolveLayers(inst, 60, 0, 0, 0.0f, out) == 0);
+    CHECK(resolveLayers(inst, 60, 0, 0, 0.0f, SFZ_TRIGGER_ATTACK, out) == 0);
   }
 
   // ─── note-name parsing edge cases via a synthetic instrument ──────────────

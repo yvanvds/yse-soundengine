@@ -133,6 +133,29 @@ namespace YSE {
         return _pitchWheel.load(std::memory_order_relaxed);
       }
 
+      /**
+       *  @brief Tell the voice whether its key is down.
+       *
+       *  Set by the allocator: true on NOTE_ON, false on NOTE_OFF, whatever
+       *  the pedals do. A class that drives voices without a ``YSE::synth``
+       *  (``DSP::sfzSampler``) sets it here.
+       */
+      void keyDown(bool down) {
+        _keyDown.store(down, std::memory_order_relaxed);
+      }
+
+      /**
+       *  @brief Whether this voice's key is still down.
+       *
+       *  False while a pedal holds the note after its key went up: ``intent``
+       *  only becomes ``SS_WANTSTOSTOP`` when the pedal lets go. For voices
+       *  that sound the key itself coming up (the SFZ sampler's
+       *  ``trigger=release_key``, issue #1469).
+       */
+      bool isKeyDown() const {
+        return _keyDown.load(std::memory_order_relaxed);
+      }
+
     protected:
       /**
        *  @brief Copy the note atomics (and base output buffers) into a fresh,
@@ -148,6 +171,7 @@ namespace YSE {
         _velocity.store(o._velocity.load(std::memory_order_relaxed), std::memory_order_relaxed);
         _aftertouch.store(o._aftertouch.load(std::memory_order_relaxed), std::memory_order_relaxed);
         _pitchWheel.store(o._pitchWheel.load(std::memory_order_relaxed), std::memory_order_relaxed);
+        _keyDown.store(o._keyDown.load(std::memory_order_relaxed), std::memory_order_relaxed);
       }
 
     private:
@@ -155,6 +179,7 @@ namespace YSE {
       aFlt _velocity{0.f};
       aFlt _aftertouch{0.f};
       aFlt _pitchWheel{0.f};
+      aBool _keyDown{true};
       friend class implementationObject; // sets _aftertouch / _pitchWheel, drives intent
     };
 

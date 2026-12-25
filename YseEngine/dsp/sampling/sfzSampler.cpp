@@ -209,6 +209,7 @@ void sfzSampler::noteOn(Int note, Flt velocity) {
   v.velocity(velocity > 1.f ? 1.f : velocity);
   v.tune(keyCents[static_cast<std::size_t>(note)]);
   v.pitchWheel(bend);
+  v.keyDown(true);
   s.intent = SS_WANTSTOPLAY;
   s.note = note;
   s.age = ++clock;
@@ -220,9 +221,11 @@ void sfzSampler::noteOn(Int note, Flt velocity) {
 
 void sfzSampler::noteOff(Int note) {
   if (current == nullptr) return;
-  for (slot& s : current->slots) {
+  for (std::size_t i = 0; i < current->slots.size(); ++i) {
+    slot& s = current->slots[i];
     if (!s.held || s.note != note) continue;
     s.held = false;
+    current->voices[i]->keyDown(false);
     if (pedal) {
       s.pedalHeld = true;
       continue;
@@ -252,8 +255,10 @@ void sfzSampler::pitchBend(Flt position) {
 void sfzSampler::allNotesOff() {
   pedal = false;
   if (current == nullptr) return;
-  for (slot& s : current->slots) {
+  for (std::size_t i = 0; i < current->slots.size(); ++i) {
+    slot& s = current->slots[i];
     s.held = false;
+    current->voices[i]->keyDown(false);
     s.pedalHeld = false;
     Release(s.intent, s.releaseAfterStart);
   }
