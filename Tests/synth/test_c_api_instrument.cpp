@@ -599,11 +599,17 @@ TEST_SUITE("instrumentcapi") {
     REQUIRE(inst != nullptr);
     YseSynth* syn = yse_synth_create();
     REQUIRE(yse_synth_add_voices_sampler(syn, inst, 4, 0, 0, 127) == YSE_OK);
+    YseSynth* mono = yse_synth_create(); // one voice
+    REQUIRE(yse_synth_add_voices_sampler(mono, inst, 1, 0, 0, 127) == YSE_OK);
     yse_sfz_destroy(inst);
     YseSound* snd = yse_sound_create();
     REQUIRE(yse_synth_attach_to_sound(syn, snd, nullptr, 0.9f) == YSE_OK);
     yse_sound_play(snd);
+    YseSound* monoSnd = yse_sound_create();
+    REQUIRE(yse_synth_attach_to_sound(mono, monoSnd, nullptr, 0.9f) == YSE_OK);
+    yse_sound_play(monoSnd);
     REQUIRE(drainUntilVoices(sys, syn, 4));
+    REQUIRE(drainUntilVoices(sys, mono, 1));
     drainFor(sys, 50);
 
     // The loudest block once a crossfade and the panner's glide are over.
@@ -637,6 +643,19 @@ TEST_SUITE("instrumentcapi") {
     yse_synth_legato(syn, 0, 0.f, 0.f, 0.f);
     CHECK(two() > 1.5f * one);
 
+    // One voice, and two more notes before the first has faded: the last one
+    // sounds (#1527).
+    yse_synth_legato(mono, 1, 0.02f, 0.05f, 0.03f);
+    yse_synth_note_on(mono, 1, 60, 1.f);
+    render(sys, 100);
+    yse_synth_note_on(mono, 1, 64, 1.f);
+    yse_synth_note_on(mono, 1, 67, 1.f);
+    CHECK(peak() == doctest::Approx(one).epsilon(0.02));
+    yse_synth_note_off(mono, 1, 67, 0.f);
+    CHECK(peak() < 0.01f * one);
+
+    yse_sound_destroy(monoSnd);
+    yse_synth_destroy(mono);
     yse_sound_destroy(snd);
     yse_synth_destroy(syn);
     drainFor(sys, 300);

@@ -1124,7 +1124,7 @@ TEST_SUITE("synth") {
     impl.sendMessage(noteOnMsg(1, 60, 1.f));
     impl.sendMessage(noteOnMsg(1, 62, 1.f));
     impl.sendMessage(noteOnMsg(1, 63, 1.f));
-    if (voices > 1) CHECK(level() == doctest::Approx(8.f).epsilon(1e-3));
+    CHECK(level() == doctest::Approx(8.f).epsilon(1e-3));
     for (int k = 0; k < 4; ++k)
       impl.sendMessage(noteOffMsg(1, 60 + k));
     CHECK(level() == 0.f);
@@ -1765,6 +1765,210 @@ TEST_SUITE("synth") {
     render(impl, 1);
     CHECK(impl.getVoicePosition(1, 60) == YSE::Pos(0.f));
     CHECK(impl.getVoicePosition(2, 72) == YSE::Pos(0.5f, 0.f, 0.f));
+  }
+
+  // ─── while every voice fades, the last note replaces one that waits (#1527) ──
+
+  TEST_CASE("synth keyboard: a note played while every voice fades replaces one that waits") {
+    // Each voice renders the level of its note, negative with its key up. The
+    // handler places a note by the pressure it starts with.
+    levelVoice proto;
+    onsetPressureHandler handler;
+    bool steered = false;
+    SUBCASE("without a handler") {}
+    SUBCASE("with a handler") {
+      steered = true;
+    }
+    CAPTURE(steered);
+    int between = 0; // blocks
+    SUBCASE("in one block") {}
+    SUBCASE("later in the fade") {
+      between = 1;
+    }
+    CAPTURE(between);
+
+    // What is sent before and after those blocks, and what sounds the same without
+    // the note that is replaced.
+    int voices = 1;
+    std::vector<messageObject> before = {noteOnMsg(1, 70, 1.f)};
+    std::vector<messageObject> after = {noteOnMsg(1, 72, 1.f)};
+    std::vector<messageObject> alone = {noteOnMsg(1, 72, 1.f)};
+    std::vector<messageObject> aloneAfter;
+    SUBCASE("the last note sounds") {}
+    SUBCASE("a note-off is for its own note only") {
+      after.push_back(noteOffMsg(1, 70));
+    }
+    SUBCASE("let go before it is replaced") {
+      before.push_back(noteOffMsg(1, 70));
+    }
+    SUBCASE("the new note can be let go") {
+      after.push_back(noteOffMsg(1, 72));
+      aloneAfter.push_back(noteOffMsg(1, 72));
+    }
+    SUBCASE("a pedal held the replaced note") {
+      before = {sustainMsg(1, true), noteOnMsg(1, 70, 1.f), sostenutoMsg(1, true),
+                noteOffMsg(1, 70)};
+      after = {noteOnMsg(1, 72, 1.f), sustainMsg(1, false), noteOffMsg(1, 72)};
+      aloneAfter = {noteOffMsg(1, 72)};
+    }
+    SUBCASE("its position and pressure go with it") {
+      before.push_back(positionMsg(1, 70, YSE::Pos(-2.f, 0.f, 0.f)));
+      before.push_back(aftertouchMsg(1, 70, 1.f));
+      after.push_back(positionMsg(1, 70, YSE::Pos(-3.f, 0.f, 0.f)));
+      after.push_back(aftertouchMsg(1, 70, 0.75f));
+    }
+    SUBCASE("the new note gets its own") {
+      before.push_back(positionMsg(1, 70, YSE::Pos(-2.f, 0.f, 0.f)));
+      before.push_back(aftertouchMsg(1, 70, 1.f));
+      for (std::vector<messageObject>* events : {&after, &alone}) {
+        events->push_back(positionMsg(1, 72, YSE::Pos(3.f, 0.f, 1.f)));
+        events->push_back(aftertouchMsg(1, 72, 0.5f));
+      }
+    }
+    SUBCASE("the channel's pressure stays") {
+      before.push_back(aftertouchMsg(1, -1, 0.5f));
+      before.push_back(aftertouchMsg(1, 70, 1.f));
+      alone = {aftertouchMsg(1, -1, 0.5f), noteOnMsg(1, 72, 1.f)};
+    }
+    SUBCASE("the same key again") {
+      before = {noteOnMsg(1, 72, 1.f), positionMsg(1, 72, YSE::Pos(-2.f, 0.f, 0.f)),
+                aftertouchMsg(1, 72, 1.f), noteOffMsg(1, 72)};
+    }
+    SUBCASE("on another channel") {
+      after = {noteOnMsg(2, 72, 1.f), noteOffMsg(1, 72)};
+      alone = {noteOnMsg(2, 72, 1.f)};
+    }
+    SUBCASE("a run of notes") {
+      after = {noteOnMsg(1, 65, 1.f), noteOnMsg(1, 67, 1.f), noteOnMsg(1, 72, 1.f)};
+    }
+    SUBCASE("the oldest of two gives way") {
+      voices = 2;
+      before = {noteOnMsg(1, 70, 1.f), noteOnMsg(1, 71, 1.f)};
+      alone = {noteOnMsg(1, 72, 1.f), noteOnMsg(1, 71, 1.f)};
+    }
+    SUBCASE("a released one gives way before an older one") {
+      voices = 2;
+      before = {noteOnMsg(1, 71, 1.f), noteOnMsg(1, 70, 1.f), noteOffMsg(1, 70)};
+      alone = {noteOnMsg(1, 71, 1.f), noteOnMsg(1, 72, 1.f)};
+    }
+
+    implementationObject replaced(nullptr), plain(nullptr);
+    for (implementationObject* impl : {&replaced, &plain}) {
+      impl->addVoiceGroup(&proto, voices, 0, 0, 127);
+      if (steered) impl->setPositionHandler(&handler);
+      impl->setup();
+      for (int v = 0; v < voices; ++v)
+        impl->sendMessage(noteOnMsg(1, 50 + v, 1.f));
+      render(*impl, 10);
+    }
+    auto play = [&](const std::vector<messageObject>& with,
+                    const std::vector<messageObject>& without, int blocks) {
+      for (const messageObject& m : with)
+        replaced.sendMessage(m);
+      for (const messageObject& m : without)
+        plain.sendMessage(m);
+      // The same samples: the old note fades on, and the new one does not wait
+      // longer than for that.
+      for (int b = 0; b < blocks; ++b) {
+        CAPTURE(b);
+        render(replaced, 1);
+        render(plain, 1);
+        float apart = 0.f;
+        for (size_t c = 0; c < plain.getOutputSource().samples.size(); ++c) {
+          YSE::DSP::buffer& is = replaced.getOutputSource().samples[c];
+          YSE::DSP::buffer& wanted = plain.getOutputSource().samples[c];
+          for (UInt i = 0; i < is.getLength(); ++i)
+            apart = std::max(apart, std::fabs(is.getPtr()[i] - wanted.getPtr()[i]));
+        }
+        CHECK(apart == 0.f);
+      }
+    };
+    play(before, alone, between);
+    play(after, aloneAfter, 20);
+    // It is still there: only its own note-off ends it.
+    if (aloneAfter.empty()) {
+      YSE::DSP::buffer& out = replaced.getOutputSource().samples[0];
+      CHECK(out.getPtr()[out.getLength() - 1] > 0.f);
+    }
+  }
+
+  TEST_CASE("synth keyboard: a sampler note replaced while it waits counts for nothing") {
+    // Low keys play a pad (0.5) that key 70 (0.125) chokes. Key 72 alternates 0.25
+    // and 0.0625; after key switch 101 it plays 0.03125.
+    auto inst = std::make_shared<YSE::SYNTH::samplerInstrument>();
+    for (float value : {0.5f, 0.125f, 0.25f, 0.0625f, 0.03125f}) {
+      const int index = static_cast<int>(inst->samples.size());
+      YSE::DSP::sfzRegion& r = addRegion(*inst, 2000000, [value](long) { return value; });
+      r.pitchKeytrack = 0.f;
+      if (index == 0) {
+        r.lokey = 0;
+        r.hikey = 59;
+        r.offBy = 1;
+      } else if (index == 1) {
+        r.lokey = r.hikey = 70;
+        r.chokeGroup = 1;
+      } else {
+        r.lokey = r.hikey = 72;
+        r.swLast = index < 4 ? 100 : 101;
+        if (index < 4) {
+          r.seqLength = 2;
+          r.seqPosition = index - 1;
+        }
+      }
+    }
+    inst->model.initialKeys.last[0] = 100;
+    YSE::SYNTH::samplerVoice proto;
+    proto.setInstrument(inst);
+    implementationObject impl(nullptr);
+    impl.addVoiceGroup(&proto, 1, 0, 0, 59);
+    impl.addVoiceGroup(&proto, 1, 0, 60, 127);
+    impl.setup();
+    // The level once every fade, and the panner's glide, are over.
+    float unit = 1.f;
+    auto level = [&] {
+      render(impl, 40);
+      YSE::DSP::buffer& out = impl.getOutputSource().samples[0];
+      return out.getPtr()[out.getLength() - 1] / unit;
+    };
+    SOUND_STATUS intent = YSE::SS_WANTSTOPLAY;
+    renderBlock(impl, intent);
+    impl.sendMessage(noteOnMsg(1, 40, 1.f));
+    unit = level() / 0.5f;
+    REQUIRE(unit > 0.f);
+    impl.sendMessage(noteOnMsg(1, 72, 1.f));
+    REQUIRE(level() == doctest::Approx(0.75f).epsilon(1e-3)); // the first take
+
+    SUBCASE("it chokes nothing") {
+      impl.sendMessage(noteOnMsg(1, 70, 1.f));
+      render(impl, 1);
+      impl.sendMessage(noteOnMsg(1, 72, 1.f));
+      CHECK(level() == doctest::Approx(0.5625f).epsilon(1e-3));
+    }
+    SUBCASE("it steps no round robin") {
+      impl.sendMessage(noteOnMsg(1, 72, 1.f));
+      render(impl, 1);
+      impl.sendMessage(noteOnMsg(1, 72, 1.f));
+      CHECK(level() == doctest::Approx(0.5625f).epsilon(1e-3));
+    }
+    SUBCASE("the new note plays the articulation of its own key switch") {
+      impl.sendMessage(noteOnMsg(1, 72, 1.f));
+      render(impl, 1);
+      impl.sendMessage(noteOnMsg(1, 101, 1.f));
+      impl.sendMessage(noteOnMsg(1, 72, 1.f));
+      impl.sendMessage(noteOnMsg(1, 100, 1.f));
+      CHECK(level() == doctest::Approx(0.53125f).epsilon(1e-3));
+    }
+    SUBCASE("nothing allocates") {
+      TestHelpers::ProbeScope probe;
+      for (int i = 0; i < 6; ++i) {
+        impl.sendMessage(legatoMsg(i % 2 == 0));
+        impl.sendMessage(noteOnMsg(1, 70, 1.f));
+        render(impl, i % 3 == 0 ? 0 : 1);
+        impl.sendMessage(noteOnMsg(1, 72, 1.f));
+        render(impl, 10);
+      }
+      CHECK(TestHelpers::g_alloc_count.load() == 0);
+    }
   }
 
   // ─── controllers: pedal CCs intercepted, others stored ────────────────────

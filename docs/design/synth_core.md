@@ -413,6 +413,8 @@ the core:
 2. **Else the oldest voice overall** (smallest age stamp among the
    still-held voices).
 
+A voice in a steal fade is a candidate only when all are (see below).
+
 ### Click-free stealing
 
 A stolen voice must not click, and the engine cannot assume anything
@@ -439,6 +441,11 @@ A stolen note that has not had its first block, such as one from the same
 block, has nothing to fade. The new note takes its place at once and starts
 without the delay (#1501). The old one counts for nothing: it advances no round
 robin and chokes no group.
+
+When every voice of the group is in a steal fade already, the new note takes the
+place of a waiting one, chosen by the same policy, and starts when that fade
+completes. The replaced note counts for nothing here too, and its position,
+pressure, key and pedal state go with it (#1527).
 
 Consequence, stated plainly: a *stolen* note begins up to `STEAL_FADE`
 (≈ 5 ms) later than a note that lands on a free voice. This latency

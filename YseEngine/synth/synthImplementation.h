@@ -264,6 +264,9 @@ namespace YSE {
         int keyChannel() const {
           return stealing ? pendChannel : channel;
         }
+        uint64_t keyAge() const {
+          return stealing ? pendAge : age;
+        }
         // Whether its key or a pedal holds that note, and it sounds.
         bool isHeld() const {
           return (keyDown || heldBySustain || heldBySostenuto) &&
@@ -402,6 +405,10 @@ namespace YSE {
       void hearController(int channel, int number, Flt value, Flt previous);
       // Start a note in slot i at the next block. Nothing may sound there.
       void startInSlot(voiceGroup& group, size_t i, int channel, int note, Flt velocity);
+      // The slot whose note gives way first: the oldest that is released, else the
+      // oldest. Of the slots in a steal fade, that is the note that waits, or of
+      // the others. -1 when there is none.
+      static int oldestSlot(const voiceGroup& group, bool stealing);
       // note == -1: started by a controller, so no key holds it.
       void allocateInGroup(voiceGroup& group, int channel, int note, Flt velocity);
       void freeAllVoices();

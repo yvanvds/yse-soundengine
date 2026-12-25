@@ -706,11 +706,10 @@ namespace YSE {
       for (const auto& g : groups) {
         if (g.keyboard.get() != &keyboard) continue;
         for (const auto& slot : g.slots) {
-          const uint64_t age = slot.stealing ? slot.pendAge : slot.age;
           if (!slot.isHeld() || slot.keyChannel() != channel || slot.keyNote() == note ||
-              age < latest)
+              slot.keyAge() < latest)
             continue;
-          latest = age;
+          latest = slot.keyAge();
           link.slurred = true;
           link.from = slot.keyNote();
         }
@@ -982,6 +981,23 @@ namespace YSE {
       s.intent = SS_WANTSTOPLAY;
     }
 
+    int implementationObject::oldestSlot(const voiceGroup& group, bool stealing) {
+      int found = -1;
+      bool foundReleased = false;
+      uint64_t foundAge = UINT64_MAX;
+      for (size_t i = 0; i < group.slots.size(); ++i) {
+        const voiceSlot& s = group.slots[i];
+        if (s.stealing != stealing) continue;
+        const bool released = s.releaseAfterStart || (!stealing && s.intent == SS_WANTSTOSTOP);
+        if (released == foundReleased ? s.keyAge() < foundAge : released) {
+          found = static_cast<int>(i);
+          foundReleased = released;
+          foundAge = s.keyAge();
+        }
+      }
+      return found;
+    }
+
     void implementationObject::allocateInGroup(voiceGroup& group, int channel, int note,
                                                Flt velocity) {
       // 1. Prefer a free (STOPPED) slot.
@@ -993,45 +1009,28 @@ namespace YSE {
         }
       }
 
-      // 2. No free slot — steal. Prefer the oldest voice already in release;
-      //    else the oldest voice overall. Slots mid-steal are not candidates.
-      int stealIdx = -1;
-      uint64_t bestAge = UINT64_MAX;
-      for (size_t i = 0; i < group.slots.size(); ++i) {
-        voiceSlot& s = group.slots[i];
-        if (!s.stealing && (s.intent == SS_WANTSTOSTOP || s.releaseAfterStart) && s.age < bestAge) {
-          bestAge = s.age;
-          stealIdx = static_cast<int>(i);
-        }
-      }
-      if (stealIdx < 0) {
-        bestAge = UINT64_MAX;
-        for (size_t i = 0; i < group.slots.size(); ++i) {
-          voiceSlot& s = group.slots[i];
-          if (!s.stealing && s.age < bestAge) {
-            bestAge = s.age;
-            stealIdx = static_cast<int>(i);
-          }
-        }
-      }
-      if (stealIdx < 0) {
-        // Every voice is already mid-steal; drop rather than click.
-        return;
-      }
+      // 2. No free slot — steal. While every voice is in a steal fade, take the
+      //    place of a note that waits for one: it has not sounded yet (#1527).
+      int stealIdx = oldestSlot(group, false);
+      if (stealIdx < 0) stealIdx = oldestSlot(group, true);
+      if (stealIdx < 0) return; // a group without voices
 
       // The old note has not had its first block: nothing of it sounds, so there
       // is nothing to fade. Its voice could not fade it either, since
       // noteStarting() replaces what the note was to start with (#1501).
       voiceSlot& s = group.slots[static_cast<size_t>(stealIdx)];
-      if (s.intent == SS_WANTSTOPLAY) {
+      if (!s.stealing && s.intent == SS_WANTSTOPLAY) {
         startInSlot(group, static_cast<size_t>(stealIdx), channel, note, velocity);
         return;
       }
 
       // Begin the click-free steal: keep the old note rendering, fade it out,
-      // and record the new note to arm when the fade completes.
-      s.stealing = true;
-      s.stealPos = 0;
+      // and record the new note to arm when the fade completes. A fade that runs
+      // already goes on; nothing of the note that waited for it stays.
+      if (!s.stealing) {
+        s.stealing = true;
+        s.stealPos = 0;
+      }
       s.pendNote = note;
       s.pendChannel = channel;
       s.pendVelocity = velocity;
@@ -1044,6 +1043,7 @@ namespace YSE {
       s.heldBySustain = false;
       s.heldBySostenuto = false;
       s.releaseAfterStart = false;
+      s.slurAfterStart = false;
       // Now, not when the fade completes: a key switch may follow before that.
       if (group.keyboard != nullptr)
         group.voices[static_cast<size_t>(stealIdx)]->noteStarting(*group.keyboard->state);
