@@ -10,11 +10,11 @@
 
 #include "fileFunctions.hpp"
 #include "../headers/defines.hpp"
+#include <filesystem>
 #include <fstream>
+#include <system_error>
 
 #if defined YSE_WINDOWS
-#include <filesystem>
-#include <system_error>
 
 // The process's working directory, as the POSIX branch reports it. This used to
 // return the executable's folder (GetModuleFileNameA with the file name cut
@@ -44,25 +44,20 @@ bool YSE::IsPathAbsolute(const std::string& p) {
 }
 
 #else
-#include <limits.h>
-#include <unistd.h>
-
+// /proc/self/cwd is a link to the working directory. An unreadable link gives an
+// empty path, so the caller gets an empty string.
 std::string YSE::GetCurrentWorkingDirectory() {
-  char result[PATH_MAX];
-  ssize_t count = readlink("/proc/self/cwd", result, PATH_MAX);
-  return std::string(result, (count > 0) ? count : 0);
+  std::error_code ec;
+  return std::filesystem::read_symlink("/proc/self/cwd", ec).string();
 }
 
-/// on linux this is a really simple check. sorry
+// A POSIX path is absolute exactly when it starts at the root.
 bool YSE::IsPathAbsolute(const std::string& p) {
-  // TODO_2018 std::filesystem::path path(p);
-  // TODO_2018 return path.is_absolute();
-  return (p[0] == '/');
+  return p.c_str()[0] == '/';
 }
 
 #endif
 
-///
 bool YSE::FileExists(const std::string& name) {
   std::ifstream file(name);
   return file.good();
