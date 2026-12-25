@@ -221,16 +221,21 @@ namespace YSE {
 
     TapHandle NamedBus::subscribeTap(const std::string& prefix, TapSubscriber callback) {
       const TapHandle handle = g_tapHandleCounter.fetch_add(1, std::memory_order_relaxed) + 1;
+      auto tap =
+          std::make_shared<TapSubscription>(TapSubscription{handle, prefix, std::move(callback)});
       std::unique_lock lock(subsMutex_);
-      taps_.push_back(TapSubscription{handle, prefix, std::move(callback)});
+      taps_.push_back(std::move(tap));
       return handle;
     }
 
     void NamedBus::unsubscribeTap(TapHandle handle) {
       std::unique_lock lock(subsMutex_);
-      taps_.erase(std::remove_if(taps_.begin(), taps_.end(),
-                                 [handle](const TapSubscription& t) { return t.handle == handle; }),
-                  taps_.end());
+      auto it = std::find_if(taps_.begin(), taps_.end(),
+                             [handle](const auto& tap) { return tap->handle == handle; });
+      if (it == taps_.end()) return;
+      // For a dispatch that has picked this one but not reached it.
+      (*it)->live = false;
+      taps_.erase(it);
     }
 
     void NamedBus::drainPending() {
@@ -277,7 +282,7 @@ namespace YSE {
       // neither vector allocates — the no-subscriber publish path stays
       // allocation-free (pinned by the alloc-probe test).
       std::vector<std::shared_ptr<Subscription>> picked;
-      std::vector<TapSubscriber> tapCallbacks;
+      std::vector<std::shared_ptr<TapSubscription>> pickedTaps;
       {
         std::shared_lock lock(subsMutex_);
         auto it = subs_.find(name);
@@ -293,9 +298,9 @@ namespace YSE {
         // of host-registered prefixes. dispatch() only ever runs on the
         // control thread, so this costs the audio path nothing.
         for (const auto& tap : taps_) {
-          if (name.size() >= tap.prefix.size() &&
-              name.compare(0, tap.prefix.size(), tap.prefix) == 0) {
-            tapCallbacks.push_back(tap.callback);
+          if (name.size() >= tap->prefix.size() &&
+              name.compare(0, tap->prefix.size(), tap->prefix) == 0) {
+            pickedTaps.push_back(tap);
           }
         }
       }
@@ -311,8 +316,14 @@ namespace YSE {
         const HoldReleaser releaser(sub->hold);
         sub->callback(value);
       }
-      for (auto& cb : tapCallbacks) {
-        cb(name, value);
+      for (const auto& tap : pickedTaps) {
+        // Checked just before its own call too (issue #1514): any callback that
+        // ran before this one may have dropped it.
+        {
+          std::shared_lock lock(subsMutex_);
+          if (!tap->live) continue;
+        }
+        tap->callback(name, value);
       }
     }
 

@@ -574,4 +574,97 @@ TEST_SUITE("system") {
     CHECK(hold.acquired == 3);
   }
 
+  TEST_CASE("named bus: a tap unsubscribed from inside a callback is not called again (#1514)") {
+    // By the time any callback runs the dispatch has picked every tap. A tap's
+    // owner may be gone the moment unsubscribeTap() returns.
+    REQUIRE(TestHelpers::engineInit());
+    auto& bus = YSE::INTERNAL::Bus();
+    using YSE::INTERNAL::BusValue;
+
+    int first = 0;
+    int middle = 0;
+    int last = 0;
+    YSE::INTERNAL::TapHandle hFirst = 0;
+    YSE::INTERNAL::TapHandle hMiddle = 0;
+    YSE::INTERNAL::TapHandle hLast = 0;
+    auto count = [](int& hits) { return [&hits](const std::string&, const BusValue&) { ++hits; }; };
+    auto fire = [&bus] { bus.publish("ch.test.tapdrop.a", BusValue{1}, YSE::T_GUI); };
+
+    SUBCASE("itself") {
+      // The callback's own captures stay usable after the call.
+      hFirst = bus.subscribeTap("ch.test.tapdrop.", count(first));
+      hMiddle = bus.subscribeTap("ch.test.tapdrop.",
+                                 [&bus, &hMiddle, &middle, guard = std::string(64, 'x')](
+                                     const std::string&, const BusValue&) {
+                                   bus.unsubscribeTap(hMiddle);
+                                   if (guard == std::string(64, 'x')) ++middle;
+                                 });
+      hLast = bus.subscribeTap("ch.test.tapdrop.", count(last));
+
+      fire();
+      CHECK(middle == 1);
+      fire();
+      CHECK(first == 2);
+      CHECK(middle == 1);
+      CHECK(last == 2);
+    }
+
+    SUBCASE("a later and an earlier one") {
+      hFirst = bus.subscribeTap("ch.test.tapdrop.", count(first));
+      hMiddle = bus.subscribeTap("ch.test.tapdrop.", [&](const std::string&, const BusValue&) {
+        ++middle;
+        bus.unsubscribeTap(hFirst);
+        bus.unsubscribeTap(hLast);
+      });
+      hLast = bus.subscribeTap("ch.test.tapdrop.", count(last));
+
+      fire();
+      CHECK(first == 1); // already called when the middle one ran
+      CHECK(middle == 1);
+      CHECK(last == 0);
+      fire();
+      CHECK(first == 1);
+      CHECK(middle == 2);
+      CHECK(last == 0);
+    }
+
+    SUBCASE("by an exact subscriber") {
+      hFirst = bus.subscribeTap("ch.test.tapdrop.", count(first));
+      hLast = bus.subscribeTap("ch.test.tapdrop.", count(last));
+      auto sub =
+          bus.subscribe("ch.test.tapdrop.a", [&](const BusValue&) { bus.unsubscribeTap(hFirst); });
+
+      fire();
+      CHECK(first == 0);
+      CHECK(last == 1);
+      bus.unsubscribe(sub);
+    }
+
+    bus.unsubscribeTap(hFirst);
+    bus.unsubscribeTap(hMiddle);
+    bus.unsubscribeTap(hLast);
+  }
+
+  TEST_CASE("named bus: a tap that unsubscribes an exact subscriber ends its deliveries (#1514)") {
+    REQUIRE(TestHelpers::engineInit());
+    auto& bus = YSE::INTERNAL::Bus();
+    using YSE::INTERNAL::BusValue;
+
+    int subscriber = 0;
+    int nested = 0;
+    auto sub = bus.subscribe("ch.test.tapsub", [&](const BusValue&) { ++subscriber; });
+    auto tap = bus.subscribeTap("ch.test.tapsub", [&](const std::string& name, const BusValue& v) {
+      bus.unsubscribe(sub);
+      // A publish from inside the tap does not reach it either.
+      if (++nested == 1) bus.publish(name, v, YSE::T_GUI);
+    });
+
+    bus.publish("ch.test.tapsub", BusValue{1}, YSE::T_GUI);
+    CHECK(subscriber == 1);
+    CHECK(nested == 2);
+    CHECK(bus.subscriberCount("ch.test.tapsub") == 0);
+
+    bus.unsubscribeTap(tap);
+  }
+
 } // TEST_SUITE("system")
