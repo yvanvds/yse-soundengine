@@ -52,6 +52,7 @@ YSE::SOUND::implementationObject::implementationObject(sound* head)
     newFilePos(0),
     currentFilePos(0),
     setFilePos(false),
+    filePosAfterStop(false),
     headIntent(SI_NONE),
     pos(0.0f),
     newPos(0.f),
@@ -575,6 +576,7 @@ void YSE::SOUND::implementationObject::parseMessage(const messageObject& message
   }
   case MESSAGE::INTENT: {
     headIntent = message.intentValue;
+    if (headIntent == SI_STOP) filePosAfterStop = false;
     break;
   }
   case MESSAGE::OCCLUSION: {
@@ -596,6 +598,7 @@ void YSE::SOUND::implementationObject::parseMessage(const messageObject& message
     if (playerType != PT_FILE) break; // no file, so no position (issue #1533)
     newFilePos = message.floatValue;
     setFilePos = true;
+    filePosAfterStop = headIntent == SI_STOP || status_dsp == SS_WANTSTOSTOP || setFadeAndStop;
     break;
   }
   case MESSAGE::RELATIVE: {
@@ -614,6 +617,7 @@ void YSE::SOUND::implementationObject::parseMessage(const messageObject& message
   case MESSAGE::FADE_AND_STOP: {
     fadeAndStopTime = static_cast<Flt>(message.uintValue);
     setFadeAndStop = true;
+    filePosAfterStop = false;
     break;
   }
   case MESSAGE::MOVE: {
@@ -922,13 +926,27 @@ Bool YSE::SOUND::implementationObject::dspFunc_volume() {
     stopAfterFade = false;
     status_dsp = SS_STOPPED;
     stoppedThisBlock = true;
+    dspFunc_rewind();
     return false;
   }
+  // The sound plays on, so a new position is for now and not for the next play.
+  if (status_dsp != SS_WANTSTOSTOP) filePosAfterStop = false;
   return true;
 }
 
+void YSE::SOUND::implementationObject::dspFunc_rewind() {
+  filePtr = 0.f;
+  currentFilePos = 0.f;
+  if (!filePosAfterStop) setFilePos = false;
+  // As at the end of a stream: the slow pool reads the start for the next play,
+  // and what was read before is dropped.
+  if (streaming) file->seek(0, looping);
+}
+
 void YSE::SOUND::implementationObject::dspFunc_position() {
-  if (setFilePos) {
+  // A position set after a stop() waits for the next play: the stop still fades
+  // out where it is, and then rewinds.
+  if (setFilePos && !filePosAfterStop) {
     Clamp(newFilePos, 0.f, static_cast<Flt>(file->length()));
     if (streaming) {
       // For a streaming sound filePtr is buffer-local (issue #185), so an
@@ -963,15 +981,12 @@ void YSE::SOUND::implementationObject::dspFunc_endVirtual() {
   }
   if (pausing) {
     dspFunc_position();
+    currentFilePos = filePtr;
     status_dsp = SS_PAUSED;
   } else {
-    setFilePos = false;
-    filePtr = 0.f;
-    // As at the end of a stream: the slow pool reads the start for the next play.
-    if (streaming) file->seek(0, looping);
+    dspFunc_rewind();
     status_dsp = SS_STOPPED;
   }
-  currentFilePos = filePtr;
 }
 
 void YSE::SOUND::implementationObject::dspFunc_parseIntent() {
@@ -1002,8 +1017,9 @@ void YSE::SOUND::implementationObject::dspFunc_parseIntent() {
     } else if (status_dsp == SS_PAUSED) {
       status_dsp = SS_STOPPED;
       stoppedThisBlock = true;
-      filePtr = 0;
-      if (streaming) file->reset();
+      dspFunc_rewind();
+    } else if (!filePosAfterStop) {
+      setFilePos = false; // stopped already: only a position can be waiting
     }
     break;
   }

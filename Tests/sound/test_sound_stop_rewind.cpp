@@ -1,0 +1,351 @@
+// Every stop rewinds (issue #1534).
+//
+// The stop at the end of fadeAndStop() left the playhead where the fade ended,
+// so the next play() went on from there, and after pause() and stop() time()
+// kept the position of the pause.
+//
+// Oracle: the source rises from its first frame to its last, so the level that
+// is heard tells the frame that plays. time() does not: for a stream it counts
+// from the last buffer or seek.
+
+#include <doctest/doctest.h>
+
+#include <algorithm>
+#include <atomic>
+#include <chrono>
+#include <cmath>
+#include <filesystem>
+#include <memory>
+#include <sndfile.hh>
+#include <string>
+#include <thread>
+#include <vector>
+
+#include "yse.hpp"
+#include "channel/channelInterface.hpp"
+#include "dsp/buffer.hpp"
+#include "dsp/dspObject.hpp"
+#include "sound/soundInterface.hpp"
+#include "sound/soundManager.h"
+#include "support/null_device.hpp"
+#include "support/temp_root.hpp"
+#include "support/timer_pacing.hpp"
+
+namespace {
+
+  // More than one buffer of a stream.
+  constexpr UInt kFrames = 200000;
+  // Where the sound plays before the stop, and where a test moves it to. They
+  // are never in one buffer of a stream with the start or with each other.
+  constexpr Flt kFar = 150000.f;
+  constexpr Flt kMoved = 80000.f;
+
+  Flt sampleAt(Flt frame) {
+    return 0.1f + 0.8f * frame / static_cast<Flt>(kFrames);
+  }
+
+  struct SteadySource : YSE::DSP::dspSourceObject {
+    void process(YSE::SOUND_STATUS& intent) override {
+      intent = intent == YSE::SS_WANTSTOSTOP    ? YSE::SS_STOPPED
+               : intent == YSE::SS_WANTSTOPAUSE ? YSE::SS_PAUSED
+                                                : YSE::SS_PLAYING;
+      for (auto& b : samples)
+        b = 0.5f;
+    }
+    void frequency(Flt) override {}
+  };
+
+  // Keeps what its channel plays in one block.
+  struct LastBlock : YSE::DSP::dspObject {
+    std::vector<Flt> data = std::vector<Flt>(YSE::STANDARD_BUFFERSIZE, 0.f);
+    void create() override {}
+    void process(MULTICHANNELBUFFER& buffer) override {
+      std::copy_n(buffer[0].getPtr(), data.size(), data.begin());
+    }
+  };
+
+  enum Kind { BUFFER, WHOLE_FILE, STREAM };
+
+  struct Scene {
+    // What plays outlives the sounds and the channel below.
+    YSE::DSP::buffer buffer{kFrames};
+    SteadySource nearSource[3];
+    LastBlock out;
+    YSE::channel channel;
+    YSE::sound near[3];
+    std::unique_ptr<YSE::sound> owned = std::make_unique<YSE::sound>();
+    YSE::sound& sound = *owned;
+    const int maxSounds = YSE::System().maxSounds();
+    Flt gain = 0.f; // from a sample of the source to the output
+    Flt last = 0.f; // the last sample that was heard
+    Flt peak = 0.f; // since it was set to 0
+    Flt largestStep = 0.f; // between two samples, since it was set to 0
+
+    explicit Scene(Kind kind) {
+      std::vector<Flt> wave(kFrames);
+      for (UInt i = 0; i < kFrames; ++i)
+        wave[i] = sampleAt(static_cast<Flt>(i));
+      YSE::System().maxSounds(1000);
+      channel.create("stoprewind", YSE::ChannelMaster());
+      if (kind == BUFFER) {
+        std::copy(wave.begin(), wave.end(), buffer.getPtr());
+        sound.create(buffer, &channel, true, 0.8f);
+      } else {
+        const std::string file = (TestHelpers::tempRoot() / "yse_stop_rewind.wav").string();
+        {
+          SndfileHandle h(file, SFM_WRITE, SF_FORMAT_WAV | SF_FORMAT_FLOAT, 1,
+                          static_cast<int>(YSE::SAMPLERATE));
+          REQUIRE(h.writef(wave.data(), kFrames) == static_cast<sf_count_t>(kFrames));
+        }
+        sound.create(file.c_str(), &channel, true, 0.8f, kind == STREAM);
+      }
+      REQUIRE(sound.isValid());
+      sound.doppler(false);
+      sound.pos(YSE::Pos(0.f, 0.f, 3.f));
+      sound.play();
+      for (int i = 0; i < 3; ++i) {
+        near[i].create(nearSource[i], &YSE::ChannelMaster(), 0.8f);
+        near[i].play();
+      }
+      channel.setDSP(&out);
+      REQUIRE(pump([&] {
+        return sound.time() > 1000.f && near[0].isPlaying() && near[1].isPlaying() &&
+               near[2].isPlaying();
+      }));
+      // time() is one block behind, as it is published before the block.
+      gain = last / sampleAt(sound.time() + static_cast<Flt>(YSE::STANDARD_BUFFERSIZE) - 1.f);
+      REQUIRE(gain > 0.01f);
+      playFrom(kFar);
+    }
+    ~Scene() {
+      YSE::System().maxSounds(maxSounds);
+      channel.setDSP(nullptr);
+      for (YSE::sound& s : near)
+        s.stop();
+      // Not left to a later test: some count the files that are open.
+      auto& manager = YSE::SOUND::Manager();
+      const std::size_t before = manager.implementationCount();
+      owned.reset();
+      CHECK(pump([&] { return manager.implementationCount() < before; }));
+    }
+
+    void block() {
+      // A channel without sounds does not run its insert.
+      std::fill(out.data.begin(), out.data.end(), 0.f);
+      YSE::System().update();
+      YSE::System().renderOffline(1);
+      for (Flt sample : out.data) {
+        largestStep = std::max(largestStep, std::fabs(sample - last));
+        peak = std::max(peak, std::fabs(sample));
+        last = sample;
+      }
+    }
+    void run(int blocks) {
+      for (int i = 0; i < blocks; ++i)
+        block();
+    }
+    template <typename P> bool pump(P until) {
+      return TestHelpers::pacedPump(5000, until, [&] { block(); }, 1);
+    }
+
+    // The frame of the source that is heard.
+    Flt frame() const {
+      return (last / gain - 0.1f) / 0.8f * static_cast<Flt>(kFrames);
+    }
+    bool at(Flt from) const {
+      return frame() > from && frame() < from + 2000.f;
+    }
+    void playFrom(Flt from) {
+      sound.time(from);
+      REQUIRE(pump([&] { return at(from); }));
+      run(4);
+    }
+
+    void makeVirtual() {
+      YSE::System().maxSounds(1);
+      run(4);
+      REQUIRE(last == 0.f);
+      REQUIRE(sound.isPlaying());
+    }
+    void room() {
+      YSE::System().maxSounds(1000);
+      run(1);
+    }
+    // Play again, with room for the sound, until the fade-in is over.
+    void playAgain() {
+      sound.volume(0.8f);
+      sound.play();
+      peak = 0.f;
+      REQUIRE(pump([&] { return peak > 0.f; }));
+      run(6);
+      CHECK(sound.isPlaying());
+    }
+  };
+
+  enum How { STOP, PAUSE_STOP, FADE, FADE_NO_TIME, STOP_IN_FADE };
+
+  // One group of subcases for each test case, the rest are loops.
+  Kind anyKind() {
+    Kind kind = BUFFER;
+    SUBCASE("a buffer") {
+      kind = BUFFER;
+    }
+    SUBCASE("a file") {
+      kind = WHOLE_FILE;
+    }
+    SUBCASE("a stream") {
+      kind = STREAM;
+    }
+    return kind;
+  }
+
+} // namespace
+
+TEST_SUITE("sound") {
+
+  TEST_CASE("sound: every stop rewinds (#1534)") {
+    if (!TestHelpers::engineInit()) return;
+    const Kind kind = anyKind();
+    CAPTURE(static_cast<int>(kind));
+    // When time(kMoved) is called.
+    enum Move { NOT, BEFORE, WITH, AFTER };
+    for (bool isVirtual : {false, true}) {
+      CAPTURE(isVirtual);
+      for (How how : {STOP, PAUSE_STOP, FADE, FADE_NO_TIME, STOP_IN_FADE}) {
+        CAPTURE(static_cast<int>(how));
+        Scene s(kind);
+        for (Move move : {NOT, BEFORE, WITH, AFTER}) {
+          CAPTURE(static_cast<int>(move));
+          if (isVirtual) s.makeVirtual();
+          if (how == PAUSE_STOP) {
+            s.sound.pause();
+            REQUIRE(s.pump([&] { return s.sound.isPaused(); }));
+          }
+          if (how == STOP_IN_FADE) {
+            s.sound.fadeAndStop(400);
+            s.run(20);
+          }
+          if (move == BEFORE) s.sound.time(kMoved);
+          if (how == FADE || how == FADE_NO_TIME)
+            s.sound.fadeAndStop(how == FADE ? 20 : 0);
+          else
+            s.sound.stop();
+          if (move == WITH) s.sound.time(kMoved);
+
+          REQUIRE(s.pump([&] { return s.sound.isStopped(); }));
+          CHECK(s.sound.time() == 0.f);
+          s.room();
+          s.peak = 0.f;
+          s.run(20);
+          CHECK(s.peak == 0.f);
+          CHECK(s.sound.isStopped());
+          CHECK(s.sound.time() == 0.f);
+
+          if (move == AFTER) s.sound.time(kMoved);
+          s.run(4);
+          s.playAgain();
+          // During a fade the sound still plays, so it moves at once and the
+          // stop comes later.
+          const bool counts = move == AFTER || (move == WITH && how != FADE);
+          CAPTURE(s.frame());
+          CHECK(s.at(counts ? kMoved : 0.f));
+          s.playFrom(kFar);
+        }
+      }
+    }
+  }
+
+  TEST_CASE("sound: the rewind after a fade is not heard (#1534)") {
+    if (!TestHelpers::engineInit()) return;
+    Scene s(anyKind());
+    const Flt level = s.last;
+    s.largestStep = 0.f;
+    s.sound.fadeAndStop(200);
+    REQUIRE(s.pump([&] { return s.sound.isStopped(); }));
+    s.run(4);
+    CHECK(s.last == 0.f);
+    CHECK(s.largestStep < level / 1000.f);
+    s.playAgain();
+    CHECK(s.at(0.f));
+    CHECK(s.largestStep < level / 40.f);
+  }
+
+  TEST_CASE("sound: a volume that cancels the fade leaves the position (#1534)") {
+    if (!TestHelpers::engineInit()) return;
+    Scene s(anyKind());
+    s.sound.fadeAndStop(200);
+    s.run(20);
+    s.sound.volume(0.8f);
+    s.run(4);
+    CHECK(s.sound.isPlaying());
+    CHECK(s.frame() > kFar);
+  }
+
+  TEST_CASE("sound: a position set after stop() counts when play() interrupts the stop (#1534)") {
+    if (!TestHelpers::engineInit()) return;
+    Scene s(anyKind());
+    s.sound.stop();
+    s.sound.time(kMoved);
+    s.run(1); // the stop needs 200 samples
+    s.sound.play();
+    REQUIRE(s.pump([&] { return s.at(kMoved); }));
+    CHECK(s.sound.isPlaying());
+  }
+
+  TEST_CASE("sound: a stop drops a position that waits for play() (#1534)") {
+    if (!TestHelpers::engineInit()) return;
+    Scene s(anyKind());
+    s.sound.stop();
+    REQUIRE(s.pump([&] { return s.sound.isStopped(); }));
+    s.sound.time(kMoved);
+    s.run(4);
+    s.sound.stop();
+    s.run(4);
+    s.playAgain();
+    CHECK(s.at(0.f));
+  }
+
+  // ThreadSanitizer: the control thread stops, moves and plays a sound while
+  // another thread renders, and the slow pool reads the stream.
+  TEST_CASE("sound: a sound is stopped and rewound during a render (#1534)") {
+    if (!TestHelpers::engineInit()) return;
+    Scene s(anyKind());
+    s.channel.setDSP(nullptr);
+    s.run(2);
+    std::atomic<bool> stop{false};
+    std::thread renderer([&] {
+      while (!stop.load(std::memory_order_acquire)) {
+        YSE::System().renderOffline(1);
+        std::this_thread::yield();
+      }
+    });
+    auto stopped = [&] {
+      return TestHelpers::pacedPump(
+          5000, [&] { return s.sound.isStopped(); }, [] { YSE::System().update(); }, 1);
+    };
+    int stops = 0, rewound = 0;
+    for (int n = 0; n < 40; ++n) {
+      if (n % 4 == 1) s.sound.pause();
+      if (n % 4 == 3)
+        s.sound.stop();
+      else
+        s.sound.fadeAndStop(n % 4 == 2 ? 0 : 10);
+      if (n % 4 == 1) {
+        YSE::System().update();
+        s.sound.stop();
+      }
+      if (stopped()) ++stops;
+      if (s.sound.time() == 0.f) ++rewound;
+      if (n % 3 == 1) s.sound.time(kMoved);
+      s.sound.volume(0.8f);
+      s.sound.play();
+      TestHelpers::pacedPump(
+          5000, [&] { return s.sound.isPlaying(); }, [] { YSE::System().update(); }, 1);
+      std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    }
+    stop.store(true, std::memory_order_release);
+    renderer.join();
+    CHECK(stops == 40);
+    CHECK(rewound == 40);
+  }
+}

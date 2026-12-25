@@ -292,6 +292,10 @@ namespace YSE {
     /**
      *  @brief Fade out over ``time`` milliseconds, then stop.
      *
+     *  The stop at the end of the fade rewinds to the start of the source, as
+     *  ``stop()`` does. A ``time()`` set during the fade moves the sound at
+     *  once, so it does not count for the next ``play()``.
+     *
      *  This sets the volume to 0, and ``volume()`` reports 0 from this call on.
      *  ``play()`` does not bring the old volume back: set a volume first, or the
      *  sound plays silently. Setting a volume other than 0 before the fade has
@@ -311,7 +315,13 @@ namespace YSE {
     /** @brief Whether the sound is currently paused. */
     bool isPaused();
 
-    /** @brief Stop playback and rewind to the start of the source. */
+    /**
+     *  @brief Stop playback and rewind to the start of the source.
+     *
+     *  Once ``isStopped()`` reports true, ``time()`` is 0 and the next
+     *  ``play()`` starts at the beginning. To start somewhere else, set
+     *  ``time()`` after the stop; a position set before it is dropped.
+     */
     void stop();
 
     /** @brief Whether the sound is currently stopped. */
@@ -331,7 +341,8 @@ namespace YSE {
      *
      *  Distinct from ``pos`` — that controls position in the virtual scene.
      *  Does nothing on a sound without a file or buffer: a DSP source, a synth
-     *  or a patcher.
+     *  or a patcher. On a stopped or paused sound it takes effect at the next
+     *  ``play()``, and the getter reports the old position until then.
      *
      *  @param value New playhead position in samples, in [0, ``length()``].
      */
