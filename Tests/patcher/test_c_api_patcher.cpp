@@ -45,6 +45,7 @@
 #include "support/pool_blocker.hpp"
 #include "support/scoped_cwd.hpp"
 #include "support/timer_pacing.hpp"
+#include "support/work_file.hpp"
 
 // Engine-side only for #953's test: a C++ oscHandler that throws, installed on
 // the engine patcher behind a C handle. No C host can write one.
@@ -1059,6 +1060,107 @@ TEST_SUITE("capilowcov") {
 
     // Unmounted, so this frees the patch here rather than on the pool.
     yse_patcher_destroy(p);
+  }
+
+  // ─── shared names of a closing patcher (issue #1459) ───────────────────────
+
+  TEST_CASE("c-api patcher: a closing patcher does not leave its samples to the next patch "
+            "(#1459)") {
+    // Phi's project switch: the old patch has a `~buffer drums` of 1000
+    // samples, and the next one, opened in the same turn, a plain `~buffer
+    // drums`. The old graph lives on while a write is in flight, or while the
+    // audio thread has not let go of it.
+    REQUIRE(capilowcov::ensureOffline());
+    yse_patcher_release_shared_names(nullptr);
+    const std::string path = TestHelpers::WorkFile("yse_capi_names_1459.wav");
+    auto open = [] {
+      YsePatcher* p = yse_patcher_create();
+      REQUIRE(p != nullptr);
+      yse_patcher_release_shared_names(p); // before init: nothing to give up
+      REQUIRE(yse_patcher_init(p, 1) == YSE_OK);
+      return p;
+    };
+    // A patch opened now, and what it finds in its `~buffer drums_1459`.
+    auto openNext = [&open](unsigned int& frames) {
+      YsePatcher* next = open();
+      REQUIRE(yse_patcher_create_object(next, "~buffer", "drums_1459") != nullptr);
+      YseDspSampleBuffer* b = yse_dsp_sample_buffer_find("drums_1459");
+      REQUIRE(b != nullptr);
+      frames = yse_dsp_sample_buffer_get_frames(b);
+      yse_dsp_sample_buffer_destroy(b);
+      return next;
+    };
+    auto framesInNextPatch = [&openNext] {
+      unsigned int frames = 0;
+      yse_patcher_destroy(openNext(frames));
+      return frames;
+    };
+
+    YsePatcher* old = open();
+    YsePHandle* drums = yse_patcher_create_object(old, "~buffer", "drums_1459");
+    REQUIRE(drums != nullptr);
+    yse_phandle_set_list(drums, 0, "sizeinsamps 1000");
+    for (int i = 0; i < 500 && yse_patcher_file_requests_in_flight(old) != 0u; ++i)
+      capilowcov::pump(1);
+    REQUIRE(framesInNextPatch() == 1000u); // open, it shares them
+
+    SUBCASE("a write in flight") {
+      {
+        TestHelpers::PoolBlocker blocker;
+        REQUIRE(blocker.Hold());
+        yse_phandle_set_list(drums, 0, ("write " + path).c_str());
+        REQUIRE(yse_patcher_file_requests_in_flight(old) == 1u);
+        yse_patcher_release_shared_names(old);
+        unsigned int frames = 1;
+        YsePatcher* next = openNext(frames);
+        CHECK(frames == 0u);
+        CHECK(yse_patcher_file_requests_in_flight(old) == 1u);
+        // First: destroying a patcher waits for its jobs on the held pool.
+        blocker.Release();
+        yse_patcher_destroy(next);
+      }
+      for (int i = 0; i < 500 && yse_patcher_file_requests_in_flight(old) != 0u; ++i)
+        capilowcov::pump(1);
+      yse_patcher_destroy(old);
+      YseDspSampleBuffer* written = yse_dsp_sample_buffer_create(1, 0, 0.f);
+      REQUIRE(written != nullptr);
+      REQUIRE(yse_dsp_sample_buffer_read(written, path.c_str(), 0.f, -1.f, -1) == YSE_OK);
+      CHECK(yse_dsp_sample_buffer_get_frames(written) == 1000u);
+      yse_dsp_sample_buffer_destroy(written);
+      std::error_code ec;
+      std::filesystem::remove(path, ec);
+    }
+    SUBCASE("mounted, and nothing renders") {
+      YseSound* sound = yse_sound_create();
+      REQUIRE(sound != nullptr);
+      REQUIRE(yse_sound_load_patcher(sound, old, yse_channel_master(), 0.f) == YSE_OK);
+      yse_sound_play(sound);
+      capilowcov::pump(5);
+      SUBCASE("destroyed") {
+        yse_sound_destroy(sound);
+        REQUIRE(yse_patcher_is_mounted(old) != 0); // the engine still has the graph
+        yse_patcher_destroy(old);
+        CHECK(framesInNextPatch() == 0u);
+      }
+      SUBCASE("released while its sound still plays") {
+        REQUIRE(yse_patcher_is_mounted(old) != 0);
+        yse_patcher_release_shared_names(old);
+        CHECK(framesInNextPatch() == 0u);
+        REQUIRE(yse_patcher_is_mounted(old) != 0);
+        yse_sound_destroy(sound);
+        yse_patcher_destroy(old);
+      }
+      capilowcov::pump(20); // the engine lets the sound and the graph go
+    }
+    SUBCASE("a host handle keeps the name") {
+      YseDspSampleBuffer* held = yse_dsp_sample_buffer_find("drums_1459");
+      REQUIRE(held != nullptr);
+      yse_patcher_release_shared_names(old);
+      CHECK(framesInNextPatch() == 1000u);
+      yse_dsp_sample_buffer_destroy(held);
+      CHECK(framesInNextPatch() == 0u);
+      yse_patcher_destroy(old);
+    }
   }
 
   // ─── a live set_params and who renders the patch (issue #1409) ─────────────

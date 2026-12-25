@@ -207,7 +207,7 @@ void dWave::SetParent(pObject* newParent) {
 // Control thread: the name is a string parameter, so a change of argument
 // rebuilds the object and this runs on one no audio thread has seen.
 PARM_PARSE() {
-  binding.Bind(bufferName);
+  binding.Bind(*this, bufferName);
   channels = ClampChannels(channels);
   interpMode = InterpMode(static_cast<float>(interpMode.load()));
   reader.channels(static_cast<UInt>(channels)); // allocates: control thread
@@ -403,7 +403,7 @@ void dWave2d::SetParent(pObject* newParent) {
 }
 
 PARM_PARSE() {
-  binding.Bind(bufferName);
+  binding.Bind(*this, bufferName);
   channels = ClampChannels(channels);
   rows = RowCount(static_cast<float>(rows.load()));
   reader.channels(static_cast<UInt>(channels)); // allocates: control thread

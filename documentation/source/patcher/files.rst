@@ -172,6 +172,13 @@ waits for a render to deliver it is not in the count, though it still holds
 its slot, and neither is a message that waits in one of those objects for a
 slot.
 
+While the old patch waits like this it still holds its sample buffers, and
+buffers are shared by name, so a patch opened in the meantime with a
+``~buffer`` of the same name would adopt the old samples. Call
+``patcher::ReleaseSharedNames`` / ``yse_patcher_release_shared_names`` on the
+closing patcher first: the pending ``write`` still saves the old samples, and
+the new patch gets a buffer of its own. See :ref:`c-api-closing-a-patch`.
+
 With a resolver installed, ``~buffer`` reads its file argument in the
 background as well, after the host has answered. Its *loaded* outlet bangs
 when the file is in. Without a resolver it reads the file while the patch

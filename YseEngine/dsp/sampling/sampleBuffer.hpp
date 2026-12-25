@@ -23,6 +23,7 @@
 namespace YSE {
   namespace DSP {
 
+    class nameHolder;
     class sampleBufferReader;
     class sampleBufferWriter;
     class sampleView;
@@ -244,7 +245,9 @@ namespace YSE {
 
       // ─── state, from any thread ────────────────────────────────────────────
 
-      /** @brief The registry name, or empty for a private buffer. */
+      /** @brief The name it was acquired by, or empty for a private buffer.
+       *         A buffer keeps it when the registry gives the name to another
+       *         one (``patcher::ReleaseSharedNames``). */
       const std::string& name() const {
         return bufferName;
       }
@@ -527,6 +530,7 @@ namespace YSE {
       friend class sampleBufferReader;
       friend class sampleBufferWriter;
       friend class sampleBufferRegistry;
+      friend class nameHolder;
 
       // One reader's claim on a storage: the reader writes it on the audio
       // thread, collect() reads it on the control thread.
@@ -584,6 +588,13 @@ namespace YSE {
      *  ``.array``, because a sample buffer is an asset that patches and the
      *  host load once and share. All functions lock: control and background
      *  threads only.
+     *
+     *  **When a name is free.** A name stays taken while somebody holds its
+     *  buffer: an open patch, or the host through a share it got here. A
+     *  patcher that lives on after it was closed does not count once it has
+     *  let go of its names (``patcher::ReleaseSharedNames``, issue #1459):
+     *  the next ``acquire`` then makes a new buffer, while the old one keeps
+     *  its samples for whoever still has it and stays reachable by ``id``.
      */
     class API sampleBufferRegistry {
     public:
@@ -605,7 +616,7 @@ namespace YSE {
        *         no longer exists. */
       static std::shared_ptr<sampleBuffer> findById(std::uint64_t id);
 
-      /** @brief How many named buffers exist. */
+      /** @brief How many names are taken. */
       static std::size_t count();
 
       /** @brief ``sampleBuffer::collect`` on every buffer that has old

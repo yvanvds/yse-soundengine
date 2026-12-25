@@ -152,7 +152,7 @@ void dTable::SetParent(pObject* newParent) {
 // Control thread: the name is a string parameter, so a change of argument
 // rebuilds the object and this runs on one no audio thread has seen.
 PARM_PARSE() {
-  binding.Bind(bufferName);
+  binding.Bind(*this, bufferName);
   interp = Clamp(interp.load(), 0, 2);
   extend = Clamp(extend.load(), 0, 3);
   inputmode = Clamp(inputmode.load(), 0, 2);

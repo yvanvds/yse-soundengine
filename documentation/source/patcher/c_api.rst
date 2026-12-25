@@ -114,6 +114,37 @@ choose, destroy the sound, keep the engine running (audio playing and
 ``yse_system_update`` called as usual) until ``yse_patcher_is_mounted``
 answers 0, and then call ``yse_patcher_destroy`` on that thread.
 
+.. _c-api-closing-a-patch:
+
+Closing a patch and opening the next
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+Sample buffers (``~buffer`` and every object that names one), buffer sets
+(``~polybuffer``) and cue lists (``~sflist``, ``~sfplay``) are shared by name
+across all patchers and the host. A patch that is being closed can outlive its
+window: it waits for a ``write`` to land, or for a sound to let go of it. If
+the next patch opens in that time and has a ``~buffer drums`` too, it would
+get the old patch's samples.
+
+``yse_patcher_release_shared_names`` prevents that. Call it on the closing
+patcher as soon as the user closes it, before the next patch is built:
+
+- Its names are free when the call returns. Nothing has to render, and the
+  patcher may still be mounted.
+- The patcher keeps the buffers themselves. It goes on sounding, and requests
+  in flight, such as that ``write``, still use the old samples.
+- A name that something else holds stays taken, with its samples: another
+  patcher that has not released its names, or a handle from
+  ``yse_dsp_sample_buffer_acquire`` and the other acquire and find functions.
+- It cannot be undone. A buffer the closing patcher names later is private to
+  it.
+
+``yse_patcher_destroy`` does the same when a sound still owns the patcher, so
+a host that destroys the patch at once does not need the extra call. The
+contents ``.coll``, ``.dict``, ``.array`` and ``.value`` share are scoped by
+the patcher's name instead; ``yse_patcher_set_name(p, NULL)`` moves a closing
+patcher away from those.
+
 Errors and "no such" answers
 ----------------------------
 
@@ -192,8 +223,10 @@ The header by task
    * - Create, name, destroy
      - ``yse_patcher_create``, ``yse_patcher_init``,
        ``yse_patcher_set_name``, ``yse_patcher_get_name``,
-       ``yse_patcher_is_mounted``, ``yse_patcher_destroy``
-     - :doc:`host_io` (the name as bus scope)
+       ``yse_patcher_is_mounted``, ``yse_patcher_release_shared_names``,
+       ``yse_patcher_destroy``
+     - :doc:`host_io` (the name as bus scope), `Closing a patch and opening
+       the next`_
    * - Build and edit
      - ``yse_patcher_create_object``, ``yse_patcher_delete_object``,
        ``yse_patcher_clear``, ``yse_patcher_connect``,

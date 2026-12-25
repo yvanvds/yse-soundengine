@@ -36,7 +36,7 @@ namespace YSE {
      *  lock, and a message handler may run on the audio thread. So a bang
      *  packs the name into a fixed record and hands it to the patcher's
      *  ``fileScheduler`` as a ``TASK``; the task looks the buffer up with
-     *  ``sampleBufferRegistry::find`` on the background pool and writes the
+     *  ``nameHolder::findBuffer`` on the background pool and writes the
      *  answer into the record, and the outlets fire at the top of a later
      *  block. The task runs after any ``~buffer`` task sent before it in the
      *  same patcher, so ``read`` then ``bang`` reports the new file. The

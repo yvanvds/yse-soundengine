@@ -4,6 +4,7 @@
 #include "pObject.h"
 #include "pHandle.hpp"
 #include "patcherImplementation.h"
+#include "../dsp/sampling/nameHolder.hpp"
 #include "../headers/enums.hpp"
 #include "../implementations/logImplementation.h"
 
@@ -38,6 +39,10 @@ YSE::PATCHER::fileScheduler* pObject::FileIO() const {
 void pObject::EnableFileIO() {
   if (parent == nullptr) return;
   static_cast<patcherImplementation*>(parent)->EnsureFileIO();
+}
+
+YSE::DSP::nameHolder& pObject::SharedNames() const {
+  return sharedNames != nullptr ? *sharedNames : DSP::nameHolder::host();
 }
 
 // Default: a completion nobody asked for is dropped. Only objects that request

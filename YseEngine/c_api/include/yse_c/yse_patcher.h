@@ -102,6 +102,34 @@ YSE_C_API YseStatus yse_patcher_init(YsePatcher* p, int main_outputs);
    non-audio thread. */
 YSE_C_API int yse_patcher_is_mounted(const YsePatcher* p);
 
+/** Give up the process-wide names of this patcher's objects, for a patcher
+   that is being closed but cannot be destroyed yet (issue #1459).
+
+   Sample buffers (`~buffer` and every object that names one), buffer sets
+   (`~polybuffer`) and cue lists (`~sflist`, `~sfplay`) are shared by name
+   across every patcher and the host. While a closing patcher waits for its
+   file requests, or for a sound to let go of it, a new patch with a
+   `~buffer drums` would adopt its samples. After this call it gets a new,
+   empty `drums`.
+
+   The patcher keeps what it has: it goes on sounding, and a file request
+   still waiting or running uses the old buffers. A name that something else
+   also holds stays taken, with its samples: another patcher that has not
+   called this, or a handle the host got from
+   yse_dsp_sample_buffer_acquire, yse_dsp_sample_set_acquire,
+   yse_dsp_file_stream_cues_acquire or their find functions. The names are free
+   when the call returns; nothing has to render.
+
+   There is no way back: a buffer the patcher names afterwards is the one it
+   knew by that name at the call, or one of its own. The names `.coll`,
+   `.dict`, `.array` and `.value` share follow the patcher's name instead:
+   yse_patcher_set_name(p, NULL) frees those.
+
+   yse_patcher_destroy does this itself when a sound still holds the graph.
+   Nothing on NULL, before yse_patcher_init, or when called again. Control
+   thread only. */
+YSE_C_API void yse_patcher_release_shared_names(YsePatcher* p);
+
 /* ─── naming ──────────────────────────────────────────────────────── */
 
 /** Name the patcher (issue #896). The name scopes every bus slot and shared
@@ -371,9 +399,11 @@ YSE_C_API YseStatus yse_patcher_resolve_reply(unsigned int request_id, const cha
    yse_patcher_destroy fails every request still waiting. To let a request
    the user just triggered (a `write` before the patch closes) land, keep
    the resolver installed and the host thread answering until this reads 0,
-   then destroy the patcher. A request waiting for an answer counts until it
-   is answered, or until its timeout is checked, which happens only while
-   the patcher renders: bound the wait. Any non-audio thread.
+   then destroy the patcher. When the next patch opens before that, call
+   yse_patcher_release_shared_names first (issue #1459). A request waiting
+   for an answer counts until it is answered, or until its timeout is
+   checked, which happens only while the patcher renders: bound the wait.
+   Any non-audio thread.
 
    A finished request keeps its place among the patcher's four until a
    render delivers it (issue #1374), so this is not the room the next

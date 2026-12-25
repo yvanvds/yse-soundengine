@@ -1,5 +1,6 @@
 #include "dSflist.h"
 #include "sfCues.h"
+#include "../../dsp/sampling/nameHolder.hpp"
 #include <cstring>
 #include <type_traits>
 
@@ -29,6 +30,7 @@ struct dSflist::listTask {
   float start = 0.f;
   float end = 0.f;
   float speed = 1.f;
+  const DSP::nameHolder* names = nullptr; // the patcher's, which outlives its tasks
   std::int32_t count = 0;
   std::int32_t cues[CLEAR_CAPACITY] = {};
   char table[fileScheduler::PATH_CAPACITY] = {}; // the table's name
@@ -73,7 +75,7 @@ PARM_CLEAR() {
 
 // Control thread, on an object no other thread has seen yet.
 PARM_PARSE() {
-  table = fileStreamCues::acquire(tableName);
+  table = SharedNames().acquireCues(tableName);
 }
 
 void dSflist::SetParent(pObject* newParent) {
@@ -101,6 +103,7 @@ bool dSflist::Submit(listTask& task, const std::string& text) {
     return false;
   }
   std::memcpy(task.table, tableName.c_str(), tableLength + 1);
+  task.names = &SharedNames();
   FILE_LOSS why = FILE_LOSS::REFUSED;
   switch (backlog->Submit(*io, task,
                           [&](listTask& t, FILE_POLICY policy) { return Offer(*io, t, policy); })) {
@@ -220,7 +223,7 @@ bool dSflist::RunPathTask(char* args, std::size_t argBytes, const char* path) {
   task.name[sizeof(task.name) - 1] = '\0';
 
   // By name: the object may have been deleted since, and its table with it.
-  std::shared_ptr<fileStreamCues> found = fileStreamCues::find(task.table);
+  std::shared_ptr<fileStreamCues> found = task.names->findCues(task.table);
   if (found == nullptr) return false;
   const std::string file = path != nullptr ? std::string(path) : std::string(task.name);
 

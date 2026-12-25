@@ -97,7 +97,7 @@ void dPeek::SetParent(pObject* newParent) {
 // Control thread: the name is a string parameter, so a change of argument
 // rebuilds the object and this runs on one no other thread has seen.
 PARM_PARSE() {
-  binding.Bind(bufferName);
+  binding.Bind(*this, bufferName);
   SetChannel(channel.load(std::memory_order_relaxed));
 }
 

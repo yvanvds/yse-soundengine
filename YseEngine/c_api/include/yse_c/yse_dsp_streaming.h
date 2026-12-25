@@ -111,7 +111,8 @@ typedef struct YseSfzInstrument YseSfzInstrument;
 /** Owned — release with yse_dsp_file_stream_cues_destroy. ONE SHARE of an
    engine cue table, not the table: a table lives while any handle or player
    holds it, and while one does, every acquire of its name gives the same
-   table. */
+   table. A patcher that gave its names up does not count
+   (yse_patcher_release_shared_names). */
 typedef struct YseDspFileStreamCues YseDspFileStreamCues;
 #endif
 

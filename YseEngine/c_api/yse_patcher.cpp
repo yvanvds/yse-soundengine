@@ -655,6 +655,11 @@ YSE_C_API int yse_patcher_is_mounted(const YsePatcher* p) {
   return reinterpret_cast<const YsePatcherImpl*>(p)->cpp.IsMounted() ? 1 : 0;
 }
 
+YSE_C_API void yse_patcher_release_shared_names(YsePatcher* p) {
+  if (!p) return;
+  yse_c::guard_void("yse_patcher_release_shared_names", [&] { to_cpp(p)->ReleaseSharedNames(); });
+}
+
 YSE_C_API unsigned int yse_patcher_file_requests_in_flight(const YsePatcher* p) {
   if (!p) return 0;
   return reinterpret_cast<const YsePatcherImpl*>(p)->cpp.FileRequestsInFlight();

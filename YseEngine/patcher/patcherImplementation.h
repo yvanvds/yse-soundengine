@@ -3,6 +3,7 @@
 #include "pObject.h"
 #include "pHandle.hpp"
 #include "../dsp/buffer.hpp"
+#include "../dsp/sampling/nameHolder.hpp"
 #include "patcher.hpp"
 #include "graphState.h"
 #include "time/messageScheduler.h"
@@ -69,6 +70,15 @@ namespace YSE {
       static constexpr std::size_t MAX_SLOT_NAME_LENGTH = 63;
       static constexpr std::size_t MAX_SCOPED_ADDRESS_LENGTH =
           SCOPED_ADDRESS_PREFIX_OVERHEAD + MAX_PATCHER_NAME_LENGTH + MAX_SLOT_NAME_LENGTH;
+
+      // Give up the process-wide names this patcher's objects hold: sample
+      // buffers, buffer sets and cue lists (issue #1459). The objects keep
+      // what they hold and their tasks still find it by name; everybody else
+      // finds a name only this patcher held free. For good, and at once: no
+      // render is needed. Never the audio thread: it locks and allocates.
+      void ReleaseSharedNames() {
+        sharedNames_.letGo();
+      }
 
       // The one place a name-scoped object's address is spelled (issue #893).
       // Every bus / shared-store address an object inside this patcher uses is
@@ -798,7 +808,7 @@ namespace YSE {
       // patcher's channel count; every other type comes from the registry.
       // Shared by CreateObjectUnlocked and ReplaceObjectUnlocked, so a live
       // re-parse of a ~dac keeps that count (issue #1043). Caller holds mtx.
-      pObject* NewObjectUnlocked(const std::string& type) const;
+      pObject* NewObjectUnlocked(const std::string& type);
       // CR_OK when the cord is drawn, else the reason it was refused (also
       // logged).
       YSE::CONNECT_RESULT ConnectUnlocked(pHandle* from, int outlet, pHandle* to, int inlet);
@@ -1279,6 +1289,9 @@ namespace YSE {
       // SetName("") can hand it back (issue #896); declared before patcherName,
       // which is initialised from it.
       const std::string autoName_;
+      // Who holds the process-wide names every object here uses (issue #1459).
+      // Outlives the objects and the file tasks: the destructor frees both.
+      DSP::nameHolder sharedNames_;
       // Bus-prefix for inner gSend/gReceive routing (issue #122). Defaulted
       // to autoName_ in the ctor; mutated by SetName().
       std::string patcherName;

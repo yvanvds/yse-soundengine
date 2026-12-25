@@ -11,6 +11,7 @@
 #include "../io/fileScheduler.h"
 #include "../pListArgs.h"
 #include "../pSelector.h"
+#include "../../dsp/sampling/nameHolder.hpp"
 #include "../../dsp/sampling/sampleBuffer.hpp"
 
 using namespace YSE::PATCHER;
@@ -125,6 +126,7 @@ struct oscillatorBankObject::copyTask {
   COPY_OP op = COPY_OP::COPY;
   std::uint32_t points = 0; // how many samples the table is made of
   std::uint32_t offset = 0;
+  const DSP::nameHolder* names = nullptr; // the patcher's, which outlives its tasks
   char name[fileScheduler::PATH_CAPACITY] = {};
 };
 
@@ -270,6 +272,7 @@ bool oscillatorBankObject::Submit(copyTask& task, const char* text, std::size_t 
   fileScheduler* io = FileIO();
   if (io == nullptr) return false;
   task.box = box->id;
+  task.names = &SharedNames();
   const FILE_REQUEST outcome =
       io->OfferTask(this, 0, &oscillatorBankObject::RunTask, &task, sizeof(task));
   // RELEASE is asked again next block while its flag is down: a full table
@@ -337,7 +340,7 @@ bool oscillatorBankObject::RunTask(char* args, std::size_t argBytes) {
 
   // A name no buffer has changes nothing.
   task.name[sizeof(task.name) - 1] = '\0';
-  const std::shared_ptr<DSP::sampleBuffer> source = DSP::sampleBufferRegistry::find(task.name);
+  const std::shared_ptr<DSP::sampleBuffer> source = task.names->findBuffer(task.name);
   if (source == nullptr) return false;
 
   std::unique_ptr<stagedTable> next = std::make_unique<stagedTable>();

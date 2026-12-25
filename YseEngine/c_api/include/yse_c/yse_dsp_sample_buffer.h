@@ -30,7 +30,9 @@
     patch. So a player, reader or writer that outlives every buffer handle
     keeps the buffer and goes on reading it; destroying a handle never frees
     samples anything still reads. A name is free again once the last share of
-    its buffer is gone.
+    its buffer is gone, or once only patchers that gave their names up still
+    hold it (yse_patcher_release_shared_names). Such a buffer lives on
+    without its name: _find_by_id still finds it, _acquire makes a new one.
 
   Threads. Every call that changes a buffer, reads or writes a file, takes
   its info, copies samples in or out, computes peaks or collects (marked
@@ -176,7 +178,7 @@ YSE_C_API void yse_dsp_sample_buffer_destroy(YseDspSampleBuffer* buffer);
 /** 1 when both handles hold the same buffer. */
 YSE_C_API int yse_dsp_sample_buffer_same(YseDspSampleBuffer* a, YseDspSampleBuffer* b);
 
-/** How many named buffers exist. Control thread. */
+/** How many buffer names are taken. Control thread. */
 YSE_C_API size_t yse_dsp_sample_buffer_registry_count(void);
 /** yse_dsp_sample_buffer_collect on every buffer with old storage waiting.
    yse_system_update() already does this; call it when the engine runs
@@ -185,7 +187,9 @@ YSE_C_API void yse_dsp_sample_buffer_registry_collect(void);
 
 /* ─── state ──────────────────────────────────────────────────────────────── */
 
-/** The registry name; empty for a private buffer. Any thread. */
+/** The name the buffer was made with, also after it lost it
+   (yse_patcher_release_shared_names); empty for a private buffer. Any
+   thread. */
 YSE_C_API size_t yse_dsp_sample_buffer_get_name(YseDspSampleBuffer* buffer, char* out,
                                                 size_t capacity);
 /** A number no other buffer in the process has, from 1. Any thread. */

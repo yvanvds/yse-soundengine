@@ -8,6 +8,7 @@
 */
 
 #include "fileStreamPlayer.hpp"
+#include "nameHolder.hpp"
 #include "../../internalHeaders.h"
 #include "../../internal/customFileReader.h"
 #include "../../io.hpp"
@@ -24,7 +25,7 @@ namespace {
 
   struct cueRegistry {
     std::mutex mutex;
-    std::unordered_map<std::string, std::weak_ptr<fileStreamCues>> names;
+    detail::nameTable<fileStreamCues> names;
   };
 
   cueRegistry& Tables() {
@@ -80,32 +81,54 @@ fileStreamCues::~fileStreamCues() {
   if (tableName.empty()) return;
   cueRegistry& reg = Tables();
   const std::lock_guard<std::mutex> lock(reg.mutex);
-  auto it = reg.names.find(tableName);
-  // Only our own, expired entry: acquire() may already have given the name to
-  // a new table while this one was on its way out.
-  if (it != reg.names.end() && it->second.expired()) reg.names.erase(it);
+  reg.names.forget(tableName);
 }
 
+// The host's holder: what it hands out is a claim, so a name stays taken as
+// long as the host holds the table (issue #1459).
 std::shared_ptr<fileStreamCues> fileStreamCues::acquire(const std::string& name) {
-  // Not make_shared: the constructor is private.
-  if (name.empty()) return std::shared_ptr<fileStreamCues>(new fileStreamCues(std::string()));
-  cueRegistry& reg = Tables();
-  const std::lock_guard<std::mutex> lock(reg.mutex);
-  auto it = reg.names.find(name);
-  if (it != reg.names.end()) {
-    if (std::shared_ptr<fileStreamCues> existing = it->second.lock()) return existing;
-  }
-  std::shared_ptr<fileStreamCues> made(new fileStreamCues(name));
-  reg.names[name] = made;
-  return made;
+  return nameHolder::host().acquireCues(name);
 }
 
 std::shared_ptr<fileStreamCues> fileStreamCues::find(const std::string& name) {
   if (name.empty()) return nullptr;
   cueRegistry& reg = Tables();
   const std::lock_guard<std::mutex> lock(reg.mutex);
-  auto it = reg.names.find(name);
-  return it == reg.names.end() ? nullptr : it->second.lock();
+  return reg.names.claim(nameHolder::host().id(), name);
+}
+
+// ─── nameHolder: the cue lists (issue #1459) ──────────────────────────────────
+
+std::shared_ptr<fileStreamCues> nameHolder::acquireCues(const std::string& name) {
+  // Not make_shared: the constructor is private.
+  if (name.empty()) return std::shared_ptr<fileStreamCues>(new fileStreamCues(std::string()));
+  cueRegistry& reg = Tables();
+  // Declared before the lock, so whatever is dropped is dropped after it.
+  std::shared_ptr<fileStreamCues> made;
+  std::shared_ptr<fileStreamCues> lost;
+  const std::lock_guard<std::mutex> lock(reg.mutex);
+  std::shared_ptr<fileStreamCues> existing =
+      cueView != nullptr ? reg.names.seen(cueView, name) : reg.names.claim(holderId, name);
+  if (existing != nullptr) return existing;
+  made.reset(new fileStreamCues(name));
+  if (cueView == nullptr) return reg.names.add(holderId, name, made, lost);
+  (*cueView)[name] = made;
+  return made;
+}
+
+std::shared_ptr<fileStreamCues> nameHolder::findCues(const std::string& name) const {
+  if (name.empty()) return nullptr;
+  cueRegistry& reg = Tables();
+  const std::lock_guard<std::mutex> lock(reg.mutex);
+  return cueView != nullptr ? reg.names.seen(cueView, name) : reg.names.find(name);
+}
+
+void nameHolder::LetGoCues() {
+  std::vector<std::shared_ptr<fileStreamCues>> lost;
+  cueRegistry& reg = Tables();
+  const std::lock_guard<std::mutex> lock(reg.mutex);
+  if (cueView == nullptr) cueView = reg.names.look();
+  reg.names.drop(holderId, lost);
 }
 
 void fileStreamCues::Changed() {

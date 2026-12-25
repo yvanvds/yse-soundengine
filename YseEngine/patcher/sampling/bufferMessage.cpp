@@ -1,4 +1,5 @@
 #include "bufferMessage.h"
+#include "../../dsp/sampling/nameHolder.hpp"
 #include "../pListArgs.h"
 #include "../pSelector.h"
 #include <cstring>
@@ -231,7 +232,9 @@ namespace YSE {
         ok = buf.crop(task.n, task.m);
         break;
       case BUFFER_OP::DUPLICATE: {
-        std::shared_ptr<DSP::sampleBuffer> source = DSP::sampleBufferRegistry::find(task.text);
+        const DSP::nameHolder& names =
+            task.names != nullptr ? *task.names : DSP::nameHolder::host();
+        const std::shared_ptr<DSP::sampleBuffer> source = names.findBuffer(task.text);
         ok = source != nullptr;
         if (ok) buf.copyFrom(*source);
         break;

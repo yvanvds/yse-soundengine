@@ -37,6 +37,9 @@ namespace YSE {
         bufferBindingCore(bufferBindingCore&&) = delete;
         bufferBindingCore& operator=(bufferBindingCore&&) = delete;
 
+        // The buffer `owner` calls `name`; null for an empty name.
+        static std::shared_ptr<DSP::sampleBuffer> Named(const pObject& owner,
+                                                        const std::string& name);
         void* Current() const;
         bool Request(pObject& owner, const char* name, std::size_t length);
         bool RequestSet(pObject& owner, const std::string& message, bool& isSet);
@@ -90,7 +93,7 @@ namespace YSE {
      *  @code
      *    // header:   bufferBinding<DSP::sampleBufferReader> binding;
      *    void dX::SetParent(pObject* p) { pObject::SetParent(p); EnableFileIO(); }
-     *    PARM_PARSE() { binding.Bind(bufferName); }        // control thread
+     *    PARM_PARSE() { binding.Bind(*this, bufferName); } // control thread
      *    MESSAGES()   { if (binding.HandleSet(*this, message)) return; ... }
      *    CALC() {
      *      binding.Take(*this);                            // top of the block
@@ -130,11 +133,11 @@ namespace YSE {
        *         (allocates and locks). */
       bufferBinding() : core(Ops(), new Binding()) {} // NOLINT(cppcoreguidelines-owning-memory)
 
-      /** @brief Bind the current binding to buffer @p name now (empty
-       *         unbinds). Control thread, while no other thread uses the
-       *         object: ``PARM_PARSE``. */
-      void Bind(const std::string& name) {
-        Current().bind(name.empty() ? nullptr : DSP::sampleBufferRegistry::acquire(name));
+      /** @brief Bind the current binding to the buffer @p owner calls
+       *         @p name now (empty unbinds). Control thread, while no other
+       *         thread uses the object: ``PARM_PARSE``. */
+      void Bind(const pObject& owner, const std::string& name) {
+        Current().bind(detail::bufferBindingCore::Named(owner, name));
       }
 
       /** @brief Ask for buffer @p name (@p length characters, empty

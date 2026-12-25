@@ -8,6 +8,7 @@
 */
 
 #include "sampleBuffer.hpp"
+#include "nameHolder.hpp"
 #include "../../headers/constants.hpp"
 #include "../interpolate4.hpp"
 #include "../../internal/customFileReader.h"
@@ -112,7 +113,7 @@ namespace {
   // holding this one (the destructor takes it).
   struct registryState {
     std::mutex mutex;
-    std::unordered_map<std::string, std::weak_ptr<sampleBuffer>> names;
+    detail::nameTable<sampleBuffer> names;
     std::unordered_map<std::uint64_t, std::weak_ptr<sampleBuffer>> all;
     std::vector<std::uint64_t> pending; // buffers with retired storage waiting
     std::uint64_t nextId = 1;
@@ -297,12 +298,7 @@ sampleBuffer::~sampleBuffer() {
   registryState& reg = Registry();
   const std::lock_guard<std::mutex> lock(reg.mutex);
   reg.all.erase(bufferId);
-  if (!bufferName.empty()) {
-    auto it = reg.names.find(bufferName);
-    // Only our own, expired entry: acquire() may already have given the name
-    // to a new buffer while this one was on its way out.
-    if (it != reg.names.end() && it->second.expired()) reg.names.erase(it);
-  }
+  if (!bufferName.empty()) reg.names.forget(bufferName);
   auto p = std::find(reg.pending.begin(), reg.pending.end(), bufferId);
   if (p != reg.pending.end()) reg.pending.erase(p);
 }
@@ -743,47 +739,32 @@ UInt sampleBuffer::peaksMs(UInt channel, Flt startMs, Flt lengthMs, UInt buckets
 
 // ─── sampleBufferRegistry ─────────────────────────────────────────────────────
 
+// The host's holder: what it hands out is a claim, so a name stays taken as
+// long as the host holds the buffer (issue #1459).
 std::shared_ptr<sampleBuffer> sampleBufferRegistry::acquire(const std::string& name,
                                                             bool* created) {
-  if (created != nullptr) *created = false;
-  registryState& reg = Registry();
-  std::shared_ptr<sampleBuffer> made;
-  {
-    const std::lock_guard<std::mutex> lock(reg.mutex);
-    auto it = reg.names.find(name);
-    if (it != reg.names.end()) {
-      if (std::shared_ptr<sampleBuffer> existing = it->second.lock()) return existing;
-    }
-    made.reset(new sampleBuffer(name, reg.nextId++, 1, 0, 0.f));
-    reg.names[name] = made;
-    reg.all[made->bufferId] = made;
-  }
-  if (created != nullptr) *created = true;
-  return made;
+  return nameHolder::host().acquireBuffer(name, created);
 }
 
 std::shared_ptr<sampleBuffer> sampleBufferRegistry::find(const std::string& name) {
   registryState& reg = Registry();
   const std::lock_guard<std::mutex> lock(reg.mutex);
-  auto it = reg.names.find(name);
-  return it == reg.names.end() ? nullptr : it->second.lock();
+  return reg.names.claim(nameHolder::host().id(), name);
 }
 
 std::shared_ptr<sampleBuffer> sampleBufferRegistry::findById(std::uint64_t id) {
+  // Outside the lock: it may be the last share by the time this returns.
+  const std::shared_ptr<sampleBuffer> found = nameHolder::bufferById(id);
+  if (found == nullptr || found->name().empty()) return found;
   registryState& reg = Registry();
   const std::lock_guard<std::mutex> lock(reg.mutex);
-  auto it = reg.all.find(id);
-  return it == reg.all.end() ? nullptr : it->second.lock();
+  return reg.names.claimIfNamed(nameHolder::host().id(), found->name(), found);
 }
 
 std::size_t sampleBufferRegistry::count() {
   registryState& reg = Registry();
   const std::lock_guard<std::mutex> lock(reg.mutex);
-  std::size_t live = 0;
-  for (const auto& entry : reg.names) {
-    if (!entry.second.expired()) live++;
-  }
-  return live;
+  return reg.names.count();
 }
 
 void sampleBufferRegistry::collect() {
@@ -795,12 +776,79 @@ void sampleBufferRegistry::collect() {
     ids.swap(reg.pending);
   }
   for (std::uint64_t id : ids) {
-    std::shared_ptr<sampleBuffer> buffer = findById(id);
+    std::shared_ptr<sampleBuffer> buffer = nameHolder::bufferById(id);
     if (buffer == nullptr) continue;
     buffer->collect();
     // Still held by a reader: try again on the next call.
     if (buffer->retiredCount() > 0) MarkPending(id);
   }
+}
+
+// ─── nameHolder: the buffers (issue #1459) ────────────────────────────────────
+
+std::shared_ptr<sampleBuffer> nameHolder::acquireBuffer(const std::string& name, bool* created) {
+  if (created != nullptr) *created = false;
+  registryState& reg = Registry();
+  // Declared before the lock, so whatever is dropped is dropped after it.
+  std::shared_ptr<sampleBuffer> made;
+  std::shared_ptr<sampleBuffer> lost;
+  std::shared_ptr<sampleBuffer> claimed;
+  {
+    const std::lock_guard<std::mutex> lock(reg.mutex);
+    if (bufferView != nullptr) {
+      claimed = reg.names.seen(bufferView, name);
+      if (claimed != nullptr) return claimed;
+    } else {
+      claimed = reg.names.claim(holderId, name);
+      if (claimed != nullptr) return claimed;
+    }
+    // Not make_shared: the constructor is private.
+    made.reset(new sampleBuffer(name, reg.nextId++, 1, 0, 0.f));
+    reg.all[made->bufferId] = made;
+    if (bufferView != nullptr) {
+      (*bufferView)[name] = made;
+      claimed = made;
+    } else {
+      claimed = reg.names.add(holderId, name, made, lost);
+    }
+  }
+  if (created != nullptr) *created = true;
+  return claimed;
+}
+
+std::shared_ptr<sampleBuffer> nameHolder::findBuffer(const std::string& name) const {
+  registryState& reg = Registry();
+  const std::lock_guard<std::mutex> lock(reg.mutex);
+  return bufferView != nullptr ? reg.names.seen(bufferView, name) : reg.names.find(name);
+}
+
+std::shared_ptr<sampleBuffer> nameHolder::bufferById(std::uint64_t id) {
+  registryState& reg = Registry();
+  const std::lock_guard<std::mutex> lock(reg.mutex);
+  auto it = reg.all.find(id);
+  return it == reg.all.end() ? nullptr : it->second.lock();
+}
+
+void nameHolder::CloseBuffers() {
+  registryState& reg = Registry();
+  const std::lock_guard<std::mutex> lock(reg.mutex);
+  if (bufferView == nullptr) bufferView = reg.names.look();
+}
+
+void nameHolder::Follow(const nameHolder& other) {
+  {
+    registryState& reg = Registry();
+    const std::lock_guard<std::mutex> lock(reg.mutex);
+    if (bufferView == nullptr) bufferView = other.bufferView;
+  }
+  DropBuffers();
+}
+
+void nameHolder::DropBuffers() {
+  std::vector<std::shared_ptr<sampleBuffer>> lost;
+  registryState& reg = Registry();
+  const std::lock_guard<std::mutex> lock(reg.mutex);
+  reg.names.drop(holderId, lost);
 }
 
 // ─── sampleView / sampleBufferReader ──────────────────────────────────────────

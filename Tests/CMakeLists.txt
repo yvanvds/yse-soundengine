@@ -412,6 +412,7 @@ set(YSE_TEST_SOURCES
   patcher/test_patcher_signal_loops.cpp
   patcher/test_patcher_tapin_tapout.cpp
   patcher/test_patcher_buffer.cpp
+  patcher/test_patcher_shared_names.cpp
   patcher/test_patcher_info.cpp
   patcher/test_patcher_stretch.cpp
   patcher/test_patcher_sfinfo.cpp
@@ -1725,6 +1726,7 @@ set_source_files_properties(
   patcher/test_patcher_signal_loops.cpp
   patcher/test_patcher_tapin_tapout.cpp
   patcher/test_patcher_buffer.cpp
+  patcher/test_patcher_shared_names.cpp
   patcher/test_patcher_info.cpp
   patcher/test_patcher_stretch.cpp
   patcher/test_patcher_sfinfo.cpp

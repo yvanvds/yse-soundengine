@@ -163,6 +163,7 @@ set(YSE_SRCS
   dsp/ramp.cpp
   dsp/rawFilters.cpp
   dsp/sample_functions.cpp
+  dsp/sampling/nameHolder.cpp
   dsp/sampling/sampleBuffer.cpp
   dsp/sampling/sampleBufferSet.cpp
   dsp/sampling/fileStreamPlayer.cpp

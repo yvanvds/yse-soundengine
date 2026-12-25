@@ -1,4 +1,5 @@
 #include "dCycle.h"
+#include "../../dsp/sampling/nameHolder.hpp"
 #include "../io/fileScheduler.h"
 #include "../pSelector.h"
 #include <cstdint>
@@ -129,6 +130,7 @@ struct dCycle::rebindTask {
   std::uint8_t setSize = 0;
   std::int32_t offset = 0;
   std::int32_t size = 0;
+  DSP::nameHolder* names = nullptr; // the patcher's, which outlives its tasks
   char name[fileScheduler::PATH_CAPACITY] = {}; // empty: the built-in cosine
 };
 
@@ -204,7 +206,7 @@ void dCycle::SetParent(pObject* newParent) {
 PARM_PARSE() {
   const bool active = !bufferName.empty();
   box->current->active = active;
-  box->current->reader.bind(active ? DSP::sampleBufferRegistry::acquire(bufferName) : nullptr);
+  box->current->reader.bind(active ? SharedNames().acquireBuffer(bufferName) : nullptr);
   usesBuffer.store(active, std::memory_order_release);
 }
 
@@ -236,6 +238,7 @@ bool dCycle::Submit(rebindTask& task, const char* text, std::size_t textLength) 
   fileScheduler* io = FileIO();
   if (io == nullptr) return false;
   task.box = box->id;
+  task.names = &SharedNames();
   const FILE_REQUEST outcome = io->OfferTask(this, 0, &dCycle::RunTask, &task, sizeof(task));
   // RELEASE is asked again next block while its flag is down: a full table
   // loses nothing (issue #1377).
@@ -324,7 +327,7 @@ bool dCycle::RunTask(char* args, std::size_t argBytes) {
 
   std::unique_ptr<table> next = std::make_unique<table>();
   next->active = task.name[0] != '\0';
-  if (next->active) next->reader.bind(DSP::sampleBufferRegistry::acquire(task.name));
+  if (next->active) next->reader.bind(task.names->acquireBuffer(task.name));
   next->setOffset = task.setOffset != 0;
   next->offset = task.offset;
   next->setSize = task.setSize != 0;
