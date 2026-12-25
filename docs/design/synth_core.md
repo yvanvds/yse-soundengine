@@ -435,6 +435,11 @@ the new note. A NOTE_OFF, a pedal or ALL_NOTES_OFF during the fade reaches the
 waiting note; the old one only fades (#1488). A position or per-note pressure
 for the waiting note is kept until it starts (#1500).
 
+A stolen note that has not had its first block, such as one from the same
+block, has nothing to fade. The new note takes its place at once and starts
+without the delay (#1501). The old one counts for nothing: it advances no round
+robin and chokes no group.
+
 Consequence, stated plainly: a *stolen* note begins up to `STEAL_FADE`
 (≈ 5 ms) later than a note that lands on a free voice. This latency
 applies only under polyphony exhaustion and is inaudible in practice; it

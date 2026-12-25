@@ -1590,6 +1590,183 @@ TEST_SUITE("synth") {
           doctest::Approx(expected).epsilon(0.02));
   }
 
+  // ─── a note that is stolen before it sounds leaves nothing (#1501) ────────
+
+  TEST_CASE("synth keyboard: a note that steals one from its own block takes its place at once") {
+    // Each voice renders the level of its note, negative with its key up.
+    levelVoice proto;
+    int voices = 1;
+    std::vector<messageObject> both, alone; // with the stolen note, and without
+    SUBCASE("the voice was free") {
+      both = {noteOnMsg(1, 60, 1.f), noteOnMsg(1, 72, 1.f)};
+      alone = {noteOnMsg(1, 72, 1.f)};
+    }
+    SUBCASE("let go before it is stolen, and after") {
+      both = {noteOnMsg(1, 60, 1.f), noteOffMsg(1, 60), noteOnMsg(1, 72, 1.f), noteOffMsg(1, 60)};
+      alone = {noteOnMsg(1, 72, 1.f)};
+    }
+    SUBCASE("a pedal held the stolen note") {
+      both = {sustainMsg(1, true), noteOnMsg(1, 60, 1.f), noteOffMsg(1, 60), noteOnMsg(1, 72, 1.f),
+              sustainMsg(1, false)};
+      alone = {noteOnMsg(1, 72, 1.f)};
+    }
+    SUBCASE("a position for each") {
+      both = {noteOnMsg(1, 60, 1.f), positionMsg(1, 60, YSE::Pos(-2.f, 0.f, 0.f)),
+              noteOnMsg(1, 72, 1.f), positionMsg(1, 72, YSE::Pos(3.f, 0.f, 1.f))};
+      alone = {noteOnMsg(1, 72, 1.f), positionMsg(1, 72, YSE::Pos(3.f, 0.f, 1.f))};
+    }
+    SUBCASE("a position for the stolen note only") {
+      both = {noteOnMsg(1, 60, 1.f), positionMsg(1, 60, YSE::Pos(-2.f, 0.f, 0.f)),
+              noteOnMsg(1, 72, 1.f)};
+      alone = {noteOnMsg(1, 72, 1.f)};
+    }
+    SUBCASE("a run of notes: the last one stays") {
+      both = {noteOnMsg(1, 60, 1.f), noteOnMsg(1, 62, 1.f), noteOnMsg(1, 64, 1.f),
+              noteOnMsg(1, 72, 1.f)};
+      alone = {noteOnMsg(1, 72, 1.f)};
+    }
+    SUBCASE("a chord with one note too many loses its first") {
+      voices = 2;
+      both = {noteOnMsg(1, 60, 1.f), noteOnMsg(1, 64, 1.f), noteOnMsg(1, 72, 1.f)};
+      alone = {noteOnMsg(1, 72, 1.f), noteOnMsg(1, 64, 1.f)};
+    }
+
+    implementationObject stolen(nullptr), plain(nullptr);
+    for (implementationObject* impl : {&stolen, &plain}) {
+      impl->addVoiceGroup(&proto, voices, 0, 0, 127);
+      impl->setup();
+      render(*impl, 1);
+    }
+    for (const messageObject& m : both)
+      stolen.sendMessage(m);
+    for (const messageObject& m : alone)
+      plain.sendMessage(m);
+    for (int b = 0; b < 20; ++b) {
+      CAPTURE(b);
+      render(stolen, 1);
+      render(plain, 1);
+      YSE::DSP::buffer& is = stolen.getOutputSource().samples[0];
+      YSE::DSP::buffer& wanted = plain.getOutputSource().samples[0];
+      REQUIRE(wanted.getPtr()[wanted.getLength() - 1] != 0.f);
+      float apart = 0.f;
+      for (UInt i = 0; i < is.getLength(); ++i)
+        apart = std::max(apart, std::fabs(is.getPtr()[i] - wanted.getPtr()[i]));
+      CHECK(apart == 0.f);
+    }
+  }
+
+  TEST_CASE(
+      "synth keyboard: a sampler note stolen before its first block is not heard as the next one") {
+    // Keys play 0.5, or 0.25 after key switch 25. The pedal's noise has two takes,
+    // 0.125 and 0.0625, each longer than the test.
+    auto inst = std::make_shared<YSE::SYNTH::samplerInstrument>();
+    for (float value : {0.5f, 0.25f, 0.125f, 0.0625f}) {
+      const int index = static_cast<int>(inst->samples.size());
+      YSE::DSP::sfzRegion& r = addRegion(*inst, 2000000, [value](long) { return value; });
+      r.pitchKeytrack = 0.f;
+      if (index < 2) {
+        r.lokey = 48;
+        r.swLast = 24 + index;
+      } else {
+        r.lokey = r.hikey = -1;
+        r.ccTriggers.push_back({64, 64, 127});
+        r.seqLength = 2;
+        r.seqPosition = index - 1;
+      }
+    }
+    inst->model.initialKeys.last[0] = 24;
+    YSE::SYNTH::samplerVoice proto;
+    proto.setInstrument(inst);
+
+    // The blocks of a steal fade; the new note starts in the next.
+    const int blockLen = static_cast<int>(YSE::STANDARD_BUFFERSIZE);
+    const int fade = (static_cast<int>(YSE::SAMPLERATE * 0.005f) + blockLen - 1) / blockLen;
+    // The level at the end of each block.
+    auto listen = [&](const std::vector<messageObject>& events, bool afterFade,
+                      const std::vector<messageObject>& later = {}) {
+      implementationObject impl(nullptr);
+      impl.addVoiceGroup(&proto, 1, 0, 0, 127);
+      impl.setup();
+      render(impl, 1);
+      if (afterFade) {
+        // The note that is stolen waited for a fade itself. That is over now, and
+        // its first block is the next one.
+        impl.sendMessage(noteOnMsg(1, 50, 1.f));
+        render(impl, 4);
+        impl.sendMessage(noteOnMsg(1, 60, 1.f));
+        render(impl, fade);
+      }
+      std::vector<float> heard;
+      for (const std::vector<messageObject>& part : {events, later}) {
+        for (const messageObject& m : part)
+          impl.sendMessage(m);
+        for (int b = 0; b < 20; ++b) {
+          render(impl, 1);
+          YSE::DSP::buffer& out = impl.getOutputSource().samples[0];
+          heard.push_back(out.getPtr()[out.getLength() - 1]);
+        }
+      }
+      return heard;
+    };
+    bool afterFade = false;
+    SUBCASE("on a free voice") {}
+    SUBCASE("after waiting for a steal fade") {
+      afterFade = true;
+    }
+    CAPTURE(afterFade);
+
+    const std::vector<float> plain = listen({noteOnMsg(1, 60, 1.f)}, false);
+    REQUIRE(plain.back() > 0.f);
+
+    SUBCASE("a pedal noise sounds once, and counts once") {
+      const std::vector<float> heard = listen({noteOnMsg(1, 60, 1.f), ccMsg(1, 64, 1.f)}, afterFade,
+                                              {ccMsg(1, 64, 0.f), ccMsg(1, 64, 1.f)});
+      for (size_t b = 0; b < 20; ++b) {
+        CAPTURE(b);
+        CHECK(heard[b] == doctest::Approx(0.25f * plain[b]).epsilon(1e-3));
+      }
+      CHECK(heard.back() == doctest::Approx(0.125f * plain.back()).epsilon(1e-3)); // the next take
+    }
+    SUBCASE("a note played after a key switch") {
+      const std::vector<float> heard =
+          listen({noteOnMsg(1, 60, 1.f), noteOnMsg(1, 25, 1.f), noteOnMsg(1, 62, 1.f)}, afterFade);
+      for (size_t b = 0; b < heard.size(); ++b) {
+        CAPTURE(b);
+        CHECK(heard[b] == doctest::Approx(0.5f * plain[b]).epsilon(1e-3));
+      }
+    }
+    SUBCASE("nothing allocates") {
+      implementationObject impl(nullptr);
+      impl.addVoiceGroup(&proto, 1, 0, 0, 127);
+      impl.setup();
+      render(impl, 1);
+      TestHelpers::ProbeScope probe;
+      for (int i = 0; i < 4; ++i) {
+        impl.sendMessage(noteOnMsg(1, 60 + i, 1.f));
+        impl.sendMessage(noteOnMsg(1, 70 + i, 1.f));
+        impl.sendMessage(ccMsg(1, 64, i % 2 == 0 ? 1.f : 0.f));
+        render(impl, i % 2 == 0 ? 1 : 10);
+      }
+      CHECK(TestHelpers::g_alloc_count.load() == 0);
+    }
+  }
+
+  TEST_CASE("synth keyboard: a handler places the note that replaces an unheard one") {
+    implementationObject impl(nullptr);
+    probeVoice proto;
+    onsetPressureHandler handler;
+    impl.addVoiceGroup(&proto, 1, 0, 0, 127);
+    impl.setPositionHandler(&handler);
+    impl.setup();
+    impl.sendMessage(noteOnMsg(1, 60, 1.f));
+    impl.sendMessage(aftertouchMsg(1, 60, 0.75f)); // that note's own
+    impl.sendMessage(aftertouchMsg(2, -1, 0.5f));
+    impl.sendMessage(noteOnMsg(2, 72, 1.f));
+    render(impl, 1);
+    CHECK(impl.getVoicePosition(1, 60) == YSE::Pos(0.f));
+    CHECK(impl.getVoicePosition(2, 72) == YSE::Pos(0.5f, 0.f, 0.f));
+  }
+
   // ─── controllers: pedal CCs intercepted, others stored ────────────────────
 
   TEST_CASE("synth keyboard: CC 64 acts as sustain; other CCs are stored per channel") {

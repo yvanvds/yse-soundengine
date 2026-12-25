@@ -400,6 +400,8 @@ namespace YSE {
       // Tell the instruments on the channel that a controller moved; one may
       // start a voice for it (issue #1472).
       void hearController(int channel, int number, Flt value, Flt previous);
+      // Start a note in slot i at the next block. Nothing may sound there.
+      void startInSlot(voiceGroup& group, size_t i, int channel, int note, Flt velocity);
       // note == -1: started by a controller, so no key holds it.
       void allocateInGroup(voiceGroup& group, int channel, int note, Flt velocity);
       void freeAllVoices();

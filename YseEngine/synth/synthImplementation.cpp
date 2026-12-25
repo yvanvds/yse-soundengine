@@ -957,32 +957,38 @@ namespace YSE {
       channelFor(channel).softPedal = down;
     }
 
+    void implementationObject::startInSlot(voiceGroup& group, size_t i, int channel, int note,
+                                           Flt velocity) {
+      voiceSlot& s = group.slots[i];
+      s.note = note;
+      s.channel = channel;
+      s.age = ++ageCounter;
+      s.keyDown = note >= 0;
+      s.heldBySustain = false;
+      s.heldBySostenuto = false;
+      s.releaseAfterStart = false;
+      s.releaseNotified = false;
+      armVoice(*group.voices[i], channel, note, velocity);
+      if (group.keyboard != nullptr) group.voices[i]->noteStarting(*group.keyboard->state);
+      // Seed the note's position from its handler (#170) — a full re-init,
+      // since this slot may have played before; else the aggregate origin.
+      // Reset the panner so the new note pans clean from its own direction.
+      if (positionHandler* h = handlerFor(group, i)) {
+        s.position = h->noteOn(buildContext(group, i));
+        s.panner.reset();
+      } else {
+        s.position = Pos(0.f);
+      }
+      s.intent = SS_WANTSTOPLAY;
+    }
+
     void implementationObject::allocateInGroup(voiceGroup& group, int channel, int note,
                                                Flt velocity) {
       // 1. Prefer a free (STOPPED) slot.
       for (size_t i = 0; i < group.slots.size(); ++i) {
-        voiceSlot& s = group.slots[i];
+        const voiceSlot& s = group.slots[i];
         if (!s.stealing && s.intent == SS_STOPPED) {
-          s.note = note;
-          s.channel = channel;
-          s.age = ++ageCounter;
-          s.keyDown = note >= 0;
-          s.heldBySustain = false;
-          s.heldBySostenuto = false;
-          s.releaseAfterStart = false;
-          s.releaseNotified = false;
-          armVoice(*group.voices[i], channel, note, velocity);
-          if (group.keyboard != nullptr) group.voices[i]->noteStarting(*group.keyboard->state);
-          // Seed the note's position from its handler (#170) — a full re-init,
-          // since this slot may have played before; else the aggregate origin.
-          // Reset the panner so the new note pans clean from its own direction.
-          if (positionHandler* h = handlerFor(group, i)) {
-            s.position = h->noteOn(buildContext(group, i));
-            s.panner.reset();
-          } else {
-            s.position = Pos(0.f);
-          }
-          s.intent = SS_WANTSTOPLAY;
+          startInSlot(group, i, channel, note, velocity);
           return;
         }
       }
@@ -1013,9 +1019,17 @@ namespace YSE {
         return;
       }
 
+      // The old note has not had its first block: nothing of it sounds, so there
+      // is nothing to fade. Its voice could not fade it either, since
+      // noteStarting() replaces what the note was to start with (#1501).
+      voiceSlot& s = group.slots[static_cast<size_t>(stealIdx)];
+      if (s.intent == SS_WANTSTOPLAY) {
+        startInSlot(group, static_cast<size_t>(stealIdx), channel, note, velocity);
+        return;
+      }
+
       // Begin the click-free steal: keep the old note rendering, fade it out,
       // and record the new note to arm when the fade completes.
-      voiceSlot& s = group.slots[static_cast<size_t>(stealIdx)];
       s.stealing = true;
       s.stealPos = 0;
       s.pendNote = note;
