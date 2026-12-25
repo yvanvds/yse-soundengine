@@ -365,14 +365,16 @@ namespace YSE {
       // Hand a new volume or fadeAndStop() to the fader. False when the fade of a
       // fadeAndStop() has ended: the sound is stopped now.
       Bool dspFunc_volume();
-      // A virtual sound's block: its fade goes on, and nothing is rendered
-      // (issue #1530).
-      void dspFunc_virtual();
-      // A synth frees its voices in the block that stops its sound. When this
-      // sound does not render that block (it was paused or virtual, or has just
-      // faded out), pass the synth the stop on its own (issue #1528). Audio
-      // thread, from dsp().
-      void stopUnrenderedSynth();
+      // Move the playhead to a new position from the interface.
+      void dspFunc_position();
+      // Stop or pause a sound that was virtual in the last block. It is silent,
+      // so that needs no fade and completes at once (issue #1532).
+      void dspFunc_endVirtual();
+      // Give the DSP source a block that is not mixed, to pass on a stop or a
+      // pause (issues #1528, #1532). A synth frees its voices in the block that
+      // stops its sound, and a sound that was paused or virtual, or has just
+      // faded out, does not render that block. Audio thread, from dsp().
+      void processUnheard(SOUND_STATUS& intent);
       // Audio thread only: the sound was stopped in the block dsp() is in.
       Bool stoppedThisBlock = false;
 

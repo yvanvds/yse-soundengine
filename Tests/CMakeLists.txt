@@ -552,6 +552,7 @@ set(YSE_TEST_SOURCES
   sound/test_sound_buffer_release.cpp
   sound/test_sound_dsp_release.cpp
   sound/test_sound_virtual_fade.cpp
+  sound/test_sound_virtual_stop.cpp
   sound/test_sound_doppler.cpp
   sound/test_sound_impl.cpp
   sound/test_sound_concurrency.cpp

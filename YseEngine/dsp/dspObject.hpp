@@ -237,7 +237,10 @@ namespace YSE {
        *
        *  @param intent The current playback intent (start, stop, pause, etc.)
        *                — subclasses use this to drive amplitude envelopes and
-       *                trigger transitions.
+       *                trigger transitions. Set it to ``SS_STOPPED`` or
+       *                ``SS_PAUSED`` once a stop or a pause is complete. A
+       *                virtual sound is silent: it passes on a stop or a pause
+       *                for one block, and is stopped or paused after that.
        */
       virtual void process(SOUND_STATUS& intent) = 0;
 
