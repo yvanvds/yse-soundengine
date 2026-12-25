@@ -9,9 +9,9 @@
     note's release or key-up (allocation-free), pitch-tracks each layer through the engine's 4-point
   cubic kernel, loops seamlessly, shapes each layer with its own amplitude EG, and sums up to
     YSE_MAX_REGION_LAYERS layers into one voice. Round-robin and choke groups
-    are coordinated through a shared, audio-thread-only state block carried
-    across clone() by shared pointer — so the generic synth allocator stays
-    untouched and the sample data is shared, never duplicated.
+    are coordinated through the player's samplerCounters, handed to the voice
+    with each note — so the generic synth allocator stays untouched. The sample
+    data is shared by clone(), never duplicated.
 
     Contract: docs/design/sfz_opcode_subset.md (§5 selection, §6 pitch, §7 loop,
     §8 amp EG, §10 buffer sharing, §11 samplerConfig facade).
@@ -68,10 +68,9 @@ namespace YSE {
      *  @brief The shared, playable SFZ instrument: region table + resident PCM.
      *
      *  All voices cloned from one prototype share **one** ``samplerInstrument``
-     *  (like ``vaParams`` for ``vaVoice``): the immutable region table and PCM
-     *  are read-only on the audio thread, while the small cross-note round-robin
-     *  and choke coordination state is touched only inside the audio-thread
-     *  render pass (single-threaded — plain ints, no atomics, no locks).
+     *  (like ``vaParams`` for ``vaVoice``). Playing only reads it, so several
+     *  players, on several threads, can share one too. What the notes leave for
+     *  later notes is with the player: ``samplerKeyboard``.
      */
     class API samplerInstrument {
     public:
@@ -89,11 +88,20 @@ namespace YSE {
       bool valid() const {
         return model.valid && !samples.empty();
       }
+    };
 
-      // ---- audio-thread-only cross-note state (spec §4) --------------------
-
-      /** @brief Per-key round-robin hit counter (spec §4). Read+incremented at
-       *  the NOTE_ON edge inside process(); the region table stays immutable. */
+    /**
+     *  @brief The round robin and the choke groups of one instrument as one
+     *         player plays it (spec §4, issue #1489).
+     *
+     *  Each ``samplerKeyboard`` has its own, for the voices of its player.
+     *  Touched by the thread that renders those voices only, so plain ints: no
+     *  atomics, no locks.
+     */
+    class API samplerCounters {
+    public:
+      /** @brief Per-key round-robin hit counter. Read+incremented at the
+       *  NOTE_ON edge inside process(). */
       std::array<int, 128> seqCounter{};
 
       /** @brief The same per controller, for the regions one starts
@@ -246,10 +254,12 @@ namespace YSE {
     /**
      *  @brief The key switches of one instrument as one player presses them
      *         (``sw_*``, issue #1471), and the sounds that player's controllers
-     *         start (``on_loccN``, issue #1472).
+     *         start (``on_loccN``, issue #1472), with the round robin and the
+     *         choke groups of its notes (issue #1489).
      *
      *  Each synth (and each ``DSP::sfzSampler``) has its own, so players that
-     *  share a ``samplerInstrument`` never switch each other.
+     *  share a ``samplerInstrument`` never switch or choke each other, nor move
+     *  each other's round robin.
      */
     class API samplerKeyboard : public keyboardState {
     public:
@@ -272,16 +282,24 @@ namespace YSE {
         return note;
       }
 
-      /** @brief Go on from the switches and keys of @p other, a keyboard of
-       *         the same instrument. */
+      /** @brief The round robin and choke groups that the player's voices count
+       *         in. They get this keyboard const, but the counting is theirs. */
+      samplerCounters& counters() const {
+        return played;
+      }
+
+      /** @brief Go on from the switches, keys and round robin of @p other, a
+       *         keyboard of the same instrument. */
       void continueFrom(const samplerKeyboard& other) {
         keys = other.keys;
+        played = other.played;
       }
 
     private:
       std::shared_ptr<samplerInstrument> inst;
       DSP::sfzKeyState keys; // now
       samplerNote note; // at the last note-on
+      mutable samplerCounters played;
       std::array<bool, DSP::SFZ_CONTROLLERS> starts{}; // named by an on_loccN
     };
 
@@ -325,10 +343,7 @@ namespace YSE {
       /** @brief Attach an already-built instrument. Clones made afterwards share
        *  it (the region table + PCM are never duplicated, spec §10). Setup
        *  thread only. */
-      samplerVoice& setInstrument(std::shared_ptr<samplerInstrument> i) {
-        inst = std::move(i);
-        return *this;
-      }
+      samplerVoice& setInstrument(std::shared_ptr<samplerInstrument> i);
 
       // ---- dspVoice contract -------------------------------------------------
 
@@ -339,12 +354,16 @@ namespace YSE {
        */
       dspVoice* clone() override;
 
-      /** @brief The key switches of this voice's instrument; null without one. */
+      /** @brief The key switches, round robin and choke groups of this voice's
+       *         instrument, for one player; null without an instrument. */
       std::unique_ptr<keyboardState> createKeyboardState() const override;
 
       /** @brief Take the key switches and the controllers for the next note from
-       *         @p keyboard, a ``samplerKeyboard``. A voice that is never told
-       *         plays the instrument's default switches. */
+       *         @p keyboard, a ``samplerKeyboard``, which must outlive the
+       *         voice's notes: they count in its ``counters``. A voice that is
+       *         never told plays the instrument's default switches, and shares
+       *         its round robin and choke groups with the clones of its
+       *         prototype. */
       void noteStarting(const keyboardState& keyboard) override;
 
       /** @brief Store the note frequency (Hz, base) and the raw MIDI note the
@@ -474,7 +493,12 @@ namespace YSE {
       // Apart from noteKeys_, because a stolen voice still fades the note before
       // it.
       samplerNote next_;
-      bool nextGiven_ = false;
+      samplerCounters* nextCounters_ = nullptr; // null until a player gives them
+
+      // The round robin and choke groups that this note counts in: the player's,
+      // or without one unplayed_, which the clones of one prototype share.
+      samplerCounters* counters_ = nullptr;
+      std::shared_ptr<samplerCounters> unplayed_;
 
       // The controllers that the regions of this note follow, smoothed.
       std::array<Flt, DSP::SFZ_CONTROLLERS> smooth_{};

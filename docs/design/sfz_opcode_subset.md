@@ -384,21 +384,23 @@ A NOTE_ON chokes the notes that already sound, not the layers it starts
 itself. So `group=N off_by=N` makes an instrument monophonic, or a cymbal that
 its next hit chokes (#1486).
 
-> **Implementation note (#174).** The round-robin counters and the choke
-> coordination live in a shared, audio-thread-only state block owned by the
-> `samplerVoice` prototype and carried across `clone()` by shared pointer
-> (`SYNTH::samplerInstrument`), rather than baked into the generic synth
-> allocator. Every voice of one instrument shares that block, so the per-key
-> `seqCounter[128]` and the per-group choke generations are visible across
-> voices, yet the allocator ([synth_core.md][doc-synth]) stays instrument-
-> agnostic. NOTE_ON reads/increments `seqCounter[note]` and fires its layers'
-> choke groups on the voice's own audio-thread `process()` edge; a sounding
-> voice whose `off_by` group's generation has advanced choking itself —
+> **Implementation note (#174, #1489).** The round-robin counters and the choke
+> coordination live in `SYNTH::samplerCounters`, part of the player's
+> `samplerKeyboard` ([Key switches](#key-switches), "Where the state lives"),
+> rather than baked into the generic synth allocator. Each voice gets them with
+> its note through `noteStarting()`, so the per-key `seqCounter[128]` and the
+> per-group choke generations are visible across the voices of one player, yet
+> the allocator ([synth_core.md][doc-synth]) stays instrument-agnostic. Players
+> that share a `samplerInstrument` share none of it; nor do the parts of one
+> synth on different channel arguments. Voices that no player drives share
+> theirs with the clones of their prototype. NOTE_ON reads/increments
+> `seqCounter[note]` and fires its layers' choke groups on the voice's own
+> audio-thread `process()` edge; a sounding voice whose `off_by` group's generation has advanced choking itself —
 > `off_mode=fast` via a ~5 ms voice-side declick fade (the steal-fade
 > equivalent), `off_mode=normal` via its own `ampeg_release`. The observable
 > behaviour — round-robin cycle order, choke pairs — matches this section; only
-> the home of the mutable state differs (voice-shared block vs allocator), which
-> keeps the change self-contained and the region table strictly immutable.
+> the home of the mutable state differs (player's keyboard state vs allocator),
+> which keeps the change self-contained and the region table strictly immutable.
 
 ### Release triggers
 
@@ -467,7 +469,8 @@ only when all of them hold.
   `SYNTH::samplerKeyboard`, which the voice makes through
   `dspVoice::createKeyboardState()` ([synth_core.md §3][doc-synth]). Each synth
   has its own, and so has each `DSP::sfzSampler`; two that share one
-  `samplerInstrument` never switch each other. Voice groups of one synth with
+  `samplerInstrument` never switch each other. The round-robin counters and the
+  choke groups live there too (#1489). Voice groups of one synth with
   the same instrument and the same channel argument share one state, so a split
   instrument is switched as a whole. A group hears only the keys in its own
   note range, so the range given to `addVoices()` must hold the switches.
@@ -940,8 +943,9 @@ struct sfzInstrument {
   amp EG, and renders. The scan is bounded and allocation-free.
 - **Mutable cross-note state lives in the voice group, not the table.**
   The per-key round-robin counters (`seqCounter[128]`,
-  [§4](#the-opcode-subset-normative-table)) belong to the synth impl and
-  are touched only in the allocator's audio-thread pass. The region table
+  [§4](#the-opcode-subset-normative-table)) belong to the player
+  (`samplerKeyboard`, one per synth, instrument and channel argument) and
+  are touched only in its audio-thread pass. The region table
   and sample buffers stay strictly immutable after load.
 - The voice needs the **raw MIDI note number** (for `lokey`/`hikey`) and
   **velocity in 1..127** (for `lovel`/`hivel`) in addition to the Hz

@@ -62,7 +62,7 @@ struct sfzSampler::pool {
   explicit pool(const std::shared_ptr<samplerInstrument>& playable)
     : instrument(playable), keyboard(playable) {}
   std::shared_ptr<samplerInstrument> instrument;
-  samplerKeyboard keyboard; // the key switches
+  samplerKeyboard keyboard; // the key switches, round robin and choke groups
   std::vector<std::unique_ptr<samplerVoice>> voices;
   std::vector<slot> slots;
 };
@@ -162,8 +162,8 @@ void sfzSampler::Take() {
   if (retired.load(std::memory_order_acquire) != nullptr) return;
   pool* next = incoming.exchange(nullptr, std::memory_order_acq_rel);
   if (next == nullptr) return;
-  // Another voice count for the same instrument keeps its articulation and
-  // controllers.
+  // Another voice count for the same instrument keeps its articulation, round
+  // robin and controllers.
   if (current != nullptr && current->instrument == next->instrument) {
     next->keyboard.continueFrom(current->keyboard);
   } else {

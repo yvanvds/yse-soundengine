@@ -180,13 +180,15 @@ namespace YSE {
       return valid();
     }
 
-    uint32_t samplerInstrument::bumpChoke(int g) {
+    // ---- samplerCounters --------------------------------------------------
+
+    uint32_t samplerCounters::bumpChoke(int g) {
       if (g <= 0) return 0;
       int idx = g >= kMaxChokeGroups ? kMaxChokeGroups - 1 : g;
       return ++chokeGenerations[static_cast<size_t>(idx)];
     }
 
-    uint32_t samplerInstrument::chokeGen(int g) const {
+    uint32_t samplerCounters::chokeGen(int g) const {
       if (g <= 0) return 0;
       int idx = g >= kMaxChokeGroups ? kMaxChokeGroups - 1 : g;
       return chokeGenerations[static_cast<size_t>(idx)];
@@ -281,7 +283,9 @@ namespace YSE {
     }
 
     samplerVoice::samplerVoice(const samplerVoice& other)
-      : dspVoice(other), inst(other.inst) { // share the immutable instrument (spec §10)
+      : dspVoice(other),
+        inst(other.inst), // share the immutable instrument (spec §10)
+        unplayed_(other.unplayed_) {
       note_.store(other.note_.load(std::memory_order_relaxed), std::memory_order_relaxed);
       tune_.store(other.tune_.load(std::memory_order_relaxed), std::memory_order_relaxed);
       // Derive the choke-fade length from the live SAMPLERATE rather than
@@ -302,8 +306,9 @@ namespace YSE {
 
     void samplerVoice::noteStarting(const keyboardState& keyboard) {
       // Always the type createKeyboardState() made.
-      next_ = static_cast<const samplerKeyboard&>(keyboard).lastNote();
-      nextGiven_ = true;
+      const auto& given = static_cast<const samplerKeyboard&>(keyboard);
+      next_ = given.lastNote();
+      nextCounters_ = &given.counters();
     }
 
     void samplerVoice::frequency(Flt midiNote) {
@@ -311,14 +316,21 @@ namespace YSE {
       note_.store(static_cast<int>(std::lround(midiNote)), std::memory_order_relaxed);
     }
 
+    samplerVoice& samplerVoice::setInstrument(std::shared_ptr<samplerInstrument> i) {
+      inst = std::move(i);
+      unplayed_ = std::make_shared<samplerCounters>();
+      counters_ = unplayed_.get();
+      return *this;
+    }
+
     bool samplerVoice::loadSFZ(const std::string& path) {
-      inst = std::make_shared<samplerInstrument>();
+      setInstrument(std::make_shared<samplerInstrument>());
       inst->model = DSP::loadSFZ(path);
       return inst->load();
     }
 
     bool samplerVoice::configure(const samplerConfig& cfg) {
-      inst = std::make_shared<samplerInstrument>();
+      setInstrument(std::make_shared<samplerInstrument>());
       return cfg.build(*inst);
     }
 
@@ -454,7 +466,7 @@ namespace YSE {
       // watch, so a later fire of its off_by group is detected.
       L.offBy = r.offBy;
       L.offMode = r.offMode;
-      L.offByBaseline = inst->chokeGen(r.offBy);
+      L.offByBaseline = counters_->chokeGen(r.offBy);
     }
 
     // ---- controllers (issue #1472) ----------------------------------------
@@ -567,15 +579,17 @@ namespace YSE {
       if (!inst || !inst->valid()) return;
 
       noteRandom_ = drawRandom();
-      noteKeys_ = nextGiven_ ? next_.keys : inst->model.initialKeys;
+      const bool given = nextCounters_ != nullptr;
+      counters_ = given ? nextCounters_ : unplayed_.get();
+      noteKeys_ = given ? next_.keys : inst->model.initialKeys;
       noteSeconds_ = 0.0;
-      const Flt* now = nextGiven_ ? next_.controllers.data() : channelControllers();
+      const Flt* now = given ? next_.controllers.data() : channelControllers();
       int idx[DSP::YSE_MAX_REGION_LAYERS];
 
-      byController_ = nextGiven_ && next_.event.number >= 0;
+      byController_ = given && next_.event.number >= 0;
       if (byController_) {
         const size_t c = static_cast<size_t>(next_.event.number & 127);
-        lastHit_ = inst->controllerSeqCounter[c]++;
+        lastHit_ = counters_->controllerSeqCounter[c]++;
         const int count = DSP::resolveLayers(inst->model, next_.event, lastHit_, noteRandom_,
                                              noteKeys_, now, idx);
         startSet(DSP::SFZ_TRIGGER_ATTACK, idx, count);
@@ -583,10 +597,10 @@ namespace YSE {
         return;
       }
 
-      // Round-robin: read + increment the per-key counter in this single-threaded
-      // audio pass; the region table stays immutable (spec §4).
+      // Round-robin: read + increment the player's per-key counter, on the one
+      // thread that renders its voices (spec §4).
       const int n = note_.load(std::memory_order_relaxed) & 127;
-      lastHit_ = inst->seqCounter[static_cast<size_t>(n)]++;
+      lastHit_ = counters_->seqCounter[static_cast<size_t>(n)]++;
       noteKey_ = n;
       noteVel_ = midiVelocity(getVelocity());
 
@@ -619,7 +633,7 @@ namespace YSE {
       // baselines after it, so they choke other notes and not each other (§4).
       for (int k = 0; k < count; ++k) {
         const int group = inst->model.regions[static_cast<size_t>(regionIndices[k])].chokeGroup;
-        if (group != 0) inst->bumpChoke(group);
+        if (group != 0) counters_->bumpChoke(group);
       }
 
       Layer* set = layerSet(trigger);
@@ -694,7 +708,7 @@ namespace YSE {
       for (int k = 0; k < DSP::YSE_MAX_REGION_LAYERS; ++k) {
         const Layer& L = attack[k];
         if (!L.active || L.finished || L.offBy == 0) continue;
-        if (inst->chokeGen(L.offBy) != L.offByBaseline) {
+        if (counters_->chokeGen(L.offBy) != L.offByBaseline) {
           if (L.offMode == DSP::SFZ_OFF_FAST)
             fast = true;
           else

@@ -314,9 +314,9 @@ Contract:
 
 Some instruments choose a sound by keys other than the note itself, such as the
 sampler's key switches ([sfz_opcode_subset.md](sfz_opcode_subset.md#key-switches),
-#1471). That memory belongs to the instrument *as one synth plays it*: not to a
-voice, since the key may start none, and not to the instrument, which synths
-share. `setup()` asks each group's first clone for a `keyboardState`; groups
+#1471), or count its notes, as the sampler's round robin does (#1489). That
+memory belongs to the instrument *as one synth plays it*: not to a voice, since
+the key may start none, and not to the instrument, which synths share. `setup()` asks each group's first clone for a `keyboardState`; groups
 with the same instrument and channel argument share one. On the audio thread
 the synth then reports to it every NOTE_ON and NOTE_OFF within the group's
 channel and note range (after the `onNoteEvent` hook, once per event), and the

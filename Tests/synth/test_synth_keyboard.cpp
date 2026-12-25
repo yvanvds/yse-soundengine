@@ -573,6 +573,81 @@ TEST_SUITE("synth") {
     }
   }
 
+  // ─── the sampler's round robin and choke groups (#1489) ───────────────────
+
+  TEST_CASE("synth keyboard: synths on one instrument have their own round robin and choke "
+            "groups") {
+    // Key 60 alternates 0.5 and 0.25, which key 72 (0.125) chokes.
+    auto inst = std::make_shared<YSE::SYNTH::samplerInstrument>();
+    for (float value : {0.5f, 0.25f, 0.125f}) {
+      YSE::SYNTH::residentSample rs;
+      YSE::DSP::fileBuffer b;
+      b.resize(2000000);
+      static_cast<YSE::DSP::buffer&>(b) = value;
+      rs.frames = 2000000;
+      rs.loaded = true;
+      rs.channels.push_back(b);
+      const int index = static_cast<int>(inst->samples.size());
+      inst->samples.push_back(std::move(rs));
+      YSE::DSP::sfzRegion r;
+      r.sampleIndex = index;
+      r.lokey = r.hikey = index < 2 ? 60 : 72;
+      r.ampVeltrack = 0.f;
+      r.pitchKeytrack = 0.f;
+      if (index < 2) {
+        r.seqLength = 2;
+        r.seqPosition = index + 1;
+        r.offBy = 1;
+      } else {
+        r.chokeGroup = 1;
+      }
+      inst->model.regions.push_back(r);
+    }
+    inst->model.valid = true;
+    YSE::SYNTH::samplerVoice proto;
+    proto.setInstrument(inst);
+
+    auto start = [](implementationObject& impl) {
+      SOUND_STATUS intent = YSE::SS_WANTSTOPLAY;
+      renderBlock(impl, intent);
+    };
+    // The level once a choke or release, and the panner's glide, are over.
+    auto level = [](implementationObject& impl) {
+      render(impl, 20);
+      YSE::DSP::buffer& out = impl.getOutputSource().samples[0];
+      return out.getPtr()[out.getLength() - 1];
+    };
+
+    SUBCASE("two synths") {
+      implementationObject one(nullptr), two(nullptr);
+      for (implementationObject* impl : {&one, &two}) {
+        impl->addVoiceGroup(&proto, 2, 0, 0, 127);
+        impl->setup();
+        start(*impl);
+        impl->sendMessage(noteOnMsg(1, 60, 1.f));
+      }
+      const float full = level(one); // 0.5 through the panner
+      REQUIRE(full > 0.f);
+      CHECK(level(two) == doctest::Approx(full).epsilon(1e-3)); // seq_position=1 as well
+
+      two.sendMessage(noteOnMsg(1, 72, 1.f));
+      CHECK(level(two) == doctest::Approx(0.25f * full).epsilon(1e-3)); // choked
+      CHECK(level(one) == doctest::Approx(full).epsilon(1e-3)); // not in the other synth
+    }
+    SUBCASE("groups that split the instrument on one channel share them") {
+      implementationObject split(nullptr);
+      split.addVoiceGroup(&proto, 2, 1, 0, 71);
+      split.addVoiceGroup(&proto, 2, 1, 72, 127);
+      split.setup();
+      start(split);
+      split.sendMessage(noteOnMsg(1, 60, 1.f));
+      const float full = level(split);
+      REQUIRE(full > 0.f);
+      split.sendMessage(noteOnMsg(1, 72, 1.f));
+      CHECK(level(split) == doctest::Approx(0.25f * full).epsilon(1e-3));
+    }
+  }
+
   // ─── the sampler's key switches (#1471) ───────────────────────────────────
 
   TEST_CASE("synth keyboard: key switches select the articulation, per synth") {

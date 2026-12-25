@@ -762,7 +762,15 @@ TEST_SUITE("dsp") {
     v.process(intent);
     REQUIRE(v.activeLayers() == 2);
     SUBCASE("another note fires the group") {
-      inst->bumpChoke(1);
+      DSP::sfzRegion other = baseRegion(0);
+      other.lokey = other.hikey = 100;
+      other.chokeGroup = 1;
+      inst->model.regions.push_back(other);
+      std::unique_ptr<dspVoice> another(v.clone());
+      another->frequency(100.0f);
+      another->velocity(1.0f);
+      SOUND_STATUS start = YSE::SS_WANTSTOPLAY;
+      another->process(start);
       for (int i = 0; i < 4; ++i)
         v.process(intent);
       CHECK(v.activeLayers() == 1);
@@ -1141,9 +1149,10 @@ TEST_SUITE("dsp") {
       inst->model.regions.push_back(r);
       inst->model.valid = true;
 
-      samplerVoice first, second;
+      samplerVoice first;
       first.setInstrument(inst);
-      second.setInstrument(inst);
+      std::unique_ptr<dspVoice> clone(first.clone()); // shares its choke groups
+      auto& second = static_cast<samplerVoice&>(*clone);
       SOUND_STATUS iFirst = startHeld(first, 10);
       CHECK(iFirst == YSE::SS_PLAYING);
       CHECK(first.activeLayers() == 2);
@@ -1157,6 +1166,52 @@ TEST_SUITE("dsp") {
       CHECK(iSecond == YSE::SS_PLAYING);
       CHECK(lastSample(second) == doctest::Approx(0.5f));
     }
+  }
+
+  TEST_CASE("samplerVoice: a note counts with the player that starts it (#1489)") {
+    // A round-robin pair on key 60, and a pedal noise pair on controller 64.
+    auto inst = std::make_shared<samplerInstrument>();
+    const int s = addConst(*inst, 0.5f, 200000);
+    for (int i = 0; i < 4; ++i) {
+      DSP::sfzRegion r = baseRegion(s);
+      r.seqLength = 2;
+      r.seqPosition = i % 2 + 1;
+      if (i > 1) {
+        r.lokey = r.hikey = -1;
+        r.ccTriggers.push_back({64, 64, 127});
+      }
+      inst->model.regions.push_back(r);
+    }
+    inst->model.valid = true;
+    samplerVoice v;
+    v.setInstrument(inst);
+    auto one = v.createKeyboardState();
+    auto two = v.createKeyboardState();
+    DSP::sfzControllerValues controllers{};
+
+    auto key = [&](YSE::SYNTH::keyboardState& player) {
+      REQUIRE(player.noteOn(60, 1.0f, controllers.data()));
+      v.noteStarting(player);
+      startHeld(v, 1);
+      return v.layerRegion(0);
+    };
+    auto pedal = [&](YSE::SYNTH::keyboardState& player) {
+      controllers[64] = 1.0f;
+      REQUIRE(player.controller(64, 1.0f, 0.0f, controllers.data()));
+      v.noteStarting(player);
+      startHeld(v, 1);
+      controllers[64] = 0.0f;
+      return v.layerRegion(0);
+    };
+    startHeld(v, 1); // no player: counted apart from both
+    CHECK(v.layerRegion(0) == 0);
+    CHECK(key(*one) == 0);
+    CHECK(key(*two) == 0);
+    CHECK(key(*one) == 1);
+    CHECK(key(*two) == 1);
+    CHECK(pedal(*one) == 2);
+    CHECK(pedal(*two) == 2);
+    CHECK(pedal(*one) == 3);
   }
 
   // ─── sample-rate change survival (issue #637) ────────────────────────────

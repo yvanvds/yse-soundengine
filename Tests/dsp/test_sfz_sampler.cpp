@@ -319,6 +319,48 @@ TEST_SUITE("dsp") {
     }
   }
 
+  TEST_CASE("sfzSampler: samplers on one instrument have their own round robin and choke "
+            "groups (#1489)") {
+    ScopedSampleRate rate(48000);
+    // Key 60 alternates 0.1 and 0.2; key 62 (0.4) chokes them.
+    auto inst = Constants({0.1f, 0.2f, 0.4f});
+    for (int i = 0; i < 2; ++i) {
+      sfzRegion& r = inst->model.regions[static_cast<std::size_t>(i)];
+      r.lokey = r.hikey = 60;
+      r.seqLength = 2;
+      r.seqPosition = i + 1;
+      r.offBy = 1;
+    }
+    inst->model.regions[2].chokeGroup = 1;
+    sfzSampler a(4), b(4);
+    REQUIRE(a.instrument(inst));
+    REQUIRE(b.instrument(inst));
+    auto play = [](sfzSampler& s, int key) {
+      s.noteOn(key, 1.f);
+      for (int i = 0; i < 10; ++i)
+        s();
+      return s.left().getPtr()[N - 1];
+    };
+
+    CHECK(play(a, 60) == doctest::Approx(0.1f));
+    CHECK(play(b, 60) == doctest::Approx(0.1f));
+
+    SUBCASE("a choke stays with its sampler") {
+      CHECK(play(b, 62) == doctest::Approx(0.4f));
+      CHECK(b.active() == 1);
+      for (int i = 0; i < 10; ++i)
+        a();
+      CHECK(a.active() == 1);
+      CHECK(a.left().getPtr()[N - 1] == doctest::Approx(0.1f));
+    }
+    SUBCASE("another voice count goes on with the round robin") {
+      REQUIRE(a.voices(2));
+      CHECK(play(a, 60) == doctest::Approx(0.2f));
+      REQUIRE(a.voices(3));
+      CHECK(play(a, 60) == doctest::Approx(0.1f));
+    }
+  }
+
   TEST_CASE("sfzSampler: a silent one-shot region chokes its group and frees its voice (#1487)") {
     ScopedSampleRate rate(48000);
     auto inst = Constants({0.5f});
@@ -820,6 +862,37 @@ TEST_SUITE("dsp") {
       CHECK(TestHelpers::g_alloc_count.load() == 0);
     }
     CHECK(s.left().getLength() == 64);
+  }
+
+  TEST_CASE("sfzSampler: two threads play one instrument, each its own round robin (#1489)") {
+    ScopedSampleRate rate(1000);
+    auto inst = Constants({0.5f, 0.25f});
+    for (int i = 0; i < 2; ++i) {
+      sfzRegion& r = inst->model.regions[static_cast<std::size_t>(i)];
+      r.lokey = r.hikey = 60;
+      r.seqLength = 2;
+      r.seqPosition = i + 1;
+      r.chokeGroup = r.offBy = 1;
+    }
+    std::atomic<int> ready{0};
+    std::atomic<int> wrong{0};
+    auto play = [&] {
+      sfzSampler s(2);
+      if (!s.instrument(inst)) wrong.fetch_add(1);
+      ready.fetch_add(1);
+      while (ready.load() < 2)
+        std::this_thread::yield();
+      for (int i = 0; i < 2000; ++i) {
+        s.allSoundOff(); // one voice at a time
+        s.noteOn(60, 1.f);
+        if (std::fabs(s().getPtr()[N - 1] - (i % 2 == 0 ? 0.5f : 0.25f)) > 1e-6f)
+          wrong.fetch_add(1);
+      }
+    };
+    std::thread other(play);
+    play();
+    other.join();
+    CHECK(wrong.load() == 0);
   }
 
   TEST_CASE("sfzSampler: plays while another thread changes the voices (#1159)") {
