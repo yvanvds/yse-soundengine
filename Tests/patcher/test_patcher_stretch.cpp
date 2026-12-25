@@ -41,7 +41,7 @@
 #include "support/alloc_probe.hpp"
 #include "support/audio_helpers.hpp"
 #include "support/log_sink_mutex.hpp"
-#include "pool_blocker.hpp"
+#include "support/pool_blocker.hpp"
 #include "sinks.hpp"
 
 using TestHelpers::OrderSink;

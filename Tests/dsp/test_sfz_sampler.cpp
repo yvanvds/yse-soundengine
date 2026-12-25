@@ -299,6 +299,48 @@ TEST_SUITE("dsp") {
     }
   }
 
+  TEST_CASE("sfzSampler: group=N off_by=N plays one note at a time (#1486)") {
+    ScopedSampleRate rate(48000);
+    auto inst = Constants({0.1f, 0.2f, 0.4f});
+    for (sfzRegion& r : inst->model.regions)
+      r.chokeGroup = r.offBy = 1;
+    sfzSampler s(4);
+    REQUIRE(s.instrument(inst));
+    const float values[] = {0.1f, 0.2f, 0.4f, 0.4f}; // the last key twice
+    const int keys[] = {60, 61, 62, 62};
+    for (int i = 0; i < 4; ++i) {
+      CAPTURE(i);
+      s.noteOn(keys[i], 1.f);
+      for (int b = 0; b < 10; ++b)
+        s();
+      CHECK(s.active() == 1);
+      CHECK(s.left().getPtr()[N - 1] == doctest::Approx(values[i]));
+    }
+  }
+
+  TEST_CASE("sfzSampler: a silent one-shot region chokes its group and frees its voice (#1487)") {
+    ScopedSampleRate rate(48000);
+    auto inst = Constants({0.5f});
+    inst->model.regions[0].offBy = 1;
+    residentSample silence;
+    silence.silence = silence.loaded = true;
+    inst->samples.push_back(silence);
+    sfzRegion mute = Region(1, 61, 61);
+    mute.loopMode = YSE::DSP::SFZ_ONE_SHOT;
+    mute.chokeGroup = 1;
+    inst->model.regions.push_back(mute);
+    sfzSampler s(4);
+    REQUIRE(s.instrument(inst));
+    s.noteOn(60, 1.f);
+    s();
+    REQUIRE(s.active() == 1);
+    s.noteOn(61, 1.f);
+    for (int b = 0; b < 10; ++b)
+      s();
+    CHECK(s.active() == 0);
+    CHECK(s.left().getPtr()[N - 1] == 0.f);
+  }
+
   TEST_CASE("sfzSampler: the sustain pedal holds released keys until it comes up; MIDI "
             "messages (#1159)") {
     ScopedSampleRate rate(1000);

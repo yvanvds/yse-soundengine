@@ -21,7 +21,7 @@
 #include "patcher/generatorObjects/dOscbank.h"
 #include "dsp/generators/oscillatorBank.hpp"
 #include "headers/constants.hpp"
-#include "pool_blocker.hpp"
+#include "support/pool_blocker.hpp"
 #include "support/alloc_probe.hpp"
 #include "support/audio_helpers.hpp"
 #include "sinks.hpp"

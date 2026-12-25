@@ -34,7 +34,7 @@
 #include "support/alloc_probe.hpp"
 #include "support/inflight_delete.hpp"
 #include "support/null_device.hpp"
-#include "patcher/pool_blocker.hpp"
+#include "support/pool_blocker.hpp"
 #include "support/timer_pacing.hpp"
 
 using namespace std::chrono_literals;

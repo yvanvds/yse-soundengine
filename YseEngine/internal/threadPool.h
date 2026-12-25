@@ -25,6 +25,13 @@ namespace YSE {
     // A fire-and-forget background job (manager setup/delete, file loading,
     // stream refill, patcher I/O). Rendering does not go through this pool:
     // it runs on the task-graph renderScheduler (issue #859).
+    //
+    // A job is in the pool's ring at most once. While its queued count is above
+    // zero it has exactly one holder: the thread pushing its entry, then the
+    // ring, then the worker that popped the entry and runs the job. A start()
+    // made meanwhile only adds to the count, and the worker runs the job for it
+    // too. So once the count is zero nothing in the pool refers to the job, and
+    // its owner may destroy it (issue #1503).
     class threadPoolJob {
     public:
       threadPoolJob();
@@ -42,27 +49,29 @@ namespace YSE {
       void stop() {
         shouldStop = true;
       }
-      // Mark the job queued. Called by threadPool::addJob right before the ring
-      // push; wait-free, so safe on the audio thread. Each call adds one to the
-      // queued count, so a start() that lands while a worker is still inside
-      // run() survives that worker's epilogue (issue #1190).
-      void start() {
+      // Mark the job queued. Called by threadPool::addJob; wait-free, so safe on
+      // the audio thread. Each call adds one to the queued count, so a start()
+      // that lands while a worker is still inside run() survives that worker's
+      // epilogue (issue #1190). True when the count was zero: the caller holds
+      // the job now and pushes its ring entry.
+      bool start() {
         shouldStop = false;
-        queued.fetch_add(1);
+        return queued.fetch_add(1) == 0;
       }
-      void activate(); // this is called by the threadPoolThread
+      // Run the job for every start() made so far. Called by the thread that
+      // popped its ring entry. True when a start() landed during run(): the
+      // caller still holds the job and puts it back on the ring. On false the
+      // owner may already have destroyed it.
+      bool activate();
       // True while the job is waiting in the ring or running.
       bool isQueued() {
         return queued.load() != 0;
       }
 
     private:
-      // Subtract `n` from `queued`, clamped at zero. shutdown() zeroes the count
-      // of a job it drains, which may be running on a worker at that moment.
-      void release(std::uint32_t n);
-
       aBool shouldStop;
-      // Outstanding start()s not yet consumed by an activate(). Replaces the
+      // Outstanding start()s not yet consumed by an activate(). Only start()
+      // raises it, only the thread holding the job lowers it. Replaces the
       // former inQueue/isDone pair, whose epilogue stores overwrote a start()
       // made while run() was still executing (issue #1190).
       std::atomic<std::uint32_t> queued;
@@ -94,10 +103,12 @@ namespace YSE {
       }
 
       // Wait-free on the producer side: pushes the job into the lock-free ring
-      // and lets a worker pick it up. Never locks, allocates, or blocks — safe
-      // to call from the audio callback. A full ring (unreachable at the chosen
-      // capacity) drops the job with its queued flag cleared; the manager and
-      // refill schedulers re-enqueue on their next tick.
+      // and lets a worker pick it up. A job already queued or running is not
+      // pushed a second time; it runs (again) for this call all the same. Never
+      // locks, allocates, or blocks — safe to call from the audio callback. A
+      // full ring (unreachable at the chosen capacity) drops the job with its
+      // queued count cleared; the manager and refill schedulers re-enqueue on
+      // their next tick.
       void addJob(threadPoolJob* job);
 
       // only used by threadPoolThread, returns nullptr when the pool shuts down
@@ -115,22 +126,25 @@ namespace YSE {
 
     private:
       // join() on one of this pool's workers (issue #1257). Pops the ring until
-      // `job` is no longer queued, running `job`'s own entries here and putting
+      // `job` is no longer queued, running `job`'s own entry here and putting
       // every other entry back. Foreign jobs are never run inline: the caller
       // is inside some job's run() and may hold a lock another job takes (the
       // sound manager's delete job holds implementationsMutex, which its setup
       // job also takes). Never locks or allocates.
       void helpUntilIdle(threadPoolJob& job);
 
-      // Put a foreign entry popped by helpUntilIdle back on the ring, or drop it
-      // the way shutdown() / a full ring would if it cannot go back.
-      void requeue(threadPoolJob* job);
+      // Put a job the calling thread holds on the ring: a first start(), one
+      // that landed during run(), or a foreign entry helpUntilIdle popped. If the
+      // pool is shut down or the ring is full, drop it with its count cleared.
+      // The caller no longer holds it either way. Never locks or allocates.
+      void push(threadPoolJob* job);
 
       // Pop every entry and zero its queued count, so a pending join() returns
       // instead of spinning on a job no worker will run.
       void drainRing();
 
       friend class threadPoolJob;
+      friend class threadPoolThread;
 
       // Holds the handful of manager/setup/refill jobs in flight; far above
       // any realistic live count.

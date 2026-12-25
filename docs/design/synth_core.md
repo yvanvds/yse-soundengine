@@ -422,6 +422,10 @@ to the voice:
    cleared), then immediately re-armed with the **new** note's frequency,
    velocity and a fresh `SS_WANTSTOPLAY`.
 
+From the moment of the steal, the key and pedal state of the slot is that of
+the new note. A NOTE_OFF, a pedal or ALL_NOTES_OFF during the fade reaches the
+waiting note; the old one only fades (#1488).
+
 Consequence, stated plainly: a *stolen* note begins up to `STEAL_FADE`
 (≈ 5 ms) later than a note that lands on a free voice. This latency
 applies only under polyphony exhaustion and is inaudible in practice; it
@@ -477,7 +481,10 @@ channel it tracks:
    - **Sostenuto down AND the note is in the sostenuto capture set** →
      same deferral: it is held until sostenuto goes up.
    - **Otherwise** → release now: set the sounding voice(s) to
-     `SS_WANTSTOSTOP`.
+     `SS_WANTSTOSTOP`. A note that has not started yet (its NOTE_ON came in
+     the same block, or it waits for a steal fade) starts first and gets
+     `SS_WANTSTOSTOP` after its first block, so a short note is still heard
+     (#1488). `allNotesOff` and a lifted pedal do the same.
 
 A note held by *both* pedals is released only when *both* have let go of
 their claim on it (sustain up **and** it is not — or no longer — held by
@@ -513,7 +520,10 @@ sostenuto).
 - **Aftertouch** — `aftertouch(channel, note, value)`, `value` in
   `[0, 1]`, delivered to the voice(s) sounding `note` on `channel` via
   the per-voice `_aftertouch` atomic. Channel-wide aftertouch is
-  expressed as `note == -1` (broadcast to all voices on the channel).
+  expressed as `note == -1` (broadcast to all voices on the channel). A new
+  note, also one that steals a voice, starts at the channel's last
+  channel-wide value, or at 0 if there was none. Per-note pressure ends with
+  its note (#1492).
 
 ---
 

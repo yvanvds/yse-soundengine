@@ -54,7 +54,7 @@
 #include "patcher/pRegistry.h"
 #include "patcher/patcher.hpp"
 #include "patcher/patcherImplementation.h"
-#include "patcher/pool_blocker.hpp"
+#include "support/pool_blocker.hpp"
 #include "patcher/sinks.hpp"
 #include "support/alloc_probe.hpp"
 #include "support/work_file.hpp"
