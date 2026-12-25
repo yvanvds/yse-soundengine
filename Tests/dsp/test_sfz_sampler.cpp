@@ -318,6 +318,29 @@ TEST_SUITE("dsp") {
     }
   }
 
+  TEST_CASE("sfzSampler: a silent one-shot region chokes its group and frees its voice (#1487)") {
+    ScopedSampleRate rate(48000);
+    auto inst = Constants({0.5f});
+    inst->model.regions[0].offBy = 1;
+    residentSample silence;
+    silence.silence = silence.loaded = true;
+    inst->samples.push_back(silence);
+    sfzRegion mute = Region(1, 61, 61);
+    mute.loopMode = YSE::DSP::SFZ_ONE_SHOT;
+    mute.chokeGroup = 1;
+    inst->model.regions.push_back(mute);
+    sfzSampler s(4);
+    REQUIRE(s.instrument(inst));
+    s.noteOn(60, 1.f);
+    s();
+    REQUIRE(s.active() == 1);
+    s.noteOn(61, 1.f);
+    for (int b = 0; b < 10; ++b)
+      s();
+    CHECK(s.active() == 0);
+    CHECK(s.left().getPtr()[N - 1] == 0.f);
+  }
+
   TEST_CASE("sfzSampler: the sustain pedal holds released keys until it comes up; MIDI "
             "messages (#1159)") {
     ScopedSampleRate rate(1000);

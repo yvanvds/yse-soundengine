@@ -632,8 +632,9 @@ namespace YSE {
         if (trigger != DSP::SFZ_TRIGGER_ATTACK || byController_) {
           L.loopMode = DSP::SFZ_ONE_SHOT;
           L.looping = false;
-          if (L.numCh == 0) L.finished = true; // silence has no end to play to
         }
+        // A one-shot ends at its sample's end, which silence never reaches.
+        if (L.loopMode == DSP::SFZ_ONE_SHOT && L.numCh == 0) L.finished = true;
 
         // A release sample is rt_decay dB softer for each second the note lasted.
         const Flt decay = inst->model.regions[static_cast<size_t>(regionIndices[k])].rtDecay;

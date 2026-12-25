@@ -641,7 +641,7 @@ in frames; `loop_end` is inclusive (SFZ convention).
 | `loop_mode` | Behaviour |
 |---|---|
 | `no_loop` | Play once from `offset` to `end` (or file end), then the amp EG release governs the tail. Default when the file has **no** loop markers. |
-| `one_shot` | Play once start→end **ignoring note-off** — the note plays to completion regardless of key release, then settles `SS_STOPPED`. Used for drums/percussion. Note-off does *not* trigger the EG release. |
+| `one_shot` | Play once start→end **ignoring note-off** — the note plays to completion regardless of key release, then settles `SS_STOPPED`. Used for drums/percussion. Note-off does *not* trigger the EG release. A region without PCM (`*silence`, a sample that failed to load) is finished at once. |
 | `loop_continuous` | Loop `[loop_start, loop_end]` indefinitely while the note is held *and* through the release tail, until the amp EG finishes. Default when the file **has** loop markers. |
 | `loop_sustain` | Loop `[loop_start, loop_end]` only while the note is held (EG in sustain); once note-off enters the EG release phase, play through `loop_end` to the sample end (do not loop during release). |
 

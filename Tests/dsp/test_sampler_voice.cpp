@@ -719,6 +719,36 @@ TEST_SUITE("dsp") {
     CHECK(blocksToStop(v, intent) < 5);
   }
 
+  TEST_CASE("samplerVoice: a one-shot region without PCM is finished at once (#1487)") {
+    auto inst = std::make_shared<samplerInstrument>();
+    residentSample none; // as left by a decode that failed
+    SUBCASE("sample=*silence") {
+      none.silence = none.loaded = true;
+    }
+    SUBCASE("the sample failed to decode") {}
+    inst->samples.push_back(none);
+    inst->model.regions.push_back(baseRegion(0));
+    inst->model.regions[0].loopMode = DSP::SFZ_ONE_SHOT;
+    inst->model.valid = true;
+    samplerVoice v;
+    v.setInstrument(inst);
+
+    // Alone: the voice is free, though the key is held.
+    CHECK(startHeld(v, 0) == YSE::SS_STOPPED);
+    CHECK(v.samples[0].isSilent());
+    CHECK(v.activeLayers() == 0);
+
+    // Next to a layer that sounds: that one still plays to its end.
+    inst->model.regions.push_back(baseRegion(addConst(*inst, 0.5f, 1000)));
+    inst->model.regions[1].loopMode = DSP::SFZ_ONE_SHOT;
+    SOUND_STATUS intent = startHeld(v, 0);
+    CHECK(intent == YSE::SS_PLAYING);
+    CHECK(v.activeLayers() == 1);
+    CHECK(v.layerRegion(0) == 1);
+    CHECK(lastSample(v) == doctest::Approx(0.5f));
+    CHECK(blocksToStop(v, intent) <= 1000 / static_cast<int>(YSE::STANDARD_BUFFERSIZE) + 1);
+  }
+
   TEST_CASE("samplerVoice: a choke stops the note but not a release sample; a release region "
             "can choke its own note") {
     auto inst = withRelease(DSP::SFZ_TRIGGER_RELEASE);
