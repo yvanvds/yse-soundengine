@@ -14,6 +14,8 @@
 #ifndef YSE_SYNTH_DSPVOICE_HPP
 #define YSE_SYNTH_DSPVOICE_HPP
 
+#include <memory>
+
 #include "../dsp/dspObject.hpp"
 #include "../dsp/math.hpp"
 #include "../headers/types.hpp"
@@ -29,6 +31,40 @@ namespace YSE {
     // never defined in this translation unit is well-formed C++.
     class implementationObject;
     /// @endcond
+
+    /**
+     *  @brief What an instrument remembers of the keys between notes, for one
+     *         player.
+     *
+     *  Some instruments choose a sound by keys other than the note itself: the
+     *  SFZ sampler's key switches (issue #1471). Such a key may start no voice
+     *  at all, and two synths that share an instrument must not hear each
+     *  other's keys, so this belongs neither to a voice nor to the instrument.
+     *  A voice type that needs it returns one from
+     *  ``dspVoice::createKeyboardState``; the synth then reports every key of
+     *  the voice group's channel and note range to it.
+     *
+     *  Created on the setup thread; every other call comes from the audio
+     *  thread and must not allocate, lock or block.
+     */
+    class API keyboardState {
+    public:
+      virtual ~keyboardState() = default;
+
+      /** @brief A key went down, before any voice starts for it. Return false
+       *         for a key that sounds nothing, so that it takes no voice. */
+      virtual bool noteOn(int note, Flt velocity) = 0;
+
+      /** @brief A key went up, whatever the pedals do. */
+      virtual void noteOff(int note) = 0;
+
+      /** @brief Every key went up. */
+      virtual void allNotesOff() = 0;
+
+      /** @brief The instrument this state is for. Voice groups of one synth
+       *         with the same instrument and channel share one state. */
+      virtual const void* instrument() const = 0;
+    };
 
     /**
      *  @brief Base class for user-subclassable synthesiser voices.
@@ -74,6 +110,27 @@ namespace YSE {
        *  thread); allocation here is fine.
        */
       virtual dspVoice* clone() = 0;
+
+      /**
+       *  @brief A new ``keyboardState`` for this voice's instrument, or null
+       *         (the default) when it needs none. Setup thread.
+       */
+      virtual std::unique_ptr<keyboardState> createKeyboardState() const {
+        return nullptr;
+      }
+
+      /**
+       *  @brief A note is about to start on this voice; @p keyboard has just
+       *         been told of its key.
+       *
+       *  Called on the audio thread at the NOTE_ON, only for a voice whose type
+       *  returns a ``keyboardState``. Copy what the note needs and use it at the
+       *  next ``SS_WANTSTOPLAY``: later keys of the same block may change
+       *  @p keyboard before that, and a stolen voice first fades its old note.
+       */
+      virtual void noteStarting(const keyboardState& keyboard) {
+        (void)keyboard;
+      }
 
       // ---- delivered by the allocator (audio thread) ---------------------
 

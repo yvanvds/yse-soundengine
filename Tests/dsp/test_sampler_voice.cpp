@@ -11,6 +11,7 @@
 //   - round-robin 3-sample cycle order,
 //   - random layers: exactly one of a split, repeatable per engine seed (#1470),
 //   - release triggers: at the release / the key-up, rt_decay, own lifetime (#1469),
+//   - key switches: the default without a player, the note keeps its own (#1471),
 //   - hi-hat choke pair (fast + normal off_mode),
 //   - multi-layer end-of-life (longest layer governs SS_STOPPED),
 //   - clone() shares the immutable instrument (no PCM duplication),
@@ -758,6 +759,50 @@ TEST_SUITE("dsp") {
   }
 
   // ─── hi-hat choke pair (fast + normal) ───────────────────────────────────
+
+  TEST_CASE("samplerVoice: a note keeps the key switch of its note-on, its release sample too") {
+    // Two articulations (0.5 and 0.25), each with a release sample (0.125, 0.0625).
+    auto inst = std::make_shared<samplerInstrument>();
+    for (int art = 0; art < 2; ++art) {
+      const float scale = art == 0 ? 1.0f : 0.5f;
+      DSP::sfzRegion note = baseRegion(addConst(*inst, 0.5f * scale, 200000));
+      DSP::sfzRegion rel = baseRegion(addConst(*inst, 0.125f * scale, 4000));
+      rel.trigger = DSP::SFZ_TRIGGER_RELEASE;
+      note.swLast = rel.swLast = 24 + art;
+      note.lokey = rel.lokey = 48; // the switches have no region
+      inst->model.regions.push_back(note);
+      inst->model.regions.push_back(rel);
+    }
+    inst->model.initialKeys.last[0] = 24;
+    inst->model.valid = true;
+
+    samplerVoice v;
+    v.setInstrument(inst);
+    startHeld(v, 1);
+    CHECK(lastSample(v) == doctest::Approx(0.5f)); // no player: the default
+
+    auto keyboard = v.createKeyboardState();
+    REQUIRE(keyboard != nullptr);
+    CHECK_FALSE(keyboard->noteOn(25, 1.0f)); // a switch only
+    CHECK(keyboard->noteOn(60, 1.0f));
+    v.noteStarting(*keyboard);
+    keyboard->noteOn(24, 1.0f); // back, before the note has rendered a block
+    startHeld(v, 1);
+    CHECK(lastSample(v) == doctest::Approx(0.25f));
+    CHECK(v.layerRegion(0) == 2);
+
+    keyboard->noteOn(62, 1.0f);
+    v.noteStarting(*keyboard); // for the next note: this one goes on unchanged
+    SOUND_STATUS intent = YSE::SS_WANTSTOSTOP;
+    for (int i = 0; i < 6; ++i)
+      v.process(intent); // past the 5 ms release of the note
+    CHECK(lastSample(v) == doctest::Approx(0.0625f));
+
+    startHeld(v, 1);
+    CHECK(lastSample(v) == doctest::Approx(0.5f));
+
+    CHECK(samplerVoice().createKeyboardState() == nullptr); // no instrument
+  }
 
   TEST_CASE("samplerVoice: choke group silences off_by voices (fast + normal)") {
     auto buildKit = [](int openOffMode) {

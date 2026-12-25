@@ -238,6 +238,14 @@ public:
   //   dspVoice* clone() override { return new MyVoice(*this); }
   virtual dspVoice* clone() = 0;
 
+  // ---- MAY implement ---------------------------------------------------
+  // For an instrument that remembers keys between notes (the sampler's key
+  // switches): a new keyboardState, or null. Setup thread.
+  virtual std::unique_ptr<keyboardState> createKeyboardState() const { return nullptr; }
+  // At the NOTE_ON, after `keyboard` heard its key: copy what the note needs.
+  // A stolen voice still fades its old note then. Audio thread.
+  virtual void noteStarting(const keyboardState& keyboard) {}
+
   // ---- delivered by the allocator (audio thread) ---------------------
   // Frequency arrives as a MIDI note number and is stored as Hz.
   void frequency(Flt midiNote) override {
@@ -296,6 +304,21 @@ Contract:
    copy or own the prototype; after setup it is never touched again and
    the caller may destroy it. This matches the ownership caveat on
    `sound::create(dspSourceObject&, …)`.
+
+### Keyboard state of an instrument
+
+Some instruments choose a sound by keys other than the note itself, such as the
+sampler's key switches ([sfz_opcode_subset.md](sfz_opcode_subset.md#key-switches),
+#1471). That memory belongs to the instrument *as one synth plays it*: not to a
+voice, since the key may start none, and not to the instrument, which synths
+share. `setup()` asks each group's first clone for a `keyboardState`; groups
+with the same instrument and channel argument share one. On the audio thread
+the synth then reports to it every NOTE_ON and NOTE_OFF within the group's
+channel and note range (after the `onNoteEvent` hook, once per event), and the
+bulk release of all-notes-off and of a stopped sound. When its `noteOn()`
+returns false the key sounds nothing and no voice is allocated or stolen.
+Otherwise the chosen voice gets `noteStarting()` at the event itself, so a
+switch later in the same block, or during a steal fade, cannot reach that note.
 
 ### Per-voice state delivery
 

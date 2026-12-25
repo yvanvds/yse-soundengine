@@ -89,6 +89,20 @@ namespace {
     return Finish(inst);
   }
 
+  // Two articulations on keys 60 up, 0.5 selected by key 24 (the default) and
+  // 0.25 by key 25.
+  std::shared_ptr<samplerInstrument> Articulations() {
+    auto inst = std::make_shared<samplerInstrument>();
+    for (int i = 0; i < 2; ++i) {
+      const float value = i == 0 ? 0.5f : 0.25f;
+      sfzRegion r = Region(AddSample(*inst, 200000, [value](long) { return value; }), 60, 127);
+      r.swLast = 24 + i;
+      inst->model.regions.push_back(r);
+    }
+    inst->model.initialKeys.last[0] = 24;
+    return Finish(inst);
+  }
+
   // A sample whose value is its frame number, on every key: what is heard
   // rises by the playback speed per sample.
   std::shared_ptr<samplerInstrument> Line() {
@@ -402,6 +416,67 @@ TEST_SUITE("dsp") {
       CHECK(last() == doctest::Approx(0.5f));
       s();
       CHECK(last() == doctest::Approx(0.125 + damper(1)).epsilon(1e-4));
+    }
+  }
+
+  TEST_CASE("sfzSampler: key switches select the articulation of the next notes (#1471)") {
+    ScopedSampleRate rate(1000);
+    const auto inst = Articulations();
+    sfzSampler s(1);
+    REQUIRE(s.instrument(inst));
+    auto last = [&] { return s.left().getPtr()[N - 1]; };
+
+    s.noteOn(60, 1.f);
+    s();
+    CHECK(last() == doctest::Approx(0.5f)); // the default
+
+    // The only voice keeps its note, and the note its articulation.
+    s.noteOn(25, 1.f);
+    s();
+    CHECK(last() == doctest::Approx(0.5f));
+    CHECK(s.active() == 1);
+    s.noteOff(25);
+
+    s.noteOn(62, 1.f);
+    s.noteOn(24, 1.f); // after the note, in the same block
+    s();
+    CHECK(last() == doctest::Approx(0.25f));
+    s.noteOn(62, 1.f);
+    s();
+    CHECK(last() == doctest::Approx(0.5f));
+
+    SUBCASE("another voice count keeps the articulation, another instrument does not") {
+      s.noteOn(25, 1.f);
+      REQUIRE(s.voices(2));
+      s.noteOn(60, 1.f);
+      s();
+      CHECK(last() == doctest::Approx(0.25f));
+      REQUIRE(s.instrument(Articulations()));
+      s.noteOn(60, 1.f);
+      s();
+      CHECK(last() == doctest::Approx(0.5f));
+    }
+    SUBCASE("a sampler that shares the instrument is not switched") {
+      sfzSampler other(1);
+      REQUIRE(other.instrument(inst));
+      s.noteOn(25, 1.f);
+      s.noteOn(60, 1.f);
+      other.noteOn(60, 1.f);
+      s();
+      other();
+      CHECK(last() == doctest::Approx(0.25f));
+      CHECK(other.left().getPtr()[N - 1] == doctest::Approx(0.5f));
+    }
+    SUBCASE("switching allocates nothing") {
+      TestHelpers::ProbeScope probe;
+      for (int i = 0; i < 4; ++i) {
+        s.midi(0x90, 24 + i % 2, 100);
+        s.noteOn(60 + i, 1.f);
+        s.midi(0x80, 24 + i % 2, 0);
+        s();
+      }
+      s.allSoundOff();
+      CHECK(TestHelpers::g_alloc_count.load() == 0);
     }
   }
 

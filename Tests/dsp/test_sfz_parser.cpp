@@ -35,11 +35,19 @@ namespace {
   }
 
   // Resolve a layer set and return it as a sorted vector of region indices.
-  // The default trigger is the note-on.
+  // The default trigger is the note-on, the default keyboard the instrument's own.
   std::vector<int> layers(const sfzInstrument& inst, int note, int vel, int hit = 0,
                           float random = 0.0f, int trigger = SFZ_TRIGGER_ATTACK) {
     int out[YSE_MAX_REGION_LAYERS];
-    int n = resolveLayers(inst, note, vel, hit, random, trigger, out);
+    int n = resolveLayers(inst, note, vel, hit, random, inst.initialKeys, trigger, out);
+    return std::vector<int>(out, out + n);
+  }
+
+  // Press key `note` and resolve the note's layers.
+  std::vector<int> press(const sfzInstrument& inst, sfzKeyState& keys, int note) {
+    const sfzKeyState seen = pressKey(inst, keys, note);
+    int out[YSE_MAX_REGION_LAYERS];
+    int n = resolveLayers(inst, note, 100, 0, 0.0f, seen, SFZ_TRIGGER_ATTACK, out);
     return std::vector<int>(out, out + n);
   }
 
@@ -280,6 +288,181 @@ TEST_SUITE("dsp") {
     CHECK(parseSFZ(text, "").layerOverflowWarning);
   }
 
+  // ─── key switches (issue #1471) ───────────────────────────────────────────
+
+  TEST_CASE("sfz: a Clarinet-KS shaped file resolves every sample and lists its switches") {
+    sfzInstrument inst = loadFixture("sfz_key_switch.sfz");
+    REQUIRE(inst.valid);
+    CHECK(inst.droppedRegions == 0);
+    REQUIRE(inst.regions.size() == 3);
+
+    // The second <control> moves default_path: the same name is another file.
+    REQUIRE(inst.samples.size() == 2);
+    CHECK(inst.samples[0].path.find("key_switch/susLong/clar_A3.wav") != std::string::npos);
+    CHECK(inst.samples[1].path.find("key_switch/stac/clar_A3.wav") != std::string::npos);
+    CHECK(inst.regions[0].sampleIndex == 0);
+    CHECK(inst.regions[1].sampleIndex == 1);
+    CHECK(inst.regions[2].sampleIndex == 1);
+
+    REQUIRE(inst.keySwitches.size() == 2);
+    CHECK(inst.keySwitches[0].key == 36);
+    CHECK(inst.keySwitches[0].label == "C2 Sustain Long");
+    CHECK(inst.keySwitches[0].isDefault);
+    CHECK(inst.keySwitches[1].key == 37);
+    CHECK(inst.keySwitches[1].label == "C#2 Staccato");
+    CHECK_FALSE(inst.keySwitches[1].isDefault);
+
+    sfzKeyState keys = inst.initialKeys;
+    CHECK(press(inst, keys, 60) == std::vector<int>{0}); // the default
+    CHECK(press(inst, keys, 37).empty()); // the switch has no region
+    CHECK(press(inst, keys, 60) == std::vector<int>{1});
+    CHECK(press(inst, keys, 72) == std::vector<int>{1}); // it stays
+    CHECK(press(inst, keys, 36).empty());
+    CHECK(press(inst, keys, 60) == std::vector<int>{0});
+  }
+
+  TEST_CASE("sfz: sw_last without a default is silent until a switch is pressed") {
+    sfzInstrument inst = parseSFZ("<global> lokey=48 sw_lokey=24 sw_hikey=30\n"
+                                  "<region> sample=*silence sw_last=24\n"
+                                  "<region> sample=*silence sw_last=25\n"
+                                  "<region> sample=*silence\n",
+                                  "");
+    REQUIRE(inst.keySwitches.size() == 2);
+    CHECK_FALSE(inst.keySwitches[0].isDefault);
+    CHECK(inst.keySwitches[0].label.empty());
+
+    sfzKeyState keys = inst.initialKeys;
+    CHECK(press(inst, keys, 60) == std::vector<int>{2}); // no condition: always
+    press(inst, keys, 25);
+    releaseKey(keys, 25);
+    CHECK(press(inst, keys, 60) == std::vector<int>{1, 2});
+    // A key of the range that no region names selects nothing.
+    press(inst, keys, 28);
+    CHECK(press(inst, keys, 60) == std::vector<int>{1, 2});
+    press(inst, keys, 24);
+    CHECK(press(inst, keys, 60) == std::vector<int>{0, 2});
+  }
+
+  TEST_CASE("sfz: switch ranges are independent, and a switch in both serves both") {
+    sfzInstrument inst =
+        parseSFZ("<group> lokey=60 sw_lokey=24 sw_hikey=27 sw_default=24\n"
+                 "<region> sample=*silence sw_last=24\n<region> sample=*silence sw_last=25\n"
+                 "<group> lokey=60 sw_lokey=36 sw_hikey=37 sw_default=37\n"
+                 "<region> sample=*silence sw_last=36\n<region> sample=*silence sw_last=37\n"
+                 "<group> lokey=60 sw_lokey=20 sw_hikey=40\n<region> sample=*silence sw_last=25\n",
+                 "");
+    REQUIRE(inst.keySwitches.size() == 4);
+    CHECK(inst.keySwitches[0].isDefault); // 24
+    CHECK(inst.keySwitches[3].isDefault); // 37
+
+    sfzKeyState keys = inst.initialKeys;
+    CHECK(press(inst, keys, 60) == std::vector<int>{0, 3});
+    press(inst, keys, 25);
+    CHECK(press(inst, keys, 60) == std::vector<int>{1, 3, 4});
+    press(inst, keys, 36); // not in 24..27, but it is in 20..40
+    CHECK(press(inst, keys, 60) == std::vector<int>{1, 2});
+  }
+
+  TEST_CASE("sfz: more switch ranges than the engine keeps apart still parse and play") {
+    std::string text;
+    for (int i = 0; i < SFZ_MAX_SWITCH_RANGES + 2; ++i) {
+      const std::string key = std::to_string(i);
+      text += "<region> sample=*silence lokey=60";
+      for (const char* opcode : {" sw_lokey=", " sw_hikey=", " sw_last="})
+        text.append(opcode).append(key);
+      text += "\n";
+    }
+    sfzInstrument inst = parseSFZ(text, "");
+    REQUIRE(inst.regions.size() == static_cast<size_t>(SFZ_MAX_SWITCH_RANGES + 2));
+    for (const sfzRegion& r : inst.regions)
+      REQUIRE(r.switchRange < SFZ_MAX_SWITCH_RANGES);
+    sfzKeyState keys = inst.initialKeys;
+    press(inst, keys, SFZ_MAX_SWITCH_RANGES + 1);
+    CHECK(press(inst, keys, 60) == std::vector<int>{SFZ_MAX_SWITCH_RANGES + 1});
+  }
+
+  TEST_CASE("sfz: sw_down and sw_up follow a held key, sw_previous the note before") {
+    sfzInstrument inst = parseSFZ("<global> lokey=48\n"
+                                  "<region> sample=*silence sw_down=c1\n"
+                                  "<region> sample=*silence sw_up=24\n"
+                                  "<region> sample=*silence sw_previous=d#4\n",
+                                  "");
+    REQUIRE(inst.regions.size() == 3);
+    CHECK(inst.regions[0].swDown == 24);
+    CHECK(inst.regions[2].swPrevious == 63);
+    CHECK(inst.keySwitches.empty()); // these are held, not selected
+
+    sfzKeyState keys = inst.initialKeys;
+    CHECK(press(inst, keys, 60) == std::vector<int>{1});
+    press(inst, keys, 24);
+    CHECK(press(inst, keys, 60) == std::vector<int>{0});
+    CHECK(press(inst, keys, 63) == std::vector<int>{0}); // not its own previous
+    CHECK(press(inst, keys, 60) == std::vector<int>{0, 2});
+    releaseKey(keys, 24);
+    CHECK(press(inst, keys, 60) == std::vector<int>{1});
+  }
+
+  TEST_CASE("sfz: only a switch key that sounds nothing needs no voice") {
+    sfzInstrument inst = parseSFZ("<region> sample=*silence lokey=60 sw_last=24\n"
+                                  "<region> sample=*silence key=25 sw_last=25\n"
+                                  "<region> sample=*silence lokey=60 sw_down=26 sw_up=27\n",
+                                  "");
+    auto needs = [&](int note) {
+      sfzKeyState keys = inst.initialKeys;
+      const sfzKeyState seen = pressKey(inst, keys, note);
+      return needsVoice(inst, seen, note, 100);
+    };
+    CHECK_FALSE(needs(24));
+    CHECK(needs(25)); // a switch with a region of its own
+    CHECK_FALSE(needs(26));
+    CHECK_FALSE(needs(27));
+    CHECK(needs(40)); // no region, no switch: an ordinary note, dropped by its voice
+  }
+
+  TEST_CASE("sfz: malformed key-switch values are ignored") {
+    sfzInstrument inst = parseSFZ("<global> sw_default=200\n"
+                                  "<region> sample=*silence sw_last=128 sw_down=-1 sw_up=h2 "
+                                  "sw_previous=x sw_lokey=300 sw_hikey=\n",
+                                  "");
+    REQUIRE(inst.regions.size() == 1);
+    CHECK(inst.regions[0].swLast == SFZ_NO_KEY);
+    CHECK(inst.regions[0].swLokey == 0);
+    CHECK(inst.regions[0].swHikey == 127);
+    CHECK(layers(inst, 60, 64) == std::vector<int>{0});
+
+    // A default that names no switch selects nothing.
+    inst = parseSFZ("<region> sample=*silence sw_last=24 sw_default=30\n", "");
+    CHECK(layers(inst, 60, 64).empty());
+  }
+
+  TEST_CASE("sfz: articulations do not count as simultaneous layers") {
+    auto five = [](const char* opcode) {
+      std::string text;
+      for (int i = 0; i < 5; ++i)
+        text.append("<region> sample=*silence ")
+            .append(opcode)
+            .append("=" + std::to_string(24 + i) + "\n");
+      return text;
+    };
+    const std::string always = "<region> sample=*silence\n";
+    CHECK_FALSE(parseSFZ(five("sw_last"), "").layerOverflowWarning);
+    CHECK_FALSE(parseSFZ(always + always + always + five("sw_last"), "").layerOverflowWarning);
+    CHECK_FALSE(parseSFZ(five("sw_previous"), "").layerOverflowWarning);
+    CHECK(parseSFZ(five("sw_down"), "").layerOverflowWarning); // all can be held
+
+    // One articulation too many layers deep, and not the first.
+    std::string deep = "<region> sample=*silence sw_last=24\n";
+    for (int i = 0; i < 5; ++i)
+      deep += "<region> sample=*silence sw_last=25\n";
+    CHECK(parseSFZ(deep, "").layerOverflowWarning);
+
+    // Held or not: four either way.
+    std::string held;
+    for (int i = 0; i < 4; ++i)
+      held += "<region> sample=*silence sw_down=24\n<region> sample=*silence sw_up=24\n";
+    CHECK_FALSE(parseSFZ(held, "").layerOverflowWarning);
+  }
+
   // ─── >4-layer cell: truncation + parse warning ────────────────────────────
 
   TEST_CASE("sfz: over-bound cell truncates by priority and warns at parse time") {
@@ -353,7 +536,7 @@ TEST_SUITE("dsp") {
     CHECK(layers(inst, 60, 64, 0).size() >= 1);
     int out[YSE_MAX_REGION_LAYERS];
     // velocity 0 is below every region's lovel (1) -> no match
-    CHECK(resolveLayers(inst, 60, 0, 0, 0.0f, SFZ_TRIGGER_ATTACK, out) == 0);
+    CHECK(resolveLayers(inst, 60, 0, 0, 0.0f, inst.initialKeys, SFZ_TRIGGER_ATTACK, out) == 0);
   }
 
   // ─── note-name parsing edge cases via a synthetic instrument ──────────────

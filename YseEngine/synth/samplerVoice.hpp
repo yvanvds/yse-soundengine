@@ -232,6 +232,42 @@ namespace YSE {
     };
 
     /**
+     *  @brief The key switches of one instrument as one player presses them
+     *         (``sw_*``, issue #1471).
+     *
+     *  Each synth (and each ``DSP::sfzSampler``) has its own, so players that
+     *  share a ``samplerInstrument`` never switch each other.
+     */
+    class API samplerKeyboard : public keyboardState {
+    public:
+      /** @brief The keyboard of @p instrument (not null), its defaults selected. */
+      explicit samplerKeyboard(std::shared_ptr<samplerInstrument> instrument);
+
+      bool noteOn(int note, Flt velocity) override;
+      void noteOff(int note) override;
+      void allNotesOff() override;
+      const void* instrument() const override {
+        return inst.get();
+      }
+
+      /** @brief The keyboard as the regions of the last note-on see it. */
+      const DSP::sfzKeyState& lastNote() const {
+        return noteKeys;
+      }
+
+      /** @brief Go on from the switches and keys of @p other, a keyboard of
+       *         the same instrument. */
+      void continueFrom(const samplerKeyboard& other) {
+        keys = other.keys;
+      }
+
+    private:
+      std::shared_ptr<samplerInstrument> inst;
+      DSP::sfzKeyState keys; // now
+      DSP::sfzKeyState noteKeys; // at the last note-on
+    };
+
+    /**
      *  @brief SFZ sampler voice — renders the shared region table for one note.
      *
      *  Load an instrument (``loadSFZ`` / ``configure``) into the prototype, then
@@ -275,6 +311,14 @@ namespace YSE {
       /** @brief Return a new voice sharing this voice's instrument, fresh state. Setup-thread only.
        */
       dspVoice* clone() override;
+
+      /** @brief The key switches of this voice's instrument; null without one. */
+      std::unique_ptr<keyboardState> createKeyboardState() const override;
+
+      /** @brief Take the key switches for the next note from @p keyboard, a
+       *         ``samplerKeyboard``. A voice that is never told plays the
+       *         instrument's default switches. */
+      void noteStarting(const keyboardState& keyboard) override;
 
       /** @brief Store the note frequency (Hz, base) and the raw MIDI note the
        *  region matcher needs. Called by the allocator on NOTE_ON. */
@@ -377,8 +421,14 @@ namespace YSE {
       int noteKey_ = 60;
       int noteVel_ = 127;
       Flt noteRandom_ = 0.f;
+      DSP::sfzKeyState noteKeys_; // the key switches at its NOTE_ON
       double noteSeconds_ = 0.0; // since NOTE_ON (rt_decay)
       bool keyReleasePending_ = false; // release_key regions wait for the key-up
+
+      // The key switches of the next note, given at its NOTE_ON. Apart from
+      // noteKeys_, because a stolen voice still fades the note before it.
+      DSP::sfzKeyState nextKeys_;
+      bool nextKeysGiven_ = false;
 
       // Random layers: this voice's own generator, seeded from the engine's at
       // the first NOTE_ON and again after YSE::RandomSeed() / Randomize(). A

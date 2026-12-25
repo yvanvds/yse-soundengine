@@ -46,6 +46,28 @@ pedal does. ``rt_decay`` makes either softer by that many dB for each second
 the note lasted. The release sample plays to its end in the voice of its note,
 so an instrument that has them keeps its voices a little longer.
 
+Key switches
+------------
+
+An instrument with several articulations often chooses one with keys outside
+its playing range: press the switch, and the next notes are staccato. Send the
+switch as an ordinary ``noteOn``. Notes that already sound do not change, and a
+switch without a region of its own takes no voice. The opcodes are ``sw_last``,
+``sw_lokey`` / ``sw_hikey`` and ``sw_default``; ``sw_down`` / ``sw_up`` play a
+region while a key is held or not, and ``sw_previous`` after a given note.
+
+The loaded instrument lists its switches, so a program can show them:
+
+.. code-block:: cpp
+
+   for (const auto& s : proto_->instrument()->model.keySwitches)
+     std::cout << s.key << ' ' << s.label << (s.isDefault ? " (default)" : "") << '\n';
+
+In C, ``yse_sfz_get_key_switch_count`` and its companions read the same list.
+Each synth remembers its own switches, also when several play one loaded
+instrument. A voice group hears only the keys in the note range it was given in
+``addVoices``, so that range must include the switches.
+
 The sustain pedal
 -----------------
 

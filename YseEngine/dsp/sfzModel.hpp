@@ -9,9 +9,10 @@
     into an immutable region table, plus allocation-free region-resolution
     free functions the sampler voice (#174) calls on the audio thread.
 
-    Nothing in this file runs on the audio thread except resolveLayers(),
-    which is allocation-free and takes only integer and float field compares
-    over the immutable table.
+    Nothing in this file runs on the audio thread except resolveLayers() and
+    the key-switch functions (pressKey(), releaseKey(), needsVoice()), which
+    are allocation-free and take only integer and float field compares over
+    the immutable table.
 
   ==============================================================================
 */
@@ -19,6 +20,8 @@
 #ifndef SFZMODEL_HPP_INCLUDED
 #define SFZMODEL_HPP_INCLUDED
 
+#include <array>
+#include <cstdint>
 #include <string>
 #include <vector>
 
@@ -40,6 +43,14 @@ namespace YSE {
     /// Sample-table index meaning "this region produces silence" (sample=*silence).
     /// Distinct from a real de-duplicated sample entry.
     constexpr int SFZ_SILENCE_SAMPLE = -2;
+
+    /// "No key": an unset key-switch opcode, or a switch not pressed yet.
+    constexpr int SFZ_NO_KEY = -1;
+
+    /// How many different sw_lokey..sw_hikey ranges one instrument keeps
+    /// apart, each with its own last-pressed switch. Further ranges share the
+    /// last one; the parser warns.
+    constexpr int SFZ_MAX_SWITCH_RANGES = 8;
 
     /// How a region's sample loops (the SFZ ``loop_mode`` opcode).
     enum sfzLoopMode {
@@ -94,6 +105,14 @@ namespace YSE {
       float lorand = 0.0f, hirand = 1.0f; ///< Random range [lorand, hirand) (0/1 = always).
       int trigger = SFZ_TRIGGER_ATTACK; ///< What starts the region.
 
+      // --- key switches (SFZ_NO_KEY = no condition) ---
+      int swLast = SFZ_NO_KEY; ///< Sounds while this is the switch pressed last.
+      int swDown = SFZ_NO_KEY; ///< Sounds while this key is down.
+      int swUp = SFZ_NO_KEY; ///< Sounds while this key is up.
+      int swPrevious = SFZ_NO_KEY; ///< Sounds when this was the note before.
+      int swLokey = 0, swHikey = 127; ///< The switches that take over from swLast.
+      int switchRange = 0; ///< The slot of that range in sfzKeyState::last.
+
       // --- crossfades (NOTE_ON-time constant gains; 0 = unset) ---
       int xfinLokey = 0, xfinHikey = 0, xfoutLokey = 0, xfoutHikey = 0;
       int xfinLovel = 0, xfinHivel = 0, xfoutLovel = 0, xfoutHivel = 0;
@@ -128,12 +147,38 @@ namespace YSE {
       float egSustain = 1.0f, egRelease = 0.0f;
     };
 
+    /// The keyboard as the sw_* opcodes see it. Mutable, so it is not part of
+    /// the shared table: whoever plays the instrument keeps one, starting from
+    /// sfzInstrument::initialKeys. Plain data, copied without allocating.
+    struct sfzKeyState {
+      std::array<int, SFZ_MAX_SWITCH_RANGES> last; ///< Per range, the switch pressed last.
+      int previous = SFZ_NO_KEY; ///< The note-on before this one.
+      std::array<std::uint64_t, 2> down{}; ///< One bit per key that is down.
+
+      sfzKeyState() {
+        last.fill(SFZ_NO_KEY);
+      }
+      /// Whether `key` (0..127) is down.
+      bool isDown(int key) const {
+        return ((down[static_cast<std::size_t>(key >> 6)] >> (key & 63)) & 1U) != 0;
+      }
+    };
+
+    /// A key that selects an articulation (sw_last), for a host to show.
+    struct sfzKeySwitch {
+      int key = 0; ///< The key, 0..127.
+      std::string label; ///< Its sw_label; empty when the file has none.
+      bool isDefault = false; ///< Selected before any switch is pressed (sw_default).
+    };
+
     /// The parser's output: an immutable flattened region table plus the
     /// de-duplicated sample list. Owned (shared) by the voice-group prototype;
     /// this is an engine asset, not sampler-private (spec §10).
     struct sfzInstrument {
       std::vector<sfzRegion> regions; ///< Flattened; index == file order.
       std::vector<sfzSample> samples; ///< De-duped by resolved path.
+      std::vector<sfzKeySwitch> keySwitches; ///< The sw_last keys, ascending; empty = none.
+      sfzKeyState initialKeys; ///< The keyboard before the first note (sw_default applied).
       std::string defaultPath; ///< Effective default_path at end of parse.
       std::string sourceFile; ///< Source .sfz path (for logging), if any.
 
@@ -161,21 +206,42 @@ namespace YSE {
     // ---- Region resolution (audio-thread callable; allocation-free) ---------
 
     /// Whether a region matches a raw (note 0..127, velocity 1..127), ignoring
-    /// round-robin, the random range and the trigger. Pure integer compares.
+    /// round-robin, the random range, the key switches and the trigger. Pure
+    /// integer compares.
     bool regionMatches(const sfzRegion& r, int note, int velocity);
+
+    /// Whether the sw_last / sw_down / sw_up / sw_previous conditions of a
+    /// region all hold for `keys`. Pure integer compares.
+    bool switchMatches(const sfzRegion& r, const sfzKeyState& keys);
+
+    /// Key `note` (0..127) goes down. Updates `keys` and returns the keyboard
+    /// the regions of this note must be tested with: the key counts as down and
+    /// as the last switch already, `previous` is still the note before it.
+    /// Allocation-free, O(regions).
+    sfzKeyState pressKey(const sfzInstrument& inst, sfzKeyState& keys, int note);
+
+    /// Key `note` (0..127) goes up.
+    void releaseKey(sfzKeyState& keys, int note);
+
+    /// False when `note` is a key switch that sounds no region itself: it only
+    /// changes `keys`, so it must not take a voice from a sounding note.
+    /// Allocation-free, O(regions).
+    bool needsVoice(const sfzInstrument& inst, const sfzKeyState& keys, int note, int velocity);
 
     /// Resolve the layer set that `trigger` (an sfzTrigger) starts for
     /// (note, velocity) on hit number `hit` (the note's round-robin counter, 0-based) with the
     /// random number `random` in [0, 1). The caller draws `random` once per note-on, so all regions
     /// of the note test the same number: a region sounds only when lorand <= random < hirand, and
-    /// hirand = 1 also covers 1. Regions with another trigger do not count, so release regions
-    /// never push out an attack layer. Writes up to YSE_MAX_REGION_LAYERS region indices into
-    /// `outIndices` (ascending file order) and returns the count (0..YSE_MAX_REGION_LAYERS). If
-    /// more than the bound match, the set is truncated by the deterministic priority rule (spec
-    /// §5): narrowest velocity range, then narrowest key range, then last-in-file. Allocation-free
-    /// and O(regions) — safe on the audio thread over the immutable table.
+    /// hirand = 1 also covers 1. `keys` is the keyboard at the note-on (pressKey()): a region whose
+    /// key switches do not match it does not count. Regions with another trigger do not count
+    /// either, so release regions never push out an attack layer. Writes up to
+    /// YSE_MAX_REGION_LAYERS region indices into `outIndices` (ascending file order) and returns
+    /// the count (0..YSE_MAX_REGION_LAYERS). If more than the bound match, the set is truncated by
+    /// the deterministic priority rule (spec §5): narrowest velocity range, then narrowest key
+    /// range, then last-in-file. Allocation-free and O(regions) — safe on the audio thread over the
+    /// immutable table.
     int resolveLayers(const sfzInstrument& inst, int note, int velocity, int hit, float random,
-                      int trigger, int outIndices[YSE_MAX_REGION_LAYERS]);
+                      const sfzKeyState& keys, int trigger, int outIndices[YSE_MAX_REGION_LAYERS]);
 
   } // namespace DSP
 } // namespace YSE

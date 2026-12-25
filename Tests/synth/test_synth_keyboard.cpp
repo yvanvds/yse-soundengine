@@ -366,6 +366,129 @@ TEST_SUITE("synth") {
     }
   }
 
+  // ─── the sampler's key switches (#1471) ───────────────────────────────────
+
+  TEST_CASE("synth keyboard: key switches select the articulation, per synth") {
+    // Keys 60 up: 0.5 selected by key 24 (the default), 0.25 by key 25, and
+    // 0.125 on top while key 26 is down. The switch keys have no region.
+    auto inst = std::make_shared<YSE::SYNTH::samplerInstrument>();
+    for (float value : {0.5f, 0.25f, 0.125f}) {
+      YSE::SYNTH::residentSample rs;
+      YSE::DSP::fileBuffer b;
+      b.resize(2000000);
+      static_cast<YSE::DSP::buffer&>(b) = value;
+      rs.frames = 2000000;
+      rs.loaded = true;
+      rs.channels.push_back(b);
+      const int index = static_cast<int>(inst->samples.size());
+      inst->samples.push_back(std::move(rs));
+      YSE::DSP::sfzRegion r;
+      r.sampleIndex = index;
+      r.lokey = 60;
+      r.ampVeltrack = 0.f;
+      r.pitchKeytrack = 0.f;
+      (index < 2 ? r.swLast : r.swDown) = 24 + index;
+      inst->model.regions.push_back(r);
+    }
+    inst->model.initialKeys.last[0] = 24;
+    inst->model.valid = true;
+    YSE::SYNTH::samplerVoice proto;
+    proto.setInstrument(inst);
+
+    auto level = [](implementationObject& impl) {
+      YSE::DSP::buffer& out = impl.getOutputSource().samples[0];
+      return out.getPtr()[out.getLength() - 1];
+    };
+    auto start = [](implementationObject& impl) {
+      SOUND_STATUS intent = YSE::SS_WANTSTOPLAY;
+      renderBlock(impl, intent);
+    };
+    // Past a steal fade or the 5 ms release, and the panner's glide.
+    const int settle = 20;
+
+    implementationObject impl(nullptr);
+    impl.addVoiceGroup(&proto, 1, 0, 0, 127);
+    impl.setup();
+    start(impl);
+    impl.sendMessage(noteOnMsg(1, 60, 1.f));
+    render(impl, settle);
+    const float full = level(impl); // 0.5 through the panner
+    REQUIRE(full > 0.f);
+
+    SUBCASE("a switch takes no voice, changes no sounding note, and holds for the next ones") {
+      impl.sendMessage(noteOnMsg(1, 25, 1.f));
+      impl.sendMessage(noteOffMsg(1, 25));
+      render(impl, settle);
+      CHECK(level(impl) == doctest::Approx(full).epsilon(1e-3)); // the one voice plays on
+      impl.sendMessage(noteOnMsg(1, 62, 1.f)); // steals it
+      impl.sendMessage(noteOnMsg(1, 24, 1.f)); // too late for that note
+      render(impl, settle);
+      CHECK(level(impl) == doctest::Approx(0.5f * full).epsilon(1e-3));
+      impl.sendMessage(noteOnMsg(1, 64, 1.f));
+      render(impl, settle);
+      CHECK(level(impl) == doctest::Approx(full).epsilon(1e-3));
+    }
+    SUBCASE("sw_down counts the key itself, not a pedal, and all notes off lifts it") {
+      impl.sendMessage(sustainMsg(1, true));
+      impl.sendMessage(noteOnMsg(1, 26, 1.f));
+      impl.sendMessage(noteOnMsg(1, 62, 1.f));
+      render(impl, settle);
+      CHECK(level(impl) == doctest::Approx(1.25f * full).epsilon(1e-3));
+      impl.sendMessage(noteOffMsg(1, 26));
+      impl.sendMessage(noteOnMsg(1, 62, 1.f));
+      render(impl, settle);
+      CHECK(level(impl) == doctest::Approx(full).epsilon(1e-3));
+
+      impl.sendMessage(noteOnMsg(1, 26, 1.f));
+      messageObject off;
+      off.ID = YSE::SYNTH::ALL_NOTES_OFF;
+      off.allOff.channel = 1;
+      impl.sendMessage(off);
+      impl.sendMessage(noteOnMsg(1, 62, 1.f));
+      render(impl, settle);
+      CHECK(level(impl) == doctest::Approx(full).epsilon(1e-3));
+    }
+    SUBCASE("two synths on one instrument do not switch each other") {
+      implementationObject other(nullptr);
+      other.addVoiceGroup(&proto, 1, 0, 0, 127);
+      other.setup();
+      start(other);
+      impl.sendMessage(noteOnMsg(1, 25, 1.f));
+      impl.sendMessage(noteOnMsg(1, 62, 1.f));
+      render(impl, settle);
+      other.sendMessage(noteOnMsg(1, 62, 1.f));
+      render(other, settle);
+      CHECK(level(impl) == doctest::Approx(0.5f * full).epsilon(1e-3));
+      CHECK(level(other) == doctest::Approx(full).epsilon(1e-3));
+    }
+    SUBCASE("groups that split one instrument on a channel share its switches") {
+      implementationObject split(nullptr);
+      split.addVoiceGroup(&proto, 1, 1, 0, 71);
+      split.addVoiceGroup(&proto, 1, 1, 72, 127);
+      split.addVoiceGroup(&proto, 1, 2, 0, 127); // another part
+      split.setup();
+      start(split);
+      split.sendMessage(noteOnMsg(1, 25, 1.f));
+      split.sendMessage(noteOnMsg(1, 80, 1.f));
+      render(split, settle);
+      CHECK(level(split) == doctest::Approx(0.5f * full).epsilon(1e-3));
+      split.sendMessage(noteOffMsg(1, 80));
+      split.sendMessage(noteOnMsg(2, 80, 1.f));
+      render(split, settle);
+      CHECK(level(split) == doctest::Approx(full).epsilon(1e-3));
+    }
+    SUBCASE("switching and stealing allocate nothing") {
+      TestHelpers::ProbeScope probe;
+      for (int i = 0; i < 4; ++i) {
+        impl.sendMessage(noteOnMsg(1, 24 + i % 3, 1.f));
+        impl.sendMessage(noteOnMsg(1, 60 + i, 1.f));
+        impl.sendMessage(noteOffMsg(1, 24 + i % 3));
+        render(impl, settle);
+      }
+      CHECK(TestHelpers::g_alloc_count.load() == 0);
+    }
+  }
+
   // ─── soft pedal scales the velocity of new notes only ─────────────────────
 
   TEST_CASE("synth keyboard: the soft pedal lowers the level of notes started under it") {

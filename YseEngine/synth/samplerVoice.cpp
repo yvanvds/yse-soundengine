@@ -12,6 +12,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <utility>
 
 #include "../headers/constants.hpp"
 #include "../utils/misc.hpp"
@@ -43,6 +44,11 @@ namespace YSE {
     static inline Flt rateAdjustment(const residentSample& rs) {
       return rs.fileRate > 0.0f ? rs.fileRate / static_cast<Flt>(SAMPLERATE)
                                 : rs.sampleRateAdjustment;
+    }
+
+    // MIDI velocity 1..127 of a normalised one, for the region ranges.
+    static inline int midiVelocity(Flt velocity) {
+      return std::min(127, std::max(1, static_cast<int>(std::lround(velocity * 127.0f))));
     }
 
     // ---- sfzADSR (allocation-free DAHDSR) ---------------------------------
@@ -204,6 +210,25 @@ namespace YSE {
       return true;
     }
 
+    // ---- samplerKeyboard --------------------------------------------------
+
+    samplerKeyboard::samplerKeyboard(std::shared_ptr<samplerInstrument> instrument)
+      : inst(std::move(instrument)), keys(inst->model.initialKeys), noteKeys(keys) {}
+
+    bool samplerKeyboard::noteOn(int note, Flt velocity) {
+      note &= 127; // as samplerVoice::startNote()
+      noteKeys = DSP::pressKey(inst->model, keys, note);
+      return DSP::needsVoice(inst->model, noteKeys, note, midiVelocity(velocity));
+    }
+
+    void samplerKeyboard::noteOff(int note) {
+      DSP::releaseKey(keys, note & 127);
+    }
+
+    void samplerKeyboard::allNotesOff() {
+      keys.down.fill(0);
+    }
+
     // ---- samplerVoice -----------------------------------------------------
 
     samplerVoice::samplerVoice(int outputChannels) : dspVoice(outputChannels) {
@@ -223,6 +248,17 @@ namespace YSE {
 
     dspVoice* samplerVoice::clone() {
       return new samplerVoice(*this);
+    }
+
+    std::unique_ptr<keyboardState> samplerVoice::createKeyboardState() const {
+      if (!inst) return nullptr;
+      return std::make_unique<samplerKeyboard>(inst);
+    }
+
+    void samplerVoice::noteStarting(const keyboardState& keyboard) {
+      // Always the type createKeyboardState() made.
+      nextKeys_ = static_cast<const samplerKeyboard&>(keyboard).lastNote();
+      nextKeysGiven_ = true;
     }
 
     void samplerVoice::frequency(Flt midiNote) {
@@ -399,8 +435,7 @@ namespace YSE {
       if (!inst || !inst->valid()) return;
 
       const int n = note_.load(std::memory_order_relaxed) & 127;
-      int vel = static_cast<int>(std::lround(getVelocity() * 127.0f));
-      vel = std::min(127, std::max(1, vel));
+      const int vel = midiVelocity(getVelocity());
 
       // Round-robin: read + increment the per-key counter in this single-threaded
       // audio pass; the region table stays immutable (spec §4).
@@ -408,6 +443,7 @@ namespace YSE {
       noteKey_ = n;
       noteVel_ = vel;
       noteRandom_ = drawRandom();
+      noteKeys_ = nextKeysGiven_ ? nextKeys_ : inst->model.initialKeys;
       noteSeconds_ = 0.0;
 
       const int count = startLayers(DSP::SFZ_TRIGGER_ATTACK);
@@ -422,8 +458,8 @@ namespace YSE {
     }
 
     int samplerVoice::resolveSet(int trigger, int out[DSP::YSE_MAX_REGION_LAYERS]) const {
-      return DSP::resolveLayers(inst->model, noteKey_, noteVel_, lastHit_, noteRandom_, trigger,
-                                out);
+      return DSP::resolveLayers(inst->model, noteKey_, noteVel_, lastHit_, noteRandom_, noteKeys_,
+                                trigger, out);
     }
 
     int samplerVoice::startLayers(int trigger) {

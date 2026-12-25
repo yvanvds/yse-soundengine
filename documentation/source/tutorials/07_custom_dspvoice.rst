@@ -42,6 +42,12 @@ The engine delivers the current note's parameters as atomics you read inside
 false once the key is up, also while a pedal still holds the note. You never
 write them.
 
+An instrument whose sound depends on keys played before the note, as the SFZ
+sampler's does with key switches, can return a
+:cpp:class:`YSE::SYNTH::keyboardState` from ``createKeyboardState()``. The synth
+reports its keys to it, and hands it to each voice in ``noteStarting()``. Most
+voices need neither.
+
 Allocate everything up front
 ----------------------------
 

@@ -20,6 +20,7 @@
 
 using namespace YSE::DSP;
 using YSE::SYNTH::samplerInstrument;
+using YSE::SYNTH::samplerKeyboard;
 using YSE::SYNTH::samplerVoice;
 
 namespace {
@@ -60,7 +61,10 @@ struct sfzSampler::slot {
 // An instrument with its voices, built on the control side and handed over
 // whole. Made and freed off the audio thread.
 struct sfzSampler::pool {
+  explicit pool(const std::shared_ptr<samplerInstrument>& playable)
+    : instrument(playable), keyboard(playable) {}
   std::shared_ptr<samplerInstrument> instrument;
+  samplerKeyboard keyboard; // the key switches
   std::vector<std::unique_ptr<samplerVoice>> voices;
   std::vector<slot> slots;
 };
@@ -83,8 +87,7 @@ sfzSampler::~sfzSampler() {
 
 bool sfzSampler::Publish(std::shared_ptr<samplerInstrument> playable, const std::string& name,
                          UInt count) {
-  auto* next = new pool(); // NOLINT(cppcoreguidelines-owning-memory): handed over
-  next->instrument = playable;
+  auto* next = new pool(playable); // NOLINT(cppcoreguidelines-owning-memory): handed over
   samplerVoice prototype(1);
   prototype.setInstrument(playable);
   next->voices.reserve(count);
@@ -161,6 +164,9 @@ void sfzSampler::Take() {
   if (retired.load(std::memory_order_acquire) != nullptr) return;
   pool* next = incoming.exchange(nullptr, std::memory_order_acq_rel);
   if (next == nullptr) return;
+  // Another voice count for the same instrument keeps its articulation.
+  if (current != nullptr && current->instrument == next->instrument)
+    next->keyboard.continueFrom(current->keyboard);
   retired.store(current, std::memory_order_release);
   current = next;
   sounding = 0;
@@ -202,6 +208,7 @@ void sfzSampler::noteOn(Int note, Flt velocity) {
   if (note < 0 || note > 127) return;
   Take();
   if (current == nullptr || current->slots.empty()) return;
+  if (!current->keyboard.noteOn(note, velocity)) return; // a key switch only
   UInt index = 0;
   slot& s = *Claim(index);
   samplerVoice& v = *current->voices[index];
@@ -210,6 +217,7 @@ void sfzSampler::noteOn(Int note, Flt velocity) {
   v.tune(keyCents[static_cast<std::size_t>(note)]);
   v.pitchWheel(bend);
   v.keyDown(true);
+  v.noteStarting(current->keyboard);
   s.intent = SS_WANTSTOPLAY;
   s.note = note;
   s.age = ++clock;
@@ -221,6 +229,7 @@ void sfzSampler::noteOn(Int note, Flt velocity) {
 
 void sfzSampler::noteOff(Int note) {
   if (current == nullptr) return;
+  if (note >= 0 && note <= 127) current->keyboard.noteOff(note);
   for (std::size_t i = 0; i < current->slots.size(); ++i) {
     slot& s = current->slots[i];
     if (!s.held || s.note != note) continue;
@@ -255,6 +264,7 @@ void sfzSampler::pitchBend(Flt position) {
 void sfzSampler::allNotesOff() {
   pedal = false;
   if (current == nullptr) return;
+  current->keyboard.allNotesOff();
   for (std::size_t i = 0; i < current->slots.size(); ++i) {
     slot& s = current->slots[i];
     s.held = false;
@@ -266,6 +276,7 @@ void sfzSampler::allNotesOff() {
 
 void sfzSampler::allSoundOff() {
   if (current == nullptr) return;
+  current->keyboard.allNotesOff();
   for (slot& s : current->slots) {
     s.intent = SS_STOPPED;
     s.held = false;

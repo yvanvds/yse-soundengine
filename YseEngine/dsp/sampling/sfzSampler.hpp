@@ -62,10 +62,13 @@ namespace YSE {
      *  comes up. Regions with ``trigger=release`` start at that release,
      *  ``trigger=release_key`` ones when the key goes up, pedal or not; the
      *  voice sounds until they have ended. A note with no matching region is
-     *  silent. ``midi`` reads raw channel messages on any channel: note on
-     *  and off, controllers 64 (sustain), 120 (all sound off), 121 (reset:
-     *  pedal up, bend 0) and 123 (all notes off), and the pitch wheel (two
-     *  semitones either way, the sampler voice's bend range).
+     *  silent. A key switch (``sw_last``, ``sw_down``) selects the regions of the
+     *  notes after it, not of those that sound; it takes no voice unless a
+     *  region plays on it. The switches are this sampler's own and start again
+     *  from ``sw_default`` with another instrument. ``midi`` reads raw channel messages on any
+     * channel: note on and off, controllers 64 (sustain), 120 (all sound off), 121 (reset: pedal
+     * up, bend 0) and 123 (all notes off), and the pitch wheel (two semitones either way, the
+     * sampler voice's bend range).
      *
      *  **Output.** ``operator()`` renders a block into ``left()`` and
      *  returns it; ``right()`` is filled by the same call. The voice mixes

@@ -119,12 +119,12 @@ without a new design pass:
   Only the *amplitude* EG (`ampeg_*`) is in v1
   ([§4](#the-opcode-subset-normative-table)). `fil_*`, `cutoff`,
   `lfoN_*`, `pitcheg_*`, `fileg_*`, effect sends → out.
-- **No key/CC switching, no CC crossfades.** `sw_*`,
+- **No CC switching, no CC crossfades.**
   `on_locc*`, `locc`/`hicc`, `xfin_locc*` → out, each
   with rationale in [§4](#the-opcode-subset-normative-table). (Round-robin,
   choke groups, and velocity/key crossfades are **IN** — see the
-  amendment note above — and so are random layers, since #1470, and
-  release triggers, since #1469.)
+  amendment note above — and so are random layers, since #1470,
+  release triggers, since #1469, and key switches, since #1471.)
 - **Nothing sampler-specific about 3D positioning.** The sampler voice is
   an ordinary `dspVoice`; it inherits whatever spatialization the synth
   core provides — including the per-voice pan/distance of the per-note
@@ -256,7 +256,14 @@ OUT by default.
 | `lorand` / `hirand` | **IN** | `0` / `1` | **Random layers.** One random number per note picks among alternative regions ([below](#groups--choke)). |
 | `trigger` | **IN** | `attack` | What starts the region: `attack` (the note-on), `release` or `release_key` ([below](#release-triggers)). `first` and `legato` are not supported yet (#1474): logged, and the region plays as `attack`. |
 | `lochan` / `hichan` | **OUT** | — | Channel filtering is done by the synth-core voice *group* (`addVoices` channel arg), not per region. Rationale: avoids two competing channel filters. |
-| `lobend`/`hibend`, `locc`/`hicc`, `sw_*` | **OUT** | — | Bend/CC/key-switch region gating are v2-flavoured expression features; out for v1. |
+| `sw_last` | **IN** | — | **Key switches.** The region sounds while this key is the switch pressed last ([below](#key-switches)). |
+| `sw_lokey` / `sw_hikey` | **IN** | `0` / `127` | The range of switches that take over from the region's `sw_last`. |
+| `sw_default` | **IN** | — | The switch that counts as pressed before the first one is. |
+| `sw_down` / `sw_up` | **IN** | — | The region sounds only while this key is down / up. |
+| `sw_previous` | **IN** | — | The region sounds only when this key was the note-on before. |
+| `sw_label` | **IN** | — | The name of the region's `sw_last` switch, for a host to show. |
+| `sw_lolast` / `sw_hilast`, `sw_vel` | **OUT** | — | A range of switches for one region (ARIA), and taking the velocity of the note before. |
+| `lobend`/`hibend`, `locc`/`hicc` | **OUT** | — | Bend/CC region gating are v2-flavoured expression features; out for v1. |
 
 Key/velocity names accept both note numbers (`0`–`127`) and note names
 (`c4`, `f#3`) per the SFZ spec; the parser normalises names to numbers.
@@ -417,6 +424,47 @@ Rules for both:
   layers. It is not choked itself, and a choke is not a release: it starts no
   release regions.
 
+### Key switches
+
+**`sw_last` / `sw_lokey` / `sw_hikey` / `sw_default` / `sw_down` / `sw_up` /
+`sw_previous` / `sw_label` — IN (#1471).** An instrument with several
+articulations chooses one with keys, mostly outside the playing range. Keys
+are numbers or names, `0`–`127`; a region with several of these opcodes sounds
+only when all of them hold.
+
+- **`sw_last`.** A key that some region names in `sw_last` is a switch. A region
+  sounds while its `sw_last` is the switch pressed last among those in its
+  `sw_lokey`..`sw_hikey`. Switches in another range leave it alone, so an
+  instrument can have independent sets, at most `SFZ_MAX_SWITCH_RANGES = 8`
+  (later ranges share the last one, logged). A key in the range that no region
+  names switches nothing, as in sfizz: without that rule an omitted range
+  (`0`..`127`) would let every melody note deselect the articulation.
+- **`sw_default`** belongs to the instrument, whichever header holds it. It acts
+  as if the key had been pressed before the first note; with several, the last
+  in the file wins within a range. Without one, `sw_last` regions are silent
+  until a switch is pressed.
+- **`sw_down` / `sw_up`** follow the key itself. A pedal does not hold it.
+- **`sw_previous`** compares with the note-on before this one, switches
+  included.
+- **Time.** A press counts from its own note on, so a switch key can have a
+  region that sounds when it is pressed. A note is tested with the keyboard at
+  its NOTE_ON and keeps that to its end: a later switch does not change it,
+  and its release regions are those of its own articulation.
+- **Voices.** A switch key that sounds no region starts no voice, so it never
+  steals one. The round-robin counter of that key does not advance.
+- **Where the state lives.** With the player, not in the shared instrument:
+  `SYNTH::samplerKeyboard`, which the voice makes through
+  `dspVoice::createKeyboardState()` ([synth_core.md §3][doc-synth]). Each synth
+  has its own, and so has each `DSP::sfzSampler`; two that share one
+  `samplerInstrument` never switch each other. Voice groups of one synth with
+  the same instrument and the same channel argument share one state, so a split
+  instrument is switched as a whole. A group hears only the keys in its own
+  note range, so the range given to `addVoices()` must hold the switches.
+- **For a host.** `sfzInstrument::keySwitches` lists the `sw_last` keys in
+  ascending order with their label and whether each is the default; the C API
+  reads the same list with `yse_sfz_get_key_switch_*`. The first label given
+  for a key counts.
+
 ---
 
 ## Region selection
@@ -445,7 +493,9 @@ Selection order of operations:
 3. **Random filter**: drop regions whose `lorand`/`hirand` range does not
    hold this note's random number
    ([§4](#the-opcode-subset-normative-table)).
-4. **All survivors sound**, as layers of the one allocated voice — SFZ
+4. **Key-switch filter**: drop regions whose `sw_*` conditions do not hold for
+   the keyboard at this note's NOTE_ON ([§4](#key-switches)).
+5. **All survivors sound**, as layers of the one allocated voice — SFZ
    v1 semantics — up to the `YSE_MAX_REGION_LAYERS = 4` bound
    ([§2](#how-this-builds-on-the-synth-core)).
 
@@ -772,6 +822,10 @@ struct sfzRegion {
   int   seqPosition, seqLength;// round-robin (1/1 = always)
   float lorand, hirand;        // random range (0/1 = always)
   int   trigger;               // enum { ATTACK, RELEASE, RELEASE_KEY }
+  // key switches (-1 = no condition)
+  int   swLast, swDown, swUp, swPrevious;
+  int   swLokey, swHikey;      // the switches that replace swLast
+  int   switchRange;           // that range's slot in the player's key state
   // crossfades (NOTE_ON-time constant gains; 0 = unset)
   int   xfinLokey, xfinHikey, xfoutLokey, xfoutHikey;
   int   xfinLovel, xfinHivel, xfoutLovel, xfoutHivel;
@@ -800,12 +854,14 @@ struct sfzRegion {
 struct sfzInstrument {
   std::vector<sfzRegion>              regions;   // flattened, global/master/group merged
   std::vector<sharedSampleBuffer>     samples;   // de-duped by path; immutable after load
+  std::vector<sfzKeySwitch>           keySwitches; // sw_last keys: key, label, isDefault
+  sfzKeyState                         initialKeys; // sw_default applied; a player starts from it
   // ... + the resolved default_path, source file, parse log summary
 };
 ```
 
 - **Layer-set resolution per note**: NOTE_ON scans `regions`
-  ([§5](#region-selection)) — match, round-robin and random filters, truncate to the
+  ([§5](#region-selection)) — match, round-robin, random and key-switch filters, truncate to the
   4-layer bound — and records the winning `sfzRegion*`s (or copies of
   their scalar fields) into the voice's fixed layer array, computes each
   layer's NOTE_ON-time gains (`amp_veltrack`, `xf*`), arms each layer's
@@ -891,7 +947,7 @@ Consolidated for quick reference (each justified in
 - CC crossfades (`xfin_locc*`/`xfout_locc*`, `xf_cccurve`).
 - Filters (`cutoff`, `fil_*`), LFOs (`lfoN_*`), filter/pitch EGs
   (`fileg_*`, `pitcheg_*`), effect sends.
-- Key/CC switching and region CC/bend gating (`sw_*`, `locc`/`hicc`,
+- CC switching and region CC/bend gating (`locc`/`hicc`,
   `lobend`/`hibend`, `on_locc*`).
 - CC- and velocity-modulated envelope/pitch/amp segments (`*_onccN`,
   `*_vel2*`).
@@ -904,7 +960,7 @@ Consolidated for quick reference (each justified in
   ([§10](#buffer-sharing-and-the-engine-loaders)).
 
 CC-gated regions are the most likely next enhancement now that
-round-robin, random layers, release triggers, choke, and crossfades are in; they slot into
+round-robin, random layers, release triggers, key switches, choke, and crossfades are in; they slot into
 the [§5](#region-selection) selection pipeline without structural change.
 
 ---
@@ -975,7 +1031,7 @@ pitch_keycenter=48
 cutoff=800          // OUT: filter — skipped+logged
 lfo01_freq=5        // OUT: LFO — skipped+logged
 fileg_attack=0.2    // OUT: filter EG — skipped+logged
-sw_last=24          // OUT: key switching — skipped+logged
+locc1=64            // OUT: CC gating — skipped+logged
 ```
 
 The region loads and plays (pitch-tracked, full range, no filter/LFO);

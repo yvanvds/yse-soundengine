@@ -250,6 +250,14 @@ namespace YSE {
         DSP::panner panner;
       };
 
+      // The keys an instrument remembers (key switches, issue #1471), for voice
+      // types that ask for it. Built in setup(), then audio thread only.
+      struct groupKeyboard {
+        std::unique_ptr<keyboardState> state;
+        uint64_t heard = 0; // the last NOTE_ON reported to `state`
+        bool sounds = false; // what `state` answered to it
+      };
+
       // A group is one addVoices() call: n identical voices with a channel
       // filter and note range. Allocation is always within a matching group.
       struct voiceGroup {
@@ -259,6 +267,9 @@ namespace YSE {
         // every voice uses the aggregate position) or exactly one clone per
         // voice slot, parallel to voices/slots. Built on the setup pool.
         std::vector<std::unique_ptr<positionHandler>> handlers;
+        // Null for voices that need none. Shared by the groups that play the
+        // same instrument on the same channel, so a split instrument has one.
+        std::shared_ptr<groupKeyboard> keyboard;
         int channel = 0; // 0 = omni
         int lowNote = 0;
         int highNote = 127;
@@ -349,6 +360,11 @@ namespace YSE {
       void primeVoicePitchWheel(dspVoice& voice, int channel);
       void allocateInGroup(voiceGroup& group, int channel, int note, Flt velocity);
       void freeAllVoices();
+      // Setup pool: the keyboard state of a group under construction.
+      std::shared_ptr<groupKeyboard> keyboardFor(const voiceGroup& group) const;
+      // Report the current NOTE_ON to the group's keyboard state, once however
+      // many groups share it. False when the key sounds nothing.
+      bool hearNoteOn(voiceGroup& group, int note, Flt velocity);
       // Fill the per-voice fader scratch: all-ones for a normal voice, or the
       // declining steal ramp for a voice being stolen (issue #169). Consumed by
       // panner.spread() as its per-sample gain envelope.
@@ -401,6 +417,7 @@ namespace YSE {
 
       std::atomic<int> numVoicesTotal{0};
       uint64_t ageCounter = 0; // audio thread only
+      uint64_t noteOnCounter = 0; // audio thread only
       int stealFadeSamples = 1; // computed in setup()
       // Device output width the voice panners are currently sized for (issue
       // #169). -1 until first sized; compared (together with the bed's own

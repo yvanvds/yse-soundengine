@@ -170,6 +170,9 @@ YSE_C_API YseStatus yse_synth_add_voices_sine(YseSynth* h, int num_voices, int c
    yse_sfz_load / yse_sfz_load_config). The instrument's region table and PCM
    are shared with the voice group, which retains its own reference — so the
    YseSfzInstrument handle may be destroyed right after this returns.
+   The instrument's key switches (yse_sfz_get_key_switch_key) work through this
+   synth's note-ons, so lowest_note..highest_note must hold them too; groups of
+   one instrument on one channel are switched together.
    YSE_ERR_INVALID_ARGUMENT if `instrument` is NULL or already destroyed. */
 YSE_C_API YseStatus yse_synth_add_voices_sampler(YseSynth* h, YseSfzInstrument* instrument,
                                                  int num_voices, int channel, int lowest_note,

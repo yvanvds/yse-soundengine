@@ -214,6 +214,7 @@ namespace YSE {
             g.handlers.emplace_back(handlerPrototype->clone());
           }
         }
+        g.keyboard = keyboardFor(g);
         groups.push_back(std::move(g));
       }
       pendingGroups.clear();
@@ -242,6 +243,20 @@ namespace YSE {
       // count is the public readiness signal hosts and tests poll before
       // sending notes (#352). Release pairs with the acquire in getNumVoices().
       numVoicesTotal.store(total, std::memory_order_release);
+    }
+
+    std::shared_ptr<implementationObject::groupKeyboard>
+    implementationObject::keyboardFor(const voiceGroup& group) const {
+      std::unique_ptr<keyboardState> state = group.voices.front()->createKeyboardState();
+      if (state == nullptr) return nullptr;
+      for (const auto& other : groups) {
+        if (other.keyboard != nullptr && other.channel == group.channel &&
+            other.keyboard->state->instrument() == state->instrument())
+          return other.keyboard;
+      }
+      auto keyboard = std::make_shared<groupKeyboard>();
+      keyboard->state = std::move(state);
+      return keyboard;
     }
 
     bool implementationObject::readyCheck() {
@@ -512,6 +527,7 @@ namespace YSE {
 
     void implementationObject::freeAllVoices() {
       for (auto& g : groups) {
+        if (g.keyboard != nullptr) g.keyboard->state->allNotesOff();
         for (auto& slot : g.slots) {
           slot.intent = SS_STOPPED;
           slot.note = -1;
@@ -623,12 +639,24 @@ namespace YSE {
       if (channelFor(channel).softPedal) velocity *= kSoftPedalGain;
 
       // §5 steps 3-4: allocate into every matching group; each allocation primes
-      // the new voice with the channel's current pitch-wheel value.
+      // the new voice with the channel's current pitch-wheel value. A key that
+      // only switches the instrument takes no voice (issue #1471).
+      ++noteOnCounter;
       for (auto& g : groups) {
-        if (groupMatches(g, channel, note)) {
+        if (groupMatches(g, channel, note) && hearNoteOn(g, note, velocity)) {
           allocateInGroup(g, channel, note, velocity);
         }
       }
+    }
+
+    bool implementationObject::hearNoteOn(voiceGroup& group, int note, Flt velocity) {
+      if (group.keyboard == nullptr) return true;
+      groupKeyboard& keyboard = *group.keyboard;
+      if (keyboard.heard != noteOnCounter) {
+        keyboard.heard = noteOnCounter;
+        keyboard.sounds = keyboard.state->noteOn(note, velocity);
+      }
+      return keyboard.sounds;
     }
 
     void implementationObject::handleNoteOff(int channel, int note) {
@@ -645,6 +673,8 @@ namespace YSE {
       // captured. A deferred voice keeps sounding until the pedal lets go.
       channelState& cs = channelFor(channel);
       for (auto& g : groups) {
+        if (g.keyboard != nullptr && groupMatches(g, channel, note))
+          g.keyboard->state->noteOff(note);
         for (size_t i = 0; i < g.slots.size(); ++i) {
           voiceSlot& slot = g.slots[i];
           if (slot.stealing || slot.note != note || slot.channel != channel || !slot.keyDown)
@@ -662,8 +692,11 @@ namespace YSE {
     void implementationObject::handleAllNotesOff(int channel) {
       // A bulk, unconditional release of every sounding voice on the channel(s)
       // (§4): voices enter their normal release tail rather than being cut. Any
-      // pedal claim is dropped so nothing lingers.
+      // pedal claim is dropped so nothing lingers. An omni group's keyboard state
+      // does not know channels: all its keys go up.
       for (auto& g : groups) {
+        if (g.keyboard != nullptr && (channel == 0 || g.channel == 0 || g.channel == channel))
+          g.keyboard->state->allNotesOff();
         for (size_t i = 0; i < g.slots.size(); ++i) {
           voiceSlot& slot = g.slots[i];
           if (slot.stealing || slot.intent == SS_STOPPED || slot.intent == SS_WANTSTOSTOP) continue;
@@ -807,6 +840,7 @@ namespace YSE {
           group.voices[i]->velocity(velocity);
           group.voices[i]->keyDown(true);
           primeVoicePitchWheel(*group.voices[i], channel); // start in tune (§5)
+          if (group.keyboard != nullptr) group.voices[i]->noteStarting(*group.keyboard->state);
           // Seed the note's position from its handler (#170) — a full re-init,
           // since this slot may have played before; else the aggregate origin.
           // Reset the panner so the new note pans clean from its own direction.
@@ -856,6 +890,9 @@ namespace YSE {
       s.pendChannel = channel;
       s.pendVelocity = velocity;
       s.pendAge = ++ageCounter;
+      // Now, not when the fade completes: a key switch may follow before that.
+      if (group.keyboard != nullptr)
+        group.voices[static_cast<size_t>(stealIdx)]->noteStarting(*group.keyboard->state);
     }
 
   } // namespace SYNTH

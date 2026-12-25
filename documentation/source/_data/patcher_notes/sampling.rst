@@ -1028,6 +1028,12 @@ play when the key goes up, whatever the pedal does. ``rt_decay`` makes them
 softer the longer the note lasted. Such a note keeps its voice until the
 release sample has ended.
 
+Key switches (``sw_last``, ``sw_default``, ``sw_down``, ``sw_up``,
+``sw_previous``) choose between articulations: play the switch key like any
+other key, and the notes after it use its regions. Notes that already sound do
+not change. The choice belongs to this object, and another ``read`` starts
+again from the file's default.
+
 The arguments are ``filename voices volume base ref mid``, all optional. A
 first argument that is a number is the voice count, so ``[~sfizz 16]`` has
 no file yet.

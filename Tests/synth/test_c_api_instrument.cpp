@@ -159,7 +159,11 @@ TEST_SUITE("instrumentcapi") {
     // Query / destroy of NULL asset handles are safe no-ops.
     CHECK(yse_sfz_is_valid(nullptr) == 0);
     CHECK(yse_dx7_get_patch_count(nullptr) == 0);
+    CHECK(yse_sfz_get_key_switch_count(nullptr) == 0);
+    CHECK(yse_sfz_get_key_switch_key(nullptr, 0) == -1);
+    CHECK(yse_sfz_get_key_switch_is_default(nullptr, 0) == 0);
     char buf[32];
+    CHECK(yse_sfz_get_key_switch_label(nullptr, 0, buf, sizeof(buf)) == 0);
     CHECK(yse_dx7_get_patch_name(nullptr, 0, buf, sizeof(buf)) == 0);
     yse_sfz_destroy(nullptr);
     yse_dx7_destroy(nullptr);
@@ -229,6 +233,37 @@ TEST_SUITE("instrumentcapi") {
     // Double free: a logged no-op, not a double delete.
     yse_sfz_destroy(inst);
     yse_sfz_destroy(inst);
+  }
+
+  TEST_CASE("c-api instrument: a host can list the key switches (#1471)") {
+    YseSfzInstrument* inst = yse_sfz_load((fixturesDir() + "/sfz_key_switch.sfz").c_str());
+    REQUIRE(inst != nullptr);
+    REQUIRE(yse_sfz_get_key_switch_count(inst) == 2);
+    CHECK(yse_sfz_get_key_switch_key(inst, 0) == 36);
+    CHECK(yse_sfz_get_key_switch_key(inst, 1) == 37);
+    CHECK(yse_sfz_get_key_switch_is_default(inst, 0) == 1);
+    CHECK(yse_sfz_get_key_switch_is_default(inst, 1) == 0);
+    char label[32] = {0};
+    CHECK(yse_sfz_get_key_switch_label(inst, 0, label, sizeof(label)) == 15);
+    CHECK(std::string(label) == "C2 Sustain Long");
+    CHECK(yse_sfz_get_key_switch_label(inst, 1, nullptr, 0) == 12); // query
+    CHECK(yse_sfz_get_key_switch_label(inst, 1, label, 4) == 12); // truncated
+    CHECK(std::string(label) == "C#2");
+
+    for (int index : {-1, 2}) {
+      CHECK(yse_sfz_get_key_switch_key(inst, index) == -1);
+      CHECK(yse_sfz_get_key_switch_is_default(inst, index) == 0);
+      CHECK(yse_sfz_get_key_switch_label(inst, index, label, sizeof(label)) == 0);
+      CHECK(std::string(label).empty());
+    }
+    yse_sfz_destroy(inst);
+    CHECK(yse_sfz_get_key_switch_count(inst) == 0); // retired: safe
+    CHECK(yse_sfz_get_key_switch_key(inst, 0) == -1);
+
+    YseSfzInstrument* plain = yse_sfz_load((fixturesDir() + "/sfz_dedup.sfz").c_str());
+    REQUIRE(plain != nullptr);
+    CHECK(yse_sfz_get_key_switch_count(plain) == 0);
+    yse_sfz_destroy(plain);
   }
 
   TEST_CASE("c-api instrument: DX7 bank handle lifetime is enforced") {

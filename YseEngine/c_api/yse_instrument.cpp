@@ -108,6 +108,14 @@ namespace {
     return src.size();
   }
 
+  // Key switch `index` of a live handle, else nullptr.
+  const YSE::DSP::sfzKeySwitch* keySwitchAt(YseSfzInstrument* h, int index) {
+    if (!isLiveSfz(h) || index < 0 || !toSfz(h)->inst) return nullptr;
+    const auto& switches = toSfz(h)->inst->model.keySwitches;
+    return static_cast<size_t>(index) < switches.size() ? &switches[static_cast<size_t>(index)]
+                                                        : nullptr;
+  }
+
 } // namespace
 
 // Cross-TU accessors (declared in yse_instrument_internal.hpp) — validate the
@@ -198,6 +206,32 @@ YSE_C_API int yse_sfz_is_valid(YseSfzInstrument* h) {
   if (!isLiveSfz(h)) return 0;
   auto& inst = toSfz(h)->inst;
   return (inst && inst->valid()) ? 1 : 0;
+}
+
+YSE_C_API int yse_sfz_get_key_switch_count(YseSfzInstrument* h) {
+  if (!isLiveSfz(h)) return 0;
+  auto& inst = toSfz(h)->inst;
+  return inst ? static_cast<int>(inst->model.keySwitches.size()) : 0;
+}
+
+YSE_C_API int yse_sfz_get_key_switch_key(YseSfzInstrument* h, int index) {
+  const YSE::DSP::sfzKeySwitch* s = keySwitchAt(h, index);
+  return s ? s->key : -1;
+}
+
+YSE_C_API size_t yse_sfz_get_key_switch_label(YseSfzInstrument* h, int index, char* buf,
+                                              size_t cap) {
+  const YSE::DSP::sfzKeySwitch* s = keySwitchAt(h, index);
+  if (!s) {
+    if (buf && cap > 0) buf[0] = '\0';
+    return 0;
+  }
+  return copy_string(s->label, buf, cap);
+}
+
+YSE_C_API int yse_sfz_get_key_switch_is_default(YseSfzInstrument* h, int index) {
+  const YSE::DSP::sfzKeySwitch* s = keySwitchAt(h, index);
+  return s && s->isDefault ? 1 : 0;
 }
 
 YSE_C_API void yse_sfz_destroy(YseSfzInstrument* h) {

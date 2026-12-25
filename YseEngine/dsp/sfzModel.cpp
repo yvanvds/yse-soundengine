@@ -14,12 +14,16 @@
 #include "../utils/fileFunctions.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cctype>
+#include <cstdint>
 #include <cstdlib>
 #include <fstream>
+#include <iterator>
 #include <map>
 #include <numeric>
 #include <sstream>
+#include <utility>
 
 namespace YSE {
   namespace DSP {
@@ -185,6 +189,14 @@ namespace YSE {
         return true;
       }
 
+      // A key-switch key: a key name or number on the keyboard.
+      bool parseSwitchKey(const std::string& raw, int& out) {
+        int key = 0;
+        if (!parseKeyValue(raw, key) || key < 0 || key > 127) return false;
+        out = key;
+        return true;
+      }
+
       bool parseLoopMode(const std::string& v, int& out) {
         std::string low = toLower(v);
         if (low == "no_loop") {
@@ -264,7 +276,9 @@ namespace YSE {
             "ampeg_hold",   "ampeg_decay",     "ampeg_sustain", "ampeg_release",
             "group",        "polyphony_group", "off_by",        "off_mode",
             "seq_position", "seq_length",      "lorand",        "hirand",
-            "trigger",      "rt_decay",
+            "trigger",      "rt_decay",        "sw_lokey",      "sw_hikey",
+            "sw_last",      "sw_down",         "sw_up",         "sw_previous",
+            "sw_default",   "sw_label",
         };
         for (const char* k : known) {
           if (op == k) return true;
@@ -280,6 +294,21 @@ namespace YSE {
       void mergeInto(OpcodeMap& dst, const OpcodeMap& src) {
         for (const auto& kv : src)
           dst[kv.first] = kv.second;
+      }
+
+      // Switch key `key` was pressed: it takes over in every range that holds
+      // it. A key that no sw_last names is an ordinary note and changes nothing,
+      // also inside a range (as in sfizz). A sw_last outside its own range still
+      // works.
+      void selectSwitch(const sfzInstrument& inst, sfzKeyState& keys, int key) {
+        const bool isSwitch = std::any_of(inst.regions.begin(), inst.regions.end(),
+                                          [key](const sfzRegion& r) { return r.swLast == key; });
+        if (!isSwitch) return;
+        for (const sfzRegion& r : inst.regions) {
+          if (r.swLast == SFZ_NO_KEY) continue;
+          if (r.swLast == key || (key >= r.swLokey && key <= r.swHikey))
+            keys.last[static_cast<std::size_t>(r.switchRange)] = key;
+        }
       }
 
     } // namespace
@@ -304,6 +333,12 @@ namespace YSE {
 
         // De-dup sample table. Keyed by the resolved lookup string.
         std::map<std::string, int> sampleIndexByKey;
+
+        // Key switches: the distinct ranges, the labels and the sw_default keys.
+        std::vector<std::pair<int, int>> switchRanges;
+        std::map<int, std::string> switchLabels;
+        std::vector<int> switchDefaults; // in file order
+        bool switchRangesFull = false;
 
         // Resolve a sample= value to a table index, or -1 to drop the region.
         int resolveSample(const std::string& rawValue) {
@@ -363,6 +398,12 @@ namespace YSE {
 
           auto warnBad = [&]() {
             logSFZ(E_WARNING, source, "malformed value for '" + op + "': '" + value + "'");
+          };
+          auto setSwitchKey = [&](int& key) {
+            if (parseSwitchKey(value, i))
+              key = i;
+            else
+              warnBad();
           };
 
           if (op == "lokey") {
@@ -576,9 +617,68 @@ namespace YSE {
               r.rtDecay = std::max(0.0f, f);
             else
               warnBad();
+          } else if (op == "sw_last") {
+            setSwitchKey(r.swLast);
+          } else if (op == "sw_down") {
+            setSwitchKey(r.swDown);
+          } else if (op == "sw_up") {
+            setSwitchKey(r.swUp);
+          } else if (op == "sw_previous") {
+            setSwitchKey(r.swPrevious);
+          } else if (op == "sw_lokey") {
+            setSwitchKey(r.swLokey);
+          } else if (op == "sw_hikey") {
+            setSwitchKey(r.swHikey);
           }
-          // sample / default_path handled by the caller; unknown handled at
-          // tokenise time.
+          // sample / default_path / sw_label handled by the caller; unknown
+          // and sw_default handled at tokenise time.
+        }
+
+        // sw_default belongs to the instrument, whichever header sets it.
+        void addSwitchDefault(const std::string& value) {
+          int key = 0;
+          if (parseSwitchKey(value, key))
+            switchDefaults.push_back(key);
+          else
+            logSFZ(E_WARNING, source, "malformed value for 'sw_default': '" + value + "'");
+        }
+
+        // Give a sw_last region the slot of its switch range.
+        void assignSwitchRange(sfzRegion& r) {
+          const std::pair<int, int> range(r.swLokey, r.swHikey);
+          auto it = std::find(switchRanges.begin(), switchRanges.end(), range);
+          if (it == switchRanges.end()) {
+            if (switchRanges.size() == static_cast<std::size_t>(SFZ_MAX_SWITCH_RANGES)) {
+              if (!switchRangesFull)
+                logSFZ(E_WARNING, source,
+                       "more than " + std::to_string(SFZ_MAX_SWITCH_RANGES) +
+                           " key-switch ranges; the rest are switched together");
+              switchRangesFull = true;
+              r.switchRange = SFZ_MAX_SWITCH_RANGES - 1;
+              return;
+            }
+            it = switchRanges.insert(switchRanges.end(), range);
+          }
+          r.switchRange = static_cast<int>(it - switchRanges.begin());
+        }
+
+        // Once all regions are known: select the defaults and list the switches.
+        void finaliseSwitches() {
+          for (int key : switchDefaults) {
+            selectSwitch(inst, inst.initialKeys, key);
+          }
+          std::map<int, std::string> found; // ascending by key
+          for (const sfzRegion& r : inst.regions) {
+            if (r.swLast != SFZ_NO_KEY) found.emplace(r.swLast, switchLabels[r.swLast]);
+          }
+          const auto& last = inst.initialKeys.last;
+          for (const auto& kv : found) {
+            sfzKeySwitch s;
+            s.key = kv.first;
+            s.label = kv.second;
+            s.isDefault = std::find(last.begin(), last.end(), kv.first) != last.end();
+            inst.keySwitches.push_back(s);
+          }
         }
 
         // Finalise a <region>: merge the hierarchy, resolve the sample, apply
@@ -626,6 +726,12 @@ namespace YSE {
           // audio-thread matcher; log but keep the region.
           if (r.seqLength < 1) r.seqLength = 1;
           if (r.seqPosition < 1) r.seqPosition = 1;
+
+          if (r.swLast != SFZ_NO_KEY) {
+            assignSwitchRange(r);
+            auto labelIt = eff.find("sw_label");
+            if (labelIt != eff.end()) switchLabels.emplace(r.swLast, labelIt->second);
+          }
 
           inst.regions.push_back(r);
         }
@@ -726,6 +832,11 @@ namespace YSE {
 
           if (scope == S_SKIP) continue;
 
+          if (op == "sw_default") {
+            P.addSwitchDefault(value);
+            continue;
+          }
+
           if (!isKnownOpcode(op)) {
             logSFZ(E_DEBUG, P.source, "unknown/unsupported opcode skipped: " + op);
             continue;
@@ -752,6 +863,7 @@ namespace YSE {
           }
         }
         closeRegion();
+        P.finaliseSwitches();
       }
 
       // Round-robin filter: a region sounds only on its slot of the cycle.
@@ -766,19 +878,70 @@ namespace YSE {
         return random >= r.lorand && (random < r.hirand || r.hirand >= 1.0f);
       }
 
+      // A keyboard under construction, for the overflow scan: what the key
+      // switches of the regions taken so far ask of it.
+      struct keyChoice {
+        sfzKeyState keys;
+        std::array<std::uint64_t, 2> up{};
+
+        // Take region `r` too, if one keyboard can satisfy it and the others.
+        bool take(const sfzRegion& r) {
+          int& last = keys.last[static_cast<std::size_t>(r.switchRange)];
+          if (r.swLast != SFZ_NO_KEY && last != SFZ_NO_KEY && last != r.swLast) return false;
+          if (r.swPrevious != SFZ_NO_KEY && keys.previous != SFZ_NO_KEY &&
+              keys.previous != r.swPrevious)
+            return false;
+          if (r.swDown != SFZ_NO_KEY && (r.swDown == r.swUp || holds(up, r.swDown))) return false;
+          if (r.swUp != SFZ_NO_KEY && holds(keys.down, r.swUp)) return false;
+
+          if (r.swLast != SFZ_NO_KEY) last = r.swLast;
+          if (r.swPrevious != SFZ_NO_KEY) keys.previous = r.swPrevious;
+          if (r.swDown != SFZ_NO_KEY) add(keys.down, r.swDown);
+          if (r.swUp != SFZ_NO_KEY) add(up, r.swUp);
+          return true;
+        }
+
+        static bool holds(const std::array<std::uint64_t, 2>& set, int key) {
+          return ((set[static_cast<std::size_t>(key >> 6)] >> (key & 63)) & 1U) != 0;
+        }
+        static void add(std::array<std::uint64_t, 2>& set, int key) {
+          set[static_cast<std::size_t>(key >> 6)] |= std::uint64_t{1} << (key & 63);
+        }
+      };
+
+      // The most regions of `sounding` that one keyboard lets through: key-switch
+      // variants are alternatives. Starts from each region in turn and takes
+      // whatever fits, so every count is one that can really occur.
+      int mostForOneKeyboard(const std::vector<const sfzRegion*>& sounding) {
+        auto countWith = [&](keyChoice choice) {
+          return static_cast<int>(
+              std::count_if(sounding.begin(), sounding.end(),
+                            [&choice](const sfzRegion* r) { return choice.take(*r); }));
+        };
+        int most = countWith(keyChoice{});
+        for (const sfzRegion* first : sounding) {
+          if (most == static_cast<int>(sounding.size())) break; // they all fit
+          keyChoice choice;
+          if (choice.take(*first)) most = std::max(most, countWith(choice));
+        }
+        return most;
+      }
+
       // The most regions of `matched` that sound together on round-robin hit
-      // `hit`, over every random number. Ranges are closed at the bottom, so
-      // the count peaks at the start of one of them.
+      // `hit`, over every random number and keyboard. Random ranges are closed
+      // at the bottom, so the count peaks at the start of one of them.
       int maxSimultaneous(const std::vector<const sfzRegion*>& matched, int hit) {
         int most = 0;
         for (const sfzRegion* start : matched) {
           const float random = std::max(0.0f, start->lorand);
           if (random >= 1.0f) continue; // never drawn
-          const auto sounding =
-              std::count_if(matched.begin(), matched.end(), [&](const sfzRegion* r) {
-                return sequenceMatches(*r, hit) && randomMatches(*r, random);
-              });
-          most = std::max(most, static_cast<int>(sounding));
+          std::vector<const sfzRegion*> sounding;
+          std::copy_if(matched.begin(), matched.end(), std::back_inserter(sounding),
+                       [&](const sfzRegion* r) {
+                         return sequenceMatches(*r, hit) && randomMatches(*r, random);
+                       });
+          if (static_cast<int>(sounding.size()) > most)
+            most = std::max(most, mostForOneKeyboard(sounding));
         }
         return most;
       }
@@ -794,6 +957,7 @@ namespace YSE {
         }
         if (regions.size() <= static_cast<size_t>(YSE_MAX_REGION_LAYERS)) return;
 
+        std::vector<const sfzRegion*> previous; // the set of the last cell counted
         for (int note = 0; note <= 127 && !inst.layerOverflowWarning; ++note) {
           for (int vel = 1; vel <= 127 && !inst.layerOverflowWarning; ++vel) {
             // Collect matching regions for this cell.
@@ -802,8 +966,10 @@ namespace YSE {
               if (regionMatches(*r, note, vel)) matched.push_back(r);
             }
             if (matched.size() <= static_cast<size_t>(YSE_MAX_REGION_LAYERS)) continue;
+            if (matched == previous) continue; // the same set as a neighbouring cell
+            previous = matched;
 
-            // Round-robin and random variants are alternatives, not
+            // Round-robin, random and key-switch variants are alternatives, not
             // simultaneous. Walk one full counter cycle (lcm of seq lengths,
             // capped) and take the max simultaneous count.
             long cycle = 1;
@@ -882,6 +1048,35 @@ namespace YSE {
       return note >= r.lokey && note <= r.hikey && velocity >= r.lovel && velocity <= r.hivel;
     }
 
+    bool switchMatches(const sfzRegion& r, const sfzKeyState& keys) {
+      if (r.swLast != SFZ_NO_KEY && keys.last[static_cast<std::size_t>(r.switchRange)] != r.swLast)
+        return false;
+      if (r.swDown != SFZ_NO_KEY && !keys.isDown(r.swDown)) return false;
+      if (r.swUp != SFZ_NO_KEY && keys.isDown(r.swUp)) return false;
+      return r.swPrevious == SFZ_NO_KEY || r.swPrevious == keys.previous;
+    }
+
+    sfzKeyState pressKey(const sfzInstrument& inst, sfzKeyState& keys, int note) {
+      selectSwitch(inst, keys, note);
+      keys.down[static_cast<std::size_t>(note >> 6)] |= std::uint64_t{1} << (note & 63);
+      const sfzKeyState seen = keys;
+      keys.previous = note;
+      return seen;
+    }
+
+    void releaseKey(sfzKeyState& keys, int note) {
+      keys.down[static_cast<std::size_t>(note >> 6)] &= ~(std::uint64_t{1} << (note & 63));
+    }
+
+    bool needsVoice(const sfzInstrument& inst, const sfzKeyState& keys, int note, int velocity) {
+      bool isSwitch = false;
+      for (const sfzRegion& r : inst.regions) {
+        if (regionMatches(r, note, velocity) && switchMatches(r, keys)) return true;
+        if (r.swLast == note || r.swDown == note || r.swUp == note) isSwitch = true;
+      }
+      return !isSwitch;
+    }
+
     namespace {
       // Priority comparator for layer-limit truncation (spec §5): higher
       // priority = narrowest velocity range, then narrowest key range, then
@@ -900,7 +1095,7 @@ namespace YSE {
     } // namespace
 
     int resolveLayers(const sfzInstrument& inst, int note, int velocity, int hit, float random,
-                      int trigger, int outIndices[YSE_MAX_REGION_LAYERS]) {
+                      const sfzKeyState& keys, int trigger, int outIndices[YSE_MAX_REGION_LAYERS]) {
       // Fixed-size priority buffer kept sorted best-first; no allocation.
       int best[YSE_MAX_REGION_LAYERS];
       int count = 0;
@@ -910,6 +1105,7 @@ namespace YSE {
         const sfzRegion& r = inst.regions[i];
         if (r.trigger != trigger || !regionMatches(r, note, velocity)) continue;
         if (!sequenceMatches(r, hit) || !randomMatches(r, random)) continue;
+        if (!switchMatches(r, keys)) continue;
 
         if (count < YSE_MAX_REGION_LAYERS) {
           // insert keeping best[] sorted by descending priority
