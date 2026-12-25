@@ -14,6 +14,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <vector>
+#include "../../synth/heldNotes.hpp"
 #include "../../synth/samplerVoice.hpp"
 #include "../sfzModel.hpp"
 #include "../smoother.hpp"
@@ -63,6 +64,7 @@ struct sfzSampler::pool {
     : instrument(playable), keyboard(playable) {}
   std::shared_ptr<samplerInstrument> instrument;
   samplerKeyboard keyboard; // the key switches, round robin and choke groups
+  YSE::SYNTH::heldNotes held; // by key or pedal, for trigger=first / legato
   std::vector<std::unique_ptr<samplerVoice>> voices;
   std::vector<slot> slots;
 };
@@ -166,6 +168,7 @@ void sfzSampler::Take() {
   // robin and controllers.
   if (current != nullptr && current->instrument == next->instrument) {
     next->keyboard.continueFrom(current->keyboard);
+    next->held = current->held;
   } else {
     next->keyboard.startControllers(controllers.data());
     controllers[64] = pedal ? 1.f : 0.f;
@@ -211,7 +214,11 @@ void sfzSampler::noteOn(Int note, Flt velocity) {
   if (note < 0 || note > 127) return;
   Take();
   if (current == nullptr || current->slots.empty()) return;
-  if (!current->keyboard.noteOn(note, velocity, controllers.data())) return; // a key switch only
+  YSE::SYNTH::noteLink link;
+  link.legato = current->held.anyBut(note);
+  if (!current->keyboard.noteOn(note, velocity, controllers.data(), link))
+    return; // a key switch only
+  current->held.press(note);
   Start(note, velocity > 1.f ? 1.f : velocity);
 }
 
@@ -240,7 +247,10 @@ void sfzSampler::Start(Int note, Flt velocity) {
 
 void sfzSampler::noteOff(Int note) {
   if (current == nullptr) return;
-  if (note >= 0 && note <= 127) current->keyboard.noteOff(note);
+  if (note >= 0 && note <= 127) {
+    current->keyboard.noteOff(note);
+    current->held.release(note, pedal);
+  }
   for (std::size_t i = 0; i < current->slots.size(); ++i) {
     slot& s = current->slots[i];
     if (!s.held || s.note != note) continue;
@@ -273,6 +283,7 @@ void sfzSampler::controller(Int number, Flt value) {
 void sfzSampler::Pedal(bool down) {
   pedal = down;
   if (down || current == nullptr) return;
+  current->held.sustainUp();
   for (slot& s : current->slots) {
     if (!s.pedalHeld) continue;
     s.pedalHeld = false;
@@ -293,6 +304,7 @@ void sfzSampler::allNotesOff() {
   controllers[64] = 0.f;
   if (current == nullptr) return;
   current->keyboard.allNotesOff();
+  current->held.reset();
   for (std::size_t i = 0; i < current->slots.size(); ++i) {
     slot& s = current->slots[i];
     s.held = false;
@@ -305,6 +317,7 @@ void sfzSampler::allNotesOff() {
 void sfzSampler::allSoundOff() {
   if (current == nullptr) return;
   current->keyboard.allNotesOff();
+  current->held.reset();
   for (slot& s : current->slots) {
     s.intent = SS_STOPPED;
     s.held = false;

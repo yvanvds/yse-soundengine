@@ -634,6 +634,60 @@ TEST_SUITE("dsp") {
     }
   }
 
+  TEST_CASE("sfzSampler: first and legato regions follow the held notes, the pedal's too (#1474)") {
+    ScopedSampleRate rate(1000);
+    // 0.5 for a first note, 0.25 for a legato one; key 24 only switches.
+    auto inst = std::make_shared<samplerInstrument>();
+    for (float value : {0.5f, 0.25f}) {
+      sfzRegion r = Region(AddSample(*inst, 200000, [value](long) { return value; }), 60, 127);
+      r.heldNotes = value == 0.5f ? YSE::DSP::SFZ_HELD_NONE : YSE::DSP::SFZ_HELD_SOME;
+      r.chokeGroup = r.offBy = 1; // one note at a time, so the level tells which
+      r.swLast = 24;
+      inst->model.regions.push_back(r);
+    }
+    inst->model.initialKeys.last[0] = 24;
+    sfzSampler s(4);
+    REQUIRE(s.instrument(Finish(inst)));
+    auto level = [&] {
+      s();
+      return s().getPtr()[N - 1];
+    };
+    s.noteOn(24, 1.f); // a held switch is no note
+    s.noteOn(60, 1.f);
+    CHECK(level() == doctest::Approx(0.5f));
+    s.noteOn(62, 1.f);
+    CHECK(level() == doctest::Approx(0.25f));
+
+    SUBCASE("a note after all keys are up is a first one") {
+      s.noteOff(60);
+      s.noteOff(62);
+      s.noteOn(64, 1.f);
+      CHECK(level() == doctest::Approx(0.5f));
+    }
+    SUBCASE("the pedal holds the notes") {
+      s.sustain(true);
+      s.noteOff(60);
+      s.noteOff(62);
+      s.noteOn(64, 1.f);
+      CHECK(level() == doctest::Approx(0.25f));
+      s.noteOff(64);
+      s.sustain(false);
+      s.noteOn(64, 1.f);
+      CHECK(level() == doctest::Approx(0.5f));
+    }
+    SUBCASE("another voice count keeps them, all notes off and all sound off do not") {
+      REQUIRE(s.voices(3));
+      s.noteOn(64, 1.f);
+      CHECK(level() == doctest::Approx(0.25f));
+      s.midi(0xB0, 123, 0);
+      s.noteOn(64, 1.f);
+      CHECK(level() == doctest::Approx(0.5f));
+      s.midi(0xB0, 120, 0);
+      s.noteOn(65, 1.f);
+      CHECK(level() == doctest::Approx(0.5f));
+    }
+  }
+
   TEST_CASE("sfzSampler: controllers move, choose and start regions (#1472)") {
     ScopedSampleRate rate(1000); // a block is far longer than the 10 ms smoother
     TempFolder dir("yse_sfz_sampler_1472");

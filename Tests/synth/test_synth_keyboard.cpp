@@ -113,6 +113,39 @@ namespace {
     return m;
   }
 
+  messageObject legatoMsg(bool on, float offset = 0.1f, float crossfade = 0.05f,
+                          float glide = 0.f) {
+    messageObject m;
+    m.ID = YSE::SYNTH::LEGATO;
+    m.legato.on = on;
+    m.legato.offset = offset;
+    m.legato.crossfade = crossfade;
+    m.legato.glide = glide;
+    return m;
+  }
+
+  // Add a sample of `frames` frames, value gen(frame), with a region that plays
+  // it on every key, velocity ignored, and return the region.
+  template <typename Fn>
+  YSE::DSP::sfzRegion& addRegion(YSE::SYNTH::samplerInstrument& inst, long frames, Fn gen) {
+    YSE::SYNTH::residentSample rs;
+    YSE::DSP::fileBuffer b;
+    b.resize(static_cast<UInt>(frames));
+    for (long i = 0; i < frames; ++i)
+      b.getPtr()[i] = gen(i);
+    rs.frames = frames;
+    rs.loaded = true;
+    rs.channels.push_back(b);
+    inst.samples.push_back(std::move(rs));
+    YSE::DSP::sfzRegion r;
+    r.sampleIndex = static_cast<int>(inst.samples.size()) - 1;
+    r.ampVeltrack = 0.f;
+    r.egRelease = 0.005f;
+    inst.model.regions.push_back(r);
+    inst.model.valid = true;
+    return inst.model.regions.back();
+  }
+
   YSE::DSP::buffer& renderBlock(implementationObject& impl, SOUND_STATUS& intent) {
     impl.getOutputSource().process(intent);
     return impl.getOutputSource().samples[0];
@@ -843,6 +876,330 @@ TEST_SUITE("synth") {
     }
   }
 
+  // ─── the sampler's first and legato regions (#1474) ───────────────────────
+
+  TEST_CASE("synth keyboard: first and legato regions follow the held notes of the channel") {
+    // 0.5 for a first note, 0.25 for a legato one. A choke group leaves the last
+    // note alone, so the level tells which it was. Key 24 only switches.
+    auto inst = std::make_shared<YSE::SYNTH::samplerInstrument>();
+    for (float value : {0.5f, 0.25f}) {
+      YSE::DSP::sfzRegion& r = addRegion(*inst, 2000000, [value](long) { return value; });
+      r.heldNotes = value == 0.5f ? YSE::DSP::SFZ_HELD_NONE : YSE::DSP::SFZ_HELD_SOME;
+      r.pitchKeytrack = 0.f;
+      r.lokey = 48;
+      r.swLast = 24;
+      r.chokeGroup = r.offBy = 1;
+    }
+    inst->model.initialKeys.last[0] = 24;
+    YSE::SYNTH::samplerVoice proto;
+    proto.setInstrument(inst);
+    auto start = [](implementationObject& impl) {
+      SOUND_STATUS intent = YSE::SS_WANTSTOPLAY;
+      renderBlock(impl, intent);
+    };
+    // The level once a choke, and the panner's glide, are over.
+    auto level = [](implementationObject& impl) {
+      render(impl, 20);
+      YSE::DSP::buffer& out = impl.getOutputSource().samples[0];
+      return out.getPtr()[out.getLength() - 1];
+    };
+
+    implementationObject impl(nullptr);
+    impl.addVoiceGroup(&proto, 4, 0, 0, 127);
+    impl.setup();
+    start(impl);
+    impl.sendMessage(noteOnMsg(1, 60, 1.f));
+    const float first = level(impl); // 0.5 through the panner
+    REQUIRE(first > 0.f);
+    // Whether a note on `note` is legato.
+    auto legato = [&](int note, int channel = 1) {
+      impl.sendMessage(noteOnMsg(channel, note, 1.f));
+      const float heard = level(impl);
+      const bool yes = heard < 0.75f * first;
+      CHECK(heard == doctest::Approx(yes ? 0.5f * first : first).epsilon(1e-3));
+      return yes;
+    };
+
+    SUBCASE("overlapping notes, until all keys are up") {
+      CHECK(legato(62));
+      impl.sendMessage(noteOffMsg(1, 60));
+      CHECK(legato(64)); // 62 is still down
+      impl.sendMessage(noteOffMsg(1, 62));
+      impl.sendMessage(noteOffMsg(1, 64));
+      CHECK_FALSE(legato(65));
+    }
+    SUBCASE("in one block the second note is legato") {
+      impl.sendMessage(noteOffMsg(1, 60));
+      impl.sendMessage(noteOnMsg(1, 62, 1.f));
+      CHECK(legato(64));
+    }
+    SUBCASE("the sustain pedal holds a note, but a repeat of it is not legato") {
+      impl.sendMessage(sustainMsg(1, true));
+      impl.sendMessage(noteOffMsg(1, 60));
+      CHECK_FALSE(legato(60));
+      impl.sendMessage(noteOffMsg(1, 60));
+      CHECK(legato(62));
+      impl.sendMessage(noteOffMsg(1, 62));
+      impl.sendMessage(sustainMsg(1, false));
+      CHECK_FALSE(legato(64));
+    }
+    SUBCASE("the sostenuto pedal holds the notes it caught") {
+      impl.sendMessage(sostenutoMsg(1, true));
+      impl.sendMessage(noteOffMsg(1, 60));
+      CHECK(legato(62));
+      impl.sendMessage(noteOffMsg(1, 62)); // not caught
+      impl.sendMessage(sostenutoMsg(1, false));
+      CHECK_FALSE(legato(64));
+    }
+    SUBCASE("a held key switch is no note, nor is a note on another channel") {
+      impl.sendMessage(noteOffMsg(1, 60));
+      impl.sendMessage(noteOnMsg(1, 24, 1.f));
+      CHECK_FALSE(legato(62));
+      CHECK_FALSE(legato(64, 2));
+      CHECK(legato(65));
+    }
+    SUBCASE("all notes off, on its channel") {
+      messageObject off;
+      off.ID = YSE::SYNTH::ALL_NOTES_OFF;
+      off.allOff.channel = 2;
+      impl.sendMessage(off);
+      CHECK(legato(62));
+      off.allOff.channel = 1;
+      impl.sendMessage(off);
+      CHECK_FALSE(legato(64));
+    }
+    SUBCASE("a held key counts when its voice was stolen, and across a split") {
+      implementationObject split(nullptr);
+      split.addVoiceGroup(&proto, 1, 1, 0, 59);
+      split.addVoiceGroup(&proto, 1, 1, 60, 127);
+      split.setup();
+      start(split);
+      split.sendMessage(noteOnMsg(1, 60, 1.f));
+      CHECK(level(split) == doctest::Approx(first).epsilon(1e-3));
+      split.sendMessage(noteOnMsg(1, 50, 1.f)); // the other group
+      CHECK(level(split) == doctest::Approx(0.5f * first).epsilon(1e-3));
+      split.sendMessage(noteOnMsg(1, 52, 1.f)); // steals 50
+      render(split, 20);
+      split.sendMessage(noteOffMsg(1, 52));
+      split.sendMessage(noteOffMsg(1, 60));
+      split.sendMessage(noteOnMsg(1, 53, 1.f)); // key 50 is still down
+      CHECK(level(split) == doctest::Approx(0.5f * first).epsilon(1e-3));
+    }
+  }
+
+  // ─── the legato mode (#1474) ──────────────────────────────────────────────
+
+  TEST_CASE("synth keyboard: a slurred line in legato mode has no gap and no jump in level") {
+    // A tone that takes 80 ms to speak, as a wind instrument does. A3 at its own
+    // pitch; a slur goes from there past the slow attack.
+    const float sr = static_cast<float>(YSE::SAMPLERATE);
+    auto inst = std::make_shared<YSE::SYNTH::samplerInstrument>();
+    YSE::DSP::sfzRegion& r = addRegion(*inst, 3 * static_cast<long>(sr), [sr](long i) {
+      const float t = static_cast<float>(i) / sr;
+      return std::min(1.f, t / 0.08f) * std::sin(2.f * 3.14159265f * 220.f * t);
+    });
+    r.pitchKeycenter = 57;
+    YSE::SYNTH::samplerVoice proto;
+    proto.setInstrument(inst);
+
+    // Five notes of 250 ms, each held 20 ms into the next. Returns the lowest and
+    // highest RMS of 30 ms once the first note has spoken, and the largest step.
+    struct shape {
+      float low, high, step;
+    };
+    const int perNote = static_cast<int>(0.25f * sr) / static_cast<int>(YSE::STANDARD_BUFFERSIZE);
+    const int overlap = static_cast<int>(0.02f * sr) / static_cast<int>(YSE::STANDARD_BUFFERSIZE);
+    auto play = [&](const messageObject& mode, bool overlapped, int voices) {
+      implementationObject impl(nullptr);
+      impl.addVoiceGroup(&proto, voices, 0, 0, 127);
+      impl.setup();
+      SOUND_STATUS intent = YSE::SS_WANTSTOPLAY;
+      renderBlock(impl, intent);
+      impl.sendMessage(mode);
+      std::vector<float> heard;
+      auto run = [&](int blocks) {
+        for (int i = 0; i < blocks; ++i) {
+          YSE::DSP::buffer& out = renderBlock(impl, intent);
+          heard.insert(heard.end(), out.getPtr(), out.getPtr() + out.getLength());
+        }
+      };
+      const int line[] = {57, 60, 64, 62, 57};
+      for (int k = 0; k < 5; ++k) {
+        if (k > 0 && !overlapped) impl.sendMessage(noteOffMsg(1, line[k - 1]));
+        impl.sendMessage(noteOnMsg(1, line[k], 1.f));
+        run(overlap);
+        if (k > 0 && overlapped) impl.sendMessage(noteOffMsg(1, line[k - 1]));
+        run(perNote - overlap);
+      }
+      shape s{1e9f, 0.f, 0.f};
+      const size_t window = static_cast<size_t>(0.03f * sr);
+      for (size_t at = static_cast<size_t>(0.1f * sr); at + window <= heard.size();
+           at += window / 8) {
+        double sum = 0.0;
+        for (size_t i = at; i < at + window; ++i) {
+          sum += static_cast<double>(heard[i]) * static_cast<double>(heard[i]);
+          s.step = std::max(s.step, std::fabs(heard[i] - heard[i - 1]));
+        }
+        const float rms = static_cast<float>(std::sqrt(sum / static_cast<double>(window)));
+        s.low = std::min(s.low, rms);
+        s.high = std::max(s.high, rms);
+      }
+      return s;
+    };
+
+    const shape off = play(legatoMsg(false), true, 4);
+    REQUIRE(off.high > 0.f);
+    CHECK(off.low < 0.7f * off.high); // each note starts from silence
+
+    // A slur between two pitches holds the power, so the level is as even as the
+    // window measures it. With a glide they start at one pitch, and beat a little.
+    for (float glide : {0.f, 0.03f}) {
+      CAPTURE(glide);
+      const shape on = play(legatoMsg(true, 0.1f, 0.05f, glide), true, 4);
+      CHECK(on.low > (glide > 0.f ? 0.7f : 0.8f) * off.high);
+      CHECK(on.high < (glide > 0.f ? 1.45f : 1.25f) * on.low);
+      // No click: no steeper than the highest of the tones, but for the sum of two.
+      const float peak = on.high * std::sqrt(2.f);
+      CHECK(on.step < 1.5f * peak * 2.f * 3.14159265f * 329.6f / sr);
+    }
+
+    // Detached notes keep their attack.
+    CHECK(play(legatoMsg(true), false, 4).low < 0.7f * off.high);
+    // Two voices are enough for a line.
+    CHECK(play(legatoMsg(true), true, 2).low > 0.8f * off.high);
+  }
+
+  TEST_CASE("synth keyboard: legato mode leaves one note per channel, and never a stuck one") {
+    // Each key plays its own level: key 60 1/16, 61 2/16, 62 4/16, 63 8/16.
+    auto inst = std::make_shared<YSE::SYNTH::samplerInstrument>();
+    for (int k = 0; k < 4; ++k) {
+      const float value = static_cast<float>(1 << k) / 16.f;
+      YSE::DSP::sfzRegion& r = addRegion(*inst, 2000000, [value](long) { return value; });
+      r.lokey = r.hikey = 60 + k;
+      r.pitchKeytrack = 0.f;
+    }
+    YSE::SYNTH::samplerVoice proto;
+    proto.setInstrument(inst);
+    int voices = 4;
+    SUBCASE("free voices") {}
+    SUBCASE("one voice, which every note steals") {
+      voices = 1;
+    }
+    CAPTURE(voices);
+    implementationObject impl(nullptr);
+    impl.addVoiceGroup(&proto, voices, 0, 0, 127);
+    impl.setup();
+    SOUND_STATUS intent = YSE::SS_WANTSTOPLAY;
+    renderBlock(impl, intent);
+    // The level, in sixteenths, once every fade and the panner's glide are over.
+    float unit = 0.f;
+    auto level = [&] {
+      render(impl, 60);
+      YSE::DSP::buffer& out = impl.getOutputSource().samples[0];
+      const float now = out.getPtr()[out.getLength() - 1];
+      return unit > 0.f ? now / unit : now;
+    };
+    impl.sendMessage(noteOnMsg(1, 60, 1.f));
+    unit = level();
+    REQUIRE(unit > 0.f);
+    impl.sendMessage(legatoMsg(true));
+
+    impl.sendMessage(noteOnMsg(1, 61, 1.f));
+    CHECK(level() == doctest::Approx(2.f).epsilon(1e-3));
+    impl.sendMessage(noteOffMsg(1, 60)); // it was slurred away: nothing more to release
+    CHECK(level() == doctest::Approx(2.f).epsilon(1e-3));
+
+    // Three notes in one block: the last stays.
+    impl.sendMessage(noteOnMsg(1, 60, 1.f));
+    impl.sendMessage(noteOnMsg(1, 62, 1.f));
+    impl.sendMessage(noteOnMsg(1, 63, 1.f));
+    if (voices > 1) CHECK(level() == doctest::Approx(8.f).epsilon(1e-3));
+    for (int k = 0; k < 4; ++k)
+      impl.sendMessage(noteOffMsg(1, 60 + k));
+    CHECK(level() == 0.f);
+
+    // A note during the steal fade or crossfade of the one before.
+    impl.sendMessage(noteOnMsg(1, 60, 1.f));
+    render(impl, 10);
+    impl.sendMessage(noteOnMsg(1, 61, 1.f));
+    render(impl, 3);
+    impl.sendMessage(noteOnMsg(1, 62, 1.f));
+    render(impl, 3);
+    impl.sendMessage(noteOnMsg(1, 63, 1.f));
+    CHECK(level() == doctest::Approx(8.f).epsilon(1e-3));
+    for (int k = 0; k < 4; ++k)
+      impl.sendMessage(noteOffMsg(1, 60 + k));
+    CHECK(level() == 0.f);
+
+    if (voices > 1) {
+      // The pedal holds a note, so the next one takes over from it.
+      impl.sendMessage(sustainMsg(1, true));
+      impl.sendMessage(noteOnMsg(1, 60, 1.f));
+      impl.sendMessage(noteOffMsg(1, 60));
+      render(impl, 10);
+      impl.sendMessage(noteOnMsg(1, 61, 1.f));
+      impl.sendMessage(noteOffMsg(1, 61));
+      CHECK(level() == doctest::Approx(2.f).epsilon(1e-3));
+      // Another channel is another line.
+      impl.sendMessage(noteOnMsg(2, 62, 1.f));
+      CHECK(level() == doctest::Approx(6.f).epsilon(1e-3));
+      impl.sendMessage(noteOffMsg(2, 62));
+      impl.sendMessage(sustainMsg(1, false));
+      CHECK(level() == 0.f);
+    }
+
+    // Off again: chords.
+    if (voices > 1) {
+      impl.sendMessage(legatoMsg(false));
+      impl.sendMessage(noteOnMsg(1, 60, 1.f));
+      impl.sendMessage(noteOnMsg(1, 63, 1.f));
+      CHECK(level() == doctest::Approx(9.f).epsilon(1e-3));
+    }
+  }
+
+  TEST_CASE("synth keyboard: other voices ignore the legato mode") {
+    implementationObject impl(nullptr);
+    levelVoice proto;
+    impl.addVoiceGroup(&proto, 4, 0, 0, 127);
+    impl.setup();
+    SOUND_STATUS intent = YSE::SS_WANTSTOPLAY;
+    renderBlock(impl, intent);
+    impl.sendMessage(noteOnMsg(1, 60, 1.f));
+    render(impl, 20);
+    YSE::DSP::buffer& out = impl.getOutputSource().samples[0];
+    const float one = out.getPtr()[out.getLength() - 1] / 60.f;
+    impl.sendMessage(legatoMsg(true));
+    impl.sendMessage(noteOnMsg(1, 40, 1.f));
+    render(impl, 60);
+    CHECK(out.getPtr()[out.getLength() - 1] == doctest::Approx(100.f * one).epsilon(1e-3));
+  }
+
+  TEST_CASE("synth keyboard: slurs allocate nothing") {
+    auto inst = std::make_shared<YSE::SYNTH::samplerInstrument>();
+    addRegion(*inst, 200000, [](long) { return 0.5f; }).trigger = YSE::DSP::SFZ_TRIGGER_RELEASE;
+    addRegion(*inst, 200000, [](long) { return 0.5f; }).heldNotes = YSE::DSP::SFZ_HELD_NONE;
+    addRegion(*inst, 200000, [](long) { return 0.5f; });
+    YSE::SYNTH::samplerVoice proto;
+    proto.setInstrument(inst);
+    implementationObject impl(nullptr);
+    impl.addVoiceGroup(&proto, 2, 0, 0, 127);
+    impl.setup();
+    SOUND_STATUS intent = YSE::SS_WANTSTOPLAY;
+    renderBlock(impl, intent);
+    {
+      TestHelpers::ProbeScope probe;
+      impl.sendMessage(legatoMsg(true, 0.1f, 0.02f, 0.02f));
+      for (int i = 0; i < 8; ++i) {
+        impl.sendMessage(sustainMsg(1, i % 3 == 0));
+        impl.sendMessage(noteOnMsg(1, 60 + i, 1.f));
+        render(impl, i % 2 == 0 ? 1 : 12);
+        impl.sendMessage(noteOffMsg(1, 60 + i - 1));
+      }
+      render(impl, 40);
+      CHECK(TestHelpers::g_alloc_count.load() == 0);
+    }
+  }
+
   // ─── soft pedal scales the velocity of new notes only ─────────────────────
 
   TEST_CASE("synth keyboard: the soft pedal lowers the level of notes started under it") {
@@ -1375,6 +1732,7 @@ TEST_SUITE("synth") {
       syn.noteOff(1, 60);
       syn.sustain(1, false);
       syn.sostenuto(1, true).sostenuto(1, false);
+      syn.legato(true).legato(false, NAN, -1.f, 100.f);
       syn.allNotesOff();
       syn.onNoteEvent(nullptr);
       snd.stop();

@@ -1026,7 +1026,9 @@ Regions with ``trigger=release`` play when the note is released, or when the
 sustain pedal comes up if it held the note; ``trigger=release_key`` regions
 play when the key goes up, whatever the pedal does. ``rt_decay`` makes them
 softer the longer the note lasted. Such a note keeps its voice until the
-release sample has ended.
+release sample has ended. ``trigger=first`` regions play only when no other note
+is held, ``trigger=legato`` regions only when one is, by its key or by the
+sustain pedal.
 
 Key switches (``sw_last``, ``sw_default``, ``sw_down``, ``sw_up``,
 ``sw_previous``) choose between articulations: play the switch key like any

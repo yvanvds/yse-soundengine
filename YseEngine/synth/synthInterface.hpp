@@ -172,6 +172,39 @@ namespace YSE {
        *  velocity down; sounding voices are unaffected. */
       interfaceObject& softPedal(int channel, bool down);
 
+      /** @brief Legato mode for sampled instruments: slur the notes that overlap.
+       *         Off by default.
+       *
+       *  While it is on, a note that starts while another one is held, by its key
+       *  or by a pedal, takes over from it. It skips the attack: the first
+       *  @p offset seconds of its recording and the attack of its envelope. The
+       *  held note fades out while the new one fades in, both over @p crossfade
+       *  seconds, and starts no release samples. With a @p glide the new note
+       *  also slides from the pitch of the old one to its own, in that many
+       *  seconds; the two are then at almost one pitch for a moment, where they
+       *  can strengthen or weaken each other a little.
+       *
+       *  So each channel plays one line: of a chord the last note stays, and a
+       *  note that was slurred away does not come back when its key is still down
+       *  at the end of the next one. A note that starts after the others were let
+       *  go has its attack, and so has one that repeats the held key. Notes on
+       *  another channel, or of another instrument, have their own line.
+       *
+       *  The crossfade needs a voice for both notes: with one voice the new note
+       *  waits for the old one to be stolen, which is a gap. It counts for the
+       *  notes that start after this call. Voices other than
+       *  ``SYNTH::samplerVoice`` ignore it. An instrument with recorded
+       *  transitions (``trigger=legato``) plays those from their start.
+       *
+       *  @param on Whether to slur.
+       *  @param offset Seconds of the recording to skip, 0 to 10. A loop is
+       *         entered at its start at the latest; a sample shorter than this
+       *         keeps its attack.
+       *  @param crossfade Seconds, 0.005 to 10.
+       *  @param glide Seconds, 0 (none) to 10. */
+      interfaceObject& legato(bool on, float offset = 0.1f, float crossfade = 0.05f,
+                              float glide = 0.f);
+
       // ---- per-note 3D positioning (§14, issue #170) -----------------------
 
       /** @brief Clone ``prototype`` once per voice slot as this synth's position

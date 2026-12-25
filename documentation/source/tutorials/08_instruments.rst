@@ -46,6 +46,30 @@ pedal does. ``rt_decay`` makes either softer by that many dB for each second
 the note lasted. The release sample plays to its end in the voice of its note,
 so an instrument that has them keeps its voices a little longer.
 
+Legato
+------
+
+A region with ``trigger=first`` plays only when no other note is held, one with
+``trigger=legato`` only when one is, by its key or by a pedal. With
+``sw_previous`` a file can so choose the recorded transition from one pitch to
+another.
+
+Most instruments have no such samples, and every note starts with its attack.
+For those the synth has a legato mode, off by default:
+
+.. code-block:: cpp
+
+   synth_->legato(true);                    // slur overlapping notes
+   synth_->legato(true, 0.1f, 0.05f, 0.03f); // offset, crossfade, glide in seconds
+   synth_->legato(false);
+
+A note that starts while another one is held then skips the first ``offset``
+seconds of its sample and crossfades with the other one, which ends. With a
+``glide`` it also slides from the old pitch to its own. Notes that do not
+overlap keep their attack. Each channel plays one line this way, so leave it off
+for chords, and give the instrument at least two voices. In C it is
+``yse_synth_legato``.
+
 Key switches
 ------------
 

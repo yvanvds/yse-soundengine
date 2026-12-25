@@ -246,6 +246,9 @@ public:
   // starts the voice): copy what the note needs.
   // A stolen voice still fades its old note then. Audio thread.
   virtual void noteStarting(const keyboardState& keyboard) {}
+  // The next note is slurred to this one (legato mode): fade out over
+  // `crossfade` seconds instead of the release that follows. Audio thread.
+  virtual void slurAway(Flt crossfade) {}
 
   // ---- delivered by the allocator (audio thread) ---------------------
   // Frequency arrives as a MIDI note number and is stored as Hz.
@@ -324,6 +327,11 @@ bulk release of all-notes-off and of a stopped sound. When its `noteOn()`
 returns false the key sounds nothing and no voice is allocated or stolen.
 Otherwise the chosen voice gets `noteStarting()` at the event itself, so a
 switch later in the same block, or during a steal fade, cannot reach that note.
+
+With each NOTE_ON the state gets a `noteLink` (#1474): whether another note of
+the instrument is held on the channel, by its key or by a pedal
+(`SYNTH::heldNotes`, §5), and, in the [legato mode](#legato-mode), the slur from
+that note. A key whose `noteOn()` returned false is not a held note.
 
 A `keyboardState` also hears the controllers of its channel (#1472). `noteOn()`
 gets the channel's 128 values. `controller()` hears each change with the value
@@ -503,6 +511,23 @@ sostenuto).
 - **Soft pedal (CC 67).** Down: scale the velocity of *future* NOTE_ONs
   by `SOFT_PEDAL_GAIN`. Up: future NOTE_ONs are full-velocity again.
 
+### Legato mode
+
+`legato(on, offset, crossfade, glide)` slurs overlapping notes (#1474); off by
+default. It concerns the voice types with a `keyboardState`, which is the
+sampler; other voices play as without it. When a NOTE_ON finds another held note
+of the same instrument on its channel, and that note has a voice, then:
+
+1. The new note's `noteLink` says it is slurred, from which note (the latest),
+   and the settings. What a voice makes of it is its own concern
+   ([sfz_opcode_subset.md §4](sfz_opcode_subset.md#legato)).
+2. The voices of all held notes of the instrument on the channel get
+   `slurAway(crossfade)`, their key and pedal claims are dropped, and they are
+   released. A later NOTE_OFF or pedal does not reach them. A note that has not
+   started yet, or waits for a steal fade, starts first.
+3. The new note is allocated as any other. The voices in step 2 are in release
+   by now, so they are stolen before held ones.
+
 ### Pitch wheel, controllers, aftertouch
 
 - **Pitch wheel** — one value per channel, in `[-1, 1]` (interface
@@ -557,6 +582,7 @@ public:
     struct { Int channel; Int number; Flt value; }     cc;       // CONTROLLER   [0,1]
     struct { Int channel; Int note;    Flt value; }    touch;    // AFTERTOUCH   (note -1 = channel)
     struct { Int channel; Bool down; }                 pedal;    // SUSTAIN / SOSTENUTO / SOFTPEDAL
+    struct { Bool on; Flt offset, crossfade, glide; }  legato;   // LEGATO       (seconds)
   };
 };
 }}
@@ -573,6 +599,7 @@ public:
 | `SUSTAIN` | channel, down | sustain pedal transition |
 | `SOSTENUTO` | channel, down | sostenuto pedal transition + capture |
 | `SOFTPEDAL` | channel, down | soft-pedal velocity scaling flag |
+| `LEGATO` | on, offset, crossfade, glide | legato mode for the notes after it |
 
 The old `synthMessage.h` used a loosely-typed union (`U16 uIntValue[3];
 Flt vecValue[3]; …`) that carried a latent field-aliasing bug. The new
@@ -883,6 +910,8 @@ public:
   synth& sustain   (int channel, bool down);
   synth& sostenuto (int channel, bool down);
   synth& softPedal (int channel, bool down);
+  synth& legato    (bool on, float offset = 0.1f, float crossfade = 0.05f,
+                    float glide = 0.f);               // seconds; sampled voices
 
   synth& allNotesOff(int channel = 0);       // 0 = all channels
 
@@ -910,7 +939,7 @@ expresses velocity as `[0,1]`.
 The C surface ([#157][gh-157]) mirrors this as `yse_synth_create`,
 `yse_synth_add_voices_<builtin>` (built-in voice types only),
 `yse_synth_note_on/off`, `yse_synth_pitch_wheel`, `yse_synth_controller`,
-`yse_synth_aftertouch`, the three pedal setters, and
+`yse_synth_aftertouch`, the three pedal setters, `yse_synth_legato`, and
 `yse_synth_all_notes_off`, following the opaque-handle + `set_last_error`
 conventions of `c_api/yse_dsp_modules.cpp`. User-defined voices from C
 stay deferred (the `dspSourceObject` callback plumbing gap).

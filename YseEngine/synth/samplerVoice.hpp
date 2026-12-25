@@ -221,6 +221,9 @@ namespace YSE {
       void configure(Flt delay, Flt attack, Flt hold, Flt decay, Flt sustain, Flt release, Flt sr);
       /** @brief Begin at the delay/attack stage from silence. */
       void gateOn();
+      /** @brief Begin past the attack, for a slurred note: at the sustain level,
+       *         or at the top of the decay when that level is silence. */
+      void gateOnSlurred();
       /** @brief Enter the release stage from the current level. */
       void gateOff();
       /** @brief Advance one sample; return the new level. */
@@ -258,6 +261,7 @@ namespace YSE {
       DSP::sfzControllerValues controllers{};
       DSP::sfzControllerEvent event; ///< The controller that starts it; none for a key.
       std::uint64_t order = 0; ///< When it arrived: ``samplerCounters::notes``.
+      noteLink link; ///< The held notes, and the slur from one of them.
     };
 
     /**
@@ -275,7 +279,7 @@ namespace YSE {
       /** @brief The keyboard of @p instrument (not null), its defaults selected. */
       explicit samplerKeyboard(std::shared_ptr<samplerInstrument> instrument);
 
-      bool noteOn(int note, Flt velocity, const Flt* controllers) override;
+      bool noteOn(int note, Flt velocity, const Flt* controllers, const noteLink& link) override;
       void noteOff(int note) override;
       void allNotesOff() override;
       bool controller(int number, Flt value, Flt previous, const Flt* controllers) override;
@@ -328,6 +332,13 @@ namespace YSE {
      *  follow a controller read it live (``getController``) through a 10 ms
      *  smoother, and start at its current value. Without a player the
      *  instrument's start values hold.
+     *
+     *  **Legato.** Regions with ``trigger=first`` / ``trigger=legato`` play by
+     *  whether another note is held. In the legato mode of its synth
+     *  (``synth::legato``) a slurred note skips the attack of the sample and of
+     *  its envelope and crossfades with the note before, equal in power. Only a
+     *  ``trigger=legato`` region, a recorded transition, then plays from its
+     *  start and does not glide.
      */
     class API samplerVoice : public dspVoice {
     public:
@@ -374,6 +385,10 @@ namespace YSE {
        *         its round robin and choke groups with the clones of its
        *         prototype. */
       void noteStarting(const keyboardState& keyboard) override;
+
+      /** @brief Fade out over @p crossfade seconds, for the note slurred to this
+       *         one. It starts no release regions. */
+      void slurAway(Flt crossfade) override;
 
       /** @brief Store the note frequency (Hz, base) and the raw MIDI note the
        *  region matcher needs. Called by the allocator on NOTE_ON. */
@@ -444,6 +459,7 @@ namespace YSE {
         Flt gain = 1.0f; // baseGain times what the controllers make of it
         Flt pan = 0.0f; // -100..100
         Flt tuneCents = 0.0f; // from the controllers
+        Flt glide = 0.0f; // how much of the note's glide it follows, 1 = all
         bool controlled = false; // the region follows a controller
         Flt level[2] = {1.0f, 1.0f}; // per output, where the last block ended
         sfzADSR env;
@@ -468,6 +484,11 @@ namespace YSE {
       int startLayers(int trigger, const Flt* controllers);
       void startSet(int trigger, const int* regionIndices, int count);
       void armLayer(Layer& L, int regionIndex);
+      void slurLayer(Layer& L); // skip the attack of an armed layer, let it glide
+      void endAttackLayers(); // the note is silent: finish them
+      void startSlurFade(); // take up slurAway(), if it was called
+      void applySlurs(int blockLen); // the crossfades of a slur, on the outputs
+      double glideAt(int samples) const; // cents off the note's pitch, that far into the glide
       void renderLayers(int trigger, int blockLen); // add into the outputs
       const Flt* channelControllers() const; // the player's, else the start values
       void followControllers(const DSP::sfzRegion& r); // from now on, from their value now
@@ -502,6 +523,16 @@ namespace YSE {
       // it.
       samplerNote next_;
       samplerCounters* nextCounters_ = nullptr; // null until a player gives them
+
+      // A slur (issue #1474). This note comes in with link_ and leaves with the
+      // slurAway() of the next one; each fade counts up to its length in samples.
+      noteLink link_;
+      bool entering_ = false;
+      int enterPos_ = 0, enterSamps_ = 1;
+      Flt slurAway_ = -1.0f; // the crossfade asked for, not taken up yet; negative = none
+      bool leaving_ = false;
+      int leavePos_ = 0, leaveSamps_ = 1;
+      int glidePos_ = 0, glideSamps_ = 0; // 0 samples = no glide
 
       // The round robin and choke groups that this note counts in: the player's,
       // or without one unplayed_, which the clones of one prototype share.

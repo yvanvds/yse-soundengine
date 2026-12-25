@@ -13,6 +13,7 @@
 //   - release triggers: at the release / the key-up, rt_decay, own lifetime (#1469),
 //   - key switches: the default without a player, the note keeps its own (#1471),
 //   - controllers: crossfades, level, pan, gates, regions they start (#1472),
+//   - slurs: where a slurred note starts, its glide, no release sample (#1474),
 //   - hi-hat choke pair (fast + normal off_mode),
 //   - multi-layer end-of-life (longest layer governs SS_STOPPED),
 //   - clone() shares the immutable instrument (no PCM duplication),
@@ -809,6 +810,127 @@ TEST_SUITE("dsp") {
     CHECK(intent == YSE::SS_STOPPED);
   }
 
+  // ─── slurs (issue #1474) ─────────────────────────────────────────────────
+
+  TEST_CASE("samplerVoice: a slurred note skips the attack of its sample and its envelope") {
+    // A sample that plays its own frame number, so a level is a position.
+    auto inst = std::make_shared<samplerInstrument>();
+    const int ramp = addSample(*inst, 200000, [](long i) { return static_cast<float>(i); });
+    DSP::sfzRegion r = baseRegion(ramp);
+    r.offset = 100;
+    r.egDelay = 0.5f;
+    r.egAttack = 1.0f;
+    long start = 100 + std::lround(0.1f * static_cast<float>(YSE::SAMPLERATE));
+    float level = 1.0f;
+
+    SUBCASE("the offset counts from the region's own") {}
+    SUBCASE("a loop is entered at its start at the latest") {
+      r.loopMode = DSP::SFZ_LOOP_CONTINUOUS;
+      r.loopStart = 1000;
+      r.loopEnd = 150000;
+      start = 1000;
+    }
+    SUBCASE("a sample shorter than the offset keeps its attack") {
+      r.endFrame = 3000;
+      start = 100;
+    }
+    SUBCASE("the envelope goes to its sustain level") {
+      r.egSustain = level = 0.5f;
+      r.egDecay = 1.0f;
+    }
+    SUBCASE("a recorded transition plays from its start, envelope and all") {
+      r.heldNotes = DSP::SFZ_HELD_SOME;
+      r.egDelay = r.egAttack = 0.0f;
+      start = 100;
+    }
+    inst->model.regions.push_back(r);
+    inst->model.valid = true;
+    samplerVoice v;
+    v.setInstrument(inst);
+    auto keyboard = v.createKeyboardState();
+    const DSP::sfzControllerValues none{};
+    YSE::SYNTH::noteLink link;
+    link.legato = link.slurred = true;
+    link.from = 72;
+    link.offset = 0.1f;
+    link.crossfade = 0.005f;
+    REQUIRE(keyboard->noteOn(60, 1.0f, none.data(), link));
+    v.noteStarting(*keyboard);
+    startHeld(v, 9); // past the crossfade
+    const long played = 10L * YSE::STANDARD_BUFFERSIZE - 1;
+    CHECK(lastSample(v) == doctest::Approx(level * static_cast<float>(start + played)));
+
+    // The next note has none of it.
+    keyboard->noteOn(60, 1.0f, none.data(), {});
+    v.noteStarting(*keyboard);
+    startHeld(v, 9);
+    CHECK(lastSample(v) < 0.9f * level * static_cast<float>(start + played));
+  }
+
+  TEST_CASE("samplerVoice: a slurred note can glide from the pitch of the one before") {
+    auto inst = std::make_shared<samplerInstrument>();
+    const int ramp = addSample(*inst, 200000, [](long i) { return static_cast<float>(i); });
+    DSP::sfzRegion r = baseRegion(ramp);
+    inst->model.regions.push_back(r);
+    inst->model.valid = true;
+    samplerVoice v;
+    v.setInstrument(inst);
+    auto keyboard = v.createKeyboardState();
+    const DSP::sfzControllerValues none{};
+    YSE::SYNTH::noteLink link;
+    link.legato = link.slurred = true;
+    link.from = 72;
+    link.crossfade = 0.005f;
+    const int blocks = 40;
+    link.glide = static_cast<float>(blocks * static_cast<int>(YSE::STANDARD_BUFFERSIZE)) /
+                 static_cast<float>(YSE::SAMPLERATE);
+    REQUIRE(keyboard->noteOn(60, 1.0f, none.data(), link));
+    v.noteStarting(*keyboard);
+    // The playback speed at the end of a block, and the largest step in it.
+    auto speed = [&] {
+      const float* o = v.samples[0].getPtr();
+      const unsigned n = v.samples[0].getLength();
+      return (o[n - 1] - o[n - 33]) / 32.0f;
+    };
+    startHeld(v, blocks / 2 - 1);
+    CHECK(speed() == doctest::Approx(std::sqrt(2.0f)).epsilon(0.01)); // 6 of 12 semitones
+    SOUND_STATUS intent = YSE::SS_PLAYING;
+    float previous = speed();
+    for (int i = 0; i < blocks / 2; ++i) {
+      v.process(intent);
+      CHECK(speed() < previous + 0.001f);
+      previous = speed();
+    }
+    v.process(intent);
+    CHECK(speed() == doctest::Approx(1.0f).epsilon(0.002));
+  }
+
+  TEST_CASE("samplerVoice: a note that is slurred away fades out without release samples") {
+    for (int trigger : {DSP::SFZ_TRIGGER_RELEASE, DSP::SFZ_TRIGGER_RELEASE_KEY}) {
+      CAPTURE(trigger);
+      const auto inst = withRelease(trigger);
+      samplerVoice v;
+      v.setInstrument(inst);
+      const float fade = 20.0f * static_cast<float>(YSE::STANDARD_BUFFERSIZE) /
+                         static_cast<float>(YSE::SAMPLERATE);
+      startHeld(v, 3);
+      v.slurAway(fade);
+      SOUND_STATUS intent = YSE::SS_WANTSTOSTOP; // as the synth does
+      for (int i = 0; i < 10; ++i) {
+        v.process(intent);
+        CHECK(v.activeLayers() == 1); // the note, not its release sample
+      }
+      // Halfway: equal power, whatever the 5 ms release of the region.
+      CHECK(lastSample(v) == doctest::Approx(0.5f * std::sqrt(0.5f)).epsilon(0.01));
+      CHECK(blocksToStop(v, intent) <= 11);
+      CHECK(std::fabs(lastSample(v)) < 0.01f);
+
+      // Not for the next note on the voice.
+      startHeld(v, 1);
+      CHECK(lastSample(v) == doctest::Approx(0.5f));
+    }
+  }
+
   // ─── hi-hat choke pair (fast + normal) ───────────────────────────────────
 
   TEST_CASE("samplerVoice: a note keeps the key switch of its note-on, its release sample too") {
@@ -835,15 +957,15 @@ TEST_SUITE("dsp") {
     const DSP::sfzControllerValues none{};
     auto keyboard = v.createKeyboardState();
     REQUIRE(keyboard != nullptr);
-    CHECK_FALSE(keyboard->noteOn(25, 1.0f, none.data())); // a switch only
-    CHECK(keyboard->noteOn(60, 1.0f, none.data()));
+    CHECK_FALSE(keyboard->noteOn(25, 1.0f, none.data(), {})); // a switch only
+    CHECK(keyboard->noteOn(60, 1.0f, none.data(), {}));
     v.noteStarting(*keyboard);
-    keyboard->noteOn(24, 1.0f, none.data()); // back, before the note has rendered a block
+    keyboard->noteOn(24, 1.0f, none.data(), {}); // back, before the note has rendered a block
     startHeld(v, 1);
     CHECK(lastSample(v) == doctest::Approx(0.25f));
     CHECK(v.layerRegion(0) == 2);
 
-    keyboard->noteOn(62, 1.0f, none.data());
+    keyboard->noteOn(62, 1.0f, none.data(), {});
     v.noteStarting(*keyboard); // for the next note: this one goes on unchanged
     SOUND_STATUS intent = YSE::SS_WANTSTOSTOP;
     for (int i = 0; i < 6; ++i)
@@ -991,7 +1113,7 @@ TEST_SUITE("dsp") {
     v.controllers(cc.data());
     auto keyboard = v.createKeyboardState();
     REQUIRE(keyboard != nullptr);
-    CHECK(keyboard->noteOn(60, 1.0f, cc.data()));
+    CHECK(keyboard->noteOn(60, 1.0f, cc.data(), {}));
     v.noteStarting(*keyboard);
     cc[64] = 1.0f; // after the note-on, before its first block
     SOUND_STATUS intent = startHeld(v, 2);
@@ -1040,7 +1162,7 @@ TEST_SUITE("dsp") {
     CHECK(2 + blocksToStop(v, intent) == (1000 + block - 1) / block);
 
     // The next key is an ordinary note again.
-    keyboard->noteOn(60, 1.0f, cc.data());
+    keyboard->noteOn(60, 1.0f, cc.data(), {});
     v.noteStarting(*keyboard);
     startHeld(v, 0);
     CHECK(v.activeLayers() == 0);
@@ -1059,7 +1181,7 @@ TEST_SUITE("dsp") {
     {
       TestHelpers::ProbeScope probe;
       for (int i = 0; i < 4; ++i) {
-        keyboard->noteOn(60 + i, 1.0f, cc.data());
+        keyboard->noteOn(60 + i, 1.0f, cc.data(), {});
         v.noteStarting(*keyboard);
         SOUND_STATUS intent = startHeld(v, 1);
         for (int n : {1, 2, 7, 10, 11, 64}) {
@@ -1190,7 +1312,7 @@ TEST_SUITE("dsp") {
     DSP::sfzControllerValues controllers{};
 
     auto key = [&](YSE::SYNTH::keyboardState& player) {
-      REQUIRE(player.noteOn(60, 1.0f, controllers.data()));
+      REQUIRE(player.noteOn(60, 1.0f, controllers.data(), {}));
       v.noteStarting(player);
       startHeld(v, 1);
       return v.layerRegion(0);

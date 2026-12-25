@@ -43,9 +43,10 @@ namespace {
     return std::vector<int>(out, out + n);
   }
 
-  // Press key `note` and resolve the note's layers.
-  std::vector<int> press(const sfzInstrument& inst, sfzKeyState& keys, int note) {
-    const sfzKeyState seen = pressKey(inst, keys, note);
+  // Press key `note`, with another note held or not, and resolve the note's layers.
+  std::vector<int> press(const sfzInstrument& inst, sfzKeyState& keys, int note,
+                         bool legato = false) {
+    const sfzKeyState seen = pressKey(inst, keys, note, legato);
     int out[YSE_MAX_REGION_LAYERS];
     int n = resolveLayers(inst, note, 100, 0, 0.0f, seen, nullptr, SFZ_TRIGGER_ATTACK, out);
     return std::vector<int>(out, out + n);
@@ -254,7 +255,7 @@ TEST_SUITE("dsp") {
                                   "<region> sample=*silence hivel=63\n"
                                   "<region> sample=*silence lovel=64 rt_decay=-3\n"
                                   "<group> trigger=Release_Key\n<region> sample=*silence\n"
-                                  "<group> trigger=legato\n<region> sample=*silence\n",
+                                  "<group> trigger=sometimes\n<region> sample=*silence\n",
                                   "");
     REQUIRE(inst.regions.size() == 5);
     CHECK(inst.regions[0].trigger == SFZ_TRIGGER_ATTACK);
@@ -286,6 +287,68 @@ TEST_SUITE("dsp") {
     // Five release layers on one key do overflow.
     text += "<region> sample=*silence trigger=release\n";
     CHECK(parseSFZ(text, "").layerOverflowWarning);
+  }
+
+  // ─── trigger=first / legato (issue #1474) ─────────────────────────────────
+
+  TEST_CASE("sfz: first and legato regions follow whether another note is held") {
+    // A plain layer, a first note, and transitions chosen by the note before.
+    sfzInstrument inst = parseSFZ("<global> lokey=48\n<region> sample=*silence\n"
+                                  "<group> trigger=First\n<region> sample=*silence\n"
+                                  "<group> trigger=legato\n"
+                                  "<region> sample=*silence lokey=62 hikey=62 sw_previous=60\n"
+                                  "<region> sample=*silence lokey=62 hikey=62 sw_previous=64\n"
+                                  "<region> sample=*silence lokey=62 hikey=62 trigger=attack\n",
+                                  "");
+    REQUIRE(inst.regions.size() == 5);
+    CHECK(inst.regions[0].heldNotes == SFZ_HELD_ANY);
+    CHECK(inst.regions[1].heldNotes == SFZ_HELD_NONE);
+    CHECK(inst.regions[2].heldNotes == SFZ_HELD_SOME);
+    CHECK(inst.regions[4].heldNotes == SFZ_HELD_ANY); // the inner trigger wins whole
+    for (const sfzRegion& r : inst.regions)
+      CHECK(r.trigger == SFZ_TRIGGER_ATTACK); // all start at the note-on
+
+    sfzKeyState keys = inst.initialKeys;
+    CHECK(press(inst, keys, 60) == std::vector<int>{0, 1});
+    CHECK(press(inst, keys, 62, true) == std::vector<int>{0, 2, 4});
+    CHECK(press(inst, keys, 64, true) == std::vector<int>{0});
+    CHECK(press(inst, keys, 62, true) == std::vector<int>{0, 3, 4});
+    CHECK(press(inst, keys, 60) == std::vector<int>{0, 1}); // it is not remembered
+    CHECK(layers(inst, 60, 64) == std::vector<int>{0, 1}); // without a player: a first note
+  }
+
+  TEST_CASE("sfz: a switch key with only a legato region needs a voice only when legato") {
+    sfzInstrument inst = parseSFZ("<region> sample=*silence lokey=60 sw_last=24\n"
+                                  "<region> sample=*silence key=24 trigger=legato\n",
+                                  "");
+    for (bool legato : {false, true}) {
+      sfzKeyState keys = inst.initialKeys;
+      const sfzKeyState seen = pressKey(inst, keys, 24, legato);
+      CHECK(needsVoice(inst, seen, nullptr, 24, 100) == legato);
+    }
+  }
+
+  TEST_CASE("sfz: first and legato regions do not count as simultaneous layers") {
+    auto text = [](int first, int legato, int attack) {
+      std::string t;
+      for (int i = 0; i < first; ++i)
+        t += "<region> sample=*silence trigger=first\n";
+      for (int i = 0; i < legato; ++i)
+        t += "<region> sample=*silence trigger=legato\n";
+      for (int i = 0; i < attack; ++i)
+        t += "<region> sample=*silence\n";
+      return t;
+    };
+    CHECK_FALSE(parseSFZ(text(4, 4, 0), "").layerOverflowWarning);
+    CHECK_FALSE(parseSFZ(text(2, 2, 2), "").layerOverflowWarning);
+    CHECK(parseSFZ(text(1, 3, 2), "").layerOverflowWarning); // 5 when legato
+  }
+
+  TEST_CASE("sfz: a controller starts its region whatever its trigger says") {
+    sfzInstrument inst =
+        parseSFZ("<region> sample=*silence hikey=-1 on_locc64=64 trigger=legato\n", "");
+    REQUIRE(inst.regions.size() == 1);
+    CHECK(needsVoice(inst, inst.initialKeys, nullptr, sfzControllerEvent{64, 1.0f, 0.0f}));
   }
 
   // ─── key switches (issue #1471) ───────────────────────────────────────────

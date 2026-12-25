@@ -121,8 +121,9 @@ without a new design pass:
   `lfoN_*`, `pitcheg_*`, `fileg_*`, effect sends → out.
 - Round-robin, choke groups, and velocity/key crossfades are **IN** — see
   the amendment note above — and so are random layers, since #1470,
-  release triggers, since #1469, key switches, since #1471, and
-  [controllers](#controllers), since #1472.
+  release triggers, since #1469, key switches, since #1471,
+  [controllers](#controllers), since #1472, and first and legato
+  regions, since #1474.
 - **Nothing sampler-specific about 3D positioning.** The sampler voice is
   an ordinary `dspVoice`; it inherits whatever spatialization the synth
   core provides — including the per-voice pan/distance of the per-note
@@ -252,7 +253,7 @@ OUT by default.
 | `lovel` | **IN** | `1` | Low end of the velocity range (SFZ uses 1..127). |
 | `hivel` | **IN** | `127` | High end of the velocity range. Together these give velocity layers. |
 | `lorand` / `hirand` | **IN** | `0` / `1` | **Random layers.** One random number per note picks among alternative regions ([below](#groups--choke)). |
-| `trigger` | **IN** | `attack` | What starts the region: `attack` (the note-on), `release` or `release_key` ([below](#release-triggers)). `first` and `legato` are not supported yet (#1474): logged, and the region plays as `attack`. |
+| `trigger` | **IN** | `attack` | What starts the region: `attack` (the note-on), `first` or `legato` (a note-on without or with another note held, [below](#legato)), `release` or `release_key` ([below](#release-triggers)). Another value is logged, and the region plays as `attack`. |
 | `lochan` / `hichan` | **OUT** | — | Channel filtering is done by the synth-core voice *group* (`addVoices` channel arg), not per region. Rationale: avoids two competing channel filters. |
 | `sw_last` | **IN** | — | **Key switches.** The region sounds while this key is the switch pressed last ([below](#key-switches)). |
 | `sw_lokey` / `sw_hikey` | **IN** | `0` / `127` | The range of switches that take over from the region's `sw_last`. |
@@ -445,6 +446,58 @@ Rules for both:
   is not choked itself, and a choke is not a release: it starts no release
   regions.
 
+### Legato
+
+**`trigger=first` / `trigger=legato` — IN (#1474).** Both play at the NOTE_ON,
+as `attack` does, but on a condition: `first` only when no other note is held,
+`legato` only when one is.
+
+- **Held** means that the key is down, or that the sustain or the sostenuto
+  pedal keeps the note. The player keeps track of it (`SYNTH::heldNotes`), so a
+  keyboard, a MIDI file and a clip get the same answer. It follows the keys and
+  not the voices: a key counts until it comes up, also when its sample has ended
+  or its voice was stolen. sfizz counts keys only.
+- **Another note.** Repeating a note that the pedal holds is not legato. A key
+  that sounds nothing, such as a key switch, does not count; nor does a note on
+  another channel or one of another instrument. Voice groups that share their
+  [key switches](#key-switches) share their held notes too, so a line can cross
+  a split.
+- **Selection.** Such a region is an attack region for everything else: the
+  layer limit, round robin, `loop_mode`, choke. All conditions of a region hold
+  together, so `trigger=legato sw_previous=60 key=62` is a recorded transition
+  from 60 to 62. The note before keeps sounding unless a choke group or the
+  legato mode ends it.
+- A region that a controller starts (`on_loccN`) ignores its `trigger`. A voice
+  that no player drives plays every note as a first one.
+
+**Legato mode.** For an instrument without recorded transitions the host can
+switch on a legato mode on the synth, `synth::legato(on, offset, crossfade,
+glide)`; it is off by default and no part of the file. While it is on, a note
+that starts while another one is held *and has a voice* is slurred to it:
+
+- It skips its attack. Each region starts `offset` seconds of the recording
+  past its own `offset`; a looping one at `loop_start` at the latest; one whose
+  sample ends before that point plays from its start. The amp EG begins at
+  its sustain level, or at the top of its decay when `ampeg_sustain` is 0.
+- The voices of the held notes on the channel fade out in `crossfade` seconds
+  while the new one fades in: a quarter cosine against a quarter sine, so that
+  the power of the two together is constant. The fade takes the place of their
+  release, a choke does not shorten it, and they start no release regions.
+- With a `glide` the pitch moves in a straight line, in cents, from that of the
+  latest held note to its own, times `pitch_keytrack`. While the two notes are
+  close in pitch their power does not simply add: they strengthen or weaken each
+  other by their phase, which is why the glide should be shorter than the
+  crossfade.
+- A `trigger=legato` region is the slur itself: it plays from its start with its
+  own envelope and does not glide, but takes part in the crossfade.
+
+So a channel plays one line. A note that was slurred away is over: it does not
+come back when its key is still down at the end of the next one, and a further
+note then has its attack (but its `trigger=legato` regions, since that key is
+held). The crossfade needs a voice for both notes. Without a free one the new
+note waits for a steal fade ([synth_core.md §4][doc-synth]). `DSP::sfzSampler`
+has the triggers, not the mode.
+
 ### Key switches
 
 **`sw_last` / `sw_lokey` / `sw_hikey` / `sw_default` / `sw_down` / `sw_up` /
@@ -556,7 +609,7 @@ region selection does **not** re-check channel.
 Selection order of operations:
 
 1. **Match** on key/velocity as above, among the regions of the trigger at
-   hand: `attack` at NOTE_ON, `release_key` at key-up, `release` at the
+   hand: `attack` at NOTE_ON, with `first` or `legato` ([§4](#legato)), `release_key` at key-up, `release` at the
    note's release ([§4](#release-triggers)).
 2. **Round-robin filter**: drop matching regions whose
    `seq_position`/`seq_length` does not select this hit
@@ -897,6 +950,7 @@ struct sfzRegion {
   int   seqPosition, seqLength;// round-robin (1/1 = always)
   float lorand, hirand;        // random range (0/1 = always)
   int   trigger;               // enum { ATTACK, RELEASE, RELEASE_KEY }
+  int   heldNotes;             // enum { ANY, NONE, SOME }: trigger=attack, first, legato
   // key switches (-1 = no condition)
   int   swLast, swDown, swUp, swPrevious;
   int   swLokey, swHikey;      // the switches that replace swLast
@@ -1027,7 +1081,7 @@ Consolidated for quick reference (each justified in
 - SFZ v2 / ARIA opcodes and headers (`<curve>`, `<effect>`, embedded
   `<sample>`, scripting). (`<master>` is the one ARIA element pulled IN —
   [§3](#file-model-headers-and-inheritance).)
-- `trigger=first` / `trigger=legato` (#1474); `rt_dead`, `rt_decayN`.
+- `rt_dead`, `rt_decayN`.
 - Filters (`cutoff`, `fil_*`), LFOs (`lfoN_*`), filter/pitch EGs
   (`fileg_*`, `pitcheg_*`), effect sends.
 - Bend gating of regions (`lobend`/`hibend`), and controllers past 127.

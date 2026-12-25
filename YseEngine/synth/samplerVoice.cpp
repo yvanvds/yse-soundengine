@@ -30,6 +30,7 @@ namespace YSE {
     static const Flt kChokeFadeSec = 0.005f;
     // Smallest legal envelope segment, seconds (avoids divide-by-zero slopes).
     static const Flt kMinSegment = 1e-5f;
+    static const Flt kHalfPi = 1.5707963f;
 
     static inline Flt clampf(Flt v, Flt lo, Flt hi) {
       return v < lo ? lo : (v > hi ? hi : v);
@@ -93,6 +94,11 @@ namespace YSE {
       delayCnt = delaySamps;
       holdCnt = holdSamps;
       stage = delaySamps > 0 ? DELAY : ATTACK;
+    }
+
+    void sfzADSR::gateOnSlurred() {
+      lvl = sus > 0.0f ? sus : 1.0f;
+      stage = sus > 0.0f ? SUSTAIN : DECAY;
     }
 
     void sfzADSR::gateOff() {
@@ -246,9 +252,11 @@ namespace YSE {
       }
     }
 
-    bool samplerKeyboard::noteOn(int key, Flt velocity, const Flt* controllers) {
+    bool samplerKeyboard::noteOn(int key, Flt velocity, const Flt* controllers,
+                                 const noteLink& link) {
       key &= 127; // as samplerVoice::startNote()
-      note.keys = DSP::pressKey(inst->model, keys, key);
+      note.keys = DSP::pressKey(inst->model, keys, key, link.legato);
+      note.link = link;
       note.event = DSP::sfzControllerEvent{};
       note.order = ++played.notes;
       std::copy_n(controllers, note.controllers.size(), note.controllers.begin());
@@ -264,6 +272,7 @@ namespace YSE {
       const DSP::sfzControllerEvent event{number, value, previous};
       if (!DSP::needsVoice(inst->model, keys, controllers, event)) return false;
       note.keys = keys;
+      note.link = noteLink{};
       note.event = event;
       note.order = ++played.notes;
       std::copy_n(controllers, note.controllers.size(), note.controllers.begin());
@@ -312,6 +321,11 @@ namespace YSE {
       const auto& given = static_cast<const samplerKeyboard&>(keyboard);
       next_ = given.lastNote();
       nextCounters_ = &given.counters();
+      slurAway_ = -1.0f; // that was for the note before
+    }
+
+    void samplerVoice::slurAway(Flt crossfade) {
+      slurAway_ = std::max(0.0f, crossfade);
     }
 
     void samplerVoice::frequency(Flt midiNote) {
@@ -450,6 +464,7 @@ namespace YSE {
       L.gain = L.baseGain;
       L.pan = r.pan;
       L.tuneCents = 0.0f;
+      L.glide = 0.0f;
       L.bendCents = 0.0;
       L.bendRatio = 1.0;
       L.controlled = !r.ccFades.empty() || !r.volumeCC.empty() || !r.amplitudeCC.empty() ||
@@ -468,6 +483,74 @@ namespace YSE {
       // the choke group this layer listens to (§4)
       L.offBy = r.offBy;
       L.offMode = r.offMode;
+    }
+
+    // ---- slurs (issue #1474) -----------------------------------------------
+
+    void samplerVoice::slurLayer(Layer& L) {
+      const DSP::sfzRegion& r = inst->model.regions[static_cast<size_t>(L.regionIndex)];
+      if (r.heldNotes == DSP::SFZ_HELD_SOME) return; // a recorded transition is the slur
+      L.env.gateOnSlurred();
+      L.glide = r.pitchKeytrack / 100.0f;
+      if (L.numCh == 0) return;
+
+      const residentSample& rs = inst->samples[static_cast<size_t>(r.sampleIndex)];
+      const long skip = std::lround(static_cast<double>(link_.offset) *
+                                    static_cast<double>(SAMPLERATE) * rateAdjustment(rs));
+      long start = L.offset + skip;
+      if (L.looping)
+        start = std::min(start, std::max(L.offset, L.loopStart)); // steady from there on
+      else if (start >= L.endFrame)
+        start = L.offset; // too short to skip into
+      L.pos = static_cast<double>(start);
+    }
+
+    void samplerVoice::startSlurFade() {
+      if (slurAway_ < 0.0f) return;
+      leaving_ = true;
+      leavePos_ = 0;
+      leaveSamps_ = std::max(1, static_cast<int>(slurAway_ * static_cast<Flt>(SAMPLERATE)));
+      slurAway_ = -1.0f;
+      keyReleasePending_ = false; // nothing sounds for the key any more
+    }
+
+    void samplerVoice::applySlurs(int blockLen) {
+      if (!entering_ && !leaving_) return;
+      Flt* out = samples[0].getPtr();
+      Flt* right = samples.size() > 1 ? samples[1].getPtr() : nullptr;
+      const Flt in = kHalfPi / static_cast<Flt>(enterSamps_);
+      const Flt away = kHalfPi / static_cast<Flt>(leaveSamps_);
+      for (int s = 0; s < blockLen; ++s) {
+        Flt g = 1.0f;
+        if (entering_ && enterPos_ + s < enterSamps_)
+          g = std::sin(in * static_cast<Flt>(enterPos_ + s));
+        if (leaving_) {
+          g *=
+              leavePos_ + s < leaveSamps_ ? std::cos(away * static_cast<Flt>(leavePos_ + s)) : 0.0f;
+        }
+        out[s] *= g;
+        if (right != nullptr) right[s] *= g;
+      }
+      if (entering_) {
+        enterPos_ += blockLen;
+        entering_ = enterPos_ < enterSamps_;
+      }
+      if (leaving_) {
+        leavePos_ += blockLen;
+        if (leavePos_ >= leaveSamps_) endAttackLayers();
+      }
+    }
+
+    double samplerVoice::glideAt(int samples) const {
+      if (samples >= glideSamps_) return 0.0;
+      return 100.0 * (link_.from - noteKey_) *
+             (1.0 - static_cast<double>(samples) / static_cast<double>(glideSamps_));
+    }
+
+    void samplerVoice::endAttackLayers() {
+      Layer* attack = layerSet(DSP::SFZ_TRIGGER_ATTACK);
+      for (int k = 0; k < DSP::YSE_MAX_REGION_LAYERS; ++k)
+        if (attack[k].active) attack[k].finished = true;
     }
 
     // ---- controllers (issue #1472) ----------------------------------------
@@ -567,6 +650,9 @@ namespace YSE {
       chokeFading = false;
       chokeFadePos = 0;
       keyReleasePending_ = false;
+      entering_ = leaving_ = false;
+      link_ = nextCounters_ != nullptr ? next_.link : noteLink{};
+      glidePos_ = glideSamps_ = 0;
       phase = IDLE;
       for (int i = 0; i < followedCount_; ++i)
         follows_[static_cast<size_t>(followed_[static_cast<size_t>(i)])] = false;
@@ -606,6 +692,12 @@ namespace YSE {
       noteKey_ = n;
       noteVel_ = midiVelocity(getVelocity());
 
+      if (link_.slurred) {
+        entering_ = true;
+        enterPos_ = 0;
+        enterSamps_ = std::max(1, static_cast<int>(link_.crossfade * static_cast<Flt>(SAMPLERATE)));
+        glideSamps_ = static_cast<int>(link_.glide * static_cast<Flt>(SAMPLERATE));
+      }
       const int count = startLayers(DSP::SFZ_TRIGGER_ATTACK, now);
       // Whatever the controllers say: they count when the key comes up.
       keyReleasePending_ = resolveSet(DSP::SFZ_TRIGGER_RELEASE_KEY, nullptr, idx) > 0;
@@ -646,6 +738,7 @@ namespace YSE {
       for (int k = 0; k < count; ++k) {
         Layer& L = set[k];
         armLayer(L, regionIndices[k]);
+        if (trigger == DSP::SFZ_TRIGGER_ATTACK && link_.slurred) slurLayer(L);
 
         // A release sample, and one that a controller started, has no key to end
         // it: it plays to its end whatever its loop_mode.
@@ -674,7 +767,9 @@ namespace YSE {
     }
 
     void samplerVoice::releaseNote() {
-      if (byController_) { // no key was held: it plays on to its end
+      // No key was held: it plays on to its end. Or the next note took over: it
+      // is fading out already.
+      if (byController_ || leaving_) {
         phase = RELEASING;
         return;
       }
@@ -708,7 +803,7 @@ namespace YSE {
     }
 
     void samplerVoice::applyChoke() {
-      if (phase == IDLE || chokeFading) return;
+      if (phase == IDLE || chokeFading || leaving_) return; // or silent soon anyway
       bool fast = false, normal = false;
       const Layer* attack = layerSet(DSP::SFZ_TRIGGER_ATTACK); // release samples ring on
       for (int k = 0; k < DSP::YSE_MAX_REGION_LAYERS; ++k) {
@@ -755,7 +850,15 @@ namespace YSE {
           L.bendCents = cents;
           L.bendRatio = std::pow(2.0, cents / 1200.0);
         }
-        const double speed = L.baseSpeed * L.bendRatio;
+        double speed = L.baseSpeed * L.bendRatio;
+        double speedStep = 0.0;
+        if (L.glide != 0.0f && glidePos_ < glideSamps_) { // a line over the block
+          const double track = static_cast<double>(L.glide) / 1200.0;
+          const double from = std::pow(2.0, glideAt(glidePos_) * track);
+          const double to = std::pow(2.0, glideAt(glidePos_ + blockLen) * track);
+          speedStep = speed * (to - from) / static_cast<double>(blockLen);
+          speed *= from;
+        }
         const double loopLen = static_cast<double>(L.loopEnd - L.loopStart + 1);
 
         for (int s = 0; s < blockLen; ++s) {
@@ -770,6 +873,7 @@ namespace YSE {
               sampleVal = v0;
             }
             L.pos += speed;
+            speed += speedStep;
             if (L.looping) {
               while (L.pos >= static_cast<double>(L.loopStart) + loopLen)
                 L.pos -= loopLen;
@@ -813,14 +917,17 @@ namespace YSE {
           intent = SS_STOPPED;
           return;
         }
+        startSlurFade();
       } else if (intent == SS_WANTSTOSTOP || intent == SS_WANTSTOPAUSE) {
         if (phase == IDLE) {
           intent = SS_STOPPED;
           return;
         }
+        startSlurFade();
         if (phase != RELEASING) releaseNote(); // take the release edge once
       } else if (intent == SS_PLAYING || intent == SS_PLAYING_FULL_VOLUME) {
         // sustaining; the key can be up already, with a pedal holding the note
+        startSlurFade();
         if (!isKeyDown()) releaseKey();
       } else {
         // SS_STOPPED / SS_PAUSED — emit silence, keep state.
@@ -847,12 +954,10 @@ namespace YSE {
           }
         }
         chokeFadePos += blockLen;
-        if (chokeFadePos >= chokeFadeSamps) {
-          Layer* attack = layerSet(DSP::SFZ_TRIGGER_ATTACK);
-          for (int k = 0; k < DSP::YSE_MAX_REGION_LAYERS; ++k)
-            if (attack[k].active) attack[k].finished = true;
-        }
+        if (chokeFadePos >= chokeFadeSamps) endAttackLayers();
       }
+      applySlurs(blockLen);
+      if (glidePos_ < glideSamps_) glidePos_ += blockLen;
 
       renderLayers(DSP::SFZ_TRIGGER_RELEASE, blockLen);
       renderLayers(DSP::SFZ_TRIGGER_RELEASE_KEY, blockLen);

@@ -33,6 +33,23 @@ namespace YSE {
     /// @endcond
 
     /**
+     *  @brief How a new note follows the notes that are held, as its player tells
+     *         the instrument (issue #1474).
+     */
+    struct noteLink {
+      /** Another note of the instrument is held on the channel: its key is down
+       *  or a pedal holds it. */
+      bool legato = false;
+      /** The legato mode of the player (``synth::legato``) slurs the note to the
+       *  one before, which fades out. The fields below are for that. */
+      bool slurred = false;
+      int from = -1; ///< The MIDI note it comes from.
+      Flt offset = 0.f; ///< Seconds of the recording to skip.
+      Flt crossfade = 0.f; ///< Seconds in which the note fades in.
+      Flt glide = 0.f; ///< Seconds in which its pitch moves from that of ``from``; 0 = none.
+    };
+
+    /**
      *  @brief What an instrument remembers of the keys between notes, for one
      *         player.
      *
@@ -56,9 +73,10 @@ namespace YSE {
     public:
       virtual ~keyboardState() = default;
 
-      /** @brief A key went down, before any voice starts for it. Return false
-       *         for a key that sounds nothing, so that it takes no voice. */
-      virtual bool noteOn(int note, Flt velocity, const Flt* controllers) = 0;
+      /** @brief A key went down, before any voice starts for it. @p link says
+       *         how it follows the notes that are held. Return false for a key
+       *         that sounds nothing, so that it takes no voice. */
+      virtual bool noteOn(int note, Flt velocity, const Flt* controllers, const noteLink& link) = 0;
 
       /** @brief A key went up, whatever the pedals do. */
       virtual void noteOff(int note) = 0;
@@ -155,6 +173,19 @@ namespace YSE {
        */
       virtual void noteStarting(const keyboardState& keyboard) {
         (void)keyboard;
+      }
+
+      /**
+       *  @brief The next note is slurred to this one (``synth::legato``): fade
+       *         out over @p crossfade seconds, from the next block on.
+       *
+       *  Called on the audio thread, only for a voice whose type returns a
+       *  ``keyboardState``. An ordinary release follows it, after the first block
+       *  of a note that has not started yet. The default does nothing, so that
+       *  the note just releases.
+       */
+      virtual void slurAway(Flt crossfade) {
+        (void)crossfade;
       }
 
       // ---- delivered by the allocator (audio thread) ---------------------

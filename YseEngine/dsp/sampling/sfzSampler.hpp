@@ -61,16 +61,17 @@ namespace YSE {
      *  key, unless the sustain pedal is down: then they sound on until it
      *  comes up. Regions with ``trigger=release`` start at that release,
      *  ``trigger=release_key`` ones when the key goes up, pedal or not; the
-     *  voice sounds until they have ended. A note with no matching region is
-     *  silent. A key switch (``sw_last``, ``sw_down``) selects the regions of the
-     *  notes after it, not of those that sound; it takes no voice unless a
-     *  region plays on it. The switches are this sampler's own and start again
-     *  from ``sw_default`` with another instrument. The round robin and the
-     *  choke groups are its own too, also when other players share the
-     *  instrument. ``midi`` reads raw channel messages on any channel: note on
-     *  and off, every controller, and the pitch wheel. Controller 64 is the
-     *  sustain pedal, 120 is all sound off, 121 is reset (pedal up, bend 0, the
-     *  controllers at their start values) and 123 is all notes off.
+     *  voice sounds until they have ended. ``trigger=first`` regions play only
+     *  for a note that starts while no other one is held, by its key or by the
+     *  pedal, ``trigger=legato`` ones only while one is. A note with no
+     *  matching region is silent. A key switch (``sw_last``, ``sw_down``) selects the regions of
+     * the notes after it, not of those that sound; it takes no voice unless a region plays on it.
+     * The switches are this sampler's own and start again from ``sw_default`` with another
+     * instrument. The round robin and the choke groups are its own too, also when other players
+     * share the instrument. ``midi`` reads raw channel messages on any channel: note on and off,
+     * every controller, and the pitch wheel. Controller 64 is the sustain pedal, 120 is all sound
+     * off, 121 is reset (pedal up, bend 0, the controllers at their start values) and 123 is all
+     * notes off.
      *
      *  **Controllers.** ``controller`` moves what the regions tie to it: a
      *  crossfade (``xfin_loccN``), a level, pan or tuning (``volume_onccN`` and

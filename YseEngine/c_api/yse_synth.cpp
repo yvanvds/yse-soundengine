@@ -549,6 +549,9 @@ YSE_C_API void yse_synth_sostenuto(YseSynth* h, int channel, int down) {
 YSE_C_API void yse_synth_soft_pedal(YseSynth* h, int channel, int down) {
   if (h) to_impl(h)->synth.softPedal(channel, down != 0);
 }
+YSE_C_API void yse_synth_legato(YseSynth* h, int on, float offset, float crossfade, float glide) {
+  if (h) to_impl(h)->synth.legato(on != 0, offset, crossfade, glide);
+}
 
 YSE_C_API void yse_synth_set_note_callback(YseSynth* h, YseSynthNoteCallback cb) {
   if (!h) return;

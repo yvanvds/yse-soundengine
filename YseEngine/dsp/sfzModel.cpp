@@ -232,10 +232,16 @@ namespace YSE {
         return false;
       }
 
-      bool parseTrigger(const std::string& v, int& out) {
+      bool parseTrigger(const std::string& v, int& out, int& heldNotes) {
         std::string low = toLower(v);
+        heldNotes = SFZ_HELD_ANY;
         if (low == "attack") {
           out = SFZ_TRIGGER_ATTACK;
+          return true;
+        }
+        if (low == "first" || low == "legato") {
+          out = SFZ_TRIGGER_ATTACK;
+          heldNotes = low == "first" ? SFZ_HELD_NONE : SFZ_HELD_SOME;
           return true;
         }
         if (low == "release") {
@@ -673,7 +679,7 @@ namespace YSE {
             else
               warnBad();
           } else if (op == "trigger") {
-            if (parseTrigger(value, i))
+            if (parseTrigger(value, i, r.heldNotes))
               r.trigger = i;
             else
               logSFZ(E_WARNING, source,
@@ -1081,6 +1087,7 @@ namespace YSE {
         sfzKeyState keys;
         std::array<std::uint64_t, 2> up{};
         std::vector<sfzControllerRange> controllers; // what is left of each range
+        int heldNotes = SFZ_HELD_ANY;
 
         // Take region `r` too, if one keyboard can satisfy it and the others.
         bool take(const sfzRegion& r) {
@@ -1091,6 +1098,8 @@ namespace YSE {
             return false;
           if (r.swDown != SFZ_NO_KEY && (r.swDown == r.swUp || holds(up, r.swDown))) return false;
           if (r.swUp != SFZ_NO_KEY && holds(keys.down, r.swUp)) return false;
+          if (r.heldNotes != SFZ_HELD_ANY && heldNotes != SFZ_HELD_ANY && heldNotes != r.heldNotes)
+            return false;
           for (const sfzControllerRange& wanted : r.ccRanges) {
             const sfzControllerRange left = narrowed(wanted);
             if (left.lo > left.hi) return false;
@@ -1098,6 +1107,7 @@ namespace YSE {
 
           for (const sfzControllerRange& wanted : r.ccRanges)
             entryFor(controllers, wanted.controller) = narrowed(wanted);
+          if (r.heldNotes != SFZ_HELD_ANY) heldNotes = r.heldNotes;
           if (r.swLast != SFZ_NO_KEY) last = r.swLast;
           if (r.swPrevious != SFZ_NO_KEY) keys.previous = r.swPrevious;
           if (r.swDown != SFZ_NO_KEY) add(keys.down, r.swDown);
@@ -1295,6 +1305,10 @@ namespace YSE {
       return r.swPrevious == SFZ_NO_KEY || r.swPrevious == keys.previous;
     }
 
+    bool heldNotesMatch(const sfzRegion& r, const sfzKeyState& keys) {
+      return r.heldNotes == SFZ_HELD_ANY || (r.heldNotes == SFZ_HELD_SOME) == keys.legato;
+    }
+
     bool controllerInRange(const sfzControllerRange& range, float value) {
       // The small push undoes the rounding of n / 127, so n stays in step n.
       const float step = std::max(0.0f, std::min(1.0f, value)) * 127.0f + 0.001f;
@@ -1317,10 +1331,11 @@ namespace YSE {
           });
     }
 
-    sfzKeyState pressKey(const sfzInstrument& inst, sfzKeyState& keys, int note) {
+    sfzKeyState pressKey(const sfzInstrument& inst, sfzKeyState& keys, int note, bool legato) {
       selectSwitch(inst, keys, note);
       keys.down[static_cast<std::size_t>(note >> 6)] |= std::uint64_t{1} << (note & 63);
-      const sfzKeyState seen = keys;
+      sfzKeyState seen = keys;
+      seen.legato = legato;
       keys.previous = note;
       return seen;
     }
@@ -1334,7 +1349,7 @@ namespace YSE {
       bool isSwitch = false;
       for (const sfzRegion& r : inst.regions) {
         // A release region asks the controllers at the release, not now.
-        if (regionMatches(r, note, velocity) && switchMatches(r, keys) &&
+        if (regionMatches(r, note, velocity) && switchMatches(r, keys) && heldNotesMatch(r, keys) &&
             (r.trigger != SFZ_TRIGGER_ATTACK || controllersMatch(r, controllers)))
           return true;
         if (r.swLast == note || r.swDown == note || r.swUp == note) isSwitch = true;
@@ -1413,7 +1428,7 @@ namespace YSE {
       return resolveWhere(inst, outIndices, [&](const sfzRegion& r) {
         return r.trigger == trigger && regionMatches(r, note, velocity) &&
                sequenceMatches(r, hit) && randomMatches(r, random) && switchMatches(r, keys) &&
-               controllersMatch(r, controllers);
+               heldNotesMatch(r, keys) && controllersMatch(r, controllers);
       });
     }
 
