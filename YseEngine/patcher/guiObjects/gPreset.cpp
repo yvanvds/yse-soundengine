@@ -333,7 +333,7 @@ void gPreset::Teardown(YSE::THREAD thread) {
 }
 
 void gPreset::StopTimer() {
-  TimerBridge().Cancel(timerSlot);
+  TimerBridge().Close(timerSlot);
 }
 
 gPreset::~gPreset() {

@@ -342,13 +342,23 @@ still touch it.
 > `.clocker`, a deferred `.preset` message) is a send too, and its callback can
 > wait for the pool in the same way. The pool used to wait for it whenever it
 > stopped such a timer: to apply a stop made while rendering, and to free a
-> patcher. Now it only cancels the timer (`timerBridge::Cancel`). A tick takes a
-> pin before it touches its object, under the same lock as the cancel, so after
-> a cancel "no pin" means "no tick". Before the pool frees a patcher or a
-> retired object it looks at the pins twice, with the timers cancelled in
-> between: a send that was still running could have started one again. If the
-> second look finds a pin, the last one to go brings the job back, as above.
-> Host threads that stop, delete or destroy still wait for the running tick.
+> patcher. Now it only cancels the timer. A tick takes a pin before it touches
+> its object, under the same lock as the cancel, so after a cancel "no pin" means
+> "no tick". Before the pool frees a retired object it looks at the pins twice,
+> with the timers cancelled in between; if the second look finds one, the last pin
+> to go brings the job back, as above. Host threads that stop, delete or destroy
+> still wait for the running tick.
+
+> **Update ([#1526], [#1531], landed):** a host thread that destroyed a patcher
+> waited for the pins and then freed the graph before the objects, while a
+> millisecond timer only stopped in its object's destructor. A `.clocker`, which
+> nothing had stopped, or a `.metro` that a send still running had started again,
+> could tick in between and read the freed graph. The teardown of a patcher now
+> ends with closing the timers of all its objects (`timerBridge::Close`): a closed
+> timer cannot be started again. The patch is off the buses and empty by then, so
+> every pin still held was taken before that, and one wait for them is enough. The
+> same holds when the pool deletes a patcher: if a pin is still held after the
+> teardown, the last one to go has the patcher deleted.
 
 > **Update ([#1427], landed):** shared stores go through the same retire
 > lists. `SetName` re-anchors every named store (`.coll`, `.value`, the
@@ -425,6 +435,8 @@ still touch it.
 [#1435]: https://github.com/yvanvds/yse-soundengine/issues/1435
 [#1513]: https://github.com/yvanvds/yse-soundengine/issues/1513
 [#1525]: https://github.com/yvanvds/yse-soundengine/issues/1525
+[#1526]: https://github.com/yvanvds/yse-soundengine/issues/1526
+[#1531]: https://github.com/yvanvds/yse-soundengine/issues/1531
 [gh-151]: https://github.com/yvanvds/yse-soundengine/issues/151
 [gh-120]: https://github.com/yvanvds/yse-soundengine/issues/120
 [doc-synth]: synth_core.md

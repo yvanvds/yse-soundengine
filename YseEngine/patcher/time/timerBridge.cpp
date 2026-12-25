@@ -295,12 +295,12 @@ void timerBridge::ApplyStop(Handle handle) {
   Settle(*e);
 }
 
-void timerBridge::Cancel(Handle handle) {
+void timerBridge::Close(Handle handle) {
   Entry* e = Slot(handle);
   if (e == nullptr) return;
-  WantRun(*e, false);
   std::scoped_lock lock(e->mtx);
-  Reconcile(*e);
+  e->state.store(STATE_CLOSING, std::memory_order_relaxed);
+  Disarm(*e);
 }
 
 void timerBridge::Settle(Entry& e) {

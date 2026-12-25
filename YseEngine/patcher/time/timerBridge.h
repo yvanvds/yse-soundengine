@@ -88,8 +88,8 @@ namespace YSE {
      *    ``ApplyStart`` and ``ApplyStop`` skip that wait on a pool worker.
      *  - A tick holds an ``objectPin`` on its owner's patcher from that check to
      *    its end. So a caller that did not wait still knows when the last tick
-     *    is over: after ``Cancel``, no pin means no tick. The pool frees a
-     *    patcher's timer owners only after that.
+     *    is over: after ``Close``, no pin means no tick. A patcher's timer owners
+     *    are freed only after that.
      *
      *  ### Lifetime: a slot outlives its owner, and the job is never joined
      *
@@ -160,19 +160,23 @@ namespace YSE {
        *  ``timerThread::ClearTimer`` does, which is the handshake that lets an
        *  owner be destroyed while its timer is firing. Callers are destructors,
        *  which never run on the audio callback. On the background pool the tick
-       *  must be over already, or the pool waits for it: see ``Cancel``.
+       *  must be over already, or the pool waits for it: see ``Close``.
        */
       void Release(Handle handle);
 
       /**
-       *  @brief Stop the slot's timer now, without waiting for a tick that is
-       *         running (issue #1525). No tick reaches the owner any more once
-       *         this returns, except one that is past the slot's check: that one
-       *         holds a pin on the owner's patcher until it is done.
+       *  @brief ``Release``'s first half: stop the slot's timer now and for good,
+       *         without waiting for a tick that is running (issue #1525).
+       *
+       *  No tick reaches the owner any more once this returns, except one that is
+       *  past the slot's check: that one holds a pin on the owner's patcher until
+       *  it is done. And no request arms the timer again, one made later included:
+       *  a send that is still running can have the owner ask for it (issue #1526).
+       *  All that is left to do with the slot is to ``Release`` it.
        *
        *  Takes the slot's mutex: any thread but the audio callback.
        */
-      void Cancel(Handle handle);
+      void Close(Handle handle);
 
       /** @name Wait-free requests — any thread, including the audio callback.
        *
@@ -248,10 +252,11 @@ namespace YSE {
       // because a Handle is only ever held by the owner that claimed it and is
       // dropped in that owner's destructor.
       //
-      //   FREE --Claim--> CLAIMED --publish--> BUSY --Release--> CLOSING --> FREE
+      //   FREE --Claim--> CLAIMED --publish--> BUSY --Close--> CLOSING --Release--> FREE
       //
-      // CLOSING while Release waits for the last tick: nobody can claim the slot,
-      // and a job or a request can no longer arm its timer.
+      // CLOSING until Release has seen the last tick go: nobody can claim the
+      // slot, and a job or a request can no longer arm its timer. Release closes
+      // the slot itself if nobody did before.
       static constexpr std::uint32_t STATE_FREE = 0;
       static constexpr std::uint32_t STATE_CLAIMED = 1;
       static constexpr std::uint32_t STATE_BUSY = 2;

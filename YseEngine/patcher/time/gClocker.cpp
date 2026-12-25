@@ -782,7 +782,7 @@ void gClocker::DeliverDeferred(const deferredMessage& msg, YSE::THREAD thread) {
 }
 
 void gClocker::StopTimer() {
-  TimerBridge().Cancel(timerSlot);
+  TimerBridge().Close(timerSlot);
 }
 
 gClocker::~gClocker() {

@@ -544,7 +544,7 @@ void gMetro::Teardown(YSE::THREAD thread) {
 }
 
 void gMetro::StopTimer() {
-  TimerBridge().Cancel(timerSlot);
+  TimerBridge().Close(timerSlot);
 }
 
 void gMetro::Bang() {

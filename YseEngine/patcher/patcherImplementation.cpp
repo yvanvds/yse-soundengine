@@ -301,7 +301,7 @@ void patcherImplementation::DeleteUnpinned() {
   patcherImplementation* patcher = unpinnedHead_.exchange(nullptr, std::memory_order_acquire);
   while (patcher != nullptr) {
     patcherImplementation* next = patcher->nextUnpinned_;
-    if (patcher->ReadyToDelete()) delete patcher;
+    delete patcher;
     patcher = next;
   }
 }
@@ -486,11 +486,11 @@ bool patcherImplementation::ReleaseFromSound() {
   // Nobody else has the graph now, but a send may still be inside it: a value
   // for a .r that the bus is delivering (issue #1513), or a timer's tick (issue
   // #1525). The destructor would wait for it. Tear the patch down first: that
-  // takes every .r off the bus, and a delivery the bus made before that has its
-  // pin by then (BusDeliveryHold). So no pin after it means there is no send that
-  // can still reach an object. If the teardown threw, the destructor has to try
-  // again, and to wait.
-  return !BeginTeardown() || ReadyToDelete();
+  // takes every .r off the bus and stops every timer, and a delivery or a tick
+  // that began before that has its pin by then (BusDeliveryHold, timerBridge).
+  // So no pin after it means that nothing can still reach an object. If the
+  // teardown threw, the destructor has to try again, and to wait.
+  return !BeginTeardown() || !LeaveToLastPin();
 }
 
 bool patcherImplementation::LeaveToLastPin() {
@@ -502,22 +502,6 @@ bool patcherImplementation::LeaveToLastPin() {
     }
   }
   return false;
-}
-
-bool patcherImplementation::ReadyToDelete() {
-  // Two looks at the pins, with the timers stopped in between (issue #1525). At
-  // the first there may be a send that began before the teardown, and it can
-  // start a .metro again that the teardown has stopped. Once there is none, no
-  // object can be reached any more, by a tick either, and the timers stopped now
-  // stay stopped. At the second there may be a tick that was running then: it has
-  // its pin (timerBridge::Cancel).
-  if (LeaveToLastPin()) return false;
-  {
-    std::scoped_lock lk(reclaimMtx_);
-    for (const RetiredObject& r : retiredObjects_)
-      r.object->StopTimer();
-  }
-  return !LeaveToLastPin();
 }
 
 std::size_t patcherImplementation::LiveCount() {
@@ -591,6 +575,15 @@ bool patcherImplementation::BeginTeardown() {
   try {
     // memory cleanup
     Clear();
+    // Every object is retired now, and a timer may still run in one: Clear stops
+    // no .clocker, and a send that began before it can start a .metro again. Stop
+    // them all for good, or one ticks into the graph as it is freed (issues #1526,
+    // #1531). This does not wait: a tick that is running has its pin.
+    {
+      std::scoped_lock lk(reclaimMtx_);
+      for (const RetiredObject& r : retiredObjects_)
+        r.object->StopTimer();
+    }
     tornDown_ = true;
   } catch (...) {
     INTERNAL::EmitNoThrow(E_ERROR, "PATCHER::patcherImplementation Clear swallowed exception");
@@ -618,10 +611,10 @@ patcherImplementation::~patcherImplementation() {
     outgoingJob_.join();
     // FreeAllRetired ignores pins, so let a control thread still inside a
     // pinned use (issue #961) — one that looked an object up before Clear()
-    // removed it — finish first. Every object's Teardown has run, so nothing
-    // in the patch can start a new one. This waits only in a host's delete: on
-    // the pool ReadyToDelete has left a pinned patcher to its last pin (issue
-    // #1513).
+    // removed it — finish first. A send or a tick that is running holds a pin
+    // too, and after BeginTeardown none can start. This waits only in a host's
+    // delete: on the pool ReleaseFromSound has left a pinned patcher to its last
+    // pin (issue #1513).
     while (objectPins_.load(std::memory_order_acquire) != 0)
       std::this_thread::yield();
     // One of them may have asked for a pass as it left, having read

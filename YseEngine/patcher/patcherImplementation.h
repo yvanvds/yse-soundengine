@@ -1081,14 +1081,12 @@ namespace YSE {
       void ReleasePin();
       // The first half of the destructor, which ReleaseFromSound runs early: off
       // the engine's lists, no more background passes, the patch emptied and off
-      // the buses. False when emptying it threw; the destructor then tries again.
+      // the buses, its timers stopped for good. No send and no tick can start in
+      // the patcher after it, so once no pin is held, none will be. False when
+      // emptying it threw; the destructor then tries again.
       bool BeginTeardown();
-      // After BeginTeardown, on the thread that is to delete the patcher. True:
-      // nothing is running in it and nothing will, so the destructor has nothing
-      // to wait for. False: a send or a tick is, and the last pin to go queues the
-      // delete. The caller no longer has the patcher then.
-      bool ReadyToDelete();
-      // Leave the delete to the last pin; false when none is held.
+      // Leave the delete to the last pin; false when none is held. True: the
+      // caller no longer has the patcher.
       bool LeaveToLastPin();
       // Any thread, lock-free: this patcher goes to the pool. It may be deleted
       // before this returns.

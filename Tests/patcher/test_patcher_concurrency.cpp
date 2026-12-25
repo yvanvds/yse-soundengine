@@ -1497,8 +1497,7 @@ TEST_SUITE("patcher") {
     CHECK_FALSE(graph->ReleaseFromSound());
     first.reset();
     second.reset();
-    // A send can still start on it before the pool gets there: a tick of a
-    // .metro that the last send started again (#1526).
+    // Once: a pin that comes and goes before the pool gets there queues nothing.
     second.emplace(*graph);
     second.reset();
     CHECK(patcherImplementation::LiveCount() == live);
@@ -1700,9 +1699,9 @@ TEST_SUITE("patcher") {
                                   [&] { return YSE::PATCHER::TimerThread().size() == timers; }));
   }
 
-  // What that tick goes on to do: it is still in the old graph, so it can start a
-  // .metro the pool has stopped. That timer must not outlive the patcher.
-  TEST_CASE("concurrency: a .metro the last tick starts again goes with its patcher (#1525)") {
+  // What that tick goes on to do: it is still in the old graph, so it can reach a
+  // .metro the pool has stopped. That one stays stopped (issue #1526).
+  TEST_CASE("concurrency: the last tick of a patcher starts no other .metro (#1525, #1526)") {
     REQUIRE(TestHelpers::engineInit());
     LogSilencer silence;
 
@@ -1723,6 +1722,8 @@ TEST_SUITE("patcher") {
     YSE::pHandle* second = graph->CreateObject(YSE::OBJ::G_METRO, "1");
     REQUIRE(graph->Connect(first, 0, send, 0) == YSE::CR_OK);
     REQUIRE(graph->Connect(first, 0, second, 0) == YSE::CR_OK); // after the .s
+    YSE::pHandle* bang = graph->CreateObject(YSE::OBJ::G_SEND, "bang");
+    REQUIRE(graph->Connect(second, 0, bang, 0) == YSE::CR_OK);
     first->SetIntData(0, 1);
     REQUIRE(holder.WaitInside());
 
@@ -1732,21 +1733,167 @@ TEST_SUITE("patcher") {
     YSE::INTERNAL::Global().addSlowJob(&job);
     CHECK(probe.Reached());
 
-    // With the pool parked the second .metro ticks for a while before the delete
-    // gets to it, and is ticking when it does.
+    // With the pool parked the patcher is still there after its last tick.
     TestHelpers::PoolBlocker blocker;
     REQUIRE(blocker.Park());
     holder.release = true;
-    CHECK(TestHelpers::pacedUntil(2000, [&] {
-      return holder.left.load() && YSE::PATCHER::TimerThread().size() == timers + 1;
-    }));
-    TestHelpers::paceWindow(5);
+    // The tick did reach the second .metro, which bangs when it is told to start.
+    CHECK(TestHelpers::pacedUntil(2000, [&] { return holder.after.load() == 1; }));
+    CHECK(TestHelpers::pacedUntil(2000,
+                                  [&] { return YSE::PATCHER::TimerThread().size() == timers; }));
     CHECK(patcherImplementation::LiveCount() == live + 1);
     blocker.Unpark();
     REQUIRE(
         TestHelpers::pacedUntil(5000, [&] { return patcherImplementation::LiveCount() <= live; }));
-    CHECK(TestHelpers::pacedUntil(2000,
+    CHECK(YSE::PATCHER::TimerThread().size() == timers);
+    CHECK(holder.after.load() == 1);
+  }
+
+  // Issue #1526: a send that is running when its patcher is destroyed goes on
+  // through the old snapshot. It could reach a .metro there that the teardown had
+  // stopped and start it again, and that .metro then ticked while the destructor
+  // freed the graph. The destructor cannot free anything while the test looks: the
+  // send holds a pin, and the patcher's reclaim pass waits behind a parked pool.
+  TEST_CASE("concurrency: a send cannot start a .metro of a patcher that is going (#1526)") {
+    REQUIRE(TestHelpers::engineInit());
+    LogSilencer silence;
+
+    TestHelpers::PoolBlocker blocker;
+    REQUIRE(blocker.Park());
+    const std::size_t timers = YSE::PATCHER::TimerThread().size();
+    auto* graph = new patcherImplementation(1, nullptr);
+    graph->SetName("t1526");
+    const std::string in = graph->ScopedAddress("x");
+    YSE::pHandle* r = graph->CreateObject(YSE::OBJ::G_RECEIVE, "x");
+    YSE::pHandle* first = graph->CreateObject(YSE::OBJ::G_SEND, "first");
+    YSE::pHandle* metro = graph->CreateObject(YSE::OBJ::G_METRO, "1");
+    YSE::pHandle* last = graph->CreateObject(YSE::OBJ::G_SEND, "last");
+    YSE::pHandle* bang = graph->CreateObject(YSE::OBJ::G_SEND, "bang");
+    REQUIRE(graph->Connect(r, 0, first, 0) == YSE::CR_OK);
+    REQUIRE(graph->Connect(r, 0, metro, 0) == YSE::CR_OK);
+    REQUIRE(graph->Connect(r, 0, last, 0) == YSE::CR_OK);
+    REQUIRE(graph->Connect(metro, 0, bang, 0) == YSE::CR_OK);
+
+    std::thread host;
+    bool tornDown = false;
+    bool stopped = false;
+    std::atomic<int> bangs{0};
+    const YSE::INTERNAL::SubHandle subs[] = {
+        YSE::INTERNAL::Bus().subscribe(graph->ScopedAddress("first"),
+                                       [&](const YSE::INTERNAL::BusValue&) {
+                                         host = std::thread([graph] { delete graph; });
+                                         // Off the bus: every Teardown has run.
+                                         tornDown = TestHelpers::pacedUntil(5000, [&] {
+                                           return YSE::INTERNAL::Bus().subscriberCount(in) == 0;
+                                         });
+                                       }),
+        YSE::INTERNAL::Bus().subscribe(graph->ScopedAddress("bang"),
+                                       [&](const YSE::INTERNAL::BusValue&) { bangs++; }),
+        YSE::INTERNAL::Bus().subscribe(graph->ScopedAddress("last"),
+                                       [&](const YSE::INTERNAL::BusValue&) {
+                                         stopped = TestHelpers::pacedUntil(5000, [&] {
+                                           return YSE::PATCHER::TimerThread().size() == timers;
+                                         });
+                                       })};
+    YSE::INTERNAL::Bus().publish(in, YSE::INTERNAL::BusValue{1}, YSE::T_GUI);
+
+    CHECK(tornDown);
+    CHECK(bangs.load() >= 1); // the send did reach the .metro
+    CHECK(stopped);
+    blocker.Unpark();
+    if (host.joinable()) host.join();
+    for (const YSE::INTERNAL::SubHandle sub : subs)
+      YSE::INTERNAL::Bus().unsubscribe(sub);
+  }
+
+  // Issue #1531: nothing stopped a running .clocker before its own destructor, and
+  // that comes after the graph is freed, so a tick in between read a freed graph.
+  // The parked pool, with the patcher's reclaim pass behind it, again keeps the
+  // destructor from freeing anything while the test looks.
+  TEST_CASE("concurrency: a patcher stops its .clockers before it frees its graph (#1531)") {
+    REQUIRE(TestHelpers::engineInit());
+    LogSilencer silence;
+
+    TestHelpers::PoolBlocker blocker;
+    REQUIRE(blocker.Park());
+    const std::size_t timers = YSE::PATCHER::TimerThread().size();
+    auto* graph = new patcherImplementation(1, nullptr);
+    graph->SetName("t1531");
+    YSE::pHandle* clocker = graph->CreateObject(YSE::OBJ::G_CLOCKER, "1");
+    YSE::pHandle* send = graph->CreateObject(YSE::OBJ::G_SEND, "tick");
+    REQUIRE(graph->Connect(clocker, 0, send, 0) == YSE::CR_OK);
+    std::size_t running = 1;
+    SUBCASE("one in the patch") {
+      clocker->SetIntData(0, 1);
+    }
+    SUBCASE("one deleted, and not freed yet") {
+      clocker->SetIntData(0, 1);
+      graph->DeleteObject(clocker);
+    }
+    SUBCASE("one in each voice of a ~poly") {
+      YSE::pHandle* poly = graph->CreateObject(YSE::OBJ::D_POLY, "v 2");
+      YSE::pHandle* r = graph->CreateObject(YSE::OBJ::G_RECEIVE, "go");
+      REQUIRE(poly != nullptr);
+      graph->SetObjectContainer(r, poly);
+      graph->SetObjectContainer(clocker, poly);
+      graph->SetObjectContainer(send, poly);
+      REQUIRE(graph->Connect(r, 0, clocker, 0) == YSE::CR_OK);
+      YSE::INTERNAL::Bus().publish(graph->ScopedAddress("go"), YSE::INTERNAL::BusValue{1},
+                                   YSE::T_GUI);
+      running = 2;
+    }
+    REQUIRE(YSE::PATCHER::TimerThread().size() >= timers + running);
+
+    std::atomic<bool> gone{false};
+    std::thread host([&] {
+      delete graph;
+      gone = true;
+    });
+    CHECK(TestHelpers::pacedUntil(5000,
                                   [&] { return YSE::PATCHER::TimerThread().size() == timers; }));
+    CHECK_FALSE(gone.load());
+    blocker.Unpark();
+    host.join();
+  }
+
+  // Stopping a timer there does not wait for its tick, but the destructor still
+  // has to, before it frees. And a tick whose callback destroys another patcher
+  // must not wait in turn for a timer of that one: both are on the timer thread.
+  TEST_CASE("concurrency: a host thread that destroys a patcher waits for its tick (#1531)") {
+    REQUIRE(TestHelpers::engineInit());
+    LogSilencer silence;
+
+    const std::size_t timers = YSE::PATCHER::TimerThread().size();
+    TickHolder holder;
+    auto other = std::make_unique<patcherImplementation>(1, nullptr);
+    YSE::pHandle* neighbour = other->CreateObject(YSE::OBJ::G_CLOCKER, "1");
+    REQUIRE(neighbour != nullptr);
+    holder.then = [&] { other.reset(); };
+
+    auto* graph = new patcherImplementation(1, nullptr);
+    graph->SetHandler(&holder);
+    YSE::pHandle* clocker = graph->CreateObject(YSE::OBJ::G_CLOCKER, "1");
+    YSE::pHandle* send = graph->CreateObject(YSE::OBJ::G_SEND, "out");
+    REQUIRE(graph->Connect(clocker, 0, send, 0) == YSE::CR_OK);
+    neighbour->SetIntData(0, 1);
+    clocker->SetIntData(0, 1);
+    REQUIRE(holder.WaitInside());
+
+    std::atomic<bool> gone{false};
+    bool tickWasOver = false;
+    std::thread host([&] {
+      delete graph;
+      tickWasOver = holder.left.load();
+      gone = true;
+    });
+    TestHelpers::paceWindow(20);
+    CHECK_FALSE(gone.load());
+    holder.release = true;
+    host.join();
+    CHECK(tickWasOver);
+    CHECK(other == nullptr);
+    CHECK(holder.after.load() == 0);
+    CHECK(YSE::PATCHER::TimerThread().size() == timers);
   }
 
   // Issue #1512: a .r joined the named bus as it learned its parent, before the
