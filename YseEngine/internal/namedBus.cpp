@@ -69,6 +69,22 @@ namespace YSE {
         constexpr std::size_t kMaxQueues = 128;
         return count < kMaxQueues ? count : kMaxQueues;
       }
+
+      // Gives back a hold dispatch() has acquired, also when the callback throws.
+      class HoldReleaser {
+      public:
+        explicit HoldReleaser(BusDeliveryHold* hold) : hold_(hold) {}
+        ~HoldReleaser() {
+          if (hold_ != nullptr) hold_->release();
+        }
+        HoldReleaser(const HoldReleaser&) = delete;
+        HoldReleaser& operator=(const HoldReleaser&) = delete;
+        HoldReleaser(HoldReleaser&&) = delete;
+        HoldReleaser& operator=(HoldReleaser&&) = delete;
+
+      private:
+        BusDeliveryHold* hold_;
+      };
     } // namespace
 
     NamedBus::NamedBus()
@@ -163,13 +179,15 @@ namespace YSE {
     }
 
     SubHandle NamedBus::subscribe(const std::string& name, Subscriber callback,
-                                  BusOrigin ignoreOrigin) {
+                                  BusOrigin ignoreOrigin, BusDeliveryHold* hold) {
       // Process-global (issue #716), so a handle is never reused by a later
       // bus. 0 is reserved as "not subscribed" by every caller, so the first
       // handle issued in the process is 1.
       const SubHandle handle = g_subHandleCounter.fetch_add(1, std::memory_order_relaxed) + 1;
+      auto sub = std::make_shared<Subscription>(
+          Subscription{handle, std::move(callback), ignoreOrigin, hold});
       std::unique_lock lock(subsMutex_);
-      subs_[name].push_back(Subscription{handle, std::move(callback), ignoreOrigin});
+      subs_[name].push_back(std::move(sub));
       handleIndex_.emplace(handle, name);
       return handle;
     }
@@ -181,14 +199,24 @@ namespace YSE {
       auto subsIt = subs_.find(idxIt->second);
       if (subsIt != subs_.end()) {
         auto& list = subsIt->second;
-        list.erase(std::remove_if(list.begin(), list.end(),
-                                  [handle](const Subscription& s) { return s.handle == handle; }),
-                   list.end());
+        auto it = std::find_if(list.begin(), list.end(),
+                               [handle](const auto& sub) { return sub->handle == handle; });
+        if (it != list.end()) {
+          // For a dispatch that has picked this one but not reached it.
+          (*it)->live = false;
+          list.erase(it);
+        }
         if (list.empty()) {
           subs_.erase(subsIt);
         }
       }
       handleIndex_.erase(idxIt);
+    }
+
+    std::size_t NamedBus::subscriberCount(const std::string& name) const {
+      std::shared_lock lock(subsMutex_);
+      auto it = subs_.find(name);
+      return it == subs_.end() ? 0 : it->second.size();
     }
 
     TapHandle NamedBus::subscribeTap(const std::string& prefix, TapSubscriber callback) {
@@ -242,23 +270,23 @@ namespace YSE {
     }
 
     void NamedBus::dispatch(const std::string& name, const BusValue& value, BusOrigin origin) {
-      // Copy out the matching callbacks under the shared lock, then invoke
-      // them with the lock released. This lets a subscriber call back into
+      // Pick the matching subscribers under the shared lock, then invoke them
+      // with the lock released. This lets a subscriber call back into
       // subscribe()/unsubscribe() without self-deadlock. When nothing matches
       // (the common case for an unsubscribed name with no taps registered)
       // neither vector allocates — the no-subscriber publish path stays
       // allocation-free (pinned by the alloc-probe test).
-      std::vector<Subscriber> callbacks;
+      std::vector<std::shared_ptr<Subscription>> picked;
       std::vector<TapSubscriber> tapCallbacks;
       {
         std::shared_lock lock(subsMutex_);
         auto it = subs_.find(name);
         if (it != subs_.end()) {
-          callbacks.reserve(it->second.size());
+          picked.reserve(it->second.size());
           for (const auto& sub : it->second) {
             // The publisher's own echo (issue #943): skipped, not delivered.
-            if (origin != 0 && sub.ignoreOrigin == origin) continue;
-            callbacks.push_back(sub.callback);
+            if (origin != 0 && sub->ignoreOrigin == origin) continue;
+            picked.push_back(sub);
           }
         }
         // Prefix taps (issue #389). Linear scan — the tap count is a handful
@@ -271,8 +299,17 @@ namespace YSE {
           }
         }
       }
-      for (auto& cb : callbacks) {
-        cb(value);
+      for (const auto& sub : picked) {
+        // One at a time, and only just before its own callback (issue #1491): a
+        // callback may unsubscribe or destroy a subscriber further down the
+        // list, and would wait for itself if that one were held already.
+        {
+          std::shared_lock lock(subsMutex_);
+          if (!sub->live) continue;
+          if (sub->hold != nullptr) sub->hold->acquire();
+        }
+        const HoldReleaser releaser(sub->hold);
+        sub->callback(value);
       }
       for (auto& cb : tapCallbacks) {
         cb(name, value);

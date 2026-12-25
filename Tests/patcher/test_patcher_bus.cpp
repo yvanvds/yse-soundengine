@@ -8,7 +8,11 @@
 // To exercise the cross-patcher routing we must initialise the engine first.
 
 #include <doctest/doctest.h>
+#include <atomic>
+#include <cstddef>
+#include <memory>
 #include <string>
+#include <thread>
 #include <variant>
 
 #include "yse.hpp"
@@ -23,6 +27,7 @@
 #include "patcher/sinks.hpp"
 #include "support/alloc_probe.hpp"
 #include "support/null_device.hpp"
+#include "support/timer_pacing.hpp"
 #include "utils/json.hpp"
 
 using TestHelpers::MultiSink;
@@ -1269,6 +1274,164 @@ TEST_SUITE("patcher") {
     notString.ParseJSON(doc.dump());
     CHECK(notString.name() == notStringAuto);
     CHECK(notString.Objects() == 1);
+  }
+
+  TEST_CASE("bus routing: a removed .r leaves the bus before the reclaimer gets it (#1491)") {
+    REQUIRE(TestHelpers::engineInit());
+    using YSE::PATCHER::patcherImplementation;
+    auto& bus = YSE::INTERNAL::Bus();
+    patcherImplementation p(1, nullptr);
+    p.SetName("n1491.leave");
+    const std::string x = p.ScopedAddress("x");
+    const std::string y = p.ScopedAddress("y");
+    {
+      // The reclaimer frees nothing while the pin is held, so a .r that left the
+      // bus in its destructor would still be counted below.
+      const patcherImplementation::objectPin pin(p);
+
+      YSE::pHandle* r = p.CreateObject(YSE::OBJ::G_RECEIVE, "x");
+      REQUIRE(r != nullptr);
+      CHECK(bus.subscriberCount(x) == 1);
+
+      // A new name is a structural re-parse: another object takes over.
+      p.SetObjectParams(r, "y");
+      CHECK(bus.subscriberCount(x) == 0);
+      CHECK(bus.subscriberCount(y) == 1);
+
+      p.DeleteObject(r);
+      CHECK(bus.subscriberCount(y) == 0);
+
+      REQUIRE(p.CreateObject(YSE::OBJ::G_RECEIVE, "x") != nullptr);
+      p.Clear();
+      CHECK(bus.subscriberCount(x) == 0);
+
+      // The copies in a ~poly's voices, removed with a voice and with the ~poly.
+      YSE::pHandle* poly = p.CreateObject(YSE::OBJ::D_POLY, "v 3");
+      YSE::pHandle* inner = p.CreateObject(YSE::OBJ::G_RECEIVE, "x");
+      REQUIRE(poly != nullptr);
+      REQUIRE(inner != nullptr);
+      p.SetObjectContainer(inner, poly);
+      CHECK(bus.subscriberCount(x) == 4); // the template and a copy per voice
+      poly->SetListData(0, "voices 1");
+      p.SettleSignalBus();
+      CHECK(bus.subscriberCount(x) == 2);
+      p.DeleteObject(poly);
+      CHECK(bus.subscriberCount(x) == 0);
+
+      CHECK(p.PendingRetired() > 0); // none of them is freed yet
+    }
+    CHECK(TestHelpers::pacedUntil(2000, [&] { return p.PendingRetired() == 0; }));
+  }
+
+  TEST_CASE("bus routing: a delivery that frees the next .r in line does not reach it (#1491)") {
+    // The first subscriber of the name deletes the .r after it, and destroys a
+    // whole patcher with one, while the dispatch still has both ahead of it. A
+    // dispatch that called them anyway would run on freed memory, and one that
+    // had pinned every subscriber up front would make ~patcherImplementation
+    // wait for its own thread.
+    REQUIRE(TestHelpers::engineInit());
+    using YSE::PATCHER::patcherImplementation;
+    auto& bus = YSE::INTERNAL::Bus();
+
+    patcherImplementation p(1, nullptr);
+    p.SetName("n1491.next");
+    const std::string x = p.ScopedAddress("x");
+    YSE::pHandle* r = nullptr;
+    std::unique_ptr<patcherImplementation> other;
+    bool freed = false;
+    const YSE::INTERNAL::SubHandle first = bus.subscribe(x, [&](const YSE::INTERNAL::BusValue&) {
+      if (r == nullptr) return;
+      p.DeleteObject(r);
+      r = nullptr;
+      other.reset();
+      freed = TestHelpers::pacedUntil(2000, [&] { return p.PendingRetired() == 0; });
+    });
+
+    r = p.CreateObject(YSE::OBJ::G_RECEIVE, "x");
+    REQUIRE(r != nullptr);
+    other = std::make_unique<patcherImplementation>(1, nullptr);
+    other->SetName("n1491.next");
+    REQUIRE(other->CreateObject(YSE::OBJ::G_RECEIVE, "x") != nullptr);
+    REQUIRE(bus.subscriberCount(x) == 3);
+
+    bus.publish(x, YSE::INTERNAL::BusValue{1.f}, YSE::T_GUI);
+    CHECK(freed);
+    CHECK(other == nullptr);
+    CHECK(bus.subscriberCount(x) == 1);
+    bus.unsubscribe(first);
+  }
+
+  TEST_CASE("bus routing: a delivery may delete the .r it came through, which outlives it "
+            "(#1491)") {
+    // The host reacts to a value by removing the .r that passed it on, on the
+    // same thread, inside that .r's own delivery. The delete does not wait for
+    // the delivery, and the object is freed only once the delivery is done.
+    REQUIRE(TestHelpers::engineInit());
+    using YSE::PATCHER::patcherImplementation;
+    auto& bus = YSE::INTERNAL::Bus();
+
+    patcherImplementation p(1, nullptr);
+    p.SetName("n1491.self");
+    YSE::pHandle* r = p.CreateObject(YSE::OBJ::G_RECEIVE, "x");
+    YSE::pHandle* s = p.CreateObject(YSE::OBJ::G_SEND, "out 1");
+    REQUIRE(r != nullptr);
+    REQUIRE(s != nullptr);
+    REQUIRE(p.Connect(r, 0, s, 0) == YSE::CR_OK);
+
+    int hits = 0;
+    std::size_t pendingInside = 0;
+    const YSE::INTERNAL::SubHandle out =
+        bus.subscribe(p.ScopedAddress("out"), [&](const YSE::INTERNAL::BusValue&) {
+          ++hits;
+          if (r == nullptr) return;
+          p.DeleteObject(r);
+          r = nullptr;
+          // Published again from inside: the .r has left the bus.
+          bus.publish(p.ScopedAddress("x"), YSE::INTERNAL::BusValue{2}, YSE::T_GUI);
+          TestHelpers::paceWindow(20); // time for a reclaim pass to run
+          pendingInside = p.PendingRetired();
+        });
+
+    bus.publish(p.ScopedAddress("x"), YSE::INTERNAL::BusValue{1}, YSE::T_GUI);
+    CHECK(hits == 1);
+    CHECK(pendingInside > 0);
+    CHECK(TestHelpers::pacedUntil(2000, [&] { return p.PendingRetired() == 0; }));
+    CHECK(bus.subscriberCount(p.ScopedAddress("x")) == 0);
+    bus.unsubscribe(out);
+  }
+
+  TEST_CASE("bus routing: a delivery hold keeps a removed .r and its patcher allocated (#1491)") {
+    // The hold every .r subscribes with, taken here by hand: what a delivery on
+    // the update thread has when another thread removes the .r under it.
+    REQUIRE(TestHelpers::engineInit());
+    using YSE::PATCHER::patcherImplementation;
+
+    auto p = std::make_unique<patcherImplementation>(1, nullptr);
+    YSE::pHandle* r = p->CreateObject(YSE::OBJ::G_RECEIVE, "x");
+    REQUIRE(r != nullptr);
+    REQUIRE(TestHelpers::pacedUntil(2000, [&] { return p->PendingRetired() == 0; }));
+
+    YSE::INTERNAL::BusDeliveryHold* hold = p->BusHold();
+    hold->acquire();
+    p->DeleteObject(r); // does not wait for the hold
+    TestHelpers::paceWindow(20); // time for a reclaim pass to run
+    CHECK(p->PendingRetired() > 0);
+    hold->release();
+    // The release asks for the pass that frees it: no further edit.
+    CHECK(TestHelpers::pacedUntil(2000, [&] { return p->PendingRetired() == 0; }));
+
+    // The destructor waits, on whichever thread runs it.
+    hold->acquire();
+    std::atomic<bool> destroyed{false};
+    std::thread owner([&] {
+      p.reset();
+      destroyed.store(true, std::memory_order_release);
+    });
+    TestHelpers::paceWindow(20);
+    CHECK_FALSE(destroyed.load(std::memory_order_acquire));
+    hold->release();
+    owner.join();
+    CHECK(destroyed.load(std::memory_order_acquire));
   }
 
 } // TEST_SUITE("patcher")

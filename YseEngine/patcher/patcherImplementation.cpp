@@ -63,15 +63,20 @@ namespace {
   const std::string kEmptyList;
 
   // An object leaving the patch (deleted, replaced by a structural SetParams,
-  // cleared) leaves its named signal bus at once (issue #1136). It is retired,
-  // not freed, so without this a ~send would stay on the bus until the
-  // reclaimer frees it, and a ~receive in this patcher would go on hearing its
-  // last block. Caller holds mtx, as every bind of these objects does.
-  void LeaveSignalBus(pObject* object) {
+  // cleared) leaves its bus at once. It is retired, not freed, so without this
+  // it would stay there until the reclaimer frees it. On a named signal bus
+  // (issue #1136) a ~receive in this patcher would go on hearing a ~send's last
+  // block. On the named bus (issue #1491) a .r would go on taking values, and
+  // the reclaimer could free it under one: it has to be off the bus before it is
+  // retired, so that a delivery is either pinned by then or never starts. Caller
+  // holds mtx, as every bind of these objects does.
+  void LeaveBuses(pObject* object) {
     if (strcmp(object->Type(), YSE::OBJ::D_SEND) == 0) {
       static_cast<dSend*>(object)->Leave();
     } else if (strcmp(object->Type(), YSE::OBJ::D_RECEIVE) == 0) {
       static_cast<dReceive*>(object)->Leave();
+    } else if (strcmp(object->Type(), YSE::OBJ::G_RECEIVE) == 0) {
+      static_cast<gReceive*>(object)->Leave();
     }
   }
 
@@ -267,6 +272,7 @@ patcherImplementation::patcherImplementation(int mainOutputs, YSE::patcher* head
   listScratch_.reserve(kValueListCap);
   reclaimJob_.owner = this;
   signalBusJob_.owner = this;
+  busHold_.owner = this;
   outgoingJob_.owner = this;
   g_livePatchers.fetch_add(1, std::memory_order_relaxed);
 }
@@ -1530,7 +1536,7 @@ void patcherImplementation::DeleteObject(YSE::pHandle* handle) {
     // not free it yet — an in-flight audio block may still walk the retired
     // snapshot that references it. The free is deferred to the reclaimer.
     object->UnwireFromPeers();
-    LeaveSignalBus(object);
+    LeaveBuses(object);
     doomed.push_back(object);
   }
   // Capture the id generation these objects' ids belong to *before* a possible
@@ -1757,7 +1763,7 @@ bool patcherImplementation::ReplaceObjectUnlocked(YSE::pHandle* handle, const st
     try {
       fresh->RestoreState(*state);
     } catch (...) {
-      LeaveSignalBus(fresh);
+      LeaveBuses(fresh);
       {
         std::scoped_lock rlk(reclaimMtx_);
         retiredObjects_.push_back(
@@ -1813,7 +1819,7 @@ bool patcherImplementation::ReplaceObjectUnlocked(YSE::pHandle* handle, const st
   // the reclaimer once the audio thread has provably advanced past every
   // snapshot that could still reference it — exactly like DeleteObject.
   old->UnwireFromPeers();
-  LeaveSignalBus(old);
+  LeaveBuses(old);
   objects[handle] = fresh;
   // Anything that named the old object as its container now names the
   // replacement (issue #545). `CopyStorageIdentity` already moved the object's
@@ -1971,7 +1977,7 @@ void patcherImplementation::DiscardLoadedUnlocked(const std::vector<YSE::pHandle
     pObject* object = it->second;
     objects.erase(it);
     object->UnwireFromPeers();
-    LeaveSignalBus(object);
+    LeaveBuses(object);
     doomed.push_back(object);
     delete h; // handle: never referenced by a GraphState
   }
@@ -2060,7 +2066,7 @@ void patcherImplementation::Clear() {
   doomed.reserve(objects.size());
   for (auto it = objects.begin(); it != objects.end(); ++it) {
     it->second->UnwireFromPeers();
-    LeaveSignalBus(it->second);
+    LeaveBuses(it->second);
     doomed.push_back(it->second);
     delete it->first; // handle: not referenced by a GraphState
   }
@@ -3526,7 +3532,7 @@ void patcherImplementation::RetirePolyInstance(polyInstance& inst,
   for (std::vector<pObject*>& voice : inst.copies) {
     for (pObject* object : voice) {
       object->UnwireFromPeers();
-      LeaveSignalBus(object);
+      LeaveBuses(object);
       retiring.push_back({object, 0, inst.idGen});
     }
   }
@@ -3543,7 +3549,7 @@ void patcherImplementation::TrimPolyInstance(polyInstance& inst, std::size_t voi
   for (std::size_t v = voices; v < inst.copies.size(); v++) {
     for (pObject* object : inst.copies[v]) {
       object->UnwireFromPeers();
-      LeaveSignalBus(object);
+      LeaveBuses(object);
       retiring.push_back({object, 0, inst.idGen});
     }
   }

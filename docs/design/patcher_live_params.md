@@ -260,10 +260,11 @@ object; Max preserves connections, which this does too).
 - Transient *control* state of structural objects (`gGate`
   `activeOutlet`, `gSwitch` `activeInlet`) resets on re-parse —
   re-instantiation semantics, as in Max/Pd.
-- A replaced `gReceive` stays bus-subscribed until the old instance is
-  reclaimed (its destructor unsubscribes), so a bus publish inside the
-  ~2-block grace can transiently reach both instances — the same
-  transient `DeleteObject` has today; not widened by this change.
+- A replaced `gReceive` leaves the bus as it is replaced, on the thread
+  that makes the edit, so a bus publish after the edit reaches only the new
+  instance. A delivery to the old one that is already running holds the
+  patcher's control-side pin, so the reclaimer frees the object after it
+  ([#1491][gh-1491]). `DeleteObject` and `Clear` do the same.
 - If the value queue is full the msg is dropped **with a log**, like the
   #225 value path; `GetParams` will already report the new string. The
   queue is drained every block, so sustained loss requires a stalled
@@ -280,8 +281,8 @@ test (the seed for the [#229][gh-229] harness extension).
 **Out of scope:** deferring `pHandle::SetBang/SetIntData/...` value
 pokes (they still run inlet handlers on the calling thread — a remaining
 epic gap tracked by [#189][gh-189]/[#229][gh-229], same regime as
-`PassData` and orthogonal to params); explicit early unsubscribe of
-replaced/deleted `gReceive` instances.
+`PassData` and orthogonal to params); early unsubscribe of
+replaced/deleted `gReceive` instances, done since in [#1491][gh-1491].
 
 <!-- link references -->
 [gh-189]: https://github.com/yvanvds/yse-soundengine/issues/189
@@ -296,6 +297,7 @@ replaced/deleted `gReceive` instances.
 [gh-1409]: https://github.com/yvanvds/yse-soundengine/issues/1409
 [gh-1414]: https://github.com/yvanvds/yse-soundengine/issues/1414
 [gh-1415]: https://github.com/yvanvds/yse-soundengine/issues/1415
+[gh-1491]: https://github.com/yvanvds/yse-soundengine/issues/1491
 [doc-realtime]: ../../documentation/source/patcher/realtime.rst
 [doc-capi]: ../../documentation/source/patcher/c_api.rst
 [src-parameters]: ../../YseEngine/patcher/parameters.cpp
