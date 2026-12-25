@@ -876,6 +876,41 @@ TEST_SUITE("dsp") {
     CHECK(inst.regions[0].pitchKeycenter == 48);
     CHECK(inst.regions[0].lovel == 1); // "notanumber" rejected -> default kept
     CHECK(inst.regions[0].cutoff == 800.0f);
+
+    // What it did not use, for the caller (#1475).
+    REQUIRE(inst.skipped.size() == 3);
+    CHECK(inst.skipped[0].name == "<weird>");
+    CHECK(inst.skipped[1].name == "eq1_freq");
+    CHECK(inst.skipped[1].value == "50");
+    CHECK(inst.skipped[1].count == 1);
+    REQUIRE(inst.badValues.size() == 1);
+    CHECK(inst.badValues[0].name == "lovel");
+    REQUIRE(inst.missingSamples.size() == 1);
+  }
+
+  TEST_CASE("sfz: every unusable opcode and value reaches the caller") {
+    sfzInstrument inst = parseSFZ(
+        "<control> set_cc1=loud volume=3 #include\n"
+        "<global> eq1_gain=1 pan_oncc200=50\n"
+        "<region> sample=*silence eq1_gain=2 fil_type=lpf_4p trigger=never volume_oncc7=x\n"
+        "<region> sample=*silence pitch=high sw_default=99999\n",
+        "");
+    REQUIRE(inst.regions.size() == 2);
+    auto names = [](const std::vector<YSE::DSP::sfzSkipped>& list) {
+      std::vector<std::string> out;
+      out.reserve(list.size());
+      for (const auto& s : list)
+        out.push_back(s.name + "=" + s.value + " x" + std::to_string(s.count));
+      return out;
+    };
+    // `volume` in <control> has no region to act on; #include reads as part of its value.
+    CHECK(names(inst.skipped) ==
+          std::vector<std::string>{"eq1_gain=1 x2", "pan_oncc200=50 x1", "volume=3 #include x1"});
+    CHECK(names(inst.badValues) ==
+          std::vector<std::string>{"fil_type=lpf_4p x1", "set_cc1=loud x1", "sw_default=99999 x1",
+                                   "trigger=never x1", "tune=high x1", "volume_oncc7=x x1"});
+
+    CHECK(parseSFZ("<region> sample=*silence volume=3", "").skipped.empty());
   }
 
   // ─── buffer de-dup + note names + real file ───────────────────────────────

@@ -82,6 +82,7 @@ build-linux-audio/
 build-android-arm64/
 build-android-x86_64/
 build-tools/
+build-tools-release/
 build-python-tests/
 build-debug-python/
 build-python/

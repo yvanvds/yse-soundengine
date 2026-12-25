@@ -190,6 +190,9 @@ set(YSE_TEST_SOURCES
   dsp/test_module_multichannel.cpp
   dsp/test_synth_voice.cpp
   dsp/test_sfz_parser.cpp
+  # The check_sfz tool (#1475), run on the committed fixtures.
+  dsp/test_sfz_check.cpp
+  "${CMAKE_SOURCE_DIR}/tools/check_sfz/sfzCheck.cpp"
   dsp/test_sampler_voice.cpp
   dsp/test_ladder_filter.cpp
   dsp/test_va_voice.cpp
@@ -666,7 +669,10 @@ target_include_directories(doctest INTERFACE
   ${CMAKE_SOURCE_DIR}/dependencies
 )
 
-target_include_directories(yse_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+target_include_directories(yse_tests PRIVATE
+  ${CMAKE_CURRENT_SOURCE_DIR}
+  "${CMAKE_SOURCE_DIR}/tools/check_sfz"
+)
 
 target_link_libraries(yse_tests
   PRIVATE
