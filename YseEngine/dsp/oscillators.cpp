@@ -12,6 +12,7 @@
 #include "oscillators.hpp"
 #include <vector>
 #include "../utils/misc.hpp"
+#include "generators/whiteSource.hpp"
 
 #define UNITBIT32 1572864.f /* 3*2^19; bit 32 has place value 1 */
 #define HIOFFSET 1
@@ -310,15 +311,21 @@ namespace YSE {
 
     /**********************************************************************************/
 
-    noise::noise() : value(307 * 1319) {}
+    noise::noise() : value(detail::NewWhiteSeed()) {}
+
+    noise& noise::seed(std::uint32_t value) {
+      this->value = value;
+      return *this;
+    }
 
     YSE::DSP::buffer& noise::operator()(UInt length) {
       if (length != buffer.getLength()) buffer.resize(length);
       Flt* outPtr = buffer.getPtr();
 
       while (length--) {
-        *outPtr++ = ((float)((value & 0x7fffffff) - 0x40000000)) * (float)(1.0 / 0x40000000);
-        value = value * 435898247 + 382842987;
+        *outPtr++ = static_cast<Flt>(static_cast<Int>(value & 0x7fffffffu) - 0x40000000) *
+                    static_cast<Flt>(1.0 / 0x40000000);
+        value = value * 435898247u + 382842987u;
       }
 
       return buffer;

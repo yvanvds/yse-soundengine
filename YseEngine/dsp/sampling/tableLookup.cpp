@@ -33,7 +33,7 @@ namespace {
 
 } // namespace
 
-tableLookup::tableLookup() : state(detail::WHITE_DEFAULT_SEED), output(YSE::STANDARD_BUFFERSIZE) {
+tableLookup::tableLookup() : state(detail::NewWhiteSeed()), output(YSE::STANDARD_BUFFERSIZE) {
   // A new table reads from the start: the first `next` or trigger reads
   // entry 0, as after a `goto 0`.
   gotoWaiting = true;

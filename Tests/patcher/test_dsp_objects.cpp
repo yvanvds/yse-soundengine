@@ -7,7 +7,9 @@
 #include <cstring>
 #include <new>
 #include <string>
+#include <vector>
 #include "patcher/patcher.hpp"
+#include "patcher/patcherImplementation.h"
 #include "patcher/pHandle.hpp"
 #include "patcher/pObjectList.hpp"
 #include "patcher/generatorObjects/dNoise.h"
@@ -20,6 +22,7 @@
 #include "headers/constants.hpp"
 #include "support/audio_helpers.hpp"
 #include "patcher/sinks.hpp"
+#include "utils/misc.hpp"
 
 using TestHelpers::BufferSink;
 
@@ -41,6 +44,24 @@ namespace {
       if (a > m) m = a;
     }
     return m;
+  }
+
+  // `blocks` blocks of a patch's first output channel.
+  std::vector<float> Render(YSE::PATCHER::patcherImplementation& p, int blocks) {
+    std::vector<float> out;
+    for (int b = 0; b < blocks; ++b) {
+      p.Calculate(YSE::T_DSP);
+      const float* from = p.output[0].getPtr();
+      out.insert(out.end(), from, from + p.output[0].getLength());
+    }
+    return out;
+  }
+
+  float Rms(const std::vector<float>& signal) {
+    double sum = 0.0;
+    for (float v : signal)
+      sum += static_cast<double>(v) * v;
+    return static_cast<float>(std::sqrt(sum / static_cast<double>(signal.size())));
   }
 
 } // anonymous namespace
@@ -100,6 +121,63 @@ TEST_SUITE("patcher") {
       }
     }
     CHECK(anyDifferent);
+  }
+
+  TEST_CASE("~noise, ~pink, ~rand: two in a patch are independent (#1493)") {
+    for (const char* type : {YSE::OBJ::D_NOISE, YSE::OBJ::D_PINK, YSE::OBJ::D_RAND}) {
+      CAPTURE(std::string(type));
+      const char* args = std::string(type) == YSE::OBJ::D_RAND ? "12000" : "";
+      YSE::PATCHER::patcherImplementation p(2, nullptr);
+      YSE::pHandle* left = p.CreateObject(type, args);
+      YSE::pHandle* right = p.CreateObject(type, args);
+      YSE::pHandle* dac = p.CreateObject(YSE::OBJ::D_DAC, "");
+      REQUIRE(left != nullptr);
+      REQUIRE(right != nullptr);
+      p.Connect(left, 0, dac, 0);
+      p.Connect(right, 0, dac, 1);
+      p.Calculate(YSE::T_DSP);
+      const float* l = p.output[0].getPtr();
+      const float* r = p.output[1].getPtr();
+      int equal = 0;
+      for (unsigned i = 0; i < p.output[0].getLength(); ++i)
+        if (l[i] == r[i]) ++equal;
+      CHECK(equal <= 1); // ~rand starts at 0 in both
+    }
+  }
+
+  TEST_CASE("~noise: two patches play different noise, the engine seed repeats one (#1493)") {
+    auto render = [] {
+      YSE::PATCHER::patcherImplementation p(1, nullptr);
+      p.Connect(p.CreateObject(YSE::OBJ::D_NOISE, ""), 0, p.CreateObject(YSE::OBJ::D_DAC, ""), 0);
+      return Render(p, 4);
+    };
+    YSE::RandomSeed(1493);
+    const std::vector<float> first = render();
+    const std::vector<float> second = render();
+    CHECK(first != second);
+    YSE::RandomSeed(1493);
+    CHECK(render() == first);
+    CHECK(render() == second);
+  }
+
+  TEST_CASE("~noise: the voices of a ~poly add up to denser noise, not louder (#1493)") {
+    auto render = [](const std::string& voices) {
+      YSE::PATCHER::patcherImplementation p(1, nullptr);
+      YSE::pHandle* dac = p.CreateObject(YSE::OBJ::D_DAC, "");
+      YSE::pHandle* poly = p.CreateObject(YSE::OBJ::D_POLY, "v " + voices + " 0 1");
+      YSE::pHandle* noise = p.CreateObject(YSE::OBJ::D_NOISE, "");
+      YSE::pHandle* out = p.CreateObject(YSE::OBJ::D_VOICE_OUT, "0");
+      p.SetObjectContainer(noise, poly);
+      p.SetObjectContainer(out, poly);
+      p.Connect(noise, 0, out, 0);
+      p.Connect(poly, 0, dac, 0);
+      return Rms(Render(p, 128));
+    };
+    YSE::RandomSeed(1493);
+    const float one = render("1");
+    REQUIRE(one > 0.f);
+    // Four equal signals are 4 times as loud, four independent ones twice.
+    CHECK(render("4") / one == doctest::Approx(2.f).epsilon(0.05));
   }
 
   // ─── pLine ────────────────────────────────────────────────────────────────────

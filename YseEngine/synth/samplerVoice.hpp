@@ -7,11 +7,12 @@
     A SYNTH::dspVoice subclass that renders the #173 RT-ready region table: it
     resolves the layer set for a note at NOTE_ON, and the release samples at the
     note's release or key-up (allocation-free), pitch-tracks each layer through the engine's 4-point
-  cubic kernel, loops seamlessly, shapes each layer with its own amplitude EG, and sums up to
+  cubic kernel, loops seamlessly, shapes each layer with its own amplitude EG and, when its region
+  asks for them, a filter, filter and pitch EGs and LFOs (issue #1473), and sums up to
     YSE_MAX_REGION_LAYERS layers into one voice. Round-robin and choke groups
-    are coordinated through a shared, audio-thread-only state block carried
-    across clone() by shared pointer — so the generic synth allocator stays
-    untouched and the sample data is shared, never duplicated.
+    are coordinated through the player's samplerCounters, handed to the voice
+    with each note — so the generic synth allocator stays untouched. The sample
+    data is shared by clone(), never duplicated.
 
     Contract: docs/design/sfz_opcode_subset.md (§5 selection, §6 pitch, §7 loop,
     §8 amp EG, §10 buffer sharing, §11 samplerConfig facade).
@@ -29,12 +30,15 @@
 #define YSE_SYNTH_SAMPLERVOICE_HPP
 
 #include <array>
+#include <cstdint>
 #include <memory>
 #include <string>
 #include <vector>
 
 #include "dspVoice.hpp"
+#include "../dsp/buffer.hpp"
 #include "../dsp/fileBuffer.hpp"
+#include "../dsp/filters.hpp"
 #include "../dsp/sfzModel.hpp"
 #include "../headers/types.hpp"
 
@@ -68,10 +72,9 @@ namespace YSE {
      *  @brief The shared, playable SFZ instrument: region table + resident PCM.
      *
      *  All voices cloned from one prototype share **one** ``samplerInstrument``
-     *  (like ``vaParams`` for ``vaVoice``): the immutable region table and PCM
-     *  are read-only on the audio thread, while the small cross-note round-robin
-     *  and choke coordination state is touched only inside the audio-thread
-     *  render pass (single-threaded — plain ints, no atomics, no locks).
+     *  (like ``vaParams`` for ``vaVoice``). Playing only reads it, so several
+     *  players, on several threads, can share one too. What the notes leave for
+     *  later notes is with the player: ``samplerKeyboard``.
      */
     class API samplerInstrument {
     public:
@@ -89,29 +92,45 @@ namespace YSE {
       bool valid() const {
         return model.valid && !samples.empty();
       }
+    };
 
-      // ---- audio-thread-only cross-note state (spec §4) --------------------
-
-      /** @brief Per-key round-robin hit counter (spec §4). Read+incremented at
-       *  the NOTE_ON edge inside process(); the region table stays immutable. */
+    /**
+     *  @brief The round robin and the choke groups of one instrument as one
+     *         player plays it (spec §4, issue #1489).
+     *
+     *  Each ``samplerKeyboard`` has its own, for the voices of its player.
+     *  Touched by the thread that renders those voices only, so plain ints: no
+     *  atomics, no locks.
+     */
+    class API samplerCounters {
+    public:
+      /** @brief Per-key round-robin hit counter. Read+incremented at the
+       *  NOTE_ON edge inside process(). */
       std::array<int, 128> seqCounter{};
 
       /** @brief The same per controller, for the regions one starts
        *         (``on_loccN``). */
       std::array<int, DSP::SFZ_CONTROLLERS> controllerSeqCounter{};
 
-      /** @brief Bump the choke generation for group ``g`` (a region fired it).
-       *  Returns the new generation. Groups outside [1,127] clamp into range. */
-      uint32_t bumpChoke(int g);
+      /** @brief The notes so far. A note's own count is its place in the order
+       *         of arrival (``samplerNote::order``), which decides what it
+       *         chokes, whichever voice plays it (issue #1504). */
+      std::uint64_t notes = 0;
 
-      /** @brief Current choke generation for group ``g`` (0 if never fired). */
-      uint32_t chokeGen(int g) const;
+      /** @brief A region of group ``g`` starts: choke the ``off_by=g`` notes
+       *         whose order is below ``order``, also one that has yet to start.
+       *         Groups above 127 share the last one. */
+      void choke(int g, std::uint64_t order);
+
+      /** @brief Whether group ``g`` has choked the note of this ``order``. */
+      bool choked(int g, std::uint64_t order) const;
 
     private:
-      // group id -> generation, direct-indexed and clamped. 128 covers a full
-      // drum kit's worth of choke groups; ids beyond clamp to the last slot.
+      // group id -> the order below which its notes are choked, direct-indexed
+      // and clamped. 128 covers a full drum kit's worth of choke groups; ids
+      // beyond clamp to the last slot.
       static constexpr int kMaxChokeGroups = 128;
-      std::array<uint32_t, kMaxChokeGroups> chokeGenerations{};
+      std::array<std::uint64_t, kMaxChokeGroups> chokedBelow{};
     };
 
     /**
@@ -189,7 +208,7 @@ namespace YSE {
     };
 
     /**
-     *  @brief Amplitude EG for one layer — allocation-free DAHDSR.
+     *  @brief Amplitude, filter or pitch EG for one layer — allocation-free DAHDSR.
      *
      *  The spec (§8) maps ``ampeg_*`` onto the engine's ``DSP::ADSRenvelope``,
      *  but that envelope's ``generate()`` allocates, and a sampler voice is
@@ -205,6 +224,13 @@ namespace YSE {
       void configure(Flt delay, Flt attack, Flt hold, Flt decay, Flt sustain, Flt release, Flt sr);
       /** @brief Begin at the delay/attack stage from silence. */
       void gateOn();
+      /** @brief Begin past the attack, for a slurred note: at the sustain level
+       *         when @p steady, else at the top of the decay. */
+      void gateOnSlurred(bool steady);
+      /** @brief Whether the sustain level is above 0. */
+      bool sustains() const {
+        return sus > 0.0f;
+      }
       /** @brief Enter the release stage from the current level. */
       void gateOff();
       /** @brief Advance one sample; return the new level. */
@@ -235,28 +261,54 @@ namespace YSE {
       Flt rSecs = 0.1f; // release time (seconds); slope resolved at gateOff
     };
 
+    /**
+     *  @brief A sine LFO for one layer (``amplfo_*``, ``fillfo_*``,
+     *         ``pitchlfo_*``), read every few samples.
+     */
+    class sfzLFO {
+    public:
+      /** @brief (Re)configure and restart, with the delay to come. */
+      void configure(const DSP::sfzLfo& lfo, Flt sr);
+      /** @brief Move @p samples on; return the value there, -depth..depth. */
+      Flt advance(int samples);
+      /** @brief Whether it moves anything. */
+      bool active() const {
+        return depth != 0.0f;
+      }
+
+    private:
+      long wait = 0; // samples of the delay still to come
+      double phase = 0.0, phaseStep = 0.0; // in cycles
+      Flt fade = 1.0f, fadeStep = 0.0f;
+      Flt depth = 0.0f;
+    };
+
     /** @brief What starts a note: the keyboard and the controllers at that
      *         moment. Plain data, copied without allocating. */
     struct samplerNote {
       DSP::sfzKeyState keys;
       DSP::sfzControllerValues controllers{};
       DSP::sfzControllerEvent event; ///< The controller that starts it; none for a key.
+      std::uint64_t order = 0; ///< When it arrived: ``samplerCounters::notes``.
+      noteLink link; ///< The held notes, and the slur from one of them.
     };
 
     /**
      *  @brief The key switches of one instrument as one player presses them
      *         (``sw_*``, issue #1471), and the sounds that player's controllers
-     *         start (``on_loccN``, issue #1472).
+     *         start (``on_loccN``, issue #1472), with the round robin and the
+     *         choke groups of its notes (issue #1489).
      *
      *  Each synth (and each ``DSP::sfzSampler``) has its own, so players that
-     *  share a ``samplerInstrument`` never switch each other.
+     *  share a ``samplerInstrument`` never switch or choke each other, nor move
+     *  each other's round robin.
      */
     class API samplerKeyboard : public keyboardState {
     public:
       /** @brief The keyboard of @p instrument (not null), its defaults selected. */
       explicit samplerKeyboard(std::shared_ptr<samplerInstrument> instrument);
 
-      bool noteOn(int note, Flt velocity, const Flt* controllers) override;
+      bool noteOn(int note, Flt velocity, const Flt* controllers, const noteLink& link) override;
       void noteOff(int note) override;
       void allNotesOff() override;
       bool controller(int number, Flt value, Flt previous, const Flt* controllers) override;
@@ -272,16 +324,24 @@ namespace YSE {
         return note;
       }
 
-      /** @brief Go on from the switches and keys of @p other, a keyboard of
-       *         the same instrument. */
+      /** @brief The round robin and choke groups that the player's voices count
+       *         in. They get this keyboard const, but the counting is theirs. */
+      samplerCounters& counters() const {
+        return played;
+      }
+
+      /** @brief Go on from the switches, keys and round robin of @p other, a
+       *         keyboard of the same instrument. */
       void continueFrom(const samplerKeyboard& other) {
         keys = other.keys;
+        played = other.played;
       }
 
     private:
       std::shared_ptr<samplerInstrument> inst;
       DSP::sfzKeyState keys; // now
       samplerNote note; // at the last note-on
+      mutable samplerCounters played;
       std::array<bool, DSP::SFZ_CONTROLLERS> starts{}; // named by an on_loccN
     };
 
@@ -301,6 +361,18 @@ namespace YSE {
      *  follow a controller read it live (``getController``) through a 10 ms
      *  smoother, and start at its current value. Without a player the
      *  instrument's start values hold.
+     *
+     *  **Shaping.** A region with a ``cutoff`` plays through a filter, a biquad
+     *  before its envelope and level. The filter and pitch envelopes and the LFOs
+     *  are read every 32 samples and move in a straight line between.
+     *
+     *  **Legato.** Regions with ``trigger=first`` / ``trigger=legato`` play by
+     *  whether another note is held. In the legato mode of its synth
+     *  (``synth::legato``) a slurred note skips the attack of the sample and of
+     *  its envelopes and crossfades with the note before, equal in power; its LFOs
+     *  start with the note, delay and fade included. Only a
+     *  ``trigger=legato`` region, a recorded transition, then plays from its
+     *  start and does not glide.
      */
     class API samplerVoice : public dspVoice {
     public:
@@ -325,10 +397,7 @@ namespace YSE {
       /** @brief Attach an already-built instrument. Clones made afterwards share
        *  it (the region table + PCM are never duplicated, spec §10). Setup
        *  thread only. */
-      samplerVoice& setInstrument(std::shared_ptr<samplerInstrument> i) {
-        inst = std::move(i);
-        return *this;
-      }
+      samplerVoice& setInstrument(std::shared_ptr<samplerInstrument> i);
 
       // ---- dspVoice contract -------------------------------------------------
 
@@ -339,13 +408,21 @@ namespace YSE {
        */
       dspVoice* clone() override;
 
-      /** @brief The key switches of this voice's instrument; null without one. */
+      /** @brief The key switches, round robin and choke groups of this voice's
+       *         instrument, for one player; null without an instrument. */
       std::unique_ptr<keyboardState> createKeyboardState() const override;
 
       /** @brief Take the key switches and the controllers for the next note from
-       *         @p keyboard, a ``samplerKeyboard``. A voice that is never told
-       *         plays the instrument's default switches. */
+       *         @p keyboard, a ``samplerKeyboard``, which must outlive the
+       *         voice's notes: they count in its ``counters``. A voice that is
+       *         never told plays the instrument's default switches, and shares
+       *         its round robin and choke groups with the clones of its
+       *         prototype. */
       void noteStarting(const keyboardState& keyboard) override;
+
+      /** @brief Fade out over @p crossfade seconds, for the note slurred to this
+       *         one. It starts no release regions. */
+      void slurAway(Flt crossfade) override;
 
       /** @brief Store the note frequency (Hz, base) and the raw MIDI note the
        *  region matcher needs. Called by the allocator on NOTE_ON. */
@@ -390,6 +467,29 @@ namespace YSE {
       samplerVoice(const samplerVoice& other);
 
     private:
+      // An envelope of `depth` cents.
+      struct Modulator {
+        sfzADSR env;
+        Flt depth = 0.0f;
+        void configure(const DSP::sfzEnvelope& e, Flt velocity);
+        Flt advance(int samples); // cents, that many samples on
+      };
+
+      // The filter and modulation of a layer, for the regions that have any.
+      struct Shaping {
+        bool filtered = false;
+        DSP::biQuad filter;
+        int type = DSP::SFZ_FILTER_OFF;
+        Flt q = 1.0f;
+        double cutoff = 0.0; // Hz, for the note's key and velocity
+        Flt controllerCents = 0.0f; // on top of that
+        double tuned = -1.0; // Hz the filter is set to
+        Modulator filterEg, pitchEg;
+        sfzLFO ampLfo, filterLfo, pitchLfo;
+        Flt pitch = 0.0f; // cents now, of pitchEg and pitchLfo
+        Flt gain = 1.0f; // now, of ampLfo
+      };
+
       // Per-layer playback state. All fields are plain values sized once (the
       // layer array is fixed), so arming a layer allocates nothing.
       struct Layer {
@@ -410,19 +510,21 @@ namespace YSE {
         int loopMode = DSP::SFZ_NO_LOOP;
         bool looping = false; // currently wrapping the loop region
         long loopStart = 0, loopEnd = 0;
+        double loopWrap = 1.0, loopFrames = 1.0; // the frame after it, and its length
         bool sampleDone = false; // reached endFrame (non-loop / one_shot)
         // amplitude
         Flt baseGain = 1.0f; // volume * veltrack * xfade * rt_decay (set when armed)
         Flt gain = 1.0f; // baseGain times what the controllers make of it
         Flt pan = 0.0f; // -100..100
         Flt tuneCents = 0.0f; // from the controllers
+        Flt glide = 0.0f; // how much of the note's glide it follows, 1 = all
         bool controlled = false; // the region follows a controller
         Flt level[2] = {1.0f, 1.0f}; // per output, where the last block ended
         sfzADSR env;
         bool releasing = false;
+        Shaping* shape = nullptr; // into shaping_; null = nothing to shape
         // choke
         int offBy = 0, offMode = DSP::SFZ_OFF_FAST;
-        uint32_t offByBaseline = 0;
       };
 
       // Where the voice is in its own note arc (separate from the intent gate).
@@ -441,7 +543,20 @@ namespace YSE {
       int startLayers(int trigger, const Flt* controllers);
       void startSet(int trigger, const int* regionIndices, int count);
       void armLayer(Layer& L, int regionIndex);
+      void allocateShaping(); // setup thread: room for it, if a region wants any
+      void armShaping(Layer& L, const DSP::sfzRegion& r, int key, Flt velocity);
+      static void startShaping(Shaping& S); // from its first values, no fade to them
+      static void advanceShaping(Shaping& S, int samples);
+      static void tuneFilter(Shaping& S, Flt cents); // cents from S.cutoff
+      void slurLayer(Layer& L); // skip the attack of an armed layer, let it glide
+      void endAttackLayers(); // the note is silent: finish them
+      void startSlurFade(); // take up slurAway(), if it was called
+      void applySlurs(int blockLen); // the crossfades of a slur, on the outputs
+      double glideAt(int samples) const; // cents off the note's pitch, that far into the glide
       void renderLayers(int trigger, int blockLen); // add into the outputs
+      // One layer with a filter or modulation, from `level` on.
+      void renderShaped(Layer& L, double speed, const Flt level[2], const Flt step[2],
+                        int blockLen);
       const Flt* channelControllers() const; // the player's, else the start values
       void followControllers(const DSP::sfzRegion& r); // from now on, from their value now
       void smoothControllers(int blockLen); // one block toward the current values
@@ -451,11 +566,30 @@ namespace YSE {
       static Flt cubic(const Flt* d, long n, double pos, long loopStart, long loopEnd,
                        bool looping);
 
+      // The sample at the read position of a layer, which moves on by `speed`.
+      static Flt readSample(Layer& L, double speed) {
+        if (L.numCh == 0 || L.sampleDone) return 0.0f;
+        Flt value = cubic(L.ch[0], L.frames, L.pos, L.loopStart, L.loopEnd, L.looping);
+        if (L.numCh > 1)
+          value =
+              0.5f * (value + cubic(L.ch[1], L.frames, L.pos, L.loopStart, L.loopEnd, L.looping));
+        L.pos += speed;
+        if (L.looping) {
+          while (L.pos >= L.loopWrap)
+            L.pos -= L.loopFrames;
+        } else if (L.pos > static_cast<double>(L.endFrame)) {
+          L.sampleDone = true;
+        }
+        return value;
+      }
+
       std::shared_ptr<samplerInstrument> inst;
       // One set of YSE_MAX_REGION_LAYERS per sfzTrigger, in enum order, so a
       // release sample never takes a layer from the note itself.
       std::array<Layer, static_cast<size_t>(DSP::YSE_MAX_REGION_LAYERS) * DSP::SFZ_TRIGGER_COUNT>
           layers;
+      std::vector<Shaping> shaping_; // one per layer, or empty: no region has any
+      DSP::buffer shapeIn_; // what goes into a filter
       Phase phase = IDLE;
       aInt note_{60};
       aFlt tune_{0.f};
@@ -474,7 +608,24 @@ namespace YSE {
       // Apart from noteKeys_, because a stolen voice still fades the note before
       // it.
       samplerNote next_;
-      bool nextGiven_ = false;
+      samplerCounters* nextCounters_ = nullptr; // null until a player gives them
+
+      // A slur (issue #1474). This note comes in with link_ and leaves with the
+      // slurAway() of the next one; each fade counts up to its length in samples.
+      noteLink link_;
+      bool entering_ = false;
+      int enterPos_ = 0, enterSamps_ = 1;
+      Flt slurAway_ = -1.0f; // the crossfade asked for, not taken up yet; negative = none
+      bool leaving_ = false;
+      int leavePos_ = 0, leaveSamps_ = 1;
+      int glidePos_ = 0, glideSamps_ = 0; // 0 samples = no glide
+
+      // The round robin and choke groups that this note counts in: the player's,
+      // or without one unplayed_, which the clones of one prototype share.
+      samplerCounters* counters_ = nullptr;
+      std::shared_ptr<samplerCounters> unplayed_;
+      std::uint64_t noteOrder_ = 0; // this note's place among them
+      std::uint64_t notesSeen_ = 0; // samplerCounters::notes at the last block
 
       // The controllers that the regions of this note follow, smoothed.
       std::array<Flt, DSP::SFZ_CONTROLLERS> smooth_{};

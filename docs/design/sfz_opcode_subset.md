@@ -115,14 +115,15 @@ without a new design pass:
 - **No disk streaming for the sampler in v1.** Full preload only
   ([§9](#preload-policy)). The epic reserves the right to flip this
   default in a later design pass; until then, streaming is out.
-- **No filters, no LFOs, no per-region effects, no pitch/filter EGs.**
-  Only the *amplitude* EG (`ampeg_*`) is in v1
-  ([§4](#the-opcode-subset-normative-table)). `fil_*`, `cutoff`,
-  `lfoN_*`, `pitcheg_*`, `fileg_*`, effect sends → out.
+- **No per-region effects, no equaliser, no SFZ v2 envelopes and LFOs**
+  (`egN_*`, `lfoN_*`), no effect sends. A filter, the filter and pitch EGs and
+  the three LFOs of SFZ v1 are IN since #1473
+  ([below](#filter-and-modulation)).
 - Round-robin, choke groups, and velocity/key crossfades are **IN** — see
   the amendment note above — and so are random layers, since #1470,
-  release triggers, since #1469, key switches, since #1471, and
-  [controllers](#controllers), since #1472.
+  release triggers, since #1469, key switches, since #1471,
+  [controllers](#controllers), since #1472, and first and legato
+  regions, since #1474.
 - **Nothing sampler-specific about 3D positioning.** The sampler voice is
   an ordinary `dspVoice`; it inherits whatever spatialization the synth
   core provides — including the per-voice pan/distance of the per-note
@@ -199,6 +200,9 @@ effective(region) = <global> opcodes
 ```
 
 where `⊕` means "later layer overrides earlier for any opcode it sets".
+The spellings of one opcode (`tune` / `pitch`, `group` / `polyphony_group`)
+are the same opcode here, and `key` sets all three opcodes it stands for: it
+replaces the `lokey`, `hikey` and `pitch_keycenter` of the headers outside it.
 This is computed **once, at parse time**, and each resulting region is
 stored fully flattened — the voice never walks a hierarchy. A `<group>`
 scopes to the regions textually between it and the next `<group>`; a
@@ -247,12 +251,12 @@ OUT by default.
 |---|---|---|---|
 | `lokey` | **IN** | `0` | Low end of the key range. |
 | `hikey` | **IN** | `127` | High end of the key range. |
-| `key` | **IN** | — | Shorthand: sets `lokey = hikey = pitch_keycenter = key`. |
+| `key` | **IN** | — | Shorthand: sets `lokey = hikey = pitch_keycenter = key`. Any of the three in the same header, in whatever order, or in an inner one refines it. |
 | `pitch_keycenter` | **IN** | `60` | The note at which the sample plays at its recorded pitch. |
 | `lovel` | **IN** | `1` | Low end of the velocity range (SFZ uses 1..127). |
 | `hivel` | **IN** | `127` | High end of the velocity range. Together these give velocity layers. |
 | `lorand` / `hirand` | **IN** | `0` / `1` | **Random layers.** One random number per note picks among alternative regions ([below](#groups--choke)). |
-| `trigger` | **IN** | `attack` | What starts the region: `attack` (the note-on), `release` or `release_key` ([below](#release-triggers)). `first` and `legato` are not supported yet (#1474): logged, and the region plays as `attack`. |
+| `trigger` | **IN** | `attack` | What starts the region: `attack` (the note-on), `first` or `legato` (a note-on without or with another note held, [below](#legato)), `release` or `release_key` ([below](#release-triggers)). Another value is logged, and the region plays as `attack`. |
 | `lochan` / `hichan` | **OUT** | — | Channel filtering is done by the synth-core voice *group* (`addVoices` channel arg), not per region. Rationale: avoids two competing channel filters. |
 | `sw_last` | **IN** | — | **Key switches.** The region sounds while this key is the switch pressed last ([below](#key-switches)). |
 | `sw_lokey` / `sw_hikey` | **IN** | `0` / `127` | The range of switches that take over from the region's `sw_last`. |
@@ -280,6 +284,7 @@ note-name parsing is unambiguous.
 | `pitch_keytrack` | **IN** | `100` | Cents of pitch change per key. `100` = normal chromatic tracking; `0` = fixed pitch (every key plays the sample untransposed). Any value is exact — it is a scalar in the closed-form speed formula ([§6](#pitch-and-tuning)). |
 | `bend_up` / `bend_down` | **IN** | `200` / `-200` | Cents at the top and the bottom of the pitch wheel, held to ±12000. |
 | `tune_onccN` (`tune_ccN`, `pitch_onccN`, `pitch_ccN`) | **IN** | `0` | Cents added at the top of controller N ([below](#controllers)). |
+| `pitcheg_*`, `pitchlfo_*` | **IN** | — | An envelope and an LFO on the pitch ([below](#filter-and-modulation)). |
 | `bend_step`, `bend_smooth` | **OUT** | — | Stepped and smoothed bends. |
 
 ### Loop / playback position
@@ -314,7 +319,7 @@ note-name parsing is unambiguous.
 | `xfin_loccN`/`xfin_hiccN`/`xfout_loccN`/`xfout_hiccN` | **IN** | `0`/`0`/`127`/`127` | Controller **crossfades**, live while the note sounds ([below](#controllers)). |
 | `xf_cccurve` | **IN** | `power` | The curve of those crossfades, as `xf_velcurve`. |
 
-### Envelope — amplitude EG only
+### Amplitude envelope
 
 | Opcode | Status | Default | Rationale / notes |
 |---|---|---|---|
@@ -324,13 +329,47 @@ note-name parsing is unambiguous.
 | `ampeg_decay` | **IN** | `0` | Decay time to sustain, seconds. |
 | `ampeg_sustain` | **IN** | `100` | Sustain level, **percent** (SFZ convention), 0..100. |
 | `ampeg_release` | **IN** | `0` (see note) | Release time, seconds. A tiny floor (~5 ms) is enforced to avoid a click at note-off even when the file says `0`. |
-| `ampeg_*_onccN`, `ampeg_vel2*` | **OUT** | — | CC- and velocity-modulated envelope segments; out. Fixed envelope only in v1. |
-| `fileg_*`, `pitcheg_*` | **OUT** | — | Filter/pitch envelopes; no filter in v1, and pitch EG is out of scope. |
+| `ampeg_vel2delay`, `ampeg_vel2attack`, `ampeg_vel2hold`, `ampeg_vel2decay`, `ampeg_vel2release` | **IN** | `0` | Seconds that the top velocity adds; a lower one adds its share, `velocity / 127`. Negative values shorten. −100..100. |
+| `ampeg_vel2sustain` | **IN** | `0` | The same for the level, in percent. |
+| `ampeg_*_onccN`, `ampeg_start`, `ampeg_*_shape` | **OUT** | — | Segments that follow a controller, a start level, curved segments. |
 
 The full DAHDSR set (`delay`, `attack`, `hold`, `decay`, `sustain`,
 `release`) is **IN** — it maps one-for-one onto the engine's existing
 `DSP::ADSRenvelope` breakpoint model ([§8](#the-amplitude-eg-ampeg_)), so
 supporting the whole set costs nothing beyond building the breakpoints.
+
+### Filter
+
+| Opcode | Status | Default | Rationale / notes |
+|---|---|---|---|
+| `cutoff` | **IN** | none | Hz, 0..20000. A region without it has no filter, whatever its other filter opcodes say. |
+| `fil_type` | **IN** | `lpf_2p` | `lpf_1p`, `lpf_2p`, `hpf_1p`, `hpf_2p`, `bpf_1p`, `bpf_2p`, `brf_1p`, `brf_2p`. Another type is logged, and the region plays unfiltered. |
+| `resonance` | **IN** | `0` | dB at the cutoff, held to ±60. The one-pole types have none, except `brf_1p`, which is `brf_2p`. |
+| `fil_keytrack` | **IN** | `0` | Cents that the cutoff rises per key above `fil_keycenter`, held to ±1200. |
+| `fil_keycenter` | **IN** | `60` | The key that plays at `cutoff`. |
+| `fil_veltrack` | **IN** | `0` | Cents at the top velocity, held to ±12000. |
+| `cutoff_onccN` (`cutoff_ccN`) | **IN** | `0` | Cents added at the top of controller N ([below](#controllers)). |
+| `fileg_*`, `fillfo_*` | **IN** | — | An envelope and an LFO on the cutoff ([below](#filter-and-modulation)). |
+| `cutoff2`, `fil2_*` and family | **OUT** | — | A second filter. |
+| `resonance_onccN`, `fil_random`, `fil_gain`, the other types | **OUT** | — | More poles, shelves, `_sv` variants, comb and pink. |
+
+### Filter, pitch envelopes and LFOs
+
+`fileg_X` and `pitcheg_X` take the parts below, `amplfo_X`, `fillfo_X` and
+`pitchlfo_X` those of an LFO.
+
+| Opcode | Status | Default | Rationale / notes |
+|---|---|---|---|
+| `_delay`, `_attack`, `_hold`, `_decay`, `_release` | **IN** | `0` | Seconds, 0..100, as in `ampeg_*`, without its release floor. |
+| `_sustain` | **IN** | `100` | Percent. |
+| `_depth` | **IN** | `0` | Cents at the top of the envelope, held to ±12000. |
+| `_vel2delay` .. `_vel2release`, `_vel2sustain` | **IN** | `0` | As `ampeg_vel2*`. |
+| `_vel2depth` | **IN** | `0` | Cents that the top velocity adds to the depth. |
+| LFO `_delay` | **IN** | `0` | Seconds before it starts. |
+| LFO `_fade` | **IN** | `0` | Seconds from there to its full depth. |
+| LFO `_freq` | **IN** | `0` | Hz, 0..100. At 0 it does nothing. |
+| LFO `_depth` | **IN** | `0` | How far it swings either way: dB for `amplfo` (±144), cents for the others (±12000). |
+| `_*_onccN`, `_*_ccN`, `_start`, `_*_shape`, `_*aft`, LFO `_wave` | **OUT** | — | Depths, times and rates that follow a controller or the pressure; other shapes. |
 
 ### Groups / choke
 
@@ -380,25 +419,34 @@ voice holding a layer with `off_by = N` — via the steal fade
 scan is field compares only. This is a small, bounded extension of the
 allocator's existing steal pass, not a new lifecycle.
 
-A NOTE_ON chokes the notes that already sound, not the layers it starts
-itself. So `group=N off_by=N` makes an instrument monophonic, or a cymbal that
-its next hit chokes (#1486).
+A NOTE_ON chokes the notes before it, not the layers it starts itself.
+So `group=N off_by=N` makes an instrument monophonic, or a cymbal that its
+next hit chokes (#1486).
 
-> **Implementation note (#174).** The round-robin counters and the choke
-> coordination live in a shared, audio-thread-only state block owned by the
-> `samplerVoice` prototype and carried across `clone()` by shared pointer
-> (`SYNTH::samplerInstrument`), rather than baked into the generic synth
-> allocator. Every voice of one instrument shares that block, so the per-key
-> `seqCounter[128]` and the per-group choke generations are visible across
-> voices, yet the allocator ([synth_core.md][doc-synth]) stays instrument-
-> agnostic. NOTE_ON reads/increments `seqCounter[note]` and fires its layers'
-> choke groups on the voice's own audio-thread `process()` edge; a sounding
-> voice whose `off_by` group's generation has advanced choking itself —
+"Before" is the order in which the notes arrive, not the order in which their
+voices render or start (#1504). Of two notes in one block the later one sounds
+on. A note that waits for a steal fade ([synth_core.md §4][doc-synth]) counts
+from its arrival: a note that came after it chokes it, though it starts later.
+
+> **Implementation note (#174, #1489).** The round-robin counters and the choke
+> coordination live in `SYNTH::samplerCounters`, part of the player's
+> `samplerKeyboard` ([Key switches](#key-switches), "Where the state lives"),
+> rather than baked into the generic synth allocator. Each voice gets them with
+> its note through `noteStarting()`, so the per-key `seqCounter[128]` and the
+> per-group choke generations are visible across the voices of one player, yet
+> the allocator ([synth_core.md][doc-synth]) stays instrument-agnostic. Players
+> that share a `samplerInstrument` share none of it; nor do the parts of one
+> synth on different channel arguments. Voices that no player drives share
+> theirs with the clones of their prototype. NOTE_ON reads/increments
+> `seqCounter[note]` and fires its layers' choke groups on the voice's own
+> audio-thread `process()` edge, with the note's place in the order of arrival,
+> which the keyboard counts at the event (#1504). A sounding voice chokes itself
+> once its `off_by` group was fired by a note with a later place —
 > `off_mode=fast` via a ~5 ms voice-side declick fade (the steal-fade
 > equivalent), `off_mode=normal` via its own `ampeg_release`. The observable
 > behaviour — round-robin cycle order, choke pairs — matches this section; only
-> the home of the mutable state differs (voice-shared block vs allocator), which
-> keeps the change self-contained and the region table strictly immutable.
+> the home of the mutable state differs (player's keyboard state vs allocator),
+> which keeps the change self-contained and the region table strictly immutable.
 
 ### Release triggers
 
@@ -432,8 +480,62 @@ Rules for both:
   `one_shot`, whatever the region says. The voice is free when it and the
   note's own layers have finished. A steal fades it like any other voice.
 - **Choke.** A release region fires its `group`, also at its own note's
-  layers. It is not choked itself, and a choke is not a release: it starts no
-  release regions.
+  layers, but not at a note that arrives in the block in which it starts. It
+  is not choked itself, and a choke is not a release: it starts no release
+  regions.
+
+### Legato
+
+**`trigger=first` / `trigger=legato` — IN (#1474).** Both play at the NOTE_ON,
+as `attack` does, but on a condition: `first` only when no other note is held,
+`legato` only when one is.
+
+- **Held** means that the key is down, or that the sustain or the sostenuto
+  pedal keeps the note. The player keeps track of it (`SYNTH::heldNotes`), so a
+  keyboard, a MIDI file and a clip get the same answer. It follows the keys and
+  not the voices: a key counts until it comes up, also when its sample has ended
+  or its voice was stolen. sfizz counts keys only.
+- **Another note.** Repeating a note that the pedal holds is not legato. A key
+  that sounds nothing, such as a key switch, does not count; nor does a note on
+  another channel or one of another instrument. Voice groups that share their
+  [key switches](#key-switches) share their held notes too, so a line can cross
+  a split.
+- **Selection.** Such a region is an attack region for everything else: the
+  layer limit, round robin, `loop_mode`, choke. All conditions of a region hold
+  together, so `trigger=legato sw_previous=60 key=62` is a recorded transition
+  from 60 to 62. The note before keeps sounding unless a choke group or the
+  legato mode ends it.
+- A region that a controller starts (`on_loccN`) ignores its `trigger`. A voice
+  that no player drives plays every note as a first one.
+
+**Legato mode.** For an instrument without recorded transitions the host can
+switch on a legato mode on the synth, `synth::legato(on, offset, crossfade,
+glide)`; it is off by default and no part of the file. While it is on, a note
+that starts while another one is held *and has a voice* is slurred to it:
+
+- It skips its attack. Each region starts `offset` seconds of the recording
+  past its own `offset`; a looping one at `loop_start` at the latest; one whose
+  sample ends before that point plays from its start. The amp EG begins at
+  its sustain level, or at the top of its decay when `ampeg_sustain` is 0. For
+  the other envelopes and the LFOs see [below](#filter-and-modulation).
+- The voices of the held notes on the channel fade out in `crossfade` seconds
+  while the new one fades in: a quarter cosine against a quarter sine, so that
+  the power of the two together is constant. The fade takes the place of their
+  release, a choke does not shorten it, and they start no release regions.
+- With a `glide` the pitch moves in a straight line, in cents, from that of the
+  latest held note to its own, times `pitch_keytrack`. While the two notes are
+  close in pitch their power does not simply add: they strengthen or weaken each
+  other by their phase, which is why the glide should be shorter than the
+  crossfade.
+- A `trigger=legato` region is the slur itself: it plays from its start with its
+  own envelope and does not glide, but takes part in the crossfade.
+
+So a channel plays one line. A note that was slurred away is over: it does not
+come back when its key is still down at the end of the next one, and a further
+note then has its attack (but its `trigger=legato` regions, since that key is
+held). The crossfade needs a voice for both notes. Without a free one the new
+note waits for a steal fade ([synth_core.md §4][doc-synth]). `DSP::sfzSampler`
+has the triggers, not the mode.
 
 ### Key switches
 
@@ -467,7 +569,8 @@ only when all of them hold.
   `SYNTH::samplerKeyboard`, which the voice makes through
   `dspVoice::createKeyboardState()` ([synth_core.md §3][doc-synth]). Each synth
   has its own, and so has each `DSP::sfzSampler`; two that share one
-  `samplerInstrument` never switch each other. Voice groups of one synth with
+  `samplerInstrument` never switch each other. The round-robin counters and the
+  choke groups live there too (#1489). Voice groups of one synth with
   the same instrument and the same channel argument share one state, so a split
   instrument is switched as a whole. A group hears only the keys in its own
   note range, so the range given to `addVoices()` must hold the switches.
@@ -521,9 +624,49 @@ Opcodes for the extended controllers of ARIA (128 and up) are skipped.
   channel disagree, the voice group added last wins. A `set_cc64` is a value
   for the regions and does not press the pedal. `DSP::sfzSampler` takes them
   with each new instrument and at a controller reset (121).
+- **The cutoff** follows `cutoff_onccN` the same way: cents times the value,
+  through the same smoother.
 - **No default mapping.** Controllers 7, 10 and 11 do nothing unless the file
   ties something to them. ARIA and sfizz move volume, pan and expression with
   them.
+
+### Filter and modulation
+
+**`cutoff`, `fil_*`, `fileg_*`, `pitcheg_*`, `amplfo_*`, `fillfo_*`,
+`pitchlfo_*` — IN (#1473).** All of it belongs to a layer: two regions of one
+note have a filter and envelopes each.
+
+- **Order.** Sample, filter, amplitude envelope and level, pan. A stereo sample
+  is summed first, so one filter does.
+- **The filter** is `DSP::biQuad`. The two-pole types are the cookbook filters
+  that sfizz uses, from `DSP::filterCoefficients`, with
+  `Q = 10^(resonance / 20)`: at 0 dB a low or high pass has a gain of 1 at its
+  cutoff. `lpf_1p` and `hpf_1p` are 3 dB down there, `bpf_1p`, the two in series,
+  6 dB. `brf_1p` is `brf_2p`, as in Sforzando and sfizz.
+- **The cutoff** of a note is `cutoff * 2^(cents / 1200)`, with the cents of the
+  key and of the velocity, held to 20000 Hz. On top of that come the live ones:
+  `fileg`, `fillfo` and the controllers, added up. The filter then runs between
+  20 Hz and the lower of 20000 Hz and 0.45 times the sample rate.
+- **Envelopes** have the straight segments of the amplitude EG
+  ([§8](#the-amplitude-eg-ampeg_)), here in cents; sfizz bends the decay and the
+  release. They are released with it, so a `one_shot` region ignores the
+  note-off for all of them. The amplitude EG alone ends the layer.
+- **LFOs** are sines that start at 0 and rise, from the start of the note, each
+  note its own.
+- **Resolution.** They are read every 32 samples. Pitch and level move in a
+  straight line between, the filter's coefficients through the smoothing of
+  `biQuad` (64 samples). The first values of a note are there from its first
+  sample.
+- **Release regions** use the key and velocity of their note. A region that a
+  controller starts has no key to track and the top velocity.
+- **A slurred note** ([above](#legato)) starts past the attack of all its
+  envelopes. The pitch EG is at its sustain level: the glide leads to the note,
+  not a scoop. The filter EG is where the amplitude EG is, at its sustain level
+  or, when `ampeg_sustain` is 0, at the top of its decay. The LFOs start as for
+  any note, with their delay and fade: a vibrato comes in on a held note, not on
+  a quick one. A `trigger=legato` region keeps its envelopes whole.
+- **Cost.** A region with none of these opcodes renders as before, and an
+  instrument without them gives its voices no filters.
 
 ---
 
@@ -545,7 +688,7 @@ region selection does **not** re-check channel.
 Selection order of operations:
 
 1. **Match** on key/velocity as above, among the regions of the trigger at
-   hand: `attack` at NOTE_ON, `release_key` at key-up, `release` at the
+   hand: `attack` at NOTE_ON, with `first` or `legato` ([§4](#legato)), `release_key` at key-up, `release` at the
    note's release ([§4](#release-triggers)).
 2. **Round-robin filter**: drop matching regions whose
    `seq_position`/`seq_length` does not select this hit
@@ -627,7 +770,8 @@ Pitch-wheel: the synth core delivers a normalised wheel position in
 `[-1,1]` to the voice ([synth_core.md §5][doc-synth]); the sampler bends
 each region by `wheel * bend_up` cents above the centre and
 `-wheel * bend_down` below it, **±2 semitones** by default, on top of
-`speed`. `tune_onccN` adds its cents to that.
+`speed`. `tune_onccN` adds its cents to that, and so do `pitcheg` and
+`pitchlfo` ([§4](#filter-and-modulation)).
 
 ---
 
@@ -701,8 +845,9 @@ the `intent` gate:
   computed on NOTE_ON, not per-sample modulations. What follows a controller
   ([§4](#controllers)) is a second gain, updated per block.
 
-No filter EG, no pitch EG, no CC/velocity-modulated segments in v1 (all
-OUT per [§4](#the-opcode-subset-normative-table)).
+`ampeg_vel2*` changes the times and the sustain level at NOTE_ON. The filter
+and pitch EGs are the same envelope with a depth in cents
+([§4](#filter-and-modulation)). Segments that follow a controller are OUT.
 
 ---
 
@@ -886,6 +1031,7 @@ struct sfzRegion {
   int   seqPosition, seqLength;// round-robin (1/1 = always)
   float lorand, hirand;        // random range (0/1 = always)
   int   trigger;               // enum { ATTACK, RELEASE, RELEASE_KEY }
+  int   heldNotes;             // enum { ANY, NONE, SOME }: trigger=attack, first, legato
   // key switches (-1 = no condition)
   int   swLast, swDown, swUp, swPrevious;
   int   swLokey, swHikey;      // the switches that replace swLast
@@ -919,6 +1065,16 @@ struct sfzRegion {
   float rtDecay;               // release regions: dB per second of the note
   // amp EG (seconds; sustain 0..1)
   float egDelay, egAttack, egHold, egDecay, egSustain, egRelease;
+  sfzEnvelopeVelocity egVelocity; // ampeg_vel2*, the same six
+  // filter (cutoff < 0 = none)
+  float cutoff, resonance;     // Hz, dB
+  int   filterType;            // enum { OFF, LPF_1P .. BRF_2P }
+  float filterKeytrack, filterVeltrack; // cents per key, at the top velocity
+  int   filterKeycenter;
+  std::vector<sfzControllerDepth> cutoffCC;
+  // modulation (depth 0 = unused)
+  sfzEnvelope filterEg, pitchEg;        // six stages, their vel2*, depth, vel2depth
+  sfzLfo ampLfo, filterLfo, pitchLfo;   // delay, fade, freq, depth
 };
 
 struct sfzInstrument {
@@ -940,8 +1096,9 @@ struct sfzInstrument {
   amp EG, and renders. The scan is bounded and allocation-free.
 - **Mutable cross-note state lives in the voice group, not the table.**
   The per-key round-robin counters (`seqCounter[128]`,
-  [§4](#the-opcode-subset-normative-table)) belong to the synth impl and
-  are touched only in the allocator's audio-thread pass. The region table
+  [§4](#the-opcode-subset-normative-table)) belong to the player
+  (`samplerKeyboard`, one per synth, instrument and channel argument) and
+  are touched only in its audio-thread pass. The region table
   and sample buffers stay strictly immutable after load.
 - The voice needs the **raw MIDI note number** (for `lokey`/`hikey`) and
   **velocity in 1..127** (for `lovel`/`hivel`) in addition to the Hz
@@ -993,7 +1150,11 @@ velocity V" is *testable* against a reference. The strategy
    times, sustain level, the ~5 ms release floor), and the multi-layer
    end-of-life rule (voice settles `SS_STOPPED` only when the *longest*
    layer release finishes, [§8](#the-amplitude-eg-ampeg_)).
-5b. **Round-robin / choke behaviour tests.** Successive hits of one key
+5b. **Filter and modulation tests.** The regions of one fixture
+   (`sfz_filter.sfz`) play a tone or a ramp; the gain, the pitch and the level
+   that come out are compared with the closed forms of
+   [§4](#filter-and-modulation) for the numbers in the file.
+5c. **Round-robin / choke behaviour tests.** Successive hits of one key
    cycle a 3-region sequence in `seq_position` order; an `off_by` region
    is force-released (fast and normal modes) when its choke group fires.
 6. **Lenient-parse tests.** A file stuffed with OUT opcodes, a malformed
@@ -1015,13 +1176,13 @@ Consolidated for quick reference (each justified in
 - SFZ v2 / ARIA opcodes and headers (`<curve>`, `<effect>`, embedded
   `<sample>`, scripting). (`<master>` is the one ARIA element pulled IN —
   [§3](#file-model-headers-and-inheritance).)
-- `trigger=first` / `trigger=legato` (#1474); `rt_dead`, `rt_decayN`.
-- Filters (`cutoff`, `fil_*`), LFOs (`lfoN_*`), filter/pitch EGs
-  (`fileg_*`, `pitcheg_*`), effect sends.
+- `rt_dead`, `rt_decayN`.
+- A second filter, filters past two poles, equalisers, effect sends.
+- SFZ v2 envelopes and LFOs (`egN_*`, `lfoN_*`).
 - Bend gating of regions (`lobend`/`hibend`), and controllers past 127.
-- CC- and velocity-modulated envelope segments (`ampeg_*_onccN`,
-  `*_vel2*`), and the smoothing and curve of a modulation (`*_smoothccN`,
-  `*_curveccN`).
+- Envelope segments, LFOs and resonance that follow a controller
+  (`ampeg_*_onccN`, `pitchlfo_depthccN`, `resonance_onccN`), and the
+  smoothing and curve of a modulation (`*_smoothccN`, `*_curveccN`).
 - Disk streaming for the sampler (full preload only in v1; the honest
   cost of flipping later is stated in [§9](#preload-policy)).
 - SoundFont 2 (`.sf2`).
@@ -1095,14 +1256,13 @@ settles `SS_STOPPED`.
 <region>
 sample=strings.wav
 pitch_keycenter=48
-cutoff=800          // OUT: filter — skipped+logged
-lfo01_freq=5        // OUT: LFO — skipped+logged
-fileg_attack=0.2    // OUT: filter EG — skipped+logged
+lfo01_freq=5        // OUT: SFZ v2 LFO — skipped+logged
+eq1_freq=50         // OUT: equaliser — skipped+logged
 lobend=0            // OUT: bend gating — skipped+logged
 ```
 
-The region loads and plays (pitch-tracked, full range, no filter/LFO);
-four OUT opcodes are logged. No parse failure — the instrument is usable,
+The region loads and plays (pitch-tracked, full range, no LFO or EQ);
+three OUT opcodes are logged. No parse failure — the instrument is usable,
 just without the unsupported modulation.
 
 ### Example 6 — round-robin + choke (a hi-hat pair)

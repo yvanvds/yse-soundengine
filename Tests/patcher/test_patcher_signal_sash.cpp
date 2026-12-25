@@ -5,6 +5,7 @@
 // patch after a JSON round trip.
 
 #include <doctest/doctest.h>
+#include <cstdint>
 #include <memory>
 #include <string>
 #include "patcher/patcher.hpp"
@@ -18,6 +19,7 @@
 #include "headers/constants.hpp"
 #include "support/alloc_probe.hpp"
 #include "support/audio_helpers.hpp"
+#include "support/generator_seed.hpp"
 #include "sinks.hpp"
 
 using TestHelpers::BufferSink;
@@ -45,6 +47,7 @@ namespace {
   // counter, a 375 Hz phasor recording and a 93.75 Hz phasor advancing.
   struct Rig {
     BufferSink out;
+    const std::uint32_t seed = TestHelpers::nextGeneratorSeed();
     dSash obj;
     sampleHoldMemory reference;
     phasor objRecord, refRecord, objAdvance, refAdvance;
@@ -53,6 +56,7 @@ namespace {
     float start = 0.f;
 
     Rig() {
+      reference.seed(seed);
       Wire(obj, out);
     }
 
@@ -218,6 +222,7 @@ TEST_SUITE("patcher") {
     const auto check = [](const std::string& args, sampleHoldMemory& reference) {
       CAPTURE(args);
       BufferSink out;
+      reference.seed(TestHelpers::nextGeneratorSeed());
       dSash obj;
       Wire(obj, out);
       obj.SetParams(args);

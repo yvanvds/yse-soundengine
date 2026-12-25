@@ -9,6 +9,7 @@
 #include "time/messageScheduler.h"
 #include "io/fileScheduler.h"
 #include "../utils/mpmcQueue.hpp"
+#include "../internal/namedBus.h"
 #include "../internal/threadPool.h"
 #include <atomic>
 #include <cstddef>
@@ -101,6 +102,15 @@ namespace YSE {
       // be mistaken for a newer one's.
       std::uint64_t BusOrigin() const {
         return busOrigin_;
+      }
+
+      // What this patcher's .r objects subscribe to the named bus with (issue
+      // #1491): a delivery holds a control-side pin (objectPins_, issue #961)
+      // from before its callback until after it. So a .r removed meanwhile on
+      // another thread stays allocated until the delivery is done, and the
+      // destructor waits for it.
+      INTERNAL::BusDeliveryHold* BusHold() {
+        return &busHold_;
       }
 
       // Named signal buses (issue #1136). A `set` on a ~send / ~receive may
@@ -1245,6 +1255,18 @@ namespace YSE {
       static constexpr std::uint64_t kPinMask = 0xffffffffu;
       static constexpr std::uint64_t kPinLeaving = kPinMask + 1;
       std::atomic<std::uint64_t> objectPins_{0};
+      // See BusHold(). acquire() is an objectPin's constructor, release() its
+      // destructor: neither waits.
+      struct busHold final : INTERNAL::BusDeliveryHold {
+        patcherImplementation* owner = nullptr;
+        void acquire() override {
+          owner->objectPins_.fetch_add(1, std::memory_order_seq_cst);
+        }
+        void release() override {
+          owner->ReleasePin();
+        }
+      };
+      busHold busHold_;
       // Per-patcher dense id counters for inlets / outlets. An id is fixed for a
       // live object's lifetime (the audio thread reads it unsynchronised to
       // index the pinned snapshot), so ids are never re-stamped while an object

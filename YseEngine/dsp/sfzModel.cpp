@@ -232,10 +232,16 @@ namespace YSE {
         return false;
       }
 
-      bool parseTrigger(const std::string& v, int& out) {
+      bool parseTrigger(const std::string& v, int& out, int& heldNotes) {
         std::string low = toLower(v);
+        heldNotes = SFZ_HELD_ANY;
         if (low == "attack") {
           out = SFZ_TRIGGER_ATTACK;
+          return true;
+        }
+        if (low == "first" || low == "legato") {
+          out = SFZ_TRIGGER_ATTACK;
+          heldNotes = low == "first" ? SFZ_HELD_NONE : SFZ_HELD_SOME;
           return true;
         }
         if (low == "release") {
@@ -260,6 +266,76 @@ namespace YSE {
           return true;
         }
         return false;
+      }
+
+      // Filters past two poles, shelves and the like are not supported: such a
+      // region plays unfiltered.
+      bool parseFilterType(const std::string& v, int& out) {
+        static const std::map<std::string, int> types{
+            {"lpf_1p", SFZ_FILTER_LPF_1P}, {"lpf_2p", SFZ_FILTER_LPF_2P},
+            {"hpf_1p", SFZ_FILTER_HPF_1P}, {"hpf_2p", SFZ_FILTER_HPF_2P},
+            {"bpf_1p", SFZ_FILTER_BPF_1P}, {"bpf_2p", SFZ_FILTER_BPF_2P},
+            {"brf_1p", SFZ_FILTER_BRF_2P}, {"brf_2p", SFZ_FILTER_BRF_2P},
+        };
+        const auto it = types.find(toLower(v));
+        out = it != types.end() ? it->second : SFZ_FILTER_OFF;
+        return it != types.end();
+      }
+
+      // Where a numeric opcode goes, and the values it can have.
+      struct numberField {
+        float* value = nullptr; // null: no such opcode
+        float lo = 0.0f, hi = 0.0f;
+        float scale = 1.0f; // from the unit in the file to that of the model
+      };
+
+      // The part of an envelope that `name` ("attack") sets: its time, or its
+      // sustain in percent. Times lie in lowest..100 s, a sustain in the same
+      // range.
+      template <typename Envelope>
+      numberField envelopeField(Envelope& e, const std::string& name, float lowest) {
+        if (name == "delay") return {&e.delay, lowest, 100.0f};
+        if (name == "attack") return {&e.attack, lowest, 100.0f};
+        if (name == "hold") return {&e.hold, lowest, 100.0f};
+        if (name == "decay") return {&e.decay, lowest, 100.0f};
+        if (name == "sustain") return {&e.sustain, lowest, 100.0f, 0.01f};
+        if (name == "release") return {&e.release, lowest, 100.0f};
+        return {};
+      }
+
+      numberField lfoField(sfzLfo& lfo, const std::string& name, float depth) {
+        if (name == "delay") return {&lfo.delay, 0.0f, 100.0f};
+        if (name == "fade") return {&lfo.fade, 0.0f, 100.0f};
+        if (name == "freq") return {&lfo.freq, 0.0f, 100.0f};
+        if (name == "depth") return {&lfo.depth, -depth, depth};
+        return {};
+      }
+
+      // The number that a filter, envelope or LFO opcode sets. The opcodes of the
+      // amplitude envelope itself are not among them (applyOpcode()).
+      numberField shapeField(sfzRegion& r, const std::string& op) {
+        if (op == "cutoff") return {&r.cutoff, 0.0f, 20000.0f};
+        if (op == "resonance") return {&r.resonance, -60.0f, 60.0f};
+        if (op == "fil_keytrack") return {&r.filterKeytrack, -1200.0f, 1200.0f};
+        if (op == "fil_veltrack") return {&r.filterVeltrack, -12000.0f, 12000.0f};
+
+        const size_t split = op.find('_');
+        if (split == std::string::npos) return {};
+        const std::string part = op.substr(0, split);
+        const std::string name = op.substr(split + 1);
+        if (part == "amplfo") return lfoField(r.ampLfo, name, 144.0f);
+        if (part == "fillfo") return lfoField(r.filterLfo, name, 12000.0f);
+        if (part == "pitchlfo") return lfoField(r.pitchLfo, name, 12000.0f);
+
+        const bool byVelocity = name.compare(0, 4, "vel2") == 0;
+        if (part == "ampeg")
+          return byVelocity ? envelopeField(r.egVelocity, name.substr(4), -100.0f) : numberField{};
+        if (part != "fileg" && part != "pitcheg") return {};
+        sfzEnvelope& e = part == "fileg" ? r.filterEg : r.pitchEg;
+        if (name == "depth") return {&e.depth, -12000.0f, 12000.0f};
+        if (name == "vel2depth") return {&e.depthVelocity, -12000.0f, 12000.0f};
+        return byVelocity ? envelopeField(e.velocity, name.substr(4), -100.0f)
+                          : envelopeField(e, name, 0.0f);
       }
 
       // Split the controller off an opcode: "xfin_locc7" is "xfin_locc" and 7.
@@ -298,6 +374,8 @@ namespace YSE {
             {"tune_cc", "tune_oncc"},
             {"pitch_oncc", "tune_oncc"},
             {"pitch_cc", "tune_oncc"},
+            {"cutoff_oncc", "cutoff_oncc"},
+            {"cutoff_cc", "cutoff_oncc"},
         };
         for (const auto& k : known) {
           if (base == k[0]) return k[1];
@@ -323,20 +401,35 @@ namespace YSE {
             "trigger",      "rt_decay",        "sw_lokey",      "sw_hikey",
             "sw_last",      "sw_down",         "sw_up",         "sw_previous",
             "sw_default",   "sw_label",        "xf_cccurve",    "bend_up",
-            "bend_down",
+            "bend_down",    "fil_type",        "fil_keycenter",
         };
         for (const char* k : known) {
           if (op == k) return true;
         }
-        return false;
+        sfzRegion r;
+        return shapeField(r, op).value != nullptr;
       }
 
       // ---- opcode dictionaries + merge ------------------------------------
 
       using OpcodeMap = std::map<std::string, std::string>;
 
-      // Innermost wins: global <- master <- group <- region-own.
+      // The one name under which an opcode with several spellings merges.
+      std::string mergedName(const std::string& op) {
+        if (op == "pitch") return "tune";
+        if (op == "polyphony_group") return "group";
+        return op;
+      }
+
+      // Innermost wins: global <- master <- group <- region-own. `key` is
+      // shorthand for three opcodes, so it replaces those of the outer headers.
       void mergeInto(OpcodeMap& dst, const OpcodeMap& src) {
+        const auto key = src.find("key");
+        int note = 0;
+        if (key != src.end() && parseKeyValue(key->second, note)) {
+          for (const char* replaced : {"lokey", "hikey", "pitch_keycenter"})
+            dst.erase(replaced);
+        }
         for (const auto& kv : src)
           dst[kv.first] = kv.second;
       }
@@ -465,6 +558,14 @@ namespace YSE {
           auto warnBad = [&]() {
             logSFZ(E_WARNING, source, "malformed value for '" + op + "': '" + value + "'");
           };
+          const numberField number = shapeField(r, op);
+          if (number.value != nullptr) {
+            if (parseFloatValue(value, f) && std::isfinite(f))
+              *number.value = std::max(number.lo, std::min(number.hi, f)) * number.scale;
+            else
+              warnBad();
+            return;
+          }
           auto setSwitchKey = [&](int& key) {
             if (parseSwitchKey(value, i))
               key = i;
@@ -502,7 +603,7 @@ namespace YSE {
               r.hivel = i;
             else
               warnBad();
-          } else if (op == "tune" || op == "pitch") {
+          } else if (op == "tune") {
             if (parseFloatValue(value, f))
               r.tuneCents = f;
             else
@@ -637,7 +738,7 @@ namespace YSE {
               r.egRelease = f;
             else
               warnBad();
-          } else if (op == "group" || op == "polyphony_group") {
+          } else if (op == "group") {
             if (parseIntValue(value, i))
               r.chokeGroup = i;
             else
@@ -673,7 +774,7 @@ namespace YSE {
             else
               warnBad();
           } else if (op == "trigger") {
-            if (parseTrigger(value, i))
+            if (parseTrigger(value, i, r.heldNotes))
               r.trigger = i;
             else
               logSFZ(E_WARNING, source,
@@ -696,6 +797,14 @@ namespace YSE {
           } else if (op == "bend_down") {
             if (parseDepth(value, 12000.0f, f))
               r.bendDown = f;
+            else
+              warnBad();
+          } else if (op == "fil_type") {
+            if (!parseFilterType(value, r.filterType))
+              logSFZ(E_WARNING, source, "unsupported fil_type '" + value + "', no filter");
+          } else if (op == "fil_keycenter") {
+            if (parseKeyValue(value, i))
+              r.filterKeycenter = i;
             else
               warnBad();
           } else if (op == "sw_last") {
@@ -741,6 +850,9 @@ namespace YSE {
           } else if (base == "tune_oncc") {
             ok = parseDepth(value, 12000.0f, f);
             if (ok) entryFor(r.tuneCC, controller).depth = f;
+          } else if (base == "cutoff_oncc") {
+            ok = parseDepth(value, 12000.0f, f);
+            if (ok) entryFor(r.cutoffCC, controller).depth = f;
           } else if (parseIntValue(value, i)) {
             ok = true;
             if (base == "locc")
@@ -796,6 +908,7 @@ namespace YSE {
             collect(r.amplitudeCC);
             collect(r.panCC);
             collect(r.tuneCC);
+            collect(r.cutoffCC);
           }
           for (const auto& kv : controllerStarts)
             found[kv.first].number = kv.first;
@@ -900,8 +1013,11 @@ namespace YSE {
 
           sfzRegion r;
           r.sampleIndex = sampleIdx;
+          // `key` first: a lokey, hikey or pitch_keycenter that is left refines it.
+          const auto keyIt = eff.find("key");
+          if (keyIt != eff.end()) applyOpcode(r, keyIt->first, keyIt->second);
           for (const auto& kv : eff) {
-            if (kv.first == "sample" || kv.first == "default_path") continue;
+            if (kv.first == "sample" || kv.first == "default_path" || kv.first == "key") continue;
             applyOpcode(r, kv.first, kv.second);
           }
 
@@ -1037,6 +1153,7 @@ namespace YSE {
             logSFZ(E_DEBUG, P.source, "unknown/unsupported opcode skipped: " + op);
             continue;
           }
+          op = mergedName(op);
 
           switch (scope) {
           case S_GLOBAL:
@@ -1081,6 +1198,7 @@ namespace YSE {
         sfzKeyState keys;
         std::array<std::uint64_t, 2> up{};
         std::vector<sfzControllerRange> controllers; // what is left of each range
+        int heldNotes = SFZ_HELD_ANY;
 
         // Take region `r` too, if one keyboard can satisfy it and the others.
         bool take(const sfzRegion& r) {
@@ -1091,6 +1209,8 @@ namespace YSE {
             return false;
           if (r.swDown != SFZ_NO_KEY && (r.swDown == r.swUp || holds(up, r.swDown))) return false;
           if (r.swUp != SFZ_NO_KEY && holds(keys.down, r.swUp)) return false;
+          if (r.heldNotes != SFZ_HELD_ANY && heldNotes != SFZ_HELD_ANY && heldNotes != r.heldNotes)
+            return false;
           for (const sfzControllerRange& wanted : r.ccRanges) {
             const sfzControllerRange left = narrowed(wanted);
             if (left.lo > left.hi) return false;
@@ -1098,6 +1218,7 @@ namespace YSE {
 
           for (const sfzControllerRange& wanted : r.ccRanges)
             entryFor(controllers, wanted.controller) = narrowed(wanted);
+          if (r.heldNotes != SFZ_HELD_ANY) heldNotes = r.heldNotes;
           if (r.swLast != SFZ_NO_KEY) last = r.swLast;
           if (r.swPrevious != SFZ_NO_KEY) keys.previous = r.swPrevious;
           if (r.swDown != SFZ_NO_KEY) add(keys.down, r.swDown);
@@ -1295,6 +1416,10 @@ namespace YSE {
       return r.swPrevious == SFZ_NO_KEY || r.swPrevious == keys.previous;
     }
 
+    bool heldNotesMatch(const sfzRegion& r, const sfzKeyState& keys) {
+      return r.heldNotes == SFZ_HELD_ANY || (r.heldNotes == SFZ_HELD_SOME) == keys.legato;
+    }
+
     bool controllerInRange(const sfzControllerRange& range, float value) {
       // The small push undoes the rounding of n / 127, so n stays in step n.
       const float step = std::max(0.0f, std::min(1.0f, value)) * 127.0f + 0.001f;
@@ -1317,10 +1442,11 @@ namespace YSE {
           });
     }
 
-    sfzKeyState pressKey(const sfzInstrument& inst, sfzKeyState& keys, int note) {
+    sfzKeyState pressKey(const sfzInstrument& inst, sfzKeyState& keys, int note, bool legato) {
       selectSwitch(inst, keys, note);
       keys.down[static_cast<std::size_t>(note >> 6)] |= std::uint64_t{1} << (note & 63);
-      const sfzKeyState seen = keys;
+      sfzKeyState seen = keys;
+      seen.legato = legato;
       keys.previous = note;
       return seen;
     }
@@ -1334,7 +1460,7 @@ namespace YSE {
       bool isSwitch = false;
       for (const sfzRegion& r : inst.regions) {
         // A release region asks the controllers at the release, not now.
-        if (regionMatches(r, note, velocity) && switchMatches(r, keys) &&
+        if (regionMatches(r, note, velocity) && switchMatches(r, keys) && heldNotesMatch(r, keys) &&
             (r.trigger != SFZ_TRIGGER_ATTACK || controllersMatch(r, controllers)))
           return true;
         if (r.swLast == note || r.swDown == note || r.swUp == note) isSwitch = true;
@@ -1413,7 +1539,7 @@ namespace YSE {
       return resolveWhere(inst, outIndices, [&](const sfzRegion& r) {
         return r.trigger == trigger && regionMatches(r, note, velocity) &&
                sequenceMatches(r, hit) && randomMatches(r, random) && switchMatches(r, keys) &&
-               controllersMatch(r, controllers);
+               heldNotesMatch(r, keys) && controllersMatch(r, controllers);
       });
     }
 

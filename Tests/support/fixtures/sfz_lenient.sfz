@@ -8,10 +8,10 @@ depth=5
 <region>
 sample=*silence
 pitch_keycenter=48
-cutoff=800          // OUT: filter
-lfo01_freq=5        // OUT: LFO
-fileg_attack=0.2    // OUT: filter EG
-sw_last=24          // OUT: key switching
+cutoff=800
+lfo01_freq=5        // OUT: SFZ v2 LFO
+eq1_freq=50         // OUT: equaliser
+sw_last=24
 lovel=notanumber    // malformed known value -> default (1) kept
 
 <region>

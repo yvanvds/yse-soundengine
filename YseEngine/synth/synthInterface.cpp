@@ -55,6 +55,12 @@ namespace {
   int toInt(float v) {
     return static_cast<int>(std::lround(v));
   }
+
+  // `v` within [lo, 10] seconds; not a number is lo.
+  float seconds(float v, float lo) {
+    if (!(v > lo)) return lo;
+    return v < 10.f ? v : 10.f;
+  }
 } // namespace
 
 namespace YSE {
@@ -272,6 +278,18 @@ namespace YSE {
       m.ID = SOFTPEDAL;
       m.pedal.channel = channel;
       m.pedal.down = down;
+      pimpl->sendMessage(m);
+      return *this;
+    }
+
+    interfaceObject& interfaceObject::legato(bool on, float offset, float crossfade, float glide) {
+      if (pimpl == nullptr) return *this;
+      messageObject m;
+      m.ID = LEGATO;
+      m.legato.on = on;
+      m.legato.offset = seconds(offset, 0.f);
+      m.legato.crossfade = seconds(crossfade, 0.005f); // shorter would click
+      m.legato.glide = seconds(glide, 0.f);
       pimpl->sendMessage(m);
       return *this;
     }

@@ -12,6 +12,7 @@
 // the manager / virtualFinder RT tests can reuse it).
 
 #include <array>
+#include <stdexcept>
 #include <string>
 #include <thread>
 #include <vector>
@@ -484,6 +485,93 @@ TEST_SUITE("system") {
     bus.unsubscribe(hOwn);
     bus.unsubscribe(hPlain);
     bus.unsubscribeTap(t);
+  }
+
+  TEST_CASE("named bus: a callback that unsubscribes the next subscriber stops its delivery "
+            "(#1491)") {
+    // The dispatch has picked both by then. The second one's owner may be gone
+    // the moment unsubscribe() returns, so it must not be called any more.
+    REQUIRE(TestHelpers::engineInit());
+    auto& bus = YSE::INTERNAL::Bus();
+
+    int second = 0;
+    YSE::INTERNAL::SubHandle hSecond = 0;
+    auto hFirst = bus.subscribe("ch.test.drop",
+                                [&](const YSE::INTERNAL::BusValue&) { bus.unsubscribe(hSecond); });
+    hSecond = bus.subscribe("ch.test.drop", [&](const YSE::INTERNAL::BusValue&) { ++second; });
+    REQUIRE(bus.subscriberCount("ch.test.drop") == 2);
+
+    bus.publish("ch.test.drop", YSE::INTERNAL::BusValue{1}, YSE::T_GUI);
+    CHECK(second == 0);
+    CHECK(bus.subscriberCount("ch.test.drop") == 1);
+
+    bus.unsubscribe(hFirst);
+    CHECK(bus.subscriberCount("ch.test.drop") == 0);
+  }
+
+  TEST_CASE("named bus: a hold brackets each delivery, and unsubscribe never waits for one "
+            "(#1491)") {
+    REQUIRE(TestHelpers::engineInit());
+    auto& bus = YSE::INTERNAL::Bus();
+
+    struct countingHold final : YSE::INTERNAL::BusDeliveryHold {
+      int acquired = 0;
+      int released = 0;
+      void acquire() override {
+        ++acquired;
+      }
+      void release() override {
+        ++released;
+      }
+    };
+    constexpr YSE::INTERNAL::BusOrigin self = 0x1491;
+    countingHold hold;
+    int hits = 0;
+    bool leave = false;
+    bool fail = false;
+    YSE::INTERNAL::SubHandle h = 0;
+    h = bus.subscribe(
+        "ch.test.hold",
+        [&](const YSE::INTERNAL::BusValue&) {
+          ++hits;
+          // Held for the whole callback, and only for this one.
+          CHECK(hold.acquired == hits);
+          CHECK(hold.released == hits - 1);
+          if (fail) throw std::runtime_error("callback");
+          if (leave) {
+            // From another thread, waited for inside the delivery: a bus that
+            // made unsubscribe() wait for the delivery would hang here.
+            std::thread other([&] { bus.unsubscribe(h); });
+            other.join();
+            CHECK(hold.released == hits - 1);
+          }
+        },
+        self, &hold);
+
+    // A value the subscription ignores is no delivery.
+    bus.publish("ch.test.hold", YSE::INTERNAL::BusValue{1}, YSE::T_GUI, self);
+    CHECK(hold.acquired == 0);
+
+    bus.publish("ch.test.hold", YSE::INTERNAL::BusValue{2}, YSE::T_GUI);
+    CHECK(hits == 1);
+    CHECK(hold.released == 1);
+
+    // A callback that throws gives its hold back too.
+    fail = true;
+    CHECK_THROWS(bus.publish("ch.test.hold", YSE::INTERNAL::BusValue{3}, YSE::T_GUI));
+    fail = false;
+    CHECK(hits == 2);
+    CHECK(hold.released == 2);
+
+    leave = true;
+    bus.publish("ch.test.hold", YSE::INTERNAL::BusValue{4}, YSE::T_GUI);
+    CHECK(hits == 3);
+    CHECK(hold.released == 3);
+
+    // Unsubscribed: neither held nor called.
+    bus.publish("ch.test.hold", YSE::INTERNAL::BusValue{5}, YSE::T_GUI);
+    CHECK(hits == 3);
+    CHECK(hold.acquired == 3);
   }
 
 } // TEST_SUITE("system")

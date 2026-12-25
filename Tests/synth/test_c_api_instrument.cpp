@@ -522,6 +522,127 @@ TEST_SUITE("instrumentcapi") {
     yse_system_close(sys);
   }
 
+  TEST_CASE("c-api instrument: a file's filter is heard in the whole engine (#1473)") {
+    YseSystem* sys = yse_system_get();
+    REQUIRE(sys != nullptr);
+    yse_system_close(sys);
+    if (yse_system_init_offline(sys) != YSE_OK) return; // unavailable → skip
+
+    // One tone on two keys: as it is, and through a highpass far above it that an
+    // envelope opens after 0.2 s.
+    const std::string tone = "yse_capi_1473.wav";
+    const std::string sfz = "yse_capi_1473.sfz";
+    REQUIRE(writeTone(tone, 4800)); // whole periods
+    {
+      std::ofstream f(sfz, std::ios::trunc);
+      f << "<global> sample=yse_capi_1473.wav loop_mode=loop_continuous pitch_keytrack=0\n"
+           "<region> key=60\n"
+           "<region> key=61 cutoff=15000 fil_type=hpf_2p fileg_depth=-12000 fileg_delay=0.2\n";
+      REQUIRE(static_cast<bool>(f));
+    }
+    YseSfzInstrument* inst = yse_sfz_load(sfz.c_str());
+    std::remove(sfz.c_str());
+    std::remove(tone.c_str());
+    REQUIRE(inst != nullptr);
+    YseSynth* syn = yse_synth_create();
+    REQUIRE(yse_synth_add_voices_sampler(syn, inst, 4, 0, 0, 127) == YSE_OK);
+    yse_sfz_destroy(inst);
+    YseSound* snd = yse_sound_create();
+    REQUIRE(yse_synth_attach_to_sound(syn, snd, nullptr, 0.9f) == YSE_OK);
+    yse_sound_play(snd);
+    REQUIRE(drainUntilVoices(sys, syn, 4));
+    drainFor(sys, 50);
+
+    auto peak = [&](int skip, int blocks) {
+      render(sys, skip);
+      float most = 0.f;
+      for (int i = 0; i < blocks; ++i) {
+        render(sys, 1);
+        most = std::max(most, yse_channel_get_peak_linear_post(yse_channel_master()));
+      }
+      return most;
+    };
+    yse_synth_note_on(syn, 1, 60, 1.f);
+    const float plain = peak(100, 40);
+    REQUIRE(plain > 0.001f);
+    yse_synth_all_notes_off(syn, 0);
+    render(sys, 100);
+
+    yse_synth_note_on(syn, 1, 61, 1.f);
+    CHECK(peak(20, 20) < 0.02f * plain); // within the 0.2 s
+    CHECK(peak(100, 40) == doctest::Approx(plain).epsilon(0.05)); // open
+    yse_synth_all_notes_off(syn, 0);
+
+    yse_sound_destroy(snd);
+    yse_synth_destroy(syn);
+    drainFor(sys, 300);
+    yse_system_close(sys);
+  }
+
+  TEST_CASE("c-api instrument: legato mode slurs overlapping notes in the whole engine (#1474)") {
+    YseSystem* sys = yse_system_get();
+    REQUIRE(sys != nullptr);
+    yse_system_close(sys);
+    if (yse_system_init_offline(sys) != YSE_OK) return; // unavailable → skip
+
+    const std::string tone = "yse_capi_1474.wav";
+    const std::string sfz = "yse_capi_1474.sfz";
+    REQUIRE(writeTone(tone, 4800)); // 100 ms, whole periods
+    {
+      std::ofstream f(sfz, std::ios::trunc);
+      f << "<region> sample=yse_capi_1474.wav loop_mode=loop_continuous\n";
+      REQUIRE(static_cast<bool>(f));
+    }
+    YseSfzInstrument* inst = yse_sfz_load(sfz.c_str());
+    std::remove(sfz.c_str());
+    std::remove(tone.c_str());
+    REQUIRE(inst != nullptr);
+    YseSynth* syn = yse_synth_create();
+    REQUIRE(yse_synth_add_voices_sampler(syn, inst, 4, 0, 0, 127) == YSE_OK);
+    yse_sfz_destroy(inst);
+    YseSound* snd = yse_sound_create();
+    REQUIRE(yse_synth_attach_to_sound(syn, snd, nullptr, 0.9f) == YSE_OK);
+    yse_sound_play(snd);
+    REQUIRE(drainUntilVoices(sys, syn, 4));
+    drainFor(sys, 50);
+
+    // The loudest block once a crossfade and the panner's glide are over.
+    auto peak = [&] {
+      render(sys, 100);
+      float most = 0.f;
+      for (int i = 0; i < 40; ++i) {
+        render(sys, 1);
+        most = std::max(most, yse_channel_get_peak_linear_post(yse_channel_master()));
+      }
+      return most;
+    };
+    auto two = [&] {
+      yse_synth_note_on(syn, 1, 60, 1.f);
+      render(sys, 100);
+      yse_synth_note_on(syn, 1, 67, 1.f);
+      const float level = peak();
+      yse_synth_all_notes_off(syn, 0);
+      render(sys, 100);
+      return level;
+    };
+    yse_synth_note_on(syn, 1, 60, 1.f);
+    const float one = peak();
+    REQUIRE(one > 0.001f);
+    yse_synth_all_notes_off(syn, 0);
+    render(sys, 100);
+
+    CHECK(two() > 1.5f * one); // off by default: both sound
+    yse_synth_legato(syn, 1, 0.02f, 0.05f, 0.03f);
+    CHECK(two() == doctest::Approx(one).epsilon(0.02)); // the first gave way
+    yse_synth_legato(syn, 0, 0.f, 0.f, 0.f);
+    CHECK(two() > 1.5f * one);
+
+    yse_sound_destroy(snd);
+    yse_synth_destroy(syn);
+    drainFor(sys, 300);
+    yse_system_close(sys);
+  }
+
   // ─── VA voice: full parameter set dialled from C, then rendered ────────────
 
   TEST_CASE("c-api instrument: VA patch set through every setter and rendered") {

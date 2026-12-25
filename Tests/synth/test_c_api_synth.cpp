@@ -173,6 +173,7 @@ TEST_SUITE("synthcapi") {
     yse_synth_sustain(nullptr, 1, 1);
     yse_synth_sostenuto(nullptr, 1, 1);
     yse_synth_soft_pedal(nullptr, 1, 1);
+    yse_synth_legato(nullptr, 1, 0.1f, 0.05f, 0.0f);
     yse_synth_set_note_callback(nullptr, &testNoteCb);
     yse_synth_destroy(nullptr);
   }

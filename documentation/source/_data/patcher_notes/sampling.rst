@@ -1026,7 +1026,9 @@ Regions with ``trigger=release`` play when the note is released, or when the
 sustain pedal comes up if it held the note; ``trigger=release_key`` regions
 play when the key goes up, whatever the pedal does. ``rt_decay`` makes them
 softer the longer the note lasted. Such a note keeps its voice until the
-release sample has ended.
+release sample has ended. ``trigger=first`` regions play only when no other note
+is held, ``trigger=legato`` regions only when one is, by its key or by the
+sustain pedal.
 
 Key switches (``sw_last``, ``sw_default``, ``sw_down``, ``sw_up``,
 ``sw_previous``) choose between articulations: play the switch key like any
@@ -1040,6 +1042,14 @@ dynamics (``xfin_loccN``), levels, pan and tuning (``volume_onccN``,
 (``loccN``) and sounds such as pedal noise (``on_loccN``). Send them with
 ``midievent 176 <controller> <value>``. They start at the file's ``set_ccN``
 values. A pedal noise takes a voice of its own until its sample has ended.
+
+A region can have a filter (``cutoff``, ``resonance`` and ``fil_type``: low, high
+or band pass or band reject, one or two poles) that follows the key, the
+velocity and controllers (``fil_keytrack``, ``fil_veltrack``, ``cutoff_onccN``).
+Envelopes move its cutoff and the pitch (``fileg_*``, ``pitcheg_*``), and LFOs
+the level, the cutoff and the pitch (``amplfo_*``, ``fillfo_*``,
+``pitchlfo_*``). ``ampeg_vel2attack`` and its family let the velocity change the
+amplitude envelope.
 
 The arguments are ``filename voices volume base ref mid``, all optional. A
 first argument that is a number is the voice count, so ``[~sfizz 16]`` has

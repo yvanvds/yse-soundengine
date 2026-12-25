@@ -73,6 +73,14 @@ namespace YSE {
       Flt x, y, z; // the target position, unpacked
     };
 
+    // The legato mode, all of it (issue #1474). Times in seconds.
+    struct LegatoData {
+      Bool on;
+      Flt offset;
+      Flt crossfade;
+      Flt glide;
+    };
+
     class messageObject {
     public:
       /** Selects which member of the union below is live. */
@@ -88,6 +96,7 @@ namespace YSE {
         PedalData pedal; // SUSTAIN / SOSTENUTO / SOFTPEDAL
         HandlerParamData handlerParam; // HANDLER_PARAM
         NotePositionData notePosition; // NOTE_POSITION
+        LegatoData legato; // LEGATO
       };
     };
 

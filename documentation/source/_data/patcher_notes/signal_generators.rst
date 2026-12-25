@@ -176,13 +176,28 @@ patch starts from that again.
    [~cycle 220]               a 220 Hz cosine
    [~cycle 110 wave 0 -1]     plays the whole of buffer "wave" as one cycle
 
+.. patcher-object:: ~noise
+
+Every ``~noise`` plays its own random sequence, so two of them on the left and
+the right channel are wide, independent noise, and the voices of a ``~poly``
+add up to denser noise. For the same noise on both channels, connect one
+``~noise`` to both. ``~pink``, ``~rand`` and the other objects that make random
+choices from a signal work the same way.
+
+The sequences repeat from run to run until the host calls
+``YSE::Randomize()``. ``YSE::RandomSeed()`` (``yse_random_seed()`` in C) before
+the patch is built makes a render repeatable: the same patch built after the
+same seed plays the same samples. A patch that already exists keeps its
+sequences.
+
 .. patcher-object:: ~pink
 
 Noise with the same energy in every octave: the level falls by 3 dB per
 octave, where ``~noise`` (white noise) has the same energy per hertz and so
 sounds brighter. Pink noise sounds like wind or rain, and it is the usual
 signal for checking a room or a speaker by ear. It has no inlets; the output
-is about -14 dBFS RMS and stays within -1 to 1.
+is about -14 dBFS RMS and stays within -1 to 1. Every ``~pink`` plays its own
+sequence (see ``~noise``).
 
 .. code-block:: text
 
@@ -195,7 +210,8 @@ random value between -1 and 1 and glides to it in a straight line. Slow
 rates make gentle drift for vibrato, a filter cutoff or a pan position;
 audio rates give a rough noise whose energy lies below the frequency. The
 frequency is a number or a signal; its sign is ignored and 0 holds the
-current value. The output starts at 0.
+current value. The output starts at 0. Every ``~rand`` has its own sequence
+(see ``~noise``).
 
 .. code-block:: text
 

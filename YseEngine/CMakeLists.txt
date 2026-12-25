@@ -95,6 +95,7 @@ set(YSE_SRCS
   dsp/generators/cycle.cpp
   dsp/generators/pinkNoise.cpp
   dsp/generators/bandLimitedRandom.cpp
+  dsp/generators/whiteSource.cpp
   dsp/generators/bandLimitedOscillators.cpp
   dsp/generators/click.cpp
   dsp/generators/kink.cpp

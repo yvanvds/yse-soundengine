@@ -1,0 +1,38 @@
+// Filters, envelopes and LFOs (issue #1473). One key per region; each number is
+// measured on the sound in test_sampler_voice.cpp.
+<global> sample=*silence amp_veltrack=0 pitch_keytrack=0
+
+// The filter types, at 1000 Hz.
+<group> cutoff=1000
+<region> key=36 fil_type=lpf_1p resonance=20
+<region> key=37 fil_type=lpf_2p
+<region> key=38 fil_type=hpf_1p
+<region> key=39 fil_type=hpf_2p
+<region> key=40 fil_type=bpf_1p
+<region> key=41 fil_type=bpf_2p
+<region> key=42 fil_type=brf_1p
+<region> key=43 fil_type=brf_2p
+<region> key=44 resonance=12
+<region> key=45 fil_type=lpf_24p
+
+// What moves the cutoff: an octave per key, per velocity and per controller.
+<group> cutoff=500
+<region> key=50 fil_keytrack=1200 fil_keycenter=49
+<region> key=51 fil_veltrack=1200
+<region> key=52 cutoff_oncc1=1200
+
+// Envelopes: 2 octaves for the filter, 1 for the pitch.
+<group> ampeg_release=2
+<region> key=60 cutoff=500 fileg_depth=2400 fileg_delay=0.1 fileg_attack=0.2 fileg_hold=0.1
+fileg_decay=0.2 fileg_sustain=50 fileg_release=0.2
+<region> key=61 pitcheg_depth=1200 pitcheg_delay=0.1 pitcheg_attack=0.2 pitcheg_hold=0.1
+pitcheg_decay=0.2 pitcheg_sustain=50 pitcheg_release=0.2
+<region> key=62 ampeg_vel2delay=0.1 ampeg_attack=0.3 ampeg_vel2attack=-0.1 ampeg_vel2hold=0.1
+ampeg_decay=0.1 ampeg_vel2decay=0.1 ampeg_sustain=100 ampeg_vel2sustain=-50
+ampeg_vel2release=-1.8
+
+// LFOs.
+<group>
+<region> key=70 pitchlfo_freq=5 pitchlfo_depth=100 pitchlfo_delay=0.1 pitchlfo_fade=0.2
+<region> key=71 amplfo_freq=5 amplfo_depth=6 amplfo_delay=0.1 amplfo_fade=0.2
+<region> key=72 cutoff=1000 fillfo_freq=5 fillfo_depth=1200 fillfo_delay=0.1 fillfo_fade=0.2

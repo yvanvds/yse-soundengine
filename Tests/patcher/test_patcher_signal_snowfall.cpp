@@ -5,6 +5,7 @@
 // trip.
 
 #include <doctest/doctest.h>
+#include <cstdint>
 #include <memory>
 #include <string>
 #include "patcher/patcher.hpp"
@@ -18,6 +19,7 @@
 #include "headers/constants.hpp"
 #include "support/alloc_probe.hpp"
 #include "support/audio_helpers.hpp"
+#include "support/generator_seed.hpp"
 #include "sinks.hpp"
 
 using TestHelpers::BufferSink;
@@ -59,11 +61,13 @@ namespace {
   // A rig driven by a 375 Hz phasor at 48 kHz.
   struct Rig {
     Sinks sinks;
+    const std::uint32_t seed = TestHelpers::nextGeneratorSeed();
     dSnowfall obj;
     snowfall reference;
     phasor objRamp, refRamp;
 
     explicit Rig(const std::string& args = "", unsigned int dims = 1) : reference(dims) {
+      reference.seed(seed);
       if (!args.empty()) obj.SetParams(args);
       sinks.Wire(obj);
     }
@@ -225,6 +229,7 @@ TEST_SUITE("patcher") {
     const auto check = [](const std::string& args, snowfall& reference) {
       CAPTURE(args);
       Sinks sinks;
+      reference.seed(TestHelpers::nextGeneratorSeed());
       dSnowfall obj;
       obj.SetParams(args);
       CHECK(obj.GetParams() == args);

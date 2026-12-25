@@ -13,6 +13,9 @@
 //   - release triggers: at the release / the key-up, rt_decay, own lifetime (#1469),
 //   - key switches: the default without a player, the note keeps its own (#1471),
 //   - controllers: crossfades, level, pan, gates, regions they start (#1472),
+//   - slurs: where a slurred note starts, its glide, no release sample (#1474),
+//   - filters, filter / pitch envelopes, LFOs, ampeg_vel2*: the values of
+//     sfz_filter.sfz measured on the sound (#1473),
 //   - hi-hat choke pair (fast + normal off_mode),
 //   - multi-layer end-of-life (longest layer governs SS_STOPPED),
 //   - clone() shares the immutable instrument (no PCM duplication),
@@ -27,7 +30,10 @@
 
 #include <algorithm>
 #include <cmath>
+#include <functional>
 #include <memory>
+#include <string>
+#include <utility>
 #include <vector>
 
 #include "synth/samplerVoice.hpp"
@@ -201,6 +207,115 @@ namespace {
       ++blocks;
     }
     return blocks;
+  }
+
+  // ─── for sfz_filter.sfz (issue #1473) ────────────────────────────────────
+
+  float seconds(int blocks) {
+    return static_cast<float>(blocks) * static_cast<float>(YSE::STANDARD_BUFFERSIZE) /
+           static_cast<float>(YSE::SAMPLERATE);
+  }
+
+  float decibels(float gain) {
+    return 20.0f * std::log10(std::max(gain, 1e-9f));
+  }
+
+  std::function<float(long)> sine(float hz) {
+    const double step =
+        2.0 * 3.14159265358979 * static_cast<double>(hz) / static_cast<double>(YSE::SAMPLERATE);
+    return [step](long i) { return static_cast<float>(std::sin(step * static_cast<double>(i))); };
+  }
+
+  // The regions of sfz_filter.sfz, all on one sample; its keys do not transpose.
+  std::shared_ptr<samplerInstrument> filterFixture(const std::function<float(long)>& gen) {
+    auto inst = std::make_shared<samplerInstrument>();
+    inst->model = DSP::loadSFZ(fixturesDir() + "/sfz_filter.sfz");
+    REQUIRE(inst->model.regions.size() == 19);
+    const int sample = addSample(*inst, 200000, gen);
+    for (DSP::sfzRegion& r : inst->model.regions)
+      r.sampleIndex = sample;
+    return inst;
+  }
+
+  SOUND_STATUS startKey(samplerVoice& v, int key, int blocks, float velocity = 1.0f) {
+    v.frequency(static_cast<float>(key));
+    v.velocity(velocity);
+    SOUND_STATUS intent = YSE::SS_WANTSTOPLAY;
+    v.process(intent);
+    REQUIRE(v.activeLayers() == 1);
+    for (int i = 0; i < blocks; ++i)
+      v.process(intent);
+    return intent;
+  }
+
+  // A note slurred to one at `from`: 10 blocks of it, past its crossfade. The
+  // voice counts in `keyboard` from now on, so it has to outlive its notes.
+  SOUND_STATUS startSlurred(samplerVoice& v, YSE::SYNTH::keyboardState& keyboard, int from = 60,
+                            float glide = 0.0f) {
+    const DSP::sfzControllerValues none{};
+    YSE::SYNTH::noteLink link;
+    link.legato = link.slurred = true;
+    link.from = from;
+    link.crossfade = 0.005f;
+    link.glide = glide;
+    REQUIRE(keyboard.noteOn(60, 1.0f, none.data(), link));
+    v.noteStarting(keyboard);
+    const SOUND_STATUS intent = startHeld(v, 9);
+    keyboard.noteOn(60, 1.0f, none.data(), {}); // the next one is not
+    v.noteStarting(keyboard);
+    return intent;
+  }
+
+  // The amplitude of a tone of `hz` in the next `blocks` blocks (Hann window).
+  float amplitudeOf(samplerVoice& v, SOUND_STATUS& intent, float hz, int blocks) {
+    const int block = static_cast<int>(YSE::STANDARD_BUFFERSIZE);
+    const double length = blocks * block;
+    const double step =
+        2.0 * 3.14159265358979 * static_cast<double>(hz) / static_cast<double>(YSE::SAMPLERATE);
+    double re = 0.0, im = 0.0, total = 0.0;
+    for (int b = 0; b < blocks; ++b) {
+      v.process(intent);
+      for (int i = 0; i < block; ++i) {
+        const double n = b * block + i;
+        const double w = 0.5 - 0.5 * std::cos(2.0 * 3.14159265358979 * n / length);
+        const double x = w * static_cast<double>(v.samples[0].getPtr()[i]);
+        re += x * std::cos(step * n);
+        im += x * std::sin(step * n);
+        total += w;
+      }
+    }
+    return static_cast<float>(2.0 * std::sqrt(re * re + im * im) / total);
+  }
+
+  // What a two-pole lowpass without resonance opcode (a gain of 1 at its cutoff)
+  // passes of `hz`.
+  float lowpassGain(float hz, float cutoff) {
+    auto warped = [](float f) {
+      return std::tan(3.14159265f * f / static_cast<float>(YSE::SAMPLERATE));
+    };
+    const float x = warped(hz) / warped(cutoff);
+    return 1.0f / std::sqrt((1.0f - x * x) * (1.0f - x * x) + x * x);
+  }
+
+  // The envelope of the fixture: 0.1 s of delay, 0.2 of attack, 0.1 of hold, 0.2
+  // of decay to a half; and the fall of its release, 0.2 s from any level.
+  float stages(float t) {
+    if (t < 0.1f) return 0.0f;
+    if (t < 0.3f) return (t - 0.1f) / 0.2f;
+    if (t < 0.4f) return 1.0f;
+    if (t < 0.6f) return 1.0f - 0.5f * (t - 0.4f) / 0.2f;
+    return 0.5f;
+  }
+  float fall(float t) {
+    return std::max(0.0f, 1.0f - t / 0.2f);
+  }
+
+  // The playback speed at the end of a block of a sample that plays its own
+  // frame number.
+  float slope(samplerVoice& v) {
+    const float* o = v.samples[0].getPtr();
+    const unsigned n = v.samples[0].getLength();
+    return (o[n - 1] - o[n - 9]) / 8.0f;
   }
 
 } // namespace
@@ -762,7 +877,15 @@ TEST_SUITE("dsp") {
     v.process(intent);
     REQUIRE(v.activeLayers() == 2);
     SUBCASE("another note fires the group") {
-      inst->bumpChoke(1);
+      DSP::sfzRegion other = baseRegion(0);
+      other.lokey = other.hikey = 100;
+      other.chokeGroup = 1;
+      inst->model.regions.push_back(other);
+      std::unique_ptr<dspVoice> another(v.clone());
+      another->frequency(100.0f);
+      another->velocity(1.0f);
+      SOUND_STATUS start = YSE::SS_WANTSTOPLAY;
+      another->process(start);
       for (int i = 0; i < 4; ++i)
         v.process(intent);
       CHECK(v.activeLayers() == 1);
@@ -801,6 +924,556 @@ TEST_SUITE("dsp") {
     CHECK(intent == YSE::SS_STOPPED);
   }
 
+  // ─── slurs (issue #1474) ─────────────────────────────────────────────────
+
+  TEST_CASE("samplerVoice: a slurred note skips the attack of its sample and its envelope") {
+    // A sample that plays its own frame number, so a level is a position.
+    auto inst = std::make_shared<samplerInstrument>();
+    const int ramp = addSample(*inst, 200000, [](long i) { return static_cast<float>(i); });
+    DSP::sfzRegion r = baseRegion(ramp);
+    r.offset = 100;
+    r.egDelay = 0.5f;
+    r.egAttack = 1.0f;
+    long start = 100 + std::lround(0.1f * static_cast<float>(YSE::SAMPLERATE));
+    float level = 1.0f;
+
+    SUBCASE("the offset counts from the region's own") {}
+    SUBCASE("a loop is entered at its start at the latest") {
+      r.loopMode = DSP::SFZ_LOOP_CONTINUOUS;
+      r.loopStart = 1000;
+      r.loopEnd = 150000;
+      start = 1000;
+    }
+    SUBCASE("a sample shorter than the offset keeps its attack") {
+      r.endFrame = 3000;
+      start = 100;
+    }
+    SUBCASE("the envelope goes to its sustain level") {
+      r.egSustain = level = 0.5f;
+      r.egDecay = 1.0f;
+    }
+    SUBCASE("a recorded transition plays from its start, envelope and all") {
+      r.heldNotes = DSP::SFZ_HELD_SOME;
+      r.egDelay = r.egAttack = 0.0f;
+      start = 100;
+    }
+    inst->model.regions.push_back(r);
+    inst->model.valid = true;
+    samplerVoice v;
+    v.setInstrument(inst);
+    auto keyboard = v.createKeyboardState();
+    const DSP::sfzControllerValues none{};
+    YSE::SYNTH::noteLink link;
+    link.legato = link.slurred = true;
+    link.from = 72;
+    link.offset = 0.1f;
+    link.crossfade = 0.005f;
+    REQUIRE(keyboard->noteOn(60, 1.0f, none.data(), link));
+    v.noteStarting(*keyboard);
+    startHeld(v, 9); // past the crossfade
+    const long played = 10L * YSE::STANDARD_BUFFERSIZE - 1;
+    CHECK(lastSample(v) == doctest::Approx(level * static_cast<float>(start + played)));
+
+    // The next note has none of it.
+    keyboard->noteOn(60, 1.0f, none.data(), {});
+    v.noteStarting(*keyboard);
+    startHeld(v, 9);
+    CHECK(lastSample(v) < 0.9f * level * static_cast<float>(start + played));
+  }
+
+  TEST_CASE("samplerVoice: a slurred note can glide from the pitch of the one before") {
+    auto inst = std::make_shared<samplerInstrument>();
+    const int ramp = addSample(*inst, 200000, [](long i) { return static_cast<float>(i); });
+    DSP::sfzRegion r = baseRegion(ramp);
+    inst->model.regions.push_back(r);
+    inst->model.valid = true;
+    samplerVoice v;
+    v.setInstrument(inst);
+    auto keyboard = v.createKeyboardState();
+    const DSP::sfzControllerValues none{};
+    YSE::SYNTH::noteLink link;
+    link.legato = link.slurred = true;
+    link.from = 72;
+    link.crossfade = 0.005f;
+    const int blocks = 40;
+    link.glide = static_cast<float>(blocks * static_cast<int>(YSE::STANDARD_BUFFERSIZE)) /
+                 static_cast<float>(YSE::SAMPLERATE);
+    REQUIRE(keyboard->noteOn(60, 1.0f, none.data(), link));
+    v.noteStarting(*keyboard);
+    // The playback speed at the end of a block, and the largest step in it.
+    auto speed = [&] {
+      const float* o = v.samples[0].getPtr();
+      const unsigned n = v.samples[0].getLength();
+      return (o[n - 1] - o[n - 33]) / 32.0f;
+    };
+    startHeld(v, blocks / 2 - 1);
+    CHECK(speed() == doctest::Approx(std::sqrt(2.0f)).epsilon(0.01)); // 6 of 12 semitones
+    SOUND_STATUS intent = YSE::SS_PLAYING;
+    float previous = speed();
+    for (int i = 0; i < blocks / 2; ++i) {
+      v.process(intent);
+      CHECK(speed() < previous + 0.001f);
+      previous = speed();
+    }
+    v.process(intent);
+    CHECK(speed() == doctest::Approx(1.0f).epsilon(0.002));
+  }
+
+  TEST_CASE("samplerVoice: a note that is slurred away fades out without release samples") {
+    for (int trigger : {DSP::SFZ_TRIGGER_RELEASE, DSP::SFZ_TRIGGER_RELEASE_KEY}) {
+      CAPTURE(trigger);
+      const auto inst = withRelease(trigger);
+      samplerVoice v;
+      v.setInstrument(inst);
+      const float fade = 20.0f * static_cast<float>(YSE::STANDARD_BUFFERSIZE) /
+                         static_cast<float>(YSE::SAMPLERATE);
+      startHeld(v, 3);
+      v.slurAway(fade);
+      SOUND_STATUS intent = YSE::SS_WANTSTOSTOP; // as the synth does
+      for (int i = 0; i < 10; ++i) {
+        v.process(intent);
+        CHECK(v.activeLayers() == 1); // the note, not its release sample
+      }
+      // Halfway: equal power, whatever the 5 ms release of the region.
+      CHECK(lastSample(v) == doctest::Approx(0.5f * std::sqrt(0.5f)).epsilon(0.01));
+      CHECK(blocksToStop(v, intent) <= 11);
+      CHECK(std::fabs(lastSample(v)) < 0.01f);
+
+      // Not for the next note on the voice.
+      startHeld(v, 1);
+      CHECK(lastSample(v) == doctest::Approx(0.5f));
+    }
+  }
+
+  // ─── filter, envelopes, LFOs (issue #1473) ───────────────────────────────
+
+  TEST_CASE("samplerVoice: the filter types have their response at the cutoff and beyond") {
+    // Of sfz_filter.sfz, at 1000 Hz: the gain in dB at 250, 1000 and 4000 Hz.
+    struct expected {
+      int key;
+      float below, at, above;
+    };
+    const float off = -40.0f; // or less
+    const std::vector<expected> table{
+        {36, -0.26f, -3.01f, -12.3f}, // lpf_1p, whatever its resonance
+        {37, 0.26f, 0.0f, -24.0f}, // lpf_2p
+        {38, -12.3f, -3.01f, -0.26f}, // hpf_1p
+        {39, -23.8f, 0.0f, 0.26f}, // hpf_2p
+        {40, -12.6f, -6.02f, -12.6f}, // bpf_1p
+        {41, -11.8f, 0.0f, -11.9f}, // bpf_2p
+        {42, -0.3f, off, -0.3f}, // brf_1p, the same as
+        {43, -0.3f, off, -0.3f}, // brf_2p
+        {44, 0.54f, 12.0f, -23.7f}, // no fil_type: lpf_2p, 12 dB of resonance
+        {45, 0.0f, 0.0f, 0.0f}, // an unknown type does not filter
+    };
+    for (const expected& e : table) {
+      CAPTURE(e.key);
+      const std::vector<std::pair<float, float>> points{
+          {250.0f, e.below}, {1000.0f, e.at}, {4000.0f, e.above}};
+      for (const auto& point : points) {
+        CAPTURE(point.first);
+        samplerVoice v;
+        v.setInstrument(filterFixture(sine(point.first)));
+        SOUND_STATUS intent = startKey(v, e.key, 20);
+        const float gain = decibels(amplitudeOf(v, intent, point.first, 32));
+        if (point.second <= off)
+          CHECK(gain < off);
+        else
+          CHECK(std::fabs(gain - point.second) < 0.4f);
+      }
+    }
+  }
+
+  TEST_CASE("samplerVoice: key, velocity and controller move the cutoff") {
+    // Each reaches 1000 Hz from 500, where the lowpass passes 1000 Hz at 0 dB.
+    const float hz = 1000.0f;
+    const float closed = decibels(lowpassGain(hz, 500.0f));
+    DSP::sfzControllerValues cc{};
+    samplerVoice v;
+    v.setInstrument(filterFixture(sine(hz)));
+    v.controllers(cc.data());
+    auto gain = [&](int key, float velocity) {
+      SOUND_STATUS intent = startKey(v, key, 20, velocity);
+      return decibels(amplitudeOf(v, intent, hz, 16));
+    };
+    CHECK(gain(50, 1.0f) == doctest::Approx(0.0f).scale(1.0).epsilon(0.1));
+    CHECK(gain(51, 1.0f) == doctest::Approx(0.0f).scale(1.0).epsilon(0.1));
+    CHECK(gain(51, 1.0f / 127.0f) == doctest::Approx(closed).epsilon(0.03));
+    CHECK(gain(52, 1.0f) == doctest::Approx(closed).epsilon(0.02));
+
+    // The controller is live, and there from the first sample of the next note.
+    SOUND_STATUS intent = startKey(v, 52, 20);
+    cc[1] = 1.0f;
+    for (int i = 0; i < 60; ++i)
+      v.process(intent);
+    CHECK(decibels(amplitudeOf(v, intent, hz, 16)) ==
+          doctest::Approx(0.0f).scale(1.0).epsilon(0.1));
+    CHECK(gain(52, 1.0f) == doctest::Approx(0.0f).scale(1.0).epsilon(0.1));
+  }
+
+  TEST_CASE("samplerVoice: fileg moves the cutoff through its stages") {
+    const float hz = 2000.0f;
+    samplerVoice v;
+    v.setInstrument(filterFixture(sine(hz)));
+    SOUND_STATUS intent = startKey(v, 60, 7);
+    int block = 8;
+    auto follow = [&](float held) {
+      const float middle = seconds(block + 2);
+      const float level = middle < held ? stages(middle) : stages(held) * fall(middle - held);
+      const float cutoff = 500.0f * std::pow(2.0f, 2.0f * level);
+      CAPTURE(middle);
+      CAPTURE(cutoff);
+      const float gain = decibels(amplitudeOf(v, intent, hz, 4));
+      CHECK(std::fabs(gain - decibels(lowpassGain(hz, cutoff))) < 0.6f);
+      block += 4;
+    };
+    while (seconds(block) < 0.9f)
+      follow(10.0f);
+    // At the release it goes back to the cutoff itself.
+    const float held = seconds(block);
+    intent = YSE::SS_WANTSTOSTOP;
+    // The amplitude falls too, in 2 s: undo that.
+    for (int i = 0; i < 30; ++i) {
+      const float middle = seconds(block + 2) - held;
+      const float amp = 1.0f - middle / 2.0f;
+      const float cutoff = 500.0f * std::pow(2.0f, 2.0f * 0.5f * fall(middle));
+      CAPTURE(middle);
+      const float gain = decibels(amplitudeOf(v, intent, hz, 4) / amp);
+      CHECK(std::fabs(gain - decibels(lowpassGain(hz, cutoff))) < 0.6f);
+      block += 4;
+    }
+  }
+
+  TEST_CASE("samplerVoice: pitcheg moves the pitch through its stages") {
+    samplerVoice v;
+    v.setInstrument(filterFixture([](long i) { return static_cast<float>(i); }));
+    SOUND_STATUS intent = startKey(v, 61, 0);
+    int block = 1;
+    while (seconds(block) < 0.9f) {
+      v.process(intent);
+      ++block;
+      CAPTURE(seconds(block));
+      CHECK(slope(v) == doctest::Approx(std::pow(2.0f, stages(seconds(block)))).epsilon(0.004));
+    }
+    // Released: read after 0.1 s, halfway, and after 0.3 s. The level falls in 2 s.
+    const float held = seconds(block);
+    intent = YSE::SS_WANTSTOSTOP;
+    double from = lastSample(v);
+    for (float at : {0.1f, 0.3f}) {
+      float before = 0.0f;
+      while (seconds(block) - held < at) {
+        before = static_cast<float>(from);
+        v.process(intent);
+        ++block;
+        from = lastSample(v) / (1.0 - (seconds(block) - held) / 2.0);
+      }
+      const float speed =
+          (static_cast<float>(from) - before) / static_cast<float>(YSE::STANDARD_BUFFERSIZE);
+      CHECK(speed == doctest::Approx(std::pow(2.0f, 0.5f * fall(at))).epsilon(0.02));
+    }
+  }
+
+  TEST_CASE("samplerVoice: the velocity moves the stages of ampeg") {
+    samplerVoice v;
+    v.setInstrument(filterFixture([](long) { return 1.0f; }));
+    SOUND_STATUS intent = startKey(v, 62, 0);
+    int block = 1;
+    while (seconds(block) < 0.9f) {
+      v.process(intent);
+      ++block;
+      CAPTURE(seconds(block));
+      CHECK(std::fabs(lastSample(v) - stages(seconds(block))) < 0.01f);
+    }
+    intent = YSE::SS_WANTSTOSTOP;
+    CHECK(seconds(blocksToStop(v, intent)) == doctest::Approx(0.2f).epsilon(0.03));
+
+    // Softly, what the file gives without velocity: 0.3 s of attack at once, no
+    // decay, 2 s of release.
+    intent = startKey(v, 62, 0, 1.0f / 127.0f);
+    block = 1;
+    while (seconds(block) < 0.15f) {
+      v.process(intent);
+      ++block;
+    }
+    CHECK(lastSample(v) == doctest::Approx(0.5f).epsilon(0.03));
+  }
+
+  TEST_CASE("samplerVoice: the LFOs wait, fade in and swing by their depth") {
+    // 5 Hz, after 0.1 s, over 0.2 s.
+    auto swing = [](float t) {
+      const float on = std::max(0.0f, t - 0.1f);
+      return std::min(1.0f, on / 0.2f) * std::sin(2.0f * 3.14159265f * 5.0f * on);
+    };
+    samplerVoice v;
+    int block = 1;
+
+    SUBCASE("pitchlfo, 100 cents") {
+      v.setInstrument(filterFixture([](long i) { return static_cast<float>(i); }));
+      SOUND_STATUS intent = startKey(v, 70, 0);
+      while (seconds(block) < 0.8f) {
+        v.process(intent);
+        ++block;
+        const float expected = std::pow(2.0f, 100.0f * swing(seconds(block)) / 1200.0f);
+        CAPTURE(seconds(block));
+        CHECK(std::fabs(slope(v) - expected) < 0.003f);
+      }
+    }
+    SUBCASE("amplfo, 6 dB") {
+      v.setInstrument(filterFixture([](long) { return 0.5f; }));
+      SOUND_STATUS intent = startKey(v, 71, 0);
+      while (seconds(block) < 0.8f) {
+        v.process(intent);
+        ++block;
+        const float expected = 0.5f * std::pow(10.0f, 6.0f * swing(seconds(block)) / 20.0f);
+        CAPTURE(seconds(block));
+        CHECK(lastSample(v) == doctest::Approx(expected).epsilon(0.005));
+      }
+    }
+    SUBCASE("fillfo, an octave") {
+      const float hz = 2000.0f;
+      v.setInstrument(filterFixture(sine(hz)));
+      SOUND_STATUS intent = startKey(v, 72, 7);
+      block = 8;
+      while (seconds(block) < 0.8f) {
+        const float cutoff = 1000.0f * std::pow(2.0f, swing(seconds(block + 2)));
+        const float gain = decibels(amplitudeOf(v, intent, hz, 4));
+        CAPTURE(seconds(block));
+        CHECK(std::fabs(gain - decibels(lowpassGain(hz, cutoff))) < 0.8f);
+        block += 4;
+      }
+    }
+  }
+
+  TEST_CASE("samplerVoice: a slurred note starts past the attack of all its envelopes") {
+    auto inst = std::make_shared<samplerInstrument>();
+    const int ramp = addSample(*inst, 200000, [](long i) { return static_cast<float>(i); });
+    DSP::sfzRegion r = baseRegion(ramp);
+    r.pitchEg.depth = 1200.0f;
+    r.pitchEg.attack = 1.0f;
+    r.pitchEg.sustain = 0.0f;
+    float speed = 1.0f; // in tune: a sustain of 0 for the pitch is its own note
+
+    SUBCASE("a scoop to the note is left out") {}
+    SUBCASE("also when the amplitude envelope starts at its decay") {
+      r.egSustain = 0.0f;
+      r.egDecay = 1000.0f;
+    }
+    SUBCASE("a held offset is there at once") {
+      r.pitchEg.sustain = 1.0f;
+      speed = 2.0f;
+    }
+    SUBCASE("a recorded transition keeps its envelopes") {
+      r.heldNotes = DSP::SFZ_HELD_SOME;
+      r.pitchEg.attack = 0.0f;
+      r.pitchEg.decay = 1000.0f;
+      speed = 2.0f;
+    }
+    inst->model.regions.push_back(r);
+    inst->model.valid = true;
+    samplerVoice v;
+    v.setInstrument(inst);
+    auto keyboard = v.createKeyboardState();
+    startSlurred(v, *keyboard);
+    CHECK(slope(v) == doctest::Approx(speed).epsilon(0.002));
+  }
+
+  TEST_CASE("samplerVoice: the filter of a slurred note is where its amplitude is") {
+    // 500 Hz, two octaves up at the top of the envelope, one when it sustains.
+    const float hz = 2000.0f;
+    DSP::sfzRegion r = baseRegion(0);
+    r.cutoff = 500.0f;
+    r.filterEg.depth = 2400.0f;
+    r.filterEg.delay = r.filterEg.attack = 1.0f;
+    r.filterEg.decay = 1000.0f;
+    r.filterEg.sustain = 0.5f;
+    float cutoff = 1000.0f;
+    SUBCASE("at the sustain level") {}
+    SUBCASE("at the top of the decay, when the sound decays to nothing") {
+      r.egSustain = 0.0f;
+      r.egDecay = 1000.0f;
+      cutoff = 2000.0f;
+    }
+    auto inst = std::make_shared<samplerInstrument>();
+    addSample(*inst, 200000, sine(hz));
+    inst->model.regions.push_back(r);
+    inst->model.valid = true;
+    samplerVoice v;
+    v.setInstrument(inst);
+    auto keyboard = v.createKeyboardState();
+    SOUND_STATUS intent = startSlurred(v, *keyboard);
+    const float gain = decibels(amplitudeOf(v, intent, hz, 8));
+    CHECK(std::fabs(gain - decibels(lowpassGain(hz, cutoff))) < 0.3f);
+
+    // The next note has its attack again.
+    intent = startHeld(v, 9);
+    CHECK(decibels(amplitudeOf(v, intent, hz, 8)) ==
+          doctest::Approx(decibels(lowpassGain(hz, 500.0f))).epsilon(0.03));
+  }
+
+  TEST_CASE("samplerVoice: an LFO starts with a slurred note, delay and all") {
+    auto inst = std::make_shared<samplerInstrument>();
+    DSP::sfzRegion r = baseRegion(addConst(*inst, 0.5f, 200000));
+    r.ampLfo.depth = 6.0f;
+    r.ampLfo.freq = 1.0f;
+    r.ampLfo.delay = seconds(20);
+    inst->model.regions.push_back(r);
+    inst->model.valid = true;
+    samplerVoice v;
+    v.setInstrument(inst);
+    auto keyboard = v.createKeyboardState();
+    SOUND_STATUS intent = startSlurred(v, *keyboard); // 10 blocks
+    CHECK(lastSample(v) == doctest::Approx(0.5f));
+    for (int i = 0; i < 9; ++i)
+      v.process(intent);
+    CHECK(lastSample(v) == doctest::Approx(0.5f)); // still waiting
+    for (int i = 0; i < 20; ++i)
+      v.process(intent);
+    CHECK(lastSample(v) > 0.55f);
+  }
+
+  TEST_CASE("samplerVoice: a slurred glide and a pitch LFO add up") {
+    auto inst = std::make_shared<samplerInstrument>();
+    const int ramp = addSample(*inst, 200000, [](long i) { return static_cast<float>(i); });
+    DSP::sfzRegion r = baseRegion(ramp);
+    r.pitchEg.depth = 1200.0f; // an octave up throughout
+    inst->model.regions.push_back(r);
+    inst->model.valid = true;
+    samplerVoice v;
+    v.setInstrument(inst);
+    auto keyboard = v.createKeyboardState();
+    startSlurred(v, *keyboard, 72, seconds(20)); // 10 of 20 blocks: 6 of 12 semitones left
+    CHECK(slope(v) == doctest::Approx(2.0f * std::sqrt(2.0f)).epsilon(0.01));
+  }
+
+  TEST_CASE("samplerVoice: a region that is barely modulated sounds like one that is not") {
+    // The two render paths against each other: loop, bend, pan and controllers.
+    const std::string sfz = "<global> amp_veltrack=0 pan=-30 volume_oncc7=-12 tune_oncc2=300 "
+                            "ampeg_attack=0.02 ampeg_decay=0.05 ampeg_sustain=60 "
+                            "ampeg_release=0.05 loop_mode=loop_sustain loop_start=100 loop_end=900";
+    auto make = [&](const char* more) {
+      auto inst = std::make_shared<samplerInstrument>();
+      inst->model = DSP::parseSFZ(sfz + "\n<region> sample=*silence " + more, "");
+      REQUIRE(inst->model.regions.size() == 1);
+      inst->model.regions[0].sampleIndex = addSine(*inst, 441.0f, 3000);
+      residentSample& rs = inst->samples[0];
+      rs.channels.push_back(rs.channels[0]);
+      for (long i = 0; i < rs.frames; ++i)
+        rs.channels[1].getPtr()[i] *= 0.5f;
+      return inst;
+    };
+    DSP::sfzControllerValues cc{};
+    samplerVoice plain(2), shaped(2);
+    plain.setInstrument(make(""));
+    shaped.setInstrument(make("amplfo_depth=0.00001 amplfo_freq=1"));
+    SOUND_STATUS a = YSE::SS_WANTSTOPLAY, b = YSE::SS_WANTSTOPLAY;
+    float most = 0.0f, apart = 0.0f;
+    for (samplerVoice* v : {&plain, &shaped}) {
+      v->controllers(cc.data());
+      v->frequency(64.0f);
+      v->velocity(1.0f);
+      v->pitchWheel(0.5f);
+    }
+    int blocks = 0;
+    for (; a != YSE::SS_STOPPED && blocks < 400; ++blocks) {
+      if (blocks == 30) cc[7] = cc[2] = 1.0f;
+      if (blocks == 60) a = b = YSE::SS_WANTSTOSTOP;
+      plain.process(a);
+      shaped.process(b);
+      REQUIRE(a == b);
+      for (int c = 0; c < 2; ++c) {
+        for (UInt i = 0; i < YSE::STANDARD_BUFFERSIZE; ++i) {
+          most = std::max(most, std::fabs(plain.samples[c].getPtr()[i]));
+          apart = std::max(apart,
+                           std::fabs(plain.samples[c].getPtr()[i] - shaped.samples[c].getPtr()[i]));
+        }
+      }
+    }
+    CHECK(blocks < 400);
+    CHECK(most > 0.1f);
+    CHECK(apart < 1e-4f);
+  }
+
+  TEST_CASE("samplerVoice: a release sample has its own filter, a clone its own state") {
+    // The note passes; the release region holds back 1000 Hz.
+    auto inst = std::make_shared<samplerInstrument>();
+    inst->model =
+        DSP::parseSFZ("<global> sample=*silence amp_veltrack=0 pitch_keytrack=0\n"
+                      "<region> loop_mode=one_shot end=1000 volume=-144\n"
+                      "<region> trigger=release cutoff=125 fil_veltrack=1200 fileg_depth=1200\n",
+                      "");
+    REQUIRE(inst->model.regions.size() == 2);
+    for (DSP::sfzRegion& r : inst->model.regions)
+      r.sampleIndex = addSample(*inst, 200000, sine(1000.0f));
+    samplerVoice proto;
+    proto.setInstrument(inst);
+    std::unique_ptr<dspVoice> copy(proto.clone());
+    auto& v = static_cast<samplerVoice&>(*copy);
+    startHeld(v, 1);
+    SOUND_STATUS intent = YSE::SS_WANTSTOSTOP;
+    for (int i = 0; i < 20; ++i)
+      v.process(intent);
+    CHECK(decibels(amplitudeOf(v, intent, 1000.0f, 16)) == // 125 Hz, up 2 octaves
+          doctest::Approx(decibels(lowpassGain(1000.0f, 500.0f))).epsilon(0.02));
+  }
+
+  TEST_CASE("samplerVoice: extreme filter settings stay finite, at any rate") {
+    for (UInt rate : {8000U, 44100U, 192000U}) {
+      TestHelpers::ScopedSampleRate live(rate);
+      for (int type = DSP::SFZ_FILTER_LPF_1P; type <= DSP::SFZ_FILTER_BRF_2P; ++type) {
+        for (float cutoff : {0.0f, 20000.0f}) {
+          for (float resonance : {-60.0f, 60.0f}) {
+            CAPTURE(rate);
+            CAPTURE(type);
+            CAPTURE(cutoff);
+            CAPTURE(resonance);
+            auto inst = std::make_shared<samplerInstrument>();
+            DSP::sfzRegion r = baseRegion(addSine(*inst, 200.0f, 100000));
+            r.cutoff = cutoff;
+            r.resonance = resonance;
+            r.filterType = type;
+            r.filterLfo.depth = 12000.0f;
+            r.filterLfo.freq = 40.0f;
+            inst->model.regions.push_back(r);
+            inst->model.valid = true;
+            samplerVoice v;
+            v.setInstrument(inst);
+            SOUND_STATUS intent = startHeld(v, 0);
+            float most = 0.0f;
+            for (int b = 0; b < 200; ++b) {
+              v.process(intent);
+              for (UInt i = 0; i < YSE::STANDARD_BUFFERSIZE; ++i) {
+                const float x = std::fabs(v.samples[0].getPtr()[i]);
+                most = std::isfinite(x) ? std::max(most, x) : 1e30f;
+              }
+            }
+            CHECK(most < 1e5f); // 60 dB is a gain of 1000
+          }
+        }
+      }
+    }
+  }
+
+  TEST_CASE("samplerVoice: filters, envelopes and LFOs do not allocate on the audio thread") {
+    DSP::sfzControllerValues cc{};
+    samplerVoice proto(2);
+    proto.setInstrument(filterFixture(sine(440.0f)));
+    std::unique_ptr<dspVoice> copy(proto.clone());
+    auto& v = static_cast<samplerVoice&>(*copy);
+    v.controllers(cc.data());
+    {
+      TestHelpers::ProbeScope probe;
+      for (const DSP::sfzRegion& r : v.instrument()->model.regions) {
+        SOUND_STATUS intent = startKey(v, r.lokey, 2);
+        cc[1] = 1.0f - cc[1];
+        v.process(intent);
+        intent = YSE::SS_WANTSTOSTOP;
+        v.process(intent);
+        v.process(intent);
+      }
+      CHECK(TestHelpers::g_alloc_count.load() == 0);
+    }
+  }
+
   // ─── hi-hat choke pair (fast + normal) ───────────────────────────────────
 
   TEST_CASE("samplerVoice: a note keeps the key switch of its note-on, its release sample too") {
@@ -827,15 +1500,15 @@ TEST_SUITE("dsp") {
     const DSP::sfzControllerValues none{};
     auto keyboard = v.createKeyboardState();
     REQUIRE(keyboard != nullptr);
-    CHECK_FALSE(keyboard->noteOn(25, 1.0f, none.data())); // a switch only
-    CHECK(keyboard->noteOn(60, 1.0f, none.data()));
+    CHECK_FALSE(keyboard->noteOn(25, 1.0f, none.data(), {})); // a switch only
+    CHECK(keyboard->noteOn(60, 1.0f, none.data(), {}));
     v.noteStarting(*keyboard);
-    keyboard->noteOn(24, 1.0f, none.data()); // back, before the note has rendered a block
+    keyboard->noteOn(24, 1.0f, none.data(), {}); // back, before the note has rendered a block
     startHeld(v, 1);
     CHECK(lastSample(v) == doctest::Approx(0.25f));
     CHECK(v.layerRegion(0) == 2);
 
-    keyboard->noteOn(62, 1.0f, none.data());
+    keyboard->noteOn(62, 1.0f, none.data(), {});
     v.noteStarting(*keyboard); // for the next note: this one goes on unchanged
     SOUND_STATUS intent = YSE::SS_WANTSTOSTOP;
     for (int i = 0; i < 6; ++i)
@@ -983,7 +1656,7 @@ TEST_SUITE("dsp") {
     v.controllers(cc.data());
     auto keyboard = v.createKeyboardState();
     REQUIRE(keyboard != nullptr);
-    CHECK(keyboard->noteOn(60, 1.0f, cc.data()));
+    CHECK(keyboard->noteOn(60, 1.0f, cc.data(), {}));
     v.noteStarting(*keyboard);
     cc[64] = 1.0f; // after the note-on, before its first block
     SOUND_STATUS intent = startHeld(v, 2);
@@ -1032,7 +1705,7 @@ TEST_SUITE("dsp") {
     CHECK(2 + blocksToStop(v, intent) == (1000 + block - 1) / block);
 
     // The next key is an ordinary note again.
-    keyboard->noteOn(60, 1.0f, cc.data());
+    keyboard->noteOn(60, 1.0f, cc.data(), {});
     v.noteStarting(*keyboard);
     startHeld(v, 0);
     CHECK(v.activeLayers() == 0);
@@ -1051,7 +1724,7 @@ TEST_SUITE("dsp") {
     {
       TestHelpers::ProbeScope probe;
       for (int i = 0; i < 4; ++i) {
-        keyboard->noteOn(60 + i, 1.0f, cc.data());
+        keyboard->noteOn(60 + i, 1.0f, cc.data(), {});
         v.noteStarting(*keyboard);
         SOUND_STATUS intent = startHeld(v, 1);
         for (int n : {1, 2, 7, 10, 11, 64}) {
@@ -1141,9 +1814,10 @@ TEST_SUITE("dsp") {
       inst->model.regions.push_back(r);
       inst->model.valid = true;
 
-      samplerVoice first, second;
+      samplerVoice first;
       first.setInstrument(inst);
-      second.setInstrument(inst);
+      std::unique_ptr<dspVoice> clone(first.clone()); // shares its choke groups
+      auto& second = static_cast<samplerVoice&>(*clone);
       SOUND_STATUS iFirst = startHeld(first, 10);
       CHECK(iFirst == YSE::SS_PLAYING);
       CHECK(first.activeLayers() == 2);
@@ -1157,6 +1831,52 @@ TEST_SUITE("dsp") {
       CHECK(iSecond == YSE::SS_PLAYING);
       CHECK(lastSample(second) == doctest::Approx(0.5f));
     }
+  }
+
+  TEST_CASE("samplerVoice: a note counts with the player that starts it (#1489)") {
+    // A round-robin pair on key 60, and a pedal noise pair on controller 64.
+    auto inst = std::make_shared<samplerInstrument>();
+    const int s = addConst(*inst, 0.5f, 200000);
+    for (int i = 0; i < 4; ++i) {
+      DSP::sfzRegion r = baseRegion(s);
+      r.seqLength = 2;
+      r.seqPosition = i % 2 + 1;
+      if (i > 1) {
+        r.lokey = r.hikey = -1;
+        r.ccTriggers.push_back({64, 64, 127});
+      }
+      inst->model.regions.push_back(r);
+    }
+    inst->model.valid = true;
+    samplerVoice v;
+    v.setInstrument(inst);
+    auto one = v.createKeyboardState();
+    auto two = v.createKeyboardState();
+    DSP::sfzControllerValues controllers{};
+
+    auto key = [&](YSE::SYNTH::keyboardState& player) {
+      REQUIRE(player.noteOn(60, 1.0f, controllers.data(), {}));
+      v.noteStarting(player);
+      startHeld(v, 1);
+      return v.layerRegion(0);
+    };
+    auto pedal = [&](YSE::SYNTH::keyboardState& player) {
+      controllers[64] = 1.0f;
+      REQUIRE(player.controller(64, 1.0f, 0.0f, controllers.data()));
+      v.noteStarting(player);
+      startHeld(v, 1);
+      controllers[64] = 0.0f;
+      return v.layerRegion(0);
+    };
+    startHeld(v, 1); // no player: counted apart from both
+    CHECK(v.layerRegion(0) == 0);
+    CHECK(key(*one) == 0);
+    CHECK(key(*two) == 0);
+    CHECK(key(*one) == 1);
+    CHECK(key(*two) == 1);
+    CHECK(pedal(*one) == 2);
+    CHECK(pedal(*two) == 2);
+    CHECK(pedal(*one) == 3);
   }
 
   // ─── sample-rate change survival (issue #637) ────────────────────────────

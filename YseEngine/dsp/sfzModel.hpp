@@ -74,6 +74,15 @@ namespace YSE {
       SFZ_TRIGGER_COUNT, ///< How many triggers there are.
     };
 
+    /// What the other held notes must be for a region to start at a note-on
+    /// (``trigger=first`` / ``trigger=legato``, which are attack regions with
+    /// this condition).
+    enum sfzHeldNotes {
+      SFZ_HELD_ANY, ///< No condition (``trigger=attack``).
+      SFZ_HELD_NONE, ///< No other note is held (``trigger=first``).
+      SFZ_HELD_SOME, ///< Another note is held (``trigger=legato``).
+    };
+
     /// How a region is silenced when its off_by group chokes it (the SFZ
     /// ``off_mode`` opcode).
     enum sfzOffMode {
@@ -86,6 +95,18 @@ namespace YSE {
     enum sfzCurve {
       SFZ_CURVE_GAIN, ///< Linear-amplitude crossfade curve.
       SFZ_CURVE_POWER, ///< Equal-power crossfade curve (SFZ default).
+    };
+
+    /// The filter of a region (the SFZ ``fil_type`` opcode).
+    enum sfzFilterType {
+      SFZ_FILTER_OFF, ///< None: a type that is not supported.
+      SFZ_FILTER_LPF_1P, ///< Low pass, 6 dB per octave, no resonance.
+      SFZ_FILTER_LPF_2P, ///< Low pass, 12 dB per octave.
+      SFZ_FILTER_HPF_1P, ///< High pass, 6 dB per octave, no resonance.
+      SFZ_FILTER_HPF_2P, ///< High pass, 12 dB per octave.
+      SFZ_FILTER_BPF_1P, ///< Band pass, 6 dB per octave either side, no resonance.
+      SFZ_FILTER_BPF_2P, ///< Band pass, narrower with more resonance.
+      SFZ_FILTER_BRF_2P, ///< Band reject; ``brf_1p`` is the same.
     };
 
     /// One de-duplicated sample referenced by the instrument. Regions that
@@ -119,6 +140,44 @@ namespace YSE {
       float depth = 0.0f;
     };
 
+    /// What the note's velocity adds to an envelope: this much at the top
+    /// (``ampeg_vel2attack`` and family).
+    struct sfzEnvelopeVelocity {
+      float delay = 0.0f, attack = 0.0f, hold = 0.0f, decay = 0.0f; ///< Seconds.
+      float sustain = 0.0f; ///< -1..1, added to the level.
+      float release = 0.0f; ///< Seconds.
+    };
+
+    /// An envelope that moves the filter or the pitch (``fileg_*``,
+    /// ``pitcheg_*``).
+    struct sfzEnvelope {
+      float delay = 0.0f, attack = 0.0f, hold = 0.0f, decay = 0.0f; ///< Seconds.
+      float sustain = 1.0f; ///< 0..1.
+      float release = 0.0f; ///< Seconds.
+      float depth = 0.0f; ///< Cents at the top of the envelope.
+      float depthVelocity = 0.0f; ///< Cents that the velocity adds to the depth.
+      sfzEnvelopeVelocity velocity;
+
+      /// The depth for a velocity in [0, 1].
+      float depthAt(float v) const {
+        return depth + v * depthVelocity;
+      }
+    };
+
+    /// A sine that moves the level, the filter or the pitch (``amplfo_*``,
+    /// ``fillfo_*``, ``pitchlfo_*``).
+    struct sfzLfo {
+      float delay = 0.0f; ///< Seconds before it starts.
+      float fade = 0.0f; ///< Seconds from there to its full depth.
+      float freq = 0.0f; ///< Hz.
+      float depth = 0.0f; ///< Either way; dB for the level, else cents.
+
+      /// Whether it moves anything.
+      bool active() const {
+        return depth != 0.0f && freq > 0.0f;
+      }
+    };
+
     /// Fully flattened, immutable region. All hierarchy (global/master/group)
     /// has been merged at parse time; the voice never walks a chain. Fields
     /// are the RT-ready shape from spec §13 — integer and float compares on the
@@ -131,6 +190,7 @@ namespace YSE {
       int seqPosition = 1, seqLength = 1; ///< Round-robin (1/1 = always).
       float lorand = 0.0f, hirand = 1.0f; ///< Random range [lorand, hirand) (0/1 = always).
       int trigger = SFZ_TRIGGER_ATTACK; ///< What starts the region.
+      int heldNotes = SFZ_HELD_ANY; ///< Its sfzHeldNotes condition; attack regions only.
 
       // --- key switches (SFZ_NO_KEY = no condition) ---
       int swLast = SFZ_NO_KEY; ///< Sounds while this is the switch pressed last.
@@ -184,6 +244,31 @@ namespace YSE {
       // --- amp EG (seconds; sustain 0..1) ---
       float egDelay = 0.0f, egAttack = 0.0f, egHold = 0.0f, egDecay = 0.0f;
       float egSustain = 1.0f, egRelease = 0.0f;
+      sfzEnvelopeVelocity egVelocity; ///< ampeg_vel2*
+
+      // --- filter ---
+      float cutoff = -1.0f; ///< Hz; negative = the region has no filter.
+      float resonance = 0.0f; ///< dB at the cutoff.
+      int filterType = SFZ_FILTER_LPF_2P;
+      float filterKeytrack = 0.0f; ///< Cents per key.
+      int filterKeycenter = 60; ///< The key that plays at `cutoff`.
+      float filterVeltrack = 0.0f; ///< Cents at the top velocity.
+      std::vector<sfzControllerDepth> cutoffCC; ///< Cents, added to the cutoff.
+
+      // --- modulation (depth 0 = unused) ---
+      sfzEnvelope filterEg, pitchEg;
+      sfzLfo ampLfo, filterLfo, pitchLfo;
+
+      /// Whether the region plays through a filter.
+      bool filtered() const {
+        return cutoff >= 0.0f && filterType != SFZ_FILTER_OFF;
+      }
+      /// Whether anything but the amplitude envelope and the controllers
+      /// shapes it: a filter, an LFO or a pitch envelope.
+      bool shaped() const {
+        return filtered() || ampLfo.active() || pitchLfo.active() || pitchEg.depth != 0.0f ||
+               pitchEg.depthVelocity != 0.0f;
+      }
     };
 
     /// The keyboard as the sw_* opcodes see it. Mutable, so it is not part of
@@ -193,6 +278,7 @@ namespace YSE {
       std::array<int, SFZ_MAX_SWITCH_RANGES> last; ///< Per range, the switch pressed last.
       int previous = SFZ_NO_KEY; ///< The note-on before this one.
       std::array<std::uint64_t, 2> down{}; ///< One bit per key that is down.
+      bool legato = false; ///< Whether another note was held at the note-on (pressKey()).
 
       sfzKeyState() {
         last.fill(SFZ_NO_KEY);
@@ -269,6 +355,10 @@ namespace YSE {
     /// region all hold for `keys`. Pure integer compares.
     bool switchMatches(const sfzRegion& r, const sfzKeyState& keys);
 
+    /// Whether the trigger=first / trigger=legato condition of a region holds
+    /// for the note-on that `keys` is of.
+    bool heldNotesMatch(const sfzRegion& r, const sfzKeyState& keys);
+
     /// Whether a controller value in [0, 1] lies in `range`. Values between two
     /// steps of 0..127 belong to the lower one, so ranges that meet (63 and 64)
     /// leave no gap.
@@ -285,8 +375,10 @@ namespace YSE {
     /// Key `note` (0..127) goes down. Updates `keys` and returns the keyboard
     /// the regions of this note must be tested with: the key counts as down and
     /// as the last switch already, `previous` is still the note before it.
-    /// Allocation-free, O(regions).
-    sfzKeyState pressKey(const sfzInstrument& inst, sfzKeyState& keys, int note);
+    /// `legato` says whether another note is held; the player knows, since a
+    /// pedal can hold one too. Allocation-free, O(regions).
+    sfzKeyState pressKey(const sfzInstrument& inst, sfzKeyState& keys, int note,
+                         bool legato = false);
 
     /// Key `note` (0..127) goes up.
     void releaseKey(sfzKeyState& keys, int note);
@@ -306,14 +398,14 @@ namespace YSE {
     /// random number `random` in [0, 1). The caller draws `random` once per note-on, so all regions
     /// of the note test the same number: a region sounds only when lorand <= random < hirand, and
     /// hirand = 1 also covers 1. `keys` is the keyboard at the note-on (pressKey()): a region whose
-    /// key switches do not match it does not count, nor does one whose controller conditions do not
-    /// hold for `controllers` (see controllersMatch()). Regions with another trigger do not count
-    /// either, so release regions never push out an attack layer. Writes up to
-    /// YSE_MAX_REGION_LAYERS region indices into `outIndices` (ascending file order) and returns
-    /// the count (0..YSE_MAX_REGION_LAYERS). If more than the bound match, the set is truncated by
-    /// the deterministic priority rule (spec §5): narrowest velocity range, then narrowest key
-    /// range, then last-in-file. Allocation-free and O(regions) — safe on the audio thread over the
-    /// immutable table.
+    /// key switches or trigger=first / legato do not match it does not count, nor does one whose
+    /// controller conditions do not hold for `controllers` (see controllersMatch()). Regions with
+    /// another trigger do not count either, so release regions never push out an attack layer.
+    /// Writes up to YSE_MAX_REGION_LAYERS region indices into `outIndices` (ascending file order)
+    /// and returns the count (0..YSE_MAX_REGION_LAYERS). If more than the bound match, the set is
+    /// truncated by the deterministic priority rule (spec §5): narrowest velocity range, then
+    /// narrowest key range, then last-in-file. Allocation-free and O(regions) — safe on the audio
+    /// thread over the immutable table.
     int resolveLayers(const sfzInstrument& inst, int note, int velocity, int hit, float random,
                       const sfzKeyState& keys, const float* controllers, int trigger,
                       int outIndices[YSE_MAX_REGION_LAYERS]);

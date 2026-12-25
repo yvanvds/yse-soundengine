@@ -343,7 +343,7 @@ TEST_SUITE("dsp") {
 
     // Chances at 50%: about half of the triggers each.
     stutter h(100);
-    h.size(1).repeatChance(50.f).dropoutChance(50.f);
+    h.size(1).repeatChance(50.f).dropoutChance(50.f).seed(1150);
     int repeats = 0;
     int drops = 0;
     for (int n = 0; n < 1000; ++n) {

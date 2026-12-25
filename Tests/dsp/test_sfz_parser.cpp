@@ -43,9 +43,10 @@ namespace {
     return std::vector<int>(out, out + n);
   }
 
-  // Press key `note` and resolve the note's layers.
-  std::vector<int> press(const sfzInstrument& inst, sfzKeyState& keys, int note) {
-    const sfzKeyState seen = pressKey(inst, keys, note);
+  // Press key `note`, with another note held or not, and resolve the note's layers.
+  std::vector<int> press(const sfzInstrument& inst, sfzKeyState& keys, int note,
+                         bool legato = false) {
+    const sfzKeyState seen = pressKey(inst, keys, note, legato);
     int out[YSE_MAX_REGION_LAYERS];
     int n = resolveLayers(inst, note, 100, 0, 0.0f, seen, nullptr, SFZ_TRIGGER_ATTACK, out);
     return std::vector<int>(out, out + n);
@@ -124,6 +125,55 @@ TEST_SUITE("dsp") {
     CHECK(inst.regions[1].pitchKeycenter == 48); // still inherited
     CHECK(inst.regions[1].egRelease == doctest::Approx(0.5f));
     CHECK(inst.regions[1].loopMode == SFZ_ONE_SHOT);
+  }
+
+  TEST_CASE("sfz: key replaces the inherited lokey, hikey and pitch_keycenter") {
+    auto first = [](const std::string& text) {
+      const sfzInstrument inst = parseSFZ(text, "");
+      REQUIRE(inst.regions.size() == 1);
+      return inst.regions[0];
+    };
+    auto checkKeys = [](const sfzRegion& r, int lokey, int hikey, int keycenter) {
+      CHECK(r.lokey == lokey);
+      CHECK(r.hikey == hikey);
+      CHECK(r.pitchKeycenter == keycenter);
+    };
+
+    // From every outer header.
+    checkKeys(first("<global> lokey=48\n<region> sample=*silence key=62\n"), 62, 62, 62);
+    checkKeys(first("<global> lokey=48 <master> pitch_keycenter=50 <group> hikey=70\n"
+                    "<region> sample=*silence key=62\n"),
+              62, 62, 62);
+    // A key that is itself inherited does the same to the headers outside it.
+    checkKeys(first("<global> lokey=48 pitch_keycenter=50 <group> key=62\n"
+                    "<region> sample=*silence\n"),
+              62, 62, 62);
+
+    // In the same header, or further in, the three refine key.
+    checkKeys(first("<region> sample=*silence lokey=60 hikey=65 key=62 pitch_keycenter=61\n"), 60,
+              65, 61);
+    checkKeys(first("<global> key=62\n<region> sample=*silence hikey=70\n"), 62, 70, 62);
+    checkKeys(first("<global> lokey=10 <group> key=62 lokey=60\n"
+                    "<region> sample=*silence hikey=70\n"),
+              60, 70, 62);
+
+    // A malformed key replaces nothing.
+    checkKeys(first("<global> lokey=48 hikey=70 pitch_keycenter=50\n"
+                    "<region> sample=*silence key=nope\n"),
+              48, 70, 50);
+  }
+
+  TEST_CASE("sfz: the spellings of one opcode merge as one, innermost wins") {
+    const sfzInstrument inst = parseSFZ("<global> tune=10 polyphony_group=1\n"
+                                        "<region> sample=*silence pitch=20 group=2\n"
+                                        "<global> pitch=10 group=1\n"
+                                        "<region> sample=*silence tune=20 polyphony_group=2\n",
+                                        "");
+    REQUIRE(inst.regions.size() == 2);
+    for (const sfzRegion& r : inst.regions) {
+      CHECK(r.tuneCents == doctest::Approx(20.0f));
+      CHECK(r.chokeGroup == 2);
+    }
   }
 
   // ─── round-robin + choke ──────────────────────────────────────────────────
@@ -254,7 +304,7 @@ TEST_SUITE("dsp") {
                                   "<region> sample=*silence hivel=63\n"
                                   "<region> sample=*silence lovel=64 rt_decay=-3\n"
                                   "<group> trigger=Release_Key\n<region> sample=*silence\n"
-                                  "<group> trigger=legato\n<region> sample=*silence\n",
+                                  "<group> trigger=sometimes\n<region> sample=*silence\n",
                                   "");
     REQUIRE(inst.regions.size() == 5);
     CHECK(inst.regions[0].trigger == SFZ_TRIGGER_ATTACK);
@@ -286,6 +336,68 @@ TEST_SUITE("dsp") {
     // Five release layers on one key do overflow.
     text += "<region> sample=*silence trigger=release\n";
     CHECK(parseSFZ(text, "").layerOverflowWarning);
+  }
+
+  // ─── trigger=first / legato (issue #1474) ─────────────────────────────────
+
+  TEST_CASE("sfz: first and legato regions follow whether another note is held") {
+    // A plain layer, a first note, and transitions chosen by the note before.
+    sfzInstrument inst = parseSFZ("<global> lokey=48\n<region> sample=*silence\n"
+                                  "<group> trigger=First\n<region> sample=*silence\n"
+                                  "<group> trigger=legato\n"
+                                  "<region> sample=*silence lokey=62 hikey=62 sw_previous=60\n"
+                                  "<region> sample=*silence lokey=62 hikey=62 sw_previous=64\n"
+                                  "<region> sample=*silence lokey=62 hikey=62 trigger=attack\n",
+                                  "");
+    REQUIRE(inst.regions.size() == 5);
+    CHECK(inst.regions[0].heldNotes == SFZ_HELD_ANY);
+    CHECK(inst.regions[1].heldNotes == SFZ_HELD_NONE);
+    CHECK(inst.regions[2].heldNotes == SFZ_HELD_SOME);
+    CHECK(inst.regions[4].heldNotes == SFZ_HELD_ANY); // the inner trigger wins whole
+    for (const sfzRegion& r : inst.regions)
+      CHECK(r.trigger == SFZ_TRIGGER_ATTACK); // all start at the note-on
+
+    sfzKeyState keys = inst.initialKeys;
+    CHECK(press(inst, keys, 60) == std::vector<int>{0, 1});
+    CHECK(press(inst, keys, 62, true) == std::vector<int>{0, 2, 4});
+    CHECK(press(inst, keys, 64, true) == std::vector<int>{0});
+    CHECK(press(inst, keys, 62, true) == std::vector<int>{0, 3, 4});
+    CHECK(press(inst, keys, 60) == std::vector<int>{0, 1}); // it is not remembered
+    CHECK(layers(inst, 60, 64) == std::vector<int>{0, 1}); // without a player: a first note
+  }
+
+  TEST_CASE("sfz: a switch key with only a legato region needs a voice only when legato") {
+    sfzInstrument inst = parseSFZ("<region> sample=*silence lokey=60 sw_last=24\n"
+                                  "<region> sample=*silence key=24 trigger=legato\n",
+                                  "");
+    for (bool legato : {false, true}) {
+      sfzKeyState keys = inst.initialKeys;
+      const sfzKeyState seen = pressKey(inst, keys, 24, legato);
+      CHECK(needsVoice(inst, seen, nullptr, 24, 100) == legato);
+    }
+  }
+
+  TEST_CASE("sfz: first and legato regions do not count as simultaneous layers") {
+    auto text = [](int first, int legato, int attack) {
+      std::string t;
+      for (int i = 0; i < first; ++i)
+        t += "<region> sample=*silence trigger=first\n";
+      for (int i = 0; i < legato; ++i)
+        t += "<region> sample=*silence trigger=legato\n";
+      for (int i = 0; i < attack; ++i)
+        t += "<region> sample=*silence\n";
+      return t;
+    };
+    CHECK_FALSE(parseSFZ(text(4, 4, 0), "").layerOverflowWarning);
+    CHECK_FALSE(parseSFZ(text(2, 2, 2), "").layerOverflowWarning);
+    CHECK(parseSFZ(text(1, 3, 2), "").layerOverflowWarning); // 5 when legato
+  }
+
+  TEST_CASE("sfz: a controller starts its region whatever its trigger says") {
+    sfzInstrument inst =
+        parseSFZ("<region> sample=*silence hikey=-1 on_locc64=64 trigger=legato\n", "");
+    REQUIRE(inst.regions.size() == 1);
+    CHECK(needsVoice(inst, inst.initialKeys, nullptr, sfzControllerEvent{64, 1.0f, 0.0f}));
   }
 
   // ─── key switches (issue #1471) ───────────────────────────────────────────
@@ -510,7 +622,7 @@ TEST_SUITE("dsp") {
                  "<global> set_cc5=64\n"
                  "<region> sample=*silence amplitude_cc007=50 pan_cc2=-30 pitch_oncc2=1200 "
                  "tune_oncc4=99999 locc1=x hicc1=nan on_locc9=x volume_oncc3=inf locc131=5 "
-                 "cutoff_cc6=100 amplitude_oncc8=-20 bend_up=700 bend_down=-1200 xf_cccurve=gain\n"
+                 "resonance_cc6=1 amplitude_oncc8=-20 bend_up=700 bend_down=-1200 xf_cccurve=gain\n"
                  "<region> sample=*silence bend_up=x xf_cccurve=x\n",
                  "");
     REQUIRE(inst.regions.size() == 2);
@@ -642,6 +754,116 @@ TEST_SUITE("dsp") {
     CHECK(layers(inst, 65, 64) == std::vector<int>{0, 4});
   }
 
+  // ─── filter, envelopes, LFOs (issue #1473) ────────────────────────────────
+
+  TEST_CASE("sfz: filter, envelope and LFO opcodes land in the region") {
+    sfzInstrument inst = parseSFZ(
+        "<global> sample=*silence cutoff=2000 fil_type=HPF_1p\n"
+        "<region> resonance=6 fil_keytrack=100 fil_keycenter=c5 fil_veltrack=-2400 cutoff_cc2=600\n"
+        "fileg_delay=1 fileg_attack=2 fileg_hold=3 fileg_decay=4 fileg_sustain=50 fileg_release=6\n"
+        "fileg_depth=-1200 fileg_vel2depth=2400 fileg_vel2attack=-0.5 fileg_vel2sustain=25\n"
+        "pitcheg_attack=0.5 pitcheg_depth=70 pitcheg_vel2depth=7 pitcheg_vel2delay=0.1\n"
+        "ampeg_vel2delay=0.1 ampeg_vel2attack=0.2 ampeg_vel2hold=0.3 ampeg_vel2decay=0.4\n"
+        "ampeg_vel2sustain=-50 ampeg_vel2release=0.6\n"
+        "amplfo_delay=1 amplfo_fade=2 amplfo_freq=3 amplfo_depth=4\n"
+        "fillfo_freq=5 fillfo_depth=-600 pitchlfo_freq=6 pitchlfo_depth=20\n"
+        "<region>\n",
+        "");
+    REQUIRE(inst.regions.size() == 2);
+    const sfzRegion& r = inst.regions[0];
+    CHECK(r.cutoff == 2000.0f);
+    CHECK(r.filterType == SFZ_FILTER_HPF_1P);
+    CHECK(r.resonance == 6.0f);
+    CHECK(r.filterKeytrack == 100.0f);
+    CHECK(r.filterKeycenter == 72);
+    CHECK(r.filterVeltrack == -2400.0f);
+    REQUIRE(r.cutoffCC.size() == 1);
+    CHECK(r.cutoffCC[0].depth == 600.0f);
+    REQUIRE(inst.controllers.size() == 1); // a host can show it
+    CHECK(inst.controllers[0].number == 2);
+
+    CHECK(r.filterEg.delay == 1.0f);
+    CHECK(r.filterEg.attack == 2.0f);
+    CHECK(r.filterEg.hold == 3.0f);
+    CHECK(r.filterEg.decay == 4.0f);
+    CHECK(r.filterEg.sustain == doctest::Approx(0.5f));
+    CHECK(r.filterEg.release == 6.0f);
+    CHECK(r.filterEg.depthAt(0.0f) == -1200.0f);
+    CHECK(r.filterEg.depthAt(1.0f) == 1200.0f);
+    CHECK(r.filterEg.velocity.attack == -0.5f);
+    CHECK(r.filterEg.velocity.sustain == doctest::Approx(0.25f));
+    CHECK(r.pitchEg.attack == 0.5f);
+    CHECK(r.pitchEg.sustain == 1.0f);
+    CHECK(r.pitchEg.depthAt(1.0f) == 77.0f);
+    CHECK(r.pitchEg.velocity.delay == 0.1f);
+    CHECK(r.egVelocity.delay == 0.1f);
+    CHECK(r.egVelocity.attack == 0.2f);
+    CHECK(r.egVelocity.hold == 0.3f);
+    CHECK(r.egVelocity.decay == 0.4f);
+    CHECK(r.egVelocity.sustain == doctest::Approx(-0.5f));
+    CHECK(r.egVelocity.release == 0.6f);
+
+    CHECK(r.ampLfo.delay == 1.0f);
+    CHECK(r.ampLfo.fade == 2.0f);
+    CHECK(r.ampLfo.freq == 3.0f);
+    CHECK(r.ampLfo.depth == 4.0f);
+    CHECK(r.filterLfo.freq == 5.0f);
+    CHECK(r.filterLfo.depth == -600.0f);
+    CHECK(r.pitchLfo.freq == 6.0f);
+    CHECK(r.pitchLfo.depth == 20.0f);
+
+    CHECK(inst.regions[1].cutoff == 2000.0f); // inherited, as any opcode
+    CHECK(inst.regions[1].filterEg.depth == 0.0f);
+  }
+
+  TEST_CASE("sfz: a region is filtered only with a cutoff and a type that exists") {
+    sfzInstrument inst = parseSFZ("<global> sample=*silence\n"
+                                  "<region> fil_type=lpf_2p resonance=10 fileg_depth=1200\n"
+                                  "<region> cutoff=0\n"
+                                  "<region> cutoff=x\n"
+                                  "<region> cutoff=500 fil_type=lpf_24p\n"
+                                  "<region> cutoff=500 fil_type=brf_1p\n"
+                                  "<region> pitchlfo_depth=100\n"
+                                  "<region> pitcheg_vel2depth=100\n"
+                                  "<region> amplfo_depth=1 amplfo_freq=1\n",
+                                  "");
+    REQUIRE(inst.regions.size() == 8);
+    const std::vector<bool> filtered{false, true, false, false, true, false, false, false};
+    // An LFO without a frequency stands still.
+    const std::vector<bool> shaped{false, true, false, false, true, false, true, true};
+    for (size_t i = 0; i < inst.regions.size(); ++i) {
+      CAPTURE(i);
+      CHECK(inst.regions[i].filtered() == filtered[i]);
+      CHECK(inst.regions[i].shaped() == shaped[i]);
+    }
+    CHECK(inst.regions[4].filterType == SFZ_FILTER_BRF_2P); // the two are one
+  }
+
+  TEST_CASE("sfz: filter and modulation values are held to their range") {
+    sfzInstrument inst =
+        parseSFZ("<region> sample=*silence cutoff=99999 resonance=400 fil_veltrack=-99999 "
+                 "fil_keytrack=9999 fileg_attack=-2 fileg_sustain=300 fileg_release=nan "
+                 "pitcheg_depth=inf pitchlfo_freq=1e9 pitchlfo_depth=50000 amplfo_depth=x "
+                 "ampeg_vel2sustain=-900 fil_keycenter=h2 cutoff_oncc1=99999\n",
+                 "");
+    REQUIRE(inst.regions.size() == 1);
+    const sfzRegion& r = inst.regions[0];
+    CHECK(r.cutoff == 20000.0f);
+    CHECK(r.resonance == 60.0f);
+    CHECK(r.filterVeltrack == -12000.0f);
+    CHECK(r.filterKeytrack == 1200.0f);
+    CHECK(r.filterEg.attack == 0.0f);
+    CHECK(r.filterEg.sustain == doctest::Approx(1.0f));
+    CHECK(r.filterEg.release == 0.0f);
+    CHECK(r.pitchEg.depth == 0.0f);
+    CHECK(r.pitchLfo.freq == 100.0f);
+    CHECK(r.pitchLfo.depth == 12000.0f);
+    CHECK(r.ampLfo.depth == 0.0f);
+    CHECK(r.egVelocity.sustain == doctest::Approx(-1.0f));
+    CHECK(r.filterKeycenter == 60);
+    CHECK(r.cutoffCC[0].depth == 12000.0f);
+  }
+
   // ─── lenient error policy ─────────────────────────────────────────────────
 
   TEST_CASE("sfz: lenient parse keeps valid regions, drops/skips the rest") {
@@ -653,6 +875,7 @@ TEST_SUITE("dsp") {
     // OUT opcodes ignored, malformed known value falls back to the default.
     CHECK(inst.regions[0].pitchKeycenter == 48);
     CHECK(inst.regions[0].lovel == 1); // "notanumber" rejected -> default kept
+    CHECK(inst.regions[0].cutoff == 800.0f);
   }
 
   // ─── buffer de-dup + note names + real file ───────────────────────────────

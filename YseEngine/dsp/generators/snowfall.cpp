@@ -23,7 +23,7 @@ namespace YSE {
   namespace DSP {
 
     snowfall::snowfall(UInt dimensions)
-      : count(Dimensions(dimensions)), state(detail::WHITE_DEFAULT_SEED) {}
+      : count(Dimensions(dimensions)), state(detail::NewWhiteSeed()) {}
 
     snowfall& snowfall::dimensions(UInt n) {
       count = Dimensions(n);

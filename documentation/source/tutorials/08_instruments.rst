@@ -46,6 +46,30 @@ pedal does. ``rt_decay`` makes either softer by that many dB for each second
 the note lasted. The release sample plays to its end in the voice of its note,
 so an instrument that has them keeps its voices a little longer.
 
+Legato
+------
+
+A region with ``trigger=first`` plays only when no other note is held, one with
+``trigger=legato`` only when one is, by its key or by a pedal. With
+``sw_previous`` a file can so choose the recorded transition from one pitch to
+another.
+
+Most instruments have no such samples, and every note starts with its attack.
+For those the synth has a legato mode, off by default:
+
+.. code-block:: cpp
+
+   synth_->legato(true);                    // slur overlapping notes
+   synth_->legato(true, 0.1f, 0.05f, 0.03f); // offset, crossfade, glide in seconds
+   synth_->legato(false);
+
+A note that starts while another one is held then skips the first ``offset``
+seconds of its sample and crossfades with the other one, which ends. With a
+``glide`` it also slides from the old pitch to its own. Notes that do not
+overlap keep their attack. Each channel plays one line this way, so leave it off
+for chords, and give the instrument at least two voices. In C it is
+``yse_synth_legato``.
+
 Key switches
 ------------
 
@@ -79,6 +103,7 @@ with ``controller(channel, number, value)``, the value from 0 to 1:
 - ``volume_onccN``, ``amplitude_onccN``, ``pan_onccN`` and ``tune_onccN`` tie a
   level, the pan or the pitch to a controller. The pan needs a voice with two
   outputs, ``samplerVoice(2)``.
+- ``cutoff_onccN`` opens or closes the filter of a region.
 - ``loccN`` / ``hiccN`` choose the regions of the next notes, for example other
   samples while the pedal is down.
 - ``on_loccN`` / ``on_hiccN`` start a region from the controller itself, such as
@@ -96,6 +121,36 @@ Changes are smoothed over about 10 ms. The file can set start values
 In C, ``yse_sfz_get_controller_count`` and its companions read the same list.
 ``bend_up`` and ``bend_down`` set how far the pitch wheel bends a region, two
 semitones either way without them.
+
+Filter, envelopes and LFOs
+--------------------------
+
+A soft note made from a loud sample is too bright. A region can have a filter
+that corrects this, and envelopes and slow oscillations that shape the sound
+further:
+
+.. code-block:: text
+
+   <region> sample=string_ff.wav
+   cutoff=1500 fil_type=lpf_2p resonance=3   // a lowpass at 1500 Hz
+   fil_keytrack=100 fil_veltrack=2400        // brighter for high and loud notes
+   fileg_attack=0.2 fileg_depth=1200         // opens an octave in 0.2 s
+   ampeg_attack=0.1 ampeg_vel2attack=-0.08   // loud notes start faster
+   pitchlfo_freq=5 pitchlfo_depth=15         // a vibrato
+   pitchlfo_delay=0.4 pitchlfo_fade=0.6      // that comes in on held notes
+
+- ``cutoff`` turns the filter on; without it the other filter opcodes do
+  nothing. ``fil_type`` is ``lpf``, ``hpf``, ``bpf`` or ``brf`` (low, high and
+  band pass, band reject) with ``_1p`` or ``_2p``, one or two poles.
+- ``fileg_*`` moves the cutoff and ``pitcheg_*`` the pitch, with the stages of
+  ``ampeg_*`` and a ``depth`` in cents: 1200 is an octave.
+- ``amplfo_*``, ``fillfo_*`` and ``pitchlfo_*`` swing the level (in dB), the
+  cutoff and the pitch (in cents) with a ``freq``, a ``depth``, a ``delay`` and a
+  ``fade``.
+- ``ampeg_vel2attack`` and its family add to a stage by the velocity of the note.
+
+Every region has its own. In the legato mode a slurred note starts past the
+attack of all its envelopes. Regions without these opcodes cost nothing extra.
 
 The sustain pedal
 -----------------

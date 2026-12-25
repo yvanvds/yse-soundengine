@@ -471,6 +471,8 @@ namespace YSE {
               slot.releaseNotified = false;
               armVoice(*v, slot.pendChannel, slot.pendNote, slot.pendVelocity);
               v->keyDown(slot.keyDown); // it can have come up during the fade
+              if (slot.slurAfterStart) v->slurAway(legato.crossfade);
+              slot.slurAfterStart = false;
               // Re-seed the position: the handler fully re-inits for the new note
               // (§11), else fall back to the aggregate. buildContext now reads the
               // new note's freq/velocity set just above.
@@ -534,7 +536,11 @@ namespace YSE {
 
     void implementationObject::freeAllVoices() {
       for (auto& g : groups) {
-        if (g.keyboard != nullptr) g.keyboard->state->allNotesOff();
+        if (g.keyboard != nullptr) {
+          g.keyboard->state->allNotesOff();
+          for (heldNotes& held : g.keyboard->held)
+            held.reset();
+        }
         for (auto& slot : g.slots) {
           slot.intent = SS_STOPPED;
           slot.note = -1;
@@ -544,6 +550,7 @@ namespace YSE {
           slot.heldBySustain = false;
           slot.heldBySostenuto = false;
           slot.releaseAfterStart = false;
+          slot.slurAfterStart = false;
         }
       }
     }
@@ -630,6 +637,9 @@ namespace YSE {
             message.notePosition.channel, message.notePosition.note,
             Pos(message.notePosition.x, message.notePosition.y, message.notePosition.z));
         break;
+      case LEGATO:
+        legato = message.legato; // for the notes from here on
+        break;
       }
     }
 
@@ -664,10 +674,63 @@ namespace YSE {
       groupKeyboard& keyboard = *group.keyboard;
       if (keyboard.heard != eventCounter) {
         keyboard.heard = eventCounter;
+        const noteLink link = linkFor(keyboard, channel, note);
         keyboard.sounds =
-            keyboard.state->noteOn(note, velocity, channelFor(channel).controller.data());
+            keyboard.state->noteOn(note, velocity, channelFor(channel).controller.data(), link);
+        // A key that sounds nothing, such as a key switch, is no note to hold.
+        if (keyboard.sounds) {
+          if (link.slurred) slurAway(keyboard, channel);
+          keyboard.held[static_cast<size_t>(channelIndex(channel))].press(note);
+        }
       }
       return keyboard.sounds;
+    }
+
+    noteLink implementationObject::linkFor(const groupKeyboard& keyboard, int channel,
+                                           int note) const {
+      noteLink link;
+      link.legato = keyboard.held[static_cast<size_t>(channelIndex(channel))].anyBut(note);
+      if (!legato.on || !link.legato) return link;
+      // From the note that came last. One whose voice has ended has nothing to
+      // cover for the attack.
+      uint64_t latest = 0;
+      for (const auto& g : groups) {
+        if (g.keyboard.get() != &keyboard) continue;
+        for (const auto& slot : g.slots) {
+          const uint64_t age = slot.stealing ? slot.pendAge : slot.age;
+          if (!slot.isHeld() || slot.keyChannel() != channel || slot.keyNote() == note ||
+              age < latest)
+            continue;
+          latest = age;
+          link.slurred = true;
+          link.from = slot.keyNote();
+        }
+      }
+      link.offset = legato.offset;
+      link.crossfade = legato.crossfade;
+      link.glide = legato.glide;
+      return link;
+    }
+
+    void implementationObject::slurAway(const groupKeyboard& keyboard, int channel) {
+      for (auto& g : groups) {
+        if (g.keyboard.get() != &keyboard) continue;
+        for (size_t i = 0; i < g.slots.size(); ++i) {
+          voiceSlot& slot = g.slots[i];
+          if (!slot.isHeld() || slot.keyChannel() != channel) continue;
+          if (slot.stealing) {
+            slot.slurAfterStart = true; // the voice still plays the note before it
+          } else {
+            g.voices[i]->slurAway(legato.crossfade);
+            g.voices[i]->keyDown(false);
+          }
+          // Neither its key nor a pedal reaches it any more.
+          slot.keyDown = false;
+          slot.heldBySustain = false;
+          slot.heldBySostenuto = false;
+          releaseIfUnheld(slot);
+        }
+      }
     }
 
     void implementationObject::hearController(int channel, int number, Flt value, Flt previous) {
@@ -698,8 +761,10 @@ namespace YSE {
       // captured. A deferred voice keeps sounding until the pedal lets go.
       channelState& cs = channelFor(channel);
       for (auto& g : groups) {
-        if (g.keyboard != nullptr && groupMatches(g, channel, note))
+        if (g.keyboard != nullptr && groupMatches(g, channel, note)) {
           g.keyboard->state->noteOff(note);
+          g.keyboard->held[static_cast<size_t>(channelIndex(channel))].release(note, cs.sustain);
+        }
         for (size_t i = 0; i < g.slots.size(); ++i) {
           voiceSlot& slot = g.slots[i];
           if (slot.keyNote() != note || slot.keyChannel() != channel || !slot.keyDown) continue;
@@ -720,8 +785,13 @@ namespace YSE {
       // pedal claim is dropped so nothing lingers. An omni group's keyboard state
       // does not know channels: all its keys go up.
       for (auto& g : groups) {
-        if (g.keyboard != nullptr && (channel == 0 || g.channel == 0 || g.channel == channel))
+        if (g.keyboard != nullptr && (channel == 0 || g.channel == 0 || g.channel == channel)) {
           g.keyboard->state->allNotesOff();
+          for (int c = 1; c <= kNumChannels; ++c) {
+            if (channel == 0 || channelIndex(channel) == channelIndex(c))
+              g.keyboard->held[static_cast<size_t>(channelIndex(c))].reset();
+          }
+        }
         for (size_t i = 0; i < g.slots.size(); ++i) {
           voiceSlot& slot = g.slots[i];
           if (channel == 0 || slot.keyChannel() == channel) {
@@ -829,6 +899,8 @@ namespace YSE {
       // Pedal up: drop the sustain claim on every voice on this channel; any
       // whose key is up (and not still held by sostenuto) releases now.
       for (auto& g : groups) {
+        if (g.keyboard != nullptr)
+          g.keyboard->held[static_cast<size_t>(channelIndex(channel))].sustainUp();
         for (auto& slot : g.slots) {
           if (slot.keyChannel() == channel && slot.heldBySustain) {
             slot.heldBySustain = false;
@@ -844,6 +916,8 @@ namespace YSE {
       if (down) {
         // Snapshot the currently-held keys: only these voices are captured.
         for (auto& g : groups) {
+          if (g.keyboard != nullptr)
+            g.keyboard->held[static_cast<size_t>(channelIndex(channel))].sostenutoDown();
           for (auto& slot : g.slots) {
             if (slot.keyChannel() == channel && slot.keyDown) slot.heldBySostenuto = true;
           }
@@ -853,6 +927,8 @@ namespace YSE {
       // Pedal up: release any captured voice whose key is no longer held (unless
       // sustain still holds it); clear the capture.
       for (auto& g : groups) {
+        if (g.keyboard != nullptr)
+          g.keyboard->held[static_cast<size_t>(channelIndex(channel))].sostenutoUp();
         for (auto& slot : g.slots) {
           if (slot.keyChannel() == channel && slot.heldBySostenuto) {
             slot.heldBySostenuto = false;

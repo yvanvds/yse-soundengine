@@ -47,6 +47,7 @@
 #include "../utils/lfQueue.hpp"
 #include "../utils/vector.hpp"
 #include "dspVoice.hpp"
+#include "heldNotes.hpp"
 #include "positionHandler.hpp"
 #include "synth.hpp"
 #include "synthMessage.h"
@@ -233,6 +234,9 @@ namespace YSE {
         bool heldBySostenuto = false; // captured + deferred by the sostenuto pedal
         // Let go before its first block: the note starts, then releases (#1488).
         bool releaseAfterStart = false;
+        // The next note is slurred to the one that waits for the steal fade: its
+        // voice is told once it has that note (#1474).
+        bool slurAfterStart = false;
         // Position handler edge tracking (#170): set once onRelease() has fired
         // for this note's release, cleared when the slot is (re-)armed. Keeps
         // onRelease a single edge call however many times the slot is scanned.
@@ -252,6 +256,11 @@ namespace YSE {
         int keyChannel() const {
           return stealing ? pendChannel : channel;
         }
+        // Whether its key or a pedal holds that note, and it sounds.
+        bool isHeld() const {
+          return (keyDown || heldBySustain || heldBySostenuto) &&
+                 (stealing || intent != SS_STOPPED);
+        }
         // ---- per-note 3D positioning (issue #169, Route 2) ----
         // The voice's current position, consumed by its panner. With no position
         // handler attached (this epic is infrastructure only — handlers land in
@@ -268,6 +277,7 @@ namespace YSE {
         std::unique_ptr<keyboardState> state;
         uint64_t heard = 0; // the last event reported to `state`
         bool sounds = false; // what `state` answered to it
+        std::array<heldNotes, 16> held; // per MIDI channel (issue #1474)
       };
 
       // A group is one addVoices() call: n identical voices with a channel
@@ -388,6 +398,11 @@ namespace YSE {
       // Report the current NOTE_ON to the group's keyboard state, once however
       // many groups share it. False when the key sounds nothing.
       bool hearNoteOn(voiceGroup& group, int channel, int note, Flt velocity);
+      // How `note` follows the held notes of the instrument (issue #1474).
+      noteLink linkFor(const groupKeyboard& keyboard, int channel, int note) const;
+      // The next note is slurred to the held notes of the instrument on the
+      // channel: their voices fade out.
+      void slurAway(const groupKeyboard& keyboard, int channel);
       // Fill the per-voice fader scratch: all-ones for a normal voice, or the
       // declining steal ramp for a voice being stolen (issue #169). Consumed by
       // panner.spread() as its per-sample gain envelope.
@@ -439,6 +454,7 @@ namespace YSE {
       std::array<Flt, kMaxHandlerParams> handlerParams{};
 
       std::atomic<int> numVoicesTotal{0};
+      LegatoData legato{}; // the legato mode, off by default; audio thread only
       uint64_t ageCounter = 0; // audio thread only
       uint64_t eventCounter = 0; // events reported to keyboards; audio thread only
       int stealFadeSamples = 1; // computed in setup()

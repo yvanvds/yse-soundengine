@@ -31,19 +31,21 @@ namespace YSE {
      *  white noise.
      *
      *  The white source is the same generator as ``DSP::noise`` (a linear
-     *  congruential generator with the same constants and default seed). It
-     *  is shaped with Paul Kellet's refined pink filter, a sum of six one-pole
-     *  filters, which holds the -3 dB/octave slope to within a fraction of a
-     *  decibel from about 10 Hz (at 44.1 kHz) to the Nyquist frequency. The
-     *  filter works in fractions of the sample rate, so nothing in it depends
-     *  on ``SAMPLERATE`` and an engine restart at another rate needs nothing
-     *  recomputed; only that 10 Hz corner moves with the rate.
+     *  congruential generator with the same constants). It is shaped with Paul Kellet's refined
+     * pink filter, a sum of six one-pole filters, which holds the -3 dB/octave slope to within a
+     * fraction of a decibel from about 10 Hz (at 44.1 kHz) to the Nyquist frequency. The filter
+     * works in fractions of the sample rate, so nothing in it depends on ``SAMPLERATE`` and an
+     * engine restart at another rate needs nothing recomputed; only that 10 Hz corner moves with
+     * the rate.
      *
      *  The output has an RMS of about 0.2 (-14 dBFS), with peaks rarely
      *  above 0.9; it is clamped to -1..1 as a safeguard.
      *
-     *  ``seed`` restarts the sequence, so two generators with the same seed
-     *  produce the same samples, which makes a test or a render repeatable.
+     *  Every new generator has a sequence of its own (issue #1493). ``seed``
+     *  restarts it, so two generators with the same seed produce the same
+     *  samples, which makes a test or a render repeatable;
+     *  ``YSE::RandomSeed()`` before the generators are built does the same
+     *  for all of them at once.
      *
      *  Apart from the constructor and ``seed``, call it only from the audio
      *  thread. Processing allocates nothing: the output is sized to
@@ -52,8 +54,8 @@ namespace YSE {
      */
     class API pinkNoise {
     public:
-      /** @brief The seed a new generator starts from, the same as
-       *         ``DSP::noise``'s. */
+      /** @brief A fixed seed for ``seed``: the one every generator started
+       *         from before each had its own (issue #1493). */
       static constexpr std::uint32_t DEFAULT_SEED = 307u * 1319u;
 
       pinkNoise();

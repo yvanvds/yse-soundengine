@@ -48,6 +48,7 @@ namespace YSE {
       // handler-param block; NOTE_POSITION imperatively places sounding notes.
       HANDLER_PARAM,
       NOTE_POSITION,
+      LEGATO, // the legato mode (issue #1474)
     };
   } // namespace SYNTH
 

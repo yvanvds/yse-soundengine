@@ -31,7 +31,7 @@ namespace YSE {
      *  band-limited noise. Ported from Max's ``rand~``.
      *
      *  The random values come from the same generator as ``DSP::noise`` (the
-     *  same constants and default seed). The output starts at 0 and glides
+     *  same constants). The output starts at 0 and glides
      *  to the first random value, so a new generator does not jump. Output
      *  stays within -1..1.
      *
@@ -42,8 +42,11 @@ namespace YSE {
      *  does. The sample rate is read from ``SAMPLERATE`` on every block, so
      *  the frequency stays right across an engine restart at another rate.
      *
-     *  ``seed`` restarts the sequence, so two generators with the same seed
-     *  produce the same samples, which makes a test or a render repeatable.
+     *  Every new generator has a sequence of its own (issue #1493). ``seed``
+     *  restarts it, so two generators with the same seed produce the same
+     *  samples, which makes a test or a render repeatable;
+     *  ``YSE::RandomSeed()`` before the generators are built does the same
+     *  for all of them at once.
      *
      *  Apart from the constructor and ``seed``, call it only from the audio
      *  thread. Processing allocates nothing: the output is sized to
@@ -52,8 +55,8 @@ namespace YSE {
      */
     class API bandLimitedRandom {
     public:
-      /** @brief The seed a new generator starts from, the same as
-       *         ``DSP::noise``'s. */
+      /** @brief A fixed seed for ``seed``: the one every generator started
+       *         from before each had its own (issue #1493). */
       static constexpr std::uint32_t DEFAULT_SEED = 307u * 1319u;
 
       bandLimitedRandom();

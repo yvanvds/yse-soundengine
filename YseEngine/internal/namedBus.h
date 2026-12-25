@@ -49,6 +49,26 @@ namespace YSE {
     // the in-patcher path, so it must not take the bus echo too.
     using BusOrigin = std::uint64_t;
 
+    // Keeps what a subscriber's callback uses alive while the bus runs it
+    // (issue #1491), for a subscriber that may be freed on another thread than
+    // the one dispatching. The bus calls acquire() under its registration lock
+    // just before the callback, and release() right after it, with no lock held.
+    // unsubscribe() takes that lock, so once it returns every delivery that
+    // will still use the target has called acquire(), and no other can start.
+    // The owner then frees the target only after the matching release().
+    //
+    // unsubscribe() itself never waits for a delivery: the caller may be inside
+    // one, or hold a lock the callback takes. acquire() must not block or call
+    // the bus. The hold has to outlive its subscriptions.
+    class BusDeliveryHold {
+    public:
+      virtual void acquire() = 0;
+      virtual void release() = 0;
+
+    protected:
+      ~BusDeliveryHold() = default;
+    };
+
     class NamedBus {
     public:
       NamedBus();
@@ -107,13 +127,22 @@ namespace YSE {
       // outlives its session — a named channel / sound / synth, or a patcher
       // .receive, whose teardown is guarded only by Global().isActive() — can
       // never alias a registration on the next session's bus. 0 is never
-      // issued; callers use it as "not subscribed".
-      SubHandle subscribe(const std::string& name, Subscriber callback, BusOrigin ignoreOrigin = 0);
+      // issued; callers use it as "not subscribed". `hold`, when given, is held
+      // around every delivery (see BusDeliveryHold).
+      SubHandle subscribe(const std::string& name, Subscriber callback, BusOrigin ignoreOrigin = 0,
+                          BusDeliveryHold* hold = nullptr);
 
       // Drop the subscription that owns `handle`. No-op if the handle is
       // unknown (e.g. already unsubscribed, never issued, or issued by an
-      // earlier session's bus).
+      // earlier session's bus). No delivery to it starts after this returns, not
+      // even from a dispatch that has already picked its subscribers (issue
+      // #1491). One already running on another thread may outlast the call: a
+      // subscriber that can be freed meanwhile passes subscribe() a
+      // BusDeliveryHold.
       void unsubscribe(SubHandle handle);
+
+      // Subscriptions `name` has now. Diagnostics / tests only.
+      std::size_t subscriberCount(const std::string& name) const;
 
       // Register a prefix tap (issue #389): `callback` receives every dispatch
       // whose name starts with `prefix` (plain byte-wise prefix — an empty
@@ -155,10 +184,15 @@ namespace YSE {
         } value{};
       };
 
+      // Shared with the dispatches that have picked it, so one that is running
+      // or about to run survives an unsubscribe(). Constant but for `live`.
       struct Subscription {
         SubHandle handle;
         Subscriber callback;
         BusOrigin ignoreOrigin;
+        BusDeliveryHold* hold;
+        // Cleared by unsubscribe(). Guarded by subsMutex_.
+        bool live = true;
       };
 
       // A T_GUI publish parked off the control thread, with its origin.
@@ -226,7 +260,7 @@ namespace YSE {
       std::vector<PendingControl> pendingControl_;
 
       mutable std::shared_mutex subsMutex_;
-      std::unordered_map<std::string, std::vector<Subscription>> subs_;
+      std::unordered_map<std::string, std::vector<std::shared_ptr<Subscription>>> subs_;
       std::unordered_map<SubHandle, std::string> handleIndex_;
       // Prefix taps (issue #389), guarded by subsMutex_ like subs_. Kept in a
       // flat vector: dispatch() scans it linearly, and the registered-tap

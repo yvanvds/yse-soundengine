@@ -312,6 +312,18 @@ YSE_C_API void yse_synth_sustain(YseSynth* h, int channel, int down);
 YSE_C_API void yse_synth_sostenuto(YseSynth* h, int channel, int down);
 YSE_C_API void yse_synth_soft_pedal(YseSynth* h, int channel, int down);
 
+/** Legato mode for sampled instruments (on is a boolean), off by default. While
+   it is on, a note that starts while another one of the same instrument is held
+   on its channel, by its key or by a pedal, takes over from it: it skips the
+   attack, that is the first `offset` seconds of its recording and the attack of
+   its envelope, and the two crossfade over `crossfade` seconds. With a `glide`
+   above 0 the new note slides from the old pitch to its own in that many seconds.
+   Each channel then plays one line, and the pool needs a voice for both notes of
+   a crossfade. Typical values are 0.1, 0.05 and 0; they are held within
+   0..10, 0.005..10 and 0..10. It counts for the notes that start after the call.
+   Only the voices of yse_synth_add_voices_sampler react to it (issue #1474). */
+YSE_C_API void yse_synth_legato(YseSynth* h, int on, float offset, float crossfade, float glide);
+
 /** Install (or clear, with NULL) the audio-thread note-rewrite hook. The
    engine stores the hook atomically; passing NULL disables the hook.
    The callback is always invoked through its own YseSynthNoteCallback

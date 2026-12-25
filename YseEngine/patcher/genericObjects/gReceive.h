@@ -9,10 +9,13 @@
   through the global named bus (issue #122). The bus subscription is keyed
   on "patcher.<patcherName>.<dataName>"; matching producers in *any* patcher with
   the same name reach this receiver. Subscription happens when the
-  receiver learns its parent patcher (`SetParent`); destruction
-  unsubscribes. The subscription ignores publishes tagged with its own
-  patcher's bus origin (issue #943): those already arrived through PassData,
-  so each value reaches this object once.
+  receiver learns its parent patcher (`SetParent`); it ends as the patcher
+  removes the object (`Leave`, issue #1491), on the thread that removes it and
+  before the reclaimer gets it. A bus delivery holds the patcher's pin, so one
+  that is running then finishes before the object is freed. The subscription
+  ignores publishes tagged with its own patcher's bus origin (issue #943):
+  those already arrived through PassData, so each value reaches this object
+  once.
 */
 
 namespace YSE {
@@ -38,6 +41,13 @@ namespace YSE {
     // Override of pObject::SetParent — once the parent patcher is known
     // the receiver attaches itself to the global bus.
     void SetParent(pObject* parent) override;
+
+    // Leave the bus for good: the patcher is about to retire this object.
+    // Control thread or background pool, under the patcher's mtx. Never waits
+    // for a delivery in progress, which may itself want mtx.
+    void Leave() {
+      unsubscribeIfNeeded();
+    }
 
     // Re-subscribe under the current parent patcher's name. Called by
     // `patcherImplementation::SetName` when the patcher is renamed so

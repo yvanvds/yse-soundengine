@@ -4,10 +4,12 @@
 
 #include <doctest/doctest.h>
 #include <cmath>
+#include <vector>
 #include "dsp/oscillators.hpp"
 #include "dsp/wavetable.hpp"
 #include "dsp/interpolate4.hpp"
 #include "dsp/sample_functions.hpp"
+#include "utils/misc.hpp"
 #include "support/audio_helpers.hpp"
 
 TEST_SUITE("dsp") {
@@ -107,6 +109,56 @@ TEST_SUITE("dsp") {
       }
     }
     CHECK(!allSame);
+  }
+
+  TEST_CASE("noise: every generator has its own sequence, a seed repeats it (#1493)") {
+    auto render = [](YSE::DSP::noise& osc) {
+      YSE::DSP::buffer& out = osc(128);
+      return std::vector<float>(out.getPtr(), out.getPtr() + out.getLength());
+    };
+    YSE::RandomSeed(1493);
+    std::vector<YSE::DSP::noise> many(8);
+    std::vector<std::vector<float>> blocks;
+    blocks.reserve(many.size());
+    for (YSE::DSP::noise& osc : many)
+      blocks.push_back(render(osc));
+    for (size_t a = 0; a < blocks.size(); ++a) {
+      for (size_t b = a + 1; b < blocks.size(); ++b) {
+        int equal = 0;
+        for (size_t i = 0; i < blocks[a].size(); ++i)
+          if (blocks[a][i] == blocks[b][i]) ++equal;
+        CAPTURE(a);
+        CAPTURE(b);
+        CHECK(equal == 0);
+      }
+    }
+
+    // The same seed is the same noise, also on a running generator.
+    many[0].seed(42u);
+    many[1].seed(42u);
+    const std::vector<float> first = render(many[0]);
+    CHECK(render(many[1]) == first);
+    CHECK(render(many[0]) != first);
+    many[0].seed(42u);
+    CHECK(render(many[0]) == first);
+  }
+
+  TEST_CASE("noise: independent generators add up as noise, not as one louder noise (#1493)") {
+    // Two equal signals double the RMS; two independent ones give sqrt(2).
+    YSE::RandomSeed(1493);
+    YSE::DSP::noise left;
+    YSE::DSP::noise right;
+    double l = 0.0, r = 0.0, product = 0.0;
+    for (int block = 0; block < 512; ++block) {
+      const float* a = left(128).getPtr();
+      const float* b = right(128).getPtr();
+      for (int i = 0; i < 128; ++i) {
+        l += static_cast<double>(a[i]) * a[i];
+        r += static_cast<double>(b[i]) * b[i];
+        product += static_cast<double>(a[i]) * b[i];
+      }
+    }
+    CHECK(std::fabs(product / std::sqrt(l * r)) < 0.02);
   }
 
   // ─── wavetable + oscillator ──────────────────────────────────────────────────

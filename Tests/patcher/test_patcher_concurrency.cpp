@@ -56,7 +56,9 @@
 #include "patcher/pObjectList.hpp"
 #include "dsp/buffer.hpp"
 #include "implementations/logImplementation.h"
+#include "internal/global.h"
 #include "internal/namedBus.h"
+#include "internal/threadPool.h"
 #include "support/null_device.hpp"
 #include "support/timer_pacing.hpp"
 
@@ -1226,6 +1228,109 @@ TEST_SUITE("patcher") {
     CHECK(crossed == 0);
     for (const YSE::INTERNAL::SubHandle sub : subs)
       YSE::INTERNAL::Bus().unsubscribe(sub);
+  }
+
+  // Issue #1491: a .r left the named bus only in its destructor, which for a
+  // deleted one runs in the reclaim pass on the background pool. The update
+  // thread copied the callback out of the bus and then called it, so the pool
+  // could free the object under a running delivery. Here the test thread is the
+  // one control thread, which edits and publishes in turn; the race is with the
+  // pool alone.
+  TEST_CASE("concurrency: the bus delivers to no .r the reclaimer frees (#1491)") {
+    REQUIRE(TestHelpers::engineInit());
+    LogSilencer silence;
+
+    patcherImplementation p(1, nullptr);
+    p.SetName("t1491");
+    const std::string address = p.ScopedAddress("x");
+    for (int i = 0; i < 3000; i++) {
+      YSE::pHandle* r = p.CreateObject(YSE::OBJ::G_RECEIVE, "x");
+      REQUIRE(r != nullptr);
+      // Every other round the .r is replaced first, which retires it as well.
+      if (i % 2 == 0) p.SetObjectParams(r, "x 1");
+      p.DeleteObject(r);
+      for (int b = 0; b < 4; b++) {
+        p.Calculate(YSE::T_DSP);
+        for (int k = 0; k < 6; k++)
+          YSE::INTERNAL::Bus().publish(address, YSE::INTERNAL::BusValue{1.f}, YSE::T_GUI);
+      }
+    }
+
+    CHECK(YSE::INTERNAL::Bus().subscriberCount(address) == 0);
+    CHECK(TestHelpers::pacedUntil(2000, [&] { return p.PendingRetired() == 0; }));
+  }
+
+  // The same exposure from the other side of the reclaimer: another control
+  // thread deletes the .r while a delivery to it is about to start or running,
+  // so the object is on its way to the pool with the update thread inside it.
+  TEST_CASE("concurrency: a .r deleted on another thread outlives the delivery it is in (#1491)") {
+    REQUIRE(TestHelpers::engineInit());
+    LogSilencer silence;
+
+    patcherImplementation p(1, nullptr);
+    p.SetName("t1491.edit");
+    const std::string address = p.ScopedAddress("x");
+    std::atomic<YSE::pHandle*> victim{nullptr};
+    std::atomic<bool> stop{false};
+    std::atomic<std::uint64_t> deleted{0};
+    std::thread editor([&] {
+      while (!stop.load(std::memory_order_relaxed)) {
+        YSE::pHandle* r = victim.exchange(nullptr, std::memory_order_acq_rel);
+        if (r == nullptr) {
+          std::this_thread::yield();
+          continue;
+        }
+        p.DeleteObject(r);
+        deleted.fetch_add(1, std::memory_order_release);
+      }
+    });
+
+    for (std::uint64_t i = 0; i < 2000; i++) {
+      YSE::pHandle* r = p.CreateObject(YSE::OBJ::G_RECEIVE, "x");
+      REQUIRE(r != nullptr);
+      victim.store(r, std::memory_order_release);
+      while (deleted.load(std::memory_order_acquire) <= i)
+        YSE::INTERNAL::Bus().publish(address, YSE::INTERNAL::BusValue{1.f}, YSE::T_GUI);
+    }
+    stop.store(true, std::memory_order_relaxed);
+    editor.join();
+
+    CHECK(YSE::INTERNAL::Bus().subscriberCount(address) == 0);
+    CHECK(TestHelpers::pacedUntil(2000, [&] { return p.PendingRetired() == 0; }));
+  }
+
+  // A patcher whose last owner is a sound is deleted by a job on the background
+  // pool, with every .r it still holds. The job here is the sound manager's
+  // delete reduced to the two calls that touch the patcher.
+  TEST_CASE("concurrency: a patcher the pool frees waits for the delivery it is in (#1491)") {
+    REQUIRE(TestHelpers::engineInit());
+    LogSilencer silence;
+
+    struct releaseJob : YSE::INTERNAL::threadPoolJob {
+      patcherImplementation* graph = nullptr;
+      void run() override {
+        if (graph->ReleaseFromSound()) delete graph;
+      }
+    } job;
+
+    const std::size_t live = patcherImplementation::LiveCount();
+    std::string address;
+    for (int i = 0; i < 500; i++) {
+      auto* graph = new patcherImplementation(1, nullptr);
+      graph->SetName("t1491.owned");
+      address = graph->ScopedAddress("x");
+      REQUIRE(graph->CreateObject(YSE::OBJ::G_RECEIVE, "x") != nullptr);
+      REQUIRE(graph->Mount());
+      REQUIRE_FALSE(graph->ReleaseFromHost());
+      job.graph = graph;
+      YSE::INTERNAL::Global().addSlowJob(&job);
+      while (job.isQueued())
+        YSE::INTERNAL::Bus().publish(address, YSE::INTERNAL::BusValue{1.f}, YSE::T_GUI);
+    }
+
+    // At most: a patcher an earlier case left to the pool may go meanwhile.
+    CHECK(patcherImplementation::LiveCount() <= live);
+    CHECK(YSE::INTERNAL::Bus().subscriberCount(address) == 0);
   }
 
 } // TEST_SUITE("patcher")

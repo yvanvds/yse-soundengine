@@ -49,6 +49,7 @@ PARM_PARSE() {
 }
 
 gReceive::~gReceive() {
+  // Nothing left to do for an object its patcher removed: Leave() ran.
   unsubscribeIfNeeded();
 }
 
@@ -91,7 +92,8 @@ void gReceive::subscribeFromParent() {
   // Ignores its own patcher's .s / .forward publishes (issue #943): the
   // in-patcher path already delivered those, and taking the echo too made this
   // object fire twice per value. Re-read on every resubscribe, but a patcher's
-  // origin never changes.
+  // origin never changes. The hold keeps this object allocated while the
+  // callback runs (issue #1491).
   busHandle = Bus().subscribe(
       address,
       [this](const BusValue& v) {
@@ -107,7 +109,7 @@ void gReceive::subscribeFromParent() {
         }
         // vector<float> payloads are not currently exposed by gSend; ignore.
       },
-      p->BusOrigin());
+      p->BusOrigin(), p->BusHold());
 }
 
 BANG_IN(SetBangValue) {

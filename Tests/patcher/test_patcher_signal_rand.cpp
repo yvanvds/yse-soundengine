@@ -14,6 +14,7 @@
 #include "patcher/generatorObjects/dRand.h"
 #include "dsp/generators/bandLimitedRandom.hpp"
 #include "headers/constants.hpp"
+#include "utils/misc.hpp"
 #include "support/alloc_probe.hpp"
 #include "support/audio_helpers.hpp"
 #include "sinks.hpp"
@@ -64,10 +65,14 @@ TEST_SUITE("patcher") {
   }
 
   TEST_CASE("~rand: the argument, a float and an int set the frequency (#1057)") {
+    // A generator takes its seed when it is built (#1493), so the same engine
+    // seed before each makes the two equal.
+    YSE::RandomSeed(1057);
     dRand rand;
     BufferSink sink;
     Wire(rand, sink);
     rand.SetParams(std::to_string(Every(16.f)));
+    YSE::RandomSeed(1057);
     bandLimitedRandom reference;
     rand.Calculate(YSE::T_DSP);
     REQUIRE(sink.received != nullptr);
@@ -89,12 +94,14 @@ TEST_SUITE("patcher") {
   }
 
   TEST_CASE("~rand: a connected frequency signal wins over the number (#1057, #1036)") {
+    YSE::RandomSeed(1057);
     dRand rand;
     BufferSink sink;
     Wire(rand, sink);
     rand.GetInlet(0)->SetFloat(0.f, YSE::T_GUI);
     YSE::DSP::buffer frequency(YSE::STANDARD_BUFFERSIZE);
     frequency = Every(8.f);
+    YSE::RandomSeed(1057);
     bandLimitedRandom reference;
     rand.GetInlet(0)->SetBuffer(&frequency, YSE::T_DSP);
     REQUIRE(sink.received != nullptr);
@@ -117,7 +124,10 @@ TEST_SUITE("patcher") {
       dump = src.DumpJSON();
     }
     patcherImplementation dst(2, nullptr);
+    YSE::RandomSeed(1057);
     dst.ParseJSON(dump);
+    // The references are built in the order of the patch's ~rand objects.
+    YSE::RandomSeed(1057);
     bandLimitedRandom signalReference;
     bandLimitedRandom argumentReference;
     for (int block = 0; block < 3; ++block) {
