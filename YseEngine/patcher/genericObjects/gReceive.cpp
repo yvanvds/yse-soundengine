@@ -37,7 +37,7 @@ CONSTRUCT() {
 // gSend's refusal (issue #922), for the same reason: the subscription below is
 // keyed on the whole scoped address, and a matching .s refuses the same name,
 // so accepting it here would only ever wait on an address nothing publishes
-// whole. Control thread only, before SetParent subscribes.
+// whole. Control thread only, before Join subscribes.
 PARM_PARSE() {
   if (dataName.size() > patcherImplementation::MAX_SLOT_NAME_LENGTH) {
     INTERNAL::LogImpl().emit(E_ERROR,
@@ -57,12 +57,14 @@ void gReceive::SetParent(pObject* newParent) {
   pObject::SetParent(newParent);
   // Whenever the parent changes (including for the first time during
   // patcherImplementation::CreateObject), re-anchor the bus subscription
-  // under the new patcher's name.
+  // under the new patcher's name: when it publishes this object, not here
+  // (issue #1512).
   unsubscribeIfNeeded();
-  subscribeFromParent();
+  joining = newParent != nullptr;
 }
 
 void gReceive::Resubscribe() {
+  if (joining) return; // Join() will read the new name
   unsubscribeIfNeeded();
   subscribeFromParent();
 }

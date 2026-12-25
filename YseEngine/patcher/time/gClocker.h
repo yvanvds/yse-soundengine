@@ -238,6 +238,7 @@ namespace YSE {
     _FLOAT_IN(SetFloatInterval)
 
     ~gClocker() override;
+    void StopTimer() override;
 
     /** @brief What the millisecond timer calls: read the clock, send the
      *         elapsed time. Public because the trampoline is, and because a

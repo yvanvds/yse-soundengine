@@ -51,10 +51,12 @@
 // Engine-side only for #953's test: a C++ oscHandler that throws, installed on
 // the engine patcher behind a C handle. No C host can write one.
 #include "c_api/yse_c_internal.hpp"
+#include "internal/namedBus.h"
 #include "patcher/io/fileScheduler.h"
 #include "patcher/patcher.hpp"
 #include "patcher/patcherImplementation.h"
 
+#include "yse_c/yse_bus.h"
 #include "yse_c/yse_channel.h"
 #include "yse_c/yse_common.h"
 #include "yse_c/yse_dsp_modules.h"
@@ -1665,6 +1667,168 @@ TEST_SUITE("capilowcov") {
       }
       CHECK(waitLive(baseline));
     }
+  }
+
+  // Issue #1513: the host has let go of a patch and its sound, and a value for
+  // the patch comes in before the engine has freed them. Its callback goes on
+  // using the engine: creating a sound and destroying a patcher both waited for
+  // the pool, which waited for the callback's own send. The callback waits a
+  // bounded time for the pool first, so without the fix this fails, not hangs.
+  TEST_CASE("c-api patcher: a callback of a released patch can still use the engine (#1513)") {
+    if (!capilowcov::ensureOffline()) return; // engine unavailable → skip
+    using YSE::PATCHER::patcherImplementation;
+
+    struct probeJob : YSE::INTERNAL::threadPoolJob {
+      std::atomic<bool> ran{false};
+      void run() override {
+        ran.store(true, std::memory_order_release);
+      }
+    };
+    struct Host {
+      YsePatcher* unused = nullptr;
+      YsePatcher* next = nullptr;
+      YseSound* sound = nullptr;
+      probeJob probe;
+      int calls = 0;
+      std::size_t subscribed = 1;
+      YseStatus loaded = YSE_ERR_EXCEPTION;
+    } host;
+
+    const std::size_t baseline = patcherImplementation::LiveCount();
+    host.unused = yse_patcher_create();
+    host.next = yse_patcher_create();
+    YsePatcher* p = yse_patcher_create();
+    REQUIRE(yse_patcher_init(host.unused, 1) == YSE_OK);
+    REQUIRE(yse_patcher_init(host.next, 1) == YSE_OK);
+    REQUIRE(yse_patcher_init(p, 1) == YSE_OK);
+    REQUIRE(yse_patcher_set_name(p, "t1513capi") == YSE_OK);
+    YsePHandle* r = yse_patcher_create_object(p, kReceive, "x");
+    YsePHandle* send = yse_patcher_create_object(p, ".s", "out");
+    REQUIRE(r != nullptr);
+    REQUIRE(send != nullptr);
+    yse_patcher_connect(p, r, 0, send, 0);
+    YseSound* s = yse_sound_create();
+    REQUIRE(yse_sound_load_patcher(s, p, yse_channel_master(), 0.f) == YSE_OK);
+    capilowcov::pump(2);
+
+    YseBusSub* sub = yse_bus_subscribe(
+        "patcher.t1513capi.out",
+        [](const char*, YseBusValueKind, int, float, const char*, const float*, size_t,
+           void* user) {
+          auto& h = *static_cast<Host*>(user);
+          if (h.calls++ != 0) return;
+          // The engine runs on: it hands the sound to the pool's delete job.
+          capilowcov::pump(4);
+          YSE::INTERNAL::Global().addSlowJob(&h.probe);
+          if (!TestHelpers::pacedUntil(
+                  5000, [&h] { return h.probe.ran.load(std::memory_order_acquire); })) {
+            return;
+          }
+          h.subscribed = YSE::INTERNAL::Bus().subscriberCount("patcher.t1513capi.x");
+          yse_patcher_destroy(h.unused);
+          h.unused = nullptr;
+          h.sound = yse_sound_create();
+          h.loaded = yse_sound_load_patcher(h.sound, h.next, yse_channel_master(), 0.f);
+        },
+        &host);
+    REQUIRE(sub != nullptr);
+
+    yse_patcher_destroy(p);
+    yse_sound_destroy(s);
+    CHECK(yse_bus_publish_float("patcher.t1513capi.x", 1.f) == YSE_OK);
+    CHECK(host.calls == 1);
+    CHECK(host.probe.ran.load()); // the pool was not waiting for the callback
+    CHECK(host.subscribed == 0); // and had released the patch by then
+    CHECK(host.unused == nullptr);
+    CHECK(host.loaded == YSE_OK);
+
+    yse_bus_unsubscribe(sub);
+    yse_patcher_destroy(host.unused);
+    yse_patcher_destroy(host.next);
+    yse_sound_destroy(host.sound);
+    for (int i = 0; i < 500 && patcherImplementation::LiveCount() != baseline; ++i)
+      capilowcov::pump(1);
+    CHECK(patcherImplementation::LiveCount() == baseline);
+  }
+
+  // Issue #1525, as a host meets it: the send callback, called by a .metro on the
+  // timer thread, destroys another patcher, while a block that renders the patch
+  // stops that .metro. The pool, which applies the stop, waited for the callback,
+  // and the destroy waited for the pool. The callback waits a bounded time for
+  // the pool first, so without the fix this fails, not hangs.
+  TEST_CASE("c-api patcher: a .metro's send callback can use the engine as it stops (#1525)") {
+    if (!capilowcov::ensureOffline()) return; // engine unavailable → skip
+
+    struct probeJob : YSE::INTERNAL::threadPoolJob {
+      std::atomic<bool> ran{false};
+      void run() override {
+        ran.store(true, std::memory_order_release);
+      }
+    };
+    struct Host {
+      std::thread::id main = std::this_thread::get_id();
+      YsePatcher* unused = nullptr;
+      probeJob probe;
+      bool poolFree = false;
+      std::atomic<int> ticks{0};
+      std::atomic<bool> rendered{false};
+      std::atomic<bool> done{false};
+    } host;
+    host.unused = yse_patcher_create();
+    REQUIRE(yse_patcher_init(host.unused, 1) == YSE_OK);
+
+    YsePatcher* p = yse_patcher_create();
+    REQUIRE(yse_patcher_init(p, 1) == YSE_OK);
+    YsePHandle* go = yse_patcher_create_object(p, kReceive, "go");
+    YsePHandle* metro = yse_patcher_create_object(p, kMetro, "2");
+    YsePHandle* send = yse_patcher_create_object(p, ".s", "tick");
+    REQUIRE(go != nullptr);
+    REQUIRE(metro != nullptr);
+    REQUIRE(send != nullptr);
+    yse_patcher_connect(p, go, 0, metro, 0);
+    yse_patcher_connect(p, metro, 0, send, 0);
+    REQUIRE(yse_patcher_set_send_callback(
+                p,
+                [](void* user, char* address, YseOutType, int, float, char*) {
+                  yse_patcher_free_message(address);
+                  auto& h = *static_cast<Host*>(user);
+                  // The bang the start makes comes on the thread that started it.
+                  if (std::this_thread::get_id() == h.main) return;
+                  if (h.ticks.fetch_add(1) != 0) return;
+                  if (TestHelpers::pacedUntil(20000, [&h] { return h.rendered.load(); })) {
+                    YSE::INTERNAL::Global().addSlowJob(&h.probe);
+                    h.poolFree = TestHelpers::pacedUntil(
+                        5000, [&h] { return h.probe.ran.load(std::memory_order_acquire); });
+                  }
+                  if (h.poolFree) {
+                    yse_patcher_destroy(h.unused);
+                    h.unused = nullptr;
+                  }
+                  h.done = true;
+                },
+                &host) == YSE_OK);
+    YseSound* s = yse_sound_create();
+    REQUIRE(yse_sound_load_patcher(s, p, yse_channel_master(), 0.f) == YSE_OK);
+    yse_sound_play(s);
+    capilowcov::pump(5);
+
+    yse_phandle_set_int(metro, 0, 1);
+    REQUIRE(TestHelpers::pacedUntil(5000, [&] { return host.ticks.load() == 1; }));
+    CHECK(yse_patcher_pass_int(p, 0, "go") == 1);
+    capilowcov::pump(3);
+    host.rendered = true;
+    REQUIRE(TestHelpers::pacedUntil(30000, [&] { return host.done.load(); }));
+    CHECK(host.poolFree);
+    CHECK(host.unused == nullptr);
+    // And it did stop.
+    const int ticks = host.ticks.load();
+    TestHelpers::paceWindow(20);
+    CHECK(host.ticks.load() == ticks);
+
+    yse_sound_destroy(s);
+    yse_patcher_destroy(p);
+    yse_patcher_destroy(host.unused);
+    capilowcov::pump(4);
   }
 
   // ─── value path (PassBang / PassData) ──────────────────────────────────────

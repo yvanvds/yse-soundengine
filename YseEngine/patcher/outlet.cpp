@@ -82,7 +82,9 @@ bool outlet::OwnedBy(const GraphState* graph) const {
 // another control thread rewrites under mtx. See graphReadScope for the two
 // fallbacks an outlet the snapshot does not own takes; the live wiring is only
 // read where nothing else writes it — a standalone object, a rig never added
-// to its patcher, or an object deleted (and unwired) since.
+// to its patcher, or an object deleted (and unwired) since. That holds only as
+// long as nothing outside the edit can reach an object before its publish,
+// which is why a .r joins the named bus after it (issue #1512).
 const std::vector<YSE::PATCHER::inlet*>& outlet::resolveTargets(const graphReadScope& scope) const {
   const GraphState* graph = scope.Graph();
   if (OwnedBy(graph)) return graph->outletTargets[graphId];

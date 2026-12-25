@@ -248,6 +248,14 @@ namespace YSE {
         int pendChannel = 0;
         Flt pendVelocity = 0.f;
         uint64_t pendAge = 0;
+        // Where it starts and with what pressure: messages can address it before
+        // the fade completes (#1500).
+        Pos pendPosition{0.f};
+        Flt pendAftertouch = 0.f;
+        // Whether that note waits here.
+        bool isWaiting(int onChannel, int onNote) const {
+          return stealing && pendChannel == onChannel && pendNote == onNote;
+        }
         // The note the keyboard and the pedals act on: the one that waits for a
         // steal fade, else the one sounding here.
         int keyNote() const {
@@ -255,6 +263,9 @@ namespace YSE {
         }
         int keyChannel() const {
           return stealing ? pendChannel : channel;
+        }
+        uint64_t keyAge() const {
+          return stealing ? pendAge : age;
         }
         // Whether its key or a pedal holds that note, and it sounds.
         bool isHeld() const {
@@ -392,6 +403,12 @@ namespace YSE {
       // Tell the instruments on the channel that a controller moved; one may
       // start a voice for it (issue #1472).
       void hearController(int channel, int number, Flt value, Flt previous);
+      // Start a note in slot i at the next block. Nothing may sound there.
+      void startInSlot(voiceGroup& group, size_t i, int channel, int note, Flt velocity);
+      // The slot whose note gives way first: the oldest that is released, else the
+      // oldest. Of the slots in a steal fade, that is the note that waits, or of
+      // the others. -1 when there is none.
+      static int oldestSlot(const voiceGroup& group, bool stealing);
       // note == -1: started by a controller, so no key holds it.
       void allocateInGroup(voiceGroup& group, int channel, int note, Flt velocity);
       void freeAllVoices();

@@ -125,7 +125,7 @@ CONSTRUCT() {
   // timerBridge::CAPACITY metros at once — costs this one its millisecond
   // clock, silently, since a log line is not this constructor's to emit and the
   // beat engine is unaffected.
-  timerSlot = TimerBridge().Claim(&gMetro::BangTrampoline, this);
+  timerSlot = TimerBridge().Claim(&gMetro::BangTrampoline, this, this);
 
   ADD_DESCRIPTION(
       "Sends a bang at a regular interval while it runs, starting with one bang the moment it "
@@ -232,11 +232,12 @@ void gMetro::StopMillis(YSE::THREAD thread) {
   }
 
   // The inline stop keeps `ClearTimer`'s handshake: once it returns, no further
-  // bang can come out of a callback that was already in flight. The deferred
-  // one cannot promise that — blocking on a condition variable is the whole
-  // thing it exists to avoid — so a metro stopped from the audio callback may
-  // emit the tick it was already inside. That is the honest cost, and it is
-  // bounded by one bang.
+  // bang can come out of a callback that was already in flight. Except on the
+  // background pool, which must not wait for a callback that can be waiting for
+  // it (issue #1525). The deferred one cannot promise that either — blocking on
+  // a condition variable is the whole thing it exists to avoid — so a metro
+  // stopped from the audio callback may emit the tick it was already inside.
+  // That is the honest cost, and it is bounded by one bang.
   if (OnAudioThread(thread))
     TimerBridge().RequestStop(timerSlot);
   else
@@ -542,6 +543,10 @@ void gMetro::Teardown(YSE::THREAD thread) {
   StopRun(thread);
 }
 
+void gMetro::StopTimer() {
+  TimerBridge().Close(timerSlot);
+}
+
 void gMetro::Bang() {
   // Timer thread, inside `timer.func()`. Marked as such for the whole frame
   // (issue #721): the send below can come back round to this object's own
@@ -554,10 +559,7 @@ void gMetro::Bang() {
   // Picks up an interval stored by the parameter path, which has no way to call
   // in here itself.
   //
-  // Deferred rather than inline, and that is load-bearing: the reconciler may
-  // be holding this slot right now, blocked inside `ClearTimer` waiting for
-  // *this very callback* to return, so a Bang() that waited for the slot would
-  // deadlock against a stop. Requesting is wait-free and takes nothing.
+  // Deferred rather than inline: requesting is wait-free and takes nothing.
   // timerBridge drops a request that does not move the interval, so the common
   // tick costs two loads and a compare.
   //

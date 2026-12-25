@@ -117,4 +117,9 @@ than an object member on purpose — the [#227](https://github.com/yvanvds/yse-s
 reclaimer frees retired objects *on the background pool* and `~threadPoolJob` joins, so an
 object-owned job would spin its own destructor on the single worker already inside it — and
 `Release` therefore never joins, it only takes the slot's mutex and does `ClearTimer`'s blocking
-handshake, which a destructor may.
+handshake, which a destructor may. The pool itself never waits for a tick
+([#1525](https://github.com/yvanvds/yse-soundengine/issues/1525)): a tick runs the patch, and with it
+host callbacks that may wait for the pool. The job cancels a timer and leaves a running tick to
+finish; that tick holds a pin on the patcher, which is how the pool knows when it may free one
+([patcher_graphstate.md](patcher_graphstate.md)). Nobody holds the slot's mutex while waiting for a
+tick.

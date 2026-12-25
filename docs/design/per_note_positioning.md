@@ -624,6 +624,11 @@ The handler follows the audio, not a separate schedule:
    clean recompute; the smoothing ramp starts from the faded-to-zero gain,
    so the new note fades *up* from silence at its own direction — no
    positional glide from the stolen note's last position to the new one).
+   Without a handler the new note starts at the last `NOTE_POSITION` it was
+   sent during the fade, or at the origin (#1500).
+   When the stolen note has not had its first block there is no fade, and
+   `noteOn(ctx)` runs at the NOTE_ON (#1501). For a waiting note that another
+   one replaces, `noteOn(ctx)` never runs (#1527).
 3. **The handler instance is reused, not swapped.** Because one handler
    instance is permanently paired with the slot, stealing never allocates
    or frees a handler — it just calls `noteOn` again. A handler carrying

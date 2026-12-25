@@ -106,6 +106,46 @@ TEST_SUITE("patcher") {
     CHECK(t.empty());
   }
 
+  TEST_CASE("timerThread: CancelTimer retires a running timer without waiting for it (#1525)") {
+    std::atomic<int> calls{0};
+    std::atomic<bool> mayExit{false};
+    std::atomic<bool> exited{false};
+    std::atomic<bool> waited{false};
+    YSE::PATCHER::timerThread t;
+
+    auto id = t.setInterval(
+        [&] {
+          if (calls.fetch_add(1) != 0) return;
+          TestHelpers::pacedUntil(5000, [&] { return mayExit.load(); });
+          exited = true;
+        },
+        1);
+    REQUIRE(waitTicks([&] { return calls.load() == 1; }));
+
+    CHECK(t.CancelTimer(id)); // still running, and said so
+    CHECK_FALSE(exited.load());
+    CHECK(t.CancelTimer(id)); // the same answer the second time
+    CHECK(t.size() == 1); // the worker's to drop
+
+    // Whoever does have to wait for that callback still can.
+    std::thread clearer([&] {
+      t.ClearTimer(id);
+      waited = exited.load();
+    });
+    mayExit = true;
+    clearer.join();
+    CHECK(waited.load());
+    CHECK(t.empty());
+    TestHelpers::paceWindow(20);
+    CHECK(calls.load() == 1);
+
+    // An idle timer goes at once, and an unknown one is no error.
+    id = t.Add(5000, 0, [&calls] { calls++; });
+    CHECK_FALSE(t.CancelTimer(id));
+    CHECK(t.empty());
+    CHECK_FALSE(t.CancelTimer(id));
+  }
+
   TEST_CASE("timerThread: Clear removes every pending timer") {
     YSE::PATCHER::timerThread t;
     std::atomic<int> count{0};

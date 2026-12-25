@@ -181,6 +181,14 @@ bool timerThread::ClearTimer(timerThread::timerID id) {
   return destroyImpl(lock, i, true);
 }
 
+bool timerThread::CancelTimer(timerThread::timerID id) {
+  ScopedLock lock(sync);
+  auto i = active.find(id);
+  // No wake-up: a worker parked on the deadline of a timer dropped here wakes
+  // at it, finds nothing due and parks again.
+  return i != active.end() && retire(i);
+}
+
 void timerThread::Clear() {
   bool swept = false;
 
@@ -246,12 +254,7 @@ bool timerThread::unqueue(Timer& timer) {
   return false;
 }
 
-// if notify is true, returns with lock unlocked
-bool timerThread::destroyImpl(ScopedLock& lock, timerThread::TimerMap::iterator i, bool notify) {
-  assert(lock.owns_lock());
-
-  if (i == active.end()) return false;
-
+bool timerThread::retire(timerThread::TimerMap::iterator i) {
   Timer& timer = i->second;
 
   if (timer.running || timer.cancelled) {
@@ -261,27 +264,38 @@ bool timerThread::destroyImpl(ScopedLock& lock, timerThread::TimerMap::iterator 
     // however many callers ask (issue #722).
     timer.running = false;
     timer.cancelled = true;
-
-    // The case a comment could not enforce (issue #721, filed as #722). A
-    // running timer seen from the worker thread *is* the callback on this
-    // stack, so the completion a wait would block for is this thread's own —
-    // and the worker is one per object, so the park was permanent and took
-    // every other timer with it. Recording is the whole of the work here: the
-    // branch above runs the instant the callback returns.
-    if (onWorkerThread()) return true;
-
-    // Off the worker the handshake stands. The predicate names the id, not the
-    // node, so it stays true after the Timer is gone and reads nothing this
-    // wait does not own — which is also what makes a second concurrent clear
-    // for the same id safe instead of an erase under the first one.
-    const timerID id = timer.id;
-    retired.wait(lock, [this, id] { return active.find(id) == active.end(); });
     return true;
   }
 
   // Idle: nobody else is looking at this node, so it goes now.
   unqueue(timer);
   active.erase(i);
+  return false;
+}
+
+// if notify is true, returns with lock unlocked
+bool timerThread::destroyImpl(ScopedLock& lock, timerThread::TimerMap::iterator i, bool notify) {
+  assert(lock.owns_lock());
+
+  if (i == active.end()) return false;
+
+  const timerID id = i->first;
+  if (retire(i)) {
+    // The case a comment could not enforce (issue #721, filed as #722). A
+    // running timer seen from the worker thread *is* the callback on this
+    // stack, so the completion a wait would block for is this thread's own —
+    // and the worker is one per object, so the park was permanent and took
+    // every other timer with it. Recording is the whole of the work here: the
+    // worker drops the timer the instant the callback returns.
+    if (onWorkerThread()) return true;
+
+    // Off the worker the handshake stands. The predicate names the id, not the
+    // node, so it stays true after the Timer is gone and reads nothing this
+    // wait does not own — which is also what makes a second concurrent clear
+    // for the same id safe instead of an erase under the first one.
+    retired.wait(lock, [this, id] { return active.find(id) == active.end(); });
+    return true;
+  }
 
   if (notify) {
     // S8473: the unlock is deliberately unbalanced here and cannot be scoped

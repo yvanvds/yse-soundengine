@@ -92,6 +92,12 @@ namespace YSE {
       // Returns false only for an id no live timer has.
       bool ClearTimer(timerID id);
 
+      // The same retirement without the wait, for a caller the running callback
+      // may itself be waiting for (issue #1525). Returns true when that callback
+      // is still in flight: the worker drops the timer when it returns, and a
+      // ClearTimer for the same id waits for that. Takes the mutex.
+      bool CancelTimer(timerID id);
+
       // Retire every timer. Blocks out in-flight callbacks exactly as
       // ClearTimer does, and is callable from inside a callback for the same
       // reason: the timer running the caller is retired on return rather than
@@ -152,6 +158,10 @@ namespace YSE {
 
       void timerThreadWorker();
       bool destroyImpl(ScopedLock& lock, TimerMap::iterator i, bool notify);
+      // What ClearTimer and CancelTimer share: drop an idle timer, or mark one
+      // whose callback is in flight for the worker to drop. True in the second
+      // case. `sync` held.
+      bool retire(TimerMap::iterator i);
 
       // Whether the caller is the thread that runs this object's callbacks —
       // the question `ClearTimer` could previously only answer by asking the

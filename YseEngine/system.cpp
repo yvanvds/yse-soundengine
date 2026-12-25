@@ -9,6 +9,7 @@ Author:  yvan
 */
 
 #include "internalHeaders.h"
+#include "patcher/patcherImplementation.h"
 #include "patcher/time/TimerThread.h"
 #include "dsp/sampling/sampleBuffer.hpp"
 #include "dsp/routing/signalBus.hpp"
@@ -331,6 +332,9 @@ void YSE::system::close() {
     // sound impls here, while the channels they reference are still alive,
     // removes the lingering references entirely.
     SOUND::Manager().destroy();
+    // A patcher that was in use when its sound let go is deleted by a job (issue
+    // #1513), which the pool may have dropped on its way down.
+    PATCHER::patcherImplementation::DeleteUnpinned();
     // Tear down the channel manager last: Global().close() has joined both
     // thread pools and the device is already closed, so the persistent
     // master/named channels can be cleared synchronously. This drops their

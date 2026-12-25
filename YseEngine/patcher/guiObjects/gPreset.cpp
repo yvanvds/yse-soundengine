@@ -102,7 +102,7 @@ CONSTRUCT() {
   // refusal — the process holding timerBridge::CAPACITY owners at once —
   // leaves control-thread messages untouched and counts every callback-side
   // one as dropped.
-  timerSlot = TimerBridge().Claim(&gPreset::DeferTrampoline, this);
+  timerSlot = TimerBridge().Claim(&gPreset::DeferTrampoline, this, this);
 
   ADD_DESCRIPTION("Stores and recalls snapshots of the patch's controls. 'store <n>' captures "
                   "every control whose value can be restored into slot n, and a number recalls "
@@ -204,8 +204,7 @@ bool gPreset::OnAudioThread(YSE::THREAD thread) const {
 namespace {
   // The preset whose deferred drain this thread is inside, or null. Teardown
   // reached from inside that drain (a recall whose fan-out deletes the preset)
-  // must not take the bridge's blocking stop: the reconciler may hold the slot
-  // while waiting for this very callback to return — gMetro's #721 trap.
+  // has nothing to wait for: the drain it would wait for is its own.
   thread_local const void* tDrainingPreset = nullptr;
 
   struct drainFrame {
@@ -326,10 +325,15 @@ void gPreset::Teardown(YSE::THREAD thread) {
   // `closed` already makes the rest of it a no-op.
   if (tDrainingPreset == this) return;
   // The blocking stop: once it returns, no drain is still running into the
-  // patch, which is what lets the patcher delete handles after this pass. A
-  // producer racing it can wake the timer once more; that drain sees `closed`
-  // and runs nothing.
+  // patch. On the background pool it does not wait (issue #1525); the drain
+  // then finishes the operation it is in under its pin, and `closed` drops the
+  // rest. A producer racing it can wake the timer once more; that drain sees
+  // `closed` and runs nothing.
   TimerBridge().ApplyStop(timerSlot);
+}
+
+void gPreset::StopTimer() {
+  TimerBridge().Close(timerSlot);
 }
 
 gPreset::~gPreset() {

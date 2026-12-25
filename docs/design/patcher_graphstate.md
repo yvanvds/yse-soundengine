@@ -327,6 +327,39 @@ still touch it.
 > can now be freed while a `SetParams` plan for it is still queued, the
 > plan carries the target's instance tag as well as its address.
 
+> **Update ([#1513], landed):** the pins also decide when a patcher goes that
+> the host has let go of. The sound manager frees it on the background pool,
+> and the destructor waits for every pin. A send holds its pin until the host
+> callback it reaches returns, and that callback may wait for the pool itself
+> (it destroys another patcher, it creates a sound), so the two waited for
+> each other. `ReleaseFromSound` now tears the patch down first, which takes
+> its `.r` objects off the bus so that no send can start any more. If a pin is
+> still held it leaves the delete to the last one, which queues it on the pool
+> (`DeleteUnpinned`). Only a host thread destroying its own patcher still
+> waits for the pins.
+
+> **Update ([#1525], landed):** a tick of a millisecond timer (`.metro`,
+> `.clocker`, a deferred `.preset` message) is a send too, and its callback can
+> wait for the pool in the same way. The pool used to wait for it whenever it
+> stopped such a timer: to apply a stop made while rendering, and to free a
+> patcher. Now it only cancels the timer. A tick takes a pin before it touches
+> its object, under the same lock as the cancel, so after a cancel "no pin" means
+> "no tick". Before the pool frees a retired object it looks at the pins twice,
+> with the timers cancelled in between; if the second look finds one, the last pin
+> to go brings the job back, as above. Host threads that stop, delete or destroy
+> still wait for the running tick.
+
+> **Update ([#1526], [#1531], landed):** a host thread that destroyed a patcher
+> waited for the pins and then freed the graph before the objects, while a
+> millisecond timer only stopped in its object's destructor. A `.clocker`, which
+> nothing had stopped, or a `.metro` that a send still running had started again,
+> could tick in between and read the freed graph. The teardown of a patcher now
+> ends with closing the timers of all its objects (`timerBridge::Close`): a closed
+> timer cannot be started again. The patch is off the buses and empty by then, so
+> every pin still held was taken before that, and one wait for them is enough. The
+> same holds when the pool deletes a patcher: if a pin is still held after the
+> teardown, the last one to go has the patcher deleted.
+
 > **Update ([#1427], landed):** shared stores go through the same retire
 > lists. `SetName` re-anchors every named store (`.coll`, `.value`, the
 > `.dict` and `.array` families) of a patcher that may be rendering, and it
@@ -400,6 +433,10 @@ still touch it.
 [#1426]: https://github.com/yvanvds/yse-soundengine/issues/1426
 [#1427]: https://github.com/yvanvds/yse-soundengine/issues/1427
 [#1435]: https://github.com/yvanvds/yse-soundengine/issues/1435
+[#1513]: https://github.com/yvanvds/yse-soundengine/issues/1513
+[#1525]: https://github.com/yvanvds/yse-soundengine/issues/1525
+[#1526]: https://github.com/yvanvds/yse-soundengine/issues/1526
+[#1531]: https://github.com/yvanvds/yse-soundengine/issues/1531
 [gh-151]: https://github.com/yvanvds/yse-soundengine/issues/151
 [gh-120]: https://github.com/yvanvds/yse-soundengine/issues/120
 [doc-synth]: synth_core.md

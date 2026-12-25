@@ -68,6 +68,8 @@
 // Engine-side readback for the reverb-detach cases (issue #1341): the C API
 // has no getter for the channel the global reverb is attached to.
 #include "reverb/reverbManager.h"
+// A patcher left to its last pin (issue #1513), which no C host can hold.
+#include "patcher/patcherImplementation.h"
 
 #include "yse_c/yse_channel.h"
 #include "yse_c/yse_common.h"
@@ -1941,6 +1943,31 @@ TEST_SUITE("capilowcovlife") {
     CHECK(yse_system_get_active_render_threads(sys) == 1);
     CHECK(yse_system_set_render_threads(sys, -1) == YSE_OK);
     yse_system_close(sys);
+  }
+
+  // Issue #1513: a patch a send is still inside when its sound lets go is left
+  // to the last pin, which asks the pool to free it. close() has stopped the pool
+  // and dropped that request: the patch waits for the next session's close.
+  TEST_CASE("c-api system: close frees a patch the pool no longer could (#1513)") {
+    using YSE::PATCHER::patcherImplementation;
+    YseSystem* sys = yse_system_get();
+    REQUIRE(sys != nullptr);
+    yse_system_close(sys);
+    if (yse_system_init_offline(sys) != YSE_OK) return; // unavailable → skip
+
+    const std::size_t live = patcherImplementation::LiveCount();
+    auto* graph = new patcherImplementation(1, nullptr);
+    REQUIRE(graph->Mount());
+    REQUIRE_FALSE(graph->ReleaseFromHost());
+    {
+      const patcherImplementation::objectPin pin(*graph);
+      REQUIRE_FALSE(graph->ReleaseFromSound());
+      yse_system_close(sys);
+    }
+    CHECK(patcherImplementation::LiveCount() == live + 1);
+    if (yse_system_init_offline(sys) != YSE_OK) return;
+    yse_system_close(sys);
+    CHECK(patcherImplementation::LiveCount() == live);
   }
 
 } // TEST_SUITE("capilowcovlife")
