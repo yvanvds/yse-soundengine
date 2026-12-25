@@ -20,6 +20,7 @@
 #include "internal/cpuTopology.h"
 #include "internal/global.h"
 #include "internal/renderScheduler.h"
+#include "internal/threadPool.h"
 #include "support/thread_names.hpp"
 
 namespace {
@@ -35,6 +36,10 @@ namespace {
       return {};
     }
     std::vector<std::string> messages;
+  };
+
+  struct EmptyJob : YSE::INTERNAL::threadPoolJob {
+    void run() override {}
   };
 
 } // namespace
@@ -139,6 +144,11 @@ TEST_SUITE("lifecycle") {
     while (render.placementHintsPending() != 0 && std::chrono::steady_clock::now() < deadline)
       std::this_thread::sleep_for(std::chrono::milliseconds(1));
     CHECK(render.placementHintsPending() == 0);
+    // The background worker names itself before it takes its first job, so once
+    // it has run one it is named (issue #1509).
+    EmptyJob job;
+    YSE::INTERNAL::Global().addSlowJob(&job);
+    job.join();
 
     bool listed = false;
     const std::vector<std::string> names = TestHelpers::processThreadNames(listed);
