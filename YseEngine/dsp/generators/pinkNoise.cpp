@@ -21,7 +21,7 @@ namespace YSE {
   namespace DSP {
 
     pinkNoise::pinkNoise()
-      : state(DEFAULT_SEED),
+      : state(detail::NewWhiteSeed()),
         b0(0),
         b1(0),
         b2(0),

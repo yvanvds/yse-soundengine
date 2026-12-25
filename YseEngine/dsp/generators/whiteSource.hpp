@@ -17,9 +17,16 @@ namespace YSE {
   namespace DSP {
     namespace detail {
 
-      /** @brief The seed ``DSP::noise`` starts from, shared by the generators
-       *         built on the same source. */
-      constexpr std::uint32_t WHITE_DEFAULT_SEED = 307u * 1319u;
+      /**
+       *  @brief A seed of its own for a new generator, drawn from the engine's
+       *         generator (issue #1493).
+       *
+       *  Called once, by the constructor, so two generators never play the
+       *  same samples. ``YSE::RandomSeed()`` before the generators are built
+       *  repeats their seeds. Every seed is a valid start for ``NextWhite``:
+       *  they all lie on cycles of the same length (2^29 samples).
+       */
+      std::uint32_t NewWhiteSeed();
 
       /**
        *  @brief The next white sample in [-1, 1) and advance @p state.

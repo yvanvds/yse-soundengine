@@ -11,6 +11,7 @@
 #ifndef OSCILLATORS_H_INCLUDED
 #define OSCILLATORS_H_INCLUDED
 
+#include <cstdint>
 #include "../headers/defines.hpp"
 #include "../headers/types.hpp"
 #include "../headers/constants.hpp"
@@ -136,6 +137,11 @@ namespace YSE {
      *
      *  Useful as a percussion source, for granular textures, or as a test
      *  signal for filters.
+     *
+     *  Every new generator has a sequence of its own (issue #1493): two of
+     *  them on the left and the right channel are independent noise. For a
+     *  repeatable render, call ``seed`` on each, or ``YSE::RandomSeed()``
+     *  before they are built. A copy continues the sequence of the original.
      */
     class API noise {
     public:
@@ -143,9 +149,13 @@ namespace YSE {
       YSE::DSP::buffer& operator()(UInt length = STANDARD_BUFFERSIZE);
       noise();
 
+      /** @brief Restart the random sequence from @p value: two generators with
+       *         the same seed produce the same samples. */
+      noise& seed(std::uint32_t value);
+
     private:
       YSE::DSP::buffer buffer;
-      Int value;
+      std::uint32_t value;
     };
 
     /**

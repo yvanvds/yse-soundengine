@@ -1,14 +1,16 @@
 // Tests for YSE::DSP::bandLimitedRandom
 // (YseEngine/dsp/generators/bandLimitedRandom.hpp), issue #1057. The random
-// values are DSP::noise's sequence, so the output has a closed form: the
-// values 0, w0, w1, ... (w = DSP::noise's samples) one segment apart, joined
-// by straight lines. The spectrum shows the band limit: the energy lies
-// below the frequency, where white noise spreads it evenly.
+// values are DSP::noise's sequence for the same seed, so the output has a
+// closed form: the values 0, w0, w1, ... (w = DSP::noise's samples) one
+// segment apart, joined by straight lines. The spectrum shows the band
+// limit: the energy lies below the frequency, where white noise spreads it
+// evenly.
 
 #include <doctest/doctest.h>
 #include <algorithm>
 #include <cmath>
 #include <complex>
+#include <cstdint>
 #include <limits>
 #include <vector>
 #include "dsp/generators/bandLimitedRandom.hpp"
@@ -23,9 +25,19 @@ namespace {
 
   const double PI = 3.14159265358979323846;
 
+  // The seed of every generator compared with the closed form or measured.
+  constexpr std::uint32_t SEED = bandLimitedRandom::DEFAULT_SEED;
+
+  bandLimitedRandom Seeded() {
+    bandLimitedRandom random;
+    random.seed(SEED);
+    return random;
+  }
+
   // The values the generator glides between: 0, then DSP::noise's samples.
   std::vector<double> Values(unsigned int count) {
     YSE::DSP::noise white;
+    white.seed(SEED);
     std::vector<double> values(1, 0.0);
     while (values.size() < count) {
       YSE::DSP::buffer& block = white();
@@ -119,7 +131,7 @@ TEST_SUITE("dsp") {
   TEST_CASE("bandLimitedRandom: straight lines between DSP::noise's values (#1057)") {
     // 16 samples a value: the step is exactly 1/16, so the closed form holds
     // to float precision over many segments.
-    bandLimitedRandom random;
+    bandLimitedRandom random = Seeded();
     const float frequency = static_cast<float>(YSE::SAMPLERATE) / 16.f;
     const std::vector<float> signal = Render(random, frequency, 16);
     CHECK(signal[0] == 0.f); // starts at 0, no jump
@@ -127,8 +139,8 @@ TEST_SUITE("dsp") {
   }
 
   TEST_CASE("bandLimitedRandom: a frequency signal drives it like the number (#1057)") {
-    bandLimitedRandom byNumber;
-    bandLimitedRandom bySignal;
+    bandLimitedRandom byNumber = Seeded();
+    bandLimitedRandom bySignal = Seeded();
     const float frequency = static_cast<float>(YSE::SAMPLERATE) / 32.f;
     YSE::DSP::buffer freq(YSE::STANDARD_BUFFERSIZE);
     freq = frequency;
@@ -139,7 +151,7 @@ TEST_SUITE("dsp") {
 
     // A per-sample frequency: 0 for the first half of the block holds the
     // value, then a step of 1/8 moves on.
-    bandLimitedRandom stepped;
+    bandLimitedRandom stepped = Seeded();
     for (unsigned int i = 0; i < freq.getLength(); ++i)
       freq.getPtr()[i] = i < 64 ? 0.f : static_cast<float>(YSE::SAMPLERATE) / 8.f;
     YSE::DSP::buffer& out = stepped(freq);
@@ -153,8 +165,8 @@ TEST_SUITE("dsp") {
   }
 
   TEST_CASE("bandLimitedRandom: the sign of the frequency is ignored (#1057)") {
-    bandLimitedRandom up;
-    bandLimitedRandom down;
+    bandLimitedRandom up = Seeded();
+    bandLimitedRandom down = Seeded();
     const float frequency = static_cast<float>(YSE::SAMPLERATE) / 20.f;
     for (int block = 0; block < 4; ++block) {
       YSE::DSP::buffer& a = up(frequency);
@@ -163,7 +175,7 @@ TEST_SUITE("dsp") {
   }
 
   TEST_CASE("bandLimitedRandom: 0 holds, the sample rate and above pick every sample (#1057)") {
-    bandLimitedRandom random;
+    bandLimitedRandom random = Seeded();
     const float frequency = static_cast<float>(YSE::SAMPLERATE) / 4.f;
     // Seven steps of 1/4 stop three quarters of the way from v1 to v2.
     random(frequency, 7);
@@ -183,8 +195,8 @@ TEST_SUITE("dsp") {
       CHECK(std::isfinite(inf.getPtr()[i]));
 
     // At the sample rate: one value per sample, DSP::noise's, one sample late.
-    bandLimitedRandom fast;
-    bandLimitedRandom faster;
+    bandLimitedRandom fast = Seeded();
+    bandLimitedRandom faster = Seeded();
     CheckClosedForm(Render(fast, static_cast<float>(YSE::SAMPLERATE), 4), 1);
     CheckClosedForm(Render(faster, static_cast<float>(YSE::SAMPLERATE) * 10.f, 4), 1);
   }
@@ -194,7 +206,7 @@ TEST_SUITE("dsp") {
     // 4096-point segment. Linear interpolation shapes the spectrum as
     // sinc^4, so above twice the frequency the power is down by more than
     // 30 dB. White noise through the same measurement is flat.
-    bandLimitedRandom random;
+    bandLimitedRandom random = Seeded();
     const unsigned int blocks = SEGMENT * SEGMENTS / YSE::STANDARD_BUFFERSIZE;
     const std::vector<double> power =
         PowerSpectrum(Render(random, static_cast<float>(YSE::SAMPLERATE) / 64.f, blocks));
@@ -205,6 +217,7 @@ TEST_SUITE("dsp") {
     CHECK(below - above > 30.0);
 
     YSE::DSP::noise white;
+    white.seed(SEED);
     std::vector<float> noise;
     while (noise.size() < SEGMENT * SEGMENTS) {
       YSE::DSP::buffer& out = white();
@@ -215,7 +228,7 @@ TEST_SUITE("dsp") {
   }
 
   TEST_CASE("bandLimitedRandom: range and zero mean (#1057)") {
-    bandLimitedRandom random;
+    bandLimitedRandom random = Seeded();
     const std::vector<float> signal =
         Render(random, static_cast<float>(YSE::SAMPLERATE) / 10.f, 2048);
     double sum = 0.0;
@@ -235,12 +248,12 @@ TEST_SUITE("dsp") {
 
   TEST_CASE("bandLimitedRandom: a seed makes the sequence repeatable (#1057)") {
     const float frequency = static_cast<float>(YSE::SAMPLERATE) / 8.f;
-    bandLimitedRandom a;
-    bandLimitedRandom b;
+    bandLimitedRandom a = Seeded();
+    bandLimitedRandom b = Seeded();
     bandLimitedRandom c;
     c.seed(12345u);
     CHECK(Render(a, frequency, 4) == Render(b, frequency, 4));
-    bandLimitedRandom d;
+    bandLimitedRandom d = Seeded();
     CHECK(Render(c, frequency, 4) != Render(d, frequency, 4));
 
     // Re-seeding a running generator starts again from 0 and repeats it.
@@ -251,20 +264,20 @@ TEST_SUITE("dsp") {
     CHECK(Render(x, frequency, 3) == first);
     CHECK(first[0] == 0.f);
 
-    // The default seed is DSP::noise's: seeding with it is a new generator.
-    bandLimitedRandom fresh;
-    x.seed(bandLimitedRandom::DEFAULT_SEED);
+    // A running generator that is re-seeded makes what a new one makes.
+    bandLimitedRandom fresh = Seeded();
+    x.seed(SEED);
     CHECK(Render(x, frequency, 2) == Render(fresh, frequency, 2));
   }
 
   TEST_CASE("bandLimitedRandom: block length and the live sample rate (#1057)") {
-    bandLimitedRandom a;
+    bandLimitedRandom a = Seeded();
     CHECK(a(100.f, 32).getLength() == 32);
     CHECK(a(100.f, YSE::STANDARD_BUFFERSIZE * 4).getLength() == YSE::STANDARD_BUFFERSIZE);
 
     // The rate is read per block: at 96 kHz, 6000 Hz is 16 samples a value.
     TestHelpers::ScopedSampleRate rate(96000);
-    bandLimitedRandom b;
+    bandLimitedRandom b = Seeded();
     CheckClosedForm(Render(b, 6000.f, 8), 16);
   }
 

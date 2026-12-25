@@ -437,6 +437,7 @@ TEST_SUITE("dsp") {
       for (unsigned int d = 0; d < 3; ++d)
         fn.direction(d, 100.f * (d + 1)).directionDeviation(d, 50.f).wanderProbability(d, 0.3f);
       fn.interval(3.f).intervalDeviation(2.f).boundaryMode(snowfall::BOUNCE).squish(1, 0.9f);
+      fn.seed(1085); // the same draws in every run below
       return fn;
     };
     const std::vector<float> in = Ramp(4 * N, 93.75f);

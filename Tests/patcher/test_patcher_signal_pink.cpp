@@ -14,6 +14,7 @@
 #include "patcher/generatorObjects/dPink.h"
 #include "dsp/generators/pinkNoise.hpp"
 #include "headers/constants.hpp"
+#include "utils/misc.hpp"
 #include "support/alloc_probe.hpp"
 #include "support/audio_helpers.hpp"
 #include "sinks.hpp"
@@ -48,9 +49,13 @@ TEST_SUITE("patcher") {
   }
 
   TEST_CASE("pink: each block is the next block of DSP::pinkNoise (#1056)") {
+    // A generator takes its seed when it is built (#1493), so the same engine
+    // seed before each makes the two equal.
+    YSE::RandomSeed(1056);
     dPink pink;
     BufferSink sink;
     Wire(pink, sink);
+    YSE::RandomSeed(1056);
     YSE::DSP::pinkNoise reference;
     for (int block = 0; block < 4; ++block) {
       pink.Calculate(YSE::T_DSP);
@@ -69,7 +74,9 @@ TEST_SUITE("patcher") {
       dump = src.DumpJSON();
     }
     patcherImplementation dst(1, nullptr);
+    YSE::RandomSeed(1056);
     dst.ParseJSON(dump);
+    YSE::RandomSeed(1056);
     YSE::DSP::pinkNoise reference;
     for (int block = 0; block < 3; ++block) {
       dst.Calculate(YSE::T_DSP);

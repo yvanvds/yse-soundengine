@@ -5,9 +5,6 @@
 
 namespace {
 
-  static_assert(YSE::DSP::bandLimitedRandom::DEFAULT_SEED == YSE::DSP::detail::WHITE_DEFAULT_SEED,
-                "bandLimitedRandom starts from DSP::noise's seed");
-
   inline UInt Clamp(UInt length) {
     return length > YSE::STANDARD_BUFFERSIZE ? YSE::STANDARD_BUFFERSIZE : length;
   }
@@ -41,8 +38,8 @@ namespace YSE {
   namespace DSP {
 
     bandLimitedRandom::bandLimitedRandom()
-      : state(DEFAULT_SEED), from(0.0), to(0.0), phase(0.0), output(STANDARD_BUFFERSIZE) {
-      seed(DEFAULT_SEED);
+      : state(0), from(0.0), to(0.0), phase(0.0), output(STANDARD_BUFFERSIZE) {
+      seed(detail::NewWhiteSeed());
     }
 
     bandLimitedRandom& bandLimitedRandom::seed(std::uint32_t value) {

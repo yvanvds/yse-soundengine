@@ -100,12 +100,16 @@ namespace {
   constexpr unsigned int FIRST_BIN = 8;
   constexpr unsigned int LAST_BIN = 1500;
 
+  // The seed of every generator compared or measured below.
+  constexpr std::uint32_t SEED = YSE::DSP::pinkNoise::DEFAULT_SEED;
+
 } // namespace
 
 TEST_SUITE("dsp") {
 
   TEST_CASE("pinkNoise: the spectrum falls by 3 dB per octave (#1056)") {
     YSE::DSP::pinkNoise pink;
+    pink.seed(SEED);
     const std::vector<double> power = PowerSpectrum([&]() -> YSE::DSP::buffer& { return pink(); });
     const double slope = SlopeDbPerOctave(power, FIRST_BIN, LAST_BIN);
     CHECK(slope > -3.3);
@@ -114,6 +118,7 @@ TEST_SUITE("dsp") {
 
   TEST_CASE("pinkNoise: every octave holds the same energy (#1056)") {
     YSE::DSP::pinkNoise pink;
+    pink.seed(SEED);
     const std::vector<double> power = PowerSpectrum([&]() -> YSE::DSP::buffer& { return pink(); });
     // Octaves starting at bins 8, 16, ..., 1024 (the last one ends at Nyquist).
     // Below bin 8 the window leaks the strong lowest bins into the octave.
@@ -126,6 +131,7 @@ TEST_SUITE("dsp") {
 
   TEST_CASE("pinkNoise: the same measurement finds white noise flat (#1056)") {
     YSE::DSP::noise white;
+    white.seed(SEED);
     const std::vector<double> power = PowerSpectrum([&]() -> YSE::DSP::buffer& { return white(); });
     const double slope = SlopeDbPerOctave(power, FIRST_BIN, LAST_BIN);
     CHECK(slope > -0.3);
@@ -134,6 +140,7 @@ TEST_SUITE("dsp") {
 
   TEST_CASE("pinkNoise: level, range and zero mean (#1056)") {
     YSE::DSP::pinkNoise pink;
+    pink.seed(SEED);
     double sum = 0.0, squares = 0.0;
     float peak = 0.f;
     const unsigned int blocks = 4096;
@@ -162,6 +169,8 @@ TEST_SUITE("dsp") {
     YSE::DSP::pinkNoise a;
     YSE::DSP::pinkNoise b;
     YSE::DSP::pinkNoise c;
+    a.seed(SEED);
+    b.seed(SEED);
     c.seed(12345u);
     for (int block = 0; block < 8; ++block) {
       YSE::DSP::buffer& outA = a();
@@ -187,11 +196,13 @@ TEST_SUITE("dsp") {
     CHECK(expected == again);
   }
 
-  TEST_CASE("pinkNoise: the default seed is DSP::noise's (#1056)") {
-    // Same white source: the first pink sample is the first white sample
+  TEST_CASE("pinkNoise: the white source is DSP::noise's (#1056)") {
+    // With the same seed, the first pink sample is the first white sample
     // through the filter's direct path, (sum of the input gains) * gain.
     YSE::DSP::noise white;
     YSE::DSP::pinkNoise pink;
+    white.seed(SEED);
+    pink.seed(SEED);
     const double w = white().getPtr()[0];
     const double gains =
         0.0555179 + 0.0750759 + 0.1538520 + 0.3104856 + 0.5329522 - 0.0168980 + 0.5362;
@@ -201,6 +212,8 @@ TEST_SUITE("dsp") {
   TEST_CASE("pinkNoise: block length and the sample rate (#1056)") {
     YSE::DSP::pinkNoise a;
     YSE::DSP::pinkNoise b;
+    a.seed(SEED);
+    b.seed(SEED);
     CHECK(a(32).getLength() == 32);
     CHECK(a(YSE::STANDARD_BUFFERSIZE * 4).getLength() == YSE::STANDARD_BUFFERSIZE);
     b(32);

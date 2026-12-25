@@ -6,6 +6,7 @@
 // trip.
 
 #include <doctest/doctest.h>
+#include <cstdint>
 #include <memory>
 #include <string>
 #include "patcher/patcher.hpp"
@@ -19,6 +20,7 @@
 #include "headers/constants.hpp"
 #include "support/alloc_probe.hpp"
 #include "support/audio_helpers.hpp"
+#include "support/generator_seed.hpp"
 #include "sinks.hpp"
 
 using TestHelpers::BufferSink;
@@ -66,9 +68,11 @@ TEST_SUITE("patcher") {
     TestHelpers::ScopedSampleRate rate(48000);
     BufferSink ramp;
     BufferSink index;
+    const std::uint32_t seed = TestHelpers::nextGeneratorSeed();
     dSubdiv obj;
     Wire(obj, ramp, index);
     phasorSubdiv reference;
+    reference.seed(seed);
     // One 128-sample input cycle per block, for the object and the reference.
     phasor objSource;
     phasor refSource;

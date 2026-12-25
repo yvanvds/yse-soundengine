@@ -42,6 +42,7 @@
 
 #include "yse_c/yse_dsp_filters.h"
 #include "yse_c/yse_dsp_oscillators.h"
+#include "yse_c/yse_system.h"
 #include "yse_c/yse_dsp_phasor_toolkit.h"
 #include "yse_c/yse_dsp_processor.h"
 #include "yse_c/yse_dsp_sample_buffer.h"
@@ -718,13 +719,6 @@ TEST_SUITE("dsp") {
              return f(Stage(s[0], freq, o, n), Stage(s[1], width, o, n), Stage(s[2], sync, o, n));
            });
          }},
-        {"pink_noise", [] { return yse_dsp_pink_noise_create(); },
-         [](YseDspProcessor* p, float* o) { return yse_dsp_pink_noise_process(p, o, LENGTH); },
-         [&] {
-           DSP::pinkNoise f;
-           return Reference(0, LENGTH,
-                            [&](auto&, unsigned, unsigned n) -> DSP::buffer& { return f(n); });
-         }},
         {"pink_noise seeded",
          [] {
            auto* p = yse_dsp_pink_noise_create();
@@ -754,12 +748,18 @@ TEST_SUITE("dsp") {
              return f(2000.f, n);
            });
          }},
-        {"band_limited_random signal", [] { return yse_dsp_band_limited_random_create(); },
+        {"band_limited_random signal",
+         [] {
+           auto* p = yse_dsp_band_limited_random_create();
+           yse_dsp_band_limited_random_seed(p, 99u);
+           return p;
+         },
          [&](YseDspProcessor* p, float* o) {
            return yse_dsp_band_limited_random_process_signal(p, freq.data(), o, LENGTH);
          },
          [&] {
            DSP::bandLimitedRandom f;
+           f.seed(99u);
            return Reference(1, LENGTH, [&](auto& s, unsigned o, unsigned n) -> DSP::buffer& {
              return f(Stage(s[0], freq, o, n));
            });
@@ -1257,9 +1257,8 @@ TEST_SUITE("dsp") {
     auto* p = yse_dsp_pink_noise_create();
     auto* q = yse_dsp_pink_noise_create();
     yse_dsp_pink_noise_process(p, a.data(), LENGTH);
-    yse_dsp_pink_noise_seed(q, YSE_DSP_NOISE_DEFAULT_SEED);
     yse_dsp_pink_noise_process(q, b.data(), LENGTH);
-    CheckEqual(a, b); // a new generator starts from the default seed
+    CHECK(a != b); // every new generator has a sequence of its own (#1493)
     yse_dsp_pink_noise_seed(p, 42u);
     yse_dsp_pink_noise_process(p, a.data(), LENGTH);
     yse_dsp_pink_noise_seed(q, 42u);
@@ -1279,6 +1278,20 @@ TEST_SUITE("dsp") {
 
     for (YseDspProcessor* h : {p, q, r})
       yse_dsp_processor_destroy(h);
+
+    // The engine seed before the handles are created repeats all of them.
+    auto firstTwo = [] {
+      yse_random_seed(1493u);
+      auto* pink = yse_dsp_pink_noise_create();
+      auto* random = yse_dsp_band_limited_random_create();
+      std::vector<float> out(2 * LENGTH);
+      yse_dsp_pink_noise_process(pink, out.data(), LENGTH);
+      yse_dsp_band_limited_random_process(random, 500.f, out.data() + LENGTH, LENGTH);
+      yse_dsp_processor_destroy(pink);
+      yse_dsp_processor_destroy(random);
+      return out;
+    };
+    CheckEqual(firstTwo(), firstTwo());
   }
 
   TEST_CASE("c api oscillators: the handle-free value calls match the static formulas") {

@@ -35,7 +35,7 @@ namespace YSE {
   namespace DSP {
 
     sampleHoldMemory::sampleHoldMemory(UInt capacity)
-      : output(STANDARD_BUFFERSIZE), state(detail::WHITE_DEFAULT_SEED) {
+      : output(STANDARD_BUFFERSIZE), state(detail::NewWhiteSeed()) {
       maxSize(capacity);
     }
 

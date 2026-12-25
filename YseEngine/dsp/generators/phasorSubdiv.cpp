@@ -46,7 +46,7 @@ namespace YSE {
     phasorSubdiv::phasorSubdiv()
       : output(STANDARD_BUFFERSIZE),
         indexOutput(STANDARD_BUFFERSIZE),
-        state(detail::WHITE_DEFAULT_SEED) {
+        state(detail::NewWhiteSeed()) {
       Land();
     }
 

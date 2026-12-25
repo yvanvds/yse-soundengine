@@ -30,9 +30,10 @@
   so their process functions take one as input; `out` may be the same array.
   Their pure per-sample formulas are handle-free yse_dsp_CLASS_value() calls.
 
-  Seeds: pinkNoise and bandLimitedRandom start from YSE_DSP_NOISE_DEFAULT_SEED,
-  and yse_dsp_CLASS_seed() restarts them, so a host can make a render
-  repeatable.
+  Seeds: every new pinkNoise and bandLimitedRandom has a random sequence of
+  its own (#1493). yse_dsp_CLASS_seed() restarts it from a given seed, so a
+  host can make a render repeatable; yse_random_seed() (yse_system.h) before
+  the handles are created does the same for all of them.
 
   phasor follows a beat clock through yse_dsp_phasor_process_span(), which
   takes a beat-span handle from yse_dsp_phasor_toolkit.h (#1299).
@@ -208,8 +209,8 @@ YSE_C_API unsigned int yse_dsp_bl_tri_process_sync(YseDspProcessor* p, const flo
 
 /* ─── pinkNoise (#1056) and bandLimitedRandom (#1057) ────────────────────── */
 
-/** The seed a new noise generator starts from (that of the engine's white
-   noise). */
+/** A fixed seed for the functions below: the one every noise generator
+   started from before each had its own (#1493). */
 #define YSE_DSP_NOISE_DEFAULT_SEED 404933u
 
 YSE_C_API YseDspProcessor* yse_dsp_pink_noise_create(void);

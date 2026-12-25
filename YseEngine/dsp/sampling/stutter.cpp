@@ -39,7 +39,7 @@ stutter::stutter(UInt capacity, UInt outputs)
     play(record.size(), 0.f),
     largest(static_cast<UInt>(record.size())),
     copySize(std::min(DEFAULT_SIZE, largest)),
-    random(detail::WHITE_DEFAULT_SEED) {
+    random(detail::NewWhiteSeed()) {
   const UInt count = Clamp(outputs, 1, MAX_OUTPUTS);
   outs.reserve(count);
   for (UInt k = 0; k < count; ++k)

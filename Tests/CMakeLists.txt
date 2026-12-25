@@ -21,6 +21,7 @@ set(YSE_TEST_SOURCES
   dsp/test_phasor.cpp
   dsp/test_cycle.cpp
   dsp/test_pink_noise.cpp
+  dsp/test_generator_sequences.cpp
   dsp/test_band_limited_random.cpp
   dsp/test_band_limited_oscillators.cpp
   dsp/test_click.cpp
