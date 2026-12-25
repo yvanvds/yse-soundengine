@@ -356,6 +356,7 @@ void YSE::system::close() {
 
 void YSE::system::pause() {
   DEVICE::Manager().pause();
+  SYNTH::Manager().enginePaused();
 }
 
 void YSE::system::resume() {

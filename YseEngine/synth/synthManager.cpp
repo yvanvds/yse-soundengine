@@ -146,6 +146,11 @@ void YSE::SYNTH::managerObject::update() {
   syncAndReleaseInUse();
 }
 
+void YSE::SYNTH::managerObject::endBlock() {
+  for (auto c = inUse.front(); c.valid(); c.next())
+    c.get()->endBlock();
+}
+
 Bool YSE::SYNTH::managerObject::empty() {
   return toLoad.empty() && inUse.empty();
 }

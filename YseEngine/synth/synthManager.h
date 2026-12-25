@@ -56,6 +56,21 @@ namespace YSE {
           releases teardown impls. */
       void update();
 
+      /** Audio thread, once per rendered block, after the channels: tell every
+          ready synth that the block is over. One that was not rendered in it
+          reads its inbox now, for the state of its keys only (issue #1502). */
+      void endBlock();
+
+      /** Control thread: the engine was paused, so that no synth renders and
+          endBlock() does not run either (issue #1502). */
+      void enginePaused() {
+        pauses.fetch_add(1, std::memory_order_release);
+      }
+      /** How often it was. */
+      unsigned enginePauses() const {
+        return pauses.load(std::memory_order_acquire);
+      }
+
       /** Audio thread: ask for another delete pass. A player that drops the
           last reference to a retired synth impl calls this, since the pass
           that first saw the impl may have skipped it (issue #1181). Only
@@ -97,6 +112,7 @@ namespace YSE {
       std::mutex implementationsMutex;
 
       aBool runDelete;
+      std::atomic<unsigned> pauses{0};
 
       friend class INTERNAL::managerSetupJob<managerObject>;
       friend class INTERNAL::managerDeleteJob<managerObject>;

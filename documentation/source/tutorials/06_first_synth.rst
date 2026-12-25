@@ -66,6 +66,11 @@ velocity in [0, 1]:
 ``allNotesOff(channel)`` releases everything on a channel (0 = all
 channels); the voices enter their normal release, they are not cut.
 
+A synth keeps following its keys while its sound is paused, stopped or virtual,
+but it starts no notes. When the sound plays again, the notes that are still
+held, by a key or a pedal, start then. Notes that ended in the meantime are not
+heard, and pedals and controllers are as last sent.
+
 Tearing it down safely
 ----------------------
 
