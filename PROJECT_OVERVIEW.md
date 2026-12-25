@@ -598,7 +598,7 @@ Tests/
     test_tsan_runtime.cpp             # TSan only: destroying a locked mutex must not wedge the runtime (#1263)
     android_asset_bridge.cpp          # Extracts assets/fixtures/ to internal data path
     fixtures/
-      test_mono_44100.wav             # 244 B mono PCM
+      test_mono_44100.wav             # 244 B mono PCM, 100 frames, all zero: not for tests of a level (#1494)
       test_type0.mid                  # 41 B Type-0 MIDI
   channel/  clip/   clock/     dsp/      integration/  internal/  io/      listener/
   midi/     music/  patcher/   python/   reverb/       sound/     synth/   system/   utils/

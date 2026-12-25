@@ -28,7 +28,7 @@
 //
 // Most fixtures are built programmatically with synthetic in-memory samples, so
 // the pitch/loop/envelope maths is exercised without any audio device or wav
-// asset. One case loads the real test_mono_44100.wav through an .sfz.
+// asset. Others write a sample file and load it through an .sfz.
 
 #include <doctest/doctest.h>
 
@@ -2553,25 +2553,45 @@ TEST_SUITE("dsp") {
   // ─── real file load through the resident preload path ────────────────────
 
   TEST_CASE("samplerVoice: loads a real .sfz and renders its PCM (resident preload)") {
-    // sfz_dedup.sfz names the real test_mono_44100.wav twice (de-duped by #173).
+    // The regions of sfz_dedup.sfz, which name one file twice (de-duped by #173),
+    // on frame numbers: the sample of that fixture is silent (#1494).
+    const std::filesystem::path dir = TestHelpers::tempRoot() / "yse_sampler_voice_1494";
+    std::filesystem::create_directories(dir);
+    writeFrameNumbers((dir / "a.wav").string(), 1, static_cast<int>(YSE::SAMPLERATE));
+    std::ofstream(dir / "a.sfz") << "<group> loop_mode=loop_continuous\n"
+                                    "<region> sample=a.wav key=c4\n"
+                                    "<region> sample=a.wav lokey=c5 hikey=c6 pitch_keycenter=c5\n";
     samplerVoice v;
-    bool ok = v.loadSFZ(fixturesDir() + "/sfz_dedup.sfz");
+    const bool ok = v.loadSFZ((dir / "a.sfz").string());
+    std::error_code ec;
+    std::filesystem::remove_all(dir, ec); // best effort
     REQUIRE(ok);
     REQUIRE(v.instrument()->valid());
     // One de-duplicated, resident sample with actual PCM frames.
     REQUIRE(v.instrument()->samples.size() == 1);
     CHECK(v.instrument()->samples[0].loaded);
-    CHECK(v.instrument()->samples[0].frames > 0);
+    CHECK(v.instrument()->samples[0].frames == 1000);
 
-    v.frequency(60.0f); // key 60 is covered by the c4 region
-    v.velocity(1.0f);
-    SOUND_STATUS intent = YSE::SS_WANTSTOPLAY;
-    v.process(intent);
-    CHECK(intent == YSE::SS_PLAYING);
-    for (int i = 0; i < 4; ++i)
-      v.process(intent);
-    // The voice resolved a layer and is rendering (PCM decoded, not silent stub).
-    CHECK(v.activeLayers() >= 1);
+    // Each region plays the decoded frames, one per output sample.
+    const int block = static_cast<int>(YSE::STANDARD_BUFFERSIZE);
+    for (float key : {60.0f, 72.0f}) {
+      CAPTURE(key);
+      v.frequency(key);
+      v.velocity(1.0f);
+      SOUND_STATUS intent = YSE::SS_WANTSTOPLAY;
+      float off = 0.0f;
+      for (int b = 0; b < 5; ++b) {
+        v.process(intent);
+        CHECK(intent == YSE::SS_PLAYING);
+        CHECK(v.activeLayers() == 1);
+        for (int i = 0; i < block; ++i) {
+          const float expected = static_cast<float>(frameAt(b * block + i, 0, 999)) * 0.001f;
+          off = std::max(off, std::fabs(v.samples[0].getPtr()[i] - expected));
+        }
+      }
+      CHECK(off < 1e-4f);
+      releaseToStop(v);
+    }
   }
 
   // ─── loops marked in the sample files (issue #1522) ──────────────────────

@@ -12,7 +12,7 @@
 // process-global teardown out of the crowded combined suite (#298/#304).
 //
 // Coverage against the #178 acceptance:
-//   - SFZ fixture loads and plays through the sampler voice group,
+//   - an SFZ file loads and is heard through the sampler voice group,
 //   - a VA patch is dialled in via the per-parameter setters and rendered,
 //   - a DX7 bank fixture is imported, enumerated, a patch selected, and rendered,
 //   - handle lifetime is enforced: double free and use-after-destroy are logged
@@ -421,14 +421,26 @@ TEST_SUITE("instrumentcapi") {
 
   // ─── SFZ sampler: fixture loads, attaches, and plays ───────────────────────
 
-  TEST_CASE("c-api instrument: SFZ sampler loads a fixture and plays") {
+  TEST_CASE("c-api instrument: SFZ sampler loads a file and is heard (#1494)") {
     YseSystem* sys = yse_system_get();
     REQUIRE(sys != nullptr);
     yse_system_close(sys);
     if (yse_system_init_offline(sys) != YSE_OK) return; // unavailable → skip
 
-    // sfz_dedup.sfz names the real test_mono_44100.wav (audible PCM).
-    YseSfzInstrument* inst = yse_sfz_load((fixturesDir() + "/sfz_dedup.sfz").c_str());
+    // The regions of sfz_dedup.sfz on a tone: the sample of that fixture is silent.
+    const std::string tone = "yse_capi_1494.wav";
+    const std::string sfz = "yse_capi_1494.sfz";
+    REQUIRE(writeTone(tone, 4800)); // 100 ms, whole periods
+    {
+      std::ofstream f(sfz, std::ios::trunc);
+      f << "<group> loop_mode=loop_continuous\n"
+           "<region> sample=yse_capi_1494.wav key=c4\n"
+           "<region> sample=yse_capi_1494.wav lokey=c5 hikey=c6 pitch_keycenter=c5\n";
+      REQUIRE(static_cast<bool>(f));
+    }
+    YseSfzInstrument* inst = yse_sfz_load(sfz.c_str());
+    std::remove(sfz.c_str());
+    std::remove(tone.c_str());
     REQUIRE(inst != nullptr);
     CHECK(yse_sfz_is_valid(inst) == 1);
 
@@ -445,12 +457,30 @@ TEST_SUITE("instrumentcapi") {
     REQUIRE(drainUntilVoices(sys, syn, 4));
     CHECK(yse_synth_get_num_voices(syn) == 4);
 
-    // Play a couple of notes across the key range and render.
-    yse_synth_note_on(syn, 1, 60, 1.0f);
-    yse_synth_note_on(syn, 1, 72, 0.8f);
-    render(sys, 6);
-    yse_synth_all_notes_off(syn, 0);
-    render(sys, 8);
+    drainFor(sys, 50);
+
+    // The loudest block of the next `blocks`.
+    auto peak = [&](int blocks) {
+      float most = 0.f;
+      for (int i = 0; i < blocks; ++i) {
+        render(sys, 1);
+        most = std::max(most, yse_channel_get_peak_linear_post(yse_channel_master()));
+      }
+      return most;
+    };
+    REQUIRE(peak(4) == 0.f);
+
+    // A note in each region is heard, and ends with its release.
+    for (int key : {60, 72}) {
+      CAPTURE(key);
+      yse_synth_note_on(syn, 1, key, 1.0f);
+      render(sys, 20);
+      const float level = peak(20);
+      CHECK(level > 0.01f);
+      yse_synth_all_notes_off(syn, 0);
+      render(sys, 100);
+      CHECK(peak(20) < 0.001f * level);
+    }
 
     CHECK(yse_synth_is_valid(syn) == 1);
     CHECK(yse_synth_get_num_voices(syn) == 4);
