@@ -248,20 +248,21 @@ namespace {
     return intent;
   }
 
-  // A note slurred to one at `from`: 10 blocks of it, past its crossfade.
-  SOUND_STATUS startSlurred(samplerVoice& v, int from = 60, float glide = 0.0f) {
-    auto keyboard = v.createKeyboardState();
+  // A note slurred to one at `from`: 10 blocks of it, past its crossfade. The
+  // voice counts in `keyboard` from now on, so it has to outlive its notes.
+  SOUND_STATUS startSlurred(samplerVoice& v, YSE::SYNTH::keyboardState& keyboard, int from = 60,
+                            float glide = 0.0f) {
     const DSP::sfzControllerValues none{};
     YSE::SYNTH::noteLink link;
     link.legato = link.slurred = true;
     link.from = from;
     link.crossfade = 0.005f;
     link.glide = glide;
-    REQUIRE(keyboard->noteOn(60, 1.0f, none.data(), link));
-    v.noteStarting(*keyboard);
+    REQUIRE(keyboard.noteOn(60, 1.0f, none.data(), link));
+    v.noteStarting(keyboard);
     const SOUND_STATUS intent = startHeld(v, 9);
-    keyboard->noteOn(60, 1.0f, none.data(), {}); // the next one is not
-    v.noteStarting(*keyboard);
+    keyboard.noteOn(60, 1.0f, none.data(), {}); // the next one is not
+    v.noteStarting(keyboard);
     return intent;
   }
 
@@ -1271,7 +1272,8 @@ TEST_SUITE("dsp") {
     inst->model.valid = true;
     samplerVoice v;
     v.setInstrument(inst);
-    startSlurred(v);
+    auto keyboard = v.createKeyboardState();
+    startSlurred(v, *keyboard);
     CHECK(slope(v) == doctest::Approx(speed).epsilon(0.002));
   }
 
@@ -1297,7 +1299,8 @@ TEST_SUITE("dsp") {
     inst->model.valid = true;
     samplerVoice v;
     v.setInstrument(inst);
-    SOUND_STATUS intent = startSlurred(v);
+    auto keyboard = v.createKeyboardState();
+    SOUND_STATUS intent = startSlurred(v, *keyboard);
     const float gain = decibels(amplitudeOf(v, intent, hz, 8));
     CHECK(std::fabs(gain - decibels(lowpassGain(hz, cutoff))) < 0.3f);
 
@@ -1317,7 +1320,8 @@ TEST_SUITE("dsp") {
     inst->model.valid = true;
     samplerVoice v;
     v.setInstrument(inst);
-    SOUND_STATUS intent = startSlurred(v); // 10 blocks
+    auto keyboard = v.createKeyboardState();
+    SOUND_STATUS intent = startSlurred(v, *keyboard); // 10 blocks
     CHECK(lastSample(v) == doctest::Approx(0.5f));
     for (int i = 0; i < 9; ++i)
       v.process(intent);
@@ -1336,7 +1340,8 @@ TEST_SUITE("dsp") {
     inst->model.valid = true;
     samplerVoice v;
     v.setInstrument(inst);
-    startSlurred(v, 72, seconds(20)); // 10 of 20 blocks: 6 of 12 semitones left
+    auto keyboard = v.createKeyboardState();
+    startSlurred(v, *keyboard, 72, seconds(20)); // 10 of 20 blocks: 6 of 12 semitones left
     CHECK(slope(v) == doctest::Approx(2.0f * std::sqrt(2.0f)).epsilon(0.01));
   }
 
