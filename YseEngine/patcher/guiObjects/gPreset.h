@@ -150,7 +150,9 @@ namespace YSE {
      *  only by the callback while it is still set, so the bridge never sees a
      *  start and a stop race each other. ``Teardown`` stops the timer with the
      *  blocking handshake, so no recall is still running into the patch when
-     *  the patcher starts deleting handles; the destructor gives the slot back.
+     *  the patcher is taken apart; the destructor gives the slot back. On the
+     *  background pool it does not wait (issue #1525): a recall that is still
+     *  running goes on under its pin and the bridge's, as any send does.
      *
      *  The slot table itself is guarded by the family's non-blocking
      *  exclusive flag (``.funbuff``'s, ``.function``'s): a save may be
@@ -295,6 +297,7 @@ namespace YSE {
     // store or recall is still running into the patch once the patcher starts
     // unwiring and deleting handles (issue #952). Control thread, T_GUI.
     void Teardown(YSE::THREAD thread) override;
+    void StopTimer() override;
 
     // The slots, unconditionally — Max's preset is a UI object whose contents
     // save with the patch. Control thread; the guard is still taken because a

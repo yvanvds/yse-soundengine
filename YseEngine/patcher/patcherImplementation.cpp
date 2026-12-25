@@ -301,7 +301,7 @@ void patcherImplementation::DeleteUnpinned() {
   patcherImplementation* patcher = unpinnedHead_.exchange(nullptr, std::memory_order_acquire);
   while (patcher != nullptr) {
     patcherImplementation* next = patcher->nextUnpinned_;
-    delete patcher;
+    if (patcher->ReadyToDelete()) delete patcher;
     patcher = next;
   }
 }
@@ -484,20 +484,40 @@ bool patcherImplementation::ReleaseFromSound() {
   // host still owns it, and HOST leaves the delete to it.
   if (owner_.exchange(Owner::HOST, std::memory_order_acq_rel) != Owner::SOUND) return false;
   // Nobody else has the graph now, but a send may still be inside it: a value
-  // for a .r that the bus is delivering (issue #1513). The destructor would wait
-  // for it. Tear the patch down first: that takes every .r off the bus, and a
-  // delivery the bus made before that has its pin by then (BusDeliveryHold). So
-  // no pin found here means there is no send, and there will be none. If the
-  // teardown threw, the destructor has to try again, and to wait.
-  if (!BeginTeardown()) return true;
+  // for a .r that the bus is delivering (issue #1513), or a timer's tick (issue
+  // #1525). The destructor would wait for it. Tear the patch down first: that
+  // takes every .r off the bus, and a delivery the bus made before that has its
+  // pin by then (BusDeliveryHold). So no pin after it means there is no send that
+  // can still reach an object. If the teardown threw, the destructor has to try
+  // again, and to wait.
+  return !BeginTeardown() || ReadyToDelete();
+}
+
+bool patcherImplementation::LeaveToLastPin() {
   std::uint64_t pins = objectPins_.load(std::memory_order_acquire);
   while (pins != 0) {
     if (objectPins_.compare_exchange_weak(pins, pins | kPinLastDeletes, std::memory_order_acq_rel,
                                           std::memory_order_acquire)) {
-      return false;
+      return true;
     }
   }
-  return true;
+  return false;
+}
+
+bool patcherImplementation::ReadyToDelete() {
+  // Two looks at the pins, with the timers stopped in between (issue #1525). At
+  // the first there may be a send that began before the teardown, and it can
+  // start a .metro again that the teardown has stopped. Once there is none, no
+  // object can be reached any more, by a tick either, and the timers stopped now
+  // stay stopped. At the second there may be a tick that was running then: it has
+  // its pin (timerBridge::Cancel).
+  if (LeaveToLastPin()) return false;
+  {
+    std::scoped_lock lk(reclaimMtx_);
+    for (const RetiredObject& r : retiredObjects_)
+      r.object->StopTimer();
+  }
+  return !LeaveToLastPin();
 }
 
 std::size_t patcherImplementation::LiveCount() {
@@ -600,8 +620,8 @@ patcherImplementation::~patcherImplementation() {
     // pinned use (issue #961) — one that looked an object up before Clear()
     // removed it — finish first. Every object's Teardown has run, so nothing
     // in the patch can start a new one. This waits only in a host's delete: on
-    // the pool ReleaseFromSound has left a pinned patcher to its last pin
-    // (issue #1513).
+    // the pool ReadyToDelete has left a pinned patcher to its last pin (issue
+    // #1513).
     while (objectPins_.load(std::memory_order_acquire) != 0)
       std::this_thread::yield();
     // One of them may have asked for a pass as it left, having read
@@ -3905,9 +3925,22 @@ bool patcherImplementation::ReclaimElapsed() {
   // see graphReadScope's constructor for why this load sees that pin. Either
   // way the load sees the pin — or a later count, which is 0 only once every
   // such pin has been released.
-  const bool pinned = (objectPins_.load(std::memory_order_seq_cst) & kPinMask) != 0;
+  bool pinned = (objectPins_.load(std::memory_order_seq_cst) & kPinMask) != 0;
   const bool idle = rendering_.load(std::memory_order_seq_cst) == 0;
   const std::uint64_t now = audioBlock_.load(std::memory_order_acquire);
+  if (!pinned) {
+    // An object that goes below can still have a timer running: a .clocker has no
+    // Teardown, and neither a rebuilt .preset nor a ~poly voice gets one. Its
+    // destructor would wait for a tick, and a .preset's can be in a host callback
+    // that waits for this pool (issue #1525). So stop the timers first, without
+    // waiting. Nothing starts one again: no block and, with no pin held, no send
+    // can reach these objects any more. Then look again: a tick that was running
+    // holds a pin, and the last pin to go asks for the next pass.
+    for (const RetiredObject& r : retiredObjects_) {
+      if (idle || now >= r.epoch + 2) r.object->StopTimer();
+    }
+    pinned = (objectPins_.load(std::memory_order_seq_cst) & kPinMask) != 0;
+  }
   for (std::size_t i = 0; i < retiredGraphs_.size();) {
     if (!pinned && (idle || now >= retiredGraphs_[i].second + 2)) {
       delete retiredGraphs_[i].first;

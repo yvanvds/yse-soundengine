@@ -59,6 +59,8 @@ void pObject::Loadbang(YSE::THREAD) {}
 // saying so (issue #758).
 void pObject::Teardown(YSE::THREAD) {}
 
+void pObject::StopTimer() {}
+
 void pObject::UnwireFromPeers() {
   for (unsigned int i = 0; i < inputs.size(); i++) {
     inputs[i].UnwireFromPeers();

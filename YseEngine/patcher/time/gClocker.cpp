@@ -42,13 +42,10 @@ namespace {
   // `Tick()` runs on the timer worker *inside* `timer.func()`, and its outlet
   // can come straight back round to this object's own left inlet — directly, or
   // through anything that passes a number along. A stop arriving that way would
-  // otherwise reach `timerBridge::ApplyStop`, which takes the slot mutex; and
-  // the slot mutex may at that instant be held by a reconcile job on the
-  // background pool that is itself blocked inside `timerThread::ClearTimer`
-  // waiting for *this callback* to return. Neither side can move. (Issue #722
-  // taught `ClearTimer` to recognise a stop issued from its own worker, which
-  // covers the direct call; it cannot help here, because the thread doing the
-  // waiting is the pool's and not the worker's.)
+  // otherwise reach `timerBridge::ApplyStop`, which waits for the callback that
+  // is running: this one. (Issue #722 taught `ClearTimer` to recognise a stop
+  // issued from its own worker, and since #1525 nothing holds the slot's mutex
+  // while it waits for a callback, so that is no longer a deadlock.)
   //
   // So a handler that finds its own mark takes the **wait-free** front of the
   // bridge instead of the blocking one: it writes wanted state and lets the
@@ -127,7 +124,7 @@ CONSTRUCT() {
   // timerBridge::CAPACITY timer owners at once — costs this one its millisecond
   // clock, silently, since a log line is not this constructor's to emit, and
   // leaves the beat engine unaffected.
-  timerSlot = TimerBridge().Claim(&gClocker::TickTrampoline, this);
+  timerSlot = TimerBridge().Claim(&gClocker::TickTrampoline, this, this);
 
   ADD_DESCRIPTION(
       "While running, sends the time since it was started, in milliseconds, every interval (5 ms "
@@ -321,7 +318,8 @@ void gClocker::StartMillis(YSE::THREAD thread) {
 void gClocker::StopMillis(YSE::THREAD thread) {
   if (timerSlot == 0) return;
   // The inline stop keeps `ClearTimer`'s handshake — once it returns, no
-  // further callback for this timer can begin. The wait-free one cannot promise
+  // further callback for this timer can begin and, off the background pool
+  // (issue #1525), none is running. The wait-free one cannot promise
   // that, so a clocker stopped from the audio callback or from inside its own
   // tick may still have a callback run; it finds `running` false and sends
   // nothing, which is the whole promise that matters here.
@@ -689,14 +687,12 @@ void gClocker::Tick() {
   tickFrameGuard frame(this);
 
   // Picks up an interval stored by the parameter path, which has no way to call
-  // in here itself (#625's second route). Requesting rather than applying is
-  // load-bearing: the reconciler may be holding this slot right now, blocked
-  // inside ClearTimer waiting for this very callback, so a Tick() that waited
-  // for the slot would deadlock against a stop. timerBridge drops a request
-  // that does not move the interval, so the common tick costs one relaxed load
-  // and a compare. The wanted interval is read before `interval`, and the
-  // refresh publishes only over it, so a cold-inlet retime landing between
-  // the two is not overwritten with the stale value read here (#1206).
+  // in here itself (#625's second route). Requesting rather than applying takes
+  // no lock on every tick: timerBridge drops a request that does not move the
+  // interval, so the common tick costs one relaxed load and a compare. The
+  // wanted interval is read before `interval`, and the refresh publishes only
+  // over it, so a cold-inlet retime landing between the two is not overwritten
+  // with the stale value read here (#1206).
   if (timerSlot != 0) {
     const std::int64_t seen = TimerBridge().WantedPeriod(timerSlot);
     TimerBridge().RefreshPeriod(timerSlot, seen, IntervalMs());
@@ -783,6 +779,10 @@ void gClocker::DeliverDeferred(const deferredMessage& msg, YSE::THREAD thread) {
   }
 
   if (report) Report(thread);
+}
+
+void gClocker::StopTimer() {
+  TimerBridge().Cancel(timerSlot);
 }
 
 gClocker::~gClocker() {

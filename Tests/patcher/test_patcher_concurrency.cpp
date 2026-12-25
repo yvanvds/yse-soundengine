@@ -43,6 +43,7 @@
 #include <atomic>
 #include <chrono>
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <optional>
 #include <random>
@@ -96,6 +97,64 @@ namespace {
     patcherImplementation* graph = nullptr;
     void run() override {
       if (graph->ReleaseFromSound()) delete graph;
+    }
+  };
+
+  // Whether the pool gets through what it has been handed so far, asked by
+  // handing it one thing more. Bounded. Outlives whatever may hold the pool up:
+  // destroying it joins it.
+  struct PoolProbe : YSE::INTERNAL::threadPoolJob {
+    std::atomic<bool> ran{false};
+    void run() override {
+      ran.store(true, std::memory_order_release);
+    }
+    bool Reached() {
+      ran.store(false, std::memory_order_relaxed);
+      YSE::INTERNAL::Global().addSlowJob(this);
+      return TestHelpers::pacedUntil(5000, [this] { return ran.load(std::memory_order_acquire); });
+    }
+  };
+
+  // A patcher's send handler that keeps the first timer tick to reach it until
+  // the test lets it go (issue #1525). Bounded, so a test that fails still ends.
+  // A send from the thread that made it, such as a .metro's start bang, passes.
+  struct TickHolder : YSE::oscHandler {
+    std::atomic<bool> inside{false};
+    std::atomic<bool> release{false};
+    std::atomic<bool> left{false};
+    std::atomic<int> after{0};
+    // Run by the tick once it is let go, still inside the callback.
+    std::function<void()> then;
+
+    void Send(const std::string&) override {
+      Hold();
+    }
+    void Send(const std::string&, int) override {
+      Hold();
+    }
+    void Send(const std::string&, float) override {
+      Hold();
+    }
+    void Send(const std::string&, const std::string&) override {
+      Hold();
+    }
+
+    bool WaitInside() {
+      return TestHelpers::pacedUntil(5000, [this] { return inside.load(); });
+    }
+
+  private:
+    const std::thread::id host_ = std::this_thread::get_id();
+
+    void Hold() {
+      if (std::this_thread::get_id() == host_) return;
+      if (inside.exchange(true)) {
+        after.fetch_add(1);
+        return;
+      }
+      TestHelpers::pacedUntil(20000, [this] { return release.load(); });
+      if (then) then();
+      left.store(true);
     }
   };
 
@@ -1446,6 +1505,248 @@ TEST_SUITE("patcher") {
     blocker.Unpark();
     CHECK(TestHelpers::pacedUntil(2000,
                                   [&] { return patcherImplementation::LiveCount() == live - 1; }));
+  }
+
+  // Issue #1525: the pool applies what a .metro was told while rendering, and it
+  // waited there for the tick that was running. That tick's callback can be
+  // waiting for the pool: here it destroys another patcher, which joins a job on
+  // the one worker. The probe is a bounded wait for the pool before that, so
+  // without the fix this fails instead of hanging.
+  TEST_CASE("concurrency: the pool does not wait for a .metro tick when it stops it (#1525)") {
+    REQUIRE(TestHelpers::engineInit());
+    LogSilencer silence;
+
+    int message = 0;
+    SUBCASE("stop") {
+      message = 0;
+    }
+    SUBCASE("restart") {
+      message = 1;
+    }
+
+    PoolProbe probe;
+    TickHolder holder;
+    auto other = std::make_unique<patcherImplementation>(1, nullptr);
+    bool poolFree = false;
+    holder.then = [&] {
+      poolFree = probe.Reached();
+      if (poolFree) other.reset();
+    };
+
+    const std::size_t timers = YSE::PATCHER::TimerThread().size();
+    patcherImplementation p(1, nullptr);
+    p.SetHandler(&holder);
+    YSE::pHandle* go = p.CreateObject(YSE::OBJ::G_RECEIVE, "go");
+    YSE::pHandle* metro = p.CreateObject(YSE::OBJ::G_METRO, "1");
+    YSE::pHandle* send = p.CreateObject(YSE::OBJ::G_SEND, "out");
+    REQUIRE(go != nullptr);
+    REQUIRE(metro != nullptr);
+    REQUIRE(send != nullptr);
+    REQUIRE(p.Connect(go, 0, metro, 0) == YSE::CR_OK);
+    REQUIRE(p.Connect(metro, 0, send, 0) == YSE::CR_OK);
+    metro->SetIntData(0, 1);
+    REQUIRE(holder.WaitInside());
+
+    p.PassData(message, "go", YSE::T_GUI);
+    p.Calculate(YSE::T_DSP);
+    holder.release = true;
+    REQUIRE(TestHelpers::pacedUntil(10000, [&] { return holder.left.load(); }));
+
+    CHECK(poolFree);
+    CHECK(other == nullptr);
+    if (message == 0) {
+      // Stopped for good, the held tick being the last.
+      CHECK(TestHelpers::pacedUntil(2000,
+                                    [&] { return YSE::PATCHER::TimerThread().size() == timers; }));
+      CHECK(holder.after.load() == 0);
+    } else {
+      CHECK(TestHelpers::pacedUntil(2000, [&] { return holder.after.load() > 1; }));
+    }
+    p.SetHandler(nullptr);
+  }
+
+  // The guarantee that has to survive #1525: a host thread that stops or deletes
+  // a .metro comes back only once no tick of it is running, also when the pool
+  // has already stopped that .metro and left the tick to finish. And while the
+  // host thread waits, the pool can still work on the same timer.
+  TEST_CASE("concurrency: a host thread that stops a .metro still waits for its tick (#1525)") {
+    REQUIRE(TestHelpers::engineInit());
+    LogSilencer silence;
+
+    PoolProbe probe;
+    TickHolder holder;
+    const std::size_t timers = YSE::PATCHER::TimerThread().size();
+    patcherImplementation p(1, nullptr);
+    p.SetHandler(&holder);
+    YSE::pHandle* go = p.CreateObject(YSE::OBJ::G_RECEIVE, "go");
+    YSE::pHandle* metro = p.CreateObject(YSE::OBJ::G_METRO, "1");
+    YSE::pHandle* send = p.CreateObject(YSE::OBJ::G_SEND, "out");
+    REQUIRE(p.Connect(go, 0, metro, 0) == YSE::CR_OK);
+    REQUIRE(p.Connect(metro, 0, send, 0) == YSE::CR_OK);
+
+    const auto renderStop = [&] {
+      p.PassData(0, "go", YSE::T_GUI);
+      p.Calculate(YSE::T_DSP);
+      return probe.Reached();
+    };
+    std::atomic<bool> returned{false};
+    bool tickWasOver = false;
+    std::function<void()> stop;
+    bool poolFirst = false;
+    SUBCASE("the pool stopped it first, the host stops it again") {
+      poolFirst = true;
+      stop = [&] { metro->SetIntData(0, 0); };
+    }
+    SUBCASE("the pool stopped it first, the host deletes it") {
+      poolFirst = true;
+      stop = [&] { p.DeleteObject(metro); };
+    }
+    SUBCASE("the host stops it first") {
+      stop = [&] { metro->SetIntData(0, 0); };
+    }
+
+    metro->SetIntData(0, 1);
+    REQUIRE(holder.WaitInside());
+    if (poolFirst) CHECK(renderStop());
+    std::thread stopper([&] {
+      stop();
+      tickWasOver = holder.left.load();
+      returned = true;
+    });
+    TestHelpers::paceWindow(20);
+    CHECK(renderStop()); // the waiting thread is not in the pool's way
+    CHECK_FALSE(returned.load());
+
+    holder.release = true;
+    stopper.join();
+    CHECK(tickWasOver);
+    CHECK(YSE::PATCHER::TimerThread().size() == timers);
+    CHECK(holder.after.load() == 0);
+    p.SetHandler(nullptr);
+  }
+
+  // The same wait in the sound manager's delete: the pool stops the timers of a
+  // patcher whose last owner was a sound. The host's handler is still there when
+  // it does not take it off (YSE::patcher does not). Now the tick that is running
+  // keeps the patcher until it is done.
+  TEST_CASE("concurrency: the pool does not wait for a tick of the patcher it frees (#1525)") {
+    REQUIRE(TestHelpers::engineInit());
+    LogSilencer silence;
+
+    PoolProbe probe;
+    TickHolder holder;
+    SoundRelease job;
+    {
+      TestHelpers::PoolBlocker drain; // the counts below are exact
+      REQUIRE(drain.Park());
+    }
+    const std::size_t live = patcherImplementation::LiveCount();
+    const std::size_t timers = YSE::PATCHER::TimerThread().size();
+    auto other = std::make_unique<patcherImplementation>(1, nullptr);
+    std::size_t liveDuring = 0;
+    bool poolFree = false;
+    holder.then = [&] {
+      if (!poolFree) return;
+      other.reset(); // joins a job on the pool
+      liveDuring = patcherImplementation::LiveCount();
+    };
+
+    auto* graph = new patcherImplementation(1, nullptr);
+    graph->SetHandler(&holder);
+    YSE::pHandle* send = graph->CreateObject(YSE::OBJ::G_SEND, "out");
+    REQUIRE(send != nullptr);
+    SUBCASE(".metro") {
+      YSE::pHandle* metro = graph->CreateObject(YSE::OBJ::G_METRO, "1");
+      REQUIRE(graph->Connect(metro, 0, send, 0) == YSE::CR_OK);
+      metro->SetIntData(0, 1);
+    }
+    SUBCASE(".clocker") {
+      YSE::pHandle* clocker = graph->CreateObject(YSE::OBJ::G_CLOCKER, "1");
+      REQUIRE(graph->Connect(clocker, 0, send, 0) == YSE::CR_OK);
+      clocker->SetIntData(0, 1);
+    }
+    SUBCASE(".preset") {
+      // A recall sent while rendering runs on the timer thread.
+      YSE::pHandle* recall = graph->CreateObject(YSE::OBJ::G_RECEIVE, "recall");
+      YSE::pHandle* preset = graph->CreateObject(YSE::OBJ::G_PRESET, "4");
+      YSE::pHandle* slider = graph->CreateObject(YSE::OBJ::G_SLIDER, "");
+      REQUIRE(graph->Connect(recall, 0, preset, 0) == YSE::CR_OK);
+      REQUIRE(graph->Connect(slider, 0, send, 0) == YSE::CR_OK);
+      slider->SetFloatData(0, 0.5f);
+      preset->SetListData(0, "store 0");
+      graph->PassData(0, "recall", YSE::T_GUI);
+      graph->Calculate(YSE::T_DSP);
+    }
+    REQUIRE(holder.WaitInside());
+
+    REQUIRE(graph->Mount());
+    REQUIRE_FALSE(graph->ReleaseFromHost());
+    job.graph = graph;
+    YSE::INTERNAL::Global().addSlowJob(&job);
+    poolFree = probe.Reached();
+    CHECK(poolFree);
+    CHECK(patcherImplementation::LiveCount() == live + 2);
+    holder.release = true;
+    REQUIRE(TestHelpers::pacedUntil(10000, [&] { return holder.left.load(); }));
+    CHECK(other == nullptr);
+    CHECK(liveDuring == live + 1); // still there for the tick
+    other.reset();
+    REQUIRE(
+        TestHelpers::pacedUntil(5000, [&] { return patcherImplementation::LiveCount() <= live; }));
+
+    CHECK(patcherImplementation::LiveCount() == live);
+    CHECK(holder.after.load() == 0);
+    CHECK(TestHelpers::pacedUntil(2000,
+                                  [&] { return YSE::PATCHER::TimerThread().size() == timers; }));
+  }
+
+  // What that tick goes on to do: it is still in the old graph, so it can start a
+  // .metro the pool has stopped. That timer must not outlive the patcher.
+  TEST_CASE("concurrency: a .metro the last tick starts again goes with its patcher (#1525)") {
+    REQUIRE(TestHelpers::engineInit());
+    LogSilencer silence;
+
+    PoolProbe probe;
+    TickHolder holder;
+    SoundRelease job;
+    {
+      TestHelpers::PoolBlocker drain;
+      REQUIRE(drain.Park());
+    }
+    const std::size_t live = patcherImplementation::LiveCount();
+    const std::size_t timers = YSE::PATCHER::TimerThread().size();
+
+    auto* graph = new patcherImplementation(1, nullptr);
+    graph->SetHandler(&holder);
+    YSE::pHandle* first = graph->CreateObject(YSE::OBJ::G_METRO, "1");
+    YSE::pHandle* send = graph->CreateObject(YSE::OBJ::G_SEND, "out");
+    YSE::pHandle* second = graph->CreateObject(YSE::OBJ::G_METRO, "1");
+    REQUIRE(graph->Connect(first, 0, send, 0) == YSE::CR_OK);
+    REQUIRE(graph->Connect(first, 0, second, 0) == YSE::CR_OK); // after the .s
+    first->SetIntData(0, 1);
+    REQUIRE(holder.WaitInside());
+
+    REQUIRE(graph->Mount());
+    REQUIRE_FALSE(graph->ReleaseFromHost());
+    job.graph = graph;
+    YSE::INTERNAL::Global().addSlowJob(&job);
+    CHECK(probe.Reached());
+
+    // With the pool parked the second .metro ticks for a while before the delete
+    // gets to it, and is ticking when it does.
+    TestHelpers::PoolBlocker blocker;
+    REQUIRE(blocker.Park());
+    holder.release = true;
+    CHECK(TestHelpers::pacedUntil(2000, [&] {
+      return holder.left.load() && YSE::PATCHER::TimerThread().size() == timers + 1;
+    }));
+    TestHelpers::paceWindow(5);
+    CHECK(patcherImplementation::LiveCount() == live + 1);
+    blocker.Unpark();
+    REQUIRE(
+        TestHelpers::pacedUntil(5000, [&] { return patcherImplementation::LiveCount() <= live; }));
+    CHECK(TestHelpers::pacedUntil(2000,
+                                  [&] { return YSE::PATCHER::TimerThread().size() == timers; }));
   }
 
   // Issue #1512: a .r joined the named bus as it learned its parent, before the

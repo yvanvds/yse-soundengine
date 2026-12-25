@@ -1,5 +1,7 @@
 #include "timerBridge.h"
 #include "../../internal/global.h"
+#include "../patcherImplementation.h"
+#include <optional>
 
 using namespace YSE::PATCHER;
 
@@ -34,11 +36,13 @@ timerBridge::~timerBridge() {
   // process exit; drop it so no callback survives into static teardown.
   for (std::size_t i = 0; i < CAPACITY; ++i) {
     Entry& e = entries_[i];
-    std::scoped_lock lock(e.mtx);
-    if (e.armedId != timerThread::noTimer) {
-      TimerThread().ClearTimer(e.armedId);
-      e.armedId = timerThread::noTimer;
+    timerThread::timerID last = timerThread::noTimer;
+    {
+      std::scoped_lock lock(e.mtx);
+      Disarm(e);
+      last = e.retiredId;
     }
+    TimerThread().ClearTimer(last);
   }
 }
 
@@ -56,7 +60,7 @@ const timerBridge::Entry* timerBridge::Slot(Handle handle) const {
   return &entries_[handle - 1];
 }
 
-timerBridge::Handle timerBridge::Claim(Callback fn, void* ctx) {
+timerBridge::Handle timerBridge::Claim(Callback fn, void* ctx, const pObject* owner) {
   if (fn == nullptr) {
     dropped_.fetch_add(1, std::memory_order_relaxed);
     return 0;
@@ -80,6 +84,7 @@ timerBridge::Handle timerBridge::Claim(Callback fn, void* ctx) {
     // so a job still queued from that previous owner finds nothing to do.
     e.fn = fn;
     e.ctx = ctx;
+    e.owner = owner;
     e.wantOn.store(false, std::memory_order_relaxed);
     e.wantPeriod.store(1, std::memory_order_relaxed);
     e.startSeq.store(0, std::memory_order_relaxed);
@@ -104,23 +109,28 @@ void timerBridge::Release(Handle handle) {
   Entry* e = Slot(handle);
   if (e == nullptr) return;
 
+  timerThread::timerID last = timerThread::noTimer;
   {
     std::scoped_lock lock(e->mtx);
-    // Stop wanting anything *before* the state goes back to FREE, so a job that
-    // is already queued for this slot has nothing to act on even if it observes
-    // the two stores out of order.
-    e->wantOn.store(false, std::memory_order_relaxed);
-    // ClearTimer blocks until an in-flight callback returns on the timer
-    // worker. That handshake is the point: it is what lets the owner's fields
-    // die once this returns. Never the audio thread — this is a destructor.
-    if (e->armedId != timerThread::noTimer) {
-      TimerThread().ClearTimer(e->armedId);
-      e->armedId = timerThread::noTimer;
-    }
+    // Closed *before* the wait below: neither a job that is already queued for
+    // this slot nor a request made by the tick waited for can arm it again.
+    e->state.store(STATE_CLOSING, std::memory_order_relaxed);
+    Disarm(*e);
+    last = e->retiredId;
+  }
+  // ClearTimer blocks until an in-flight callback returns on the timer worker.
+  // That handshake is the point: it is what lets the owner's fields die once
+  // this returns. Never the audio thread — this is a destructor. With the mutex
+  // released, or a job queued for this slot would hold the pool up until the tick
+  // is over (issue #1525).
+  TimerThread().ClearTimer(last);
+  {
+    std::scoped_lock lock(e->mtx);
     e->armedSeq = 0;
     e->armedPeriod = 0;
     e->fn = nullptr;
     e->ctx = nullptr;
+    e->owner = nullptr;
     e->state.store(STATE_FREE, std::memory_order_release);
   }
 
@@ -173,6 +183,33 @@ void timerBridge::ArmJob(Entry& e) {
   // this path exists for cannot be running either.
 }
 
+void timerBridge::Disarm(Entry& e) {
+  // A tick that has not passed Tick's check yet turns back there.
+  ++e.run;
+  if (e.armedId == timerThread::noTimer) return;
+  if (TimerThread().CancelTimer(e.armedId)) e.retiredId = e.armedId;
+  e.armedId = timerThread::noTimer;
+}
+
+void timerBridge::Tick(Entry& e, std::uint64_t run) {
+  Callback fn = nullptr;
+  void* ctx = nullptr;
+  // Outlives the call below, and nothing of the owner or its patcher is touched
+  // after it.
+  std::optional<patcherImplementation::objectPin> pin;
+  {
+    std::scoped_lock lock(e.mtx);
+    if (e.run != run) return;
+    fn = e.fn;
+    ctx = e.ctx;
+    // Under the mutex, so whoever cancels this run finds either the pin or a
+    // tick that will turn back.
+    pObject* parent = e.owner != nullptr ? e.owner->Parent() : nullptr;
+    if (parent != nullptr) pin.emplace(*static_cast<patcherImplementation*>(parent));
+  }
+  fn(ctx);
+}
+
 void timerBridge::Reconcile(Entry& e) {
   if (e.state.load(std::memory_order_acquire) != STATE_BUSY) return;
 
@@ -183,22 +220,17 @@ void timerBridge::Reconcile(Entry& e) {
   if (seq != e.armedSeq) {
     // A start or a stop: the run this timer belongs to has been replaced, so
     // the timer is replaced with it rather than retimed. That is what makes a
-    // restart a genuine re-phase.
-    if (e.armedId != timerThread::noTimer) {
-      TimerThread().ClearTimer(e.armedId);
-      e.armedId = timerThread::noTimer;
-    }
+    // restart a genuine re-phase. A tick of the old run may still be going; the
+    // new timer's first one comes after it, there being one timer thread.
+    Disarm(e);
     e.armedSeq = seq;
     if (on) {
-      Callback fn = e.fn;
-      void* ctx = e.ctx;
-      if (fn != nullptr) {
-        // The std::function is built here — on the pool or on the control
-        // thread — and never by the requester, which is the point of taking a
-        // function pointer and a context instead of a callable.
-        e.armedId = TimerThread().Add(period, period, [fn, ctx] { fn(ctx); });
-        e.armedPeriod = period;
-      }
+      // The std::function is built here — on the pool or on the control thread —
+      // and never by the requester, which is the point of taking a function
+      // pointer and a context instead of a callable.
+      Entry* slot = &e;
+      e.armedId = TimerThread().Add(period, period, [slot, run = e.run] { Tick(*slot, run); });
+      e.armedPeriod = period;
     }
     return;
   }
@@ -253,16 +285,36 @@ void timerBridge::ApplyStart(Handle handle, timerThread::millisec periodMs) {
   Entry* e = Slot(handle);
   if (e == nullptr) return;
   WantStart(*e, periodMs);
-  std::scoped_lock lock(e->mtx);
-  Reconcile(*e);
+  Settle(*e);
 }
 
 void timerBridge::ApplyStop(Handle handle) {
   Entry* e = Slot(handle);
   if (e == nullptr) return;
   WantRun(*e, false);
+  Settle(*e);
+}
+
+void timerBridge::Cancel(Handle handle) {
+  Entry* e = Slot(handle);
+  if (e == nullptr) return;
+  WantRun(*e, false);
   std::scoped_lock lock(e->mtx);
   Reconcile(*e);
+}
+
+void timerBridge::Settle(Entry& e) {
+  timerThread::timerID last = timerThread::noTimer;
+  {
+    std::scoped_lock lock(e.mtx);
+    Reconcile(e);
+    last = e.retiredId;
+  }
+  // The tick may be waiting for the pool, so the pool must not wait for the tick
+  // (issue #1525). Any other thread does, with the mutex released, and also for
+  // a tick the pool has left running. Returns at once when there is none, and on
+  // the timer thread, where the tick is this one.
+  if (!INTERNAL::threadPool::onWorker()) TimerThread().ClearTimer(last);
 }
 
 void timerBridge::RefreshPeriod(Handle handle, std::int64_t seen, timerThread::millisec periodMs) {

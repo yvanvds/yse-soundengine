@@ -196,6 +196,13 @@ namespace YSE {
       // this sends is the last thing the object ever sends.
       virtual void Teardown(THREAD thread);
 
+      // Stop this object's millisecond timer, if it has one, without waiting for
+      // a tick that is running (issue #1525): the tick holds a pin on the patcher
+      // (timerBridge::Cancel). Called on an object that no snapshot and no send
+      // can reach any more, before it is freed on the background pool, which
+      // must not wait for a tick. Any thread but the audio callback.
+      virtual void StopTimer();
+
       // Detach this object from every peer it is wired to, without freeing it,
       // so the next GraphState holds no reference to it (issue #226).
       void UnwireFromPeers();

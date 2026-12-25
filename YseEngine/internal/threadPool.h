@@ -111,6 +111,11 @@ namespace YSE {
       // their next tick.
       void addJob(threadPoolJob* job);
 
+      // Whether the calling thread is a worker of a background pool. A worker
+      // must not wait for a thread that can itself be waiting for the pool
+      // (issue #1525).
+      static bool onWorker();
+
       // only used by threadPoolThread, returns nullptr when the pool shuts down
       threadPoolJob* getJob();
 

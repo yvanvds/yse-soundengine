@@ -282,6 +282,7 @@ namespace YSE {
     // reaches it — and reached at all, which the old check was not: it compared
     // `const char*` pointers, so what read as a guarantee never fired.
     void Teardown(YSE::THREAD thread) override;
+    void StopTimer() override;
 
     // A live SetParams stores `period` / `periodbeats` at once, on the caller's
     // thread, instead of queueing them for the next rendered block (issue

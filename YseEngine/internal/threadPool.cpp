@@ -47,7 +47,7 @@ namespace {
 
   // The pool whose worker this thread is, or nullptr on any other thread. Set
   // once by threadPoolThread::run(); read by join() to tell a worker joining a
-  // job from a control thread joining one (issue #1257).
+  // job from a control thread joining one (issue #1257), and by onWorker().
   thread_local YSE::INTERNAL::threadPool* t_workerPool = nullptr;
 } // namespace
 
@@ -168,6 +168,10 @@ void YSE::INTERNAL::threadPool::addJob(threadPoolJob* job) {
   // Already queued or running: the thread holding the job runs it for this
   // start() too, and a second ring entry would outlive join() (issue #1503).
   if (job->start()) push(job);
+}
+
+bool YSE::INTERNAL::threadPool::onWorker() {
+  return t_workerPool != nullptr;
 }
 
 void YSE::INTERNAL::threadPool::push(threadPoolJob* job) {

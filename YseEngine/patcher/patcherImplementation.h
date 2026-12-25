@@ -381,7 +381,8 @@ namespace YSE {
       // names, for as long as its fan-out runs. The lock-free pHandle getters
       // hold one too, taken before they load the handle's object, so an
       // object a structural SetParams has just swapped out stays allocated
-      // under them (issue #968).
+      // under them (issue #968). A timer's tick holds one from start to end
+      // (timerBridge, issue #1525).
       //
       // The last pin to go also has a patcher nobody owns any more deleted
       // (issue #1513, see ReleaseFromSound).
@@ -473,10 +474,11 @@ namespace YSE {
       // The sound's implementation lets go, the last thing it does with the
       // graph. True when the host has already let go, and the caller deletes
       // it. False when the host still owns it, or when a send is still inside it
-      // (a control-side pin is held). In that case it is torn down here, so that
-      // no new send can start, and the last pin to go has the pool delete it
-      // (issue #1513). Slow pool, which must not wait for a send: a host
-      // callback that send has reached can itself be waiting for the pool.
+      // (a control-side pin is held), a timer's tick included. In that case it is
+      // torn down here, so that no new send can start, and the last pin to go has
+      // the pool delete it (issues #1513, #1525). Slow pool, which must not wait
+      // for a send: a host callback that send has reached can itself be waiting
+      // for the pool.
       bool ReleaseFromSound();
 
       // Deletes the patchers whose last pin went after ReleaseFromSound. A job on
@@ -1081,6 +1083,13 @@ namespace YSE {
       // the engine's lists, no more background passes, the patch emptied and off
       // the buses. False when emptying it threw; the destructor then tries again.
       bool BeginTeardown();
+      // After BeginTeardown, on the thread that is to delete the patcher. True:
+      // nothing is running in it and nothing will, so the destructor has nothing
+      // to wait for. False: a send or a tick is, and the last pin to go queues the
+      // delete. The caller no longer has the patcher then.
+      bool ReadyToDelete();
+      // Leave the delete to the last pin; false when none is held.
+      bool LeaveToLastPin();
       // Any thread, lock-free: this patcher goes to the pool. It may be deleted
       // before this returns.
       void QueueDelete();
