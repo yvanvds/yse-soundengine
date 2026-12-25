@@ -1,0 +1,56 @@
+// Key switches (issue #1471), in the shape of VSCO 2 CE's Clarinet-KS.sfz: a
+// <control> block per articulation moves default_path, only the first group
+// sets sw_default, and the articulations use the same sample names.
+<control>
+default_path=key_switch\susLong\
+
+<group> //Begin Sustain Long Group
+
+sw_default=c2
+sw_lokey=c2
+sw_hikey=c#2
+sw_last=c2
+sw_label=C2 Sustain Long
+seq_length=1
+seq_position=1
+group_label=susLong_gr_1
+
+<region>
+sample=clar_A3.wav
+lokey=50
+hikey=94
+pitch_keycenter=57
+
+<control>
+default_path=key_switch\stac\
+
+<group> //Begin Staccato Group
+
+sw_lokey=c2
+sw_hikey=c#2
+sw_last=c#2
+sw_label=C#2 Staccato
+seq_length=2
+seq_position=1
+
+<region>
+sample=clar_A3.wav
+lokey=50
+hikey=94
+pitch_keycenter=57
+
+<group>
+
+sw_lokey=c2
+sw_hikey=c#2
+sw_last=c#2
+sw_label=C#2 Staccato
+seq_length=2
+seq_position=2
+
+<region>
+sample=clar_A3.wav
+lokey=50
+hikey=94
+pitch_keycenter=57
+tune=5

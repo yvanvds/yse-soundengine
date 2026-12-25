@@ -412,6 +412,7 @@ set(YSE_TEST_SOURCES
   patcher/test_patcher_signal_loops.cpp
   patcher/test_patcher_tapin_tapout.cpp
   patcher/test_patcher_buffer.cpp
+  patcher/test_patcher_shared_names.cpp
   patcher/test_patcher_info.cpp
   patcher/test_patcher_stretch.cpp
   patcher/test_patcher_sfinfo.cpp
@@ -863,6 +864,18 @@ set_tests_properties(yse_tests_monolithic_refused PROPERTIES
   TIMEOUT 30
   LABELS tests
 )
+
+# The opt-in content-pack fetch (issue #1468), against a made-up library served
+# from file:// URLs. Needs neither the network nor yse_tests.
+if(NOT ANDROID)
+  add_test(
+    NAME    yse_content_pack_fetch
+    COMMAND "${CMAKE_COMMAND}"
+            "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/content_pack_fetch"
+            -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/test_content_pack_fetch.cmake"
+  )
+  set_tests_properties(yse_content_pack_fetch PROPERTIES LABELS tests)
+endif()
 
 # Engine init/close lifecycle (issue #132). Isolated in its own process because
 # System::close() tears down process-global state (thread pools, named bus) that
@@ -1725,6 +1738,7 @@ set_source_files_properties(
   patcher/test_patcher_signal_loops.cpp
   patcher/test_patcher_tapin_tapout.cpp
   patcher/test_patcher_buffer.cpp
+  patcher/test_patcher_shared_names.cpp
   patcher/test_patcher_info.cpp
   patcher/test_patcher_stretch.cpp
   patcher/test_patcher_sfinfo.cpp

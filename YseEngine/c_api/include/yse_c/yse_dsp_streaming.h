@@ -111,7 +111,8 @@ typedef struct YseSfzInstrument YseSfzInstrument;
 /** Owned — release with yse_dsp_file_stream_cues_destroy. ONE SHARE of an
    engine cue table, not the table: a table lives while any handle or player
    holds it, and while one does, every acquire of its name gives the same
-   table. */
+   table. A patcher that gave its names up does not count
+   (yse_patcher_release_shared_names). */
 typedef struct YseDspFileStreamCues YseDspFileStreamCues;
 #endif
 
@@ -631,15 +632,20 @@ YSE_C_API void yse_dsp_sfz_sampler_note_off(YseDspProcessor* p, int note);
 /** The sustain pedal: 1 down, 0 up (releasing the notes it held). */
 YSE_C_API void yse_dsp_sfz_sampler_set_sustain(YseDspProcessor* p, int down);
 YSE_C_API int yse_dsp_sfz_sampler_get_sustain(YseDspProcessor* p);
-/** The pitch wheel, -1 to 1 (held there): two semitones either way. */
+/** MIDI controller `number` (0 .. 127) at `value` (held to 0 .. 1). 64 is the
+   sustain pedal, down from 0.5 up. */
+YSE_C_API void yse_dsp_sfz_sampler_set_controller(YseDspProcessor* p, int number, float value);
+YSE_C_API float yse_dsp_sfz_sampler_get_controller(YseDspProcessor* p, int number);
+/** The pitch wheel, -1 to 1 (held there): two semitones either way, unless the
+   instrument sets bend_up / bend_down. */
 YSE_C_API void yse_dsp_sfz_sampler_set_pitch_bend(YseDspProcessor* p, float position);
 YSE_C_API float yse_dsp_sfz_sampler_get_pitch_bend(YseDspProcessor* p);
 /** Release every note, the pedal's too. */
 YSE_C_API void yse_dsp_sfz_sampler_all_notes_off(YseDspProcessor* p);
 /** Silence every voice at once. */
 YSE_C_API void yse_dsp_sfz_sampler_all_sound_off(YseDspProcessor* p);
-/** One raw MIDI channel message (any channel): note on / off, controllers 64,
-   120, 121 and 123, the pitch wheel. */
+/** One raw MIDI channel message (any channel): note on / off, controllers (64
+   sustain, 120 all sound off, 121 reset, 123 all notes off), the pitch wheel. */
 YSE_C_API void yse_dsp_sfz_sampler_midi(YseDspProcessor* p, int status, int data1, int data2);
 /** The output volume in dB, smoothed. 0. */
 YSE_C_API void yse_dsp_sfz_sampler_set_volume(YseDspProcessor* p, float decibels);

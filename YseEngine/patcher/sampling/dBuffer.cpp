@@ -1,6 +1,7 @@
 #include "dBuffer.h"
 #include "../pListArgs.h"
 #include "../pSelector.h"
+#include "../../dsp/sampling/nameHolder.hpp"
 #include "../../implementations/logImplementation.h"
 #include <cstdio>
 #include <cstring>
@@ -78,7 +79,8 @@ PARM_CLEAR() {
 
 // Control thread: a change of argument rebuilds the object (the callbacks
 // make ParamsNeedRebuild() true), so this runs on an object no audio thread
-// has seen yet. The names are process-wide, so nothing here needs the patcher.
+// has seen yet. The names are process-wide, and SharedNames() is set before the
+// parameters, so nothing here needs the patcher.
 PARM_PARSE() {
   Bind();
   ApplyArguments();
@@ -98,7 +100,7 @@ void dBuffer::Bind() {
   if (bufferName.empty()) {
     if (buffer == nullptr || !buffer->name().empty()) buffer = DSP::sampleBuffer::create();
   } else if (buffer == nullptr || buffer->name() != bufferName) {
-    buffer = DSP::sampleBufferRegistry::acquire(bufferName);
+    buffer = SharedNames().acquireBuffer(bufferName);
   }
   bufferId = buffer->id();
 }
@@ -177,6 +179,7 @@ bool dBuffer::Submit(bufferMessage& task, const char* text, std::size_t textLeng
   fileScheduler* io = FileIO();
   if (io == nullptr) return false;
   task.id = bufferId;
+  task.names = &SharedNames();
   // A message that finds every slot taken waits in `backlog` (issue #1374),
   // a bounded copy into a ring allocated at construction.
   switch (backlog.Submit(
@@ -255,8 +258,9 @@ bool dBuffer::RunPathTask(char* args, std::size_t argBytes, const char* path) {
   bufferMessage task;
   std::memcpy(&task, args, sizeof(task));
 
-  // By id, not through the object: it may have been deleted since.
-  std::shared_ptr<DSP::sampleBuffer> buf = DSP::sampleBufferRegistry::findById(task.id);
+  // By id, not through the object: it may have been deleted since. Without a
+  // claim, so a long write does not keep the name taken (issue #1459).
+  std::shared_ptr<DSP::sampleBuffer> buf = DSP::nameHolder::bufferById(task.id);
   if (buf == nullptr) return false;
 
   const bool ok = ApplyBufferMessage(*buf, task, path);

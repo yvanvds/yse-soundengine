@@ -34,7 +34,68 @@ decodes every referenced sample into memory off the audio thread; it returns
    :lines: 40-52
 
 From here it is an ordinary synth: ``noteOn`` plays a mapped region,
-pitch-shifting and layering as the SFZ describes.
+pitch-shifting and layering as the SFZ describes. Regions can also be
+alternatives for the same key: ``seq_position`` / ``seq_length`` play them in
+turn, and ``lorand`` / ``hirand`` pick one at random for each note.
+
+Regions with ``trigger=release`` play when the note is released, such as the
+damper falling back on a piano string: at the note-off, or when the pedal comes
+up if it held the note. They need the note to be sounding still.
+``trigger=release_key`` regions play when the key itself goes up, whatever the
+pedal does. ``rt_decay`` makes either softer by that many dB for each second
+the note lasted. The release sample plays to its end in the voice of its note,
+so an instrument that has them keeps its voices a little longer.
+
+Key switches
+------------
+
+An instrument with several articulations often chooses one with keys outside
+its playing range: press the switch, and the next notes are staccato. Send the
+switch as an ordinary ``noteOn``. Notes that already sound do not change, and a
+switch without a region of its own takes no voice. The opcodes are ``sw_last``,
+``sw_lokey`` / ``sw_hikey`` and ``sw_default``; ``sw_down`` / ``sw_up`` play a
+region while a key is held or not, and ``sw_previous`` after a given note.
+
+The loaded instrument lists its switches, so a program can show them:
+
+.. code-block:: cpp
+
+   for (const auto& s : proto_->instrument()->model.keySwitches)
+     std::cout << s.key << ' ' << s.label << (s.isDefault ? " (default)" : "") << '\n';
+
+In C, ``yse_sfz_get_key_switch_count`` and its companions read the same list.
+Each synth remembers its own switches, also when several play one loaded
+instrument. A voice group hears only the keys in the note range it was given in
+``addVoices``, so that range must include the switches.
+
+Controllers
+-----------
+
+An instrument can react to MIDI controllers while its notes sound. Send them
+with ``controller(channel, number, value)``, the value from 0 to 1:
+
+- ``xfin_loccN`` / ``xfout_loccN`` crossfade between recorded dynamics, so the
+  mod wheel or a breath controller swells a held note.
+- ``volume_onccN``, ``amplitude_onccN``, ``pan_onccN`` and ``tune_onccN`` tie a
+  level, the pan or the pitch to a controller. The pan needs a voice with two
+  outputs, ``samplerVoice(2)``.
+- ``loccN`` / ``hiccN`` choose the regions of the next notes, for example other
+  samples while the pedal is down.
+- ``on_loccN`` / ``on_hiccN`` start a region from the controller itself, such as
+  the noise of the pedal. It sounds once each time the controller enters the
+  range.
+
+Changes are smoothed over about 10 ms. The file can set start values
+(``set_ccN``) and names (``label_ccN``), which a program can show as knobs:
+
+.. code-block:: cpp
+
+   for (const auto& c : proto_->instrument()->model.controllers)
+     std::cout << c.number << ' ' << c.label << " starts at " << c.start << '\n';
+
+In C, ``yse_sfz_get_controller_count`` and its companions read the same list.
+``bend_up`` and ``bend_down`` set how far the pitch wheel bends a region, two
+semitones either way without them.
 
 The sustain pedal
 -----------------

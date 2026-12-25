@@ -84,7 +84,7 @@ void dPoke::SetParent(pObject* newParent) {
 // Control thread: the name is a string parameter, so a change of argument
 // rebuilds the object and this runs on one no audio thread has seen.
 PARM_PARSE() {
-  binding.Bind(bufferName);
+  binding.Bind(*this, bufferName);
   StoreChannel(channel.load(std::memory_order_relaxed));
 }
 

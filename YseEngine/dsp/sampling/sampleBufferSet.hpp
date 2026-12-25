@@ -22,7 +22,15 @@
 #include "sampleBuffer.hpp"
 
 namespace YSE {
+  /// @cond INTERNAL
+  namespace PATCHER {
+    class dPolybuffer;
+  }
+  /// @endcond
+
   namespace DSP {
+
+    class nameHolder;
 
     /**
      *  @brief A numbered collection of sample buffers that share a name:
@@ -42,7 +50,10 @@ namespace YSE {
      *  ``polybuffer~`` objects with the same name do. ``acquire("")`` makes
      *  a set with a name of its own, ``polybuffer-<id>``, so its buffers
      *  can still be reached by name. The set lives while something holds
-     *  it; its buffers live while it, or anyone else, holds them.
+     *  it; its buffers live while it, or anyone else, holds them. When a
+     *  patcher that let go of its names (``patcher::ReleaseSharedNames``,
+     *  issue #1459) is the only one left holding a set, the set's name is
+     *  free, and so are its buffers' names that nobody else holds.
      *
      *  **Indexes** count from 1, as the names do: ``buffer(1)`` is
      *  ``kit.1``.
@@ -195,7 +206,19 @@ namespace YSE {
       void clear();
 
     private:
+      friend class nameHolder;
+      // Its background tasks must not keep a buffer's name taken, so they use
+      // the held members below (issue #1459).
+      friend class YSE::PATCHER::dPolybuffer;
+
       sampleBufferSet(std::string name, std::uint64_t id);
+
+      // `buffer`, `buffers`, `append` and `appendEmpty`, giving the set's own
+      // shares: they are no claim of the host's on the name.
+      std::shared_ptr<sampleBuffer> heldBuffer(std::size_t index) const;
+      std::vector<std::shared_ptr<sampleBuffer>> heldBuffers() const;
+      std::shared_ptr<sampleBuffer> appendHeld(const char* path);
+      std::shared_ptr<sampleBuffer> appendEmptyHeld(Flt ms, UInt channels);
 
       // The buffer the next append fills, emptied of its file details: the
       // named one at `index`.
@@ -204,6 +227,9 @@ namespace YSE {
 
       const std::string setName;
       const std::uint64_t setId;
+      // Holds the buffers' names (issue #1459); lets go of them when the set
+      // loses its own.
+      const std::unique_ptr<nameHolder> holder;
 
       // Serialises the changes, held across a file load. Taken before
       // `mutex`, never after it.

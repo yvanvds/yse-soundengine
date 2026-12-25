@@ -152,6 +152,35 @@ namespace YSE {
     const std::string& name() const;
 
     /**
+     *  @brief Give up the process-wide names of this patcher's objects, for a
+     *         patcher that is being closed but cannot be destroyed yet (issue
+     *         #1459).
+     *
+     *  Sample buffers (``~buffer`` and every object that names one), buffer
+     *  sets (``~polybuffer``) and cue lists (``~sflist``, ``~sfplay``) are
+     *  shared by name across all patchers and the host. While a closing
+     *  patcher waits for its file requests, or for a sound to let go of it,
+     *  a new patch with a ``~buffer drums`` would adopt its samples. After
+     *  this call it gets a new, empty ``drums``.
+     *
+     *  This patcher keeps what it has: it goes on sounding, and a file
+     *  request still waiting or running uses the old buffers. A name that
+     *  something else also holds stays taken, with its samples: another
+     *  patcher that has not called this, or the host through
+     *  ``DSP::sampleBufferRegistry``. The names are given up when the call
+     *  returns; nothing has to render.
+     *
+     *  There is no way back. A buffer this patcher names afterwards is the
+     *  one it knew by that name at the call, or one of its own.
+     *
+     *  The names ``.coll``, ``.dict``, ``.array`` and ``.value`` share follow
+     *  the patcher's name instead: ``name("")`` frees those. The destructor
+     *  makes this call itself when a sound still holds the graph. Nothing
+     *  before ``create()``. Control thread.
+     */
+    void ReleaseSharedNames();
+
+    /**
      *  @brief Add an object to the patcher.
      *
      *  @param type Type identifier (see ``YSE::OBJ``).

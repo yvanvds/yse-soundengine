@@ -707,7 +707,7 @@ makes that safe without a lock:
    // PARM_PARSE: control thread. Registering the parse callback makes a
    // name change rebuild the object, so a running block never sees a rebind.
    PARM_PARSE() {
-     reader.bind(DSP::sampleBufferRegistry::acquire(bufferName));
+     reader.bind(SharedNames().acquireBuffer(bufferName));
    }
 
    CALC() {
@@ -729,6 +729,11 @@ The rules:
 - ``acquire`` creates an empty buffer when the name is not held yet, so the
   object works before its ``~buffer`` exists and plays silence until it is
   filled. Names are process-wide, not scoped to the patcher.
+- Name buffers, buffer sets and cue lists through ``SharedNames()``, never
+  through ``DSP::sampleBufferRegistry``, ``sampleBufferSet::acquire`` or
+  ``fileStreamCues::acquire``: those are the host's, and what they return
+  keeps the name taken after the patcher gave it up (issue `#1459
+  <https://github.com/yvanvds/yse-soundengine/issues/1459>`_).
 - ``view.sampleRate()`` is the rate the samples are at; play at
   ``view.sampleRate() / SAMPLERATE``. Cache neither across blocks.
 - The DSP class takes the view (or the reader) per block, not the buffer,
@@ -740,9 +745,9 @@ The rules:
   and the last file's path, channels, loops and instrument data in one
   consistent ``DSP::sampleBufferInfo``, but it locks and copies, so call it
   in a ``fileScheduler`` task (``RequestTask``), never in a message handler.
-  The task looks the buffer up by name with ``sampleBufferRegistry::find``
-  and writes the answer into its fixed record; ``DeliverFileResult`` sends
-  it.
+  The task looks the buffer up by name with ``findBuffer`` of the object's
+  ``SharedNames()``, whose address goes into the record, and writes the answer
+  into that fixed record; ``DeliverFileResult`` sends it.
 
 Writing a sample buffer
 ~~~~~~~~~~~~~~~~~~~~~~~
@@ -816,7 +821,7 @@ one-slot mailbox:
      pObject::SetParent(p);
      EnableFileIO();  // the scheduler the task goes through
    }
-   PARM_PARSE() { binding.Bind(bufferName); }
+   PARM_PARSE() { binding.Bind(*this, bufferName); }
    MESSAGES() {
      if (binding.HandleSet(*this, message)) return;
      ...

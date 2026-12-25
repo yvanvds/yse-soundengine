@@ -9,9 +9,9 @@
     into an immutable region table, plus allocation-free region-resolution
     free functions the sampler voice (#174) calls on the audio thread.
 
-    Nothing in this file runs on the audio thread except resolveLayers(),
-    which is allocation-free and takes only integer field compares over the
-    immutable table.
+    Nothing in this file runs on the audio thread except the functions under
+    "Region resolution", which are allocation-free and take only integer and
+    float field compares over the immutable table.
 
   ==============================================================================
 */
@@ -19,6 +19,8 @@
 #ifndef SFZMODEL_HPP_INCLUDED
 #define SFZMODEL_HPP_INCLUDED
 
+#include <array>
+#include <cstdint>
 #include <string>
 #include <vector>
 
@@ -41,12 +43,35 @@ namespace YSE {
     /// Distinct from a real de-duplicated sample entry.
     constexpr int SFZ_SILENCE_SAMPLE = -2;
 
+    /// "No key": an unset key-switch opcode, or a switch not pressed yet.
+    constexpr int SFZ_NO_KEY = -1;
+
+    /// How many different sw_lokey..sw_hikey ranges one instrument keeps
+    /// apart, each with its own last-pressed switch. Further ranges share the
+    /// last one; the parser warns.
+    constexpr int SFZ_MAX_SWITCH_RANGES = 8;
+
+    /// How many MIDI controllers there are. The extended ones of ARIA (128 and
+    /// up) are not supported.
+    constexpr int SFZ_CONTROLLERS = 128;
+
+    /// The value of every controller of one channel, each in [0, 1].
+    using sfzControllerValues = std::array<float, SFZ_CONTROLLERS>;
+
     /// How a region's sample loops (the SFZ ``loop_mode`` opcode).
     enum sfzLoopMode {
       SFZ_NO_LOOP, ///< Play once from offset to end, then EG release.
       SFZ_ONE_SHOT, ///< Play to completion ignoring note-off (drums).
       SFZ_LOOP_CONTINUOUS, ///< Loop while held and through the release tail.
       SFZ_LOOP_SUSTAIN, ///< Loop only while held; play out on release.
+    };
+
+    /// What starts a region (the SFZ ``trigger`` opcode).
+    enum sfzTrigger {
+      SFZ_TRIGGER_ATTACK, ///< The note-on.
+      SFZ_TRIGGER_RELEASE, ///< The note's release: key up, and no pedal holds it.
+      SFZ_TRIGGER_RELEASE_KEY, ///< The key going up, whatever the pedals do.
+      SFZ_TRIGGER_COUNT, ///< How many triggers there are.
     };
 
     /// How a region is silenced when its off_by group chokes it (the SFZ
@@ -56,8 +81,8 @@ namespace YSE {
       SFZ_OFF_NORMAL, ///< Choke by triggering the region's own ampeg_release.
     };
 
-    /// Crossfade curve shape (the SFZ ``xf_keycurve`` / ``xf_velcurve``
-    /// opcodes).
+    /// Crossfade curve shape (the SFZ ``xf_keycurve`` / ``xf_velcurve`` /
+    /// ``xf_cccurve`` opcodes).
     enum sfzCurve {
       SFZ_CURVE_GAIN, ///< Linear-amplitude crossfade curve.
       SFZ_CURVE_POWER, ///< Equal-power crossfade curve (SFZ default).
@@ -72,16 +97,58 @@ namespace YSE {
       bool silence = false; ///< True for sample=*silence (no file).
     };
 
+    /// A range of controller values, 0..127 with both ends included
+    /// (``loccN`` / ``hiccN``, ``on_loccN`` / ``on_hiccN``).
+    struct sfzControllerRange {
+      int controller = 0; ///< 0..127.
+      int lo = 0, hi = 127;
+    };
+
+    /// A crossfade over controller values 0..127 (``xfin_loccN`` and family).
+    /// The defaults fade nothing.
+    struct sfzControllerFade {
+      int controller = 0; ///< 0..127.
+      int inLo = 0, inHi = 0; ///< Silent at inLo, full from inHi on.
+      int outLo = 127, outHi = 127; ///< Full up to outLo, silent at outHi.
+    };
+
+    /// How far a controller at its top moves a value (``volume_onccN`` and
+    /// family).
+    struct sfzControllerDepth {
+      int controller = 0; ///< 0..127.
+      float depth = 0.0f;
+    };
+
     /// Fully flattened, immutable region. All hierarchy (global/master/group)
     /// has been merged at parse time; the voice never walks a chain. Fields
-    /// are the RT-ready shape from spec §13 — integer compares on the audio
-    /// thread, no strings, no allocation on read.
+    /// are the RT-ready shape from spec §13 — integer and float compares on the
+    /// audio thread, no strings, no allocation on read.
     struct sfzRegion {
       // --- selection (integer compares on the audio thread) ---
       int lokey = 0, hikey = 127; ///< Key range, 0..127.
       int lovel = 1, hivel = 127; ///< Velocity range, 1..127.
       int pitchKeycenter = 60; ///< Note that plays the sample at recorded pitch.
       int seqPosition = 1, seqLength = 1; ///< Round-robin (1/1 = always).
+      float lorand = 0.0f, hirand = 1.0f; ///< Random range [lorand, hirand) (0/1 = always).
+      int trigger = SFZ_TRIGGER_ATTACK; ///< What starts the region.
+
+      // --- key switches (SFZ_NO_KEY = no condition) ---
+      int swLast = SFZ_NO_KEY; ///< Sounds while this is the switch pressed last.
+      int swDown = SFZ_NO_KEY; ///< Sounds while this key is down.
+      int swUp = SFZ_NO_KEY; ///< Sounds while this key is up.
+      int swPrevious = SFZ_NO_KEY; ///< Sounds when this was the note before.
+      int swLokey = 0, swHikey = 127; ///< The switches that take over from swLast.
+      int switchRange = 0; ///< The slot of that range in sfzKeyState::last.
+
+      // --- controllers (empty = none) ---
+      std::vector<sfzControllerRange> ccRanges; ///< Sounds only while all of these hold.
+      std::vector<sfzControllerRange> ccTriggers; ///< Starts when a controller enters one.
+      std::vector<sfzControllerFade> ccFades; ///< Live crossfades, multiplied.
+      int xfCccurve = SFZ_CURVE_POWER;
+      std::vector<sfzControllerDepth> volumeCC; ///< dB, added to volumeDb.
+      std::vector<sfzControllerDepth> amplitudeCC; ///< Percent, each a factor on the level.
+      std::vector<sfzControllerDepth> panCC; ///< Added to pan, in its units.
+      std::vector<sfzControllerDepth> tuneCC; ///< Cents, added to the pitch.
 
       // --- crossfades (NOTE_ON-time constant gains; 0 = unset) ---
       int xfinLokey = 0, xfinHikey = 0, xfoutLokey = 0, xfoutHikey = 0;
@@ -96,6 +163,8 @@ namespace YSE {
       float tuneCents = 0.0f; ///< tune / pitch, cents.
       int transposeSemis = 0; ///< transpose, semitones.
       float pitchKeytrack = 100.0f; ///< cents per key (100 = chromatic).
+      float bendUp = 200.0f; ///< Cents at the top of the pitch wheel.
+      float bendDown = -200.0f; ///< Cents at the bottom of the pitch wheel.
 
       // --- playback ---
       int sampleIndex =
@@ -110,10 +179,49 @@ namespace YSE {
       float volumeDb = 0.0f;
       float pan = 0.0f; ///< -100..100.
       float ampVeltrack = 100.0f; ///< percent.
+      float rtDecay = 0.0f; ///< Release regions: dB softer per second the note lasted.
 
       // --- amp EG (seconds; sustain 0..1) ---
       float egDelay = 0.0f, egAttack = 0.0f, egHold = 0.0f, egDecay = 0.0f;
       float egSustain = 1.0f, egRelease = 0.0f;
+    };
+
+    /// The keyboard as the sw_* opcodes see it. Mutable, so it is not part of
+    /// the shared table: whoever plays the instrument keeps one, starting from
+    /// sfzInstrument::initialKeys. Plain data, copied without allocating.
+    struct sfzKeyState {
+      std::array<int, SFZ_MAX_SWITCH_RANGES> last; ///< Per range, the switch pressed last.
+      int previous = SFZ_NO_KEY; ///< The note-on before this one.
+      std::array<std::uint64_t, 2> down{}; ///< One bit per key that is down.
+
+      sfzKeyState() {
+        last.fill(SFZ_NO_KEY);
+      }
+      /// Whether `key` (0..127) is down.
+      bool isDown(int key) const {
+        return ((down[static_cast<std::size_t>(key >> 6)] >> (key & 63)) & 1U) != 0;
+      }
+    };
+
+    /// A key that selects an articulation (sw_last), for a host to show.
+    struct sfzKeySwitch {
+      int key = 0; ///< The key, 0..127.
+      std::string label; ///< Its sw_label; empty when the file has none.
+      bool isDefault = false; ///< Selected before any switch is pressed (sw_default).
+    };
+
+    /// A controller that the instrument reacts to or names, for a host to show.
+    struct sfzController {
+      int number = 0; ///< 0..127.
+      std::string label; ///< Its label_ccN; empty when the file has none.
+      float start = 0.0f; ///< Its value before the first message, [0, 1] (set_ccN).
+    };
+
+    /// A controller that moved to a new value.
+    struct sfzControllerEvent {
+      int number = -1; ///< 0..127; -1 = no event.
+      float value = 0.0f; ///< Its value now, [0, 1].
+      float previous = 0.0f; ///< Its value before.
     };
 
     /// The parser's output: an immutable flattened region table plus the
@@ -122,6 +230,10 @@ namespace YSE {
     struct sfzInstrument {
       std::vector<sfzRegion> regions; ///< Flattened; index == file order.
       std::vector<sfzSample> samples; ///< De-duped by resolved path.
+      std::vector<sfzKeySwitch> keySwitches; ///< The sw_last keys, ascending; empty = none.
+      sfzKeyState initialKeys; ///< The keyboard before the first note (sw_default applied).
+      std::vector<sfzController> controllers; ///< Ascending; empty = it uses and names none.
+      sfzControllerValues startControllers{}; ///< Before the first message (set_ccN applied).
       std::string defaultPath; ///< Effective default_path at end of parse.
       std::string sourceFile; ///< Source .sfz path (for logging), if any.
 
@@ -149,18 +261,67 @@ namespace YSE {
     // ---- Region resolution (audio-thread callable; allocation-free) ---------
 
     /// Whether a region matches a raw (note 0..127, velocity 1..127), ignoring
-    /// round-robin. Pure integer compares.
+    /// round-robin, the random range, the key switches, the controllers and the
+    /// trigger. Pure integer compares.
     bool regionMatches(const sfzRegion& r, int note, int velocity);
 
-    /// Resolve the layer set that sounds for (note, velocity) on hit number
-    /// `hit` (the note's round-robin counter, 0-based). Writes up to
-    /// YSE_MAX_REGION_LAYERS region indices into `outIndices` (ascending file
-    /// order) and returns the count (0..YSE_MAX_REGION_LAYERS). If more than
-    /// the bound match, the set is truncated by the deterministic priority
-    /// rule (spec §5): narrowest velocity range, then narrowest key range,
-    /// then last-in-file. Allocation-free and O(regions) — safe on the audio
-    /// thread over the immutable table.
-    int resolveLayers(const sfzInstrument& inst, int note, int velocity, int hit,
+    /// Whether the sw_last / sw_down / sw_up / sw_previous conditions of a
+    /// region all hold for `keys`. Pure integer compares.
+    bool switchMatches(const sfzRegion& r, const sfzKeyState& keys);
+
+    /// Whether a controller value in [0, 1] lies in `range`. Values between two
+    /// steps of 0..127 belong to the lower one, so ranges that meet (63 and 64)
+    /// leave no gap.
+    bool controllerInRange(const sfzControllerRange& range, float value);
+
+    /// Whether the loccN / hiccN conditions of a region all hold for
+    /// `controllers` (SFZ_CONTROLLERS values). Null holds always.
+    bool controllersMatch(const sfzRegion& r, const float* controllers);
+
+    /// Whether `event` starts the region: it brings its controller into an
+    /// on_loccN..on_hiccN range that it was not in before.
+    bool controllerStarts(const sfzRegion& r, const sfzControllerEvent& event);
+
+    /// Key `note` (0..127) goes down. Updates `keys` and returns the keyboard
+    /// the regions of this note must be tested with: the key counts as down and
+    /// as the last switch already, `previous` is still the note before it.
+    /// Allocation-free, O(regions).
+    sfzKeyState pressKey(const sfzInstrument& inst, sfzKeyState& keys, int note);
+
+    /// Key `note` (0..127) goes up.
+    void releaseKey(sfzKeyState& keys, int note);
+
+    /// False when `note` is a key switch that sounds no region itself: it only
+    /// changes `keys`, so it must not take a voice from a sounding note.
+    /// `controllers` as in controllersMatch(). Allocation-free, O(regions).
+    bool needsVoice(const sfzInstrument& inst, const sfzKeyState& keys, const float* controllers,
+                    int note, int velocity);
+
+    /// Whether `event` starts any region. Allocation-free, O(regions).
+    bool needsVoice(const sfzInstrument& inst, const sfzKeyState& keys, const float* controllers,
+                    const sfzControllerEvent& event);
+
+    /// Resolve the layer set that `trigger` (an sfzTrigger) starts for
+    /// (note, velocity) on hit number `hit` (the note's round-robin counter, 0-based) with the
+    /// random number `random` in [0, 1). The caller draws `random` once per note-on, so all regions
+    /// of the note test the same number: a region sounds only when lorand <= random < hirand, and
+    /// hirand = 1 also covers 1. `keys` is the keyboard at the note-on (pressKey()): a region whose
+    /// key switches do not match it does not count, nor does one whose controller conditions do not
+    /// hold for `controllers` (see controllersMatch()). Regions with another trigger do not count
+    /// either, so release regions never push out an attack layer. Writes up to
+    /// YSE_MAX_REGION_LAYERS region indices into `outIndices` (ascending file order) and returns
+    /// the count (0..YSE_MAX_REGION_LAYERS). If more than the bound match, the set is truncated by
+    /// the deterministic priority rule (spec §5): narrowest velocity range, then narrowest key
+    /// range, then last-in-file. Allocation-free and O(regions) — safe on the audio thread over the
+    /// immutable table.
+    int resolveLayers(const sfzInstrument& inst, int note, int velocity, int hit, float random,
+                      const sfzKeyState& keys, const float* controllers, int trigger,
+                      int outIndices[YSE_MAX_REGION_LAYERS]);
+
+    /// The same for the regions that `event` starts (on_loccN / on_hiccN), whatever their keys,
+    /// velocities and trigger.
+    int resolveLayers(const sfzInstrument& inst, const sfzControllerEvent& event, int hit,
+                      float random, const sfzKeyState& keys, const float* controllers,
                       int outIndices[YSE_MAX_REGION_LAYERS]);
 
   } // namespace DSP

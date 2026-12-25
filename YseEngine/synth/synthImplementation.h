@@ -250,6 +250,14 @@ namespace YSE {
         DSP::panner panner;
       };
 
+      // The keys an instrument remembers (key switches, issue #1471), for voice
+      // types that ask for it. Built in setup(), then audio thread only.
+      struct groupKeyboard {
+        std::unique_ptr<keyboardState> state;
+        uint64_t heard = 0; // the last event reported to `state`
+        bool sounds = false; // what `state` answered to it
+      };
+
       // A group is one addVoices() call: n identical voices with a channel
       // filter and note range. Allocation is always within a matching group.
       struct voiceGroup {
@@ -259,6 +267,9 @@ namespace YSE {
         // every voice uses the aggregate position) or exactly one clone per
         // voice slot, parallel to voices/slots. Built on the setup pool.
         std::vector<std::unique_ptr<positionHandler>> handlers;
+        // Null for voices that need none. Shared by the groups that play the
+        // same instrument on the same channel, so a split instrument has one.
+        std::shared_ptr<groupKeyboard> keyboard;
         int channel = 0; // 0 = omni
         int lowNote = 0;
         int highNote = 127;
@@ -284,7 +295,9 @@ namespace YSE {
         bool softPedal = false; // CC 67 held
         Flt pitchWheel = 0.f; // last wheel value, [-1, 1]
         Flt aftertouch = 0.f; // last channel-wide pressure, [0, 1]
-        std::array<Flt, 128> controller{}; // last value of each CC, [0, 1]
+        // Last value of each CC, [0, 1], the pedals' too. The voices on the
+        // channel read it in place (dspVoice::getController).
+        std::array<Flt, 128> controller{};
       };
       static constexpr int kNumChannels = 16;
       // Map a MIDI channel (1..16) to a channels[] index, clamped so a stray
@@ -345,10 +358,22 @@ namespace YSE {
       void handleSoftPedal(int channel, bool down);
       // release a slot only if its key is up and no pedal still claims it
       void releaseIfUnheld(voiceSlot& slot);
-      // forward the channel's current wheel value to one voice / all its voices
-      void primeVoicePitchWheel(dspVoice& voice, int channel);
+      // Give a voice that starts a note its channel's wheel and controllers.
+      void primeVoice(dspVoice& voice, int channel);
+      // Hand a voice its note: pitch, velocity, key and channel. A note of -1 is
+      // a voice that a controller started.
+      void armVoice(dspVoice& voice, int channel, int note, Flt velocity);
+      // Tell the instruments on the channel that a controller moved; one may
+      // start a voice for it (issue #1472).
+      void hearController(int channel, int number, Flt value, Flt previous);
+      // note == -1: started by a controller, so no key holds it.
       void allocateInGroup(voiceGroup& group, int channel, int note, Flt velocity);
       void freeAllVoices();
+      // Setup pool: the keyboard state of a group under construction.
+      std::shared_ptr<groupKeyboard> keyboardFor(const voiceGroup& group) const;
+      // Report the current NOTE_ON to the group's keyboard state, once however
+      // many groups share it. False when the key sounds nothing.
+      bool hearNoteOn(voiceGroup& group, int channel, int note, Flt velocity);
       // Fill the per-voice fader scratch: all-ones for a normal voice, or the
       // declining steal ramp for a voice being stolen (issue #169). Consumed by
       // panner.spread() as its per-sample gain envelope.
@@ -401,6 +426,7 @@ namespace YSE {
 
       std::atomic<int> numVoicesTotal{0};
       uint64_t ageCounter = 0; // audio thread only
+      uint64_t eventCounter = 0; // events reported to keyboards; audio thread only
       int stealFadeSamples = 1; // computed in setup()
       // Device output width the voice panners are currently sized for (issue
       // #169). -1 until first sized; compared (together with the bed's own

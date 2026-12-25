@@ -38,7 +38,29 @@ Reading note state
 
 The engine delivers the current note's parameters as atomics you read inside
 ``process()``: ``getFrequency()`` (Hz), ``getVelocity()`` ([0, 1]),
-``getAftertouch()`` and ``getPitchWheel()`` ([-1, 1]). You never write them.
+``getAftertouch()``, ``getPitchWheel()`` ([-1, 1]) and ``isKeyDown()``, which is
+false once the key is up, also while a pedal still holds the note. You never
+write them.
+
+``getController(number)`` reads any MIDI controller of the voice's channel, in
+[0, 1]: 1 is the mod wheel, 2 breath, 11 expression, 64 the sustain pedal. It is
+the live value, right from the first block. A controller arrives in steps, so
+smooth it where a step would click:
+
+.. code-block:: cpp
+
+   // in process(); `swell_` is a member, set to the target at SS_WANTSTOPLAY
+   const float target = getController(1);
+   for (unsigned i = 0; i < samples[0].getLength(); ++i) {
+     swell_ += (target - swell_) * 0.002f;
+     samples[0].getPtr()[i] *= swell_;
+   }
+
+An instrument whose sound depends on keys played before the note, as the SFZ
+sampler's does with key switches, can return a
+:cpp:class:`YSE::SYNTH::keyboardState` from ``createKeyboardState()``. The synth
+reports its keys and controllers to it, and hands it to each voice in
+``noteStarting()``. Most voices need neither.
 
 Allocate everything up front
 ----------------------------

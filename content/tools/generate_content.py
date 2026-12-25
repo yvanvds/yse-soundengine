@@ -13,7 +13,7 @@ Outputs (relative to the repo's content/ directory):
   sfz/yse_pulse.sfz                                 minimal SFZ v1-subset map
   fm/original/yse_originals.syx                      32-voice DX7 packed bank
 
-Third-party collections (AKWF, VSCO2/VCSL, Salamander, FreePats, DX7 factory)
+Third-party collections (AKWF, VSCO2/VCSL, Salamander)
 are NOT produced here — they are pulled by the opt-in CMake fetch path
 (cmake/YseContentPack.cmake + content/pack-manifest.cmake) and never committed.
 """

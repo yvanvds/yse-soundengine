@@ -6,6 +6,7 @@
 #include "../genericObjects/gDict.h"
 #include "../time/timeValue.h"
 #include "../../clock/clockManager.h"
+#include "../../dsp/sampling/nameHolder.hpp"
 #include "../../dsp/sampling/sampleBuffer.hpp"
 #include "../../headers/constants.hpp"
 #include "../../implementations/logImplementation.h"
@@ -402,6 +403,7 @@ struct dStretch::stretchTask {
   OUTCOME outcome = OUTCOME::CANCELLED;
   std::uint32_t frames = 0;
 
+  const DSP::nameHolder* names = nullptr; // the patcher's, which outlives its tasks
   char name[fileScheduler::PATH_CAPACITY] = {};
   char clock[CLOCK_CAPACITY] = {};
   // The dictionary's scoped address, empty for none.
@@ -676,6 +678,7 @@ void dStretch::Request(const char* text, std::size_t textLength) {
   task.followTempo = followTempo.load() ? 1 : 0;
   task.lengthGiven = lengthGiven.load() ? 1 : 0;
   std::memcpy(task.name, name, sizeof(task.name));
+  task.names = &SharedNames();
   std::memcpy(task.clock, clock, sizeof(task.clock));
   if (dictName[0] != '\0') {
     // Scope and name: each below its capacity (RefreshScope's asserts), so the
@@ -717,7 +720,7 @@ bool dStretch::RunTask(char* args, std::size_t argBytes) {
   if (task.job <= shared->cancelThrough.load(std::memory_order_acquire))
     return finish(OUTCOME::CANCELLED, false);
 
-  const std::shared_ptr<DSP::sampleBuffer> buffer = DSP::sampleBufferRegistry::find(task.name);
+  const std::shared_ptr<DSP::sampleBuffer> buffer = task.names->findBuffer(task.name);
   if (buffer == nullptr) return finish(OUTCOME::NO_BUFFER, false);
 
   timeStretch ts;

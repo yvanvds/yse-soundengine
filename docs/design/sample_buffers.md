@@ -63,6 +63,31 @@ patcher rename does not touch buffers, so `~buffer` needs no `OnPatcherRenamed` 
 The registry keeps its own map, separate from `namedStore.h`'s per-type maps: a buffer is a public
 DSP object that exists without a patcher, and it needs an id lookup for background tasks.
 
+### Who holds a name
+
+A patcher that is being closed can live on: a `write` is in flight, or a sound has not let go of
+it. Its objects still hold their buffers, so "somebody holds the buffer" is not the same as "the
+name is still wanted": the next patch's `~buffer drums` would adopt the old samples (#1459). So the
+registry records *who* holds
+([`nameHolder.hpp`](../../YseEngine/dsp/sampling/nameHolder.hpp), internal):
+
+- A **holder** is the host (the public registries), a patcher (`pObject::SharedNames()`), or a
+  buffer set for the buffers in it. It has at most one **claim** per name. Every share it hands out
+  is an aliasing `shared_ptr` whose control block is that claim, so existing code counts as a claim
+  just by holding what it was given. A name is taken while a claim on it lives.
+- `patcher::ReleaseSharedNames` (C: `yse_patcher_release_shared_names`) calls `letGo()`: the
+  patcher's claims go, its shares stay. A name nobody else claims is free at once, on the calling
+  thread, without a render. `~patcher` does the same when a sound still owns the graph.
+- After that the holder has a namespace of its own: the names as they were at that moment, plus
+  what it makes itself. Background tasks that look a buffer up by name (`duplicate`, `~info`,
+  `~stretch`, a `set`) go through the holder, so they keep finding the old buffers.
+- A lookup by id for a task is no claim, so a running task never keeps a name taken.
+- Buffer sets (`~polybuffer`) and cue lists (`~sflist`) follow the same rule with the same table. A
+  set that loses its name gives up its buffers' names too (`kit.1`, `kit.2`).
+
+A claim's destructor takes the registry lock, so nothing may drop a possibly last share while
+holding it; `nameTable` hands such shares to its caller.
+
 ## Mutation and reclamation
 
 The hard part: readers (`~play`, `~groove`) run on the render thread; `read`, `size`, `clear` and

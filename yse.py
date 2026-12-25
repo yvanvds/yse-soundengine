@@ -492,8 +492,10 @@ def cmd_build(args):
     # implies --fetch: installing an un-assembled pack would ship only the
     # committed CC0 seed, which is never what a user asking to install wants.
     configure = ["cmake", "--preset", preset]
-    if args.content_pack or args.install_content_pack:
+    if args.content_pack is not None or args.install_content_pack:
         configure.append("-DYSE_FETCH_CONTENT_PACK=ON")
+    if args.content_pack:
+        configure.append("-DYSE_CONTENT_PACK_SELECT=" + ";".join(args.content_pack))
     if args.install_content_pack:
         configure.append("-DYSE_INSTALL_CONTENT_PACK=ON")
     run(configure)
@@ -1899,7 +1901,7 @@ def build_parser():
   python yse.py build              configure + build (debug)
   python yse.py build --release    configure + build (release)
   python yse.py build --python     configure + build (debug) with embedded-Python live-coding (YSE_ENABLE_PYTHON=ON)
-  python yse.py build --content-pack   configure + build (debug) and fetch the optional SFZ/DX7/FM content pack (YSE_FETCH_CONTENT_PACK=ON)
+  python yse.py build --content-pack   configure + build (debug) and fetch the optional SFZ/wavetable content pack (YSE_FETCH_CONTENT_PACK=ON)
   python yse.py test               build tests-debug preset, run ctest (includes the integration suite)
   python yse.py test --python      build tests-debug-python preset so the embedded-interpreter suite runs
   python yse.py bench              build bench preset, run benchmark binary
@@ -1944,12 +1946,12 @@ def build_parser():
              "uses the *-python preset; desktop only)",
     )
     p.add_argument(
-        "--content-pack", action="store_true",
-        help="Fetch the optional instrument content pack (SFZ instruments, "
-             "wavetables, and DX7/FM banks; YSE_FETCH_CONTENT_PACK=ON). The "
-             "instrument DSP is always compiled; this only pulls the factory "
-             "assets. Note the DX7 banks are tolerated-not-cleared content "
-             "(see CONTENT-LICENSES.md).",
+        "--content-pack", nargs="*", metavar="NAME",
+        help="Fetch the optional instrument content pack (SFZ instruments and "
+             "wavetables; YSE_FETCH_CONTENT_PACK=ON). The instrument DSP is "
+             "always compiled; this only pulls the factory assets. NAMEs are "
+             "what to fetch (YSE_CONTENT_PACK_SELECT, see content/README.md), "
+             "by default a small starter selection.",
     )
     p.add_argument(
         "--install-content-pack", action="store_true",

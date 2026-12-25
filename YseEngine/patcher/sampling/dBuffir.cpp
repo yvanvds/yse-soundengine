@@ -131,7 +131,7 @@ void dBuffir::SetParent(pObject* newParent) {
 // Control thread: the name is a string parameter, so a change of argument
 // rebuilds the object and this runs on one no audio thread has seen.
 PARM_PARSE() {
-  binding.Bind(bufferName);
+  binding.Bind(*this, bufferName);
   tapOffset.store(AtLeast(tapOffset.load(std::memory_order_relaxed), 0), std::memory_order_relaxed);
   tapSize.store(AtLeast(tapSize.load(std::memory_order_relaxed), 0), std::memory_order_relaxed);
   channel.store(AtLeast(channel.load(std::memory_order_relaxed), 1), std::memory_order_relaxed);

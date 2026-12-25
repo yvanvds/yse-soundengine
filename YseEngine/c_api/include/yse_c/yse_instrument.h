@@ -90,6 +90,57 @@ YSE_C_API YseSfzInstrument* yse_sfz_load_config(const YseSamplerConfig* cfg);
    resident sample). 0 on a NULL or already-destroyed handle. */
 YSE_C_API int yse_sfz_is_valid(YseSfzInstrument* h);
 
+/* Key switches: the keys that select an articulation (sw_last), for a host to
+   show. Which one is selected belongs to each synth that plays the instrument,
+   and changes when it gets a note-on for a switch key. */
+
+/** Number of key switches in the instrument. 0 when it has none, and on a NULL
+   or already-destroyed handle. */
+YSE_C_API int yse_sfz_get_key_switch_count(YseSfzInstrument* h);
+
+/** The MIDI key (0..127) of key switch `index`; they are in ascending order of
+   key. -1 for an out-of-range index or a NULL / destroyed handle. */
+YSE_C_API int yse_sfz_get_key_switch_key(YseSfzInstrument* h, int index);
+
+/** Write the label (sw_label) of key switch `index` into `buf` as a
+   NUL-terminated string, snprintf-style; returns the length that would have
+   been written (excluding the NUL): 0 when the file gives no label, for an
+   out-of-range index or a NULL / destroyed handle. `buf` may be NULL to query
+   the length. */
+YSE_C_API size_t yse_sfz_get_key_switch_label(YseSfzInstrument* h, int index, char* buf,
+                                              size_t cap);
+
+/** 1 when key switch `index` is selected before any switch is pressed
+   (sw_default), else 0. Also 0 for an out-of-range index or a NULL / destroyed
+   handle. An instrument may have no default: its switched regions are then
+   silent until a switch is pressed. */
+YSE_C_API int yse_sfz_get_key_switch_is_default(YseSfzInstrument* h, int index);
+
+/* Controllers: the MIDI controllers the instrument reacts to, or names, for a
+   host to show as knobs. Send their values with yse_synth_controller(). */
+
+/** Number of controllers in the instrument. 0 when it has none, and on a NULL or
+   already-destroyed handle. */
+YSE_C_API int yse_sfz_get_controller_count(YseSfzInstrument* h);
+
+/** The number (0..127) of controller `index`; they are in ascending order. -1
+   for an out-of-range index or a NULL / destroyed handle. */
+YSE_C_API int yse_sfz_get_controller_number(YseSfzInstrument* h, int index);
+
+/** Write the label (label_ccN) of controller `index` into `buf` as a
+   NUL-terminated string, snprintf-style; returns the length that would have
+   been written (excluding the NUL): 0 when the file gives no label, for an
+   out-of-range index or a NULL / destroyed handle. `buf` may be NULL to query
+   the length. */
+YSE_C_API size_t yse_sfz_get_controller_label(YseSfzInstrument* h, int index, char* buf,
+                                              size_t cap);
+
+/** The value of controller `index` before the first message, 0 to 1 (set_ccN).
+   Without one in the file it is 0, except for volume (7: 100/127), pan (10: 0.5)
+   and expression (11: 1). A synth starts its channels at these values. 0 for an
+   out-of-range index or a NULL / destroyed handle. */
+YSE_C_API float yse_sfz_get_controller_start(YseSfzInstrument* h, int index);
+
 /** Release an instrument handle. A double free or a NULL handle is a logged
    no-op, not a crash. */
 YSE_C_API void yse_sfz_destroy(YseSfzInstrument* h);

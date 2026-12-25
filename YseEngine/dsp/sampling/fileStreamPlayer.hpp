@@ -68,7 +68,9 @@ namespace YSE {
       };
 
       /** @brief The table called @p name, made when nobody holds it; a new,
-       *         unnamed table for an empty name. */
+       *         unnamed table for an empty name. A patcher that let go of its
+       *         names (``patcher::ReleaseSharedNames``, issue #1459) does not
+       *         hold it. */
       static std::shared_ptr<fileStreamCues> acquire(const std::string& name);
       /** @brief The table called @p name while somebody holds it, else
        *         null. */
@@ -128,6 +130,8 @@ namespace YSE {
       }
 
     private:
+      friend class nameHolder;
+
       explicit fileStreamCues(std::string name);
       void Changed();
 

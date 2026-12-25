@@ -8,6 +8,7 @@
 */
 
 #include "sampleBufferSet.hpp"
+#include "nameHolder.hpp"
 #include <algorithm>
 #include <cmath>
 #include <filesystem>
@@ -26,7 +27,7 @@ namespace {
   // shared_ptr<sampleBufferSet> while holding it (the destructor takes it).
   struct setRegistry {
     std::mutex mutex;
-    std::unordered_map<std::string, std::weak_ptr<sampleBufferSet>> names;
+    detail::nameTable<sampleBufferSet> names;
     std::unordered_map<std::uint64_t, std::weak_ptr<sampleBufferSet>> all;
     std::uint64_t nextId = 1;
   };
@@ -90,6 +91,12 @@ namespace {
     return a < b;
   }
 
+  // One of the set's buffers as the host's own share: its name stays taken
+  // while the host has it, also when the set loses it (issue #1459).
+  std::shared_ptr<sampleBuffer> HostShare(const std::shared_ptr<sampleBuffer>& held) {
+    return held == nullptr ? nullptr : sampleBufferRegistry::findById(held->id());
+  }
+
   const char* ExtensionFor(SAMPLE_FILE format) {
     switch (format) {
     case SAMPLE_FILE::AIFF:
@@ -112,22 +119,45 @@ namespace {
 // ─── the registry ─────────────────────────────────────────────────────────────
 
 sampleBufferSet::sampleBufferSet(std::string name, std::uint64_t id)
-  : setName(std::move(name)), setId(id) {}
+  : setName(std::move(name)), setId(id), holder(std::make_unique<nameHolder>()) {}
 
 sampleBufferSet::~sampleBufferSet() {
   setRegistry& reg = Sets();
   const std::lock_guard<std::mutex> lock(reg.mutex);
   reg.all.erase(setId);
-  auto it = reg.names.find(setName);
-  // Only our own, expired entry: acquire() may already have given the name to
-  // a new set while this one was on its way out.
-  if (it != reg.names.end() && it->second.expired()) reg.names.erase(it);
+  reg.names.forget(setName);
 }
 
+// The host's holder: what it hands out is a claim, so a name stays taken as
+// long as the host holds the set (issue #1459).
 std::shared_ptr<sampleBufferSet> sampleBufferSet::acquire(const std::string& name, bool* created) {
+  return nameHolder::host().acquireSet(name, created);
+}
+
+std::shared_ptr<sampleBufferSet> sampleBufferSet::find(const std::string& name) {
+  setRegistry& reg = Sets();
+  const std::lock_guard<std::mutex> lock(reg.mutex);
+  return reg.names.claim(nameHolder::host().id(), name);
+}
+
+std::shared_ptr<sampleBufferSet> sampleBufferSet::findById(std::uint64_t id) {
+  // Outside the lock: it may be the last share by the time this returns.
+  const std::shared_ptr<sampleBufferSet> found = nameHolder::setById(id);
+  if (found == nullptr) return found;
+  setRegistry& reg = Sets();
+  const std::lock_guard<std::mutex> lock(reg.mutex);
+  return reg.names.claimIfNamed(nameHolder::host().id(), found->setName, found);
+}
+
+// ─── nameHolder: the sets (issue #1459) ───────────────────────────────────────
+
+std::shared_ptr<sampleBufferSet> nameHolder::acquireSet(const std::string& name, bool* created) {
   if (created != nullptr) *created = false;
   setRegistry& reg = Sets();
+  // Declared before the lock, so whatever is dropped is dropped after it.
   std::shared_ptr<sampleBufferSet> made;
+  std::shared_ptr<sampleBufferSet> lost;
+  std::shared_ptr<sampleBufferSet> claimed;
   {
     const std::lock_guard<std::mutex> lock(reg.mutex);
     std::string key = name;
@@ -137,36 +167,63 @@ std::shared_ptr<sampleBufferSet> sampleBufferSet::acquire(const std::string& nam
       std::uint64_t n = id;
       do {
         key = "polybuffer-" + std::to_string(n++);
-        auto taken = reg.names.find(key);
-        if (taken == reg.names.end() || taken->second.expired()) break;
-      } while (true);
+      } while (reg.names.taken(key));
+    } else if (setView != nullptr) {
+      claimed = reg.names.seen(setView, key);
+      if (claimed != nullptr) return claimed;
     } else {
-      auto it = reg.names.find(key);
-      if (it != reg.names.end()) {
-        if (std::shared_ptr<sampleBufferSet> existing = it->second.lock()) return existing;
-      }
+      claimed = reg.names.claim(holderId, key);
+      if (claimed != nullptr) return claimed;
     }
     // Not make_shared: the constructor is private.
     made.reset(new sampleBufferSet(key, id));
-    reg.names[key] = made;
     reg.all[id] = made;
+    if (setView != nullptr) {
+      (*setView)[key] = made;
+      claimed = made;
+    } else {
+      claimed = reg.names.add(holderId, key, made, lost);
+      made.reset();
+    }
   }
+  // Left here: a set made for a holder that let go, which takes no name and
+  // nor do its buffers.
+  if (made != nullptr) made->holder->Follow(*this);
+  // One that lost its name to the new set: its last claim went at this very
+  // moment, and has not reached setClaimGone yet.
+  if (lost != nullptr) lost->holder->letGo();
   if (created != nullptr) *created = true;
-  return made;
+  return claimed;
 }
 
-std::shared_ptr<sampleBufferSet> sampleBufferSet::find(const std::string& name) {
-  setRegistry& reg = Sets();
-  const std::lock_guard<std::mutex> lock(reg.mutex);
-  auto it = reg.names.find(name);
-  return it == reg.names.end() ? nullptr : it->second.lock();
-}
-
-std::shared_ptr<sampleBufferSet> sampleBufferSet::findById(std::uint64_t id) {
+std::shared_ptr<sampleBufferSet> nameHolder::setById(std::uint64_t id) {
   setRegistry& reg = Sets();
   const std::lock_guard<std::mutex> lock(reg.mutex);
   auto it = reg.all.find(id);
   return it == reg.all.end() ? nullptr : it->second.lock();
+}
+
+void nameHolder::LetGoSets() {
+  std::vector<std::shared_ptr<sampleBufferSet>> lost;
+  {
+    setRegistry& reg = Sets();
+    const std::lock_guard<std::mutex> lock(reg.mutex);
+    if (setView == nullptr) setView = reg.names.look();
+    reg.names.drop(holderId, lost);
+  }
+  for (const std::shared_ptr<sampleBufferSet>& set : lost)
+    set->holder->Follow(*this);
+}
+
+void nameHolder::setClaimGone(const std::shared_ptr<sampleBufferSet>& set) {
+  {
+    setRegistry& reg = Sets();
+    const std::lock_guard<std::mutex> lock(reg.mutex);
+    if (!reg.names.sweep(set->setName, set)) return;
+  }
+  // The set may live on without its name, in a patcher that let go of it: its
+  // buffers' names go with it.
+  set->holder->letGo();
 }
 
 std::string sampleBufferSet::bufferName(const std::string& setName, std::size_t index) {
@@ -183,15 +240,26 @@ std::uint64_t sampleBufferSet::version() const {
   return changes.load(std::memory_order_acquire);
 }
 
-std::shared_ptr<sampleBuffer> sampleBufferSet::buffer(std::size_t index) const {
+std::shared_ptr<sampleBuffer> sampleBufferSet::heldBuffer(std::size_t index) const {
   const std::lock_guard<std::mutex> lock(mutex);
   if (index == 0 || index > entries.size()) return nullptr;
   return entries[index - 1];
 }
 
-std::vector<std::shared_ptr<sampleBuffer>> sampleBufferSet::buffers() const {
+std::vector<std::shared_ptr<sampleBuffer>> sampleBufferSet::heldBuffers() const {
   const std::lock_guard<std::mutex> lock(mutex);
   return entries;
+}
+
+std::shared_ptr<sampleBuffer> sampleBufferSet::buffer(std::size_t index) const {
+  return HostShare(heldBuffer(index));
+}
+
+std::vector<std::shared_ptr<sampleBuffer>> sampleBufferSet::buffers() const {
+  std::vector<std::shared_ptr<sampleBuffer>> list = heldBuffers();
+  for (std::shared_ptr<sampleBuffer>& b : list)
+    b = HostShare(b);
+  return list;
 }
 
 std::string sampleBufferSet::bufferName(std::size_t index) const {
@@ -199,13 +267,13 @@ std::string sampleBufferSet::bufferName(std::size_t index) const {
 }
 
 std::string sampleBufferSet::shortName(std::size_t index) const {
-  const std::shared_ptr<sampleBuffer> b = buffer(index);
+  const std::shared_ptr<sampleBuffer> b = heldBuffer(index);
   return b == nullptr ? std::string() : ShortNameOf(b->info().filePath);
 }
 
 std::size_t sampleBufferSet::memoryBytes() const {
   std::size_t bytes = 0;
-  for (const std::shared_ptr<sampleBuffer>& b : buffers()) {
+  for (const std::shared_ptr<sampleBuffer>& b : heldBuffers()) {
     bytes += static_cast<std::size_t>(b->frames()) * b->channels() * sizeof(Flt);
   }
   return bytes;
@@ -214,7 +282,7 @@ std::size_t sampleBufferSet::memoryBytes() const {
 // ─── changes ──────────────────────────────────────────────────────────────────
 
 std::shared_ptr<sampleBuffer> sampleBufferSet::slot(std::size_t index) const {
-  return sampleBufferRegistry::acquire(bufferName(index));
+  return holder->acquireBuffer(bufferName(index));
 }
 
 void sampleBufferSet::add(std::shared_ptr<sampleBuffer> buffer) {
@@ -225,6 +293,14 @@ void sampleBufferSet::add(std::shared_ptr<sampleBuffer> buffer) {
 }
 
 std::shared_ptr<sampleBuffer> sampleBufferSet::append(const char* path) {
+  return HostShare(appendHeld(path));
+}
+
+std::shared_ptr<sampleBuffer> sampleBufferSet::appendEmpty(Flt ms, UInt channels) {
+  return HostShare(appendEmptyHeld(ms, channels));
+}
+
+std::shared_ptr<sampleBuffer> sampleBufferSet::appendHeld(const char* path) {
   if (path == nullptr || path[0] == '\0') return nullptr;
   const std::lock_guard<std::mutex> edit(editMutex);
   std::shared_ptr<sampleBuffer> next = slot(count() + 1);
@@ -235,7 +311,7 @@ std::shared_ptr<sampleBuffer> sampleBufferSet::append(const char* path) {
   return next;
 }
 
-std::shared_ptr<sampleBuffer> sampleBufferSet::appendEmpty(Flt ms, UInt channels) {
+std::shared_ptr<sampleBuffer> sampleBufferSet::appendEmptyHeld(Flt ms, UInt channels) {
   const std::lock_guard<std::mutex> edit(editMutex);
   std::shared_ptr<sampleBuffer> next = slot(count() + 1);
   // Through a copy, which also forgets any file a buffer held elsewhere had.
@@ -268,7 +344,7 @@ std::size_t sampleBufferSet::readFolder(const char* folder) {
 
   std::size_t added = 0;
   for (const auto& file : files) {
-    if (append(file.second.c_str()) != nullptr) added++;
+    if (appendHeld(file.second.c_str()) != nullptr) added++;
   }
   return added;
 }
@@ -282,7 +358,7 @@ std::size_t sampleBufferSet::writeToFolder(const char* folder, SAMPLE_FILE forma
   if (!fs::is_directory(base, ec)) return 0;
 
   const std::lock_guard<std::mutex> edit(editMutex);
-  const std::vector<std::shared_ptr<sampleBuffer>> list = buffers();
+  const std::vector<std::shared_ptr<sampleBuffer>> list = heldBuffers();
   const char* extension = ExtensionFor(format);
   std::unordered_set<std::string> used;
   std::size_t written = 0;

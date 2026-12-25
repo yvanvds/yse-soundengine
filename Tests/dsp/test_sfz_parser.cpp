@@ -35,9 +35,19 @@ namespace {
   }
 
   // Resolve a layer set and return it as a sorted vector of region indices.
-  std::vector<int> layers(const sfzInstrument& inst, int note, int vel, int hit = 0) {
+  // The default trigger is the note-on, the default keyboard the instrument's own.
+  std::vector<int> layers(const sfzInstrument& inst, int note, int vel, int hit = 0,
+                          float random = 0.0f, int trigger = SFZ_TRIGGER_ATTACK) {
     int out[YSE_MAX_REGION_LAYERS];
-    int n = resolveLayers(inst, note, vel, hit, out);
+    int n = resolveLayers(inst, note, vel, hit, random, inst.initialKeys, nullptr, trigger, out);
+    return std::vector<int>(out, out + n);
+  }
+
+  // Press key `note` and resolve the note's layers.
+  std::vector<int> press(const sfzInstrument& inst, sfzKeyState& keys, int note) {
+    const sfzKeyState seen = pressKey(inst, keys, note);
+    int out[YSE_MAX_REGION_LAYERS];
+    int n = resolveLayers(inst, note, 100, 0, 0.0f, seen, nullptr, SFZ_TRIGGER_ATTACK, out);
     return std::vector<int>(out, out + n);
   }
 
@@ -179,6 +189,440 @@ TEST_SUITE("dsp") {
     CHECK(layers(inst, 61, 64) == std::vector<int>{0, 1}); // outside region 2
   }
 
+  // ─── random layers (issue #1470) ──────────────────────────────────────────
+
+  TEST_CASE("sfz: lorand/hirand select one region by the note's random number") {
+    sfzInstrument inst = parseSFZ("<group> lorand=0.0 hirand=0.5\n<region> sample=*silence\n"
+                                  "<group> lorand=0.5 hirand=1.0\n<region> sample=*silence\n",
+                                  "");
+    REQUIRE(inst.regions.size() == 2);
+    CHECK(inst.regions[0].hirand == doctest::Approx(0.5f));
+    CHECK(inst.regions[1].lorand == doctest::Approx(0.5f));
+
+    CHECK(layers(inst, 60, 64, 0, 0.0f) == std::vector<int>{0});
+    CHECK(layers(inst, 60, 64, 0, 0.4999f) == std::vector<int>{0});
+    CHECK(layers(inst, 60, 64, 0, 0.5f) == std::vector<int>{1}); // half-open
+    CHECK(layers(inst, 60, 64, 0, 0.9999f) == std::vector<int>{1});
+    CHECK(layers(inst, 60, 64, 0, 1.0f) == std::vector<int>{1}); // hirand=1 covers the top
+  }
+
+  TEST_CASE("sfz: random range defaults to always and survives malformed values") {
+    sfzInstrument inst = parseSFZ("<region> sample=*silence\n"
+                                  "<region> sample=*silence lorand=x hirand=y\n",
+                                  "");
+    REQUIRE(inst.regions.size() == 2);
+    CHECK(layers(inst, 60, 64, 0, 0.0f) == std::vector<int>{0, 1});
+    CHECK(layers(inst, 60, 64, 0, 0.9999f) == std::vector<int>{0, 1});
+  }
+
+  TEST_CASE("sfz: random range combines with round-robin, key and velocity") {
+    sfzInstrument inst =
+        parseSFZ("<group> seq_length=2 seq_position=1 hikey=60\n"
+                 "<region> sample=*silence hirand=0.5\n<region> sample=*silence lorand=0.5\n"
+                 "<group> seq_length=2 seq_position=2 lovel=64\n"
+                 "<region> sample=*silence hirand=0.5\n<region> sample=*silence lorand=0.5\n",
+                 "");
+    REQUIRE(inst.regions.size() == 4);
+    CHECK(layers(inst, 60, 64, 0, 0.2f) == std::vector<int>{0});
+    CHECK(layers(inst, 60, 64, 0, 0.7f) == std::vector<int>{1});
+    CHECK(layers(inst, 60, 64, 1, 0.2f) == std::vector<int>{2});
+    CHECK(layers(inst, 60, 64, 1, 0.7f) == std::vector<int>{3});
+    CHECK(layers(inst, 61, 64, 0, 0.2f).empty()); // key outside
+    CHECK(layers(inst, 60, 63, 1, 0.2f).empty()); // velocity outside
+  }
+
+  TEST_CASE("sfz: random alternatives do not count as simultaneous layers") {
+    std::string split;
+    for (int i = 0; i < 5; ++i)
+      split += "<region> sample=*silence lorand=0." + std::to_string(2 * i) +
+               " hirand=" + (i == 4 ? "1" : "0." + std::to_string(2 * i + 2)) + "\n";
+    CHECK_FALSE(parseSFZ(split, "").layerOverflowWarning);
+
+    // Five ranges that all hold 0.4 .. 0.5 do sound together.
+    std::string overlap;
+    for (int i = 0; i < 5; ++i)
+      overlap += "<region> sample=*silence lorand=0." + std::to_string(i) + " hirand=0.5\n";
+    CHECK(parseSFZ(overlap, "").layerOverflowWarning);
+  }
+
+  // ─── release triggers (issue #1469) ───────────────────────────────────────
+
+  TEST_CASE("sfz: trigger and rt_decay parse, and each trigger resolves its own regions") {
+    sfzInstrument inst = parseSFZ("<global> trigger=attack\n"
+                                  "<region> sample=*silence\n"
+                                  "<group> trigger=release rt_decay=5\n"
+                                  "<region> sample=*silence hivel=63\n"
+                                  "<region> sample=*silence lovel=64 rt_decay=-3\n"
+                                  "<group> trigger=Release_Key\n<region> sample=*silence\n"
+                                  "<group> trigger=legato\n<region> sample=*silence\n",
+                                  "");
+    REQUIRE(inst.regions.size() == 5);
+    CHECK(inst.regions[0].trigger == SFZ_TRIGGER_ATTACK);
+    CHECK(inst.regions[0].rtDecay == 0.0f);
+    CHECK(inst.regions[1].trigger == SFZ_TRIGGER_RELEASE);
+    CHECK(inst.regions[1].rtDecay == doctest::Approx(5.0f));
+    CHECK(inst.regions[2].rtDecay == 0.0f); // never louder
+    CHECK(inst.regions[3].trigger == SFZ_TRIGGER_RELEASE_KEY);
+    CHECK(inst.regions[4].trigger == SFZ_TRIGGER_ATTACK); // not supported: as without it
+
+    CHECK(layers(inst, 60, 40) == std::vector<int>{0, 4});
+    CHECK(layers(inst, 60, 40, 0, 0.0f, SFZ_TRIGGER_RELEASE) == std::vector<int>{1});
+    CHECK(layers(inst, 60, 90, 0, 0.0f, SFZ_TRIGGER_RELEASE) == std::vector<int>{2});
+    CHECK(layers(inst, 60, 40, 0, 0.0f, SFZ_TRIGGER_RELEASE_KEY) == std::vector<int>{3});
+  }
+
+  TEST_CASE("sfz: release regions neither push out attack layers nor count with them") {
+    std::string text;
+    for (int i = 0; i < 4; ++i)
+      text += "<region> sample=*silence trigger=attack\n";
+    // Narrower, so by the priority rule they would win every layer.
+    for (int i = 0; i < 4; ++i)
+      text += "<region> sample=*silence trigger=release key=60\n";
+    sfzInstrument inst = parseSFZ(text, "");
+    CHECK_FALSE(inst.layerOverflowWarning);
+    CHECK(layers(inst, 60, 64) == std::vector<int>{0, 1, 2, 3});
+    CHECK(layers(inst, 60, 64, 0, 0.0f, SFZ_TRIGGER_RELEASE) == std::vector<int>{4, 5, 6, 7});
+
+    // Five release layers on one key do overflow.
+    text += "<region> sample=*silence trigger=release\n";
+    CHECK(parseSFZ(text, "").layerOverflowWarning);
+  }
+
+  // ─── key switches (issue #1471) ───────────────────────────────────────────
+
+  TEST_CASE("sfz: a Clarinet-KS shaped file resolves every sample and lists its switches") {
+    sfzInstrument inst = loadFixture("sfz_key_switch.sfz");
+    REQUIRE(inst.valid);
+    CHECK(inst.droppedRegions == 0);
+    REQUIRE(inst.regions.size() == 3);
+
+    // The second <control> moves default_path: the same name is another file.
+    REQUIRE(inst.samples.size() == 2);
+    CHECK(inst.samples[0].path.find("key_switch/susLong/clar_A3.wav") != std::string::npos);
+    CHECK(inst.samples[1].path.find("key_switch/stac/clar_A3.wav") != std::string::npos);
+    CHECK(inst.regions[0].sampleIndex == 0);
+    CHECK(inst.regions[1].sampleIndex == 1);
+    CHECK(inst.regions[2].sampleIndex == 1);
+
+    REQUIRE(inst.keySwitches.size() == 2);
+    CHECK(inst.keySwitches[0].key == 36);
+    CHECK(inst.keySwitches[0].label == "C2 Sustain Long");
+    CHECK(inst.keySwitches[0].isDefault);
+    CHECK(inst.keySwitches[1].key == 37);
+    CHECK(inst.keySwitches[1].label == "C#2 Staccato");
+    CHECK_FALSE(inst.keySwitches[1].isDefault);
+
+    sfzKeyState keys = inst.initialKeys;
+    CHECK(press(inst, keys, 60) == std::vector<int>{0}); // the default
+    CHECK(press(inst, keys, 37).empty()); // the switch has no region
+    CHECK(press(inst, keys, 60) == std::vector<int>{1});
+    CHECK(press(inst, keys, 72) == std::vector<int>{1}); // it stays
+    CHECK(press(inst, keys, 36).empty());
+    CHECK(press(inst, keys, 60) == std::vector<int>{0});
+  }
+
+  TEST_CASE("sfz: sw_last without a default is silent until a switch is pressed") {
+    sfzInstrument inst = parseSFZ("<global> lokey=48 sw_lokey=24 sw_hikey=30\n"
+                                  "<region> sample=*silence sw_last=24\n"
+                                  "<region> sample=*silence sw_last=25\n"
+                                  "<region> sample=*silence\n",
+                                  "");
+    REQUIRE(inst.keySwitches.size() == 2);
+    CHECK_FALSE(inst.keySwitches[0].isDefault);
+    CHECK(inst.keySwitches[0].label.empty());
+
+    sfzKeyState keys = inst.initialKeys;
+    CHECK(press(inst, keys, 60) == std::vector<int>{2}); // no condition: always
+    press(inst, keys, 25);
+    releaseKey(keys, 25);
+    CHECK(press(inst, keys, 60) == std::vector<int>{1, 2});
+    // A key of the range that no region names selects nothing.
+    press(inst, keys, 28);
+    CHECK(press(inst, keys, 60) == std::vector<int>{1, 2});
+    press(inst, keys, 24);
+    CHECK(press(inst, keys, 60) == std::vector<int>{0, 2});
+  }
+
+  TEST_CASE("sfz: switch ranges are independent, and a switch in both serves both") {
+    sfzInstrument inst =
+        parseSFZ("<group> lokey=60 sw_lokey=24 sw_hikey=27 sw_default=24\n"
+                 "<region> sample=*silence sw_last=24\n<region> sample=*silence sw_last=25\n"
+                 "<group> lokey=60 sw_lokey=36 sw_hikey=37 sw_default=37\n"
+                 "<region> sample=*silence sw_last=36\n<region> sample=*silence sw_last=37\n"
+                 "<group> lokey=60 sw_lokey=20 sw_hikey=40\n<region> sample=*silence sw_last=25\n",
+                 "");
+    REQUIRE(inst.keySwitches.size() == 4);
+    CHECK(inst.keySwitches[0].isDefault); // 24
+    CHECK(inst.keySwitches[3].isDefault); // 37
+
+    sfzKeyState keys = inst.initialKeys;
+    CHECK(press(inst, keys, 60) == std::vector<int>{0, 3});
+    press(inst, keys, 25);
+    CHECK(press(inst, keys, 60) == std::vector<int>{1, 3, 4});
+    press(inst, keys, 36); // not in 24..27, but it is in 20..40
+    CHECK(press(inst, keys, 60) == std::vector<int>{1, 2});
+  }
+
+  TEST_CASE("sfz: more switch ranges than the engine keeps apart still parse and play") {
+    std::string text;
+    for (int i = 0; i < SFZ_MAX_SWITCH_RANGES + 2; ++i) {
+      const std::string key = std::to_string(i);
+      text += "<region> sample=*silence lokey=60";
+      for (const char* opcode : {" sw_lokey=", " sw_hikey=", " sw_last="})
+        text.append(opcode).append(key);
+      text += "\n";
+    }
+    sfzInstrument inst = parseSFZ(text, "");
+    REQUIRE(inst.regions.size() == static_cast<size_t>(SFZ_MAX_SWITCH_RANGES + 2));
+    for (const sfzRegion& r : inst.regions)
+      REQUIRE(r.switchRange < SFZ_MAX_SWITCH_RANGES);
+    sfzKeyState keys = inst.initialKeys;
+    press(inst, keys, SFZ_MAX_SWITCH_RANGES + 1);
+    CHECK(press(inst, keys, 60) == std::vector<int>{SFZ_MAX_SWITCH_RANGES + 1});
+  }
+
+  TEST_CASE("sfz: sw_down and sw_up follow a held key, sw_previous the note before") {
+    sfzInstrument inst = parseSFZ("<global> lokey=48\n"
+                                  "<region> sample=*silence sw_down=c1\n"
+                                  "<region> sample=*silence sw_up=24\n"
+                                  "<region> sample=*silence sw_previous=d#4\n",
+                                  "");
+    REQUIRE(inst.regions.size() == 3);
+    CHECK(inst.regions[0].swDown == 24);
+    CHECK(inst.regions[2].swPrevious == 63);
+    CHECK(inst.keySwitches.empty()); // these are held, not selected
+
+    sfzKeyState keys = inst.initialKeys;
+    CHECK(press(inst, keys, 60) == std::vector<int>{1});
+    press(inst, keys, 24);
+    CHECK(press(inst, keys, 60) == std::vector<int>{0});
+    CHECK(press(inst, keys, 63) == std::vector<int>{0}); // not its own previous
+    CHECK(press(inst, keys, 60) == std::vector<int>{0, 2});
+    releaseKey(keys, 24);
+    CHECK(press(inst, keys, 60) == std::vector<int>{1});
+  }
+
+  TEST_CASE("sfz: only a switch key that sounds nothing needs no voice") {
+    sfzInstrument inst = parseSFZ("<region> sample=*silence lokey=60 sw_last=24\n"
+                                  "<region> sample=*silence key=25 sw_last=25\n"
+                                  "<region> sample=*silence lokey=60 sw_down=26 sw_up=27\n",
+                                  "");
+    auto needs = [&](int note) {
+      sfzKeyState keys = inst.initialKeys;
+      const sfzKeyState seen = pressKey(inst, keys, note);
+      return needsVoice(inst, seen, nullptr, note, 100);
+    };
+    CHECK_FALSE(needs(24));
+    CHECK(needs(25)); // a switch with a region of its own
+    CHECK_FALSE(needs(26));
+    CHECK_FALSE(needs(27));
+    CHECK(needs(40)); // no region, no switch: an ordinary note, dropped by its voice
+  }
+
+  TEST_CASE("sfz: malformed key-switch values are ignored") {
+    sfzInstrument inst = parseSFZ("<global> sw_default=200\n"
+                                  "<region> sample=*silence sw_last=128 sw_down=-1 sw_up=h2 "
+                                  "sw_previous=x sw_lokey=300 sw_hikey=\n",
+                                  "");
+    REQUIRE(inst.regions.size() == 1);
+    CHECK(inst.regions[0].swLast == SFZ_NO_KEY);
+    CHECK(inst.regions[0].swLokey == 0);
+    CHECK(inst.regions[0].swHikey == 127);
+    CHECK(layers(inst, 60, 64) == std::vector<int>{0});
+
+    // A default that names no switch selects nothing.
+    inst = parseSFZ("<region> sample=*silence sw_last=24 sw_default=30\n", "");
+    CHECK(layers(inst, 60, 64).empty());
+  }
+
+  TEST_CASE("sfz: articulations do not count as simultaneous layers") {
+    auto five = [](const char* opcode) {
+      std::string text;
+      for (int i = 0; i < 5; ++i)
+        text.append("<region> sample=*silence ")
+            .append(opcode)
+            .append("=" + std::to_string(24 + i) + "\n");
+      return text;
+    };
+    const std::string always = "<region> sample=*silence\n";
+    CHECK_FALSE(parseSFZ(five("sw_last"), "").layerOverflowWarning);
+    CHECK_FALSE(parseSFZ(always + always + always + five("sw_last"), "").layerOverflowWarning);
+    CHECK_FALSE(parseSFZ(five("sw_previous"), "").layerOverflowWarning);
+    CHECK(parseSFZ(five("sw_down"), "").layerOverflowWarning); // all can be held
+
+    // One articulation too many layers deep, and not the first.
+    std::string deep = "<region> sample=*silence sw_last=24\n";
+    for (int i = 0; i < 5; ++i)
+      deep += "<region> sample=*silence sw_last=25\n";
+    CHECK(parseSFZ(deep, "").layerOverflowWarning);
+
+    // Held or not: four either way.
+    std::string held;
+    for (int i = 0; i < 4; ++i)
+      held += "<region> sample=*silence sw_down=24\n<region> sample=*silence sw_up=24\n";
+    CHECK_FALSE(parseSFZ(held, "").layerOverflowWarning);
+  }
+
+  // ─── controllers (issue #1472) ────────────────────────────────────────────
+
+  TEST_CASE("sfz: a file's controllers, their labels and their start values") {
+    sfzInstrument inst = loadFixture("sfz_controllers.sfz");
+    REQUIRE(inst.valid);
+    REQUIRE(inst.regions.size() == 4);
+
+    REQUIRE(inst.controllers.size() == 4);
+    const std::vector<int> numbers{inst.controllers[0].number, inst.controllers[1].number,
+                                   inst.controllers[2].number, inst.controllers[3].number};
+    CHECK(numbers == std::vector<int>{1, 11, 20, 64});
+    CHECK(inst.controllers[0].label == "Mod Wheel");
+    CHECK(inst.controllers[0].start == doctest::Approx(32.0f / 127.0f));
+    CHECK(inst.controllers[1].label == "Expression");
+    CHECK(inst.controllers[1].start == 1.0f); // expression rests at its top
+    CHECK(inst.controllers[2].label == "Unused Knob");
+    CHECK(inst.controllers[2].start == 0.0f);
+    CHECK(inst.controllers[3].label.empty());
+    CHECK(inst.startControllers[1] == inst.controllers[0].start);
+    CHECK(inst.startControllers[11] == 1.0f);
+    CHECK(inst.startControllers[7] == 0.0f); // not one of this instrument's
+
+    // gain_cc11 and volume_oncc11 are one opcode: the inner one wins.
+    REQUIRE(inst.regions[0].volumeCC.size() == 1);
+    CHECK(inst.regions[0].volumeCC[0].controller == 11);
+    CHECK(inst.regions[0].volumeCC[0].depth == 6.0f);
+    REQUIRE(inst.regions[1].volumeCC.size() == 1);
+    CHECK(inst.regions[1].volumeCC[0].depth == -6.0f);
+
+    CHECK(inst.regions[0].xfCccurve == SFZ_CURVE_GAIN);
+    REQUIRE(inst.regions[0].ccFades.size() == 1);
+    CHECK(inst.regions[0].ccFades[0].controller == 1);
+    CHECK(inst.regions[0].ccFades[0].inHi == 0);
+    CHECK(inst.regions[0].ccFades[0].outLo == 0);
+    CHECK(inst.regions[0].ccFades[0].outHi == 127);
+    CHECK(inst.regions[1].ccFades[0].inHi == 127);
+
+    // An instrument without controllers lists none.
+    CHECK(loadFixture("sfz_key_split.sfz").controllers.empty());
+  }
+
+  TEST_CASE("sfz: controller opcodes: spellings, limits and what is not one") {
+    sfzInstrument inst =
+        parseSFZ("<control> set_cc7=200 set_cc3=oops label_cc200=Beyond\n"
+                 "<global> set_cc5=64\n"
+                 "<region> sample=*silence amplitude_cc007=50 pan_cc2=-30 pitch_oncc2=1200 "
+                 "tune_oncc4=99999 locc1=x hicc1=nan on_locc9=x volume_oncc3=inf locc131=5 "
+                 "cutoff_cc6=100 amplitude_oncc8=-20 bend_up=700 bend_down=-1200 xf_cccurve=gain\n"
+                 "<region> sample=*silence bend_up=x xf_cccurve=x\n",
+                 "");
+    REQUIRE(inst.regions.size() == 2);
+    const sfzRegion& r = inst.regions[0];
+    REQUIRE(r.amplitudeCC.size() == 2);
+    CHECK(r.amplitudeCC[0].controller == 7);
+    CHECK(r.amplitudeCC[0].depth == 50.0f);
+    CHECK(r.amplitudeCC[1].depth == 0.0f); // not below silence
+    REQUIRE(r.panCC.size() == 1);
+    CHECK(r.panCC[0].depth == -30.0f);
+    REQUIRE(r.tuneCC.size() == 2);
+    CHECK(r.tuneCC[0].depth == 1200.0f);
+    CHECK(r.tuneCC[1].depth == 12000.0f);
+    CHECK(r.bendUp == 700.0f);
+    CHECK(r.bendDown == -1200.0f);
+    CHECK(r.xfCccurve == SFZ_CURVE_GAIN);
+    // Malformed or beyond 127: as if absent, so nothing is gated or triggered.
+    CHECK(r.ccRanges.empty());
+    CHECK(r.ccTriggers.empty());
+    CHECK(r.volumeCC.empty());
+
+    CHECK(inst.regions[1].bendUp == 200.0f);
+    CHECK(inst.regions[1].bendDown == -200.0f);
+    CHECK(inst.regions[1].xfCccurve == SFZ_CURVE_POWER);
+
+    CHECK(inst.startControllers[7] == 1.0f); // held to the top
+    CHECK(inst.startControllers[5] == 0.0f); // set_ccN belongs in <control>
+    REQUIRE(inst.controllers.size() == 4); // 2, 4, 7, 8
+    CHECK(inst.controllers[0].number == 2);
+    CHECK(inst.controllers[3].number == 8);
+  }
+
+  TEST_CASE("sfz: locc / hicc gate a region, without a gap between neighbours") {
+    sfzInstrument inst = parseSFZ("<region> sample=*silence locc64=0 hicc64=63\n"
+                                  "<region> sample=*silence locc64=64\n"
+                                  "<region> sample=*silence locc64=64 hicc1=10\n",
+                                  "");
+    REQUIRE(inst.regions.size() == 3);
+    auto at = [&](float pedal, float wheel) {
+      sfzControllerValues cc{};
+      cc[64] = pedal;
+      cc[1] = wheel;
+      int out[YSE_MAX_REGION_LAYERS];
+      const int n = resolveLayers(inst, 60, 100, 0, 0.0f, inst.initialKeys, cc.data(),
+                                  SFZ_TRIGGER_ATTACK, out);
+      return std::vector<int>(out, out + n);
+    };
+    CHECK(at(0.0f, 0.0f) == std::vector<int>{0});
+    CHECK(at(1.0f, 0.0f) == std::vector<int>{1, 2}); // all conditions hold
+    CHECK(at(1.0f, 1.0f) == std::vector<int>{1});
+    for (int step = 0; step < 128; ++step) { // each 7-bit step, and just below the next
+      CAPTURE(step);
+      const std::vector<int> expected{step < 64 ? 0 : 1};
+      CHECK(at(static_cast<float>(step) / 127.0f, 1.0f) == expected);
+      CHECK(at((static_cast<float>(step) + 0.9f) / 127.0f, 1.0f) == expected);
+    }
+    CHECK(at(-3.0f, 1.0f) == std::vector<int>{0});
+    CHECK(at(7.0f, 1.0f) == std::vector<int>{1});
+    CHECK(layers(inst, 60, 100) == std::vector<int>{0, 1, 2}); // null: not asked
+  }
+
+  TEST_CASE("sfz: on_locc starts a region when the controller enters its range") {
+    sfzInstrument inst =
+        parseSFZ("<group> hikey=-1\n"
+                 "<region> sample=*silence on_locc64=64 seq_length=2 seq_position=1\n"
+                 "<region> sample=*silence on_locc64=64 seq_length=2 seq_position=2\n"
+                 "<region> sample=*silence on_locc64=0 on_hicc64=63 sw_last=24\n"
+                 "<group>\n<region> sample=*silence on_locc64=64 locc1=64\n",
+                 "");
+    REQUIRE(inst.regions.size() == 4);
+    sfzControllerValues cc{};
+    sfzKeyState keys = inst.initialKeys;
+    auto started = [&](int number, float previous, float value, int hit = 0) {
+      const sfzControllerEvent event{number, value, previous};
+      int out[YSE_MAX_REGION_LAYERS];
+      const int n = resolveLayers(inst, event, hit, 0.0f, keys, cc.data(), out);
+      const std::vector<int> found(out, out + n);
+      CHECK(needsVoice(inst, keys, cc.data(), event) == !found.empty());
+      return found;
+    };
+    CHECK(started(64, 0.0f, 1.0f) == std::vector<int>{0});
+    CHECK(started(64, 0.0f, 1.0f, 1) == std::vector<int>{1}); // round robin
+    CHECK(started(64, 0.6f, 1.0f).empty()); // it was down already
+    CHECK(started(64, 0.0f, 0.3f).empty()); // still up
+    CHECK(started(66, 0.0f, 1.0f).empty()); // another controller
+    CHECK(started(64, 1.0f, 0.0f).empty()); // its key switch was not pressed
+    pressKey(inst, keys, 24);
+    CHECK(started(64, 1.0f, 0.0f) == std::vector<int>{2});
+    cc[1] = 1.0f;
+    CHECK(started(64, 0.0f, 1.0f) == std::vector<int>{0, 3});
+
+    // hikey=-1 keeps keys away; without it a key plays the region too.
+    CHECK(layers(inst, 60, 100) == std::vector<int>{3});
+  }
+
+  TEST_CASE("sfz: controller variants do not count as simultaneous layers") {
+    auto ranges = [](const char* lo, const char* hi, int overlap) {
+      std::string text;
+      for (int i = 0; i < 6; ++i)
+        text += std::string("<region> sample=*silence ") + lo + "=" + std::to_string(i * 20) + " " +
+                hi + "=" + std::to_string(i * 20 + 19 + overlap) + "\n";
+      return text;
+    };
+    CHECK_FALSE(parseSFZ(ranges("locc1", "hicc1", 0), "").layerOverflowWarning);
+    CHECK(parseSFZ(ranges("locc1", "hicc1", 90), "").layerOverflowWarning);
+    const std::string noKeys = "<global> hikey=-1\n";
+    CHECK_FALSE(parseSFZ(noKeys + ranges("on_locc1", "on_hicc1", 0), "").layerOverflowWarning);
+    CHECK(parseSFZ(noKeys + ranges("on_locc1", "on_hicc1", 90), "").layerOverflowWarning);
+    // A crossfade does not keep a layer silent: all of them sound.
+    CHECK(parseSFZ(ranges("xfin_locc1", "xfin_hicc1", 0), "").layerOverflowWarning);
+  }
+
   // ─── >4-layer cell: truncation + parse warning ────────────────────────────
 
   TEST_CASE("sfz: over-bound cell truncates by priority and warns at parse time") {
@@ -252,7 +696,8 @@ TEST_SUITE("dsp") {
     CHECK(layers(inst, 60, 64, 0).size() >= 1);
     int out[YSE_MAX_REGION_LAYERS];
     // velocity 0 is below every region's lovel (1) -> no match
-    CHECK(resolveLayers(inst, 60, 0, 0, out) == 0);
+    CHECK(resolveLayers(inst, 60, 0, 0, 0.0f, inst.initialKeys, nullptr, SFZ_TRIGGER_ATTACK, out) ==
+          0);
   }
 
   // ─── note-name parsing edge cases via a synthetic instrument ──────────────

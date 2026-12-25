@@ -110,7 +110,7 @@ Inherited from the epic and reaffirmed here; not added under these names
 without a new design pass:
 
 - **No SFZ v2 / ARIA extensions**, no scripting/`v2` opcodes, no XML
-  `<control>` macros beyond `default_path`.
+  `<control>` macros beyond `default_path`, `set_ccN` and `label_ccN`.
 - **No SoundFont 2 (`.sf2`) import.** SFZ only.
 - **No disk streaming for the sampler in v1.** Full preload only
   ([§9](#preload-policy)). The epic reserves the right to flip this
@@ -119,11 +119,10 @@ without a new design pass:
   Only the *amplitude* EG (`ampeg_*`) is in v1
   ([§4](#the-opcode-subset-normative-table)). `fil_*`, `cutoff`,
   `lfoN_*`, `pitcheg_*`, `fileg_*`, effect sends → out.
-- **No key/CC switching, no CC crossfades, no random layers.** `sw_*`,
-  `on_locc*`, `locc`/`hicc`, `xfin_locc*`, `lorand`/`hirand` → out, each
-  with rationale in [§4](#the-opcode-subset-normative-table). (Round-robin,
-  choke groups, and velocity/key crossfades are **IN** — see the
-  amendment note above.)
+- Round-robin, choke groups, and velocity/key crossfades are **IN** — see
+  the amendment note above — and so are random layers, since #1470,
+  release triggers, since #1469, key switches, since #1471, and
+  [controllers](#controllers), since #1472.
 - **Nothing sampler-specific about 3D positioning.** The sampler voice is
   an ordinary `dspVoice`; it inherits whatever spatialization the synth
   core provides — including the per-voice pan/distance of the per-note
@@ -161,8 +160,9 @@ SFZ — since v1, in every mainstream player — *all* regions matching a
 note sound simultaneously; layering is how real instruments are built
 (hammer-noise + tone layers, blended mics, octave stacks). The voice
 therefore renders up to `YSE_MAX_REGION_LAYERS = 4` matching regions per
-note, each with its own read position, pitch ratio, and amp EG, summed
-inside the voice's `process()`. All layer state is sized in `clone()` on
+note-on (and as many again for each release trigger,
+[§4](#release-triggers)), each with its own read position, pitch ratio, and
+amp EG, summed inside the voice's `process()`. All layer state is sized in `clone()` on
 the slow pool — the layer count is bounded, so this is a constant-size
 extension of the voice, not a lifecycle change. If more than 4 regions
 match, the deterministic priority rule in [§5](#region-selection)
@@ -183,7 +183,7 @@ exactly these headers:
 | `<region>` | **IN** | One playable mapping. The only header that produces a region. |
 | `<group>` | **IN** | A set of default opcodes inherited by every `<region>` that follows it, until the next `<group>`. |
 | `<global>` | **IN** | Defaults inherited by *every* region in the file. At most one; if repeated, last wins (logged). |
-| `<control>` | **partial** | Only `default_path` is read from it (see below). All other control opcodes skipped-and-logged. |
+| `<control>` | **partial** | `default_path` (see below), `set_ccN` and `label_ccN` ([§4](#controllers)) are read from it. All other control opcodes skipped-and-logged. |
 | `<master>` | **IN** | An ARIA layer between `<global>` and `<group>`. Strictly not SFZ v1, but supporting it is one more dictionary merge in an *offline* parser — negligible cost — and a large share of real-world files from the ARIA/sforzando ecosystem use it for mapping. Skipping it would knowingly mis-map those files to save nothing. The inheritance chain becomes four levels (below). |
 | `<curve>`, `<effect>`, `<midi>`, `<sample>` (embedded) | **OUT** | Skipped-and-logged. Curves, effects, embedded base64 samples are v2/ARIA. |
 
@@ -251,9 +251,19 @@ OUT by default.
 | `pitch_keycenter` | **IN** | `60` | The note at which the sample plays at its recorded pitch. |
 | `lovel` | **IN** | `1` | Low end of the velocity range (SFZ uses 1..127). |
 | `hivel` | **IN** | `127` | High end of the velocity range. Together these give velocity layers. |
-| `lorand` / `hirand` | **OUT** | — | Random region gating. Deferred: round-robin ([below](#groups--choke)) covers the deterministic-alternation use case; random selection needs an RNG draw wired into region matching and is the natural next step after it. |
+| `lorand` / `hirand` | **IN** | `0` / `1` | **Random layers.** One random number per note picks among alternative regions ([below](#groups--choke)). |
+| `trigger` | **IN** | `attack` | What starts the region: `attack` (the note-on), `release` or `release_key` ([below](#release-triggers)). `first` and `legato` are not supported yet (#1474): logged, and the region plays as `attack`. |
 | `lochan` / `hichan` | **OUT** | — | Channel filtering is done by the synth-core voice *group* (`addVoices` channel arg), not per region. Rationale: avoids two competing channel filters. |
-| `lobend`/`hibend`, `locc`/`hicc`, `sw_*` | **OUT** | — | Bend/CC/key-switch region gating are v2-flavoured expression features; out for v1. |
+| `sw_last` | **IN** | — | **Key switches.** The region sounds while this key is the switch pressed last ([below](#key-switches)). |
+| `sw_lokey` / `sw_hikey` | **IN** | `0` / `127` | The range of switches that take over from the region's `sw_last`. |
+| `sw_default` | **IN** | — | The switch that counts as pressed before the first one is. |
+| `sw_down` / `sw_up` | **IN** | — | The region sounds only while this key is down / up. |
+| `sw_previous` | **IN** | — | The region sounds only when this key was the note-on before. |
+| `sw_label` | **IN** | — | The name of the region's `sw_last` switch, for a host to show. |
+| `sw_lolast` / `sw_hilast`, `sw_vel` | **OUT** | — | A range of switches for one region (ARIA), and taking the velocity of the note before. |
+| `loccN` / `hiccN` | **IN** | `0` / `127` | The region sounds only while controller N is in this range ([below](#controllers)). |
+| `on_loccN` / `on_hiccN` | **IN** | — (`0` / `127` when one is given) | The controller itself starts the region ([below](#controllers)). |
+| `lobend`/`hibend` | **OUT** | — | Bend gating of regions; out for v1. |
 
 Key/velocity names accept both note numbers (`0`–`127`) and note names
 (`c4`, `f#3`) per the SFZ spec; the parser normalises names to numbers.
@@ -268,7 +278,9 @@ note-name parsing is unambiguous.
 | `tune` (a.k.a. `pitch`) | **IN** | `0` | Fine tune in cents, ±100. |
 | `transpose` | **IN** | `0` | Coarse tune in semitones. |
 | `pitch_keytrack` | **IN** | `100` | Cents of pitch change per key. `100` = normal chromatic tracking; `0` = fixed pitch (every key plays the sample untransposed). Any value is exact — it is a scalar in the closed-form speed formula ([§6](#pitch-and-tuning)). |
-| `bend_up` / `bend_down` | **OUT** | — | Per-region bend range; the synth core already delivers a normalised pitch-wheel to the voice ([synth_core.md §5][doc-synth]). The sampler voice applies a fixed ±2 semitone default bend. |
+| `bend_up` / `bend_down` | **IN** | `200` / `-200` | Cents at the top and the bottom of the pitch wheel, held to ±12000. |
+| `tune_onccN` (`tune_ccN`, `pitch_onccN`, `pitch_ccN`) | **IN** | `0` | Cents added at the top of controller N ([below](#controllers)). |
+| `bend_step`, `bend_smooth` | **OUT** | — | Stepped and smoothed bends. |
 
 ### Loop / playback position
 
@@ -287,13 +299,20 @@ note-name parsing is unambiguous.
 | Opcode | Status | Default | Rationale / notes |
 |---|---|---|---|
 | `volume` | **IN** | `0` | Region gain in dB, applied to output. |
-| `pan` | **IN** | `0` | −100..100. Applied only when the voice group renders ≥2 channels; mono synths ignore it (logged once). |
+| `pan` | **IN** | `0` | −100..100. Applied per region when the voice has 2 or more outputs (`samplerVoice(2)`, and always in `DSP::sfzSampler`), by the balance law `left = min(1, 1 - pan/100)`, `right = min(1, 1 + pan/100)`; a mono voice ignores it. |
+| `volume_onccN` (`volume_ccN`, `gain_ccN`, `gain_onccN`) | **IN** | `0` | dB added at the top of controller N ([below](#controllers)). |
+| `amplitude_onccN` (`amplitude_ccN`) | **IN** | — | The level follows controller N, from silence to this percentage ([below](#controllers)). |
+| `pan_onccN` (`pan_ccN`) | **IN** | `0` | Added to `pan` at the top of controller N. |
+| `amplitude` | **OUT** | — | A level in percent; use `volume`. |
 | `amp_veltrack` | **IN** | `100` | Percent of velocity→amplitude tracking. `100` = full velocity dynamics (velocity 127 = 0 dB, lower velocities attenuate per the SFZ curve); `0` = velocity ignored for amplitude. **IN** because it is the single most audible expressive opcode and trivial to apply as a gain — omitting it makes every multisample play flat. |
+| `rt_decay` | **IN** | `0` | Release samples only: dB softer for each second the note lasted ([below](#release-triggers)). Not below 0. |
+| `rt_dead`, `rt_decayN` | **OUT** | — | A `trigger=release` region always behaves as `rt_dead=off`; one decay rate per region. |
 | `amp_keytrack`, `amp_keycenter` | **OUT** | — | Key-dependent gain; niche, out for v1. |
 | `xfin_lovel`/`xfin_hivel`/`xfout_lovel`/`xfout_hivel` | **IN** | — | Velocity **crossfades**. With layering in ([§2](#how-this-builds-on-the-synth-core)) these are nearly free: each is a per-layer constant gain computed once at NOTE_ON from the note's velocity — no per-sample modulation, no extra voices. The crossfade curve follows `xf_velcurve` (default `power`, matching the SFZ default and sfizz). |
 | `xfin_lokey`/`xfin_hikey`/`xfout_lokey`/`xfout_hikey` | **IN** | — | Key crossfades — same mechanism as velocity crossfades, evaluated on the note number at NOTE_ON. Curve per `xf_keycurve` (default `power`). |
 | `xf_velcurve` / `xf_keycurve` | **IN** | `power` | `gain` (linear-amplitude) and `power` (equal-power) both supported. |
-| `xfin_locc*`/`xfout_locc*`, `xf_cccurve` | **OUT** | — | CC crossfades need live CC → per-layer gain modulation; CC region gating is out for v1 (`locc`/`hicc` above). |
+| `xfin_loccN`/`xfin_hiccN`/`xfout_loccN`/`xfout_hiccN` | **IN** | `0`/`0`/`127`/`127` | Controller **crossfades**, live while the note sounds ([below](#controllers)). |
+| `xf_cccurve` | **IN** | `power` | The curve of those crossfades, as `xf_velcurve`. |
 
 ### Envelope — amplitude EG only
 
@@ -336,6 +355,17 @@ only when `(seqCounter[note] % L) + 1 == seq_position`. The per-key
 counter is the normative YSE rule (players differ on counter scope; the
 golden tests encode this rule).
 
+**Random layers (`lorand`/`hirand`) — IN (#1470).** Every NOTE_ON draws one
+number `r` in `[0, 1)`, shared by all regions of that note. A region
+matches only when `lorand <= r < hirand`; a region with `hirand=1` also
+covers the top. Regions that split the range are therefore alternatives:
+exactly one sounds. The filter combines with round-robin and the
+key/velocity ranges, and the per-key round-robin counter advances whatever
+number is drawn. The generator belongs to the voice, so render threads
+share no state. It takes its starting point from the engine generator at
+the voice's first note, and again after `YSE::RandomSeed()` /
+`YSE::Randomize()`, so a seeded run repeats.
+
 **Choke groups (`group`/`off_by`/`off_mode`) — IN.** "Playing a region in
 group N silences sounding regions whose `off_by = N`" (the classic hi-hat
 open/closed choke). The primitive this needs already exists: the
@@ -366,6 +396,131 @@ allocator's existing steal pass, not a new lifecycle.
 > the home of the mutable state differs (voice-shared block vs allocator), which
 > keeps the change self-contained and the region table strictly immutable.
 
+### Release triggers
+
+**`trigger=release` / `release_key` / `rt_decay` — IN (#1469).** A region
+with one of these triggers is silent at NOTE_ON and plays later, in the voice
+of its note:
+
+- `trigger=release` plays when the note is released, which is when the synth
+  core gives the voice `SS_WANTSTOSTOP`: at key-up, or, when a pedal (sustain
+  or sostenuto) holds the note, when the pedal lets go. It plays only while an
+  attack region of the note still sounds. Once those samples have run out, or
+  when the note has none, there is no release sample (`rt_dead=off`, as in
+  ARIA and sfizz).
+- `trigger=release_key` plays when the key goes up, whatever the pedals do and
+  whether or not anything still sounds. The synth core tells the voice through
+  `dspVoice::isKeyDown()`. A voice with such a region stays allocated until
+  its key is up, silent if its samples have ended.
+
+Rules for both:
+
+- **Selection** uses the note's own numbers: its key, its NOTE_ON velocity (for
+  the range and for `amp_veltrack`), its round-robin hit and its random number.
+  A release sample recorded for one round-robin or random alternative
+  therefore goes with that alternative.
+- **Layer limit.** Each trigger has its own set of `YSE_MAX_REGION_LAYERS`
+  layers, so release regions never push out an attack layer.
+- **Level.** `rt_decay` lowers the region by that many dB for each second
+  between the NOTE_ON and the moment the region starts, so a pedal-held note
+  counts up to the pedal-up. The time is counted in whole audio blocks.
+- **End.** A release sample plays from `offset` to `end` as if `loop_mode` were
+  `one_shot`, whatever the region says. The voice is free when it and the
+  note's own layers have finished. A steal fades it like any other voice.
+- **Choke.** A release region fires its `group`, also at its own note's
+  layers. It is not choked itself, and a choke is not a release: it starts no
+  release regions.
+
+### Key switches
+
+**`sw_last` / `sw_lokey` / `sw_hikey` / `sw_default` / `sw_down` / `sw_up` /
+`sw_previous` / `sw_label` — IN (#1471).** An instrument with several
+articulations chooses one with keys, mostly outside the playing range. Keys
+are numbers or names, `0`–`127`; a region with several of these opcodes sounds
+only when all of them hold.
+
+- **`sw_last`.** A key that some region names in `sw_last` is a switch. A region
+  sounds while its `sw_last` is the switch pressed last among those in its
+  `sw_lokey`..`sw_hikey`. Switches in another range leave it alone, so an
+  instrument can have independent sets, at most `SFZ_MAX_SWITCH_RANGES = 8`
+  (later ranges share the last one, logged). A key in the range that no region
+  names switches nothing, as in sfizz: without that rule an omitted range
+  (`0`..`127`) would let every melody note deselect the articulation.
+- **`sw_default`** belongs to the instrument, whichever header holds it. It acts
+  as if the key had been pressed before the first note; with several, the last
+  in the file wins within a range. Without one, `sw_last` regions are silent
+  until a switch is pressed.
+- **`sw_down` / `sw_up`** follow the key itself. A pedal does not hold it.
+- **`sw_previous`** compares with the note-on before this one, switches
+  included.
+- **Time.** A press counts from its own note on, so a switch key can have a
+  region that sounds when it is pressed. A note is tested with the keyboard at
+  its NOTE_ON and keeps that to its end: a later switch does not change it,
+  and its release regions are those of its own articulation.
+- **Voices.** A switch key that sounds no region starts no voice, so it never
+  steals one. The round-robin counter of that key does not advance.
+- **Where the state lives.** With the player, not in the shared instrument:
+  `SYNTH::samplerKeyboard`, which the voice makes through
+  `dspVoice::createKeyboardState()` ([synth_core.md §3][doc-synth]). Each synth
+  has its own, and so has each `DSP::sfzSampler`; two that share one
+  `samplerInstrument` never switch each other. Voice groups of one synth with
+  the same instrument and the same channel argument share one state, so a split
+  instrument is switched as a whole. A group hears only the keys in its own
+  note range, so the range given to `addVoices()` must hold the switches.
+- **For a host.** `sfzInstrument::keySwitches` lists the `sw_last` keys in
+  ascending order with their label and whether each is the default; the C API
+  reads the same list with `yse_sfz_get_key_switch_*`. The first label given
+  for a key counts.
+
+### Controllers
+
+**`loccN` / `on_loccN` / `xfin_loccN` / `volume_onccN` and family — IN
+(#1472).** A region can react to the MIDI controllers of its channel, 0–127.
+Opcodes for the extended controllers of ARIA (128 and up) are skipped.
+
+- **Reading.** Every voice type reads its channel with
+  `dspVoice::getController(number)` ([synth_core.md §3][doc-synth]): the live
+  value, `0`..`1`. The files count in steps of `0`..`127`; a value between two
+  steps belongs to the lower one, so ranges that meet at 63 and 64 leave no gap.
+- **`loccN` / `hiccN`** are a condition for *starting*: a sounding region does
+  not stop when its controller leaves the range. A note is tested with the
+  controllers at its NOTE_ON. A release region is tested when it starts, so a
+  damper sample can depend on the pedal at that moment.
+- **`on_loccN` / `on_hiccN`** start the region when the controller *enters* the
+  range. Moving inside it does not start it again. This differs from sfizz,
+  which starts it at every new value in the range: a continuous pedal would
+  play its noise many times on the way down. The region
+  plays at its recorded pitch and full velocity in a voice of its own, to the
+  end of its sample as if `loop_mode` were `one_shot`. No key holds it, a
+  note-off or a pedal does not end it, and it starts no release regions.
+  Round-robin counts per controller, and the random, key-switch and
+  `loccN` conditions apply. A key plays such a region too, unless
+  `hikey=-1`, which is how files write pedal noises.
+- **Crossfades and `*_onccN`** follow the controller live. The voice smooths
+  the controller value (one pole, 10 ms) and moves the level linearly within
+  each block, so a jump of the controller is no jump in level, and two layers
+  that fade against each other stay on their curve on the way. A note starts at
+  the current value, without a glide. A layer that is faded out keeps running,
+  and counts for `YSE_MAX_REGION_LAYERS`.
+- **Combining.** `volume_onccN` adds decibels, `pan_onccN` pan and `tune_onccN`
+  cents, each times the value; several add up. `amplitude_onccN` and crossfades
+  are factors, and multiply. The spellings of one opcode are the same opcode, so
+  the innermost header wins whichever it uses.
+- **`set_ccN` / `label_ccN`** are read in `<control>` only.
+  `sfzInstrument::controllers` lists every controller that the file uses, sets
+  or names, with its label and start value, for a host to show; the C API reads
+  it with `yse_sfz_get_controller_*`. Without a `set_ccN` a controller starts at
+  0, except volume (7) at 100/127, pan (10) at the centre and expression (11) at
+  its top, as in sfizz.
+- **Where the values live.** With the player. A synth gives its channel the
+  start values of the instrument when it is set up; when two instruments on one
+  channel disagree, the voice group added last wins. A `set_cc64` is a value
+  for the regions and does not press the pedal. `DSP::sfzSampler` takes them
+  with each new instrument and at a controller reset (121).
+- **No default mapping.** Controllers 7, 10 and 11 do nothing unless the file
+  ties something to them. ARIA and sfizz move volume, pan and expression with
+  them.
+
 ---
 
 ## Region selection
@@ -385,11 +540,20 @@ region selection does **not** re-check channel.
 
 Selection order of operations:
 
-1. **Match** on key/velocity as above.
+1. **Match** on key/velocity as above, among the regions of the trigger at
+   hand: `attack` at NOTE_ON, `release_key` at key-up, `release` at the
+   note's release ([§4](#release-triggers)).
 2. **Round-robin filter**: drop matching regions whose
    `seq_position`/`seq_length` does not select this hit
    ([§4](#the-opcode-subset-normative-table)).
-3. **All survivors sound**, as layers of the one allocated voice — SFZ
+3. **Random filter**: drop regions whose `lorand`/`hirand` range does not
+   hold this note's random number
+   ([§4](#the-opcode-subset-normative-table)).
+4. **Key-switch filter**: drop regions whose `sw_*` conditions do not hold for
+   the keyboard at this note's NOTE_ON ([§4](#key-switches)).
+5. **Controller filter**: drop regions whose `loccN`/`hiccN` ranges do not hold
+   the controllers of the channel ([§4](#controllers)).
+6. **All survivors sound**, as layers of the one allocated voice — SFZ
    v1 semantics — up to the `YSE_MAX_REGION_LAYERS = 4` bound
    ([§2](#how-this-builds-on-the-synth-core)).
 
@@ -405,7 +569,7 @@ documented priority order (highest first):
 
 The truncation is a corner case, not the norm: the **parser warns at
 parse time** when any `(note, velocity)` cell of the mapping grid can
-exceed 4 simultaneous layers, so an instrument that would be thinned is
+exceed 4 simultaneous layers of one trigger, so an instrument that would be thinned is
 flagged before it ever plays. Raising the bound is a constant change.
 
 The golden-file tests ([§14](#validation-strategy)) pin this section:
@@ -456,9 +620,10 @@ windowed-sinc/polyphase option is a named possible future enhancement,
 not smuggled in here.
 
 Pitch-wheel: the synth core delivers a normalised wheel position in
-`[-1,1]` to the voice ([synth_core.md §5][doc-synth]); the sampler
-applies a fixed **±2 semitone** default range on top of `speed`. This is
-not configurable per region in v1 (`bend_up`/`bend_down` are OUT).
+`[-1,1]` to the voice ([synth_core.md §5][doc-synth]); the sampler bends
+each region by `wheel * bend_up` cents above the centre and
+`-wheel * bend_down` below it, **±2 semitones** by default, on top of
+`speed`. `tune_onccN` adds its cents to that.
 
 ---
 
@@ -529,7 +694,8 @@ the `intent` gate:
   `amp_veltrack`-, and crossfade-scaled sample stream of its layer.
   Velocity scaling (`amp_veltrack`) and the `xf*` crossfade gains
   ([§4](#the-opcode-subset-normative-table)) are per-note constant gains
-  computed on NOTE_ON, not per-sample modulations.
+  computed on NOTE_ON, not per-sample modulations. What follows a controller
+  ([§4](#controllers)) is a second gain, updated per block.
 
 No filter EG, no pitch EG, no CC/velocity-modulated segments in v1 (all
 OUT per [§4](#the-opcode-subset-normative-table)).
@@ -714,10 +880,21 @@ struct sfzRegion {
   int   lovel, hivel;          // 1..127
   int   pitchKeycenter;        // 0..127
   int   seqPosition, seqLength;// round-robin (1/1 = always)
+  float lorand, hirand;        // random range (0/1 = always)
+  int   trigger;               // enum { ATTACK, RELEASE, RELEASE_KEY }
+  // key switches (-1 = no condition)
+  int   swLast, swDown, swUp, swPrevious;
+  int   swLokey, swHikey;      // the switches that replace swLast
+  int   switchRange;           // that range's slot in the player's key state
   // crossfades (NOTE_ON-time constant gains; 0 = unset)
   int   xfinLokey, xfinHikey, xfoutLokey, xfoutHikey;
   int   xfinLovel, xfinHivel, xfoutLovel, xfoutHivel;
   int   xfKeycurve, xfVelcurve;// enum { GAIN, POWER }
+  // controllers (empty = none; entries of a controller and its range or depth)
+  std::vector<sfzControllerRange> ccRanges, ccTriggers; // locc/hicc, on_locc/on_hicc
+  std::vector<sfzControllerFade>  ccFades;              // xfin_locc .. xfout_hicc
+  int   xfCccurve;             // enum { GAIN, POWER }
+  std::vector<sfzControllerDepth> volumeCC, amplitudeCC, panCC, tuneCC;
   // choke
   int   chokeGroup, offBy;     // 0 = none
   int   offMode;               // enum { OFF_FAST, OFF_NORMAL }
@@ -725,6 +902,7 @@ struct sfzRegion {
   float tuneCents;             // tune
   int   transposeSemis;        // transpose
   float pitchKeytrack;         // /100
+  float bendUp, bendDown;      // cents at the ends of the pitch wheel
   // playback
   int   sampleIndex;           // index into the instrument's shared buffer table
   long  offset, endFrame;      // frames
@@ -734,6 +912,7 @@ struct sfzRegion {
   float volumeDb;              // volume
   float pan;                   // -100..100
   float ampVeltrack;           // /100
+  float rtDecay;               // release regions: dB per second of the note
   // amp EG (seconds; sustain 0..1)
   float egDelay, egAttack, egHold, egDecay, egSustain, egRelease;
 };
@@ -741,12 +920,16 @@ struct sfzRegion {
 struct sfzInstrument {
   std::vector<sfzRegion>              regions;   // flattened, global/master/group merged
   std::vector<sharedSampleBuffer>     samples;   // de-duped by path; immutable after load
+  std::vector<sfzKeySwitch>           keySwitches; // sw_last keys: key, label, isDefault
+  sfzKeyState                         initialKeys; // sw_default applied; a player starts from it
+  std::vector<sfzController>          controllers; // number, label, start value
+  sfzControllerValues                 startControllers; // the same by number; a player starts from it
   // ... + the resolved default_path, source file, parse log summary
 };
 ```
 
 - **Layer-set resolution per note**: NOTE_ON scans `regions`
-  ([§5](#region-selection)) — match, round-robin filter, truncate to the
+  ([§5](#region-selection)) — match, round-robin, random, key-switch and controller filters, truncate to the
   4-layer bound — and records the winning `sfzRegion*`s (or copies of
   their scalar fields) into the voice's fixed layer array, computes each
   layer's NOTE_ON-time gains (`amp_veltrack`, `xf*`), arms each layer's
@@ -780,7 +963,7 @@ velocity V" is *testable* against a reference. The strategy
    layered zones; `key=` shorthand; `<master>` inheritance;
    `default_path`; round-robin cycles; choke pairs; crossfaded velocity
    layers; a >4-layer cell; missing sample; unknown opcodes) each paired
-   with a table of `(note, velocity, hit#) → expected region index
+   with a table of `(note, velocity, hit#, random) → expected region index
    set`. The parser resolves each and the test asserts the mapping.
    These are deterministic and need no audio device.
 2. **Cross-check against sfizz.** Expected tables are generated by
@@ -828,14 +1011,13 @@ Consolidated for quick reference (each justified in
 - SFZ v2 / ARIA opcodes and headers (`<curve>`, `<effect>`, embedded
   `<sample>`, scripting). (`<master>` is the one ARIA element pulled IN —
   [§3](#file-model-headers-and-inheritance).)
-- Random layers (`lorand`/`hirand`).
-- CC crossfades (`xfin_locc*`/`xfout_locc*`, `xf_cccurve`).
+- `trigger=first` / `trigger=legato` (#1474); `rt_dead`, `rt_decayN`.
 - Filters (`cutoff`, `fil_*`), LFOs (`lfoN_*`), filter/pitch EGs
   (`fileg_*`, `pitcheg_*`), effect sends.
-- Key/CC switching and region CC/bend gating (`sw_*`, `locc`/`hicc`,
-  `lobend`/`hibend`, `on_locc*`).
-- CC- and velocity-modulated envelope/pitch/amp segments (`*_onccN`,
-  `*_vel2*`).
+- Bend gating of regions (`lobend`/`hibend`), and controllers past 127.
+- CC- and velocity-modulated envelope segments (`ampeg_*_onccN`,
+  `*_vel2*`), and the smoothing and curve of a modulation (`*_smoothccN`,
+  `*_curveccN`).
 - Disk streaming for the sampler (full preload only in v1; the honest
   cost of flipping later is stated in [§9](#preload-policy)).
 - SoundFont 2 (`.sf2`).
@@ -843,11 +1025,6 @@ Consolidated for quick reference (each justified in
   ceiling is stated in [§6](#pitch-and-tuning)).
 - A cross-instrument shared sample-buffer cache
   ([§10](#buffer-sharing-and-the-engine-loaders)).
-
-Random layers (`lorand`/`hirand`) and CC-gated regions are the most
-likely next enhancements now that round-robin, choke, and crossfades are
-in; both slot into the [§5](#region-selection) selection pipeline without
-structural change.
 
 ---
 
@@ -917,7 +1094,7 @@ pitch_keycenter=48
 cutoff=800          // OUT: filter — skipped+logged
 lfo01_freq=5        // OUT: LFO — skipped+logged
 fileg_attack=0.2    // OUT: filter EG — skipped+logged
-sw_last=24          // OUT: key switching — skipped+logged
+lobend=0            // OUT: bend gating — skipped+logged
 ```
 
 The region loads and plays (pitch-tracked, full range, no filter/LFO);

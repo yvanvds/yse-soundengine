@@ -10,6 +10,7 @@
 #include <string>
 #include <thread>
 #include <vector>
+#include "dsp/sampling/nameHolder.hpp"
 #include "dsp/sampling/sampleBuffer.hpp"
 #include "headers/constants.hpp"
 #include "patcher/generatorObjects/dCycle.h"
@@ -474,7 +475,10 @@ TEST_SUITE("patcher") {
 
   TEST_CASE("~cycle: a rebind in flight survives the object's deletion (#1192)") {
     std::shared_ptr<sampleBuffer> a = RampBuffer("cycle_1192_deleted", 64);
-    const long held = a.use_count();
+    // Every share of the buffer, a patcher's included: `a` counts only the
+    // host's (issue #1459).
+    const auto shares = [&a] { return YSE::DSP::nameHolder::bufferById(a->id()).use_count(); };
+    const long held = shares();
     {
       RebindRig r("0");
       r.Message("set cycle_1192_deleted");
@@ -485,7 +489,7 @@ TEST_SUITE("patcher") {
     }
     // Whatever the task bound was freed with the object: nothing still holds
     // the buffer.
-    CHECK(a.use_count() == held);
+    CHECK(shares() == held);
   }
 
   TEST_CASE("~cycle: rebinding allocates nothing on the audio thread (#1192)") {

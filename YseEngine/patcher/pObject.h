@@ -28,6 +28,10 @@
 #include "patcher.hpp"
 
 namespace YSE {
+  namespace DSP {
+    class nameHolder;
+  }
+
   namespace PATCHER {
 
     struct GraphState;
@@ -135,6 +139,20 @@ namespace YSE {
       // allocating half a megabyte of slot table is affordable. No-op for a
       // standalone object. See fileScheduler's header for the full recipe.
       void EnableFileIO();
+
+      // Who holds the process-wide names this object uses: sample buffers,
+      // buffer sets and cue lists (issue #1459). Its patcher's holder, or the
+      // host's for an object made outside one. An object looks every such name
+      // up here and never in the public registry, so the patcher can let go of
+      // all of them at once; a background task carries the pointer, which the
+      // patcher outlives (it joins its tasks as it goes). RT-safe on any
+      // thread: the pointer alone. Everything the holder does locks.
+      DSP::nameHolder& SharedNames() const;
+
+      // Control thread, before SetParams: a name argument is looked up there.
+      void SetSharedNames(DSP::nameHolder& names) {
+        sharedNames = &names;
+      }
 
       // File-request completion (issue #683). Called by the file scheduler on
       // the patcher's dispatch thread, inside a fresh messageEventScope, when a
@@ -788,6 +806,7 @@ namespace YSE {
 
       Parameters parms;
       pObject* parent;
+      DSP::nameHolder* sharedNames = nullptr; // see SharedNames(); null: the host's
       // The enclosing subpatcher, or null at the top level — see Container()
       // above (issue #545). Deliberately separate from `parent`, which is the
       // owning patcherImplementation and is what every RT hop goes through:

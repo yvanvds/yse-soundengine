@@ -214,6 +214,15 @@ namespace YSE {
             g.handlers.emplace_back(handlerPrototype->clone());
           }
         }
+        g.keyboard = keyboardFor(g);
+        // The controllers start where the instrument wants them (set_ccN). No
+        // message has been read yet: renderBlock() waits for OBJECT_SETUP.
+        if (g.keyboard != nullptr) {
+          for (int c = 1; c <= kNumChannels; ++c) {
+            if (g.channel == 0 || channelIndex(g.channel) == channelIndex(c))
+              g.keyboard->state->startControllers(channelFor(c).controller.data());
+          }
+        }
         groups.push_back(std::move(g));
       }
       pendingGroups.clear();
@@ -242,6 +251,20 @@ namespace YSE {
       // count is the public readiness signal hosts and tests poll before
       // sending notes (#352). Release pairs with the acquire in getNumVoices().
       numVoicesTotal.store(total, std::memory_order_release);
+    }
+
+    std::shared_ptr<implementationObject::groupKeyboard>
+    implementationObject::keyboardFor(const voiceGroup& group) const {
+      std::unique_ptr<keyboardState> state = group.voices.front()->createKeyboardState();
+      if (state == nullptr) return nullptr;
+      for (const auto& other : groups) {
+        if (other.keyboard != nullptr && other.channel == group.channel &&
+            other.keyboard->state->instrument() == state->instrument())
+          return other.keyboard;
+      }
+      auto keyboard = std::make_shared<groupKeyboard>();
+      keyboard->state = std::move(state);
+      return keyboard;
     }
 
     bool implementationObject::readyCheck() {
@@ -445,13 +468,11 @@ namespace YSE {
               slot.note = slot.pendNote;
               slot.channel = slot.pendChannel;
               slot.age = slot.pendAge;
-              slot.keyDown = true; // the new note's key is down
+              slot.keyDown = slot.pendNote >= 0; // the new note's key is down
               slot.heldBySustain = false;
               slot.heldBySostenuto = false;
               slot.releaseNotified = false;
-              v->frequency(static_cast<Flt>(slot.pendNote));
-              v->velocity(slot.pendVelocity);
-              primeVoicePitchWheel(*v, slot.pendChannel); // start in tune (§5)
+              armVoice(*v, slot.pendChannel, slot.pendNote, slot.pendVelocity);
               // Re-seed the position: the handler fully re-inits for the new note
               // (§11), else fall back to the aggregate. buildContext now reads the
               // new note's freq/velocity set just above.
@@ -511,6 +532,7 @@ namespace YSE {
 
     void implementationObject::freeAllVoices() {
       for (auto& g : groups) {
+        if (g.keyboard != nullptr) g.keyboard->state->allNotesOff();
         for (auto& slot : g.slots) {
           slot.intent = SS_STOPPED;
           slot.note = -1;
@@ -586,14 +608,16 @@ namespace YSE {
       case AFTERTOUCH:
         handleAftertouch(message.touch.channel, message.touch.note, message.touch.value);
         break;
+      // The typed pedals are their controllers, so voices and instruments see
+      // both the same.
       case SUSTAIN:
-        handleSustain(message.pedal.channel, message.pedal.down);
+        handleController(message.pedal.channel, 64, message.pedal.down ? 1.f : 0.f);
         break;
       case SOSTENUTO:
-        handleSostenuto(message.pedal.channel, message.pedal.down);
+        handleController(message.pedal.channel, 66, message.pedal.down ? 1.f : 0.f);
         break;
       case SOFTPEDAL:
-        handleSoftPedal(message.pedal.channel, message.pedal.down);
+        handleController(message.pedal.channel, 67, message.pedal.down ? 1.f : 0.f);
         break;
       case HANDLER_PARAM:
         handleHandlerParam(message.handlerParam.index, message.handlerParam.value);
@@ -622,11 +646,38 @@ namespace YSE {
       if (channelFor(channel).softPedal) velocity *= kSoftPedalGain;
 
       // §5 steps 3-4: allocate into every matching group; each allocation primes
-      // the new voice with the channel's current pitch-wheel value.
+      // the new voice with the channel's current pitch-wheel value. A key that
+      // only switches the instrument takes no voice (issue #1471).
+      ++eventCounter;
       for (auto& g : groups) {
-        if (groupMatches(g, channel, note)) {
+        if (groupMatches(g, channel, note) && hearNoteOn(g, channel, note, velocity)) {
           allocateInGroup(g, channel, note, velocity);
         }
+      }
+    }
+
+    bool implementationObject::hearNoteOn(voiceGroup& group, int channel, int note, Flt velocity) {
+      if (group.keyboard == nullptr) return true;
+      groupKeyboard& keyboard = *group.keyboard;
+      if (keyboard.heard != eventCounter) {
+        keyboard.heard = eventCounter;
+        keyboard.sounds =
+            keyboard.state->noteOn(note, velocity, channelFor(channel).controller.data());
+      }
+      return keyboard.sounds;
+    }
+
+    void implementationObject::hearController(int channel, int number, Flt value, Flt previous) {
+      // The groups of a split instrument share one keyboard: the first of them
+      // plays what the controller starts, once.
+      const Flt* controllers = channelFor(channel).controller.data();
+      ++eventCounter;
+      for (auto& g : groups) {
+        if (g.keyboard == nullptr || (g.channel != 0 && g.channel != channel)) continue;
+        if (g.keyboard->heard == eventCounter) continue;
+        g.keyboard->heard = eventCounter;
+        if (g.keyboard->state->controller(number, value, previous, controllers))
+          allocateInGroup(g, channel, -1, 1.f);
       }
     }
 
@@ -644,10 +695,14 @@ namespace YSE {
       // captured. A deferred voice keeps sounding until the pedal lets go.
       channelState& cs = channelFor(channel);
       for (auto& g : groups) {
-        for (auto& slot : g.slots) {
+        if (g.keyboard != nullptr && groupMatches(g, channel, note))
+          g.keyboard->state->noteOff(note);
+        for (size_t i = 0; i < g.slots.size(); ++i) {
+          voiceSlot& slot = g.slots[i];
           if (slot.stealing || slot.note != note || slot.channel != channel || !slot.keyDown)
             continue;
           slot.keyDown = false;
+          g.voices[i]->keyDown(false);
           if (cs.sustain) slot.heldBySustain = true;
           // heldBySostenuto is already set (or not) from when the pedal went
           // down; a note played after sostenuto engaged is not captured.
@@ -659,12 +714,17 @@ namespace YSE {
     void implementationObject::handleAllNotesOff(int channel) {
       // A bulk, unconditional release of every sounding voice on the channel(s)
       // (§4): voices enter their normal release tail rather than being cut. Any
-      // pedal claim is dropped so nothing lingers.
+      // pedal claim is dropped so nothing lingers. An omni group's keyboard state
+      // does not know channels: all its keys go up.
       for (auto& g : groups) {
-        for (auto& slot : g.slots) {
+        if (g.keyboard != nullptr && (channel == 0 || g.channel == 0 || g.channel == channel))
+          g.keyboard->state->allNotesOff();
+        for (size_t i = 0; i < g.slots.size(); ++i) {
+          voiceSlot& slot = g.slots[i];
           if (slot.stealing || slot.intent == SS_STOPPED || slot.intent == SS_WANTSTOSTOP) continue;
           if (channel == 0 || slot.channel == channel) {
             slot.keyDown = false;
+            g.voices[i]->keyDown(false);
             slot.heldBySustain = false;
             slot.heldBySostenuto = false;
             slot.intent = SS_WANTSTOSTOP;
@@ -683,8 +743,17 @@ namespace YSE {
 
     // ---- keyboard: pitch wheel / controllers / aftertouch / pedals --------
 
-    void implementationObject::primeVoicePitchWheel(dspVoice& voice, int channel) {
-      voice._pitchWheel.store(channelFor(channel).pitchWheel, std::memory_order_relaxed);
+    void implementationObject::primeVoice(dspVoice& voice, int channel) {
+      const channelState& cs = channelFor(channel);
+      voice._pitchWheel.store(cs.pitchWheel, std::memory_order_relaxed);
+      voice.controllers(cs.controller.data());
+    }
+
+    void implementationObject::armVoice(dspVoice& voice, int channel, int note, Flt velocity) {
+      voice.frequency(static_cast<Flt>(note < 0 ? 60 : note));
+      voice.velocity(velocity);
+      voice.keyDown(note >= 0);
+      primeVoice(voice, channel); // start in tune (§5)
     }
 
     void implementationObject::handlePitchWheel(int channel, Flt value) {
@@ -702,27 +771,33 @@ namespace YSE {
     }
 
     void implementationObject::handleController(int channel, int number, Flt value) {
-      // CC 64/66/67 ARE the pedals — intercept them (§5/§6). A raw CC crosses
-      // the same threshold the typed pedal setters use.
+      // Every CC is stored as the channel's last value for that number, where the
+      // voices on the channel read it. The core does not itself map CCs to
+      // synthesis parameters (that is the instrument/modulation-matrix concern,
+      // #148); it only records them.
+      if (number < 0 || number > 127) return;
+      Flt& stored = channelFor(channel).controller[static_cast<size_t>(number)];
+      const Flt previous = stored;
+      stored = value;
+
+      // CC 64/66/67 ARE the pedals (§5/§6). A raw CC crosses the same threshold
+      // the typed pedal setters use.
       switch (number) {
       case 64:
         handleSustain(channel, value >= kPedalThreshold);
-        return;
+        break;
       case 66:
         handleSostenuto(channel, value >= kPedalThreshold);
-        return;
+        break;
       case 67:
         handleSoftPedal(channel, value >= kPedalThreshold);
-        return;
+        break;
       default:
         break;
       }
-      // Every other CC is stored as the channel's last value for that number.
-      // The core does not itself map CCs to synthesis parameters (that is the
-      // instrument/modulation-matrix concern, #148); it only records them.
-      if (number >= 0 && number <= 127) {
-        channelFor(channel).controller[static_cast<size_t>(number)] = value;
-      }
+
+      // After the pedal, so a voice it released is the first to be stolen.
+      hearController(channel, number, value, previous);
     }
 
     void implementationObject::handleAftertouch(int channel, int note, Flt value) {
@@ -794,13 +869,12 @@ namespace YSE {
           s.note = note;
           s.channel = channel;
           s.age = ++ageCounter;
-          s.keyDown = true;
+          s.keyDown = note >= 0;
           s.heldBySustain = false;
           s.heldBySostenuto = false;
           s.releaseNotified = false;
-          group.voices[i]->frequency(static_cast<Flt>(note));
-          group.voices[i]->velocity(velocity);
-          primeVoicePitchWheel(*group.voices[i], channel); // start in tune (§5)
+          armVoice(*group.voices[i], channel, note, velocity);
+          if (group.keyboard != nullptr) group.voices[i]->noteStarting(*group.keyboard->state);
           // Seed the note's position from its handler (#170) — a full re-init,
           // since this slot may have played before; else the aggregate origin.
           // Reset the panner so the new note pans clean from its own direction.
@@ -850,6 +924,9 @@ namespace YSE {
       s.pendChannel = channel;
       s.pendVelocity = velocity;
       s.pendAge = ++ageCounter;
+      // Now, not when the fade completes: a key switch may follow before that.
+      if (group.keyboard != nullptr)
+        group.voices[static_cast<size_t>(stealIdx)]->noteStarting(*group.keyboard->state);
     }
 
   } // namespace SYNTH

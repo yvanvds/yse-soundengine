@@ -1,4 +1,5 @@
 #include "bufferBinding.h"
+#include "../../dsp/sampling/nameHolder.hpp"
 #include "../io/fileScheduler.h"
 #include "../pObject.h"
 #include "../pSelector.h"
@@ -57,6 +58,7 @@ namespace {
   struct bindingTask {
     std::uint64_t box = 0;
     BINDING_OP op = BINDING_OP::BIND;
+    YSE::DSP::nameHolder* names = nullptr; // the patcher's, which outlives its tasks
     char name[fileScheduler::PATH_CAPACITY] = {}; // empty: unbind
   };
 
@@ -98,8 +100,8 @@ namespace {
     if (task.op == BINDING_OP::RELEASE) return true;
 
     task.name[sizeof(task.name) - 1] = '\0';
-    void* next = found->ops.create(
-        task.name[0] != '\0' ? YSE::DSP::sampleBufferRegistry::acquire(task.name) : nullptr);
+    void* next =
+        found->ops.create(task.name[0] != '\0' ? task.names->acquireBuffer(task.name) : nullptr);
     // A binding nobody has taken yet is replaced: the last request wins. Tasks
     // run one at a time, so nothing else fills `incoming` meanwhile.
     void* unread = found->incoming.exchange(next, std::memory_order_acq_rel);
@@ -109,6 +111,7 @@ namespace {
 
   FILE_REQUEST Offer(fileScheduler& io, pObject& owner, std::uint64_t box, bindingTask& task) {
     task.box = box;
+    task.names = &owner.SharedNames();
     return io.OfferTask(&owner, BUFFER_BINDING_TAG, &RunTask, &task, sizeof(task));
   }
 } // namespace
@@ -147,6 +150,11 @@ bufferBindingCore::bufferBindingCore(bindingOps ops, void* first) : box(bindingM
 }
 
 bufferBindingCore::~bufferBindingCore() = default;
+
+std::shared_ptr<YSE::DSP::sampleBuffer> bufferBindingCore::Named(const pObject& owner,
+                                                                 const std::string& name) {
+  return name.empty() ? nullptr : owner.SharedNames().acquireBuffer(name);
+}
 
 void* bufferBindingCore::Current() const {
   return box->current;

@@ -89,6 +89,20 @@ namespace {
     return Finish(inst);
   }
 
+  // Two articulations on keys 60 up, 0.5 selected by key 24 (the default) and
+  // 0.25 by key 25.
+  std::shared_ptr<samplerInstrument> Articulations() {
+    auto inst = std::make_shared<samplerInstrument>();
+    for (int i = 0; i < 2; ++i) {
+      const float value = i == 0 ? 0.5f : 0.25f;
+      sfzRegion r = Region(AddSample(*inst, 200000, [value](long) { return value; }), 60, 127);
+      r.swLast = 24 + i;
+      inst->model.regions.push_back(r);
+    }
+    inst->model.initialKeys.last[0] = 24;
+    return Finish(inst);
+  }
+
   // A sample whose value is its frame number, on every key: what is heard
   // rises by the playback speed per sample.
   std::shared_ptr<samplerInstrument> Line() {
@@ -338,6 +352,241 @@ TEST_SUITE("dsp") {
       CHECK_FALSE(s.sustain());
       CHECK(s.pitchBend() == 0.f);
     }
+  }
+
+  TEST_CASE("sfzSampler: release samples at the key-up and at the pedal-up (#1469)") {
+    ScopedSampleRate rate(1000);
+    TempFolder dir("yse_sfz_sampler_1469");
+    WriteConstant(dir / "note.wav", 0.5f, 100000, 1000);
+    WriteConstant(dir / "damper.wav", 0.25f, 300, 1000);
+    WriteConstant(dir / "key.wav", 0.125f, 300, 1000);
+    WriteText(dir / "a.sfz", "<global> pitch_keycenter=60 amp_veltrack=0\n"
+                             "<group> trigger=attack\n<region> sample=note.wav\n"
+                             "<group> trigger=release rt_decay=10\n<region> sample=damper.wav\n"
+                             "<group> trigger=release_key\n<region> sample=key.wav\n");
+    sfzSampler s;
+    REQUIRE(s.load(dir / "a.sfz"));
+    REQUIRE(s.regions() == 3);
+    auto last = [&] { return s.left().getPtr()[N - 1]; };
+    // 10 dB per second: the damper's level after `blocks` blocks.
+    auto damper = [](int blocks) {
+      return 0.25 * std::pow(10.0, -10.0 * (blocks * static_cast<double>(N) / 1000.0) / 20.0);
+    };
+
+    s.noteOn(60, 1.f);
+    s();
+    s();
+    CHECK(last() == doctest::Approx(0.5f)); // no release sample at the note-on
+
+    SUBCASE("without the pedal both start at the note-off") {
+      s.noteOff(60);
+      s();
+      CHECK(last() == doctest::Approx(0.125 + damper(2)).epsilon(1e-4));
+      CHECK(s.active() == 1);
+      s();
+      s();
+      CHECK(last() == 0.f); // 300 samples
+      CHECK(s.active() == 0);
+    }
+    SUBCASE("under the pedal") {
+      s.sustain(true);
+      s.noteOff(60);
+      s();
+      CHECK(last() == doctest::Approx(0.625f)); // the key only
+      s();
+      s();
+      CHECK(last() == doctest::Approx(0.5f));
+      s.sustain(false);
+      s();
+      CHECK(last() == doctest::Approx(damper(5)).epsilon(1e-4));
+      s();
+      s();
+      CHECK(s.active() == 0);
+    }
+    SUBCASE("all notes off counts as a release") {
+      s.allNotesOff();
+      s();
+      CHECK(last() == doctest::Approx(0.125 + damper(2)).epsilon(1e-4));
+    }
+    SUBCASE("a key on and off before a block plays the note first, then the release") {
+      s.allSoundOff();
+      s.noteOn(60, 1.f);
+      s.noteOff(60);
+      s();
+      CHECK(last() == doctest::Approx(0.5f));
+      s();
+      CHECK(last() == doctest::Approx(0.125 + damper(1)).epsilon(1e-4));
+    }
+  }
+
+  TEST_CASE("sfzSampler: key switches select the articulation of the next notes (#1471)") {
+    ScopedSampleRate rate(1000);
+    const auto inst = Articulations();
+    sfzSampler s(1);
+    REQUIRE(s.instrument(inst));
+    auto last = [&] { return s.left().getPtr()[N - 1]; };
+
+    s.noteOn(60, 1.f);
+    s();
+    CHECK(last() == doctest::Approx(0.5f)); // the default
+
+    // The only voice keeps its note, and the note its articulation.
+    s.noteOn(25, 1.f);
+    s();
+    CHECK(last() == doctest::Approx(0.5f));
+    CHECK(s.active() == 1);
+    s.noteOff(25);
+
+    s.noteOn(62, 1.f);
+    s.noteOn(24, 1.f); // after the note, in the same block
+    s();
+    CHECK(last() == doctest::Approx(0.25f));
+    s.noteOn(62, 1.f);
+    s();
+    CHECK(last() == doctest::Approx(0.5f));
+
+    SUBCASE("another voice count keeps the articulation, another instrument does not") {
+      s.noteOn(25, 1.f);
+      REQUIRE(s.voices(2));
+      s.noteOn(60, 1.f);
+      s();
+      CHECK(last() == doctest::Approx(0.25f));
+      REQUIRE(s.instrument(Articulations()));
+      s.noteOn(60, 1.f);
+      s();
+      CHECK(last() == doctest::Approx(0.5f));
+    }
+    SUBCASE("a sampler that shares the instrument is not switched") {
+      sfzSampler other(1);
+      REQUIRE(other.instrument(inst));
+      s.noteOn(25, 1.f);
+      s.noteOn(60, 1.f);
+      other.noteOn(60, 1.f);
+      s();
+      other();
+      CHECK(last() == doctest::Approx(0.25f));
+      CHECK(other.left().getPtr()[N - 1] == doctest::Approx(0.5f));
+    }
+    SUBCASE("switching allocates nothing") {
+      TestHelpers::ProbeScope probe;
+      for (int i = 0; i < 4; ++i) {
+        s.midi(0x90, 24 + i % 2, 100);
+        s.noteOn(60 + i, 1.f);
+        s.midi(0x80, 24 + i % 2, 0);
+        s();
+      }
+      s.allSoundOff();
+      CHECK(TestHelpers::g_alloc_count.load() == 0);
+    }
+  }
+
+  TEST_CASE("sfzSampler: controllers move, choose and start regions (#1472)") {
+    ScopedSampleRate rate(1000); // a block is far longer than the 10 ms smoother
+    TempFolder dir("yse_sfz_sampler_1472");
+    WriteConstant(dir / "soft.wav", 0.25f, 100000, 1000);
+    WriteConstant(dir / "loud.wav", 0.75f, 100000, 1000);
+    WriteConstant(dir / "pedal.wav", 0.125f, 300, 1000);
+    WriteText(dir / "a.sfz",
+              "<control> set_cc1=127 label_cc1=Dynamics\n"
+              "<global> pitch_keycenter=60 amp_veltrack=0\n"
+              "<region> sample=soft.wav xfout_locc1=0 xfout_hicc1=127 pan_oncc10=100 pan=-50\n"
+              "<region> sample=loud.wav xfin_locc1=0 xfin_hicc1=127 hicc3=63\n"
+              "<region> sample=pedal.wav hikey=-1 on_locc64=64 on_hicc64=127\n");
+    sfzSampler s(4);
+    s.controller(1, 0.f); // before the instrument: it brings its own
+    REQUIRE(s.load(dir / "a.sfz"));
+    auto last = [&] { return s.left().getPtr()[N - 1]; };
+    auto settle = [&] {
+      for (int i = 0; i < 6; ++i)
+        s();
+    };
+
+    s.noteOn(60, 1.f);
+    CHECK(s.controller(1) == 1.f);
+    s();
+    CHECK(s.left().getPtr()[0] == doctest::Approx(0.75f)); // from the first sample
+    CHECK(s.controller(200) == 0.f);
+
+    SUBCASE("a crossfade while the note sounds, and a pan") {
+      s.midi(0xB2, 1, 0);
+      settle();
+      CHECK(last() == doctest::Approx(0.25f));
+      CHECK(s.right().getPtr()[N - 1] == doctest::Approx(0.25f)); // CC 10 at 64: centre
+      s.controller(10, 1.f);
+      settle();
+      CHECK(last() == doctest::Approx(0.125f));
+      CHECK(s.right().getPtr()[N - 1] == doctest::Approx(0.25f));
+      CHECK(s.active() == 1);
+    }
+    SUBCASE("a gate counts for the next notes") {
+      s.controller(3, 1.f);
+      settle();
+      CHECK(last() == doctest::Approx(0.75f));
+      s.allSoundOff();
+      s.noteOn(62, 1.f);
+      s();
+      CHECK(last() == doctest::Approx(0.f)); // the soft layer, faded out
+    }
+    SUBCASE("the pedal is heard once each time it goes down, and holds no note") {
+      s.sustain(true);
+      s.midi(0xB0, 64, 127); // down already
+      s();
+      CHECK(last() == doctest::Approx(0.875f));
+      CHECK(s.active() == 2);
+      s.noteOff(60);
+      settle(); // 300 samples
+      CHECK(last() == doctest::Approx(0.75f));
+      CHECK(s.active() == 1);
+      s.sustain(false);
+      settle();
+      CHECK(s.active() == 0);
+      s.midi(0xB0, 64, 127);
+      s();
+      CHECK(last() == doctest::Approx(0.125f));
+    }
+    SUBCASE("reset goes back to the start values; another voice count does not") {
+      s.controller(1, 0.f);
+      s.controller(3, 0.5f);
+      s.voices(8);
+      s();
+      CHECK(s.controller(1) == 0.f);
+      s.midi(0xB0, 121, 0);
+      CHECK(s.controller(1) == 1.f);
+      CHECK(s.controller(3) == 0.f);
+      s.controller(1, std::nanf(""));
+      s.controller(-1, 1.f);
+      s.controller(128, 1.f);
+      CHECK(s.controller(1) == 1.f);
+    }
+    SUBCASE("nothing allocates") {
+      TestHelpers::ProbeScope probe;
+      for (int i = 0; i < 6; ++i) {
+        s.midi(0xB0, 1, i * 20);
+        s.midi(0xB0, 64, i % 2 == 0 ? 127 : 0);
+        s();
+      }
+      CHECK(TestHelpers::g_alloc_count.load() == 0);
+    }
+  }
+
+  TEST_CASE("sfzSampler: bend_up / bend_down and tune_oncc move the speed (#1472)") {
+    ScopedSampleRate rate(1000);
+    auto inst = Line();
+    sfzRegion& r = inst->model.regions[0];
+    r.bendUp = 1200.f;
+    r.bendDown = -700.f;
+    r.tuneCC.push_back({2, -1200.f});
+    sfzSampler s;
+    REQUIRE(s.instrument(inst));
+    s.noteOn(60, 1.f);
+    CHECK(Speed(s) == doctest::Approx(1.f).epsilon(1e-3));
+    s.pitchBend(1.f);
+    CHECK(Speed(s) == doctest::Approx(2.f).epsilon(1e-3));
+    s.pitchBend(-1.f);
+    CHECK(Speed(s) == doctest::Approx(std::pow(2.f, -7.f / 12.f)).epsilon(1e-3));
+    s.pitchBend(0.5f);
+    s.controller(2, 1.f);
+    CHECK(Speed(s) == doctest::Approx(std::sqrt(0.5f)).epsilon(1e-3));
   }
 
   TEST_CASE("sfzSampler: keys, the wheel and the tuning set the playback speed (#1159)") {

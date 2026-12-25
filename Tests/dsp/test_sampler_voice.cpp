@@ -9,6 +9,10 @@
 //   - layered-region sum (all matching regions sound),
 //   - crossfade gain law (power vs gain curve),
 //   - round-robin 3-sample cycle order,
+//   - random layers: exactly one of a split, repeatable per engine seed (#1470),
+//   - release triggers: at the release / the key-up, rt_decay, own lifetime (#1469),
+//   - key switches: the default without a player, the note keeps its own (#1471),
+//   - controllers: crossfades, level, pan, gates, regions they start (#1472),
 //   - hi-hat choke pair (fast + normal off_mode),
 //   - multi-layer end-of-life (longest layer governs SS_STOPPED),
 //   - clone() shares the immutable instrument (no PCM duplication),
@@ -32,6 +36,7 @@
 #include "headers/constants.hpp"
 #include "support/alloc_probe.hpp"
 #include "support/audio_helpers.hpp"
+#include "utils/misc.hpp"
 
 #ifndef YSE_TEST_FIXTURES_DIR
 #define YSE_TEST_FIXTURES_DIR "../../Tests/support/fixtures"
@@ -146,6 +151,56 @@ namespace {
       v.process(intent);
       ++b;
     }
+  }
+
+  // A note of one constant sample (0.5, `attackFrames` long) with one release
+  // region (0.25, 1000 frames) started by `trigger`.
+  std::shared_ptr<samplerInstrument> withRelease(int trigger, long attackFrames = 200000) {
+    auto inst = std::make_shared<samplerInstrument>();
+    inst->model.regions.push_back(baseRegion(addConst(*inst, 0.5f, attackFrames)));
+    DSP::sfzRegion rel = baseRegion(addConst(*inst, 0.25f, 1000));
+    rel.trigger = trigger;
+    inst->model.regions.push_back(rel);
+    inst->model.valid = true;
+    return inst;
+  }
+
+  // The regions of `sfz` (all sample=*silence), region i on a long constant
+  // sample of values[i], velocity ignored.
+  std::shared_ptr<samplerInstrument>
+  fromText(const std::string& sfz, const std::vector<float>& values, long frames = 200000) {
+    auto inst = std::make_shared<samplerInstrument>();
+    inst->model = DSP::parseSFZ("<global> amp_veltrack=0 sample=*silence\n" + sfz, "");
+    REQUIRE(inst->model.regions.size() == values.size());
+    for (size_t i = 0; i < values.size(); ++i)
+      inst->model.regions[i].sampleIndex = addConst(*inst, values[i], frames);
+    return inst;
+  }
+
+  // Start a note and render `blocks` more blocks of it.
+  SOUND_STATUS startHeld(samplerVoice& v, int blocks, float velocity = 1.0f) {
+    v.frequency(60.0f);
+    v.velocity(velocity);
+    v.keyDown(true);
+    SOUND_STATUS intent = YSE::SS_WANTSTOPLAY;
+    v.process(intent);
+    for (int i = 0; i < blocks; ++i)
+      v.process(intent);
+    return intent;
+  }
+
+  float lastSample(samplerVoice& v) {
+    return v.samples[0].getPtr()[v.samples[0].getLength() - 1];
+  }
+
+  // Blocks until the voice is free, itself included (at most 1000).
+  int blocksToStop(samplerVoice& v, SOUND_STATUS& intent) {
+    int blocks = 0;
+    while (intent != YSE::SS_STOPPED && blocks < 1000) {
+      v.process(intent);
+      ++blocks;
+    }
+    return blocks;
   }
 
 } // namespace
@@ -401,7 +456,587 @@ TEST_SUITE("dsp") {
     }
   }
 
+  // ─── random layers (issue #1470) ─────────────────────────────────────────
+
+  TEST_CASE("samplerVoice: a loaded lorand/hirand split plays exactly one region per note") {
+    samplerVoice proto;
+    REQUIRE(proto.loadSFZ(fixturesDir() + "/sfz_random.sfz"));
+    REQUIRE(proto.instrument()->model.regions.size() == 2);
+
+    // Play `notes` notes in turn on two clones and return the regions chosen.
+    auto play = [&](int notes) {
+      std::unique_ptr<dspVoice> a(proto.clone());
+      std::unique_ptr<dspVoice> b(proto.clone());
+      std::vector<int> chosen;
+      for (int i = 0; i < notes; ++i) {
+        auto& v = static_cast<samplerVoice&>(i % 2 == 0 ? *a : *b);
+        v.frequency(60.0f);
+        v.velocity(1.0f);
+        SOUND_STATUS intent = YSE::SS_WANTSTOPLAY;
+        v.process(intent);
+        REQUIRE(v.activeLayers() == 1); // never both, never none
+        chosen.push_back(v.layerRegion(0));
+        releaseToStop(v);
+      }
+      return chosen;
+    };
+
+    YSE::RandomSeed(1470);
+    const std::vector<int> first = play(200);
+    const auto low = std::count(first.begin(), first.end(), 0);
+    CHECK(low > 60); // both come up, about evenly
+    CHECK(low < 140);
+
+    // The two voices draw different sequences.
+    std::vector<int> onA, onB;
+    for (size_t i = 0; i < first.size(); ++i)
+      (i % 2 == 0 ? onA : onB).push_back(first[i]);
+    CHECK(onA != onB);
+
+    // The same engine seed repeats the run, another one does not.
+    YSE::RandomSeed(1470);
+    CHECK(play(200) == first);
+    YSE::RandomSeed(1471);
+    CHECK(play(200) != first);
+  }
+
+  TEST_CASE("samplerVoice: a new engine seed restarts a voice that already played") {
+    samplerVoice v;
+    REQUIRE(v.loadSFZ(fixturesDir() + "/sfz_random.sfz"));
+    auto play = [&] {
+      YSE::RandomSeed(7);
+      std::vector<int> chosen;
+      for (int i = 0; i < 64; ++i) {
+        v.frequency(60.0f);
+        v.velocity(1.0f);
+        SOUND_STATUS intent = YSE::SS_WANTSTOPLAY;
+        v.process(intent);
+        chosen.push_back(v.layerRegion(0));
+        releaseToStop(v);
+      }
+      return chosen;
+    };
+    const std::vector<int> first = play();
+    CHECK(play() == first);
+  }
+
+  // ─── release triggers (issue #1469) ──────────────────────────────────────
+
+  TEST_CASE("samplerVoice: a release region sounds at the release, not at note-on, and rings to "
+            "its end") {
+    for (int trigger : {DSP::SFZ_TRIGGER_RELEASE, DSP::SFZ_TRIGGER_RELEASE_KEY}) {
+      CAPTURE(trigger);
+      samplerVoice v;
+      v.setInstrument(withRelease(trigger));
+      startHeld(v, 20);
+      CHECK(v.activeLayers() == 1);
+      CHECK(lastSample(v) == doctest::Approx(0.5f)); // the note alone
+
+      // The release edge starts it on its first sample; keyDown was never
+      // cleared, which a host that drives voices itself may leave out.
+      SOUND_STATUS intent = YSE::SS_WANTSTOSTOP;
+      v.process(intent);
+      CHECK(v.samples[0].getPtr()[0] == doctest::Approx(0.75f).epsilon(0.02));
+      // The note's own 5 ms release is over well before the 1000 frames are:
+      // the release sample alone, at full level, then the voice is free.
+      for (int i = 0; i < 4; ++i)
+        v.process(intent);
+      CHECK(v.activeLayers() == 1);
+      CHECK(v.layerRegion(0) == 1);
+      CHECK(lastSample(v) == doctest::Approx(0.25f));
+      const int block = static_cast<int>(YSE::STANDARD_BUFFERSIZE);
+      CHECK(5 + blocksToStop(v, intent) == (1000 + block - 1) / block);
+      CHECK(v.activeLayers() == 0);
+
+      // The next note starts clean, and gets its release sample again.
+      startHeld(v, 2);
+      CHECK(lastSample(v) == doctest::Approx(0.5f));
+      intent = YSE::SS_WANTSTOSTOP;
+      v.process(intent);
+      CHECK(v.activeLayers() == 2);
+    }
+  }
+
+  TEST_CASE("samplerVoice: under the pedal release_key sounds at key-up, release at pedal-up") {
+    auto inst = withRelease(DSP::SFZ_TRIGGER_RELEASE);
+    DSP::sfzRegion key = baseRegion(addConst(*inst, 0.125f, 1000));
+    key.trigger = DSP::SFZ_TRIGGER_RELEASE_KEY;
+    inst->model.regions.push_back(key);
+    samplerVoice v;
+    v.setInstrument(inst);
+    SOUND_STATUS intent = startHeld(v, 4);
+    REQUIRE(v.activeLayers() == 1);
+
+    v.keyDown(false); // the pedal keeps the intent at PLAYING
+    v.process(intent);
+    CHECK(intent == YSE::SS_PLAYING);
+    CHECK(v.samples[0].getPtr()[0] == doctest::Approx(0.625f));
+    for (int i = 0; i < 20; ++i)
+      v.process(intent);
+    CHECK(lastSample(v) == doctest::Approx(0.5f)); // it played once; the note goes on
+
+    intent = YSE::SS_WANTSTOSTOP; // the pedal comes up
+    v.process(intent);
+    CHECK(v.activeLayers() == 2);
+    CHECK(v.layerRegion(1) == 1);
+    CHECK(v.samples[0].getPtr()[0] == doctest::Approx(0.75f).epsilon(0.02));
+  }
+
+  TEST_CASE("samplerVoice: rt_decay lowers a release sample by dB per second of the note") {
+    for (int trigger : {DSP::SFZ_TRIGGER_RELEASE, DSP::SFZ_TRIGGER_RELEASE_KEY}) {
+      for (UInt r : {44100u, 48000u}) {
+        CAPTURE(trigger);
+        CAPTURE(r);
+        TestHelpers::ScopedSampleRate rate(r);
+        auto inst = withRelease(trigger);
+        inst->model.regions[0].rtDecay = 60.0f; // means nothing on an attack region
+        inst->model.regions[1].rtDecay = 6.0f;
+        inst->model.regions[1].volumeDb = -2.0f;
+        samplerVoice v;
+        v.setInstrument(inst);
+        const int blocks = static_cast<int>(r * 2 / YSE::STANDARD_BUFFERSIZE); // about 2 s
+        startHeld(v, blocks - 1);
+        CHECK(v.layerGain(0) == doctest::Approx(1.0f));
+        SOUND_STATUS intent = YSE::SS_WANTSTOSTOP;
+        v.process(intent);
+        REQUIRE(v.activeLayers() == 2);
+        const double seconds = static_cast<double>(blocks) * YSE::STANDARD_BUFFERSIZE / r;
+        CHECK(v.layerGain(1) ==
+              doctest::Approx(std::pow(10.0, (-2.0 - 6.0 * seconds) / 20.0)).epsilon(1e-4));
+      }
+    }
+  }
+
+  TEST_CASE("samplerVoice: a release sample takes the note-on's velocity, round robin and "
+            "random number") {
+    auto inst = std::make_shared<samplerInstrument>();
+    const int attack = addConst(*inst, 0.5f, 200000);
+    const int rel = addConst(*inst, 0.25f, 1000);
+    // Two attack / release pairs per filter: 0-3 alternate, 4-7 are random,
+    // each release on the same condition as its attack.
+    for (int k = 0; k < 4; ++k) {
+      DSP::sfzRegion r = baseRegion(k % 2 == 0 ? attack : rel);
+      r.trigger = k % 2 == 0 ? DSP::SFZ_TRIGGER_ATTACK : DSP::SFZ_TRIGGER_RELEASE;
+      r.ampVeltrack = 100.0f;
+      r.hikey = 60;
+      r.seqLength = 2;
+      r.seqPosition = k / 2 + 1;
+      inst->model.regions.push_back(r);
+    }
+    for (int k = 0; k < 4; ++k) {
+      DSP::sfzRegion r = baseRegion(k % 2 == 0 ? attack : rel);
+      r.trigger = k % 2 == 0 ? DSP::SFZ_TRIGGER_ATTACK : DSP::SFZ_TRIGGER_RELEASE;
+      r.lokey = 61;
+      (k / 2 == 0 ? r.hirand : r.lorand) = 0.5f;
+      inst->model.regions.push_back(r);
+    }
+    inst->model.valid = true;
+
+    samplerVoice v;
+    v.setInstrument(inst);
+    for (int note : {60, 61}) {
+      for (int hit = 0; hit < 16; ++hit) {
+        CAPTURE(note);
+        CAPTURE(hit);
+        v.frequency(static_cast<float>(note));
+        v.velocity(64.0f / 127.0f);
+        SOUND_STATUS intent = YSE::SS_WANTSTOPLAY;
+        v.process(intent);
+        REQUIRE(v.activeLayers() == 1);
+        const int started = v.layerRegion(0);
+        const float gain = v.layerGain(0);
+        if (note == 60) {
+          CHECK(started == 2 * (hit % 2));
+          CHECK(gain == doctest::Approx(std::pow(64.0f / 127.0f, 2.0f)));
+        }
+        intent = YSE::SS_WANTSTOSTOP;
+        v.process(intent);
+        REQUIRE(v.activeLayers() == 2);
+        CHECK(v.layerRegion(1) == started + 1);
+        CHECK(v.layerGain(1) == doctest::Approx(gain));
+        CHECK(blocksToStop(v, intent) < 1000);
+      }
+    }
+  }
+
+  TEST_CASE("samplerVoice: trigger=release needs a sounding note, release_key does not") {
+    SUBCASE("the note's sample has run out") {
+      for (int loop : {DSP::SFZ_NO_LOOP, DSP::SFZ_ONE_SHOT}) {
+        CAPTURE(loop);
+        samplerVoice v;
+        auto inst = withRelease(DSP::SFZ_TRIGGER_RELEASE, 300);
+        inst->model.regions[0].loopMode = loop;
+        v.setInstrument(inst);
+        SOUND_STATUS intent = startHeld(v, 10);
+        CHECK((intent == YSE::SS_STOPPED) == (loop == DSP::SFZ_ONE_SHOT));
+        intent = YSE::SS_WANTSTOSTOP;
+        v.process(intent);
+        CHECK(v.samples[0].isSilent());
+
+        inst->model.regions[1].trigger = DSP::SFZ_TRIGGER_RELEASE_KEY;
+        intent = startHeld(v, 10);
+        CHECK(intent == YSE::SS_PLAYING); // waits for the key, silent
+        CHECK(v.samples[0].isSilent());
+        v.keyDown(false);
+        v.process(intent);
+        CHECK(lastSample(v) == doctest::Approx(0.25f));
+        intent = YSE::SS_WANTSTOSTOP;
+        CHECK(blocksToStop(v, intent) < 20);
+      }
+    }
+    SUBCASE("no attack region at all") {
+      samplerVoice v;
+      auto inst = withRelease(DSP::SFZ_TRIGGER_RELEASE);
+      inst->model.regions.erase(inst->model.regions.begin());
+      v.setInstrument(inst);
+      CHECK(startHeld(v, 0) == YSE::SS_STOPPED);
+
+      inst->model.regions[0].trigger = DSP::SFZ_TRIGGER_RELEASE_KEY;
+      SOUND_STATUS intent = startHeld(v, 3);
+      CHECK(intent == YSE::SS_PLAYING);
+      CHECK(v.samples[0].isSilent());
+      intent = YSE::SS_WANTSTOSTOP;
+      v.process(intent);
+      CHECK(lastSample(v) == doctest::Approx(0.25f));
+      CHECK(blocksToStop(v, intent) < 20);
+    }
+  }
+
+  TEST_CASE("samplerVoice: a looped or silent release region ends, so the voice comes free") {
+    auto inst = withRelease(DSP::SFZ_TRIGGER_RELEASE);
+    inst->model.regions[1].loopMode = DSP::SFZ_LOOP_CONTINUOUS;
+    samplerVoice v;
+    v.setInstrument(inst);
+    startHeld(v, 2);
+    SOUND_STATUS intent = YSE::SS_WANTSTOSTOP;
+    CHECK(blocksToStop(v, intent) <= 1000 / static_cast<int>(YSE::STANDARD_BUFFERSIZE) + 1);
+
+    residentSample silence;
+    silence.silence = silence.loaded = true;
+    inst->samples[1] = silence;
+    startHeld(v, 2);
+    intent = YSE::SS_WANTSTOSTOP;
+    CHECK(blocksToStop(v, intent) < 5);
+  }
+
+  TEST_CASE("samplerVoice: a choke stops the note but not a release sample; a release region "
+            "can choke its own note") {
+    auto inst = withRelease(DSP::SFZ_TRIGGER_RELEASE);
+    for (auto& r : inst->model.regions)
+      r.offBy = 1;
+    inst->model.regions[0].egRelease = 10.0f; // would ring on
+    samplerVoice v;
+    v.setInstrument(inst);
+    startHeld(v, 4);
+    SOUND_STATUS intent = YSE::SS_WANTSTOSTOP;
+    v.process(intent);
+    REQUIRE(v.activeLayers() == 2);
+    SUBCASE("another note fires the group") {
+      inst->bumpChoke(1);
+      for (int i = 0; i < 4; ++i)
+        v.process(intent);
+      CHECK(v.activeLayers() == 1);
+      CHECK(v.layerRegion(0) == 1);
+      CHECK(lastSample(v) == doctest::Approx(0.25f));
+    }
+    SUBCASE("the release region is in the group") {
+      inst->model.regions[1].chokeGroup = 1;
+      startHeld(v, 4);
+      intent = YSE::SS_WANTSTOSTOP;
+      for (int i = 0; i < 4; ++i)
+        v.process(intent);
+      CHECK(v.activeLayers() == 1);
+      CHECK(lastSample(v) == doctest::Approx(0.25f));
+    }
+  }
+
+  TEST_CASE("samplerVoice: release samples start without audio-thread alloc") {
+    auto inst = withRelease(DSP::SFZ_TRIGGER_RELEASE);
+    DSP::sfzRegion key = baseRegion(1);
+    key.trigger = DSP::SFZ_TRIGGER_RELEASE_KEY;
+    key.rtDecay = 3.0f;
+    inst->model.regions.push_back(key);
+    samplerVoice v;
+    v.setInstrument(inst);
+    SOUND_STATUS intent = YSE::SS_STOPPED;
+    {
+      TestHelpers::ProbeScope probe;
+      intent = startHeld(v, 2);
+      v.keyDown(false);
+      v.process(intent);
+      intent = YSE::SS_WANTSTOSTOP;
+      blocksToStop(v, intent);
+      CHECK(TestHelpers::g_alloc_count.load() == 0);
+    }
+    CHECK(intent == YSE::SS_STOPPED);
+  }
+
   // ─── hi-hat choke pair (fast + normal) ───────────────────────────────────
+
+  TEST_CASE("samplerVoice: a note keeps the key switch of its note-on, its release sample too") {
+    // Two articulations (0.5 and 0.25), each with a release sample (0.125, 0.0625).
+    auto inst = std::make_shared<samplerInstrument>();
+    for (int art = 0; art < 2; ++art) {
+      const float scale = art == 0 ? 1.0f : 0.5f;
+      DSP::sfzRegion note = baseRegion(addConst(*inst, 0.5f * scale, 200000));
+      DSP::sfzRegion rel = baseRegion(addConst(*inst, 0.125f * scale, 4000));
+      rel.trigger = DSP::SFZ_TRIGGER_RELEASE;
+      note.swLast = rel.swLast = 24 + art;
+      note.lokey = rel.lokey = 48; // the switches have no region
+      inst->model.regions.push_back(note);
+      inst->model.regions.push_back(rel);
+    }
+    inst->model.initialKeys.last[0] = 24;
+    inst->model.valid = true;
+
+    samplerVoice v;
+    v.setInstrument(inst);
+    startHeld(v, 1);
+    CHECK(lastSample(v) == doctest::Approx(0.5f)); // no player: the default
+
+    const DSP::sfzControllerValues none{};
+    auto keyboard = v.createKeyboardState();
+    REQUIRE(keyboard != nullptr);
+    CHECK_FALSE(keyboard->noteOn(25, 1.0f, none.data())); // a switch only
+    CHECK(keyboard->noteOn(60, 1.0f, none.data()));
+    v.noteStarting(*keyboard);
+    keyboard->noteOn(24, 1.0f, none.data()); // back, before the note has rendered a block
+    startHeld(v, 1);
+    CHECK(lastSample(v) == doctest::Approx(0.25f));
+    CHECK(v.layerRegion(0) == 2);
+
+    keyboard->noteOn(62, 1.0f, none.data());
+    v.noteStarting(*keyboard); // for the next note: this one goes on unchanged
+    SOUND_STATUS intent = YSE::SS_WANTSTOSTOP;
+    for (int i = 0; i < 6; ++i)
+      v.process(intent); // past the 5 ms release of the note
+    CHECK(lastSample(v) == doctest::Approx(0.0625f));
+
+    startHeld(v, 1);
+    CHECK(lastSample(v) == doctest::Approx(0.5f));
+
+    CHECK(samplerVoice().createKeyboardState() == nullptr); // no instrument
+  }
+
+  // ─── controllers (issue #1472) ───────────────────────────────────────────
+
+  TEST_CASE("samplerVoice: a controller crossfades two layers of a sounding note, no jump") {
+    DSP::sfzControllerValues cc{};
+    const std::string fades = " xfout_locc1=0 xfout_hicc1=127\n<region> xfin_hicc1=127";
+
+    SUBCASE("gain curve: the sum of equal layers never moves") {
+      samplerVoice v;
+      v.setInstrument(fromText("<group> xf_cccurve=gain\n<region>" + fades, {0.5f, 0.5f}));
+      v.controllers(cc.data());
+      SOUND_STATUS intent = startHeld(v, 2);
+      CHECK(v.activeLayers() == 2); // the silent one runs along
+      CHECK(v.layerGain(0) == 1.0f);
+      CHECK(v.layerGain(1) == 0.0f);
+      cc[1] = 1.0f; // the whole way at once
+      float lowest = 1.0f, highest = 0.0f;
+      for (int b = 0; b < 100; ++b) {
+        v.process(intent);
+        for (unsigned i = 0; i < v.samples[0].getLength(); ++i) {
+          lowest = std::min(lowest, v.samples[0].getPtr()[i]);
+          highest = std::max(highest, v.samples[0].getPtr()[i]);
+        }
+      }
+      CHECK(lowest == doctest::Approx(0.5f).epsilon(1e-4));
+      CHECK(highest == doctest::Approx(0.5f).epsilon(1e-4));
+      CHECK(v.layerGain(0) == doctest::Approx(0.0f));
+      CHECK(v.layerGain(1) == 1.0f);
+    }
+    SUBCASE("power curve, the default: equal power on the way, small steps") {
+      samplerVoice v;
+      v.setInstrument(fromText("<region>" + fades, {0.8f, 0.2f}));
+      v.controllers(cc.data());
+      SOUND_STATUS intent = startHeld(v, 2);
+      float previous = lastSample(v);
+      CHECK(previous == doctest::Approx(0.8f));
+      float step = 0.0f;
+      for (float target : {1.0f, 0.0f, 0.5f}) {
+        cc[1] = target;
+        for (int b = 0; b < 60; ++b) {
+          v.process(intent);
+          for (unsigned i = 0; i < v.samples[0].getLength(); ++i) {
+            const float x = v.samples[0].getPtr()[i];
+            step = std::max(step, std::fabs(x - previous));
+            previous = x;
+          }
+          const float a = v.layerGain(0), c = v.layerGain(1);
+          CHECK(a * a + c * c == doctest::Approx(1.0f).epsilon(1e-3));
+        }
+        CHECK(lastSample(v) ==
+              doctest::Approx(0.8f * std::sqrt(1.0f - target) + 0.2f * std::sqrt(target))
+                  .epsilon(1e-3));
+      }
+      CHECK(step > 0.0f);
+      CHECK(step < 0.005f); // against a jump of 0.6
+    }
+  }
+
+  TEST_CASE("samplerVoice: a controller fade is flat outside its range") {
+    auto inst = fromText("<region> xf_cccurve=gain xfin_locc1=20 xfin_hicc1=40 xfout_locc1=80 "
+                         "xfout_hicc1=100",
+                         {1.0f});
+    struct point {
+      int value;
+      float gain;
+    };
+    for (const point& p :
+         {point{0, 0.f}, point{20, 0.f}, point{30, 0.5f}, point{40, 1.f}, point{60, 1.f},
+          point{80, 1.f}, point{90, 0.5f}, point{100, 0.f}, point{127, 0.f}}) {
+      CAPTURE(p.value);
+      DSP::sfzControllerValues cc{};
+      cc[1] = static_cast<float>(p.value) / 127.0f;
+      samplerVoice v;
+      v.setInstrument(inst);
+      v.controllers(cc.data());
+      startHeld(v, 0);
+      CHECK(v.samples[0].getPtr()[0] == doctest::Approx(p.gain)); // from the first sample
+      CHECK(lastSample(v) == doctest::Approx(p.gain));
+    }
+  }
+
+  TEST_CASE("samplerVoice: volume, amplitude and pan follow controllers") {
+    // 0.5, 20 dB down at the bottom of CC 7; as loud as CC 11; panned by CC 10.
+    auto inst = fromText("<region> volume=-20 gain_cc7=20 amplitude_oncc11=100 pan=-100 "
+                         "pan_oncc10=200",
+                         {0.5f});
+    DSP::sfzControllerValues cc = inst->model.startControllers;
+    samplerVoice v(2);
+    v.setInstrument(inst);
+    auto right = [&] { return v.samples[1].getPtr()[v.samples[1].getLength() - 1]; };
+    auto settle = [&](SOUND_STATUS& intent) {
+      for (int i = 0; i < 60; ++i)
+        v.process(intent);
+    };
+
+    // Without a player: the start values, centre and nearly full.
+    const float start = 0.5f * std::pow(10.0f, -(27.0f / 127.0f));
+    SOUND_STATUS intent = startHeld(v, 0);
+    CHECK(v.samples[0].getPtr()[0] == doctest::Approx(start));
+    CHECK(v.samples[1].getPtr()[0] == doctest::Approx(start));
+
+    v.controllers(cc.data());
+    cc[7] = 1.0f;
+    settle(intent);
+    CHECK(lastSample(v) == doctest::Approx(0.5f));
+    cc[11] = 0.25f;
+    settle(intent);
+    CHECK(lastSample(v) == doctest::Approx(0.125f));
+    cc[10] = 1.0f; // hard right
+    settle(intent);
+    CHECK(lastSample(v) == doctest::Approx(0.0f));
+    CHECK(right() == doctest::Approx(0.125f));
+    cc[10] = 0.25f; // -50
+    settle(intent);
+    CHECK(lastSample(v) == doctest::Approx(0.125f));
+    CHECK(right() == doctest::Approx(0.0625f));
+    cc[11] = std::nanf(""); // what a host should not send does not stick
+    settle(intent);
+    cc[11] = 0.0f;
+    settle(intent);
+    CHECK(lastSample(v) == doctest::Approx(0.0f));
+    CHECK(v.activeLayers() == 1); // silent, still held
+  }
+
+  TEST_CASE("samplerVoice: locc decides at the note-on, for a release sample at the release") {
+    // 0.5 with the pedal up, 0.25 with it down; dampers 0.125 only when it is up.
+    auto inst = fromText("<region> hicc64=63\n<region> locc64=64\n"
+                         "<region> trigger=release hicc64=63\n"
+                         "<region> trigger=release_key locc64=64\n",
+                         {0.5f, 0.25f, 0.125f, 0.0625f}, 20000);
+    DSP::sfzControllerValues cc{};
+    samplerVoice v;
+    v.setInstrument(inst);
+    v.controllers(cc.data());
+    auto keyboard = v.createKeyboardState();
+    REQUIRE(keyboard != nullptr);
+    CHECK(keyboard->noteOn(60, 1.0f, cc.data()));
+    v.noteStarting(*keyboard);
+    cc[64] = 1.0f; // after the note-on, before its first block
+    SOUND_STATUS intent = startHeld(v, 2);
+    CHECK(lastSample(v) == doctest::Approx(0.5f));
+
+    // The key-up sample wants the pedal, which was up when the note began.
+    v.keyDown(false);
+    v.process(intent);
+    CHECK(lastSample(v) == doctest::Approx(0.5625f));
+    cc[64] = 0.0f;
+    intent = YSE::SS_WANTSTOSTOP;
+    for (int i = 0; i < 10; ++i)
+      v.process(intent);
+    CHECK(lastSample(v) == doctest::Approx(0.1875f));
+  }
+
+  TEST_CASE("samplerVoice: a region a controller starts plays to its end, as recorded") {
+    auto inst = fromText("<region> hikey=-1 on_locc64=64 loop_mode=loop_continuous "
+                         "pitch_keycenter=20 xfin_hivel=127 lovel=1 hivel=2\n"
+                         "<region> trigger=release\n",
+                         {0.5f, 0.25f}, 1000);
+    inst->model.regions[0].ampVeltrack = 100.0f;
+    DSP::sfzControllerValues cc{};
+    cc[64] = 1.0f;
+    samplerVoice v;
+    v.setInstrument(inst);
+    v.controllers(cc.data());
+    v.tune(1200.0f); // retunes keys only
+    auto keyboard = v.createKeyboardState();
+    CHECK_FALSE(keyboard->controller(64, 1.0f, 0.9f, cc.data()));
+    CHECK_FALSE(keyboard->controller(65, 1.0f, 0.0f, cc.data()));
+    REQUIRE(keyboard->controller(64, 1.0f, 0.0f, cc.data()));
+    v.noteStarting(*keyboard);
+    v.velocity(0.1f);
+    v.keyDown(false);
+    SOUND_STATUS intent = YSE::SS_WANTSTOPLAY;
+    v.process(intent);
+    CHECK(intent == YSE::SS_PLAYING);
+    CHECK(v.activeLayers() == 1);
+    CHECK(lastSample(v) == doctest::Approx(0.5f)); // full level
+    intent = YSE::SS_WANTSTOSTOP; // all notes off: it rings on, without a damper
+    v.process(intent);
+    CHECK(v.activeLayers() == 1);
+    CHECK(lastSample(v) == doctest::Approx(0.5f));
+    const int block = static_cast<int>(YSE::STANDARD_BUFFERSIZE);
+    CHECK(2 + blocksToStop(v, intent) == (1000 + block - 1) / block);
+
+    // The next key is an ordinary note again.
+    keyboard->noteOn(60, 1.0f, cc.data());
+    v.noteStarting(*keyboard);
+    startHeld(v, 0);
+    CHECK(v.activeLayers() == 0);
+  }
+
+  TEST_CASE("samplerVoice: controllers do not allocate on the audio thread") {
+    auto inst = fromText("<region> xfout_locc1=0 xfout_hicc1=127 volume_oncc7=6 tune_oncc2=50\n"
+                         "<region> xfin_hicc1=127 pan_oncc10=100 amplitude_oncc11=100\n"
+                         "<region> hikey=-1 on_locc64=64\n<region> trigger=release locc1=10\n",
+                         {0.5f, 0.5f, 0.5f, 0.5f}, 4000);
+    DSP::sfzControllerValues cc{};
+    samplerVoice v(2);
+    v.setInstrument(inst);
+    v.controllers(cc.data());
+    auto keyboard = v.createKeyboardState();
+    {
+      TestHelpers::ProbeScope probe;
+      for (int i = 0; i < 4; ++i) {
+        keyboard->noteOn(60 + i, 1.0f, cc.data());
+        v.noteStarting(*keyboard);
+        SOUND_STATUS intent = startHeld(v, 1);
+        for (int n : {1, 2, 7, 10, 11, 64}) {
+          cc[static_cast<size_t>(n)] = i % 2 == 0 ? 1.0f : 0.0f;
+          keyboard->controller(n, cc[static_cast<size_t>(n)], 0.5f, cc.data());
+          v.process(intent);
+        }
+        v.noteStarting(*keyboard);
+        intent = YSE::SS_WANTSTOSTOP;
+        v.process(intent);
+        startHeld(v, 1);
+      }
+      CHECK(TestHelpers::g_alloc_count.load() == 0);
+    }
+  }
 
   TEST_CASE("samplerVoice: choke group silences off_by voices (fast + normal)") {
     auto buildKit = [](int openOffMode) {

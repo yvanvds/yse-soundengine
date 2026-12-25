@@ -14,6 +14,15 @@ patcher::~patcher() {
     // Before the release: once a mounted graph is handed over, the sound side
     // may delete it at any moment.
     pimpl->head.store(nullptr);
+    // A mounted graph lives on until the audio thread lets go of it, which
+    // without a device is never. Its names must not (issue #1459).
+    if (pimpl->IsMounted()) {
+      try {
+        pimpl->ReleaseSharedNames();
+      } catch (...) {
+        INTERNAL::EmitNoThrow(E_ERROR, "patcher: could not release the shared names");
+      }
+    }
     // One exchange decides who deletes the graph (issue #1359): here when no
     // sound holds it, else the sound manager when it releases the sound.
     if (pimpl->ReleaseFromHost()) delete pimpl;
@@ -75,6 +84,10 @@ patcher& patcher::name(const std::string& n) {
 const std::string& patcher::name() const {
   if (pimpl != nullptr) return pimpl->Name();
   return pendingName;
+}
+
+void patcher::ReleaseSharedNames() {
+  if (pimpl != nullptr) pimpl->ReleaseSharedNames();
 }
 
 pHandle* patcher::CreateObject(const std::string& type, const std::string& args) {

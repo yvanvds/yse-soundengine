@@ -10,6 +10,7 @@
 #include <string>
 #include <thread>
 #include <vector>
+#include "dsp/sampling/nameHolder.hpp"
 #include "dsp/sampling/sampleBuffer.hpp"
 #include "patcher/io/fileScheduler.h"
 #include "patcher/patcher.hpp"
@@ -561,7 +562,10 @@ TEST_SUITE("patcher") {
 
   TEST_CASE("~oscbank: a copybuf in flight survives the object's deletion (#1196)") {
     std::shared_ptr<YSE::DSP::sampleBuffer> a = CountingBuffer("oscbank_1196_deleted", 64);
-    const long held = a.use_count();
+    // Every share of the buffer, a patcher's included: `a` counts only the
+    // host's (issue #1459).
+    const auto shares = [&a] { return YSE::DSP::nameHolder::bufferById(a->id()).use_count(); };
+    const long held = shares();
     {
       CopyRig r;
       r.Message("copybuf oscbank_1196_deleted");
@@ -573,7 +577,7 @@ TEST_SUITE("patcher") {
     }
     // Nothing still holds the buffer; the table the task made went with the
     // mailbox (ASan sees a leak or a use after free here).
-    CHECK(a.use_count() == held);
+    CHECK(shares() == held);
   }
 
   TEST_CASE("~oscbank / ~ioscbank: copybuf allocates nothing on the audio thread (#1196)") {

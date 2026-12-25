@@ -1,0 +1,18 @@
+// Controllers (issue #1472): dynamic layers on the mod wheel, a level on the
+// expression pedal, and the noise of the sustain pedal.
+<control>
+set_cc1=32
+label_cc1=Mod Wheel
+label_cc11=Expression
+label_cc20=Unused Knob
+
+<global>
+gain_cc11=6
+
+<group> xf_cccurve=gain
+<region> sample=*silence xfout_locc1=0 xfout_hicc1=127
+<region> sample=*silence xfin_locc1=0 xfin_hicc1=127 volume_oncc11=-6
+
+<group> hikey=-1
+<region> sample=*silence on_locc64=64 on_hicc64=127
+<region> sample=*silence on_locc64=0 on_hicc64=63

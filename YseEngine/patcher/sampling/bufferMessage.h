@@ -6,6 +6,10 @@
 #include "../../dsp/sampling/sampleBuffer.hpp"
 
 namespace YSE {
+  namespace DSP {
+    class nameHolder;
+  }
+
   namespace PATCHER {
 
     /** @brief What a ``~buffer`` message does to its buffer (issue #1039). */
@@ -48,6 +52,9 @@ namespace YSE {
      */
     struct bufferMessage {
       std::uint64_t id = 0; // the buffer, for a sender that finds it by id
+      // Who names the buffer a `duplicate` copies (pObject::SharedNames, issue
+      // #1459); null: the host.
+      const DSP::nameHolder* names = nullptr;
       BUFFER_OP op = BUFFER_OP::QUERY;
       std::uint8_t flag = 0; // replace / cosine / half
       std::uint8_t which = 0; // a BUFFER_QUERY, a SAMPLE_WINDOW or a SAMPLE_FILE

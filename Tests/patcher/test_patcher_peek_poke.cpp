@@ -16,6 +16,7 @@
 #include <string>
 #include <thread>
 #include <vector>
+#include "dsp/sampling/nameHolder.hpp"
 #include "dsp/sampling/sampleBuffer.hpp"
 #include "headers/constants.hpp"
 #include "patcher/io/fileScheduler.h"
@@ -584,7 +585,7 @@ TEST_SUITE("patcher") {
 
     bufferBinding<YSE::DSP::sampleBufferReader> binding;
     CHECK(binding.Current().buffer() == nullptr);
-    binding.Bind("bind_1256_a");
+    binding.Bind(*owner.peek, "bind_1256_a");
     CHECK(binding.Current().buffer() == a);
     CHECK_FALSE(binding.Take(*owner.peek)); // nothing waiting
 
@@ -715,7 +716,10 @@ TEST_SUITE("patcher") {
 
   TEST_CASE("~poke: a set in flight survives the object's deletion (#1256)") {
     auto a = Counting("poke_deleted_1256", 1, 8);
-    const long held = a.use_count();
+    // Every share of the buffer, a patcher's included: `a` counts only the
+    // host's (issue #1459).
+    const auto shares = [&a] { return YSE::DSP::nameHolder::bufferById(a->id()).use_count(); };
+    const long held = shares();
     {
       PokeRig r("", 0.f, -1);
       r.Message("set poke_deleted_1256");
@@ -725,7 +729,7 @@ TEST_SUITE("patcher") {
       r.p.FileIO()->WaitIdle();
     }
     // Whatever the task bound was freed with the object.
-    CHECK(a.use_count() == held);
+    CHECK(shares() == held);
   }
 
   TEST_CASE("~peek / ~poke: set allocates and locks nothing on the audio thread (#1256)") {

@@ -1,4 +1,5 @@
 #include "dWaveform.h"
+#include "../../dsp/sampling/nameHolder.hpp"
 #include "../analysis/meterCommon.h"
 #include <cmath>
 #include <cstring>
@@ -264,7 +265,7 @@ PARM_PARSE() {
       .clipDraw(clipdraw.load() != 0.f)
       .quiet(quiet.load() != 0.f)
       .zoomDown(zoomOrientation.load() != 0.f);
-  binding.Bind(bufferName);
+  binding.Bind(*this, bufferName);
   {
     DSP::sampleWriteView view = binding.Current().pin();
     fn.shape(view.frames(), view.sampleRate());
@@ -588,7 +589,8 @@ bool dWaveform::RunPathTask(char* args, std::size_t argBytes, const char* path) 
   editTask task;
   std::memcpy(&task, args, sizeof(task));
   task.text[sizeof(task.text) - 1] = '\0';
-  std::shared_ptr<DSP::sampleBuffer> buf = DSP::sampleBufferRegistry::findById(task.id);
+  // Without a claim on the buffer's name (issue #1459).
+  std::shared_ptr<DSP::sampleBuffer> buf = DSP::nameHolder::bufferById(task.id);
   if (buf == nullptr) return false;
   switch (task.op) {
   case EDIT_OP::CROP:

@@ -1,6 +1,7 @@
 #include "dPolybuffer.h"
 #include "../pListArgs.h"
 #include "../pSelector.h"
+#include "../../dsp/sampling/nameHolder.hpp"
 #include "../../implementations/logImplementation.h"
 #include <cinttypes>
 #include <cstddef>
@@ -163,9 +164,9 @@ PARM_PARSE() {
 
 void dPolybuffer::Bind() {
   if (setName.empty()) {
-    if (set == nullptr) set = DSP::sampleBufferSet::acquire(std::string(), &createdSet);
+    if (set == nullptr) set = SharedNames().acquireSet(std::string(), &createdSet);
   } else if (set == nullptr || set->name() != setName) {
-    set = DSP::sampleBufferSet::acquire(setName, &createdSet);
+    set = SharedNames().acquireSet(setName, &createdSet);
   }
   setId = set->id();
 }
@@ -183,6 +184,7 @@ FILE_REQUEST dPolybuffer::Offer(fileScheduler& io, polyTask& slot, const waiting
                                 FILE_POLICY policy) {
   slot.head = waiting.head;
   slot.head.setId = setId;
+  slot.head.message.names = &SharedNames();
   if (waiting.path != 0) {
     const char* path = slot.head.message.text;
     return io.OfferPathTask(this, waiting.tag, waiting.access, path,
@@ -342,7 +344,7 @@ MESSAGES() {
 // where the duplicates are resolved.
 bool dPolybuffer::DumpState(nlohmann::json::value_type& json) {
   if (embed == 0) return true;
-  for (const std::shared_ptr<DSP::sampleBuffer>& b : set->buffers()) {
+  for (const std::shared_ptr<DSP::sampleBuffer>& b : set->heldBuffers()) {
     const DSP::sampleBufferInfo info = b->info();
     nlohmann::json entry;
     if (info.hasFile()) entry["file"] = info.filePath;
@@ -377,13 +379,13 @@ void dPolybuffer::RestoreState(const nlohmann::json::value_type& json) {
     const unsigned int channels = entry.value("channels", 1u);
     // A place for every entry first, so a file that fails keeps the numbers of
     // those after it.
-    set->appendEmpty(ms, channels);
+    set->appendEmptyHeld(ms, channels);
     const std::string file = entry.value("file", std::string());
     if (file.empty()) continue;
     const std::size_t index = set->count();
     if (resolve) {
       pending.push_back({index, file});
-    } else if (!set->buffer(index)->replace(file.c_str())) {
+    } else if (!set->heldBuffer(index)->replace(file.c_str())) {
       // Read at once, as ~buffer reads its file argument: the patch just
       // loaded should have its samples.
       failed.fetch_add(1, std::memory_order_relaxed);
@@ -444,8 +446,10 @@ bool dPolybuffer::RunPathTask(char* args, std::size_t argBytes, const char* path
     return true;
   };
 
-  // By id, not through the object: it may have been deleted since.
-  std::shared_ptr<DSP::sampleBufferSet> found = DSP::sampleBufferSet::findById(head.setId);
+  // By id, not through the object: it may have been deleted since. The set and
+  // its buffers without a claim, so a long write does not keep their names
+  // taken (issue #1459).
+  std::shared_ptr<DSP::sampleBufferSet> found = DSP::nameHolder::setById(head.setId);
   bool ok = found != nullptr;
   if (ok) {
     DSP::sampleBufferSet& s = *found;
@@ -453,10 +457,10 @@ bool dPolybuffer::RunPathTask(char* args, std::size_t argBytes, const char* path
     const char* file = path != nullptr ? path : head.message.text;
     switch (head.op) {
     case POLY_OP::APPEND:
-      ok = s.append(file) != nullptr;
+      ok = s.appendHeld(file) != nullptr;
       break;
     case POLY_OP::APPEND_EMPTY:
-      s.appendEmpty(head.ms, static_cast<UInt>(head.channels));
+      s.appendEmptyHeld(head.ms, static_cast<UInt>(head.channels));
       break;
     case POLY_OP::READ_FOLDER:
       ok = s.readFolder(file) > 0;
@@ -468,7 +472,7 @@ bool dPolybuffer::RunPathTask(char* args, std::size_t argBytes, const char* path
       s.clear();
       break;
     case POLY_OP::SEND: {
-      const std::vector<std::shared_ptr<DSP::sampleBuffer>> list = s.buffers();
+      const std::vector<std::shared_ptr<DSP::sampleBuffer>> list = s.heldBuffers();
       if (head.index == 0) {
         for (const std::shared_ptr<DSP::sampleBuffer>& b : list) {
           bufferMessage message = head.message;
@@ -483,7 +487,7 @@ bool dPolybuffer::RunPathTask(char* args, std::size_t argBytes, const char* path
       break;
     }
     case POLY_OP::DUMP: {
-      const std::vector<std::shared_ptr<DSP::sampleBuffer>> list = s.buffers();
+      const std::vector<std::shared_ptr<DSP::sampleBuffer>> list = s.heldBuffers();
       for (std::size_t i = 0; i < list.size(); ++i) {
         const DSP::sampleBufferInfo info = list[i]->info();
         char numbers[96];

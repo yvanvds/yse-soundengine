@@ -1381,7 +1381,7 @@ void patcherImplementation::Disconnect(YSE::pHandle* from, int outlet, YSE::pHan
   RebuildAndPublish();
 }
 
-pObject* patcherImplementation::NewObjectUnlocked(const std::string& type) const {
+pObject* patcherImplementation::NewObjectUnlocked(const std::string& type) {
   // The audio I/O objects are built with the patcher's real channel count
   // rather than the registry's default-channel Create() (issues #167, #1043):
   // without arguments they have one pin per channel. The registry entries
@@ -1391,7 +1391,10 @@ pObject* patcherImplementation::NewObjectUnlocked(const std::string& type) const
   if (type == OBJ::D_ADC) return new pAdc(channels);
   if (type == OBJ::D_EZDAC) return new pEzdac(channels);
   if (type == OBJ::D_EZADC) return new pEzadc(channels);
-  return Register().Get(type);
+  pObject* object = Register().Get(type);
+  // Before its parameters, which may name a buffer (issue #1459).
+  if (object != nullptr) object->SetSharedNames(sharedNames_);
+  return object;
 }
 
 YSE::pHandle* patcherImplementation::CreateObjectUnlocked(const std::string& type,
@@ -1569,6 +1572,7 @@ void patcherImplementation::SetObjectParams(YSE::pHandle* handle, const std::str
   // its voices, which the rebuild's publish copies again (issue #1040).
   if (!object->ParamsNeedRebuild() && PolyTemplateOf(object) == nullptr) {
     staged.reset(Register().Get(object->Type()));
+    if (staged != nullptr) staged->SetSharedNames(sharedNames_);
   }
   if (staged != nullptr) {
     // Scalar-only params: parse `args` into a fresh object of the same type,

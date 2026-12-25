@@ -1368,6 +1368,12 @@ YSE_C_API void yse_dsp_sfz_sampler_set_sustain(YseDspProcessor* p, int down) {
 YSE_C_API int yse_dsp_sfz_sampler_get_sustain(YseDspProcessor* p) {
   return query<Sampler>(p, 0, [](DSP::sfzSampler& f) { return f.sustain() ? 1 : 0; });
 }
+YSE_C_API void yse_dsp_sfz_sampler_set_controller(YseDspProcessor* p, int number, float value) {
+  with<Sampler>(p, [&](DSP::sfzSampler& f) { f.controller(number, value); });
+}
+YSE_C_API float yse_dsp_sfz_sampler_get_controller(YseDspProcessor* p, int number) {
+  return query<Sampler>(p, 0.f, [&](DSP::sfzSampler& f) { return f.controller(number); });
+}
 YSE_C_API void yse_dsp_sfz_sampler_set_pitch_bend(YseDspProcessor* p, float position) {
   with<Sampler>(p, [&](DSP::sfzSampler& f) { f.pitchBend(position); });
 }

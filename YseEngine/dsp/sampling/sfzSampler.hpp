@@ -59,16 +59,30 @@ namespace YSE {
      *  starts and stops before a block is still heard (its release starts
      *  after its first block). ``noteOff`` releases every voice holding the
      *  key, unless the sustain pedal is down: then they sound on until it
-     *  comes up. A note with no matching region is silent. ``midi`` reads
-     *  raw channel messages on any channel: note on and off, controllers 64
-     *  (sustain), 120 (all sound off), 121 (reset: pedal up, bend 0) and 123
-     *  (all notes off), and the pitch wheel (two semitones either way, the
-     *  sampler voice's bend range).
+     *  comes up. Regions with ``trigger=release`` start at that release,
+     *  ``trigger=release_key`` ones when the key goes up, pedal or not; the
+     *  voice sounds until they have ended. A note with no matching region is
+     *  silent. A key switch (``sw_last``, ``sw_down``) selects the regions of the
+     *  notes after it, not of those that sound; it takes no voice unless a
+     *  region plays on it. The switches are this sampler's own and start again
+     *  from ``sw_default`` with another instrument. ``midi`` reads raw channel
+     *  messages on any channel: note on and off, every controller, and the pitch
+     *  wheel. Controller 64 is the sustain pedal, 120 is all sound off, 121 is
+     *  reset (pedal up, bend 0, the controllers at their start values) and 123
+     *  is all notes off.
+     *
+     *  **Controllers.** ``controller`` moves what the regions tie to it: a
+     *  crossfade (``xfin_loccN``), a level, pan or tuning (``volume_onccN`` and
+     *  family), which regions the next notes play (``loccN``), or a region that
+     *  the controller itself starts (``on_loccN``), in a voice of its own. The
+     *  controllers an instrument uses start at its ``set_ccN`` values when it is
+     *  taken over. The pitch wheel bends a region by its ``bend_up`` and
+     *  ``bend_down``, two semitones either way when the file sets none.
      *
      *  **Output.** ``operator()`` renders a block into ``left()`` and
      *  returns it; ``right()`` is filled by the same call. The voice mixes
-     *  its regions to one channel (a stereo sample is summed); the pan of
-     *  the first region the note plays places it, with the balance law
+     *  its regions to two channels (a stereo sample is summed first); the
+     *  pan of each region places it, with the balance law
      *  ``left = min(1, 1 - pan / 100)``, ``right = min(1, 1 + pan / 100)``,
      *  so a centred region is at full level in both. The output is then
      *  scaled by ``volume()`` (dB), moved toward a new value by a one-pole
@@ -180,7 +194,17 @@ namespace YSE {
         return pedal;
       }
 
-      /** @brief The pitch wheel, -1 to 1 (clamped): two semitones either way. */
+      /** @brief Controller @p number (0 to 127) at @p value (clamped to 0 to 1).
+       *         64 is the sustain pedal, down from 0.5 up. */
+      void controller(Int number, Flt value);
+
+      /** @brief The value of controller @p number, 0 to 1; 0 for other numbers. */
+      Flt controller(Int number) const {
+        return number < 0 || number > 127 ? 0.f : controllers[static_cast<std::size_t>(number)];
+      }
+
+      /** @brief The pitch wheel, -1 to 1 (clamped): two semitones either way,
+       *         unless the regions set another range. */
       void pitchBend(Flt position);
 
       /** @brief The pitch wheel, -1 to 1. */
@@ -283,6 +307,8 @@ namespace YSE {
                    UInt count);
       // Audio side.
       void Take();
+      void Pedal(bool down);
+      void Start(Int note, Flt velocity); // -1: the controller just heard
       void Retune();
       slot* Claim(UInt& index);
 
@@ -304,6 +330,7 @@ namespace YSE {
       std::uint64_t clock = 0; // note-on order, for stealing
       bool pedal = false;
       Flt bend = 0.f;
+      std::array<Flt, 128> controllers{}; // read by the voices, in place
       UInt sounding = 0;
       Flt volumeDb = 0.f;
       Flt gainTarget = 1.f;

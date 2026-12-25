@@ -1,5 +1,6 @@
 #include "dInfo.h"
 #include "../pSelector.h"
+#include "../../dsp/sampling/nameHolder.hpp"
 #include "../../dsp/sampling/sampleBuffer.hpp"
 #include <cstdio>
 #include <cstring>
@@ -32,6 +33,7 @@ namespace {
 // and the completion reads it back.
 struct dInfo::infoTask {
   char name[TEXT_CAPACITY] = {}; // the buffer to report on
+  const DSP::nameHolder* names = nullptr; // the patcher's, which outlives its tasks
 
   // The answer.
   float rate = 0.f;
@@ -171,6 +173,7 @@ void dInfo::Request(const char* text, std::size_t textLength) {
   if (io == nullptr) return;
   infoTask task;
   std::memcpy(task.name, name, sizeof(task.name));
+  task.names = &SharedNames();
   (void)SettleFileRequest(*io, io->OfferTask(this, 0, &dInfo::RunTask, &task, sizeof(task)), notice,
                           "~info", text, textLength);
 }
@@ -184,7 +187,7 @@ bool dInfo::RunTask(char* args, std::size_t argBytes) {
   infoTask task;
   std::memcpy(&task, args, sizeof(task));
 
-  std::shared_ptr<DSP::sampleBuffer> buffer = DSP::sampleBufferRegistry::find(task.name);
+  const std::shared_ptr<DSP::sampleBuffer> buffer = task.names->findBuffer(task.name);
   if (buffer == nullptr) return false;
   const DSP::sampleBufferInfo info = buffer->info();
 

@@ -1,0 +1,415 @@
+# Patches as instruments: `SYNTH::patcherVoice`
+
+Status: **design gate, settled**. Tracking issue:
+[#1478](https://github.com/yvanvds/yse-soundengine/issues/1478), epic
+[#1461](https://github.com/yvanvds/yse-soundengine/issues/1461). Built in
+[#1479](https://github.com/yvanvds/yse-soundengine/issues/1479) (the voice),
+[#1480](https://github.com/yvanvds/yse-soundengine/issues/1480) (edits),
+[#1495](https://github.com/yvanvds/yse-soundengine/issues/1495) (parameters),
+[#1481](https://github.com/yvanvds/yse-soundengine/issues/1481) (C API) and
+[#1482](https://github.com/yvanvds/yse-soundengine/issues/1482) (benchmarks).
+
+A patch can be a source or an insert, but no clip or keyboard can play it. `~poly` gives a patch
+voices, but adds them up inside the patch, so its notes cannot have a place of their own. Here a
+patch becomes the sound of one `SYNTH::dspVoice`. The synth keeps what it does for every voice:
+allocation, stealing, pedals, clips, and a position per note
+([synth_core.md](synth_core.md), [per_note_positioning.md](per_note_positioning.md)).
+
+The direction works. A prototype voice with a patch in it ran in an unchanged `YSE::synth`: 16
+voices were cloned on the setup thread, and two notes played at two positions.
+
+## Decisions
+
+| Question | Decision |
+| --- | --- |
+| Graph | One whole `patcherImplementation` per voice, copied from the patch the host edits (the *source*) |
+| Note input | `.voice` for pitch, velocity, gate, pressure and bend; `.voicectl <n>` for a controller |
+| Timing | Values first, gates last, before the first block of the note is rendered |
+| End of a voice | `~thispoly` says so; without it, 100 ms of silence after the release; never more than 30 s |
+| Channels | Mono. The channels of the `~dac`s are added up |
+| `.s` / `.r`, `~send` / `~receive` | Per voice. `.s <name> 1` reaches every voice |
+| Named stores, sample buffers | Shared by all voices. A file is loaded once, by the source |
+| Edits: numbers | Forwarded to every copy at once |
+| Edits: structure | New copies are built in the background; a voice changes over when it starts a note |
+| Outside world | MIDI ports, recorders and file writes do nothing in a copy; `~adc` is silent |
+| `.metro`, `.clocker` | In a copy they run on the block clock instead of the timer thread |
+| `~poly` inside | Allowed |
+| Parameters | `.param` and `~param`, objects that declare name, default, range and unit |
+| Cost | About 1.7 µs per block for a small patch and 12 µs for one of 61 objects; 0.3 to 0.8 MB per voice |
+
+## One graph per voice
+
+Each voice owns a complete `patcherImplementation`. `process()` calls its `Calculate`.
+
+`~poly` rejected a graph per voice because it would need its own publication, reclamation, id space,
+scheduler and name scope ([patcher_lifecycle_subpatchers.md](patcher_lifecycle_subpatchers.md),
+"Voices"). That reason does not hold here:
+
+- `~poly` would have had to build a second copy of that machinery *inside* a patcher. A voice that is
+  a whole patcher simply has it: it is the same class.
+- The host never edits a copy, so a copy is published once, when it is built. What can still change
+  one from the inside, such as a `voices` message to a `~poly`, works as in every patcher.
+- The synth calls `process()` per voice, and only for voices that sound. A patcher has a block of its
+  own to do its work in: drain queues, deliver messages, render.
+
+It costs little time. An empty patcher with one `~dac` takes about 0.1 µs per block. The small patch
+below costs the same per voice as a copy (1.6 µs) as it does as a `~poly` voice (1.6 to 1.7 µs).
+What it does cost is memory, about 255 KB per copy before the first object; see [Cost](#cost).
+
+**A shared compiled graph with state per voice** is not possible with the objects as they are. A
+`GraphState` holds pointers to the objects, and an object keeps its state (phase, filter memory, delay
+line) in its own fields. Sharing the graph means moving the state of some 500 object types into
+a separate block.
+
+**One graph with every voice in it**, as `~poly` has, rendered in parts by the synth, was rejected.
+The work at the start of a block would belong to no voice in particular, and the first voice to
+render would have to do it for the others. An edit rebuilds all voices and drops their state, which is
+what #1480 forbids.
+
+### Making a copy
+
+`clone()` runs on the setup thread and may allocate. It builds the copy from a *definition*: the text
+`DumpJSON` makes of the source, with a revision number. Two changes to a normal load:
+
+- Objects keep their stored IDs. (`ParseJSON` renumbers them, which is right when loading into a
+  patcher that already has objects.)
+- The copy is told that it is one, before the first object joins. Objects ask this through their
+  parent, as they ask for the scheduler now, and behave as described under
+  [Names](#names) and [Objects that do not run in a copy](#objects-that-do-not-run-in-a-copy).
+
+A copy takes 47 to 66 µs for the small patch and 0.24 to 0.33 ms for the large one, so 16 large voices
+take about 5 ms on the setup thread.
+
+The definition is held by a shared `voiceSource`, owned by the source patcher and by every
+`patcherVoice` made from it. The host may destroy the patcher before the setup thread gets to it, or
+while the synth plays. The voices keep the last definition, and there are no edits any more.
+
+## How a note gets in
+
+**`.voice`** has no inlets and five outlets, from left to right:
+
+| Outlet | Value |
+| --- | --- |
+| pitch | MIDI note number, float |
+| velocity | 0 to 1. Stays during the release |
+| gate | 1 at the start, 0 at the release |
+| pressure | 0 to 1 |
+| bend | -1 to 1. The patch decides the range |
+
+**`.voicectl <number> [start value]`** has one outlet with that controller, 0 to 1. The start value is
+used until the controller is received: expression (11) at 0 would make a patch silent.
+
+At the start of a note every value is sent. After that a value is sent when it changes. Both objects
+can be used more than once, in subpatchers and inside a `~poly`, and send nothing in a patch that is
+not a synth voice.
+
+The gate is 1 and not the velocity, so a patch can use one without the other. A patch that wants an
+envelope scaled by velocity multiplies.
+
+### On time
+
+The synth handles all notes at the top of a block and has no offsets within it, so a note starts at a
+block boundary for every kind of voice. For a patch it comes down to two rules:
+
+1. The note is delivered at the place where MIDI input is now (the pollers in `Calculate`): after the
+   values from the host, before the signal objects run. In the prototype the first block of a note
+   already sounded at its pitch.
+2. **All values go first, then all gates.** The delivery makes three passes over the patch: every
+   `.voicectl`, then the values of every `.voice`, then the gates. The order of the pollers cannot be
+   used for this: they come out of a map ordered by address.
+
+The voice reads what it sends from `dspVoice`: the frequency, velocity, pressure and pitch wheel, and
+the controllers as #1472 makes them available. The start values go to the synth the way #1472 lets a
+voice group give them.
+
+Two bugs in the synth are in the way and are fixed first: a note-off that comes within a block or
+during a steal is lost (#1488), and a new note starts with the pressure of the previous note on that
+voice (#1492).
+
+### Why not `.in` and `.polymidiin`
+
+`.in` numbers have no meaning of their own; each patch would have its own order of pitch, velocity and
+gate, and a host could not tell which. `.polymidiin` gives raw bytes: 128 steps of velocity, and a
+patch that starts with a parser. They keep working inside a `~poly`.
+
+A sound that is now the inside of a `~poly` becomes an instrument by replacing its `.in` objects with
+one `.voice` and its `~out` with `~dac`. Its `~thispoly` stays.
+
+## How a voice ends
+
+**The patch says so with `~thispoly`**, the object that does this in a `~poly`. Usually the envelope
+goes into it as a signal. In a synth voice:
+
+- The voice ends in the first block in which it is not busy after having been busy in this note. This
+  may be before the key comes up, as for a drum.
+- `mute 1` ends it too, so the third outlet of `~adsr` can be used. `automute` does nothing.
+- A bang reports the number of the voice in its group and the size of the group.
+- A `~thispoly` inside a `~poly` belongs to that `~poly`.
+
+**A patch without it**, or one that never became busy in this note, ends when the key is up and the
+output has stayed below -90 dBFS for 100 ms. Silence while the key is down does not count: the patch
+may be waiting for something. A patch with echoes further apart than 100 ms needs a `~thispoly`.
+
+**A patch that ignores the note-off** would sound on:
+
+- If no gate outlet is connected, the voice fades out in 5 ms at the release.
+- 30 seconds after the release any voice fades out in 5 ms and ends, whatever `~thispoly` says.
+  `patcherVoice` has a setting for this time, and 0 turns it off.
+
+The last block of a voice that ends by `~thispoly` is faded over its length if it is not silent, so a
+patch that says it too early does not click.
+
+### A voice that is cut off
+
+The synth can also take a voice away: at the end of a steal, or when the sound stops
+(`freeAllVoices()`). The voice is not told now. It keeps its state, so its envelope is still open when
+the next note starts. In the prototype the next note began at the old level, with a peak of 0.68 in the
+5 ms that `~adsr` needs to get down. The panner's ramp of 50 samples does not
+hide that.
+
+`dspVoice` gets a virtual function for it, called on the audio thread when the synth takes the voice
+away. The base class does nothing. A `patcherVoice` then starts its next note with a gate of 0 before
+the gate of 1, and fades in over 5 ms. That lowers the peak to 0.14 in the same test. Clearing the
+state of every object was considered, and left out: it needs a new function in every object with a
+memory, and the fade is enough.
+
+## Channels
+
+A voice is mono, since the synth gives it one position. The copy is made with as many channels as the
+source patcher was created with, and the voice adds them up. A stereo `~dac` therefore plays, and
+loses its width. The same signal on both channels is 6 dB louder than on one.
+
+This is also what a voice with two channels would give. The panner gives the channels of one voice the
+same position and the same gains, so adding them first is the same sound for less work. It is what a
+`sound` with a stereo patch and the default spread does too.
+
+A patch that needs its left channel only, or a wide voice, has to say so itself. Placing the channels
+of a voice apart belongs in the panner, for all voices, and is not part of this.
+
+## Names
+
+The rule: **what a voice does inside itself is private; what has a name and a content is shared.**
+
+| Name | In the copies |
+| --- | --- |
+| `.s` / `.r`, `.forward` | A `.s` reaches the `.r`s of its own voice. It also goes out on the bus, so the host and other patchers hear it |
+| `.s <name> 1` (global only) | Reaches every voice, itself included, at the next `System::update()` |
+| `~send` / `~receive` | Per voice |
+| `.coll`, `.dict`, `.array`, `.value` with a name | One store for the source and all voices. A `.value` is how a voice leaves its pitch for the next one to glide from |
+| The same without a name | Per voice, with the content the source has when the copy is made |
+| `~buffer`, `~polybuffer`, `~sflist` | One set of samples, from the source |
+
+**`.s` and `.r`.** A copy has the name of the source, so its bus addresses are the same. The prototype
+showed what goes wrong without a further rule: a `.s` in one voice reached the `.r` in another through
+the bus. The rule that fixes it exists: a `.r` ignores values published with the origin of its own
+patcher (#943). **The copies share the origin of the source.** Tested: the other voice hears nothing, a
+bus tap of the host does, and a global `.s` reaches everyone.
+
+The copies do not subscribe to the bus. The source does, and what its `.r`s receive is forwarded like
+every other message (below). That keeps 16 voices from subscribing 16 times, and a copy that is freed
+in the background never has a subscription to take away. (That goes wrong for a `.r` today: #1491.)
+
+A copy has no OSC handler. A `.s` that no `.r` matches reaches the host through the bus only.
+
+**Sample buffers.** Names of buffers are process-wide ([sample_buffers.md](sample_buffers.md)), so
+the copies find the same buffer anyway. Left alone, each copy's `~buffer` would load the file again and
+apply its size arguments again, to a buffer that is playing. So in a copy these objects only attach.
+Their arguments, and messages that change the content, are for the source; in a copy such a message is
+dropped. Objects that write samples (`~record`, `~poke`) do run, as in a `~poly`: all voices write into
+the same buffer.
+
+The copies claim the names through the source's `DSP::nameHolder`, which moves into the shared
+`voiceSource`. One `patcher::ReleaseSharedNames()` then frees them for all voices (#1459).
+
+**Files that are not shared**, such as the argument of a `.textfile`, are read by each copy when it is
+made.
+
+**Random numbers.** Every `~noise` plays the same samples (#1493), so the voices of a chord would add
+up to one loud noise. That has to be fixed in the generators, before #1479.
+
+## Edits while notes sound
+
+There is one patch the host edits, and it normally does not render itself. The `voiceSource` keeps a
+list of the copies, guarded by a mutex that only control threads and the background pool take. A copy
+joins the list when it is made and leaves it before it is retired. Lock order: the source's `mtx`, the
+list, the `mtx` of a copy.
+
+### Numbers
+
+These are applied to the source and forwarded to every copy, by the functions that do it for a patcher
+now:
+
+- `SetParams` with only numbers
+- `PassData` / `PassBang`, and values the source's `.r`s take from the bus
+- messages through a `pHandle`
+- a new patcher name
+
+A copy finds the object by the `InstanceTag()` of the original, kept in a map made with the copy. IDs
+cannot be used: a new object may get the ID of a deleted one, and a voice with the older structure
+would then set the wrong object. An object a copy does not have is skipped.
+
+All of them change at once in the sense that every copy has the number by its next block. A number is
+a step, as in a patch played by a `sound`. A patch that wants it smooth uses `~param`, which ramps.
+
+**A silent voice renders nothing**, so nobody empties its queues, and a slider dragged between two
+notes would fill them. The queues drop what comes last, so the next note would start with an old
+value. The render claim of #1414 solves this for `SetParams` already: outside a render run the control
+thread takes the claim and applies the numbers itself. The same is done for queued values. A voice
+calls `EndRun()` when it ends, and when the synth takes it away. A sound that is paused or stopped has
+to tell its synth, and the synth its voices, as a sound tells its patcher now. The source gets the
+same treatment, because it is not rendered either. For the source that includes finished file work: its
+four places are only freed at the start of a block.
+
+If a note starts just when a control thread holds the claim, the voice is silent for one block and the
+note starts in the next. The voice keeps the gate until then.
+
+### Structure
+
+Every other edit (objects, cords, containers, a `SetParams` that rebuilds an object, `SetState`,
+`Clear`, `ParseJSON`) makes a new revision:
+
+1. The edit marks the `voiceSource`. `System::update()` starts a job on the background pool once 30 ms
+   have passed since the last edit, or 250 ms since the first. (The job does not do the waiting itself:
+   the pool has one worker.)
+2. The job takes a new definition and builds one new copy per voice. Edits made while it runs are for
+   the next job.
+3. It puts the copy in the voice's *pending* slot, with an atomic exchange. What was still waiting
+   there was never played and is freed.
+4. A voice takes the pending copy when it starts a note, before the note goes in. A note that sounds
+   keeps its copy until it ends.
+5. The old copy goes into a *retired* slot. `System::update()` sees that and has the pool free it. If
+   the slot is still full, the voice keeps its present copy for this note and takes the new one at the
+   next.
+
+So a note never changes structure while it sounds: there is nothing to click, and the note-off always
+reaches the copy that got the note-on. The audio thread does two atomic exchanges per note and never
+waits, allocates or frees.
+
+The work is bounded. A paste of a hundred objects is one or two revisions. A voice has at most three
+copies: one that plays, one that waits and one that is being freed. After an edit the memory is about
+double until each voice has played a note.
+
+New copies start with the current value of every parameter. Other values the host sent before are not
+in them, as after loading a patch. That is a reason to use `.param` for everything a user can turn.
+
+A chord that is held does not follow a new cord. Moving the state of the objects that did not change
+to the new graph would allow that, but the copy that plays belongs to the audio thread. The acceptance
+in #1480 is "on the next note at the latest", which this meets.
+
+## Objects that do not run in a copy
+
+Refusing a patch because of one object makes it hard to turn a patch into an instrument, so these are
+accepted and do nothing. The log names them once per definition, not once per voice.
+
+| Objects | In a copy |
+| --- | --- |
+| `~adc`, `~ezadc` | Silent. There is no input |
+| `.midiin`, `.notein`, `.ctlin` and the others with a MIDI port | Do not subscribe. Each voice would hear every key |
+| `.midiout` and the others that send | Do not open the port and send nothing |
+| `~sfrecord`, and `write` messages of `.coll`, `.textfile`, `~buffer` and others | Refused. All voices would write the same file |
+| `.metro` in ms, `.clocker` | Run on the block clock |
+
+**`.metro` and `.clocker`** use the timer thread, for two reasons a problem here. The timer has 256
+places for the whole process, and 16 voices with two metronomes take 32 of them. And it goes on while a
+voice is silent. In a copy they run on the patcher's own scheduler, as `.delay` does and `.metro` in
+beats already does. They stand still when the voice does. A tick is then on a block boundary, 2.7 ms
+apart at 48 kHz, and the time of the next tick is counted from the previous *planned* one, so the tempo
+does not drift.
+
+**`~poly` is allowed.** A copy is an ordinary patcher, so nothing has to be done for it, and unison
+within a note is a good use. The cost multiplies: 16 voices with a `~poly` of 4 are 64. The voices of the
+`~poly` are placed together, since they are one note to the synth.
+
+`~sfplay` and `~sfizz` are allowed too. Each voice opens its own stream or instrument.
+
+## Parameters
+
+A patch declares a parameter with an object (#1495):
+
+```
+.param <name> <default> <min> <max> [unit]
+~param <name> <default> <min> <max> [unit] [ramp ms]
+```
+
+`.param` sends a number, `~param` a signal that ramps to a new value (20 ms by default), so a filter
+does not step when a knob turns. The ramp is a number and the unit is not, so either can be left out. A
+second object with only a name follows the first.
+
+- **An object, not a list in the file or in GUI properties.** It is in the patch at the place where it
+  is used, it can be copied with it, and its arguments are saved already. The engine needs the range
+  and the default itself, to clamp and to send.
+- **It is a receiver of its name.** `PassData`, `.s` and the bus reach it, so live coding and the
+  existing C API work without anything new.
+- **The host asks the patcher**: the number of parameters, and for each the name, default, minimum,
+  maximum and unit, in the order the objects are saved. It sets and reads the current value by name.
+- **The source keeps the current value** and gives it to new copies. It is not saved: the patch holds
+  the default, and a preset is the host's.
+- **The value goes out after loading**, like `.loadbang`.
+- It does not depend on voices. A patch in a `sound` or a `DSP::patcherInsert` has the same knobs.
+
+Label, curve and grouping are for drawing. The host keeps them in the GUI properties of the object,
+which the file saves. All voices of a source share their values; two instruments with different
+settings are two patchers.
+
+## Cost
+
+Measured on 25 December 2026 with a prototype outside the repository, linked with the objects of the
+`bench` preset (Release, gcc). AMD Ryzen AI 9 HX 370, Linux 7.3, 48 kHz, blocks of 128 samples (2.67 ms).
+The machine was in use, with a load of 5 to 8 on 24 threads. Each number is the median of 7 rounds,
+and the range is over 6 runs of the program (4 for the last row).
+
+- **small**: `~saw` into `~svf` with an `~adsr` on the cutoff and the level; 10 objects.
+- **large**: four such chains with vibrato, two LFOs, a second filter and `~overdrive`; 61 objects.
+- **vaVoice**: the built-in voice with one saw and a filter envelope, for comparison. The benchmark in
+  `Bench/` gives 4.2 µs for it.
+
+Time per voice per block, in µs, rendering the voices in turn on one thread:
+
+| Voices | small | large | vaVoice |
+| --- | --- | --- | --- |
+| 1 | 1.5 – 2.3 | 9.8 – 12.0 | 3.9 – 4.9 |
+| 8 | 1.6 – 2.3 | 10.4 – 13.9 | 3.9 – 5.9 |
+| 16 | 1.6 – 2.3 | 10.9 – 14.0 | 3.9 – 5.8 |
+| 32 | 1.7 – 2.3 | 11.0 – 12.5 | 3.9 – 5.2 |
+| 16 in a synth, with panning | 1.7 – 1.8 | 11.3 – 12.3 | 3.9 – 5.0 |
+
+The time per voice hardly rises with the number of voices. In half of a block fit about 780 small
+voices or 110 large ones, on one thread. A synth is one task for the render scheduler, so its voices
+do not spread over cores. 16 large voices take 7 % of a block. Silent voices take nothing.
+
+Memory per copy:
+
+| Patch | KB |
+| --- | --- |
+| no objects | 255 |
+| small | 301 |
+| large | 536 |
+| `~sine`, `~dac` | 260 |
+| `~groove`, `~dac` | 781 |
+| `vaVoice`, for comparison | 57 |
+
+So 16 voices take 5 to 9 MB, and 12 MB when the patch plays samples (without the samples, which are
+shared). Most of it is not the patch:
+
+- 192 KB is two queues of 256 messages. The one for messages to the OSC handler has no use in a copy,
+  which saves 96 KB.
+- 520 KB is the file scheduler: four places of 128 KB for the text of a file. Every object that plays a
+  buffer asks for it, only to look up a name. If the text part is allocated when an object that reads
+  text joins, this is gone for most patches, voices or not.
+
+Both are cheap to do and belong to #1482, with new numbers. The queue for incoming values stays as it
+is: a copy has to take everything the source takes.
+
+## What each issue does
+
+| Issue | Part |
+| --- | --- |
+| #1488, #1492, #1493 | First: a lost note-off, old pressure, equal noise |
+| #1479 | `patcherVoice`, `voiceSource` with the definition, the copy mode of a patcher, `.voice`, `.voicectl`, `~thispoly` in a synth voice, the end rules, the names |
+| #1495 | `.param` and `~param` |
+| #1480 | The list of copies, forwarding (and with it `.s <name> 1`), claims of silent voices, new copies after an edit |
+| #1481 | C API for the voice and the parameters |
+| #1482 | Benchmarks, and the two savings of memory |
+
+**Not in this epic:** a held chord that follows a new cord, voices with a width, and showing one voice
+in the editor. The host sees the source, which does not render, so its meters and scopes stand still.

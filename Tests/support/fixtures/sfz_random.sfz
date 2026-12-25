@@ -1,0 +1,5 @@
+// Random layers (issue #1470): two alternatives that split [0, 1), so each
+// note plays exactly one of them.
+<global> pitch_keycenter=60
+<region> sample=test_mono_44100.wav lorand=0.0 hirand=0.5
+<region> sample=test_mono_44100.wav lorand=0.5 hirand=1.0

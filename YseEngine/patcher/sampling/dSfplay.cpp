@@ -1,5 +1,6 @@
 #include "dSfplay.h"
 #include "sfCues.h"
+#include "../../dsp/sampling/nameHolder.hpp"
 #include <algorithm>
 #include <cmath>
 #include <cstring>
@@ -89,6 +90,7 @@ struct dSfplay::sfTask {
   float start = 0.f;
   float end = 0.f;
   float speed = 1.f;
+  DSP::nameHolder* names = nullptr; // the patcher's, which outlives its tasks
   std::int32_t count = 0;
   std::int32_t cues[CLEAR_CAPACITY] = {};
   std::uint8_t resolve = 0; // the name is a file for the host's resolver
@@ -225,7 +227,7 @@ PARM_PARSE() {
   positionOutlet = positionOutlet != 0 ? 1 : 0;
   player->channels(static_cast<UInt>(channels)); // allocates: control thread
   // Opens the list's cues now, as ~buffer reads its file argument.
-  if (!listName.empty()) player->cueList(fileStreamCues::acquire(listName));
+  if (!listName.empty()) player->cueList(SharedNames().acquireCues(listName));
   ShapePorts();
 }
 
@@ -249,6 +251,7 @@ bool dSfplay::Submit(sfTask& task, bool resolve, const std::string& text) {
     return false;
   }
   task.id = id;
+  task.names = &SharedNames();
   task.resolve = resolve ? 1 : 0;
   // A transport request waits for this one, also while it waits for a slot:
   // counted before it can complete.
@@ -278,6 +281,7 @@ bool dSfplay::SubmitHousekeeping(sfTask& task) {
     return false;
   }
   task.id = id;
+  task.names = &SharedNames();
   // A transport request waits for a SYNC: counted before it can complete.
   const bool counted = task.op != SF_OP::RELEASE;
   if (counted) inFlight.fetch_add(1, std::memory_order_acq_rel);
@@ -595,7 +599,7 @@ bool dSfplay::RunPathTask(char* args, std::size_t argBytes, const char* path) {
     }
     return true;
   case SF_OP::SET:
-    found->cueList(task.name[0] != '\0' ? fileStreamCues::acquire(task.name) : nullptr);
+    found->cueList(task.name[0] != '\0' ? task.names->acquireCues(task.name) : nullptr);
     return true;
   case SF_OP::SYNC:
     return found->sync();

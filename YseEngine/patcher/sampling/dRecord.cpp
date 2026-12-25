@@ -132,7 +132,7 @@ void dRecord::SetParent(pObject* newParent) {
 // Control thread: the name is a string parameter, so a change of argument
 // rebuilds the object and this runs on one no audio thread has seen.
 PARM_PARSE() {
-  binding.Bind(bufferName);
+  binding.Bind(*this, bufferName);
   const int most = static_cast<int>(DSP::bufferRecorder::MAX_CHANNELS);
   channels = channels < 1 ? 1 : (channels > most ? most : channels);
   append = append.load() != 0 ? 1 : 0;

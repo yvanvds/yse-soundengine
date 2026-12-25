@@ -148,8 +148,9 @@ namespace YSE {
 
       /** @brief Send a control-change. ``value`` is normalised to [0, 1].
        *
-       *  CC 64 / 66 / 67 act as the sustain / sostenuto / soft pedals; every
-       *  other CC number is stored as the channel's last controller value. */
+       *  Every CC number is stored as the channel's last value, which voices
+       *  read with ``dspVoice::getController``. CC 64 / 66 / 67 also act as the
+       *  sustain / sostenuto / soft pedals. */
       interfaceObject& controller(int channel, int number, float value);
 
       /** @brief Apply aftertouch pressure, normalised to [0, 1].
