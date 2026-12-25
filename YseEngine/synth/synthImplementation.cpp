@@ -596,6 +596,10 @@ namespace YSE {
       }
     }
 
+    void implementationObject::handleLegato(bool on, Flt offset, Flt crossfade, Flt glide) {
+      legato = {on, offset, crossfade, glide}; // for the notes from here on
+    }
+
     // ---- keyboard / allocator ---------------------------------------------
 
     void implementationObject::parseMessage(const messageObject& message) {
@@ -638,7 +642,8 @@ namespace YSE {
             Pos(message.notePosition.x, message.notePosition.y, message.notePosition.z));
         break;
       case LEGATO:
-        legato = message.legato; // for the notes from here on
+        handleLegato(message.legato.on, message.legato.offset, message.legato.crossfade,
+                     message.legato.glide);
         break;
       }
     }
