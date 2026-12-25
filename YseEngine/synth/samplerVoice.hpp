@@ -7,7 +7,8 @@
     A SYNTH::dspVoice subclass that renders the #173 RT-ready region table: it
     resolves the layer set for a note at NOTE_ON, and the release samples at the
     note's release or key-up (allocation-free), pitch-tracks each layer through the engine's 4-point
-  cubic kernel, loops seamlessly, shapes each layer with its own amplitude EG, and sums up to
+  cubic kernel, loops seamlessly, shapes each layer with its own amplitude EG and, when its region
+  asks for them, a filter, filter and pitch EGs and LFOs (issue #1473), and sums up to
     YSE_MAX_REGION_LAYERS layers into one voice. Round-robin and choke groups
     are coordinated through the player's samplerCounters, handed to the voice
     with each note — so the generic synth allocator stays untouched. The sample
@@ -35,7 +36,9 @@
 #include <vector>
 
 #include "dspVoice.hpp"
+#include "../dsp/buffer.hpp"
 #include "../dsp/fileBuffer.hpp"
+#include "../dsp/filters.hpp"
 #include "../dsp/sfzModel.hpp"
 #include "../headers/types.hpp"
 
@@ -205,7 +208,7 @@ namespace YSE {
     };
 
     /**
-     *  @brief Amplitude EG for one layer — allocation-free DAHDSR.
+     *  @brief Amplitude, filter or pitch EG for one layer — allocation-free DAHDSR.
      *
      *  The spec (§8) maps ``ampeg_*`` onto the engine's ``DSP::ADSRenvelope``,
      *  but that envelope's ``generate()`` allocates, and a sampler voice is
@@ -221,9 +224,13 @@ namespace YSE {
       void configure(Flt delay, Flt attack, Flt hold, Flt decay, Flt sustain, Flt release, Flt sr);
       /** @brief Begin at the delay/attack stage from silence. */
       void gateOn();
-      /** @brief Begin past the attack, for a slurred note: at the sustain level,
-       *         or at the top of the decay when that level is silence. */
-      void gateOnSlurred();
+      /** @brief Begin past the attack, for a slurred note: at the sustain level
+       *         when @p steady, else at the top of the decay. */
+      void gateOnSlurred(bool steady);
+      /** @brief Whether the sustain level is above 0. */
+      bool sustains() const {
+        return sus > 0.0f;
+      }
       /** @brief Enter the release stage from the current level. */
       void gateOff();
       /** @brief Advance one sample; return the new level. */
@@ -252,6 +259,28 @@ namespace YSE {
       long delayCnt = 0, holdCnt = 0;
       Flt aInc = 1.0f, dInc = 1.0f, rInc = 1.0f;
       Flt rSecs = 0.1f; // release time (seconds); slope resolved at gateOff
+    };
+
+    /**
+     *  @brief A sine LFO for one layer (``amplfo_*``, ``fillfo_*``,
+     *         ``pitchlfo_*``), read every few samples.
+     */
+    class sfzLFO {
+    public:
+      /** @brief (Re)configure and restart, with the delay to come. */
+      void configure(const DSP::sfzLfo& lfo, Flt sr);
+      /** @brief Move @p samples on; return the value there, -depth..depth. */
+      Flt advance(int samples);
+      /** @brief Whether it moves anything. */
+      bool active() const {
+        return depth != 0.0f;
+      }
+
+    private:
+      long wait = 0; // samples of the delay still to come
+      double phase = 0.0, phaseStep = 0.0; // in cycles
+      Flt fade = 1.0f, fadeStep = 0.0f;
+      Flt depth = 0.0f;
     };
 
     /** @brief What starts a note: the keyboard and the controllers at that
@@ -333,10 +362,15 @@ namespace YSE {
      *  smoother, and start at its current value. Without a player the
      *  instrument's start values hold.
      *
+     *  **Shaping.** A region with a ``cutoff`` plays through a filter, a biquad
+     *  before its envelope and level. The filter and pitch envelopes and the LFOs
+     *  are read every 32 samples and move in a straight line between.
+     *
      *  **Legato.** Regions with ``trigger=first`` / ``trigger=legato`` play by
      *  whether another note is held. In the legato mode of its synth
      *  (``synth::legato``) a slurred note skips the attack of the sample and of
-     *  its envelope and crossfades with the note before, equal in power. Only a
+     *  its envelopes and crossfades with the note before, equal in power; its LFOs
+     *  start with the note, delay and fade included. Only a
      *  ``trigger=legato`` region, a recorded transition, then plays from its
      *  start and does not glide.
      */
@@ -433,6 +467,29 @@ namespace YSE {
       samplerVoice(const samplerVoice& other);
 
     private:
+      // An envelope of `depth` cents.
+      struct Modulator {
+        sfzADSR env;
+        Flt depth = 0.0f;
+        void configure(const DSP::sfzEnvelope& e, Flt velocity);
+        Flt advance(int samples); // cents, that many samples on
+      };
+
+      // The filter and modulation of a layer, for the regions that have any.
+      struct Shaping {
+        bool filtered = false;
+        DSP::biQuad filter;
+        int type = DSP::SFZ_FILTER_OFF;
+        Flt q = 1.0f;
+        double cutoff = 0.0; // Hz, for the note's key and velocity
+        Flt controllerCents = 0.0f; // on top of that
+        double tuned = -1.0; // Hz the filter is set to
+        Modulator filterEg, pitchEg;
+        sfzLFO ampLfo, filterLfo, pitchLfo;
+        Flt pitch = 0.0f; // cents now, of pitchEg and pitchLfo
+        Flt gain = 1.0f; // now, of ampLfo
+      };
+
       // Per-layer playback state. All fields are plain values sized once (the
       // layer array is fixed), so arming a layer allocates nothing.
       struct Layer {
@@ -453,6 +510,7 @@ namespace YSE {
         int loopMode = DSP::SFZ_NO_LOOP;
         bool looping = false; // currently wrapping the loop region
         long loopStart = 0, loopEnd = 0;
+        double loopWrap = 1.0, loopFrames = 1.0; // the frame after it, and its length
         bool sampleDone = false; // reached endFrame (non-loop / one_shot)
         // amplitude
         Flt baseGain = 1.0f; // volume * veltrack * xfade * rt_decay (set when armed)
@@ -464,6 +522,7 @@ namespace YSE {
         Flt level[2] = {1.0f, 1.0f}; // per output, where the last block ended
         sfzADSR env;
         bool releasing = false;
+        Shaping* shape = nullptr; // into shaping_; null = nothing to shape
         // choke
         int offBy = 0, offMode = DSP::SFZ_OFF_FAST;
       };
@@ -484,12 +543,20 @@ namespace YSE {
       int startLayers(int trigger, const Flt* controllers);
       void startSet(int trigger, const int* regionIndices, int count);
       void armLayer(Layer& L, int regionIndex);
+      void allocateShaping(); // setup thread: room for it, if a region wants any
+      void armShaping(Layer& L, const DSP::sfzRegion& r, int key, Flt velocity);
+      static void startShaping(Shaping& S); // from its first values, no fade to them
+      static void advanceShaping(Shaping& S, int samples);
+      static void tuneFilter(Shaping& S, Flt cents); // cents from S.cutoff
       void slurLayer(Layer& L); // skip the attack of an armed layer, let it glide
       void endAttackLayers(); // the note is silent: finish them
       void startSlurFade(); // take up slurAway(), if it was called
       void applySlurs(int blockLen); // the crossfades of a slur, on the outputs
       double glideAt(int samples) const; // cents off the note's pitch, that far into the glide
       void renderLayers(int trigger, int blockLen); // add into the outputs
+      // One layer with a filter or modulation, from `level` on.
+      void renderShaped(Layer& L, double speed, const Flt level[2], const Flt step[2],
+                        int blockLen);
       const Flt* channelControllers() const; // the player's, else the start values
       void followControllers(const DSP::sfzRegion& r); // from now on, from their value now
       void smoothControllers(int blockLen); // one block toward the current values
@@ -499,11 +566,30 @@ namespace YSE {
       static Flt cubic(const Flt* d, long n, double pos, long loopStart, long loopEnd,
                        bool looping);
 
+      // The sample at the read position of a layer, which moves on by `speed`.
+      static Flt readSample(Layer& L, double speed) {
+        if (L.numCh == 0 || L.sampleDone) return 0.0f;
+        Flt value = cubic(L.ch[0], L.frames, L.pos, L.loopStart, L.loopEnd, L.looping);
+        if (L.numCh > 1)
+          value =
+              0.5f * (value + cubic(L.ch[1], L.frames, L.pos, L.loopStart, L.loopEnd, L.looping));
+        L.pos += speed;
+        if (L.looping) {
+          while (L.pos >= L.loopWrap)
+            L.pos -= L.loopFrames;
+        } else if (L.pos > static_cast<double>(L.endFrame)) {
+          L.sampleDone = true;
+        }
+        return value;
+      }
+
       std::shared_ptr<samplerInstrument> inst;
       // One set of YSE_MAX_REGION_LAYERS per sfzTrigger, in enum order, so a
       // release sample never takes a layer from the note itself.
       std::array<Layer, static_cast<size_t>(DSP::YSE_MAX_REGION_LAYERS) * DSP::SFZ_TRIGGER_COUNT>
           layers;
+      std::vector<Shaping> shaping_; // one per layer, or empty: no region has any
+      DSP::buffer shapeIn_; // what goes into a filter
       Phase phase = IDLE;
       aInt note_{60};
       aFlt tune_{0.f};

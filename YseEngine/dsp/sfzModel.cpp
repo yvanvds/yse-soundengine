@@ -268,6 +268,76 @@ namespace YSE {
         return false;
       }
 
+      // Filters past two poles, shelves and the like are not supported: such a
+      // region plays unfiltered.
+      bool parseFilterType(const std::string& v, int& out) {
+        static const std::map<std::string, int> types{
+            {"lpf_1p", SFZ_FILTER_LPF_1P}, {"lpf_2p", SFZ_FILTER_LPF_2P},
+            {"hpf_1p", SFZ_FILTER_HPF_1P}, {"hpf_2p", SFZ_FILTER_HPF_2P},
+            {"bpf_1p", SFZ_FILTER_BPF_1P}, {"bpf_2p", SFZ_FILTER_BPF_2P},
+            {"brf_1p", SFZ_FILTER_BRF_2P}, {"brf_2p", SFZ_FILTER_BRF_2P},
+        };
+        const auto it = types.find(toLower(v));
+        out = it != types.end() ? it->second : SFZ_FILTER_OFF;
+        return it != types.end();
+      }
+
+      // Where a numeric opcode goes, and the values it can have.
+      struct numberField {
+        float* value = nullptr; // null: no such opcode
+        float lo = 0.0f, hi = 0.0f;
+        float scale = 1.0f; // from the unit in the file to that of the model
+      };
+
+      // The part of an envelope that `name` ("attack") sets: its time, or its
+      // sustain in percent. Times lie in lowest..100 s, a sustain in the same
+      // range.
+      template <typename Envelope>
+      numberField envelopeField(Envelope& e, const std::string& name, float lowest) {
+        if (name == "delay") return {&e.delay, lowest, 100.0f};
+        if (name == "attack") return {&e.attack, lowest, 100.0f};
+        if (name == "hold") return {&e.hold, lowest, 100.0f};
+        if (name == "decay") return {&e.decay, lowest, 100.0f};
+        if (name == "sustain") return {&e.sustain, lowest, 100.0f, 0.01f};
+        if (name == "release") return {&e.release, lowest, 100.0f};
+        return {};
+      }
+
+      numberField lfoField(sfzLfo& lfo, const std::string& name, float depth) {
+        if (name == "delay") return {&lfo.delay, 0.0f, 100.0f};
+        if (name == "fade") return {&lfo.fade, 0.0f, 100.0f};
+        if (name == "freq") return {&lfo.freq, 0.0f, 100.0f};
+        if (name == "depth") return {&lfo.depth, -depth, depth};
+        return {};
+      }
+
+      // The number that a filter, envelope or LFO opcode sets. The opcodes of the
+      // amplitude envelope itself are not among them (applyOpcode()).
+      numberField shapeField(sfzRegion& r, const std::string& op) {
+        if (op == "cutoff") return {&r.cutoff, 0.0f, 20000.0f};
+        if (op == "resonance") return {&r.resonance, -60.0f, 60.0f};
+        if (op == "fil_keytrack") return {&r.filterKeytrack, -1200.0f, 1200.0f};
+        if (op == "fil_veltrack") return {&r.filterVeltrack, -12000.0f, 12000.0f};
+
+        const size_t split = op.find('_');
+        if (split == std::string::npos) return {};
+        const std::string part = op.substr(0, split);
+        const std::string name = op.substr(split + 1);
+        if (part == "amplfo") return lfoField(r.ampLfo, name, 144.0f);
+        if (part == "fillfo") return lfoField(r.filterLfo, name, 12000.0f);
+        if (part == "pitchlfo") return lfoField(r.pitchLfo, name, 12000.0f);
+
+        const bool byVelocity = name.compare(0, 4, "vel2") == 0;
+        if (part == "ampeg")
+          return byVelocity ? envelopeField(r.egVelocity, name.substr(4), -100.0f) : numberField{};
+        if (part != "fileg" && part != "pitcheg") return {};
+        sfzEnvelope& e = part == "fileg" ? r.filterEg : r.pitchEg;
+        if (name == "depth") return {&e.depth, -12000.0f, 12000.0f};
+        if (name == "vel2depth") return {&e.depthVelocity, -12000.0f, 12000.0f};
+        return byVelocity ? envelopeField(e.velocity, name.substr(4), -100.0f)
+                          : envelopeField(e, name, 0.0f);
+      }
+
       // Split the controller off an opcode: "xfin_locc7" is "xfin_locc" and 7.
       // False for an opcode that ends in no controller number.
       bool splitController(const std::string& op, std::string& base, int& number) {
@@ -304,6 +374,8 @@ namespace YSE {
             {"tune_cc", "tune_oncc"},
             {"pitch_oncc", "tune_oncc"},
             {"pitch_cc", "tune_oncc"},
+            {"cutoff_oncc", "cutoff_oncc"},
+            {"cutoff_cc", "cutoff_oncc"},
         };
         for (const auto& k : known) {
           if (base == k[0]) return k[1];
@@ -329,12 +401,13 @@ namespace YSE {
             "trigger",      "rt_decay",        "sw_lokey",      "sw_hikey",
             "sw_last",      "sw_down",         "sw_up",         "sw_previous",
             "sw_default",   "sw_label",        "xf_cccurve",    "bend_up",
-            "bend_down",
+            "bend_down",    "fil_type",        "fil_keycenter",
         };
         for (const char* k : known) {
           if (op == k) return true;
         }
-        return false;
+        sfzRegion r;
+        return shapeField(r, op).value != nullptr;
       }
 
       // ---- opcode dictionaries + merge ------------------------------------
@@ -471,6 +544,14 @@ namespace YSE {
           auto warnBad = [&]() {
             logSFZ(E_WARNING, source, "malformed value for '" + op + "': '" + value + "'");
           };
+          const numberField number = shapeField(r, op);
+          if (number.value != nullptr) {
+            if (parseFloatValue(value, f) && std::isfinite(f))
+              *number.value = std::max(number.lo, std::min(number.hi, f)) * number.scale;
+            else
+              warnBad();
+            return;
+          }
           auto setSwitchKey = [&](int& key) {
             if (parseSwitchKey(value, i))
               key = i;
@@ -704,6 +785,14 @@ namespace YSE {
               r.bendDown = f;
             else
               warnBad();
+          } else if (op == "fil_type") {
+            if (!parseFilterType(value, r.filterType))
+              logSFZ(E_WARNING, source, "unsupported fil_type '" + value + "', no filter");
+          } else if (op == "fil_keycenter") {
+            if (parseKeyValue(value, i))
+              r.filterKeycenter = i;
+            else
+              warnBad();
           } else if (op == "sw_last") {
             setSwitchKey(r.swLast);
           } else if (op == "sw_down") {
@@ -747,6 +836,9 @@ namespace YSE {
           } else if (base == "tune_oncc") {
             ok = parseDepth(value, 12000.0f, f);
             if (ok) entryFor(r.tuneCC, controller).depth = f;
+          } else if (base == "cutoff_oncc") {
+            ok = parseDepth(value, 12000.0f, f);
+            if (ok) entryFor(r.cutoffCC, controller).depth = f;
           } else if (parseIntValue(value, i)) {
             ok = true;
             if (base == "locc")
@@ -802,6 +894,7 @@ namespace YSE {
             collect(r.amplitudeCC);
             collect(r.panCC);
             collect(r.tuneCC);
+            collect(r.cutoffCC);
           }
           for (const auto& kv : controllerStarts)
             found[kv.first].number = kv.first;

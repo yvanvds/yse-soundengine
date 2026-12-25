@@ -97,6 +97,18 @@ namespace YSE {
       SFZ_CURVE_POWER, ///< Equal-power crossfade curve (SFZ default).
     };
 
+    /// The filter of a region (the SFZ ``fil_type`` opcode).
+    enum sfzFilterType {
+      SFZ_FILTER_OFF, ///< None: a type that is not supported.
+      SFZ_FILTER_LPF_1P, ///< Low pass, 6 dB per octave, no resonance.
+      SFZ_FILTER_LPF_2P, ///< Low pass, 12 dB per octave.
+      SFZ_FILTER_HPF_1P, ///< High pass, 6 dB per octave, no resonance.
+      SFZ_FILTER_HPF_2P, ///< High pass, 12 dB per octave.
+      SFZ_FILTER_BPF_1P, ///< Band pass, 6 dB per octave either side, no resonance.
+      SFZ_FILTER_BPF_2P, ///< Band pass, narrower with more resonance.
+      SFZ_FILTER_BRF_2P, ///< Band reject; ``brf_1p`` is the same.
+    };
+
     /// One de-duplicated sample referenced by the instrument. Regions that
     /// resolve to the same path share one entry (the memory budget counts
     /// unique files). #173 owns path resolution + de-dup; the actual PCM
@@ -126,6 +138,44 @@ namespace YSE {
     struct sfzControllerDepth {
       int controller = 0; ///< 0..127.
       float depth = 0.0f;
+    };
+
+    /// What the note's velocity adds to an envelope: this much at the top
+    /// (``ampeg_vel2attack`` and family).
+    struct sfzEnvelopeVelocity {
+      float delay = 0.0f, attack = 0.0f, hold = 0.0f, decay = 0.0f; ///< Seconds.
+      float sustain = 0.0f; ///< -1..1, added to the level.
+      float release = 0.0f; ///< Seconds.
+    };
+
+    /// An envelope that moves the filter or the pitch (``fileg_*``,
+    /// ``pitcheg_*``).
+    struct sfzEnvelope {
+      float delay = 0.0f, attack = 0.0f, hold = 0.0f, decay = 0.0f; ///< Seconds.
+      float sustain = 1.0f; ///< 0..1.
+      float release = 0.0f; ///< Seconds.
+      float depth = 0.0f; ///< Cents at the top of the envelope.
+      float depthVelocity = 0.0f; ///< Cents that the velocity adds to the depth.
+      sfzEnvelopeVelocity velocity;
+
+      /// The depth for a velocity in [0, 1].
+      float depthAt(float v) const {
+        return depth + v * depthVelocity;
+      }
+    };
+
+    /// A sine that moves the level, the filter or the pitch (``amplfo_*``,
+    /// ``fillfo_*``, ``pitchlfo_*``).
+    struct sfzLfo {
+      float delay = 0.0f; ///< Seconds before it starts.
+      float fade = 0.0f; ///< Seconds from there to its full depth.
+      float freq = 0.0f; ///< Hz.
+      float depth = 0.0f; ///< Either way; dB for the level, else cents.
+
+      /// Whether it moves anything.
+      bool active() const {
+        return depth != 0.0f && freq > 0.0f;
+      }
     };
 
     /// Fully flattened, immutable region. All hierarchy (global/master/group)
@@ -194,6 +244,31 @@ namespace YSE {
       // --- amp EG (seconds; sustain 0..1) ---
       float egDelay = 0.0f, egAttack = 0.0f, egHold = 0.0f, egDecay = 0.0f;
       float egSustain = 1.0f, egRelease = 0.0f;
+      sfzEnvelopeVelocity egVelocity; ///< ampeg_vel2*
+
+      // --- filter ---
+      float cutoff = -1.0f; ///< Hz; negative = the region has no filter.
+      float resonance = 0.0f; ///< dB at the cutoff.
+      int filterType = SFZ_FILTER_LPF_2P;
+      float filterKeytrack = 0.0f; ///< Cents per key.
+      int filterKeycenter = 60; ///< The key that plays at `cutoff`.
+      float filterVeltrack = 0.0f; ///< Cents at the top velocity.
+      std::vector<sfzControllerDepth> cutoffCC; ///< Cents, added to the cutoff.
+
+      // --- modulation (depth 0 = unused) ---
+      sfzEnvelope filterEg, pitchEg;
+      sfzLfo ampLfo, filterLfo, pitchLfo;
+
+      /// Whether the region plays through a filter.
+      bool filtered() const {
+        return cutoff >= 0.0f && filterType != SFZ_FILTER_OFF;
+      }
+      /// Whether anything but the amplitude envelope and the controllers
+      /// shapes it: a filter, an LFO or a pitch envelope.
+      bool shaped() const {
+        return filtered() || ampLfo.active() || pitchLfo.active() || pitchEg.depth != 0.0f ||
+               pitchEg.depthVelocity != 0.0f;
+      }
     };
 
     /// The keyboard as the sw_* opcodes see it. Mutable, so it is not part of

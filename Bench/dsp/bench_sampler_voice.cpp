@@ -1,6 +1,8 @@
 // Microbenchmarks for the SFZ sampler voice (issue #174):
 //   - a single-layer sampler render block (looping, pitch-shifted), and
-//   - a 4-layer render block (worst-case per-voice cost),
+//   - a 4-layer render block (worst-case per-voice cost), and
+//   - one layer through a filter, at a fixed cutoff and with every envelope and
+//     LFO moving it (issue #1473),
 // each next to the reference sineVoice so the sampler's per-voice cost is
 // tracked relative to the cheapest voice (acceptance: "sampler voice vs sine
 // voice cost"). A regression in the cubic read / loop / envelope inner loop is
@@ -52,9 +54,10 @@ namespace {
     return inst;
   }
 
-  void runSampler(benchmark::State& state, int layers) {
+  void runInstrument(benchmark::State& state,
+                     const std::shared_ptr<YSE::SYNTH::samplerInstrument>& inst) {
     YSE::SYNTH::samplerVoice v;
-    v.setInstrument(makeInst(layers));
+    v.setInstrument(inst);
     v.frequency(64.0f); // pitch-shifted a few semitones off the keycenter
     v.velocity(0.9f);
 
@@ -70,6 +73,10 @@ namespace {
     state.SetItemsProcessed(state.iterations() * YSE::STANDARD_BUFFERSIZE);
   }
 
+  void runSampler(benchmark::State& state, int layers) {
+    runInstrument(state, makeInst(layers));
+  }
+
   void BM_SamplerVoice_1Layer(benchmark::State& s) {
     runSampler(s, 1);
   }
@@ -79,6 +86,27 @@ namespace {
     runSampler(s, 4);
   }
   BENCHMARK(BM_SamplerVoice_4Layer);
+
+  void BM_SamplerVoice_Filter(benchmark::State& s) {
+    auto inst = makeInst(1);
+    inst->model.regions[0].cutoff = 1000.0f;
+    runInstrument(s, inst);
+  }
+  BENCHMARK(BM_SamplerVoice_Filter);
+
+  void BM_SamplerVoice_FilterModulated(benchmark::State& s) {
+    auto inst = makeInst(1);
+    YSE::DSP::sfzRegion& r = inst->model.regions[0];
+    r.cutoff = 1000.0f;
+    r.filterEg.depth = 1200.0f;
+    r.pitchEg.depth = 10.0f;
+    r.ampLfo.depth = 3.0f;
+    r.filterLfo.depth = 600.0f;
+    r.pitchLfo.depth = 20.0f;
+    r.ampLfo.freq = r.filterLfo.freq = r.pitchLfo.freq = 5.0f;
+    runInstrument(s, inst);
+  }
+  BENCHMARK(BM_SamplerVoice_FilterModulated);
 
   // Reference baseline: the cheapest voice, same block, same warm-up.
   void BM_SineVoice_Reference(benchmark::State& state) {

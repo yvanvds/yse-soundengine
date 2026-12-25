@@ -573,7 +573,7 @@ TEST_SUITE("dsp") {
                  "<global> set_cc5=64\n"
                  "<region> sample=*silence amplitude_cc007=50 pan_cc2=-30 pitch_oncc2=1200 "
                  "tune_oncc4=99999 locc1=x hicc1=nan on_locc9=x volume_oncc3=inf locc131=5 "
-                 "cutoff_cc6=100 amplitude_oncc8=-20 bend_up=700 bend_down=-1200 xf_cccurve=gain\n"
+                 "resonance_cc6=1 amplitude_oncc8=-20 bend_up=700 bend_down=-1200 xf_cccurve=gain\n"
                  "<region> sample=*silence bend_up=x xf_cccurve=x\n",
                  "");
     REQUIRE(inst.regions.size() == 2);
@@ -705,6 +705,116 @@ TEST_SUITE("dsp") {
     CHECK(layers(inst, 65, 64) == std::vector<int>{0, 4});
   }
 
+  // ─── filter, envelopes, LFOs (issue #1473) ────────────────────────────────
+
+  TEST_CASE("sfz: filter, envelope and LFO opcodes land in the region") {
+    sfzInstrument inst = parseSFZ(
+        "<global> sample=*silence cutoff=2000 fil_type=HPF_1p\n"
+        "<region> resonance=6 fil_keytrack=100 fil_keycenter=c5 fil_veltrack=-2400 cutoff_cc2=600\n"
+        "fileg_delay=1 fileg_attack=2 fileg_hold=3 fileg_decay=4 fileg_sustain=50 fileg_release=6\n"
+        "fileg_depth=-1200 fileg_vel2depth=2400 fileg_vel2attack=-0.5 fileg_vel2sustain=25\n"
+        "pitcheg_attack=0.5 pitcheg_depth=70 pitcheg_vel2depth=7 pitcheg_vel2delay=0.1\n"
+        "ampeg_vel2delay=0.1 ampeg_vel2attack=0.2 ampeg_vel2hold=0.3 ampeg_vel2decay=0.4\n"
+        "ampeg_vel2sustain=-50 ampeg_vel2release=0.6\n"
+        "amplfo_delay=1 amplfo_fade=2 amplfo_freq=3 amplfo_depth=4\n"
+        "fillfo_freq=5 fillfo_depth=-600 pitchlfo_freq=6 pitchlfo_depth=20\n"
+        "<region>\n",
+        "");
+    REQUIRE(inst.regions.size() == 2);
+    const sfzRegion& r = inst.regions[0];
+    CHECK(r.cutoff == 2000.0f);
+    CHECK(r.filterType == SFZ_FILTER_HPF_1P);
+    CHECK(r.resonance == 6.0f);
+    CHECK(r.filterKeytrack == 100.0f);
+    CHECK(r.filterKeycenter == 72);
+    CHECK(r.filterVeltrack == -2400.0f);
+    REQUIRE(r.cutoffCC.size() == 1);
+    CHECK(r.cutoffCC[0].depth == 600.0f);
+    REQUIRE(inst.controllers.size() == 1); // a host can show it
+    CHECK(inst.controllers[0].number == 2);
+
+    CHECK(r.filterEg.delay == 1.0f);
+    CHECK(r.filterEg.attack == 2.0f);
+    CHECK(r.filterEg.hold == 3.0f);
+    CHECK(r.filterEg.decay == 4.0f);
+    CHECK(r.filterEg.sustain == doctest::Approx(0.5f));
+    CHECK(r.filterEg.release == 6.0f);
+    CHECK(r.filterEg.depthAt(0.0f) == -1200.0f);
+    CHECK(r.filterEg.depthAt(1.0f) == 1200.0f);
+    CHECK(r.filterEg.velocity.attack == -0.5f);
+    CHECK(r.filterEg.velocity.sustain == doctest::Approx(0.25f));
+    CHECK(r.pitchEg.attack == 0.5f);
+    CHECK(r.pitchEg.sustain == 1.0f);
+    CHECK(r.pitchEg.depthAt(1.0f) == 77.0f);
+    CHECK(r.pitchEg.velocity.delay == 0.1f);
+    CHECK(r.egVelocity.delay == 0.1f);
+    CHECK(r.egVelocity.attack == 0.2f);
+    CHECK(r.egVelocity.hold == 0.3f);
+    CHECK(r.egVelocity.decay == 0.4f);
+    CHECK(r.egVelocity.sustain == doctest::Approx(-0.5f));
+    CHECK(r.egVelocity.release == 0.6f);
+
+    CHECK(r.ampLfo.delay == 1.0f);
+    CHECK(r.ampLfo.fade == 2.0f);
+    CHECK(r.ampLfo.freq == 3.0f);
+    CHECK(r.ampLfo.depth == 4.0f);
+    CHECK(r.filterLfo.freq == 5.0f);
+    CHECK(r.filterLfo.depth == -600.0f);
+    CHECK(r.pitchLfo.freq == 6.0f);
+    CHECK(r.pitchLfo.depth == 20.0f);
+
+    CHECK(inst.regions[1].cutoff == 2000.0f); // inherited, as any opcode
+    CHECK(inst.regions[1].filterEg.depth == 0.0f);
+  }
+
+  TEST_CASE("sfz: a region is filtered only with a cutoff and a type that exists") {
+    sfzInstrument inst = parseSFZ("<global> sample=*silence\n"
+                                  "<region> fil_type=lpf_2p resonance=10 fileg_depth=1200\n"
+                                  "<region> cutoff=0\n"
+                                  "<region> cutoff=x\n"
+                                  "<region> cutoff=500 fil_type=lpf_24p\n"
+                                  "<region> cutoff=500 fil_type=brf_1p\n"
+                                  "<region> pitchlfo_depth=100\n"
+                                  "<region> pitcheg_vel2depth=100\n"
+                                  "<region> amplfo_depth=1 amplfo_freq=1\n",
+                                  "");
+    REQUIRE(inst.regions.size() == 8);
+    const std::vector<bool> filtered{false, true, false, false, true, false, false, false};
+    // An LFO without a frequency stands still.
+    const std::vector<bool> shaped{false, true, false, false, true, false, true, true};
+    for (size_t i = 0; i < inst.regions.size(); ++i) {
+      CAPTURE(i);
+      CHECK(inst.regions[i].filtered() == filtered[i]);
+      CHECK(inst.regions[i].shaped() == shaped[i]);
+    }
+    CHECK(inst.regions[4].filterType == SFZ_FILTER_BRF_2P); // the two are one
+  }
+
+  TEST_CASE("sfz: filter and modulation values are held to their range") {
+    sfzInstrument inst =
+        parseSFZ("<region> sample=*silence cutoff=99999 resonance=400 fil_veltrack=-99999 "
+                 "fil_keytrack=9999 fileg_attack=-2 fileg_sustain=300 fileg_release=nan "
+                 "pitcheg_depth=inf pitchlfo_freq=1e9 pitchlfo_depth=50000 amplfo_depth=x "
+                 "ampeg_vel2sustain=-900 fil_keycenter=h2 cutoff_oncc1=99999\n",
+                 "");
+    REQUIRE(inst.regions.size() == 1);
+    const sfzRegion& r = inst.regions[0];
+    CHECK(r.cutoff == 20000.0f);
+    CHECK(r.resonance == 60.0f);
+    CHECK(r.filterVeltrack == -12000.0f);
+    CHECK(r.filterKeytrack == 1200.0f);
+    CHECK(r.filterEg.attack == 0.0f);
+    CHECK(r.filterEg.sustain == doctest::Approx(1.0f));
+    CHECK(r.filterEg.release == 0.0f);
+    CHECK(r.pitchEg.depth == 0.0f);
+    CHECK(r.pitchLfo.freq == 100.0f);
+    CHECK(r.pitchLfo.depth == 12000.0f);
+    CHECK(r.ampLfo.depth == 0.0f);
+    CHECK(r.egVelocity.sustain == doctest::Approx(-1.0f));
+    CHECK(r.filterKeycenter == 60);
+    CHECK(r.cutoffCC[0].depth == 12000.0f);
+  }
+
   // ─── lenient error policy ─────────────────────────────────────────────────
 
   TEST_CASE("sfz: lenient parse keeps valid regions, drops/skips the rest") {
@@ -716,6 +826,7 @@ TEST_SUITE("dsp") {
     // OUT opcodes ignored, malformed known value falls back to the default.
     CHECK(inst.regions[0].pitchKeycenter == 48);
     CHECK(inst.regions[0].lovel == 1); // "notanumber" rejected -> default kept
+    CHECK(inst.regions[0].cutoff == 800.0f);
   }
 
   // ─── buffer de-dup + note names + real file ───────────────────────────────

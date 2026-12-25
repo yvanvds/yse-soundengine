@@ -103,6 +103,7 @@ with ``controller(channel, number, value)``, the value from 0 to 1:
 - ``volume_onccN``, ``amplitude_onccN``, ``pan_onccN`` and ``tune_onccN`` tie a
   level, the pan or the pitch to a controller. The pan needs a voice with two
   outputs, ``samplerVoice(2)``.
+- ``cutoff_onccN`` opens or closes the filter of a region.
 - ``loccN`` / ``hiccN`` choose the regions of the next notes, for example other
   samples while the pedal is down.
 - ``on_loccN`` / ``on_hiccN`` start a region from the controller itself, such as
@@ -120,6 +121,36 @@ Changes are smoothed over about 10 ms. The file can set start values
 In C, ``yse_sfz_get_controller_count`` and its companions read the same list.
 ``bend_up`` and ``bend_down`` set how far the pitch wheel bends a region, two
 semitones either way without them.
+
+Filter, envelopes and LFOs
+--------------------------
+
+A soft note made from a loud sample is too bright. A region can have a filter
+that corrects this, and envelopes and slow oscillations that shape the sound
+further:
+
+.. code-block:: text
+
+   <region> sample=string_ff.wav
+   cutoff=1500 fil_type=lpf_2p resonance=3   // a lowpass at 1500 Hz
+   fil_keytrack=100 fil_veltrack=2400        // brighter for high and loud notes
+   fileg_attack=0.2 fileg_depth=1200         // opens an octave in 0.2 s
+   ampeg_attack=0.1 ampeg_vel2attack=-0.08   // loud notes start faster
+   pitchlfo_freq=5 pitchlfo_depth=15         // a vibrato
+   pitchlfo_delay=0.4 pitchlfo_fade=0.6      // that comes in on held notes
+
+- ``cutoff`` turns the filter on; without it the other filter opcodes do
+  nothing. ``fil_type`` is ``lpf``, ``hpf``, ``bpf`` or ``brf`` (low, high and
+  band pass, band reject) with ``_1p`` or ``_2p``, one or two poles.
+- ``fileg_*`` moves the cutoff and ``pitcheg_*`` the pitch, with the stages of
+  ``ampeg_*`` and a ``depth`` in cents: 1200 is an octave.
+- ``amplfo_*``, ``fillfo_*`` and ``pitchlfo_*`` swing the level (in dB), the
+  cutoff and the pitch (in cents) with a ``freq``, a ``depth``, a ``delay`` and a
+  ``fade``.
+- ``ampeg_vel2attack`` and its family add to a stage by the velocity of the note.
+
+Every region has its own. In the legato mode a slurred note starts past the
+attack of all its envelopes. Regions without these opcodes cost nothing extra.
 
 The sustain pedal
 -----------------
