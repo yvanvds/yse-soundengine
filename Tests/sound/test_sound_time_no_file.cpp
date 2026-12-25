@@ -51,8 +51,10 @@ namespace {
   // Keeps what its channel plays in one block.
   struct LastBlock : YSE::DSP::dspObject {
     std::vector<Flt> data = std::vector<Flt>(YSE::STANDARD_BUFFERSIZE, 0.f);
+    bool ran = false;
     void create() override {}
     void process(MULTICHANNELBUFFER& buffer) override {
+      ran = true;
       std::copy_n(buffer[0].getPtr(), data.size(), data.begin());
     }
     // A channel without sounds does not run its insert.
@@ -128,17 +130,21 @@ namespace {
       }
       subject = std::make_unique<Player>(kind, "timenofile.subject");
       twin = std::make_unique<Player>(kind, "timenofile.twin");
+      subject->channel.setDSP(&subject->out);
+      twin->channel.setDSP(&twin->out);
+      // A sound can be ready before its channel, and is not rendered until the
+      // channel is ready too. So wait until both channels have run their insert,
+      // or one sound can start a block after the other (issue #1542).
       REQUIRE(TestHelpers::pacedPump(
           5000,
           [&] {
-            return nearby[0].isPlaying() && nearby[1].isPlaying() && nearby[2].isPlaying() &&
-                   subject->sound.isReady() && twin->sound.isReady() &&
+            return subject->out.ran && twin->out.ran && nearby[0].isPlaying() &&
+                   nearby[1].isPlaying() && nearby[2].isPlaying() && subject->sound.isReady() &&
+                   twin->sound.isReady() &&
                    (kind != SYNTH ||
                     (subject->synth.getNumVoices() == 2 && twin->synth.getNumVoices() == 2));
           },
           [&] { block(); }, 1));
-      subject->channel.setDSP(&subject->out);
-      twin->channel.setDSP(&twin->out);
       play();
       run(20);
       REQUIRE(subject->sound.isPlaying());
