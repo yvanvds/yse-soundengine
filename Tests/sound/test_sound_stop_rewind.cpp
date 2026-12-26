@@ -19,6 +19,8 @@
 //
 // A restart() or a time() that is heard fades out before it moves, where it cut
 // off the sound (issue #1549).
+//
+// A time() at the end of the source does not read past it (issue #1552).
 
 #include <doctest/doctest.h>
 
@@ -27,6 +29,7 @@
 #include <chrono>
 #include <cmath>
 #include <filesystem>
+#include <limits>
 #include <memory>
 #include <sndfile.hh>
 #include <string>
@@ -80,7 +83,8 @@ namespace {
 
   struct Scene {
     // What plays outlives the sounds and the channel below.
-    YSE::DSP::buffer buffer{kFrames};
+    // One sample more than the sound may read (#1552).
+    YSE::DSP::buffer buffer{kFrames, 1};
     MULTICHANNELBUFFER twoChannels;
     SteadySource nearSource[3];
     LastBlock out;
@@ -93,11 +97,14 @@ namespace {
     Flt last = 0.f; // the last sample that was heard
     Flt peak = 0.f; // since it was set to 0
     Flt largestStep = 0.f; // between two samples, since it was set to 0
+    bool finite = true; // all that was heard
 
     explicit Scene(Kind kind) {
       std::vector<Flt> wave(kFrames);
       for (UInt i = 0; i < kFrames; ++i)
         wave[i] = sampleAt(static_cast<Flt>(i));
+      // Heard as a NaN, also when it is multiplied by a volume of 0.
+      buffer.getPtr()[kFrames] = std::numeric_limits<Flt>::infinity();
       YSE::System().maxSounds(1000);
       channel.create("stoprewind", YSE::ChannelMaster());
       if (kind == BUFFER) {
@@ -154,6 +161,7 @@ namespace {
       for (Flt sample : out.data) {
         largestStep = std::max(largestStep, std::fabs(sample - last));
         peak = std::max(peak, std::fabs(sample));
+        finite = finite && std::isfinite(sample);
         last = sample;
       }
     }
@@ -815,6 +823,73 @@ TEST_SUITE("sound") {
       CHECK(s.sound.isPlaying());
       CHECK(s.at(restarted ? 0.f : kMoved));
     }
+  }
+
+  // One sample past the end was read, at a volume of 0. A buffer has an infinity
+  // there, which is heard all the same. For a file it takes AddressSanitizer.
+  TEST_CASE("sound: time() at the end of the source reads nothing past it (#1552)") {
+    if (!TestHelpers::engineInit()) return;
+    Kind kind = BUFFER;
+    SUBCASE("a buffer") {
+      kind = BUFFER;
+    }
+    SUBCASE("a buffer with two channels") {
+      kind = TWO_CHANNELS;
+    }
+    SUBCASE("a file") {
+      kind = WHOLE_FILE;
+    }
+    SUBCASE("a stream") {
+      kind = STREAM;
+    }
+    CAPTURE(static_cast<int>(kind));
+    Scene s(kind);
+    REQUIRE(s.sound.length() == kFrames);
+    const auto end = static_cast<Flt>(kFrames);
+    for (bool paused : {false, true}) {
+      CAPTURE(paused);
+      auto toEnd = [&] {
+        if (paused) {
+          s.sound.pause();
+          REQUIRE(s.pump([&] { return s.sound.isPaused(); }));
+        }
+        s.sound.time(end);
+        if (paused) s.sound.play();
+        s.run(2);
+      };
+
+      // Looping: goes on at the start, from the first frame.
+      s.sound.looping(true);
+      toEnd();
+      REQUIRE(s.pump([&] { return s.at(0.f); }));
+      s.run(4);
+      CHECK(s.sound.isPlaying());
+      CHECK(s.at(0.f));
+
+      // Backward: from the last frame. A stream does not play backward.
+      if (kind != STREAM) {
+        s.playFrom(kFar);
+        s.sound.speed(-1.f);
+        toEnd();
+        s.run(6);
+        CHECK(s.sound.isPlaying());
+        CHECK(s.at(end - 2000.f));
+        s.sound.speed(1.f);
+      }
+
+      // Not looping: stops.
+      s.playFrom(kFar);
+      s.sound.looping(false);
+      toEnd();
+      REQUIRE(s.pump([&] { return s.sound.isStopped(); }));
+      s.run(1);
+      CHECK(s.last == 0.f);
+      CHECK(s.sound.time() == 0.f);
+      s.sound.looping(true);
+      s.playAgain();
+      s.playFrom(kFar);
+    }
+    CHECK(s.finite);
   }
 
   // ThreadSanitizer: the control thread stops, moves and plays a sound while

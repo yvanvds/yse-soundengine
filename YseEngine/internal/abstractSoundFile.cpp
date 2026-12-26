@@ -346,6 +346,15 @@ Bool YSE::INTERNAL::abstractSoundFile::readNonInterleaved(abstractSoundFile* fil
 
     UInt l = length;
 
+    // A seek can put the position on the end of the source, one frame past the
+    // last (issue #1552). Resolve that before the first read. Backward the last
+    // frame is the first to play: nextafter and not len - 1, which a Flt rounds
+    // back up to len in a very long source.
+    if (pos >= len) {
+      if (speed >= 0) goto calibrate;
+      pos = std::nextafter(static_cast<Flt>(len), 0.f);
+    }
+
   startAgain:
     // evaluate intent and see what course to take
     while (l > 0) {
@@ -763,6 +772,12 @@ Bool YSE::INTERNAL::abstractSoundFile::readInterleaved(
     } else {
       in = file->_iBuffer;
       len = file->_length;
+    }
+
+    // As in readNonInterleaved() (issue #1552). A stream did this above.
+    if (!file->_streaming && pos >= len) {
+      if (speed >= 0) goto calibrate;
+      pos = std::nextafter(static_cast<Flt>(len), 0.f);
     }
 
   startAgain:
