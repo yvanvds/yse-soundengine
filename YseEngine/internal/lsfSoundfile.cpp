@@ -143,7 +143,17 @@ void YSE::INTERNAL::soundFile::loadNonStreaming() {
             << " * channels " << _channels << " for " << read << " bytes.";
     YSE::Log().sendMessage(message.str().c_str());
 
-    if (read != _length) {
+    const Bool estimated = INTERNAL::lengthIsEstimate(handle->format());
+    if (estimated && read >= 0 && read < _length) {
+      // No fault: an MP3 that does not state its length can end before the
+      // estimated one. What was read is the length, so a loop has no gap (issue
+      // #1563).
+      _length = (Int)read;
+    }
+
+    if (refuseEmpty()) {
+      // Refused: nothing could be decoded.
+    } else if (read != _length) {
       // The file opened, but holds less audio than its header says (issue #1560).
       LogImpl().emit(E_FILEREADER,
                      "Unable to read " + fileName + " to its end: " + handle->strError());
