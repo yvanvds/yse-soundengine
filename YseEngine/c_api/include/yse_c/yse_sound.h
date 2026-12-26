@@ -125,6 +125,7 @@ YSE_C_API void yse_sound_set_pos(YseSound* s, const yse_pos_t* p);
 YSE_C_API yse_pos_t yse_sound_get_pos(YseSound* s);
 YSE_C_API void yse_sound_set_volume(YseSound* s, float v, unsigned int fade_ms);
 YSE_C_API float yse_sound_get_volume(YseSound* s);
+/** Playback speed; negative plays backward. An infinity or a NaN is ignored. */
 YSE_C_API void yse_sound_set_speed(YseSound* s, float v);
 YSE_C_API float yse_sound_get_speed(YseSound* s);
 YSE_C_API void yse_sound_set_size(YseSound* s, float v);

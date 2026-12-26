@@ -240,6 +240,7 @@ namespace YSE {
      *  Doppler shift from listener/sound velocity is layered on top unless
      *  ``doppler(false)`` is set. Negative values play the sound backwards
      *  (not supported for streaming sounds, since that would thrash the disk).
+     *  An infinity or a NaN is ignored.
      *
      *  @note The internal value never reaches exactly zero — perfectly silent
      *        playback at static DC can damage speakers.

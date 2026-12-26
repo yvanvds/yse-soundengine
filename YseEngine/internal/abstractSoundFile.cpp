@@ -10,8 +10,36 @@
 
 #include "../internalHeaders.h"
 #include <string.h>
+#include <algorithm>
 #include <cassert>
 #include <cmath>
+#include <limits>
+
+namespace {
+
+  // The speed in frames of the source per sample. The product can overflow: an
+  // infinity would make a position that never comes back (issue #1561).
+  Flt frameStep(Flt speed, Flt adjustment) {
+    constexpr Flt largest = std::numeric_limits<Flt>::max();
+    return std::clamp(speed * adjustment, -largest, largest);
+  }
+
+  // Brings a position outside [0, len) back into a looping source. Beyond one
+  // length it takes the remainder: a step per length would take long at a very
+  // large speed, and forever once a Flt cannot tell pos - len from pos (issue
+  // #1561). A backward position can round up to len.
+  void wrapBackward(Flt& pos, Flt len) {
+    pos += len;
+    if (pos >= 0.f) return;
+    pos = std::fmod(pos, len);
+    if (pos < 0.f) pos += len;
+  }
+  void wrapForward(Flt& pos, Flt len) {
+    pos -= len;
+    if (pos >= len) pos = std::fmod(pos, len);
+  }
+
+} // namespace
 
 std::atomic<long> YSE::INTERNAL::abstractSoundFile::s_liveInstances{0};
 
@@ -304,7 +332,7 @@ Bool YSE::INTERNAL::abstractSoundFile::readNonInterleaved(abstractSoundFile* fil
   if (file->state != READY) return false;
 
   // adjust speed for sample rate
-  speed *= file->_sampleRateAdjustment;
+  speed = frameStep(speed, file->_sampleRateAdjustment);
 
   // Non-interleaved sources (audio-buffer / multichannel) are never streaming;
   // streaming always uses the interleaved path, so no disk refill happens here
@@ -538,12 +566,10 @@ Bool YSE::INTERNAL::abstractSoundFile::readNonInterleaved(abstractSoundFile* fil
       // if we get here, pos is past the end or before the beginning
       // recalibrate position now. We can't simply set it to the end
       // or the beginning because this won't work with speed <> 1
-      while (pos < 0)
-        pos += len; // looping backwards
+      if (pos < 0) wrapBackward(pos, static_cast<Flt>(len)); // looping backwards
       if (pos >= len) {
-        if (loop)
-          while (pos >= len)
-            pos -= len;
+        if (loop && len > 0)
+          wrapForward(pos, static_cast<Flt>(len));
         else {
           // if no loop, fill the rest of the buffer with zero's
           pos = 0;
@@ -670,6 +696,22 @@ Long YSE::INTERNAL::abstractSoundFile::streamFold(Long frame) const {
   return first + into;
 }
 
+void YSE::INTERNAL::abstractSoundFile::streamSkipTurns(Flt& pos, Flt streamEnd,
+                                                       Bool backward) const {
+  Long first = 0;
+  Long last = 0;
+  regionBounds(first, last);
+  const auto span = static_cast<Flt>(last - first);
+  if (span <= 0.f) return;
+  if (backward) {
+    if (pos >= -span) return;
+    pos = std::fmod(pos, span);
+    if (pos >= 0.f) pos -= span; // still before the front buffer
+  } else if (pos - streamEnd >= span) {
+    pos = streamEnd + std::fmod(pos - streamEnd, span);
+  }
+}
+
 Dbl YSE::INTERNAL::abstractSoundFile::streamFrame(Flt pos) const {
   Long first = 0;
   Long last = 0;
@@ -702,7 +744,7 @@ Bool YSE::INTERNAL::abstractSoundFile::readInterleaved(
   if (file->state != READY) return false;
 
   // adjust speed for sample rate
-  speed *= file->_sampleRateAdjustment;
+  speed = frameStep(speed, file->_sampleRateAdjustment);
 
   // A stream plays backward only when its owner made it reversible (issue
   // #1288); a streaming YSE::sound holds at a negative speed, as it always has.
@@ -727,6 +769,7 @@ Bool YSE::INTERNAL::abstractSoundFile::readInterleaved(
     // Resolve any buffer boundary reached on a previous block *before* indexing
     // into the front buffer in the state machine below. Never blocks on disk.
     // Forward the boundary is the front buffer's end, backward its start.
+    if (loop) file->streamSkipTurns(pos, streamEnd, backward);
     while (backward ? pos < 0 : pos >= streamEnd) {
       swapResult r = streamSwap(file, pos, streamEnd, loop);
       if (r == SWAP_DONE) continue;
@@ -887,6 +930,7 @@ Bool YSE::INTERNAL::abstractSoundFile::readInterleaved(
       // buffer's start (issue #1288).
       Bool silence = false;
       const Bool backward = file->_streamBackward.load(std::memory_order_relaxed);
+      if (loop) file->streamSkipTurns(pos, streamEnd, backward);
       while (backward ? pos < 0 : pos >= streamEnd) {
         swapResult r = streamSwap(file, pos, streamEnd, loop);
         if (r == SWAP_DONE) {
@@ -915,12 +959,10 @@ Bool YSE::INTERNAL::abstractSoundFile::readInterleaved(
       // if we get here, pos is past the end or before the beginning
       // recalibrate position now. We can't simply set it to the end
       // or the beginning because this won't work with speed <> 1
-      while (pos < 0)
-        pos += len; // looping backwards
+      if (pos < 0) wrapBackward(pos, static_cast<Flt>(len)); // looping backwards
       if (pos >= len) {
-        if (loop)
-          while (pos >= len)
-            pos -= len;
+        if (loop && len > 0)
+          wrapForward(pos, static_cast<Flt>(len));
         else {
           // if no loop, fill the rest of the buffer with zero's
           pos = 0;

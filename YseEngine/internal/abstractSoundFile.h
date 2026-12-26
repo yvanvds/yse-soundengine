@@ -172,6 +172,10 @@ namespace YSE {
       // forward and below its start backward) as a frame of the file, inside
       // the region; a frame already inside, its ends included, is kept.
       Long streamFold(Long frame) const;
+      // Audio thread, for a looping stream: drops whole turns of the region from
+      // a `pos` past the front buffer. The frame it stands for stays the same,
+      // and the swaps to get there are never more than one turn (issue #1561).
+      void streamSkipTurns(Flt& pos, Flt streamEnd, Bool backward) const;
       // The resolved region: `last` the end of the file when region() left it
       // open.
       void regionBounds(Long& first, Long& last) const;

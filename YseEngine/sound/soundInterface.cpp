@@ -373,6 +373,8 @@ Flt YSE::sound::volume() {
 
 void YSE::sound::speed(Flt value) {
   if (pimpl == nullptr) return;
+  // The playhead never comes back from an infinity or a NaN (#1561).
+  if (!std::isfinite(value)) return;
   if (_speed != value) {
     _speed = value;
     SOUND::messageObject m;
