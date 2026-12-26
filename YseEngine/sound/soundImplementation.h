@@ -367,9 +367,15 @@ namespace YSE {
       // Hand a new volume or fadeAndStop() to the fader. False when the fade of a
       // fadeAndStop() has ended: the sound is stopped and rewound now.
       Bool dspFunc_volume();
+      // Whether the sound would be cut off if this block did not render it.
+      Bool dspFunc_audible();
+      // Fade out the block that was just rendered, and stop and rewind (issue
+      // #1541). For a fadeAndStop() without a time.
+      void dspFunc_end();
       // Back to the start of the source, for a stop that no rendered block
       // completes (issue #1534): file->read() does it for one that does. Only
-      // for a sound that is silent. Drops a position set before the stop.
+      // for a sound that is silent after this block. Drops a position set before
+      // the stop.
       void dspFunc_rewind();
       // Move the playhead to a new position from the interface.
       void dspFunc_position();
@@ -382,10 +388,15 @@ namespace YSE {
       // Give the DSP source a block that is not mixed, to pass on a stop or a
       // pause (issues #1528, #1532). A synth frees its voices in the block that
       // stops its sound, and a sound that was paused or virtual, or has just
-      // faded out, does not render that block. Audio thread, from dsp().
+      // faded out, does not render that block. Audio thread, from dsp(), or from
+      // toChannels() after the last block of a fadeAndStop() without a time.
       void processUnheard(SOUND_STATUS& intent);
       // Audio thread only: the sound was stopped in the block dsp() is in.
       Bool stoppedThisBlock = false;
+      // Audio thread only: the block dsp() is in fades out and stops the sound.
+      Bool endsThisBlock = false;
+      // Audio thread only: the block before this one was mixed, not faded out.
+      Bool heardLastBlock = false;
 
       // ── Caller-owned source and insert (issues #1337, #1340) ─────────────
       //

@@ -729,7 +729,9 @@ void YSE::SOUND::implementationObject::update() {
 
 Bool YSE::SOUND::implementationObject::dsp() {
   stoppedThisBlock = false;
+  endsThisBlock = false;
   const Bool rendered = dspFunc_render();
+  heardLastBlock = rendered && !virtualFadeOut;
   // Only a synth has a pre-spatialized bed. Other sources are not told.
   if (stoppedThisBlock && !rendered && preSpatialized) {
     SOUND_STATUS stop = SS_WANTSTOSTOP;
@@ -839,7 +841,8 @@ Bool YSE::SOUND::implementationObject::dspFunc_render() {
   ///////////////////////////////////////////
   // set position
   ///////////////////////////////////////////
-  dspFunc_position();
+  // Not in the last block, which fades out where the sound is.
+  if (!endsThisBlock) dspFunc_position();
 
   ///////////////////////////////////////////
   // fill buffer
@@ -894,6 +897,7 @@ Bool YSE::SOUND::implementationObject::dspFunc_render() {
 
   // update fader
   fader.update();
+  if (endsThisBlock) dspFunc_end();
 
   ///////////////////////////////////////////
   // apply post dsp if needed
@@ -926,9 +930,16 @@ Bool YSE::SOUND::implementationObject::dspFunc_volume() {
     stopAfterFade = false; // else a later fade to 0 would stop the sound
   }
   if (setFadeAndStop) {
+    setFadeAndStop = false;
+    if (fadeAndStopTime == 0 && dspFunc_audible()) {
+      // No time to fade, but a cut is a click: one last block (issue #1541).
+      stopAfterFade = false;
+      currentVolume_dsp = fader.getValue();
+      endsThisBlock = true;
+      return true;
+    }
     fader.set(0.f, (Int)fadeAndStopTime);
     stopAfterFade = true;
-    setFadeAndStop = false;
   }
   currentVolume_dsp = fader.getValue();
 
@@ -942,6 +953,21 @@ Bool YSE::SOUND::implementationObject::dspFunc_volume() {
   // The sound plays on, so a new position is for now and not for the next play.
   if (status_dsp != SS_WANTSTOSTOP) filePosAfterStop = false;
   return true;
+}
+
+Bool YSE::SOUND::implementationObject::dspFunc_audible() {
+  // A file sound that has to start is silent, unless its insert has a tail.
+  if (playerType == PT_FILE && status_dsp == SS_WANTSTOPLAY && post_dsp == nullptr) return false;
+  return heardLastBlock && fader.getValue() != 0;
+}
+
+void YSE::SOUND::implementationObject::dspFunc_end() {
+  // The mix multiplies with the block of the fader, so the fade goes in there.
+  // It works for every kind of source, also for one that cannot fade itself.
+  DSP::FastFadeOut(fader(), fader().getLength());
+  fader.set(0.f); // the volume from here on; leaves the block as it is
+  status_dsp = SS_STOPPED;
+  dspFunc_rewind();
 }
 
 void YSE::SOUND::implementationObject::dspFunc_rewind() {
@@ -1204,6 +1230,11 @@ void YSE::SOUND::implementationObject::toChannels(std::vector<DSP::buffer>& dest
       gainAccumulate(src, faderPtr, dest[j].getPtr(), length, lastGain[j][0], aggGain);
     }
     endMixRead();
+    if (endsThisBlock) {
+      // Only now, as this clears the bed that was just mixed (issue #1541).
+      SOUND_STATUS stop = SS_WANTSTOSTOP;
+      processUnheard(stop);
+    }
     return;
   }
 
