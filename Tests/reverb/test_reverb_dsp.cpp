@@ -494,6 +494,21 @@ TEST_SUITE("reverb") {
     CHECK(verb.dry() == doctest::Approx(0.4f).epsilon(0.01f));
   }
 
+  // Each fader stopped up to one step past its value (issue #1548).
+  TEST_CASE("reverbDSP: the faders end exactly at their values") {
+    YSE::INTERNAL::reverbDSP verb;
+    verb.channels(1);
+    settleFaders(verb);
+    verb.roomSize(0.7f).damp(0.3f).wet(0.8f).dry(0.4f).width(0.5f);
+    // They take one second.
+    drainBlocks(verb, static_cast<int>(YSE::SAMPLERATE / YSE::STANDARD_BUFFERSIZE) + 10);
+    CHECK(verb._roomsizeFader() == verb._roomsizeFader.target());
+    CHECK(verb._dampFader() == verb._dampFader.target());
+    CHECK(verb._wetFader() == verb._wetFader.target());
+    CHECK(verb._dryFader() == verb._dryFader.target());
+    CHECK(verb._widthFader() == verb._widthFader.target());
+  }
+
   TEST_CASE("reverbDSP: width setter/getter round-trip") {
     YSE::INTERNAL::reverbDSP verb;
     verb.width(0.5f);

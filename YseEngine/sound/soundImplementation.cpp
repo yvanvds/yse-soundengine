@@ -90,6 +90,7 @@ YSE::SOUND::implementationObject::implementationObject(sound* head)
     objectStatus(OBJECT_CONSTRUCTED),
     preSpatialized(false) {
   fader.set(0.5f);
+  dopplerSlew.set(1.f, 0); // no shift, else the sound starts from a standstill (issue #1548)
 
 #if defined YSE_DEBUG
   // INTERNAL::Global().getLog().emit(E_SOUND_ADDED);
@@ -661,6 +662,9 @@ void YSE::SOUND::implementationObject::update() {
   // target here; dsp() slews it at block rate so an uneven update tick can't
   // warble the pitch. A ratio of 1.0 means "no shift".
   Flt ratio = 1.0f;
+  // Where a stopped sound is put is not a movement: it must not shift the start
+  // of the sound (issue #1548).
+  if (status_upd == SS_STOPPED) lastPos = newPos;
   if (doppler) {
     // A tick that measured no time (two updates inside one clock period) would
     // make this divide inf and NaN out a stationary source's velocity; the

@@ -198,9 +198,15 @@ Flt YSE::DSP::lint::target() {
 
 YSE::DSP::lint& YSE::DSP::lint::update() {
   if (calculate) {
-    currentValue = currentValue + step;
-    if (up && currentValue >= targetValue) calculate = false;
-    if (!up && currentValue <= targetValue) calculate = false;
+    const Flt next = currentValue + step;
+    const Flt end = targetValue;
+    if (up ? next >= end : next <= end) {
+      // The last step is most often past the target (issue #1548).
+      currentValue = end;
+      calculate = false;
+    } else {
+      currentValue = next;
+    }
   }
   return *this;
 }
