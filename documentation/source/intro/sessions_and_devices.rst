@@ -335,6 +335,14 @@ are not declared, so guard your code with ``#if YSE_ENABLE_MIDI_DEVICE``.
 - Open a port by index with ``YSE::midiIn::create(port)`` or
   ``YSE::midiOut::create(port)``. ``midiIn`` callbacks run on RtMidi's input
   thread, not on your control thread (see :doc:`/intro/threading`).
+- On PipeWire's JACK, the first messages right after opening a port can be
+  lost, with no error, both what you send to an output and what a device
+  sends to an input. PipeWire lists the connection before it carries
+  anything, and JACK has no call that says when it does. Wait a moment before
+  sending something that must arrive, such as a program change (300 ms was
+  enough on a busy machine), or send it again later. This only happens on
+  Linux when ALSA lists no ports, which is when RtMidi uses JACK
+  (`#1517 <https://github.com/yvanvds/yse-soundengine/issues/1517>`_).
 
 Where to go next
 ----------------

@@ -292,7 +292,9 @@ The port opens when the first message arrives, not when the object is
 created, so a patch loads on a machine without its devices. The port is
 opened in the background, and messages sent before it is open are dropped,
 including the first one. If the port cannot be opened, every message is
-dropped.
+dropped. On Linux with PipeWire's JACK, the first messages after the port
+opens can be lost too, so give it a moment before sending a program change
+that must arrive.
 
 Sending never blocks the audio thread: messages are handed to a separate
 thread, which normally sends them within a millisecond, in order. If that

@@ -55,7 +55,16 @@ namespace YSE {
      *
      *  ``midiOut`` objects that open the same index share one device port.
      *  Calling this again moves the object to the new index and gives the
-     *  previous port back. */
+     *  previous port back.
+     *
+     *  @note On PipeWire's JACK the first messages sent right after this
+     *        returns can be lost, with no error (issue #1517): PipeWire lists
+     *        the connection before it carries anything, and JACK has no call
+     *        that says when it does. Before sending something that must
+     *        arrive, such as a program change or bank select, wait a moment
+     *        (300 ms was enough on a busy machine), or send it again later.
+     *        RtMidi uses JACK only on Linux, when ALSA lists no ports; ALSA
+     *        connections carry messages at once. */
     void create(unsigned int port);
 
     /** @brief Open a virtual output port of this process's own, called
@@ -206,7 +215,11 @@ namespace YSE {
     midiIn(midiIn&&) = delete;
     midiIn& operator=(midiIn&&) = delete;
 
-    /** @brief Open the MIDI input device at the given port index. */
+    /** @brief Open the MIDI input device at the given port index.
+     *
+     *  @note On PipeWire's JACK, what the device sends right after this
+     *        returns can be lost, with no error (issue #1517): see
+     *        ``midiOut::create``. */
     void create(unsigned int port);
 
     /** @brief Open a virtual input port of this process's own, called
