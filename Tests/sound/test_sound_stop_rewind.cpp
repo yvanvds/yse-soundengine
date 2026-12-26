@@ -7,6 +7,9 @@
 // Oracle: the source rises from its first frame to its last, so the level that
 // is heard tells the frame that plays. time() does not: for a stream it counts
 // from the last buffer or seek.
+//
+// restart() begins at the first frame too, also when a time() was still waiting
+// (issue #1538).
 
 #include <doctest/doctest.h>
 
@@ -303,6 +306,56 @@ TEST_SUITE("sound") {
     s.run(4);
     s.playAgain();
     CHECK(s.at(0.f));
+  }
+
+  TEST_CASE("sound: restart() drops a position set before it (#1538)") {
+    if (!TestHelpers::engineInit()) return;
+    const Kind kind = anyKind();
+    CAPTURE(static_cast<int>(kind));
+    enum State { PLAYING, PAUSED, STOPPED, STOPPING };
+    // When time(kMoved) is called. EARLIER is some blocks before restart(), the
+    // others are in the same update.
+    enum Move { NOT, EARLIER, BEFORE, AFTER, BEFORE_AND_AFTER };
+    for (bool isVirtual : {false, true}) {
+      CAPTURE(isVirtual);
+      Scene s(kind);
+      for (State state : {PLAYING, PAUSED, STOPPED, STOPPING}) {
+        CAPTURE(static_cast<int>(state));
+        for (Move move : {NOT, EARLIER, BEFORE, AFTER, BEFORE_AND_AFTER}) {
+          CAPTURE(static_cast<int>(move));
+          if (isVirtual) s.makeVirtual();
+          if (state == PAUSED) {
+            s.sound.pause();
+            REQUIRE(s.pump([&] { return s.sound.isPaused(); }));
+          }
+          if (state == STOPPED) {
+            s.sound.stop();
+            REQUIRE(s.pump([&] { return s.sound.isStopped(); }));
+          }
+          if (state == STOPPING) {
+            s.sound.stop();
+            s.run(1); // the stop needs 200 samples
+          }
+          if (move == EARLIER) {
+            s.sound.time(kMoved);
+            if (state != STOPPING) s.run(4);
+          }
+          if (move == BEFORE) s.sound.time(kMoved);
+          if (move == BEFORE_AND_AFTER) s.sound.time(kFar);
+          s.sound.restart();
+          if (move == AFTER || move == BEFORE_AND_AFTER) s.sound.time(kMoved);
+          s.run(1);
+          s.room();
+          s.peak = 0.f;
+          REQUIRE(s.pump([&] { return s.peak > 0.f; }));
+          s.run(6);
+          CHECK(s.sound.isPlaying());
+          CAPTURE(s.frame());
+          CHECK(s.at(move == AFTER || move == BEFORE_AND_AFTER ? kMoved : 0.f));
+          s.playFrom(kFar);
+        }
+      }
+    }
   }
 
   // ThreadSanitizer: the control thread stops, moves and plays a sound while

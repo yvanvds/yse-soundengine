@@ -584,6 +584,8 @@ void YSE::SOUND::implementationObject::parseMessage(const messageObject& message
   case MESSAGE::INTENT: {
     headIntent = message.intentValue;
     if (headIntent == SI_STOP) filePosAfterStop = false;
+    // A restart begins at the start: only a position set after it counts (#1538).
+    if (headIntent == SI_RESTART) setFilePos = false;
     break;
   }
   case MESSAGE::OCCLUSION: {
