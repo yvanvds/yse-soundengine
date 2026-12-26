@@ -94,6 +94,32 @@ namespace {
     return bytes;
   }
 
+  // Write a mono FLAC of 100000 frames and cut the file to half its size: it
+  // opens with the full length, and reading it ends early (issue #1560). Returns
+  // an empty path when libsndfile was built without FLAC. A WAV cannot stand in:
+  // libsndfile corrects its length to the size of the file.
+  std::string writeTruncatedFlac() {
+    const long frames = 100000;
+    std::vector<float> src(static_cast<size_t>(frames));
+    for (long n = 0; n < frames; ++n)
+      src[static_cast<size_t>(n)] = 0.5f * sampleAt(n);
+
+    const auto p = TestHelpers::tempRoot() / "yse_truncated.flac";
+    {
+      SndfileHandle h(p.string().c_str(), SFM_WRITE, SF_FORMAT_FLAC | SF_FORMAT_PCM_16, 1,
+                      static_cast<int>(YSE::SAMPLERATE));
+      if (!h) return {};
+      REQUIRE(h.writef(src.data(), frames) == frames);
+    }
+    std::filesystem::resize_file(p, std::filesystem::file_size(p) / 2);
+
+    SndfileHandle h(p.string());
+    REQUIRE(h.error() == SF_ERR_NO_ERROR);
+    REQUIRE(h.frames() == frames);
+    REQUIRE(h.readf(src.data(), frames) < frames);
+    return p.string();
+  }
+
   // Wait for the slow-pool load to finish (state == READY) or run out of budget.
   // The budget is counted in ticks of the suite's pacing reference rather than
   // in wall clock, so a loaded box stretches it by exactly as much as it
@@ -1408,6 +1434,61 @@ TEST_SUITE("sound") {
         io.SetActive(false);
       }
     }
+  }
+
+  // A file that opens but cannot be read to its end stayed LOADING forever.
+  TEST_CASE("soundFile: a truncated file ends INVALID, not LOADING (issue #1560)") {
+    if (!TestHelpers::engineInit()) return;
+
+    const std::string path = writeTruncatedFlac();
+    if (path.empty()) {
+      MESSAGE("libsndfile has no FLAC support; skipped");
+      return;
+    }
+    std::vector<char> bytes = readAllBytes(path);
+
+    for (const bool custom : {false, true}) {
+      CAPTURE(custom);
+      YSE::BufferIO io;
+      if (custom) {
+        io.SetActive(true);
+        REQUIRE(io.AddBuffer("truncated-vfs", bytes.data(), static_cast<int>(bytes.size())));
+      }
+      {
+        const std::string id = custom ? "truncated-vfs" : path;
+        soundFile f(id);
+        f.create(false);
+        CHECK(
+            TestHelpers::pacedUntil(3000, [&f] { return f.getState() == YSE::INTERNAL::INVALID; }));
+      }
+      if (custom) {
+        CHECK(io.RemoveBufferByName("truncated-vfs"));
+        io.SetActive(false);
+      }
+    }
+  }
+
+  // The same through the public API: the caller sees the sound become invalid.
+  TEST_CASE("sound: a sound from a truncated file is dropped (issue #1560)") {
+    if (!TestHelpers::engineInit()) return;
+
+    const std::string path = writeTruncatedFlac();
+    if (path.empty()) {
+      MESSAGE("libsndfile has no FLAC support; skipped");
+      return;
+    }
+
+    YSE::sound s;
+    s.create(path.c_str());
+    s.play();
+    CHECK(TestHelpers::pacedPump(
+        3000, [&] { return !s.isValid(); },
+        [] {
+          YSE::System().update();
+          YSE::System().renderOffline(2);
+        },
+        1));
+    CHECK_FALSE(s.isReady());
   }
 
   // 14. Issue #841 regression: a refill that has landed must never be

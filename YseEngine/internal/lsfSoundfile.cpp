@@ -144,7 +144,10 @@ void YSE::INTERNAL::soundFile::loadNonStreaming() {
     YSE::Log().sendMessage(message.str().c_str());
 
     if (read != _length) {
-      LogImpl().emit(E_FILEREADER, handle->strError());
+      // The file opened, but holds less audio than its header says (issue #1560).
+      LogImpl().emit(E_FILEREADER,
+                     "Unable to read " + fileName + " to its end: " + handle->strError());
+      state = INVALID;
     } else {
       // file is read, but must be converted to non interleaved model
       state = READY;
