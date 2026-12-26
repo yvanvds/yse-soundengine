@@ -775,13 +775,15 @@ void YSE::SOUND::implementationObject::processUnheard(SOUND_STATUS& intent) {
 
 Bool YSE::SOUND::implementationObject::dspFunc_render() {
   if (objectStatus == OBJECT_DELETE) return false;
-  // A file fades in as it is read, and a DSP source by itself. A synth and a
-  // patcher go on where they were, so the sound fades their first block in (issue
-  // #1553). Not for a synth after a stop: it has no voices left, and the attack of
-  // a new note must stay as it is.
-  const Bool fadesIn = playerType == PT_PATCHER
-                           ? status_dsp == SS_STOPPED || status_dsp == SS_PAUSED
-                           : preSpatialized && status_dsp == SS_PAUSED;
+  // A file fades in as it is read, and a DSP source by itself. What their insert
+  // still has of its tail does not, so with an insert the sound fades their first
+  // block in (issue #1558). A synth and a patcher go on where they were, so theirs
+  // always fades in (issue #1553). Not for a synth after a stop: it has no voices
+  // left, and the attack of a new note must stay as it is, also when the tail of an
+  // insert then starts with a step.
+  const Bool silent = status_dsp == SS_STOPPED || status_dsp == SS_PAUSED;
+  const Bool fadesIn = preSpatialized ? status_dsp == SS_PAUSED
+                                      : silent && (playerType == PT_PATCHER || post_dsp != nullptr);
   ///////////////////////////////////////////
   // handle play status
   ///////////////////////////////////////////
