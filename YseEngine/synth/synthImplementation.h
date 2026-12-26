@@ -17,6 +17,8 @@
       * audio thread    — renderBlock() (via outputSource::process): drains the
                           inbox, runs the keyboard/allocator, drives every voice
                           and mixes, all allocation-free and lock-free.
+                          endBlock() (via the manager, after every block): drains
+                          the inbox when the sound was not rendered (#1502).
 
     Invariant (issue #828): the aggregate bed `output.samples` is resized ONLY
     by the constructor (before this impl is reachable from the render path) or
@@ -48,9 +50,11 @@
 #include "../utils/vector.hpp"
 #include "dspVoice.hpp"
 #include "heldNotes.hpp"
+#include "lostReleases.hpp"
 #include "positionHandler.hpp"
 #include "synth.hpp"
 #include "synthMessage.h"
+#include "unheardNotes.hpp"
 
 namespace YSE {
   namespace INTERNAL {
@@ -79,7 +83,9 @@ namespace YSE {
 
       // ---- control thread -------------------------------------------------
 
-      /** Push a note/control message onto the SPSC inbox (control thread). */
+      /** Push a note/control message onto the SPSC inbox (control thread). When
+          it is full the message is dropped, but one that lets a note go still
+          arrives (issue #1502). */
       void sendMessage(const messageObject& message);
 
       /** Install (or clear, with nullptr) the audio-thread onNoteEvent hook.
@@ -165,6 +171,12 @@ namespace YSE {
       /** Audio-thread lifecycle tick: detects interface teardown and flags
           the impl for release. */
       void sync();
+
+      /** Audio thread, after each block that the engine renders. When the sound
+          did not render this synth in it (paused, stopped, virtual, gone), read
+          the inbox: the keys, pedals and controllers go on, but no note starts
+          (issue #1502). */
+      void endBlock();
 
       void removeInterface();
       OBJECT_IMPLEMENTATION_STATE getStatus();
@@ -289,6 +301,9 @@ namespace YSE {
         uint64_t heard = 0; // the last event reported to `state`
         bool sounds = false; // what `state` answered to it
         std::array<heldNotes, 16> held; // per MIDI channel (issue #1474)
+        // While startUnheard() runs, per channel: the note from before the silence
+        // that a note started by it is slurred to, or -1 (issue #1502).
+        std::array<int, 16> resumedFrom{};
       };
 
       // A group is one addVoices() call: n identical voices with a channel
@@ -368,9 +383,20 @@ namespace YSE {
       // (master->resize(true)). Never allocates at note rate.
       void ensureDeviceWidth();
       void renderBlock(SOUND_STATUS& masterIntent);
+      // Apply every message that was sent, and what lostReleases keeps.
+      void readMessages();
+      // The sound does not render this block: read the messages, but start no
+      // note. `stop` also frees the voices (issue #1502).
+      void readSilently(bool stop);
+      // The sound renders again: start the notes that are still held.
+      void startUnheard();
       void parseMessage(const messageObject& message);
       void handleNoteOn(int channel, int note, Flt velocity);
+      // Allocate a voice in every group that plays the note.
+      void startNote(int channel, int note, Flt velocity);
       void handleNoteOff(int channel, int note);
+      // Its key went up, with the sustain pedal down or not.
+      void keyUp(int channel, int note, bool sustain);
       void handleAllNotesOff(int channel);
       // keyboard / controller ops (§5 / §6)
       void handlePitchWheel(int channel, Flt value);
@@ -422,6 +448,9 @@ namespace YSE {
       // The next note is slurred to the held notes of the instrument on the
       // channel: their voices fade out.
       void slurAway(const groupKeyboard& keyboard, int channel);
+      // The same for the notes that startUnheard() started just before it. They
+      // have not sounded, so they just go.
+      void dropStarted(const groupKeyboard& keyboard, int channel);
       // Fill the per-voice fader scratch: all-ones for a normal voice, or the
       // declining steal ramp for a voice being stolen (issue #169). Consumed by
       // panner.spread() as its per-sample gain envelope.
@@ -447,6 +476,7 @@ namespace YSE {
       // delete job.
       std::atomic<int> playerRefs{0};
       lfQueue<messageObject> messages; // SPSC note inbox
+      lostReleases lost; // what the inbox had no room for
 
       // Aggregate source. Its `samples` bed is sized in the constructor and
       // thereafter only from the render thread (issue #828) — the owning sound
@@ -476,6 +506,16 @@ namespace YSE {
       LegatoData legato{}; // the legato mode, off by default; audio thread only
       uint64_t ageCounter = 0; // audio thread only
       uint64_t eventCounter = 0; // events reported to keyboards; audio thread only
+
+      // Notes while the sound does not render (issue #1502). Audio thread only.
+      unheardNotes unheard;
+      bool silent = false; // a note-on now goes to `unheard`
+      bool rendered = false; // in the block that endBlock() ends
+      bool inboxRead = false; // the first read starts all notes, silent or not (#352)
+      unsigned pausesSeen = 0; // managerObject::enginePauses()
+      // While startUnheard() runs, the ageCounter it began at.
+      uint64_t unheardSince = UINT64_MAX;
+
       int stealFadeSamples = 1; // computed in setup()
       // Device output width the voice panners are currently sized for (issue
       // #169). -1 until first sized; compared (together with the bed's own

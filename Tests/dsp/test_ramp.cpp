@@ -127,6 +127,40 @@ TEST_SUITE("dsp") {
     CHECK(ticks > 50); // far above the stale-rate count
   }
 
+  TEST_CASE("ramp: skip advances exactly as update does (#1530)") {
+    YSE::DSP::ramp updated;
+    YSE::DSP::ramp skipped;
+    int blocks = 0;
+    auto step = [&](int count) {
+      for (int i = 0; i < count; ++i) {
+        // Every seventh block is written, as when a sound is real for a moment.
+        updated.update();
+        if (++blocks % 7 == 0) {
+          skipped.update();
+          for (unsigned s = 0; s < updated.getLength(); ++s)
+            REQUIRE(skipped.getPtr()[s] == updated.getPtr()[s]);
+        } else {
+          skipped.skip();
+        }
+        REQUIRE(skipped.getValue() == updated.getValue());
+      }
+    };
+    for (auto* r : {&updated, &skipped})
+      r->set(0.8f);
+    step(3);
+    for (auto* r : {&updated, &skipped})
+      r->set(0.f, 100);
+    step(20);
+    for (auto* r : {&updated, &skipped})
+      r->set(0.3f, 50); // from the middle of the ramp
+    step(rampTicks(50.f) + 1);
+    CHECK(skipped.getValue() == 0.3f);
+    for (auto* r : {&updated, &skipped})
+      r->set(0.f, 1); // shorter than a block
+    step(2);
+    CHECK(skipped.getValue() == 0.f);
+  }
+
   // ─── lint ────────────────────────────────────────────────────────────────────
 
   TEST_CASE("lint: default construction starts at zero") {

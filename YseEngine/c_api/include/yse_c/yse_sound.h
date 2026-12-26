@@ -109,7 +109,8 @@ YSE_C_API int yse_sound_is_streaming(YseSound* s);
    between init and close. */
 YSE_C_API void yse_sound_set_name(YseSound* s, const char* name);
 
-/** Transport. */
+/** Transport. Every stop rewinds: once the sound is stopped its time is 0, and
+    the next play starts at the beginning, or at a time set after the stop. */
 YSE_C_API void yse_sound_play(YseSound* s);
 YSE_C_API void yse_sound_pause(YseSound* s);
 YSE_C_API void yse_sound_stop(YseSound* s);
@@ -141,9 +142,17 @@ YSE_C_API int yse_sound_get_pan2d(YseSound* s);
 YSE_C_API void yse_sound_set_occlusion(YseSound* s, int v);
 YSE_C_API int yse_sound_get_occlusion(YseSound* s);
 
+/** Fade out over time_ms milliseconds, then stop. This sets the volume to 0, and
+    yse_sound_get_volume() reports 0 from this call on. yse_sound_play() does not
+    bring the old volume back: set a volume first, or the sound plays silently.
+    Setting a volume other than 0 before the fade has ended cancels both the fade
+    and the stop. */
 YSE_C_API void yse_sound_fade_and_stop(YseSound* s, unsigned int time_ms);
 
-/** Playhead. */
+/** Playhead, in samples. On a stopped or paused sound a new one takes effect at
+    the next play, and the getter reports the old one until then. Setting it does
+    nothing on a sound without a file or buffer (a synth or a patcher): its time
+    and length stay 0. */
 YSE_C_API void yse_sound_set_time(YseSound* s, float samples);
 YSE_C_API float yse_sound_get_time(YseSound* s);
 YSE_C_API unsigned int yse_sound_length(YseSound* s);

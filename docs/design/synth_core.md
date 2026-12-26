@@ -203,7 +203,8 @@ The impl keeps the inbox drain **inside** `outputSource::process()`
 rather than in the manager tick so that control and rendering are
 consistent within a single block regardless of manager/graph ordering.
 The manager tick ([§8](#manager-and-lifecycle)) is reserved for
-lifecycle only (setup, promote, delete).
+lifecycle (setup, promote, delete), and for the inbox of a synth that was
+not rendered ([below](#notes-while-the-sound-does-not-render)).
 
 ---
 
@@ -387,6 +388,39 @@ low keys, a lead on the high keys, or two timbres stacked on the same
 range). Allocation is always *within* the group whose filter matches the
 incoming note.
 
+### Notes while the sound does not render
+
+A sound that is paused, stopped, virtual or not started yet does not call
+`outputSource::process()`. The synth manager ends every engine block with
+`implementationObject::endBlock()`, and a synth that was not rendered in that
+block drains its inbox there, so a long pause does not fill it. While silent, the
+rules are (#1502):
+
+- **A note-on takes no voice and steals none.** It goes to
+  `SYNTH::unheardNotes`, one place per channel and key, with its velocity,
+  position and pressure.
+- **Everything else goes on as always.** Note-offs and pedals act on the voices
+  that sounded before the silence and on the unheard notes; controllers, wheel,
+  pressure and the legato mode take their last value. A controller starts no
+  voice (`on_loccN`), since nothing holds it.
+- **In the first block that renders again,** after the last messages are read,
+  the unheard notes that a key or a pedal still holds start, in the order in
+  which they were struck, by the usual allocation. The others are not heard. All
+  of them are reported to the `keyboardState`, so a tapped key switch counts. A
+  key struck more than once starts once.
+- **In the legato mode** only the last of these notes starts on each line. It has
+  its attack, unless it takes over from a note that sounded before the silence.
+
+The block in which the sound pauses or stops renders no voice, so what is sent
+for it counts as sent in silence. So does what is sent while the engine is paused
+(`System().pause()`), when no block runs at all: the first block after it knows
+from `managerObject::enginePauses()`. A note-on and note-off within one block of a
+sound that renders is heard, as before (#1488).
+
+The first time the inbox is read is the exception. Notes sent before the voices
+were set up get a voice at once, also when the sound does not play yet, and are
+all heard (#352).
+
 ### Allocation on NOTE_ON
 
 For a NOTE_ON `(channel, note, velocity)`:
@@ -461,6 +495,16 @@ their normal release, not an instant cut. A *sound-level* stop
 (`masterIntent == SS_WANTSTOSTOP`, e.g. the owning `YSE::sound` is
 stopped) is the hard cut: the aggregate applies its own short master
 declink fade over the sum and frees the whole pool.
+
+A sound can also stop without rendering: when it is stopped while paused or
+virtual, or when a `fadeAndStop()` reaches silence. It then calls the synth's
+source once with `SS_WANTSTOSTOP` and mixes nothing, so the pool is freed there
+too (`stopUnrenderedSynth()`, #1528). Other DSP sources get no such call. A held
+note that was sent while the sound was silent has not sounded, so it stays, and
+starts when the sound plays again.
+
+A voice that is freed is not called for it. Its next `SS_WANTSTOPLAY` can
+therefore come in the middle of a note, and has to start from rest.
 
 ---
 
@@ -572,8 +616,16 @@ crosses the per-impl `lfQueue<messageObject>` inbox
 (`utils/lfQueue.hpp`), exactly as `sound` and `channel` do. The interface
 `push`es; the impl `try_pop`s in `outputSource::process()` on the audio
 thread. The queue is pre-sized; the interface uses the non-allocating
-`try_push` and drops (with a logged warning) on overflow rather than
+`try_push` and drops (with a log line) on overflow rather than
 allocating, so a flood of MIDI can never allocate on any thread.
+
+A dropped note-off would leave a note that never ends. So NOTE_OFF,
+ALL_NOTES_OFF and the pedals (CC 64, 66 and 67 too) that find the inbox full go
+to `SYNTH::lostReleases` instead: a bit per key and the last value per pedal,
+which the audio thread applies once it has emptied the inbox. Until then every
+later message goes there or is dropped, so the order holds. A note, a
+controller, the wheel, aftertouch, a position or the legato mode that does not
+fit is still lost (#1502).
 
 `addVoices` is **not** an inbox op — it allocates (clones voices) and
 therefore goes through the manager setup path

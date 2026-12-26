@@ -27,6 +27,10 @@ namespace YSE {
        implementationObject across the per-impl lock-free SPSC inbox. They are a
        way to ensure threadsafe and lockfree communication between the two.
     */
+    // A controller value at or above this counts as a pedal "down" when a pedal
+    // arrives as a raw CC (64/66/67) rather than via the typed pedal setters.
+    inline constexpr Flt kPedalThreshold = 0.5f;
+
     // Named per-op payloads. Each op touches exactly the fields it means — no
     // positional aliasing. Named (rather than anonymous nested) struct types so
     // the tagged union below is standard C++ with no -Wnested-anon-types.

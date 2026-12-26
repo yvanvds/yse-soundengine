@@ -137,6 +137,10 @@ namespace YSE {
        *  drive your amplitude envelope, and settle it to ``SS_STOPPED`` once
        *  your release tail has finished so the allocator can free the slot.
        *
+       *  A note can also end without a release: stopping the sound frees the
+       *  voice where it is, without a call. So start every ``SS_WANTSTOPLAY``
+       *  from rest, whatever state the note before it left.
+       *
        *  Runs on the audio thread. Must be allocation-free, lock-free and
        *  non-blocking.
        */

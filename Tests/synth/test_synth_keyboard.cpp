@@ -11,6 +11,7 @@
 
 #include <doctest/doctest.h>
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cmath>
 #include <memory>
@@ -26,8 +27,10 @@
 #include "synth/synthInterface.hpp"
 #include "synth/synthManager.h"
 #include "synth/synthMessage.h"
+#include "synth/vaVoice.hpp"
 #include "sound/soundInterface.hpp"
 #include "sound/soundManager.h"
+#include "dsp/fm/fmVoice.hpp"
 #include "dsp/fourier/fft.hpp"
 #include "internal/time.h"
 #include "support/audio_helpers.hpp"
@@ -529,6 +532,511 @@ TEST_SUITE("synth") {
       render(impl, fade + 1);
       CHECK(level() == 0.f);
     }
+  }
+
+  // ─── notes sent while the sound does not render (#1502) ───────────────────
+
+  TEST_CASE("synth keyboard: a note that ends while the sound is silent is not heard") {
+    implementationObject impl(nullptr);
+    levelVoice proto;
+    impl.addVoiceGroup(&proto, 4, 0, 0, 127);
+    impl.setup();
+    float scale = 1.f;
+    auto level = [&] {
+      YSE::DSP::buffer& out = impl.getOutputSource().samples[0];
+      return out.getPtr()[out.getLength() - 1] * scale;
+    };
+    impl.sendMessage(noteOnMsg(1, 60, 1.f));
+    render(impl, 20);
+    scale = 60.f / level();
+    impl.sendMessage(noteOffMsg(1, 60));
+    render(impl, 1);
+    REQUIRE(level() == 0.f);
+
+    SOUND_STATUS intent = YSE::SS_PLAYING;
+    auto silence = [&](SOUND_STATUS how) {
+      intent = how;
+      renderBlock(impl, intent);
+    };
+    auto play = [&] {
+      intent = YSE::SS_WANTSTOPLAY;
+      renderBlock(impl, intent);
+    };
+    // The level once the panner has settled.
+    auto settled = [&] {
+      render(impl, 20);
+      return level();
+    };
+    messageObject allOff;
+    allOff.ID = YSE::SYNTH::ALL_NOTES_OFF;
+    allOff.allOff.channel = 1;
+
+    auto cases = [&](SOUND_STATUS how) {
+      SUBCASE("ten notes, more than there are voices") {
+        silence(how);
+        for (int note = 60; note < 70; ++note) {
+          impl.sendMessage(noteOnMsg(1, note, 1.f));
+          impl.sendMessage(noteOffMsg(1, note));
+        }
+        play();
+        for (int i = 0; i < 20; ++i) {
+          CHECK(level() == 0.f);
+          render(impl, 1);
+        }
+      }
+      SUBCASE("a note pair in the block of the pause") {
+        impl.sendMessage(noteOnMsg(1, 60, 1.f));
+        impl.sendMessage(noteOffMsg(1, 60));
+        silence(how);
+        play();
+        CHECK(level() == 0.f);
+      }
+      SUBCASE("a note pair in one block is heard again afterwards") {
+        silence(how);
+        play();
+        impl.sendMessage(noteOnMsg(1, 60, 1.f));
+        impl.sendMessage(noteOffMsg(1, 60));
+        render(impl, 1);
+        CHECK(level() != 0.f);
+        render(impl, 1);
+        CHECK(level() == 0.f);
+      }
+      SUBCASE("a held key starts then") {
+        silence(how);
+        impl.sendMessage(noteOnMsg(1, 50, 1.f));
+        impl.sendMessage(noteOnMsg(1, 60, 1.f));
+        impl.sendMessage(noteOffMsg(1, 50));
+        play();
+        CHECK(settled() == doctest::Approx(60.f).epsilon(1e-3));
+        impl.sendMessage(noteOffMsg(1, 60));
+        render(impl, 1);
+        CHECK(level() == 0.f);
+      }
+      SUBCASE("so does a note that sustain holds, until the pedal lifts") {
+        silence(how);
+        impl.sendMessage(sustainMsg(1, true));
+        impl.sendMessage(noteOnMsg(1, 60, 1.f));
+        impl.sendMessage(noteOffMsg(1, 60));
+        play();
+        CHECK(settled() == doctest::Approx(-60.f).epsilon(1e-3)); // its key is up
+        impl.sendMessage(sustainMsg(1, false));
+        render(impl, 1);
+        CHECK(level() == 0.f);
+      }
+      SUBCASE("and one that sostenuto caught, whatever sustain does") {
+        silence(how);
+        impl.sendMessage(noteOnMsg(1, 60, 1.f));
+        impl.sendMessage(sostenutoMsg(1, true));
+        impl.sendMessage(noteOnMsg(1, 50, 1.f)); // too late for the pedal
+        impl.sendMessage(noteOffMsg(1, 50));
+        impl.sendMessage(noteOffMsg(1, 60));
+        impl.sendMessage(sustainMsg(1, true));
+        play();
+        CHECK(settled() == doctest::Approx(-60.f).epsilon(1e-3));
+        impl.sendMessage(sostenutoMsg(1, false));
+        render(impl, 1);
+        CHECK(level() == 0.f);
+      }
+      SUBCASE("a pedal that came up again holds nothing") {
+        silence(how);
+        impl.sendMessage(sustainMsg(1, true));
+        impl.sendMessage(sostenutoMsg(1, true));
+        impl.sendMessage(noteOnMsg(1, 60, 1.f));
+        impl.sendMessage(noteOffMsg(1, 60));
+        impl.sendMessage(sustainMsg(1, false));
+        impl.sendMessage(sostenutoMsg(1, false));
+        play();
+        CHECK(level() == 0.f);
+      }
+      SUBCASE("all notes off ends those of its channel") {
+        silence(how);
+        impl.sendMessage(noteOnMsg(1, 60, 1.f));
+        impl.sendMessage(noteOnMsg(2, 50, 1.f));
+        impl.sendMessage(allOff);
+        play();
+        CHECK(settled() == doctest::Approx(50.f).epsilon(1e-3));
+      }
+      SUBCASE("a key struck twice sounds once") {
+        silence(how);
+        impl.sendMessage(sustainMsg(1, true));
+        for (int i = 0; i < 3; ++i) {
+          impl.sendMessage(noteOnMsg(1, 60, 1.f));
+          impl.sendMessage(noteOffMsg(1, 60));
+        }
+        play();
+        CHECK(settled() == doctest::Approx(-60.f).epsilon(1e-3));
+      }
+      SUBCASE("more held keys than voices: the last ones") {
+        silence(how);
+        for (int note = 60; note < 66; ++note)
+          impl.sendMessage(noteOnMsg(1, note, 1.f));
+        play();
+        CHECK(settled() == doctest::Approx(62.f + 63.f + 64.f + 65.f).epsilon(1e-3));
+      }
+      SUBCASE("nothing is allocated") {
+        TestHelpers::ProbeScope probe;
+        silence(how);
+        for (int note = 40; note < 90; ++note) {
+          impl.sendMessage(noteOnMsg(1, note, 1.f));
+          if (note % 7 != 0) impl.sendMessage(noteOffMsg(1, note));
+        }
+        play();
+        render(impl, 20);
+        CHECK(TestHelpers::g_alloc_count.load() == 0);
+      }
+    };
+    SUBCASE("paused") {
+      cases(YSE::SS_WANTSTOPAUSE);
+    }
+    SUBCASE("stopped") {
+      cases(YSE::SS_WANTSTOSTOP);
+    }
+  }
+
+  TEST_CASE(
+      "synth keyboard: what sounded before a pause goes on after it, with the keys as they are "
+      "then") {
+    implementationObject impl(nullptr);
+    levelVoice proto;
+    impl.addVoiceGroup(&proto, 2, 0, 0, 127);
+    impl.setup();
+    float scale = 1.f;
+    auto level = [&](int blocks) {
+      render(impl, blocks);
+      YSE::DSP::buffer& out = impl.getOutputSource().samples[0];
+      return out.getPtr()[out.getLength() - 1] * scale;
+    };
+    impl.sendMessage(noteOnMsg(1, 60, 1.f));
+    scale = 60.f / level(20);
+    impl.sendMessage(noteOnMsg(1, 50, 1.f));
+    REQUIRE(level(20) == doctest::Approx(110.f).epsilon(1e-3));
+    SOUND_STATUS intent = YSE::SS_WANTSTOPAUSE;
+    renderBlock(impl, intent);
+
+    SUBCASE("notes that came and went stole none of its voices") {
+      for (int note = 70; note < 75; ++note) {
+        impl.sendMessage(noteOnMsg(1, note, 1.f));
+        impl.sendMessage(noteOffMsg(1, note));
+      }
+      CHECK(level(20) == doctest::Approx(110.f).epsilon(1e-3));
+    }
+    SUBCASE("a key that came up is let go") {
+      impl.sendMessage(noteOffMsg(1, 60));
+      CHECK(level(1) == doctest::Approx(50.f).epsilon(1e-3));
+    }
+    SUBCASE("a key that is held now takes the voice of the oldest") {
+      impl.sendMessage(noteOnMsg(1, 70, 1.f));
+      CHECK(level(40) == doctest::Approx(120.f).epsilon(1e-3));
+    }
+  }
+
+  TEST_CASE("synth keyboard: controllers sent while the sound is silent are as last sent") {
+    implementationObject impl(nullptr);
+    probeVoice proto(ProbeInput::ModWheel);
+    probeVoice touch(ProbeInput::Aftertouch);
+    impl.addVoiceGroup(&proto, 2, 1, 0, 127);
+    impl.addVoiceGroup(&touch, 2, 2, 0, 127);
+    impl.setup();
+    float scale = 1.f;
+    auto level = [&](int blocks) {
+      render(impl, blocks);
+      YSE::DSP::buffer& out = impl.getOutputSource().samples[0];
+      return out.getPtr()[out.getLength() - 1] * scale;
+    };
+    impl.sendMessage(ccMsg(1, 1, 1.f));
+    impl.sendMessage(noteOnMsg(1, 60, 1.f));
+    scale = 1.f / level(20);
+    impl.sendMessage(noteOffMsg(1, 60));
+    REQUIRE(level(1) == 0.f);
+
+    SOUND_STATUS intent = YSE::SS_WANTSTOPAUSE;
+    renderBlock(impl, intent);
+    impl.sendMessage(wheelMsg(1, -0.5f));
+    impl.sendMessage(softPedalMsg(3, true));
+    impl.sendMessage(sustainMsg(3, true));
+    for (float value : {0.75f, 0.25f, 0.5f}) {
+      impl.sendMessage(ccMsg(1, 1, value));
+      impl.sendMessage(aftertouchMsg(2, -1, value));
+    }
+    SUBCASE("the channel's") {
+      impl.sendMessage(noteOnMsg(1, 60, 1.f));
+      CHECK(level(20) == doctest::Approx(0.5f).epsilon(1e-3));
+      CHECK(impl.getChannelPitchWheel(1) == -0.5f);
+      CHECK(impl.getChannelAftertouch(2) == 0.5f);
+      CHECK(impl.getSoftPedal(3));
+      CHECK(impl.getSustain(3));
+    }
+    SUBCASE("a note's own pressure and position") {
+      impl.sendMessage(noteOnMsg(2, 60, 1.f));
+      impl.sendMessage(aftertouchMsg(2, 60, 0.25f));
+      impl.sendMessage(positionMsg(2, 60, YSE::Pos(3.f, 0.f, 0.f)));
+      render(impl, 1);
+      CHECK(impl.getVoicePosition(2, 60).x == 3.f);
+      impl.sendMessage(positionMsg(2, 60, YSE::Pos(0.f)));
+      CHECK(level(20) == doctest::Approx(0.25f).epsilon(1e-3));
+    }
+    SUBCASE("channel pressure after it wins") {
+      impl.sendMessage(noteOnMsg(2, 60, 1.f));
+      impl.sendMessage(aftertouchMsg(2, 60, 0.25f));
+      impl.sendMessage(aftertouchMsg(2, -1, 0.75f));
+      CHECK(level(20) == doctest::Approx(0.75f).epsilon(1e-3));
+    }
+  }
+
+  TEST_CASE("synth keyboard: key switches and legato mode count when the sound was silent") {
+    // Switch 24: level 0.5. Switch 25: 0.25. Channel 1 plays keys 48 and up.
+    auto inst = std::make_shared<YSE::SYNTH::samplerInstrument>();
+    for (int k = 0; k < 2; ++k) {
+      YSE::DSP::sfzRegion& r = addRegion(*inst, 2000000, [k](long) { return k ? 0.25f : 0.5f; });
+      r.lokey = 48;
+      r.hikey = 127;
+      r.pitchKeytrack = 0.f;
+      r.swLast = 24 + k;
+    }
+    inst->model.initialKeys.last[0] = 24;
+    YSE::SYNTH::samplerVoice proto;
+    proto.setInstrument(inst);
+    implementationObject impl(nullptr);
+    impl.addVoiceGroup(&proto, 4, 0, 0, 127);
+    impl.setup();
+    float scale = 1.f;
+    auto level = [&](int blocks) {
+      render(impl, blocks);
+      YSE::DSP::buffer& out = impl.getOutputSource().samples[0];
+      return out.getPtr()[out.getLength() - 1] * scale;
+    };
+    impl.sendMessage(noteOnMsg(1, 60, 1.f));
+    scale = 0.5f / level(20);
+    impl.sendMessage(noteOffMsg(1, 60));
+    REQUIRE(level(20) == 0.f);
+    SOUND_STATUS intent = YSE::SS_WANTSTOPAUSE;
+    renderBlock(impl, intent);
+
+    SUBCASE("a switch that was only tapped") {
+      impl.sendMessage(noteOnMsg(1, 25, 1.f));
+      impl.sendMessage(noteOffMsg(1, 25));
+      impl.sendMessage(noteOnMsg(1, 60, 1.f));
+      CHECK(level(20) == doctest::Approx(0.25f).epsilon(1e-3));
+    }
+    SUBCASE("the last of two switches") {
+      impl.sendMessage(noteOnMsg(1, 24, 1.f));
+      impl.sendMessage(noteOffMsg(1, 24));
+      impl.sendMessage(noteOnMsg(1, 25, 1.f));
+      impl.sendMessage(noteOffMsg(1, 25));
+      impl.sendMessage(noteOnMsg(1, 24, 1.f));
+      impl.sendMessage(noteOffMsg(1, 24));
+      impl.sendMessage(noteOnMsg(1, 60, 1.f));
+      CHECK(level(20) == doctest::Approx(0.5f).epsilon(1e-3));
+    }
+    SUBCASE("legato mode: the last held note alone, with its attack") {
+      impl.sendMessage(legatoMsg(true, 0.1f, 0.05f));
+      impl.sendMessage(noteOnMsg(1, 60, 1.f));
+      impl.sendMessage(noteOnMsg(1, 62, 1.f));
+      impl.sendMessage(noteOnMsg(1, 64, 1.f));
+      // No crossfade: nothing was heard that it could take over from.
+      CHECK(level(3) == doctest::Approx(0.5f).epsilon(1e-3));
+      CHECK(level(40) == doctest::Approx(0.5f).epsilon(1e-3));
+      impl.sendMessage(noteOffMsg(1, 64));
+      CHECK(level(20) == 0.f);
+    }
+    SUBCASE("legato mode: the last held note takes over from one that sounded before") {
+      impl.sendMessage(noteOnMsg(1, 50, 1.f));
+      render(impl, 20);
+      intent = YSE::SS_WANTSTOPAUSE;
+      renderBlock(impl, intent);
+      impl.sendMessage(legatoMsg(true, 0.1f, 0.05f));
+      impl.sendMessage(noteOnMsg(1, 60, 1.f));
+      impl.sendMessage(noteOnMsg(1, 62, 1.f));
+      // Early in the crossfade: the old note, and little of the new one.
+      const float early = level(3);
+      CHECK(early > 0.5f);
+      CHECK(early < 0.7f);
+      CHECK(level(60) == doctest::Approx(0.5f).epsilon(1e-3));
+      impl.sendMessage(noteOffMsg(1, 62));
+      CHECK(level(20) == 0.f);
+    }
+  }
+
+  // A stop frees the voices in the middle of their notes (#1528).
+  TEST_CASE("synth keyboard: after a stop a voice starts its next note from rest (#1528)") {
+    // The first blocks of a note on the only voice, after another note that was
+    // cut by a stop, or that ended by itself.
+    auto second = [](dspVoice& proto, bool cut) {
+      implementationObject impl(nullptr);
+      impl.addVoiceGroup(&proto, 1, 0, 0, 127);
+      impl.setup();
+      impl.sendMessage(noteOnMsg(1, 40, 1.f));
+      render(impl, 50);
+      if (!cut) {
+        impl.sendMessage(noteOffMsg(1, 40));
+        render(impl, 2000);
+      }
+      SOUND_STATUS intent = YSE::SS_WANTSTOSTOP;
+      renderBlock(impl, intent);
+      impl.sendMessage(noteOnMsg(1, 60, 1.f));
+      intent = YSE::SS_WANTSTOPLAY;
+      std::vector<Flt> heard;
+      for (int i = 0; i < 20; ++i) {
+        renderBlock(impl, intent);
+        YSE::DSP::buffer& out = impl.getOutputSource().samples[0];
+        heard.insert(heard.end(), out.getPtr(), out.getPtr() + out.getLength());
+      }
+      return heard;
+    };
+    auto check = [&](dspVoice& proto) {
+      const std::vector<Flt> expected = second(proto, false);
+      const std::vector<Flt> got = second(proto, true);
+      REQUIRE(got.size() == expected.size());
+      Flt loudest = 0.f, off = 0.f;
+      for (size_t i = 0; i < got.size(); ++i) {
+        loudest = std::max(loudest, std::abs(expected[i]));
+        off = std::max(off, std::abs(got[i] - expected[i]));
+      }
+      CHECK(loudest > 0.01f);
+      CHECK(off < 1e-4f);
+    };
+    SUBCASE("sine") {
+      sineVoice proto;
+      proto.attack(0.02f).decay(0.01f).sustain(0.8f).release(0.02f);
+      check(proto);
+    }
+    SUBCASE("virtual analog") {
+      YSE::SYNTH::vaVoice proto;
+      proto.parameters().ampAttack.store(0.02f);
+      proto.parameters().filterAttack.store(0.02f);
+      check(proto);
+    }
+    SUBCASE("FM") {
+      YSE::SYNTH::fmVoice proto;
+      check(proto);
+    }
+    SUBCASE("sampler") {
+      auto inst = std::make_shared<YSE::SYNTH::samplerInstrument>();
+      YSE::DSP::sfzRegion& r = addRegion(*inst, 200000, [](long i) {
+        return 0.5f * std::sin(static_cast<float>(i % 100) * 0.0628318f);
+      });
+      r.egAttack = 0.02f;
+      YSE::SYNTH::samplerVoice proto;
+      proto.setInstrument(inst);
+      check(proto);
+    }
+  }
+
+  // The inbox holds a bit over 1000 messages; these push it over its limit.
+  TEST_CASE("synth keyboard: a full inbox leaves no note that never ends (#1502)") {
+    implementationObject impl(nullptr);
+    levelVoice proto;
+    impl.addVoiceGroup(&proto, 4, 0, 0, 127);
+    impl.setup();
+    float scale = 1.f;
+    auto level = [&](int blocks) {
+      render(impl, blocks);
+      YSE::DSP::buffer& out = impl.getOutputSource().samples[0];
+      return out.getPtr()[out.getLength() - 1] * scale;
+    };
+    impl.sendMessage(noteOnMsg(1, 60, 1.f));
+    scale = 60.f / level(20);
+    auto flood = [&] {
+      for (int i = 0; i < 3000; ++i)
+        impl.sendMessage(ccMsg(1, 7, static_cast<float>(i % 2)));
+    };
+    messageObject allOff;
+    allOff.ID = YSE::SYNTH::ALL_NOTES_OFF;
+    allOff.allOff.channel = 1;
+
+    auto cases = [&] {
+      SUBCASE("a note-off, and the other notes stay") {
+        impl.sendMessage(noteOnMsg(1, 50, 1.f));
+        impl.sendMessage(noteOnMsg(0, 40, 1.f));
+        flood();
+        impl.sendMessage(noteOffMsg(1, 60));
+        impl.sendMessage(noteOffMsg(0, 40));
+        CHECK(level(20) == doctest::Approx(50.f).epsilon(1e-3));
+        // The keyboard works as before.
+        impl.sendMessage(noteOnMsg(1, 60, 1.f));
+        CHECK(level(20) == doctest::Approx(110.f).epsilon(1e-3));
+        impl.sendMessage(noteOffMsg(1, 60));
+        impl.sendMessage(noteOffMsg(1, 50));
+        CHECK(level(1) == 0.f);
+      }
+      SUBCASE("all notes off") {
+        impl.sendMessage(noteOnMsg(2, 50, 1.f));
+        flood();
+        impl.sendMessage(allOff);
+        CHECK(level(20) == doctest::Approx(50.f).epsilon(1e-3));
+      }
+      SUBCASE("a pedal that comes up") {
+        SUBCASE("sustain") {
+          impl.sendMessage(sustainMsg(1, true));
+          impl.sendMessage(noteOffMsg(1, 60));
+          flood();
+          impl.sendMessage(sustainMsg(1, false));
+        }
+        SUBCASE("sustain, as a controller, and down again") {
+          impl.sendMessage(ccMsg(1, 64, 1.f));
+          impl.sendMessage(noteOffMsg(1, 60));
+          flood();
+          impl.sendMessage(ccMsg(1, 64, 0.f));
+          impl.sendMessage(ccMsg(1, 64, 0.75f));
+        }
+        SUBCASE("sostenuto, and then the key") {
+          impl.sendMessage(sostenutoMsg(1, true));
+          flood();
+          impl.sendMessage(sostenutoMsg(1, false));
+          impl.sendMessage(noteOffMsg(1, 60));
+        }
+        CHECK(level(2) == 0.f);
+      }
+      SUBCASE("a pedal that stays down holds on") {
+        flood();
+        impl.sendMessage(sustainMsg(1, true));
+        CHECK(level(2) == doctest::Approx(60.f).epsilon(1e-3));
+        CHECK(impl.getSustain(1));
+        impl.sendMessage(noteOffMsg(1, 60));
+        CHECK(level(2) == doctest::Approx(-60.f).epsilon(1e-3));
+      }
+    };
+    SUBCASE("while it plays") {
+      cases();
+    }
+    SUBCASE("while it is paused") {
+      SOUND_STATUS intent = YSE::SS_WANTSTOPAUSE;
+      renderBlock(impl, intent);
+      cases();
+    }
+  }
+
+  TEST_CASE("synth keyboard: a sender that overruns the inbox leaves no note behind (#1502)") {
+    implementationObject impl(nullptr);
+    levelVoice proto;
+    impl.addVoiceGroup(&proto, 8, 0, 0, 127);
+    impl.setup();
+    std::atomic<bool> done{false};
+    std::thread sender([&] {
+      for (int i = 0; i < 60000; ++i) {
+        const int channel = 1 + i % 16;
+        const int note = (i * 7) % 128;
+        if (i % 5 == 0) impl.sendMessage(sustainMsg(channel, true));
+        impl.sendMessage(noteOnMsg(channel, note, 1.f));
+        impl.sendMessage(ccMsg(channel, 7, 0.5f));
+        impl.sendMessage(noteOffMsg(channel, note));
+        if (i % 5 == 0) impl.sendMessage(sustainMsg(channel, false));
+      }
+      done.store(true);
+    });
+    // Play and pause by turns, until everything was sent.
+    for (int i = 0; !done.load(); ++i) {
+      SOUND_STATUS intent = i % 20 < 10 ? YSE::SS_PLAYING : YSE::SS_PAUSED;
+      renderBlock(impl, intent);
+    }
+    sender.join();
+    render(impl, 40);
+    CHECK(TestHelpers::measureRms(impl.getOutputSource().samples[0]) == 0.f);
+    for (int channel = 1; channel <= 16; ++channel)
+      CHECK_FALSE(impl.getSustain(channel));
+    impl.sendMessage(noteOnMsg(1, 60, 1.f));
+    render(impl, 2);
+    CHECK(TestHelpers::measureRms(impl.getOutputSource().samples[0]) > 0.f);
   }
 
   // ─── the sampler's release regions follow the keyboard state (#1469) ──────

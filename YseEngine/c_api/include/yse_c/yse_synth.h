@@ -277,7 +277,11 @@ YSE_C_API int yse_synth_get_num_voices(YseSynth* h);
 
 /* ─── notes and control ───────────────────────────────────────────────── */
 
-/** Start / release a note. velocity is normalised to [0, 1]. */
+/** Start / release a note. velocity is normalised to [0, 1].
+   While the synth's sound is paused, stopped, virtual or not started yet, or the
+   engine is paused, no note starts. When the sound renders again, the notes that a
+   key or a pedal still holds start; those released meanwhile are not heard. Notes
+   sent before the voices are set up are all heard (issue #1502). */
 YSE_C_API void yse_synth_note_on(YseSynth* h, int channel, int note_number, float velocity);
 YSE_C_API void yse_synth_note_off(YseSynth* h, int channel, int note_number, float velocity);
 

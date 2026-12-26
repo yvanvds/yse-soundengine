@@ -40,6 +40,13 @@ namespace YSE {
       /** @brief Advance one block. Call once per DSP tick. */
       ramp& update();
 
+      /** @brief Advance one block without writing it, for when nobody will hear it.
+       *
+       *  Much cheaper than ``update``, and the ramp ends at the same time. The
+       *  ramp block keeps its old contents until the next ``update``.
+       */
+      ramp& skip();
+
       /** @brief Most recent ramp block. */
       YSE::DSP::buffer& operator()();
 
@@ -53,6 +60,9 @@ namespace YSE {
       ramp(ramp&);
 
     private:
+      // Work out the steps of the ramp that the last set() asked for.
+      void startRamp();
+
       aFlt target;
       aFlt time;
       aFlt current;

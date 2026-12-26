@@ -62,6 +62,8 @@ bool YSE::DEVICE::deviceManager::doOnCallback(int numSamples) {
     // No host processed a patcher insert either: end their render runs
     // (issue #1415).
     PATCHER::patcherImplementation::EndIdleInsertRuns();
+    // And no sound rendered a synth (issue #1502).
+    SYNTH::Manager().endBlock();
     return false;
   }
 
@@ -104,6 +106,9 @@ void YSE::DEVICE::deviceManager::renderOneBlock() {
   // processed in it ends its render run, as a sound's dsp() ends its
   // patcher's on a block it does not render (issue #1415).
   PATCHER::patcherImplementation::EndIdleInsertRuns();
+  // A synth whose sound is paused, stopped or virtual was not rendered: it
+  // follows its keys and controllers here (issue #1502).
+  SYNTH::Manager().endBlock();
 }
 
 void YSE::DEVICE::deviceManager::renderOffline(int blocks) {

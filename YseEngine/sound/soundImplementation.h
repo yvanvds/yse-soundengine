@@ -362,6 +362,25 @@ namespace YSE {
       // The body of dsp(): true when the sound rendered this block, which for
       // a patcher sound means its patcher's Calculate ran (issue #1414).
       Bool dspFunc_render();
+      // Hand a new volume or fadeAndStop() to the fader. False when the fade of a
+      // fadeAndStop() has ended: the sound is stopped and rewound now.
+      Bool dspFunc_volume();
+      // Back to the start of the source, for a stop that no rendered block
+      // completes (issue #1534): file->read() does it for one that does. Only
+      // for a sound that is silent. Drops a position set before the stop.
+      void dspFunc_rewind();
+      // Move the playhead to a new position from the interface.
+      void dspFunc_position();
+      // Stop or pause a sound that was virtual in the last block. It is silent,
+      // so that needs no fade and completes at once (issue #1532).
+      void dspFunc_endVirtual();
+      // Give the DSP source a block that is not mixed, to pass on a stop or a
+      // pause (issues #1528, #1532). A synth frees its voices in the block that
+      // stops its sound, and a sound that was paused or virtual, or has just
+      // faded out, does not render that block. Audio thread, from dsp().
+      void processUnheard(SOUND_STATUS& intent);
+      // Audio thread only: the sound was stopped in the block dsp() is in.
+      Bool stoppedThisBlock = false;
 
       // ── Caller-owned source and insert (issues #1337, #1340) ─────────────
       //
@@ -459,6 +478,9 @@ namespace YSE {
       Flt newFilePos; // this is a new value, set from the front end
       Flt currentFilePos; // this gets updated after dsp, so we can query the file position
       Bool setFilePos; // this signals the dsp function to get his position from newFilePos
+      // newFilePos was set after the stop() or fadeAndStop() that is under way, so
+      // the rewind of that stop keeps it for the next play (issue #1534).
+      Bool filePosAfterStop;
 
       SOUND_STATUS status_dsp; // use in dsp only
       SOUND_STATUS status_upd; // use outside dsp, is synced

@@ -123,7 +123,18 @@ namespace YSE {
       interfaceObject& addVoices(dspVoice& prototype, int numVoices, int channel = 0,
                                  int lowestNote = 0, int highestNote = 127);
 
-      /** @brief Start a note. ``velocity`` is normalised to [0, 1]. */
+      /** @brief Start a note. ``velocity`` is normalised to [0, 1].
+       *
+       *  While the synth's sound does not render, because it is paused, stopped,
+       *  virtual or not started yet, or the engine is paused, no note starts. When
+       *  the sound renders again, the notes that are still held then start, by
+       *  their key or by a pedal; those that were let go meanwhile are not heard.
+       *  Pedals, controllers, the pitch wheel, aftertouch and the legato mode are
+       *  as last sent. Notes sent before the voices are set up are all heard.
+       *
+       *  Messages wait in an inbox of about 1000, which every block empties. A
+       *  note that finds it full is dropped, and so is a controller. Note-offs,
+       *  ``allNotesOff`` and pedals always arrive. */
       interfaceObject& noteOn(int channel, int noteNumber, float velocity);
 
       /** @brief Release a note. */

@@ -46,6 +46,10 @@ namespace YSE {
         captured[0] |= down[0];
         captured[1] |= down[1];
       }
+      /** @brief The sostenuto pedal holds key @p note, if it is down. */
+      void capture(int note) {
+        if (test(down, note)) set(captured, note);
+      }
       /** @brief The sostenuto pedal came up. */
       void sostenutoUp() {
         captured = {};
