@@ -502,6 +502,9 @@ namespace YSE {
       SOUND_STATUS status_upd; // use outside dsp, is synced
       // this contains an action from the sound interface
       SOUND_INTENT headIntent;
+      // A restart() still has to rewind. Apart from headIntent, as a play() or a
+      // pause() in the same update replaces that (issue #1547).
+      Bool restartPending;
 
       // sound properties
       Pos pos; // desired position

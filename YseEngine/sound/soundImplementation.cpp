@@ -54,6 +54,7 @@ YSE::SOUND::implementationObject::implementationObject(sound* head)
     setFilePos(false),
     filePosAfterStop(false),
     headIntent(SI_NONE),
+    restartPending(false),
     pos(0.0f),
     newPos(0.f),
     lastPos(0.f),
@@ -586,7 +587,10 @@ void YSE::SOUND::implementationObject::parseMessage(const messageObject& message
     headIntent = message.intentValue;
     if (headIntent == SI_STOP) filePosAfterStop = false;
     // A restart begins at the start: only a position set after it counts (#1538).
-    if (headIntent == SI_RESTART) setFilePos = false;
+    if (headIntent == SI_RESTART) {
+      setFilePos = false;
+      restartPending = true;
+    }
     break;
   }
   case MESSAGE::OCCLUSION: {
@@ -736,6 +740,15 @@ Bool YSE::SOUND::implementationObject::dsp() {
   endsThisBlock = false;
   const Bool rendered = dspFunc_render();
   heardLastBlock = rendered && !virtualFadeOut;
+  // restart() and then pause(): only now, as the pause fades out where the sound
+  // was. A position set since then stays for the next play (issue #1547). Other
+  // sources cannot be rewound here: they hear of the restart when they play.
+  if (restartPending && playerType == PT_FILE && status_dsp == SS_PAUSED) {
+    restartPending = false;
+    filePtr = 0.f;
+    currentFilePos = 0.f;
+    if (streaming) file->seek(0, looping);
+  }
   // Only a synth has a pre-spatialized bed. Other sources are not told.
   if (stoppedThisBlock && !rendered && preSpatialized) {
     SOUND_STATUS stop = SS_WANTSTOSTOP;
@@ -975,6 +988,7 @@ void YSE::SOUND::implementationObject::dspFunc_end() {
 }
 
 void YSE::SOUND::implementationObject::dspFunc_rewind() {
+  restartPending = false;
   filePtr = 0.f;
   currentFilePos = 0.f;
   if (!filePosAfterStop) setFilePos = false;
@@ -985,8 +999,8 @@ void YSE::SOUND::implementationObject::dspFunc_rewind() {
 
 void YSE::SOUND::implementationObject::dspFunc_position() {
   // A position set after a stop() waits for the next play: the stop still fades
-  // out where it is, and then rewinds.
-  if (setFilePos && !filePosAfterStop) {
+  // out where it is, and then rewinds. So does a pause() after a restart().
+  if (setFilePos && !filePosAfterStop && !restartPending) {
     Clamp(newFilePos, 0.f, static_cast<Flt>(file->length()));
     if (streaming) {
       // For a streaming sound filePtr is buffer-local (issue #185), so an
@@ -1034,6 +1048,11 @@ void YSE::SOUND::implementationObject::dspFunc_endVirtual() {
 }
 
 void YSE::SOUND::implementationObject::dspFunc_play() {
+  if (restartPending) {
+    restartPending = false;
+    status_dsp = SS_WANTSTORESTART;
+    return;
+  }
   // A file sound that still fades out is heard, so it fades in from the level it
   // has reached (issue #1540). Not to a new position: a stream is silent until
   // it has read the data there. A DSP source has a fade of its own.
@@ -1052,12 +1071,12 @@ void YSE::SOUND::implementationObject::dspFunc_play() {
 void YSE::SOUND::implementationObject::dspFunc_parseIntent() {
   switch (headIntent) {
   case SI_RESTART: {
-    status_dsp = SS_WANTSTORESTART;
+    dspFunc_play(); // restartPending is set
     break;
   }
 
   case SI_PLAY: {
-    if (status_dsp != SS_PLAYING && status_dsp != SS_PLAYING_FULL_VOLUME) {
+    if (restartPending || (status_dsp != SS_PLAYING && status_dsp != SS_PLAYING_FULL_VOLUME)) {
       dspFunc_play();
     }
     break;
@@ -1066,11 +1085,14 @@ void YSE::SOUND::implementationObject::dspFunc_parseIntent() {
   case SI_PAUSE: {
     if (status_dsp != SS_STOPPED && status_dsp != SS_PAUSED) {
       status_dsp = SS_WANTSTOPAUSE;
+    } else if (status_dsp == SS_STOPPED) {
+      restartPending = false; // at the start already
     }
     break;
   }
 
   case SI_STOP: {
+    restartPending = false; // a stop rewinds
     if (status_dsp != SS_STOPPED && status_dsp != SS_PAUSED) {
       status_dsp = SS_WANTSTOSTOP;
       stoppedThisBlock = true;
