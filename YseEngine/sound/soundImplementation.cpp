@@ -926,6 +926,9 @@ Bool YSE::SOUND::implementationObject::dspFunc_render() {
   fader.update();
   // In the fader and after any insert, as in dspFunc_fadeOut().
   if (fadesIn) DSP::FastFadeIn(fader(), fader().getLength());
+  // A file and a DSP source fade out before the insert, which can have a tail. When
+  // the source is done, this is also the last block of the insert (issue #1554).
+  if (post_dsp != nullptr && (status_dsp == SS_STOPPED || status_dsp == SS_PAUSED)) fadesOut = true;
   if (endsThisBlock) {
     dspFunc_end();
   } else if (fadesOut) {

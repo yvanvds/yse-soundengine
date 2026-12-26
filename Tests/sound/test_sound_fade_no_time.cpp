@@ -5,7 +5,7 @@
 //
 // stop() and pause() did the same with a synth and a patcher (issue #1550). They
 // now have that last block too. The first block after a pause fades in (issue
-// #1553).
+// #1553). The other kinds cut off what their insert still gave (issue #1554).
 //
 // Oracle: the largest step between two samples. The sources are steady, or rise
 // and fall slowly, so a cut is a step of about the level that was heard.
@@ -378,25 +378,46 @@ TEST_SUITE("sound") {
     }
   }
 
-  TEST_CASE("sound: stop() and pause() of a synth or a patcher fade its insert too (#1550)") {
+  TEST_CASE("sound: stop() and pause() fade the insert of the sound too (#1550, #1554)") {
     if (!TestHelpers::engineInit()) return;
-    for (Kind kind : {SYNTH, PATCHER}) {
-      for (bool stops : {true, false}) {
-        CAPTURE(static_cast<int>(kind));
-        CAPTURE(stops);
-        Scene s(kind);
-        s.sound.setDSP(&s.insert);
-        s.run(20);
-        s.largestStep = 0.f;
-        if (stops)
-          s.sound.stop();
-        else
-          s.sound.pause();
-        s.run(4);
-        CHECK(s.last == 0.f);
-        CHECK(s.largestStep < 0.03f);
-      }
+    const Kind kind = anyKind();
+    CAPTURE(static_cast<int>(kind));
+    enum How { STOP, PAUSE, PAUSE_AND_TIME };
+    for (How how : {STOP, PAUSE, PAUSE_AND_TIME}) {
+      CAPTURE(static_cast<int>(how));
+      Scene s(kind);
+      s.sound.setDSP(&s.insert);
+      s.run(20);
+      s.largestStep = 0.f;
+      if (how == STOP)
+        s.sound.stop();
+      else
+        s.sound.pause();
+      if (how == PAUSE_AND_TIME) s.sound.time(1000.f);
+      s.run(4);
+      CHECK(s.last == 0.f);
+      CHECK(s.largestStep < 0.03f);
+      CHECK(s.sound.isStopped() == (how == STOP));
     }
+  }
+
+  TEST_CASE("sound: the end of a file sound fades its insert too (#1554)") {
+    if (!TestHelpers::engineInit()) return;
+    Scene s(BUFFER);
+    // The source itself ends in silence.
+    constexpr UInt kTail = 4000;
+    for (UInt i = 0; i < kTail; ++i)
+      s.buffer.getPtr()[kFrames - 1 - i] = 0.5f * static_cast<Flt>(i) / static_cast<Flt>(kTail);
+    s.sound.setDSP(&s.insert);
+    s.sound.looping(false);
+    s.sound.time(static_cast<Flt>(kFrames - 2 * kTail));
+    s.run(20);
+    REQUIRE(s.sound.isPlaying());
+    s.largestStep = 0.f;
+    s.run(60);
+    CHECK(s.sound.isStopped());
+    CHECK(s.last == 0.f);
+    CHECK(s.largestStep < 0.03f);
   }
 
   TEST_CASE("sound: play() after a pause starts without a click (#1553)") {
