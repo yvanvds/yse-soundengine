@@ -37,7 +37,7 @@ namespace YSE {
       VA_PULSE, ///< Band-limited pulse with variable width (PWM).
       VA_TRIANGLE, ///< Band-limited triangle.
       VA_SINE, ///< Sine.
-      VA_NOISE, ///< White noise.
+      VA_NOISE, ///< White noise; every voice plays a sequence of its own.
       VA_WAVETABLE, ///< Morph across the wavetable bank (see ``vaParams``).
       VA_WAVEFORM_COUNT_, ///< Sentinel: number of waveforms, not a valid value. Keep last.
     };
@@ -202,6 +202,11 @@ namespace YSE {
      *  Everything the audio thread needs is allocated up front (tables in the
      *  patch, per-voice buffers/filter/LFO in the constructor), so ``process``
      *  and ``clone``'s copy stay allocation-free on their respective threads.
+     *
+     *  Every voice has its own ``VA_NOISE`` sequence, so the notes of a chord
+     *  add up to denser noise, and a new note goes on where the voice's last one
+     *  left off. ``YSE::RandomSeed()`` before the prototype is built repeats the
+     *  sequences of the prototype and of all its clones (issue #1515).
      */
     class API vaVoice : public dspVoice {
     public:
@@ -243,7 +248,14 @@ namespace YSE {
 
       // ---- per-voice state (independent per clone) ---------------------------
       Dbl oscPhase[vaParams::kNumOsc];
+      // The voice draws noiseSeed when it is built. A clone gets its seed from
+      // its prototype's seed and the number of clones before it, not from the
+      // engine's generator: it is built on the setup thread, whose random
+      // stream depends on which thread draws first, so RandomSeed() would not
+      // repeat it (issue #1515). cloneCount is only touched by the setup thread.
+      const UInt noiseSeed;
       UInt noiseState;
+      mutable UInt cloneCount;
       DSP::lfo lfoOsc;
       vaADSR ampEnv;
       vaADSR filEnv;

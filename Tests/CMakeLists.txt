@@ -283,6 +283,7 @@ set(YSE_TEST_SOURCES
   patcher/test_patcher_accum.cpp
   patcher/test_patcher_extremum.cpp
   patcher/test_patcher_running_extremum.cpp
+  patcher/test_patcher_param.cpp
   patcher/test_patcher_past.cpp
   patcher/test_patcher_change.cpp
   patcher/test_patcher_togedge.cpp
@@ -1638,6 +1639,7 @@ set_source_files_properties(
   patcher/test_patcher_accum.cpp
   patcher/test_patcher_extremum.cpp
   patcher/test_patcher_running_extremum.cpp
+  patcher/test_patcher_param.cpp
   patcher/test_patcher_past.cpp
   patcher/test_patcher_change.cpp
   patcher/test_patcher_togedge.cpp

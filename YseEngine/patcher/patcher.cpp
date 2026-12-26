@@ -200,6 +200,23 @@ bool patcher::PassData(const std::string& value, const std::string& to) {
   return pimpl->PassData(value, to, T_GUI);
 }
 
+unsigned int patcher::Parameters() {
+  if (pimpl == nullptr) return 0;
+  return pimpl->Parameters();
+}
+
+bool patcher::GetParameterInfo(unsigned int index, patcherParameter& info) {
+  return pimpl != nullptr && pimpl->GetParameterInfo(index, info);
+}
+
+bool patcher::SetParameter(const std::string& name, float value) {
+  return pimpl != nullptr && pimpl->SetParameter(name, value);
+}
+
+bool patcher::GetParameter(const std::string& name, float& value) {
+  return pimpl != nullptr && pimpl->GetParameter(name, value);
+}
+
 void patcher::SetOscHandler(oscHandler* handler) {
   if (pimpl == nullptr) {
     // Before create(): nothing can dispatch yet, so keeping it is enough.

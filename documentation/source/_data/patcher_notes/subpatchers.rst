@@ -174,7 +174,8 @@ Cords cannot cross the boundary: ``Connect`` refuses a cord between an object
 inside and one outside, including the ``~poly`` itself. A ``~poly`` cannot be
 put inside another ``~poly`` or a ``~pfft``; a ``patcher`` or a ``~pfft``
 inside a voice is copied with it. A ``~dac`` or ``~adc`` inside does nothing.
-Names are not local: a ``.r`` inside receives in every voice. A loaded patch
+Names are not local: a ``.r`` inside receives in every voice, and a ``.param``
+inside is a parameter of the whole patch. A loaded patch
 fires each voice's ``.loadbang``; voices rebuilt by an edit do not. See
 :doc:`/patcher/subpatchers`.
 

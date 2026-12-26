@@ -74,6 +74,8 @@
 // pass rather than by anything the objects themselves do.
 #include "genericObjects/gLoadbang.h"
 #include "genericObjects/gLoadmess.h"
+#include "genericObjects/gParam.h"
+#include "genericObjects/dParam.h"
 // Subpatchers (issue #545): the façade and the two boundary objects. Storage
 // stays flat and only the addressing nests — see gSubpatcher.h. The audio-rate
 // boundary pair (issue #764) is the same pass-through carrying a buffer.
@@ -1167,6 +1169,11 @@ pRegistry::pRegistry() {
 
   Add(OBJ::G_RECEIVE, gReceive::Create);
   Add(OBJ::G_SEND, gSend::Create);
+
+  // The parameters a patch shows its host, as a number and as a signal
+  // (issue #1495)
+  Add(OBJ::G_PARAM, gParam::Create);
+  Add(OBJ::D_PARAM, dParam::Create);
 
   // A .s whose destination name arrives as a message rather than being fixed at
   // creation (issue #485)

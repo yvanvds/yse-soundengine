@@ -1083,7 +1083,7 @@ overrides only the ones it needs. Each one is documented in full in
        ``.funbuff``, ``.dict``, ``.array`` (see :doc:`file_format`)
    * - ``Loadbang``
      - Once, after ``ParseJSON`` has published the whole loaded patch
-     - ``.loadbang``, ``.loadmess``
+     - ``.loadbang``, ``.loadmess``, ``.param``
    * - ``Teardown``
      - Once, before the object is deleted or the patcher cleared, while every
        cord still exists

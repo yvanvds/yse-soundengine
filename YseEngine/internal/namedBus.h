@@ -159,7 +159,10 @@ namespace YSE {
       // System::close() (c_api/yse_bus.cpp).
       TapHandle subscribeTap(const std::string& prefix, TapSubscriber callback);
 
-      // Drop the tap that owns `handle`. No-op if the handle is unknown.
+      // Drop the tap that owns `handle`. No-op if the handle is unknown. Like
+      // unsubscribe(): no call to it starts after this returns, not even from a
+      // dispatch that has already picked its taps (issue #1514), and it never
+      // waits, so a bus callback may drop any tap, its own included.
       void unsubscribeTap(TapHandle handle);
 
       // Drain the audio-thread queue and dispatch each message. Must run on
@@ -202,10 +205,13 @@ namespace YSE {
         BusOrigin origin;
       };
 
+      // Shared with the dispatches that have picked it, like Subscription.
       struct TapSubscription {
         TapHandle handle;
         std::string prefix;
         TapSubscriber callback;
+        // Cleared by unsubscribeTap(). Guarded by subsMutex_.
+        bool live = true;
       };
 
       void dispatch(const std::string& name, const BusValue& value, BusOrigin origin);
@@ -266,7 +272,7 @@ namespace YSE {
       // flat vector: dispatch() scans it linearly, and the registered-tap
       // count is expected to stay tiny (a host subscribes a handful of
       // prefixes).
-      std::vector<TapSubscription> taps_;
+      std::vector<std::shared_ptr<TapSubscription>> taps_;
     };
 
     NamedBus& Bus();

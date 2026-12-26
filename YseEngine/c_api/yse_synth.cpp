@@ -227,9 +227,20 @@ YSE_C_API YseStatus yse_synth_add_voices_sine(YseSynth* h, int num_voices, int c
 YSE_C_API YseStatus yse_synth_add_voices_sampler(YseSynth* h, YseSfzInstrument* instrument,
                                                  int num_voices, int channel, int lowest_note,
                                                  int highest_note) {
+  return yse_synth_add_voices_sampler_ex(h, instrument, num_voices, channel, lowest_note,
+                                         highest_note, 1);
+}
+
+YSE_C_API YseStatus yse_synth_add_voices_sampler_ex(YseSynth* h, YseSfzInstrument* instrument,
+                                                    int num_voices, int channel, int lowest_note,
+                                                    int highest_note, int outputs) {
   if (!h) return YSE_ERR_INVALID_HANDLE;
   if (num_voices <= 0) {
     yse_c::set_last_error("yse_synth_add_voices_sampler: num_voices must be positive");
+    return YSE_ERR_INVALID_ARGUMENT;
+  }
+  if (outputs != 1 && outputs != 2) {
+    yse_c::set_last_error("yse_synth_add_voices_sampler_ex: outputs must be 1 or 2");
     return YSE_ERR_INVALID_ARGUMENT;
   }
   if (rejectIfAttached(h, "yse_synth_add_voices_sampler")) return YSE_ERR_GENERIC;
@@ -245,7 +256,7 @@ YSE_C_API YseStatus yse_synth_add_voices_sampler(YseSynth* h, YseSfzInstrument* 
     // Same prototype-ownership discipline as the sine path: build the prototype,
     // hand ownership to the handle BEFORE addVoices records its raw pointer. The
     // clones share the immutable region table + resident PCM (never duplicated).
-    auto proto = std::make_unique<YSE::SYNTH::samplerVoice>();
+    auto proto = std::make_unique<YSE::SYNTH::samplerVoice>(outputs);
     proto->setInstrument(inst);
     YSE::SYNTH::dspVoice* raw = proto.get();
     impl->prototypes.push_back(std::move(proto));

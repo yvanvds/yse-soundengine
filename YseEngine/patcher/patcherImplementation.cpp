@@ -8,6 +8,7 @@
 #include "genericObjects/pAdc.h"
 #include "genericObjects/gReceive.h"
 #include "genericObjects/gSend.h"
+#include "genericObjects/gParam.h"
 #include "genericObjects/dInlet.h"
 #include "genericObjects/dOutlet.h"
 #include "genericObjects/gInlet.h"
@@ -18,6 +19,7 @@
 #include "spectral/dPfft.h"
 #include "genericObjects/dPoly.h"
 #include "pHandle.hpp"
+#include "pListArgs.h"
 #include "../utils/json.hpp"
 #include <algorithm>
 #include <atomic>
@@ -30,6 +32,7 @@
 #include <thread>
 #include <unordered_map>
 #include <utility>
+#include <variant>
 #include <vector>
 #include "../implementations/logImplementation.h"
 #include "../internal/global.h"
@@ -86,6 +89,14 @@ namespace {
   // place there once the snapshot that holds it is published. Caller holds mtx.
   void JoinBus(pObject* object) {
     if (strcmp(object->Type(), YSE::OBJ::G_RECEIVE) == 0) static_cast<gReceive*>(object)->Join();
+  }
+
+  // `object` as a .param or ~param (issue #1495), or null.
+  parameterObject* AsParameter(pObject* object) {
+    const char* type = object->Type();
+    if (strcmp(type, YSE::OBJ::G_PARAM) != 0 && strcmp(type, YSE::OBJ::D_PARAM) != 0)
+      return nullptr;
+    return static_cast<parameterObject*>(object);
   }
 
   // The patcher whose Calculate() this thread is currently inside, or null
@@ -553,6 +564,12 @@ void patcherImplementation::SetName(const std::string& requested) {
   CollectVoiceObjects(voices);
   for (pObject* object : voices)
     object->OnPatcherRenamed();
+  // The patcher itself holds the bus addresses of the parameters (issue #1495).
+  for (auto& [slot, entry] : parameters_) {
+    if (entry.bus == 0) continue; // the next publish reads the new name
+    UnsubscribeParameter(entry);
+    SubscribeParameter(slot, entry);
+  }
   mtx.unlock();
 }
 
@@ -717,6 +734,12 @@ void patcherImplementation::Calculate(YSE::THREAD thread) {
   // this block, so a SetParams that precedes a PassData on the control thread
   // is also observed in that order here.
   ApplyPendingParams(g);
+  // Parameters set since the last block (issue #1495) go out before the queued
+  // values too, for the same reason.
+  if (g != nullptr) {
+    for (parameterObject* object : g->parameters)
+      object->SendIfNew(YSE::T_GUI);
+  }
   DeliverPendingValues(g);
   // Give any domain-clock binding still waiting on its clock another chance to
   // find it (issue #688), before the deferred drain below reads beat positions
@@ -1833,6 +1856,8 @@ bool patcherImplementation::ReplaceObjectUnlocked(YSE::pHandle* handle, const st
   pObject* fresh = staged.release();
   fresh->CopyStorageIdentity(*old);
   fresh->SetParent(this);
+  if (strcmp(fresh->Type(), OBJ::G_PARAM) == 0)
+    static_cast<gParam*>(fresh)->Succeed(*static_cast<const gParam*>(old));
   AssignGraphIds(fresh);
 
   // A per-object SetState (issue #1350): the saved state goes into the
@@ -2706,7 +2731,8 @@ bool patcherImplementation::DispatchToReceiver(const GraphState* g, ValueKind ki
   // (issue #1239): `.s p` with four `.r p` beside it fires all four, as in Max
   // and Pd. The walk is over the pinned snapshot, so it neither allocates nor
   // locks, and a receiver whose cascade sends again only nests another walk.
-  bool matched = false;
+  // A parameter is a receiver of its name too (issue #1495).
+  bool matched = DispatchToParameter(g, kind, to, intVal, floatVal, listVal, thread);
   for (pObject* obj : g->objects) {
     if (strcmp(obj->Type(), OBJ::G_RECEIVE) != 0) continue;
     if (obj->DataName() != to) continue;
@@ -2748,6 +2774,7 @@ bool patcherImplementation::EnqueueValue(ValueMsg& msg, const std::string& to) {
   // once the callers stopped reaching here from a T_GUI-tagged drain running on
   // the audio callback (issue #690).
   bool found = false;
+  bool parameter = false;
   mtx.lock();
   for (auto& x : objects) {
     if (strcmp(x.second->Type(), OBJ::G_RECEIVE) == 0 && to == x.second->DataName()) {
@@ -2755,8 +2782,14 @@ bool patcherImplementation::EnqueueValue(ValueMsg& msg, const std::string& to) {
       break;
     }
   }
+  if (const auto it = parameters_.find(to);
+      it != parameters_.end() && it->second.cell->Declared()) {
+    parameter = true;
+    ApplyToParameter(*it->second.cell, msg.kind, msg.intVal, msg.floatVal, msg.listVal,
+                     std::strlen(msg.listVal));
+  }
   mtx.unlock();
-  if (!found) return false;
+  if (!found) return parameter;
 
   if (!valueQueue_.try_push(msg)) {
     // Backpressure: the audio thread hasn't drained yet. Never block or allocate
@@ -2885,6 +2918,8 @@ std::string patcherImplementation::GetRecieveObjectsAsString() {
       result += " " + x.second->DataName();
     }
   }
+  for (const patcherParameter& p : parameterList_)
+    result += " " + p.name;
   return result;
 }
 
@@ -3071,6 +3106,7 @@ YSE::PATCHER::GraphState* patcherImplementation::BuildGraph() {
         g->adcs.push_back(object);
     }
     if (strcmp(type, YSE::OBJ::D_DSPSTRESS) == 0) g->measureLoad = true;
+    if (parameterObject* parameter = AsParameter(object)) g->parameters.push_back(parameter);
 
     for (int i = 0; i < object->NumOutputs(); i++) {
       PATCHER::outlet* out = object->GetOutlet(i);
@@ -3163,6 +3199,9 @@ YSE::PATCHER::GraphState* patcherImplementation::BuildGraph() {
   // voice order (issue #1040).
   std::stable_sort(g->emitters.begin(), g->emitters.end(),
                    [](pObject* a, pObject* b) { return a->GetID() < b->GetID(); });
+  // Likewise the order parameters go out in (issue #1495).
+  std::stable_sort(g->parameters.begin(), g->parameters.end(),
+                   [](parameterObject* a, parameterObject* b) { return a->GetID() < b->GetID(); });
   return g;
 }
 
@@ -3837,6 +3876,7 @@ void patcherImplementation::RebuildAndPublish() {
   // graph that renders them is built.
   std::vector<RetiredObject> voicesRetiring;
   SyncPolyVoicesUnlocked(voicesRetiring);
+  SyncParameters();
   GraphState* next = BuildGraph();
   // Only the control thread writes active_ (under mtx), so a relaxed load of
   // the prior pointer is fine; the audio thread reads it with acquire. The
@@ -3858,6 +3898,7 @@ void patcherImplementation::RebuildAndPublish() {
     JoinBus(any.second);
   for (pObject* copy : createdVoiceObjects_)
     JoinBus(copy);
+  SyncParameterBus();
   if (old != nullptr) {
     std::scoped_lock lk(reclaimMtx_);
     retiredGraphs_.emplace_back(old, audioBlock_.load(std::memory_order_acquire));
@@ -3873,6 +3914,157 @@ void patcherImplementation::RebuildAndPublish() {
     }
   }
   ScheduleReclaim();
+}
+
+// ─── parameters (issue #1495) ─────────────────────────────────────────────────
+
+std::shared_ptr<parameterCell> patcherImplementation::ParameterCell(const std::string& name) {
+  parameterEntry& entry = parameters_[name];
+  if (entry.cell == nullptr) entry.cell = std::make_shared<parameterCell>();
+  return entry.cell;
+}
+
+void patcherImplementation::SyncParameters() {
+  std::vector<parameterObject*> all;
+  for (const auto& any : objects) {
+    parameterObject* object = AsParameter(any.second);
+    if (object != nullptr && !object->DataName().empty()) all.push_back(object);
+  }
+  parameterList_.clear();
+  if (all.empty() && parameters_.empty()) return;
+  std::sort(all.begin(), all.end(),
+            [](parameterObject* a, parameterObject* b) { return a->GetID() < b->GetID(); });
+
+  std::map<std::string, const parameterDeclaration*> declared;
+  for (auto& [name, entry] : parameters_)
+    entry.used = false;
+  for (parameterObject* object : all) {
+    const std::string& name = object->DataName();
+    parameters_[name].used = true;
+    const parameterDeclaration& d = object->Declaration();
+    if (!d.valid) continue;
+    const auto [first, isFirst] = declared.emplace(name, &d);
+    if (!isFirst) {
+      object->DeclaredBy(*first->second);
+      continue;
+    }
+    object->Cell().Declare(d);
+    parameterList_.push_back({name, d.defaultValue, d.minimum, d.maximum, d.unit});
+  }
+  for (auto& [name, entry] : parameters_) {
+    if (declared.find(name) == declared.end()) entry.cell->Undeclare();
+  }
+}
+
+void patcherImplementation::SyncParameterBus() {
+  for (auto it = parameters_.begin(); it != parameters_.end();) {
+    if (it->second.used) {
+      if (it->second.bus == 0) SubscribeParameter(it->first, it->second);
+      ++it;
+      continue;
+    }
+    // The objects that had it hold their share of the cell until they are freed.
+    UnsubscribeParameter(it->second);
+    it = parameters_.erase(it);
+  }
+}
+
+void patcherImplementation::SubscribeParameter(const std::string& name, parameterEntry& entry) {
+  // No bus outside an engine session: see gReceive::subscribeFromParent.
+  if (!INTERNAL::Global().isActive()) return;
+  // Not its own .s and .forward, whose value came through PassData already
+  // (issue #943). Any bus thread: it writes the cell, and the next block sends.
+  entry.bus = INTERNAL::Bus().subscribe(
+      ScopedAddress(name),
+      [cell = entry.cell](const INTERNAL::BusValue& v) {
+        if (const int* i = std::get_if<int>(&v)) {
+          ApplyToParameter(*cell, ValueKind::Int, *i, 0.f, nullptr, 0);
+        } else if (const float* f = std::get_if<float>(&v)) {
+          ApplyToParameter(*cell, ValueKind::Float, 0, *f, nullptr, 0);
+        } else if (const auto* list = std::get_if<std::string>(&v)) {
+          ApplyToParameter(*cell, ValueKind::List, 0, 0.f, list->c_str(), list->size());
+        } else if (std::holds_alternative<std::monostate>(v)) {
+          ApplyToParameter(*cell, ValueKind::Bang, 0, 0.f, nullptr, 0);
+        }
+      },
+      busOrigin_);
+}
+
+void patcherImplementation::UnsubscribeParameter(parameterEntry& entry) {
+  if (entry.bus == 0) return;
+  if (INTERNAL::Global().isActive()) INTERNAL::Bus().unsubscribe(entry.bus);
+  entry.bus = 0;
+}
+
+void patcherImplementation::ApplyToParameter(parameterCell& cell, ValueKind kind, int intVal,
+                                             float floatVal, const char* listVal,
+                                             std::size_t listLength) {
+  switch (kind) {
+  case ValueKind::Bang:
+    cell.Touch();
+    break;
+  case ValueKind::Int:
+    cell.Set(static_cast<float>(intVal));
+    break;
+  case ValueKind::Float:
+    cell.Set(floatVal);
+    break;
+  case ValueKind::List: {
+    float number = 0.f;
+    if (ReadNumericToken(listVal, listLength, number)) cell.Set(number);
+    break;
+  }
+  }
+}
+
+bool patcherImplementation::DispatchToParameter(const GraphState* g, ValueKind kind, const char* to,
+                                                int intVal, float floatVal,
+                                                const std::string& listVal, YSE::THREAD thread) {
+  for (parameterObject* object : g->parameters) {
+    if (object->DataName() != to) continue;
+    parameterCell& cell = object->Cell();
+    if (!cell.Declared()) return false;
+    ApplyToParameter(cell, kind, intVal, floatVal, listVal.c_str(), listVal.size());
+    SendParameter(cell, thread);
+    return true;
+  }
+  return false;
+}
+
+bool patcherImplementation::SendParameter(const parameterCell& cell, YSE::THREAD thread) {
+  if (tRenderingPatcher != this) return false;
+  const GraphState* g = currentBlockGraph_.load(std::memory_order_acquire);
+  if (g == nullptr) return false;
+  for (parameterObject* object : g->parameters) {
+    if (&object->Cell() == &cell) object->SendIfNew(thread);
+  }
+  return true;
+}
+
+unsigned int patcherImplementation::Parameters() {
+  const std::scoped_lock lk(mtx);
+  return static_cast<unsigned int>(parameterList_.size());
+}
+
+bool patcherImplementation::GetParameterInfo(unsigned int index, patcherParameter& info) {
+  const std::scoped_lock lk(mtx);
+  if (index >= parameterList_.size()) return false;
+  info = parameterList_[index];
+  return true;
+}
+
+bool patcherImplementation::SetParameter(const std::string& name, float value) {
+  const std::scoped_lock lk(mtx);
+  const auto it = parameters_.find(name);
+  return it != parameters_.end() && it->second.cell->Set(value);
+}
+
+bool patcherImplementation::GetParameter(const std::string& name, float& value) {
+  const std::scoped_lock lk(mtx);
+  const auto it = parameters_.find(name);
+  if (it == parameters_.end() || !it->second.cell->Declared()) return false;
+  value = it->second.cell->Load().value;
+  return true;
 }
 
 void patcherImplementation::ScheduleReclaim() {

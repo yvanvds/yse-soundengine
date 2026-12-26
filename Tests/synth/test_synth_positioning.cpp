@@ -130,6 +130,62 @@ TEST_SUITE("synthpositioning") {
     YSE::System().close();
   }
 
+  // ── Two channels are the left and right of a stereo voice (#1490): apart, and
+  //    together never louder or elsewhere than a mono voice. ──
+  TEST_CASE("synthpositioning: panner places two channels left and right of the source (#1490)") {
+    YSE::System().close();
+    if (!YSE::System().initOffline()) return;
+
+    const UInt no = YSE::CHANNEL::Manager().getNumberOfOutputs();
+    REQUIRE(no == 2); // offline sessions are stereo
+
+    // The settled gain of each speaker for a source at pos with these channels.
+    auto gains = [no](const std::vector<Flt>& channels, const YSE::Pos& pos) {
+      MULTICHANNELBUFFER voice(channels.size());
+      for (size_t c = 0; c < channels.size(); ++c)
+        voice[c] = channels[c];
+      const std::vector<Flt> fader(voice[0].getLength(), 1.0f);
+      YSE::DSP::panner p;
+      p.resize(static_cast<UInt>(channels.size()));
+      p.update(pos);
+      MULTICHANNELBUFFER bed(no);
+      p.spread(voice, fader.data(), bed);
+      const UInt last = bed[0].getLength() - 1; // after the smoothing ramp
+      return std::vector<Flt>{bed[0].getPtr()[last], bed[1].getPtr()[last]};
+    };
+
+    const YSE::Pos places[] = {YSE::Pos(0.f),
+                               YSE::Pos(0.f, 0.f, 1.f),
+                               YSE::Pos(1.f, 0.f, 0.f),
+                               YSE::Pos(-3.f, 1.f, 2.f),
+                               YSE::Pos(0.5f, 0.f, -4.f),
+                               YSE::Pos(0.f, 5.f, 0.f)};
+    for (const YSE::Pos& pos : places) {
+      const std::vector<Flt> mono = gains({1.f}, pos);
+      const std::vector<Flt> both = gains({1.f, 1.f}, pos);
+      const std::vector<Flt> left = gains({1.f, 0.f}, pos);
+      const std::vector<Flt> right = gains({0.f, 1.f}, pos);
+      for (size_t j = 0; j < 2; ++j) {
+        CHECK(both[j] == doctest::Approx(mono[j]));
+        CHECK(left[j] + right[j] == doctest::Approx(mono[j]));
+        CHECK(left[j] >= 0.f);
+        CHECK(right[j] >= 0.f);
+      }
+    }
+
+    const YSE::Pos ahead(0.f, 0.f, 1.f);
+    CHECK(gains({1.f, 0.f}, ahead)[0] > 0.7f);
+    CHECK(std::fabs(gains({1.f, 0.f}, ahead)[1]) < 1e-6f);
+    CHECK(std::fabs(gains({0.f, 1.f}, ahead)[0]) < 1e-6f);
+    CHECK(gains({0.f, 1.f}, ahead)[1] > 0.7f);
+    // Behind the listener they change places; overhead they are one.
+    CHECK(std::fabs(gains({1.f, 0.f}, YSE::Pos(0.f, 0.f, -1.f))[0]) < 1e-6f);
+    const std::vector<Flt> above = gains({1.f, 0.f}, YSE::Pos(0.f, 1.f, 0.f));
+    CHECK(above[0] == doctest::Approx(above[1]));
+
+    YSE::System().close();
+  }
+
   // ── Device-restart resize path: panner.resize() re-snapshots the layout and
   //    re-sizes its gain vectors; the second sizing must still spread validly.
   //    This is exactly the code ensureDeviceWidth() runs when the device output

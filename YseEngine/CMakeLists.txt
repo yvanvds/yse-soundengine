@@ -453,6 +453,8 @@ set(YSE_SRCS
   patcher/genericObjects/gMtr.cpp
   patcher/genericObjects/gNext.cpp
   patcher/genericObjects/gOneBang.cpp
+  patcher/genericObjects/gParam.cpp
+  patcher/genericObjects/dParam.cpp
   patcher/genericObjects/gOutlet.cpp
   patcher/genericObjects/gPrint.cpp
   patcher/genericObjects/gQlist.cpp
@@ -986,6 +988,8 @@ set_source_files_properties(
   patcher/genericObjects/gMtr.cpp
   patcher/genericObjects/gNext.cpp
   patcher/genericObjects/gOneBang.cpp
+  patcher/genericObjects/gParam.cpp
+  patcher/genericObjects/dParam.cpp
   patcher/genericObjects/gOutlet.cpp
   patcher/genericObjects/gPrint.cpp
   patcher/genericObjects/gQlist.cpp

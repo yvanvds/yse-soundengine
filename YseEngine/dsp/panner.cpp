@@ -262,9 +262,9 @@ namespace YSE {
       if (correctPower > 1) correctPower = 1;
 
       for (UInt x = 0; x < srcChannels; x++) {
-        // Voices are mono in this epic, so there is no multichannel spread term
+        // A source has one position and no multichannel spread term
         // (spread == 0 -> spreadAdjust == 0). Kept explicit to mirror the sound
-        // path's structure.
+        // path's structure. Two channels are told apart below.
         const Flt spreadAdjust = 0.f;
 
         for (UInt i = 0; i < numOutputs; i++) {
@@ -285,6 +285,14 @@ namespace YSE {
           if (spkIsLFE[j]) continue; // leave the LFE buffer silent
           Flt ratio = computePanRatio(initGainScratch[j], power, realSpeakers);
           Flt finalGain = static_cast<Flt>(::sqrt(correctPower * ratio));
+          if (srcChannels == 2) {
+            // Left and right of a stereo voice (#1490): a cardioid 90 degrees to
+            // that side of the source. The two add up to 1 at every speaker.
+            // horizFraction brings both to a half overhead, where a source has
+            // no left and right.
+            const Flt side = (x == 0) ? -0.5f * Pi : 0.5f * Pi;
+            finalGain *= (1 + horizFraction * std::cos(spkAngle[j] - (angle + side))) * 0.5f;
+          }
           finalGainCache[j][x] = finalGain;
         }
       }

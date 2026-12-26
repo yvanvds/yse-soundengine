@@ -175,17 +175,49 @@ YSE_C_API YseStatus yse_synth_add_voices_sine(YseSynth* h, int num_voices, int c
    one instrument on one channel are switched together.
    Its controllers (yse_sfz_get_controller_number) start at the values the file
    sets, on `channel` or on every channel; move them with
-   yse_synth_controller(). The voices have one output, so the pan of a region is
-   not applied.
+   yse_synth_controller().
+   The voices have one output, so the pan of a region (pan, pan_onccN) is not
+   applied and the channels of a stereo sample are summed (half of each): the
+   whole instrument plays from the position of the note. Use
+   yse_synth_add_voices_sampler_ex() with two outputs to hear both.
    YSE_ERR_INVALID_ARGUMENT if `instrument` is NULL or already destroyed. */
 YSE_C_API YseStatus yse_synth_add_voices_sampler(YseSynth* h, YseSfzInstrument* instrument,
                                                  int num_voices, int channel, int lowest_note,
                                                  int highest_note);
 
+/** yse_synth_add_voices_sampler, choosing the number of `outputs` of each voice
+   (issue #1490): 1, which is what yse_synth_add_voices_sampler gives, or 2 for
+   left and right. YSE_ERR_INVALID_ARGUMENT for any other number.
+
+   With two outputs the left and right channel of a stereo sample play from the
+   left and right output (issue #1521), and a mono sample plays from both. The pan
+   of each region is applied (pan, plus pan_onccN as its controller moves), left =
+   min(1, 1 - pan / 100) and right = min(1, 1 + pan / 100): for a stereo sample the
+   balance of its channels.
+
+   A note still has one position, from the sound, a position handler or
+   yse_synth_note_position(). Its left and right output play to the left and right
+   of that position, as seen from the listener:
+   - At the listener or straight ahead, on a stereo device, a region with pan=-100
+     is heard on the left speaker only.
+   - A mono sample with pan 0 sounds exactly as with one output, in place and in
+     level.
+   - The further a note is to one side, the less its pan is heard. At the far left
+     or right of a stereo device both outputs come from that one speaker, each at
+     half its level, so nothing gets lost.
+   - A note behind the listener has its left and right the other way round.
+   Two outputs cost more to mix than one, and each voice needs a second buffer. A
+   stereo sample in a region with a filter also needs a second filter. */
+YSE_C_API YseStatus yse_synth_add_voices_sampler_ex(YseSynth* h, YseSfzInstrument* instrument,
+                                                    int num_voices, int channel, int lowest_note,
+                                                    int highest_note, int outputs);
+
 /** Add a group of virtual-analog + wavetable voices with a fresh default patch.
    This establishes the synth's VA patch; the yse_synth_va_set_* setters below
    steer it. Call once per synth (a second call replaces which patch the setters
-   target — layering multiple VA groups is out of scope for the C API). */
+   target — layering multiple VA groups is out of scope for the C API). Each
+   voice plays its own YSE_VA_NOISE sequence; yse_random_seed() (yse_system.h)
+   before this call repeats them (#1515). */
 YSE_C_API YseStatus yse_synth_add_voices_va(YseSynth* h, int num_voices, int channel,
                                             int lowest_note, int highest_note);
 
@@ -325,7 +357,8 @@ YSE_C_API void yse_synth_soft_pedal(YseSynth* h, int channel, int down);
    Each channel then plays one line, and the pool needs a voice for both notes of
    a crossfade. Typical values are 0.1, 0.05 and 0; they are held within
    0..10, 0.005..10 and 0..10. It counts for the notes that start after the call.
-   Only the voices of yse_synth_add_voices_sampler react to it (issue #1474). */
+   Only sampler voices (yse_synth_add_voices_sampler / _ex) react to it (issue
+   #1474). */
 YSE_C_API void yse_synth_legato(YseSynth* h, int on, float offset, float crossfade, float glide);
 
 /** Install (or clear, with NULL) the audio-thread note-rewrite hook. The

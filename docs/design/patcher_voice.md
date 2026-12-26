@@ -179,12 +179,12 @@ A voice is mono, since the synth gives it one position. The copy is made with as
 source patcher was created with, and the voice adds them up. A stereo `~dac` therefore plays, and
 loses its width. The same signal on both channels is 6 dB louder than on one.
 
-This is also what a voice with two channels would give. The panner gives the channels of one voice the
-same position and the same gains, so adding them first is the same sound for less work. It is what a
-`sound` with a stereo patch and the default spread does too.
+It is what a `sound` with a stereo patch and the default spread does too.
 
-A patch that needs its left channel only, or a wide voice, has to say so itself. Placing the channels
-of a voice apart belongs in the panner, for all voices, and is not part of this.
+A patch that needs its left channel only, or a wide voice, has to say so itself. Since #1490 the panner
+places the channels of a voice with two outputs left and right of its position
+([per_note_positioning.md](per_note_positioning.md#voices-with-two-channels)), so a wide `patcherVoice`
+is possible later. It is not part of this.
 
 ## Names
 
@@ -346,6 +346,26 @@ second object with only a name follows the first.
   the default, and a preset is the host's.
 - **The value goes out after loading**, like `.loadbang`.
 - It does not depend on voices. A patch in a `sound` or a `DSP::patcherInsert` has the same knobs.
+
+Settled while building it (#1495):
+
+- **The value is in the patcher, not in an object.** There is one cell per name, shared by every object
+  of that name and by the name's one subscription on the bus. The host, `PassData` and the bus write the
+  cell at once, with no queue and no lock on the audio side, so setting works before anything renders and
+  as often as the host likes. Each block starts by sending what was written since the last one. Between
+  two blocks only the last value goes out.
+- **A `.s` in the patch, or a cord into the inlet, sends in the same block**, once for each write, as to a
+  `.r`.
+- **Of two declarations of one name, the first in the saved order counts.** The other follows it, and a
+  different one is logged. An object with only a name follows; without a declaration it is silent and the
+  name takes no values. A name with too few numbers declares nothing and is logged.
+- **The value outlives edits**, as long as an object has the name. A new range clamps it. A new default
+  replaces it while it still is the old default.
+- **`.param` sends after a load, not when it is created**, like `.loadbang`. A voice of a `~poly` made or
+  rebuilt while the patch plays does send, in its first block, since it has cords and nobody would send it
+  the value again. The copies of a patch synth voice should do the same.
+- **`~param` starts at the value**, without a ramp. With only a name it takes the ramp of the declaration,
+  or 20 ms from a `.param`. Inside a `~pfft` a block is a run of bins, so it does not ramp.
 
 Label, curve and grouping are for drawing. The host keeps them in the GUI properties of the object,
 which the file saves. All voices of a source share their values; two instruments with different

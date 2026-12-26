@@ -83,8 +83,9 @@ namespace YSE {
      *
      *  **Output.** ``operator()`` renders a block into ``left()`` and
      *  returns it; ``right()`` is filled by the same call. The voice mixes
-     *  its regions to two channels (a stereo sample is summed first); the
-     *  pan of each region places it, with the balance law
+     *  its regions to two channels. The left channel of a stereo sample goes
+     *  to ``left()`` and the right one to ``right()`` (issue #1521), a mono
+     *  sample to both. The pan of each region is their balance,
      *  ``left = min(1, 1 - pan / 100)``, ``right = min(1, 1 + pan / 100)``,
      *  so a centred region is at full level in both. The output is then
      *  scaled by ``volume()`` (dB), moved toward a new value by a one-pole

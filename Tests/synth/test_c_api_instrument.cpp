@@ -12,7 +12,7 @@
 // process-global teardown out of the crowded combined suite (#298/#304).
 //
 // Coverage against the #178 acceptance:
-//   - SFZ fixture loads and plays through the sampler voice group,
+//   - an SFZ file loads and is heard through the sampler voice group,
 //   - a VA patch is dialled in via the per-parameter setters and rendered,
 //   - a DX7 bank fixture is imported, enumerated, a patch selected, and rendered,
 //   - handle lifetime is enforced: double free and use-after-destroy are logged
@@ -31,6 +31,7 @@
 #include <vector>
 
 #include "support/timer_pacing.hpp"
+#include "support/wav_loop.hpp"
 #include "yse_c/yse_channel.h"
 #include "yse_c/yse_instrument.h"
 #include "yse_c/yse_synth.h"
@@ -144,8 +145,11 @@ namespace {
     return static_cast<bool>(f);
   }
 
-  // Write a 16-bit mono WAV of `frames` samples: a 1 kHz sine at half scale.
-  bool writeTone(const std::string& path, uint32_t frames) {
+  // Write a 16-bit WAV of `frames` samples: a 1 kHz sine at half scale times the
+  // level of each channel, one level per channel.
+  bool writeTone(const std::string& path, uint32_t frames,
+                 const std::vector<double>& levels = {1.0}) {
+    const uint32_t channels = static_cast<uint32_t>(levels.size());
     std::vector<uint8_t> b;
     auto put = [&b](uint32_t value, int bytes) {
       for (int i = 0; i < bytes; ++i)
@@ -154,21 +158,22 @@ namespace {
     auto tag = [&b](const char* text) { b.insert(b.end(), text, text + 4); };
     const uint32_t rate = 48000;
     tag("RIFF");
-    put(36 + frames * 2, 4);
+    put(36 + frames * channels * 2, 4);
     tag("WAVE");
     tag("fmt ");
     put(16, 4);
     put(1, 2); // PCM
-    put(1, 2); // mono
+    put(channels, 2);
     put(rate, 4);
-    put(rate * 2, 4);
-    put(2, 2);
+    put(rate * channels * 2, 4);
+    put(channels * 2, 2);
     put(16, 2);
     tag("data");
-    put(frames * 2, 4);
+    put(frames * channels * 2, 4);
     for (uint32_t i = 0; i < frames; ++i) {
       const double phase = 6.283185307179586 * (i % 48) / 48.0;
-      put(static_cast<uint32_t>(static_cast<int32_t>(16384.0 * std::sin(phase))), 2);
+      for (double level : levels)
+        put(static_cast<uint32_t>(static_cast<int32_t>(16384.0 * level * std::sin(phase))), 2);
     }
     std::ofstream f(path, std::ios::binary | std::ios::trunc);
     if (!f) return false;
@@ -208,6 +213,8 @@ TEST_SUITE("instrumentcapi") {
 
     // add-voices reject NULL / invalid arguments.
     CHECK(yse_synth_add_voices_sampler(nullptr, nullptr, 4, 0, 0, 127) == YSE_ERR_INVALID_HANDLE);
+    CHECK(yse_synth_add_voices_sampler_ex(nullptr, nullptr, 4, 0, 0, 127, 2) ==
+          YSE_ERR_INVALID_HANDLE);
     CHECK(yse_synth_add_voices_va(nullptr, 4, 0, 0, 127) == YSE_ERR_INVALID_HANDLE);
     CHECK(yse_synth_add_voices_fm(nullptr, 4, 0, 0, 127) == YSE_ERR_INVALID_HANDLE);
     CHECK(yse_synth_fm_set_patch(nullptr, nullptr, 0) == YSE_ERR_INVALID_HANDLE);
@@ -414,14 +421,26 @@ TEST_SUITE("instrumentcapi") {
 
   // ─── SFZ sampler: fixture loads, attaches, and plays ───────────────────────
 
-  TEST_CASE("c-api instrument: SFZ sampler loads a fixture and plays") {
+  TEST_CASE("c-api instrument: SFZ sampler loads a file and is heard (#1494)") {
     YseSystem* sys = yse_system_get();
     REQUIRE(sys != nullptr);
     yse_system_close(sys);
     if (yse_system_init_offline(sys) != YSE_OK) return; // unavailable → skip
 
-    // sfz_dedup.sfz names the real test_mono_44100.wav (audible PCM).
-    YseSfzInstrument* inst = yse_sfz_load((fixturesDir() + "/sfz_dedup.sfz").c_str());
+    // The regions of sfz_dedup.sfz on a tone: the sample of that fixture is silent.
+    const std::string tone = "yse_capi_1494.wav";
+    const std::string sfz = "yse_capi_1494.sfz";
+    REQUIRE(writeTone(tone, 4800)); // 100 ms, whole periods
+    {
+      std::ofstream f(sfz, std::ios::trunc);
+      f << "<group> loop_mode=loop_continuous\n"
+           "<region> sample=yse_capi_1494.wav key=c4\n"
+           "<region> sample=yse_capi_1494.wav lokey=c5 hikey=c6 pitch_keycenter=c5\n";
+      REQUIRE(static_cast<bool>(f));
+    }
+    YseSfzInstrument* inst = yse_sfz_load(sfz.c_str());
+    std::remove(sfz.c_str());
+    std::remove(tone.c_str());
     REQUIRE(inst != nullptr);
     CHECK(yse_sfz_is_valid(inst) == 1);
 
@@ -438,12 +457,30 @@ TEST_SUITE("instrumentcapi") {
     REQUIRE(drainUntilVoices(sys, syn, 4));
     CHECK(yse_synth_get_num_voices(syn) == 4);
 
-    // Play a couple of notes across the key range and render.
-    yse_synth_note_on(syn, 1, 60, 1.0f);
-    yse_synth_note_on(syn, 1, 72, 0.8f);
-    render(sys, 6);
-    yse_synth_all_notes_off(syn, 0);
-    render(sys, 8);
+    drainFor(sys, 50);
+
+    // The loudest block of the next `blocks`.
+    auto peak = [&](int blocks) {
+      float most = 0.f;
+      for (int i = 0; i < blocks; ++i) {
+        render(sys, 1);
+        most = std::max(most, yse_channel_get_peak_linear_post(yse_channel_master()));
+      }
+      return most;
+    };
+    REQUIRE(peak(4) == 0.f);
+
+    // A note in each region is heard, and ends with its release.
+    for (int key : {60, 72}) {
+      CAPTURE(key);
+      yse_synth_note_on(syn, 1, key, 1.0f);
+      render(sys, 20);
+      const float level = peak(20);
+      CHECK(level > 0.01f);
+      yse_synth_all_notes_off(syn, 0);
+      render(sys, 100);
+      CHECK(peak(20) < 0.001f * level);
+    }
 
     CHECK(yse_synth_is_valid(syn) == 1);
     CHECK(yse_synth_get_num_voices(syn) == 4);
@@ -656,6 +693,391 @@ TEST_SUITE("instrumentcapi") {
 
     yse_sound_destroy(monoSnd);
     yse_synth_destroy(mono);
+    yse_sound_destroy(snd);
+    yse_synth_destroy(syn);
+    drainFor(sys, 300);
+    yse_system_close(sys);
+  }
+
+  TEST_CASE("c-api instrument: a sampler voice has one output or two (#1490)") {
+    YseSfzInstrument* inst = yse_sfz_load((fixturesDir() + "/sfz_dedup.sfz").c_str());
+    REQUIRE(inst != nullptr);
+    YseSynth* syn = yse_synth_create();
+    REQUIRE(syn != nullptr);
+    for (const int outputs : {0, 3, -1}) {
+      yse_clear_last_error();
+      CHECK(yse_synth_add_voices_sampler_ex(syn, inst, 4, 0, 0, 127, outputs) ==
+            YSE_ERR_INVALID_ARGUMENT);
+      CHECK_FALSE(std::string(yse_last_error()).empty());
+    }
+    CHECK(yse_synth_add_voices_sampler_ex(syn, inst, 0, 0, 0, 127, 2) == YSE_ERR_INVALID_ARGUMENT);
+    CHECK(yse_synth_add_voices_sampler_ex(syn, nullptr, 4, 0, 0, 127, 2) ==
+          YSE_ERR_INVALID_ARGUMENT);
+    yse_clear_last_error();
+    CHECK(yse_synth_add_voices_sampler_ex(syn, inst, 4, 0, 0, 127, 1) == YSE_OK);
+    CHECK(yse_synth_add_voices_sampler_ex(syn, inst, 4, 0, 0, 127, 2) == YSE_OK);
+    yse_synth_destroy(syn);
+    yse_sfz_destroy(inst);
+  }
+
+  TEST_CASE("c-api instrument: two outputs play the pan of a region in the whole engine (#1490)") {
+    YseSystem* sys = yse_system_get();
+    REQUIRE(sys != nullptr);
+    yse_system_close(sys);
+    if (yse_system_init_offline(sys) != YSE_OK) return; // unavailable → skip
+
+    const std::string tone = "yse_capi_1490.wav";
+    const std::string sfz = "yse_capi_1490.sfz";
+    REQUIRE(writeTone(tone, 4800)); // 100 ms, whole periods
+    {
+      std::ofstream f(sfz, std::ios::trunc);
+      f << "<global> sample=yse_capi_1490.wav loop_mode=loop_continuous pitch_keytrack=0\n"
+           "<region> key=60 pan=-100\n"
+           "<region> key=61 pan=100\n"
+           "<region> key=62\n"
+           "<region> key=63 pan=-100 pan_oncc1=200\n";
+      REQUIRE(static_cast<bool>(f));
+    }
+    YseSfzInstrument* inst = yse_sfz_load(sfz.c_str());
+    std::remove(sfz.c_str());
+    std::remove(tone.c_str());
+    REQUIRE(inst != nullptr);
+    YseSynth* one = yse_synth_create();
+    REQUIRE(yse_synth_add_voices_sampler(one, inst, 2, 0, 0, 127) == YSE_OK);
+    YseSynth* two = yse_synth_create();
+    REQUIRE(yse_synth_add_voices_sampler_ex(two, inst, 2, 0, 0, 127, 2) == YSE_OK);
+    yse_sfz_destroy(inst);
+    YseSound* oneSnd = yse_sound_create();
+    REQUIRE(yse_synth_attach_to_sound(one, oneSnd, nullptr, 0.9f) == YSE_OK);
+    yse_sound_play(oneSnd);
+    YseSound* twoSnd = yse_sound_create();
+    REQUIRE(yse_synth_attach_to_sound(two, twoSnd, nullptr, 0.9f) == YSE_OK);
+    yse_sound_play(twoSnd);
+    REQUIRE(drainUntilVoices(sys, one, 2));
+    REQUIRE(drainUntilVoices(sys, two, 2));
+    drainFor(sys, 50);
+    REQUIRE(yse_channel_get_num_outputs(yse_channel_master()) == 2);
+
+    struct Sides {
+      float left = 0.f;
+      float right = 0.f;
+    };
+    // The loudest block of each speaker, once the controller and panner settled.
+    auto listen = [&] {
+      render(sys, 100);
+      Sides most;
+      for (int i = 0; i < 40; ++i) {
+        render(sys, 1);
+        YseChannel* out = yse_channel_master();
+        most.left = std::max(most.left, yse_channel_get_peak_linear_post_output(out, 0));
+        most.right = std::max(most.right, yse_channel_get_peak_linear_post_output(out, 1));
+      }
+      return most;
+    };
+    // Play one key alone, at x metres to the right of the listener.
+    auto play = [&](YseSynth* syn, int key, float x) {
+      yse_synth_note_on(syn, 1, key, 1.f);
+      yse_synth_note_position(syn, 1, key, x, 0.f, 0.f);
+      const Sides heard = listen();
+      yse_synth_all_notes_off(syn, 0);
+      render(sys, 100);
+      return heard;
+    };
+
+    // One output: no pan, in the middle.
+    const Sides mono = play(one, 60, 0.f);
+    const float level = mono.left;
+    REQUIRE(level > 0.001f);
+    CHECK(mono.right == doctest::Approx(level).epsilon(0.02));
+
+    const Sides left = play(two, 60, 0.f);
+    CHECK(left.left == doctest::Approx(level).epsilon(0.02));
+    CHECK(left.right < 0.001f * level);
+    const Sides right = play(two, 61, 0.f);
+    CHECK(right.left < 0.001f * level);
+    CHECK(right.right == doctest::Approx(level).epsilon(0.02));
+
+    // A region without a pan sounds as it does with one output, also to a side.
+    const Sides middle = play(two, 62, 0.f);
+    CHECK(middle.left == doctest::Approx(level).epsilon(0.02));
+    CHECK(middle.right == doctest::Approx(level).epsilon(0.02));
+    const Sides monoAside = play(one, 62, 1.f);
+    const Sides aside = play(two, 62, 1.f);
+    CHECK(monoAside.right > 1.3f * level);
+    CHECK(aside.left < 0.001f * level);
+    CHECK(aside.right == doctest::Approx(monoAside.right).epsilon(0.02));
+
+    // A region panned away from the side its note is on is softer, not gone.
+    const Sides away = play(two, 60, 1.f);
+    CHECK(away.left < 0.001f * level);
+    CHECK(away.right == doctest::Approx(0.5f * monoAside.right).epsilon(0.02));
+
+    // The pan follows its controller while the note sounds.
+    yse_synth_note_on(two, 1, 63, 1.f);
+    const Sides before = listen();
+    CHECK(before.left == doctest::Approx(level).epsilon(0.02));
+    CHECK(before.right < 0.001f * level);
+    yse_synth_controller(two, 1, 1, 1.f);
+    const Sides after = listen();
+    CHECK(after.left < 0.001f * level);
+    CHECK(after.right == doctest::Approx(level).epsilon(0.02));
+    yse_synth_all_notes_off(two, 0);
+
+    yse_sound_destroy(twoSnd);
+    yse_synth_destroy(two);
+    yse_sound_destroy(oneSnd);
+    yse_synth_destroy(one);
+    drainFor(sys, 300);
+    yse_system_close(sys);
+  }
+
+  TEST_CASE("c-api instrument: two outputs play a stereo sample in stereo (#1521)") {
+    YseSystem* sys = yse_system_get();
+    REQUIRE(sys != nullptr);
+    yse_system_close(sys);
+    if (yse_system_init_offline(sys) != YSE_OK) return; // unavailable → skip
+
+    const std::string mono = "yse_capi_1521_mono.wav";
+    const std::string wide = "yse_capi_1521_wide.wav";
+    const std::string sfz = "yse_capi_1521.sfz";
+    REQUIRE(writeTone(mono, 4800)); // 100 ms, whole periods
+    REQUIRE(writeTone(wide, 4800, {1.0, 0.25}));
+    {
+      std::ofstream f(sfz, std::ios::trunc);
+      f << "<global> sample=yse_capi_1521_wide.wav loop_mode=loop_continuous pitch_keytrack=0\n"
+           "<region> key=60\n"
+           "<region> key=61 cutoff=1000\n"
+           "<region> key=62 pan=100\n"
+           "<region> key=63 sample=yse_capi_1521_mono.wav\n";
+      REQUIRE(static_cast<bool>(f));
+    }
+    YseSfzInstrument* inst = yse_sfz_load(sfz.c_str());
+    std::remove(sfz.c_str());
+    std::remove(mono.c_str());
+    std::remove(wide.c_str());
+    REQUIRE(inst != nullptr);
+    YseSynth* one = yse_synth_create();
+    REQUIRE(yse_synth_add_voices_sampler(one, inst, 2, 0, 0, 127) == YSE_OK);
+    YseSynth* two = yse_synth_create();
+    REQUIRE(yse_synth_add_voices_sampler_ex(two, inst, 2, 0, 0, 127, 2) == YSE_OK);
+    yse_sfz_destroy(inst);
+    YseSound* oneSnd = yse_sound_create();
+    REQUIRE(yse_synth_attach_to_sound(one, oneSnd, nullptr, 0.9f) == YSE_OK);
+    yse_sound_play(oneSnd);
+    YseSound* twoSnd = yse_sound_create();
+    REQUIRE(yse_synth_attach_to_sound(two, twoSnd, nullptr, 0.9f) == YSE_OK);
+    yse_sound_play(twoSnd);
+    REQUIRE(drainUntilVoices(sys, one, 2));
+    REQUIRE(drainUntilVoices(sys, two, 2));
+    drainFor(sys, 50);
+    REQUIRE(yse_channel_get_num_outputs(yse_channel_master()) == 2);
+
+    struct Sides {
+      float left = 0.f;
+      float right = 0.f;
+    };
+    auto block = [&] {
+      render(sys, 1);
+      YseChannel* out = yse_channel_master();
+      return Sides{yse_channel_get_peak_linear_post_output(out, 0),
+                   yse_channel_get_peak_linear_post_output(out, 1)};
+    };
+    auto play = [&](YseSynth* syn, int key) {
+      yse_synth_note_on(syn, 1, key, 1.f);
+      render(sys, 100);
+      Sides most;
+      for (int i = 0; i < 40; ++i) {
+        const Sides now = block();
+        most.left = std::max(most.left, now.left);
+        most.right = std::max(most.right, now.right);
+      }
+      yse_synth_all_notes_off(syn, 0);
+      render(sys, 100);
+      return most;
+    };
+
+    // A mono sample: the same level on both sides, with one output and with two.
+    const float level = play(one, 63).left;
+    REQUIRE(level > 0.001f);
+    const Sides middle = play(two, 63);
+    CHECK(middle.left == doctest::Approx(level).epsilon(0.02));
+    CHECK(middle.right == doctest::Approx(level).epsilon(0.02));
+
+    // One output plays the sum of the channels, in the middle.
+    const Sides summed = play(one, 60);
+    CHECK(summed.left == doctest::Approx(0.625f * level).epsilon(0.02));
+    CHECK(summed.right == doctest::Approx(0.625f * level).epsilon(0.02));
+
+    // Two play each on its own side, also through a filter (its cutoff is the
+    // tone, where its gain is 1), and pan is their balance.
+    for (int key : {60, 61}) {
+      CAPTURE(key);
+      const Sides wideSides = play(two, key);
+      CHECK(wideSides.left == doctest::Approx(level).epsilon(0.02));
+      CHECK(wideSides.right == doctest::Approx(0.25f * level).epsilon(0.02));
+    }
+    const Sides panned = play(two, 62);
+    CHECK(panned.left < 0.001f * level);
+    CHECK(panned.right == doctest::Approx(0.25f * level).epsilon(0.02));
+
+    // While notes start, are stolen, slurred and released, the right side stays a
+    // quarter of the left in every block.
+    int heard = 0;
+    auto follow = [&](int blocks) {
+      for (int i = 0; i < blocks; ++i) {
+        const Sides now = block();
+        if (now.left < 0.01f * level) continue;
+        ++heard;
+        CHECK(now.right == doctest::Approx(0.25f * now.left).epsilon(0.02));
+      }
+    };
+    for (int i = 0; i < 4; ++i) { // two voices: the last two steal
+      yse_synth_note_on(two, 1, 60 + i % 2, 1.f);
+      follow(5);
+    }
+    yse_synth_all_notes_off(two, 0);
+    follow(60);
+    yse_synth_legato(two, 1, 0.01f, 0.02f, 0.f);
+    yse_synth_note_on(two, 1, 60, 1.f);
+    follow(5);
+    yse_synth_note_on(two, 1, 61, 1.f);
+    follow(20);
+    yse_synth_all_notes_off(two, 0);
+    follow(60);
+    CHECK(heard > 40);
+
+    yse_sound_destroy(twoSnd);
+    yse_synth_destroy(two);
+    yse_sound_destroy(oneSnd);
+    yse_synth_destroy(one);
+    drainFor(sys, 300);
+    yse_system_close(sys);
+  }
+
+  TEST_CASE("c-api instrument: a loop marked in a sample holds its note, not a sound (#1522)") {
+    YseSystem* sys = yse_system_get();
+    REQUIRE(sys != nullptr);
+    yse_system_close(sys);
+    if (yse_system_init_offline(sys) != YSE_OK) return; // unavailable → skip
+
+    const std::string wav = "yse_capi_1522.wav";
+    const std::string plain = "yse_capi_1522_plain.wav";
+    const std::string sfz = "yse_capi_1522.sfz";
+    REQUIRE(writeTone(wav, 4800)); // 100 ms, whole periods
+    REQUIRE(writeTone(plain, 4800));
+    REQUIRE(TestHelpers::markWavLoop(wav, 0, 4799));
+    {
+      std::ofstream f(sfz, std::ios::trunc);
+      f << "<global> pitch_keytrack=0\n"
+           "<region> key=60 sample=yse_capi_1522.wav\n"
+           "<region> key=61 sample=yse_capi_1522_plain.wav\n";
+      REQUIRE(static_cast<bool>(f));
+    }
+    YseSfzInstrument* inst = yse_sfz_load(sfz.c_str());
+    REQUIRE(inst != nullptr);
+    YseSynth* syn = yse_synth_create();
+    REQUIRE(yse_synth_add_voices_sampler(syn, inst, 2, 0, 0, 127) == YSE_OK);
+    yse_sfz_destroy(inst);
+    YseSound* snd = yse_sound_create();
+    REQUIRE(yse_synth_attach_to_sound(syn, snd, nullptr, 0.9f) == YSE_OK);
+    yse_sound_play(snd);
+    REQUIRE(drainUntilVoices(sys, syn, 2));
+    drainFor(sys, 50);
+
+    auto peak = [&](int blocks) {
+      float most = 0.f;
+      for (int i = 0; i < blocks; ++i) {
+        render(sys, 1);
+        most = std::max(most, yse_channel_get_peak_linear_post_output(yse_channel_master(), 0));
+      }
+      return most;
+    };
+    // Held for ten times the sample: only the marked one goes on.
+    yse_synth_note_on(syn, 1, 60, 1.f);
+    const float level = peak(20);
+    REQUIRE(level > 0.001f);
+    peak(380);
+    CHECK(peak(40) == doctest::Approx(level).epsilon(0.05));
+    yse_synth_all_notes_off(syn, 0);
+    peak(200);
+    CHECK(peak(20) < 0.001f * level);
+    yse_synth_note_on(syn, 1, 61, 1.f);
+    CHECK(peak(20) > 0.5f * level);
+    peak(380);
+    CHECK(peak(40) < 0.001f * level);
+    yse_synth_all_notes_off(syn, 0);
+    peak(20);
+
+    // The same marked file as a sound of its own ends, unless it is told to loop.
+    YseSound* once = yse_sound_create();
+    REQUIRE(yse_sound_load_file(once, wav.c_str(), nullptr, 0, 0.9f, 0) == YSE_OK);
+    yse_sound_play(once);
+    REQUIRE(TestHelpers::pacedPump(
+        3000, [&] { return yse_sound_is_playing(once) != 0; }, [&] { render(sys, 1); }, 2));
+    peak(400);
+    CHECK(yse_sound_is_playing(once) == 0);
+    CHECK(peak(40) < 0.001f * level);
+
+    std::remove(sfz.c_str());
+    std::remove(wav.c_str());
+    std::remove(plain.c_str());
+    yse_sound_destroy(once);
+    yse_sound_destroy(snd);
+    yse_synth_destroy(syn);
+    drainFor(sys, 300);
+    yse_system_close(sys);
+  }
+
+  TEST_CASE("c-api instrument: the mod wheel brings in a tremolo in the whole engine (#1518)") {
+    YseSystem* sys = yse_system_get();
+    REQUIRE(sys != nullptr);
+    yse_system_close(sys);
+    if (yse_system_init_offline(sys) != YSE_OK) return; // unavailable → skip
+
+    const std::string tone = "yse_capi_1518.wav";
+    const std::string sfz = "yse_capi_1518.sfz";
+    REQUIRE(writeTone(tone, 4800)); // whole periods
+    {
+      std::ofstream f(sfz, std::ios::trunc);
+      f << "<region> sample=yse_capi_1518.wav loop_mode=loop_continuous pitch_keytrack=0\n"
+           "amplfo_freq=6 amplfo_depthcc1=6\n";
+      REQUIRE(static_cast<bool>(f));
+    }
+    YseSfzInstrument* inst = yse_sfz_load(sfz.c_str());
+    std::remove(sfz.c_str());
+    std::remove(tone.c_str());
+    REQUIRE(inst != nullptr);
+    CHECK(yse_sfz_get_controller_number(inst, 0) == 1);
+    YseSynth* syn = yse_synth_create();
+    REQUIRE(yse_synth_add_voices_sampler(syn, inst, 2, 0, 0, 127) == YSE_OK);
+    yse_sfz_destroy(inst);
+    YseSound* snd = yse_sound_create();
+    REQUIRE(yse_synth_attach_to_sound(syn, snd, nullptr, 0.9f) == YSE_OK);
+    yse_sound_play(snd);
+    REQUIRE(drainUntilVoices(sys, syn, 2));
+    drainFor(sys, 50);
+
+    // The loudest block over the softest one, in more than a period of the LFO.
+    auto swing = [&] {
+      render(sys, 100);
+      float most = 0.f, least = 1e9f;
+      for (int i = 0; i < 100; ++i) {
+        render(sys, 1);
+        const float level = yse_channel_get_peak_linear_post_output(yse_channel_master(), 0);
+        most = std::max(most, level);
+        least = std::min(least, level);
+      }
+      REQUIRE(most > 0.001f);
+      return 20.f * std::log10(most / least);
+    };
+    yse_synth_note_on(syn, 1, 60, 1.f);
+    CHECK(swing() < 0.5f);
+    yse_synth_controller(syn, 1, 1, 1.f);
+    CHECK(swing() == doctest::Approx(12.f).epsilon(0.05)); // 6 dB either way
+    yse_synth_controller(syn, 1, 1, 0.5f);
+    CHECK(swing() == doctest::Approx(6.f).epsilon(0.08));
+    yse_synth_all_notes_off(syn, 0);
+
     yse_sound_destroy(snd);
     yse_synth_destroy(syn);
     drainFor(sys, 300);

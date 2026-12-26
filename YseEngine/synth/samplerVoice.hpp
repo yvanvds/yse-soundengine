@@ -64,6 +64,9 @@ namespace YSE {
        *  When 0 (e.g. a hand-built instrument), the fixed
        *  ``sampleRateAdjustment`` above is used unchanged. */
       Flt fileRate = 0.0f;
+      /** The loop that the file marks, in frames, the end included; SFZ_UNSET =
+       *  none. For what a region's loop opcodes leave open (issue #1522). */
+      long loopStart = DSP::SFZ_UNSET, loopEnd = DSP::SFZ_UNSET;
       bool silence = false; ///< sample=*silence — produces silence, no PCM.
       bool loaded = false; ///< PCM decoded (or silence), ready to render.
     };
@@ -139,7 +142,8 @@ namespace YSE {
      *  Sugar that builds a one-region instrument without an ``.sfz`` file. It
      *  emits the same flattened region model the parser produces, so a
      *  ``samplerConfig`` sampler behaves identically to the equivalent
-     *  hand-written one-region file.
+     *  hand-written one-region file. That includes the loop: a file that marks
+     *  one loops while the note sounds (spec §7).
      */
     class API samplerConfig {
     public:
@@ -263,24 +267,31 @@ namespace YSE {
 
     /**
      *  @brief A sine LFO for one layer (``amplfo_*``, ``fillfo_*``,
-     *         ``pitchlfo_*``), read every few samples.
+     *         ``pitchlfo_*``), read every few samples. Controllers can move its
+     *         depth and frequency while it runs.
      */
     class sfzLFO {
     public:
       /** @brief (Re)configure and restart, with the delay to come. */
       void configure(const DSP::sfzLfo& lfo, Flt sr);
+      /** @brief Go to another depth in a straight line over the next @p samples
+       *         (0 = at once), and to another frequency from the phase it is at. */
+      void follow(Flt newDepth, Flt newFreq, int samples);
       /** @brief Move @p samples on; return the value there, -depth..depth. */
       Flt advance(int samples);
-      /** @brief Whether it moves anything. */
+      /** @brief Whether it moves anything, or a controller can make it do so. */
       bool active() const {
-        return depth != 0.0f;
+        return running;
       }
 
     private:
       long wait = 0; // samples of the delay still to come
       double phase = 0.0, phaseStep = 0.0; // in cycles
       Flt fade = 1.0f, fadeStep = 0.0f;
-      Flt depth = 0.0f;
+      Flt rate = 48000.0f; // the sample rate
+      Flt depth = 0.0f, depthTarget = 0.0f;
+      int depthLeft = 0; // samples from the one to the other
+      bool running = false; // also at depth 0, while a controller can raise it
     };
 
     /** @brief What starts a note: the keyboard and the controllers at that
@@ -353,14 +364,17 @@ namespace YSE {
      *  region table and resident PCM (``instrument()``) while keeping its own
      *  independent per-layer playback state.
      *
-     *  **Channels.** A stereo sample is summed. With one output the regions'
-     *  ``pan`` is ignored; with two each region is placed by the balance law
-     *  ``left = min(1, 1 - pan / 100)``, ``right = min(1, 1 + pan / 100)``.
+     *  **Channels.** With one output a stereo sample is summed, half of each
+     *  channel, and the regions' ``pan`` is ignored. With two, its left channel
+     *  goes to the left output and its right channel to the right one (issue
+     *  #1521), a mono sample to both, and ``pan`` is the balance of the two:
+     *  ``left = min(1, 1 - pan / 100)``, ``right = min(1, 1 + pan / 100)``. A
+     *  synth plays them left and right of the position of the note.
      *
-     *  **Controllers.** Volume, amplitude, pan, tuning and crossfades that
-     *  follow a controller read it live (``getController``) through a 10 ms
-     *  smoother, and start at its current value. Without a player the
-     *  instrument's start values hold.
+     *  **Controllers.** Volume, amplitude, pan, tuning, crossfades, the cutoff and
+     *  the depth and frequency of the LFOs that follow a controller read it live
+     *  (``getController``) through a 10 ms smoother, and start at its current
+     *  value. Without a player the instrument's start values hold.
      *
      *  **Shaping.** A region with a ``cutoff`` plays through a filter, a biquad
      *  before its envelope and level. The filter and pitch envelopes and the LFOs
@@ -479,6 +493,7 @@ namespace YSE {
       struct Shaping {
         bool filtered = false;
         DSP::biQuad filter;
+        DSP::biQuad* rightFilter = nullptr; // for the right channel of a stereo layer
         int type = DSP::SFZ_FILTER_OFF;
         Flt q = 1.0f;
         double cutoff = 0.0; // Hz, for the note's key and velocity
@@ -499,6 +514,7 @@ namespace YSE {
         // cached pointers into the shared resident sample (read-only)
         const Flt* ch[2] = {nullptr, nullptr};
         int numCh = 0;
+        bool stereo = false; // two channels and two outputs: one to each, not summed
         long frames = 0;
         // playback
         double pos = 0.0; // fractional read position, frames
@@ -560,19 +576,14 @@ namespace YSE {
       const Flt* channelControllers() const; // the player's, else the start values
       void followControllers(const DSP::sfzRegion& r); // from now on, from their value now
       void smoothControllers(int blockLen); // one block toward the current values
-      void applyControllers(Layer& L, const DSP::sfzRegion& r) const; // gain, pan, tuneCents
+      // Gain, pan, tuneCents and the shaping; the LFO depths over `lfoSamples`.
+      void applyControllers(Layer& L, const DSP::sfzRegion& r, int lfoSamples) const;
       void outputLevels(const Layer& L, Flt level[2]) const; // gain and pan, per output
       void applyChoke(); // scan layers for a fired choke group
       static Flt cubic(const Flt* d, long n, double pos, long loopStart, long loopEnd,
                        bool looping);
 
-      // The sample at the read position of a layer, which moves on by `speed`.
-      static Flt readSample(Layer& L, double speed) {
-        if (L.numCh == 0 || L.sampleDone) return 0.0f;
-        Flt value = cubic(L.ch[0], L.frames, L.pos, L.loopStart, L.loopEnd, L.looping);
-        if (L.numCh > 1)
-          value =
-              0.5f * (value + cubic(L.ch[1], L.frames, L.pos, L.loopStart, L.loopEnd, L.looping));
+      static void moveOn(Layer& L, double speed) {
         L.pos += speed;
         if (L.looping) {
           while (L.pos >= L.loopWrap)
@@ -580,7 +591,28 @@ namespace YSE {
         } else if (L.pos > static_cast<double>(L.endFrame)) {
           L.sampleDone = true;
         }
+      }
+
+      // The sample at the read position of a layer, which moves on by `speed`. Two
+      // channels are summed.
+      static Flt readSample(Layer& L, double speed) {
+        if (L.numCh == 0 || L.sampleDone) return 0.0f;
+        Flt value = cubic(L.ch[0], L.frames, L.pos, L.loopStart, L.loopEnd, L.looping);
+        if (L.numCh > 1)
+          value =
+              0.5f * (value + cubic(L.ch[1], L.frames, L.pos, L.loopStart, L.loopEnd, L.looping));
+        moveOn(L, speed);
         return value;
+      }
+
+      // The same of a stereo layer: its left channel, and the right one in `right`.
+      static Flt readStereo(Layer& L, double speed, Flt& right) {
+        right = 0.0f;
+        if (L.sampleDone) return 0.0f;
+        const Flt left = cubic(L.ch[0], L.frames, L.pos, L.loopStart, L.loopEnd, L.looping);
+        right = cubic(L.ch[1], L.frames, L.pos, L.loopStart, L.loopEnd, L.looping);
+        moveOn(L, speed);
+        return left;
       }
 
       std::shared_ptr<samplerInstrument> inst;
@@ -589,7 +621,9 @@ namespace YSE {
       std::array<Layer, static_cast<size_t>(DSP::YSE_MAX_REGION_LAYERS) * DSP::SFZ_TRIGGER_COUNT>
           layers;
       std::vector<Shaping> shaping_; // one per layer, or empty: no region has any
+      std::vector<DSP::biQuad> rightFilters_; // one per Shaping, with two outputs
       DSP::buffer shapeIn_; // what goes into a filter
+      DSP::buffer shapeRight_; // the right channel of a stereo layer
       Phase phase = IDLE;
       aInt note_{60};
       aFlt tune_{0.f};

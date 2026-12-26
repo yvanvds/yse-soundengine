@@ -411,8 +411,14 @@ TEST_SUITE("capilowcov") {
     yse_clear_last_error();
 
     // save() writes a real file now (issue #580 — it used to write nothing and
-    // report YSE_OK), so this is a full round trip: save the loaded fixture,
-    // read it back through a second buffer, and compare.
+    // report YSE_OK), so this is a full round trip: save the loaded buffer,
+    // read it back through a second one, and compare. The fixture is silent, so
+    // a ramp goes over it first: zeros would also match a read of nothing (#1494).
+    const unsigned int saved_length = yse_dsp_buffer_length(buf);
+    std::vector<float> before(saved_length);
+    for (unsigned int i = 0; i < saved_length; ++i)
+      before[i] = static_cast<float>(i + 1) / static_cast<float>(saved_length);
+    REQUIRE(yse_dsp_buffer_write(buf, 0, before.data(), saved_length) == saved_length);
     const std::filesystem::path tmp = TestHelpers::tempRoot() / "yse_c_api_filebuffer_580.wav";
     std::error_code ec;
     std::filesystem::remove(tmp, ec); // best effort: start from a clean slate
@@ -421,10 +427,6 @@ TEST_SUITE("capilowcov") {
     CHECK(std::filesystem::file_size(tmp) > 0u);
     // The path is used verbatim: no silent ".wav" appended on top of it.
     CHECK_FALSE(std::filesystem::exists(tmp.string() + ".wav"));
-
-    const unsigned int saved_length = yse_dsp_buffer_length(buf);
-    std::vector<float> before(saved_length);
-    REQUIRE(yse_dsp_buffer_read(buf, 0, before.data(), saved_length) == saved_length);
 
     YseDspBuffer* reloaded = yse_dsp_file_buffer_create(8, 0);
     REQUIRE(reloaded != nullptr);

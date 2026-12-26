@@ -71,6 +71,48 @@ namespace {
     YSE::INTERNAL::Bus().publish(name, value, YSE::T_GUI);
   }
 
+  // A host object that owns a tap or a subscription and counts its calls. When
+  // one is called it destroys its `victims`, itself included if listed, and
+  // frees each right after its destroy returned, as the header allows. A call
+  // after that is a use after free (ASan) and shows in `calls`.
+  struct Listener {
+    YseBusTap* tap = nullptr;
+    YseBusSub* sub = nullptr;
+    int* calls = nullptr;
+    std::vector<Listener**> victims;
+  };
+
+  void drop(Listener*& listener) {
+    if (listener == nullptr) return;
+    yse_bus_tap_destroy(listener->tap);
+    yse_bus_unsubscribe(listener->sub);
+    delete listener;
+    listener = nullptr;
+  }
+
+  void YSE_C_CALLBACK dropCb(const char*, YseBusValueKind, int, float, const char*, const float*,
+                             size_t, void* user_data) {
+    auto* self = static_cast<Listener*>(user_data);
+    ++*self->calls;
+    const std::vector<Listener**> victims = self->victims;
+    for (Listener** victim : victims)
+      drop(*victim);
+  }
+
+  Listener* makeTap(int& calls) {
+    auto* listener = new Listener;
+    listener->calls = &calls;
+    listener->tap = yse_bus_tap_create("cap.drop.", &dropCb, listener);
+    return listener;
+  }
+
+  Listener* makeSub(int& calls) {
+    auto* listener = new Listener;
+    listener->calls = &calls;
+    listener->sub = yse_bus_subscribe("cap.drop.a", &dropCb, listener);
+    return listener;
+  }
+
 } // namespace
 
 TEST_SUITE("buscapi") {
@@ -387,6 +429,75 @@ TEST_SUITE("buscapi") {
     yse_sound_destroy(s);
     yse_system_update(yse_system_get());
     yse_dsp_buffer_destroy(buf);
+  }
+
+  TEST_CASE("c-api bus: no callback after a destroy made inside a bus callback (#1514)") {
+    REQUIRE(yse_system_init_offline(yse_system_get()) == YSE_OK);
+
+    int subCalls = 0;
+    int firstCalls = 0;
+    int middleCalls = 0;
+    int lastCalls = 0;
+    Listener* sub = makeSub(subCalls);
+    Listener* first = makeTap(firstCalls);
+    Listener* middle = makeTap(middleCalls);
+    Listener* last = makeTap(lastCalls);
+    REQUIRE(sub->sub != nullptr);
+    REQUIRE(first->tap != nullptr);
+    REQUIRE(middle->tap != nullptr);
+    REQUIRE(last->tap != nullptr);
+    auto fireTwice = [] {
+      CHECK(yse_bus_publish_int("cap.drop.a", 1) == YSE_OK);
+      CHECK(yse_bus_publish_int("cap.drop.a", 2) == YSE_OK);
+    };
+
+    SUBCASE("a tap destroys itself") {
+      middle->victims = {&middle};
+      fireTwice();
+      CHECK(subCalls == 2);
+      CHECK(firstCalls == 2);
+      CHECK(middleCalls == 1);
+      CHECK(lastCalls == 2);
+    }
+
+    SUBCASE("a tap destroys a later tap") {
+      middle->victims = {&last};
+      fireTwice();
+      CHECK(firstCalls == 2);
+      CHECK(middleCalls == 2);
+      CHECK(lastCalls == 0);
+    }
+
+    SUBCASE("a tap destroys an earlier tap") {
+      middle->victims = {&first};
+      fireTwice();
+      CHECK(firstCalls == 1);
+      CHECK(middleCalls == 2);
+      CHECK(lastCalls == 2);
+    }
+
+    SUBCASE("a subscriber destroys a tap") {
+      sub->victims = {&middle};
+      fireTwice();
+      CHECK(subCalls == 2);
+      CHECK(firstCalls == 2);
+      CHECK(middleCalls == 0);
+      CHECK(lastCalls == 2);
+    }
+
+    SUBCASE("a tap destroys a subscriber") {
+      middle->victims = {&sub};
+      fireTwice();
+      CHECK(subCalls == 1);
+      CHECK(firstCalls == 2);
+      CHECK(middleCalls == 2);
+      CHECK(lastCalls == 2);
+    }
+
+    drop(sub);
+    drop(first);
+    drop(middle);
+    drop(last);
   }
 
   TEST_CASE("c-api bus: yse_system_close invalidates taps; hosts re-create after re-init") {

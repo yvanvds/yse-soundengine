@@ -46,6 +46,17 @@ pedal does. ``rt_decay`` makes either softer by that many dB for each second
 the note lasted. The release sample plays to its end in the voice of its note,
 so an instrument that has them keeps its voices a little longer.
 
+Loops
+-----
+
+A sample ends when its recording does, however long the key is down. To hold a
+note, a region loops part of its sample: ``loop_mode=loop_continuous`` (or
+``loop_sustain``, only while the key is down) with ``loop_start`` and
+``loop_end`` in frames. A sample file can mark its own loop, as audio editors do
+in the ``smpl`` chunk of a WAV file. The region then uses that for whatever it
+does not say itself, so it loops without any opcode. ``loop_mode=no_loop`` turns
+that off. A ``YSE::sound`` that plays the same file ignores the mark.
+
 Legato
 ------
 
@@ -101,9 +112,11 @@ with ``controller(channel, number, value)``, the value from 0 to 1:
 - ``xfin_loccN`` / ``xfout_loccN`` crossfade between recorded dynamics, so the
   mod wheel or a breath controller swells a held note.
 - ``volume_onccN``, ``amplitude_onccN``, ``pan_onccN`` and ``tune_onccN`` tie a
-  level, the pan or the pitch to a controller. The pan needs a voice with two
-  outputs, ``samplerVoice(2)``.
+  level, the pan or the pitch to a controller. The pan, also the fixed ``pan`` of
+  a region, needs a voice with two outputs (see `Stereo`_).
 - ``cutoff_onccN`` opens or closes the filter of a region.
+- ``pitchlfo_depthccN`` and ``amplfo_depthccN`` bring in a vibrato or a tremolo,
+  and ``pitchlfo_freqccN`` changes its speed (see `Filter, envelopes and LFOs`_).
 - ``loccN`` / ``hiccN`` choose the regions of the next notes, for example other
   samples while the pedal is down.
 - ``on_loccN`` / ``on_hiccN`` start a region from the controller itself, such as
@@ -121,6 +134,22 @@ Changes are smoothed over about 10 ms. The file can set start values
 In C, ``yse_sfz_get_controller_count`` and its companions read the same list.
 ``bend_up`` and ``bend_down`` set how far the pitch wheel bends a region, two
 semitones either way without them.
+
+Stereo
+------
+
+``samplerVoice()`` has one output: it adds up the two channels of a stereo
+sample, half of each, and ignores the ``pan`` of the regions. For an instrument
+that was recorded in stereo, make a voice with two:
+
+.. code-block:: cpp
+
+   proto_ = std::make_unique<YSE::SYNTH::samplerVoice>(2);
+
+In C that is ``yse_synth_add_voices_sampler_ex`` with 2 as its last argument.
+Each channel of the sample then has its own output, and ``pan`` is their balance;
+a mono sample plays from both. The synth places the two outputs left and right of
+the position of the note.
 
 Filter, envelopes and LFOs
 --------------------------
@@ -146,7 +175,8 @@ further:
   ``ampeg_*`` and a ``depth`` in cents: 1200 is an octave.
 - ``amplfo_*``, ``fillfo_*`` and ``pitchlfo_*`` swing the level (in dB), the
   cutoff and the pitch (in cents) with a ``freq``, a ``depth``, a ``delay`` and a
-  ``fade``.
+  ``fade``. With ``pitchlfo_freq=5 pitchlfo_depthcc1=30`` the mod wheel is the
+  depth of the vibrato: none at the bottom, 30 cents at the top.
 - ``ampeg_vel2attack`` and its family add to a stage by the velocity of the note.
 
 Every region has its own. In the legato mode a slurred note starts past the

@@ -306,7 +306,7 @@ namespace YSE {
       numberField lfoField(sfzLfo& lfo, const std::string& name, float depth) {
         if (name == "delay") return {&lfo.delay, 0.0f, 100.0f};
         if (name == "fade") return {&lfo.fade, 0.0f, 100.0f};
-        if (name == "freq") return {&lfo.freq, 0.0f, 100.0f};
+        if (name == "freq") return {&lfo.freq, 0.0f, SFZ_MAX_LFO_FREQ};
         if (name == "depth") return {&lfo.depth, -depth, depth};
         return {};
       }
@@ -323,9 +323,9 @@ namespace YSE {
         if (split == std::string::npos) return {};
         const std::string part = op.substr(0, split);
         const std::string name = op.substr(split + 1);
-        if (part == "amplfo") return lfoField(r.ampLfo, name, 144.0f);
-        if (part == "fillfo") return lfoField(r.filterLfo, name, 12000.0f);
-        if (part == "pitchlfo") return lfoField(r.pitchLfo, name, 12000.0f);
+        if (part == "amplfo") return lfoField(r.ampLfo, name, SFZ_MAX_LFO_DB);
+        if (part == "fillfo") return lfoField(r.filterLfo, name, SFZ_MAX_LFO_CENTS);
+        if (part == "pitchlfo") return lfoField(r.pitchLfo, name, SFZ_MAX_LFO_CENTS);
 
         const bool byVelocity = name.compare(0, 4, "vel2") == 0;
         if (part == "ampeg")
@@ -380,7 +380,33 @@ namespace YSE {
         for (const auto& k : known) {
           if (base == k[0]) return k[1];
         }
+        // pitchlfo_depthccN is the name in SFZ v1, pitchlfo_depth_onccN in ARIA.
+        for (const char* lfo : {"amplfo", "fillfo", "pitchlfo"}) {
+          for (const char* part : {"_depth", "_freq"}) {
+            const std::string name = std::string(lfo) + part;
+            for (const char* spelling : {"cc", "_oncc", "_cc"}) {
+              if (base == name + spelling) return name + "cc";
+            }
+          }
+        }
         return std::string();
+      }
+
+      // Where a controllerOpcode() of an LFO goes, and how far it can reach.
+      struct lfoControllerField {
+        std::vector<sfzControllerDepth>* list = nullptr; // null: not one of an LFO
+        float limit = 0.0f;
+      };
+
+      lfoControllerField lfoControllers(sfzRegion& r, const std::string& base) {
+        if (base == "amplfo_depthcc") return {&r.ampLfo.depthCC, SFZ_MAX_LFO_DB};
+        if (base == "fillfo_depthcc") return {&r.filterLfo.depthCC, SFZ_MAX_LFO_CENTS};
+        if (base == "pitchlfo_depthcc") return {&r.pitchLfo.depthCC, SFZ_MAX_LFO_CENTS};
+        // SFZ allows more than the frequency itself can be.
+        if (base == "amplfo_freqcc") return {&r.ampLfo.freqCC, 200.0f};
+        if (base == "fillfo_freqcc") return {&r.filterLfo.freqCC, 200.0f};
+        if (base == "pitchlfo_freqcc") return {&r.pitchLfo.freqCC, 200.0f};
+        return {};
       }
 
       // The set of opcodes we recognise (IN, per spec §4). Anything outside
@@ -883,6 +909,9 @@ namespace YSE {
           } else if (base == "cutoff_oncc") {
             ok = parseDepth(value, 12000.0f, f);
             if (ok) entryFor(r.cutoffCC, controller).depth = f;
+          } else if (const lfoControllerField lfo = lfoControllers(r, base); lfo.list != nullptr) {
+            ok = parseDepth(value, lfo.limit, f);
+            if (ok) entryFor(*lfo.list, controller).depth = f;
           } else if (parseIntValue(value, i)) {
             ok = true;
             if (base == "locc")
@@ -934,6 +963,10 @@ namespace YSE {
             collect(r.panCC);
             collect(r.tuneCC);
             collect(r.cutoffCC);
+            for (const sfzLfo* lfo : {&r.ampLfo, &r.filterLfo, &r.pitchLfo}) {
+              collect(lfo->freqCC);
+              collect(lfo->depthCC);
+            }
           }
           for (const auto& kv : controllerStarts)
             found[kv.first].number = kv.first;

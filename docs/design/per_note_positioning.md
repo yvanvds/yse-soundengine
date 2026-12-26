@@ -418,6 +418,28 @@ virtualization / reverb ([§5](#what-per-note-spatialization-means-here)):
 those read the sound's `pos` exactly as today. Only the directional pan is
 delegated inward to the voices.
 
+### Voices with two channels
+
+A voice with two output channels (#1490) still has one position. Its channels are
+the left and right of a stereo image around it. Each speaker gets the share of the
+voice it would get from a mono voice there, and `panner` divides that share
+between the channels with `(1 + h * cos(speaker - side)) / 2`, where `side`
+is 90° to the left or right of the source and `h` is the horizontal fraction. The
+two parts add up to 1 at every speaker:
+
+- The same signal on both channels sounds exactly like a mono voice.
+- At the listener or straight ahead, on stereo, each channel has its own speaker.
+- To the side the image narrows. At the far left or right both channels play from
+  that speaker, at half level, so a panned sound is never lost.
+- Behind the listener left and right change places, as for any object that keeps
+  facing the listener. Overhead the image narrows to nothing.
+
+Turning the channels as two sources 90° either side of the position, as a `sound`
+does with `spread(1)`, was not chosen: on stereo the position of a note would then
+not be heard at all, since at 90° both channels end up in the middle.
+
+A voice with three or more channels plays all of them at its position.
+
 ---
 
 ## The `positionHandler` contract

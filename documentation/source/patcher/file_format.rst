@@ -349,6 +349,8 @@ and in :doc:`data` and :doc:`gui`. Two rules apply to all of them:
   ``~polybuffer`` loads its saved buffers only into a set it created itself
   and that is still empty. An ``~sflist`` loads its cues only into an empty
   table.
+- The current value of a ``.param`` or ``~param`` is not saved. Its default is,
+  as an argument.
 - A ``state`` key on a type that does not save anything is ignored.
 
 A save can run while the patch plays. If a message is inside one of these
@@ -443,7 +445,7 @@ Loading
 5. Restore the cords.
 6. Publish the finished graph to the audio thread in one step. The audio
    thread never renders a partly loaded patch.
-7. Send ``.loadbang`` / ``.loadmess`` their load signal.
+7. Send ``.loadbang`` / ``.loadmess`` / ``.param`` their load signal.
 
 Loading adds to the patcher
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -488,7 +490,8 @@ hand-written file: pick any unique IDs, and the engine renumbers them from
 patch they are in has finished loading. "Finished" means step 7 above: after
 every object has been created, every cord drawn and the whole graph
 published. At that point the patch is the patch the file describes, and the
-messages travel down cords that exist.
+messages travel down cords that exist. A ``.param`` sends its value then, under
+the same rules.
 
 - **Once per load, and only for the objects this load created.** Loading a
   second file into a patcher does not fire the ``.loadbang`` objects that

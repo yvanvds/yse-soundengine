@@ -82,7 +82,8 @@ typedef void(YSE_C_CALLBACK* YseBusTapCallback)(const char* address, YseBusValue
 
    Threading: call create and destroy on the control thread (the one driving
    yse_system_update()). That guarantees no callback fires after destroy
-   returns. */
+   returns, also when a bus callback makes the call: a tap or subscription
+   callback may destroy any tap, its own included. */
 YSE_C_API YseBusTap* yse_bus_tap_create(const char* prefix, YseBusTapCallback cb, void* user_data);
 
 /** Unsubscribe and release the tap. Null-safe no-op. */

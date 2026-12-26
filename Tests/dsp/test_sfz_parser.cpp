@@ -816,6 +816,45 @@ TEST_SUITE("dsp") {
     CHECK(inst.regions[1].filterEg.depth == 0.0f);
   }
 
+  TEST_CASE("sfz: controllers move the depth and the frequency of an LFO (#1518)") {
+    sfzInstrument inst =
+        parseSFZ("<global> sample=*silence pitchlfo_depthcc1=30 pitchlfo_freqcc2=4\n"
+                 "<region> pitchlfo_freq=5 pitchlfo_depth_oncc1=50\n"
+                 "amplfo_depthcc3=-3 amplfo_freq_cc4=500 amplfo_freqcc5=x\n"
+                 "fillfo_depth_cc6=99999 fillfo_freq_oncc7=-2\n"
+                 "<region>\n"
+                 "<region> pitchlfo_delaycc1=1 fileg_depthcc1=1 pitchlfo_depthccx=1\n",
+                 "");
+    REQUIRE(inst.regions.size() == 3);
+    auto only = [](const std::vector<YSE::DSP::sfzControllerDepth>& list, int controller) {
+      REQUIRE(list.size() == 1);
+      CHECK(list[0].controller == controller);
+      return list[0].depth;
+    };
+    const sfzRegion& r = inst.regions[0];
+    CHECK(only(r.pitchLfo.depthCC, 1) == 50.0f); // one opcode, however it is spelled
+    CHECK(only(r.pitchLfo.freqCC, 2) == 4.0f);
+    CHECK(only(r.ampLfo.depthCC, 3) == -3.0f);
+    CHECK(only(r.ampLfo.freqCC, 4) == 200.0f);
+    CHECK(only(r.filterLfo.depthCC, 6) == 12000.0f);
+    CHECK(only(r.filterLfo.freqCC, 7) == -2.0f);
+    CHECK(only(inst.regions[1].pitchLfo.depthCC, 1) == 30.0f);
+
+    // The LFO can be all a region has, with nothing but its controllers.
+    CHECK(inst.regions[1].shaped());
+    CHECK(inst.regions[1].pitchLfo.active());
+    CHECK_FALSE(parseSFZ("<region> sample=*silence pitchlfo_depthcc1=9", "").regions[0].shaped());
+
+    std::vector<int> numbers; // for a host to show
+    numbers.reserve(inst.controllers.size());
+    for (const auto& c : inst.controllers)
+      numbers.push_back(c.number);
+    CHECK(numbers == std::vector<int>{1, 2, 3, 4, 6, 7});
+    CHECK(inst.skipped.size() == 3);
+    REQUIRE(inst.badValues.size() == 1);
+    CHECK(inst.badValues[0].name == "amplfo_freqcc5");
+  }
+
   TEST_CASE("sfz: a region is filtered only with a cutoff and a type that exists") {
     sfzInstrument inst = parseSFZ("<global> sample=*silence\n"
                                   "<region> fil_type=lpf_2p resonance=10 fileg_depth=1200\n"

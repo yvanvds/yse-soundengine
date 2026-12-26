@@ -1,8 +1,10 @@
 // Microbenchmarks for the SFZ sampler voice (issue #174):
 //   - a single-layer sampler render block (looping, pitch-shifted), and
-//   - a 4-layer render block (worst-case per-voice cost), and
+//   - a 4-layer render block (worst-case per-voice cost),
 //   - one layer through a filter, at a fixed cutoff and with every envelope and
-//     LFO moving it (issue #1473),
+//     LFO moving it (issue #1473), and
+//   - a mono and a stereo sample in a voice with two outputs, without and with a
+//     filter (issue #1521),
 // each next to the reference sineVoice so the sampler's per-voice cost is
 // tracked relative to the cheapest voice (acceptance: "sampler voice vs sine
 // voice cost"). A regression in the cubic read / loop / envelope inner loop is
@@ -54,9 +56,24 @@ namespace {
     return inst;
   }
 
+  // The same with a second channel for every sample, a quarter period behind.
+  std::shared_ptr<YSE::SYNTH::samplerInstrument> makeStereoInst(int layers) {
+    auto inst = makeInst(layers);
+    for (auto& rs : inst->samples) {
+      YSE::DSP::fileBuffer buf;
+      buf.resize(static_cast<UInt>(rs.frames));
+      float* p = buf.getPtr();
+      const float sr = static_cast<float>(YSE::SAMPLERATE);
+      for (long i = 0; i < rs.frames; ++i)
+        p[i] = std::cos(2.0f * 3.14159265358979f * 220.0f * static_cast<float>(i) / sr);
+      rs.channels.push_back(buf);
+    }
+    return inst;
+  }
+
   void runInstrument(benchmark::State& state,
-                     const std::shared_ptr<YSE::SYNTH::samplerInstrument>& inst) {
-    YSE::SYNTH::samplerVoice v;
+                     const std::shared_ptr<YSE::SYNTH::samplerInstrument>& inst, int outputs = 1) {
+    YSE::SYNTH::samplerVoice v(outputs);
     v.setInstrument(inst);
     v.frequency(64.0f); // pitch-shifted a few semitones off the keycenter
     v.velocity(0.9f);
@@ -107,6 +124,35 @@ namespace {
     runInstrument(s, inst);
   }
   BENCHMARK(BM_SamplerVoice_FilterModulated);
+
+  void BM_SamplerVoice_MonoTwoOutputs(benchmark::State& s) {
+    runInstrument(s, makeInst(1), 2);
+  }
+  BENCHMARK(BM_SamplerVoice_MonoTwoOutputs);
+
+  void BM_SamplerVoice_MonoTwoOutputsFilter(benchmark::State& s) {
+    auto inst = makeInst(1);
+    inst->model.regions[0].cutoff = 1000.0f;
+    runInstrument(s, inst, 2);
+  }
+  BENCHMARK(BM_SamplerVoice_MonoTwoOutputsFilter);
+
+  void BM_SamplerVoice_StereoSummed(benchmark::State& s) {
+    runInstrument(s, makeStereoInst(1));
+  }
+  BENCHMARK(BM_SamplerVoice_StereoSummed);
+
+  void BM_SamplerVoice_Stereo(benchmark::State& s) {
+    runInstrument(s, makeStereoInst(1), 2);
+  }
+  BENCHMARK(BM_SamplerVoice_Stereo);
+
+  void BM_SamplerVoice_StereoFilter(benchmark::State& s) {
+    auto inst = makeStereoInst(1);
+    inst->model.regions[0].cutoff = 1000.0f;
+    runInstrument(s, inst, 2);
+  }
+  BENCHMARK(BM_SamplerVoice_StereoFilter);
 
   // Reference baseline: the cheapest voice, same block, same warm-up.
   void BM_SineVoice_Reference(benchmark::State& state) {

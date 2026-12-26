@@ -55,6 +55,12 @@ namespace YSE {
     /// up) are not supported.
     constexpr int SFZ_CONTROLLERS = 128;
 
+    /// How far an LFO goes, controllers included: Hz, and either way in dB (the
+    /// level) or cents (the filter and the pitch).
+    constexpr float SFZ_MAX_LFO_FREQ = 100.0f;
+    constexpr float SFZ_MAX_LFO_DB = 144.0f;
+    constexpr float SFZ_MAX_LFO_CENTS = 12000.0f;
+
     /// The value of every controller of one channel, each in [0, 1].
     using sfzControllerValues = std::array<float, SFZ_CONTROLLERS>;
 
@@ -64,6 +70,8 @@ namespace YSE {
       SFZ_ONE_SHOT, ///< Play to completion ignoring note-off (drums).
       SFZ_LOOP_CONTINUOUS, ///< Loop while held and through the release tail.
       SFZ_LOOP_SUSTAIN, ///< Loop only while held; play out on release.
+      SFZ_LOOP_FROM_FILE, ///< Not given: loop_continuous when the sample file marks a loop, else
+                          ///< no_loop.
     };
 
     /// What starts a region (the SFZ ``trigger`` opcode).
@@ -171,10 +179,12 @@ namespace YSE {
       float fade = 0.0f; ///< Seconds from there to its full depth.
       float freq = 0.0f; ///< Hz.
       float depth = 0.0f; ///< Either way; dB for the level, else cents.
+      std::vector<sfzControllerDepth> freqCC; ///< Hz, added to freq.
+      std::vector<sfzControllerDepth> depthCC; ///< Added to depth, in its units.
 
-      /// Whether it moves anything.
+      /// Whether it moves anything, or a controller can make it do so.
       bool active() const {
-        return depth != 0.0f && freq > 0.0f;
+        return (depth != 0.0f || !depthCC.empty()) && (freq > 0.0f || !freqCC.empty());
       }
     };
 
@@ -231,7 +241,7 @@ namespace YSE {
           SFZ_SILENCE_SAMPLE; ///< Index into sfzInstrument::samples, or SFZ_SILENCE_SAMPLE.
       long offset = 0; ///< Start this many frames in.
       long endFrame = SFZ_UNSET; ///< Last playable frame; SFZ_UNSET = file end.
-      int loopMode = SFZ_NO_LOOP;
+      int loopMode = SFZ_LOOP_FROM_FILE;
       long loopStart = SFZ_UNSET; ///< SFZ_UNSET = file marker / 0.
       long loopEnd = SFZ_UNSET; ///< SFZ_UNSET = file marker / last frame.
 
