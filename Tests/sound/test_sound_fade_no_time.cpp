@@ -3,6 +3,9 @@
 // It ended the sound between two samples, at the level it had. Now one last
 // block fades out.
 //
+// stop() and pause() did the same with a synth and a patcher (issue #1550). They
+// now have that last block too.
+//
 // Oracle: the largest step between two samples. The sources are steady, or rise
 // and fall slowly, so a cut is a step of about the level that was heard.
 
@@ -53,6 +56,15 @@ namespace {
     }
   };
 
+  // An insert that is still heard when its input is silent.
+  struct Ringing : YSE::DSP::dspObject {
+    void create() override {}
+    void process(MULTICHANNELBUFFER& buffer) override {
+      for (auto& b : buffer)
+        b += 0.3f;
+    }
+  };
+
   enum Kind { BUFFER, STREAM, SOURCE, SYNTH, PATCHER };
 
   struct Scene {
@@ -64,6 +76,7 @@ namespace {
     YSE::synth synth;
     YSE::patcher patcher;
     LastBlock out;
+    Ringing insert;
     YSE::channel channel;
     YSE::sound sound;
     Flt level = 0.f; // the highest while the sound plays
@@ -235,8 +248,7 @@ TEST_SUITE("sound") {
 
   TEST_CASE("sound: fadeAndStop(0) stops a sound that pauses in the same update (#1541)") {
     if (!TestHelpers::engineInit()) return;
-    // Not a patcher: it pauses at once, and stops when it plays again.
-    for (Kind kind : {BUFFER, STREAM, SOURCE, SYNTH}) {
+    for (Kind kind : {BUFFER, STREAM, SOURCE, SYNTH, PATCHER}) {
       CAPTURE(static_cast<int>(kind));
       Scene s(kind);
       s.sound.pause();
@@ -271,6 +283,95 @@ TEST_SUITE("sound") {
       s.run(20);
       s.sound.volume(0.8f);
       s.play();
+    }
+  }
+
+  TEST_CASE("sound: stop() and pause() end without a click (#1550)") {
+    if (!TestHelpers::engineInit()) return;
+    // Not a DSP source: it fades by itself.
+    Kind kind = SYNTH;
+    SUBCASE("a buffer") {
+      kind = BUFFER;
+    }
+    SUBCASE("a stream") {
+      kind = STREAM;
+    }
+    SUBCASE("a synth") {
+      kind = SYNTH;
+    }
+    SUBCASE("a patcher") {
+      kind = PATCHER;
+    }
+    CAPTURE(static_cast<int>(kind));
+    Scene s(kind);
+    enum How { STOP, PAUSE, TOGGLE, STOP_IN_FADE, PAUSE_IN_VOLUME_FADE };
+    for (How how : {STOP, PAUSE, TOGGLE, STOP_IN_FADE, PAUSE_IN_VOLUME_FADE}) {
+      CAPTURE(static_cast<int>(how));
+      const bool stops = how == STOP || how == STOP_IN_FADE;
+      // A note that is held is softer than its attack, which `level` has.
+      s.run(400);
+      s.peak = 0.f;
+      s.run(40);
+      const Flt held = s.peak;
+      if (how == STOP_IN_FADE) s.sound.fadeAndStop(1000);
+      if (how == PAUSE_IN_VOLUME_FADE) s.sound.volume(0.4f, 1000);
+      s.run(20);
+      s.runToHigh();
+      s.largestStep = 0.f;
+      if (stops)
+        s.sound.stop();
+      else if (how == TOGGLE)
+        s.sound.toggle();
+      else
+        s.sound.pause();
+      // Too late to be heard before the next play.
+      if (kind == SYNTH && how == PAUSE) {
+        s.synth.noteOn(1, 100, 1.f);
+        s.synth.noteOff(1, 100);
+      }
+      s.run(4);
+      CHECK(s.last == 0.f);
+      CHECK(s.largestStep < s.level / 40.f);
+      CHECK(s.sound.isStopped() == stops);
+      CHECK(s.sound.isPaused() == !stops);
+      s.peak = 0.f;
+      s.run(20);
+      CHECK(s.peak == 0.f);
+
+      // The volume is still there. A synth has freed its voices after a stop,
+      // and holds its note over a pause.
+      s.sound.volume(0.8f);
+      s.sound.play();
+      s.run(400);
+      CHECK(s.sound.isPlaying());
+      if (kind == SYNTH && stops) {
+        CHECK(s.peak == 0.f);
+        s.play();
+        CHECK(s.peak == doctest::Approx(s.level).epsilon(0.05));
+      } else {
+        CHECK(s.peak == doctest::Approx(held).epsilon(0.05));
+      }
+    }
+  }
+
+  TEST_CASE("sound: stop() and pause() of a synth or a patcher fade its insert too (#1550)") {
+    if (!TestHelpers::engineInit()) return;
+    for (Kind kind : {SYNTH, PATCHER}) {
+      for (bool stops : {true, false}) {
+        CAPTURE(static_cast<int>(kind));
+        CAPTURE(stops);
+        Scene s(kind);
+        s.sound.setDSP(&s.insert);
+        s.run(20);
+        s.largestStep = 0.f;
+        if (stops)
+          s.sound.stop();
+        else
+          s.sound.pause();
+        s.run(4);
+        CHECK(s.last == 0.f);
+        CHECK(s.largestStep < 0.03f);
+      }
     }
   }
 }

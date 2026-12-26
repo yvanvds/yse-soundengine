@@ -369,6 +369,8 @@ namespace YSE {
       Bool dspFunc_volume();
       // Whether the sound would be cut off if this block did not render it.
       Bool dspFunc_audible();
+      // Fade out the block that was just rendered, over its whole length.
+      void dspFunc_fadeOut();
       // Fade out the block that was just rendered, and stop and rewind (issue
       // #1541). For a fadeAndStop() without a time.
       void dspFunc_end();
@@ -393,8 +395,7 @@ namespace YSE {
       // Give the DSP source a block that is not mixed, to pass on a stop or a
       // pause (issues #1528, #1532). A synth frees its voices in the block that
       // stops its sound, and a sound that was paused or virtual, or has just
-      // faded out, does not render that block. Audio thread, from dsp(), or from
-      // toChannels() after the last block of a fadeAndStop() without a time.
+      // faded out, does not render that block. Audio thread, from dsp().
       void processUnheard(SOUND_STATUS& intent);
       // Audio thread only: the sound was stopped in the block dsp() is in.
       Bool stoppedThisBlock = false;

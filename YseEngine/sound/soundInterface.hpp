@@ -312,7 +312,12 @@ namespace YSE {
     /** @brief Whether the sound is currently playing. */
     bool isPlaying();
 
-    /** @brief Pause playback. ``play()`` resumes from the current position. */
+    /**
+     *  @brief Pause playback. ``play()`` resumes from the current position.
+     *
+     *  The sound fades out over a few milliseconds, as it does for ``stop()``.
+     *  A ``DSP::dspSourceObject`` has to do that itself.
+     */
     void pause();
 
     /** @brief Whether the sound is currently paused. */

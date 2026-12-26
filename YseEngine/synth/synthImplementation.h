@@ -383,10 +383,12 @@ namespace YSE {
       // (master->resize(true)). Never allocates at note rate.
       void ensureDeviceWidth();
       void renderBlock(SOUND_STATUS& masterIntent);
+      // Add a block of every active voice to the bed.
+      void renderVoices();
       // Apply every message that was sent, and what lostReleases keeps.
       void readMessages();
-      // The sound does not render this block: read the messages, but start no
-      // note. `stop` also frees the voices (issue #1502).
+      // The sound is silent, or is after this block: read the messages, but start
+      // no note. `stop` also frees the voices (issue #1502).
       void readSilently(bool stop);
       // The sound renders again: start the notes that are still held.
       void startUnheard();

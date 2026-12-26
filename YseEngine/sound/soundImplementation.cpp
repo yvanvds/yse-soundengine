@@ -794,10 +794,11 @@ Bool YSE::SOUND::implementationObject::dspFunc_render() {
       status_dsp = SS_PLAYING;
       break;
     case SS_WANTSTOPAUSE:
-      status_dsp = SS_PAUSED;
+      // If it is heard, it has a last block first, which fades out (#1550).
+      if (!dspFunc_audible()) status_dsp = SS_PAUSED;
       break;
     case SS_WANTSTOSTOP:
-      status_dsp = SS_STOPPED;
+      if (!dspFunc_audible()) status_dsp = SS_STOPPED;
       break;
     }
   }
@@ -839,6 +840,15 @@ Bool YSE::SOUND::implementationObject::dspFunc_render() {
   // set volume at sound level
   ///////////////////////////////////////////
   if (!dspFunc_volume()) return false;
+
+  // A file fades out over the blocks after a stop or a pause, and so can a DSP
+  // source. A synth and a patcher do not: this block is their last (#1550).
+  Bool fadesOut = false;
+  if (preSpatialized || playerType == PT_PATCHER) {
+    // A synth frees its voices when it hears of the stop.
+    if (endsThisBlock) status_dsp = SS_WANTSTOSTOP;
+    fadesOut = status_dsp == SS_WANTSTOSTOP || status_dsp == SS_WANTSTOPAUSE;
+  }
 
   ///////////////////////////////////////////
   // set position
@@ -907,7 +917,14 @@ Bool YSE::SOUND::implementationObject::dspFunc_render() {
 
   // update fader
   fader.update();
-  if (endsThisBlock) dspFunc_end();
+  if (endsThisBlock) {
+    dspFunc_end();
+  } else if (fadesOut) {
+    dspFunc_fadeOut();
+    // A synth did this itself.
+    if (playerType == PT_PATCHER)
+      status_dsp = status_dsp == SS_WANTSTOPAUSE ? SS_PAUSED : SS_STOPPED;
+  }
 
   ///////////////////////////////////////////
   // apply post dsp if needed
@@ -971,10 +988,15 @@ Bool YSE::SOUND::implementationObject::dspFunc_audible() {
   return heardLastBlock && fader.getValue() != 0;
 }
 
-void YSE::SOUND::implementationObject::dspFunc_end() {
+void YSE::SOUND::implementationObject::dspFunc_fadeOut() {
   // The mix multiplies with the block of the fader, so the fade goes in there.
-  // It works for every kind of source, also for one that cannot fade itself.
+  // It works for every kind of source, also for one that cannot fade itself. The
+  // volume stays: the next update() of the fader writes its whole block again.
   DSP::FastFadeOut(fader(), fader().getLength());
+}
+
+void YSE::SOUND::implementationObject::dspFunc_end() {
+  dspFunc_fadeOut();
   fader.set(0.f); // the volume from here on; leaves the block as it is
   status_dsp = SS_STOPPED;
   dspFunc_rewind();
@@ -1277,11 +1299,6 @@ void YSE::SOUND::implementationObject::toChannels(std::vector<DSP::buffer>& dest
       gainAccumulate(src, faderPtr, dest[j].getPtr(), length, lastGain[j][0], aggGain);
     }
     endMixRead();
-    if (endsThisBlock) {
-      // Only now, as this clears the bed that was just mixed (issue #1541).
-      SOUND_STATUS stop = SS_WANTSTOSTOP;
-      processUnheard(stop);
-    }
     return;
   }
 

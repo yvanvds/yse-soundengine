@@ -730,6 +730,44 @@ TEST_SUITE("synth") {
     }
   }
 
+  TEST_CASE("synth keyboard: a stop or a pause has one last block of what was heard (#1550)") {
+    implementationObject impl(nullptr);
+    levelVoice proto;
+    impl.addVoiceGroup(&proto, 2, 0, 0, 127);
+    impl.setup();
+    auto last = [&] {
+      YSE::DSP::buffer& out = impl.getOutputSource().samples[0];
+      return out.getPtr()[out.getLength() - 1];
+    };
+    impl.sendMessage(noteOnMsg(1, 60, 1.f));
+    render(impl, 20);
+    const float level = last();
+    REQUIRE(level != 0.f);
+    bool stops = false;
+    SUBCASE("paused") {}
+    SUBCASE("stopped") {
+      stops = true;
+    }
+    const SOUND_STATUS settled = stops ? YSE::SS_STOPPED : YSE::SS_PAUSED;
+    // Sent for that block, so not heard in it.
+    impl.sendMessage(noteOnMsg(1, 50, 1.f));
+    impl.sendMessage(noteOffMsg(1, 50));
+    SOUND_STATUS intent = stops ? YSE::SS_WANTSTOSTOP : YSE::SS_WANTSTOPAUSE;
+    renderBlock(impl, intent);
+    CHECK(intent == settled);
+    CHECK(last() == doctest::Approx(level).epsilon(1e-3));
+    renderBlock(impl, intent);
+    CHECK(intent == settled);
+    CHECK(last() == 0.f);
+    // Silent already: nothing to fade out.
+    intent = YSE::SS_WANTSTOSTOP;
+    renderBlock(impl, intent);
+    CHECK(intent == YSE::SS_STOPPED);
+    CHECK(last() == 0.f);
+    render(impl, 20);
+    CHECK(last() == 0.f);
+  }
+
   TEST_CASE("synth keyboard: controllers sent while the sound is silent are as last sent") {
     implementationObject impl(nullptr);
     probeVoice proto(ProbeInput::ModWheel);
