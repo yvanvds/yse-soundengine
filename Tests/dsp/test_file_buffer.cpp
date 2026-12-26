@@ -15,6 +15,7 @@
 #include <system_error>
 
 #include "dsp/fileBuffer.hpp"
+#include "support/sample_fixtures.hpp"
 #include "support/temp_root.hpp"
 #include "support/wav_loop.hpp"
 
@@ -108,6 +109,65 @@ TEST_SUITE("dsp") {
     REQUIRE(b.load(path.c_str(), 0));
     CHECK(b.getFileLoopStart() == -1);
     CHECK(b.getFileLoopEnd() == -1);
+
+    std::error_code ec;
+    std::filesystem::remove(path, ec); // best effort
+  }
+
+  TEST_CASE("fileBuffer: a file that cannot be read to its end is refused (#1562)") {
+    const std::string whole = (TestHelpers::tempRoot() / "yse_file_buffer_1562.wav").string();
+    const std::string cut = (TestHelpers::tempRoot() / "yse_file_buffer_1562.flac").string();
+    const auto made = TestHelpers::TruncatedFlac(cut, 2, 100000, 22050);
+    if (made == TestHelpers::ShortFile::UNSUPPORTED) {
+      MESSAGE("libsndfile has no FLAC support; skipped");
+      return;
+    }
+    REQUIRE(made == TestHelpers::ShortFile::MADE);
+
+    YSE::DSP::fileBuffer source(100);
+    source = 0.25f;
+    REQUIRE(source.save(whole.c_str()));
+    REQUIRE(TestHelpers::markWavLoop(whole, 10, 50));
+    YSE::DSP::fileBuffer b(1);
+    REQUIRE(b.load(whole.c_str(), 0));
+    const float rate = b.getFileSampleRate();
+    const float adjustment = b.getSampleRateAdjustment();
+
+    // Refused, and the buffer still holds the file before it.
+    for (const unsigned int channel : {0u, 1u}) {
+      CAPTURE(channel);
+      CHECK_FALSE(b.load(cut.c_str(), channel));
+      REQUIRE(b.getLength() == 100u);
+      CHECK(b.getPtr()[0] == 0.25f);
+      CHECK(b.getPtr()[99] == 0.25f);
+      CHECK(b.getFileSampleRate() == rate);
+      CHECK(b.getSampleRateAdjustment() == adjustment);
+      CHECK(b.getFileLoopStart() == 10);
+      CHECK(b.getFileLoopEnd() == 50);
+    }
+
+    std::error_code ec;
+    std::filesystem::remove(whole, ec); // best effort
+    std::filesystem::remove(cut, ec);
+  }
+
+  // The length of such a file is an estimate, so ending before it is no fault.
+  TEST_CASE("fileBuffer: an MP3 that does not state its length loads (#1562)") {
+    const std::string path = (TestHelpers::tempRoot() / "yse_file_buffer_1562.mp3").string();
+    const auto made = TestHelpers::Mp3WithoutLength(path, 50000);
+    if (made == TestHelpers::ShortFile::UNSUPPORTED) {
+      MESSAGE("libsndfile has no MP3 support; skipped");
+      return;
+    }
+    REQUIRE(made == TestHelpers::ShortFile::MADE);
+
+    YSE::DSP::fileBuffer b(200000); // longer than the file, and full of old samples
+    b = 0.25f;
+    REQUIRE(b.load(path.c_str(), 0));
+    REQUIRE(b.getLength() > 50000u);
+    REQUIRE(b.getLength() < 200000u);
+    CHECK(b.peakMagnitude() > 0.1f);
+    CHECK(b.getPtr()[b.getLength() - 1] == 0.f); // silence, not what it held
 
     std::error_code ec;
     std::filesystem::remove(path, ec); // best effort

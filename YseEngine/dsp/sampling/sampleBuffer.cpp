@@ -11,6 +11,7 @@
 #include "nameHolder.hpp"
 #include "../../headers/constants.hpp"
 #include "../interpolate4.hpp"
+#include "../../implementations/logImplementation.h"
 #include "../../internal/customFileReader.h"
 #include "../../io.hpp"
 
@@ -467,7 +468,13 @@ bool sampleBuffer::read(const char* path, Flt startMs, Flt durationMs, Int chann
 
   auto next = std::make_shared<storage>(targetChannels, targetFrames, fileRate);
   if (toRead > 0) {
-    if (start > 0 && file.handle.seek(start, SEEK_SET) != start) return false;
+    // The file opened, but holds less audio than its header says (issue #1562).
+    const auto endsEarly = [&]() {
+      INTERNAL::LogImpl().emit(E_FILEREADER, "Unable to read " + std::string(path) +
+                                                 " to its end: " + file.handle.strError());
+      return false;
+    };
+    if (start > 0 && file.handle.seek(start, SEEK_SET) != start) return endsEarly();
     std::vector<float> scratch(static_cast<std::size_t>(CHUNK_FRAMES) * fileChannels);
     sf_count_t done = 0;
     while (done < toRead) {
@@ -482,6 +489,7 @@ bool sampleBuffer::read(const char* path, Flt startMs, Flt durationMs, Int chann
       }
       done += got;
     }
+    if (done < toRead && !INTERNAL::lengthIsEstimate(file.handle.format())) return endsEarly();
   }
   sampleInstrument instrument = InstrumentOf(file.handle);
 

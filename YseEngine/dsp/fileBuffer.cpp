@@ -15,6 +15,7 @@
 
 #include <algorithm>
 #include <sndfile.hh>
+#include <string>
 #include <vector>
 
 namespace {
@@ -67,14 +68,8 @@ bool YSE::DSP::fileBuffer::load(const char* fileName, UInt channel) {
     return false;
   }
 
-  // Keep the load-time ratio for existing consumers, but also record the
-  // rate-independent native file rate so playback speed can be re-derived
-  // against the live SAMPLERATE after a close()/init() cycle (issue #637).
-  fileRate = static_cast<Flt>(handle.samplerate());
-  setSampleRateAdjustment(fileRate / static_cast<Flt>(SAMPLERATE));
-  readLoop(handle, frames, loopStart, loopEnd);
-  resize(static_cast<UInt>(frames));
-  Flt* out = getPtr();
+  // Decoded aside, so a file that fails halfway leaves this buffer as it was.
+  std::vector<Flt> decoded(static_cast<size_t>(frames));
 
   // Read interleaved in bounded chunks and pull out the requested channel. A
   // fixed scratch keeps peak memory low for many-channel files.
@@ -86,10 +81,28 @@ bool YSE::DSP::fileBuffer::load(const char* fileName, UInt channel) {
     sf_count_t got = handle.readf(scratch.data(), want);
     if (got <= 0) break;
     for (sf_count_t i = 0; i < got; ++i) {
-      out[done + i] = scratch[static_cast<size_t>(i) * fileChannels + channel];
+      decoded[static_cast<size_t>(done + i)] =
+          scratch[static_cast<size_t>(i) * fileChannels + channel];
     }
     done += got;
   }
+
+  if (done < frames && !INTERNAL::lengthIsEstimate(handle.format())) {
+    // The file opened, but holds less audio than its header says (issue #1562).
+    INTERNAL::LogImpl().emit(E_FILEREADER, "Unable to read " + std::string(fileName) +
+                                               " to its end: " + handle.strError());
+    if (ioHandle != nullptr) INTERNAL::customFileReader::Close(ioHandle);
+    return false;
+  }
+
+  // Keep the load-time ratio for existing consumers, but also record the
+  // rate-independent native file rate so playback speed can be re-derived
+  // against the live SAMPLERATE after a close()/init() cycle (issue #637).
+  fileRate = static_cast<Flt>(handle.samplerate());
+  setSampleRateAdjustment(fileRate / static_cast<Flt>(SAMPLERATE));
+  readLoop(handle, frames, loopStart, loopEnd);
+  resize(static_cast<UInt>(frames));
+  std::copy(decoded.begin(), decoded.end(), getPtr());
 
   if (ioHandle != nullptr) INTERNAL::customFileReader::Close(ioHandle);
   copyOverflow();

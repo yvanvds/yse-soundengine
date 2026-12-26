@@ -37,6 +37,14 @@ namespace YSE {
       static SF_VIRTUAL_IO& GetVIO();
     };
 
+    // Whether libsndfile can only estimate the length of a file of this format
+    // (SndfileHandle::format()). It takes the length of an MP3 that does not
+    // state it from the file size, so a healthy one can end a little earlier
+    // (issue #1562). SF_FORMAT_MPEG by value: libsndfile 1.0 does not have it.
+    inline bool lengthIsEstimate(int format) {
+      return (format & SF_FORMAT_TYPEMASK) == 0x230000;
+    }
+
     // Staging slots, written by the control thread (YSE::io setters) and
     // snapshotted by customFileReader::UpdateVIO() when the layer activates.
     // Never read these from loader threads — that is the #837 data race; go

@@ -34,8 +34,12 @@ namespace YSE {
        *
        *  @param fileName Path to the audio file.
        *  @param channel  Channel index. For mono files this must be 0.
-       *  @return ``true`` on success, ``false`` if the file cannot be opened or
-       *          the requested channel does not exist.
+       *  @return ``true`` on success, ``false`` if the file cannot be opened, the
+       *          requested channel does not exist, or the file cannot be read
+       *          to its end (logged); the buffer is then unchanged.
+       *
+       *  @note An MP3 that does not state its length can end before the
+       *        estimated one. That is no failure: the rest is silence.
        */
       bool load(const char* fileName, UInt channel = 0);
 

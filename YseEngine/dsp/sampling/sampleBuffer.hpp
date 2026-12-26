@@ -332,8 +332,10 @@ namespace YSE {
        *                     buffer, the extra ones are mixed into the buffer's
        *                     channels in turn (file channel ``c`` into buffer
        *                     channel ``c % channels``).
-       *  @return false when the file cannot be read; the buffer is then
-       *          unchanged.
+       *  @return false when the file cannot be read, or not to the end of the
+       *          part asked for (logged); the buffer is then unchanged. An MP3
+       *          that does not state its length can end before the estimated
+       *          one: that is no failure, and the rest is silence.
        *
        *  The buffer takes the file's sample rate. Samples are not resampled:
        *  a reader plays them at the right speed by comparing

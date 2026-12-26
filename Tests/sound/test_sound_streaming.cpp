@@ -40,6 +40,7 @@
 #include "dsp/buffer.hpp"
 #include "support/null_device.hpp"
 #include "support/single_step.hpp"
+#include "support/sample_fixtures.hpp"
 #include "support/temp_root.hpp"
 #include "support/timer_pacing.hpp"
 
@@ -94,30 +95,15 @@ namespace {
     return bytes;
   }
 
-  // Write a mono FLAC of 100000 frames and cut the file to half its size: it
-  // opens with the full length, and reading it ends early (issue #1560). Returns
-  // an empty path when libsndfile was built without FLAC. A WAV cannot stand in:
-  // libsndfile corrects its length to the size of the file.
+  // A file that opens with its full length and ends early (issue #1560). Returns
+  // an empty path when libsndfile was built without FLAC.
   std::string writeTruncatedFlac() {
-    const long frames = 100000;
-    std::vector<float> src(static_cast<size_t>(frames));
-    for (long n = 0; n < frames; ++n)
-      src[static_cast<size_t>(n)] = 0.5f * sampleAt(n);
-
-    const auto p = TestHelpers::tempRoot() / "yse_truncated.flac";
-    {
-      SndfileHandle h(p.string().c_str(), SFM_WRITE, SF_FORMAT_FLAC | SF_FORMAT_PCM_16, 1,
-                      static_cast<int>(YSE::SAMPLERATE));
-      if (!h) return {};
-      REQUIRE(h.writef(src.data(), frames) == frames);
-    }
-    std::filesystem::resize_file(p, std::filesystem::file_size(p) / 2);
-
-    SndfileHandle h(p.string());
-    REQUIRE(h.error() == SF_ERR_NO_ERROR);
-    REQUIRE(h.frames() == frames);
-    REQUIRE(h.readf(src.data(), frames) < frames);
-    return p.string();
+    const std::string path = (TestHelpers::tempRoot() / "yse_truncated.flac").string();
+    const auto made =
+        TestHelpers::TruncatedFlac(path, 1, 100000, static_cast<int>(YSE::SAMPLERATE));
+    if (made == TestHelpers::ShortFile::UNSUPPORTED) return {};
+    REQUIRE(made == TestHelpers::ShortFile::MADE);
+    return path;
   }
 
   // Wait for the slow-pool load to finish (state == READY) or run out of budget.
