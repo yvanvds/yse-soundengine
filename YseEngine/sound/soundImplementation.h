@@ -369,6 +369,8 @@ namespace YSE {
       Bool dspFunc_volume();
       // Whether the sound would be cut off if this block did not render it.
       Bool dspFunc_audible();
+      // Fade out the block that was just rendered, over its whole length.
+      void dspFunc_fadeOut();
       // Fade out the block that was just rendered, and stop and rewind (issue
       // #1541). For a fadeAndStop() without a time.
       void dspFunc_end();
@@ -377,8 +379,13 @@ namespace YSE {
       // for a sound that is silent after this block. Drops a position set before
       // the stop.
       void dspFunc_rewind();
-      // Move the playhead to a new position from the interface.
+      // Move the playhead to a new position from the interface: at once when the
+      // sound is silent, else after this block, which fades out (issue #1549).
       void dspFunc_position();
+      // Whether the last block had the source of a file sound in it.
+      Bool dspFunc_sourceHeard() const;
+      // Move the playhead of a file sound that is silent now.
+      void dspFunc_jump();
       // The playhead as a frame of the source, for time(). filePtr is that for
       // all but a stream, where it counts from the buffer that plays (#1539).
       Flt dspFunc_playhead() const;
@@ -388,13 +395,15 @@ namespace YSE {
       // Give the DSP source a block that is not mixed, to pass on a stop or a
       // pause (issues #1528, #1532). A synth frees its voices in the block that
       // stops its sound, and a sound that was paused or virtual, or has just
-      // faded out, does not render that block. Audio thread, from dsp(), or from
-      // toChannels() after the last block of a fadeAndStop() without a time.
+      // faded out, does not render that block. Audio thread, from dsp().
       void processUnheard(SOUND_STATUS& intent);
       // Audio thread only: the sound was stopped in the block dsp() is in.
       Bool stoppedThisBlock = false;
       // Audio thread only: the block dsp() is in fades out and stops the sound.
       Bool endsThisBlock = false;
+      // Audio thread only: the block dsp() is in fades out, and then the sound
+      // jumps to a new position.
+      Bool jumpsThisBlock = false;
       // Audio thread only: the block before this one was mixed, not faded out.
       Bool heardLastBlock = false;
 
@@ -502,6 +511,9 @@ namespace YSE {
       SOUND_STATUS status_upd; // use outside dsp, is synced
       // this contains an action from the sound interface
       SOUND_INTENT headIntent;
+      // A restart() still has to rewind. Apart from headIntent, as a play() or a
+      // pause() in the same update replaces that (issue #1547).
+      Bool restartPending;
 
       // sound properties
       Pos pos; // desired position

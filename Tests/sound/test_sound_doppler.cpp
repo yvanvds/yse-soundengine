@@ -62,6 +62,9 @@ namespace {
   // test case. Same reasoning as test_sound_multichannel_buffer.cpp.
   MULTICHANNELBUFFER g_dopplerSource(1);
 
+  // For the speed of a sound (#1548), as above.
+  YSE::DSP::buffer g_speedSource(kDopplerFrames);
+
 } // namespace
 
 TEST_SUITE("sound") {
@@ -132,6 +135,76 @@ TEST_SUITE("sound") {
     CHECK(ch.getPeakLinearPre(0) > 0.01f);
 
     s.stop();
+  }
+
+  // The slew of the doppler ratio began at 0 and stopped at 1.0667, where it
+  // stayed: a sound without any doppler shift began too slow and went on more
+  // than a semitone sharp. The place where a sound was put before play() was a
+  // very fast movement, which shifted its start.
+  TEST_CASE("sound: a sound that does not move plays at its own speed (#1548)") {
+    if (!TestHelpers::engineInit()) return;
+    bool doppler = true;
+    YSE::Pos pos(0.f);
+    Flt speed = 1.f;
+    SUBCASE("a default sound") {}
+    SUBCASE("without doppler") {
+      doppler = false;
+    }
+    SUBCASE("at a distance") {
+      pos = YSE::Pos(0.f, 0.f, 100.f);
+    }
+    SUBCASE("at another speed") {
+      speed = 1.5f;
+    }
+
+    YSE::sound s;
+    s.create(g_speedSource, nullptr, /*loop=*/true, /*volume=*/0.8f);
+    REQUIRE(s.isValid());
+    s.doppler(doppler);
+    s.size(1000.f);
+    s.pos(pos);
+    s.speed(speed);
+    s.play();
+    auto block = [] {
+      YSE::System().update();
+      YSE::System().renderOffline(1);
+    };
+    REQUIRE(TestHelpers::pacedPump(5000, [&] { return s.time() > 0.f; }, block, 1));
+
+    // Every block, from the first one on. These are whole frames, so exact.
+    const Flt advance = speed * static_cast<Flt>(YSE::STANDARD_BUFFERSIZE);
+    auto checkSpeed = [&] {
+      CHECK(s.time() == advance);
+      int wrong = 0;
+      for (int i = 0; i < 200; ++i) {
+        const Flt before = s.time();
+        block();
+        if (s.time() - before != advance) ++wrong;
+      }
+      CHECK(wrong == 0);
+    };
+    checkSpeed();
+
+    // The same sound again, at another place.
+    s.stop();
+    REQUIRE(
+        TestHelpers::pacedPump(5000, [&] { return s.isStopped() && s.time() == 0.f; }, block, 1));
+    s.pos(YSE::Pos(50.f, 0.f, 200.f));
+    s.play();
+    REQUIRE(TestHelpers::pacedPump(5000, [&] { return s.time() > 0.f; }, block, 1));
+    checkSpeed();
+
+    // A real movement away from the listener still slows it down.
+    const Flt before = s.time();
+    for (int i = 1; i <= 50; ++i) {
+      s.pos(YSE::Pos(50.f, 0.f, 200.f + 10.f * static_cast<Flt>(i)));
+      block();
+    }
+    const Flt moved = s.time() - before;
+    if (doppler)
+      CHECK(moved < 50.f * advance);
+    else
+      CHECK(moved == 50.f * advance);
   }
 
 } // TEST_SUITE("sound")

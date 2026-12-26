@@ -411,11 +411,11 @@ rules are (#1502):
 - **In the legato mode** only the last of these notes starts on each line. It has
   its attack, unless it takes over from a note that sounded before the silence.
 
-The block in which the sound pauses or stops renders no voice, so what is sent
-for it counts as sent in silence. So does what is sent while the engine is paused
-(`System().pause()`), when no block runs at all: the first block after it knows
-from `managerObject::enginePauses()`. A note-on and note-off within one block of a
-sound that renders is heard, as before (#1488).
+The block in which the sound pauses or stops only fades out what was heard
+(#1550), so what is sent for it counts as sent in silence. So does what is sent
+while the engine is paused (`System().pause()`), when no block runs at all: the
+first block after it knows from `managerObject::enginePauses()`. A note-on and
+note-off within one block of a sound that renders is heard, as before (#1488).
 
 The first time the inbox is read is the exception. Notes sent before the voices
 were set up get a voice at once, also when the sound does not play yet, and are
@@ -493,16 +493,19 @@ voice. Notes that find a free slot start with zero added latency.
 channels if `channel == 0`) — it is a bulk NOTE_OFF, so voices enter
 their normal release, not an instant cut. A *sound-level* stop
 (`masterIntent == SS_WANTSTOSTOP`, e.g. the owning `YSE::sound` is
-stopped) is the hard cut: the aggregate applies its own short master
-declink fade over the sum and frees the whole pool.
+stopped) ends them at once: the voices render one last block, which the
+sound fades out with its fader, and the whole pool is freed (#1550). A
+`fadeAndStop(0)` does the same (#1541). A pause also has that last block, but
+keeps the voices. The first block after it fades in with that fader (#1553), also
+a note that starts in it. After a stop there is no such fade: a new note keeps its
+attack.
 
 A sound can also stop without rendering: when it is stopped while paused or
 virtual, or when a `fadeAndStop()` reaches silence. It then calls the synth's
 source once with `SS_WANTSTOSTOP` and mixes nothing, so the pool is freed there
-too (`stopUnrenderedSynth()`, #1528). A `fadeAndStop(0)` makes the same call
-right after its last block, which fades out, is mixed (#1541). Other DSP sources
-get no such call. A held note that was sent while the sound was silent has not
-sounded, so it stays, and starts when the sound plays again.
+too (`processUnheard()`, #1528). Other DSP sources get no such call. A held note
+that was sent while the sound was silent has not sounded, so it stays, and starts
+when the sound plays again.
 
 A voice that is freed is not called for it. Its next `SS_WANTSTOPLAY` can
 therefore come in the middle of a note, and has to start from rest.

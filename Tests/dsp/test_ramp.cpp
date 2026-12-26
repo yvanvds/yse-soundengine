@@ -2,6 +2,7 @@
 // (YseEngine/dsp/ramp.hpp/.cpp and drawableBuffer.hpp/.cpp).
 
 #include <doctest/doctest.h>
+#include <algorithm>
 #include "dsp/ramp.hpp"
 #include "dsp/drawableBuffer.hpp"
 #include "headers/constants.hpp"
@@ -179,15 +180,41 @@ TEST_SUITE("dsp") {
     l.set(1.0f, 100); // 100 ms ramp
 
     // stepSecond = SAMPLERATE / STANDARD_BUFFERSIZE.
-    // lint does not clamp on convergence, so it can overshoot by one step.
     float step_size = 1.0f / (static_cast<float>(YSE::SAMPLERATE) /
                               static_cast<float>(YSE::STANDARD_BUFFERSIZE) * 0.1f);
     int steps = static_cast<int>(1.0f / step_size) + 2;
     for (int i = 0; i < steps; ++i)
       l.update();
 
-    CHECK(l() >= 1.0f - 1e-4f); // must have reached target
-    CHECK(l() <= 1.0f + step_size + 1e-4f); // must not exceed one step overshoot
+    CHECK(l() == 1.0f);
+  }
+
+  // It stopped at the first value at or past the target, so up to one step off.
+  TEST_CASE("lint: ends exactly at its target (issue #1548)") {
+    TestHelpers::ScopedSampleRate rate(48000);
+    YSE::DSP::lint l;
+    auto run = [&l](Flt target, Int time) {
+      const Flt from = l();
+      l.set(target, time);
+      int outside = 0;
+      for (int i = 0; i < 1000; ++i) {
+        l.update();
+        if (l() < std::min(from, target) || l() > std::max(from, target)) ++outside;
+      }
+      CHECK(outside == 0);
+      CHECK(l() == target);
+      CHECK(l.target() == target);
+    };
+    run(1.f, 30); // 11.25 steps
+    run(0.3f, 30); // down
+    run(-0.7f, 100);
+    run(0.9f, 1); // less than one step
+    run(0.1f, 1);
+
+    // The same target again does not move it.
+    l.setIfNew(0.1f, 30);
+    l.update();
+    CHECK(l() == 0.1f);
   }
 
   TEST_CASE("lint: stop halts interpolation at current value") {
@@ -216,8 +243,8 @@ TEST_SUITE("dsp") {
       l.update();
       ++steps;
     }
-    // 100 ms at the *run* rate: 88200 / 128 * 0.1 ≈ 69 update steps (lint may
-    // overshoot by one). The stale factor would finish in ~34.
+    // 100 ms at the *run* rate: 88200 / 128 * 0.1 ≈ 69 update steps. The
+    // stale factor would finish in ~34.
     const int expected = static_cast<int>(static_cast<float>(YSE::SAMPLERATE) /
                                           static_cast<float>(YSE::STANDARD_BUFFERSIZE) * 0.1f);
     CHECK(steps >= expected - 2);

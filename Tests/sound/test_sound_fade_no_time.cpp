@@ -3,6 +3,10 @@
 // It ended the sound between two samples, at the level it had. Now one last
 // block fades out.
 //
+// stop() and pause() did the same with a synth and a patcher (issue #1550). They
+// now have that last block too. The first block after a pause fades in (issue
+// #1553).
+//
 // Oracle: the largest step between two samples. The sources are steady, or rise
 // and fall slowly, so a cut is a step of about the level that was heard.
 
@@ -53,6 +57,28 @@ namespace {
     }
   };
 
+  // An insert that is still heard when its input is silent.
+  struct Ringing : YSE::DSP::dspObject {
+    void create() override {}
+    void process(MULTICHANNELBUFFER& buffer) override {
+      for (auto& b : buffer)
+        b += 0.3f;
+    }
+  };
+
+  // A voice without an attack.
+  struct SteadyVoice : YSE::SYNTH::dspVoice {
+    SteadyVoice() : dspVoice(1) {}
+    YSE::SYNTH::dspVoice* clone() override {
+      return new SteadyVoice(*this);
+    }
+    void process(YSE::SOUND_STATUS& intent) override {
+      intent = intent == YSE::SS_WANTSTOPLAY || intent == YSE::SS_PLAYING ? YSE::SS_PLAYING
+                                                                          : YSE::SS_STOPPED;
+      samples[0] = intent == YSE::SS_PLAYING ? 0.5f : 0.f;
+    }
+  };
+
   enum Kind { BUFFER, STREAM, SOURCE, SYNTH, PATCHER };
 
   struct Scene {
@@ -61,9 +87,11 @@ namespace {
     YSE::DSP::buffer buffer{kFrames};
     SteadySource source;
     YSE::SYNTH::sineVoice voice;
+    SteadyVoice steadyVoice;
     YSE::synth synth;
     YSE::patcher patcher;
     LastBlock out;
+    Ringing insert;
     YSE::channel channel;
     YSE::sound sound;
     Flt level = 0.f; // the highest while the sound plays
@@ -94,7 +122,8 @@ namespace {
         break;
       case SYNTH:
         synth.create();
-        synth.addVoices(voice, 2, 0);
+        synth.addVoices(voice, 2, 1);
+        synth.addVoices(steadyVoice, 1, 2);
         sound.create(synth, &channel, 0.8f);
         break;
       case PATCHER: {
@@ -113,7 +142,7 @@ namespace {
       sound.pos(YSE::Pos(0.f, 0.f, 3.f));
       channel.setDSP(&out);
       REQUIRE(
-          pump([&] { return sound.isReady() && (kind != SYNTH || synth.getNumVoices() == 2); }));
+          pump([&] { return sound.isReady() && (kind != SYNTH || synth.getNumVoices() == 3); }));
       play();
       level = peak;
     }
@@ -149,6 +178,11 @@ namespace {
       run(40);
       REQUIRE(sound.isPlaying());
       REQUIRE(peak > 0.01f);
+    }
+    // A stream that was rewound or moved waits for the slow pool, for as long as
+    // that takes, and does not count as playing until then (issue #1557).
+    void waitUntilPlaying() {
+      REQUIRE(pump([&] { return sound.isPlaying(); }));
     }
     // To where the level is high, so that a cut there is a large step.
     void runToHigh() {
@@ -214,6 +248,7 @@ TEST_SUITE("sound") {
 
       // The volume is 0 now, and that alone does not stop the next play.
       s.sound.play();
+      s.waitUntilPlaying();
       s.run(20);
       CHECK(s.sound.isPlaying());
       CHECK(s.last == 0.f);
@@ -235,8 +270,7 @@ TEST_SUITE("sound") {
 
   TEST_CASE("sound: fadeAndStop(0) stops a sound that pauses in the same update (#1541)") {
     if (!TestHelpers::engineInit()) return;
-    // Not a patcher: it pauses at once, and stops when it plays again.
-    for (Kind kind : {BUFFER, STREAM, SOURCE, SYNTH}) {
+    for (Kind kind : {BUFFER, STREAM, SOURCE, SYNTH, PATCHER}) {
       CAPTURE(static_cast<int>(kind));
       Scene s(kind);
       s.sound.pause();
@@ -272,5 +306,191 @@ TEST_SUITE("sound") {
       s.sound.volume(0.8f);
       s.play();
     }
+  }
+
+  TEST_CASE("sound: stop() and pause() end without a click (#1550)") {
+    if (!TestHelpers::engineInit()) return;
+    // Not a DSP source: it fades by itself.
+    Kind kind = SYNTH;
+    SUBCASE("a buffer") {
+      kind = BUFFER;
+    }
+    SUBCASE("a stream") {
+      kind = STREAM;
+    }
+    SUBCASE("a synth") {
+      kind = SYNTH;
+    }
+    SUBCASE("a patcher") {
+      kind = PATCHER;
+    }
+    CAPTURE(static_cast<int>(kind));
+    Scene s(kind);
+    enum How { STOP, PAUSE, TOGGLE, STOP_IN_FADE, PAUSE_IN_VOLUME_FADE };
+    for (How how : {STOP, PAUSE, TOGGLE, STOP_IN_FADE, PAUSE_IN_VOLUME_FADE}) {
+      CAPTURE(static_cast<int>(how));
+      const bool stops = how == STOP || how == STOP_IN_FADE;
+      // A note that is held is softer than its attack, which `level` has.
+      s.run(400);
+      s.runToHigh(); // more than a buffer of the stream, which may wait for the next
+      s.peak = 0.f;
+      s.run(40);
+      const Flt held = s.peak;
+      if (how == STOP_IN_FADE) s.sound.fadeAndStop(1000);
+      if (how == PAUSE_IN_VOLUME_FADE) s.sound.volume(0.4f, 1000);
+      s.run(20);
+      s.runToHigh();
+      s.largestStep = 0.f;
+      if (stops)
+        s.sound.stop();
+      else if (how == TOGGLE)
+        s.sound.toggle();
+      else
+        s.sound.pause();
+      // Too late to be heard before the next play.
+      if (kind == SYNTH && how == PAUSE) {
+        s.synth.noteOn(1, 100, 1.f);
+        s.synth.noteOff(1, 100);
+      }
+      s.run(4);
+      CHECK(s.last == 0.f);
+      CHECK(s.largestStep < s.level / 40.f);
+      CHECK(s.sound.isStopped() == stops);
+      CHECK(s.sound.isPaused() == !stops);
+      s.peak = 0.f;
+      s.run(20);
+      CHECK(s.peak == 0.f);
+
+      // The volume is still there. A synth has freed its voices after a stop,
+      // and holds its note over a pause.
+      s.sound.volume(0.8f);
+      s.sound.play();
+      s.waitUntilPlaying();
+      s.run(400);
+      CHECK(s.sound.isPlaying());
+      if (kind == SYNTH && stops) {
+        CHECK(s.peak == 0.f);
+        s.play();
+        CHECK(s.peak == doctest::Approx(s.level).epsilon(0.05));
+      } else {
+        CHECK(s.peak == doctest::Approx(held).epsilon(0.05));
+      }
+    }
+  }
+
+  TEST_CASE("sound: stop() and pause() of a synth or a patcher fade its insert too (#1550)") {
+    if (!TestHelpers::engineInit()) return;
+    for (Kind kind : {SYNTH, PATCHER}) {
+      for (bool stops : {true, false}) {
+        CAPTURE(static_cast<int>(kind));
+        CAPTURE(stops);
+        Scene s(kind);
+        s.sound.setDSP(&s.insert);
+        s.run(20);
+        s.largestStep = 0.f;
+        if (stops)
+          s.sound.stop();
+        else
+          s.sound.pause();
+        s.run(4);
+        CHECK(s.last == 0.f);
+        CHECK(s.largestStep < 0.03f);
+      }
+    }
+  }
+
+  TEST_CASE("sound: play() after a pause starts without a click (#1553)") {
+    if (!TestHelpers::engineInit()) return;
+    // Not a DSP source: it fades by itself.
+    Kind kind = SYNTH;
+    SUBCASE("a buffer") {
+      kind = BUFFER;
+    }
+    SUBCASE("a stream") {
+      kind = STREAM;
+    }
+    SUBCASE("a synth") {
+      kind = SYNTH;
+    }
+    SUBCASE("a patcher") {
+      kind = PATCHER;
+    }
+    CAPTURE(static_cast<int>(kind));
+    Scene s(kind);
+    enum How { PLAY, TOGGLE, RESTART, PLAY_IN_VOLUME_FADE, PLAY_AND_END, PLAY_AFTER_STOP };
+    for (How how : {PLAY, TOGGLE, RESTART, PLAY_IN_VOLUME_FADE, PLAY_AND_END, PLAY_AFTER_STOP}) {
+      CAPTURE(static_cast<int>(how));
+      if (how == PLAY_IN_VOLUME_FADE) s.sound.volume(0.4f, 1000);
+      s.run(20);
+      s.runToHigh();
+      if (how == PLAY_AFTER_STOP)
+        s.sound.stop();
+      else
+        s.sound.pause();
+      // One block: the sound is silent in the next, but has only just faded out.
+      s.run(how == PLAY_AND_END ? 1 : 6);
+      s.largestStep = 0.f;
+      s.peak = 0.f;
+      if (how == TOGGLE)
+        s.sound.toggle();
+      else if (how == RESTART)
+        s.sound.restart();
+      else
+        s.sound.play();
+      if (how == PLAY_AND_END) {
+        s.sound.fadeAndStop(0);
+        s.run(20);
+        CHECK(s.largestStep < s.level / 40.f);
+        s.sound.volume(0.8f);
+        s.play();
+        continue;
+      }
+      if (kind == SYNTH && how == PLAY_AFTER_STOP) {
+        s.run(20);
+        CHECK(s.peak == 0.f); // its voices are free
+        continue;
+      }
+      REQUIRE(s.pump([&] { return s.peak > 0.f; }));
+      s.run(400);
+      CHECK(s.sound.isPlaying());
+      CHECK(s.peak > 0.3f * s.level); // a held note is softer than its attack
+      CHECK(s.largestStep < s.level / 40.f);
+      s.sound.volume(0.8f);
+    }
+  }
+
+  TEST_CASE("sound: play() after a pause of a synth or a patcher fades its insert too (#1553)") {
+    if (!TestHelpers::engineInit()) return;
+    for (Kind kind : {SYNTH, PATCHER}) {
+      CAPTURE(static_cast<int>(kind));
+      Scene s(kind);
+      s.sound.setDSP(&s.insert);
+      s.run(20);
+      s.sound.pause();
+      s.run(6);
+      REQUIRE(s.last == 0.f);
+      s.largestStep = 0.f;
+      s.peak = 0.f;
+      s.sound.play();
+      s.run(20);
+      CHECK(s.peak > 0.f);
+      CHECK(s.largestStep < 0.03f);
+    }
+  }
+
+  TEST_CASE("sound: a new note after a stop keeps its attack (#1553)") {
+    if (!TestHelpers::engineInit()) return;
+    Scene s(SYNTH);
+    s.sound.stop();
+    s.run(6);
+    REQUIRE(s.last == 0.f);
+    s.sound.play();
+    s.synth.noteOn(2, 60, 1.f);
+    s.run(1);
+    // Past the gain ramp of the mix. A fade of the block is at half here.
+    const Flt middle = s.out.data[s.out.data.size() / 2];
+    s.run(4);
+    CHECK(s.last > 0.f);
+    CHECK(middle == doctest::Approx(s.last).epsilon(0.01));
   }
 }

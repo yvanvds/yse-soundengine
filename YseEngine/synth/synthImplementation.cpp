@@ -390,8 +390,8 @@ namespace YSE {
       }
 
       // 1. Drain the inbox so every note event for this block takes effect
-      //    before any audio is produced. A block that pauses or stops the sound
-      //    renders no voice, so what was sent for it counts as sent in silence;
+      //    before any audio is produced. What was sent for a block that pauses
+      //    or stops the sound counts as sent in silence, and is read in step 3;
       //    so does what was sent before the first block after a silence (#1502).
       rendered = true;
       switch (masterIntent) {
@@ -407,14 +407,7 @@ namespace YSE {
         if (silent) startUnheard();
         break;
       }
-      case SS_WANTSTOSTOP:
-        // Hard cut: the owning sound has already faded to silence via its own
-        // fader by the time it reaches WANTSTOSTOP, so freeing here is
-        // click-free. Frees the whole pool.
-        readSilently(true);
-        break;
       default:
-        readSilently(false);
         break;
       }
 
@@ -445,17 +438,28 @@ namespace YSE {
       case SS_PLAYING_FULL_VOLUME:
         break;
       case SS_WANTSTOSTOP:
-        masterIntent = SS_STOPPED; // the voices are free already
+      case SS_WANTSTOPAUSE: {
+        // What was heard goes on for this last block, which the owning sound
+        // fades out: to cut it off is a click (#1550). A stop then frees the
+        // whole pool.
+        const bool stop = masterIntent == SS_WANTSTOSTOP;
+        if (inboxRead && !silent) renderVoices();
+        readSilently(stop);
+        masterIntent = stop ? SS_STOPPED : SS_PAUSED;
         return;
-      case SS_WANTSTOPAUSE:
-        masterIntent = SS_PAUSED;
-        return;
+      }
       default: // SS_STOPPED / SS_PAUSED — stay silent, keep voice state.
+        readSilently(false);
         return;
       }
 
-      // 4. Render each active voice, then spread its mono output across the
-      //    device-width bed at its own position (issue #169, design §7).
+      // 4. Render the voices.
+      renderVoices();
+    }
+
+    void implementationObject::renderVoices() {
+      // Render each active voice, then spread its mono output across the
+      // device-width bed at its own position (issue #169, design §7).
       const int blockLen = static_cast<int>(output.samples[0].getLength());
       // Per-block wall time in seconds, fed to handler update(delta). Derived
       // from the block length so trajectories are deterministic and frame-rate
