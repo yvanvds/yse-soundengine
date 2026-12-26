@@ -267,6 +267,12 @@ namespace {
       _refillJob.activate();
     }
 
+    // The frame of the file at `pos` in a front buffer that starts at `base`.
+    Dbl frameAt(Long base, Flt pos) {
+      _frontBufferBase = base;
+      return streamFrame(pos);
+    }
+
     bool backIsStale() {
       return _backGen.load(std::memory_order_relaxed) != _fillGen.load(std::memory_order_relaxed);
     }
@@ -1156,6 +1162,27 @@ TEST_SUITE("sound") {
     f.discardStaleBack(); // played
     f.runFill(); // F3
     CHECK(f.lastFillStart == S);
+  }
+
+  TEST_CASE("streaming: the count of a stream folds back into the file (#1539)") {
+    staleGenFile f; // 10 * S frames
+    const auto len = static_cast<Dbl>(S);
+    CHECK(f.frameAt(0, 0.f) == 0.0);
+    CHECK(f.frameAt(3 * S, 100.5f) == 3.0 * len + 100.5);
+    CHECK(f.frameAt(9 * S, static_cast<Flt>(S - 1)) == 10.0 * len - 1.0);
+    // The end is the start of the next loop, also just past it.
+    CHECK(f.frameAt(9 * S, static_cast<Flt>(S)) == 0.0);
+    CHECK(f.frameAt(10 * S, 0.5f) == 0.5);
+    CHECK(f.frameAt(20 * S, 0.f) == 0.0);
+    CHECK(f.frameAt(static_cast<Long>(1000000) * S, 7.f) == 7.0);
+    // Only a part of the file.
+    f.region(2 * S, 4 * S);
+    CHECK(f.frameAt(2 * S, 0.f) == 2.0 * len);
+    CHECK(f.frameAt(5 * S, 1.f) == 3.0 * len + 1.0);
+    CHECK(f.frameAt(S, 1.f) == 3.0 * len + 1.0);
+    // Nothing to play.
+    f.region(S, S);
+    CHECK(f.frameAt(3 * S, 1.f) == len);
   }
 
   // 10. Same interleaving with a non-zero seek target (the issue-#217 path):

@@ -134,6 +134,9 @@ namespace YSE {
       Dbl streamPosition(Flt pos) const {
         return static_cast<Dbl>(_frontBufferBase) + static_cast<Dbl>(pos);
       }
+      // Audio thread: the frame of the file at `pos`, which is streamPosition()
+      // folded back into the region a looping stream wraps in (issue #1539).
+      Dbl streamFrame(Flt pos) const;
 
       // to keep track of clients
       void attach(SOUND::implementationObject* impl);

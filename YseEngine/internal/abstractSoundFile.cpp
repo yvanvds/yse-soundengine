@@ -11,6 +11,7 @@
 #include "../internalHeaders.h"
 #include <string.h>
 #include <cassert>
+#include <cmath>
 
 std::atomic<long> YSE::INTERNAL::abstractSoundFile::s_liveInstances{0};
 
@@ -651,6 +652,21 @@ Long YSE::INTERNAL::abstractSoundFile::streamFold(Long frame) const {
   Long into = (frame - first) % span;
   if (into < 0) into += span;
   return first + into;
+}
+
+Dbl YSE::INTERNAL::abstractSoundFile::streamFrame(Flt pos) const {
+  Long first = 0;
+  Long last = 0;
+  regionBounds(first, last);
+  const Dbl frame = streamPosition(pos);
+  const auto start = static_cast<Dbl>(first);
+  // Unlike in streamFold(), the end is not kept: the start plays there.
+  if (frame >= start && frame < static_cast<Dbl>(last)) return frame;
+  const auto span = static_cast<Dbl>(last - first);
+  if (span <= 0.0) return start;
+  Dbl into = std::fmod(frame - start, span);
+  if (into < 0.0) into += span;
+  return start + into;
 }
 
 //////////////////////////////////////////////////////////////////////////////////

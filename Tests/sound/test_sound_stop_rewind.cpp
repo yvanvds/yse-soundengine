@@ -5,11 +5,13 @@
 // kept the position of the pause.
 //
 // Oracle: the source rises from its first frame to its last, so the level that
-// is heard tells the frame that plays. time() does not: for a stream it counts
-// from the last buffer or seek.
+// is heard tells the frame that plays.
 //
 // restart() begins at the first frame too, also when a time() was still waiting
 // (issue #1538).
+//
+// time() tells that same frame, also for a stream, where it counted from the
+// buffer that plays or the last seek (issue #1539).
 
 #include <doctest/doctest.h>
 
@@ -356,6 +358,85 @@ TEST_SUITE("sound") {
         }
       }
     }
+  }
+
+  TEST_CASE("sound: time() tells the frame that is heard (#1539)") {
+    if (!TestHelpers::engineInit()) return;
+    const Kind kind = anyKind();
+    CAPTURE(static_cast<int>(kind));
+    Scene s(kind);
+    constexpr auto kLength = static_cast<Flt>(kFrames);
+    // time() is the frame at the start of the last block, and the oracle is
+    // exact to a part of a block. A block that is not full, as the stream waits
+    // for its data, ends in silence.
+    constexpr auto kBlock = static_cast<Flt>(YSE::STANDARD_BUFFERSIZE);
+    int heard = 0, wrong = 0, outside = 0, wraps = 0;
+    Flt before = 0.f;
+    auto follow = [&](int blocks, Flt speed) {
+      heard = wrong = outside = wraps = 0;
+      before = s.sound.time();
+      for (int i = 0; i < blocks; ++i) {
+        s.block();
+        const Flt now = s.sound.time();
+        if (now < 0.f || now >= kLength) ++outside;
+        if (now < before) ++wraps;
+        before = now;
+        if (s.last == 0.f) {
+          TestHelpers::paceWindow(1);
+          continue;
+        }
+        ++heard;
+        const Flt last = std::fmod(now + speed * kBlock, kLength);
+        const Flt off = std::fabs(s.frame() - last);
+        if (std::min(off, kLength - off) > kBlock) ++wrong;
+      }
+      CHECK(heard > blocks / 2);
+      CHECK(wrong == 0);
+      CHECK(outside == 0);
+    };
+
+    // Over the end of the file more than once: the count of the stream is more
+    // than a whole file past the end then.
+    follow(4000, 1.f);
+    CHECK(wraps >= 2);
+
+    s.sound.speed(1.5f);
+    s.run(4);
+    follow(2000, 1.5f);
+    CHECK(wraps >= 1);
+    s.sound.speed(1.f);
+    s.run(4);
+
+    // A position is there at once, also while a stream still reads the data.
+    s.sound.time(kMoved);
+    s.run(2);
+    CHECK(s.sound.time() >= kMoved);
+    CHECK(s.sound.time() < kMoved + 1000.f);
+    REQUIRE(s.pump([&] { return s.at(kMoved); }));
+
+    s.sound.pause();
+    REQUIRE(s.pump([&] { return s.sound.isPaused(); }));
+    const Flt paused = s.sound.time();
+    CHECK(paused > kMoved);
+    s.run(4);
+    CHECK(s.sound.time() == paused);
+    s.sound.play();
+    REQUIRE(s.pump([&] { return s.sound.isPlaying(); }));
+    s.run(8);
+    follow(20, 1.f);
+
+    // A pause of a sound that is virtual completes without a block of audio.
+    s.playFrom(kFar);
+    s.makeVirtual();
+    s.sound.pause();
+    REQUIRE(s.pump([&] { return s.sound.isPaused(); }));
+    CHECK(s.sound.time() > kFar);
+    CHECK(s.sound.time() < kFar + 4000.f);
+    s.room();
+
+    s.sound.restart();
+    s.run(2);
+    CHECK(s.sound.time() < 1000.f);
   }
 
   // ThreadSanitizer: the control thread stops, moves and plays a sound while

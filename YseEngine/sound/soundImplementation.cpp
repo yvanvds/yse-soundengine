@@ -864,7 +864,7 @@ Bool YSE::SOUND::implementationObject::dspFunc_render() {
       return false;
     }
     fadeOutReleasedSource();
-    currentFilePos = filePtr;
+    currentFilePos = dspFunc_playhead();
     fader.update();
     return true;
   }
@@ -889,7 +889,7 @@ Bool YSE::SOUND::implementationObject::dspFunc_render() {
   }
 
   // update file position for query by frontend
-  currentFilePos = filePtr;
+  currentFilePos = dspFunc_playhead();
 
   // update fader
   fader.update();
@@ -974,6 +974,10 @@ void YSE::SOUND::implementationObject::dspFunc_position() {
   }
 }
 
+Flt YSE::SOUND::implementationObject::dspFunc_playhead() const {
+  return streaming ? static_cast<Flt>(file->streamFrame(filePtr)) : filePtr;
+}
+
 void YSE::SOUND::implementationObject::dspFunc_endVirtual() {
   // What the last block of a sound that renders does, without the audio.
   if (!dspFunc_volume()) return; // its fade ended in this block
@@ -990,7 +994,7 @@ void YSE::SOUND::implementationObject::dspFunc_endVirtual() {
   }
   if (pausing) {
     dspFunc_position();
-    currentFilePos = filePtr;
+    currentFilePos = dspFunc_playhead();
     status_dsp = SS_PAUSED;
   } else {
     dspFunc_rewind();

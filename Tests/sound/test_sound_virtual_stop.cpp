@@ -293,8 +293,7 @@ TEST_SUITE("sound") {
       Flt from = s.subject->sound->time();
       if (how == MOVED) {
         s.both([](Player& p) { p.sound->time(5000.f); });
-        // A stream counts from where it was moved to.
-        from = kind == STREAM ? 0.f : 5000.f;
+        from = 5000.f;
       }
       s.both([how](Player& p) {
         if (how == TOGGLE)

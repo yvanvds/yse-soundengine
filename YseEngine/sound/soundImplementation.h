@@ -371,6 +371,9 @@ namespace YSE {
       void dspFunc_rewind();
       // Move the playhead to a new position from the interface.
       void dspFunc_position();
+      // The playhead as a frame of the source, for time(). filePtr is that for
+      // all but a stream, where it counts from the buffer that plays (#1539).
+      Flt dspFunc_playhead() const;
       // Stop or pause a sound that was virtual in the last block. It is silent,
       // so that needs no fade and completes at once (issue #1532).
       void dspFunc_endVirtual();
