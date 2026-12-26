@@ -513,10 +513,16 @@ void YSE::SOUND::implementationObject::sync() {
       return;
     }
 
-    if (status_dsp != SS_STOPPED && status_dsp != SS_WANTSTOSTOP) {
-      status_dsp = SS_WANTSTOSTOP;
-    } else if (status_dsp == SS_STOPPED) {
+    // Only a sound that was heard in the last block needs a fade-out. A paused
+    // one was not, and neither was a stream that still waits for the data of a
+    // play or a restart: release those at once (issue #1535). The insert of a
+    // waiting stream can still have a tail, so that one does fade out.
+    const Bool silent = status_dsp == SS_STOPPED || status_dsp == SS_PAUSED ||
+                        (status_dsp == SS_WANTSTOPLAY && post_dsp == nullptr);
+    if (silent) {
       objectStatus = OBJECT_RELEASE;
+    } else {
+      status_dsp = SS_WANTSTOSTOP;
     }
     return;
   }
