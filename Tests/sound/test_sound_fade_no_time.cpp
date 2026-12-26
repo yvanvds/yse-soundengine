@@ -163,6 +163,11 @@ namespace {
       REQUIRE(sound.isPlaying());
       REQUIRE(peak > 0.01f);
     }
+    // A stream that was rewound or moved waits for the slow pool, for as long as
+    // that takes, and does not count as playing until then (issue #1557).
+    void waitUntilPlaying() {
+      REQUIRE(pump([&] { return sound.isPlaying(); }));
+    }
     // To where the level is high, so that a cut there is a large step.
     void runToHigh() {
       REQUIRE(pump([&] { return std::fabs(last) > 0.4f * level; }));
@@ -227,6 +232,7 @@ TEST_SUITE("sound") {
 
       // The volume is 0 now, and that alone does not stop the next play.
       s.sound.play();
+      s.waitUntilPlaying();
       s.run(20);
       CHECK(s.sound.isPlaying());
       CHECK(s.last == 0.f);
@@ -310,6 +316,7 @@ TEST_SUITE("sound") {
       const bool stops = how == STOP || how == STOP_IN_FADE;
       // A note that is held is softer than its attack, which `level` has.
       s.run(400);
+      s.runToHigh(); // more than a buffer of the stream, which may wait for the next
       s.peak = 0.f;
       s.run(40);
       const Flt held = s.peak;
@@ -342,6 +349,7 @@ TEST_SUITE("sound") {
       // and holds its note over a pause.
       s.sound.volume(0.8f);
       s.sound.play();
+      s.waitUntilPlaying();
       s.run(400);
       CHECK(s.sound.isPlaying());
       if (kind == SYNTH && stops) {
