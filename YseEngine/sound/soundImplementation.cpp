@@ -518,10 +518,10 @@ void YSE::SOUND::implementationObject::sync() {
 
     // Only a sound that was heard in the last block needs a fade-out. A paused
     // one was not, and neither was a stream that still waits for the data of a
-    // play or a restart: release those at once (issue #1535). The insert of a
+    // play or a jump: release those at once (issue #1535). The insert of a
     // waiting stream can still have a tail, so that one does fade out.
     const Bool silent = status_dsp == SS_STOPPED || status_dsp == SS_PAUSED ||
-                        (status_dsp == SS_WANTSTOPLAY && post_dsp == nullptr);
+                        (bufferVolume == 0 && post_dsp == nullptr);
     if (silent) {
       objectStatus = OBJECT_RELEASE;
     } else {
@@ -738,6 +738,7 @@ void YSE::SOUND::implementationObject::update() {
 Bool YSE::SOUND::implementationObject::dsp() {
   stoppedThisBlock = false;
   endsThisBlock = false;
+  jumpsThisBlock = false;
   const Bool rendered = dspFunc_render();
   heardLastBlock = rendered && !virtualFadeOut;
   // restart() and then pause(): only now, as the pause fades out where the sound
@@ -799,22 +800,6 @@ Bool YSE::SOUND::implementationObject::dspFunc_render() {
       status_dsp = SS_STOPPED;
       break;
     }
-  }
-
-  // SI_RESTART leaves status_dsp at SS_WANTSTORESTART. The patcher branch above
-  // normalises it and a dsp source resolves it itself, but the file reader's
-  // intent ladder has no branch for it: its inner loop would consume none of the
-  // requested frames and spin forever on the render thread (issue #577). Resolve
-  // it here instead — rewind to the start of the source and hand the reader a
-  // play intent, which fades in from silence so the jump back is click-free.
-  if (playerType == PT_FILE && status_dsp == SS_WANTSTORESTART) {
-    // For a streaming sound filePtr is buffer-local (issue #185), so rewinding
-    // it alone would replay the current front buffer. seek() arms an async
-    // re-prime from frame 0 on the slow pool — no disk I/O on this thread.
-    if (streaming) file->seek(0, looping);
-    filePtr = 0.f;
-    bufferVolume = 0.f;
-    status_dsp = SS_WANTSTOPLAY;
   }
 
   if (status_dsp == SS_STOPPED || status_dsp == SS_PAUSED) return false;
@@ -905,8 +890,16 @@ Bool YSE::SOUND::implementationObject::dspFunc_render() {
   else if (playerType == PT_FILE) {
     // A non-looping sound at the end of the file reports false here and stops
     // by itself through status_dsp.
+    const SOUND_STATUS before = status_dsp;
     file->read(filebuffer, filePtr, STANDARD_BUFFERSIZE, playbackRate, looping, status_dsp,
                bufferVolume);
+    if (jumpsThisBlock) {
+      // Before the insert, so that its tail goes on over the jump.
+      for (DSP::buffer& b : filebuffer)
+        DSP::FastFadeOut(b, b.getLength());
+      status_dsp = before; // also if the source ended in this block
+      dspFunc_jump();
+    }
   }
 
   // update file position for query by frontend
@@ -974,7 +967,7 @@ Bool YSE::SOUND::implementationObject::dspFunc_volume() {
 
 Bool YSE::SOUND::implementationObject::dspFunc_audible() {
   // A file sound that has to start is silent, unless its insert has a tail.
-  if (playerType == PT_FILE && status_dsp == SS_WANTSTOPLAY && post_dsp == nullptr) return false;
+  if (playerType == PT_FILE && bufferVolume == 0 && post_dsp == nullptr) return false;
   return heardLastBlock && fader.getValue() != 0;
 }
 
@@ -1000,23 +993,41 @@ void YSE::SOUND::implementationObject::dspFunc_rewind() {
 void YSE::SOUND::implementationObject::dspFunc_position() {
   // A position set after a stop() waits for the next play: the stop still fades
   // out where it is, and then rewinds. So does a pause() after a restart().
-  if (setFilePos && !filePosAfterStop && !restartPending) {
-    Clamp(newFilePos, 0.f, static_cast<Flt>(file->length()));
-    if (streaming) {
-      // For a streaming sound filePtr is buffer-local (issue #185), so an
-      // absolute frame index can't just be assigned to it. Arm an async seek:
-      // the disk seek + re-prime from `newFilePos` runs on the slow pool (never
-      // the audio thread), and filePtr resets to the start of the freshly primed
-      // front buffer. _frontBufferBase is set to the target inside seek(). (#217)
-      file->seek(static_cast<Long>(newFilePos), looping);
-      filePtr = 0.f;
-    } else {
-      // Non-streaming: the whole file is resident, so filePtr is a valid
-      // absolute index into the buffer.
-      filePtr = newFilePos;
-    }
-    setFilePos = false;
+  if (!setFilePos || filePosAfterStop || restartPending) return;
+  // To cut off what is heard is a click: this block fades out first (#1549).
+  if (dspFunc_sourceHeard())
+    jumpsThisBlock = true;
+  else
+    dspFunc_jump();
+}
+
+Bool YSE::SOUND::implementationObject::dspFunc_sourceHeard() const {
+  return heardLastBlock && bufferVolume > 0;
+}
+
+void YSE::SOUND::implementationObject::dspFunc_jump() {
+  setFilePos = false;
+  Clamp(newFilePos, 0.f, static_cast<Flt>(file->length()));
+  if (streaming) {
+    // For a streaming sound filePtr is buffer-local (issue #185), so an
+    // absolute frame index can't just be assigned to it. Arm an async seek:
+    // the disk seek + re-prime from `newFilePos` runs on the slow pool (never
+    // the audio thread), and filePtr resets to the start of the freshly primed
+    // front buffer. _frontBufferBase is set to the target inside seek(). (#217)
+    file->seek(static_cast<Long>(newFilePos), looping);
+    filePtr = 0.f;
+  } else {
+    // Non-streaming: the whole file is resident, so filePtr is a valid
+    // absolute index into the buffer.
+    filePtr = newFilePos;
   }
+  currentFilePos = dspFunc_playhead();
+  // Silent now: a pause is done, and a sound that plays fades in.
+  bufferVolume = 0.f;
+  if (status_dsp == SS_WANTSTOPAUSE)
+    status_dsp = SS_PAUSED;
+  else if (status_dsp == SS_PLAYING_FULL_VOLUME)
+    status_dsp = SS_PLAYING;
 }
 
 Flt YSE::SOUND::implementationObject::dspFunc_playhead() const {
@@ -1048,24 +1059,35 @@ void YSE::SOUND::implementationObject::dspFunc_endVirtual() {
 }
 
 void YSE::SOUND::implementationObject::dspFunc_play() {
-  if (restartPending) {
+  if (restartPending && playerType != PT_FILE) {
     restartPending = false;
     status_dsp = SS_WANTSTORESTART;
     return;
   }
-  // A file sound that still fades out is heard, so it fades in from the level it
-  // has reached (issue #1540). Not to a new position: a stream is silent until
-  // it has read the data there. A DSP source has a fade of its own.
-  if (playerType == PT_FILE && !setFilePos &&
-      (status_dsp == SS_WANTSTOPAUSE || status_dsp == SS_WANTSTOSTOP)) {
+  // A file sound that is still heard, also while it fades out, goes on from the
+  // level it has reached (issue #1540). A DSP source has a fade of its own.
+  if (playerType == PT_FILE && status_dsp != SS_STOPPED && status_dsp != SS_PAUSED &&
+      status_dsp != SS_WANTSTOPLAY) {
     status_dsp = SS_PLAYING;
-    return;
+  } else {
+    // From silence. Set here and not only by the reader, which does not get to it
+    // while a stream waits for its data: a stop() and a play() in that time must
+    // not find the level of an earlier play.
+    bufferVolume = 0.f;
+    status_dsp = SS_WANTSTOPLAY;
   }
-  // From silence. Set here and not only by the reader, which does not get to it
-  // while a stream waits for its data: a stop() and a play() in that time must
-  // not find the level of an earlier play.
-  bufferVolume = 0.f;
-  status_dsp = SS_WANTSTOPLAY;
+  if (restartPending) {
+    // A jump to the start, or to a position set after the restart(). A file
+    // sound never gets SS_WANTSTORESTART, which its reader does not know: it
+    // would spin forever on the render thread (issue #577).
+    restartPending = false;
+    if (!setFilePos) {
+      setFilePos = true;
+      newFilePos = 0.f;
+    }
+    // Here and not in dspFunc_position(), which a virtual sound does not reach.
+    if (!dspFunc_sourceHeard()) dspFunc_jump();
+  }
 }
 
 void YSE::SOUND::implementationObject::dspFunc_parseIntent() {
@@ -1093,6 +1115,7 @@ void YSE::SOUND::implementationObject::dspFunc_parseIntent() {
 
   case SI_STOP: {
     restartPending = false; // a stop rewinds
+    if (!filePosAfterStop) setFilePos = false; // and drops a position set before it
     if (status_dsp != SS_STOPPED && status_dsp != SS_PAUSED) {
       status_dsp = SS_WANTSTOSTOP;
       stoppedThisBlock = true;
@@ -1100,8 +1123,6 @@ void YSE::SOUND::implementationObject::dspFunc_parseIntent() {
       status_dsp = SS_STOPPED;
       stoppedThisBlock = true;
       dspFunc_rewind();
-    } else if (!filePosAfterStop) {
-      setFilePos = false; // stopped already: only a position can be waiting
     }
     break;
   }

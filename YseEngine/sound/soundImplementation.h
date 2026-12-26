@@ -377,8 +377,13 @@ namespace YSE {
       // for a sound that is silent after this block. Drops a position set before
       // the stop.
       void dspFunc_rewind();
-      // Move the playhead to a new position from the interface.
+      // Move the playhead to a new position from the interface: at once when the
+      // sound is silent, else after this block, which fades out (issue #1549).
       void dspFunc_position();
+      // Whether the last block had the source of a file sound in it.
+      Bool dspFunc_sourceHeard() const;
+      // Move the playhead of a file sound that is silent now.
+      void dspFunc_jump();
       // The playhead as a frame of the source, for time(). filePtr is that for
       // all but a stream, where it counts from the buffer that plays (#1539).
       Flt dspFunc_playhead() const;
@@ -395,6 +400,9 @@ namespace YSE {
       Bool stoppedThisBlock = false;
       // Audio thread only: the block dsp() is in fades out and stops the sound.
       Bool endsThisBlock = false;
+      // Audio thread only: the block dsp() is in fades out, and then the sound
+      // jumps to a new position.
+      Bool jumpsThisBlock = false;
       // Audio thread only: the block before this one was mixed, not faded out.
       Bool heardLastBlock = false;
 

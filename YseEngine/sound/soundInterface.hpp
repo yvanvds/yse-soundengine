@@ -345,7 +345,8 @@ namespace YSE {
      *  Distinct from ``pos`` — that controls position in the virtual scene.
      *  Does nothing on a sound without a file or buffer: a DSP source, a synth
      *  or a patcher. On a stopped or paused sound it takes effect at the next
-     *  ``play()``, and the getter reports the old position until then.
+     *  ``play()``, and the getter reports the old position until then. A sound
+     *  that plays fades out and in again around the jump, in some milliseconds.
      *
      *  @param value New playhead position in samples, in [0, ``length()``].
      */

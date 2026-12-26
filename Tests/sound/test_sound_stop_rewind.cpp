@@ -16,6 +16,9 @@
 //
 // A play() before the fade-out of a stop() or a pause() has ended goes on from
 // the level that is heard, where it began at silence (issue #1540).
+//
+// A restart() or a time() that is heard fades out before it moves, where it cut
+// off the sound (issue #1549).
 
 #include <doctest/doctest.h>
 
@@ -73,11 +76,12 @@ namespace {
     }
   };
 
-  enum Kind { BUFFER, WHOLE_FILE, STREAM };
+  enum Kind { BUFFER, WHOLE_FILE, STREAM, TWO_CHANNELS };
 
   struct Scene {
     // What plays outlives the sounds and the channel below.
     YSE::DSP::buffer buffer{kFrames};
+    MULTICHANNELBUFFER twoChannels;
     SteadySource nearSource[3];
     LastBlock out;
     YSE::channel channel;
@@ -99,6 +103,10 @@ namespace {
       if (kind == BUFFER) {
         std::copy(wave.begin(), wave.end(), buffer.getPtr());
         sound.create(buffer, &channel, true, 0.8f);
+      } else if (kind == TWO_CHANNELS) {
+        std::copy(wave.begin(), wave.end(), buffer.getPtr());
+        twoChannels.assign(2, buffer);
+        sound.create(twoChannels, &channel, true, 0.8f);
       } else {
         const std::string file = (TestHelpers::tempRoot() / "yse_stop_rewind.wav").string();
         {
@@ -643,6 +651,172 @@ TEST_SUITE("sound") {
     CHECK(s.sound.time() < 1000.f);
   }
 
+  TEST_CASE("sound: a jump of a sound that is heard does not click (#1549)") {
+    if (!TestHelpers::engineInit()) return;
+    Kind kind = STREAM;
+    SUBCASE("a buffer") {
+      kind = BUFFER;
+    }
+    SUBCASE("a buffer with two channels") {
+      kind = TWO_CHANNELS;
+    }
+    SUBCASE("a file") {
+      kind = WHOLE_FILE;
+    }
+    SUBCASE("a stream") {
+      kind = STREAM;
+    }
+    CAPTURE(static_cast<int>(kind));
+    enum Jump {
+      RESTART,
+      RESTART_TIME,
+      TIME,
+      TIMES, // one in each update
+      STOP_RESTART, // these four while it still fades out
+      STOP_TIME_PLAY,
+      PAUSE_TIME_PLAY,
+      PAUSE_TIME,
+      TIME_PAUSE, // these four in one update
+      TIME_STOP,
+      RESTART_STOP,
+      RESTART_FADE_NO_TIME,
+    };
+    Scene s(kind);
+    for (Jump jump :
+         {RESTART, RESTART_TIME, TIME, TIMES, STOP_RESTART, STOP_TIME_PLAY, PAUSE_TIME_PLAY,
+          PAUSE_TIME, TIME_PAUSE, TIME_STOP, RESTART_STOP, RESTART_FADE_NO_TIME}) {
+      CAPTURE(static_cast<int>(jump));
+      const Flt level = s.last;
+      s.largestStep = 0.f;
+      Flt to = kMoved;
+      enum End { PLAYS, PAUSES, STOPS } end = PLAYS;
+      switch (jump) {
+      case RESTART:
+        s.sound.restart();
+        to = 0.f;
+        break;
+      case RESTART_TIME:
+        s.sound.restart();
+        s.sound.time(kMoved);
+        break;
+      case TIME:
+        s.sound.time(kMoved);
+        break;
+      case TIMES:
+        for (int i = 9; i >= 0; --i) {
+          s.sound.time(kMoved + 3000.f * static_cast<Flt>(i));
+          s.run(1);
+        }
+        break;
+      case STOP_RESTART:
+        s.sound.stop();
+        s.run(1); // the stop needs 200 samples
+        s.sound.restart();
+        to = 0.f;
+        break;
+      case STOP_TIME_PLAY:
+        s.sound.stop();
+        s.sound.time(kMoved);
+        s.run(1);
+        s.sound.play();
+        break;
+      case PAUSE_TIME_PLAY:
+        s.sound.pause();
+        s.run(1);
+        s.sound.time(kMoved);
+        s.sound.play();
+        break;
+      case PAUSE_TIME:
+        s.sound.pause();
+        s.run(1);
+        s.sound.time(kMoved);
+        end = PAUSES;
+        break;
+      case TIME_PAUSE:
+        s.sound.time(kMoved);
+        s.sound.pause();
+        end = PAUSES;
+        break;
+      case TIME_STOP:
+        s.sound.time(kMoved);
+        s.sound.stop();
+        to = 0.f;
+        end = STOPS;
+        break;
+      case RESTART_STOP:
+        s.sound.restart();
+        s.sound.stop();
+        to = 0.f;
+        end = STOPS;
+        break;
+      case RESTART_FADE_NO_TIME:
+        s.sound.restart();
+        s.sound.fadeAndStop(0);
+        to = 0.f;
+        end = STOPS;
+        break;
+      }
+      s.run(1);
+      if (end != PLAYS) {
+        REQUIRE(s.pump([&] { return end == PAUSES ? s.sound.isPaused() : s.sound.isStopped(); }));
+        s.run(4);
+        CHECK(s.last == 0.f);
+        CHECK(s.sound.time() == to);
+        CHECK(s.largestStep < level / 40.f);
+        s.playAgain();
+      }
+      REQUIRE(s.pump([&] { return s.at(to); }));
+      s.run(4);
+      CHECK(s.sound.isPlaying());
+      CAPTURE(s.frame());
+      CHECK(s.at(to));
+      CHECK(s.largestStep < level / 40.f);
+      s.playFrom(kFar);
+    }
+  }
+
+  TEST_CASE("sound: a stream still plays while it waits after time() (#1549)") {
+    if (!TestHelpers::engineInit()) return;
+    Scene s(STREAM);
+    s.sound.time(kMoved);
+    int notPlaying = 0;
+    REQUIRE(s.pump([&] {
+      if (!s.sound.isPlaying()) ++notPlaying;
+      return s.at(kMoved);
+    }));
+    CHECK(notPlaying == 0);
+  }
+
+  TEST_CASE("sound: a jump in the last block of the source still counts (#1549)") {
+    if (!TestHelpers::engineInit()) return;
+    // Not a stream: when that reaches its end depends on the slow pool.
+    Kind kind = BUFFER;
+    SUBCASE("a buffer") {
+      kind = BUFFER;
+    }
+    SUBCASE("a file") {
+      kind = WHOLE_FILE;
+    }
+    constexpr auto kBlock = static_cast<Flt>(YSE::STANDARD_BUFFERSIZE);
+    Scene s(kind);
+    s.sound.looping(false);
+    for (bool restarted : {false, true}) {
+      CAPTURE(restarted);
+      // One block fades out, four play, and the source ends half way the next.
+      s.sound.time(static_cast<Flt>(kFrames) - 4.5f * kBlock);
+      s.run(5);
+      REQUIRE(s.last > 0.f);
+      REQUIRE(s.frame() > static_cast<Flt>(kFrames) - kBlock);
+      if (restarted)
+        s.sound.restart();
+      else
+        s.sound.time(kMoved);
+      s.run(6);
+      CHECK(s.sound.isPlaying());
+      CHECK(s.at(restarted ? 0.f : kMoved));
+    }
+  }
+
   // ThreadSanitizer: the control thread stops, moves and plays a sound while
   // another thread renders, and the slow pool reads the stream.
   TEST_CASE("sound: a sound is stopped and rewound during a render (#1534)") {
@@ -663,6 +837,12 @@ TEST_SUITE("sound") {
     };
     int stops = 0, rewound = 0;
     for (int n = 0; n < 40; ++n) {
+      if (n % 5 == 1) s.sound.time(kMoved);
+      if (n % 5 == 3) s.sound.restart();
+      if (n % 5 != 0) {
+        YSE::System().update();
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+      }
       if (n % 4 == 1) s.sound.pause();
       if (n % 4 == 3)
         s.sound.stop();
