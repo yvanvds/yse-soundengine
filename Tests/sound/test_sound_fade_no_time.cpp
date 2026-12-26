@@ -4,7 +4,8 @@
 // block fades out.
 //
 // stop() and pause() did the same with a synth and a patcher (issue #1550). They
-// now have that last block too.
+// now have that last block too. The first block after a pause fades in (issue
+// #1553).
 //
 // Oracle: the largest step between two samples. The sources are steady, or rise
 // and fall slowly, so a cut is a step of about the level that was heard.
@@ -65,6 +66,19 @@ namespace {
     }
   };
 
+  // A voice without an attack.
+  struct SteadyVoice : YSE::SYNTH::dspVoice {
+    SteadyVoice() : dspVoice(1) {}
+    YSE::SYNTH::dspVoice* clone() override {
+      return new SteadyVoice(*this);
+    }
+    void process(YSE::SOUND_STATUS& intent) override {
+      intent = intent == YSE::SS_WANTSTOPLAY || intent == YSE::SS_PLAYING ? YSE::SS_PLAYING
+                                                                          : YSE::SS_STOPPED;
+      samples[0] = intent == YSE::SS_PLAYING ? 0.5f : 0.f;
+    }
+  };
+
   enum Kind { BUFFER, STREAM, SOURCE, SYNTH, PATCHER };
 
   struct Scene {
@@ -73,6 +87,7 @@ namespace {
     YSE::DSP::buffer buffer{kFrames};
     SteadySource source;
     YSE::SYNTH::sineVoice voice;
+    SteadyVoice steadyVoice;
     YSE::synth synth;
     YSE::patcher patcher;
     LastBlock out;
@@ -107,7 +122,8 @@ namespace {
         break;
       case SYNTH:
         synth.create();
-        synth.addVoices(voice, 2, 0);
+        synth.addVoices(voice, 2, 1);
+        synth.addVoices(steadyVoice, 1, 2);
         sound.create(synth, &channel, 0.8f);
         break;
       case PATCHER: {
@@ -126,7 +142,7 @@ namespace {
       sound.pos(YSE::Pos(0.f, 0.f, 3.f));
       channel.setDSP(&out);
       REQUIRE(
-          pump([&] { return sound.isReady() && (kind != SYNTH || synth.getNumVoices() == 2); }));
+          pump([&] { return sound.isReady() && (kind != SYNTH || synth.getNumVoices() == 3); }));
       play();
       level = peak;
     }
@@ -381,5 +397,100 @@ TEST_SUITE("sound") {
         CHECK(s.largestStep < 0.03f);
       }
     }
+  }
+
+  TEST_CASE("sound: play() after a pause starts without a click (#1553)") {
+    if (!TestHelpers::engineInit()) return;
+    // Not a DSP source: it fades by itself.
+    Kind kind = SYNTH;
+    SUBCASE("a buffer") {
+      kind = BUFFER;
+    }
+    SUBCASE("a stream") {
+      kind = STREAM;
+    }
+    SUBCASE("a synth") {
+      kind = SYNTH;
+    }
+    SUBCASE("a patcher") {
+      kind = PATCHER;
+    }
+    CAPTURE(static_cast<int>(kind));
+    Scene s(kind);
+    enum How { PLAY, TOGGLE, RESTART, PLAY_IN_VOLUME_FADE, PLAY_AND_END, PLAY_AFTER_STOP };
+    for (How how : {PLAY, TOGGLE, RESTART, PLAY_IN_VOLUME_FADE, PLAY_AND_END, PLAY_AFTER_STOP}) {
+      CAPTURE(static_cast<int>(how));
+      if (how == PLAY_IN_VOLUME_FADE) s.sound.volume(0.4f, 1000);
+      s.run(20);
+      s.runToHigh();
+      if (how == PLAY_AFTER_STOP)
+        s.sound.stop();
+      else
+        s.sound.pause();
+      // One block: the sound is silent in the next, but has only just faded out.
+      s.run(how == PLAY_AND_END ? 1 : 6);
+      s.largestStep = 0.f;
+      s.peak = 0.f;
+      if (how == TOGGLE)
+        s.sound.toggle();
+      else if (how == RESTART)
+        s.sound.restart();
+      else
+        s.sound.play();
+      if (how == PLAY_AND_END) {
+        s.sound.fadeAndStop(0);
+        s.run(20);
+        CHECK(s.largestStep < s.level / 40.f);
+        s.sound.volume(0.8f);
+        s.play();
+        continue;
+      }
+      if (kind == SYNTH && how == PLAY_AFTER_STOP) {
+        s.run(20);
+        CHECK(s.peak == 0.f); // its voices are free
+        continue;
+      }
+      REQUIRE(s.pump([&] { return s.peak > 0.f; }));
+      s.run(400);
+      CHECK(s.sound.isPlaying());
+      CHECK(s.peak > 0.3f * s.level); // a held note is softer than its attack
+      CHECK(s.largestStep < s.level / 40.f);
+      s.sound.volume(0.8f);
+    }
+  }
+
+  TEST_CASE("sound: play() after a pause of a synth or a patcher fades its insert too (#1553)") {
+    if (!TestHelpers::engineInit()) return;
+    for (Kind kind : {SYNTH, PATCHER}) {
+      CAPTURE(static_cast<int>(kind));
+      Scene s(kind);
+      s.sound.setDSP(&s.insert);
+      s.run(20);
+      s.sound.pause();
+      s.run(6);
+      REQUIRE(s.last == 0.f);
+      s.largestStep = 0.f;
+      s.peak = 0.f;
+      s.sound.play();
+      s.run(20);
+      CHECK(s.peak > 0.f);
+      CHECK(s.largestStep < 0.03f);
+    }
+  }
+
+  TEST_CASE("sound: a new note after a stop keeps its attack (#1553)") {
+    if (!TestHelpers::engineInit()) return;
+    Scene s(SYNTH);
+    s.sound.stop();
+    s.run(6);
+    REQUIRE(s.last == 0.f);
+    s.sound.play();
+    s.synth.noteOn(2, 60, 1.f);
+    s.run(1);
+    // Past the gain ramp of the mix. A fade of the block is at half here.
+    const Flt middle = s.out.data[s.out.data.size() / 2];
+    s.run(4);
+    CHECK(s.last > 0.f);
+    CHECK(middle == doctest::Approx(s.last).epsilon(0.01));
   }
 }

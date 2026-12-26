@@ -315,8 +315,9 @@ namespace YSE {
     /**
      *  @brief Pause playback. ``play()`` resumes from the current position.
      *
-     *  The sound fades out over a few milliseconds, as it does for ``stop()``.
-     *  A ``DSP::dspSourceObject`` has to do that itself.
+     *  The sound fades out over a few milliseconds, as it does for ``stop()``,
+     *  and the next ``play()`` fades it in again. A ``DSP::dspSourceObject`` has
+     *  to do both itself.
      */
     void pause();
 

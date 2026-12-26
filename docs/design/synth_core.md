@@ -496,7 +496,9 @@ their normal release, not an instant cut. A *sound-level* stop
 stopped) ends them at once: the voices render one last block, which the
 sound fades out with its fader, and the whole pool is freed (#1550). A
 `fadeAndStop(0)` does the same (#1541). A pause also has that last block, but
-keeps the voices.
+keeps the voices. The first block after it fades in with that fader (#1553), also
+a note that starts in it. After a stop there is no such fade: a new note keeps its
+attack.
 
 A sound can also stop without rendering: when it is stopped while paused or
 virtual, or when a `fadeAndStop()` reaches silence. It then calls the synth's
