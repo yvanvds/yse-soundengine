@@ -12,8 +12,10 @@
 #include <algorithm>
 #include <cmath>
 
+#include "../dsp/generators/whiteSource.hpp"
 #include "../dsp/math.hpp"
 #include "../headers/constants.hpp"
+#include "../utils/misc.hpp"
 
 namespace YSE {
   namespace SYNTH {
@@ -161,10 +163,17 @@ namespace YSE {
 
     // ─── vaVoice ────────────────────────────────────────────────────────────────
 
+    // The noise seed of clone number `index` of a voice seeded with `parentSeed`.
+    static inline UInt cloneSeed(UInt parentSeed, UInt index) {
+      return static_cast<UInt>(RANDOM::Mix((static_cast<U64>(parentSeed) << 32) | index) >> 32);
+    }
+
     vaVoice::vaVoice(int outputChannels)
       : dspVoice(outputChannels),
         params(std::make_shared<vaParams>()),
-        noiseState(0x1234567u),
+        noiseSeed(DSP::detail::NewWhiteSeed()),
+        noiseState(noiseSeed),
+        cloneCount(0),
         phase(IDLE) {
       for (int i = 0; i < vaParams::kNumOsc; i++)
         oscPhase[i] = 0.0;
@@ -173,7 +182,9 @@ namespace YSE {
     vaVoice::vaVoice(const vaVoice& other)
       : dspVoice(other),
         params(other.params), // share the patch — all voices track one sound
-        noiseState(0x1234567u),
+        noiseSeed(cloneSeed(other.noiseSeed, ++other.cloneCount)),
+        noiseState(noiseSeed),
+        cloneCount(0),
         phase(IDLE) {
       // Fresh, independent DSP state (phases, filter, envelopes) — a clone
       // shares only the patch, never the running state.

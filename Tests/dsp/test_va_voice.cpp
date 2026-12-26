@@ -10,6 +10,7 @@
 //   - a short table loaded over a longer bank slot takes the short length (#814),
 //   - velocity routes to amplitude,
 //   - clone() shares the patch but keeps independent per-voice state,
+//   - every voice has its own noise, repeatable with RandomSeed() (#1515),
 //   - no heap allocation in process() after warm-up.
 //
 // No audio device required; SAMPLERATE is initialised to 48000 by the
@@ -18,10 +19,12 @@
 #include <doctest/doctest.h>
 #include <cmath>
 #include <memory>
+#include <thread>
 #include <vector>
 #include "synth/vaVoice.hpp"
 #include "dsp/fourier/fft.hpp"
 #include "dsp/math.hpp"
+#include "utils/misc.hpp"
 #include "support/audio_helpers.hpp"
 #include "support/alloc_probe.hpp"
 
@@ -408,6 +411,83 @@ TEST_SUITE("dsp") {
     // A control-thread edit via the retained patch pointer is visible to the clone.
     proto.patch()->resonance.store(0.42f);
     CHECK(av->patch()->resonance.load() == doctest::Approx(0.42f));
+  }
+
+  // ─── noise ──────────────────────────────────────────────────────────────────
+
+  // A patch of noise alone, at a constant level after a very short attack.
+  static void noisePatch(vaParams & p) {
+    p.oscWave[0].store(YSE::SYNTH::VA_NOISE);
+    p.oscLevel[0].store(1.f);
+    p.cutoff.store(16000.f);
+    p.resonance.store(0.f);
+    p.filterEnvAmount.store(0.f);
+    p.ampAttack.store(0.f);
+    p.ampSustain.store(1.f);
+  }
+
+  // The first block of a new note.
+  static std::vector<float> firstBlock(dspVoice & v) {
+    v.frequency(60.f);
+    v.velocity(1.f);
+    SOUND_STATUS intent = YSE::SS_WANTSTOPLAY;
+    v.process(intent);
+    const float* p = v.samples[0].getPtr();
+    return std::vector<float>(p, p + v.samples[0].getLength());
+  }
+
+  TEST_CASE("vaVoice: every voice plays its own noise (#1515)") {
+    vaVoice proto;
+    noisePatch(proto.parameters());
+    std::unique_ptr<dspVoice> a(proto.clone());
+    std::unique_ptr<dspVoice> b(proto.clone());
+    std::unique_ptr<dspVoice> nested(a->clone());
+    vaVoice other; // the prototype of a second synth
+    noisePatch(other.parameters());
+    std::unique_ptr<dspVoice> c(other.clone());
+
+    const std::vector<std::vector<float>> noise = {firstBlock(proto), firstBlock(*a),
+                                                   firstBlock(*b),    firstBlock(*nested),
+                                                   firstBlock(other), firstBlock(*c)};
+    for (std::size_t i = 0; i < noise.size(); ++i) {
+      for (std::size_t j = i + 1; j < noise.size(); ++j) {
+        CAPTURE(i);
+        CAPTURE(j);
+        CHECK(noise[i] != noise[j]);
+      }
+    }
+  }
+
+  TEST_CASE("vaVoice: a new note does not repeat the noise of the last one (#1515)") {
+    vaVoice v;
+    noisePatch(v.parameters());
+    const std::vector<float> first = firstBlock(v);
+    CHECK(firstBlock(v) != first);
+  }
+
+  TEST_CASE("vaVoice: RandomSeed() repeats the noise of clones made on another thread (#1515)") {
+    // The setup thread makes the clones. Whether another thread draws a random
+    // number before it must not matter.
+    const auto render = [](unsigned int seed, bool otherThreadDrawsFirst) {
+      YSE::RandomSeed(seed);
+      vaVoice proto;
+      noisePatch(proto.parameters());
+      if (otherThreadDrawsFirst) std::thread([] { (void)YSE::RandomF(); }).join();
+      std::unique_ptr<dspVoice> a;
+      std::unique_ptr<dspVoice> b;
+      std::thread([&] {
+        a.reset(proto.clone());
+        b.reset(proto.clone());
+      }).join();
+      std::vector<float> out = firstBlock(*a);
+      const std::vector<float> second = firstBlock(*b);
+      out.insert(out.end(), second.begin(), second.end());
+      return out;
+    };
+    const std::vector<float> first = render(1515, false);
+    CHECK(render(1515, false) == first);
+    CHECK(render(1515, true) == first);
+    CHECK(render(1516, false) != first);
   }
 
   // ─── real-time discipline ───────────────────────────────────────────────────

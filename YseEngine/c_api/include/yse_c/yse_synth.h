@@ -215,7 +215,9 @@ YSE_C_API YseStatus yse_synth_add_voices_sampler_ex(YseSynth* h, YseSfzInstrumen
 /** Add a group of virtual-analog + wavetable voices with a fresh default patch.
    This establishes the synth's VA patch; the yse_synth_va_set_* setters below
    steer it. Call once per synth (a second call replaces which patch the setters
-   target — layering multiple VA groups is out of scope for the C API). */
+   target — layering multiple VA groups is out of scope for the C API). Each
+   voice plays its own YSE_VA_NOISE sequence; yse_random_seed() (yse_system.h)
+   before this call repeats them (#1515). */
 YSE_C_API YseStatus yse_synth_add_voices_va(YseSynth* h, int num_voices, int channel,
                                             int lowest_note, int highest_note);
 

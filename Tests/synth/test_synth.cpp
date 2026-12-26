@@ -26,6 +26,7 @@
 #include "synth/synthInterface.hpp"
 #include "synth/synthManager.h"
 #include "synth/synthMessage.h"
+#include "synth/vaVoice.hpp"
 #include "sound/soundInterface.hpp"
 #include "sound/soundManager.h"
 #include "dsp/fourier/fft.hpp"
@@ -144,6 +145,40 @@ TEST_SUITE("synth") {
     CHECK(magAtHz(f, N, c4) > 25.f * gap);
     CHECK(magAtHz(f, N, e4) > 25.f * gap);
     CHECK(magAtHz(f, N, g4) > 25.f * gap);
+  }
+
+  // ─── allocator: a chord of noise ──────────────────────────────────────────
+
+  TEST_CASE("synth: the notes of a virtual-analog chord play independent noise (#1515)") {
+    // RMS of `notes` equal notes that start in the same block. The pitch does
+    // not change the noise: the filter does not follow the keys.
+    const auto chordRms = [](int notes) {
+      implementationObject impl(nullptr);
+      YSE::SYNTH::vaVoice proto;
+      YSE::SYNTH::vaParams& p = proto.parameters();
+      p.oscWave[0].store(YSE::SYNTH::VA_NOISE);
+      p.oscLevel[0].store(1.f);
+      p.keyTracking.store(0.f);
+      p.ampAttack.store(0.001f);
+      p.ampSustain.store(1.f);
+      p.gain.store(0.1f);
+      impl.addVoiceGroup(&proto, 4, /*omni*/ 0, 0, 127);
+      impl.setup();
+      for (int i = 0; i < notes; ++i)
+        impl.sendMessage(noteOnMsg(1, 60 + i, 1.f));
+      SOUND_STATUS intent = YSE::SS_WANTSTOPLAY;
+      for (int i = 0; i < 8; ++i)
+        renderBlock(impl, intent);
+      const unsigned N = 16384;
+      YSE::DSP::buffer out(N);
+      captureSpectrum(impl, out, N);
+      return TestHelpers::measureRms(out);
+    };
+    const float one = chordRms(1);
+    REQUIRE(one > 0.f);
+    // Independent noise adds up in power, so four notes are twice as loud as
+    // one; equal noise would be four times as loud.
+    CHECK(chordRms(4) / one == doctest::Approx(2.f).epsilon(0.15));
   }
 
   // ─── allocator: free-slot reuse ───────────────────────────────────────────
