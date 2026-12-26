@@ -347,6 +347,26 @@ second object with only a name follows the first.
 - **The value goes out after loading**, like `.loadbang`.
 - It does not depend on voices. A patch in a `sound` or a `DSP::patcherInsert` has the same knobs.
 
+Settled while building it (#1495):
+
+- **The value is in the patcher, not in an object.** There is one cell per name, shared by every object
+  of that name and by the name's one subscription on the bus. The host, `PassData` and the bus write the
+  cell at once, with no queue and no lock on the audio side, so setting works before anything renders and
+  as often as the host likes. Each block starts by sending what was written since the last one. Between
+  two blocks only the last value goes out.
+- **A `.s` in the patch, or a cord into the inlet, sends in the same block**, once for each write, as to a
+  `.r`.
+- **Of two declarations of one name, the first in the saved order counts.** The other follows it, and a
+  different one is logged. An object with only a name follows; without a declaration it is silent and the
+  name takes no values. A name with too few numbers declares nothing and is logged.
+- **The value outlives edits**, as long as an object has the name. A new range clamps it. A new default
+  replaces it while it still is the old default.
+- **`.param` sends after a load, not when it is created**, like `.loadbang`. A voice of a `~poly` made or
+  rebuilt while the patch plays does send, in its first block, since it has cords and nobody would send it
+  the value again. The copies of a patch synth voice should do the same.
+- **`~param` starts at the value**, without a ramp. With only a name it takes the ramp of the declaration,
+  or 20 ms from a `.param`. Inside a `~pfft` a block is a run of bins, so it does not ramp.
+
 Label, curve and grouping are for drawing. The host keeps them in the GUI properties of the object,
 which the file saves. All voices of a source share their values; two instruments with different
 settings are two patchers.

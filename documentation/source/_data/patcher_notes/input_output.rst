@@ -38,6 +38,65 @@ subscription only exists while the engine is running, so create patchers
 after ``System().init()``. :doc:`/patcher/host_io` covers when each route
 delivers.
 
+.. patcher-object:: .param
+
+``.param <name> <default> <min> <max> [unit]`` declares the parameter. An
+object with only a name follows it: a ``.param`` or a ``~param``, anywhere in
+the patch. When two objects declare one name, the one that is saved first
+counts, and the engine logs it if they differ.
+
+.. code-block:: text
+
+   [.param cutoff 800 20 20000 Hz]   ->   right inlet of [~lp]
+   [.param cutoff]                   ->   a second place that uses it
+
+The host lists the parameters, sets them by name and reads them back. The name
+is a receiver too: a ``.s cutoff``, ``PassData`` and the bus address
+``patcher.<patcherName>.cutoff`` set the parameter. Whatever the way in, the
+value is brought into the range, and a bang to the name sends it again.
+
+The value goes out:
+
+- once when the patch has loaded, as from a ``.loadbang``. A ``.param`` added
+  to a patch by hand stays silent until the parameter is set or it gets a
+  bang;
+- at the start of the next block after the host or the bus sets it. Set
+  several times between two blocks, only the last value goes out. A ``.r``
+  sends every one;
+- in the same block when a ``.s`` in the patch sets it, or a number on the
+  inlet of one of its objects. A number the host puts straight into the inlet
+  leaves that object at once, and the others at the next block.
+
+The patcher keeps the value, not the object. It survives edits as long as an
+object has the name, and it is not saved: a loaded patch starts at the
+default. When you change the default of a parameter that still has it, the
+value changes along.
+
+In a ``~poly`` a parameter belongs to the whole patch, not to a voice. Every
+voice gets the value, and a voice made later starts with it. A number on the
+inlet inside one voice sets it for all of them.
+
+.. patcher-object:: ~param
+
+``~param <name> <default> <min> <max> [unit] [ramp]`` declares a parameter as
+``.param`` does; see there for how it is set, followed and kept. The ramp is a
+number and the unit is not, so either can be left out: ``~param gain 0.5 0 1
+50`` ramps in 50 ms.
+
+The output goes in a straight line from where it is to a new value, so turning
+a knob does not click or step. The first block starts at the value, without a
+ramp. The ramp takes whole blocks, rounded down, and a new value during a ramp
+starts another from there. With only a name, the ramp is that of the object
+that declares the parameter, or 20 ms when that is a ``.param``.
+
+.. code-block:: text
+
+   [~param gain 0.5 0 1]   ->   right inlet of [~*]
+
+Each voice of a ``~poly`` ramps for itself. Inside a ``~pfft`` the signal runs
+over bins and not over time, so the output is constant and a new value is
+there from the next frame.
+
 .. patcher-object:: .forward
 
 Values go out exactly as from a ``.s`` with the current destination as its

@@ -83,6 +83,24 @@ namespace YSE {
   };
 
   /**
+   *  @brief One parameter of a patch, as its ``.param`` or ``~param`` declares
+   *         it (issue #1495). See ``patcher::GetParameterInfo``.
+   */
+  struct patcherParameter {
+    /** @brief The name to set and read it by. */
+    std::string name;
+    /** @brief The value it starts at. */
+    float defaultValue = 0.f;
+    /** @brief The lowest value it takes. */
+    float minimum = 0.f;
+    /** @brief The highest value it takes. */
+    float maximum = 1.f;
+    /** @brief What the number means, such as ``"Hz"``; empty when the patch
+     *         does not say. */
+    std::string unit;
+  };
+
+  /**
    *  @brief Modular DSP / event graph (Max/MSP-style patcher).
    *
    *  Programmatically build a node graph, connect inlets to outlets, and
@@ -315,6 +333,45 @@ namespace YSE {
 
     /** @brief Send a string to the named ``receive`` object. */
     bool PassData(const std::string& value, const std::string& to);
+
+    /**
+     *  @brief How many parameters the patch declares (issue #1495).
+     *
+     *  A patch declares a parameter with a ``.param`` or ``~param`` object:
+     *  ``.param cutoff 800 20 20000 Hz``. A host can list them and draw a
+     *  control for each, for a patch it did not write. They come in the order
+     *  the objects are saved, one per name, those inside subpatchers and
+     *  ``~poly`` objects included.
+     *
+     *  This and the three calls after it answer from ``create()`` on, whether or
+     *  not a sound or an insert plays the patch, and take the patcher's lock:
+     *  any thread but the audio callback.
+     */
+    unsigned int Parameters();
+
+    /** @brief Parameter @p index of ``Parameters()``. False, with @p info
+     *         untouched, past the last. */
+    bool GetParameterInfo(unsigned int index, patcherParameter& info);
+
+    /**
+     *  @brief Set a parameter by name. A value outside its range is clamped.
+     *
+     *  The patcher keeps the value and the patch gets it at the start of the
+     *  next block it renders. Set more than once before that, only the last
+     *  value goes out. ``PassData`` to the same name does the same.
+     *
+     *  Loading a patch starts every parameter at its default. The value is not
+     *  saved with the patch, and an edit that keeps the parameter keeps it.
+     *
+     *  @return False when the patch declares no parameter called @p name, or
+     *          @p value is not a finite number.
+     */
+    bool SetParameter(const std::string& name, float value);
+
+    /** @brief The current value of a parameter, set by the host or by the patch
+     *         itself. False, with @p value untouched, when the patch declares no
+     *         parameter called @p name. */
+    bool GetParameter(const std::string& name, float& value);
 
     /**
      *  @brief Install an OSC handler for outgoing messages; ``nullptr`` clears it.

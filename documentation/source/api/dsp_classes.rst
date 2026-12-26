@@ -50,6 +50,8 @@ each group below links to its section.
 
 .. _dsp-classes-signal_generators:
 
+.. _dsp-classes-input_output:
+
 Signal generators
 -----------------
 
@@ -64,9 +66,10 @@ or by a gate signal.
    :end-before: // [/guide-signal_generators]
    :dedent:
 
-.. dsp-classes:: signal_generators
+.. dsp-classes:: signal_generators input_output
 
-Patcher objects: :doc:`/patcher/objects/signal_generators`. C API:
+Patcher objects: :doc:`/patcher/objects/signal_generators`, and ``~param`` in
+:doc:`/patcher/objects/input_output`. C API:
 :ref:`oscillators <c-api-dsp-oscillators>`,
 :ref:`envelopes <c-api-dsp-envelopes>` and the
 :ref:`phasor toolkit <c-api-dsp-phasor-toolkit>`.

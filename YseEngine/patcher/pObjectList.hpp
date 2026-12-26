@@ -217,6 +217,7 @@ namespace YSE {
    *    ``D_OUTLET``, ``D_MUTE``, ``D_PASS``, ``D_BEGIN``, ``D_POLY``,
    *    ``G_VOICE_IN``, ``G_VOICE_OUT``, ``D_VOICE_IN``, ``D_VOICE_OUT``,
    *    ``D_THISPOLY``.
+   *  - Parameters of the patch: ``G_PARAM``, ``D_PARAM``.
    *  - Messaging: ``G_SEND``, ``G_RECEIVE``, ``G_FORWARD``, ``G_ROUTE``,
    *    ``G_ROUTEPASS``,
    *    ``G_SEL``, ``G_TRIGGER``, ``G_BANGBANG``, ``G_ONEBANG``, ``G_NEXT``,
@@ -310,6 +311,10 @@ namespace YSE {
     DEFOBJ(D_DSPSTRESS, "~dspstress");
     DEFOBJ(G_RECEIVE, ".r");
     DEFOBJ(G_SEND, ".s");
+    // The public parameters of a patch, which the host lists and sets by name
+    // (issue #1495): as a number and as a signal. See genericObjects/gParam.h.
+    DEFOBJ(G_PARAM, ".param");
+    DEFOBJ(D_PARAM, "~param");
 
     DEFOBJ(D_LINE, "~line");
 

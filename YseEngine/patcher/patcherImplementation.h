@@ -18,6 +18,7 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <string>
 #include <unordered_map>
 #include <utility>
 #include <vector>
@@ -25,6 +26,8 @@
 namespace YSE {
   namespace PATCHER {
     class pOutput;
+    class parameterCell;
+    class parameterObject;
 
     class patcherImplementation : public pObject {
     public:
@@ -543,6 +546,27 @@ namespace YSE {
       // the original tag for semantics. Wait-free: one thread_local load.
       THREAD CallingThread(THREAD tag) const;
 
+      // ---- Parameters (issue #1495) ----
+      //
+      // The current value of each parameter is in a parameterCell (gParam.h),
+      // one per name, shared by the .param and ~param objects of that name.
+
+      // What patcher::Parameters and the calls after it answer. All take mtx:
+      // control thread, never from under it.
+      unsigned int Parameters();
+      bool GetParameterInfo(unsigned int index, patcherParameter& info);
+      bool SetParameter(const std::string& name, float value);
+      bool GetParameter(const std::string& name, float& value);
+
+      // The cell of `name`, made if there is none yet. Called from the objects'
+      // SetParent, so under mtx.
+      std::shared_ptr<parameterCell> ParameterCell(const std::string& name);
+
+      // `cell` was written on this thread. When that is the thread rendering
+      // this patcher, have every object of the cell send it, in this block, and
+      // return true. False on any other thread: the next block sends it.
+      bool SendParameter(const parameterCell& cell, THREAD thread);
+
       // Install (or clear, with nullptr) the outgoing-message handler. Returns
       // once no other thread is still inside the handler it replaced (issue
       // #907). Never call from the audio callback: it may wait.
@@ -721,10 +745,25 @@ namespace YSE {
       bool DispatchToReceiver(const GraphState* g, ValueKind kind, const char* to, int intVal,
                               float floatVal, const std::string& listVal, THREAD thread);
 
+      // A value that reached the name of `cell` some other way than through an
+      // object's inlet: a number (a list of one is one) sets it, a bang has it
+      // sent again, any other list is ignored. Any thread; no allocation, no
+      // lock.
+      static void ApplyToParameter(parameterCell& cell, ValueKind kind, int intVal, float floatVal,
+                                   const char* listVal, std::size_t listLength);
+
+      // DispatchToReceiver's half for the parameters: set the one called `to`
+      // and have its objects send. True iff the patch declares it. Audio thread
+      // only.
+      bool DispatchToParameter(const GraphState* g, ValueKind kind, const char* to, int intVal,
+                               float floatVal, const std::string& listVal, THREAD thread);
+
       // Control thread. Copies `to` into msg.target, checks whether a matching
-      // gReceive exists in this patcher, and if so enqueues msg. Returns true
-      // iff a matching receiver exists (so the caller only falls back to OSC
-      // when there is genuinely no in-patcher target).
+      // gReceive exists in this patcher, and if so enqueues msg. A parameter is
+      // set at once instead (issue #1495): its cell holds the last value, so
+      // nothing has to wait for a block. Returns true iff a matching receiver
+      // or parameter exists (so the caller only falls back to OSC when there is
+      // genuinely no in-patcher target).
       bool EnqueueValue(ValueMsg& msg, const std::string& to);
 
       // ---- Live SetParams (issue #234) ----
@@ -1008,9 +1047,36 @@ namespace YSE {
       int ClaimStorageID() const;
       // Build the next GraphState, publish it with one atomic swap, retire the
       // previous one, and schedule background reclamation. Brings every
-      // ~poly's voices in line with its contents first (issue #1040), and puts
-      // every new .r on the named bus after the swap (issue #1512).
+      // ~poly's voices in line with its contents first (issue #1040), then the
+      // parameters with their objects (issue #1495), and puts every new .r and
+      // parameter on the named bus after the swap (issue #1512).
       void RebuildAndPublish();
+
+      // ---- Parameters (issue #1495), all under mtx ----
+      struct parameterEntry {
+        std::shared_ptr<parameterCell> cell;
+        // The place of the name on the bus; 0 before the publish that first
+        // holds an object of it.
+        INTERNAL::SubHandle bus = 0;
+        // An object in the patch has the name.
+        bool used = false;
+      };
+      // By name.
+      std::map<std::string, parameterEntry> parameters_;
+      // What the host lists: the declared ones, in storage-ID order.
+      std::vector<patcherParameter> parameterList_;
+      // Bring the cells and the list in line with the objects: the first object
+      // in storage-ID order that declares a name decides. Part of
+      // RebuildAndPublish, before the graph is published, so a block never finds
+      // an object whose cell is behind it.
+      void SyncParameters();
+      // After the publish, for the reason a .r joins then (issue #1512): put
+      // every new name on the named bus, and take the names nobody has any more
+      // off it and forget them. A delivery only writes the cell, and the
+      // subscription holds a share of that, so it needs no pin.
+      void SyncParameterBus();
+      void SubscribeParameter(const std::string& name, parameterEntry& entry);
+      static void UnsubscribeParameter(parameterEntry& entry);
 
       // ---- Epoch reclamation on the background pool (issue #227) ----
       //

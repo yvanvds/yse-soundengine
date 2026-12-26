@@ -15,6 +15,8 @@ who can hear what.
      - Use it for
    * - ``PassData`` / ``PassBang`` → ``.r``
      - Sending a value into one patcher by receiver name.
+   * - ``SetParameter`` → ``.param`` / ``~param``
+     - Showing the knobs of a patch, and turning them.
    * - ``pHandle::Set*``
      - Sending a value straight into one object's inlet.
    * - The named bus, ``patcher.<name>.<slot>``
@@ -55,8 +57,9 @@ so it never processes these values (see :doc:`index`).
 
 The return value says whether anything took the value:
 
-- ``true`` when a ``.r`` with that name exists at the time of the call.
-- ``true`` when no ``.r`` matches but a send callback is installed. The
+- ``true`` when a ``.r`` with that name exists at the time of the call, or a
+  parameter (see `Parameters: .param and ~param`_).
+- ``true`` when neither matches but a send callback is installed. The
   callback gets the value instead (see `The send callback`_).
 - ``false`` otherwise. The engine also logs the names of the receivers the
   patcher does have, which helps you find a typo.
@@ -76,6 +79,53 @@ In the C API these calls are ``yse_patcher_pass_bang``,
 ``yse_patcher_pass_int``, ``yse_patcher_pass_float`` and
 ``yse_patcher_pass_string``. They return ``1`` or ``0`` where C++ returns
 ``true`` or ``false``.
+
+Parameters: ``.param`` and ``~param``
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+A patch says which values it wants to be controlled by with ``.param`` and
+``~param`` objects. Each declares a name, a default, a range and, if it helps,
+a unit. The host can ask for them, so it can draw a knob for every parameter
+of a patch it has never seen:
+
+.. code-block:: cpp
+
+   patch.CreateObject(YSE::OBJ::G_PARAM, "cutoff 800 20 20000 Hz");
+   patch.CreateObject(YSE::OBJ::D_PARAM, "gain 0.5 0 1");
+
+   YSE::patcherParameter p;
+   for (unsigned int i = 0; i < patch.Parameters(); i++) {
+     patch.GetParameterInfo(i, p);   // p.name, .defaultValue, .minimum, .maximum, .unit
+   }
+
+   patch.SetParameter("cutoff", 1200.f);
+
+   float value;
+   patch.GetParameter("cutoff", value);   // 1200
+
+The list is in the order the objects are saved, with one entry per name.
+
+``.param`` sends the value as a number and ``~param`` as a signal that ramps to
+it. A parameter is also a receiver of its name, so ``PassData``, a ``.s`` and
+the bus address ``patcher.<name>.cutoff`` set it too, and ``GetParameter``
+reads what they set. A value outside the range is brought into it.
+
+Unlike a value for a ``.r``, a parameter does not wait in a queue. The patcher
+keeps its current value, and the patch gets it at the start of the next block.
+Three things follow:
+
+- A parameter can be set before anything plays the patch, as often as you
+  like. The patch starts with the last value.
+- Between two blocks only the last value counts. Use a ``.r`` for values that
+  must all arrive, such as notes.
+- Values set before a ``PassData`` call are in place when its value arrives.
+
+The value is not saved with the patch. Every load starts at the defaults, and a
+preset is up to the host. While the patch is edited the value stays, as long as
+an object with the name does. ``Clear`` forgets it.
+
+Call these from any thread but the audio callback. They are C++ only for now.
+A C host can set a parameter with ``yse_patcher_pass_float``.
 
 Straight into an inlet
 ~~~~~~~~~~~~~~~~~~~~~~
@@ -152,7 +202,7 @@ comes from a counter in the process. Set your own name with
 
 The name scopes everything inside the patcher that works by name:
 
-- ``.s``, ``.r`` and ``.forward`` use the bus addresses
+- ``.s``, ``.r``, ``.forward`` and the parameters use the bus addresses
   ``patcher.<name>.<slot>``, and so do the ``send`` messages of ``.bag`` and
   ``.table``.
 - The shared stores (``.value``, ``.coll``, and the ``.dict`` and ``.array``
@@ -259,7 +309,7 @@ The send callback
 -----------------
 
 ``patcher::SetOscHandler`` installs an ``oscHandler`` that receives every
-message the patcher sends to a name **no** ``.r`` in it answers. That covers
+message the patcher sends to a name **no** ``.r`` or parameter in it answers. That covers
 both a ``.s`` in the patch and a ``PassData`` / ``PassBang`` call from the
 host with no receiver. Override the ``Send`` overloads you need:
 

@@ -9,6 +9,7 @@ namespace YSE {
 
     class pObject;
     class gSubpatcher;
+    class parameterObject;
     class patcherImplementation;
     struct inlet;
     struct outlet;
@@ -81,6 +82,11 @@ namespace YSE {
       // no DSP edge to reach it by. Precomputed for the same reason
       // ``startPoints`` is — ``Calculate`` never scans for them.
       std::vector<pObject*> pollers;
+
+      // The .param and ~param objects, sorted by storage ID (issue #1495). The
+      // top of each block has every one send a value that was set since the
+      // last, and a value sent to a name while rendering looks for it here.
+      std::vector<parameterObject*> parameters;
 
       // Whether the patch holds a ~dspstress (issue #1172): only then does
       // Calculate time the block for patcherImplementation::RenderLoad.

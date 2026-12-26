@@ -10562,6 +10562,75 @@
     ],
     "requires_midi_device": false
   },
+  ".param": {
+    "category": "IO",
+    "description": "Declares a parameter of the patch that the host can list and set by name, and sends its value when the patch has loaded and each time it is set.",
+    "dsp_classes": [],
+    "inlets": [
+      {
+        "accepts": [
+          "FLOAT",
+          "INT",
+          "BANG",
+          "LIST"
+        ],
+        "doc": "A number sets the parameter, for every object with its name. A bang sends the value again. A list of one number counts as that number; other lists are ignored.",
+        "index": 0,
+        "label": "value",
+        "range": "min to max"
+      }
+    ],
+    "is_dsp": false,
+    "name": ".param",
+    "outlets": [
+      {
+        "doc": "The value of the parameter, as a float.",
+        "index": 0,
+        "label": "out",
+        "link": false,
+        "range": "min to max",
+        "type": "FLOAT"
+      }
+    ],
+    "params": [
+      {
+        "default": "",
+        "doc": "The name of the parameter, which is also a receiver name. With only a name, the object follows the one that declares it. A longer name is refused.",
+        "name": "name",
+        "range": "any name, at most 63 characters",
+        "variadic": false
+      },
+      {
+        "default": "",
+        "doc": "The value the parameter starts at.",
+        "name": "default",
+        "range": "min to max",
+        "variadic": false
+      },
+      {
+        "default": "",
+        "doc": "The lowest value. A lower one is raised to it.",
+        "name": "min",
+        "range": "any float",
+        "variadic": false
+      },
+      {
+        "default": "",
+        "doc": "The highest value. A higher one is lowered to it.",
+        "name": "max",
+        "range": "any float",
+        "variadic": false
+      },
+      {
+        "default": "",
+        "doc": "What the number means, for the host to show: Hz, dB, ms.",
+        "name": "unit",
+        "range": "a word that is not a number",
+        "variadic": false
+      }
+    ],
+    "requires_midi_device": false
+  },
   ".past": {
     "category": "MATH",
     "description": "Sends a bang when a number rises to or above a threshold, then stays silent until the number drops below it again. With several thresholds, each item of a list must reach its own.",
@@ -23004,6 +23073,84 @@
         "doc": "The drive factor ('~overdrive 4'). A number in the right inlet changes it, but what is saved stays the argument.",
         "name": "drive",
         "range": "any float, usually 1 to 10",
+        "variadic": false
+      }
+    ],
+    "requires_midi_device": false
+  },
+  "~param": {
+    "category": "IO",
+    "description": "Declares a parameter of the patch that the host can list and set by name, and sends it as a signal that ramps to each new value.",
+    "dsp_classes": [
+      "YSE::DSP::ramp"
+    ],
+    "inlets": [
+      {
+        "accepts": [
+          "FLOAT",
+          "INT",
+          "BANG",
+          "LIST"
+        ],
+        "doc": "A number sets the parameter, for every object with its name. A bang sends the value again. A list of one number counts as that number; other lists are ignored.",
+        "index": 0,
+        "label": "value",
+        "range": "min to max"
+      }
+    ],
+    "is_dsp": true,
+    "name": "~param",
+    "outlets": [
+      {
+        "doc": "The value of the parameter, as a signal.",
+        "index": 0,
+        "label": "out",
+        "link": false,
+        "range": "min to max",
+        "type": "BUFFER"
+      }
+    ],
+    "params": [
+      {
+        "default": "",
+        "doc": "The name of the parameter, which is also a receiver name. With only a name, the object follows the one that declares it. A longer name is refused.",
+        "name": "name",
+        "range": "any name, at most 63 characters",
+        "variadic": false
+      },
+      {
+        "default": "",
+        "doc": "The value the parameter starts at.",
+        "name": "default",
+        "range": "min to max",
+        "variadic": false
+      },
+      {
+        "default": "",
+        "doc": "The lowest value. A lower one is raised to it.",
+        "name": "min",
+        "range": "any float",
+        "variadic": false
+      },
+      {
+        "default": "",
+        "doc": "The highest value. A higher one is lowered to it.",
+        "name": "max",
+        "range": "any float",
+        "variadic": false
+      },
+      {
+        "default": "",
+        "doc": "What the number means, for the host to show: Hz, dB, ms.",
+        "name": "unit",
+        "range": "a word that is not a number",
+        "variadic": false
+      },
+      {
+        "default": "20",
+        "doc": "How long the signal takes to reach a new value, in milliseconds. 0 steps to it.",
+        "name": "ramp",
+        "range": "0 or more",
         "variadic": false
       }
     ],
