@@ -1131,7 +1131,7 @@ namespace YSE {
             speedStep = speed * (to - from) / static_cast<double>(blockLen);
             speed *= from;
           }
-          if (L.stereo) {
+          if (L.stereo && right != nullptr) {
             for (int s = 0; s < blockLen; ++s) {
               const Flt env = L.env.tick();
               Flt rightVal = 0.0f;
