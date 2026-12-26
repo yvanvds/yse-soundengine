@@ -1372,6 +1372,44 @@ TEST_SUITE("sound") {
     io.SetActive(false);
   }
 
+  // A file without frames is refused, loaded or streamed, from disk or through
+  // the custom reader. Looping a loaded one hung the thread that renders. The
+  // state is checked and nothing is read, so a regression cannot hang the suite.
+  TEST_CASE("soundFile: a file without frames ends INVALID (issue #1556)") {
+    if (!TestHelpers::engineInit()) return;
+
+    std::vector<float> src;
+    const std::string path = writeWav(0, src);
+    std::vector<char> bytes = readAllBytes(path);
+    REQUIRE_FALSE(bytes.empty());
+    {
+      SndfileHandle h(path);
+      REQUIRE(h.error() == SF_ERR_NO_ERROR); // it opens: empty, not unreadable
+      REQUIRE(h.frames() == 0);
+    }
+
+    for (const bool custom : {false, true}) {
+      YSE::BufferIO io;
+      if (custom) {
+        io.SetActive(true);
+        REQUIRE(io.AddBuffer("empty-vfs", bytes.data(), static_cast<int>(bytes.size())));
+      }
+      for (const bool streaming : {false, true}) {
+        CAPTURE(custom);
+        CAPTURE(streaming);
+        const std::string id = custom ? "empty-vfs" : path;
+        soundFile f(id);
+        f.create(streaming);
+        CHECK(
+            TestHelpers::pacedUntil(3000, [&f] { return f.getState() == YSE::INTERNAL::INVALID; }));
+      }
+      if (custom) {
+        CHECK(io.RemoveBufferByName("empty-vfs"));
+        io.SetActive(false);
+      }
+    }
+  }
+
   // 14. Issue #841 regression: a refill that has landed must never be
   //     overwritten before the audio thread consumes it.
   //

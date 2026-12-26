@@ -67,6 +67,13 @@ Bool YSE::INTERNAL::abstractSoundFile::create(Bool stream) {
     // formal data race that concurrent render-thread writes would create
     // (issue #286).
     _length = (Int)_audioBuffer->getLength();
+    if (_length == 0) {
+      // Refused like an empty multichannel source below: looping it, the read
+      // loop would wrap the position by nothing forever (issue #1556).
+      LogImpl().emit(E_ERROR, "sound: buffer source has no audio to play");
+      state = INVALID;
+      return true;
+    }
     // A DSP::buffer is a single-channel container, so a buffer-backed source is
     // always mono. Publishing it here matters because implementationObject::
     // create() sizes its output with filebuffer.resize(file->channels()): while

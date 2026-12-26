@@ -38,6 +38,10 @@ namespace YSE {
       void loadNonStreaming() override;
 
     private:
+      // For the loaders, once the length is known: a file without frames ends
+      // INVALID, as an unreadable one does. Looping it, the read loop would wrap
+      // the position by nothing forever (issue #1556).
+      Bool refuseEmpty();
       // Fill `dest` with up to STREAM_BUFFERSIZE frames from the current handle
       // position, zero-padding the tail at non-loop EOF. Returns the number of
       // real (non-padded) frames written (== STREAM_BUFFERSIZE unless EOF was hit
