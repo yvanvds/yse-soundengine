@@ -794,6 +794,7 @@ Bool YSE::SOUND::implementationObject::dspFunc_render() {
     // re-prime from frame 0 on the slow pool — no disk I/O on this thread.
     if (streaming) file->seek(0, looping);
     filePtr = 0.f;
+    bufferVolume = 0.f;
     status_dsp = SS_WANTSTOPLAY;
   }
 
@@ -1002,6 +1003,22 @@ void YSE::SOUND::implementationObject::dspFunc_endVirtual() {
   }
 }
 
+void YSE::SOUND::implementationObject::dspFunc_play() {
+  // A file sound that still fades out is heard, so it fades in from the level it
+  // has reached (issue #1540). Not to a new position: a stream is silent until
+  // it has read the data there. A DSP source has a fade of its own.
+  if (playerType == PT_FILE && !setFilePos &&
+      (status_dsp == SS_WANTSTOPAUSE || status_dsp == SS_WANTSTOSTOP)) {
+    status_dsp = SS_PLAYING;
+    return;
+  }
+  // From silence. Set here and not only by the reader, which does not get to it
+  // while a stream waits for its data: a stop() and a play() in that time must
+  // not find the level of an earlier play.
+  bufferVolume = 0.f;
+  status_dsp = SS_WANTSTOPLAY;
+}
+
 void YSE::SOUND::implementationObject::dspFunc_parseIntent() {
   switch (headIntent) {
   case SI_RESTART: {
@@ -1011,7 +1028,7 @@ void YSE::SOUND::implementationObject::dspFunc_parseIntent() {
 
   case SI_PLAY: {
     if (status_dsp != SS_PLAYING && status_dsp != SS_PLAYING_FULL_VOLUME) {
-      status_dsp = SS_WANTSTOPLAY;
+      dspFunc_play();
     }
     break;
   }
@@ -1042,7 +1059,7 @@ void YSE::SOUND::implementationObject::dspFunc_parseIntent() {
         status_dsp == SS_PLAYING_FULL_VOLUME)
       status_dsp = SS_WANTSTOPAUSE;
     else
-      status_dsp = SS_WANTSTOPLAY;
+      dspFunc_play();
     break;
   }
 

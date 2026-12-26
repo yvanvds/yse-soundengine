@@ -359,6 +359,8 @@ namespace YSE {
       CHANNEL::voiceSlice* slice = nullptr;
 
       void dspFunc_parseIntent();
+      // Play a sound that is not playing, or that has a stop or a pause under way.
+      void dspFunc_play();
       // The body of dsp(): true when the sound rendered this block, which for
       // a patcher sound means its patcher's Calculate ran (issue #1414).
       Bool dspFunc_render();

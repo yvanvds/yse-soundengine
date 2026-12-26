@@ -1259,6 +1259,38 @@ TEST_SUITE("sound") {
       CHECK(out[j] == doctest::Approx(sampleAt(frame)).epsilon(0.0001));
   }
 
+  // A stream without data is silent, so a fade-out under way has reached silence
+  // there, and the play that follows begins at silence (issue #1540).
+  TEST_CASE("streaming: a fade-out that runs out of data ends at silence (#1540)") {
+    const UInt block = YSE::STANDARD_BUFFERSIZE;
+    std::vector<YSE::DSP::buffer> fb(1);
+    const Flt* out = fb[0].getPtr();
+    for (SOUND_STATUS fading : {YSE::SS_WANTSTOPAUSE, YSE::SS_WANTSTOSTOP}) {
+      CAPTURE(static_cast<int>(fading));
+      // The frames that are left: none, a part of a block, or a block. After a
+      // whole block nothing was silent yet, so there the fade goes on.
+      for (UInt left : {0u, block / 2, block}) {
+        CAPTURE(left);
+        underrunFile f(4 * S);
+        Flt pos = static_cast<Flt>(S - static_cast<long>(left));
+        Flt vol = 1.f;
+        SOUND_STATUS intent = fading;
+        f.read(fb, pos, block, 1.f, false, intent, vol);
+        CHECK(intent == fading);
+        if (left == block)
+          CHECK(vol == doctest::Approx(1.f - 0.005f * static_cast<Flt>(block)).epsilon(0.001));
+        else
+          CHECK(vol == 0.f);
+        const Flt before = vol;
+        f.publishBack();
+        intent = YSE::SS_PLAYING; // as play() sets it during a fade-out
+        f.read(fb, pos, block, 1.f, false, intent, vol);
+        CHECK(out[0] == doctest::Approx(sampleAt(S) * before).epsilon(0.001));
+        CHECK(vol > before);
+      }
+    }
+  }
+
   // 12. Issue #823 regression: a streaming source opened through a custom file
   //     reader (YSE::IO(), here driven by the in-memory BufferIO VFS) must load
   //     like any other stream.

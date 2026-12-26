@@ -12,6 +12,9 @@
 //
 // time() tells that same frame, also for a stream, where it counted from the
 // buffer that plays or the last seek (issue #1539).
+//
+// A play() before the fade-out of a stop() or a pause() has ended goes on from
+// the level that is heard, where it began at silence (issue #1540).
 
 #include <doctest/doctest.h>
 
@@ -284,6 +287,78 @@ TEST_SUITE("sound") {
     s.run(4);
     CHECK(s.sound.isPlaying());
     CHECK(s.frame() > kFar);
+  }
+
+  TEST_CASE("sound: play() during a fade-out goes on from its level (#1540)") {
+    if (!TestHelpers::engineInit()) return;
+    Scene s(anyKind());
+    const Flt level = s.last;
+    for (bool paused : {false, true}) {
+      CAPTURE(paused);
+      for (bool toggled : {false, true}) {
+        CAPTURE(toggled);
+        // Not moved back between the rounds: a stream is silent after that.
+        const Flt before = s.frame();
+        s.largestStep = 0.f;
+        // More than once, so also during the fade-in.
+        for (int i = 0; i < 3; ++i) {
+          CAPTURE(i);
+          if (paused)
+            s.sound.pause();
+          else
+            s.sound.stop();
+          s.run(1); // the fade needs 200 samples
+          CHECK(s.last < level * 0.9f);
+          CHECK(s.last > level * 0.1f);
+          if (toggled)
+            s.sound.toggle();
+          else
+            s.sound.play();
+          s.run(1);
+        }
+        s.run(4);
+        CHECK(s.largestStep < level / 40.f);
+        CHECK(s.sound.isPlaying());
+        // It did not rewind, and it is at full volume again.
+        CAPTURE(s.frame());
+        CHECK(s.at(before));
+      }
+    }
+  }
+
+  TEST_CASE("sound: a play that was never heard leaves no level behind (#1540)") {
+    if (!TestHelpers::engineInit()) return;
+    // The stream is silent until it has read the start of the file, and the
+    // stop() and the second play() come in that time.
+    Scene s(STREAM);
+    const Flt level = sampleAt(0.f) * s.gain;
+    for (bool restarted : {false, true}) {
+      CAPTURE(restarted);
+      s.sound.volume(0.8f);
+      s.sound.fadeAndStop(20);
+      REQUIRE(s.pump([&] { return s.sound.isStopped(); }));
+      s.run(4);
+      REQUIRE(s.last == 0.f);
+      s.largestStep = 0.f;
+      s.peak = 0.f;
+      s.sound.volume(0.8f);
+      if (restarted)
+        s.sound.restart();
+      else {
+        // Drops what the rewind read, so that the stream waits here too.
+        s.sound.time(1.f);
+        s.sound.play();
+      }
+      s.run(1);
+      s.sound.stop();
+      s.run(1);
+      s.sound.play();
+      REQUIRE(s.pump([&] { return s.peak > 0.f; }));
+      s.run(6);
+      CHECK(s.sound.isPlaying());
+      CHECK(s.largestStep < level / 40.f);
+      s.playFrom(kFar);
+    }
   }
 
   TEST_CASE("sound: a position set after stop() counts when play() interrupts the stop (#1534)") {

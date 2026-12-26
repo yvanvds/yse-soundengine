@@ -724,6 +724,8 @@ Bool YSE::INTERNAL::abstractSoundFile::readInterleaved(
         intent = SS_STOPPED;
         streamReprime(file, loop);
         pos = backward ? -1.f : 0.f;
+      } else if (intent == SS_WANTSTOPAUSE || intent == SS_WANTSTOSTOP) {
+        volume = 0.f; // the fade-out has reached silence (issue #1540)
       }
       return true;
     }
@@ -878,7 +880,10 @@ Bool YSE::INTERNAL::abstractSoundFile::readInterleaved(
         }
         break;
       }
-      if (silence) {
+      if (silence && x < length) {
+        // The fade-out has reached silence, and a play() goes on from there
+        // (issue #1540).
+        if (intent == SS_WANTSTOPAUSE || intent == SS_WANTSTOSTOP) volume = 0.f;
         while (x < length) {
           FOREACH(filebuffer) * filebuffer[i].cursor++ = 0;
           x++;
