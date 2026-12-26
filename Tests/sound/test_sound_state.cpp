@@ -385,6 +385,27 @@ TEST_SUITE("sound") {
     CHECK(s.volume() == doctest::Approx(0.25f));
   }
 
+  // Issue #1537: isStreaming() read a flag nothing wrote, so it was false for
+  // every sound. It answers from the moment create() returns, before loading.
+  TEST_CASE("sound: isStreaming() reports create()'s streaming argument (#1537)") {
+    if (!TestHelpers::engineInit()) return;
+    YSE::sound streamed;
+    streamed.create(WAV_FIXTURE, nullptr, false, 1.0f, /*streaming=*/true);
+    if (!streamed.isValid()) return; // file missing in this environment
+    CHECK(streamed.isStreaming());
+
+    YSE::sound loaded;
+    loaded.create(WAV_FIXTURE, nullptr, false, 1.0f, /*streaming=*/false);
+    REQUIRE(loaded.isValid());
+    CHECK_FALSE(loaded.isStreaming());
+
+    SilentSource src;
+    YSE::sound generated;
+    generated.create(src);
+    REQUIRE(generated.isValid());
+    CHECK_FALSE(generated.isStreaming());
+  }
+
   TEST_CASE("sound: DSP-source create() seeds volume() (#583)") {
     if (!TestHelpers::engineInit()) return;
     SilentSource src;

@@ -267,6 +267,12 @@ namespace {
       _refillJob.activate();
     }
 
+    // The frame of the file at `pos` in a front buffer that starts at `base`.
+    Dbl frameAt(Long base, Flt pos) {
+      _frontBufferBase = base;
+      return streamFrame(pos);
+    }
+
     bool backIsStale() {
       return _backGen.load(std::memory_order_relaxed) != _fillGen.load(std::memory_order_relaxed);
     }
@@ -1158,6 +1164,27 @@ TEST_SUITE("sound") {
     CHECK(f.lastFillStart == S);
   }
 
+  TEST_CASE("streaming: the count of a stream folds back into the file (#1539)") {
+    staleGenFile f; // 10 * S frames
+    const auto len = static_cast<Dbl>(S);
+    CHECK(f.frameAt(0, 0.f) == 0.0);
+    CHECK(f.frameAt(3 * S, 100.5f) == 3.0 * len + 100.5);
+    CHECK(f.frameAt(9 * S, static_cast<Flt>(S - 1)) == 10.0 * len - 1.0);
+    // The end is the start of the next loop, also just past it.
+    CHECK(f.frameAt(9 * S, static_cast<Flt>(S)) == 0.0);
+    CHECK(f.frameAt(10 * S, 0.5f) == 0.5);
+    CHECK(f.frameAt(20 * S, 0.f) == 0.0);
+    CHECK(f.frameAt(static_cast<Long>(1000000) * S, 7.f) == 7.0);
+    // Only a part of the file.
+    f.region(2 * S, 4 * S);
+    CHECK(f.frameAt(2 * S, 0.f) == 2.0 * len);
+    CHECK(f.frameAt(5 * S, 1.f) == 3.0 * len + 1.0);
+    CHECK(f.frameAt(S, 1.f) == 3.0 * len + 1.0);
+    // Nothing to play.
+    f.region(S, S);
+    CHECK(f.frameAt(3 * S, 1.f) == len);
+  }
+
   // 10. Same interleaving with a non-zero seek target (the issue-#217 path):
   //     the accepted fill lands on the requested frame.
   TEST_CASE("streaming: a seek during a fill reaches the accepted fill (issue #283)") {
@@ -1230,6 +1257,38 @@ TEST_SUITE("sound") {
     REQUIRE(r.valid == block);
     for (UInt j = 0; j < r.valid; ++j, ++frame)
       CHECK(out[j] == doctest::Approx(sampleAt(frame)).epsilon(0.0001));
+  }
+
+  // A stream without data is silent, so a fade-out under way has reached silence
+  // there, and the play that follows begins at silence (issue #1540).
+  TEST_CASE("streaming: a fade-out that runs out of data ends at silence (#1540)") {
+    const UInt block = YSE::STANDARD_BUFFERSIZE;
+    std::vector<YSE::DSP::buffer> fb(1);
+    const Flt* out = fb[0].getPtr();
+    for (SOUND_STATUS fading : {YSE::SS_WANTSTOPAUSE, YSE::SS_WANTSTOSTOP}) {
+      CAPTURE(static_cast<int>(fading));
+      // The frames that are left: none, a part of a block, or a block. After a
+      // whole block nothing was silent yet, so there the fade goes on.
+      for (UInt left : {0u, block / 2, block}) {
+        CAPTURE(left);
+        underrunFile f(4 * S);
+        Flt pos = static_cast<Flt>(S - static_cast<long>(left));
+        Flt vol = 1.f;
+        SOUND_STATUS intent = fading;
+        f.read(fb, pos, block, 1.f, false, intent, vol);
+        CHECK(intent == fading);
+        if (left == block)
+          CHECK(vol == doctest::Approx(1.f - 0.005f * static_cast<Flt>(block)).epsilon(0.001));
+        else
+          CHECK(vol == 0.f);
+        const Flt before = vol;
+        f.publishBack();
+        intent = YSE::SS_PLAYING; // as play() sets it during a fade-out
+        f.read(fb, pos, block, 1.f, false, intent, vol);
+        CHECK(out[0] == doctest::Approx(sampleAt(S) * before).epsilon(0.001));
+        CHECK(vol > before);
+      }
+    }
   }
 
   // 12. Issue #823 regression: a streaming source opened through a custom file

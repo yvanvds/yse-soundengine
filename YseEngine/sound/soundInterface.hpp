@@ -292,6 +292,9 @@ namespace YSE {
     /**
      *  @brief Fade out over ``time`` milliseconds, then stop.
      *
+     *  With a ``time`` of 0 the sound stops at once, faded out over a few
+     *  milliseconds so that no click is heard.
+     *
      *  The stop at the end of the fade rewinds to the start of the source, as
      *  ``stop()`` does. A ``time()`` set during the fade moves the sound at
      *  once, so it does not count for the next ``play()``.

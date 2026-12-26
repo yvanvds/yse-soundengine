@@ -11,6 +11,7 @@
 #include "../internalHeaders.h"
 #include <string.h>
 #include <cassert>
+#include <cmath>
 
 std::atomic<long> YSE::INTERNAL::abstractSoundFile::s_liveInstances{0};
 
@@ -653,6 +654,21 @@ Long YSE::INTERNAL::abstractSoundFile::streamFold(Long frame) const {
   return first + into;
 }
 
+Dbl YSE::INTERNAL::abstractSoundFile::streamFrame(Flt pos) const {
+  Long first = 0;
+  Long last = 0;
+  regionBounds(first, last);
+  const Dbl frame = streamPosition(pos);
+  const auto start = static_cast<Dbl>(first);
+  // Unlike in streamFold(), the end is not kept: the start plays there.
+  if (frame >= start && frame < static_cast<Dbl>(last)) return frame;
+  const auto span = static_cast<Dbl>(last - first);
+  if (span <= 0.0) return start;
+  Dbl into = std::fmod(frame - start, span);
+  if (into < 0.0) into += span;
+  return start + into;
+}
+
 //////////////////////////////////////////////////////////////////////////////////
 // interleaved read function
 //////////////////////////////////////////////////////////////////////////////////
@@ -708,6 +724,8 @@ Bool YSE::INTERNAL::abstractSoundFile::readInterleaved(
         intent = SS_STOPPED;
         streamReprime(file, loop);
         pos = backward ? -1.f : 0.f;
+      } else if (intent == SS_WANTSTOPAUSE || intent == SS_WANTSTOSTOP) {
+        volume = 0.f; // the fade-out has reached silence (issue #1540)
       }
       return true;
     }
@@ -862,7 +880,10 @@ Bool YSE::INTERNAL::abstractSoundFile::readInterleaved(
         }
         break;
       }
-      if (silence) {
+      if (silence && x < length) {
+        // The fade-out has reached silence, and a play() goes on from there
+        // (issue #1540).
+        if (intent == SS_WANTSTOPAUSE || intent == SS_WANTSTOSTOP) volume = 0.f;
         while (x < length) {
           FOREACH(filebuffer) * filebuffer[i].cursor++ = 0;
           x++;

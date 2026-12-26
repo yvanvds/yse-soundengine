@@ -108,6 +108,18 @@ YSE_C_API void yse_midi_file_disconnect_synth(YseMidiFile* f, YseSynth* synth);
 
 YSE_C_API YseMidiOut* yse_midi_out_create(void);
 YSE_C_API void yse_midi_out_destroy(YseMidiOut* m);
+
+/** Open the MIDI output device at index `port` (mirrors YSE::midiOut::create).
+   Handles that open the same index share one device port. Calling this again
+   gives the previous port back.
+
+   On PipeWire's JACK the first messages sent right after this returns can be
+   lost, with no error (issue #1517): PipeWire lists the connection before it
+   carries anything, and JACK has no call that says when it does. Before sending
+   something that must arrive, such as a program change or bank select, wait a
+   moment (300 ms was enough on a busy machine), or send it again later. RtMidi
+   uses JACK only on Linux, when ALSA lists no ports; ALSA connections carry
+   messages at once. */
 YSE_C_API void yse_midi_out_open(YseMidiOut* m, unsigned int port);
 
 /** Open a virtual output port of this process's own, called `name`, instead
@@ -170,6 +182,10 @@ typedef void(YSE_C_CALLBACK* YseMidiInParsedCallback)(double timestamp_sec, unsi
 
 YSE_C_API YseMidiIn* yse_midi_in_create(void);
 YSE_C_API void yse_midi_in_destroy(YseMidiIn* m);
+
+/** Open the MIDI input device at index `port` (mirrors YSE::midiIn::create).
+   On PipeWire's JACK, what the device sends right after this returns can be
+   lost, with no error (issue #1517): see yse_midi_out_open. */
 YSE_C_API void yse_midi_in_open(YseMidiIn* m, unsigned int port);
 
 /** Open a virtual input port of this process's own, called `name`, instead of

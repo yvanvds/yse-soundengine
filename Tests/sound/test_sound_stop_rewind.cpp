@@ -5,8 +5,16 @@
 // kept the position of the pause.
 //
 // Oracle: the source rises from its first frame to its last, so the level that
-// is heard tells the frame that plays. time() does not: for a stream it counts
-// from the last buffer or seek.
+// is heard tells the frame that plays.
+//
+// restart() begins at the first frame too, also when a time() was still waiting
+// (issue #1538).
+//
+// time() tells that same frame, also for a stream, where it counted from the
+// buffer that plays or the last seek (issue #1539).
+//
+// A play() before the fade-out of a stop() or a pause() has ended goes on from
+// the level that is heard, where it began at silence (issue #1540).
 
 #include <doctest/doctest.h>
 
@@ -281,6 +289,78 @@ TEST_SUITE("sound") {
     CHECK(s.frame() > kFar);
   }
 
+  TEST_CASE("sound: play() during a fade-out goes on from its level (#1540)") {
+    if (!TestHelpers::engineInit()) return;
+    Scene s(anyKind());
+    const Flt level = s.last;
+    for (bool paused : {false, true}) {
+      CAPTURE(paused);
+      for (bool toggled : {false, true}) {
+        CAPTURE(toggled);
+        // Not moved back between the rounds: a stream is silent after that.
+        const Flt before = s.frame();
+        s.largestStep = 0.f;
+        // More than once, so also during the fade-in.
+        for (int i = 0; i < 3; ++i) {
+          CAPTURE(i);
+          if (paused)
+            s.sound.pause();
+          else
+            s.sound.stop();
+          s.run(1); // the fade needs 200 samples
+          CHECK(s.last < level * 0.9f);
+          CHECK(s.last > level * 0.1f);
+          if (toggled)
+            s.sound.toggle();
+          else
+            s.sound.play();
+          s.run(1);
+        }
+        s.run(4);
+        CHECK(s.largestStep < level / 40.f);
+        CHECK(s.sound.isPlaying());
+        // It did not rewind, and it is at full volume again.
+        CAPTURE(s.frame());
+        CHECK(s.at(before));
+      }
+    }
+  }
+
+  TEST_CASE("sound: a play that was never heard leaves no level behind (#1540)") {
+    if (!TestHelpers::engineInit()) return;
+    // The stream is silent until it has read the start of the file, and the
+    // stop() and the second play() come in that time.
+    Scene s(STREAM);
+    const Flt level = sampleAt(0.f) * s.gain;
+    for (bool restarted : {false, true}) {
+      CAPTURE(restarted);
+      s.sound.volume(0.8f);
+      s.sound.fadeAndStop(20);
+      REQUIRE(s.pump([&] { return s.sound.isStopped(); }));
+      s.run(4);
+      REQUIRE(s.last == 0.f);
+      s.largestStep = 0.f;
+      s.peak = 0.f;
+      s.sound.volume(0.8f);
+      if (restarted)
+        s.sound.restart();
+      else {
+        // Drops what the rewind read, so that the stream waits here too.
+        s.sound.time(1.f);
+        s.sound.play();
+      }
+      s.run(1);
+      s.sound.stop();
+      s.run(1);
+      s.sound.play();
+      REQUIRE(s.pump([&] { return s.peak > 0.f; }));
+      s.run(6);
+      CHECK(s.sound.isPlaying());
+      CHECK(s.largestStep < level / 40.f);
+      s.playFrom(kFar);
+    }
+  }
+
   TEST_CASE("sound: a position set after stop() counts when play() interrupts the stop (#1534)") {
     if (!TestHelpers::engineInit()) return;
     Scene s(anyKind());
@@ -303,6 +383,135 @@ TEST_SUITE("sound") {
     s.run(4);
     s.playAgain();
     CHECK(s.at(0.f));
+  }
+
+  TEST_CASE("sound: restart() drops a position set before it (#1538)") {
+    if (!TestHelpers::engineInit()) return;
+    const Kind kind = anyKind();
+    CAPTURE(static_cast<int>(kind));
+    enum State { PLAYING, PAUSED, STOPPED, STOPPING };
+    // When time(kMoved) is called. EARLIER is some blocks before restart(), the
+    // others are in the same update.
+    enum Move { NOT, EARLIER, BEFORE, AFTER, BEFORE_AND_AFTER };
+    for (bool isVirtual : {false, true}) {
+      CAPTURE(isVirtual);
+      Scene s(kind);
+      for (State state : {PLAYING, PAUSED, STOPPED, STOPPING}) {
+        CAPTURE(static_cast<int>(state));
+        for (Move move : {NOT, EARLIER, BEFORE, AFTER, BEFORE_AND_AFTER}) {
+          CAPTURE(static_cast<int>(move));
+          if (isVirtual) s.makeVirtual();
+          if (state == PAUSED) {
+            s.sound.pause();
+            REQUIRE(s.pump([&] { return s.sound.isPaused(); }));
+          }
+          if (state == STOPPED) {
+            s.sound.stop();
+            REQUIRE(s.pump([&] { return s.sound.isStopped(); }));
+          }
+          if (state == STOPPING) {
+            s.sound.stop();
+            s.run(1); // the stop needs 200 samples
+          }
+          if (move == EARLIER) {
+            s.sound.time(kMoved);
+            if (state != STOPPING) s.run(4);
+          }
+          if (move == BEFORE) s.sound.time(kMoved);
+          if (move == BEFORE_AND_AFTER) s.sound.time(kFar);
+          s.sound.restart();
+          if (move == AFTER || move == BEFORE_AND_AFTER) s.sound.time(kMoved);
+          s.run(1);
+          s.room();
+          s.peak = 0.f;
+          REQUIRE(s.pump([&] { return s.peak > 0.f; }));
+          s.run(6);
+          CHECK(s.sound.isPlaying());
+          CAPTURE(s.frame());
+          CHECK(s.at(move == AFTER || move == BEFORE_AND_AFTER ? kMoved : 0.f));
+          s.playFrom(kFar);
+        }
+      }
+    }
+  }
+
+  TEST_CASE("sound: time() tells the frame that is heard (#1539)") {
+    if (!TestHelpers::engineInit()) return;
+    const Kind kind = anyKind();
+    CAPTURE(static_cast<int>(kind));
+    Scene s(kind);
+    constexpr auto kLength = static_cast<Flt>(kFrames);
+    // time() is the frame at the start of the last block, and the oracle is
+    // exact to a part of a block. A block that is not full, as the stream waits
+    // for its data, ends in silence.
+    constexpr auto kBlock = static_cast<Flt>(YSE::STANDARD_BUFFERSIZE);
+    int heard = 0, wrong = 0, outside = 0, wraps = 0;
+    Flt before = 0.f;
+    auto follow = [&](int blocks, Flt speed) {
+      heard = wrong = outside = wraps = 0;
+      before = s.sound.time();
+      for (int i = 0; i < blocks; ++i) {
+        s.block();
+        const Flt now = s.sound.time();
+        if (now < 0.f || now >= kLength) ++outside;
+        if (now < before) ++wraps;
+        before = now;
+        if (s.last == 0.f) {
+          TestHelpers::paceWindow(1);
+          continue;
+        }
+        ++heard;
+        const Flt last = std::fmod(now + speed * kBlock, kLength);
+        const Flt off = std::fabs(s.frame() - last);
+        if (std::min(off, kLength - off) > kBlock) ++wrong;
+      }
+      CHECK(heard > blocks / 2);
+      CHECK(wrong == 0);
+      CHECK(outside == 0);
+    };
+
+    // Over the end of the file more than once: the count of the stream is more
+    // than a whole file past the end then.
+    follow(4000, 1.f);
+    CHECK(wraps >= 2);
+
+    s.sound.speed(1.5f);
+    s.run(4);
+    follow(2000, 1.5f);
+    CHECK(wraps >= 1);
+    s.sound.speed(1.f);
+    s.run(4);
+
+    // A position is there at once, also while a stream still reads the data.
+    s.sound.time(kMoved);
+    s.run(2);
+    CHECK(s.sound.time() >= kMoved);
+    CHECK(s.sound.time() < kMoved + 1000.f);
+    REQUIRE(s.pump([&] { return s.at(kMoved); }));
+
+    s.sound.pause();
+    REQUIRE(s.pump([&] { return s.sound.isPaused(); }));
+    const Flt paused = s.sound.time();
+    CHECK(paused > kMoved);
+    s.run(4);
+    CHECK(s.sound.time() == paused);
+    s.sound.play();
+    REQUIRE(s.pump([&] { return s.sound.isPlaying(); }));
+    s.run(8);
+    follow(20, 1.f);
+
+    // A pause of a sound that is virtual completes without a block of audio.
+    s.playFrom(kFar);
+    s.makeVirtual();
+    s.sound.pause();
+    REQUIRE(s.pump([&] { return s.sound.isPaused(); }));
+    CHECK(s.sound.time() > kFar);
+    CHECK(s.sound.time() < kFar + 4000.f);
+    s.room();
+
+    s.sound.restart();
+    s.run(2);
+    CHECK(s.sound.time() < 1000.f);
   }
 
   // ThreadSanitizer: the control thread stops, moves and plays a sound while
