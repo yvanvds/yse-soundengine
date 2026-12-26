@@ -1234,6 +1234,21 @@ TEST_SUITE("capilowcov") {
     capilowcov::pump(5);
   }
 
+  TEST_CASE("c-api sound: a streaming load reports is_streaming (#1537)") {
+    if (!capilowcov::ensureOffline()) return;
+
+    YseSound* s = yse_sound_create();
+    REQUIRE(s != nullptr);
+    if (yse_sound_load_file(s, kWavFixture, yse_channel_master(), 0, 0.5f, 1) == YSE_OK) {
+      CHECK(yse_sound_is_streaming(s) == 1);
+      pumpUntilReady(s);
+      CHECK(yse_sound_is_ready(s) == 1);
+      CHECK(yse_sound_is_streaming(s) == 1);
+    }
+    yse_sound_destroy(s);
+    capilowcov::pump(5);
+  }
+
   TEST_CASE("c-api sound: file load and every parameter round-trip") {
     if (!capilowcov::ensureOffline()) return;
 

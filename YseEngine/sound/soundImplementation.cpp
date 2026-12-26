@@ -174,6 +174,7 @@ bool YSE::SOUND::implementationObject::create(const std::string& fileName, chann
   fader.set(volume);
   playerType = PT_FILE;
   this->streaming = streaming;
+  _head_streaming = streaming;
 
   std::string fullName;
   if (!IO().getActive()) {
