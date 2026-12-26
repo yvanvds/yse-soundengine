@@ -12,6 +12,7 @@
 #include "../patcher/patcherImplementation.h"
 #include "../synth/synthInterface.hpp"
 
+#include <cmath>
 #include <mutex>
 #include <unordered_set>
 #include <variant>
@@ -514,6 +515,8 @@ YSE::DSP::dspObject* YSE::sound::getDSP() {
 
 void YSE::sound::time(Flt value) {
   if (pimpl == nullptr) return;
+  // Clamping does not catch a NaN, and the reader never gets away from one (#1555).
+  if (std::isnan(value)) return;
   // don't compare with local time var in this case because
   // that value is set by the implementation
   SOUND::messageObject m;

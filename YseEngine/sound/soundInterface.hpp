@@ -355,6 +355,7 @@ namespace YSE {
      *  that plays fades out and in again around the jump, in some milliseconds.
      *
      *  @param value New playhead position in samples, in [0, ``length()``].
+     *  A NaN is ignored.
      */
     void time(float value);
 

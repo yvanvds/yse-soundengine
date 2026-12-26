@@ -21,6 +21,8 @@
 // off the sound (issue #1549).
 //
 // A time() at the end of the source does not read past it (issue #1552).
+//
+// A time() that is not a number is ignored (issue #1555).
 
 #include <doctest/doctest.h>
 
@@ -890,6 +892,36 @@ TEST_SUITE("sound") {
       s.playFrom(kFar);
     }
     CHECK(s.finite);
+  }
+
+  TEST_CASE("sound: a time() that is not a number is ignored (#1555)") {
+    if (!TestHelpers::engineInit()) return;
+    Scene s(anyKind());
+    const Flt nan = std::numeric_limits<Flt>::quiet_NaN();
+
+    // The sound plays on: no jump, and no fade around one.
+    const Flt before = s.sound.time();
+    s.largestStep = 0.f;
+    s.sound.time(nan);
+    s.run(8);
+    CHECK(s.sound.time() == before + 8.f * static_cast<Flt>(YSE::STANDARD_BUFFERSIZE));
+    CHECK(s.at(kFar));
+    CHECK(s.largestStep < 0.001f);
+    CHECK(s.finite);
+
+    // It does not replace a position that waits for the next play.
+    s.sound.pause();
+    REQUIRE(s.pump([&] { return s.sound.isPaused(); }));
+    s.sound.time(kMoved);
+    s.sound.time(nan);
+    s.playAgain();
+    CHECK(s.at(kMoved));
+
+    // A sound that does not loop still ends.
+    s.sound.looping(false);
+    s.playFrom(static_cast<Flt>(kFrames) - 4000.f);
+    s.sound.time(nan);
+    CHECK(s.pump([&] { return s.sound.isStopped(); }));
   }
 
   // ThreadSanitizer: the control thread stops, moves and plays a sound while
