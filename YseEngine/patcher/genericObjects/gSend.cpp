@@ -46,6 +46,7 @@ PARM_PARSE() {
                                  " characters; ignored");
     dataName.clear();
   }
+  if (globalOnly && loadSends == nullptr) loadSends = std::make_shared<startWrites>();
 }
 
 // RT-safety: on T_DSP the bus publish path is allocation-free and lock-free
@@ -93,7 +94,7 @@ namespace {
   // subscriber and a tap all still see it. Under globalOnly the bus is the only
   // path, so the publish goes untagged and reaches the local .r too.
   inline YSE::INTERNAL::BusOrigin OriginFor(int globalOnly, const patcherImplementation* p) {
-    return globalOnly ? voiceSource::EchoOrigin() : p->BusOrigin();
+    return globalOnly ? p->GlobalOrigin() : p->BusOrigin();
   }
 } // namespace
 
@@ -110,6 +111,12 @@ void gSend::RefreshBusAddress() {
   busAddress_.Bind(p == nullptr ? std::string() : p->ScopedAddress(dataName), parent);
 }
 
+void gSend::Publish(const BusValue& value, YSE::THREAD physical) {
+  auto* p = static_cast<patcherImplementation*>(parent);
+  if (globalOnly && !p->SendsOnBus(*loadSends, value, dataName, physical)) return;
+  Bus().publish(busAddress_.Get(), value, physical, OriginFor(globalOnly, p));
+}
+
 BANG_IN(SetBangValue) {
   if (parent == nullptr) return;
   auto* p = static_cast<patcherImplementation*>(parent);
@@ -118,7 +125,7 @@ BANG_IN(SetBangValue) {
   }
   if (busAvailable() && p->CallingThread(thread) == YSE::T_GUI) {
     // Bang on the bus is a monostate publish — only delivered on T_GUI.
-    Bus().publish(busAddress_.Get(), BusValue{}, thread, OriginFor(globalOnly, p));
+    Publish(BusValue{}, thread);
   }
 }
 
@@ -129,8 +136,7 @@ INT_IN(SetIntValue) {
     p->PassData(value, dataName, thread);
   }
   if (busAvailable()) {
-    Bus().publish(busAddress_.Get(), BusValue{value}, p->CallingThread(thread),
-                  OriginFor(globalOnly, p));
+    Publish(BusValue{value}, p->CallingThread(thread));
   }
 }
 
@@ -141,8 +147,7 @@ FLOAT_IN(SetFloatValue) {
     p->PassData(value, dataName, thread);
   }
   if (busAvailable()) {
-    Bus().publish(busAddress_.Get(), BusValue{value}, p->CallingThread(thread),
-                  OriginFor(globalOnly, p));
+    Publish(BusValue{value}, p->CallingThread(thread));
   }
 }
 
@@ -154,6 +159,6 @@ LIST_IN(SetListValue) {
   }
   // Built only when it can be delivered: the variant copy is the allocation.
   if (busAvailable() && p->CallingThread(thread) == YSE::T_GUI) {
-    Bus().publish(busAddress_.Get(), BusValue{value}, thread, OriginFor(globalOnly, p));
+    Publish(BusValue{value}, thread);
   }
 }

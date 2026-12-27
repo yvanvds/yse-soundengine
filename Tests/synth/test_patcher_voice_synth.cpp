@@ -21,6 +21,7 @@
 #include <memory>
 #include <string>
 #include <thread>
+#include <utility>
 #include <variant>
 #include <vector>
 
@@ -1105,6 +1106,263 @@ TEST_SUITE("patchervoicesynth") {
     CHECK(TestHelpers::pacedPump(
         2000, [&] { return YSE::PATCHER::patcherImplementation::LiveCount() <= patchers; },
         [] { Render(1); }, 2));
+  }
+
+  // ─── what a load sends to every voice (issue #1581) ─────────────────────────
+
+  // Hears what `name` of a patcher sends on the bus.
+  struct BusEar {
+    int count = 0;
+    float last = 0.f;
+    YSE::INTERNAL::SubHandle handle;
+    BusEar(YSE::patcher& patch, const std::string& name)
+      : handle(YSE::INTERNAL::Bus().subscribe("patcher." + std::string(patch.name()) + "." + name,
+                                              [this](const YSE::INTERNAL::BusValue& v) {
+                                                count++;
+                                                if (const float* f = std::get_if<float>(&v))
+                                                  last = *f;
+                                              })) {}
+    ~BusEar() {
+      YSE::INTERNAL::Bus().unsubscribe(handle);
+    }
+    BusEar(const BusEar&) = delete;
+    BusEar& operator=(const BusEar&) = delete;
+    int Take() {
+      return std::exchange(count, 0);
+    }
+  };
+
+  // Long enough for the new copies of an edit.
+  void RenderEdit() {
+    for (int i = 0; i < 40; i++) {
+      Render(1);
+      std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    }
+  }
+
+  std::vector<float> ArrayOf(YSE::patcher & patch) {
+    for (const auto& object : nlohmann::json::parse(patch.DumpJSON())) {
+      if (!object.is_object() || object.value("type", "") != ".array") continue;
+      const auto& contents = object["state"]["contents"];
+      if (contents.is_array()) return contents.get<std::vector<float>>();
+    }
+    return {};
+  }
+
+  TEST_CASE("patcherVoice: a load goes out on the bus once, and every voice has it (#1581)") {
+    struct row {
+      const char* start; // sends 1 when it is loaded
+      const char* startArgs;
+      const char* send;
+      bool chain; // .r in -> .s x 1
+    };
+    const std::vector<row> rows = {
+        {".loadmess", "1", ".s", false},
+        {".loadmess", "1", ".forward", false},
+        {".loadbang", "", ".s", false},
+        {".param", "level 1 0 10", ".s", false},
+        {".param", "level 1 0 10", ".forward", false},
+        {".loadmess", "1", ".s", true},
+        {".loadmess", "1", ".forward", true},
+    };
+    for (std::size_t i = 0; i < rows.size(); i++) {
+      for (const bool byHand : {false, true}) {
+        CAPTURE(i);
+        CAPTURE(byHand);
+        const row& r = rows[i];
+        const Rig rig;
+        if (!rig.ready) return;
+        YSE::patcher made;
+        made.create(1);
+        BuildSine(made);
+        pHandle* send = made.CreateObject(r.send, "x 1");
+        if (r.chain) {
+          made.Connect(made.CreateObject(".r", "in"), 0, send, 0);
+          send = made.CreateObject(r.send, "in 1");
+        }
+        pHandle* start = made.CreateObject(r.start, r.startArgs);
+        if (std::string(r.start) == ".loadbang") {
+          pHandle* one = made.CreateObject(".m", "1");
+          made.Connect(start, 0, one, 0);
+          start = one;
+        }
+        made.Connect(start, 0, send, 0);
+        // Every .r x in the patcher and in the voices tells here that it had one.
+        pHandle* in = made.CreateObject(".r", "x");
+        made.Connect(in, 0, made.CreateObject(".s", "heard"), 0);
+        made.Connect(in, 0, made.CreateObject(".array.push", "notes"), 0);
+        made.CreateObject(".array", "notes");
+
+        YSE::patcher loaded;
+        loaded.create(1);
+        loaded.name("load_1581");
+        YSE::patcher& patch = byHand ? made : loaded;
+        BusEar sent(patch, "x");
+        BusEar heard(patch, "heard");
+        if (!byHand) {
+          loaded.ParseJSON(made.DumpJSON());
+          CHECK(sent.Take() == 1);
+          CHECK(heard.Take() == 1);
+          CHECK(ArrayOf(patch) == std::vector<float>{1.f});
+        }
+
+        Instrument instrument(patch, 3);
+        Render(4);
+        // Of a patch that was built by hand the first voice sends it, for the
+        // patcher too.
+        CHECK(sent.Take() == (byHand ? 1 : 0));
+        CHECK(heard.Take() == (byHand ? 4 : 3));
+        CHECK(ArrayOf(patch) == std::vector<float>{1.f});
+
+        for (int note : {62, 64, 65})
+          instrument.syn.noteOn(1, note, 1.f);
+        Render(4);
+        for (int edit = 0; edit < 2; edit++) {
+          patch.CreateObject("~sig");
+          RenderEdit();
+          CHECK(sent.Take() == 0);
+          CHECK(heard.Take() == 3); // the new copies; not what plays
+          CHECK(ArrayOf(patch) == std::vector<float>{1.f});
+          for (int note : {70, 72, 74})
+            instrument.syn.noteOn(1, note + edit, 1.f);
+          Render(4);
+        }
+
+        // Another message is another start, and goes out.
+        if (std::string(r.start) == ".loadmess") {
+          start->SetParams("2");
+          if (byHand) {
+            RenderEdit();
+            CHECK(sent.Take() == 1);
+            CHECK(heard.Take() == 4);
+            CHECK(ArrayOf(patch) == std::vector<float>{1.f, 2.f});
+          }
+        }
+      }
+    }
+  }
+
+  TEST_CASE("patcherVoice: a load in a ~poly goes out once per voice of it (#1581)") {
+    for (const std::string start : {".loadmess", ".param"}) {
+      CAPTURE(start);
+      const Rig rig;
+      if (!rig.ready) return;
+      YSE::patcher made;
+      made.create(1);
+      BuildSine(made);
+      pHandle* poly = made.CreateObject("~poly", "v 2");
+      pHandle* from = made.CreateObject(start, start == ".param" ? "level 1 0 10" : "1");
+      pHandle* send = made.CreateObject(".s", "x 1");
+      made.SetContainer(from, poly);
+      made.SetContainer(send, poly);
+      made.Connect(from, 0, send, 0);
+      made.Connect(made.CreateObject(".r", "x"), 0, made.CreateObject(".s", "heard"), 0);
+      YSE::patcher patch;
+      patch.create(1);
+      patch.name("poly_1581");
+      BusEar sent(patch, "x");
+      BusEar heard(patch, "heard");
+      patch.ParseJSON(made.DumpJSON());
+      Render(4);
+      CHECK(sent.Take() == 2);
+      CHECK(heard.Take() == 2);
+      Instrument instrument(patch, 3);
+      Render(4);
+      CHECK(sent.Take() == 0);
+      CHECK(heard.Take() == 6);
+      patch.CreateObject("~sig");
+      RenderEdit();
+      for (int note : {62, 64, 65})
+        instrument.syn.noteOn(1, note, 1.f);
+      Render(4);
+      CHECK(sent.Take() == 0);
+      CHECK(heard.Take() == 6);
+    }
+  }
+
+  TEST_CASE("patcherVoice: a load sets a parameter over the bus once (#1581)") {
+    for (const bool byHand : {false, true}) {
+      CAPTURE(byHand);
+      const Rig rig;
+      if (!rig.ready) return;
+      YSE::patcher made;
+      made.create(1);
+      BuildSine(made);
+      made.Connect(made.CreateObject(".loadmess", "5"), 0, made.CreateObject(".s", "cutoff 1"), 0);
+      made.Connect(made.CreateObject(".param", "cutoff 1 0 100"), 0,
+                   made.CreateObject(".s", "told"), 0);
+      YSE::patcher loaded;
+      loaded.create(1);
+      if (!byHand) loaded.ParseJSON(made.DumpJSON());
+      YSE::patcher& patch = byHand ? made : loaded;
+      const auto held = [&patch] {
+        float value = 0.f;
+        CHECK(patch.GetParameter("cutoff", value));
+        return value;
+      };
+      Instrument instrument(patch, 2);
+      CHECK(held() == 5.f);
+      BusEar told(patch, "told");
+      CHECK(patch.SetParameter("cutoff", 9.f));
+      Render(4);
+      CHECK(told.last == 9.f);
+      told.Take();
+      told.last = 0.f;
+      // The new copies start with the value of now, and leave it.
+      patch.CreateObject("~sig");
+      RenderEdit();
+      instrument.syn.noteOn(1, 60, 1.f);
+      instrument.syn.noteOn(1, 64, 1.f);
+      Render(4);
+      CHECK(told.Take() >= 2);
+      CHECK(told.last == 9.f);
+      CHECK(held() == 9.f);
+    }
+  }
+
+  TEST_CASE("patcherVoice: a voice made after the patcher has gone gets its load (#1581)") {
+    const Rig rig;
+    if (!rig.ready) return;
+    auto patch = std::make_unique<YSE::patcher>();
+    patch->create(1);
+    {
+      YSE::patcher made;
+      made.create(1);
+      BuildSine(made);
+      made.Connect(made.CreateObject(".loadmess", "1"), 0, made.CreateObject(".s", "x 1"), 0);
+      made.Connect(made.CreateObject(".r", "x"), 0, made.CreateObject(".s", "heard"), 0);
+      patch->ParseJSON(made.DumpJSON());
+    }
+    BusEar sent(*patch, "x");
+    BusEar heard(*patch, "heard");
+    YSE::SYNTH::patcherVoice prototype(*patch);
+    patch.reset();
+    YSE::synth syn;
+    syn.create().addVoices(prototype, 2);
+    YSE::sound snd;
+    snd.create(syn);
+    REQUIRE(BringToReady(syn, 2));
+    Render(4);
+    CHECK(sent.Take() == 0); // the patcher did that
+    CHECK(heard.Take() == 2);
+  }
+
+  TEST_CASE("patcherVoice: a loop that a load starts through .s <name> 1 ends (#1581)") {
+    const Rig rig;
+    if (!rig.ready) return;
+    YSE::patcher patch;
+    patch.create(1);
+    BuildSine(patch);
+    pHandle* one = patch.CreateObject(".+", "1");
+    pHandle* out = patch.CreateObject(".s", "x 1");
+    patch.Connect(patch.CreateObject(".r", "x"), 0, one, 0);
+    patch.Connect(one, 0, out, 0);
+    patch.Connect(patch.CreateObject(".loadmess", "1"), 0, out, 0);
+    BusEar sent(patch, "x");
+    Instrument instrument(patch, 3);
+    CHECK(sent.Take() > 0);
+    Render(30);
+    CHECK(sent.Take() == 0);
   }
 
   // ─── tutorial 16 ────────────────────────────────────────────────────────────

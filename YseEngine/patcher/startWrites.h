@@ -17,8 +17,10 @@ namespace YSE {
      *  remembers that. Usually that is the patch itself. It is a copy when the
      *  patch never sent, because it was built with `CreateObject`.
      *
-     *  It is part of the store, so it is forgotten with the contents. Any thread;
-     *  no lock and no allocation.
+     *  It is part of the store, so it is forgotten with the contents. A
+     *  `.s <name> 1` and a `.forward <name> 1` have one too, for what they send on
+     *  the bus (issue #1581, ``pObject::LoadSends()``). Any thread; no lock and no
+     *  allocation.
      */
     class startWrites {
     public:

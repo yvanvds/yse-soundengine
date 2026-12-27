@@ -102,6 +102,13 @@ void gReceive::subscribeFromParent() {
         // vector<float> payloads are not currently exposed by gSend; ignore.
         voiceMessage message;
         if (!message.Take(v)) return;
+        if (p->Voices()->DeliversLoad()) {
+          // They have it from their own load (issue #1581). The number is the one
+          // that they wait for after a document (documentWait).
+          const voiceSource::causing by({0, messageCause::LOADED});
+          SendFromBus(v);
+          return;
+        }
         // To the synth voices made from this patcher too (issue #1480).
         voiceSource::Send(
             passesOn.load(std::memory_order_relaxed) ? p->Forward() : nullptr,

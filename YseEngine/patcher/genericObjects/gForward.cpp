@@ -26,7 +26,7 @@ namespace {
   // objects skip the bus echo; untagged under globalOnly, where the bus is the
   // only path.
   inline YSE::INTERNAL::BusOrigin OriginFor(int globalOnly, const patcherImplementation* p) {
-    return globalOnly ? voiceSource::EchoOrigin() : p->BusOrigin();
+    return globalOnly ? p->GlobalOrigin() : p->BusOrigin();
   }
 
   // The bus truncates a published name at kNameCapacity while the in-patcher
@@ -98,6 +98,7 @@ PARM_PARSE() {
                                           "\" is longer than 63 characters; ignored");
     destination.clear();
   }
+  if (globalOnly && loadSends == nullptr) loadSends = std::make_shared<startWrites>();
 }
 
 // `parent` is a patcherImplementation by construction (the patcher hands itself
@@ -114,6 +115,7 @@ void gForward::RefreshBusPrefix() {
 
 void gForward::Publish(const BusValue& value, YSE::THREAD physical) {
   auto* p = static_cast<patcherImplementation*>(parent);
+  if (globalOnly && !p->SendsOnBus(*loadSends, value, destination, physical)) return;
   const INTERNAL::BusOrigin origin = OriginFor(globalOnly, p);
   const std::string& prefix = busPrefix.Get();
   if (physical != YSE::T_DSP) {

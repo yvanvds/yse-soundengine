@@ -200,6 +200,17 @@ namespace YSE {
         return busOrigin_;
       }
 
+      // A `.s <to> 1` or `.forward <to> 1` is about to send `value` on the bus,
+      // and nowhere else. False when it should not (issue #1581): this is the copy
+      // of a synth voice, a load sends it, and the patch or another copy did that
+      // before. In a copy the `.r`s have what a load sends from here, and not from
+      // the bus. `physical` is CallingThread()'s answer. Any thread; no lock and no
+      // allocation on the audio thread.
+      bool SendsOnBus(startWrites& sends, const INTERNAL::BusValue& value, const std::string& to,
+                      THREAD physical);
+      // The origin it goes out with.
+      std::uint64_t GlobalOrigin() const;
+
       // What this patcher's .r objects subscribe to the named bus with (issue
       // #1491): a delivery holds a control-side pin (objectPins_, issue #961)
       // from before its callback until after it. So a .r removed meanwhile on
@@ -849,6 +860,7 @@ namespace YSE {
       // from the snapshot and the message is dropped.
       struct ValueMsg {
         ValueKind kind;
+        bool receiversOnly; // not for a parameter
         messageCause cause; // voiceSource::Cause() of the sender
         int intVal;
         float floatVal;
@@ -867,9 +879,10 @@ namespace YSE {
       // each one's inlet 0 (issue #1239). Audio thread only (no allocation: `to` is a C-string and
       // the list value is a caller-owned reference). Returns true iff a matching receiver exists.
       // Shared by the deferred drain and the synchronous audio-thread path (gSend fan-out during
-      // traversal).
+      // traversal). `receiversOnly` leaves out a parameter called `to`.
       bool DispatchToReceiver(const GraphState* g, ValueKind kind, const char* to, int intVal,
-                              float floatVal, const std::string& listVal, THREAD thread);
+                              float floatVal, const std::string& listVal, THREAD thread,
+                              bool receiversOnly = false);
 
       // A value that reached the name of `cell` some other way than through an
       // object's inlet: a number (a list of one is one) sets it, a bang has it
@@ -895,6 +908,8 @@ namespace YSE {
       // The same without the log line for a full queue, which it reports.
       enum class Queued : std::uint8_t { NoTarget, Taken, Full };
       Queued QueueValue(ValueMsg& msg, const std::string& to);
+      // Whether what this thread sends now comes from the load of the patch.
+      bool SendsLoad() const;
 
       // ---- Live SetParams (issue #234) ----
 

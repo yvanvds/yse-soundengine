@@ -193,6 +193,15 @@ namespace YSE {
       RefreshBusPrefix();
     }
 
+    // What a load sends on the bus alone goes out once for the patch and its synth
+    // voices (issue #1581).
+    std::shared_ptr<startWrites> LoadSends() const override {
+      return loadSends;
+    }
+    void ShareLoadSends(const std::shared_ptr<startWrites>& sends) override {
+      if (sends != nullptr) loadSends = sends;
+    }
+
   private:
     // Point at the first MAX_NAME_LENGTH-or-fewer characters at `text`.
     // Refuses — silently, this may be the audio thread — a longer name, and any
@@ -218,6 +227,8 @@ namespace YSE {
     // only to the global bus. The second creation argument, and gSend's
     // parameter of the same name and meaning (issue #122).
     int globalOnly = 0;
+    // Set when globalOnly is.
+    std::shared_ptr<startWrites> loadSends;
 
     // Where the object points now. The first creation argument, and thereafter
     // whatever inlet 1 was last given. Reserved for MAX_NAME_LENGTH at

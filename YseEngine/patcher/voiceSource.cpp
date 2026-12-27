@@ -196,7 +196,8 @@ std::uint64_t voiceSource::NextMessage() {
 int voiceSource::Depth() const {
   if (const sending* around = Sending()) return around->depth + 1;
   const std::uint64_t from = INTERNAL::NamedBus::delivering();
-  return (from & ECHO) != 0 ? static_cast<int>(from & ~ECHO) : 0;
+  constexpr std::uint64_t depth = (std::uint64_t{1} << DEPTH_BITS) - 1;
+  return (from & ECHO) != 0 ? static_cast<int>(from & depth) : 0;
 }
 
 voiceSource::sending::sending(const voiceSource& source, int depth)
