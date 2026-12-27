@@ -4,6 +4,7 @@
 #include <cctype>
 #include <cmath>
 #include <cstddef>
+#include <cstdint>
 #include <cstdio>
 #include <exception>
 #include <filesystem>
@@ -260,7 +261,7 @@ namespace sfzCheck {
     r.skipped = model.skipped;
     r.badValues = model.badValues;
     r.layerOverflow = model.layerOverflowWarning;
-    r.loaded = instrument->load();
+    r.loaded = instrument->load(SIZE_MAX);
     if (!r.loaded) return r;
 
     for (std::size_t i = 0; i < instrument->samples.size(); ++i) {

@@ -510,7 +510,8 @@ def cmd_test(args):
     if sanitizer:
         # Sanitizer gates. The two presets scope differently (CMakePresets.json):
         #   - tests-asan (Linux) is the #229 patcher concurrency gate: its test
-        #     preset filters to the patcher suite + send/return stress tests.
+        #     preset filters to the patcher suite, the send/return stress tests
+        #     and the sample streaming suite (#1477).
         #   - tests-tsan (Linux) is the engine-wide race gate since #824: the
         #     whole ctest set bar a short exclude list (the monolithic
         #     yse_unit_tests and the content-pack suite).
@@ -2025,8 +2026,8 @@ def build_parser():
     p.add_argument(
         "--sanitizer", choices=["asan", "tsan"],
         help="Build the test binary under Address- or ThreadSanitizer. asan: on "
-             "Linux the tests-asan preset, filtered to the patcher + send/return "
-             "tests (the #229 patcher concurrency gate); on Windows the "
+             "Linux the tests-asan preset, filtered to the patcher, send/return "
+             "and sample streaming tests (the #229 concurrency gate); on Windows the "
              "tests-asan-windows preset, which runs the whole suite. tsan: the "
              "tests-tsan preset, which runs the whole ctest set minus "
              "yse_unit_tests and yse_tests_contentpack (the engine-wide race "

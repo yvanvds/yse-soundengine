@@ -191,12 +191,16 @@ TEST_SUITE("instrumentcapi") {
     // Loaders reject NULL / missing input with a NULL return, not a crash.
     CHECK(yse_sfz_load(nullptr) == nullptr);
     CHECK(yse_sfz_load("this/does/not/exist.sfz") == nullptr);
+    CHECK(yse_sfz_load_budget(nullptr, 0) == nullptr);
+    CHECK(yse_sfz_load_budget("this/does/not/exist.sfz", SIZE_MAX) == nullptr);
     CHECK(yse_sfz_load_config(nullptr) == nullptr);
     CHECK(yse_dx7_import_sysex(nullptr) == nullptr);
     CHECK(yse_dx7_import_sysex("this/does/not/exist.syx") == nullptr);
 
     // Query / destroy of NULL asset handles are safe no-ops.
     CHECK(yse_sfz_is_valid(nullptr) == 0);
+    CHECK(yse_sfz_get_memory(nullptr) == 0u);
+    CHECK(yse_sfz_get_size(nullptr) == 0u);
     CHECK(yse_dx7_get_patch_count(nullptr) == 0);
     CHECK(yse_sfz_get_key_switch_count(nullptr) == 0);
     CHECK(yse_sfz_get_key_switch_key(nullptr, 0) == -1);
@@ -278,6 +282,97 @@ TEST_SUITE("instrumentcapi") {
     // Double free: a logged no-op, not a double delete.
     yse_sfz_destroy(inst);
     yse_sfz_destroy(inst);
+  }
+
+  TEST_CASE("c-api instrument: an SFZ file loads within a budget (#1477)") {
+    // Two seconds in 16 bits: 192000 bytes, and half a second at a wheel's reach
+    // of 2 semitones is the least that stays in memory.
+    const std::string tone = "yse_capi_1477.wav";
+    const std::string sfz = "yse_capi_1477.sfz";
+    REQUIRE(writeTone(tone, 96000));
+    {
+      std::ofstream f(sfz, std::ios::trunc);
+      f << "<region> sample=yse_capi_1477.wav key=60\n";
+      REQUIRE(static_cast<bool>(f));
+    }
+    for (size_t budget : {static_cast<size_t>(0), static_cast<size_t>(100000),
+                          static_cast<size_t>(192000), static_cast<size_t>(SIZE_MAX)}) {
+      CAPTURE(budget);
+      YseSfzInstrument* inst = yse_sfz_load_budget(sfz.c_str(), budget);
+      REQUIRE(inst != nullptr);
+      CHECK(yse_sfz_is_valid(inst) == 1);
+      CHECK(yse_sfz_get_size(inst) == 192000u);
+      const size_t memory = yse_sfz_get_memory(inst);
+      if (budget >= 192000)
+        CHECK(memory == 192000u);
+      else
+        CHECK(memory < 100001u);
+      CHECK(memory >= 48000u);
+      yse_sfz_destroy(inst);
+      // A destroyed handle is a logged no-op.
+      CHECK(yse_sfz_get_memory(inst) == 0u);
+      CHECK(yse_sfz_get_size(inst) == 0u);
+    }
+    // The plain loader has a budget of 256 MB.
+    YseSfzInstrument* inst = yse_sfz_load(sfz.c_str());
+    REQUIRE(inst != nullptr);
+    CHECK(yse_sfz_get_memory(inst) == 192000u);
+    yse_sfz_destroy(inst);
+    std::remove(sfz.c_str());
+    std::remove(tone.c_str());
+  }
+
+  TEST_CASE("c-api instrument: a streamed SFZ file is heard in the whole engine (#1477)") {
+    YseSystem* sys = yse_system_get();
+    REQUIRE(sys != nullptr);
+    yse_system_close(sys);
+    if (yse_system_init_offline(sys) != YSE_OK) return; // unavailable → skip
+    CHECK(yse_system_sample_dropouts(sys) == 0u);
+
+    const std::string tone = "yse_capi_1477.wav";
+    const std::string sfz = "yse_capi_1477.sfz";
+    REQUIRE(writeTone(tone, 480000)); // ten seconds
+    {
+      std::ofstream f(sfz, std::ios::trunc);
+      f << "<region> sample=yse_capi_1477.wav key=60\n";
+      REQUIRE(static_cast<bool>(f));
+    }
+    YseSfzInstrument* inst = yse_sfz_load_budget(sfz.c_str(), 0);
+    REQUIRE(inst != nullptr);
+    CHECK(yse_sfz_get_memory(inst) < yse_sfz_get_size(inst));
+    YseSynth* syn = yse_synth_create();
+    REQUIRE(syn != nullptr);
+    REQUIRE(yse_synth_add_voices_sampler(syn, inst, 4, 0, 0, 127) == YSE_OK);
+    yse_sfz_destroy(inst); // the voices keep the instrument, and it its file
+    YseSound* snd = yse_sound_create();
+    REQUIRE(snd != nullptr);
+    REQUIRE(yse_synth_attach_to_sound(syn, snd, nullptr, 0.9f) == YSE_OK);
+    yse_sound_play(snd);
+    REQUIRE(drainUntilVoices(sys, syn, 4));
+    drainFor(sys, 50);
+
+    // As loud after nine seconds as after one, and over after ten.
+    yse_synth_note_on(syn, 1, 60, 1.0f);
+    const int second = static_cast<int>(yse_system_get_sample_rate(sys)) / 128; // blocks
+    render(sys, second);
+    const float early = yse_channel_get_peak_linear_post(yse_channel_master());
+    CHECK(early > 0.01f);
+    for (int s = 2; s < 10; ++s) {
+      CAPTURE(s);
+      render(sys, second);
+      CHECK(yse_channel_get_peak_linear_post(yse_channel_master()) ==
+            doctest::Approx(early).epsilon(0.05));
+    }
+    render(sys, 2 * second);
+    CHECK(yse_channel_get_peak_linear_post(yse_channel_master()) == 0.f);
+    CHECK(yse_system_sample_dropouts(sys) == 0u);
+
+    yse_sound_destroy(snd);
+    yse_synth_destroy(syn);
+    drainFor(sys, 300);
+    yse_system_close(sys);
+    std::remove(sfz.c_str());
+    std::remove(tone.c_str());
   }
 
   TEST_CASE("c-api instrument: a host can list the key switches (#1471)") {

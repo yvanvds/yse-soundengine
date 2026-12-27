@@ -35,13 +35,14 @@ namespace YSE {
      *
      *  The instrument is the engine's own SFZ model: ``loadSFZ`` parses the
      *  file into the region table of ``dsp/sfzModel.hpp`` and
-     *  ``SYNTH::samplerInstrument`` decodes every sample it names into
-     *  memory. Each note is a ``SYNTH::samplerVoice`` (key and velocity
-     *  select the regions; the regions' pitch, loops, round robin, choke
-     *  groups, crossfades and amplitude envelopes apply as in a
-     *  ``YSE::synth``). This class owns a pool of those voices and plays
-     *  them without a ``YSE::synth`` or a ``YSE::sound``, so it works in a
-     *  patcher or in any C++ render loop.
+     *  ``SYNTH::samplerInstrument`` reads the samples it names into memory, or
+     *  only their starts when they do not fit its budget: then the rest is read
+     *  from the disk while it plays (issue #1477). Each note is a
+     *  ``SYNTH::samplerVoice`` (key and velocity select the regions; the
+     *  regions' pitch, loops, round robin, choke groups, crossfades and
+     *  amplitude envelopes apply as in a ``YSE::synth``). This class owns a
+     *  pool of those voices and plays them without a ``YSE::synth`` or a
+     *  ``YSE::sound``, so it works in a patcher or in any C++ render loop.
      *
      *  **Threads.** The control side (``load``, ``instrument``, ``reload``,
      *  ``voices(UInt)``, ``collect``) reads files and allocates: call it off
@@ -124,11 +125,12 @@ namespace YSE {
 
       // ---- the control side: off the audio thread ------------------------
 
-      /** @brief Read the .sfz file @p path and decode its samples, then hand
-       *         the instrument to the next block. False, and the instrument
-       *         that plays kept, when the file cannot be read or has no
-       *         playable region. Sample paths are relative to the file. */
-      bool load(const std::string& path);
+      /** @brief Read the .sfz file @p path and its samples, with a @p budget
+       *         in bytes for those (``SYNTH::samplerInstrument::load``), then
+       *         hand the instrument to the next block. False, and the
+       *         instrument that plays kept, when the file cannot be read or has
+       *         no playable region. Sample paths are relative to the file. */
+      bool load(const std::string& path, std::size_t budget = DEFAULT_SAMPLE_BUDGET);
 
       /** @brief Play an instrument built in code (or loaded elsewhere):
        *         @p playable must be valid. @p name is what ``file()`` says.
@@ -136,8 +138,8 @@ namespace YSE {
       bool instrument(std::shared_ptr<SYNTH::samplerInstrument> playable,
                       const std::string& name = std::string());
 
-      /** @brief Read the last file ``load`` read again. False without one,
-       *         or when it fails. */
+      /** @brief Read the last file ``load`` read again, with the same budget.
+       *         False without one, or when it fails. */
       bool reload();
 
       /** @brief Hold @p count voices (clamped to 1 .. ``MAX_VOICES``): a new
@@ -178,6 +180,20 @@ namespace YSE {
       /** @brief Whether a pool waits to be freed by ``collect``. Any thread. */
       bool collectPending() const {
         return retired.load(std::memory_order_acquire) != nullptr;
+      }
+
+      /** @brief Whether the host renders this sampler by itself and not in real
+       *         time; false by default. A note then waits for samples that come
+       *         from the disk, instead of falling silent when they are late.
+       *         ``System().renderOffline()`` does not need it. From the next
+       *         block on. Any thread. */
+      sfzSampler& offline(bool on) {
+        waits.store(on, std::memory_order_relaxed);
+        return *this;
+      }
+      /** @brief Whether it waits for the disk, as set with ``offline``. */
+      bool offline() const {
+        return waits.load(std::memory_order_relaxed);
       }
 
       // ---- the audio side: one thread --------------------------------------
@@ -319,9 +335,11 @@ namespace YSE {
       std::shared_ptr<SYNTH::samplerInstrument> playing; // what the last pool plays
       std::string playingFile;
       std::string lastPath; // the last file load() read
+      std::size_t lastBudget = DEFAULT_SAMPLE_BUDGET; // and with how much
       std::atomic<UInt> voiceCount{DEFAULT_VOICES};
       std::atomic<UInt> regionCount{0};
       std::atomic<std::uint64_t> changes{0};
+      std::atomic<bool> waits{false}; // for the disk
 
       std::atomic<pool*> incoming{nullptr};
       std::atomic<pool*> retired{nullptr};

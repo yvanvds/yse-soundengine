@@ -116,6 +116,27 @@ namespace {
                                                         : nullptr;
   }
 
+  // The .sfz file `path` with a budget in bytes, for the function `where`.
+  YseSfzInstrument* loadSfz(const char* where, const char* path, size_t budget) {
+    if (!path) {
+      yse_c::set_last_error(std::string(where) + ": null path");
+      return nullptr;
+    }
+    return yse_c::guard(where, static_cast<YseSfzInstrument*>(nullptr), [&] {
+      // Load through the tested public loader on a throwaway prototype, then keep
+      // its shared instrument (region table + samples). Setup-thread work.
+      YSE::SYNTH::samplerVoice v;
+      if (!v.loadSFZ(path, budget)) {
+        yse_c::set_last_error(std::string(where) + ": no playable instrument in: " + path);
+        return static_cast<YseSfzInstrument*>(nullptr);
+      }
+      auto impl = std::make_unique<SfzInstrumentImpl>();
+      impl->inst = v.instrument();
+      registerSfz(impl.get());
+      return reinterpret_cast<YseSfzInstrument*>(impl.release());
+    });
+  }
+
   // Controller `index` of a live handle, else nullptr.
   const YSE::DSP::sfzController* controllerAt(YseSfzInstrument* h, int index) {
     if (!isLiveSfz(h) || index < 0 || !toSfz(h)->inst) return nullptr;
@@ -155,29 +176,11 @@ extern "C" {
 // ─── SFZ sampler instrument ──────────────────────────────────────────────
 
 YSE_C_API YseSfzInstrument* yse_sfz_load(const char* path) {
-  if (!path) {
-    yse_c::set_last_error("yse_sfz_load: null path");
-    return nullptr;
-  }
-  try {
-    // Load through the tested public loader on a throwaway prototype, then keep
-    // its shared instrument (region table + resident PCM). Setup-thread work.
-    YSE::SYNTH::samplerVoice v;
-    if (!v.loadSFZ(path)) {
-      yse_c::set_last_error(std::string("yse_sfz_load: no playable instrument in: ") + path);
-      return nullptr;
-    }
-    auto* impl = new SfzInstrumentImpl();
-    impl->inst = v.instrument();
-    registerSfz(impl);
-    return reinterpret_cast<YseSfzInstrument*>(impl);
-  } catch (const std::exception& e) {
-    yse_c::set_last_error(e.what());
-    return nullptr;
-  } catch (...) {
-    yse_c::set_last_error("yse_sfz_load: unknown C++ exception");
-    return nullptr;
-  }
+  return loadSfz("yse_sfz_load", path, YSE::DEFAULT_SAMPLE_BUDGET);
+}
+
+YSE_C_API YseSfzInstrument* yse_sfz_load_budget(const char* path, size_t budget) {
+  return loadSfz("yse_sfz_load_budget", path, budget);
 }
 
 YSE_C_API YseSfzInstrument* yse_sfz_load_config(const YseSamplerConfig* cfg) {
@@ -215,6 +218,18 @@ YSE_C_API int yse_sfz_is_valid(YseSfzInstrument* h) {
   if (!isLiveSfz(h)) return 0;
   auto& inst = toSfz(h)->inst;
   return (inst && inst->valid()) ? 1 : 0;
+}
+
+YSE_C_API size_t yse_sfz_get_memory(YseSfzInstrument* h) {
+  if (!isLiveSfz(h)) return 0;
+  auto& inst = toSfz(h)->inst;
+  return inst ? inst->memory() : 0;
+}
+
+YSE_C_API size_t yse_sfz_get_size(YseSfzInstrument* h) {
+  if (!isLiveSfz(h)) return 0;
+  auto& inst = toSfz(h)->inst;
+  return inst ? inst->size() : 0;
 }
 
 YSE_C_API int yse_sfz_get_key_switch_count(YseSfzInstrument* h) {

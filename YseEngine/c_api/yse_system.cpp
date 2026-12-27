@@ -151,6 +151,11 @@ YSE_C_API int yse_system_missed_callbacks(YseSystem* sys) {
   return to_cpp(sys)->missedCallbacks();
 }
 
+YSE_C_API unsigned int yse_system_sample_dropouts(YseSystem* sys) {
+  if (!sys) return 0;
+  return to_cpp(sys)->sampleDropouts();
+}
+
 YSE_C_API float yse_system_cpu_load(YseSystem* sys) {
   if (!sys) return 0.0f;
   return to_cpp(sys)->cpuLoad();

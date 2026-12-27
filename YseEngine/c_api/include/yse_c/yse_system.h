@@ -74,6 +74,17 @@ YSE_C_API void yse_system_resume(YseSystem* sys);
    device. yse_system_auto_reconnect() does not act on this counter; it
    distinguishes start-up from a stall itself (issue #681). */
 YSE_C_API int yse_system_missed_callbacks(YseSystem* sys);
+
+/** How often a sampled note fell silent since init, because its sound was not
+   there in time. An instrument that is larger than its memory budget
+   (yse_sfz_load_budget) is read from the disk while it plays. Each time a layer
+   of a note fades out because the disk is too slow, the count goes up by one,
+   over all instruments; the layer comes back when there is data. It also goes up
+   when more than 512 layers play from the disk at once, or a file cannot be read
+   any more: that layer stays silent. The log names the file, at most once per
+   second. Rendering offline waits for the disk. Any thread. 0 for a NULL
+   handle. */
+YSE_C_API unsigned int yse_system_sample_dropouts(YseSystem* sys);
 YSE_C_API float yse_system_cpu_load(YseSystem* sys);
 
 /** Request the audio sample rate for the next engine session (issue #646).

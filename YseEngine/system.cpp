@@ -14,6 +14,7 @@ Author:  yvan
 #include "dsp/sampling/sampleBuffer.hpp"
 #include "dsp/routing/signalBus.hpp"
 #include "device/portaudioDeviceManager.h"
+#include "synth/sampleStream.h"
 
 #include <chrono>
 
@@ -106,6 +107,7 @@ Bool YSE::system::initShared(bool openDevice) {
   // global objects should always be loaded before anything else!
   INTERNAL::Global().init();
   currentlyMissedCallbacks = 0;
+  SYNTH::sampleStreamer::resetDropouts();
   doAutoReconnect = false;
   reconnectDelay = 0;
   reconnectFallback = false;
@@ -395,6 +397,10 @@ void YSE::system::resume() {
 
 int YSE::system::missedCallbacks() {
   return currentlyMissedCallbacks;
+}
+
+unsigned int YSE::system::sampleDropouts() {
+  return SYNTH::sampleStreamer::dropouts();
 }
 
 YSE::system& YSE::system::requestSampleRate(unsigned int rate) {

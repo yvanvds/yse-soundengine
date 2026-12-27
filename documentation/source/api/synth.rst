@@ -69,8 +69,8 @@ Plays a :cpp:class:`YSE::patcher`, one copy per voice. See
 SFZ sampler voice
 -----------------
 
-Loads an SFZ instrument (region map + resident PCM) and plays it as a
-multi-layer sampler voice. See :doc:`/tutorials/08_instruments`.
+Loads an SFZ instrument (a region map and its samples, in memory or partly on
+the disk) and plays it as a multi-layer sampler voice. See :doc:`/tutorials/08_instruments`.
 
 .. doxygenfile:: synth/samplerVoice.hpp
    :project: libYSE

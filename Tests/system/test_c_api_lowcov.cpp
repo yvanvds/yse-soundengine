@@ -201,6 +201,7 @@ TEST_SUITE("capilowcov") {
     yse_system_set_occlusion_callback(nullptr, nullptr, nullptr);
 
     CHECK(yse_system_missed_callbacks(nullptr) == 0);
+    CHECK(yse_system_sample_dropouts(nullptr) == 0u);
     CHECK(yse_system_cpu_load(nullptr) == doctest::Approx(0.0f));
     CHECK(yse_system_get_sample_rate(nullptr) == doctest::Approx(0.0));
     CHECK(yse_system_get_active_sample_rate(nullptr) == doctest::Approx(0.0));
@@ -313,6 +314,7 @@ TEST_SUITE("capilowcov") {
     CHECK(yse_system_get_active_output_latency(sys) >= 0);
     CHECK(yse_system_cpu_load(sys) >= 0.0f);
     CHECK(yse_system_missed_callbacks(sys) >= 0);
+    CHECK(yse_system_sample_dropouts(sys) == 0u); // no sampler plays
     CHECK(yse_system_get_global_reverb(sys) != nullptr);
 
     // maxSounds round-trips through the virtual-sound finder.

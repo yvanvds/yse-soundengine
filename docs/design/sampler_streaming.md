@@ -1,17 +1,21 @@
 # Sampler disk streaming
 
-Status: **design gate, settled**. Tracking issue:
+Status: **built**. Designed in
 [#1476](https://github.com/yvanvds/yse-soundengine/issues/1476), epic
-[#1460](https://github.com/yvanvds/yse-soundengine/issues/1460). Built in
+[#1460](https://github.com/yvanvds/yse-soundengine/issues/1460), and built in
 [#1570](https://github.com/yvanvds/yse-soundengine/issues/1570) (the file format in RAM and one way to
 read) and [#1477](https://github.com/yvanvds/yse-soundengine/issues/1477) (streaming).
 
-The sampler loads every sample completely ([sfz_opcode_subset.md](sfz_opcode_subset.md#preload-policy)).
-The VCSL Steinway B takes 1.8 GB that way. Here the start of each sample stays in RAM and the rest is
-read from the disk while a note plays.
+The sampler loaded every sample completely, which took 1.8 GB for the VCSL Steinway B. Now the start of each
+sample of such an instrument stays in RAM, and the rest is read from the disk while a note plays.
 
-Numbers marked *measured* come from a prototype outside the repository; see
-[Measurements](#measurements). The rest is arithmetic or a choice.
+Numbers marked *measured* come from a prototype outside the repository, made before any of this was built;
+"now" in the text is the sampler of that moment. See [Measurements](#measurements). The rest is arithmetic
+or a choice.
+
+The code is in `YseEngine/synth/`: `samplePlan` (what stays in RAM, and loading it), `residentSample` (what
+is there), `sampleStream` (the streams, the pool and its threads), `sampleFile` (what opens and decodes a
+file for both) and the streaming part of `samplerVoice`.
 
 ## Decisions
 
@@ -53,7 +57,8 @@ the same for all samples: the longest that fits. For the Steinway:
 | 1340 MB | everything |
 
 One number thus covers all cases. If everything fits, everything is in RAM, as now. If it does not, more
-memory means fewer reads, since a note shorter than the head never touches the disk. A budget below the
+memory means fewer reads, since a note that ends well within its head never touches the disk
+(see [The order](#the-order)). A budget below the
 minimum gives heads of 0.5 s and a line in the log with what they take. The budget does not make the
 heads shorter than that: such an instrument would only seem to work.
 
@@ -69,8 +74,9 @@ release the voice leaves the loop, and nobody knows when. Heads that overlap are
 loop needs none, because the loader sees it coming. Nothing is kept past the last frame that a region
 plays.
 
-A sample that would leave less than 16384 frames on the disk is kept whole. Many release samples are
-short enough for that, and need no rule of their own: they start from their head like any other region.
+A sample that would leave less than 16384 frames on the disk is kept whole, as far as its regions play it.
+Many release samples are short enough for that, and need no rule of their own: they start from their head like
+any other region.
 
 ### The budget
 
@@ -140,7 +146,7 @@ window the first time a stream is used, so the memory follows the most streams t
 a disk that is busy with something else.
 
 **One file open per stream, not per sample.** The Steinway has 351 files, and an open one is a handle and,
-for FLAC, a decoder. The loader opens the file when a note starts (0.2 to 0.3 ms, *measured*) and closes it
+for FLAC, a decoder. The loader opens the file for the first read (0.2 to 0.3 ms, *measured*) and closes it
 when the stream comes back. A file with another length, rate or number of channels than at loading counts
 as unreadable.
 
@@ -159,11 +165,13 @@ does. The audio thread never wakes them, so it does not lock or make a system ca
 
 ### The order
 
-Each voice writes in its stream how far it is and how fast it reads. A loader takes, of all streams with
-room for 16384 frames, the one with the least playing time left. It reads that much, and looks again. A
-new note has its head left and a high note runs through its window faster, so both go in the right place
-without a rule of their own. Eight layers at 48 times their speed, whose windows last some 30 ms, still had
-their data in time (*measured*).
+Each voice writes in its stream how far it is and how fast it reads. A loader takes, of all streams with room
+for 16384 frames, the one with the least playing time left. It reads that much, and looks again. A new note
+has its head left and a high note runs through its window faster, so both go in the right place without a rule
+of their own. The first read for a note is not before it has less than 1 s of its head left, or less than
+16384 frames. So a note that ends before that never touches the disk. With heads of the minimum of
+0.5 s the first read is due at once. Eight layers at 48 times their speed, whose windows last some 30 ms,
+still had their data in time (*measured*).
 
 16384 frames is 96 KB for a 24-bit stereo sample. Half of that takes almost as long to read (0.65 against
 0.69 ms, *measured*), and twice that keeps the next stream waiting longer.
@@ -175,7 +183,12 @@ case for the voice.
 
 A voice asks for "from this frame on, looping or not" when a note starts and when it leaves a
 `loop_sustain` loop. It numbers these requests, and a loader puts the number with what it read, so data
-for an old request is never played. `abstractSoundFile` does the same after a seek.
+for an old request is never played. `abstractSoundFile` does the same after a seek. What was read of the
+loop up to its end stays valid when the voice leaves it. After that the loader goes on behind the head that
+follows the loop.
+
+A place in the ring counts the turns of the loop: it is the number of the frame plus the length of the loop
+for every turn before. A loop that fits in the window is read once; the next turns are copies.
 
 **A slur** (`synth::legato`) skips up to 10 s of the recording. If that ends inside the head, there is only
 less head left: 0.4 s of 0.5 with the default of 0.1. If it ends past the head, the note is late in the
@@ -194,9 +207,9 @@ streamed instrument plays something else than one in RAM, also offline.
   works on one of its streams.
 - The pool does not belong to a session. An instrument survives `System::close()`, and so do its streams.
 
-A voice that the synth cuts off is not told now, so it would keep its streams until its next note.
-[patcher_voice.md](patcher_voice.md#a-voice-that-is-cut-off) adds a function to `dspVoice` for exactly
-that (#1479). The sampler uses it to give them back. Whichever of #1477 and #1479 comes first adds it.
+A voice that the synth cuts off is told so with `dspVoice::takenAway()`
+([patcher_voice.md](patcher_voice.md#a-voice-that-is-cut-off), #1479), and gives its streams back there.
+`DSP::sfzSampler` calls it too, for `allSoundOff()` and for the voices of an instrument it replaces.
 
 ## When the disk is too slow
 
@@ -212,7 +225,8 @@ string or organ note would be gone for good after one slow read. Waiting with th
 `sound` does, would put the note out of time.
 
 The same happens when all 512 streams are in use, and when a file cannot be read any more. Then the layer
-stays silent to its end, and the voice ends as it would have.
+stays silent to its end, and the voice ends as it would have. While its head lasts, a layer without a stream
+asks for one before each block.
 
 **How the host finds out.** `system::sampleDropouts()` (`yse_system_sample_dropouts`) is the number of fades
 since `init()`, over all instruments. A host shows a warning when it rises, as it does for
@@ -273,7 +287,8 @@ itself, not in real time, sets it on the sampler (`offline(true)`). The default 
 | First data, nothing in the page cache | about 1.5 ms for one layer, 82 to 117 ms for the last of 128 |
 | Loading, cold | 0.4 s, now 1.8 s |
 
-It ran without a late block, also with a new sample for each layer every second on average (70 MB/s, since
+`BM_SamplerVoice_32Voices4Layers` in `Bench/` renders it, from RAM and from the disk. The prototype ran
+without a late block, also with a new sample for each layer every second on average (70 MB/s, since
 a stream fills its window for a note that ends early), and beside a write of 3 GB. 512 streams at once
 worked as well, at 144 MB/s.
 
@@ -304,7 +319,7 @@ A hard disk is thus enough for a piano line, not for an orchestra. Larger heads 
 
 | Issue | Part |
 | --- | --- |
-| #1570 | Samples in their file format, the block reader. Goes first |
+| #1570 | Samples in their file format, the block reader. Went first |
 | #1477 | Heads and the budget, streams, loader threads, late data, the counter, offline, the C API, the benchmark |
 
 **Not in this epic:** streaming through custom IO, a budget for the process, and Vorbis, Opus or MP3 from

@@ -109,14 +109,15 @@ bool sfzSampler::Publish(std::shared_ptr<samplerInstrument> playable, const std:
   return true;
 }
 
-bool sfzSampler::load(const std::string& path) {
+bool sfzSampler::load(const std::string& path, std::size_t budget) {
   // The file and its samples are read outside the lock: a slow disk keeps
   // no other control call waiting.
   auto playable = std::make_shared<samplerInstrument>();
   playable->model = loadSFZ(path);
-  if (!playable->load()) return false;
+  if (!playable->load(budget)) return false;
   const std::lock_guard<std::mutex> lock(edit);
   lastPath = path;
+  lastBudget = budget;
   return Publish(std::move(playable), path, voiceCount.load(std::memory_order_acquire));
 }
 
@@ -128,12 +129,14 @@ bool sfzSampler::instrument(std::shared_ptr<samplerInstrument> playable, const s
 
 bool sfzSampler::reload() {
   std::string path;
+  std::size_t budget = 0;
   {
     const std::lock_guard<std::mutex> lock(edit);
     path = lastPath;
+    budget = lastBudget;
   }
   if (path.empty()) return false;
-  return load(path);
+  return load(path, budget);
 }
 
 bool sfzSampler::voices(UInt count) {
@@ -173,6 +176,10 @@ void sfzSampler::Take() {
     next->keyboard.startControllers(controllers.data());
     controllers[64] = pedal ? 1.f : 0.f;
   }
+  // What the old voices read from the disk is for others now, not only when the
+  // control side frees them.
+  for (std::size_t i = 0; current != nullptr && i < current->slots.size(); ++i)
+    if (current->slots[i].intent != SS_STOPPED) current->voices[i]->takenAway();
   retired.store(current, std::memory_order_release);
   current = next;
   sounding = 0;
@@ -318,7 +325,9 @@ void sfzSampler::allSoundOff() {
   if (current == nullptr) return;
   current->keyboard.allNotesOff();
   current->held.reset();
-  for (slot& s : current->slots) {
+  for (std::size_t i = 0; i < current->slots.size(); ++i) {
+    slot& s = current->slots[i];
+    if (s.intent != SS_STOPPED) current->voices[i]->takenAway();
     s.intent = SS_STOPPED;
     s.held = false;
     s.pedalHeld = false;
@@ -518,6 +527,7 @@ YSE::DSP::buffer& sfzSampler::operator()(UInt length) {
   Flt* l = outLeft.getPtr();
   Flt* r = outRight.getPtr();
   if (current != nullptr) {
+    const bool wait = offline();
     const std::size_t count = current->slots.size();
     for (std::size_t i = 0; i < count; ++i) {
       slot& s = current->slots[i];
@@ -525,6 +535,7 @@ YSE::DSP::buffer& sfzSampler::operator()(UInt length) {
       samplerVoice& v = *current->voices[i];
       v.samples[0].resize(length);
       v.samples[1].resize(length);
+      v.offline(wait);
       v.process(s.intent);
       if (s.fresh) {
         s.fresh = false;

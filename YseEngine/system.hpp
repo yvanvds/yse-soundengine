@@ -92,7 +92,9 @@ namespace YSE {
      *  Runs the same callback body the audio thread executes in
      *  production — manager update, channel-tree DSP, channel mixing,
      *  reverb — for ``blocks`` × ``STANDARD_BUFFERSIZE`` samples worth of
-     *  output, which is discarded. Use only after ``initOffline()``;
+     *  output, which is discarded. Samples that a synth streams from the disk
+     *  are waited for, so the sound does not depend on how fast that is. Use
+     *  only after ``initOffline()``;
      *  driving this concurrently with a live audio thread would race the
      *  manager-update path.
      *
@@ -184,6 +186,23 @@ namespace YSE {
      *  on this counter.
      */
     int missedCallbacks();
+
+    /** @brief How often a sampled note fell silent since ``init()``, because its
+     *         sound was not there in time.
+     *
+     *  A sampler reads the samples of an instrument that is larger than its
+     *  memory budget from the disk while they play. When the disk is too slow a
+     *  layer of a note fades out, and comes back when there is data; the count
+     *  goes up by one for each fade, over all instruments. It also does when more
+     *  than 512 layers play from the disk at once, or a file cannot be read any
+     *  more: such a layer stays silent to its end. The log names the file, at
+     *  most once per second. A host can warn when the count rises. A larger
+     *  budget helps (``SYNTH::samplerInstrument::load``).
+     *
+     *  Nothing drops out during ``renderOffline()``, unless a file cannot be read.
+     *  Any thread.
+     */
+    unsigned int sampleDropouts();
 
     /** @brief Access the global reverb.
      *

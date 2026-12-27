@@ -7,6 +7,9 @@
 //     filter (issue #1521), and
 //   - the stereo sample as a 16-bit and a 24-bit file is kept (issue #1570), and
 //     each format two octaves up, where a block needs four times the frames,
+//   - 32 voices with 4 stereo layers of 24 bits, from memory and from the disk
+//     (issue #1477, the case of docs/design/sampler_streaming.md), at the pace of
+//     a device: the disk has as long as it has there,
 // each next to the reference sineVoice so the sampler's per-voice cost is
 // tracked relative to the cheapest voice (acceptance: "sampler voice vs sine
 // voice cost"). A regression in the cubic read / loop / envelope inner loop is
@@ -15,14 +18,24 @@
 #include "dsp/buffer.hpp"
 #include "headers/constants.hpp"
 #include "headers/enums.hpp"
+#include "synth/sampleStream.h"
 #include "synth/samplerVoice.hpp"
 #include "synth/sineVoice.hpp"
 
 #include <benchmark/benchmark.h>
+#include <sndfile.hh>
 
+#include <chrono>
 #include <cmath>
+#include <cstddef>
 #include <cstdint>
+#include <filesystem>
+#include <fstream>
 #include <memory>
+#include <string>
+#include <system_error>
+#include <thread>
+#include <vector>
 
 namespace {
 
@@ -203,6 +216,97 @@ namespace {
     runInstrument(s, makePackedInst(YSE::SYNTH::SAMPLE_INT24), 2, 84.0f);
   }
   BENCHMARK(BM_SamplerVoice_Stereo24BitHigh);
+
+  // An .sfz file with 4 layers of 20 seconds, in a folder of its own.
+  class LayeredFiles {
+  public:
+    LayeredFiles() : folder(std::filesystem::temp_directory_path() / "yse_bench_sampler") {
+      std::filesystem::create_directories(folder);
+      std::ofstream text(sfz());
+      constexpr int RATE = 44100, FRAMES = 20 * RATE;
+      std::vector<float> sound(std::size_t{2} * FRAMES);
+      for (int layer = 0; layer < 4; ++layer) {
+        for (std::size_t i = 0; i < sound.size(); ++i)
+          sound[i] = 0.2f * std::sin(0.01f * static_cast<float>((layer + 1) * (i % 60000)));
+        const std::string name = "layer" + std::to_string(layer) + ".wav";
+        SndfileHandle file((folder / name).string(), SFM_WRITE, SF_FORMAT_WAV | SF_FORMAT_PCM_24, 2,
+                           RATE);
+        written = written && file.writef(sound.data(), FRAMES) == FRAMES;
+        text << "<region> loop_mode=loop_continuous sample=" << name << "\n";
+      }
+      written = written && text.good();
+    }
+    ~LayeredFiles() {
+      std::error_code ec;
+      std::filesystem::remove_all(folder, ec); // best effort
+    }
+    LayeredFiles(const LayeredFiles&) = delete;
+    LayeredFiles& operator=(const LayeredFiles&) = delete;
+
+    std::string sfz() const {
+      return (folder / "layers.sfz").string();
+    }
+    bool written = true;
+
+  private:
+    std::filesystem::path folder;
+  };
+
+  // The time is what the audio thread spends on a block, of 2.9 ms at 44.1 kHz.
+  // `drop_outs` is to be 0.
+  void BM_SamplerVoice_32Voices4Layers(benchmark::State& state) {
+    const LayeredFiles files;
+    YSE::SYNTH::samplerVoice prototype(2);
+    const std::size_t budget = state.range(0) != 0 ? 0 : SIZE_MAX;
+    if (!files.written || !prototype.loadSFZ(files.sfz(), budget)) {
+      state.SkipWithError("no samples to play");
+      return;
+    }
+    constexpr int VOICES = 32;
+    std::vector<std::unique_ptr<YSE::SYNTH::dspVoice>> voices;
+    std::vector<YSE::SOUND_STATUS> intents(VOICES, YSE::SS_WANTSTOPLAY);
+    for (int i = 0; i < VOICES; ++i) {
+      voices.emplace_back(prototype.clone());
+      voices.back()->frequency(static_cast<float>(48 + i % 24));
+      voices.back()->velocity(0.9f);
+    }
+
+    using clock = std::chrono::steady_clock;
+    const auto period = std::chrono::duration_cast<clock::duration>(std::chrono::duration<double>(
+        static_cast<double>(YSE::STANDARD_BUFFERSIZE) / static_cast<double>(YSE::SAMPLERATE)));
+    clock::time_point next = clock::now();
+    const auto block = [&] {
+      std::this_thread::sleep_until(next);
+      next += period;
+      const clock::time_point began = clock::now();
+      for (std::size_t i = 0; i < voices.size(); ++i) {
+        voices[i]->process(intents[i]);
+        benchmark::DoNotOptimize(voices[i]->samples[0].getPtr());
+      }
+      return std::chrono::duration<double>(clock::now() - began).count();
+    };
+
+    const unsigned int before = YSE::SYNTH::sampleStreamer::dropouts();
+    for (int i = 0; i < 400; ++i) // past the starts that are in memory
+      block();
+    for (auto _ : state)
+      state.SetIterationTime(block());
+    state.counters["drop_outs"] =
+        static_cast<double>(YSE::SYNTH::sampleStreamer::dropouts() - before);
+    state.counters["samples_MB"] =
+        static_cast<double>(prototype.instrument()->memory()) / (1024.0 * 1024.0);
+    state.counters["windows_MB"] =
+        static_cast<double>(YSE::SYNTH::sampleStreamer::get().windowBytes()) / (1024.0 * 1024.0);
+  }
+  BENCHMARK(BM_SamplerVoice_32Voices4Layers)
+      ->ArgName("streamed")
+      ->Arg(0)
+      ->Arg(1)
+      // The time does not count the wait for the next block, so a minimum time
+      // would run for minutes: a fixed count, 3 seconds, instead.
+      ->Iterations(1000)
+      ->UseManualTime()
+      ->Unit(benchmark::kMicrosecond);
 
   // Reference baseline: the cheapest voice, same block, same warm-up.
   void BM_SineVoice_Reference(benchmark::State& state) {

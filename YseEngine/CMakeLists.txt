@@ -624,6 +624,9 @@ set(YSE_SRCS
   synth/sineVoice.cpp
   synth/vaVoice.cpp
   synth/residentSample.cpp
+  synth/sampleFile.cpp
+  synth/samplePlan.cpp
+  synth/sampleStream.cpp
   synth/samplerVoice.cpp
   synth/patcherVoice.cpp
   synth/positionHandlers.cpp

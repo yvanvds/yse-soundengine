@@ -36,7 +36,7 @@ cmake --build --preset bench
 | Tier | Files | What it measures |
 |---|---|---|
 | **1 — DSP micros** | `dsp/bench_buffer.cpp`, `bench_filters.cpp`, `bench_oscillators.cpp`, `bench_delay.cpp`, `bench_math.cpp` | Per-sample loops in isolation — buffer operators, filters (one-pole and biquad), oscillators, math kernels. Regressions here scale linearly with every sound. |
-| | `dsp/bench_va_voice.cpp`, `bench_fm_voice.cpp`, `bench_sampler_voice.cpp` | One synth voice per block: the ladder filter and the VA voice (`BM_LadderFilter`, `BM_VaVoice_*`), the DX7-class FM voice (`BM_FmVoice_*`), the SFZ sampler voice (`BM_SamplerVoice_*`), each next to a `sineVoice` reference (`BM_SineVoice_*`) so the per-voice cost reads relative to the cheapest voice. |
+| | `dsp/bench_va_voice.cpp`, `bench_fm_voice.cpp`, `bench_sampler_voice.cpp` | One synth voice per block: the ladder filter and the VA voice (`BM_LadderFilter`, `BM_VaVoice_*`), the DX7-class FM voice (`BM_FmVoice_*`), the SFZ sampler voice (`BM_SamplerVoice_*`; `BM_SamplerVoice_32Voices4Layers/streamed:1` plays from the disk at the pace of a device, and its `drop_outs` counter is to be 0), each next to a `sineVoice` reference (`BM_SineVoice_*`) so the per-voice cost reads relative to the cheapest voice. |
 | | `dsp/bench_plate_reverb.cpp` | The Dattorro plate reverb's `process()`, stereo and mono (`BM_PlateReverb_*`). |
 | | `internal/bench_mpmcqueue.cpp` | `YSE::mpmcQueue` under 1/4/8 producer-consumer contention (`BM_MpmcQueue_*`) — the cell false-sharing workload of #288. |
 | **2 — Engine config** | `dsp/bench_reverb.cpp`, `patcher/bench_patcher.cpp` | Control-plane primitives — reverb parameter changes, patcher graph construction, JSON round-trip, message dispatch. |

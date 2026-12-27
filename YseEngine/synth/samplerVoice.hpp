@@ -19,9 +19,12 @@
 
     Real-time discipline: every per-voice buffer and every per-layer state field
     is sized in the constructor / clone() on the setup pool. process() and the
-    render loop allocate nothing, take no lock, and never touch the disk — the
-    whole PCM set is resident (spec §9), loaded off the audio thread before the
-    prototype is handed to addVoices().
+    render loop allocate nothing, take no lock, and never touch the disk. The
+    samples of an instrument that fits its budget are in memory, loaded before the
+    prototype is handed to addVoices(). Of a larger one the starts are, and threads
+    of their own read the rest while it plays (issue #1477,
+    docs/design/sampler_streaming.md). A layer whose data is late is silent until
+    it is there; only a voice that renders offline waits for it.
 
   ==============================================================================
 */
@@ -30,6 +33,7 @@
 #define YSE_SYNTH_SAMPLERVOICE_HPP
 
 #include <array>
+#include <cstddef>
 #include <cstdint>
 #include <memory>
 #include <string>
@@ -40,28 +44,54 @@
 #include "../dsp/buffer.hpp"
 #include "../dsp/filters.hpp"
 #include "../dsp/sfzModel.hpp"
+#include "../headers/constants.hpp"
 #include "../headers/types.hpp"
 
 namespace YSE {
   namespace SYNTH {
 
+    class sampleStream;
+    struct playOrder;
+
     /**
-     *  @brief The shared, playable SFZ instrument: region table + resident PCM.
+     *  @brief The shared, playable SFZ instrument: region table + samples.
      *
      *  All voices cloned from one prototype share **one** ``samplerInstrument``
      *  (like ``vaParams`` for ``vaVoice``). Playing only reads it, so several
      *  players, on several threads, can share one too. What the notes leave for
      *  later notes is with the player: ``samplerKeyboard``.
+     *
+     *  **Memory.** ``load`` takes a budget in bytes. An instrument that fits is
+     *  loaded whole. Of a larger one the budget holds the start of every sample,
+     *  equally long in playing time and at least half a second, and voices read
+     *  the rest from the disk while they play. WAV, AIFF and FLAC files are
+     *  streamed; Ogg Vorbis, Opus and MP3 ones are always loaded whole, and so is
+     *  everything that is read through ``YSE::IO()``. The files have to stay where
+     *  they are for as long as the instrument exists. While it plays, each layer
+     *  that is past the start of its sample takes up to 0.5 MB more, shared by all
+     *  instruments.
      */
     class API samplerInstrument {
     public:
       DSP::sfzInstrument model; ///< Flattened region table (immutable after load).
-      std::vector<residentSample> samples; ///< Resident PCM, parallel to model.samples.
+      std::vector<residentSample> samples; ///< The samples, parallel to model.samples.
 
-      /** @brief Decode every unique sample into RAM. Setup / slow-pool thread
-       *  only — never the audio thread. Returns true if the instrument is
-       *  playable (valid region table + at least one loaded sample). */
-      bool load();
+      /** @brief Read the samples: all of them if they fit @p budget bytes, else
+       *         their starts. 0 streams all it can, ``SIZE_MAX`` loads everything.
+       *         The starts do not get shorter than half a second, also when they
+       *         take more than the budget; the log says so then. Setup / slow-pool
+       *         thread only — never the audio thread. Returns true if the
+       *         instrument is playable (valid region table + at least one sample). */
+      bool load(std::size_t budget = DEFAULT_SAMPLE_BUDGET);
+
+      /** @brief The memory that its samples take, in bytes, without what is read
+       *         while it plays. */
+      std::size_t memory() const;
+
+      /** @brief The memory that its samples would take with all of them loaded
+       *         whole, in bytes. The same as ``memory()`` when nothing is
+       *         streamed. */
+      std::size_t size() const;
 
       /** @brief Whether this instrument is playable (valid region table + at
        *  least one resident sample). Computed, so a caller may also build the
@@ -335,8 +365,15 @@ namespace YSE {
      *
      *  Load an instrument (``loadSFZ`` / ``configure``) into the prototype, then
      *  hand it to ``synth::addVoices``; every clone shares the same immutable
-     *  region table and resident PCM (``instrument()``) while keeping its own
+     *  region table and samples (``instrument()``) while keeping its own
      *  independent per-layer playback state.
+     *
+     *  **Streaming.** Of an instrument that is larger than its budget, a layer
+     *  reads on from the disk past what is in memory (``samplerInstrument``). It
+     *  sounds the same as from memory. When the disk is too slow the layer fades
+     *  out in 5 ms, keeps its place, and fades in again when there is data;
+     *  ``system::sampleDropouts`` counts that. During ``System().renderOffline()``
+     *  the voice waits for the disk instead, so nothing drops out.
      *
      *  **Channels.** With one output a stereo sample is summed, half of each
      *  channel, and the regions' ``pan`` is ignored. With two, its left channel
@@ -366,17 +403,20 @@ namespace YSE {
     public:
       /** @brief Construct an empty mono (or wider) sampler voice. */
       samplerVoice(int outputChannels = 1);
+      ~samplerVoice() override;
 
-      /** @brief Load and preload an ``.sfz`` file into this prototype. Setup
-       *  thread only (parses + decodes off the audio thread). Returns true when
-       *  the instrument is playable. */
-      bool loadSFZ(const std::string& path);
+      /** @brief Load an ``.sfz`` file into this prototype, with a @p budget in
+       *  bytes for its samples (``samplerInstrument::load``). Setup thread only
+       *  (parses + decodes off the audio thread). Returns true when the
+       *  instrument is playable. */
+      bool loadSFZ(const std::string& path, std::size_t budget = DEFAULT_SAMPLE_BUDGET);
 
-      /** @brief Build this prototype from a ``samplerConfig`` facade. Setup
-       *  thread only. Returns true when the instrument is playable. */
+      /** @brief Build this prototype from a ``samplerConfig`` facade, with the
+       *  default budget. Setup thread only. Returns true when the instrument is
+       *  playable. */
       bool configure(const samplerConfig& cfg);
 
-      /** @brief The shared instrument (region table + resident PCM). Retain to
+      /** @brief The shared instrument (region table + samples). Retain to
        *  keep it alive alongside the prototype and its clones. */
       std::shared_ptr<samplerInstrument> instrument() const {
         return inst;
@@ -412,6 +452,9 @@ namespace YSE {
        *         one. It starts no release regions. */
       void slurAway(Flt crossfade) override;
 
+      /** @brief The synth cut the voice off: stop reading from the disk. */
+      void takenAway() override;
+
       /** @brief Store the note frequency (Hz, base) and the raw MIDI note the
        *  region matcher needs. Called by the allocator on NOTE_ON. */
       void frequency(Flt midiNote) override;
@@ -429,6 +472,20 @@ namespace YSE {
       /** @brief The extra pitch set with ``tune``, in cents. */
       Flt tune() const {
         return tune_.load(std::memory_order_relaxed);
+      }
+
+      /** @brief Whether the voice is rendered faster or slower than real time by
+       *         a host of its own, so that it can wait for the disk; false by
+       *         default. ``System().renderOffline()`` does not need it. Call it
+       *         from the thread that renders the voice. */
+      samplerVoice& offline(bool on) {
+        offline_ = on;
+        return *this;
+      }
+
+      /** @brief Whether it waits for the disk, as set with ``offline``. */
+      bool offline() const {
+        return offline_;
       }
 
       /** @brief Current raw MIDI note number for region selection. */
@@ -489,6 +546,17 @@ namespace YSE {
         int numCh = 0; // of that, 0 = silence
         bool stereo = false; // two channels and two outputs: one to each, not summed
         long frames = 0;
+        // streaming: the place of a frame is explained in sampleStream.h
+        bool partial = false; // only parts of the sample are in memory
+        bool missing = false; // and it plays past them
+        sampleStream* stream = nullptr; // that it reads the rest from
+        long lastFrame = 0; // that is read when it plays to its end
+        std::int64_t unrolled = 0; // the frames in the turns of the loop so far
+        double streamRate = 0.0; // frames per second, as the stream knows it
+        bool waits = false; // for the disk, in this block
+        bool lost = false; // there is no more to come: silent to the end
+        bool starved = false; // a frame was not there
+        Flt fade = 1.0f, fadeStep = 0.0f; // per sample; 0 and 0 = silent
         // playback
         double pos = 0.0; // fractional read position, frames
         double baseSpeed = 1.0; // resample ratio with no bend
@@ -560,10 +628,31 @@ namespace YSE {
       // `left` when `right` is null. Silence once the sample is done.
       template <typename Speed>
       static void readLayer(Layer& L, int count, const Speed& speedAt, Flt* left, Flt* right);
-      // The frames of a sample from frame `first` on, in the order they are played:
-      // round the loop, and past an end of the sample its last frame there. The only
-      // place where a voice gets its frames.
-      static void copyFrames(const Layer& L, long first, int count, Flt* left, Flt* right);
+      // The frames of a sample from frame `first` on, which is at `place`, in the
+      // order they are played: round the loop, and past an end of the sample its
+      // last frame there. The only place where a voice gets its frames.
+      static void copyFrames(Layer& L, long first, std::int64_t place, int count, Flt* left,
+                             Flt* right);
+
+      // ---- streaming (issue #1477) ----
+      // From memory if a frame is there, else from the stream of the layer. Returns
+      // how many of the `count` frames it copied: silence for what is missing.
+      static int copyStreamed(Layer& L, std::int64_t place, int count, Flt* left, Flt* right);
+      static std::int64_t placeOf(const Layer& L); // of the first frame it still reads
+      static playOrder orderOf(const Layer& L); // from here to the end, as it plays now
+      // The first place from `place` on that is not in memory; NO_PLACE = none.
+      static std::int64_t firstMissing(const Layer& L, std::int64_t place);
+      // The first one before `want` that is not there at all, else `want` or more.
+      static std::int64_t readyUntil(const Layer& L, std::int64_t place, std::int64_t want);
+      static void awaitStream(Layer& L, std::int64_t place, std::int64_t want);
+      static void fadeStreamed(Layer& L, int count, Flt* left, Flt* right);
+      static void dropOut(Layer& L); // count it, and say why
+      static void letGo(Layer& L); // give the stream back
+      bool rendersOffline() const;
+      void openStream(Layer& L) const; // if it plays past what is in memory
+      void leaveLoop(Layer& L) const; // play on past its end
+      // Before each block: is there enough for it? Fades out or in if that changed.
+      void followStream(Layer& L, double speed, int blockLen) const;
 
       std::shared_ptr<samplerInstrument> inst;
       // One set of YSE_MAX_REGION_LAYERS per sfzTrigger, in enum order, so a
@@ -577,6 +666,7 @@ namespace YSE {
       Phase phase = IDLE;
       aInt note_{60};
       aFlt tune_{0.f};
+      bool offline_ = false;
       int lastHit_ = 0;
 
       // The note being played, kept for the release samples it may start.
