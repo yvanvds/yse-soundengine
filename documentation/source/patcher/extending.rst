@@ -1153,6 +1153,23 @@ handler. ``.loadbang``'s is one line of work:
 ``Loadbang`` only runs after a load. An object created with ``CreateObject``
 never gets one.
 
+In a synth voice
+~~~~~~~~~~~~~~~~
+
+A ``YSE::synth`` can play copies of a patch as its voices (:doc:`synth_voice`).
+A copy is a patcher like any other, so most objects need nothing for it. An
+object that reaches outside the patch asks ``InVoiceCopy()`` first. It is set
+before ``SetParams`` and ``SetParent``.
+
+- A device port, or a file that all voices would write: do nothing.
+  Override ``IdleInVoiceCopy()`` if the object as a whole does nothing, so the
+  log can name it, and call ``ReportRefusedWrite()`` for a dropped message.
+  Writes through ``FileIO()`` are refused there already.
+- Something the constructor took, such as a timer: override
+  ``EnterVoiceCopy()``, call the base, and give it back.
+- Content the patcher shares by name with its voices, as ``~buffer`` does: only
+  attach to it, and return it from ``SharedContent()``.
+
 GUI objects
 -----------
 

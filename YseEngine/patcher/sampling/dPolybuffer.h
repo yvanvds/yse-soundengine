@@ -99,6 +99,11 @@ namespace YSE {
     dPolybuffer& operator=(dPolybuffer&&) = delete;
 
     void SetParent(pObject* newParent) override;
+
+    // The copies a synth plays use these buffers (issue #1479).
+    std::shared_ptr<const void> SharedContent() const override {
+      return setName.empty() ? nullptr : set;
+    }
     void DeliverFileResult(const fileResult& result, YSE::THREAD thread) override;
     bool DumpState(nlohmann::json::value_type& json) override;
     void RestoreState(const nlohmann::json::value_type& json) override;

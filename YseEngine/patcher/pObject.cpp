@@ -45,6 +45,11 @@ YSE::DSP::nameHolder& pObject::SharedNames() const {
   return sharedNames != nullptr ? *sharedNames : DSP::nameHolder::host();
 }
 
+void pObject::ReportRefusedWrite() const {
+  if (parent == nullptr) return;
+  static_cast<const patcherImplementation*>(parent)->Voices()->ReportRefusedWrite();
+}
+
 // Default: a completion nobody asked for is dropped. Only objects that request
 // files override this (issue #683).
 void pObject::DeliverFileResult(const fileResult&, YSE::THREAD) {}

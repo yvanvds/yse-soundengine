@@ -16,6 +16,7 @@
 
 namespace YSE {
   namespace PATCHER {
+    struct voiceNote;
 
     class dPoly;
 
@@ -445,6 +446,12 @@ DSP::buffer* in = nullptr;
  *  Outlets: the voice number (from 1; 0 outside a ~poly), the mute state
  *  (when it changes through this object or the ~poly's ``mute``), the
  *  voice count (1 outside a ~poly).
+ *
+ *  In a patch that plays as a synth voice (``SYNTH::patcherVoice``, issue
+ *  #1479) and outside a ~poly there, it speaks to the synth: the voice ends in
+ *  the first block in which it is not busy after having been busy in this
+ *  note, or when it is muted. ``automute`` does nothing there, and a bang sends
+ *  the size of the voice group and the number of the voice in it.
  */
 PATCHER_CLASS(dThisPoly, YSE::OBJ::D_THISPOLY)
 _NO_MESSAGES
@@ -465,6 +472,9 @@ void DeliverVoiceEvent(const voiceEvent& event, YSE::THREAD thread) override;
 
 private:
 void SetBusyFlag(bool on, YSE::THREAD thread);
+// The note this patch plays as a synth voice, or null: elsewhere, and inside a
+// ~poly.
+voiceNote* Note() const;
 polyVoice* voice_ = nullptr;
 }
 ;

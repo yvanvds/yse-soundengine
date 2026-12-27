@@ -1,6 +1,6 @@
 # Patches as instruments: `SYNTH::patcherVoice`
 
-Status: **design gate, settled**. Tracking issue:
+Status: **the voice is built** (#1479); edits, C API and benchmarks are not. Tracking issue:
 [#1478](https://github.com/yvanvds/yse-soundengine/issues/1478), epic
 [#1461](https://github.com/yvanvds/yse-soundengine/issues/1461). Built in
 [#1479](https://github.com/yvanvds/yse-soundengine/issues/1479) (the voice),
@@ -370,6 +370,24 @@ Settled while building it (#1495):
 Label, curve and grouping are for drawing. The host keeps them in the GUI properties of the object,
 which the file saves. All voices of a source share their values; two instruments with different
 settings are two patchers.
+
+## Settled while building the voice (#1479)
+
+- **The gate also goes to 0 first when the last gate the patch got was still 1**, not only after a cut. A
+  voice that ended by `~thispoly` before the note-off never got the 0, and an envelope waits for a rise.
+- **The 5 ms fade-in** comes after every note that did not end in silence by itself: a cut, the release
+  limit, and a `~thispoly` that said too early that it was done.
+- **A patch with an attack of 0** still steps when its envelope restarts, as it does for any note.
+  The fade covers the 5 ms in which `~adsr` runs down, not what the patch does after it.
+- **`legato` does nothing for these voices.** `keyboardState::slurs()` says so, since a group with start
+  values for its controllers has a `keyboardState`.
+- **A voice learns its number in the group** through `dspVoice::place()`, after `clone()`, for a bang to
+  `~thispoly`.
+- **The log lines** for what does nothing in a copy are warnings: one per definition that names the
+  objects, and one for the first refused write.
+- **A `.param` is set before the loadbangs of a copy**, which send the values.
+- **The path resolver of the host** serves the copies too. Once the source has gone, the copies refuse file
+  names if it had one, because the host's function may have gone with it.
 
 ## Cost
 

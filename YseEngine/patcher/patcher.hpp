@@ -11,6 +11,9 @@ namespace YSE {
   namespace DSP {
     class patcherInsert;
   }
+  namespace SYNTH {
+    class patcherVoice;
+  }
   /// @endcond
 
   /**
@@ -193,7 +196,10 @@ namespace YSE {
      *
      *  The names ``.coll``, ``.dict``, ``.array`` and ``.value`` share follow
      *  the patcher's name instead: ``name("")`` frees those. The destructor
-     *  makes this call itself when a sound still holds the graph. Nothing
+     *  makes this call itself when a sound still holds the graph, or a synth
+     *  still plays it (``SYNTH::patcherVoice``). The voices of that synth hold
+     *  the names together with this patcher, so one call frees them for all.
+     *  Nothing
      *  before ``create()``. Control thread.
      */
     void ReleaseSharedNames();
@@ -488,6 +494,8 @@ namespace YSE {
     // The insert adapter reaches through to pimpl to render the graph in place
     // (issue #167).
     friend class YSE::DSP::patcherInsert;
+    // Takes what the patcher shares with the voices made from it (issue #1479).
+    friend class YSE::SYNTH::patcherVoice;
   };
 
 } // namespace YSE

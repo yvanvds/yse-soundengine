@@ -114,7 +114,9 @@ void mMidiInBase::SetParent(pObject* newParent) {
   // A standalone object (a unit-test rig, or one not yet added to a patcher)
   // deliberately holds no subscription: it would open a device nothing is going
   // to drain, since nothing calls Calculate() on it.
-  if (newParent == nullptr) return;
+  // Nor does the copy a synth voice plays: every voice would hear every key
+  // (issue #1479).
+  if (newParent == nullptr || InVoiceCopy()) return;
   subscription.store(YSE::MIDI::InHub().Subscribe(Port(), Type()), std::memory_order_release);
 }
 

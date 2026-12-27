@@ -12,8 +12,9 @@ spatial engine already does (3D panning, channels, reverb) applies to it.
 See the tutorials for worked, compilable walk-throughs:
 :doc:`/tutorials/06_first_synth`,
 :doc:`/tutorials/07_custom_dspvoice`,
-:doc:`/tutorials/08_instruments`, and
-:doc:`/tutorials/10_per_note_3d`.
+:doc:`/tutorials/08_instruments`,
+:doc:`/tutorials/10_per_note_3d`, and
+:doc:`/tutorials/16_patch_as_instrument`.
 
 .. note::
 
@@ -54,6 +55,15 @@ A multi-oscillator virtual-analog + wavetable voice with a Moog-style ladder
 filter and a live-editable shared patch.
 
 .. doxygenfile:: synth/vaVoice.hpp
+   :project: libYSE
+
+A patch as a voice
+------------------
+
+Plays a :cpp:class:`YSE::patcher`, one copy per voice. See
+:doc:`/patcher/synth_voice` and :doc:`/tutorials/16_patch_as_instrument`.
+
+.. doxygenfile:: synth/patcherVoice.hpp
    :project: libYSE
 
 SFZ sampler voice

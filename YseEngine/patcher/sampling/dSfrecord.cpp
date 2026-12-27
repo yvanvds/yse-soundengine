@@ -276,6 +276,7 @@ void dSfrecord::Apply() {
 // ─── requests ─────────────────────────────────────────────────────────────────
 
 bool dSfrecord::Submit(sfTask& task, bool resolve, const char* text, std::size_t textLength) {
+  if (InVoiceCopy()) return false;
   fileScheduler* io = FileIO();
   if (io == nullptr) {
     failed.fetch_add(1, std::memory_order_relaxed);

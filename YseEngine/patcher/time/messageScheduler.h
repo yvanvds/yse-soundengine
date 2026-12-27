@@ -212,6 +212,14 @@ namespace YSE {
                           std::size_t length);
 
       /**
+       *  @brief Arm a deferred bang for block @p dueBlock of ``Now``, but not
+       *         before the next one. Any thread; wait-free; no allocation. For
+       *         ``blockTicker`` (issue #1479), which plans its ticks itself:
+       *         delays of whole milliseconds, rounded up one by one, would drift.
+       */
+      Handle ScheduleBangAtBlock(pObject* target, int tag, std::uint64_t dueBlock);
+
+      /**
        *  @brief Arm a deferred bang @p beats beats ahead on the domain clock
        *         @p binding names (issue #688). Any thread; wait-free; no
        *         allocation.

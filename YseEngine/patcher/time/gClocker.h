@@ -3,6 +3,7 @@
 
 #include "../pObject.h"
 #include "TimerThread.h"
+#include "blockTicker.h"
 #include "clockBridge.h"
 #include "messageScheduler.h"
 #include "timerBridge.h"
@@ -240,6 +241,10 @@ namespace YSE {
     ~gClocker() override;
     void StopTimer() override;
 
+    // In the copy a synth voice plays, a run in milliseconds is on the block
+    // clock (issue #1479): the timer's place goes back.
+    void EnterVoiceCopy() override;
+
     /** @brief What the millisecond timer calls: read the clock, send the
      *         elapsed time. Public because the trampoline is, and because a
      *         test may want one report without waiting for one. */
@@ -336,6 +341,10 @@ namespace YSE {
     // clock — kept in nanoseconds so the millisecond the outlet carries is a
     // rounding of a finer reading rather than a sum of coarse ones.
     static std::int64_t NowNs();
+
+    // The clock a run is measured on: NowNs, or the block clock in the copy a
+    // synth voice plays (issue #1479).
+    std::int64_t TimeNs() const;
 
     // What the timer calls. A free function and a context rather than a
     // `std::function`, because building one of those is an allocation and the
@@ -481,6 +490,8 @@ namespace YSE {
     std::int64_t emitted = 0;
     // The wakeup this object is waiting on, or 0. One clock per object.
     messageScheduler::Handle pending = 0;
+    // The millisecond run in the copy a synth voice plays. Guarded too.
+    blockTicker ticker;
   };
 }
 }

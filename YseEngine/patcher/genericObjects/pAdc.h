@@ -45,6 +45,11 @@ namespace YSE {
       _PARM_CLEAR
       _PARM_PARSE
 
+      // A synth voice has no input (issue #1479).
+      bool IdleInVoiceCopy() const override {
+        return true;
+      }
+
       // Point one outlet at an externally-owned buffer, borrowed for the
       // duration of the next Calculate(). A null pointer means "no input for
       // this outlet this block" (the outlet sends nothing). Out-of-range

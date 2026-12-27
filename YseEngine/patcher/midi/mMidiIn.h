@@ -119,6 +119,10 @@ namespace YSE {
 
       void SetMessage(const std::string&, float) override {}
 
+      bool IdleInVoiceCopy() const override {
+        return true;
+      }
+
       /** @brief Yes — see the class comment. This is what gets `Calculate()`
        *         called at all for an object with no inlets. */
       bool WantsBlockPoll() const override {

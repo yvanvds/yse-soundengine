@@ -161,6 +161,12 @@ If you need a pulse that stays in step with the audio, or that stops when
 the engine stops, use the beat engine (below), or a ``.delay`` wired into
 itself.
 
+In a synth voice
+~~~~~~~~~~~~~~~~
+
+In a patch that is the voice of a synth, ``.metro`` in milliseconds and
+``.clocker`` run on the block clock instead: see :doc:`synth_voice`.
+
 .. _time-metro-changes:
 
 ``.metro`` in 3.0

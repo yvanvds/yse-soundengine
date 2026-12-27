@@ -144,6 +144,17 @@ CONSTRUCT() {
 
 // ─── the time base ──────────────────────────────────────────────────────────
 
+std::int64_t gClocker::TimeNs() const {
+  // In the copy a synth voice plays, time is what the voice has rendered: it
+  // stands still while the voice does (issue #1479).
+  if (!InVoiceCopy()) return NowNs();
+  const messageScheduler* scheduler = Scheduler();
+  if (scheduler == nullptr) return 0;
+  return static_cast<std::int64_t>(static_cast<double>(scheduler->Now()) *
+                                   static_cast<double>(STANDARD_BUFFERSIZE) * 1.0e9 /
+                                   static_cast<double>(SAMPLERATE));
+}
+
 std::int64_t gClocker::NowNs() {
   // steady_clock, and not by preference: it is `timerThread::Clock`, so the
   // tick that carries this reading and the reading itself are two views of one
@@ -176,7 +187,7 @@ std::int64_t gClocker::Elapsed() const {
   // Max: a stopped clocker "always resets to 0 anyway", so the baseline is not
   // even read here — it means nothing while the run is off.
   if (!running.load(std::memory_order_relaxed)) return 0;
-  const std::int64_t ns = NowNs() - baseNs.load(std::memory_order_relaxed);
+  const std::int64_t ns = TimeNs() - baseNs.load(std::memory_order_relaxed);
   // Negative cannot happen on a monotonic clock, but the baseline is written by
   // another thread and a reader that trusted the subtraction would report a
   // huge number if it ever did.
@@ -304,7 +315,18 @@ bool gClocker::OnAudioThread(YSE::THREAD thread) const {
   return static_cast<patcherImplementation*>(parent)->CallingThread(thread) == YSE::T_DSP;
 }
 
+void gClocker::EnterVoiceCopy() {
+  pObject::EnterVoiceCopy();
+  TimerBridge().Release(timerSlot);
+  timerSlot = 0;
+}
+
 void gClocker::StartMillis(YSE::THREAD thread) {
+  if (InVoiceCopy()) {
+    storeGuard guard(busy);
+    if (guard.Held()) ticker.Start(Scheduler(), this, static_cast<int>(IntervalMs()));
+    return;
+  }
   if (timerSlot == 0) return;
   // WantStart bumps the bridge's `startSeq`, so a start against a timer that is
   // already armed replaces it rather than retiming it — the re-phase Max's
@@ -316,6 +338,11 @@ void gClocker::StartMillis(YSE::THREAD thread) {
 }
 
 void gClocker::StopMillis(YSE::THREAD thread) {
+  if (InVoiceCopy()) {
+    storeGuard guard(busy);
+    if (guard.Held()) ticker.Stop(Scheduler());
+    return;
+  }
   if (timerSlot == 0) return;
   // The inline stop keeps `ClearTimer`'s handshake — once it returns, no
   // further callback for this timer can begin and, off the background pool
@@ -330,6 +357,11 @@ void gClocker::StopMillis(YSE::THREAD thread) {
 }
 
 void gClocker::ApplyInterval(YSE::THREAD thread) {
+  if (InVoiceCopy()) {
+    storeGuard guard(busy);
+    if (guard.Held()) ticker.Retime(Scheduler(), this, static_cast<int>(IntervalMs()));
+    return;
+  }
   if (timerSlot == 0) return;
   // A retime never writes `wantOn`, so it cannot resurrect a stopped clocker;
   // only the *blocking* route has to be avoided from inside the tick.
@@ -460,7 +492,7 @@ void gClocker::TakeBaselines(YSE::THREAD thread) {
   // a baseline belonging to the previous run.
   double beat = 0.0;
   baseBeat.store(ReadBeat(thread, beat) ? beat : NO_BEAT, std::memory_order_relaxed);
-  baseNs.store(NowNs(), std::memory_order_relaxed);
+  baseNs.store(TimeNs(), std::memory_order_relaxed);
 }
 
 void gClocker::StopRun(YSE::THREAD thread) {
@@ -702,7 +734,19 @@ void gClocker::Tick() {
 }
 
 void gClocker::DeliverDeferred(const deferredMessage& msg, YSE::THREAD thread) {
-  (void)msg;
+  if (msg.tag == blockTicker::TAG) {
+    int due = 0;
+    {
+      storeGuard guard(busy);
+      // As below: who holds the guard arms its own.
+      if (!guard.Held()) return;
+      due = ticker.Take(Scheduler(), this, static_cast<int>(IntervalMs()), 1);
+    }
+    // One report, however many intervals fit in the block: they would all say
+    // the same.
+    if (due > 0 && running.load(std::memory_order_relaxed)) Report(thread);
+    return;
+  }
   bool report = false;
   {
     storeGuard guard(busy);

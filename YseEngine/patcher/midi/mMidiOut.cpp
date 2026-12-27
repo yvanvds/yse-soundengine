@@ -53,6 +53,12 @@ mMidiOut::~mMidiOut() {
   MidiPortOpener().Release(open);
 }
 
+void mMidiOut::EnterVoiceCopy() {
+  pObject::EnterVoiceCopy();
+  MidiPortOpener().Release(open);
+  open = 0;
+}
+
 bool mMidiOut::OpenInFlight() const {
   return MidiPortOpener().Busy(open);
 }
@@ -106,6 +112,7 @@ void mMidiOut::UsePortForTest(RtMidiOut* device) {
 }
 
 LIST_IN(SetListValue) {
+  if (InVoiceCopy()) return;
   if (!EnsurePort()) {
     // There is no device to send to yet. Counted rather than logged: this
     // handler runs on whichever thread sent the message, and that may be the
@@ -137,6 +144,7 @@ LIST_IN(SetListValue) {
 }
 
 MESSAGES() {
+  if (InVoiceCopy()) return;
   // Through the same gate as the list handler, and not only for symmetry: these
   // reach into `out`, so the acquire load in EnsurePort is what makes the port
   // the background pool opened visible on this thread at all.

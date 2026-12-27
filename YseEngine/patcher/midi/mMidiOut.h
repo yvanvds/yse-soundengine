@@ -55,6 +55,13 @@ namespace YSE {
 
     _LIST_IN(SetListValue)
 
+    // The copy a synth voice plays opens no port and sends nothing (issue
+    // #1479).
+    void EnterVoiceCopy() override;
+    bool IdleInVoiceCopy() const override {
+      return true;
+    }
+
     /** @brief Whether the deferred open has landed and been collected — the
      *         attempt, not its success: a port index this machine does not have
      *         settles closed. Diagnostics and tests. */

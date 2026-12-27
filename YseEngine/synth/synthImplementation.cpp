@@ -203,6 +203,7 @@ namespace YSE {
         g.voices.reserve(static_cast<size_t>(req.numVoices));
         for (int k = 0; k < req.numVoices; ++k) {
           g.voices.emplace_back(req.prototype->clone());
+          g.voices.back()->place(k + 1, req.numVoices);
         }
         // Clone one position handler per voice slot (#170), parallel to voices.
         // With no handler attached the vector stays empty and every voice falls
@@ -495,6 +496,7 @@ namespace YSE {
               slot.channel = slot.pendChannel;
               slot.age = slot.pendAge;
               slot.releaseNotified = false;
+              v->takenAway();
               armVoice(*v, slot.pendChannel, slot.pendNote, slot.pendVelocity);
               v->_aftertouch.store(slot.pendAftertouch, std::memory_order_relaxed);
               v->keyDown(slot.keyDown); // it can have come up during the fade
@@ -569,7 +571,9 @@ namespace YSE {
           for (heldNotes& held : g.keyboard->held)
             held.reset();
         }
-        for (auto& slot : g.slots) {
+        for (size_t i = 0; i < g.slots.size(); ++i) {
+          voiceSlot& slot = g.slots[i];
+          if (slot.intent != SS_STOPPED || slot.stealing) g.voices[i]->takenAway();
           slot.intent = SS_STOPPED;
           slot.note = -1;
           slot.stealing = false;
@@ -789,7 +793,8 @@ namespace YSE {
             keyboard.state->noteOn(note, velocity, channelFor(channel).controller.data(), link);
         // A key that sounds nothing, such as a key switch, is no note to hold.
         if (keyboard.sounds) {
-          if (legato.on && unheardSince != UINT64_MAX) dropStarted(keyboard, channel);
+          if (legato.on && keyboard.state->slurs() && unheardSince != UINT64_MAX)
+            dropStarted(keyboard, channel);
           if (link.slurred) {
             keyboard.resumedFrom[static_cast<size_t>(channelIndex(channel))] = link.from;
             slurAway(keyboard, channel);
@@ -804,7 +809,7 @@ namespace YSE {
                                            int note) const {
       noteLink link;
       link.legato = keyboard.held[static_cast<size_t>(channelIndex(channel))].anyBut(note);
-      if (!legato.on || !link.legato) return link;
+      if (!legato.on || !link.legato || !keyboard.state->slurs()) return link;
       // From the note that came last. One whose voice has ended has nothing to
       // cover for the attack, nor has one that starts together with this one after
       // a silence.

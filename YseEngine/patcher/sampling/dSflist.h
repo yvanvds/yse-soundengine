@@ -60,6 +60,11 @@ namespace YSE {
     dSflist& operator=(dSflist&&) = delete;
 
     void SetParent(pObject* newParent) override;
+
+    // The copies a synth plays use these cues (issue #1479).
+    std::shared_ptr<const void> SharedContent() const override {
+      return tableName.empty() ? nullptr : table;
+    }
     void DeliverFileResult(const fileResult& result, YSE::THREAD thread) override;
     bool DumpState(nlohmann::json::value_type& json) override;
     void RestoreState(const nlohmann::json::value_type& json) override;

@@ -15,13 +15,12 @@ patcher::~patcher() {
     // may delete it at any moment.
     pimpl->head.store(nullptr);
     // A mounted graph lives on until the audio thread lets go of it, which
-    // without a device is never. Its names must not (issue #1459).
-    if (pimpl->IsMounted()) {
-      try {
-        pimpl->ReleaseSharedNames();
-      } catch (...) {
-        INTERNAL::EmitNoThrow(E_ERROR, "patcher: could not release the shared names");
-      }
+    // without a device is never, and the voices made from it until their synth
+    // does. Their names must not (issue #1459).
+    try {
+      if (pimpl->DetachVoices() || pimpl->IsMounted()) pimpl->ReleaseSharedNames();
+    } catch (...) {
+      INTERNAL::EmitNoThrow(E_ERROR, "patcher: could not release the shared names");
     }
     // One exchange decides who deletes the graph (issue #1359): here when no
     // sound holds it, else the sound manager when it releases the sound.

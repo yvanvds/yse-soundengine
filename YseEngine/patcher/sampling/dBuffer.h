@@ -100,6 +100,12 @@ namespace YSE {
     _PARM_PARSE
 
     void SetParent(pObject* newParent) override;
+
+    // The copies a synth plays use this buffer (issue #1479); a private one has
+    // nothing they could find.
+    std::shared_ptr<const void> SharedContent() const override {
+      return bufferName.empty() ? nullptr : buffer;
+    }
     void DeliverFileResult(const fileResult& result, YSE::THREAD thread) override;
 
     /** @brief The buffer this object names. Control thread, tests. */

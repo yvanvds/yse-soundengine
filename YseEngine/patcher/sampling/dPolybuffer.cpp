@@ -274,6 +274,14 @@ MESSAGES() {
   char* text = task.head.message.text;
 
   // The next word into the record's text: a file or a folder.
+  // The content is the source's: the copy a synth voice plays answers questions
+  // about it only (issue #1479).
+  if (InVoiceCopy() && (word("append") || word("appendempty") || word("readfolder") ||
+                        word("writetofolder") || word("clear"))) {
+    if (word("writetofolder")) ReportRefusedWrite();
+    return;
+  }
+
   auto takeName = [&]() {
     if (!NextWord(message, at, begin, length) || length >= sizeof(task.head.message.text))
       return false;
@@ -314,6 +322,13 @@ MESSAGES() {
     // The rest is a ~buffer message; its queries have no outlet here.
     if (!ParseBufferMessage(message.data() + at, message.size() - at, task.head.message) ||
         task.head.message.op == BUFFER_OP::QUERY) {
+      return;
+    }
+    if (InVoiceCopy()) {
+      if (BufferMessageOpensFile(task.head.message) &&
+          BufferMessageAccess(task.head.message) == PA_WRITE) {
+        ReportRefusedWrite();
+      }
       return;
     }
     task.head.op = POLY_OP::SEND;
@@ -358,6 +373,8 @@ bool dPolybuffer::DumpState(nlohmann::json::value_type& json) {
 // Control thread, on a fresh object the audio thread cannot see yet, after
 // SetParent.
 void dPolybuffer::RestoreState(const nlohmann::json::value_type& json) {
+  // The source of a synth voice has them loaded (issue #1479).
+  if (InVoiceCopy()) return;
   const auto stored = json.find("buffers");
   if (stored == json.end() || !stored->is_array() || stored->empty()) return;
   // Only the object that created the set fills it: one that joins a set

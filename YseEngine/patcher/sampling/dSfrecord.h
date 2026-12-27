@@ -68,6 +68,11 @@ namespace YSE {
     ~dSfrecord() override;
 
     void SetParent(pObject* newParent) override;
+
+    // Every voice of a synth would record into the same file (issue #1479).
+    bool IdleInVoiceCopy() const override {
+      return true;
+    }
     void DeliverFileResult(const fileResult& result, YSE::THREAD thread) override;
 
     /** @brief The DSP class. Its audio-thread state only while no block

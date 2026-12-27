@@ -3,8 +3,9 @@
 #include "pObject.h"
 #include "pHandle.hpp"
 #include "../dsp/buffer.hpp"
-#include "../dsp/sampling/nameHolder.hpp"
 #include "patcher.hpp"
+#include "voiceNote.h"
+#include "voiceSource.h"
 #include "graphState.h"
 #include "time/messageScheduler.h"
 #include "io/fileScheduler.h"
@@ -28,11 +29,53 @@ namespace YSE {
     class pOutput;
     class parameterCell;
     class parameterObject;
+    class voiceSource;
+    struct voiceDefinition;
+    struct voiceNote;
 
     class patcherImplementation : public pObject {
     public:
       patcherImplementation(int mainOutputs, patcher* head);
+      // A copy for a synth voice (issue #1479, docs/design/patcher_voice.md):
+      // empty until LoadDefinition. Its objects are told that they are in one
+      // (pObject::InVoiceCopy). It has the name and the bus origin of the
+      // source, but takes nothing from the named bus.
+      patcherImplementation(std::shared_ptr<voiceSource> source, const voiceDefinition& from);
       ~patcherImplementation() override;
+
+      // ---- Synth voices (issue #1479) ----
+
+      // What this patcher shares with the voices made from it; for a copy, with
+      // its source. Never null.
+      const std::shared_ptr<voiceSource>& Voices() const {
+        return voices_;
+      }
+      // For a copy: the note it plays. Null in any other patcher.
+      voiceNote* Note() const {
+        return note_.get();
+      }
+      bool IsVoiceCopy() const {
+        return note_ != nullptr;
+      }
+      // For voiceSource: this patch as text with the current parameter values,
+      // and what it shares by name. Control thread; both take mtx.
+      void TakeDefinition(voiceDefinition& to);
+      void CollectSharedContent(std::vector<std::shared_ptr<const void>>& to);
+      // Build this copy. Once, before it renders; throws what ParseJSON does.
+      void LoadDefinition(const voiceDefinition& from);
+      // Write the start value of each .voicectl that has one into 128 `values`.
+      void StartControllers(float* values);
+      // Render one block of the note into `output`. False, with nothing done,
+      // when a control thread holds the render claim. Audio thread.
+      bool RenderNote();
+      // Free a copy that nothing renders any more: here, or at the last pin of a
+      // thread that is still inside it (LeaveToLastPin).
+      static void Discard(patcherImplementation* copy);
+      // The patch is about to go: the voices made from it keep what they need.
+      // False when there are none. Control thread; again: nothing.
+      bool DetachVoices();
+      // The bus of a ~send or ~receive called `name`. A voice has its own.
+      std::string SignalAddress(const std::string& name) const;
 
       // Patcher name used as the bus prefix for inner gSend / gReceive
       // routing (issue #122). Default is an auto-generated "patcher_<N>"
@@ -81,7 +124,7 @@ namespace YSE {
       // finds a name only this patcher held free. For good, and at once: no
       // render is needed. Never the audio thread: it locks and allocates.
       void ReleaseSharedNames() {
-        sharedNames_.letGo();
+        voices_->Names().letGo();
       }
 
       // The one place a name-scoped object's address is spelled (issue #893).
@@ -351,7 +394,9 @@ namespace YSE {
         return stateIdsByRank_;
       }
 
-      std::string DumpJSON();
+      // With `forVoices`, the definition a copy is built from: other objects by
+      // their own storage ID, and nothing that is only the host's.
+      std::string DumpJSON(bool forVoices = false);
       // Returns how many saved cords did not come back (issue #1410).
       unsigned int ParseJSON(const std::string& content);
 
@@ -865,7 +910,9 @@ namespace YSE {
       // lock and publish once; ParseJSON drives these directly so an entire
       // parsed graph is built under one lock and swapped in with a single
       // publish (this is why no per-op re-entrancy flag is needed — issue #228).
-      pHandle* CreateObjectUnlocked(const std::string& type, const std::string& args);
+      // `storageID` is the number to give it, or -1 for a free one.
+      pHandle* CreateObjectUnlocked(const std::string& type, const std::string& args,
+                                    int storageID = -1);
       // A new, unparented object of `type`, or null for an unknown type. The
       // audio I/O objects (~dac, ~adc, ~ezdac, ~ezadc) are built with the
       // patcher's channel count; every other type comes from the registry.
@@ -1417,16 +1464,25 @@ namespace YSE {
       // SetName("") can hand it back (issue #896); declared before patcherName,
       // which is initialised from it.
       const std::string autoName_;
-      // Who holds the process-wide names every object here uses (issue #1459).
-      // Outlives the objects and the file tasks: the destructor frees both.
-      DSP::nameHolder sharedNames_;
       // Bus-prefix for inner gSend/gReceive routing (issue #122). Defaulted
       // to autoName_ in the ctor; mutated by SetName().
       std::string patcherName;
       // See BusOrigin(). Set once in the ctor.
       const std::uint64_t busOrigin_;
+      // See Voices(). It has the holder of the process-wide names every object
+      // here uses (issue #1459), so it outlives the objects and the file tasks:
+      // the destructor frees both.
+      const std::shared_ptr<voiceSource> voices_;
+      // Only in a copy: see Note(). And a number no other copy has.
+      const std::unique_ptr<voiceNote> note_;
+      const std::uint64_t copyNumber_ = 0;
+
+      // Audio thread, at the top of a block: hand the note to every .voicectl
+      // and .voice.
+      void DeliverNote(const GraphState& g);
 
       std::string GetRecieveObjectsAsString();
+      void LogNoTarget(const std::string& to);
     };
 
   } // namespace PATCHER

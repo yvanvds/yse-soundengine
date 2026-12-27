@@ -41,7 +41,7 @@ void signalBusPort::Reset(std::string& name, const char* type) {
 std::shared_ptr<YSE::DSP::signalBus> signalBusPort::Bus(const pObject* parent) const {
   if (parent == nullptr || current.empty()) return nullptr;
   const auto* p = static_cast<const patcherImplementation*>(parent);
-  return DSP::signalBus::acquire(p->ScopedAddress(current));
+  return DSP::signalBus::acquire(p->SignalAddress(current));
 }
 
 bool signalBusPort::FirstWordIs(const std::string& message, std::string_view word) {

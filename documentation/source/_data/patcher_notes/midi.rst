@@ -734,6 +734,32 @@ The left inlet takes the coarse byte (64 at rest) and sends; the right inlet
 stores the fine byte. Both are clamped to 0-127. The channel argument and the
 output work as described under ``.noteon``.
 
+.. patcher-object:: .voice
+
+A patch with this object can be the voice of a synth: see
+:doc:`/patcher/synth_voice`. In any other patch it sends nothing.
+
+At the start of a note every outlet sends, from right to left, with the gate
+last: all other values of every ``.voice`` and ``.voicectl`` in the patch go out
+before the first gate. While the note sounds, pressure and bend are sent as they
+change. At the release only the gate is sent; pitch and velocity keep the values
+of the note. A note held by a pedal is released when the pedal comes up.
+
+The gate is 1 whatever the velocity is. Multiply the envelope by the velocity
+for a sound that follows it.
+
+If no gate outlet in the patch is connected, the synth fades the note out in
+5 ms at the release.
+
+.. patcher-object:: .voicectl
+
+A patch with this object can be the voice of a synth: see
+:doc:`/patcher/synth_voice`. In any other patch it sends nothing.
+
+The value is the controller of the note's MIDI channel, scaled to 0-1. It goes
+out at the start of every note, before the gate, and then as it changes. If two
+objects give a start value for one controller, the first in the patch counts.
+
 .. patcher-object:: .xctlin
 
 MIDI pairs controllers 0-31 with controllers 32-63 as the coarse and fine
