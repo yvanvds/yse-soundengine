@@ -167,6 +167,18 @@ namespace YSE {
         return voiceCopy;
       }
 
+      // Whether a change to the contents of @p store is not for this object to
+      // make (issue #1574): the store has a name, so the patch itself has it too,
+      // and what is being handled is a message that the patch has handled already
+      // and passed on to its copies. Only for what one message causes: a note in
+      // a voice does change the store. Every object that writes into a
+      // `storeBinding` from a message asks this first, also for a change that can
+      // be made twice, because later ones may have been made in between. Any
+      // thread.
+      template <class Binding> bool LeavesToSource(const Binding& store) const {
+        return voiceCopy && store.Shared() && HandlesForwarded();
+      }
+
       // Whether the object does nothing at all in such a copy, for the log line
       // that names them.
       virtual bool IdleInVoiceCopy() const {
@@ -854,6 +866,9 @@ namespace YSE {
       pObject* container = nullptr;
       bool DSP;
       bool voiceCopy = false; // see InVoiceCopy()
+
+      // This thread handles what a message to the patch of a copy caused.
+      static bool HandlesForwarded();
       // Some outlet holds an armed message (issue #1037). Render thread only.
       bool outletArmed = false;
 

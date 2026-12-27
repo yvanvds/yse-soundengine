@@ -72,11 +72,25 @@ turned.
 
 Once the patcher is destroyed, the voices play on as they are.
 
-.. note::
+Each voice does what the message says, except for a **store with a name**
+(``.array``, ``.coll``, ``.dict``, ``.value``), which is one for the patcher and
+all voices (see `Names`_). The patcher changes it, and the voices leave it as it
+is. So ``append 5`` for an ``.array`` adds one 5, however many voices there are.
+What comes after the change in the patch goes on in every voice, with these
+limits:
 
-   Each voice does what the message says. A message that adds something to a
-   store with a name, which all voices share (see `Names`_), adds it once for
-   the patcher and once for every voice.
+- What an object *took out* or *counted* is only sent in the patcher:
+  ``.array.pop``, ``.array.shift`` and ``.array.remove`` send nothing in a voice,
+  and neither do the order of ``.array.sort`` and ``.array.scramble`` and the
+  number of ``.array.replace`` and ``.array.thin``. To give such a value to the
+  voices, pass it on with ``.s <name> 1``.
+- When only the voice lets the message through to the store, for example a
+  ``.gate`` that the note opens, nothing changes it.
+
+This is about what the message causes at once. What a voice does later or by
+itself changes the store each time: at a note, after a ``.delay``, for a new value
+of a ``.param``, or when the patch is loaded. A document for ``.array.deserialize``
+or ``.dict.deserialize``, and a file that is read, are loaded by each voice.
 
 The note
 --------

@@ -552,6 +552,9 @@ namespace YSE {
         // answers a string literal, so the pointer outlives any object.
         const char* objectType = "";
         unsigned int objectId = 0;
+        // voiceSource::Causing() at the request, for what its result causes in a
+        // synth voice (issue #1574).
+        int depth = 0;
         // The request's place in the patcher's order (issue #1376), from
         // `nextSequence_`, written in CLAIMED before the slot is published.
         std::atomic<std::uint64_t> sequence{0};

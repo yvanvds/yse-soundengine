@@ -186,7 +186,7 @@ void gDictGroup::Group(YSE::THREAD thread) {
     }
   }
 
-  {
+  if (!LeavesToSource(targetStore)) {
     const dictStoreGuard guard(targetStore);
     if (!guard.Held()) {
       Refuse();

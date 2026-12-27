@@ -164,7 +164,7 @@ void gDictStrip::Strip(YSE::THREAD thread) {
   // DictEraseAt moves rows by `assign` into storage they already own — no
   // allocation. A guard another thread holds refuses the whole strip,
   // counted, so the dictionary is never left half-stripped.
-  {
+  if (!LeavesToSource(store)) {
     const dictStoreGuard guard(store);
     if (!guard.Held()) {
       Refuse();

@@ -244,7 +244,7 @@ void gDictSlice::Slice(YSE::THREAD thread) {
   // into this one. The rows keep their reserved storage; only the live
   // count is dropped.
   const std::size_t skip = slicePath.size() + kSeparatorLength;
-  {
+  if (!LeavesToSource(sliceStore)) {
     const dictStoreGuard guard(sliceStore);
     if (!guard.Held()) {
       Refuse();
@@ -275,7 +275,7 @@ void gDictSlice::Slice(YSE::THREAD thread) {
   // sub-tree. When both targets bind one name this second write replaces
   // the first, the remainder winning; the snapshot design keeps even that
   // case guard-safe.
-  {
+  if (!LeavesToSource(remainderStore)) {
     const dictStoreGuard guard(remainderStore);
     if (!guard.Held()) {
       Refuse();

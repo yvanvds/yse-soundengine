@@ -794,6 +794,7 @@ LIST_IN(ListIn) {
 }
 
 void gDict::HandleSet(const std::string& text, std::size_t argOffset) {
+  if (LeavesToSource(store)) return;
   std::size_t begin = 0;
   std::size_t length = 0;
   if (!ReadPath(text, argOffset, begin, length)) {
@@ -863,6 +864,7 @@ void gDict::HandleGet(const std::string& text, std::size_t argOffset, YSE::THREA
 }
 
 void gDict::HandleDelete(const std::string& text, std::size_t argOffset) {
+  if (LeavesToSource(store)) return;
   std::size_t begin = 0;
   std::size_t length = 0;
   if (!ReadPath(text, argOffset, begin, length)) {
@@ -884,6 +886,7 @@ void gDict::HandleDelete(const std::string& text, std::size_t argOffset) {
 }
 
 void gDict::HandleClear() {
+  if (LeavesToSource(store)) return;
   const dictStoreGuard guard(store);
   if (!guard.Held()) {
     Refuse();

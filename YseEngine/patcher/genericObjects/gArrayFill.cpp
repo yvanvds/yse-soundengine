@@ -242,7 +242,7 @@ void gArrayFill::Fill(const char* text, std::size_t length, YSE::THREAD thread) 
   }
   const auto wanted = static_cast<std::size_t>(stored);
 
-  {
+  if (!LeavesToSource(store)) {
     const arrayStoreGuard guard(store);
     if (!guard.Held()) {
       Refuse();

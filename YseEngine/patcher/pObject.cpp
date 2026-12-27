@@ -4,6 +4,7 @@
 #include "pObject.h"
 #include "pHandle.hpp"
 #include "patcherImplementation.h"
+#include "voiceSource.h"
 #include "../dsp/sampling/nameHolder.hpp"
 #include "../headers/enums.hpp"
 #include "../implementations/logImplementation.h"
@@ -48,6 +49,10 @@ YSE::DSP::nameHolder& pObject::SharedNames() const {
 void pObject::ReportRefusedWrite() const {
   if (parent == nullptr) return;
   static_cast<const patcherImplementation*>(parent)->Voices()->ReportRefusedWrite();
+}
+
+bool pObject::HandlesForwarded() {
+  return voiceSource::Causing() > 0;
 }
 
 // Default: a completion nobody asked for is dropped. Only objects that request

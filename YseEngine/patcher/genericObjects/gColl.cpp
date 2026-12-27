@@ -515,6 +515,8 @@ bool gColl::Substitute(std::size_t at, int position, const char* data, std::size
   std::size_t begin = 0;
   std::size_t end = 0;
   if (!ElementAt(entry.value.c_str(), entry.value.size(), position, begin, end)) return false;
+  // Done by the patch already (issue #1574); `sub` still sends the entry.
+  if (LeavesToSource(store)) return true;
 
   // Measured before anything is copied, so an over-long splice leaves the entry
   // exactly as it was rather than half rewritten.
@@ -833,6 +835,7 @@ bool gColl::HandleCommand(const char* text, std::size_t length, YSE::THREAD thre
 
   if (TokenIs(word, wordLength, "store", 5)) {
     if (!haveAddress) return true;
+    if (LeavesToSource(store)) return true;
     storeGuard guard(store);
     if (!guard.Held()) return true;
     StoreAt(address, text + restBegin, restEnd - restBegin);
@@ -843,6 +846,7 @@ bool gColl::HandleCommand(const char* text, std::size_t length, YSE::THREAD thre
     // Numeric only: Max's insert is "at the address specified by the number",
     // and there is no ordering among symbol addresses to insert into.
     if (!haveAddress || !address.numeric) return true;
+    if (LeavesToSource(store)) return true;
     storeGuard guard(store);
     if (!guard.Held()) return true;
     InsertAt(address.index, text + restBegin, restEnd - restBegin);
@@ -851,6 +855,7 @@ bool gColl::HandleCommand(const char* text, std::size_t length, YSE::THREAD thre
 
   if (TokenIs(word, wordLength, "append", 6)) {
     // Max: "an index that is one larger than the highest current index".
+    if (LeavesToSource(store)) return true;
     storeGuard guard(store);
     if (!guard.Held()) return true;
     Address next;
@@ -863,6 +868,7 @@ bool gColl::HandleCommand(const char* text, std::size_t length, YSE::THREAD thre
   if (TokenIs(word, wordLength, "remove", 6) || TokenIs(word, wordLength, "delete", 6)) {
     if (!haveAddress) return true;
     const bool renumber = TokenIs(word, wordLength, "delete", 6);
+    if (LeavesToSource(store)) return true;
     storeGuard guard(store);
     if (!guard.Held()) return true;
     const int position = Find(address);
@@ -871,6 +877,10 @@ bool gColl::HandleCommand(const char* text, std::size_t length, YSE::THREAD thre
   }
 
   if (TokenIs(word, wordLength, "clear", 5)) {
+    if (LeavesToSource(store)) {
+      pointer = 0; // this object's own
+      return true;
+    }
     storeGuard guard(store);
     if (!guard.Held()) return true;
     // The strings keep their storage: only `count` says which entries are live,
@@ -1074,6 +1084,7 @@ bool gColl::HandleEditCommand(const char* word, std::size_t wordLength, const ch
     int element = 0;
     (void)ReadIntArgument(text, argBegin, argEnd, 2, element);
 
+    if (LeavesToSource(store)) return true;
     storeGuard guard(store);
     if (!guard.Held()) return true;
     Sort(order != 1, element);
@@ -1088,6 +1099,7 @@ bool gColl::HandleEditCommand(const char* word, std::size_t wordLength, const ch
     if (!ArgAt(text, argBegin, argEnd, 2, begin, end)) return true;
     if (!ReadAddress(text + begin, end - begin, second)) return true;
 
+    if (LeavesToSource(store)) return true;
     storeGuard guard(store);
     if (!guard.Held()) return true;
     const int a = Find(first);
@@ -1107,6 +1119,7 @@ bool gColl::HandleEditCommand(const char* word, std::size_t wordLength, const ch
     std::size_t dataEnd = 0;
     if (!ArgTail(text, argBegin, argEnd, 2, dataBegin, dataEnd)) return true;
 
+    if (LeavesToSource(store)) return true;
     storeGuard guard(store);
     if (!guard.Held()) return true;
     const int found = Find(address);
@@ -1127,6 +1140,7 @@ bool gColl::HandleEditCommand(const char* word, std::size_t wordLength, const ch
     // without one.
     int index = 0;
     if (!ReadIntArgument(text, argBegin, argEnd, 1, index)) return true;
+    if (LeavesToSource(store)) return true;
     storeGuard guard(store);
     if (!guard.Held()) return true;
     Increment(index);
@@ -1142,6 +1156,7 @@ bool gColl::HandleEditCommand(const char* word, std::size_t wordLength, const ch
     int first = 0;
     ReadIntArgument(text, argBegin, argEnd, 1, first);
 
+    if (LeavesToSource(store)) return true;
     storeGuard guard(store);
     if (!guard.Held()) return true;
     Increment(first);
@@ -1154,6 +1169,7 @@ bool gColl::HandleEditCommand(const char* word, std::size_t wordLength, const ch
     int first = 0;
     ReadIntArgument(text, argBegin, argEnd, 1, first);
 
+    if (LeavesToSource(store)) return true;
     storeGuard guard(store);
     if (!guard.Held()) return true;
     Renumber(first);
@@ -1180,6 +1196,7 @@ bool gColl::HandleAliasCommand(const char* word, std::size_t wordLength, const c
     int index = 0;
     if (!ReadIntArgument(text, argBegin, argEnd, 2, index)) return true;
 
+    if (LeavesToSource(store)) return true;
     storeGuard guard(store);
     if (!guard.Held()) return true;
 
@@ -1249,6 +1266,7 @@ bool gColl::HandleAliasCommand(const char* word, std::size_t wordLength, const c
     // rule this object does not have anywhere else.
     (void)ArgTail(text, argBegin, argEnd, 3, dataBegin, dataEnd);
 
+    if (LeavesToSource(store)) return true;
     storeGuard guard(store);
     if (!guard.Held()) return true;
 
@@ -1284,6 +1302,7 @@ bool gColl::HandleAliasCommand(const char* word, std::size_t wordLength, const c
     if (!ReadAddress(text + begin, end - begin, previous)) return true;
     if (previous.numeric) return true;
 
+    if (LeavesToSource(store)) return true;
     storeGuard guard(store);
     if (!guard.Held()) return true;
 
@@ -1532,6 +1551,7 @@ LIST_IN(ListIn) {
   // leading symbol is Max's `anything`, which retrieves rather than stores, and
   // `store` is how a symbol address is written.
   if (address.numeric && restBegin < restEnd) {
+    if (LeavesToSource(store)) return;
     storeGuard guard(store);
     if (!guard.Held()) return;
     StoreAt(address, text + restBegin, restEnd - restBegin);

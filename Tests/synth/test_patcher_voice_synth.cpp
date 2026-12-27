@@ -15,6 +15,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstddef>
+#include <filesystem>
 #include <fstream>
 #include <iterator>
 #include <memory>
@@ -955,6 +956,54 @@ TEST_SUITE("patchervoicesynth") {
     CHECK(TestHelpers::pacedPump(
         2000, [&] { return play() == doctest::Approx(0.75f); }, [] { Render(1); }, 2));
     CHECK(live(2));
+  }
+
+  // ─── stores with a name ─────────────────────────────────────────────────────
+
+  TEST_CASE("patcherVoice: a message to a synth changes a store with a name once (#1574)") {
+    const Rig rig;
+    if (!rig.ready) return;
+    YSE::patcher patch;
+    patch.create(1);
+    BuildSine(patch);
+    pHandle* notes = patch.CreateObject(".array", "notes");
+    pHandle* shown = patch.CreateObject(".f");
+    patch.Connect(patch.CreateObject(".r", "add"), 0, notes, 0);
+    patch.Connect(notes, 0, shown, 0);
+    pHandle* presets = patch.CreateObject(".coll", "presets");
+    pHandle* five = patch.CreateObject(".f", "5");
+    patch.Connect(patch.CreateObject(".r", "load"), 0, presets, 0);
+    patch.Connect(presets, 3, five, 0);
+    patch.Connect(five, 0, patch.CreateObject(".array.push", "notes"), 0);
+    Instrument made(patch, 2);
+    made.syn.noteOn(1, 60, 1.f); // one voice plays, the other is silent
+    Render(2);
+
+    SUBCASE("from a .r") {
+      patch.PassData(std::string("append 5"), "add");
+      Render(4);
+    }
+    SUBCASE("after a file was read") {
+      const std::string file = TestHelpers::WorkFile("patchervoice_1574.txt");
+      std::ofstream(file) << "1, 10;\n";
+      patch.PassData("read " + file, "load");
+      const auto size = [&] {
+        patch.PassData(std::string("getsize"), "add");
+        return std::stof(shown->GetGuiValue());
+      };
+      CHECK(TestHelpers::pacedPump(2000, [&] { return size() > 0.f; }, [] { Render(1); }, 2));
+      for (int i = 0; i < 20; i++) { // the voices read it too
+        Render(1);
+        std::this_thread::sleep_for(std::chrono::milliseconds(2));
+      }
+      std::filesystem::remove(file);
+    }
+    made.syn.noteOn(1, 64, 1.f);
+    Render(4);
+    patch.PassData(std::string("getvalue"), "add");
+    CHECK(std::stof(shown->GetGuiValue()) == doctest::Approx(5.f));
+    patch.PassData(std::string("getsize"), "add");
+    CHECK(std::stof(shown->GetGuiValue()) == doctest::Approx(1.f));
   }
 
   // ─── tutorial 16 ────────────────────────────────────────────────────────────

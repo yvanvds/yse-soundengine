@@ -421,7 +421,21 @@ settings are two patchers.
 
 Known limits:
 
-- A message that changes a store with a name is done by the source and by every copy (#1574).
+- What a `.param` or a loadbang sends into a store with a name changes it in the source and in every copy.
+- A text that is parsed in the background (`.array.deserialize`, `.dict.deserialize`) and a file that is
+  read replace the contents of such a store once per copy, each when its copy gets the result.
+
+## Settled while fixing the named stores (#1574)
+
+- **In a copy, a message that the source passed on does not change a store with a name.** The source has
+  done it. An object asks `pObject::LeavesToSource(store)` before it writes. That is true in a copy, for a
+  store with a name, while `voiceSource::Causing()` is above 0. What a note causes has 0 there.
+- **Also for a change that can be made twice**, such as `clear` or `set 0 5`. A voice that plays takes the
+  message in its next block, and by then the source may have made later changes.
+- **The object still sends what it can know**: the reference, the entry that `sub` changed. An element
+  that was taken out, an order or a count is known in the source only, so a copy does not send it.
+- **The result of a file request remembers what asked for it**, so the bang after a `read` counts as
+  caused by the message too.
 
 ## Cost
 

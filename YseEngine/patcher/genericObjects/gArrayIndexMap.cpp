@@ -301,6 +301,7 @@ void gArrayIndexMap::ApplyMap(const std::size_t* positions, std::size_t count, Y
 }
 
 void gArrayIndexMap::ReorderLocked(const std::size_t* positions, std::size_t count) {
+  if (LeavesToSource(store)) return;
   // The first pass: copy every pick out, in map order, into the scratch
   // table this object owns — the source and the destination are the same
   // table, so picking straight into the store would read elements a

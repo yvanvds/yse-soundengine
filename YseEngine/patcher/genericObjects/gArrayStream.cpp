@@ -206,6 +206,13 @@ void gArrayStream::Collect(YSE::THREAD thread) {
   }
   const auto window = static_cast<std::size_t>(stored);
 
+  // In a voice the patch has collected it (issue #1574): what is there now is
+  // announced, untrimmed.
+  if (LeavesToSource(store)) {
+    AnnounceStored(thread);
+    return;
+  }
+
   std::size_t shortfall = 0;
   {
     const arrayStoreGuard guard(store);
@@ -260,9 +267,11 @@ void gArrayStream::AnnounceStored(YSE::THREAD thread) {
     // Trimmed on a bang as well as on a collect — .zl's rule — so a window
     // narrowed live, or an array a foreign writer overgrew, is honest by the
     // time it is announced.
-    while (store->count > window)
-      ArrayEraseAt(*store, 0);
-    shortfall = window - store->count;
+    if (!LeavesToSource(store)) {
+      while (store->count > window)
+        ArrayEraseAt(*store, 0);
+    }
+    shortfall = store->count < window ? window - store->count : 0;
   }
 
   Announce(shortfall, thread);

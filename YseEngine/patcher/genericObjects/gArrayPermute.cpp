@@ -158,6 +158,10 @@ LIST_IN(ListIn) {
 }
 
 void gArrayReverse::Flip(YSE::THREAD thread) {
+  if (LeavesToSource(store)) {
+    Announce(thread);
+    return;
+  }
   {
     const arrayStoreGuard guard(store);
     if (!guard.Held()) {
@@ -286,6 +290,10 @@ LIST_IN(ListIn) {
 }
 
 void gArrayRotate::Rotate(int by, YSE::THREAD thread) {
+  if (LeavesToSource(store)) {
+    Announce(thread);
+    return;
+  }
   {
     const arrayStoreGuard guard(store);
     if (!guard.Held()) {
@@ -402,6 +410,12 @@ LIST_IN(ListIn) {
 }
 
 void gArrayScrambleBase::Shuffle(YSE::THREAD thread) {
+  // In a voice the patch has done this (issue #1574). The order it applied
+  // cannot be seen here, so only the reference is sent.
+  if (LeavesToSource(store)) {
+    Announce(thread);
+    return;
+  }
   {
     const arrayStoreGuard guard(store);
     if (!guard.Held()) {

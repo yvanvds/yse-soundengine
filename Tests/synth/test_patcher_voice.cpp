@@ -29,6 +29,7 @@
 #include "support/alloc_probe.hpp"
 #include "support/work_file.hpp"
 #include "synth/patcherVoice.hpp"
+#include "utils/json.hpp"
 
 namespace {
 
@@ -167,6 +168,27 @@ namespace {
     patch.Connect(value, outlet, level, 0);
     patch.Connect(level, 0, patch.CreateObject("~dac"), 0);
     return value;
+  }
+
+  // The saved contents of a `.array`, `.dict` or `.coll`, as text.
+  std::string Contents(YSE::patcher& patch, pHandle* store) {
+    const nlohmann::json dump = nlohmann::json::parse(patch.DumpJSON());
+    for (const auto& object : dump) {
+      if (object.is_object() && object.value("ID", ~0U) == store->GetID())
+        return object.value("state", nlohmann::json()).dump();
+    }
+    return "not in the patch";
+  }
+
+  // To the `.r` called `to`: a bang for "", an int for "#1", else a list.
+  void Send(YSE::patcher& patch, const std::string& message, const std::string& to) {
+    if (message.empty()) {
+      patch.PassBang(to);
+    } else if (message[0] == '#') {
+      patch.PassData(std::stoi(message.substr(1)), to);
+    } else {
+      patch.PassData(message, to);
+    }
   }
 
   // What the engine does for the voices once the edits have paused: update() asks
@@ -1405,6 +1427,245 @@ TEST_SUITE("patchervoice") {
       v->On(60.f);
       v->Block();
       CHECK(v->Last() == doctest::Approx(600.f));
+    }
+  }
+
+  // ─── stores with a name (#1574) ─────────────────────────────────────────────
+
+  TEST_CASE("patcherVoice: a message changes a store with a name once (#1574)") {
+    // Each `type args` gets `message`, and `store` is what it changes. Before it the
+    // store has what `fill` gives. After it a note in the silent voice sends one of
+    // `later` to the store, and only then does the sounding voice take the message:
+    // were it to do the change too, that would show in at least one of them.
+    struct row {
+      std::string type;
+      std::string args;
+      std::string message;
+      std::string store;
+    };
+    struct family {
+      std::string type;
+      std::string name;
+      std::vector<std::string> fill;
+      std::vector<std::string> later;
+      std::vector<row> rows;
+    };
+    const std::vector<family> families = {
+        {".array",
+         "a",
+         {"append 3 1 2 2 40"},
+         {"clear", "append 99", "set 0 3", "append 1 1"},
+         {{".array", "a", "append 5", "a"},        {".array", "a", "set 0 9", "a"},
+          {".array", "a", "insert 1 8 7", "a"},    {".array", "a", "delete 0", "a"},
+          {".array", "a", "clear", "a"},           {".array.push", "a", "5 6", "a"},
+          {".array.unshift", "a", "5 6", "a"},     {".array.pop", "a", "", "a"},
+          {".array.shift", "a", "", "a"},          {".array.insert", "a 1", "5 6", "a"},
+          {".array.remove", "a", "#1", "a"},       {".array.stream", "a 6", "5 6", "a"},
+          {".array.stream", "a 3", "", "a"},       {".array.reverse", "a", "", "a"},
+          {".array.rotate", "a 1", "", "a"},       {".array.scramble", "a 7", "", "a"},
+          {".array.shuffle", "a 7", "", "a"},      {".array.sort", "a", "", "a"},
+          {".array.indexmap", "a", "1 0 2", "a"},  {".array.indexmap", "a 1 0 2", "", "a"},
+          {".array.replace", "a 3 9", "", "a"},    {".array.replace", "a 3 9", "#1", "a"},
+          {".array.thin", "a", "", "a"},           {".array.map", "a $i1 + 12", "", "a"},
+          {".array.filter", "a $i1 > 2", "", "a"}, {".array.fill", "a 3 7", "", "a"}}},
+        {".dict",
+         "d",
+         {"set v::one 1", "set v::two 2", "set w 3"},
+         {"clear", "set v::one 9"},
+         {{".dict", "d", "set x 5", "d"},
+          {".dict", "d", "delete v::one", "d"},
+          {".dict", "d", "clear", "d"},
+          {".dict.pack", "d x y", "5", "d"},
+          {".dict.strip", "d v", "", "d"},
+          {".dict.group", "d other", "", "other"},
+          {".dict.slice", "d other rest v", "", "other"},
+          {".dict.slice", "d rest other v", "", "other"},
+          {".dict.join", "d d other", "", "other"}}},
+        {".coll",
+         "c",
+         {"1 10 20", "2 30", "5 5", "store foo 3"},
+         {"clear", "1 10 20", "9 9", "deassoc bar 1", "subsym foo bar"},
+         {{".coll", "c", "1 11", "c"},
+          {".coll", "c", "store 9 1 2", "c"},
+          {".coll", "c", "append 5", "c"},
+          {".coll", "c", "insert 1 5", "c"},
+          {".coll", "c", "remove 1", "c"},
+          {".coll", "c", "delete 1", "c"},
+          {".coll", "c", "clear", "c"},
+          {".coll", "c", "sub 1 2 7", "c"},
+          {".coll", "c", "nsub 1 1 7 8", "c"},
+          {".coll", "c", "sort -1", "c"},
+          {".coll", "c", "swap 1 2", "c"},
+          {".coll", "c", "merge 1 7", "c"},
+          {".coll", "c", "separate 2", "c"},
+          {".coll", "c", "renumber 1", "c"},
+          {".coll", "c", "renumber2", "c"},
+          {".coll", "c", "assoc bar 1", "c"},
+          {".coll", "c", "nstore bar 1 4", "c"},
+          {".coll", "c", "subsym bar foo", "c"}}}};
+
+    for (const family& all : families) {
+      for (const row& r : all.rows) {
+        for (const std::string& later : all.later) {
+          CAPTURE(r.type);
+          CAPTURE(r.args);
+          CAPTURE(r.message);
+          CAPTURE(later);
+          struct {
+            std::string before, changed, after;
+          } plain, voiced;
+          for (auto* result : {&plain, &voiced}) {
+            YSE::patcher patch;
+            patch.create(1);
+            pHandle* source = patch.CreateObject(all.type, all.name);
+            pHandle* store = patch.CreateObject(all.type, r.store);
+            pHandle* change = patch.CreateObject(".m", later);
+            pHandle* soft = patch.CreateObject(".sel", "0.5");
+            patch.Connect(patch.CreateObject(".r", "fill"), 0, source, 0);
+            patch.Connect(patch.CreateObject(".r", "in"), 0, patch.CreateObject(r.type, r.args), 0);
+            patch.Connect(patch.CreateObject(".r", "later"), 0, change, 0);
+            patch.Connect(patch.CreateObject(".voice"), 1, soft, 0);
+            patch.Connect(soft, 0, change, 0);
+            patch.Connect(change, 0, store, 0);
+            for (const std::string& message : all.fill)
+              Send(patch, message, "fill");
+            result->before = Contents(patch, store);
+            if (result == &plain) {
+              Send(patch, r.message, "in");
+              result->changed = Contents(patch, store);
+              patch.PassBang("later");
+              result->after = Contents(patch, store);
+              continue;
+            }
+            patcherVoice prototype(patch);
+            Voice sounding(prototype); // takes messages in its next block
+            Voice silent(prototype); // takes them at once
+            sounding.On(60.f);
+            sounding.Block();
+            Send(patch, r.message, "in");
+            result->changed = Contents(patch, store);
+            silent.On(60.f, 0.5f);
+            silent.Block();
+            sounding.Block();
+            result->after = Contents(patch, store);
+          }
+          CHECK(plain.changed != plain.before); // or the row tests nothing
+          CHECK(voiced.before == plain.before);
+          CHECK(voiced.changed == plain.changed);
+          CHECK(voiced.after == plain.after);
+        }
+      }
+    }
+  }
+
+  TEST_CASE("patcherVoice: a .value keeps what came last (#1574)") {
+    YSE::patcher patch;
+    patch.create(1);
+    pHandle* value = patch.CreateObject(".value", "x");
+    pHandle* shown = patch.CreateObject(".f");
+    patch.Connect(patch.CreateObject(".r", "in"), 0, value, 0);
+    patch.Connect(patch.CreateObject(".r", "ask"), 0, value, 0);
+    patch.Connect(patch.CreateObject(".voice"), 1, value, 0);
+    patch.Connect(value, 0, shown, 0);
+    patcherVoice prototype(patch);
+    Voice sounding(prototype);
+    Voice next(prototype);
+    sounding.On(60.f, 0.25f);
+    sounding.Block();
+    for (const std::string sent : {"#3", "4.5", "5 6"}) {
+      CAPTURE(sent);
+      Send(patch, sent, "in");
+      next.On(60.f, 0.5f); // leaves its velocity
+      next.Block();
+      sounding.Block(); // hears of the message only now
+      patch.PassBang("ask");
+      CHECK(std::stof(shown->GetGuiValue()) == doctest::Approx(0.5f));
+    }
+  }
+
+  TEST_CASE("patcherVoice: a note changes a store with a name in each voice (#1574)") {
+    YSE::patcher patch;
+    patch.create(1);
+    pHandle* notes = patch.CreateObject(".array", "notes");
+    patch.Connect(patch.CreateObject(".voice"), 0, patch.CreateObject(".array.push", "notes"), 0);
+    patcherVoice prototype(patch);
+    Voice a(prototype);
+    Voice b(prototype);
+    a.On(60.f);
+    a.Block();
+    b.On(64.f);
+    b.Block();
+    a.On(67.f);
+    a.Block();
+    CHECK(Contents(patch, notes) == R"({"contents":[60.0,64.0,67.0]})");
+  }
+
+  TEST_CASE("patcherVoice: every voice has its own store without a name (#1574)") {
+    YSE::patcher patch;
+    patch.create(1);
+    pHandle* own = patch.CreateObject(".array");
+    pHandle* level = patch.CreateObject("~sig");
+    patch.Connect(patch.CreateObject(".r", "in"), 0, own, 0);
+    patch.Connect(own, 0, level, 0);
+    patch.Connect(level, 0, patch.CreateObject("~dac"), 0);
+    patcherVoice prototype(patch);
+    Voice a(prototype);
+    Voice b(prototype);
+    Send(patch, "append 5 6", "in");
+    Send(patch, "getsize", "in");
+    for (Voice* v : {&a, &b}) {
+      v->On(60.f);
+      CHECK(v->Last() == doctest::Approx(2.f));
+    }
+  }
+
+  TEST_CASE("patcherVoice: what follows the change of a store goes on in a voice (#1574)") {
+    YSE::patcher patch;
+    patch.create(1);
+    pHandle* notes = patch.CreateObject(".array", "notes");
+    pHandle* level = patch.CreateObject("~sig");
+    patch.Connect(patch.CreateObject(".r", "fill"), 0, notes, 0);
+    pHandle* in = patch.CreateObject(".r", "in");
+    patch.Connect(level, 0, patch.CreateObject("~dac"), 0);
+    SUBCASE("the reference") {
+      pHandle* push = patch.CreateObject(".array.push", "notes");
+      pHandle* length = patch.CreateObject(".array.length", "notes");
+      patch.Connect(in, 0, push, 0);
+      patch.Connect(push, 0, length, 0);
+      patch.Connect(length, 0, level, 0);
+      Voice v(patch);
+      v.On(60.f);
+      v.Block();
+      Send(patch, "#5", "in");
+      CHECK(v.Last() == doctest::Approx(1.f));
+      Send(patch, "#5", "in");
+      CHECK(v.Last() == doctest::Approx(2.f));
+    }
+    SUBCASE("the entry that sub changed") {
+      pHandle* coll = patch.CreateObject(".coll", "presets");
+      patch.Connect(in, 0, coll, 0);
+      patch.Connect(coll, 0, level, 0);
+      Voice v(patch);
+      v.On(60.f);
+      v.Block();
+      Send(patch, "1 0.25", "in");
+      Send(patch, "sub 1 1 0.5", "in");
+      CHECK(v.Last() == doctest::Approx(0.5f));
+    }
+    SUBCASE("not the element that the patcher took out") {
+      pHandle* pop = patch.CreateObject(".array.pop", "notes");
+      patch.Connect(in, 0, pop, 0);
+      patch.Connect(pop, 0, level, 0);
+      patch.Connect(pop, 0, patch.CreateObject(".s", "taken 1"), 0);
+      pHandle* shown = patch.CreateObject(".f");
+      patch.Connect(pop, 0, shown, 0);
+      Voice v(patch);
+      v.On(60.f);
+      v.Block();
+      Send(patch, "append 3 4", "fill");
+      Send(patch, "", "in");
+      CHECK(v.Last() == doctest::Approx(0.f));
+      CHECK(std::stof(shown->GetGuiValue()) == doctest::Approx(4.f));
     }
   }
 
