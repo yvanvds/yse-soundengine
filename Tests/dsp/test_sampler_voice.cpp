@@ -24,7 +24,7 @@
 //   - multi-layer end-of-life (longest layer governs SS_STOPPED),
 //   - clone() shares the immutable instrument (no PCM duplication),
 //   - 16-voice polyphony renders with no audio-thread allocation,
-//   - real file load through DSP::fileBuffer (resident preload).
+//   - real file load through an .sfz (resident preload).
 //
 // Most fixtures are built programmatically with synthetic in-memory samples, so
 // the pitch/loop/envelope maths is exercised without any audio device or wav
@@ -2715,16 +2715,9 @@ TEST_SUITE("dsp") {
     CHECK(v.activeLayers() == 1);
   }
 
-  TEST_CASE("samplerVoice: the resident channel copy keeps the loaded file's rate") {
-    // The real reachable copy site for issue #816. samplerInstrument::load()
-    // decodes into a local DSP::fileBuffer and then pushes it into
-    // residentSample::channels, which copy-constructs it (and copy-constructs
-    // it again if a second channel makes the vector grow). Before the fix the
-    // stored copy carried an indeterminate sampleRateAdjustment and cursor, so
-    // the buffer the engine keeps did not describe the audio inside it.
-    //
-    // The fixture is 44.1 kHz against the 48 kHz default engine rate, so the
-    // expected ratio is a real, non-default value rather than 1.0.
+  TEST_CASE("samplerVoice: a loaded sample keeps the rate of its file") {
+    // 44.1 kHz against the 48 kHz default engine rate, so the ratio is a real,
+    // non-default value rather than 1.0.
     std::string wav = fixturesDir() + "/test_mono_44100.wav";
     samplerConfig cfg;
     cfg.name("test").file(wav.c_str()).root(60).range(48, 72);
@@ -2733,18 +2726,11 @@ TEST_SUITE("dsp") {
     REQUIRE(v.configure(cfg));
     REQUIRE(v.instrument()->samples.size() == 1);
 
-    residentSample& rs = v.instrument()->samples[0];
+    const residentSample& rs = v.instrument()->samples[0];
     REQUIRE(rs.loaded);
-    REQUIRE(rs.channels.size() >= 1u);
-    REQUIRE(rs.fileRate == doctest::Approx(44100.0f));
-    REQUIRE(rs.sampleRateAdjustment ==
-            doctest::Approx(44100.0f / static_cast<float>(YSE::SAMPLERATE)));
-
-    DSP::fileBuffer& stored = rs.channels[0];
-    CHECK(stored.getSampleRateAdjustment() == doctest::Approx(rs.sampleRateAdjustment));
-    CHECK(stored.getFileSampleRate() == doctest::Approx(rs.fileRate));
-    CHECK(stored.cursor == stored.getPtr());
-    CHECK(stored.getLength() == static_cast<unsigned>(rs.frames));
+    CHECK(rs.fileRate == doctest::Approx(44100.0f));
+    CHECK(rs.sampleRateAdjustment ==
+          doctest::Approx(44100.0f / static_cast<float>(YSE::SAMPLERATE)));
   }
 
 } // TEST_SUITE("dsp")

@@ -2,9 +2,11 @@
 //   - a single-layer sampler render block (looping, pitch-shifted), and
 //   - a 4-layer render block (worst-case per-voice cost),
 //   - one layer through a filter, at a fixed cutoff and with every envelope and
-//     LFO moving it (issue #1473), and
+//     LFO moving it (issue #1473),
 //   - a mono and a stereo sample in a voice with two outputs, without and with a
-//     filter (issue #1521),
+//     filter (issue #1521), and
+//   - the stereo sample as a 16-bit and a 24-bit file is kept (issue #1570), and
+//     each format two octaves up, where a block needs four times the frames,
 // each next to the reference sineVoice so the sampler's per-voice cost is
 // tracked relative to the cheapest voice (acceptance: "sampler voice vs sine
 // voice cost"). A regression in the cubic read / loop / envelope inner loop is
@@ -19,6 +21,7 @@
 #include <benchmark/benchmark.h>
 
 #include <cmath>
+#include <cstdint>
 #include <memory>
 
 namespace {
@@ -71,11 +74,33 @@ namespace {
     return inst;
   }
 
+  // The stereo instrument with its samples in integers, as load() keeps those of
+  // a 16-bit or 24-bit file.
+  std::shared_ptr<YSE::SYNTH::samplerInstrument> makePackedInst(YSE::SYNTH::sampleFormat format) {
+    auto inst = makeStereoInst(1);
+    const int bytes = format == YSE::SYNTH::SAMPLE_INT16 ? 2 : 3;
+    for (auto& rs : inst->samples) {
+      for (long i = 0; i < rs.frames; ++i) {
+        for (auto& channel : rs.channels) {
+          const auto value = static_cast<std::int32_t>(channel.getPtr()[i] * 8388607.0f);
+          for (int b = 3 - bytes; b < 3; ++b)
+            rs.data.push_back(static_cast<std::uint8_t>(value >> (8 * b)));
+        }
+      }
+      rs.format = format;
+      rs.dataChannels = 2;
+      rs.channels.clear();
+    }
+    return inst;
+  }
+
+  // By default a few semitones off the keycenter, 60.
   void runInstrument(benchmark::State& state,
-                     const std::shared_ptr<YSE::SYNTH::samplerInstrument>& inst, int outputs = 1) {
+                     const std::shared_ptr<YSE::SYNTH::samplerInstrument>& inst, int outputs = 1,
+                     float note = 64.0f) {
     YSE::SYNTH::samplerVoice v(outputs);
     v.setInstrument(inst);
-    v.frequency(64.0f); // pitch-shifted a few semitones off the keycenter
+    v.frequency(note);
     v.velocity(0.9f);
 
     YSE::SOUND_STATUS intent = YSE::SS_WANTSTOPLAY;
@@ -153,6 +178,31 @@ namespace {
     runInstrument(s, inst, 2);
   }
   BENCHMARK(BM_SamplerVoice_StereoFilter);
+
+  void BM_SamplerVoice_Stereo16Bit(benchmark::State& s) {
+    runInstrument(s, makePackedInst(YSE::SYNTH::SAMPLE_INT16), 2);
+  }
+  BENCHMARK(BM_SamplerVoice_Stereo16Bit);
+
+  void BM_SamplerVoice_Stereo24Bit(benchmark::State& s) {
+    runInstrument(s, makePackedInst(YSE::SYNTH::SAMPLE_INT24), 2);
+  }
+  BENCHMARK(BM_SamplerVoice_Stereo24Bit);
+
+  void BM_SamplerVoice_StereoHigh(benchmark::State& s) {
+    runInstrument(s, makeStereoInst(1), 2, 84.0f);
+  }
+  BENCHMARK(BM_SamplerVoice_StereoHigh);
+
+  void BM_SamplerVoice_Stereo16BitHigh(benchmark::State& s) {
+    runInstrument(s, makePackedInst(YSE::SYNTH::SAMPLE_INT16), 2, 84.0f);
+  }
+  BENCHMARK(BM_SamplerVoice_Stereo16BitHigh);
+
+  void BM_SamplerVoice_Stereo24BitHigh(benchmark::State& s) {
+    runInstrument(s, makePackedInst(YSE::SYNTH::SAMPLE_INT24), 2, 84.0f);
+  }
+  BENCHMARK(BM_SamplerVoice_Stereo24BitHigh);
 
   // Reference baseline: the cheapest voice, same block, same warm-up.
   void BM_SineVoice_Reference(benchmark::State& state) {

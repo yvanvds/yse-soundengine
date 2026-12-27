@@ -887,8 +887,8 @@ and pitch EGs are the same envelope with a depth in cents
 
 > **Streaming is designed** in [sampler_streaming.md](sampler_streaming.md)
 > (#1476): an instrument that does not fit a memory budget keeps the start of
-> its samples in RAM and reads the rest from disk. #1570 and #1477 build it.
-> Until then this section describes what the sampler does.
+> its samples in RAM and reads the rest from disk. #1477 builds it. Until then
+> this section describes what the sampler does.
 
 **v1 loads every region's sample fully into RAM at parse/setup time.
 There is no disk streaming for the sampler.** Rationale and consequences:
@@ -915,13 +915,14 @@ There is no disk streaming for the sampler.** Rationale and consequences:
 Full preload trades RAM for RT-safety. Guidance (advisory, surfaced in
 docs, not enforced by code in v1):
 
-- Uncompressed cost ≈ `Σ_regions (uniqueFileFrames × channels × 4 bytes)`
-  (engine buffers are 32-bit float). **Unique files, not regions** — many
+- Cost ≈ `Σ_files (frames × channels × bytes per value)`, with at most two
+  channels, and 2 bytes for a 16-bit file, 3 for a 24-bit one and 4 for any
+  other (#1570). **Unique files, not regions** — many
   regions sharing one multisample file cost that file once
   ([§10](#buffer-sharing-and-the-engine-loaders)).
 - A 60-key, 3-velocity-layer, stereo, 2 s-per-sample 44.1 kHz instrument
-  is roughly `180 × 2 × 88200 × 4 B ≈ 127 MB` if every layer is a
-  distinct 2 s file. This is the kind of number that motivates streaming;
+  is roughly `180 × 2 × 88200 × 3 B ≈ 95 MB` if every layer is a
+  distinct 2 s file of 24 bits. This is the kind of number that motivates streaming;
   it is why the epic reserves the option to flip the default later.
 - **The default may be revisited** ([#148][gh-148] non-goals) if a
   concrete large-library use case lands — but let the record be honest
@@ -956,9 +957,11 @@ inventing its own:
   loads that WAV once. The shared buffers are **immutable after load**,
   so any number of voices read them concurrently on the audio thread
   without synchronisation.
-- **`DSP::fileBuffer`** is the concrete resident buffer type (a
-  `drawableBuffer` with `load(path, channel)`), suitable for the resident
-  full-preload store. One `fileBuffer` per channel per unique file.
+- **`SYNTH::residentSample`** holds one unique file: its first two channels,
+  interleaved, in the format of the file (#1570). `samplerVoice::copyFrames`
+  is the only place where a voice gets its frames: a run of them, in the order
+  they are played, as float. An instrument built in code can give a
+  `DSP::fileBuffer` per channel instead.
 - Lifetime: the shared sample buffers are owned by the parsed
   `sfzInstrument`, which is owned (shared-pointer) by the voice-group
   prototype and every clone. They are freed on the slow pool when the

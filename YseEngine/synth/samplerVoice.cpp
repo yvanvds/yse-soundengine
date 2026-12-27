@@ -39,6 +39,11 @@ namespace YSE {
     // of biQuad get coarse; the highest also stays under 0.45 times the rate.
     static const double kMinCutoff = 20.0;
     static const double kMaxCutoff = 20000.0;
+    // How a layer is read: in runs of at most so many samples out and frames in.
+    static const int kRunOutputs = static_cast<int>(STANDARD_BUFFERSIZE);
+    static const int kRunFrames = 1024;
+    // A step of more frames than this starts a new run: they are not all needed.
+    static const long kFarApart = 32;
 
     static inline Flt clampf(Flt v, Flt lo, Flt hi) {
       return v < lo ? lo : (v > hi ? hi : v);
@@ -234,7 +239,6 @@ namespace YSE {
 
       samples.clear();
       samples.resize(model.samples.size());
-      bool anyLoaded = false;
       for (size_t i = 0; i < model.samples.size(); ++i) {
         residentSample& rs = samples[i];
         const DSP::sfzSample& src = model.samples[i];
@@ -242,26 +246,10 @@ namespace YSE {
           rs.silence = true;
           rs.loaded = true;
           rs.frames = 0;
-          anyLoaded = true;
           continue;
         }
-        DSP::fileBuffer ch0;
-        if (!ch0.load(src.path.c_str(), 0)) {
-          rs.loaded = false; // regions naming it will render silence
-          continue;
-        }
-        rs.frames = static_cast<long>(ch0.getLength());
-        rs.sampleRateAdjustment = ch0.getSampleRateAdjustment();
-        rs.fileRate = ch0.getFileSampleRate(); // rate-independent source (#637)
-        rs.loopStart = ch0.getFileLoopStart();
-        rs.loopEnd = ch0.getFileLoopEnd();
-        rs.channels.push_back(ch0);
-        DSP::fileBuffer ch1;
-        if (ch1.load(src.path.c_str(), 1)) rs.channels.push_back(ch1);
-        rs.loaded = true;
-        anyLoaded = true;
+        rs.load(src.path); // if not, the regions naming it will render silence
       }
-      (void)anyLoaded;
       return valid();
     }
 
@@ -437,30 +425,96 @@ namespace YSE {
       return cfg.build(*inst);
     }
 
-    // Same cubic kernel as DSP::interpolate4, with loop-region-aware tap fetch so
-    // the 4 taps stay valid across a seamless loop seam (spec §7).
-    Flt samplerVoice::cubic(const Flt* d, long n, double pos, long loopStart, long loopEnd,
-                            bool looping) {
-      const long loopLen = loopEnd - loopStart + 1;
-      auto tap = [&](long t) -> Flt {
-        // Before the loop is the attack, which plays as recorded.
-        if (looping && loopLen > 0 && t > loopEnd) t = loopStart + ((t - loopStart) % loopLen);
-        if (t < 0) t = 0;
-        if (t >= n) t = n - 1;
-        return d[t];
-      };
-      long i = static_cast<long>(std::floor(pos));
-      Flt frac = static_cast<Flt>(pos - static_cast<double>(i));
-      Flt a = tap(i - 1), b = tap(i), c = tap(i + 1), dd = tap(i + 2);
-      Flt cmb = c - b;
+    // Same cubic kernel as DSP::interpolate4: `frac` past frame `at`, with frame
+    // `before` for the one before that.
+    static inline Flt cubic(const Flt* frames, int before, int at, Flt frac) {
+      const Flt a = frames[before], b = frames[at], c = frames[at + 1], d = frames[at + 2];
+      const Flt cmb = c - b;
       return b + frac * (cmb - 0.1666667f * (1.0f - frac) *
-                                   ((dd - a - 3.0f * cmb) * frac + (dd + 2.0f * a - 3.0f * b)));
+                                   ((d - a - 3.0f * cmb) * frac + (d + 2.0f * a - 3.0f * b)));
+    }
+
+    void samplerVoice::copyFrames(const Layer& L, long first, int count, Flt* left, Flt* right) {
+      const long loopLen = L.loopEnd - L.loopStart + 1;
+      while (count > 0) {
+        long from = first;
+        // Before the loop is the attack, which plays as recorded.
+        if (L.looping && from > L.loopEnd) from = L.loopStart + ((from - L.loopStart) % loopLen);
+        const long end = L.looping ? L.loopEnd + 1 : L.frames;
+        const bool inside = from >= 0 && from < end;
+        const int n = inside ? static_cast<int>(std::min<long>(count, end - from)) : 1;
+        L.sample->read(clampl(from, 0, L.frames - 1), n, left, right);
+        first += n;
+        left += n;
+        right += n;
+        count -= n;
+      }
+    }
+
+    template <typename Speed>
+    void samplerVoice::readLayer(Layer& L, int count, const Speed& speedAt, Flt* left, Flt* right) {
+      // Per channel the frame before the loop, then the frames of the run.
+      Flt frames[2][kRunFrames + 1];
+      // Per sample: where its frame and the one before it are, and how far past it.
+      int at[kRunOutputs], before[kRunOutputs];
+      Flt frac[kRunOutputs];
+
+      int done = 0;
+      while (done < count && L.numCh > 0 && !L.sampleDone) {
+        // Go through the positions first. In the run a loop goes straight on, except
+        // that the frame before its start is the recorded one, not its last.
+        const long first = static_cast<long>(L.pos) - 1;
+        long toSlot = 1 - first; // from the number of a frame to its place in the run
+        long slot = 2;
+        int n = 0;
+        while (done + n < count && !L.sampleDone) {
+          const long frame = static_cast<long>(L.pos);
+          const long next = frame + toSlot;
+          if (next + 2 > kRunFrames || next - slot > kFarApart) break;
+          slot = next;
+          at[n] = static_cast<int>(slot);
+          before[n] = L.looping && frame == L.loopStart ? 0 : at[n] - 1;
+          frac[n] = static_cast<Flt>(L.pos - static_cast<double>(frame));
+          L.pos += speedAt(done + n);
+          ++n;
+          if (L.looping) {
+            while (L.pos >= L.loopWrap) {
+              L.pos -= L.loopFrames;
+              toSlot += L.loopEnd - L.loopStart + 1;
+            }
+          } else if (L.pos > static_cast<double>(L.endFrame)) {
+            L.sampleDone = true;
+          }
+          if (!(L.pos >= 0.0)) L.sampleDone = true; // NaN, from a pitch wheel that was
+        }
+
+        frames[0][0] = L.beforeLoop[0];
+        frames[1][0] = L.beforeLoop[1];
+        copyFrames(L, first, static_cast<int>(slot) + 2, frames[0] + 1, frames[1] + 1);
+        Flt* out = left + done;
+        if (L.numCh == 1) {
+          for (int i = 0; i < n; ++i)
+            out[i] = cubic(frames[0], before[i], at[i], frac[i]);
+        } else if (right == nullptr) {
+          for (int i = 0; i < n; ++i)
+            out[i] = 0.5f * (cubic(frames[0], before[i], at[i], frac[i]) +
+                             cubic(frames[1], before[i], at[i], frac[i]));
+        } else {
+          Flt* outRight = right + done;
+          for (int i = 0; i < n; ++i) {
+            out[i] = cubic(frames[0], before[i], at[i], frac[i]);
+            outRight[i] = cubic(frames[1], before[i], at[i], frac[i]);
+          }
+        }
+        done += n;
+      }
+      std::fill(left + done, left + count, 0.0f);
+      if (right != nullptr) std::fill(right + done, right + count, 0.0f);
     }
 
     void samplerVoice::armLayer(Layer& L, int regionIndex) {
       const DSP::sfzRegion& r = inst->model.regions[static_cast<size_t>(regionIndex)];
-      // Non-const to take a raw Flt* for reading; the PCM itself is never written.
-      residentSample& rs = inst->samples[static_cast<size_t>(r.sampleIndex)];
+      const residentSample& rs = inst->samples[static_cast<size_t>(r.sampleIndex)];
 
       L.active = true;
       L.finished = false;
@@ -472,13 +526,11 @@ namespace YSE {
       if (rs.silence || !rs.loaded || frames <= 0) {
         L.numCh = 0;
         L.frames = 0;
-        L.ch[0] = L.ch[1] = nullptr;
       } else {
-        L.numCh = std::min<int>(2, static_cast<int>(rs.channels.size()));
-        L.ch[0] = rs.channels[0].getPtr();
-        L.ch[1] = L.numCh > 1 ? rs.channels[1].getPtr() : nullptr;
+        L.numCh = rs.channelCount();
         L.frames = frames;
       }
+      L.sample = &rs;
       L.stereo = L.numCh > 1 && samples.size() > 1;
 
       // pitch / tuning (spec §6). A region that a controller starts has no key: it
@@ -516,6 +568,8 @@ namespace YSE {
       L.loopFrames = static_cast<double>(le - ls) + 1.0;
       L.looping = (L.loopMode == DSP::SFZ_LOOP_CONTINUOUS || L.loopMode == DSP::SFZ_LOOP_SUSTAIN) &&
                   ls < le && frames > 0;
+      if (L.looping && L.numCh > 0)
+        rs.read(std::max(0L, ls - 1), 1, &L.beforeLoop[0], &L.beforeLoop[1]);
 
       // amplitude: volume * velocity-track * crossfade (constant NOTE_ON gain, §8)
       const Flt volGain = std::pow(10.0f, r.volumeDb / 20.0f);
@@ -1059,19 +1113,18 @@ namespace YSE {
         Flt* in = shapeIn_.getPtr();
         const Flt* sound = in;
         const Flt* soundRight = nullptr; // null: the same as the left
+        const auto speedIn = [&](int s) { return from + speedStep * static_cast<double>(s); };
         if (L.stereo) {
           if (shapeRight_.getLength() != static_cast<UInt>(n))
             shapeRight_.resize(static_cast<UInt>(n));
           Flt* inRight = shapeRight_.getPtr();
-          for (int s = 0; s < n; ++s)
-            in[s] = readStereo(L, from + speedStep * static_cast<double>(s), inRight[s]);
+          readLayer(L, n, speedIn, in, inRight);
           soundRight = inRight;
           if (S.filtered)
             soundRight =
                 (*S.rightFilter)(shapeRight_, nullptr, nullptr, nullptr, nullptr, nullptr).getPtr();
         } else {
-          for (int s = 0; s < n; ++s)
-            in[s] = readSample(L, from + speedStep * static_cast<double>(s));
+          readLayer(L, n, speedIn, in, nullptr);
         }
         from = to;
         if (S.filtered)
@@ -1131,27 +1184,23 @@ namespace YSE {
             speedStep = speed * (to - from) / static_cast<double>(blockLen);
             speed *= from;
           }
-          if (L.stereo && right != nullptr) {
-            for (int s = 0; s < blockLen; ++s) {
+          const auto speedIn = [&](int) {
+            const double now = speed;
+            speed += speedStep;
+            return now;
+          };
+          Flt in[kRunOutputs], inRight[kRunOutputs];
+          const Flt* soundRight = L.stereo ? inRight : in;
+          for (int at = 0; at < blockLen; at += kRunOutputs) {
+            const int n = std::min(kRunOutputs, blockLen - at);
+            readLayer(L, n, speedIn, in, L.stereo ? inRight : nullptr);
+            for (int s = 0; s < n; ++s) {
               const Flt env = L.env.tick();
-              Flt rightVal = 0.0f;
-              const Flt leftVal = readStereo(L, speed, rightVal);
-              speed += speedStep;
               level += step;
-              levelRight += stepRight;
-              out[s] += leftVal * level * env;
-              right[s] += rightVal * levelRight * env;
-            }
-          } else {
-            for (int s = 0; s < blockLen; ++s) {
-              const Flt env = L.env.tick();
-              const Flt sampleVal = readSample(L, speed);
-              speed += speedStep;
-              level += step;
-              out[s] += sampleVal * level * env;
+              out[at + s] += in[s] * level * env;
               if (right != nullptr) {
                 levelRight += stepRight;
-                right[s] += sampleVal * levelRight * env;
+                right[at + s] += soundRight[s] * levelRight * env;
               }
             }
           }

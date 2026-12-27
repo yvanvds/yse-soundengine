@@ -65,6 +65,9 @@ multi-layer sampler voice. See :doc:`/tutorials/08_instruments`.
 .. doxygenfile:: synth/samplerVoice.hpp
    :project: libYSE
 
+.. doxygenfile:: synth/residentSample.hpp
+   :project: libYSE
+
 FM voice and DX7 banks
 ----------------------
 

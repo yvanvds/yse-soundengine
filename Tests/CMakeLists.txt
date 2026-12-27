@@ -194,6 +194,7 @@ set(YSE_TEST_SOURCES
   # The check_sfz tool (#1475), run on the committed fixtures.
   dsp/test_sfz_check.cpp
   "${CMAKE_SOURCE_DIR}/tools/check_sfz/sfzCheck.cpp"
+  dsp/test_resident_sample.cpp
   dsp/test_sampler_voice.cpp
   dsp/test_ladder_filter.cpp
   dsp/test_va_voice.cpp

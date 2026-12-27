@@ -266,7 +266,7 @@ namespace sfzCheck {
     for (std::size_t i = 0; i < instrument->samples.size(); ++i) {
       const YSE::SYNTH::residentSample& s = instrument->samples[i];
       if (!s.loaded) r.undecodedSamples.push_back(model.samples[i].path);
-      r.bytes += static_cast<std::uint64_t>(s.frames) * s.channels.size() * sizeof(Flt);
+      r.bytes += s.bytes();
     }
 
     int hits = 1;

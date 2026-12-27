@@ -36,40 +36,14 @@
 #include <vector>
 
 #include "dspVoice.hpp"
+#include "residentSample.hpp"
 #include "../dsp/buffer.hpp"
-#include "../dsp/fileBuffer.hpp"
 #include "../dsp/filters.hpp"
 #include "../dsp/sfzModel.hpp"
 #include "../headers/types.hpp"
 
 namespace YSE {
   namespace SYNTH {
-
-    /**
-     *  @brief One fully-resident, de-duplicated sample (all channels in RAM).
-     *
-     *  Built once on the setup / slow-pool thread by ``samplerInstrument::load``
-     *  and immutable thereafter, so any number of voices read it concurrently on
-     *  the audio thread without synchronisation (spec §10). Parallel to
-     *  ``sfzInstrument::samples`` (index == sampleIndex).
-     */
-    struct residentSample {
-      std::vector<DSP::fileBuffer> channels; ///< One buffer per source channel.
-      long frames = 0; ///< Frame count (per channel).
-      Flt sampleRateAdjustment = 1.0f; ///< fileRate / deviceRate (spec §6).
-      /** Native rate of the source file in Hz; 0 = unknown. When set, the
-       *  playback-speed adjustment is re-derived from the *live* SAMPLERATE at
-       *  every note-on, so an instrument that survives a ``system::close()`` /
-       *  ``init()`` cycle at another device rate keeps its pitch (issue #637).
-       *  When 0 (e.g. a hand-built instrument), the fixed
-       *  ``sampleRateAdjustment`` above is used unchanged. */
-      Flt fileRate = 0.0f;
-      /** The loop that the file marks, in frames, the end included; SFZ_UNSET =
-       *  none. For what a region's loop opcodes leave open (issue #1522). */
-      long loopStart = DSP::SFZ_UNSET, loopEnd = DSP::SFZ_UNSET;
-      bool silence = false; ///< sample=*silence — produces silence, no PCM.
-      bool loaded = false; ///< PCM decoded (or silence), ready to render.
-    };
 
     /**
      *  @brief The shared, playable SFZ instrument: region table + resident PCM.
@@ -511,9 +485,8 @@ namespace YSE {
         bool active = false;
         bool finished = false;
         int regionIndex = -1;
-        // cached pointers into the shared resident sample (read-only)
-        const Flt* ch[2] = {nullptr, nullptr};
-        int numCh = 0;
+        const residentSample* sample = nullptr; // shared, read-only
+        int numCh = 0; // of that, 0 = silence
         bool stereo = false; // two channels and two outputs: one to each, not summed
         long frames = 0;
         // playback
@@ -527,6 +500,7 @@ namespace YSE {
         bool looping = false; // currently wrapping the loop region
         long loopStart = 0, loopEnd = 0;
         double loopWrap = 1.0, loopFrames = 1.0; // the frame after it, and its length
+        Flt beforeLoop[2] = {0.0f, 0.0f}; // the frame before it, per channel
         bool sampleDone = false; // reached endFrame (non-loop / one_shot)
         // amplitude
         Flt baseGain = 1.0f; // volume * veltrack * xfade * rt_decay (set when armed)
@@ -580,40 +554,16 @@ namespace YSE {
       void applyControllers(Layer& L, const DSP::sfzRegion& r, int lfoSamples) const;
       void outputLevels(const Layer& L, Flt level[2]) const; // gain and pan, per output
       void applyChoke(); // scan layers for a fired choke group
-      static Flt cubic(const Flt* d, long n, double pos, long loopStart, long loopEnd,
-                       bool looping);
 
-      static void moveOn(Layer& L, double speed) {
-        L.pos += speed;
-        if (L.looping) {
-          while (L.pos >= L.loopWrap)
-            L.pos -= L.loopFrames;
-        } else if (L.pos > static_cast<double>(L.endFrame)) {
-          L.sampleDone = true;
-        }
-      }
-
-      // The sample at the read position of a layer, which moves on by `speed`. Two
-      // channels are summed.
-      static Flt readSample(Layer& L, double speed) {
-        if (L.numCh == 0 || L.sampleDone) return 0.0f;
-        Flt value = cubic(L.ch[0], L.frames, L.pos, L.loopStart, L.loopEnd, L.looping);
-        if (L.numCh > 1)
-          value =
-              0.5f * (value + cubic(L.ch[1], L.frames, L.pos, L.loopStart, L.loopEnd, L.looping));
-        moveOn(L, speed);
-        return value;
-      }
-
-      // The same of a stereo layer: its left channel, and the right one in `right`.
-      static Flt readStereo(Layer& L, double speed, Flt& right) {
-        right = 0.0f;
-        if (L.sampleDone) return 0.0f;
-        const Flt left = cubic(L.ch[0], L.frames, L.pos, L.loopStart, L.loopEnd, L.looping);
-        right = cubic(L.ch[1], L.frames, L.pos, L.loopStart, L.loopEnd, L.looping);
-        moveOn(L, speed);
-        return left;
-      }
+      // The next `count` samples of a layer, at most kRunOutputs, which moves on by
+      // speedAt(i) after sample i. Two channels go to `left` and `right`, or summed to
+      // `left` when `right` is null. Silence once the sample is done.
+      template <typename Speed>
+      static void readLayer(Layer& L, int count, const Speed& speedAt, Flt* left, Flt* right);
+      // The frames of a sample from frame `first` on, in the order they are played:
+      // round the loop, and past an end of the sample its last frame there. The only
+      // place where a voice gets its frames.
+      static void copyFrames(const Layer& L, long first, int count, Flt* left, Flt* right);
 
       std::shared_ptr<samplerInstrument> inst;
       // One set of YSE_MAX_REGION_LAYERS per sfzTrigger, in enum order, so a

@@ -13,6 +13,8 @@
 #include "../classes.hpp"
 #include "../headers/types.hpp"
 
+#include <algorithm>
+
 #include <sndfile.hh>
 
 namespace YSE {
@@ -43,6 +45,21 @@ namespace YSE {
     // (issue #1562). SF_FORMAT_MPEG by value: libsndfile 1.0 does not have it.
     inline bool lengthIsEstimate(int format) {
       return (format & SF_FORMAT_TYPEMASK) == 0x230000;
+    }
+
+    // The first loop that a file of `frames` frames marks, both ends part of it,
+    // or -1 and -1 (issue #1522). libsndfile gives the end as the frame after the
+    // loop, also for a WAV file, which stores the last frame itself.
+    inline void readMarkedLoop(SndfileHandle& handle, long frames, long& start, long& end) {
+      start = end = -1;
+      SF_INSTRUMENT info{};
+      if (handle.command(SFC_GET_INSTRUMENT, &info, sizeof(info)) != SF_TRUE) return;
+      if (info.loop_count < 1 || info.loops[0].mode == SF_LOOP_NONE) return;
+      const long long first = info.loops[0].start;
+      const long long last = std::min<long long>(info.loops[0].end, frames) - 1;
+      if (first >= last) return; // empty, reversed or past the end of the file
+      start = static_cast<long>(first);
+      end = static_cast<long>(last);
     }
 
     // Staging slots, written by the control thread (YSE::io setters) and
