@@ -96,6 +96,14 @@ From here it is a synth like the others. A clip plays it with
 ``clip.connect(synth)`` (:doc:`15_clocks_and_clips`), and a position handler
 gives each note its own place (:doc:`10_per_note_3d`).
 
+Changing the sound
+------------------
+
+The voices follow the patch while it plays. ``patch.PassData``,
+``patch.SetParameter`` and the messages to a handle reach all eight at once. A new
+object or cord is there from the next note on: a note that sounds is played to
+its end as it was.
+
 Next
 ----
 

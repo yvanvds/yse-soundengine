@@ -24,6 +24,7 @@ namespace YSE {
   namespace PATCHER {
     class patcherImplementation;
     class voiceSource;
+    struct voiceSlot;
   } // namespace PATCHER
   /// @endcond
 
@@ -46,8 +47,18 @@ namespace YSE {
      *  Every voice plays a copy of its own, made on the setup thread, so the
      *  notes of a chord have their own envelopes and, with a position handler,
      *  their own place. The patcher itself makes no sound and may be destroyed
-     *  as soon as this object exists. Edits made to it after the copies are made
-     *  do not reach them.
+     *  as soon as this object exists. While it is there, the voices follow it.
+     *
+     *  **Edits.** Everything that sets a value reaches every voice by its next
+     *  block: ``PassData``, ``SetParameter``, a message to a handle, a
+     *  ``SetParams`` that does not build the object again, a value for a ``.r``
+     *  from the bus, a new name for the patcher. A voice that is silent has them
+     *  for its next note. An object or a cord more or less is for the next note:
+     *  a voice that sounds plays its note out as it was. The new copies are made
+     *  in the background, shortly after the last edit, and need the host to call
+     *  ``System().update()``. They start with the value every parameter of the
+     *  patch has (``.param``, ``~param``); other values sent before are not in
+     *  them, as after loading a patch.
      *
      *  **In the patch**, ``.voice`` gives the pitch, velocity, gate, pressure and
      *  bend of the note, and ``.voicectl`` one MIDI controller. All values
@@ -94,6 +105,7 @@ namespace YSE {
       dspVoice* clone() override;
       std::unique_ptr<keyboardState> createKeyboardState() const override;
       void takenAway() override;
+      void suspended() override;
       void place(int number, int voices) override;
       void frequency(Flt midiNote) override;
 
@@ -104,12 +116,16 @@ namespace YSE {
       // be rendered in this block.
       bool Start();
       void End(SOUND_STATUS& intent);
+      // Before a note: change over to the newest copy, if there is one.
+      void TakeNewest();
       // Fade `out` along: in after a cut, out when `fadeOut_` is running.
       void Fade(DSP::buffer& out);
 
       std::shared_ptr<PATCHER::voiceSource> source_;
-      // The copy this voice plays. Null in the prototype and in a voice whose
+      // Where newer copies come from. Null in the prototype and in a voice whose
       // patch could not be built.
+      std::shared_ptr<PATCHER::voiceSlot> slot_;
+      // The copy this voice plays; null where slot_ is.
       PATCHER::patcherImplementation* graph_ = nullptr;
       Flt releaseLimit_ = 30.f;
       aFlt midiNote_{69.f};

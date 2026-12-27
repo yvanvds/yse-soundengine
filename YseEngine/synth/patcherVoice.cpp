@@ -10,8 +10,8 @@
 #include "patcherVoice.hpp"
 
 #include <algorithm>
-#include <array>
 #include <cmath>
+#include <cstdint>
 #include <exception>
 #include <string>
 
@@ -49,9 +49,8 @@ namespace YSE {
       // Only the start values of the controllers: a patch has no use for the keys.
       class patchKeyboard final : public keyboardState {
       public:
-        patchKeyboard(std::shared_ptr<PATCHER::voiceSource> source,
-                      const std::array<Flt, 128>& controllers)
-          : source_(std::move(source)), controllers_(controllers) {}
+        explicit patchKeyboard(std::shared_ptr<PATCHER::voiceSource> source)
+          : source_(std::move(source)) {}
 
         bool noteOn(int, Flt, const Flt*, const noteLink&) override {
           return true;
@@ -62,9 +61,11 @@ namespace YSE {
           return false;
         }
         void startControllers(Flt* controllers) const override {
-          for (std::size_t i = 0; i < controllers_.size(); i++) {
-            if (controllers_[i] >= 0.f) controllers[i] = controllers_[i];
-          }
+          source_->StartControllers(controllers);
+        }
+        // An edit can bring another .voicectl (issue #1480).
+        std::uint64_t startRevision() const override {
+          return source_->StartRevision();
         }
         const void* instrument() const override {
           return source_.get();
@@ -72,7 +73,6 @@ namespace YSE {
 
       private:
         std::shared_ptr<PATCHER::voiceSource> source_;
-        std::array<Flt, 128> controllers_; // below 0: none
       };
 
     } // namespace
@@ -84,17 +84,16 @@ namespace YSE {
         return;
       }
       source_ = source.pimpl->Voices();
+      source_->AddVoice();
+      source.pimpl->ServeVoices();
     }
 
     patcherVoice::patcherVoice(const patcherVoice& prototype)
       : dspVoice(prototype), source_(prototype.source_), releaseLimit_(prototype.releaseLimit_) {
       if (source_ == nullptr) return;
+      source_->AddVoice();
       try {
-        const auto definition = source_->Definition();
-        if (definition == nullptr) return;
-        auto made = std::make_unique<PATCHER::patcherImplementation>(source_, *definition);
-        made->LoadDefinition(*definition);
-        graph_ = made.release();
+        slot_ = PATCHER::voiceSource::Join(source_, graph_);
       } catch (const std::exception& e) {
         INTERNAL::LogImpl().emit(E_ERROR,
                                  std::string("patcherVoice: cannot copy the patch; the voice is "
@@ -104,7 +103,9 @@ namespace YSE {
     }
 
     patcherVoice::~patcherVoice() {
+      if (slot_ != nullptr) source_->Leave(*slot_);
       PATCHER::patcherImplementation::Discard(graph_);
+      if (source_ != nullptr) source_->RemoveVoice();
     }
 
     patcherVoice& patcherVoice::releaseLimit(Flt seconds) {
@@ -118,16 +119,14 @@ namespace YSE {
 
     std::unique_ptr<keyboardState> patcherVoice::createKeyboardState() const {
       if (graph_ == nullptr) return nullptr;
-      std::array<Flt, 128> start{};
-      start.fill(-1.f);
-      graph_->StartControllers(start.data());
-      return std::make_unique<patchKeyboard>(source_, start);
+      return std::make_unique<patchKeyboard>(source_);
     }
 
     void patcherVoice::place(int number, int voices) {
       if (graph_ == nullptr) return;
       graph_->Note()->number = number;
       graph_->Note()->voices = voices;
+      source_->Place(*slot_, number, voices);
     }
 
     void patcherVoice::frequency(Flt midiNote) {
@@ -140,6 +139,29 @@ namespace YSE {
       playing_ = false;
       cut_ = true;
       graph_->EndRun();
+    }
+
+    void patcherVoice::suspended() {
+      // Nothing empties the queues of the copy until the sound renders again. Out
+      // of its run, whoever sends to it does (issue #1480).
+      if (graph_ != nullptr) graph_->EndRun();
+    }
+
+    void patcherVoice::TakeNewest() {
+      if (slot_->pending.load(std::memory_order_relaxed) == nullptr) return;
+      // The pool has not freed the one before yet. Then this note plays as the
+      // last one did.
+      if (slot_->retired.load(std::memory_order_acquire) != nullptr) return;
+      PATCHER::patcherImplementation* next =
+          slot_->pending.exchange(nullptr, std::memory_order_acq_rel);
+      if (next == nullptr) return;
+      graph_->EndRun();
+      slot_->retired.store(graph_, std::memory_order_release);
+      graph_ = next;
+      // It never had a gate, and nothing of the note before is in it.
+      playing_ = false;
+      gateOpen_ = false;
+      cut_ = false;
     }
 
     bool patcherVoice::Start() {
@@ -186,6 +208,9 @@ namespace YSE {
         return;
       }
 
+      const bool starts = intent == SS_WANTSTOPLAY || intent == SS_WANTSTORESTART;
+      if (starts) TakeNewest();
+
       PATCHER::voiceNote& note = *graph_->Note();
       note.pitch = midiNote_.load(std::memory_order_relaxed);
       note.velocity = getVelocity();
@@ -193,7 +218,7 @@ namespace YSE {
       note.bend = getPitchWheel();
       note.controllers = controllers();
 
-      if (intent == SS_WANTSTOPLAY || intent == SS_WANTSTORESTART) {
+      if (starts) {
         // A control thread can hold the graph for a moment. The note waits for
         // the next block then: the intent stays.
         if (!Start()) return;

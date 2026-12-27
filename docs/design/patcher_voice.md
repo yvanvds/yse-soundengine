@@ -1,6 +1,7 @@
 # Patches as instruments: `SYNTH::patcherVoice`
 
-Status: **the voice is built** (#1479); edits, C API and benchmarks are not. Tracking issue:
+Status: **the voice is built** (#1479) and follows edits (#1480); C API and benchmarks are not.
+Tracking issue:
 [#1478](https://github.com/yvanvds/yse-soundengine/issues/1478), epic
 [#1461](https://github.com/yvanvds/yse-soundengine/issues/1461). Built in
 [#1479](https://github.com/yvanvds/yse-soundengine/issues/1479) (the voice),
@@ -299,7 +300,8 @@ in #1480 is "on the next note at the latest", which this meets.
 ## Objects that do not run in a copy
 
 Refusing a patch because of one object makes it hard to turn a patch into an instrument, so these are
-accepted and do nothing. The log names them once per definition, not once per voice.
+accepted and do nothing. The log names them once, not once per voice, and again when an edit brings
+another one.
 
 | Objects | In a copy |
 | --- | --- |
@@ -383,11 +385,45 @@ settings are two patchers.
   values for its controllers has a `keyboardState`.
 - **A voice learns its number in the group** through `dspVoice::place()`, after `clone()`, for a bang to
   `~thispoly`.
-- **The log lines** for what does nothing in a copy are warnings: one per definition that names the
-  objects, and one for the first refused write.
+- **The log lines** for what does nothing in a copy are warnings: one that names the objects, and one for
+  the first refused write.
 - **A `.param` is set before the loadbangs of a copy**, which send the values.
 - **The path resolver of the host** serves the copies too. Once the source has gone, the copies refuse file
   names if it had one, because the host's function may have gone with it.
+
+## Settled while building the edits (#1480)
+
+- **A message is posted once and delivered in order.** The source puts it in line for every copy, under
+  its own `mtx` when the order matters (arguments, parameters, the name), and sends it after the lock is
+  gone. A copy that is being built has a line too, from before the definition is taken, so it misses
+  nothing. The `voiceSource` never holds a lock while a copy takes a message, because that runs the patch.
+- **A copy that has no room keeps its line** (256 messages; past that the last one for each target
+  stays). That happens when nothing renders it and nobody ended its run, as with a paused engine.
+- **Queued values are delivered by a control thread** whenever no renderer is in a run: `Settle()`
+  takes the claim of #1414 without the `mtx`, since it runs the patch. Whoever finds the claim taken marks
+  it, and the holder looks again before letting go. Only copies, and patchers that have had a
+  `patcherVoice`, do this. Any other patcher works as before.
+- **A pass over all objects** (loadbang, teardown) holds the claim, so what it sends arrives after the
+  whole pass, as it does in a patcher that is rendered.
+- **`.r` passes on by name.** Of the `.r`s with one name only the first does, because a copy delivers to all
+  of them.
+- **A patch that sends to itself ends.** With `.r x` into `.s x 1` every voice sends to every voice. What a
+  copy sends because of a message carries on the bus how often that went round, and stops at 8. The same
+  value for the same name from several voices is one message then. What a note sends counts each time.
+- **`dspVoice::suspended()`** tells the voices that the sound of the synth no longer renders. The synth had
+  the moment already; the voices end their runs there.
+- **`~param` starts at the value for each note**, not only in its first block: the value may have changed
+  while the voice was silent.
+- **The start values of `.voicectl`** can change by an edit. The synth looks at each note-on, and gives the
+  new ones to the controllers that no message has set yet.
+- **After the patcher is destroyed** nothing is passed on any more, a `.s <name> 1` of a voice included.
+  The `.r`s on the bus were the patcher's.
+
+Known limits:
+
+- A message that changes a store with a name is done by the source and by every copy (#1574).
+- A plain patcher in a sound that is paused still drops the newest values once its queue is full
+  (#1573).
 
 ## Cost
 

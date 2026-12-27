@@ -218,6 +218,7 @@ namespace YSE {
         // The controllers start where the instrument wants them (set_ccN). No
         // message has been read yet: renderBlock() waits for OBJECT_SETUP.
         if (g.keyboard != nullptr) {
+          g.keyboard->startsSeen = g.keyboard->state->startRevision();
           for (int c = 1; c <= kNumChannels; ++c) {
             if (g.channel == 0 || channelIndex(g.channel) == channelIndex(c))
               g.keyboard->state->startControllers(channelFor(c).controller.data());
@@ -629,6 +630,11 @@ namespace YSE {
       // voices, ended or not (#352).
       if (!inboxRead) readMessages();
       if (stop) freeAllVoices();
+      if (!silent) {
+        for (auto& g : groups)
+          for (auto& v : g.voices)
+            v->suspended();
+      }
       silent = true;
       readMessages();
     }
@@ -777,9 +783,24 @@ namespace YSE {
       // only switches the instrument takes no voice (issue #1471).
       ++eventCounter;
       for (auto& g : groups) {
-        if (groupMatches(g, channel, note) && hearNoteOn(g, channel, note, velocity)) {
-          allocateInGroup(g, channel, note, velocity);
-        }
+        if (!groupMatches(g, channel, note)) continue;
+        updateStartControllers(g);
+        if (hearNoteOn(g, channel, note, velocity)) allocateInGroup(g, channel, note, velocity);
+      }
+    }
+
+    void implementationObject::updateStartControllers(voiceGroup& group) {
+      if (group.keyboard == nullptr) return;
+      const uint64_t revision = group.keyboard->state->startRevision();
+      if (revision == group.keyboard->startsSeen) return;
+      group.keyboard->startsSeen = revision;
+      for (int c = 1; c <= kNumChannels; ++c) {
+        if (group.channel != 0 && channelIndex(group.channel) != channelIndex(c)) continue;
+        channelState& cs = channelFor(c);
+        std::array<Flt, 128> starts = cs.controller;
+        group.keyboard->state->startControllers(starts.data());
+        for (size_t i = 0; i < starts.size(); ++i)
+          if (!cs.received[i]) cs.controller[i] = starts[i];
       }
     }
 
@@ -1008,6 +1029,7 @@ namespace YSE {
       Flt& stored = channelFor(channel).controller[static_cast<size_t>(number)];
       const Flt previous = stored;
       stored = value;
+      channelFor(channel).received.set(static_cast<size_t>(number));
 
       // CC 64/66/67 ARE the pedals (§5/§6). A raw CC crosses the same threshold
       // the typed pedal setters use.

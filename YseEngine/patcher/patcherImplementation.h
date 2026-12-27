@@ -31,6 +31,7 @@ namespace YSE {
     class parameterObject;
     class voiceSource;
     struct voiceDefinition;
+    struct voiceMessage;
     struct voiceNote;
 
     class patcherImplementation : public pObject {
@@ -57,12 +58,52 @@ namespace YSE {
       bool IsVoiceCopy() const {
         return note_ != nullptr;
       }
+      // Where what the host does to this patcher goes on to the synth voices made
+      // from it (issue #1480). Null when there never were any, and in a copy. A
+      // share, because a message can end in a host's callback that destroys the
+      // patcher. Any thread but the audio thread's.
+      std::shared_ptr<voiceSource> Forward() const;
       // For voiceSource: this patch as text with the current parameter values,
       // and what it shares by name. Control thread; both take mtx.
       void TakeDefinition(voiceDefinition& to);
       void CollectSharedContent(std::vector<std::shared_ptr<const void>>& to);
       // Build this copy. Once, before it renders; throws what ParseJSON does.
       void LoadDefinition(const voiceDefinition& from);
+      // A patcherVoice is made from this patcher (issue #1480): from here on it
+      // passes on what it gets, and Settle() works on it. For good. Control
+      // thread.
+      void ServeVoices();
+      // For a copy: what the host sent to the source (issue #1480), by the code
+      // that does it for any patcher. An object this copy does not have is
+      // skipped. False when a renderer has not emptied the queue yet: nothing was
+      // done, and the same message can come again. One thread at a time, holding
+      // an objectPin and no lock.
+      bool TakeFromSource(const voiceMessage& message);
+      // Deliver what is queued now, on this thread, unless a renderer is in a run
+      // (issue #1480): then its next block does, or its EndRun. For the copies
+      // and the patcher they are made from, which nothing may render for a long
+      // time, and whose queues would fill up. In any other patcher this does
+      // nothing. Control thread or background pool, never under mtx.
+      void Settle();
+      // While this lives, Settle() leaves it to a renderer or to the end of this:
+      // for the passes that visit every object (loadbang, teardown), whose values
+      // arrive after the whole pass, as in any other patcher. Same terms.
+      class settlesLater {
+      public:
+        explicit settlesLater(patcherImplementation& patcher);
+        ~settlesLater();
+        settlesLater(const settlesLater&) = delete;
+        settlesLater& operator=(const settlesLater&) = delete;
+        settlesLater(settlesLater&&) = delete;
+        settlesLater& operator=(settlesLater&&) = delete;
+
+      private:
+        patcherImplementation& patcher_;
+        const bool holds_;
+      };
+      // Settle() has files to deliver (issue #1480). The caller sees to it that the
+      // patcher exists; any thread.
+      bool HasIdleFiles() const;
       // Write the start value of each .voicectl that has one into 128 `values`.
       void StartControllers(float* values);
       // Render one block of the note into `output`. False, with nothing done,
@@ -73,7 +114,9 @@ namespace YSE {
       static void Discard(patcherImplementation* copy);
       // The patch is about to go: the voices made from it keep what they need.
       // False when there are none. Control thread; again: nothing.
-      bool DetachVoices();
+      bool DetachVoices() {
+        return voices_->Detach();
+      }
       // The bus of a ~send or ~receive called `name`. A voice has its own.
       std::string SignalAddress(const std::string& name) const;
 
@@ -396,8 +439,9 @@ namespace YSE {
       }
 
       // With `forVoices`, the definition a copy is built from: other objects by
-      // their own storage ID, and nothing that is only the host's.
-      std::string DumpJSON(bool forVoices = false);
+      // their own storage ID, and nothing that is only the host's. The rest of
+      // the definition is filled in under the same lock.
+      std::string DumpJSON(voiceDefinition* forVoices = nullptr);
       // Returns how many saved cords did not come back (issue #1410).
       unsigned int ParseJSON(const std::string& content);
 
@@ -723,6 +767,14 @@ namespace YSE {
       //   renderer: FREE -> RUN (EnterRun), RUN -> FREE (EndRun), clears PENDING
       //   control:  FREE -> CONTROL -> FREE, RUN -> RUN|PENDING (under mtx)
       //
+      // In a patcher that settles_ (issue #1480) a control thread delivers queued
+      // values as well, which may run any part of the patch. So it holds
+      // kClaimControl without mtx (Settle), and another one that finds it marks
+      // that pending too: whoever holds the claim looks again before it lets go.
+      //
+      //   control:  FREE -> CONTROL -> FREE, clears PENDING;
+      //             RUN or CONTROL -> the same|PENDING (no lock)
+      //
       // An insert's EndRun comes from EndIdleInsertRuns, on the thread that
       // drives the engine's blocks, between two of them (issue #1415).
       //
@@ -737,9 +789,24 @@ namespace YSE {
       std::atomic<std::uint8_t> claim_{kClaimFree};
 
       // Control thread, under mtx, when a renderer appears on a patcher that
-      // had none (Mount, AttachInserts): land what a run the last renderer
-      // left behind still has queued, and free the claim.
+      // had none (Mount, AttachInserts), or Settle finds the run of one that is
+      // gone: land the parameters that run still has queued, and free the claim.
+      // Nothing outside a run.
       void LeaveStaleRunUnlocked();
+
+      // See ServeVoices and Settle. Set for good, under mtx; true from the start
+      // in a copy.
+      std::atomic<bool> settles_{false};
+
+      // Whoever holds the render claim: queued parameter plans, parameters that
+      // were set, and queued values, in that order. The first thing in a block.
+      void DeliverQueued(const GraphState* g);
+      // The same and the finished files, outside a block: on the audio thread for
+      // EndRun, on a control thread for Settle.
+      void LandOnAudioThread();
+      void LandOnControlThread();
+      // For whoever took kClaimControl without mtx: land, and give it back.
+      void LandAndRelease();
 
       // Audio thread, at the top of a block, before anything in it reads an
       // object. True when the renderer is (now) in a run and may render;
@@ -771,6 +838,7 @@ namespace YSE {
       // from the snapshot and the message is dropped.
       struct ValueMsg {
         ValueKind kind;
+        int depth; // voiceSource::Causing() of the sender
         int intVal;
         float floatVal;
         char target[kValueNameCap]; // null-terminated gReceive DataName()
@@ -795,6 +863,7 @@ namespace YSE {
       // object's inlet: a number (a list of one is one) sets it, a bang has it
       // sent again, any other list is ignored. Any thread; no allocation, no
       // lock.
+      static void ApplyToParameter(parameterCell& cell, const voiceMessage& message);
       static void ApplyToParameter(parameterCell& cell, ValueKind kind, int intVal, float floatVal,
                                    const char* listVal, std::size_t listLength);
 
@@ -811,6 +880,9 @@ namespace YSE {
       // or parameter exists (so the caller only falls back to OSC when there is
       // genuinely no in-patcher target).
       bool EnqueueValue(ValueMsg& msg, const std::string& to);
+      // The same without the log line for a full queue, which it reports.
+      enum class Queued : std::uint8_t { NoTarget, Taken, Full };
+      Queued QueueValue(ValueMsg& msg, const std::string& to);
 
       // ---- Live SetParams (issue #234) ----
 
@@ -834,7 +906,7 @@ namespace YSE {
       // Audio thread, top of Calculate (before the value drain): apply every
       // queued scalar plan whose target is still in the pinned snapshot.
       // Plain/atomic stores only — no allocation, no locks. Also called by
-      // EndRun on the audio thread as a run ends, and by SetObjectParams on
+      // EndRun on the audio thread as a run ends, by Settle, and by SetObjectParams on
       // the control thread, under mtx, when the patcher has no renderer
       // (issue #1409) or holds the claim outside a run (issue #1414), to land
       // what a renderer left queued.
@@ -853,6 +925,14 @@ namespace YSE {
       // claim back; in a run, queue `msg` for the next block and mark it
       // pending. Logs and drops `msg` when the queue is full.
       void ApplyOrQueueParams(ParamMsg& msg);
+
+      // SetObjectParams under mtx, for a handle of this patcher. Rebuilt: a new
+      // object was published. Applied: only numbers, and they are in place.
+      // Queued and Full only in a patcher that settles_: the plan is in
+      // paramQueue_ and the caller calls Settle() without mtx, or it is not,
+      // because there is no room.
+      enum class ParamsDone : std::uint8_t { Rebuilt, Applied, Queued, Full };
+      ParamsDone SetParamsUnlocked(YSE::pHandle* handle, const std::string& args);
 
       // Whether anything can render this patcher (issue #1409): a sound has
       // mounted it, or a DSP::patcherInsert is built on it. While neither
@@ -1097,8 +1177,11 @@ namespace YSE {
       // previous one, and schedule background reclamation. Brings every
       // ~poly's voices in line with its contents first (issue #1040), then the
       // parameters with their objects (issue #1495), and puts every new .r and
-      // parameter on the named bus after the swap (issue #1512).
-      void RebuildAndPublish();
+      // parameter on the named bus after the swap (issue #1512). `edit`: the host
+      // changed the structure, so the voices made from this patcher want new
+      // copies (issue #1480). A message that asked for the rebuild reaches the
+      // copies itself.
+      void RebuildAndPublish(bool edit = true);
 
       // ---- Parameters (issue #1495), all under mtx ----
       struct parameterEntry {
@@ -1477,6 +1560,10 @@ namespace YSE {
       // Only in a copy: see Note(). And a number no other copy has.
       const std::unique_ptr<voiceNote> note_;
       const std::uint64_t copyNumber_ = 0;
+      // Only in a copy: its objects by the InstanceTag() of the original (issue
+      // #1480). Under mtx. The host cannot edit a copy, so only Clear() takes a
+      // handle away.
+      std::unordered_map<std::uint64_t, pHandle*> byInstance_;
 
       // Audio thread, at the top of a block: hand the note to every .voicectl
       // and .voice.

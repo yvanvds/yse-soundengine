@@ -16,7 +16,6 @@
 // false on some host the case bails out and doctest counts it as a pass.
 
 #include <doctest/doctest.h>
-#include <atomic>
 #include <chrono>
 #include <cstddef>
 #include <memory>
@@ -31,32 +30,6 @@
 #include "internal/time.h"
 #include "support/pool_blocker.hpp"
 #include "support/timer_pacing.hpp"
-
-namespace {
-
-  // Close the engine while the background worker is parked, so that every job
-  // queued so far is dropped without a run (issue #1572). The marker is queued
-  // last and the ring is drained in order: once it is out, so are the others,
-  // and close() can have its worker back.
-  void closeDroppingJobs(TestHelpers::PoolBlocker& parked) {
-    struct : YSE::INTERNAL::threadPoolJob {
-      std::atomic<bool> ran{false};
-      void run() override {
-        ran = true;
-      }
-    } marker;
-    YSE::INTERNAL::Global().addSlowJob(&marker);
-    std::thread unpark([&] {
-      while (marker.isQueued())
-        std::this_thread::yield();
-      parked.release.store(true, std::memory_order_release);
-    });
-    YSE::System().close();
-    unpark.join();
-    CHECK_FALSE(marker.ran);
-  }
-
-} // namespace
 
 TEST_SUITE("synthlifecycle") {
 
@@ -205,7 +178,7 @@ TEST_SUITE("synthlifecycle") {
       syn.reset();
       for (int i = 0; i < 20; ++i)
         tick();
-      closeDroppingJobs(blocker);
+      TestHelpers::closeDroppingJobs(blocker);
     }
 
     // Nothing else is destroyed in this session, which would free them too.

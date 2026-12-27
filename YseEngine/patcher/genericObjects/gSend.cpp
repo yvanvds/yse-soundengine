@@ -93,7 +93,7 @@ namespace {
   // subscriber and a tap all still see it. Under globalOnly the bus is the only
   // path, so the publish goes untagged and reaches the local .r too.
   inline YSE::INTERNAL::BusOrigin OriginFor(int globalOnly, const patcherImplementation* p) {
-    return globalOnly ? 0 : p->BusOrigin();
+    return globalOnly ? voiceSource::EchoOrigin() : p->BusOrigin();
   }
 } // namespace
 

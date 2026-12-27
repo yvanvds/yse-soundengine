@@ -131,6 +131,10 @@ namespace YSE {
         (void)thread;
       }
 
+      /** @brief The patch is a synth voice and a note starts in this block (issue
+       *         #1480). The render thread. */
+      virtual void NoteStarts() {}
+
     protected:
       explicit parameterObject(bool isDSPObject);
 

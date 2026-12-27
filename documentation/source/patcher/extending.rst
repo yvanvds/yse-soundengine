@@ -1167,6 +1167,8 @@ before ``SetParams`` and ``SetParent``.
   Writes through ``FileIO()`` are refused there already.
 - Something the constructor took, such as a timer: override
   ``EnterVoiceCopy()``, call the base, and give it back.
+- What the host sends to the patcher is sent to each copy after it, by the same
+  calls. An object needs nothing for that.
 - Content the patcher shares by name with its voices, as ``~buffer`` does: only
   attach to it, and return it from ``SharedContent()``.
 

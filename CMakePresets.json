@@ -320,10 +320,10 @@
     },
     {
       "name": "tests-asan",
-      "displayName": "ASan patcher suite + send/return concurrency + sample streaming",
+      "displayName": "ASan patcher suite + send/return concurrency + sample streaming + patch voices",
       "configurePreset": "tests-asan",
       "output": { "outputOnFailure": true },
-      "filter": { "include": { "name": "yse_tests_patcher$|yse_tests_sendstress|yse_tests_samplestream" } },
+      "filter": { "include": { "name": "yse_tests_patcher$|yse_tests_sendstress|yse_tests_samplestream|yse_tests_patchervoicesynth" } },
       "environment": {
         "ASAN_OPTIONS": "detect_leaks=0"
       },

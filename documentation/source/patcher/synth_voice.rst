@@ -31,8 +31,52 @@ notes of a chord share nothing but names (see `Names`_).
   set up, like every prototype.
 - The copies start with the parameter values the patcher has at that moment
   (``.param``, ``~param``).
-- An edit, or a message from the host, after the copies are made does not
-  reach them. Controllers do: use ``.voicectl``.
+- As long as the patcher is there, the voices follow it: see `Changing the
+  patch while it plays`_.
+
+Changing the patch while it plays
+---------------------------------
+
+You edit one patch, and never see the copies. What you do to the patcher
+reaches all of them.
+
+**Values** are in every voice by its next block, also while a note sounds:
+
+- ``PassData``, ``PassBang`` and ``SetParameter``;
+- a message to an object through its ``pHandle``;
+- a ``SetParams`` that writes into the running object, such as a new cutoff for
+  ``~lp``;
+- a value from the bus for a ``.r`` or a parameter of the patch, and a
+  ``.s <name> 1`` in one of the voices;
+- a new name for the patcher.
+
+A voice that is silent keeps them for its next note, however many you send. So
+does a synth whose sound is paused or stopped. A new value is a step; use
+``~param`` for one that has to be smooth.
+
+**The structure** is for the next note: an object or a cord more or less,
+``Clear``, ``ParseJSON``, and a ``SetParams`` for which the object is built
+again (:ref:`which objects <patcher-setparams>`). To change such an object in a
+note, send the number to its inlet. A note that sounds is played to its end as it
+was, so it does not click and does not hang.
+
+The engine makes the new copies in the background once you have stopped editing
+for 30 ms, or after 250 ms when you do not stop. That needs
+``System().update()``, as everything does. Until all voices have played a note,
+the patch takes about twice the memory.
+
+A new copy starts like a patch that was just loaded, but with the present
+values of its parameters. Another value that you sent earlier, to a ``.r`` for
+example, is not in it. So use ``.param`` or ``~param`` for everything that can be
+turned.
+
+Once the patcher is destroyed, the voices play on as they are.
+
+.. note::
+
+   Each voice does what the message says. A message that adds something to a
+   store with a name, which all voices share (see `Names`_), adds it once for
+   the patcher and once for every voice.
 
 The note
 --------
@@ -120,7 +164,8 @@ shared.
      - In the voices
    * - ``.s`` / ``.r``, ``.forward``, ``~send`` / ``~receive``
      - Stay within the voice. A ``.s`` also goes out on the bus, so the host
-       hears it.
+       hears it. ``.s <name> 1`` reaches the ``.r`` of every voice, a moment
+       later: at the next ``System().update()``.
    * - ``.coll``, ``.dict``, ``.array``, ``.value`` … with a name
      - One store, for the patcher and all voices. A ``.value`` is how a note can
        leave its pitch for the next one to glide from.

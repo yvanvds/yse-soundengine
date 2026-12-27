@@ -70,6 +70,27 @@ namespace YSE {
         return count < kMaxQueues ? count : kMaxQueues;
       }
 
+      thread_local BusOrigin tDelivering = 0;
+
+      // Says what delivering() answers while a callback runs, one inside another
+      // too.
+      class DeliveringScope {
+      public:
+        explicit DeliveringScope(BusOrigin origin) : outer_(tDelivering) {
+          tDelivering = origin;
+        }
+        ~DeliveringScope() {
+          tDelivering = outer_;
+        }
+        DeliveringScope(const DeliveringScope&) = delete;
+        DeliveringScope& operator=(const DeliveringScope&) = delete;
+        DeliveringScope(DeliveringScope&&) = delete;
+        DeliveringScope& operator=(DeliveringScope&&) = delete;
+
+      private:
+        const BusOrigin outer_;
+      };
+
       // Gives back a hold dispatch() has acquired, also when the callback throws.
       class HoldReleaser {
       public:
@@ -238,6 +259,10 @@ namespace YSE {
       taps_.erase(it);
     }
 
+    BusOrigin NamedBus::delivering() {
+      return tDelivering;
+    }
+
     void NamedBus::drainPending() {
       // Drain every producer queue. Each is single-consumer (only this call
       // pops), so touching them all from the update thread is race-free. Empty
@@ -304,6 +329,7 @@ namespace YSE {
           }
         }
       }
+      const DeliveringScope scope(origin);
       for (const auto& sub : picked) {
         // One at a time, and only just before its own callback (issue #1491): a
         // callback may unsubscribe or destroy a subscriber further down the

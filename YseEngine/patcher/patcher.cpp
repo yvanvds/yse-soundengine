@@ -6,6 +6,27 @@
 
 using namespace YSE;
 
+namespace {
+  // What the host sends to a name, for the patcher and for the synth voices made
+  // from it (issue #1480).
+  template <typename... Value>
+  bool Pass(PATCHER::patcherImplementation& to, const std::string& name, const Value&... value) {
+    using PATCHER::voiceMessage;
+    bool found = false;
+    PATCHER::voiceSource::Send(
+        to.Forward(),
+        [&] { return voiceMessage::To(voiceMessage::Target::Receiver, name).With(value...); },
+        [&] {
+          if constexpr (sizeof...(Value) == 0) {
+            found = to.PassBang(name, T_GUI);
+          } else {
+            found = to.PassData(value..., name, T_GUI);
+          }
+        });
+    return found;
+  }
+} // namespace
+
 patcher::patcher() : pimpl(nullptr) {}
 
 patcher::~patcher() {
@@ -172,7 +193,7 @@ bool patcher::PassBang(const std::string& to) {
     INTERNAL::LogImpl().emit(E_ERROR, "PassBang called on nullptr to " + to);
     return false;
   }
-  return pimpl->PassBang(to, T_GUI);
+  return Pass(*pimpl, to);
 }
 
 bool patcher::PassData(int value, const std::string& to) {
@@ -180,7 +201,7 @@ bool patcher::PassData(int value, const std::string& to) {
     INTERNAL::LogImpl().emit(E_ERROR, "PassData (int) called on nullptr to " + to);
     return false;
   }
-  return pimpl->PassData(value, to, T_GUI);
+  return Pass(*pimpl, to, value);
 }
 
 bool patcher::PassData(float value, const std::string& to) {
@@ -188,7 +209,7 @@ bool patcher::PassData(float value, const std::string& to) {
     INTERNAL::LogImpl().emit(E_ERROR, "PassData (float) called on nullptr to " + to);
     return false;
   }
-  return pimpl->PassData(value, to, T_GUI);
+  return Pass(*pimpl, to, value);
 }
 
 bool patcher::PassData(const std::string& value, const std::string& to) {
@@ -196,7 +217,7 @@ bool patcher::PassData(const std::string& value, const std::string& to) {
     INTERNAL::LogImpl().emit(E_ERROR, "PassData (string) called on nullptr to " + to);
     return false;
   }
-  return pimpl->PassData(value, to, T_GUI);
+  return Pass(*pimpl, to, value);
 }
 
 unsigned int patcher::Parameters() {

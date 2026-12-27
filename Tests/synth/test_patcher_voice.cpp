@@ -5,10 +5,15 @@
 #include <doctest/doctest.h>
 
 #include <algorithm>
+#include <atomic>
+#include <chrono>
 #include <cmath>
+#include <cstdint>
 #include <filesystem>
+#include <iterator>
 #include <memory>
 #include <string>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -162,6 +167,14 @@ namespace {
     patch.Connect(value, outlet, level, 0);
     patch.Connect(level, 0, patch.CreateObject("~dac"), 0);
     return value;
+  }
+
+  // What the engine does for the voices once the edits have paused: update() asks
+  // for the job, and the pool runs it.
+  void BringCopies() {
+    using YSE::PATCHER::voiceSource;
+    voiceSource::UpdateAll(voiceSource::clock::now() + voiceSource::EDIT_PAUSE);
+    voiceSource::FinishJob();
   }
 
   struct LogCapture : YSE::logHandler {
@@ -836,6 +849,563 @@ TEST_SUITE("patchervoice") {
     v.On(60.f);
     v.Blocks(BlocksFor(2.0));
     CHECK(v.Last() == doctest::Approx(2000.f).epsilon(0.012));
+  }
+
+  // ─── edits while they play (issue #1480) ────────────────────────────────────
+
+  TEST_CASE("patcherVoice: SetParams with numbers reaches every voice (#1480)") {
+    YSE::patcher patch;
+    patch.create(1);
+    pHandle* level = patch.CreateObject("~+", "0.25");
+    patch.Connect(level, 0, patch.CreateObject("~dac"), 0);
+    patcherVoice prototype(patch);
+    Voice sounding(prototype);
+    Voice silent(prototype);
+    sounding.On(60.f);
+    CHECK(sounding.Last() == doctest::Approx(0.25f));
+    level->SetParams("0.5");
+    CHECK(sounding.Blocks(1).front() == doctest::Approx(0.5f));
+    silent.On(60.f);
+    CHECK(silent.Blocks(1).front() == doctest::Approx(0.5f));
+    level->SetParams("0.75");
+    CHECK(sounding.Last() == doctest::Approx(0.75f));
+    CHECK(silent.Last() == doctest::Approx(0.75f));
+  }
+
+  TEST_CASE("patcherVoice: every message of the host reaches every voice (#1480)") {
+    YSE::patcher patch;
+    patch.create(1);
+    pHandle* level = patch.CreateObject("~sig");
+    pHandle* number = patch.CreateObject(".f");
+    pHandle* counter = patch.CreateObject(".counter");
+    patch.Connect(patch.CreateObject(".r", "x"), 0, level, 0);
+    patch.Connect(patch.CreateObject(".r", "tick"), 0, counter, 0);
+    patch.Connect(counter, 0, level, 0);
+    patch.Connect(number, 0, level, 0);
+    patch.Connect(patch.CreateObject(".param", "gain 0 0 1"), 0, level, 0);
+    patch.Connect(level, 0, patch.CreateObject("~dac"), 0);
+    patcherVoice prototype(patch);
+    Voice sounding(prototype);
+    Voice silent(prototype);
+    sounding.On(60.f);
+    sounding.Block();
+    // The next block of the one that plays, and the first of a note of the other,
+    // which fades in after the cut.
+    const auto both = [&](float expected) {
+      CHECK(sounding.Blocks(1).front() == doctest::Approx(expected));
+      silent.On(60.f);
+      CHECK(silent.Blocks(4).back() == doctest::Approx(expected));
+      silent.voice->takenAway();
+      silent.intent = YSE::SS_STOPPED;
+    };
+    CHECK(patch.PassData(0.5f, "x"));
+    both(0.5f);
+    CHECK(patch.PassData(2, "x"));
+    both(2.f);
+    CHECK(patch.PassData(std::string("0.125"), "x"));
+    both(0.125f);
+    CHECK(patch.PassBang("tick"));
+    const float first = sounding.Last();
+    CHECK(patch.PassBang("tick"));
+    both(first + 1.f);
+    number->SetFloatData(0, 0.375f);
+    both(0.375f);
+    number->SetIntData(0, 3);
+    both(3.f);
+    level->SetListData(0, "set 0 0.25");
+    both(0.25f);
+    number->SetBang(0); // sends what it has
+    both(3.f);
+    CHECK(patch.SetParameter("gain", 0.625f));
+    both(0.625f);
+    // As a `.s` does it for any name.
+    CHECK(patch.PassData(0.875f, "gain"));
+    both(0.875f);
+  }
+
+  TEST_CASE("patcherVoice: SetParams in a ~poly reaches every voice (#1480)") {
+    YSE::patcher patch;
+    patch.create(1);
+    pHandle* poly = patch.CreateObject("~poly", "v 2");
+    pHandle* sig = patch.CreateObject("~sig", "0.25");
+    pHandle* out = patch.CreateObject("~out", "0");
+    patch.SetContainer(sig, poly);
+    patch.SetContainer(out, poly);
+    patch.Connect(sig, 0, out, 0);
+    patch.Connect(poly, 0, patch.CreateObject("~dac"), 0);
+    Voice v(patch);
+    v.On(60.f);
+    CHECK(v.Last() == doctest::Approx(0.5f));
+    sig->SetParams("0.5");
+    BringCopies();
+    v.On(60.f);
+    CHECK(v.Last() == doctest::Approx(1.f));
+  }
+
+  TEST_CASE("patcherVoice: a silent voice does not lose messages (#1480)") {
+    LogCapture log;
+    YSE::patcher patch;
+    patch.create(1);
+    pHandle* sum = patch.CreateObject("~+");
+    pHandle* named = patch.CreateObject("~sig");
+    pHandle* own = patch.CreateObject("~+", "0");
+    pHandle* shown = patch.CreateObject(".f");
+    pHandle* named_r = patch.CreateObject(".r", "x");
+    patch.Connect(named_r, 0, named, 0);
+    patch.Connect(named_r, 0, shown, 0);
+    patch.Connect(named, 0, sum, 0);
+    patch.Connect(own, 0, sum, 1);
+    patch.Connect(sum, 0, patch.CreateObject("~dac"), 0);
+    Voice v(patch);
+    float scale = 0.f;
+    const auto thousand = [&](float by) {
+      scale = by;
+      for (int i = 1; i <= 1000; i++) {
+        CHECK_MESSAGE(patch.PassData(static_cast<float>(i) * scale, "x"), i);
+        own->SetParams(std::to_string(i));
+      }
+    };
+    SUBCASE("between two notes") {
+      v.On(60.f);
+      v.Block();
+      v.Off();
+      v.BlocksToEnd(BlocksFor(1.));
+      REQUIRE(v.Ended());
+      thousand(1.f);
+      v.On(60.f);
+      CHECK(v.Blocks(1).front() == doctest::Approx(2000.f));
+    }
+    SUBCASE("while the sound of the synth is paused") {
+      v.On(60.f);
+      v.Block();
+      v.voice->suspended();
+      thousand(2.f);
+      CHECK(v.Blocks(1).front() == doctest::Approx(3000.f)); // the note goes on
+    }
+    SUBCASE("while nothing calls the voice, and it was not told") {
+      v.On(60.f);
+      v.Block();
+      thousand(3.f);
+      v.Block();
+      YSE::PATCHER::voiceSource::UpdateAll(); // as before every block
+      v.Block();
+      YSE::PATCHER::voiceSource::UpdateAll();
+      CHECK(v.Last() == doctest::Approx(4000.f));
+    }
+    // The patcher itself, which nothing renders.
+    CHECK(std::stof(shown->GetGuiValue()) == doctest::Approx(1000.f * scale));
+    CHECK(log.Count("queue full") == 0);
+  }
+
+  TEST_CASE("patcherVoice: ~param starts a note at the value of now, and ramps in a note (#1480)") {
+    YSE::patcher patch;
+    patch.create(1);
+    patch.Connect(patch.CreateObject("~param", "level 0 0 1"), 0, patch.CreateObject("~dac"), 0);
+    Voice v(patch);
+    v.On(60.f);
+    CHECK(v.Last() == doctest::Approx(0.f));
+    patch.SetParameter("level", 1.f);
+    const std::vector<float> ramp = v.Blocks(1);
+    CHECK(ramp.front() < 0.5f);
+    CHECK(Step(ramp) < 0.1f);
+    v.Off();
+    v.BlocksToEnd(BlocksFor(2.));
+    REQUIRE(v.Ended());
+    patch.SetParameter("level", 0.25f);
+    v.On(60.f);
+    CHECK(v.Blocks(1).front() == doctest::Approx(0.25f));
+  }
+
+  TEST_CASE("patcherVoice: a number goes to the object it was sent to, not to its ID (#1480)") {
+    YSE::patcher patch;
+    patch.create(1);
+    pHandle* dac = patch.CreateObject("~dac");
+    pHandle* old = patch.CreateObject("~+", "0.25");
+    patch.Connect(old, 0, dac, 0);
+    const unsigned int id = old->GetID();
+    Voice v(patch);
+    v.On(60.f);
+    v.Block();
+    patch.DeleteObject(old);
+    pHandle* fresh = patch.CreateObject("~+", "0.5");
+    patch.Connect(fresh, 0, dac, 0);
+    REQUIRE(fresh->GetID() == id);
+    fresh->SetParams("0.75");
+    fresh->SetFloatData(1, 0.75f);
+    CHECK(v.Last() == doctest::Approx(0.25f)); // it plays the one that was there
+    BringCopies();
+    v.On(60.f);
+    CHECK(v.Last() == doctest::Approx(0.75f));
+  }
+
+  TEST_CASE("patcherVoice: a new structure is for the next note, a number for both (#1480)") {
+    YSE::patcher patch;
+    patch.create(1);
+    pHandle* first = patch.CreateObject("~+", "0.25");
+    pHandle* dac = patch.CreateObject("~dac");
+    patch.Connect(first, 0, dac, 0);
+    Voice v(patch);
+    v.On(60.f);
+    v.Block();
+    pHandle* second = patch.CreateObject("~sig", "0.5");
+    patch.Connect(second, 0, dac, 0);
+    BringCopies();
+    CHECK(v.Last() == doctest::Approx(0.25f));
+    first->SetParams("0.125");
+    CHECK(v.Last() == doctest::Approx(0.125f));
+    v.On(62.f);
+    CHECK(v.Last() == doctest::Approx(0.625f));
+    // And one object less.
+    patch.DeleteObject(first);
+    BringCopies();
+    CHECK(v.Last() == doctest::Approx(0.625f));
+    v.On(62.f);
+    CHECK(v.Last() == doctest::Approx(0.5f));
+  }
+
+  TEST_CASE("patcherVoice: a note keeps its copy until it ends, through its release (#1480)") {
+    YSE::patcher patch;
+    patch.create(1);
+    BuildInstrument(patch, "5 0 1 200");
+    Voice v(patch);
+    v.On(69.f);
+    v.Blocks(20);
+    const float smooth = Step(v.Blocks(20));
+    patch.Clear();
+    BringCopies();
+    std::vector<float> heard = v.Blocks(20);
+    v.Off();
+    while (!v.Ended() && heard.size() < 200000) {
+      YSE::DSP::buffer& out = v.Block();
+      heard.insert(heard.end(), out.getPtr(), out.getPtr() + out.getLength());
+    }
+    REQUIRE(v.Ended()); // it does not hang
+    CHECK(heard.size() > static_cast<std::size_t>(YSE::SAMPLERATE / 5));
+    CHECK(Step(heard) <= smooth * 1.05f); // and does not click
+    v.On(69.f);
+    CHECK(Peak(v.Blocks(20)) == 0.f); // the patch is empty now
+  }
+
+  TEST_CASE("patcherVoice: new copies wait until the edits pause, for a while (#1480)") {
+    using YSE::PATCHER::voiceSource;
+    YSE::patcher patch;
+    patch.create(1);
+    pHandle* dac = patch.CreateObject("~dac");
+    Voice v(patch);
+    const std::size_t before = YSE::PATCHER::patcherImplementation::LiveCount();
+    const auto made = [&](voiceSource::clock::time_point now) {
+      voiceSource::UpdateAll(now);
+      voiceSource::FinishJob();
+      return YSE::PATCHER::patcherImplementation::LiveCount() - before;
+    };
+    CHECK(made(voiceSource::clock::now() + std::chrono::seconds(1)) == 0); // no edit, no copy
+    // Where an object is drawn is no edit, and neither is a number.
+    dac->SetGuiProperty("x", "10");
+    patch.PassData(1.f, "nobody");
+    CHECK(made(voiceSource::clock::now() + std::chrono::seconds(1)) == 0);
+
+    const auto early = voiceSource::clock::now();
+    patch.Connect(patch.CreateObject("~sig", "0.5"), 0, dac, 0);
+    const auto late = voiceSource::clock::now();
+    CHECK(made(early + voiceSource::EDIT_PAUSE - std::chrono::milliseconds(1)) == 0);
+    CHECK(made(late + voiceSource::EDIT_PAUSE) == 1);
+    CHECK(made(late + std::chrono::seconds(1)) == 1); // once
+
+    // Edits that do not pause: at the latest after EDIT_LIMIT.
+    const auto start = voiceSource::clock::now();
+    v.On(60.f); // takes the copy
+    v.Block();
+    CHECK(made(start) == 0); // and the old one is freed
+    bool found = false;
+    while (!found && voiceSource::clock::now() < start + std::chrono::seconds(5)) {
+      patch.DeleteObject(patch.CreateObject("~sig"));
+      found = made(voiceSource::clock::now()) == 1;
+      std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    }
+    CHECK(found);
+  }
+
+  TEST_CASE("patcherVoice: many edits do not pile up copies (#1480)") {
+    YSE::patcher patch;
+    patch.create(1);
+    pHandle* dac = patch.CreateObject("~dac");
+    patcherVoice prototype(patch);
+    std::vector<std::unique_ptr<Voice>> voices;
+    voices.reserve(4);
+    for (int i = 0; i < 4; i++)
+      voices.push_back(std::make_unique<Voice>(prototype));
+    const std::size_t before = YSE::PATCHER::patcherImplementation::LiveCount();
+    for (auto& v : voices) {
+      v->On(60.f);
+      v->Block();
+    }
+    std::size_t most = 0;
+    for (int i = 0; i < 40; i++) {
+      patch.Connect(patch.CreateObject("~sig", "0.01"), 0, dac, 0);
+      BringCopies();
+      most = std::max(most, YSE::PATCHER::patcherImplementation::LiveCount());
+      // One voice plays on, one never does anything, and two start notes.
+      voices[0]->Block();
+      if (i % 3 == 0) voices[2]->On(60.f);
+      voices[2]->Block();
+      voices[3]->On(60.f);
+      voices[3]->Block();
+      most = std::max(most, YSE::PATCHER::patcherImplementation::LiveCount());
+    }
+    CHECK(most <= before + 2 * voices.size());
+    CHECK(voices[0]->Last() == doctest::Approx(0.f));
+    CHECK(voices[3]->Last() == doctest::Approx(0.4f));
+    voices.clear(); // with copies that wait, and that were given back
+    CHECK(YSE::PATCHER::patcherImplementation::LiveCount() == before - 4);
+  }
+
+  TEST_CASE("patcherVoice: a new copy starts with the parameter values of now (#1480)") {
+    YSE::patcher patch;
+    patch.create(1);
+    pHandle* dac = patch.CreateObject("~dac");
+    patch.Connect(patch.CreateObject("~param", "level 0.1 0 1"), 0, dac, 0);
+    Voice v(patch);
+    patch.SetParameter("level", 0.5f);
+    patch.Connect(patch.CreateObject("~sig", "0.25"), 0, dac, 0);
+    BringCopies();
+    v.On(60.f);
+    CHECK(v.Last() == doctest::Approx(0.75f));
+    // Set after the copy was made, and before it is used.
+    patch.CreateObject("~sig");
+    BringCopies();
+    patch.SetParameter("level", 0.625f);
+    v.On(60.f);
+    CHECK(v.Last() == doctest::Approx(0.875f));
+  }
+
+  TEST_CASE("patcherVoice: a new structure is taken without an allocation (#1480)") {
+    if (!TestHelpers::probeCountsAllocations()) return;
+    YSE::patcher patch;
+    patch.create(1);
+    BuildInstrument(patch);
+    patch.CreateObject(".param", "gain 0 0 1");
+    patch.CreateObject("~param", "level 0 0 1");
+    Voice v(patch);
+    v.On(60.f);
+    v.Block();
+    patch.CreateObject("~sig");
+    BringCopies();
+    patch.SetParameter("level", 1.f);
+    int count = 0;
+    {
+      const TestHelpers::ProbeScope probe;
+      v.On(62.f);
+      for (int i = 0; i < 10; i++)
+        v.Block();
+      v.voice->suspended();
+      v.Block();
+      count = TestHelpers::g_alloc_count.load();
+    }
+    CHECK(count == 0);
+    CHECK(Peak(v.Blocks(4)) > 0.05f);
+  }
+
+  TEST_CASE("patcherVoice: the patcher may go right after an edit (#1480)") {
+    auto patch = std::make_unique<YSE::patcher>();
+    patch->create(1);
+    pHandle* dac = patch->CreateObject("~dac");
+    patch->Connect(patch->CreateObject("~sig", "0.25"), 0, dac, 0);
+    Voice v(*patch);
+    v.On(60.f);
+    v.Block();
+    patch->Connect(patch->CreateObject("~sig", "0.5"), 0, dac, 0);
+    patch.reset();
+    CHECK(v.Last() == doctest::Approx(0.25f));
+    BringCopies(); // from the last definition
+    v.On(60.f);
+    CHECK(v.Last() == doctest::Approx(0.75f));
+  }
+
+  TEST_CASE("patcherVoice: a new .voicectl gives its start value to the synth (#1480)") {
+    YSE::patcher patch;
+    patch.create(1);
+    pHandle* ctl = BuildLevel(patch, ".voicectl", "11 0.5", 0);
+    patcherVoice prototype(patch);
+    Voice v(prototype);
+    const auto keyboard = v.voice->createKeyboardState();
+    REQUIRE(keyboard != nullptr);
+    const auto start = [&](int number) {
+      Flt values[128];
+      std::fill(std::begin(values), std::end(values), -1.f);
+      keyboard->startControllers(values);
+      return values[number];
+    };
+    CHECK(start(11) == doctest::Approx(0.5f));
+    const std::uint64_t revision = keyboard->startRevision();
+    ctl->SetParams("11 0.25");
+    CHECK(start(11) == doctest::Approx(0.25f));
+    CHECK(keyboard->startRevision() != revision);
+    patch.CreateObject(".voicectl", "12 0.75");
+    BringCopies();
+    CHECK(start(12) == doctest::Approx(0.75f));
+  }
+
+  TEST_CASE("patcherVoice: a start value set while a copy is made is the one that stays (#1480)") {
+    YSE::patcher patch;
+    patch.create(1);
+    pHandle* ctl = BuildLevel(patch, ".voicectl", "11 0", 0);
+    patcherVoice prototype(patch);
+    Voice first(prototype);
+    const auto keyboard = first.voice->createKeyboardState();
+    REQUIRE(keyboard != nullptr);
+    int value = 0;
+    int wrong = 0;
+    // What the synth would read, against what was set last.
+    const auto check = [&] {
+      Flt values[128] = {};
+      keyboard->startControllers(values);
+      if (std::abs(values[11] - static_cast<float>(value) / 128.f) > 1e-4f) wrong++;
+    };
+    for (int i = 0; i < 300; i++) {
+      std::atomic<bool> made{false};
+      std::thread setup([&] {
+        const Voice other(prototype);
+        made = true;
+      });
+      for (int sent = 0; !made; sent++) {
+        check(); // the copy may be ready since the last one
+        if (sent >= 200) continue;
+        value = value % 128 + 1;
+        ctl->SetParams("11 " + std::to_string(static_cast<float>(value) / 128.f));
+      }
+      setup.join();
+      check();
+    }
+    CHECK(wrong == 0);
+  }
+
+  TEST_CASE("patcherVoice: a thread that sends all the time holds nobody up (#1480)") {
+    using clock = std::chrono::steady_clock;
+    YSE::patcher patch;
+    patch.create(1);
+    BuildLevel(patch, ".r", "x", 0);
+    patcherVoice prototype(patch);
+    std::vector<std::unique_ptr<Voice>> voices;
+    voices.reserve(8);
+    for (int i = 0; i < 8; i++)
+      voices.push_back(std::make_unique<Voice>(prototype));
+
+    std::atomic<int> sent{0};
+    std::atomic<bool> stop{false};
+    std::atomic<bool> late{false};
+    float last = 0.f;
+    std::thread sender([&] {
+      const auto limit = clock::now() + std::chrono::seconds(5);
+      for (int n = 0; !stop && !late; n++) {
+        last = static_cast<float>(n % 100) / 128.f;
+        patch.PassData(last, "x");
+        sent++;
+        late = clock::now() > limit;
+      }
+    });
+    // Two: the first may have been on its way already.
+    const auto sendsMore = [&] {
+      for (const int from = sent; sent < from + 2 && !late;)
+        std::this_thread::yield();
+    };
+    sendsMore();
+    const auto end = clock::now() + std::chrono::milliseconds(500);
+    while (clock::now() < end)
+      YSE::PATCHER::voiceSource::UpdateAll();
+    voices.push_back(std::make_unique<Voice>(prototype));
+    sendsMore(); // what came before is not in a new copy
+    stop = true;
+    sender.join();
+    CHECK_FALSE(late);
+
+    // And the last value is there after the next update.
+    YSE::PATCHER::voiceSource::UpdateAll();
+    for (std::size_t i = 0; i < voices.size(); i++) {
+      CAPTURE(i);
+      voices[i]->On(60.f);
+      CHECK(voices[i]->Last() == doctest::Approx(last));
+    }
+  }
+
+  TEST_CASE("patcherVoice: a patch that sends to itself does not go round for ever (#1480)") {
+    YSE::patcher patch;
+    patch.create(1);
+    pHandle* level = patch.CreateObject("~sig");
+    pHandle* in = patch.CreateObject(".r", "x");
+    patch.Connect(in, 0, level, 0);
+    patch.Connect(in, 0, patch.CreateObject(".s", "x"), 0);
+    patch.Connect(level, 0, patch.CreateObject("~dac"), 0);
+    Voice v(patch);
+    patch.PassData(0.5f, "x");
+    v.On(60.f);
+    CHECK(v.Last() == doctest::Approx(0.5f));
+  }
+
+  TEST_CASE("patcherVoice: edits and messages from one thread, notes on another (#1480)") {
+    // For the sanitizers. Nothing is lost at the end.
+    using YSE::PATCHER::voiceSource;
+    YSE::patcher patch;
+    patch.create(1);
+    pHandle* dac = patch.CreateObject("~dac");
+    pHandle* named = patch.CreateObject("~sig");
+    pHandle* own = patch.CreateObject("~+", "0");
+    // A parameter: a copy that is made at the very end has its value too.
+    patch.Connect(patch.CreateObject(".param", "x 0 0 1000"), 0, named, 0);
+    patch.Connect(patch.CreateObject(".r", "y"), 0, patch.CreateObject(".f"), 0);
+    patch.Connect(named, 0, dac, 0);
+    patch.Connect(own, 0, dac, 0);
+    patch.CreateObject("~param", "level 0 0 1");
+    patcherVoice prototype(patch);
+    Voice a(prototype);
+    Voice b(prototype);
+    std::atomic<bool> stop{false};
+    std::thread audio([&] {
+      int n = 0;
+      while (!stop.load(std::memory_order_relaxed)) {
+        for (Voice* v : {&a, &b}) {
+          if (n % 7 == 0) v->On(60.f);
+          if (n % 11 == 0) v->voice->suspended();
+          if (n % 13 == 0) {
+            v->voice->takenAway();
+            v->intent = YSE::SS_STOPPED;
+          }
+          if (!v->Ended()) v->Block();
+          n++;
+        }
+        std::this_thread::yield();
+      }
+    });
+    std::thread pool([&] {
+      while (!stop.load(std::memory_order_relaxed)) {
+        voiceSource::UpdateAll(voiceSource::clock::now() + voiceSource::EDIT_PAUSE);
+        voiceSource::FinishJob();
+        std::this_thread::yield();
+      }
+    });
+    for (int i = 1; i <= 300; i++) {
+      patch.PassData(static_cast<float>(i), "x");
+      patch.PassData(i, "y");
+      own->SetParams(std::to_string(i));
+      patch.SetParameter("level", static_cast<float>(i % 2));
+      if (i % 5 == 0) {
+        pHandle* extra = patch.CreateObject("~sig", "0");
+        patch.Connect(extra, 0, dac, 0);
+        extra->SetParams("0.0");
+        patch.DeleteObject(extra);
+      }
+      if (i % 50 == 0) patch.name("voices_" + std::to_string(i));
+    }
+    stop = true;
+    audio.join();
+    pool.join();
+    voiceSource::UpdateAll();
+    for (Voice* v : {&a, &b}) {
+      v->Block();
+      voiceSource::UpdateAll();
+      v->On(60.f);
+      v->Block();
+      CHECK(v->Last() == doctest::Approx(600.f));
+    }
   }
 
 } // TEST_SUITE("patchervoice")

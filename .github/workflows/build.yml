@@ -579,10 +579,10 @@ jobs:
         run: cmake --build --preset tests-${{ matrix.san }}
       - name: Run sanitizer gate
         # The tests-${san} test preset picks what runs: the full yse_tests_patcher
-        # suite plus yse_tests_sendstress (issue #727) and yse_tests_samplestream
-        # (issue #1477) on asan, and on tsan the
-        # whole ctest set minus the two slow entries, yse_unit_tests and
-        # yse_tests_contentpack (issue #824). The asan preset also sets
+        # suite plus yse_tests_sendstress (issue #727), yse_tests_samplestream
+        # (issue #1477) and yse_tests_patchervoicesynth (issue #1480) on asan, and
+        # on tsan the whole ctest set minus the two slow entries, yse_unit_tests
+        # and yse_tests_contentpack (issue #824). The asan preset also sets
         # ASAN_OPTIONS=detect_leaks=0 (the process-global thread pools / named bus
         # are intentionally never torn down).
         #

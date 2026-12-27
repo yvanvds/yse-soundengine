@@ -11,11 +11,15 @@
 #include <doctest/doctest.h>
 
 #include <algorithm>
+#include <atomic>
+#include <chrono>
 #include <cmath>
+#include <cstddef>
 #include <fstream>
 #include <iterator>
 #include <memory>
 #include <string>
+#include <thread>
 #include <variant>
 #include <vector>
 
@@ -24,7 +28,11 @@
 #include "headers/constants.hpp"
 #include "internal/namedBus.h"
 #include "patcher/pHandle.hpp"
+#include "patcher/patcherImplementation.h"
+#include "patcher/voiceSource.h"
+#include "support/pool_blocker.hpp"
 #include "support/timer_pacing.hpp"
+#include "support/work_file.hpp"
 #include "synth/patcherVoice.hpp"
 
 namespace {
@@ -491,6 +499,418 @@ TEST_SUITE("patchervoicesynth") {
     Render(4);
     YSE::System().close();
     CHECK(true);
+  }
+
+  // ─── edits while it plays (issue #1480) ─────────────────────────────────────
+
+  TEST_CASE("patcherVoice: the bus, .s <name> 1 and a new name reach every voice (#1480)") {
+    const Rig rig;
+    if (!rig.ready) return;
+    YSE::patcher patch;
+    patch.create(1);
+    patch.name("voices_1480");
+    pHandle* note = patch.CreateObject(".voice");
+    pHandle* level = patch.CreateObject("~sig");
+    patch.Connect(patch.CreateObject(".r", "x"), 0, level, 0);
+    // Two of one name are one message for the voices.
+    pHandle* counter = patch.CreateObject(".counter");
+    pHandle* counted = patch.CreateObject("~sig");
+    patch.Connect(patch.CreateObject(".r", "tick"), 0, counter, 0);
+    patch.CreateObject(".r", "tick");
+    patch.Connect(counter, 0, counted, 0);
+    pHandle* dac = patch.CreateObject("~dac");
+    patch.Connect(level, 0, dac, 0);
+    patch.Connect(counted, 0, dac, 0);
+    // Keeps the voices from fading out.
+    patch.Connect(note, 2, patch.CreateObject(".i"), 0);
+    Instrument in(patch, 2);
+    auto& bus = YSE::INTERNAL::Bus();
+    // Both voices sound the same level, so the sum is twice that.
+    in.syn.noteOn(1, 60, 1.f);
+    in.syn.noteOn(1, 64, 1.f);
+    Render(8);
+    const auto send = [&](const std::string& address, float value) {
+      bus.publish(address, value, YSE::T_GUI);
+      Render(4);
+      return in.Hear(1).back();
+    };
+    const float unit = send("patcher.voices_1480.x", 1.f);
+    REQUIRE(unit > 0.f);
+    CHECK(send("patcher.voices_1480.x", 0.5f) / unit == doctest::Approx(0.5f));
+
+    bus.publish("patcher.voices_1480.tick", std::monostate{}, YSE::T_GUI);
+    Render(4);
+    const float one = in.Hear(1).back();
+    bus.publish("patcher.voices_1480.tick", std::monostate{}, YSE::T_GUI);
+    Render(4);
+    CHECK((in.Hear(1).back() - one) / unit == doctest::Approx(1.f));
+
+    patch.name("renamed_1480");
+    const float before = in.Hear(1).back();
+    CHECK(send("patcher.voices_1480.x", 0.25f) == doctest::Approx(before));
+    CHECK((send("patcher.renamed_1480.x", 0.25f) - before) / unit == doctest::Approx(-0.25f));
+  }
+
+  TEST_CASE("patcherVoice: one voice can send to all with .s <name> 1 (#1480)") {
+    const Rig rig;
+    if (!rig.ready) return;
+    YSE::patcher patch;
+    patch.create(1);
+    pHandle* note = patch.CreateObject(".voice");
+    pHandle* level = patch.CreateObject("~sig");
+    patch.Connect(note, 0, patch.CreateObject(".s", "pitch 1"), 0);
+    patch.Connect(patch.CreateObject(".r", "pitch"), 0, level, 0);
+    patch.Connect(level, 0, patch.CreateObject("~dac"), 0);
+    patch.Connect(note, 2, patch.CreateObject(".i"), 0);
+    Instrument in(patch, 2);
+    in.syn.noteOn(1, 60, 1.f);
+    Render(8);
+    const float one = in.Hear(1).back(); // one voice at 60
+    REQUIRE(one > 0.f);
+    in.syn.noteOn(1, 30, 1.f);
+    Render(8);
+    CHECK(in.Hear(1).back() / one == doctest::Approx(60. / 60.)); // two at 30
+  }
+
+  TEST_CASE("patcherVoice: a loop through .s <name> 1 ends (#1480)") {
+    // Every voice sends to every voice.
+    for (const bool counts : {false, true}) {
+      CAPTURE(counts);
+      const Rig rig;
+      if (!rig.ready) return;
+      YSE::patcher patch;
+      patch.create(1);
+      patch.name("loop_1480");
+      pHandle* in = patch.CreateObject(".r", "x");
+      pHandle* out = patch.CreateObject(".s", "x 1");
+      pHandle* note = patch.CreateObject(".voice");
+      if (counts) {
+        pHandle* one = patch.CreateObject(".+", "1");
+        patch.Connect(in, 0, one, 0);
+        patch.Connect(one, 0, out, 0);
+      } else {
+        patch.Connect(in, 0, out, 0);
+      }
+      patch.Connect(note, 2, patch.CreateObject(".i"), 0);
+      Instrument playing(patch, 8);
+      for (int n = 60; n < 68; n++)
+        playing.syn.noteOn(1, n, 1.f);
+      Render(4);
+      int heard = 0;
+      const YSE::INTERNAL::SubHandle tap = YSE::INTERNAL::Bus().subscribe(
+          "patcher.loop_1480.x", [&heard](const YSE::INTERNAL::BusValue&) { heard++; });
+      patch.PassData(1.f, "x");
+      Render(30);
+      CHECK(heard > 8);
+      heard = 0;
+      Render(30);
+      CHECK(heard == 0);
+      YSE::INTERNAL::Bus().unsubscribe(tap);
+    }
+  }
+
+  TEST_CASE("patcherVoice: values sent while the sound is paused or stopped arrive (#1480)") {
+    const Rig rig;
+    if (!rig.ready) return;
+    YSE::patcher patch;
+    patch.create(1);
+    pHandle* note = patch.CreateObject(".voice");
+    pHandle* named = patch.CreateObject("~sig");
+    pHandle* own = patch.CreateObject("~+", "0");
+    pHandle* sum = patch.CreateObject("~+");
+    patch.Connect(patch.CreateObject(".r", "x"), 0, named, 0);
+    patch.Connect(named, 0, sum, 0);
+    patch.Connect(own, 0, sum, 1);
+    patch.Connect(sum, 0, patch.CreateObject("~dac"), 0);
+    patch.Connect(note, 2, patch.CreateObject(".i"), 0);
+    Instrument in(patch, 1);
+    patch.PassData(1.f, "x");
+    in.syn.noteOn(1, 60, 1.f);
+    Render(8);
+    const float unit = in.Hear(1).back();
+    REQUIRE(unit > 0.f);
+    const auto thousand = [&] {
+      for (int i = 1; i <= 1000; i++) {
+        patch.PassData(static_cast<float>(i % 7) / 8.f, "x");
+        own->SetParams(std::to_string(static_cast<float>(i % 3) / 8.f));
+      }
+      return static_cast<float>(1000 % 7 + 1000 % 3) / 8.f;
+    };
+    in.snd.pause();
+    Render(20);
+    float last = thousand();
+    in.snd.play();
+    Render(20);
+    CHECK(in.Hear(1).back() / unit == doctest::Approx(last)); // the note goes on
+
+    patch.PassData(1.f, "x");
+    in.snd.stop();
+    Render(20);
+    last = thousand();
+    in.snd.play();
+    in.syn.noteOn(1, 60, 1.f);
+    Render(20);
+    CHECK(in.Hear(1).back() / unit == doctest::Approx(last));
+  }
+
+  TEST_CASE("patcherVoice: a new start value is for controllers that did not move (#1480)") {
+    const Rig rig;
+    if (!rig.ready) return;
+    YSE::patcher patch;
+    patch.create(1);
+    pHandle* wheel = patch.CreateObject(".voicectl", "1 1");
+    pHandle* level = patch.CreateObject("~sig");
+    patch.Connect(wheel, 0, level, 0);
+    patch.Connect(level, 0, patch.CreateObject("~dac"), 0);
+    patch.Connect(patch.CreateObject(".voice"), 2, patch.CreateObject(".i"), 0);
+    Instrument in(patch, 1);
+    const auto play = [&] {
+      in.syn.noteOn(1, 60, 1.f);
+      Render(12);
+      return in.Hear(1).back();
+    };
+    const float unit = play();
+    REQUIRE(unit > 0.f);
+    wheel->SetParams("1 0.5");
+    CHECK(play() / unit == doctest::Approx(0.5f));
+    in.syn.controller(1, 1, 0.25f);
+    CHECK(play() / unit == doctest::Approx(0.25f));
+    wheel->SetParams("1 0.75");
+    CHECK(play() / unit == doctest::Approx(0.25f));
+  }
+
+  TEST_CASE("patcherVoice: the patcher reads its files while nothing renders it (#1480)") {
+    const Rig rig;
+    if (!rig.ready) return;
+    const TestHelpers::WorkFolder folder("patchervoice_idle_files");
+    const std::string file = folder / "values.txt";
+    std::ofstream(file) << "1, 42;\n";
+    YSE::patcher patch;
+    patch.create(1);
+    std::vector<pHandle*> stores;
+    stores.reserve(6);
+    for (int i = 0; i < 6; i++)
+      stores.push_back(patch.CreateObject(".coll"));
+    pHandle* shown = patch.CreateObject(".i");
+    patch.Connect(stores.back(), 0, shown, 0);
+    const YSE::SYNTH::patcherVoice voice(patch);
+    // More than there are places for requests, so each has to be given back.
+    for (pHandle* store : stores) {
+      store->SetListData(0, "read " + file);
+      CHECK(TestHelpers::pacedPump(
+          2000,
+          [&] {
+            patch.Connect(store, 0, shown, 0);
+            store->SetIntData(0, 1);
+            return shown->GetGuiValue() == "42";
+          },
+          [] { Render(1); }, 2));
+      shown->SetIntData(0, 0);
+    }
+  }
+
+  TEST_CASE("patcherVoice: a clip plays on while another thread edits the patch (#1480)") {
+    const Rig rig;
+    if (!rig.ready) return;
+    YSE::patcher patch;
+    patch.create(1);
+    pHandle* note = patch.CreateObject(".voice");
+    pHandle* mtof = patch.CreateObject(".mtof");
+    pHandle* sine = patch.CreateObject("~sine");
+    pHandle* env = patch.CreateObject("~adsr", "2 0 1 20");
+    pHandle* shaped = patch.CreateObject("~*");
+    pHandle* gain = patch.CreateObject("~*", "0.5");
+    pHandle* dac = patch.CreateObject("~dac");
+    patch.Connect(note, 0, mtof, 0);
+    patch.Connect(mtof, 0, sine, 0);
+    patch.Connect(note, 2, env, 0);
+    patch.Connect(sine, 0, shaped, 0);
+    patch.Connect(env, 0, shaped, 1);
+    patch.Connect(shaped, 0, gain, 0);
+    patch.Connect(gain, 0, dac, 0);
+    patch.Connect(env, 0, patch.CreateObject("~thispoly"), 0);
+    patch.CreateObject("~param", "cutoff 0 0 1");
+    patch.CreateObject(".r", "x");
+    Instrument in(patch, 4);
+    REQUIRE(YSE::System().createClock("patchervoice_1480", 480.f));
+    {
+      YSE::clip clip;
+      REQUIRE(clip.create("patchervoice_1480"));
+      YSE::clipEvent first;
+      first.startBeat = 0.;
+      first.durationBeats = 1.5;
+      first.channel = 1;
+      first.pitch = 57;
+      first.velocity = 1.f;
+      YSE::clipEvent second = first;
+      second.startBeat = 1.;
+      second.pitch = 64;
+      clip.setEvents({first, second}).loopLength(2.).connect(in.syn);
+      clip.play();
+      Render(20);
+
+      std::atomic<bool> stop{false};
+      std::atomic<int> rounds{0};
+      std::thread editor([&] {
+        while (!stop.load(std::memory_order_relaxed)) {
+          const int i = rounds.fetch_add(1, std::memory_order_relaxed);
+          gain->SetParams(i % 2 == 0 ? "0.45" : "0.55");
+          patch.SetParameter("cutoff", static_cast<float>(i % 2));
+          patch.PassData(i, "x");
+          pHandle* extra = patch.CreateObject("~*", "0");
+          patch.Connect(shaped, 0, extra, 0);
+          patch.Connect(extra, 0, dac, 0);
+          if (i % 3 == 0) std::this_thread::sleep_for(std::chrono::milliseconds(35));
+          patch.DeleteObject(extra);
+          if (i % 10 == 0) patch.name("clip_" + std::to_string(i));
+          std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+      });
+      std::vector<float> heard = in.Hear(BlocksFor(0.5));
+      TestHelpers::pacedPump(
+          10000, [&] { return rounds.load(std::memory_order_relaxed) > 30; }, [] { Render(8); }, 2);
+      stop = true;
+      editor.join();
+      CHECK(Level(heard, Hz(57)) > 0.02);
+      CHECK(Level(heard, Hz(64)) > 0.02);
+
+      // An octave up for the notes that start from here on.
+      patch.Disconnect(note, 0, mtof, 0);
+      pHandle* octave = patch.CreateObject(".+", "12");
+      patch.Connect(note, 0, octave, 0);
+      patch.Connect(octave, 0, mtof, 0);
+      const auto up = [&] {
+        const std::vector<float> now = in.Hear(BlocksFor(0.25));
+        const double wanted = std::min(Level(now, Hz(69)), Level(now, Hz(76)));
+        return wanted > 0.02 && Level(now, Hz(57)) < 0.1 * wanted &&
+               Level(now, Hz(64)) < 0.1 * wanted;
+      };
+      CHECK(TestHelpers::pacedUntil(10000, up));
+      clip.stop();
+      Render(BlocksFor(0.2));
+      CHECK(Peak(in.Hear(4)) == 0.f); // no note hangs
+    }
+    YSE::System().destroyClock("patchervoice_1480");
+    Render(4);
+  }
+
+  TEST_CASE("patcherVoice: a held note stays as it was, the next one has the edit (#1480)") {
+    const Rig rig;
+    if (!rig.ready) return;
+    YSE::patcher patch;
+    patch.create(1);
+    BuildSine(patch, "5 0 1 100");
+    Instrument in(patch, 2);
+    in.syn.noteOn(1, 57, 1.f);
+    Render(20);
+    std::vector<float> heard = in.Hear(BlocksFor(0.25));
+    const double held = Level(heard, Hz(57));
+    const float smooth = Step(heard);
+    REQUIRE(held > 0.1);
+
+    patch.Clear();
+    BuildSine(patch, "5 0 0.5 100");
+    in.capture.Clear();
+    const auto quiet = [&] { // the next note is half as loud
+      in.syn.noteOn(1, 81, 1.f);
+      Render(20);
+      in.capture.Clear();
+      Render(BlocksFor(0.25));
+      heard = in.capture.Mix();
+      in.syn.noteOff(1, 81, 0.f);
+      Render(BlocksFor(0.15));
+      return Level(heard, Hz(81)) < 0.6 * held;
+    };
+    CHECK(TestHelpers::pacedUntil(5000, quiet));
+    heard = in.Hear(BlocksFor(0.25));
+    CHECK(Level(heard, Hz(57)) == doctest::Approx(held).epsilon(0.02));
+    CHECK(Step(heard) <= smooth * 1.05f);
+    in.syn.noteOff(1, 57, 0.f);
+    Render(BlocksFor(0.2));
+    CHECK(Peak(in.Hear(4)) == 0.f);
+  }
+
+  TEST_CASE("patcherVoice: the engine closes while copies are made (#1480)") {
+    for (int wait : {0, 5, 32, 60}) {
+      const Rig rig;
+      if (!rig.ready) return;
+      YSE::patcher patch;
+      patch.create(1);
+      BuildInstrument(patch);
+      YSE::SYNTH::patcherVoice voice(patch);
+      YSE::synth syn;
+      syn.create().addVoices(voice, 8);
+      YSE::sound snd;
+      snd.create(syn);
+      REQUIRE(BringToReady(syn, 8));
+      snd.play();
+      syn.noteOn(1, 60, 1.f);
+      Render(2);
+      patch.CreateObject("~sig");
+      std::this_thread::sleep_for(std::chrono::milliseconds(wait));
+      Render(1);
+      YSE::System().close();
+      // Edits go on, and nobody plays them.
+      patch.CreateObject("~sig");
+      patch.PassData(1.f, "x");
+      CHECK(true);
+    }
+  }
+
+  // close() drops the jobs that the background worker has not reached yet. The
+  // copies that one of them had to make or free are for the next session.
+  TEST_CASE("patcherVoice: what close() drops is done in the next session (#1480)") {
+    using YSE::PATCHER::patcherImplementation;
+    using YSE::PATCHER::voiceSource;
+    const Rig rig;
+    if (!rig.ready) return;
+    YSE::patcher patch;
+    patch.create(1);
+    pHandle* dac = patch.CreateObject("~dac");
+    patch.Connect(patch.CreateObject("~sig", "0.25"), 0, dac, 0);
+    YSE::SYNTH::patcherVoice prototype(patch);
+    const std::unique_ptr<YSE::SYNTH::dspVoice> voice(prototype.clone());
+    const auto play = [&] {
+      YSE::SOUND_STATUS intent = YSE::SS_WANTSTOPLAY;
+      voice->frequency(60.f);
+      voice->velocity(1.f);
+      voice->process(intent);
+      YSE::DSP::buffer& out = voice->samples[0];
+      return out.getPtr()[out.getLength() - 1];
+    };
+    CHECK(play() == doctest::Approx(0.25f));
+    // This patcher and the copy of the voice. What the cases before left is freed
+    // in this session.
+    const auto live = [](std::size_t count) {
+      return TestHelpers::pacedPump(
+          2000, [count] { return patcherImplementation::LiveCount() == count; }, [] { Render(1); },
+          2);
+    };
+    REQUIRE(live(2));
+
+    auto syn = std::make_unique<YSE::synth>();
+    syn->create().addVoices(prototype, 4);
+    auto snd = std::make_unique<YSE::sound>();
+    snd->create(*syn);
+    REQUIRE(BringToReady(*syn, 4));
+    CHECK(patcherImplementation::LiveCount() == 2 + 4);
+    snd.reset();
+    {
+      TestHelpers::PoolBlocker blocker;
+      REQUIRE(blocker.Park());
+      syn.reset();
+      Render(20);
+      patch.Connect(patch.CreateObject("~sig", "0.5"), 0, dac, 0);
+      voiceSource::UpdateAll(voiceSource::clock::now() + std::chrono::seconds(1)); // now due
+      TestHelpers::closeDroppingJobs(blocker);
+    }
+    CHECK(play() == doctest::Approx(0.25f));
+    CHECK(patcherImplementation::LiveCount() == 2 + 4);
+
+    REQUIRE(YSE::System().initOffline());
+    CHECK(TestHelpers::pacedPump(
+        2000, [&] { return play() == doctest::Approx(0.75f); }, [] { Render(1); }, 2));
+    CHECK(live(2));
   }
 
   // ─── tutorial 16 ────────────────────────────────────────────────────────────
