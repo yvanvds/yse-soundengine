@@ -497,6 +497,33 @@ TEST_SUITE("midi") {
     CHECK(outPortsClosed());
   }
 
+  // ─── after the ports are closed at exit (issue #1580) ───────────────────────
+
+  TEST_CASE("midi deviceManager: a shut down manager holds and opens nothing (#1580)") {
+    // One of its own: the process's manager has to go on after this.
+    YSE::MIDI::deviceManager devices;
+    YSE::MIDI::M_VIRTUAL_PORT result = YSE::MIDI::VP_FAILED;
+    RtMidiOut* const held = devices.acquireVirtualMidiOutPort("yse-test-shutdown", result);
+    if (held == nullptr) MESSAGE("no virtual MIDI ports on this host");
+
+    CHECK_FALSE(devices.isShutDown());
+    devices.shutdown();
+    CHECK(devices.isShutDown());
+    CHECK(devices.openMidiOutPortCount() == 0u);
+
+    // The port is gone, so its holder's release must only find that out.
+    devices.releaseMidiOutPort(held);
+    CHECK(devices.midiOutPortReferences(held) == 0u);
+
+    CHECK(devices.acquireMidiOutPort(0) == nullptr);
+    CHECK(devices.acquireVirtualMidiOutPort("yse-test-shutdown", result) == nullptr);
+    CHECK(result == YSE::MIDI::VP_FAILED);
+    CHECK(devices.openMidiOutPortCount() == 0u);
+    CHECK(devices.getNumMidiOutDevices() == 0u);
+    CHECK(devices.getMidiInDeviceName(0).empty());
+    CHECK(devices.backend() == RtMidi::UNSPECIFIED);
+  }
+
   // ─── concurrent access (issue #757) ─────────────────────────────────────────
 
   TEST_CASE("midi deviceManager: concurrent callers are safe (#757)") {

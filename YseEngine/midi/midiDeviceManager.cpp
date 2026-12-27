@@ -16,8 +16,24 @@
 #include <vector>
 
 YSE::MIDI::deviceManager& YSE::MIDI::DeviceManager() {
-  static deviceManager d;
-  return d;
+  // Never destroyed, so a midiOut or a clip transport freed during static
+  // destruction can still give its port back (issue #1580). The ports close at
+  // exit all the same, once the sender has sent what is queued for them.
+  static deviceManager* const instance =
+      new deviceManager(); // NOLINT(cppcoreguidelines-owning-memory): leaked on purpose
+  struct closeAtExit {
+    ~closeAtExit() {
+      // Implicitly noexcept, and both take locks.
+      try {
+        OutSender().finish();
+        instance->shutdown();
+      } catch (...) {
+        INTERNAL::EmitNoThrow(E_ERROR, "MIDI ports: closing at exit swallowed exception");
+      }
+    }
+  };
+  static const closeAtExit close;
+  return *instance;
 }
 
 // simple conversion pipe between RtMidi and our log system
@@ -70,18 +86,35 @@ void YSE::MIDI::GenerateMidiError(const RtMidiError& error) {
   }
 }
 
-YSE::MIDI::deviceManager::deviceManager() = default;
+YSE::MIDI::deviceManager::deviceManager() {
+  // Made before the guard in DeviceManager(), so destroyed after it: a send that
+  // fails while the ports close at exit is still logged.
+  (void)INTERNAL::LogImpl();
+}
 
 YSE::MIDI::deviceManager::~deviceManager() {
-  // No lock: this is a process-lifetime singleton torn down after every thread
-  // that could reach it is gone. Taking `mutex_` here would only be able to
-  // hide the bug of a live caller during static destruction, not fix it.
-  //
-  // unique_ptr members handle midiIn/midiOut cleanup automatically;
-  // only the explicit closePort() side-effect on map entries needs ordering.
+  try {
+    shutdown();
+  } catch (...) {
+    INTERNAL::EmitNoThrow(E_ERROR, "MIDI::deviceManager destructor swallowed exception");
+  }
+}
+
+void YSE::MIDI::deviceManager::shutdown() {
+  const std::scoped_lock lock(mutex_);
+  // First, so a midiOut asked meanwhile no longer touches its port.
+  down.store(true, std::memory_order_release);
   for (const auto& [id, entry] : midiOutPorts) {
     entry.port->closePort();
   }
+  midiOutPorts.clear();
+  midiIn.reset();
+  midiOut.reset();
+  initialized = false;
+#if YSE_LINUX
+  alsa = {};
+  jack = {};
+#endif
 }
 
 unsigned int YSE::MIDI::deviceManager::getNumMidiInDevices() {
@@ -203,6 +236,7 @@ bool YSE::MIDI::deviceManager::isMidiInPort(unsigned int ID, const inSource& sou
 
 RtMidiOut* YSE::MIDI::deviceManager::acquireMidiOutPort(unsigned int ID) {
   const std::scoped_lock lock(mutex_);
+  if (isShutDown()) return nullptr;
   try {
     // An index only says where a port is listed now: it names another one as
     // soon as a port before it goes away (issue #1425). So an open port is
@@ -253,6 +287,7 @@ bool YSE::MIDI::ApiHasVirtualPorts(RtMidi::Api api) {
 RtMidiOut* YSE::MIDI::deviceManager::acquireVirtualMidiOutPort(const std::string& name,
                                                                M_VIRTUAL_PORT& result) {
   result = VP_FAILED;
+  if (isShutDown()) return nullptr;
   // On the backend this process lists (issue #1445), so it finds its own port.
   const RtMidi::Api api = backend();
   std::unique_ptr<RtMidiOut> port;
@@ -278,6 +313,8 @@ RtMidiOut* YSE::MIDI::deviceManager::acquireVirtualMidiOutPort(const std::string
   }
 
   const std::scoped_lock lock(mutex_);
+  // Again under the lock: nothing would close a port added after shutdown().
+  if (isShutDown()) return nullptr;
   outPort entry;
   entry.port = std::move(port);
   entry.references = 1;
@@ -352,6 +389,7 @@ unsigned int YSE::MIDI::deviceManager::midiOutPortReferences(RtMidiOut* port) {
 }
 
 bool YSE::MIDI::deviceManager::isPrepared() {
+  if (isShutDown()) return false;
   // The input list first: it is the one with a port on nearly every machine
   // (ALSA's Midi Through), so the output list is seldom asked as well.
   if (initialized && (midiIn->getPortCount() != 0 || midiOut->getPortCount() != 0)) return true;

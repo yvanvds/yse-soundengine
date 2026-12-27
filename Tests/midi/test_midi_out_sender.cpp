@@ -183,6 +183,21 @@ TEST_SUITE("midi") {
     CHECK(sawFull);
   }
 
+  TEST_CASE("midiout: finish() flushes, and no worker starts after it (#1580)") {
+    HookRecorder recorder;
+    YSE::MIDI::outSender sender;
+    sender.setSendHookForTest(&HookRecorder::hook, &recorder);
+    sender.start();
+    const std::int64_t due = YSE::MIDI::nowNs() + 3600LL * 1000000000LL;
+    REQUIRE(sender.tryEnqueue(YSE::MIDI::makeNoteOff(nullptr, due, 1, 60, 0.f)));
+
+    sender.finish();
+    CHECK(recorder.count() == 1u);
+    CHECK_FALSE(sender.isRunning());
+    sender.start();
+    CHECK_FALSE(sender.isRunning());
+  }
+
   TEST_CASE("midiout: restart after stop spawns a working sender again") {
     HookRecorder rec;
     YSE::MIDI::outSender sender;
