@@ -46,6 +46,7 @@
 #include "patcher/pRegistry.h"
 #include "patcher/patcher.hpp"
 #include "patcher/patcherImplementation.h"
+#include "rendered_patcher.hpp"
 #include "patcher/sinks.hpp"
 
 using TestHelpers::MultiSink;
@@ -710,7 +711,7 @@ TEST_SUITE("patcher") {
     // tested (.forward's rig, #485, and .table's send test, #498).
     Recorder received;
     Recorder outlet;
-    YSE::PATCHER::patcherImplementation p{2, nullptr};
+    TestHelpers::RenderedPatcher p(2);
     YSE::pHandle receivedHandle(&received);
     YSE::pHandle outletHandle(&outlet);
 
@@ -793,7 +794,7 @@ TEST_SUITE("patcher") {
     // Because that is what its bang sends. A zero here would read downstream as
     // a stored number.
     Recorder received;
-    YSE::PATCHER::patcherImplementation p{2, nullptr};
+    TestHelpers::RenderedPatcher p(2);
     YSE::pHandle receivedHandle(&received);
 
     YSE::pHandle* bag = p.CreateObject(YSE::OBJ::G_BAG, "");
@@ -815,7 +816,7 @@ TEST_SUITE("patcher") {
     // it, silently, since this path may be the audio thread.
     Recorder received;
     Recorder atLimitOut;
-    YSE::PATCHER::patcherImplementation p{2, nullptr};
+    TestHelpers::RenderedPatcher p(2);
     YSE::pHandle receivedHandle(&received);
 
     const std::string longName(64, 'r');

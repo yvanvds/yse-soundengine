@@ -23,6 +23,7 @@
 #include "headers/constants.hpp"
 #include "support/alloc_probe.hpp"
 #include "support/audio_helpers.hpp"
+#include "rendered_patcher.hpp"
 #include "sinks.hpp"
 
 using TestHelpers::BufferSink;
@@ -432,7 +433,7 @@ TEST_SUITE("patcher") {
     }
     CHECK(dump.find("~retune") != std::string::npos);
     CHECK(dump.find("notelist 200 400 500 700 900 1100 notebase 9") != std::string::npos);
-    patcherImplementation dst(1, nullptr);
+    TestHelpers::RenderedPatcher dst(1);
     dst.ParseJSON(dump);
     YSE::pHandle* corrected = dst.GetHandleFromID(correctedID);
     YSE::pHandle* detected = dst.GetHandleFromID(detectedID);

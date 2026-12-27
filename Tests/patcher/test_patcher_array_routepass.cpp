@@ -40,6 +40,7 @@
 #include "patcher/patcher.hpp"
 #include "patcher/patcherImplementation.h"
 #include "patcher/sinks.hpp"
+#include "rendered_patcher.hpp"
 #include "support/alloc_probe.hpp"
 
 using TestHelpers::Wire;
@@ -458,7 +459,7 @@ TEST_SUITE("patcher") {
     RefSink outNone;
     YSE::pHandle aHandle(&outA);
     YSE::pHandle noneHandle(&outNone);
-    YSE::PATCHER::patcherImplementation p(2, nullptr);
+    TestHelpers::RenderedPatcher p(2);
     p.SetName("ar804q");
 
     YSE::pHandle* recv = p.CreateObject(YSE::OBJ::G_RECEIVE, "go804q");

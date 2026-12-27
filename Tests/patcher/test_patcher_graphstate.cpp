@@ -20,6 +20,7 @@
 #include "patcher/pObject.h"
 #include "patcher/pObjectList.hpp"
 #include "dsp/buffer.hpp"
+#include "rendered_patcher.hpp"
 #include "sinks.hpp"
 #include "support/timer_pacing.hpp"
 #include <atomic>
@@ -234,7 +235,7 @@ TEST_SUITE("patcher") {
     // gate, so it is inside the snapshot that still names the deleted objects.
     TestHelpers::GateSink gate; // before the patcher: outlives it
     YSE::pHandle gateHandle(&gate);
-    patcherImplementation p(1, nullptr);
+    TestHelpers::RenderedPatcher p(1);
     YSE::pHandle* receive = p.CreateObject(YSE::OBJ::G_RECEIVE, "in");
     YSE::pHandle* keep = p.CreateObject(YSE::OBJ::G_INT, "");
     REQUIRE(receive != nullptr);
@@ -285,7 +286,7 @@ TEST_SUITE("patcher") {
     // rename used to free it on the spot.
     TestHelpers::GateSink gate; // before the patcher: outlives it
     YSE::pHandle gateHandle(&gate);
-    patcherImplementation p(1, nullptr);
+    TestHelpers::RenderedPatcher p(1);
     p.SetName("ren1427a");
     YSE::pHandle* receive = p.CreateObject(YSE::OBJ::G_RECEIVE, "in");
     YSE::pHandle* coll = p.CreateObject(YSE::OBJ::G_COLL, "notes");
@@ -325,7 +326,7 @@ TEST_SUITE("patcher") {
     // these; the rename used to overwrite it on the spot.
     TestHelpers::GateSink gate; // before the patcher: outlives it
     YSE::pHandle gateHandle(&gate);
-    patcherImplementation p(1, nullptr);
+    TestHelpers::RenderedPatcher p(1);
     p.SetName("ren1435a");
     YSE::pHandle* receive = p.CreateObject(YSE::OBJ::G_RECEIVE, "in");
     REQUIRE(receive != nullptr);
@@ -738,7 +739,7 @@ TEST_SUITE("patcher") {
     TestHelpers::FloatSink sink;
     YSE::pHandle gateHandle(&gate);
     YSE::pHandle sinkHandle(&sink);
-    patcherImplementation p(1, nullptr);
+    TestHelpers::RenderedPatcher p(1);
     YSE::pHandle* recv = p.CreateObject(YSE::OBJ::G_RECEIVE, "park962");
     YSE::pHandle* slider = p.CreateObject(YSE::OBJ::G_SLIDER, "");
     REQUIRE(recv != nullptr);

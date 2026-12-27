@@ -51,6 +51,7 @@
 #include "patcher/patcher.hpp"
 #include "patcher/patcherImplementation.h"
 #include "patcher/sinks.hpp"
+#include "rendered_patcher.hpp"
 #include "support/alloc_probe.hpp"
 
 using TestHelpers::BangSink;
@@ -588,7 +589,7 @@ TEST_SUITE("patcher") {
     // is the ordinary case.
     MultiSink catSink;
     YSE::pHandle catSinkHandle(&catSink);
-    YSE::PATCHER::patcherImplementation p(2, nullptr);
+    TestHelpers::RenderedPatcher p(2);
     p.SetName("acj793o");
 
     YSE::pHandle* recv = p.CreateObject(YSE::OBJ::G_RECEIVE, "go793o");
@@ -613,7 +614,7 @@ TEST_SUITE("patcher") {
     // And the same boundary for join.
     MultiSink joinSink;
     YSE::pHandle joinSinkHandle(&joinSink);
-    YSE::PATCHER::patcherImplementation q(2, nullptr);
+    TestHelpers::RenderedPatcher q(2);
     q.SetName("acj793o2");
     YSE::pHandle* recv2 = q.CreateObject(YSE::OBJ::G_RECEIVE, "go793o2");
     YSE::pHandle* arr = q.CreateObject(YSE::OBJ::G_ARRAY, "a793o2");

@@ -49,11 +49,17 @@ matches. ``PassBang`` does the same with a bang:
    patch.PassData("60 100", "chord");     // list
    patch.PassBang("start");               // bang
 
-The call does not deliver the value itself. It puts the value in a queue and
-returns. The value reaches the ``.r`` at the start of the next block the
-patcher renders, on the audio thread, and everything the ``.r`` sets off runs
-there too. A patcher that is neither a sound nor an insert renders no blocks,
-so it never processes these values (see :doc:`index`).
+Where the value is handled depends on whether the patcher plays:
+
+- **While it plays**, the call puts the value in a queue and returns. The value
+  reaches the ``.r`` at the start of the next block, on the audio thread, and
+  everything the ``.r`` sets off runs there too.
+- **While nothing renders it**, the call delivers the value itself, before it
+  returns, on the calling thread. That is so when the sound that has the
+  patcher is stopped, paused or virtual, and when no sound or insert has it
+  (see :doc:`index`). So the patch has the last value when it plays again,
+  however many you sent. What it sends to the host then arrives inside the
+  call, as with a message to a ``pHandle``.
 
 The return value says whether anything took the value:
 
@@ -72,8 +78,9 @@ thread never allocates:
 - A list must be shorter than 256 characters. A longer one is dropped and
   logged. If a send callback is installed, the callback gets it.
 - The queue holds 256 values. It is emptied every block, so it only fills up
-  when a host sends many values between two blocks. When it is full, the
-  value is dropped and logged.
+  when a host sends many values between two blocks, or when the engine stopped
+  rendering while the patcher played. When it is full, the value is dropped
+  and logged.
 
 In the C API these calls are ``yse_patcher_pass_bang``,
 ``yse_patcher_pass_int``, ``yse_patcher_pass_float`` and
@@ -170,13 +177,14 @@ value then only goes out on the bus, untagged, and the patcher's own ``.r``
 objects get it from there. ``.r`` accepts the same second argument but
 ignores it for now.
 
-Which way the patcher's own ``.r`` objects are reached decides when they
-fire. By the first way, a value sent from the control thread arrives at the
-start of the next block, and a value sent while rendering arrives in the
-same block. By the bus (``.s <name> 1``), a value sent from the control
-thread arrives right away, and one sent while rendering arrives on the next
-``System::update()``. A bang or list sent while rendering never leaves the
-patch, so with ``.s <name> 1`` it reaches no ``.r`` at all.
+Which way the patcher's own ``.r`` objects are reached decides when they fire.
+By the first way, a value sent from the control thread arrives at the start of
+the next block (or at once while nothing renders the patcher), and a value
+sent while rendering arrives in the same block. By the bus (``.s <name> 1``),
+a value sent from the control thread arrives right away, and one sent while
+rendering arrives on the next ``System::update()``. A bang or list sent while
+rendering never leaves the patch, so with ``.s <name> 1`` it reaches no ``.r``
+at all.
 
 Names are at most 63 characters. A longer name is refused with a log line,
 and the object is left without a name.
@@ -276,13 +284,13 @@ This also applies to a ``.r`` subscribed on the bus. When a value reaches a
 thread, just like a ``pHandle::Set*`` call. It does not use the
 ``PassData`` queue.
 
-Not every value survives the trip from the audio thread. The audio thread
-may not allocate, so it can only put ints and floats on the bus. A bang or a
-list sent by a ``.s`` while the patch renders reaches the patcher's own
-``.r`` objects but no bus subscriber and no other patcher. That includes any
-``.s`` driven by a ``PassData`` value, because those run while the patch
-renders. When the host must see such an event, install a send callback
-(see `The send callback`_), or send a number instead, for example
+Not every value survives the trip from the audio thread. The audio thread may
+not allocate, so it can only put ints and floats on the bus. A bang or a list
+sent by a ``.s`` while the patch renders reaches the patcher's own ``.r``
+objects but no bus subscriber and no other patcher. That includes any ``.s``
+driven by a ``PassData`` value in a patcher that plays, because those run
+while the patch renders. When the host must see such an event, install a send
+callback (see `The send callback`_), or send a number instead, for example
 ``.trigger i`` → ``.s``, which turns a bang into a ``0``.
 
 ``.r`` objects subscribe to the bus when they are created, but only while

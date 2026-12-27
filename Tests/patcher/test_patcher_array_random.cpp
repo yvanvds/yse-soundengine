@@ -47,6 +47,7 @@
 #include "patcher/patcher.hpp"
 #include "patcher/patcherImplementation.h"
 #include "patcher/sinks.hpp"
+#include "rendered_patcher.hpp"
 #include "support/alloc_probe.hpp"
 
 using TestHelpers::BangSink;
@@ -393,7 +394,7 @@ TEST_SUITE("patcher") {
     // hold and one typed send.
     MultiSink element;
     YSE::pHandle elementHandle(&element);
-    YSE::PATCHER::patcherImplementation p(2, nullptr);
+    TestHelpers::RenderedPatcher p(2);
     p.SetName("apr805i");
 
     gArray keeper;

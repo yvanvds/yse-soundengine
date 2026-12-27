@@ -19,6 +19,7 @@
 #include "headers/constants.hpp"
 #include "support/alloc_probe.hpp"
 #include "support/audio_helpers.hpp"
+#include "rendered_patcher.hpp"
 #include "sinks.hpp"
 
 using TestHelpers::BufferSink;
@@ -268,7 +269,7 @@ TEST_SUITE("patcher") {
       src.Connect(trap, 0, dac, 1);
       dump = src.DumpJSON();
     }
-    patcherImplementation dst(2, nullptr);
+    TestHelpers::RenderedPatcher dst(2);
     dst.ParseJSON(dump);
 
     YSE::DSP::phasor rampReference;

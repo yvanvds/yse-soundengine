@@ -288,7 +288,9 @@ Two things about sending values in are easy to miss:
 
 - ``yse_patcher_pass_*`` returns 1 when a ``.r`` with that name exists **or**
   a send callback is installed, which then gets the value instead. It does not
-  mean the value has been handled yet: that happens at the next block.
+  mean the value has been handled yet: while the patcher plays, that happens
+  at the next block. While nothing renders it, the value has been handled when
+  the call returns.
 - ``yse_phandle_set_*`` runs the object and everything wired after it before
   it returns, on your thread. On a subpatcher handle, the inlet number is the
   subpatcher's pin.

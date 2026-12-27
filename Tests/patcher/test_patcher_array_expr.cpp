@@ -44,6 +44,7 @@
 #include "patcher/patcher.hpp"
 #include "patcher/patcherImplementation.h"
 #include "patcher/sinks.hpp"
+#include "rendered_patcher.hpp"
 #include "support/alloc_probe.hpp"
 
 using TestHelpers::BangSink;
@@ -765,7 +766,7 @@ TEST_SUITE("patcher") {
     // (issue #225) — "the audio thread runs the map" is the ordinary case.
     MultiSink sink;
     YSE::pHandle sinkHandle(&sink);
-    YSE::PATCHER::patcherImplementation p(2, nullptr);
+    TestHelpers::RenderedPatcher p(2);
     p.SetName("ad799a");
 
     gArray keeper;

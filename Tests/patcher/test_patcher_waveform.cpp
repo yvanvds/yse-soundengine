@@ -34,6 +34,7 @@
 #include "support/alloc_probe.hpp"
 #include "support/audio_helpers.hpp"
 #include "support/temp_root.hpp"
+#include "rendered_patcher.hpp"
 #include "sinks.hpp"
 
 using TestHelpers::OrderSink;
@@ -630,7 +631,7 @@ TEST_SUITE("patcher") {
       followID = follow->GetID();
       dump = src.DumpJSON();
     }
-    patcherImplementation dst(1, nullptr);
+    TestHelpers::RenderedPatcher dst(1);
     dst.ParseJSON(dump);
     YSE::pHandle* draw = dst.GetHandleFromID(drawID);
     YSE::pHandle* follow = dst.GetHandleFromID(followID);

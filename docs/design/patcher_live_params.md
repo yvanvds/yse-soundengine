@@ -149,6 +149,16 @@ existing objects" to the value-command regime. Concretely:
   `AttachInserts` reset the claim when the patcher had no renderer, so a
   renderer that went away mid-run does not leave the next one in a run.
 
+- **One way for both queues ([#1480][gh-1480], [#1573][gh-1573]):** the
+  value queue had the problem too, so a patcher that did not play kept the
+  oldest 256 values and dropped the rest. A plan is always queued now, as a
+  value is, and `Settle()` empties both queues outside a run, before the
+  host's call returns. It holds `kClaimControl` without `mtx`, because a
+  value runs the patch. Another control thread that finds the claim taken
+  sets `kClaimPending`, and the holder looks again before it lets go. So
+  the two entries above still say when an edit lands, but it is `Settle()`
+  that writes it, and `mtx` no longer keeps anybody from the fields.
+
 - **An insert whose host stopped processing it ([#1415][gh-1415]):** an
   insert's run starts at the first block its host processes it, but the
   insert cannot tell when the host stops (the sound is stopped, paused or
@@ -301,8 +311,10 @@ replaced/deleted `gReceive` instances, done since in [#1491][gh-1491].
 [gh-1409]: https://github.com/yvanvds/yse-soundengine/issues/1409
 [gh-1414]: https://github.com/yvanvds/yse-soundengine/issues/1414
 [gh-1415]: https://github.com/yvanvds/yse-soundengine/issues/1415
+[gh-1480]: https://github.com/yvanvds/yse-soundengine/issues/1480
 [gh-1491]: https://github.com/yvanvds/yse-soundengine/issues/1491
 [gh-1512]: https://github.com/yvanvds/yse-soundengine/issues/1512
+[gh-1573]: https://github.com/yvanvds/yse-soundengine/issues/1573
 [doc-realtime]: ../../documentation/source/patcher/realtime.rst
 [doc-capi]: ../../documentation/source/patcher/c_api.rst
 [src-parameters]: ../../YseEngine/patcher/parameters.cpp

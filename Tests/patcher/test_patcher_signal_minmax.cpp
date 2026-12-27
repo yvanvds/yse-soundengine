@@ -20,6 +20,7 @@
 #include "headers/constants.hpp"
 #include "support/alloc_probe.hpp"
 #include "support/audio_helpers.hpp"
+#include "rendered_patcher.hpp"
 #include "sinks.hpp"
 
 using TestHelpers::BufferSink;
@@ -284,7 +285,7 @@ TEST_SUITE("patcher") {
       highID = highOut->GetID();
       dump = src.DumpJSON();
     }
-    patcherImplementation dst(1, nullptr);
+    TestHelpers::RenderedPatcher dst(1);
     dst.ParseJSON(dump);
     YSE::pHandle* lowOut = dst.GetHandleFromID(lowID);
     YSE::pHandle* highOut = dst.GetHandleFromID(highID);

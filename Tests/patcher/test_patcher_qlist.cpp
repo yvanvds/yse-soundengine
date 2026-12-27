@@ -72,6 +72,7 @@
 #include "patcher/pRegistry.h"
 #include "patcher/patcher.hpp"
 #include "patcher/patcherImplementation.h"
+#include "patcher/rendered_patcher.hpp"
 #include "patcher/sinks.hpp"
 #include "patcher/time/messageScheduler.h"
 #include "support/work_file.hpp"
@@ -1359,7 +1360,7 @@ TEST_SUITE("patcher") {
     YSE::pHandle fileHandle(&file);
     YSE::pHandle heardHandle(&heard);
 
-    patcherImplementation p(1, nullptr);
+    TestHelpers::RenderedPatcher p(1);
     YSE::pHandle* qlist = p.CreateObject(YSE::OBJ::G_QLIST, "");
     REQUIRE(qlist != nullptr);
     p.Connect(qlist, 0, &dataHandle, 0);

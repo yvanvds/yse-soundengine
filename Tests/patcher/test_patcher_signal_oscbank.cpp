@@ -24,6 +24,7 @@
 #include "support/pool_blocker.hpp"
 #include "support/alloc_probe.hpp"
 #include "support/audio_helpers.hpp"
+#include "rendered_patcher.hpp"
 #include "sinks.hpp"
 
 using TestHelpers::BufferSink;
@@ -376,7 +377,7 @@ TEST_SUITE("patcher") {
       src.Connect(smooth, 0, dac, 1);
       dump = src.DumpJSON();
     }
-    patcherImplementation dst(2, nullptr);
+    TestHelpers::RenderedPatcher dst(2);
     dst.ParseJSON(dump);
 
     oscillatorBank steppedReference(4, false, 1024);
@@ -684,7 +685,7 @@ TEST_SUITE("patcher") {
       src.Connect(bank, 0, dac, 0);
       dump = src.DumpJSON();
     }
-    patcherImplementation dst(1, nullptr);
+    TestHelpers::RenderedPatcher dst(1);
     dst.ParseJSON(dump);
     REQUIRE(dst.FileIO() != nullptr);
     const std::string saved = dst.DumpJSON();

@@ -59,6 +59,7 @@
 #include "patcher/patcherImplementation.h"
 #include "patcher/sinks.hpp"
 #include "support/alloc_probe.hpp"
+#include "rendered_patcher.hpp"
 #include "support/work_file.hpp"
 
 using TestHelpers::Wire;
@@ -608,7 +609,7 @@ TEST_SUITE("patcher") {
     // one send.
     DocSink out;
     YSE::pHandle outHandle(&out);
-    YSE::PATCHER::patcherImplementation p(2, nullptr);
+    TestHelpers::RenderedPatcher p(2);
     p.SetName("ds778j");
 
     YSE::pHandle* recv = p.CreateObject(YSE::OBJ::G_RECEIVE, "go778j");

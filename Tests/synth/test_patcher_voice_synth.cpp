@@ -653,6 +653,50 @@ TEST_SUITE("patchervoicesynth") {
     CHECK(in.Hear(1).back() / unit == doctest::Approx(last));
   }
 
+  // No synth here, but the engine offline, which this suite has.
+  TEST_CASE("patcher: values sent while its sound is paused or stopped arrive (#1573)") {
+    const Rig rig;
+    if (!rig.ready) return;
+    YSE::patcher patch;
+    patch.create(1);
+    pHandle* number = patch.CreateObject(".f", "0");
+    patch.Connect(patch.CreateObject(".r", "x"), 0, number, 0);
+    const auto shown = [number] { return std::stof(number->GetGuiValue()); };
+    const auto thousand = [&patch] {
+      for (int i = 1; i <= 1000; i++)
+        patch.PassData(i, "x");
+    };
+    YSE::sound snd;
+    snd.create(patch);
+    snd.play();
+    // The background pool gets the sound ready.
+    REQUIRE(TestHelpers::pacedPump(2000, [&snd] { return snd.isPlaying(); }, [] { Render(1); }, 2));
+    Render(4);
+    patch.PassData(-1, "x");
+    CHECK(shown() == 0.f); // it plays: at the next block
+    Render(1);
+    CHECK(shown() == -1.f);
+
+    snd.pause();
+    Render(20);
+    thousand();
+    CHECK(shown() == 1000.f);
+    snd.play();
+    Render(20);
+    CHECK(shown() == 1000.f);
+
+    patch.PassData(-1, "x");
+    snd.stop();
+    Render(20);
+    CHECK(shown() == -1.f);
+    thousand();
+    snd.play();
+    Render(20);
+    CHECK(shown() == 1000.f);
+    snd.stop();
+    Render(4);
+  }
+
   TEST_CASE("patcherVoice: a new start value is for controllers that did not move (#1480)") {
     const Rig rig;
     if (!rig.ready) return;

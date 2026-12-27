@@ -22,6 +22,7 @@
 #include "headers/constants.hpp"
 #include "support/alloc_probe.hpp"
 #include "support/audio_helpers.hpp"
+#include "rendered_patcher.hpp"
 #include "sinks.hpp"
 
 using TestHelpers::BufferSink;
@@ -406,7 +407,7 @@ TEST_SUITE("patcher") {
     }
     CHECK(dump.find("~pitchshift") != std::string::npos);
     CHECK(dump.find("pitchshiftcent 700") != std::string::npos);
-    patcherImplementation dst(1, nullptr);
+    TestHelpers::RenderedPatcher dst(1);
     dst.ParseJSON(dump);
     YSE::pHandle* pitch = dst.GetHandleFromID(pitchID);
     YSE::pHandle* latency = dst.GetHandleFromID(latencyID);

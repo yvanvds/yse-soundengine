@@ -70,8 +70,7 @@ namespace YSE {
       // Build this copy. Once, before it renders; throws what ParseJSON does.
       void LoadDefinition(const voiceDefinition& from);
       // A patcherVoice is made from this patcher (issue #1480): from here on it
-      // passes on what it gets, and Settle() works on it. For good. Control
-      // thread.
+      // passes on what it gets. For good. Control thread.
       void ServeVoices();
       // For a copy: what the host sent to the source (issue #1480), by the code
       // that does it for any patcher. An object this copy does not have is
@@ -80,14 +79,13 @@ namespace YSE {
       // an objectPin and no lock.
       bool TakeFromSource(const voiceMessage& message);
       // Deliver what is queued now, on this thread, unless a renderer is in a run
-      // (issue #1480): then its next block does, or its EndRun. For the copies
-      // and the patcher they are made from, which nothing may render for a long
-      // time, and whose queues would fill up. In any other patcher this does
-      // nothing. Control thread or background pool, never under mtx.
+      // (issue #1480): then its next block does, or its EndRun. Nothing may render
+      // a patcher for a long time, and its queues would fill up (issue #1573).
+      // Any thread but the audio thread's, never under mtx.
       void Settle();
       // While this lives, Settle() leaves it to a renderer or to the end of this:
       // for the passes that visit every object (loadbang, teardown), whose values
-      // arrive after the whole pass, as in any other patcher. Same terms.
+      // arrive after the whole pass, as when a renderer is in a run. Same terms.
       class settlesLater {
       public:
         explicit settlesLater(patcherImplementation& patcher);
@@ -229,8 +227,8 @@ namespace YSE {
 
       // The renderer that calls Calculate did not render this block (issue
       // #1414): its sound is stopped, paused or virtual. Ends the render run
-      // the blocks before it held, so a live SetParams writes its numbers at
-      // once again instead of queueing them for a block that may never come;
+      // the blocks before it held, so a live SetParams or PassData lands at
+      // once again instead of waiting for a block that may never come;
       // what the run left queued lands here first. Audio thread, the
       // renderer's own: no lock, no allocation, no wait. A no-op outside a
       // run, so a stopped sound calls it every block. An insert's run is
@@ -755,23 +753,20 @@ namespace YSE {
       // sound is stopped, paused or virtual; the engine rendered a block
       // without processing the insert, issue #1415), and holds kClaimRun for
       // all of it, between blocks too: a block can start at any moment of a
-      // run, so a control thread may not write then, and queues instead.
-      // Outside a run, SetObjectParams takes kClaimControl for the few stores
-      // of a plan and writes them at once. A block that finds kClaimControl
-      // does not wait for it: it renders silence and tries again next block,
-      // which can only happen at the very start of a run. kClaimPending, beside
-      // kClaimRun, marks a plan queued during the run: EnterRun clears it
-      // before the block's drain, and EndRun drains once more for it, so a
-      // plan queued as the run ends still lands before the claim is free.
+      // run, so a control thread may not write then. It always queues, parameter
+      // plans and values alike, and then calls Settle: outside a run that takes
+      // kClaimControl and delivers what is queued at once. A block that finds
+      // kClaimControl does not wait for it: it renders silence and tries again
+      // next block, which can only happen at the very start of a run.
+      // kClaimPending, beside kClaimRun, marks something queued during the run:
+      // EnterRun clears it before the block's drain, and EndRun drains once more
+      // for it, so what is queued as the run ends still lands before the claim is
+      // free. A queued value may run any part of the patch, so Settle holds
+      // kClaimControl without mtx (issue #1480), and another control thread that
+      // finds it marks that pending too: whoever holds the claim looks again
+      // before it lets go.
       //
       //   renderer: FREE -> RUN (EnterRun), RUN -> FREE (EndRun), clears PENDING
-      //   control:  FREE -> CONTROL -> FREE, RUN -> RUN|PENDING (under mtx)
-      //
-      // In a patcher that settles_ (issue #1480) a control thread delivers queued
-      // values as well, which may run any part of the patch. So it holds
-      // kClaimControl without mtx (Settle), and another one that finds it marks
-      // that pending too: whoever holds the claim looks again before it lets go.
-      //
       //   control:  FREE -> CONTROL -> FREE, clears PENDING;
       //             RUN or CONTROL -> the same|PENDING (no lock)
       //
@@ -793,10 +788,9 @@ namespace YSE {
       // gone: land the parameters that run still has queued, and free the claim.
       // Nothing outside a run.
       void LeaveStaleRunUnlocked();
-
-      // See ServeVoices and Settle. Set for good, under mtx; true from the start
-      // in a copy.
-      std::atomic<bool> settles_{false};
+      // The same when nothing renders this patcher, and nothing otherwise. Takes
+      // mtx, only while the claim is in a run.
+      void LeaveStaleRun();
 
       // Whoever holds the render claim: queued parameter plans, parameters that
       // were set, and queued values, in that order. The first thing in a block.
@@ -814,7 +808,7 @@ namespace YSE {
       // render nothing. Never waits.
       bool EnterRun();
 
-      // Kinds of deferred value message carried on the SPSC command queue
+      // Kinds of deferred value message carried on the command queue
       // (issue #225). One per PassBang / PassData overload.
       enum class ValueKind : std::uint8_t { Bang, Int, Float, List };
 
@@ -826,8 +820,9 @@ namespace YSE {
       static constexpr std::size_t kValueNameCap = 64;
       static constexpr std::size_t kValueListCap = 256;
       // Fixed queue depth (messages buffered between two audio blocks). Bounded
-      // and allocated once; a full queue drops-with-log, never blocks the
-      // control thread and never allocates on the audio thread.
+      // and allocated once; a queue that is full while a renderer is in a run
+      // drops-with-log, never blocks the control thread and never allocates on
+      // the audio thread. Outside a run Settle empties it (issue #1573).
       static constexpr std::size_t kValueQueueCapacity = 256;
 
       // A deferred value delivery. Trivially copyable (POD) so it can ride the
@@ -846,9 +841,10 @@ namespace YSE {
       };
 
       // Deliver every queued value message against the pinned snapshot. Audio
-      // thread only, called from Calculate after currentBlockGraph_ is stored so
-      // value propagation resolves through the snapshot. Dispatches with T_GUI
-      // semantics (set the parameter; the block's own traversal renders it).
+      // thread, called after currentBlockGraph_ is stored so value propagation
+      // resolves through the snapshot, or a control thread for Settle. Dispatches
+      // with T_GUI semantics (set the parameter; the block's own traversal
+      // renders it).
       void DeliverPendingValues(const GraphState* g);
 
       // Find every gReceive named `to` in snapshot g and deliver the value to
@@ -906,41 +902,29 @@ namespace YSE {
       // Audio thread, top of Calculate (before the value drain): apply every
       // queued scalar plan whose target is still in the pinned snapshot.
       // Plain/atomic stores only — no allocation, no locks. Also called by
-      // EndRun on the audio thread as a run ends, by Settle, and by SetObjectParams on
-      // the control thread, under mtx, when the patcher has no renderer
-      // (issue #1409) or holds the claim outside a run (issue #1414), to land
-      // what a renderer left queued.
+      // EndRun on the audio thread as a run ends, by Settle, and by
+      // LeaveStaleRunUnlocked on the control thread, under mtx, to land what a
+      // renderer left queued.
       void ApplyPendingParams(const GraphState* g);
 
       // The stores of one scalar plan. Called by ApplyPendingParams, and by
       // SetObjectParams on the control thread for an object whose parameters
-      // are control-side (issue #941), a patcher with no renderer (issue
-      // #1409) or one whose renderer is not in a run (issue #1414). No
-      // allocation, no locks.
+      // are control-side (issue #941). No allocation, no locks.
       static void ApplyParamOps(const ParamOp* ops, int count);
-
-      // The control thread's side of the render claim (issue #1414), for a
-      // patcher that has a renderer. Caller holds mtx. Outside a run, take
-      // the claim, land what a run left queued and then `msg`, and give the
-      // claim back; in a run, queue `msg` for the next block and mark it
-      // pending. Logs and drops `msg` when the queue is full.
-      void ApplyOrQueueParams(ParamMsg& msg);
 
       // SetObjectParams under mtx, for a handle of this patcher. Rebuilt: a new
       // object was published. Applied: only numbers, and they are in place.
-      // Queued and Full only in a patcher that settles_: the plan is in
-      // paramQueue_ and the caller calls Settle() without mtx, or it is not,
-      // because there is no room.
+      // Queued and Full: the plan is in paramQueue_ and the caller calls Settle()
+      // without mtx, or it is not, because there is no room.
       enum class ParamsDone : std::uint8_t { Rebuilt, Applied, Queued, Full };
       ParamsDone SetParamsUnlocked(YSE::pHandle* handle, const std::string& args);
 
       // Whether anything can render this patcher (issue #1409): a sound has
       // mounted it, or a DSP::patcherInsert is built on it. While neither
-      // holds, no Calculate can run, so SetObjectParams writes a scalar plan
-      // into the object at once instead of queueing it for a block that would
-      // never come. Caller holds mtx, which Mount, AttachInserts and
-      // DetachInsert take: a renderer cannot appear between this check and
-      // the stores that follow it. The acquire load of owner_ also orders the
+      // holds, no Calculate can run, so a run in claim_ is one a renderer left
+      // behind. Caller holds mtx, which Mount, AttachInserts and DetachInsert
+      // take: a renderer cannot appear between this check and the stores that
+      // follow it. The acquire load of owner_ also orders the
       // stores after a sound's last block, which ReleaseFromSound follows.
       bool HasRendererUnlocked() const;
 
@@ -1531,17 +1515,18 @@ namespace YSE {
       std::uint64_t idGeneration_ = 0;
 
       // Lock-free command queue for deferred value delivery (issue #225).
-      // Producers: control/GUI threads (PassBang / PassData). Consumer: the
-      // audio thread, draining in Calculate. mpmcQueue is a superset of SPSC, so
+      // Producers: control/GUI threads (PassBang / PassData). Consumer: whoever
+      // holds the render claim, the audio thread in Calculate or a control
+      // thread in Settle. mpmcQueue is a superset of SPSC, so
       // concurrent producers are safe too.
       YSE::mpmcQueue<ValueMsg> valueQueue_{kValueQueueCapacity};
       // Deferred scalar param plans (issue #234). Producers: control threads
-      // in SetObjectParams. Consumer: the audio thread in ApplyPendingParams.
+      // in SetObjectParams. Consumer: as above, in ApplyPendingParams.
       YSE::mpmcQueue<ParamMsg> paramQueue_{kParamQueueCapacity};
-      // Audio-thread-only scratch buffer for delivering List payloads. Reserved
-      // to kValueListCap in the ctor so assigning any inline list value reuses
-      // this buffer instead of allocating on the audio thread, while still
-      // handing inlet::SetList the const std::string& it expects.
+      // Scratch buffer of whoever holds the render claim, for delivering List
+      // payloads. Reserved to kValueListCap in the ctor so assigning any inline
+      // list value reuses this buffer instead of allocating on the audio thread,
+      // while still handing inlet::SetList the const std::string& it expects.
       std::string listScratch_;
 
       // The "patcher_<N>" identifier this patcher was born with. Kept so that

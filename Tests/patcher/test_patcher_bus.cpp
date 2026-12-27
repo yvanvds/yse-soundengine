@@ -33,6 +33,7 @@
 #include "support/alloc_probe.hpp"
 #include "support/null_device.hpp"
 #include "support/timer_pacing.hpp"
+#include "rendered_patcher.hpp"
 #include "utils/json.hpp"
 
 using TestHelpers::MultiSink;
@@ -458,7 +459,7 @@ TEST_SUITE("patcher") {
     REQUIRE(TestHelpers::engineInit());
 
     TestHelpers::OrderSink sink;
-    YSE::PATCHER::patcherImplementation p(1, nullptr);
+    TestHelpers::RenderedPatcher p(1);
     p.SetName("dup943.dsp");
     // `.r trig` → `.s x`: the host value is drained at the top of the block, so
     // the `.s` fires on the audio thread.
@@ -488,7 +489,7 @@ TEST_SUITE("patcher") {
 
     TestHelpers::OrderSink local;
     TestHelpers::OrderSink peer;
-    YSE::PATCHER::patcherImplementation a(1, nullptr);
+    TestHelpers::RenderedPatcher a(1);
     a.SetName("dup943.shared");
     YSE::PATCHER::patcherImplementation b(1, nullptr);
     b.SetName("dup943.shared");
@@ -587,7 +588,7 @@ TEST_SUITE("patcher") {
 
     TestHelpers::OrderSink local;
     TestHelpers::OrderSink peer;
-    YSE::PATCHER::patcherImplementation a(1, nullptr);
+    TestHelpers::RenderedPatcher a(1);
     a.SetName("dup1571");
     YSE::PATCHER::patcherImplementation b(1, nullptr);
     b.SetName("dup1571");
@@ -631,7 +632,7 @@ TEST_SUITE("patcher") {
     REQUIRE(TestHelpers::engineInit());
 
     TestHelpers::OrderSink sinks[3];
-    YSE::PATCHER::patcherImplementation p(1, nullptr);
+    TestHelpers::RenderedPatcher p(1);
     p.SetName("multi1239");
     YSE::pHandle* trig = p.CreateObject(YSE::OBJ::G_RECEIVE, "trig");
     YSE::pHandle* first = p.CreateObject(YSE::OBJ::G_RECEIVE, "x");
@@ -886,7 +887,7 @@ TEST_SUITE("patcher") {
   TEST_CASE("bus routing: an int from a deferred .s arrives on the next bus drain") {
     REQUIRE(TestHelpers::engineInit());
 
-    YSE::PATCHER::patcherImplementation p(1, nullptr);
+    TestHelpers::RenderedPatcher p(1);
     p.SetName("deferred.bus");
 
     // `.r trigger` → `.bondo 1 5` → `.s out`: a bang releases the stored set,
@@ -930,7 +931,7 @@ TEST_SUITE("patcher") {
     REQUIRE(TestHelpers::engineInit());
 
     MultiSink local;
-    YSE::PATCHER::patcherImplementation p(1, nullptr);
+    TestHelpers::RenderedPatcher p(1);
     p.SetName("deferred.bang");
 
     // `.r trigger` → `.delay 0` → `.s out`, whose deferred release is a bang.
@@ -983,7 +984,7 @@ TEST_SUITE("patcher") {
     const std::string slot(40, 's');
     const std::string full = "patcher." + patcherName + "." + slot; // 79 bytes
 
-    YSE::PATCHER::patcherImplementation p(1, nullptr);
+    TestHelpers::RenderedPatcher p(1);
     p.SetName(patcherName);
     REQUIRE(p.Name() == patcherName);
 
@@ -1107,7 +1108,7 @@ TEST_SUITE("patcher") {
     const std::string full = "patcher." + patcherName + "." + longName; // 144 bytes
     REQUIRE(full.size() > YSE::INTERNAL::NamedBus::kNameCapacity);
 
-    patcherImplementation p(1, nullptr);
+    TestHelpers::RenderedPatcher p(1);
     p.SetName(patcherName);
     REQUIRE(p.Name() == patcherName);
 
@@ -1155,7 +1156,7 @@ TEST_SUITE("patcher") {
     const std::string full = "patcher." + patcherName + "." + slot;
     REQUIRE(full.size() == patcherImplementation::MAX_SCOPED_ADDRESS_LENGTH);
 
-    patcherImplementation p(1, nullptr);
+    TestHelpers::RenderedPatcher p(1);
     p.SetName(patcherName);
 
     YSE::pHandle* trigger = p.CreateObject(YSE::OBJ::G_RECEIVE, "trigger");

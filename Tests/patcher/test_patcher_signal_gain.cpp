@@ -22,6 +22,7 @@
 #include "headers/constants.hpp"
 #include "support/alloc_probe.hpp"
 #include "support/audio_helpers.hpp"
+#include "rendered_patcher.hpp"
 #include "sinks.hpp"
 
 using TestHelpers::BufferSink;
@@ -376,7 +377,7 @@ TEST_SUITE("patcher") {
       presetID = preset->GetID();
       dump = src.DumpJSON();
     }
-    patcherImplementation dst(1, nullptr);
+    TestHelpers::RenderedPatcher dst(1);
     dst.ParseJSON(dump);
     YSE::pHandle* gain = dst.GetHandleFromID(gainID);
     YSE::pHandle* level = dst.GetHandleFromID(levelID);

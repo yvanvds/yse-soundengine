@@ -23,6 +23,7 @@
 #include "support/alloc_probe.hpp"
 #include "support/audio_helpers.hpp"
 #include "utils/json.hpp"
+#include "rendered_patcher.hpp"
 #include "sinks.hpp"
 
 using YSE::DSP::biquadCascade;
@@ -414,7 +415,7 @@ TEST_SUITE("patcher") {
     std::string dump;
     std::string gui;
     {
-      patcherImplementation src(1, nullptr);
+      TestHelpers::RenderedPatcher src(1);
       YSE::pHandle* ramp = src.CreateObject(YSE::OBJ::D_PHASOR, "375");
       YSE::pHandle* cmd = src.CreateObject(YSE::OBJ::G_RECEIVE, "graph1102");
       YSE::pHandle* graph = src.CreateObject(YSE::OBJ::D_FILTERGRAPH, "nfilters 2 autoout 1");
@@ -441,7 +442,7 @@ TEST_SUITE("patcher") {
       dump = src.DumpJSON();
     }
 
-    patcherImplementation dst(1, nullptr);
+    TestHelpers::RenderedPatcher dst(1);
     dst.ParseJSON(dump);
     YSE::pHandle* graph = nullptr;
     for (unsigned int i = 0; i < 5; ++i) {
@@ -576,7 +577,7 @@ TEST_SUITE("patcher") {
     TestHelpers::ScopedSampleRate rate(48000);
     std::string dump;
     {
-      patcherImplementation src(1, nullptr);
+      TestHelpers::RenderedPatcher src(1);
       YSE::pHandle* ramp = src.CreateObject(YSE::OBJ::D_PHASOR, "375");
       YSE::pHandle* cmd = src.CreateObject(YSE::OBJ::G_RECEIVE, "graph1209");
       YSE::pHandle* graph = src.CreateObject(YSE::OBJ::D_FILTERGRAPH, "nfilters 2 autoout 1");

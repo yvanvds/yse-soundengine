@@ -42,6 +42,7 @@
 #include "support/audio_helpers.hpp"
 #include "support/log_sink_mutex.hpp"
 #include "support/pool_blocker.hpp"
+#include "rendered_patcher.hpp"
 #include "sinks.hpp"
 
 using TestHelpers::OrderSink;
@@ -720,7 +721,7 @@ TEST_SUITE("patcher") {
       dump = src.DumpJSON();
     }
     CHECK(dump.find("st1152 stretch 2 quality good") != std::string::npos);
-    patcherImplementation dst(1, nullptr);
+    TestHelpers::RenderedPatcher dst(1);
     dst.ParseJSON(dump);
     YSE::pHandle* progress = dst.GetHandleFromID(progressID);
     REQUIRE(progress != nullptr);
@@ -952,7 +953,7 @@ TEST_SUITE("patcher") {
     }
     CHECK(dump.find("dictionary st1285warp") != std::string::npos);
     CHECK(dump.find("sourcetime") != std::string::npos);
-    patcherImplementation dst(1, nullptr);
+    TestHelpers::RenderedPatcher dst(1);
     dst.ParseJSON(dump);
     YSE::PATCHER::fileScheduler* io = dst.FileIO();
     REQUIRE(io != nullptr);

@@ -401,8 +401,8 @@ settings are two patchers.
   stays). That happens when nothing renders it and nobody ended its run, as with a paused engine.
 - **Queued values are delivered by a control thread** whenever no renderer is in a run: `Settle()`
   takes the claim of #1414 without the `mtx`, since it runs the patch. Whoever finds the claim taken marks
-  it, and the holder looks again before letting go. Only copies, and patchers that have had a
-  `patcherVoice`, do this. Any other patcher works as before.
+  it, and the holder looks again before letting go. Since #1573 every patcher does this, not only the
+  copies and their source.
 - **A pass over all objects** (loadbang, teardown) holds the claim, so what it sends arrives after the
   whole pass, as it does in a patcher that is rendered.
 - **`.r` passes on by name.** Of the `.r`s with one name only the first does, because a copy delivers to all
@@ -422,8 +422,6 @@ settings are two patchers.
 Known limits:
 
 - A message that changes a store with a name is done by the source and by every copy (#1574).
-- A plain patcher in a sound that is paused still drops the newest values once its queue is full
-  (#1573).
 
 ## Cost
 

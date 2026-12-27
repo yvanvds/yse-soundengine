@@ -46,6 +46,7 @@
 #include "support/pool_blocker.hpp"
 #include "patcher/sinks.hpp"
 #include "support/alloc_probe.hpp"
+#include "rendered_patcher.hpp"
 #include "utils/json.hpp"
 
 using TestHelpers::PoolBlocker;
@@ -473,7 +474,7 @@ TEST_SUITE("patcher") {
     // a block polls.
     RefSink out;
     YSE::pHandle outHandle(&out);
-    YSE::PATCHER::patcherImplementation p(2, nullptr);
+    TestHelpers::RenderedPatcher p(2);
     p.SetName("ad797m");
 
     gArray keeper;

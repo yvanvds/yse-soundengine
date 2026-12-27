@@ -43,6 +43,7 @@
 #include "patcher/patcher.hpp"
 #include "patcher/patcherImplementation.h"
 #include "patcher/sinks.hpp"
+#include "rendered_patcher.hpp"
 #include "support/alloc_probe.hpp"
 
 using TestHelpers::MultiSink;
@@ -469,7 +470,7 @@ TEST_SUITE("patcher") {
     // int send.
     MultiSink sink;
     YSE::pHandle sinkHandle(&sink);
-    YSE::PATCHER::patcherImplementation p(2, nullptr);
+    TestHelpers::RenderedPatcher p(2);
     p.SetName("dc770j");
 
     YSE::pHandle* recv = p.CreateObject(YSE::OBJ::G_RECEIVE, "go770j");

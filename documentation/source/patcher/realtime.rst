@@ -140,22 +140,25 @@ thread through fixed-size lock-free queues instead of a new snapshot:
 
 Both queues are emptied at the start of every block. A patcher that nothing
 renders (no sound has it, and no ``DSP::patcherInsert`` is built on it) has no
-block to wait for, and no audio thread to race, so ``SetParams`` writes its
-numbers into the object at once instead. So does a patcher whose sound is
-stopped, paused or virtual, or whose ``DSP::patcherInsert`` the engine's last
-block did not process. The sound holds a claim on the patcher from the
-first block it renders to the first one it does not, its *render run*, and
-outside a run ``SetParams`` takes the claim for its few stores rather than
-queue them. An insert cannot tell when its host skips it, so the engine ends
-the insert's run itself, between blocks, on the first block it renders
-without the insert. A block that starts while ``SetParams`` holds the claim does not
-wait for it: it renders silence (an insert passes its block through dry), and
-the run starts one block later. A queued item names its
-target by name or by address, and the audio thread looks it up again in the
-block's snapshot. An object that was deleted after the call is simply not in
-that snapshot, so the item is dropped rather than delivered into freed memory.
-A full queue drops the new item and logs it, on the control thread. See
-:doc:`building` and :doc:`host_io` for the rest of these rules.
+block to wait for, and no audio thread to race, so the call that queued an
+item empties the queues itself, before it returns. So it does for a patcher
+whose sound is stopped, paused or virtual, or whose ``DSP::patcherInsert`` the
+engine's last block did not process. Otherwise the queues would fill up, and
+the patch would play on with old values. The sound holds a claim on the
+patcher from the first block it renders to the first one it does not, its
+*render run*, and outside a run a control thread takes the claim while it
+empties the queues. What a queued value sets off runs under the claim too, on
+that thread, and so do finished file requests. When another control thread has
+the claim, the call leaves its item to that thread. An insert cannot tell when
+its host skips it, so the engine ends the insert's run itself, between blocks,
+on the first block it renders without the insert. A block that starts while a
+control thread holds the claim does not wait for it: it renders silence (an
+insert passes its block through dry), and the run starts one block later. A
+queued item names its target by name or by address, and the audio thread looks
+it up again in the block's snapshot. An object that was deleted after the call
+is simply not in that snapshot, so the item is dropped rather than delivered
+into freed memory. A full queue drops the new item and logs it, on the control
+thread. See :doc:`building` and :doc:`host_io` for the rest of these rules.
 
 ``pHandle::SetBang``, ``SetIntData``, ``SetFloatData`` and ``SetListData`` do
 not use a queue. They run the object's handler at once, on the calling thread
@@ -216,7 +219,8 @@ started the chain it is part of:
        teardown messages when an object is deleted
      - the control thread that made the call
    * - ``PassData`` / ``PassBang`` (step 3)
-     - the audio thread, at the next block
+     - the audio thread, at the next block; the control thread that made the
+       call while nothing renders the patcher
    * - Deferred messages, file completions, pollers (steps 5 to 7)
      - the audio thread
    * - A signal object sending a control message while it renders
@@ -228,11 +232,11 @@ started the chain it is part of:
 
 Two things follow.
 
-**A message the host sends can be handled on the audio thread.** ``PassData``
-returns at once, and the ``.r``, everything it is wired to, and any ``.s``
-further down all run in the next block, on the audio thread. That is why a
-``.s`` driven by ``PassData`` never reaches the send callback (see
-:doc:`host_io`).
+**A message the host sends can be handled on the audio thread.** While the
+patcher plays, ``PassData`` returns at once, and the ``.r``, everything it is
+wired to, and any ``.s`` further down all run in the next block, on the audio
+thread. That is why a ``.s`` driven by ``PassData`` never reaches the send
+callback (see :doc:`host_io`).
 
 **One object can be reached from two threads at once.** A host
 ``pHandle::SetFloatData`` into an object can run while the audio thread

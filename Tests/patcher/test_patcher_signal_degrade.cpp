@@ -18,6 +18,7 @@
 #include "headers/constants.hpp"
 #include "support/alloc_probe.hpp"
 #include "support/audio_helpers.hpp"
+#include "rendered_patcher.hpp"
 #include "sinks.hpp"
 
 using TestHelpers::BufferSink;
@@ -222,7 +223,7 @@ TEST_SUITE("patcher") {
     }
     CHECK(dump.find("~degrade") != std::string::npos);
     CHECK(dump.find("0.25 3") != std::string::npos);
-    patcherImplementation dst(2, nullptr);
+    TestHelpers::RenderedPatcher dst(2);
     dst.ParseJSON(dump);
 
     // The same ramp, made here: ~phasor 375 at 48 kHz rises 1/128 per sample.

@@ -42,6 +42,7 @@
 #include "patcher/patcher.hpp"
 #include "patcher/patcherImplementation.h"
 #include "patcher/sinks.hpp"
+#include "rendered_patcher.hpp"
 #include "support/null_device.hpp"
 
 using TestHelpers::MultiSink;
@@ -1016,7 +1017,7 @@ TEST_SUITE("patcher") {
     // other still has to be matched against the first send's name.
     LoopBack loops[2];
     YSE::pHandle loopHandles[2] = {YSE::pHandle(&loops[0]), YSE::pHandle(&loops[1])};
-    YSE::PATCHER::patcherImplementation p{1, nullptr};
+    TestHelpers::RenderedPatcher p(1);
     p.SetName("loop1441");
     YSE::pHandle* t = p.CreateObject(YSE::OBJ::G_TABLE, "8");
     YSE::pHandle* command = p.CreateObject(YSE::OBJ::G_RECEIVE, "command");

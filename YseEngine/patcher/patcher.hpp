@@ -328,7 +328,12 @@ namespace YSE {
     YSE::pHandle* GetHandleFromID(unsigned int obj);
 
     /** @brief Send a bang to the named ``receive`` object. Returns false if no such receiver
-     * exists. */
+     * exists.
+     *
+     *  While the patcher plays, this and the ``PassData`` calls queue the
+     *  message for the next block. While nothing renders it (no sound or insert
+     *  has it, or its sound is stopped, paused or virtual), they deliver it
+     *  before they return, on the calling thread (issue #1573). */
     bool PassBang(const std::string& to);
 
     /** @brief Send an integer to the named ``receive`` object. */

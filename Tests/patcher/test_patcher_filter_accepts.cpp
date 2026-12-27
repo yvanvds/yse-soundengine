@@ -34,6 +34,7 @@
 #include "patcher/patcherImplementation.h"
 #include "headers/constants.hpp"
 #include "support/audio_helpers.hpp"
+#include "rendered_patcher.hpp"
 #include "sinks.hpp"
 
 using TestHelpers::BufferSink;
@@ -43,7 +44,6 @@ using YSE::PATCHER::IT_BUFFER;
 using YSE::PATCHER::IT_FLOAT;
 using YSE::PATCHER::IT_INT;
 using YSE::PATCHER::IT_LIST;
-using YSE::PATCHER::patcherImplementation;
 using YSE::PATCHER::pObject;
 
 namespace {
@@ -585,7 +585,7 @@ TEST_SUITE("patcher") {
       // What the patch sends over eight blocks, the value passed at block 3
       // as a number or as the text a host sends.
       const auto render = [&](bool asText) {
-        patcherImplementation patch(1, nullptr);
+        TestHelpers::RenderedPatcher patch(1);
         YSE::pHandle* osc = patch.CreateObject(YSE::OBJ::D_PHASOR, "375");
         YSE::pHandle* obj = patch.CreateObject(c.type, c.args);
         YSE::pHandle* recv = patch.CreateObject(YSE::OBJ::G_RECEIVE, "value1382");
@@ -661,7 +661,7 @@ TEST_SUITE("patcher") {
       // `.r` at block 3. ~sine has no audio input: its left inlet is the
       // number one.
       const auto render = [&](Send send) {
-        patcherImplementation patch(1, nullptr);
+        TestHelpers::RenderedPatcher patch(1);
         YSE::pHandle* osc = patch.CreateObject(YSE::OBJ::D_SAW, "110");
         YSE::pHandle* obj = patch.CreateObject(c.type, c.args);
         YSE::pHandle* recv = patch.CreateObject(YSE::OBJ::G_RECEIVE, "value1386");

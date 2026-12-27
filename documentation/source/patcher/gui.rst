@@ -485,7 +485,8 @@ works, but not every way runs at the same moment:
 
 - **Runs immediately:** a ``SetListData`` / ``SetIntData`` / ``SetBang`` call
   on the ``.preset`` handle from the host thread, a ``.loadbang`` (see
-  below), and a millisecond ``.metro``. These deliver on control-side
+  below), a millisecond ``.metro``, and ``PassData`` / ``PassBang`` while
+  nothing renders the patcher. These deliver on control-side
   threads, and the recall has happened when the call returns.
 - **Runs a moment later:** anything that reaches the ``.preset`` while the
   patch renders, on the audio thread. That is ``PassData`` / ``PassBang``

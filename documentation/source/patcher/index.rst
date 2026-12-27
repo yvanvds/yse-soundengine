@@ -91,8 +91,8 @@ at a time, and it only does so once the patcher is attached to something.
 There are three ways to attach it.
 
 Messages the host sends with ``PassData`` / ``PassBang`` go into a queue.
-They reach the graph at the start of the next block it renders, so a patcher
-that is not attached does not process them.
+They reach the graph at the start of the next block it renders. While nothing
+renders the patcher, they are delivered at once instead (see :doc:`host_io`).
 
 As a sound source
 ~~~~~~~~~~~~~~~~~

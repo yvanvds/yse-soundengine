@@ -12,14 +12,22 @@
 // until Calculate runs, and then exactly the queued values arrive. A receiver
 // removed between enqueue and drain must drop the message without touching the
 // retired object. No audio device required.
+//
+// That is a patcher a renderer is playing. One that nothing renders delivers at
+// once, on the thread that sends (issue #1573): the cases further down.
 
 #include <doctest/doctest.h>
+#include <atomic>
+#include <chrono>
 #include <mutex>
 #include <string>
+#include <thread>
 #include <vector>
+#include "yse.hpp"
 #include "patcher/patcherImplementation.h"
 #include "patcher/pHandle.hpp"
 #include "patcher/pObjectList.hpp"
+#include "rendered_patcher.hpp"
 #include "sinks.hpp"
 #include "log.hpp"
 #include "support/log_sink_mutex.hpp"
@@ -43,7 +51,7 @@ TEST_SUITE("patcher") {
 
   TEST_CASE("value queue: PassData defers delivery until the next Calculate") {
     MultiSink sink;
-    patcherImplementation p(1, nullptr);
+    TestHelpers::RenderedPatcher p(1);
     YSE::pHandle sinkHandle(&sink);
     wireReceiver(p, "target", sink, sinkHandle);
 
@@ -61,7 +69,7 @@ TEST_SUITE("patcher") {
 
   TEST_CASE("value queue: bang, float and list all deliver on drain") {
     MultiSink sink;
-    patcherImplementation p(1, nullptr);
+    TestHelpers::RenderedPatcher p(1);
     YSE::pHandle sinkHandle(&sink);
     wireReceiver(p, "ch", sink, sinkHandle);
 
@@ -82,7 +90,7 @@ TEST_SUITE("patcher") {
 
   TEST_CASE("value queue: several messages queued between blocks all arrive in one drain") {
     MultiSink sink;
-    patcherImplementation p(1, nullptr);
+    TestHelpers::RenderedPatcher p(1);
     YSE::pHandle sinkHandle(&sink);
     wireReceiver(p, "acc", sink, sinkHandle);
 
@@ -99,7 +107,7 @@ TEST_SUITE("patcher") {
 
   TEST_CASE("value queue: PassData to an unknown target returns false and delivers nothing") {
     MultiSink sink;
-    patcherImplementation p(1, nullptr);
+    TestHelpers::RenderedPatcher p(1);
     YSE::pHandle sinkHandle(&sink);
     wireReceiver(p, "target", sink, sinkHandle);
 
@@ -110,7 +118,7 @@ TEST_SUITE("patcher") {
   }
 
   TEST_CASE("value queue: a receiver deleted before the drain drops the message safely") {
-    patcherImplementation p(1, nullptr);
+    TestHelpers::RenderedPatcher p(1);
     MultiSink sink;
     YSE::pHandle sinkHandle(&sink);
     YSE::pHandle* recv = wireReceiver(p, "gone", sink, sinkHandle);
@@ -127,7 +135,7 @@ TEST_SUITE("patcher") {
 
   TEST_CASE("value queue: overfilling the queue drops with no crash and keeps delivering") {
     MultiSink sink;
-    patcherImplementation p(1, nullptr);
+    TestHelpers::RenderedPatcher p(1);
     YSE::pHandle sinkHandle(&sink);
     wireReceiver(p, "spam", sink, sinkHandle);
 
@@ -145,6 +153,151 @@ TEST_SUITE("patcher") {
     p.Calculate(YSE::T_DSP);
     CHECK(sink.gotInt);
     CHECK(sink.intValue == 123);
+  }
+
+  // ── A patcher that nothing renders (issue #1573) ───────────────────────────
+
+  namespace {
+    // Every int that arrives, in order.
+    struct IntLog : TestHelpers::SinkBase {
+      std::vector<int> values;
+      const char* Type() const override {
+        return "int_log";
+      }
+      IntLog() {
+        inputs.emplace_back(this, true, 0);
+        inputs.back().RegisterInt([this](int v, int, YSE::THREAD) { values.push_back(v); });
+      }
+      void Calculate(YSE::THREAD) override {}
+      void SetMessage(const std::string&, float) override {}
+    };
+
+    std::vector<int> Counting(int from, int to) {
+      std::vector<int> all;
+      for (int i = from; i <= to; ++i)
+        all.push_back(i);
+      return all;
+    }
+  } // namespace
+
+  TEST_CASE("value queue: a patcher nothing renders gets every message, before the call returns "
+            "(#1573)") {
+    IntLog log;
+    YSE::pHandle sink(&log);
+    YSE::patcher patch;
+    patch.create(1);
+    YSE::pHandle* recv = patch.CreateObject(YSE::OBJ::G_RECEIVE, "x");
+    YSE::pHandle* number = patch.CreateObject(YSE::OBJ::G_FLOAT, "0");
+    patch.Connect(recv, 0, number, 0);
+    patch.Connect(recv, 0, &sink, 0);
+    for (int i = 1; i <= 1000; ++i) {
+      REQUIRE(patch.PassData(i, "x"));
+      REQUIRE(static_cast<int>(log.values.size()) == i);
+    }
+    CHECK(log.values == Counting(1, 1000));
+    CHECK(std::stof(number->GetGuiValue()) == 1000.f);
+  }
+
+  TEST_CASE("value queue: what a run left goes first, and a run that ended queues nothing "
+            "(#1573)") {
+    IntLog log;
+    YSE::pHandle sink(&log);
+    TestHelpers::RenderedPatcher p(1);
+    p.Connect(p.CreateObject(YSE::OBJ::G_RECEIVE, "x"), 0, &sink, 0);
+
+    // In the run they wait. The sound stops before its next block: they land
+    // then, not when it plays again.
+    p.PassData(1, "x", YSE::T_GUI);
+    p.PassData(2, "x", YSE::T_GUI);
+    CHECK(log.values.empty());
+    p.EndRun();
+    CHECK(log.values == Counting(1, 2));
+
+    // Stopped or paused: at once, however many.
+    for (int i = 3; i <= 1000; ++i)
+      p.PassData(i, "x", YSE::T_GUI);
+    CHECK(log.values == Counting(1, 1000));
+
+    // It plays again, and nothing comes twice.
+    p.Calculate(YSE::T_DSP);
+    p.PassData(1001, "x", YSE::T_GUI);
+    CHECK(log.values.size() == 1000);
+    p.Calculate(YSE::T_DSP);
+    CHECK(log.values == Counting(1, 1001));
+
+    // The sound goes in the middle of a run, with its queue full. No block
+    // comes for those, so the next message brings them.
+    for (int i = 0; i < 300; ++i)
+      p.PassData(1002 + i, "x", YSE::T_GUI);
+    CHECK_FALSE(p.ReleaseFromSound());
+    p.PassData(5000, "x", YSE::T_GUI);
+    REQUIRE(log.values.size() == 1001 + 256 + 1);
+    CHECK(log.values.back() == 5000);
+    CHECK(log.values[log.values.size() - 2] == 1002 + 255);
+  }
+
+  TEST_CASE("value queue: a .s in a patcher nothing renders sends at once, a .loadbang's after the "
+            "whole pass (#1573)") {
+    std::string dump;
+    {
+      YSE::patcher source;
+      source.create(1);
+      YSE::pHandle* number = source.CreateObject(YSE::OBJ::G_FLOAT, "0");
+      source.Connect(source.CreateObject(YSE::OBJ::G_RECEIVE, "x"), 0, number, 0);
+      YSE::pHandle* start = source.CreateObject(YSE::OBJ::G_LOADMESS, "7");
+      YSE::pHandle* send = source.CreateObject(YSE::OBJ::G_SEND, "x");
+      source.Connect(start, 0, send, 0);
+      send->SetIntData(0, 5);
+      CHECK(std::stof(number->GetGuiValue()) == 5.f);
+      dump = source.DumpJSON();
+    }
+    YSE::patcher loaded;
+    loaded.create(1);
+    loaded.ParseJSON(dump);
+    YSE::pHandle* number = nullptr;
+    for (unsigned int i = 0; i < loaded.Objects(); ++i) {
+      YSE::pHandle* any = loaded.GetHandleFromList(i);
+      if (std::string(any->Type()) == YSE::OBJ::G_FLOAT) number = any;
+    }
+    REQUIRE(number != nullptr);
+    CHECK(std::stof(number->GetGuiValue()) == 7.f);
+  }
+
+  TEST_CASE("concurrency: values racing a mounted sound that starts and stops (#1573)") {
+    // The log is written by whichever thread delivers. Only the render claim
+    // keeps the two apart, so a broken one is a race TSan reports.
+    IntLog log;
+    YSE::pHandle sink(&log);
+    patcherImplementation p(1, nullptr);
+    p.Connect(p.CreateObject(YSE::OBJ::G_RECEIVE, "x"), 0, &sink, 0);
+    REQUIRE(p.Mount());
+
+    std::atomic<bool> stop{false};
+    std::atomic<int> runs{0};
+    std::thread sound([&] {
+      while (!stop.load(std::memory_order_acquire)) {
+        for (int b = 0; b < 3; ++b)
+          p.Calculate(YSE::T_DSP);
+        p.EndRun();
+        runs.fetch_add(1, std::memory_order_relaxed);
+        // A sleep, not a handshake, which would hide the race.
+        std::this_thread::sleep_for(std::chrono::microseconds(100));
+      }
+    });
+    constexpr int kCount = 8000;
+    for (int i = 1; i <= kCount; ++i) {
+      p.PassData(i, "x", YSE::T_GUI);
+      // Never more than the queue holds in one run, so that none may be lost.
+      if (i % 200 == 0) {
+        const int seen = runs.load(std::memory_order_relaxed);
+        while (runs.load(std::memory_order_relaxed) < seen + 2)
+          std::this_thread::yield();
+      }
+    }
+    stop.store(true, std::memory_order_release);
+    sound.join();
+    // Every one, in the order they were sent.
+    CHECK(log.values == Counting(1, kCount));
   }
 
   // ── A send reached from a deferred delivery (issue #690) ───────────────────
@@ -230,7 +383,7 @@ TEST_SUITE("patcher") {
 
   TEST_CASE("deferred send: a .s reached from a delayed bang delivers in the same block") {
     MultiSink sink;
-    patcherImplementation p(1, nullptr);
+    TestHelpers::RenderedPatcher p(1);
     YSE::pHandle sinkHandle(&sink);
     wireReceiver(p, "target", sink, sinkHandle);
     wireDeferredSend(p, "target");
@@ -251,7 +404,7 @@ TEST_SUITE("patcher") {
   }
 
   TEST_CASE("deferred send: a .s to an unknown name logs nothing from the audio thread") {
-    patcherImplementation p(1, nullptr);
+    TestHelpers::RenderedPatcher p(1);
     // No `.r nowhere` anywhere in the patcher, so the send misses. On the
     // control thread a miss is worth reporting; on the audio callback the
     // report is a std::string built from a locked scan of the object map, and
@@ -270,7 +423,7 @@ TEST_SUITE("patcher") {
   TEST_CASE("deferred send: a .s missing its target still reports the miss on the control thread") {
     // The counterpart of the case above: the fix must not silence the miss for
     // callers that really are on the control thread, where logging it is right.
-    patcherImplementation p(1, nullptr);
+    TestHelpers::RenderedPatcher p(1);
     wireDeferredSend(p, "nowhere");
 
     RecordingHandler handler;
@@ -286,7 +439,7 @@ TEST_SUITE("patcher") {
     // this file pin down. The `.s` in the chain re-enters PassBang from inside
     // the drain — genuinely on the audio thread — and lands in that same block.
     MultiSink sink;
-    patcherImplementation p(1, nullptr);
+    TestHelpers::RenderedPatcher p(1);
     YSE::pHandle sinkHandle(&sink);
     wireReceiver(p, "target", sink, sinkHandle);
 

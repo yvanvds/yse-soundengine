@@ -41,6 +41,7 @@
 #include "patcher/patcher.hpp"
 #include "patcher/patcherImplementation.h"
 #include "patcher/sinks.hpp"
+#include "rendered_patcher.hpp"
 #include "support/alloc_probe.hpp"
 
 using TestHelpers::MultiSink;
@@ -415,7 +416,7 @@ TEST_SUITE("patcher") {
     // and a send of a string the object already owns.
     MultiSink sink;
     YSE::pHandle sinkHandle(&sink);
-    YSE::PATCHER::patcherImplementation p(2, nullptr);
+    TestHelpers::RenderedPatcher p(2);
     p.SetName("dj774l");
 
     gDict keeperTarget;

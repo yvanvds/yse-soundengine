@@ -49,6 +49,7 @@
 #include "patcher/patcherImplementation.h"
 #include "patcher/sinks.hpp"
 #include "support/alloc_probe.hpp"
+#include "rendered_patcher.hpp"
 #include "utils/json.hpp"
 
 using TestHelpers::MultiSink;
@@ -730,7 +731,7 @@ TEST_SUITE("patcher") {
     // thread is one pointer hop and one exchange.
     MultiSink sink;
     YSE::pHandle sinkHandle(&sink);
-    YSE::PATCHER::patcherImplementation p(2, nullptr);
+    TestHelpers::RenderedPatcher p(2);
     p.SetName("dict550f");
 
     YSE::pHandle* recv = p.CreateObject(YSE::OBJ::G_RECEIVE, "cmd");

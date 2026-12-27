@@ -761,8 +761,9 @@ Bool YSE::SOUND::implementationObject::dsp() {
   }
   // A patcher sound renders its patcher exactly when this block returns true.
   // Any other way out (stopped, paused, virtual, faded out, being deleted)
-  // ends the patcher's render run (issue #1414), so a live SetParams lands at
-  // once while the sound is silent instead of waiting for it to play again.
+  // ends the patcher's render run (issue #1414), so a live SetParams or
+  // PassData lands at once while the sound is silent instead of waiting for it
+  // to play again.
   // A no-op from the second such block on.
   if (!rendered && playerType == PT_PATCHER && patcher != nullptr) patcher->EndRun();
   return rendered;
