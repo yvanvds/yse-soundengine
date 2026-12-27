@@ -60,16 +60,9 @@ void YSE::CLIP::managerObject::update() {
   // one-tick defer guarantees the orphan is out of `inUse` before the slow pool
   // can free it — no audio-thread free, no dangling `inUse` entry.
   //
-  // The request is cleared only once a job has actually been enqueued for it
-  // (issue #992). isQueued() stays true while the previous delete job is still
-  // *running*, and that job may already have walked past a transport retired
-  // on the last tick; clearing the flag regardless stranded it in
-  // `implementations`. Same fix as CHANNEL (#990) and SOUND (#817).
+  // The job takes the request back when it runs, see managerJobs.hpp.
   ///////////////////////////////////////////
-  if (runDelete && !mgrDelete.isQueued()) {
-    INTERNAL::Global().addSlowJob(&mgrDelete);
-    runDelete = false;
-  }
+  if (runDelete && !mgrDelete.isQueued()) INTERNAL::Global().addSlowJob(&mgrDelete);
 
   ///////////////////////////////////////////
   // advance each transport in two passes over the whole list: first every

@@ -15,6 +15,11 @@
 //      templates can reach `implementations` and `implementationsMutex`.
 //   3. Holding `managerSetupJob<managerObject>` / `managerDeleteJob<managerObject>`
 //      members directly instead of nested classes.
+//   4. Having an atomic `runDelete`, set after an impl got OBJECT_DELETE. While
+//      it is set and the delete job is not queued, update() queues the job.
+//      The job clears it, update() does not: queueing a job does not mean that
+//      it will run, since a pool that shuts down drops what is in its ring. The
+//      request then stays for the next session (issue #1572).
 
 #ifndef YSE_INTERNAL_MANAGERJOBS_HPP_INCLUDED
 #define YSE_INTERNAL_MANAGERJOBS_HPP_INCLUDED
@@ -55,6 +60,9 @@ namespace YSE {
 
       void run() override {
         using Impl = typename Manager::ImplementationType;
+        // Before the walk: a request made during it can be for an impl that the
+        // walk has passed already, so it has to stay (issues #817, #990, #992).
+        obj->runDelete = false;
         std::scoped_lock lk(obj->implementationsMutex);
         obj->implementations.remove_if(Impl::canBeDeleted);
       }

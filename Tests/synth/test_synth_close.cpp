@@ -16,16 +16,47 @@
 // false on some host the case bails out and doctest counts it as a pass.
 
 #include <doctest/doctest.h>
+#include <atomic>
 #include <chrono>
+#include <cstddef>
+#include <memory>
 #include <thread>
 #include "yse.hpp"
 #include "channel/channelInterface.hpp"
+#include "internalHeaders.h"
 #include "sound/soundInterface.hpp"
 #include "synth/sineVoice.hpp"
 #include "synth/synthInterface.hpp"
 #include "synth/synthManager.h"
 #include "internal/time.h"
+#include "support/pool_blocker.hpp"
 #include "support/timer_pacing.hpp"
+
+namespace {
+
+  // Close the engine while the background worker is parked, so that every job
+  // queued so far is dropped without a run (issue #1572). The marker is queued
+  // last and the ring is drained in order: once it is out, so are the others,
+  // and close() can have its worker back.
+  void closeDroppingJobs(TestHelpers::PoolBlocker& parked) {
+    struct : YSE::INTERNAL::threadPoolJob {
+      std::atomic<bool> ran{false};
+      void run() override {
+        ran = true;
+      }
+    } marker;
+    YSE::INTERNAL::Global().addSlowJob(&marker);
+    std::thread unpark([&] {
+      while (marker.isQueued())
+        std::this_thread::yield();
+      parked.release.store(true, std::memory_order_release);
+    });
+    YSE::System().close();
+    unpark.join();
+    CHECK_FALSE(marker.ran);
+  }
+
+} // namespace
 
 TEST_SUITE("synthlifecycle") {
 
@@ -128,6 +159,65 @@ TEST_SUITE("synthlifecycle") {
         5);
     YSE::System().close();
     CHECK(true);
+  }
+
+  // The delete job of a synth can still be waiting for the background worker at
+  // close(), which drops it. The synth then stayed in memory, with its voices,
+  // until another one was destroyed. A player, a MIDI file, a scale and a motif
+  // have the same kind of manager.
+  TEST_CASE("synthlifecycle: what goes just before close is freed in the next session (#1572)") {
+    const auto tick = [] {
+      YSE::System().update();
+      YSE::System().renderOffline(1);
+    };
+    const auto synths = [] { return YSE::SYNTH::Manager().implementationCount(); };
+    const auto players = [] { return YSE::PLAYER::Manager().implementationCount(); };
+    const auto files = [] { return YSE::MIDI::Manager().implementationCount(); };
+    const auto scales = [] { return YSE::SCALE::Manager().implementationCount(); };
+    const auto motifs = [] { return YSE::MOTIF::Manager().implementationCount(); };
+
+    YSE::System().close();
+    REQUIRE(YSE::System().initOffline());
+    REQUIRE(TestHelpers::pacedPump(
+        2000, [&] { return synths() + players() + files() + scales() + motifs() == 0; }, tick, 2));
+
+    YSE::SYNTH::sineVoice proto;
+    auto syn = std::make_unique<YSE::synth>();
+    syn->create().addVoices(proto, 8);
+    auto snd = std::make_unique<YSE::sound>();
+    snd->create(*syn);
+    REQUIRE(TestHelpers::pacedPump(2000, [&] { return syn->getNumVoices() == 8; }, tick, 2));
+    auto player = std::make_unique<YSE::player>();
+    player->create(*syn);
+    auto file = std::make_unique<YSE::MIDI::file>();
+    auto scale = std::make_unique<YSE::scale>();
+    auto motif = std::make_unique<YSE::motif>();
+    tick();
+    snd.reset();
+
+    {
+      TestHelpers::PoolBlocker blocker;
+      REQUIRE(blocker.Park());
+      player.reset();
+      file.reset();
+      scale.reset();
+      motif.reset();
+      syn.reset();
+      for (int i = 0; i < 20; ++i)
+        tick();
+      closeDroppingJobs(blocker);
+    }
+
+    // Nothing else is destroyed in this session, which would free them too.
+    REQUIRE(YSE::System().initOffline());
+    TestHelpers::pacedPump(
+        2000, [&] { return synths() + players() + files() + scales() + motifs() == 0; }, tick, 2);
+    CHECK(synths() == 0);
+    CHECK(players() == 0);
+    CHECK(files() == 0);
+    CHECK(scales() == 0);
+    CHECK(motifs() == 0);
+    YSE::System().close();
   }
 
 } // TEST_SUITE("synthlifecycle")

@@ -34,12 +34,8 @@ void YSE::MOTIF::managerObject::update() {
   while (toLoadInbox.try_pop(added))
     inUse.push_front(added);
 
-  // The request is cleared only when a job is really queued for it: one that is
-  // still running can already have passed the implementation it is for (#992).
-  if (runDelete && !mgrDelete.isQueued()) {
-    INTERNAL::Global().addSlowJob(&mgrDelete);
-    runDelete = false;
-  }
+  // The job takes the request back when it runs, see managerJobs.hpp.
+  if (runDelete && !mgrDelete.isQueued()) INTERNAL::Global().addSlowJob(&mgrDelete);
 
   for (auto c = inUse.front(); c.valid();) {
     implementationObject* impl = c.get();
