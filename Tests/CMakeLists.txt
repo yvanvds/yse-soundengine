@@ -656,6 +656,8 @@ if(NOT ANDROID)
   set_source_files_properties(synth/test_patcher_voice_synth.cpp PROPERTIES
     COMPILE_DEFINITIONS "YSE_REPO_ROOT=\"${CMAKE_SOURCE_DIR}\""
   )
+  # Needs a process of its own (issue #1578), which Android does not give.
+  list(APPEND YSE_TEST_SOURCES synth/test_exit_order.cpp)
 endif()
 
 if(ANDROID)
@@ -849,7 +851,7 @@ add_test(
   # `devicerefresh` (issue #1026 device enumeration without a stream) needs a
   # process where PortAudio has never been initialised, like `devicelayer`, and
   # drives System::init()/close() cycles. It runs in yse_tests_devicerefresh.
-  COMMAND yse_tests --test-suite-exclude=integration,lifecycle,synthlifecycle,synthpositioning,synthhandlers,synthbus,patchervoicesynth,samplestream,synthcapi,instrumentcapi,midisynth,playersynth,playercapi,sendstress,channelcapi,synthdemos,clock,clip,buscapi,capisurface,logsafety,devicelayer,offlinesession,devicerefresh,capilowcov,capilowcovlife --duration=true
+  COMMAND yse_tests --test-suite-exclude=integration,lifecycle,synthlifecycle,synthpositioning,synthhandlers,synthbus,patchervoicesynth,exitorder,samplestream,synthcapi,instrumentcapi,midisynth,playersynth,playercapi,sendstress,channelcapi,synthdemos,clock,clip,buscapi,capisurface,logsafety,devicelayer,offlinesession,devicerefresh,capilowcov,capilowcovlife --duration=true
   WORKING_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
 )
 # The timeout kills a hung process, not a slow one, so it is sized like the
@@ -1087,6 +1089,16 @@ add_test(
   WORKING_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
 )
 set_tests_properties(yse_tests_patchervoicesynth PROPERTIES LABELS "synth;patcher;lifecycle")
+
+# Patches that are freed by static destructors, after main() (issue #1578). A
+# process of its own: which singletons exist, and in what order they were made, is
+# what it is about. A crash on the way out is the failure.
+add_test(
+  NAME    yse_tests_exitorder
+  COMMAND yse_tests --test-suite=exitorder
+  WORKING_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
+)
+set_tests_properties(yse_tests_exitorder PROPERTIES LABELS "synth;patcher;lifecycle")
 
 # Instruments that are streamed from the disk (issue #1477). Isolated in its own
 # process: its last cases drive System::initOffline()/close(), it holds the loader

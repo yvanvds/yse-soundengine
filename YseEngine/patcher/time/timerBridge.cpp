@@ -6,17 +6,26 @@
 using namespace YSE::PATCHER;
 
 timerBridge& YSE::PATCHER::TimerBridge() {
-  static timerBridge s;
-  return s;
+  // Never destroyed, so a patcher freed during static destruction can still give
+  // its slots back (issue #1578). Its timers stop at exit.
+  static timerBridge* const instance =
+      new timerBridge(); // NOLINT(cppcoreguidelines-owning-memory): leaked on purpose
+  struct stopAtExit {
+    ~stopAtExit() {
+      instance->Stop();
+    }
+  };
+  static const stopAtExit stop;
+  return *instance;
 }
 
 timerBridge::timerBridge() : entries_(new Entry[CAPACITY]) {
   // Touch the timer singleton here so it is constructed *before* this one and
-  // therefore destroyed *after* it. Without that, the first `TimerThread()` in
-  // the process would be the one inside Reconcile — built second, torn down
-  // first — and ~timerBridge's own ClearTimer sweep below would run against a
-  // destroyed singleton. Cheap: timerThread's constructor spawns nothing, the
-  // worker starting on the first Add.
+  // therefore stopped *after* it. Without that, the first `TimerThread()` in the
+  // process would be the one inside Reconcile, and its thread would end at exit
+  // while the ClearTimer sweep in Stop() still has to wait for a callback on it.
+  // Cheap: timerThread's constructor spawns nothing, the worker starting on the
+  // first Add.
   (void)TimerThread();
   for (std::size_t i = 0; i < CAPACITY; ++i) {
     entries_[i].job.owner = this;
@@ -25,6 +34,10 @@ timerBridge::timerBridge() : entries_(new Entry[CAPACITY]) {
 }
 
 timerBridge::~timerBridge() {
+  Stop();
+}
+
+void timerBridge::Stop() {
   // Join every job here, while this object is still whole, rather than leaving
   // it to ~threadPoolJob: that join runs in the *base* destructor, after
   // ~reconcileJob has already reset the vtable, so a worker picking the job up

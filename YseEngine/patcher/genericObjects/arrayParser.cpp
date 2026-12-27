@@ -12,8 +12,12 @@
 using namespace YSE::PATCHER;
 
 arrayParser& YSE::PATCHER::ArrayParser() {
-  static arrayParser p;
-  return p;
+  // Never destroyed, so a patcher freed during static destruction still finds its
+  // slot (issue #1578). No parse runs on after the pool: ~threadPool joins its
+  // worker and drops the jobs that are still queued.
+  static arrayParser* const instance =
+      new arrayParser(); // NOLINT(cppcoreguidelines-owning-memory): leaked on purpose
+  return *instance;
 }
 
 arrayParser::arrayParser() : entries_(new Entry[CAPACITY]) {

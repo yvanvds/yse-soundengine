@@ -135,6 +135,12 @@ namespace YSE {
 
       timerBridge();
       ~timerBridge();
+
+      /** @brief Join the jobs and drop every timer that is still armed: what the
+       *         destructor does, and the exit of the process for the one that
+       *         ``TimerBridge()`` returns. Slots can still be released after. */
+      void Stop();
+
       timerBridge(const timerBridge&) = delete;
       timerBridge& operator=(const timerBridge&) = delete;
       timerBridge(timerBridge&&) = delete;

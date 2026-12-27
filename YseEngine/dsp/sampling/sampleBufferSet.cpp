@@ -33,8 +33,10 @@ namespace {
   };
 
   setRegistry& Sets() {
-    static setRegistry instance;
-    return instance;
+    // Never destroyed, as the registry of sampleBuffer.cpp (issue #1578).
+    static setRegistry* const instance =
+        new setRegistry(); // NOLINT(cppcoreguidelines-owning-memory): leaked on purpose
+    return *instance;
   }
 
   // Milliseconds at the engine rate as it is now, in whole frames.

@@ -12,8 +12,12 @@
 using namespace YSE::PATCHER;
 
 dictParser& YSE::PATCHER::DictParser() {
-  static dictParser p;
-  return p;
+  // Never destroyed, so a patcher freed during static destruction still finds its
+  // slot (issue #1578). No parse runs on after the pool: ~threadPool joins its
+  // worker and drops the jobs that are still queued.
+  static dictParser* const instance =
+      new dictParser(); // NOLINT(cppcoreguidelines-owning-memory): leaked on purpose
+  return *instance;
 }
 
 dictParser::dictParser() : entries_(new Entry[CAPACITY]) {
