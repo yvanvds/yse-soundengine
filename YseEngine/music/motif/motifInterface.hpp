@@ -54,6 +54,9 @@ namespace YSE {
      *
      *  When a player picks a transposition for this motif it picks one whose
      *  starting note belongs to ``validPitches``.
+     *
+     *  @note The motif goes on with ``validPitches`` after you destroy it. As
+     *        long as it exists, changes you make to it later still count.
      */
     motif& setFirstPitch(const scale& validPitches);
 
@@ -81,6 +84,9 @@ namespace YSE {
   private:
     // order notes according to position
     void sort();
+
+    // hand the notes to the implementation
+    void publish();
 
     MOTIF::implementationObject* pimpl;
 

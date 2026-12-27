@@ -26,11 +26,13 @@
 
 #include <doctest/doctest.h>
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <cstddef>
 #include <cstring>
 #include <new>
 #include <memory>
+#include <thread>
 #include <vector>
 
 #include "support/inflight_delete.hpp"
@@ -121,6 +123,11 @@ namespace {
         CHECK(inCMajor(e.note));
       }
     }
+  }
+
+  void addCMajor(YSE::scale& sc) {
+    for (const float pitch : {60.f, 62.f, 64.f, 65.f, 67.f, 69.f, 71.f})
+      sc.add(pitch, 12.f);
   }
 
   bool anyNoteOn() {
@@ -463,6 +470,322 @@ TEST_SUITE("playersynth") {
         },
         2);
     CHECK(reclaimed);
+    YSE::System().close();
+  }
+
+  // Issue #1566. The player stored a pointer into the scale's and the motif's
+  // implementation, which the engine deleted once the host destroyed the scale or
+  // the motif: the player read freed memory for its next note. ASan reports that.
+  // The decoys make a plain build fail too: they are created right after, so they
+  // get that memory, with pitches the player must not play.
+  TEST_CASE("playersynth: a player goes on with a scale the host has destroyed (#1566)") {
+    YSE::System().close();
+    if (!YSE::System().initOffline()) return;
+    g_noteLog.clear();
+
+    YSE::SYNTH::sineVoice proto;
+    {
+      YSE::synth syn;
+      syn.create().addVoices(proto, 16);
+      syn.onNoteEvent(logNote);
+      {
+        YSE::sound snd;
+        snd.create(syn);
+        REQUIRE(bringReady(syn, 16));
+        snd.play();
+
+        YSE::player pl;
+        pl.create(syn);
+        pl.setMinimumGap(0.f).setMaximumGap(0.f);
+        pl.setMinimumLength(0.01f).setMaximumLength(0.02f);
+        bool faded = false;
+        SUBCASE("before a block has been rendered") {
+          YSE::scale sc;
+          addCMajor(sc);
+          pl.setScale(sc);
+        }
+        SUBCASE("while the player plays and no engine update has followed") {
+          {
+            YSE::scale sc;
+            addCMajor(sc);
+            pl.setScale(sc);
+            pl.play();
+          }
+          YSE::System().renderOffline(200); // the player has its pitches at once
+        }
+        SUBCASE("while the player uses it") {
+          YSE::scale sc;
+          addCMajor(sc);
+          pl.setScale(sc);
+          run(5);
+        }
+        SUBCASE("while the player fades to it") {
+          YSE::scale first;
+          YSE::scale second;
+          addCMajor(first);
+          addCMajor(second);
+          pl.setScale(first);
+          pl.setScale(second, 2.f);
+          run(5);
+          faded = true;
+        }
+        std::vector<std::unique_ptr<YSE::scale>> decoys;
+        for (int i = 0; i < 8; ++i) {
+          run(2);
+          decoys.push_back(std::make_unique<YSE::scale>());
+          decoys.back()->add(66.f, 12.f); // F sharp only
+        }
+        pl.play();
+        run(faded ? 1500 : 500); // the fade takes 690 blocks
+
+        CHECK(anyNoteOn());
+        checkAllNotesInScale();
+        snd.stop();
+        YSE::System().renderOffline(8);
+      }
+      drain(100);
+    }
+    drain(100);
+    YSE::System().close();
+  }
+
+  TEST_CASE("playersynth: a player goes on with a motif the host has destroyed (#1566)") {
+    YSE::System().close();
+    if (!YSE::System().initOffline()) return;
+    g_noteLog.clear();
+
+    YSE::SYNTH::sineVoice proto;
+    {
+      YSE::synth syn;
+      syn.create().addVoices(proto, 16);
+      syn.onNoteEvent(logNote);
+      {
+        YSE::sound snd;
+        snd.create(syn);
+        REQUIRE(bringReady(syn, 16));
+        snd.play();
+
+        YSE::player pl;
+        pl.create(syn);
+        pl.setMinimumGap(0.f).setMaximumGap(0.f);
+        pl.setMinimumLength(0.01f).setMaximumLength(0.02f);
+        pl.playMotifs(1.f); // motifs only
+        {
+          // Two notes a fifth apart, the first of them always a C.
+          YSE::scale firstPitch;
+          firstPitch.add(60.f, 12.f);
+          YSE::motif mot;
+          mot.add(YSE::MUSIC::pNote(0.00f, 62.f, 0.8f, 0.01f));
+          mot.add(YSE::MUSIC::pNote(0.01f, 69.f, 0.8f, 0.01f));
+          mot.setLength().setFirstPitch(firstPitch);
+          pl.addMotif(mot);
+          SUBCASE("before a block has been rendered") {}
+          SUBCASE("while the player uses it") {
+            run(5);
+          }
+          SUBCASE("while the player plays and no engine update has followed") {
+            pl.play();
+            YSE::System().renderOffline(200); // the player has its notes at once
+          }
+        }
+        std::vector<std::unique_ptr<YSE::scale>> decoyScales;
+        std::vector<std::unique_ptr<YSE::motif>> decoyMotifs;
+        for (int i = 0; i < 8; ++i) {
+          run(2);
+          decoyScales.push_back(std::make_unique<YSE::scale>());
+          decoyScales.back()->add(66.f, 12.f);
+          decoyMotifs.push_back(std::make_unique<YSE::motif>());
+          decoyMotifs.back()->add(YSE::MUSIC::pNote(0.f, 66.f, 0.8f, 0.01f)).setLength();
+        }
+        pl.play();
+        run(500);
+
+        int c = 0;
+        int g = 0;
+        int other = 0;
+        for (const auto& e : g_noteLog) {
+          if (!e.on) continue;
+          const int pitchClass = e.note % 12;
+          ++(pitchClass == 0 ? c : pitchClass == 7 ? g : other);
+        }
+        CHECK(c > 0);
+        CHECK(g > 0);
+        CHECK(other == 0);
+        snd.stop();
+        YSE::System().renderOffline(8);
+      }
+      drain(100);
+    }
+    drain(100);
+    YSE::System().close();
+  }
+
+  // Issue #1566. The host's thread added a new scale or motif to the list that the
+  // audio thread walked and erased from at that moment. TSan reports the race; in
+  // any other build the audio thread could take out the new one instead of the old
+  // one, and the next call on it, or its destructor, crashed.
+  TEST_CASE("playersynth: scales and motifs are replaced while the engine renders (#1566)") {
+    YSE::System().close();
+    if (!YSE::System().initOffline()) return;
+
+    YSE::SYNTH::sineVoice proto;
+    {
+      YSE::synth syn;
+      syn.create().addVoices(proto, 4);
+      YSE::player pl;
+      pl.create(syn);
+      pl.setMinimumGap(0.f).setMaximumGap(0.f);
+      pl.setMinimumLength(0.01f).setMaximumLength(0.01f);
+      pl.playMotifs(0.5f).play();
+
+      std::atomic<bool> stop{false};
+      std::thread renderer([&stop] {
+        while (!stop.load(std::memory_order_acquire)) {
+          YSE::System().renderOffline(1);
+          std::this_thread::yield();
+        }
+      });
+
+      std::unique_ptr<YSE::scale> sc;
+      std::unique_ptr<YSE::motif> mot;
+      for (int i = 0; i < 2000; ++i) {
+        auto nextScale = std::make_unique<YSE::scale>();
+        nextScale->add(60.f, 0.f).add(64.f, 0.f);
+        pl.setScale(*nextScale, i % 3 == 0 ? 0.01f : 0.f);
+
+        auto nextMotif = std::make_unique<YSE::motif>();
+        nextMotif->add(YSE::MUSIC::pNote(0.f, 60.f, 0.8f, 0.01f)).setLength();
+        nextMotif->setFirstPitch(*nextScale);
+        pl.addMotif(*nextMotif);
+        if (mot != nullptr) pl.removeMotif(*mot);
+
+        sc = std::move(nextScale);
+        mot = std::move(nextMotif);
+        YSE::System().update();
+      }
+      stop.store(true, std::memory_order_release);
+      renderer.join();
+      CHECK(sc->size() == 2u);
+      CHECK(mot->size() == 1u);
+    }
+    drain(100);
+    YSE::System().close();
+  }
+
+  // Issue #1567. A player given fitMotifsToScale() but no scale went through a
+  // pointer that was never set, and one that picked a motif without notes read the
+  // first note of it. Both crashed on the audio thread.
+  TEST_CASE("playersynth: a player without a scale or with an empty motif plays on (#1567)") {
+    YSE::System().close();
+    if (!YSE::System().initOffline()) return;
+    g_noteLog.clear();
+
+    YSE::SYNTH::sineVoice proto;
+    {
+      YSE::synth syn;
+      syn.create().addVoices(proto, 16);
+      syn.onNoteEvent(logNote);
+      {
+        YSE::sound snd;
+        snd.create(syn);
+        REQUIRE(bringReady(syn, 16));
+        snd.play();
+
+        // Two notes a fifth apart, the first of them always a C.
+        YSE::scale firstPitch;
+        firstPitch.add(60.f, 12.f);
+        YSE::motif filled;
+        filled.add(YSE::MUSIC::pNote(0.00f, 60.f, 0.8f, 0.01f));
+        filled.add(YSE::MUSIC::pNote(0.01f, 67.f, 0.8f, 0.01f));
+        filled.setLength().setFirstPitch(firstPitch);
+        YSE::motif empty;
+
+        YSE::player pl;
+        pl.create(syn);
+        pl.setMinimumGap(0.f).setMaximumGap(0.f);
+        pl.setMinimumLength(0.01f).setMaximumLength(0.01f);
+        pl.playMotifs(1.f); // motifs only
+
+        // The notes logged since the last call, by pitch class.
+        struct counts {
+          int c = 0;
+          int g = 0;
+          int other = 0;
+        };
+        const auto heard = [] {
+          counts n;
+          for (const auto& e : g_noteLog) {
+            if (!e.on) continue;
+            const int pitchClass = e.note % 12;
+            ++(pitchClass == 0 ? n.c : pitchClass == 7 ? n.g : n.other);
+          }
+          g_noteLog.clear();
+          return n;
+        };
+
+        SUBCASE("fitMotifsToScale() without a scale leaves the notes as they are") {
+          pl.addMotif(filled);
+          pl.fitMotifsToScale(1.f).play();
+          run(500);
+          const counts n = heard();
+          CHECK(n.c > 0);
+          CHECK(n.g > 0);
+          CHECK(n.other == 0);
+        }
+        SUBCASE("with only an empty motif it plays random notes") {
+          SUBCASE("whole motifs") {}
+          SUBCASE("partial motifs") {
+            pl.playPartialMotifs(1.f);
+          }
+          pl.addMotif(empty);
+          pl.play();
+          run(500);
+          CHECK(heard().other > 0);
+        }
+        SUBCASE("an empty motif is skipped, whatever its weight") {
+          pl.addMotif(empty, 100);
+          SUBCASE("beside one with a weight") {
+            pl.addMotif(filled, 1);
+          }
+          SUBCASE("beside one with a weight, partial motifs") {
+            pl.playPartialMotifs(1.f);
+            pl.addMotif(filled, 1);
+          }
+          SUBCASE("beside one without a weight") {
+            pl.addMotif(filled, 0);
+          }
+          pl.play();
+          run(500);
+          const counts n = heard();
+          CHECK(n.c > 0);
+          CHECK(n.other == 0);
+        }
+        SUBCASE("a motif cleared and filled again while the player has it") {
+          pl.addMotif(filled);
+          pl.play();
+          run(100);
+          CHECK(heard().other == 0);
+
+          filled.clear();
+          run(20); // what it had started is over
+          heard();
+          run(500);
+          CHECK(heard().other > 0); // random notes
+
+          filled.add(YSE::MUSIC::pNote(0.f, 60.f, 0.8f, 0.01f)).setLength();
+          run(20);
+          heard();
+          run(100);
+          const counts n = heard();
+          CHECK(n.c > 0);
+          CHECK(n.g + n.other == 0);
+        }
+        snd.stop();
+        YSE::System().renderOffline(8);
+      }
+      drain(100);
+    }
+    drain(100);
     YSE::System().close();
   }
 

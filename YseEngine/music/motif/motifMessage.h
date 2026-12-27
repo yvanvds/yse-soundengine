@@ -21,7 +21,8 @@ namespace YSE {
     Message objects are used to send messages from interface to implementation. In this
     case, a message will be sent from a motifInterfaceObject to a
     motifImplementationObject. They are a way to ensure threadsafe and lockfree communication
-    between the two.
+    between the two. The notes do not go this way: implementationObject::publish()
+    hands them over as a whole.
     */
     class messageObject {
     public:
@@ -29,24 +30,10 @@ namespace YSE {
        */
       MESSAGE ID;
 
-#if defined(__clang__)
-#pragma clang diagnostic push
-#pragma clang diagnostic ignored "-Wnested-anon-types"
-#endif
       union {
-        Flt floatValue;
-        void* ptr;
-        struct {
-          Flt position;
-          Flt pitch;
-          Flt volume;
-          Flt length;
-          Int channel;
-        } note;
+        Flt floatValue; // LENGTH
+        void* ptr; // FIRST_PITCH: the scale's implementation, retained for the motif
       };
-#if defined(__clang__)
-#pragma clang diagnostic pop
-#endif
     };
 
   } // namespace MOTIF

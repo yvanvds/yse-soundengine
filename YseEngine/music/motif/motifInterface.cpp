@@ -11,6 +11,7 @@
 #include "../../internalHeaders.h"
 #include "motifInterface.hpp"
 #include <algorithm>
+#include <utility>
 
 Bool noteCompare(const YSE::MUSIC::pNote& a, const YSE::MUSIC::pNote& b) {
   return a.getPosition() < b.getPosition();
@@ -21,22 +22,14 @@ YSE::motif::motif() : length(0) {
 }
 
 YSE::motif::~motif() {
-  pimpl->removeInterface();
+  // Null when the managers went first, at the end of the process.
+  if (pimpl != nullptr) pimpl->removeInterface();
 }
 
 YSE::motif& YSE::motif::add(const MUSIC::pNote& note) {
   notes.emplace_back(note);
   sort();
-
-  MOTIF::messageObject m;
-  m.ID = MOTIF::ADD;
-  m.note.position = note.getPosition();
-  m.note.pitch = note.getPitch();
-  m.note.length = note.getLength();
-  m.note.volume = note.getVolume();
-  m.note.channel = note.getChannel();
-  pimpl->sendMessage(m);
-
+  publish();
   return *this;
 }
 
@@ -44,12 +37,16 @@ void YSE::motif::sort() {
   std::sort(notes.begin(), notes.end(), noteCompare);
 }
 
+void YSE::motif::publish() {
+  std::vector<MUSIC::pNote> sorted(notes);
+  // operator[] can have moved a note since the last sort().
+  std::sort(sorted.begin(), sorted.end(), noteCompare);
+  pimpl->publish(std::move(sorted));
+}
+
 YSE::motif& YSE::motif::clear() {
   notes.clear();
-  MOTIF::messageObject m;
-  m.ID = MOTIF::CLEAR;
-  pimpl->sendMessage(m);
-
+  publish();
   return *this;
 }
 
@@ -84,15 +81,12 @@ YSE::motif& YSE::motif::transpose(Flt pitch) {
     notes[i].setPitch(notes[i].getPitch() + pitch);
   }
 
-  MOTIF::messageObject m;
-  m.ID = MOTIF::TRANSPOSE;
-  m.floatValue = pitch;
-  pimpl->sendMessage(m);
-
+  publish();
   return *this;
 }
 
 YSE::motif& YSE::motif::setFirstPitch(const scale& validPitches) {
+  validPitches.pimpl->retain(); // the motif lets go of it
   MOTIF::messageObject m;
   m.ID = MOTIF::FIRST_PITCH;
   m.ptr = validPitches.pimpl;

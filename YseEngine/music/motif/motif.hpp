@@ -21,10 +21,7 @@ namespace YSE {
     class managerObject;
 
     enum MESSAGE {
-      ADD,
-      CLEAR,
       LENGTH,
-      TRANSPOSE,
       FIRST_PITCH,
     };
   } // namespace MOTIF

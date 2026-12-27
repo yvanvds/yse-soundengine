@@ -131,6 +131,23 @@ TEST_SUITE("utils") {
     CHECK(sawTarget);
   }
 
+  TEST_CASE("objectInterpolator<int>: isFading() while both objects are in use") {
+    YSE::objectInterpolator<int> oi;
+    CHECK_FALSE(oi.isFading());
+    oi.set(10, 2.0f); // the first object is there at once
+    CHECK_FALSE(oi.isFading());
+    oi.set(20, 2.0f);
+    CHECK(oi.isFading());
+    oi.update(1.0f);
+    CHECK(oi.isFading());
+    oi.update(1.0f);
+    CHECK_FALSE(oi.isFading());
+    oi.set(30, 2.0f);
+    oi.set(40, 0.0f); // cuts the fade off
+    CHECK_FALSE(oi.isFading());
+    CHECK(oi() == 40);
+  }
+
   // --- objectInterpolator with a non-trivial type ---
 
   struct Tag {

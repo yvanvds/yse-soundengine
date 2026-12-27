@@ -30,7 +30,6 @@
 // Message headers must precede the impl headers: the inline sendMessage() in
 // each impl calls lfQueue<messageObject>::push, which needs the complete
 // messageObject type to size its storage.
-#include "music/scale/scaleMessage.h"
 #include "music/motif/motifMessage.h"
 #include "music/scale/scaleInterface.hpp"
 #include "music/scale/scaleImplementation.h"
@@ -60,7 +59,7 @@ namespace {
     m.add(YSE::MUSIC::pNote(0.10f, 67.f, 0.8f, 0.05f));
     m.add(YSE::MUSIC::pNote(0.15f, 72.f, 0.8f, 0.05f));
     m.setLength();
-    YSE::MOTIF::Manager().update(); // drain the ADD / LENGTH messages into the impl
+    YSE::MOTIF::Manager().update(); // the impl takes the notes and the length
   }
 
 } // namespace

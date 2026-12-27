@@ -1477,6 +1477,90 @@ TEST_SUITE("sound") {
     CHECK_FALSE(s.isReady());
   }
 
+  // The length of such a file is an estimate, so ending before it is no fault:
+  // it loads, at the length that was read, and a loop goes on without a gap.
+  TEST_CASE("soundFile: an MP3 that does not state its length loads (issue #1563)") {
+    if (!TestHelpers::engineInit()) return;
+
+    const std::string path = (TestHelpers::tempRoot() / "yse_estimated_1563.mp3").string();
+    const auto made = TestHelpers::Mp3WithoutLength(path, 50000);
+    if (made == TestHelpers::ShortFile::UNSUPPORTED) {
+      MESSAGE("libsndfile has no MP3 support; skipped");
+      return;
+    }
+    REQUIRE(made == TestHelpers::ShortFile::MADE);
+    std::vector<char> bytes = readAllBytes(path);
+
+    std::vector<float> decoded;
+    {
+      SndfileHandle h(path);
+      decoded.resize(static_cast<size_t>(h.frames()));
+      const sf_count_t got = h.readf(decoded.data(), h.frames());
+      REQUIRE(got >= 50000);
+      REQUIRE(got < h.frames());
+      decoded.resize(static_cast<size_t>(got));
+    }
+
+    for (const bool custom : {false, true}) {
+      CAPTURE(custom);
+      YSE::BufferIO io;
+      if (custom) {
+        io.SetActive(true);
+        REQUIRE(io.AddBuffer("estimated-vfs", bytes.data(), static_cast<int>(bytes.size())));
+      }
+      {
+        const std::string id = custom ? "estimated-vfs" : path;
+        soundFile f(id);
+        f.create(false);
+        REQUIRE(waitReady(f));
+        REQUIRE(f.length() == static_cast<UInt>(decoded.size()));
+
+        // One block across the loop point, a source frame per sample.
+        const size_t start = decoded.size() - YSE::STANDARD_BUFFERSIZE / 2;
+        Flt pos = static_cast<Flt>(start), vol = 1.f;
+        SOUND_STATUS intent = YSE::SS_PLAYING_FULL_VOLUME;
+        std::vector<YSE::DSP::buffer> fb(1);
+        f.read(fb, pos, YSE::STANDARD_BUFFERSIZE, 1.f / f.sampleRateAdjustment(), true, intent,
+               vol);
+        for (size_t j = 0; j < YSE::STANDARD_BUFFERSIZE; ++j) {
+          CAPTURE(j);
+          CHECK(fb[0].getPtr()[j] ==
+                doctest::Approx(decoded[(start + j) % decoded.size()]).epsilon(0.0001));
+        }
+      }
+      if (custom) {
+        CHECK(io.RemoveBufferByName("estimated-vfs"));
+        io.SetActive(false);
+      }
+    }
+  }
+
+  // The same through the public API: it plays, and reports the length it has.
+  TEST_CASE("sound: an MP3 that does not state its length plays (issue #1563)") {
+    if (!TestHelpers::engineInit()) return;
+
+    const std::string path = (TestHelpers::tempRoot() / "yse_estimated_1563_sound.mp3").string();
+    const auto made = TestHelpers::Mp3WithoutLength(path, 50000);
+    if (made == TestHelpers::ShortFile::UNSUPPORTED) {
+      MESSAGE("libsndfile has no MP3 support; skipped");
+      return;
+    }
+    REQUIRE(made == TestHelpers::ShortFile::MADE);
+
+    YSE::sound s;
+    s.create(path.c_str());
+    s.play();
+    CHECK(TestHelpers::pacedPump(
+        3000, [&] { return s.isReady() && s.isPlaying() && s.time() > 0.f; },
+        [] {
+          YSE::System().update();
+          YSE::System().renderOffline(2);
+        },
+        1));
+    CHECK(s.isValid());
+    CHECK(s.length() >= 50000u);
+  }
+
   // 14. Issue #841 regression: a refill that has landed must never be
   //     overwritten before the audio thread consumes it.
   //

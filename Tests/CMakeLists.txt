@@ -99,6 +99,7 @@ set(YSE_TEST_SOURCES
   utils/test_mpmcqueue.cpp
   utils/test_interpolators.cpp
   utils/test_intrusive_list.cpp
+  utils/test_snapshot_handoff.cpp
   utils/test_random.cpp
   utils/test_file_functions.cpp
   internal/test_threadpool.cpp
@@ -590,6 +591,7 @@ set(YSE_TEST_SOURCES
   music/test_scale.cpp
   music/test_note.cpp
   music/test_motif.cpp
+  music/test_scale_motif_lifetime.cpp
   music/test_player_alloc.cpp
   music/test_player_synth.cpp
   music/test_c_api_player.cpp

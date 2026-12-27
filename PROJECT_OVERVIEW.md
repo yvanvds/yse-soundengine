@@ -478,6 +478,8 @@ Callback bridge conventions (atomic-swap callback pointer, no mutex, no malloc o
 
 Polyphonic note player with scale constraints, motif sequencing, and randomised pitch/velocity/gap ranges. Exposes `YSE::scale`, `YSE::motif`, `YSE::player`, `YSE::note`, `YSE::pNote`, `YSE::chord` as public objects.
 
+Scales and motifs follow the manager model of [§10](#10-threading--concurrency-model) (#1566): the host's thread edits the pitches or notes in the interface and hands the implementation a finished copy through [utils/snapshotHandoff.hpp](YseEngine/utils/snapshotHandoff.hpp), so the audio thread neither allocates nor frees. A player holds a reference on every scale and motif it was given, and a motif on its first-pitch scale; the implementation is deleted, on the slow pool, once the interface and all of those are gone.
+
 ---
 
 ### 12b. Domain Clocks

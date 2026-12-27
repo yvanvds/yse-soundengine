@@ -90,8 +90,8 @@ namespace YSE {
 
     /**
      *  @brief Constrain generated pitches to a scale.
-     *  @note The player keeps its own copy — modifying ``scale`` after this
-     *        call has no effect on the player.
+     *  @note The player goes on with ``scale`` after you destroy it. As long as
+     *        it exists, changes you make to it later reach the player too.
      */
     player& setScale(scale& scale, Flt time = 0);
 
@@ -99,7 +99,11 @@ namespace YSE {
      *  @brief Add a motif to the player's pool.
      *
      *  When the player decides to play a motif (see ``playMotifs``) it picks
-     *  one weighted by ``weight``.
+     *  one weighted by ``weight``. It skips a motif as long as that has no notes.
+     *
+     *  @note The player goes on with ``motif`` after you destroy it. Call
+     *        ``removeMotif`` first if it must not. As long as the motif exists,
+     *        changes you make to it later reach the player too.
      */
     player& addMotif(motif& motif, UInt weight = 1);
 
@@ -129,6 +133,7 @@ namespace YSE {
      *
      *  ``target == 0`` plays motifs as written (only the first note is forced
      *  onto the scale); ``target == 1`` snaps every note to the scale.
+     *  Without a scale (see ``setScale``) this does nothing.
      */
     player& fitMotifsToScale(Flt target, Flt time = 0);
 
