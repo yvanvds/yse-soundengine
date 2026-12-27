@@ -217,7 +217,7 @@ void gDictJoin::Join(YSE::THREAD thread) {
   // replaces the target whole: re-running it is idempotent, and a stale
   // entry from the last run cannot survive into this one. The rows keep
   // their reserved storage; only the live count is dropped.
-  {
+  if (!LeavesToSource(targetStore)) {
     const dictStoreGuard guard(targetStore);
     if (!guard.Held()) {
       Refuse();

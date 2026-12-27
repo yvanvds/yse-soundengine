@@ -1,6 +1,7 @@
 #pragma once
 #include "../namedStore.h"
 #include "../pObject.h"
+#include "../startWrites.h"
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
@@ -69,6 +70,9 @@ namespace YSE {
       float floatValue = 0.0f;
       std::size_t textLength = 0;
       char text[kTextCapacity + 1] = {};
+
+      // Who made the changes of a `.loadbang` and the like (issue #1577).
+      startWrites starts;
     };
 
     /**
@@ -233,6 +237,9 @@ namespace YSE {
     /** @brief Whether this object's cell is shared by name rather than private. */
     bool IsShared() const {
       return !boundAddress.empty();
+    }
+    std::shared_ptr<const void> SharedContent() const override {
+      return slot.SharedContent();
     }
 
     /** @brief What the cell holds right now. Diagnostics and tests. */

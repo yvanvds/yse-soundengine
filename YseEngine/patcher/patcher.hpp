@@ -328,7 +328,12 @@ namespace YSE {
     YSE::pHandle* GetHandleFromID(unsigned int obj);
 
     /** @brief Send a bang to the named ``receive`` object. Returns false if no such receiver
-     * exists. */
+     * exists.
+     *
+     *  While the patcher plays, this and the ``PassData`` calls queue the
+     *  message for the next block. While nothing renders it (no sound or insert
+     *  has it, or its sound is stopped, paused or virtual), they deliver it
+     *  before they return, on the calling thread (issue #1573). */
     bool PassBang(const std::string& to);
 
     /** @brief Send an integer to the named ``receive`` object. */
@@ -364,7 +369,9 @@ namespace YSE {
      *
      *  The patcher keeps the value and the patch gets it at the start of the
      *  next block it renders. Set more than once before that, only the last
-     *  value goes out. ``PassData`` to the same name does the same.
+     *  value goes out. ``PassData`` to the same name does the same. A patcher
+     *  that has synth voices but that nothing renders itself sends the value
+     *  before the call returns, on the calling thread.
      *
      *  Loading a patch starts every parameter at its default. The value is not
      *  saved with the patch, and an edit that keeps the parameter keeps it.

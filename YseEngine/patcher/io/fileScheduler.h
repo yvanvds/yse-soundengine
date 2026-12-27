@@ -1,6 +1,7 @@
 #pragma once
 #include "../../headers/enums.hpp"
 #include "../../internal/threadPool.h"
+#include "../messageCause.h"
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
@@ -552,6 +553,9 @@ namespace YSE {
         // answers a string literal, so the pointer outlives any object.
         const char* objectType = "";
         unsigned int objectId = 0;
+        // voiceSource::Cause() at the request, for what its result causes in a
+        // synth voice (issue #1574).
+        messageCause cause;
         // The request's place in the patcher's order (issue #1376), from
         // `nextSequence_`, written in CLAIMED before the slot is published.
         std::atomic<std::uint64_t> sequence{0};

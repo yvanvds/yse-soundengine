@@ -1,6 +1,7 @@
 #pragma once
 #include "../pObject.h"
 #include "arrayParser.h"
+#include "documentWait.h"
 #include "gArray.h"
 #include "gArrayEnds.h"
 #include <atomic>
@@ -80,7 +81,12 @@ namespace YSE {
      *  emits the reference. A poll that finds nothing is one atomic load. An
      *  install that loses the store's try-lock leaves the result in the slot
      *  and retries next block — nothing is lost; there is a later block to try
-     *  again in.
+     *  again in. While nothing renders the patcher, ``System::update()`` has it
+     *  do the same (``WantsIdlePoll()``, #1576).
+     *
+     *  In a synth voice a document that the host sent for a named array is left
+     *  to the patch, which installs it once. The voice sends the reference when
+     *  it is there (``documentWait``, #1576).
      *
      *  ### Refusal, failure, and what each costs
      *
@@ -163,6 +169,13 @@ namespace YSE {
         return true;
       }
 
+      // A document arrives while nothing renders the patch too (issue #1576).
+      bool WantsIdlePoll() const override {
+        return true;
+      }
+      bool HasResult() override;
+      void FinishResult() override;
+
       // The block poll: collect a finished parse, install it under the
       // store's guard, announce the reference after releasing it. One atomic
       // load when nothing has landed.
@@ -180,6 +193,9 @@ namespace YSE {
       // Rebuild `reference` from the current name. Control thread only.
       void RefreshReference();
 
+      // Send the reference, as something that `cause` caused.
+      void Announce(const messageCause& cause, YSE::THREAD thread);
+
       // "array <name>", built once per rebind rather than concatenated on the
       // polling thread.
       std::string reference;
@@ -189,6 +205,9 @@ namespace YSE {
       // the object then refuses every document, counted, and the claim
       // failure is logged once from the constructor (control thread).
       arrayParser::Handle slot = 0;
+
+      // In a synth voice: the documents that the patch installs (issue #1576).
+      documentWait awaited;
 
       std::atomic<std::uint64_t> failed{0};
       std::atomic<std::uint64_t> parsed{0};

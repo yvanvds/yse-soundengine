@@ -26,6 +26,10 @@ namespace YSE {
       explicit timerThread();
       ~timerThread();
 
+      // End the thread, after the callback it is in. No timer runs from here on,
+      // but they can still be cleared. Never from a callback.
+      void Stop();
+
       timerID Add(millisec msDelay, millisec msPeriod, timerFunc func);
 
       template <typename SRep, typename SPer, typename PRep, typename PPer, typename... Args>

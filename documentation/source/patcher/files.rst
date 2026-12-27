@@ -45,9 +45,10 @@ Some consequences:
   ``bang`` does not play the file just read: the ``bang`` reaches the old
   contents. Wire the object's *file* outlet to whatever should happen next.
   ``.mtr`` and ``.seq`` have a *file* outlet for exactly this reason.
-- **Results arrive only while the patcher renders.** A patcher that is not
-  attached to a sound or an insert (see :doc:`index`) keeps its finished
-  requests until it renders.
+- **Results do not arrive by themselves while nothing renders.** A patcher
+  that is not attached to a sound or an insert (see :doc:`index`) keeps its
+  finished requests until it renders, or until the next ``PassData``,
+  ``PassBang`` or ``SetParams`` from the host.
 - **Deleting the object cancels the delivery.** If the requesting object is
   deleted or replaced by an edit before the result arrives, the result is
   dropped. The background work itself cannot be cancelled, so a ``write``
@@ -394,7 +395,8 @@ file instead, up to 128 KiB.
 ``.dict.deserialize <name>`` reads a JSON file with ``read <file>`` and
 replaces the whole dictionary with it. The JSON is parsed on the background
 pool as well, and the new contents are installed at the start of a later
-block. Then ``dictionary <name>`` goes out of outlet 0, so the rest of
+block, or on the next ``System::update()`` while nothing renders the patcher.
+Then ``dictionary <name>`` goes out of outlet 0, so the rest of
 the ``.dict`` family can use the result. A document that fails to parse
 changes nothing.
 

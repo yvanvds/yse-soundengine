@@ -131,7 +131,7 @@ namespace YSE {
           being sent to RtMidi — the event's port is never dereferenced. */
       using SendHook = void (*)(const outEvent&, void* user);
 
-      outSender() = default;
+      outSender();
       ~outSender();
 
       outSender(const outSender&) = delete;
@@ -144,6 +144,12 @@ namespace YSE {
           close every released port it held up. Safe to call when never
           started; a later start() spawns a fresh worker. */
       void stop();
+
+      /** The exit of the process, for the one ``OutSender()`` returns (issue
+          #1580): stop the worker and send what is queued, for good. A later
+          start() does nothing. Closes no port, as
+          ``deviceManager::shutdown`` follows. */
+      void finish();
 
       bool isRunning() const {
         return running.load(std::memory_order_acquire);
@@ -205,9 +211,7 @@ namespace YSE {
       // Pop and send everything on the immediate lane. Sole consumer: the
       // worker, or stop() once the worker is joined.
       void drainImmediate();
-      // stop() without the close pass: what the destructor runs, because during
-      // static destruction the device manager may already be gone (and its own
-      // destructor closes every port anyway).
+      // stop() without the close pass: what finish() and the destructor run.
       void halt();
       // Close every requested port whose messages have all been sent.
       void processCloses();
@@ -245,6 +249,9 @@ namespace YSE {
 
       std::thread worker;
       std::atomic<bool> running{false};
+      // Held over the spawn in start(), so none can follow finish().
+      std::mutex startMutex;
+      bool finished = false; // guarded by startMutex
 
       std::atomic<SendHook> hook{nullptr};
       std::atomic<void*> hookUser{nullptr};
@@ -255,7 +262,8 @@ namespace YSE {
     };
 
     /** @brief The engine-wide sender instance. Lazily started by the first
-     *         clip-transport MIDI-out connect; stopped from global::close(). */
+     *         clip-transport MIDI-out connect; stopped from global::close(), and
+     *         finished at exit by ``DeviceManager()``, just before the ports close. */
     outSender& OutSender();
 
   } // namespace MIDI

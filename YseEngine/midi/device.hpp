@@ -43,7 +43,8 @@ namespace YSE {
     /** @brief Give the port back. The device closes once nothing else holds
      *         it — another ``midiOut`` on the same index, or a clip connected
      *         to it — and every message already queued for it has been sent
-     *         (issue #1407). */
+     *         (issue #1407). When the process exits every port closes, so an
+     *         object that is destroyed later than that no longer sends. */
     ~midiOut();
 
     midiOut(const midiOut&) = delete;

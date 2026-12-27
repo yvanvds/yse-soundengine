@@ -2,6 +2,7 @@
 #include "../dsp/sampling/nameHolder.hpp"
 #include "../headers/types.hpp"
 #include "../internal/namedBus.h"
+#include "messageCause.h"
 
 #include <array>
 #include <atomic>
@@ -57,9 +58,14 @@ namespace YSE {
       int channels = 1;
       /** @brief The parameters of the patch with their current values. */
       std::vector<std::pair<std::string, float>> parameters;
-      /** @brief The storage ID and the ``InstanceTag()`` of every object. A copy
-       *         finds an object by the tag: an ID can come back on another one. */
-      std::vector<std::pair<unsigned int, std::uint64_t>> instances;
+      struct object {
+        unsigned int id; ///< the storage ID, which the copy keeps
+        /** @brief Its ``InstanceTag()``. A copy finds an object by this: an ID can
+         *         come back on another one. */
+        std::uint64_t instance;
+        std::uint64_t startsAs; ///< its ``StartsAs()``
+      };
+      std::vector<object> objects;
       /** @brief ``voiceSource::Edits()`` when this was taken. */
       std::uint64_t edits = 0;
     };
@@ -86,6 +92,8 @@ namespace YSE {
       /** @brief 0 from the host or a note; one more for what the source or a copy
        *         sent because of one of these. */
       int depth = 0;
+      /** @brief ``messageCause::message`` of what it causes. Send() gives it. */
+      std::uint64_t id = 0;
 
       static voiceMessage To(Target target, const std::string& name);
       static voiceMessage To(std::uint64_t instance, int inlet);
@@ -190,6 +198,9 @@ namespace YSE {
       /** @brief The source gets its first voice: from here on its edits and
        *         messages count. Under its mtx. */
       static void Activate(const std::shared_ptr<voiceSource>& source);
+      /** @brief Have UpdateAll() look at this patch from here on, with or without
+       *         voices. Again: nothing. Any thread that may block. */
+      static void List(const std::shared_ptr<voiceSource>& source);
       bool Active() const {
         return active_.load(std::memory_order_acquire);
       }
@@ -201,6 +212,8 @@ namespace YSE {
       void RemoveVoice() {
         voices_.fetch_sub(1, std::memory_order_relaxed);
       }
+      /** @brief There are voices that still follow the source. */
+      bool HasFollowers();
 
       /** @brief A voice that plays, with its first copy in @p first: null when
        *         there is no patch. Throws what building one throws; there is no
@@ -237,23 +250,41 @@ namespace YSE {
        *         this source, which then does it. */
       void Flush();
 
-      /** @brief Have the source take a message by calling @p apply, and then the
+      /** @brief Have the source take a message by calling @p take, and then the
        *         copies, by posting what @p make returns. @p source is null for a
        *         patcher that passes nothing on. */
-      template <typename Make, typename Apply>
-      static void Send(const std::shared_ptr<voiceSource>& source, Make&& make, Apply&& apply) {
+      template <typename Make, typename Take>
+      static void Send(const std::shared_ptr<voiceSource>& source, Make&& make, Take&& take) {
         if (source == nullptr) {
-          apply();
+          std::forward<Take>(take)();
           return;
         }
         // Posted first, so what the source sends on because of it comes after.
-        const int depth = source->Depth();
-        source->Post(make());
+        voiceMessage message = make();
+        const numbered from = source->Number(message);
+        source->Post(std::move(message));
+        source->Apply(from, std::forward<Take>(take));
+      }
+
+      /** @brief The two halves of Send(), for a message that has to be posted under
+       *         the lock of the source. Number() gives it its id, and is called
+       *         before Post(). What it returns is for Apply(), which has the source
+       *         take the message and then the copies. Apply() never under a lock. */
+      struct numbered {
+        int depth;
+        messageCause cause;
+      };
+      numbered Number(voiceMessage& message) const {
+        message.id = NextMessage();
+        return {Depth(), {Causing(), message.id}};
+      }
+      template <typename Take> void Apply(const numbered& from, Take&& take) {
         {
-          const sending frame(*source, depth);
-          apply();
+          const sending frame(*this, from.depth);
+          const causing by(from.cause);
+          std::forward<Take>(take)();
         }
-        source->Flush();
+        Flush();
       }
 
       /** @brief While this lives, what this thread posts for any source waits for
@@ -276,15 +307,15 @@ namespace YSE {
         const bool outer_;
       };
 
-      /** @brief While this lives, what this thread sends is because of a message
-       *         with depth @p depth - 1; 0 for because of none. Audio thread too. */
+      /** @brief While this lives, what this thread sends is because of @p cause.
+       *         Its depth is one more than that of the message. Audio thread too. */
       class causing {
       public:
-        explicit causing(int depth) : outer_(Causing()) {
-          Causing() = depth;
+        explicit causing(const messageCause& cause) : outer_(Cause()) {
+          Cause() = cause;
         }
         ~causing() {
-          Causing() = outer_;
+          Cause() = outer_;
         }
         causing(const causing&) = delete;
         causing& operator=(const causing&) = delete;
@@ -292,10 +323,14 @@ namespace YSE {
         causing& operator=(causing&&) = delete;
 
       private:
-        const int outer_;
+        const messageCause outer_;
       };
-      /** @brief What the innermost ``causing`` on this thread says, or 0. */
-      static int& Causing();
+      /** @brief What the innermost ``causing`` on this thread says, or none. */
+      static messageCause& Cause();
+      /** @brief Its depth. */
+      static int Causing() {
+        return Cause().depth;
+      }
       /** @brief The bus origin for a value that every ``.r`` hears: 0, or in what a
        *         message to the voices causes, one that tells its depth. So a patch
        *         that sends to itself ends, also by way of the audio thread. */
@@ -313,7 +348,8 @@ namespace YSE {
       }
 
       /** @brief ``System::update()``: whatever is due for every patch that has
-       *         voices. @p now only differs in a test. */
+       *         voices, or objects with a ``pObject::WantsIdlePoll()``. @p now
+       *         only differs in a test. */
       static void UpdateAll(clock::time_point now = clock::now());
       /** @brief The same for this one, at @p now. */
       void Update(clock::time_point now);
@@ -349,6 +385,7 @@ namespace YSE {
       };
       static const sending*& Innermost();
       static bool& Gathering();
+      static std::uint64_t NextMessage();
       // No patcher counts that far.
       static constexpr std::uint64_t ECHO = std::uint64_t{1} << 63;
       // The depth of a message that is posted here and now.
@@ -405,6 +442,7 @@ namespace YSE {
       // Written under the source's mtx.
       std::atomic<std::uint64_t> edits_{0};
       std::atomic<bool> active_{false};
+      std::atomic<bool> listed_{false};
       std::atomic<int> voices_{0};
       std::atomic<bool> refusedWrite_{false};
 

@@ -18,6 +18,7 @@
 #include "headers/constants.hpp"
 #include "support/alloc_probe.hpp"
 #include "support/audio_helpers.hpp"
+#include "rendered_patcher.hpp"
 #include "sinks.hpp"
 
 using TestHelpers::BufferSink;
@@ -267,7 +268,7 @@ TEST_SUITE("patcher") {
       dump = src.DumpJSON();
     }
     CHECK(dump.find("0 1 8 0 2 2") != std::string::npos);
-    patcherImplementation dst(2, nullptr);
+    TestHelpers::RenderedPatcher dst(2);
     dst.ParseJSON(dump);
 
     phasor rampRef;

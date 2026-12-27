@@ -45,6 +45,7 @@
 #include "patcher/patcher.hpp"
 #include "patcher/patcherImplementation.h"
 #include "patcher/sinks.hpp"
+#include "rendered_patcher.hpp"
 #include "support/alloc_probe.hpp"
 
 using TestHelpers::MultiSink;
@@ -540,7 +541,7 @@ TEST_SUITE("patcher") {
     // sends of what the object already owns.
     MultiSink countSink;
     YSE::pHandle countHandle(&countSink);
-    YSE::PATCHER::patcherImplementation p(2, nullptr);
+    TestHelpers::RenderedPatcher p(2);
     p.SetName("arp802m");
 
     gArray keeper;

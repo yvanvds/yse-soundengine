@@ -19,6 +19,7 @@
 #include "headers/constants.hpp"
 #include "support/alloc_probe.hpp"
 #include "support/audio_helpers.hpp"
+#include "rendered_patcher.hpp"
 #include "sinks.hpp"
 
 using TestHelpers::BufferSink;
@@ -203,7 +204,7 @@ TEST_SUITE("patcher") {
       src.Connect(scale, 0, dac, 0);
       dump = src.DumpJSON();
     }
-    patcherImplementation dst(1, nullptr);
+    TestHelpers::RenderedPatcher dst(1);
     dst.ParseJSON(dump);
 
     phasor source;

@@ -34,6 +34,7 @@
 #include "patcher/pObjectList.hpp"
 #include "patcher/patcher.hpp"
 #include "patcher/patcherImplementation.h"
+#include "rendered_patcher.hpp"
 #include "sinks.hpp"
 #include "support/alloc_probe.hpp"
 #include "support/null_device.hpp"
@@ -255,7 +256,7 @@ TEST_SUITE("patcher") {
     FloatLog other;
     YSE::pHandle sink(&log);
     YSE::pHandle otherSink(&other);
-    patcherImplementation p(1, nullptr);
+    TestHelpers::RenderedPatcher p(1);
     YSE::pHandle* param = Make(p, YSE::OBJ::G_PARAM, "x 0 0 10");
     YSE::pHandle* follower = Make(p, YSE::OBJ::G_PARAM, "x");
     p.Connect(param, 0, &sink, 0);
@@ -310,7 +311,7 @@ TEST_SUITE("patcher") {
     FloatLog other;
     YSE::pHandle sink(&log);
     YSE::pHandle otherSink(&other);
-    patcherImplementation p(1, nullptr);
+    TestHelpers::RenderedPatcher p(1);
     YSE::pHandle* in = Make(p, YSE::OBJ::G_RECEIVE, "in");
     YSE::pHandle* send = Make(p, YSE::OBJ::G_SEND, "x");
     YSE::pHandle* param = Make(p, YSE::OBJ::G_PARAM, "x 0 0 10");
@@ -347,7 +348,7 @@ TEST_SUITE("patcher") {
   TEST_CASE("param: set before a queued value, it is there when the value arrives (#1495)") {
     FloatLog log;
     YSE::pHandle sink(&log);
-    patcherImplementation p(1, nullptr);
+    TestHelpers::RenderedPatcher p(1);
     YSE::pHandle* go = Make(p, YSE::OBJ::G_RECEIVE, "go");
     YSE::pHandle* param = Make(p, YSE::OBJ::G_PARAM, "factor 1 0 100");
     YSE::pHandle* times = Make(p, YSE::OBJ::G_MULTIPLY, "1");
@@ -423,7 +424,7 @@ TEST_SUITE("patcher") {
     REQUIRE(TestHelpers::engineInit());
     FloatLog log;
     YSE::pHandle sink(&log);
-    patcherImplementation p(1, nullptr);
+    TestHelpers::RenderedPatcher p(1);
     p.SetName("n1495.echo");
     YSE::pHandle* in = Make(p, YSE::OBJ::G_RECEIVE, "in");
     YSE::pHandle* send = Make(p, YSE::OBJ::G_SEND, "x");
@@ -748,7 +749,7 @@ TEST_SUITE("patcher") {
   TEST_CASE("param: nothing on the audio thread allocates (#1495)") {
     FloatLog log;
     YSE::pHandle sink(&log);
-    patcherImplementation p(1, nullptr);
+    TestHelpers::RenderedPatcher p(1);
     YSE::pHandle* in = Make(p, YSE::OBJ::G_RECEIVE, "in");
     YSE::pHandle* send = Make(p, YSE::OBJ::G_SEND, "a_name_too_long_for_the_small_string");
     YSE::pHandle* param = Make(p, YSE::OBJ::G_PARAM, "a_name_too_long_for_the_small_string 0 0 10");

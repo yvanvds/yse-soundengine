@@ -12,8 +12,12 @@
 using namespace YSE::PATCHER;
 
 dictParser& YSE::PATCHER::DictParser() {
-  static dictParser p;
-  return p;
+  // Never destroyed, so a patcher freed during static destruction still finds its
+  // slot (issue #1578). No parse runs on after the pool: ~threadPool joins its
+  // worker and drops the jobs that are still queued.
+  static dictParser* const instance =
+      new dictParser(); // NOLINT(cppcoreguidelines-owning-memory): leaked on purpose
+  return *instance;
 }
 
 dictParser::dictParser() : entries_(new Entry[CAPACITY]) {
@@ -98,7 +102,8 @@ void dictParser::Release(Handle handle) {
   }
 }
 
-bool dictParser::Submit(Handle handle, const char* text, std::size_t length) {
+bool dictParser::Submit(Handle handle, const char* text, std::size_t length,
+                        const messageCause& cause) {
   Entry* e = Slot(handle);
   if (e == nullptr) return false;
   if (text == nullptr || length > TEXT_CAPACITY - 1) return false;
@@ -116,6 +121,7 @@ bool dictParser::Submit(Handle handle, const char* text, std::size_t length) {
   std::memcpy(e->text.get(), text, length);
   e->text[length] = '\0';
   e->textLength = length;
+  e->cause = cause;
 
   // The publish: everything the job reads is written above this store.
   e->state.store(STATE_ARMED, std::memory_order_release);
@@ -139,7 +145,7 @@ bool dictParser::HasResult(Handle handle) {
   return current == STATE_READY;
 }
 
-bool dictParser::Consume(Handle handle, dictStore& into, bool& ok) {
+bool dictParser::Consume(Handle handle, dictStore& into, bool& ok, messageCause* cause) {
   Entry* e = Slot(handle);
   if (e == nullptr) return false;
 
@@ -150,6 +156,7 @@ bool dictParser::Consume(Handle handle, dictStore& into, bool& ok) {
   // slot in READY — the caller is its owner and the job is done — which is
   // what makes these plain copies safe rather than merely unlikely to tear.
   ok = e->ok;
+  if (cause != nullptr) *cause = e->cause;
   if (ok) {
     // Replace the caller's store whole: bounded assigns into rows both
     // stores reserved at construction, no allocation. Rows above `count` are
@@ -163,6 +170,23 @@ bool dictParser::Consume(Handle handle, dictStore& into, bool& ok) {
   }
   e->state.store(STATE_IDLE, std::memory_order_release);
   return true;
+}
+
+void dictParser::Finish(Handle handle) {
+  Entry* e = Slot(handle);
+  if (e == nullptr) return;
+  for (;;) {
+    const std::uint32_t current = e->state.load(std::memory_order_acquire);
+    if (current == STATE_ARMED) {
+      // Whoever gets it does it: the job finds the slot no longer ARMED then. Not
+      // a join, which could wait for the worker this may be running on.
+      RunSlot(*e);
+    } else if (current == STATE_CLAIMED || current == STATE_PARSING) {
+      std::this_thread::yield(); // bounded, as in Release
+    } else {
+      return;
+    }
+  }
 }
 
 void dictParser::Arm(Entry& e) {

@@ -1091,6 +1091,12 @@ overrides only the ones it needs. Each one is documented in full in
    * - ``WantsBlockPoll`` (return ``true``)
      - ``Calculate()`` once per block, before the render
      - The MIDI input objects, whose input arrives on another thread
+   * - ``WantsIdlePoll`` (return ``true``), ``HasResult``, ``FinishResult``
+     - ``Calculate()`` also while nothing renders the patcher, on the next
+       ``System::update()`` or before the next message, when ``HasResult()``
+       says there is something for it
+     - Pollers that wait for the background pool: ``.array.deserialize``,
+       ``.dict.deserialize``
    * - ``SetParent``
      - When the object joins a patcher
      - File objects call ``EnableFileIO()`` here
@@ -1171,6 +1177,9 @@ before ``SetParams`` and ``SetParent``.
   calls. An object needs nothing for that.
 - Content the patcher shares by name with its voices, as ``~buffer`` does: only
   attach to it, and return it from ``SharedContent()``.
+- A store with a name, as ``.array`` has: ask ``LeavesToSource(store)`` before a
+  message changes it. When that is true the patcher or another voice makes the
+  change, and the object only sends on what it can know.
 
 GUI objects
 -----------

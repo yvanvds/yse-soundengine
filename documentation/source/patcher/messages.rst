@@ -185,8 +185,10 @@ Do not build a patch that depends on it. Use ``.trigger`` instead.
 **Feedback loops are cut off, not queued.** A cord path that leads back to
 where it started (directly, or through ``.s`` / ``.r``) would recurse
 forever. Instead, the patcher stops passing a message on once a chain of sends
-is 64 deep on one thread, and the rest of that fan-out is dropped. This keeps a
-wiring mistake from crashing the audio thread. It is not a way to build
+is 64 deep on one thread, and the rest of that fan-out is dropped. When a loop
+branches and one message has come to that point 1024 times, everything it still
+has to send is dropped. This keeps a wiring mistake from crashing or blocking
+the audio thread. It is not a way to build
 loops. To repeat something, use ``.uzi`` or a timed object (see
 :doc:`time`).
 

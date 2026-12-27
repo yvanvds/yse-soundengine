@@ -21,6 +21,7 @@
 #include "headers/constants.hpp"
 #include "support/alloc_probe.hpp"
 #include "support/audio_helpers.hpp"
+#include "rendered_patcher.hpp"
 #include "sinks.hpp"
 
 using TestHelpers::BufferSink;
@@ -256,7 +257,7 @@ TEST_SUITE("patcher") {
     }
     CHECK(dump.find("~limi") != std::string::npos);
     CHECK(dump.find("threshold -6 lookahead 64") != std::string::npos);
-    patcherImplementation dst(2, nullptr);
+    TestHelpers::RenderedPatcher dst(2);
     dst.ParseJSON(dump);
 
     // The same chain, made here: ~phasor 375 at 48 kHz rises 1/128 per

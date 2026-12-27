@@ -401,8 +401,8 @@ settings are two patchers.
   stays). That happens when nothing renders it and nobody ended its run, as with a paused engine.
 - **Queued values are delivered by a control thread** whenever no renderer is in a run: `Settle()`
   takes the claim of #1414 without the `mtx`, since it runs the patch. Whoever finds the claim taken marks
-  it, and the holder looks again before letting go. Only copies, and patchers that have had a
-  `patcherVoice`, do this. Any other patcher works as before.
+  it, and the holder looks again before letting go. Since #1573 every patcher does this, not only the
+  copies and their source.
 - **A pass over all objects** (loadbang, teardown) holds the claim, so what it sends arrives after the
   whole pass, as it does in a patcher that is rendered.
 - **`.r` passes on by name.** Of the `.r`s with one name only the first does, because a copy delivers to all
@@ -421,9 +421,59 @@ settings are two patchers.
 
 Known limits:
 
-- A message that changes a store with a name is done by the source and by every copy (#1574).
-- A plain patcher in a sound that is paused still drops the newest values once its queue is full
-  (#1573).
+- A file that is read replaces the contents of such a store once per copy, each when its copy gets the
+  result.
+- What a loadbang starts that comes later, such as by a `.delay`, changes such a store in the source and in
+  every copy. A `.s <name> 1` that a loadbang reaches goes out from every copy (#1581).
+
+## Settled while fixing the named stores (#1574)
+
+- **In a copy, a message that the source passed on does not change a store with a name.** The source has
+  done it. An object asks `pObject::LeavesToSource(store)` before it writes. That is true in a copy, for a
+  store with a name, while `voiceSource::Causing()` is above 0. What a note causes has 0 there.
+- **Also for a change that can be made twice**, such as `clear` or `set 0 5`. A voice that plays takes the
+  message in its next block, and by then the source may have made later changes.
+- **The object still sends what it can know**: the reference, the entry that `sub` changed. An element
+  that was taken out, an order or a count is known in the source only, so a copy does not send it.
+- **The result of a file request remembers what asked for it**, so the bang after a `read` counts as
+  caused by the message too.
+
+## Settled while fixing the documents (#1576)
+
+- **A parsed document arrives while nothing renders the patch too.** `.array.deserialize` and
+  `.dict.deserialize` say `pObject::WantsIdlePoll()`. `voiceSource::Update()` then has `Settle()` call them,
+  in any patcher that has one, with or without voices. `Settle()` does it before it delivers a message, so
+  that a document that was parsed earlier goes in first.
+- **A copy does not parse a document for a store with a name.** The source installs it. The copy only sends
+  the reference, and waits with that until the store has the document.
+- **What it waits for is a number.** `voiceSource::Send()` numbers each message. The number goes with what
+  the message causes (`messageCause`), in the source and in the copies, and the source writes it into the
+  store after the install. A copy waits for its number or a later one (`documentWait`), because the source
+  refuses a document while it still parses another.
+- **The patcher may go right after a document was sent.** `DetachVoices()` first finishes the parse and
+  installs it.
+- **A file still goes through every copy**: `read` for `.dict.deserialize` works as for `.coll`.
+
+## Settled while fixing the load and the parameters (#1577)
+
+- **A load changes a store with a name once, and the store knows who did it.** The source and every copy run
+  the loadbangs. The source has not always done so: a patch built with `CreateObject` was never loaded. So
+  the first of them to get to the store with the message of an object makes its changes, and the store
+  remembers that (`startWrites`). It is kept per object and per store. A `.loadmess` that gets its cord to
+  the store later still sets it, in the first copy that has the cord.
+- **An object is known by the tag of the original** (`pObject::StartsAs()`), which the definition gives to
+  the copy, and which a voice of a `~poly` takes from the object it is made from. New arguments make another
+  object of a `.loadmess`, so the new message goes in once. A `.param` keeps its tag, because its value stays.
+- **The cause of a message says which object it started from** (`messageCause::start`), like its number and
+  its depth. So it also holds for what the loadbang sends by a name, and for the result of a file.
+- **A parameter remembers what wrote it.** Its `.param` sends later than the write, so the cell keeps the
+  cause and the send has it. A value the source passed on leaves the store alone in a copy; a value that a
+  note sets does not.
+- **The source sends a parameter at once when it has voices and nothing renders it**, because the copies
+  leave the store to it: in `SetParameter()` and `PassData()`, and in the next `System::update()` for a value
+  from the bus or an edit. Without voices a parameter still waits for a block.
+- **The stores outlive the source when voices still have to be made** (`SharedContent()`), as sample buffers
+  do. Otherwise the first copy would start with the saved contents and add the load to them again.
 
 ## Cost
 

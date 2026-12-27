@@ -15,6 +15,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstddef>
+#include <filesystem>
 #include <fstream>
 #include <iterator>
 #include <memory>
@@ -34,6 +35,7 @@
 #include "support/timer_pacing.hpp"
 #include "support/work_file.hpp"
 #include "synth/patcherVoice.hpp"
+#include "utils/json.hpp"
 
 namespace {
 
@@ -653,6 +655,50 @@ TEST_SUITE("patchervoicesynth") {
     CHECK(in.Hear(1).back() / unit == doctest::Approx(last));
   }
 
+  // No synth here, but the engine offline, which this suite has.
+  TEST_CASE("patcher: values sent while its sound is paused or stopped arrive (#1573)") {
+    const Rig rig;
+    if (!rig.ready) return;
+    YSE::patcher patch;
+    patch.create(1);
+    pHandle* number = patch.CreateObject(".f", "0");
+    patch.Connect(patch.CreateObject(".r", "x"), 0, number, 0);
+    const auto shown = [number] { return std::stof(number->GetGuiValue()); };
+    const auto thousand = [&patch] {
+      for (int i = 1; i <= 1000; i++)
+        patch.PassData(i, "x");
+    };
+    YSE::sound snd;
+    snd.create(patch);
+    snd.play();
+    // The background pool gets the sound ready.
+    REQUIRE(TestHelpers::pacedPump(2000, [&snd] { return snd.isPlaying(); }, [] { Render(1); }, 2));
+    Render(4);
+    patch.PassData(-1, "x");
+    CHECK(shown() == 0.f); // it plays: at the next block
+    Render(1);
+    CHECK(shown() == -1.f);
+
+    snd.pause();
+    Render(20);
+    thousand();
+    CHECK(shown() == 1000.f);
+    snd.play();
+    Render(20);
+    CHECK(shown() == 1000.f);
+
+    patch.PassData(-1, "x");
+    snd.stop();
+    Render(20);
+    CHECK(shown() == -1.f);
+    thousand();
+    snd.play();
+    Render(20);
+    CHECK(shown() == 1000.f);
+    snd.stop();
+    Render(4);
+  }
+
   TEST_CASE("patcherVoice: a new start value is for controllers that did not move (#1480)") {
     const Rig rig;
     if (!rig.ready) return;
@@ -911,6 +957,154 @@ TEST_SUITE("patchervoicesynth") {
     CHECK(TestHelpers::pacedPump(
         2000, [&] { return play() == doctest::Approx(0.75f); }, [] { Render(1); }, 2));
     CHECK(live(2));
+  }
+
+  // ─── stores with a name ─────────────────────────────────────────────────────
+
+  TEST_CASE("patcherVoice: a message to a synth changes a store with a name once (#1574)") {
+    const Rig rig;
+    if (!rig.ready) return;
+    YSE::patcher patch;
+    patch.create(1);
+    BuildSine(patch);
+    pHandle* notes = patch.CreateObject(".array", "notes");
+    pHandle* shown = patch.CreateObject(".f");
+    patch.Connect(patch.CreateObject(".r", "add"), 0, notes, 0);
+    patch.Connect(notes, 0, shown, 0);
+    pHandle* presets = patch.CreateObject(".coll", "presets");
+    pHandle* five = patch.CreateObject(".f", "5");
+    patch.Connect(patch.CreateObject(".r", "load"), 0, presets, 0);
+    patch.Connect(presets, 3, five, 0);
+    patch.Connect(five, 0, patch.CreateObject(".array.push", "notes"), 0);
+    Instrument made(patch, 2);
+    made.syn.noteOn(1, 60, 1.f); // one voice plays, the other is silent
+    Render(2);
+
+    SUBCASE("from a .r") {
+      patch.PassData(std::string("append 5"), "add");
+      Render(4);
+    }
+    SUBCASE("after a file was read") {
+      const std::string file = TestHelpers::WorkFile("patchervoice_1574.txt");
+      std::ofstream(file) << "1, 10;\n";
+      patch.PassData("read " + file, "load");
+      const auto size = [&] {
+        patch.PassData(std::string("getsize"), "add");
+        return std::stof(shown->GetGuiValue());
+      };
+      CHECK(TestHelpers::pacedPump(2000, [&] { return size() > 0.f; }, [] { Render(1); }, 2));
+      for (int i = 0; i < 20; i++) { // the voices read it too
+        Render(1);
+        std::this_thread::sleep_for(std::chrono::milliseconds(2));
+      }
+      std::filesystem::remove(file);
+    }
+    made.syn.noteOn(1, 64, 1.f);
+    Render(4);
+    patch.PassData(std::string("getvalue"), "add");
+    CHECK(std::stof(shown->GetGuiValue()) == doctest::Approx(5.f));
+    patch.PassData(std::string("getsize"), "add");
+    CHECK(std::stof(shown->GetGuiValue()) == doctest::Approx(1.f));
+  }
+
+  TEST_CASE("patcherVoice: a document for a synth is installed once, without a render (#1576)") {
+    const Rig rig;
+    if (!rig.ready) return;
+    YSE::patcher patch;
+    patch.create(1);
+    BuildSine(patch);
+    pHandle* notes = patch.CreateObject(".array", "notes");
+    pHandle* shown = patch.CreateObject(".f");
+    patch.Connect(patch.CreateObject(".r", "add"), 0, notes, 0);
+    patch.Connect(notes, 0, shown, 0);
+    patch.Connect(patch.CreateObject(".r", "json"), 0,
+                  patch.CreateObject(".array.deserialize", "notes"), 0);
+    const auto size = [&] {
+      patch.PassData(std::string("getsize"), "add");
+      return std::stof(shown->GetGuiValue());
+    };
+    const auto arrives = [&](float count) {
+      return TestHelpers::pacedPump(
+          2000, [&] { return size() == count; }, [] { YSE::System().update(); }, 2);
+    };
+
+    patch.PassData(std::string("[1,2]"), "json");
+    CHECK(arrives(2.f));
+
+    const std::size_t patchers = YSE::PATCHER::patcherImplementation::LiveCount();
+    {
+      Instrument made(patch, 2);
+      patch.PassData(std::string("[1,2,3]"), "json");
+      CHECK(arrives(3.f));
+      patch.PassData(std::string("append 4"), "add");
+      made.syn.noteOn(1, 60, 1.f);
+      Render(4);
+      CHECK(size() == doctest::Approx(4.f));
+    }
+    // The voices go now, and not when the process exits (issue #1578).
+    CHECK(TestHelpers::pacedPump(
+        2000, [&] { return YSE::PATCHER::patcherImplementation::LiveCount() == patchers; },
+        [] { Render(1); }, 2));
+  }
+
+  TEST_CASE("patcherVoice: a load and a parameter change the store of a synth once (#1577)") {
+    const Rig rig;
+    if (!rig.ready) return;
+    YSE::patcher made;
+    made.create(1);
+    BuildSine(made);
+    pHandle* push = made.CreateObject(".array.push", "notes");
+    made.Connect(made.CreateObject(".loadmess", "1"), 0, push, 0);
+    made.Connect(made.CreateObject(".param", "x 2 0 100"), 0, push, 0);
+    pHandle* notes = made.CreateObject(".array", "notes");
+    made.Connect(made.CreateObject(".r", "add"), 0, notes, 0);
+
+    YSE::patcher patch;
+    patch.create(1);
+    patch.ParseJSON(made.DumpJSON());
+    // The loads come in no order of their own.
+    const auto sorted = [&] {
+      std::vector<float> values;
+      for (const auto& object : nlohmann::json::parse(patch.DumpJSON())) {
+        if (!object.is_object() || object.value("type", "") != ".array") continue;
+        values = object["state"]["contents"].get<std::vector<float>>();
+      }
+      std::sort(values.begin(), values.end());
+      return values;
+    };
+    REQUIRE(sorted() == std::vector<float>{1.f, 2.f});
+
+    const std::size_t patchers = YSE::PATCHER::patcherImplementation::LiveCount();
+    {
+      Instrument instrument(patch, 3);
+      instrument.syn.noteOn(1, 60, 1.f);
+      Render(4);
+      CHECK(sorted() == std::vector<float>{1.f, 2.f});
+
+      // An edit gives every voice a new copy.
+      patch.CreateObject("~sig");
+      for (int i = 0; i < 40; i++) {
+        Render(1);
+        std::this_thread::sleep_for(std::chrono::milliseconds(2));
+      }
+      for (int note : {62, 64, 65})
+        instrument.syn.noteOn(1, note, 1.f);
+      Render(4);
+      CHECK(sorted() == std::vector<float>{1.f, 2.f});
+
+      CHECK(patch.SetParameter("x", 7.f));
+      CHECK(sorted() == std::vector<float>{1.f, 2.f, 7.f});
+      Render(4);
+      // Over the bus, by the name of the patcher.
+      YSE::INTERNAL::Bus().publish("patcher." + std::string(patch.name()) + ".x",
+                                   YSE::INTERNAL::BusValue(8.f), YSE::T_GUI);
+      Render(4);
+      CHECK(sorted() == std::vector<float>{1.f, 2.f, 7.f, 8.f});
+    }
+    // The voices go before the next case counts them. An earlier one may have left some too.
+    CHECK(TestHelpers::pacedPump(
+        2000, [&] { return YSE::PATCHER::patcherImplementation::LiveCount() <= patchers; },
+        [] { Render(1); }, 2));
   }
 
   // ─── tutorial 16 ────────────────────────────────────────────────────────────

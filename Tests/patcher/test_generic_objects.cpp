@@ -43,6 +43,7 @@
 #include "patcher/time/timerBridge.h"
 #include "patcher/sinks.hpp"
 #include "support/alloc_probe.hpp"
+#include "rendered_patcher.hpp"
 #include "support/timer_pacing.hpp"
 
 using TestHelpers::BangSink;
@@ -501,7 +502,7 @@ TEST_SUITE("patcher") {
     // the audio thread (issue #225). Use patcherImplementation directly so the
     // value queue can be drained with an explicit Calculate.
     MultiSink sink;
-    YSE::PATCHER::patcherImplementation p(2, nullptr);
+    TestHelpers::RenderedPatcher p(2);
     YSE::pHandle* send = p.CreateObject(YSE::OBJ::G_SEND, "channelA");
     YSE::pHandle* recv = p.CreateObject(YSE::OBJ::G_RECEIVE, "channelA");
     REQUIRE(send != nullptr);

@@ -177,6 +177,7 @@ void gArrayThin::Thin(YSE::THREAD thread) {
 }
 
 std::size_t gArrayThin::ThinLocked(float tol) {
+  if (LeavesToSource(store)) return 0;
   const std::size_t old = store->count;
   if (old < 2) return 0;
 
@@ -235,7 +236,9 @@ void gArrayThin::Announce(std::size_t removed, YSE::THREAD thread) {
   // simply holds no near-duplicate neighbours. An unnamed object still
   // counts (an answer is a value, not an identity) but has no name to pass
   // on — the thin happened, the reference is simply empty.
-  outputs[1].SendInt(static_cast<int>(removed), thread);
+  // In a voice the patch has done this (issue #1574), and the count is not
+  // known here.
+  if (!LeavesToSource(store)) outputs[1].SendInt(static_cast<int>(removed), thread);
   if (reference.empty()) return;
   outputs[0].SendList(reference, thread);
 }

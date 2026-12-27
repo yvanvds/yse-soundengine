@@ -3,6 +3,7 @@
 #include "../../implementations/logImplementation.h"
 #include "../pListArgs.h"
 #include "../patcherImplementation.h"
+#include "../voiceSource.h"
 
 #include <algorithm>
 #include <cmath>
@@ -48,20 +49,41 @@ namespace {
 
 // ─── the cell ─────────────────────────────────────────────────────────────────
 
-// The count in the high half of state_, the value in the low one.
+// The value in the low half of state_. In the high one the count, above the
+// depth of the cause.
+namespace {
+  constexpr unsigned int DEPTH_BITS = 4;
+  constexpr std::uint32_t DEPTH_MASK = (1U << DEPTH_BITS) - 1;
+  static_assert(voiceSource::DEPTH_MAX + 1 <= static_cast<int>(DEPTH_MASK),
+                "the depth of a message fits in the state of a parameter");
+
+  // The high half after one more write.
+  std::uint32_t Next(std::uint64_t word, const messageCause& cause) {
+    const std::uint32_t count = (High(word) >> DEPTH_BITS) + 1;
+    return (count << DEPTH_BITS) | (static_cast<std::uint32_t>(cause.depth) & DEPTH_MASK);
+  }
+} // namespace
+
 parameterCell::state parameterCell::Load() const {
   const std::uint64_t word = state_.load(std::memory_order_acquire);
-  return {FromBits(Low(word)), High(word)};
+  messageCause cause;
+  cause.depth = static_cast<int>(High(word) & DEPTH_MASK);
+  cause.message = message_.load(std::memory_order_relaxed);
+  cause.start = start_.load(std::memory_order_relaxed);
+  return {FromBits(Low(word)), High(word) >> DEPTH_BITS, cause};
 }
 
 bool parameterCell::Set(float value) {
   if (!std::isfinite(value) || !Declared()) return false;
+  const messageCause& cause = voiceSource::Cause();
+  message_.store(cause.message, std::memory_order_relaxed);
+  start_.store(cause.start, std::memory_order_relaxed);
   std::uint64_t range = range_.load(std::memory_order_seq_cst);
   for (;;) {
     const std::uint32_t held = Bits(Clamped(value, range));
     std::uint64_t now = state_.load(std::memory_order_relaxed);
-    while (!state_.compare_exchange_weak(now, Pack(High(now) + 1, held), std::memory_order_seq_cst,
-                                         std::memory_order_relaxed)) {}
+    while (!state_.compare_exchange_weak(now, Pack(Next(now, cause), held),
+                                         std::memory_order_seq_cst, std::memory_order_relaxed)) {}
     // Declare writes the range and then clamps the value, so either it clamps
     // this one, or the new range is seen here. Goes round once per edit made
     // meanwhile.
@@ -72,8 +94,11 @@ bool parameterCell::Set(float value) {
 }
 
 void parameterCell::Touch() {
+  const messageCause& cause = voiceSource::Cause();
+  message_.store(cause.message, std::memory_order_relaxed);
+  start_.store(cause.start, std::memory_order_relaxed);
   std::uint64_t now = state_.load(std::memory_order_relaxed);
-  while (!state_.compare_exchange_weak(now, Pack(High(now) + 1, Low(now)),
+  while (!state_.compare_exchange_weak(now, Pack(Next(now, cause), Low(now)),
                                        std::memory_order_seq_cst, std::memory_order_relaxed)) {}
 }
 
@@ -93,7 +118,7 @@ void parameterCell::Declare(const parameterDeclaration& from) {
       const float value = FromBits(Low(now));
       const float next = value == before ? from.defaultValue : Clamped(value, range);
       if (next == value) break;
-      if (state_.compare_exchange_weak(now, Pack(High(now) + 1, Bits(next)),
+      if (state_.compare_exchange_weak(now, Pack(Next(now, {}), Bits(next)),
                                        std::memory_order_seq_cst, std::memory_order_seq_cst))
         break;
     }
@@ -260,6 +285,8 @@ void gParam::JoinVoice(polyVoice* /*voice*/) {
 
 void gParam::Succeed(const gParam& old) {
   const bool same = &old.Cell() == &Cell() && joinedDeclared_;
+  // The old one has sent the value, so a synth voice need not (issue #1577).
+  if (same) StartAs(old.StartsAs());
   sent_.store(same ? old.sent_.load(std::memory_order_relaxed) : OWED, std::memory_order_relaxed);
 }
 
@@ -269,11 +296,17 @@ void gParam::Loadbang(YSE::THREAD thread) {
   SendNow(thread);
 }
 
+bool gParam::HasNew() const {
+  return sent_.load(std::memory_order_relaxed) != Cell().Load().count && Cell().Declared();
+}
+
 void gParam::SendIfNew(YSE::THREAD thread) {
   const parameterCell::state now = Cell().Load();
   if (sent_.load(std::memory_order_relaxed) == now.count || !Cell().Declared()) return;
   sent_.store(now.count, std::memory_order_relaxed);
   const messageEventScope event;
+  // The write came earlier, maybe from another thread.
+  const voiceSource::causing by(Starting(now.cause));
   outputs[0].SendFloat(now.value, thread);
 }
 
@@ -283,6 +316,7 @@ void gParam::SendNow(YSE::THREAD thread) {
   sent_.store(now.count, std::memory_order_relaxed);
   {
     const messageEventScope event;
+    const voiceSource::causing by(Starting(voiceSource::Cause()));
     outputs[0].SendFloat(now.value, thread);
   }
   // A block may have sent a newer value while this was on its way. Have the

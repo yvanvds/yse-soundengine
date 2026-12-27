@@ -240,7 +240,9 @@ void YSE::midiOut::Raw(const std::string& value) {
 }
 
 bool YSE::midiOut::isPrepared() {
-  return device != nullptr;
+  // The ports close at exit, before a midiOut in a static of the host may be
+  // destroyed (issue #1580).
+  return device != nullptr && !MIDI::DeviceManager().isShutDown();
 }
 
 // ─── midiIn ──────────────────────────────────────────────────────────────────

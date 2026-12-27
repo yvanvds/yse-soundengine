@@ -6,6 +6,7 @@
 #include "../pObjectList.hpp"
 #include "../pSelector.h"
 #include "../patcherImplementation.h"
+#include "../voiceSource.h"
 
 using namespace YSE::PATCHER;
 
@@ -202,6 +203,11 @@ LIST_IN(ListIn) {
     return;
   }
 
+  // The patch installs it (issue #1576), and CALC() sends the reference then.
+  if (LeavesToSource(store)) {
+    awaited.Expect(voiceSource::Cause());
+    return;
+  }
   // The wait-free hand-off: one CAS, one bounded copy, one lock-free push —
   // nothing here parses, because this may be the audio thread. Refused and
   // counted: no slot at all (the table was full at construction), a document
@@ -212,7 +218,7 @@ LIST_IN(ListIn) {
     Refuse();
     return;
   }
-  if (!DictParser().Submit(slot, value.c_str(), value.size())) {
+  if (!DictParser().Submit(slot, value.c_str(), value.size(), voiceSource::Cause())) {
     Refuse();
   }
 }
@@ -266,7 +272,8 @@ void gDictDeserialize::DeliverFileResult(const fileResult& result, YSE::THREAD t
   // slot carries what a fileScheduler slot reads (issue #840). From here the
   // file route is the inlet route: the parse runs on the pool, and the block
   // poll installs the document and announces the reference.
-  if (slot == 0 || !DictParser().Submit(slot, result.bytes, result.byteCount)) {
+  if (slot == 0 ||
+      !DictParser().Submit(slot, result.bytes, result.byteCount, voiceSource::Cause())) {
     Refuse();
   }
 }
@@ -274,9 +281,14 @@ void gDictDeserialize::DeliverFileResult(const fileResult& result, YSE::THREAD t
 // ─── the result, out ──────────────────────────────────────────────────────────
 
 CALC() {
-  // Audio thread, from the top of the block (WantsBlockPoll). Its only job is
+  // Audio thread, from the top of the block (WantsBlockPoll), or a control
+  // thread while nothing renders the patch (WantsIdlePoll). Its only job is
   // to collect a parse that finished on the background pool — a result with
   // no cord to arrive on — install it, and announce it.
+  messageCause cause;
+  if (awaited.Take(store->document.load(std::memory_order_acquire), cause)) {
+    Announce(cause, thread);
+  }
   if (slot == 0) return;
 
   dictParser& parser = DictParser();
@@ -286,6 +298,7 @@ CALC() {
   if (!parser.HasResult(slot)) return;
 
   bool ok = false;
+  dictStore* filled = nullptr;
   {
     // The install: bounded assigns into rows the store reserved at
     // construction, under its guard, released before the send. A lost guard
@@ -293,7 +306,8 @@ CALC() {
     // there is a later block to try again in.
     const dictStoreGuard guard(store);
     if (!guard.Held()) return;
-    if (!parser.Consume(slot, *store, ok)) return;
+    filled = store.get();
+    if (!parser.Consume(slot, *filled, ok, &cause)) return;
   }
 
   if (!ok) {
@@ -305,12 +319,27 @@ CALC() {
   }
 
   parsed.fetch_add(1, std::memory_order_relaxed);
+  // A voice only when it did this for all of them (issue #1577).
+  if (!InVoiceCopy() || cause.start != 0) RecordDocument(*filled, cause);
+  Announce(cause, thread);
+}
+
+void gDictDeserialize::Announce(const messageCause& cause, YSE::THREAD thread) {
   // The announcement, with no guard held: the send runs the whole downstream
   // subgraph, which may well read — or refill — this same dictionary.
   // Silent for an unnamed dictionary, which has no name to pass on.
-  if (!reference.empty()) {
-    outputs[0].SendList(reference, thread);
-  }
+  if (reference.empty()) return;
+  const voiceSource::causing by(cause);
+  outputs[0].SendList(reference, thread);
+}
+
+bool gDictDeserialize::HasResult() {
+  return awaited.Due(store->document.load(std::memory_order_acquire)) ||
+         DictParser().HasResult(slot);
+}
+
+void gDictDeserialize::FinishResult() {
+  DictParser().Finish(slot);
 }
 
 #undef className

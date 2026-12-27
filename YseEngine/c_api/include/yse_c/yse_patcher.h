@@ -258,7 +258,10 @@ YSE_C_API YsePHandle* yse_patcher_get_handle_from_id(YsePatcher* p, unsigned int
 /** Deliver a value to the ".r <to>" receivers in this patcher. 1 when one
    exists — or when a send callback is installed (see below): a message no
    receiver answers is then handed to the callback instead, and still
-   reports 1. 0 when neither takes it, and on a NULL argument. */
+   reports 1. 0 when neither takes it, and on a NULL argument.
+   While the patcher plays, the value waits for the next block. While nothing
+   renders it (no sound or insert has it, or its sound is stopped, paused or
+   virtual), it is delivered before the call returns, on this thread. */
 YSE_C_API int yse_patcher_pass_bang(YsePatcher* p, const char* to);
 YSE_C_API int yse_patcher_pass_int(YsePatcher* p, int value, const char* to);
 YSE_C_API int yse_patcher_pass_float(YsePatcher* p, float value, const char* to);

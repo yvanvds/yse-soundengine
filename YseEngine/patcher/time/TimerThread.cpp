@@ -6,8 +6,17 @@
 using namespace YSE::PATCHER;
 
 timerThread& YSE::PATCHER::TimerThread() {
-  static timerThread s;
-  return s;
+  // Never destroyed, so a patcher freed during static destruction can still give
+  // its timers back (issue #1578). Only the thread ends at exit.
+  static timerThread* const instance =
+      new timerThread(); // NOLINT(cppcoreguidelines-owning-memory): leaked on purpose
+  struct stopAtExit {
+    ~stopAtExit() {
+      instance->Stop();
+    }
+  };
+  static const stopAtExit stop;
+  return *instance;
 }
 
 void timerThread::timerThreadWorker() {
@@ -68,6 +77,10 @@ void timerThread::timerThreadWorker() {
 timerThread::timerThread() : nextId(noTimer + 1), queue(), done(false) {}
 
 timerThread::~timerThread() {
+  Stop();
+}
+
+void timerThread::Stop() {
   // The locked region gets its own scope so RAII releases the mutex on every
   // path, rather than an explicit unlock() inside the branch that leaves this
   // function's lock/unlock counts unbalanced (cpp:S8473). Ordering is

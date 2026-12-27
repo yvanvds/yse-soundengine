@@ -11,8 +11,18 @@
 using namespace YSE::PATCHER;
 
 midiPortOpener& YSE::PATCHER::MidiPortOpener() {
-  static midiPortOpener s;
-  return s;
+  // Never destroyed, so a patcher freed during static destruction can still give
+  // its slots back (issue #1578). The jobs are joined at exit all the same: they
+  // use the MIDI device manager, which can be destroyed before the pool ends.
+  static midiPortOpener* const instance =
+      new midiPortOpener(); // NOLINT(cppcoreguidelines-owning-memory): leaked on purpose
+  struct joinAtExit {
+    ~joinAtExit() {
+      instance->WaitIdle();
+    }
+  };
+  static const joinAtExit join;
+  return *instance;
 }
 
 midiPortOpener::midiPortOpener() : entries_(new Entry[CAPACITY]) {

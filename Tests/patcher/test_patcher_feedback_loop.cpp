@@ -92,6 +92,33 @@ TEST_SUITE("patcher") {
 
     CHECK(sink.gotInt);
     CHECK(sink.intValue == 7);
+
+    // From the host into the loop, which goes round by the bus and inside each
+    // patcher at once while nothing renders them (issue #1573): a cycle that
+    // branches, so the depth alone would not end it in a lifetime.
+    sink.reset();
+    CHECK(p.PassData(8, "a"));
+    CHECK(sink.gotInt);
+    CHECK(sink.intValue == 8);
+  }
+
+  TEST_CASE("feedback loop: a branching local ring terminates (#1573)") {
+    // Each of the two feeds itself and the other: two ways on at every level.
+    YSE::PATCHER::gReceive a;
+    YSE::PATCHER::gReceive b;
+    MultiSink sink;
+    TestHelpers::Wire(a, 0, a);
+    TestHelpers::Wire(a, 0, b);
+    TestHelpers::Wire(b, 0, a);
+    TestHelpers::Wire(b, 0, b);
+    TestHelpers::Wire(b, 0, sink);
+    a.GetInlet(0)->SetInt(1, YSE::T_GUI);
+    CHECK(sink.gotInt);
+
+    // The next send starts afresh.
+    sink.reset();
+    b.GetInlet(0)->SetInt(2, YSE::T_GUI);
+    CHECK(sink.intValue == 2);
   }
 
 } // TEST_SUITE("patcher")

@@ -45,6 +45,7 @@
 #include "patcher/patcher.hpp"
 #include "patcher/patcherImplementation.h"
 #include "patcher/sinks.hpp"
+#include "rendered_patcher.hpp"
 #include "support/alloc_probe.hpp"
 
 using TestHelpers::BangSink;
@@ -445,7 +446,7 @@ TEST_SUITE("patcher") {
     // a buffer the object already owns.
     MultiSink sink;
     YSE::pHandle sinkHandle(&sink);
-    YSE::PATCHER::patcherImplementation p(2, nullptr);
+    TestHelpers::RenderedPatcher p(2);
     p.SetName("di773j");
 
     YSE::pHandle* recv = p.CreateObject(YSE::OBJ::G_RECEIVE, "go773j");

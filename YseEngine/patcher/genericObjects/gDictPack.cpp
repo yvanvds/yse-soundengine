@@ -270,7 +270,7 @@ void gDictPack::Pack(YSE::THREAD thread) {
   // guard, so no two dict guards ever nest — and the guard is released
   // before the send, which runs the whole downstream graph and may well
   // store into this same dictionary.
-  {
+  if (!LeavesToSource(store)) {
     const dictStoreGuard guard(store);
     if (!guard.Held()) {
       Refuse();

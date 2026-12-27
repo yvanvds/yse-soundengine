@@ -9,6 +9,7 @@
 #include <string>
 #include <map>
 #include "inlet.h"
+#include "messageCause.h"
 #include "outlet.h"
 #include "pEnums.h"
 #include "../headers/enums.hpp"
@@ -27,6 +28,7 @@
 #include "../utils/vector.hpp"
 #include "parameters.h"
 #include "patcher.hpp"
+#include "startWrites.h"
 
 namespace YSE {
   namespace DSP {
@@ -167,6 +169,32 @@ namespace YSE {
         return voiceCopy;
       }
 
+      // Whether a change to the contents of @p store is not for this object to
+      // make (issue #1574): the store has a name, so the patch itself has it too,
+      // and what is being handled is a message that the patch has handled already
+      // and passed on to its copies, or what a `.loadbang` or `.param` sends and
+      // the patch or another copy has sent before (issue #1577). A note in a
+      // voice does change the store. Every object that writes into a
+      // `storeBinding` from a message asks this first, also for a change that can
+      // be made twice, because later ones may have been made in between. Any
+      // thread.
+      template <class Binding> bool LeavesToSource(const Binding& store) const {
+        return store.Shared() && LeavesToSource(store->starts);
+      }
+
+      // Which object this is for a `startWrites` (issue #1577): itself, or the one
+      // it is a copy of or took over from. Set before it sends anything.
+      std::uint64_t StartsAs() const {
+        return startsAs_ != 0 ? startsAs_ : instanceTag_;
+      }
+      void StartAs(std::uint64_t original) {
+        startsAs_ = original;
+      }
+      // What this object sends to start the patch comes from @p cause and from
+      // this object. In a copy only while the copy is loaded, because it may send
+      // again for a note.
+      messageCause Starting(messageCause cause) const;
+
       // Whether the object does nothing at all in such a copy, for the log line
       // that names them.
       virtual bool IdleInVoiceCopy() const {
@@ -178,8 +206,9 @@ namespace YSE {
       void ReportRefusedWrite() const;
 
       // What this object shares by name with the copies (issue #1479): a sample
-      // buffer, a buffer set or a cue list. A copy made after the patch itself
-      // has gone still finds it, because somebody holds this. Default: nothing.
+      // buffer, a buffer set, a cue list or a store (issue #1577). A copy made
+      // after the patch itself has gone still finds it, because somebody holds
+      // this. Default: nothing.
       virtual std::shared_ptr<const void> SharedContent() const {
         return nullptr;
       }
@@ -267,6 +296,24 @@ namespace YSE {
       virtual bool WantsBlockPoll() const {
         return false;
       }
+
+      // Whether, of such an object, the result has to arrive while nothing renders
+      // the patch too (issue #1576), as a message of the host does. The patcher
+      // then calls Calculate() for it on the next System::update(), or before the
+      // next message, on a control thread that has the patch to itself. A property
+      // of the type: constant.
+      virtual bool WantsIdlePoll() const {
+        return false;
+      }
+      // For such an object: there is something for Calculate() to take. Any
+      // thread; no lock.
+      virtual bool HasResult() {
+        return false;
+      }
+      // For such an object: do what the background pool has not done yet, and wait
+      // for what it is doing. The patch goes, and its synth voices need the result.
+      // Control thread, or the pool's own.
+      virtual void FinishResult() {}
 
       // Whether, inside a ~pfft, this object needs every bin of a spectral
       // frame before it can put out any (issue #1280): a centred smoothing
@@ -854,6 +901,8 @@ namespace YSE {
       pObject* container = nullptr;
       bool DSP;
       bool voiceCopy = false; // see InVoiceCopy()
+
+      bool LeavesToSource(startWrites& starts) const;
       // Some outlet holds an armed message (issue #1037). Render thread only.
       bool outletArmed = false;
 
@@ -865,6 +914,7 @@ namespace YSE {
       // CopyStorageIdentity would otherwise be one line away from handing a
       // #234 replacement its predecessor's pending messages.
       const std::uint64_t instanceTag_;
+      std::uint64_t startsAs_ = 0; // see StartsAs(); 0: this object
 
       // for incoming data
       std::string dataName;

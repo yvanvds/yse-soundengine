@@ -51,6 +51,7 @@
 #include "patcher/patcher.hpp"
 #include "patcher/patcherImplementation.h"
 #include "support/alloc_probe.hpp"
+#include "rendered_patcher.hpp"
 #include "support/log_sink_mutex.hpp"
 
 using YSE::PATCHER::dictStore;
@@ -546,7 +547,7 @@ TEST_SUITE("patcher") {
     // case, and the whole path is a snapshot, bounded composes and lock-free
     // pushes.
     LogCapture log;
-    YSE::PATCHER::patcherImplementation p(2, nullptr);
+    TestHelpers::RenderedPatcher p(2);
     p.SetName("dp776i");
 
     YSE::pHandle* recv = p.CreateObject(YSE::OBJ::G_RECEIVE, "go776i");

@@ -22,13 +22,17 @@
 #include "dsp/sampling/sampleBuffer.hpp"
 #include "headers/constants.hpp"
 #include "internal/rtLogQueue.h"
+#include "patcher/genericObjects/arrayParser.h"
+#include "patcher/genericObjects/dictParser.h"
 #include "patcher/pHandle.hpp"
 #include "patcher/patcher.hpp"
 #include "patcher/patcherImplementation.h"
+#include "patcher/startWrites.h"
 #include "patcher/voiceSource.h"
 #include "support/alloc_probe.hpp"
 #include "support/work_file.hpp"
 #include "synth/patcherVoice.hpp"
+#include "utils/json.hpp"
 
 namespace {
 
@@ -167,6 +171,51 @@ namespace {
     patch.Connect(value, outlet, level, 0);
     patch.Connect(level, 0, patch.CreateObject("~dac"), 0);
     return value;
+  }
+
+  // The saved contents of a `.array`, `.dict` or `.coll`, as text.
+  std::string Contents(YSE::patcher& patch, pHandle* store) {
+    const nlohmann::json dump = nlohmann::json::parse(patch.DumpJSON());
+    for (const auto& object : dump) {
+      if (object.is_object() && object.value("ID", ~0U) == store->GetID())
+        return object.value("state", nlohmann::json()).dump();
+    }
+    return "not in the patch";
+  }
+
+  // The saved contents of the first object of `type`.
+  std::string ContentsOf(YSE::patcher& patch, const std::string& type) {
+    const nlohmann::json dump = nlohmann::json::parse(patch.DumpJSON());
+    for (const auto& object : dump) {
+      if (object.is_object() && object.value("type", "") == type)
+        return object.value("state", nlohmann::json()).dump();
+    }
+    return "not in the patch";
+  }
+
+  // `type` with `args`, and a cord from it into the first inlet of `to`.
+  pHandle* Into(YSE::patcher& patch, const std::string& type, const std::string& args,
+                pHandle* to) {
+    pHandle* made = patch.CreateObject(type, args);
+    patch.Connect(made, 0, to, 0);
+    return made;
+  }
+
+  // What update() does for a patch that nothing renders.
+  void TakeDocuments() {
+    YSE::PATCHER::ArrayParser().WaitIdle();
+    YSE::PATCHER::voiceSource::UpdateAll();
+  }
+
+  // To the `.r` called `to`: a bang for "", an int for "#1", else a list.
+  void Send(YSE::patcher& patch, const std::string& message, const std::string& to) {
+    if (message.empty()) {
+      patch.PassBang(to);
+    } else if (message[0] == '#') {
+      patch.PassData(std::stoi(message.substr(1)), to);
+    } else {
+      patch.PassData(message, to);
+    }
   }
 
   // What the engine does for the voices once the edits have paused: update() asks
@@ -1406,6 +1455,782 @@ TEST_SUITE("patchervoice") {
       v->Block();
       CHECK(v->Last() == doctest::Approx(600.f));
     }
+  }
+
+  // ─── stores with a name (#1574) ─────────────────────────────────────────────
+
+  TEST_CASE("patcherVoice: a message changes a store with a name once (#1574)") {
+    // Each `type args` gets `message`, and `store` is what it changes. Before it the
+    // store has what `fill` gives. After it a note in the silent voice sends one of
+    // `later` to the store, and only then does the sounding voice take the message:
+    // were it to do the change too, that would show in at least one of them.
+    struct row {
+      std::string type;
+      std::string args;
+      std::string message;
+      std::string store;
+    };
+    struct family {
+      std::string type;
+      std::string name;
+      std::vector<std::string> fill;
+      std::vector<std::string> later;
+      std::vector<row> rows;
+    };
+    const std::vector<family> families = {
+        {".array",
+         "a",
+         {"append 3 1 2 2 40"},
+         {"clear", "append 99", "set 0 3", "append 1 1"},
+         {{".array", "a", "append 5", "a"},        {".array", "a", "set 0 9", "a"},
+          {".array", "a", "insert 1 8 7", "a"},    {".array", "a", "delete 0", "a"},
+          {".array", "a", "clear", "a"},           {".array.push", "a", "5 6", "a"},
+          {".array.unshift", "a", "5 6", "a"},     {".array.pop", "a", "", "a"},
+          {".array.shift", "a", "", "a"},          {".array.insert", "a 1", "5 6", "a"},
+          {".array.remove", "a", "#1", "a"},       {".array.stream", "a 6", "5 6", "a"},
+          {".array.stream", "a 3", "", "a"},       {".array.reverse", "a", "", "a"},
+          {".array.rotate", "a 1", "", "a"},       {".array.scramble", "a 7", "", "a"},
+          {".array.shuffle", "a 7", "", "a"},      {".array.sort", "a", "", "a"},
+          {".array.indexmap", "a", "1 0 2", "a"},  {".array.indexmap", "a 1 0 2", "", "a"},
+          {".array.replace", "a 3 9", "", "a"},    {".array.replace", "a 3 9", "#1", "a"},
+          {".array.thin", "a", "", "a"},           {".array.map", "a $i1 + 12", "", "a"},
+          {".array.filter", "a $i1 > 2", "", "a"}, {".array.fill", "a 3 7", "", "a"}}},
+        {".dict",
+         "d",
+         {"set v::one 1", "set v::two 2", "set w 3"},
+         {"clear", "set v::one 9"},
+         {{".dict", "d", "set x 5", "d"},
+          {".dict", "d", "delete v::one", "d"},
+          {".dict", "d", "clear", "d"},
+          {".dict.pack", "d x y", "5", "d"},
+          {".dict.strip", "d v", "", "d"},
+          {".dict.group", "d other", "", "other"},
+          {".dict.slice", "d other rest v", "", "other"},
+          {".dict.slice", "d rest other v", "", "other"},
+          {".dict.join", "d d other", "", "other"}}},
+        {".coll",
+         "c",
+         {"1 10 20", "2 30", "5 5", "store foo 3"},
+         {"clear", "1 10 20", "9 9", "deassoc bar 1", "subsym foo bar"},
+         {{".coll", "c", "1 11", "c"},
+          {".coll", "c", "store 9 1 2", "c"},
+          {".coll", "c", "append 5", "c"},
+          {".coll", "c", "insert 1 5", "c"},
+          {".coll", "c", "remove 1", "c"},
+          {".coll", "c", "delete 1", "c"},
+          {".coll", "c", "clear", "c"},
+          {".coll", "c", "sub 1 2 7", "c"},
+          {".coll", "c", "nsub 1 1 7 8", "c"},
+          {".coll", "c", "sort -1", "c"},
+          {".coll", "c", "swap 1 2", "c"},
+          {".coll", "c", "merge 1 7", "c"},
+          {".coll", "c", "separate 2", "c"},
+          {".coll", "c", "renumber 1", "c"},
+          {".coll", "c", "renumber2", "c"},
+          {".coll", "c", "assoc bar 1", "c"},
+          {".coll", "c", "nstore bar 1 4", "c"},
+          {".coll", "c", "subsym bar foo", "c"}}}};
+
+    for (const family& all : families) {
+      for (const row& r : all.rows) {
+        for (const std::string& later : all.later) {
+          CAPTURE(r.type);
+          CAPTURE(r.args);
+          CAPTURE(r.message);
+          CAPTURE(later);
+          struct {
+            std::string before, changed, after;
+          } plain, voiced;
+          for (auto* result : {&plain, &voiced}) {
+            YSE::patcher patch;
+            patch.create(1);
+            pHandle* source = patch.CreateObject(all.type, all.name);
+            pHandle* store = patch.CreateObject(all.type, r.store);
+            pHandle* change = patch.CreateObject(".m", later);
+            pHandle* soft = patch.CreateObject(".sel", "0.5");
+            patch.Connect(patch.CreateObject(".r", "fill"), 0, source, 0);
+            patch.Connect(patch.CreateObject(".r", "in"), 0, patch.CreateObject(r.type, r.args), 0);
+            patch.Connect(patch.CreateObject(".r", "later"), 0, change, 0);
+            patch.Connect(patch.CreateObject(".voice"), 1, soft, 0);
+            patch.Connect(soft, 0, change, 0);
+            patch.Connect(change, 0, store, 0);
+            for (const std::string& message : all.fill)
+              Send(patch, message, "fill");
+            result->before = Contents(patch, store);
+            if (result == &plain) {
+              Send(patch, r.message, "in");
+              result->changed = Contents(patch, store);
+              patch.PassBang("later");
+              result->after = Contents(patch, store);
+              continue;
+            }
+            patcherVoice prototype(patch);
+            Voice sounding(prototype); // takes messages in its next block
+            Voice silent(prototype); // takes them at once
+            sounding.On(60.f);
+            sounding.Block();
+            Send(patch, r.message, "in");
+            result->changed = Contents(patch, store);
+            silent.On(60.f, 0.5f);
+            silent.Block();
+            sounding.Block();
+            result->after = Contents(patch, store);
+          }
+          CHECK(plain.changed != plain.before); // or the row tests nothing
+          CHECK(voiced.before == plain.before);
+          CHECK(voiced.changed == plain.changed);
+          CHECK(voiced.after == plain.after);
+        }
+      }
+    }
+  }
+
+  TEST_CASE("patcherVoice: a .value keeps what came last (#1574)") {
+    YSE::patcher patch;
+    patch.create(1);
+    pHandle* value = patch.CreateObject(".value", "x");
+    pHandle* shown = patch.CreateObject(".f");
+    patch.Connect(patch.CreateObject(".r", "in"), 0, value, 0);
+    patch.Connect(patch.CreateObject(".r", "ask"), 0, value, 0);
+    patch.Connect(patch.CreateObject(".voice"), 1, value, 0);
+    patch.Connect(value, 0, shown, 0);
+    patcherVoice prototype(patch);
+    Voice sounding(prototype);
+    Voice next(prototype);
+    sounding.On(60.f, 0.25f);
+    sounding.Block();
+    for (const std::string sent : {"#3", "4.5", "5 6"}) {
+      CAPTURE(sent);
+      Send(patch, sent, "in");
+      next.On(60.f, 0.5f); // leaves its velocity
+      next.Block();
+      sounding.Block(); // hears of the message only now
+      patch.PassBang("ask");
+      CHECK(std::stof(shown->GetGuiValue()) == doctest::Approx(0.5f));
+    }
+  }
+
+  TEST_CASE("patcherVoice: a note changes a store with a name in each voice (#1574)") {
+    YSE::patcher patch;
+    patch.create(1);
+    pHandle* notes = patch.CreateObject(".array", "notes");
+    patch.Connect(patch.CreateObject(".voice"), 0, patch.CreateObject(".array.push", "notes"), 0);
+    patcherVoice prototype(patch);
+    Voice a(prototype);
+    Voice b(prototype);
+    a.On(60.f);
+    a.Block();
+    b.On(64.f);
+    b.Block();
+    a.On(67.f);
+    a.Block();
+    CHECK(Contents(patch, notes) == R"({"contents":[60.0,64.0,67.0]})");
+  }
+
+  TEST_CASE("patcherVoice: every voice has its own store without a name (#1574)") {
+    YSE::patcher patch;
+    patch.create(1);
+    pHandle* own = patch.CreateObject(".array");
+    pHandle* level = patch.CreateObject("~sig");
+    patch.Connect(patch.CreateObject(".r", "in"), 0, own, 0);
+    patch.Connect(own, 0, level, 0);
+    patch.Connect(level, 0, patch.CreateObject("~dac"), 0);
+    patcherVoice prototype(patch);
+    Voice a(prototype);
+    Voice b(prototype);
+    Send(patch, "append 5 6", "in");
+    Send(patch, "getsize", "in");
+    for (Voice* v : {&a, &b}) {
+      v->On(60.f);
+      CHECK(v->Last() == doctest::Approx(2.f));
+    }
+  }
+
+  TEST_CASE("patcherVoice: what follows the change of a store goes on in a voice (#1574)") {
+    YSE::patcher patch;
+    patch.create(1);
+    pHandle* notes = patch.CreateObject(".array", "notes");
+    pHandle* level = patch.CreateObject("~sig");
+    patch.Connect(patch.CreateObject(".r", "fill"), 0, notes, 0);
+    pHandle* in = patch.CreateObject(".r", "in");
+    patch.Connect(level, 0, patch.CreateObject("~dac"), 0);
+    SUBCASE("the reference") {
+      pHandle* push = patch.CreateObject(".array.push", "notes");
+      pHandle* length = patch.CreateObject(".array.length", "notes");
+      patch.Connect(in, 0, push, 0);
+      patch.Connect(push, 0, length, 0);
+      patch.Connect(length, 0, level, 0);
+      Voice v(patch);
+      v.On(60.f);
+      v.Block();
+      Send(patch, "#5", "in");
+      CHECK(v.Last() == doctest::Approx(1.f));
+      Send(patch, "#5", "in");
+      CHECK(v.Last() == doctest::Approx(2.f));
+    }
+    SUBCASE("the entry that sub changed") {
+      pHandle* coll = patch.CreateObject(".coll", "presets");
+      patch.Connect(in, 0, coll, 0);
+      patch.Connect(coll, 0, level, 0);
+      Voice v(patch);
+      v.On(60.f);
+      v.Block();
+      Send(patch, "1 0.25", "in");
+      Send(patch, "sub 1 1 0.5", "in");
+      CHECK(v.Last() == doctest::Approx(0.5f));
+    }
+    SUBCASE("not the element that the patcher took out") {
+      pHandle* pop = patch.CreateObject(".array.pop", "notes");
+      patch.Connect(in, 0, pop, 0);
+      patch.Connect(pop, 0, level, 0);
+      patch.Connect(pop, 0, patch.CreateObject(".s", "taken 1"), 0);
+      pHandle* shown = patch.CreateObject(".f");
+      patch.Connect(pop, 0, shown, 0);
+      Voice v(patch);
+      v.On(60.f);
+      v.Block();
+      Send(patch, "append 3 4", "fill");
+      Send(patch, "", "in");
+      CHECK(v.Last() == doctest::Approx(0.f));
+      CHECK(std::stof(shown->GetGuiValue()) == doctest::Approx(4.f));
+    }
+  }
+
+  // ─── documents for a store with a name (#1576) ──────────────────────────────
+
+  // `.r json` into a `load` object, whose reference has a `count` object send the
+  // number of elements to the output. `.r add` goes into the store.
+  struct Documents {
+    YSE::patcher patch;
+    pHandle* store = nullptr;
+
+    explicit Documents(const std::string& family) {
+      patch.create(1);
+      store = patch.CreateObject("." + family, "notes");
+      pHandle* load = patch.CreateObject("." + family + ".deserialize", "notes");
+      pHandle* length = patch.CreateObject(".array.length", "notes");
+      pHandle* level = patch.CreateObject("~sig");
+      patch.Connect(patch.CreateObject(".r", "add"), 0, store, 0);
+      patch.Connect(patch.CreateObject(".r", "json"), 0, load, 0);
+      patch.Connect(load, 0, length, 0);
+      patch.Connect(length, 0, level, 0);
+      patch.Connect(level, 0, patch.CreateObject("~dac"), 0);
+    }
+    static void Update() {
+      YSE::PATCHER::ArrayParser().WaitIdle();
+      YSE::PATCHER::DictParser().WaitIdle();
+      YSE::PATCHER::voiceSource::UpdateAll();
+    }
+  };
+
+  TEST_CASE("patcherVoice: the patcher installs a document once (#1576)") {
+    std::string family;
+    std::string document;
+    std::string later;
+    std::string result;
+    SUBCASE("array") {
+      family = "array";
+      document = "[1,2,3]";
+      later = "append 4";
+      result = R"({"contents":[1,2,3,4]})";
+    }
+    SUBCASE("dict") {
+      family = "dict";
+      document = R"({"a":1})";
+      later = "set b 2";
+      result = R"({"contents":{"a":1,"b":2},"order":["a","b"]})";
+    }
+    Documents made(family);
+    patcherVoice prototype(made.patch);
+    Voice sounding(prototype);
+    Voice silent(prototype);
+    sounding.On(60.f);
+    sounding.Block();
+
+    Send(made.patch, document, "json");
+    Documents::Update();
+    Send(made.patch, later, "add");
+    // Neither the voice that plays, nor the one that has its next block now.
+    for (int i = 0; i < 3; i++) {
+      Documents::Update();
+      sounding.Block();
+    }
+    silent.On(64.f);
+    silent.Block();
+    CHECK(Contents(made.patch, made.store) == result);
+  }
+
+  TEST_CASE("patcherVoice: a voice sends the reference once the document is there (#1576)") {
+    Documents made("array");
+    patcherVoice prototype(made.patch);
+    Voice sounding(prototype);
+    Voice silent(prototype);
+    sounding.On(60.f);
+    sounding.Block();
+
+    Send(made.patch, "[1,2,3]", "json");
+    YSE::PATCHER::ArrayParser().WaitIdle();
+    // Parsed, but the patcher has not had a chance to install it.
+    CHECK(sounding.Last() == doctest::Approx(0.f));
+    Documents::Update();
+    CHECK(sounding.Last() == doctest::Approx(3.f));
+    silent.On(64.f);
+    CHECK(silent.Last() == doctest::Approx(3.f));
+
+    // Of two at once the patcher refuses the second, and so does every voice.
+    {
+      Send(made.patch, "[1]", "json");
+      Send(made.patch, "[1,2]", "json");
+      Documents::Update();
+      const std::string kept = Contents(made.patch, made.store);
+      const bool first = kept == R"({"contents":[1]})";
+      CHECK((first || kept == R"({"contents":[1,2]})"));
+      Documents::Update();
+      CHECK(sounding.Last() == doctest::Approx(first ? 1.f : 2.f));
+    }
+    // One that cannot be read changes nothing, and the next one does.
+    Send(made.patch, "[1,", "json");
+    Documents::Update();
+    Send(made.patch, "[1,2,3,4]", "json");
+    Documents::Update();
+    CHECK(sounding.Last() == doctest::Approx(4.f));
+  }
+
+  TEST_CASE("patcherVoice: a document sent right before the patcher goes is not lost (#1576)") {
+    auto made = std::make_unique<Documents>("array");
+    patcherVoice prototype(made->patch);
+    Voice v(prototype);
+    v.On(60.f);
+    v.Block();
+    Send(made->patch, "[1,2,3]", "json");
+    made.reset();
+    CHECK(v.Last() == doctest::Approx(3.f));
+  }
+
+  TEST_CASE("patcherVoice: documents from one thread, voices on another (#1576)") {
+    // For the sanitizers. The last one arrives in the store and in every voice.
+    Documents made("array");
+    patcherVoice prototype(made.patch);
+    Voice sounding(prototype);
+    Voice silent(prototype);
+    sounding.On(60.f);
+    std::atomic<bool> stop{false};
+    std::thread audio([&] {
+      while (!stop.load(std::memory_order_relaxed)) {
+        sounding.Block();
+        std::this_thread::yield();
+      }
+    });
+    for (int i = 0; i < 300; i++) {
+      Send(made.patch, i % 2 == 0 ? "[1,2]" : "[3]", "json");
+      if (i % 3 == 0) YSE::PATCHER::voiceSource::UpdateAll();
+      if (i % 5 == 0) Send(made.patch, "append 4", "add");
+    }
+    stop = true;
+    audio.join();
+    Documents::Update();
+    Send(made.patch, "[1,2,3,4,5]", "json");
+    Documents::Update();
+    CHECK(Contents(made.patch, made.store) == R"({"contents":[1,2,3,4,5]})");
+    CHECK(sounding.Last() == doctest::Approx(5.f));
+    silent.On(64.f);
+    CHECK(silent.Last() == doctest::Approx(5.f));
+  }
+
+  TEST_CASE("patcherVoice: a note in a voice still loads a document itself (#1576)") {
+    YSE::patcher patch;
+    patch.create(1);
+    pHandle* notes = patch.CreateObject(".array", "notes");
+    pHandle* text = patch.CreateObject(".m", "[5,6]");
+    pHandle* bang = patch.CreateObject(".trigger", "b");
+    patch.Connect(patch.CreateObject(".voice"), 0, bang, 0);
+    patch.Connect(bang, 0, text, 0);
+    patch.Connect(text, 0, patch.CreateObject(".array.deserialize", "notes"), 0);
+    Voice v(patch);
+    v.On(60.f);
+    v.Block();
+    YSE::PATCHER::ArrayParser().WaitIdle();
+    v.Block();
+    CHECK(Contents(patch, notes) == R"({"contents":[5,6]})");
+  }
+
+  // ─── what a patch sends by itself, to a store with a name (#1577) ───────────
+
+  TEST_CASE("patcherVoice: a load changes a store with a name once (#1577)") {
+    struct row {
+      std::string type; // of the store
+      void (*build)(YSE::patcher&);
+    };
+    const std::vector<row> rows = {
+        {".array",
+         [](YSE::patcher& p) {
+           Into(p, ".loadmess", "append 1", p.CreateObject(".array", "notes"));
+         }},
+        {".array",
+         [](YSE::patcher& p) {
+           Into(p, ".loadbang", "", Into(p, ".m", "append 1", p.CreateObject(".array", "notes")));
+         }},
+        // Two changes, by way of a name.
+        {".array",
+         [](YSE::patcher& p) {
+           Into(p, ".r", "in", p.CreateObject(".array", "notes"));
+           pHandle* both = p.CreateObject(".trigger", "b b");
+           pHandle* send = p.CreateObject(".s", "in");
+           p.Connect(both, 1, Into(p, ".m", "append 1", send), 0);
+           p.Connect(both, 0, Into(p, ".m", "append 2", send), 0);
+           Into(p, ".loadbang", "", both);
+         }},
+        {".array",
+         [](YSE::patcher& p) {
+           p.CreateObject(".array", "notes");
+           Into(p, ".param", "x 1 0 100", p.CreateObject(".array.push", "notes"));
+         }},
+        // The parameter sends once for its load and once for the message.
+        {".array",
+         [](YSE::patcher& p) {
+           p.CreateObject(".array", "notes");
+           Into(p, ".loadmess", "5",
+                Into(p, ".param", "x 1 0 100", p.CreateObject(".array.push", "notes")));
+         }},
+        {".array",
+         [](YSE::patcher& p) {
+           p.CreateObject(".array", "notes");
+           Into(p, ".param", "x 1 0 100", p.CreateObject(".array.push", "notes"));
+           Into(p, ".loadmess", "5", p.CreateObject(".s", "x"));
+         }},
+        {".coll",
+         [](YSE::patcher& p) {
+           Into(p, ".loadmess", "append 5", p.CreateObject(".coll", "presets"));
+         }},
+        {".dict",
+         [](YSE::patcher& p) { Into(p, ".loadmess", "set a 5", p.CreateObject(".dict", "d")); }},
+    };
+    for (std::size_t i = 0; i < rows.size(); i++) {
+      CAPTURE(i);
+      const std::string& type = rows[i].type;
+      YSE::patcher made;
+      made.create(1);
+      rows[i].build(made);
+      const std::string empty = ContentsOf(made, type);
+      YSE::patcher loaded;
+      loaded.create(1);
+      loaded.ParseJSON(made.DumpJSON());
+      const std::string expected = ContentsOf(loaded, type);
+      CHECK(expected != empty);
+
+      // The patcher that was loaded has done it. In the one that was built by hand
+      // the first voice does.
+      for (YSE::patcher* patch : {&loaded, &made}) {
+        CAPTURE(patch == &loaded);
+        patcherVoice prototype(*patch);
+        Voice a(prototype);
+        CHECK(ContentsOf(*patch, type) == expected);
+        Voice b(prototype);
+        CHECK(ContentsOf(*patch, type) == expected);
+        for (int edit = 0; edit < 2; edit++) { // new copies for both
+          patch->CreateObject("~sig");
+          BringCopies();
+          for (Voice* v : {&a, &b}) {
+            v->On(60.f);
+            v->Block();
+          }
+          YSE::PATCHER::voiceSource::UpdateAll();
+          CHECK(ContentsOf(*patch, type) == expected);
+        }
+      }
+    }
+  }
+
+  TEST_CASE("patcherVoice: a load in a ~poly changes a store once per voice of it (#1577)") {
+    YSE::patcher made;
+    made.create(1);
+    made.CreateObject(".array", "notes");
+    pHandle* poly = made.CreateObject("~poly", "v 3");
+    pHandle* push = made.CreateObject(".array.push", "notes");
+    pHandle* start = made.CreateObject(".loadmess", "1");
+    made.SetContainer(push, poly);
+    made.SetContainer(start, poly);
+    made.Connect(start, 0, push, 0);
+    YSE::patcher patch;
+    patch.create(1);
+    patch.ParseJSON(made.DumpJSON());
+    CHECK(ContentsOf(patch, ".array") == R"({"contents":[1,1,1]})");
+    patcherVoice prototype(patch);
+    Voice a(prototype);
+    Voice b(prototype);
+    CHECK(ContentsOf(patch, ".array") == R"({"contents":[1,1,1]})");
+  }
+
+  TEST_CASE("patcherVoice: a .value that a load sets keeps what a note left (#1577)") {
+    YSE::patcher patch;
+    patch.create(1);
+    pHandle* last = patch.CreateObject(".value", "last");
+    pHandle* shown = patch.CreateObject(".f");
+    patch.Connect(last, 0, shown, 0);
+    Into(patch, ".loadmess", "0.25", last);
+    Into(patch, ".r", "ask", last);
+    patch.Connect(patch.CreateObject(".voice"), 1, last, 0);
+    const auto value = [&] {
+      patch.PassBang("ask");
+      return std::stof(shown->GetGuiValue());
+    };
+    Voice v(patch);
+    CHECK(value() == doctest::Approx(0.25f)); // built by hand, so this is new
+    v.On(60.f, 0.5f);
+    v.Block();
+    patch.CreateObject("~sig");
+    BringCopies();
+    Voice another(patch);
+    CHECK(value() == doctest::Approx(0.5f));
+  }
+
+  TEST_CASE("patcherVoice: a start added to a patch that plays arrives once (#1577)") {
+    YSE::patcher patch;
+    patch.create(1);
+    pHandle* notes = patch.CreateObject(".array", "notes");
+    patcherVoice prototype(patch);
+    Voice a(prototype);
+    Voice b(prototype);
+    // One edit at a time, with new copies after each: the first of them send
+    // into nothing.
+    pHandle* start = patch.CreateObject(".loadmess", "append 1");
+    BringCopies();
+    pHandle* through = patch.CreateObject(".trigger", "l");
+    BringCopies();
+    patch.Connect(start, 0, through, 0);
+    BringCopies();
+    CHECK(Contents(patch, notes) == "null");
+    patch.Connect(through, 0, notes, 0);
+    BringCopies();
+    CHECK(Contents(patch, notes) == R"({"contents":[1]})");
+    patch.CreateObject("~sig");
+    BringCopies();
+    CHECK(Contents(patch, notes) == R"({"contents":[1]})");
+    // Another message is another start.
+    start->SetParams("append 2");
+    BringCopies();
+    CHECK(Contents(patch, notes) == R"({"contents":[1,2]})");
+  }
+
+  TEST_CASE("patcherVoice: a bang to a .loadbang starts the patch for the voices too (#1577)") {
+    for (const bool bang : {true, false}) {
+      CAPTURE(bang);
+      YSE::patcher patch;
+      patch.create(1);
+      pHandle* notes = patch.CreateObject(".array", "notes");
+      pHandle* start = bang ? Into(patch, ".loadbang", "", Into(patch, ".m", "append 1", notes))
+                            : Into(patch, ".loadmess", "append 1", notes);
+      start->SetBang(0);
+      CHECK(Contents(patch, notes) == R"({"contents":[1]})");
+      patcherVoice prototype(patch);
+      Voice a(prototype);
+      Voice b(prototype);
+      CHECK(Contents(patch, notes) == R"({"contents":[1]})");
+      // By hand again: once more, for all.
+      start->SetBang(0);
+      CHECK(Contents(patch, notes) == R"({"contents":[1,1]})");
+    }
+  }
+
+  TEST_CASE("patcherVoice: a parameter changes a store with a name once (#1577)") {
+    YSE::patcher patch;
+    patch.create(1);
+    pHandle* notes = patch.CreateObject(".array", "notes");
+    pHandle* param = Into(patch, ".param", "x 0 0 100", patch.CreateObject(".array.push", "notes"));
+    SUBCASE("set before there are voices") {
+      CHECK(patch.SetParameter("x", 7.f));
+      patcherVoice prototype(patch);
+      Voice a(prototype);
+      Voice b(prototype);
+      CHECK(Contents(patch, notes) == R"({"contents":[7.0]})");
+    }
+    SUBCASE("set while they play") {
+      patcherVoice prototype(patch);
+      Voice sounding(prototype);
+      Voice silent(prototype);
+      sounding.On(60.f);
+      sounding.Block();
+      CHECK(Contents(patch, notes) == R"({"contents":[0.0]})"); // the load
+      std::string result = R"({"contents":[0.0,7.0]})";
+      SUBCASE("SetParameter") {
+        CHECK(patch.SetParameter("x", 7.f));
+      }
+      SUBCASE("PassData") {
+        CHECK(patch.PassData(7.f, "x"));
+      }
+      SUBCASE("the inlet") {
+        param->SetFloatData(0, 7.f);
+      }
+      SUBCASE("a new default, in an edit") {
+        param->SetParams("x 7 0 100");
+        BringCopies();
+      }
+      SUBCASE("a new range, which sends nothing") {
+        param->SetParams("x 0 0 200");
+        BringCopies();
+        result = R"({"contents":[0.0]})";
+      }
+      CHECK(Contents(patch, notes) == result);
+      for (int i = 0; i < 2; i++) {
+        sounding.Block();
+        silent.On(60.f);
+        silent.Block();
+        YSE::PATCHER::voiceSource::UpdateAll();
+      }
+      CHECK(Contents(patch, notes) == result);
+    }
+  }
+
+  TEST_CASE("patcherVoice: a note sets a parameter of its voice, and the store with it (#1577)") {
+    YSE::patcher patch;
+    patch.create(1);
+    pHandle* notes = patch.CreateObject(".array", "notes");
+    Into(patch, ".param", "x 0 0 100", patch.CreateObject(".array.push", "notes"));
+    patch.Connect(patch.CreateObject(".voice"), 0, patch.CreateObject(".s", "x"), 0);
+    patcherVoice prototype(patch);
+    Voice a(prototype);
+    Voice b(prototype);
+    a.On(60.f);
+    a.Block();
+    CHECK(patch.SetParameter("x", 7.f)); // a gets it in its next block
+    b.On(64.f);
+    b.Block();
+    a.Block();
+    CHECK(Contents(patch, notes) == R"({"contents":[0.0,60.0,7.0,64.0]})");
+  }
+
+  TEST_CASE("patcherVoice: a parameter still reaches what is private to a voice (#1577)") {
+    YSE::patcher patch;
+    patch.create(1);
+    pHandle* push = patch.CreateObject(".array.push", "notes");
+    pHandle* length = patch.CreateObject(".array.length", "notes");
+    pHandle* level = patch.CreateObject("~sig");
+    patch.CreateObject(".array", "notes");
+    Into(patch, ".param", "x 0 0 100", push);
+    patch.Connect(push, 0, length, 0);
+    patch.Connect(length, 0, level, 0);
+    patch.Connect(level, 0, patch.CreateObject("~dac"), 0);
+    Voice v(patch);
+    v.On(60.f);
+    v.Block();
+    CHECK(patch.SetParameter("x", 7.f));
+    CHECK(v.Last() == doctest::Approx(2.f)); // the load and this
+  }
+
+  TEST_CASE("patcherVoice: a document that a load sends is installed once (#1577)") {
+    YSE::patcher made;
+    made.create(1);
+    pHandle* load = made.CreateObject(".array.deserialize", "notes");
+    pHandle* length = made.CreateObject(".array.length", "notes");
+    pHandle* level = made.CreateObject("~sig");
+    pHandle* notes = made.CreateObject(".array", "notes");
+    Into(made, ".loadmess", "[1,2,3]", load);
+    Into(made, ".r", "add", notes);
+    made.Connect(load, 0, length, 0);
+    made.Connect(length, 0, level, 0);
+    made.Connect(level, 0, made.CreateObject("~dac"), 0);
+    YSE::patcher patch;
+    patch.create(1);
+    bool loaded = false;
+    SUBCASE("by the patch") {
+      loaded = true;
+      patch.ParseJSON(made.DumpJSON());
+      TakeDocuments();
+    }
+    SUBCASE("by the first voice") {}
+    YSE::patcher& used = loaded ? patch : made;
+    patcherVoice prototype(used);
+    Voice a(prototype);
+    Voice b(prototype);
+    TakeDocuments();
+    used.PassData(std::string("append 4"), "add");
+    for (int i = 0; i < 3; i++) {
+      TakeDocuments();
+      a.On(60.f);
+      a.Block();
+      b.On(60.f);
+      b.Block();
+    }
+    CHECK(ContentsOf(used, ".array") == R"({"contents":[1,2,3,4]})");
+    // Each of them has sent the reference on.
+    CHECK(a.Last() >= 3.f);
+    CHECK(b.Last() >= 3.f);
+  }
+
+  TEST_CASE("patcherVoice: the store stays when the patcher goes before the copies (#1577)") {
+    YSE::patcher made;
+    made.create(1);
+    Into(made, ".loadmess", "append 1", made.CreateObject(".array", "notes"));
+    pHandle* length = made.CreateObject(".array.length", "notes");
+    pHandle* level = made.CreateObject("~sig");
+    pHandle* bang = made.CreateObject(".trigger", "b");
+    made.Connect(made.CreateObject(".voice"), 0, bang, 0);
+    made.Connect(bang, 0, length, 0);
+    made.Connect(length, 0, level, 0);
+    made.Connect(level, 0, made.CreateObject("~dac"), 0);
+    auto patch = std::make_unique<YSE::patcher>();
+    patch->create(1);
+    patch->ParseJSON(made.DumpJSON());
+    patcherVoice prototype(*patch);
+    patch.reset();
+    Voice a(prototype);
+    Voice b(prototype);
+    a.On(60.f);
+    b.On(60.f);
+    CHECK(a.Last() == doctest::Approx(1.f));
+    CHECK(b.Last() == doctest::Approx(1.f));
+  }
+
+  TEST_CASE("patcherVoice: a parameter from one thread, voices on another (#1577)") {
+    // For the sanitizers. The store has each value once: a voice adds none.
+    YSE::patcher patch;
+    patch.create(1);
+    pHandle* notes = patch.CreateObject(".array", "notes");
+    Into(patch, ".r", "do", notes);
+    Into(patch, ".param", "x 0 0 1000", patch.CreateObject(".array.push", "notes"));
+    patcherVoice prototype(patch);
+    Voice sounding(prototype);
+    Voice silent(prototype);
+    sounding.On(60.f);
+    std::atomic<bool> stop{false};
+    std::thread audio([&] {
+      while (!stop.load(std::memory_order_relaxed)) {
+        sounding.Block();
+        std::this_thread::yield();
+      }
+    });
+    for (int i = 0; i < 200; i++) {
+      CHECK(patch.SetParameter("x", static_cast<float>(i)));
+      if (i % 40 == 0) {
+        patch.CreateObject("~sig");
+        BringCopies();
+      }
+    }
+    stop = true;
+    audio.join();
+    sounding.Block();
+    std::string expected = "0.0"; // the load
+    for (int i = 0; i < 200; i++)
+      expected += "," + std::to_string(i) + ".0";
+    CHECK(Contents(patch, notes) == R"({"contents":[)" + expected + "]}");
+  }
+
+  TEST_CASE("startWrites: one patcher makes the changes of an object (#1577)") {
+    YSE::PATCHER::startWrites starts;
+    CHECK(starts.Claim(10, 1));
+    CHECK(starts.Claim(10, 1)); // its next change
+    CHECK_FALSE(starts.Claim(10, 2));
+    CHECK(starts.Claim(11, 2)); // another object
+    CHECK(starts.Claim(10, YSE::PATCHER::startWrites::PATCH));
+    CHECK_FALSE(starts.Claim(10, 1));
+    // When it is full it forgets the oldest, and no other.
+    for (std::uint64_t i = 2; i < YSE::PATCHER::startWrites::CAPACITY; i++)
+      CHECK(starts.Claim(10 + i, 3));
+    CHECK_FALSE(starts.Claim(11, 1));
+    CHECK(starts.Claim(1000, 1));
+    CHECK_FALSE(starts.Claim(11, 1));
+    CHECK_FALSE(starts.Claim(1000, 2));
+    CHECK(starts.Claim(10, 1));
   }
 
 } // TEST_SUITE("patchervoice")

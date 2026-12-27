@@ -121,8 +121,11 @@ namespace {
   };
 
   registryState& Registry() {
-    static registryState instance;
-    return instance;
+    // Never destroyed, so a buffer or a patcher freed during static destruction
+    // still finds it (issue #1578).
+    static registryState* const instance =
+        new registryState(); // NOLINT(cppcoreguidelines-owning-memory): leaked on purpose
+    return *instance;
   }
 
   void MarkPending(std::uint64_t id) {

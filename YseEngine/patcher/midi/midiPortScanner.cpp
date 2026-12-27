@@ -42,8 +42,18 @@ namespace {
 } // namespace
 
 midiPortScanner& YSE::PATCHER::MidiPortScanner() {
-  static midiPortScanner s;
-  return s;
+  // Never destroyed, so a patcher freed during static destruction can still give
+  // its slots back (issue #1578). The jobs are joined at exit all the same: they
+  // use the MIDI device manager, which can be destroyed before the pool ends.
+  static midiPortScanner* const instance =
+      new midiPortScanner(); // NOLINT(cppcoreguidelines-owning-memory): leaked on purpose
+  struct joinAtExit {
+    ~joinAtExit() {
+      instance->WaitIdle();
+    }
+  };
+  static const joinAtExit join;
+  return *instance;
 }
 
 midiPortScanner::midiPortScanner() : entries_(new Entry[CAPACITY]) {

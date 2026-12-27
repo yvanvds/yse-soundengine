@@ -85,6 +85,10 @@ namespace YSE {
       // ``startPoints`` is — ``Calculate`` never scans for them.
       std::vector<pObject*> pollers;
 
+      // Those of the pollers that say pObject::WantsIdlePoll() as well (issue
+      // #1576).
+      std::vector<pObject*> resultPollers;
+
       // The .param and ~param objects, sorted by storage ID (issue #1495). The
       // top of each block has every one send a value that was set since the
       // last, and a value sent to a name while rendering looks for it here.

@@ -24,6 +24,7 @@
 #include "headers/constants.hpp"
 #include "support/alloc_probe.hpp"
 #include "support/audio_helpers.hpp"
+#include "rendered_patcher.hpp"
 #include "sinks.hpp"
 #if YSE_ENABLE_MIDI_DEVICE
 #include "midi/midiInHub.h"
@@ -403,7 +404,7 @@ TEST_SUITE("patcher") {
     Recorder clock;
     YSE::pHandle bpmHandle(&bpm);
     YSE::pHandle clockHandle(&clock);
-    patcherImplementation patch(1, nullptr);
+    TestHelpers::RenderedPatcher patch(1);
     YSE::pHandle* train = patch.CreateObject(YSE::OBJ::D_TRAIN, "600");
     YSE::pHandle* sync = patch.CreateObject(YSE::OBJ::D_SYNC, "");
     YSE::pHandle* route = patch.CreateObject(YSE::OBJ::G_ROUTE, "bpm");

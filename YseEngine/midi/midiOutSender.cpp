@@ -82,8 +82,15 @@ YSE::MIDI::outEvent YSE::MIDI::makePitchWheel(RtMidiOut* port, std::int64_t dueN
 }
 
 YSE::MIDI::outSender& YSE::MIDI::OutSender() {
-  static outSender s;
-  return s;
+  // Never destroyed, as DeviceManager(), whose exit finishes it (issue #1580).
+  static outSender* const instance =
+      new outSender(); // NOLINT(cppcoreguidelines-owning-memory): leaked on purpose
+  return *instance;
+}
+
+YSE::MIDI::outSender::outSender() {
+  // The device manager's exit is what ends the worker, so there has to be one.
+  (void)DeviceManager();
 }
 
 YSE::MIDI::outSender::~outSender() {
@@ -92,23 +99,15 @@ YSE::MIDI::outSender::~outSender() {
   // engine down (issue #414). stop() joins the worker and then drains the queue,
   // and the drain still touches RtMidi — neither is nothrow.
   try {
-    // halt(), not stop(): no close pass here. This runs during static
-    // destruction, where the device manager — another function-local static —
-    // may already be gone, and its destructor closes every port regardless.
     halt();
   } catch (...) {
-    // PR #432 had to leave this handler silent where the sibling manager
-    // destructors logged: this one is reached through the function-local static
-    // in OutSender() and runs during static destruction, when LogImpl() — an
-    // equally function-local static with unspecified relative order — may
-    // already be gone. EmitNoThrow() carries its own lifetime guard for exactly
-    // that case (issue #433), so the report is safe to make now and the two
-    // answers this codebase had for "how does a destructor log" become one.
     INTERNAL::EmitNoThrow(E_ERROR, "MIDI::outSender destructor swallowed exception");
   }
 }
 
 void YSE::MIDI::outSender::start() {
+  const std::scoped_lock lock(startMutex);
+  if (finished) return;
   if (running.exchange(true, std::memory_order_acq_rel)) return; // already running
   worker = std::thread(&outSender::run, this);
 }
@@ -117,6 +116,14 @@ void YSE::MIDI::outSender::stop() {
   halt();
   // Everything queued is sent, so every port released meanwhile can close now.
   processCloses();
+}
+
+void YSE::MIDI::outSender::finish() {
+  {
+    const std::scoped_lock lock(startMutex);
+    finished = true;
+  }
+  halt();
 }
 
 void YSE::MIDI::outSender::halt() {

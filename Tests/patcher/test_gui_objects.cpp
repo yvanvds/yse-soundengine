@@ -19,6 +19,7 @@
 #include "patcher/guiObjects/gSlider.h"
 #include "patcher/guiObjects/gText.h"
 #include "patcher/guiObjects/gToggle.h"
+#include "rendered_patcher.hpp"
 #include "patcher/sinks.hpp"
 
 using TestHelpers::BangSink;
@@ -238,7 +239,7 @@ TEST_SUITE("patcher") {
       src.Connect(box, 0, out, 0);
       dump = src.DumpJSON();
     }
-    YSE::PATCHER::patcherImplementation dst(2, nullptr);
+    TestHelpers::RenderedPatcher dst(2);
     dst.ParseJSON(dump);
 
     YSE::pHandle* box = nullptr;
@@ -348,7 +349,7 @@ TEST_SUITE("patcher") {
       src.Connect(route, 0, out, 0);
       dump = src.DumpJSON();
     }
-    YSE::PATCHER::patcherImplementation dst(2, nullptr);
+    TestHelpers::RenderedPatcher dst(2);
     dst.ParseJSON(dump);
 
     YSE::pHandle* box = nullptr;

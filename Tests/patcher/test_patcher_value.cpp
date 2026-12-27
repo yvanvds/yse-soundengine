@@ -42,6 +42,7 @@
 #include "patcher/patcher.hpp"
 #include "patcher/patcherImplementation.h"
 #include "patcher/sinks.hpp"
+#include "rendered_patcher.hpp"
 #include "utils/json.hpp"
 
 using TestHelpers::MultiSink;
@@ -403,7 +404,7 @@ TEST_SUITE("patcher") {
     // T_DSP. That is the ordinary case, not an exotic one.
     MultiSink sink;
     YSE::pHandle sinkHandle(&sink);
-    YSE::PATCHER::patcherImplementation p(2, nullptr);
+    TestHelpers::RenderedPatcher p(2);
 
     YSE::pHandle* recv = p.CreateObject(YSE::OBJ::G_RECEIVE, "tempo");
     YSE::pHandle* store = p.CreateObject(YSE::OBJ::G_VALUE, "tempo");

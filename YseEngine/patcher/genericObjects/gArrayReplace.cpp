@@ -329,6 +329,7 @@ void gArrayReplace::StoreReplacement(const char* text, std::size_t length) {
 }
 
 std::size_t gArrayReplace::ReplaceLocked() {
+  if (LeavesToSource(store)) return 0;
   // The scan: every element spelling the find value is assigned the
   // replacement — EVERY occurrence, #802's decision, see the class notes. A
   // bounded loop of bounded compares and assigns into storage the store
@@ -353,7 +354,9 @@ void gArrayReplace::Announce(std::size_t replaced, YSE::THREAD thread) {
   // simply holds no such value. An unnamed object still counts (an answer
   // is a value, not an identity) but has no name to pass on — the rewrite
   // happened, the reference is simply empty.
-  outputs[1].SendInt(static_cast<int>(replaced), thread);
+  // In a voice the patch has done this (issue #1574), and the count is not
+  // known here.
+  if (!LeavesToSource(store)) outputs[1].SendInt(static_cast<int>(replaced), thread);
   if (reference.empty()) return;
   outputs[0].SendList(reference, thread);
 }

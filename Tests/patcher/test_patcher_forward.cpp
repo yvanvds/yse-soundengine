@@ -52,6 +52,7 @@
 #include "patcher/pRegistry.h"
 #include "patcher/patcher.hpp"
 #include "patcher/patcherImplementation.h"
+#include "rendered_patcher.hpp"
 #include "patcher/sinks.hpp"
 
 using TestHelpers::MultiSink;
@@ -68,7 +69,7 @@ namespace {
   struct Rig {
     MultiSink a;
     MultiSink b;
-    YSE::PATCHER::patcherImplementation p{2, nullptr};
+    TestHelpers::RenderedPatcher p{2};
     gForward fwd;
     YSE::pHandle aHandle{&a};
     YSE::pHandle bHandle{&b};

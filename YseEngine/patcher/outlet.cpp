@@ -33,15 +33,25 @@ namespace {
   constexpr unsigned int kMaxSendDepth = 64;
   thread_local unsigned int tSendDepth = 0;
 
+  // The depth alone does not end a cycle that branches (issue #1573): two
+  // patchers with one name, each with `.r a` into `.s a`, send every value on by
+  // the patcher and by the bus, so 64 levels are 2^64 sends. So the sends of one
+  // outermost send may meet the ceiling this often, and are all dropped after
+  // that. Only a cycle meets it at all, and this is far more than one that does
+  // not branch does.
+  constexpr unsigned int kMaxCeilingHits = 1024;
+  thread_local unsigned int tCeilingHits = 0;
+
   // RAII depth tracker. ``allowed`` is false when constructing this frame would
   // exceed the ceiling, in which case the caller must not fan out.
   struct SendDepthGuard {
     bool allowed;
-    SendDepthGuard() : allowed(tSendDepth < kMaxSendDepth) {
+    SendDepthGuard() : allowed(tSendDepth < kMaxSendDepth && tCeilingHits < kMaxCeilingHits) {
+      if (tSendDepth >= kMaxSendDepth) ++tCeilingHits;
       ++tSendDepth;
     }
     ~SendDepthGuard() {
-      --tSendDepth;
+      if (--tSendDepth == 0) tCeilingHits = 0;
     }
   };
 } // namespace

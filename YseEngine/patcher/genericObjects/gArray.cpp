@@ -362,6 +362,7 @@ LIST_IN(ListIn) {
 }
 
 void gArray::HandleSet(const std::string& text, std::size_t argOffset) {
+  if (LeavesToSource(store)) return;
   std::size_t index = 0;
   if (!ReadIndex(text, argOffset, index)) {
     Refuse();
@@ -424,6 +425,7 @@ void gArray::HandleGet(const std::string& text, std::size_t argOffset, YSE::THRE
 }
 
 void gArray::HandleAppend(const std::string& text, std::size_t argOffset) {
+  if (LeavesToSource(store)) return;
   const arrayStoreGuard guard(store);
   if (!guard.Held()) {
     Refuse();
@@ -446,6 +448,7 @@ void gArray::HandleAppend(const std::string& text, std::size_t argOffset) {
 }
 
 void gArray::HandleInsert(const std::string& text, std::size_t argOffset) {
+  if (LeavesToSource(store)) return;
   std::size_t index = 0;
   if (!ReadIndex(text, argOffset, index)) {
     Refuse();
@@ -476,6 +479,7 @@ void gArray::HandleInsert(const std::string& text, std::size_t argOffset) {
 }
 
 void gArray::HandleDelete(const std::string& text, std::size_t argOffset) {
+  if (LeavesToSource(store)) return;
   std::size_t index = 0;
   if (!ReadIndex(text, argOffset, index)) {
     Refuse();
@@ -495,6 +499,7 @@ void gArray::HandleDelete(const std::string& text, std::size_t argOffset) {
 }
 
 void gArray::HandleClear() {
+  if (LeavesToSource(store)) return;
   const arrayStoreGuard guard(store);
   if (!guard.Held()) {
     Refuse();

@@ -221,7 +221,7 @@ void gArrayInsert::Apply(YSE::THREAD thread) {
     }
   }
 
-  {
+  if (!LeavesToSource(store)) {
     const arrayStoreGuard guard(store);
     if (!guard.Held()) {
       Refuse();
@@ -346,6 +346,9 @@ void gArrayRemove::RemoveAtIndex(YSE::THREAD thread) {
 }
 
 void gArrayRemove::Remove(std::size_t position, YSE::THREAD thread) {
+  // In a voice, the patch has taken the element out and sent it (issue #1574).
+  // Which one it was cannot be seen here, so nothing is sent.
+  if (LeavesToSource(store)) return;
   bool miss = false;
   {
     const arrayStoreGuard guard(store);

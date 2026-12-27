@@ -257,7 +257,7 @@ void gArrayExprMutateBase::RefreshReference() {
 }
 
 void gArrayExprMutateBase::Trigger(YSE::THREAD thread) {
-  {
+  if (!LeavesToSource(store)) {
     const arrayStoreGuard guard(store);
     if (!guard.Held()) {
       Refuse();

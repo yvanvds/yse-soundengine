@@ -250,6 +250,16 @@ namespace YSE {
       Store* get() const {
         return live_.load(std::memory_order_seq_cst);
       }
+      // Whether the bound store has a name, so that others may use it. Any
+      // thread.
+      bool Shared() const {
+        return shared_.load(std::memory_order_relaxed);
+      }
+      // The store and its name, or null for a private one: whoever holds this
+      // keeps the contents for objects still to come. Control thread.
+      std::shared_ptr<const void> SharedContent() const {
+        return Shared() ? owned_ : nullptr;
+      }
       Store* operator->() const {
         return get();
       }
@@ -288,12 +298,15 @@ namespace YSE {
       // Point at `next` and retire the store bound before. Control thread, as
       // Hold(), which it uses on the old store.
       void Bind(std::shared_ptr<Store> next, pObject* parent) {
+        const bool shared = std::get_deleter<storeLease<Store>>(next) != nullptr;
         if (owned_ != nullptr) {
           Store* const old = Hold();
+          shared_.store(shared, std::memory_order_relaxed);
           live_.store(next.get(), std::memory_order_seq_cst);
           old->busy.store(false, std::memory_order_release);
           RetireStore(parent, StoreMemory(owned_));
         } else {
+          shared_.store(shared, std::memory_order_relaxed);
           live_.store(next.get(), std::memory_order_seq_cst);
         }
         // Drops the lease on the old name.
@@ -308,6 +321,7 @@ namespace YSE {
 
     private:
       std::atomic<Store*> live_{nullptr};
+      std::atomic<bool> shared_{false};
       // Control thread only.
       std::shared_ptr<Store> owned_;
     };

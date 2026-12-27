@@ -2,6 +2,7 @@
 #include "../namedStore.h"
 #include "../pAtomList.h"
 #include "../pObject.h"
+#include "../startWrites.h"
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
@@ -114,6 +115,14 @@ namespace YSE {
       // control thread in gArray::Rebind; an atomic so two control-side callers
       // can never both claim it.
       std::atomic<bool> holderClaimed{false};
+
+      // The last message of the host whose document replaced the contents, for
+      // the synth voices that wait for it (documentWait, issue #1576). Written by
+      // RecordDocument, after the guard.
+      std::atomic<std::uint64_t> document{0};
+
+      // Who made the changes of a `.loadbang` and the like (issue #1577).
+      startWrites starts;
     };
 
     /**
@@ -440,6 +449,9 @@ namespace YSE {
      *         private. */
     bool IsShared() const {
       return !boundAddress.empty();
+    }
+    std::shared_ptr<const void> SharedContent() const override {
+      return store.SharedContent();
     }
 
     /** @brief The message a bang emits out outlet 1 — ``"array <name>"``, or

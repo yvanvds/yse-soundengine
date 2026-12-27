@@ -38,6 +38,7 @@
 #include "patcher/spectral/spectralPass.h"
 #include "support/alloc_probe.hpp"
 #include "support/audio_helpers.hpp"
+#include "rendered_patcher.hpp"
 #include "sinks.hpp"
 
 using TestHelpers::BufferSink;
@@ -795,7 +796,7 @@ TEST_SUITE("patcher") {
       snapID = snap->GetID();
       dump = src.DumpJSON();
     }
-    patcherImplementation dst(1, nullptr);
+    TestHelpers::RenderedPatcher dst(1);
     dst.ParseJSON(dump);
     CHECK(dst.DumpJSON() == dump);
     YSE::pHandle* snap = dst.GetHandleFromID(snapID);

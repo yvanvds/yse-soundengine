@@ -64,6 +64,7 @@
 #include "internal/threadPool.h"
 #include "support/null_device.hpp"
 #include "support/pool_blocker.hpp"
+#include "rendered_patcher.hpp"
 #include "support/timer_pacing.hpp"
 
 using YSE::PATCHER::patcherImplementation;
@@ -302,7 +303,7 @@ TEST_SUITE("patcher") {
   TEST_CASE("concurrency: live-edit a rendering patcher under sanitizers") {
     LogSilencer silence;
 
-    patcherImplementation p(1, nullptr);
+    TestHelpers::RenderedPatcher p(1);
 
     // Seed a baseline so the very first rendered block has a graph to walk.
     YSE::pHandle* noise = p.CreateObject(YSE::OBJ::D_NOISE, "");
@@ -982,7 +983,7 @@ TEST_SUITE("patcher") {
   TEST_CASE("concurrency: a rename races no message using a shared store (#1427)") {
     LogSilencer silence;
 
-    patcherImplementation p(1, nullptr);
+    TestHelpers::RenderedPatcher p(1);
     p.SetName("race1427a");
 
     struct Reader {
@@ -1112,7 +1113,7 @@ TEST_SUITE("patcher") {
     // One name in the string's own buffer once prefixed, one that needs the heap.
     const std::string shortName = "r1435";
     const std::string longName = "r1435" + std::string(50, 'x');
-    patcherImplementation p(1, nullptr);
+    TestHelpers::RenderedPatcher p(1);
     p.SetName(shortName);
 
     YSE::pHandle* go = p.CreateObject(YSE::OBJ::G_RECEIVE, "go");
@@ -1232,7 +1233,7 @@ TEST_SUITE("patcher") {
     REQUIRE(TestHelpers::engineInit());
     LogSilencer silence;
 
-    patcherImplementation p(1, nullptr);
+    TestHelpers::RenderedPatcher p(1);
     p.SetName("t1441");
     YSE::pHandle* command = p.CreateObject(YSE::OBJ::G_RECEIVE, "command");
     YSE::pHandle* table = p.CreateObject(YSE::OBJ::G_TABLE, "8");
@@ -1533,7 +1534,7 @@ TEST_SUITE("patcher") {
     };
 
     const std::size_t timers = YSE::PATCHER::TimerThread().size();
-    patcherImplementation p(1, nullptr);
+    TestHelpers::RenderedPatcher p(1);
     p.SetHandler(&holder);
     YSE::pHandle* go = p.CreateObject(YSE::OBJ::G_RECEIVE, "go");
     YSE::pHandle* metro = p.CreateObject(YSE::OBJ::G_METRO, "1");
@@ -1575,7 +1576,7 @@ TEST_SUITE("patcher") {
     PoolProbe probe;
     TickHolder holder;
     const std::size_t timers = YSE::PATCHER::TimerThread().size();
-    patcherImplementation p(1, nullptr);
+    TestHelpers::RenderedPatcher p(1);
     p.SetHandler(&holder);
     YSE::pHandle* go = p.CreateObject(YSE::OBJ::G_RECEIVE, "go");
     YSE::pHandle* metro = p.CreateObject(YSE::OBJ::G_METRO, "1");
@@ -1650,7 +1651,7 @@ TEST_SUITE("patcher") {
       liveDuring = patcherImplementation::LiveCount();
     };
 
-    auto* graph = new patcherImplementation(1, nullptr);
+    auto* graph = new TestHelpers::RenderedPatcher(1);
     graph->SetHandler(&holder);
     YSE::pHandle* send = graph->CreateObject(YSE::OBJ::G_SEND, "out");
     REQUIRE(send != nullptr);
@@ -1678,7 +1679,6 @@ TEST_SUITE("patcher") {
     }
     REQUIRE(holder.WaitInside());
 
-    REQUIRE(graph->Mount());
     REQUIRE_FALSE(graph->ReleaseFromHost());
     job.graph = graph;
     YSE::INTERNAL::Global().addSlowJob(&job);

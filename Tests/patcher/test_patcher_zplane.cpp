@@ -24,6 +24,7 @@
 #include "headers/constants.hpp"
 #include "support/alloc_probe.hpp"
 #include "support/audio_helpers.hpp"
+#include "rendered_patcher.hpp"
 #include "sinks.hpp"
 
 using YSE::DSP::biquadCascade;
@@ -31,7 +32,6 @@ using YSE::DSP::buffer;
 using YSE::DSP::phasor;
 using YSE::DSP::zPlane;
 using YSE::PATCHER::dZplane;
-using YSE::PATCHER::patcherImplementation;
 
 namespace {
   constexpr unsigned int N = YSE::STANDARD_BUFFERSIZE;
@@ -323,7 +323,7 @@ TEST_SUITE("patcher") {
     std::string dump;
     std::string gui;
     {
-      patcherImplementation src(1, nullptr);
+      TestHelpers::RenderedPatcher src(1);
       YSE::pHandle* ramp = src.CreateObject(YSE::OBJ::D_PHASOR, "375");
       YSE::pHandle* cmd = src.CreateObject(YSE::OBJ::G_RECEIVE, "plane1103");
       YSE::pHandle* plane = src.CreateObject(YSE::OBJ::D_ZPLANE, "order 4");
@@ -350,7 +350,7 @@ TEST_SUITE("patcher") {
       dump = src.DumpJSON();
     }
 
-    patcherImplementation dst(1, nullptr);
+    TestHelpers::RenderedPatcher dst(1);
     dst.ParseJSON(dump);
     YSE::pHandle* plane = nullptr;
     for (unsigned int i = 0; i < 5; ++i) {

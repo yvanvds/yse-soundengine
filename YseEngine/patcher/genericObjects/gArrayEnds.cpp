@@ -200,7 +200,7 @@ void gArrayEndsWriter::Apply(YSE::THREAD thread) {
     }
   }
 
-  {
+  if (!LeavesToSource(store)) {
     const arrayStoreGuard guard(store);
     if (!guard.Held()) {
       Refuse();
@@ -286,6 +286,9 @@ LIST_IN(ListIn) {
 }
 
 void gArrayEndsRemover::Remove(YSE::THREAD thread) {
+  // In a voice, the patch has taken the element out and sent it (issue #1574).
+  // Which one it was cannot be seen here, so nothing is sent.
+  if (LeavesToSource(store)) return;
   bool empty = false;
   {
     const arrayStoreGuard guard(store);

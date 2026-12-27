@@ -268,6 +268,7 @@ FILE_REQUEST fileScheduler::Arm(pObject* target, int tag, FILE_OP op, const char
     // Type() answers a literal and GetID() reads a field: nothing allocates.
     e.objectType = target->Type();
     e.objectId = target->GetID();
+    e.cause = voiceSource::Cause();
     e.resolved = false;
     // The host's policy for this request (issue #1371): a resolver installed
     // at request time is the one it must ask. Chosen now, unless the request
@@ -758,6 +759,7 @@ void fileScheduler::DeliverComplete(const GraphState* graph, YSE::THREAD thread)
         // causes shares one fresh logical-event id (#471), exactly as if the
         // file had been the stimulus.
         messageEventScope frame;
+        const voiceSource::causing cause(e.cause);
         obj->DeliverFileResult(result, thread);
         break;
       }

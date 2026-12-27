@@ -57,6 +57,7 @@
 #include "patcher/sinks.hpp"
 #include "support/alloc_probe.hpp"
 #include "support/timer_pacing.hpp"
+#include "rendered_patcher.hpp"
 #include "utils/json.hpp"
 
 using TestHelpers::OrderSink;
@@ -960,7 +961,7 @@ TEST_SUITE("patcher") {
     // The other audio-callback route the issue names: PassData enqueues on the
     // #225 value queue, which drains at the top of Calculate, so the `.r` fans
     // its value into the preset on the callback.
-    patcherImplementation p(1, nullptr);
+    TestHelpers::RenderedPatcher p(1);
     YSE::pHandle* preset = p.CreateObject(YSE::OBJ::G_PRESET, "8");
     YSE::pHandle* receive = p.CreateObject(YSE::OBJ::G_RECEIVE, "presets");
     YSE::pHandle* pad = p.CreateObject(YSE::OBJ::G_XYSLIDER, "0 127 0 127");
@@ -992,7 +993,7 @@ TEST_SUITE("patcher") {
     // runs, so it recalls the slot the store just made active rather than
     // whatever was active when the block started. Driven through `.r` so both
     // messages physically arrive on the callback in one drain.
-    patcherImplementation p(1, nullptr);
+    TestHelpers::RenderedPatcher p(1);
     YSE::pHandle* preset = p.CreateObject(YSE::OBJ::G_PRESET, "8");
     YSE::pHandle* receive = p.CreateObject(YSE::OBJ::G_RECEIVE, "presets");
     YSE::pHandle* pad = p.CreateObject(YSE::OBJ::G_XYSLIDER, "0 127 0 127");
@@ -1026,7 +1027,7 @@ TEST_SUITE("patcher") {
     // operation is discarded, not run into a patch being taken apart. The
     // observable here is that nothing detonates (the sanitizer build is the
     // real judge) and the patch is still usable afterwards.
-    patcherImplementation p(1, nullptr);
+    TestHelpers::RenderedPatcher p(1);
     YSE::pHandle* preset = p.CreateObject(YSE::OBJ::G_PRESET, "8");
     YSE::pHandle* receive = p.CreateObject(YSE::OBJ::G_RECEIVE, "presets");
     YSE::pHandle* pad = p.CreateObject(YSE::OBJ::G_XYSLIDER, "0 127 0 127");

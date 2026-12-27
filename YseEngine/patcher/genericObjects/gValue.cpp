@@ -259,13 +259,16 @@ BANG_IN(Emit) {
 }
 
 INT_IN(StoreIntValue) {
+  if (LeavesToSource(slot)) return;
   StoreScalar(valueKind::Int, value, 0.0f);
 }
 
 FLOAT_IN(StoreFloatValue) {
+  if (LeavesToSource(slot)) return;
   StoreScalar(valueKind::Float, 0, value);
 }
 
 LIST_IN(StoreListValue) {
+  if (LeavesToSource(slot)) return;
   StoreText(value.c_str(), value.size());
 }

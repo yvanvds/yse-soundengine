@@ -7,6 +7,7 @@
 #include "../headers/enums.hpp"
 #include "alsaConnections.h"
 #include "jackConnections.h"
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <map>
@@ -94,6 +95,10 @@ namespace YSE {
      *  between simply takes the still-open port back, and the stale close
      *  request is recognised by its generation and ignored.
      *
+     *  At exit every port still open is closed, held or not, after the sender has
+     *  sent what is queued (``shutdown``, issue #1580). The manager itself is never
+     *  destroyed, so a holder in a static that goes later can still release.
+     *
      *  Before this every port stayed open until process exit, which kept an
      *  exclusive Windows driver from every other application and left an ALSA
      *  client in every other process's device list.
@@ -118,6 +123,18 @@ namespace YSE {
       deviceManager& operator=(const deviceManager&) = delete;
       deviceManager(deviceManager&&) = delete;
       deviceManager& operator=(deviceManager&&) = delete;
+
+      /** Close every port and list, for good: from here on no port is listed or
+          opened, and releasing one that was held does nothing. The exit of the
+          process does this for the one ``DeviceManager()`` returns. Never the
+          audio thread. */
+      void shutdown();
+
+      /** Whether ``shutdown`` ran, so that every port this manager gave out is
+          gone. Any thread. */
+      bool isShutDown() const {
+        return down.load(std::memory_order_acquire);
+      }
 
       unsigned int getNumMidiInDevices();
       unsigned int getNumMidiOutDevices();
@@ -200,6 +217,7 @@ namespace YSE {
       std::unique_ptr<RtMidiIn> midiIn;
       std::unique_ptr<RtMidiOut> midiOut;
       bool initialized = false;
+      std::atomic<bool> down{false};
 
       struct outPort {
         std::unique_ptr<RtMidiOut> port;

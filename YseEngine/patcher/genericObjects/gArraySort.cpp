@@ -216,6 +216,12 @@ void gArraySort::SortOrder(std::size_t count, bool descending) {
 }
 
 void gArraySort::Sort(int by, YSE::THREAD thread) {
+  // In a voice the patch has done this (issue #1574). The order it applied
+  // cannot be seen here, so only the reference is sent.
+  if (LeavesToSource(store)) {
+    Announce(thread);
+    return;
+  }
   {
     const arrayStoreGuard guard(store);
     if (!guard.Held()) {

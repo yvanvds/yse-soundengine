@@ -2,6 +2,7 @@
 #include "../io/fileScheduler.h"
 #include "../namedStore.h"
 #include "../pObject.h"
+#include "../startWrites.h"
 #include <atomic>
 #include <cstddef>
 #include <memory>
@@ -100,6 +101,9 @@ namespace YSE {
       // resized; only the first `count` entries are live.
       std::vector<collEntry> entries;
       std::size_t count = 0;
+
+      // Who made the changes of a `.loadbang` and the like (issue #1577).
+      startWrites starts;
     };
 
     /**
@@ -652,6 +656,9 @@ namespace YSE {
      *         private. */
     bool IsShared() const {
       return !boundAddress.empty();
+    }
+    std::shared_ptr<const void> SharedContent() const override {
+      return store.SharedContent();
     }
 
     /** @brief The name the last ``read`` was given, which ``readagain`` and a
