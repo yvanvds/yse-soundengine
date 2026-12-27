@@ -177,6 +177,47 @@ TEST_SUITE("sound") {
     }
   }
 
+  TEST_CASE("soundFile: an empty DSP::buffer source is rejected as INVALID (#1556)") {
+    if (!TestHelpers::engineInit()) return;
+
+    YSE::DSP::buffer src(0);
+    YSE::INTERNAL::soundFile sf(&src);
+    REQUIRE(sf.create(false)); // still true, as above
+    CHECK(sf.getState() == YSE::INTERNAL::FILESTATE::INVALID);
+
+    // The sound manager keeps the file by buffer pointer and calls create() on
+    // it for each new sound, so a buffer that was filled since is accepted.
+    src.resize(64);
+    REQUIRE(sf.create(false));
+    CHECK(sf.getState() == YSE::INTERNAL::FILESTATE::READY);
+    CHECK(sf.length() == 64);
+  }
+
+  // Before the fix, rendering this never returned. The REQUIRE keeps a
+  // regression from hanging the suite: it fails before anything renders.
+  TEST_CASE("sound: a looping sound from an empty DSP::buffer is dropped (#1556)") {
+    if (!TestHelpers::engineInit()) return;
+
+    YSE::DSP::buffer empty(0);
+    {
+      YSE::INTERNAL::soundFile sf(&empty);
+      sf.create(false);
+      REQUIRE(sf.getState() == YSE::INTERNAL::FILESTATE::INVALID);
+    }
+
+    YSE::sound s;
+    s.create(empty, nullptr, /*loop=*/true);
+    s.play();
+    CHECK(TestHelpers::pacedPump(
+        3000, [&] { return !s.isValid(); },
+        [] {
+          YSE::System().update();
+          YSE::System().renderOffline(2);
+        },
+        1));
+    CHECK_FALSE(s.isReady());
+  }
+
 #endif // LIBSOUNDFILE_BACKEND
 
   // ─── User-visible: the public sound API, rendered offline ────────────────────

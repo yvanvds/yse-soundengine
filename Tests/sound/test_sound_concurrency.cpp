@@ -34,6 +34,7 @@
 #include "yse.hpp"
 #include "sound/soundInterface.hpp"
 #include "sound/soundManager.h"
+#include "dsp/buffer.hpp"
 #include "dsp/dspObject.hpp"
 #include "internal/time.h"
 #include "support/null_device.hpp"
@@ -224,6 +225,57 @@ TEST_SUITE("sound") {
       drain(4); // partial drain — leaves work for the next wave (stress pacing)
     }
     // Final settle: reclamation completing is the signal, not a fixed count (#835).
+    CHECK(drainUntil([before] { return reclaimedTo(before); }));
+  }
+
+  // ─── A source refused while it loads, under the host's calls (issue #1565) ───
+
+  TEST_CASE("sound concurrency: a refused sound is used and destroyed at any moment (#1565)") {
+    if (!TestHelpers::engineInit()) return;
+
+    // The host's thread calls and destroys sounds whose source the background
+    // pool is refusing at that moment, with the updates on a third thread, as
+    // with a device. The pool used to free the implementation and clear the
+    // sound's `pimpl` under those calls, which TSan reports (python yse.py test
+    // --sanitizer tsan). A third of the rounds waits for the verdict, the others
+    // destroy the sound somewhere on the way to it.
+    const std::size_t before = YSE::SOUND::Manager().implementationCount();
+
+    std::atomic<bool> stop{false};
+    std::thread renderer([&] {
+      while (!stop.load(std::memory_order_acquire)) {
+        YSE::System().renderOffline(1);
+        std::this_thread::yield();
+      }
+    });
+
+    YSE::DSP::buffer empty(0);
+    bool allRefused = true;
+    for (int n = 0; n < 90; n++) {
+      YSE::sound s;
+      s.create(empty);
+      const auto use = [&s, n] {
+        YSE::System().update();
+        s.speed(1.f + static_cast<float>(n));
+        s.time(0.f);
+        (void)s.isPlaying();
+        (void)s.length();
+      };
+      if (n % 3 == 0) {
+        allRefused &= TestHelpers::pacedPump(3000, [&s] { return !s.isValid(); }, use, 1);
+      } else {
+        for (int i = 0; i < n % 7; i++) {
+          if (n % 3 == 1)
+            use();
+          else
+            YSE::System().update(); // the destructor is the only call
+          std::this_thread::sleep_for(std::chrono::microseconds(300));
+        }
+      }
+    }
+    stop.store(true, std::memory_order_release);
+    renderer.join();
+    CHECK(allRefused);
     CHECK(drainUntil([before] { return reclaimedTo(before); }));
   }
 

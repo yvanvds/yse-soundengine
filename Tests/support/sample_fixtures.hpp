@@ -6,11 +6,18 @@
 // AiffWithInstrument builds the file byte by byte: FORM / COMM / MARK / INST
 // / SSND, 16-bit, big-endian, with the sustain and release loops pointing at
 // markers, the way a sampler saves one.
+//
+// TruncatedFlac and Mp3WithoutLength make the two kinds of file that end before
+// the length libsndfile gives (issues #1560, #1562): a damaged one, and a
+// healthy one whose length is only estimated.
 #pragma once
 
 #include <cstdint>
+#include <filesystem>
 #include <fstream>
+#include <iterator>
 #include <string>
+#include <system_error>
 #include <vector>
 #include <sndfile.hh>
 
@@ -151,6 +158,76 @@ namespace TestHelpers {
     out.write(reinterpret_cast<const char*>(file.bytes.data()),
               static_cast<std::streamsize>(file.bytes.size()));
     return static_cast<bool>(out);
+  }
+
+  // What a fixture that ends early came to.
+  enum class ShortFile { MADE, UNSUPPORTED, FAILED };
+
+  namespace detail {
+    // Frame n of a noise that does not compress away, within -0.5..0.5.
+    inline float noiseAt(long n) {
+      const std::uint32_t h = static_cast<std::uint32_t>(n) * 2654435761u;
+      return static_cast<float>((h >> 8) & 0xFFFF) / 65536.f - 0.5f;
+    }
+
+    inline ShortFile writeNoise(const std::string& path, int format, int channels, long frames,
+                                int rate) {
+      SndfileHandle file(path, SFM_WRITE, format, channels, rate);
+      if (!file) return ShortFile::UNSUPPORTED;
+      int constantBitrate = 0; // SF_BITRATE_MODE_CONSTANT; only an MP3 takes it
+      file.command(0x1305 /* SFC_SET_BITRATE_MODE */, &constantBitrate, sizeof(constantBitrate));
+      std::vector<float> samples(static_cast<std::size_t>(frames) * channels);
+      for (std::size_t n = 0; n < samples.size(); ++n)
+        samples[n] = noiseAt(static_cast<long>(n));
+      return file.writef(samples.data(), frames) == frames ? ShortFile::MADE : ShortFile::FAILED;
+    }
+
+    // Whether the file opens and reading it ends before the length it gives.
+    inline bool endsEarly(const std::string& path) {
+      SndfileHandle file(path);
+      if (!file || file.frames() <= 0) return false;
+      std::vector<float> samples(static_cast<std::size_t>(file.frames()) * file.channels());
+      const sf_count_t got = file.readf(samples.data(), file.frames());
+      return got > 0 && got < file.frames();
+    }
+  } // namespace detail
+
+  // A 16-bit FLAC of `frames` frames of noise, cut to half its size: it opens
+  // with the full length, and reading it ends early. A WAV cannot stand in:
+  // libsndfile corrects its length to the size of the file.
+  inline ShortFile TruncatedFlac(const std::string& path, int channels, long frames, int rate) {
+    const ShortFile made =
+        detail::writeNoise(path, SF_FORMAT_FLAC | SF_FORMAT_PCM_16, channels, frames, rate);
+    if (made != ShortFile::MADE) return made;
+    std::error_code ec;
+    std::filesystem::resize_file(path, std::filesystem::file_size(path, ec) / 2, ec);
+    return !ec && detail::endsEarly(path) ? ShortFile::MADE : ShortFile::FAILED;
+  }
+
+  // A complete mono MP3 that does not state its length, as many encoders and
+  // stream recorders write: libsndfile estimates the length from the file size,
+  // and the padding at the end makes that too long. libsndfile only writes MP3s that
+  // do state it, in the "Xing" or "Info" field of the first frame, so that field
+  // is blanked. UNSUPPORTED where libsndfile has no MP3 (before 1.1, Android).
+  inline ShortFile Mp3WithoutLength(const std::string& path, long frames) {
+    // SF_FORMAT_MPEG | SF_FORMAT_MPEG_LAYER_III, which libsndfile 1.0 lacks.
+    const ShortFile made = detail::writeNoise(path, 0x230000 | 0x0082, 1, frames, 44100);
+    if (made != ShortFile::MADE) return made;
+    std::string bytes;
+    {
+      std::ifstream in(path, std::ios::binary);
+      bytes.assign(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+    }
+    std::size_t field = bytes.substr(0, 4096).find("Xing");
+    if (field == std::string::npos) field = bytes.substr(0, 4096).find("Info");
+    if (field == std::string::npos) return ShortFile::FAILED;
+    bytes.replace(field, 4, 4, '\0');
+    bytes.append(1000, '\0');
+    {
+      std::ofstream out(path, std::ios::binary | std::ios::trunc);
+      out.write(bytes.data(), static_cast<std::streamsize>(bytes.size()));
+    }
+    return detail::endsEarly(path) ? ShortFile::MADE : ShortFile::FAILED;
   }
 
 } // namespace TestHelpers

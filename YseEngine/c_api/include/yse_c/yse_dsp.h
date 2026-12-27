@@ -122,7 +122,9 @@ YSE_C_API YseStatus yse_dsp_buffer_draw_line(YseDspBuffer* buf, unsigned int sta
 YSE_C_API YseStatus yse_dsp_buffer_draw_flat(YseDspBuffer* buf, unsigned int start,
                                              unsigned int stop, float value);
 
-/** fileBuffer-only. */
+/** fileBuffer-only. YSE_ERR_FILE_NOT_FOUND (yse_last_error() set) when the file
+   cannot be opened, has no such channel or cannot be read to its end; the
+   buffer is then unchanged. */
 YSE_C_API YseStatus yse_dsp_buffer_load_file(YseDspBuffer* buf, const char* filename,
                                              unsigned int channel);
 

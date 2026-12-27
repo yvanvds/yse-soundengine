@@ -21,6 +21,11 @@
 // off the sound (issue #1549).
 //
 // A time() at the end of the source does not read past it (issue #1552).
+//
+// A time() that is not a number is ignored (issue #1555).
+//
+// So is a speed() that is not finite, and a very large one does not keep the
+// render busy or lose the position (issue #1561).
 
 #include <doctest/doctest.h>
 
@@ -28,9 +33,13 @@
 #include <atomic>
 #include <chrono>
 #include <cmath>
+#include <condition_variable>
+#include <cstdio>
+#include <cstdlib>
 #include <filesystem>
 #include <limits>
 #include <memory>
+#include <mutex>
 #include <sndfile.hh>
 #include <string>
 #include <thread>
@@ -208,6 +217,36 @@ namespace {
   };
 
   enum How { STOP, PAUSE_STOP, FADE, FADE_NO_TIME, STOP_IN_FADE };
+
+  // Ends the process when the render does not return: a thread in an endless
+  // loop cannot be stopped, and the suite would wait for its ctest timeout.
+  class HangGuard {
+  public:
+    HangGuard()
+      : thread([this] {
+          std::unique_lock lk(mutex);
+          if (wake.wait_for(lk, std::chrono::seconds(60), [this] { return done; })) return;
+          std::fputs("test_sound_stop_rewind: the render hangs (#1561)\n", stderr);
+          std::fflush(nullptr);
+          std::_Exit(1);
+        }) {}
+    ~HangGuard() {
+      {
+        std::scoped_lock lk(mutex);
+        done = true;
+      }
+      wake.notify_one();
+      thread.join();
+    }
+    HangGuard(const HangGuard&) = delete;
+    HangGuard& operator=(const HangGuard&) = delete;
+
+  private:
+    std::mutex mutex;
+    std::condition_variable wake;
+    bool done = false;
+    std::thread thread; // last: it uses the others
+  };
 
   // One group of subcases for each test case, the rest are loops.
   Kind anyKind() {
@@ -889,6 +928,115 @@ TEST_SUITE("sound") {
       s.playAgain();
       s.playFrom(kFar);
     }
+    CHECK(s.finite);
+  }
+
+  TEST_CASE("sound: a time() that is not a number is ignored (#1555)") {
+    if (!TestHelpers::engineInit()) return;
+    Scene s(anyKind());
+    const Flt nan = std::numeric_limits<Flt>::quiet_NaN();
+
+    // The sound plays on: no jump, and no fade around one.
+    const Flt before = s.sound.time();
+    s.largestStep = 0.f;
+    s.sound.time(nan);
+    s.run(8);
+    CHECK(s.sound.time() == before + 8.f * static_cast<Flt>(YSE::STANDARD_BUFFERSIZE));
+    CHECK(s.at(kFar));
+    CHECK(s.largestStep < 0.001f);
+    CHECK(s.finite);
+
+    // It does not replace a position that waits for the next play.
+    s.sound.pause();
+    REQUIRE(s.pump([&] { return s.sound.isPaused(); }));
+    s.sound.time(kMoved);
+    s.sound.time(nan);
+    s.playAgain();
+    CHECK(s.at(kMoved));
+
+    // A sound that does not loop still ends.
+    s.sound.looping(false);
+    s.playFrom(static_cast<Flt>(kFrames) - 4000.f);
+    s.sound.time(nan);
+    CHECK(s.pump([&] { return s.sound.isStopped(); }));
+  }
+
+  TEST_CASE("sound: a speed() that is not finite is ignored (#1561)") {
+    if (!TestHelpers::engineInit()) return;
+    HangGuard guard; // before the scene, which renders when it ends
+    Scene s(anyKind());
+    const Flt inf = std::numeric_limits<Flt>::infinity();
+    for (bool looping : {true, false}) {
+      CAPTURE(looping);
+      s.sound.looping(looping);
+      for (Flt value : {inf, -inf, std::numeric_limits<Flt>::quiet_NaN()}) {
+        CAPTURE(value);
+        const Flt before = s.sound.time();
+        s.sound.speed(value);
+        CHECK(s.sound.speed() == 1.f);
+        s.run(8);
+        CHECK(s.sound.time() == before + 8.f * static_cast<Flt>(YSE::STANDARD_BUFFERSIZE));
+      }
+    }
+    CHECK(s.sound.isPlaying());
+    CHECK(s.finite);
+  }
+
+  // The position was brought back into the source one length at a time, which
+  // takes long from far away, and forever where a Flt is too coarse for it.
+  TEST_CASE("sound: a very large speed() leaves a sound that plays on (#1561)") {
+    if (!TestHelpers::engineInit()) return;
+    Kind kind = BUFFER;
+    SUBCASE("a buffer") {
+      kind = BUFFER;
+    }
+    SUBCASE("a buffer with two channels") {
+      kind = TWO_CHANNELS;
+    }
+    SUBCASE("a file") {
+      kind = WHOLE_FILE;
+    }
+    SUBCASE("a stream") {
+      kind = STREAM;
+    }
+    CAPTURE(static_cast<int>(kind));
+    HangGuard guard; // before the scene, which renders when it ends
+    Scene s(kind);
+    const Flt largest = std::numeric_limits<Flt>::max();
+    auto playsOn = [&] {
+      return s.pump([&] {
+        const Flt before = s.sound.time();
+        s.block();
+        const Flt moved = s.sound.time() - before;
+        return s.last > 0.f && std::fabs(moved - static_cast<Flt>(YSE::STANDARD_BUFFERSIZE)) < 1.f;
+      });
+    };
+    for (Flt value : {1e6f, 1e12f, largest, -1e6f, -1e12f, -largest}) {
+      CAPTURE(value);
+      s.sound.speed(value);
+      s.run(8);
+      CHECK(s.sound.isPlaying());
+      s.sound.speed(1.f);
+      CHECK(playsOn());
+    }
+
+    // The doppler shift of a sound that comes closer makes it an infinity.
+    s.sound.doppler(true);
+    s.sound.speed(largest);
+    for (int i = 0; i < 20; ++i) {
+      s.sound.pos(YSE::Pos(0.f, 0.f, 203.f - 10.f * static_cast<Flt>(i)));
+      s.block();
+    }
+    CHECK(s.sound.isPlaying());
+    s.sound.doppler(false);
+    s.sound.pos(YSE::Pos(0.f, 0.f, 3.f));
+    s.sound.speed(1.f);
+    CHECK(playsOn());
+
+    // A sound that does not loop ends.
+    s.sound.looping(false);
+    s.sound.speed(largest);
+    CHECK(s.pump([&] { return s.sound.isStopped(); }));
     CHECK(s.finite);
   }
 

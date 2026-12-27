@@ -155,6 +155,8 @@ YSE::SOUND::implementationObject::~implementationObject() {
   // at our own slot. Once ~sound() released the plugin (issue #1340) it already
   // severed the back-reference, and the plugin may be gone: leave it alone.
   if (!sourceReleased()) severPostDspBackReference();
+  // Only at engine teardown, on the host's thread, can the interface still be
+  // attached: the delete job leaves such an impl alone (issue #1565).
   if (sound* h = head.load(
           std::memory_order_acquire)) { // NOSONAR S8417: intentional acquire — snapshot head,
                                         // paired with release stores from removeInterface()
@@ -418,7 +420,9 @@ void YSE::SOUND::implementationObject::setup() {
       _head_length = file->length();
       resize();
     } else if (file->getState() == INTERNAL::FILESTATE::INVALID) {
-      // Same toLoad-lifetime reasoning as the head==null branch above.
+      // Same toLoad-lifetime reasoning as the head==null branch above. The
+      // interface is still attached: the delete job waits until it has let go
+      // (issue #1565).
       objectStatus = OBJECT_DELETE_PENDING;
       return;
     }
@@ -775,13 +779,15 @@ void YSE::SOUND::implementationObject::processUnheard(SOUND_STATUS& intent) {
 
 Bool YSE::SOUND::implementationObject::dspFunc_render() {
   if (objectStatus == OBJECT_DELETE) return false;
-  // A file fades in as it is read, and a DSP source by itself. A synth and a
-  // patcher go on where they were, so the sound fades their first block in (issue
-  // #1553). Not for a synth after a stop: it has no voices left, and the attack of
-  // a new note must stay as it is.
-  const Bool fadesIn = playerType == PT_PATCHER
-                           ? status_dsp == SS_STOPPED || status_dsp == SS_PAUSED
-                           : preSpatialized && status_dsp == SS_PAUSED;
+  // A file fades in as it is read, and a DSP source by itself. What their insert
+  // still has of its tail does not, so with an insert the sound fades their first
+  // block in (issue #1558). A synth and a patcher go on where they were, so theirs
+  // always fades in (issue #1553). Not for a synth after a stop: it has no voices
+  // left, and the attack of a new note must stay as it is, also when the tail of an
+  // insert then starts with a step.
+  const Bool silent = status_dsp == SS_STOPPED || status_dsp == SS_PAUSED;
+  const Bool fadesIn = preSpatialized ? status_dsp == SS_PAUSED
+                                      : silent && (playerType == PT_PATCHER || post_dsp != nullptr);
   ///////////////////////////////////////////
   // handle play status
   ///////////////////////////////////////////
@@ -926,6 +932,9 @@ Bool YSE::SOUND::implementationObject::dspFunc_render() {
   fader.update();
   // In the fader and after any insert, as in dspFunc_fadeOut().
   if (fadesIn) DSP::FastFadeIn(fader(), fader().getLength());
+  // A file and a DSP source fade out before the insert, which can have a tail. When
+  // the source is done, this is also the last block of the insert (issue #1554).
+  if (post_dsp != nullptr && (status_dsp == SS_STOPPED || status_dsp == SS_PAUSED)) fadesOut = true;
   if (endsThisBlock) {
     dspFunc_end();
   } else if (fadesOut) {
@@ -1448,6 +1457,7 @@ void YSE::SOUND::implementationObject::removeInterface() {
   // Release the caller-owned source and insert first, so that once ~sound()
   // returns the caller may free them (issues #1337, #1340).
   releaseBorrowedSource();
+  // Last: from here on the delete job may free this impl.
   head.store(nullptr);
 }
 

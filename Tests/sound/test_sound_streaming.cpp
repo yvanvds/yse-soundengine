@@ -40,6 +40,7 @@
 #include "dsp/buffer.hpp"
 #include "support/null_device.hpp"
 #include "support/single_step.hpp"
+#include "support/sample_fixtures.hpp"
 #include "support/temp_root.hpp"
 #include "support/timer_pacing.hpp"
 
@@ -92,6 +93,17 @@ namespace {
     std::vector<char> bytes(static_cast<size_t>(size));
     f.read(bytes.data(), size);
     return bytes;
+  }
+
+  // A file that opens with its full length and ends early (issue #1560). Returns
+  // an empty path when libsndfile was built without FLAC.
+  std::string writeTruncatedFlac() {
+    const std::string path = (TestHelpers::tempRoot() / "yse_truncated.flac").string();
+    const auto made =
+        TestHelpers::TruncatedFlac(path, 1, 100000, static_cast<int>(YSE::SAMPLERATE));
+    if (made == TestHelpers::ShortFile::UNSUPPORTED) return {};
+    REQUIRE(made == TestHelpers::ShortFile::MADE);
+    return path;
   }
 
   // Wait for the slow-pool load to finish (state == READY) or run out of budget.
@@ -1370,6 +1382,99 @@ TEST_SUITE("sound") {
     }
 
     io.SetActive(false);
+  }
+
+  // A file without frames is refused, loaded or streamed, from disk or through
+  // the custom reader. Looping a loaded one hung the thread that renders. The
+  // state is checked and nothing is read, so a regression cannot hang the suite.
+  TEST_CASE("soundFile: a file without frames ends INVALID (issue #1556)") {
+    if (!TestHelpers::engineInit()) return;
+
+    std::vector<float> src;
+    const std::string path = writeWav(0, src);
+    std::vector<char> bytes = readAllBytes(path);
+    REQUIRE_FALSE(bytes.empty());
+    {
+      SndfileHandle h(path);
+      REQUIRE(h.error() == SF_ERR_NO_ERROR); // it opens: empty, not unreadable
+      REQUIRE(h.frames() == 0);
+    }
+
+    for (const bool custom : {false, true}) {
+      YSE::BufferIO io;
+      if (custom) {
+        io.SetActive(true);
+        REQUIRE(io.AddBuffer("empty-vfs", bytes.data(), static_cast<int>(bytes.size())));
+      }
+      for (const bool streaming : {false, true}) {
+        CAPTURE(custom);
+        CAPTURE(streaming);
+        const std::string id = custom ? "empty-vfs" : path;
+        soundFile f(id);
+        f.create(streaming);
+        CHECK(
+            TestHelpers::pacedUntil(3000, [&f] { return f.getState() == YSE::INTERNAL::INVALID; }));
+      }
+      if (custom) {
+        CHECK(io.RemoveBufferByName("empty-vfs"));
+        io.SetActive(false);
+      }
+    }
+  }
+
+  // A file that opens but cannot be read to its end stayed LOADING forever.
+  TEST_CASE("soundFile: a truncated file ends INVALID, not LOADING (issue #1560)") {
+    if (!TestHelpers::engineInit()) return;
+
+    const std::string path = writeTruncatedFlac();
+    if (path.empty()) {
+      MESSAGE("libsndfile has no FLAC support; skipped");
+      return;
+    }
+    std::vector<char> bytes = readAllBytes(path);
+
+    for (const bool custom : {false, true}) {
+      CAPTURE(custom);
+      YSE::BufferIO io;
+      if (custom) {
+        io.SetActive(true);
+        REQUIRE(io.AddBuffer("truncated-vfs", bytes.data(), static_cast<int>(bytes.size())));
+      }
+      {
+        const std::string id = custom ? "truncated-vfs" : path;
+        soundFile f(id);
+        f.create(false);
+        CHECK(
+            TestHelpers::pacedUntil(3000, [&f] { return f.getState() == YSE::INTERNAL::INVALID; }));
+      }
+      if (custom) {
+        CHECK(io.RemoveBufferByName("truncated-vfs"));
+        io.SetActive(false);
+      }
+    }
+  }
+
+  // The same through the public API: the caller sees the sound become invalid.
+  TEST_CASE("sound: a sound from a truncated file is dropped (issue #1560)") {
+    if (!TestHelpers::engineInit()) return;
+
+    const std::string path = writeTruncatedFlac();
+    if (path.empty()) {
+      MESSAGE("libsndfile has no FLAC support; skipped");
+      return;
+    }
+
+    YSE::sound s;
+    s.create(path.c_str());
+    s.play();
+    CHECK(TestHelpers::pacedPump(
+        3000, [&] { return !s.isValid(); },
+        [] {
+          YSE::System().update();
+          YSE::System().renderOffline(2);
+        },
+        1));
+    CHECK_FALSE(s.isReady());
   }
 
   // 14. Issue #841 regression: a refill that has landed must never be

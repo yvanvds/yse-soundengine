@@ -174,9 +174,11 @@ namespace YSE {
      *
      *  Returns ``true`` for the entire lifetime of a successfully ``create``-d
      *  sound, and ``false`` before the first ``create`` or after one that
-     *  failed. Callers don't need to gate other methods on this — they are all
-     *  no-ops while it reports ``false`` — but it is the way to tell a failed
-     *  load from a successful one.
+     *  failed. A file that turns out to be unreadable, or a source without
+     *  audio, is only refused while it loads: this then turns ``false`` some
+     *  time after ``create``. Callers don't need to gate other methods on this
+     *  — they are all no-ops while it reports ``false`` — but it is the way to
+     *  tell a failed load from a successful one.
      */
     bool isValid();
 
@@ -240,6 +242,7 @@ namespace YSE {
      *  Doppler shift from listener/sound velocity is layered on top unless
      *  ``doppler(false)`` is set. Negative values play the sound backwards
      *  (not supported for streaming sounds, since that would thrash the disk).
+     *  An infinity or a NaN is ignored.
      *
      *  @note The internal value never reaches exactly zero — perfectly silent
      *        playback at static DC can damage speakers.
@@ -355,6 +358,7 @@ namespace YSE {
      *  that plays fades out and in again around the jump, in some milliseconds.
      *
      *  @param value New playhead position in samples, in [0, ``length()``].
+     *  A NaN is ignored.
      */
     void time(float value);
 
@@ -444,6 +448,14 @@ namespace YSE {
     void registerOnBus();
     void unregisterFromBus();
 
+    // `pimpl`, or nullptr when there is none. Lets go of an implementation whose
+    // source the engine refused (issue #1565). Every call that needs the
+    // implementation asks for it here.
+    SOUND::implementationObject* live();
+    // Hand the implementation back to the engine, which then deletes it.
+    void letGo();
+
+    // Written on the host's thread only.
     SOUND::implementationObject* pimpl;
 
     // These values keep the last set value and are used by getters

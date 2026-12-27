@@ -1014,6 +1014,45 @@ TEST_SUITE("dsp") {
     }
   }
 
+  // The position ran so far past the buffer that the loop never caught up.
+  TEST_CASE("fileStreamPlayer: a loop plays on after a very large speed, both ways (#1561)") {
+    ScopedSampleRate rate(1000);
+    TempFolder dir("yse_fsp_fast_1561");
+    WriteRamp(dir / "a.wav", 1000);
+    fileStreamPlayer p;
+    REQUIRE(p.open(dir / "a.wav"));
+    p.loop(true);
+    for (const float way : {1.f, -1.f}) {
+      CAPTURE(way);
+      p.speed(way);
+      p.play(1);
+      for (int b = 0; b < 8; ++b) {
+        p();
+        Drain();
+      }
+      p.speed(way * 1e12f);
+      for (int b = 0; b < 8; ++b) {
+        p();
+        Drain();
+      }
+      CHECK(p.playing());
+      p.speed(way);
+      for (int b = 0; b < 8; ++b) {
+        p();
+        Drain();
+      }
+      p();
+      const std::vector<float> o = Block(p);
+      for (UInt k = 0; k < N; ++k) {
+        CAPTURE(k);
+        const long first = std::lround(o[0]) - 1;
+        const long frame = first + static_cast<long>(way) * static_cast<long>(k);
+        CHECK(o[k] == Ramp((frame + 1000) % 1000));
+      }
+      Drain();
+    }
+  }
+
   TEST_CASE("fileStreamPlayer: a cue that plays turns around where it is when the speed "
             "changes sign, across the stream's refills both ways (#1288)") {
     // Forward past the first stream buffer, back across its boundary,

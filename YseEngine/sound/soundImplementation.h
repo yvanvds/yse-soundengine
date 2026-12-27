@@ -290,8 +290,18 @@ namespace YSE {
       // Detach the user interface. This also releases what the caller owns and
       // the audio thread reads: a buffer or DSP source the sound plays, and a
       // post-DSP insert (releaseBorrowedSource()). By the time this returns the
-      // engine has stopped calling into them. Control thread only.
+      // engine has stopped calling into them. Control thread only. The engine may
+      // delete this impl as soon as the last step has run, so neither this nor its
+      // caller may touch the impl after that.
       void removeInterface();
+
+      // Whether setup() refused the source of a sound that still has its
+      // interface: nothing else puts one of those in these states. Only the
+      // interface asks (issue #1565).
+      bool isRefused() const {
+        const OBJECT_IMPLEMENTATION_STATE s = objectStatus.load();
+        return s == OBJECT_DELETE_PENDING || s == OBJECT_DELETE;
+      }
 
       // Whether removeInterface() has released the caller-owned source and
       // insert. Once true, no engine thread may dereference them again.
@@ -306,10 +316,12 @@ namespace YSE {
       void setStatus(OBJECT_IMPLEMENTATION_STATE value);
 
       /**
-      This function is used by the forward_list remove_if function
+      This function is used by the forward_list remove_if function of the delete
+      job. An impl whose interface is still attached stays: the host may be
+      inside a call that uses it, and sound::live() lets go of it (issue #1565).
       */
       static bool canBeDeleted(const implementationObject& impl) {
-        return impl.objectStatus == OBJECT_DELETE;
+        return impl.objectStatus == OBJECT_DELETE && impl.head == nullptr;
       }
 
       /**

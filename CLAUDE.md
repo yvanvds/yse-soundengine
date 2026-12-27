@@ -125,13 +125,33 @@ preferences and project facts that survive between sessions.
 Read by the global `/work-issues` skill and its per-issue workers.
 
 - Integration branch: `dev` (`master` is release-only).
-- Gates: the clang-format check exactly as `format.yml` runs it (clang-format
-  22.1.4):
-  `find YseEngine Tests \( -name '*.cpp' -o -name '*.hpp' -o -name '*.h' \) -print0 | xargs -0 clang-format --style=file --dry-run --Werror`;
+- Gates per issue, before its commit. These replace the full suite that
+  `/work-issue` asks for by default:
+  - the clang-format check exactly as `format.yml` runs it (clang-format
+    22.1.4):
+    `find YseEngine Tests \( -name '*.cpp' -o -name '*.hpp' -o -name '*.h' \) -print0 | xargs -0 clang-format --style=file --dry-run --Werror`;
+  - `python yse.py analyze` on the changed files;
+  - the new tests, and every suite the change can affect:
+    `cmake --build build-tests`, then
+    `ctest --test-dir build-tests -R '^yse_tests_(sound|dsp)$' --output-on-failure`
+    (one ctest entry per suite; `ctest --test-dir build-tests -N` lists them).
+    Go by who uses the changed code, not by its folder. Run all of
+    `python yse.py test` when that is unclear, or when the change is in shared
+    code (`YseEngine/internal/`, a DSP base class, the managers, the build or
+    the test harness);
+  - `python yse.py docs` when the diff reaches `documentation/`, a patcher
+    object's metadata or its notes;
+  - the Windows gate below, only when the change is platform-sensitive:
+    threading or timing, file access, audio or MIDI devices, compiler or
+    platform `#if`s, `cmake/`, `CMakePresets.json`, or a `CMakeLists.txt`
+    (not for just a source file added to a list).
+- Gates per PR, once on its last commit before pushing, for a serial chunk too:
   `python yse.py test`; `python yse.py mingw-check` when the diff reaches
-  `YseEngine/`, `Tests/`, `cmake/` or a `CMakeLists.txt`; and
-  `python yse.py docs` when the diff reaches `documentation/`, a patcher
-  object's metadata or its notes.
+  `YseEngine/`, `Tests/`, `cmake/` or a `CMakeLists.txt`; and the Windows gate
+  when the diff reaches code Windows compiles. A gate that already ran on that
+  same commit counts. A fix after a red gate or red CI runs the failed gate
+  again. When one is red, find the commit by running the failing test per
+  commit.
 - The mingw gate is PR CI's `windows-headers.yml` check, run in the
   `tools/ci-linux/Dockerfile.mingw` image with podman or docker (the first run
   builds the image). It compiles every engine and test TU as Windows code, so
@@ -141,12 +161,12 @@ Read by the global `/work-issues` skill and its per-issue workers.
   its `--jobs`. Exit 1 is a failing TU; 2 is a setup problem (no podman or
   docker, the image build, the toolchain probe, the CMake configure, a missing
   host header or `compile_commands.json`), not a code result.
-- Windows gate, only where the local `win11-test` VM exists (see
+- The Windows gate, only where the local `win11-test` VM exists (see
   `~/claude-config/scripts/win11-vm/README.md`; elsewhere `windows.yml` on
   `dev` stays the backstop): `~/claude-config/scripts/win11-vm/msys2-run.sh
-  python yse.py test` when the diff reaches code Windows compiles
-  (`YseEngine/`, `Tests/`, `Bench/`, `cmake/`, `CMakeLists.txt`,
-  `CMakePresets.json`). Docs-, Python- or Android-only diffs skip it. It builds
+  python yse.py test`. Code Windows compiles is `YseEngine/`, `Tests/`,
+  `Bench/`, `cmake/`, `CMakeLists.txt` and `CMakePresets.json`; docs-, Python-
+  or Android-only diffs skip the gate. It builds
   and runs ctest in MSYS2 CLANG64 in a VM reset to a snapshot, so it takes
   about 12 minutes (a full build every run). Expect 47 tests. Exit 124 is a
   timeout and 125 a VM or setup failure, not a test result. PR CI only
@@ -174,5 +194,8 @@ Read by the global `/work-issues` skill and its per-issue workers.
   alone before blame-hunting. Run the sanitizer presets in a lane only when
   the issue needs them.
 - The Windows gate's VM is one machine shared by every lane and session: runs
-  queue on `~/.cache/win11-test.lock`. Run it once per commit, after the Linux
-  gates pass, not while iterating.
+  queue on `~/.cache/win11-test.lock`. Run it once per PR (and for a
+  platform-sensitive issue once on its commit), after the Linux gates pass, not
+  while iterating.
+- No CPU-load stress runs (busy loops beside the tests) unless a timing bug
+  can't be verified without one. Keep those to a few minutes and report them.

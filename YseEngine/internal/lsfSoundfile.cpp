@@ -40,6 +40,13 @@ YSE::INTERNAL::soundFile::~soundFile() {
   if (_ioHandle != nullptr) INTERNAL::customFileReader::Close(_ioHandle);
 }
 
+Bool YSE::INTERNAL::soundFile::refuseEmpty() {
+  if (_length > 0) return false;
+  LogImpl().emit(E_FILEREADER, "No audio to play in " + fileName);
+  state = INVALID;
+  return true;
+}
+
 void YSE::INTERNAL::soundFile::loadStreaming() {
   assert(handle == nullptr);
   if (IO().getActive()) {
@@ -69,6 +76,7 @@ void YSE::INTERNAL::soundFile::loadStreaming() {
     _sourceRate = handle->samplerate();
     _length = (Int)handle->frames();
     _channels = handle->channels();
+    if (refuseEmpty()) return;
 
     Int size = STREAM_BUFFERSIZE * _channels;
     _iBuffer = new Flt[size]; // front buffer (audio thread plays)
@@ -120,6 +128,10 @@ void YSE::INTERNAL::soundFile::loadNonStreaming() {
     _sourceRate = handle->samplerate();
     _length = (Int)handle->frames();
     _channels = handle->channels();
+    if (refuseEmpty()) {
+      if (ptr != nullptr) INTERNAL::customFileReader::Close(ptr);
+      return;
+    }
 
     Int size = _length * _channels;
     _iBuffer = new Flt[size];
@@ -132,7 +144,10 @@ void YSE::INTERNAL::soundFile::loadNonStreaming() {
     YSE::Log().sendMessage(message.str().c_str());
 
     if (read != _length) {
-      LogImpl().emit(E_FILEREADER, handle->strError());
+      // The file opened, but holds less audio than its header says (issue #1560).
+      LogImpl().emit(E_FILEREADER,
+                     "Unable to read " + fileName + " to its end: " + handle->strError());
+      state = INVALID;
     } else {
       // file is read, but must be converted to non interleaved model
       state = READY;

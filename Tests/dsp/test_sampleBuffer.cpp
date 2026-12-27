@@ -260,6 +260,47 @@ TEST_SUITE("dsp") {
     CHECK_FALSE(sampleBuffer::create(1, 0)->write(TempFile("yse_empty_1039.wav").c_str()));
   }
 
+  TEST_CASE("sampleBuffer: a file that cannot be read to its end is refused (#1562)") {
+    const std::string path = TempFile("yse_truncated_1562.flac");
+    const auto made = TestHelpers::TruncatedFlac(path, 2, 100000, 48000);
+    if (made == TestHelpers::ShortFile::UNSUPPORTED) {
+      MESSAGE("libsndfile has no FLAC support; skipped");
+      return;
+    }
+    REQUIRE(made == TestHelpers::ShortFile::MADE);
+
+    auto b = Counting(1, 3);
+    const std::uint64_t before = b->version();
+    CHECK_FALSE(b->read(path.c_str()));
+    CHECK_FALSE(b->replace(path.c_str()));
+    CHECK(b->version() == before);
+    CHECK(Channel(*b, 0) == std::vector<float>{100.f, 101.f, 102.f});
+    CHECK(b->info().filePath.empty());
+
+    // A part of the file that is there can still be read.
+    CHECK(b->read(path.c_str(), 0.f, 100.f));
+    CHECK(b->frames() == 3u);
+    CHECK(b->info().filePath == path);
+    Remove(path);
+  }
+
+  // The length of such a file is an estimate, so ending before it is no fault.
+  TEST_CASE("sampleBuffer: an MP3 that does not state its length is read (#1562)") {
+    const std::string path = TempFile("yse_estimated_1562.mp3");
+    const auto made = TestHelpers::Mp3WithoutLength(path, 50000);
+    if (made == TestHelpers::ShortFile::UNSUPPORTED) {
+      MESSAGE("libsndfile has no MP3 support; skipped");
+      return;
+    }
+    REQUIRE(made == TestHelpers::ShortFile::MADE);
+
+    auto b = Counting(1, 3);
+    REQUIRE(b->replace(path.c_str()));
+    REQUIRE(b->frames() > 50000u);
+    CHECK(Channel(*b, 0).back() == 0.f);
+    Remove(path);
+  }
+
   // ─── info ─────────────────────────────────────────────────────────────────
 
   TEST_CASE("sampleBuffer: info reports the shape, and no file before one is read (#1138)") {

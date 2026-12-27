@@ -50,6 +50,7 @@
 #include "internal/time.h"
 #include "internal/underWaterEffect.h"
 #include "dsp/ADSRenvelope.hpp"
+#include "dsp/buffer.hpp"
 #include "dsp/dspObject.hpp"
 #include "headers/constants.hpp"
 #include "yse_c/yse_channel.h"
@@ -266,6 +267,39 @@ TEST_SUITE("lifecycle") {
     }
 
     CHECK(true); // reaching here clean is the observable win
+  }
+
+  // A sound whose source was refused while it loaded keeps its implementation
+  // until the host lets go of it (issue #1565). A host that has not called the
+  // sound since still holds it at close(), which frees it and must leave the
+  // sound without one: under ASan, a pointer left behind is a use-after-free in
+  // the calls below or in ~sound().
+  TEST_CASE("lifecycle: close() takes a refused sound's implementation away (issue #1565)") {
+    YSE::System().close(); // normalize to a closed engine
+    if (!YSE::System().initOffline()) return; // no offline device on this host
+
+    YSE::DSP::buffer empty(0);
+    YSE::sound held;
+    held.create(empty);
+    const auto tick = [] {
+      YSE::System().update();
+      YSE::System().renderOffline(1);
+    };
+    tick();
+    CHECK(TestHelpers::pacedPump(3000, [] { return YSE::SOUND::Manager().empty(); }, tick, 1));
+    CHECK(YSE::SOUND::Manager().implementationCount() == 1);
+
+    YSE::System().close();
+    CHECK(YSE::SOUND::Manager().implementationCount() == 0);
+    CHECK_FALSE(held.isValid());
+    held.play();
+
+    // The sound can be created again in the next session.
+    REQUIRE(YSE::System().initOffline());
+    YSE::DSP::buffer audio(512);
+    held.create(audio);
+    CHECK(TestHelpers::pacedPump(3000, [&held] { return held.isReady(); }, tick, 1));
+    YSE::System().close();
   }
 
   // Requested-rate lifecycle (issue #646), doubling as the #637 session-

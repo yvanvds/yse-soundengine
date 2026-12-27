@@ -228,7 +228,8 @@ YSE_C_API size_t yse_dsp_sample_buffer_get_file_name(YseDspSampleBuffer* buffer,
    fit, 0 or more keeps its length (cleared, then filled from the start). A
    negative `channels` keeps the buffer's count, 0 takes the file's. The
    buffer takes the file's rate. YSE_ERR_FILE_NOT_FOUND (yse_last_error()
-   set) when the file cannot be read; the buffer is then unchanged. */
+   set) when the file cannot be read, or not to the end of the part asked for;
+   the buffer is then unchanged. */
 YSE_C_API YseStatus yse_dsp_sample_buffer_read(YseDspSampleBuffer* buffer, const char* path,
                                                float start_ms, float duration_ms, int channels);
 /** Read a whole file and take its length and channels (Max's replace). */
