@@ -17,14 +17,7 @@ namespace YSE {
   /// @cond INTERNAL
   namespace SCALE {
     class implementationObject;
-    class messageObject;
     class managerObject;
-
-    enum MESSAGE {
-      ADD,
-      REMOVE,
-      CLEAR,
-    };
   } // namespace SCALE
   /// @endcond
 

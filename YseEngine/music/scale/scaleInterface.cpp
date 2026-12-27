@@ -17,7 +17,8 @@ YSE::scale::scale() {
 }
 
 YSE::scale::~scale() {
-  pimpl->removeInterface();
+  // Null when the managers went first, at the end of the process.
+  if (pimpl != nullptr) pimpl->removeInterface();
 }
 
 YSE::scale& YSE::scale::add(Flt pitch, Flt step) {
@@ -40,11 +41,7 @@ YSE::scale& YSE::scale::add(Flt pitch, Flt step) {
   std::sort(pitches.begin(), pitches.end());
   pitches.erase(unique(pitches.begin(), pitches.end()), pitches.end());
 
-  SCALE::messageObject m;
-  m.ID = SCALE::ADD;
-  m.floatPair[0] = pitch;
-  m.floatPair[1] = step;
-  pimpl->sendMessage(m);
+  pimpl->publish(pitches);
   return *this;
 }
 
@@ -75,11 +72,7 @@ YSE::scale& YSE::scale::remove(Flt pitch, Flt step) {
     }
   }
 
-  SCALE::messageObject m;
-  m.ID = SCALE::REMOVE;
-  m.floatPair[0] = pitch;
-  m.floatPair[1] = step;
-  pimpl->sendMessage(m);
+  pimpl->publish(pitches);
   return *this;
 }
 
@@ -115,19 +108,14 @@ UInt YSE::scale::size() const {
 
 YSE::scale& YSE::scale::clear() {
   pitches.clear();
-  SCALE::messageObject m;
-  m.ID = SCALE::CLEAR;
-  pimpl->sendMessage(m);
+  pimpl->publish(pitches);
   return *this;
 }
 
 YSE::scale& YSE::scale::operator=(const scale& other) {
-  clear();
-
-  FOREACH(other.pitches) {
-    add(other.pitches[i], 0); // don't add transpositions
-  }
-
+  if (this == &other) return *this;
+  pitches = other.pitches;
+  pimpl->publish(pitches);
   return *this;
 }
 

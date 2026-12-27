@@ -113,6 +113,9 @@ namespace YSE {
 
       void setVoiceFromMotif(voice& v, Flt delta);
 
+      // Switch or fade to `next`, which comes with a reference on it (#1566).
+      void useScale(YSE::SCALE::implementationObject* next, Flt time);
+
       std::vector<MUSIC::note> notes;
       std::vector<voice> voices;
       UInt activeVoices;
@@ -133,6 +136,12 @@ namespace YSE {
       linearInterpolator playMotif;
       linearInterpolator motifToScale;
       objectInterpolator<YSE::SCALE::implementationObject*> scale;
+
+      // The scales `scale` can return. The player holds a reference on both, as it
+      // does on each of `motifs`: the host may destroy them while they are in use
+      // here (#1566). fadeScale is null unless a fade is running.
+      YSE::SCALE::implementationObject* currentScale = nullptr;
+      YSE::SCALE::implementationObject* fadeScale = nullptr;
 
       struct wMotif {
         YSE::MOTIF::implementationObject* motif;

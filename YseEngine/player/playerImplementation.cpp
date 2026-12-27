@@ -9,11 +9,20 @@
 */
 
 #include <cmath>
+#include <utility>
 #include "player.hpp"
 #include "../internalHeaders.h"
 #include "../music/note.hpp"
 #include "../synth/synthImplementation.h" // instrument->sendMessage (#156, #1181)
 #include "../synth/synthManager.h" // SYNTH::Manager().requestDeletePass (#1181)
+
+namespace {
+  // Drop the reference on a scale's or motif's implementation, if there is one.
+  template <class T> void letGo(T*& held) {
+    if (held != nullptr) held->release();
+    held = nullptr;
+  }
+} // namespace
 
 YSE::PLAYER::implementationObject::implementationObject(player* head,
                                                         SYNTH::implementationObject* instrument)
@@ -50,6 +59,8 @@ YSE::PLAYER::implementationObject::implementationObject(player* head,
   if (head != nullptr) head->pimpl = this;
 }
 
+// The references on the scales, the motifs and the synth are dropped in the
+// retirement tick, not here: at the end of the process their managers can be gone.
 YSE::PLAYER::implementationObject::~implementationObject() {
   if (head.load() != nullptr) {
     head.load()->pimpl = nullptr;
@@ -57,7 +68,17 @@ YSE::PLAYER::implementationObject::~implementationObject() {
 }
 
 bool YSE::PLAYER::implementationObject::update(Flt delta) {
-  if (head.load() == nullptr) {
+  // The interface first: once it is gone no message follows, so the loop below
+  // sees every scale and motif the player was given (#1566).
+  const bool orphaned = head.load() == nullptr;
+
+  // parse messages
+  messageObject message;
+  while (messages.try_pop(message)) {
+    parseMessage(message);
+  }
+
+  if (orphaned) {
     // The interface is gone. Release any notes still sounding on the synth so a
     // mid-note teardown does not leave hanging voices, then signal the manager
     // to retire us. This runs on the audio thread (the same thread that
@@ -78,13 +99,12 @@ bool YSE::PLAYER::implementationObject::update(Flt delta) {
       SYNTH::Manager().requestDeletePass();
     }
     notes.clear();
+    letGo(currentScale);
+    letGo(fadeScale);
+    for (auto& m : motifs)
+      letGo(m.motif);
+    motifs.clear();
     return false;
-  }
-
-  // parse messages
-  messageObject message;
-  while (messages.try_pop(message)) {
-    parseMessage(message);
   }
 
   // update notes and delete on note off. Swap-and-pop keeps this allocation-free
@@ -117,6 +137,10 @@ bool YSE::PLAYER::implementationObject::update(Flt delta) {
   playMotif.update(delta);
   motifToScale.update(delta);
   scale.update(delta);
+  if (fadeScale != nullptr && !scale.isFading()) {
+    letGo(currentScale);
+    std::swap(currentScale, fadeScale);
+  }
 
   // don't play new notes if we're stopped
   if (!playing) return true;
@@ -275,6 +299,18 @@ void YSE::PLAYER::implementationObject::setVoiceFromMotif(voice& v, Flt delta) {
   }
 }
 
+void YSE::PLAYER::implementationObject::useScale(SCALE::implementationObject* next, Flt time) {
+  next->sync(); // its pitches, also when no engine update has followed them yet
+  letGo(fadeScale);
+  if (scale.isSet() && time > 0) {
+    fadeScale = next;
+  } else {
+    letGo(currentScale);
+    currentScale = next;
+  }
+  scale.set(next, time);
+}
+
 void YSE::PLAYER::implementationObject::sendNote(bool on, const MUSIC::note& note) {
   // Same message and rounding as SYNTH::interfaceObject::noteOn/noteOff(note),
   // pushed straight onto the impl so the interface is never needed (#1181).
@@ -336,11 +372,12 @@ void YSE::PLAYER::implementationObject::parseMessage(const messageObject& messag
     numVoices.set(message.floatPair[0], message.floatPair[1]);
     break;
   case SCALE:
-    scale.set((SCALE::implementationObject*)message.object.ptr, message.object.time);
+    useScale(static_cast<SCALE::implementationObject*>(message.object.ptr), message.object.time);
     break;
   case ADD_MOTIF:
     wMotif m;
     m.motif = (MOTIF::implementationObject*)message.object.ptr;
+    m.motif->sync(); // its notes, also when no engine update has followed them yet
     m.weight = static_cast<UInt>(message.object.time);
     FOREACH(motifs) {
       // no doubles!
@@ -348,11 +385,15 @@ void YSE::PLAYER::implementationObject::parseMessage(const messageObject& messag
     }
     // Bounded by MAX_MOTIFS so the motif pool never reallocates on the audio
     // thread; extra motifs past the ceiling are ignored (#195).
-    if (motifs.size() < motifs.capacity()) motifs.emplace_back(m);
+    if (motifs.size() < motifs.capacity())
+      motifs.emplace_back(m);
+    else
+      letGo(m.motif);
     break;
   case REM_MOTIF:
     FOREACH(motifs) {
       if (motifs[i].motif == (MOTIF::implementationObject*)message.object.ptr) {
+        letGo(motifs[i].motif);
         motifs.erase(motifs.begin() + i);
         break;
       }

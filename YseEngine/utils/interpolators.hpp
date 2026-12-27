@@ -103,6 +103,11 @@ namespace YSE {
       return _isSet;
     }
 
+    /** @brief Whether a cross-fade is running, so that both objects are in use. */
+    Bool isFading() const {
+      return timeLeft > 0;
+    }
+
   private:
     TYPE current, target;
     Flt totalTime, timeLeft;

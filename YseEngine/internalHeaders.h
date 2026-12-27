@@ -35,7 +35,6 @@
 
 #include "music/scale/scaleImplementation.h"
 #include "music/scale/scaleManager.h"
-#include "music/scale/scaleMessage.h"
 
 #include "music/motif/motifImplementation.h"
 #include "music/motif/motifManager.h"

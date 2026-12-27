@@ -109,6 +109,7 @@ YSE_C_API void yse_motif_clear(YseMotif* m);
 YSE_C_API void yse_motif_set_length(YseMotif* m, float length);
 YSE_C_API void yse_motif_set_length_auto(YseMotif* m);
 YSE_C_API void yse_motif_transpose(YseMotif* m, float pitch);
+/** The motif goes on with `valid_pitches` after yse_scale_destroy. */
 YSE_C_API void yse_motif_set_first_pitch(YseMotif* m, YseScale* valid_pitches);
 YSE_C_API float yse_motif_get_length(YseMotif* m);
 YSE_C_API int yse_motif_empty(YseMotif* m);
@@ -142,7 +143,12 @@ YSE_C_API void yse_player_set_minimum_length(YsePlayer* p, float target, float f
 YSE_C_API void yse_player_set_maximum_length(YsePlayer* p, float target, float fade_time);
 YSE_C_API void yse_player_set_voices(YsePlayer* p, unsigned int target, float fade_time);
 
+/** The player goes on with `scale` after yse_scale_destroy. Until then, changes to
+   the scale reach the player too. */
 YSE_C_API void yse_player_set_scale(YsePlayer* p, YseScale* scale, float fade_time);
+/** The player goes on with `motif` after yse_motif_destroy; call
+   yse_player_remove_motif first if it must not. Until then, changes to the motif
+   reach the player too. */
 YSE_C_API void yse_player_add_motif(YsePlayer* p, YseMotif* motif, unsigned int weight);
 YSE_C_API void yse_player_remove_motif(YsePlayer* p, YseMotif* motif);
 YSE_C_API void yse_player_adjust_motif_weight(YsePlayer* p, YseMotif* motif, unsigned int weight);

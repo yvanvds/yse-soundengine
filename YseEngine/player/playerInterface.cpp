@@ -164,6 +164,7 @@ YSE::player& YSE::player::setVoices(UInt target, Flt time) {
 
 YSE::player& YSE::player::setScale(YSE::scale& scale, Flt time) {
   if (!checkCreated()) return *this;
+  scale.pimpl->retain(); // the player lets go of it (#1566)
   PLAYER::messageObject m;
   m.ID = PLAYER::SCALE;
   m.object.ptr = scale.pimpl;
@@ -174,6 +175,7 @@ YSE::player& YSE::player::setScale(YSE::scale& scale, Flt time) {
 
 YSE::player& YSE::player::addMotif(YSE::motif& motif, UInt weight) {
   if (!checkCreated()) return *this;
+  motif.pimpl->retain(); // the player lets go of it (#1566)
   PLAYER::messageObject m;
   m.ID = PLAYER::ADD_MOTIF;
   m.object.ptr = motif.pimpl;

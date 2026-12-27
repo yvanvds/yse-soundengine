@@ -102,7 +102,6 @@
     <ClInclude Include="$(MSBuildThisFileDirectory)music\scale\scaleImplementation.h" />
     <ClInclude Include="$(MSBuildThisFileDirectory)music\scale\scaleInterface.hpp" />
     <ClInclude Include="$(MSBuildThisFileDirectory)music\scale\scaleManager.h" />
-    <ClInclude Include="$(MSBuildThisFileDirectory)music\scale\scaleMessage.h" />
     <ClInclude Include="$(MSBuildThisFileDirectory)patcher\filters\dVcf.h" />
     <ClInclude Include="$(MSBuildThisFileDirectory)patcher\filters\pBandpass.h" />
     <ClInclude Include="$(MSBuildThisFileDirectory)patcher\filters\pHighpass.h" />
@@ -181,6 +180,7 @@
     <ClInclude Include="$(MSBuildThisFileDirectory)utils\lfQueue.hpp" />
     <ClInclude Include="$(MSBuildThisFileDirectory)utils\mpmcQueue.hpp" />
     <ClInclude Include="$(MSBuildThisFileDirectory)utils\misc.hpp" />
+    <ClInclude Include="$(MSBuildThisFileDirectory)utils\snapshotHandoff.hpp" />
     <ClInclude Include="$(MSBuildThisFileDirectory)utils\vector.hpp" />
     <ClInclude Include="$(MSBuildThisFileDirectory)yse.hpp" />
   </ItemGroup>
