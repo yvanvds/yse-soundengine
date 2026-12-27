@@ -111,7 +111,11 @@ namespace YSE {
         std::vector<MUSIC::pNote> motif;
       };
 
-      void setVoiceFromMotif(voice& v, Flt delta);
+      // A motif with notes, by weight. Null if there is none.
+      YSE::MOTIF::implementationObject* pickMotif();
+
+      // Start `m` on this voice, or go on with the one it plays if `m` is null.
+      void setVoiceFromMotif(voice& v, Flt delta, YSE::MOTIF::implementationObject* m = nullptr);
 
       // Switch or fade to `next`, which comes with a reference on it (#1566).
       void useScale(YSE::SCALE::implementationObject* next, Flt time);

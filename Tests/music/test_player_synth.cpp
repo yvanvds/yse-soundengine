@@ -672,4 +672,121 @@ TEST_SUITE("playersynth") {
     YSE::System().close();
   }
 
+  // Issue #1567. A player given fitMotifsToScale() but no scale went through a
+  // pointer that was never set, and one that picked a motif without notes read the
+  // first note of it. Both crashed on the audio thread.
+  TEST_CASE("playersynth: a player without a scale or with an empty motif plays on (#1567)") {
+    YSE::System().close();
+    if (!YSE::System().initOffline()) return;
+    g_noteLog.clear();
+
+    YSE::SYNTH::sineVoice proto;
+    {
+      YSE::synth syn;
+      syn.create().addVoices(proto, 16);
+      syn.onNoteEvent(logNote);
+      {
+        YSE::sound snd;
+        snd.create(syn);
+        REQUIRE(bringReady(syn, 16));
+        snd.play();
+
+        // Two notes a fifth apart, the first of them always a C.
+        YSE::scale firstPitch;
+        firstPitch.add(60.f, 12.f);
+        YSE::motif filled;
+        filled.add(YSE::MUSIC::pNote(0.00f, 60.f, 0.8f, 0.01f));
+        filled.add(YSE::MUSIC::pNote(0.01f, 67.f, 0.8f, 0.01f));
+        filled.setLength().setFirstPitch(firstPitch);
+        YSE::motif empty;
+
+        YSE::player pl;
+        pl.create(syn);
+        pl.setMinimumGap(0.f).setMaximumGap(0.f);
+        pl.setMinimumLength(0.01f).setMaximumLength(0.01f);
+        pl.playMotifs(1.f); // motifs only
+
+        // The notes logged since the last call, by pitch class.
+        struct counts {
+          int c = 0;
+          int g = 0;
+          int other = 0;
+        };
+        const auto heard = [] {
+          counts n;
+          for (const auto& e : g_noteLog) {
+            if (!e.on) continue;
+            const int pitchClass = e.note % 12;
+            ++(pitchClass == 0 ? n.c : pitchClass == 7 ? n.g : n.other);
+          }
+          g_noteLog.clear();
+          return n;
+        };
+
+        SUBCASE("fitMotifsToScale() without a scale leaves the notes as they are") {
+          pl.addMotif(filled);
+          pl.fitMotifsToScale(1.f).play();
+          run(500);
+          const counts n = heard();
+          CHECK(n.c > 0);
+          CHECK(n.g > 0);
+          CHECK(n.other == 0);
+        }
+        SUBCASE("with only an empty motif it plays random notes") {
+          SUBCASE("whole motifs") {}
+          SUBCASE("partial motifs") {
+            pl.playPartialMotifs(1.f);
+          }
+          pl.addMotif(empty);
+          pl.play();
+          run(500);
+          CHECK(heard().other > 0);
+        }
+        SUBCASE("an empty motif is skipped, whatever its weight") {
+          pl.addMotif(empty, 100);
+          SUBCASE("beside one with a weight") {
+            pl.addMotif(filled, 1);
+          }
+          SUBCASE("beside one with a weight, partial motifs") {
+            pl.playPartialMotifs(1.f);
+            pl.addMotif(filled, 1);
+          }
+          SUBCASE("beside one without a weight") {
+            pl.addMotif(filled, 0);
+          }
+          pl.play();
+          run(500);
+          const counts n = heard();
+          CHECK(n.c > 0);
+          CHECK(n.other == 0);
+        }
+        SUBCASE("a motif cleared and filled again while the player has it") {
+          pl.addMotif(filled);
+          pl.play();
+          run(100);
+          CHECK(heard().other == 0);
+
+          filled.clear();
+          run(20); // what it had started is over
+          heard();
+          run(500);
+          CHECK(heard().other > 0); // random notes
+
+          filled.add(YSE::MUSIC::pNote(0.f, 60.f, 0.8f, 0.01f)).setLength();
+          run(20);
+          heard();
+          run(100);
+          const counts n = heard();
+          CHECK(n.c > 0);
+          CHECK(n.g + n.other == 0);
+        }
+        snd.stop();
+        YSE::System().renderOffline(8);
+      }
+      drain(100);
+    }
+    drain(100);
+    YSE::System().close();
+  }
+
 } // TEST_SUITE("playersynth")

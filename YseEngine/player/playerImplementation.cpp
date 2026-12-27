@@ -170,9 +170,11 @@ bool YSE::PLAYER::implementationObject::update(Flt delta) {
       voices[i].duration -= delta;
       if (voices[i].duration <= 0) {
         // first check if a motif should be played
-        if (motifs.size() && !voices[i].motifPlaying && RandomF() < playMotif()) {
+        MOTIF::implementationObject* next = nullptr;
+        if (!motifs.empty() && RandomF() < playMotif()) next = pickMotif();
+        if (next != nullptr) {
           voices[i].motifPlaying = true;
-          setVoiceFromMotif(voices[i], delta);
+          setVoiceFromMotif(voices[i], delta, next);
         }
         // else insert rest if desired
         else if (voices[i].notePlaying && maxGap() > 0) {
@@ -203,27 +205,31 @@ bool YSE::PLAYER::implementationObject::update(Flt delta) {
   return true;
 }
 
-void YSE::PLAYER::implementationObject::setVoiceFromMotif(voice& v, Flt delta) {
-  // pick a new motif if needed
-  if (v.motif.empty()) {
-    // TODO is this really the best way to select a motif on weight?
-    UInt totalWeight = 0;
-    FOREACH(motifs) {
-      totalWeight += motifs[i].weight;
-    }
+YSE::MOTIF::implementationObject* YSE::PLAYER::implementationObject::pickMotif() {
+  // A motif without notes does not count: the host has not filled it yet, or has
+  // cleared it to fill it again (#1567).
+  // TODO is this really the best way to select a motif on weight?
+  UInt totalWeight = 0;
+  MOTIF::implementationObject* picked = nullptr;
+  for (const auto& m : motifs) {
+    if (m.motif->size() == 0) continue;
+    if (picked == nullptr) picked = m.motif; // when no motif has a weight
+    totalWeight += m.weight;
+  }
 
-    UInt weight = Random(totalWeight);
-    MOTIF::implementationObject* m = motifs[0].motif;
+  const UInt weight = Random(totalWeight);
+  totalWeight = 0;
+  for (const auto& m : motifs) {
+    if (m.motif->size() == 0) continue;
+    totalWeight += m.weight;
+    if (weight < totalWeight) return m.motif;
+  }
+  return picked;
+}
 
-    totalWeight = 0;
-    FOREACH(motifs) {
-      totalWeight += motifs[i].weight;
-      if (weight < totalWeight) {
-        m = motifs[i].motif;
-        break;
-      }
-    }
-
+void YSE::PLAYER::implementationObject::setVoiceFromMotif(voice& v, Flt delta,
+                                                          MOTIF::implementationObject* m) {
+  if (m != nullptr) {
     if (RandomF() < partialMotif()) {
       // copy just a part from the motif
       UInt start = Random(m->size() - 1);
@@ -279,7 +285,7 @@ void YSE::PLAYER::implementationObject::setVoiceFromMotif(voice& v, Flt delta) {
     // TODO implement other channels later
     note.setChannel(1);
     note.setVolume(note.getVolume() * v.motifVolume);
-    if (RandomF() < motifToScale()) {
+    if (scale.isSet() && RandomF() < motifToScale()) {
       note.setPitch(scale()->getNearest(note.getPitch()));
     }
     // Drop rather than grow the pool if the note ceiling is hit (#195).
