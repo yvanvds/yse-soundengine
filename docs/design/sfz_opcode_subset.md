@@ -113,8 +113,8 @@ without a new design pass:
   `<control>` macros beyond `default_path`, `set_ccN` and `label_ccN`.
 - **No SoundFont 2 (`.sf2`) import.** SFZ only.
 - **No disk streaming for the sampler in v1.** Full preload only
-  ([§9](#preload-policy)). The epic reserves the right to flip this
-  default in a later design pass; until then, streaming is out.
+  ([§9](#preload-policy)). The later design pass is
+  [sampler_streaming.md](sampler_streaming.md) (#1476).
 - **No per-region effects, no equaliser, no SFZ v2 envelopes and LFOs**
   (`egN_*`, `lfoN_*`), no effect sends. A filter, the filter and pitch EGs and
   the three LFOs of SFZ v1 are IN since #1473
@@ -885,6 +885,11 @@ and pitch EGs are the same envelope with a depth in cents
 
 ## Preload policy
 
+> **Streaming is designed** in [sampler_streaming.md](sampler_streaming.md)
+> (#1476): an instrument that does not fit a memory budget keeps the start of
+> its samples in RAM and reads the rest from disk. #1570 and #1477 build it.
+> Until then this section describes what the sampler does.
+
 **v1 loads every region's sample fully into RAM at parse/setup time.
 There is no disk streaming for the sampler.** Rationale and consequences:
 
@@ -1220,8 +1225,8 @@ Consolidated for quick reference (each justified in
   (`ampeg_*_onccN`, `fileg_depthccN`, `resonance_onccN`), anything that follows
   the channel pressure (`*_depthchanaft`, `cutoff_chanaft`), and the
   smoothing and curve of a modulation (`*_smoothccN`, `*_curveccN`).
-- Disk streaming for the sampler (full preload only in v1; the honest
-  cost of flipping later is stated in [§9](#preload-policy)).
+- Disk streaming for the sampler (full preload only in v1; see
+  [§9](#preload-policy)).
 - SoundFont 2 (`.sf2`).
 - A windowed-sinc/polyphase resampler (the `interpolate4` quality
   ceiling is stated in [§6](#pitch-and-tuning)).
