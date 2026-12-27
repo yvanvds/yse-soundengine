@@ -1109,7 +1109,12 @@ add_test(
   COMMAND yse_tests --test-suite=samplestream
   WORKING_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
 )
-set_tests_properties(yse_tests_samplestream PROPERTIES LABELS "synth;lifecycle")
+# A voice that renders offline waits for the loader threads for as long as it takes,
+# so a stream that never fills hangs the case. The timeout makes that a failed entry
+# that names the case (issue #1579). The entry took 13 to 33 s in the CI jobs of
+# 2026-12-27, sanitizers and coverage included; the slow runner tier needs up to 3x
+# that (see yse_unit_tests).
+set_tests_properties(yse_tests_samplestream PROPERTIES LABELS "synth;lifecycle" TIMEOUT 300)
 
 # Synth named-bus addressing (issue #388). Publishes synth.<name>.* note /
 # controller events on the global bus and observes delivery through per-note

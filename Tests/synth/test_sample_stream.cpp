@@ -10,6 +10,11 @@
 //
 // The last cases drive System::initOffline()/close(), so the suite has a process
 // of its own (yse_tests_samplestream).
+//
+// CI also runs it at a forced 44.1 kHz. What depends on the rate of the engine is
+// therefore counted in seconds (blocksIn), or played from a file at that rate. And
+// every loop that waits for something has an end, so what never comes is a failed
+// check and not a hang (issue #1579).
 
 #include <doctest/doctest.h>
 
@@ -58,6 +63,16 @@ namespace {
   constexpr UInt BLOCK = YSE::STANDARD_BUFFERSIZE;
   constexpr int WAV16 = SF_FORMAT_WAV | SF_FORMAT_PCM_16;
   constexpr int WAV24 = SF_FORMAT_WAV | SF_FORMAT_PCM_24;
+
+  // The rate that the engine runs at, for a file with one frame per sample.
+  int engineRate() {
+    return static_cast<int>(YSE::SAMPLERATE);
+  }
+
+  // As many blocks as it takes to render this long.
+  int blocksIn(double seconds) {
+    return static_cast<int>(std::ceil(seconds * engineRate() / static_cast<double>(BLOCK)));
+  }
 
   struct Folder {
     std::filesystem::path path = TestHelpers::tempRoot() / "yse_sample_stream_1477";
@@ -156,7 +171,8 @@ namespace {
 
   // Wait for the loader threads, which nothing else tells about.
   bool soon(const std::function<bool()>& done) {
-    for (int i = 0; i < 10000; ++i) {
+    const auto end = std::chrono::steady_clock::now() + std::chrono::seconds(20);
+    while (std::chrono::steady_clock::now() < end) {
       if (done()) return true;
       std::this_thread::sleep_for(std::chrono::milliseconds(1));
     }
@@ -267,12 +283,14 @@ TEST_SUITE("samplestream") {
     Note note(*voice);
     note.on(60.0f);
     int sounding = 0;
-    while (note.intent != YSE::SS_STOPPED && sounding < 1000) {
+    const int release = blocksIn(0.8); // the recording lasts 1.1 s
+    for (int i = 0; i < 2 * release && note.intent != YSE::SS_STOPPED; ++i) {
+      if (i == release) note.off();
       note.render();
       if (voice->samples[0].peakMagnitude() > 0.01f) ++sounding;
-      if (sounding == 400) note.off();
     }
-    CHECK(sounding >= 400);
+    CHECK(sounding >= release);
+    CHECK(note.intent == YSE::SS_STOPPED);
     CHECK(YSE::System().sampleDropouts() == before);
     CHECK(sampleStreamer::get().inUse() == 0);
   }
@@ -559,7 +577,7 @@ TEST_SUITE("samplestream") {
           CAPTURE(take.slur);
           CAPTURE(outputs);
           const std::uint32_t before = sampleStreamer::get().reads();
-          CHECK(compare(folder, kind.name, take) > 30);
+          CHECK(compare(folder, kind.name, take) > blocksIn(0.08));
           if (sampleStreamer::get().reads() != before) ++streams;
         }
       }
@@ -586,8 +604,8 @@ TEST_SUITE("samplestream") {
       b.on(72.0f);
       bool same = true;
       int blocks = 0;
-      for (; blocks < 6000 && a.intent != YSE::SS_STOPPED; ++blocks) {
-        if (blocks == 900) {
+      for (; blocks < blocksIn(20.0) && a.intent != YSE::SS_STOPPED; ++blocks) {
+        if (blocks == blocksIn(2.4)) {
           a.off();
           b.off();
         }
@@ -596,7 +614,7 @@ TEST_SUITE("samplestream") {
         same = same && sameBlock(*loaded, *streamed) && a.intent == b.intent;
       }
       CHECK(same);
-      CHECK(blocks > 2000); // the release samples run to their ends
+      CHECK(blocks > blocksIn(5.3)); // the release samples run to their ends
       CHECK(a.intent == YSE::SS_STOPPED);
     }
     CHECK(allGivenBack());
@@ -732,45 +750,55 @@ TEST_SUITE("samplestream") {
   void settle() {
     std::uint32_t last = sampleStreamer::get().reads();
     int quiet = 0;
-    while (quiet < 20) {
-      std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    REQUIRE(soon([&] {
       const std::uint32_t now = sampleStreamer::get().reads();
       quiet = now == last ? quiet + 1 : 0;
       last = now;
-    }
+      return quiet > 20;
+    }));
   }
 
   TEST_CASE("samplerVoice: late data fades out, keeps its place and fades in (#1477)") {
     const Folder folder;
-    REQUIRE(writeNoise(folder.file("a.wav"), WAV16, 1, 400000, 48000));
-    const std::string looped = "loop_mode=loop_continuous loop_start=30000 loop_end=80000";
+    const int rate = engineRate();
+    REQUIRE(writeNoise(folder.file("a.wav"), WAV16, 1, 400000, rate));
+    const int half = rate / 2; // frames that are in memory
+    const float fade = 0.005f * static_cast<float>(rate); // samples
+    const std::string looped =
+        "loop_mode=loop_continuous loop_start=" + std::to_string(half + 6000) +
+        " loop_end=" + std::to_string(half + 56000);
     for (const std::string& opcodes : {std::string("loop_mode=no_loop"), looped}) {
       CAPTURE(opcodes);
       Pair pair(folder.sfz("late.sfz", "<region> sample=a.wav key=60 bend_up=0 " + opcodes), 60.0f);
       auto hold = std::make_unique<Hold>();
       const unsigned int before = YSE::System().sampleDropouts();
 
-      // The start in memory, 24000 frames, sounds as it should up to the fade.
+      // The start in memory sounds as it should up to the fade.
       int block = 0;
-      for (; YSE::System().sampleDropouts() == before && block < 1000; ++block)
+      for (; YSE::System().sampleDropouts() == before && block < 2 * blocksIn(0.5); ++block)
         pair.render();
-      CHECK(block * static_cast<int>(BLOCK) > 24000 - 3 * 480 - 128);
-      CHECK(block * static_cast<int>(BLOCK) < 24000);
+      CHECK(block * static_cast<int>(BLOCK) > half - 3 * rate / 100 - 128);
+      CHECK(block * static_cast<int>(BLOCK) < half);
 
-      // Down over 5 ms: 240 samples in a straight line, starting in this block.
+      // Down over 5 ms: whole samples, in a straight line, starting in this block.
+      const auto steps = static_cast<std::ptrdiff_t>(fade);
       std::vector<float> levels;
-      for (int i = 0; i < 4; ++i, ++block) {
+      for (int i = 0; i < blocksIn(0.005) + 2; ++i) {
         for (UInt s = 0; s < BLOCK; ++s)
           levels.push_back(pair.level(s));
         pair.render();
       }
-      CHECK(levels[0] == doctest::Approx(1.0f - 1.0f / 240.0f).epsilon(0.001));
-      CHECK(levels[119] == doctest::Approx(0.5f).epsilon(0.001));
-      CHECK(levels[241] == 0.0f);
-      CHECK(std::all_of(levels.begin() + 241, levels.end(), [](float x) { return x == 0.0f; }));
+      bool straight = true;
+      for (std::ptrdiff_t s = 0; s < steps; ++s) {
+        const float line = 1.0f - static_cast<float>(s + 1) / static_cast<float>(steps);
+        straight = straight && std::fabs(levels[static_cast<std::size_t>(s)] - line) < 0.001f;
+      }
+      CHECK(straight);
+      CHECK(
+          std::all_of(levels.begin() + steps + 1, levels.end(), [](float x) { return x == 0.0f; }));
 
       // Silent, for as long as there is nothing: one drop-out.
-      for (int i = 0; i < 300; ++i, ++block) {
+      for (int i = 0; i < 300; ++i) {
         pair.render();
         REQUIRE(pair.streamed->samples[0].peakMagnitude() == 0.0f);
       }
@@ -786,12 +814,13 @@ TEST_SUITE("samplestream") {
         ++waited;
       }
       CHECK(waited < 200); // the loader starts to read a little ahead of the voice
+      REQUIRE(pair.streamed->samples[0].peakMagnitude() > 0.0f);
       UInt first = 0;
-      while (pair.streamed->samples[0].getPtr()[first] == 0.0f)
+      while (first + 1 < BLOCK && pair.streamed->samples[0].getPtr()[first] == 0.0f)
         ++first;
-      CHECK(pair.level(first) == doctest::Approx(static_cast<float>(first + 1) / 240.0f));
-      pair.render();
-      pair.render();
+      CHECK(pair.level(first) == doctest::Approx(static_cast<float>(first + 1) / fade));
+      for (int i = 0; i < blocksIn(0.005); ++i)
+        pair.render();
       bool same = true;
       for (int i = 0; i < 1500; ++i) {
         if (i % 100 == 0) settle();
@@ -830,7 +859,7 @@ TEST_SUITE("samplestream") {
       b.render();
     }
     CHECK(waited < 200);
-    for (int i = 0; i < 3; ++i) {
+    for (int i = 0; i < blocksIn(0.005) + 1; ++i) {
       a.render();
       b.render();
     }
@@ -839,24 +868,32 @@ TEST_SUITE("samplestream") {
 
   TEST_CASE("samplerVoice: without a free stream it is silent after its start (#1477)") {
     const Folder folder;
-    writeConstant(folder.file("a.wav"), 200000, 48000, 0.5f);
+    const int rate = engineRate();
+    const int half = rate / 2; // frames that are in memory
+    const int end = rate + rate / 4;
+    writeConstant(folder.file("a.wav"), 2 * rate, rate, 0.5f);
     const std::string sfz =
         folder.sfz("full.sfz", "<region> sample=a.wav key=60 bend_up=0 amp_veltrack=0 "
-                               "loop_mode=one_shot end=60000");
+                               "loop_mode=one_shot end=" +
+                                   std::to_string(end));
     const auto inst = load(sfz, 0);
     sampleStreamer& loaders = sampleStreamer::get();
     std::vector<YSE::SYNTH::sampleStream*> taken;
-    while (auto* stream = loaders.claim(*inst->samples[0].file, false))
+    REQUIRE(inst->samples[0].file != nullptr);
+    while (taken.size() <= 512) {
+      auto* stream = loaders.claim(*inst->samples[0].file, false);
+      if (stream == nullptr) break;
       taken.push_back(stream);
-    CHECK(taken.size() == 512);
+    }
+    REQUIRE(taken.size() == 512);
 
     const unsigned int before = YSE::System().sampleDropouts();
     const auto voice = voiceOf(inst);
     Note note(*voice);
     note.on(60.0f);
     int blocks = 0, sounding = 0;
-    for (; note.intent != YSE::SS_STOPPED && blocks < 2000; ++blocks) {
-      if (blocks == 300) { // one is free, but the fade has been
+    for (; note.intent != YSE::SS_STOPPED && blocks < blocksIn(5.0); ++blocks) {
+      if (blocks == blocksIn(0.8)) { // one is free, but the fade has been
         taken.back()->giveBack();
         taken.pop_back();
         REQUIRE(soon([&] { return loaders.inUse() == 511; }));
@@ -864,17 +901,16 @@ TEST_SUITE("samplestream") {
       note.render();
       if (voice->samples[0].peakMagnitude() > 0.0f) ++sounding;
     }
-    CHECK(sounding * static_cast<int>(BLOCK) > 24000 - 1000);
-    CHECK(sounding * static_cast<int>(BLOCK) < 24000 + 256);
-    // It ends when it would have: at frame 60000.
-    CHECK(blocks == 60000 / static_cast<int>(BLOCK) + 1);
+    CHECK(sounding * static_cast<int>(BLOCK) > half - rate / 40);
+    CHECK(sounding * static_cast<int>(BLOCK) < half + 256);
+    CHECK(blocks == end / static_cast<int>(BLOCK) + 1); // when it would have ended
     CHECK(YSE::System().sampleDropouts() == before + 1);
 
     // One that comes free during the start is in time.
     taken.push_back(loaders.claim(*inst->samples[0].file, false));
     REQUIRE(taken.back() != nullptr);
     note.on(60.0f);
-    for (int i = 0; i < 100; ++i)
+    for (int i = 0; i < blocksIn(0.25); ++i)
       note.render();
     taken.back()->giveBack();
     taken.pop_back();
@@ -883,7 +919,7 @@ TEST_SUITE("samplestream") {
     CHECK(loaders.inUse() == 512);
     settle();
     bool full = true;
-    for (int i = 0; i < 300; ++i) {
+    for (int i = 0; i < blocksIn(0.8); ++i) { // well past the start
       note.render();
       full = full && voice->samples[0].getPtr()[0] == 0.5f;
     }
@@ -899,14 +935,16 @@ TEST_SUITE("samplestream") {
     const Folder folder;
     const std::string sfz = folder.sfz("gone.sfz", "<region> sample=a.wav key=60 bend_up=0 "
                                                    "loop_mode=one_shot");
+    const int rate = engineRate();
+    const int half = rate / 2; // frames that are in memory
     // Another length, no sound at all, or gone.
     for (int change : {0, 1, 2}) {
       for (bool offline : {false, true}) {
         CAPTURE(change);
         CAPTURE(offline);
-        writeConstant(folder.file("a.wav"), 100000, 48000, 0.5f);
+        writeConstant(folder.file("a.wav"), 2 * rate, rate, 0.5f);
         const auto inst = load(sfz, 0);
-        if (change == 0) writeConstant(folder.file("a.wav"), 90000, 48000, 0.5f);
+        if (change == 0) writeConstant(folder.file("a.wav"), 2 * rate - 9000, rate, 0.5f);
         if (change == 1) std::ofstream(folder.file("a.wav")) << "no sound";
         if (change == 2) std::filesystem::remove(folder.file("a.wav"));
         const LogLines log;
@@ -919,7 +957,7 @@ TEST_SUITE("samplestream") {
         settle();
         int blocks = 1, sounding = 0;
         float step = 0.0f, last = voice->samples[0].getPtr()[BLOCK - 1];
-        for (; note.intent != YSE::SS_STOPPED && blocks < 2000; ++blocks) {
+        for (; note.intent != YSE::SS_STOPPED && blocks < blocksIn(5.0); ++blocks) {
           note.render();
           if (voice->samples[0].peakMagnitude() > 0.0f) ++sounding;
           for (UInt i = 0; i < BLOCK; ++i) {
@@ -927,9 +965,9 @@ TEST_SUITE("samplestream") {
             last = voice->samples[0].getPtr()[i];
           }
         }
-        CHECK(sounding * static_cast<int>(BLOCK) > 24000 - 1200);
-        CHECK(sounding * static_cast<int>(BLOCK) < 24000 + 256);
-        CHECK(blocks == 100000 / static_cast<int>(BLOCK) + 1); // as it would have ended
+        CHECK(sounding * static_cast<int>(BLOCK) > half - rate / 40);
+        CHECK(sounding * static_cast<int>(BLOCK) < half + 256);
+        CHECK(blocks == (2 * rate - 1) / static_cast<int>(BLOCK) + 1); // when it would have ended
         CHECK(step < 0.01f); // it fades
         CHECK(YSE::System().sampleDropouts() == before + 1);
         CHECK(soon([&] { return log.with("cannot be read any more") == 1; }));
@@ -954,7 +992,7 @@ TEST_SUITE("samplestream") {
       const auto voice = voiceOf(inst);
       Note note(*voice);
       note.on(60.0f);
-      for (int i = 0; i < 250; ++i)
+      for (int i = 0; i < blocksIn(0.6); ++i) // past the start in memory
         note.render();
       if (n == 0) CHECK(soon([&] { return log.with("disk is too slow") == 1; }));
       std::this_thread::sleep_for(std::chrono::milliseconds(10));
@@ -1013,8 +1051,9 @@ TEST_SUITE("samplestream") {
     SUBCASE("released") {
       play();
       note.off();
-      while (note.intent != YSE::SS_STOPPED)
+      for (int i = 0; i < blocksIn(1.0) && note.intent != YSE::SS_STOPPED; ++i)
         note.render();
+      CHECK(note.intent == YSE::SS_STOPPED);
     }
     SUBCASE("cut off by the synth") {
       play();
