@@ -2,6 +2,8 @@
 #include "../pObject.h"
 #include "../../internal/namedBus.h"
 
+#include <atomic>
+
 /*
   Named-receive endpoint inside a patcher.
 
@@ -69,11 +71,20 @@ namespace YSE {
       Resubscribe();
     }
 
+    // Whether this object hands what the bus brings to the synth voices made from
+    // its patcher (issue #1480). They take it by name, so one of the .r objects
+    // with that name does. Control thread, under the patcher's mtx.
+    void PassOn(bool on) {
+      passesOn.store(on, std::memory_order_relaxed);
+    }
+
   private:
     void unsubscribeIfNeeded();
     void subscribeFromParent();
+    void SendFromBus(const YSE::INTERNAL::BusValue& v);
 
     YSE::INTERNAL::SubHandle busHandle = 0; // 0 == not subscribed
+    std::atomic<bool> passesOn{false};
     // Has a parent, but no published snapshot holds it yet. Under the
     // patcher's mtx, like busHandle.
     bool joining = false;

@@ -689,6 +689,8 @@ TEST_SUITE("dsp") {
       yse_dsp_sfz_sampler_midi(w, 0x90, 60, 100);
       yse_dsp_sfz_sampler_set_volume(w, -6.f);
       CHECK(yse_dsp_sfz_sampler_get_volume(w) == 0.f);
+      yse_dsp_sfz_sampler_set_offline(w, 1);
+      CHECK(yse_dsp_sfz_sampler_get_offline(w) == 0);
       yse_dsp_sfz_sampler_set_base(w, 415.f);
       CHECK(yse_dsp_sfz_sampler_get_base(w) == 0.f);
       yse_dsp_sfz_sampler_set_reference(w, 57);
@@ -893,6 +895,11 @@ TEST_SUITE("dsp") {
       CHECK(yse_dsp_sfz_sampler_get_pitch_bend(p) == 1.f);
       yse_dsp_sfz_sampler_set_volume(p, -6.f);
       CHECK(yse_dsp_sfz_sampler_get_volume(p) == -6.f);
+      CHECK(yse_dsp_sfz_sampler_get_offline(p) == 0);
+      yse_dsp_sfz_sampler_set_offline(p, 1);
+      CHECK(yse_dsp_sfz_sampler_get_offline(p) == 1);
+      yse_dsp_sfz_sampler_set_offline(p, 0);
+      CHECK(yse_dsp_sfz_sampler_get_offline(p) == 0);
       CHECK(yse_dsp_sfz_sampler_get_base(p) == 440.f);
       yse_dsp_sfz_sampler_set_base(p, 415.f);
       yse_dsp_sfz_sampler_set_base(p, -1.f);

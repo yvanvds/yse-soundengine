@@ -194,6 +194,7 @@ set(YSE_TEST_SOURCES
   # The check_sfz tool (#1475), run on the committed fixtures.
   dsp/test_sfz_check.cpp
   "${CMAKE_SOURCE_DIR}/tools/check_sfz/sfzCheck.cpp"
+  dsp/test_resident_sample.cpp
   dsp/test_sampler_voice.cpp
   dsp/test_ladder_filter.cpp
   dsp/test_va_voice.cpp
@@ -574,6 +575,9 @@ set(YSE_TEST_SOURCES
   synth/test_synth_positioning.cpp
   synth/test_synth_handlers.cpp
   synth/test_synth_bus.cpp
+  synth/test_patcher_voice.cpp
+  synth/test_patcher_voice_synth.cpp
+  synth/test_sample_stream.cpp
   synth/test_c_api_synth.cpp
   synth/test_c_api_instrument.cpp
   dsp/test_panner.cpp
@@ -646,6 +650,10 @@ if(NOT ANDROID)
   # walks through from TestResources/. Its other cases need no files and also
   # run on Android.
   set_source_files_properties(patcher/test_patcher_tutorials.cpp PROPERTIES
+    COMPILE_DEFINITIONS "YSE_REPO_ROOT=\"${CMAKE_SOURCE_DIR}\""
+  )
+  # Tutorial 16's test does the same with its patch (issue #1479).
+  set_source_files_properties(synth/test_patcher_voice_synth.cpp PROPERTIES
     COMPILE_DEFINITIONS "YSE_REPO_ROOT=\"${CMAKE_SOURCE_DIR}\""
   )
 endif()
@@ -841,7 +849,7 @@ add_test(
   # `devicerefresh` (issue #1026 device enumeration without a stream) needs a
   # process where PortAudio has never been initialised, like `devicelayer`, and
   # drives System::init()/close() cycles. It runs in yse_tests_devicerefresh.
-  COMMAND yse_tests --test-suite-exclude=integration,lifecycle,synthlifecycle,synthpositioning,synthhandlers,synthbus,synthcapi,instrumentcapi,midisynth,playersynth,playercapi,sendstress,channelcapi,synthdemos,clock,clip,buscapi,capisurface,logsafety,devicelayer,offlinesession,devicerefresh,capilowcov,capilowcovlife --duration=true
+  COMMAND yse_tests --test-suite-exclude=integration,lifecycle,synthlifecycle,synthpositioning,synthhandlers,synthbus,patchervoicesynth,samplestream,synthcapi,instrumentcapi,midisynth,playersynth,playercapi,sendstress,channelcapi,synthdemos,clock,clip,buscapi,capisurface,logsafety,devicelayer,offlinesession,devicerefresh,capilowcov,capilowcovlife --duration=true
   WORKING_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
 )
 # The timeout kills a hung process, not a slow one, so it is sized like the
@@ -1067,6 +1075,29 @@ add_test(
   WORKING_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
 )
 set_tests_properties(yse_tests_synthhandlers PROPERTIES LABELS "synth;lifecycle")
+
+# A patch as the voice of a synth (issue #1479). Isolated in its own process for
+# the same reason as yse_tests_synthpositioning: every case drives
+# System::initOffline()/close(). initOffline() needs no audio hardware, so it
+# runs in CI. The `patchervoice` suite (one voice without an engine) is part of
+# yse_unit_tests.
+add_test(
+  NAME    yse_tests_patchervoicesynth
+  COMMAND yse_tests --test-suite=patchervoicesynth
+  WORKING_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
+)
+set_tests_properties(yse_tests_patchervoicesynth PROPERTIES LABELS "synth;patcher;lifecycle")
+
+# Instruments that are streamed from the disk (issue #1477). Isolated in its own
+# process: its last cases drive System::initOffline()/close(), it holds the loader
+# threads back and takes all of their streams, and it counts drop-outs. It needs no
+# audio hardware, so it runs in CI, under the sanitizers too.
+add_test(
+  NAME    yse_tests_samplestream
+  COMMAND yse_tests --test-suite=samplestream
+  WORKING_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
+)
+set_tests_properties(yse_tests_samplestream PROPERTIES LABELS "synth;lifecycle")
 
 # Synth named-bus addressing (issue #388). Publishes synth.<name>.* note /
 # controller events on the global bus and observes delivery through per-note
@@ -1886,6 +1917,7 @@ set_source_files_properties(
   patcher/test_patcher_dsp_status.cpp
   patcher/test_patcher_sync.cpp
   patcher/test_timerthread.cpp
+  synth/test_patcher_voice.cpp
   PROPERTIES COMPILE_FLAGS "${_patcher_test_suppress}"
 )
 

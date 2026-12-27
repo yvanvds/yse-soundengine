@@ -36,6 +36,7 @@
 
 #include <array>
 #include <atomic>
+#include <bitset>
 #include <cstdint>
 #include <memory>
 #include <mutex>
@@ -299,6 +300,7 @@ namespace YSE {
       struct groupKeyboard {
         std::unique_ptr<keyboardState> state;
         uint64_t heard = 0; // the last event reported to `state`
+        uint64_t startsSeen = 0; // the start values the channels have (#1480)
         bool sounds = false; // what `state` answered to it
         std::array<heldNotes, 16> held; // per MIDI channel (issue #1474)
         // While startUnheard() runs, per channel: the note from before the silence
@@ -346,6 +348,8 @@ namespace YSE {
         // Last value of each CC, [0, 1], the pedals' too. The voices on the
         // channel read it in place (dspVoice::getController).
         std::array<Flt, 128> controller{};
+        // Those that a message set: they have no start value any more (#1480).
+        std::bitset<128> received;
       };
       static constexpr int kNumChannels = 16;
       // Map a MIDI channel (1..16) to a channels[] index, clamped so a stray
@@ -442,6 +446,9 @@ namespace YSE {
       void freeAllVoices();
       // Setup pool: the keyboard state of a group under construction.
       std::shared_ptr<groupKeyboard> keyboardFor(const voiceGroup& group) const;
+      // The instrument of the group may want other start values for its
+      // controllers since the last note (#1480).
+      void updateStartControllers(voiceGroup& group);
       // Report the current NOTE_ON to the group's keyboard state, once however
       // many groups share it. False when the key sounds nothing.
       bool hearNoteOn(voiceGroup& group, int channel, int note, Flt velocity);

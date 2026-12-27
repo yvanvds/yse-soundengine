@@ -89,6 +89,21 @@ namespace {
     }
     if (YSE::PATCHER::inlet* in = owner->ResolveInlet(object, static_cast<int>(pin))) send(*in);
   }
+
+  // A host's message, also for the synth voices made from the patcher (issue
+  // #1480): they have a copy of the object, which they find by its instance.
+  template <typename Send, typename... Value>
+  void deliverToAll(YSE::PATCHER::patcherImplementation* owner, YSE::PATCHER::pObject* object,
+                    unsigned int pin, Send&& send, const Value&... value) {
+    if (object == nullptr) return;
+    YSE::PATCHER::voiceSource::Send(
+        owner != nullptr ? owner->Forward() : nullptr,
+        [&] {
+          return YSE::PATCHER::voiceMessage::To(object->InstanceTag(), static_cast<int>(pin))
+              .With(value...);
+        },
+        [&] { deliver(owner, object, pin, send); });
+  }
 } // namespace
 
 const char* pHandle::Type() const {
@@ -100,22 +115,25 @@ const char* pHandle::Type() const {
 
 void YSE::pHandle::SetBang(unsigned int inlet) {
   const pinnedRead obj(*this);
-  deliver(owner, obj.get(), inlet, [](PATCHER::inlet& in) { in.SetBang(T_GUI); });
+  deliverToAll(owner, obj.get(), inlet, [](PATCHER::inlet& in) { in.SetBang(T_GUI); });
 }
 
 void YSE::pHandle::SetIntData(unsigned int inlet, int value) {
   const pinnedRead obj(*this);
-  deliver(owner, obj.get(), inlet, [value](PATCHER::inlet& in) { in.SetInt(value, T_GUI); });
+  deliverToAll(
+      owner, obj.get(), inlet, [value](PATCHER::inlet& in) { in.SetInt(value, T_GUI); }, value);
 }
 
 void YSE::pHandle::SetFloatData(unsigned int inlet, float value) {
   const pinnedRead obj(*this);
-  deliver(owner, obj.get(), inlet, [value](PATCHER::inlet& in) { in.SetFloat(value, T_GUI); });
+  deliverToAll(
+      owner, obj.get(), inlet, [value](PATCHER::inlet& in) { in.SetFloat(value, T_GUI); }, value);
 }
 
 void YSE::pHandle::SetListData(unsigned int inlet, const std::string& value) {
   const pinnedRead obj(*this);
-  deliver(owner, obj.get(), inlet, [&value](PATCHER::inlet& in) { in.SetList(value, T_GUI); });
+  deliverToAll(
+      owner, obj.get(), inlet, [&value](PATCHER::inlet& in) { in.SetList(value, T_GUI); }, value);
 }
 
 void YSE::pHandle::SetParams(const std::string& args) {

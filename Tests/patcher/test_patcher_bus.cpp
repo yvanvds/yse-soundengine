@@ -564,6 +564,68 @@ TEST_SUITE("patcher") {
     CHECK(sink.lastInt == 6);
   }
 
+  // `.bag` and `.table` publish what their `send` hands over in the patcher too,
+  // from both threads. `peer` is a .r in a second patcher of the same name: the
+  // bus is its only path, so it must keep hearing each value.
+  TEST_CASE("bus routing: a .r in the same patcher as a .bag or .table gets each sent value once "
+            "(#1571)") {
+    REQUIRE(TestHelpers::engineInit());
+
+    const char* type = nullptr;
+    const char* store = nullptr;
+    std::string message;
+    SUBCASE(".bag") {
+      type = YSE::OBJ::G_BAG;
+      store = "60 1";
+      message = "send x";
+    }
+    SUBCASE(".table") {
+      type = YSE::OBJ::G_TABLE;
+      store = "0 60";
+      message = "send x 0";
+    }
+
+    TestHelpers::OrderSink local;
+    TestHelpers::OrderSink peer;
+    YSE::PATCHER::patcherImplementation a(1, nullptr);
+    a.SetName("dup1571");
+    YSE::PATCHER::patcherImplementation b(1, nullptr);
+    b.SetName("dup1571");
+
+    YSE::pHandle* trig = a.CreateObject(YSE::OBJ::G_RECEIVE, "trig");
+    YSE::pHandle* sender = a.CreateObject(type, "");
+    YSE::pHandle* localRecv = a.CreateObject(YSE::OBJ::G_RECEIVE, "x");
+    YSE::pHandle* peerRecv = b.CreateObject(YSE::OBJ::G_RECEIVE, "x");
+    REQUIRE(trig != nullptr);
+    REQUIRE(sender != nullptr);
+    REQUIRE(localRecv != nullptr);
+    REQUIRE(peerRecv != nullptr);
+    a.Connect(trig, 0, sender, 0);
+    YSE::pHandle localHandle(&local);
+    a.Connect(localRecv, 0, &localHandle, 0);
+    YSE::pHandle peerHandle(&peer);
+    b.Connect(peerRecv, 0, &peerHandle, 0);
+    sender->SetListData(0, store);
+    a.Calculate(YSE::T_DSP);
+    b.Calculate(YSE::T_DSP);
+
+    // From the control thread.
+    sender->SetListData(0, message);
+    RunCycle(a);
+    CHECK(local.count == 1);
+    CHECK(local.lastInt == 60);
+    CHECK(peer.count == 1);
+    CHECK(peer.lastInt == 60);
+
+    // From the render thread.
+    CHECK(a.PassData(message, "trig", YSE::T_GUI));
+    RunCycle(a);
+    CHECK(local.count == 2);
+    CHECK(local.lastInt == 60);
+    CHECK(peer.count == 2);
+    CHECK(peer.lastInt == 60);
+  }
+
   TEST_CASE("bus routing: every .r of a name beside a .s gets each value, from either thread "
             "(#1239)") {
     REQUIRE(TestHelpers::engineInit());

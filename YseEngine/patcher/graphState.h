@@ -10,6 +10,8 @@ namespace YSE {
     class pObject;
     class gSubpatcher;
     class parameterObject;
+    class mVoice;
+    class mVoiceCtl;
     class patcherImplementation;
     struct inlet;
     struct outlet;
@@ -87,6 +89,15 @@ namespace YSE {
       // top of each block has every one send a value that was set since the
       // last, and a value sent to a name while rendering looks for it here.
       std::vector<parameterObject*> parameters;
+
+      // The .voice and .voicectl objects, those inside a ~poly voice included
+      // (issue #1479). In the copy a synth voice plays, the top of each block
+      // hands them the note: DeliverNote.
+      std::vector<mVoice*> notes;
+      std::vector<mVoiceCtl*> noteControllers;
+      // Something listens to the gate of one of them, so the patch can tell
+      // that a note is released.
+      bool gateConnected = false;
 
       // Whether the patch holds a ~dspstress (issue #1172): only then does
       // Calculate time the block for patcherImplementation::RenderLoad.

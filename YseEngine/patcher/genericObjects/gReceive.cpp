@@ -98,20 +98,34 @@ void gReceive::subscribeFromParent() {
   // callback runs (issue #1491).
   busHandle = Bus().subscribe(
       address,
-      [this](const BusValue& v) {
-        if (std::holds_alternative<int>(v)) {
-          outputs[0].SendInt(std::get<int>(v), YSE::T_GUI);
-        } else if (std::holds_alternative<float>(v)) {
-          outputs[0].SendFloat(std::get<float>(v), YSE::T_GUI);
-        } else if (std::holds_alternative<std::string>(v)) {
-          outputs[0].SendList(std::get<std::string>(v), YSE::T_GUI);
-        } else if (std::holds_alternative<std::monostate>(v)) {
-          // Bang carries no payload — the monostate sentinel is the signal.
-          outputs[0].SendBang(YSE::T_GUI);
-        }
+      [this, p](const BusValue& v) {
         // vector<float> payloads are not currently exposed by gSend; ignore.
+        voiceMessage message;
+        if (!message.Take(v)) return;
+        // To the synth voices made from this patcher too (issue #1480).
+        voiceSource::Send(
+            passesOn.load(std::memory_order_relaxed) ? p->Forward() : nullptr,
+            [this, &message] {
+              message.target = voiceMessage::Target::Receiver;
+              message.name = DataName();
+              return message;
+            },
+            [this, &v] { SendFromBus(v); });
       },
       p->BusOrigin(), p->BusHold());
+}
+
+void gReceive::SendFromBus(const BusValue& v) {
+  if (std::holds_alternative<int>(v)) {
+    outputs[0].SendInt(std::get<int>(v), YSE::T_GUI);
+  } else if (std::holds_alternative<float>(v)) {
+    outputs[0].SendFloat(std::get<float>(v), YSE::T_GUI);
+  } else if (std::holds_alternative<std::string>(v)) {
+    outputs[0].SendList(std::get<std::string>(v), YSE::T_GUI);
+  } else if (std::holds_alternative<std::monostate>(v)) {
+    // Bang carries no payload — the monostate sentinel is the signal.
+    outputs[0].SendBang(YSE::T_GUI);
+  }
 }
 
 BANG_IN(SetBangValue) {

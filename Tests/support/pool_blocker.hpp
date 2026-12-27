@@ -13,9 +13,12 @@
 #ifndef YSE_TESTS_SUPPORT_POOL_BLOCKER_HPP
 #define YSE_TESTS_SUPPORT_POOL_BLOCKER_HPP
 
+#include <doctest/doctest.h>
+
 #include <atomic>
 #include <thread>
 
+#include "yse.hpp"
 #include "internal/global.h"
 #include "internal/threadPool.h"
 #include "support/timer_pacing.hpp"
@@ -53,6 +56,28 @@ namespace TestHelpers {
       join();
     }
   };
+
+  // Close the engine while the background worker is parked, so that every job
+  // queued so far is dropped without a run (issue #1572). The marker is queued
+  // last and the ring is drained in order: once it is out, so are the others,
+  // and close() can have its worker back.
+  inline void closeDroppingJobs(PoolBlocker& parked) {
+    struct : YSE::INTERNAL::threadPoolJob {
+      std::atomic<bool> ran{false};
+      void run() override {
+        ran = true;
+      }
+    } marker;
+    YSE::INTERNAL::Global().addSlowJob(&marker);
+    std::thread unpark([&] {
+      while (marker.isQueued())
+        std::this_thread::yield();
+      parked.release.store(true, std::memory_order_release);
+    });
+    YSE::System().close();
+    unpark.join();
+    CHECK_FALSE(marker.ran);
+  }
 
 } // namespace TestHelpers
 

@@ -154,7 +154,8 @@ void dSync::SetParent(pObject* newParent) {
   // changes, and hold none outside a patcher.
   Unsubscribe();
 #if YSE_ENABLE_MIDI_DEVICE
-  if (newParent == nullptr || rtport.load() < 0) return;
+  // Nor in the copy a synth voice plays, like every MIDI input (issue #1479).
+  if (newParent == nullptr || rtport.load() < 0 || InVoiceCopy()) return;
   subscription.store(YSE::MIDI::InHub().Subscribe(static_cast<unsigned int>(rtport.load()), Type()),
                      std::memory_order_release);
 #endif

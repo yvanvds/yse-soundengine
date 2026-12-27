@@ -161,6 +161,14 @@ messageScheduler::Handle messageScheduler::ScheduleBang(pObject* target, int tag
   return Arm(target, tag, BlockDeadline(delayMs), DEFERRED_KIND::BANG, 0, 0.f, nullptr, 0);
 }
 
+messageScheduler::Handle messageScheduler::ScheduleBangAtBlock(pObject* target, int tag,
+                                                               std::uint64_t dueBlock) {
+  Deadline deadline;
+  const std::uint64_t next = Now() + 1;
+  deadline.block = dueBlock > next ? dueBlock : next;
+  return Arm(target, tag, deadline, DEFERRED_KIND::BANG, 0, 0.f, nullptr, 0);
+}
+
 messageScheduler::Handle messageScheduler::ScheduleInt(pObject* target, int tag, int delayMs,
                                                        int value) {
   return Arm(target, tag, BlockDeadline(delayMs), DEFERRED_KIND::INT, value, 0.f, nullptr, 0);

@@ -35,6 +35,10 @@ The threads
        opening and decoding sound files, refilling streamed sounds, freeing
        released objects, closing unused sound files, and patcher file and
        MIDI-port work.
+   * - **Sample loaders**
+     - Two threads that read from the disk what a large sampled instrument
+       plays (see :doc:`/tutorials/08_instruments`). They only exist while such
+       an instrument is loaded.
    * - **Patcher timer thread**
      - Runs the millisecond ``.metro`` and ``.clocker`` objects (see
        :doc:`/patcher/time`).

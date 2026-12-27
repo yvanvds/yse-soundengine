@@ -9,6 +9,7 @@
 #include "../inlet.h"
 #include "../pObject.h"
 #include "../patcher.hpp"
+#include "../voiceSource.h"
 #include <chrono>
 #include <cstdio>
 #include <cstring>
@@ -220,6 +221,11 @@ FILE_REQUEST fileScheduler::Arm(pObject* target, int tag, FILE_OP op, const char
       (pathRequired && (path == nullptr || pathLength == 0)) ||
       (op == FILE_OP::TASK && task == nullptr && pathTask == nullptr)) {
     dropped_.fetch_add(1, std::memory_order_relaxed);
+    return FILE_REQUEST::REFUSED;
+  }
+  if (refusesWritesFor_ != nullptr &&
+      (op == FILE_OP::WRITE || (pathTask != nullptr && access == PA_WRITE))) {
+    refusesWritesFor_->ReportRefusedWrite();
     return FILE_REQUEST::REFUSED;
   }
   const bool carriesBytes = op != FILE_OP::READ;

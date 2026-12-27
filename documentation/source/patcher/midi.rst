@@ -1,7 +1,7 @@
 MIDI
 ====
 
-The patcher has 45 MIDI objects. They fall into five groups:
+The patcher has 47 MIDI objects. They fall into six groups:
 
 - **Input** objects receive MIDI from a hardware port: ``.midiin``,
   ``.notein``, ``.ctlin`` and the rest of the ``*in`` family.
@@ -14,6 +14,8 @@ The patcher has 45 MIDI objects. They fall into five groups:
   ``.stripnote``, ``.flush``, ``.sustain``, ``.poly``, ``.borax``,
   ``.offer`` and ``.midiflush``.
 - **Port lookup**: ``.midiinfo`` lists the ports a machine has.
+- **Synth voice**: ``.voice`` and ``.voicectl`` give the note a
+  :cpp:class:`YSE::synth` plays with the patch. See :doc:`synth_voice`.
 
 Only the objects that hold a hardware port depend on the platform. Everything
 else works everywhere, also in a build without MIDI device support. This page
@@ -53,7 +55,7 @@ You can switch the option off on Windows and Linux with
 ``-DYSE_ENABLE_MIDI_DEVICE=OFF``. That build does not need RtMidi at all.
 
 When the option is off, the 18 objects that hold a port are **not
-registered**. The other 27 MIDI objects are always registered.
+registered**. The other 29 MIDI objects are always registered.
 
 .. list-table::
    :header-rows: 1

@@ -11,6 +11,7 @@
 #include "../internalHeaders.h"
 #include "../dsp/routing/signalBus.hpp"
 #include "../patcher/patcherImplementation.h"
+#include "../synth/sampleStream.h"
 
 YSE::DEVICE::deviceManager::deviceManager()
   : master(nullptr), currentInputChannels(0), currentOutputChannels(2) {}
@@ -112,6 +113,8 @@ void YSE::DEVICE::deviceManager::renderOneBlock() {
 }
 
 void YSE::DEVICE::deviceManager::renderOffline(int blocks) {
+  // Nothing waits for the sound, so a sampler can wait for the disk (issue #1477).
+  const SYNTH::sampleStreamer::offlineRender render;
   for (int i = 0; i < blocks; ++i) {
     if (!doOnCallback(STANDARD_BUFFERSIZE)) continue;
     renderOneBlock();

@@ -10,10 +10,12 @@ Author:  yvan
 
 #include "internalHeaders.h"
 #include "patcher/patcherImplementation.h"
+#include "patcher/voiceSource.h"
 #include "patcher/time/TimerThread.h"
 #include "dsp/sampling/sampleBuffer.hpp"
 #include "dsp/routing/signalBus.hpp"
 #include "device/portaudioDeviceManager.h"
+#include "synth/sampleStream.h"
 
 #include <chrono>
 
@@ -106,6 +108,7 @@ Bool YSE::system::initShared(bool openDevice) {
   // global objects should always be loaded before anything else!
   INTERNAL::Global().init();
   currentlyMissedCallbacks = 0;
+  SYNTH::sampleStreamer::resetDropouts();
   doAutoReconnect = false;
   reconnectDelay = 0;
   reconnectFallback = false;
@@ -193,7 +196,11 @@ void YSE::system::update() {
   // Drain any publishes the audio thread queued since the last update tick
   // and dispatch them synchronously to their subscribers. Cheap when empty:
   // a single SPSC peek + early exit.
-  INTERNAL::Global().namedBus().drainPending();
+  {
+    // Together, for the voices of a synth: UpdateAll() below sends it to them.
+    const PATCHER::voiceSource::gathering together;
+    INTERNAL::Global().namedBus().drainPending();
+  }
   // Hand the log any lines a patcher `.print` queued since the last tick (issue
   // #546). The queue is the only way onto the log from a render thread, and
   // this is its one drain: the object formats and pushes wherever it happens to
@@ -208,6 +215,10 @@ void YSE::system::update() {
   // Free what a named signal bus endpoint let go when it was rebound (issue
   // #1136), once two blocks have passed. One lock and a scan of a short list.
   DSP::signalBus::collect();
+  // Have the voices of a synth follow the patch they are made from (issue
+  // #1480): new copies after an edit, on the background pool. Cheap when no patch
+  // has voices: one lock and an empty check.
+  PATCHER::voiceSource::UpdateAll();
   // Wake the script thread once per tick so future scheduled work can advance
   // (issue #124 establishes the wake; #126/#127 add the scheduling). No-op
   // unless built with YSE_ENABLE_PYTHON.
@@ -395,6 +406,10 @@ void YSE::system::resume() {
 
 int YSE::system::missedCallbacks() {
   return currentlyMissedCallbacks;
+}
+
+unsigned int YSE::system::sampleDropouts() {
+  return SYNTH::sampleStreamer::dropouts();
 }
 
 YSE::system& YSE::system::requestSampleRate(unsigned int rate) {

@@ -170,6 +170,10 @@ namespace YSE {
       // Called once per `system::update()` tick.
       void drainPending();
 
+      // The origin of the value this thread is delivering, for a callback that has
+      // to know where it came from (issue #1480). 0 outside a delivery.
+      static BusOrigin delivering();
+
       // Sized to hold a full patcher address, "patcher.<name>.<slot>" at its
       // bounded maximum — asserted in patcherImplementation.cpp (issue #921).
       static constexpr std::size_t kNameCapacity = 127; // null terminator follows

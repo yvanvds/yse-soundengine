@@ -115,7 +115,7 @@ TEST_SUITE("dsp") {
     const report r = CheckFixture("sfz_dedup.sfz");
     CHECK(r.loaded);
     CHECK(r.undecodedSamples.empty());
-    CHECK(r.bytes == 400); // one sample of 100 frames, shared by both regions
+    CHECK(r.bytes == 200); // one 16-bit sample of 100 frames, shared by both regions
     CHECK(r.silentNotes.size() == static_cast<std::size_t>(r.notes));
   }
 

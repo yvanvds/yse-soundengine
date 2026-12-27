@@ -203,6 +203,7 @@ namespace YSE {
         g.voices.reserve(static_cast<size_t>(req.numVoices));
         for (int k = 0; k < req.numVoices; ++k) {
           g.voices.emplace_back(req.prototype->clone());
+          g.voices.back()->place(k + 1, req.numVoices);
         }
         // Clone one position handler per voice slot (#170), parallel to voices.
         // With no handler attached the vector stays empty and every voice falls
@@ -217,6 +218,7 @@ namespace YSE {
         // The controllers start where the instrument wants them (set_ccN). No
         // message has been read yet: renderBlock() waits for OBJECT_SETUP.
         if (g.keyboard != nullptr) {
+          g.keyboard->startsSeen = g.keyboard->state->startRevision();
           for (int c = 1; c <= kNumChannels; ++c) {
             if (g.channel == 0 || channelIndex(g.channel) == channelIndex(c))
               g.keyboard->state->startControllers(channelFor(c).controller.data());
@@ -495,6 +497,7 @@ namespace YSE {
               slot.channel = slot.pendChannel;
               slot.age = slot.pendAge;
               slot.releaseNotified = false;
+              v->takenAway();
               armVoice(*v, slot.pendChannel, slot.pendNote, slot.pendVelocity);
               v->_aftertouch.store(slot.pendAftertouch, std::memory_order_relaxed);
               v->keyDown(slot.keyDown); // it can have come up during the fade
@@ -569,7 +572,9 @@ namespace YSE {
           for (heldNotes& held : g.keyboard->held)
             held.reset();
         }
-        for (auto& slot : g.slots) {
+        for (size_t i = 0; i < g.slots.size(); ++i) {
+          voiceSlot& slot = g.slots[i];
+          if (slot.intent != SS_STOPPED || slot.stealing) g.voices[i]->takenAway();
           slot.intent = SS_STOPPED;
           slot.note = -1;
           slot.stealing = false;
@@ -625,6 +630,11 @@ namespace YSE {
       // voices, ended or not (#352).
       if (!inboxRead) readMessages();
       if (stop) freeAllVoices();
+      if (!silent) {
+        for (auto& g : groups)
+          for (auto& v : g.voices)
+            v->suspended();
+      }
       silent = true;
       readMessages();
     }
@@ -773,9 +783,24 @@ namespace YSE {
       // only switches the instrument takes no voice (issue #1471).
       ++eventCounter;
       for (auto& g : groups) {
-        if (groupMatches(g, channel, note) && hearNoteOn(g, channel, note, velocity)) {
-          allocateInGroup(g, channel, note, velocity);
-        }
+        if (!groupMatches(g, channel, note)) continue;
+        updateStartControllers(g);
+        if (hearNoteOn(g, channel, note, velocity)) allocateInGroup(g, channel, note, velocity);
+      }
+    }
+
+    void implementationObject::updateStartControllers(voiceGroup& group) {
+      if (group.keyboard == nullptr) return;
+      const uint64_t revision = group.keyboard->state->startRevision();
+      if (revision == group.keyboard->startsSeen) return;
+      group.keyboard->startsSeen = revision;
+      for (int c = 1; c <= kNumChannels; ++c) {
+        if (group.channel != 0 && channelIndex(group.channel) != channelIndex(c)) continue;
+        channelState& cs = channelFor(c);
+        std::array<Flt, 128> starts = cs.controller;
+        group.keyboard->state->startControllers(starts.data());
+        for (size_t i = 0; i < starts.size(); ++i)
+          if (!cs.received[i]) cs.controller[i] = starts[i];
       }
     }
 
@@ -789,7 +814,8 @@ namespace YSE {
             keyboard.state->noteOn(note, velocity, channelFor(channel).controller.data(), link);
         // A key that sounds nothing, such as a key switch, is no note to hold.
         if (keyboard.sounds) {
-          if (legato.on && unheardSince != UINT64_MAX) dropStarted(keyboard, channel);
+          if (legato.on && keyboard.state->slurs() && unheardSince != UINT64_MAX)
+            dropStarted(keyboard, channel);
           if (link.slurred) {
             keyboard.resumedFrom[static_cast<size_t>(channelIndex(channel))] = link.from;
             slurAway(keyboard, channel);
@@ -804,7 +830,7 @@ namespace YSE {
                                            int note) const {
       noteLink link;
       link.legato = keyboard.held[static_cast<size_t>(channelIndex(channel))].anyBut(note);
-      if (!legato.on || !link.legato) return link;
+      if (!legato.on || !link.legato || !keyboard.state->slurs()) return link;
       // From the note that came last. One whose voice has ended has nothing to
       // cover for the attack, nor has one that starts together with this one after
       // a silence.
@@ -1003,6 +1029,7 @@ namespace YSE {
       Flt& stored = channelFor(channel).controller[static_cast<size_t>(number)];
       const Flt previous = stored;
       stored = value;
+      channelFor(channel).received.set(static_cast<size_t>(number));
 
       // CC 64/66/67 ARE the pedals (§5/§6). A raw CC crosses the same threshold
       // the typed pedal setters use.

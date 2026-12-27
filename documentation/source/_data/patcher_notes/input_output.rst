@@ -93,7 +93,8 @@ that declares the parameter, or 20 ms when that is a ``.param``.
 
    [~param gain 0.5 0 1]   ->   right inlet of [~*]
 
-Each voice of a ``~poly`` ramps for itself. Inside a ``~pfft`` the signal runs
+Each voice of a ``~poly`` ramps for itself. In a synth voice, each note starts
+at the present value, also without a ramp. Inside a ``~pfft`` the signal runs
 over bins and not over time, so the output is constant and a new value is
 there from the next frame.
 

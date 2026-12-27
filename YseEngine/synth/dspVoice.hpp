@@ -14,6 +14,7 @@
 #ifndef YSE_SYNTH_DSPVOICE_HPP
 #define YSE_SYNTH_DSPVOICE_HPP
 
+#include <cstdint>
 #include <memory>
 
 #include "../dsp/dspObject.hpp"
@@ -104,6 +105,21 @@ namespace YSE {
         (void)controllers;
       }
 
+      /** @brief Goes up when ``startControllers()`` would write other values than
+       *         before. The synth looks at the start of each note, and gives the new
+       *         ones to the controllers that it has not received yet. The default
+       *         never changes. */
+      virtual std::uint64_t startRevision() const {
+        return 0;
+      }
+
+      /** @brief Whether a note can be slurred to the one before it
+       *         (``synth::legato``). When not, the legato mode does nothing for
+       *         these voices. */
+      virtual bool slurs() const {
+        return true;
+      }
+
       /** @brief The instrument this state is for. Voice groups of one synth
        *         with the same instrument and channel share one state. */
       virtual const void* instrument() const = 0;
@@ -142,9 +158,10 @@ namespace YSE {
        *  drive your amplitude envelope, and settle it to ``SS_STOPPED`` once
        *  your release tail has finished so the allocator can free the slot.
        *
-       *  A note can also end without a release: stopping the sound frees the
-       *  voice where it is, without a call. So start every ``SS_WANTSTOPLAY``
-       *  from rest, whatever state the note before it left.
+       *  A note can also end without a release: when it is stolen, or when the
+       *  sound stops, the synth takes the voice away where it is
+       *  (``takenAway``). So start every ``SS_WANTSTOPLAY`` from rest, whatever
+       *  state the note before it left.
        *
        *  Runs on the audio thread. Must be allocation-free, lock-free and
        *  non-blocking.
@@ -195,6 +212,37 @@ namespace YSE {
        */
       virtual void slurAway(Flt crossfade) {
         (void)crossfade;
+      }
+
+      /**
+       *  @brief The synth takes this voice away from the note it plays: the fade
+       *         of a stolen note is over, or the sound stopped. ``process()`` is
+       *         not called for that note any more.
+       *
+       *  Called on the audio thread, before the next note is set. For a voice
+       *  that has to let go of something, or whose next note starts differently
+       *  after this. The default does nothing.
+       */
+      virtual void takenAway() {}
+
+      /**
+       *  @brief The sound of the synth stopped rendering: it is paused or stopped,
+       *         or out of earshot. ``process()`` is not called until it renders
+       *         again, and a note that plays goes on then.
+       *
+       *  Called on the audio thread, once each time. For a voice that others may
+       *  have to do something for meanwhile. The default does nothing.
+       */
+      virtual void suspended() {}
+
+      /**
+       *  @brief Which voice this is: @p number of the @p voices in its group,
+       *         from 1. Called once on the setup thread, after ``clone()``. The
+       *         default does nothing.
+       */
+      virtual void place(int number, int voices) {
+        (void)number;
+        (void)voices;
       }
 
       // ---- delivered by the allocator (audio thread) ---------------------

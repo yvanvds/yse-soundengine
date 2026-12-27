@@ -138,6 +138,8 @@ inside it.
 ``Clear()`` removes every object the same way. ``DeleteObject(nullptr)``
 does nothing.
 
+.. _patcher-setparams:
+
 Changing arguments while it plays
 ---------------------------------
 

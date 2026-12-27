@@ -378,6 +378,7 @@
 // The MPE family (issue #535). Unconditional too: two of the three format bytes
 // onto a list outlet and the third decodes bytes off an inlet, so none of them
 // needs a device backend to be worth having.
+#include "midi/mVoice.h"
 #include "midi/mMpe.h"
 // The MIDI codec pair (issue #530) is registered unconditionally below too.
 #include "midi/mMidiCodec.h"
@@ -1580,6 +1581,11 @@ pRegistry::pRegistry() {
   Add(OBJ::M_MPEFORMAT, mMpeFormat::Create);
   Add(OBJ::M_MPEPARSE, mMpeParse::Create);
   Add(OBJ::M_POLYMIDIIN, mPolyMidiIn::Create);
+
+  // The note of a patch that plays as a synth voice (issue #1479). No device:
+  // the synth hands it over.
+  Add(OBJ::M_VOICE, mVoice::Create);
+  Add(OBJ::M_VOICECTL, mVoiceCtl::Create);
 
 #if YSE_ENABLE_MIDI_DEVICE
   // The one sender that holds a device port, so the one that stays guarded.

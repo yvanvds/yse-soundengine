@@ -2,6 +2,7 @@
 #include <atomic>
 #include <chrono>
 #include <cstdint>
+#include <memory>
 #include <thread>
 #include <type_traits>
 #include <vector>
@@ -152,6 +153,35 @@ namespace YSE {
       // Control thread, before SetParams: a name argument is looked up there.
       void SetSharedNames(DSP::nameHolder& names) {
         sharedNames = &names;
+      }
+
+      // This object is part of the copy of a patch that a synth voice plays
+      // (issue #1479, docs/design/patcher_voice.md). Control thread, before
+      // SetParams and SetParent. An object that takes hold of something outside
+      // the patch in its constructor, such as a timer, gives it back here; the
+      // others ask InVoiceCopy where they would reach out.
+      virtual void EnterVoiceCopy() {
+        voiceCopy = true;
+      }
+      bool InVoiceCopy() const {
+        return voiceCopy;
+      }
+
+      // Whether the object does nothing at all in such a copy, for the log line
+      // that names them.
+      virtual bool IdleInVoiceCopy() const {
+        return false;
+      }
+
+      // A message to write a file was dropped, because this is a copy. One line
+      // in the log for the whole patch and all its voices. Any thread.
+      void ReportRefusedWrite() const;
+
+      // What this object shares by name with the copies (issue #1479): a sample
+      // buffer, a buffer set or a cue list. A copy made after the patch itself
+      // has gone still finds it, because somebody holds this. Default: nothing.
+      virtual std::shared_ptr<const void> SharedContent() const {
+        return nullptr;
       }
 
       // File-request completion (issue #683). Called by the file scheduler on
@@ -823,6 +853,7 @@ namespace YSE {
       // path's cost depend on nesting depth.
       pObject* container = nullptr;
       bool DSP;
+      bool voiceCopy = false; // see InVoiceCopy()
       // Some outlet holds an armed message (issue #1037). Render thread only.
       bool outletArmed = false;
 

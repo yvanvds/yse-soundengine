@@ -4,6 +4,7 @@
 #include <cctype>
 #include <cmath>
 #include <cstddef>
+#include <cstdint>
 #include <cstdio>
 #include <exception>
 #include <filesystem>
@@ -260,13 +261,13 @@ namespace sfzCheck {
     r.skipped = model.skipped;
     r.badValues = model.badValues;
     r.layerOverflow = model.layerOverflowWarning;
-    r.loaded = instrument->load();
+    r.loaded = instrument->load(SIZE_MAX);
     if (!r.loaded) return r;
 
     for (std::size_t i = 0; i < instrument->samples.size(); ++i) {
       const YSE::SYNTH::residentSample& s = instrument->samples[i];
       if (!s.loaded) r.undecodedSamples.push_back(model.samples[i].path);
-      r.bytes += static_cast<std::uint64_t>(s.frames) * s.channels.size() * sizeof(Flt);
+      r.bytes += s.bytes();
     }
 
     int hits = 1;

@@ -26,8 +26,9 @@ Loading an SFZ instrument
 
 Construct a :cpp:class:`YSE::SYNTH::samplerVoice`, load an SFZ file into it,
 then use it as the prototype for a synth. ``loadSFZ`` parses the file and
-decodes every referenced sample into memory off the audio thread; it returns
-``false`` if the instrument is not playable:
+decodes every referenced sample into memory off the audio thread (see `Large
+instruments`_ for when that is too much); it returns ``false`` if the instrument
+is not playable:
 
 .. literalinclude:: ../../../Demo.Windows.Native/Demo19_SfzPiano.cpp
    :language: cpp
@@ -45,6 +46,46 @@ up if it held the note. They need the note to be sounding still.
 pedal does. ``rt_decay`` makes either softer by that many dB for each second
 the note lasted. The release sample plays to its end in the voice of its note,
 so an instrument that has them keeps its voices a little longer.
+
+Large instruments
+-----------------
+
+The samples of a grand piano can take more than a gigabyte. ``loadSFZ`` has a
+memory budget for them, 256 MB by default. An instrument that fits is loaded
+whole and plays from memory. Of a larger one only the start of each sample is in
+memory, at least half a second, and the rest is read from the disk while a note
+plays:
+
+.. code-block:: cpp
+
+   proto_->loadSFZ(path);                      // up to 256 MB in memory
+   proto_->loadSFZ(path, 600 * 1024 * 1024);   // up to 600 MB
+   proto_->loadSFZ(path, SIZE_MAX);            // everything
+   proto_->loadSFZ(path, 0);                   // as little as possible
+
+   std::cout << proto_->instrument()->memory() << " of "
+             << proto_->instrument()->size() << " bytes\n";
+
+It sounds the same either way. A larger budget makes the starts longer, so fewer
+notes need the disk. Every sample that plays from it takes up to 0.5 MB more
+while it does.
+
+The audio thread never waits for the disk. When a disk is too slow, the note
+fades out for a moment and comes back in its place.
+``System().sampleDropouts()`` counts how often that happened since ``init()``,
+and the log names the file. A larger budget helps. During
+``System().renderOffline()`` a note waits for its samples, so nothing drops out
+there.
+
+Keep the files where they are while the instrument is loaded. WAV, AIFF and FLAC
+files play from the disk; Ogg Vorbis, Opus and MP3 files are always loaded whole,
+and so is everything that comes through custom IO (:cpp:class:`YSE::io`).
+
+In C the functions are ``yse_sfz_load_budget``, ``yse_sfz_get_memory``,
+``yse_sfz_get_size`` and ``yse_system_sample_dropouts``. A
+:cpp:class:`YSE::DSP::sfzSampler` has the same budget in its ``load``. If you
+render one yourself, faster than real time, call ``offline(true)`` on it, so that
+it waits for the disk too.
 
 Loops
 -----
@@ -217,6 +258,8 @@ What you learned
 
 - ``samplerVoice::loadSFZ(path)`` builds a multi-layer sampled instrument;
   check the return value.
+- An instrument that does not fit its memory budget plays from the disk;
+  ``System().sampleDropouts()`` tells when that is too slow.
 - The synth handles the sustain / sostenuto / soft pedals as CC 64 / 66 / 67.
 - ``dx7SysEx::loadBank(path, bank)`` parses a DX7 ``.syx``; apply a patch to
   an ``fmVoice`` with ``setPatch``, which lands on the next note-on.

@@ -190,8 +190,14 @@ bool gMetro::OnAudioThread(YSE::THREAD thread) const {
   return static_cast<patcherImplementation*>(parent)->CallingThread(thread) == YSE::T_DSP;
 }
 
+void gMetro::EnterVoiceCopy() {
+  pObject::EnterVoiceCopy();
+  TimerBridge().Release(timerSlot);
+  timerSlot = 0;
+}
+
 void gMetro::StartMillis(timerThread::millisec ms, YSE::THREAD thread) {
-  if (timerSlot == 0) return;
+  if (timerSlot == 0 && !InVoiceCopy()) return;
 
   // Inside this object's own timer callback the right amount of work is none
   // (issue #721). The timer being restarted is the one running this callback,
@@ -207,6 +213,11 @@ void gMetro::StartMillis(timerThread::millisec ms, YSE::THREAD thread) {
     frame->running = true;
     return;
   }
+  if (InVoiceCopy()) {
+    storeGuard guard(busy);
+    if (guard.Held()) ticker.Start(Scheduler(), this, static_cast<int>(ms));
+    return;
+  }
 
   // Off the callback the timer is armed before this returns, which is what the
   // object has always promised; on it, the arming is a wait-free request and
@@ -219,7 +230,7 @@ void gMetro::StartMillis(timerThread::millisec ms, YSE::THREAD thread) {
 }
 
 void gMetro::StopMillis(YSE::THREAD thread) {
-  if (timerSlot == 0) return;
+  if (timerSlot == 0 && !InVoiceCopy()) return;
 
   // Recorded rather than performed, for StartMillis's reasons: `Bang()` issues
   // the one request the whole cycle adds up to, once, after the send has
@@ -228,6 +239,11 @@ void gMetro::StopMillis(YSE::THREAD thread) {
   // publish late: `RequestStop` can only ever stop, never resurrect.
   if (bangFrame* frame = OwnBangFrame(this)) {
     frame->running = false;
+    return;
+  }
+  if (InVoiceCopy()) {
+    storeGuard guard(busy);
+    if (guard.Held()) ticker.Stop(Scheduler());
     return;
   }
 
@@ -245,6 +261,11 @@ void gMetro::StopMillis(YSE::THREAD thread) {
 }
 
 void gMetro::ApplyPeriod(YSE::THREAD thread) {
+  if (InVoiceCopy()) {
+    storeGuard guard(busy);
+    if (guard.Held()) ticker.Retime(Scheduler(), this, static_cast<int>(Interval()));
+    return;
+  }
   if (timerSlot == 0) return;
   // A retime is the one of the three that may go straight through the bridge
   // from inside the callback: it never writes `wantOn`, so it cannot resurrect a
@@ -582,8 +603,32 @@ void gMetro::Bang() {
   if (timerSlot != 0 && frame.StopWanted()) TimerBridge().RequestStop(timerSlot);
 }
 
+void gMetro::TickOnBlock(YSE::THREAD thread) {
+  int bangs = 0;
+  {
+    storeGuard guard(busy);
+    // As below: who holds the guard arms its own.
+    if (!guard.Held()) return;
+    bangs =
+        ticker.Take(Scheduler(), this, static_cast<int>(Interval()), static_cast<int>(MAX_CATCHUP));
+  }
+  // The same rule as on the timer thread: a start or a stop that these bangs
+  // cause is recorded, so a metro that starts itself stays on its beat.
+  bool stopped = false;
+  {
+    bangFrameGuard frame(this);
+    for (int i = 0; i < bangs && !frame.StopWanted(); i++)
+      outputs[0].SendBang(thread);
+    stopped = frame.StopWanted();
+  }
+  if (stopped) StopMillis(thread);
+}
+
 void gMetro::DeliverDeferred(const deferredMessage& msg, YSE::THREAD thread) {
-  (void)msg;
+  if (msg.tag == blockTicker::TAG) {
+    TickOnBlock(thread);
+    return;
+  }
   std::int64_t bangs = 0;
   {
     storeGuard guard(busy);

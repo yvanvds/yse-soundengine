@@ -14981,6 +14981,93 @@
     ],
     "requires_midi_device": false
   },
+  ".voice": {
+    "category": "MIDI",
+    "description": "The note a synth plays with this patch as its voice: pitch, velocity, gate, pressure and bend. Sends nothing in a patch that is not a synth voice.",
+    "dsp_classes": [],
+    "inlets": [],
+    "is_dsp": false,
+    "name": ".voice",
+    "outlets": [
+      {
+        "doc": "The MIDI note number, when the note starts. .mtof makes it a frequency.",
+        "index": 0,
+        "label": "pitch",
+        "link": false,
+        "range": "0-127",
+        "type": "FLOAT"
+      },
+      {
+        "doc": "How hard the key was struck, when the note starts.",
+        "index": 1,
+        "label": "velocity",
+        "link": false,
+        "range": "0-1",
+        "type": "FLOAT"
+      },
+      {
+        "doc": "1 when the note starts and 0 when it is released, after every other value of the block.",
+        "index": 2,
+        "label": "gate",
+        "link": false,
+        "range": "0 or 1",
+        "type": "INT"
+      },
+      {
+        "doc": "The pressure on the key, when the note starts and as it changes.",
+        "index": 3,
+        "label": "pressure",
+        "link": false,
+        "range": "0-1",
+        "type": "FLOAT"
+      },
+      {
+        "doc": "The pitch wheel, when the note starts and as it moves. The patch decides how far it bends.",
+        "index": 4,
+        "label": "bend",
+        "link": false,
+        "range": "-1 to 1",
+        "type": "FLOAT"
+      }
+    ],
+    "params": [],
+    "requires_midi_device": false
+  },
+  ".voicectl": {
+    "category": "MIDI",
+    "description": "One MIDI controller of the note a synth plays with this patch as its voice. Sends nothing in a patch that is not a synth voice.",
+    "dsp_classes": [],
+    "inlets": [],
+    "is_dsp": false,
+    "name": ".voicectl",
+    "outlets": [
+      {
+        "doc": "The controller, when a note starts and as it moves.",
+        "index": 0,
+        "label": "value",
+        "link": false,
+        "range": "0-1",
+        "type": "FLOAT"
+      }
+    ],
+    "params": [
+      {
+        "default": "1",
+        "doc": "The controller number: 1 is the modulation wheel, 11 expression. Any other number than 0-127 sends nothing.",
+        "name": "number",
+        "range": "0-127",
+        "variadic": false
+      },
+      {
+        "default": "-1",
+        "doc": "The value until the controller is received for the first time; below 0 it is 0. An expression pedal wants 1 here, or the patch is silent without one.",
+        "name": "start",
+        "range": "0-1, or -1",
+        "variadic": false
+      }
+    ],
+    "requires_midi_device": false
+  },
   ".when": {
     "category": "TIME",
     "description": "On any input, sends the beat position and tempo of a named domain clock. It only reads the clock and never creates one.",
@@ -27845,7 +27932,7 @@
   },
   "~thispoly": {
     "category": "ENCAPSULATION",
-    "description": "Inside a ~poly: sets the voice busy or free for note allocation, mutes it, and reports its number.",
+    "description": "Inside a ~poly: sets the voice busy or free for note allocation, mutes it, and reports its number. In a patch that plays as a synth voice: tells the synth when the note is over.",
     "dsp_classes": [],
     "inlets": [
       {
@@ -27856,7 +27943,7 @@
           "BANG",
           "LIST"
         ],
-        "doc": "A number: non-zero busy, 0 free; a busy voice gets no note, midinote or midievent note-on. A signal: busy while any sample is non-zero. 'mute 1' / 'mute 0' mutes and unmutes the voice; 'automute 1' mutes it whenever it is not busy. A bang reports the voice count and number.",
+        "doc": "A number: non-zero busy, 0 free; a busy voice gets no note, midinote or midievent note-on. A signal: busy while any sample is non-zero. 'mute 1' / 'mute 0' mutes and unmutes the voice; 'automute 1' mutes it whenever it is not busy. A bang reports the voice count and number. As a synth voice, the note ends when the voice is no longer busy or is muted, and 'automute' does nothing.",
         "index": 0,
         "label": "busy",
         "range": ""
@@ -27866,7 +27953,7 @@
     "name": "~thispoly",
     "outlets": [
       {
-        "doc": "The voice number on a bang, from 1; 0 outside a ~poly.",
+        "doc": "The voice number on a bang, from 1; 0 outside a ~poly or a synth voice.",
         "index": 0,
         "label": "voice",
         "link": false,
@@ -27882,7 +27969,7 @@
         "type": "INT"
       },
       {
-        "doc": "The ~poly's voice count on a bang; 1 outside a ~poly.",
+        "doc": "The number of voices of the ~poly or the synth voice group on a bang, else 1.",
         "index": 2,
         "label": "voices",
         "link": false,

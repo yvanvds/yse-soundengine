@@ -12,8 +12,9 @@ spatial engine already does (3D panning, channels, reverb) applies to it.
 See the tutorials for worked, compilable walk-throughs:
 :doc:`/tutorials/06_first_synth`,
 :doc:`/tutorials/07_custom_dspvoice`,
-:doc:`/tutorials/08_instruments`, and
-:doc:`/tutorials/10_per_note_3d`.
+:doc:`/tutorials/08_instruments`,
+:doc:`/tutorials/10_per_note_3d`, and
+:doc:`/tutorials/16_patch_as_instrument`.
 
 .. note::
 
@@ -56,13 +57,25 @@ filter and a live-editable shared patch.
 .. doxygenfile:: synth/vaVoice.hpp
    :project: libYSE
 
+A patch as a voice
+------------------
+
+Plays a :cpp:class:`YSE::patcher`, one copy per voice. See
+:doc:`/patcher/synth_voice` and :doc:`/tutorials/16_patch_as_instrument`.
+
+.. doxygenfile:: synth/patcherVoice.hpp
+   :project: libYSE
+
 SFZ sampler voice
 -----------------
 
-Loads an SFZ instrument (region map + resident PCM) and plays it as a
-multi-layer sampler voice. See :doc:`/tutorials/08_instruments`.
+Loads an SFZ instrument (a region map and its samples, in memory or partly on
+the disk) and plays it as a multi-layer sampler voice. See :doc:`/tutorials/08_instruments`.
 
 .. doxygenfile:: synth/samplerVoice.hpp
+   :project: libYSE
+
+.. doxygenfile:: synth/residentSample.hpp
    :project: libYSE
 
 FM voice and DX7 banks

@@ -224,4 +224,7 @@ and a ``midievent`` note-on go:
 
 The middle outlet reports the voice's mute state whenever it changes through
 this object or through the ``~poly``. Outside a ``~poly`` it reports voice 0
-of 1 and changes nothing.
+of 1 and changes nothing, except in a patch that is the voice of a synth
+(:doc:`/patcher/synth_voice`). There it speaks to the synth: the voice ends when
+it is no longer busy, or on ``mute 1``. A bang reports the number of the voice in
+its group and the size of the group, and ``automute`` does nothing.

@@ -15,6 +15,8 @@
  *  @brief Engine-wide constants: the block size and the active sample rate.
  */
 
+#include <cstddef>
+
 #include "types.hpp"
 
 namespace YSE {
@@ -29,6 +31,11 @@ namespace YSE {
    *  count used by the file and streaming code; it does not follow
    *  ``SAMPLERATE``. */
   const UInt STREAM_BUFFERSIZE = 44100;
+
+  /** @brief The memory that an SFZ instrument may take for its samples when the
+   *         host does not say, in bytes: 256 MB. The samples of a larger one are
+   *         streamed from the disk while they play. */
+  constexpr std::size_t DEFAULT_SAMPLE_BUDGET = std::size_t{256} << 20;
 
   /** @brief The active engine sample rate, in Hz.
    *

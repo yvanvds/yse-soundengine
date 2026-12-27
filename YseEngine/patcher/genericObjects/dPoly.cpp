@@ -956,21 +956,32 @@ CONSTRUCT_DSP() {
   ADD_OUT_INT;
 
   ADD_DESCRIPTION("Inside a ~poly: sets the voice busy or free for note allocation, mutes it, "
-                  "and reports its number.");
+                  "and reports its number. In a patch that plays as a synth voice: tells the synth "
+                  "when the note is over.");
   ADD_CATEGORY(pCategory::ENCAPSULATION);
   INLET_DOC(0, "busy",
             "A number: non-zero busy, 0 free; a busy voice gets no note, midinote or midievent "
             "note-on. A signal: "
             "busy while any sample is non-zero. 'mute 1' / 'mute 0' mutes and unmutes the "
             "voice; 'automute 1' mutes it whenever it is not busy. A bang reports the voice "
-            "count and number.",
+            "count and number. As a synth voice, the note ends when the voice is no longer busy "
+            "or is muted, and 'automute' does nothing.",
             "");
-  OUTLET_DOC(0, "voice", "The voice number on a bang, from 1; 0 outside a ~poly.", "0-128");
+  OUTLET_DOC(0, "voice", "The voice number on a bang, from 1; 0 outside a ~poly or a synth voice.",
+             "0-128");
   OUTLET_DOC(1, "mute", "1 when the voice is muted, 0 when unmuted, as it changes.", "0 or 1");
-  OUTLET_DOC(2, "voices", "The ~poly's voice count on a bang; 1 outside a ~poly.", "1-128");
+  OUTLET_DOC(2, "voices",
+             "The number of voices of the ~poly or the synth voice group on a bang, else 1.",
+             "1-128");
+}
+
+voiceNote* dThisPoly::Note() const {
+  if (voice_ != nullptr || parent == nullptr) return nullptr;
+  return static_cast<const patcherImplementation*>(parent)->Note();
 }
 
 void dThisPoly::SetBusyFlag(bool on, YSE::THREAD thread) {
+  if (voiceNote* note = Note()) note->SetBusy(on);
   if (voice_ == nullptr) return;
   dPoly* host = voice_->Host();
   const int number = voice_->Number();
@@ -982,8 +993,17 @@ void dThisPoly::SetBusyFlag(bool on, YSE::THREAD thread) {
 
 BANG_IN(SetBang) {
   (void)inlet;
-  outputs[2].SendInt(voice_ != nullptr ? voice_->Host()->Voices() : 1, thread);
-  outputs[0].SendInt(voice_ != nullptr ? voice_->Number() : 0, thread);
+  int voices = 1;
+  int number = 0;
+  if (voice_ != nullptr) {
+    voices = voice_->Host()->Voices();
+    number = voice_->Number();
+  } else if (const voiceNote* note = Note()) {
+    voices = note->voices;
+    number = note->number;
+  }
+  outputs[2].SendInt(voices, thread);
+  outputs[0].SendInt(number, thread);
 }
 
 INT_IN(SetInt) {
@@ -1003,8 +1023,10 @@ LIST_IN(SetList) {
   float number = 0.f;
   if (word == "mute") {
     if (!Number(value, next, next, number)) number = 1.f;
-    if (voice_ == nullptr) return;
-    voice_->SetMute(number != 0.f);
+    voiceNote* note = Note();
+    if (note == nullptr && voice_ == nullptr) return;
+    if (note != nullptr) note->SetMuted(number != 0.f);
+    if (voice_ != nullptr) voice_->SetMute(number != 0.f);
     outputs[1].SendInt(number != 0.f ? 1 : 0, thread);
     return;
   }

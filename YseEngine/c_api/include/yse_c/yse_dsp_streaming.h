@@ -87,6 +87,7 @@
   - sfzSampler::instrument() with a samplerInstrument built in code: a C host
     builds an instrument as a YseSfzInstrument (yse_instrument.h) and hands it
     over with yse_dsp_sfz_sampler_set_instrument.
+  - sfzSampler::load() with a budget: the same way, from yse_sfz_load_budget.
 */
 
 #ifndef YSE_C_DSP_STREAMING_H_INCLUDED
@@ -586,9 +587,12 @@ YSE_C_API YseDspProcessor* yse_dsp_sfz_sampler_create(unsigned int voices);
 /* Tasks. The new instrument or voice pool plays from the next process call;
    notes sounding from the one it replaces stop. */
 
-/** Read the .sfz file `path` and decode its samples (sample paths are
-   relative to the file). Fails, keeping the instrument that plays, when the
-   file cannot be read or has no playable region. */
+/** Read the .sfz file `path` and its samples (sample paths are relative to the
+   file), with a memory budget of 256 MB: a larger instrument is streamed from
+   the disk while it plays. For another budget, give an instrument from
+   yse_sfz_load_budget to yse_dsp_sfz_sampler_set_instrument. Fails, keeping
+   the instrument that plays, when the file cannot be read or has no playable
+   region. */
 YSE_C_API YseStatus yse_dsp_sfz_sampler_load(YseDspProcessor* p, const char* path,
                                              unsigned int* task);
 /** Read the last file load read again. Fails without one. */
@@ -622,6 +626,12 @@ YSE_C_API unsigned long long yse_dsp_sfz_sampler_get_version(YseDspProcessor* p)
 YSE_C_API void yse_dsp_sfz_sampler_collect(YseDspProcessor* p);
 /** 1 while a pool waits to be freed. Any thread. */
 YSE_C_API int yse_dsp_sfz_sampler_get_collect_pending(YseDspProcessor* p);
+
+/** 1 when the host does not render in real time: a note then waits for samples
+   that come from the disk, instead of falling silent when they are late. 0 by
+   default. Any thread; from the next process call on. */
+YSE_C_API void yse_dsp_sfz_sampler_set_offline(YseDspProcessor* p, int on);
+YSE_C_API int yse_dsp_sfz_sampler_get_offline(YseDspProcessor* p);
 
 /* Audio side. */
 

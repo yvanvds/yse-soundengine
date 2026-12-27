@@ -242,7 +242,9 @@ void gBag::SendTo(const char* name, std::size_t nameLength, YSE::THREAD thread) 
     // object's outlet".
     p->PassData(burst[i], sendName, thread);
     if (toBus) {
-      Bus().publish(busAddress, BusValue{burst[i]}, physical);
+      // With the patcher's origin: its own .r objects have each value from the
+      // PassData above, so they skip the bus copy (issues #943, #1571).
+      Bus().publish(busAddress, BusValue{burst[i]}, physical, p->BusOrigin());
     }
   }
 }

@@ -12,6 +12,7 @@ namespace YSE {
   namespace PATCHER {
 
     class pObject;
+    class voiceSource;
     struct GraphState;
 
     /** @brief Which kind of request it is — ``read``, ``write``, or a
@@ -395,6 +396,15 @@ namespace YSE {
        */
       void SetResolver(pathResolver* resolver, unsigned int timeoutMs);
 
+      /**
+       *  @brief Refuse every request that writes a file, and tell @p source of it
+       *         (issue #1479): all the voices of a synth would write the same
+       *         one. Once, before anything is requested.
+       */
+      void RefuseWrites(voiceSource& source) {
+        refusesWritesFor_ = &source;
+      }
+
       /** @brief True while a path resolver is installed. Any thread. */
       bool HasResolver() const;
 
@@ -622,6 +632,8 @@ namespace YSE {
       // (issue #706), so nothing is left reading a slot when it goes.
       std::unique_ptr<Entry[]> entries_;
       std::atomic<std::uint64_t> dropped_{0};
+      // See RefuseWrites. Fixed once the scheduler is published.
+      voiceSource* refusesWritesFor_ = nullptr;
       // The last request's place in order (issue #1376).
       std::atomic<std::uint64_t> nextSequence_{0};
 

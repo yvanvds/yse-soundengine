@@ -337,23 +337,10 @@ void YSE::SOUND::managerObject::update() {
     scrubToLoadAndScheduleSetup();
   }
 
-  // Consume the flag atomically. Since #817 `runDelete` has two writers — the
-  // audio thread below (syncAndReleaseInUse) and the control thread
-  // (releaseUnpublished) — and the old test-then-unconditionally-clear would
-  // drop a set that landed between the two, stranding a flagged impl in
-  // `implementations` until close(): the very leak #817 is about. Exchange
-  // takes the request, and if the previous delete job is still in flight (it
-  // may already have walked the list before the flag was set) the request is
-  // handed back for the next tick rather than dropped. Re-queueing the same
-  // job object while it is queued would push one pointer into the pool ring
-  // twice, so the isQueued() guard stays.
-  if (runDelete.exchange(false)) {
-    if (!mgrDelete.isQueued()) {
-      INTERNAL::Global().addSlowJob(&mgrDelete);
-    } else {
-      runDelete = true;
-    }
-  }
+  // Two threads set the request: this one, in syncAndReleaseInUse(), and the
+  // control thread, in releaseUnpublished() and requestDelete() (issue #817).
+  // The job takes the request back when it runs, see managerJobs.hpp.
+  if (runDelete && !mgrDelete.isQueued()) INTERNAL::Global().addSlowJob(&mgrDelete);
 
   promoteReadyImpls();
   syncAndReleaseInUse();

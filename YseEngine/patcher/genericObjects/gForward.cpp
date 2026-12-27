@@ -26,7 +26,7 @@ namespace {
   // objects skip the bus echo; untagged under globalOnly, where the bus is the
   // only path.
   inline YSE::INTERNAL::BusOrigin OriginFor(int globalOnly, const patcherImplementation* p) {
-    return globalOnly ? 0 : p->BusOrigin();
+    return globalOnly ? voiceSource::EchoOrigin() : p->BusOrigin();
   }
 
   // The bus truncates a published name at kNameCapacity while the in-patcher

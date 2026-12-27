@@ -17,6 +17,8 @@
 #include "../dsp/filters/filterCoefficients.hpp"
 #include "../headers/constants.hpp"
 #include "../utils/misc.hpp"
+#include "samplePlan.h"
+#include "sampleStream.h"
 
 namespace YSE {
   namespace SYNTH {
@@ -39,6 +41,18 @@ namespace YSE {
     // of biQuad get coarse; the highest also stays under 0.45 times the rate.
     static const double kMinCutoff = 20.0;
     static const double kMaxCutoff = 20000.0;
+    // How a layer is read: in runs of at most so many samples out and frames in.
+    static const int kRunOutputs = static_cast<int>(STANDARD_BUFFERSIZE);
+    static const int kRunFrames = 1024;
+    // A step of more frames than this starts a new run: they are not all needed.
+    static const long kFarApart = 32;
+    // When its data is late, a layer fades out and in again in so many seconds. It
+    // has to have this much more than the block, so the fade out always fits.
+    static const Flt kStreamFadeSec = 0.005f;
+    static const double kStreamMargin = 0.01;
+    // A stream is certain to have this many frames, however fast they play.
+    static const double kStreamReach =
+        static_cast<double>(sampleStreamer::WINDOW - sampleStreamer::CHUNK);
 
     static inline Flt clampf(Flt v, Flt lo, Flt hi) {
       return v < lo ? lo : (v > hi ? hi : v);
@@ -227,44 +241,6 @@ namespace YSE {
       return depth * fade * static_cast<Flt>(std::sin(kTwoPi * phase));
     }
 
-    // ---- samplerInstrument ------------------------------------------------
-
-    bool samplerInstrument::load() {
-      if (!model.valid) return false;
-
-      samples.clear();
-      samples.resize(model.samples.size());
-      bool anyLoaded = false;
-      for (size_t i = 0; i < model.samples.size(); ++i) {
-        residentSample& rs = samples[i];
-        const DSP::sfzSample& src = model.samples[i];
-        if (src.silence) {
-          rs.silence = true;
-          rs.loaded = true;
-          rs.frames = 0;
-          anyLoaded = true;
-          continue;
-        }
-        DSP::fileBuffer ch0;
-        if (!ch0.load(src.path.c_str(), 0)) {
-          rs.loaded = false; // regions naming it will render silence
-          continue;
-        }
-        rs.frames = static_cast<long>(ch0.getLength());
-        rs.sampleRateAdjustment = ch0.getSampleRateAdjustment();
-        rs.fileRate = ch0.getFileSampleRate(); // rate-independent source (#637)
-        rs.loopStart = ch0.getFileLoopStart();
-        rs.loopEnd = ch0.getFileLoopEnd();
-        rs.channels.push_back(ch0);
-        DSP::fileBuffer ch1;
-        if (ch1.load(src.path.c_str(), 1)) rs.channels.push_back(ch1);
-        rs.loaded = true;
-        anyLoaded = true;
-      }
-      (void)anyLoaded;
-      return valid();
-    }
-
     // ---- samplerCounters --------------------------------------------------
 
     void samplerCounters::choke(int g, std::uint64_t order) {
@@ -388,7 +364,13 @@ namespace YSE {
       // earlier session at a different rate (issue #637).
       chokeFadeSamps = std::max(1, static_cast<int>(static_cast<Flt>(SAMPLERATE) * kChokeFadeSec));
       allocateShaping();
+      offline_ = other.offline_;
       // per-voice playback state stays at rest (fresh, independent of the prototype)
+    }
+
+    samplerVoice::~samplerVoice() {
+      for (Layer& L : layers)
+        letGo(L);
     }
 
     dspVoice* samplerVoice::clone() {
@@ -417,7 +399,17 @@ namespace YSE {
       note_.store(static_cast<int>(std::lround(midiNote)), std::memory_order_relaxed);
     }
 
+    void samplerVoice::takenAway() {
+      for (Layer& L : layers) {
+        letGo(L);
+        L.active = false;
+      }
+      phase = IDLE;
+      keyReleasePending_ = false;
+    }
+
     samplerVoice& samplerVoice::setInstrument(std::shared_ptr<samplerInstrument> i) {
+      samplerVoice::takenAway(); // from the notes of the one before
       inst = std::move(i);
       unplayed_ = std::make_shared<samplerCounters>();
       counters_ = unplayed_.get();
@@ -425,11 +417,11 @@ namespace YSE {
       return *this;
     }
 
-    bool samplerVoice::loadSFZ(const std::string& path) {
+    bool samplerVoice::loadSFZ(const std::string& path, std::size_t budget) {
       setInstrument(std::make_shared<samplerInstrument>());
       inst->model = DSP::loadSFZ(path);
       allocateShaping();
-      return inst->load();
+      return inst->load(budget);
     }
 
     bool samplerVoice::configure(const samplerConfig& cfg) {
@@ -437,30 +429,310 @@ namespace YSE {
       return cfg.build(*inst);
     }
 
-    // Same cubic kernel as DSP::interpolate4, with loop-region-aware tap fetch so
-    // the 4 taps stay valid across a seamless loop seam (spec §7).
-    Flt samplerVoice::cubic(const Flt* d, long n, double pos, long loopStart, long loopEnd,
-                            bool looping) {
-      const long loopLen = loopEnd - loopStart + 1;
-      auto tap = [&](long t) -> Flt {
-        // Before the loop is the attack, which plays as recorded.
-        if (looping && loopLen > 0 && t > loopEnd) t = loopStart + ((t - loopStart) % loopLen);
-        if (t < 0) t = 0;
-        if (t >= n) t = n - 1;
-        return d[t];
-      };
-      long i = static_cast<long>(std::floor(pos));
-      Flt frac = static_cast<Flt>(pos - static_cast<double>(i));
-      Flt a = tap(i - 1), b = tap(i), c = tap(i + 1), dd = tap(i + 2);
-      Flt cmb = c - b;
+    // Same cubic kernel as DSP::interpolate4: `frac` past frame `at`, with frame
+    // `before` for the one before that.
+    static inline Flt cubic(const Flt* frames, int before, int at, Flt frac) {
+      const Flt a = frames[before], b = frames[at], c = frames[at + 1], d = frames[at + 2];
+      const Flt cmb = c - b;
       return b + frac * (cmb - 0.1666667f * (1.0f - frac) *
-                                   ((dd - a - 3.0f * cmb) * frac + (dd + 2.0f * a - 3.0f * b)));
+                                   ((d - a - 3.0f * cmb) * frac + (d + 2.0f * a - 3.0f * b)));
     }
+
+    void samplerVoice::copyFrames(Layer& L, long first, std::int64_t place, int count, Flt* left,
+                                  Flt* right) {
+      const long loopLen = L.loopEnd - L.loopStart + 1;
+      while (count > 0) {
+        long from = first;
+        // Before the loop is the attack, which plays as recorded.
+        if (L.looping && from > L.loopEnd) from = L.loopStart + ((from - L.loopStart) % loopLen);
+        const long end = L.looping ? L.loopEnd + 1 : L.frames;
+        const bool inside = from >= 0 && from < end;
+        int n = inside ? static_cast<int>(std::min<long>(count, end - from)) : 1;
+        const long frame = clampl(from, 0, L.frames - 1);
+        const long inMemory = L.partial ? L.sample->resident(frame) : n;
+        if (inMemory > 0) {
+          n = static_cast<int>(std::min<long>(n, inMemory));
+          L.sample->read(frame, n, left, right);
+        } else {
+          // What comes after a loop that was left is in memory, not in the stream.
+          if (from <= L.loopEnd) n = static_cast<int>(std::min<long>(n, L.loopEnd + 1 - from));
+          n = copyStreamed(L, place + (frame - from), n, left, right);
+        }
+        first += n;
+        place += n;
+        left += n;
+        right += n;
+        count -= n;
+      }
+    }
+
+    template <typename Speed>
+    void samplerVoice::readLayer(Layer& L, int count, const Speed& speedAt, Flt* left, Flt* right) {
+      // Per channel the frame before the loop, then the frames of the run.
+      Flt frames[2][kRunFrames + 1];
+      // Per sample: where its frame and the one before it are, and how far past it.
+      int at[kRunOutputs], before[kRunOutputs];
+      Flt frac[kRunOutputs];
+
+      int done = 0;
+      while (done < count && L.numCh > 0 && !L.sampleDone) {
+        // Go through the positions first. In the run a loop goes straight on, except
+        // that the frame before its start is the recorded one, not its last.
+        const long first = static_cast<long>(L.pos) - 1;
+        const std::int64_t place = placeOf(L);
+        long toSlot = 1 - first; // from the number of a frame to its place in the run
+        long slot = 2;
+        int n = 0;
+        while (done + n < count && !L.sampleDone) {
+          const long frame = static_cast<long>(L.pos);
+          const long next = frame + toSlot;
+          if (next + 2 > kRunFrames || next - slot > kFarApart) break;
+          slot = next;
+          at[n] = static_cast<int>(slot);
+          before[n] = L.looping && frame == L.loopStart ? 0 : at[n] - 1;
+          frac[n] = static_cast<Flt>(L.pos - static_cast<double>(frame));
+          L.pos += speedAt(done + n);
+          ++n;
+          if (L.looping) {
+            while (L.pos >= L.loopWrap) {
+              L.pos -= L.loopFrames;
+              toSlot += L.loopEnd - L.loopStart + 1;
+              L.unrolled += L.loopEnd - L.loopStart + 1;
+            }
+          } else if (L.pos > static_cast<double>(L.endFrame)) {
+            L.sampleDone = true;
+          }
+          if (!(L.pos >= 0.0)) L.sampleDone = true; // NaN, from a pitch wheel that was
+        }
+
+        Flt* out = left + done;
+        if (L.fade == 0.0f && L.fadeStep == 0.0f) { // its data is late: it only keeps its place
+          std::fill(out, out + n, 0.0f);
+          if (right != nullptr) std::fill(right + done, right + done + n, 0.0f);
+          done += n;
+          continue;
+        }
+        if (L.waits && L.stream != nullptr) L.stream->position(place, L.streamRate);
+        frames[0][0] = L.beforeLoop[0];
+        frames[1][0] = L.beforeLoop[1];
+        copyFrames(L, first, place, static_cast<int>(slot) + 2, frames[0] + 1, frames[1] + 1);
+        if (L.numCh == 1) {
+          for (int i = 0; i < n; ++i)
+            out[i] = cubic(frames[0], before[i], at[i], frac[i]);
+        } else if (right == nullptr) {
+          for (int i = 0; i < n; ++i)
+            out[i] = 0.5f * (cubic(frames[0], before[i], at[i], frac[i]) +
+                             cubic(frames[1], before[i], at[i], frac[i]));
+        } else {
+          Flt* outRight = right + done;
+          for (int i = 0; i < n; ++i) {
+            out[i] = cubic(frames[0], before[i], at[i], frac[i]);
+            outRight[i] = cubic(frames[1], before[i], at[i], frac[i]);
+          }
+        }
+        if (L.missing) fadeStreamed(L, n, out, right == nullptr ? nullptr : right + done);
+        done += n;
+      }
+      std::fill(left + done, left + count, 0.0f);
+      if (right != nullptr) std::fill(right + done, right + count, 0.0f);
+    }
+
+    // ---- streaming (issue #1477) ------------------------------------------
+
+    std::int64_t samplerVoice::placeOf(const Layer& L) {
+      return static_cast<std::int64_t>(L.pos) - 1 + L.unrolled;
+    }
+
+    playOrder samplerVoice::orderOf(const Layer& L) {
+      playOrder order;
+      order.looping = L.looping;
+      order.loopStart = L.loopStart;
+      order.loopEnd = L.loopEnd;
+      order.unrolled = L.unrolled;
+      if (!L.looping) order.end = L.unrolled + L.lastFrame + 1;
+      return order;
+    }
+
+    std::int64_t samplerVoice::firstMissing(const Layer& L, std::int64_t place) {
+      const playOrder order = orderOf(L);
+      std::int64_t turned = 0; // frames of the loop that were there
+      while (place < order.end) {
+        const long frame = static_cast<long>(std::max<std::int64_t>(0, order.frameAt(place)));
+        long n = L.sample->resident(frame);
+        if (n == 0) return place;
+        if (L.looping) {
+          n = std::min(n, L.loopEnd + 1 - frame);
+          if (frame >= L.loopStart) turned += n;
+          if (turned >= order.loopFrames()) break; // all of it
+        }
+        place += n;
+      }
+      return NO_PLACE;
+    }
+
+    std::int64_t samplerVoice::readyUntil(const Layer& L, std::int64_t place, std::int64_t want) {
+      std::int64_t from = 0, until = 0;
+      if (L.stream != nullptr) L.stream->range(from, until);
+      place = firstMissing(L, place);
+      if (place < want && place >= from && place < until) place = firstMissing(L, until);
+      return place;
+    }
+
+    bool samplerVoice::rendersOffline() const {
+      return offline_ || sampleStreamer::rendersOffline();
+    }
+
+    void samplerVoice::openStream(Layer& L) const {
+      const std::int64_t place = placeOf(L);
+      const std::int64_t start = firstMissing(L, place);
+      L.missing = start != NO_PLACE;
+      if (!L.missing || L.sample->file == nullptr) return;
+      const bool offline = rendersOffline();
+      L.stream = sampleStreamer::get().claim(*L.sample->file, offline);
+      if (L.stream == nullptr) return; // followStream() tries again
+      L.streamRate = L.baseSpeed * static_cast<double>(SAMPLERATE);
+      L.stream->exact(offline);
+      L.stream->position(place, L.streamRate);
+      playOrder order = orderOf(L);
+      order.start = start;
+      L.stream->play(order, false);
+    }
+
+    void samplerVoice::leaveLoop(Layer& L) const {
+      if (!L.looping) return;
+      L.looping = false;
+      if (!L.partial || L.lost) return;
+      if (L.stream == nullptr || static_cast<long>(L.pos) > L.loopEnd) {
+        // The loop was all in memory, or the note ends before its first block.
+        letGo(L);
+        openStream(L);
+        return;
+      }
+      playOrder order = orderOf(L);
+      order.looping = true;
+      order.leaveAt = L.unrolled + L.loopEnd + 1;
+      order.resumeAt = std::min(order.end, order.leaveAt + L.sample->resident(L.loopEnd + 1));
+      if (order.resumeAt >= order.end) { // all that comes after it is in memory
+        order.end = std::min(order.end, order.leaveAt);
+        order.resumeAt = order.leaveAt;
+      }
+      L.stream->play(order, true);
+    }
+
+    void samplerVoice::awaitStream(Layer& L, std::int64_t place, std::int64_t want) {
+      sampleStreamer& loaders = sampleStreamer::get();
+      while (!L.stream->unreadable()) {
+        const std::uint32_t seen = loaders.reads();
+        const std::int64_t ready = readyUntil(L, place, want);
+        if (ready >= want) return;
+        std::int64_t from = 0, until = 0;
+        L.stream->range(from, until);
+        if (from > ready) { // left out while nobody waited for it
+          playOrder order = orderOf(L);
+          order.start = ready;
+          L.stream->play(order, false);
+        }
+        loaders.awaitRead(seen);
+      }
+    }
+
+    int samplerVoice::copyStreamed(Layer& L, std::int64_t place, int count, Flt* left, Flt* right) {
+      std::int64_t from = 0, until = 0;
+      if (L.stream != nullptr) {
+        if (L.waits) awaitStream(L, place, place + 1);
+        L.stream->range(from, until);
+      }
+      if (place >= from && place < until) {
+        count = static_cast<int>(std::min<std::int64_t>(count, until - place));
+        L.stream->read(place, count, left, right);
+        return count;
+      }
+      if (place < from) count = static_cast<int>(std::min<std::int64_t>(count, from - place));
+      std::fill_n(left, count, 0.0f);
+      std::fill_n(right, count, 0.0f);
+      L.starved = true;
+      return count;
+    }
+
+    void samplerVoice::followStream(Layer& L, double speed, int blockLen) const {
+      if (L.lost) {
+        if (L.fade == 0.0f) letGo(L);
+        return;
+      }
+      if (L.stream == nullptr) openStream(L); // there was none when it wanted one
+      if (!L.missing) return;
+
+      const double rate = static_cast<double>(SAMPLERATE);
+      if (!(speed >= 0.0)) speed = 0.0; // NaN, from a pitch wheel that was
+      const std::int64_t place = placeOf(L);
+      const double ahead = speed * (static_cast<double>(blockLen) + kStreamMargin * rate) + 4.0;
+      const std::int64_t want = place + static_cast<std::int64_t>(std::min(ahead, kStreamReach));
+      L.starved = false;
+      L.waits = L.stream != nullptr && rendersOffline();
+      if (L.stream != nullptr) {
+        L.streamRate = std::min(speed, 1000.0) * rate;
+        L.stream->exact(L.waits);
+        L.stream->position(place, L.streamRate);
+        if (L.waits) awaitStream(L, place, want);
+      }
+
+      const Flt fadeSamples = std::max(1.0f, kStreamFadeSec * static_cast<Flt>(SAMPLERATE));
+      const std::int64_t ready = readyUntil(L, place, want);
+      if (ready >= want) {
+        if (L.fade < 1.0f) L.fadeStep = 1.0f / fadeSamples;
+        return;
+      }
+      if (L.stream == nullptr || L.stream->unreadable()) L.lost = true;
+      if (L.fade == 0.0f || L.fadeStep < 0.0f) {
+        L.fadeStep = std::min(0.0f, L.fadeStep);
+        return; // it is silent, or will be
+      }
+      // Out over the frames that there are: the last sample reads two past its own.
+      const double there = static_cast<double>(ready - place - 4) / std::max(speed, 1e-6);
+      const Flt over = std::floor(std::min(static_cast<Flt>(there), fadeSamples));
+      if (over >= 1.0f)
+        L.fadeStep = -L.fade / over;
+      else
+        L.fade = L.fadeStep = 0.0f;
+      dropOut(L);
+    }
+
+    void samplerVoice::fadeStreamed(Layer& L, int count, Flt* left, Flt* right) {
+      if (L.fadeStep != 0.0f) {
+        for (int i = 0; i < count; ++i) {
+          L.fade = clampf(L.fade + L.fadeStep, 0.0f, 1.0f);
+          left[i] *= L.fade;
+          if (right != nullptr) right[i] *= L.fade;
+        }
+        if (L.fade == 0.0f || L.fade == 1.0f) L.fadeStep = 0.0f;
+      }
+      if (!L.starved || L.fade == 0.0f) return;
+      // It went so much faster than expected that there was no time to fade.
+      if (L.fadeStep >= 0.0f) dropOut(L);
+      L.fade = L.fadeStep = 0.0f;
+    }
+
+    void samplerVoice::dropOut(Layer& L) {
+      if (L.sample->file == nullptr) return;
+      sampleStreamer::trouble reason = sampleStreamer::SLOW_DISK;
+      if (L.stream == nullptr)
+        reason = sampleStreamer::NO_STREAM;
+      else if (L.stream->unreadable())
+        reason = sampleStreamer::UNREADABLE;
+      sampleStreamer::get().droppedOut(*L.sample->file, reason);
+    }
+
+    void samplerVoice::letGo(Layer& L) {
+      if (L.stream == nullptr) return;
+      L.stream->giveBack();
+      L.stream = nullptr;
+    }
+
+    // ---- starting a note ---------------------------------------------------
 
     void samplerVoice::armLayer(Layer& L, int regionIndex) {
       const DSP::sfzRegion& r = inst->model.regions[static_cast<size_t>(regionIndex)];
-      // Non-const to take a raw Flt* for reading; the PCM itself is never written.
-      residentSample& rs = inst->samples[static_cast<size_t>(r.sampleIndex)];
+      const residentSample& rs = inst->samples[static_cast<size_t>(r.sampleIndex)];
 
       L.active = true;
       L.finished = false;
@@ -472,13 +744,11 @@ namespace YSE {
       if (rs.silence || !rs.loaded || frames <= 0) {
         L.numCh = 0;
         L.frames = 0;
-        L.ch[0] = L.ch[1] = nullptr;
       } else {
-        L.numCh = std::min<int>(2, static_cast<int>(rs.channels.size()));
-        L.ch[0] = rs.channels[0].getPtr();
-        L.ch[1] = L.numCh > 1 ? rs.channels[1].getPtr() : nullptr;
+        L.numCh = rs.channelCount();
         L.frames = frames;
       }
+      L.sample = &rs;
       L.stereo = L.numCh > 1 && samples.size() > 1;
 
       // pitch / tuning (spec §6). A region that a controller starts has no key: it
@@ -494,28 +764,30 @@ namespace YSE {
       L.baseSpeed = ratio * static_cast<double>(rateAdjustment(rs));
 
       // playback bounds (spec §7)
-      const long lastFrame = frames > 0 ? frames - 1 : 0;
-      L.offset = clampl(r.offset, 0, lastFrame);
-      L.endFrame = (r.endFrame == DSP::SFZ_UNSET) ? lastFrame : clampl(r.endFrame, 0, lastFrame);
+      const playBounds bounds = boundsOf(r, rs);
+      L.offset = bounds.offset;
+      L.endFrame = bounds.endFrame;
       L.pos = static_cast<double>(L.offset);
-      // What the loop opcodes leave open comes from the loop the file marks, as
-      // far as the region plays it.
-      const bool marked = rs.loopEnd != DSP::SFZ_UNSET;
-      L.loopMode = r.loopMode;
-      if (L.loopMode == DSP::SFZ_LOOP_FROM_FILE)
-        L.loopMode = marked ? DSP::SFZ_LOOP_CONTINUOUS : DSP::SFZ_NO_LOOP;
-      long ls = r.loopStart;
-      if (ls == DSP::SFZ_UNSET) ls = marked ? rs.loopStart : 0;
-      long le = r.loopEnd;
-      if (le == DSP::SFZ_UNSET) le = marked ? std::min(rs.loopEnd, L.endFrame) : L.endFrame;
-      ls = clampl(ls, 0, lastFrame);
-      le = clampl(le, 0, lastFrame);
-      L.loopStart = ls;
-      L.loopEnd = le;
-      L.loopWrap = static_cast<double>(le) + 1.0;
-      L.loopFrames = static_cast<double>(le - ls) + 1.0;
-      L.looping = (L.loopMode == DSP::SFZ_LOOP_CONTINUOUS || L.loopMode == DSP::SFZ_LOOP_SUSTAIN) &&
-                  ls < le && frames > 0;
+      L.loopMode = bounds.loopMode;
+      L.looping = bounds.looping;
+      L.loopStart = bounds.loopStart;
+      L.loopEnd = bounds.loopEnd;
+      L.loopWrap = static_cast<double>(L.loopEnd) + 1.0;
+      L.loopFrames = static_cast<double>(L.loopEnd - L.loopStart) + 1.0;
+      if (L.looping && L.numCh > 0) {
+        const long before = std::max(0L, L.loopStart - 1);
+        L.beforeLoop[0] = L.beforeLoop[1] = 0.0f;
+        if (rs.resident(before) > 0) rs.read(before, 1, &L.beforeLoop[0], &L.beforeLoop[1]);
+      }
+
+      // streaming: startSet() opens the stream
+      L.partial = L.numCh > 0 && !rs.heads.empty();
+      L.missing = false;
+      L.lastFrame = bounds.lastRead(L.frames);
+      L.unrolled = 0;
+      L.waits = L.lost = L.starved = false;
+      L.fade = 1.0f;
+      L.fadeStep = 0.0f;
 
       // amplitude: volume * velocity-track * crossfade (constant NOTE_ON gain, §8)
       const Flt volGain = std::pow(10.0f, r.volumeDb / 20.0f);
@@ -736,8 +1008,10 @@ namespace YSE {
 
     void samplerVoice::endAttackLayers() {
       Layer* attack = layerSet(DSP::SFZ_TRIGGER_ATTACK);
-      for (int k = 0; k < DSP::YSE_MAX_REGION_LAYERS; ++k)
+      for (int k = 0; k < DSP::YSE_MAX_REGION_LAYERS; ++k) {
         if (attack[k].active) attack[k].finished = true;
+        letGo(attack[k]);
+      }
     }
 
     // ---- controllers (issue #1472) ----------------------------------------
@@ -844,6 +1118,7 @@ namespace YSE {
     void samplerVoice::startNote() {
       // Reset every layer to rest first, so a dropped note leaves no stale state.
       for (auto& L : layers) {
+        letGo(L);
         L.active = false;
         L.finished = false;
         L.regionIndex = -1;
@@ -951,6 +1226,7 @@ namespace YSE {
         }
         // A one-shot ends at its sample's end, which silence never reaches.
         if (L.loopMode == DSP::SFZ_ONE_SHOT && L.numCh == 0) L.finished = true;
+        if (L.partial) openStream(L);
 
         // A release sample is rt_decay dB softer for each second the note lasted.
         const Flt decay = inst->model.regions[static_cast<size_t>(regionIndices[k])].rtDecay;
@@ -1004,7 +1280,7 @@ namespace YSE {
             L.shape->filterEg.env.gateOff();
             L.shape->pitchEg.env.gateOff();
           }
-          if (L.loopMode == DSP::SFZ_LOOP_SUSTAIN) L.looping = false; // play out on release
+          if (L.loopMode == DSP::SFZ_LOOP_SUSTAIN) leaveLoop(L); // play out on release
         }
       }
     }
@@ -1059,19 +1335,18 @@ namespace YSE {
         Flt* in = shapeIn_.getPtr();
         const Flt* sound = in;
         const Flt* soundRight = nullptr; // null: the same as the left
+        const auto speedIn = [&](int s) { return from + speedStep * static_cast<double>(s); };
         if (L.stereo) {
           if (shapeRight_.getLength() != static_cast<UInt>(n))
             shapeRight_.resize(static_cast<UInt>(n));
           Flt* inRight = shapeRight_.getPtr();
-          for (int s = 0; s < n; ++s)
-            in[s] = readStereo(L, from + speedStep * static_cast<double>(s), inRight[s]);
+          readLayer(L, n, speedIn, in, inRight);
           soundRight = inRight;
           if (S.filtered)
             soundRight =
                 (*S.rightFilter)(shapeRight_, nullptr, nullptr, nullptr, nullptr, nullptr).getPtr();
         } else {
-          for (int s = 0; s < n; ++s)
-            in[s] = readSample(L, from + speedStep * static_cast<double>(s));
+          readLayer(L, n, speedIn, in, nullptr);
         }
         from = to;
         if (S.filtered)
@@ -1119,6 +1394,11 @@ namespace YSE {
           L.bendRatio = std::pow(2.0, cents / 1200.0);
         }
         double speed = L.baseSpeed * L.bendRatio;
+        if (L.missing && !L.sampleDone) {
+          double moved = L.shape != nullptr ? static_cast<double>(L.shape->pitch) : 0.0; // cents
+          if (glidePos_ < glideSamps_) moved += glideAt(glidePos_) * static_cast<double>(L.glide);
+          followStream(L, moved == 0.0 ? speed : speed * std::exp2(moved / 1200.0), blockLen);
+        }
         if (L.shape != nullptr) {
           const Flt levels[2] = {level, levelRight}, steps[2] = {step, stepRight};
           renderShaped(L, speed, levels, steps, blockLen);
@@ -1131,27 +1411,23 @@ namespace YSE {
             speedStep = speed * (to - from) / static_cast<double>(blockLen);
             speed *= from;
           }
-          if (L.stereo && right != nullptr) {
-            for (int s = 0; s < blockLen; ++s) {
+          const auto speedIn = [&](int) {
+            const double now = speed;
+            speed += speedStep;
+            return now;
+          };
+          Flt in[kRunOutputs], inRight[kRunOutputs];
+          const Flt* soundRight = L.stereo ? inRight : in;
+          for (int at = 0; at < blockLen; at += kRunOutputs) {
+            const int n = std::min(kRunOutputs, blockLen - at);
+            readLayer(L, n, speedIn, in, L.stereo ? inRight : nullptr);
+            for (int s = 0; s < n; ++s) {
               const Flt env = L.env.tick();
-              Flt rightVal = 0.0f;
-              const Flt leftVal = readStereo(L, speed, rightVal);
-              speed += speedStep;
               level += step;
-              levelRight += stepRight;
-              out[s] += leftVal * level * env;
-              right[s] += rightVal * levelRight * env;
-            }
-          } else {
-            for (int s = 0; s < blockLen; ++s) {
-              const Flt env = L.env.tick();
-              const Flt sampleVal = readSample(L, speed);
-              speed += speedStep;
-              level += step;
-              out[s] += sampleVal * level * env;
+              out[at + s] += in[s] * level * env;
               if (right != nullptr) {
                 levelRight += stepRight;
-                right[s] += sampleVal * levelRight * env;
+                right[at + s] += soundRight[s] * levelRight * env;
               }
             }
           }
@@ -1165,6 +1441,7 @@ namespace YSE {
         } else if (L.env.atEnd()) {
           L.finished = true;
         }
+        if (L.finished || L.sampleDone) letGo(L);
       }
     }
 

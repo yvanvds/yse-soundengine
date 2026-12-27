@@ -76,7 +76,7 @@ one row per instrument:
 | Verdict | `ok`, or `check` when the last column lists a problem |
 | Regions, Dropped | how many regions play, and how many are left out because their sample is missing |
 | Skipped opcodes | what the parser does not know. Labels and `ampeg_dynamic` do not change the sound and are no problem |
-| RAM | what the samples take in memory, as 32-bit floats |
+| RAM | what the samples take in memory: 16-bit and 24-bit files stay that, the rest is 32-bit float |
 | Keys | the range that plays |
 | Peak soft, Peak loud | the loudest single note at each velocity |
 

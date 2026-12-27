@@ -3,6 +3,7 @@
 
 #include "../pObject.h"
 #include "TimerThread.h"
+#include "blockTicker.h"
 #include "clockBridge.h"
 #include "messageScheduler.h"
 #include "timerBridge.h"
@@ -284,6 +285,10 @@ namespace YSE {
     void Teardown(YSE::THREAD thread) override;
     void StopTimer() override;
 
+    // In the copy a synth voice plays, a run in milliseconds is on the block
+    // clock (issue #1479): the timer's place goes back.
+    void EnterVoiceCopy() override;
+
     // A live SetParams stores `period` / `periodbeats` at once, on the caller's
     // thread, instead of queueing them for the next rendered block (issue
     // #1218). Both are atomics, and every reader (the timer worker's Bang(),
@@ -455,6 +460,9 @@ namespace YSE {
     std::int64_t emitted = 0;
     // The wakeup this object is waiting on, or 0. One clock per object.
     messageScheduler::Handle pending = 0;
+    // The millisecond run in the copy a synth voice plays. Guarded too.
+    blockTicker ticker;
+    void TickOnBlock(YSE::THREAD thread);
   };
 }
 }

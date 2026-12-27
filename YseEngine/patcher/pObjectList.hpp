@@ -248,6 +248,7 @@ namespace YSE {
    *  - MIDI hygiene: ``M_MIDIFLUSH``, ``M_MAKENOTE``, ``M_STRIPNOTE``,
    *    ``M_FLUSH``, ``M_SUSTAIN``.
    *  - Voice allocation: ``M_POLY``.
+   *  - The note of a synth voice: ``M_VOICE``, ``M_VOICECTL``.
    *  - Note analysis: ``M_BORAX``.
    *  - Note bookkeeping: ``M_OFFER``.
    *  - Conversion: ``MIDITOFREQUENCY``, ``FREQUENCYTOMIDI``, ``G_ATODB``,
@@ -1322,6 +1323,10 @@ namespace YSE {
     // Inside a ``~poly`` voice: the MIDI the ~poly's ``midievent`` and
     // ``mpeevent`` give that voice (issue #756). See genericObjects/dPoly.h.
     DEFOBJ(M_POLYMIDIIN, ".polymidiin");
+    // The note of a patch that plays as a synth voice (issue #1479). See
+    // SYNTH::patcherVoice.
+    DEFOBJ(M_VOICE, ".voice");
+    DEFOBJ(M_VOICECTL, ".voicectl");
     DEFOBJ(M_MIDIINFO, ".midiinfo");
     DEFOBJ(M_MIDIFLUSH, ".midiflush");
     DEFOBJ(M_MAKENOTE, ".makenote");

@@ -585,5 +585,7 @@ Where to go next
   ``~poly``, ``.in``, ``.out``, ``~in``, ``~out`` and ``~thispoly``.
 - :doc:`objects/spectral`: the reference for ``~pfft``, ``~fftin``,
   ``~fftout`` and ``~fftinfo``.
+- :doc:`synth_voice`: voices made by a ``YSE::synth`` instead of a ``~poly``,
+  so a clip or a keyboard can play them and each note has a place of its own.
 - :doc:`host_io`: send/receive and the named bus, and how names are scoped.
 - :doc:`realtime`: how the flat graph reaches the audio thread.

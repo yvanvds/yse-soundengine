@@ -111,7 +111,9 @@ Phase 6 — Synths, instruments, and effects
 ------------------------------------------
 
 Polyphonic synthesis, custom and sampled/FM instruments, channel-strip
-mixing, and per-note 3D. These correspond to ``Demo18``–``Demo21``.
+mixing, and per-note 3D. The first five correspond to ``Demo18``–``Demo21``.
+The last one plays a patch as a synth and has no demo program: the test suite
+runs its code, in ``Tests/synth/test_patcher_voice_synth.cpp``.
 
 .. toctree::
    :maxdepth: 1
@@ -121,6 +123,7 @@ mixing, and per-note 3D. These correspond to ``Demo18``–``Demo21``.
    08_instruments
    09_mixing_inserts_sends
    10_per_note_3d
+   16_patch_as_instrument
 
 Phase 7 — Musical time
 ----------------------

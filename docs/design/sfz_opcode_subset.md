@@ -32,9 +32,10 @@ in unchanged:
 - **All parsing is offline.** The parser runs on the setup / slow-pool
   thread only and produces RT-ready structures. The audio thread never
   parses text, opens files, or allocates.
-- **Full preload is the v1 default.** Every region's sample is loaded
-  fully into RAM at setup; there is no disk streaming for the sampler in
-  v1. See [§9](#preload-policy).
+- **What fits a memory budget is preloaded.** An instrument is loaded fully
+  into RAM at setup. One that is larger than its budget keeps the start of
+  its samples there and streams the rest (#1477). See
+  [§9](#preload-policy).
 
 This follows the design-issue-first pattern proven by
 [synth_core.md][doc-synth] ([#151][gh-151]) and
@@ -112,9 +113,9 @@ without a new design pass:
 - **No SFZ v2 / ARIA extensions**, no scripting/`v2` opcodes, no XML
   `<control>` macros beyond `default_path`, `set_ccN` and `label_ccN`.
 - **No SoundFont 2 (`.sf2`) import.** SFZ only.
-- **No disk streaming for the sampler in v1.** Full preload only
-  ([§9](#preload-policy)). The epic reserves the right to flip this
-  default in a later design pass; until then, streaming is out.
+- **Disk streaming was not part of v1.** It has its own design,
+  [sampler_streaming.md](sampler_streaming.md) (#1476), and is IN since #1477
+  ([§9](#preload-policy)).
 - **No per-region effects, no equaliser, no SFZ v2 envelopes and LFOs**
   (`egN_*`, `lfoN_*`), no effect sends. A filter, the filter and pitch EGs and
   the three LFOs of SFZ v1 are IN since #1473
@@ -885,48 +886,56 @@ and pitch EGs are the same envelope with a depth in cents
 
 ## Preload policy
 
-**v1 loads every region's sample fully into RAM at parse/setup time.
-There is no disk streaming for the sampler.** Rationale and consequences:
+An instrument has a **memory budget**: 256 MB, or what the host gives to
+`samplerInstrument::load`, `samplerVoice::loadSFZ`, `sfzSampler::load` or
+`yse_sfz_load_budget`. The full design, with its reasons and measurements, is
+[sampler_streaming.md](sampler_streaming.md) (#1476, #1477).
+
+**An instrument that fits its budget is loaded fully into RAM at setup
+time.** Rationale and consequences:
 
 - **Real-time safety is structural.** With the whole sample resident, the
-  voice's `process()` is a pure in-RAM interpolated read — no disk I/O,
-  no streaming double-buffer state machine, no underrun handling on the
-  audio thread. This is the same reason the synth core allocates
+  voice's `process()` is a pure in-RAM interpolated read: no disk I/O and
+  nothing that can be late. This is the same reason the synth core allocates
   everything in `clone()`.
 - **Polyphony is cheap and correct.** Many voices can read the *same*
   resident buffer at *different* positions simultaneously (a struck chord
   across one velocity layer) with no per-voice file handle and no
   contention — see [§10](#buffer-sharing-and-the-engine-loaders).
-- **Loading happens on the slow pool.** The parse job and the sample
-  loads run on the single-threaded setup/slow pool (the same pool that
-  clones voices and loads `sound` file buffers), off the audio thread. A
-  sampler instrument is not playable until all its samples finish
-  loading and it reaches `OBJECT_READY` — identical to how a file-backed
-  `YSE::sound` is not playable until its buffer loads
-  ([synth_core.md §8][doc-synth]).
+- **Loading is off the audio thread.** The parse job and the sample loads
+  run where the host calls `loadSFZ`, or on the setup/slow pool.
+
+**One that does not fit is streamed.** The start of every sample stays in RAM,
+equally long in playing time and at least 0.5 s, and so does a start at each
+other place a note can jump to: every `offset`, and the frame after the end of
+a `loop_sustain` loop. A layer that plays past what is in RAM claims a stream
+from one pool for the process, which two loader threads keep filled:
+
+- The audio thread never waits for the disk. When data is late the layer fades
+  out in 5 ms, keeps its place and fades in again. The host sees it in
+  `system::sampleDropouts()` and in the log.
+- While `renderOffline()` runs, or with `sfzSampler::offline(true)`, a voice
+  waits instead, so the render is bit for bit that of the loaded instrument.
+- WAV, AIFF and FLAC files are streamed. Ogg Vorbis, Opus and MP3 files are
+  loaded whole, because a seek does not give the same samples, and so is
+  everything that comes through custom IO.
 
 ### Memory budget guidance
 
-Full preload trades RAM for RT-safety. Guidance (advisory, surfaced in
-docs, not enforced by code in v1):
-
-- Uncompressed cost ≈ `Σ_regions (uniqueFileFrames × channels × 4 bytes)`
-  (engine buffers are 32-bit float). **Unique files, not regions** — many
-  regions sharing one multisample file cost that file once
+- An instrument takes `Σ_files (frames × channels × bytes per value)` when it
+  is loaded whole, with at most two channels, and 2 bytes for a 16-bit file, 3
+  for a 24-bit one and 4 for any other (#1570). **Unique files, not regions**:
+  many regions sharing one multisample file cost that file once
   ([§10](#buffer-sharing-and-the-engine-loaders)).
-- A 60-key, 3-velocity-layer, stereo, 2 s-per-sample 44.1 kHz instrument
-  is roughly `180 × 2 × 88200 × 4 B ≈ 127 MB` if every layer is a
-  distinct 2 s file. This is the kind of number that motivates streaming;
-  it is why the epic reserves the option to flip the default later.
-- **The default may be revisited** ([#148][gh-148] non-goals) if a
-  concrete large-library use case lands — but let the record be honest
-  about the cost: `abstractSoundFile`'s streaming double-buffer serves
-  **one playhead per file**, while a sampler chord is many voices at
-  *different positions in the same file*. Sampler streaming therefore
-  needs per-voice stream windows (per-voice prefetch state, per-voice
-  refill scheduling), which is a real design pass, not a wiring change.
-  Full preload is chosen because it is structurally RT-safe, not because
-  streaming would be easy later.
+- A 60-key, 3-velocity-layer, stereo, 2 s-per-sample 44.1 kHz instrument is
+  roughly `180 × 2 × 88200 × 3 B ≈ 95 MB` if every layer is a distinct 2 s
+  file of 24 bits.
+- `samplerInstrument::memory()` is what it takes with its budget, and `size()`
+  what it would take whole. The windows of the streams come on top, shared by
+  all instruments: at most 0.5 MB for each layer that streams at once.
+- A budget of 0 streams all it can, `SIZE_MAX` loads everything. More memory
+  means fewer reads, since a note that ends well within the start of its
+  sample never touches the disk.
 
 ---
 
@@ -951,9 +960,13 @@ inventing its own:
   loads that WAV once. The shared buffers are **immutable after load**,
   so any number of voices read them concurrently on the audio thread
   without synchronisation.
-- **`DSP::fileBuffer`** is the concrete resident buffer type (a
-  `drawableBuffer` with `load(path, channel)`), suitable for the resident
-  full-preload store. One `fileBuffer` per channel per unique file.
+- **`SYNTH::residentSample`** holds one unique file: its first two channels,
+  interleaved, in the format of the file (#1570). `samplerVoice::copyFrames`
+  is the only place where a voice gets its frames: a run of them, in the order
+  they are played, as float. Of an instrument that is streamed it has only parts
+  ([§9](#preload-policy)), and the voice gets the rest from a `sampleStream`. An
+  instrument built in code can give a
+  `DSP::fileBuffer` per channel instead.
 - Lifetime: the shared sample buffers are owned by the parsed
   `sfzInstrument`, which is owned (shared-pointer) by the voice-group
   prototype and every clone. They are freed on the slow pool when the
@@ -1220,8 +1233,8 @@ Consolidated for quick reference (each justified in
   (`ampeg_*_onccN`, `fileg_depthccN`, `resonance_onccN`), anything that follows
   the channel pressure (`*_depthchanaft`, `cutoff_chanaft`), and the
   smoothing and curve of a modulation (`*_smoothccN`, `*_curveccN`).
-- Disk streaming for the sampler (full preload only in v1; the honest
-  cost of flipping later is stated in [§9](#preload-policy)).
+- Disk streaming through custom IO, and of Ogg Vorbis, Opus and MP3 files
+  ([§9](#preload-policy)).
 - SoundFont 2 (`.sf2`).
 - A windowed-sinc/polyphase resampler (the `interpolate4` quality
   ceiling is stated in [§6](#pitch-and-tuning)).

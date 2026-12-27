@@ -83,7 +83,9 @@ PARM_CLEAR() {
 // parameters, so nothing here needs the patcher.
 PARM_PARSE() {
   Bind();
-  ApplyArguments();
+  // A synth voice plays the buffer of its source, which has filled it: sizing or
+  // loading it again would cut off what sounds (issue #1479).
+  if (!InVoiceCopy()) ApplyArguments();
 }
 
 void dBuffer::SetParent(pObject* newParent) {
@@ -215,6 +217,16 @@ void dBuffer::ReportDrop(const char* text, std::size_t textLength, FILE_LOSS why
 MESSAGES() {
   (void)value;
   bufferMessage task;
+  if (InVoiceCopy()) {
+    // The content is the source's: a copy answers questions about it only.
+    if (!ParseBufferMessage(message.c_str(), message.size(), task)) return;
+    if (task.op == BUFFER_OP::QUERY) {
+      Submit(task, message.c_str(), message.size());
+    } else if (BufferMessageOpensFile(task) && BufferMessageAccess(task) == PA_WRITE) {
+      ReportRefusedWrite();
+    }
+    return;
+  }
   if (FirstWordIs(message, "readagain")) {
     if (lastPath[0] == '\0') return;
     task.op = BUFFER_OP::READ;

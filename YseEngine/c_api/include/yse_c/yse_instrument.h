@@ -39,9 +39,9 @@ extern "C" {
 #ifndef YSE_C_HANDLE_YseSfzInstrument
 #define YSE_C_HANDLE_YseSfzInstrument
 /** Owned — release with yse_sfz_destroy. A reference-counted SFZ instrument
-   (region table + resident PCM). Share it across any number of synth voice
+   (region table + samples). Share it across any number of synth voice
    groups via yse_synth_add_voices_sampler; each group retains its own share,
-   so destroying this handle afterwards does not free the PCM until the last
+   so destroying this handle afterwards does not free the samples until the last
    group is gone. Safe to destroy across yse_system_close(). */
 typedef struct YseSfzInstrument YseSfzInstrument;
 #endif
@@ -57,11 +57,23 @@ typedef struct YseDx7Bank YseDx7Bank;
 
 /* ─── SFZ sampler instrument ─────────────────────────────────────────────── */
 
-/** Load and preload an .sfz file into a shareable instrument. Parses the file
-   and decodes every unique sample into RAM on the calling thread (off the
-   audio thread). Returns NULL on failure (unreadable / empty file, no playable
-   region) with yse_last_error() set. */
+/** Load an .sfz file into a shareable instrument, with a memory budget of 256 MB:
+   see yse_sfz_load_budget(). Parses the file and reads its samples on the calling
+   thread (off the audio thread). Returns NULL on failure (unreadable / empty
+   file, no playable region) with yse_last_error() set. */
 YSE_C_API YseSfzInstrument* yse_sfz_load(const char* path);
+
+/** The same with a budget in bytes for the samples. An instrument that fits is
+   loaded whole. Of a larger one the budget holds the start of every sample,
+   equally long in playing time, and the rest is read from the disk while it
+   plays: leave the files where they are until the last share of the instrument
+   is gone. 0 streams all it can, SIZE_MAX loads everything. The starts do not get
+   shorter than half a second, also when they take more than the budget; the log
+   says so then. WAV, AIFF and FLAC files are streamed, those in other compressed
+   formats are loaded whole. Each layer that plays from the disk takes up to
+   0.5 MB more, shared by all instruments. yse_system_sample_dropouts() tells
+   whether the disk keeps up. */
+YSE_C_API YseSfzInstrument* yse_sfz_load_budget(const char* path, size_t budget);
 
 /** One-region convenience creator — the samplerConfig facade (spec §11) as a
    flat, ffigen-friendly param struct. Builds a single-region instrument around
@@ -88,8 +100,17 @@ typedef struct YseSamplerConfig {
 YSE_C_API YseSfzInstrument* yse_sfz_load_config(const YseSamplerConfig* cfg);
 
 /** Whether the instrument is playable (valid region table + at least one
-   resident sample). 0 on a NULL or already-destroyed handle. */
+   sample). 0 on a NULL or already-destroyed handle. */
 YSE_C_API int yse_sfz_is_valid(YseSfzInstrument* h);
+
+/** The memory that the samples of the instrument take, in bytes, without what is
+   read from the disk while it plays. 0 on a NULL or already-destroyed handle. */
+YSE_C_API size_t yse_sfz_get_memory(YseSfzInstrument* h);
+
+/** The memory that its samples would take with all of them loaded whole, in
+   bytes; the same as yse_sfz_get_memory() when nothing is streamed. 0 on a NULL
+   or already-destroyed handle. */
+YSE_C_API size_t yse_sfz_get_size(YseSfzInstrument* h);
 
 /* Key switches: the keys that select an articulation (sw_last), for a host to
    show. Which one is selected belongs to each synth that plays the instrument,

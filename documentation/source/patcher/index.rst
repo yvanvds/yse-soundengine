@@ -4,7 +4,7 @@ Patcher
 A :cpp:class:`YSE::patcher` is a graph of small objects wired together by
 cords. The object set is modelled on Max and Pure Data. Each object has
 **inlets** that take input and **outlets** that send output.
-``Connect(from, outlet, to, inlet)`` draws a cord from one outlet to one inlet. The engine currently registers 510
+``Connect(from, outlet, to, inlet)`` draws a cord from one outlet to one inlet. The engine currently registers 512
 object types: oscillators, filters, math, routing, lists, timing, data stores,
 MIDI, GUI controls and more. :doc:`objects/index` lists every one of them.
 
@@ -27,7 +27,7 @@ The first character of an object's type name tells you which kind it is.
 ``.`` **control objects** (``.r``, ``.mtof``, ``.metro``, ``.coll`` …)
    Control objects only do something when a message arrives, such as a bang,
    a number or a list. The object handles it and may send new messages from
-   its outlets. All other objects are control objects, 293 of them.
+   its outlets. All other objects are control objects, 295 of them.
 
 ``patcher`` (no prefix)
    A subpatcher: a box that groups part of a graph behind its own inlets and
@@ -88,7 +88,7 @@ Hosting a patcher
 
 The patcher does not render on its own. The audio thread renders it one block
 at a time, and it only does so once the patcher is attached to something.
-There are two ways to attach it.
+There are three ways to attach it.
 
 Messages the host sends with ``PassData`` / ``PassBang`` go into a queue.
 They reach the graph at the start of the next block it renders, so a patcher
@@ -161,6 +161,13 @@ When the host buffer and the graph have different channel counts:
 In the C API, create the insert with ``yse_dsp_patcher_insert_create`` and
 attach it with ``yse_sound_set_dsp`` or ``yse_channel_set_dsp``.
 
+As the voice of a synth
+~~~~~~~~~~~~~~~~~~~~~~~
+
+:cpp:class:`YSE::SYNTH::patcherVoice` makes an instrument of a patch: a
+:cpp:class:`YSE::synth` plays a copy of it for every note. The patcher itself
+then renders nothing. See :doc:`synth_voice`.
+
 Where to go next
 ----------------
 
@@ -172,6 +179,7 @@ Working with patches:
   graph plays, and object IDs.
 - :doc:`subpatchers`: grouping part of a graph behind its own inlets and
   outlets.
+- :doc:`synth_voice`: a patch as the voice of a synth.
 - :doc:`time`: delays, metronomes, ramps, tempo and clocks, and how
   accurate each one is.
 
@@ -210,6 +218,7 @@ For a hands-on start, see the tutorials: :doc:`/tutorials/05_patcher`, then
    messages
    building
    subpatchers
+   synth_voice
    time
 
 .. toctree::

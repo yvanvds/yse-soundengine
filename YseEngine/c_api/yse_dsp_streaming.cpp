@@ -1356,6 +1356,12 @@ YSE_C_API void yse_dsp_sfz_sampler_collect(YseDspProcessor* p) {
 YSE_C_API int yse_dsp_sfz_sampler_get_collect_pending(YseDspProcessor* p) {
   return query<Sampler>(p, 0, [](DSP::sfzSampler& f) { return f.collectPending() ? 1 : 0; });
 }
+YSE_C_API void yse_dsp_sfz_sampler_set_offline(YseDspProcessor* p, int on) {
+  with<Sampler>(p, [&](DSP::sfzSampler& f) { f.offline(on != 0); });
+}
+YSE_C_API int yse_dsp_sfz_sampler_get_offline(YseDspProcessor* p) {
+  return query<Sampler>(p, 0, [](DSP::sfzSampler& f) { return f.offline() ? 1 : 0; });
+}
 YSE_C_API void yse_dsp_sfz_sampler_note_on(YseDspProcessor* p, int note, float velocity) {
   with<Sampler>(p, [&](DSP::sfzSampler& f) { f.noteOn(note, velocity); });
 }

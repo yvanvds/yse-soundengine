@@ -586,6 +586,7 @@ set(YSE_SRCS
   patcher/parameters.cpp
   patcher/patcher.cpp
   patcher/patcherImplementation.cpp
+  patcher/voiceSource.cpp
   patcher/pHandle.cpp
   patcher/pObject.cpp
   patcher/pRegistry.cpp
@@ -622,7 +623,12 @@ set(YSE_SRCS
   sound/soundManager.cpp
   synth/sineVoice.cpp
   synth/vaVoice.cpp
+  synth/residentSample.cpp
+  synth/sampleFile.cpp
+  synth/samplePlan.cpp
+  synth/sampleStream.cpp
   synth/samplerVoice.cpp
+  synth/patcherVoice.cpp
   synth/positionHandlers.cpp
   synth/synthImplementation.cpp
   synth/synthInterface.cpp
@@ -690,6 +696,8 @@ set(YSE_SRCS
   # pair is: two of the three format bytes onto a list outlet and the third
   # decodes bytes off an inlet, so none of them touches a backend.
   patcher/midi/mMpe.cpp
+  # The note of a patch that plays as a synth voice (issue #1479).
+  patcher/midi/mVoice.cpp
   # midiNote is a plain data class with no platform dependencies.
   midi/midiNote.cpp
 )
@@ -772,6 +780,7 @@ endif()
 set_source_files_properties(
   patcher/patcher.cpp
   patcher/patcherImplementation.cpp
+  patcher/voiceSource.cpp
   patcher/pObject.cpp
   patcher/pHandle.cpp
   patcher/pRegistry.cpp
@@ -1139,6 +1148,7 @@ set_source_files_properties(
   patcher/midi/mStripNote.cpp
   patcher/midi/mSustain.cpp
   patcher/midi/mSysEx.cpp
+  patcher/midi/mVoice.cpp
   patcher/midi/midiPortOpener.cpp
   patcher/midi/midiPortScanner.cpp
   patcher/io/fileBacklog.cpp

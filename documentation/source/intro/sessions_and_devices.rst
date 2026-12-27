@@ -280,6 +280,10 @@ for a device to come up, poll until the count is 0:
 A value that keeps climbing means the device has gone away or the audio
 thread is starved.
 
+``System().sampleDropouts()`` counts something else: how often a note of a large
+sampled instrument went silent since ``init()``, because the disk was too slow
+(see :doc:`/tutorials/08_instruments`).
+
 **Reconnecting automatically.** ``System().autoReconnect(on, delay)`` makes
 ``update()`` restart the output stream when the device has delivered nothing
 for ``delay`` **milliseconds**. The restart reopens the device the session

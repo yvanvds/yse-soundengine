@@ -149,7 +149,9 @@ MESSAGES() {
   std::size_t begin = 0;
   std::size_t end = 0;
   NextToken(text, length, 0, begin, end);
-  if (begin == end) return;
+  // The cues are the source's, not of the copy a synth voice plays (issue
+  // #1479).
+  if (begin == end || InVoiceCopy()) return;
   std::size_t argBegin = 0;
   std::size_t argEnd = 0;
   NextToken(text, length, end, argBegin, argEnd);
@@ -271,7 +273,7 @@ bool dSflist::DumpState(nlohmann::json::value_type& json) {
 // here and now, as ~buffer reads its file argument. A table somebody already
 // filled keeps its cues.
 void dSflist::RestoreState(const nlohmann::json::value_type& json) {
-  if (json.value("embed", 0) == 0) return;
+  if (json.value("embed", 0) == 0 || InVoiceCopy()) return;
   embed = 1;
   if (table->count() != 0) return;
   const std::string file = json.value("file", std::string());
