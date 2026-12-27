@@ -2,6 +2,7 @@
 #include "../io/fileScheduler.h"
 #include "../pObject.h"
 #include "dictParser.h"
+#include "documentWait.h"
 #include "gDict.h"
 #include <atomic>
 #include <cstddef>
@@ -83,9 +84,13 @@ namespace YSE {
      *  store's pre-reserved rows, under its guard, released before the send
      *  — and emits the reference. A poll that finds nothing is one atomic
      *  load, which is what it costs to have this object in a patch at all.
-     *  Like every other deferred path here, a result lands only while the
-     *  patcher renders; a standalone object in a test pumps ``Calculate()``
-     *  by hand.
+     *  While nothing renders the patcher, ``System::update()`` has it do the
+     *  same (``WantsIdlePoll()``, #1576); a standalone object in a test pumps
+     *  ``Calculate()`` by hand.
+     *
+     *  In a synth voice a document that the host sent for a named dictionary
+     *  is left to the patch, which installs it once. The voice sends the
+     *  reference when it is there (``documentWait``, #1576).
      *
      *  An install that loses the store's try-lock simply leaves the result
      *  in the slot and retries next block — nothing is lost, which is what
@@ -213,6 +218,13 @@ namespace YSE {
       return true;
     }
 
+    // A document arrives while nothing renders the patch too (issue #1576).
+    bool WantsIdlePoll() const override {
+      return true;
+    }
+    bool HasResult() override;
+    void FinishResult() override;
+
     // Bind the store the moment the patcher name is known, so a message
     // never resolves a name (gDict::SetParent's rule) — and build the
     // patcher's file table, so a `read` arriving later on the audio thread
@@ -245,6 +257,9 @@ namespace YSE {
 
     // Rebuild `reference` from the current name. Control thread only.
     void RefreshReference();
+
+    // Send the reference, as something that `cause` caused.
+    void Announce(const messageCause& cause, YSE::THREAD thread);
 
     // A `read [file]` message (issue #840): remember the path and claim a
     // fileScheduler slot — nothing more, whichever thread is dispatching.
@@ -290,6 +305,9 @@ namespace YSE {
     // the object then refuses every document, counted, and the claim
     // failure is logged once from the constructor (control thread).
     dictParser::Handle slot = 0;
+
+    // In a synth voice: the documents that the patch installs (issue #1576).
+    documentWait awaited;
 
     std::atomic<std::uint64_t> dropped{0};
     std::atomic<std::uint64_t> failed{0};

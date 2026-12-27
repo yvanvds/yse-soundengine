@@ -216,8 +216,9 @@ void YSE::system::update() {
   // #1136), once two blocks have passed. One lock and a scan of a short list.
   DSP::signalBus::collect();
   // Have the voices of a synth follow the patch they are made from (issue
-  // #1480): new copies after an edit, on the background pool. Cheap when no patch
-  // has voices: one lock and an empty check.
+  // #1480): new copies after an edit, on the background pool. And have a patcher
+  // that nothing renders take the documents that were parsed for it (issue
+  // #1576). Cheap when no patch has either: one lock and an empty check.
   PATCHER::voiceSource::UpdateAll();
   // Wake the script thread once per tick so future scheduled work can advance
   // (issue #124 establishes the wake; #126/#127 add the scheduling). No-op

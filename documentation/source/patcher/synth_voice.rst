@@ -84,13 +84,15 @@ limits:
   and neither do the order of ``.array.sort`` and ``.array.scramble`` and the
   number of ``.array.replace`` and ``.array.thin``. To give such a value to the
   voices, pass it on with ``.s <name> 1``.
+- After a document for ``.array.deserialize`` or ``.dict.deserialize``, a voice
+  sends the reference once the patcher has put the document in the store.
 - When only the voice lets the message through to the store, for example a
   ``.gate`` that the note opens, nothing changes it.
 
 This is about what the message causes at once. What a voice does later or by
 itself changes the store each time: at a note, after a ``.delay``, for a new value
-of a ``.param``, or when the patch is loaded. A document for ``.array.deserialize``
-or ``.dict.deserialize``, and a file that is read, are loaded by each voice.
+of a ``.param``, or when the patch is loaded. A file that is read, is loaded by
+each voice.
 
 The note
 --------

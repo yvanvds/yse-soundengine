@@ -395,7 +395,8 @@ file instead, up to 128 KiB.
 ``.dict.deserialize <name>`` reads a JSON file with ``read <file>`` and
 replaces the whole dictionary with it. The JSON is parsed on the background
 pool as well, and the new contents are installed at the start of a later
-block. Then ``dictionary <name>`` goes out of outlet 0, so the rest of
+block, or on the next ``System::update()`` while nothing renders the patcher.
+Then ``dictionary <name>`` goes out of outlet 0, so the rest of
 the ``.dict`` family can use the result. A document that fails to parse
 changes nothing.
 

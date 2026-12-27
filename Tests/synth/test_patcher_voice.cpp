@@ -22,6 +22,8 @@
 #include "dsp/sampling/sampleBuffer.hpp"
 #include "headers/constants.hpp"
 #include "internal/rtLogQueue.h"
+#include "patcher/genericObjects/arrayParser.h"
+#include "patcher/genericObjects/dictParser.h"
 #include "patcher/pHandle.hpp"
 #include "patcher/patcher.hpp"
 #include "patcher/patcherImplementation.h"
@@ -1667,6 +1669,164 @@ TEST_SUITE("patchervoice") {
       CHECK(v.Last() == doctest::Approx(0.f));
       CHECK(std::stof(shown->GetGuiValue()) == doctest::Approx(4.f));
     }
+  }
+
+  // ─── documents for a store with a name (#1576) ──────────────────────────────
+
+  // `.r json` into a `load` object, whose reference has a `count` object send the
+  // number of elements to the output. `.r add` goes into the store.
+  struct Documents {
+    YSE::patcher patch;
+    pHandle* store = nullptr;
+
+    explicit Documents(const std::string& family) {
+      patch.create(1);
+      store = patch.CreateObject("." + family, "notes");
+      pHandle* load = patch.CreateObject("." + family + ".deserialize", "notes");
+      pHandle* length = patch.CreateObject(".array.length", "notes");
+      pHandle* level = patch.CreateObject("~sig");
+      patch.Connect(patch.CreateObject(".r", "add"), 0, store, 0);
+      patch.Connect(patch.CreateObject(".r", "json"), 0, load, 0);
+      patch.Connect(load, 0, length, 0);
+      patch.Connect(length, 0, level, 0);
+      patch.Connect(level, 0, patch.CreateObject("~dac"), 0);
+    }
+    static void Update() {
+      YSE::PATCHER::ArrayParser().WaitIdle();
+      YSE::PATCHER::DictParser().WaitIdle();
+      YSE::PATCHER::voiceSource::UpdateAll();
+    }
+  };
+
+  TEST_CASE("patcherVoice: the patcher installs a document once (#1576)") {
+    std::string family;
+    std::string document;
+    std::string later;
+    std::string result;
+    SUBCASE("array") {
+      family = "array";
+      document = "[1,2,3]";
+      later = "append 4";
+      result = R"({"contents":[1,2,3,4]})";
+    }
+    SUBCASE("dict") {
+      family = "dict";
+      document = R"({"a":1})";
+      later = "set b 2";
+      result = R"({"contents":{"a":1,"b":2},"order":["a","b"]})";
+    }
+    Documents made(family);
+    patcherVoice prototype(made.patch);
+    Voice sounding(prototype);
+    Voice silent(prototype);
+    sounding.On(60.f);
+    sounding.Block();
+
+    Send(made.patch, document, "json");
+    Documents::Update();
+    Send(made.patch, later, "add");
+    // Neither the voice that plays, nor the one that has its next block now.
+    for (int i = 0; i < 3; i++) {
+      Documents::Update();
+      sounding.Block();
+    }
+    silent.On(64.f);
+    silent.Block();
+    CHECK(Contents(made.patch, made.store) == result);
+  }
+
+  TEST_CASE("patcherVoice: a voice sends the reference once the document is there (#1576)") {
+    Documents made("array");
+    patcherVoice prototype(made.patch);
+    Voice sounding(prototype);
+    Voice silent(prototype);
+    sounding.On(60.f);
+    sounding.Block();
+
+    Send(made.patch, "[1,2,3]", "json");
+    YSE::PATCHER::ArrayParser().WaitIdle();
+    // Parsed, but the patcher has not had a chance to install it.
+    CHECK(sounding.Last() == doctest::Approx(0.f));
+    Documents::Update();
+    CHECK(sounding.Last() == doctest::Approx(3.f));
+    silent.On(64.f);
+    CHECK(silent.Last() == doctest::Approx(3.f));
+
+    // Of two at once the patcher refuses the second, and so does every voice.
+    {
+      Send(made.patch, "[1]", "json");
+      Send(made.patch, "[1,2]", "json");
+      Documents::Update();
+      const std::string kept = Contents(made.patch, made.store);
+      const bool first = kept == R"({"contents":[1]})";
+      CHECK((first || kept == R"({"contents":[1,2]})"));
+      Documents::Update();
+      CHECK(sounding.Last() == doctest::Approx(first ? 1.f : 2.f));
+    }
+    // One that cannot be read changes nothing, and the next one does.
+    Send(made.patch, "[1,", "json");
+    Documents::Update();
+    Send(made.patch, "[1,2,3,4]", "json");
+    Documents::Update();
+    CHECK(sounding.Last() == doctest::Approx(4.f));
+  }
+
+  TEST_CASE("patcherVoice: a document sent right before the patcher goes is not lost (#1576)") {
+    auto made = std::make_unique<Documents>("array");
+    patcherVoice prototype(made->patch);
+    Voice v(prototype);
+    v.On(60.f);
+    v.Block();
+    Send(made->patch, "[1,2,3]", "json");
+    made.reset();
+    CHECK(v.Last() == doctest::Approx(3.f));
+  }
+
+  TEST_CASE("patcherVoice: documents from one thread, voices on another (#1576)") {
+    // For the sanitizers. The last one arrives in the store and in every voice.
+    Documents made("array");
+    patcherVoice prototype(made.patch);
+    Voice sounding(prototype);
+    Voice silent(prototype);
+    sounding.On(60.f);
+    std::atomic<bool> stop{false};
+    std::thread audio([&] {
+      while (!stop.load(std::memory_order_relaxed)) {
+        sounding.Block();
+        std::this_thread::yield();
+      }
+    });
+    for (int i = 0; i < 300; i++) {
+      Send(made.patch, i % 2 == 0 ? "[1,2]" : "[3]", "json");
+      if (i % 3 == 0) YSE::PATCHER::voiceSource::UpdateAll();
+      if (i % 5 == 0) Send(made.patch, "append 4", "add");
+    }
+    stop = true;
+    audio.join();
+    Documents::Update();
+    Send(made.patch, "[1,2,3,4,5]", "json");
+    Documents::Update();
+    CHECK(Contents(made.patch, made.store) == R"({"contents":[1,2,3,4,5]})");
+    CHECK(sounding.Last() == doctest::Approx(5.f));
+    silent.On(64.f);
+    CHECK(silent.Last() == doctest::Approx(5.f));
+  }
+
+  TEST_CASE("patcherVoice: a note in a voice still loads a document itself (#1576)") {
+    YSE::patcher patch;
+    patch.create(1);
+    pHandle* notes = patch.CreateObject(".array", "notes");
+    pHandle* text = patch.CreateObject(".m", "[5,6]");
+    pHandle* bang = patch.CreateObject(".trigger", "b");
+    patch.Connect(patch.CreateObject(".voice"), 0, bang, 0);
+    patch.Connect(bang, 0, text, 0);
+    patch.Connect(text, 0, patch.CreateObject(".array.deserialize", "notes"), 0);
+    Voice v(patch);
+    v.On(60.f);
+    v.Block();
+    YSE::PATCHER::ArrayParser().WaitIdle();
+    v.Block();
+    CHECK(Contents(patch, notes) == R"({"contents":[5,6]})");
   }
 
 } // TEST_SUITE("patchervoice")

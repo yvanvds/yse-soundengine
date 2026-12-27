@@ -1006,6 +1006,46 @@ TEST_SUITE("patchervoicesynth") {
     CHECK(std::stof(shown->GetGuiValue()) == doctest::Approx(1.f));
   }
 
+  TEST_CASE("patcherVoice: a document for a synth is installed once, without a render (#1576)") {
+    const Rig rig;
+    if (!rig.ready) return;
+    YSE::patcher patch;
+    patch.create(1);
+    BuildSine(patch);
+    pHandle* notes = patch.CreateObject(".array", "notes");
+    pHandle* shown = patch.CreateObject(".f");
+    patch.Connect(patch.CreateObject(".r", "add"), 0, notes, 0);
+    patch.Connect(notes, 0, shown, 0);
+    patch.Connect(patch.CreateObject(".r", "json"), 0,
+                  patch.CreateObject(".array.deserialize", "notes"), 0);
+    const auto size = [&] {
+      patch.PassData(std::string("getsize"), "add");
+      return std::stof(shown->GetGuiValue());
+    };
+    const auto arrives = [&](float count) {
+      return TestHelpers::pacedPump(
+          2000, [&] { return size() == count; }, [] { YSE::System().update(); }, 2);
+    };
+
+    patch.PassData(std::string("[1,2]"), "json");
+    CHECK(arrives(2.f));
+
+    const std::size_t patchers = YSE::PATCHER::patcherImplementation::LiveCount();
+    {
+      Instrument made(patch, 2);
+      patch.PassData(std::string("[1,2,3]"), "json");
+      CHECK(arrives(3.f));
+      patch.PassData(std::string("append 4"), "add");
+      made.syn.noteOn(1, 60, 1.f);
+      Render(4);
+      CHECK(size() == doctest::Approx(4.f));
+    }
+    // The voices go now, and not when the process exits (issue #1578).
+    CHECK(TestHelpers::pacedPump(
+        2000, [&] { return YSE::PATCHER::patcherImplementation::LiveCount() == patchers; },
+        [] { Render(1); }, 2));
+  }
+
   // ─── tutorial 16 ────────────────────────────────────────────────────────────
 
   TEST_CASE("tutorials: 16 a patch as an instrument (#1479)") {

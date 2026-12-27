@@ -1,5 +1,6 @@
 #pragma once
 #include "../../internal/threadPool.h"
+#include "../messageCause.h"
 #include "../io/fileScheduler.h"
 #include "gDict.h"
 
@@ -160,7 +161,8 @@ namespace YSE {
        *  characters. Never fails because the document is malformed — that is
        *  only discovered on the background pool and reported by ``Consume``.
        */
-      bool Submit(Handle handle, const char* text, std::size_t length);
+      bool Submit(Handle handle, const char* text, std::size_t length,
+                  const messageCause& cause = {});
 
       /**
        *  @brief Whether a finished parse is waiting to be consumed. Any
@@ -184,13 +186,22 @@ namespace YSE {
        *  flattened rows (bounded ``assign``s into storage @p into reserved
        *  at construction — no allocation); when it did not, @p into is
        *  untouched, so a bad document never costs a dictionary its contents.
+       *  @p cause gets what ``Submit`` was given.
        *
        *  **The caller holds @p into's guard**, exactly as it would for any
        *  other store mutation, and is the slot's owner — one consumer per
        *  handle, which is what lets this be a plain state check rather than
        *  a second claim.
        */
-      bool Consume(Handle handle, dictStore& into, bool& ok);
+      bool Consume(Handle handle, dictStore& into, bool& ok, messageCause* cause = nullptr);
+
+      /**
+       *  @brief Have what was submitted parsed when this returns: here, unless
+       *         the pool is at it. For a patch that goes while its synth voices
+       *         still wait for the document (issue #1576). Never the audio
+       *         thread; the pool's worker may call it.
+       */
+      void Finish(Handle handle);
 
       /** @brief Whether @p handle's slot has a parse in flight or a result
        *         waiting. Diagnostics / tests. */
@@ -239,6 +250,8 @@ namespace YSE {
         // Whether the document parsed to a JSON object. Written only in
         // PARSING, read only in READY — the state word orders the crossing.
         bool ok = false;
+        // What the document came with, as `text` below.
+        messageCause cause;
         // The document. Written only in CLAIMED, read only in PARSING.
         // Heap-held and built by the first Claim of this slot (control
         // thread), like `staged` below: at TEXT_CAPACITY it is a file-sized

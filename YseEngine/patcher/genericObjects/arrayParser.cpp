@@ -96,7 +96,8 @@ void arrayParser::Release(Handle handle) {
   }
 }
 
-bool arrayParser::Submit(Handle handle, const char* text, std::size_t length) {
+bool arrayParser::Submit(Handle handle, const char* text, std::size_t length,
+                         const messageCause& cause) {
   Entry* e = Slot(handle);
   if (e == nullptr) return false;
   if (text == nullptr || length > TEXT_CAPACITY - 1) return false;
@@ -114,6 +115,7 @@ bool arrayParser::Submit(Handle handle, const char* text, std::size_t length) {
   std::memcpy(e->text, text, length);
   e->text[length] = '\0';
   e->textLength = length;
+  e->cause = cause;
 
   // The publish: everything the job reads is written above this store.
   e->state.store(STATE_ARMED, std::memory_order_release);
@@ -137,7 +139,7 @@ bool arrayParser::HasResult(Handle handle) {
   return current == STATE_READY;
 }
 
-bool arrayParser::Consume(Handle handle, arrayStore& into, bool& ok) {
+bool arrayParser::Consume(Handle handle, arrayStore& into, bool& ok, messageCause* cause) {
   Entry* e = Slot(handle);
   if (e == nullptr) return false;
 
@@ -149,6 +151,7 @@ bool arrayParser::Consume(Handle handle, arrayStore& into, bool& ok) {
   // is what makes these plain copies safe rather than merely unlikely to
   // tear.
   ok = e->ok;
+  if (cause != nullptr) *cause = e->cause;
   if (ok) {
     // Replace the caller's store whole: bounded assigns into elements both
     // stores reserved at construction, no allocation. Elements above `count`
@@ -161,6 +164,23 @@ bool arrayParser::Consume(Handle handle, arrayStore& into, bool& ok) {
   }
   e->state.store(STATE_IDLE, std::memory_order_release);
   return true;
+}
+
+void arrayParser::Finish(Handle handle) {
+  Entry* e = Slot(handle);
+  if (e == nullptr) return;
+  for (;;) {
+    const std::uint32_t current = e->state.load(std::memory_order_acquire);
+    if (current == STATE_ARMED) {
+      // Whoever gets it does it: the job finds the slot no longer ARMED then. Not
+      // a join, which could wait for the worker this may be running on.
+      RunSlot(*e);
+    } else if (current == STATE_CLAIMED || current == STATE_PARSING) {
+      std::this_thread::yield(); // bounded, as in Release
+    } else {
+      return;
+    }
+  }
 }
 
 void arrayParser::Arm(Entry& e) {

@@ -398,6 +398,7 @@ thread delivers:
 
 The two steps that cannot run on the audio thread happen elsewhere. Parsing
 JSON in ``.dict.deserialize`` and ``.array.deserialize`` runs on the
-background pool, and the result is installed one block later. File access
+background pool, and the result is installed one block later, or on the next
+``System::update()`` while nothing renders the patcher. File access
 runs on the background pool as well (see :doc:`files`). See
 :doc:`realtime` for the patcher's overall rules.

@@ -280,6 +280,24 @@ namespace YSE {
         return false;
       }
 
+      // Whether, of such an object, the result has to arrive while nothing renders
+      // the patch too (issue #1576), as a message of the host does. The patcher
+      // then calls Calculate() for it on the next System::update(), or before the
+      // next message, on a control thread that has the patch to itself. A property
+      // of the type: constant.
+      virtual bool WantsIdlePoll() const {
+        return false;
+      }
+      // For such an object: there is something for Calculate() to take. Any
+      // thread; no lock.
+      virtual bool HasResult() {
+        return false;
+      }
+      // For such an object: do what the background pool has not done yet, and wait
+      // for what it is doing. The patch goes, and its synth voices need the result.
+      // Control thread, or the pool's own.
+      virtual void FinishResult() {}
+
       // Whether, inside a ~pfft, this object needs every bin of a spectral
       // frame before it can put out any (issue #1280): a centred smoothing
       // along the frame, a bin or pitch shift down. The ~pfft then renders

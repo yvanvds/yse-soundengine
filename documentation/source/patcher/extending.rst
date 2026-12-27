@@ -1091,6 +1091,12 @@ overrides only the ones it needs. Each one is documented in full in
    * - ``WantsBlockPoll`` (return ``true``)
      - ``Calculate()`` once per block, before the render
      - The MIDI input objects, whose input arrives on another thread
+   * - ``WantsIdlePoll`` (return ``true``), ``HasResult``, ``FinishResult``
+     - ``Calculate()`` also while nothing renders the patcher, on the next
+       ``System::update()`` or before the next message, when ``HasResult()``
+       says there is something for it
+     - Pollers that wait for the background pool: ``.array.deserialize``,
+       ``.dict.deserialize``
    * - ``SetParent``
      - When the object joins a patcher
      - File objects call ``EnableFileIO()`` here

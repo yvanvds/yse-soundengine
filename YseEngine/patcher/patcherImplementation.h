@@ -99,9 +99,13 @@ namespace YSE {
         patcherImplementation& patcher_;
         const bool holds_;
       };
-      // Settle() has files to deliver (issue #1480). The caller sees to it that the
-      // patcher exists; any thread.
-      bool HasIdleFiles() const;
+      // Settle() has something to take that the background pool finished: a parsed
+      // document (issue #1576), or with `files` a file while nothing renders the
+      // patcher (issue #1480). Any thread, holding an objectPin.
+      bool HasResults(bool files) const;
+      // It is worth a pin to ask. The caller sees to it that the patcher exists;
+      // any thread.
+      bool MayHaveResults(bool files) const;
       // Write the start value of each .voicectl that has one into 128 `values`.
       void StartControllers(float* values);
       // Render one block of the note into `output`. False, with nothing done,
@@ -112,9 +116,7 @@ namespace YSE {
       static void Discard(patcherImplementation* copy);
       // The patch is about to go: the voices made from it keep what they need.
       // False when there are none. Control thread; again: nothing.
-      bool DetachVoices() {
-        return voices_->Detach();
-      }
+      bool DetachVoices();
       // The bus of a ~send or ~receive called `name`. A voice has its own.
       std::string SignalAddress(const std::string& name) const;
 
@@ -795,6 +797,10 @@ namespace YSE {
       // Whoever holds the render claim: queued parameter plans, parameters that
       // were set, and queued values, in that order. The first thing in a block.
       void DeliverQueued(const GraphState* g);
+      // Take what the background pool finished for the objects of `g`, outside a
+      // block (issue #1576). A block has them all calculate.
+      static void TakeResults(const GraphState* g);
+      bool HasIdleFiles() const;
       // The same and the finished files, outside a block: on the audio thread for
       // EndRun, on a control thread for Settle.
       void LandOnAudioThread();
@@ -833,7 +839,7 @@ namespace YSE {
       // from the snapshot and the message is dropped.
       struct ValueMsg {
         ValueKind kind;
-        int depth; // voiceSource::Causing() of the sender
+        messageCause cause; // voiceSource::Cause() of the sender
         int intVal;
         float floatVal;
         char target[kValueNameCap]; // null-terminated gReceive DataName()
@@ -1300,6 +1306,8 @@ namespace YSE {
       // control-thread sends read under a pin (issue #963). Only the control
       // thread writes it, under mtx.
       std::atomic<const GraphState*> active_{nullptr};
+      // It has resultPollers (issue #1576).
+      std::atomic<bool> takesResults_{false};
       // See SetDspOn().
       std::atomic<bool> dspOn_{true};
       // The switch as the previous block read it; the audio thread only.

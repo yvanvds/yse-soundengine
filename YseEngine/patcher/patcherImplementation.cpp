@@ -596,6 +596,8 @@ void patcherImplementation::LandOnControlThread() {
   const objectPin pin(*this);
   const GraphState* g = active_.load(std::memory_order_seq_cst);
   const landingGuard landing(this, g);
+  // First: a document that was parsed before a message came goes in before it.
+  TakeResults(g);
   DeliverQueued(g);
   if (fileScheduler* io = fileIO_.load(std::memory_order_acquire))
     io->DeliverComplete(g, YSE::T_GUI);
@@ -674,6 +676,44 @@ bool patcherImplementation::HasIdleFiles() const {
   const fileScheduler* io = fileIO_.load(std::memory_order_acquire);
   return io != nullptr && (claim_.load(std::memory_order_relaxed) & kClaimRun) == 0 &&
          io->PendingCount() != 0;
+}
+
+bool patcherImplementation::MayHaveResults(bool files) const {
+  return takesResults_.load(std::memory_order_relaxed) || (files && HasIdleFiles());
+}
+
+bool patcherImplementation::HasResults(bool files) const {
+  if (files && HasIdleFiles()) return true;
+  if (!takesResults_.load(std::memory_order_relaxed)) return false;
+  const GraphState* g = active_.load(std::memory_order_seq_cst);
+  return g != nullptr && std::any_of(g->resultPollers.begin(), g->resultPollers.end(),
+                                     [](pObject* object) { return object->HasResult(); });
+}
+
+void patcherImplementation::TakeResults(const GraphState* g) {
+  if (g == nullptr) return;
+  for (pObject* object : g->resultPollers) {
+    if (object->HasResult()) object->Calculate(YSE::T_GUI);
+  }
+}
+
+bool patcherImplementation::DetachVoices() {
+  // The voices leave a document for a store with a name to this patch (issue
+  // #1576). So what was sent to it goes in before it is gone.
+  if (takesResults_.load(std::memory_order_relaxed) && voices_->HasFollowers()) {
+    const objectPin pin(*this);
+    if (const GraphState* g = active_.load(std::memory_order_seq_cst)) {
+      for (pObject* object : g->resultPollers)
+        object->FinishResult();
+    }
+    // Again when a voice had the store just then, but not for ever: a sound that
+    // still renders this takes it in its next block.
+    for (int i = 0; i < 100 && HasResults(false); i++) {
+      Settle();
+      std::this_thread::yield();
+    }
+  }
+  return voices_->Detach();
 }
 
 bool patcherImplementation::IsMounted() const {
@@ -2612,7 +2652,7 @@ void patcherImplementation::ServeVoices() {
 bool patcherImplementation::TakeFromSource(const voiceMessage& message) {
   using Target = voiceMessage::Target;
   using Value = voiceMessage::Value;
-  const voiceSource::causing cause(message.depth + 1);
+  const voiceSource::causing cause({message.depth + 1, message.id});
   switch (message.target) {
   case Target::PatcherName:
     SetName(message.text);
@@ -3226,7 +3266,7 @@ patcherImplementation::Queued patcherImplementation::QueueValue(ValueMsg& msg,
   mtx.unlock();
   if (!found) return parameter ? Queued::Taken : Queued::NoTarget;
 
-  msg.depth = voiceSource::Causing();
+  msg.cause = voiceSource::Cause();
   // Settle may have the host destroy the patcher.
   const objectPin pin(*this);
   bool taken = valueQueue_.try_push(msg);
@@ -3251,7 +3291,7 @@ void patcherImplementation::DeliverPendingValues(const GraphState* g) {
   ValueMsg msg;
   while (valueQueue_.try_pop(msg)) {
     if (g == nullptr) continue;
-    const voiceSource::causing cause(msg.depth);
+    const voiceSource::causing cause(msg.cause);
     if (msg.kind == ValueKind::List) {
       // assign() into the reserved scratch reuses its buffer (no allocation on
       // the audio thread) while giving SetList the std::string& it expects.
@@ -3536,6 +3576,7 @@ YSE::PATCHER::GraphState* patcherImplementation::BuildGraph() {
     // Objects driven from outside the patch rather than by an inlet or a DSP
     // edge (issue #529). Collected here so Calculate() never scans for them.
     if (object->WantsBlockPoll()) g->pollers.push_back(object);
+    if (object->WantsIdlePoll()) g->resultPollers.push_back(object);
     if (object->IsDSPObject()) {
       for (int i = 0; i < object->NumOutputs(); i++) {
         if (object->GetOutputType(i) != YSE::OUT_TYPE::BUFFER) {
@@ -4374,6 +4415,9 @@ void patcherImplementation::RebuildAndPublish(bool edit) {
       JoinBus(copy);
   }
   SyncParameterBus();
+  takesResults_.store(!next->resultPollers.empty(), std::memory_order_relaxed);
+  // System::update() takes the results of a voice through its source.
+  if (!next->resultPollers.empty() && !IsVoiceCopy()) voiceSource::List(voices_);
   if (old != nullptr) {
     std::scoped_lock lk(reclaimMtx_);
     retiredGraphs_.emplace_back(old, audioBlock_.load(std::memory_order_acquire));

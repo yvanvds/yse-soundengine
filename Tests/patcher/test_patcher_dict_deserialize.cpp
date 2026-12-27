@@ -54,6 +54,7 @@
 #include "patcher/pRegistry.h"
 #include "patcher/patcher.hpp"
 #include "patcher/patcherImplementation.h"
+#include "patcher/voiceSource.h"
 #include "support/pool_blocker.hpp"
 #include "patcher/sinks.hpp"
 #include "support/alloc_probe.hpp"
@@ -699,6 +700,20 @@ TEST_SUITE("patcher") {
   }
 
   // ─── the file route (issue #840) ────────────────────────────────────────────
+
+  TEST_CASE("dict.deserialize: a document arrives while nothing renders the patcher (#1576)") {
+    YSE::PATCHER::patcherImplementation p(1, nullptr);
+    p.SetName("dd1576_idle");
+    gDict keeper;
+    keeper.SetParent(&p);
+    keeper.SetParams("d1576");
+    YSE::pHandle* load = p.CreateObject(YSE::OBJ::G_DICT_DESERIALIZE, "d1576");
+    load->SetListData(0, "{\"a\":1,\"b\":2}");
+    DictParser().WaitIdle();
+    CHECK(keeper.Count() == 0);
+    YSE::PATCHER::voiceSource::UpdateAll();
+    CHECK(keeper.Count() == 2);
+  }
 
   TEST_CASE("dict.deserialize: read loads a document from a real file (#840)") {
     // The read route end to end, through a real patcher and a real file on

@@ -422,8 +422,8 @@ settings are two patchers.
 Known limits:
 
 - What a `.param` or a loadbang sends into a store with a name changes it in the source and in every copy.
-- A text that is parsed in the background (`.array.deserialize`, `.dict.deserialize`) and a file that is
-  read replace the contents of such a store once per copy, each when its copy gets the result.
+- A file that is read replaces the contents of such a store once per copy, each when its copy gets the
+  result.
 
 ## Settled while fixing the named stores (#1574)
 
@@ -436,6 +436,22 @@ Known limits:
   that was taken out, an order or a count is known in the source only, so a copy does not send it.
 - **The result of a file request remembers what asked for it**, so the bang after a `read` counts as
   caused by the message too.
+
+## Settled while fixing the documents (#1576)
+
+- **A parsed document arrives while nothing renders the patch too.** `.array.deserialize` and
+  `.dict.deserialize` say `pObject::WantsIdlePoll()`. `voiceSource::Update()` then has `Settle()` call them,
+  in any patcher that has one, with or without voices. `Settle()` does it before it delivers a message, so
+  that a document that was parsed earlier goes in first.
+- **A copy does not parse a document for a store with a name.** The source installs it. The copy only sends
+  the reference, and waits with that until the store has the document.
+- **What it waits for is a number.** `voiceSource::Send()` numbers each message. The number goes with what
+  the message causes (`messageCause`), in the source and in the copies, and the source writes it into the
+  store after the install. A copy waits for its number or a later one (`documentWait`), because the source
+  refuses a document while it still parses another.
+- **The patcher may go right after a document was sent.** `DetachVoices()` first finishes the parse and
+  installs it.
+- **A file still goes through every copy**: `read` for `.dict.deserialize` works as for `.coll`.
 
 ## Cost
 

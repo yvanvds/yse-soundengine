@@ -4,6 +4,7 @@
 
 #include "../../implementations/logImplementation.h"
 #include "../pObjectList.hpp"
+#include "../voiceSource.h"
 
 #include <string>
 
@@ -92,6 +93,11 @@ void gArrayDeserialize::RefreshReference() {
 LIST_IN(ListIn) {
   (void)inlet;
   (void)thread;
+  // The patch installs it (issue #1576), and CALC() sends the reference then.
+  if (LeavesToSource(store)) {
+    awaited.Expect(voiceSource::Cause());
+    return;
+  }
   // The wait-free hand-off: one CAS, one bounded copy, one lock-free push —
   // nothing here parses, because this may be the audio thread. Refused and
   // counted: no slot at all (the table was full at construction), a document
@@ -102,7 +108,7 @@ LIST_IN(ListIn) {
     Refuse();
     return;
   }
-  if (!ArrayParser().Submit(slot, value.c_str(), value.size())) {
+  if (!ArrayParser().Submit(slot, value.c_str(), value.size(), voiceSource::Cause())) {
     Refuse();
   }
 }
@@ -110,9 +116,14 @@ LIST_IN(ListIn) {
 // ─── the result, out ──────────────────────────────────────────────────────────
 
 CALC() {
-  // Audio thread, from the top of the block (WantsBlockPoll). Its only job is
+  // Audio thread, from the top of the block (WantsBlockPoll), or a control
+  // thread while nothing renders the patch (WantsIdlePoll). Its only job is
   // to collect a parse that finished on the background pool — a result with
   // no cord to arrive on — install it, and announce it.
+  messageCause cause;
+  if (awaited.Take(store->document.load(std::memory_order_acquire), cause)) {
+    Announce(cause, thread);
+  }
   if (slot == 0) return;
 
   arrayParser& parser = ArrayParser();
@@ -122,6 +133,7 @@ CALC() {
   if (!parser.HasResult(slot)) return;
 
   bool ok = false;
+  arrayStore* filled = nullptr;
   {
     // The install: bounded assigns into elements the store reserved at
     // construction, under its guard, released before the send. A lost guard
@@ -129,7 +141,8 @@ CALC() {
     // there is a later block to try again in.
     const arrayStoreGuard guard(store);
     if (!guard.Held()) return;
-    if (!parser.Consume(slot, *store, ok)) return;
+    filled = store.get();
+    if (!parser.Consume(slot, *filled, ok, &cause)) return;
   }
 
   if (!ok) {
@@ -141,12 +154,26 @@ CALC() {
   }
 
   parsed.fetch_add(1, std::memory_order_relaxed);
+  if (!InVoiceCopy()) RecordDocument(*filled, cause);
+  Announce(cause, thread);
+}
+
+void gArrayDeserialize::Announce(const messageCause& cause, YSE::THREAD thread) {
   // The announcement, with no guard held: the send runs the whole downstream
   // subgraph, which may well read — or refill — this same array. Silent for
   // an unnamed array, which has no name to pass on.
-  if (!reference.empty()) {
-    outputs[0].SendList(reference, thread);
-  }
+  if (reference.empty()) return;
+  const voiceSource::causing by(cause);
+  outputs[0].SendList(reference, thread);
+}
+
+bool gArrayDeserialize::HasResult() {
+  return awaited.Due(store->document.load(std::memory_order_acquire)) ||
+         ArrayParser().HasResult(slot);
+}
+
+void gArrayDeserialize::FinishResult() {
+  ArrayParser().Finish(slot);
 }
 
 #undef className

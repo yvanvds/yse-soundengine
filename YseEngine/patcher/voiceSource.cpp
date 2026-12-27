@@ -30,7 +30,8 @@ namespace {
     return *instance;
   }
 
-  // Every source that has had a voice, for System::update() and its job.
+  // Every source that has had a voice, or has results to take, for
+  // System::update() and its job.
   struct sourceList {
     std::mutex mutex;
     std::vector<std::weak_ptr<voiceSource>> all;
@@ -182,9 +183,14 @@ bool& voiceSource::Gathering() {
   return gathers;
 }
 
-int& voiceSource::Causing() {
-  thread_local int depth = 0;
-  return depth;
+messageCause& voiceSource::Cause() {
+  thread_local messageCause cause;
+  return cause;
+}
+
+std::uint64_t voiceSource::NextMessage() {
+  static std::atomic<std::uint64_t> last{0};
+  return last.fetch_add(1, std::memory_order_relaxed) + 1;
 }
 
 int voiceSource::Depth() const {
@@ -389,7 +395,17 @@ void voiceSource::ReportRefusedWrite() {
 // ─── the voices and their copies ──────────────────────────────────────────────
 
 void voiceSource::Activate(const std::shared_ptr<voiceSource>& source) {
-  if (source->active_.exchange(true, std::memory_order_seq_cst)) return;
+  if (!source->active_.exchange(true, std::memory_order_seq_cst)) List(source);
+}
+
+bool voiceSource::HasFollowers() {
+  if (voices_.load(std::memory_order_relaxed) <= 0) return false;
+  const std::scoped_lock lock(copiesMutex_);
+  return !detached_;
+}
+
+void voiceSource::List(const std::shared_ptr<voiceSource>& source) {
+  if (source->listed_.exchange(true, std::memory_order_relaxed)) return;
   sourceList& sources = Sources();
   const std::scoped_lock lock(sources.mutex);
   sources.all.push_back(source);
@@ -552,27 +568,31 @@ void voiceSource::UpdateAll(clock::time_point now) {
 }
 
 void voiceSource::Update(clock::time_point now) {
-  // The files that were read for a patcher that nothing renders now. Its four
-  // places are only given back when the results are delivered.
+  // What the background pool has finished for a patcher that nothing renders now:
+  // a parsed document (issue #1576), and with voices a file. The four places for
+  // files are only given back when the results are delivered.
   std::deque<heldCopy> waiting;
   {
     // Somebody is taking a definition otherwise. The next update does it then.
     const std::unique_lock<std::mutex> lock(definitionMutex_, std::try_to_lock);
-    if (lock.owns_lock() && live_ != nullptr && live_->HasIdleFiles()) waiting.emplace_back(live_);
+    if (lock.owns_lock() && live_ != nullptr && live_->MayHaveResults(Active()))
+      waiting.emplace_back(live_);
   }
   bool ask = false;
   {
     const std::scoped_lock lock(copiesMutex_);
     for (const followerRef& f : followers_) {
       f->full = false;
-      if (f->ready && f->copy->HasIdleFiles()) waiting.emplace_back(f->copy);
+      if (f->ready && f->copy->MayHaveResults(true)) waiting.emplace_back(f->copy);
     }
     if (Due(now)) buildAsked_ = true;
     ask = buildAsked_ || std::any_of(slots_.begin(), slots_.end(), [](const auto& slot) {
             return slot->retired.load(std::memory_order_acquire) != nullptr;
           });
   }
+  // The source comes first. A voice may wait for what it installs.
   for (const heldCopy& held : waiting) {
+    if (!held.copy->HasResults(Active())) continue;
     // What it sends on is for the Flush() below, not for inside of it.
     const sending frame(*this, 0);
     held.copy->Settle();

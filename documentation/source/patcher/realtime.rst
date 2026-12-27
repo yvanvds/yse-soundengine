@@ -202,6 +202,11 @@ once per block, whether or not the patch sends it anything. A poller does what
 any handler on the audio thread does: it drains its queue into its outlets
 without allocating, locking or waiting.
 
+While nothing renders the patcher, the pollers are not called, except
+``.array.deserialize`` and ``.dict.deserialize``. ``System::update()`` calls
+these when a document has been parsed, and so does the next message to the
+patcher.
+
 Which thread a handler runs on
 ------------------------------
 
@@ -222,7 +227,8 @@ started the chain it is part of:
      - the audio thread, at the next block; the control thread that made the
        call while nothing renders the patcher
    * - Deferred messages, file completions, pollers (steps 5 to 7)
-     - the audio thread
+     - the audio thread; for a parsed document while nothing renders the patcher
+       the update thread, or the control thread that sends the next message
    * - A signal object sending a control message while it renders
      - the audio thread
    * - A millisecond ``.metro`` or ``.clocker``

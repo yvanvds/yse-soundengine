@@ -114,6 +114,11 @@ namespace YSE {
       // control thread in gArray::Rebind; an atomic so two control-side callers
       // can never both claim it.
       std::atomic<bool> holderClaimed{false};
+
+      // The last message of the host whose document replaced the contents, for
+      // the synth voices that wait for it (documentWait, issue #1576). Written by
+      // RecordDocument, after the guard.
+      std::atomic<std::uint64_t> document{0};
     };
 
     /**

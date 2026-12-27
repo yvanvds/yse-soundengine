@@ -34,6 +34,7 @@
 #include <string>
 
 #include "patcher/genericObjects/arrayParser.h"
+#include "patcher/genericObjects/documentWait.h"
 #include "patcher/genericObjects/gArray.h"
 #include "patcher/genericObjects/gArrayDeserialize.h"
 #include "patcher/inlet.h"
@@ -43,6 +44,7 @@
 #include "patcher/pRegistry.h"
 #include "patcher/patcher.hpp"
 #include "patcher/patcherImplementation.h"
+#include "patcher/voiceSource.h"
 #include "support/pool_blocker.hpp"
 #include "patcher/sinks.hpp"
 #include "support/alloc_probe.hpp"
@@ -563,6 +565,87 @@ TEST_SUITE("patcher") {
     CHECK(rig.des.Parsed() == 2);
     CHECK(rig.des.Dropped() == before + 2);
     CHECK(rig.out.count == 2);
+  }
+
+  // ─── while nothing renders the patcher ─────────────────────────────────────
+
+  TEST_CASE("array.deserialize: a document arrives while nothing renders the patcher (#1576)") {
+    YSE::patcher p;
+    p.create(1);
+    YSE::pHandle* notes = p.CreateObject(".array", "a1576");
+    YSE::pHandle* load = p.CreateObject(".array.deserialize", "a1576");
+    YSE::pHandle* length = p.CreateObject(".array.length", "a1576");
+    YSE::pHandle* loaded = p.CreateObject(".f"); // the size at each reference
+    YSE::pHandle* size = p.CreateObject(".f");
+    p.Connect(p.CreateObject(".r", "add"), 0, notes, 0);
+    p.Connect(p.CreateObject(".r", "json"), 0, load, 0);
+    p.Connect(load, 0, length, 0);
+    p.Connect(length, 0, loaded, 0);
+    p.Connect(notes, 0, size, 0);
+    const auto count = [&] {
+      p.PassData(std::string("getsize"), "add");
+      return std::stof(size->GetGuiValue());
+    };
+
+    p.PassData(std::string("append 9"), "add");
+    p.PassData(std::string("[1,2,3]"), "json");
+    ArrayParser().WaitIdle();
+    SUBCASE("on the next update") {
+      YSE::PATCHER::voiceSource::UpdateAll();
+      CHECK(std::stof(loaded->GetGuiValue()) == doctest::Approx(3.f));
+      CHECK(count() == doctest::Approx(3.f));
+    }
+    SUBCASE("before a message that came after it was parsed") {
+      p.PassData(std::string("append 4"), "add");
+      CHECK(std::stof(loaded->GetGuiValue()) == doctest::Approx(3.f));
+      CHECK(count() == doctest::Approx(4.f));
+    }
+    SUBCASE("and the next one too") {
+      YSE::PATCHER::voiceSource::UpdateAll();
+      p.PassData(std::string("[1,2]"), "json");
+      ArrayParser().WaitIdle();
+      YSE::PATCHER::voiceSource::UpdateAll();
+      CHECK(std::stof(loaded->GetGuiValue()) == doctest::Approx(2.f));
+      CHECK(count() == doctest::Approx(2.f));
+    }
+  }
+
+  TEST_CASE("array.deserialize: a patcher that is rendered installs it in its block (#1576)") {
+    TestHelpers::RenderedPatcher p(1);
+    p.SetName("ad1576_rendered");
+    gArray keeper;
+    keeper.SetParent(&p);
+    keeper.SetParams("a1576r");
+    YSE::pHandle* load = p.CreateObject(YSE::OBJ::G_ARRAY_DESERIALIZE, "a1576r");
+    p.Calculate(YSE::T_DSP);
+    load->SetListData(0, "[1,2]");
+    ArrayParser().WaitIdle();
+    YSE::PATCHER::voiceSource::UpdateAll();
+    CHECK(keeper.Count() == 0);
+    p.Calculate(YSE::T_DSP);
+    CHECK(keeper.Count() == 2);
+  }
+
+  TEST_CASE("array.deserialize: a voice waits for the documents the patch takes (#1576)") {
+    YSE::PATCHER::documentWait wait;
+    YSE::PATCHER::messageCause cause;
+    wait.Expect({1, 0}); // not a message of the host
+    CHECK_FALSE(wait.Due(100));
+    wait.Expect({1, 5});
+    CHECK_FALSE(wait.Take(4, cause));
+    // 5 was refused, and 6 is the one that the patch took.
+    wait.Expect({2, 6});
+    wait.Expect({2, 7});
+    CHECK(wait.Take(6, cause));
+    CHECK(cause.depth == 2);
+    CHECK(cause.message == 6);
+    CHECK_FALSE(wait.Due(6)); // sent once
+    CHECK(wait.Take(7, cause)); // and 7 is still to come
+    CHECK_FALSE(wait.Due(100));
+    // The patch was faster than the voice.
+    wait.Expect({1, 8});
+    CHECK(wait.Take(9, cause));
+    CHECK_FALSE(wait.Due(100));
   }
 
   // ─── parameters and documentation ───────────────────────────────────────────
