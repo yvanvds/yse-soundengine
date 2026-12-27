@@ -155,6 +155,8 @@ YSE::SOUND::implementationObject::~implementationObject() {
   // at our own slot. Once ~sound() released the plugin (issue #1340) it already
   // severed the back-reference, and the plugin may be gone: leave it alone.
   if (!sourceReleased()) severPostDspBackReference();
+  // Only at engine teardown, on the host's thread, can the interface still be
+  // attached: the delete job leaves such an impl alone (issue #1565).
   if (sound* h = head.load(
           std::memory_order_acquire)) { // NOSONAR S8417: intentional acquire — snapshot head,
                                         // paired with release stores from removeInterface()
@@ -418,7 +420,9 @@ void YSE::SOUND::implementationObject::setup() {
       _head_length = file->length();
       resize();
     } else if (file->getState() == INTERNAL::FILESTATE::INVALID) {
-      // Same toLoad-lifetime reasoning as the head==null branch above.
+      // Same toLoad-lifetime reasoning as the head==null branch above. The
+      // interface is still attached: the delete job waits until it has let go
+      // (issue #1565).
       objectStatus = OBJECT_DELETE_PENDING;
       return;
     }
@@ -1453,6 +1457,7 @@ void YSE::SOUND::implementationObject::removeInterface() {
   // Release the caller-owned source and insert first, so that once ~sound()
   // returns the caller may free them (issues #1337, #1340).
   releaseBorrowedSource();
+  // Last: from here on the delete job may free this impl.
   head.store(nullptr);
 }
 

@@ -81,6 +81,14 @@ namespace YSE {
           Call on the control thread, with the interface already detached. */
       void releaseUnpublished(implementationObject* impl);
 
+      /** Have the next update() run the delete job. ~sound(), and a sound that
+          lets go of a refused source, call this once they have detached: the job
+          skips an implementation that still has its interface, so it may have
+          passed over this one (issue #1565). Control thread. */
+      void requestDelete() {
+        runDelete = true;
+      }
+
       /** Diagnostic: how many implementationObjects the canonical
           `implementations` list currently holds. Takes implementationsMutex,
           so it is a control-thread / test call only — never the audio thread.
@@ -230,8 +238,9 @@ namespace YSE {
       // worker. Never taken by the audio thread.
       std::mutex implementationsMutex;
 
-      // This flag will be set when the audio thread detects that one or more objects
-      // should be released. It will result in the deleteJob to be added to the threadpool.
+      // Set by the audio thread when it releases an object, and by the control
+      // thread (releaseUnpublished(), requestDelete()). The next update() then adds
+      // the deleteJob to the threadpool.
       aBool runDelete;
 
       friend class INTERNAL::managerSetupJob<managerObject>;

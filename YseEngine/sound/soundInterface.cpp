@@ -100,10 +100,28 @@ YSE::sound::~sound() {
   // away, so updateOcclusion() can never touch a destroyed sound (issue #209).
   unregisterOcclusion(this);
   if (pimpl != nullptr) {
-    pimpl->removeInterface();
+    letGo();
     Log().sendMessage("removed sound");
-    pimpl = nullptr;
   }
+}
+
+// The implementation, or nullptr when this sound has none. The engine can refuse
+// a source after create(), while it loads. It then keeps the implementation
+// until this object lets go of it, which happens here, on the first call the
+// host makes (issue #1565). The background pool used to delete it and clear
+// `pimpl` itself, under a call that was using it. Now only the host's thread
+// writes `pimpl`; System().close() does so too, and is called on that thread.
+YSE::SOUND::implementationObject* YSE::sound::live() {
+  if (pimpl != nullptr && pimpl->isRefused()) letGo();
+  return pimpl;
+}
+
+void YSE::sound::letGo() {
+  // From here on the engine may delete the implementation at any moment.
+  pimpl->removeInterface();
+  pimpl = nullptr;
+  // A delete job may have passed over it because it still had its interface.
+  SOUND::Manager().requestDelete();
 }
 
 YSE::sound& YSE::sound::name(const std::string& n) {
@@ -188,6 +206,7 @@ void YSE::sound::unregisterFromBus() {
 
 void YSE::sound::create(const char* fileName, channel* ch, bool loop, float volume,
                         bool streaming) {
+  live(); // lets go of a refused source, so the sound can be created again
   assert(pimpl == nullptr);
 
   pimpl = SOUND::Manager().addImplementation(this);
@@ -214,6 +233,7 @@ void YSE::sound::create(const char* fileName, channel* ch, bool loop, float volu
 }
 
 void YSE::sound::create(YSE::DSP::buffer& buffer, channel* ch, bool loop, float volume) {
+  live(); // lets go of a refused source, so the sound can be created again
   assert(pimpl == nullptr);
 
   pimpl = SOUND::Manager().addImplementation(this);
@@ -226,6 +246,7 @@ void YSE::sound::create(YSE::DSP::buffer& buffer, channel* ch, bool loop, float 
 }
 
 void YSE::sound::create(MULTICHANNELBUFFER& buffer, channel* ch, bool loop, float volume) {
+  live(); // lets go of a refused source, so the sound can be created again
   assert(pimpl == nullptr);
 
   pimpl = SOUND::Manager().addImplementation(this);
@@ -238,6 +259,7 @@ void YSE::sound::create(MULTICHANNELBUFFER& buffer, channel* ch, bool loop, floa
 }
 
 void YSE::sound::create(YSE::DSP::dspSourceObject& dsp, channel* ch, float volume) {
+  live(); // lets go of a refused source, so the sound can be created again
   assert(pimpl == nullptr);
 
   pimpl = SOUND::Manager().addImplementation(this);
@@ -248,6 +270,7 @@ void YSE::sound::create(YSE::DSP::dspSourceObject& dsp, channel* ch, float volum
 }
 
 void YSE::sound::create(YSE::patcher& patch, channel* ch, float volume) {
+  live(); // lets go of a refused source, so the sound can be created again
   assert(pimpl == nullptr);
 
   pimpl = SOUND::Manager().addImplementation(this);
@@ -273,6 +296,7 @@ void YSE::sound::create(YSE::patcher& patch, channel* ch, float volume) {
 }
 
 void YSE::sound::create(YSE::synth& synth, channel* ch, float volume) {
+  live(); // lets go of a refused source, so the sound can be created again
   assert(pimpl == nullptr);
 
   // Ensure the synth has a live implementation, then attach its aggregate
@@ -296,22 +320,23 @@ void YSE::sound::create(YSE::synth& synth, channel* ch, float volume) {
 }
 
 Bool YSE::sound::isValid() {
-  return pimpl != nullptr;
+  return live() != nullptr;
 }
 
 // Everything below this line talks to the implementation, which only exists
 // between a successful create() and the destructor. A sound that was never
 // created — or whose create() failed and nulled pimpl again (see the file /
-// patcher overloads above) — is still a perfectly usable object, so every
-// entry point guards instead of dereferencing: mutators are no-ops that leave
-// the cached interface state untouched, and implementation-backed queries
-// return zero / false (issue #579). This matches the NULL-handle contract the
-// C wrappers in c_api/yse_sound.cpp already publish, which could not see this
-// second, un-created state behind a valid handle. The guards are on the
-// control thread only — nothing here runs on the audio callback.
+// patcher overloads above), or whose source was refused while it loaded — is
+// still a perfectly usable object, so every entry point guards with live()
+// instead of dereferencing: mutators are no-ops that leave the cached interface
+// state untouched, and implementation-backed queries return zero / false (issue
+// #579). This matches the NULL-handle contract the C wrappers in
+// c_api/yse_sound.cpp already publish, which could not see this second,
+// un-created state behind a valid handle. The guards are on the control thread
+// only — nothing here runs on the audio callback.
 
 void YSE::sound::pos(const Pos& v) {
-  if (pimpl == nullptr) return;
+  if (live() == nullptr) return;
   if (_pos != v) {
     _pos = v;
     SOUND::messageObject m;
@@ -328,7 +353,7 @@ YSE::Pos YSE::sound::pos() {
 }
 
 void YSE::sound::spread(Flt value) {
-  if (pimpl == nullptr) return;
+  if (live() == nullptr) return;
   Clamp(value, 0.f, 1.f);
   if (_spread != value) {
     _spread = value;
@@ -348,7 +373,7 @@ Flt YSE::sound::spread() {
 // to match this definition against the header's unsigned int declaration, so
 // hide it.
 void YSE::sound::volume(Flt value, UInt time) {
-  if (pimpl == nullptr) return;
+  if (live() == nullptr) return;
   Clamp(value, 0.f, 1.f);
   if (_volume != value) {
     _volume = value;
@@ -372,7 +397,7 @@ Flt YSE::sound::volume() {
 }
 
 void YSE::sound::speed(Flt value) {
-  if (pimpl == nullptr) return;
+  if (live() == nullptr) return;
   // The playhead never comes back from an infinity or a NaN (#1561).
   if (!std::isfinite(value)) return;
   if (_speed != value) {
@@ -389,7 +414,7 @@ Flt YSE::sound::speed() {
 }
 
 void YSE::sound::size(Flt value) {
-  if (pimpl == nullptr) return;
+  if (live() == nullptr) return;
   if (_size != value) {
     _size = value;
     SOUND::messageObject m;
@@ -404,7 +429,7 @@ Flt YSE::sound::size() {
 }
 
 void YSE::sound::looping(Bool value) {
-  if (pimpl == nullptr) return;
+  if (live() == nullptr) return;
   if (_loop != value) {
     _loop = value;
     SOUND::messageObject m;
@@ -419,7 +444,7 @@ Bool YSE::sound::looping() {
 }
 
 void YSE::sound::play() {
-  if (pimpl == nullptr) return;
+  if (live() == nullptr) return;
   SOUND::messageObject m;
   m.ID = SOUND::INTENT;
   m.intentValue = SI_PLAY;
@@ -427,7 +452,7 @@ void YSE::sound::play() {
 }
 
 void YSE::sound::pause() {
-  if (pimpl == nullptr) return;
+  if (live() == nullptr) return;
   SOUND::messageObject m;
   m.ID = SOUND::INTENT;
   m.intentValue = SI_PAUSE;
@@ -435,7 +460,7 @@ void YSE::sound::pause() {
 }
 
 void YSE::sound::stop() {
-  if (pimpl == nullptr) return;
+  if (live() == nullptr) return;
   SOUND::messageObject m;
   m.ID = SOUND::INTENT;
   m.intentValue = SI_STOP;
@@ -443,7 +468,7 @@ void YSE::sound::stop() {
 }
 
 void YSE::sound::toggle() {
-  if (pimpl == nullptr) return;
+  if (live() == nullptr) return;
   SOUND::messageObject m;
   m.ID = SOUND::INTENT;
   m.intentValue = SI_TOGGLE;
@@ -451,7 +476,7 @@ void YSE::sound::toggle() {
 }
 
 void YSE::sound::restart() {
-  if (pimpl == nullptr) return;
+  if (live() == nullptr) return;
   SOUND::messageObject m;
   m.ID = SOUND::INTENT;
   m.intentValue = SI_RESTART;
@@ -459,22 +484,22 @@ void YSE::sound::restart() {
 }
 
 Bool YSE::sound::isPlaying() {
-  if (pimpl == nullptr) return false;
+  if (live() == nullptr) return false;
   return (pimpl->_head_status == SS_PLAYING || pimpl->_head_status == SS_PLAYING_FULL_VOLUME);
 }
 
 Bool YSE::sound::isPaused() {
-  if (pimpl == nullptr) return false;
+  if (live() == nullptr) return false;
   return pimpl->_head_status == SS_PAUSED;
 }
 
 Bool YSE::sound::isStopped() {
-  if (pimpl == nullptr) return false;
+  if (live() == nullptr) return false;
   return pimpl->_head_status == SS_STOPPED;
 }
 
 void YSE::sound::occlusion(Bool value) {
-  if (pimpl == nullptr) return;
+  if (live() == nullptr) return;
   if (_occlusion != value) {
     _occlusion = value;
     // Enrol / withdraw from the control-thread occlusion driver (issue #209).
@@ -496,12 +521,12 @@ Bool YSE::sound::occlusion() {
 }
 
 Bool YSE::sound::isStreaming() {
-  if (pimpl == nullptr) return false;
+  if (live() == nullptr) return false;
   return pimpl->_head_streaming;
 }
 
 void YSE::sound::setDSP(YSE::DSP::dspObject* value) {
-  if (pimpl == nullptr) return;
+  if (live() == nullptr) return;
   if (_dsp != value) {
     _dsp = value;
     SOUND::messageObject m;
@@ -516,7 +541,7 @@ YSE::DSP::dspObject* YSE::sound::getDSP() {
 }
 
 void YSE::sound::time(Flt value) {
-  if (pimpl == nullptr) return;
+  if (live() == nullptr) return;
   // Clamping does not catch a NaN, and the reader never gets away from one (#1555).
   if (std::isnan(value)) return;
   // don't compare with local time var in this case because
@@ -528,17 +553,17 @@ void YSE::sound::time(Flt value) {
 }
 
 Flt YSE::sound::time() {
-  if (pimpl == nullptr) return 0.f;
+  if (live() == nullptr) return 0.f;
   return pimpl->_head_time;
 }
 
 UInt YSE::sound::length() {
-  if (pimpl == nullptr) return 0;
+  if (live() == nullptr) return 0;
   return pimpl->_head_length;
 }
 
 void YSE::sound::relative(Bool value) {
-  if (pimpl == nullptr) return;
+  if (live() == nullptr) return;
   if (_relative != value) {
     _relative = value;
     SOUND::messageObject m;
@@ -553,7 +578,7 @@ Bool YSE::sound::relative() {
 }
 
 void YSE::sound::doppler(Bool value) {
-  if (pimpl == nullptr) return;
+  if (live() == nullptr) return;
   if (_doppler != value) {
     _doppler = value;
     SOUND::messageObject m;
@@ -568,7 +593,7 @@ Bool YSE::sound::doppler() {
 }
 
 void YSE::sound::pan2D(Bool value) {
-  if (pimpl == nullptr) return;
+  if (live() == nullptr) return;
   if (_pan2D != value) {
     _relative = value;
     _doppler = !value;
@@ -585,12 +610,12 @@ Bool YSE::sound::pan2D() {
 }
 
 Bool YSE::sound::isReady() {
-  if (pimpl && pimpl->getStatus() == OBJECT_READY) return true;
+  if (live() != nullptr && pimpl->getStatus() == OBJECT_READY) return true;
   return false;
 }
 
 void YSE::sound::fadeAndStop(UInt time) {
-  if (pimpl == nullptr) return;
+  if (live() == nullptr) return;
   // The fade leaves the fader at 0. Without this, volume() would skip the value
   // the sound had before the fade as unchanged (issue #1529).
   _volume = 0.f;
@@ -601,7 +626,7 @@ void YSE::sound::fadeAndStop(UInt time) {
 }
 
 void YSE::sound::moveTo(channel& target) {
-  if (pimpl == nullptr) return;
+  if (live() == nullptr) return;
   if (_parent != &target) {
     _parent = &target;
     SOUND::messageObject m;
@@ -636,7 +661,7 @@ void YSE::SOUND::updateOcclusion() {
   }
 
   for (YSE::sound* s : snapshot) {
-    if (s->pimpl == nullptr) continue; // create() not (yet) succeeded
+    if (s->live() == nullptr) continue; // create() not (yet) succeeded, or source refused
     Flt occ = cb(s->_pos * df, listenerScaled);
     Clamp(occ, 0.f, 1.f);
     // Only enqueue when the value changes — matches the compare-then-send

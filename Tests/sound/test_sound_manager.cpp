@@ -13,6 +13,7 @@
 #include "sound/soundInterface.hpp"
 #include "sound/soundManager.h"
 #include "patcher/patcher.hpp"
+#include "dsp/buffer.hpp"
 #include "dsp/dspObject.hpp"
 #include "internal/time.h"
 #include "support/null_device.hpp"
@@ -57,6 +58,27 @@ namespace {
           YSE::SOUND::Manager().update();
         },
         5);
+  }
+
+  // Pump until every implementation the update has let go of is deleted. The
+  // marker job runs after everything queued so far, as the pool has one worker.
+  // The second round is for a delete request that found the job still in flight.
+  bool settle() {
+    if (!drainUntil([] { return YSE::SOUND::Manager().empty(); })) return false;
+    for (int i = 0; i < 2; i++) {
+      drain(2);
+      TestHelpers::PoolBlocker marker;
+      if (!marker.Park()) return false;
+    }
+    return true;
+  }
+
+  // Create `s` from an empty buffer, which the setup job refuses, and run that to
+  // its end, delete job included, without another call on `s` (issue #1565).
+  bool createRefused(YSE::sound& s, YSE::DSP::buffer& empty) {
+    s.create(empty);
+    drain(1); // takes it into the update's own list, so empty() turns false
+    return settle();
   }
 
 } // namespace
@@ -174,6 +196,60 @@ TEST_SUITE("sound") {
     // Completion signal rather than a fixed window, as above (#834).
     drainUntil([before] { return YSE::SOUND::Manager().implementationCount() <= before; });
     CHECK(YSE::SOUND::Manager().implementationCount() <= before);
+  }
+
+  // ─── a source refused while it loads (issue #1565) ───────────────────────────
+  //
+  // create() accepts such a source, and the setup job refuses it later. The
+  // delete job then freed the implementation and cleared the sound's `pimpl`
+  // from the background pool, whatever the host was doing with the sound. Now
+  // the implementation stays until the host's thread has let go of it.
+
+  TEST_CASE("SOUND::Manager: a refused sound keeps its impl until the host lets go (#1565)") {
+    if (!TestHelpers::engineInit()) return;
+
+    REQUIRE(settle());
+    const std::size_t before = YSE::SOUND::Manager().implementationCount();
+    const auto reclaimed = [before] {
+      return YSE::SOUND::Manager().implementationCount() <= before;
+    };
+    YSE::DSP::buffer empty(0);
+
+    SUBCASE("in a call") {
+      YSE::sound s;
+      REQUIRE(createRefused(s, empty));
+      CHECK(YSE::SOUND::Manager().implementationCount() == before + 1);
+
+      s.speed(2.f);
+      CHECK(s.speed() == 1.f); // ignored, as on a sound that was never created
+      CHECK_FALSE(s.isValid());
+      CHECK(drainUntil(reclaimed)); // while `s` is still there
+      CHECK_FALSE(s.isValid());
+    }
+
+    SUBCASE("in its destructor") {
+      auto s = std::make_unique<YSE::sound>();
+      REQUIRE(createRefused(*s, empty));
+      CHECK(YSE::SOUND::Manager().implementationCount() == before + 1);
+
+      s.reset();
+      CHECK(drainUntil(reclaimed));
+    }
+
+    SUBCASE("in the next create()") {
+      YSE::DSP::buffer audio(512);
+      YSE::sound s;
+      REQUIRE(createRefused(s, empty));
+      CHECK(YSE::SOUND::Manager().implementationCount() == before + 1);
+
+      s.create(audio);
+      CHECK(drainUntil([&] { return s.isReady(); }));
+      // The old implementation goes, the new one stays.
+      const std::size_t one = before + 1;
+      CHECK(drainUntil([one] { return YSE::SOUND::Manager().implementationCount() <= one; }));
+      CHECK(s.isReady());
+    }
+    CHECK(drainUntil(reclaimed));
   }
 
   TEST_CASE("SOUND::Manager: addFile by filename returns a valid soundFile pointer or null") {
