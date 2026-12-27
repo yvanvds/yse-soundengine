@@ -35,6 +35,7 @@
 #include "support/timer_pacing.hpp"
 #include "support/work_file.hpp"
 #include "synth/patcherVoice.hpp"
+#include "utils/json.hpp"
 
 namespace {
 
@@ -1043,6 +1044,66 @@ TEST_SUITE("patchervoicesynth") {
     // The voices go now, and not when the process exits (issue #1578).
     CHECK(TestHelpers::pacedPump(
         2000, [&] { return YSE::PATCHER::patcherImplementation::LiveCount() == patchers; },
+        [] { Render(1); }, 2));
+  }
+
+  TEST_CASE("patcherVoice: a load and a parameter change the store of a synth once (#1577)") {
+    const Rig rig;
+    if (!rig.ready) return;
+    YSE::patcher made;
+    made.create(1);
+    BuildSine(made);
+    pHandle* push = made.CreateObject(".array.push", "notes");
+    made.Connect(made.CreateObject(".loadmess", "1"), 0, push, 0);
+    made.Connect(made.CreateObject(".param", "x 2 0 100"), 0, push, 0);
+    pHandle* notes = made.CreateObject(".array", "notes");
+    made.Connect(made.CreateObject(".r", "add"), 0, notes, 0);
+
+    YSE::patcher patch;
+    patch.create(1);
+    patch.ParseJSON(made.DumpJSON());
+    // The loads come in no order of their own.
+    const auto sorted = [&] {
+      std::vector<float> values;
+      for (const auto& object : nlohmann::json::parse(patch.DumpJSON())) {
+        if (!object.is_object() || object.value("type", "") != ".array") continue;
+        values = object["state"]["contents"].get<std::vector<float>>();
+      }
+      std::sort(values.begin(), values.end());
+      return values;
+    };
+    REQUIRE(sorted() == std::vector<float>{1.f, 2.f});
+
+    const std::size_t patchers = YSE::PATCHER::patcherImplementation::LiveCount();
+    {
+      Instrument instrument(patch, 3);
+      instrument.syn.noteOn(1, 60, 1.f);
+      Render(4);
+      CHECK(sorted() == std::vector<float>{1.f, 2.f});
+
+      // An edit gives every voice a new copy.
+      patch.CreateObject("~sig");
+      for (int i = 0; i < 40; i++) {
+        Render(1);
+        std::this_thread::sleep_for(std::chrono::milliseconds(2));
+      }
+      for (int note : {62, 64, 65})
+        instrument.syn.noteOn(1, note, 1.f);
+      Render(4);
+      CHECK(sorted() == std::vector<float>{1.f, 2.f});
+
+      CHECK(patch.SetParameter("x", 7.f));
+      CHECK(sorted() == std::vector<float>{1.f, 2.f, 7.f});
+      Render(4);
+      // Over the bus, by the name of the patcher.
+      YSE::INTERNAL::Bus().publish("patcher." + std::string(patch.name()) + ".x",
+                                   YSE::INTERNAL::BusValue(8.f), YSE::T_GUI);
+      Render(4);
+      CHECK(sorted() == std::vector<float>{1.f, 2.f, 7.f, 8.f});
+    }
+    // The voices go before the next case counts them. An earlier one may have left some too.
+    CHECK(TestHelpers::pacedPump(
+        2000, [&] { return YSE::PATCHER::patcherImplementation::LiveCount() <= patchers; },
         [] { Render(1); }, 2));
   }
 

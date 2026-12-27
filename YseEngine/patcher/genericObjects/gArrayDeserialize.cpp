@@ -154,7 +154,8 @@ CALC() {
   }
 
   parsed.fetch_add(1, std::memory_order_relaxed);
-  if (!InVoiceCopy()) RecordDocument(*filled, cause);
+  // A voice only when it did this for all of them (issue #1577).
+  if (!InVoiceCopy() || cause.start != 0) RecordDocument(*filled, cause);
   Announce(cause, thread);
 }
 

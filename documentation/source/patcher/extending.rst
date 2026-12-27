@@ -1177,6 +1177,9 @@ before ``SetParams`` and ``SetParent``.
   calls. An object needs nothing for that.
 - Content the patcher shares by name with its voices, as ``~buffer`` does: only
   attach to it, and return it from ``SharedContent()``.
+- A store with a name, as ``.array`` has: ask ``LeavesToSource(store)`` before a
+  message changes it. When that is true the patcher or another voice makes the
+  change, and the object only sends on what it can know.
 
 GUI objects
 -----------

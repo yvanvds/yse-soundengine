@@ -14,6 +14,14 @@ namespace YSE {
        *         patcher and every voice give the same one the same number, and a
        *         later one a higher number. 0 for anything else. */
       std::uint64_t message = 0;
+      /** @brief ``pObject::StartsAs()`` of the object that sent it because the
+       *         patch has loaded, or of the `.param` whose value it is (issue
+       *         #1577). 0 for anything else. */
+      std::uint64_t start = 0;
+
+      /** @brief The ``message`` of all that a patch sends when it has loaded:
+       *         lower than any number of the host's. */
+      static constexpr std::uint64_t LOADED = 1;
     };
 
   } // namespace PATCHER

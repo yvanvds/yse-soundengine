@@ -421,9 +421,10 @@ settings are two patchers.
 
 Known limits:
 
-- What a `.param` or a loadbang sends into a store with a name changes it in the source and in every copy.
 - A file that is read replaces the contents of such a store once per copy, each when its copy gets the
   result.
+- What a loadbang starts that comes later, such as by a `.delay`, changes such a store in the source and in
+  every copy. A `.s <name> 1` that a loadbang reaches goes out from every copy (#1581).
 
 ## Settled while fixing the named stores (#1574)
 
@@ -452,6 +453,27 @@ Known limits:
 - **The patcher may go right after a document was sent.** `DetachVoices()` first finishes the parse and
   installs it.
 - **A file still goes through every copy**: `read` for `.dict.deserialize` works as for `.coll`.
+
+## Settled while fixing the load and the parameters (#1577)
+
+- **A load changes a store with a name once, and the store knows who did it.** The source and every copy run
+  the loadbangs. The source has not always done so: a patch built with `CreateObject` was never loaded. So
+  the first of them to get to the store with the message of an object makes its changes, and the store
+  remembers that (`startWrites`). It is kept per object and per store. A `.loadmess` that gets its cord to
+  the store later still sets it, in the first copy that has the cord.
+- **An object is known by the tag of the original** (`pObject::StartsAs()`), which the definition gives to
+  the copy, and which a voice of a `~poly` takes from the object it is made from. New arguments make another
+  object of a `.loadmess`, so the new message goes in once. A `.param` keeps its tag, because its value stays.
+- **The cause of a message says which object it started from** (`messageCause::start`), like its number and
+  its depth. So it also holds for what the loadbang sends by a name, and for the result of a file.
+- **A parameter remembers what wrote it.** Its `.param` sends later than the write, so the cell keeps the
+  cause and the send has it. A value the source passed on leaves the store alone in a copy; a value that a
+  note sets does not.
+- **The source sends a parameter at once when it has voices and nothing renders it**, because the copies
+  leave the store to it: in `SetParameter()` and `PassData()`, and in the next `System::update()` for a value
+  from the bus or an edit. Without voices a parameter still waits for a block.
+- **The stores outlive the source when voices still have to be made** (`SharedContent()`), as sample buffers
+  do. Otherwise the first copy would start with the saved contents and add the load to them again.
 
 ## Cost
 

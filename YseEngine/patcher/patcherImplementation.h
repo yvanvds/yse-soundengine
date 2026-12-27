@@ -58,6 +58,10 @@ namespace YSE {
       bool IsVoiceCopy() const {
         return note_ != nullptr;
       }
+      // Who this is for a startWrites (issue #1577).
+      std::uint64_t StartsBy() const {
+        return IsVoiceCopy() ? copyNumber_ : startWrites::PATCH;
+      }
       // Where what the host does to this patcher goes on to the synth voices made
       // from it (issue #1480). Null when there never were any, and in a copy. A
       // share, because a message can end in a host's callback that destroys the
@@ -101,7 +105,9 @@ namespace YSE {
       };
       // Settle() has something to take that the background pool finished: a parsed
       // document (issue #1576), or with `files` a file while nothing renders the
-      // patcher (issue #1480). Any thread, holding an objectPin.
+      // patcher (issue #1480). With synth voices also a parameter that was set
+      // (issue #1577): they leave a store with a name to this patcher. Any thread,
+      // holding an objectPin.
       bool HasResults(bool files) const;
       // It is worth a pin to ask. The caller sees to it that the patcher exists;
       // any thread.
@@ -801,6 +807,10 @@ namespace YSE {
       // block (issue #1576). A block has them all calculate.
       static void TakeResults(const GraphState* g);
       bool HasIdleFiles() const;
+      // Whether synth voices may be waiting for what a parameter of this patcher
+      // does, and nothing renders it. And whether one was set since it was sent.
+      bool ServesIdle() const;
+      bool HasNewParameters() const;
       // The same and the finished files, outside a block: on the audio thread for
       // EndRun, on a control thread for Settle.
       void LandOnAudioThread();
@@ -965,9 +975,10 @@ namespace YSE {
       // mtx, then publish once. Appends each object it created to `loaded`
       // for the loadbang pass. On a throw it has already rolled the objects
       // back (DiscardLoadedUnlocked) and left `loaded` empty. Adds every saved
-      // cord that did not come back to `droppedCords`.
+      // cord that did not come back to `droppedCords`. `from` is what `j` was
+      // parsed from in the copy of a synth voice, else null.
       void BuildParsedGraph(nlohmann::json& j, std::vector<pObject*>& loaded,
-                            unsigned int& droppedCords);
+                            unsigned int& droppedCords, const voiceDefinition* from = nullptr);
 
       // Pass one of teardown (issue #758): tell every object in this patcher
       // that it is about to go away, while the patch is still whole. Called by

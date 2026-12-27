@@ -24,10 +24,11 @@ namespace YSE {
      *
      *  ``.array.deserialize`` and ``.dict.deserialize`` in a voice do not parse a
      *  document that the host sent for a store with a name: the patch does, and
-     *  installs it once. The voice only sends the reference, and must not do that
-     *  before the store has the new contents. So it waits until ``RecordDocument``
-     *  has written the number of the message, or of a later one: the patch refuses
-     *  a document that comes while it is still parsing another.
+     *  installs it once. Nor one that a `.loadmess` sent and that the patch or
+     *  another voice has parsed (issue #1577). The voice only sends the reference, and must not do
+     * that before the store has the new contents. So it waits until ``RecordDocument`` has written
+     * the number of the message, or of a later one: the patch refuses a document that comes while
+     * it is still parsing another.
      */
     class documentWait {
     public:
@@ -35,6 +36,7 @@ namespace YSE {
       void Expect(const messageCause& cause) {
         if (cause.message == 0) return;
         depth_.store(cause.depth, std::memory_order_relaxed);
+        start_.store(cause.start, std::memory_order_relaxed);
         std::uint64_t last = last_.load();
         while (last < cause.message && !last_.compare_exchange_weak(last, cause.message)) {}
         std::uint64_t none = 0;
@@ -53,6 +55,7 @@ namespace YSE {
       bool Take(std::uint64_t installed, messageCause& cause) {
         if (!Due(installed)) return false;
         cause.depth = depth_.load(std::memory_order_relaxed);
+        cause.start = start_.load(std::memory_order_relaxed);
         cause.message = installed;
         first_.store(0);
         // Of the messages after this one, the patch may have taken any. All
@@ -70,6 +73,7 @@ namespace YSE {
       std::atomic<std::uint64_t> first_{0};
       std::atomic<std::uint64_t> last_{0};
       std::atomic<int> depth_{0};
+      std::atomic<std::uint64_t> start_{0};
     };
 
   } // namespace PATCHER

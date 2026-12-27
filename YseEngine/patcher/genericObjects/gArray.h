@@ -2,6 +2,7 @@
 #include "../namedStore.h"
 #include "../pAtomList.h"
 #include "../pObject.h"
+#include "../startWrites.h"
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
@@ -119,6 +120,9 @@ namespace YSE {
       // the synth voices that wait for it (documentWait, issue #1576). Written by
       // RecordDocument, after the guard.
       std::atomic<std::uint64_t> document{0};
+
+      // Who made the changes of a `.loadbang` and the like (issue #1577).
+      startWrites starts;
     };
 
     /**
@@ -445,6 +449,9 @@ namespace YSE {
      *         private. */
     bool IsShared() const {
       return !boundAddress.empty();
+    }
+    std::shared_ptr<const void> SharedContent() const override {
+      return store.SharedContent();
     }
 
     /** @brief The message a bang emits out outlet 1 — ``"array <name>"``, or

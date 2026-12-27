@@ -255,6 +255,11 @@ namespace YSE {
       bool Shared() const {
         return shared_.load(std::memory_order_relaxed);
       }
+      // The store and its name, or null for a private one: whoever holds this
+      // keeps the contents for objects still to come. Control thread.
+      std::shared_ptr<const void> SharedContent() const {
+        return Shared() ? owned_ : nullptr;
+      }
       Store* operator->() const {
         return get();
       }

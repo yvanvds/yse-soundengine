@@ -4,6 +4,7 @@
 #include "gLoadbang.h"
 
 #include "../pObjectList.hpp"
+#include "../voiceSource.h"
 
 using namespace YSE::PATCHER;
 
@@ -58,6 +59,9 @@ BANG_IN(BangIn) {
   // near-copy of it — a host initialising a live-built graph must get the same
   // thing a load would have sent, or the two ways of starting a patch would not
   // start it the same way.
+  // And the synth voices do not change the stores with a name again (issue
+  // #1577).
+  const voiceSource::causing by(Starting(voiceSource::Cause()));
   fired.fetch_add(1, std::memory_order_relaxed);
   outputs[0].SendBang(thread);
 }

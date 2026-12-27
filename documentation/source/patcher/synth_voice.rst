@@ -89,10 +89,14 @@ limits:
 - When only the voice lets the message through to the store, for example a
   ``.gate`` that the note opens, nothing changes it.
 
-This is about what the message causes at once. What a voice does later or by
-itself changes the store each time: at a note, after a ``.delay``, for a new value
-of a ``.param``, or when the patch is loaded. A file that is read, is loaded by
-each voice.
+The same goes for a parameter that you set, and for what ``.loadbang``,
+``.loadmess`` and ``.param`` send when the patch is loaded. Each voice sends that
+as well, and so does every new copy after an edit, but the store changes once. In
+a patch that you build with ``CreateObject`` the patcher itself never sends it.
+There the first voice makes the change, also for an object that you add later.
+
+What a voice does later or by itself changes the store each time: at a note, or
+after a ``.delay``. A file that is read, is loaded by each voice.
 
 The note
 --------

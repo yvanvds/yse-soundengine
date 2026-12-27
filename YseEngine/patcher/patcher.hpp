@@ -369,7 +369,9 @@ namespace YSE {
      *
      *  The patcher keeps the value and the patch gets it at the start of the
      *  next block it renders. Set more than once before that, only the last
-     *  value goes out. ``PassData`` to the same name does the same.
+     *  value goes out. ``PassData`` to the same name does the same. A patcher
+     *  that has synth voices but that nothing renders itself sends the value
+     *  before the call returns, on the calling thread.
      *
      *  Loading a patch starts every parameter at its default. The value is not
      *  saved with the patch, and an edit that keeps the parameter keeps it.

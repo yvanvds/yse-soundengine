@@ -58,9 +58,14 @@ namespace YSE {
       int channels = 1;
       /** @brief The parameters of the patch with their current values. */
       std::vector<std::pair<std::string, float>> parameters;
-      /** @brief The storage ID and the ``InstanceTag()`` of every object. A copy
-       *         finds an object by the tag: an ID can come back on another one. */
-      std::vector<std::pair<unsigned int, std::uint64_t>> instances;
+      struct object {
+        unsigned int id; ///< the storage ID, which the copy keeps
+        /** @brief Its ``InstanceTag()``. A copy finds an object by this: an ID can
+         *         come back on another one. */
+        std::uint64_t instance;
+        std::uint64_t startsAs; ///< its ``StartsAs()``
+      };
+      std::vector<object> objects;
       /** @brief ``voiceSource::Edits()`` when this was taken. */
       std::uint64_t edits = 0;
     };
@@ -245,27 +250,41 @@ namespace YSE {
        *         this source, which then does it. */
       void Flush();
 
-      /** @brief Have the source take a message by calling @p apply, and then the
+      /** @brief Have the source take a message by calling @p take, and then the
        *         copies, by posting what @p make returns. @p source is null for a
        *         patcher that passes nothing on. */
-      template <typename Make, typename Apply>
-      static void Send(const std::shared_ptr<voiceSource>& source, Make&& make, Apply&& apply) {
+      template <typename Make, typename Take>
+      static void Send(const std::shared_ptr<voiceSource>& source, Make&& make, Take&& take) {
         if (source == nullptr) {
-          apply();
+          std::forward<Take>(take)();
           return;
         }
         // Posted first, so what the source sends on because of it comes after.
-        const int depth = source->Depth();
         voiceMessage message = make();
-        message.id = NextMessage();
-        const messageCause cause{Causing(), message.id};
+        const numbered from = source->Number(message);
         source->Post(std::move(message));
+        source->Apply(from, std::forward<Take>(take));
+      }
+
+      /** @brief The two halves of Send(), for a message that has to be posted under
+       *         the lock of the source. Number() gives it its id, and is called
+       *         before Post(). What it returns is for Apply(), which has the source
+       *         take the message and then the copies. Apply() never under a lock. */
+      struct numbered {
+        int depth;
+        messageCause cause;
+      };
+      numbered Number(voiceMessage& message) const {
+        message.id = NextMessage();
+        return {Depth(), {Causing(), message.id}};
+      }
+      template <typename Take> void Apply(const numbered& from, Take&& take) {
         {
-          const sending frame(*source, depth);
-          const causing by(cause);
-          apply();
+          const sending frame(*this, from.depth);
+          const causing by(from.cause);
+          std::forward<Take>(take)();
         }
-        source->Flush();
+        Flush();
       }
 
       /** @brief While this lives, what this thread posts for any source waits for

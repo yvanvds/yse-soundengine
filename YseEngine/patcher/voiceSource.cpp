@@ -189,7 +189,7 @@ messageCause& voiceSource::Cause() {
 }
 
 std::uint64_t voiceSource::NextMessage() {
-  static std::atomic<std::uint64_t> last{0};
+  static std::atomic<std::uint64_t> last{messageCause::LOADED};
   return last.fetch_add(1, std::memory_order_relaxed) + 1;
 }
 
@@ -569,7 +569,8 @@ void voiceSource::UpdateAll(clock::time_point now) {
 
 void voiceSource::Update(clock::time_point now) {
   // What the background pool has finished for a patcher that nothing renders now:
-  // a parsed document (issue #1576), and with voices a file. The four places for
+  // a parsed document (issue #1576), and with voices a file. With voices also a
+  // parameter that the bus or an edit wrote (issue #1577). The four places for
   // files are only given back when the results are delivered.
   std::deque<heldCopy> waiting;
   {

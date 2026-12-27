@@ -678,12 +678,24 @@ bool patcherImplementation::HasIdleFiles() const {
          io->PendingCount() != 0;
 }
 
+bool patcherImplementation::ServesIdle() const {
+  return !IsVoiceCopy() && voices_->Active() &&
+         (claim_.load(std::memory_order_relaxed) & kClaimRun) == 0;
+}
+
+bool patcherImplementation::HasNewParameters() const {
+  const GraphState* g = active_.load(std::memory_order_seq_cst);
+  return g != nullptr && std::any_of(g->parameters.begin(), g->parameters.end(),
+                                     [](parameterObject* object) { return object->HasNew(); });
+}
+
 bool patcherImplementation::MayHaveResults(bool files) const {
-  return takesResults_.load(std::memory_order_relaxed) || (files && HasIdleFiles());
+  return takesResults_.load(std::memory_order_relaxed) || (files && HasIdleFiles()) || ServesIdle();
 }
 
 bool patcherImplementation::HasResults(bool files) const {
   if (files && HasIdleFiles()) return true;
+  if (ServesIdle() && HasNewParameters()) return true;
   if (!takesResults_.load(std::memory_order_relaxed)) return false;
   const GraphState* g = active_.load(std::memory_order_seq_cst);
   return g != nullptr && std::any_of(g->resultPollers.begin(), g->resultPollers.end(),
@@ -699,8 +711,9 @@ void patcherImplementation::TakeResults(const GraphState* g) {
 
 bool patcherImplementation::DetachVoices() {
   // The voices leave a document for a store with a name to this patch (issue
-  // #1576). So what was sent to it goes in before it is gone.
-  if (takesResults_.load(std::memory_order_relaxed) && voices_->HasFollowers()) {
+  // #1576), and so what a parameter does to one (issue #1577). So what was sent to
+  // it goes in before it is gone.
+  if (voices_->HasFollowers()) {
     const objectPin pin(*this);
     if (const GraphState* g = active_.load(std::memory_order_seq_cst)) {
       for (pObject* object : g->resultPollers)
@@ -2328,6 +2341,10 @@ void patcherImplementation::LoadbangObjects(const std::vector<pObject*>& loaded)
   // that another thread, or one of these bangs, deletes meanwhile is still
   // allocated when the pass reaches it (issue #1426).
   for (pObject* obj : loaded) {
+    // The patch and its synth voices all do this, but a store with a name changes
+    // once (issue #1577).
+    const voiceSource::causing by(
+        {IsVoiceCopy() ? 0 : voiceSource::Causing(), messageCause::LOADED, obj->StartsAs()});
     obj->Loadbang(YSE::T_GUI);
   }
 }
@@ -2557,9 +2574,9 @@ std::string patcherImplementation::DumpJSON(voiceDefinition* forVoices) {
       forVoices->name = patcherName;
       forVoices->channels = static_cast<int>(output.size());
       forVoices->edits = voices_->Edits();
-      forVoices->instances.clear();
+      forVoices->objects.clear();
       for (pObject* object : ordered)
-        forVoices->instances.emplace_back(object->GetID(), object->InstanceTag());
+        forVoices->objects.push_back({object->GetID(), object->InstanceTag(), object->StartsAs()});
       forVoices->parameters.clear();
       for (const patcherParameter& p : parameterList_) {
         const auto it = parameters_.find(p.name);
@@ -2604,7 +2621,7 @@ void patcherImplementation::LoadDefinition(const voiceDefinition& from) {
   std::vector<pObject*> loaded;
   unsigned int droppedCords = 0;
   const objectPin pin(*this);
-  BuildParsedGraph(j, loaded, droppedCords);
+  BuildParsedGraph(j, loaded, droppedCords, &from);
 
   std::string idle;
   {
@@ -2613,8 +2630,9 @@ void patcherImplementation::LoadDefinition(const voiceDefinition& from) {
     for (const auto& any : objects) {
       if (any.second->IdleInVoiceCopy()) types.insert(any.second->Type());
     }
-    const std::unordered_map<unsigned int, std::uint64_t> originals(from.instances.begin(),
-                                                                    from.instances.end());
+    std::unordered_map<unsigned int, std::uint64_t> originals;
+    for (const voiceDefinition::object& original : from.objects)
+      originals.emplace(original.id, original.instance);
     for (const auto& any : objects) {
       const auto original = originals.find(any.second->GetID());
       if (original != originals.end()) byInstance_[original->second] = any.first;
@@ -2624,9 +2642,14 @@ void patcherImplementation::LoadDefinition(const voiceDefinition& from) {
   }
   voices_->ReportIdle(idle);
 
-  // Before the loadbangs, which send them.
-  for (const auto& [name, value] : from.parameters)
-    SetParameter(name, value);
+  {
+    // Before the loadbangs, which send them. They are values of the source, so a
+    // later voice of a ~poly that starts with one leaves a store with a name alone
+    // (issue #1577).
+    const voiceSource::causing by({1, messageCause::LOADED});
+    for (const auto& [name, value] : from.parameters)
+      SetParameter(name, value);
+  }
   const settlesLater after(*this);
   LoadbangObjects(loaded);
 }
@@ -2647,6 +2670,10 @@ void patcherImplementation::StartControllers(float* values) {
 
 void patcherImplementation::ServeVoices() {
   voiceSource::Activate(voices_);
+  // The voices leave a parameter that is set already to this patcher too, where it
+  // changes a store with a name (issue #1577).
+  const objectPin pin(*this);
+  if (HasResults(false)) Settle();
 }
 
 bool patcherImplementation::TakeFromSource(const voiceMessage& message) {
@@ -2803,7 +2830,8 @@ unsigned int patcherImplementation::ParseJSON(const std::string& content) {
 }
 
 void patcherImplementation::BuildParsedGraph(json& j, std::vector<pObject*>& loaded,
-                                             unsigned int& droppedCords) {
+                                             unsigned int& droppedCords,
+                                             const voiceDefinition* from) {
   std::map<int, pHandle*> OldIDs;
 
   // Create in stored-ID order, not in the order the records come out of the
@@ -2970,6 +2998,16 @@ void patcherImplementation::BuildParsedGraph(json& j, std::vector<pObject*>& loa
     DiscardLoadedUnlocked(created);
     loaded.clear();
     throw;
+  }
+  if (from != nullptr) {
+    // Before the publish, which makes the voices of a ~poly from its contents.
+    std::unordered_map<unsigned int, std::uint64_t> starts;
+    for (const voiceDefinition::object& original : from->objects)
+      starts.emplace(original.id, original.startsAs);
+    for (pObject* object : loaded) {
+      const auto original = starts.find(object->GetID());
+      if (original != starts.end()) object->StartAs(original->second);
+    }
   }
   // Every create/connect above mutated only the freshly-built objects (never
   // referenced by the still-active snapshot); publish the whole parsed graph in
@@ -3264,7 +3302,11 @@ patcherImplementation::Queued patcherImplementation::QueueValue(ValueMsg& msg,
                      std::strlen(msg.listVal));
   }
   mtx.unlock();
-  if (!found) return parameter ? Queued::Taken : Queued::NoTarget;
+  if (!found) {
+    // The voices leave a store with a name to this patcher (issue #1577).
+    if (parameter && Forward() != nullptr) Settle();
+    return parameter ? Queued::Taken : Queued::NoTarget;
+  }
 
   msg.cause = voiceSource::Cause();
   // Settle may have the host destroy the patcher.
@@ -4218,6 +4260,7 @@ void patcherImplementation::BuildPolyInstanceUnlocked(polyInstance& inst,
       // The template's number, so the copies sort where it would (the
       // emitters' flush order); copies are never saved or looked up by it.
       copy->SetStorageID(static_cast<int>(object->GetID()));
+      copy->StartAs(object->StartsAs());
       copy->SetParent(this);
       nlohmann::json state;
       if (object->DumpState(state) && !state.is_null()) copy->RestoreState(state);
@@ -4504,8 +4547,13 @@ void patcherImplementation::SubscribeParameter(const std::string& name, paramete
        voices = std::weak_ptr<voiceSource>(voices_)](const INTERNAL::BusValue& v) {
         voiceMessage message = voiceMessage::To(voiceMessage::Target::Parameter, name);
         if (!message.Take(v)) return;
-        ApplyToParameter(*cell, message);
-        if (const auto source = voices.lock()) {
+        const auto source = voices.lock();
+        {
+          const voiceSource::causing by(source != nullptr ? source->Number(message).cause
+                                                          : voiceSource::Cause());
+          ApplyToParameter(*cell, message);
+        }
+        if (source != nullptr) {
           // After the cell was written: a copy that is being made reads it, or is
           // in line for this already.
           source->Post(std::move(message));
@@ -4600,16 +4648,22 @@ bool patcherImplementation::GetParameterInfo(unsigned int index, patcherParamete
 
 bool patcherImplementation::SetParameter(const std::string& name, float value) {
   std::shared_ptr<voiceSource> voices;
+  voiceMessage message = voiceMessage::To(voiceMessage::Target::Parameter, name).With(value);
+  voiceSource::numbered from{0, voiceSource::Cause()};
   {
     const std::scoped_lock lk(mtx);
     const auto it = parameters_.find(name);
-    if (it == parameters_.end() || !it->second.cell->Set(value)) return false;
-    // The last value set is the last one for the voices too (issue #1480).
+    if (it == parameters_.end()) return false;
     voices = Forward();
-    if (voices != nullptr)
-      voices->Post(voiceMessage::To(voiceMessage::Target::Parameter, name).With(value));
+    if (voices != nullptr) from = voices->Number(message);
+    const voiceSource::causing by(from.cause);
+    if (!it->second.cell->Set(value)) return false;
+    // The last value set is the last one for the voices too (issue #1480).
+    if (voices != nullptr) voices->Post(std::move(message));
   }
-  if (voices != nullptr) voices->Flush();
+  // They leave a store with a name to this patcher (issue #1577), so it does not
+  // wait for a block that may never come.
+  if (voices != nullptr) voices->Apply(from, [this] { Settle(); });
   return true;
 }
 

@@ -1,4 +1,5 @@
 #pragma once
+#include "../messageCause.h"
 #include "../pObject.h"
 
 #include <atomic>
@@ -54,6 +55,8 @@ namespace YSE {
         float value;
         /** Goes up with every write, one of the same value included. */
         std::uint32_t count;
+        /** What the last write came from (issue #1577). */
+        messageCause cause;
       };
 
       /** @brief The ramp of a `~param` whose declaration names none, in ms. */
@@ -69,8 +72,9 @@ namespace YSE {
         return ramp_.load(std::memory_order_relaxed);
       }
 
-      /** @brief Write @p value, clamped to the range. False, and nothing
-       *         written, while undeclared or for a value that is not finite. */
+      /** @brief Write @p value, clamped to the range, and what this thread's
+       *         ``voiceSource::Cause()`` is. False, and nothing written, while
+       *         undeclared or for a value that is not finite. */
       bool Set(float value);
       /** @brief Have every `.param` send the value again. */
       void Touch();
@@ -91,8 +95,13 @@ namespace YSE {
 
     private:
       // The value and the count in one word, so a reader never pairs one with
-      // the other's successor; the two ends of the range likewise.
+      // the other's successor; the two ends of the range likewise. The depth of the
+      // cause is in there too: a voice may be writing its own value while it gets
+      // one of the patch, and only for its own may it change a store with a name.
+      // The rest of the cause only has to be that of this write or a later one.
       std::atomic<std::uint64_t> state_{0};
+      std::atomic<std::uint64_t> message_{0};
+      std::atomic<std::uint64_t> start_{0};
       std::atomic<std::uint64_t> range_{0};
       std::atomic<float> ramp_{DEFAULT_RAMP_MS};
       std::atomic<bool> declared_{false};
@@ -129,6 +138,10 @@ namespace YSE {
        *         it. Only the thread that renders the patcher. */
       virtual void SendIfNew(THREAD thread) {
         (void)thread;
+      }
+      /** @brief SendIfNew() has something to send. Any thread. */
+      virtual bool HasNew() const {
+        return false;
       }
 
       /** @brief The patch is a synth voice and a note starts in this block (issue
@@ -194,6 +207,7 @@ namespace YSE {
       void Succeed(const gParam& old);
 
       void SendIfNew(THREAD thread) override;
+      bool HasNew() const override;
 
     protected:
       void SendNow(THREAD thread) override;

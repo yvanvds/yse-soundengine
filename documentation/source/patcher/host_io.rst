@@ -118,8 +118,9 @@ the bus address ``patcher.<name>.cutoff`` set it too, and ``GetParameter``
 reads what they set. A value outside the range is brought into it.
 
 Unlike a value for a ``.r``, a parameter does not wait in a queue. The patcher
-keeps its current value, and the patch gets it at the start of the next block.
-Three things follow:
+keeps its current value, and the patch gets it at the start of the next block. (A
+patcher that has synth voices but that nothing renders itself gets it before the
+call returns, see :doc:`synth_voice`.) Three things follow:
 
 - A parameter can be set before anything plays the patch, as often as you
   like. The patch starts with the last value.

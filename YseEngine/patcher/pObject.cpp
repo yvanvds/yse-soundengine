@@ -1,9 +1,11 @@
 
+#include <algorithm>
 #include <atomic>
 #include <cstdint>
 #include "pObject.h"
 #include "pHandle.hpp"
 #include "patcherImplementation.h"
+#include "startWrites.h"
 #include "voiceSource.h"
 #include "../dsp/sampling/nameHolder.hpp"
 #include "../headers/enums.hpp"
@@ -51,8 +53,18 @@ void pObject::ReportRefusedWrite() const {
   static_cast<const patcherImplementation*>(parent)->Voices()->ReportRefusedWrite();
 }
 
-bool pObject::HandlesForwarded() {
-  return voiceSource::Causing() > 0;
+bool pObject::LeavesToSource(startWrites& starts) const {
+  const messageCause& cause = voiceSource::Cause();
+  if (voiceCopy && cause.depth > 0) return true;
+  if (cause.start == 0 || parent == nullptr) return false;
+  return !starts.Claim(cause.start, static_cast<const patcherImplementation*>(parent)->StartsBy());
+}
+
+messageCause pObject::Starting(messageCause cause) const {
+  if (voiceCopy && cause.start == 0) return cause;
+  cause.start = StartsAs();
+  cause.message = std::max(cause.message, messageCause::LOADED);
+  return cause;
 }
 
 // Default: a completion nobody asked for is dropped. Only objects that request
