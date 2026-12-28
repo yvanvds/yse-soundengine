@@ -1208,4 +1208,35 @@ TEST_SUITE("dsp") {
     editor.join();
     CHECK_FALSE(bad);
   }
+
+  TEST_CASE("fileStreamPlayer: the last change is heard without collect() (#1607)") {
+    ScopedSampleRate rate(1000);
+    TempFolder dir("yse_fsp_last_1607");
+    WriteRamp(dir / "a.wav", 100);
+    fileStreamPlayer p;
+    std::atomic<int> blocks{0};
+    std::atomic<bool> stop{false};
+    std::atomic<bool> stale{false};
+    std::thread audio([&] {
+      while (!stop.load(std::memory_order_relaxed)) {
+        p();
+        stale.store(p.stale(), std::memory_order_relaxed);
+        blocks.fetch_add(1, std::memory_order_release);
+      }
+    });
+    // Two changes right after each other, then none: two blocks later the
+    // streams are those of the last one.
+    int late = 0;
+    for (int i = 0; i < 3000; ++i) {
+      p.preload(2, dir / "a.wav");
+      p.clear();
+      const int from = blocks.load(std::memory_order_acquire);
+      while (blocks.load(std::memory_order_acquire) < from + 2)
+        std::this_thread::yield();
+      if (stale.load(std::memory_order_relaxed)) late++;
+    }
+    stop.store(true);
+    audio.join();
+    CHECK(late == 0);
+  }
 }

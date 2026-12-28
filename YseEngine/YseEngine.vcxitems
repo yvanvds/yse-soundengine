@@ -180,6 +180,7 @@
     <ClInclude Include="$(MSBuildThisFileDirectory)utils\lfQueue.hpp" />
     <ClInclude Include="$(MSBuildThisFileDirectory)utils\mpmcQueue.hpp" />
     <ClInclude Include="$(MSBuildThisFileDirectory)utils\misc.hpp" />
+    <ClInclude Include="$(MSBuildThisFileDirectory)utils\objectHandoff.hpp" />
     <ClInclude Include="$(MSBuildThisFileDirectory)utils\snapshotHandoff.hpp" />
     <ClInclude Include="$(MSBuildThisFileDirectory)utils\vector.hpp" />
     <ClInclude Include="$(MSBuildThisFileDirectory)yse.hpp" />

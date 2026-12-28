@@ -67,6 +67,7 @@ struct sfzSampler::pool {
   YSE::SYNTH::heldNotes held; // by key or pedal, for trigger=first / legato
   std::vector<std::unique_ptr<samplerVoice>> voices;
   std::vector<slot> slots;
+  pool* older = nullptr; // for the handoff
 };
 
 // ─── construction ─────────────────────────────────────────────────────────────
@@ -78,16 +79,14 @@ sfzSampler::sfzSampler(UInt voices) : voiceCount(ClampVoices(voices)) {
 }
 
 sfzSampler::~sfzSampler() {
-  delete current; // NOLINT(cppcoreguidelines-owning-memory): the handoff's pools
-  delete incoming.load(std::memory_order_acquire); // NOLINT(cppcoreguidelines-owning-memory)
-  delete retired.load(std::memory_order_acquire); // NOLINT(cppcoreguidelines-owning-memory)
+  delete current; // NOLINT(cppcoreguidelines-owning-memory): the handoff frees the others
 }
 
 // ─── the control side ─────────────────────────────────────────────────────────
 
 bool sfzSampler::Publish(std::shared_ptr<samplerInstrument> playable, const std::string& name,
                          UInt count) {
-  auto* next = new pool(playable); // NOLINT(cppcoreguidelines-owning-memory): handed over
+  auto next = std::make_unique<pool>(playable);
   samplerVoice prototype(2);
   prototype.setInstrument(playable);
   next->voices.reserve(count);
@@ -95,12 +94,8 @@ bool sfzSampler::Publish(std::shared_ptr<samplerInstrument> playable, const std:
     next->voices.emplace_back(static_cast<samplerVoice*>(prototype.clone()));
   next->slots.resize(count);
 
-  // The pool the audio side let go has somewhere to be freed: here.
-  delete retired.exchange(nullptr, // NOLINT(cppcoreguidelines-owning-memory)
-                          std::memory_order_acq_rel);
-  // A pool the audio side has not taken yet is replaced: the last one wins.
-  delete incoming.exchange(next, // NOLINT(cppcoreguidelines-owning-memory)
-                           std::memory_order_acq_rel);
+  // Frees the pools the audio side let go too.
+  handoff.publish(std::move(next));
 
   playingFile = name;
   regionCount.store(static_cast<UInt>(playable->model.regions.size()), std::memory_order_release);
@@ -155,17 +150,13 @@ std::string sfzSampler::file() const {
 
 void sfzSampler::collect() {
   const std::lock_guard<std::mutex> lock(edit);
-  delete retired.exchange(nullptr, // NOLINT(cppcoreguidelines-owning-memory)
-                          std::memory_order_acq_rel);
+  handoff.collect();
 }
 
 // ─── the audio side ───────────────────────────────────────────────────────────
 
 void sfzSampler::Take() {
-  if (incoming.load(std::memory_order_relaxed) == nullptr) return;
-  // Only while the retired slot is empty, so the old pool has somewhere to go.
-  if (retired.load(std::memory_order_acquire) != nullptr) return;
-  pool* next = incoming.exchange(nullptr, std::memory_order_acq_rel);
+  pool* next = handoff.take();
   if (next == nullptr) return;
   // Another voice count for the same instrument keeps its articulation, round
   // robin and controllers.
@@ -180,7 +171,7 @@ void sfzSampler::Take() {
   // control side frees them.
   for (std::size_t i = 0; current != nullptr && i < current->slots.size(); ++i)
     if (current->slots[i].intent != SS_STOPPED) current->voices[i]->takenAway();
-  retired.store(current, std::memory_order_release);
+  handoff.retire(current);
   current = next;
   sounding = 0;
 }

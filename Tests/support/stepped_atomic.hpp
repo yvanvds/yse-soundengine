@@ -1,5 +1,5 @@
 // Runs one side of a lock-free hand-over between two steps of the other, on one
-// thread (issues #1604, #1606). A window of a few instructions is hit once in
+// thread (issues #1604, #1606, #1607). A window of a few instructions is hit once in
 // many thousand rounds with real threads; here every step gets its turn.
 //
 // The class under test takes its atomic as a template parameter, std::atomic by
@@ -45,6 +45,11 @@ namespace TestHelpers {
     V exchange(V v, std::memory_order order) {
       Step();
       return value.exchange(v, order);
+    }
+    bool compare_exchange_strong(V& expected, V v, std::memory_order success,
+                                 std::memory_order failure) {
+      Step();
+      return value.compare_exchange_strong(expected, v, success, failure);
     }
 
   private:

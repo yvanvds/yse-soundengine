@@ -1093,4 +1093,37 @@ TEST_SUITE("dsp") {
     CHECK(blocks.load() > 0);
     CHECK(wrong.load() == 0);
   }
+
+  TEST_CASE("sfzSampler: the last instrument is heard without collect() (#1607)") {
+    ScopedSampleRate rate(1000);
+    const auto quiet = Constants({0.25f});
+    const auto loud = Constants({0.5f});
+    sfzSampler s(1);
+    std::atomic<int> blocks{0};
+    std::atomic<bool> stop{false};
+    std::atomic<float> heard{0.f};
+    std::thread audio([&] {
+      while (!stop.load(std::memory_order_relaxed)) {
+        s.noteOn(60, 1.f);
+        heard.store(s().getPtr()[N - 1], std::memory_order_relaxed);
+        blocks.fetch_add(1, std::memory_order_release);
+      }
+    });
+    // Two instruments right after each other, then none: two blocks later it is
+    // the last one that plays. The first of the two blocks may have started with
+    // the one before.
+    int late = 0;
+    for (int i = 0; i < 5000; ++i) {
+      const bool up = i % 2 == 0;
+      s.instrument(up ? quiet : loud);
+      s.instrument(up ? loud : quiet);
+      const int from = blocks.load(std::memory_order_acquire);
+      while (blocks.load(std::memory_order_acquire) < from + 2)
+        std::this_thread::yield();
+      if (std::fabs(heard.load(std::memory_order_relaxed) - (up ? 0.5f : 0.25f)) > 1e-6f) late++;
+    }
+    stop.store(true);
+    audio.join();
+    CHECK(late == 0);
+  }
 }
