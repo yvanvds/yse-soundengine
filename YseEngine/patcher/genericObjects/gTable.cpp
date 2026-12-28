@@ -354,7 +354,7 @@ void gTable::SendTo(const char* name, std::size_t nameLength, int address, YSE::
   // CallingThread, not the tag: this send is reachable from a deferred
   // delivery, where T_GUI is carried on the audio callback and the bus's
   // parked-publish path takes a mutex. gSend.cpp carries the note (issue #690).
-  if (busAvailable()) {
+  if (busAvailable() && p->SendsOnBus(*loadSends)) {
     // With the patcher's origin: its own .r objects have the value from the
     // PassData above, so they skip the bus copy (issues #943, #1571).
     Bus().publish(busAddress, BusValue{value}, p->CallingThread(thread), p->BusOrigin());

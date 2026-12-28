@@ -98,7 +98,6 @@ PARM_PARSE() {
                                           "\" is longer than 63 characters; ignored");
     destination.clear();
   }
-  if (globalOnly && loadSends == nullptr) loadSends = std::make_shared<startWrites>();
 }
 
 // `parent` is a patcherImplementation by construction (the patcher hands itself
@@ -115,7 +114,10 @@ void gForward::RefreshBusPrefix() {
 
 void gForward::Publish(const BusValue& value, YSE::THREAD physical) {
   auto* p = static_cast<patcherImplementation*>(parent);
-  if (globalOnly && !p->SendsOnBus(*loadSends, value, destination, physical)) return;
+  if (!(globalOnly ? p->SendsOnBus(*loadSends, value, destination, physical)
+                   : p->SendsOnBus(*loadSends))) {
+    return;
+  }
   const INTERNAL::BusOrigin origin = OriginFor(globalOnly, p);
   const std::string& prefix = busPrefix.Get();
   if (physical != YSE::T_DSP) {

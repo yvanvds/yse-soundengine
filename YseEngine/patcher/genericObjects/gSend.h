@@ -36,8 +36,8 @@ namespace YSE {
       RefreshBusAddress();
     }
 
-    // What a load sends on the bus alone goes out once for the patch and its synth
-    // voices (issue #1581).
+    // What a load sends on the bus goes out once for the patch and its synth voices
+    // (issues #1581, #1584).
     std::shared_ptr<startWrites> LoadSends() const override {
       return loadSends;
     }
@@ -53,8 +53,8 @@ namespace YSE {
     // 1 = publish only to the global bus. Parsed from the second
     // constructor argument (issue #122).
     int globalOnly = 0;
-    // Set when globalOnly is.
-    std::shared_ptr<startWrites> loadSends;
+    // See LoadSends(). Never null.
+    std::shared_ptr<startWrites> loadSends = std::make_shared<startWrites>();
 
     // Precomputed "patcher.<patcherName>.<dataName>" bus address. Replaced on the
     // control thread (SetParent / RefreshBusAddress) while a message may be

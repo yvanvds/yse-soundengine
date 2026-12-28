@@ -1,8 +1,10 @@
 #pragma once
 #include "../namedStore.h"
 #include "../pObject.h"
+#include "../startWrites.h"
 #include <atomic>
 #include <cstddef>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -259,6 +261,15 @@ namespace YSE {
       RefreshBusPrefix();
     }
 
+    // What a load sends on the bus goes out once for the patch and its synth voices
+    // (issues #1581, #1584).
+    std::shared_ptr<startWrites> LoadSends() const override {
+      return loadSends;
+    }
+    void ShareLoadSends(const std::shared_ptr<startWrites>& sends) override {
+      if (sends != nullptr) loadSends = sends;
+    }
+
     /** @brief How many numbers the collection holds. */
     std::size_t Count() const {
       return count;
@@ -364,6 +375,9 @@ namespace YSE {
     // the name under the burst still using it. Separate from `busy`, which is
     // released before the first send by design.
     std::atomic<bool> sending{false};
+
+    // See LoadSends(). Never null.
+    std::shared_ptr<startWrites> loadSends = std::make_shared<startWrites>();
 
     // "patcher.<patcherName>.", replaced on the control thread by SetParent /
     // RefreshBusPrefix while a `send` may be reading it (issue #1435); empty

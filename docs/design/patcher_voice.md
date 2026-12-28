@@ -425,11 +425,12 @@ Known limits:
 - A file that is read replaces the contents of such a store once per copy, each when its copy gets the
   result.
 - What a loadbang starts that comes later, such as by a `.delay`, changes such a store in the source and in
-  every copy, and goes out from every copy when it reaches a `.s <name> 1`.
-- A message that only a copy lets through to a `.s <name> 1`, such as by a `.gate` that the note opened, does
-  not go out. A value that a copy works out differently from the source does not either: the source's own goes
-  out (#1583).
-- What a load sends to a `.s` without the 1 is on the bus once per copy, for the host (#1584).
+  every copy, and goes out on the bus from every copy when it reaches a `.s`, with or without the 1.
+- A message that only a copy lets through to a `.s`, such as by a `.gate` that the note opened, does not go out
+  on the bus. A value that a copy works out differently from the source does not either: the source's own goes
+  out (#1583, #1584). Within the copy a `.s` without the 1 still delivers it.
+- A host that subscribes after the patch was loaded does not hear what the load sent, as with a patch without
+  voices (#1584).
 
 ## Settled while fixing the named stores (#1574)
 
@@ -506,6 +507,15 @@ Known limits:
   so a next `.s <name> 1` in the chain goes out from the source, once for each voice that sent the first.
 - **The voices get a value as often as the source sends it.** Equal values were made one message, because every
   copy sent its own. That is now only done for what comes from a copy (`voiceSource::sending::ofCopy`).
+
+## Settled while fixing what the host hears (#1584)
+
+- **The rules of #1581 and #1583 hold for everything that sends by name**: a `.s` and a `.forward` without the 1,
+  and the `send` of a `.bag` and a `.table`. On the bus a load goes out once per patch and a message once, from
+  the source. A note goes out from each voice. Each of these objects has a `LoadSends()` for it.
+- **Within a copy nothing changes.** These objects deliver to the `.r`s of their own patcher first, and
+  `SendsOnBus()` only decides about the bus. So what follows in the copy still counts as the load or the
+  message, and not as one more.
 
 ## Cost
 

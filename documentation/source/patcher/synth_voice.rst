@@ -95,16 +95,19 @@ as well, and so does every new copy after an edit, but the store changes once. I
 a patch that you build with ``CreateObject`` the patcher itself never sends it.
 There the first voice makes the change, also for an object that you add later.
 
-What they send to a ``.s <name> 1`` or a ``.forward <name> 1`` goes out on the bus
-once as well. The ``.r`` in each voice gets it when that voice is loaded, and not
-again for the other voices or after an edit.
+What they send to a ``.s`` or a ``.forward``, or with ``send`` from a ``.bag`` or a
+``.table``, goes out on the bus once as well, and not again after an edit. So the
+host hears it once, however many voices there are. A host that subscribes after
+the patch was loaded does not hear it, as with a patch without voices. The ``.r``
+in each voice gets it when that voice is loaded, also from a ``.s <name> 1``.
 
-A message, or a parameter that you set, that reaches a ``.s <name> 1`` or a
-``.forward <name> 1`` goes out on the bus once too. The patcher sends it, and the
-voices do not. The ``.r`` in each voice then gets what the patcher sent. So:
+A message, or a parameter that you set, that reaches one of these objects goes out
+on the bus once too. The patcher sends it, and the voices do not. After a
+``.s <name> 1`` or a ``.forward <name> 1`` the ``.r`` in each voice gets what the
+patcher sent. So:
 
 - When only the voice lets the message through, for example a ``.gate`` that the
-  note opens, nothing goes out.
+  note opens, nothing goes out on the bus.
 - When the voice works out another value than the patcher, for example with the
   pitch of its note, the value of the patcher goes out.
 
@@ -201,8 +204,10 @@ shared.
      - In the voices
    * - ``.s`` / ``.r``, ``.forward``, ``~send`` / ``~receive``
      - Stay within the voice. A ``.s`` also goes out on the bus, so the host
-       hears it. ``.s <name> 1`` reaches the ``.r`` of every voice, a moment
-       later: at the next ``System().update()``.
+       hears it: once per voice for what a note causes, and once in all for a
+       message or a load (see `Changing the patch while it plays`_).
+       ``.s <name> 1`` reaches the ``.r`` of every voice, a moment later: at the
+       next ``System().update()``.
    * - ``.coll``, ``.dict``, ``.array``, ``.value`` … with a name
      - One store, for the patcher and all voices. A ``.value`` is how a note can
        leave its pitch for the next one to glide from.
