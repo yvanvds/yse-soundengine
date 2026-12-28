@@ -253,6 +253,11 @@ namespace YSE {
        * only. */
       dspVoice* clone() override;
 
+      /** @brief A note can take over this voice without a jump. */
+      bool restarts() const override {
+        return true;
+      }
+
     protected:
       /** @brief Copy-construct: share the patch, rebuild independent DSP state. */
       vaVoice(const vaVoice& other);
@@ -283,6 +288,7 @@ namespace YSE {
 
       enum Phase { IDLE, PLAYING, RELEASING };
       Phase phase;
+      Flt level = 0.f; // gain and velocity the last block ended with
     };
 
   } // namespace SYNTH

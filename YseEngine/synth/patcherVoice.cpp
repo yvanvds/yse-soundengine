@@ -134,6 +134,10 @@ namespace YSE {
       midiNote_.store(midiNote, std::memory_order_relaxed);
     }
 
+    bool patcherVoice::restarts() const {
+      return slot_ != nullptr && slot_->pending.load(std::memory_order_relaxed) == nullptr;
+    }
+
     void patcherVoice::takenAway() {
       if (!playing_) return;
       playing_ = false;
@@ -164,7 +168,7 @@ namespace YSE {
       cut_ = false;
     }
 
-    bool patcherVoice::Start() {
+    bool patcherVoice::Start(bool goesOn) {
       PATCHER::voiceNote& note = *graph_->Note();
       note.start = true;
       note.reopen = cut_ || gateOpen_;
@@ -174,8 +178,14 @@ namespace YSE {
       playing_ = true;
       released_ = false;
       gateOpen_ = true;
-      fadeLength_ = Samples(kFadeSeconds);
-      fadeIn_ = cut_ ? fadeLength_ : 0;
+      if (goesOn) {
+        // Up again from the level that a fade is at.
+        fadeIn_ = fadeLength_ -
+                  (fadeLength_ - fadeIn_) * (fadeOut_ > 0 ? fadeOut_ : fadeLength_) / fadeLength_;
+      } else {
+        fadeLength_ = Samples(kFadeSeconds);
+        fadeIn_ = cut_ ? fadeLength_ : 0;
+      }
       fadeOut_ = 0;
       cut_ = false;
       silent_ = 0.;
@@ -209,7 +219,8 @@ namespace YSE {
       }
 
       const bool starts = intent == SS_WANTSTOPLAY || intent == SS_WANTSTORESTART;
-      if (starts) TakeNewest();
+      const bool goesOn = intent == SS_WANTSTORESTART && playing_;
+      if (starts && !goesOn) TakeNewest();
 
       PATCHER::voiceNote& note = *graph_->Note();
       note.pitch = midiNote_.load(std::memory_order_relaxed);
@@ -221,7 +232,7 @@ namespace YSE {
       if (starts) {
         // A control thread can hold the graph for a moment. The note waits for
         // the next block then: the intent stays.
-        if (!Start()) return;
+        if (!Start(goesOn)) return;
         intent = SS_PLAYING;
       } else {
         if (!playing_) {

@@ -340,6 +340,26 @@ namespace YSE {
       return *this;
     }
 
+    interfaceObject& interfaceObject::mono(MONO_MODE mode, NOTE_PRIORITY priority) {
+      if (pimpl == nullptr) return *this;
+      messageObject m;
+      m.ID = MONO;
+      m.mono.mode = mode;
+      m.mono.priority = priority;
+      pimpl->sendMessage(m);
+      return *this;
+    }
+
+    interfaceObject& interfaceObject::glide(float seconds, GLIDE_MODE mode) {
+      if (pimpl == nullptr) return *this;
+      messageObject m;
+      m.ID = GLIDE;
+      m.glide.seconds = ::seconds(seconds, 0.f);
+      m.glide.mode = mode;
+      pimpl->sendMessage(m);
+      return *this;
+    }
+
     interfaceObject& interfaceObject::positionHandler(YSE::SYNTH::positionHandler& prototype) {
       // Records the prototype under buildMutex; cloned per voice slot in setup().
       // Like addVoices/onNoteEvent, harmless before create() has an impl.

@@ -160,8 +160,9 @@ namespace YSE {
        *  virtual or not started yet, or the engine is paused, no note starts. When
        *  the sound renders again, the notes that are still held then start, by
        *  their key or by a pedal; those that were let go meanwhile are not heard.
-       *  Pedals, controllers, the pitch wheel, aftertouch and the legato mode are
-       *  as last sent. Notes sent before the voices are set up are all heard.
+       *  Pedals, controllers, the pitch wheel, aftertouch and the legato, mono and
+       *  glide settings are as last sent. In a mono mode only the note with priority
+       *  starts. Notes sent before the voices are set up are all heard.
        *
        *  Messages wait in an inbox of about 1000, which every block empties. A
        *  note that finds it full is dropped, and so is a controller. Note-offs,
@@ -246,6 +247,46 @@ namespace YSE {
        *  @param glide Seconds, 0 (none) to 10. */
       interfaceObject& legato(bool on, float offset = 0.1f, float crossfade = 0.05f,
                               float glide = 0.f);
+
+      /** @brief Play one note at a time, as a bass or a lead does. Off by default.
+       *
+       *  Each voice group then plays one line per channel: a new note takes over
+       *  the voice of the one before, and so its position. The envelopes go on
+       *  from the level they have, so there is no click.
+       *
+       *  - ``MONO_RETRIGGER``: each note restarts the envelopes.
+       *  - ``MONO_LEGATO``: while another key is down the envelopes and the
+       *    velocity go on, and only the pitch moves.
+       *
+       *  With several keys down, @p priority says which one sounds. When that key
+       *  goes up, the line goes back to the one of the others with priority, which
+       *  restarts the envelopes in ``MONO_RETRIGGER``. A pedal keeps the note that
+       *  sounds; the line does not go back to a key that only a pedal holds.
+       *
+       *  It counts for the notes that start after this call. Works with every
+       *  voice type. A sampled note cannot take over the voice of another key: in
+       *  a mono mode the old note is released, or slurred when ``legato()`` is on,
+       *  and the new one takes another voice, so give the group at least two.
+       *
+       *  @see glide */
+      interfaceObject& mono(MONO_MODE mode, NOTE_PRIORITY priority = PRIORITY_LAST);
+
+      /** @brief Slide to the pitch of each note from that of the one before it on
+       *         its channel. Off by default.
+       *
+       *  The slide is a straight line in semitones that takes the same time for
+       *  every interval. It starts from the pitch of that moment, also halfway
+       *  through another slide. The first note does not slide. Each voice group
+       *  and channel has its own. Outside a mono mode a note slides from the one
+       *  that started last.
+       *
+       *  It counts for the notes that start after this call, for every voice type
+       *  but ``SYNTH::samplerVoice``: ``legato()`` has a glide for that.
+       *
+       *  @param seconds How long a slide takes, 0 (off) to 10.
+       *  @param mode Whether every note slides, or only one that starts while
+       *         another is held, by its key or by a pedal. */
+      interfaceObject& glide(float seconds, GLIDE_MODE mode = GLIDE_ALWAYS);
 
       // ---- per-note 3D positioning (§14, issue #170) -----------------------
 

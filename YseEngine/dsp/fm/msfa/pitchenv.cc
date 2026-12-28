@@ -53,11 +53,15 @@ namespace YSE {
           92,   103,  115,  127};
 
       void PitchEnv::set(const int r[4], const int l[4]) {
+        level_ = pitchtab[l[3]] << 19;
+        restart(r, l);
+      }
+
+      void PitchEnv::restart(const int r[4], const int l[4]) {
         for (int i = 0; i < 4; i++) {
           rates_[i] = r[i];
           levels_[i] = l[i];
         }
-        level_ = pitchtab[l[3]] << 19;
         down_ = true;
         advance(0);
       }

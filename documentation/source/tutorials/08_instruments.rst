@@ -122,6 +122,40 @@ overlap keep their attack. Each channel plays one line this way, so leave it off
 for chords, and give the instrument at least two voices. In C it is
 ``yse_synth_legato``.
 
+.. _tutorial-mono-glide:
+
+Mono lines and glides
+---------------------
+
+A bass or a lead often plays one note at a time, whatever keys are down. That is
+a mode of the synth, for every voice type:
+
+.. code-block:: cpp
+
+   using namespace YSE::SYNTH;
+   synth_->mono(MONO_LEGATO);                       // one line per channel
+   synth_->mono(MONO_RETRIGGER, PRIORITY_HIGHEST);  // each note starts its envelopes
+   synth_->mono(MONO_OFF);
+
+   synth_->glide(0.08f);              // slide to every note, in seconds
+   synth_->glide(0.08f, GLIDE_HELD);  // only when the notes overlap
+   synth_->glide(0.f);                // off
+
+In a mono mode a new note takes over the voice that sounds, without a click. With
+``MONO_LEGATO`` the envelopes go on as long as another key is down and only the
+pitch moves, so a filter sweep runs over the whole phrase. With
+``MONO_RETRIGGER`` each note starts them again, from the level they have. When you
+let go of the key that sounds and others are still down, the line goes back to one
+of them: the last one, or the highest or the lowest if you ask for that.
+
+A glide takes the same time for every interval. It works without a mono mode too:
+each note of a chord then slides from the note that started last.
+
+Both count for the notes that start after the call. A sampler voice does not
+glide, because its samples belong to their keys; it has the ``glide`` of
+``legato()``. A sampled mono line takes another voice for each note, so give it at
+least two. In C these are ``yse_synth_mono`` and ``yse_synth_glide``.
+
 Key switches
 ------------
 

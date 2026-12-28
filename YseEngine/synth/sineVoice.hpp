@@ -32,6 +32,8 @@ namespace YSE {
      *
      *  - ``SS_WANTSTOPLAY`` restarts the oscillator phase and the envelope
      *    attack, then settles the intent to ``SS_PLAYING``.
+     *  - ``SS_WANTSTORESTART`` restarts the attack from the level it has, and the
+     *    oscillator goes on.
      *  - ``SS_PLAYING`` holds the sustain level.
      *  - ``SS_WANTSTOSTOP`` enters the release tail; when the tail reaches
      *    zero the voice settles the intent to ``SS_STOPPED``.
@@ -81,6 +83,11 @@ namespace YSE {
       /** @brief Return a new, independently-allocated copy of this voice. Setup-thread only. */
       dspVoice* clone() override;
 
+      /** @brief A note can take over this voice without a jump. */
+      bool restarts() const override {
+        return true;
+      }
+
     protected:
       /** @brief Copy-construct an independent voice (rebuilds its own envelope). */
       sineVoice(const sineVoice& other);
@@ -95,6 +102,9 @@ namespace YSE {
       // from the constructors and every setter — never from process().
       void buildEnvelope();
 
+      // A block of frequencies, from `freq` to `ratio` times that.
+      DSP::buffer& slideFrom(Flt freq, Flt ratio);
+
       Flt _attack;
       Flt _decay;
       Flt _sustainLevel;
@@ -103,6 +113,8 @@ namespace YSE {
       DSP::sine osc;
       std::unique_ptr<DSP::ADSRenvelope> env;
       Phase phase;
+      DSP::buffer sliding; // the frequency per sample, in a glide
+      Flt level = 0.f; // the velocity the last block ended with
     };
 
   } // namespace SYNTH

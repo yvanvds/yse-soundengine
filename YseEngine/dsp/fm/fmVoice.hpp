@@ -78,12 +78,21 @@ namespace YSE {
        * only. */
       dspVoice* clone() override;
 
+      /** @brief A note can take over this voice without a jump, unless the patch has got
+       *         another algorithm since the note before. */
+      bool restarts() const override;
+
     protected:
       /** @brief Copy-construct: share the patch, build fresh independent core state. */
       fmVoice(const fmVoice& other);
 
     private:
-      void startNote();
+      // `goesOn`: the note before still sounds, and this one takes over from it.
+      void startNote(bool goesOn);
+
+      // Move the core along with the pitch of the voice (synth::glide), for the core
+      // block whose middle is at `where` of the block, 0..1.
+      void transpose(Flt where);
 
       std::shared_ptr<fmPatch> params;
       std::unique_ptr<fmVoiceState> state;

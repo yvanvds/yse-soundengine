@@ -224,6 +224,8 @@ namespace YSE {
             g.handlers.emplace_back(handlerPrototype->clone());
           }
         }
+        g.follows = g.voices.empty() || g.voices.front()->followsPitch();
+        g.lines = std::vector<noteLine>(g.channel == 0 ? kNumChannels + 1 : 1);
         g.keyboard = keyboardFor(g);
         // The controllers start where the instrument wants them (set_ccN). No
         // message has been read yet: renderBlock() waits for OBJECT_SETUP.
@@ -490,6 +492,7 @@ namespace YSE {
             // window, then spread it at its current position so a stolen note
             // fades cleanly along whatever direction it currently occupies. The
             // OLD handler keeps steering it through the fade (design §11).
+            moveGlide(*v, slot.glide, blockLen);
             if (handler != nullptr) {
               slot.position = handler->update(buildContext(g, i), delta);
             }
@@ -506,9 +509,10 @@ namespace YSE {
               slot.note = slot.pendNote;
               slot.channel = slot.pendChannel;
               slot.age = slot.pendAge;
+              slot.glide = slot.pendGlide;
               slot.releaseNotified = false;
               v->takenAway();
-              armVoice(*v, slot.pendChannel, slot.pendNote, slot.pendVelocity);
+              armVoice(*v, slot.pendChannel, slot.pendNote, slot.pendVelocity, slot.glide);
               v->_aftertouch.store(slot.pendAftertouch, std::memory_order_relaxed);
               v->keyDown(slot.keyDown); // it can have come up during the fade
               if (slot.slurAfterStart) v->slurAway(legato.crossfade);
@@ -536,6 +540,7 @@ namespace YSE {
               handler->onRelease(buildContext(g, i));
               slot.releaseNotified = true;
             }
+            moveGlide(*v, slot.glide, blockLen);
             v->process(slot.intent); // may settle the intent to SS_STOPPED
             fillUnitFader(blockLen);
             // Steer the voice's position for this block (design §7). Skip once the
@@ -582,6 +587,8 @@ namespace YSE {
           for (heldNotes& held : g.keyboard->held)
             held.reset();
         }
+        for (noteLine& line : g.lines)
+          line.reset();
         for (size_t i = 0; i < g.slots.size(); ++i) {
           voiceSlot& slot = g.slots[i];
           if (slot.intent != SS_STOPPED || slot.stealing) g.voices[i]->takenAway();
@@ -594,6 +601,7 @@ namespace YSE {
           slot.heldBySostenuto = false;
           slot.releaseAfterStart = false;
           slot.slurAfterStart = false;
+          slot.line = nullptr;
         }
       }
     }
@@ -651,6 +659,7 @@ namespace YSE {
 
     void implementationObject::startUnheard() {
       silent = false;
+      settleLines();
       if (unheard.empty()) return;
       unheardSince = ageCounter;
       for (auto& g : groups)
@@ -675,8 +684,13 @@ namespace YSE {
         if (k.placed) handleNotePosition(k.channel, k.note, k.position);
         if (k.captured) {
           for (auto& g : groups) {
-            if (g.keyboard != nullptr && groupMatches(g, k.channel, k.note))
-              g.keyboard->held[static_cast<size_t>(channelIndex(k.channel))].capture(k.note);
+            if (groupMatches(g, k.channel, k.note)) {
+              noteLine& line = lineFor(g, k.channel);
+              line.capture(k.note);
+              line.held.capture(k.note);
+              if (g.keyboard != nullptr)
+                g.keyboard->held[static_cast<size_t>(channelIndex(k.channel))].capture(k.note);
+            }
             for (auto& slot : g.slots) {
               if (slot.keyNote() == k.note && slot.keyChannel() == k.channel && slot.keyDown)
                 slot.heldBySostenuto = true;
@@ -713,6 +727,155 @@ namespace YSE {
 
     void implementationObject::handleLegato(bool on, Flt offset, Flt crossfade, Flt glide) {
       legato = {on, offset, crossfade, glide}; // for the notes from here on
+    }
+
+    // ---- mono modes and glides (#1588) ------------------------------------
+
+    int implementationObject::lineSlot(const voiceGroup& group, const noteLine& line) {
+      if (line.slot < 0) return -1;
+      const voiceSlot& s = group.slots[static_cast<size_t>(line.slot)];
+      return s.line == &line && (s.stealing || s.intent != SS_STOPPED) ? line.slot : -1;
+    }
+
+    void implementationObject::moveLine(voiceGroup& group, noteLine& line, int channel, int note,
+                                        Flt velocity, bool restart, bool held) {
+      const pitchGlide to = glideTo(group, line, note, held);
+      int at = lineSlot(group, line);
+      if (at >= 0 && !group.follows) {
+        // Its place is free when it has not been heard, unless the instrument slurs
+        // from it: then it starts first (slurAway()).
+        const bool slurred = group.keyboard != nullptr && group.keyboard->slurred;
+        if (slurred || !group.slots[static_cast<size_t>(at)].isUnheard()) {
+          leaveSlot(group, static_cast<size_t>(at));
+          at = -1;
+        }
+      }
+      if (at < 0) {
+        at = allocateInGroup(group, channel, note, velocity, to);
+        if (at < 0) return;
+      } else {
+        voiceSlot& s = group.slots[static_cast<size_t>(at)];
+        if (restart || s.isUnheard() || s.isReleased()) {
+          replaceNote(group, static_cast<size_t>(at), channel, note, velocity, to);
+        } else {
+          dspVoice& voice = *group.voices[static_cast<size_t>(at)];
+          s.note = note;
+          s.channel = channel;
+          s.age = ++ageCounter;
+          s.glide = to;
+          s.keyDown = true;
+          s.heldBySustain = false;
+          voice.keyDown(true);
+          voice.frequency(to.now());
+        }
+      }
+      voiceSlot& s = group.slots[static_cast<size_t>(at)];
+      s.heldBySostenuto = line.isCaught(note);
+      s.line = &line;
+      line.slot = at;
+      line.note = note;
+      noteStarted(group, line, at);
+    }
+
+    void implementationObject::goBack(voiceGroup& group, noteLine& line, int channel) {
+      if (silent) return; // settleLines() does it
+      const int note = line.pick(line.priority);
+      if (note < 0) return;
+      const bool restart = line.mode == MONO_RETRIGGER;
+      const Flt velocity = line.velocity(note);
+      // When only the pitch moves, no note starts for the instrument.
+      if ((restart || !group.follows) && !hearNoteOn(group, channel, note, velocity)) return;
+      moveLine(group, line, channel, note, velocity, restart, true);
+    }
+
+    void implementationObject::leaveSlot(voiceGroup& group, size_t i) {
+      voiceSlot& s = group.slots[i];
+      s.line = nullptr;
+      s.keyDown = false;
+      s.heldBySustain = false;
+      s.heldBySostenuto = false;
+      if (!s.stealing) group.voices[i]->keyDown(false);
+      releaseIfUnheld(s);
+    }
+
+    void implementationObject::replaceNote(voiceGroup& group, size_t i, int channel, int note,
+                                           Flt velocity, const pitchGlide& glide) {
+      voiceSlot& s = group.slots[i];
+      const Pos position = s.stealing ? s.pendPosition : s.position;
+      if (!s.stealing && s.intent == SS_WANTSTOPLAY) {
+        startInSlot(group, i, channel, note, velocity, glide);
+      } else if (!s.stealing && group.voices[i]->restarts()) {
+        startInSlot(group, i, channel, note, velocity, glide, SS_WANTSTORESTART);
+      } else {
+        waitInSlot(group, i, channel, note, velocity, glide);
+        s.pendPosition = position;
+      }
+      if (!s.stealing && handlerFor(group, i) == nullptr) s.position = position;
+    }
+
+    void implementationObject::settleLines() {
+      for (auto& g : groups) {
+        for (noteLine& line : g.lines) {
+          const int at = lineSlot(g, line);
+          if (at < 0) continue;
+          voiceSlot& s = g.slots[static_cast<size_t>(at)];
+          if (s.isHeld() || s.isReleased()) continue;
+          ++eventCounter;
+          goBack(g, line, s.keyChannel());
+          releaseIfUnheld(s);
+        }
+      }
+    }
+
+    pitchGlide implementationObject::glideTo(const voiceGroup& group, noteLine& line, int note,
+                                             bool held) const {
+      pitchGlide to;
+      to.from = to.to = static_cast<Flt>(note);
+      if (!group.follows || glide.seconds <= 0.f) return to;
+
+      // The pitch of the note that started last, now.
+      Flt from = -1.f;
+      if (line.lastNote >= 0) {
+        const voiceSlot& last = group.slots[static_cast<size_t>(line.lastSlot)];
+        if (last.age == line.lastAge) {
+          from = last.glide.now();
+        } else if (last.stealing && last.pendAge == line.lastAge) {
+          from = last.pendGlide.now();
+        } else {
+          from = static_cast<Flt>(line.lastNote); // another note has its voice
+        }
+      }
+      // Notes that start together after a silence all come from the one before it.
+      if (unheardSince != UINT64_MAX) {
+        if (line.lastNote < 0 || line.lastAge <= unheardSince) {
+          line.resumeFrom = from;
+        } else {
+          from = line.resumeFrom;
+        }
+      }
+      if (from < 0.f || (glide.mode == GLIDE_HELD && !held)) return to;
+      to.from = from;
+      to.length = std::max(1, static_cast<int>(glide.seconds * static_cast<Flt>(SAMPLERATE)));
+      return to;
+    }
+
+    void implementationObject::noteStarted(const voiceGroup& group, noteLine& line, int i) {
+      const voiceSlot& s = group.slots[static_cast<size_t>(i)];
+      line.lastSlot = i;
+      line.lastNote = s.keyNote();
+      line.lastAge = s.keyAge();
+    }
+
+    void implementationObject::moveGlide(dspVoice& voice, pitchGlide& glide, int blockLen) {
+      if (glide.length == 0) return;
+      voice.frequency(glide.now());
+      if (glide.pos >= glide.length) {
+        glide.pos = glide.length = 0; // it is there
+        return;
+      }
+      glide.pos += blockLen;
+      voice._nextFrequency.store(DSP::MidiToFreq(glide.now()), std::memory_order_relaxed);
+      voice._noteFrequency.store(DSP::MidiToFreq(glide.to), std::memory_order_relaxed);
     }
 
     // ---- keyboard / allocator ---------------------------------------------
@@ -760,6 +923,12 @@ namespace YSE {
         handleLegato(message.legato.on, message.legato.offset, message.legato.crossfade,
                      message.legato.glide);
         break;
+      case MONO:
+        mono = message.mono;
+        break;
+      case GLIDE:
+        glide = message.glide;
+        break;
       }
     }
 
@@ -792,10 +961,26 @@ namespace YSE {
       // the new voice with the channel's current pitch-wheel value. A key that
       // only switches the instrument takes no voice (issue #1471).
       ++eventCounter;
+      const bool oneLine = mono.mode != MONO_OFF && note >= 0 && note < noteLine::kKeys;
       for (auto& g : groups) {
         if (!groupMatches(g, channel, note)) continue;
         updateStartControllers(g);
-        if (hearNoteOn(g, channel, note, velocity)) allocateInGroup(g, channel, note, velocity);
+        noteLine& line = lineFor(g, channel);
+        const bool takesLine = !oneLine || line.takes(note, mono.priority);
+        if (!hearNoteOn(g, channel, note, velocity, takesLine)) continue;
+        const bool held = line.held.anyBut(note);
+        line.held.press(note);
+        if (oneLine) {
+          const bool restart = mono.mode == MONO_RETRIGGER || !line.anyDownBut(note);
+          line.press(note, velocity);
+          line.mode = mono.mode;
+          line.priority = mono.priority;
+          if (takesLine) moveLine(g, line, channel, note, velocity, restart, held);
+        } else {
+          line.release(note); // struck again, it is a note of its own
+          const int i = allocateInGroup(g, channel, note, velocity, glideTo(g, line, note, held));
+          if (i >= 0) noteStarted(g, line, i);
+        }
       }
     }
 
@@ -814,21 +999,25 @@ namespace YSE {
       }
     }
 
-    bool implementationObject::hearNoteOn(voiceGroup& group, int channel, int note, Flt velocity) {
+    bool implementationObject::hearNoteOn(voiceGroup& group, int channel, int note, Flt velocity,
+                                          bool takesLine) {
       if (group.keyboard == nullptr) return true;
       groupKeyboard& keyboard = *group.keyboard;
-      if (keyboard.heard != eventCounter) {
+      if (keyboard.heard != eventCounter || keyboard.heardNote != note) {
         keyboard.heard = eventCounter;
-        const noteLink link = linkFor(keyboard, channel, note);
+        keyboard.heardNote = note;
+        noteLink link = linkFor(keyboard, channel, note);
+        if (!takesLine) link = noteLink{link.legato}; // it leaves the others alone
         keyboard.sounds =
             keyboard.state->noteOn(note, velocity, channelFor(channel).controller.data(), link);
+        keyboard.slurred = link.slurred;
         // A key that sounds nothing, such as a key switch, is no note to hold.
         if (keyboard.sounds) {
-          if (legato.on && keyboard.state->slurs() && unheardSince != UINT64_MAX)
+          if (takesLine && legato.on && keyboard.state->slurs() && unheardSince != UINT64_MAX)
             dropStarted(keyboard, channel);
           if (link.slurred) {
             keyboard.resumedFrom[static_cast<size_t>(channelIndex(channel))] = link.from;
-            slurAway(keyboard, channel);
+            slurAway(keyboard, channel, note);
           }
           keyboard.held[static_cast<size_t>(channelIndex(channel))].press(note);
         }
@@ -867,9 +1056,12 @@ namespace YSE {
       return link;
     }
 
-    void implementationObject::slurAway(const groupKeyboard& keyboard, int channel) {
+    void implementationObject::slurAway(const groupKeyboard& keyboard, int channel, int note) {
       for (auto& g : groups) {
         if (g.keyboard.get() != &keyboard) continue;
+        // A mono line in another part of a split does not go back either.
+        if (groupHears(g, channel) && !groupMatches(g, channel, note))
+          lineFor(g, channel).releaseAll();
         for (size_t i = 0; i < g.slots.size(); ++i) {
           voiceSlot& slot = g.slots[i];
           if (!slot.isHeld() || slot.keyChannel() != channel) continue;
@@ -922,7 +1114,7 @@ namespace YSE {
         if (g.keyboard->heard == eventCounter) continue;
         g.keyboard->heard = eventCounter;
         if (g.keyboard->state->controller(number, value, previous, controllers))
-          allocateInGroup(g, channel, -1, 1.f);
+          allocateInGroup(g, channel, -1, 1.f, pitchGlide{60.f, 60.f});
       }
     }
 
@@ -944,10 +1136,21 @@ namespace YSE {
       // The key is up now. Whether the voice actually releases depends on the
       // pedals (§5): sustain defers all releases; sostenuto defers only notes it
       // captured. A deferred voice keeps sounding until the pedal lets go.
+      ++eventCounter;
       for (auto& g : groups) {
-        if (g.keyboard != nullptr && groupMatches(g, channel, note)) {
-          g.keyboard->state->noteOff(note);
-          g.keyboard->held[static_cast<size_t>(channelIndex(channel))].release(note, sustain);
+        if (groupMatches(g, channel, note)) {
+          // A mono line goes back first, so that its next note still follows this one.
+          noteLine& line = lineFor(g, channel);
+          bool ends = line.note == note && !sustain && !line.isCaught(note);
+          // Its voice can have ended by itself. Without a restart, so has the line.
+          if (lineSlot(g, line) < 0) ends = ends && (line.mode == MONO_RETRIGGER || !g.follows);
+          if (line.release(note) && ends) goBack(g, line, channel);
+          if (line.note == note) line.note = -1;
+          line.held.release(note, sustain);
+          if (g.keyboard != nullptr) {
+            g.keyboard->state->noteOff(note);
+            g.keyboard->held[static_cast<size_t>(channelIndex(channel))].release(note, sustain);
+          }
         }
         for (size_t i = 0; i < g.slots.size(); ++i) {
           voiceSlot& slot = g.slots[i];
@@ -977,6 +1180,12 @@ namespace YSE {
               g.keyboard->held[static_cast<size_t>(channelIndex(c))].reset();
           }
         }
+        if (channel == 0) {
+          for (noteLine& line : g.lines)
+            line.releaseAll();
+        } else if (groupHears(g, channel)) {
+          lineFor(g, channel).releaseAll();
+        }
         for (size_t i = 0; i < g.slots.size(); ++i) {
           voiceSlot& slot = g.slots[i];
           if (channel == 0 || slot.keyChannel() == channel) {
@@ -990,10 +1199,11 @@ namespace YSE {
       }
     }
 
-    void implementationObject::releaseIfUnheld(voiceSlot& slot) {
+    void implementationObject::releaseIfUnheld(voiceSlot& slot) const {
       // A voice releases only once its key is up and no pedal still claims it.
       if (slot.keyDown || slot.heldBySustain || slot.heldBySostenuto) return;
-      if (slot.stealing || slot.intent == SS_WANTSTOPLAY) {
+      if (silent && slot.line != nullptr) return; // it may go to another note
+      if (slot.isUnheard()) {
         slot.releaseAfterStart = true; // an idle voice would drop the note (#1488)
       } else if (slot.intent != SS_STOPPED) {
         slot.intent = SS_WANTSTOSTOP;
@@ -1009,8 +1219,9 @@ namespace YSE {
       voice.controllers(cs.controller.data());
     }
 
-    void implementationObject::armVoice(dspVoice& voice, int channel, int note, Flt velocity) {
-      voice.frequency(static_cast<Flt>(note < 0 ? 60 : note));
+    void implementationObject::armVoice(dspVoice& voice, int channel, int note, Flt velocity,
+                                        const pitchGlide& glide) {
+      voice.frequency(glide.now());
       voice.velocity(velocity);
       voice.keyDown(note >= 0);
       primeVoice(voice, channel); // start in tune (§5)
@@ -1091,7 +1302,17 @@ namespace YSE {
       // Pedal up: drop the sustain claim on every voice on this channel; any
       // whose key is up (and not still held by sostenuto) releases now.
       unheard.sustainUp(channel);
+      ++eventCounter;
       for (auto& g : groups) {
+        if (groupHears(g, channel)) {
+          noteLine& line = lineFor(g, channel);
+          const int at = lineSlot(g, line);
+          if (at >= 0) {
+            const voiceSlot& s = g.slots[static_cast<size_t>(at)];
+            if (s.heldBySustain && !s.keyDown && !s.heldBySostenuto) goBack(g, line, channel);
+          }
+          line.held.sustainUp();
+        }
         if (g.keyboard != nullptr)
           g.keyboard->held[static_cast<size_t>(channelIndex(channel))].sustainUp();
         for (auto& slot : g.slots) {
@@ -1110,6 +1331,10 @@ namespace YSE {
         // Snapshot the currently-held keys: only these voices are captured.
         unheard.sostenutoDown(channel);
         for (auto& g : groups) {
+          if (groupHears(g, channel)) {
+            lineFor(g, channel).sostenutoDown();
+            lineFor(g, channel).held.sostenutoDown();
+          }
           if (g.keyboard != nullptr)
             g.keyboard->held[static_cast<size_t>(channelIndex(channel))].sostenutoDown();
           for (auto& slot : g.slots) {
@@ -1121,7 +1346,18 @@ namespace YSE {
       // Pedal up: release any captured voice whose key is no longer held (unless
       // sustain still holds it); clear the capture.
       unheard.sostenutoUp(channel);
+      ++eventCounter;
       for (auto& g : groups) {
+        if (groupHears(g, channel)) {
+          noteLine& line = lineFor(g, channel);
+          line.sostenutoUp();
+          const int at = lineSlot(g, line);
+          if (at >= 0) {
+            const voiceSlot& s = g.slots[static_cast<size_t>(at)];
+            if (s.heldBySostenuto && !s.keyDown && !s.heldBySustain) goBack(g, line, channel);
+          }
+          line.held.sostenutoUp();
+        }
         if (g.keyboard != nullptr)
           g.keyboard->held[static_cast<size_t>(channelIndex(channel))].sostenutoUp();
         for (auto& slot : g.slots) {
@@ -1139,7 +1375,8 @@ namespace YSE {
     }
 
     void implementationObject::startInSlot(voiceGroup& group, size_t i, int channel, int note,
-                                           Flt velocity) {
+                                           Flt velocity, const pitchGlide& glide,
+                                           SOUND_STATUS intent) {
       voiceSlot& s = group.slots[i];
       s.note = note;
       s.channel = channel;
@@ -1149,18 +1386,20 @@ namespace YSE {
       s.heldBySostenuto = false;
       s.releaseAfterStart = false;
       s.releaseNotified = false;
-      armVoice(*group.voices[i], channel, note, velocity);
+      s.glide = glide;
+      s.line = nullptr;
+      armVoice(*group.voices[i], channel, note, velocity, glide);
       if (group.keyboard != nullptr) group.voices[i]->noteStarting(*group.keyboard->state);
       // Seed the note's position from its handler (#170) — a full re-init,
       // since this slot may have played before; else the aggregate origin.
       // Reset the panner so the new note pans clean from its own direction.
       if (positionHandler* h = handlerFor(group, i)) {
         s.position = h->noteOn(buildContext(group, i));
-        s.panner.reset();
+        if (intent == SS_WANTSTOPLAY) s.panner.reset();
       } else {
         s.position = Pos(0.f);
       }
-      s.intent = SS_WANTSTOPLAY;
+      s.intent = intent;
     }
 
     int implementationObject::oldestSlot(const voiceGroup& group, bool stealing) {
@@ -1170,7 +1409,7 @@ namespace YSE {
       for (size_t i = 0; i < group.slots.size(); ++i) {
         const voiceSlot& s = group.slots[i];
         if (s.stealing != stealing) continue;
-        const bool released = s.releaseAfterStart || (!stealing && s.intent == SS_WANTSTOSTOP);
+        const bool released = s.isReleased();
         if (released == foundReleased ? s.keyAge() < foundAge : released) {
           found = static_cast<int>(i);
           foundReleased = released;
@@ -1180,14 +1419,14 @@ namespace YSE {
       return found;
     }
 
-    void implementationObject::allocateInGroup(voiceGroup& group, int channel, int note,
-                                               Flt velocity) {
+    int implementationObject::allocateInGroup(voiceGroup& group, int channel, int note,
+                                              Flt velocity, const pitchGlide& glide) {
       // 1. Prefer a free (STOPPED) slot.
       for (size_t i = 0; i < group.slots.size(); ++i) {
         const voiceSlot& s = group.slots[i];
         if (!s.stealing && s.intent == SS_STOPPED) {
-          startInSlot(group, i, channel, note, velocity);
-          return;
+          startInSlot(group, i, channel, note, velocity, glide);
+          return static_cast<int>(i);
         }
       }
 
@@ -1195,17 +1434,23 @@ namespace YSE {
       //    place of a note that waits for one: it has not sounded yet (#1527).
       int stealIdx = oldestSlot(group, false);
       if (stealIdx < 0) stealIdx = oldestSlot(group, true);
-      if (stealIdx < 0) return; // a group without voices
+      if (stealIdx < 0) return -1; // a group without voices
 
       // The old note has not had its first block: nothing of it sounds, so there
       // is nothing to fade. Its voice could not fade it either, since
       // noteStarting() replaces what the note was to start with (#1501).
-      voiceSlot& s = group.slots[static_cast<size_t>(stealIdx)];
-      if (!s.stealing && s.intent == SS_WANTSTOPLAY) {
-        startInSlot(group, static_cast<size_t>(stealIdx), channel, note, velocity);
-        return;
+      const voiceSlot& stolen = group.slots[static_cast<size_t>(stealIdx)];
+      if (!stolen.stealing && stolen.intent == SS_WANTSTOPLAY) {
+        startInSlot(group, static_cast<size_t>(stealIdx), channel, note, velocity, glide);
+      } else {
+        waitInSlot(group, static_cast<size_t>(stealIdx), channel, note, velocity, glide);
       }
+      return stealIdx;
+    }
 
+    void implementationObject::waitInSlot(voiceGroup& group, size_t i, int channel, int note,
+                                          Flt velocity, const pitchGlide& glide) {
+      voiceSlot& s = group.slots[i];
       // Begin the click-free steal: keep the old note rendering, fade it out,
       // and record the new note to arm when the fade completes. A fade that runs
       // already goes on; nothing of the note that waited for it stays.
@@ -1219,6 +1464,8 @@ namespace YSE {
       s.pendAge = ++ageCounter;
       s.pendPosition = Pos(0.f);
       s.pendAftertouch = channelFor(channel).aftertouch;
+      s.pendGlide = glide;
+      s.line = nullptr;
       // The key state is the new note's from here on, so that a note-off or a
       // pedal during the fade reaches it (#1488).
       s.keyDown = note >= 0;
@@ -1227,8 +1474,7 @@ namespace YSE {
       s.releaseAfterStart = false;
       s.slurAfterStart = false;
       // Now, not when the fade completes: a key switch may follow before that.
-      if (group.keyboard != nullptr)
-        group.voices[static_cast<size_t>(stealIdx)]->noteStarting(*group.keyboard->state);
+      if (group.keyboard != nullptr) group.voices[i]->noteStarting(*group.keyboard->state);
     }
 
   } // namespace SYNTH

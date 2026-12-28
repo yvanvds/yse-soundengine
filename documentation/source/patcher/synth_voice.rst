@@ -136,13 +136,13 @@ you like, also in a subpatcher or a ``~poly``.
      - Sent
    * - ``.voice`` 0: pitch
      - 0-127
-     - at the start of a note
+     - at the start of a note, and as the synth moves it
    * - ``.voice`` 1: velocity
      - 0-1
      - at the start of a note
    * - ``.voice`` 2: gate
      - 1 or 0
-     - 1 at the start, 0 at the release
+     - 1 at the start, 0 at the release; 0 and then 1 at a restart
    * - ``.voice`` 3: pressure
      - 0-1
      - at the start, and as it changes
@@ -157,6 +157,26 @@ In a block, all values in the patch are sent before any gate, and all of it
 before the signal objects run. So when the gate opens the envelope, the pitch
 is there, and the first block of a note already sounds right. A pedal that
 holds the note holds the gate.
+
+Mono lines and glides
+---------------------
+
+:cpp:func:`YSE::synth::mono` and :cpp:func:`YSE::synth::glide` work for a patch as
+for any other voice, and the patch needs nothing for it:
+
+- In a **glide** the pitch is sent in every block, with a fraction. That is about
+  every 3 ms, which is smooth enough for most sounds. For fast glides over a wide
+  range, send the pitch through a ``~line`` of 3 ms before ``~mtof``.
+- In a mono mode a **legato** note sends its pitch and nothing else. The envelope
+  goes on.
+- A **restart** sends all values of the new note, and a gate of 0 just before the
+  1, while the voice goes on. ``~adsr`` then runs down in its retrigger time and
+  starts again; with ``legato 1`` it goes up from the level it has. The new
+  velocity arrives as a step, so smooth it with a ``~line`` when it goes straight
+  to a level.
+
+After an edit of the structure (`Changing the patch while it plays`_) the next
+restart needs the new copy. The note before it then fades out in 5 ms.
 
 The output
 ----------
@@ -211,8 +231,8 @@ shared.
        ``.s <name> 1`` reaches the ``.r`` of every voice, a moment later: at the
        next ``System().update()``.
    * - ``.coll``, ``.dict``, ``.array``, ``.value`` … with a name
-     - One store, for the patcher and all voices. A ``.value`` is how a note can
-       leave its pitch for the next one to glide from.
+     - One store, for the patcher and all voices. So a note can leave something
+       for the next one in a ``.value``.
    * - The same without a name
      - One per voice.
    * - ``~buffer``, ``~polybuffer``, ``~sflist``

@@ -73,7 +73,7 @@
 #define YSE_C_SYNTH_H_INCLUDED
 
 #include "yse_common.h"
-#include "yse_enums.h" /* YseSynthPositionHandler, YseSynthHandlerParam, YseVaWaveform, YseLfoType, YseVoiceType */
+#include "yse_enums.h" /* YseSynthPositionHandler, YseSynthHandlerParam, YseVaWaveform, YseLfoType, YseVoiceType, YseSynthMonoMode, YseSynthNotePriority, YseSynthGlideMode */
 #include "yse_instrument.h" /* YseSfzInstrument, YseDx7Bank (sampler / FM assets) */
 
 #ifdef __cplusplus
@@ -492,6 +492,29 @@ YSE_C_API void yse_synth_soft_pedal(YseSynth* h, int channel, int down);
    Only sampler voices (yse_synth_add_voices_sampler / _ex) react to it (issue
    #1474). */
 YSE_C_API void yse_synth_legato(YseSynth* h, int on, float offset, float crossfade, float glide);
+
+/** Play one note at a time, as a bass or a lead does. Off by default. Each voice
+   group then plays one line per channel: a new note takes over the voice of the
+   one before, and so its position, and the envelopes go on from the level they
+   have. With YSE_SYNTH_MONO_RETRIGGER each note restarts them; with
+   YSE_SYNTH_MONO_LEGATO only the pitch moves while another key is down. With
+   several keys down `priority` says which one sounds, also when that key goes up
+   and the line goes back to one of the others. A pedal keeps the note that
+   sounds. It counts for the notes that start after the call, for every voice
+   type. A sampled note cannot take over the voice of another key: the old one is
+   released, or slurred while yse_synth_legato is on, and the new one takes
+   another voice of the group. A mode or priority that does not exist is ignored
+   (issue #1588). */
+YSE_C_API void yse_synth_mono(YseSynth* h, YseSynthMonoMode mode, YseSynthNotePriority priority);
+
+/** Slide to the pitch of each note from that of the one before it on its channel,
+   in `seconds` (0..10; 0 is off, the default), whatever the interval: a straight
+   line in semitones. It starts from the pitch of that moment, and the first note
+   does not slide. With YSE_SYNTH_GLIDE_HELD only a note slides that starts while
+   another is held, by its key or by a pedal. It counts for the notes that start
+   after the call, for every voice type but the sampler, which has the `glide` of
+   yse_synth_legato. A mode that does not exist is ignored (issue #1588). */
+YSE_C_API void yse_synth_glide(YseSynth* h, float seconds, YseSynthGlideMode mode);
 
 /** Install (or clear, with NULL) the audio-thread note-rewrite hook. The
    engine stores the hook atomically; passing NULL disables the hook.

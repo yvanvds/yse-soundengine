@@ -30,12 +30,14 @@ CONSTRUCT() {
   ADD_DESCRIPTION("The note a synth plays with this patch as its voice: pitch, velocity, gate, "
                   "pressure and bend. Sends nothing in a patch that is not a synth voice.");
   ADD_CATEGORY(pCategory::MIDI);
-  OUTLET_DOC(0, "pitch", "The MIDI note number, when the note starts. .mtof makes it a frequency.",
+  OUTLET_DOC(0, "pitch",
+             "The MIDI note number, when the note starts and as the synth moves it in a glide or a "
+             "mono mode. .mtof makes it a frequency.",
              "0-127");
   OUTLET_DOC(1, "velocity", "How hard the key was struck, when the note starts.", "0-1");
   OUTLET_DOC(2, "gate",
              "1 when the note starts and 0 when it is released, after every other value of the "
-             "block.",
+             "block. 0 and then 1 when a mono mode starts a note while another one sounds.",
              "0 or 1");
   OUTLET_DOC(3, "pressure", "The pressure on the key, when the note starts and as it changes.",
              "0-1");

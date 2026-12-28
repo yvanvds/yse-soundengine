@@ -30,13 +30,17 @@ namespace YSE {
     namespace msfa {
 
       void Env::init(const int r[4], const int l[4], int32_t ol, int rate_scaling) {
+        level_ = 0;
+        restart(r, l, ol, rate_scaling);
+      }
+
+      void Env::restart(const int r[4], const int l[4], int32_t ol, int rate_scaling) {
         for (int i = 0; i < 4; i++) {
           rates_[i] = r[i];
           levels_[i] = l[i];
         }
         outlevel_ = ol;
         rate_scaling_ = rate_scaling;
-        level_ = 0;
         down_ = true;
         advance(0);
       }

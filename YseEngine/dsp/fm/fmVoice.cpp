@@ -71,6 +71,9 @@ namespace YSE {
       enum Phase { IDLE, PLAYING, RELEASING } phase = IDLE;
       int quietBlocks = 0;
       SOUND_STATUS settleStatus = SS_STOPPED;
+      // The note the core plays: its key there, and the pitch that belongs to it.
+      int coreNote = 69;
+      Flt startHz = 440.f;
 
       fmVoiceState() {
         for (int i = 0; i < 129; i++)
@@ -103,15 +106,22 @@ namespace YSE {
       return new fmVoice(*this);
     }
 
-    void fmVoice::startNote() {
+    bool fmVoice::restarts() const {
+      return state->note.algorithm() == static_cast<int>(params->algorithm);
+    }
+
+    void fmVoice::startNote(bool goesOn) {
       const fmPatch& p = *params;
 
       // MIDI note number: the base stores frequency as Hz, so round-trip it
       // back to a note number and apply the patch transpose (24 = no shift).
-      int midinote = static_cast<int>(std::lround(DSP::FreqToMidi(getFrequency())));
+      // A glide starts somewhere else: transpose() does that.
+      state->startHz = getNoteFrequency();
+      int midinote = static_cast<int>(std::lround(DSP::FreqToMidi(state->startHz)));
       midinote += static_cast<int>(p.transpose) - 24;
       if (midinote < 0) midinote = 0;
       if (midinote > 127) midinote = 127;
+      state->coreNote = midinote;
 
       int velocity = static_cast<int>(std::lround(getVelocity() * 127.f));
       if (velocity < 0) velocity = 0;
@@ -119,7 +129,12 @@ namespace YSE {
 
       char unpacked[156];
       p.toUnpacked(unpacked);
-      state->note.init(unpacked, midinote, velocity);
+      if (goesOn) {
+        state->note.restart(unpacked, midinote, velocity);
+      } else {
+        state->note.init(unpacked, midinote, velocity);
+        state->scratchPos = 64; // force a fresh core block
+      }
 
       // LFO parameter block: {speed, delay, pmd, amd, sync, waveform}.
       char lfoParams[6];
@@ -131,8 +146,21 @@ namespace YSE {
       lfoParams[5] = static_cast<char>(p.lfoWaveform);
       state->lfo.reset(lfoParams);
       state->lfo.keydown();
+    }
 
-      state->scratchPos = 64; // force a fresh core block
+    void fmVoice::transpose(Flt where) {
+      const Flt from = getFrequency();
+      const Flt to = getNextFrequency();
+      Flt octaves = 0.f;
+      if (from > 0.f && to > 0.f && state->startHz > 0.f) {
+        if (from != state->startHz) octaves = std::log2(from / state->startHz);
+        if (to != from) octaves += where * std::log2(to / from);
+      }
+      // The keys of the core go no further than 0..127, as in startNote().
+      const Flt low = static_cast<Flt>(-state->coreNote) / 12.f;
+      const Flt high = static_cast<Flt>(127 - state->coreNote) / 12.f;
+      octaves = octaves < low ? low : octaves > high ? high : octaves;
+      state->note.transpose(static_cast<int32_t>(std::lround(octaves * 16777216.f)));
     }
 
     void fmVoice::process(SOUND_STATUS& intent) {
@@ -142,7 +170,7 @@ namespace YSE {
 
       // ---- lifecycle / gates -------------------------------------------------
       if (intent == SS_WANTSTOPLAY || intent == SS_WANTSTORESTART) {
-        startNote();
+        startNote(intent == SS_WANTSTORESTART && s.phase != fmVoiceState::IDLE);
         s.phase = fmVoiceState::PLAYING;
         intent = SS_PLAYING;
       } else if (intent == SS_WANTSTOSTOP || intent == SS_WANTSTOPAUSE) {
@@ -185,6 +213,7 @@ namespace YSE {
           int32_t lfoDelay = s.lfo.getdelay();
           for (int k = 0; k < 64; k++)
             s.scratch[k] = 0;
+          transpose(static_cast<Flt>(i + 32) / static_cast<Flt>(n));
           s.note.compute(s.scratch, lfoVal, lfoDelay, &s.ctrls);
           s.scratchPos = 0;
         }

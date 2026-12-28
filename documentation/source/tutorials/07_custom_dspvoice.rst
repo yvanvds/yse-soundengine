@@ -25,7 +25,7 @@ implement:
 
 .. literalinclude:: ../../../YseEngine/synth/sineVoice.hpp
    :language: cpp
-   :lines: 76-86
+   :lines: 78-84
 
 - ``process(SOUND_STATUS& intent)`` fills one block of ``samples`` on the
   **audio thread**. It must be allocation-free, lock-free and non-blocking.
@@ -93,17 +93,40 @@ tell the engine what the voice is doing:
 
 .. literalinclude:: ../../../YseEngine/synth/sineVoice.cpp
    :language: cpp
-   :lines: 111-175
+   :lines: 121-204
 
 The lifecycle in that block:
 
 - ``SS_WANTSTOPLAY`` (note start) → restart the oscillator and envelope
   attack, then settle the intent to ``SS_PLAYING``.
+- ``SS_WANTSTORESTART`` → the next note of a mono line, see below. Your voice
+  only gets it when it asks for it.
 - ``SS_PLAYING`` → hold the sustain plateau.
 - ``SS_WANTSTOSTOP`` (note off) → take the release transition, then tail out.
 - When the release tail reaches zero, set ``intent = SS_STOPPED`` so the
   allocator can free the slot. **If you never settle to ``SS_STOPPED`` the
   voice is never reclaimed.**
+
+Glides and mono lines
+---------------------
+
+``synth::glide`` and ``synth::mono`` work with every voice. In a glide
+``getFrequency()`` changes from block to block, so a voice that reads it in
+``process()``, and not only at the start of the note, glides already. That is a
+step in every block. To go in a line, take ``getNextFrequency()`` too: the
+frequency at the end of the block. Outside a glide it is the same as
+``getFrequency()``.
+
+In a mono mode the next note can take over your voice while it sounds. The synth
+then fades it out in 5 ms and starts the note with ``SS_WANTSTOPLAY``, so there is
+nothing to do. To start it at once, return true from ``restarts()``. The note then
+comes as ``SS_WANTSTORESTART``: start the attack from the level that the envelope
+has, let the oscillators go on where they are, and go to the new velocity in a
+short ramp.
+
+If the sound belongs to the key, as a recording does, return false from
+``followsPitch()``. The synth then never moves the pitch of a note, and takes
+another voice for the next one.
 
 Using it
 --------

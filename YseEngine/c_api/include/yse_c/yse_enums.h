@@ -86,6 +86,30 @@ typedef enum YseVoiceType {
   YSE_VOICE_FM = 2 /**< Six-operator FM. No parameters: see yse_synth_fm_set_patch. */
 } YseVoiceType;
 
+/** Mirrors YSE::SYNTH::MONO_MODE in synth/synth.hpp — how yse_synth_mono plays
+   the notes of a channel. */
+typedef enum YseSynthMonoMode {
+  YSE_SYNTH_MONO_OFF = 0, /**< Every note has a voice of its own. */
+  YSE_SYNTH_MONO_RETRIGGER = 1, /**< One note at a time. Each one restarts the envelopes. */
+  YSE_SYNTH_MONO_LEGATO = 2 /**< One note at a time. While another key is down only the pitch
+                                 moves. */
+} YseSynthMonoMode;
+
+/** Mirrors YSE::SYNTH::NOTE_PRIORITY in synth/synth.hpp — which of the keys that
+   are down sounds in a mono mode. */
+typedef enum YseSynthNotePriority {
+  YSE_SYNTH_PRIORITY_LAST = 0, /**< The one that was struck last. */
+  YSE_SYNTH_PRIORITY_HIGHEST = 1, /**< The highest one. */
+  YSE_SYNTH_PRIORITY_LOWEST = 2 /**< The lowest one. */
+} YseSynthNotePriority;
+
+/** Mirrors YSE::SYNTH::GLIDE_MODE in synth/synth.hpp — which notes
+   yse_synth_glide slides to. */
+typedef enum YseSynthGlideMode {
+  YSE_SYNTH_GLIDE_ALWAYS = 0, /**< Every note but the first. */
+  YSE_SYNTH_GLIDE_HELD = 1 /**< Only a note that starts while another one is held. */
+} YseSynthGlideMode;
+
 /** Mirrors YSE::DSP::MODULES::sweepFilter::SHAPE. */
 typedef enum YseDspSweepShape {
   YSE_SWEEP_TRIANGLE = 0,

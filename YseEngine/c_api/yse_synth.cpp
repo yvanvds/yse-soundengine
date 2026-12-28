@@ -88,6 +88,12 @@ namespace {
                           "yse_synth_attach_to_sound");
     return true;
   }
+  // Whether an enum value from C, which can be any number, is one of the `count`
+  // that the engine has.
+  constexpr bool isOneOf(int value, int count) {
+    return value >= 0 && value < count;
+  }
+
   // (definition of yse_c::synth_from_handle appears after this namespace, once
   // to_impl / YseSynthImpl are in scope)
   inline YSE::sound* to_cpp(YseSound* s) {
@@ -749,6 +755,18 @@ YSE_C_API void yse_synth_soft_pedal(YseSynth* h, int channel, int down) {
 }
 YSE_C_API void yse_synth_legato(YseSynth* h, int on, float offset, float crossfade, float glide) {
   if (h) to_impl(h)->synth.legato(on != 0, offset, crossfade, glide);
+}
+YSE_C_API void yse_synth_mono(YseSynth* h, YseSynthMonoMode mode, YseSynthNotePriority priority) {
+  if (!h || !isOneOf(mode, YSE::SYNTH::MONO_MODE_COUNT_) ||
+      !isOneOf(priority, YSE::SYNTH::NOTE_PRIORITY_COUNT_)) {
+    return;
+  }
+  to_impl(h)->synth.mono(static_cast<YSE::SYNTH::MONO_MODE>(mode),
+                         static_cast<YSE::SYNTH::NOTE_PRIORITY>(priority));
+}
+YSE_C_API void yse_synth_glide(YseSynth* h, float seconds, YseSynthGlideMode mode) {
+  if (!h || !isOneOf(mode, YSE::SYNTH::GLIDE_MODE_COUNT_)) return;
+  to_impl(h)->synth.glide(seconds, static_cast<YSE::SYNTH::GLIDE_MODE>(mode));
 }
 
 YSE_C_API void yse_synth_set_note_callback(YseSynth* h, YseSynthNoteCallback cb) {

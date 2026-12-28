@@ -108,11 +108,29 @@ namespace YSE {
       return new sineVoice(*this);
     }
 
+    DSP::buffer& sineVoice::slideFrom(Flt freq, Flt ratio) {
+      const UInt length = sliding.getLength();
+      const Flt step = std::pow(ratio, 1.f / static_cast<Flt>(length));
+      for (UInt i = 0; i < length; i++) {
+        sliding.getPtr()[i] = freq;
+        freq *= step;
+      }
+      return sliding;
+    }
+
     void sineVoice::process(SOUND_STATUS& intent) {
       DSP::ADSRenvelope::STATE estate;
 
-      if (intent == SS_WANTSTOPLAY || intent == SS_WANTSTORESTART) {
-        // Note start (or retrigger): restart the oscillator and the envelope.
+      const bool goesOn = intent == SS_WANTSTORESTART && phase != IDLE;
+      if (goesOn) {
+        // The next note of a mono line: the attack from the level it has, while the
+        // oscillator goes on.
+        env->restart();
+        estate = DSP::ADSRenvelope::RESUME;
+        phase = PLAYING;
+        intent = SS_PLAYING;
+      } else if (intent == SS_WANTSTOPLAY || intent == SS_WANTSTORESTART) {
+        // Note start: restart the oscillator and the envelope.
         osc.reset();
         estate = DSP::ADSRenvelope::ATTACK;
         phase = PLAYING;
@@ -153,18 +171,30 @@ namespace YSE {
       // allocation-free.
       const Flt wheel = getPitchWheel();
       Flt freq = getFrequency();
+      const Flt next = getNextFrequency();
+      const Flt slide = next == freq ? 1.f : next / freq;
       if (wheel != 0.f) {
         freq *= std::exp2(wheel * kBendRangeSemitones / 12.f);
       }
 
-      DSP::buffer& sig = osc(freq);
       DSP::buffer& amp = (*env)(estate);
+      if (goesOn) {
+        // To the new velocity within this block.
+        const Flt step = (vel - level) / static_cast<Flt>(amp.getLength());
+        Flt gain = level;
+        for (UInt i = 0; i < amp.getLength(); i++)
+          amp.getPtr()[i] *= gain += step;
+      }
+
+      // In a glide the pitch moves on every sample, in a straight line.
+      DSP::buffer& sig = slide == 1.f ? osc(freq) : osc(slideFrom(freq, slide));
 
       for (UInt i = 0; i < samples.size(); i++) {
         samples[i] = sig;
         samples[i] *= amp;
-        samples[i] *= vel;
+        if (!goesOn) samples[i] *= vel;
       }
+      level = vel;
 
       // The release tail has fully decayed — hand the slot back to the engine.
       if (phase == RELEASING && env->isAtEnd()) {

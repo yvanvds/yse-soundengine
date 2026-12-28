@@ -455,6 +455,11 @@ namespace YSE {
       /** @brief The synth cut the voice off: stop reading from the disk. */
       void takenAway() override;
 
+      /** @brief No: a sample belongs to its key. ``synth::legato`` has a glide for it. */
+      bool followsPitch() const override {
+        return false;
+      }
+
       /** @brief Store the note frequency (Hz, base) and the raw MIDI note the
        *  region matcher needs. Called by the allocator on NOTE_ON. */
       void frequency(Flt midiNote) override;

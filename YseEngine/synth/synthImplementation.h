@@ -52,6 +52,7 @@
 #include "dspVoice.hpp"
 #include "heldNotes.hpp"
 #include "lostReleases.hpp"
+#include "noteLine.hpp"
 #include "positionHandler.hpp"
 #include "synth.hpp"
 #include "synthMessage.h"
@@ -273,6 +274,11 @@ namespace YSE {
         // the fade completes (#1500).
         Pos pendPosition{0.f};
         Flt pendAftertouch = 0.f;
+        // The pitch of the note, and of the one that waits (issue #1588).
+        pitchGlide glide;
+        pitchGlide pendGlide;
+        // The mono line whose note this is, or null (issue #1588).
+        noteLine* line = nullptr;
         // Whether that note waits here.
         bool isWaiting(int onChannel, int onNote) const {
           return stealing && pendChannel == onChannel && pendNote == onNote;
@@ -293,6 +299,14 @@ namespace YSE {
           return (keyDown || heldBySustain || heldBySostenuto) &&
                  (stealing || intent != SS_STOPPED);
         }
+        // Whether that note is let go, also when it has to start first.
+        bool isReleased() const {
+          return releaseAfterStart || (!stealing && intent == SS_WANTSTOSTOP);
+        }
+        // Whether that note has not been heard yet.
+        bool isUnheard() const {
+          return stealing || intent == SS_WANTSTOPLAY || intent == SS_WANTSTORESTART;
+        }
         // ---- per-note 3D positioning (issue #169, Route 2) ----
         // The voice's current position, consumed by its panner. With no position
         // handler attached (this epic is infrastructure only — handlers land in
@@ -308,8 +322,10 @@ namespace YSE {
       struct groupKeyboard {
         std::unique_ptr<keyboardState> state;
         uint64_t heard = 0; // the last event reported to `state`
+        int heardNote = -1; // and its note
         uint64_t startsSeen = 0; // the start values the channels have (#1480)
         bool sounds = false; // what `state` answered to it
+        bool slurred = false; // whether that note was slurred to the one before
         std::array<heldNotes, 16> held; // per MIDI channel (issue #1474)
         // While startUnheard() runs, per channel: the note from before the silence
         // that a note started by it is slurred to, or -1 (issue #1502).
@@ -328,6 +344,10 @@ namespace YSE {
         // Null for voices that need none. Shared by the groups that play the
         // same instrument on the same channel, so a split instrument has one.
         std::shared_ptr<groupKeyboard> keyboard;
+        // One for each channel it hears (issue #1588): lineFor(). Built in setup(),
+        // and never resized: the slots point at them.
+        std::vector<noteLine> lines;
+        bool follows = true; // dspVoice::followsPitch()
         int channel = 0; // 0 = omni
         int lowNote = 0;
         int highNote = 127;
@@ -421,6 +441,37 @@ namespace YSE {
       void handleNotePosition(int channel, int note, const Pos& pos);
       // the legato mode (issue #1474), times in seconds
       void handleLegato(bool on, Flt offset, Flt crossfade, Flt glide);
+
+      // ---- mono modes and glides (issue #1588) ---------------------------
+      // The line of a group on a channel it hears. Channels other than 1..16
+      // share one.
+      static noteLine& lineFor(voiceGroup& group, int channel) {
+        const bool own = group.lines.size() > 1 && channel >= 1 && channel <= kNumChannels;
+        return group.lines[own ? static_cast<size_t>(channel) : 0];
+      }
+      // The slot that plays the line, or -1 when nothing of it sounds.
+      static int lineSlot(const voiceGroup& group, const noteLine& line);
+      // The line goes to a note: on the voice it has when that can follow, else on
+      // another one. `restart` restarts the envelopes; `held` is whether another
+      // note was held.
+      void moveLine(voiceGroup& group, noteLine& line, int channel, int note, Flt velocity,
+                    bool restart, bool held);
+      // The note of the line was let go: go to the key with priority of those that
+      // are still down, if there is any.
+      void goBack(voiceGroup& group, noteLine& line, int channel);
+      // The line leaves its note in slot i, which is released.
+      void leaveSlot(voiceGroup& group, size_t i);
+      // Another note in the place of the one in slot i, which keeps its position.
+      void replaceNote(voiceGroup& group, size_t i, int channel, int note, Flt velocity,
+                       const pitchGlide& glide);
+      // After a silence: what was let go in it ends or goes back now.
+      void settleLines();
+      // The pitch of a note that starts on the line now. `held`: see moveLine().
+      pitchGlide glideTo(const voiceGroup& group, noteLine& line, int note, bool held) const;
+      // Slot i got the note that the next one on the line glides from.
+      static void noteStarted(const voiceGroup& group, noteLine& line, int i);
+      // Set the pitch of the next block and move the glide on past it.
+      static void moveGlide(dspVoice& voice, pitchGlide& glide, int blockLen);
       // Fill a voiceContext for the handler paired with slot i of `group`.
       // Reads the voice's live note atomics and the channel/handler-param state.
       voiceContext buildContext(voiceGroup& group, size_t i);
@@ -432,25 +483,34 @@ namespace YSE {
       void handleSostenuto(int channel, bool down);
       void handleSoftPedal(int channel, bool down);
       // Release a slot only if its key is up and no pedal still claims it. A note
-      // that has not started yet releases after its first block.
-      static void releaseIfUnheld(voiceSlot& slot);
+      // that has not started yet releases after its first block. In a silence the
+      // note of a mono line waits for settleLines().
+      void releaseIfUnheld(voiceSlot& slot) const;
       // Give a voice that starts a note its channel's wheel, pressure and
       // controllers.
       void primeVoice(dspVoice& voice, int channel);
       // Hand a voice its note: pitch, velocity, key and channel. A note of -1 is
       // a voice that a controller started.
-      void armVoice(dspVoice& voice, int channel, int note, Flt velocity);
+      void armVoice(dspVoice& voice, int channel, int note, Flt velocity, const pitchGlide& glide);
       // Tell the instruments on the channel that a controller moved; one may
       // start a voice for it (issue #1472).
       void hearController(int channel, int number, Flt value, Flt previous);
-      // Start a note in slot i at the next block. Nothing may sound there.
-      void startInSlot(voiceGroup& group, size_t i, int channel, int note, Flt velocity);
+      // Start a note in slot i at the next block. Nothing may sound there, unless
+      // `intent` is SS_WANTSTORESTART: then it goes on from what does.
+      void startInSlot(voiceGroup& group, size_t i, int channel, int note, Flt velocity,
+                       const pitchGlide& glide, SOUND_STATUS intent = SS_WANTSTOPLAY);
+      // Fade out what sounds in slot i and start a note there after that, in the
+      // place of one that waited for it already.
+      void waitInSlot(voiceGroup& group, size_t i, int channel, int note, Flt velocity,
+                      const pitchGlide& glide);
       // The slot whose note gives way first: the oldest that is released, else the
       // oldest. Of the slots in a steal fade, that is the note that waits, or of
       // the others. -1 when there is none.
       static int oldestSlot(const voiceGroup& group, bool stealing);
-      // note == -1: started by a controller, so no key holds it.
-      void allocateInGroup(voiceGroup& group, int channel, int note, Flt velocity);
+      // note == -1: started by a controller, so no key holds it. Returns the slot,
+      // or -1 when the group has no voices.
+      int allocateInGroup(voiceGroup& group, int channel, int note, Flt velocity,
+                          const pitchGlide& glide);
       void freeAllVoices();
       // Setup pool: the keyboard state of a group under construction.
       std::shared_ptr<groupKeyboard> keyboardFor(const voiceGroup& group) const;
@@ -458,13 +518,15 @@ namespace YSE {
       // controllers since the last note (#1480).
       void updateStartControllers(voiceGroup& group);
       // Report the current NOTE_ON to the group's keyboard state, once however
-      // many groups share it. False when the key sounds nothing.
-      bool hearNoteOn(voiceGroup& group, int channel, int note, Flt velocity);
+      // many groups share it. False when the key sounds nothing. `takesLine` is
+      // false for a key without priority in a mono mode, which is not to be heard.
+      bool hearNoteOn(voiceGroup& group, int channel, int note, Flt velocity,
+                      bool takesLine = true);
       // How `note` follows the held notes of the instrument (issue #1474).
       noteLink linkFor(const groupKeyboard& keyboard, int channel, int note) const;
       // The next note is slurred to the held notes of the instrument on the
       // channel: their voices fade out.
-      void slurAway(const groupKeyboard& keyboard, int channel);
+      void slurAway(const groupKeyboard& keyboard, int channel, int note);
       // The same for the notes that startUnheard() started just before it. They
       // have not sounded, so they just go.
       void dropStarted(const groupKeyboard& keyboard, int channel);
@@ -477,6 +539,9 @@ namespace YSE {
       static bool groupMatches(const voiceGroup& group, int channel, int note) {
         return (group.channel == 0 || group.channel == channel) && note >= group.lowNote &&
                note <= group.highNote;
+      }
+      static bool groupHears(const voiceGroup& group, int channel) {
+        return group.channel == 0 || group.channel == channel;
       }
 
       // Intrusive manager-list link (issue #194): threads this impl through the
@@ -525,6 +590,8 @@ namespace YSE {
 
       std::atomic<int> numVoicesTotal{0};
       LegatoData legato{}; // the legato mode, off by default; audio thread only
+      MonoData mono{MONO_OFF, PRIORITY_LAST}; // audio thread only
+      GlideData glide{0.f, GLIDE_ALWAYS}; // audio thread only
       uint64_t ageCounter = 0; // audio thread only
       uint64_t eventCounter = 0; // events reported to keyboards; audio thread only
 

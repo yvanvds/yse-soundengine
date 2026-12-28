@@ -12,6 +12,7 @@
 #include <algorithm>
 #include <cmath>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "../dsp/generators/whiteSource.hpp"
@@ -300,21 +301,22 @@ namespace YSE {
     void vaVoice::process(SOUND_STATUS& intent) {
       if (samples.empty()) return; // degenerate 0-channel voice — nothing to render
       const UInt n = samples[0].getLength();
-      const bool newNote = intent == SS_WANTSTOPLAY;
+      // The next note of a mono line, while this voice sounds.
+      const bool goesOn = intent == SS_WANTSTORESTART && phase != IDLE;
+      const bool newNote = intent == SS_WANTSTOPLAY || (intent == SS_WANTSTORESTART && !goesOn);
 
       // ---- lifecycle / gates -------------------------------------------------
       if (intent == SS_WANTSTOPLAY || intent == SS_WANTSTORESTART) {
-        // Restart oscillator phase and re-gate the envelopes. A new note starts
-        // from rest: the one before it can have been cut anywhere, by a stop of
-        // the sound (issue #1528) or by stealing, and is not heard any more. A
-        // restart goes on from the current levels and ladder state, which
-        // avoids a click.
+        // Re-gate the envelopes. A new note starts from rest: the one before it
+        // can have been cut anywhere, by a stop of the sound (issue #1528) or by
+        // stealing, and is not heard any more. A restart goes on from the current
+        // levels, oscillator phases and ladder state, which avoids a click.
         if (newNote) {
           ampEnv.reset();
           filEnv.reset();
+          for (int o = 0; o < vaParams::kNumOsc; o++)
+            oscPhase[o] = 0.0;
         }
-        for (int o = 0; o < vaParams::kNumOsc; o++)
-          oscPhase[o] = 0.0;
         ampEnv.gateOn();
         filEnv.gateOn();
         phase = PLAYING;
@@ -381,6 +383,12 @@ namespace YSE {
         const Flt hz = baseHz * std::exp2(semi / 12.f);
         inc[o] = static_cast<Dbl>(hz) / static_cast<Dbl>(sr);
       }
+      // In a glide the pitch moves on every sample, in a straight line.
+      const Flt nextHz = getNextFrequency();
+      const bool slides = nextHz != baseHz;
+      const Dbl slide = slides ? std::pow(static_cast<Dbl>(nextHz) / static_cast<Dbl>(baseHz),
+                                          1.0 / static_cast<Dbl>(n))
+                               : 1.0;
       const Flt wtPos = clampf(p.wavetablePosition.load(std::memory_order_relaxed) +
                                    lfoS * p.lfoToWavetable.load(std::memory_order_relaxed),
                                0.f, 1.f);
@@ -400,7 +408,13 @@ namespace YSE {
 
       // Amplitude: velocity blend then master gain.
       const Flt ampVelAmt = p.ampVelAmount.load(std::memory_order_relaxed);
-      const Flt g = p.gain.load(std::memory_order_relaxed) * ((1.f - ampVelAmt) + ampVelAmt * vel);
+      Flt g = p.gain.load(std::memory_order_relaxed) * ((1.f - ampVelAmt) + ampVelAmt * vel);
+      // A restart goes to the new velocity within this block.
+      const Flt gStep = goesOn ? (g - level) / static_cast<Flt>(n) : 0.f;
+      if (goesOn)
+        std::swap(g, level);
+      else
+        level = g;
 
       // ---- per-sample render -------------------------------------------------
       Flt* out = samples[0].getPtr();
@@ -414,7 +428,12 @@ namespace YSE {
         }
         const Flt filt = filter.process(oscSum);
         const Flt a = ampEnv.tick();
+        g += gStep;
         out[i] = filt * a * g;
+        if (slides) {
+          for (Dbl& oscInc : inc)
+            oscInc *= slide;
+        }
       }
 
       // Mirror the mono voice signal to any extra output channels.

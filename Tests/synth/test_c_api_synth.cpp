@@ -260,6 +260,8 @@ TEST_SUITE("synthcapi") {
     yse_synth_sostenuto(nullptr, 1, 1);
     yse_synth_soft_pedal(nullptr, 1, 1);
     yse_synth_legato(nullptr, 1, 0.1f, 0.05f, 0.0f);
+    yse_synth_mono(nullptr, YSE_SYNTH_MONO_LEGATO, YSE_SYNTH_PRIORITY_LAST);
+    yse_synth_glide(nullptr, 0.1f, YSE_SYNTH_GLIDE_ALWAYS);
     yse_synth_set_note_callback(nullptr, &testNoteCb);
     yse_synth_destroy(nullptr);
   }
@@ -385,6 +387,62 @@ TEST_SUITE("synthcapi") {
     yse_sound_destroy(snd);
     yse_synth_destroy(syn);
     drainFor(sys, 300);
+    yse_system_close(sys);
+  }
+
+  // ─── one note at a time, and glides (#1588) ───────────────────────────────
+
+  TEST_CASE("c-api synth: a mono line plays one of the keys, and glides to it (#1588)") {
+    YseSystem* sys = yse_system_get();
+    REQUIRE(sys != nullptr);
+    yse_system_close(sys);
+    if (yse_system_init_offline(sys) != YSE_OK) return; // unavailable → skip
+
+    // The pitch that a voice plays, as the level.
+    PatchSynth in;
+    YsePatcher* patch = yse_patcher_create();
+    REQUIRE(yse_patcher_init(patch, 1) == YSE_OK);
+    YsePHandle* note = yse_patcher_create_object(patch, ".voice", nullptr);
+    YsePHandle* scaled = yse_patcher_create_object(patch, ".*", "0.005");
+    YsePHandle* level = yse_patcher_create_object(patch, "~sig", nullptr);
+    YsePHandle* dac = yse_patcher_create_object(patch, "~dac", nullptr);
+    yse_patcher_connect(patch, note, 0, scaled, 0);
+    yse_patcher_connect(patch, scaled, 0, level, 0);
+    yse_patcher_connect(patch, level, 0, dac, 0);
+    in.syn = yse_synth_create();
+    REQUIRE(yse_synth_add_voices_patcher(in.syn, patch, 4, 0, 0, 127, 30.0f) == YSE_OK);
+    in.play(4);
+
+    yse_synth_note_on(in.syn, 1, 60, 1.0f);
+    const float unit = in.level(in.blocks(0.05)) / 60.f;
+    REQUIRE(unit > 0.f);
+    yse_synth_note_off(in.syn, 1, 60, 0.0f);
+    in.level(in.blocks(0.05));
+
+    // A mode or a priority that does not exist changes nothing.
+    yse_synth_mono(in.syn, YSE_SYNTH_MONO_LEGATO, YSE_SYNTH_PRIORITY_HIGHEST);
+    yse_synth_mono(in.syn, static_cast<YseSynthMonoMode>(3), YSE_SYNTH_PRIORITY_LAST);
+    yse_synth_mono(in.syn, YSE_SYNTH_MONO_OFF, static_cast<YseSynthNotePriority>(-1));
+    yse_synth_note_on(in.syn, 1, 64, 1.0f);
+    yse_synth_note_on(in.syn, 1, 67, 1.0f);
+    yse_synth_note_on(in.syn, 1, 62, 1.0f);
+    CHECK(in.level(in.blocks(0.05)) / unit == doctest::Approx(67.f).epsilon(0.001));
+
+    yse_synth_glide(in.syn, 1.0f, YSE_SYNTH_GLIDE_ALWAYS);
+    yse_synth_glide(in.syn, 0.0f, static_cast<YseSynthGlideMode>(2));
+    yse_synth_note_off(in.syn, 1, 67, 0.0f);
+    CHECK(in.level(in.blocks(0.5)) / unit == doctest::Approx(65.5f).epsilon(0.001));
+    CHECK(in.level(in.blocks(0.55)) / unit == doctest::Approx(64.f).epsilon(0.001));
+
+    // With GLIDE_HELD the first note of a phrase is just there.
+    yse_synth_glide(in.syn, 1.0f, YSE_SYNTH_GLIDE_HELD);
+    yse_synth_all_notes_off(in.syn, 0);
+    CHECK(in.level(in.blocks(0.05)) == 0.f);
+    yse_synth_note_on(in.syn, 1, 72, 1.0f);
+    CHECK(in.level(in.blocks(0.05)) / unit == doctest::Approx(72.f).epsilon(0.001));
+
+    in.leave();
+    yse_patcher_destroy(patch);
     yse_system_close(sys);
   }
 

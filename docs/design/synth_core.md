@@ -250,13 +250,20 @@ public:
   // The next note is slurred to this one (legato mode): fade out over
   // `crossfade` seconds instead of the release that follows. Audio thread.
   virtual void slurAway(Flt crossfade) {}
+  // Whether the sound follows getFrequency() while the note sounds, so that a glide
+  // and a mono mode can move it. A sample says no. Setup thread.
+  virtual bool followsPitch() const { return true; }
+  // Whether the next note can start now, from what sounds: SS_WANTSTORESTART. When
+  // not, the synth fades the voice out first. Audio thread.
+  virtual bool restarts() const { return false; }
 
   // ---- delivered by the allocator (audio thread) ---------------------
-  // Frequency arrives as a MIDI note number and is stored as Hz.
-  void frequency(Flt midiNote) override {
-    _frequency.store(DSP::MidiToFreq(midiNote), std::memory_order_relaxed);
-  }
-  Flt  getFrequency() const { return _frequency.load(std::memory_order_relaxed); }
+  // Frequency arrives as a MIDI note number and is stored as Hz: at the NOTE_ON, and
+  // before each block of a glide, with a fraction.
+  void frequency(Flt midiNote) override;       // sets all three
+  Flt  getFrequency() const;                   // at the start of this block
+  Flt  getNextFrequency() const;               // at its end; differs in a glide only
+  Flt  getNoteFrequency() const;               // of the note: where a glide ends
   void velocity(Flt v)      { _velocity.store(v, std::memory_order_relaxed); }
   Flt  getVelocity() const  { return _velocity.load(std::memory_order_relaxed); }
   Flt  getAftertouch() const{ return _aftertouch.load(std::memory_order_relaxed); }
@@ -273,7 +280,7 @@ public:
   bool isKeyDown() const    { return _keyDown.load(std::memory_order_relaxed); }
 
 private:
-  aFlt _frequency{440.f};
+  aFlt _frequency{440.f}, _nextFrequency{440.f}, _noteFrequency{440.f};
   aFlt _velocity{0.f};
   aFlt _aftertouch{0.f};
   aFlt _pitchWheel{0.f};
@@ -364,7 +371,7 @@ in `process()`:
 
 | Datum | Set by | Read by | Mechanism |
 |-------|--------|---------|-----------|
-| frequency (Hz) | allocator on NOTE_ON | voice `process()` | `aFlt _frequency` via `frequency(midiNote)` |
+| frequency (Hz) | allocator on NOTE_ON and per block of a glide | voice `process()` | `aFlt _frequency` via `frequency(midiNote)` |
 | velocity [0,1] | allocator on NOTE_ON | voice `process()` | `aFlt _velocity` |
 | aftertouch [0,1] | allocator on AFTERTOUCH | voice `process()` | `aFlt _aftertouch` |
 | pitch wheel [-1,1] | keyboard on PITCH_WHEEL + primed on NOTE_ON | voice `process()` | `aFlt _pitchWheel` |
@@ -379,6 +386,9 @@ The `intent` argument is the gate. The allocator holds one
 - NOTE_ON → `SS_WANTSTOPLAY` (voice does attack; on the next block the
   voice itself may settle it to `SS_PLAYING`).
 - NOTE_OFF → `SS_WANTSTOSTOP` (voice does release).
+- a note that takes over the voice in a mono mode → `SS_WANTSTORESTART`, for a voice
+  that `restarts()`: its envelopes attack again from the level they have, also when
+  they were in release, and its oscillators go on, so that nothing jumps.
 - when the voice's envelope reaches the end of release, the voice reports
   `SS_STOPPED` (the standard `dspSourceObject` intent settle), and the
   allocator returns the slot to the free pool.
@@ -414,8 +424,8 @@ rules are (#1502):
   position and pressure.
 - **Everything else goes on as always.** Note-offs and pedals act on the voices
   that sounded before the silence and on the unheard notes; controllers, wheel,
-  pressure and the legato mode take their last value. A controller starts no
-  voice (`on_loccN`), since nothing holds it.
+  pressure and the legato, mono and glide settings take their last value. A
+  controller starts no voice (`on_loccN`), since nothing holds it.
 - **In the first block that renders again,** after the last messages are read,
   the unheard notes that a key or a pedal still holds start, in the order in
   which they were struck, by the usual allocation. The others are not heard. All
@@ -423,6 +433,10 @@ rules are (#1502):
   key struck more than once starts once.
 - **In the legato mode** only the last of these notes starts on each line. It has
   its attack, unless it takes over from a note that sounded before the silence.
+- **In a mono mode** only the note with priority starts on each line, or takes it
+  over. When the note of a line was let go in the silence, it is not released there:
+  the line goes back or ends in that first block, before the unheard notes start. All
+  of them glide from the pitch before the silence.
 
 The block in which the sound pauses or stops only fades out what was heard
 (#1550), so what is sent for it counts as sent in silence. So does what is sent
@@ -602,6 +616,53 @@ of the same instrument on its channel, and that note has a voice, then:
 3. The new note is allocated as any other. The voices in step 2 are in release
    by now, so they are stolen before held ones.
 
+### Mono modes and glides
+
+`mono(mode, priority)` and `glide(seconds, mode)` (#1588) are off by default, count for
+the notes that start after them, and work for every voice type. Each voice group has a
+`SYNTH::noteLine` per channel, with the keys that were struck in a mono mode, their
+velocities and the slot that plays the line. A key that sounds nothing, such as a key
+switch, is not in it.
+
+**A NOTE_ON in a mono mode** goes to the voice of the line, if the key has priority over
+the others that are down: the last, the highest or the lowest. Otherwise it only counts
+as down. When the line has no voice the note is allocated as any other. Else:
+
+| | The voice |
+|---|---|
+| legato, another key is down | goes on: a new pitch and identity, and nothing else |
+| the note has not had its first block | gets this one in its place |
+| restarts, `restarts()` | `SS_WANTSTORESTART`, with the pitch, velocity and pressure of the note |
+| restarts, not `restarts()` | the 5 ms fade of a steal, and then `SS_WANTSTOPLAY` |
+
+The slot stays the same, so the note keeps its position. A position handler gets a
+`noteOn()` in the last three cases, and what it returns counts.
+
+**When the note of a line is let go**, by its key or by the pedal that held it, the line
+goes to the key with priority of those that are down, in the same ways. A restart then
+has the velocity of that key. A key that only a pedal holds is not gone back to, and a
+pedal that holds the note of the line keeps the line there. When the voice ended by
+itself, or was stolen, only a mode that restarts brings the other key back.
+ALL_NOTES_OFF and a stop of the sound forget all keys.
+
+**A voice that cannot follow** (`followsPitch()`: the sampler) cannot take over a note of
+another key. The old note is released and the new one is allocated in the group. When
+`legato()` is on the instrument slurs them as it does without a mono mode. The way back
+is a note like any other for its `keyboardState`, which hears it before the note-off.
+
+**A glide** is a straight line in semitones that takes the same time for each interval.
+It is kept in the slot. Before a block the core sets the pitch of its start with
+`frequency()`, that of its end with `getNextFrequency()`, and in the block after the last
+one the exact pitch of the note. So a voice that reads `getFrequency()` in every block
+glides, in steps of a block. The built-in ones go from the one to the other: the sine and
+the virtual analog on every sample, the FM core on every 64, with its operators of a
+fixed frequency left alone.
+
+It starts from the pitch, at that moment, of the note that started last in the group on
+the channel, whether that note still sounds or not. The first note, also after a stop,
+has none before it. With `GLIDE_HELD` only a note glides that starts while a key or a
+pedal holds another one. The way back in a mono line always counts as such a note.
+
 ### Pitch wheel, controllers, aftertouch
 
 - **Pitch wheel** — one value per channel, in `[-1, 1]` (interface
@@ -641,8 +702,8 @@ ALL_NOTES_OFF and the pedals (CC 64, 66 and 67 too) that find the inbox full go
 to `SYNTH::lostReleases` instead: a bit per key and the last value per pedal,
 which the audio thread applies once it has emptied the inbox. Until then every
 later message goes there or is dropped, so the order holds. A note, a
-controller, the wheel, aftertouch, a position or the legato mode that does not
-fit is still lost (#1502).
+controller, the wheel, aftertouch, a position or a legato, mono or glide setting
+that does not fit is still lost (#1502).
 
 `addVoices` is **not** an inbox op — it allocates (clones voices) and
 therefore goes through the manager setup path
@@ -665,6 +726,8 @@ public:
     struct { Int channel; Int note;    Flt value; }    touch;    // AFTERTOUCH   (note -1 = channel)
     struct { Int channel; Bool down; }                 pedal;    // SUSTAIN / SOSTENUTO / SOFTPEDAL
     struct { Bool on; Flt offset, crossfade, glide; }  legato;   // LEGATO       (seconds)
+    struct { MONO_MODE mode; NOTE_PRIORITY priority; } mono;     // MONO
+    struct { Flt seconds; GLIDE_MODE mode; }           glide;    // GLIDE
   };
 };
 }}
@@ -682,6 +745,8 @@ public:
 | `SOSTENUTO` | channel, down | sostenuto pedal transition + capture |
 | `SOFTPEDAL` | channel, down | soft-pedal velocity scaling flag |
 | `LEGATO` | on, offset, crossfade, glide | legato mode for the notes after it |
+| `MONO` | mode, priority | mono mode for the notes after it |
+| `GLIDE` | seconds, mode | glide for the notes after it |
 
 The old `synthMessage.h` used a loosely-typed union (`U16 uIntValue[3];
 Flt vecValue[3]; …`) that carried a latent field-aliasing bug. The new
@@ -994,6 +1059,8 @@ public:
   synth& softPedal (int channel, bool down);
   synth& legato    (bool on, float offset = 0.1f, float crossfade = 0.05f,
                     float glide = 0.f);               // seconds; sampled voices
+  synth& mono      (MONO_MODE mode, NOTE_PRIORITY priority = PRIORITY_LAST);
+  synth& glide     (float seconds, GLIDE_MODE mode = GLIDE_ALWAYS);
 
   synth& allNotesOff(int channel = 0);       // 0 = all channels
 
@@ -1026,7 +1093,8 @@ expresses velocity as `[0,1]`.
 The C surface ([#157][gh-157]) mirrors this as `yse_synth_create`,
 `yse_synth_add_voices_<builtin>` (built-in voice types only),
 `yse_synth_note_on/off`, `yse_synth_pitch_wheel`, `yse_synth_controller`,
-`yse_synth_aftertouch`, the three pedal setters, `yse_synth_legato`, and
+`yse_synth_aftertouch`, the three pedal setters, `yse_synth_legato`,
+`yse_synth_mono`, `yse_synth_glide`, and
 `yse_synth_all_notes_off`, following the opaque-handle + `set_last_error`
 conventions of `c_api/yse_dsp_modules.cpp`. A voice type that needs nothing
 but its parameters gets no functions of its own: it is one more value for

@@ -36,6 +36,16 @@ The synth
 .. doxygenfile:: synth/synthInterface.hpp
    :project: libYSE
 
+One note at a time, and glides
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+:cpp:func:`YSE::synth::mono` makes a synth play one line per channel, legato or
+with a restart for each note, and :cpp:func:`YSE::synth::glide` slides from note
+to note. Both work with every voice type, also your own: the pitch moves in
+:cpp:func:`YSE::SYNTH::dspVoice::getFrequency`. See
+:ref:`the instruments tutorial <tutorial-mono-glide>`. The slur between sampled
+notes is :cpp:func:`YSE::synth::legato`.
+
 The voice model
 ---------------
 
