@@ -2,19 +2,20 @@
   ==============================================================================
 
     synthMessage.h
-    Tagged-union control message from the synth interface to its implementation.
+    Tagged control message from the synth interface to its implementation.
 
     Implements §6 ("Message op-set") of docs/design/synth_core.md. Unlike the
     old loosely-typed synth message (which aliased a single Flt[3] across every
     op and carried a latent field-aliasing bug), each op reads and writes its
-    own named struct in the union, so no field is ever read under the wrong
-    name.
+    own named struct, so no field is ever read under the wrong name.
 
   ==============================================================================
 */
 
 #ifndef YSE_SYNTH_SYNTHMESSAGE_H
 #define YSE_SYNTH_SYNTHMESSAGE_H
+
+#include <type_traits>
 
 #include "synth.hpp"
 #include "../headers/types.hpp"
@@ -32,8 +33,7 @@ namespace YSE {
     inline constexpr Flt kPedalThreshold = 0.5f;
 
     // Named per-op payloads. Each op touches exactly the fields it means — no
-    // positional aliasing. Named (rather than anonymous nested) struct types so
-    // the tagged union below is standard C++ with no -Wnested-anon-types.
+    // positional aliasing.
     struct NoteOnData {
       Int channel;
       Int note;
@@ -66,7 +66,7 @@ namespace YSE {
       Bool down; // SUSTAIN / SOSTENUTO / SOFTPEDAL  (handled by #154)
     };
     // Per-note positioning ops (#170). Pos is stored as three loose Flt (not a
-    // Pos member) so the union stays trivial — no positional aliasing.
+    // Pos member) so the message stays trivial — no positional aliasing.
     struct HandlerParamData {
       Int index;
       Flt value;
@@ -95,26 +95,30 @@ namespace YSE {
       GLIDE_MODE mode;
     };
 
+    // The payloads are no union on purpose (issue #1616). SonarCloud takes a copy
+    // of a whole union member for a write to it, and then reports every other
+    // member as type punning. The unused ones cost 108 bytes in each message.
     class messageObject {
     public:
-      /** Selects which member of the union below is live. */
+      /** Selects which payload below is set; the others have no value. */
       MESSAGE ID;
 
-      union {
-        NoteOnData noteOn; // NOTE_ON
-        NoteOffData noteOff; // NOTE_OFF
-        AllOffData allOff; // ALL_NOTES_OFF
-        WheelData wheel; // PITCH_WHEEL
-        ControllerData cc; // CONTROLLER
-        AftertouchData touch; // AFTERTOUCH
-        PedalData pedal; // SUSTAIN / SOSTENUTO / SOFTPEDAL
-        HandlerParamData handlerParam; // HANDLER_PARAM
-        NotePositionData notePosition; // NOTE_POSITION
-        LegatoData legato; // LEGATO
-        MonoData mono; // MONO
-        GlideData glide; // GLIDE
-      };
+      NoteOnData noteOn; // NOTE_ON
+      NoteOffData noteOff; // NOTE_OFF
+      AllOffData allOff; // ALL_NOTES_OFF
+      WheelData wheel; // PITCH_WHEEL
+      ControllerData cc; // CONTROLLER
+      AftertouchData touch; // AFTERTOUCH
+      PedalData pedal; // SUSTAIN / SOSTENUTO / SOFTPEDAL
+      HandlerParamData handlerParam; // HANDLER_PARAM
+      NotePositionData notePosition; // NOTE_POSITION
+      LegatoData legato; // LEGATO
+      MonoData mono; // MONO
+      GlideData glide; // GLIDE
     };
+
+    // The inbox copies messages on the audio thread.
+    static_assert(std::is_trivially_copyable_v<messageObject>);
 
   } // namespace SYNTH
 } // namespace YSE
