@@ -634,6 +634,8 @@ set(YSE_SRCS
   synth/synthInterface.cpp
   synth/synthManager.cpp
   synth/synthReleaseQueue.cpp
+  synth/voiceFactory.cpp
+  synth/voiceParameters.cpp
   utils/fileFunctions.cpp
   utils/interpolators.cpp
   utils/vector.cpp

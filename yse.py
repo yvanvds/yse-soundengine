@@ -894,6 +894,25 @@ def cmd_check_sfz(args):
     sys.exit(subprocess.run(cmd, cwd=str(exe.parent)).returncode)
 
 
+def cmd_render_voice(args):
+    # Shares the Release build of check-sfz.
+    build_dir = ROOT / "build-tools-release"
+    run([
+        "cmake", "-S", str(ROOT), "-B", str(build_dir),
+        "-G", "Ninja",
+        "-DCMAKE_BUILD_TYPE=Release",
+        "-DYSE_BUILD_TOOLS=ON",
+    ])
+    run(["cmake", "--build", str(build_dir), "--target", "render_voice"])
+
+    exe = build_dir / "bin" / ("render_voice" + (".exe" if IS_WINDOWS else ""))
+    cmd = [str(exe), args.type, str(Path(args.folder).resolve()), "--rate", str(args.rate)]
+    for setting in args.set:
+        cmd += ["--set", setting]
+    _print_cmd(cmd, cwd=exe.parent)
+    sys.exit(subprocess.run(cmd, cwd=str(exe.parent)).returncode)
+
+
 def cmd_docs(args):
     # Same two steps as the "Build (Doxygen + Sphinx)" job in
     # .github/workflows/documentation.yml, so the conf.py checks (the
@@ -2194,6 +2213,26 @@ def build_parser():
     p.add_argument("paths", nargs="+", metavar="PATH", help="An .sfz file or a folder")
     p.add_argument("--json", metavar="FILE", help="Also write everything found to FILE")
     p.set_defaults(func=cmd_check_sfz)
+
+    # render-voice
+    p = sub.add_parser(
+        "render-voice",
+        help="Write WAV files of a synth voice type, to listen to it",
+        description=(
+            "Builds the render_voice tool (Release, build-tools-release/) and plays a "
+            "fixed phrase on each preset of a voice type, without an audio device: a "
+            "low, a middle and a high note, one note at four velocities, a chord and a "
+            "long note. Writes FOLDER/<type>_<preset>.wav."
+        ),
+    )
+    p.add_argument("type", metavar="TYPE", help="sine, va or fm")
+    p.add_argument("folder", metavar="FOLDER", help="Where the files go")
+    p.add_argument("--set", metavar="NAME=VALUE", action="append", default=[],
+                   help="Set a parameter in every preset, by a number or the label of a "
+                        "choice (filter_cutoff=800, osc1_wave=pulse); repeatable")
+    p.add_argument("--rate", metavar="HZ", type=int, default=48000,
+                   help="Sample rate (default: 48000)")
+    p.set_defaults(func=cmd_render_voice)
 
     # docs
     p = sub.add_parser(

@@ -78,6 +78,14 @@ typedef enum YseVaWaveform {
   YSE_VA_WAVETABLE = 5 /**< Morph across the wavetable bank. */
 } YseVaWaveform;
 
+/** Mirrors YSE::SYNTH::VOICE_TYPE in synth/voiceFactory.hpp — the voice types of
+   yse_synth_add_voices. */
+typedef enum YseVoiceType {
+  YSE_VOICE_SINE = 0, /**< Sine with an ADSR envelope. No parameters. */
+  YSE_VOICE_VA = 1, /**< Virtual analog and wavetable. */
+  YSE_VOICE_FM = 2 /**< Six-operator FM. No parameters: see yse_synth_fm_set_patch. */
+} YseVoiceType;
+
 /** Mirrors YSE::DSP::MODULES::sweepFilter::SHAPE. */
 typedef enum YseDspSweepShape {
   YSE_SWEEP_TRIANGLE = 0,

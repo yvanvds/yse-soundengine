@@ -11,6 +11,8 @@
 
 #include <algorithm>
 #include <cmath>
+#include <string>
+#include <vector>
 
 #include "../dsp/generators/whiteSource.hpp"
 #include "../dsp/math.hpp"
@@ -95,7 +97,7 @@ namespace YSE {
 
     // ─── vaParams ───────────────────────────────────────────────────────────────
 
-    vaParams::vaParams()
+    vaSettings::vaSettings()
       : wavetablePosition(0.f),
         cutoff(2000.f),
         resonance(0.1f),
@@ -116,10 +118,7 @@ namespace YSE {
         lfoToPitch(0.f),
         lfoToCutoff(0.f),
         lfoToWavetable(0.f),
-        gain(0.8f),
-        sawTable(kTableLen),
-        triTable(kTableLen),
-        sineTable(kTableLen) {
+        gain(0.8f) {
       // Per-oscillator defaults: a single saw voice out of the box.
       for (int i = 0; i < kNumOsc; i++) {
         oscWave[i].store(VA_SAW, std::memory_order_relaxed);
@@ -127,7 +126,54 @@ namespace YSE {
         oscLevel[i].store(i == 0 ? 0.8f : 0.f, std::memory_order_relaxed);
         oscPulseWidth[i].store(0.5f, std::memory_order_relaxed);
       }
+    }
 
+    // The entries of vaParams::list, one for each field of vaSettings. The labels
+    // are in the order of VA_WAVEFORM and DSP::LFO_TYPE.
+    static std::vector<voiceParameters::entry> vaEntries(vaSettings& p) {
+      const std::vector<std::string> waves{"saw",  "pulse", "triangle",
+                                           "sine", "noise", "wavetable"};
+      const std::vector<std::string> shapes{"none", "saw",    "saw_reversed", "triangle",
+                                            "sine", "square", "random"};
+      std::vector<voiceParameters::entry> list;
+      for (int i = 0; i < vaSettings::kNumOsc; i++) {
+        const std::string osc = "osc" + std::to_string(i + 1) + "_";
+        list.emplace_back(osc + "wave", p.oscWave[i], waves);
+        list.emplace_back(osc + "detune", p.oscDetune[i], -24.f, 24.f, "semitones");
+        list.emplace_back(osc + "level", p.oscLevel[i], 0.f, 1.f);
+        list.emplace_back(osc + "pulse_width", p.oscPulseWidth[i], 0.01f, 0.99f);
+      }
+      list.emplace_back("wavetable_position", p.wavetablePosition, 0.f, 1.f);
+
+      list.emplace_back("filter_cutoff", p.cutoff, 20.f, 20000.f, "Hz");
+      list.emplace_back("filter_resonance", p.resonance, 0.f, 1.f);
+      list.emplace_back("filter_key_tracking", p.keyTracking, 0.f, 1.f);
+      list.emplace_back("filter_env_amount", p.filterEnvAmount, -8.f, 8.f, "octaves");
+      list.emplace_back("filter_velocity_amount", p.filterVelAmount, -8.f, 8.f, "octaves");
+
+      list.emplace_back("amp_attack", p.ampAttack, 0.f, 20.f, "s");
+      list.emplace_back("amp_decay", p.ampDecay, 0.f, 20.f, "s");
+      list.emplace_back("amp_sustain", p.ampSustain, 0.f, 1.f);
+      list.emplace_back("amp_release", p.ampRelease, 0.f, 20.f, "s");
+      list.emplace_back("amp_velocity_amount", p.ampVelAmount, 0.f, 1.f);
+
+      list.emplace_back("filter_attack", p.filterAttack, 0.f, 20.f, "s");
+      list.emplace_back("filter_decay", p.filterDecay, 0.f, 20.f, "s");
+      list.emplace_back("filter_sustain", p.filterSustain, 0.f, 1.f);
+      list.emplace_back("filter_release", p.filterRelease, 0.f, 20.f, "s");
+
+      list.emplace_back("lfo_shape", p.lfoType, shapes);
+      list.emplace_back("lfo_rate", p.lfoRate, 0.f, 50.f, "Hz");
+      list.emplace_back("lfo_to_pitch", p.lfoToPitch, -24.f, 24.f, "semitones");
+      list.emplace_back("lfo_to_cutoff", p.lfoToCutoff, -8.f, 8.f, "octaves");
+      list.emplace_back("lfo_to_wavetable", p.lfoToWavetable, 0.f, 1.f);
+
+      list.emplace_back("gain", p.gain, 0.f, 1.f);
+      return list;
+    }
+
+    vaParams::vaParams()
+      : list(vaEntries(*this)), sawTable(kTableLen), triTable(kTableLen), sineTable(kTableLen) {
       // Built-in band-limited shape tables.
       sawTable.createSaw(kHarmonics, kTableLen);
       triTable.createTriangle(kHarmonics, kTableLen);
@@ -193,6 +239,10 @@ namespace YSE {
       filter.reset();
       ampEnv.reset();
       filEnv.reset();
+    }
+
+    std::shared_ptr<voiceParameters> vaVoice::parameterList() const {
+      return {params, &params->list};
     }
 
     dspVoice* vaVoice::clone() {

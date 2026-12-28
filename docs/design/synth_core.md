@@ -314,6 +314,19 @@ Contract:
    the caller may destroy it. This matches the ownership caveat on
    `sound::create(dspSourceObject&, …)`.
 
+### The parameters of a voice type
+
+A voice type lists the settings that can change while it plays in a
+`SYNTH::voiceParameters` (#1586): a name, default, range and unit for each,
+or the labels of a choice. Each entry points at an atomic in the patch that
+the clones share, so a value has one place, whoever sets it, and the voices
+read it once per block. The list itself never changes, which is why any
+thread may use it without a lock. `dspVoice::parameterList()` returns it, null
+by default; it keeps the patch alive, so it stays valid after the prototype.
+The synth takes it at `addVoices()` and numbers the groups from 0. One value
+holds for all voices of a group; a value per voice is for the modulation
+design of #1463.
+
 ### Keyboard state of an instrument
 
 Some instruments choose a sound by keys other than the note itself, such as the
@@ -988,6 +1001,11 @@ public:
 
   int getNumVoices() const;                  // total across all groups
 
+  // The parameters of the voices of a group by name, or null (#1586).
+  // Groups are numbered from 0 in the order of addVoices().
+  int getNumGroups() const;
+  std::shared_ptr<SYNTH::voiceParameters> parameterList(int group) const;
+
 private:
   SYNTH::implementationObject* pimpl = nullptr;
   friend class SYNTH::implementationObject;
@@ -1010,7 +1028,10 @@ The C surface ([#157][gh-157]) mirrors this as `yse_synth_create`,
 `yse_synth_note_on/off`, `yse_synth_pitch_wheel`, `yse_synth_controller`,
 `yse_synth_aftertouch`, the three pedal setters, `yse_synth_legato`, and
 `yse_synth_all_notes_off`, following the opaque-handle + `set_last_error`
-conventions of `c_api/yse_dsp_modules.cpp`. User-defined voices from C
+conventions of `c_api/yse_dsp_modules.cpp`. A voice type that needs nothing
+but its parameters gets no functions of its own: it is one more value for
+`yse_synth_add_voices`, and `yse_synth_set_parameter` sets what its
+`dspVoice::parameterList()` lists (#1586). User-defined voices from C
 stay deferred (the `dspSourceObject` callback plumbing gap).
 
 ---

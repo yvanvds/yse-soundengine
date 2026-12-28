@@ -61,6 +61,7 @@
 #include "../synth/positionHandler.hpp"
 #include "../synth/positionHandlers.hpp"
 #include "../synth/vaVoice.hpp"
+#include "../synth/voiceFactory.hpp"
 
 #include <type_traits>
 
@@ -137,6 +138,12 @@ namespace {
   YSE_ASSERT_ENUM(YSE_VA_NOISE, YSE::SYNTH::VA_NOISE);
   YSE_ASSERT_ENUM(YSE_VA_WAVETABLE, YSE::SYNTH::VA_WAVETABLE);
   YSE_ASSERT_ENUM_COUNT(YSE::SYNTH::VA_WAVEFORM_COUNT_, YSE_VA_WAVETABLE);
+
+  // YseVoiceType ↔ YSE::SYNTH::VOICE_TYPE
+  YSE_ASSERT_ENUM(YSE_VOICE_SINE, YSE::SYNTH::VOICE_SINE);
+  YSE_ASSERT_ENUM(YSE_VOICE_VA, YSE::SYNTH::VOICE_VA);
+  YSE_ASSERT_ENUM(YSE_VOICE_FM, YSE::SYNTH::VOICE_FM);
+  YSE_ASSERT_ENUM_COUNT(YSE::SYNTH::VOICE_TYPE_COUNT_, YSE_VOICE_FM);
 
   // YseDspSweepShape ↔ YSE::DSP::MODULES::sweepFilter::SHAPE
   YSE_ASSERT_ENUM(YSE_SWEEP_TRIANGLE, YSE::DSP::MODULES::sweepFilter::TRIANGLE);

@@ -31,6 +31,7 @@ namespace YSE {
     // _aftertouch and drives the per-voice intent). Declaring a friend that is
     // never defined in this translation unit is well-formed C++.
     class implementationObject;
+    class voiceParameters;
     /// @endcond
 
     /**
@@ -179,6 +180,18 @@ namespace YSE {
        *  thread); allocation here is fine.
        */
       virtual dspVoice* clone() = 0;
+
+      /**
+       *  @brief The parameters of this voice type that can change while it plays,
+       *         or null (the default) when it lists none.
+       *
+       *  The voices of a group share their settings, so every clone returns the
+       *  list of its prototype. The list must stay valid when all voices are
+       *  gone: ``synth::parameterList`` hands it to the host. Setup thread.
+       */
+      virtual std::shared_ptr<voiceParameters> parameterList() const {
+        return nullptr;
+      }
 
       /**
        *  @brief A new ``keyboardState`` for this voice's instrument, or null

@@ -16,7 +16,10 @@
 #define YSE_SYNTH_SYNTHINTERFACE_HPP
 
 #include <cstdint>
+#include <memory>
 #include <string>
+#include <utility>
+#include <vector>
 
 #include "../classes.hpp"
 #include "../headers/defines.hpp"
@@ -84,6 +87,9 @@ namespace YSE {
        *  - ``synth.foo.aftertouch`` → ``[channel, note, value]``, calls ``aftertouch()``
        *  - ``synth.foo.alloff``     → ``int``/``float`` channel (bang = all),
        *                               calls ``allNotesOff()``
+       *  - ``synth.foo.param.<parameter>`` → a number (``int``/``float``), sets
+       *                               that parameter in every voice group whose
+       *                               ``parameterList()`` has it
        *
        *  The subscribers run on the control thread and enqueue through the
        *  same RT-safe message inbox as the C++ setters — no new audio-thread
@@ -122,6 +128,31 @@ namespace YSE {
        */
       interfaceObject& addVoices(dspVoice& prototype, int numVoices, int channel = 0,
                                  int lowestNote = 0, int highestNote = 127);
+
+      /** @brief How many voice groups there are. ``addVoices`` numbers them from 0;
+       *         a call that is rejected adds none. */
+      int getNumGroups() const;
+
+      /**
+       *  @brief The parameters of the voices of a group: their names, ranges and
+       *         values, to set while notes sound (issue #1586).
+       *
+       *  There from the ``addVoices`` call on. It is null for a group whose voices
+       *  list none, and for a group that does not exist. Of the built-in types
+       *  ``vaVoice`` has a list. The settings of ``sineVoice`` and ``fmVoice`` do
+       *  not change during a note, a ``samplerVoice`` has the controllers of its
+       *  instrument, and the parameters of a ``patcherVoice`` are those of its
+       *  patcher.
+       *
+       *  @code
+       *  if (auto list = synth.parameterList(0)) list->set("filter_cutoff", 800.f);
+       *  @endcode
+       *
+       *  Two groups made from one prototype share their values. The list stays
+       *  valid when the prototype and the synth are gone. Call this on the thread
+       *  that calls ``addVoices``; the list itself works on any thread.
+       */
+      std::shared_ptr<voiceParameters> parameterList(int group) const;
 
       /** @brief Start a note. ``velocity`` is normalised to [0, 1].
        *
@@ -275,6 +306,10 @@ namespace YSE {
       // addresses for this synth. No-ops while the engine bus is down.
       void registerOnBus();
       void unregisterFromBus();
+      // The addresses of the voice parameters (issue #1586): one for each name in
+      // the groups so far that has none yet.
+      void registerParameters();
+      void setParameter(const std::string& parameter, float value);
 
       implementationObject* pimpl = nullptr;
 
@@ -284,6 +319,7 @@ namespace YSE {
       // holds live subscriptions.
       std::string _name;
       std::uint64_t _busHandles[6]{0, 0, 0, 0, 0, 0};
+      std::vector<std::pair<std::string, std::uint64_t>> _parameterHandles; // name, handle
       bool _busOwner{false};
 
       friend class YSE::sound; // sound::create(synth&, ...)

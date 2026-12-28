@@ -578,6 +578,10 @@ set(YSE_TEST_SOURCES
   synth/test_patcher_voice.cpp
   synth/test_patcher_voice_synth.cpp
   synth/test_sample_stream.cpp
+  synth/test_voice_parameters.cpp
+  # The render_voice tool (#1586).
+  synth/test_render_voice.cpp
+  "${CMAKE_SOURCE_DIR}/tools/render_voice/voiceRender.cpp"
   synth/test_c_api_synth.cpp
   synth/test_c_api_instrument.cpp
   dsp/test_panner.cpp
@@ -692,6 +696,7 @@ target_include_directories(doctest INTERFACE
 target_include_directories(yse_tests PRIVATE
   ${CMAKE_CURRENT_SOURCE_DIR}
   "${CMAKE_SOURCE_DIR}/tools/check_sfz"
+  "${CMAKE_SOURCE_DIR}/tools/render_voice"
 )
 
 target_link_libraries(yse_tests

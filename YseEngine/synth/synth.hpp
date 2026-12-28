@@ -27,6 +27,7 @@ namespace YSE {
     class managerObject;
     class dspVoice;
     class positionHandler;
+    class voiceParameters;
 
     /** The control events the interface can push onto an implementation's
         lock-free inbox. #153 wires up the note ops (NOTE_ON / NOTE_OFF /

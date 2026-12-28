@@ -51,3 +51,7 @@ and enqueue through the synth's existing RT-safe message inbox (the same path as
 so no new audio-thread surface is opened. Naming semantics (unique producer, `""` clears,
 `Global().isActive()` guard) match the sound/channel contract above; the C ABI mirror is
 `yse_synth_set_name`. Shapes are locked by the spec's "Mapping to synth events" section.
+`synth.<name>.param.<parameter>` (`int`/`float`) sets a parameter of the voices in every group that
+has it (issue [#1586](https://github.com/yvanvds/yse-soundengine/issues/1586)). There is one
+subscription per parameter name, made when the synth gets its name and when a group is added. The
+value goes straight into an atomic of the shared patch, not through the inbox.

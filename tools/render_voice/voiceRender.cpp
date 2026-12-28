@@ -1,0 +1,334 @@
+#include "voiceRender.hpp"
+
+#include <algorithm>
+#include <chrono>
+#include <cmath>
+#include <cstddef>
+#include <cstdio>
+#include <exception>
+#include <filesystem>
+#include <memory>
+#include <sndfile.hh>
+#include <stdexcept>
+#include <thread>
+
+#include "channel/channelInterface.hpp"
+#include "dsp/dspObject.hpp"
+#include "headers/constants.hpp"
+#include "sound/soundInterface.hpp"
+#include "synth/synthInterface.hpp"
+#include "synth/voiceParameters.hpp"
+#include "system.hpp"
+#include "utils/misc.hpp"
+
+namespace fs = std::filesystem;
+
+namespace {
+
+  constexpr int VOICES = 8;
+  constexpr float SILENT = 1e-4f; // -80 dBFS
+  constexpr double LONGEST_TAIL = 10.0; // seconds after the last key goes up
+
+  struct event {
+    double time; // in seconds
+    int note;
+    float velocity; // 0 = the key goes up
+  };
+
+  // A low, a middle and a high note, one note at four velocities, a chord and a
+  // long note.
+  std::vector<event> phrase() {
+    std::vector<event> events;
+    double now = 0.0;
+    const auto play = [&](const std::vector<int>& notes, float velocity, double hold, double rest) {
+      for (const int note : notes)
+        events.push_back({now, note, velocity});
+      now += hold;
+      for (const int note : notes)
+        events.push_back({now, note, 0.0f});
+      now += rest;
+    };
+    for (const int note : {36, 60, 84})
+      play({note}, 0.8f, 0.7, 0.5);
+    for (const float velocity : {0.25f, 0.5f, 0.75f, 1.0f})
+      play({60}, velocity, 0.35, 0.25);
+    now += 0.4;
+    play({48, 60, 64, 67}, 0.8f, 1.5, 0.8);
+    play({55}, 0.8f, 5.0, 0.0);
+    return events;
+  }
+
+  // Insert on the master channel: keeps what is played, interleaved.
+  class capture final : public YSE::DSP::dspObject {
+  public:
+    std::vector<float> samples;
+    std::size_t channels = 0;
+    float blockPeak = 0.0f;
+    bool on = false;
+
+    void create() override {}
+    void process(MULTICHANNELBUFFER& buffer) override {
+      if (!on) return;
+      channels = buffer.size();
+      blockPeak = 0.0f;
+      for (UInt i = 0; i < buffer[0].getLength(); ++i) {
+        for (YSE::DSP::buffer& channel : buffer) {
+          const float sample = channel.getPtr()[i];
+          blockPeak = std::max(blockPeak, std::fabs(sample));
+          samples.push_back(sample);
+        }
+      }
+    }
+  };
+
+  void block() {
+    YSE::System().update();
+    YSE::System().renderOffline(1);
+  }
+
+  // The engine, offline at one sample rate. It leaves the request of the process
+  // for a rate as it was.
+  class session {
+  public:
+    explicit session(unsigned int rate) : requested(YSE::System().requestSampleRate()) {
+      YSE::System().close();
+      YSE::System().requestSampleRate(rate);
+      if (!YSE::System().initOffline()) {
+        YSE::System().requestSampleRate(requested);
+        throw std::runtime_error("the engine does not start");
+      }
+    }
+    ~session() {
+      YSE::System().close();
+      YSE::System().requestSampleRate(requested);
+    }
+    session(const session&) = delete;
+    session& operator=(const session&) = delete;
+
+  private:
+    unsigned int requested;
+  };
+
+  void apply(YSE::SYNTH::voiceParameters* list, const voiceRender::setting& s) {
+    const int index = list != nullptr ? list->find(s.first) : -1;
+    if (index < 0) {
+      std::string known;
+      for (int i = 0; list != nullptr && i < list->size(); ++i)
+        known += (i == 0 ? "" : ", ") + list->info(i)->name;
+      throw std::invalid_argument(
+          "no parameter \"" + s.first + "\"" +
+          (known.empty() ? "; this voice type has none" : "; there are " + known));
+    }
+    const std::vector<std::string>& labels = list->info(index)->labels;
+    const auto label = std::find(labels.begin(), labels.end(), s.second);
+    if (label != labels.end()) {
+      list->set(index, static_cast<float>(label - labels.begin()));
+      return;
+    }
+    std::size_t used = 0;
+    float value = 0.0f;
+    try {
+      value = std::stof(s.second, &used);
+    } catch (const std::exception&) {
+      used = 0;
+    }
+    if (used == 0 || used != s.second.size() || !list->set(index, value))
+      throw std::invalid_argument("\"" + s.second + "\" is no value for " + s.first);
+  }
+
+  std::unique_ptr<YSE::SYNTH::dspVoice> makeVoice(const voiceRender::voiceType& type,
+                                                  const voiceRender::preset& preset,
+                                                  const std::vector<voiceRender::setting>& extra) {
+    std::unique_ptr<YSE::SYNTH::dspVoice> voice = YSE::SYNTH::createVoice(type.type);
+    const auto list = voice->parameterList();
+    for (const voiceRender::setting& s : preset.settings)
+      apply(list.get(), s);
+    for (const voiceRender::setting& s : extra)
+      apply(list.get(), s);
+    return voice;
+  }
+
+  // Plays the phrase on `voice` and leaves it in `recorder`.
+  void play(YSE::SYNTH::dspVoice& voice, float volume, capture& recorder) {
+    YSE::synth synth;
+    synth.create().addVoices(voice, VOICES);
+    YSE::sound sound;
+    sound.create(synth, nullptr, volume);
+    YSE::ChannelMaster().setDSP(&recorder);
+    sound.play();
+    // The voices are made on another thread.
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(60);
+    while (synth.getNumVoices() < VOICES) {
+      if (std::chrono::steady_clock::now() > deadline)
+        throw std::runtime_error("the voices are not made");
+      block();
+      std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    for (int i = 0; i < 50; ++i)
+      block(); // until the sound is at full volume
+
+    recorder.on = true;
+    const double blockTime =
+        static_cast<double>(YSE::STANDARD_BUFFERSIZE) / static_cast<double>(YSE::SAMPLERATE);
+    const std::vector<event> events = phrase();
+    std::size_t next = 0;
+    int quiet = 0; // blocks
+    const double end = events.back().time + LONGEST_TAIL;
+    for (long n = 0;; ++n) {
+      const double now = static_cast<double>(n) * blockTime;
+      for (; next < events.size() && events[next].time <= now; ++next) {
+        const event& e = events[next];
+        if (e.velocity > 0.0f) {
+          synth.noteOn(1, e.note, e.velocity);
+        } else {
+          synth.noteOff(1, e.note);
+        }
+      }
+      block();
+      quiet = recorder.blockPeak < SILENT ? quiet + 1 : 0;
+      if (next == events.size() && (quiet * blockTime > 0.25 || now > end)) break;
+    }
+    recorder.on = false;
+    YSE::ChannelMaster().setDSP(nullptr);
+    block();
+  }
+
+  const char* const USAGE = "usage: render_voice TYPE FOLDER [--set NAME=VALUE]... [--rate HZ]\n"
+                            "Writes a WAV file for each preset of a voice type, to listen to it.\n";
+
+} // namespace
+
+namespace voiceRender {
+
+  const std::vector<voiceType>& types() {
+    static const std::vector<voiceType> all{
+        {"sine", YSE::SYNTH::VOICE_SINE, {{"default", {}}}, 0.4f},
+        {"va",
+         YSE::SYNTH::VOICE_VA,
+         {{"bass",
+           {{"osc1_wave", "saw"},
+            {"osc1_level", "0.6"},
+            {"osc2_wave", "pulse"},
+            {"osc2_detune", "-12"},
+            {"osc2_level", "0.4"},
+            {"filter_cutoff", "250"},
+            {"filter_resonance", "0.35"},
+            {"filter_env_amount", "3"},
+            {"filter_decay", "0.35"},
+            {"filter_sustain", "0.15"},
+            {"amp_sustain", "0.7"},
+            {"amp_release", "0.15"},
+            {"gain", "1"}}},
+          {"pad",
+           {{"osc1_wave", "saw"},
+            {"osc1_detune", "-0.07"},
+            {"osc1_level", "0.4"},
+            {"osc2_wave", "saw"},
+            {"osc2_detune", "0.07"},
+            {"osc2_level", "0.4"},
+            {"osc3_wave", "wavetable"},
+            {"osc3_detune", "12"},
+            {"osc3_level", "0.25"},
+            {"wavetable_position", "0.5"},
+            {"filter_cutoff", "1500"},
+            {"filter_env_amount", "1"},
+            {"filter_attack", "0.8"},
+            {"filter_sustain", "0.6"},
+            {"amp_attack", "0.25"},
+            {"amp_release", "1"},
+            {"lfo_rate", "0.4"},
+            {"lfo_to_wavetable", "0.3"},
+            {"gain", "1"}}}}},
+        {"fm", YSE::SYNTH::VOICE_FM, {{"default", {}}}},
+    };
+    return all;
+  }
+
+  std::vector<result> render(const std::string& type, const std::string& folder,
+                             const std::vector<setting>& extra, unsigned int rate) {
+    const auto found = std::find_if(types().begin(), types().end(),
+                                    [&type](const voiceType& t) { return t.name == type; });
+    if (found == types().end()) {
+      std::string known;
+      for (const voiceType& t : types())
+        known += (known.empty() ? "" : ", ") + t.name;
+      throw std::invalid_argument("no voice type \"" + type + "\"; there are " + known);
+    }
+    if (rate < 8000 || rate > 192000)
+      throw std::invalid_argument("the rate must be from 8000 to 192000 Hz");
+
+    std::vector<result> results;
+    for (const preset& p : found->presets) {
+      capture recorder;
+      {
+        const session engine(rate);
+        YSE::RandomSeed(1); // the same noise each run
+        const auto voice = makeVoice(*found, p, extra); // outlives the synth in play()
+        fs::create_directories(folder);
+        play(*voice, found->volume, recorder);
+      }
+      result r;
+      r.file = (fs::path(folder) / (type + "_" + p.name + ".wav")).string();
+      const auto frames = static_cast<sf_count_t>(recorder.samples.size() / recorder.channels);
+      r.seconds = static_cast<float>(frames) / static_cast<float>(rate);
+      double power = 0.0;
+      for (const float sample : recorder.samples) {
+        r.peak = std::max(r.peak, std::fabs(sample));
+        power += static_cast<double>(sample) * sample;
+      }
+      r.rms = static_cast<float>(std::sqrt(power / static_cast<double>(recorder.samples.size())));
+      SndfileHandle out(r.file, SFM_WRITE, SF_FORMAT_WAV | SF_FORMAT_FLOAT,
+                        static_cast<int>(recorder.channels), static_cast<int>(rate));
+      if (!out || out.writef(recorder.samples.data(), frames) != frames)
+        throw std::runtime_error("cannot write " + r.file);
+      results.push_back(r);
+    }
+    return results;
+  }
+
+  int run(int argc, const char* const* argv) {
+    std::vector<std::string> names;
+    std::vector<setting> extra;
+    unsigned int rate = 48000;
+    try {
+      for (int i = 1; i < argc; ++i) {
+        const std::string arg = argv[i];
+        if (arg == "--rate" && i + 1 < argc) {
+          const std::string text = argv[++i];
+          if (text.empty() || text.size() > 6 ||
+              text.find_first_not_of("0123456789") != std::string::npos)
+            throw std::invalid_argument("\"" + text + "\" is no rate in Hz");
+          rate = static_cast<unsigned int>(std::stoul(text));
+        } else if (arg == "--set" && i + 1 < argc) {
+          const std::string text = argv[++i];
+          const std::size_t equals = text.find('=');
+          if (equals == std::string::npos)
+            throw std::invalid_argument("--set needs NAME=VALUE, not \"" + text + "\"");
+          extra.emplace_back(text.substr(0, equals), text.substr(equals + 1));
+        } else {
+          names.push_back(arg);
+        }
+      }
+      if (names.size() != 2 || names[0].compare(0, 2, "--") == 0 ||
+          names[1].compare(0, 2, "--") == 0) {
+        std::fputs(USAGE, stderr);
+        return 2;
+      }
+      for (const result& r : render(names[0], names[1], extra, rate)) {
+        std::printf("%s: %.1f s, peak %.1f dBFS%s\n", r.file.c_str(), r.seconds,
+                    20.0 * std::log10(std::max(r.peak, 1e-10f)),
+                    r.peak > 1.0f     ? ", CLIPS"
+                    : r.peak < SILENT ? ", SILENT"
+                                      : "");
+      }
+    } catch (const std::invalid_argument& e) {
+      std::fprintf(stderr, "render_voice: %s\n", e.what());
+      return 2;
+    } catch (const std::exception& e) {
+      std::fprintf(stderr, "render_voice: %s\n", e.what());
+      return 1;
+    }
+    return 0;
+  }
+
+} // namespace voiceRender

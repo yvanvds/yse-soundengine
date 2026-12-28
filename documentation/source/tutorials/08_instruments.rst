@@ -253,6 +253,45 @@ browse them. Because the FM core bakes operator state at key-down, a
 ``setPatch`` takes effect on the *next* note-on — so switching patches while
 notes ring does not glitch the held voices; retrigger to hear the change.
 
+.. _tutorial-voice-parameters:
+
+Parameters of a voice
+---------------------
+
+The virtual-analog voice, :cpp:class:`YSE::SYNTH::vaVoice`, loads nothing: its
+sound is a set of parameters. The synth lists those of each voice group. Groups
+are numbered from 0, in the order of ``addVoices``:
+
+.. code-block:: cpp
+
+   #include "synth/vaVoice.hpp"
+
+   YSE::SYNTH::vaVoice proto;
+   synth.create().addVoices(proto, 8);
+
+   auto list = synth.parameterList(0);
+   for (int i = 0; i < list->size(); ++i) {
+     const auto* p = list->info(i);
+     std::cout << p->name << ' ' << p->minimum << " to " << p->maximum << ' ' << p->unit << '\n';
+   }
+
+   list->set("osc1_wave", YSE::SYNTH::VA_PULSE); // or the index in p->labels
+   list->set("filter_cutoff", 800.f);
+
+A new value is heard in the next block, also in the notes that sound. ``set``
+brings a value into its range, and returns ``false`` for a name that is not
+there. Each group has values of its own. The list stays valid when ``proto`` is
+gone, and ``parameterList`` returns null for voices without one, such as the
+sampler and the FM voice.
+
+When the synth has a name, a script or a patch reaches the same parameters by
+address, in all groups at once: ``synth.lead.param.filter_cutoff``. In C,
+``yse_synth_add_voices`` adds a group by its type, and
+``yse_synth_get_parameter_count`` and its companions list and set the parameters.
+
+To hear what the parameters do, let ``python yse.py render-voice va out --set
+filter_cutoff=500`` play a fixed phrase to WAV files.
+
 What you learned
 ----------------
 
@@ -261,6 +300,8 @@ What you learned
 - An instrument that does not fit its memory budget plays from the disk;
   ``System().sampleDropouts()`` tells when that is too slow.
 - The synth handles the sustain / sostenuto / soft pedals as CC 64 / 66 / 67.
+- ``synth.parameterList(group)`` lists the parameters of a voice group, and sets
+  them while notes sound.
 - ``dx7SysEx::loadBank(path, bank)`` parses a DX7 ``.syx``; apply a patch to
   an ``fmVoice`` with ``setPatch``, which lands on the next note-on.
 

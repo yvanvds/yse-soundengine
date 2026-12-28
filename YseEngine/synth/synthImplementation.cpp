@@ -77,6 +77,16 @@ namespace YSE {
         return;
       }
       pendingGroups.push_back({prototype, numVoices, channel, lowestNote, highestNote});
+      parameterLists.push_back(prototype->parameterList());
+    }
+
+    int implementationObject::getNumGroups() const {
+      return static_cast<int>(parameterLists.size());
+    }
+
+    std::shared_ptr<voiceParameters> implementationObject::getParameterList(int group) const {
+      if (group < 0 || group >= getNumGroups()) return nullptr;
+      return parameterLists[static_cast<size_t>(group)];
     }
 
     void implementationObject::setPositionHandler(positionHandler* prototype) {

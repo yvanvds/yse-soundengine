@@ -100,6 +100,7 @@ for these addresses.
 | `channel.<name>.<prop>`      | engine   | [`YSE::channel`][gh-123] props     |
 | `patcher.<name>.<slot>`      | engine   | `gSend` / `gReceive` and shared stores ([#122][gh-122], [#894][gh-894]) |
 | `synth.<name>.<event>`       | engine   | [`YSE::synth`][gh-388] note/controller events |
+| `synth.<name>.param.<parameter>` | engine | the [parameters of its voices](#mapping-to-synth-parameters) ([#1586][gh-1586]) |
 
 `<name>` is the name assigned via the engine API (`sound.name(...)`,
 `channel.name(...)`, `patcher.name(...)` / `yse_patcher_set_name`,
@@ -157,7 +158,8 @@ the engine (see [#123][gh-123] for the initial sound/channel
 properties: `volume`, `speed`, `position`; see [#122][gh-122] for
 patcher slot rules; see [#388][gh-388] and the
 [synth event mapping](#mapping-to-synth-events) for the synth events:
-`note`, `off`, `cc`, `bend`, `aftertouch`, `alloff`). The DSL never
+`note`, `off`, `cc`, `bend`, `aftertouch`, `alloff`). The names of synth
+parameters come from the voice types. The DSL never
 expands or filters this set — whatever the bus exposes is what scripts
 see.
 
@@ -315,6 +317,24 @@ a host-mediated send. A script-thread publish is parked in the bus's
 control inbox and dispatched on the next `system::update()` either
 way; the win is removing the host round-trip and host-side glue, not
 a tick.
+
+### Mapping to synth parameters
+
+A named synth also takes the parameters of its voices
+([#1586][gh-1586]):
+
+- `synth.<name>.param.<parameter>` → `float`, or `int` — sets that
+  parameter in every voice group that has it, also in a group added
+  after the synth got its name. A value outside the range is brought
+  into it, and for a choice such as `osc1_wave` it is rounded to the
+  nearest index.
+
+`yse.send("synth.lead.param.filter_cutoff", 800)` is heard in the notes
+that sound, from the next block on. The parameter names are those of
+`synth::parameterList(group)`; the virtual-analog voice is the only
+built-in type that has some. A parameter that no group has is a dead
+address, and any other payload is ignored. To set one group alone, use
+the C++ or the C API.
 
 ---
 
@@ -944,3 +964,4 @@ sections wrong, update this document in the same PR.
 [gh-904]: https://github.com/yvanvds/yse-soundengine/issues/904
 [gh-921]: https://github.com/yvanvds/yse-soundengine/issues/921
 [gh-922]: https://github.com/yvanvds/yse-soundengine/issues/922
+[gh-1586]: https://github.com/yvanvds/yse-soundengine/issues/1586

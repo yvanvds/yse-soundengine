@@ -101,6 +101,14 @@ namespace YSE {
       void addVoiceGroup(dspVoice* prototype, int numVoices, int channel, int lowestNote,
                          int highestNote);
 
+      /** The number of groups addVoiceGroup() has recorded, whether setup() has
+          built them or not. Control thread, like the call that adds them. */
+      int getNumGroups() const;
+
+      /** The parameters of the voices of group `group`, or null when it has none
+          or there is no such group (issue #1586). Control thread. */
+      std::shared_ptr<voiceParameters> getParameterList(int group) const;
+
       /** Record the position-handler prototype to clone once per voice slot in
           setup() (#170). nullptr clears it. Rejected (with a warning) after
           attach, like addVoiceGroup — the audio thread reads the handlers
@@ -499,6 +507,10 @@ namespace YSE {
       // the container is immutable for the impl's lifetime.
       std::vector<voiceGroup> groups;
       std::vector<groupRequest> pendingGroups; // control -> setup pool
+      // Per group, in the order of the addVoiceGroup() calls; null for voices
+      // without a list. Control thread only, so not under buildMutex: a value can
+      // be set while the setup pool clones.
+      std::vector<std::shared_ptr<voiceParameters>> parameterLists;
       // Position-handler prototype recorded by setPositionHandler(), cloned once
       // per voice slot in setup() (#170). Raw, caller-owned (like a voice
       // prototype); nullptr = no handler attached.

@@ -166,7 +166,7 @@ cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo
 | `YSE_BUILD_TESTS` | `OFF` | Build the `Tests/` doctest suite and enable CTest |
 | `YSE_BUILD_BENCHMARKS` | `OFF` | Build the `Bench/` google-benchmark suite (fetched on demand) |
 | `YSE_BUILD_C_API` | `ON` | Fold the `extern "C"` ABI bridge into `libyse` |
-| `YSE_BUILD_TOOLS` | `OFF` | Build developer tools (`dump_patcher_meta`, `check_sfz`); turned on by `python yse.py dump-patcher-meta` and `check-sfz` |
+| `YSE_BUILD_TOOLS` | `OFF` | Build developer tools (`dump_patcher_meta`, `check_sfz`, `render_voice`); turned on by `python yse.py dump-patcher-meta`, `check-sfz` and `render-voice` |
 | `YSE_ENABLE_PYTHON` | `OFF` | Embed CPython for the live-coding DSL (desktop only; fails on Android) |
 | `YSE_ENABLE_MIDI_DEVICE` | `ON` (desktop) | RtMidi-backed MIDI device backend |
 | `YSE_STATIC_RTMIDI` | `ON` (Linux, Windows) | Build RtMidi 6.0.0 from source (fetched at configure time) and link it statically; `OFF` links the system `librtmidi` |
@@ -276,6 +276,7 @@ python yse.py analyze [path]     # run clang-tidy; path narrows scope (default: 
 python yse.py format             # clang-format on YseEngine/ and Tests/
 python yse.py dump-patcher-meta  # regenerate the patcher object metadata the docs render
 python yse.py check-sfz content/sfz  # which .sfz instruments the sampler plays as written
+python yse.py render-voice va out    # WAV files of a synth voice type, to listen to
 python yse.py docs               # Doxygen + Sphinx -W, the same docs build CI runs
 python yse.py mingw-check        # CI's mingw-w64 syntax check of every TU, in a podman/docker image (--native on Ubuntu)
 python yse.py package            # build a release archive in dist/ (used by CI)
@@ -431,6 +432,7 @@ Pages is configured for the repo with **Source: GitHub Actions**
 | `docs/` | Project vision, design notes (`docs/design/`) and release notes (`docs/release-notes/`) |
 | `tools/ci-linux/` | Docker images for local Linux CI reproduction (`Dockerfile`, `Dockerfile.audio`, `Dockerfile.sanitizers`) |
 | `tools/check_sfz/` | `check_sfz` tool behind `python yse.py check-sfz`: which `.sfz` instruments the sampler plays as written |
+| `tools/render_voice/` | `render_voice` tool behind `python yse.py render-voice`: writes WAV files of a synth voice type |
 | `tools/dump_patcher_metadata/` | `dump_patcher_meta` tool behind `python yse.py dump-patcher-meta` |
 | `tools/lsan/` | LeakSanitizer suppressions for the embedded CPython interpreter |
 | `logo/` | Project logo |

@@ -238,6 +238,8 @@
 #include "sound/soundInterface.hpp"
 
 #include "synth/dspVoice.hpp"
+#include "synth/voiceParameters.hpp"
+#include "synth/voiceFactory.hpp"
 #include "synth/sineVoice.hpp"
 #include "synth/patcherVoice.hpp"
 #include "synth/positionHandler.hpp"
