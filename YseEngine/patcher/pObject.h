@@ -194,8 +194,8 @@ namespace YSE {
       // this object. In a copy only while the copy is loaded, because it may send
       // again for a note.
       messageCause Starting(messageCause cause) const;
-      // For an object that sends on the bus alone, such as a `.s <name> 1`: who
-      // did that for a load (issue #1581). The patch and its copies have one
+      // For an object that sends on the bus, such as a `.s`: who did that for a load
+      // (issues #1581, #1584). The patch and its copies have one
       // between them, which a copy gets from the original with StartAs().
       // Default: none.
       virtual std::shared_ptr<startWrites> LoadSends() const {

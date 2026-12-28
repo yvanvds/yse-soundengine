@@ -3261,14 +3261,17 @@ std::uint64_t patcherImplementation::GlobalOrigin() const {
   return SendsLoad() ? voices_->LoadOrigin() : voiceSource::EchoOrigin();
 }
 
+bool patcherImplementation::SendsOnBus(startWrites& sends) const {
+  const messageCause& cause = voiceSource::Cause();
+  // The patch had a message that it passed on, and sends this itself (issue #1583).
+  if (IsVoiceCopy() && cause.depth > 0) return false;
+  return cause.start == 0 || sends.Claim(cause.start, StartsBy());
+}
+
 bool patcherImplementation::SendsOnBus(startWrites& sends, const INTERNAL::BusValue& value,
                                        const std::string& to, YSE::THREAD physical) {
   const messageCause cause = voiceSource::Cause();
-  if (!IsVoiceCopy()) {
-    if (cause.start != 0) sends.Claim(cause.start, StartsBy());
-    return true;
-  }
-  if (!SendsLoad()) return true;
+  if (!IsVoiceCopy() || !SendsLoad()) return SendsOnBus(sends);
 
   // As a message that the patch passed on, so a store with a name is left to the
   // patch, which has this from the bus. A parameter is too: what the bus sets it
@@ -3300,8 +3303,7 @@ bool patcherImplementation::SendsOnBus(startWrites& sends, const INTERNAL::BusVa
       QueueValue(msg, to);
     }
   }
-  // What comes after such a message the patch sends itself.
-  return cause.depth == 0 && sends.Claim(cause.start, StartsBy());
+  return SendsOnBus(sends);
 }
 
 bool patcherImplementation::EnqueueValue(ValueMsg& msg, const std::string& to) {

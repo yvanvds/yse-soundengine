@@ -407,9 +407,10 @@ settings are two patchers.
   whole pass, as it does in a patcher that is rendered.
 - **`.r` passes on by name.** Of the `.r`s with one name only the first does, because a copy delivers to all
   of them.
-- **A patch that sends to itself ends.** With `.r x` into `.s x 1` every voice sends to every voice. What a
-  copy sends because of a message carries on the bus how often that went round, and stops at 8. The same
-  value for the same name from several voices is one message then. What a note sends counts each time.
+- **A patch that sends to itself ends.** With `.r x` into `.s x 1` the source sends to itself, up to the limit
+  of `outlet.cpp`, and passes on the first 8 rounds. The copies send nothing back (#1583). They can do that by
+  way of another patcher: then the same value for the same name from several voices is one message. What a
+  note sends counts each time.
 - **`dspVoice::suspended()`** tells the voices that the sound of the synth no longer renders. The synth had
   the moment already; the voices end their runs there.
 - **`~param` starts at the value for each note**, not only in its first block: the value may have changed
@@ -424,9 +425,12 @@ Known limits:
 - A file that is read replaces the contents of such a store once per copy, each when its copy gets the
   result.
 - What a loadbang starts that comes later, such as by a `.delay`, changes such a store in the source and in
-  every copy, and goes out from every copy when it reaches a `.s <name> 1`.
-- A message that reaches a `.s <name> 1` goes out from the source and from every copy (#1583). What a load
-  sends to a `.s` without the 1 is on the bus once per copy, for the host (#1584).
+  every copy, and goes out on the bus from every copy when it reaches a `.s`, with or without the 1.
+- A message that only a copy lets through to a `.s`, such as by a `.gate` that the note opened, does not go out
+  on the bus. A value that a copy works out differently from the source does not either: the source's own goes
+  out (#1583, #1584). Within the copy a `.s` without the 1 still delivers it.
+- A host that subscribes after the patch was loaded does not hear what the load sent, as with a patch without
+  voices (#1584).
 
 ## Settled while fixing the named stores (#1574)
 
@@ -492,6 +496,26 @@ Known limits:
   the stores with a name.
 - **A parameter gets it from the bus only.** The source sets it and passes the value on, and a new copy starts
   with the present value.
+
+## Settled while fixing the messages on the bus (#1583)
+
+- **What a message sends to a `.s <name> 1` or a `.forward <name> 1` goes out from the source only**, as with a
+  store with a name (#1574). `SendsOnBus()` says no in a copy while `voiceSource::Causing()` is above 0: for
+  what the host sends, a bang to a `.loadbang`, a parameter that is set, and a value from the bus. The source's
+  `.r` then passes the value on, so every copy has it once.
+- **What a note sends goes out from each voice.** What follows from it in the `.r`s is a message like any other,
+  so a next `.s <name> 1` in the chain goes out from the source, once for each voice that sent the first.
+- **The voices get a value as often as the source sends it.** Equal values were made one message, because every
+  copy sent its own. That is now only done for what comes from a copy (`voiceSource::sending::ofCopy`).
+
+## Settled while fixing what the host hears (#1584)
+
+- **The rules of #1581 and #1583 hold for everything that sends by name**: a `.s` and a `.forward` without the 1,
+  and the `send` of a `.bag` and a `.table`. On the bus a load goes out once per patch and a message once, from
+  the source. A note goes out from each voice. Each of these objects has a `LoadSends()` for it.
+- **Within a copy nothing changes.** These objects deliver to the `.r`s of their own patcher first, and
+  `SendsOnBus()` only decides about the bus. So what follows in the copy still counts as the load or the
+  message, and not as one more.
 
 ## Cost
 

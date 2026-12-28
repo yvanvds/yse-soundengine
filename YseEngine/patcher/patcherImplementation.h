@@ -200,15 +200,19 @@ namespace YSE {
         return busOrigin_;
       }
 
-      // A `.s <to> 1` or `.forward <to> 1` is about to send `value` on the bus,
-      // and nowhere else. False when it should not (issue #1581): this is the copy
-      // of a synth voice, a load sends it, and the patch or another copy did that
-      // before. In a copy the `.r`s have what a load sends from here, and not from
-      // the bus. `physical` is CallingThread()'s answer. Any thread; no lock and no
+      // A `.s`, `.forward`, `.bag` or `.table` with these `sends` (its LoadSends())
+      // is about to send on the bus. False when it should not, in the copy of a
+      // synth voice: a message causes it that the patch has passed on, and the patch
+      // sends it (issues #1583, #1584); or a load does, and the patch or another copy
+      // did that before (issues #1581, #1584). Any thread; no lock and no allocation.
+      bool SendsOnBus(startWrites& sends) const;
+      // The same for a `.s <to> 1` or `.forward <to> 1`, which sends `value` nowhere
+      // else. In a copy the `.r`s have what a load sends from here, and not from the
+      // bus. `physical` is CallingThread()'s answer. Any thread; no lock and no
       // allocation on the audio thread.
       bool SendsOnBus(startWrites& sends, const INTERNAL::BusValue& value, const std::string& to,
                       THREAD physical);
-      // The origin it goes out with.
+      // The origin that goes out with.
       std::uint64_t GlobalOrigin() const;
 
       // What this patcher's .r objects subscribe to the named bus with (issue

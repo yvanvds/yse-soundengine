@@ -46,7 +46,6 @@ PARM_PARSE() {
                                  " characters; ignored");
     dataName.clear();
   }
-  if (globalOnly && loadSends == nullptr) loadSends = std::make_shared<startWrites>();
 }
 
 // RT-safety: on T_DSP the bus publish path is allocation-free and lock-free
@@ -113,7 +112,10 @@ void gSend::RefreshBusAddress() {
 
 void gSend::Publish(const BusValue& value, YSE::THREAD physical) {
   auto* p = static_cast<patcherImplementation*>(parent);
-  if (globalOnly && !p->SendsOnBus(*loadSends, value, dataName, physical)) return;
+  if (!(globalOnly ? p->SendsOnBus(*loadSends, value, dataName, physical)
+                   : p->SendsOnBus(*loadSends))) {
+    return;
+  }
   Bus().publish(busAddress_.Get(), value, physical, OriginFor(globalOnly, p));
 }
 

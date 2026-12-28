@@ -2,8 +2,10 @@
 #include "../math/gRandomSource.h"
 #include "../namedStore.h"
 #include "../pObject.h"
+#include "../startWrites.h"
 #include <atomic>
 #include <cstddef>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -341,6 +343,15 @@ namespace YSE {
       RefreshBusPrefix();
     }
 
+    // What a load sends on the bus goes out once for the patch and its synth voices
+    // (issues #1581, #1584).
+    std::shared_ptr<startWrites> LoadSends() const override {
+      return loadSends;
+    }
+    void ShareLoadSends(const std::shared_ptr<startWrites>& sends) override {
+      if (sends != nullptr) loadSends = sends;
+    }
+
   private:
     /**
      *  @brief Non-blocking exclusive access to the array.
@@ -447,6 +458,9 @@ namespace YSE {
     // builds and so the argument survives a save, but it addresses nothing:
     // tables do not share contents here. Control thread only.
     std::string tableName;
+
+    // See LoadSends(). Never null.
+    std::shared_ptr<startWrites> loadSends = std::make_shared<startWrites>();
 
     // "patcher.<patcherName>.", prefixed to a `send` destination. Replaced on the
     // control thread by SetParent / RefreshBusPrefix while a `send` may be

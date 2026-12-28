@@ -235,7 +235,7 @@ void gBag::SendTo(const char* name, std::size_t nameLength, YSE::THREAD thread) 
   // fall under its audio-thread drop contract. Asked once: the answer cannot
   // change part-way through a burst.
   const YSE::THREAD physical = p->CallingThread(thread);
-  const bool toBus = busAvailable();
+  const bool toBus = busAvailable() && p->SendsOnBus(*loadSends);
 
   for (std::size_t i = 0; i < written; i++) {
     // Outlet 0 is deliberately not touched: Max's "instead of out the bag
