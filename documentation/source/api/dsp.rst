@@ -359,6 +359,16 @@ subset enabled), and can be filled from a ``YSE::scale``.
 .. doxygenfile:: dsp/delay/retune.hpp
    :project: libYSE
 
+Physical models
+---------------
+
+Instruments made of their parts, instead of oscillators and filters. The string
+is what ``~string`` wraps, and :cpp:class:`YSE::SYNTH::stringVoice` plays one for
+each note.
+
+.. doxygenfile:: dsp/physical/stringModel.hpp
+   :project: libYSE
+
 Dynamics
 --------
 

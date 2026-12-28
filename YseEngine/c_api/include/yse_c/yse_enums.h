@@ -83,7 +83,8 @@ typedef enum YseVaWaveform {
 typedef enum YseVoiceType {
   YSE_VOICE_SINE = 0, /**< Sine with an ADSR envelope. No parameters. */
   YSE_VOICE_VA = 1, /**< Virtual analog and wavetable. */
-  YSE_VOICE_FM = 2 /**< Six-operator FM. No parameters: see yse_synth_fm_set_patch. */
+  YSE_VOICE_FM = 2, /**< Six-operator FM. No parameters: see yse_synth_fm_set_patch. */
+  YSE_VOICE_STRING = 3 /**< A plucked or struck string. */
 } YseVoiceType;
 
 /** Mirrors YSE::SYNTH::MONO_MODE in synth/synth.hpp — how yse_synth_mono plays

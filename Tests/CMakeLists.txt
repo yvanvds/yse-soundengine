@@ -171,6 +171,7 @@ set(YSE_TEST_SOURCES
   dsp/test_spectral_freq_shift.cpp
   dsp/test_pitch_shifter.cpp
   dsp/test_retune.cpp
+  dsp/test_string_model.cpp
   dsp/test_time_stretch.cpp
   dsp/test_filter_design.cpp
   dsp/test_filter_bands.cpp
@@ -338,6 +339,7 @@ set(YSE_TEST_SOURCES
   patcher/test_patcher_signal_line.cpp
   patcher/test_patcher_signal_zigzag.cpp
   patcher/test_patcher_signal_seq.cpp
+  patcher/test_patcher_signal_string.cpp
   patcher/test_patcher_signal_onepole.cpp
   patcher/test_patcher_signal_lores.cpp
   patcher/test_patcher_signal_reson.cpp
@@ -581,6 +583,7 @@ set(YSE_TEST_SOURCES
   synth/test_patcher_voice_synth.cpp
   synth/test_sample_stream.cpp
   synth/test_voice_parameters.cpp
+  synth/test_string_voice.cpp
   # The render_voice tool (#1586).
   synth/test_render_voice.cpp
   "${CMAKE_SOURCE_DIR}/tools/render_voice/voiceRender.cpp"
@@ -1773,6 +1776,7 @@ set_source_files_properties(
   patcher/test_patcher_signal_line.cpp
   patcher/test_patcher_signal_zigzag.cpp
   patcher/test_patcher_signal_seq.cpp
+  patcher/test_patcher_signal_string.cpp
   patcher/test_patcher_signal_onepole.cpp
   patcher/test_patcher_signal_lores.cpp
   patcher/test_patcher_signal_reson.cpp

@@ -27129,6 +27129,79 @@
     ],
     "requires_midi_device": false
   },
+  "~string": {
+    "category": "OSC",
+    "description": "A string that is plucked by a bang or a number, struck by a message, or played by a signal. It rings on, and can be damped, bent and played again while it sounds.",
+    "dsp_classes": [
+      "YSE::DSP::stringModel"
+    ],
+    "inlets": [
+      {
+        "accepts": [
+          "BUFFER",
+          "FLOAT",
+          "INT",
+          "BANG",
+          "LIST"
+        ],
+        "doc": "A bang plucks the string, a number plucks it at that velocity, at the next block. A signal plays it too. Also takes 'pluck' and 'strike' with a velocity, 'decay', 'brightness', 'stiffness', 'position', 'hardness' and 'detune' with one number, and 'clear'.",
+        "index": 0,
+        "label": "play",
+        "range": "velocity, 0-1"
+      },
+      {
+        "accepts": [
+          "BUFFER",
+          "FLOAT",
+          "INT"
+        ],
+        "doc": "The pitch: a signal, read every 32 samples, or a number used while no signal is connected.",
+        "index": 1,
+        "label": "frequency",
+        "range": "20 Hz to an eighth of the sample rate"
+      },
+      {
+        "accepts": [
+          "BUFFER",
+          "FLOAT",
+          "INT"
+        ],
+        "doc": "A hand on the string, from 0 (it rings) to 1 (it stops): a signal, read every 32 samples, or a number used while no signal is connected.",
+        "index": 2,
+        "label": "damping",
+        "range": "0-1"
+      }
+    ],
+    "is_dsp": true,
+    "name": "~string",
+    "outlets": [
+      {
+        "doc": "The string. A full pluck peaks at about 1.",
+        "index": 0,
+        "label": "out",
+        "link": false,
+        "range": "-4 to 4",
+        "type": "BUFFER"
+      }
+    ],
+    "params": [
+      {
+        "default": "220",
+        "doc": "Pitch used while no signal is connected.",
+        "name": "frequency",
+        "range": "20 Hz to an eighth of the sample rate",
+        "variadic": false
+      },
+      {
+        "default": "4",
+        "doc": "Seconds in which the first partial falls by 60 dB.",
+        "name": "decay",
+        "range": "0.02-60 s",
+        "variadic": false
+      }
+    ],
+    "requires_midi_device": false
+  },
   "~stutter": {
     "category": "SAMPLING",
     "description": "Records its input all the time and, on a trigger, copies the most recent samples into a fragment that one or more phases replay: stutter and glitch effects.",

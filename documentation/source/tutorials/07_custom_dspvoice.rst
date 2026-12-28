@@ -4,7 +4,7 @@ Writing a custom dspVoice
 Goal: implement your own synthesiser voice by subclassing
 :cpp:class:`YSE::SYNTH::dspVoice`.
 
-The built-in voices (sine, virtual-analog, sampler, FM) cover a lot of
+The built-in voices (sine, virtual-analog, string, sampler, FM) cover a lot of
 ground, but the whole point of the voice model is that *you* can define what
 a note sounds like while the engine keeps owning polyphony, allocation and
 lifecycle. This tutorial dissects the reference voice,

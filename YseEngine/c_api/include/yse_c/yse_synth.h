@@ -298,9 +298,9 @@ YSE_C_API YseStatus yse_synth_add_voices_patcher(YseSynth* h, YsePatcher* patche
 
    A `group` is one call that added voices, numbered from 0 in the order of the
    calls. Its parameters are there right after that call, before the synth is
-   attached, and its list never changes. Only YSE_VOICE_VA has parameters for
-   now. A group of another type has none: its count is 0. The parameters of
-   patch voices are those of their patcher.
+   attached, and its list never changes. YSE_VOICE_VA and YSE_VOICE_STRING have
+   parameters. A group of another type has none: its count is 0. The parameters
+   of patch voices are those of their patcher.
 
    While the synth is called "foo" (yse_synth_set_name), a number sent to the bus
    address synth.foo.param.filter_cutoff sets filter_cutoff in every group that

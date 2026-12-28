@@ -800,6 +800,48 @@ speed, looped, and edited while it plays.
                             a looping attack and decay; [.m append 0 400]
                             stretches it while it plays
 
+.. patcher-object:: ~string
+
+A string as a physical model: a wave runs up and down it, and loses a little at
+each end. It sounds when something plays it, and rings until it has died out, so
+it needs no envelope.
+
+- A bang at the left inlet plucks the string, and a number plucks it at that
+  velocity, from 0 to 1. ``pluck 0.5`` does the same, and ``strike 0.5`` strikes
+  it with a hammer. Louder is also brighter. A pluck adds to what still rings.
+  If more than one arrives before a block, only the last pluck and the last
+  strike count.
+- A signal at the left inlet plays the string too: it rings with whatever the
+  signal has at its partials. A short burst of noise makes a pluck of your own.
+- The middle inlet sets the frequency in Hz. Changes glide in a few milliseconds
+  and do not click, so a ``~line`` or a slow ``~cycle`` makes a bend or a vibrato.
+- The right inlet is a hand on the string: 0 lets it ring, 1 stops it, and values
+  between them make it shorter and duller.
+- ``decay <seconds>`` is the time in which the fundamental falls by 60 dB, and
+  ``brightness <0-1>`` tells how long the high partials last beside it: at 0 only
+  the fundamental rings on, and at 1 they all ring about as long.
+- ``stiffness <0-1>`` stretches the partials upwards, as in thick steel strings.
+  At 0 they are exact multiples of the fundamental.
+- ``position <0-1>`` is where the string is played, as a part of its length: near
+  0 it is thin and nasal, and at 0.5 it is hollow, without its even partials.
+  ``hardness <0-1>`` goes from the flesh of a thumb to a hard plectrum. These two
+  count from the next pluck or strike.
+- ``detune <cents>`` lets the string also swing in a second direction, a little
+  sharper. The tone then beats slowly, and dies quickly at first and slowly
+  later. At 0 there is one direction, for half the work.
+- ``clear`` silences the string at once.
+- The arguments set the frequency and the decay (``~string 110 6``). They default
+  to 220 and 4 and are saved with the patch. The messages are not.
+
+.. code-block:: text
+
+   [.metro 500] -> [~string 110 3] -> [~dac]
+                a string that is plucked twice a second
+
+   [.m brightness 0.8] -> [~string 196 8]
+   [~cycle 5] -> [~* 2] -> [~+ 196] -> (inlet 2)
+                a bright string with vibrato
+
 .. patcher-object:: ~sync
 
 The output rises from 0 to 1 once per beat (a quarter note) and wraps, like a

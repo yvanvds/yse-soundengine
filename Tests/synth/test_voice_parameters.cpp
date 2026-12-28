@@ -189,7 +189,8 @@ TEST_SUITE("synth") {
       const auto voice = YSE::SYNTH::createVoice(static_cast<YSE::SYNTH::VOICE_TYPE>(type));
       REQUIRE(voice != nullptr);
       const auto list = voice->parameterList();
-      CHECK((list != nullptr) == (type == YSE::SYNTH::VOICE_VA));
+      CHECK((list != nullptr) ==
+            (type == YSE::SYNTH::VOICE_VA || type == YSE::SYNTH::VOICE_STRING));
       if (list == nullptr) continue;
 
       // A clone plays the same settings.

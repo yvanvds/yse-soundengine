@@ -66,7 +66,7 @@ each, or the labels of a choice such as a waveform. A program can draw a control
 for each and set them while notes sound, without knowing the voice type. Ask the
 synth with :cpp:func:`YSE::synth::parameterList`; see
 :ref:`the instruments tutorial <tutorial-voice-parameters>`. Of the built-in
-voices only the virtual-analog one has a list.
+voices the virtual-analog one and the string have a list.
 
 .. doxygenfile:: synth/voiceParameters.hpp
    :project: libYSE
@@ -84,6 +84,16 @@ A multi-oscillator virtual-analog + wavetable voice with a Moog-style ladder
 filter and a live-editable shared patch.
 
 .. doxygenfile:: synth/vaVoice.hpp
+   :project: libYSE
+
+String voice
+------------
+
+A plucked or struck string for each note, from nylon to steel and harpsichord to
+low piano. The key lets a damper fall, pressure is a hand on the string, and the
+pitch wheel bends it. The string itself is :cpp:class:`YSE::DSP::stringModel`.
+
+.. doxygenfile:: synth/stringVoice.hpp
    :project: libYSE
 
 A patch as a voice
