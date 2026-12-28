@@ -958,6 +958,9 @@ add_test(
 )
 set_tests_properties(yse_tests_lifecycle PROPERTIES LABELS lifecycle)
 
+# build.yml's "Build and analyze" job leaves this entry out, because yse_unit_tests
+# runs the `dsp` suite too (#1624). So don't exclude `dsp` from yse_unit_tests: the
+# coverage would lose it.
 add_test(
   NAME    yse_tests_dsp
   COMMAND yse_tests --test-suite=dsp

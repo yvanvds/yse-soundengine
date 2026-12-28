@@ -4,7 +4,8 @@ description: >
   after the compiler is installed and before the first configure (#1271). Pair
   it with ccache-save at the end of the job.
 
-# Which jobs use this: the ones PRs wait on. `Build and analyze` does not, and
+# Which jobs use this: the ones PRs wait on, and `Tests at 44.1 kHz`, which reads
+# the cache of `Build and test (GCC)` (#1624). `Build and analyze` does not, and
 # must not: it no longer affects PR wait, and it combines Sonar's build-wrapper
 # with --coverage, so a caching mistake could quietly damage the analysis.
 # windows.yml does not either, because it does not run on ordinary PRs.

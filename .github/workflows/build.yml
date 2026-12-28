@@ -13,10 +13,8 @@ jobs:
     # slowest job at 10-21. On such a PR the job shows as skipped.
     #
     # What moves after the merge, on purpose: Sonar findings, coverage changes
-    # and sample-rate bugs (the forced 44.1 kHz pass, #72) now surface on `dev`,
-    # not on the PR. A failure here is a bug report on the merge. To check the
-    # sample-rate cross-check before opening a PR, run it locally:
-    #   YSE_TEST_FORCED_RATE=44100 python yse.py test
+    # and sample-rate bugs (the `forced-rate` job below) now surface on `dev`,
+    # not on the PR. A failure here is a bug report on the merge.
     #
     # The `build-gcc` job below keeps GCC on PRs, without the instrumentation.
     #
@@ -41,9 +39,9 @@ jobs:
     # log is read.
     #
     # This job is the heaviest in the repo: full Debug build with coverage
-    # instrumentation, two full ctest passes (native + forced 44.1 kHz), gcovr,
-    # then the CFamily scan re-parsing every translation unit. Measured over the
-    # 97 runs of 2026-08-03..06: p50 8.6 min, p90 11.3, p95 12.1, longest
+    # instrumentation, a ctest pass (two until #1624, native + forced 44.1 kHz),
+    # gcovr, then the CFamily scan re-parsing every translation unit. Measured
+    # over the 97 runs of 2026-08-03..06: p50 8.6 min, p90 11.3, p95 12.1, longest
     # completed run 14.9. The daily median is climbing as the patcher object
     # batch adds a translation unit per issue (7.2 -> 8.3 -> 10.4 over those
     # three days), so the distribution is not stationary.
@@ -63,13 +61,21 @@ jobs:
     # suites run ~2x slower (yse_tests_clock ~36-40 s vs ~10-12 s is a quick
     # tier marker), so a modest suite increase on a slow-tier runner is enough to
     # cross it. 3x p90 = 104.7 -> 105, which also covers 2x worst (77.2). Still
-    # under a third of GitHub's 360-minute default. Re-check these numbers when
-    # p50 has moved by more than ~25%: the rule only holds if it is re-applied.
+    # under a third of GitHub's 360-minute default.
     #
     # Re-measured 2026-12-28 (#1623), after run 52276872441 was cancelled at 105
     # during the scan with every test green. Over the 33 successful runs since
     # 2026-12-12: p50 56.4 min, p90 73.9, longest 86.8, so 105 was 1.4x the p90.
     # 3x p90 = 221.7 -> 225, which also covers 2x worst (173.6).
+    #
+    # Since #1624 the 44.1 kHz pass is the `forced-rate` job and yse_tests_dsp is
+    # left out here. Without its 44.1 kHz step the job took p50 34.7 min, p90
+    # 48.6 and at most 56.9 over 35 successful runs from 2026-12-12, for which 150
+    # would do. The rule never lowers a cap, so 225 stays.
+    #
+    # Measure again when the tests have grown by about a quarter: the rule only
+    # holds if it is re-applied. Compare the `Run tests` step between runs on the
+    # same runner tier. That goes for `forced-rate` and `build-gcc` too.
     #
     # One more reason the margin has to be wide: the clock includes runner
     # acquisition, not just execution. Observed directly during the Actions
@@ -118,16 +124,11 @@ jobs:
         run: |
           build-wrapper-linux-x86-64 --out-dir "$BUILD_WRAPPER_OUT_DIR" cmake --build build
       - name: Run tests
-        run: ctest --test-dir build --output-on-failure
-      - name: Run tests at forced 44.1 kHz
-        # Cross-checks that DSP code and tests are rate-agnostic. Honoured by
-        # Tests/main.cpp:applyForcedSampleRateFromEnv() which writes
-        # YSE::SAMPLERATE before any DSP object is constructed. See #72.
-        # 44100 since the default became 48000 (#646) — forcing the default
-        # would no longer cross-check anything.
-        env:
-          YSE_TEST_FORCED_RATE: "44100"
-        run: ctest --test-dir build --output-on-failure
+        # Without yse_tests_dsp (#1624): yse_unit_tests runs every case of the
+        # `dsp` suite as well, in the shared process, so here the entry would add
+        # minutes and no coverage. The other jobs that run the full set keep it.
+        # If `dsp` ever leaves yse_unit_tests, this exclusion has to go.
+        run: ctest --test-dir build --output-on-failure -E '^yse_tests_dsp$'
       - name: Generate coverage report
         # --exclude-throw-branches / --exclude-unreachable-branches drop the
         # implicit exception-unwind and never-entered edges GCC emits around
@@ -182,7 +183,7 @@ jobs:
         # behind an Upgrade badge. Submitting a master analysis would therefore
         # burn the full scan to produce nothing. See #429.
         #
-        # Everything above this step — build, both ctest runs, the coverage
+        # Everything above this step — build, the ctest run, the coverage
         # report — still runs on master, and the android/python/sanitizer jobs
         # keep their release gate. Only the upload has nowhere to go.
         #
@@ -210,8 +211,7 @@ jobs:
         #
         # The timeout is 600 s, twice the scanner's 300 s default. It covers
         # the time SonarCloud takes to process the CFamily report, not the scan
-        # itself. Even in the worst case it stays well inside the job's 105-min
-        # cap above.
+        # itself. Even in the worst case it stays well inside the job's cap above.
         if: ${{ !(github.event_name == 'push' && github.ref_name == 'master') }}
         uses: SonarSource/sonarqube-scan-action@22918119ff8e1ca75a623e15c8296b6ea4fbe28f # v8.2.1
         env:
@@ -223,11 +223,75 @@ jobs:
             --define "sonar.qualitygate.wait=${{ github.event_name == 'push' }}"
             --define "sonar.qualitygate.timeout=600"
 
+  forced-rate:
+    # The full ctest set at a forced 44.1 kHz (#72). It cross-checks that DSP code
+    # and tests are rate-agnostic, and it is the only pass for what a case does at
+    # 44.1 kHz when it follows the rate of the run (rateOfRun(), #1623). To run it
+    # before opening a PR:
+    #   YSE_TEST_FORCED_RATE=44100 python yse.py test
+    #
+    # Until #1624 this was a second pass in `build`, one after the other. Here it
+    # runs beside that job and without coverage, so code that only runs at
+    # 44.1 kHz does not count as covered.
+    #
+    # The `if:` is the one of `build`, so the pass runs on the same events as
+    # before. `master` branch protection has to require this check as well as
+    # `Build and analyze`: a red pass no longer turns that one red. One check that
+    # combines the two through `needs:` would leave a gap. Such a job has no check
+    # until the jobs it needs are done, and until then a dev -> master PR sees only
+    # its own skipped one, which reports as passing.
+    if: github.event_name == 'push' || (github.event_name == 'pull_request' && github.base_ref == 'master' && github.head_ref != 'dev' && github.head_ref != 'master')
+    name: Tests at 44.1 kHz
+    runs-on: ubuntu-latest
+    # Derived, because the job has no history yet (#1624). It does the work of
+    # `build-gcc` below, with the same preset and compile cache, and the 44.1 kHz
+    # pass takes as long as the native one: 0.98 to 1.06 times, over the 39 runs of
+    # `build` from 2026-12-12 that finished both. So it gets the cap that the #621
+    # rule gives `build-gcc`. Measure the job itself once it has a history.
+    timeout-minutes: 60
+    env:
+      # GCC, like `build` and `build-gcc`. See the comment in `build-gcc`.
+      CC: gcc
+      CXX: g++
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+      - name: Install dependencies
+        run: |
+          sudo apt-get update -y
+          sudo apt-get install -y \
+            cmake \
+            ninja-build \
+            ccache \
+            pkg-config \
+            portaudio19-dev \
+            libsndfile1-dev \
+            libasound2-dev \
+            libjack-jackd2-dev
+      - name: Restore compile cache
+        # The cache of `build-gcc`, which compiles the same objects. Only that job
+        # saves it: the key is the same in both, and a key can be saved once.
+        id: ccache
+        uses: ./.github/actions/ccache-restore
+        with:
+          id: tests-debug-gcc
+          compiler: g++
+          max-size: 500M
+      - name: Build and run the full ctest set at 44.1 kHz
+        # Tests/main.cpp:applyForcedSampleRateFromEnv() writes YSE::SAMPLERATE
+        # before any DSP object is constructed. 44100 since the default became
+        # 48000 (#646) — forcing the default would no longer cross-check anything.
+        env:
+          YSE_TEST_FORCED_RATE: "44100"
+        run: python3 yse.py test
+      - name: Report compile cache
+        if: ${{ !cancelled() && steps.ccache.outcome == 'success' }}
+        run: ccache -s -v
+
   build-gcc:
     # The plain GCC signal on PRs (#1269). Every other PR job builds with clang,
     # so with `build` off PRs nothing else would test GCC. Native rate only and
-    # no coverage instrumentation: the forced 44.1 kHz pass and the Sonar scan
-    # stay in `build`, see the comment there for what that moves to `dev`.
+    # no coverage instrumentation: the forced 44.1 kHz pass is `forced-rate` and
+    # the Sonar scan `build`, see the comments there for what that moves to `dev`.
     #
     # Runs on feature-branch PRs (same head_ref exclusion as the other jobs) and
     # on pushes to dev. Not on pushes to master: `build` runs GCC there, and
@@ -235,12 +299,10 @@ jobs:
     if: (github.event_name == 'push' && github.ref_name == 'dev') || (github.event_name == 'pull_request' && github.head_ref != 'dev' && github.head_ref != 'master')
     name: Build and test (GCC)
     runs-on: ubuntu-latest
-    # Provisional. The #621 sizing rule (see the build job above) applied to the
-    # first two runs, both on PR #1270: 9.8 min (about 6.2 build, 2.8 ctest) and
-    # 13.3 min (about 9.5 build, 3.5 ctest). 3x the slower = 39.9 -> 40, which
-    # also covers 2x worst (26.6). Two runs say little about the runner's speed
-    # tiers, so re-measure once this job has a history.
-    timeout-minutes: 40
+    # Sized by the rule on the `build` job (#621). Over the 79 successful runs from
+    # 2026-12-12 to 2026-12-28: p50 12.8 min, p90 18.6, worst 26.1. 3x p90 = 55.8,
+    # 2x worst = 52.2 -> 60 (#1624). The 40 before that came from two runs.
+    timeout-minutes: 60
     env:
       # tests-debug names no compiler, so CMake takes whatever the runner image
       # defaults to. Pin it, as build-python does for clang: this job only means
