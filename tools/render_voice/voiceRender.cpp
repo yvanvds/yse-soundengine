@@ -61,6 +61,21 @@ namespace {
     return events;
   }
 
+  // One chord, four times. With 8 voices every other one plays on other voices.
+  std::vector<event> chords() {
+    std::vector<event> events;
+    double now = 0.0;
+    for (int i = 0; i < 4; ++i) {
+      for (const int note : {48, 60, 64, 67})
+        events.push_back({now, note, 0.8f});
+      now += 3.0;
+      for (const int note : {48, 60, 64, 67})
+        events.push_back({now, note, 0.0f});
+      now += 0.5;
+    }
+    return events;
+  }
+
   // Three long notes, and a controller 2 that goes up to full and down again in each.
   std::vector<event> swells() {
     constexpr int BREATH = 2;
@@ -107,6 +122,8 @@ namespace {
     switch (how) {
     case voiceRender::SWELLS:
       return swells();
+    case voiceRender::CHORDS:
+      return chords();
     case voiceRender::SLURS:
       return slurs();
     case voiceRender::KEYS:
@@ -288,6 +305,47 @@ namespace {
     block();
   }
 
+  // A bright note into a driven filter that sweeps down over three seconds.
+  voiceRender::preset sweep(const std::string& name, const std::string& mode,
+                            const std::string& gain) {
+    return {name,
+            {{"osc1_wave", "saw"},
+             {"osc1_level", "0.6"},
+             {"osc2_wave", "pulse"},
+             {"osc2_detune", "-12"},
+             {"osc2_pulse_width", "0.4"},
+             {"osc2_level", "0.5"},
+             {"filter_model", name},
+             {"filter_mode", mode},
+             {"filter_drive", "15"},
+             {"filter_cutoff", "150"},
+             {"filter_resonance", "0.75"},
+             {"filter_env_amount", "5"},
+             {"filter_decay", "3"},
+             {"filter_sustain", "0"},
+             {"amp_sustain", "1"},
+             {"gain", gain}}};
+  }
+
+  // Two saws that are tuned alike, so that only the drift lets them beat.
+  voiceRender::preset drifting(const std::string& name, const std::string& amount) {
+    return {name,
+            {{"osc1_wave", "saw"},
+             {"osc1_level", "0.5"},
+             {"osc2_wave", "saw"},
+             {"osc2_level", "0.5"},
+             {"filter_model", "transistor"},
+             {"filter_cutoff", "900"},
+             {"filter_resonance", "0.3"},
+             {"filter_env_amount", "1.5"},
+             {"filter_decay", "0.8"},
+             {"amp_attack", "0.02"},
+             {"amp_release", "0.3"},
+             {"drift", amount},
+             {"gain", "1"}},
+            voiceRender::CHORDS};
+  }
+
   const char* const USAGE = "usage: render_voice TYPE FOLDER [--set NAME=VALUE]... [--rate HZ]\n"
                             "Writes a WAV file for each preset of a voice type, to listen to it.\n";
 
@@ -333,7 +391,14 @@ namespace voiceRender {
             {"amp_release", "1"},
             {"lfo_rate", "0.4"},
             {"lfo_to_wavetable", "0.3"},
-            {"gain", "1"}}}}},
+            {"gain", "1"}}},
+          sweep("transistor", "lowpass_24", "0.5"),
+          sweep("diode", "lowpass_24", "1"),
+          sweep("sallen_key", "lowpass_12", "0.25"),
+          sweep("state_variable", "bandpass", "0.2"),
+          drifting("drift_0", "0"),
+          drifting("drift_03", "0.3"),
+          drifting("drift_1", "1")}},
         {"fm", YSE::SYNTH::VOICE_FM, {{"default", {}}}},
         {"string",
          YSE::SYNTH::VOICE_STRING,

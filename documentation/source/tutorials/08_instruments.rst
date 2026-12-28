@@ -359,6 +359,14 @@ address, in all groups at once: ``synth.lead.param.filter_cutoff``. In C,
 ``yse_synth_add_voices`` adds a group by its type, and
 ``yse_synth_get_parameter_count`` and its companions list and set the parameters.
 
+Three of these make the voice more like an analog synth. ``filter_model`` chooses
+another circuit for the filter, such as ``transistor`` or ``diode``, and
+``filter_drive`` pushes the sound harder into it, so that it saturates.
+``filter_mode`` then makes it a ``bandpass`` or a ``highpass``, if the model has
+that. ``drift`` lets the voices of a chord differ a little in pitch, filter and
+envelopes, and wander slowly: 0.2 is a synth in good order, 1 is one that needs a
+service.
+
 The string voice, :cpp:class:`YSE::SYNTH::stringVoice`, has parameters too:
 ``excitation`` chooses between a pluck and a strike, ``decay`` and ``brightness``
 make it ring, and ``position`` and ``hardness`` say where and with what it is

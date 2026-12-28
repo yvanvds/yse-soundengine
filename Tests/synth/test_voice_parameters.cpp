@@ -68,6 +68,9 @@ namespace {
       fields.push_back({osc + "pulse_width", &p.oscPulseWidth[i]});
     }
     fields.push_back({"wavetable_position", &p.wavetablePosition});
+    fields.push_back({"filter_model", nullptr, &p.filterModel});
+    fields.push_back({"filter_mode", nullptr, &p.filterMode});
+    fields.push_back({"filter_drive", &p.filterDrive});
     fields.push_back({"filter_cutoff", &p.cutoff});
     fields.push_back({"filter_resonance", &p.resonance});
     fields.push_back({"filter_key_tracking", &p.keyTracking});
@@ -88,6 +91,7 @@ namespace {
     fields.push_back({"lfo_to_cutoff", &p.lfoToCutoff});
     fields.push_back({"lfo_to_wavetable", &p.lfoToWavetable});
     fields.push_back({"gain", &p.gain});
+    fields.push_back({"drift", &p.drift});
     return fields;
   }
 
@@ -181,6 +185,10 @@ TEST_SUITE("synth") {
           static_cast<std::size_t>(YSE::SYNTH::VA_WAVEFORM_COUNT_));
     CHECK(list->info(list->find("lfo_shape"))->labels.size() ==
           static_cast<std::size_t>(YSE::DSP::LFO_COUNT_));
+    CHECK(list->info(list->find("filter_model"))->labels.size() ==
+          static_cast<std::size_t>(YSE::SYNTH::VA_FILTER_COUNT_));
+    CHECK(list->info(list->find("filter_mode"))->labels.size() ==
+          static_cast<std::size_t>(YSE::DSP::analogFilter::NOTCH + 1));
   }
 
   TEST_CASE("voice parameters: the list of every voice type is well formed (#1586)") {

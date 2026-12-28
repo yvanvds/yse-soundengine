@@ -90,10 +90,37 @@ Voices by type
 Virtual-analog voice
 --------------------
 
-A multi-oscillator virtual-analog + wavetable voice with a Moog-style ladder
-filter and a live-editable shared patch.
+A multi-oscillator virtual-analog + wavetable voice with a live-editable shared
+patch. Its filter is a Moog-style ladder, or one of the models of
+:cpp:class:`YSE::DSP::analogFilter` when ``filter_model`` says so; those have
+``filter_mode`` and ``filter_drive`` too. ``drift`` makes the voices differ a
+little from each other and wander slowly, as in an analog synth.
+
+.. note::
+
+   After version 3.4 a patch with a saw, a pulse or a triangle sounds different
+   (`#1593 <https://github.com/yvanvds/yse-soundengine/issues/1593>`_).
+
+   - Saw and pulse had the same 64 partials at every pitch, and the higher ones were
+     too loud. Now they have all the partials that the sample rate allows, at their
+     own level. A low note is brighter, a high one no longer has tones that are not
+     in tune, and the fundamental is 2.7 dB louder. At 440 Hz a saw and a pulse of a
+     half or a quarter have the level they had, within 0.5 dB, before the filter.
+     Through a filter with a low cutoff they are up to 2.7 dB louder.
+   - The triangle sounded an octave above its note, and was not a triangle. Now it is
+     one, at the pitch of the note. Set the detune 12 semitones higher for the old
+     octave.
+   - Sine, noise and the wavetables are the same as before.
 
 .. doxygenfile:: synth/vaVoice.hpp
+   :project: libYSE
+
+Component drift
+~~~~~~~~~~~~~~~
+
+What ``drift`` does, for a voice type of your own.
+
+.. doxygenfile:: synth/componentDrift.hpp
    :project: libYSE
 
 String voice

@@ -512,6 +512,38 @@ TEST_SUITE("synth") {
     }
   }
 
+  TEST_CASE("synth MPE: the VA voice is in tune with each wave and filter (#1593)") {
+    for (const unsigned int rate : {44100u, 48000u}) {
+      CAPTURE(rate);
+      const TestHelpers::ScopedSampleRate scoped(rate);
+      vaVoice voice;
+      vaParams& p = voice.parameters();
+      p.cutoff = 5000.f;
+      p.filterEnvAmount = 0.f;
+      p.ampAttack = 0.002f;
+      p.ampSustain = 1.f;
+      for (int filter = 0; filter < VA_FILTER_COUNT_; ++filter) {
+        for (const VA_WAVEFORM wave : {VA_SAW, VA_PULSE, VA_TRIANGLE}) {
+          CAPTURE(filter);
+          CAPTURE(wave);
+          p.filterModel = filter;
+          p.oscWave[0] = wave;
+          Keys keys(voice);
+          keys.Mpe(15);
+          keys.On(2, 50);
+          keys.On(3, 74);
+          keys.Wheel(2, 7.f / 48.f);
+          keys.Wheel(3, -4.f / 48.f);
+          keys.Wheel(1, 0.75f); // of two semitones
+          keys.Render(BlocksFor(0.05));
+          const std::vector<float> heard = keys.Hear(BlocksFor(0.25));
+          CHECK(std::fabs(Off(heard, 58.5)) < 2.);
+          CHECK(std::fabs(Off(heard, 71.5)) < 2.);
+        }
+      }
+    }
+  }
+
   TEST_CASE("synth MPE: each note of the reed voice has its own bend and breath (#1596)") {
     for (const unsigned int rate : {44100u, 48000u}) {
       CAPTURE(rate);

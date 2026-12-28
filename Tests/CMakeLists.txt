@@ -592,6 +592,7 @@ set(YSE_TEST_SOURCES
   synth/test_patcher_voice_synth.cpp
   synth/test_sample_stream.cpp
   synth/test_voice_parameters.cpp
+  synth/test_component_drift.cpp
   synth/test_string_voice.cpp
   synth/test_modal_voice.cpp
   synth/test_reed_voice.cpp

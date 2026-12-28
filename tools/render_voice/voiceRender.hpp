@@ -24,6 +24,7 @@ namespace voiceRender {
   enum playing {
     KEYS, // low, middle and high, four velocities, a chord and a long note
     SWELLS, // long notes in which the breath controller goes up and down
+    CHORDS, // one chord four times, each time with other voices
     SLURS, // a melody with one voice, first slurred and then with separate notes
   };
 

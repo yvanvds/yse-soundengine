@@ -1,6 +1,7 @@
 // Microbenchmarks for the virtual-analog voice path (issue #175):
 //   - the standalone Moog-style ladder filter (per-block in-place), and
-//   - a full vaVoice render block for the common oscillator/filter modes.
+//   - a full vaVoice render block for the common oscillator/filter modes, with
+//     each filter model and with drift (issue #1593).
 //
 // These track the per-voice real-time budget documented in
 // docs/design/synth_core.md §11 so a regression in the ladder or the voice's
@@ -40,7 +41,8 @@ namespace {
 
   // ── full vaVoice render ─────────────────────────────────────────────────────
 
-  void runVoice(benchmark::State& state, YSE::SYNTH::VA_WAVEFORM wave, bool dualOsc) {
+  void runVoice(benchmark::State& state, YSE::SYNTH::VA_WAVEFORM wave, bool dualOsc,
+                int model = YSE::SYNTH::VA_LADDER, float drift = 0.0f, float note = 60.0f) {
     YSE::SYNTH::vaVoice v;
     YSE::SYNTH::vaParams& p = v.parameters();
     p.oscWave[0].store(wave);
@@ -51,7 +53,9 @@ namespace {
       p.oscDetune[1].store(0.1f);
     }
     p.filterEnvAmount.store(2.0f);
-    v.frequency(60.0f);
+    p.filterModel.store(model);
+    p.drift.store(drift);
+    v.frequency(note);
     v.velocity(0.9f);
 
     YSE::SOUND_STATUS intent = YSE::SS_WANTSTOPLAY;
@@ -80,5 +84,24 @@ namespace {
     runVoice(s, YSE::SYNTH::VA_WAVETABLE, false);
   }
   BENCHMARK(BM_VaVoice_Wavetable);
+
+  // Where the edges of a waveform are close together.
+  void BM_VaVoice_HighPulse(benchmark::State& s) {
+    runVoice(s, YSE::SYNTH::VA_PULSE, false, YSE::SYNTH::VA_LADDER, 0.0f, 108.0f);
+  }
+  BENCHMARK(BM_VaVoice_HighPulse);
+
+  void BM_VaVoice_Drift(benchmark::State& s) {
+    runVoice(s, YSE::SYNTH::VA_SAW, false, YSE::SYNTH::VA_LADDER, 1.0f);
+  }
+  BENCHMARK(BM_VaVoice_Drift);
+
+  // One saw, with each VA_FILTER but the first.
+  void BM_VaVoice_FilterModel(benchmark::State& s) {
+    runVoice(s, YSE::SYNTH::VA_SAW, false, static_cast<int>(s.range(0)));
+  }
+  BENCHMARK(BM_VaVoice_FilterModel)
+      ->ArgName("model")
+      ->DenseRange(YSE::SYNTH::VA_TRANSISTOR_LADDER, YSE::SYNTH::VA_STATE_VARIABLE);
 
 } // namespace

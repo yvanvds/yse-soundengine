@@ -630,6 +630,7 @@ set(YSE_SRCS
   sound/soundImplementation.cpp
   sound/soundInterface.cpp
   sound/soundManager.cpp
+  synth/componentDrift.cpp
   synth/sineVoice.cpp
   synth/stringVoice.cpp
   synth/modalVoice.cpp

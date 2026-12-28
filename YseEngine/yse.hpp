@@ -246,6 +246,7 @@
 #include "synth/dspVoice.hpp"
 #include "synth/voiceParameters.hpp"
 #include "synth/voiceFactory.hpp"
+#include "synth/componentDrift.hpp"
 #include "synth/sineVoice.hpp"
 #include "synth/stringVoice.hpp"
 #include "synth/modalVoice.hpp"
