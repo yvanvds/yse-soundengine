@@ -29,6 +29,7 @@
 #include "headers/constants.hpp"
 #include "support/alloc_probe.hpp"
 #include "support/audio_helpers.hpp"
+#include "support/spectrum.hpp"
 
 using YSE::DSP::buffer;
 using YSE::DSP::pitchShifter;
@@ -88,19 +89,8 @@ namespace {
   // The amplitude of `v[from..from+length)` at `hz`, Hann-windowed.
   double Amplitude(const std::vector<float>& v, std::size_t from, std::size_t length, double hz,
                    double rate = RATE) {
-    double re = 0.0;
-    double im = 0.0;
-    double sum = 0.0;
-    const double w = 2.0 * PI * hz / rate;
-    for (std::size_t n = 0; n < length; ++n) {
-      const double h =
-          0.5 - 0.5 * std::cos(2.0 * PI * static_cast<double>(n) / static_cast<double>(length));
-      const double x = h * v[from + n];
-      re += x * std::cos(w * static_cast<double>(n));
-      im -= x * std::sin(w * static_cast<double>(n));
-      sum += h;
-    }
-    return 2.0 * std::hypot(re, im) / sum;
+    return TestHelpers::toneAmplitude(v.data() + from, length, hz / rate,
+                                      TestHelpers::Window::HANN);
   }
 
   // The loudest frequency of the second half of `v` between `low` and

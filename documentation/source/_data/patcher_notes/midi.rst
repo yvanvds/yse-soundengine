@@ -741,14 +741,20 @@ A patch with this object can be the voice of a synth: see
 
 At the start of a note every outlet sends, from right to left, with the gate
 last: all other values of every ``.voice`` and ``.voicectl`` in the patch go out
-before the first gate. While the note sounds, pressure and bend are sent as they
-change. At the release only the gate is sent; pitch and velocity keep the values
+before the first gate. While the note sounds, pressure, bend, timbre and semitones
+are sent as they change. At the release only the gate is sent; pitch and velocity keep the values
 of the note. A note held by a pedal is released when the pedal comes up.
 
 While the synth glides, the pitch is sent in every block, with a fraction. In a
 mono mode a new note can take over the voice while it sounds. A legato note then
 only sends its pitch. A note that restarts the envelopes sends everything, with a
 gate of 0 just before the 1.
+
+Bend is the pitch wheel, for a patch with a bend range of its own. Semitones is how
+far the synth wants the note to bend: it follows the bend range that a program or a
+MIDI file sets, and is two semitones for a full turn without one. Add it to the
+pitch. In a synth with MPE on, pressure, timbre and semitones are those of the note
+itself.
 
 The gate is 1 whatever the velocity is. Multiply the envelope by the velocity
 for a sound that follows it.

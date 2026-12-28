@@ -33,13 +33,14 @@ namespace {
 
   struct event {
     double time; // in seconds
-    int note;
-    float velocity; // 0 = the key goes up
+    int number; // of the note, or of the controller
+    float value; // the velocity, or 0 when the key goes up
+    bool controller = false;
   };
 
   // A low, a middle and a high note, one note at four velocities, a chord and a
   // long note.
-  std::vector<event> phrase() {
+  std::vector<event> keys() {
     std::vector<event> events;
     double now = 0.0;
     const auto play = [&](const std::vector<int>& notes, float velocity, double hold, double rest) {
@@ -58,6 +59,77 @@ namespace {
     play({48, 60, 64, 67}, 0.8f, 1.5, 0.8);
     play({55}, 0.8f, 5.0, 0.0);
     return events;
+  }
+
+  // One chord, four times. With 8 voices every other one plays on other voices.
+  std::vector<event> chords() {
+    std::vector<event> events;
+    double now = 0.0;
+    for (int i = 0; i < 4; ++i) {
+      for (const int note : {48, 60, 64, 67})
+        events.push_back({now, note, 0.8f});
+      now += 3.0;
+      for (const int note : {48, 60, 64, 67})
+        events.push_back({now, note, 0.0f});
+      now += 0.5;
+    }
+    return events;
+  }
+
+  // Three long notes, and a controller 2 that goes up to full and down again in each.
+  std::vector<event> swells() {
+    constexpr int BREATH = 2;
+    constexpr int STEPS = 100; // a second, as often as a breath controller sends
+    std::vector<event> events;
+    double now = 0.0;
+    for (const int note : {50, 60, 72}) {
+      events.push_back({now, BREATH, 0.0f, true});
+      events.push_back({now, note, 0.8f});
+      for (int i = 1; i <= 5 * STEPS; ++i) {
+        const double at = static_cast<double>(i) / STEPS;
+        const double breath = at < 3.5 ? at / 3.5 : (5.0 - at) / 1.5;
+        events.push_back({now + at, BREATH, static_cast<float>(breath), true});
+      }
+      events.push_back({now + 5.0, note, 0.0f});
+      now += 5.4;
+    }
+    return events;
+  }
+
+  // A melody in which the keys overlap, and the same one in which they do not.
+  std::vector<event> slurs() {
+    std::vector<event> events;
+    double now = 0.0;
+    for (const double overlap : {0.04, -0.04}) {
+      for (const std::vector<int>& bar : {std::vector<int>{60, 62, 64, 67, 65, 64, 62, 60},
+                                          std::vector<int>{57, 64, 72, 69, 62, 60, 55, 50}}) {
+        for (std::size_t i = 0; i < bar.size(); ++i) {
+          const bool last = i + 1 == bar.size();
+          const double length = last ? 1.25 : 0.25;
+          events.push_back({now, bar[i], 0.7f});
+          events.push_back({now + length + (last ? 0.0 : overlap), bar[i], 0.0f});
+          now += length;
+        }
+        now += 0.5;
+      }
+    }
+    std::stable_sort(events.begin(), events.end(),
+                     [](const event& a, const event& b) { return a.time < b.time; });
+    return events;
+  }
+
+  std::vector<event> phrase(voiceRender::playing how) {
+    switch (how) {
+    case voiceRender::SWELLS:
+      return swells();
+    case voiceRender::CHORDS:
+      return chords();
+    case voiceRender::SLURS:
+      return slurs();
+    case voiceRender::KEYS:
+      break;
+    }
+    return keys();
   }
 
   // Insert on the master channel: keeps what is played, interleaved.
@@ -185,9 +257,11 @@ namespace {
   }
 
   // Plays the phrase on `voice` and leaves it in `recorder`.
-  void play(YSE::SYNTH::dspVoice& voice, float volume, capture& recorder) {
+  void play(YSE::SYNTH::dspVoice& voice, voiceRender::playing how, float volume,
+            capture& recorder) {
     YSE::synth synth;
     synth.create().addVoices(voice, VOICES);
+    if (how == voiceRender::SLURS) synth.mono(YSE::SYNTH::MONO_LEGATO);
     YSE::sound sound;
     sound.create(synth, nullptr, volume);
     YSE::ChannelMaster().setDSP(&recorder);
@@ -206,7 +280,7 @@ namespace {
     recorder.on = true;
     const double blockTime =
         static_cast<double>(YSE::STANDARD_BUFFERSIZE) / static_cast<double>(YSE::SAMPLERATE);
-    const std::vector<event> events = phrase();
+    const std::vector<event> events = phrase(how);
     std::size_t next = 0;
     int quiet = 0; // blocks
     const double end = events.back().time + LONGEST_TAIL;
@@ -214,10 +288,12 @@ namespace {
       const double now = static_cast<double>(n) * blockTime;
       for (; next < events.size() && events[next].time <= now; ++next) {
         const event& e = events[next];
-        if (e.velocity > 0.0f) {
-          synth.noteOn(1, e.note, e.velocity);
+        if (e.controller) {
+          synth.controller(1, e.number, e.value);
+        } else if (e.value > 0.0f) {
+          synth.noteOn(1, e.number, e.value);
         } else {
-          synth.noteOff(1, e.note);
+          synth.noteOff(1, e.number);
         }
       }
       block();
@@ -227,6 +303,47 @@ namespace {
     recorder.on = false;
     YSE::ChannelMaster().setDSP(nullptr);
     block();
+  }
+
+  // A bright note into a driven filter that sweeps down over three seconds.
+  voiceRender::preset sweep(const std::string& name, const std::string& mode,
+                            const std::string& gain) {
+    return {name,
+            {{"osc1_wave", "saw"},
+             {"osc1_level", "0.6"},
+             {"osc2_wave", "pulse"},
+             {"osc2_detune", "-12"},
+             {"osc2_pulse_width", "0.4"},
+             {"osc2_level", "0.5"},
+             {"filter_model", name},
+             {"filter_mode", mode},
+             {"filter_drive", "15"},
+             {"filter_cutoff", "150"},
+             {"filter_resonance", "0.75"},
+             {"filter_env_amount", "5"},
+             {"filter_decay", "3"},
+             {"filter_sustain", "0"},
+             {"amp_sustain", "1"},
+             {"gain", gain}}};
+  }
+
+  // Two saws that are tuned alike, so that only the drift lets them beat.
+  voiceRender::preset drifting(const std::string& name, const std::string& amount) {
+    return {name,
+            {{"osc1_wave", "saw"},
+             {"osc1_level", "0.5"},
+             {"osc2_wave", "saw"},
+             {"osc2_level", "0.5"},
+             {"filter_model", "transistor"},
+             {"filter_cutoff", "900"},
+             {"filter_resonance", "0.3"},
+             {"filter_env_amount", "1.5"},
+             {"filter_decay", "0.8"},
+             {"amp_attack", "0.02"},
+             {"amp_release", "0.3"},
+             {"drift", amount},
+             {"gain", "1"}},
+            voiceRender::CHORDS};
   }
 
   const char* const USAGE = "usage: render_voice TYPE FOLDER [--set NAME=VALUE]... [--rate HZ]\n"
@@ -274,7 +391,14 @@ namespace voiceRender {
             {"amp_release", "1"},
             {"lfo_rate", "0.4"},
             {"lfo_to_wavetable", "0.3"},
-            {"gain", "1"}}}}},
+            {"gain", "1"}}},
+          sweep("transistor", "lowpass_24", "0.5"),
+          sweep("diode", "lowpass_24", "1"),
+          sweep("sallen_key", "lowpass_12", "0.25"),
+          sweep("state_variable", "bandpass", "0.2"),
+          drifting("drift_0", "0"),
+          drifting("drift_03", "0.3"),
+          drifting("drift_1", "1")}},
         {"fm", YSE::SYNTH::VOICE_FM, {{"default", {}}}},
         {"string",
          YSE::SYNTH::VOICE_STRING,
@@ -319,6 +443,7 @@ namespace voiceRender {
             {"hardness", "0.5"},
             {"detune", "1.5"},
             {"release", "0.15"}},
+           KEYS,
            true}},
          0.5f},
         {"modal",
@@ -385,6 +510,13 @@ namespace voiceRender {
             {"key_up", "ring"},
             {"gain", "1"}}}},
          0.9f},
+        {"reed",
+         YSE::SYNTH::VOICE_REED,
+         {{"plain", {}},
+          {"crescendo", {{"breath_source", "controller"}, {"breath", "1"}}, SWELLS},
+          {"slurred", {{"gain", "1"}}, SLURS},
+          {"vibrato", {{"vibrato_depth", "18"}, {"vibrato_rate", "5.2"}, {"attack", "0.06"}}}},
+         0.9f},
     };
     return all;
   }
@@ -410,7 +542,7 @@ namespace voiceRender {
         YSE::RandomSeed(1); // the same noise each run
         const auto voice = makeVoice(*found, p, extra); // outlives the synth in play()
         fs::create_directories(folder);
-        play(*voice, found->volume, recorder);
+        play(*voice, p.play, found->volume, recorder);
       }
       result r;
       r.file = (fs::path(folder) / (type + "_" + p.name + ".wav")).string();

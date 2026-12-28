@@ -298,9 +298,9 @@ YSE_C_API YseStatus yse_synth_add_voices_patcher(YseSynth* h, YsePatcher* patche
 
    A `group` is one call that added voices, numbered from 0 in the order of the
    calls. Its parameters are there right after that call, before the synth is
-   attached, and its list never changes. YSE_VOICE_VA, YSE_VOICE_STRING and
-   YSE_VOICE_MODAL have parameters. A group of another type has none: its count is
-   0. The parameters of patch voices are those of their patcher.
+   attached, and its list never changes. YSE_VOICE_VA, YSE_VOICE_STRING,
+   YSE_VOICE_MODAL and YSE_VOICE_REED have parameters. A group of another type has
+   none: its count is 0. The parameters of patch voices are those of their patcher.
 
    While the synth is called "foo" (yse_synth_set_name), a number sent to the bus
    address synth.foo.param.filter_cutoff sets filter_cutoff in every group that
@@ -458,16 +458,22 @@ YSE_C_API void yse_synth_note_on_note(YseSynth* h, const YseNote* note);
 YSE_C_API void yse_synth_note_off_note(YseSynth* h, const YseNote* note);
 
 /** Release every held note on `channel` (0 = all channels). A bulk note-off:
-   voices enter their normal release, they are not cut. */
+   voices enter their normal release, they are not cut. It also releases the notes
+   that a pedal holds; controller 123 does not. */
 YSE_C_API void yse_synth_all_notes_off(YseSynth* h, int channel);
 
-/** Bend every voice on `channel`. value is normalised to [-1, 1] (0 = centre). */
+/** Bend every voice on `channel`. value is normalised to [-1, 1] (0 = centre).
+   yse_synth_pitch_bend_range sets how far that is. */
 YSE_C_API void yse_synth_pitch_wheel(YseSynth* h, int channel, float value);
 
 /** Send a control-change. value is normalised to [0, 1]. The voices on the
    channel read it: a sampled instrument reacts to the controllers it lists
    (yse_sfz_get_controller_number). CC 64 / 66 / 67 also act as the sustain /
-   sostenuto / soft pedals. */
+   sostenuto / soft pedals. From 120 up they are the channel mode messages of
+   MIDI, whatever their value: 120 stops every note on the channel with a fade of
+   5 ms, 121 puts the pitch wheel, the pressure, the pedals and most controllers
+   back to rest, and 123 to 127 lift every key, while a pedal that is down keeps
+   its notes (issue #1619). synth::controller in the C++ API has the details. */
 YSE_C_API void yse_synth_controller(YseSynth* h, int channel, int number, float value);
 
 /** Apply aftertouch pressure, normalised to [0, 1]. note_number == -1 is
@@ -515,6 +521,31 @@ YSE_C_API void yse_synth_mono(YseSynth* h, YseSynthMonoMode mode, YseSynthNotePr
    after the call, for every voice type but the sampler, which has the `glide` of
    yse_synth_legato. A mode that does not exist is ignored (issue #1588). */
 YSE_C_API void yse_synth_glide(YseSynth* h, float seconds, YseSynthGlideMode mode);
+
+/** How far a full turn of the pitch wheel bends on `channel` (1..16, others are
+   ignored), in semitones, held within 0..96. MIDI sets the same with registered
+   parameter 0. A channel that got no range bends as each voice type does by
+   itself: 3 semitones for FM, bend_up and bend_down of the instrument for a
+   sampler, 2 for the others. In an MPE zone the range of one member channel is that
+   of all of them, and yse_synth_mpe sets both ranges: call this after it (issue
+   #1591). */
+YSE_C_API void yse_synth_pitch_bend_range(YseSynth* h, int channel, float semitones);
+
+/** Play from an MPE keyboard (MIDI Polyphonic Expression), which sends each note on
+   a channel of its own, so that it bends and sounds on its own. Off by default. The
+   lower zone has master channel 1 and `lower_members` member channels from 2 up, the
+   upper zone master 16 and `upper_members` from 15 down. Both are held within 0..15,
+   where 0 is no zone; two zones have 14 members together, and the lower one goes
+   first. For a keyboard that uses all channels: 15, 0.
+   In a zone the pitch wheel of a member bends its note by 48 semitones and that of
+   the master bends all notes by 2 more, pressure is the highest of both, and
+   controller 74 is the timbre of the note. The other controllers, the pedals and
+   yse_synth_all_notes_off on the master count for the whole zone. A voice group on
+   channel 0 plays all zones, one on a master channel plays that zone. Once it is on,
+   MIDI can change the zones with the MPE configuration message, which the synth
+   ignores while it is off. Notes on channels that enter or leave a zone are released
+   (issue #1591). */
+YSE_C_API void yse_synth_mpe(YseSynth* h, int lower_members, int upper_members);
 
 /** Install (or clear, with NULL) the audio-thread note-rewrite hook. The
    engine stores the hook atomically; passing NULL disables the hook.

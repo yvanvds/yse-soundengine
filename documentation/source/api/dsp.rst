@@ -318,6 +318,12 @@ Filters
 .. doxygenfile:: dsp/filters/zPlane.hpp
    :project: libYSE
 
+Filters that behave like analog circuits: they saturate when they are driven, and at full
+resonance they sing by themselves. ``~vafilter`` wraps this one.
+
+.. doxygenfile:: dsp/filters/analogFilter.hpp
+   :project: libYSE
+
 The resonant ladder low-pass that ``SYNTH::vaVoice`` uses also works on its
 own in any DSP path:
 
@@ -384,6 +390,30 @@ note.
    YSE::DSP::buffer& out = body(played);    // mix in some of `played`
 
 .. doxygenfile:: dsp/physical/modalResonator.hpp
+   :project: libYSE
+
+A reed model is a clarinet: it sounds for as long as there is breath, and the
+breath, the reed and the lips change the tone while it sounds. ``~reed`` wraps it,
+and :cpp:class:`YSE::SYNTH::reedVoice` plays one for each note.
+
+.. code-block:: cpp
+
+   YSE::DSP::reedModel clarinet;
+   clarinet.frequency(262.f).breath(0.7f);
+   YSE::DSP::buffer& out = clarinet();      // each block
+   clarinet.frequency(294.f);               // a slur
+   clarinet.breath(0.f);                    // the end of the note
+
+.. doxygenfile:: dsp/physical/reedModel.hpp
+   :project: libYSE
+
+Oversampling
+------------
+
+For your own code that bends a signal: it runs at a multiple of the sample rate, so that
+the partials it makes do not fold back. See :ref:`the guide <dsp-classes-oversampling>`.
+
+.. doxygenfile:: dsp/oversampling/oversampler.hpp
    :project: libYSE
 
 Dynamics

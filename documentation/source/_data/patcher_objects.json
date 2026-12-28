@@ -14983,7 +14983,7 @@
   },
   ".voice": {
     "category": "MIDI",
-    "description": "The note a synth plays with this patch as its voice: pitch, velocity, gate, pressure and bend. Sends nothing in a patch that is not a synth voice.",
+    "description": "The note a synth plays with this patch as its voice: pitch, velocity, gate, pressure, bend and timbre. Sends nothing in a patch that is not a synth voice.",
     "dsp_classes": [],
     "inlets": [],
     "is_dsp": false,
@@ -15027,6 +15027,22 @@
         "label": "bend",
         "link": false,
         "range": "-1 to 1",
+        "type": "FLOAT"
+      },
+      {
+        "doc": "Controller 74, when the note starts and as it moves. On an MPE keyboard it is the place of the finger on the key, for each note apart. 0.5 until it is received.",
+        "index": 5,
+        "label": "timbre",
+        "link": false,
+        "range": "0-1",
+        "type": "FLOAT"
+      },
+      {
+        "doc": "How far to bend the note, when it starts and as that changes. Unlike bend it follows the bend range of the synth and MPE. Add it to the pitch.",
+        "index": 6,
+        "label": "semitones",
+        "link": false,
+        "range": "-192 to 192",
         "type": "FLOAT"
       }
     ],
@@ -25198,6 +25214,82 @@
     ],
     "requires_midi_device": false
   },
+  "~reed": {
+    "category": "OSC",
+    "description": "A clarinet that sounds for as long as it is blown. More breath is louder and brighter, and with too little there is no tone.",
+    "dsp_classes": [
+      "YSE::DSP::reedModel"
+    ],
+    "inlets": [
+      {
+        "accepts": [
+          "BUFFER",
+          "FLOAT",
+          "INT",
+          "LIST"
+        ],
+        "doc": "How hard it is blown: a signal, or a number used while no signal is connected. The tone begins at about 0.25. Also takes 'noise' and 'bell' with one number, 'vibrato <cents> <Hz>', and 'clear'.",
+        "index": 0,
+        "label": "breath",
+        "range": "0-1"
+      },
+      {
+        "accepts": [
+          "BUFFER",
+          "FLOAT",
+          "INT"
+        ],
+        "doc": "The pitch: a signal, read every 32 samples, or a number used while no signal is connected.",
+        "index": 1,
+        "label": "frequency",
+        "range": "20-4000 Hz"
+      },
+      {
+        "accepts": [
+          "BUFFER",
+          "FLOAT",
+          "INT"
+        ],
+        "doc": "How stiff the reed is. A stiff one needs more breath and has a rounder tone. A signal, read every 32 samples, or a number used while no signal is connected.",
+        "index": 2,
+        "label": "stiffness",
+        "range": "0-1"
+      },
+      {
+        "accepts": [
+          "BUFFER",
+          "FLOAT",
+          "INT"
+        ],
+        "doc": "How far the reed is open at rest. An open one needs more breath and has a brighter tone. A signal, read every 32 samples, or a number used while no signal is connected.",
+        "index": 3,
+        "label": "embouchure",
+        "range": "0-1"
+      }
+    ],
+    "is_dsp": true,
+    "name": "~reed",
+    "outlets": [
+      {
+        "doc": "The sound. At full breath it peaks between about 0.4 and 1.",
+        "index": 0,
+        "label": "out",
+        "link": false,
+        "range": "-2 to 2",
+        "type": "BUFFER"
+      }
+    ],
+    "params": [
+      {
+        "default": "220",
+        "doc": "Pitch used while no signal is connected.",
+        "name": "frequency",
+        "range": "20-4000 Hz",
+        "variadic": false
+      }
+    ],
+    "requires_midi_device": false
+  },
   "~reson": {
     "category": "FILTER",
     "description": "Resonant bandpass filter with a gain, a center frequency in Hz and a Q, all settable per sample: formants, modal synthesis, resonators. The gain at the center frequency is the gain set, whatever the frequency and the Q.",
@@ -28728,6 +28820,83 @@
         "name": "reset",
         "range": "0 or more",
         "variadic": false
+      }
+    ],
+    "requires_midi_device": false
+  },
+  "~vafilter": {
+    "category": "FILTER",
+    "description": "A resonant filter that behaves like an analog circuit: a transistor ladder, a diode ladder, a Sallen-Key or a state variable filter. It saturates when it is driven, and at full resonance it sings by itself.",
+    "dsp_classes": [
+      "YSE::DSP::analogFilter"
+    ],
+    "inlets": [
+      {
+        "accepts": [
+          "BUFFER",
+          "LIST"
+        ],
+        "doc": "The signal to filter (unconnected reads 0). Also takes a model and a mode by name, 'cutoff <Hz>', 'resonance <x>', 'drive <dB>', 'makeup 0' or '1', 'oversampling 1', '2' or '4', a list of up to three numbers (cutoff, resonance, drive), and 'clear', which sets the filter state to 0.",
+        "index": 0,
+        "label": "in",
+        "range": ""
+      },
+      {
+        "accepts": [
+          "BUFFER",
+          "FLOAT",
+          "INT",
+          "LIST"
+        ],
+        "doc": "The cutoff, which is where it resonates: a signal, read per sample, or a number used while no signal is connected. A new number is reached in 128 samples. Takes the same words as the left inlet.",
+        "index": 1,
+        "label": "cutoff",
+        "range": "20-20000 Hz"
+      },
+      {
+        "accepts": [
+          "BUFFER",
+          "FLOAT",
+          "INT",
+          "LIST"
+        ],
+        "doc": "The resonance: a signal, read per sample, or a number used while no signal is connected. At 1 the filter sings at the cutoff. Takes the same words as the left inlet.",
+        "index": 2,
+        "label": "resonance",
+        "range": "0-1"
+      },
+      {
+        "accepts": [
+          "BUFFER",
+          "FLOAT",
+          "INT",
+          "LIST"
+        ],
+        "doc": "How hard the input is pushed into the filter: a signal, read per sample, or a number used while no signal is connected. Takes the same words as the left inlet.",
+        "index": 3,
+        "label": "drive",
+        "range": "-24 to 48 dB"
+      }
+    ],
+    "is_dsp": true,
+    "name": "~vafilter",
+    "outlets": [
+      {
+        "doc": "The filtered signal.",
+        "index": 0,
+        "label": "out",
+        "link": false,
+        "range": "",
+        "type": "BUFFER"
+      }
+    ],
+    "params": [
+      {
+        "default": "transistor lowpass24",
+        "doc": "The model ('transistor', 'diode', 'sallenkey' or 'statevariable'), the mode ('lowpass24', 'lowpass12', 'lowpass', 'bandpass', 'highpass' or 'notch'), and up to three numbers: the cutoff (1000), the resonance (0) and the drive (0), e.g. '~vafilter diode lowpass24 800 0.7 12'. Also the other words of the left inlet. Later numbers and messages do not change what is saved.",
+        "name": "model",
+        "range": "a model, a mode, then a cutoff, a resonance and a drive",
+        "variadic": true
       }
     ],
     "requires_midi_device": false

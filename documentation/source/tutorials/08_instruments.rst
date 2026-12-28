@@ -156,6 +156,42 @@ glide, because its samples belong to their keys; it has the ``glide`` of
 ``legato()``. A sampled mono line takes another voice for each note, so give it at
 least two. In C these are ``yse_synth_mono`` and ``yse_synth_glide``.
 
+.. _tutorial-mpe:
+
+MPE keyboards and bend ranges
+-----------------------------
+
+On an ordinary MIDI keyboard the pitch wheel bends all notes at once. An MPE
+keyboard (MIDI Polyphonic Expression) sends each note on a channel of its own, so
+that each finger bends its own note, presses it and moves over the key. Switch it on
+with the number of channels that the keyboard uses for notes:
+
+.. code-block:: cpp
+
+   synth_->mpe(15);    // master channel 1, notes on channels 2 to 16
+   synth_->mpe(7, 7);  // or two zones: masters 1 and 16, seven channels each
+   synth_->mpe(0);     // off
+
+The voices need nothing for it. In a zone the pitch wheel of a note bends it by up to
+48 semitones, pressure is per note, and controller 74 is the timbre of the note. What
+the keyboard sends on the master channel counts for all notes of the zone: the
+pedals, the other controllers, and a pitch wheel of two semitones. Once MPE is on, a
+keyboard or a MIDI file can change the zones itself.
+
+A voice group on channel 0 plays all zones. To give each zone its own instrument, make
+one group on channel 1 and one on channel 16.
+
+How far the pitch wheel bends is yours to set, also without MPE:
+
+.. code-block:: cpp
+
+   synth_->pitchBendRange(1, 12.f);  // an octave on channel 1
+
+Without a range a channel bends by what is usual for the voice: two semitones, three
+for the FM voice, and what its instrument says for a sampler. ``mpe()`` sets the ranges
+of its zones, so call ``pitchBendRange()`` after it. In C these are ``yse_synth_mpe``
+and ``yse_synth_pitch_bend_range``.
+
 Key switches
 ------------
 
@@ -208,7 +244,7 @@ Changes are smoothed over about 10 ms. The file can set start values
 
 In C, ``yse_sfz_get_controller_count`` and its companions read the same list.
 ``bend_up`` and ``bend_down`` set how far the pitch wheel bends a region, two
-semitones either way without them.
+semitones either way without them. A bend range on the channel goes before them.
 
 Stereo
 ------
@@ -323,12 +359,23 @@ address, in all groups at once: ``synth.lead.param.filter_cutoff``. In C,
 ``yse_synth_add_voices`` adds a group by its type, and
 ``yse_synth_get_parameter_count`` and its companions list and set the parameters.
 
+Three of these make the voice more like an analog synth. ``filter_model`` chooses
+another circuit for the filter, such as ``transistor`` or ``diode``, and
+``filter_drive`` pushes the sound harder into it, so that it saturates.
+``filter_mode`` then makes it a ``bandpass`` or a ``highpass``, if the model has
+that. ``drift`` lets the voices of a chord differ a little in pitch, filter and
+envelopes, and wander slowly: 0.2 is a synth in good order, 1 is one that needs a
+service.
+
 The string voice, :cpp:class:`YSE::SYNTH::stringVoice`, has parameters too:
 ``excitation`` chooses between a pluck and a strike, ``decay`` and ``brightness``
 make it ring, and ``position`` and ``hardness`` say where and with what it is
 played. The modal voice, :cpp:class:`YSE::SYNTH::modalVoice`, has the same ones for
 something that is struck. Its ``table`` chooses what that is, such as ``marimba`` or
-``bell``, and ``key_up`` whether a note rings on when its key comes up.
+``bell``, and ``key_up`` whether a note rings on when its key comes up. The reed voice,
+:cpp:class:`YSE::SYNTH::reedVoice`, is a clarinet. Its ``breath_source`` lets a note
+be blown by its envelope, by the pressure of the key or by a breath controller, and
+``stiffness`` and ``embouchure`` change the reed.
 
 To hear what the parameters do, let ``python yse.py render-voice va out --set
 filter_cutoff=500`` play a fixed phrase to WAV files.

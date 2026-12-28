@@ -1,7 +1,8 @@
 // voiceRender: what a voice type of the synth sounds like (issue #1586).
 //
 // render() plays a fixed phrase on each preset of a voice type, offline, and
-// writes a WAV file per preset. The render_voice tool (main.cpp) runs it;
+// writes a WAV file per preset. A voice that is played in another way has a phrase
+// of its own for that. The render_voice tool (main.cpp) runs it;
 // Tests/synth/test_render_voice.cpp checks what it writes.
 //
 // A new voice type gets a row in types(), with its presets.
@@ -20,9 +21,17 @@ namespace voiceRender {
   // A parameter name and a value: a number, or the label of a choice.
   using setting = std::pair<std::string, std::string>;
 
+  enum playing {
+    KEYS, // low, middle and high, four velocities, a chord and a long note
+    SWELLS, // long notes in which the breath controller goes up and down
+    CHORDS, // one chord four times, each time with other voices
+    SLURS, // a melody with one voice, first slurred and then with separate notes
+  };
+
   struct preset {
     std::string name;
     std::vector<setting> settings; // the others keep their default
+    playing play = KEYS;
     bool boxed = false; // through the wooden box of DSP::modalResonator; only for a string
   };
 

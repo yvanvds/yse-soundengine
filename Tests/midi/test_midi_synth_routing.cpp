@@ -192,6 +192,7 @@ TEST_SUITE("midi") {
   }
 
   TEST_CASE("bytes: channel-mode controller numbers match the MIDI spec") {
+    CHECK(YSE::MIDI::CC_ALL_SOUND_OFF == 0x78);
     CHECK(YSE::MIDI::CC_RESET_ALL_CONTROLLERS == 0x79);
     CHECK(YSE::MIDI::CC_LOCAL_CONTROL == 0x7A);
     CHECK(YSE::MIDI::CC_ALL_NOTES_OFF == 0x7B);

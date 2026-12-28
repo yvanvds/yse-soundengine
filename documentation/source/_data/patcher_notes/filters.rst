@@ -304,6 +304,73 @@ reads 0.
    [~saw 110] -> [~svf 800 0.9] -> (third outlet) -> [~dac]
    a resonant band; sweep the middle inlet, or take the notch from the fourth
 
+.. patcher-object:: ~vafilter
+
+A resonant filter that behaves like an analog circuit. The clean filters above
+sound the same at every level. This one saturates: a louder input gets warmer,
+the resonance gives way to it, and with the resonance all the way up the filter
+sings by itself. Name a model and a mode, then the cutoff in Hz, the resonance
+and the drive in dB (``~vafilter diode lowpass24 800 0.7 12``). Without
+arguments it is ``transistor lowpass24 1000 0 0``.
+
+The models differ in what saturates and in how the stages work together:
+
+- ``transistor``: a ladder of four stages in a row that each saturate. Modes:
+  ``lowpass24``, ``lowpass12``, ``bandpass`` and ``highpass``. The numbers are
+  the slope in dB per octave; the band-pass falls by 12 on both sides and the
+  high-pass by 24.
+- ``diode``: a ladder of stages that load each other, so it closes more slowly
+  and has a softer, more nasal resonance. Mode: ``lowpass24``.
+- ``sallenkey``: only the feedback saturates. The sound stays clear, while a
+  loud input pushes the resonance aside. Modes: ``lowpass12`` and
+  ``highpass``, both 12 dB per octave.
+- ``statevariable``: two integrators that saturate. Modes: ``lowpass12``,
+  ``bandpass`` (6 dB per octave on both sides), ``highpass`` (12) and
+  ``notch``.
+
+``lowpass`` is the steepest low-pass that the model has. A mode that the model
+does not have gives that one too, until there is a model that has it. A new model
+or mode begins with an empty filter, so change them between notes.
+
+The cutoff, the resonance and the drive are numbers or signals in the three
+right inlets. A signal is read for each sample. A number is reached in a straight
+line in 128 samples, so a control that moves does not click. The words
+``cutoff <Hz>``, ``resonance <x>`` and ``drive <dB>``, or a list of up to three
+numbers, set the numbers from any inlet, and a message can have several of these,
+as in ``sallenkey highpass 200 0.5``. While a signal is connected it wins.
+
+The cutoff runs from 20 to 20000 Hz and is the frequency of the resonance. The
+resonance runs from 0 to 1. Just below 1 the filter begins to sing at the
+cutoff, as soon as some sound has set it off, so with a signal from ``~mtof`` in
+the second inlet it is an oscillator that can be played in tune.
+
+The drive runs from -24 to 48 dB. It is how hard the input is pushed into an
+amplifier in front of the filter. What comes out of that is limited, so more
+drive is more distortion and not much more level. At 0 dB a signal with peaks of
+0.3 is almost clean.
+
+A ladder loses bass as the resonance goes up: 14 dB at the top for
+``transistor`` and 25 dB for ``diode``. That is how these circuits are.
+``makeup 1`` raises the output by as much.
+
+Inside it runs at twice the sample rate, against tones that are not in tune with
+a driven sound. ``oversampling 4`` leaves fewer of them and costs twice as much,
+and ``oversampling 1`` is cheaper. The output is 27 samples late, 31 with 4, and
+not at all with 1. Near the top of its range the cutoff of a high-pass or a
+band-pass takes some level away: 1 dB at 8 kHz and 3 dB at 14 kHz for the
+high-pass of ``transistor``, and half of that for the others. ``oversampling 4``
+helps there too.
+
+``clear`` sets the filter state to 0. Unconnected, the left inlet reads 0.
+
+.. code-block:: text
+
+   [~saw 110] -> [~vafilter transistor lowpass24 600 0.8 12] -> [~dac]
+   a fat bass; sweep the second inlet with a [~line]
+
+   [~noise] -> [~* 0.01] -> [~vafilter sallenkey lowpass12 440 1] -> [~dac]
+   the filter sings an A by itself
+
 .. patcher-object:: ~biquad
 
 A two-pole, two-zero filter driven directly by its five coefficients:

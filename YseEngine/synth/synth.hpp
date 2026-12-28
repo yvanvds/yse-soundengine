@@ -52,6 +52,8 @@ namespace YSE {
       LEGATO, // the legato mode (issue #1474)
       MONO, // one note at a time (issue #1588)
       GLIDE, // the pitch slides from note to note (issue #1588)
+      MPE, // the zones of MPE (issue #1591)
+      BEND_RANGE, // how far the pitch wheel of a channel bends (issue #1591)
     };
 
     /** @brief How ``synth::mono`` plays the notes of a channel. */

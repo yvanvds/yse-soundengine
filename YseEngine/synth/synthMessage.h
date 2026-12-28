@@ -95,9 +95,20 @@ namespace YSE {
       GLIDE_MODE mode;
     };
 
+    // The number of member channels of each MPE zone, and the bend range of a channel
+    // in semitones (issue #1591).
+    struct MpeData {
+      Int lower;
+      Int upper;
+    };
+    struct BendRangeData {
+      Int channel;
+      Flt semitones;
+    };
+
     // The payloads are no union on purpose (issue #1616). SonarCloud takes a copy
     // of a whole union member for a write to it, and then reports every other
-    // member as type punning. The unused ones cost 108 bytes in each message.
+    // member as type punning. The unused ones cost 124 bytes in each message.
     class messageObject {
     public:
       /** Selects which payload below is set; the others have no value. */
@@ -115,6 +126,8 @@ namespace YSE {
       LegatoData legato; // LEGATO
       MonoData mono; // MONO
       GlideData glide; // GLIDE
+      MpeData mpe; // MPE
+      BendRangeData bendRange; // BEND_RANGE
     };
 
     // The inbox copies messages on the audio thread.

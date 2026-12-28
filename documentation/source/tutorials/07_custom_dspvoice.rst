@@ -4,7 +4,7 @@ Writing a custom dspVoice
 Goal: implement your own synthesiser voice by subclassing
 :cpp:class:`YSE::SYNTH::dspVoice`.
 
-The built-in voices (sine, virtual-analog, string, modal, sampler, FM) cover a lot of
+The built-in voices (sine, virtual-analog, string, modal, reed, sampler, FM) cover a lot of
 ground, but the whole point of the voice model is that *you* can define what
 a note sounds like while the engine keeps owning polyphony, allocation and
 lifecycle. This tutorial dissects the reference voice,
@@ -127,6 +127,15 @@ short ramp.
 If the sound belongs to the key, as a recording does, return false from
 ``followsPitch()``. The synth then never moves the pitch of a note, and takes
 another voice for the next one.
+
+Bend and timbre
+---------------
+
+``getPitchBend()`` is how far to bend the note, in semitones: multiply the frequency by
+``std::exp2(getPitchBend() / 12.f)``. On a channel without a bend range it is two
+semitones for a full turn of the pitch wheel, or as many as you pass to it.
+``getTimbre()`` is controller 74, from 0 to 1. Read both in every ``process()``, and
+your voice plays from an MPE keyboard as well, where each note has its own.
 
 Using it
 --------

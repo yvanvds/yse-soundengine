@@ -37,6 +37,14 @@ namespace YSE {
         if (sustain && test(down, note)) set(sustained, note);
         clear(down, note);
       }
+      /** @brief Every key went up, with the sustain pedal down or not. */
+      void releaseAll(bool sustain) {
+        if (sustain) {
+          sustained[0] |= down[0];
+          sustained[1] |= down[1];
+        }
+        down = {};
+      }
       /** @brief The sustain pedal came up. */
       void sustainUp() {
         sustained = {};

@@ -493,6 +493,8 @@ struct voiceContext {
   Flt velocity;     // [0,1]
   Flt aftertouch;   // [0,1], live
   Flt pitchWheel;   // [-1,1], live
+  Flt pitchBend;    // semitones, live (#1591)
+  Flt timbre;       // [0,1], live: controller 74 (#1591)
   Int channel;      // MIDI channel
   Int note;         // MIDI note number
   // controllers: read a live CC the synth already stores (§5 of synth_core.md)

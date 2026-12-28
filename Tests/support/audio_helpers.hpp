@@ -26,6 +26,13 @@ namespace TestHelpers {
     ScopedSampleRate& operator=(const ScopedSampleRate&) = delete;
   };
 
+  // The rate of this run: 44100 in the pass that forces it (YSE_TEST_FORCED_RATE), else
+  // 48000. For a long case that would find the same at both rates, such as noise with
+  // random settings: the two passes of build.yml then cover both once, not twice (#1623).
+  inline UInt rateOfRun() {
+    return YSE::SAMPLERATE == 44100 ? 44100 : 48000;
+  }
+
   inline YSE::DSP::buffer makeBuffer(unsigned size, float fillValue = 0.0f) {
     YSE::DSP::buffer b(size);
     b = fillValue;

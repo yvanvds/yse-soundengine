@@ -46,6 +46,16 @@ to note. Both work with every voice type, also your own: the pitch moves in
 :ref:`the instruments tutorial <tutorial-mono-glide>`. The slur between sampled
 notes is :cpp:func:`YSE::synth::legato`.
 
+MPE keyboards and bend ranges
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+:cpp:func:`YSE::synth::mpe` makes each note of an MPE keyboard bend, swell and
+change its timbre on its own, for every voice type. In your own voice, read
+:cpp:func:`YSE::SYNTH::dspVoice::getPitchBend` and
+:cpp:func:`YSE::SYNTH::dspVoice::getTimbre`. Without MPE,
+:cpp:func:`YSE::synth::pitchBendRange` sets how far the pitch wheel bends. See
+:ref:`the instruments tutorial <tutorial-mpe>`.
+
 The voice model
 ---------------
 
@@ -66,7 +76,7 @@ each, or the labels of a choice such as a waveform. A program can draw a control
 for each and set them while notes sound, without knowing the voice type. Ask the
 synth with :cpp:func:`YSE::synth::parameterList`; see
 :ref:`the instruments tutorial <tutorial-voice-parameters>`. Of the built-in
-voices the virtual-analog one, the string and the modal one have a list.
+voices the virtual-analog one, the string, the modal one and the reed have a list.
 
 .. doxygenfile:: synth/voiceParameters.hpp
    :project: libYSE
@@ -80,10 +90,37 @@ Voices by type
 Virtual-analog voice
 --------------------
 
-A multi-oscillator virtual-analog + wavetable voice with a Moog-style ladder
-filter and a live-editable shared patch.
+A multi-oscillator virtual-analog + wavetable voice with a live-editable shared
+patch. Its filter is a Moog-style ladder, or one of the models of
+:cpp:class:`YSE::DSP::analogFilter` when ``filter_model`` says so; those have
+``filter_mode`` and ``filter_drive`` too. ``drift`` makes the voices differ a
+little from each other and wander slowly, as in an analog synth.
+
+.. note::
+
+   After version 3.4 a patch with a saw, a pulse or a triangle sounds different
+   (`#1593 <https://github.com/yvanvds/yse-soundengine/issues/1593>`_).
+
+   - Saw and pulse had the same 64 partials at every pitch, and the higher ones were
+     too loud. Now they have all the partials that the sample rate allows, at their
+     own level. A low note is brighter, a high one no longer has tones that are not
+     in tune, and the fundamental is 2.7 dB louder. At 440 Hz a saw and a pulse of a
+     half or a quarter have the level they had, within 0.5 dB, before the filter.
+     Through a filter with a low cutoff they are up to 2.7 dB louder.
+   - The triangle sounded an octave above its note, and was not a triangle. Now it is
+     one, at the pitch of the note. Set the detune 12 semitones higher for the old
+     octave.
+   - Sine, noise and the wavetables are the same as before.
 
 .. doxygenfile:: synth/vaVoice.hpp
+   :project: libYSE
+
+Component drift
+~~~~~~~~~~~~~~~
+
+What ``drift`` does, for a voice type of your own.
+
+.. doxygenfile:: synth/componentDrift.hpp
    :project: libYSE
 
 String voice
@@ -105,6 +142,18 @@ ring. Pressure is a hand on it. The resonances themselves are
 :cpp:class:`YSE::DSP::modalResonator`.
 
 .. doxygenfile:: synth/modalVoice.hpp
+   :project: libYSE
+
+Reed voice
+----------
+
+A clarinet that is blown for as long as the key is down. ``breath_source`` chooses
+who blows: the envelope and the velocity of the note, the pressure, or controller 2,
+the breath controller. With one voice and :cpp:func:`YSE::synth::mono`, legato slurs
+the notes on one breath and retrigger tongues each of them. The clarinet itself is
+:cpp:class:`YSE::DSP::reedModel`.
+
+.. doxygenfile:: synth/reedVoice.hpp
    :project: libYSE
 
 A patch as a voice

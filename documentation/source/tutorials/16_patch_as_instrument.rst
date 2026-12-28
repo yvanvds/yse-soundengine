@@ -45,9 +45,11 @@ The patch
 
 Three objects make it an instrument:
 
-- ``.voice`` sends the note: pitch, velocity, gate, pressure and bend. The gate
-  is 1 when the note starts and 0 when it is released, and it comes after all
-  the other values. So it can start the envelope: the pitch is already there.
+- ``.voice`` sends the note: pitch, velocity, gate, pressure, bend and timbre. The
+  gate is 1 when the note starts and 0 when it is released, and it comes after all
+  the other values. So it can start the envelope: the pitch is already there. Here
+  the patch bends by two semitones; outlet 6 is a bend in semitones that follows
+  ``synth::pitchBendRange`` and MPE.
 - ``.voicectl 1 0.3`` sends controller 1, the mod wheel, from 0 to 1. Until the
   wheel moves it is 0.3.
 - ``~thispoly`` tells the synth that the voice is busy, for as long as the

@@ -147,6 +147,7 @@
 #include "generatorObjects/dSync.h"
 #include "generatorObjects/dString.h"
 #include "generatorObjects/dModal.h"
+#include "generatorObjects/dReed.h"
 #include "generatorObjects/dPhasor.h"
 #include "generatorObjects/dCycle.h"
 #include "generatorObjects/dNoise.h"
@@ -301,6 +302,7 @@
 #include "filters/dLores.h"
 #include "filters/dReson.h"
 #include "filters/dSvf.h"
+#include "filters/dVafilter.h"
 #include "filters/dBiquad.h"
 #include "filters/dAllpass.h"
 #include "filters/dCascade.h"
@@ -509,6 +511,7 @@ pRegistry::pRegistry() {
   Add(OBJ::D_SYNC, dSync::Create);
   Add(OBJ::D_STRING, dString::Create);
   Add(OBJ::D_MODAL, dModal::Create);
+  Add(OBJ::D_REED, dReed::Create);
   Add(OBJ::D_SIG, dSig::Create);
 
   Add(OBJ::D_SNAPSHOT, dSnapshot::Create);
@@ -1527,6 +1530,7 @@ pRegistry::pRegistry() {
   Add(OBJ::D_LORES, dLores::Create);
   Add(OBJ::D_RESON, dReson::Create);
   Add(OBJ::D_SVF, dSvf::Create);
+  Add(OBJ::D_VAFILTER, dVafilter::Create);
   Add(OBJ::D_BIQUAD, dBiquad::Create);
   Add(OBJ::D_ALLPASS, dAllpass::Create);
   Add(OBJ::D_CASCADE, dCascade::Create);

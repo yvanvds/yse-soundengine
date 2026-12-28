@@ -72,7 +72,7 @@ namespace YSE {
      *  A note strikes it, louder and brighter with more velocity. When its key comes
      *  up it is damped, and dies in ``release`` seconds, or it rings on: see
      *  ``keyUp``. Pressure (aftertouch) is a hand on it, on top of ``damping``. The
-     *  pitch wheel bends it by up to two semitones, and ``synth::glide`` slides
+     *  pitch wheel bends it (``getPitchBend()``), and ``synth::glide`` slides
      *  along. The voice ends when nothing is left of the sound, also while the key
      *  is still down.
      *

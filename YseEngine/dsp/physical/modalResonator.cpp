@@ -107,9 +107,16 @@ namespace {
   // A bar that is free at both ends (FR): the roots b of
   // cos(b) cosh(b) = 1. The frequencies go with their squares.
   Dbl BarRoot(UInt index) {
-    constexpr std::array<Dbl, 3> FIRST = {4.730040745, 7.853204624, 10.995607838};
-    if (index < FIRST.size()) return FIRST[index];
-    return (index + 1.5) * PI;
+    switch (index) {
+    case 0:
+      return 4.730040745;
+    case 1:
+      return 7.853204624;
+    case 2:
+      return 10.995607838;
+    default:
+      return (index + 1.5) * PI;
+    }
   }
 
   // Its shape, 1 at the end x = 0. This is cosh(b x) + cos(b x) - s (sinh(b x) +

@@ -360,6 +360,26 @@ namespace YSE {
       return *this;
     }
 
+    interfaceObject& interfaceObject::mpe(int lowerMembers, int upperMembers) {
+      if (pimpl == nullptr) return *this;
+      messageObject m;
+      m.ID = MPE;
+      m.mpe.lower = lowerMembers;
+      m.mpe.upper = upperMembers;
+      pimpl->sendMessage(m);
+      return *this;
+    }
+
+    interfaceObject& interfaceObject::pitchBendRange(int channel, float semitones) {
+      if (pimpl == nullptr || channel < 1 || channel > 16) return *this;
+      messageObject m;
+      m.ID = BEND_RANGE;
+      m.bendRange.channel = channel;
+      m.bendRange.semitones = semitones;
+      pimpl->sendMessage(m);
+      return *this;
+    }
+
     interfaceObject& interfaceObject::positionHandler(YSE::SYNTH::positionHandler& prototype) {
       // Records the prototype under buildMutex; cloned per voice slot in setup().
       // Like addVoices/onNoteEvent, harmless before create() has an impl.

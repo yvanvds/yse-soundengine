@@ -17,7 +17,6 @@
 namespace YSE {
   namespace SYNTH {
 
-    static constexpr Flt BEND_RANGE = 2.f; // semitones, as for the other voices
     static constexpr Flt MIDDLE_C = 261.6256f;
 
     // The entries of stringParams::list, one for each field of stringSettings.
@@ -59,7 +58,7 @@ namespace YSE {
       const stringParams& p = *params;
 
       // The string smooths the pitch itself, so the end of the block is enough.
-      string.frequency(getNextFrequency() * std::exp2(getPitchWheel() * BEND_RANGE / 12.f));
+      string.frequency(getNextFrequency() * std::exp2(getPitchBend() / 12.f));
 
       Flt decay = value(p.decay) * std::pow(MIDDLE_C / getNoteFrequency(), value(p.decayTracking));
       if (released) decay = std::min(decay, value(p.release));

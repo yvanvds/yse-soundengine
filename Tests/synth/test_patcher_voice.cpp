@@ -279,9 +279,9 @@ TEST_SUITE("patchervoice") {
       const char* args;
       int outlet;
       float expected;
-    } const cases[] = {{".voice", "", 0, 61.25f},
-                       {".voice", "", 1, 0.5f},
-                       {".voice", "", 4, -0.5f},
+    } const cases[] = {{".voice", "", 0, 61.25f},   {".voice", "", 1, 0.5f},
+                       {".voice", "", 4, -0.5f},    {".voice", "", 5, 0.5f}, // no timbre received
+                       {".voice", "", 6, -1.f}, // two semitones for a full turn
                        {".voicectl", "7", 0, 0.75f}};
     for (const auto& c : cases) {
       CAPTURE(c.type);

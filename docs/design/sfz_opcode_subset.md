@@ -797,7 +797,8 @@ Pitch-wheel: the synth core delivers a normalised wheel position in
 `[-1,1]` to the voice ([synth_core.md §5][doc-synth]); the sampler bends
 each region by `wheel * bend_up` cents above the centre and
 `-wheel * bend_down` below it, **±2 semitones** by default, on top of
-`speed`. `tune_onccN` adds its cents to that, and so do `pitcheg` and
+`speed`. A bend range on the channel, as in an MPE zone, takes the place of
+`bend_up` and `bend_down` (#1591). `tune_onccN` adds its cents to that, and so do `pitcheg` and
 `pitchlfo` ([§4](#filter-and-modulation)).
 
 ---

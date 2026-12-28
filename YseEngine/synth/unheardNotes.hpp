@@ -87,6 +87,14 @@ namespace YSE {
           k->down = false;
         }
       }
+      /** @brief Every key of @p channel went up, with the sustain pedal down or not. */
+      void keysUp(Int channel, bool sustain) {
+        each([channel, sustain](key& k) {
+          if (k.channel != channel) return;
+          if (k.down && sustain) k.sustained = true;
+          k.down = false;
+        });
+      }
       /** @brief Nothing holds the notes of @p channel (0 = all) any more. */
       void releaseAll(Int channel) {
         each([channel](key& k) {

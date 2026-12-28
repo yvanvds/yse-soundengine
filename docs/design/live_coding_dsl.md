@@ -293,7 +293,8 @@ surface is opened.
   control change, `value` normalised to [0, 1]. Maps to
   `synth::controller(...)`. CC 64 / 66 / 67 act as the sustain /
   sostenuto / soft pedals, exactly as in the C++ API — the pedals
-  deliberately get no addresses of their own.
+  deliberately get no addresses of their own. CC 120, 121 and 123 to 127
+  are all sound off, reset all controllers and all notes off (#1619).
 - `synth.<name>.bend` → `list[float]` `[channel, value]` — pitch
   wheel, `value` normalised to [-1, 1] (0 = centre). Maps to
   `synth::pitchWheel(...)`.
@@ -332,8 +333,8 @@ A named synth also takes the parameters of its voices
 `yse.send("synth.lead.param.filter_cutoff", 800)` is heard in the notes
 that sound, from the next block on. The parameter names are those of
 `synth::parameterList(group)`; of the built-in types the virtual-analog
-voice, the string and the modal voice have some. A parameter that no group has is a dead
-address, and any other payload is ignored. To set one group alone, use
+voice, the string, the modal and the reed voice have some. A parameter that no
+group has is a dead address, and any other payload is ignored. To set one group alone, use
 the C++ or the C API.
 
 ---

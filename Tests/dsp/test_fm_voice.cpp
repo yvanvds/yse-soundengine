@@ -451,6 +451,18 @@ TEST_SUITE("dsp") {
     }
   }
 
+  TEST_CASE("fmVoice: the frequency table falls to zero for a bend far down (#1591)") {
+    using YSE::DSP::msfa::Freqlut;
+    fmVoice v; // fills the table
+    int32_t last = Freqlut::lookup(0);
+    for (int32_t pitch = 0; pitch > -(24 << 24); pitch -= 99991) {
+      const int32_t step = Freqlut::lookup(pitch);
+      if (step > last || step < 0) FAIL_CHECK("the pitch rises at " << pitch);
+      last = step;
+    }
+    CHECK(last == 0);
+  }
+
   TEST_CASE("fmVoice: an operator above the frequency table keeps running (#1614)") {
     const auto render = [](int pitchLevel) {
       fmPatch p = fmPatch::sine();

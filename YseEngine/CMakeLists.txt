@@ -44,6 +44,7 @@ set(YSE_SRCS
   dsp/filters/filterResponse.cpp
   dsp/filters/filterBands.cpp
   dsp/filters/zPlane.cpp
+  dsp/filters/analogFilter.cpp
   dsp/fourier/fft.cpp
   dsp/fourier/mayer.cpp
   dsp/interpolate4.cpp
@@ -163,6 +164,8 @@ set(YSE_SRCS
   dsp/delay/retune.cpp
   dsp/physical/stringModel.cpp
   dsp/physical/modalResonator.cpp
+  dsp/physical/reedModel.cpp
+  dsp/oversampling/oversampler.cpp
   dsp/ramp.cpp
   dsp/rawFilters.cpp
   dsp/sample_functions.cpp
@@ -320,6 +323,7 @@ set(YSE_SRCS
   patcher/filters/dLores.cpp
   patcher/filters/dReson.cpp
   patcher/filters/dSvf.cpp
+  patcher/filters/dVafilter.cpp
   patcher/filters/dBiquad.cpp
   patcher/filters/dAllpass.cpp
   patcher/filters/dCascade.cpp
@@ -370,6 +374,7 @@ set(YSE_SRCS
   patcher/generatorObjects/dSync.cpp
   patcher/generatorObjects/dString.cpp
   patcher/generatorObjects/dModal.cpp
+  patcher/generatorObjects/dReed.cpp
   patcher/generatorObjects/dPhasor.cpp
   patcher/generatorObjects/dCycle.cpp
   patcher/generatorObjects/pSine.cpp
@@ -625,9 +630,11 @@ set(YSE_SRCS
   sound/soundImplementation.cpp
   sound/soundInterface.cpp
   sound/soundManager.cpp
+  synth/componentDrift.cpp
   synth/sineVoice.cpp
   synth/stringVoice.cpp
   synth/modalVoice.cpp
+  synth/reedVoice.cpp
   synth/vaVoice.cpp
   synth/residentSample.cpp
   synth/sampleFile.cpp
@@ -881,6 +888,7 @@ set_source_files_properties(
   patcher/filters/dLores.cpp
   patcher/filters/dReson.cpp
   patcher/filters/dSvf.cpp
+  patcher/filters/dVafilter.cpp
   patcher/filters/dBiquad.cpp
   patcher/filters/dAllpass.cpp
   patcher/filters/dCascade.cpp
@@ -931,6 +939,7 @@ set_source_files_properties(
   patcher/generatorObjects/dSync.cpp
   patcher/generatorObjects/dString.cpp
   patcher/generatorObjects/dModal.cpp
+  patcher/generatorObjects/dReed.cpp
   patcher/generatorObjects/dPhasor.cpp
   patcher/generatorObjects/dCycle.cpp
   patcher/generatorObjects/pSine.cpp

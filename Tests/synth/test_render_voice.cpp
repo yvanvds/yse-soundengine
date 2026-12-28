@@ -57,10 +57,13 @@ TEST_SUITE("synthdemos") {
 
   TEST_CASE("render-voice: every preset is heard and does not clip (#1586)") {
     const unsigned int requested = YSE::System().requestSampleRate();
+    // Each voice at the rate of this run: CI has one at 48 and one at 44.1 kHz. The other
+    // rate only with the voice that costs the least, because a render takes long (#1623).
+    const int here = requested == 44100 ? 44100 : 48000;
     const Folder folder;
     for (const voiceRender::voiceType& type : voiceRender::types()) {
       for (const int rate : {48000, 44100}) {
-        if (type.name != "va" && rate != 48000) continue; // one rate is enough for the others
+        if (rate != here && type.name != "sine") continue;
         CAPTURE(type.name);
         CAPTURE(rate);
         const auto results = voiceRender::render(type.name, folder.path.string(), {},
@@ -86,9 +89,11 @@ TEST_SUITE("synthdemos") {
   TEST_CASE("render-voice: settings on the command line reach the voice (#1586)") {
     const Folder folder;
     const std::string path = folder.path.string();
-    const char* const quiet[] = {"render_voice", "va", path.c_str(), "--set", "gain=0"};
+    // The reed, because it renders every preset and those of the reed cost the least of the
+    // types that have a gain (#1623).
+    const char* const quiet[] = {"render_voice", "reed", path.c_str(), "--set", "gain=0"};
     CHECK(voiceRender::run(5, quiet) == 0);
-    CHECK(peakOf((folder.path / "va_bass.wav").string(), 48000) == 0.f);
+    CHECK(peakOf((folder.path / "reed_plain.wav").string(), 48000) == 0.f);
 
     // A label of a choice, and what does not exist.
     using list = std::vector<voiceRender::setting>;

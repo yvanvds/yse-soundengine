@@ -227,6 +227,8 @@ namespace YSE {
       note.velocity = getVelocity();
       note.pressure = getAftertouch();
       note.bend = getPitchWheel();
+      note.timbre = getTimbre();
+      note.semitones = getPitchBend();
       note.controllers = controllers();
 
       if (starts) {

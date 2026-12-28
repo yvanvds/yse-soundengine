@@ -6,10 +6,11 @@
 
     A SYNTH::dspVoice subclass covering the classic subtractive-synth space:
     two-to-three oscillators (saw / pulse-with-width / triangle / sine / noise
-    / wavetable-morph) through a Moog-style resonant ladder low-pass, shaped by
-    an amplitude ADSR and an independent filter ADSR, with one LFO routable to
-    pitch, cutoff and wavetable position, plus velocity routing to amplitude
-    and cutoff.
+    / wavetable-morph) through a Moog-style resonant ladder low-pass or one of
+    the filters of DSP::analogFilter, shaped by an amplitude ADSR and an
+    independent filter ADSR, with one LFO routable to pitch, cutoff and
+    wavetable position, plus velocity routing to amplitude and cutoff. Its parts
+    can drift as those of an analog synth (issue #1593).
 
     See docs/design/synth_core.md §3 for the voice contract and issue #175 for
     the feature scope.
@@ -20,10 +21,13 @@
 #ifndef YSE_SYNTH_VAVOICE_HPP
 #define YSE_SYNTH_VAVOICE_HPP
 
+#include <array>
 #include <memory>
 #include <vector>
 
+#include "componentDrift.hpp"
 #include "dspVoice.hpp"
+#include "../dsp/filters/analogFilter.hpp"
 #include "../dsp/ladderFilter.hpp"
 #include "../dsp/lfo.hpp"
 #include "../dsp/wavetable.hpp"
@@ -32,7 +36,12 @@
 namespace YSE {
   namespace SYNTH {
 
-    /** @brief Oscillator waveform modes for ``vaVoice``. */
+    /** @brief Oscillator waveform modes for ``vaVoice``.
+     *
+     *  The saw, the pulse and the triangle have all their partials up to about 0.4
+     *  times the sample rate, at any pitch, and next to nothing that is not in tune
+     *  (issue #1593). The wavetables play as they are loaded, so one with many
+     *  partials aliases at a high pitch. */
     enum VA_WAVEFORM {
       VA_SAW, ///< Band-limited sawtooth.
       VA_PULSE, ///< Band-limited pulse with variable width (PWM).
@@ -41,6 +50,21 @@ namespace YSE {
       VA_NOISE, ///< White noise; every voice plays a sequence of its own.
       VA_WAVETABLE, ///< Morph across the wavetable bank (see ``vaParams``).
       VA_WAVEFORM_COUNT_, ///< Sentinel: number of waveforms, not a valid value. Keep last.
+    };
+
+    /** @brief The filters of ``vaVoice``. All but the first are models of
+     *         ``DSP::analogFilter``, which saturate when they are driven.
+     *
+     *  Those delay the voice by 27 samples. A voice with one of them takes about a
+     *  fifth more time than with the first, and with the diode ladder two thirds
+     *  more. */
+    enum VA_FILTER {
+      VA_LADDER, ///< ``DSP::ladderFilter``: a low-pass of 24 dB, without drive.
+      VA_TRANSISTOR_LADDER, ///< ``DSP::analogFilter::TRANSISTOR_LADDER``
+      VA_DIODE_LADDER, ///< ``DSP::analogFilter::DIODE_LADDER``
+      VA_SALLEN_KEY, ///< ``DSP::analogFilter::SALLEN_KEY``
+      VA_STATE_VARIABLE, ///< ``DSP::analogFilter::STATE_VARIABLE``
+      VA_FILTER_COUNT_, ///< Sentinel: number of filters, not a valid value. Keep last.
     };
 
     /**
@@ -65,7 +89,12 @@ namespace YSE {
       aFlt oscPulseWidth[kNumOsc]; ///< Pulse width in (0, 1) for VA_PULSE.
       aFlt wavetablePosition; ///< Morph position in [0, 1] for VA_WAVETABLE.
 
-      // ---- ladder filter -----------------------------------------------------
+      // ---- filter ------------------------------------------------------------
+      aInt filterModel; ///< VA_FILTER. Another one fades in over 11 ms.
+      /** DSP::analogFilter::MODE, for every model but VA_LADDER. One that the model does
+       *  not have becomes its low-pass. It fades in as a model does. */
+      aInt filterMode;
+      aFlt filterDrive; ///< Into the filter, in dB, for every model but VA_LADDER.
       aFlt cutoff; ///< Base cutoff in Hz.
       aFlt resonance; ///< Resonance in [0, 1].
       aFlt keyTracking; ///< Key-follow in [0, 1] (0 = fixed, 1 = full tracking).
@@ -88,6 +117,9 @@ namespace YSE {
 
       // ---- output ------------------------------------------------------------
       aFlt gain; ///< Master voice gain in [0, 1].
+
+      // ---- components --------------------------------------------------------
+      aFlt drift; ///< How much the voices differ and move, in [0, 1]: see ``componentDrift``.
     };
 
     /**
@@ -120,11 +152,8 @@ namespace YSE {
        *         fields. */
       voiceParameters list;
 
-      // ---- shared oscillator source tables -----------------------------------
-      // Band-limited single-cycle tables shared (read-only on the audio thread)
-      // by every voice. Built once in the constructor.
-      DSP::wavetable sawTable;
-      DSP::wavetable triTable;
+      // One cycle of a sine, shared (read-only on the audio thread) by every
+      // voice. Built once in the constructor.
       DSP::wavetable sineTable;
 
       /**
@@ -223,7 +252,8 @@ namespace YSE {
      *  Every voice has its own ``VA_NOISE`` sequence, so the notes of a chord
      *  add up to denser noise, and a new note goes on where the voice's last one
      *  left off. ``YSE::RandomSeed()`` before the prototype is built repeats the
-     *  sequences of the prototype and of all its clones (issue #1515).
+     *  sequences of the prototype and of all its clones (issue #1515). The same
+     *  holds for the ``componentDrift`` of each voice.
      */
     class API vaVoice : public dspVoice {
     public:
@@ -263,9 +293,26 @@ namespace YSE {
       vaVoice(const vaVoice& other);
 
     private:
-      // One oscillator sample at normalised phase (0..1) for oscillator index.
-      // Non-const because VA_NOISE advances the per-voice RNG state.
-      Flt renderOsc(int index, Dbl phase, Flt pulseWidth, Flt wtPos);
+      // A filter and what it lets through.
+      struct circuit {
+        VA_FILTER model = VA_LADDER;
+        DSP::analogFilter::MODE mode = DSP::analogFilter::LOWPASS_24;
+        bool operator==(const circuit& other) const {
+          return model == other.model && mode == other.mode;
+        }
+      };
+
+      // One sample of a waveform at normalised phase (0..1), which goes on by `inc`
+      // for each sample. Non-const because VA_NOISE advances the per-voice RNG state.
+      Flt renderOsc(VA_WAVEFORM wave, Dbl phase, Flt inc, Flt pulseWidth, Flt wtPos);
+      // The filter that the patch asks for.
+      circuit wantedCircuit() const;
+      // Get ready to play through that one: at once for a new note, or else with a fade.
+      void chooseCircuit(bool newNote);
+      void startCircuit(std::size_t slot, const circuit& next);
+      void setLadder(Flt cutoffHz, Flt resonance);
+      // Filter the first of `samples`, with the filter or, in a fade, with both.
+      void runFilter(Flt cutoffHz, Flt resonance, UInt length);
       // Linear-interpolated read of a single-cycle table at normalised phase.
       static Flt readTable(DSP::wavetable& t, Dbl phase);
 
@@ -284,7 +331,18 @@ namespace YSE {
       DSP::lfo lfoOsc;
       vaADSR ampEnv;
       vaADSR filEnv;
-      DSP::ladderFilter filter;
+      componentDrift drift;
+
+      // The filter of the voice is circuits[active]. While its model or mode changes,
+      // the other one is the next filter: fadeLeft counts the samples until it has
+      // taken over. Only one of the two can be the ladder. The others need state for
+      // each, so there are two analog filters.
+      std::array<circuit, 2> circuits;
+      std::size_t active = 0;
+      UInt fadeLeft = 0;
+      bool ladderStarts = true; // the next block of the ladder is its first
+      DSP::ladderFilter ladder;
+      std::array<DSP::analogFilter, 2> analog;
 
       enum Phase { IDLE, PLAYING, RELEASING };
       Phase phase;

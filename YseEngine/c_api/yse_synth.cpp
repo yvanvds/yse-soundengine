@@ -768,6 +768,12 @@ YSE_C_API void yse_synth_glide(YseSynth* h, float seconds, YseSynthGlideMode mod
   if (!h || !isOneOf(mode, YSE::SYNTH::GLIDE_MODE_COUNT_)) return;
   to_impl(h)->synth.glide(seconds, static_cast<YSE::SYNTH::GLIDE_MODE>(mode));
 }
+YSE_C_API void yse_synth_pitch_bend_range(YseSynth* h, int channel, float semitones) {
+  if (h) to_impl(h)->synth.pitchBendRange(channel, semitones);
+}
+YSE_C_API void yse_synth_mpe(YseSynth* h, int lower_members, int upper_members) {
+  if (h) to_impl(h)->synth.mpe(lower_members, upper_members);
+}
 
 YSE_C_API void yse_synth_set_note_callback(YseSynth* h, YseSynthNoteCallback cb) {
   if (!h) return;

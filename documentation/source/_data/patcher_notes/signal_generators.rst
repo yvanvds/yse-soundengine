@@ -905,6 +905,38 @@ string does through the body of a guitar.
    [~string 196 5] -> [~* 0.3] -> [~dac]
                 a string on a wooden body, with some of the string itself
 
+.. patcher-object:: ~reed
+
+A clarinet, as a physical model: a tube with a reed at one end and a bell at the
+other. It sounds for as long as it is blown.
+
+- The left inlet is the breath, from 0 to 1, as a signal or as a number. Nothing
+  sounds below about 0.25. Above that, more breath is louder and brighter. A
+  ``~line`` or an envelope makes notes of it, and a number is smoothed over a few
+  milliseconds.
+- The second inlet sets the frequency in Hz. When it changes while there is breath,
+  the notes are slurred.
+- The third inlet is how stiff the reed is, from 0 to 1. A stiff reed needs more
+  breath and sounds darker.
+- The right inlet is how far the lips leave the reed open, from 0 to 1. A more open
+  reed needs more breath and sounds brighter.
+- ``noise <0-1>`` is the noise of the breath. ``bell <0-1>`` is how bright the bell
+  makes it.
+- ``vibrato <cents> <Hz>`` moves the pitch up and down by that much, up to 100 cents
+  and 12 Hz. Without a second number the rate stays as it was.
+- ``clear`` silences it at once.
+- The argument sets the frequency (``~reed 294``). It defaults to 220 and is saved
+  with the patch. The messages are not.
+
+.. code-block:: text
+
+   [0.7 50( -> [~line] -> [~reed 294]
+   [0 80(   -> [~line]
+                the note starts in 50 ms and stops in 80 ms
+
+   [~sine 5] -> [~* 0.1] -> [~+ 0.6] -> [~reed 294]
+                a tremolo with the breath
+
 .. patcher-object:: ~sync
 
 The output rises from 0 to 1 once per beat (a quarter note) and wraps, like a

@@ -9,6 +9,7 @@
 
 #include "fmVoice.hpp"
 
+#include <algorithm>
 #include <cmath>
 #include <cstring>
 #include <mutex>
@@ -40,6 +41,11 @@ namespace YSE {
     // quiet blocks means the release tail has finished.
     static const int32_t kSilenceThreshold = 512;
     static const int kQuietBlocksToStop = 2;
+
+    // Semitones that the core bends for a full turn of the wheel, and the most turns
+    // that it is given: 96 semitones.
+    static const Flt kCoreBendRange = 3.f;
+    static const int kMostBendTurns = 32;
 
     // ─── one-time, rate-dependent global table init ──────────────────────────
     // The MSFA sine / exp2 tables are rate-independent; the freqlut, LFO and
@@ -193,11 +199,13 @@ namespace YSE {
       }
 
       // Deliver the channel pitch-wheel (±1 → ±8192 around the 0x2000 centre;
-      // the core maps this to a hardcoded ±3-semitone bend).
-      int pb = 0x2000 + static_cast<int>(std::lround(getPitchWheel() * 8192.f));
-      if (pb < 0) pb = 0;
-      if (pb > 16383) pb = 16383;
-      s.ctrls.values_[msfa::kControllerPitch] = pb;
+      // the core maps this to a hardcoded ±3-semitone bend). With a bend range it
+      // goes past the 14 bits of a wheel, which the core takes too (#1591).
+      const bool ranged = hasPitchBendRange();
+      const Flt turns = ranged ? getPitchBend() / kCoreBendRange : getPitchWheel();
+      const int most = ranged ? kMostBendTurns * 0x2000 : 0x2000;
+      const int pb = std::clamp(static_cast<int>(std::lround(turns * 8192.f)), -most, most - 1);
+      s.ctrls.values_[msfa::kControllerPitch] = 0x2000 + pb;
 
       // ---- per-sample render -------------------------------------------------
       Flt* out = samples[0].getPtr();

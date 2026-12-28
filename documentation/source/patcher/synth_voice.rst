@@ -146,8 +146,14 @@ you like, also in a subpatcher or a ``~poly``.
    * - ``.voice`` 3: pressure
      - 0-1
      - at the start, and as it changes
-   * - ``.voice`` 4: bend
+   * - ``.voice`` 4: bend, the pitch wheel
      - -1 to 1
+     - at the start, and as it changes
+   * - ``.voice`` 5: timbre
+     - 0-1
+     - at the start, and as it changes
+   * - ``.voice`` 6: semitones to bend
+     - -192 to 192
      - at the start, and as it changes
    * - ``.voicectl``
      - 0-1
@@ -157,6 +163,23 @@ In a block, all values in the patch are sent before any gate, and all of it
 before the signal objects run. So when the gate opens the envelope, the pitch
 is there, and the first block of a note already sounds right. A pedal that
 holds the note holds the gate.
+
+Bend and timbre
+---------------
+
+For a patch that bends as far as the synth says, use outlet 6. Send it and the pitch
+through a ``~sig`` each, add these with ``~+``, and go on to ``~mtof``. It follows :cpp:func:`YSE::synth::pitchBendRange`, and
+on a channel without a range it is two semitones for a full turn of the wheel. With
+outlet 4 the patch has a range of its own.
+
+With :cpp:func:`YSE::synth::mpe` the notes of an MPE keyboard each have their own
+bend, pressure and timbre, and the patch needs nothing for it. Outlets 3, 5 and 6 are
+then those of the note, with what the keyboard sends for all notes added. The timbre is
+controller 74: the place of the finger on the key. Outlet 4 is the wheel of the note
+alone. The ``.voicectl`` objects give the controllers of the whole keyboard, but for 74.
+
+The bend is sent once per block, about every 3 ms. For fast bends over a wide range,
+use a ``~line`` of 3 ms in place of the ``~sig``.
 
 Mono lines and glides
 ---------------------

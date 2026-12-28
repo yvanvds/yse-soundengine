@@ -25,7 +25,7 @@ voices were cloned on the setup thread, and two notes played at two positions.
 | Question | Decision |
 | --- | --- |
 | Graph | One whole `patcherImplementation` per voice, copied from the patch the host edits (the *source*) |
-| Note input | `.voice` for pitch, velocity, gate, pressure and bend; `.voicectl <n>` for a controller |
+| Note input | `.voice` for pitch, velocity, gate, pressure, bend and timbre; `.voicectl <n>` for a controller |
 | Timing | Values first, gates last, before the first block of the note is rendered |
 | End of a voice | `~thispoly` says so; without it, 100 ms of silence after the release; never more than 30 s |
 | Channels | Mono. The channels of the `~dac`s are added up |
@@ -88,7 +88,7 @@ while the synth plays. The voices keep the last definition, and there are no edi
 
 ## How a note gets in
 
-**`.voice`** has no inlets and five outlets, from left to right:
+**`.voice`** has no inlets and seven outlets, from left to right:
 
 | Outlet | Value |
 | --- | --- |
@@ -96,7 +96,9 @@ while the synth plays. The voices keep the last definition, and there are no edi
 | velocity | 0 to 1. Stays during the release |
 | gate | 1 at the start, 0 at the release, 0 and 1 at a restart |
 | pressure | 0 to 1 |
-| bend | -1 to 1. The patch decides the range |
+| bend | The pitch wheel, -1 to 1. The patch decides the range |
+| timbre | 0 to 1. Controller 74, of the note itself in an MPE zone (#1591) |
+| semitones | How far to bend: the wheel times the range of the channel, two semitones without one, and in an MPE zone that of the note and the master (#1591) |
 
 **`.voicectl <number> [start value]`** has one outlet with that controller, 0 to 1. The start value is
 used until the controller is received: expression (11) at 0 would make a patch silent.
@@ -120,8 +122,8 @@ block boundary for every kind of voice. For a patch it comes down to two rules:
    `.voicectl`, then the values of every `.voice`, then the gates. The order of the pollers cannot be
    used for this: they come out of a map ordered by address.
 
-The voice reads what it sends from `dspVoice`: the frequency, velocity, pressure and pitch wheel, and
-the controllers as #1472 makes them available. The start values go to the synth the way #1472 lets a
+The voice reads what it sends from `dspVoice`: the frequency, velocity, pressure, pitch wheel, timbre
+and bend, and the controllers as #1472 makes them available. The start values go to the synth the way #1472 lets a
 voice group give them.
 
 Two bugs in the synth are in the way and are fixed first: a note-off that comes within a block or

@@ -11,6 +11,7 @@
 
 #include "../dsp/fm/fmVoice.hpp"
 #include "modalVoice.hpp"
+#include "reedVoice.hpp"
 #include "sineVoice.hpp"
 #include "stringVoice.hpp"
 #include "vaVoice.hpp"
@@ -30,6 +31,8 @@ namespace YSE {
         return std::make_unique<stringVoice>();
       case VOICE_MODAL:
         return std::make_unique<modalVoice>();
+      case VOICE_REED:
+        return std::make_unique<reedVoice>();
       case VOICE_TYPE_COUNT_:
         break;
       }

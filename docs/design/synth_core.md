@@ -88,9 +88,10 @@ these names without a new design pass:
 - **No per-voice insert effect chains.** A voice renders into the
   aggregate; channel/insert effects are the Effects epic
   ([#146][gh-146]).
-- **No MPE.** Per-note pitch/pressure channels are not modeled. The
-  keyboard state machine is standard MIDI 1.0 (16 channels, per-channel
-  pedals and wheel).
+- **No MIDI 2.0.** The keyboard state machine is MIDI 1.0: 16 channels,
+  with pedals and a wheel for each. Expression per note comes from
+  [MPE](#mpe-zones-and-bend-ranges), which uses these channels (#1591). The
+  synth does not use the release velocity.
 - **No user-defined voices from C.** The C surface ([#157][gh-157])
   exposes the *built-in* voice types only; the `dspSourceObject` callback
   plumbing needed to subclass a voice from C is a known gap and stays
@@ -268,9 +269,17 @@ public:
   Flt  getVelocity() const  { return _velocity.load(std::memory_order_relaxed); }
   Flt  getAftertouch() const{ return _aftertouch.load(std::memory_order_relaxed); }
   // Channel pitch-wheel position in [-1,1], forwarded by the keyboard state
-  // machine (§5). A voice reads this alongside getFrequency() and chooses its
-  // own bend range; the core only delivers the normalised position.
+  // machine (§5).
   Flt  getPitchWheel() const{ return _pitchWheel.load(std::memory_order_relaxed); }
+  // How far to bend the note, in semitones, next to getFrequency(). `range` is the
+  // voice's own choice, for a channel that has no bend range.
+  Flt  getPitchBend(Flt range = 2.f) const {
+    return hasPitchBendRange() ? _pitchBend.load(std::memory_order_relaxed)
+                               : getPitchWheel() * range;
+  }
+  bool hasPitchBendRange() const { return _hasBendRange.load(std::memory_order_relaxed); }
+  // Controller 74 of the note, [0,1]; 0.5 until it is received.
+  Flt  getTimbre() const    { return _timbre.load(std::memory_order_relaxed); }
   // Any controller of the voice's channel, [0,1], the pedals' too: the live
   // value, read in the synth's own table.
   Flt  getController(int number) const;
@@ -284,6 +293,9 @@ private:
   aFlt _velocity{0.f};
   aFlt _aftertouch{0.f};
   aFlt _pitchWheel{0.f};
+  aFlt _pitchBend{0.f};                // semitones, only while _hasBendRange
+  aBool _hasBendRange{false};
+  aFlt _timbre{0.5f};
   aBool _keyDown{true};
   const Flt* _controllers = nullptr;   // the channel's 128 values
   friend class implementationObject;   // sets _aftertouch / _pitchWheel, drives intent
@@ -375,8 +387,10 @@ in `process()`:
 | velocity [0,1] | allocator on NOTE_ON | voice `process()` | `aFlt _velocity` |
 | aftertouch [0,1] | allocator on AFTERTOUCH | voice `process()` | `aFlt _aftertouch` |
 | pitch wheel [-1,1] | keyboard on PITCH_WHEEL + primed on NOTE_ON | voice `process()` | `aFlt _pitchWheel` |
+| bend (semitones) | as the pitch wheel, and on BEND_RANGE and RPN 0 | voice `process()` | `aFlt _pitchBend`, `aBool _hasBendRange` |
+| timbre [0,1] | keyboard on CONTROLLER 74 + primed on NOTE_ON | voice `process()` | `aFlt _timbre` |
 | key down | allocator on NOTE_ON / NOTE_OFF | voice `process()` | `aBool _keyDown` |
-| controllers [0,1] | keyboard on CONTROLLER and the pedal messages | voice `process()` | `getController(n)`: a pointer to the channel's table, set on NOTE_ON |
+| controllers [0,1] | keyboard on CONTROLLER and the pedal messages | voice `process()` | `getController(n)`: a pointer to the channel's table, set on NOTE_ON; in an MPE zone to a table of the note |
 | gate / phase | allocator | voice `process()` | the `SOUND_STATUS& intent` argument |
 
 The `intent` argument is the gate. The allocator holds one
@@ -534,6 +548,9 @@ too (`processUnheard()`, #1528). Other DSP sources get no such call. A held note
 that was sent while the sound was silent has not sounded, so it stays, and starts
 when the sound plays again.
 
+The controllers for all notes off and all sound off do something else: see
+[the channel mode messages](#channel-mode-messages).
+
 A voice that is freed is not called for it. Its next `SS_WANTSTOPLAY` can
 therefore come in the middle of a note, and has to start from rest.
 
@@ -667,16 +684,18 @@ pedal holds another one. The way back in a mono line always counts as such a not
 
 - **Pitch wheel** — one value per channel, in `[-1, 1]` (interface
   normalizes raw MIDI 0..16383 to this). Applied to all voices on the
-  channel. The core delivers the channel value to voices; how a voice
-  bends (bend range in semitones) is the voice's concern, read alongside
-  `getFrequency()`. A default bend range of ±2 semitones is recommended
-  for built-in voices but is not enforced by the core.
+  channel. A voice reads how far to bend with `getPitchBend()`, alongside
+  `getFrequency()`. On a channel without a
+  [bend range](#mpe-zones-and-bend-ranges) that is the wheel times a range
+  of the voice's own: ±2 semitones by default, ±3 for the FM voice, and
+  `bend_up` / `bend_down` of the region for the sampler.
 - **Controllers** — `controller(channel, number, value)` with `value` in
   `[0, 1]`. Every CC number is stored per channel and visible to voices as
   the last value (`dspVoice::getController`; voices opt in to whichever CCs
   they care about). CC 64/66/67 also drive the pedal logic above, and the typed
-  pedal messages store 0 or 1 for them. The core does not itself map CCs to
-  synthesis parameters.
+  pedal messages store 0 or 1 for them. CC 120 to 127 are the
+  [channel mode messages](#channel-mode-messages). The core does not itself map
+  CCs to synthesis parameters.
 - **Aftertouch** — `aftertouch(channel, note, value)`, `value` in
   `[0, 1]`, delivered to the voice(s) sounding `note` on `channel` via
   the per-voice `_aftertouch` atomic. Channel-wide aftertouch is
@@ -684,6 +703,92 @@ pedal holds another one. The way back in a mono line always counts as such a not
   note, also one that steals a voice, starts at the channel's last
   channel-wide value, or at 0 if there was none. Per-note pressure ends with
   its note (#1492).
+
+### Channel mode messages
+
+Controllers 120 to 127 are messages to the whole channel (#1619). They come in as any
+controller, from a MIDI device, a MIDI file or `controller()`, and count whatever their
+value. The sources are the MIDI 1.0 Detailed Specification 4.2.1 and RP-015, "Response to
+Reset All Controllers".
+
+| CC | | On the channel |
+|---|---|---|
+| 120 | all sound off | Every voice fades out in the 5 ms of a steal, in its release too. Keys and what the pedals hold are forgotten. A note that has not sounded yet is not heard. |
+| 121 | reset all controllers | See below. |
+| 122 | local control | Nothing: a synth has no keyboard of its own. |
+| 123 | all notes off | Every key goes up, as with a NOTE_OFF for each. |
+| 124 to 127 | omni off, omni on, mono on, poly on | The same as 123, as the specification has it. They change no mode: `mono()` does. |
+
+- **The pedals go before 123.** "A Hold or Sustain pedal 'On' message takes priority over
+  Note Off and All Notes Off until it is released" (application notes, page A-5). So the
+  notes that sustain or sostenuto holds go on until it comes up. This is where 123
+  differs from `allNotesOff(channel)`, which releases those too. A mono line does not go
+  back to another key, since none is down.
+- **Omni.** The specification says to ignore 121 and 123 in omni mode, where a receiver
+  cannot tell one channel from another. Here each voice knows the channel of its note, so
+  they count for the notes of their own channel, also in a voice group on channel 0. The
+  key switches of an instrument do not know channels: in such a group all go up.
+- **121** follows RP-015. To 0: the pitch wheel, channel and per-note pressure, CC 1 and
+  the pedals 64 to 67, which let go of their notes. To 1: expression (11). To none: the
+  parameter that data entry sets (98 to 101). It leaves 0 and 32 (bank), 7 and 39
+  (volume), 10 and 42 (pan), 70 to 79, 91 to 95 and the bend range. RP-015 leaves the
+  other controllers to the maker. Here they are as if they never came: at the start value
+  of the instrument (`set_ccN`), or 0. The keys stay down. A controller that moves this
+  way starts no sound (`on_loccN`).
+- **In an MPE zone** they count for all of it on the master channel, the wheel and the
+  pressure of each note included, and are ignored on a member channel. The timbre of a
+  note is CC 74, so it stays.
+- An instrument hears them as controllers, after they did their work.
+- After 120 a voice is free once its fade is over. A note that finds no free voice waits
+  for one of these before it steals another.
+
+### MPE zones and bend ranges
+
+Section numbers here are those of the MPE specification, RP-053 version 1.0.
+
+**A bend range** belongs to a channel. `pitchBendRange(channel, semitones)` and RPN 0
+set it, from 0 to 96 (#1591). The controllers of an RPN are 101 and 100 (its number), 6
+(semitones) and 38 (cents). A channel starts without a range.
+
+**`mpe(lower, upper)`** switches MPE on, off by default. It gives the number of member
+channels of the two zones (§2.1.1): the lower one has master channel 1 and members from
+2 up, the upper one master 16 and members from 15 down. Two zones have 14 members
+together; `mpe()` gives them to the lower one first. While it is on, RPN 6 on channel 1 or
+16, the MPE configuration message, changes the zone of that master, and takes channels
+from the other zone when it needs them. While it is off that message does nothing, so
+that no MIDI file changes an ordinary synth. `SYNTH::mpeZones` knows which channels are
+in which zone.
+
+**In a zone:**
+
+| Value | Of a note on a member channel |
+|---|---|
+| bend | the wheel of the channel × the range of the members (48) + the wheel of the master × its range (2) |
+| pressure | the highest of the channel's and the master's |
+| timbre, CC 74 | the channel's; until it got one the master's, and otherwise 0.5 |
+| every other controller (120 to 127 too), the pedals, ALL_NOTES_OFF | the master's. On a member channel the controllers and the pedals are ignored (§2.3.1); `allNotesOff(channel)` releases that channel |
+
+- The members of a zone share one range, the one that was set last on any of them (§2.4).
+- What comes in on a master is applied to every channel of its zone, as if it came in
+  there. So a pedal finds the held notes, the mono lines and the notes struck in silence
+  of each channel. An instrument hears a controller once, from the master.
+- A note on a member channel follows that channel until its key goes up, also when a pedal
+  holds the note then (§3.3.3): the next note can be on that channel already. The master
+  goes on for it. So each voice has a table of its own for `getController()`, and the slot
+  keeps the values of the note. A note on an ordinary channel follows its channel to its
+  end, as before.
+- A note that waits for a steal fade follows its own channel, and the note that fades out
+  only the master.
+- A group on a master channel plays all of its zone, and one on channel 0 all zones. A
+  group on a member channel plays that channel.
+- Each member channel is a line of its own for the mono modes, the glides and the legato
+  mode. So these do not work between the notes of a zone, but they do within one channel.
+  In a legato the note that takes over the voice also takes its channel's values of now.
+- When the zones change, the channels that enter or leave one start afresh (§2.1.4):
+  their notes are released, and the wheel, pressure, controllers, pedals and range go back
+  to where they start. A new member then gets the controllers and the pedals of its master.
+  What still sounds of the old notes keeps the values that it had. Both ranges of a zone
+  that is set start at 48 and 2 again (§2.4).
 
 ---
 
@@ -698,12 +803,12 @@ thread. The queue is pre-sized; the interface uses the non-allocating
 allocating, so a flood of MIDI can never allocate on any thread.
 
 A dropped note-off would leave a note that never ends. So NOTE_OFF,
-ALL_NOTES_OFF and the pedals (CC 64, 66 and 67 too) that find the inbox full go
-to `SYNTH::lostReleases` instead: a bit per key and the last value per pedal,
-which the audio thread applies once it has emptied the inbox. Until then every
-later message goes there or is dropped, so the order holds. A note, a
-controller, the wheel, aftertouch, a position or a legato, mono or glide setting
-that does not fit is still lost (#1502).
+ALL_NOTES_OFF, CC 120 and 123 to 127, and the pedals (CC 64, 66 and 67 too) that find
+the inbox full go to `SYNTH::lostReleases` instead: a bit per key and the last value per
+pedal. Of CC 121 only the pedals coming up is kept there. The audio thread applies all
+this once it has emptied the inbox. Until then every later message goes there or is
+dropped, so the order holds. A note, a controller, the wheel, aftertouch, a position or
+a legato, mono, glide, MPE or bend range setting that does not fit is still lost (#1502).
 
 `addVoices` is **not** an inbox op — it allocates (clones voices) and
 therefore goes through the manager setup path
@@ -728,6 +833,8 @@ public:
   struct { Bool on; Flt offset, crossfade, glide; }  legato;   // LEGATO       (seconds)
   struct { MONO_MODE mode; NOTE_PRIORITY priority; } mono;     // MONO
   struct { Flt seconds; GLIDE_MODE mode; }           glide;    // GLIDE
+  struct { Int lower; Int upper; }                   mpe;      // MPE          (member channels)
+  struct { Int channel; Flt semitones; }             bendRange;// BEND_RANGE
 };
 }}
 ```
@@ -738,7 +845,7 @@ public:
 | `NOTE_OFF` | channel, note, velocity | keyboard NOTE_OFF → release/defer |
 | `ALL_NOTES_OFF` | channel (0 = all) | bulk release on channel(s) |
 | `PITCH_WHEEL` | channel, value [-1,1] | store + forward to channel's voices |
-| `CONTROLLER` | channel, number, value [0,1] | store CC; also pedals (64/66/67) |
+| `CONTROLLER` | channel, number, value [0,1] | store CC; also pedals (64/66/67) and channel mode messages (120 to 127) |
 | `AFTERTOUCH` | channel, note, value [0,1] | per-voice (or channel-wide) pressure |
 | `SUSTAIN` | channel, down | sustain pedal transition |
 | `SOSTENUTO` | channel, down | sostenuto pedal transition + capture |
@@ -746,12 +853,14 @@ public:
 | `LEGATO` | on, offset, crossfade, glide | legato mode for the notes after it |
 | `MONO` | mode, priority | mono mode for the notes after it |
 | `GLIDE` | seconds, mode | glide for the notes after it |
+| `MPE` | lower, upper | the MPE zones |
+| `BEND_RANGE` | channel, semitones | bend range of the channel, or of the members of its zone |
 
 The old `synthMessage.h` used a loosely-typed union (`U16 uIntValue[3];
 Flt vecValue[3]; …`) that carried a latent field-aliasing bug. The new
 message uses **named per-op structs** so each op reads and writes exactly
 the fields it means — no positional aliasing. They are no union since #1616:
-SonarCloud reported reads of the union as type punning. A message is 132
+SonarCloud reported reads of the union as type punning. A message is 148
 bytes instead of 24, which costs about 2 ns to push and pop.
 
 ---
@@ -1062,6 +1171,8 @@ public:
                     float glide = 0.f);               // seconds; sampled voices
   synth& mono      (MONO_MODE mode, NOTE_PRIORITY priority = PRIORITY_LAST);
   synth& glide     (float seconds, GLIDE_MODE mode = GLIDE_ALWAYS);
+  synth& pitchBendRange(int channel, float semitones);       // 0 to 96
+  synth& mpe       (int lowerMembers, int upperMembers = 0); // 0 = no zone
 
   synth& allNotesOff(int channel = 0);       // 0 = all channels
 
@@ -1095,8 +1206,8 @@ The C surface ([#157][gh-157]) mirrors this as `yse_synth_create`,
 `yse_synth_add_voices_<builtin>` (built-in voice types only),
 `yse_synth_note_on/off`, `yse_synth_pitch_wheel`, `yse_synth_controller`,
 `yse_synth_aftertouch`, the three pedal setters, `yse_synth_legato`,
-`yse_synth_mono`, `yse_synth_glide`, and
-`yse_synth_all_notes_off`, following the opaque-handle + `set_last_error`
+`yse_synth_mono`, `yse_synth_glide`, `yse_synth_pitch_bend_range`,
+`yse_synth_mpe`, and `yse_synth_all_notes_off`, following the opaque-handle + `set_last_error`
 conventions of `c_api/yse_dsp_modules.cpp`. A voice type that needs nothing
 but its parameters gets no functions of its own: it is one more value for
 `yse_synth_add_voices`, and `yse_synth_set_parameter` sets what its

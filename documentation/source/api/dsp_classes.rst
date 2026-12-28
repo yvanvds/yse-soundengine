@@ -55,10 +55,10 @@ each group below links to its section.
 Signal generators
 -----------------
 
-Oscillators, noise, a plucked or struck string, struck bars, bells and plates,
-envelopes, ramps and the phasor toolkit: classes that make a signal, or shape a
-0 to 1 phase ramp into rhythms. Most take a frequency as a number or a buffer,
-and the envelopes are triggered by calls or by a gate signal.
+Oscillators, noise, a plucked or struck string, struck bars, bells and plates, a
+clarinet, envelopes, ramps and the phasor toolkit: classes that make a signal, or
+shape a 0 to 1 phase ramp into rhythms. Most take a frequency as a number or a
+buffer, and the envelopes are triggered by calls or by a gate signal.
 
 .. literalinclude:: ../../../Tests/dsp/test_dsp_class_guide.cpp
    :language: cpp
@@ -222,6 +222,29 @@ conversion, scaling and the lo-fi effects. The arithmetic of ``~+``, ``~-``,
 
 Patcher objects: :doc:`/patcher/objects/math`. C API:
 :ref:`signal operators <c-api-dsp-operators>`.
+
+.. _dsp-classes-oversampling:
+
+Oversampling
+------------
+
+A curve such as a saturator makes partials above half the sample rate, and
+those fold back as tones that are not in tune with the rest.
+:cpp:class:`YSE::DSP::oversampler` lets your own code run at 2, 4 or 8 times
+the sample rate, where there is room for them, and filters them out on the way
+back. No patcher object wraps it: it is a part for your own classes.
+
+.. literalinclude:: ../../../Tests/dsp/test_dsp_class_guide.cpp
+   :language: cpp
+   :start-after: // [guide-oversampling]
+   :end-before: // [/guide-oversampling]
+   :dedent:
+
+The result is ``latency()`` samples late, a whole number that is the same for
+every frequency. Delay a dry signal by as much, with a
+:cpp:class:`YSE::DSP::sampleDelay` for example, before you mix the two. Code
+inside that computes coefficients from a frequency has to use ``rate()``
+instead of ``SAMPLERATE``.
 
 .. _dsp-classes-routing:
 

@@ -6,7 +6,7 @@
 /*
   The note of a patch that plays as a synth voice (issue #1479,
   docs/design/patcher_voice.md, "How a note gets in"): `.voice` sends the pitch,
-  velocity, gate, pressure and bend, `.voicectl` one controller.
+  velocity, gate, pressure, bend and timbre, `.voicectl` one controller.
 
   Neither has an inlet, and nothing in a patch drives them. The patcher calls
   them at the top of a block, in three passes over all of them
@@ -24,8 +24,8 @@ namespace YSE {
     _NO_MESSAGES
     _NO_CALCULATE
 
-    /** @brief Bend, pressure, velocity and pitch: all at the start of a note,
-     *         after that what differs from what was sent last. */
+    /** @brief The bend in semitones, timbre, bend, pressure, velocity and pitch: all
+     *         at the start of a note, after that what differs from what was sent last. */
     void SendValues(const voiceNote& note, YSE::THREAD thread);
 
     /** @brief The gate: always when @p force, else when it differs. */
@@ -36,7 +36,7 @@ namespace YSE {
     bool GateConnected() const;
 
   private:
-    static constexpr std::size_t VALUES = 4;
+    static constexpr std::size_t VALUES = 6;
     // By outlet, the gate's left out. Render thread only.
     float sent_[VALUES] = {};
     bool gate_ = false;
