@@ -43,17 +43,33 @@ namespace YSE {
       public:
         void init(const char patch[156], int midinote, int velocity);
 
+        // The same while the note before still sounds: the envelopes go on from their
+        // present level and the operators from their phase, so nothing jumps.
+        void restart(const char patch[156], int midinote, int velocity);
+
+        // Move the pitch away from that of the note, in Q24/octave. Operators with a
+        // fixed frequency stay where they are.
+        void transpose(int32_t logfreq);
+
+        int algorithm() const {
+          return algorithm_;
+        }
+
         // Note: this _adds_ to the buffer.
         void compute(int32_t* buf, int32_t lfo_val, int32_t lfo_delay, const Controllers* ctrls);
 
         void keyup();
 
       private:
+        void set(const char patch[156], int midinote, int velocity, bool goesOn);
+
         FmCore core_;
         Env env_[6];
         FmOpParams params_[6];
         PitchEnv pitchenv_;
         int32_t basepitch_[6];
+        bool fixed_[6];
+        int32_t transpose_;
         int32_t fb_buf_[2];
         int32_t fb_shift_;
 

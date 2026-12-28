@@ -122,6 +122,40 @@ overlap keep their attack. Each channel plays one line this way, so leave it off
 for chords, and give the instrument at least two voices. In C it is
 ``yse_synth_legato``.
 
+.. _tutorial-mono-glide:
+
+Mono lines and glides
+---------------------
+
+A bass or a lead often plays one note at a time, whatever keys are down. That is
+a mode of the synth, for every voice type:
+
+.. code-block:: cpp
+
+   using namespace YSE::SYNTH;
+   synth_->mono(MONO_LEGATO);                       // one line per channel
+   synth_->mono(MONO_RETRIGGER, PRIORITY_HIGHEST);  // each note starts its envelopes
+   synth_->mono(MONO_OFF);
+
+   synth_->glide(0.08f);              // slide to every note, in seconds
+   synth_->glide(0.08f, GLIDE_HELD);  // only when the notes overlap
+   synth_->glide(0.f);                // off
+
+In a mono mode a new note takes over the voice that sounds, without a click. With
+``MONO_LEGATO`` the envelopes go on as long as another key is down and only the
+pitch moves, so a filter sweep runs over the whole phrase. With
+``MONO_RETRIGGER`` each note starts them again, from the level they have. When you
+let go of the key that sounds and others are still down, the line goes back to one
+of them: the last one, or the highest or the lowest if you ask for that.
+
+A glide takes the same time for every interval. It works without a mono mode too:
+each note of a chord then slides from the note that started last.
+
+Both count for the notes that start after the call. A sampler voice does not
+glide, because its samples belong to their keys; it has the ``glide`` of
+``legato()``. A sampled mono line takes another voice for each note, so give it at
+least two. In C these are ``yse_synth_mono`` and ``yse_synth_glide``.
+
 Key switches
 ------------
 
@@ -253,6 +287,45 @@ browse them. Because the FM core bakes operator state at key-down, a
 ``setPatch`` takes effect on the *next* note-on — so switching patches while
 notes ring does not glitch the held voices; retrigger to hear the change.
 
+.. _tutorial-voice-parameters:
+
+Parameters of a voice
+---------------------
+
+The virtual-analog voice, :cpp:class:`YSE::SYNTH::vaVoice`, loads nothing: its
+sound is a set of parameters. The synth lists those of each voice group. Groups
+are numbered from 0, in the order of ``addVoices``:
+
+.. code-block:: cpp
+
+   #include "synth/vaVoice.hpp"
+
+   YSE::SYNTH::vaVoice proto;
+   synth.create().addVoices(proto, 8);
+
+   auto list = synth.parameterList(0);
+   for (int i = 0; i < list->size(); ++i) {
+     const auto* p = list->info(i);
+     std::cout << p->name << ' ' << p->minimum << " to " << p->maximum << ' ' << p->unit << '\n';
+   }
+
+   list->set("osc1_wave", YSE::SYNTH::VA_PULSE); // or the index in p->labels
+   list->set("filter_cutoff", 800.f);
+
+A new value is heard in the next block, also in the notes that sound. ``set``
+brings a value into its range, and returns ``false`` for a name that is not
+there. Each group has values of its own. The list stays valid when ``proto`` is
+gone, and ``parameterList`` returns null for voices without one, such as the
+sampler and the FM voice.
+
+When the synth has a name, a script or a patch reaches the same parameters by
+address, in all groups at once: ``synth.lead.param.filter_cutoff``. In C,
+``yse_synth_add_voices`` adds a group by its type, and
+``yse_synth_get_parameter_count`` and its companions list and set the parameters.
+
+To hear what the parameters do, let ``python yse.py render-voice va out --set
+filter_cutoff=500`` play a fixed phrase to WAV files.
+
 What you learned
 ----------------
 
@@ -261,6 +334,8 @@ What you learned
 - An instrument that does not fit its memory budget plays from the disk;
   ``System().sampleDropouts()`` tells when that is too slow.
 - The synth handles the sustain / sostenuto / soft pedals as CC 64 / 66 / 67.
+- ``synth.parameterList(group)`` lists the parameters of a voice group, and sets
+  them while notes sound.
 - ``dx7SysEx::loadBank(path, bank)`` parses a DX7 ``.syx``; apply a patch to
   an ``fmVoice`` with ``setPatch``, which lands on the next note-on.
 

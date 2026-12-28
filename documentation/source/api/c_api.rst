@@ -135,7 +135,9 @@ own, and the library does not track it. The object must outlive its user:
   (``set_dsp(..., NULL)``) or destroy the owner before destroying the effect.
   A sound's effect may be destroyed as soon as ``yse_sound_destroy`` returns
   (`#1340 <https://github.com/yvanvds/yse-soundengine/issues/1340>`_).
-- A patcher insert borrows its patcher.
+- A patcher insert borrows its patcher. The voices of
+  ``yse_synth_add_voices_patcher`` do not: the patcher and the synth may be
+  destroyed in either order.
 
 ``yse_system_close()`` frees the engine's side of every sound and channel,
 but never your handles. Bus taps and subscriptions stop firing at close and
@@ -1022,6 +1024,25 @@ DSP and patcher
 
 Synth and instruments
 ~~~~~~~~~~~~~~~~~~~~~
+
+``yse_synth_add_voices`` adds a group of voices by type. The settings of its
+voices have names: ``yse_synth_get_parameter_count``, ``_name``, ``_unit``,
+``_range`` and ``_label`` tell a host what to draw a control for, and
+``yse_synth_set_parameter`` sets one while notes sound. They work as the
+parameters of a patch do (``yse_patcher_get_parameter_count``), with the voice
+group as an extra argument.
+
+.. code-block:: c
+
+   yse_synth_add_voices(synth, YSE_VOICE_VA, 8, 0, 0, 127);   /* group 0 */
+   for (unsigned int i = 0; i < yse_synth_get_parameter_count(synth, 0); ++i) {
+     char name[64];
+     float start, low, high;
+     yse_synth_get_parameter_name(synth, 0, i, name, sizeof name);
+     yse_synth_get_parameter_range(synth, 0, i, &start, &low, &high);
+     printf("%s: %g to %g, starts at %g\n", name, low, high, start);
+   }
+   yse_synth_set_parameter(synth, 0, "filter_cutoff", 800.0f);
 
 .. doxygenfile:: c_api/include/yse_c/yse_synth.h
    :project: libYSE

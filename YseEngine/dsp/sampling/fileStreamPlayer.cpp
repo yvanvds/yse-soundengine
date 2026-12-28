@@ -321,6 +321,7 @@ struct fileStreamPlayer::streamSet {
   std::uint64_t version = 0;
   std::shared_ptr<stream> open;
   std::vector<std::shared_ptr<stream>> cues; // by number
+  streamSet* older = nullptr; // for the handoff
 
   bool Holds(const stream* s) const {
     if (open.get() == s) return true;
@@ -339,9 +340,7 @@ fileStreamPlayer::fileStreamPlayer(UInt outputs)
 }
 
 fileStreamPlayer::~fileStreamPlayer() {
-  delete current; // NOLINT(cppcoreguidelines-owning-memory): the handoff's sets
-  delete incoming.load(std::memory_order_acquire); // NOLINT(cppcoreguidelines-owning-memory)
-  delete retired.load(std::memory_order_acquire); // NOLINT(cppcoreguidelines-owning-memory)
+  delete current; // NOLINT(cppcoreguidelines-owning-memory): the handoff frees the others
 }
 
 fileStreamPlayer& fileStreamPlayer::channels(UInt outputs) {
@@ -356,21 +355,9 @@ fileStreamPlayer& fileStreamPlayer::channels(UInt outputs) {
 
 // ─── the control side ─────────────────────────────────────────────────────────
 
-void fileStreamPlayer::CollectLocked() {
-  streamSet* old = retired.exchange(nullptr, std::memory_order_acq_rel);
-  delete old; // NOLINT(cppcoreguidelines-owning-memory)
-}
-
 void fileStreamPlayer::collect() {
   const std::lock_guard<std::mutex> lock(edit);
-  CollectLocked();
-}
-
-void fileStreamPlayer::Publish(streamSet* next) {
-  CollectLocked();
-  // A set the audio thread has not taken yet is replaced: the last one wins.
-  streamSet* unread = incoming.exchange(next, std::memory_order_acq_rel);
-  delete unread; // NOLINT(cppcoreguidelines-owning-memory)
+  handoff.collect();
 }
 
 bool fileStreamPlayer::Rebuild() {
@@ -399,12 +386,12 @@ bool fileStreamPlayer::Rebuild() {
   }
   built = next;
 
-  auto* set = new streamSet(); // NOLINT(cppcoreguidelines-owning-memory): handed over
+  auto set = std::make_unique<streamSet>();
   set->list = list;
   set->version = version;
   set->open = openStream;
   set->cues = std::move(next);
-  Publish(set);
+  handoff.publish(std::move(set));
   return ok;
 }
 
@@ -483,10 +470,7 @@ bool fileStreamPlayer::sync() {
 // ─── the audio side ───────────────────────────────────────────────────────────
 
 void fileStreamPlayer::Take() {
-  // Only while the retired slot is empty, so the old set has somewhere to go.
-  if (retired.load(std::memory_order_acquire) != nullptr) return;
-  if (incoming.load(std::memory_order_relaxed) == nullptr) return;
-  streamSet* next = incoming.exchange(nullptr, std::memory_order_acq_rel);
+  streamSet* next = handoff.take();
   if (next == nullptr) return;
   // A stream the new set does not hold was closed or cleared: it falls
   // silent here, and is freed with the old set.
@@ -496,7 +480,7 @@ void fileStreamPlayer::Take() {
     sequenceLength = 0;
   }
   if (fading != nullptr && !next->Holds(fading)) fading = nullptr;
-  retired.store(current, std::memory_order_release);
+  handoff.retire(current);
   current = next;
 }
 

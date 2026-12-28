@@ -31,6 +31,7 @@ namespace YSE {
     // _aftertouch and drives the per-voice intent). Declaring a friend that is
     // never defined in this translation unit is well-formed C++.
     class implementationObject;
+    class voiceParameters;
     /// @endcond
 
     /**
@@ -163,6 +164,9 @@ namespace YSE {
        *  (``takenAway``). So start every ``SS_WANTSTOPLAY`` from rest, whatever
        *  state the note before it left.
        *
+       *  ``SS_WANTSTORESTART`` only comes to a voice whose ``restarts()`` returns
+       *  true.
+       *
        *  Runs on the audio thread. Must be allocation-free, lock-free and
        *  non-blocking.
        */
@@ -179,6 +183,18 @@ namespace YSE {
        *  thread); allocation here is fine.
        */
       virtual dspVoice* clone() = 0;
+
+      /**
+       *  @brief The parameters of this voice type that can change while it plays,
+       *         or null (the default) when it lists none.
+       *
+       *  The voices of a group share their settings, so every clone returns the
+       *  list of its prototype. The list must stay valid when all voices are
+       *  gone: ``synth::parameterList`` hands it to the host. Setup thread.
+       */
+      virtual std::shared_ptr<voiceParameters> parameterList() const {
+        return nullptr;
+      }
 
       /**
        *  @brief A new ``keyboardState`` for this voice's instrument, or null
@@ -236,6 +252,32 @@ namespace YSE {
       virtual void suspended() {}
 
       /**
+       *  @brief Whether this voice follows ``getFrequency()`` while its note
+       *         sounds. The default is that it does.
+       *
+       *  ``synth::glide`` and ``synth::mono`` move the pitch of a note that sounds.
+       *  A voice whose sound belongs to its key, as a sample does, returns false.
+       *  Then it does not glide, and in a mono mode a new note takes another voice
+       *  while this one is released. Always the same answer. Setup thread.
+       */
+      virtual bool followsPitch() const {
+        return true;
+      }
+
+      /**
+       *  @brief Whether this voice can start its next note right now with
+       *         ``SS_WANTSTORESTART``: the envelopes start again from the level they
+       *         have, and the oscillators go on, so that nothing jumps.
+       *
+       *  A mono mode (``synth::mono``) asks it when a note takes over this voice
+       *  while it sounds. When it says no, the default, the synth fades the voice
+       *  out in 5 ms and starts the note with ``SS_WANTSTOPLAY``. Audio thread.
+       */
+      virtual bool restarts() const {
+        return false;
+      }
+
+      /**
        *  @brief Which voice this is: @p number of the @p voices in its group,
        *         from 1. Called once on the setup thread, after ``clone()``. The
        *         default does nothing.
@@ -250,16 +292,34 @@ namespace YSE {
       /**
        *  @brief Set the note frequency from a MIDI note number.
        *
-       *  Stored internally as Hz. Called by the allocator on NOTE_ON; a voice
-       *  reads the result with ``getFrequency()`` in ``process()``.
+       *  Stored internally as Hz. Called by the allocator on NOTE_ON, and before
+       *  each block of a glide (``synth::glide``), with a fraction; a voice reads the
+       *  result with ``getFrequency()`` in ``process()``.
        */
       void frequency(Flt midiNote) override {
-        _frequency.store(DSP::MidiToFreq(midiNote), std::memory_order_relaxed);
+        const Flt hz = DSP::MidiToFreq(midiNote);
+        _frequency.store(hz, std::memory_order_relaxed);
+        _nextFrequency.store(hz, std::memory_order_relaxed);
+        _noteFrequency.store(hz, std::memory_order_relaxed);
       }
 
-      /** @brief Current note frequency in Hz. */
+      /** @brief Current note frequency in Hz. In a glide it is the one at the start
+       *         of this block. */
       Flt getFrequency() const {
         return _frequency.load(std::memory_order_relaxed);
+      }
+
+      /** @brief The frequency at the end of this block, in Hz. It differs from
+       *         ``getFrequency()`` in a glide only: go from the one to the other within
+       *         the block for a pitch without steps. */
+      Flt getNextFrequency() const {
+        return _nextFrequency.load(std::memory_order_relaxed);
+      }
+
+      /** @brief The frequency of the note itself, in Hz: where a glide ends. For what
+       *         depends on the key and not on the pitch of the moment. */
+      Flt getNoteFrequency() const {
+        return _noteFrequency.load(std::memory_order_relaxed);
       }
 
       /** @brief Set the note velocity, normalised to [0, 1]. */
@@ -370,6 +430,10 @@ namespace YSE {
        */
       dspVoice(const dspVoice& o) : dspSourceObject(o) {
         _frequency.store(o._frequency.load(std::memory_order_relaxed), std::memory_order_relaxed);
+        _nextFrequency.store(o._nextFrequency.load(std::memory_order_relaxed),
+                             std::memory_order_relaxed);
+        _noteFrequency.store(o._noteFrequency.load(std::memory_order_relaxed),
+                             std::memory_order_relaxed);
         _velocity.store(o._velocity.load(std::memory_order_relaxed), std::memory_order_relaxed);
         _aftertouch.store(o._aftertouch.load(std::memory_order_relaxed), std::memory_order_relaxed);
         _pitchWheel.store(o._pitchWheel.load(std::memory_order_relaxed), std::memory_order_relaxed);
@@ -378,12 +442,14 @@ namespace YSE {
 
     private:
       aFlt _frequency{440.f};
+      aFlt _nextFrequency{440.f};
+      aFlt _noteFrequency{440.f};
       aFlt _velocity{0.f};
       aFlt _aftertouch{0.f};
       aFlt _pitchWheel{0.f};
       aBool _keyDown{true};
       const Flt* _controllers = nullptr; // audio thread only, the owner's storage
-      friend class implementationObject; // sets _aftertouch / _pitchWheel, drives intent
+      friend class implementationObject; // sets these but for frequency / velocity, drives intent
     };
 
   } // namespace SYNTH

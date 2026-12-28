@@ -24,10 +24,17 @@
   through yse_instrument.h), the virtual-analog + wavetable voice
   (add_voices_va, with per-parameter setters below), and the DX7-class 6-op FM
   voice (add_voices_fm, patched from a YseDx7Bank or the headline setters
-  below). Defining a CUSTOM dspVoice subclass from C is deliberately DEFERRED —
+  below). A patch can be the voice too: add_voices_patcher makes an instrument
+  of a YsePatcher (issue #1481), and is the way to a sound of your own from C.
+  Defining a CUSTOM dspVoice subclass from C is deliberately DEFERRED —
   it needs the same audio-thread dspSourceObject callback plumbing that keeps
   dspSourceObject unwrapped (see yse_dsp.h and docs/design/synth_core.md §1
   non-goals).
+
+  yse_synth_add_voices adds any built-in type that needs nothing but its
+  parameters, and yse_synth_set_parameter sets those by name, for every type
+  that has them (issue #1586). A new voice type comes with one more
+  YseVoiceType value and no functions of its own.
 
   Parameter reach (parity, #178): the VA voice's live patch (YSE::SYNTH::vaParams)
   is fully covered by the yse_synth_va_set_* setters below — every field is a
@@ -66,7 +73,7 @@
 #define YSE_C_SYNTH_H_INCLUDED
 
 #include "yse_common.h"
-#include "yse_enums.h" /* YseSynthPositionHandler, YseSynthHandlerParam, YseVaWaveform, YseLfoType */
+#include "yse_enums.h" /* YseSynthPositionHandler, YseSynthHandlerParam, YseVaWaveform, YseLfoType, YseVoiceType, YseSynthMonoMode, YseSynthNotePriority, YseSynthGlideMode */
 #include "yse_instrument.h" /* YseSfzInstrument, YseDx7Bank (sampler / FM assets) */
 
 #ifdef __cplusplus
@@ -91,6 +98,11 @@ typedef struct YseSound YseSound;
 #ifndef YSE_C_HANDLE_YseChannel
 #define YSE_C_HANDLE_YseChannel
 typedef struct YseChannel YseChannel;
+#endif
+#ifndef YSE_C_HANDLE_YsePatcher
+#define YSE_C_HANDLE_YsePatcher
+/** Forward declaration — see yse_patcher.h for ownership. */
+typedef struct YsePatcher YsePatcher;
 #endif
 #ifndef YSE_C_HANDLE_YseNote
 #define YSE_C_HANDLE_YseNote
@@ -126,10 +138,12 @@ YSE_C_API int yse_synth_is_valid(YseSynth* h);
    #388). Once named "foo", the engine subscribes it to the global named bus
    addresses synth.foo.note / .off / .cc / .bend / .aftertouch / .alloff, so
    note and controller events published by name reach the synth engine-side
-   with no host round-trip. Payload shapes are locked by
-   docs/design/live_coding_dsl.md ("Mapping to synth events"); delivery
-   reuses the same RT-safe message inbox as the note/controller functions
-   above. Anonymous synths (the default) are not addressable.
+   with no host round-trip. The parameters of its voices have addresses too, such
+   as synth.foo.param.filter_cutoff (see yse_synth_set_parameter). Payload shapes
+   are locked by docs/design/live_coding_dsl.md ("Mapping to synth events");
+   delivery of the events reuses the same RT-safe message inbox as the
+   note/controller functions above. Anonymous synths (the default) are not
+   addressable.
 
    NULL or "" clears the name and removes the subscriptions; renaming
    re-subscribes under the new name. Names are unique per synth: a duplicate
@@ -138,7 +152,7 @@ YSE_C_API int yse_synth_is_valid(YseSynth* h);
    between init and close. */
 YSE_C_API void yse_synth_set_name(YseSynth* h, const char* name);
 
-/* ─── voice groups (built-in voices only) ─────────────────────────────── */
+/* ─── voice groups ────────────────────────────────────────────────────── */
 
 /** Add a group of `num_voices` built-in sine voices (sine oscillator shaped
    by an ADSR envelope) responding to note numbers in
@@ -214,19 +228,137 @@ YSE_C_API YseStatus yse_synth_add_voices_sampler_ex(YseSynth* h, YseSfzInstrumen
 
 /** Add a group of virtual-analog + wavetable voices with a fresh default patch.
    This establishes the synth's VA patch; the yse_synth_va_set_* setters below
-   steer it. Call once per synth (a second call replaces which patch the setters
-   target — layering multiple VA groups is out of scope for the C API). Each
-   voice plays its own YSE_VA_NOISE sequence; yse_random_seed() (yse_system.h)
-   before this call repeats them (#1515). */
+   steer it. A second call replaces which patch the setters target;
+   yse_synth_set_parameter reaches every group. Each voice plays its own
+   YSE_VA_NOISE sequence; yse_random_seed() (yse_system.h) before this call
+   repeats them (#1515). */
 YSE_C_API YseStatus yse_synth_add_voices_va(YseSynth* h, int num_voices, int channel,
                                             int lowest_note, int highest_note);
 
 /** Add a group of DX7-class 6-operator FM voices with the built-in sine test
    patch. This establishes the synth's FM patch; select a DX7 voice into it with
    yse_synth_fm_set_patch, or dial the headline params with yse_synth_fm_set_*.
-   Call once per synth (see add_voices_va's note). */
+   A second call replaces which patch those steer. */
 YSE_C_API YseStatus yse_synth_add_voices_fm(YseSynth* h, int num_voices, int channel,
                                             int lowest_note, int highest_note);
+
+/** Add a group of voices of a built-in type with its default settings (issue
+   #1586, mirrors YSE::SYNTH::createVoice). For the types that need nothing but
+   their parameters, which yse_synth_set_parameter sets. YSE_VOICE_VA and
+   YSE_VOICE_FM do the same as yse_synth_add_voices_va and _fm.
+
+   Each group has parameters of its own, also several of one type. Only the
+   yse_synth_va_* and yse_synth_fm_* functions are limited to the VA and the FM
+   group that was added last.
+   YSE_ERR_INVALID_ARGUMENT for a value that is no type. */
+YSE_C_API YseStatus yse_synth_add_voices(YseSynth* h, YseVoiceType type, int num_voices,
+                                         int channel, int lowest_note, int highest_note);
+
+/** The release limit of yse_synth_add_voices_patcher that suits most patches,
+   in seconds. */
+#define YSE_SYNTH_RELEASE_LIMIT_DEFAULT 30.0f
+
+/** Add a group of voices that play a patch (issue #1481, mirrors
+   YSE::SYNTH::patcherVoice). Every voice gets a copy of `patcher`, with the note
+   in its `.voice` and `.voicectl` objects; what goes to the `~dac` is the voice,
+   which is mono. The patcher needs yse_patcher_init first, not a sound.
+
+   release_limit: seconds after its release at which a voice fades out and ends,
+   whatever the patch does, so that a patch that never gets silent does not keep
+   its voices. YSE_SYNTH_RELEASE_LIMIT_DEFAULT, or 0 for no limit.
+
+   While the patcher exists, the voices follow it, those of every synth that has
+   some:
+   - yse_patcher_set_parameter, yse_patcher_pass_*, yse_phandle_set_* and a
+     yse_phandle_set_params that only changes a number reach every voice by its
+     next block. There is no call for a single voice.
+   - An object or a cord more or less is there from the next note on. A note
+     that sounds is played to its end as it was. This needs yse_system_update()
+     to be called as usual.
+
+   Ownership: you keep the patcher, and destroy the patcher and the synth in
+   either order. The voices keep the patch as it was last edited, with the
+   parameter values it had, also those that are not made yet. So the patcher may
+   be destroyed right after this call, or while notes sound; only the edits end
+   then. With a path resolver installed, the voices get no files any more after
+   that. Destroying the synth leaves the patcher as it is.
+
+   YSE_ERR_INVALID_ARGUMENT if `patcher` is NULL, num_voices is not positive, or
+   release_limit is negative or not a number; YSE_ERR_NOT_INITIALIZED before
+   yse_patcher_init; YSE_ERR_GENERIC once the synth is attached to a sound. */
+YSE_C_API YseStatus yse_synth_add_voices_patcher(YseSynth* h, YsePatcher* patcher, int num_voices,
+                                                 int channel, int lowest_note, int highest_note,
+                                                 float release_limit);
+
+/* ─── parameters of the voices (issue #1586) ──────────────────────────────── */
+
+/** The parameters of the voices of a group, by name, so that a host can draw a
+   control for each without knowing the voice type. They have the shape of the
+   parameters of a patch (yse_patcher_get_parameter_count in yse_patcher.h).
+
+   A `group` is one call that added voices, numbered from 0 in the order of the
+   calls. Its parameters are there right after that call, before the synth is
+   attached, and its list never changes. Only YSE_VOICE_VA has parameters for
+   now. A group of another type has none: its count is 0. The parameters of
+   patch voices are those of their patcher.
+
+   While the synth is called "foo" (yse_synth_set_name), a number sent to the bus
+   address synth.foo.param.filter_cutoff sets filter_cutoff in every group that
+   has it, and so on for each parameter.
+
+   Any thread but the audio callback, once the groups are added. */
+
+/** How many voice groups the synth has. 0 on NULL. */
+YSE_C_API int yse_synth_get_num_groups(YseSynth* h);
+
+/** How many parameters the voices of `group` have. 0 on NULL, and for a group
+   that does not exist. */
+YSE_C_API unsigned int yse_synth_get_parameter_count(YseSynth* h, int group);
+
+/** The name of parameter `index`, snprintf style: returns the full length and
+   accepts a NULL buffer as a size query. "" and 0 past the last, for a group
+   that does not exist and on NULL. */
+YSE_C_API size_t yse_synth_get_parameter_name(YseSynth* h, int group, unsigned int index, char* buf,
+                                              size_t cap);
+
+/** What the number means, such as "Hz", in the same way. Also "" for a plain
+   number and for a choice. */
+YSE_C_API size_t yse_synth_get_parameter_unit(YseSynth* h, int group, unsigned int index, char* buf,
+                                              size_t cap);
+
+/** The value parameter `index` starts at, and the lowest and highest it takes.
+   Pass NULL for what you do not need. YSE_ERR_INVALID_ARGUMENT, with nothing
+   written, when there is no such group or parameter; YSE_ERR_INVALID_HANDLE on
+   a NULL synth. */
+YSE_C_API YseStatus yse_synth_get_parameter_range(YseSynth* h, int group, unsigned int index,
+                                                  float* default_value, float* minimum,
+                                                  float* maximum);
+
+/** For a choice, such as a waveform, the number of its values; 0 for any other
+   parameter, and when there is no such synth, group or parameter. The value of
+   a choice is the index of its label. */
+YSE_C_API unsigned int yse_synth_get_parameter_label_count(YseSynth* h, int group,
+                                                           unsigned int index);
+
+/** The name of value `label` of a choice, such as "saw", snprintf style. "" and 0
+   when there is none. */
+YSE_C_API size_t yse_synth_get_parameter_label(YseSynth* h, int group, unsigned int index,
+                                               unsigned int label, char* buf, size_t cap);
+
+/** Set a parameter of `group` by name. A value outside its range is brought into
+   it, and for a choice it is rounded to the nearest index. All voices of the
+   group have it at their next block, the notes that sound included.
+
+   YSE_ERR_INVALID_ARGUMENT, reason in yse_last_error() and nothing changed, when
+   there is no such group, its voices have no parameter with this name, or
+   `value` is not a finite number. YSE_ERR_INVALID_HANDLE on a NULL synth. */
+YSE_C_API YseStatus yse_synth_set_parameter(YseSynth* h, int group, const char* name, float value);
+
+/** The current value of a parameter. yse_synth_va_set_* changes the same values,
+   and does not keep them within the range. YSE_ERR_INVALID_ARGUMENT, with `value`
+   untouched, when there is no such group or parameter; YSE_ERR_INVALID_HANDLE
+   on a NULL synth. */
+YSE_C_API YseStatus yse_synth_get_parameter(YseSynth* h, int group, const char* name, float* value);
 
 /** ─── VA patch parameters (issue #178) ─────────────────────────────────────
    Steer the synth's VA patch (established by yse_synth_add_voices_va). Every
@@ -360,6 +492,29 @@ YSE_C_API void yse_synth_soft_pedal(YseSynth* h, int channel, int down);
    Only sampler voices (yse_synth_add_voices_sampler / _ex) react to it (issue
    #1474). */
 YSE_C_API void yse_synth_legato(YseSynth* h, int on, float offset, float crossfade, float glide);
+
+/** Play one note at a time, as a bass or a lead does. Off by default. Each voice
+   group then plays one line per channel: a new note takes over the voice of the
+   one before, and so its position, and the envelopes go on from the level they
+   have. With YSE_SYNTH_MONO_RETRIGGER each note restarts them; with
+   YSE_SYNTH_MONO_LEGATO only the pitch moves while another key is down. With
+   several keys down `priority` says which one sounds, also when that key goes up
+   and the line goes back to one of the others. A pedal keeps the note that
+   sounds. It counts for the notes that start after the call, for every voice
+   type. A sampled note cannot take over the voice of another key: the old one is
+   released, or slurred while yse_synth_legato is on, and the new one takes
+   another voice of the group. A mode or priority that does not exist is ignored
+   (issue #1588). */
+YSE_C_API void yse_synth_mono(YseSynth* h, YseSynthMonoMode mode, YseSynthNotePriority priority);
+
+/** Slide to the pitch of each note from that of the one before it on its channel,
+   in `seconds` (0..10; 0 is off, the default), whatever the interval: a straight
+   line in semitones. It starts from the pitch of that moment, and the first note
+   does not slide. With YSE_SYNTH_GLIDE_HELD only a note slides that starts while
+   another is held, by its key or by a pedal. It counts for the notes that start
+   after the call, for every voice type but the sampler, which has the `glide` of
+   yse_synth_legato. A mode that does not exist is ignored (issue #1588). */
+YSE_C_API void yse_synth_glide(YseSynth* h, float seconds, YseSynthGlideMode mode);
 
 /** Install (or clear, with NULL) the audio-thread note-rewrite hook. The
    engine stores the hook atomically; passing NULL disables the hook.

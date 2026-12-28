@@ -67,6 +67,11 @@ namespace {
       voice->velocity(velocity);
       intent = YSE::SS_WANTSTOPLAY;
     }
+    // The next note of a mono line (synth::mono).
+    void Restart(float note, float velocity = 1.f) {
+      On(note, velocity);
+      intent = YSE::SS_WANTSTORESTART;
+    }
     void Off() {
       intent = YSE::SS_WANTSTOSTOP;
     }
@@ -581,6 +586,92 @@ TEST_SUITE("patchervoice") {
     v.On(60.f);
     v.Blocks(3); // the fade-in
     CHECK(v.Last() >= 1.f);
+  }
+
+  TEST_CASE("patcherVoice: a restart sends a gate of 0 and then 1 (#1588)") {
+    YSE::patcher patch;
+    patch.create(1);
+    // The pitch, plus a tenth for each gate that closes.
+    pHandle* note = patch.CreateObject(".voice");
+    pHandle* dac = patch.CreateObject("~dac");
+    pHandle* closes = patch.CreateObject(".sel", "0");
+    pHandle* counter = patch.CreateObject(".counter");
+    pHandle* tenths = patch.CreateObject(".*", "0.1");
+    pHandle* pitch = patch.CreateObject("~sig");
+    pHandle* gates = patch.CreateObject("~sig");
+    patch.Connect(note, 0, pitch, 0);
+    patch.Connect(pitch, 0, dac, 0);
+    patch.Connect(note, 2, closes, 0);
+    patch.Connect(closes, 0, counter, 0);
+    patch.Connect(counter, 0, tenths, 0);
+    patch.Connect(tenths, 0, gates, 0);
+    patch.Connect(gates, 0, dac, 0);
+    // Which one came last.
+    pHandle* last = patch.CreateObject("~sig");
+    pHandle* open = patch.CreateObject(".*", "1000");
+    patch.Connect(note, 2, open, 0);
+    patch.Connect(open, 0, last, 0);
+    patch.Connect(last, 0, dac, 0);
+    Voice v(patch);
+    v.On(60.f);
+    CHECK(v.Last() == doctest::Approx(1060.f));
+
+    // The pitch alone, as a glide or a legato moves it.
+    v.voice->frequency(61.5f);
+    CHECK(v.Last() == doctest::Approx(1061.5f));
+    REQUIRE(v.voice->restarts());
+    v.Restart(64.f);
+    const std::vector<float> heard = v.Blocks(1);
+    CHECK(heard.front() == doctest::Approx(1064.1f)); // it goes on: no fade
+    CHECK(heard.back() == doctest::Approx(1064.1f));
+    CHECK(v.intent == YSE::SS_PLAYING);
+
+    // After the release the gate is 0 already.
+    v.Off();
+    CHECK(v.Last() == doctest::Approx(64.2f));
+    v.Restart(65.f);
+    CHECK(v.Last() == doctest::Approx(1065.2f));
+  }
+
+  TEST_CASE("patcherVoice: a restart while the voice fades out goes up from there (#1588)") {
+    YSE::patcher patch;
+    patch.create(1);
+    patch.Connect(patch.CreateObject("~sig", "0.5"), 0, patch.CreateObject("~dac"), 0);
+    Voice v(patch);
+    v.On(60.f);
+    v.Block();
+    v.Off();
+    std::vector<float> heard = v.Blocks(1);
+    CHECK(heard.back() < 0.3f);
+    v.Restart(62.f);
+    const std::vector<float> after = v.Blocks(BlocksFor(0.005) + 1);
+    heard.insert(heard.end(), after.begin(), after.end());
+    CHECK(Step(heard) < 0.01f);
+    CHECK(heard.back() == doctest::Approx(0.5f));
+    CHECK_FALSE(v.Ended());
+  }
+
+  TEST_CASE("patcherVoice: a restart waits for a patch that has been edited (#1588)") {
+    YSE::patcher patch;
+    patch.create(1);
+    pHandle* dac = patch.CreateObject("~dac");
+    patch.Connect(patch.CreateObject("~sig", "0.25"), 0, dac, 0);
+    Voice v(patch);
+    v.On(60.f);
+    v.Block();
+    CHECK(v.voice->restarts());
+    patch.Connect(patch.CreateObject("~sig", "0.5"), 0, dac, 0);
+    BringCopies();
+    // The next note has to start on the new copy, so the synth fades this one out.
+    CHECK_FALSE(v.voice->restarts());
+    // Asked too late, the note goes on with what it has.
+    v.Restart(62.f);
+    CHECK(v.Last() == doctest::Approx(0.25f));
+    v.voice->takenAway();
+    v.On(62.f);
+    v.Blocks(BlocksFor(0.005));
+    CHECK(v.Last() == doctest::Approx(0.75f));
+    CHECK(v.voice->restarts());
   }
 
   // ─── the copy ───────────────────────────────────────────────────────────────

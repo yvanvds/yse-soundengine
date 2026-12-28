@@ -1,6 +1,7 @@
 # Patches as instruments: `SYNTH::patcherVoice`
 
-Status: **the voice is built** (#1479) and follows edits (#1480); C API and benchmarks are not.
+Status: **the voice is built** (#1479), follows edits (#1480) and is in the C API (#1481); the
+benchmarks are not done.
 Tracking issue:
 [#1478](https://github.com/yvanvds/yse-soundengine/issues/1478), epic
 [#1461](https://github.com/yvanvds/yse-soundengine/issues/1461). Built in
@@ -91,9 +92,9 @@ while the synth plays. The voices keep the last definition, and there are no edi
 
 | Outlet | Value |
 | --- | --- |
-| pitch | MIDI note number, float |
+| pitch | MIDI note number, float. Moves in a glide and in a mono line (#1588) |
 | velocity | 0 to 1. Stays during the release |
-| gate | 1 at the start, 0 at the release |
+| gate | 1 at the start, 0 at the release, 0 and 1 at a restart |
 | pressure | 0 to 1 |
 | bend | -1 to 1. The patch decides the range |
 
@@ -382,7 +383,11 @@ settings are two patchers.
 - **A patch with an attack of 0** still steps when its envelope restarts, as it does for any note.
   The fade covers the 5 ms in which `~adsr` runs down, not what the patch does after it.
 - **`legato` does nothing for these voices.** `keyboardState::slurs()` says so, since a group with start
-  values for its controllers has a `keyboardState`.
+  values for its controllers has a `keyboardState`. The mono modes and the glide work (#1588): a note that
+  takes over a voice in `MONO_RETRIGGER` comes as `SS_WANTSTORESTART`, which sends a gate of 0 and then 1
+  without the fades, and a pitch that moves is sent by the rule that a value goes out when it changes. Only
+  while a newer copy waits (#1480), `restarts()` says no: the note needs that copy, so the synth fades the
+  old one out as for a steal.
 - **A voice learns its number in the group** through `dspVoice::place()`, after `clone()`, for a bang to
   `~thispoly`.
 - **The log lines** for what does nothing in a copy are warnings: one that names the objects, and one for
@@ -516,6 +521,17 @@ Known limits:
 - **Within a copy nothing changes.** These objects deliver to the `.r`s of their own patcher first, and
   `SendsOnBus()` only decides about the bus. So what follows in the copy still counts as the load or the
   message, and not as one more.
+
+## Settled while building the C API (#1481)
+
+- **`yse_synth_add_voices_patcher` takes the release limit as an argument**, since it belongs to a group and
+  is fixed with it. `YSE_SYNTH_RELEASE_LIMIT_DEFAULT` is the 30 s.
+- **The synth handle owns the `patcherVoice`** it makes, as for the other kinds, and that holds the
+  `voiceSource`. So either handle can go first.
+- **`yse_patcher_destroy` leaves a resolver that refuses every file** when the host had one. It used to remove
+  the host's, and then the voices opened files by the engine's own rules.
+- **Name and unit of a parameter have a call each**, `snprintf`-style like all text in the C API, and the
+  three numbers one together.
 
 ## Cost
 

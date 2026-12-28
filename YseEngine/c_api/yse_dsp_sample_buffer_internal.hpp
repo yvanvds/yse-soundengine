@@ -24,19 +24,23 @@
     by an earlier bind that was never taken comes back from that exchange and
     is freed here, on the control side.
   * take() — the processing thread, at the start of every call that pins.
-    When an R is pending and `retired` is empty, it swaps it in and moves the
-    one it replaces to `retired`: one exchange and one store, no allocation,
-    no lock. The R it lets go is not pinned (views never outlive a call), and
-    it is freed by the next bind() or by the destructor, on the control side.
+    When an R is pending and `retired` is empty, it moves the one in use to
+    `retired` and then swaps the new one in: one store and one exchange, no
+    allocation, no lock. The R it lets go is not pinned (views never outlive a
+    call) and not touched again, and it is freed by a bind() or by the
+    destructor, on the control side.
     A swap waits while `retired` is still full. bind() empties `retired`
-    after it publishes, so once the last bind() has returned nothing pending
-    is left waiting behind a full `retired`. What is in `retired` is never the
-    R in use, whenever bind() frees it.
+    after it publishes, and take() fills it before its exchange. So of a
+    bind() and a take() at the same time, either take() gets the new R, or
+    bind() empties `retired` and the next take() gets it. In any other order
+    `retired` can stay full, and the last binding then waits for the next
+    bind() (#1606). Each side writes the one and then reads the other, which
+    takes seq_cst.
   * The destructor frees all three: yse_dsp_processor_destroy() must not
     overlap any call on the handle, as for every processor.
 
   So no R is ever freed on the processing thread, and none is freed while a
-  view of it exists. TSan sees the hand-over through the acq_rel exchanges.
+  view of it exists. TSan sees the hand-over through the exchanges.
 */
 
 #pragma once
@@ -75,7 +79,9 @@ namespace yse_c {
     // another thread processes (see the file comment). R is
     // DSP::sampleBufferReader, DSP::sampleBufferWriter, or a type derived from
     // one that carries settings which must change together with the binding.
-    template <class R> class binding {
+    // `Atomic` is there for the test, which runs one side between two steps of
+    // the other.
+    template <class R, template <class> class Atomic = std::atomic> class binding {
     public:
       binding() = default;
       ~binding() {
@@ -95,7 +101,7 @@ namespace yse_c {
         auto next = std::make_unique<R>();
         setup(*next);
         if (buffer != nullptr) next->bind(buffer->buffer);
-        delete pending.exchange(next.release(), std::memory_order_acq_rel);
+        delete pending.exchange(next.release(), std::memory_order_seq_cst);
         release();
       }
       void bind(YseDspSampleBuffer* buffer) {
@@ -104,7 +110,7 @@ namespace yse_c {
 
       // Control thread: free the R the processing side let go, if any.
       void release() noexcept {
-        delete retired.exchange(nullptr, std::memory_order_acq_rel);
+        delete retired.exchange(nullptr, std::memory_order_seq_cst);
       }
 
       // Processing thread: swap in a pending binding, then return the one in
@@ -113,11 +119,11 @@ namespace yse_c {
         if (swapped != nullptr) *swapped = false;
         if (pending.load(std::memory_order_relaxed) != nullptr &&
             retired.load(std::memory_order_acquire) == nullptr) {
-          if (R* next = pending.exchange(nullptr, std::memory_order_acq_rel)) {
-            retired.store(current, std::memory_order_release);
-            current = next;
-            if (swapped != nullptr) *swapped = true;
-          }
+          // From here on bind() may free the old R.
+          retired.store(current, std::memory_order_seq_cst);
+          // Never null: only take() empties `pending`.
+          current = pending.exchange(nullptr, std::memory_order_seq_cst);
+          if (swapped != nullptr) *swapped = true;
         }
         return current != nullptr ? *current : idle;
       }
@@ -125,8 +131,8 @@ namespace yse_c {
     private:
       R* current = nullptr; // the processing thread's
       R idle; // never bound: pins an empty view
-      std::atomic<R*> pending{nullptr};
-      std::atomic<R*> retired{nullptr};
+      Atomic<R*> pending{nullptr};
+      Atomic<R*> retired{nullptr};
     };
 
     using reader_binding = binding<YSE::DSP::sampleBufferReader>;

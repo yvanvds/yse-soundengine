@@ -27,6 +27,7 @@ namespace YSE {
     class managerObject;
     class dspVoice;
     class positionHandler;
+    class voiceParameters;
 
     /** The control events the interface can push onto an implementation's
         lock-free inbox. #153 wires up the note ops (NOTE_ON / NOTE_OFF /
@@ -49,6 +50,31 @@ namespace YSE {
       HANDLER_PARAM,
       NOTE_POSITION,
       LEGATO, // the legato mode (issue #1474)
+      MONO, // one note at a time (issue #1588)
+      GLIDE, // the pitch slides from note to note (issue #1588)
+    };
+
+    /** @brief How ``synth::mono`` plays the notes of a channel. */
+    enum MONO_MODE {
+      MONO_OFF, ///< Every note has a voice of its own. The default.
+      MONO_RETRIGGER, ///< One note at a time. Each note restarts the envelopes.
+      MONO_LEGATO, ///< One note at a time. While another key is down only the pitch moves.
+      MONO_MODE_COUNT_, ///< Sentinel: number of modes, not a valid value. Keep last.
+    };
+
+    /** @brief Which of the keys that are down sounds in a mono mode. */
+    enum NOTE_PRIORITY {
+      PRIORITY_LAST, ///< The one that was struck last. The default.
+      PRIORITY_HIGHEST, ///< The highest one.
+      PRIORITY_LOWEST, ///< The lowest one.
+      NOTE_PRIORITY_COUNT_, ///< Sentinel: number of priorities, not a valid value. Keep last.
+    };
+
+    /** @brief Which notes ``synth::glide`` slides to. */
+    enum GLIDE_MODE {
+      GLIDE_ALWAYS, ///< Every note but the first. The default.
+      GLIDE_HELD, ///< Only a note that starts while another one is held.
+      GLIDE_MODE_COUNT_, ///< Sentinel: number of modes, not a valid value. Keep last.
     };
   } // namespace SYNTH
 

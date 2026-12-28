@@ -27,6 +27,7 @@
 #include "../dsp/ladderFilter.hpp"
 #include "../dsp/lfo.hpp"
 #include "../dsp/wavetable.hpp"
+#include "voiceParameters.hpp"
 
 namespace YSE {
   namespace SYNTH {
@@ -43,34 +44,19 @@ namespace YSE {
     };
 
     /**
-     *  @brief Live-settable patch shared by every voice of one synth.
+     *  @brief The settings of ``vaParams`` that can change while voices play.
      *
-     *  A ``vaParams`` is the "sound" — all continuous parameters are atomics
-     *  read on the audio thread, so they can be tweaked from a control thread
-     *  while voices play, glitch-free (no allocation, no locks). All voices of
-     *  a synth share **one** ``vaParams`` (the prototype's, carried across
-     *  ``clone()`` by shared pointer), while each voice keeps its own
-     *  independent oscillator phase, filter state and envelope state.
-     *
-     *  Retain the shared pointer (``vaVoice::patch()``) if you want to keep
-     *  editing the patch after the prototype has been handed to
-     *  ``synth::addVoices`` and destroyed.
-     *
-     *  The wavetable bank (used by ``VA_WAVETABLE`` mode) is built once and is
-     *  intended to be populated **before** playback via ``loadWavetable`` —
-     *  like voice allocation, table (re)building is a setup-thread operation,
-     *  not an audio-thread one. The morph *position* is the live control.
+     *  Every field here has an entry in ``vaParams::list``, which gives its name
+     *  and range (issue #1586). Add nothing but such atomics: a test compares the
+     *  size of this class with the length of the list.
      */
-    class API vaParams {
+    class API vaSettings {
     public:
       /** @brief Number of oscillators per voice. */
       static const int kNumOsc = 3;
 
       /** @brief Construct a sensible default patch (osc 1 saw, gentle filter). */
-      vaParams();
-
-      vaParams(const vaParams&) = delete;
-      vaParams& operator=(const vaParams&) = delete;
+      vaSettings();
 
       // ---- oscillator section (per oscillator) -------------------------------
       aInt oscWave[kNumOsc]; ///< VA_WAVEFORM per oscillator.
@@ -102,6 +88,37 @@ namespace YSE {
 
       // ---- output ------------------------------------------------------------
       aFlt gain; ///< Master voice gain in [0, 1].
+    };
+
+    /**
+     *  @brief Live-settable patch shared by every voice of one synth.
+     *
+     *  A ``vaParams`` is the "sound" — all continuous parameters are atomics
+     *  read on the audio thread, so they can be tweaked from a control thread
+     *  while voices play, glitch-free (no allocation, no locks). All voices of
+     *  a synth share **one** ``vaParams`` (the prototype's, carried across
+     *  ``clone()`` by shared pointer), while each voice keeps its own
+     *  independent oscillator phase, filter state and envelope state.
+     *
+     *  Retain the shared pointer (``vaVoice::patch()``) if you want to keep
+     *  editing the patch after the prototype has been handed to
+     *  ``synth::addVoices`` and destroyed.
+     *
+     *  The wavetable bank (used by ``VA_WAVETABLE`` mode) is built once and is
+     *  intended to be populated **before** playback via ``loadWavetable`` —
+     *  like voice allocation, table (re)building is a setup-thread operation,
+     *  not an audio-thread one. The morph *position* is the live control.
+     */
+    class API vaParams : public vaSettings {
+    public:
+      vaParams();
+
+      vaParams(const vaParams&) = delete;
+      vaParams& operator=(const vaParams&) = delete;
+
+      /** @brief The settings by name. It shows and sets the same values as the
+       *         fields. */
+      voiceParameters list;
 
       // ---- shared oscillator source tables -----------------------------------
       // Band-limited single-cycle tables shared (read-only on the audio thread)
@@ -226,12 +243,20 @@ namespace YSE {
 
       // ---- dspVoice contract -------------------------------------------------
 
+      /** @brief The settings of the shared patch by name. It keeps the patch alive. */
+      std::shared_ptr<voiceParameters> parameterList() const override;
+
       /** @brief Render one block, honouring and settling ``intent``. Audio-thread only. */
       void process(SOUND_STATUS& intent) override;
 
       /** @brief Return a new voice sharing this voice's patch, with fresh DSP state. Setup-thread
        * only. */
       dspVoice* clone() override;
+
+      /** @brief A note can take over this voice without a jump. */
+      bool restarts() const override {
+        return true;
+      }
 
     protected:
       /** @brief Copy-construct: share the patch, rebuild independent DSP state. */
@@ -263,6 +288,7 @@ namespace YSE {
 
       enum Phase { IDLE, PLAYING, RELEASING };
       Phase phase;
+      Flt level = 0.f; // gain and velocity the last block ended with
     };
 
   } // namespace SYNTH

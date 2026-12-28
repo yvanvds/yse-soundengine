@@ -277,6 +277,8 @@ void YSE::PLAYER::implementationObject::setVoiceFromMotif(voice& v, Flt delta,
     v.motifTime = 0;
   }
 
+  // The end of this block, in seconds from the start of the motif. Add the block
+  // once only: the notes and the end of the motif go by the same time (#1568).
   v.motifTime += delta;
 
   while (v.motifPos < v.motif.size() && v.motif[v.motifPos].getPosition() < v.motifTime) {
@@ -297,7 +299,6 @@ void YSE::PLAYER::implementationObject::setVoiceFromMotif(voice& v, Flt delta,
     v.motifPos++;
   }
 
-  v.motifTime += delta;
   if (v.motifTime >= v.duration) {
     v.motif.clear();
     v.motifPlaying = false;

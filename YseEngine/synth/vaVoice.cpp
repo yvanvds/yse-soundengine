@@ -11,6 +11,9 @@
 
 #include <algorithm>
 #include <cmath>
+#include <string>
+#include <utility>
+#include <vector>
 
 #include "../dsp/generators/whiteSource.hpp"
 #include "../dsp/math.hpp"
@@ -95,7 +98,7 @@ namespace YSE {
 
     // ─── vaParams ───────────────────────────────────────────────────────────────
 
-    vaParams::vaParams()
+    vaSettings::vaSettings()
       : wavetablePosition(0.f),
         cutoff(2000.f),
         resonance(0.1f),
@@ -116,10 +119,7 @@ namespace YSE {
         lfoToPitch(0.f),
         lfoToCutoff(0.f),
         lfoToWavetable(0.f),
-        gain(0.8f),
-        sawTable(kTableLen),
-        triTable(kTableLen),
-        sineTable(kTableLen) {
+        gain(0.8f) {
       // Per-oscillator defaults: a single saw voice out of the box.
       for (int i = 0; i < kNumOsc; i++) {
         oscWave[i].store(VA_SAW, std::memory_order_relaxed);
@@ -127,7 +127,54 @@ namespace YSE {
         oscLevel[i].store(i == 0 ? 0.8f : 0.f, std::memory_order_relaxed);
         oscPulseWidth[i].store(0.5f, std::memory_order_relaxed);
       }
+    }
 
+    // The entries of vaParams::list, one for each field of vaSettings. The labels
+    // are in the order of VA_WAVEFORM and DSP::LFO_TYPE.
+    static std::vector<voiceParameters::entry> vaEntries(vaSettings& p) {
+      const std::vector<std::string> waves{"saw",  "pulse", "triangle",
+                                           "sine", "noise", "wavetable"};
+      const std::vector<std::string> shapes{"none", "saw",    "saw_reversed", "triangle",
+                                            "sine", "square", "random"};
+      std::vector<voiceParameters::entry> list;
+      for (int i = 0; i < vaSettings::kNumOsc; i++) {
+        const std::string osc = "osc" + std::to_string(i + 1) + "_";
+        list.emplace_back(osc + "wave", p.oscWave[i], waves);
+        list.emplace_back(osc + "detune", p.oscDetune[i], -24.f, 24.f, "semitones");
+        list.emplace_back(osc + "level", p.oscLevel[i], 0.f, 1.f);
+        list.emplace_back(osc + "pulse_width", p.oscPulseWidth[i], 0.01f, 0.99f);
+      }
+      list.emplace_back("wavetable_position", p.wavetablePosition, 0.f, 1.f);
+
+      list.emplace_back("filter_cutoff", p.cutoff, 20.f, 20000.f, "Hz");
+      list.emplace_back("filter_resonance", p.resonance, 0.f, 1.f);
+      list.emplace_back("filter_key_tracking", p.keyTracking, 0.f, 1.f);
+      list.emplace_back("filter_env_amount", p.filterEnvAmount, -8.f, 8.f, "octaves");
+      list.emplace_back("filter_velocity_amount", p.filterVelAmount, -8.f, 8.f, "octaves");
+
+      list.emplace_back("amp_attack", p.ampAttack, 0.f, 20.f, "s");
+      list.emplace_back("amp_decay", p.ampDecay, 0.f, 20.f, "s");
+      list.emplace_back("amp_sustain", p.ampSustain, 0.f, 1.f);
+      list.emplace_back("amp_release", p.ampRelease, 0.f, 20.f, "s");
+      list.emplace_back("amp_velocity_amount", p.ampVelAmount, 0.f, 1.f);
+
+      list.emplace_back("filter_attack", p.filterAttack, 0.f, 20.f, "s");
+      list.emplace_back("filter_decay", p.filterDecay, 0.f, 20.f, "s");
+      list.emplace_back("filter_sustain", p.filterSustain, 0.f, 1.f);
+      list.emplace_back("filter_release", p.filterRelease, 0.f, 20.f, "s");
+
+      list.emplace_back("lfo_shape", p.lfoType, shapes);
+      list.emplace_back("lfo_rate", p.lfoRate, 0.f, 50.f, "Hz");
+      list.emplace_back("lfo_to_pitch", p.lfoToPitch, -24.f, 24.f, "semitones");
+      list.emplace_back("lfo_to_cutoff", p.lfoToCutoff, -8.f, 8.f, "octaves");
+      list.emplace_back("lfo_to_wavetable", p.lfoToWavetable, 0.f, 1.f);
+
+      list.emplace_back("gain", p.gain, 0.f, 1.f);
+      return list;
+    }
+
+    vaParams::vaParams()
+      : list(vaEntries(*this)), sawTable(kTableLen), triTable(kTableLen), sineTable(kTableLen) {
       // Built-in band-limited shape tables.
       sawTable.createSaw(kHarmonics, kTableLen);
       triTable.createTriangle(kHarmonics, kTableLen);
@@ -195,6 +242,10 @@ namespace YSE {
       filEnv.reset();
     }
 
+    std::shared_ptr<voiceParameters> vaVoice::parameterList() const {
+      return {params, &params->list};
+    }
+
     dspVoice* vaVoice::clone() {
       return new vaVoice(*this);
     }
@@ -250,21 +301,22 @@ namespace YSE {
     void vaVoice::process(SOUND_STATUS& intent) {
       if (samples.empty()) return; // degenerate 0-channel voice — nothing to render
       const UInt n = samples[0].getLength();
-      const bool newNote = intent == SS_WANTSTOPLAY;
+      // The next note of a mono line, while this voice sounds.
+      const bool goesOn = intent == SS_WANTSTORESTART && phase != IDLE;
+      const bool newNote = intent == SS_WANTSTOPLAY || (intent == SS_WANTSTORESTART && !goesOn);
 
       // ---- lifecycle / gates -------------------------------------------------
       if (intent == SS_WANTSTOPLAY || intent == SS_WANTSTORESTART) {
-        // Restart oscillator phase and re-gate the envelopes. A new note starts
-        // from rest: the one before it can have been cut anywhere, by a stop of
-        // the sound (issue #1528) or by stealing, and is not heard any more. A
-        // restart goes on from the current levels and ladder state, which
-        // avoids a click.
+        // Re-gate the envelopes. A new note starts from rest: the one before it
+        // can have been cut anywhere, by a stop of the sound (issue #1528) or by
+        // stealing, and is not heard any more. A restart goes on from the current
+        // levels, oscillator phases and ladder state, which avoids a click.
         if (newNote) {
           ampEnv.reset();
           filEnv.reset();
+          for (int o = 0; o < vaParams::kNumOsc; o++)
+            oscPhase[o] = 0.0;
         }
-        for (int o = 0; o < vaParams::kNumOsc; o++)
-          oscPhase[o] = 0.0;
         ampEnv.gateOn();
         filEnv.gateOn();
         phase = PLAYING;
@@ -331,6 +383,12 @@ namespace YSE {
         const Flt hz = baseHz * std::exp2(semi / 12.f);
         inc[o] = static_cast<Dbl>(hz) / static_cast<Dbl>(sr);
       }
+      // In a glide the pitch moves on every sample, in a straight line.
+      const Flt nextHz = getNextFrequency();
+      const bool slides = nextHz != baseHz;
+      const Dbl slide = slides ? std::pow(static_cast<Dbl>(nextHz) / static_cast<Dbl>(baseHz),
+                                          1.0 / static_cast<Dbl>(n))
+                               : 1.0;
       const Flt wtPos = clampf(p.wavetablePosition.load(std::memory_order_relaxed) +
                                    lfoS * p.lfoToWavetable.load(std::memory_order_relaxed),
                                0.f, 1.f);
@@ -350,7 +408,13 @@ namespace YSE {
 
       // Amplitude: velocity blend then master gain.
       const Flt ampVelAmt = p.ampVelAmount.load(std::memory_order_relaxed);
-      const Flt g = p.gain.load(std::memory_order_relaxed) * ((1.f - ampVelAmt) + ampVelAmt * vel);
+      Flt g = p.gain.load(std::memory_order_relaxed) * ((1.f - ampVelAmt) + ampVelAmt * vel);
+      // A restart goes to the new velocity within this block.
+      const Flt gStep = goesOn ? (g - level) / static_cast<Flt>(n) : 0.f;
+      if (goesOn)
+        std::swap(g, level);
+      else
+        level = g;
 
       // ---- per-sample render -------------------------------------------------
       Flt* out = samples[0].getPtr();
@@ -364,7 +428,12 @@ namespace YSE {
         }
         const Flt filt = filter.process(oscSum);
         const Flt a = ampEnv.tick();
+        g += gStep;
         out[i] = filt * a * g;
+        if (slides) {
+          for (Dbl& oscInc : inc)
+            oscInc *= slide;
+        }
       }
 
       // Mirror the mono voice signal to any extra output channels.

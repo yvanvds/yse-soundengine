@@ -85,6 +85,16 @@ namespace YSE {
       Flt glide;
     };
 
+    // The mono mode and the glide (issue #1588). The glide in seconds, 0 = off.
+    struct MonoData {
+      MONO_MODE mode;
+      NOTE_PRIORITY priority;
+    };
+    struct GlideData {
+      Flt seconds;
+      GLIDE_MODE mode;
+    };
+
     class messageObject {
     public:
       /** Selects which member of the union below is live. */
@@ -101,6 +111,8 @@ namespace YSE {
         HandlerParamData handlerParam; // HANDLER_PARAM
         NotePositionData notePosition; // NOTE_POSITION
         LegatoData legato; // LEGATO
+        MonoData mono; // MONO
+        GlideData glide; // GLIDE
       };
     };
 

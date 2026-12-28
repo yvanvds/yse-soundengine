@@ -789,4 +789,78 @@ TEST_SUITE("playersynth") {
     YSE::System().close();
   }
 
+  // Issue #1568. The player added the block's time to a motif's time twice, so a
+  // motif played at twice the speed it was written at.
+  TEST_CASE("playersynth: a motif plays at the speed it was written at (#1568)") {
+    YSE::System().close();
+    if (!YSE::System().initOffline()) return;
+    g_noteLog.clear();
+
+    YSE::SYNTH::sineVoice proto;
+    {
+      YSE::synth syn;
+      syn.create().addVoices(proto, 16);
+      syn.onNoteEvent(logNote);
+      {
+        YSE::sound snd;
+        snd.create(syn);
+        REQUIRE(bringReady(syn, 16));
+        snd.play();
+
+        // Four notes half a second apart. The motif ends with the last one, 0.1
+        // seconds after that started.
+        YSE::motif mot;
+        for (int i = 0; i < 4; ++i)
+          mot.add(YSE::MUSIC::pNote(static_cast<float>(i) * 0.5f, 60.f, 0.8f, 0.1f));
+        mot.setLength();
+        CHECK(mot.getLength() == doctest::Approx(1.6f));
+
+        YSE::player pl;
+        pl.create(syn);
+        pl.setMinimumGap(0.f).setMaximumGap(0.f);
+        pl.playMotifs(1.f); // motifs only
+        bool partial = false;
+        SUBCASE("whole motifs") {}
+        SUBCASE("partial motifs") {
+          pl.playPartialMotifs(1.f);
+          partial = true;
+        }
+        pl.addMotif(mot).play();
+
+        // When each note starts, in seconds of rendered audio.
+        const double block = static_cast<double>(YSE::STANDARD_BUFFERSIZE) /
+                             static_cast<double>(YSE::System().getSampleRate());
+        const int blocks = static_cast<int>(5.0 / block);
+        std::vector<double> starts;
+        for (int i = 0; i < blocks; ++i) {
+          g_noteLog.clear();
+          run(1);
+          for (const auto& e : g_noteLog)
+            if (e.on) starts.push_back(i * block);
+        }
+
+        // A note starts with a block, so each time can be one block off.
+        const double slack = 2.0 * block;
+        REQUIRE(starts.size() >= 8u);
+        for (std::size_t i = 1; i < starts.size(); ++i) {
+          const double gap = starts[i] - starts[i - 1];
+          CAPTURE(i);
+          CAPTURE(gap);
+          // To the next note of the motif, or from its last note to the next motif.
+          const bool nextNote = std::abs(gap - 0.5) <= slack;
+          const bool nextMotif = std::abs(gap - 0.1) <= slack;
+          if (partial)
+            CHECK((nextNote || nextMotif));
+          else
+            CHECK((i % 4 == 0 ? nextMotif : nextNote));
+        }
+        snd.stop();
+        YSE::System().renderOffline(8);
+      }
+      drain(100);
+    }
+    drain(100);
+    YSE::System().close();
+  }
+
 } // TEST_SUITE("playersynth")

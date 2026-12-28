@@ -745,6 +745,11 @@ before the first gate. While the note sounds, pressure and bend are sent as they
 change. At the release only the gate is sent; pitch and velocity keep the values
 of the note. A note held by a pedal is released when the pedal comes up.
 
+While the synth glides, the pitch is sent in every block, with a fraction. In a
+mono mode a new note can take over the voice while it sounds. A legato note then
+only sends its pitch. A note that restarts the envelopes sends everything, with a
+gate of 0 just before the 1.
+
 The gate is 1 whatever the velocity is. Multiply the envelope by the velocity
 for a sound that follows it.
 

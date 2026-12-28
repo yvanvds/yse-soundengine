@@ -39,7 +39,7 @@ option(YSE_BUILD_C_API
   "Build the extern \"C\" ABI bridge (yse_*) inside libyse so language bindings (Dart, Python, ...) can consume the DLL without C++ ABI compatibility"
   ON)
 option(YSE_BUILD_TOOLS
-  "Build developer tools: dump_patcher_meta (regenerates documentation/source/_data/patcher_objects.json) and check_sfz (checks .sfz instruments). OFF in CI/release builds; turned on automatically by `python yse.py dump-patcher-meta` and `check-sfz`."
+  "Build developer tools: dump_patcher_meta (regenerates documentation/source/_data/patcher_objects.json), check_sfz (checks .sfz instruments) and render_voice (writes WAV files of a voice type). OFF in CI/release builds; turned on automatically by `python yse.py dump-patcher-meta`, `check-sfz` and `render-voice`."
   OFF)
 # YSE_ENABLE_PYTHON: embed a CPython interpreter for the live-coding DSL
 # (epic #119, infra issue #124). Desktop only — Android is explicitly
@@ -310,6 +310,7 @@ endif()
 if(YSE_BUILD_TOOLS)
   add_subdirectory(tools/dump_patcher_metadata)
   add_subdirectory(tools/check_sfz)
+  add_subdirectory(tools/render_voice)
 endif()
 
 # ── Benchmarks ────────────────────────────────────────────────────────────────

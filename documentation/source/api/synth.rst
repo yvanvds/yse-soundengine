@@ -36,6 +36,16 @@ The synth
 .. doxygenfile:: synth/synthInterface.hpp
    :project: libYSE
 
+One note at a time, and glides
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+:cpp:func:`YSE::synth::mono` makes a synth play one line per channel, legato or
+with a restart for each note, and :cpp:func:`YSE::synth::glide` slides from note
+to note. Both work with every voice type, also your own: the pitch moves in
+:cpp:func:`YSE::SYNTH::dspVoice::getFrequency`. See
+:ref:`the instruments tutorial <tutorial-mono-glide>`. The slur between sampled
+notes is :cpp:func:`YSE::synth::legato`.
+
 The voice model
 ---------------
 
@@ -46,6 +56,25 @@ use one of the built-in voices below.
    :project: libYSE
 
 .. doxygenfile:: synth/sineVoice.hpp
+   :project: libYSE
+
+Parameters by name
+------------------
+
+A voice type can list its settings: a name, a default, a range and a unit for
+each, or the labels of a choice such as a waveform. A program can draw a control
+for each and set them while notes sound, without knowing the voice type. Ask the
+synth with :cpp:func:`YSE::synth::parameterList`; see
+:ref:`the instruments tutorial <tutorial-voice-parameters>`. Of the built-in
+voices only the virtual-analog one has a list.
+
+.. doxygenfile:: synth/voiceParameters.hpp
+   :project: libYSE
+
+Voices by type
+~~~~~~~~~~~~~~
+
+.. doxygenfile:: synth/voiceFactory.hpp
    :project: libYSE
 
 Virtual-analog voice

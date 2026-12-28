@@ -121,6 +121,18 @@ namespace YSE {
       static const uint8_t pitchmodsenstab[] = {0, 10, 20, 33, 55, 92, 153, 255};
 
       void Dx7Note::init(const char patch[156], int midinote, int velocity) {
+        set(patch, midinote, velocity, false);
+      }
+
+      void Dx7Note::restart(const char patch[156], int midinote, int velocity) {
+        set(patch, midinote, velocity, true);
+      }
+
+      void Dx7Note::transpose(int32_t logfreq) {
+        transpose_ = logfreq;
+      }
+
+      void Dx7Note::set(const char patch[156], int midinote, int velocity, bool goesOn) {
         int rates[4];
         int levels[4];
         for (int op = 0; op < 6; op++) {
@@ -139,7 +151,13 @@ namespace YSE {
           outlevel += ScaleVelocity(velocity, patch[off + 15]);
           outlevel = max(0, outlevel);
           int rate_scaling = ScaleRate(midinote, patch[off + 13]);
-          env_[op].init(rates, levels, outlevel, rate_scaling);
+          if (goesOn) {
+            env_[op].restart(rates, levels, outlevel, rate_scaling);
+          } else {
+            env_[op].init(rates, levels, outlevel, rate_scaling);
+            params_[op].phase = 0;
+            params_[op].gain[1] = 0;
+          }
 
           int mode = patch[off + 17];
           int coarse = patch[off + 18];
@@ -147,14 +165,18 @@ namespace YSE {
           int detune = patch[off + 20];
           int32_t freq = osc_freq(midinote, mode, coarse, fine, detune);
           basepitch_[op] = freq;
-          params_[op].phase = 0;
-          params_[op].gain[1] = 0;
+          fixed_[op] = mode != 0;
         }
         for (int i = 0; i < 4; i++) {
           rates[i] = patch[126 + i];
           levels[i] = patch[130 + i];
         }
-        pitchenv_.set(rates, levels);
+        if (goesOn) {
+          pitchenv_.restart(rates, levels);
+        } else {
+          pitchenv_.set(rates, levels);
+        }
+        transpose_ = 0;
         algorithm_ = patch[134];
         int feedback = patch[135];
         fb_shift_ = feedback != 0 ? 8 - feedback : 16;
@@ -178,7 +200,8 @@ namespace YSE {
           params_[op].gain[0] = params_[op].gain[1];
           int32_t level = env_[op].getsample();
           int32_t gain = Exp2::lookup(level - (14 * (1 << 24)));
-          params_[op].freq = Freqlut::lookup(basepitch_[op] + pitchmod);
+          const int32_t pitch = basepitch_[op] + (fixed_[op] ? 0 : transpose_);
+          params_[op].freq = Freqlut::lookup(pitch + pitchmod);
           params_[op].gain[1] = gain;
         }
         core_.compute(buf, params_, algorithm_, fb_buf_, fb_shift_);

@@ -59,8 +59,78 @@ it:
 
 To use a patch as an effect instead, wrap it with
 ``yse_dsp_patcher_insert_create`` (``yse_c/yse_dsp_modules.h``) and attach
-the result with ``yse_sound_set_dsp`` or ``yse_channel_set_dsp``. See
-:doc:`index` for both ways of hosting a patch.
+the result with ``yse_sound_set_dsp`` or ``yse_channel_set_dsp``. To play it
+with notes, make it the voices of a synth: see `A patch as an instrument`_.
+:doc:`index` compares the ways of hosting a patch.
+
+A patch as an instrument
+------------------------
+
+``yse_synth_add_voices_patcher`` (``yse_c/yse_synth.h``) gives a synth voices
+that play a patch. The patch gets its note from ``.voice`` and ``.voicectl``;
+:doc:`synth_voice` explains what is different inside a voice.
+
+.. code-block:: c
+
+   #include "yse_c/yse_patcher.h"
+   #include "yse_c/yse_sound.h"
+   #include "yse_c/yse_synth.h"
+
+   YsePatcher* p = yse_patcher_create();
+   yse_patcher_init(p, 1);                 /* a voice is mono */
+   yse_patcher_parse_json(p, json);        /* with a .voice and a ~dac */
+
+   YseSynth* synth = yse_synth_create();
+   YseSound* sound = yse_sound_create();
+   if (yse_synth_add_voices_patcher(synth, p, 8, 0, 0, 127,   /* omni, every key */
+                                    YSE_SYNTH_RELEASE_LIMIT_DEFAULT) != YSE_OK ||
+       yse_synth_attach_to_sound(synth, sound, NULL, 1.0f) != YSE_OK) {
+     fprintf(stderr, "synth: %s\n", yse_last_error());
+   }
+   yse_sound_play(sound);
+
+   yse_synth_note_on(synth, 1, 60, 0.8f);
+   yse_patcher_set_parameter(p, "cutoff", 1200.0f);   /* in all eight voices */
+
+- Add the voices before ``yse_synth_attach_to_sound``, like those of every
+  other kind.
+- You go on editing the one patcher. Whatever you send to it or to one of its
+  objects reaches every voice, so there are no separate calls for voices. A new
+  object or cord is there from the next note on.
+- The last argument is the time in seconds after which a released voice ends in
+  any case. 0 means no limit.
+- The patcher and the synth may be destroyed in either order. Without the
+  patcher the voices play the patch as it was last edited, and there are no
+  edits any more. Nor are there files, when a path resolver was installed.
+  Do not remove the resolver first: the voices would then open files by the
+  engine's own rules (:ref:`files-trust`).
+
+Parameters
+----------
+
+A patch declares the values it wants to be controlled by with ``.param`` and
+``~param`` (:doc:`host_io`). A host can list them, and so draw a knob for every
+parameter of a patch it did not write:
+
+.. code-block:: c
+
+   unsigned int n = yse_patcher_get_parameter_count(p);
+   for (unsigned int i = 0; i < n; i++) {
+     char name[64], unit[32];
+     float start, low, high, now;
+     yse_patcher_get_parameter_name(p, i, name, sizeof name);
+     yse_patcher_get_parameter_unit(p, i, unit, sizeof unit);
+     yse_patcher_get_parameter_range(p, i, &start, &low, &high);
+     yse_patcher_get_parameter(p, name, &now);
+     printf("%s: %g %s (%g to %g, starts at %g)\n", name, now, unit, low, high, start);
+   }
+
+   yse_patcher_set_parameter(p, "cutoff", 1200.0f);
+
+This works for every patcher: in a sound, as an effect, as an instrument, or
+before anything plays it. An edit can change the list, so read it again after
+one. ``yse_patcher_get_param_count`` and its companions are something else: they
+describe the arguments of an object *type* (`Metadata for editors`_).
 
 Ownership
 ---------
@@ -74,7 +144,7 @@ Ownership
    * - ``YsePatcher*`` from ``yse_patcher_create``
      - You, with ``yse_patcher_destroy``. It owns every object in it.
        Keep it alive while a sound plays it or an insert wraps it: neither
-       takes ownership.
+       takes ownership. The voices of a synth do not need it.
    * - ``YsePHandle*`` from ``yse_patcher_create_object``, the enumeration
        calls or ``yse_patcher_get_container``
      - The patcher. Remove an object with ``yse_patcher_delete_object``; never
@@ -139,8 +209,8 @@ patcher as soon as the user closes it, before the next patch is built:
 - It cannot be undone. A buffer the closing patcher names later is private to
   it.
 
-``yse_patcher_destroy`` does the same when a sound still owns the patcher, so
-a host that destroys the patch at once does not need the extra call. The
+``yse_patcher_destroy`` does the same when a sound still owns the patcher or a
+synth has voices of it, so a host that destroys the patch at once does not need the extra call. The
 contents ``.coll``, ``.dict``, ``.array`` and ``.value`` share are scoped by
 the patcher's name instead; ``yse_patcher_set_name(p, NULL)`` moves a closing
 patcher away from those.
@@ -155,7 +225,7 @@ depends on the return type:
 
 - **Status functions** (``yse_patcher_init``,
   ``yse_patcher_set_name``, ``yse_patcher_parse_json``,
-  ``yse_patcher_set_send_callback``) return ``YSE_OK`` or an error code:
+  ``yse_patcher_set_parameter``, ``yse_patcher_set_send_callback``) return ``YSE_OK`` or an error code:
   ``YSE_ERR_INVALID_HANDLE`` for a ``NULL`` patcher,
   ``YSE_ERR_INVALID_ARGUMENT`` for a bad argument,
   ``YSE_ERR_NOT_INITIALIZED`` for ``yse_patcher_parse_json`` before
@@ -194,6 +264,7 @@ is not 0. Pass a ``NULL`` buffer to ask for the size first:
    }
 
 The same pattern works for ``yse_patcher_get_name``,
+``yse_patcher_get_parameter_name``, ``yse_patcher_get_parameter_unit``,
 ``yse_phandle_get_type``, ``yse_phandle_get_params``,
 ``yse_phandle_get_gui_value``, ``yse_phandle_get_gui_value_at``,
 ``yse_phandle_get_gui_property`` and ``yse_phandle_get_state``. A value can change between the size query
@@ -262,6 +333,16 @@ The header by task
        (queued, by receiver name); ``yse_phandle_set_bang`` / ``_int`` /
        ``_float`` / ``_list`` (at once, into one inlet)
      - :doc:`host_io`
+   * - List and set parameters
+     - ``yse_patcher_get_parameter_count``,
+       ``yse_patcher_get_parameter_name``,
+       ``yse_patcher_get_parameter_unit``,
+       ``yse_patcher_get_parameter_range``,
+       ``yse_patcher_set_parameter``, ``yse_patcher_get_parameter``
+     - `Parameters`_, :doc:`host_io`
+   * - Play it with notes
+     - ``yse_synth_add_voices_patcher`` in ``yse_c/yse_synth.h``
+     - `A patch as an instrument`_, :doc:`synth_voice`
    * - Get messages out
      - ``yse_patcher_set_send_callback``, ``yse_patcher_free_message``; for
        values sent on the bus, ``yse_bus_subscribe`` in ``yse_c/yse_bus.h``

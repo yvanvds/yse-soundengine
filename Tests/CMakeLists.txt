@@ -99,6 +99,7 @@ set(YSE_TEST_SOURCES
   utils/test_mpmcqueue.cpp
   utils/test_interpolators.cpp
   utils/test_intrusive_list.cpp
+  utils/test_object_handoff.cpp
   utils/test_snapshot_handoff.cpp
   utils/test_random.cpp
   utils/test_file_functions.cpp
@@ -574,10 +575,15 @@ set(YSE_TEST_SOURCES
   synth/test_synth_close.cpp
   synth/test_synth_positioning.cpp
   synth/test_synth_handlers.cpp
+  synth/test_synth_mono.cpp
   synth/test_synth_bus.cpp
   synth/test_patcher_voice.cpp
   synth/test_patcher_voice_synth.cpp
   synth/test_sample_stream.cpp
+  synth/test_voice_parameters.cpp
+  # The render_voice tool (#1586).
+  synth/test_render_voice.cpp
+  "${CMAKE_SOURCE_DIR}/tools/render_voice/voiceRender.cpp"
   synth/test_c_api_synth.cpp
   synth/test_c_api_instrument.cpp
   dsp/test_panner.cpp
@@ -692,6 +698,7 @@ target_include_directories(doctest INTERFACE
 target_include_directories(yse_tests PRIVATE
   ${CMAKE_CURRENT_SOURCE_DIR}
   "${CMAKE_SOURCE_DIR}/tools/check_sfz"
+  "${CMAKE_SOURCE_DIR}/tools/render_voice"
 )
 
 target_link_libraries(yse_tests
@@ -852,7 +859,7 @@ add_test(
   # `devicerefresh` (issue #1026 device enumeration without a stream) needs a
   # process where PortAudio has never been initialised, like `devicelayer`, and
   # drives System::init()/close() cycles. It runs in yse_tests_devicerefresh.
-  COMMAND yse_tests --test-suite-exclude=integration,lifecycle,synthlifecycle,synthpositioning,synthhandlers,synthbus,patchervoicesynth,exitorder,midiexitorder,samplestream,synthcapi,instrumentcapi,midisynth,playersynth,playercapi,sendstress,channelcapi,synthdemos,clock,clip,buscapi,capisurface,logsafety,devicelayer,offlinesession,devicerefresh,capilowcov,capilowcovlife --duration=true
+  COMMAND yse_tests --test-suite-exclude=integration,lifecycle,synthlifecycle,synthpositioning,synthhandlers,synthmono,synthbus,patchervoicesynth,exitorder,midiexitorder,samplestream,synthcapi,instrumentcapi,midisynth,playersynth,playercapi,sendstress,channelcapi,synthdemos,clock,clip,buscapi,capisurface,logsafety,devicelayer,offlinesession,devicerefresh,capilowcov,capilowcovlife --duration=true
   WORKING_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
 )
 # The timeout kills a hung process, not a slow one, so it is sized like the
@@ -1078,6 +1085,17 @@ add_test(
   WORKING_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
 )
 set_tests_properties(yse_tests_synthhandlers PROPERTIES LABELS "synth;lifecycle")
+
+# Mono modes and glides for every voice type, behind a sound (issue #1588).
+# Isolated in its own process for the same reason: every case drives
+# System::initOffline()/close(). The cases without an engine are in
+# yse_tests_synth.
+add_test(
+  NAME    yse_tests_synthmono
+  COMMAND yse_tests --test-suite=synthmono
+  WORKING_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
+)
+set_tests_properties(yse_tests_synthmono PROPERTIES LABELS "synth;lifecycle")
 
 # A patch as the voice of a synth (issue #1479). Isolated in its own process for
 # the same reason as yse_tests_synthpositioning: every case drives

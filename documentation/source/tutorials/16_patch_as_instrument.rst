@@ -74,6 +74,8 @@ patcher.
 To load the patch from a file instead, replace ``BuildInstrument(patch)`` by
 ``patch.ParseJSON(text)`` with the contents of ``patcher_voice.yap``.
 
+In C, ``yse_synth_add_voices_patcher`` does the same (:doc:`/patcher/c_api`).
+
 Playing it
 ----------
 

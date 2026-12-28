@@ -19,6 +19,7 @@
 #include "../../headers/constants.hpp"
 #include "../../headers/defines.hpp"
 #include "../../headers/types.hpp"
+#include "../../utils/objectHandoff.hpp"
 #include "../buffer.hpp"
 #include "../delay/pitchShifter.hpp"
 #include "playerOutputs.hpp"
@@ -303,7 +304,8 @@ namespace YSE {
        *         Blocks on the disk; a cue whose file no longer opens has no
        *         stream. False when one did not open. */
       bool sync();
-      /** @brief Free the streams the audio thread let go. */
+      /** @brief Free the streams the audio thread let go. Only memory waits
+       *         for this: the audio thread takes new streams without it. */
       void collect();
 
       // ─── the audio thread ─────────────────────────────────────────────────
@@ -421,7 +423,7 @@ namespace YSE {
       /** @brief Whether streams let go by the audio thread wait for
        *         ``collect``. Any thread. */
       bool releasePending() const {
-        return retired.load(std::memory_order_acquire) != nullptr;
+        return handoff.pending();
       }
 
     private:
@@ -430,8 +432,6 @@ namespace YSE {
 
       // Control side: build and publish a set. Under `edit`.
       bool Rebuild();
-      void Publish(streamSet* next);
-      void CollectLocked();
 
       // Audio side.
       void Take();
@@ -448,12 +448,10 @@ namespace YSE {
       std::shared_ptr<stream> openStream;
       std::vector<std::shared_ptr<stream>> built; // the cue streams of the last set
 
-      // The handoff: `current` is the audio thread's; `incoming` is filled
-      // by the control side and taken with one exchange; `retired` holds the
-      // set the audio thread let go until the control side frees it.
+      // The sets on their way to the audio thread, and back to be freed.
+      // `current` is the audio thread's.
+      objectHandoff<streamSet> handoff;
       streamSet* current = nullptr;
-      std::atomic<streamSet*> incoming{nullptr};
-      std::atomic<streamSet*> retired{nullptr};
 
       // The audio thread's.
       playerOutputs outs;

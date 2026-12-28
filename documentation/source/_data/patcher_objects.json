@@ -14990,7 +14990,7 @@
     "name": ".voice",
     "outlets": [
       {
-        "doc": "The MIDI note number, when the note starts. .mtof makes it a frequency.",
+        "doc": "The MIDI note number, when the note starts and as the synth moves it in a glide or a mono mode. .mtof makes it a frequency.",
         "index": 0,
         "label": "pitch",
         "link": false,
@@ -15006,7 +15006,7 @@
         "type": "FLOAT"
       },
       {
-        "doc": "1 when the note starts and 0 when it is released, after every other value of the block.",
+        "doc": "1 when the note starts and 0 when it is released, after every other value of the block. 0 and then 1 when a mono mode starts a note while another one sounds.",
         "index": 2,
         "label": "gate",
         "link": false,

@@ -14,8 +14,11 @@
 #include "../music/note.hpp"
 #include "positionHandler.hpp"
 #include "synthManager.h"
+#include "voiceParameters.hpp"
 
+#include <algorithm>
 #include <cmath>
+#include <memory>
 #include <mutex>
 #include <string>
 #include <unordered_set>
@@ -147,6 +150,37 @@ namespace YSE {
           allNotesOff(0); // bang (e.g. a patcher gSend) = release all channels
         }
       });
+      registerParameters();
+    }
+
+    void interfaceObject::registerParameters() {
+      if (!_busOwner || !INTERNAL::Global().isActive()) return;
+      using YSE::INTERNAL::Bus;
+      using YSE::INTERNAL::BusValue;
+      for (int group = 0; group < getNumGroups(); ++group) {
+        const std::shared_ptr<voiceParameters> list = parameterList(group);
+        for (int i = 0; list != nullptr && i < list->size(); ++i) {
+          const std::string& parameter = list->info(i)->name;
+          const bool known =
+              std::any_of(_parameterHandles.begin(), _parameterHandles.end(),
+                          [&parameter](const auto& handle) { return handle.first == parameter; });
+          if (known) continue;
+          const auto handle = Bus().subscribe("synth." + _name + ".param." + parameter,
+                                              [this, parameter](const BusValue& v) {
+                                                if (auto* f = std::get_if<float>(&v))
+                                                  setParameter(parameter, *f);
+                                                else if (auto* n = std::get_if<int>(&v))
+                                                  setParameter(parameter, static_cast<float>(*n));
+                                              });
+          _parameterHandles.emplace_back(parameter, handle);
+        }
+      }
+    }
+
+    void interfaceObject::setParameter(const std::string& parameter, float value) {
+      for (int group = 0; group < getNumGroups(); ++group) {
+        if (const auto list = parameterList(group)) list->set(parameter, value);
+      }
     }
 
     void interfaceObject::unregisterFromBus() {
@@ -158,7 +192,10 @@ namespace YSE {
         for (auto& handle : _busHandles) {
           if (handle != 0) INTERNAL::Bus().unsubscribe(handle);
         }
+        for (const auto& parameter : _parameterHandles)
+          INTERNAL::Bus().unsubscribe(parameter.second);
       }
+      _parameterHandles.clear();
       for (auto& handle : _busHandles)
         handle = 0;
       releaseSynthName(_name);
@@ -176,7 +213,16 @@ namespace YSE {
                                                 int lowestNote, int highestNote) {
       if (pimpl == nullptr) create();
       pimpl->addVoiceGroup(&prototype, numVoices, channel, lowestNote, highestNote);
+      registerParameters();
       return *this;
+    }
+
+    int interfaceObject::getNumGroups() const {
+      return pimpl != nullptr ? pimpl->getNumGroups() : 0;
+    }
+
+    std::shared_ptr<voiceParameters> interfaceObject::parameterList(int group) const {
+      return pimpl != nullptr ? pimpl->getParameterList(group) : nullptr;
     }
 
     interfaceObject& interfaceObject::noteOn(int channel, int noteNumber, float velocity) {
@@ -290,6 +336,26 @@ namespace YSE {
       m.legato.offset = seconds(offset, 0.f);
       m.legato.crossfade = seconds(crossfade, 0.005f); // shorter would click
       m.legato.glide = seconds(glide, 0.f);
+      pimpl->sendMessage(m);
+      return *this;
+    }
+
+    interfaceObject& interfaceObject::mono(MONO_MODE mode, NOTE_PRIORITY priority) {
+      if (pimpl == nullptr) return *this;
+      messageObject m;
+      m.ID = MONO;
+      m.mono.mode = mode;
+      m.mono.priority = priority;
+      pimpl->sendMessage(m);
+      return *this;
+    }
+
+    interfaceObject& interfaceObject::glide(float seconds, GLIDE_MODE mode) {
+      if (pimpl == nullptr) return *this;
+      messageObject m;
+      m.ID = GLIDE;
+      m.glide.seconds = ::seconds(seconds, 0.f);
+      m.glide.mode = mode;
       pimpl->sendMessage(m);
       return *this;
     }

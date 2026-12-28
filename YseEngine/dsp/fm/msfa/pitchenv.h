@@ -41,6 +41,10 @@ namespace YSE {
         // (ie, value 0..99).
         void set(const int rates[4], const int levels[4]);
 
+        // The same for a key that goes down while the note still sounds: it goes on
+        // from the present level.
+        void restart(const int rates[4], const int levels[4]);
+
         // Result is in Q24/octave
         int32_t getsample();
 

@@ -10,6 +10,7 @@
 
 #include "ADSRenvelope.hpp"
 #include "sample_functions.hpp"
+#include <algorithm>
 #include <cmath>
 
 void YSE::DSP::ADSRenvelope::addPoint(const breakPoint& point) {
@@ -26,6 +27,7 @@ void YSE::DSP::ADSRenvelope::generate() {
   UInt currentPoint = 0;
   UInt lastTarget = 0;
   UInt target = (unsigned int)(breakPoints[1].time * SAMPLERATE);
+  firstEnd = ptr + std::min(target, std::max(envelope.getLength(), 1u) - 1);
 
   for (unsigned int i = 0; i < envelope.getLength(); i++) {
     *ptr++ =
@@ -44,6 +46,15 @@ void YSE::DSP::ADSRenvelope::generate() {
   }
   envelopeEnd = ptr;
   builtRate = SAMPLERATE;
+}
+
+void YSE::DSP::ADSRenvelope::restart() {
+  if (phase == nullptr) return;
+  const Flt level = endReached ? 0.f : *phase;
+  if (builtRate != SAMPLERATE) generate(); // as at an ATTACK
+  phase = std::lower_bound(envelope.getPtr(), firstEnd, level);
+  looping = loopEnd != nullptr && loopStart != nullptr;
+  endReached = false;
 }
 
 void YSE::DSP::ADSRenvelope::saveToFile(const char* fileName) {

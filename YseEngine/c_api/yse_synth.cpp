@@ -5,7 +5,10 @@
 #include "../synth/synthInterface.hpp"
 #include "../synth/sineVoice.hpp"
 #include "../synth/samplerVoice.hpp"
+#include "../synth/patcherVoice.hpp"
 #include "../synth/vaVoice.hpp"
+#include "../synth/voiceFactory.hpp"
+#include "../synth/voiceParameters.hpp"
 #include "../synth/dspVoice.hpp"
 #include "../synth/positionHandler.hpp"
 #include "../synth/positionHandlers.hpp"
@@ -85,6 +88,12 @@ namespace {
                           "yse_synth_attach_to_sound");
     return true;
   }
+  // Whether an enum value from C, which can be any number, is one of the `count`
+  // that the engine has.
+  constexpr bool isOneOf(int value, int count) {
+    return value >= 0 && value < count;
+  }
+
   // (definition of yse_c::synth_from_handle appears after this namespace, once
   // to_impl / YseSynthImpl are in scope)
   inline YSE::sound* to_cpp(YseSound* s) {
@@ -190,7 +199,7 @@ YSE_C_API void yse_synth_set_name(YseSynth* h, const char* name) {
   yse_c::guard_void("yse_synth_set_name", [&] { to_impl(h)->synth.name(name ? name : ""); });
 }
 
-// ─── voice groups (built-in voices only) ───────────────────────────────
+// ─── voice groups ──────────────────────────────────────────────────────
 
 YSE_C_API YseStatus yse_synth_add_voices_sine(YseSynth* h, int num_voices, int channel,
                                               int lowest_note, int highest_note, float attack,
@@ -271,45 +280,95 @@ YSE_C_API YseStatus yse_synth_add_voices_sampler_ex(YseSynth* h, YseSfzInstrumen
   }
 }
 
+namespace {
+  // Adds a group of one of the types that createVoice() makes, for the function
+  // called `fn`.
+  YseStatus addVoicesOfType(YseSynth* h, YseVoiceType type, int num_voices, int channel,
+                            int lowest_note, int highest_note, const char* fn) {
+    if (!h) return YSE_ERR_INVALID_HANDLE;
+    if (num_voices <= 0) {
+      yse_c::set_last_error(std::string(fn) + ": num_voices must be positive");
+      return YSE_ERR_INVALID_ARGUMENT;
+    }
+    // Before the cast below: a C host can pass any number.
+    if (static_cast<int>(type) < 0 || static_cast<int>(type) >= YSE::SYNTH::VOICE_TYPE_COUNT_) {
+      yse_c::set_last_error(std::string(fn) + ": no such voice type");
+      return YSE_ERR_INVALID_ARGUMENT;
+    }
+    if (rejectIfAttached(h, fn)) return YSE_ERR_GENERIC;
+    try {
+      auto* impl = to_impl(h);
+      std::unique_ptr<YSE::SYNTH::dspVoice> proto =
+          YSE::SYNTH::createVoice(static_cast<YSE::SYNTH::VOICE_TYPE>(type));
+      // Record the shared patch so the va / fm setters can steer it after
+      // cloning; the clones share it (carried across clone() by shared_ptr).
+      if (auto* voice = dynamic_cast<YSE::SYNTH::vaVoice*>(proto.get()))
+        impl->vaPatch = voice->patch();
+      if (auto* voice = dynamic_cast<YSE::SYNTH::fmVoice*>(proto.get()))
+        impl->fmPatch = voice->patch();
+      YSE::SYNTH::dspVoice* raw = proto.get();
+      impl->prototypes.push_back(std::move(proto));
+      impl->synth.addVoices(*raw, num_voices, channel, lowest_note, highest_note);
+      return YSE_OK;
+    } catch (const std::exception& e) {
+      yse_c::set_last_error(e.what());
+      return YSE_ERR_EXCEPTION;
+    } catch (...) {
+      yse_c::set_unknown_exception(fn);
+      return YSE_ERR_EXCEPTION;
+    }
+  }
+} // namespace
+
+YSE_C_API YseStatus yse_synth_add_voices(YseSynth* h, YseVoiceType type, int num_voices,
+                                         int channel, int lowest_note, int highest_note) {
+  return addVoicesOfType(h, type, num_voices, channel, lowest_note, highest_note,
+                         "yse_synth_add_voices");
+}
+
 YSE_C_API YseStatus yse_synth_add_voices_va(YseSynth* h, int num_voices, int channel,
                                             int lowest_note, int highest_note) {
-  if (!h) return YSE_ERR_INVALID_HANDLE;
-  if (num_voices <= 0) {
-    yse_c::set_last_error("yse_synth_add_voices_va: num_voices must be positive");
-    return YSE_ERR_INVALID_ARGUMENT;
-  }
-  if (rejectIfAttached(h, "yse_synth_add_voices_va")) return YSE_ERR_GENERIC;
-  try {
-    auto* impl = to_impl(h);
-    auto proto = std::make_unique<YSE::SYNTH::vaVoice>();
-    // Record the shared patch so the va setters can steer it after cloning; the
-    // clones share this same vaParams (carried across clone() by shared_ptr).
-    impl->vaPatch = proto->patch();
-    YSE::SYNTH::dspVoice* raw = proto.get();
-    impl->prototypes.push_back(std::move(proto));
-    impl->synth.addVoices(*raw, num_voices, channel, lowest_note, highest_note);
-    return YSE_OK;
-  } catch (const std::exception& e) {
-    yse_c::set_last_error(e.what());
-    return YSE_ERR_EXCEPTION;
-  } catch (...) {
-    yse_c::set_last_error("yse_synth_add_voices_va: unknown C++ exception");
-    return YSE_ERR_EXCEPTION;
-  }
+  return addVoicesOfType(h, YSE_VOICE_VA, num_voices, channel, lowest_note, highest_note,
+                         "yse_synth_add_voices_va");
 }
 
 YSE_C_API YseStatus yse_synth_add_voices_fm(YseSynth* h, int num_voices, int channel,
                                             int lowest_note, int highest_note) {
+  return addVoicesOfType(h, YSE_VOICE_FM, num_voices, channel, lowest_note, highest_note,
+                         "yse_synth_add_voices_fm");
+}
+
+// ─── voices that play a patch (issue #1481) ────────────────────────────
+
+YSE_C_API YseStatus yse_synth_add_voices_patcher(YseSynth* h, YsePatcher* patcher, int num_voices,
+                                                 int channel, int lowest_note, int highest_note,
+                                                 float release_limit) {
   if (!h) return YSE_ERR_INVALID_HANDLE;
   if (num_voices <= 0) {
-    yse_c::set_last_error("yse_synth_add_voices_fm: num_voices must be positive");
+    yse_c::set_last_error("yse_synth_add_voices_patcher: num_voices must be positive");
     return YSE_ERR_INVALID_ARGUMENT;
   }
-  if (rejectIfAttached(h, "yse_synth_add_voices_fm")) return YSE_ERR_GENERIC;
+  if (!(release_limit >= 0.f)) { // refuses not-a-number too
+    yse_c::set_last_error("yse_synth_add_voices_patcher: release_limit must be 0 or more seconds");
+    return YSE_ERR_INVALID_ARGUMENT;
+  }
+  if (rejectIfAttached(h, "yse_synth_add_voices_patcher")) return YSE_ERR_GENERIC;
+  if (!patcher) {
+    yse_c::set_last_error("yse_synth_add_voices_patcher: patcher handle is NULL");
+    return YSE_ERR_INVALID_ARGUMENT;
+  }
+  if (!yse_c::patcher_is_initialized(patcher)) {
+    yse_c::set_last_error("yse_synth_add_voices_patcher: patcher not initialized (call "
+                          "yse_patcher_init first)");
+    return YSE_ERR_NOT_INITIALIZED;
+  }
   try {
     auto* impl = to_impl(h);
-    auto proto = std::make_unique<YSE::SYNTH::fmVoice>();
-    impl->fmPatch = proto->patch();
+    // The same prototype ownership as above. The prototype shares the source of
+    // the voices with the patcher, so the patcher may go before the setup pool
+    // clones it.
+    auto proto = std::make_unique<YSE::SYNTH::patcherVoice>(*yse_c::patcher_from_handle(patcher));
+    proto->releaseLimit(release_limit);
     YSE::SYNTH::dspVoice* raw = proto.get();
     impl->prototypes.push_back(std::move(proto));
     impl->synth.addVoices(*raw, num_voices, channel, lowest_note, highest_note);
@@ -318,9 +377,143 @@ YSE_C_API YseStatus yse_synth_add_voices_fm(YseSynth* h, int num_voices, int cha
     yse_c::set_last_error(e.what());
     return YSE_ERR_EXCEPTION;
   } catch (...) {
-    yse_c::set_last_error("yse_synth_add_voices_fm: unknown C++ exception");
+    yse_c::set_last_error("yse_synth_add_voices_patcher: unknown C++ exception");
     return YSE_ERR_EXCEPTION;
   }
+}
+
+// ─── parameters of the voices (issue #1586) ────────────────────────────
+
+namespace {
+  // The parameters of a group; null for a NULL handle, no such group, and voices
+  // without any.
+  std::shared_ptr<YSE::SYNTH::voiceParameters> parametersOf(YseSynth* h, int group) {
+    return h ? to_impl(h)->synth.parameterList(group) : nullptr;
+  }
+
+  // Parameter `index` of a group, or an empty one. A copy: nothing keeps the list.
+  YSE::SYNTH::voiceParameter parameterInfo(YseSynth* h, int group, unsigned int index) {
+    const auto list = parametersOf(h, group);
+    const auto* info = list ? list->info(static_cast<int>(index)) : nullptr;
+    return info ? *info : YSE::SYNTH::voiceParameter();
+  }
+
+  // The checks that setting and reading by name share. On YSE_OK `list` has a
+  // parameter called `name`.
+  YseStatus findParameter(YseSynth* h, int group, const char* name,
+                          std::shared_ptr<YSE::SYNTH::voiceParameters>& list, const char* fn) {
+    if (!h) {
+      yse_c::set_last_error(std::string(fn) + ": synth handle is NULL");
+      return YSE_ERR_INVALID_HANDLE;
+    }
+    if (!name) {
+      yse_c::set_last_error(std::string(fn) + ": name is NULL");
+      return YSE_ERR_INVALID_ARGUMENT;
+    }
+    if (group < 0 || group >= to_impl(h)->synth.getNumGroups()) {
+      yse_c::set_last_error(std::string(fn) + ": the synth has no voice group " +
+                            std::to_string(group));
+      return YSE_ERR_INVALID_ARGUMENT;
+    }
+    list = parametersOf(h, group);
+    if (!list || list->find(name) < 0) {
+      yse_c::set_last_error(std::string(fn) + ": the voices of group " + std::to_string(group) +
+                            " have no parameter \"" + name + "\"");
+      return YSE_ERR_INVALID_ARGUMENT;
+    }
+    return YSE_OK;
+  }
+
+  size_t copy_string(const std::string& src, char* buf, size_t cap) {
+    if (buf != nullptr && cap > 0) buf[src.copy(buf, cap - 1)] = '\0';
+    return src.size();
+  }
+} // namespace
+
+YSE_C_API int yse_synth_get_num_groups(YseSynth* h) {
+  return h ? to_impl(h)->synth.getNumGroups() : 0;
+}
+
+YSE_C_API unsigned int yse_synth_get_parameter_count(YseSynth* h, int group) {
+  const auto list = parametersOf(h, group);
+  return list ? static_cast<unsigned int>(list->size()) : 0;
+}
+
+YSE_C_API size_t yse_synth_get_parameter_name(YseSynth* h, int group, unsigned int index, char* buf,
+                                              size_t cap) {
+  return yse_c::guard_string("yse_synth_get_parameter_name", buf, cap, [&] {
+    return copy_string(parameterInfo(h, group, index).name, buf, cap);
+  });
+}
+
+YSE_C_API size_t yse_synth_get_parameter_unit(YseSynth* h, int group, unsigned int index, char* buf,
+                                              size_t cap) {
+  return yse_c::guard_string("yse_synth_get_parameter_unit", buf, cap, [&] {
+    return copy_string(parameterInfo(h, group, index).unit, buf, cap);
+  });
+}
+
+YSE_C_API YseStatus yse_synth_get_parameter_range(YseSynth* h, int group, unsigned int index,
+                                                  float* default_value, float* minimum,
+                                                  float* maximum) {
+  if (!h) {
+    yse_c::set_last_error("yse_synth_get_parameter_range: synth handle is NULL");
+    return YSE_ERR_INVALID_HANDLE;
+  }
+  return yse_c::guard("yse_synth_get_parameter_range", YSE_ERR_EXCEPTION, [&] {
+    const YSE::SYNTH::voiceParameter info = parameterInfo(h, group, index);
+    if (info.name.empty()) {
+      yse_c::set_last_error("yse_synth_get_parameter_range: voice group " + std::to_string(group) +
+                            " has no parameter " + std::to_string(index));
+      return YSE_ERR_INVALID_ARGUMENT;
+    }
+    if (default_value) *default_value = info.defaultValue;
+    if (minimum) *minimum = info.minimum;
+    if (maximum) *maximum = info.maximum;
+    return YSE_OK;
+  });
+}
+
+YSE_C_API unsigned int yse_synth_get_parameter_label_count(YseSynth* h, int group,
+                                                           unsigned int index) {
+  return yse_c::guard("yse_synth_get_parameter_label_count", 0u, [&] {
+    return static_cast<unsigned int>(parameterInfo(h, group, index).labels.size());
+  });
+}
+
+YSE_C_API size_t yse_synth_get_parameter_label(YseSynth* h, int group, unsigned int index,
+                                               unsigned int label, char* buf, size_t cap) {
+  return yse_c::guard_string("yse_synth_get_parameter_label", buf, cap, [&] {
+    const YSE::SYNTH::voiceParameter info = parameterInfo(h, group, index);
+    return copy_string(label < info.labels.size() ? info.labels[label] : std::string(), buf, cap);
+  });
+}
+
+YSE_C_API YseStatus yse_synth_set_parameter(YseSynth* h, int group, const char* name, float value) {
+  return yse_c::guard("yse_synth_set_parameter", YSE_ERR_EXCEPTION, [&] {
+    std::shared_ptr<YSE::SYNTH::voiceParameters> list;
+    const YseStatus status = findParameter(h, group, name, list, "yse_synth_set_parameter");
+    if (status == YSE_OK && !list->set(name, value)) {
+      yse_c::set_last_error("yse_synth_set_parameter: the value is not a finite number");
+      return YSE_ERR_INVALID_ARGUMENT;
+    }
+    return status;
+  });
+}
+
+YSE_C_API YseStatus yse_synth_get_parameter(YseSynth* h, int group, const char* name,
+                                            float* value) {
+  return yse_c::guard("yse_synth_get_parameter", YSE_ERR_EXCEPTION, [&] {
+    std::shared_ptr<YSE::SYNTH::voiceParameters> list;
+    const YseStatus status = findParameter(h, group, name, list, "yse_synth_get_parameter");
+    if (status != YSE_OK) return status;
+    if (!value) {
+      yse_c::set_last_error("yse_synth_get_parameter: value is NULL");
+      return YSE_ERR_INVALID_ARGUMENT;
+    }
+    list->get(name, *value);
+    return YSE_OK;
+  });
 }
 
 // ─── VA patch parameters (issue #178) ──────────────────────────────────
@@ -562,6 +755,18 @@ YSE_C_API void yse_synth_soft_pedal(YseSynth* h, int channel, int down) {
 }
 YSE_C_API void yse_synth_legato(YseSynth* h, int on, float offset, float crossfade, float glide) {
   if (h) to_impl(h)->synth.legato(on != 0, offset, crossfade, glide);
+}
+YSE_C_API void yse_synth_mono(YseSynth* h, YseSynthMonoMode mode, YseSynthNotePriority priority) {
+  if (!h || !isOneOf(mode, YSE::SYNTH::MONO_MODE_COUNT_) ||
+      !isOneOf(priority, YSE::SYNTH::NOTE_PRIORITY_COUNT_)) {
+    return;
+  }
+  to_impl(h)->synth.mono(static_cast<YSE::SYNTH::MONO_MODE>(mode),
+                         static_cast<YSE::SYNTH::NOTE_PRIORITY>(priority));
+}
+YSE_C_API void yse_synth_glide(YseSynth* h, float seconds, YseSynthGlideMode mode) {
+  if (!h || !isOneOf(mode, YSE::SYNTH::GLIDE_MODE_COUNT_)) return;
+  to_impl(h)->synth.glide(seconds, static_cast<YSE::SYNTH::GLIDE_MODE>(mode));
 }
 
 YSE_C_API void yse_synth_set_note_callback(YseSynth* h, YseSynthNoteCallback cb) {

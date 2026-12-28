@@ -30,6 +30,7 @@ namespace {
 // it. Made and freed off the audio thread.
 struct filePlaylist::order {
   std::vector<slot> slots;
+  order* older = nullptr; // for the handoff
 };
 
 filePlaylist::clip::clip() {
@@ -43,9 +44,7 @@ filePlaylist::filePlaylist(UInt outputs) : player(outputs), head(STANDARD_BUFFER
 }
 
 filePlaylist::~filePlaylist() {
-  delete current; // NOLINT(cppcoreguidelines-owning-memory): the handoff's lists
-  delete incoming.load(std::memory_order_acquire); // NOLINT(cppcoreguidelines-owning-memory)
-  delete retired.load(std::memory_order_acquire); // NOLINT(cppcoreguidelines-owning-memory)
+  delete current; // NOLINT(cppcoreguidelines-owning-memory): the handoff frees the others
 }
 
 filePlaylist& filePlaylist::channels(UInt outputs) {
@@ -55,25 +54,17 @@ filePlaylist& filePlaylist::channels(UInt outputs) {
 
 // ─── the control side ─────────────────────────────────────────────────────────
 
-void filePlaylist::CollectLocked() {
-  order* old = retired.exchange(nullptr, std::memory_order_acq_rel);
-  delete old; // NOLINT(cppcoreguidelines-owning-memory)
-}
-
 void filePlaylist::collect() {
   const std::lock_guard<std::mutex> lock(edit);
-  CollectLocked();
+  handoff.collect();
   player.collect();
 }
 
 void filePlaylist::Publish() {
-  CollectLocked();
-  auto* next = new order(); // NOLINT(cppcoreguidelines-owning-memory): handed over
+  auto next = std::make_unique<order>();
   // Only `edit` holders write `slots`, and this is one.
   next->slots = slots;
-  // A list the audio thread has not taken yet is replaced: the last one wins.
-  order* unread = incoming.exchange(next, std::memory_order_acq_rel);
-  delete unread; // NOLINT(cppcoreguidelines-owning-memory)
+  handoff.publish(std::move(next));
   changes.fetch_add(1, std::memory_order_acq_rel);
 }
 
@@ -280,13 +271,9 @@ UInt filePlaylist::count() const {
 // ─── the audio side ───────────────────────────────────────────────────────────
 
 void filePlaylist::Take() {
-  // Only while the retired slot is empty, so the old list has somewhere to
-  // go.
-  if (retired.load(std::memory_order_acquire) != nullptr) return;
-  if (incoming.load(std::memory_order_relaxed) == nullptr) return;
-  order* next = incoming.exchange(nullptr, std::memory_order_acq_rel);
+  order* next = handoff.take();
   if (next == nullptr) return;
-  retired.store(current, std::memory_order_release);
+  handoff.retire(current);
   current = next;
 }
 

@@ -160,6 +160,10 @@ for it, so a ``write`` never lands in the working directory because the
 resolver went away in the meantime. A message that waits in its object for a
 file slot counts as made when it arrived, not when it gets its slot.
 
+The voices that a synth made of the patcher (:doc:`synth_voice`) ask the same
+resolver. Once the patcher is destroyed they get no files any more, if it had
+one.
+
 Destroying a patcher fails every request that is still waiting. To let a
 request the user just triggered land, such as a ``write`` sent right before
 the patch closes, keep the resolver installed and keep answering until

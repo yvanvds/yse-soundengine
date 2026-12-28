@@ -69,6 +69,16 @@ namespace YSE {
       /** @brief Produce the next envelope block for the given phase. */
       YSE::DSP::buffer& operator()(STATE state, UInt length = STANDARD_BUFFERSIZE);
 
+      /**
+       *  @brief Start again from the level the envelope has now: the next block
+       *         goes on from where the first segment is at that level.
+       *
+       *  Go on with ``RESUME`` after it, not with ``ATTACK``. For a first segment
+       *  that rises, as an attack does. When it does not reach the level the
+       *  envelope goes on from its end.
+       */
+      void restart();
+
       /** @brief Save the breakpoints to a file. */
       void saveToFile(const char* fileName);
 
@@ -84,6 +94,7 @@ namespace YSE {
       Flt* loopStart = nullptr;
       Flt* loopEnd = nullptr;
       Flt* envelopeEnd = nullptr;
+      Flt* firstEnd = nullptr; // where the first segment arrives
       Bool looping = false;
       Bool endReached = false;
       UInt builtRate = 0; // SAMPLERATE the envelope was rendered for (#637)

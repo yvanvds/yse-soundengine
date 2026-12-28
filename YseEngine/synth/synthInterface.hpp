@@ -16,7 +16,10 @@
 #define YSE_SYNTH_SYNTHINTERFACE_HPP
 
 #include <cstdint>
+#include <memory>
 #include <string>
+#include <utility>
+#include <vector>
 
 #include "../classes.hpp"
 #include "../headers/defines.hpp"
@@ -84,6 +87,9 @@ namespace YSE {
        *  - ``synth.foo.aftertouch`` → ``[channel, note, value]``, calls ``aftertouch()``
        *  - ``synth.foo.alloff``     → ``int``/``float`` channel (bang = all),
        *                               calls ``allNotesOff()``
+       *  - ``synth.foo.param.<parameter>`` → a number (``int``/``float``), sets
+       *                               that parameter in every voice group whose
+       *                               ``parameterList()`` has it
        *
        *  The subscribers run on the control thread and enqueue through the
        *  same RT-safe message inbox as the C++ setters — no new audio-thread
@@ -123,14 +129,40 @@ namespace YSE {
       interfaceObject& addVoices(dspVoice& prototype, int numVoices, int channel = 0,
                                  int lowestNote = 0, int highestNote = 127);
 
+      /** @brief How many voice groups there are. ``addVoices`` numbers them from 0;
+       *         a call that is rejected adds none. */
+      int getNumGroups() const;
+
+      /**
+       *  @brief The parameters of the voices of a group: their names, ranges and
+       *         values, to set while notes sound (issue #1586).
+       *
+       *  There from the ``addVoices`` call on. It is null for a group whose voices
+       *  list none, and for a group that does not exist. Of the built-in types
+       *  ``vaVoice`` has a list. The settings of ``sineVoice`` and ``fmVoice`` do
+       *  not change during a note, a ``samplerVoice`` has the controllers of its
+       *  instrument, and the parameters of a ``patcherVoice`` are those of its
+       *  patcher.
+       *
+       *  @code
+       *  if (auto list = synth.parameterList(0)) list->set("filter_cutoff", 800.f);
+       *  @endcode
+       *
+       *  Two groups made from one prototype share their values. The list stays
+       *  valid when the prototype and the synth are gone. Call this on the thread
+       *  that calls ``addVoices``; the list itself works on any thread.
+       */
+      std::shared_ptr<voiceParameters> parameterList(int group) const;
+
       /** @brief Start a note. ``velocity`` is normalised to [0, 1].
        *
        *  While the synth's sound does not render, because it is paused, stopped,
        *  virtual or not started yet, or the engine is paused, no note starts. When
        *  the sound renders again, the notes that are still held then start, by
        *  their key or by a pedal; those that were let go meanwhile are not heard.
-       *  Pedals, controllers, the pitch wheel, aftertouch and the legato mode are
-       *  as last sent. Notes sent before the voices are set up are all heard.
+       *  Pedals, controllers, the pitch wheel, aftertouch and the legato, mono and
+       *  glide settings are as last sent. In a mono mode only the note with priority
+       *  starts. Notes sent before the voices are set up are all heard.
        *
        *  Messages wait in an inbox of about 1000, which every block empties. A
        *  note that finds it full is dropped, and so is a controller. Note-offs,
@@ -216,6 +248,46 @@ namespace YSE {
       interfaceObject& legato(bool on, float offset = 0.1f, float crossfade = 0.05f,
                               float glide = 0.f);
 
+      /** @brief Play one note at a time, as a bass or a lead does. Off by default.
+       *
+       *  Each voice group then plays one line per channel: a new note takes over
+       *  the voice of the one before, and so its position. The envelopes go on
+       *  from the level they have, so there is no click.
+       *
+       *  - ``MONO_RETRIGGER``: each note restarts the envelopes.
+       *  - ``MONO_LEGATO``: while another key is down the envelopes and the
+       *    velocity go on, and only the pitch moves.
+       *
+       *  With several keys down, @p priority says which one sounds. When that key
+       *  goes up, the line goes back to the one of the others with priority, which
+       *  restarts the envelopes in ``MONO_RETRIGGER``. A pedal keeps the note that
+       *  sounds; the line does not go back to a key that only a pedal holds.
+       *
+       *  It counts for the notes that start after this call. Works with every
+       *  voice type. A sampled note cannot take over the voice of another key: in
+       *  a mono mode the old note is released, or slurred when ``legato()`` is on,
+       *  and the new one takes another voice, so give the group at least two.
+       *
+       *  @see glide */
+      interfaceObject& mono(MONO_MODE mode, NOTE_PRIORITY priority = PRIORITY_LAST);
+
+      /** @brief Slide to the pitch of each note from that of the one before it on
+       *         its channel. Off by default.
+       *
+       *  The slide is a straight line in semitones that takes the same time for
+       *  every interval. It starts from the pitch of that moment, also halfway
+       *  through another slide. The first note does not slide. Each voice group
+       *  and channel has its own. Outside a mono mode a note slides from the one
+       *  that started last.
+       *
+       *  It counts for the notes that start after this call, for every voice type
+       *  but ``SYNTH::samplerVoice``: ``legato()`` has a glide for that.
+       *
+       *  @param seconds How long a slide takes, 0 (off) to 10.
+       *  @param mode Whether every note slides, or only one that starts while
+       *         another is held, by its key or by a pedal. */
+      interfaceObject& glide(float seconds, GLIDE_MODE mode = GLIDE_ALWAYS);
+
       // ---- per-note 3D positioning (§14, issue #170) -----------------------
 
       /** @brief Clone ``prototype`` once per voice slot as this synth's position
@@ -275,6 +347,10 @@ namespace YSE {
       // addresses for this synth. No-ops while the engine bus is down.
       void registerOnBus();
       void unregisterFromBus();
+      // The addresses of the voice parameters (issue #1586): one for each name in
+      // the groups so far that has none yet.
+      void registerParameters();
+      void setParameter(const std::string& parameter, float value);
 
       implementationObject* pimpl = nullptr;
 
@@ -284,6 +360,7 @@ namespace YSE {
       // holds live subscriptions.
       std::string _name;
       std::uint64_t _busHandles[6]{0, 0, 0, 0, 0, 0};
+      std::vector<std::pair<std::string, std::uint64_t>> _parameterHandles; // name, handle
       bool _busOwner{false};
 
       friend class YSE::sound; // sound::create(synth&, ...)

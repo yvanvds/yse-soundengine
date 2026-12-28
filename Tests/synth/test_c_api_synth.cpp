@@ -15,14 +15,19 @@
 #include <atomic>
 #include <chrono>
 #include <cmath>
+#include <filesystem>
+#include <fstream>
+#include <limits>
 #include <string>
 #include <thread>
 #include <vector>
 
+#include "support/scoped_cwd.hpp"
 #include "support/timer_pacing.hpp"
 #include "yse_c/yse_channel.h"
 #include "yse_c/yse_dsp.h"
 #include "yse_c/yse_music.h"
+#include "yse_c/yse_patcher.h"
 #include "yse_c/yse_synth.h"
 #include "yse_c/yse_sound.h"
 #include "yse_c/yse_system.h"
@@ -152,6 +157,83 @@ namespace {
     }
   }
 
+  // ---- voices that play a patch (issue #1481) ---------------------------------
+
+  // Voices behind a sound that plays. Leave() takes the sound and the synth down
+  // and closes the engine; the patcher is the test's.
+  struct PatchSynth {
+    YseSystem* sys = yse_system_get();
+    YseSynth* syn = nullptr;
+    YseSound* snd = nullptr;
+
+    // Builds the voices of `syn` once they are added.
+    void play(int voices) {
+      snd = yse_sound_create();
+      REQUIRE(snd != nullptr);
+      REQUIRE(yse_synth_attach_to_sound(syn, snd, nullptr, 1.0f) == YSE_OK);
+      yse_sound_play(snd);
+      REQUIRE(drainUntilVoices(sys, syn, voices));
+      drainFor(sys, 50);
+    }
+    // Blocks in this many seconds, rounded up.
+    int blocks(double seconds) const {
+      return static_cast<int>(std::ceil(seconds * yse_system_get_sample_rate(sys) / 128.0));
+    }
+    // The level of the last of `count` blocks.
+    float level(int count) const {
+      render(sys, count);
+      return yse_channel_get_peak_linear_post(yse_channel_master());
+    }
+    void leave() {
+      if (snd != nullptr) yse_sound_destroy(snd);
+      if (syn != nullptr) yse_synth_destroy(syn);
+      snd = nullptr;
+      syn = nullptr;
+      drainFor(sys, 300);
+    }
+  };
+
+  // A voice that is a constant for as long as the gate is open: the parameter
+  // `level` times what the receiver `trim` got last (1 at first).
+  struct LevelPatch {
+    YsePatcher* p = yse_patcher_create();
+    YsePHandle* trimmed = nullptr;
+    YsePHandle* dac = nullptr;
+
+    LevelPatch() {
+      REQUIRE(p != nullptr);
+      REQUIRE(yse_patcher_init(p, 1) == YSE_OK);
+      YsePHandle* note = yse_patcher_create_object(p, ".voice", nullptr);
+      YsePHandle* gate = yse_patcher_create_object(p, "~sig", nullptr);
+      YsePHandle* param = yse_patcher_create_object(p, ".param", "level 0.05 0 0.2");
+      YsePHandle* level = yse_patcher_create_object(p, "~sig", nullptr);
+      YsePHandle* gated = yse_patcher_create_object(p, "~*", nullptr);
+      YsePHandle* trim = yse_patcher_create_object(p, ".r", "trim");
+      trimmed = yse_patcher_create_object(p, "~*", "1");
+      dac = yse_patcher_create_object(p, "~dac", nullptr);
+      YsePHandle* busy = yse_patcher_create_object(p, "~thispoly", nullptr);
+      yse_patcher_connect(p, note, 2, gate, 0);
+      yse_patcher_connect(p, param, 0, level, 0);
+      yse_patcher_connect(p, gate, 0, gated, 0);
+      yse_patcher_connect(p, level, 0, gated, 1);
+      yse_patcher_connect(p, gated, 0, trimmed, 0);
+      yse_patcher_connect(p, trim, 0, trimmed, 1);
+      yse_patcher_connect(p, trimmed, 0, dac, 0);
+      REQUIRE(yse_patcher_connect_ex(p, gate, 0, busy, 0) == YSE_CONNECT_OK);
+    }
+  };
+
+  // Answers every file request with the name itself.
+  struct NameHost {
+    std::atomic<int> calls{0};
+    static void YSE_C_CALLBACK answer(void* ud, YsePatcher*, unsigned int id, char* name,
+                                      YsePathAccess, char*, unsigned int) {
+      static_cast<NameHost*>(ud)->calls.fetch_add(1);
+      yse_patcher_resolve_reply(id, name);
+      yse_patcher_free_message(name);
+    }
+  };
+
 } // namespace
 
 TEST_SUITE("synthcapi") {
@@ -164,6 +246,8 @@ TEST_SUITE("synthcapi") {
     CHECK(yse_synth_add_voices_sine(nullptr, 4, 0, 0, 127, 0.01f, 0.1f, 0.8f, 0.2f) ==
           YSE_ERR_INVALID_HANDLE);
     CHECK(yse_synth_attach_to_sound(nullptr, nullptr, nullptr, 1.0f) == YSE_ERR_INVALID_HANDLE);
+    CHECK(yse_synth_add_voices_patcher(nullptr, nullptr, 4, 0, 0, 127, 30.0f) ==
+          YSE_ERR_INVALID_HANDLE);
 
     // Void entry points must no-op, not crash, on a NULL handle.
     yse_synth_note_on(nullptr, 1, 60, 1.0f);
@@ -176,6 +260,8 @@ TEST_SUITE("synthcapi") {
     yse_synth_sostenuto(nullptr, 1, 1);
     yse_synth_soft_pedal(nullptr, 1, 1);
     yse_synth_legato(nullptr, 1, 0.1f, 0.05f, 0.0f);
+    yse_synth_mono(nullptr, YSE_SYNTH_MONO_LEGATO, YSE_SYNTH_PRIORITY_LAST);
+    yse_synth_glide(nullptr, 0.1f, YSE_SYNTH_GLIDE_ALWAYS);
     yse_synth_set_note_callback(nullptr, &testNoteCb);
     yse_synth_destroy(nullptr);
   }
@@ -301,6 +387,62 @@ TEST_SUITE("synthcapi") {
     yse_sound_destroy(snd);
     yse_synth_destroy(syn);
     drainFor(sys, 300);
+    yse_system_close(sys);
+  }
+
+  // ─── one note at a time, and glides (#1588) ───────────────────────────────
+
+  TEST_CASE("c-api synth: a mono line plays one of the keys, and glides to it (#1588)") {
+    YseSystem* sys = yse_system_get();
+    REQUIRE(sys != nullptr);
+    yse_system_close(sys);
+    if (yse_system_init_offline(sys) != YSE_OK) return; // unavailable → skip
+
+    // The pitch that a voice plays, as the level.
+    PatchSynth in;
+    YsePatcher* patch = yse_patcher_create();
+    REQUIRE(yse_patcher_init(patch, 1) == YSE_OK);
+    YsePHandle* note = yse_patcher_create_object(patch, ".voice", nullptr);
+    YsePHandle* scaled = yse_patcher_create_object(patch, ".*", "0.005");
+    YsePHandle* level = yse_patcher_create_object(patch, "~sig", nullptr);
+    YsePHandle* dac = yse_patcher_create_object(patch, "~dac", nullptr);
+    yse_patcher_connect(patch, note, 0, scaled, 0);
+    yse_patcher_connect(patch, scaled, 0, level, 0);
+    yse_patcher_connect(patch, level, 0, dac, 0);
+    in.syn = yse_synth_create();
+    REQUIRE(yse_synth_add_voices_patcher(in.syn, patch, 4, 0, 0, 127, 30.0f) == YSE_OK);
+    in.play(4);
+
+    yse_synth_note_on(in.syn, 1, 60, 1.0f);
+    const float unit = in.level(in.blocks(0.05)) / 60.f;
+    REQUIRE(unit > 0.f);
+    yse_synth_note_off(in.syn, 1, 60, 0.0f);
+    in.level(in.blocks(0.05));
+
+    // A mode or a priority that does not exist changes nothing.
+    yse_synth_mono(in.syn, YSE_SYNTH_MONO_LEGATO, YSE_SYNTH_PRIORITY_HIGHEST);
+    yse_synth_mono(in.syn, static_cast<YseSynthMonoMode>(3), YSE_SYNTH_PRIORITY_LAST);
+    yse_synth_mono(in.syn, YSE_SYNTH_MONO_OFF, static_cast<YseSynthNotePriority>(-1));
+    yse_synth_note_on(in.syn, 1, 64, 1.0f);
+    yse_synth_note_on(in.syn, 1, 67, 1.0f);
+    yse_synth_note_on(in.syn, 1, 62, 1.0f);
+    CHECK(in.level(in.blocks(0.05)) / unit == doctest::Approx(67.f).epsilon(0.001));
+
+    yse_synth_glide(in.syn, 1.0f, YSE_SYNTH_GLIDE_ALWAYS);
+    yse_synth_glide(in.syn, 0.0f, static_cast<YseSynthGlideMode>(2));
+    yse_synth_note_off(in.syn, 1, 67, 0.0f);
+    CHECK(in.level(in.blocks(0.5)) / unit == doctest::Approx(65.5f).epsilon(0.001));
+    CHECK(in.level(in.blocks(0.55)) / unit == doctest::Approx(64.f).epsilon(0.001));
+
+    // With GLIDE_HELD the first note of a phrase is just there.
+    yse_synth_glide(in.syn, 1.0f, YSE_SYNTH_GLIDE_HELD);
+    yse_synth_all_notes_off(in.syn, 0);
+    CHECK(in.level(in.blocks(0.05)) == 0.f);
+    yse_synth_note_on(in.syn, 1, 72, 1.0f);
+    CHECK(in.level(in.blocks(0.05)) / unit == doctest::Approx(72.f).epsilon(0.001));
+
+    in.leave();
+    yse_patcher_destroy(patch);
     yse_system_close(sys);
   }
 
@@ -1353,6 +1495,461 @@ TEST_SUITE("synthcapi") {
     yse_synth_destroy(syn);
     drainFor(sys, 300);
     yse_system_close(sys);
+  }
+
+  // ─── voices that play a patch (#1481) ─────────────────────────────────────
+
+  TEST_CASE("c-api synth: add_voices_patcher refuses what it cannot play (#1481)") {
+    YseSystem* sys = yse_system_get();
+    yse_system_close(sys);
+    if (yse_system_init_offline(sys) != YSE_OK) return;
+    LevelPatch patch;
+    YseSynth* syn = yse_synth_create();
+    REQUIRE(syn != nullptr);
+
+    const auto refused = [syn](YsePatcher* p, int voices, float limit) {
+      yse_clear_last_error();
+      const YseStatus status = yse_synth_add_voices_patcher(syn, p, voices, 0, 0, 127, limit);
+      CHECK_FALSE(std::string(yse_last_error()).empty());
+      return status;
+    };
+    CHECK(refused(nullptr, 4, 30.0f) == YSE_ERR_INVALID_ARGUMENT);
+    CHECK(refused(patch.p, 0, 30.0f) == YSE_ERR_INVALID_ARGUMENT);
+    CHECK(refused(patch.p, 4, -1.0f) == YSE_ERR_INVALID_ARGUMENT);
+    CHECK(refused(patch.p, 4, std::numeric_limits<float>::quiet_NaN()) == YSE_ERR_INVALID_ARGUMENT);
+    YsePatcher* bare = yse_patcher_create();
+    CHECK(refused(bare, 4, 30.0f) == YSE_ERR_NOT_INITIALIZED);
+    yse_patcher_destroy(bare);
+
+    // Two groups on one patch, then the attach, which seals the pool.
+    REQUIRE(yse_synth_add_voices_patcher(syn, patch.p, 2, 0, 0, 59, 0.0f) == YSE_OK);
+    REQUIRE(yse_synth_add_voices_patcher(syn, patch.p, 1, 0, 60, 127, 30.0f) == YSE_OK);
+    YseSound* snd = yse_sound_create();
+    REQUIRE(yse_synth_attach_to_sound(syn, snd, nullptr, 1.0f) == YSE_OK);
+    CHECK(refused(patch.p, 4, 30.0f) == YSE_ERR_GENERIC);
+    CHECK(drainUntilVoices(sys, syn, 3));
+    render(sys, 10);
+    CHECK(yse_synth_get_num_voices(syn) == 3);
+
+    yse_sound_destroy(snd);
+    yse_synth_destroy(syn);
+    yse_patcher_destroy(patch.p);
+    drainFor(sys, 300);
+    yse_system_close(sys);
+  }
+
+  TEST_CASE("c-api synth: what the patcher handle gets reaches every patch voice (#1481)") {
+    PatchSynth in;
+    yse_system_close(in.sys);
+    if (yse_system_init_offline(in.sys) != YSE_OK) return;
+    LevelPatch patch;
+    in.syn = yse_synth_create();
+    REQUIRE(yse_synth_add_voices_patcher(in.syn, patch.p, 4, 0, 40, 80,
+                                         YSE_SYNTH_RELEASE_LIMIT_DEFAULT) == YSE_OK);
+    in.play(4);
+    CHECK(in.level(4) == 0.0f);
+
+    // Outside the note range: nothing.
+    yse_synth_note_on(in.syn, 1, 30, 1.0f);
+    CHECK(in.level(4) == 0.0f);
+
+    yse_synth_note_on(in.syn, 1, 60, 1.0f);
+    const float one = in.level(8);
+    REQUIRE(one > 0.001f);
+    yse_synth_note_on(in.syn, 1, 64, 1.0f);
+    const float two = in.level(8);
+    CHECK(two == doctest::Approx(2.0f * one).epsilon(0.01));
+
+    // Every one of these would give less if one of the voices missed it.
+    REQUIRE(yse_patcher_set_parameter(patch.p, "level", 0.1f) == YSE_OK);
+    CHECK(in.level(4) == doctest::Approx(2.0f * two).epsilon(0.01));
+    CHECK(yse_patcher_pass_float(patch.p, 0.5f, "trim") == 1);
+    CHECK(in.level(4) == doctest::Approx(two).epsilon(0.01));
+    yse_phandle_set_float(patch.trimmed, 1, 2.0f);
+    CHECK(in.level(4) == doctest::Approx(4.0f * two).epsilon(0.01));
+    yse_phandle_set_params(patch.trimmed, "1");
+    CHECK(in.level(4) == doctest::Approx(2.0f * two).epsilon(0.01));
+    CHECK(yse_patcher_pass_float(patch.p, 0.05f, "level") == 1);
+    CHECK(in.level(4) == doctest::Approx(two).epsilon(0.01));
+
+    // The voices that were silent have them too.
+    yse_synth_note_on(in.syn, 1, 67, 1.0f);
+    yse_synth_note_on(in.syn, 1, 71, 1.0f);
+    CHECK(in.level(8) == doctest::Approx(2.0f * two).epsilon(0.01));
+    yse_synth_all_notes_off(in.syn, 0);
+    CHECK(in.level(20) == 0.0f);
+
+    in.leave();
+    yse_patcher_destroy(patch.p);
+    yse_system_close(in.sys);
+  }
+
+  TEST_CASE("c-api synth: a patch voice ends at its release limit (#1481)") {
+    PatchSynth in;
+    yse_system_close(in.sys);
+    if (yse_system_init_offline(in.sys) != YSE_OK) return;
+
+    // A patch that always sounds and always says that it is busy.
+    YsePatcher* p = yse_patcher_create();
+    REQUIRE(yse_patcher_init(p, 1) == YSE_OK);
+    YsePHandle* note = yse_patcher_create_object(p, ".voice", nullptr);
+    YsePHandle* gate = yse_patcher_create_object(p, ".f", nullptr);
+    YsePHandle* tone = yse_patcher_create_object(p, "~sig", "0.05");
+    YsePHandle* dac = yse_patcher_create_object(p, "~dac", nullptr);
+    YsePHandle* busy = yse_patcher_create_object(p, "~thispoly", nullptr);
+    REQUIRE(yse_patcher_connect_ex(p, note, 2, gate, 0) == YSE_CONNECT_OK);
+    REQUIRE(yse_patcher_connect_ex(p, tone, 0, dac, 0) == YSE_CONNECT_OK);
+    REQUIRE(yse_patcher_connect_ex(p, tone, 0, busy, 0) == YSE_CONNECT_OK);
+
+    // One voice with a limit of 0.2 s, one with the default and one without.
+    in.syn = yse_synth_create();
+    REQUIRE(yse_synth_add_voices_patcher(in.syn, p, 1, 1, 0, 127, 0.2f) == YSE_OK);
+    REQUIRE(yse_synth_add_voices_patcher(in.syn, p, 1, 2, 0, 127,
+                                         YSE_SYNTH_RELEASE_LIMIT_DEFAULT) == YSE_OK);
+    REQUIRE(yse_synth_add_voices_patcher(in.syn, p, 1, 3, 0, 127, 0.0f) == YSE_OK);
+    in.play(3);
+
+    yse_synth_note_on(in.syn, 1, 60, 1.0f);
+    const float one = in.level(in.blocks(0.5)); // a held note has no limit
+    REQUIRE(one > 0.001f);
+    yse_synth_note_off(in.syn, 1, 60, 0.0f);
+    CHECK(in.level(in.blocks(0.15)) == doctest::Approx(one).epsilon(0.01));
+    CHECK(in.level(in.blocks(0.1)) == 0.0f);
+
+    yse_synth_note_on(in.syn, 2, 60, 1.0f);
+    yse_synth_note_on(in.syn, 3, 60, 1.0f);
+    render(in.sys, 8);
+    yse_synth_all_notes_off(in.syn, 0);
+    CHECK(in.level(in.blocks(29.5)) == doctest::Approx(2.0f * one).epsilon(0.01));
+    CHECK(in.level(in.blocks(1.0)) == doctest::Approx(one).epsilon(0.01));
+
+    in.leave();
+    yse_patcher_destroy(p);
+    yse_system_close(in.sys);
+  }
+
+  TEST_CASE("c-api synth: the patcher may go before its voices are made (#1481)") {
+    PatchSynth in;
+    yse_system_close(in.sys);
+    if (yse_system_init_offline(in.sys) != YSE_OK) return;
+    LevelPatch patch;
+    in.syn = yse_synth_create();
+    REQUIRE(yse_synth_add_voices_patcher(in.syn, patch.p, 2, 0, 0, 127,
+                                         YSE_SYNTH_RELEASE_LIMIT_DEFAULT) == YSE_OK);
+    // Edited after the voices were added: an object that adds 0.05.
+    yse_patcher_connect(patch.p, yse_patcher_create_object(patch.p, "~sig", "0.05"), 0, patch.dac,
+                        0);
+    REQUIRE(yse_patcher_set_parameter(patch.p, "level", 0.15f) == YSE_OK);
+    yse_patcher_destroy(patch.p);
+    in.play(2);
+
+    yse_synth_note_on(in.syn, 1, 60, 1.0f);
+    const float edited = in.level(8);
+    in.leave();
+
+    // The same without the edits is a quarter of that.
+    LevelPatch plain;
+    in.syn = yse_synth_create();
+    REQUIRE(yse_synth_add_voices_patcher(in.syn, plain.p, 2, 0, 0, 127,
+                                         YSE_SYNTH_RELEASE_LIMIT_DEFAULT) == YSE_OK);
+    in.play(2);
+    yse_synth_note_on(in.syn, 1, 60, 1.0f);
+    const float one = in.level(8);
+    REQUIRE(one > 0.001f);
+    CHECK(edited == doctest::Approx(4.0f * one).epsilon(0.01));
+
+    // The patcher goes while the note sounds, right after an edit. The note plays
+    // on, and the next one has the edit.
+    yse_patcher_connect(plain.p, yse_patcher_create_object(plain.p, "~sig", "0.05"), 0, plain.dac,
+                        0);
+    yse_patcher_destroy(plain.p);
+    CHECK(in.level(8) == doctest::Approx(one).epsilon(0.01));
+    drainFor(in.sys, 100);
+    CHECK(in.level(1) == doctest::Approx(one).epsilon(0.01));
+    yse_synth_note_off(in.syn, 1, 60, 0.0f);
+    CHECK(in.level(8) == 0.0f);
+    yse_synth_note_on(in.syn, 1, 62, 1.0f);
+    CHECK(in.level(8) == doctest::Approx(2.0f * one).epsilon(0.01));
+
+    in.leave();
+    yse_system_close(in.sys);
+  }
+
+  TEST_CASE("c-api synth: the synth may go before the patcher of its voices (#1481)") {
+    PatchSynth in;
+    yse_system_close(in.sys);
+    if (yse_system_init_offline(in.sys) != YSE_OK) return;
+    LevelPatch patch;
+    for (int round = 0; round < 2; ++round) {
+      in.syn = yse_synth_create();
+      REQUIRE(yse_synth_add_voices_patcher(in.syn, patch.p, 2, 0, 0, 127,
+                                           YSE_SYNTH_RELEASE_LIMIT_DEFAULT) == YSE_OK);
+      in.play(2);
+      yse_synth_note_on(in.syn, 1, 60, 1.0f);
+      CHECK(in.level(8) > 0.001f);
+      // While the note sounds, and without an update in between.
+      yse_sound_destroy(in.snd);
+      yse_synth_destroy(in.syn);
+      in.snd = nullptr;
+      in.syn = nullptr;
+      CHECK(yse_patcher_set_parameter(patch.p, "level", 0.1f) == YSE_OK);
+      CHECK(yse_patcher_pass_float(patch.p, 1.0f, "trim") == 1);
+      drainFor(in.sys, 100);
+    }
+
+    // One that was never attached.
+    YseSynth* unused = yse_synth_create();
+    REQUIRE(yse_synth_add_voices_patcher(unused, patch.p, 2, 0, 0, 127, 0.0f) == YSE_OK);
+    yse_synth_destroy(unused);
+
+    float level = 0.0f;
+    CHECK(yse_patcher_get_parameter(patch.p, "level", &level) == YSE_OK);
+    CHECK(level == doctest::Approx(0.1f));
+    yse_patcher_destroy(patch.p);
+    drainFor(in.sys, 300);
+    yse_system_close(in.sys);
+  }
+
+  // The host decides where the files of a patch are. It must not lose that when
+  // it destroys the patcher and the voices play on.
+  TEST_CASE("c-api synth: patch voices get no files once a patcher with a resolver went (#1481)") {
+    PatchSynth in;
+    yse_system_close(in.sys);
+    if (yse_system_init_offline(in.sys) != YSE_OK) return;
+    const TestHelpers::ScopedWorkingDirectory cwd("yse_capi_voice_files_1481");
+    std::ofstream(cwd.path() / "notes.txt") << "1, 2;\n";
+
+    // Each note reads the file; the voice sounds once it is in.
+    const auto build = [] {
+      YsePatcher* p = yse_patcher_create();
+      REQUIRE(yse_patcher_init(p, 1) == YSE_OK);
+      YsePHandle* note = yse_patcher_create_object(p, ".voice", nullptr);
+      YsePHandle* start = yse_patcher_create_object(p, ".sel", "1");
+      YsePHandle* read = yse_patcher_create_object(p, ".m", "read notes.txt");
+      YsePHandle* coll = yse_patcher_create_object(p, ".coll", nullptr);
+      YsePHandle* value = yse_patcher_create_object(p, ".m", "0.05");
+      YsePHandle* tone = yse_patcher_create_object(p, "~sig", nullptr);
+      YsePHandle* dac = yse_patcher_create_object(p, "~dac", nullptr);
+      REQUIRE(yse_patcher_connect_ex(p, note, 2, start, 0) == YSE_CONNECT_OK);
+      REQUIRE(yse_patcher_connect_ex(p, start, 0, read, 0) == YSE_CONNECT_OK);
+      REQUIRE(yse_patcher_connect_ex(p, read, 0, coll, 0) == YSE_CONNECT_OK);
+      REQUIRE(yse_patcher_connect_ex(p, coll, 3, value, 0) == YSE_CONNECT_OK);
+      REQUIRE(yse_patcher_connect_ex(p, value, 0, tone, 0) == YSE_CONNECT_OK);
+      REQUIRE(yse_patcher_connect_ex(p, tone, 0, dac, 0) == YSE_CONNECT_OK);
+      return p;
+    };
+    const auto heard = [&in] {
+      yse_synth_note_on(in.syn, 1, 60, 1.0f);
+      return TestHelpers::pacedPump(300, [&in] { return in.level(1) > 0.001f; }, [] {}, 2);
+    };
+
+    // Without a resolver the engine's own rules hold, before and after.
+    YsePatcher* open = build();
+    in.syn = yse_synth_create();
+    REQUIRE(yse_synth_add_voices_patcher(in.syn, open, 1, 0, 0, 127, 30.0f) == YSE_OK);
+    in.play(1);
+    yse_patcher_destroy(open);
+    CHECK(heard());
+    in.leave();
+
+    // With one, the voices ask it, and after it nobody.
+    NameHost host;
+    YsePatcher* placed = build();
+    REQUIRE(yse_patcher_set_path_resolver(placed, &NameHost::answer, &host, 0) == YSE_OK);
+    in.syn = yse_synth_create();
+    REQUIRE(yse_synth_add_voices_patcher(in.syn, placed, 1, 0, 0, 127, 30.0f) == YSE_OK);
+    in.play(1);
+    CHECK(heard());
+    CHECK(host.calls.load() == 1);
+    in.leave();
+
+    in.syn = yse_synth_create();
+    REQUIRE(yse_synth_add_voices_patcher(in.syn, placed, 1, 0, 0, 127, 30.0f) == YSE_OK);
+    in.play(1);
+    yse_patcher_destroy(placed);
+    CHECK_FALSE(heard());
+    CHECK(host.calls.load() == 1);
+    in.leave();
+    yse_system_close(in.sys);
+  }
+
+  // ─── parameters of the voices (#1586) ─────────────────────────────────────
+
+  TEST_CASE("c-api synth: a host lists and sets the parameters of a group (#1586)") {
+    YseSystem* sys = yse_system_get();
+    yse_system_close(sys);
+    if (yse_system_init_offline(sys) != YSE_OK) return;
+    YseSynth* syn = yse_synth_create();
+    CHECK(yse_synth_get_num_groups(syn) == 0);
+    REQUIRE(yse_synth_add_voices(syn, YSE_VOICE_VA, 2, 0, 0, 59) == YSE_OK);
+    REQUIRE(yse_synth_add_voices(syn, YSE_VOICE_SINE, 2, 0, 0, 127) == YSE_OK);
+    REQUIRE(yse_synth_add_voices(syn, YSE_VOICE_VA, 2, 0, 60, 127) == YSE_OK);
+    REQUIRE(yse_synth_add_voices(syn, YSE_VOICE_FM, 2, 0, 0, 127) == YSE_OK);
+    REQUIRE(yse_synth_get_num_groups(syn) == 4);
+    CHECK(yse_synth_get_parameter_count(syn, 1) == 0);
+    CHECK(yse_synth_get_parameter_count(syn, 3) == 0);
+    CHECK(yse_synth_get_parameter_count(syn, 4) == 0);
+    CHECK(yse_synth_get_parameter_count(syn, -1) == 0);
+
+    // Everything the host is told can be set, read back and labelled.
+    const auto text = [](auto&& read) {
+      std::string value(read(nullptr, size_t{0}), '\0');
+      std::vector<char> buffer(value.size() + 1, 'x');
+      CHECK(read(buffer.data(), buffer.size()) == value.size());
+      return std::string(buffer.data());
+    };
+    const unsigned int count = yse_synth_get_parameter_count(syn, 0);
+    REQUIRE(count > 0);
+    CHECK(yse_synth_get_parameter_count(syn, 2) == count);
+    int cutoff = -1;
+    int wave = -1;
+    for (unsigned int i = 0; i < count; ++i) {
+      const std::string name = text(
+          [&](char* buf, size_t cap) { return yse_synth_get_parameter_name(syn, 0, i, buf, cap); });
+      CAPTURE(name);
+      REQUIRE_FALSE(name.empty());
+      if (name == "filter_cutoff") cutoff = static_cast<int>(i);
+      if (name == "osc1_wave") wave = static_cast<int>(i);
+      float start = 0.f, low = 0.f, high = 0.f, value = -1.f;
+      CHECK(yse_synth_get_parameter_range(syn, 0, i, &start, &low, &high) == YSE_OK);
+      CHECK(low < high);
+      CHECK(yse_synth_get_parameter(syn, 0, name.c_str(), &value) == YSE_OK);
+      CHECK(value == start);
+      CHECK(yse_synth_set_parameter(syn, 0, name.c_str(), high) == YSE_OK);
+      CHECK(yse_synth_get_parameter(syn, 0, name.c_str(), &value) == YSE_OK);
+      CHECK(value == high);
+      CHECK(yse_synth_get_parameter(syn, 2, name.c_str(), &value) == YSE_OK);
+      CHECK(value == start); // the other group keeps its own
+      const unsigned int labels = yse_synth_get_parameter_label_count(syn, 0, i);
+      if (labels > 0) CHECK(high == static_cast<float>(labels - 1));
+      for (unsigned int l = 0; l < labels; ++l)
+        CHECK_FALSE(text([&](char* buf, size_t cap) {
+                      return yse_synth_get_parameter_label(syn, 0, i, l, buf, cap);
+                    }).empty());
+      CHECK(yse_synth_get_parameter_label(syn, 0, i, labels, nullptr, 0) == 0);
+    }
+    REQUIRE(cutoff >= 0);
+    REQUIRE(wave >= 0);
+    CHECK(text([&](char* buf, size_t cap) {
+            return yse_synth_get_parameter_unit(syn, 0, static_cast<unsigned int>(cutoff), buf,
+                                                cap);
+          }) == "Hz");
+    CHECK(text([&](char* buf, size_t cap) {
+            return yse_synth_get_parameter_label(syn, 0, static_cast<unsigned int>(wave),
+                                                 YSE_VA_PULSE, buf, cap);
+          }) == "pulse");
+    char small[4];
+    CHECK(yse_synth_get_parameter_label(syn, 0, static_cast<unsigned int>(wave), YSE_VA_PULSE,
+                                        small, sizeof(small)) == 5);
+    CHECK(std::string(small) == "pul");
+
+    // yse_synth_va_* works on the VA group that was added last.
+    float value = 0.f;
+    yse_synth_va_set_cutoff(syn, 1234.f);
+    CHECK(yse_synth_get_parameter(syn, 2, "filter_cutoff", &value) == YSE_OK);
+    CHECK(value == 1234.f);
+    CHECK(yse_synth_set_parameter(syn, 2, "filter_cutoff", 1.e9f) == YSE_OK);
+    CHECK(yse_synth_get_parameter(syn, 2, "filter_cutoff", &value) == YSE_OK);
+    CHECK(value == 20000.f);
+
+    yse_synth_destroy(syn);
+    drainFor(sys, 100);
+    yse_system_close(sys);
+  }
+
+  TEST_CASE("c-api synth: parameters of a wrong group, name, value or handle (#1586)") {
+    YseSystem* sys = yse_system_get();
+    yse_system_close(sys);
+    if (yse_system_init_offline(sys) != YSE_OK) return;
+    YseSynth* syn = yse_synth_create();
+
+    const auto refused = [](YseStatus status, YseStatus expected) {
+      CHECK(status == expected);
+      CHECK_FALSE(std::string(yse_last_error()).empty());
+      yse_clear_last_error();
+    };
+    yse_clear_last_error();
+    CHECK(yse_synth_add_voices(nullptr, YSE_VOICE_VA, 2, 0, 0, 127) == YSE_ERR_INVALID_HANDLE);
+    refused(yse_synth_add_voices(syn, YSE_VOICE_VA, 0, 0, 0, 127), YSE_ERR_INVALID_ARGUMENT);
+    // In range for the enum, but no type. (A C host can pass any int.)
+    refused(yse_synth_add_voices(syn, static_cast<YseVoiceType>(3), 2, 0, 0, 127),
+            YSE_ERR_INVALID_ARGUMENT);
+    CHECK(yse_synth_get_num_groups(syn) == 0);
+    REQUIRE(yse_synth_add_voices(syn, YSE_VOICE_VA, 2, 0, 0, 127) == YSE_OK);
+    REQUIRE(yse_synth_add_voices(syn, YSE_VOICE_SINE, 2, 0, 0, 127) == YSE_OK);
+
+    const float bad[] = {std::numeric_limits<float>::quiet_NaN(),
+                         std::numeric_limits<float>::infinity()};
+    for (const float value : bad)
+      refused(yse_synth_set_parameter(syn, 0, "gain", value), YSE_ERR_INVALID_ARGUMENT);
+    refused(yse_synth_set_parameter(syn, 0, "volume", 0.5f), YSE_ERR_INVALID_ARGUMENT);
+    refused(yse_synth_set_parameter(syn, 0, nullptr, 0.5f), YSE_ERR_INVALID_ARGUMENT);
+    refused(yse_synth_set_parameter(syn, 1, "gain", 0.5f), YSE_ERR_INVALID_ARGUMENT);
+    refused(yse_synth_set_parameter(syn, 2, "gain", 0.5f), YSE_ERR_INVALID_ARGUMENT);
+    refused(yse_synth_set_parameter(syn, -1, "gain", 0.5f), YSE_ERR_INVALID_ARGUMENT);
+    refused(yse_synth_set_parameter(nullptr, 0, "gain", 0.5f), YSE_ERR_INVALID_HANDLE);
+    float value = 7.f;
+    refused(yse_synth_get_parameter(syn, 0, "volume", &value), YSE_ERR_INVALID_ARGUMENT);
+    refused(yse_synth_get_parameter(syn, 2, "gain", &value), YSE_ERR_INVALID_ARGUMENT);
+    refused(yse_synth_get_parameter(syn, 0, nullptr, &value), YSE_ERR_INVALID_ARGUMENT);
+    refused(yse_synth_get_parameter(syn, 0, "gain", nullptr), YSE_ERR_INVALID_ARGUMENT);
+    refused(yse_synth_get_parameter(nullptr, 0, "gain", &value), YSE_ERR_INVALID_HANDLE);
+    refused(yse_synth_get_parameter_range(syn, 0, 1000, &value, &value, &value),
+            YSE_ERR_INVALID_ARGUMENT);
+    refused(yse_synth_get_parameter_range(syn, 1, 0, &value, &value, &value),
+            YSE_ERR_INVALID_ARGUMENT);
+    refused(yse_synth_get_parameter_range(nullptr, 0, 0, &value, &value, &value),
+            YSE_ERR_INVALID_HANDLE);
+    CHECK(value == 7.f);
+    CHECK(yse_synth_get_parameter_range(syn, 0, 0, nullptr, nullptr, nullptr) == YSE_OK);
+    CHECK(yse_synth_get_parameter(syn, 0, "gain", &value) == YSE_OK);
+    CHECK(value == 0.8f);
+
+    // Text that is not there is "".
+    char name[8] = "x";
+    CHECK(yse_synth_get_parameter_name(syn, 0, 0xffffffffu, name, sizeof(name)) == 0);
+    CHECK(std::string(name).empty());
+    CHECK(yse_synth_get_parameter_name(nullptr, 0, 0, name, sizeof(name)) == 0);
+    CHECK(yse_synth_get_parameter_unit(syn, 5, 0, name, sizeof(name)) == 0);
+    CHECK(yse_synth_get_parameter_unit(nullptr, 0, 0, name, sizeof(name)) == 0);
+    CHECK(yse_synth_get_parameter_label(syn, 0, 0, 99, name, sizeof(name)) == 0);
+    CHECK(yse_synth_get_parameter_label(nullptr, 0, 0, 0, name, sizeof(name)) == 0);
+    CHECK(yse_synth_get_parameter_label_count(nullptr, 0, 0) == 0);
+    CHECK(yse_synth_get_parameter_count(nullptr, 0) == 0);
+    CHECK(yse_synth_get_num_groups(nullptr) == 0);
+
+    yse_synth_destroy(syn);
+    drainFor(sys, 100);
+    yse_system_close(sys);
+  }
+
+  TEST_CASE("c-api synth: a parameter changes a note that sounds by its next block (#1586)") {
+    PatchSynth in;
+    yse_system_close(in.sys);
+    if (yse_system_init_offline(in.sys) != YSE_OK) return;
+    in.syn = yse_synth_create();
+    REQUIRE(yse_synth_add_voices(in.syn, YSE_VOICE_VA, 2, 0, 0, 127) == YSE_OK);
+    const auto set = [&in](const char* name, float value) {
+      CHECK(yse_synth_set_parameter(in.syn, 0, name, value) == YSE_OK);
+    };
+    // A sine far above the cutoff.
+    set("osc1_wave", YSE_VA_SINE);
+    set("filter_key_tracking", 0.f);
+    set("filter_env_amount", 0.f);
+    set("filter_cutoff", 20.f);
+    set("amp_attack", 0.f);
+    set("amp_sustain", 1.f);
+    in.play(2);
+    yse_synth_note_on(in.syn, 1, 96, 1.0f);
+    CHECK(in.level(40) < 0.001f);
+    set("filter_cutoff", 20000.f);
+    CHECK(in.level(1) > 0.1f);
+
+    // An attached synth takes no more groups.
+    CHECK(yse_synth_add_voices(in.syn, YSE_VOICE_VA, 2, 0, 0, 127) == YSE_ERR_GENERIC);
+    CHECK(yse_synth_get_num_groups(in.syn) == 1);
+    in.leave();
+    yse_system_close(in.sys);
   }
 
 } // TEST_SUITE("synthcapi")

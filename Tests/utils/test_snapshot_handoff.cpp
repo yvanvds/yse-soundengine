@@ -1,6 +1,7 @@
 // Unit tests for YSE::snapshotHandoff (issue #1566), which carries the pitches of
 // a scale and the notes of a motif to the audio thread:
-//   - the audio thread gets the value published last, as a whole;
+//   - the audio thread gets the value published last, as a whole, and without
+//     another publish() after it (issue #1604);
 //   - it neither allocates nor frees;
 //   - every value is freed in the end.
 
@@ -14,6 +15,10 @@
 
 #include "utils/snapshotHandoff.hpp"
 #include "support/alloc_probe.hpp"
+#include "support/stepped_atomic.hpp"
+
+using TestHelpers::Interrupt;
+using TestHelpers::steppedAtomic;
 
 TEST_SUITE("utils") {
 
@@ -71,6 +76,45 @@ TEST_SUITE("utils") {
       CHECK_FALSE(second.expired()); // still in use
     }
     CHECK(second.expired());
+  }
+
+  TEST_CASE("snapshotHandoff: the value published last does not wait for another one (#1604)") {
+    using handoff = YSE::snapshotHandoff<std::vector<int>, steppedAtomic>;
+    // With 2 still to be taken, or taken and 1 not freed yet.
+    for (const bool taken : {false, true}) {
+      CAPTURE(taken);
+      const auto start = [taken](handoff& h) {
+        h.publish({1});
+        h.take();
+        h.publish({2});
+        if (taken) h.take();
+      };
+
+      int step = 0;
+      for (;; ++step) {
+        CAPTURE(step);
+        handoff h;
+        start(h);
+        if (!Interrupt([&] { h.take(); }, step, [&] { h.publish({3}); })) break;
+        REQUIRE(h.get().size() == 1);
+        h.take();
+        REQUIRE(h.get().size() == 1);
+        CHECK(h.get().front() == 3);
+      }
+      CHECK(step > 0);
+
+      for (step = 0;; ++step) {
+        CAPTURE(step);
+        handoff h;
+        start(h);
+        if (!Interrupt([&] { h.publish({3}); }, step, [&] { h.take(); })) break;
+        REQUIRE(h.get().size() == 1);
+        h.take();
+        REQUIRE(h.get().size() == 1);
+        CHECK(h.get().front() == 3);
+      }
+      CHECK(step > 0);
+    }
   }
 
   TEST_CASE("snapshotHandoff: values cross between two threads whole (#1566)") {

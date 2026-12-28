@@ -1,0 +1,34 @@
+/*
+  ==============================================================================
+
+    voiceFactory.cpp
+    See voiceFactory.hpp and issue #1586.
+
+  ==============================================================================
+*/
+
+#include "voiceFactory.hpp"
+
+#include "../dsp/fm/fmVoice.hpp"
+#include "sineVoice.hpp"
+#include "vaVoice.hpp"
+
+namespace YSE {
+  namespace SYNTH {
+
+    std::unique_ptr<dspVoice> createVoice(VOICE_TYPE type) {
+      switch (type) {
+      case VOICE_SINE:
+        return std::make_unique<sineVoice>();
+      case VOICE_VA:
+        return std::make_unique<vaVoice>();
+      case VOICE_FM:
+        return std::make_unique<fmVoice>();
+      case VOICE_TYPE_COUNT_:
+        break;
+      }
+      return nullptr;
+    }
+
+  } // namespace SYNTH
+} // namespace YSE

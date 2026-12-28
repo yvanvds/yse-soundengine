@@ -15,7 +15,12 @@
 // they run in CI; a host where it returns false bails the case out as a pass.
 
 #include <doctest/doctest.h>
+#include <algorithm>
+#include <cmath>
+#include <limits>
+#include <memory>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "support/timer_pacing.hpp"
@@ -26,6 +31,8 @@
 #include "synth/positionHandlers.hpp"
 #include "synth/sineVoice.hpp"
 #include "synth/synthInterface.hpp"
+#include "synth/vaVoice.hpp"
+#include "synth/voiceParameters.hpp"
 
 // The C-API mirror case (yse_synth_set_name) lives here rather than in the
 // flat-C `synthcapi` suite because verifying it needs the engine-internal
@@ -109,6 +116,34 @@ namespace {
       return YSE::Pos(ctx.controller(1) * 10.f, ctx.pitchWheel * 4.f, ctx.aftertouch * 4.f);
     }
   };
+
+  void publishNumber(const std::string& address, float value) {
+    YSE::INTERNAL::Bus().publish(address, YSE::INTERNAL::BusValue{value}, YSE::T_GUI);
+  }
+
+  // Insert on a sound: the peak of its last block.
+  class PeakMeter final : public YSE::DSP::dspObject {
+  public:
+    float peak = 0.f;
+    void create() override {}
+    void process(MULTICHANNELBUFFER& buffer) override {
+      peak = 0.f;
+      for (YSE::DSP::buffer& channel : buffer)
+        for (UInt i = 0; i < channel.getLength(); ++i)
+          peak = std::max(peak, std::fabs(channel.getPtr()[i]));
+    }
+  };
+
+  // A sine far above the cutoff, so that it is only heard once the filter opens.
+  void configureClosed(YSE::SYNTH::vaVoice& v) {
+    YSE::SYNTH::vaParams& p = v.parameters();
+    p.oscWave[0].store(YSE::SYNTH::VA_SINE);
+    p.keyTracking.store(0.f);
+    p.filterEnvAmount.store(0.f);
+    p.cutoff.store(20.f);
+    p.ampAttack.store(0.f);
+    p.ampSustain.store(1.f);
+  }
 
 } // namespace
 
@@ -419,6 +454,126 @@ TEST_SUITE("synthbus") {
     // window is counted in reference-timer ticks rather than milliseconds
     // (issue #753).
     TestHelpers::pacedPump(300, [] { return false; }, [] { pump(1); }, 2);
+  }
+
+  TEST_CASE("synth bus: a parameter address reaches every group that has it (#1586)") {
+    YSE::System().close();
+    if (!YSE::System().initOffline()) return;
+
+    YSE::SYNTH::vaVoice before, after, late;
+    YSE::SYNTH::sineVoice plain;
+    {
+      YSE::synth syn;
+      CHECK(syn.getNumGroups() == 0);
+      CHECK(syn.parameterList(0) == nullptr);
+      syn.create().addVoices(before, 2);
+      syn.name("rack");
+      syn.addVoices(plain, 2).addVoices(after, 2);
+      syn.addVoices(late, 0); // rejected
+      REQUIRE(syn.getNumGroups() == 3);
+      const auto first = syn.parameterList(0);
+      const auto third = syn.parameterList(2);
+      REQUIRE(first != nullptr);
+      CHECK(syn.parameterList(1) == nullptr);
+      REQUIRE(third != nullptr);
+      CHECK(syn.parameterList(3) == nullptr);
+      CHECK(syn.parameterList(-1) == nullptr);
+
+      // Before a sound has the synth, and with its voices not made yet.
+      publishNumber("synth.rack.param.filter_cutoff", 500.f);
+      CHECK(before.parameters().cutoff.load() == 500.f);
+      CHECK(after.parameters().cutoff.load() == 500.f);
+      // Through the list, one group alone.
+      CHECK(third->set("filter_cutoff", 900.f));
+      CHECK(before.parameters().cutoff.load() == 500.f);
+      CHECK(after.parameters().cutoff.load() == 900.f);
+
+      // An int is a number too. The range holds, and what is no number is ignored.
+      YSE::INTERNAL::Bus().publish("synth.rack.param.osc1_wave", YSE::INTERNAL::BusValue{1},
+                                   YSE::T_GUI);
+      CHECK(before.parameters().oscWave[0].load() == YSE::SYNTH::VA_PULSE);
+      publishNumber("synth.rack.param.filter_cutoff", 1.e9f);
+      CHECK(before.parameters().cutoff.load() == 20000.f);
+      publishNumber("synth.rack.param.filter_cutoff", std::numeric_limits<float>::quiet_NaN());
+      publishList("synth.rack.param.filter_cutoff", {300.f});
+      YSE::INTERNAL::Bus().publish("synth.rack.param.filter_cutoff",
+                                   YSE::INTERNAL::BusValue{std::string("300")}, YSE::T_GUI);
+      YSE::INTERNAL::Bus().publish("synth.rack.param.filter_cutoff", YSE::INTERNAL::BusValue{},
+                                   YSE::T_GUI);
+      publishNumber("synth.rack.param.nothing", 300.f);
+      CHECK(before.parameters().cutoff.load() == 20000.f);
+
+      // A new name moves the addresses.
+      syn.name("moved");
+      publishNumber("synth.rack.param.gain", 0.1f);
+      CHECK(before.parameters().gain.load() == 0.8f);
+      publishNumber("synth.moved.param.gain", 0.2f);
+      CHECK(before.parameters().gain.load() == 0.2f);
+      CHECK(after.parameters().gain.load() == 0.2f);
+      syn.name("");
+      publishNumber("synth.moved.param.gain", 0.3f);
+      CHECK(before.parameters().gain.load() == 0.2f);
+
+      // A group that comes after the sound is rejected, so it gets no number.
+      YSE::sound snd;
+      snd.create(syn);
+      syn.addVoices(late, 2);
+      CHECK(syn.getNumGroups() == 3);
+      REQUIRE(bringToReady(syn, 6));
+      CHECK(syn.parameterList(2) == third);
+    }
+    pump(4);
+  }
+
+  TEST_CASE("synth bus: a parameter changes a note that sounds by its next block (#1586)") {
+    const unsigned int requested = YSE::System().requestSampleRate();
+    for (const unsigned int rate : {48000u, 44100u}) {
+      CAPTURE(rate);
+      YSE::System().close();
+      YSE::System().requestSampleRate(rate);
+      if (!YSE::System().initOffline()) break;
+
+      YSE::SYNTH::vaVoice low, high;
+      configureClosed(low);
+      configureClosed(high);
+      PeakMeter meter;
+      {
+        YSE::synth syn;
+        syn.create().addVoices(low, 2, 1).addVoices(high, 2, 2);
+        syn.name("sweep");
+        YSE::sound snd;
+        snd.create(syn);
+        snd.setDSP(&meter);
+        REQUIRE(bringToReady(syn, 4));
+        snd.play();
+        pump(20);
+        syn.noteOn(1, 96, 1.f);
+        pump(40);
+        CHECK(meter.peak < 0.001f);
+
+        publishNumber("synth.sweep.param.filter_cutoff", 20000.f);
+        pump(1);
+        CHECK(meter.peak > 0.1f);
+        pump(1);
+        const float one = meter.peak;
+
+        // Through its list the first group alone goes silent. The other one was
+        // opened by the same address.
+        CHECK(syn.parameterList(0)->set("gain", 0.f));
+        pump(1);
+        CHECK(meter.peak == 0.f);
+        syn.noteOn(2, 96, 1.f);
+        pump(4);
+        CHECK(meter.peak == doctest::Approx(one).epsilon(0.1));
+
+        syn.allNotesOff();
+        snd.setDSP(nullptr);
+        pump(8);
+      }
+      pump(4);
+    }
+    YSE::System().close();
+    YSE::System().requestSampleRate(requested);
   }
 
   TEST_CASE("synth bus: naming while the engine is down is a safe no-op") {

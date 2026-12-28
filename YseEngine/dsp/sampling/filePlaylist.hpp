@@ -19,6 +19,7 @@
 #include "../../headers/constants.hpp"
 #include "../../headers/defines.hpp"
 #include "../../headers/types.hpp"
+#include "../../utils/objectHandoff.hpp"
 #include "../buffer.hpp"
 #include "../delay/pitchShifter.hpp"
 #include "fileStreamPlayer.hpp"
@@ -242,12 +243,14 @@ namespace YSE {
         return changes.load(std::memory_order_acquire);
       }
 
-      /** @brief Free the copies and streams the audio thread let go. */
+      /** @brief Free the copies and streams the audio thread let go. Only
+       *         memory waits for this: the audio thread takes a changed list
+       *         without it. */
       void collect();
       /** @brief Whether something the audio thread let go waits for
        *         ``collect``. Any thread. */
       bool releasePending() const {
-        return retired.load(std::memory_order_acquire) != nullptr || player.releasePending();
+        return handoff.pending() || player.releasePending();
       }
 
       // ─── the audio thread ─────────────────────────────────────────────────
@@ -382,7 +385,6 @@ namespace YSE {
       bool Span(Int number, Flt start, Flt end, bool normalized, bool whole);
       bool Read(slot& s) const;
       void Publish();
-      void CollectLocked();
 
       // Audio side.
       void Take();
@@ -400,9 +402,8 @@ namespace YSE {
       std::atomic<std::uint64_t> changes{0};
 
       // The handoff of the list, as fileStreamPlayer hands its streams.
+      objectHandoff<order> handoff;
       order* current = nullptr;
-      std::atomic<order*> incoming{nullptr};
-      std::atomic<order*> retired{nullptr};
 
       // The audio thread's.
       buffer head;

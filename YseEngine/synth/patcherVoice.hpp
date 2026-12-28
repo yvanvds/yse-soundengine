@@ -64,7 +64,10 @@ namespace YSE {
      *  bend of the note, and ``.voicectl`` one MIDI controller. All values
      *  arrive before the gate, and both before the first block of the note is
      *  rendered. What goes to a ``~dac`` is the voice: it is mono, and the
-     *  channels are added up.
+     *  channels are added up. In a glide (``synth::glide``) and in a mono mode
+     *  (``synth::mono``) the pitch also moves while the note sounds. Where a mono
+     *  mode restarts the envelopes, the patch gets a gate of 0 and then 1 while it
+     *  goes on.
      *
      *  **A note ends** when a ``~thispoly`` in the patch says that it is no
      *  longer busy, which may be before the key comes up. Without one it ends
@@ -108,13 +111,16 @@ namespace YSE {
       void suspended() override;
       void place(int number, int voices) override;
       void frequency(Flt midiNote) override;
+      /** @brief A note can take over this voice, unless an edit of the patch waits
+       *         for its next note: that has to come in between. */
+      bool restarts() const override;
 
     private:
       patcherVoice(const patcherVoice& prototype);
 
       // The start of a note: false, and nothing changed, when the graph cannot
-      // be rendered in this block.
-      bool Start();
+      // be rendered in this block. `goesOn`: it takes over from the one that sounds.
+      bool Start(bool goesOn);
       void End(SOUND_STATUS& intent);
       // Before a note: change over to the newest copy, if there is one.
       void TakeNewest();

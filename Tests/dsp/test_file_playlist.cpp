@@ -705,6 +705,43 @@ TEST_SUITE("dsp") {
     CHECK_FALSE(bad);
   }
 
+  TEST_CASE("filePlaylist: the last change is heard without collect() (#1607)") {
+    ScopedSampleRate rate(1000);
+    TempFolder dir("yse_fpl_last_1607");
+    WriteRamp(dir / "a.wav", 100);
+    filePlaylist l(1);
+    // A longer list takes longer to copy, between two steps of the hand-off.
+    for (int i = 0; i < 50; ++i)
+      REQUIRE(l.append(dir / "a.wav") != 0);
+    std::atomic<int> blocks{0};
+    std::atomic<bool> stop{false};
+    std::atomic<float> heard{0.f};
+    std::thread audio([&] {
+      while (!stop.load(std::memory_order_relaxed)) {
+        l();
+        const filePlaylist::clip* c = l.clipAt(1);
+        heard.store(c != nullptr ? c->settings[filePlaylist::SPEED] : 0.f,
+                    std::memory_order_relaxed);
+        blocks.fetch_add(1, std::memory_order_release);
+      }
+    });
+    // Two changes right after each other, then none: two blocks later the list
+    // is that of the last one.
+    int late = 0;
+    for (int i = 1; i <= 2000; ++i) {
+      const auto speed = static_cast<float>(i);
+      l.setting(0, filePlaylist::SPEED, -speed);
+      l.setting(0, filePlaylist::SPEED, speed);
+      const int from = blocks.load(std::memory_order_acquire);
+      while (blocks.load(std::memory_order_acquire) < from + 2)
+        std::this_thread::yield();
+      if (heard.load(std::memory_order_relaxed) != speed) late++;
+    }
+    stop.store(true);
+    audio.join();
+    CHECK(late == 0);
+  }
+
   TEST_CASE("fileStreamPlayer: looped() counts the loops of the cue that plays (#1158)") {
     ScopedSampleRate rate(1000);
     TempFolder dir("yse_fsp_looped_1158");

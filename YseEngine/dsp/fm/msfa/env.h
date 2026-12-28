@@ -41,6 +41,10 @@ namespace YSE {
         // rate_scaling parameter is in qRate units (ie 0..63).
         void init(const int rates[4], const int levels[4], int outlevel, int rate_scaling);
 
+        // The same for a key that goes down while the envelope still sounds: the
+        // attack goes on from the present level.
+        void restart(const int rates[4], const int levels[4], int outlevel, int rate_scaling);
+
         // Result is in Q24/doubling log format. Also, result is subsampled
         // for every N samples.
         int32_t getsample();

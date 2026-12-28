@@ -20,6 +20,7 @@
 #include "../../headers/constants.hpp"
 #include "../../headers/defines.hpp"
 #include "../../headers/types.hpp"
+#include "../../utils/objectHandoff.hpp"
 #include "../buffer.hpp"
 
 namespace YSE {
@@ -174,12 +175,14 @@ namespace YSE {
         return changes.load(std::memory_order_acquire);
       }
 
-      /** @brief Free the pool the audio side let go. Control thread. */
+      /** @brief Free the pools the audio side let go. Only memory waits for
+       *         this: the audio side takes a new pool without it. Control
+       *         thread. */
       void collect();
 
       /** @brief Whether a pool waits to be freed by ``collect``. Any thread. */
       bool collectPending() const {
-        return retired.load(std::memory_order_acquire) != nullptr;
+        return handoff.pending();
       }
 
       /** @brief Whether the host renders this sampler by itself and not in real
@@ -341,8 +344,7 @@ namespace YSE {
       std::atomic<std::uint64_t> changes{0};
       std::atomic<bool> waits{false}; // for the disk
 
-      std::atomic<pool*> incoming{nullptr};
-      std::atomic<pool*> retired{nullptr};
+      objectHandoff<pool> handoff;
       pool* current = nullptr; // the audio side's
 
       // The audio side.
