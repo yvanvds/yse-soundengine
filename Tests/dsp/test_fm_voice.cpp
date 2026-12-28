@@ -13,6 +13,7 @@
 //   - the first note does not depend on what the memory of the voice held, and a
 //     later note not on the end of the one before (#1608),
 //   - values out of range are limited on their way to the core (#1610),
+//   - a pitch above the frequency table stays at the top of it (#1614),
 //   - process() does not allocate after warm-up,
 //   - fmPatch::toUnpacked lays fields out at the byte offsets #177 depends on.
 //
@@ -30,6 +31,7 @@
 
 #include "dsp/fm/fmVoice.hpp"
 #include "dsp/fm/fmPatch.hpp"
+#include "dsp/fm/msfa/freqlut.h"
 #include "dsp/fourier/fft.hpp"
 #include "dsp/math.hpp"
 #include "support/audio_helpers.hpp"
@@ -422,6 +424,61 @@ TEST_SUITE("dsp") {
     v.parameters().algorithm = 200;
     renderNote(v, 1);
     CHECK(v.restarts());
+  }
+
+  // ─── a pitch above the frequency table (#1614) ────────────────────────────
+
+  TEST_CASE("fmVoice: the frequency table goes up to 2^21 Hz and stays there (#1614)") {
+    using YSE::DSP::msfa::Freqlut;
+    fmVoice v; // fills the table
+    // Q24 octaves: 21.0 is 2^21 Hz.
+    const int32_t end = 21 << 24;
+    const int32_t top = Freqlut::lookup(end - 1);
+    CHECK(top == doctest::Approx(std::pow(2.0, 45) / YSE::SAMPLERATE).epsilon(1e-6));
+    // An octave lower is half of it, so the top of the table is not cut off.
+    CHECK(std::abs(Freqlut::lookup(end - 1 - (1 << 24)) - top / 2) <= 1);
+
+    int32_t last = 0;
+    for (int32_t pitch = 0; pitch < end; pitch += 99991) {
+      const int32_t step = Freqlut::lookup(pitch);
+      if (step < last) FAIL_CHECK("the pitch falls at " << pitch);
+      last = step;
+    }
+    CHECK(last <= top);
+    // No patch goes above 25 octaves.
+    for (int32_t pitch = end; pitch < 25 << 24; pitch += 99991) {
+      if (Freqlut::lookup(pitch) != top) FAIL_CHECK("not the highest pitch at " << pitch);
+    }
+  }
+
+  TEST_CASE("fmVoice: an operator above the frequency table keeps running (#1614)") {
+    const auto render = [](int pitchLevel) {
+      fmPatch p = fmPatch::sine();
+      for (auto& o : p.op) {
+        o.freqCoarse = 31;
+        o.freqFine = 99;
+      }
+      for (int i = 0; i < 4; ++i) {
+        p.pitchEgRate[i] = 99;
+        p.pitchEgLevel[i] = static_cast<uint8_t>(pitchLevel);
+      }
+      fmVoice v;
+      v.setPatch(p);
+      v.frequency(127.f);
+      v.velocity(1.f);
+      YSE::DSP::buffer out(2048);
+      out = 0.f;
+      REQUIRE(captureSustain(v, out, 2048) == 2048);
+      const float* d = out.getPtr();
+      return std::vector<float>(d, d + 2048);
+    };
+    // Key 127 with this ratio is at 19.6 octaves, and level 99 adds almost 4.
+    const std::vector<float> highest = render(99);
+    const auto range = std::minmax_element(highest.begin(), highest.end());
+    CHECK(*range.first < -0.005f);
+    CHECK(*range.second > 0.005f);
+    // 1.8 octaves more is above the table too: the same pitch.
+    CHECK(render(92) == highest);
   }
 
   // ─── real-time discipline ─────────────────────────────────────────────────
