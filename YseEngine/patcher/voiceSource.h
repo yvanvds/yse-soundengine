@@ -3,6 +3,7 @@
 #include "../headers/types.hpp"
 #include "../internal/namedBus.h"
 #include "messageCause.h"
+#include "startWrites.h"
 
 #include <array>
 #include <atomic>
@@ -64,6 +65,7 @@ namespace YSE {
          *         come back on another one. */
         std::uint64_t instance;
         std::uint64_t startsAs; ///< its ``StartsAs()``
+        std::shared_ptr<startWrites> loadSends; ///< its ``LoadSends()``
       };
       std::vector<object> objects;
       /** @brief ``voiceSource::Edits()`` when this was taken. */
@@ -338,6 +340,16 @@ namespace YSE {
         const int depth = Causing();
         return depth == 0 ? 0 : ECHO | static_cast<std::uint64_t>(depth);
       }
+      /** @brief The same for what a load sends (issue #1581): one that also tells
+       *         of which patch it is. */
+      std::uint64_t LoadOrigin() const {
+        return ECHO | (busOrigin_ << DEPTH_BITS) | static_cast<std::uint64_t>(Causing());
+      }
+      /** @brief What the bus is delivering has LoadOrigin(). Every copy has it from
+       *         its own load, so it is not passed on to them. */
+      bool DeliversLoad() const {
+        return INTERNAL::NamedBus::delivering() >> DEPTH_BITS == (ECHO >> DEPTH_BITS | busOrigin_);
+      }
 
       // ---- Structure ----
 
@@ -386,8 +398,10 @@ namespace YSE {
       static const sending*& Innermost();
       static bool& Gathering();
       static std::uint64_t NextMessage();
-      // No patcher counts that far.
+      // An origin that is not of a patcher: none counts that far. The depth is in
+      // the lowest bits.
       static constexpr std::uint64_t ECHO = std::uint64_t{1} << 63;
+      static constexpr unsigned int DEPTH_BITS = 8;
       // The depth of a message that is posted here and now.
       int Depth() const;
       // The one of this source on this thread, or null.

@@ -1,6 +1,9 @@
 #pragma once
+#include "../../internal/namedBus.h"
 #include "../namedStore.h"
 #include "../pObject.h"
+#include "../startWrites.h"
+#include <memory>
 
 namespace YSE {
   namespace PATCHER {
@@ -33,11 +36,25 @@ namespace YSE {
       RefreshBusAddress();
     }
 
+    // What a load sends on the bus alone goes out once for the patch and its synth
+    // voices (issue #1581).
+    std::shared_ptr<startWrites> LoadSends() const override {
+      return loadSends;
+    }
+    void ShareLoadSends(const std::shared_ptr<startWrites>& sends) override {
+      if (sends != nullptr) loadSends = sends;
+    }
+
   private:
+    // `physical` is CallingThread's answer; on T_DSP nothing is allocated.
+    void Publish(const INTERNAL::BusValue& value, YSE::THREAD physical);
+
     // 0 = also fire the in-patcher PassData/PassBang path (default),
     // 1 = publish only to the global bus. Parsed from the second
     // constructor argument (issue #122).
     int globalOnly = 0;
+    // Set when globalOnly is.
+    std::shared_ptr<startWrites> loadSends;
 
     // Precomputed "patcher.<patcherName>.<dataName>" bus address. Replaced on the
     // control thread (SetParent / RefreshBusAddress) while a message may be

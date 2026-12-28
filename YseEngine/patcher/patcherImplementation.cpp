@@ -2576,7 +2576,8 @@ std::string patcherImplementation::DumpJSON(voiceDefinition* forVoices) {
       forVoices->edits = voices_->Edits();
       forVoices->objects.clear();
       for (pObject* object : ordered)
-        forVoices->objects.push_back({object->GetID(), object->InstanceTag(), object->StartsAs()});
+        forVoices->objects.push_back(
+            {object->GetID(), object->InstanceTag(), object->StartsAs(), object->LoadSends()});
       forVoices->parameters.clear();
       for (const patcherParameter& p : parameterList_) {
         const auto it = parameters_.find(p.name);
@@ -3001,12 +3002,14 @@ void patcherImplementation::BuildParsedGraph(json& j, std::vector<pObject*>& loa
   }
   if (from != nullptr) {
     // Before the publish, which makes the voices of a ~poly from its contents.
-    std::unordered_map<unsigned int, std::uint64_t> starts;
+    std::unordered_map<unsigned int, const voiceDefinition::object*> originals;
     for (const voiceDefinition::object& original : from->objects)
-      starts.emplace(original.id, original.startsAs);
+      originals.emplace(original.id, &original);
     for (pObject* object : loaded) {
-      const auto original = starts.find(object->GetID());
-      if (original != starts.end()) object->StartAs(original->second);
+      const auto original = originals.find(object->GetID());
+      if (original == originals.end()) continue;
+      object->StartAs(original->second->startsAs);
+      object->ShareLoadSends(original->second->loadSends);
     }
   }
   // Every create/connect above mutated only the freshly-built objects (never
@@ -3213,14 +3216,16 @@ bool patcherImplementation::PassData(const std::string& value, const std::string
 
 bool patcherImplementation::DispatchToReceiver(const GraphState* g, ValueKind kind, const char* to,
                                                int intVal, float floatVal,
-                                               const std::string& listVal, YSE::THREAD thread) {
+                                               const std::string& listVal, YSE::THREAD thread,
+                                               bool receiversOnly) {
   if (g == nullptr) return false;
   // Every matching .r gets the value, not only the first one in the snapshot
   // (issue #1239): `.s p` with four `.r p` beside it fires all four, as in Max
   // and Pd. The walk is over the pinned snapshot, so it neither allocates nor
   // locks, and a receiver whose cascade sends again only nests another walk.
   // A parameter is a receiver of its name too (issue #1495).
-  bool matched = DispatchToParameter(g, kind, to, intVal, floatVal, listVal, thread);
+  bool matched =
+      !receiversOnly && DispatchToParameter(g, kind, to, intVal, floatVal, listVal, thread);
   for (pObject* obj : g->objects) {
     if (strcmp(obj->Type(), OBJ::G_RECEIVE) != 0) continue;
     if (obj->DataName() != to) continue;
@@ -3243,6 +3248,60 @@ bool patcherImplementation::DispatchToReceiver(const GraphState* g, ValueKind ki
     }
   }
   return matched;
+}
+
+bool patcherImplementation::SendsLoad() const {
+  const messageCause& cause = voiceSource::Cause();
+  // In the patch itself a `.param` has a start whatever it sends, and what is not
+  // of a load has a number of its own when there are voices.
+  return cause.message == messageCause::LOADED || (IsVoiceCopy() && cause.start != 0);
+}
+
+std::uint64_t patcherImplementation::GlobalOrigin() const {
+  return SendsLoad() ? voices_->LoadOrigin() : voiceSource::EchoOrigin();
+}
+
+bool patcherImplementation::SendsOnBus(startWrites& sends, const INTERNAL::BusValue& value,
+                                       const std::string& to, YSE::THREAD physical) {
+  const messageCause cause = voiceSource::Cause();
+  if (!IsVoiceCopy()) {
+    if (cause.start != 0) sends.Claim(cause.start, StartsBy());
+    return true;
+  }
+  if (!SendsLoad()) return true;
+
+  // As a message that the patch passed on, so a store with a name is left to the
+  // patch, which has this from the bus. A parameter is too: what the bus sets it
+  // to reaches every copy, and a new one has the present value.
+  if (cause.depth < voiceSource::DEPTH_MAX && to.size() < kValueNameCap) {
+    ValueMsg msg{};
+    msg.receiversOnly = true;
+    const std::string* list = &kEmptyList;
+    bool fits = true;
+    if (const int* i = std::get_if<int>(&value)) {
+      msg.kind = ValueKind::Int;
+      msg.intVal = *i;
+    } else if (const float* f = std::get_if<float>(&value)) {
+      msg.kind = ValueKind::Float;
+      msg.floatVal = *f;
+    } else if (const auto* text = std::get_if<std::string>(&value)) {
+      msg.kind = ValueKind::List;
+      list = text;
+      fits = text->size() < kValueListCap;
+    } else {
+      msg.kind = ValueKind::Bang;
+    }
+    const voiceSource::causing by({cause.depth + 1, messageCause::LOADED, cause.start});
+    if (physical == YSE::T_DSP) {
+      DispatchToReceiver(currentBlockGraph_.load(std::memory_order_acquire), msg.kind, to.c_str(),
+                         msg.intVal, msg.floatVal, *list, YSE::T_GUI, true);
+    } else if (fits) {
+      std::memcpy(msg.listVal, list->c_str(), list->size() + 1);
+      QueueValue(msg, to);
+    }
+  }
+  // What comes after such a message the patch sends itself.
+  return cause.depth == 0 && sends.Claim(cause.start, StartsBy());
 }
 
 bool patcherImplementation::EnqueueValue(ValueMsg& msg, const std::string& to) {
@@ -3276,7 +3335,7 @@ patcherImplementation::Queued patcherImplementation::QueueValue(ValueMsg& msg,
     const landingGuard again(this, within->graph);
     return DispatchToReceiver(within->graph, msg.kind, msg.target, msg.intVal, msg.floatVal,
                               msg.kind == ValueKind::List ? std::string(msg.listVal) : kEmptyList,
-                              YSE::T_GUI)
+                              YSE::T_GUI, msg.receiversOnly)
                ? Queued::Taken
                : Queued::NoTarget;
   }
@@ -3296,7 +3355,7 @@ patcherImplementation::Queued patcherImplementation::QueueValue(ValueMsg& msg,
     }
   }
   if (const auto it = parameters_.find(to);
-      it != parameters_.end() && it->second.cell->Declared()) {
+      !msg.receiversOnly && it != parameters_.end() && it->second.cell->Declared()) {
     parameter = true;
     ApplyToParameter(*it->second.cell, msg.kind, msg.intVal, msg.floatVal, msg.listVal,
                      std::strlen(msg.listVal));
@@ -3338,9 +3397,11 @@ void patcherImplementation::DeliverPendingValues(const GraphState* g) {
       // assign() into the reserved scratch reuses its buffer (no allocation on
       // the audio thread) while giving SetList the std::string& it expects.
       listScratch_.assign(msg.listVal);
-      DispatchToReceiver(g, msg.kind, msg.target, 0, 0.f, listScratch_, YSE::T_GUI);
+      DispatchToReceiver(g, msg.kind, msg.target, 0, 0.f, listScratch_, YSE::T_GUI,
+                         msg.receiversOnly);
     } else {
-      DispatchToReceiver(g, msg.kind, msg.target, msg.intVal, msg.floatVal, kEmptyList, YSE::T_GUI);
+      DispatchToReceiver(g, msg.kind, msg.target, msg.intVal, msg.floatVal, kEmptyList, YSE::T_GUI,
+                         msg.receiversOnly);
     }
   }
 }
@@ -4261,6 +4322,7 @@ void patcherImplementation::BuildPolyInstanceUnlocked(polyInstance& inst,
       // emitters' flush order); copies are never saved or looked up by it.
       copy->SetStorageID(static_cast<int>(object->GetID()));
       copy->StartAs(object->StartsAs());
+      copy->ShareLoadSends(object->LoadSends());
       copy->SetParent(this);
       nlohmann::json state;
       if (object->DumpState(state) && !state.is_null()) copy->RestoreState(state);

@@ -424,7 +424,9 @@ Known limits:
 - A file that is read replaces the contents of such a store once per copy, each when its copy gets the
   result.
 - What a loadbang starts that comes later, such as by a `.delay`, changes such a store in the source and in
-  every copy. A `.s <name> 1` that a loadbang reaches goes out from every copy (#1581).
+  every copy, and goes out from every copy when it reaches a `.s <name> 1`.
+- A message that reaches a `.s <name> 1` goes out from the source and from every copy (#1583). What a load
+  sends to a `.s` without the 1 is on the bus once per copy, for the host (#1584).
 
 ## Settled while fixing the named stores (#1574)
 
@@ -474,6 +476,22 @@ Known limits:
   from the bus or an edit. Without voices a parameter still waits for a block.
 - **The stores outlive the source when voices still have to be made** (`SharedContent()`), as sample buffers
   do. Otherwise the first copy would start with the saved contents and add the load to them again.
+
+## Settled while fixing the load on the bus (#1581)
+
+- **What a load sends to a `.s <name> 1` or a `.forward <name> 1` goes out on the bus once**, for the source
+  and all copies, also after an edit. The object has a `startWrites` for it (`pObject::LoadSends()`), as a
+  store with a name does. The definition carries it, so every copy has the one of the source, and it outlives
+  the source.
+- **Every copy delivers it to its own `.r`s**, the one that sends it on the bus too, and does not get it from
+  the bus. The origin of the value says that it is of a load of this patch (`voiceSource::LoadOrigin()`), and
+  then the source's `.r` does not pass it on. Passing it on would give it twice to a copy that is being built,
+  and once more to every voice that plays. So a new `.loadmess` does not reach a note that sounds, as with a
+  cord.
+- **In a copy it counts as a message that the source passed on.** The source has it from the bus, and changes
+  the stores with a name.
+- **A parameter gets it from the bus only.** The source sets it and passes the value on, and a new copy starts
+  with the present value.
 
 ## Cost
 

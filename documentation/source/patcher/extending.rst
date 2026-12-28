@@ -1180,6 +1180,9 @@ before ``SetParams`` and ``SetParent``.
 - A store with a name, as ``.array`` has: ask ``LeavesToSource(store)`` before a
   message changes it. When that is true the patcher or another voice makes the
   change, and the object only sends on what it can know.
+- Values that only go out on the named bus, as from ``.s <name> 1``: ask the
+  patcher's ``SendsOnBus()`` first, and publish with its ``GlobalOrigin()``. What
+  the patch sends when it is loaded then goes out once, and not once per voice.
 
 GUI objects
 -----------

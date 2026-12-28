@@ -95,8 +95,13 @@ as well, and so does every new copy after an edit, but the store changes once. I
 a patch that you build with ``CreateObject`` the patcher itself never sends it.
 There the first voice makes the change, also for an object that you add later.
 
-What a voice does later or by itself changes the store each time: at a note, or
-after a ``.delay``. A file that is read, is loaded by each voice.
+What they send to a ``.s <name> 1`` or a ``.forward <name> 1`` goes out on the bus
+once as well. The ``.r`` in each voice gets it when that voice is loaded, and not
+again for the other voices or after an edit.
+
+What a voice does later or by itself changes the store each time, and goes out on
+the bus each time: at a note, or after a ``.delay``. A file that is read, is loaded
+by each voice.
 
 The note
 --------
