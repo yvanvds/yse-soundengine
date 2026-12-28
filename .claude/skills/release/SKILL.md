@@ -36,12 +36,12 @@ that string.
   latter).
 - `.github/workflows/build.yml`, `benchmark.yml`, `documentation.yml`,
   `format.yml` — the prep PR runs them, except "Build and analyze"
-  (coverage, Sonar, the forced 44.1 kHz pass), which does not run on PRs
-  into `dev` (#1269). That job first runs on the release content at the
-  push to `dev` when the prep PR merges. The dev→master PR skips its
-  PR-event runs (`head_ref == 'dev'`), because that push already ran the
-  same SHA. Its required "Build and analyze" check is the green result
-  from that `dev` push.
+  (coverage, Sonar) and "Tests at 44.1 kHz" (the forced 44.1 kHz pass,
+  #1624), which do not run on PRs into `dev` (#1269). Those jobs first run
+  on the release content at the push to `dev` when the prep PR merges. The
+  dev→master PR skips its PR-event runs (`head_ref == 'dev'`), because
+  that push already ran the same SHA. Its required "Build and analyze"
+  check is the green result from that `dev` push.
 - `.github/workflows/windows.yml` — runs on the push to `dev`, not on the
   prep PR (#1266). It is not a required check on `master`, so nothing but
   step 7's wait holds a release back when it is red.
@@ -233,8 +233,10 @@ gh pr create --base master --head dev \
   --body "<short summary of what's in this release>"
 ```
 
-Branch protection on `master` requires only "Build and analyze", runs in
-strict mode, and has `enforce_admins` on, so there is no admin bypass. If
+Branch protection on `master` requires "Build and analyze", runs in
+strict mode, and has `enforce_admins` on, so there is no admin bypass.
+"Tests at 44.1 kHz" has to be required too (#1624). As long as it isn't,
+only the wait above holds a release back when that job is red. If
 the PR reports "behind master", step 5's merge of `origin/master` was
 skipped. `gh pr update-branch <pr>` adds the same tree-identical merge to
 `dev`. Then wait for the new `dev` push run. When the check is green, merge with `--merge` (release commits should stay
@@ -398,8 +400,9 @@ You:
   of them has the same tree as the `dev` commit it merged. Merging
   `origin/master` into the next prep branch is therefore always a tree
   no-op.
-- Branch protection on `master`: required check "Build and analyze"
-  only, strict mode on, `enforce_admins` on. `dev` is not protected.
+- Branch protection on `master`: required check "Build and analyze", plus
+  "Tests at 44.1 kHz" once that is added (#1624), strict mode on,
+  `enforce_admins` on. `dev` is not protected.
 - The `release.yml` workflow triggers on `v*` tag push on any branch but
   the project convention puts release tags on `master`.
 - `release.yml` already builds Linux + Windows + Android multi-ABI and
