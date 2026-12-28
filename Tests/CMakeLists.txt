@@ -175,6 +175,7 @@ set(YSE_TEST_SOURCES
   dsp/test_modal_resonator.cpp
   dsp/test_reed_model.cpp
   dsp/test_oversampler.cpp
+  dsp/test_analog_filter.cpp
   dsp/test_time_stretch.cpp
   dsp/test_filter_design.cpp
   dsp/test_filter_bands.cpp
@@ -349,6 +350,7 @@ set(YSE_TEST_SOURCES
   patcher/test_patcher_signal_lores.cpp
   patcher/test_patcher_signal_reson.cpp
   patcher/test_patcher_signal_svf.cpp
+  patcher/test_patcher_signal_vafilter.cpp
   patcher/test_patcher_signal_biquad.cpp
   patcher/test_patcher_signal_allpass.cpp
   patcher/test_patcher_signal_comb.cpp
@@ -1792,6 +1794,7 @@ set_source_files_properties(
   patcher/test_patcher_signal_lores.cpp
   patcher/test_patcher_signal_reson.cpp
   patcher/test_patcher_signal_svf.cpp
+  patcher/test_patcher_signal_vafilter.cpp
   patcher/test_patcher_signal_biquad.cpp
   patcher/test_patcher_signal_allpass.cpp
   patcher/test_patcher_signal_comb.cpp

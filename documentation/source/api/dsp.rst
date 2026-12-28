@@ -318,6 +318,12 @@ Filters
 .. doxygenfile:: dsp/filters/zPlane.hpp
    :project: libYSE
 
+Filters that behave like analog circuits: they saturate when they are driven, and at full
+resonance they sing by themselves. ``~vafilter`` wraps this one.
+
+.. doxygenfile:: dsp/filters/analogFilter.hpp
+   :project: libYSE
+
 The resonant ladder low-pass that ``SYNTH::vaVoice`` uses also works on its
 own in any DSP path:
 

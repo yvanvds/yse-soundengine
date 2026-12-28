@@ -211,6 +211,7 @@ namespace {
         {"~reson", {1, 2, 3}},
         {"~slide", {0, 1, 2}},
         {"~svf", {1, 2}},
+        {"~vafilter", {1, 2, 3}},
     };
     return all;
   }
@@ -530,7 +531,7 @@ TEST_SUITE("patcher") {
         CHECK(Same(intList, asInt));
       }
     }
-    CHECK(checked == 47);
+    CHECK(checked == 50);
   }
 
   TEST_CASE("inlet accepts: a list of several numbers or a word on those inlets still reaches "

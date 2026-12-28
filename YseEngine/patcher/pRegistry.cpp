@@ -302,6 +302,7 @@
 #include "filters/dLores.h"
 #include "filters/dReson.h"
 #include "filters/dSvf.h"
+#include "filters/dVafilter.h"
 #include "filters/dBiquad.h"
 #include "filters/dAllpass.h"
 #include "filters/dCascade.h"
@@ -1529,6 +1530,7 @@ pRegistry::pRegistry() {
   Add(OBJ::D_LORES, dLores::Create);
   Add(OBJ::D_RESON, dReson::Create);
   Add(OBJ::D_SVF, dSvf::Create);
+  Add(OBJ::D_VAFILTER, dVafilter::Create);
   Add(OBJ::D_BIQUAD, dBiquad::Create);
   Add(OBJ::D_ALLPASS, dAllpass::Create);
   Add(OBJ::D_CASCADE, dCascade::Create);

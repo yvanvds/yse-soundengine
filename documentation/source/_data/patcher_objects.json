@@ -28824,6 +28824,83 @@
     ],
     "requires_midi_device": false
   },
+  "~vafilter": {
+    "category": "FILTER",
+    "description": "A resonant filter that behaves like an analog circuit: a transistor ladder, a diode ladder, a Sallen-Key or a state variable filter. It saturates when it is driven, and at full resonance it sings by itself.",
+    "dsp_classes": [
+      "YSE::DSP::analogFilter"
+    ],
+    "inlets": [
+      {
+        "accepts": [
+          "BUFFER",
+          "LIST"
+        ],
+        "doc": "The signal to filter (unconnected reads 0). Also takes a model and a mode by name, 'cutoff <Hz>', 'resonance <x>', 'drive <dB>', 'makeup 0' or '1', 'oversampling 1', '2' or '4', a list of up to three numbers (cutoff, resonance, drive), and 'clear', which sets the filter state to 0.",
+        "index": 0,
+        "label": "in",
+        "range": ""
+      },
+      {
+        "accepts": [
+          "BUFFER",
+          "FLOAT",
+          "INT",
+          "LIST"
+        ],
+        "doc": "The cutoff, which is where it resonates: a signal, read per sample, or a number used while no signal is connected. A new number is reached in 128 samples. Takes the same words as the left inlet.",
+        "index": 1,
+        "label": "cutoff",
+        "range": "20-20000 Hz"
+      },
+      {
+        "accepts": [
+          "BUFFER",
+          "FLOAT",
+          "INT",
+          "LIST"
+        ],
+        "doc": "The resonance: a signal, read per sample, or a number used while no signal is connected. At 1 the filter sings at the cutoff. Takes the same words as the left inlet.",
+        "index": 2,
+        "label": "resonance",
+        "range": "0-1"
+      },
+      {
+        "accepts": [
+          "BUFFER",
+          "FLOAT",
+          "INT",
+          "LIST"
+        ],
+        "doc": "How hard the input is pushed into the filter: a signal, read per sample, or a number used while no signal is connected. Takes the same words as the left inlet.",
+        "index": 3,
+        "label": "drive",
+        "range": "-24 to 48 dB"
+      }
+    ],
+    "is_dsp": true,
+    "name": "~vafilter",
+    "outlets": [
+      {
+        "doc": "The filtered signal.",
+        "index": 0,
+        "label": "out",
+        "link": false,
+        "range": "",
+        "type": "BUFFER"
+      }
+    ],
+    "params": [
+      {
+        "default": "transistor lowpass24",
+        "doc": "The model ('transistor', 'diode', 'sallenkey' or 'statevariable'), the mode ('lowpass24', 'lowpass12', 'lowpass', 'bandpass', 'highpass' or 'notch'), and up to three numbers: the cutoff (1000), the resonance (0) and the drive (0), e.g. '~vafilter diode lowpass24 800 0.7 12'. Also the other words of the left inlet. Later numbers and messages do not change what is saved.",
+        "name": "model",
+        "range": "a model, a mode, then a cutoff, a resonance and a drive",
+        "variadic": true
+      }
+    ],
+    "requires_midi_device": false
+  },
   "~vcf": {
     "category": "FILTER",
     "description": "Resonant bandpass filter whose center frequency is a signal, so it can sweep at audio rate. Sharpness sets how narrow the band is.",

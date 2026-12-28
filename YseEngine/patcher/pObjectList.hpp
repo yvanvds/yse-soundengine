@@ -153,6 +153,7 @@ namespace YSE {
    *    ``D_STASH`` (store and recall signal values),
    *    ``D_ONEPOLE`` (single-pole lowpass), ``D_LORES`` (resonant lowpass),
    *    ``D_RESON`` (resonant bandpass), ``D_SVF`` (state-variable filter),
+   *    ``D_VAFILTER`` (four analog circuits, with drive),
    *    ``D_BIQUAD`` (coefficient-driven biquad), ``D_ALLPASS`` (Schroeder
    *    allpass), ``D_CASCADE`` (biquads in series),
    *    ``D_FILTERCOEFF`` (biquad coefficients
@@ -1261,6 +1262,7 @@ namespace YSE {
     DEFOBJ(D_LORES, "~lores");
     DEFOBJ(D_RESON, "~reson");
     DEFOBJ(D_SVF, "~svf");
+    DEFOBJ(D_VAFILTER, "~vafilter");
     DEFOBJ(D_BIQUAD, "~biquad");
     DEFOBJ(D_ALLPASS, "~allpass");
     DEFOBJ(D_CASCADE, "~cascade");

@@ -44,6 +44,7 @@ set(YSE_SRCS
   dsp/filters/filterResponse.cpp
   dsp/filters/filterBands.cpp
   dsp/filters/zPlane.cpp
+  dsp/filters/analogFilter.cpp
   dsp/fourier/fft.cpp
   dsp/fourier/mayer.cpp
   dsp/interpolate4.cpp
@@ -322,6 +323,7 @@ set(YSE_SRCS
   patcher/filters/dLores.cpp
   patcher/filters/dReson.cpp
   patcher/filters/dSvf.cpp
+  patcher/filters/dVafilter.cpp
   patcher/filters/dBiquad.cpp
   patcher/filters/dAllpass.cpp
   patcher/filters/dCascade.cpp
@@ -885,6 +887,7 @@ set_source_files_properties(
   patcher/filters/dLores.cpp
   patcher/filters/dReson.cpp
   patcher/filters/dSvf.cpp
+  patcher/filters/dVafilter.cpp
   patcher/filters/dBiquad.cpp
   patcher/filters/dAllpass.cpp
   patcher/filters/dCascade.cpp
