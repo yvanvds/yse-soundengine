@@ -16,6 +16,7 @@
 #include <cstdint>
 
 #include "../headers/types.hpp"
+#include "../midi/midiSynthRouting.hpp"
 #include "synthMessage.h"
 
 namespace YSE {
@@ -23,7 +24,8 @@ namespace YSE {
 
     /**
      *  @brief Keeps the messages that let a note go when the inbox of a synth has
-     *         no room for them: note-offs, all notes off and the pedals.
+     *         no room for them: note-offs, all notes off, all sound off and the
+     *         pedals. Of a reset of all controllers it keeps that the pedals came up.
      *
      *  Without them a note that is dropped would never end. Only the state
      *  counts, so there is always room: a bit for each key, the last value of each
@@ -72,6 +74,11 @@ namespace YSE {
           keepPedal(2, message.pedal.channel, message.pedal.down ? 1.f : 0.f);
           break;
         case CONTROLLER: {
+          if (message.cc.number >= MIDI::CC_ALL_SOUND_OFF &&
+              message.cc.number <= MIDI::CC_POLY_MODE_ON) {
+            if (!keepMode(message.cc.channel, message.cc.number)) return false;
+            break;
+          }
           int pedal = 0;
           while (pedal < kPedals && kNumbers[pedal] != message.cc.number)
             ++pedal;
@@ -119,6 +126,12 @@ namespace YSE {
           m.allOff.channel = channel;
           apply(m);
         });
+        eachRow(keysOff, [&](int channel) {
+          apply(controllerMessage(MIDI::CC_ALL_NOTES_OFF, channel, 0.f));
+        });
+        eachRow(soundOff, [&](int channel) {
+          apply(controllerMessage(MIDI::CC_ALL_SOUND_OFF, channel, 0.f));
+        });
         for (int p = 0; p < kPedals; ++p) {
           const std::size_t pedal = static_cast<std::size_t>(p);
           eachRow(moved[pedal], [&](int channel) {
@@ -147,6 +160,20 @@ namespace YSE {
         for (int row = 0; bits != 0; ++row, bits >>= 1)
           if ((bits & 1U) != 0) call(row);
       }
+      // The channel mode messages. False for one that lets no note go.
+      bool keepMode(Int channel, Int number) {
+        if (number == MIDI::CC_LOCAL_CONTROL) return false;
+        const int row = rowOf(channel);
+        if (row < 0) {
+          add(channelsOff, 0);
+        } else if (number == MIDI::CC_RESET_ALL_CONTROLLERS) {
+          for (int p = 0; p < kPedals; ++p)
+            keepPedal(p, channel, 0.f);
+        } else {
+          add(number == MIDI::CC_ALL_SOUND_OFF ? soundOff : keysOff, row);
+        }
+        return true;
+      }
       void keepPedal(int pedal, Int channel, Flt to) {
         const std::size_t p = static_cast<std::size_t>(pedal);
         const int row = rowOf(channel);
@@ -159,10 +186,13 @@ namespace YSE {
         add(moved[p], row);
       }
       static messageObject pedalMessage(int pedal, int channel, Flt to) {
+        return controllerMessage(kNumbers[pedal], channel, to);
+      }
+      static messageObject controllerMessage(int number, int channel, Flt to) {
         messageObject m;
         m.ID = CONTROLLER;
         m.cc.channel = channel;
-        m.cc.number = kNumbers[pedal];
+        m.cc.number = number;
         m.cc.value = to;
         return m;
       }
@@ -170,6 +200,8 @@ namespace YSE {
       std::atomic<bool> any{false};
       std::array<std::array<std::atomic<std::uint64_t>, 2>, kRows> keys{};
       channelBits channelsOff{0}; // bit 0 = all channels
+      channelBits keysOff{0}; // all notes off as a controller, which leaves the pedals
+      channelBits soundOff{0};
       std::array<channelBits, kPedals> cameUp{};
       std::array<channelBits, kPedals> moved{};
       std::array<std::array<std::atomic<Flt>, kRows>, kPedals> value{};

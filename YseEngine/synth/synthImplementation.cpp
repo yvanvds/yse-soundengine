@@ -11,6 +11,7 @@
 
 #include "synthImplementation.h"
 #include "../internalHeaders.h"
+#include "../midi/midiSynthRouting.hpp"
 #include "synthManager.h"
 
 #include <algorithm>
@@ -508,6 +509,10 @@ namespace YSE {
             slot.panner.spread(v->samples, voiceFader.data(), output.samples);
             slot.stealPos += blockLen;
             if (slot.stealPos >= stealFadeSamples) {
+              if (slot.cut) {
+                freeSlot(g, i);
+                continue;
+              }
               // Fade complete: re-arm this slot with the new note. It begins on
               // the next block — the small (~5 ms) latency a stolen note pays.
               slot.stealing = false;
@@ -601,6 +606,7 @@ namespace YSE {
           slot.intent = SS_STOPPED;
           slot.note = -1;
           slot.stealing = false;
+          slot.cut = false;
           slot.stealPos = 0;
           slot.keyDown = false;
           slot.heldBySustain = false;
@@ -1236,6 +1242,136 @@ namespace YSE {
       }
     }
 
+    // ---- the channel mode messages (#1619) --------------------------------
+
+    // The section names are those of the MIDI 1.0 Detailed Specification 4.2.1.
+
+    void implementationObject::liftKeys(int channel) {
+      // "The relationship between the hold pedal and all notes off": a pedal that is
+      // down goes first. No mono line goes back, since all its keys are up.
+      const bool sustain = channelFor(channel).sustain;
+      const auto index = static_cast<size_t>(channelIndex(channel));
+      unheard.keysUp(channel, sustain);
+      for (auto& g : groups) {
+        if (groupHears(g, channel)) {
+          lineFor(g, channel).keysUp(sustain);
+          if (g.keyboard != nullptr) {
+            g.keyboard->state->allNotesOff();
+            g.keyboard->held[index].releaseAll(sustain);
+          }
+        }
+        for (size_t i = 0; i < g.slots.size(); ++i) {
+          voiceSlot& slot = g.slots[i];
+          if (slot.keyChannel() != channel) continue;
+          if (slot.keyDown) {
+            slot.keyDown = false;
+            if (!slot.stealing) g.voices[i]->keyDown(false);
+            slot.heldBySustain = sustain;
+          }
+          releaseIfUnheld(slot); // also one that a controller started
+        }
+      }
+    }
+
+    void implementationObject::silenceChannel(int channel) {
+      for (auto& g : groups) {
+        for (size_t i = 0; i < g.slots.size(); ++i) {
+          const voiceSlot& s = g.slots[i];
+          if (s.keyChannel() == channel && (s.stealing || s.intent != SS_STOPPED)) cutSlot(g, i);
+        }
+      }
+      releaseChannel(channel); // the keys, and what the pedals hold
+    }
+
+    void implementationObject::cutSlot(voiceGroup& group, size_t i) {
+      voiceSlot& s = group.slots[i];
+      s.keyDown = false;
+      s.heldBySustain = false;
+      s.heldBySostenuto = false;
+      s.releaseAfterStart = false;
+      s.slurAfterStart = false;
+      s.line = nullptr;
+      if (silent || (!s.stealing && s.intent == SS_WANTSTOPLAY)) { // nothing is heard here
+        freeSlot(group, i);
+        return;
+      }
+      if (!s.stealing) {
+        s.stealing = true;
+        s.stealPos = 0;
+      }
+      s.cut = true;
+      s.pendNote = -1;
+      s.pendChannel = voiceSlot::kNoChannel;
+    }
+
+    void implementationObject::freeSlot(voiceGroup& group, size_t i) {
+      voiceSlot& s = group.slots[i];
+      group.voices[i]->takenAway();
+      s.intent = SS_STOPPED;
+      s.note = -1;
+      s.stealing = false;
+      s.cut = false;
+      s.stealPos = 0;
+    }
+
+    implementationObject::controllerTable implementationObject::startValues(int channel) const {
+      controllerTable values{};
+      for (const auto& g : groups)
+        if (g.keyboard != nullptr && groupHears(g, channel))
+          g.keyboard->state->startControllers(values.data());
+      return values;
+    }
+
+    // Whether "reset all controllers" leaves controller `number` alone (RP-015): bank
+    // select, volume, pan, the sound and the effect controllers, and the mode messages.
+    // The fine halves of volume and pan go with them.
+    static bool survivesReset(int number) {
+      return number == 0 || number == 32 || number == 7 || number == 39 || number == 10 ||
+             number == 42 || (number >= 70 && number <= 79) || (number >= 91 && number <= 95) ||
+             number >= MIDI::CC_ALL_SOUND_OFF;
+    }
+
+    void implementationObject::resetControllers(int channel) {
+      eachChannel(channel, [this](int c) {
+        channelState& cs = channelFor(c);
+        // RP-015 leaves the others to us: they are as if they never came.
+        const controllerTable starts = startValues(c);
+        for (int n = 0; n < 128; ++n) {
+          if (survivesReset(n)) continue;
+          cs.controller[static_cast<size_t>(n)] = starts[static_cast<size_t>(n)];
+          cs.received.reset(static_cast<size_t>(n));
+        }
+        const auto set = [&cs](size_t number, Flt value) {
+          cs.controller[number] = value;
+          cs.received.set(number);
+        };
+        set(1, 0.f);
+        set(11, 1.f);
+        for (size_t n = 64; n <= 67; ++n)
+          set(n, 0.f);
+        for (size_t n = 98; n <= 101; ++n)
+          set(n, 1.f);
+        cs.parameterCoarse = cs.parameterFine = 127;
+        cs.pitchWheel = 0.f;
+        cs.aftertouch = 0.f;
+        unheard.touch(c, -1, 0.f);
+      });
+      eachNote(channel, -1, [this](int of, noteExpression& expression, controllerTable* table) {
+        expression.wheel = 0.f;
+        expression.pressure = 0.f;
+        if (table == nullptr) return;
+        const Flt timbre = (*table)[kTimbreController]; // the note's own
+        *table = channelFor(of).controller;
+        (*table)[kTimbreController] = timbre;
+      });
+      // Last: a mono line that goes back starts its note with all this.
+      eachChannel(channel, [this](int c) {
+        handleSustain(c, false);
+        handleSostenuto(c, false);
+        handleSoftPedal(c, false);
+      });
+    }
+
     // ---- keyboard: pitch wheel / controllers / aftertouch / pedals --------
 
     implementationObject::noteExpression implementationObject::expressionOf(int channel) {
@@ -1359,6 +1495,20 @@ namespace YSE {
       case 67:
         eachChannel(channel, [&](int c) { handleSoftPedal(c, down); });
         break;
+      // The channel mode messages (#1619), whatever their value.
+      case MIDI::CC_ALL_SOUND_OFF:
+        eachChannel(channel, [this](int c) { silenceChannel(c); });
+        break;
+      case MIDI::CC_RESET_ALL_CONTROLLERS:
+        resetControllers(channel);
+        break;
+      case MIDI::CC_ALL_NOTES_OFF:
+      case MIDI::CC_OMNI_MODE_OFF: // these four change no mode here, but they too are
+      case MIDI::CC_OMNI_MODE_ON: // all notes off
+      case MIDI::CC_MONO_MODE_ON:
+      case MIDI::CC_POLY_MODE_ON:
+        eachChannel(channel, [this](int c) { liftKeys(c); });
+        break;
       default:
         break;
       }
@@ -1425,9 +1575,7 @@ namespace YSE {
         channelState fresh;
         fresh.parameterCoarse = channelFor(c).parameterCoarse;
         fresh.parameterFine = channelFor(c).parameterFine;
-        for (const auto& g : groups)
-          if (g.keyboard != nullptr && groupHears(g, c))
-            g.keyboard->state->startControllers(fresh.controller.data());
+        fresh.controller = startValues(c);
         channelFor(c) = fresh;
       }
       // A member has the controllers and the pedals of its master.
@@ -1647,7 +1795,14 @@ namespace YSE {
         }
       }
 
-      // 2. No free slot — steal. While every voice is in a steal fade, take the
+      // 2. A voice that all sound off silences: it is free after its fade.
+      for (size_t i = 0; i < group.slots.size(); ++i) {
+        if (!group.slots[i].cut) continue;
+        waitInSlot(group, i, channel, note, velocity, glide);
+        return static_cast<int>(i);
+      }
+
+      // 3. No free slot — steal. While every voice is in a steal fade, take the
       //    place of a note that waits for one: it has not sounded yet (#1527).
       int stealIdx = oldestSlot(group, false);
       if (stealIdx < 0) stealIdx = oldestSlot(group, true);
@@ -1675,6 +1830,7 @@ namespace YSE {
         s.stealing = true;
         s.stealPos = 0;
       }
+      s.cut = false;
       s.pendNote = note;
       s.pendChannel = channel;
       s.pendVelocity = velocity;

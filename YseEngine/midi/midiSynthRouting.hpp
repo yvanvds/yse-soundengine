@@ -47,9 +47,9 @@ namespace YSE {
 
     // Channel-mode controller numbers: the reserved end of the control-change
     // range, where the first data byte selects a mode rather than a continuous
-    // controller. Only the ones the engine actually sends are listed — the
-    // whole reserved range is 0x78..0x7F.
+    // controller.
     enum : unsigned char {
+      CC_ALL_SOUND_OFF = 0x78,
       CC_RESET_ALL_CONTROLLERS = 0x79,
       CC_LOCAL_CONTROL = 0x7A,
       CC_ALL_NOTES_OFF = 0x7B,
@@ -102,8 +102,9 @@ namespace YSE {
         break;
 
       case MSG_CONTROL_CHANGE:
-        // The synth stores every CC per channel and also acts on 64 / 66 / 67
-        // as the sustain / sostenuto / soft pedals, so forward each as-is.
+        // The synth stores every CC per channel. It also acts on 64 / 66 / 67 as
+        // the sustain / sostenuto / soft pedals, and on the channel-mode numbers
+        // above (issue #1619). So forward each as-is.
         target.controller(channel, note, static_cast<float>(data2) / 127.f);
         break;
 

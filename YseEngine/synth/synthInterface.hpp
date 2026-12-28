@@ -166,7 +166,8 @@ namespace YSE {
        *
        *  Messages wait in an inbox of about 1000, which every block empties. A
        *  note that finds it full is dropped, and so is a controller. Note-offs,
-       *  ``allNotesOff`` and pedals always arrive. */
+       *  ``allNotesOff`` and pedals always arrive, and so do the controllers that end
+       *  notes, 120 and 123 to 127. */
       interfaceObject& noteOn(int channel, int noteNumber, float velocity);
 
       /** @brief Release a note. */
@@ -180,7 +181,8 @@ namespace YSE {
 
       /** @brief Release every held note on ``channel`` (0 = all channels).
        *
-       *  A bulk note-off: voices enter their normal release, they are not cut. */
+       *  A bulk note-off: voices enter their normal release, they are not cut. It
+       *  also releases the notes that a pedal holds; controller 123 does not. */
       interfaceObject& allNotesOff(int channel = 0);
 
       // ---- keyboard state, pedals and controllers (§5) ----------------------
@@ -193,7 +195,21 @@ namespace YSE {
        *
        *  Every CC number is stored as the channel's last value, which voices
        *  read with ``dspVoice::getController``. CC 64 / 66 / 67 also act as the
-       *  sustain / sostenuto / soft pedals. */
+       *  sustain / sostenuto / soft pedals.
+       *
+       *  From 120 up they are the channel mode messages of MIDI, whatever their
+       *  value (issue #1619):
+       *
+       *  - 120, all sound off: every note on the channel stops, with a fade of 5 ms
+       *    and no release.
+       *  - 121, reset all controllers: the pitch wheel, the pressure, the pedals and
+       *    the mod wheel (1) go back to 0, and expression (11) to 1. Bank select (0),
+       *    volume (7), pan (10), 70 to 79, 91 to 95 and the bend range stay. The others
+       *    get the start value of the instrument, or 0.
+       *  - 123, all notes off: every key on the channel goes up. A pedal that is down
+       *    keeps its notes. 124 to 127 do the same, and change no mode.
+       *
+       *  122 does nothing. An instrument can use all of them as controllers too. */
       interfaceObject& controller(int channel, int number, float value);
 
       /** @brief Apply aftertouch pressure, normalised to [0, 1].
@@ -320,7 +336,7 @@ namespace YSE {
        *    whose channel got none has that of the master.
        *  - The other controllers, the pedals and ``allNotesOff()`` on the master count
        *    for the whole zone. On a member channel, the controllers and the pedals are
-       *    ignored.
+       *    ignored. That goes for controllers 120 to 127 too.
        *  - What a member channel sends reaches a note until its key goes up. The
        *    master also reaches the notes that still sound after that.
        *

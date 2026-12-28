@@ -66,6 +66,17 @@ velocity in [0, 1]:
 ``allNotesOff(channel)`` releases everything on a channel (0 = all
 channels); the voices enter their normal release, they are not cut.
 
+A MIDI keyboard or file can do such things itself, with the controllers from 120 up.
+The synth acts on them for the channel they come in on:
+
+- 120, all sound off: the notes stop at once, without their release.
+- 121, reset all controllers: the pitch wheel, the pressure, the pedals and most
+  controllers go back to rest. Volume, pan and the bend range stay.
+- 123, all notes off: every key goes up. Unlike ``allNotesOff``, it leaves the notes that
+  a pedal holds.
+
+:cpp:func:`YSE::synth::controller` sends them from code.
+
 A synth keeps following its keys while its sound is paused, stopped or virtual,
 but it starts no notes. When the sound plays again, the notes that are still
 held, by a key or a pedal, start then. Notes that ended in the meantime are not

@@ -581,6 +581,7 @@ set(YSE_TEST_SOURCES
   synth/test_synth_handlers.cpp
   synth/test_synth_mono.cpp
   synth/test_synth_mpe.cpp
+  synth/test_synth_mode_messages.cpp
   synth/test_synth_bus.cpp
   synth/test_patcher_voice.cpp
   synth/test_patcher_voice_synth.cpp

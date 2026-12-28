@@ -548,6 +548,9 @@ too (`processUnheard()`, #1528). Other DSP sources get no such call. A held note
 that was sent while the sound was silent has not sounded, so it stays, and starts
 when the sound plays again.
 
+The controllers for all notes off and all sound off do something else: see
+[the channel mode messages](#channel-mode-messages).
+
 A voice that is freed is not called for it. Its next `SS_WANTSTOPLAY` can
 therefore come in the middle of a note, and has to start from rest.
 
@@ -690,8 +693,9 @@ pedal holds another one. The way back in a mono line always counts as such a not
   `[0, 1]`. Every CC number is stored per channel and visible to voices as
   the last value (`dspVoice::getController`; voices opt in to whichever CCs
   they care about). CC 64/66/67 also drive the pedal logic above, and the typed
-  pedal messages store 0 or 1 for them. The core does not itself map CCs to
-  synthesis parameters.
+  pedal messages store 0 or 1 for them. CC 120 to 127 are the
+  [channel mode messages](#channel-mode-messages). The core does not itself map
+  CCs to synthesis parameters.
 - **Aftertouch** — `aftertouch(channel, note, value)`, `value` in
   `[0, 1]`, delivered to the voice(s) sounding `note` on `channel` via
   the per-voice `_aftertouch` atomic. Channel-wide aftertouch is
@@ -699,6 +703,44 @@ pedal holds another one. The way back in a mono line always counts as such a not
   note, also one that steals a voice, starts at the channel's last
   channel-wide value, or at 0 if there was none. Per-note pressure ends with
   its note (#1492).
+
+### Channel mode messages
+
+Controllers 120 to 127 are messages to the whole channel (#1619). They come in as any
+controller, from a MIDI device, a MIDI file or `controller()`, and count whatever their
+value. The sources are the MIDI 1.0 Detailed Specification 4.2.1 and RP-015, "Response to
+Reset All Controllers".
+
+| CC | | On the channel |
+|---|---|---|
+| 120 | all sound off | Every voice fades out in the 5 ms of a steal, in its release too. Keys and what the pedals hold are forgotten. A note that has not sounded yet is not heard. |
+| 121 | reset all controllers | See below. |
+| 122 | local control | Nothing: a synth has no keyboard of its own. |
+| 123 | all notes off | Every key goes up, as with a NOTE_OFF for each. |
+| 124 to 127 | omni off, omni on, mono on, poly on | The same as 123, as the specification has it. They change no mode: `mono()` does. |
+
+- **The pedals go before 123.** "A Hold or Sustain pedal 'On' message takes priority over
+  Note Off and All Notes Off until it is released" (application notes, page A-5). So the
+  notes that sustain or sostenuto holds go on until it comes up. This is where 123
+  differs from `allNotesOff(channel)`, which releases those too. A mono line does not go
+  back to another key, since none is down.
+- **Omni.** The specification says to ignore 121 and 123 in omni mode, where a receiver
+  cannot tell one channel from another. Here each voice knows the channel of its note, so
+  they count for the notes of their own channel, also in a voice group on channel 0. The
+  key switches of an instrument do not know channels: in such a group all go up.
+- **121** follows RP-015. To 0: the pitch wheel, channel and per-note pressure, CC 1 and
+  the pedals 64 to 67, which let go of their notes. To 1: expression (11). To none: the
+  parameter that data entry sets (98 to 101). It leaves 0 and 32 (bank), 7 and 39
+  (volume), 10 and 42 (pan), 70 to 79, 91 to 95 and the bend range. RP-015 leaves the
+  other controllers to the maker. Here they are as if they never came: at the start value
+  of the instrument (`set_ccN`), or 0. The keys stay down. A controller that moves this
+  way starts no sound (`on_loccN`).
+- **In an MPE zone** they count for all of it on the master channel, the wheel and the
+  pressure of each note included, and are ignored on a member channel. The timbre of a
+  note is CC 74, so it stays.
+- An instrument hears them as controllers, after they did their work.
+- After 120 a voice is free once its fade is over. A note that finds no free voice waits
+  for one of these before it steals another.
 
 ### MPE zones and bend ranges
 
@@ -724,7 +766,7 @@ in which zone.
 | bend | the wheel of the channel × the range of the members (48) + the wheel of the master × its range (2) |
 | pressure | the highest of the channel's and the master's |
 | timbre, CC 74 | the channel's; until it got one the master's, and otherwise 0.5 |
-| every other controller, the pedals, ALL_NOTES_OFF | the master's. On a member channel the controllers and the pedals are ignored (§2.3.1); `allNotesOff(channel)` releases that channel |
+| every other controller (120 to 127 too), the pedals, ALL_NOTES_OFF | the master's. On a member channel the controllers and the pedals are ignored (§2.3.1); `allNotesOff(channel)` releases that channel |
 
 - The members of a zone share one range, the one that was set last on any of them (§2.4).
 - What comes in on a master is applied to every channel of its zone, as if it came in
@@ -761,12 +803,12 @@ thread. The queue is pre-sized; the interface uses the non-allocating
 allocating, so a flood of MIDI can never allocate on any thread.
 
 A dropped note-off would leave a note that never ends. So NOTE_OFF,
-ALL_NOTES_OFF and the pedals (CC 64, 66 and 67 too) that find the inbox full go
-to `SYNTH::lostReleases` instead: a bit per key and the last value per pedal,
-which the audio thread applies once it has emptied the inbox. Until then every
-later message goes there or is dropped, so the order holds. A note, a
-controller, the wheel, aftertouch, a position or a legato, mono, glide, MPE or bend
-range setting that does not fit is still lost (#1502).
+ALL_NOTES_OFF, CC 120 and 123 to 127, and the pedals (CC 64, 66 and 67 too) that find
+the inbox full go to `SYNTH::lostReleases` instead: a bit per key and the last value per
+pedal. Of CC 121 only the pedals coming up is kept there. The audio thread applies all
+this once it has emptied the inbox. Until then every later message goes there or is
+dropped, so the order holds. A note, a controller, the wheel, aftertouch, a position or
+a legato, mono, glide, MPE or bend range setting that does not fit is still lost (#1502).
 
 `addVoices` is **not** an inbox op — it allocates (clones voices) and
 therefore goes through the manager setup path
@@ -803,7 +845,7 @@ public:
 | `NOTE_OFF` | channel, note, velocity | keyboard NOTE_OFF → release/defer |
 | `ALL_NOTES_OFF` | channel (0 = all) | bulk release on channel(s) |
 | `PITCH_WHEEL` | channel, value [-1,1] | store + forward to channel's voices |
-| `CONTROLLER` | channel, number, value [0,1] | store CC; also pedals (64/66/67) |
+| `CONTROLLER` | channel, number, value [0,1] | store CC; also pedals (64/66/67) and channel mode messages (120 to 127) |
 | `AFTERTOUCH` | channel, note, value [0,1] | per-voice (or channel-wide) pressure |
 | `SUSTAIN` | channel, down | sustain pedal transition |
 | `SOSTENUTO` | channel, down | sostenuto pedal transition + capture |

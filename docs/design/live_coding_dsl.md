@@ -293,7 +293,8 @@ surface is opened.
   control change, `value` normalised to [0, 1]. Maps to
   `synth::controller(...)`. CC 64 / 66 / 67 act as the sustain /
   sostenuto / soft pedals, exactly as in the C++ API — the pedals
-  deliberately get no addresses of their own.
+  deliberately get no addresses of their own. CC 120, 121 and 123 to 127
+  are all sound off, reset all controllers and all notes off (#1619).
 - `synth.<name>.bend` → `list[float]` `[channel, value]` — pitch
   wheel, `value` normalised to [-1, 1] (0 = centre). Maps to
   `synth::pitchWheel(...)`.

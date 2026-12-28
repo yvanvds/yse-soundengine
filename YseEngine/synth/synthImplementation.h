@@ -281,6 +281,10 @@ namespace YSE {
         bool releaseNotified = false;
         // engine-owned declick for click-free stealing
         bool stealing = false; // fading the OLD note out before re-arming
+        // All sound off (issue #1619): that fade runs, but no note waits for it, and
+        // the voice is free after it. pendChannel is then kNoChannel.
+        bool cut = false;
+        static constexpr int kNoChannel = -1;
         int stealPos = 0; // samples elapsed into the steal fade
         int pendNote = 0; // the NEW note to arm once the fade completes
         int pendChannel = 0;
@@ -475,6 +479,20 @@ namespace YSE {
       void handleAllNotesOff(int channel);
       // The same for one channel, whatever its zone. 0 = all.
       void releaseChannel(int channel);
+      // ---- the channel mode messages (issue #1619), each for one channel ----
+      // All notes off as MIDI has it: every key goes up, and the pedals keep what they
+      // hold.
+      void liftKeys(int channel);
+      // All sound off: every voice fades out as when it is stolen.
+      void silenceChannel(int channel);
+      // The note of slot i, or the one that waits there, goes. What is heard fades out.
+      void cutSlot(voiceGroup& group, size_t i);
+      // The voice of slot i stops where it is.
+      static void freeSlot(voiceGroup& group, size_t i);
+      // Reset all controllers, for the whole zone when `channel` is its master.
+      void resetControllers(int channel);
+      // What the controllers of a channel are before the first message.
+      controllerTable startValues(int channel) const;
       // keyboard / controller ops (§5 / §6)
       void handlePitchWheel(int channel, Flt value);
       void handleController(int channel, int number, Flt value);

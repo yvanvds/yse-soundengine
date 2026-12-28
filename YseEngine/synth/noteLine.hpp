@@ -69,7 +69,15 @@ namespace YSE {
         caught.reset(k);
         return was;
       }
-      /** @brief No key is down. */
+      /** @brief Every key went up, with the sustain pedal down or not. What a pedal
+       *         holds goes on. */
+      void keysUp(bool sustain) {
+        down.reset();
+        caught.reset();
+        held.releaseAll(sustain);
+        note = -1;
+      }
+      /** @brief No key is down, and no pedal holds one. */
       void releaseAll() {
         down.reset();
         caught.reset();

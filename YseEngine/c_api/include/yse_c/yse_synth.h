@@ -458,7 +458,8 @@ YSE_C_API void yse_synth_note_on_note(YseSynth* h, const YseNote* note);
 YSE_C_API void yse_synth_note_off_note(YseSynth* h, const YseNote* note);
 
 /** Release every held note on `channel` (0 = all channels). A bulk note-off:
-   voices enter their normal release, they are not cut. */
+   voices enter their normal release, they are not cut. It also releases the notes
+   that a pedal holds; controller 123 does not. */
 YSE_C_API void yse_synth_all_notes_off(YseSynth* h, int channel);
 
 /** Bend every voice on `channel`. value is normalised to [-1, 1] (0 = centre).
@@ -468,7 +469,11 @@ YSE_C_API void yse_synth_pitch_wheel(YseSynth* h, int channel, float value);
 /** Send a control-change. value is normalised to [0, 1]. The voices on the
    channel read it: a sampled instrument reacts to the controllers it lists
    (yse_sfz_get_controller_number). CC 64 / 66 / 67 also act as the sustain /
-   sostenuto / soft pedals. */
+   sostenuto / soft pedals. From 120 up they are the channel mode messages of
+   MIDI, whatever their value: 120 stops every note on the channel with a fade of
+   5 ms, 121 puts the pitch wheel, the pressure, the pedals and most controllers
+   back to rest, and 123 to 127 lift every key, while a pedal that is down keeps
+   its notes (issue #1619). synth::controller in the C++ API has the details. */
 YSE_C_API void yse_synth_controller(YseSynth* h, int channel, int number, float value);
 
 /** Apply aftertouch pressure, normalised to [0, 1]. note_number == -1 is

@@ -122,12 +122,14 @@ namespace {
     }
   };
 
-  // A type 0 MIDI file with these messages, all at the start.
+  // A type 0 MIDI file with these messages, all at the start but the last, which comes
+  // `lastAfter` ticks later (480 are half a second).
   std::string writeMidiFile(const std::string& name,
-                            const std::vector<std::vector<std::uint8_t>>& messages) {
+                            const std::vector<std::vector<std::uint8_t>>& messages,
+                            std::uint8_t lastAfter = 0) {
     std::vector<std::uint8_t> track;
     for (const std::vector<std::uint8_t>& m : messages) {
-      track.push_back(0); // no time after the one before
+      track.push_back(&m == &messages.back() ? lastAfter : 0); // time after the one before
       track.insert(track.end(), m.begin(), m.end());
     }
     track.insert(track.end(), {0, 0xFF, 0x2F, 0});
@@ -513,6 +515,80 @@ TEST_SUITE("midisynth") {
     YSE::System().close();
     YSE::System().requestSampleRate(requested);
     std::filesystem::remove(path);
+  }
+
+  TEST_CASE("midisynth: a MIDI file silences and resets a synth with CC 120, 121 and 123 (#1619)") {
+    // Two channels, each with a note under the pedal and one whose key is down, and the
+    // wheel turned. What follows is for channel 1 only.
+    const std::vector<std::vector<std::uint8_t>> notes = {
+        {0xE0, 0, 0x60}, {0xE1, 0, 0x60}, {0xB0, 64, 127}, {0xB1, 64, 127}, {0x90, 60, 100},
+        {0x91, 72, 100}, {0x80, 60, 0},   {0x81, 72, 0},   {0x90, 64, 100}, {0x91, 76, 100},
+    };
+    struct Case {
+      std::vector<std::vector<std::uint8_t>> ending;
+      bool pedalNote, keyNote; // of channel 1, afterwards
+      float bend; // of its next note
+    };
+    const std::vector<Case> cases = {
+        {{}, true, true, 1.f},
+        {{{0xB0, 123, 0}}, true, true, 1.f}, // the pedal is down
+        {{{0xB0, 121, 0}}, false, true, 0.f},
+        {{{0xB0, 123, 0}, {0xB0, 121, 0}}, false, false, 0.f},
+        {{{0xB0, 120, 0}}, false, false, 1.f},
+    };
+    for (std::size_t i = 0; i < cases.size(); ++i) {
+      CAPTURE(i);
+      std::vector<std::vector<std::uint8_t>> messages = notes;
+      messages.insert(messages.end(), cases[i].ending.begin(), cases[i].ending.end());
+      messages.push_back({0x90, 67, 100}); // a mark, and the note that shows the bend
+      // The file releases all notes itself after its last message.
+      messages.push_back({0xBF, 1, 0});
+      const std::string path = writeMidiFile("modes.mid", messages, 100);
+      YSE::System().close();
+      if (!YSE::System().initOffline()) break;
+      g_bends.clear();
+
+      bendVoice proto; // declared first: outlives the synth
+      {
+        YSE::synth syn;
+        syn.create().addVoices(proto, 8);
+        {
+          YSE::sound snd;
+          snd.create(syn);
+          REQUIRE(bringReady(syn, 8));
+          snd.play();
+
+          YSE::MIDI::file mf;
+          REQUIRE(mf.create(path));
+          mf.connect(syn);
+          mf.play();
+          YSE::System().update();
+          for (int b = 0; b < 4000 && g_bends.count(67) == 0; ++b)
+            YSE::System().renderOffline(1);
+          YSE::System().renderOffline(4); // past the block in which a note ends
+          g_bends.clear();
+          YSE::System().renderOffline(1);
+          const std::map<int, float> sounding = g_bends;
+
+          mf.disconnect(syn);
+          snd.stop();
+          YSE::System().renderOffline(8);
+
+          CHECK((sounding.count(60) == 1) == cases[i].pedalNote);
+          CHECK((sounding.count(64) == 1) == cases[i].keyNote);
+          REQUIRE(sounding.count(67) == 1);
+          CHECK(sounding.at(67) == cases[i].bend);
+          // The other channel plays on.
+          REQUIRE(sounding.count(72) == 1);
+          REQUIRE(sounding.count(76) == 1);
+          CHECK(sounding.at(76) == 1.f);
+        } // sound destroyed first (§9 order)
+        drain();
+      } // synth destroyed after its sound
+      drain();
+      std::filesystem::remove(path);
+    }
+    YSE::System().close();
   }
 
   TEST_CASE("midisynth: a destroyed MIDI file sends nothing more to its synth (#1440)") {
