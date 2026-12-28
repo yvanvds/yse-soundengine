@@ -262,6 +262,8 @@ TEST_SUITE("synthcapi") {
     yse_synth_legato(nullptr, 1, 0.1f, 0.05f, 0.0f);
     yse_synth_mono(nullptr, YSE_SYNTH_MONO_LEGATO, YSE_SYNTH_PRIORITY_LAST);
     yse_synth_glide(nullptr, 0.1f, YSE_SYNTH_GLIDE_ALWAYS);
+    yse_synth_pitch_bend_range(nullptr, 1, 12.0f);
+    yse_synth_mpe(nullptr, 15, 0);
     yse_synth_set_note_callback(nullptr, &testNoteCb);
     yse_synth_destroy(nullptr);
   }
@@ -440,6 +442,51 @@ TEST_SUITE("synthcapi") {
     CHECK(in.level(in.blocks(0.05)) == 0.f);
     yse_synth_note_on(in.syn, 1, 72, 1.0f);
     CHECK(in.level(in.blocks(0.05)) / unit == doctest::Approx(72.f).epsilon(0.001));
+
+    in.leave();
+    yse_patcher_destroy(patch);
+    yse_system_close(sys);
+  }
+
+  TEST_CASE("c-api synth: MPE zones and the bend range (#1591)") {
+    YseSystem* sys = yse_system_get();
+    REQUIRE(sys != nullptr);
+    yse_system_close(sys);
+    if (yse_system_init_offline(sys) != YSE_OK) return; // unavailable → skip
+
+    // The bend that a voice gets in semitones, as the level.
+    PatchSynth in;
+    YsePatcher* patch = yse_patcher_create();
+    REQUIRE(yse_patcher_init(patch, 1) == YSE_OK);
+    YsePHandle* note = yse_patcher_create_object(patch, ".voice", nullptr);
+    YsePHandle* scaled = yse_patcher_create_object(patch, ".*", "0.01");
+    YsePHandle* level = yse_patcher_create_object(patch, "~sig", nullptr);
+    YsePHandle* dac = yse_patcher_create_object(patch, "~dac", nullptr);
+    yse_patcher_connect(patch, note, 6, scaled, 0);
+    yse_patcher_connect(patch, scaled, 0, level, 0);
+    yse_patcher_connect(patch, level, 0, dac, 0);
+    in.syn = yse_synth_create();
+    REQUIRE(yse_synth_add_voices_patcher(in.syn, patch, 4, 0, 0, 127, 30.0f) == YSE_OK);
+    in.play(4);
+
+    // The ordinary two semitones give the scale.
+    yse_synth_pitch_wheel(in.syn, 2, 1.0f);
+    yse_synth_note_on(in.syn, 2, 60, 1.0f);
+    const float unit = in.level(in.blocks(0.05)) / 2.f;
+    REQUIRE(unit > 0.f);
+
+    yse_synth_pitch_bend_range(in.syn, 2, 12.0f);
+    yse_synth_pitch_bend_range(in.syn, 0, 7.0f); // no channel: ignored
+    yse_synth_pitch_bend_range(in.syn, 17, 7.0f);
+    CHECK(in.level(in.blocks(0.05)) / unit == doctest::Approx(12.f).epsilon(0.001));
+
+    yse_synth_mpe(in.syn, 15, 0);
+    in.level(in.blocks(0.1)); // the note is released
+    yse_synth_note_on(in.syn, 2, 60, 1.0f);
+    yse_synth_pitch_wheel(in.syn, 2, 0.25f);
+    CHECK(in.level(in.blocks(0.05)) / unit == doctest::Approx(12.f).epsilon(0.001));
+    yse_synth_pitch_wheel(in.syn, 1, 0.5f); // the master
+    CHECK(in.level(in.blocks(0.05)) / unit == doctest::Approx(13.f).epsilon(0.001));
 
     in.leave();
     yse_patcher_destroy(patch);

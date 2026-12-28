@@ -358,7 +358,7 @@ namespace YSE {
                        p.filterRelease.load(std::memory_order_relaxed), sr);
 
       const Flt vel = getVelocity();
-      const Flt wheelSemi = getPitchWheel() * 2.f; // ±2 semitones bend range
+      const Flt wheelSemi = getPitchBend(); // ±2 semitones on a channel without a range
       const Flt baseHz = getFrequency();
 
       // LFO — one bipolar value per block (control-rate is plenty for an LFO).

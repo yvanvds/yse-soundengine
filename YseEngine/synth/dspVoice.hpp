@@ -332,7 +332,8 @@ namespace YSE {
         return _velocity.load(std::memory_order_relaxed);
       }
 
-      /** @brief Current aftertouch pressure in [0, 1]. */
+      /** @brief Current aftertouch pressure in [0, 1]. In an MPE zone (``synth::mpe``)
+       *         it is the highest of that of the note and that of the zone. */
       Flt getAftertouch() const {
         return _aftertouch.load(std::memory_order_relaxed);
       }
@@ -354,13 +355,43 @@ namespace YSE {
        *
        *  The keyboard state machine forwards the channel's pitch-wheel value to
        *  every voice sounding on that channel (and primes a new voice with the
-       *  current value on note start). How far a voice bends for a given wheel
-       *  position — the bend range in semitones — is the voice's concern; the
-       *  core only delivers the normalised position. See
-       *  docs/design/synth_core.md §5.
+       *  current value on note start). ``getPitchBend()`` is how far the note
+       *  bends. See docs/design/synth_core.md §5.
        */
       Flt getPitchWheel() const {
         return _pitchWheel.load(std::memory_order_relaxed);
+      }
+
+      /**
+       *  @brief How far to bend the note now, in semitones.
+       *
+       *  The pitch wheel times the bend range of the channel, which
+       *  ``synth::pitchBendRange`` and MIDI (RPN 0) set. In an MPE zone
+       *  (``synth::mpe``) it is the bend of the note itself plus that of the zone.
+       *
+       *  @param range What a full turn of the wheel is on a channel that got no
+       *         range: the choice of the voice.
+       */
+      Flt getPitchBend(Flt range = 2.f) const {
+        return hasPitchBendRange() ? _pitchBend.load(std::memory_order_relaxed)
+                                   : getPitchWheel() * range;
+      }
+
+      /** @brief Whether the channel has a bend range, as in an MPE zone. If not,
+       *         ``getPitchBend()`` uses the one it is given. */
+      bool hasPitchBendRange() const {
+        return _hasBendRange.load(std::memory_order_relaxed);
+      }
+
+      /**
+       *  @brief The timbre of the note, in [0, 1]: controller 74, where MPE keyboards
+       *         send the place of the finger on the key.
+       *
+       *  0.5 until that is received. In an MPE zone (``synth::mpe``) each note has its
+       *  own; a note without one has that of the zone.
+       */
+      Flt getTimbre() const {
+        return _timbre.load(std::memory_order_relaxed);
       }
 
       /**
@@ -371,7 +402,8 @@ namespace YSE {
        *  and so on, right from the first block of the note and always as last
        *  received. 0 for a controller that was never received, unless the
        *  instrument of the voice group gives it a start value; 0 for other
-       *  numbers. Audio thread: read it in ``process()``.
+       *  numbers. In an MPE zone (``synth::mpe``) it is the value of the zone, but for
+       *  74, which is that of the note. Audio thread: read it in ``process()``.
        */
       Flt getController(int number) const {
         if (_controllers == nullptr || number < 0 || number > 127) return 0.f;
@@ -437,6 +469,10 @@ namespace YSE {
         _velocity.store(o._velocity.load(std::memory_order_relaxed), std::memory_order_relaxed);
         _aftertouch.store(o._aftertouch.load(std::memory_order_relaxed), std::memory_order_relaxed);
         _pitchWheel.store(o._pitchWheel.load(std::memory_order_relaxed), std::memory_order_relaxed);
+        _pitchBend.store(o._pitchBend.load(std::memory_order_relaxed), std::memory_order_relaxed);
+        _hasBendRange.store(o._hasBendRange.load(std::memory_order_relaxed),
+                            std::memory_order_relaxed);
+        _timbre.store(o._timbre.load(std::memory_order_relaxed), std::memory_order_relaxed);
         _keyDown.store(o._keyDown.load(std::memory_order_relaxed), std::memory_order_relaxed);
       }
 
@@ -447,6 +483,9 @@ namespace YSE {
       aFlt _velocity{0.f};
       aFlt _aftertouch{0.f};
       aFlt _pitchWheel{0.f};
+      aFlt _pitchBend{0.f}; // semitones, only while _hasBendRange
+      aBool _hasBendRange{false};
+      aFlt _timbre{0.5f};
       aBool _keyDown{true};
       const Flt* _controllers = nullptr; // audio thread only, the owner's storage
       friend class implementationObject; // sets these but for frequency / velocity, drives intent

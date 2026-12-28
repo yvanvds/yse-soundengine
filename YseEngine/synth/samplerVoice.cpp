@@ -1371,6 +1371,8 @@ namespace YSE {
       Flt* out = samples[0].getPtr();
       Flt* right = samples.size() > 1 ? samples[1].getPtr() : nullptr;
       const Flt wheel = getPitchWheel();
+      const bool ranged = hasPitchBendRange(); // else it is that of the region
+      const Flt rangedBend = getPitchBend() * 100.f; // cents
       Layer* set = layerSet(trigger);
       for (int k = 0; k < DSP::YSE_MAX_REGION_LAYERS; ++k) {
         Layer& L = set[k];
@@ -1387,7 +1389,9 @@ namespace YSE {
         L.level[0] = target[0];
         L.level[1] = target[1];
 
-        const Flt bend = wheel > 0.0f ? wheel * r.bendUp : -wheel * r.bendDown;
+        const Flt bend = ranged         ? rangedBend
+                         : wheel > 0.0f ? wheel * r.bendUp
+                                        : -wheel * r.bendDown;
         const double cents = static_cast<double>(bend) + static_cast<double>(L.tuneCents);
         if (cents != L.bendCents) {
           L.bendCents = cents;

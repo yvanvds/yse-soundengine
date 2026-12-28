@@ -14983,7 +14983,7 @@
   },
   ".voice": {
     "category": "MIDI",
-    "description": "The note a synth plays with this patch as its voice: pitch, velocity, gate, pressure and bend. Sends nothing in a patch that is not a synth voice.",
+    "description": "The note a synth plays with this patch as its voice: pitch, velocity, gate, pressure, bend and timbre. Sends nothing in a patch that is not a synth voice.",
     "dsp_classes": [],
     "inlets": [],
     "is_dsp": false,
@@ -15027,6 +15027,22 @@
         "label": "bend",
         "link": false,
         "range": "-1 to 1",
+        "type": "FLOAT"
+      },
+      {
+        "doc": "Controller 74, when the note starts and as it moves. On an MPE keyboard it is the place of the finger on the key, for each note apart. 0.5 until it is received.",
+        "index": 5,
+        "label": "timbre",
+        "link": false,
+        "range": "0-1",
+        "type": "FLOAT"
+      },
+      {
+        "doc": "How far to bend the note, when it starts and as that changes. Unlike bend it follows the bend range of the synth and MPE. Add it to the pitch.",
+        "index": 6,
+        "label": "semitones",
+        "link": false,
+        "range": "-192 to 192",
         "type": "FLOAT"
       }
     ],

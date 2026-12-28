@@ -17,7 +17,6 @@
 namespace YSE {
   namespace SYNTH {
 
-    static constexpr Flt BEND_RANGE = 2.f; // semitones, as for the other voices
     static constexpr Flt MIDDLE_C = 261.6256f;
 
     // The entries of modalParams::list, one for each field of modalSettings.
@@ -67,7 +66,7 @@ namespace YSE {
       resonator.structure(value(p.structure));
 
       // The resonator smooths the pitch itself, so the end of the block is enough.
-      resonator.frequency(getNextFrequency() * std::exp2(getPitchWheel() * BEND_RANGE / 12.f));
+      resonator.frequency(getNextFrequency() * std::exp2(getPitchBend() / 12.f));
 
       Flt decay = value(p.decay) * std::pow(MIDDLE_C / getNoteFrequency(), value(p.decayTracking));
       if (released && p.keyUp.load(std::memory_order_relaxed) != MODAL_RING)

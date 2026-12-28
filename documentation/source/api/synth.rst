@@ -46,6 +46,16 @@ to note. Both work with every voice type, also your own: the pitch moves in
 :ref:`the instruments tutorial <tutorial-mono-glide>`. The slur between sampled
 notes is :cpp:func:`YSE::synth::legato`.
 
+MPE keyboards and bend ranges
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+:cpp:func:`YSE::synth::mpe` makes each note of an MPE keyboard bend, swell and
+change its timbre on its own, for every voice type. In your own voice, read
+:cpp:func:`YSE::SYNTH::dspVoice::getPitchBend` and
+:cpp:func:`YSE::SYNTH::dspVoice::getTimbre`. Without MPE,
+:cpp:func:`YSE::synth::pitchBendRange` sets how far the pitch wheel bends. See
+:ref:`the instruments tutorial <tutorial-mpe>`.
+
 The voice model
 ---------------
 

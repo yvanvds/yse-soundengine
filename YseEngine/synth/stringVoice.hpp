@@ -70,7 +70,7 @@ namespace YSE {
      *  A note plays the string, louder and brighter with more velocity. When its
      *  key comes up a damper falls on the string: it dies in ``release`` seconds.
      *  Pressure (aftertouch) is a hand on the string, on top of ``damping``. The
-     *  pitch wheel bends it by up to two semitones, and ``synth::glide`` slides
+     *  pitch wheel bends it (``getPitchBend()``), and ``synth::glide`` slides
      *  along it. The voice ends when nothing is left of the sound, also while the
      *  key is still down.
      *

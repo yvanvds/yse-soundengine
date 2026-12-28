@@ -22,8 +22,12 @@ namespace YSE {
       Flt velocity = 0.f;
       /** @brief 0 to 1. */
       Flt pressure = 0.f;
-      /** @brief -1 to 1. */
+      /** @brief The pitch wheel of its channel, -1 to 1. */
       Flt bend = 0.f;
+      /** @brief 0 to 1. */
+      Flt timbre = 0.5f;
+      /** @brief How far to bend it, ``dspVoice::getPitchBend``. */
+      Flt semitones = 0.f;
       bool gate = false;
       /** @brief 128 values from 0 to 1, or null: all 0. */
       const Flt* controllers = nullptr;

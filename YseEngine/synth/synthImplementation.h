@@ -52,6 +52,7 @@
 #include "dspVoice.hpp"
 #include "heldNotes.hpp"
 #include "lostReleases.hpp"
+#include "mpeZones.hpp"
 #include "noteLine.hpp"
 #include "positionHandler.hpp"
 #include "synth.hpp"
@@ -239,6 +240,21 @@ namespace YSE {
       };
 
       // ---- voice bookkeeping ---------------------------------------------
+      // The controllers a voice reads, by number.
+      using controllerTable = std::array<Flt, 128>;
+      static constexpr int kTimbreController = 74;
+      static constexpr Flt kNoTimbre = 0.5f; // until one is received
+
+      // What a note has from its own channel (issue #1591). In a zone the voice gets
+      // that combined with the values of the master: writeExpression().
+      struct noteExpression {
+        Flt wheel = 0.f; // [-1, 1]
+        Flt range = -1.f; // semitones of a full turn of the wheel; below 0 = the voice's
+        Flt pressure = 0.f; // [0, 1]
+        Flt timbre = kNoTimbre; // [0, 1]
+        bool ownTimbre = false; // received on the member channel, not from the master
+      };
+
       // Per-voice slot state owned and mutated only on the audio thread.
       struct voiceSlot {
         SOUND_STATUS intent = SS_STOPPED; // this voice's gate (passed to process)
@@ -270,15 +286,19 @@ namespace YSE {
         int pendChannel = 0;
         Flt pendVelocity = 0.f;
         uint64_t pendAge = 0;
-        // Where it starts and with what pressure: messages can address it before
+        // Where it starts and with what expression: messages can address it before
         // the fade completes (#1500).
         Pos pendPosition{0.f};
-        Flt pendAftertouch = 0.f;
+        noteExpression pendExpression;
         // The pitch of the note, and of the one that waits (issue #1588).
         pitchGlide glide;
         pitchGlide pendGlide;
         // The mono line whose note this is, or null (issue #1588).
         noteLine* line = nullptr;
+        noteExpression expression;
+        // The channel went to another zone, or left one: nothing on it is for the note
+        // that sounds here any more (issue #1591).
+        bool detached = false;
         // Whether that note waits here.
         bool isWaiting(int onChannel, int onNote) const {
           return stealing && pendChannel == onChannel && pendNote == onNote;
@@ -341,11 +361,15 @@ namespace YSE {
         // every voice uses the aggregate position) or exactly one clone per
         // voice slot, parallel to voices/slots. Built on the setup pool.
         std::vector<std::unique_ptr<positionHandler>> handlers;
+        // Parallel to voices: the controllers of a note on a member channel of an MPE
+        // zone. Those of the master, and its own timbre, which stays as it is once the
+        // key is up (issue #1591).
+        std::vector<controllerTable> tables;
         // Null for voices that need none. Shared by the groups that play the
         // same instrument on the same channel, so a split instrument has one.
         std::shared_ptr<groupKeyboard> keyboard;
-        // One for each channel it hears (issue #1588): lineFor(). Built in setup(),
-        // and never resized: the slots point at them.
+        // One for each channel it hears (issue #1588), or can hear as an MPE zone:
+        // lineFor(). Built in setup(), and never resized: the slots point at them.
         std::vector<noteLine> lines;
         bool follows = true; // dspVoice::followsPitch()
         int channel = 0; // 0 = omni
@@ -374,10 +398,19 @@ namespace YSE {
         Flt pitchWheel = 0.f; // last wheel value, [-1, 1]
         Flt aftertouch = 0.f; // last channel-wide pressure, [0, 1]
         // Last value of each CC, [0, 1], the pedals' too. The voices on the
-        // channel read it in place (dspVoice::getController).
-        std::array<Flt, 128> controller{};
+        // channel read it in place (dspVoice::getController), but for those on a
+        // member channel of an MPE zone (voiceGroup::tables).
+        controllerTable controller{};
         // Those that a message set: they have no start value any more (#1480).
         std::bitset<128> received;
+        // Semitones of a full turn of the pitch wheel; below 0 = none was set, so
+        // each voice has its own (issue #1591).
+        Flt bendRange = -1.f;
+        // A member channel got a timbre itself: that of the master does not count.
+        bool ownTimbre = false;
+        // The registered parameter that controllers 6 and 38 set. 127, 127 is none.
+        int parameterCoarse = 127;
+        int parameterFine = 127;
       };
       static constexpr int kNumChannels = 16;
       // Map a MIDI channel (1..16) to a channels[] index, clamped so a stray
@@ -389,6 +422,14 @@ namespace YSE {
       }
       channelState& channelFor(int channel) {
         return channels[channelIndex(channel)];
+      }
+      // Call `apply` with `channel`, and when it is the master channel of an MPE zone
+      // with each of its members too.
+      template <typename Fn> void eachChannel(int channel, Fn&& apply) const {
+        apply(channel);
+        if (!zones.isMaster(channel)) return;
+        for (int c = 1; c <= kNumChannels; ++c)
+          if (c != channel && zones.masterOf(c) == channel) apply(c);
       }
 
       // ---- audio-thread render path --------------------------------------
@@ -432,6 +473,8 @@ namespace YSE {
       // Its key went up, with the sustain pedal down or not.
       void keyUp(int channel, int note, bool sustain);
       void handleAllNotesOff(int channel);
+      // The same for one channel, whatever its zone. 0 = all.
+      void releaseChannel(int channel);
       // keyboard / controller ops (§5 / §6)
       void handlePitchWheel(int channel, Flt value);
       void handleController(int channel, int number, Flt value);
@@ -441,6 +484,27 @@ namespace YSE {
       void handleNotePosition(int channel, int note, const Pos& pos);
       // the legato mode (issue #1474), times in seconds
       void handleLegato(bool on, Flt offset, Flt crossfade, Flt glide);
+
+      // ---- MPE zones and bend ranges (issue #1591) -----------------------
+      void handleMpe(int lowerMembers, int upperMembers);
+      void handleBendRange(int channel, Flt semitones);
+      // Controllers 6, 38 and 98 to 101 choose a parameter and set it.
+      void handleParameter(int channel, int number, Flt value);
+      // The channels that enter or leave a zone start afresh.
+      void changeZones(const mpeZones& next);
+      // The bend ranges that a zone starts with.
+      void resetZoneRanges(int master);
+      // The expression of a note that starts on the channel now.
+      noteExpression expressionOf(int channel);
+      // Give the voice of slot i its expression, with that of its zone.
+      void writeExpression(voiceGroup& group, size_t i);
+      // Call `change` with each note that a message on `from` is for, and pass the
+      // result on to its voice: the notes on that channel, and for a master channel
+      // those of its zone. A note on a member channel hears that channel until its key
+      // comes up, and the master until it ends (RP-053 3.3.3). `note` is one key of the
+      // channel, or -1. `change` gets the channel of the note, its expression, and its
+      // own controllers or null.
+      template <typename Fn> void eachNote(int from, int note, Fn&& change);
 
       // ---- mono modes and glides (issue #1588) ---------------------------
       // The line of a group on a channel it hears. Channels other than 1..16
@@ -486,12 +550,12 @@ namespace YSE {
       // that has not started yet releases after its first block. In a silence the
       // note of a mono line waits for settleLines().
       void releaseIfUnheld(voiceSlot& slot) const;
-      // Give a voice that starts a note its channel's wheel, pressure and
-      // controllers.
-      void primeVoice(dspVoice& voice, int channel);
-      // Hand a voice its note: pitch, velocity, key and channel. A note of -1 is
-      // a voice that a controller started.
-      void armVoice(dspVoice& voice, int channel, int note, Flt velocity, const pitchGlide& glide);
+      // Give the voice of slot i the expression of its slot, and the controllers of
+      // its channel.
+      void primeVoice(voiceGroup& group, size_t i);
+      // Hand the voice of slot i its note: pitch, velocity, key and channel. A note of
+      // -1 is a voice that a controller started.
+      void armVoice(voiceGroup& group, size_t i, Flt velocity);
       // Tell the instruments on the channel that a controller moved; one may
       // start a voice for it (issue #1472).
       void hearController(int channel, int number, Flt value, Flt previous);
@@ -536,12 +600,12 @@ namespace YSE {
       void fillUnitFader(int blockLen);
       void fillStealFader(const voiceSlot& slot, int blockLen);
 
-      static bool groupMatches(const voiceGroup& group, int channel, int note) {
-        return (group.channel == 0 || group.channel == channel) && note >= group.lowNote &&
-               note <= group.highNote;
+      // A group on the master channel of an MPE zone plays all of the zone.
+      bool groupHears(const voiceGroup& group, int channel) const {
+        return group.channel == 0 || zones.reaches(group.channel, channel);
       }
-      static bool groupHears(const voiceGroup& group, int channel) {
-        return group.channel == 0 || group.channel == channel;
+      bool groupMatches(const voiceGroup& group, int channel, int note) const {
+        return groupHears(group, channel) && note >= group.lowNote && note <= group.highNote;
       }
 
       // Intrusive manager-list link (issue #194): threads this impl through the
@@ -618,6 +682,10 @@ namespace YSE {
 
       // Per-channel keyboard state (§5). Audio thread only.
       std::array<channelState, kNumChannels> channels;
+
+      // The MPE zones (issue #1591). Audio thread only.
+      mpeZones zones;
+      bool mpe = false; // the host switched it on, so a MIDI message may change them
 
       // onNoteEvent hook (§7): release-store from the control thread,
       // acquire-load on the audio thread; never crosses the message inbox.

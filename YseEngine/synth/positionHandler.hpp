@@ -52,6 +52,8 @@ namespace YSE {
       Flt velocity = 0.f; ///< Note-on velocity, normalised to [0, 1].
       Flt aftertouch = 0.f; ///< Live aftertouch pressure for this voice, [0, 1].
       Flt pitchWheel = 0.f; ///< Live pitch-wheel position for the channel, [-1, 1].
+      Flt pitchBend = 0.f; ///< Live bend of the note in semitones: ``dspVoice::getPitchBend``.
+      Flt timbre = 0.5f; ///< Live timbre of the note, [0, 1]: ``dspVoice::getTimbre``.
       Int channel = 0; ///< MIDI channel that triggered the note (1..16).
       Int note = 0; ///< MIDI note number.
 
@@ -75,7 +77,7 @@ namespace YSE {
     private:
       // Filled by the engine immediately before a hook; handler code must not
       // touch these directly (use the accessors above).
-      const Flt* controllers_ = nullptr; // -> channelState.controller[128]
+      const Flt* controllers_ = nullptr; // -> the 128 values that the voice reads
       const Flt* handlerParams_ = nullptr; // -> the synth's shared param block
       int numHandlerParams_ = 0;
       friend class implementationObject;

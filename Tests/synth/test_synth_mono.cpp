@@ -330,7 +330,7 @@ namespace {
 
   // What the voice of the last note heard of its channel.
   struct Heard {
-    Flt note, velocity, wheel, touch, breath, sustain, sostenuto, soft;
+    Flt note, velocity, wheel, bend, touch, breath, sustain, sostenuto, soft;
   };
   class listeningVoice final : public dspVoice {
   public:
@@ -345,6 +345,7 @@ namespace {
       *heard = {static_cast<Flt>(Note(getFrequency())),
                 getVelocity(),
                 getPitchWheel(),
+                getPitchBend(),
                 getAftertouch(),
                 getController(2),
                 getController(64),
@@ -377,6 +378,8 @@ TEST_SUITE("synth") {
     m.legato = {true, 0.f, 0.01f, 0.f};
     m.mono = {MONO_RETRIGGER, PRIORITY_LAST};
     m.glide = {0.5f, GLIDE_ALWAYS};
+    m.mpe = {0, 3};
+    m.bendRange = {1, 12.f};
 
     Heard heard{};
     listeningVoice voice(&heard);
@@ -386,13 +389,15 @@ TEST_SUITE("synth") {
       keys.impl.sendMessage(m);
     };
     // In one block, so that one message object of the synth takes all of them.
-    for (const MESSAGE id : {GLIDE, MONO, LEGATO, HANDLER_PARAM, NOTE_ON, PITCH_WHEEL, CONTROLLER,
-                             AFTERTOUCH, SUSTAIN, SOSTENUTO, NOTE_POSITION})
+    for (const MESSAGE id :
+         {GLIDE, MONO, LEGATO, HANDLER_PARAM, MPE, BEND_RANGE, NOTE_ON, PITCH_WHEEL, CONTROLLER,
+          AFTERTOUCH, SUSTAIN, SOSTENUTO, NOTE_POSITION})
       send(id);
     keys.Render(1);
     CHECK(heard.note == doctest::Approx(60.f));
     CHECK(heard.velocity == 0.75f);
     CHECK(heard.wheel == -0.5f);
+    CHECK(heard.bend == -6.f);
     CHECK(heard.breath == 0.25f);
     CHECK(heard.touch == 0.375f);
     CHECK(heard.sustain == 1.f);

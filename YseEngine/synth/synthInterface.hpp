@@ -160,8 +160,8 @@ namespace YSE {
        *  virtual or not started yet, or the engine is paused, no note starts. When
        *  the sound renders again, the notes that are still held then start, by
        *  their key or by a pedal; those that were let go meanwhile are not heard.
-       *  Pedals, controllers, the pitch wheel, aftertouch and the legato, mono and
-       *  glide settings are as last sent. In a mono mode only the note with priority
+       *  Pedals, controllers, the pitch wheel, aftertouch and the legato, mono,
+       *  glide and MPE settings are as last sent. In a mono mode only the note with priority
        *  starts. Notes sent before the voices are set up are all heard.
        *
        *  Messages wait in an inbox of about 1000, which every block empties. A
@@ -186,7 +186,7 @@ namespace YSE {
       // ---- keyboard state, pedals and controllers (§5) ----------------------
 
       /** @brief Bend every voice on ``channel``. ``value`` is normalised to
-       *  [-1, 1] (0 = centre). How far a voice bends is the voice's concern. */
+       *  [-1, 1] (0 = centre). ``pitchBendRange`` sets how far that is. */
       interfaceObject& pitchWheel(int channel, float value);
 
       /** @brief Send a control-change. ``value`` is normalised to [0, 1].
@@ -287,6 +287,58 @@ namespace YSE {
        *  @param mode Whether every note slides, or only one that starts while
        *         another is held, by its key or by a pedal. */
       interfaceObject& glide(float seconds, GLIDE_MODE mode = GLIDE_ALWAYS);
+
+      /** @brief How far the pitch wheel bends on ``channel`` (1 to 16).
+       *
+       *  MIDI sets the same with registered parameter 0 (controllers 101, 100, 6 and
+       *  38). A channel that got no range bends as each voice type does by itself: 3
+       *  semitones for ``SYNTH::fmVoice``, the ``bend_up`` and ``bend_down`` of its
+       *  instrument for ``SYNTH::samplerVoice``, and 2 semitones for the others.
+       *
+       *  In an MPE zone, the range of one member channel is that of all of them.
+       *  ``mpe()`` sets the ranges of its zones, so call this after it.
+       *
+       *  @param channel 1 to 16. Others are ignored.
+       *  @param semitones The bend of a full turn of the wheel, 0 to 96. */
+      interfaceObject& pitchBendRange(int channel, float semitones);
+
+      /** @brief Play from an MPE keyboard (MIDI Polyphonic Expression), where each
+       *         note bends and sounds on its own. Off by default.
+       *
+       *  Such a keyboard sends each note on a channel of its own, a member channel. A
+       *  zone is a row of these with a master channel, which is for all its notes. The
+       *  lower zone has master 1 and members from 2 up, the upper zone master 16 and
+       *  members from 15 down. For a keyboard that uses all channels, call
+       *  ``mpe(15)``.
+       *
+       *  In a zone:
+       *
+       *  - The pitch wheel of a member channel bends its note by 48 semitones, and that
+       *    of the master bends all notes by 2 more. ``pitchBendRange()`` changes this.
+       *  - Pressure is the highest of that of the note and that of the master.
+       *  - Controller 74 is the timbre of the note, ``dspVoice::getTimbre``. A note
+       *    whose channel got none has that of the master.
+       *  - The other controllers, the pedals and ``allNotesOff()`` on the master count
+       *    for the whole zone. On a member channel, the controllers and the pedals are
+       *    ignored.
+       *  - What a member channel sends reaches a note until its key goes up. The
+       *    master also reaches the notes that still sound after that.
+       *
+       *  A voice group on channel 0 plays all zones, and one on a master channel plays
+       *  that zone. Each member channel has its own line in ``mono()``, ``glide()``
+       *  and ``legato()``, so these do not work from one note of a zone to the next.
+       *
+       *  Once it is on, a keyboard or a MIDI file can change the zones with the MPE
+       *  configuration message (registered parameter 6 on channel 1 or 16). While it is
+       *  off, the synth ignores that message.
+       *
+       *  Notes on channels that enter or leave a zone are released, and the
+       *  controllers of these channels start afresh.
+       *
+       *  @param lowerMembers Member channels of the lower zone, 0 to 15. 0 is no zone.
+       *  @param upperMembers The same for the upper zone. With both zones on there are
+       *         14 member channels: the lower zone goes first. */
+      interfaceObject& mpe(int lowerMembers, int upperMembers = 0);
 
       // ---- per-note 3D positioning (§14, issue #170) -----------------------
 

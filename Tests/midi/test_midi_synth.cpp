@@ -20,6 +20,11 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <cstdint>
+#include <filesystem>
+#include <fstream>
+#include <initializer_list>
+#include <map>
 #include <memory>
 #include <thread>
 #include <vector>
@@ -33,6 +38,7 @@
 #include "synth/synthInterface.hpp"
 #include "midi/midifile.hpp"
 #include "internal/time.h"
+#include "support/temp_root.hpp"
 #include "support/timer_pacing.hpp"
 
 // The MIDI file C API (yse_midi_file_*) is platform-agnostic — unlike MIDI
@@ -97,6 +103,45 @@ namespace {
           YSE::System().renderOffline(1);
         },
         2);
+  }
+
+  // The bend in semitones that the voices got, by key. The offline render loop is on
+  // the test thread, so no synchronisation is needed.
+  std::map<int, float> g_bends;
+
+  class bendVoice final : public YSE::SYNTH::dspVoice {
+  public:
+    YSE::SYNTH::dspVoice* clone() override {
+      return new bendVoice(*this);
+    }
+    void process(YSE::SOUND_STATUS& intent) override {
+      intent = intent == YSE::SS_WANTSTOSTOP ? YSE::SS_STOPPED : YSE::SS_PLAYING;
+      const float key = 69.f + 12.f * std::log2(getFrequency() / 440.f);
+      g_bends[static_cast<int>(std::lround(key))] = getPitchBend();
+      samples[0] = 0.f;
+    }
+  };
+
+  // A type 0 MIDI file with these messages, all at the start.
+  std::string writeMidiFile(const std::string& name,
+                            const std::vector<std::vector<std::uint8_t>>& messages) {
+    std::vector<std::uint8_t> track;
+    for (const std::vector<std::uint8_t>& m : messages) {
+      track.push_back(0); // no time after the one before
+      track.insert(track.end(), m.begin(), m.end());
+    }
+    track.insert(track.end(), {0, 0xFF, 0x2F, 0});
+    const auto length = static_cast<std::uint32_t>(track.size());
+    std::vector<std::uint8_t> bytes = {'M', 'T', 'h', 'd', 0,    0,   0,   6,   0,
+                                       0,   0,   1,   1,   0xE0, 'M', 'T', 'r', 'k'};
+    for (int shift = 24; shift >= 0; shift -= 8)
+      bytes.push_back(static_cast<std::uint8_t>(length >> shift));
+    bytes.insert(bytes.end(), track.begin(), track.end());
+    const std::string path = (TestHelpers::tempRoot() / name).string();
+    std::ofstream out(path, std::ios::binary);
+    out.write(reinterpret_cast<const char*>(bytes.data()),
+              static_cast<std::streamsize>(bytes.size()));
+    return path;
   }
 
 } // namespace
@@ -402,6 +447,72 @@ TEST_SUITE("midisynth") {
     CHECK(g_noteLog[0].note == 60);
     CHECK(g_noteLog[1].on == false);
     CHECK(g_noteLog[1].note == 60);
+  }
+
+  TEST_CASE("midisynth: a MIDI file sets MPE zones and bend ranges with RPN 6 and 0 (#1591)") {
+    const std::string path = writeMidiFile("mpe.mid", {
+                                                          {0xB0, 101, 0},
+                                                          {0xB0, 100, 6},
+                                                          {0xB0, 6, 2}, // two members
+                                                          {0xB1, 101, 0},
+                                                          {0xB1, 100, 0},
+                                                          {0xB1, 6, 24}, // semitones
+                                                          {0xE0, 0, 0x60}, // half a turn up
+                                                          {0xE1, 0, 0x60},
+                                                          {0xE2, 0, 0x20}, // and down
+                                                          {0xE3, 0, 0x60},
+                                                          {0x91, 60, 100},
+                                                          {0x92, 64, 100},
+                                                          {0x93, 67, 100},
+                                                      });
+    const unsigned int requested = YSE::System().requestSampleRate();
+    for (const unsigned int rate : {44100u, 48000u}) {
+      for (const bool mpe : {false, true}) {
+        CAPTURE(rate);
+        CAPTURE(mpe);
+        YSE::System().close();
+        YSE::System().requestSampleRate(rate);
+        if (!YSE::System().initOffline()) break;
+        g_bends.clear();
+
+        bendVoice proto; // declared first: outlives the synth
+        {
+          YSE::synth syn;
+          syn.create().addVoices(proto, 8);
+          if (mpe) syn.mpe(15);
+          {
+            YSE::sound snd;
+            snd.create(syn);
+            REQUIRE(bringReady(syn, 8));
+            snd.play();
+
+            YSE::MIDI::file mf;
+            REQUIRE(mf.create(path));
+            mf.connect(syn);
+            mf.play();
+            YSE::System().update();
+            for (int i = 0; i < 4000 && g_bends.size() < 3; ++i)
+              YSE::System().renderOffline(1);
+
+            mf.disconnect(syn);
+            snd.stop();
+            YSE::System().renderOffline(8);
+          } // sound destroyed first (§9 order)
+          drain();
+        } // synth destroyed after its sound
+        drain();
+
+        REQUIRE(g_bends.size() == 3);
+        // With MPE the range is that of both members, and the master adds a semitone.
+        // The third channel is out of the zone that the file sets.
+        CHECK(g_bends[60] == (mpe ? 13.f : 12.f));
+        CHECK(g_bends[64] == (mpe ? -11.f : -1.f));
+        CHECK(g_bends[67] == 1.f);
+      }
+    }
+    YSE::System().close();
+    YSE::System().requestSampleRate(requested);
+    std::filesystem::remove(path);
   }
 
   TEST_CASE("midisynth: a destroyed MIDI file sends nothing more to its synth (#1440)") {

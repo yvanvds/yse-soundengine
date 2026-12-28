@@ -18,6 +18,8 @@ namespace {
   constexpr std::size_t GATE = 2;
   constexpr std::size_t PRESSURE = 3;
   constexpr std::size_t BEND = 4;
+  constexpr std::size_t TIMBRE = 5;
+  constexpr std::size_t SEMITONES = 6;
 } // namespace
 
 CONSTRUCT() {
@@ -26,9 +28,11 @@ CONSTRUCT() {
   ADD_OUT_INT;
   ADD_OUT_FLOAT;
   ADD_OUT_FLOAT;
+  ADD_OUT_FLOAT;
+  ADD_OUT_FLOAT;
 
   ADD_DESCRIPTION("The note a synth plays with this patch as its voice: pitch, velocity, gate, "
-                  "pressure and bend. Sends nothing in a patch that is not a synth voice.");
+                  "pressure, bend and timbre. Sends nothing in a patch that is not a synth voice.");
   ADD_CATEGORY(pCategory::MIDI);
   OUTLET_DOC(0, "pitch",
              "The MIDI note number, when the note starts and as the synth moves it in a glide or a "
@@ -45,14 +49,23 @@ CONSTRUCT() {
              "The pitch wheel, when the note starts and as it moves. The patch decides how far it "
              "bends.",
              "-1 to 1");
+  OUTLET_DOC(5, "timbre",
+             "Controller 74, when the note starts and as it moves. On an MPE keyboard it is the "
+             "place of the finger on the key, for each note apart. 0.5 until it is received.",
+             "0-1");
+  OUTLET_DOC(6, "semitones",
+             "How far to bend the note, when it starts and as that changes. Unlike bend it follows "
+             "the bend range of the synth and MPE. Add it to the pitch.",
+             "-192 to 192");
 }
 
 void mVoice::SendValues(const voiceNote& note, YSE::THREAD thread) {
   const bool all = note.start || fresh_;
   fresh_ = false;
   // Right to left, as every object sends.
-  constexpr std::size_t outlet[VALUES] = {BEND, PRESSURE, VELOCITY, PITCH};
-  const float now[VALUES] = {note.bend, note.pressure, note.velocity, note.pitch};
+  constexpr std::size_t outlet[VALUES] = {SEMITONES, TIMBRE, BEND, PRESSURE, VELOCITY, PITCH};
+  const float now[VALUES] = {note.semitones, note.timbre,   note.bend,
+                             note.pressure,  note.velocity, note.pitch};
   for (std::size_t i = 0; i < VALUES; i++) {
     if (!all && sent_[i] == now[i]) continue;
     sent_[i] = now[i];

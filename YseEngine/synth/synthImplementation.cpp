@@ -29,6 +29,9 @@ namespace YSE {
     // is held (§5). Fixed; affects only new notes, never sounding voices.
     static const Flt kSoftPedalGain = 0.7f;
 
+    // The widest bend range in semitones, that of RPN 0 in MPE (RP-053 2.4).
+    static const Flt kMaxBendRange = 96.f;
+
     implementationObject::implementationObject(interfaceObject* head)
       : head(head), objectStatus(OBJECT_CONSTRUCTED), messages(1024), output(*this, 1) {
       // Size the aggregate bed here, on the control thread, while this impl is
@@ -225,7 +228,10 @@ namespace YSE {
           }
         }
         g.follows = g.voices.empty() || g.voices.front()->followsPitch();
-        g.lines = std::vector<noteLine>(g.channel == 0 ? kNumChannels + 1 : 1);
+        const bool severalLines = g.channel == 0 || g.channel == mpeZones::kLowerMaster ||
+                                  g.channel == mpeZones::kUpperMaster;
+        g.lines = std::vector<noteLine>(severalLines ? kNumChannels + 1 : 1);
+        g.tables = std::vector<controllerTable>(static_cast<size_t>(req.numVoices));
         g.keyboard = keyboardFor(g);
         // The controllers start where the instrument wants them (set_ccN). No
         // message has been read yet: renderBlock() waits for OBJECT_SETUP.
@@ -511,9 +517,9 @@ namespace YSE {
               slot.age = slot.pendAge;
               slot.glide = slot.pendGlide;
               slot.releaseNotified = false;
+              slot.expression = slot.pendExpression;
               v->takenAway();
-              armVoice(*v, slot.pendChannel, slot.pendNote, slot.pendVelocity, slot.glide);
-              v->_aftertouch.store(slot.pendAftertouch, std::memory_order_relaxed);
+              armVoice(g, i, slot.pendVelocity);
               v->keyDown(slot.keyDown); // it can have come up during the fade
               if (slot.slurAfterStart) v->slurAway(legato.crossfade);
               slot.slurAfterStart = false;
@@ -611,7 +617,7 @@ namespace YSE {
     voiceContext implementationObject::buildContext(voiceGroup& group, size_t i) {
       // A fresh stack view of the voice's live note state for the handler hooks.
       // Reads the voice's own atomics (frequency/velocity/aftertouch/wheel) and
-      // points at the channel's controller row + the shared handler-param block.
+      // points at the controllers it reads + the shared handler-param block.
       const voiceSlot& s = group.slots[i];
       const dspVoice* v = group.voices[i].get();
       voiceContext ctx;
@@ -619,9 +625,11 @@ namespace YSE {
       ctx.velocity = v->getVelocity();
       ctx.aftertouch = v->getAftertouch();
       ctx.pitchWheel = v->getPitchWheel();
+      ctx.pitchBend = v->getPitchBend();
+      ctx.timbre = v->getTimbre();
       ctx.channel = s.channel;
       ctx.note = s.note;
-      ctx.controllers_ = channelFor(s.channel).controller.data();
+      ctx.controllers_ = v->_controllers;
       ctx.handlerParams_ = handlerParams.data();
       ctx.numHandlerParams_ = kMaxHandlerParams;
       return ctx;
@@ -767,6 +775,10 @@ namespace YSE {
           s.heldBySustain = false;
           voice.keyDown(true);
           voice.frequency(to.now());
+          if (zones.isMember(channel)) { // its key can have been up
+            s.expression = expressionOf(channel);
+            primeVoice(group, static_cast<size_t>(at));
+          }
         }
       }
       voiceSlot& s = group.slots[static_cast<size_t>(at)];
@@ -929,6 +941,12 @@ namespace YSE {
       case GLIDE:
         glide = message.glide;
         break;
+      case MPE:
+        handleMpe(message.mpe.lower, message.mpe.upper);
+        break;
+      case BEND_RANGE:
+        handleBendRange(message.bendRange.channel, message.bendRange.semitones);
+        break;
       }
     }
 
@@ -990,7 +1008,9 @@ namespace YSE {
       if (revision == group.keyboard->startsSeen) return;
       group.keyboard->startsSeen = revision;
       for (int c = 1; c <= kNumChannels; ++c) {
-        if (group.channel != 0 && channelIndex(group.channel) != channelIndex(c)) continue;
+        if (group.channel != 0 && channelIndex(group.channel) != channelIndex(c) &&
+            zones.masterOf(c) != group.channel)
+          continue;
         channelState& cs = channelFor(c);
         std::array<Flt, 128> starts = cs.controller;
         group.keyboard->state->startControllers(starts.data());
@@ -1110,11 +1130,13 @@ namespace YSE {
       const Flt* controllers = channelFor(channel).controller.data();
       ++eventCounter;
       for (auto& g : groups) {
-        if (g.keyboard == nullptr || (g.channel != 0 && g.channel != channel)) continue;
+        // The master of a zone also counts for a group on one of its members.
+        const bool forMember = zones.reaches(channel, g.channel);
+        if (g.keyboard == nullptr || (!forMember && !groupHears(g, channel))) continue;
         if (g.keyboard->heard == eventCounter) continue;
         g.keyboard->heard = eventCounter;
         if (g.keyboard->state->controller(number, value, previous, controllers))
-          allocateInGroup(g, channel, -1, 1.f, pitchGlide{60.f, 60.f});
+          allocateInGroup(g, forMember ? g.channel : channel, -1, 1.f, pitchGlide{60.f, 60.f});
       }
     }
 
@@ -1167,13 +1189,17 @@ namespace YSE {
     }
 
     void implementationObject::handleAllNotesOff(int channel) {
+      eachChannel(channel, [this](int c) { releaseChannel(c); });
+    }
+
+    void implementationObject::releaseChannel(int channel) {
       // A bulk, unconditional release of every sounding voice on the channel(s)
       // (§4): voices enter their normal release tail rather than being cut. Any
       // pedal claim is dropped so nothing lingers. An omni group's keyboard state
       // does not know channels: all its keys go up.
       unheard.releaseAll(channel);
       for (auto& g : groups) {
-        if (g.keyboard != nullptr && (channel == 0 || g.channel == 0 || g.channel == channel)) {
+        if (g.keyboard != nullptr && (channel == 0 || groupHears(g, channel))) {
           g.keyboard->state->allNotesOff();
           for (int c = 1; c <= kNumChannels; ++c) {
             if (channel == 0 || channelIndex(channel) == channelIndex(c))
@@ -1212,33 +1238,80 @@ namespace YSE {
 
     // ---- keyboard: pitch wheel / controllers / aftertouch / pedals --------
 
-    void implementationObject::primeVoice(dspVoice& voice, int channel) {
+    implementationObject::noteExpression implementationObject::expressionOf(int channel) {
       const channelState& cs = channelFor(channel);
-      voice._pitchWheel.store(cs.pitchWheel, std::memory_order_relaxed);
-      voice._aftertouch.store(cs.aftertouch, std::memory_order_relaxed);
-      voice.controllers(cs.controller.data());
+      const Flt timbre =
+          cs.received.test(kTimbreController) ? cs.controller[kTimbreController] : kNoTimbre;
+      return {cs.pitchWheel, cs.bendRange, cs.aftertouch, timbre, cs.ownTimbre};
     }
 
-    void implementationObject::armVoice(dspVoice& voice, int channel, int note, Flt velocity,
-                                        const pitchGlide& glide) {
-      voice.frequency(glide.now());
+    void implementationObject::writeExpression(voiceGroup& group, size_t i) {
+      const voiceSlot& s = group.slots[i];
+      const noteExpression& own = s.expression;
+      dspVoice& voice = *group.voices[i];
+      Flt bend = own.wheel * own.range;
+      Flt pressure = own.pressure;
+      if (const int master = zones.masterOf(s.channel); master != 0) {
+        const channelState& zone = channelFor(master);
+        if (master != s.channel) bend += zone.pitchWheel * zone.bendRange;
+        pressure = std::max(pressure, zone.aftertouch);
+      }
+      voice._pitchWheel.store(own.wheel, std::memory_order_relaxed);
+      voice._pitchBend.store(bend, std::memory_order_relaxed);
+      voice._hasBendRange.store(own.range >= 0.f, std::memory_order_relaxed);
+      voice._aftertouch.store(pressure, std::memory_order_relaxed);
+      voice._timbre.store(own.timbre, std::memory_order_relaxed);
+    }
+
+    template <typename Fn> void implementationObject::eachNote(int from, int note, Fn&& change) {
+      const bool member = zones.isMember(from);
+      const auto isFor = [&](int channel, int key) {
+        return note == -1 ? zones.reaches(from, channel) : channel == from && key == note;
+      };
+      for (auto& g : groups) {
+        for (size_t i = 0; i < g.slots.size(); ++i) {
+          voiceSlot& s = g.slots[i];
+          if (s.stealing && isFor(s.pendChannel, s.pendNote)) {
+            if (!member || s.keyDown) change(s.pendChannel, s.pendExpression, nullptr);
+            if (note != -1) continue; // not the old note's, also when that is the same key
+          }
+          if (s.intent == SS_STOPPED || s.detached || !isFor(s.channel, s.note)) continue;
+          if (member && (s.stealing || !s.keyDown)) continue;
+          change(s.channel, s.expression, zones.isMember(s.channel) ? &g.tables[i] : nullptr);
+          writeExpression(g, i);
+        }
+      }
+    }
+
+    void implementationObject::primeVoice(voiceGroup& group, size_t i) {
+      const voiceSlot& s = group.slots[i];
+      const controllerTable& table = channelFor(s.channel).controller;
+      if (zones.isMember(s.channel)) {
+        group.tables[i] = table;
+        group.voices[i]->controllers(group.tables[i].data());
+      } else {
+        group.voices[i]->controllers(table.data());
+      }
+      writeExpression(group, i);
+    }
+
+    void implementationObject::armVoice(voiceGroup& group, size_t i, Flt velocity) {
+      voiceSlot& s = group.slots[i];
+      dspVoice& voice = *group.voices[i];
+      s.detached = false;
+      voice.frequency(s.glide.now());
       voice.velocity(velocity);
-      voice.keyDown(note >= 0);
-      primeVoice(voice, channel); // start in tune (§5)
+      voice.keyDown(s.note >= 0);
+      primeVoice(group, i); // start in tune (§5)
     }
 
     void implementationObject::handlePitchWheel(int channel, Flt value) {
       channelFor(channel).pitchWheel = value;
       // Forward to every voice currently sounding on this channel so a bend
       // moves the notes already down, not just future ones (§5).
-      for (auto& g : groups) {
-        for (size_t i = 0; i < g.slots.size(); ++i) {
-          voiceSlot& s = g.slots[i];
-          if (s.channel == channel && s.intent != SS_STOPPED) {
-            g.voices[i]->_pitchWheel.store(value, std::memory_order_relaxed);
-          }
-        }
-      }
+      eachNote(channel, -1, [&](int of, noteExpression& expression, controllerTable*) {
+        if (of == channel) expression.wheel = value;
+      });
     }
 
     void implementationObject::handleController(int channel, int number, Flt value) {
@@ -1247,22 +1320,44 @@ namespace YSE {
       // synthesis parameters (that is the instrument/modulation-matrix concern,
       // #148); it only records them.
       if (number < 0 || number > 127) return;
-      Flt& stored = channelFor(channel).controller[static_cast<size_t>(number)];
-      const Flt previous = stored;
-      stored = value;
-      channelFor(channel).received.set(static_cast<size_t>(number));
+      handleParameter(channel, number, value);
+      const auto n = static_cast<size_t>(number);
+      const bool timbre = number == kTimbreController;
+      const bool member = zones.isMember(channel);
+      // Of the controllers only the timbre is per note. The others are for a whole
+      // zone, and one on a member channel must be ignored (RP-053 2.3.1).
+      if (member && !timbre) return;
+      const Flt previous = channelFor(channel).controller[n];
+      eachChannel(channel, [&](int c) {
+        channelState& cs = channelFor(c);
+        if (timbre && c != channel && cs.ownTimbre) return;
+        cs.controller[n] = value;
+        cs.received.set(n);
+        if (timbre) cs.ownTimbre = member;
+      });
+      if (timbre || zones.isMaster(channel)) {
+        eachNote(channel, -1, [&](int of, noteExpression& expression, controllerTable* table) {
+          if (timbre) {
+            if (of != channel && expression.ownTimbre) return;
+            expression.timbre = value;
+            expression.ownTimbre = member;
+          }
+          if (table != nullptr) (*table)[n] = value;
+        });
+      }
 
       // CC 64/66/67 ARE the pedals (§5/§6). A raw CC crosses the same threshold
       // the typed pedal setters use.
+      const bool down = value >= kPedalThreshold;
       switch (number) {
       case 64:
-        handleSustain(channel, value >= kPedalThreshold);
+        eachChannel(channel, [&](int c) { handleSustain(c, down); });
         break;
       case 66:
-        handleSostenuto(channel, value >= kPedalThreshold);
+        eachChannel(channel, [&](int c) { handleSostenuto(c, down); });
         break;
       case 67:
-        handleSoftPedal(channel, value >= kPedalThreshold);
+        eachChannel(channel, [&](int c) { handleSoftPedal(c, down); });
         break;
       default:
         break;
@@ -1279,19 +1374,140 @@ namespace YSE {
       unheard.touch(channel, note, value);
       // note == -1 broadcasts to every voice on the channel; otherwise it
       // reaches only the voice(s) sounding that note (§5).
+      eachNote(channel, note, [&](int of, noteExpression& expression, controllerTable*) {
+        if (of == channel) expression.pressure = value;
+      });
+    }
+
+    // ---- MPE zones and bend ranges (#1591) --------------------------------
+
+    // The section numbers are those of the MPE specification, RP-053 version 1.0.
+
+    void implementationObject::handleMpe(int lowerMembers, int upperMembers) {
+      mpeZones next;
+      next.configure(mpeZones::kUpperMaster, upperMembers);
+      next.configure(mpeZones::kLowerMaster, lowerMembers); // last, so it goes first
+      mpe =
+          next.masterOf(mpeZones::kLowerMaster) != 0 || next.masterOf(mpeZones::kUpperMaster) != 0;
+      changeZones(next);
+      resetZoneRanges(mpeZones::kLowerMaster);
+      resetZoneRanges(mpeZones::kUpperMaster);
+    }
+
+    void implementationObject::changeZones(const mpeZones& next) {
+      std::bitset<kNumChannels + 1> moved;
+      for (int c = 1; c <= kNumChannels; ++c)
+        moved.set(static_cast<size_t>(c), next.masterOf(c) != zones.masterOf(c));
+      if (moved.none()) return;
+      const auto isMoved = [&moved](int channel) {
+        return channel >= 1 && channel <= kNumChannels && moved.test(static_cast<size_t>(channel));
+      };
+
+      // §2.1.4: their notes stop, and their controls go back to where they start. What
+      // still sounds of the notes keeps what it has.
+      for (int c = 1; c <= kNumChannels; ++c)
+        if (isMoved(c)) releaseChannel(c);
       for (auto& g : groups) {
         for (size_t i = 0; i < g.slots.size(); ++i) {
           voiceSlot& s = g.slots[i];
-          if (note != -1 && s.isWaiting(channel, note)) {
-            s.pendAftertouch = value; // not the old note's, also when that is the same key
-            continue;
+          if (s.intent == SS_STOPPED || s.detached || !isMoved(s.channel)) continue;
+          if (!zones.isMember(s.channel)) {
+            g.tables[i] = channelFor(s.channel).controller;
+            g.voices[i]->controllers(g.tables[i].data());
           }
-          if (note == -1 && s.stealing && s.pendChannel == channel) s.pendAftertouch = value;
-          if (s.channel != channel || s.intent == SS_STOPPED) continue;
-          if (note == -1 || s.note == note) {
-            g.voices[i]->_aftertouch.store(value, std::memory_order_relaxed);
-          }
+          s.detached = true;
         }
+      }
+
+      zones = next;
+      for (int c = 1; c <= kNumChannels; ++c) {
+        if (!isMoved(c)) continue;
+        channelState fresh;
+        fresh.parameterCoarse = channelFor(c).parameterCoarse;
+        fresh.parameterFine = channelFor(c).parameterFine;
+        for (const auto& g : groups)
+          if (g.keyboard != nullptr && groupHears(g, c))
+            g.keyboard->state->startControllers(fresh.controller.data());
+        channelFor(c) = fresh;
+      }
+      // A member has the controllers and the pedals of its master.
+      for (int c = 1; c <= kNumChannels; ++c) {
+        if (!isMoved(c) || !zones.isMember(c)) continue;
+        const channelState& master = channelFor(zones.masterOf(c));
+        channelState& cs = channelFor(c);
+        cs.sustain = master.sustain;
+        cs.sostenuto = master.sostenuto;
+        cs.softPedal = master.softPedal;
+        cs.received = master.received;
+        for (size_t i = 0; i < cs.controller.size(); ++i)
+          if (cs.received[i]) cs.controller[i] = master.controller[i];
+      }
+      for (auto& g : groups)
+        for (auto& s : g.slots)
+          if (s.stealing && isMoved(s.pendChannel)) s.pendExpression = expressionOf(s.pendChannel);
+    }
+
+    void implementationObject::resetZoneRanges(int master) {
+      if (!zones.isMaster(master)) return;
+      const int member = master == mpeZones::kLowerMaster ? master + 1 : master - 1;
+      handleBendRange(member, mpeZones::kMemberRange);
+      handleBendRange(master, mpeZones::kMasterRange);
+    }
+
+    void implementationObject::handleBendRange(int channel, Flt semitones) {
+      semitones = semitones > 0.f ? std::min(semitones, kMaxBendRange) : 0.f; // also for NaN
+      const auto set = [&](int c) {
+        channelFor(c).bendRange = semitones;
+        eachNote(c, -1, [&](int of, noteExpression& expression, controllerTable*) {
+          if (of == c) expression.range = semitones;
+        });
+      };
+      if (!zones.isMember(channel)) {
+        set(channel);
+        return;
+      }
+      // §2.4: all members of a zone have the range that was set last on any of them.
+      const int master = zones.masterOf(channel);
+      eachChannel(master, [&](int c) {
+        if (c != master) set(c);
+      });
+    }
+
+    void implementationObject::handleParameter(int channel, int number, Flt value) {
+      channelState& cs = channelFor(channel);
+      const int data = static_cast<int>(std::lround(std::clamp(value, 0.f, 1.f) * 127.f));
+      switch (number) {
+      case 101:
+        cs.parameterCoarse = data;
+        return;
+      case 100:
+        cs.parameterFine = data;
+        return;
+      case 98:
+      case 99: // a parameter that is not registered: what follows is for that
+        cs.parameterCoarse = cs.parameterFine = 127;
+        return;
+      case 6:
+      case 38:
+        break;
+      default:
+        return;
+      }
+      if (cs.parameterCoarse != 0) return;
+      const bool coarse = number == 6;
+      if (cs.parameterFine == 0) { // the bend range: semitones, and then cents
+        if (coarse) {
+          handleBendRange(channel, static_cast<Flt>(data));
+        } else if (cs.bendRange >= 0.f) {
+          handleBendRange(channel, std::floor(cs.bendRange) + static_cast<Flt>(data) / 100.f);
+        }
+      } else if (cs.parameterFine == 6 && coarse && mpe &&
+                 (channel == mpeZones::kLowerMaster || channel == mpeZones::kUpperMaster)) {
+        // §2.1.1: the zone of this master channel, as its number of members.
+        mpeZones next = zones;
+        next.configure(channel, data);
+        changeZones(next);
+        resetZoneRanges(channel);
       }
     }
 
@@ -1388,7 +1604,8 @@ namespace YSE {
       s.releaseNotified = false;
       s.glide = glide;
       s.line = nullptr;
-      armVoice(*group.voices[i], channel, note, velocity, glide);
+      s.expression = expressionOf(channel);
+      armVoice(group, i, velocity);
       if (group.keyboard != nullptr) group.voices[i]->noteStarting(*group.keyboard->state);
       // Seed the note's position from its handler (#170) — a full re-init,
       // since this slot may have played before; else the aggregate origin.
@@ -1463,7 +1680,7 @@ namespace YSE {
       s.pendVelocity = velocity;
       s.pendAge = ++ageCounter;
       s.pendPosition = Pos(0.f);
-      s.pendAftertouch = channelFor(channel).aftertouch;
+      s.pendExpression = expressionOf(channel);
       s.pendGlide = glide;
       s.line = nullptr;
       // The key state is the new note's from here on, so that a note-off or a

@@ -60,8 +60,8 @@ namespace YSE {
      *  patch has (``.param``, ``~param``); other values sent before are not in
      *  them, as after loading a patch.
      *
-     *  **In the patch**, ``.voice`` gives the pitch, velocity, gate, pressure and
-     *  bend of the note, and ``.voicectl`` one MIDI controller. All values
+     *  **In the patch**, ``.voice`` gives the pitch, velocity, gate, pressure, bend
+     *  and timbre of the note, and ``.voicectl`` one MIDI controller. All values
      *  arrive before the gate, and both before the first block of the note is
      *  rendered. What goes to a ``~dac`` is the voice: it is mono, and the
      *  channels are added up. In a glide (``synth::glide``) and in a mono mode

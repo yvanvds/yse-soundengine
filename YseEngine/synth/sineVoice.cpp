@@ -15,9 +15,9 @@
 namespace YSE {
   namespace SYNTH {
 
-    // Pitch-wheel bend range for the reference voice, in semitones per unit of
-    // wheel deflection. ±1.0 wheel → ±2 semitones — the conventional default
-    // (§5 recommends this for built-in voices; the core does not enforce it).
+    // Bend range of the reference voice on a channel that has none, in semitones
+    // per unit of wheel deflection. ±1.0 wheel → ±2 semitones — the conventional
+    // default (§5 recommends this for built-in voices; the core does not enforce it).
     static const Flt kBendRangeSemitones = 2.f;
 
     // Length of the flat sustain plateau built into the envelope, in seconds.
@@ -167,14 +167,14 @@ namespace YSE {
 
       // Apply the channel pitch wheel (delivered by the keyboard state machine,
       // §5) as an exponential frequency ratio: value 0 leaves the note in tune,
-      // ±1 shifts it ±kBendRangeSemitones. Read once per block — cheap and
+      // others shift it by that many semitones. Read once per block — cheap and
       // allocation-free.
-      const Flt wheel = getPitchWheel();
+      const Flt bend = getPitchBend(kBendRangeSemitones);
       Flt freq = getFrequency();
       const Flt next = getNextFrequency();
       const Flt slide = next == freq ? 1.f : next / freq;
-      if (wheel != 0.f) {
-        freq *= std::exp2(wheel * kBendRangeSemitones / 12.f);
+      if (bend != 0.f) {
+        freq *= std::exp2(bend / 12.f);
       }
 
       DSP::buffer& amp = (*env)(estate);

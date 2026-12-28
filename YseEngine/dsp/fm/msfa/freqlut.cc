@@ -42,6 +42,8 @@ namespace YSE {
 #define MAX_LOGFREQ_INT 20
 // The highest pitch of the table, just below 2^21 Hz.
 #define MAX_LOGFREQ (((MAX_LOGFREQ_INT + 1) << 24) - 1)
+// The lowest one, 2^-11 Hz: below it the shift count would be more than 31.
+#define MIN_LOGFREQ (-11 * (1 << 24))
 
       static int32_t lut[N_SAMPLES + 1];
 
@@ -56,8 +58,10 @@ namespace YSE {
 
       // A higher pitch than MAX_LOGFREQ gives the result of MAX_LOGFREQ: the shift count
       // below would be negative. That is many times the Nyquist rate. (#1614)
+      // A bend of many octaves down can go below MIN_LOGFREQ. (#1591)
       int32_t Freqlut::lookup(int32_t logfreq) {
         if (logfreq > MAX_LOGFREQ) logfreq = MAX_LOGFREQ;
+        if (logfreq < MIN_LOGFREQ) logfreq = MIN_LOGFREQ;
         int ix = (logfreq & 0xffffff) >> SAMPLE_SHIFT;
 
         int32_t y0 = lut[ix];
