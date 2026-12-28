@@ -550,7 +550,7 @@ namespace YSE {
       Flt* const loud = driven.getPtr();
       for (UInt i = 0; i < length; ++i) {
         const Flt value = x[i] * values[i];
-        loud[i] = value == value ? std::max(-LOUDEST, std::min(LOUDEST, value)) : 0.f;
+        loud[i] = std::isnan(value) ? 0.f : std::max(-LOUDEST, std::min(LOUDEST, value));
       }
 
       if (cutoffSignal != nullptr) {
