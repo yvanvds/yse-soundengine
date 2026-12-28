@@ -7,6 +7,7 @@
 //   - checksum validation (a corrupted payload is rejected),
 //   - corrupt-input robustness (truncated / unrecognised length → no crash),
 //   - a single-voice unpacked dump round-trips,
+//   - values out of range are limited (#1610),
 //   - ACCEPTANCE (#177): a parsed voice audibly matches its in-code #176
 //     equivalent — the fmVoice rendered from the parsed patch is sample-for-
 //     sample identical to the fmVoice rendered from fmPatch::fm2op().
@@ -284,6 +285,81 @@ TEST_SUITE("dsp") {
     REQUIRE(dx7SysEx::parse(payload, 155, out));
     REQUIRE(out.size() == 1);
     CHECK(out.name(0) == "YSE Brass");
+  }
+
+  // ─── values out of range (#1610) ──────────────────────────────────────────
+
+  // Every field of `p` is at the end of its range.
+  static void checkHighest(const fmPatch& p) {
+    for (const fmOperator& o : p.op) {
+      for (int i = 0; i < 4; ++i) {
+        CHECK(o.egRate[i] == 99);
+        CHECK(o.egLevel[i] == 99);
+      }
+      CHECK(o.levelScaleBreakPoint == 99);
+      CHECK(o.levelScaleLeftDepth == 99);
+      CHECK(o.levelScaleRightDepth == 99);
+      CHECK(o.levelScaleLeftCurve == 3);
+      CHECK(o.levelScaleRightCurve == 3);
+      CHECK(o.rateScaling == 7);
+      CHECK(o.ampModSens == 3);
+      CHECK(o.keyVelSens == 7);
+      CHECK(o.outputLevel == 99);
+      CHECK(o.oscMode == 1);
+      CHECK(o.freqCoarse == 31);
+      CHECK(o.freqFine == 99);
+      CHECK(o.detune == 14);
+    }
+    for (int i = 0; i < 4; ++i) {
+      CHECK(p.pitchEgRate[i] == 99);
+      CHECK(p.pitchEgLevel[i] == 99);
+    }
+    CHECK(p.algorithm == 31);
+    CHECK(p.feedback == 7);
+    CHECK(p.oscKeySync == 1);
+    CHECK(p.lfoSpeed == 99);
+    CHECK(p.lfoDelay == 99);
+    CHECK(p.lfoPitchModDepth == 99);
+    CHECK(p.lfoAmpModDepth == 99);
+    CHECK(p.lfoSync == 1);
+    CHECK(p.lfoWaveform == 5);
+    CHECK(p.pitchModSens == 7);
+    CHECK(p.transpose == 48);
+    CHECK(p.opEnabled == 0x3f);
+  }
+
+  TEST_CASE("dx7SysEx: values out of range are limited (#1610)") {
+    // A packed voice, an unpacked one, and the unpacked one with the operator switches.
+    for (const size_t length : {size_t{128}, size_t{155}, size_t{156}}) {
+      for (const uint8_t byte : {uint8_t{0x7F}, uint8_t{0xFF}}) {
+        CAPTURE(length);
+        CAPTURE(byte);
+        const std::vector<uint8_t> payload(length, byte);
+        dx7Bank out;
+        REQUIRE(dx7SysEx::parse(payload.data(), payload.size(), out));
+        REQUIRE(out.size() == 1);
+        checkHighest(out.voices[0]);
+      }
+    }
+  }
+
+  TEST_CASE("dx7SysEx: a pitch envelope level out of range plays as the highest (#1610)") {
+    fmPatch highest = fmPatch::sine();
+    highest.pitchEgLevel[0] = 99;
+    uint8_t payload[128];
+    packVoice(highest, payload);
+    payload[106] = 127;
+    dx7Bank out;
+    REQUIRE(dx7SysEx::parse(payload, sizeof(payload), out));
+    REQUIRE(out.size() == 1);
+
+    const unsigned N = 1024;
+    YSE::DSP::buffer ref(N), got(N);
+    ref = 0.f;
+    got = 0.f;
+    render(highest, ref, N);
+    render(out.voices[0], got, N);
+    CHECK(std::equal(ref.getPtr(), ref.getPtr() + N, got.getPtr()));
   }
 
   // ─── corrupt-input robustness ──────────────────────────────────────────────

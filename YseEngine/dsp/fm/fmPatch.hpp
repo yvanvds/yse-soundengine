@@ -15,9 +15,10 @@
     Ranges follow the DX7 hardware (the values a SysEx voice already carries):
     most parameters are 0..99, curves 0..3, algorithm 0..31 (the DX7 front
     panel shows 1..32), feedback 0..7, detune 0..14 (7 = centre), transpose
-    0..48 (24 = C3, i.e. no transpose). #177 is responsible for range-checking
-    what it imports; ``fmVoice`` clamps defensively where a bad value could
-    index out of bounds.
+    0..48 (24 = C3, i.e. no transpose). The core uses these values as table
+    indices and shifts, so a value above its range is limited to it (#1610):
+    by the SysEx importer, and by ``toUnpacked`` for a patch that a program
+    filled itself.
 
   ==============================================================================
 */
@@ -91,11 +92,15 @@ namespace YSE {
       char name[10]; ///< Voice name, ASCII, space-padded.            [145..154]
       uint8_t opEnabled; ///< Operator on/off bitmask (bit n = OPn+1); 0x3f = all on. [155]
 
+      /** @brief A copy with every value above its range limited to the highest in range. */
+      fmPatch limited() const;
+
       /**
        *  @brief Serialise into the 156-byte unpacked voice the MSFA core reads.
        *
        *  ``dest`` must point to at least 156 bytes. This is the exact layout
        *  ``msfa::Dx7Note::init`` consumes; ``fmVoice`` calls it on note-on.
+       *  The bytes are those of ``limited()``: always in range.
        */
       void toUnpacked(char dest[156]) const;
 

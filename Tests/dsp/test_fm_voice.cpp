@@ -12,6 +12,7 @@
 //   - clone() shares the patch but keeps independent per-voice state,
 //   - the first note does not depend on what the memory of the voice held, and a
 //     later note not on the end of the one before (#1608),
+//   - values out of range are limited on their way to the core (#1610),
 //   - process() does not allocate after warm-up,
 //   - fmPatch::toUnpacked lays fields out at the byte offsets #177 depends on.
 //
@@ -21,7 +22,9 @@
 // actual SAMPLERATE so the tests hold at any rate.
 
 #include <doctest/doctest.h>
+#include <algorithm>
 #include <cmath>
+#include <cstdint>
 #include <memory>
 #include <vector>
 
@@ -307,6 +310,118 @@ TEST_SUITE("dsp") {
     v.setPatch(feedbackPatch(21, 0, true));
     const std::vector<float> first = renderNote(v, 20);
     CHECK(renderNote(v, 20) == first);
+  }
+
+  // ─── values out of range (#1610) ──────────────────────────────────────────
+
+  // One byte of the patch, and the highest value it can have.
+  struct PatchField {
+    const char* name;
+    uint8_t& value;
+    uint8_t highest;
+  };
+
+  // Every field but the name. The fields of `op` stand for those of all operators.
+  static std::vector<PatchField> patchFields(fmPatch & p, int op) {
+    YSE::SYNTH::fmOperator& o = p.op[op];
+    std::vector<PatchField> fields = {
+        {"levelScaleBreakPoint", o.levelScaleBreakPoint, 99},
+        {"levelScaleLeftDepth", o.levelScaleLeftDepth, 99},
+        {"levelScaleRightDepth", o.levelScaleRightDepth, 99},
+        {"levelScaleLeftCurve", o.levelScaleLeftCurve, 3},
+        {"levelScaleRightCurve", o.levelScaleRightCurve, 3},
+        {"rateScaling", o.rateScaling, 7},
+        {"ampModSens", o.ampModSens, 3},
+        {"keyVelSens", o.keyVelSens, 7},
+        {"outputLevel", o.outputLevel, 99},
+        {"oscMode", o.oscMode, 1},
+        {"freqCoarse", o.freqCoarse, 31},
+        {"freqFine", o.freqFine, 99},
+        {"detune", o.detune, 14},
+        {"algorithm", p.algorithm, 31},
+        {"feedback", p.feedback, 7},
+        {"oscKeySync", p.oscKeySync, 1},
+        {"lfoSpeed", p.lfoSpeed, 99},
+        {"lfoDelay", p.lfoDelay, 99},
+        {"lfoPitchModDepth", p.lfoPitchModDepth, 99},
+        {"lfoAmpModDepth", p.lfoAmpModDepth, 99},
+        {"lfoSync", p.lfoSync, 1},
+        {"lfoWaveform", p.lfoWaveform, 5},
+        {"pitchModSens", p.pitchModSens, 7},
+        {"transpose", p.transpose, 48},
+        {"opEnabled", p.opEnabled, 0x3f},
+    };
+    for (int i = 0; i < 4; ++i) {
+      fields.push_back({"egRate", o.egRate[i], 99});
+      fields.push_back({"egLevel", o.egLevel[i], 99});
+      fields.push_back({"pitchEgRate", p.pitchEgRate[i], 99});
+      fields.push_back({"pitchEgLevel", p.pitchEgLevel[i], 99});
+    }
+    return fields;
+  }
+
+  static std::vector<char> unpacked(const fmPatch& p) {
+    std::vector<char> bytes(156);
+    p.toUnpacked(bytes.data());
+    return bytes;
+  }
+
+  TEST_CASE("fmPatch: toUnpacked limits every field to its range (#1610)") {
+    const size_t count = [] {
+      fmPatch p{};
+      return patchFields(p, 0).size();
+    }();
+    for (int op = 0; op < 6; ++op) {
+      for (size_t f = 0; f < count; ++f) {
+        fmPatch p = feedbackPatch(4, 2, true);
+        const PatchField field = patchFields(p, op)[f];
+        CAPTURE(op);
+        CAPTURE(field.name);
+        field.value = field.highest;
+        const std::vector<char> highest = unpacked(p);
+        // In range: the byte goes through as it is.
+        CHECK(std::count(highest.begin(), highest.end(), static_cast<char>(field.highest)) > 0);
+        field.value = static_cast<uint8_t>(field.highest - 1);
+        CHECK(unpacked(p) != highest);
+        // 128 and up are negative where char is signed.
+        for (const int value : {field.highest + 1, 127, 128, 255}) {
+          CAPTURE(value);
+          field.value = static_cast<uint8_t>(value);
+          CHECK(unpacked(p) == highest);
+        }
+      }
+    }
+  }
+
+  TEST_CASE("fmVoice: a value out of range plays as the highest in range (#1610)") {
+    const size_t count = [] {
+      fmPatch p{};
+      return patchFields(p, 0).size();
+    }();
+    const auto render = [](const fmPatch& p) {
+      fmVoice v;
+      v.setPatch(p);
+      return renderNote(v, 20);
+    };
+    for (size_t f = 0; f < count; ++f) {
+      fmPatch p = feedbackPatch(4, 2, true);
+      const PatchField field = patchFields(p, 1)[f];
+      CAPTURE(field.name);
+      field.value = field.highest;
+      const std::vector<float> highest = render(p);
+      for (const int value : {field.highest + 1, 127, 128, 255}) {
+        CAPTURE(value);
+        field.value = static_cast<uint8_t>(value);
+        CHECK(render(p) == highest);
+      }
+    }
+  }
+
+  TEST_CASE("fmVoice: a note takes over the voice with an algorithm out of range too (#1610)") {
+    fmVoice v;
+    v.parameters().algorithm = 200;
+    renderNote(v, 1);
+    CHECK(v.restarts());
   }
 
   // ─── real-time discipline ─────────────────────────────────────────────────
