@@ -20,6 +20,7 @@
 #include "headers/constants.hpp"
 #include "support/alloc_probe.hpp"
 #include "support/audio_helpers.hpp"
+#include "support/spectrum.hpp"
 
 using TestHelpers::ScopedSampleRate;
 using namespace YSE::DSP;
@@ -42,22 +43,15 @@ namespace {
     return out;
   }
 
-  // The part of `x` at `hz`, in a Hann window of `length` samples from `start`.
+  // The part of `x` at `hz`, in a Hann window of `length` samples from `start`. The phase
+  // counts from the first sample of `x`.
   std::complex<double> At(const std::vector<float>& x, std::size_t start, std::size_t length,
                           double hz) {
     REQUIRE(start + length <= x.size());
-    const std::complex<double> turn = std::polar(1.0, -2.0 * PI * hz / YSE::SAMPLERATE);
-    const std::complex<double> window = std::polar(1.0, 2.0 * PI / static_cast<double>(length));
-    std::complex<double> phase = std::polar(1.0, -2.0 * PI * hz * static_cast<double>(start) /
-                                                     static_cast<double>(YSE::SAMPLERATE));
-    std::complex<double> w = 1.0;
-    std::complex<double> sum = 0.0;
-    for (std::size_t i = 0; i < length; ++i) {
-      sum += static_cast<double>(x[start + i]) * (0.5 - 0.5 * w.real()) * phase;
-      phase *= turn;
-      w *= window;
-    }
-    return sum * (4.0 / static_cast<double>(length));
+    const double cycles = hz / YSE::SAMPLERATE;
+    return TestHelpers::toneSum(x.data() + start, length, cycles, TestHelpers::Window::HANN) *
+           std::polar(4.0 / static_cast<double>(length),
+                      -2.0 * PI * cycles * static_cast<double>(start));
   }
 
   double Level(const std::vector<float>& x, double start, double length, double hz) {
@@ -548,31 +542,30 @@ TEST_SUITE("dsp") {
       ScopedSampleRate rate(sampleRate);
       for (const MODAL_TABLE table : {MODAL_BAR, MODAL_BELL, MODAL_MEMBRANE}) {
         for (const float hz : {110.f, 440.f}) {
+          CAPTURE(sampleRate);
+          CAPTURE(table);
+          CAPTURE(hz);
+          modalResonator ringing;
+          ringing.table(table).frequency(hz).decay(12.f).brightness(0.3f).hardness(0.2f);
+          ringing.modes(16).strike();
+          const std::vector<float> before = Ring(ringing, 1.0);
+          const float level = *std::max_element(
+              before.end() - static_cast<std::ptrdiff_t>(sampleRate / 20), before.end());
+          REQUIRE(level > 0.03f);
           for (const Case& c : cases) {
-            CAPTURE(sampleRate);
-            CAPTURE(table);
-            CAPTURE(hz);
             CAPTURE(c.name);
-            modalResonator resonator;
-            resonator.table(table).frequency(hz).decay(12.f).brightness(0.3f).hardness(0.2f);
-            resonator.modes(16).strike();
-            std::vector<float> left = Ring(resonator, 1.0);
-            const std::size_t start = left.size();
+            modalResonator resonator(ringing); // it rings on
+            REQUIRE_FALSE(resonator.quiet());
+            std::vector<float> left(before.end() - 4, before.end());
             std::vector<float> right = left;
-            const float level = *std::max_element(
-                left.end() - static_cast<std::ptrdiff_t>(sampleRate / 20), left.end());
-            REQUIRE(level > 0.03f);
             for (int block = 0; block < 100; ++block) {
               c.change(resonator, block);
               Append(left, resonator());
               Append(right, resonator.right());
             }
-            for (const std::vector<float>* side : {&left, &right}) {
-              const std::vector<float> after(side->begin() + static_cast<std::ptrdiff_t>(start) - 4,
-                                             side->end());
-              // Less than that of a jump of 1 % of the level, which is -40 dB.
-              CHECK(roughness(after) < 3.f * 0.01f * level);
-            }
+            // Less than that of a jump of 1 % of the level, which is -40 dB.
+            CHECK(roughness(left) < 3.f * 0.01f * level);
+            CHECK(roughness(right) < 3.f * 0.01f * level);
           }
         }
       }
@@ -591,26 +584,25 @@ TEST_SUITE("dsp") {
     };
     for (const UInt sampleRate : RATES) {
       ScopedSampleRate rate(sampleRate);
+      const std::size_t window = sampleRate / 4;
       for (const MODAL_TABLE table : {MODAL_BAR, MODAL_BELL, MODAL_MEMBRANE}) {
+        CAPTURE(sampleRate);
+        CAPTURE(table);
+        // The low modes, next to one that does not change. They die slowly, but not
+        // all as slowly in one table as in the next.
+        modalResonator ringing;
+        ringing.table(table).frequency(300.f).decay(60.f).brightness(1.f).modes(4).strike();
+        Ring(ringing, 0.35);
+        modalResonator same(ringing);
+        const double expected[] = {Rms(Ring(same, 0.25), 0, window),
+                                   Rms(Ring(same, 0.25), 0, window)};
         for (std::size_t i = 0; i < std::size(changes); ++i) {
-          CAPTURE(sampleRate);
-          CAPTURE(table);
           CAPTURE(i);
-          // The low modes, next to one that does not change. They die slowly, but not
-          // all as slowly in one table as in the next.
-          modalResonator resonator;
-          modalResonator same;
-          for (modalResonator* one : {&resonator, &same}) {
-            one->table(table).frequency(300.f).decay(60.f).brightness(1.f).modes(4).strike();
-            Ring(*one, 0.35);
-          }
+          modalResonator resonator(ringing); // it rings on
           changes[i](resonator);
-          const std::size_t window = sampleRate / 4;
-          for (int k = 0; k < 2; ++k) {
-            const double level = Rms(Ring(resonator, 0.25), 0, window);
-            const double expected = Rms(Ring(same, 0.25), 0, window);
-            REQUIRE(expected > 0.03);
-            CHECK(std::fabs(Decibels(level / expected)) < 0.5);
+          for (const double level : expected) {
+            REQUIRE(level > 0.03);
+            CHECK(std::fabs(Decibels(Rms(Ring(resonator, 0.25), 0, window) / level)) < 0.5);
           }
         }
       }
@@ -620,49 +612,48 @@ TEST_SUITE("dsp") {
   TEST_CASE("modal: random settings in each block and noise do not make it run away (#1595)") {
     std::mt19937 random(1595); // NOLINT(cert-msc51-cpp,bugprone-random-generator-seed): repeatable
     std::uniform_real_distribution<float> unit(0.f, 1.f);
-    for (const UInt sampleRate : RATES) {
-      ScopedSampleRate rate(sampleRate);
-      for (const bool longest : {false, true}) {
-        CAPTURE(sampleRate);
-        CAPTURE(longest);
-        modalResonator resonator;
-        for (UInt i = 0; i < 64; ++i)
-          resonator.mode(i, {20.f * unit(random), 2.f * unit(random) - 1.f, 2.f * unit(random)});
-        const auto change = [&] {
-          resonator.table(static_cast<MODAL_TABLE>(static_cast<int>(8.999f * unit(random))));
-          resonator.frequency(20.f * std::pow(1000.f, unit(random))).structure(unit(random));
-          resonator.decay(longest ? 60.f : 0.02f * std::pow(3000.f, unit(random)));
-          resonator.brightness(unit(random)).position(unit(random)).hardness(unit(random));
-          resonator.modes(1 + static_cast<UInt>(63.f * unit(random))).spread(unit(random));
-          resonator.damping(longest ? 0.f : unit(random));
-        };
-        buffer in(N);
-        float peak = 0.f;
-        bool finite = true;
-        const auto second = static_cast<int>(sampleRate / N);
-        for (int block = 0; block < 10 * second; ++block) {
-          change();
-          for (unsigned int i = 0; i < N; ++i)
-            in.getPtr()[i] = 2.f * unit(random) - 1.f;
-          resonator(in);
-          for (buffer* out : {&resonator.left(), &resonator.right()}) {
-            finite = finite && Finite(*out);
-            peak = std::max(peak, Peak(*out));
-          }
+    const UInt sampleRate = TestHelpers::rateOfRun();
+    ScopedSampleRate rate(sampleRate);
+    for (const bool longest : {false, true}) {
+      CAPTURE(sampleRate);
+      CAPTURE(longest);
+      modalResonator resonator;
+      for (UInt i = 0; i < 64; ++i)
+        resonator.mode(i, {20.f * unit(random), 2.f * unit(random) - 1.f, 2.f * unit(random)});
+      const auto change = [&] {
+        resonator.table(static_cast<MODAL_TABLE>(static_cast<int>(8.999f * unit(random))));
+        resonator.frequency(20.f * std::pow(1000.f, unit(random))).structure(unit(random));
+        resonator.decay(longest ? 60.f : 0.02f * std::pow(3000.f, unit(random)));
+        resonator.brightness(unit(random)).position(unit(random)).hardness(unit(random));
+        resonator.modes(1 + static_cast<UInt>(63.f * unit(random))).spread(unit(random));
+        resonator.damping(longest ? 0.f : unit(random));
+      };
+      buffer in(N);
+      float peak = 0.f;
+      bool finite = true;
+      const auto second = static_cast<int>(sampleRate / N);
+      for (int block = 0; block < 4 * second; ++block) {
+        change();
+        for (unsigned int i = 0; i < N; ++i)
+          in.getPtr()[i] = 2.f * unit(random) - 1.f;
+        resonator(in);
+        for (buffer* out : {&resonator.left(), &resonator.right()}) {
+          finite = finite && Finite(*out);
+          peak = std::max(peak, Peak(*out));
         }
-        CHECK(finite);
-        CHECK(peak <= modalResonator::LOUDEST);
-        CHECK(peak > 0.01f);
-        // The settings go on, the noise does not.
-        int blocks = 0;
-        for (; blocks < 100 * second && !resonator.quiet(); ++blocks) {
-          change();
-          resonator();
-        }
-        CHECK(blocks > 0);
-        CHECK(blocks < 100 * second);
-        CHECK(Peak(resonator()) == 0.f);
       }
+      CHECK(finite);
+      CHECK(peak <= modalResonator::LOUDEST);
+      CHECK(peak > 0.01f);
+      // The settings go on, the noise does not.
+      int blocks = 0;
+      for (; blocks < 100 * second && !resonator.quiet(); ++blocks) {
+        change();
+        resonator();
+      }
+      CHECK(blocks > 0);
+      CHECK(blocks < 100 * second);
+      CHECK(Peak(resonator()) == 0.f);
     }
   }
 

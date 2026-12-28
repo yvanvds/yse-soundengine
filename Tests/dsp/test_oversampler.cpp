@@ -7,7 +7,6 @@
 #include <doctest/doctest.h>
 #include <algorithm>
 #include <cmath>
-#include <complex>
 #include <cstddef>
 #include <functional>
 #include <limits>
@@ -17,6 +16,7 @@
 #include "headers/constants.hpp"
 #include "support/alloc_probe.hpp"
 #include "support/audio_helpers.hpp"
+#include "support/spectrum.hpp"
 
 using TestHelpers::ScopedSampleRate;
 using YSE::DSP::buffer;
@@ -93,29 +93,10 @@ namespace {
   constexpr double BESIDE = 5.0; // bins
   std::vector<double> Spectrum(const std::vector<float>& x) {
     REQUIRE(x.size() >= SIZE);
-    std::vector<std::complex<double>> bins(SIZE);
-    for (std::size_t i = 0, j = 0; i < SIZE; ++i) {
-      const double turn = 2.0 * PI * static_cast<double>(i) / SIZE;
-      const double window = 0.35875 - 0.48829 * std::cos(turn) + 0.14128 * std::cos(2.0 * turn) -
-                            0.01168 * std::cos(3.0 * turn);
-      bins[j] = window * static_cast<double>(x[x.size() - SIZE + i]);
-      std::size_t bit = SIZE >> 1;
-      for (; (j & bit) != 0; bit >>= 1)
-        j ^= bit;
-      j |= bit;
-    }
-    for (std::size_t half = 1; half < SIZE; half *= 2)
-      for (std::size_t k = 0; k < half; ++k) {
-        const auto turn = std::polar(1.0, -PI * static_cast<double>(k) / static_cast<double>(half));
-        for (std::size_t i = k; i < SIZE; i += 2 * half) {
-          const auto other = turn * bins[i + half];
-          bins[i + half] = bins[i] - other;
-          bins[i] += other;
-        }
-      }
-    std::vector<double> size(SIZE / 2 + 1);
-    for (std::size_t i = 0; i < size.size(); ++i)
-      size[i] = std::abs(bins[i]) * 2.0 / (0.35875 * SIZE);
+    std::vector<double> size = TestHelpers::spectrum(x.data() + x.size() - SIZE, SIZE,
+                                                     TestHelpers::Window::BLACKMAN_HARRIS);
+    for (double& bin : size)
+      bin *= 2.0 / (TestHelpers::windowMean(TestHelpers::Window::BLACKMAN_HARRIS) * SIZE);
     return size;
   }
 
@@ -132,15 +113,12 @@ namespace {
     return most;
   }
 
-  // The amplitude of a sine in the last whole second of `x`; `hz` is a whole number.
+  // The amplitude of a sine in the last tenth of a second of `x`; `hz` is a multiple of 10,
+  // so that whole periods of it fit.
   double Amplitude(const std::vector<float>& x, double hz) {
-    const std::size_t length = YSE::SAMPLERATE;
+    const std::size_t length = YSE::SAMPLERATE / 10;
     REQUIRE(x.size() >= length);
-    std::complex<double> sum = 0.0;
-    for (std::size_t i = 0; i < length; ++i)
-      sum += static_cast<double>(x[x.size() - length + i]) *
-             std::polar(1.0, -2.0 * PI * std::fmod(hz * static_cast<double>(i) / length, 1.0));
-    return 2.0 * std::abs(sum) / static_cast<double>(length);
+    return TestHelpers::toneAmplitude(x.data() + x.size() - length, length, hz / YSE::SAMPLERATE);
   }
 } // namespace
 
@@ -237,7 +215,7 @@ TEST_SUITE("dsp") {
           CAPTURE(rate);
           CAPTURE(factor);
           CAPTURE(hz);
-          const double level = Amplitude(Run(over, Sine(hz, rate, rate + 256), NOTHING), hz);
+          const double level = Amplitude(Run(over, Sine(hz, rate, rate / 10 + 256), NOTHING), hz);
           CHECK(std::fabs(Decibels(level)) < 0.01);
         }
       }
@@ -297,7 +275,7 @@ TEST_SUITE("dsp") {
     // 27 kHz comes back as 17.1 kHz.
     const auto folded = [](UInt factor) {
       oversampler over(factor);
-      const std::vector<float> y = Run(over, Sine(9000.0, 44100.0, 44100 + 256), Cube);
+      const std::vector<float> y = Run(over, Sine(9000.0, 44100.0, 4410 + 256), Cube);
       CHECK(Decibels(Amplitude(y, 9000.0)) == doctest::Approx(Decibels(0.75)).epsilon(0.01));
       return Decibels(Amplitude(y, 17100.0));
     };

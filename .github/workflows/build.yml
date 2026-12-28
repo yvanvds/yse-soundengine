@@ -66,13 +66,18 @@ jobs:
     # under a third of GitHub's 360-minute default. Re-check these numbers when
     # p50 has moved by more than ~25%: the rule only holds if it is re-applied.
     #
+    # Re-measured 2026-12-28 (#1623), after run 52276872441 was cancelled at 105
+    # during the scan with every test green. Over the 33 successful runs since
+    # 2026-12-12: p50 56.4 min, p90 73.9, longest 86.8, so 105 was 1.4x the p90.
+    # 3x p90 = 221.7 -> 225, which also covers 2x worst (173.6).
+    #
     # One more reason the margin has to be wide: the clock includes runner
     # acquisition, not just execution. Observed directly during the Actions
     # incident of 2026-08-06 -- a run of this job reported started_at 16:59:04
     # but did not execute step 1 until 17:07:26, so 8m22s of the budget was
     # spent queueing before a single command ran. Sizing the cap against step
     # durations alone therefore understates what it actually has to cover.
-    timeout-minutes: 105
+    timeout-minutes: 225
     env:
       BUILD_WRAPPER_OUT_DIR: build_wrapper_output_directory # Directory where build-wrapper output will be placed
     steps:

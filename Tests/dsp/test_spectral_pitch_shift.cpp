@@ -18,7 +18,6 @@
 #include <doctest/doctest.h>
 #include <algorithm>
 #include <cmath>
-#include <complex>
 #include <limits>
 #include <random>
 #include <vector>
@@ -27,6 +26,7 @@
 #include "dsp/spectral/stft.hpp"
 #include "headers/constants.hpp"
 #include "support/alloc_probe.hpp"
+#include "support/spectrum.hpp"
 
 using YSE::DSP::buffer;
 using YSE::DSP::spectralPitchShift;
@@ -91,47 +91,20 @@ namespace {
     return true;
   }
 
-  // `x` under a Hann window, and the window's sum.
-  struct windowed {
-    std::vector<double> x;
-    double weight = 0.0;
-    explicit windowed(const std::vector<float>& in) : x(in.size()) {
-      const std::size_t L = in.size();
-      for (std::size_t n = 0; n < L; ++n) {
-        const double hann = 0.5 - 0.5 * std::cos(2.0 * PI * static_cast<double>(n) / L);
-        x[n] = hann * static_cast<double>(in[n]);
-        weight += hann;
-      }
-    }
-  };
-
-  // The magnitude of `w` at `bins` (in bins of an FFT of `size`): the
-  // amplitude of a sine at that frequency.
-  double Amplitude(const windowed& w, double bins, UInt size) {
-    const double step = 2.0 * PI * bins / size;
-    const std::complex<double> turn(std::cos(step), -std::sin(step));
-    std::complex<double> phasor(1.0, 0.0);
-    std::complex<double> sum(0.0, 0.0);
-    for (const double v : w.x) {
-      sum += v * phasor;
-      phasor *= turn;
-    }
-    return 2.0 * std::abs(sum) / w.weight;
-  }
-
+  // The amplitude of a sine at `bins` (bins of an FFT of `size`) in `x`, under a Hann
+  // window.
   double Amplitude(const std::vector<float>& x, double bins, UInt size) {
-    return Amplitude(windowed(x), bins, size);
+    return TestHelpers::toneAmplitude(x.data(), x.size(), bins / size, TestHelpers::Window::HANN);
   }
 
   // The frequency (in bins of `size`) where `x` is loudest, to a hundredth
   // of a bin.
   double Loudest(const std::vector<float>& x, UInt size) {
-    const windowed w(x);
     double best = 0.0;
     double at = 0.0;
     for (UInt i = 2; i < size; ++i) {
       const double b = 0.5 * i;
-      const double a = Amplitude(w, b, size);
+      const double a = Amplitude(x, b, size);
       if (a > best) {
         best = a;
         at = b;
@@ -140,7 +113,7 @@ namespace {
     const double from = at - 0.5;
     for (UInt i = 0; i <= 100; ++i) {
       const double b = from + 0.01 * i;
-      const double a = Amplitude(w, b, size);
+      const double a = Amplitude(x, b, size);
       if (a > best) {
         best = a;
         at = b;

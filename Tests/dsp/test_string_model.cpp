@@ -19,6 +19,7 @@
 #include "headers/constants.hpp"
 #include "support/alloc_probe.hpp"
 #include "support/audio_helpers.hpp"
+#include "support/spectrum.hpp"
 
 using TestHelpers::ScopedSampleRate;
 using YSE::DSP::buffer;
@@ -40,22 +41,15 @@ namespace {
     return out;
   }
 
-  // The part of `x` at `hz`, in a Hann window of `length` samples from `start`.
+  // The part of `x` at `hz`, in a Hann window of `length` samples from `start`. The phase
+  // counts from the first sample of `x`.
   std::complex<double> At(const std::vector<float>& x, std::size_t start, std::size_t length,
                           double hz) {
     REQUIRE(start + length <= x.size());
-    const std::complex<double> turn = std::polar(1.0, -2.0 * PI * hz / YSE::SAMPLERATE);
-    const std::complex<double> window = std::polar(1.0, 2.0 * PI / static_cast<double>(length));
-    std::complex<double> phase = std::polar(1.0, -2.0 * PI * hz * static_cast<double>(start) /
-                                                     static_cast<double>(YSE::SAMPLERATE));
-    std::complex<double> w = 1.0;
-    std::complex<double> sum = 0.0;
-    for (std::size_t i = 0; i < length; ++i) {
-      sum += static_cast<double>(x[start + i]) * (0.5 - 0.5 * w.real()) * phase;
-      phase *= turn;
-      w *= window;
-    }
-    return sum * (4.0 / static_cast<double>(length));
+    const double cycles = hz / YSE::SAMPLERATE;
+    return TestHelpers::toneSum(x.data() + start, length, cycles, TestHelpers::Window::HANN) *
+           std::polar(4.0 / static_cast<double>(length),
+                      -2.0 * PI * cycles * static_cast<double>(start));
   }
 
   double Level(const std::vector<float>& x, double start, double length, double hz) {
@@ -451,44 +445,43 @@ TEST_SUITE("dsp") {
       bool damped; // the damping random, or 0
     };
     const Setting settings[] = {{false, true}, {true, true}, {true, false}};
-    for (const UInt sampleRate : RATES) {
-      ScopedSampleRate rate(sampleRate);
-      for (const Setting& setting : settings) {
-        CAPTURE(sampleRate);
-        CAPTURE(setting.longest);
-        CAPTURE(setting.damped);
-        stringModel string;
-        const auto change = [&] {
-          string.frequency(20.f * std::pow(sampleRate / 160.f, unit(random)));
-          string.decay(setting.longest ? 60.f : 0.02f * std::pow(3000.f, unit(random)));
-          string.brightness(unit(random)).stiffness(unit(random)).position(unit(random));
-          string.hardness(unit(random)).detune(50.f * unit(random));
-          string.damping(setting.damped ? unit(random) : 0.f);
-        };
-        buffer in(N);
-        float peak = 0.f;
-        bool finite = true;
-        const auto minute = static_cast<int>(60 * sampleRate / N);
-        for (int block = 0; block < minute; ++block) {
-          change();
-          for (unsigned int i = 0; i < N; ++i)
-            in.getPtr()[i] = 2.f * unit(random) - 1.f;
-          buffer& out = string(in);
-          finite = finite && Finite(out);
-          peak = std::max(peak, Peak(out));
-        }
-        CHECK(finite);
-        CHECK(peak <= stringModel::LOUDEST);
-        CHECK(peak > 0.5f);
-        // The settings go on, the noise does not.
-        int blocks = 0;
-        for (; blocks < minute && !string.quiet(); ++blocks) {
-          change();
-          string();
-        }
-        CHECK(blocks > 0);
-        CHECK(blocks < minute);
+    const UInt sampleRate = TestHelpers::rateOfRun();
+    ScopedSampleRate rate(sampleRate);
+    for (const Setting& setting : settings) {
+      CAPTURE(sampleRate);
+      CAPTURE(setting.longest);
+      CAPTURE(setting.damped);
+      stringModel string;
+      const auto change = [&] {
+        string.frequency(20.f * std::pow(sampleRate / 160.f, unit(random)));
+        string.decay(setting.longest ? 60.f : 0.02f * std::pow(3000.f, unit(random)));
+        string.brightness(unit(random)).stiffness(unit(random)).position(unit(random));
+        string.hardness(unit(random)).detune(50.f * unit(random));
+        string.damping(setting.damped ? unit(random) : 0.f);
+      };
+      buffer in(N);
+      float peak = 0.f;
+      bool finite = true;
+      const auto minute = static_cast<int>(60 * sampleRate / N);
+      for (int block = 0; block < minute; ++block) {
+        change();
+        for (unsigned int i = 0; i < N; ++i)
+          in.getPtr()[i] = 2.f * unit(random) - 1.f;
+        buffer& out = string(in);
+        finite = finite && Finite(out);
+        peak = std::max(peak, Peak(out));
       }
+      CHECK(finite);
+      CHECK(peak <= stringModel::LOUDEST);
+      CHECK(peak > 0.5f);
+      // The settings go on, the noise does not.
+      int blocks = 0;
+      for (; blocks < minute && !string.quiet(); ++blocks) {
+        change();
+        string();
+      }
+      CHECK(blocks > 0);
+      CHECK(blocks < minute);
     }
   }
 
@@ -532,16 +525,18 @@ TEST_SUITE("dsp") {
     for (const UInt sampleRate : RATES) {
       ScopedSampleRate rate(sampleRate);
       for (const int note : {33, 57, 81}) {
+        CAPTURE(sampleRate);
+        CAPTURE(note);
+        stringModel ringing;
+        ringing.frequency(Midi(note)).decay(6.f).brightness(0.3f).hardness(0.3f).pluck();
+        const std::vector<float> before = Ring(ringing, 1.0);
+        const float level = *std::max_element(
+            before.end() - static_cast<std::ptrdiff_t>(sampleRate / 20), before.end());
+        REQUIRE(level > 0.05f);
         for (const Case& c : cases) {
-          CAPTURE(sampleRate);
-          CAPTURE(note);
           CAPTURE(c.name);
-          stringModel string;
-          string.frequency(Midi(note)).decay(6.f).brightness(0.3f).hardness(0.3f).pluck();
-          const std::vector<float> before = Ring(string, 1.0);
-          const float level = *std::max_element(
-              before.end() - static_cast<std::ptrdiff_t>(sampleRate / 20), before.end());
-          REQUIRE(level > 0.05f);
+          stringModel string(ringing); // it rings on
+          REQUIRE_FALSE(string.quiet());
           std::vector<float> after(before.end() - 4, before.end());
           for (int block = 0; block < 200; ++block) {
             c.change(string, block);

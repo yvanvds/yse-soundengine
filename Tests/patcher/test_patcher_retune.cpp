@@ -23,6 +23,7 @@
 #include "headers/constants.hpp"
 #include "support/alloc_probe.hpp"
 #include "support/audio_helpers.hpp"
+#include "support/spectrum.hpp"
 #include "rendered_patcher.hpp"
 #include "sinks.hpp"
 
@@ -62,18 +63,7 @@ namespace {
 
   // The amplitude of `v` at `hz`, Hann-windowed.
   double Amplitude(const std::vector<float>& v, double hz, double rate) {
-    double re = 0.0;
-    double im = 0.0;
-    double sum = 0.0;
-    const double w = 2.0 * PI * hz / rate;
-    for (std::size_t n = 0; n < v.size(); ++n) {
-      const double h =
-          0.5 - 0.5 * std::cos(2.0 * PI * static_cast<double>(n) / static_cast<double>(v.size()));
-      re += h * v[n] * std::cos(w * static_cast<double>(n));
-      im -= h * v[n] * std::sin(w * static_cast<double>(n));
-      sum += h;
-    }
-    return 2.0 * std::hypot(re, im) / sum;
+    return TestHelpers::toneAmplitude(v.data(), v.size(), hz / rate, TestHelpers::Window::HANN);
   }
 
   // The loudest frequency of `v` between `low` and `high` Hz, to 0.05 Hz.

@@ -38,6 +38,7 @@
 #include "dsp/wavetable.hpp"
 #include "utils/misc.hpp"
 #include "support/audio_helpers.hpp"
+#include "support/spectrum.hpp"
 #include "support/alloc_probe.hpp"
 
 TEST_SUITE("dsp") {
@@ -552,18 +553,8 @@ TEST_SUITE("dsp") {
 
   // The amplitude of a tone of `hz`. The window is 92 dB down from 4 bins away on.
   static double toneAt(const std::vector<float>& x, double hz) {
-    const auto n = static_cast<double>(x.size());
-    std::complex<double> sum = 0.0;
-    double weight = 0.0;
-    for (std::size_t i = 0; i < x.size(); ++i) {
-      const double at = kTwoPi * static_cast<double>(i) / n;
-      const double w = 0.35875 - 0.48829 * std::cos(at) + 0.14128 * std::cos(2.0 * at) -
-                       0.01168 * std::cos(3.0 * at);
-      sum += w * static_cast<double>(x[i]) *
-             std::polar(1.0, -kTwoPi * hz * static_cast<double>(i) / YSE::SAMPLERATE);
-      weight += w;
-    }
-    return 2.0 * std::abs(sum) / weight;
+    return TestHelpers::toneAmplitude(x.data(), x.size(), hz / YSE::SAMPLERATE,
+                                      TestHelpers::Window::BLACKMAN_HARRIS);
   }
 
   static double decibels(double ratio) {

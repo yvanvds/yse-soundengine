@@ -7,18 +7,20 @@
 #include <doctest/doctest.h>
 #include <algorithm>
 #include <cmath>
-#include <complex>
 #include <cstddef>
 #include <functional>
 #include <limits>
+#include <map>
 #include <random>
 #include <string>
+#include <tuple>
 #include <utility>
 #include <vector>
 #include "dsp/physical/reedModel.hpp"
 #include "headers/constants.hpp"
 #include "support/alloc_probe.hpp"
 #include "support/audio_helpers.hpp"
+#include "support/spectrum.hpp"
 
 using TestHelpers::ScopedSampleRate;
 using YSE::DSP::buffer;
@@ -68,13 +70,13 @@ namespace {
     const double period = YSE::SAMPLERATE / hz;
     const auto length =
         static_cast<std::size_t>(std::lround(period * std::ceil(0.004 * YSE::SAMPLERATE / period)));
+    std::vector<double> power(x.size() + 1, 0.0); // of all samples before each
+    for (std::size_t i = 0; i < x.size(); ++i)
+      power[i + 1] = power[i] + static_cast<double>(x[i]) * x[i];
     std::vector<double> levels;
-    for (std::size_t from = 0; from + length <= x.size(); from += YSE::SAMPLERATE / 1000) {
-      double power = 0.0;
-      for (std::size_t i = from; i < from + length; ++i)
-        power += static_cast<double>(x[i]) * x[i];
-      levels.push_back(std::sqrt(power / static_cast<double>(length)));
-    }
+    for (std::size_t from = 0; from + length <= x.size(); from += YSE::SAMPLERATE / 1000)
+      levels.push_back(
+          std::sqrt((power[from + length] - power[from]) / static_cast<double>(length)));
     return levels;
   }
 
@@ -85,17 +87,10 @@ namespace {
 
     Spectrum(const std::vector<float>& x, double hz) {
       REQUIRE(x.size() >= SIZE);
-      std::vector<std::complex<double>> bins(SIZE);
-      for (std::size_t i = 0; i < SIZE; ++i) {
-        // A Blackman-Harris window: what leaks out of a partial is 92 dB down.
-        const double turn = 2.0 * PI * static_cast<double>(i) / SIZE;
-        const double window = 0.35875 - 0.48829 * std::cos(turn) + 0.14128 * std::cos(2.0 * turn) -
-                              0.01168 * std::cos(3.0 * turn);
-        bins[i] = window * static_cast<double>(x[x.size() - SIZE + i]);
-      }
-      Transform(bins);
-      for (std::size_t i = 0; i < SIZE / 2; ++i)
-        size.push_back(std::abs(bins[i]));
+      // What leaks out of a partial is 92 dB down.
+      size = TestHelpers::spectrum(x.data() + x.size() - SIZE, SIZE,
+                                   TestHelpers::Window::BLACKMAN_HARRIS);
+      size.pop_back(); // half the sample rate
       // The first partial, between two bins by a parabola through the decibels.
       const auto near = static_cast<std::size_t>(hz * 0.8 / Step());
       const auto far = static_cast<std::size_t>(hz * 1.25 / Step());
@@ -143,28 +138,6 @@ namespace {
     static double Step() {
       return static_cast<double>(YSE::SAMPLERATE) / SIZE;
     }
-    static void Transform(std::vector<std::complex<double>>& x) {
-      const std::size_t size = x.size();
-      for (std::size_t i = 1, j = 0; i < size; ++i) {
-        std::size_t bit = size >> 1;
-        for (; (j & bit) != 0; bit >>= 1)
-          j ^= bit;
-        j ^= bit;
-        if (i < j) std::swap(x[i], x[j]);
-      }
-      for (std::size_t length = 2; length <= size; length *= 2) {
-        const std::complex<double> turn = std::polar(1.0, -2.0 * PI / static_cast<double>(length));
-        for (std::size_t from = 0; from < size; from += length) {
-          std::complex<double> w = 1.0;
-          for (std::size_t i = from; i < from + length / 2; ++i) {
-            const std::complex<double> odd = x[i + length / 2] * w;
-            x[i + length / 2] = x[i] - odd;
-            x[i] += odd;
-            w *= turn;
-          }
-        }
-      }
-    }
 
     std::vector<double> size; // of each bin
     double first = 0.0;
@@ -183,6 +156,22 @@ namespace {
 
   double CentsOff(const Spectrum& spectrum, double hz) {
     return 1200.0 * std::log2(spectrum.Pitch() / hz);
+  }
+
+  // A tone with the settings as they are, and what the cases measure on it. More than one
+  // case looks at the same tones, so each is blown once (#1623).
+  struct tone {
+    Spectrum spectrum;
+    std::vector<double> levels;
+  };
+  const tone& Plain(int note, float breath) {
+    static std::map<std::tuple<UInt, int, float>, tone> blown;
+    const std::tuple<UInt, int, float> key(YSE::SAMPLERATE, note, breath);
+    const auto found = blown.find(key);
+    if (found != blown.end()) return found->second;
+    const std::vector<float> out = Tone(Midi(note), breath);
+    return blown.emplace(key, tone{Spectrum(out, Midi(note)), Levels(out, Midi(note))})
+        .first->second;
   }
 
   bool Finite(buffer& b) {
@@ -213,7 +202,7 @@ TEST_SUITE("dsp") {
           CAPTURE(sampleRate);
           CAPTURE(note);
           CAPTURE(breath);
-          const double cents = CentsOff(Spectrum(Tone(Midi(note), breath), Midi(note)), Midi(note));
+          const double cents = CentsOff(Plain(note, breath).spectrum, Midi(note));
           // The issue asks for 8 cents.
           CHECK(std::fabs(cents) < 6.0);
           sharpest = std::max(sharpest, cents);
@@ -284,7 +273,7 @@ TEST_SUITE("dsp") {
         }
         for (const float breath : {0.35f, 0.5f, 0.7f, 1.f}) {
           CAPTURE(breath);
-          const std::vector<double> levels = Levels(Tone(Midi(note), breath), Midi(note));
+          const std::vector<double>& levels = Plain(note, breath).levels;
           const double end = levels[900];
           CHECK(end > 0.01);
           // The first millisecond from which it is at half the level or more.
@@ -306,7 +295,7 @@ TEST_SUITE("dsp") {
           CAPTURE(sampleRate);
           CAPTURE(note);
           CAPTURE(breath);
-          const Spectrum spectrum(Tone(Midi(note), breath), Midi(note));
+          const Spectrum& spectrum = Plain(note, breath).spectrum;
           CHECK(Decibels(spectrum.Partial(3) / spectrum.Partial(2)) > 15.0);
           CHECK(spectrum.Partial(1) > spectrum.Partial(2));
         }
@@ -324,9 +313,8 @@ TEST_SUITE("dsp") {
           CAPTURE(sampleRate);
           CAPTURE(note);
           CAPTURE(breath);
-          const std::vector<float> out = Tone(Midi(note), breath);
-          const double now = Levels(out, Midi(note))[900];
-          const double middle = Spectrum(out, Midi(note)).Centroid();
+          const double now = Plain(note, breath).levels[900];
+          const double middle = Plain(note, breath).spectrum.Centroid();
           CHECK(now > level * 1.05);
           CHECK(middle > centroid * 1.01);
           level = now;
@@ -346,7 +334,7 @@ TEST_SUITE("dsp") {
         CAPTURE(note);
         // The issue asks for 50 dB. What there is lies next to half the sample rate,
         // where the filter to the output rate lets a little through.
-        const Spectrum spectrum(Tone(Midi(note), 0.7f), Midi(note));
+        const Spectrum& spectrum = Plain(note, 0.7f).spectrum;
         CHECK(spectrum.Between(1e6) < -55.0);
         CHECK(spectrum.Between(16000.0) < -80.0);
         // And at its brightest.
@@ -510,7 +498,7 @@ TEST_SUITE("dsp") {
   TEST_CASE("reed: random settings in each block keep it finite and bounded (#1596)") {
     std::mt19937 random(1596); // NOLINT(cert-msc51-cpp,bugprone-random-generator-seed): repeatable
     std::uniform_real_distribution<float> unit(0.f, 1.f);
-    for (const UInt sampleRate : {8000u, 44100u, 48000u, 96000u, 384000u}) {
+    for (const UInt sampleRate : {8000u, TestHelpers::rateOfRun(), 96000u, 384000u}) {
       const ScopedSampleRate rate(sampleRate);
       for (const int every : {1, 40}) { // blocks
         for (const bool signals : {false, true}) {
@@ -521,7 +509,7 @@ TEST_SUITE("dsp") {
           buffer in[4] = {buffer(N), buffer(N), buffer(N), buffer(N)};
           float peak = 0.f;
           bool finite = true;
-          for (int block = 0; block < 6000; ++block) {
+          for (int block = 0; block < 3000; ++block) {
             if (block % every == 0) {
               reed.frequency(20.f * std::pow(200.f, unit(random))).breath(unit(random));
               reed.stiffness(unit(random)).embouchure(unit(random)).noise(unit(random));

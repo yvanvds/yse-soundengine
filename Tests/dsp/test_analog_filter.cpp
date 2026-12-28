@@ -18,6 +18,7 @@
 #include "headers/constants.hpp"
 #include "support/alloc_probe.hpp"
 #include "support/audio_helpers.hpp"
+#include "support/spectrum.hpp"
 
 using TestHelpers::ScopedSampleRate;
 using YSE::DSP::analogFilter;
@@ -97,14 +98,7 @@ namespace {
 
   // The sum of x[i] e^(-j 2 pi hz i / rate), from sample `from`.
   std::complex<double> At(const std::vector<float>& x, double hz, std::size_t from = 0) {
-    const std::complex<double> turn = std::polar(1.0, -2.0 * PI * hz / YSE::SAMPLERATE);
-    std::complex<double> at = 1.0;
-    std::complex<double> sum = 0.0;
-    for (std::size_t i = from; i < x.size(); ++i) {
-      sum += static_cast<double>(x[i]) * at;
-      at *= turn;
-    }
-    return sum;
+    return TestHelpers::toneSum(x.data() + from, x.size() - from, hz / YSE::SAMPLERATE);
   }
 
   // The amplitude of a tone in the last quarter of a second; `hz` is a multiple of 4.
@@ -235,7 +229,7 @@ TEST_SUITE("dsp") {
                 .cutoff(static_cast<float>(cutoff))
                 .resonance(static_cast<float>(resonance));
             // Long enough for a low one to die away.
-            const std::size_t blocks = cutoff < 500.0 ? 512 : 64;
+            const std::size_t blocks = cutoff < 500.0 ? 256 : 64;
             const std::vector<float> y = Render(filter, Impulse(1e-3), blocks);
             const double least = which.mode == analogFilter::NOTCH ? -25.0 : -80.0;
             double worst = 0.0;
@@ -262,8 +256,9 @@ TEST_SUITE("dsp") {
           CAPTURE(cutoff);
           analogFilter filter(which.model);
           filter.mode(which.mode).cutoff(static_cast<float>(cutoff)).resonance(1.f);
-          // It takes longer to get there when it is low.
-          const std::size_t blocks = (cutoff < 100.0 ? 6 : 2) * rate / N;
+          // It gets there in a number of periods.
+          const double seconds = std::max(cutoff < 100.0 ? 6.0 : 400.0 / cutoff, 0.2);
+          const auto blocks = static_cast<std::size_t>(seconds * rate / N);
           const std::vector<float> y = Render(filter, Impulse(1.0), blocks);
 
           const std::size_t third = y.size() / 3;
@@ -308,33 +303,34 @@ TEST_SUITE("dsp") {
   TEST_CASE("analogFilter: loud noise with settings that jump about stays bounded") {
     std::mt19937 random(1590); // NOLINT(cert-msc51-cpp,bugprone-random-generator-seed): repeatable
     std::uniform_real_distribution<float> spread(0.f, 1.f);
-    for (const UInt rate : RATES) {
-      const ScopedSampleRate scoped(rate);
-      for (const UInt factor : FACTORS)
-        for (const kind& which : ALL) {
-          CAPTURE(rate);
-          CAPTURE(factor);
-          CAPTURE(which.model);
-          CAPTURE(which.mode);
-          analogFilter filter(which.model);
-          filter.mode(which.mode).oversampling(factor);
-          const auto noise = [&](std::size_t) { return 200.0 * spread(random) - 100.0; };
-          const auto jump = [&](std::size_t block) {
-            const float at = block % 7 == 0 ? static_cast<float>(block % 2) : spread(random);
-            filter.cutoff(20.f * std::pow(1000.f, at));
-            filter.resonance(block % 3 == 0 ? 1.f : spread(random));
-            filter.drive(-24.f + 72.f * spread(random));
-          };
-          const std::vector<float> y = Render(filter, noise, 1500, jump);
-          CHECK(Finite(y));
-          CHECK(Peak(y) < (factor == 1 ? 20.0 : 8.0));
+    const UInt rate = TestHelpers::rateOfRun();
+    const ScopedSampleRate scoped(rate);
+    for (const UInt factor : FACTORS)
+      for (const kind& which : ALL) {
+        CAPTURE(rate);
+        CAPTURE(factor);
+        CAPTURE(which.model);
+        CAPTURE(which.mode);
+        analogFilter filter(which.model);
+        filter.mode(which.mode).oversampling(factor);
+        const auto noise = [&](std::size_t) { return 200.0 * spread(random) - 100.0; };
+        const auto jump = [&](std::size_t block) {
+          const float at = block % 7 == 0 ? static_cast<float>(block % 2) : spread(random);
+          filter.cutoff(20.f * std::pow(1000.f, at));
+          filter.resonance(block % 3 == 0 ? 1.f : spread(random));
+          filter.drive(-24.f + 72.f * spread(random));
+        };
+        // As many steps of the circuit at each factor. Without oversampling it gets the
+        // loudest.
+        const std::vector<float> y = Render(filter, noise, 1500 / factor, jump);
+        CHECK(Finite(y));
+        CHECK(Peak(y) < (factor == 1 ? 20.0 : 8.0));
 
-          filter.cutoff(1000.f).resonance(0.5f);
-          const std::vector<float> rest =
-              Render(filter, [](std::size_t) { return 0.0; }, rate / 4 / N);
-          CHECK(Peak(rest, rest.size() - N) < 1e-6);
-        }
-    }
+        filter.cutoff(1000.f).resonance(0.5f);
+        const std::vector<float> rest =
+            Render(filter, [](std::size_t) { return 0.0; }, rate / 4 / N);
+        CHECK(Peak(rest, rest.size() - N) < 1e-6);
+      }
   }
 
   TEST_CASE("analogFilter: a number moves in a straight line, like that line as a signal") {

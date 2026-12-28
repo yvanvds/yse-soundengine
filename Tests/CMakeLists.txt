@@ -12,6 +12,8 @@ set(YSE_TEST_SOURCES
   support/test_timeout_report.cpp
   support/test_temp_root.cpp
   support/thread_names.cpp
+  support/spectrum.cpp
+  support/test_spectrum.cpp
   dsp/test_buffer.cpp
   dsp/test_file_buffer.cpp
   dsp/test_ramp.cpp
@@ -792,6 +794,20 @@ if(MINGW)
   target_link_options(yse_tests PRIVATE -static-libstdc++)
 endif()
 
+# The measurements of the DSP tests (issue #1623). At -O0 and with the coverage counters
+# these loops took a seventh of the time of the older DSP cases in the coverage job, and
+# more of the newer ones. They are no engine code, so neither helps there. A sanitizer
+# still sees them.
+if(NOT MSVC)
+  set(_yse_spectrum_options -O2)
+  if(YSE_ENABLE_COVERAGE)
+    list(APPEND _yse_spectrum_options -fno-profile-arcs -fno-test-coverage)
+  endif()
+  set_source_files_properties(support/spectrum.cpp PROPERTIES
+    COMPILE_OPTIONS "${_yse_spectrum_options}"
+  )
+endif()
+
 # doctest uses __COUNTER__, which Clang warns about as a C2y extension.
 # Suppress it here rather than editing the vendored header. The NDK's bundled
 # Clang doesn't recognise -Wno-c2y-extensions (older diagnostic name), so skip
@@ -889,7 +905,11 @@ add_test(
 # about 800 s there (issue #1327). p90 505 -> 1515, worst ~800 -> 1600, so 1800.
 # Re-check it when the fast-tier time has moved by more than ~25%: the suite
 # grew 2.6x in the five weeks before #1327.
-set_tests_properties(yse_unit_tests PROPERTIES TIMEOUT 1800)
+# Re-checked 2026-12-28 (#1623), when it took 331 s on the fast tier: over the 76
+# passes since 2026-12-12 p90 725 -> 2175 and worst 1008 -> 2016, so 2400.
+# yse_tests_dsp has p90 415 -> 1245 and worst 639 -> 1277, which ctest's default
+# of 1500 covers.
+set_tests_properties(yse_unit_tests PROPERTIES TIMEOUT 2400)
 
 # The refusal that keeps the entry above from being bypassed (issue #712).
 #
@@ -1007,8 +1027,9 @@ add_test(
 # Sized by the same rule as yse_unit_tests above (issue #1327). In the coverage
 # job this entry takes 78-91 s on the fast runner tier, 144-159 s on the middle
 # one and 227 s on the slow one (run 47448920122), which left 300 s with 1.3x
-# headroom. p90 152 -> 456, worst 227 -> 454, so 600.
-set_tests_properties(yse_tests_patcher PROPERTIES LABELS patcher TIMEOUT 600)
+# headroom. p90 152 -> 456, worst 227 -> 454, so 600. Re-checked with the entry
+# above (#1623): p90 214 -> 641, worst 266 -> 532, so 900.
+set_tests_properties(yse_tests_patcher PROPERTIES LABELS patcher TIMEOUT 900)
 
 # Patcher concurrency stress test (issue #229), registered on its own so the
 # TSan CI leg can target just it (`ctest -R yse_tests_patcher_concurrency`)

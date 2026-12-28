@@ -23,6 +23,7 @@
 #include "patcher/pHandle.hpp"
 #include "support/alloc_probe.hpp"
 #include "support/audio_helpers.hpp"
+#include "support/spectrum.hpp"
 #include "support/timer_pacing.hpp"
 #include "synth/modalVoice.hpp"
 #include "synth/mpeZones.hpp"
@@ -249,16 +250,9 @@ namespace {
 
   // The strength of one frequency, over a Hann window.
   double Strength(const std::vector<float>& samples, double hz) {
-    const double step = 2. * kPi * hz / YSE::SAMPLERATE;
-    const double window = 2. * kPi / static_cast<double>(samples.size());
-    double re = 0., im = 0.;
-    for (std::size_t i = 0; i < samples.size(); ++i) {
-      const double t = static_cast<double>(i);
-      const double s = samples[i] * (0.5 - 0.5 * std::cos(window * t));
-      re += s * std::cos(step * t);
-      im += s * std::sin(step * t);
-    }
-    return std::hypot(re, im) / static_cast<double>(samples.size());
+    return std::abs(TestHelpers::toneSum(samples.data(), samples.size(), hz / YSE::SAMPLERATE,
+                                         TestHelpers::Window::HANN)) /
+           static_cast<double>(samples.size());
   }
 
   // The pitch of the tone within a semitone of `note`, among others: a note number with
