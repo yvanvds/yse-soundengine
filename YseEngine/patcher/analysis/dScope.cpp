@@ -41,6 +41,7 @@ namespace {
 #define className dScope
 
 CONSTRUCT_DSP() {
+  fn = std::make_unique<scopeCapture>();
   calccount = static_cast<float>(scopeCapture::DEFAULT_PERIOD);
   bufsize = static_cast<float>(scopeCapture::DEFAULT_SIZE);
   delay = 0.f;
@@ -101,6 +102,11 @@ CONSTRUCT_DSP() {
             "any float");
 }
 
+void dScope::EnterVoiceCopy() {
+  pObject::EnterVoiceCopy();
+  fn.reset();
+}
+
 FLOAT_IN(SetPeriod) {
   (void)inlet;
   (void)thread;
@@ -147,7 +153,8 @@ MESSAGES() {
 
 CALC() {
   (void)thread;
-  fn.period(scopeCapture::Period(calccount.load()))
+  if (fn == nullptr) return;
+  fn->period(scopeCapture::Period(calccount.load()))
       .size(scopeCapture::Size(bufsize.load()))
       .delay(delay.load())
       .trigger(scopeCapture::Trigger(trigger.load()))
@@ -155,15 +162,15 @@ CALC() {
   // Unconnected, an inlet reads as silence (#1036); a cord on the right
   // inlet makes it X/Y. No outlets: the host polls the traces.
   if (inputs[1].IsConstant())
-    fn(inputs[0].Signal(0.f));
+    (*fn)(inputs[0].Signal(0.f));
   else
-    fn(inputs[0].Signal(0.f), inputs[1].Signal(0.f));
+    (*fn)(inputs[0].Signal(0.f), inputs[1].Signal(0.f));
 }
 
 // Host thread: the newest trace, every cell.
 GUI_VALUE() {
   std::lock_guard<std::mutex> lock(reading);
-  const scopeCapture::trace t = fn.acquire();
+  const scopeCapture::trace t = fn != nullptr ? fn->acquire() : scopeCapture::trace{};
   std::string out;
   out.reserve(16 + static_cast<std::size_t>(t.size) * 24);
   out += TraceCell(t, 0);
@@ -182,13 +189,14 @@ GUI_VALUE() {
 
 GUI_VALUE_COUNT() {
   std::lock_guard<std::mutex> lock(reading);
-  return HEADER + 2 * fn.held().size;
+  return HEADER + (fn != nullptr ? 2 * fn->held().size : 0);
 }
 
 // Cell 0 takes the newest trace; the others read the one it took.
 GUI_VALUE_AT() {
   std::lock_guard<std::mutex> lock(reading);
-  const scopeCapture::trace t = index == 0 ? fn.acquire() : fn.held();
+  if (fn == nullptr) return TraceCell({}, index);
+  const scopeCapture::trace t = index == 0 ? fn->acquire() : fn->held();
   return TraceCell(t, index);
 }
 

@@ -555,6 +555,7 @@ void dSfizz::RestoreState(const nlohmann::json::value_type& json) {
 // ─── the background half ──────────────────────────────────────────────────────
 
 bool dSfizz::RunTask(char* args, std::size_t argBytes) {
+  static_assert(sizeof(sfTask) <= fileScheduler::SMALL_CAPACITY, "needs EnableLargeFileIO");
   return RunPathTask(args, argBytes, nullptr);
 }
 

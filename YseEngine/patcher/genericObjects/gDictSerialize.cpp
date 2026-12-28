@@ -126,7 +126,7 @@ void gDictSerialize::SetParent(pObject* newParent) {
   // Control thread, and the one place the patcher's file table can be built:
   // a `write` arriving later on the audio thread has to find it already
   // there (issues #683, #840).
-  EnableFileIO();
+  EnableLargeFileIO();
   Rebind();
 }
 

@@ -697,7 +697,7 @@ void gQlist::SetParent(pObject* newParent) {
   // `read` arriving later on the audio thread has to find it already there
   // (issue #683). Nothing is read here — Max gives `qlist` no filename argument,
   // and this object restores its cue list from the patch instead.
-  EnableFileIO();
+  EnableLargeFileIO();
 }
 
 void gQlist::DeliverFileResult(const fileResult& result, YSE::THREAD thread) {

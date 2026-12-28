@@ -703,6 +703,7 @@ void dStretch::Cancel() {
 // ─── the background half ──────────────────────────────────────────────────────
 
 bool dStretch::RunTask(char* args, std::size_t argBytes) {
+  static_assert(sizeof(stretchTask) <= fileScheduler::SMALL_CAPACITY, "needs EnableLargeFileIO");
   static_assert(std::is_trivially_copyable<stretchTask>::value,
                 "a stretchTask is copied into a scheduler slot with memcpy");
   if (argBytes != sizeof(stretchTask)) return false;

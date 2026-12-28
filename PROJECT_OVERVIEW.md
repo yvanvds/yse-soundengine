@@ -647,7 +647,7 @@ Bench/
   dsp/         (bench_buffer, bench_delay, bench_filters, bench_math, bench_oscillators, bench_reverb,
                bench_plate_reverb, bench_va_voice, bench_sampler_voice, bench_fm_voice)
   internal/    (bench_mpmcqueue)
-  patcher/     (bench_patcher)
+  patcher/     (bench_patcher, bench_patcher_voice)
   integration/ (bench_mixing, bench_synth_effects, bench_render_heavy, bench_yse_dsl)
   support/     (bench_helpers.hpp)
 ```

@@ -908,6 +908,99 @@ TEST_SUITE("patchervoice") {
     CHECK_FALSE(std::filesystem::exists(recording));
   }
 
+  // ─── what a copy does not need (issue #1482) ────────────────────────────────
+
+  TEST_CASE("patcherVoice: a copy has no queue for a handler and no places for whole files "
+            "(#1482)") {
+    YSE::oscHandler handler;
+    YSE::PATCHER::patcherImplementation source(1, nullptr);
+    CHECK_FALSE(source.HasOutgoingQueue());
+    source.SetHandler(nullptr);
+    CHECK_FALSE(source.HasOutgoingQueue());
+    source.SetHandler(&handler);
+    CHECK(source.HasOutgoingQueue());
+    source.CreateObject("~groove", "no_buffer_1482");
+    source.CreateObject(".s", "to_the_host_1482");
+
+    const auto definition = source.Voices()->Definition();
+    REQUIRE(definition != nullptr);
+    YSE::PATCHER::patcherImplementation copy(source.Voices(), *definition);
+    copy.LoadDefinition(*definition);
+    CHECK(copy.Objects() == 2);
+    CHECK_FALSE(copy.HasOutgoingQueue());
+    REQUIRE(copy.FileIO() != nullptr);
+    CHECK_FALSE(copy.FileIO()->HasLargePlaces());
+    source.SetHandler(nullptr);
+  }
+
+  TEST_CASE("patcherVoice: what only draws does nothing in a voice, and changes nothing (#1482)") {
+    // The host sees the patch itself. Its ~scope has its trace as before.
+    const auto play = [](bool drawn) {
+      YSE::patcher patch;
+      patch.create(1);
+      BuildInstrument(patch);
+      if (drawn) {
+        pHandle* sine = patch.CreateObject("~sine", "440");
+        for (const char* type : {"~scope", "~spectroscope", "~plot"}) {
+          pHandle* view = patch.CreateObject(type);
+          patch.Connect(sine, 0, view, 0);
+          CHECK(view->GetGuiValueCount() >= 3);
+        }
+        // Without a cord, so that its numbers count.
+        pHandle* plot = patch.CreateObject("~plot", "8 2");
+        patch.Connect(patch.CreateObject(".r", "to_plot"), 0, plot, 1);
+      }
+      Voice v(patch);
+      v.On(60.f);
+      std::vector<float> out = v.Blocks(20);
+      if (drawn) {
+        for (const char* message :
+             {"1 2 3", "refer nothing_1482", "numpoints 4", "definerange 0 2"})
+          patch.PassData(std::string(message), "to_plot");
+        patch.PassData(5, "to_plot");
+        patch.PassData(0.5f, "to_plot");
+      }
+      const std::vector<float> more = v.Blocks(20);
+      out.insert(out.end(), more.begin(), more.end());
+      return out;
+    };
+    const std::vector<float> plain = play(false);
+    CHECK(Peak(plain) > 0.1f);
+    CHECK(play(true) == plain);
+  }
+
+  TEST_CASE(
+      "patcherVoice: ~scope, ~spectroscope and ~plot in a copy have nothing to show (#1482)") {
+    YSE::PATCHER::patcherImplementation source(1, nullptr);
+    pHandle* sine = source.CreateObject("~sine", "440");
+    pHandle* scope = source.CreateObject("~scope", "2 4");
+    pHandle* spectrum = source.CreateObject("~spectroscope", "10 0 256");
+    pHandle* plot = source.CreateObject("~plot", "8 2");
+    for (pHandle* view : {scope, spectrum, plot})
+      source.Connect(sine, 0, view, 0);
+    const auto definition = source.Voices()->Definition();
+    REQUIRE(definition != nullptr);
+    YSE::PATCHER::patcherImplementation copy(source.Voices(), *definition);
+    copy.LoadDefinition(*definition);
+    for (int i = 0; i < 60; i++) {
+      source.Calculate(YSE::T_DSP);
+      copy.Calculate(YSE::T_DSP);
+    }
+    for (pHandle* view : {scope, spectrum, plot}) {
+      INFO(view->Type());
+      pHandle* copied = copy.GetHandleFromID(view->GetID());
+      REQUIRE(copied != nullptr);
+      const std::string shown = view->GetGuiValue();
+      CHECK(shown.size() > 20);
+      const std::string empty = copied->GetGuiValue();
+      const auto cells = static_cast<unsigned int>(std::count(empty.begin(), empty.end(), ' ')) + 1;
+      CHECK(copied->GetGuiValueCount() == cells);
+      for (unsigned int i = 0; i < cells; i++)
+        CHECK(copied->GetGuiValueAt(i) == "0");
+      CHECK(copied->GetGuiValueAt(cells).empty());
+    }
+  }
+
   // ─── time ───────────────────────────────────────────────────────────────────
 
   TEST_CASE("patcherVoice: .metro in ms runs on the blocks of the voice (#1479)") {

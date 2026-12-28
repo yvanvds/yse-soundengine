@@ -578,6 +578,7 @@ CALC() {
 }
 
 bool dWaveform::RunTask(char* args, std::size_t argBytes) {
+  static_assert(sizeof(editTask) <= fileScheduler::SMALL_CAPACITY, "needs EnableLargeFileIO");
   return RunPathTask(args, argBytes, nullptr);
 }
 

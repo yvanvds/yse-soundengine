@@ -1477,7 +1477,7 @@ void gColl::SetParent(pObject* newParent) {
   // (issue #684), and the patcher's file table is built here so a `read`
   // arriving later on the audio thread finds it already there (issue #683).
   Rebind();
-  EnableFileIO();
+  EnableLargeFileIO();
 }
 
 void gColl::DeliverFileResult(const fileResult& result, YSE::THREAD thread) {

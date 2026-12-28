@@ -82,6 +82,7 @@ namespace {
 
   // The fileTaskFunction: background pool, never touches the object.
   bool RunTask(char* args, std::size_t argBytes) {
+    static_assert(sizeof(bindingTask) <= fileScheduler::SMALL_CAPACITY, "needs EnableLargeFileIO");
     static_assert(std::is_trivially_copyable<bindingTask>::value,
                   "a bindingTask is copied into a scheduler slot with memcpy");
     if (argBytes != sizeof(bindingTask)) return false;

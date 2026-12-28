@@ -60,7 +60,8 @@ namespace YSE {
      *  ``FULL`` is the one refusal that passes: every slot was taken, so the
      *  same request can be offered again once a render has delivered one.
      *  ``REFUSED`` never passes (a null task or target, a path that is empty
-     *  or too long, arguments over ``BYTES_CAPACITY``) and is counted in
+     *  or too long, arguments over ``BYTES_CAPACITY``, or over
+     *  ``SMALL_CAPACITY`` without ``AddLargePlaces``) and is counted in
      *  ``Dropped`` like any refusal.
      */
     enum class FILE_REQUEST : std::uint8_t {
@@ -191,15 +192,19 @@ namespace YSE {
      *  ### It is bounded, and lazily built
      *
      *  ``CAPACITY`` requests in flight per patcher, paths up to
-     *  ``PATH_CAPACITY`` characters, payloads up to ``BYTES_CAPACITY``, all
-     *  stored inline in slots allocated in one block. A file larger than a slot
-     *  is **refused whole** rather than truncated — half a collection is a
-     *  different collection — and so is a write payload that does not fit.
+     *  ``PATH_CAPACITY`` characters, payloads up to ``BYTES_CAPACITY``. A file
+     *  larger than a slot is **refused whole** rather than truncated — half a
+     *  collection is a different collection — and so is a write payload that
+     *  does not fit.
      *
-     *  That table is half a megabyte, which is why a patcher does not build one
-     *  until an object that can read or write files joins it: a file-capable
-     *  object calls ``pObject::EnableFileIO`` from its ``SetParent`` override
-     *  (control thread), and ``pObject::FileIO`` returns null until it has.
+     *  A patcher builds the table when the first object that needs one joins it:
+     *  the object calls ``pObject::EnableFileIO`` from its ``SetParent`` override
+     *  (control thread), and ``pObject::FileIO`` returns null until it has. The
+     *  slots hold ``SMALL_CAPACITY`` bytes, enough for the arguments of a
+     *  ``TASK``, which is all that most objects ask for: looking a buffer up by
+     *  name. The places for a whole file are half a megabyte, so they come only
+     *  with an object that reads or writes one, or whose tasks are larger, and
+     *  that calls ``pObject::EnableLargeFileIO`` instead (issue #1482).
      *
      *  ### Time, and what happens when the engine is not running
      *
@@ -249,7 +254,7 @@ namespace YSE {
      *  same five things:
      *
      *  1. override ``SetParent`` to call ``pObject::SetParent`` and then
-     *     ``EnableFileIO()``;
+     *     ``EnableLargeFileIO()``;
      *  2. from the ``read`` / ``write`` message handler, call
      *     ``FileIO()->RequestRead(this, tag, path, len)`` or
      *     ``RequestWrite(this, tag, path, len, bytes, count)``, giving up
@@ -268,7 +273,7 @@ namespace YSE {
     public:
       /**
        *  @brief Most requests in flight at once, patcher-wide. Small on
-       *         purpose: each slot carries its payload inline, and the
+       *         purpose: each slot has room for a whole payload, and the
        *         background pool runs them one at a time anyway.
        */
       static constexpr std::size_t CAPACITY = 4;
@@ -287,6 +292,13 @@ namespace YSE {
        */
       static constexpr std::size_t BYTES_CAPACITY = 131072;
 
+      /**
+       *  @brief Most argument bytes of a task without ``AddLargePlaces``. Every
+       *         object but ``~polybuffer``, whose tasks carry an answer of 16 KB,
+       *         stays below this.
+       */
+      static constexpr std::size_t SMALL_CAPACITY = 2048;
+
       fileScheduler();
       ~fileScheduler();
       fileScheduler(const fileScheduler&) = delete;
@@ -295,11 +307,24 @@ namespace YSE {
       fileScheduler& operator=(fileScheduler&&) = delete;
 
       /**
+       *  @brief Make the places of ``BYTES_CAPACITY`` that reads, writes and tasks
+       *         over ``SMALL_CAPACITY`` need (issue #1482). Control thread, one at a
+       *         time, also while requests run. Again: nothing.
+       */
+      void AddLargePlaces();
+
+      /** @brief ``AddLargePlaces`` was called. Any thread. */
+      bool HasLargePlaces() const {
+        return large_.load(std::memory_order_acquire) != nullptr;
+      }
+
+      /**
        *  @brief Ask for the contents of @p path. Any thread; wait-free; no
        *         allocation.
        *
        *  Returns false when the table is full, the path is empty or longer
-       *  than ``PATH_CAPACITY - 1``, or @p target is null — never because the
+       *  than ``PATH_CAPACITY - 1``, @p target is null, or ``AddLargePlaces`` was
+       *  not called — never because the
        *  file is missing, which is only discovered on the background pool and
        *  reported as a completion with ``ok == false``.
        */
@@ -328,7 +353,8 @@ namespace YSE {
        *  ``DSP::sampleBuffer``, or resizing one. Same contract as
        *  ``RequestRead``: any thread, wait-free, no allocation, refused when
        *  the table is full, @p task is null, or @p argBytes is over
-       *  ``BYTES_CAPACITY``. Tasks run one at a time, in the order they were
+       *  ``BYTES_CAPACITY`` (``SMALL_CAPACITY`` without ``AddLargePlaces``).
+       *  Tasks run one at a time, in the order they were
        *  requested, because the background pool has one worker, and a task
        *  requested after one that waits for the host's path resolver waits
        *  for it in turn (issue #1376). The same holds for every request of a
@@ -579,7 +605,9 @@ namespace YSE {
         // Apart from `path` because a synchronous resolver replies from inside
         // the call that is still reading `path`.
         char resolvedPath[PATH_CAPACITY] = {};
-        char bytes[BYTES_CAPACITY] = {};
+        // The payload: `small`, or this slot's part of large_. Set in CLAIMED.
+        char* bytes = small;
+        char small[SMALL_CAPACITY] = {};
         // Declared last so it is destroyed *first*: ~fileJob joins, and a job
         // that is still running reads every field above it (issue #706).
         fileJob job;
@@ -630,10 +658,15 @@ namespace YSE {
       static bool ReadSlot(Entry& entry);
       static bool WriteSlot(Entry& entry);
 
-      // One heap block, allocated with the scheduler and never resized. Held by
-      // pointer rather than inline so patcherImplementation does not grow by
-      // half a megabyte. The destructor joins every job before this is touched
-      // (issue #706), so nothing is left reading a slot when it goes.
+      // BYTES_CAPACITY for each slot, in the order of entries_, or null until
+      // AddLargePlaces. Published atomically because a task of an object that was
+      // there before may be asked for at that moment; it never changes again.
+      // Declared before entries_, whose jobs may read it.
+      std::unique_ptr<char[]> largeStore_;
+      std::atomic<char*> large_{nullptr};
+      // One heap block, allocated with the scheduler and never resized. The
+      // destructor joins every job before this is touched (issue #706), so
+      // nothing is left reading a slot when it goes.
       std::unique_ptr<Entry[]> entries_;
       std::atomic<std::uint64_t> dropped_{0};
       // See RefuseWrites. Fixed once the scheduler is published.

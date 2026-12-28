@@ -682,6 +682,11 @@ namespace YSE {
       // once no other thread is still inside the handler it replaced (issue
       // #907). Never call from the audio callback: it may wait.
       void SetHandler(oscHandler* handler);
+      // Whether there is a queue for what a block sends to the handler (issue
+      // #1482): from the first handler on. Diagnostics / tests; any thread.
+      bool HasOutgoingQueue() const {
+        return outgoingQueue_.load(std::memory_order_acquire) != nullptr;
+      }
 
       // Install (or clear, with nullptr) the host's path resolver (issue
       // #1255) on the file scheduler, or keep it for the scheduler
@@ -703,8 +708,8 @@ namespace YSE {
       // a message handler on any thread, and the scheduler reads beat positions
       // through it when a deadline was armed on a clock rather than on the
       // block counter. Built with the patcher — the table is a few hundred
-      // bytes, unlike the file scheduler's half megabyte, so there is nothing
-      // to defer. Non-const for the reason Scheduler() is: it is
+      // bytes, so there is nothing to defer. Non-const for the reason
+      // Scheduler() is: it is
       // pObject::Clocks()'s destination, not an override of it.
       clockBridge* Clocks() {
         return &clocks_;
@@ -724,18 +729,18 @@ namespace YSE {
         return fileIO_.load(std::memory_order_acquire);
       }
 
-      // Build the file scheduler if this patcher does not have one yet.
+      // Build the file scheduler if this patcher does not have one yet, and with
+      // `large` its places for whole files (issue #1482).
       // Control thread only, and in practice always under mtx: every
       // pObject::SetParent call site (CreateObjectUnlocked, ParseJSON,
       // ReplaceObjectUnlocked) holds it, which is what makes the check-then-set
       // below safe without one of its own. Built on demand rather than with the
-      // patcher because the slot table is half a megabyte and a patch with no
-      // file-capable object should not pay for it.
+      // patcher, because a patch that uses neither should not pay for them.
       //
       // Named apart from pObject::EnableFileIO (the forwarder objects call) for
       // the same reason FileIO() is non-const: same-name, same-signature would
       // read as an override of something that is not virtual.
-      void EnsureFileIO();
+      void EnsureFileIO(bool large);
 
     private:
       // The three owner states (issue #1359). HOST: only the host's patcher
@@ -1485,7 +1490,10 @@ namespace YSE {
       // Background pool. Hands every queued message to the handler, then logs
       // the messages dropped since the last drain.
       void RunOutgoingDrain();
-      YSE::mpmcQueue<ValueMsg> outgoingQueue_{kOutgoingQueueCapacity};
+      // Made with the first handler, so a patcher without one, such as the copy
+      // of a synth voice, does not have it (issue #1482). It stays until the
+      // patcher goes.
+      std::atomic<YSE::mpmcQueue<ValueMsg>*> outgoingQueue_{nullptr};
       outgoingJob outgoingJob_;
       std::atomic<bool> outgoingRequested_{false};
       // Dropped by QueueOutgoing, all time. The drain reads it and reports the

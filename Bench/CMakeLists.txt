@@ -17,6 +17,7 @@ add_executable(yse_benchmarks
   dsp/bench_fm_voice.cpp
   internal/bench_mpmcqueue.cpp
   patcher/bench_patcher.cpp
+  patcher/bench_patcher_voice.cpp
   integration/bench_mixing.cpp
   integration/bench_render_heavy.cpp
   integration/bench_synth_effects.cpp

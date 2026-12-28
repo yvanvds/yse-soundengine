@@ -79,6 +79,13 @@ namespace {
     return path.string();
   }
 
+  // A scheduler as an object that reads or writes whole files has it.
+  struct wholeFileScheduler : fileScheduler {
+    wholeFileScheduler() {
+      AddLargePlaces();
+    }
+  };
+
   std::string ReadAll(const std::string& path) {
     std::ifstream in(path, std::ios::binary);
     return std::string((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
@@ -173,7 +180,7 @@ TEST_SUITE("patcher") {
   // ─── what a request refuses ─────────────────────────────────────────────────
 
   TEST_CASE("fileScheduler: a malformed request is refused and counted (#683)") {
-    fileScheduler io;
+    wholeFileScheduler io;
     Target target;
     const std::string ok = "somewhere.txt";
     const std::string tooLong(fileScheduler::PATH_CAPACITY, 'x');
@@ -196,7 +203,7 @@ TEST_SUITE("patcher") {
     // slot: exactly the state a patcher that is not rendering ends up in. The
     // point is that the request past the bound comes back false — a message
     // handler that may be the audio callback cannot be made to wait for a disk.
-    fileScheduler io;
+    wholeFileScheduler io;
     Target target;
     const std::string path = TempFile("yse_file_io_absent_683.txt");
 
@@ -225,7 +232,7 @@ TEST_SUITE("patcher") {
     for (int i = 0; i < 256; i++)
       payload.push_back((char)i);
 
-    fileScheduler io;
+    wholeFileScheduler io;
     Target target;
     REQUIRE(io.RequestWrite(&target, 0, path.c_str(), path.size(), payload.data(), payload.size()));
     io.WaitIdle();
@@ -278,12 +285,114 @@ TEST_SUITE("patcher") {
     CHECK(order == "abcd");
   }
 
+  // ─── the places for whole files (issue #1482) ───────────────────────────────
+
+  TEST_CASE("fileScheduler: whole files and large tasks need the large places (#1482)") {
+    fileScheduler io;
+    Target target;
+    const std::string path = TempFile("yse_file_io_places_1482.txt");
+    auto task = [](char*, std::size_t) { return true; };
+    const std::string small(fileScheduler::SMALL_CAPACITY, 'x');
+    const std::string large(fileScheduler::SMALL_CAPACITY + 1, 'x');
+
+    CHECK_FALSE(io.HasLargePlaces());
+    CHECK_FALSE(io.RequestRead(&target, 0, path.c_str(), path.size()));
+    CHECK_FALSE(io.RequestWrite(&target, 0, path.c_str(), path.size(), "a", 1));
+    CHECK_FALSE(io.RequestTask(&target, 0, task, large.data(), large.size()));
+    CHECK(io.Dropped() == 3);
+    CHECK(io.PendingCount() == 0);
+    CHECK(io.RequestTask(&target, 0, task, small.data(), small.size()));
+
+    io.AddLargePlaces();
+    CHECK(io.HasLargePlaces());
+    CHECK(io.RequestTask(&target, 0, task, large.data(), large.size()));
+    CHECK(io.RequestRead(&target, 0, path.c_str(), path.size()));
+    CHECK(io.Dropped() == 3);
+    io.WaitIdle();
+  }
+
+  TEST_CASE("fileScheduler: the large places come while a task waits, and leave it alone (#1482)") {
+    // The object that reads a file can join while the tasks of others are on their
+    // way: each keeps the arguments it has.
+    static std::string ran;
+    ran.clear();
+    auto task = [](char* args, std::size_t bytes) {
+      ran += std::string(args, 1) + std::to_string(bytes) + " ";
+      return true;
+    };
+    fileScheduler io;
+    Target target;
+    const std::string large(fileScheduler::BYTES_CAPACITY, 'c');
+    {
+      const PoolBlocker blocker;
+      REQUIRE(io.RequestTask(&target, 0, task, "ab", 2));
+      io.AddLargePlaces();
+      io.AddLargePlaces();
+      REQUIRE(io.RequestTask(&target, 0, task, large.data(), large.size()));
+      REQUIRE(io.RequestTask(&target, 0, task, "bcd", 3));
+      REQUIRE(io.RequestTask(&target, 0, task, large.data(), large.size()));
+    }
+    io.WaitIdle();
+    CHECK(ran == "a2 c131072 b3 c131072 ");
+  }
+
+  TEST_CASE("fileScheduler: the large places come while another thread asks for tasks (#1482)") {
+    // The audio thread asks, a control thread adds the object. For TSan.
+    auto task = [](char* args, std::size_t bytes) { return bytes == 0 || args[bytes - 1] == 'z'; };
+    fileScheduler io;
+    Target target;
+    const std::string small(8, 'z');
+    const std::string large(fileScheduler::SMALL_CAPACITY + 8, 'z');
+    std::atomic<bool> stop{false};
+    std::atomic<int> largeOnes{0};
+    std::thread asking([&] {
+      while (!stop.load()) {
+        io.RequestTask(&target, 0, task, small.data(), small.size());
+        if (io.RequestTask(&target, 0, task, large.data(), large.size())) largeOnes++;
+        io.DeliverComplete(nullptr, YSE::T_GUI);
+      }
+    });
+    std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    CHECK(largeOnes.load() == 0);
+    io.AddLargePlaces();
+    const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(30);
+    while (largeOnes.load() < 20 && std::chrono::steady_clock::now() < until)
+      std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    stop = true;
+    asking.join();
+    CHECK(largeOnes.load() >= 20);
+    io.WaitIdle();
+  }
+
+  TEST_CASE("fileScheduler: only an object with whole files brings the large places (#1482)") {
+    patcherImplementation p(1, nullptr);
+    REQUIRE(p.CreateObject("~groove", "no_buffer_1482") != nullptr);
+    REQUIRE(p.CreateObject("~cycle", "") != nullptr);
+    fileScheduler* io = p.FileIO();
+    REQUIRE(io != nullptr);
+    CHECK_FALSE(io->HasLargePlaces());
+
+    // The table stays: what is in it goes on.
+    REQUIRE(p.CreateObject(YSE::OBJ::G_COLL, "") != nullptr);
+    CHECK(p.FileIO() == io);
+    CHECK(io->HasLargePlaces());
+
+    for (const char* type : {".textfile", ".qlist", ".mtr", ".seq", ".dict.serialize",
+                             ".dict.deserialize", "~seq", "~capture", "~polybuffer"}) {
+      INFO(type);
+      patcherImplementation other(1, nullptr);
+      REQUIRE(other.CreateObject(type, "") != nullptr);
+      REQUIRE(other.FileIO() != nullptr);
+      CHECK(other.FileIO()->HasLargePlaces());
+    }
+  }
+
   // ─── lifetime ───────────────────────────────────────────────────────────────
 
   TEST_CASE("fileScheduler: a patcher has no file table until a file-capable object joins (#683)") {
-    // The table is half a megabyte of inline slots. A patch of oscillators and
-    // arithmetic should not carry one, so it is built by the first object that
-    // can read or write — `.coll` asks from its SetParent override.
+    // A patch of oscillators and arithmetic should not carry the table, so it is
+    // built by the first object that needs it — `.coll` asks from its SetParent
+    // override.
     patcherImplementation p(1, nullptr);
     CHECK(p.FileIO() == nullptr);
 
@@ -383,7 +492,7 @@ TEST_SUITE("patcher") {
     TestHelpers::pacedUntil(5000, [&] { return blocker.running.load(std::memory_order_acquire); });
     REQUIRE(blocker.running.load(std::memory_order_acquire));
 
-    fileScheduler* io = new fileScheduler();
+    wholeFileScheduler* io = new wholeFileScheduler();
     Target target;
     REQUIRE(io->RequestRead(&target, 0, path.c_str(), path.size()));
     // Queued behind the blocker on the one worker, so it cannot have run yet.
@@ -419,7 +528,7 @@ TEST_SUITE("patcher") {
     // parks, the answer comes later from another thread, and only then does the
     // disk work happen — at the path the host gave, not the one the patch named.
     const std::string mapped = TempFile("yse_resolver_write_1255.txt");
-    fileScheduler io;
+    wholeFileScheduler io;
     RecordingResolver resolver;
     io.SetResolver(&resolver, 0);
     Target target;
@@ -462,7 +571,7 @@ TEST_SUITE("patcher") {
     // names are asked about too, and a path task gets the answer as its path.
     const std::string mapped = TempFile("yse_resolver_sync_1255.wav");
     const std::string absolute = TempFile("yse_resolver_absolute_1255.wav");
-    fileScheduler io;
+    wholeFileScheduler io;
     RecordingResolver resolver;
     resolver.answerInline = mapped;
     io.SetResolver(&resolver, 0);
@@ -506,7 +615,7 @@ TEST_SUITE("patcher") {
     Target target;
 
     SUBCASE("refused") {
-      fileScheduler io;
+      wholeFileScheduler io;
       io.SetResolver(&resolver, 0);
       REQUIRE(io.RequestWrite(&target, 0, name.c_str(), name.size(), "x", 1));
       io.WaitIdle();
@@ -521,7 +630,7 @@ TEST_SUITE("patcher") {
     }
 
     SUBCASE("an empty or over-long answer refuses") {
-      fileScheduler io;
+      wholeFileScheduler io;
       io.SetResolver(&resolver, 0);
       const std::string tooLong(fileScheduler::PATH_CAPACITY, 'x');
       for (const std::string& answer : {std::string(), tooLong}) {
@@ -535,7 +644,7 @@ TEST_SUITE("patcher") {
     }
 
     SUBCASE("timed out") {
-      fileScheduler io;
+      wholeFileScheduler io;
       io.SetResolver(&resolver, 1);
       REQUIRE(io.RequestWrite(&target, 0, name.c_str(), name.size(), "x", 1));
       io.WaitIdle();
@@ -556,7 +665,7 @@ TEST_SUITE("patcher") {
     SUBCASE("its scheduler is gone") {
       unsigned int id = 0;
       {
-        fileScheduler io;
+        wholeFileScheduler io;
         io.SetResolver(&resolver, 0);
         REQUIRE(io.RequestWrite(&target, 0, name.c_str(), name.size(), "x", 1));
         io.WaitIdle();
@@ -605,7 +714,7 @@ TEST_SUITE("patcher") {
     // finished one waiting only for a render to deliver it does not, since an
     // unmounted patcher never renders.
     const std::string mapped = TempFile("yse_in_flight_1371.txt");
-    fileScheduler io;
+    wholeFileScheduler io;
     CHECK(io.InFlightCount() == 0);
     RecordingResolver resolver;
     io.SetResolver(&resolver, 0);
@@ -650,7 +759,7 @@ TEST_SUITE("patcher") {
     const std::string name = "unasked_1371.txt";
 
     SUBCASE("a write") {
-      fileScheduler io;
+      wholeFileScheduler io;
       io.SetResolver(&resolver, 0);
       PoolBlocker blocker;
       REQUIRE(blocker.Park());
@@ -674,7 +783,7 @@ TEST_SUITE("patcher") {
     SUBCASE("a path task, written or read") {
       for (const YSE::PATH_ACCESS access : {YSE::PA_WRITE, YSE::PA_READ}) {
         CAPTURE(access);
-        fileScheduler io;
+        wholeFileScheduler io;
         io.SetResolver(&resolver, 0);
         gTaskCalls = 0;
         PoolBlocker blocker;
@@ -728,7 +837,7 @@ TEST_SUITE("patcher") {
       RecordingResolver resolver;
       ForgingTarget target;
       const std::string name = "unasked_1388.txt";
-      fileScheduler io;
+      wholeFileScheduler io;
       io.SetResolver(&resolver, 0);
       PoolBlocker blocker;
       REQUIRE(blocker.Park());
@@ -763,7 +872,7 @@ TEST_SUITE("patcher") {
     std::filesystem::remove(outside, ec);
     const std::string absolute = TempFile("yse_confine_absolute_1315.txt");
 
-    fileScheduler io;
+    wholeFileScheduler io;
     Target target;
     const std::vector<std::string> refused = {
         absolute,
@@ -817,7 +926,7 @@ TEST_SUITE("patcher") {
     const TestHelpers::ScopedWorkingDirectory cwd("yse_confine_allowed_1315");
     std::filesystem::create_directories("songs");
 
-    fileScheduler io;
+    wholeFileScheduler io;
     Target target;
     const std::vector<std::pair<std::string, std::filesystem::path>> allowed = {
         {"plain_1315.txt", cwd.path() / "plain_1315.txt"},
@@ -846,7 +955,7 @@ TEST_SUITE("patcher") {
     // a resolver installed the host owns the policy: a name that climbs out is
     // asked about like any other, and an absolute answer is written.
     const std::string mapped = TempFile("yse_confine_resolved_1315.txt");
-    fileScheduler io;
+    wholeFileScheduler io;
     RecordingResolver resolver;
     resolver.answerInline = mapped;
     io.SetResolver(&resolver, 0);
@@ -886,7 +995,7 @@ TEST_SUITE("patcher") {
     const TestHelpers::ScopedWorkingDirectory cwd("yse_confine_task_1321");
     std::filesystem::create_directories("songs");
     const std::string absolute = TempFile("yse_confine_task_abs_1321.wav");
-    fileScheduler io;
+    wholeFileScheduler io;
     Target target;
 
     const std::vector<std::string> refused = {
@@ -938,7 +1047,7 @@ TEST_SUITE("patcher") {
     // The host owns the policy: a name that climbs out is asked about, and the
     // task gets the answer, absolute or not.
     const std::string mapped = TempFile("yse_confine_task_resolved_1321.wav");
-    fileScheduler io;
+    wholeFileScheduler io;
     RecordingResolver resolver;
     resolver.answerInline = mapped;
     io.SetResolver(&resolver, 0);
@@ -970,7 +1079,7 @@ TEST_SUITE("patcher") {
 
   TEST_CASE("fileScheduler: a request waits for every one made before it, answered or not "
             "(#1376)") {
-    fileScheduler io;
+    wholeFileScheduler io;
     RecordingResolver resolver;
     io.SetResolver(&resolver, 0);
     OrderTarget target;
@@ -1012,7 +1121,7 @@ TEST_SUITE("patcher") {
             "(#1376)") {
     // `x` frees slot 0 while `y` still waits for the host in slot 1, so `z`
     // takes slot 0. Walking the slots would hand `z` out before `y`.
-    fileScheduler io;
+    wholeFileScheduler io;
     RecordingResolver resolver;
     io.SetResolver(&resolver, 0);
     OrderTarget target;
@@ -1047,7 +1156,7 @@ TEST_SUITE("patcher") {
     gRan.clear();
 
     SUBCASE("refused") {
-      fileScheduler io;
+      wholeFileScheduler io;
       io.SetResolver(&resolver, 0);
       REQUIRE(io.RequestPathTask(&target, 0, YSE::PA_READ, "a.wav", 5, &AppendPathTask, "a", 1));
       REQUIRE(io.RequestTask(&target, 1, &AppendTask, "b", 1));
@@ -1063,7 +1172,7 @@ TEST_SUITE("patcher") {
     }
 
     SUBCASE("timed out") {
-      fileScheduler io;
+      wholeFileScheduler io;
       io.SetResolver(&resolver, 1);
       REQUIRE(io.RequestPathTask(&target, 0, YSE::PA_READ, "a.wav", 5, &AppendPathTask, "a", 1));
       REQUIRE(io.RequestTask(&target, 1, &AppendTask, "b", 1));

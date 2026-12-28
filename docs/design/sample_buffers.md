@@ -153,7 +153,7 @@ The task finds its buffer by **id** in the registry, never through the object: t
 been deleted by a live edit while the task ran (the same rule `fileScheduler` already has for its
 jobs). The `shared_ptr` the lookup returns is dropped on the background thread.
 
-`fileScheduler` already existed for this purpose, but its `READ` slots carry the file inline and are
+`fileScheduler` already existed for this purpose, but its `READ` slots carry the whole file and are
 capped at 128 KiB, which no audio file fits. `TASK` keeps everything else — the fixed table, the
 snapshot re-resolution on delivery, the "refused and counted" rule — and lets the caller supply the
 work. Limits inherited from it: `fileScheduler::CAPACITY` (4) messages in flight per patcher, and

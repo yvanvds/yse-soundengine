@@ -1,5 +1,6 @@
 #pragma once
 
+#include <memory>
 #include <mutex>
 #include "../pObject.h"
 #include "../../dsp/analysis/spectrumAnalyzer.hpp"
@@ -52,6 +53,9 @@ namespace YSE {
      *  polling at once do not both act as the one reader the triple buffer
      *  allows; the audio thread never touches it. The wrapper contains no
      *  sample math.
+     *
+     *  In the copy of a synth voice it analyses nothing and has no memory for
+     *  it, because the host only sees the patch itself (issue #1482).
      */
     PATCHER_CLASS(dSpectroscope, YSE::OBJ::D_SPECTROSCOPE)
     _DO_MESSAGES
@@ -62,8 +66,10 @@ namespace YSE {
     unsigned int GetGuiValueCount() const override;
     std::string GetGuiValueAt(unsigned int index) override;
 
+    void EnterVoiceCopy() override;
+
   private:
-    DSP::spectrumAnalyzer fn;
+    std::unique_ptr<DSP::spectrumAnalyzer> fn; // null in the copy of a synth voice
 
     aFlt interval;
     aFlt phasespect;

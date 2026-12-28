@@ -253,6 +253,10 @@ a warning:
 - ``~sfrecord``, and every message that writes a file: all voices would write
   the same one.
 
+``~scope``, ``~spectroscope`` and ``~plot`` only draw, and the host sees the
+patch itself and not the voices. They take no time or memory in a voice, and the
+log does not name them.
+
 Time
 ----
 

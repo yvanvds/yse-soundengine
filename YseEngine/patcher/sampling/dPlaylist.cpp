@@ -728,6 +728,7 @@ void dPlaylist::DeliverFileResult(const fileResult& result, YSE::THREAD thread) 
 // ─── the background half ──────────────────────────────────────────────────────
 
 bool dPlaylist::RunTask(char* args, std::size_t argBytes) {
+  static_assert(sizeof(plTask) <= fileScheduler::SMALL_CAPACITY, "needs EnableLargeFileIO");
   return RunPathTask(args, argBytes, nullptr);
 }
 

@@ -917,14 +917,21 @@ patcherImplementation::~patcherImplementation() {
   // throw: the join is a spin on an atomic flag, and no object can still ask for
   // a file because Clear() ran above.
   delete fileIO_.exchange(nullptr, std::memory_order_acq_rel);
+  // Joined above, unless a step before that failed.
+  outgoingJob_.join();
+  delete outgoingQueue_.exchange(nullptr, std::memory_order_acq_rel);
   g_livePatchers.fetch_sub(1, std::memory_order_relaxed);
 }
 
-void patcherImplementation::EnsureFileIO() {
+void patcherImplementation::EnsureFileIO(bool large) {
   // Control thread, under mtx (see the header). Idempotent: the first
   // file-capable object to join builds the table and every later one finds it.
-  if (fileIO_.load(std::memory_order_acquire) != nullptr) return;
+  if (fileScheduler* there = fileIO_.load(std::memory_order_acquire)) {
+    if (large) there->AddLargePlaces();
+    return;
+  }
   auto* io = new fileScheduler();
+  if (large) io->AddLargePlaces();
   // A resolver the host installed before any file-capable object joined
   // (issue #1255). The scheduler is not published yet, so nothing can be
   // inside a resolver on its behalf and the grace wait is immediate.
@@ -3426,7 +3433,9 @@ bool patcherImplementation::QueueOutgoing(ValueKind kind, const char* to, std::s
   msg.floatVal = floatVal;
   std::memcpy(msg.target, to, toLength + 1);
   if (kind == ValueKind::List) std::memcpy(msg.listVal, listVal.c_str(), listVal.size() + 1);
-  if (!outgoingQueue_.try_push(msg)) {
+  // There since before the handler was.
+  mpmcQueue<ValueMsg>* const queue = outgoingQueue_.load(std::memory_order_acquire);
+  if (queue == nullptr || !queue->try_push(msg)) {
     outgoingDropped_.fetch_add(1, std::memory_order_relaxed);
     return false;
   }
@@ -3447,8 +3456,10 @@ void patcherImplementation::RunOutgoingDrain() {
   // sees the messages in the order the audio thread queued them.
   outgoingRequested_.store(false, std::memory_order_seq_cst);
   if (shuttingDown_.load(std::memory_order_acquire)) return;
+  // Null while no message can have been queued.
+  mpmcQueue<ValueMsg>* const queue = outgoingQueue_.load(std::memory_order_acquire);
   ValueMsg msg;
-  while (outgoingQueue_.try_pop(msg)) {
+  while (queue != nullptr && queue->try_pop(msg)) {
     // A C++ handler may throw, and nothing may escape a background job: the
     // message is lost, the ones after it are still delivered.
     try {
@@ -3518,6 +3529,13 @@ std::string patcherImplementation::GetRecieveObjectsAsString() {
 }
 
 void patcherImplementation::SetHandler(YSE::oscHandler* handler) {
+  if (handler != nullptr && outgoingQueue_.load(std::memory_order_acquire) == nullptr) {
+    // Before the handler, so the audio thread finds it. Two threads that install
+    // one at the same moment make two queues, and one of them stays.
+    auto* made = new mpmcQueue<ValueMsg>(kOutgoingQueueCapacity);
+    mpmcQueue<ValueMsg>* none = nullptr;
+    if (!outgoingQueue_.compare_exchange_strong(none, made, std::memory_order_acq_rel)) delete made;
+  }
   oscHandle.store(handler, std::memory_order_seq_cst);
   // Grace period (issue #907): wait until no other thread is still inside the
   // handler this replaced, so the caller may destroy it on return. This

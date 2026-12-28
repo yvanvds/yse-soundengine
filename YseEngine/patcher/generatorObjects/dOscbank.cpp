@@ -322,6 +322,7 @@ MESSAGES() {
 // ─── the background half ──────────────────────────────────────────────────────
 
 bool oscillatorBankObject::RunTask(char* args, std::size_t argBytes) {
+  static_assert(sizeof(copyTask) <= fileScheduler::SMALL_CAPACITY, "needs EnableLargeFileIO");
   static_assert(std::is_trivially_copyable<copyTask>::value,
                 "a copyTask is copied into a scheduler slot with memcpy");
   if (argBytes != sizeof(copyTask)) return false;

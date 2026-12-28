@@ -170,7 +170,7 @@ void dSeq::SetParent(pObject* newParent) {
   pObject::SetParent(newParent);
   // Control thread: the patcher's file table is built here, so a 'read' or
   // 'write' on the audio thread only claims a slot in it.
-  EnableFileIO();
+  EnableLargeFileIO();
 }
 
 BANG_IN(Bang) {

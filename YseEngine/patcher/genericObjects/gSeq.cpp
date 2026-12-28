@@ -1759,7 +1759,7 @@ void gSeq::SetParent(pObject* newParent) {
   // Control thread, and the one place the patcher's file table can be built: a
   // `read` arriving later on the audio thread has to find it already there
   // (issue #683).
-  EnableFileIO();
+  EnableLargeFileIO();
   // Max's filename argument "specifies the name of a file to be read into seq
   // automatically when the patch is loaded", and this is where an object is
   // loaded — CreateObjectUnlocked parses the parameters and then calls this, so
