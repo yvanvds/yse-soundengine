@@ -500,6 +500,7 @@ void dSfrecord::DeliverFileResult(const fileResult& result, YSE::THREAD thread) 
 // ─── the background half ──────────────────────────────────────────────────────
 
 bool dSfrecord::RunTask(char* args, std::size_t argBytes) {
+  static_assert(sizeof(sfTask) <= fileScheduler::SMALL_CAPACITY, "needs EnableLargeFileIO");
   return RunPathTask(args, argBytes, nullptr);
 }
 

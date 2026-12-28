@@ -41,7 +41,12 @@ YSE::PATCHER::fileScheduler* pObject::FileIO() const {
 
 void pObject::EnableFileIO() {
   if (parent == nullptr) return;
-  static_cast<patcherImplementation*>(parent)->EnsureFileIO();
+  static_cast<patcherImplementation*>(parent)->EnsureFileIO(false);
+}
+
+void pObject::EnableLargeFileIO() {
+  if (parent == nullptr) return;
+  static_cast<patcherImplementation*>(parent)->EnsureFileIO(true);
 }
 
 YSE::DSP::nameHolder& pObject::SharedNames() const {

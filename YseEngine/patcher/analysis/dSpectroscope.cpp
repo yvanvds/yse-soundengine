@@ -45,6 +45,7 @@ namespace {
 #define className dSpectroscope
 
 CONSTRUCT_DSP() {
+  fn = std::make_unique<spectrumAnalyzer>();
   interval = spectrumAnalyzer::DEFAULT_INTERVAL;
   phasespect = 0.f;
   size = static_cast<float>(spectrumAnalyzer::DEFAULT_SIZE);
@@ -91,6 +92,11 @@ CONSTRUCT_DSP() {
             "16-16384");
 }
 
+void dSpectroscope::EnterVoiceCopy() {
+  pObject::EnterVoiceCopy();
+  fn.reset();
+}
+
 MESSAGES() {
   (void)value;
   // A missing or malformed number is ignored.
@@ -109,22 +115,23 @@ MESSAGES() {
 
 CALC() {
   (void)thread;
-  fn.interval(interval.load())
+  if (fn == nullptr) return;
+  fn->interval(interval.load())
       .mode(spectrumAnalyzer::Mode(phasespect.load()))
       .size(spectrumAnalyzer::Size(size.load()));
   // Unconnected, an inlet reads as silence (#1036). Inside a ~pfft a block
   // is a pass of the frame's bins. No outlets: the host polls the frames.
   const spectralPass* pass = CurrentSpectralPass();
   if (pass != nullptr)
-    fn(pass->Frame(inputs[0].Signal(0.f).getPtr(), inputs[1].Signal(0.f).getPtr()));
+    (*fn)(pass->Frame(inputs[0].Signal(0.f).getPtr(), inputs[1].Signal(0.f).getPtr()));
   else
-    fn(inputs[0].Signal(0.f));
+    (*fn)(inputs[0].Signal(0.f));
 }
 
 // Host thread: the newest frame, every cell.
 GUI_VALUE() {
   std::lock_guard<std::mutex> lock(reading);
-  const spectrumAnalyzer::frame f = fn.acquire();
+  const spectrumAnalyzer::frame f = fn != nullptr ? fn->acquire() : spectrumAnalyzer::frame{};
   std::string out;
   out.reserve(32 + static_cast<std::size_t>(f.bins) * 12);
   for (unsigned int i = 0; i < HEADER; i++) {
@@ -140,13 +147,14 @@ GUI_VALUE() {
 
 GUI_VALUE_COUNT() {
   std::lock_guard<std::mutex> lock(reading);
-  return HEADER + fn.held().bins;
+  return HEADER + (fn != nullptr ? fn->held().bins : 0);
 }
 
 // Cell 0 takes the newest frame; the others read the one it took.
 GUI_VALUE_AT() {
   std::lock_guard<std::mutex> lock(reading);
-  const spectrumAnalyzer::frame f = index == 0 ? fn.acquire() : fn.held();
+  if (fn == nullptr) return FrameCell({}, index);
+  const spectrumAnalyzer::frame f = index == 0 ? fn->acquire() : fn->held();
   return FrameCell(f, index);
 }
 

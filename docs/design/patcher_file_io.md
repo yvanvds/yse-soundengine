@@ -19,9 +19,11 @@ file system for reads, and `DeliverComplete` hands the result to `pObject::Deliv
 top of `patcherImplementation::Calculate` inside a fresh `messageEventScope`. The background job
 holds no `pObject` at all — only its own slot — and delivery re-resolves the target against the
 block's pinned `GraphState` by pointer *and* `GetID()`, so deleting an object with a read in flight
-is safe by construction. The slot table is half a megabyte, so a patcher builds one only when a
-file-capable object joins it: such an object calls `pObject::EnableFileIO()` from its `SetParent`
-override, and `pObject::FileIO()` returns null until then. `.coll` is the first consumer (`read`,
+is safe by construction. A patcher builds the slot table only when a file-capable object joins it:
+such an object calls `pObject::EnableFileIO()` from its `SetParent` override, and `pObject::FileIO()`
+returns null until then. The places for a whole file, half a megabyte, come only with an object that
+reads or writes one and calls `EnableLargeFileIO()`; the many objects that only run a `TASK`, to look
+up a buffer, do without ([#1482](https://github.com/yvanvds/yse-soundengine/issues/1482)). `.coll` is the first consumer (`read`,
 `readagain`, `write`, `writeagain` over Max's `<address>, <message>;` text format) and `.textfile`
 the second ([#687](https://github.com/yvanvds/yse-soundengine/issues/687) — `read` / `write` over
 plain lines, plus the `filename` creation argument read from its `SetParent` override, which is

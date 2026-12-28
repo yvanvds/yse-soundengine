@@ -55,10 +55,10 @@ each group below links to its section.
 Signal generators
 -----------------
 
-Oscillators, noise, envelopes, ramps and the phasor toolkit: classes that
-make a signal, or shape a 0 to 1 phase ramp into rhythms. Most take a
-frequency as a number or a buffer, and the envelopes are triggered by calls
-or by a gate signal.
+Oscillators, noise, a plucked or struck string, struck bars, bells and plates,
+envelopes, ramps and the phasor toolkit: classes that make a signal, or shape a
+0 to 1 phase ramp into rhythms. Most take a frequency as a number or a buffer,
+and the envelopes are triggered by calls or by a gate signal.
 
 .. literalinclude:: ../../../Tests/dsp/test_dsp_class_guide.cpp
    :language: cpp

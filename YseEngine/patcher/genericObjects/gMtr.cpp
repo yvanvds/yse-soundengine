@@ -936,7 +936,7 @@ void gMtr::SetParent(pObject* newParent) {
   // (issue #683). Nothing is read here — Max gives `mtr` no filename argument,
   // and one invented here would collide with `embed`; see the class
   // documentation.
-  EnableFileIO();
+  EnableLargeFileIO();
 }
 
 void gMtr::DeliverFileResult(const fileResult& result, YSE::THREAD thread) {

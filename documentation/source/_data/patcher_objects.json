@@ -22518,6 +22518,94 @@
     "params": [],
     "requires_midi_device": false
   },
+  "~modal": {
+    "category": "OSC",
+    "description": "A bar, a bell, a plate, a skin or a glass that is struck by a bang or a number, or a body that a signal plays through: up to 64 resonances, each with its own frequency, decay and level.",
+    "dsp_classes": [
+      "YSE::DSP::modalResonator"
+    ],
+    "inlets": [
+      {
+        "accepts": [
+          "BUFFER",
+          "FLOAT",
+          "INT",
+          "BANG",
+          "LIST"
+        ],
+        "doc": "A bang strikes it, a number strikes it at that velocity, at the next block. A signal drives it. Also takes 'strike' with a velocity, 'table' with a name, 'decay', 'structure', 'brightness', 'hardness', 'damping', 'modes' and 'spread' with one number, 'mode <index> <ratio> <level> <decay>' for table 'own', and 'clear'.",
+        "index": 0,
+        "label": "play",
+        "range": "velocity, 0-1"
+      },
+      {
+        "accepts": [
+          "BUFFER",
+          "FLOAT",
+          "INT"
+        ],
+        "doc": "What the ratios of the modes multiply: a signal, read every 32 samples, or a number used while no signal is connected.",
+        "index": 1,
+        "label": "frequency",
+        "range": "20-20000 Hz"
+      },
+      {
+        "accepts": [
+          "BUFFER",
+          "FLOAT",
+          "INT"
+        ],
+        "doc": "Where it is struck or driven, from one end or edge to the other, or from the rim of a bell or glass: a signal, read every 32 samples, or a number used while no signal is connected.",
+        "index": 2,
+        "label": "position",
+        "range": "0-1"
+      }
+    ],
+    "is_dsp": true,
+    "name": "~modal",
+    "outlets": [
+      {
+        "doc": "The sound. A full strike peaks at about 1.",
+        "index": 0,
+        "label": "left",
+        "link": false,
+        "range": "-4 to 4",
+        "type": "BUFFER"
+      },
+      {
+        "doc": "The same, or other levels of the modes when 'spread' is not 0.",
+        "index": 1,
+        "label": "right",
+        "link": false,
+        "range": "-4 to 4",
+        "type": "BUFFER"
+      }
+    ],
+    "params": [
+      {
+        "default": "bar",
+        "doc": "What it is: string, bar, marimba, bell, plate, membrane, glass, box or own.",
+        "name": "table",
+        "range": "",
+        "variadic": false
+      },
+      {
+        "default": "220",
+        "doc": "Frequency used while no signal is connected.",
+        "name": "frequency",
+        "range": "20-20000 Hz",
+        "variadic": false
+      },
+      {
+        "default": "2",
+        "doc": "Seconds in which the mode with ratio 1 falls by 60 dB.",
+        "name": "decay",
+        "range": "0.02-60 s",
+        "variadic": false
+      }
+    ],
+    "requires_midi_device": false
+  },
   "~mstosamps": {
     "category": "MATH",
     "description": "Converts milliseconds to samples at the current sample rate. A number or list in is also converted at once and sent from the right outlet.",
@@ -27125,6 +27213,79 @@
         "name": "settings",
         "range": "words and values",
         "variadic": true
+      }
+    ],
+    "requires_midi_device": false
+  },
+  "~string": {
+    "category": "OSC",
+    "description": "A string that is plucked by a bang or a number, struck by a message, or played by a signal. It rings on, and can be damped, bent and played again while it sounds.",
+    "dsp_classes": [
+      "YSE::DSP::stringModel"
+    ],
+    "inlets": [
+      {
+        "accepts": [
+          "BUFFER",
+          "FLOAT",
+          "INT",
+          "BANG",
+          "LIST"
+        ],
+        "doc": "A bang plucks the string, a number plucks it at that velocity, at the next block. A signal plays it too. Also takes 'pluck' and 'strike' with a velocity, 'decay', 'brightness', 'stiffness', 'position', 'hardness' and 'detune' with one number, and 'clear'.",
+        "index": 0,
+        "label": "play",
+        "range": "velocity, 0-1"
+      },
+      {
+        "accepts": [
+          "BUFFER",
+          "FLOAT",
+          "INT"
+        ],
+        "doc": "The pitch: a signal, read every 32 samples, or a number used while no signal is connected.",
+        "index": 1,
+        "label": "frequency",
+        "range": "20 Hz to an eighth of the sample rate"
+      },
+      {
+        "accepts": [
+          "BUFFER",
+          "FLOAT",
+          "INT"
+        ],
+        "doc": "A hand on the string, from 0 (it rings) to 1 (it stops): a signal, read every 32 samples, or a number used while no signal is connected.",
+        "index": 2,
+        "label": "damping",
+        "range": "0-1"
+      }
+    ],
+    "is_dsp": true,
+    "name": "~string",
+    "outlets": [
+      {
+        "doc": "The string. A full pluck peaks at about 1.",
+        "index": 0,
+        "label": "out",
+        "link": false,
+        "range": "-4 to 4",
+        "type": "BUFFER"
+      }
+    ],
+    "params": [
+      {
+        "default": "220",
+        "doc": "Pitch used while no signal is connected.",
+        "name": "frequency",
+        "range": "20 Hz to an eighth of the sample rate",
+        "variadic": false
+      },
+      {
+        "default": "4",
+        "doc": "Seconds in which the first partial falls by 60 dB.",
+        "name": "decay",
+        "range": "0.02-60 s",
+        "variadic": false
       }
     ],
     "requires_midi_device": false

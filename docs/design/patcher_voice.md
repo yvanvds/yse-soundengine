@@ -1,7 +1,7 @@
 # Patches as instruments: `SYNTH::patcherVoice`
 
-Status: **the voice is built** (#1479), follows edits (#1480) and is in the C API (#1481); the
-benchmarks are not done.
+Status: **the voice is built** (#1479), follows edits (#1480), is in the C API (#1481) and has
+benchmarks (#1482).
 Tracking issue:
 [#1478](https://github.com/yvanvds/yse-soundengine/issues/1478), epic
 [#1461](https://github.com/yvanvds/yse-soundengine/issues/1461). Built in
@@ -37,7 +37,7 @@ voices were cloned on the setup thread, and two notes played at two positions.
 | `.metro`, `.clocker` | In a copy they run on the block clock instead of the timer thread |
 | `~poly` inside | Allowed |
 | Parameters | `.param` and `~param`, objects that declare name, default, range and unit |
-| Cost | About 1.7 µs per block for a small patch and 12 µs for one of 61 objects; 0.3 to 0.8 MB per voice |
+| Cost | About 1.7 µs per block for a small patch and 18 µs for one of 61 objects; 0.2 to 0.5 MB per voice |
 
 ## One graph per voice
 
@@ -56,7 +56,7 @@ scheduler and name scope ([patcher_lifecycle_subpatchers.md](patcher_lifecycle_s
 
 It costs little time. An empty patcher with one `~dac` takes about 0.1 µs per block. The small patch
 below costs the same per voice as a copy (1.6 µs) as it does as a `~poly` voice (1.6 to 1.7 µs).
-What it does cost is memory, about 255 KB per copy before the first object; see [Cost](#cost).
+What it does cost is memory, about 165 KB per copy before the first object; see [Cost](#cost).
 
 **A shared compiled graph with state per voice** is not possible with the objects as they are. A
 `GraphState` holds pointers to the objects, and an object keeps its state (phase, filter memory, delay
@@ -79,8 +79,8 @@ what #1480 forbids.
   parent, as they ask for the scheduler now, and behave as described under
   [Names](#names) and [Objects that do not run in a copy](#objects-that-do-not-run-in-a-copy).
 
-A copy takes 47 to 66 µs for the small patch and 0.24 to 0.33 ms for the large one, so 16 large voices
-take about 5 ms on the setup thread.
+A copy takes 40 µs or more for the small patch and 0.3 ms or more for the large one, so 16 large voices
+take about 5 ms on the setup thread; see [Cost](#cost).
 
 The definition is held by a shared `voiceSource`, owned by the source patcher and by every
 `patcherVoice` made from it. The host may destroy the patcher before the setup thread gets to it, or
@@ -311,6 +311,7 @@ another one.
 | `.midiout` and the others that send | Do not open the port and send nothing |
 | `~sfrecord`, and `write` messages of `.coll`, `.textfile`, `~buffer` and others | Refused. All voices would write the same file |
 | `.metro` in ms, `.clocker` | Run on the block clock |
+| `~scope`, `~spectroscope`, `~plot` | Compute nothing and have no memory. The host sees the source, not a copy, so nobody is told (#1482) |
 
 **`.metro` and `.clocker`** use the timer thread, for two reasons a problem here. The timer has 256
 places for the whole process, and 16 voices with two metronomes take 32 of them. And it goes on while a
@@ -535,52 +536,59 @@ Known limits:
 
 ## Cost
 
-Measured on 25 December 2026 with a prototype outside the repository, linked with the objects of the
-`bench` preset (Release, gcc). AMD Ryzen AI 9 HX 370, Linux 7.3, 48 kHz, blocks of 128 samples (2.67 ms).
-The machine was in use, with a load of 5 to 8 on 24 threads. Each number is the median of 7 rounds,
-and the range is over 6 runs of the program (4 for the last row).
+Measured for #1482 with `Bench/patcher/bench_patcher_voice.cpp`: `python yse.py bench --filter PatchVoice`
+(Release, gcc). AMD Ryzen AI 9 HX 370, 48 kHz, blocks of 128 samples (2.67 ms), one thread. The
+machine was in use, with a load of 15 to 18 on 24 threads, so the best of the runs says what the code
+costs and the median what was left on that machine.
 
 - **small**: `~saw` into `~svf` with an `~adsr` on the cutoff and the level; 10 objects.
-- **large**: four such chains with vibrato, two LFOs, a second filter and `~overdrive`; 61 objects.
-- **vaVoice**: the built-in voice with one saw and a filter envelope, for comparison. The benchmark in
-  `Bench/` gives 4.2 µs for it.
+- **large**: four such chains with vibrato, an LFO, a second filter and `~overdrive`; 61 objects, with
+  eight `~svf` whose cutoff is a signal. It is heavier than the large patch of the prototype in #1478,
+  which took 12 µs.
+- **vaVoice**: the built-in voice with one saw and a filter envelope, for comparison.
 
-Time per voice per block, in µs, rendering the voices in turn on one thread:
+Time per voice per block, in µs, best and median of 12 runs:
 
 | Voices | small | large | vaVoice |
 | --- | --- | --- | --- |
-| 1 | 1.5 – 2.3 | 9.8 – 12.0 | 3.9 – 4.9 |
-| 8 | 1.6 – 2.3 | 10.4 – 13.9 | 3.9 – 5.9 |
-| 16 | 1.6 – 2.3 | 10.9 – 14.0 | 3.9 – 5.8 |
-| 32 | 1.7 – 2.3 | 11.0 – 12.5 | 3.9 – 5.2 |
-| 16 in a synth, with panning | 1.7 – 1.8 | 11.3 – 12.3 | 3.9 – 5.0 |
+| 1 | 1.6, 2.2 | 16.8, 23.1 | 3.9, 4.2 |
+| 8 | 1.7, 2.1 | 17.5, 24.7 | 3.9, 4.3 |
+| 16 | 1.7, 2.3 | 18.0, 21.0 | 3.9, 4.3 |
+| 32 | 1.8, 2.5 | 17.7, 45.4 | 3.9, 4.2 |
+| 16 in a synth, with panning | 1.8, 2.4 | 19.5, 32.7 | 4.1, 4.5 |
 
-The time per voice hardly rises with the number of voices. In half of a block fit about 780 small
-voices or 110 large ones, on one thread. A synth is one task for the render scheduler, so its voices
-do not spread over cores. 16 large voices take 7 % of a block. Silent voices take nothing.
+In half of a block fit about 750 small voices, 75 large ones or 340 of `vaVoice`, from the best time per
+voice at 32. A synth is one task for the render scheduler, so its voices do not spread over cores. Silent
+voices take nothing.
 
-Memory per copy:
+**Many large voices depend on the cache.** Some runs with 16 or 32 large voices took 100 to 140 µs per
+voice, which leaves room for about 10. Such a voice reads and writes about 130 KB in a block, 32 of them
+4 MB, and that is slow when other programs use the shared cache at the same time. It is about 2 KB of
+buffers in each of 61 objects, not one object that stands out.
 
-| Patch | KB |
-| --- | --- |
-| no objects | 255 |
-| small | 301 |
-| large | 536 |
-| `~sine`, `~dac` | 260 |
-| `~groove`, `~dac` | 781 |
-| `vaVoice`, for comparison | 57 |
+Per copy, before and after #1482 (KB of 1000 bytes; best time of 6 runs):
 
-So 16 voices take 5 to 9 MB, and 12 MB when the patch plays samples (without the samples, which are
-shared). Most of it is not the patch:
+| Patch | KB before | KB now | µs before | µs now |
+| --- | --- | --- | --- | --- |
+| no objects | 264 | 165 | 2.2 | 1.6 |
+| small | 313 | 214 | 50 | 40 |
+| large | 584 | 485 | 362 | 285 |
+| `~groove`, `~dac` | 805 | 191 | 134 | 9 |
+| small with `~scope` and `~spectroscope` | 983 | 228 | 195 | 90 |
+| `vaVoice`, for comparison | 1.4 | 1.4 | 0.1 | 0.1 |
 
-- 192 KB is two queues of 256 messages. The one for messages to the OSC handler has no use in a copy,
-  which saves 96 KB.
-- 520 KB is the file scheduler: four places of 128 KB for the text of a file. Every object that plays a
-  buffer asks for it, only to look up a name. If the text part is allocated when an object that reads
-  text joins, this is gone for most patches, voices or not.
+A copy of a `vaVoice` is this small because all voices share its patch. What #1482 took away:
 
-Both are cheap to do and belong to #1482, with new numbers. The queue for incoming values stays as it
-is: a copy has to take everything the source takes.
+- 98 KB, the queue for messages to the OSC handler. A patcher makes it with its first handler, so a copy
+  has none.
+- 520 KB, the places for the text of four files. They come with an object that reads or writes a file.
+  Every object that plays a buffer used to bring them, only to look up a name. This helps every patcher.
+- What `~scope`, `~spectroscope` and `~plot` keep, about 200 KB for a scope and 460 KB for a spectroscope,
+  and their time: the small patch with a scope and a spectroscope went from 6.6 to 2.0 µs per voice.
+
+Of the 165 KB that is left without objects, 98 KB is the queue for incoming values, which stays: a copy
+has to take everything the source takes. 46 KB is the table of messages for later, which only the objects
+with a delay use.
 
 ## What each issue does
 

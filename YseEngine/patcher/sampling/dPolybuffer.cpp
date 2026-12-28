@@ -175,7 +175,7 @@ void dPolybuffer::SetParent(pObject* newParent) {
   pObject::SetParent(newParent);
   // The scheduler every message goes through, built here so a message on the
   // audio thread finds it.
-  EnableFileIO();
+  EnableLargeFileIO();
 }
 
 // ─── messages ─────────────────────────────────────────────────────────────────

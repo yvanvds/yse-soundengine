@@ -212,6 +212,7 @@ void dSfinfo::Request(const char* text, std::size_t textLength) {
 // ─── the background half ──────────────────────────────────────────────────────
 
 bool dSfinfo::RunTask(char* args, std::size_t argBytes, const char* path) {
+  static_assert(sizeof(sfinfoTask) <= fileScheduler::SMALL_CAPACITY, "needs EnableLargeFileIO");
   static_assert(std::is_trivially_copyable<sfinfoTask>::value,
                 "an sfinfoTask is copied into a scheduler slot with memcpy");
   if (argBytes != sizeof(sfinfoTask)) return false;

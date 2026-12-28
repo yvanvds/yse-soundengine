@@ -3,8 +3,9 @@
  *   https://github.com/google/music-synthesizer-for-android
  * Ported into the YSE sound engine for issue #176. Wrapped in the
  * YSE::DSP::msfa namespace (the module-global lookup table is now namespaced);
- * otherwise unchanged. Upstream Apache-2.0 license header preserved below; see
- * the repository NOTICE file for attribution.
+ * lookup() limits the pitch to the top of the table (#1614); otherwise unchanged.
+ * Upstream Apache-2.0 license header preserved below; see the repository NOTICE
+ * file for attribution.
  */
 
 /*
@@ -39,6 +40,8 @@ namespace YSE {
 #define SAMPLE_SHIFT (24 - LG_N_SAMPLES)
 
 #define MAX_LOGFREQ_INT 20
+// The highest pitch of the table, just below 2^21 Hz.
+#define MAX_LOGFREQ (((MAX_LOGFREQ_INT + 1) << 24) - 1)
 
       static int32_t lut[N_SAMPLES + 1];
 
@@ -51,9 +54,10 @@ namespace YSE {
         }
       }
 
-      // Note: if logfreq is more than 20.0, the results will be inaccurate. However,
-      // that will be many times the Nyquist rate.
+      // A higher pitch than MAX_LOGFREQ gives the result of MAX_LOGFREQ: the shift count
+      // below would be negative. That is many times the Nyquist rate. (#1614)
       int32_t Freqlut::lookup(int32_t logfreq) {
+        if (logfreq > MAX_LOGFREQ) logfreq = MAX_LOGFREQ;
         int ix = (logfreq & 0xffffff) >> SAMPLE_SHIFT;
 
         int32_t y0 = lut[ix];

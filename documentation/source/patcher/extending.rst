@@ -1099,7 +1099,8 @@ overrides only the ones it needs. Each one is documented in full in
        ``.dict.deserialize``
    * - ``SetParent``
      - When the object joins a patcher
-     - File objects call ``EnableFileIO()`` here
+     - File objects call ``EnableFileIO()`` here, or ``EnableLargeFileIO()``
+       when they read or write a file with ``RequestRead`` or ``RequestWrite``
    * - ``DeliverDeferred`` / ``DeliverFileResult``
      - When a message the object scheduled, or a file it asked for, is ready
      - ``.delay``, ``.pipe``, ``.coll``, ``.textfile``

@@ -60,7 +60,8 @@ namespace YSE {
       // ─── voice unpackers ─────────────────────────────────────────────────
 
       // Unpack one 128-byte packed voice into a patch. `src` must hold at least
-      // kPackedVoiceSize bytes. Bit-packed fields are split per the DX7 spec.
+      // kPackedVoiceSize bytes. Bit-packed fields are split per the DX7 spec. A byte
+      // can hold more than its field allows: the patch is limited to the ranges.
       void unpackPacked(const uint8_t* src, fmPatch& p) {
         std::memset(&p, 0, sizeof(p));
         for (int op = 0; op < 6; ++op) {
@@ -103,11 +104,13 @@ namespace YSE {
         for (int i = 0; i < 10; ++i)
           p.name[i] = static_cast<char>(g[16 + i]);
         p.opEnabled = 0x3f; // not carried in the DX7 voice; default all on
+        p = p.limited();
       }
 
       // Unpack one unpacked-format voice (155 or 156 bytes) into a patch. The
       // unpacked byte order already matches the MSFA image, so this is a
-      // field-for-field copy with defensive masking on the bit-width fields.
+      // field-for-field copy with defensive masking on the bit-width fields, and
+      // the other fields limited to their ranges.
       void unpackUnpacked(const uint8_t* v, fmPatch& p) {
         std::memset(&p, 0, sizeof(p));
         for (int op = 0; op < 6; ++op) {
@@ -149,6 +152,7 @@ namespace YSE {
         for (int i = 0; i < 10; ++i)
           p.name[i] = static_cast<char>(v[145 + i]);
         p.opEnabled = 0x3f;
+        p = p.limited();
       }
 
       // Fill `out` from a raw (unframed) payload identified purely by length.

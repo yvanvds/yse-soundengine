@@ -710,25 +710,24 @@ therefore goes through the manager setup path
 ([§8](#manager-and-lifecycle)), off the audio thread. The inbox carries
 only bounded, allocation-free control events.
 
-The message is a tagged union, following `sound/soundMessage.h`:
+The message has an ID and a payload for each op. Only the payload of its ID
+is set:
 
 ```cpp
 namespace YSE { namespace SYNTH {
 class messageObject {
 public:
   MESSAGE ID;
-  union {
-    struct { Int channel; Int note;    Flt velocity; } noteOn;   // NOTE_ON
-    struct { Int channel; Int note;    Flt velocity; } noteOff;  // NOTE_OFF
-    struct { Int channel; }                            allOff;   // ALL_NOTES_OFF (0 = all)
-    struct { Int channel; Flt value; }                 wheel;    // PITCH_WHEEL  [-1,1]
-    struct { Int channel; Int number; Flt value; }     cc;       // CONTROLLER   [0,1]
-    struct { Int channel; Int note;    Flt value; }    touch;    // AFTERTOUCH   (note -1 = channel)
-    struct { Int channel; Bool down; }                 pedal;    // SUSTAIN / SOSTENUTO / SOFTPEDAL
-    struct { Bool on; Flt offset, crossfade, glide; }  legato;   // LEGATO       (seconds)
-    struct { MONO_MODE mode; NOTE_PRIORITY priority; } mono;     // MONO
-    struct { Flt seconds; GLIDE_MODE mode; }           glide;    // GLIDE
-  };
+  struct { Int channel; Int note;    Flt velocity; } noteOn;   // NOTE_ON
+  struct { Int channel; Int note;    Flt velocity; } noteOff;  // NOTE_OFF
+  struct { Int channel; }                            allOff;   // ALL_NOTES_OFF (0 = all)
+  struct { Int channel; Flt value; }                 wheel;    // PITCH_WHEEL  [-1,1]
+  struct { Int channel; Int number; Flt value; }     cc;       // CONTROLLER   [0,1]
+  struct { Int channel; Int note;    Flt value; }    touch;    // AFTERTOUCH   (note -1 = channel)
+  struct { Int channel; Bool down; }                 pedal;    // SUSTAIN / SOSTENUTO / SOFTPEDAL
+  struct { Bool on; Flt offset, crossfade, glide; }  legato;   // LEGATO       (seconds)
+  struct { MONO_MODE mode; NOTE_PRIORITY priority; } mono;     // MONO
+  struct { Flt seconds; GLIDE_MODE mode; }           glide;    // GLIDE
 };
 }}
 ```
@@ -750,8 +749,10 @@ public:
 
 The old `synthMessage.h` used a loosely-typed union (`U16 uIntValue[3];
 Flt vecValue[3]; …`) that carried a latent field-aliasing bug. The new
-message uses **named per-op structs** in the union so each op reads and
-writes exactly the fields it means — no positional aliasing.
+message uses **named per-op structs** so each op reads and writes exactly
+the fields it means — no positional aliasing. They are no union since #1616:
+SonarCloud reported reads of the union as type punning. A message is 132
+bytes instead of 24, which costs about 2 ns to push and pop.
 
 ---
 

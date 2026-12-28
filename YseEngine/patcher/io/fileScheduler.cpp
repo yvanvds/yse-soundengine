@@ -206,6 +206,13 @@ fileScheduler::~fileScheduler() {
   WaitIdle();
 }
 
+void fileScheduler::AddLargePlaces() {
+  if (largeStore_ != nullptr) return;
+  // Not cleared: a slot's bytes are read only up to its byteCount.
+  largeStore_.reset(new char[CAPACITY * BYTES_CAPACITY]);
+  large_.store(largeStore_.get(), std::memory_order_release);
+}
+
 void fileScheduler::fileJob::run() {
   owner->RunSlot(*slot);
 }
@@ -236,6 +243,14 @@ FILE_REQUEST fileScheduler::Arm(pObject* target, int tag, FILE_OP op, const char
     return FILE_REQUEST::REFUSED;
   }
 
+  // Any file may be this large. A task's arguments seldom are (issue #1482).
+  const bool isLarge = op != FILE_OP::TASK || byteCount > SMALL_CAPACITY;
+  char* const large = isLarge ? large_.load(std::memory_order_acquire) : nullptr;
+  if (isLarge && large == nullptr) {
+    dropped_.fetch_add(1, std::memory_order_relaxed);
+    return FILE_REQUEST::REFUSED;
+  }
+
   // One CAS attempt per slot, CAPACITY slots: a bounded, lock-free walk. A
   // failed CAS means another thread just claimed that slot — skip it rather
   // than retry, so no handler ever spins here.
@@ -253,6 +268,7 @@ FILE_REQUEST fileScheduler::Arm(pObject* target, int tag, FILE_OP op, const char
     // exists — no allocation, which is what lets this run on the audio thread.
     if (pathLength > 0) std::memcpy(e.path, path, pathLength);
     e.path[pathLength] = '\0';
+    e.bytes = isLarge ? large + i * BYTES_CAPACITY : e.small;
     if (carriesBytes && byteCount > 0) {
       std::memcpy(e.bytes, bytes, byteCount);
     }

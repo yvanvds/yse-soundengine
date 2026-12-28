@@ -10,7 +10,9 @@
 #include "voiceFactory.hpp"
 
 #include "../dsp/fm/fmVoice.hpp"
+#include "modalVoice.hpp"
 #include "sineVoice.hpp"
+#include "stringVoice.hpp"
 #include "vaVoice.hpp"
 
 namespace YSE {
@@ -24,6 +26,10 @@ namespace YSE {
         return std::make_unique<vaVoice>();
       case VOICE_FM:
         return std::make_unique<fmVoice>();
+      case VOICE_STRING:
+        return std::make_unique<stringVoice>();
+      case VOICE_MODAL:
+        return std::make_unique<modalVoice>();
       case VOICE_TYPE_COUNT_:
         break;
       }

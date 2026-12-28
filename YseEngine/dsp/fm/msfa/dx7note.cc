@@ -121,6 +121,9 @@ namespace YSE {
       static const uint8_t pitchmodsenstab[] = {0, 10, 20, 33, 55, 92, 153, 255};
 
       void Dx7Note::init(const char patch[156], int midinote, int velocity) {
+        // The feedback operator starts from rest too, not from the end of the note before.
+        fb_buf_[0] = 0;
+        fb_buf_[1] = 0;
         set(patch, midinote, velocity, false);
       }
 

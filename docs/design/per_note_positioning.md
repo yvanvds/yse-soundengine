@@ -570,7 +570,7 @@ voice-slot indices. Because it rides the existing inbox, it inherits the
 inbox's SPSC discipline and overflow policy verbatim; no new queue, no new
 thread contract.
 
-The `Pos` payload (three `Flt`) fits the existing tagged-union message
+The `Pos` payload (three `Flt`) fits the existing tagged message
 ([synth_core.md §6][doc-synth]) with a new named struct per op — no
 positional aliasing, matching the synth-core message discipline.
 

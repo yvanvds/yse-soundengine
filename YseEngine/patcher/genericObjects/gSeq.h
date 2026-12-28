@@ -240,7 +240,7 @@ namespace YSE {
      *  audio callback. #683's ``fileScheduler`` is the shared answer and this is
      *  its fourth consumer, after ``.textfile`` (#687), ``.qlist`` (#689) and
      *  ``.mtr`` (#691), following the same recipe: ``SetParent`` calls
-     *  ``EnableFileIO()``, the handler makes a wait-free slot claim, the write
+     *  ``EnableLargeFileIO()``, the handler makes a wait-free slot claim, the write
      *  payload is built into a buffer reserved at construction, and
      *  ``DeliverFileResult`` parses the bytes in the dispatch frame the patcher
      *  hands out at the top of a later block.

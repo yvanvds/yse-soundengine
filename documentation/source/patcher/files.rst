@@ -61,8 +61,10 @@ Limits
 ------
 
 The file slots belong to the patcher and are shared by all its objects. The
-patcher allocates them (about half a megabyte) the first time a
-file-capable object joins it.
+patcher allocates the space for the files (about half a megabyte) the first time
+an object that reads or writes a file through them joins it, such as ``.coll``
+or ``~seq``, and for ``~polybuffer``. An object that only plays or fills a
+``~buffer`` does not need that space.
 
 .. list-table::
    :header-rows: 1

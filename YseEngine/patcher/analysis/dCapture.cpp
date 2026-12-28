@@ -88,7 +88,7 @@ void dCapture::SetParent(pObject* newParent) {
   pObject::SetParent(newParent);
   // Control thread: the patcher's file table is built here, so a 'write' on
   // the audio thread only claims a slot in it.
-  EnableFileIO();
+  EnableLargeFileIO();
 }
 
 // Control thread: a list parameter rebuilds the object, so these run on one

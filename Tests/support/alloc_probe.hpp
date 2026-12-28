@@ -47,6 +47,10 @@ namespace TestHelpers {
     // Allocation failure, same thread scoping — see AllocFailScope below.
     void failArm() noexcept;
     void failDisarm() noexcept;
+
+    // Filled allocations, same thread scoping — see AllocFillScope below.
+    void fillArm(unsigned char byte) noexcept;
+    void fillDisarm() noexcept;
   } // namespace detail
 
   // ── Thread scope (issue #701) ─────────────────────────────────────────────
@@ -197,6 +201,24 @@ namespace TestHelpers {
   // True when an AllocFailScope really makes allocations fail. Measured once,
   // like the two predicates above; not to be called inside a scope.
   bool probeCanFailAllocations();
+
+  // ── Filled allocations (issue #1608) ──────────────────────────────────────
+  //
+  // While an AllocFillScope is open, every block `operator new` / `new[]` hands
+  // to the thread that opened it is filled with one byte. An object built in
+  // the scope finds that byte in each member its constructor forgets, private
+  // allocations (a pimpl) included. Build the same object over two bytes and
+  // compare what they do. Inert in the same builds as AllocFailScope.
+  struct AllocFillScope {
+    explicit AllocFillScope(unsigned char byte) noexcept {
+      detail::fillArm(byte);
+    }
+    ~AllocFillScope() noexcept {
+      detail::fillDisarm();
+    }
+    AllocFillScope(const AllocFillScope&) = delete;
+    AllocFillScope& operator=(const AllocFillScope&) = delete;
+  };
 
   // RAII activation: zeroes the counter and arms the probe for its lifetime —
   // on the constructing thread only.

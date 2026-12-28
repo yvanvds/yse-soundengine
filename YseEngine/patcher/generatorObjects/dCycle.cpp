@@ -309,6 +309,7 @@ MESSAGES() {
 // ─── the background half ──────────────────────────────────────────────────────
 
 bool dCycle::RunTask(char* args, std::size_t argBytes) {
+  static_assert(sizeof(rebindTask) <= fileScheduler::SMALL_CAPACITY, "needs EnableLargeFileIO");
   static_assert(std::is_trivially_copyable<rebindTask>::value,
                 "a rebindTask is copied into a scheduler slot with memcpy");
   if (argBytes != sizeof(rebindTask)) return false;

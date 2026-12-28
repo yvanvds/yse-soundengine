@@ -328,9 +328,100 @@ namespace {
     YSE::Pos place;
   };
 
+  // What the voice of the last note heard of its channel.
+  struct Heard {
+    Flt note, velocity, wheel, touch, breath, sustain, sostenuto, soft;
+  };
+  class listeningVoice final : public dspVoice {
+  public:
+    explicit listeningVoice(Heard* h) : dspVoice(1), heard(h) {}
+    dspVoice* clone() override {
+      return new listeningVoice(*this);
+    }
+    void process(SOUND_STATUS& intent) override {
+      if (intent == YSE::SS_WANTSTOPLAY || intent == YSE::SS_WANTSTORESTART)
+        intent = YSE::SS_PLAYING;
+      if (intent != YSE::SS_PLAYING) intent = YSE::SS_STOPPED;
+      *heard = {static_cast<Flt>(Note(getFrequency())),
+                getVelocity(),
+                getPitchWheel(),
+                getAftertouch(),
+                getController(2),
+                getController(64),
+                getController(66),
+                getController(67)};
+      samples[0] = intent == YSE::SS_PLAYING ? 1.f : 0.f;
+    }
+
+  private:
+    Heard* heard;
+  };
+
 } // namespace
 
 TEST_SUITE("synth") {
+
+  // ─── the messages ─────────────────────────────────────────────────────────
+
+  TEST_CASE("synth message: each ID reads its own payload, whatever the others hold (#1616)") {
+    messageObject m;
+    m.noteOn = {1, 60, 0.75f};
+    m.noteOff = {1, 60, 0.f};
+    m.allOff = {2};
+    m.wheel = {1, -0.5f};
+    m.cc = {1, 2, 0.25f};
+    m.touch = {1, 60, 0.375f};
+    m.pedal = {1, true};
+    m.handlerParam = {3, 0.625f};
+    m.notePosition = {1, 60, 3.f, 4.f, 5.f};
+    m.legato = {true, 0.f, 0.01f, 0.f};
+    m.mono = {MONO_RETRIGGER, PRIORITY_LAST};
+    m.glide = {0.5f, GLIDE_ALWAYS};
+
+    Heard heard{};
+    listeningVoice voice(&heard);
+    Keys keys(voice, 1);
+    const auto send = [&](MESSAGE id) {
+      m.ID = id;
+      keys.impl.sendMessage(m);
+    };
+    // In one block, so that one message object of the synth takes all of them.
+    for (const MESSAGE id : {GLIDE, MONO, LEGATO, HANDLER_PARAM, NOTE_ON, PITCH_WHEEL, CONTROLLER,
+                             AFTERTOUCH, SUSTAIN, SOSTENUTO, NOTE_POSITION})
+      send(id);
+    keys.Render(1);
+    CHECK(heard.note == doctest::Approx(60.f));
+    CHECK(heard.velocity == 0.75f);
+    CHECK(heard.wheel == -0.5f);
+    CHECK(heard.breath == 0.25f);
+    CHECK(heard.touch == 0.375f);
+    CHECK(heard.sustain == 1.f);
+    CHECK(heard.sostenuto == 1.f);
+    CHECK(heard.soft == 0.f);
+    CHECK(keys.impl.getVoicePosition(1, 60).x == doctest::Approx(3.f));
+    CHECK(keys.impl.getVoicePosition(1, 60).y == doctest::Approx(4.f));
+    CHECK(keys.impl.getVoicePosition(1, 60).z == doctest::Approx(5.f));
+
+    // The next note takes over the voice once it faded out, and glides up from 60.
+    m.noteOn.note = 72;
+    send(NOTE_ON);
+    send(SOFTPEDAL);
+    keys.Render(10);
+    CHECK(heard.soft == 1.f);
+    CHECK(heard.note > 60.f);
+    CHECK(heard.note < 62.f);
+
+    // All notes off was for channel 2. The note ends with its key and the pedals.
+    send(ALL_NOTES_OFF);
+    CHECK(keys.Render(2) > 0.f);
+    send(NOTE_OFF);
+    m.noteOff.note = 72;
+    send(NOTE_OFF);
+    m.pedal.down = false;
+    send(SUSTAIN);
+    send(SOSTENUTO);
+    CHECK(keys.Settled() == 0.f);
+  }
 
   // ─── which key sounds ─────────────────────────────────────────────────────
 

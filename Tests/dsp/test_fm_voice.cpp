@@ -10,6 +10,10 @@
 //   - all 32 algorithms instantiate and render finite, non-silent audio
 //     (algorithm routing + feedback stability),
 //   - clone() shares the patch but keeps independent per-voice state,
+//   - the first note does not depend on what the memory of the voice held, and a
+//     later note not on the end of the one before (#1608),
+//   - values out of range are limited on their way to the core (#1610),
+//   - a pitch above the frequency table stays at the top of it (#1614),
 //   - process() does not allocate after warm-up,
 //   - fmPatch::toUnpacked lays fields out at the byte offsets #177 depends on.
 //
@@ -19,11 +23,15 @@
 // actual SAMPLERATE so the tests hold at any rate.
 
 #include <doctest/doctest.h>
+#include <algorithm>
 #include <cmath>
+#include <cstdint>
+#include <memory>
 #include <vector>
 
 #include "dsp/fm/fmVoice.hpp"
 #include "dsp/fm/fmPatch.hpp"
+#include "dsp/fm/msfa/freqlut.h"
 #include "dsp/fourier/fft.hpp"
 #include "dsp/math.hpp"
 #include "support/audio_helpers.hpp"
@@ -239,6 +247,238 @@ TEST_SUITE("dsp") {
     fb->process(ib);
     CHECK(TestHelpers::measureRms(fa->samples[0]) > 0.005f);
     CHECK(TestHelpers::measureRms(fb->samples[0]) == doctest::Approx(0.f));
+  }
+
+  // ─── known start values (#1608) ───────────────────────────────────────────
+
+  // The samples of `blocks` blocks of a new note 60 on `v`.
+  static std::vector<float> renderNote(fmVoice & v, int blocks) {
+    std::vector<float> out;
+    v.frequency(60.f);
+    v.velocity(1.f);
+    SOUND_STATUS intent = YSE::SS_WANTSTOPLAY;
+    for (int b = 0; b < blocks; ++b) {
+      v.process(intent);
+      const float* d = v.samples[0].getPtr();
+      out.insert(out.end(), d, d + v.samples[0].getLength());
+    }
+    return out;
+  }
+
+  // Full feedback, and an LFO that moves the pitch.
+  static fmPatch feedbackPatch(int algorithm, int waveform, bool sync) {
+    fmPatch p = fmPatch::brass();
+    p.algorithm = static_cast<uint8_t>(algorithm);
+    p.feedback = 7;
+    p.lfoSpeed = 80;
+    p.lfoPitchModDepth = 50;
+    p.pitchModSens = 3;
+    p.lfoWaveform = static_cast<uint8_t>(waveform);
+    p.lfoSync = sync ? 1 : 0;
+    return p;
+  }
+
+  TEST_CASE("fmVoice: the first note does not depend on what the memory held (#1608)") {
+    const auto render = [](const fmPatch& p, unsigned char byte, bool cloned) {
+      std::unique_ptr<fmVoice> v;
+      std::unique_ptr<YSE::SYNTH::dspVoice> copy;
+      {
+        TestHelpers::AllocFillScope fill(byte);
+        v = std::make_unique<fmVoice>();
+        v->setPatch(p);
+        if (cloned) copy.reset(v->clone());
+      }
+      return renderNote(cloned ? dynamic_cast<fmVoice&>(*copy) : *v, 60);
+    };
+    // Each algorithm has its own way through the buffers of the core.
+    for (int algorithm = 0; algorithm < 32; ++algorithm) {
+      const int waveform = algorithm % 6;
+      for (const bool sync : {true, false}) {
+        CAPTURE(algorithm);
+        CAPTURE(waveform);
+        CAPTURE(sync);
+        const fmPatch p = feedbackPatch(algorithm, waveform, sync);
+        const bool cloned = algorithm % 2 == 1;
+        const std::vector<float> zeroed = render(p, 0x00, cloned);
+        CHECK(render(p, 0x5A, cloned) == zeroed);
+        CHECK(render(p, 0xA5, cloned) == zeroed);
+      }
+    }
+  }
+
+  TEST_CASE("fmVoice: a new note starts without the feedback of the note before (#1608)") {
+    fmVoice v;
+    // The LFO starts again with the key, so nothing else goes on between the notes.
+    v.setPatch(feedbackPatch(21, 0, true));
+    const std::vector<float> first = renderNote(v, 20);
+    CHECK(renderNote(v, 20) == first);
+  }
+
+  // ─── values out of range (#1610) ──────────────────────────────────────────
+
+  // One byte of the patch, and the highest value it can have.
+  struct PatchField {
+    const char* name;
+    uint8_t& value;
+    uint8_t highest;
+  };
+
+  // Every field but the name. The fields of `op` stand for those of all operators.
+  static std::vector<PatchField> patchFields(fmPatch & p, int op) {
+    YSE::SYNTH::fmOperator& o = p.op[op];
+    std::vector<PatchField> fields = {
+        {"levelScaleBreakPoint", o.levelScaleBreakPoint, 99},
+        {"levelScaleLeftDepth", o.levelScaleLeftDepth, 99},
+        {"levelScaleRightDepth", o.levelScaleRightDepth, 99},
+        {"levelScaleLeftCurve", o.levelScaleLeftCurve, 3},
+        {"levelScaleRightCurve", o.levelScaleRightCurve, 3},
+        {"rateScaling", o.rateScaling, 7},
+        {"ampModSens", o.ampModSens, 3},
+        {"keyVelSens", o.keyVelSens, 7},
+        {"outputLevel", o.outputLevel, 99},
+        {"oscMode", o.oscMode, 1},
+        {"freqCoarse", o.freqCoarse, 31},
+        {"freqFine", o.freqFine, 99},
+        {"detune", o.detune, 14},
+        {"algorithm", p.algorithm, 31},
+        {"feedback", p.feedback, 7},
+        {"oscKeySync", p.oscKeySync, 1},
+        {"lfoSpeed", p.lfoSpeed, 99},
+        {"lfoDelay", p.lfoDelay, 99},
+        {"lfoPitchModDepth", p.lfoPitchModDepth, 99},
+        {"lfoAmpModDepth", p.lfoAmpModDepth, 99},
+        {"lfoSync", p.lfoSync, 1},
+        {"lfoWaveform", p.lfoWaveform, 5},
+        {"pitchModSens", p.pitchModSens, 7},
+        {"transpose", p.transpose, 48},
+        {"opEnabled", p.opEnabled, 0x3f},
+    };
+    for (int i = 0; i < 4; ++i) {
+      fields.push_back({"egRate", o.egRate[i], 99});
+      fields.push_back({"egLevel", o.egLevel[i], 99});
+      fields.push_back({"pitchEgRate", p.pitchEgRate[i], 99});
+      fields.push_back({"pitchEgLevel", p.pitchEgLevel[i], 99});
+    }
+    return fields;
+  }
+
+  static std::vector<char> unpacked(const fmPatch& p) {
+    std::vector<char> bytes(156);
+    p.toUnpacked(bytes.data());
+    return bytes;
+  }
+
+  TEST_CASE("fmPatch: toUnpacked limits every field to its range (#1610)") {
+    const size_t count = [] {
+      fmPatch p{};
+      return patchFields(p, 0).size();
+    }();
+    for (int op = 0; op < 6; ++op) {
+      for (size_t f = 0; f < count; ++f) {
+        fmPatch p = feedbackPatch(4, 2, true);
+        const PatchField field = patchFields(p, op)[f];
+        CAPTURE(op);
+        CAPTURE(field.name);
+        field.value = field.highest;
+        const std::vector<char> highest = unpacked(p);
+        // In range: the byte goes through as it is.
+        CHECK(std::count(highest.begin(), highest.end(), static_cast<char>(field.highest)) > 0);
+        field.value = static_cast<uint8_t>(field.highest - 1);
+        CHECK(unpacked(p) != highest);
+        // 128 and up are negative where char is signed.
+        for (const int value : {field.highest + 1, 127, 128, 255}) {
+          CAPTURE(value);
+          field.value = static_cast<uint8_t>(value);
+          CHECK(unpacked(p) == highest);
+        }
+      }
+    }
+  }
+
+  TEST_CASE("fmVoice: a value out of range plays as the highest in range (#1610)") {
+    const size_t count = [] {
+      fmPatch p{};
+      return patchFields(p, 0).size();
+    }();
+    const auto render = [](const fmPatch& p) {
+      fmVoice v;
+      v.setPatch(p);
+      return renderNote(v, 20);
+    };
+    for (size_t f = 0; f < count; ++f) {
+      fmPatch p = feedbackPatch(4, 2, true);
+      const PatchField field = patchFields(p, 1)[f];
+      CAPTURE(field.name);
+      field.value = field.highest;
+      const std::vector<float> highest = render(p);
+      for (const int value : {field.highest + 1, 127, 128, 255}) {
+        CAPTURE(value);
+        field.value = static_cast<uint8_t>(value);
+        CHECK(render(p) == highest);
+      }
+    }
+  }
+
+  TEST_CASE("fmVoice: a note takes over the voice with an algorithm out of range too (#1610)") {
+    fmVoice v;
+    v.parameters().algorithm = 200;
+    renderNote(v, 1);
+    CHECK(v.restarts());
+  }
+
+  // ─── a pitch above the frequency table (#1614) ────────────────────────────
+
+  TEST_CASE("fmVoice: the frequency table goes up to 2^21 Hz and stays there (#1614)") {
+    using YSE::DSP::msfa::Freqlut;
+    fmVoice v; // fills the table
+    // Q24 octaves: 21.0 is 2^21 Hz.
+    const int32_t end = 21 << 24;
+    const int32_t top = Freqlut::lookup(end - 1);
+    CHECK(top == doctest::Approx(std::pow(2.0, 45) / YSE::SAMPLERATE).epsilon(1e-6));
+    // An octave lower is half of it, so the top of the table is not cut off.
+    CHECK(std::abs(Freqlut::lookup(end - 1 - (1 << 24)) - top / 2) <= 1);
+
+    int32_t last = 0;
+    for (int32_t pitch = 0; pitch < end; pitch += 99991) {
+      const int32_t step = Freqlut::lookup(pitch);
+      if (step < last) FAIL_CHECK("the pitch falls at " << pitch);
+      last = step;
+    }
+    CHECK(last <= top);
+    // No patch goes above 25 octaves.
+    for (int32_t pitch = end; pitch < 25 << 24; pitch += 99991) {
+      if (Freqlut::lookup(pitch) != top) FAIL_CHECK("not the highest pitch at " << pitch);
+    }
+  }
+
+  TEST_CASE("fmVoice: an operator above the frequency table keeps running (#1614)") {
+    const auto render = [](int pitchLevel) {
+      fmPatch p = fmPatch::sine();
+      for (auto& o : p.op) {
+        o.freqCoarse = 31;
+        o.freqFine = 99;
+      }
+      for (int i = 0; i < 4; ++i) {
+        p.pitchEgRate[i] = 99;
+        p.pitchEgLevel[i] = static_cast<uint8_t>(pitchLevel);
+      }
+      fmVoice v;
+      v.setPatch(p);
+      v.frequency(127.f);
+      v.velocity(1.f);
+      YSE::DSP::buffer out(2048);
+      out = 0.f;
+      REQUIRE(captureSustain(v, out, 2048) == 2048);
+      const float* d = out.getPtr();
+      return std::vector<float>(d, d + 2048);
+    };
+    // Key 127 with this ratio is at 19.6 octaves, and level 99 adds almost 4.
+    const std::vector<float> highest = render(99);
+    const auto range = std::minmax_element(highest.begin(), highest.end());
+    CHECK(*range.first < -0.005f);
+    CHECK(*range.second > 0.005f);
+    // 1.8 octaves more is above the table too: the same pitch.
+    CHECK(render(92) == highest);
   }
 
   // ─── real-time discipline ─────────────────────────────────────────────────

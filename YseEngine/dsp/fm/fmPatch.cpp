@@ -15,9 +15,53 @@
 namespace YSE {
   namespace SYNTH {
 
+    fmPatch fmPatch::limited() const {
+      const auto limit = [](uint8_t& value, uint8_t highest) {
+        if (value > highest) value = highest;
+      };
+      fmPatch p = *this;
+      for (fmOperator& o : p.op) {
+        for (int i = 0; i < 4; i++) {
+          limit(o.egRate[i], 99);
+          limit(o.egLevel[i], 99);
+        }
+        limit(o.levelScaleBreakPoint, 99);
+        limit(o.levelScaleLeftDepth, 99);
+        limit(o.levelScaleRightDepth, 99);
+        limit(o.levelScaleLeftCurve, 3);
+        limit(o.levelScaleRightCurve, 3);
+        limit(o.rateScaling, 7);
+        limit(o.ampModSens, 3);
+        limit(o.keyVelSens, 7);
+        limit(o.outputLevel, 99);
+        limit(o.oscMode, 1);
+        limit(o.freqCoarse, 31);
+        limit(o.freqFine, 99);
+        limit(o.detune, 14);
+      }
+      for (int i = 0; i < 4; i++) {
+        limit(p.pitchEgRate[i], 99);
+        limit(p.pitchEgLevel[i], 99);
+      }
+      limit(p.algorithm, 31);
+      limit(p.feedback, 7);
+      limit(p.oscKeySync, 1);
+      limit(p.lfoSpeed, 99);
+      limit(p.lfoDelay, 99);
+      limit(p.lfoPitchModDepth, 99);
+      limit(p.lfoAmpModDepth, 99);
+      limit(p.lfoSync, 1);
+      limit(p.lfoWaveform, 5);
+      limit(p.pitchModSens, 7);
+      limit(p.transpose, 48);
+      limit(p.opEnabled, 0x3f);
+      return p;
+    }
+
     void fmPatch::toUnpacked(char dest[156]) const {
+      const fmPatch p = limited();
       for (int i = 0; i < 6; i++) {
-        const fmOperator& o = op[i];
+        const fmOperator& o = p.op[i];
         char* d = dest + i * 21;
         d[0] = static_cast<char>(o.egRate[0]);
         d[1] = static_cast<char>(o.egRate[1]);
@@ -41,28 +85,28 @@ namespace YSE {
         d[19] = static_cast<char>(o.freqFine);
         d[20] = static_cast<char>(o.detune);
       }
-      dest[126] = static_cast<char>(pitchEgRate[0]);
-      dest[127] = static_cast<char>(pitchEgRate[1]);
-      dest[128] = static_cast<char>(pitchEgRate[2]);
-      dest[129] = static_cast<char>(pitchEgRate[3]);
-      dest[130] = static_cast<char>(pitchEgLevel[0]);
-      dest[131] = static_cast<char>(pitchEgLevel[1]);
-      dest[132] = static_cast<char>(pitchEgLevel[2]);
-      dest[133] = static_cast<char>(pitchEgLevel[3]);
-      dest[134] = static_cast<char>(algorithm);
-      dest[135] = static_cast<char>(feedback);
-      dest[136] = static_cast<char>(oscKeySync);
-      dest[137] = static_cast<char>(lfoSpeed);
-      dest[138] = static_cast<char>(lfoDelay);
-      dest[139] = static_cast<char>(lfoPitchModDepth);
-      dest[140] = static_cast<char>(lfoAmpModDepth);
-      dest[141] = static_cast<char>(lfoSync);
-      dest[142] = static_cast<char>(lfoWaveform);
-      dest[143] = static_cast<char>(pitchModSens);
-      dest[144] = static_cast<char>(transpose);
+      dest[126] = static_cast<char>(p.pitchEgRate[0]);
+      dest[127] = static_cast<char>(p.pitchEgRate[1]);
+      dest[128] = static_cast<char>(p.pitchEgRate[2]);
+      dest[129] = static_cast<char>(p.pitchEgRate[3]);
+      dest[130] = static_cast<char>(p.pitchEgLevel[0]);
+      dest[131] = static_cast<char>(p.pitchEgLevel[1]);
+      dest[132] = static_cast<char>(p.pitchEgLevel[2]);
+      dest[133] = static_cast<char>(p.pitchEgLevel[3]);
+      dest[134] = static_cast<char>(p.algorithm);
+      dest[135] = static_cast<char>(p.feedback);
+      dest[136] = static_cast<char>(p.oscKeySync);
+      dest[137] = static_cast<char>(p.lfoSpeed);
+      dest[138] = static_cast<char>(p.lfoDelay);
+      dest[139] = static_cast<char>(p.lfoPitchModDepth);
+      dest[140] = static_cast<char>(p.lfoAmpModDepth);
+      dest[141] = static_cast<char>(p.lfoSync);
+      dest[142] = static_cast<char>(p.lfoWaveform);
+      dest[143] = static_cast<char>(p.pitchModSens);
+      dest[144] = static_cast<char>(p.transpose);
       for (int i = 0; i < 10; i++)
-        dest[145 + i] = name[i];
-      dest[155] = static_cast<char>(opEnabled);
+        dest[145 + i] = p.name[i];
+      dest[155] = static_cast<char>(p.opEnabled);
     }
 
     // ─── built-in voices ─────────────────────────────────────────────────────

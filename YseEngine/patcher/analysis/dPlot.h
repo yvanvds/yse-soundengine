@@ -67,6 +67,9 @@ namespace YSE {
      *  background (``bufferBinding``, #1256). Frames reach the host through
      *  ``DSP::plotData``'s triple buffer; host reads take a mutex only they
      *  share, never the audio thread. The wrapper contains no sample math.
+     *
+     *  In the copy of a synth voice it takes no data and has no memory for it,
+     *  because the host only sees the patch itself (issue #1482).
      */
     PATCHER_CLASS(dPlot, YSE::OBJ::D_PLOT)
     _NO_MESSAGES
@@ -85,6 +88,7 @@ namespace YSE {
     std::string GetGuiValueAt(unsigned int index) override;
 
     void SetParent(pObject* newParent) override;
+    void EnterVoiceCopy() override;
 
     /** @brief Messages dropped (two senders at once, or a full ring).
      *         Diagnostics and tests. */
@@ -121,7 +125,7 @@ namespace YSE {
     // Audio thread: apply every command queued.
     void Drain();
 
-    std::unique_ptr<DSP::plotData> fn;
+    std::unique_ptr<DSP::plotData> fn; // null in the copy of a synth voice
     std::vector<std::unique_ptr<bufferBinding<DSP::sampleBufferReader>>> bindings;
 
     aFlt numpoints;

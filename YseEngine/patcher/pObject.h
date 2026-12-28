@@ -137,11 +137,15 @@ namespace YSE {
       fileScheduler* FileIO() const;
 
       // Ask the owning patcher to build its file scheduler. Control thread
-      // only: an object that can read or write files calls this once, from its
-      // SetParent override, which is where the patcher becomes known and where
-      // allocating half a megabyte of slot table is affordable. No-op for a
-      // standalone object. See fileScheduler's header for the full recipe.
+      // only: an object that has tasks run on the background pool calls this
+      // once, from its SetParent override, which is where the patcher becomes
+      // known and where allocating is affordable. No-op for a standalone object.
+      // See fileScheduler's header for the full recipe.
       void EnableFileIO();
+      // The same, for an object that reads or writes a whole file through it
+      // (RequestRead, RequestWrite), or has tasks over fileScheduler::SMALL_CAPACITY:
+      // that takes half a megabyte more (issue #1482).
+      void EnableLargeFileIO();
 
       // Who holds the process-wide names this object uses: sample buffers,
       // buffer sets and cue lists (issue #1459). Its patcher's holder, or the

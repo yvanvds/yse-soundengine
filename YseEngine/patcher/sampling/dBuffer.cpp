@@ -262,6 +262,7 @@ CALC() {
 // ─── the background half ──────────────────────────────────────────────────────
 
 bool dBuffer::RunTask(char* args, std::size_t argBytes) {
+  static_assert(sizeof(bufferMessage) <= fileScheduler::SMALL_CAPACITY, "needs EnableLargeFileIO");
   return RunPathTask(args, argBytes, nullptr);
 }
 

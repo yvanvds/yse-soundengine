@@ -181,6 +181,7 @@ void dInfo::Request(const char* text, std::size_t textLength) {
 // ─── the background half ──────────────────────────────────────────────────────
 
 bool dInfo::RunTask(char* args, std::size_t argBytes) {
+  static_assert(sizeof(infoTask) <= fileScheduler::SMALL_CAPACITY, "needs EnableLargeFileIO");
   static_assert(std::is_trivially_copyable<infoTask>::value,
                 "an infoTask is copied into a scheduler slot with memcpy");
   if (argBytes != sizeof(infoTask)) return false;

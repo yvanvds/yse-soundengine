@@ -30,8 +30,10 @@
 #include "yse.hpp"
 #include "dsp/dspObject.hpp"
 #include "headers/constants.hpp"
+#include "internal/global.h"
 #include "internal/namedBus.h"
 #include "internal/rtLogQueue.h"
+#include "internal/threadPool.h"
 #include "patcher/pHandle.hpp"
 #include "patcher/patcherImplementation.h"
 #include "patcher/voiceSource.h"
@@ -135,6 +137,46 @@ namespace {
   bool BringToReady(YSE::synth& syn, int voices) {
     return TestHelpers::pacedPump(
         2000, [&syn, voices] { return syn.getNumVoices() == voices; }, [] { Render(1); }, 2);
+  }
+
+  // Render, and wait for the background pool to finish what that asked of it,
+  // however long it takes. It has one worker, which takes the jobs in order, so
+  // once this one has run, the ones before it have too. The second round is for
+  // what the results of the first ask for, and for what comes too often.
+  void RenderWithPool() {
+    struct Marker final : YSE::INTERNAL::threadPoolJob {
+      std::atomic<bool> ran{false};
+      Marker() = default;
+      ~Marker() override {
+        join(); // not only in ~threadPoolJob: by then run() is no longer this one
+      }
+      Marker(const Marker&) = delete;
+      Marker& operator=(const Marker&) = delete;
+      Marker(Marker&&) = delete;
+      Marker& operator=(Marker&&) = delete;
+      void run() override {
+        ran = true;
+      }
+    };
+    for (int round = 0; round < 2; round++) {
+      Render(4);
+      Marker marker;
+      YSE::INTERNAL::Global().addSlowJob(&marker);
+      REQUIRE(TestHelpers::pacedUntil(10000, [&marker] { return marker.ran.load(); }));
+    }
+    Render(4);
+  }
+
+  // Until the new copies of an edit are there for the next notes (issue #1609).
+  void RenderEdit() {
+    using YSE::PATCHER::voiceSource;
+    // The edit was before this, so the first update after it asks for the copies.
+    const auto due = voiceSource::clock::now() + voiceSource::EDIT_PAUSE;
+    while (voiceSource::clock::now() < due) {
+      Render(1);
+      std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    }
+    RenderWithPool();
   }
 
   // The engine offline, for one case. The members go in reverse order: the
@@ -997,10 +1039,7 @@ TEST_SUITE("patchervoicesynth") {
         return std::stof(shown->GetGuiValue());
       };
       CHECK(TestHelpers::pacedPump(2000, [&] { return size() > 0.f; }, [] { Render(1); }, 2));
-      for (int i = 0; i < 20; i++) { // the voices read it too
-        Render(1);
-        std::this_thread::sleep_for(std::chrono::milliseconds(2));
-      }
+      RenderWithPool(); // the voices read it too
       std::filesystem::remove(file);
     }
     made.syn.noteOn(1, 64, 1.f);
@@ -1042,7 +1081,7 @@ TEST_SUITE("patchervoicesynth") {
       CHECK(arrives(3.f));
       patch.PassData(std::string("append 4"), "add");
       made.syn.noteOn(1, 60, 1.f);
-      Render(4);
+      RenderWithPool(); // the voices parse it too
       CHECK(size() == doctest::Approx(4.f));
     }
     // The voices go now, and not when the process exits (issue #1578).
@@ -1087,10 +1126,7 @@ TEST_SUITE("patchervoicesynth") {
 
       // An edit gives every voice a new copy.
       patch.CreateObject("~sig");
-      for (int i = 0; i < 40; i++) {
-        Render(1);
-        std::this_thread::sleep_for(std::chrono::milliseconds(2));
-      }
+      RenderEdit();
       for (int note : {62, 64, 65})
         instrument.syn.noteOn(1, note, 1.f);
       Render(4);
@@ -1164,14 +1200,6 @@ TEST_SUITE("patchervoicesynth") {
       return count.exchange(0);
     }
   };
-
-  // Long enough for the new copies of an edit.
-  void RenderEdit() {
-    for (int i = 0; i < 40; i++) {
-      Render(1);
-      std::this_thread::sleep_for(std::chrono::milliseconds(2));
-    }
-  }
 
   std::vector<float> ArrayOf(YSE::patcher & patch) {
     for (const auto& object : nlohmann::json::parse(patch.DumpJSON())) {

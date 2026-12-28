@@ -14,8 +14,10 @@
 
 #include "channel/channelInterface.hpp"
 #include "dsp/dspObject.hpp"
+#include "dsp/physical/modalResonator.hpp"
 #include "headers/constants.hpp"
 #include "sound/soundInterface.hpp"
+#include "synth/stringVoice.hpp"
 #include "synth/synthInterface.hpp"
 #include "synth/voiceParameters.hpp"
 #include "system.hpp"
@@ -136,10 +138,44 @@ namespace {
       throw std::invalid_argument("\"" + s.second + "\" is no value for " + s.first);
   }
 
+  // A string that plays through a wooden box, as that of a guitar (issue #1595). The
+  // box takes over from the string: it is heard until it is quiet too.
+  class boxedString final : public YSE::SYNTH::stringVoice {
+  public:
+    boxedString() {
+      build();
+    }
+    void process(YSE::SOUND_STATUS& intent) override {
+      if (intent == YSE::SS_WANTSTOPLAY) box.clear();
+      YSE::SYNTH::stringVoice::process(intent);
+      YSE::DSP::buffer& out = samples[0];
+      YSE::DSP::buffer& body = box(out);
+      for (UInt i = 0; i < out.getLength(); ++i)
+        out.getPtr()[i] = STRING * out.getPtr()[i] + BOX * body.getPtr()[i];
+      if (intent == YSE::SS_STOPPED && !box.quiet()) intent = YSE::SS_PLAYING;
+    }
+    YSE::SYNTH::dspVoice* clone() override {
+      return new boxedString(*this);
+    }
+
+  private:
+    boxedString(const boxedString& other) : YSE::SYNTH::stringVoice(other) {
+      build();
+    }
+    void build() {
+      box.table(YSE::DSP::MODAL_BOX).frequency(100.0f).decay(0.35f).brightness(0.8f);
+    }
+
+    static constexpr float STRING = 0.4f;
+    static constexpr float BOX = 2.5f;
+    YSE::DSP::modalResonator box;
+  };
+
   std::unique_ptr<YSE::SYNTH::dspVoice> makeVoice(const voiceRender::voiceType& type,
                                                   const voiceRender::preset& preset,
                                                   const std::vector<voiceRender::setting>& extra) {
-    std::unique_ptr<YSE::SYNTH::dspVoice> voice = YSE::SYNTH::createVoice(type.type);
+    std::unique_ptr<YSE::SYNTH::dspVoice> voice =
+        preset.boxed ? std::make_unique<boxedString>() : YSE::SYNTH::createVoice(type.type);
     const auto list = voice->parameterList();
     for (const voiceRender::setting& s : preset.settings)
       apply(list.get(), s);
@@ -240,6 +276,115 @@ namespace voiceRender {
             {"lfo_to_wavetable", "0.3"},
             {"gain", "1"}}}}},
         {"fm", YSE::SYNTH::VOICE_FM, {{"default", {}}}},
+        {"string",
+         YSE::SYNTH::VOICE_STRING,
+         {{"nylon",
+           {{"decay", "3.5"},
+            {"brightness", "0.35"},
+            {"stiffness", "0.2"},
+            {"position", "0.18"},
+            {"hardness", "0.3"},
+            {"detune", "1.5"},
+            {"release", "0.15"}}},
+          {"steel",
+           {{"decay", "9"},
+            {"brightness", "0.6"},
+            {"stiffness", "0.4"},
+            {"position", "0.12"},
+            {"hardness", "0.75"},
+            {"detune", "1"},
+            {"release", "0.25"}}},
+          {"harpsichord",
+           {{"decay", "6"},
+            {"brightness", "0.7"},
+            {"stiffness", "0.3"},
+            {"position", "0.07"},
+            {"hardness", "0.95"},
+            {"detune", "1.5"},
+            {"release", "0.1"}}},
+          {"struck_low",
+           {{"excitation", "strike"},
+            {"decay", "10"},
+            {"brightness", "0.5"},
+            {"stiffness", "0.6"},
+            {"position", "0.12"},
+            {"hardness", "0.4"},
+            {"detune", "1.2"},
+            {"release", "0.3"}}},
+          {"box",
+           {{"decay", "5"},
+            {"brightness", "0.5"},
+            {"stiffness", "0.25"},
+            {"position", "0.16"},
+            {"hardness", "0.5"},
+            {"detune", "1.5"},
+            {"release", "0.15"}},
+           true}},
+         0.5f},
+        {"modal",
+         YSE::SYNTH::VOICE_MODAL,
+         {{"string",
+           {{"table", "string"},
+            {"decay", "5"},
+            {"brightness", "0.5"},
+            {"position", "0.12"},
+            {"hardness", "0.6"}}},
+          {"bar",
+           {{"table", "bar"},
+            {"decay", "5"},
+            {"brightness", "0.7"},
+            {"position", "0"},
+            {"hardness", "0.75"},
+            {"key_up", "ring"},
+            {"gain", "0.5"}}},
+          {"marimba",
+           {{"table", "marimba"},
+            {"decay", "1.2"},
+            {"brightness", "0.35"},
+            {"position", "0.45"},
+            {"hardness", "0.35"},
+            {"key_up", "ring"}}},
+          {"bell",
+           {{"table", "bell"},
+            {"decay", "6"},
+            {"decay_tracking", "0.7"},
+            {"brightness", "0.75"},
+            {"position", "0.08"},
+            {"hardness", "0.8"},
+            {"key_up", "ring"},
+            {"gain", "0.45"}}},
+          {"plate",
+           {{"table", "plate"},
+            {"decay", "4"},
+            {"brightness", "0.7"},
+            {"position", "0.22"},
+            {"hardness", "0.7"},
+            {"release", "1"}}},
+          {"membrane",
+           {{"table", "membrane"},
+            {"decay", "0.7"},
+            {"brightness", "0.55"},
+            {"position", "0.25"},
+            {"hardness", "0.5"},
+            {"key_up", "ring"}}},
+          {"glass",
+           {{"table", "glass"},
+            {"decay", "2.5"},
+            {"brightness", "0.7"},
+            {"position", "0.05"},
+            {"hardness", "0.8"},
+            {"key_up", "ring"},
+            {"gain", "0.45"}}},
+          {"box",
+           {{"table", "box"},
+            {"decay", "0.45"},
+            {"decay_tracking", "0.3"},
+            {"brightness", "0.75"},
+            {"position", "0.35"},
+            {"hardness", "0.55"},
+            {"key_up", "ring"},
+            {"gain", "1"}}}},
+         0.9f},
     };
     return all;
   }

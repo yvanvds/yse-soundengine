@@ -523,7 +523,7 @@ void gTextfile::SetParent(pObject* newParent) {
   // Control thread, and the one place the patcher's file table can be built: a
   // `read` arriving later on the audio thread has to find it already there
   // (issue #683).
-  EnableFileIO();
+  EnableLargeFileIO();
   // Max's filename argument "names a text file to be read in when the object is
   // loaded", and this is where an object is loaded — CreateObjectUnlocked parses
   // the parameters and then calls this, so the name is already here. It is the

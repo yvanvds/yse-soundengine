@@ -63,9 +63,11 @@ namespace YSE {
 
     // ─── PIMPL audio-thread state ────────────────────────────────────────────
     struct fmVoiceState {
-      msfa::Dx7Note note;
-      msfa::Lfo lfo;
-      msfa::Controllers ctrls;
+      // The core has no constructors, and a new note does not set all of its state (the
+      // phase of an LFO without sync goes on): the braces zero it. (#1608)
+      msfa::Dx7Note note{};
+      msfa::Lfo lfo{};
+      msfa::Controllers ctrls{};
       int32_t scratch[64];
       int scratchPos = 64; // >= 64 forces a refill on the first sample
       enum Phase { IDLE, PLAYING, RELEASING } phase = IDLE;
@@ -107,18 +109,20 @@ namespace YSE {
     }
 
     bool fmVoice::restarts() const {
-      return state->note.algorithm() == static_cast<int>(params->algorithm);
+      return state->note.algorithm() == static_cast<int>(params->limited().algorithm);
     }
 
     void fmVoice::startNote(bool goesOn) {
-      const fmPatch& p = *params;
+      // All that the core gets comes from here: these values are in range. (#1610)
+      char unpacked[156];
+      params->toUnpacked(unpacked);
 
       // MIDI note number: the base stores frequency as Hz, so round-trip it
       // back to a note number and apply the patch transpose (24 = no shift).
       // A glide starts somewhere else: transpose() does that.
       state->startHz = getNoteFrequency();
       int midinote = static_cast<int>(std::lround(DSP::FreqToMidi(state->startHz)));
-      midinote += static_cast<int>(p.transpose) - 24;
+      midinote += static_cast<int>(unpacked[144]) - 24;
       if (midinote < 0) midinote = 0;
       if (midinote > 127) midinote = 127;
       state->coreNote = midinote;
@@ -127,8 +131,6 @@ namespace YSE {
       if (velocity < 0) velocity = 0;
       if (velocity > 127) velocity = 127;
 
-      char unpacked[156];
-      p.toUnpacked(unpacked);
       if (goesOn) {
         state->note.restart(unpacked, midinote, velocity);
       } else {
@@ -137,14 +139,7 @@ namespace YSE {
       }
 
       // LFO parameter block: {speed, delay, pmd, amd, sync, waveform}.
-      char lfoParams[6];
-      lfoParams[0] = static_cast<char>(p.lfoSpeed);
-      lfoParams[1] = static_cast<char>(p.lfoDelay);
-      lfoParams[2] = static_cast<char>(p.lfoPitchModDepth);
-      lfoParams[3] = static_cast<char>(p.lfoAmpModDepth);
-      lfoParams[4] = static_cast<char>(p.lfoSync);
-      lfoParams[5] = static_cast<char>(p.lfoWaveform);
-      state->lfo.reset(lfoParams);
+      state->lfo.reset(unpacked + 137);
       state->lfo.keydown();
     }
 

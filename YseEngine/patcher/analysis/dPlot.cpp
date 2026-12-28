@@ -127,13 +127,15 @@ void dPlot::ShapePorts() {
   // Rebuilt rather than resized: the subplot count comes from the
   // arguments, so the inlets, the plot and the bindings have to agree.
   const UInt plots = plotData::Plots(numplots.load());
-  fn = std::make_unique<plotData>(plots, plotData::MAX_POINTS);
-  // The host's first read shows the arguments' points, before any block.
-  fn->points(plotData::Points(numpoints.load()))
-      .frameSize(plotData::FrameSize(audioframesize.load()))
-      .frameRate(audioframerate.load());
-  fn->publish();
-  (void)fn->acquire();
+  if (!InVoiceCopy()) {
+    fn = std::make_unique<plotData>(plots, plotData::MAX_POINTS);
+    // The host's first read shows the arguments' points, before any block.
+    fn->points(plotData::Points(numpoints.load()))
+        .frameSize(plotData::FrameSize(audioframesize.load()))
+        .frameRate(audioframerate.load());
+    fn->publish();
+    (void)fn->acquire();
+  }
   bindings.clear();
   inputs.clear();
   for (UInt i = 0; i < plots; ++i) {
@@ -155,6 +157,7 @@ void dPlot::ShapePorts() {
             "'audioframesize <n>' and 'audioframerate <fps>' set those parameters.",
         "any float");
   }
+  if (InVoiceCopy()) return;
   const std::size_t entry = static_cast<std::size_t>(plotData::MAX_POINTS) + 3;
   ring.assign(static_cast<std::size_t>(plots) * 2 * entry + 1024, 0.f);
   scratch.assign(plotData::MAX_POINTS, 0.f);
@@ -166,7 +169,14 @@ void dPlot::SetParent(pObject* newParent) {
   pObject::SetParent(newParent);
   // The scheduler `refer` goes through, built here so a message on the
   // audio thread finds it.
-  EnableFileIO();
+  if (!InVoiceCopy()) EnableFileIO();
+}
+
+void dPlot::EnterVoiceCopy() {
+  pObject::EnterVoiceCopy();
+  fn.reset();
+  ring = std::vector<Flt>();
+  scratch = std::vector<Flt>();
 }
 
 // Control thread: the callbacks make a change of argument rebuild the
@@ -282,12 +292,13 @@ void dPlot::Drain() {
 
 FLOAT_IN(SetFloat) {
   (void)thread;
-  if (std::isnan(value)) return;
+  if (std::isnan(value) || InVoiceCopy()) return;
   Post(OP_SET, static_cast<unsigned int>(inlet), &value, 1);
 }
 
 INT_IN(SetInt) {
   (void)thread;
+  if (InVoiceCopy()) return;
   const auto number = static_cast<Flt>(value);
   Post(OP_SET, static_cast<unsigned int>(inlet), &number, 1);
 }
@@ -297,6 +308,7 @@ INT_IN(SetInt) {
 // place, so nothing allocates on whichever thread delivers it.
 LIST_IN(SetList) {
   (void)thread;
+  if (InVoiceCopy()) return;
   const auto plot = static_cast<unsigned int>(inlet);
   std::size_t next = 0;
   const std::string_view word = Token(value, 0, next);
@@ -345,6 +357,7 @@ LIST_IN(SetList) {
 
 CALC() {
   (void)thread;
+  if (fn == nullptr) return;
   DSP::plotData& plot = *fn;
   plot.points(plotData::Points(numpoints.load()))
       .frameSize(plotData::FrameSize(audioframesize.load()))
@@ -366,7 +379,7 @@ CALC() {
 // Host thread: the newest frame, every cell.
 GUI_VALUE() {
   std::lock_guard<std::mutex> lock(reading);
-  const plotData::frame f = fn->acquire();
+  const plotData::frame f = fn != nullptr ? fn->acquire() : plotData::frame{};
   std::string out;
   out.reserve(16 + static_cast<std::size_t>(f.plots) * (AXES + f.points) * 12);
   out += FrameCell(f, 0);
@@ -385,12 +398,13 @@ GUI_VALUE() {
 
 GUI_VALUE_COUNT() {
   std::lock_guard<std::mutex> lock(reading);
-  return CellCount(fn->held());
+  return CellCount(fn != nullptr ? fn->held() : plotData::frame{});
 }
 
 // Cell 0 takes the newest frame; the others read the one it took.
 GUI_VALUE_AT() {
   std::lock_guard<std::mutex> lock(reading);
+  if (fn == nullptr) return FrameCell({}, index);
   const plotData::frame f = index == 0 ? fn->acquire() : fn->held();
   return FrameCell(f, index);
 }
