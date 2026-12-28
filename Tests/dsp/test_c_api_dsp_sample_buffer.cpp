@@ -14,10 +14,10 @@
 //   * Readers and writers — the class check, NULL, unbound; reads match the
 //     engine view; writes are in place, seen by readers, and leave the
 //     version.
-//   * Binding — set_buffer takes effect at the next call; a rebind from a
-//     control thread while another thread reads never shows a torn read; a
-//     reader on one thread while a control thread changes the buffer, and a
-//     writer on a third, all run under TSan.
+//   * Binding — set_buffer takes effect at the next call, also when the two
+//     overlap (#1606); a rebind from a control thread while another thread
+//     reads never shows a torn read; a reader on one thread while a control
+//     thread changes the buffer, and a writer on a third, all run under TSan.
 //   * Real-time safety — every reader and writer call but the constructor and
 //     set_buffer allocates nothing.
 
@@ -30,6 +30,7 @@
 #include <cstdint>
 #include <cstring>
 #include <filesystem>
+#include <functional>
 #include <memory>
 #include <string>
 #include <thread>
@@ -37,6 +38,7 @@
 
 #include "support/alloc_probe.hpp"
 #include "support/audio_helpers.hpp"
+#include "support/stepped_atomic.hpp"
 #include "support/temp_root.hpp"
 
 #include "yse_c/yse_common.h"
@@ -44,6 +46,7 @@
 #include "yse_c/yse_dsp_processor.h"
 #include "yse_c/yse_dsp_sample_buffer.h"
 
+#include "c_api/yse_dsp_sample_buffer_internal.hpp"
 #include "dsp/sampling/sampleBuffer.hpp"
 #include "dsp/sampling/sampleBufferSet.hpp"
 
@@ -682,6 +685,44 @@ TEST_SUITE("dsp") {
 
     yse_dsp_processor_destroy(r);
     yse_dsp_sample_buffer_destroy(b);
+  }
+
+  TEST_CASE("c api sample buffer: the buffer bound last does not wait for another set_buffer "
+            "(#1606)") {
+    using binding = yse_c::sampling::binding<DSP::sampleBufferReader, TestHelpers::steppedAtomic>;
+    YseDspSampleBuffer first{DSP::sampleBuffer::create(1, 1)};
+    YseDspSampleBuffer second{DSP::sampleBuffer::create(1, 2)};
+    YseDspSampleBuffer last{DSP::sampleBuffer::create(1, 3)};
+    // With `second` still to be taken, or taken and `first` not freed yet.
+    for (const bool taken : {false, true}) {
+      CAPTURE(taken);
+      const auto start = [&](binding& b) {
+        b.bind(&first);
+        b.take();
+        b.bind(&second);
+        if (taken) b.take();
+      };
+
+      // bind() at every step of take(), then take() at every step of bind().
+      for (const bool intoTake : {true, false}) {
+        CAPTURE(intoTake);
+        int step = 0;
+        for (;; ++step) {
+          CAPTURE(step);
+          binding b;
+          start(b);
+          const std::function<void()> take = [&] { b.take(); };
+          const std::function<void()> bind = [&] { b.bind(&last); };
+          if (!TestHelpers::Interrupt(intoTake ? take : bind, step, intoTake ? bind : take)) break;
+          CHECK(b.take().buffer() == last.buffer);
+        }
+        CHECK(step > 0);
+      }
+    }
+    // Every binding was freed, and its share of the buffer with it.
+    CHECK(first.buffer.use_count() == 1);
+    CHECK(second.buffer.use_count() == 1);
+    CHECK(last.buffer.use_count() == 1);
   }
 
   TEST_CASE("c api sample buffer: reader and writer calls allocate nothing") {

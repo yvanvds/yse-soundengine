@@ -603,6 +603,7 @@ Tests/
     null_device.hpp                   # engineInit / engineInitWithAudio helpers
     alloc_probe.{hpp,cpp}             # Replaced operator new/new[]; ProbeScope counts RT-path allocations on the arming thread
     test_alloc_probe.cpp              # Self-test: the probe must see every allocation shape it claims to, and only its own thread
+    stepped_atomic.hpp                # Runs one side of a lock-free hand-over between two steps of the other (#1604, #1606)
     temp_root.hpp                     # tempRoot(): this process's own scratch folder; use it, never temp_directory_path() (#1505)
     test_tsan_runtime.cpp             # TSan only: destroying a locked mutex must not wedge the runtime (#1263)
     android_asset_bridge.cpp          # Extracts assets/fixtures/ to internal data path
