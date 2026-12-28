@@ -160,6 +160,22 @@ TEST_SUITE("dsp") {
     CHECK(Peak(hz) >= 100.f);
   }
 
+  TEST_CASE("dsp class guide: oversampling") {
+    DSP::blSaw saw;
+    DSP::buffer& input = saw(110.f);
+    // [guide-oversampling]
+    DSP::oversampler over(4); // room for a factor of up to 4
+
+    DSP::buffer& fast = over.up(input); // one block, at 4 times the rate
+    Flt* x = fast.getPtr();
+    for (UInt i = 0; i < fast.getLength(); ++i)
+      x[i] = std::tanh(3.f * x[i]); // your code
+    DSP::buffer& driven = over.down(); // over.latency() samples later
+    // [/guide-oversampling]
+    CHECK(Finite(driven));
+    CHECK(Peak(driven) > 0.f);
+  }
+
   TEST_CASE("dsp class guide: routing") {
     DSP::blSaw sawA;
     DSP::blTri triB;

@@ -401,6 +401,15 @@ and :cpp:class:`YSE::SYNTH::reedVoice` plays one for each note.
 .. doxygenfile:: dsp/physical/reedModel.hpp
    :project: libYSE
 
+Oversampling
+------------
+
+For your own code that bends a signal: it runs at a multiple of the sample rate, so that
+the partials it makes do not fold back. See :ref:`the guide <dsp-classes-oversampling>`.
+
+.. doxygenfile:: dsp/oversampling/oversampler.hpp
+   :project: libYSE
+
 Dynamics
 --------
 

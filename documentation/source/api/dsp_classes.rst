@@ -223,6 +223,29 @@ conversion, scaling and the lo-fi effects. The arithmetic of ``~+``, ``~-``,
 Patcher objects: :doc:`/patcher/objects/math`. C API:
 :ref:`signal operators <c-api-dsp-operators>`.
 
+.. _dsp-classes-oversampling:
+
+Oversampling
+------------
+
+A curve such as a saturator makes partials above half the sample rate, and
+those fold back as tones that are not in tune with the rest.
+:cpp:class:`YSE::DSP::oversampler` lets your own code run at 2, 4 or 8 times
+the sample rate, where there is room for them, and filters them out on the way
+back. No patcher object wraps it: it is a part for your own classes.
+
+.. literalinclude:: ../../../Tests/dsp/test_dsp_class_guide.cpp
+   :language: cpp
+   :start-after: // [guide-oversampling]
+   :end-before: // [/guide-oversampling]
+   :dedent:
+
+The result is ``latency()`` samples late, a whole number that is the same for
+every frequency. Delay a dry signal by as much, with a
+:cpp:class:`YSE::DSP::sampleDelay` for example, before you mix the two. Code
+inside that computes coefficients from a frequency has to use ``rate()``
+instead of ``SAMPLERATE``.
+
 .. _dsp-classes-routing:
 
 Routing

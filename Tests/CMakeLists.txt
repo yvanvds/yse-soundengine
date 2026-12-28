@@ -174,6 +174,7 @@ set(YSE_TEST_SOURCES
   dsp/test_string_model.cpp
   dsp/test_modal_resonator.cpp
   dsp/test_reed_model.cpp
+  dsp/test_oversampler.cpp
   dsp/test_time_stretch.cpp
   dsp/test_filter_design.cpp
   dsp/test_filter_bands.cpp

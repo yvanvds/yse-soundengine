@@ -164,6 +164,7 @@ set(YSE_SRCS
   dsp/physical/stringModel.cpp
   dsp/physical/modalResonator.cpp
   dsp/physical/reedModel.cpp
+  dsp/oversampling/oversampler.cpp
   dsp/ramp.cpp
   dsp/rawFilters.cpp
   dsp/sample_functions.cpp

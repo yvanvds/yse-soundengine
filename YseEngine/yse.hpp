@@ -160,6 +160,7 @@
 #include "dsp/physical/stringModel.hpp"
 #include "dsp/physical/modalResonator.hpp"
 #include "dsp/physical/reedModel.hpp"
+#include "dsp/oversampling/oversampler.hpp"
 #include "dsp/sampling/sampleBuffer.hpp"
 #include "dsp/sampling/sampleBufferSet.hpp"
 #include "dsp/sampling/fileStreamPlayer.hpp"
