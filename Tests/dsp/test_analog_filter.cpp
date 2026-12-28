@@ -54,11 +54,11 @@ namespace {
     return 20.0 * std::log10(ratio + 1e-20);
   }
 
-  using signal = std::function<double(std::size_t)>;
+  using testSignal = std::function<double(std::size_t)>;
 
   // `blocks` blocks of `x` through `filter`. `before` runs before each block.
   std::vector<float> Render(
-      analogFilter& filter, const signal& x, std::size_t blocks,
+      analogFilter& filter, const testSignal& x, std::size_t blocks,
       const std::function<void(std::size_t)>& before = [](std::size_t) {}) {
     std::vector<float> out;
     out.reserve(blocks * N);
@@ -74,14 +74,14 @@ namespace {
     return out;
   }
 
-  signal Sine(double hz, double size) {
+  testSignal Sine(double hz, double size) {
     const double rate = YSE::SAMPLERATE;
     return [=](std::size_t i) {
       return size * std::sin(2.0 * PI * std::fmod(hz * static_cast<double>(i) / rate, 1.0));
     };
   }
 
-  signal Impulse(double size) {
+  testSignal Impulse(double size) {
     return [=](std::size_t i) { return i == 0 ? size : 0.0; };
   }
 
@@ -346,7 +346,7 @@ TEST_SUITE("dsp") {
         buffer resonance(N);
         buffer drive(N);
         buffer in(N);
-        const signal x = Sine(330.0, 0.5);
+        const testSignal x = Sine(330.0, 0.5);
         std::size_t at = 0;
         double difference = 0.0;
         double size = 0.0;
@@ -399,7 +399,7 @@ TEST_SUITE("dsp") {
         analogFilter byBlock(which.model);
         byBlock.mode(which.mode).resonance(0.8f).cutoff(static_cast<float>(hertz(0.0)));
         analogFilter bySample(byBlock);
-        const signal x = Sine(220.0, 0.5);
+        const testSignal x = Sine(220.0, 0.5);
         buffer in(N);
         buffer cutoff(N);
         // The largest second difference: a corner or a jump shows in it, a sine hardly.
@@ -520,7 +520,7 @@ TEST_SUITE("dsp") {
         whole.mode(which.mode).oversampling(factor).cutoff(900.f).resonance(0.9f).drive(12.f);
         analogFilter cut(whole);
         const std::vector<float> expected = Render(whole, Sine(150.0, 0.7), 6);
-        const signal x = Sine(150.0, 0.7);
+        const testSignal x = Sine(150.0, 0.7);
         std::vector<float> y;
         for (const UInt length : {1U, 127U, 60U, 3U, 128U, 128U, 65U, 128U, 128U}) {
           buffer in(length);
