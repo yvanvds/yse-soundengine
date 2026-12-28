@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1798419755976,
+  "lastUpdate": 1798426112107,
   "repoUrl": "https://github.com/yvanvds/yse-soundengine",
   "entries": {
     "libYSE benchmarks": [
@@ -952032,6 +952032,3150 @@ window.BENCHMARK_DATA = {
             "value": 0.004717197269013501,
             "unit": "ns/iter",
             "extra": "iterations: 3\ncpu: 0.004724756233774971 ns\nthreads: 1"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "yvan@attr-x.net",
+            "name": "yvan vander sanden",
+            "username": "yvanvds"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "46f8375c19b5e49ca473293b7a39488f06d6ec21",
+          "message": "Merge pull request #1605 from yvanvds/batch/issues-1583-1584\n\nPatch voices: messages and loads go out on the bus once per patch (#1583, #1584)",
+          "timestamp": "2026-12-28T03:35:55+01:00",
+          "tree_id": "66a7e5489ce8ad15a46bc17d2f4cc138bd77e699",
+          "url": "https://github.com/yvanvds/yse-soundengine/commit/46f8375c19b5e49ca473293b7a39488f06d6ec21"
+        },
+        "date": 1798426090792,
+        "tool": "googlecpp",
+        "benches": [
+          {
+            "name": "BM_BufferAddScalar/128_mean",
+            "value": 7.1953192192578745,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 7.193471877134772 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_BufferAddScalar/128_median",
+            "value": 7.093565751275206,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 7.09113284756544 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_BufferAddScalar/128_stddev",
+            "value": 0.1972921091576657,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 0.19635123694152012 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_BufferAddScalar/128_cv",
+            "value": 0.027419507480588808,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 0.02729575374662182 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_BufferAddScalar/512_mean",
+            "value": 23.750492262689303,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 23.743776611624742 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_BufferAddScalar/512_median",
+            "value": 23.741956392491968,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 23.733263718760195 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_BufferAddScalar/512_stddev",
+            "value": 0.5150073777848093,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 0.5100641128699924 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_BufferAddScalar/512_cv",
+            "value": 0.021684071727382983,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 0.021482012790680887 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_BufferAddScalar/1024_mean",
+            "value": 53.79992557528067,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 53.782879550150824 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_BufferAddScalar/1024_median",
+            "value": 53.76015652263391,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 53.75669384010731 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_BufferAddScalar/1024_stddev",
+            "value": 0.10558390659883408,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 0.10331337620506098 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_BufferAddScalar/1024_cv",
+            "value": 0.0019625288598418894,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 0.001920934265126592 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_BufferSubScalar/128_mean",
+            "value": 7.5068113815940265,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 7.504786678908775 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_BufferSubScalar/128_median",
+            "value": 7.497643715389263,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 7.497458618210892 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_BufferSubScalar/128_stddev",
+            "value": 0.02063630557135838,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 0.02040259689550079 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_BufferSubScalar/128_cv",
+            "value": 0.0027490108013046126,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 0.0027186111702334763 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_BufferSubScalar/512_mean",
+            "value": 23.50385131355668,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 23.49830124266443 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_BufferSubScalar/512_median",
+            "value": 23.222915514161617,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 23.215684985251432 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_BufferSubScalar/512_stddev",
+            "value": 0.6297167205171812,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 0.6270035283949918 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_BufferSubScalar/512_cv",
+            "value": 0.02679206535628354,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 0.026682930051836255 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_BufferSubScalar/1024_mean",
+            "value": 57.626210772183526,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 57.61021562265636 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_BufferSubScalar/1024_median",
+            "value": 57.7406862936379,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 57.71739198365699 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_BufferSubScalar/1024_stddev",
+            "value": 0.26822680670810123,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 0.2739307336296617 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_BufferSubScalar/1024_cv",
+            "value": 0.004654597328436104,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 0.0047548986003436 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_BufferMulScalar/128_mean",
+            "value": 7.24707413051306,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 7.245450559164564 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_BufferMulScalar/128_median",
+            "value": 7.234405513027486,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 7.234224414402757 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_BufferMulScalar/128_stddev",
+            "value": 0.0296978926456003,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 0.029522385001870783 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_BufferMulScalar/128_cv",
+            "value": 0.004097914842703261,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 0.004074609958455759 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_BufferMulScalar/512_mean",
+            "value": 23.26784575314142,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 23.262374332586393 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_BufferMulScalar/512_median",
+            "value": 23.44467457004036,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 23.43577460372157 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_BufferMulScalar/512_stddev",
+            "value": 0.3177595340799179,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 0.318987491502525 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_BufferMulScalar/512_cv",
+            "value": 0.01365659448885666,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 0.01371259386259987 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_BufferMulScalar/1024_mean",
+            "value": 55.32926497575605,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 55.319606479692986 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_BufferMulScalar/1024_median",
+            "value": 55.304847962568005,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 55.30125976421266 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_BufferMulScalar/1024_stddev",
+            "value": 0.18990169534495074,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 0.18563027158120796 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_BufferMulScalar/1024_cv",
+            "value": 0.0034322107013017634,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 0.003355596386054375 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_BufferDivScalar/128_mean",
+            "value": 48.55117628197325,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 48.46460345072313 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_BufferDivScalar/128_median",
+            "value": 48.4047066048682,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 48.37683532139542 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_BufferDivScalar/128_stddev",
+            "value": 0.3975227918339593,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 0.2764458591817838 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_BufferDivScalar/128_cv",
+            "value": 0.008187706710240036,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 0.005704077605068263 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_BufferDivScalar/512_mean",
+            "value": 199.67654388745532,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 199.65801541958817 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_BufferDivScalar/512_median",
+            "value": 199.87857570306826,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 199.84521928113415 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_BufferDivScalar/512_stddev",
+            "value": 0.3534182850447334,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 0.3497215847665011 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_BufferDivScalar/512_cv",
+            "value": 0.0017699539373234156,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 0.0017516030299687658 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_BufferDivScalar/1024_mean",
+            "value": 395.63514808617083,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 395.6211518140192 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_BufferDivScalar/1024_median",
+            "value": 395.8041442849391,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 395.7940890278269 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_BufferDivScalar/1024_stddev",
+            "value": 0.3206395073550609,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 0.3155376604701528 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_BufferDivScalar/1024_cv",
+            "value": 0.0008104424212714903,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 0.0007975753041093377 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_BufferAddBuffer/128_mean",
+            "value": 8.80641658250943,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 8.80612408671312 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_BufferAddBuffer/128_median",
+            "value": 8.796190008317978,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 8.795854070808597 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_BufferAddBuffer/128_stddev",
+            "value": 0.04088305041406115,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 0.04096549064899765 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_BufferAddBuffer/128_cv",
+            "value": 0.00464241613271619,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 0.004651932024306506 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_BufferAddBuffer/512_mean",
+            "value": 30.56536907235744,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 30.56430966541309 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_BufferAddBuffer/512_median",
+            "value": 30.54850700388502,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 30.54726594278048 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_BufferAddBuffer/512_stddev",
+            "value": 0.05869546328977803,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 0.05896555287122906 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_BufferAddBuffer/512_cv",
+            "value": 0.00192032568462786,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 0.0019292290098066609 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_BufferAddBuffer/1024_mean",
+            "value": 63.919473038258985,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 63.91696159619193 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_BufferAddBuffer/1024_median",
+            "value": 63.83354131586757,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 63.83074045414676 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_BufferAddBuffer/1024_stddev",
+            "value": 0.19335855244749992,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 0.1936539952808474 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_BufferAddBuffer/1024_cv",
+            "value": 0.0030250335814215054,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 0.0030297747334157533 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_BufferSubBuffer/128_mean",
+            "value": 8.487087342448659,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 8.486824383967539 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_BufferSubBuffer/128_median",
+            "value": 8.484031439538994,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 8.483712562925176 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_BufferSubBuffer/128_stddev",
+            "value": 0.015440986663982206,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 0.015341545766437632 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_BufferSubBuffer/128_cv",
+            "value": 0.0018193505075355142,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 0.001807689787409687 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_BufferSubBuffer/512_mean",
+            "value": 32.256292072885614,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 32.25527682829563 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_BufferSubBuffer/512_median",
+            "value": 32.26323757397632,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 32.262337101791296 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_BufferSubBuffer/512_stddev",
+            "value": 0.026226453387772384,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 0.02580537223231494 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_BufferSubBuffer/512_cv",
+            "value": 0.0008130647294646162,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 0.0008000356769431732 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_BufferSubBuffer/1024_mean",
+            "value": 62.25852633757412,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 62.255951890117075 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_BufferSubBuffer/1024_median",
+            "value": 62.219949625348086,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 62.21721758104712 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_BufferSubBuffer/1024_stddev",
+            "value": 0.07644810882278931,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 0.07613682874917972 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_BufferSubBuffer/1024_cv",
+            "value": 0.0012279138829640358,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 0.0012229646553884946 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_BufferMulBuffer/128_mean",
+            "value": 8.800768481567177,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 8.800519077253336 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_BufferMulBuffer/128_median",
+            "value": 8.790169537043546,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 8.789972547693834 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_BufferMulBuffer/128_stddev",
+            "value": 0.028229775797474956,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 0.028296830148748658 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_BufferMulBuffer/128_cv",
+            "value": 0.0032076489520887837,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 0.0032153592191950754 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_BufferMulBuffer/512_mean",
+            "value": 30.53865483616028,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 30.537437019884862 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_BufferMulBuffer/512_median",
+            "value": 30.53703631378399,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 30.535641057968956 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_BufferMulBuffer/512_stddev",
+            "value": 0.006519832540469621,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 0.0066106841540685005 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_BufferMulBuffer/512_cv",
+            "value": 0.00021349442453993101,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 0.00021647802825639444 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_BufferMulBuffer/1024_mean",
+            "value": 63.39612536808806,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 63.39393143101796 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_BufferMulBuffer/1024_median",
+            "value": 63.400567282025094,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 63.39821225146332 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_BufferMulBuffer/1024_stddev",
+            "value": 0.04528388003988335,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 0.04518315553429478 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_BufferMulBuffer/1024_cv",
+            "value": 0.0007143004367689334,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 0.0007127362905936947 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_BufferDivBuffer/128_mean",
+            "value": 124.42014133931347,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 124.41510328903284 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_BufferDivBuffer/128_median",
+            "value": 124.39703631947435,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 124.39424211861912 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_BufferDivBuffer/128_stddev",
+            "value": 0.18309963947001298,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 0.18283571100914164 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_BufferDivBuffer/128_cv",
+            "value": 0.0014716237861414352,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 0.0014695620240284652 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_BufferDivBuffer/512_mean",
+            "value": 518.0306281961273,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 518.0136026702246 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_BufferDivBuffer/512_median",
+            "value": 518.1051959934772,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 518.0912520428986 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_BufferDivBuffer/512_stddev",
+            "value": 0.14558026049470155,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 0.14389728972246926 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_BufferDivBuffer/512_cv",
+            "value": 0.0002810263574600547,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 0.0002777867009296983 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_BufferDivBuffer/1024_mean",
+            "value": 1075.1478184889343,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 1075.1097129366692 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_BufferDivBuffer/1024_median",
+            "value": 1074.9259200005445,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 1074.9013374273597 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_BufferDivBuffer/1024_stddev",
+            "value": 0.8683588265838252,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 0.8690985547048283 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_BufferDivBuffer/1024_cv",
+            "value": 0.0008076645942548251,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 0.000808381269601667 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_HighPass_mean",
+            "value": 1277.1661576173353,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 1277.1213302346061 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_HighPass_median",
+            "value": 1277.0614364503747,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 1277.0186160550422 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_HighPass_stddev",
+            "value": 0.19077055117271946,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 0.1817839572677489 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_HighPass_cv",
+            "value": 0.00014937018964597258,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 0.0001423388310602841 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_LowPass_mean",
+            "value": 5272.514527507709,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 5272.332188901518 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_LowPass_median",
+            "value": 5272.185578653391,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 5272.035311744713 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_LowPass_stddev",
+            "value": 1.7099837548940997,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 1.7536259140150305 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_LowPass_cv",
+            "value": 0.0003243203496117061,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 0.00033260914737248286 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_BandPass_mean",
+            "value": 3189.786155297188,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 3189.6762962321795 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_BandPass_median",
+            "value": 3190.6965593289315,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 3190.578680688788 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_BandPass_stddev",
+            "value": 1.7406196502573363,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 1.7259367905138798 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_BandPass_cv",
+            "value": 0.0005456853737253633,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 0.0005411009237999012 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_BiQuad_Lowpass_mean",
+            "value": 3193.7581797141634,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 3193.6452535076464 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_BiQuad_Lowpass_median",
+            "value": 3192.620557362478,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 3192.513737905501 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_BiQuad_Lowpass_stddev",
+            "value": 2.2131794318093285,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 2.202949662110917 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_BiQuad_Lowpass_cv",
+            "value": 0.000692970258633484,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 0.0006897915977647711 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_BiQuad_Highpass_mean",
+            "value": 3193.707192002476,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 3193.5962661331746 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_BiQuad_Highpass_median",
+            "value": 3193.2783317271155,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 3193.196781663825 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_BiQuad_Highpass_stddev",
+            "value": 0.9655629964899899,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 0.9617870082326584 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_BiQuad_Highpass_cv",
+            "value": 0.0003023329749539673,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 0.0003011611137049568 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_BiQuad_Bandpass_mean",
+            "value": 3193.5109765328502,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 3193.389693520486 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_BiQuad_Bandpass_median",
+            "value": 3192.829099896982,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 3192.7399377981806 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_BiQuad_Bandpass_stddev",
+            "value": 1.1958735112289092,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 1.1887165234207824 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_BiQuad_Bandpass_cv",
+            "value": 0.00037446982960655185,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 0.0003722428633851783 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_BiQuad_Notch_mean",
+            "value": 3193.0564412814115,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 3192.949760572865 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_BiQuad_Notch_median",
+            "value": 3192.0980519095615,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 3191.989678266444 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_BiQuad_Notch_stddev",
+            "value": 1.6837678920884125,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 1.7035333872763412 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_BiQuad_Notch_cv",
+            "value": 0.0005273216816088276,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 0.000533529655966369 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_BiQuad_Peak_mean",
+            "value": 3192.398180704385,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 3192.263762907856 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_BiQuad_Peak_median",
+            "value": 3192.5263522726777,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 3192.4027380643383 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_BiQuad_Peak_stddev",
+            "value": 0.5892503162581199,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 0.5719772700281586 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_BiQuad_Peak_cv",
+            "value": 0.00018457920437985748,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 0.00017917606830431218 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_BiQuad_Lowshelf_mean",
+            "value": 3193.7903122542357,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 3193.686740483561 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_BiQuad_Lowshelf_median",
+            "value": 3193.612260539692,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 3193.556838556337 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_BiQuad_Lowshelf_stddev",
+            "value": 0.5653792766208375,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 0.5930366011782212 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_BiQuad_Lowshelf_cv",
+            "value": 0.00017702454492755427,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 0.00018569028504293082 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_BiQuad_Highshelf_mean",
+            "value": 3192.5822634126107,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 3192.4467016034573 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_BiQuad_Highshelf_median",
+            "value": 3192.439008816444,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 3192.2735424372277 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_BiQuad_Highshelf_stddev",
+            "value": 0.35737444368926,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 0.33268872797930976 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_BiQuad_Highshelf_cv",
+            "value": 0.000111938993016661,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 0.0001042112082285388 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_Sine_FixedFreq_mean",
+            "value": 1301.639694964691,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 1301.5819268544344 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_Sine_FixedFreq_median",
+            "value": 1301.5146022417318,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 1301.463016075279 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_Sine_FixedFreq_stddev",
+            "value": 1.428131546020779,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 1.3762515885381907 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_Sine_FixedFreq_cv",
+            "value": 0.0010971788518323571,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 0.0010573683916034484 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_Sine_ModFreq_mean",
+            "value": 1355.9576027201865,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 1353.787912694281 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_Sine_ModFreq_median",
+            "value": 1353.1673864229301,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 1353.0931263603281 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_Sine_ModFreq_stddev",
+            "value": 10.502401833400453,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 8.289172139236333 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_Sine_ModFreq_cv",
+            "value": 0.007745376265697087,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 0.006122947369754094 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_Saw_FixedFreq_mean",
+            "value": 1098.2071344465278,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 1098.148010589038 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_Saw_FixedFreq_median",
+            "value": 1097.8131083163244,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 1097.7747648156665 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_Saw_FixedFreq_stddev",
+            "value": 1.0173712729320246,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 1.0127755530487577 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_Saw_FixedFreq_cv",
+            "value": 0.0009263928825637773,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 0.0009222577860934364 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_Saw_ModFreq_mean",
+            "value": 1100.9750125904202,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 1100.9339969950718 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_Saw_ModFreq_median",
+            "value": 1101.4108387952901,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 1101.368215926931 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_Saw_ModFreq_stddev",
+            "value": 0.8895312787839669,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 0.8826292589012033 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_Saw_ModFreq_cv",
+            "value": 0.0008079486533404972,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 0.0008017095132953319 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_Oscillator_FixedFreq_mean",
+            "value": 2802.9979486973584,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 2802.8403382709153 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_Oscillator_FixedFreq_median",
+            "value": 2803.0283930795945,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 2802.93081771104 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_Oscillator_FixedFreq_stddev",
+            "value": 3.1236671313175286,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 3.1540464260716585 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_Oscillator_FixedFreq_cv",
+            "value": 0.0011144022180855308,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 0.001125303636816289 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_Oscillator_ModFreq_mean",
+            "value": 2800.121685091723,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 2800.0074405712808 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_Oscillator_ModFreq_median",
+            "value": 2801.368769570184,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 2801.223948015843 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_Oscillator_ModFreq_stddev",
+            "value": 2.323047221853287,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 2.2925039647596956 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_Oscillator_ModFreq_cv",
+            "value": 0.0008296236675075751,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 0.0008187492402848615 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_Noise_mean",
+            "value": 1280.20592312883,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 1280.1415628401176 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_Noise_median",
+            "value": 1279.0231361388185,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 1278.94476732518 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_Noise_stddev",
+            "value": 2.4788118036653644,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 2.4976453787589006 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_Noise_cv",
+            "value": 0.0019362602210175185,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 0.0019510696717147695 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_Delay_Process_mean",
+            "value": 416.55554540355007,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 416.53275844249583 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_Delay_Process_median",
+            "value": 416.04288574055414,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 416.01426754175895 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_Delay_Process_stddev",
+            "value": 2.9916005556526972,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 2.985284767945151 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_Delay_Process_cv",
+            "value": 0.007181756643653607,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 0.00716698676739799 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_Delay_ReadFixed_mean",
+            "value": 964.3104429110211,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 964.2564666736301 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_Delay_ReadFixed_median",
+            "value": 963.7388928871784,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 963.6950522736325 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_Delay_ReadFixed_stddev",
+            "value": 1.2882973117395295,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 1.2912772383672946 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_Delay_ReadFixed_cv",
+            "value": 0.0013359777665068835,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 0.0013391429386227288 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_Delay_ReadModulated_mean",
+            "value": 1386.4722552060457,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 1386.3951061725866 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_Delay_ReadModulated_median",
+            "value": 1385.4181754280396,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 1385.336986263292 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_Delay_ReadModulated_stddev",
+            "value": 3.1469964772385004,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 3.1501560670215425 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_Delay_ReadModulated_cv",
+            "value": 0.0022697868388075466,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 0.002272192142771018 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_Clip_mean",
+            "value": 52.556242935144866,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 52.55036635824629 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_Clip_median",
+            "value": 52.456350602289945,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 52.4527878105134 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_Clip_stddev",
+            "value": 0.1915653468670339,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 0.1947776086706298 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_Clip_cv",
+            "value": 0.0036449589272092415,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 0.0037064938299914436 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_Sqrt_mean",
+            "value": 1836.1234505818095,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 1835.9810901655226 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_Sqrt_median",
+            "value": 1836.250255384116,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 1836.146585224594 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_Sqrt_stddev",
+            "value": 1.7827901573549418,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 1.6706986999874438 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_Sqrt_cv",
+            "value": 0.0009709533184111514,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 0.0009099759844676953 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_RSqrt_mean",
+            "value": 1374.1133967869712,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 1374.0330315063486 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_RSqrt_median",
+            "value": 1374.2165557960598,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 1374.1598675442299 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_RSqrt_stddev",
+            "value": 0.8762754819651697,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 0.8634778047108073 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_RSqrt_cv",
+            "value": 0.0006377024516420013,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 0.0006284257982969878 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_Wrap_mean",
+            "value": 906.7752459315437,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 906.7341108382503 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_Wrap_median",
+            "value": 907.4683554462745,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 907.428535181249 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_Wrap_stddev",
+            "value": 1.2588013321517268,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 1.2585866884700583 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_Wrap_cv",
+            "value": 0.0013882175740897533,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 0.0013880438305188827 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_MidiToFreq_mean",
+            "value": 4166.269844666873,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 4166.072805885987 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_MidiToFreq_median",
+            "value": 4167.370986630769,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 4167.194966085877 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_MidiToFreq_stddev",
+            "value": 4.99758873245835,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 4.989533880681752 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_MidiToFreq_cv",
+            "value": 0.0011995355362916845,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 0.0011976588295894272 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_FreqToMidi_mean",
+            "value": 3842.4297667901305,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 3842.2081531491644 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_FreqToMidi_median",
+            "value": 3841.1726403228404,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 3840.962657753064 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_FreqToMidi_stddev",
+            "value": 5.512886193708362,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 5.515579419211364 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_FreqToMidi_cv",
+            "value": 0.00143473961225157,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 0.001435523323922642 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_DbToRms_mean",
+            "value": 646.7974518690493,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 646.7602245674852 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_DbToRms_median",
+            "value": 646.3709107339253,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 646.3283981354681 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_DbToRms_stddev",
+            "value": 1.1131002734037525,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 1.1227495292498266 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_DbToRms_cv",
+            "value": 0.0017209410305919247,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 0.0017359594585468745 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_RmsToDb_mean",
+            "value": 5188.29304503569,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 5187.982900737414 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_RmsToDb_median",
+            "value": 5184.659686255761,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 5184.410479597557 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_RmsToDb_stddev",
+            "value": 6.791080984536202,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 6.706622471413787 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_RmsToDb_cv",
+            "value": 0.0013089239419569998,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 0.0012927225474202153 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_Reverb_SetPosition/iterations:100000_mean",
+            "value": 17.37547333315585,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 17.377006666710788 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_Reverb_SetPosition/iterations:100000_median",
+            "value": 17.321869999022965,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 17.324880000018087 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_Reverb_SetPosition/iterations:100000_stddev",
+            "value": 0.2473010864167152,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 0.2450932516796318 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_Reverb_SetPosition/iterations:100000_cv",
+            "value": 0.014232768320896082,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 0.014104457481112559 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_Reverb_SetPreset/iterations:100000_mean",
+            "value": 89.20335333338396,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 89.20652000000473 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_Reverb_SetPreset/iterations:100000_median",
+            "value": 89.26083000005747,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 89.26239000004443 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_Reverb_SetPreset/iterations:100000_stddev",
+            "value": 1.3770249420313274,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 1.3770752860551114 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_Reverb_SetPreset/iterations:100000_cv",
+            "value": 0.015436919023491261,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 0.015436935395025367 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_Reverb_SetDryWetBalance/iterations:100000_mean",
+            "value": 14.870156666499193,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 14.853253333342309 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_Reverb_SetDryWetBalance/iterations:100000_median",
+            "value": 13.8686200000393,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 13.870309999930441 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_Reverb_SetDryWetBalance/iterations:100000_stddev",
+            "value": 1.8134502754086317,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 1.7812470499895199 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_Reverb_SetDryWetBalance/iterations:100000_cv",
+            "value": 0.12195233151067826,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 0.11992302359719464 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_Reverb_GlobalToggle/iterations:100000_mean",
+            "value": 17.27288333351377,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 17.27423999994926 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_Reverb_GlobalToggle/iterations:100000_median",
+            "value": 17.142840000587967,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 17.144029999940358 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_Reverb_GlobalToggle/iterations:100000_stddev",
+            "value": 0.9710578490849687,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 0.971223584954958 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_Reverb_GlobalToggle/iterations:100000_cv",
+            "value": 0.05621863069038801,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 0.05622380984389535 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_PlateReverb_ProcessStereo_mean",
+            "value": 72053.30740740368,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 72049.47424554272 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_PlateReverb_ProcessStereo_median",
+            "value": 72045.60298353717,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 72040.265946503 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_PlateReverb_ProcessStereo_stddev",
+            "value": 104.5274181620873,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 104.17871237728713 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_PlateReverb_ProcessStereo_cv",
+            "value": 0.0014506956297102164,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 0.0014459329990701777 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_PlateReverb_ProcessMono_mean",
+            "value": 71159.63230587724,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 71155.74845881773 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_PlateReverb_ProcessMono_median",
+            "value": 71262.0996462862,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 71257.7547246092 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_PlateReverb_ProcessMono_stddev",
+            "value": 225.95860672105673,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 224.56187037426693 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_PlateReverb_ProcessMono_cv",
+            "value": 0.0031753762547532764,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 0.003155920290884648 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_LadderFilter_mean",
+            "value": 38204.42165706569,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 38202.17941890396 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_LadderFilter_median",
+            "value": 38205.438321923095,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 38202.466416694115 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_LadderFilter_stddev",
+            "value": 128.3088028737951,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 128.49632776253452 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_LadderFilter_cv",
+            "value": 0.0033584804404456965,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 0.0033635863114906323 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_VaVoice_SingleSaw_mean",
+            "value": 5404.073293111386,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 5403.70078912976 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_VaVoice_SingleSaw_median",
+            "value": 5416.973156315124,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 5416.592299093473 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_VaVoice_SingleSaw_stddev",
+            "value": 31.996243297613233,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 32.00541049200822 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_VaVoice_SingleSaw_cv",
+            "value": 0.005920764127755094,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 0.005922868741435726 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_VaVoice_DualSaw_mean",
+            "value": 5378.78176413569,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 5378.512617370929 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_VaVoice_DualSaw_median",
+            "value": 5374.956958052515,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 5374.744473361939 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_VaVoice_DualSaw_stddev",
+            "value": 25.273020627301467,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 25.34052771500886 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_VaVoice_DualSaw_cv",
+            "value": 0.004698651429923289,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 0.004711437811480968 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_VaVoice_Wavetable_mean",
+            "value": 5428.154752833286,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 5427.8558178556905 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_VaVoice_Wavetable_median",
+            "value": 5402.180004464999,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 5401.909035629919 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_VaVoice_Wavetable_stddev",
+            "value": 45.65060106912989,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 45.67941037563608 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_VaVoice_Wavetable_cv",
+            "value": 0.008409966765465198,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 0.008415737615094208 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_SamplerVoice_1Layer_mean",
+            "value": 947.9663355467551,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 947.9252139509508 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_SamplerVoice_1Layer_median",
+            "value": 945.9546630104379,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 945.9214815711134 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_SamplerVoice_1Layer_stddev",
+            "value": 5.052581660125857,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 5.03840921496728 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_SamplerVoice_1Layer_cv",
+            "value": 0.00532991676040025,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 0.005315196959438603 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_SamplerVoice_4Layer_mean",
+            "value": 3749.881401084603,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 3749.665692163531 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_SamplerVoice_4Layer_median",
+            "value": 3591.230591146928,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 3591.02581659737 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_SamplerVoice_4Layer_stddev",
+            "value": 309.39229361432206,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 309.3844757955322 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_SamplerVoice_4Layer_cv",
+            "value": 0.08250722103499979,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 0.08250988253222637 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_SamplerVoice_Filter_mean",
+            "value": 2567.7662074155996,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 2567.68131809525 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_SamplerVoice_Filter_median",
+            "value": 2564.7840974788182,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 2564.6905964445177 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_SamplerVoice_Filter_stddev",
+            "value": 8.525414560994403,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 8.534531381572757 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_SamplerVoice_Filter_cv",
+            "value": 0.003320167753736056,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 0.0033238281251755254 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_SamplerVoice_FilterModulated_mean",
+            "value": 3538.4366611590117,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 3530.0074045406727 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_SamplerVoice_FilterModulated_median",
+            "value": 3533.5820891818494,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 3516.572250090601 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_SamplerVoice_FilterModulated_stddev",
+            "value": 43.156516420642895,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 48.39251430714799 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_SamplerVoice_FilterModulated_cv",
+            "value": 0.012196492562482952,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 0.013708898809928947 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_SamplerVoice_MonoTwoOutputs_mean",
+            "value": 998.9224334392624,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 998.8829156016628 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_SamplerVoice_MonoTwoOutputs_median",
+            "value": 1012.6764098009018,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 1012.6310243077946 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_SamplerVoice_MonoTwoOutputs_stddev",
+            "value": 33.05130262156612,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 33.04998702122407 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_SamplerVoice_MonoTwoOutputs_cv",
+            "value": 0.033086956018968765,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 0.033086947934550345 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_SamplerVoice_MonoTwoOutputsFilter_mean",
+            "value": 2625.2475202410765,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 2625.162475365603 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_SamplerVoice_MonoTwoOutputsFilter_median",
+            "value": 2632.0568103935584,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 2632.0049256260563 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_SamplerVoice_MonoTwoOutputsFilter_stddev",
+            "value": 13.736282403683335,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 13.764732316475452 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_SamplerVoice_MonoTwoOutputsFilter_cv",
+            "value": 0.005232376108452407,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 0.005243383007963519 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_SamplerVoice_StereoSummed_mean",
+            "value": 1098.0519534529844,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 1098.009216968844 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_SamplerVoice_StereoSummed_median",
+            "value": 1095.465508976264,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 1095.4348662503921 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_SamplerVoice_StereoSummed_stddev",
+            "value": 9.972593508081463,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 9.98558896549057 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_SamplerVoice_StereoSummed_cv",
+            "value": 0.009082078017093079,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 0.009094266979886299 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_SamplerVoice_Stereo_mean",
+            "value": 1141.46632035645,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 1141.421329527833 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_SamplerVoice_Stereo_median",
+            "value": 1162.5028130462583,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 1162.4636105606198 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_SamplerVoice_Stereo_stddev",
+            "value": 39.374053837479046,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 39.38173639431359 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_SamplerVoice_Stereo_cv",
+            "value": 0.0344942755956072,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 0.034502365932310444 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_SamplerVoice_StereoFilter_mean",
+            "value": 4056.7784698927094,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 4056.593934915498 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_SamplerVoice_StereoFilter_median",
+            "value": 4048.991473319705,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 4048.837438878658 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_SamplerVoice_StereoFilter_stddev",
+            "value": 18.225945327380746,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 18.288208056452472 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_SamplerVoice_StereoFilter_cv",
+            "value": 0.004492713975545915,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 0.004508266873606472 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_SamplerVoice_Stereo16Bit_mean",
+            "value": 1093.1228329361518,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 1093.0953975013174 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_SamplerVoice_Stereo16Bit_median",
+            "value": 1090.746695900831,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 1090.7297360320101 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_SamplerVoice_Stereo16Bit_stddev",
+            "value": 6.15806027737939,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 6.158922694269232 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_SamplerVoice_Stereo16Bit_cv",
+            "value": 0.005633456819156092,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 0.005634387180064774 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_SamplerVoice_Stereo24Bit_mean",
+            "value": 1309.6710085842424,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 1309.611441929797 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_SamplerVoice_Stereo24Bit_median",
+            "value": 1310.4655819961745,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 1310.4459668326854 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_SamplerVoice_Stereo24Bit_stddev",
+            "value": 4.015392207413161,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 4.015216261898717 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_SamplerVoice_Stereo24Bit_cv",
+            "value": 0.0030659548704172735,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 0.0030659599735796722 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_SamplerVoice_StereoHigh_mean",
+            "value": 1127.9112483157924,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 1127.8509397840699 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_SamplerVoice_StereoHigh_median",
+            "value": 1125.390708377358,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 1125.3471258816878 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_SamplerVoice_StereoHigh_stddev",
+            "value": 16.23657258720753,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 16.232861723797395 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_SamplerVoice_StereoHigh_cv",
+            "value": 0.01439525726111175,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 0.01439273679809605 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_SamplerVoice_Stereo16BitHigh_mean",
+            "value": 1209.5591973262162,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 1209.5118194518268 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_SamplerVoice_Stereo16BitHigh_median",
+            "value": 1186.6974187725857,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 1186.6719336858139 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_SamplerVoice_Stereo16BitHigh_stddev",
+            "value": 51.9143598347899,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 51.894858431231675 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_SamplerVoice_Stereo16BitHigh_cv",
+            "value": 0.0429200653837769,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 0.04290562324124404 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_SamplerVoice_Stereo24BitHigh_mean",
+            "value": 1940.1662304317213,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 1940.0890989211293 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_SamplerVoice_Stereo24BitHigh_median",
+            "value": 1946.411055098344,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 1946.3801663411111 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_SamplerVoice_Stereo24BitHigh_stddev",
+            "value": 30.665498172547185,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 30.62662346150286 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_SamplerVoice_Stereo24BitHigh_cv",
+            "value": 0.01580560350528499,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 0.015786194293104433 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_SamplerVoice_32Voices4Layers/streamed:0/iterations:1000/manual_time_mean",
+            "value": 246.75878266666675,
+            "unit": "us/iter",
+            "extra": "iterations: 3\ncpu: 255.8977189999988 us\nthreads: 1"
+          },
+          {
+            "name": "BM_SamplerVoice_32Voices4Layers/streamed:0/iterations:1000/manual_time_median",
+            "value": 253.50523000000035,
+            "unit": "us/iter",
+            "extra": "iterations: 3\ncpu: 262.4030529999857 us\nthreads: 1"
+          },
+          {
+            "name": "BM_SamplerVoice_32Voices4Layers/streamed:0/iterations:1000/manual_time_stddev",
+            "value": 12.577702433342926,
+            "unit": "us/iter",
+            "extra": "iterations: 3\ncpu: 12.263465982043696 us\nthreads: 1"
+          },
+          {
+            "name": "BM_SamplerVoice_32Voices4Layers/streamed:0/iterations:1000/manual_time_cv",
+            "value": 0.05097165052209498,
+            "unit": "us/iter",
+            "extra": "iterations: 3\ncpu: 0.04792331103992276 us\nthreads: 1"
+          },
+          {
+            "name": "BM_SamplerVoice_32Voices4Layers/streamed:1/iterations:1000/manual_time_mean",
+            "value": 275.1515873333333,
+            "unit": "us/iter",
+            "extra": "iterations: 3\ncpu: 283.1857083333394 us\nthreads: 1"
+          },
+          {
+            "name": "BM_SamplerVoice_32Voices4Layers/streamed:1/iterations:1000/manual_time_median",
+            "value": 273.32985399999984,
+            "unit": "us/iter",
+            "extra": "iterations: 3\ncpu: 281.61239700000357 us\nthreads: 1"
+          },
+          {
+            "name": "BM_SamplerVoice_32Voices4Layers/streamed:1/iterations:1000/manual_time_stddev",
+            "value": 12.910852651114086,
+            "unit": "us/iter",
+            "extra": "iterations: 3\ncpu: 12.969276866277253 us\nthreads: 1"
+          },
+          {
+            "name": "BM_SamplerVoice_32Voices4Layers/streamed:1/iterations:1000/manual_time_cv",
+            "value": 0.0469226900569292,
+            "unit": "us/iter",
+            "extra": "iterations: 3\ncpu: 0.045797780342117574 us\nthreads: 1"
+          },
+          {
+            "name": "BM_SineVoice_Reference_mean",
+            "value": 345.46137911174395,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 345.4522822287842 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_SineVoice_Reference_median",
+            "value": 345.493573785825,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 345.48271397810066 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_SineVoice_Reference_stddev",
+            "value": 0.12693699516330872,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 0.12611124700203757 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_SineVoice_Reference_cv",
+            "value": 0.0003674419279217007,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 0.00036506126457869903 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_FmVoice_Sine_mean",
+            "value": 497.9070088862229,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 497.88675128549863 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_FmVoice_Sine_median",
+            "value": 497.8268279167451,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 497.81245694172986 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_FmVoice_Sine_stddev",
+            "value": 1.2814570189151502,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 1.2820902303135286 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_FmVoice_Sine_cv",
+            "value": 0.0025736874477458437,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 0.002575063961841297 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_FmVoice_2Op_mean",
+            "value": 739.6252846172655,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 739.601689471382 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_FmVoice_2Op_median",
+            "value": 739.8088993524884,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 739.7889369198887 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_FmVoice_2Op_stddev",
+            "value": 3.7030829850321663,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 3.6949215546536496 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_FmVoice_2Op_cv",
+            "value": 0.005006701450111193,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 0.004995826276836297 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_FmVoice_Brass6Op_mean",
+            "value": 2371.178245621219,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 2371.0583667100805 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_FmVoice_Brass6Op_median",
+            "value": 2368.3066034838903,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 2368.2265674574633 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_FmVoice_Brass6Op_stddev",
+            "value": 8.066001903645303,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 8.08051821581168 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_FmVoice_Brass6Op_cv",
+            "value": 0.0034016851826894653,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 0.0034079794615193963 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_SineVoice_FmReference_mean",
+            "value": 354.3687299810885,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 353.9233070169026 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_SineVoice_FmReference_median",
+            "value": 350.3744328044422,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 350.3517651775926 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_SineVoice_FmReference_stddev",
+            "value": 9.822484561550626,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 9.098335030509082 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_SineVoice_FmReference_cv",
+            "value": 0.027718259909882054,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 0.02570708074355376 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_MpmcQueue_1P1C/real_time_mean",
+            "value": 1215510.8010850514,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 58167.23688968999 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_MpmcQueue_1P1C/real_time_median",
+            "value": 1205866.6184449291,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 57796.32911393267 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_MpmcQueue_1P1C/real_time_stddev",
+            "value": 25334.318282148062,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 1633.7246463529516 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_MpmcQueue_1P1C/real_time_cv",
+            "value": 0.02084252830952456,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 0.028086681329752578 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_MpmcQueue_4P4C/real_time_mean",
+            "value": 22512788.74285574,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 342716.2095238687 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_MpmcQueue_4P4C/real_time_median",
+            "value": 22767044.57142711,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 339260.4285717685 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_MpmcQueue_4P4C/real_time_stddev",
+            "value": 900876.9415101105,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 8687.289378289996 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_MpmcQueue_4P4C/real_time_cv",
+            "value": 0.040016230410192824,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 0.02534834693217207 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_MpmcQueue_8P8C/real_time_mean",
+            "value": 50886609.33333171,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 690721.0769235498 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_MpmcQueue_8P8C/real_time_median",
+            "value": 51254319.07692229,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 683799.7692300108 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_MpmcQueue_8P8C/real_time_stddev",
+            "value": 4370201.020813656,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 23440.223264139117 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_MpmcQueue_8P8C/real_time_cv",
+            "value": 0.08588115966199954,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 0.03393587375173369 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_Patcher_BuildSmallGraph/iterations:8192_mean",
+            "value": 54982.70377603717,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 46156.871663417114 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_Patcher_BuildSmallGraph/iterations:8192_median",
+            "value": 55352.664794894314,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 46274.54870604828 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_Patcher_BuildSmallGraph/iterations:8192_stddev",
+            "value": 1417.1403147238952,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 944.1515605105445 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_Patcher_BuildSmallGraph/iterations:8192_cv",
+            "value": 0.02577429295758861,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 0.020455276245657208 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_Patcher_CreateObject/iterations:8192_mean",
+            "value": 12078.855143195695,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 8425.581339524535 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_Patcher_CreateObject/iterations:8192_median",
+            "value": 12379.809448251346,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 8574.776977552518 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_Patcher_CreateObject/iterations:8192_stddev",
+            "value": 889.5323535618373,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 496.70929601514814 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_Patcher_CreateObject/iterations:8192_cv",
+            "value": 0.07364376366935174,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 0.05895252517296071 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_Patcher_Connect/iterations:8192_mean",
+            "value": 9719.722981730663,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 9301.764241544803 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_Patcher_Connect/iterations:8192_median",
+            "value": 9693.956909126444,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 9276.594360372454 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_Patcher_Connect/iterations:8192_stddev",
+            "value": 201.73489685419963,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 125.52075898105164 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_Patcher_Connect/iterations:8192_cv",
+            "value": 0.020755210537726592,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 0.013494295890712193 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_Patcher_DumpJSON_mean",
+            "value": 5041.421634802169,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 5041.141789602533 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_Patcher_DumpJSON_median",
+            "value": 5076.599411625918,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 5076.355551260948 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_Patcher_DumpJSON_stddev",
+            "value": 91.75937805811657,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 91.7699656779995 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_Patcher_DumpJSON_cv",
+            "value": 0.018201091815982836,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 0.018204202442247724 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_Patcher_ParseJSON/iterations:8192_mean",
+            "value": 99963.65572097672,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 99901.12150064466 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_Patcher_ParseJSON/iterations:8192_median",
+            "value": 99678.50415031065,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 99611.89868164244 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_Patcher_ParseJSON/iterations:8192_stddev",
+            "value": 1055.7017849900024,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 1057.0036789843816 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_Patcher_ParseJSON/iterations:8192_cv",
+            "value": 0.010560856116914402,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 0.010580498628111607 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_Patcher_PassFloat/iterations:8192_mean",
+            "value": 187.26888021773175,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 185.93725586990573 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_Patcher_PassFloat/iterations:8192_median",
+            "value": 184.50769048716788,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 183.19921875689647 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_Patcher_PassFloat/iterations:8192_stddev",
+            "value": 7.779289058808788,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 7.739501648751873 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_Patcher_PassFloat/iterations:8192_cv",
+            "value": 0.041540746384364814,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 0.04162426519926137 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_Engine_UpdateTick_100Sounds_mean",
+            "value": 99.0636016980781,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 99.05968142069446 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_Engine_UpdateTick_100Sounds_median",
+            "value": 99.0505127524673,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 99.04322696225216 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_Engine_UpdateTick_100Sounds_stddev",
+            "value": 0.14243255419910514,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 0.14318788842427546 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_Engine_UpdateTick_100Sounds_cv",
+            "value": 0.001437788973524354,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 0.0014454709158226934 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_Engine_UpdateTick_100Sounds_Reverb_mean",
+            "value": 98.60488802910278,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 98.60198266257612 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_Engine_UpdateTick_100Sounds_Reverb_median",
+            "value": 99.00276794292826,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 98.99855261850523 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_Engine_UpdateTick_100Sounds_Reverb_stddev",
+            "value": 0.737335281698258,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 0.7368784072717389 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_Engine_UpdateTick_100Sounds_Reverb_cv",
+            "value": 0.007477674752600875,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 0.007473261565068077 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_Engine_ListenerPosUpdate/iterations:100000_mean",
+            "value": 7.236926666867777,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 7.236853333362583 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_Engine_ListenerPosUpdate/iterations:100000_median",
+            "value": 6.157410000469099,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 6.158099999993283 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_Engine_ListenerPosUpdate/iterations:100000_stddev",
+            "value": 2.122499608929825,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 2.1221591309913 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_Engine_ListenerPosUpdate/iterations:100000_cv",
+            "value": 0.29328742802481184,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 0.29324335221883574 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_Engine_RenderOffline_100Sounds_mean",
+            "value": 219421.60109289418,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 219412.099705757 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_Engine_RenderOffline_100Sounds_median",
+            "value": 222191.36040352544,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 222180.50163934086 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_Engine_RenderOffline_100Sounds_stddev",
+            "value": 6010.793857272426,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 6012.507440060951 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_Engine_RenderOffline_100Sounds_cv",
+            "value": 0.027393810943562028,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 0.02740280708367513 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_Engine_RenderPaced_100Sounds/workers:0/iterations:200/manual_time_mean",
+            "value": 7.962512916666668,
+            "unit": "us/iter",
+            "extra": "iterations: 3\ncpu: 4928.985856666656 us\nthreads: 1"
+          },
+          {
+            "name": "BM_Engine_RenderPaced_100Sounds/workers:0/iterations:200/manual_time_median",
+            "value": 8.049359999999998,
+            "unit": "us/iter",
+            "extra": "iterations: 3\ncpu: 4930.588900000003 us\nthreads: 1"
+          },
+          {
+            "name": "BM_Engine_RenderPaced_100Sounds/workers:0/iterations:200/manual_time_stddev",
+            "value": 0.16745919581843846,
+            "unit": "us/iter",
+            "extra": "iterations: 3\ncpu: 2.804932217007698 us\nthreads: 1"
+          },
+          {
+            "name": "BM_Engine_RenderPaced_100Sounds/workers:0/iterations:200/manual_time_cv",
+            "value": 0.02103094809025962,
+            "unit": "us/iter",
+            "extra": "iterations: 3\ncpu: 0.0005690688305006824 us\nthreads: 1"
+          },
+          {
+            "name": "BM_Engine_RenderPaced_100Sounds/workers:-1/iterations:200/manual_time_mean",
+            "value": 8.067610416666662,
+            "unit": "us/iter",
+            "extra": "iterations: 3\ncpu: 4930.628963333419 us\nthreads: 1"
+          },
+          {
+            "name": "BM_Engine_RenderPaced_100Sounds/workers:-1/iterations:200/manual_time_median",
+            "value": 8.095989687499996,
+            "unit": "us/iter",
+            "extra": "iterations: 3\ncpu: 4931.046955000084 us\nthreads: 1"
+          },
+          {
+            "name": "BM_Engine_RenderPaced_100Sounds/workers:-1/iterations:200/manual_time_stddev",
+            "value": 0.12294486320828757,
+            "unit": "us/iter",
+            "extra": "iterations: 3\ncpu: 2.0345250128581784 us\nthreads: 1"
+          },
+          {
+            "name": "BM_Engine_RenderPaced_100Sounds/workers:-1/iterations:200/manual_time_cv",
+            "value": 0.01523931583933441,
+            "unit": "us/iter",
+            "extra": "iterations: 3\ncpu: 0.00041262991557221334 us\nthreads: 1"
+          },
+          {
+            "name": "BM_Engine_RenderOffline_100Sounds_Reverb_mean",
+            "value": 222783.26954602497,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 222776.811160151 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_Engine_RenderOffline_100Sounds_Reverb_median",
+            "value": 223024.7749054151,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 223019.33165195162 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_Engine_RenderOffline_100Sounds_Reverb_stddev",
+            "value": 624.873507378113,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 624.9417515513346 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_Engine_RenderOffline_100Sounds_Reverb_cv",
+            "value": 0.0028048493437206694,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 0.0028052369916637017 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_Engine_RealtimeFactor_100Sounds_mean",
+            "value": 1.382426355643086,
+            "unit": "ms/iter",
+            "extra": "iterations: 3\ncpu: 1.382387038713918 ms\nthreads: 1"
+          },
+          {
+            "name": "BM_Engine_RealtimeFactor_100Sounds_median",
+            "value": 1.3865523346456434,
+            "unit": "ms/iter",
+            "extra": "iterations: 3\ncpu: 1.3865165925197163 ms\nthreads: 1"
+          },
+          {
+            "name": "BM_Engine_RealtimeFactor_100Sounds_stddev",
+            "value": 0.007730711671724771,
+            "unit": "ms/iter",
+            "extra": "iterations: 3\ncpu: 0.0077186621976790375 ms\nthreads: 1"
+          },
+          {
+            "name": "BM_Engine_RealtimeFactor_100Sounds_cv",
+            "value": 0.005592132731098395,
+            "unit": "ms/iter",
+            "extra": "iterations: 3\ncpu: 0.005583575353006762 ms\nthreads: 1"
+          },
+          {
+            "name": "BM_Engine_RenderHeavy_Channels/workers:0/real_time_mean",
+            "value": 42.20442886274471,
+            "unit": "ms/iter",
+            "extra": "iterations: 3\ncpu: 42.20132435294071 ms\nthreads: 1"
+          },
+          {
+            "name": "BM_Engine_RenderHeavy_Channels/workers:0/real_time_median",
+            "value": 42.217678941175805,
+            "unit": "ms/iter",
+            "extra": "iterations: 3\ncpu: 42.21436870588157 ms\nthreads: 1"
+          },
+          {
+            "name": "BM_Engine_RenderHeavy_Channels/workers:0/real_time_stddev",
+            "value": 0.04035375663822785,
+            "unit": "ms/iter",
+            "extra": "iterations: 3\ncpu: 0.040697070687077806 ms\nthreads: 1"
+          },
+          {
+            "name": "BM_Engine_RenderHeavy_Channels/workers:0/real_time_cv",
+            "value": 0.0009561498099989568,
+            "unit": "ms/iter",
+            "extra": "iterations: 3\ncpu: 0.0009643552971636049 ms\nthreads: 1"
+          },
+          {
+            "name": "BM_Engine_RenderHeavy_Channels/workers:1/real_time_mean",
+            "value": 21.31462217171546,
+            "unit": "ms/iter",
+            "extra": "iterations: 3\ncpu: 21.313916030303037 ms\nthreads: 1"
+          },
+          {
+            "name": "BM_Engine_RenderHeavy_Channels/workers:1/real_time_median",
+            "value": 21.341038212119997,
+            "unit": "ms/iter",
+            "extra": "iterations: 3\ncpu: 21.340450666666687 ms\nthreads: 1"
+          },
+          {
+            "name": "BM_Engine_RenderHeavy_Channels/workers:1/real_time_stddev",
+            "value": 0.06280465634513822,
+            "unit": "ms/iter",
+            "extra": "iterations: 3\ncpu: 0.06235865541537686 ms\nthreads: 1"
+          },
+          {
+            "name": "BM_Engine_RenderHeavy_Channels/workers:1/real_time_cv",
+            "value": 0.0029465526453703746,
+            "unit": "ms/iter",
+            "extra": "iterations: 3\ncpu: 0.0029257249266966476 ms\nthreads: 1"
+          },
+          {
+            "name": "BM_Engine_RenderHeavy_Channels/workers:2/real_time_mean",
+            "value": 14.976857007091887,
+            "unit": "ms/iter",
+            "extra": "iterations: 3\ncpu: 14.970307049645362 ms\nthreads: 1"
+          },
+          {
+            "name": "BM_Engine_RenderHeavy_Channels/workers:2/real_time_median",
+            "value": 14.99460208510464,
+            "unit": "ms/iter",
+            "extra": "iterations: 3\ncpu: 14.98674614893563 ms\nthreads: 1"
+          },
+          {
+            "name": "BM_Engine_RenderHeavy_Channels/workers:2/real_time_stddev",
+            "value": 0.03906844587660958,
+            "unit": "ms/iter",
+            "extra": "iterations: 3\ncpu: 0.03339925577813072 ms\nthreads: 1"
+          },
+          {
+            "name": "BM_Engine_RenderHeavy_Channels/workers:2/real_time_cv",
+            "value": 0.0026085877603097747,
+            "unit": "ms/iter",
+            "extra": "iterations: 3\ncpu: 0.0022310334495725614 ms\nthreads: 1"
+          },
+          {
+            "name": "BM_Engine_RenderHeavy_Channels/workers:4/real_time_mean",
+            "value": 11.683252511111656,
+            "unit": "ms/iter",
+            "extra": "iterations: 3\ncpu: 11.609519722222059 ms\nthreads: 1"
+          },
+          {
+            "name": "BM_Engine_RenderHeavy_Channels/workers:4/real_time_median",
+            "value": 11.671115466666985,
+            "unit": "ms/iter",
+            "extra": "iterations: 3\ncpu: 11.607907683332996 ms\nthreads: 1"
+          },
+          {
+            "name": "BM_Engine_RenderHeavy_Channels/workers:4/real_time_stddev",
+            "value": 0.0360642598415487,
+            "unit": "ms/iter",
+            "extra": "iterations: 3\ncpu: 0.013033476448955595 ms\nthreads: 1"
+          },
+          {
+            "name": "BM_Engine_RenderHeavy_Channels/workers:4/real_time_cv",
+            "value": 0.003086833893836401,
+            "unit": "ms/iter",
+            "extra": "iterations: 3\ncpu: 0.0011226542321133152 ms\nthreads: 1"
+          },
+          {
+            "name": "BM_Engine_RenderHeavy_Channels/workers:8/real_time_mean",
+            "value": 11.872585457627652,
+            "unit": "ms/iter",
+            "extra": "iterations: 3\ncpu: 10.3055005762715 ms\nthreads: 1"
+          },
+          {
+            "name": "BM_Engine_RenderHeavy_Channels/workers:8/real_time_median",
+            "value": 11.845717254237895,
+            "unit": "ms/iter",
+            "extra": "iterations: 3\ncpu: 10.301589203390135 ms\nthreads: 1"
+          },
+          {
+            "name": "BM_Engine_RenderHeavy_Channels/workers:8/real_time_stddev",
+            "value": 0.12647800355166164,
+            "unit": "ms/iter",
+            "extra": "iterations: 3\ncpu: 0.037549210167096655 ms\nthreads: 1"
+          },
+          {
+            "name": "BM_Engine_RenderHeavy_Channels/workers:8/real_time_cv",
+            "value": 0.01065294530858943,
+            "unit": "ms/iter",
+            "extra": "iterations: 3\ncpu: 0.003643608565075822 ms\nthreads: 1"
+          },
+          {
+            "name": "BM_Engine_RenderHeavy_Channels/workers:24/real_time_mean",
+            "value": 12.326967880952786,
+            "unit": "ms/iter",
+            "extra": "iterations: 3\ncpu: 10.104976714285858 ms\nthreads: 1"
+          },
+          {
+            "name": "BM_Engine_RenderHeavy_Channels/workers:24/real_time_median",
+            "value": 12.295133928572811,
+            "unit": "ms/iter",
+            "extra": "iterations: 3\ncpu: 10.313158017857356 ms\nthreads: 1"
+          },
+          {
+            "name": "BM_Engine_RenderHeavy_Channels/workers:24/real_time_stddev",
+            "value": 0.07024272920239334,
+            "unit": "ms/iter",
+            "extra": "iterations: 3\ncpu: 0.4386757410395527 ms\nthreads: 1"
+          },
+          {
+            "name": "BM_Engine_RenderHeavy_Channels/workers:24/real_time_cv",
+            "value": 0.0056982974143163,
+            "unit": "ms/iter",
+            "extra": "iterations: 3\ncpu: 0.04341185075858484 ms\nthreads: 1"
+          },
+          {
+            "name": "BM_Engine_RenderHeavy_Swarm/workers:0/real_time_mean",
+            "value": 41.81788890196003,
+            "unit": "ms/iter",
+            "extra": "iterations: 3\ncpu: 41.81435327450957 ms\nthreads: 1"
+          },
+          {
+            "name": "BM_Engine_RenderHeavy_Swarm/workers:0/real_time_median",
+            "value": 41.818917176469235,
+            "unit": "ms/iter",
+            "extra": "iterations: 3\ncpu: 41.815636705882085 ms\nthreads: 1"
+          },
+          {
+            "name": "BM_Engine_RenderHeavy_Swarm/workers:0/real_time_stddev",
+            "value": 0.10557046178966885,
+            "unit": "ms/iter",
+            "extra": "iterations: 3\ncpu: 0.10519860719620046 ms\nthreads: 1"
+          },
+          {
+            "name": "BM_Engine_RenderHeavy_Swarm/workers:0/real_time_cv",
+            "value": 0.0025245287259042072,
+            "unit": "ms/iter",
+            "extra": "iterations: 3\ncpu: 0.0025158491990914167 ms\nthreads: 1"
+          },
+          {
+            "name": "BM_Engine_RenderHeavy_Swarm/workers:1/real_time_mean",
+            "value": 21.512105999998525,
+            "unit": "ms/iter",
+            "extra": "iterations: 3\ncpu: 21.47552537373733 ms\nthreads: 1"
+          },
+          {
+            "name": "BM_Engine_RenderHeavy_Swarm/workers:1/real_time_median",
+            "value": 21.191267393939572,
+            "unit": "ms/iter",
+            "extra": "iterations: 3\ncpu: 21.18613736363593 ms\nthreads: 1"
+          },
+          {
+            "name": "BM_Engine_RenderHeavy_Swarm/workers:1/real_time_stddev",
+            "value": 0.5592161543026842,
+            "unit": "ms/iter",
+            "extra": "iterations: 3\ncpu: 0.5091411747114182 ms\nthreads: 1"
+          },
+          {
+            "name": "BM_Engine_RenderHeavy_Swarm/workers:1/real_time_cv",
+            "value": 0.025995416455400627,
+            "unit": "ms/iter",
+            "extra": "iterations: 3\ncpu: 0.023707972952971508 ms\nthreads: 1"
+          },
+          {
+            "name": "BM_Engine_RenderHeavy_Swarm/workers:2/real_time_mean",
+            "value": 15.474521666667188,
+            "unit": "ms/iter",
+            "extra": "iterations: 3\ncpu: 15.474308451851996 ms\nthreads: 1"
+          },
+          {
+            "name": "BM_Engine_RenderHeavy_Swarm/workers:2/real_time_median",
+            "value": 15.541005044444015,
+            "unit": "ms/iter",
+            "extra": "iterations: 3\ncpu: 15.54068662222221 ms\nthreads: 1"
+          },
+          {
+            "name": "BM_Engine_RenderHeavy_Swarm/workers:2/real_time_stddev",
+            "value": 0.4882028681112099,
+            "unit": "ms/iter",
+            "extra": "iterations: 3\ncpu: 0.48817303162584147 ms\nthreads: 1"
+          },
+          {
+            "name": "BM_Engine_RenderHeavy_Swarm/workers:2/real_time_cv",
+            "value": 0.03154881802665478,
+            "unit": "ms/iter",
+            "extra": "iterations: 3\ncpu: 0.03154732459578288 ms\nthreads: 1"
+          },
+          {
+            "name": "BM_Engine_RenderHeavy_Swarm/workers:4/real_time_mean",
+            "value": 11.972115752873782,
+            "unit": "ms/iter",
+            "extra": "iterations: 3\ncpu: 11.776070948275807 ms\nthreads: 1"
+          },
+          {
+            "name": "BM_Engine_RenderHeavy_Swarm/workers:4/real_time_median",
+            "value": 12.072183551724486,
+            "unit": "ms/iter",
+            "extra": "iterations: 3\ncpu: 11.811564586206545 ms\nthreads: 1"
+          },
+          {
+            "name": "BM_Engine_RenderHeavy_Swarm/workers:4/real_time_stddev",
+            "value": 0.18955148277207742,
+            "unit": "ms/iter",
+            "extra": "iterations: 3\ncpu: 0.23561909566531433 ms\nthreads: 1"
+          },
+          {
+            "name": "BM_Engine_RenderHeavy_Swarm/workers:4/real_time_cv",
+            "value": 0.015832747250758714,
+            "unit": "ms/iter",
+            "extra": "iterations: 3\ncpu: 0.020008294506735497 ms\nthreads: 1"
+          },
+          {
+            "name": "BM_Engine_RenderHeavy_Swarm/workers:8/real_time_mean",
+            "value": 12.408332116959635,
+            "unit": "ms/iter",
+            "extra": "iterations: 3\ncpu: 10.065203526315807 ms\nthreads: 1"
+          },
+          {
+            "name": "BM_Engine_RenderHeavy_Swarm/workers:8/real_time_median",
+            "value": 12.408559192982992,
+            "unit": "ms/iter",
+            "extra": "iterations: 3\ncpu: 9.98796184210517 ms\nthreads: 1"
+          },
+          {
+            "name": "BM_Engine_RenderHeavy_Swarm/workers:8/real_time_stddev",
+            "value": 0.05635553609573296,
+            "unit": "ms/iter",
+            "extra": "iterations: 3\ncpu: 0.2596586813819402 ms\nthreads: 1"
+          },
+          {
+            "name": "BM_Engine_RenderHeavy_Swarm/workers:8/real_time_cv",
+            "value": 0.004541749492561256,
+            "unit": "ms/iter",
+            "extra": "iterations: 3\ncpu: 0.025797658308950634 ms\nthreads: 1"
+          },
+          {
+            "name": "BM_Engine_RenderHeavy_Swarm/workers:24/real_time_mean",
+            "value": 12.9168157962959,
+            "unit": "ms/iter",
+            "extra": "iterations: 3\ncpu: 10.074091259259307 ms\nthreads: 1"
+          },
+          {
+            "name": "BM_Engine_RenderHeavy_Swarm/workers:24/real_time_median",
+            "value": 12.894334018516963,
+            "unit": "ms/iter",
+            "extra": "iterations: 3\ncpu: 10.051246296296451 ms\nthreads: 1"
+          },
+          {
+            "name": "BM_Engine_RenderHeavy_Swarm/workers:24/real_time_stddev",
+            "value": 0.25526019794305627,
+            "unit": "ms/iter",
+            "extra": "iterations: 3\ncpu: 0.0902601036240952 ms\nthreads: 1"
+          },
+          {
+            "name": "BM_Engine_RenderHeavy_Swarm/workers:24/real_time_cv",
+            "value": 0.019761851679905205,
+            "unit": "ms/iter",
+            "extra": "iterations: 3\ncpu: 0.00895962735508627 ms\nthreads: 1"
+          },
+          {
+            "name": "BM_Engine_SynthVoiceScaling/1_mean",
+            "value": 3426576.601715598,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 3426386.1544117616 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_Engine_SynthVoiceScaling/1_median",
+            "value": 3859735.919117715,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 3859528.194852946 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_Engine_SynthVoiceScaling/1_stddev",
+            "value": 753425.8910858437,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 753373.0869521418 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_Engine_SynthVoiceScaling/1_cv",
+            "value": 0.2198771481450679,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 0.21987395845097915 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_Engine_SynthVoiceScaling/4_mean",
+            "value": 2544547.8521211925,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 2544466.332121209 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_Engine_SynthVoiceScaling/4_median",
+            "value": 2543631.3636365333,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 2543584.3927272637 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_Engine_SynthVoiceScaling/4_stddev",
+            "value": 5787.376716889597,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 5797.776645807157 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_Engine_SynthVoiceScaling/4_cv",
+            "value": 0.002274422433071993,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 0.0022785825745133 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_Engine_SynthVoiceScaling/8_mean",
+            "value": 2557516.100121989,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 2557427.5311355093 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_Engine_SynthVoiceScaling/8_median",
+            "value": 2558225.0732599273,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 2558065.4102564314 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_Engine_SynthVoiceScaling/8_stddev",
+            "value": 10811.801387046675,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 10781.291970606215 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_Engine_SynthVoiceScaling/8_cv",
+            "value": 0.004227461710419329,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 0.004215678387500299 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_Engine_SynthVoiceScaling/16_mean",
+            "value": 2559220.884428328,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 2559125.3576641832 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_Engine_SynthVoiceScaling/16_median",
+            "value": 2560366.0948906615,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 2560271.1642335616 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_Engine_SynthVoiceScaling/16_stddev",
+            "value": 5391.532307658944,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 5402.368021256062 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_Engine_SynthVoiceScaling/16_cv",
+            "value": 0.0021067084675902414,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 0.00211102125383456 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_Engine_SynthVoiceScaling/32_mean",
+            "value": 2563502.8172839866,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 2563374.8876543907 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_Engine_SynthVoiceScaling/32_median",
+            "value": 2564426.0370372483,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 2564307.577777872 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_Engine_SynthVoiceScaling/32_stddev",
+            "value": 6531.366171888821,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 6529.208990712137 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_Engine_SynthVoiceScaling/32_cv",
+            "value": 0.0025478287473889956,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 0.002547114361679135 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_Engine_SynthVoiceScaling/64_mean",
+            "value": 2572254.9434192455,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 2572179.787207871 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_Engine_SynthVoiceScaling/64_median",
+            "value": 2574597.5424351147,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 2574499.704797112 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_Engine_SynthVoiceScaling/64_stddev",
+            "value": 5247.058568629446,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 5234.4381245831255 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_Engine_SynthVoiceScaling/64_cv",
+            "value": 0.002039867230910883,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 0.002035020316470632 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_Engine_ChannelInsertChain_Baseline_mean",
+            "value": 3441678.692214103,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 3441498.2420924455 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_Engine_ChannelInsertChain_Baseline_median",
+            "value": 3873324.868612951,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 3873123.3649635 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_Engine_ChannelInsertChain_Baseline_stddev",
+            "value": 760803.1049562864,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 760769.4700373196 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_Engine_ChannelInsertChain_Baseline_cv",
+            "value": 0.22105581984669403,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 0.22105763726172017 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_Engine_ChannelInsertChain_EqCompChorus_mean",
+            "value": 4514224.982651732,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 4514027.981412668 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_Engine_ChannelInsertChain_EqCompChorus_median",
+            "value": 4518435.591078024,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 4518256.018587292 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_Engine_ChannelInsertChain_EqCompChorus_stddev",
+            "value": 7942.016989206688,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 7966.545496183061 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_Engine_ChannelInsertChain_EqCompChorus_cv",
+            "value": 0.001759331229552811,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 0.0017648418505571437 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_Engine_SendFanIn/1_mean",
+            "value": 4479500.549145326,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 4479277.365384683 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_Engine_SendFanIn/1_median",
+            "value": 4480444.602563693,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 4480276.314102601 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_Engine_SendFanIn/1_stddev",
+            "value": 3963.7939242860407,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 3951.3361043417494 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_Engine_SendFanIn/1_cv",
+            "value": 0.0008848740793306343,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 0.0008821369569290795 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_Engine_SendFanIn/4_mean",
+            "value": 3800820.962962961,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 3800652.9324618545 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_Engine_SendFanIn/4_median",
+            "value": 3476630.065359345,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 3476397.111111349 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_Engine_SendFanIn/4_stddev",
+            "value": 593660.9519376841,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 593639.1787958868 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_Engine_SendFanIn/4_cv",
+            "value": 0.15619282195152145,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 0.15619399859575178 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_Engine_SendFanIn/8_mean",
+            "value": 3516519.663333118,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 3516198.12166651 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_Engine_SendFanIn/8_median",
+            "value": 3518057.454999734,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 3517837.5999998935 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_Engine_SendFanIn/8_stddev",
+            "value": 16265.135785730068,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 16425.981218172452 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_Engine_SendFanIn/8_cv",
+            "value": 0.004625350443885541,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 0.004671517545316053 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_Engine_SendFanIn/16_mean",
+            "value": 3695744.1375661995,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 3695556.405643832 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_Engine_SendFanIn/16_median",
+            "value": 3686367.4603176494,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 3686191.3386244862 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_Engine_SendFanIn/16_stddev",
+            "value": 27069.724401992306,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 27063.996625702708 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_Engine_SendFanIn/16_cv",
+            "value": 0.007324566689245658,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 0.00732338886354724 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_Engine_SendFanIn/32_mean",
+            "value": 4054125.3099415503,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 4053936.6023391453 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_Engine_SendFanIn/32_median",
+            "value": 4038358.2982456423,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 4038199.5029239557 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_Engine_SendFanIn/32_stddev",
+            "value": 40331.759539921426,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 40327.78773204439 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_Engine_SendFanIn/32_cv",
+            "value": 0.009948325830240037,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 0.009947809176091954 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_Engine_PositionedNotes/1_mean",
+            "value": 2668571.833333511,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 2668392.279040353 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_Engine_PositionedNotes/1_median",
+            "value": 2669925.590909243,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 2669580.310605931 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_Engine_PositionedNotes/1_stddev",
+            "value": 3176.5368834115,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 3114.649180313921 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_Engine_PositionedNotes/1_cv",
+            "value": 0.0011903508999581446,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 0.0011672381174158012 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_Engine_PositionedNotes/4_mean",
+            "value": 2676091.562419562,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 2675938.2857142957 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_Engine_PositionedNotes/4_median",
+            "value": 2676727.0424708393,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 2676594.0270269145 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_Engine_PositionedNotes/4_stddev",
+            "value": 3216.7214765340445,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 3218.156639403147 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_Engine_PositionedNotes/4_cv",
+            "value": 0.001202022203465145,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 0.0012026273761930632 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_Engine_PositionedNotes/8_mean",
+            "value": 2690891.3648293875,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 2690782.178477599 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_Engine_PositionedNotes/8_median",
+            "value": 2682705.7362206546,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 2682572.77559053 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_Engine_PositionedNotes/8_stddev",
+            "value": 20727.71395096357,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 20640.72206922227 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_Engine_PositionedNotes/8_cv",
+            "value": 0.0077029174131218745,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 0.007670900392576726 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_Engine_PositionedNotes/16_mean",
+            "value": 2721248.3620914533,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 2721136.637908523 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_Engine_PositionedNotes/16_median",
+            "value": 2723608.309803935,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 2723521.6823528926 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_Engine_PositionedNotes/16_stddev",
+            "value": 5161.730567067513,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 5144.63746087291 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_Engine_PositionedNotes/16_cv",
+            "value": 0.0018968245012007626,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 0.0018906207755987954 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_Engine_PositionedNotes/32_mean",
+            "value": 3096378.836309453,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 3093052.020833399 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_Engine_PositionedNotes/32_median",
+            "value": 3187613.1428571087,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 3177854.4241071977 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_Engine_PositionedNotes/32_stddev",
+            "value": 182859.62742430923,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 180531.58292161356 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_Engine_PositionedNotes/32_cv",
+            "value": 0.059055960879211424,
+            "unit": "ns/iter",
+            "extra": "iterations: 3\ncpu: 0.058366811067397016 ns\nthreads: 1"
           }
         ]
       }
