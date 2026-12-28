@@ -63,7 +63,8 @@ void mVoice::SendValues(const voiceNote& note, YSE::THREAD thread) {
   const bool all = note.start || fresh_;
   fresh_ = false;
   // Right to left, as every object sends.
-  constexpr std::size_t outlet[VALUES] = {SEMITONES, TIMBRE, BEND, PRESSURE, VELOCITY, PITCH};
+  static constexpr std::size_t outlet[VALUES] = {SEMITONES, TIMBRE,   BEND,
+                                                 PRESSURE,  VELOCITY, PITCH};
   const float now[VALUES] = {note.semitones, note.timbre,   note.bend,
                              note.pressure,  note.velocity, note.pitch};
   for (std::size_t i = 0; i < VALUES; i++) {

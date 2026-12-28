@@ -127,10 +127,23 @@ CONSTRUCT_DSP() {
 bool dVafilter::Read(std::string_view token, reader& at) {
   float number = 0.f;
   if (ReadNumericToken(token.data(), token.size(), number)) {
-    std::atomic<float>* const settings[] = {&cutoff, &resonance, &drive};
     std::atomic<float>* setting = at.named;
     at.named = nullptr;
-    if (setting == nullptr) setting = at.bare < 3 ? settings[at.bare++] : nullptr;
+    if (setting == nullptr) {
+      switch (at.bare++) {
+      case 0:
+        setting = &cutoff;
+        break;
+      case 1:
+        setting = &resonance;
+        break;
+      case 2:
+        setting = &drive;
+        break;
+      default:
+        break;
+      }
+    }
     if (setting == nullptr || !std::isfinite(number)) return false;
     *setting = number;
     return true;
