@@ -63,9 +63,11 @@ namespace YSE {
 
     // ─── PIMPL audio-thread state ────────────────────────────────────────────
     struct fmVoiceState {
-      msfa::Dx7Note note;
-      msfa::Lfo lfo;
-      msfa::Controllers ctrls;
+      // The core has no constructors, and a new note does not set all of its state (the
+      // phase of an LFO without sync goes on): the braces zero it. (#1608)
+      msfa::Dx7Note note{};
+      msfa::Lfo lfo{};
+      msfa::Controllers ctrls{};
       int32_t scratch[64];
       int scratchPos = 64; // >= 64 forces a refill on the first sample
       enum Phase { IDLE, PLAYING, RELEASING } phase = IDLE;

@@ -362,4 +362,34 @@ TEST_SUITE("probe") {
     CHECK(s.size() == g_size);
   }
 
+  TEST_CASE("AllocFillScope fills each block with its byte (#1608)") {
+    if (!TestHelpers::probeCanFailAllocations()) {
+      MESSAGE("operators not replaced in this build — nothing to observe");
+      return;
+    }
+
+    void* blocks[4] = {};
+    {
+      TestHelpers::AllocFillScope fill(0x5A);
+      blocks[0] = ::operator new(g_size);
+      blocks[1] = ::operator new[](g_size);
+      blocks[2] = ::operator new(g_size, std::nothrow);
+      blocks[3] = ::operator new[](g_size, std::nothrow);
+    }
+    for (void* block : blocks) {
+      REQUIRE(block != nullptr);
+      const auto* bytes = static_cast<const volatile unsigned char*>(block);
+      std::size_t filled = 0;
+      for (std::size_t i = 0; i < g_size; ++i) {
+        // NOLINTNEXTLINE(clang-analyzer-core.UndefinedBinaryOperatorResult): the scope wrote it
+        filled += bytes[i] == 0x5A ? 1 : 0;
+      }
+      CHECK(filled == g_size);
+    }
+    ::operator delete(blocks[0]);
+    ::operator delete[](blocks[1]);
+    ::operator delete(blocks[2], std::nothrow);
+    ::operator delete[](blocks[3], std::nothrow);
+  }
+
 } // TEST_SUITE("probe")

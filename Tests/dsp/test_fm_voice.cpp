@@ -10,6 +10,8 @@
 //   - all 32 algorithms instantiate and render finite, non-silent audio
 //     (algorithm routing + feedback stability),
 //   - clone() shares the patch but keeps independent per-voice state,
+//   - the first note does not depend on what the memory of the voice held, and a
+//     later note not on the end of the one before (#1608),
 //   - process() does not allocate after warm-up,
 //   - fmPatch::toUnpacked lays fields out at the byte offsets #177 depends on.
 //
@@ -20,6 +22,7 @@
 
 #include <doctest/doctest.h>
 #include <cmath>
+#include <memory>
 #include <vector>
 
 #include "dsp/fm/fmVoice.hpp"
@@ -239,6 +242,71 @@ TEST_SUITE("dsp") {
     fb->process(ib);
     CHECK(TestHelpers::measureRms(fa->samples[0]) > 0.005f);
     CHECK(TestHelpers::measureRms(fb->samples[0]) == doctest::Approx(0.f));
+  }
+
+  // ─── known start values (#1608) ───────────────────────────────────────────
+
+  // The samples of `blocks` blocks of a new note 60 on `v`.
+  static std::vector<float> renderNote(fmVoice & v, int blocks) {
+    std::vector<float> out;
+    v.frequency(60.f);
+    v.velocity(1.f);
+    SOUND_STATUS intent = YSE::SS_WANTSTOPLAY;
+    for (int b = 0; b < blocks; ++b) {
+      v.process(intent);
+      const float* d = v.samples[0].getPtr();
+      out.insert(out.end(), d, d + v.samples[0].getLength());
+    }
+    return out;
+  }
+
+  // Full feedback, and an LFO that moves the pitch.
+  static fmPatch feedbackPatch(int algorithm, int waveform, bool sync) {
+    fmPatch p = fmPatch::brass();
+    p.algorithm = static_cast<uint8_t>(algorithm);
+    p.feedback = 7;
+    p.lfoSpeed = 80;
+    p.lfoPitchModDepth = 50;
+    p.pitchModSens = 3;
+    p.lfoWaveform = static_cast<uint8_t>(waveform);
+    p.lfoSync = sync ? 1 : 0;
+    return p;
+  }
+
+  TEST_CASE("fmVoice: the first note does not depend on what the memory held (#1608)") {
+    const auto render = [](const fmPatch& p, unsigned char byte, bool cloned) {
+      std::unique_ptr<fmVoice> v;
+      std::unique_ptr<YSE::SYNTH::dspVoice> copy;
+      {
+        TestHelpers::AllocFillScope fill(byte);
+        v = std::make_unique<fmVoice>();
+        v->setPatch(p);
+        if (cloned) copy.reset(v->clone());
+      }
+      return renderNote(cloned ? dynamic_cast<fmVoice&>(*copy) : *v, 60);
+    };
+    // Each algorithm has its own way through the buffers of the core.
+    for (int algorithm = 0; algorithm < 32; ++algorithm) {
+      const int waveform = algorithm % 6;
+      for (const bool sync : {true, false}) {
+        CAPTURE(algorithm);
+        CAPTURE(waveform);
+        CAPTURE(sync);
+        const fmPatch p = feedbackPatch(algorithm, waveform, sync);
+        const bool cloned = algorithm % 2 == 1;
+        const std::vector<float> zeroed = render(p, 0x00, cloned);
+        CHECK(render(p, 0x5A, cloned) == zeroed);
+        CHECK(render(p, 0xA5, cloned) == zeroed);
+      }
+    }
+  }
+
+  TEST_CASE("fmVoice: a new note starts without the feedback of the note before (#1608)") {
+    fmVoice v;
+    // The LFO starts again with the key, so nothing else goes on between the notes.
+    v.setPatch(feedbackPatch(21, 0, true));
+    const std::vector<float> first = renderNote(v, 20);
+    CHECK(renderNote(v, 20) == first);
   }
 
   // ─── real-time discipline ─────────────────────────────────────────────────

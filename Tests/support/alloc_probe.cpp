@@ -6,6 +6,7 @@
 #include "support/alloc_probe.hpp"
 
 #include <cstdlib>
+#include <cstring>
 #include <new>
 #include <string>
 #include <vector>
@@ -35,6 +36,10 @@ namespace TestHelpers {
 
     // Allocation failure — see AllocFailScope in the header (issue #1314).
     thread_local bool t_fail_active = false;
+
+    // Filled allocations — see AllocFillScope in the header (issue #1608).
+    thread_local bool t_fill_active = false;
+    thread_local unsigned char t_fill_byte = 0;
   } // namespace
 
   namespace detail {
@@ -75,6 +80,14 @@ namespace TestHelpers {
     }
     void failDisarm() noexcept {
       t_fail_active = false;
+    }
+
+    void fillArm(unsigned char byte) noexcept {
+      t_fill_byte = byte;
+      t_fill_active = true;
+    }
+    void fillDisarm() noexcept {
+      t_fill_active = false;
     }
   } // namespace detail
 } // namespace TestHelpers
@@ -163,6 +176,13 @@ namespace TestHelpers {
     inline void count_new() noexcept {
       if (t_probe_active) ++t_alloc_count;
     }
+    // std::malloc, with the block filled while an AllocFillScope is open.
+    inline void* allocate(std::size_t n) noexcept {
+      if (n == 0) n = 1;
+      void* p = std::malloc(n);
+      if (p && t_fill_active) std::memset(p, t_fill_byte, n);
+      return p;
+    }
     // Claim the first allocation made after a watch was armed, on the thread
     // that armed it.
     inline void watch_new(void* p, std::size_t n) noexcept {
@@ -182,7 +202,7 @@ namespace TestHelpers {
 void* operator new(std::size_t n) {
   TestHelpers::count_new();
   if (TestHelpers::t_fail_active) throw std::bad_alloc{};
-  if (void* p = std::malloc(n == 0 ? 1 : n)) {
+  if (void* p = TestHelpers::allocate(n)) {
     TestHelpers::watch_new(p, n);
     return p;
   }
@@ -197,7 +217,7 @@ void* operator new(std::size_t n) {
 void* operator new(std::size_t n, const std::nothrow_t&) noexcept {
   TestHelpers::count_new();
   if (TestHelpers::t_fail_active) return nullptr;
-  void* p = std::malloc(n == 0 ? 1 : n);
+  void* p = TestHelpers::allocate(n);
   TestHelpers::watch_new(p, n);
   return p;
 }
@@ -216,14 +236,14 @@ void* operator new(std::size_t n, const std::nothrow_t&) noexcept {
 void* operator new[](std::size_t n) {
   TestHelpers::count_new();
   if (TestHelpers::t_fail_active) throw std::bad_alloc{};
-  if (void* p = std::malloc(n == 0 ? 1 : n)) return p;
+  if (void* p = TestHelpers::allocate(n)) return p;
   throw std::bad_alloc{};
 }
 
 void* operator new[](std::size_t n, const std::nothrow_t&) noexcept {
   TestHelpers::count_new();
   if (TestHelpers::t_fail_active) return nullptr;
-  return std::malloc(n == 0 ? 1 : n);
+  return TestHelpers::allocate(n);
 }
 
 void operator delete(void* p) noexcept {
