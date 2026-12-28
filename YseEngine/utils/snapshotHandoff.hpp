@@ -21,7 +21,9 @@ namespace YSE {
   // and without a lock: publish() passes a finished T, and the last one wins. The
   // T that the audio thread lets go of waits in `retired` until the control
   // thread frees it, so the audio thread neither allocates nor frees.
-  template <class T> class snapshotHandoff {
+  // `Atomic` is there for the test, which runs one side between two steps of the
+  // other.
+  template <class T, template <class> class Atomic = std::atomic> class snapshotHandoff {
   public:
     snapshotHandoff() = default;
     // With neither side running any more.
@@ -33,13 +35,17 @@ namespace YSE {
     snapshotHandoff(const snapshotHandoff&) = delete;
     snapshotHandoff& operator=(const snapshotHandoff&) = delete;
 
-    // Control thread. `retired` is emptied after the exchange: take() waits while
-    // it is full, so the T published last must not find it full for good.
+    // Control thread. `retired` is emptied after the exchange, and take() fills it
+    // before its own exchange. So of a publish() and a take() at the same time,
+    // either take() gets the new T, or publish() empties `retired` and the next
+    // take() gets it. In any other order `retired` can stay full, and the T
+    // published last then waits for the next publish() (issue #1604). Each side
+    // writes the one and then reads the other, which takes seq_cst.
     void publish(T value) {
       auto next = std::make_unique<const T>(std::move(value));
-      const T* unread = incoming.exchange(next.release(), std::memory_order_acq_rel);
+      const T* unread = incoming.exchange(next.release(), std::memory_order_seq_cst);
       delete unread; // NOLINT(cppcoreguidelines-owning-memory)
-      const T* old = retired.exchange(nullptr, std::memory_order_acq_rel);
+      const T* old = retired.exchange(nullptr, std::memory_order_seq_cst);
       delete old; // NOLINT(cppcoreguidelines-owning-memory)
     }
 
@@ -47,10 +53,10 @@ namespace YSE {
     void take() noexcept {
       if (incoming.load(std::memory_order_relaxed) == nullptr) return;
       if (retired.load(std::memory_order_acquire) != nullptr) return;
-      const T* next = incoming.exchange(nullptr, std::memory_order_acq_rel);
-      if (next == nullptr) return;
-      retired.store(current, std::memory_order_release);
-      current = next;
+      // From here on publish() may free the old T.
+      retired.store(current, std::memory_order_seq_cst);
+      // Never null: only take() empties `incoming`.
+      current = incoming.exchange(nullptr, std::memory_order_seq_cst);
     }
 
     // Audio thread: the T in use, an empty one before the first take(). Valid
@@ -62,8 +68,8 @@ namespace YSE {
   private:
     const T empty{};
     const T* current = nullptr; // the audio thread's
-    std::atomic<const T*> incoming{nullptr};
-    std::atomic<const T*> retired{nullptr};
+    Atomic<const T*> incoming{nullptr};
+    Atomic<const T*> retired{nullptr};
   };
 
 } // namespace YSE

@@ -1,6 +1,7 @@
 // Unit tests for YSE::snapshotHandoff (issue #1566), which carries the pitches of
 // a scale and the notes of a motif to the audio thread:
-//   - the audio thread gets the value published last, as a whole;
+//   - the audio thread gets the value published last, as a whole, and without
+//     another publish() after it (issue #1604);
 //   - it neither allocates nor frees;
 //   - every value is freed in the end.
 
@@ -8,12 +9,63 @@
 
 #include <atomic>
 #include <cstddef>
+#include <functional>
 #include <memory>
 #include <thread>
+#include <utility>
 #include <vector>
 
 #include "utils/snapshotHandoff.hpp"
 #include "support/alloc_probe.hpp"
+
+namespace {
+  // What runs before one chosen step of a call: each operation on a
+  // steppedAtomic is a step.
+  struct interruption {
+    int steps = 0; // until `other` runs
+    std::function<void()> other;
+  };
+  interruption* pending = nullptr;
+
+  void Step() {
+    if (pending == nullptr || pending->steps-- > 0) return;
+    // Its own steps are not interrupted.
+    const std::function<void()> other = std::move(pending->other);
+    pending = nullptr;
+    other();
+  }
+
+  template <class V> class steppedAtomic {
+  public:
+    steppedAtomic(V v) : value(v) {}
+    V load(std::memory_order order) const {
+      Step();
+      return value.load(order);
+    }
+    void store(V v, std::memory_order order) {
+      Step();
+      value.store(v, order);
+    }
+    V exchange(V v, std::memory_order order) {
+      Step();
+      return value.exchange(v, order);
+    }
+
+  private:
+    std::atomic<V> value;
+  };
+
+  // Calls `call`, with all of `other` just before step `step` of it (from 0).
+  // False when `call` does not have that many steps.
+  bool Interrupt(const std::function<void()>& call, int step, std::function<void()> other) {
+    interruption at{step, std::move(other)};
+    pending = &at;
+    call();
+    const bool ran = pending == nullptr;
+    pending = nullptr;
+    return ran;
+  }
+} // namespace
 
 TEST_SUITE("utils") {
 
@@ -71,6 +123,45 @@ TEST_SUITE("utils") {
       CHECK_FALSE(second.expired()); // still in use
     }
     CHECK(second.expired());
+  }
+
+  TEST_CASE("snapshotHandoff: the value published last does not wait for another one (#1604)") {
+    using handoff = YSE::snapshotHandoff<std::vector<int>, steppedAtomic>;
+    // With 2 still to be taken, or taken and 1 not freed yet.
+    for (const bool taken : {false, true}) {
+      CAPTURE(taken);
+      const auto start = [taken](handoff& h) {
+        h.publish({1});
+        h.take();
+        h.publish({2});
+        if (taken) h.take();
+      };
+
+      int step = 0;
+      for (;; ++step) {
+        CAPTURE(step);
+        handoff h;
+        start(h);
+        if (!Interrupt([&] { h.take(); }, step, [&] { h.publish({3}); })) break;
+        REQUIRE(h.get().size() == 1);
+        h.take();
+        REQUIRE(h.get().size() == 1);
+        CHECK(h.get().front() == 3);
+      }
+      CHECK(step > 0);
+
+      for (step = 0;; ++step) {
+        CAPTURE(step);
+        handoff h;
+        start(h);
+        if (!Interrupt([&] { h.publish({3}); }, step, [&] { h.take(); })) break;
+        REQUIRE(h.get().size() == 1);
+        h.take();
+        REQUIRE(h.get().size() == 1);
+        CHECK(h.get().front() == 3);
+      }
+      CHECK(step > 0);
+    }
   }
 
   TEST_CASE("snapshotHandoff: values cross between two threads whole (#1566)") {
