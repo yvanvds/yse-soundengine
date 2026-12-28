@@ -100,6 +100,12 @@ namespace YSE {
      *
      *  When the player decides to play a motif (see ``playMotifs``) it picks
      *  one weighted by ``weight``. It skips a motif as long as that has no notes.
+     *  A note at position ``t`` starts ``t`` seconds after the motif does, and
+     *  the motif takes ``motif::getLength()`` seconds.
+     *
+     *  @note Up to version 3.4 the player played motifs at twice this speed. If
+     *        you wrote a motif to sound right at that speed, halve its positions
+     *        and its length (not the lengths of its notes) to keep the timing.
      *
      *  @note The player goes on with ``motif`` after you destroy it. Call
      *        ``removeMotif`` first if it must not. As long as the motif exists,

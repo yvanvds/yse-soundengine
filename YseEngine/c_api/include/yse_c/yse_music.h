@@ -148,7 +148,11 @@ YSE_C_API void yse_player_set_voices(YsePlayer* p, unsigned int target, float fa
 YSE_C_API void yse_player_set_scale(YsePlayer* p, YseScale* scale, float fade_time);
 /** The player goes on with `motif` after yse_motif_destroy; call
    yse_player_remove_motif first if it must not. Until then, changes to the motif
-   reach the player too. The player skips a motif as long as it has no notes. */
+   reach the player too. The player skips a motif as long as it has no notes.
+   A note at position t starts t seconds after the motif does, and the motif takes
+   yse_motif_get_length() seconds. Up to version 3.4 motifs played at twice this
+   speed: halve the positions and the motif length (not the note lengths) of a motif
+   written for that. */
 YSE_C_API void yse_player_add_motif(YsePlayer* p, YseMotif* motif, unsigned int weight);
 YSE_C_API void yse_player_remove_motif(YsePlayer* p, YseMotif* motif);
 YSE_C_API void yse_player_adjust_motif_weight(YsePlayer* p, YseMotif* motif, unsigned int weight);
