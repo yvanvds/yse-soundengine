@@ -99,6 +99,18 @@ What they send to a ``.s <name> 1`` or a ``.forward <name> 1`` goes out on the b
 once as well. The ``.r`` in each voice gets it when that voice is loaded, and not
 again for the other voices or after an edit.
 
+A message, or a parameter that you set, that reaches a ``.s <name> 1`` or a
+``.forward <name> 1`` goes out on the bus once too. The patcher sends it, and the
+voices do not. The ``.r`` in each voice then gets what the patcher sent. So:
+
+- When only the voice lets the message through, for example a ``.gate`` that the
+  note opens, nothing goes out.
+- When the voice works out another value than the patcher, for example with the
+  pitch of its note, the value of the patcher goes out.
+
+What comes in through the ``.r`` is a message again, also when a voice sent it. So
+a ``.s <name> 1`` that comes after that ``.r`` is for the patcher to send.
+
 What a voice does later or by itself changes the store each time, and goes out on
 the bus each time: at a note, or after a ``.delay``. A file that is read, is loaded
 by each voice.

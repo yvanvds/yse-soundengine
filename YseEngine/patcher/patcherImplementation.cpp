@@ -3268,7 +3268,8 @@ bool patcherImplementation::SendsOnBus(startWrites& sends, const INTERNAL::BusVa
     if (cause.start != 0) sends.Claim(cause.start, StartsBy());
     return true;
   }
-  if (!SendsLoad()) return true;
+  // The patch had a message that it passed on, and sends this itself (issue #1583).
+  if (!SendsLoad()) return cause.depth == 0;
 
   // As a message that the patch passed on, so a store with a name is left to the
   // patch, which has this from the bus. A parameter is too: what the bus sets it

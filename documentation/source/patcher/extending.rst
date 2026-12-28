@@ -1182,7 +1182,8 @@ before ``SetParams`` and ``SetParent``.
   change, and the object only sends on what it can know.
 - Values that only go out on the named bus, as from ``.s <name> 1``: ask the
   patcher's ``SendsOnBus()`` first, and publish with its ``GlobalOrigin()``. What
-  the patch sends when it is loaded then goes out once, and not once per voice.
+  the patch sends for a message or when it is loaded then goes out once, and not
+  once per voice.
 
 GUI objects
 -----------

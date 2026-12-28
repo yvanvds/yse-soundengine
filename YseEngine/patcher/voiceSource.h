@@ -384,7 +384,7 @@ namespace YSE {
       // from here is one deeper, and is sent by whoever is outside.
       class sending {
       public:
-        sending(const voiceSource& source, int depth);
+        sending(const voiceSource& source, int depth, bool toCopy = false);
         ~sending();
         sending(const sending&) = delete;
         sending& operator=(const sending&) = delete;
@@ -394,6 +394,8 @@ namespace YSE {
         const voiceSource& source;
         const sending* const outer;
         const int depth;
+        // A copy is taking it, or it follows from what one sent.
+        const bool ofCopy;
       };
       static const sending*& Innermost();
       static bool& Gathering();

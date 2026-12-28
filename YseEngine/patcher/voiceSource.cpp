@@ -200,8 +200,11 @@ int voiceSource::Depth() const {
   return (from & ECHO) != 0 ? static_cast<int>(from & depth) : 0;
 }
 
-voiceSource::sending::sending(const voiceSource& source, int depth)
-  : source(source), outer(Innermost()), depth(depth) {
+voiceSource::sending::sending(const voiceSource& source, int depth, bool toCopy)
+  : source(source), outer(Innermost()), depth(depth), ofCopy([&source, toCopy] {
+      const sending* const around = source.Sending();
+      return toCopy || (around != nullptr && around->ofCopy);
+    }()) {
   Innermost() = this;
 }
 
@@ -231,14 +234,18 @@ void voiceSource::Post(voiceMessage message) {
   if (!Active()) return;
   message.depth = Depth();
   if (message.depth > DEPTH_MAX) return;
+  // What the copies send may come back by way of another patcher, from every one
+  // of them and mostly the same. Once is enough. The source sends a value twice
+  // when it means it (issue #1583).
+  const sending* const around = Sending();
+  const bool once = message.depth > 0 && (around == nullptr || around->ofCopy);
   const auto shared = std::make_shared<const voiceMessage>(std::move(message));
 
   const std::scoped_lock lock(copiesMutex_);
   if (detached_) return;
   for (const followerRef& f : followers_) {
     f->full = false;
-    if (shared->depth > 0) {
-      // Every copy sends this back, and mostly the same. Once is enough.
+    if (once) {
       const auto last = std::find_if(f->waiting.rbegin(), f->waiting.rend(),
                                      [&](const auto& m) { return m->SameTarget(*shared); });
       if (last != f->waiting.rend() && (*last)->SameValue(*shared)) continue;
@@ -251,7 +258,7 @@ void voiceSource::Deliver(patcherImplementation& copy,
                           std::deque<std::shared_ptr<const voiceMessage>>& messages) {
   while (!messages.empty()) {
     const voiceMessage& message = *messages.front();
-    const sending frame(*this, message.depth);
+    const sending frame(*this, message.depth, true);
     try {
       if (!copy.TakeFromSource(message)) return;
     } catch (...) {

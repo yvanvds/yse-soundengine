@@ -15,6 +15,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstddef>
+#include <cstdint>
 #include <filesystem>
 #include <fstream>
 #include <iterator>
@@ -576,7 +577,7 @@ TEST_SUITE("patchervoicesynth") {
   }
 
   TEST_CASE("patcherVoice: a loop through .s <name> 1 ends (#1480)") {
-    // Every voice sends to every voice.
+    // The patcher sends to itself and to every voice.
     for (const bool counts : {false, true}) {
       CAPTURE(counts);
       const Rig rig;
@@ -1143,7 +1144,8 @@ TEST_SUITE("patchervoicesynth") {
   std::vector<float> ArrayOf(YSE::patcher & patch) {
     for (const auto& object : nlohmann::json::parse(patch.DumpJSON())) {
       if (!object.is_object() || object.value("type", "") != ".array") continue;
-      const auto& contents = object["state"]["contents"];
+      const auto contents = object.value(nlohmann::json::json_pointer("/state/contents"),
+                                         nlohmann::json()); // none when it is empty
       if (contents.is_array()) return contents.get<std::vector<float>>();
     }
     return {};
@@ -1363,6 +1365,180 @@ TEST_SUITE("patchervoicesynth") {
     CHECK(sent.Take() > 0);
     Render(30);
     CHECK(sent.Take() == 0);
+  }
+
+  // ─── what a message sends to every voice (issue #1583) ──────────────────────
+
+  // `from` into `send` "x 1", and every .r x in the patcher and in the voices
+  // tells on "heard" that it had one. It also pushes that into a store.
+  void SendToAll(YSE::patcher & patch, pHandle * from, const char* send) {
+    patch.Connect(from, 0, patch.CreateObject(send, "x 1"), 0);
+    pHandle* in = patch.CreateObject(".r", "x");
+    patch.Connect(in, 0, patch.CreateObject(".s", "heard"), 0);
+    patch.Connect(in, 0, patch.CreateObject(".array.push", "notes"), 0);
+    patch.CreateObject(".array", "notes");
+  }
+
+  TEST_CASE("patcherVoice: a message goes out over .s <name> 1 once for all voices (#1583)") {
+    enum class By : std::uint8_t { Data, Bus, Loadbang, Parameter, Chain };
+    for (const By by : {By::Data, By::Bus, By::Loadbang, By::Parameter, By::Chain}) {
+      for (const char* send : {".s", ".forward"}) {
+        for (const bool plays : {false, true}) {
+          CAPTURE(static_cast<int>(by));
+          CAPTURE(send);
+          CAPTURE(plays);
+          const Rig rig;
+          if (!rig.ready) return;
+          YSE::patcher patch;
+          patch.create(1);
+          patch.name("message_1583");
+          BuildSine(patch);
+          pHandle* loadbang = nullptr;
+          pHandle* from = nullptr;
+          if (by == By::Loadbang) {
+            loadbang = patch.CreateObject(".loadbang");
+            from = patch.CreateObject(".f", "5");
+            patch.Connect(loadbang, 0, from, 0);
+          } else if (by == By::Parameter) {
+            from = patch.CreateObject(".param", "go 1 0 10");
+          } else {
+            from = patch.CreateObject(".r", "go");
+          }
+          if (by == By::Chain) {
+            patch.Connect(from, 0, patch.CreateObject(send, "between 1"), 0);
+            from = patch.CreateObject(".r", "between");
+          }
+          SendToAll(patch, from, send);
+          BusEar sent(patch, "x");
+          BusEar heard(patch, "heard");
+          Instrument instrument(patch, 3);
+          if (plays) {
+            for (int note : {62, 64, 65})
+              instrument.syn.noteOn(1, note, 1.f);
+          }
+          Render(4);
+          sent.Take();
+          heard.Take();
+          std::vector<float> stored = ArrayOf(patch); // what a load of the .param did
+
+          for (int again = 0; again < 2; again++) {
+            switch (by) {
+            case By::Data:
+            case By::Chain:
+              patch.PassData(5.f, "go");
+              break;
+            case By::Bus:
+              YSE::INTERNAL::Bus().publish("patcher.message_1583.go", YSE::INTERNAL::BusValue(5.f),
+                                           YSE::T_GUI);
+              break;
+            case By::Loadbang:
+              loadbang->SetBang(0);
+              break;
+            case By::Parameter:
+              CHECK(patch.SetParameter("go", 5.f));
+              break;
+            }
+            Render(6);
+            stored.push_back(5.f);
+            CHECK(sent.Take() == 1);
+            CHECK(sent.last == 5.f);
+            CHECK(heard.Take() == 4); // the patcher and three voices
+            CHECK(ArrayOf(patch) == stored);
+          }
+        }
+      }
+    }
+  }
+
+  TEST_CASE("patcherVoice: a note goes out over .s <name> 1 for each voice (#1583)") {
+    const Rig rig;
+    if (!rig.ready) return;
+    YSE::patcher patch;
+    patch.create(1);
+    BuildSine(patch);
+    SendToAll(patch, patch.CreateObject(".voice"), ".s"); // the pitch
+    BusEar sent(patch, "x");
+    BusEar heard(patch, "heard");
+    Instrument instrument(patch, 3);
+    sent.Take();
+    heard.Take();
+    instrument.syn.noteOn(1, 60, 1.f);
+    instrument.syn.noteOn(1, 64, 1.f);
+    Render(6);
+    CHECK(sent.Take() == 2);
+    CHECK(heard.Take() == 2 * 4);
+    std::vector<float> stored = ArrayOf(patch);
+    std::sort(stored.begin(), stored.end());
+    CHECK(stored == std::vector<float>{60.f, 64.f});
+  }
+
+  TEST_CASE("patcherVoice: a message that only a voice lets through is not sent on (#1583)") {
+    const Rig rig;
+    if (!rig.ready) return;
+    YSE::patcher patch;
+    patch.create(1);
+    BuildSine(patch);
+    pHandle* gate = patch.CreateObject(".gate");
+    patch.Connect(patch.CreateObject(".voice"), 2, gate, 0);
+    patch.Connect(patch.CreateObject(".r", "go"), 0, gate, 1);
+    // By a cord it stays in the voice, as before.
+    patch.Connect(gate, 0, patch.CreateObject(".s", "passed"), 0);
+    SendToAll(patch, gate, ".s");
+    BusEar passed(patch, "passed");
+    BusEar sent(patch, "x");
+    BusEar heard(patch, "heard");
+    Instrument instrument(patch, 3);
+    instrument.syn.noteOn(1, 60, 1.f);
+    Render(4);
+    patch.PassData(5.f, "go");
+    Render(6);
+    CHECK(passed.Take() == 1);
+    CHECK(sent.Take() == 0);
+    CHECK(heard.Take() == 0);
+    CHECK(ArrayOf(patch).empty());
+  }
+
+  TEST_CASE("patcherVoice: a value sent three times reaches every voice three times (#1583)") {
+    const Rig rig;
+    if (!rig.ready) return;
+    YSE::patcher patch;
+    patch.create(1);
+    BuildSine(patch);
+    pHandle* thrice = patch.CreateObject(".uzi", "3");
+    pHandle* five = patch.CreateObject(".f", "5");
+    patch.Connect(patch.CreateObject(".r", "go"), 0, thrice, 0);
+    patch.Connect(thrice, 0, five, 0);
+    SendToAll(patch, five, ".s");
+    BusEar sent(patch, "x");
+    BusEar heard(patch, "heard");
+    Instrument instrument(patch, 3);
+    patch.PassBang("go");
+    Render(6);
+    CHECK(sent.Take() == 3);
+    CHECK(heard.Take() == 3 * 4);
+    CHECK(ArrayOf(patch) == std::vector<float>{5.f, 5.f, 5.f});
+  }
+
+  TEST_CASE("patcherVoice: a loop by way of another patcher ends (#1583)") {
+    // Every voice sends to the other patcher, which sends to every voice.
+    const Rig rig;
+    if (!rig.ready) return;
+    YSE::patcher patch;
+    patch.create(1);
+    patch.name("loop_1583");
+    BuildSine(patch);
+    patch.Connect(patch.CreateObject(".r", "x"), 0, patch.CreateObject(".s", "there"), 0);
+    YSE::patcher other;
+    other.create(1);
+    other.name("loop_1583");
+    other.Connect(other.CreateObject(".r", "there"), 0, other.CreateObject(".s", "x 1"), 0);
+    Instrument instrument(patch, 8); // silent, so all of it is on this thread
+    BusEar back(patch, "x");
+    patch.PassData(1.f, "x");
+    Render(30);
+    CHECK(back.Take() > 0);
+    Render(30);
+    CHECK(back.Take() == 0);
   }
 
   // ─── tutorial 16 ────────────────────────────────────────────────────────────
