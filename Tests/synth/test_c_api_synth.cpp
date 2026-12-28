@@ -1976,4 +1976,32 @@ TEST_SUITE("synthcapi") {
     yse_system_close(in.sys);
   }
 
+  TEST_CASE("c-api synth: a modal voice is made, set and played (#1595)") {
+    PatchSynth in;
+    yse_system_close(in.sys);
+    if (yse_system_init_offline(in.sys) != YSE_OK) return;
+    in.syn = yse_synth_create();
+    REQUIRE(yse_synth_add_voices(in.syn, YSE_VOICE_MODAL, 2, 0, 0, 127) == YSE_OK);
+    CHECK(yse_synth_get_parameter_count(in.syn, 0) == 12);
+    CHECK(yse_synth_set_parameter(in.syn, 0, "table", 3.f) == YSE_OK); // the bell
+    CHECK(yse_synth_set_parameter(in.syn, 0, "decay", 8.f) == YSE_OK);
+    CHECK(yse_synth_set_parameter(in.syn, 0, "release", 0.05f) == YSE_OK);
+    in.play(2);
+    yse_synth_note_on(in.syn, 1, 60, 1.0f);
+    CHECK(in.level(in.blocks(0.5)) > 0.01f);
+    yse_synth_note_off(in.syn, 1, 60, 0.f);
+    CHECK(in.level(in.blocks(0.3)) == 0.f);
+
+    // One that rings on when the key is up.
+    CHECK(yse_synth_set_parameter(in.syn, 0, "key_up", 1.f) == YSE_OK);
+    yse_synth_note_on(in.syn, 1, 60, 1.0f);
+    in.level(in.blocks(0.1));
+    yse_synth_note_off(in.syn, 1, 60, 0.f);
+    CHECK(in.level(in.blocks(0.5)) > 0.01f);
+    CHECK(yse_synth_set_parameter(in.syn, 0, "damping", 1.f) == YSE_OK);
+    CHECK(in.level(in.blocks(0.3)) == 0.f);
+    in.leave();
+    yse_system_close(in.sys);
+  }
+
 } // TEST_SUITE("synthcapi")

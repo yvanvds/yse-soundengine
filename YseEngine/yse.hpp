@@ -158,6 +158,7 @@
 #include "dsp/delay/retune.hpp"
 
 #include "dsp/physical/stringModel.hpp"
+#include "dsp/physical/modalResonator.hpp"
 #include "dsp/sampling/sampleBuffer.hpp"
 #include "dsp/sampling/sampleBufferSet.hpp"
 #include "dsp/sampling/fileStreamPlayer.hpp"
@@ -244,6 +245,7 @@
 #include "synth/voiceFactory.hpp"
 #include "synth/sineVoice.hpp"
 #include "synth/stringVoice.hpp"
+#include "synth/modalVoice.hpp"
 #include "synth/patcherVoice.hpp"
 #include "synth/positionHandler.hpp"
 #include "synth/positionHandlers.hpp"

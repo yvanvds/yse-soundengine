@@ -26,6 +26,7 @@ namespace YSE {
       VOICE_VA, ///< ``vaVoice``: virtual analog and wavetable.
       VOICE_FM, ///< ``fmVoice``: six-operator FM. No parameter list.
       VOICE_STRING, ///< ``stringVoice``: a plucked or struck string.
+      VOICE_MODAL, ///< ``modalVoice``: a struck bar, bell, plate, skin or glass.
       VOICE_TYPE_COUNT_, ///< Sentinel: number of types, not a valid value. Keep last.
     };
 

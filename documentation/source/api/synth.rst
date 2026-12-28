@@ -66,7 +66,7 @@ each, or the labels of a choice such as a waveform. A program can draw a control
 for each and set them while notes sound, without knowing the voice type. Ask the
 synth with :cpp:func:`YSE::synth::parameterList`; see
 :ref:`the instruments tutorial <tutorial-voice-parameters>`. Of the built-in
-voices the virtual-analog one and the string have a list.
+voices the virtual-analog one, the string and the modal one have a list.
 
 .. doxygenfile:: synth/voiceParameters.hpp
    :project: libYSE
@@ -94,6 +94,17 @@ low piano. The key lets a damper fall, pressure is a hand on the string, and the
 pitch wheel bends it. The string itself is :cpp:class:`YSE::DSP::stringModel`.
 
 .. doxygenfile:: synth/stringVoice.hpp
+   :project: libYSE
+
+Modal voice
+-----------
+
+A mallet that strikes something for each note: a string, a bar, a marimba, a bell,
+a plate, a skin, a glass or a box. The key damps it when it comes up, or lets it
+ring. Pressure is a hand on it. The resonances themselves are
+:cpp:class:`YSE::DSP::modalResonator`.
+
+.. doxygenfile:: synth/modalVoice.hpp
    :project: libYSE
 
 A patch as a voice

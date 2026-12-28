@@ -162,6 +162,7 @@ set(YSE_SRCS
   dsp/delay/pitchShifter.cpp
   dsp/delay/retune.cpp
   dsp/physical/stringModel.cpp
+  dsp/physical/modalResonator.cpp
   dsp/ramp.cpp
   dsp/rawFilters.cpp
   dsp/sample_functions.cpp
@@ -368,6 +369,7 @@ set(YSE_SRCS
   patcher/generatorObjects/dSeq.cpp
   patcher/generatorObjects/dSync.cpp
   patcher/generatorObjects/dString.cpp
+  patcher/generatorObjects/dModal.cpp
   patcher/generatorObjects/dPhasor.cpp
   patcher/generatorObjects/dCycle.cpp
   patcher/generatorObjects/pSine.cpp
@@ -625,6 +627,7 @@ set(YSE_SRCS
   sound/soundManager.cpp
   synth/sineVoice.cpp
   synth/stringVoice.cpp
+  synth/modalVoice.cpp
   synth/vaVoice.cpp
   synth/residentSample.cpp
   synth/sampleFile.cpp
@@ -927,6 +930,7 @@ set_source_files_properties(
   patcher/generatorObjects/dSeq.cpp
   patcher/generatorObjects/dSync.cpp
   patcher/generatorObjects/dString.cpp
+  patcher/generatorObjects/dModal.cpp
   patcher/generatorObjects/dPhasor.cpp
   patcher/generatorObjects/dCycle.cpp
   patcher/generatorObjects/pSine.cpp

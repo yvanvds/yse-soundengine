@@ -369,6 +369,23 @@ each note.
 .. doxygenfile:: dsp/physical/stringModel.hpp
    :project: libYSE
 
+A modal resonator is a set of resonances: a bar, a bell, a plate, a skin or a glass
+that is struck, or a body that another signal plays through, such as the string.
+``~modal`` wraps it, and :cpp:class:`YSE::SYNTH::modalVoice` strikes one for each
+note.
+
+.. code-block:: cpp
+
+   YSE::DSP::stringModel string;
+   YSE::DSP::modalResonator body;
+   body.table(YSE::DSP::MODAL_BOX).frequency(100.f).decay(0.3f);
+   string.frequency(196.f).pluck();
+   YSE::DSP::buffer& played = string();     // each block
+   YSE::DSP::buffer& out = body(played);    // mix in some of `played`
+
+.. doxygenfile:: dsp/physical/modalResonator.hpp
+   :project: libYSE
+
 Dynamics
 --------
 

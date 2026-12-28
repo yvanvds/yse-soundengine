@@ -326,7 +326,9 @@ address, in all groups at once: ``synth.lead.param.filter_cutoff``. In C,
 The string voice, :cpp:class:`YSE::SYNTH::stringVoice`, has parameters too:
 ``excitation`` chooses between a pluck and a strike, ``decay`` and ``brightness``
 make it ring, and ``position`` and ``hardness`` say where and with what it is
-played.
+played. The modal voice, :cpp:class:`YSE::SYNTH::modalVoice`, has the same ones for
+something that is struck. Its ``table`` chooses what that is, such as ``marimba`` or
+``bell``, and ``key_up`` whether a note rings on when its key comes up.
 
 To hear what the parameters do, let ``python yse.py render-voice va out --set
 filter_cutoff=500`` play a fixed phrase to WAV files.

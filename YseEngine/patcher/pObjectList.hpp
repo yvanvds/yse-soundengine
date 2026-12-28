@@ -35,7 +35,8 @@ namespace YSE {
    * at any speed), ``D_SEQ`` (events stored at phase positions and sent when
    * a 0..1 ramp crosses them), ``D_SYNC`` (a 0..1 ramp once per beat of a
    * tempo, tap tempo, MIDI beat clock or a click track), ``D_STRING`` (a string
-   * that is plucked or struck).
+   * that is plucked or struck), ``D_MODAL`` (a bar, bell, plate, skin or glass
+   * that is struck, or a body for a signal).
    *  - DSP analysis: ``D_SNAPSHOT``, ``D_WHERE`` (elapsed and remaining time
    *    of a 0..1 ramp's cycle), ``D_WHAT`` (an impulse each time a 0..1 ramp
    *    passes one of a list of values), ``D_STEPCOUNTER`` (the jumps of a
@@ -355,6 +356,7 @@ namespace YSE {
     DEFOBJ(D_SEQ, "~seq");
     DEFOBJ(D_SYNC, "~sync");
     DEFOBJ(D_STRING, "~string");
+    DEFOBJ(D_MODAL, "~modal");
 
     DEFOBJ(D_SNAPSHOT, "~snapshot");
     DEFOBJ(D_WHERE, "~where");

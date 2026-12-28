@@ -842,6 +842,69 @@ it needs no envelope.
    [~cycle 5] -> [~* 2] -> [~+ 196] -> (inlet 2)
                 a bright string with vibrato
 
+.. patcher-object:: ~modal
+
+Something that is struck, as a physical model: a bar, a bell, a plate, a skin or a
+glass. It is a set of up to 64 resonances, the modes, and rings until they have
+died out, so it needs no envelope. A signal can play through it as well, as a
+string does through the body of a guitar.
+
+- A bang at the left inlet strikes it, and a number strikes it at that velocity,
+  from 0 to 1. ``strike 0.5`` does the same. Louder is also brighter. A strike adds
+  to what still rings. If more than one arrives before a block, only the last one
+  counts.
+- A signal at the left inlet drives it. At the frequency of a mode it comes out as
+  loud as that mode is, and softer between the modes. Mix in some of the signal
+  itself for the part above the highest mode. A click or a short burst needs a lot
+  more level than a tone, since it is over before the modes have built up: for a
+  strike, use a bang.
+- The middle inlet sets the frequency in Hz, which the ratios below multiply.
+  Changes glide in a few milliseconds and do not click.
+- The right inlet sets where it is struck or driven, from 0 to 1. On most tables
+  that is from one end or edge to the other, with the middle at 0.5. On a bell and a
+  glass 0 is the rim. A mode is not heard when it does not move at that place: a
+  string that is struck in the middle has no even partials.
+- ``table <name>`` chooses the modes:
+
+  - ``string``: 1, 2, 3, 4 and so on.
+  - ``bar``: a metal or wooden bar of one thickness, 1, 2.76, 5.40, 8.93.
+  - ``marimba``: a bar that is tuned by cutting it away below, 1, 4, 10.
+  - ``bell``: a church bell, 0.5, 1, 1.2, 1.5, 2, 3. The note it is called by is 1.
+  - ``plate``: a rectangular plate, with many modes close together.
+  - ``membrane``: a drum skin, 1, 1.59, 2.14, 2.30.
+  - ``glass``: a wine glass, 1, 2.29, 4.26, 6.83.
+  - ``box``: a wooden box with a hole, for a signal. Use a frequency near 100 and a
+    decay near 0.3 for the size of a guitar.
+  - ``own``: the modes that you set with ``mode``.
+
+- ``mode <index> <ratio> <level> <decay>`` sets a mode of ``own``, from index 0 to 63.
+  The level is from -1 to 1 and the decay multiplies that of the object. Without them
+  they are 1. A mode that is not set is silent.
+- ``structure <0-1>`` moves all modes on their way to the next table in the list, and
+  from ``box`` and ``own`` to ``string``.
+- ``decay <seconds>`` is the time in which the mode with ratio 1 falls by 60 dB.
+  ``brightness <0-1>`` tells how long the high modes last beside it.
+- ``hardness <0-1>`` is the mallet, from soft felt to metal. It counts from the next
+  strike.
+- ``damping <0-1>`` is a hand on it: 1 stops it.
+- ``modes <1-64>`` limits the number of modes, from the lowest up. Fewer take less
+  work.
+- ``spread <0-1>`` puts the modes left and right in the two outlets. At 0 both are the
+  same.
+- ``clear`` silences it at once.
+- The arguments set the table, the frequency and the decay (``~modal bell 440 6``).
+  They default to ``bar``, 220 and 2 and are saved with the patch. The messages are
+  not.
+
+.. code-block:: text
+
+   [.metro 700] -> [~modal marimba 262 1] -> [~dac]
+                a marimba that repeats one note
+
+   [~string 196 5] -> [~modal box 100 0.3] -> [~dac]
+   [~string 196 5] -> [~* 0.3] -> [~dac]
+                a string on a wooden body, with some of the string itself
+
 .. patcher-object:: ~sync
 
 The output rises from 0 to 1 once per beat (a quarter note) and wraps, like a

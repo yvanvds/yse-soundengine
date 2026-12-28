@@ -23,6 +23,7 @@ namespace voiceRender {
   struct preset {
     std::string name;
     std::vector<setting> settings; // the others keep their default
+    bool boxed = false; // through the wooden box of DSP::modalResonator; only for a string
   };
 
   struct voiceType {
