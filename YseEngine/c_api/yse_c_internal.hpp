@@ -214,4 +214,8 @@ namespace yse_c {
   // through here, never through a reinterpret_cast of the handle.
   YSE::patcher* patcher_from_handle(YsePatcher* h);
 
+  // Whether yse_patcher_init has succeeded on this handle. False on NULL.
+  // Defined in yse_patcher.cpp; control thread only.
+  bool patcher_is_initialized(YsePatcher* h);
+
 } // namespace yse_c

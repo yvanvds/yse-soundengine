@@ -3486,6 +3486,143 @@ TEST_SUITE("capilowcov") {
 
   // ─── NULL contracts ────────────────────────────────────────────────────────
 
+  // ─── parameters (issue #1481) ─────────────────────────────────────────────
+
+  TEST_CASE("c-api patcher: a host lists, sets and reads the parameters of a patch (#1481)") {
+    REQUIRE(capilowcov::ensureOffline());
+    YsePatcher* p = yse_patcher_create();
+    REQUIRE(p != nullptr);
+    CHECK(yse_patcher_get_parameter_count(p) == 0u); // before init
+    CHECK(yse_patcher_set_parameter(p, "cutoff", 1.f) == YSE_ERR_INVALID_ARGUMENT);
+    REQUIRE(yse_patcher_init(p, 1) == YSE_OK);
+    CHECK(yse_patcher_get_parameter_count(p) == 0u);
+    REQUIRE(yse_patcher_create_object(p, ".param", "cutoff 800 20 20000 Hz") != nullptr);
+    REQUIRE(yse_patcher_create_object(p, "~param", "gain 0.5 -1 1") != nullptr);
+    REQUIRE(yse_patcher_create_object(p, ".param", "cutoff") != nullptr); // follows the first
+    REQUIRE(yse_patcher_get_parameter_count(p) == 2u);
+
+    const auto name = [p](unsigned int i) {
+      return readString(
+          [p, i](char* b, size_t c) { return yse_patcher_get_parameter_name(p, i, b, c); });
+    };
+    const auto unit = [p](unsigned int i) {
+      return readString(
+          [p, i](char* b, size_t c) { return yse_patcher_get_parameter_unit(p, i, b, c); });
+    };
+    CHECK(name(0) == "cutoff");
+    CHECK(unit(0) == "Hz");
+    CHECK(name(1) == "gain");
+    CHECK(unit(1).empty());
+    CHECK(name(2).empty());
+    CHECK(unit(2).empty());
+    char small[4] = {'x', 'x', 'x', 'x'};
+    CHECK(yse_patcher_get_parameter_name(p, 0, small, sizeof small) == 6u);
+    CHECK(std::string(small) == "cut");
+
+    float start = -7.f;
+    float low = -7.f;
+    float high = -7.f;
+    CHECK(yse_patcher_get_parameter_range(p, 2, &start, &low, &high) == YSE_ERR_INVALID_ARGUMENT);
+    CHECK(start == -7.f);
+    CHECK(low == -7.f);
+    CHECK(high == -7.f);
+    CHECK(yse_patcher_get_parameter_range(p, 0, &start, &low, &high) == YSE_OK);
+    CHECK(start == 800.f);
+    CHECK(low == 20.f);
+    CHECK(high == 20000.f);
+    CHECK(yse_patcher_get_parameter_range(p, 1, nullptr, &low, nullptr) == YSE_OK);
+    CHECK(low == -1.f);
+
+    // The value, with nothing that plays the patch.
+    const auto value = [p](const char* which) {
+      float v = -7.f;
+      CHECK(yse_patcher_get_parameter(p, which, &v) == YSE_OK);
+      return v;
+    };
+    CHECK(value("cutoff") == 800.f);
+    CHECK(yse_patcher_set_parameter(p, "cutoff", 1200.f) == YSE_OK);
+    CHECK(value("cutoff") == 1200.f);
+    CHECK(yse_patcher_set_parameter(p, "cutoff", 1.f) == YSE_OK); // brought into its range
+    CHECK(value("cutoff") == 20.f);
+    CHECK(yse_patcher_pass_float(p, 0.25f, "gain") == 1); // it is a receiver too
+    CHECK(value("gain") == 0.25f);
+
+    const auto refused = [p](const char* which, float v) {
+      yse_clear_last_error();
+      const YseStatus status = yse_patcher_set_parameter(p, which, v);
+      CHECK_FALSE(std::string(yse_last_error()).empty());
+      return status;
+    };
+    CHECK(refused("resonance", 1.f) == YSE_ERR_INVALID_ARGUMENT);
+    CHECK(refused("gain", std::nanf("")) == YSE_ERR_INVALID_ARGUMENT);
+    CHECK(refused(nullptr, 1.f) == YSE_ERR_INVALID_ARGUMENT);
+    CHECK(value("gain") == 0.25f);
+    float untouched = -7.f;
+    CHECK(yse_patcher_get_parameter(p, "resonance", &untouched) == YSE_ERR_INVALID_ARGUMENT);
+    CHECK(untouched == -7.f);
+    CHECK(yse_patcher_get_parameter(p, nullptr, &untouched) == YSE_ERR_INVALID_ARGUMENT);
+    CHECK(yse_patcher_get_parameter(p, "gain", nullptr) == YSE_ERR_INVALID_ARGUMENT);
+    yse_patcher_destroy(p);
+
+    small[0] = 'x';
+    CHECK(yse_patcher_get_parameter_count(nullptr) == 0u);
+    CHECK(yse_patcher_get_parameter_name(nullptr, 0, small, sizeof small) == 0u);
+    CHECK(small[0] == '\0');
+    CHECK(yse_patcher_get_parameter_unit(nullptr, 0, nullptr, 0) == 0u);
+    CHECK(yse_patcher_get_parameter_range(nullptr, 0, &start, &low, &high) ==
+          YSE_ERR_INVALID_HANDLE);
+    CHECK(yse_patcher_set_parameter(nullptr, "gain", 1.f) == YSE_ERR_INVALID_HANDLE);
+    CHECK(yse_patcher_get_parameter(nullptr, "gain", &start) == YSE_ERR_INVALID_HANDLE);
+  }
+
+  TEST_CASE("c-api patcher: the parameters of a patch that is an effect work (#1481)") {
+    REQUIRE(capilowcov::ensureOffline());
+    // A source of 0.1, and an effect that multiplies it by its parameter.
+    YsePatcher* source = yse_patcher_create();
+    REQUIRE(yse_patcher_init(source, 1) == YSE_OK);
+    YsePHandle* tone = yse_patcher_create_object(source, "~sig", "0.1");
+    yse_patcher_connect(source, tone, 0, yse_patcher_create_object(source, "~dac", nullptr), 0);
+
+    YsePatcher* effect = yse_patcher_create();
+    REQUIRE(yse_patcher_init(effect, 1) == YSE_OK);
+    YsePHandle* in = yse_patcher_create_object(effect, "~adc", nullptr);
+    YsePHandle* amount = yse_patcher_create_object(effect, "~param", "amount 1 0 4 0");
+    YsePHandle* scaled = yse_patcher_create_object(effect, "~*", nullptr);
+    yse_patcher_connect(effect, in, 0, scaled, 0);
+    yse_patcher_connect(effect, amount, 0, scaled, 1);
+    REQUIRE(yse_patcher_connect_ex(effect, scaled, 0,
+                                   yse_patcher_create_object(effect, "~dac", nullptr),
+                                   0) == YSE_CONNECT_OK);
+    YseDspObject* insert = yse_dsp_patcher_insert_create(effect);
+    REQUIRE(insert != nullptr);
+
+    YseChannel* ch = yse_channel_create("param_effect_1481", yse_channel_master());
+    REQUIRE(ch != nullptr);
+    YseSound* s = yse_sound_create();
+    REQUIRE(yse_sound_load_patcher(s, source, ch, 1.f) == YSE_OK);
+    yse_sound_set_dsp(s, insert);
+    capilowcov::pump(5);
+    yse_sound_play(s);
+    capilowcov::pump(10);
+    const float before = yse_channel_get_peak_linear_post(ch);
+    REQUIRE(before > 0.001f);
+
+    REQUIRE(yse_patcher_get_parameter_count(effect) == 1u);
+    CHECK(yse_patcher_set_parameter(effect, "amount", 3.f) == YSE_OK);
+    capilowcov::pump(10);
+    CHECK(yse_channel_get_peak_linear_post(ch) == doctest::Approx(3.f * before).epsilon(0.01));
+
+    yse_sound_destroy(s);
+    capilowcov::pump(20);
+    yse_dsp_object_destroy(insert);
+    yse_patcher_destroy(effect);
+    for (int i = 0; i < 500 && yse_patcher_is_mounted(source) != 0; ++i)
+      capilowcov::pump(1);
+    yse_patcher_destroy(source);
+    yse_channel_destroy(ch);
+    capilowcov::pump(20);
+  }
+
   TEST_CASE("c-api patcher: every entry point is NULL-safe") {
     YsePatcher* p = yse_patcher_create();
     REQUIRE(p != nullptr);

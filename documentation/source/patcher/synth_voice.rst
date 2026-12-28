@@ -17,6 +17,8 @@ and the position of each note.
    YSE::synth instrument;
    instrument.create().addVoices(voice, 8);
 
+In the C API this is ``yse_synth_add_voices_patcher`` (:doc:`c_api`).
+
 :doc:`/tutorials/16_patch_as_instrument` builds one step by step. This page is
 the reference for what is different inside a voice.
 
@@ -177,8 +179,8 @@ A voice is taken for the next note once it has ended:
 - If **nothing is connected to a gate outlet**, the voice fades out in 5 ms at
   the release.
 - At the latest **30 seconds** after the release it fades out, whatever the
-  patch does. ``patcherVoice::releaseLimit`` changes that time, and 0 switches it
-  off.
+  patch does. ``patcherVoice::releaseLimit``, the last argument of
+  ``yse_synth_add_voices_patcher`` in C, changes that time, and 0 switches it off.
 
 When a note is stolen, or the sound stops, the patch does not get to finish.
 The next note on that voice then starts with a gate of 0 just before the 1, and

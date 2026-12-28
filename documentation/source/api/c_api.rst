@@ -135,7 +135,9 @@ own, and the library does not track it. The object must outlive its user:
   (``set_dsp(..., NULL)``) or destroy the owner before destroying the effect.
   A sound's effect may be destroyed as soon as ``yse_sound_destroy`` returns
   (`#1340 <https://github.com/yvanvds/yse-soundengine/issues/1340>`_).
-- A patcher insert borrows its patcher.
+- A patcher insert borrows its patcher. The voices of
+  ``yse_synth_add_voices_patcher`` do not: the patcher and the synth may be
+  destroyed in either order.
 
 ``yse_system_close()`` frees the engine's side of every sound and channel,
 but never your handles. Bus taps and subscriptions stop firing at close and

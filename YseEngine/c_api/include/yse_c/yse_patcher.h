@@ -34,7 +34,8 @@ extern "C" {
 
 #ifndef YSE_C_HANDLE_YsePatcher
 #define YSE_C_HANDLE_YsePatcher
-/** Owned — release with yse_patcher_destroy. */
+/** Owned — release with yse_patcher_destroy. Voices that a synth made of it
+   (yse_synth_add_voices_patcher) do not need it to live: they play on. */
 typedef struct YsePatcher YsePatcher;
 #endif
 #ifndef YSE_C_HANDLE_YsePHandle
@@ -125,7 +126,9 @@ YSE_C_API int yse_patcher_is_mounted(const YsePatcher* p);
    `.dict`, `.array` and `.value` share follow the patcher's name instead:
    yse_patcher_set_name(p, NULL) frees those.
 
-   yse_patcher_destroy does this itself when a sound still holds the graph.
+   yse_patcher_destroy does this itself when a sound still holds the graph, or
+   a synth has voices of it. Those voices hold the names together with the
+   patcher, so one call frees them for all.
    Nothing on NULL, before yse_patcher_init, or when called again. Control
    thread only. */
 YSE_C_API void yse_patcher_release_shared_names(YsePatcher* p);
@@ -261,11 +264,66 @@ YSE_C_API YsePHandle* yse_patcher_get_handle_from_id(YsePatcher* p, unsigned int
    reports 1. 0 when neither takes it, and on a NULL argument.
    While the patcher plays, the value waits for the next block. While nothing
    renders it (no sound or insert has it, or its sound is stopped, paused or
-   virtual), it is delivered before the call returns, on this thread. */
+   virtual), it is delivered before the call returns, on this thread.
+   When a synth has voices of this patcher (yse_synth_add_voices_patcher), the
+   value reaches all of them, and so does everything sent with yse_phandle_set_*
+   to an object of it. There is no call for a single voice. */
 YSE_C_API int yse_patcher_pass_bang(YsePatcher* p, const char* to);
 YSE_C_API int yse_patcher_pass_int(YsePatcher* p, int value, const char* to);
 YSE_C_API int yse_patcher_pass_float(YsePatcher* p, float value, const char* to);
 YSE_C_API int yse_patcher_pass_string(YsePatcher* p, const char* value, const char* to);
+
+/* ─── parameters (issue #1481) ────────────────────────────────────── */
+
+/** The parameters a patch declares with its `.param` and `~param` objects, so
+   that a host can draw a control for each in a patch it did not write. They
+   are listed in the order the objects are saved, one per name, those inside
+   subpatchers included. An edit can change the list, so read it again after one.
+   Not to be confused with yse_patcher_get_param_count and its companions, which
+   describe the arguments of an object type.
+
+   All of this works from yse_patcher_init on, for every patcher: one in a
+   sound, one that an insert wraps as an effect, one that a synth has voices of
+   (yse_synth_add_voices_patcher), or one that nothing plays. Any thread but the
+   audio callback. */
+
+/** How many parameters the patch has. 0 on NULL. */
+YSE_C_API unsigned int yse_patcher_get_parameter_count(YsePatcher* p);
+
+/** The name of parameter `index`, snprintf style: returns the full length and
+   accepts a NULL buffer as a size query. "" and 0 past the last and on NULL. */
+YSE_C_API size_t yse_patcher_get_parameter_name(YsePatcher* p, unsigned int index, char* buf,
+                                                size_t cap);
+
+/** What the number means, such as "Hz", in the same way. Also "" when the patch
+   does not say. */
+YSE_C_API size_t yse_patcher_get_parameter_unit(YsePatcher* p, unsigned int index, char* buf,
+                                                size_t cap);
+
+/** The value parameter `index` starts at, and the lowest and highest it takes.
+   Pass NULL for what you do not need. YSE_ERR_INVALID_ARGUMENT, with nothing
+   written, past the last; YSE_ERR_INVALID_HANDLE on a NULL patcher. */
+YSE_C_API YseStatus yse_patcher_get_parameter_range(YsePatcher* p, unsigned int index,
+                                                    float* default_value, float* minimum,
+                                                    float* maximum);
+
+/** Set a parameter by name. A value outside its range is brought into it.
+
+   The patcher keeps the value, so it can be set before anything plays the
+   patch. The patch gets it at the start of its next block; set more often
+   before that, only the last one counts. When a synth has voices of the patch,
+   this one call reaches all of them. Loading a patch starts every parameter at
+   its default, and the value is not saved with it.
+
+   YSE_ERR_INVALID_ARGUMENT, reason in yse_last_error(), when the patch has no
+   parameter with this name, or `value` is not a finite number.
+   YSE_ERR_INVALID_HANDLE on a NULL patcher. */
+YSE_C_API YseStatus yse_patcher_set_parameter(YsePatcher* p, const char* name, float value);
+
+/** The current value of a parameter, set by the host, the bus or the patch
+   itself. YSE_ERR_INVALID_ARGUMENT, with `value` untouched, when the patch has
+   no parameter with this name; YSE_ERR_INVALID_HANDLE on a NULL patcher. */
+YSE_C_API YseStatus yse_patcher_get_parameter(YsePatcher* p, const char* name, float* value);
 
 /* ─── send callback (issue #907) ──────────────────────────────────── */
 
@@ -367,6 +425,11 @@ typedef void(YSE_C_CALLBACK* YsePatcherPathResolverCallback)(void* user_data, Ys
    can still be answered. yse_patcher_destroy is the point after which no
    callback runs. Called before yse_patcher_init, the resolver is kept and
    takes effect at init. May be called from inside the callback.
+
+   The voices a synth has of this patcher ask the same resolver. After
+   yse_patcher_destroy, what still plays the patch gets no files any more if a
+   resolver was installed at that moment. Removing it first lets the voices
+   open files by the engine's own rules.
 
    YSE_ERR_INVALID_HANDLE on a NULL patcher, YSE_ERR_EXCEPTION (reason in
    yse_last_error()) if the install could not allocate — the previous

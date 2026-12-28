@@ -5,6 +5,7 @@
 #include "../synth/synthInterface.hpp"
 #include "../synth/sineVoice.hpp"
 #include "../synth/samplerVoice.hpp"
+#include "../synth/patcherVoice.hpp"
 #include "../synth/vaVoice.hpp"
 #include "../synth/dspVoice.hpp"
 #include "../synth/positionHandler.hpp"
@@ -190,7 +191,7 @@ YSE_C_API void yse_synth_set_name(YseSynth* h, const char* name) {
   yse_c::guard_void("yse_synth_set_name", [&] { to_impl(h)->synth.name(name ? name : ""); });
 }
 
-// ─── voice groups (built-in voices only) ───────────────────────────────
+// ─── voice groups ──────────────────────────────────────────────────────
 
 YSE_C_API YseStatus yse_synth_add_voices_sine(YseSynth* h, int num_voices, int channel,
                                               int lowest_note, int highest_note, float attack,
@@ -319,6 +320,50 @@ YSE_C_API YseStatus yse_synth_add_voices_fm(YseSynth* h, int num_voices, int cha
     return YSE_ERR_EXCEPTION;
   } catch (...) {
     yse_c::set_last_error("yse_synth_add_voices_fm: unknown C++ exception");
+    return YSE_ERR_EXCEPTION;
+  }
+}
+
+// ─── voices that play a patch (issue #1481) ────────────────────────────
+
+YSE_C_API YseStatus yse_synth_add_voices_patcher(YseSynth* h, YsePatcher* patcher, int num_voices,
+                                                 int channel, int lowest_note, int highest_note,
+                                                 float release_limit) {
+  if (!h) return YSE_ERR_INVALID_HANDLE;
+  if (num_voices <= 0) {
+    yse_c::set_last_error("yse_synth_add_voices_patcher: num_voices must be positive");
+    return YSE_ERR_INVALID_ARGUMENT;
+  }
+  if (!(release_limit >= 0.f)) { // refuses not-a-number too
+    yse_c::set_last_error("yse_synth_add_voices_patcher: release_limit must be 0 or more seconds");
+    return YSE_ERR_INVALID_ARGUMENT;
+  }
+  if (rejectIfAttached(h, "yse_synth_add_voices_patcher")) return YSE_ERR_GENERIC;
+  if (!patcher) {
+    yse_c::set_last_error("yse_synth_add_voices_patcher: patcher handle is NULL");
+    return YSE_ERR_INVALID_ARGUMENT;
+  }
+  if (!yse_c::patcher_is_initialized(patcher)) {
+    yse_c::set_last_error("yse_synth_add_voices_patcher: patcher not initialized (call "
+                          "yse_patcher_init first)");
+    return YSE_ERR_NOT_INITIALIZED;
+  }
+  try {
+    auto* impl = to_impl(h);
+    // The same prototype ownership as above. The prototype shares the source of
+    // the voices with the patcher, so the patcher may go before the setup pool
+    // clones it.
+    auto proto = std::make_unique<YSE::SYNTH::patcherVoice>(*yse_c::patcher_from_handle(patcher));
+    proto->releaseLimit(release_limit);
+    YSE::SYNTH::dspVoice* raw = proto.get();
+    impl->prototypes.push_back(std::move(proto));
+    impl->synth.addVoices(*raw, num_voices, channel, lowest_note, highest_note);
+    return YSE_OK;
+  } catch (const std::exception& e) {
+    yse_c::set_last_error(e.what());
+    return YSE_ERR_EXCEPTION;
+  } catch (...) {
+    yse_c::set_last_error("yse_synth_add_voices_patcher: unknown C++ exception");
     return YSE_ERR_EXCEPTION;
   }
 }

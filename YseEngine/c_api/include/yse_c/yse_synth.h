@@ -24,7 +24,9 @@
   through yse_instrument.h), the virtual-analog + wavetable voice
   (add_voices_va, with per-parameter setters below), and the DX7-class 6-op FM
   voice (add_voices_fm, patched from a YseDx7Bank or the headline setters
-  below). Defining a CUSTOM dspVoice subclass from C is deliberately DEFERRED —
+  below). A patch can be the voice too: add_voices_patcher makes an instrument
+  of a YsePatcher (issue #1481), and is the way to a sound of your own from C.
+  Defining a CUSTOM dspVoice subclass from C is deliberately DEFERRED —
   it needs the same audio-thread dspSourceObject callback plumbing that keeps
   dspSourceObject unwrapped (see yse_dsp.h and docs/design/synth_core.md §1
   non-goals).
@@ -92,6 +94,11 @@ typedef struct YseSound YseSound;
 #define YSE_C_HANDLE_YseChannel
 typedef struct YseChannel YseChannel;
 #endif
+#ifndef YSE_C_HANDLE_YsePatcher
+#define YSE_C_HANDLE_YsePatcher
+/** Forward declaration — see yse_patcher.h for ownership. */
+typedef struct YsePatcher YsePatcher;
+#endif
 #ifndef YSE_C_HANDLE_YseNote
 #define YSE_C_HANDLE_YseNote
 typedef struct YseNote YseNote;
@@ -138,7 +145,7 @@ YSE_C_API int yse_synth_is_valid(YseSynth* h);
    between init and close. */
 YSE_C_API void yse_synth_set_name(YseSynth* h, const char* name);
 
-/* ─── voice groups (built-in voices only) ─────────────────────────────── */
+/* ─── voice groups ────────────────────────────────────────────────────── */
 
 /** Add a group of `num_voices` built-in sine voices (sine oscillator shaped
    by an ADSR envelope) responding to note numbers in
@@ -227,6 +234,42 @@ YSE_C_API YseStatus yse_synth_add_voices_va(YseSynth* h, int num_voices, int cha
    Call once per synth (see add_voices_va's note). */
 YSE_C_API YseStatus yse_synth_add_voices_fm(YseSynth* h, int num_voices, int channel,
                                             int lowest_note, int highest_note);
+
+/** The release limit of yse_synth_add_voices_patcher that suits most patches,
+   in seconds. */
+#define YSE_SYNTH_RELEASE_LIMIT_DEFAULT 30.0f
+
+/** Add a group of voices that play a patch (issue #1481, mirrors
+   YSE::SYNTH::patcherVoice). Every voice gets a copy of `patcher`, with the note
+   in its `.voice` and `.voicectl` objects; what goes to the `~dac` is the voice,
+   which is mono. The patcher needs yse_patcher_init first, not a sound.
+
+   release_limit: seconds after its release at which a voice fades out and ends,
+   whatever the patch does, so that a patch that never gets silent does not keep
+   its voices. YSE_SYNTH_RELEASE_LIMIT_DEFAULT, or 0 for no limit.
+
+   While the patcher exists, the voices follow it, those of every synth that has
+   some:
+   - yse_patcher_set_parameter, yse_patcher_pass_*, yse_phandle_set_* and a
+     yse_phandle_set_params that only changes a number reach every voice by its
+     next block. There is no call for a single voice.
+   - An object or a cord more or less is there from the next note on. A note
+     that sounds is played to its end as it was. This needs yse_system_update()
+     to be called as usual.
+
+   Ownership: you keep the patcher, and destroy the patcher and the synth in
+   either order. The voices keep the patch as it was last edited, with the
+   parameter values it had, also those that are not made yet. So the patcher may
+   be destroyed right after this call, or while notes sound; only the edits end
+   then. With a path resolver installed, the voices get no files any more after
+   that. Destroying the synth leaves the patcher as it is.
+
+   YSE_ERR_INVALID_ARGUMENT if `patcher` is NULL, num_voices is not positive, or
+   release_limit is negative or not a number; YSE_ERR_NOT_INITIALIZED before
+   yse_patcher_init; YSE_ERR_GENERIC once the synth is attached to a sound. */
+YSE_C_API YseStatus yse_synth_add_voices_patcher(YseSynth* h, YsePatcher* patcher, int num_voices,
+                                                 int channel, int lowest_note, int highest_note,
+                                                 float release_limit);
 
 /** ─── VA patch parameters (issue #178) ─────────────────────────────────────
    Steer the synth's VA patch (established by yse_synth_add_voices_va). Every

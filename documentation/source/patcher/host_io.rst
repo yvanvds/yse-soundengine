@@ -132,8 +132,10 @@ The value is not saved with the patch. Every load starts at the defaults, and a
 preset is up to the host. While the patch is edited the value stays, as long as
 an object with the name does. ``Clear`` forgets it.
 
-Call these from any thread but the audio callback. They are C++ only for now.
-A C host can set a parameter with ``yse_patcher_pass_float``.
+Call these from any thread but the audio callback. In the C API they are
+``yse_patcher_get_parameter_count``, ``_get_parameter_name``,
+``_get_parameter_unit``, ``_get_parameter_range``, ``yse_patcher_set_parameter``
+and ``yse_patcher_get_parameter``; :doc:`c_api` has an example.
 
 Straight into an inlet
 ~~~~~~~~~~~~~~~~~~~~~~

@@ -181,6 +181,22 @@ namespace {
     YsePatcher* self = nullptr;
   };
 
+  // Refuses every file. A patcher that had a path resolver keeps this one when
+  // its handle goes: a sound or the voices of a synth can play the patch on, and
+  // the host has not allowed them the engine's own rules for file names.
+  class RefusePaths final : public YSE::pathResolver {
+  public:
+    void Resolve(const YSE::pathRequest& request) override {
+      YSE::patcher::ResolveReply(request.id, nullptr);
+    }
+  };
+
+  RefusePaths& refusePaths() {
+    static RefusePaths* const instance =
+        new RefusePaths(); // NOLINT(cppcoreguidelines-owning-memory): leaked on purpose
+    return *instance;
+  }
+
   // What a YsePatcher* points at: the engine patcher plus its bridges.
   struct YsePatcherImpl {
     YSE::patcher cpp;
@@ -514,6 +530,10 @@ YSE::patcher* yse_c::patcher_from_handle(YsePatcher* h) {
   return h != nullptr ? to_cpp(h) : nullptr;
 }
 
+bool yse_c::patcher_is_initialized(YsePatcher* h) {
+  return h != nullptr && to_impl(h)->initialized;
+}
+
 extern "C" {
 
 YSE_C_API YsePatcher* yse_patcher_create(void) {
@@ -540,8 +560,11 @@ YSE_C_API void yse_patcher_destroy(YsePatcher* p) {
   impl->cpp.SetOscHandler(nullptr);
   // The same for the path resolver (issue #1255): on return no file job is
   // inside the bridge. A request it already posted can still be answered,
-  // since yse_patcher_resolve_reply never touches this handle.
-  impl->cpp.SetPathResolver(nullptr);
+  // since yse_patcher_resolve_reply never touches this handle. Without a
+  // resolver, the voices a synth made of the patch would open its files under
+  // the engine's own rules from here on (issue #1481).
+  const bool resolved = impl->paths.pair.load(std::memory_order_seq_cst) != nullptr;
+  impl->cpp.SetPathResolver(resolved ? &refusePaths() : nullptr);
   delete impl;
 }
 
@@ -854,6 +877,92 @@ YSE_C_API int yse_patcher_pass_string(YsePatcher* p, const char* value, const ch
   if (!p || !to || !value) return 0;
   return yse_c::guard("yse_patcher_pass_string", 0, [&] {
     return to_cpp(p)->PassData(std::string(value), std::string(to)) ? 1 : 0;
+  });
+}
+
+// ─── parameters (issue #1481) ────────────────────────────────────────
+
+YSE_C_API unsigned int yse_patcher_get_parameter_count(YsePatcher* p) {
+  if (!p) return 0;
+  return yse_c::guard("yse_patcher_get_parameter_count", 0u,
+                      [&] { return to_cpp(p)->Parameters(); });
+}
+
+YSE_C_API size_t yse_patcher_get_parameter_name(YsePatcher* p, unsigned int index, char* buf,
+                                                size_t cap) {
+  return yse_c::guard_string("yse_patcher_get_parameter_name", buf, cap, [&] {
+    YSE::patcherParameter info; // an empty name when there is no such parameter
+    if (p) to_cpp(p)->GetParameterInfo(index, info);
+    return copy_string(info.name, buf, cap);
+  });
+}
+
+YSE_C_API size_t yse_patcher_get_parameter_unit(YsePatcher* p, unsigned int index, char* buf,
+                                                size_t cap) {
+  return yse_c::guard_string("yse_patcher_get_parameter_unit", buf, cap, [&] {
+    YSE::patcherParameter info;
+    if (p) to_cpp(p)->GetParameterInfo(index, info);
+    return copy_string(info.unit, buf, cap);
+  });
+}
+
+YSE_C_API YseStatus yse_patcher_get_parameter_range(YsePatcher* p, unsigned int index,
+                                                    float* default_value, float* minimum,
+                                                    float* maximum) {
+  if (!p) {
+    yse_c::set_last_error("yse_patcher_get_parameter_range: patcher handle is NULL");
+    return YSE_ERR_INVALID_HANDLE;
+  }
+  return yse_c::guard("yse_patcher_get_parameter_range", YSE_ERR_EXCEPTION, [&] {
+    YSE::patcherParameter info;
+    if (!to_cpp(p)->GetParameterInfo(index, info)) {
+      yse_c::set_last_error("yse_patcher_get_parameter_range: the patch has no parameter " +
+                            std::to_string(index));
+      return YSE_ERR_INVALID_ARGUMENT;
+    }
+    if (default_value) *default_value = info.defaultValue;
+    if (minimum) *minimum = info.minimum;
+    if (maximum) *maximum = info.maximum;
+    return YSE_OK;
+  });
+}
+
+YSE_C_API YseStatus yse_patcher_set_parameter(YsePatcher* p, const char* name, float value) {
+  if (!p) {
+    yse_c::set_last_error("yse_patcher_set_parameter: patcher handle is NULL");
+    return YSE_ERR_INVALID_HANDLE;
+  }
+  if (!name) {
+    yse_c::set_last_error("yse_patcher_set_parameter: name is NULL");
+    return YSE_ERR_INVALID_ARGUMENT;
+  }
+  return yse_c::guard("yse_patcher_set_parameter", YSE_ERR_EXCEPTION, [&] {
+    if (!to_cpp(p)->SetParameter(name, value)) {
+      yse_c::set_last_error(
+          std::string("yse_patcher_set_parameter: the patch has no parameter \"") + name +
+          "\", or the value is not a finite number");
+      return YSE_ERR_INVALID_ARGUMENT;
+    }
+    return YSE_OK;
+  });
+}
+
+YSE_C_API YseStatus yse_patcher_get_parameter(YsePatcher* p, const char* name, float* value) {
+  if (!p) {
+    yse_c::set_last_error("yse_patcher_get_parameter: patcher handle is NULL");
+    return YSE_ERR_INVALID_HANDLE;
+  }
+  if (!name || !value) {
+    yse_c::set_last_error("yse_patcher_get_parameter: name or value is NULL");
+    return YSE_ERR_INVALID_ARGUMENT;
+  }
+  return yse_c::guard("yse_patcher_get_parameter", YSE_ERR_EXCEPTION, [&] {
+    if (!to_cpp(p)->GetParameter(name, *value)) {
+      yse_c::set_last_error(
+          std::string("yse_patcher_get_parameter: the patch has no parameter \"") + name + "\"");
+      return YSE_ERR_INVALID_ARGUMENT;
+    }
+    return YSE_OK;
   });
 }
 
