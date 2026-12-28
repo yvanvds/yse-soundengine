@@ -386,6 +386,21 @@ note.
 .. doxygenfile:: dsp/physical/modalResonator.hpp
    :project: libYSE
 
+A reed model is a clarinet: it sounds for as long as there is breath, and the
+breath, the reed and the lips change the tone while it sounds. ``~reed`` wraps it,
+and :cpp:class:`YSE::SYNTH::reedVoice` plays one for each note.
+
+.. code-block:: cpp
+
+   YSE::DSP::reedModel clarinet;
+   clarinet.frequency(262.f).breath(0.7f);
+   YSE::DSP::buffer& out = clarinet();      // each block
+   clarinet.frequency(294.f);               // a slur
+   clarinet.breath(0.f);                    // the end of the note
+
+.. doxygenfile:: dsp/physical/reedModel.hpp
+   :project: libYSE
+
 Dynamics
 --------
 

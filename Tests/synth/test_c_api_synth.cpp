@@ -2051,4 +2051,34 @@ TEST_SUITE("synthcapi") {
     yse_system_close(in.sys);
   }
 
+  TEST_CASE("c-api synth: a reed voice is made, set and blown (#1596)") {
+    PatchSynth in;
+    yse_system_close(in.sys);
+    if (yse_system_init_offline(in.sys) != YSE_OK) return;
+    in.syn = yse_synth_create();
+    REQUIRE(yse_synth_add_voices(in.syn, YSE_VOICE_REED, 1, 0, 0, 127) == YSE_OK);
+    CHECK(yse_synth_get_parameter_count(in.syn, 0) == 12);
+    CHECK(yse_synth_set_parameter(in.syn, 0, "stiffness", 0.3f) == YSE_OK);
+    in.play(1);
+    yse_synth_note_on(in.syn, 1, 60, 0.8f);
+    CHECK(in.level(in.blocks(0.5)) > 0.02f);
+    CHECK(in.level(in.blocks(2.0)) > 0.02f); // for as long as the key is down
+    yse_synth_note_off(in.syn, 1, 60, 0.f);
+    CHECK(in.level(in.blocks(0.5)) == 0.f);
+
+    // Blown by the breath controller, and slurred.
+    CHECK(yse_synth_set_parameter(in.syn, 0, "breath_source", 2.f) == YSE_OK);
+    yse_synth_mono(in.syn, YSE_SYNTH_MONO_LEGATO, YSE_SYNTH_PRIORITY_LAST);
+    yse_synth_note_on(in.syn, 1, 60, 0.8f);
+    CHECK(in.level(in.blocks(0.3)) == 0.f);
+    yse_synth_controller(in.syn, 1, 2, 0.7f);
+    CHECK(in.level(in.blocks(0.3)) > 0.02f);
+    yse_synth_note_on(in.syn, 1, 67, 0.8f);
+    CHECK(in.level(in.blocks(0.02)) > 0.02f);
+    yse_synth_controller(in.syn, 1, 2, 0.f);
+    CHECK(in.level(in.blocks(0.5)) == 0.f);
+    in.leave();
+    yse_system_close(in.sys);
+  }
+
 } // TEST_SUITE("synthcapi")

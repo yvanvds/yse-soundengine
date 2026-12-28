@@ -28,6 +28,7 @@
 #include "synth/mpeZones.hpp"
 #include "synth/patcherVoice.hpp"
 #include "synth/positionHandler.hpp"
+#include "synth/reedVoice.hpp"
 #include "synth/samplerVoice.hpp"
 #include "synth/sineVoice.hpp"
 #include "synth/stringVoice.hpp"
@@ -508,6 +509,50 @@ TEST_SUITE("synth") {
         REQUIRE(key > 0.);
         CHECK(std::fabs(pitch(57, 7.f / 48.f, 64.) - key) < 0.05);
       }
+    }
+  }
+
+  TEST_CASE("synth MPE: each note of the reed voice has its own bend and breath (#1596)") {
+    for (const unsigned int rate : {44100u, 48000u}) {
+      CAPTURE(rate);
+      const TestHelpers::ScopedSampleRate scoped(rate);
+      reedVoice voice;
+      voice.parameters().breathSource = REED_PRESSURE;
+      voice.parameters().noise = 0.f;
+      const auto start = [](Keys& keys, int low, int high) {
+        keys.Mpe(15);
+        keys.On(2, low);
+        keys.On(3, high);
+        keys.Pressure(2, 0.7f);
+        keys.Pressure(3, 0.7f);
+        keys.Render(BlocksFor(0.3));
+        return keys.Hear(BlocksFor(0.4));
+      };
+      // A bent note is as much in tune as the key of that pitch: a clarinet is not in
+      // tune to the cent.
+      Keys keys(voice);
+      start(keys, 50, 73);
+      keys.Wheel(2, 7.f / 48.f);
+      keys.Wheel(3, -4.f / 48.f);
+      keys.Wheel(1, 0.5f); // of two semitones
+      keys.Render(BlocksFor(0.3));
+      const std::vector<float> bent = keys.Hear(BlocksFor(0.4));
+      Keys unbent(voice);
+      const std::vector<float> plain = start(unbent, 58, 70);
+      for (const double note : {58., 70.}) {
+        CAPTURE(note);
+        const double key = PitchNear(plain, note);
+        REQUIRE(key > 0.);
+        CHECK(std::fabs(PitchNear(bent, note) - key) < 0.02);
+      }
+
+      // Without pressure a note is silent, and the other one plays on.
+      const double before = Strength(bent, Hz(70.));
+      keys.Pressure(2, 0.f);
+      keys.Render(BlocksFor(0.5));
+      const std::vector<float> one = keys.Hear(BlocksFor(0.4));
+      CHECK(Strength(one, Hz(58.)) < 0.01 * Strength(bent, Hz(58.)));
+      CHECK(Strength(one, Hz(70.)) == doctest::Approx(before).epsilon(0.1));
     }
   }
 

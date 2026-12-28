@@ -25214,6 +25214,82 @@
     ],
     "requires_midi_device": false
   },
+  "~reed": {
+    "category": "OSC",
+    "description": "A clarinet that sounds for as long as it is blown. More breath is louder and brighter, and with too little there is no tone.",
+    "dsp_classes": [
+      "YSE::DSP::reedModel"
+    ],
+    "inlets": [
+      {
+        "accepts": [
+          "BUFFER",
+          "FLOAT",
+          "INT",
+          "LIST"
+        ],
+        "doc": "How hard it is blown: a signal, or a number used while no signal is connected. The tone begins at about 0.25. Also takes 'noise' and 'bell' with one number, 'vibrato <cents> <Hz>', and 'clear'.",
+        "index": 0,
+        "label": "breath",
+        "range": "0-1"
+      },
+      {
+        "accepts": [
+          "BUFFER",
+          "FLOAT",
+          "INT"
+        ],
+        "doc": "The pitch: a signal, read every 32 samples, or a number used while no signal is connected.",
+        "index": 1,
+        "label": "frequency",
+        "range": "20-4000 Hz"
+      },
+      {
+        "accepts": [
+          "BUFFER",
+          "FLOAT",
+          "INT"
+        ],
+        "doc": "How stiff the reed is. A stiff one needs more breath and has a rounder tone. A signal, read every 32 samples, or a number used while no signal is connected.",
+        "index": 2,
+        "label": "stiffness",
+        "range": "0-1"
+      },
+      {
+        "accepts": [
+          "BUFFER",
+          "FLOAT",
+          "INT"
+        ],
+        "doc": "How far the reed is open at rest. An open one needs more breath and has a brighter tone. A signal, read every 32 samples, or a number used while no signal is connected.",
+        "index": 3,
+        "label": "embouchure",
+        "range": "0-1"
+      }
+    ],
+    "is_dsp": true,
+    "name": "~reed",
+    "outlets": [
+      {
+        "doc": "The sound. At full breath it peaks between about 0.4 and 1.",
+        "index": 0,
+        "label": "out",
+        "link": false,
+        "range": "-2 to 2",
+        "type": "BUFFER"
+      }
+    ],
+    "params": [
+      {
+        "default": "220",
+        "doc": "Pitch used while no signal is connected.",
+        "name": "frequency",
+        "range": "20-4000 Hz",
+        "variadic": false
+      }
+    ],
+    "requires_midi_device": false
+  },
   "~reson": {
     "category": "FILTER",
     "description": "Resonant bandpass filter with a gain, a center frequency in Hz and a Q, all settable per sample: formants, modal synthesis, resonators. The gain at the center frequency is the gain set, whatever the frequency and the Q.",

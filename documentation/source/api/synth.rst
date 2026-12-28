@@ -76,7 +76,7 @@ each, or the labels of a choice such as a waveform. A program can draw a control
 for each and set them while notes sound, without knowing the voice type. Ask the
 synth with :cpp:func:`YSE::synth::parameterList`; see
 :ref:`the instruments tutorial <tutorial-voice-parameters>`. Of the built-in
-voices the virtual-analog one, the string and the modal one have a list.
+voices the virtual-analog one, the string, the modal one and the reed have a list.
 
 .. doxygenfile:: synth/voiceParameters.hpp
    :project: libYSE
@@ -115,6 +115,18 @@ ring. Pressure is a hand on it. The resonances themselves are
 :cpp:class:`YSE::DSP::modalResonator`.
 
 .. doxygenfile:: synth/modalVoice.hpp
+   :project: libYSE
+
+Reed voice
+----------
+
+A clarinet that is blown for as long as the key is down. ``breath_source`` chooses
+who blows: the envelope and the velocity of the note, the pressure, or controller 2,
+the breath controller. With one voice and :cpp:func:`YSE::synth::mono`, legato slurs
+the notes on one breath and retrigger tongues each of them. The clarinet itself is
+:cpp:class:`YSE::DSP::reedModel`.
+
+.. doxygenfile:: synth/reedVoice.hpp
    :project: libYSE
 
 A patch as a voice

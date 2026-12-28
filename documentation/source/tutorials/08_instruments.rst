@@ -364,7 +364,10 @@ The string voice, :cpp:class:`YSE::SYNTH::stringVoice`, has parameters too:
 make it ring, and ``position`` and ``hardness`` say where and with what it is
 played. The modal voice, :cpp:class:`YSE::SYNTH::modalVoice`, has the same ones for
 something that is struck. Its ``table`` chooses what that is, such as ``marimba`` or
-``bell``, and ``key_up`` whether a note rings on when its key comes up.
+``bell``, and ``key_up`` whether a note rings on when its key comes up. The reed voice,
+:cpp:class:`YSE::SYNTH::reedVoice`, is a clarinet. Its ``breath_source`` lets a note
+be blown by its envelope, by the pressure of the key or by a breath controller, and
+``stiffness`` and ``embouchure`` change the reed.
 
 To hear what the parameters do, let ``python yse.py render-voice va out --set
 filter_cutoff=500`` play a fixed phrase to WAV files.
