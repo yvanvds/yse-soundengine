@@ -31,6 +31,15 @@ Compressor
 .. doxygenfile:: dsp/modules/compressor.hpp
    :project: libYSE
 
+Saturation
+----------
+
+Warmth, distortion or wavefolding, with little aliasing. The curves are
+described at :cpp:class:`YSE::DSP::saturator`.
+
+.. doxygenfile:: dsp/modules/saturation.hpp
+   :project: libYSE
+
 Chorus / flanger
 ----------------
 

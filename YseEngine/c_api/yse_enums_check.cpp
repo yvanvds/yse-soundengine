@@ -52,6 +52,7 @@
 #include "../dsp/operators/bitwise.hpp"
 #include "../dsp/operators/compare.hpp"
 #include "../dsp/operators/fold.hpp"
+#include "../dsp/operators/saturator.hpp"
 #include "../dsp/operators/scale.hpp"
 #include "../dsp/operators/trig.hpp"
 #include "../dsp/routing/mixMatrix.hpp"
@@ -195,6 +196,12 @@ namespace {
   YSE_ASSERT_ENUM(YSE_COMPRESSOR_DETECT_PEAK, YSE::DSP::MODULES::DETECT_PEAK);
   YSE_ASSERT_ENUM(YSE_COMPRESSOR_DETECT_RMS, YSE::DSP::MODULES::DETECT_RMS);
   YSE_ASSERT_ENUM_COUNT(YSE::DSP::MODULES::DETECT_COUNT_, YSE_COMPRESSOR_DETECT_RMS);
+
+  // YseSaturatorShape ↔ YSE::DSP::saturator::SHAPE
+  YSE_ASSERT_ENUM(YSE_SATURATOR_SOFT, YSE::DSP::saturator::SOFT);
+  YSE_ASSERT_ENUM(YSE_SATURATOR_HARD, YSE::DSP::saturator::HARD);
+  YSE_ASSERT_ENUM(YSE_SATURATOR_ASYMMETRIC, YSE::DSP::saturator::ASYMMETRIC);
+  YSE_ASSERT_ENUM(YSE_SATURATOR_FOLD, YSE::DSP::saturator::FOLD);
 
   // YsePCategory ↔ YSE::PATCHER::pCategory
   YSE_ASSERT_ENUM(YSE_PCAT_UNSET, YSE::PATCHER::pCategory::UNSET);

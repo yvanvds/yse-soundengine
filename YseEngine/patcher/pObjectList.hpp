@@ -113,6 +113,7 @@ namespace YSE {
    *    ``D_DELTA`` (difference between successive samples), ``D_DEGRADE``
    *    (sample-rate and bit-depth reduction), ``D_DOWNSAMPLE`` (sample and
    *    hold every N samples), ``D_OVERDRIVE`` (soft-clipping distortion),
+   *    ``D_SATURATE`` (saturation and wavefolding with little aliasing),
    *    ``D_PONG`` (folding, wrapping or clipping into a range), ``D_SCALE``
    *    (mapping one range onto another).
    *  - DSP comparison: ``D_EQUAL``,
@@ -1195,6 +1196,7 @@ namespace YSE {
     DEFOBJ(D_DEGRADE, "~degrade");
     DEFOBJ(D_DOWNSAMPLE, "~downsamp");
     DEFOBJ(D_OVERDRIVE, "~overdrive");
+    DEFOBJ(D_SATURATE, "~saturate");
     DEFOBJ(D_PONG, "~pong");
     DEFOBJ(D_SCALE, "~scale");
     DEFOBJ(D_EQUAL, "~==");

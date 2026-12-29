@@ -279,6 +279,7 @@
 #include "math/dDegrade.h"
 #include "math/dDownsample.h"
 #include "math/dOverdrive.h"
+#include "math/dSaturate.h"
 #include "math/dPong.h"
 #include "math/dScale.h"
 #include "math/dCompare.h"
@@ -1203,6 +1204,7 @@ pRegistry::pRegistry() {
   Add(OBJ::D_DEGRADE, dDegrade::Create);
   Add(OBJ::D_DOWNSAMPLE, dDownsample::Create);
   Add(OBJ::D_OVERDRIVE, dOverdrive::Create);
+  Add(OBJ::D_SATURATE, dSaturate::Create);
   Add(OBJ::D_PONG, dPong::Create);
   Add(OBJ::D_SCALE, dScale::Create);
   Add(OBJ::D_EQUAL, dEqual::Create);

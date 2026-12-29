@@ -789,6 +789,15 @@ typedef enum YseCompressorDetector {
   YSE_COMPRESSOR_DETECT_RMS = 1 /**< Short mean-square window. */
 } YseCompressorDetector;
 
+/** Mirrors YSE::DSP::saturator::SHAPE (saturator.hpp) — the curve of the
+   saturation effect. */
+typedef enum YseSaturatorShape {
+  YSE_SATURATOR_SOFT = 0, /**< tanh. */
+  YSE_SATURATOR_HARD = 1, /**< Cut off at -1 and 1. */
+  YSE_SATURATOR_ASYMMETRIC = 2, /**< A soft curve with even harmonics. */
+  YSE_SATURATOR_FOLD = 3 /**< A sine: folds a loud signal back. */
+} YseSaturatorShape;
+
 /** Mirrors YSE::PATCHER::pCategory in patcher/pEnums.h. The patcher
    registry exposes this through the metadata API so binding-side
    documentation generators can group objects without inspecting the

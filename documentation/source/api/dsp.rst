@@ -65,6 +65,12 @@ Math
 .. doxygenfile:: dsp/operators/overdrive.hpp
    :project: libYSE
 
+A waveshaper that hardly aliases. ``~saturate`` wraps it, and
+:cpp:class:`YSE::DSP::MODULES::saturation` is the insert for a sound or a channel.
+
+.. doxygenfile:: dsp/operators/saturator.hpp
+   :project: libYSE
+
 .. doxygenfile:: dsp/operators/fold.hpp
    :project: libYSE
 

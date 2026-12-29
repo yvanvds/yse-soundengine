@@ -25672,6 +25672,71 @@
     ],
     "requires_midi_device": false
   },
+  "~saturate": {
+    "category": "MATH",
+    "description": "Saturation, distortion or wavefolding: pushes the signal into a curve, with hardly any of the tones out of tune that a plain waveshaper makes.",
+    "dsp_classes": [
+      "YSE::DSP::saturator"
+    ],
+    "inlets": [
+      {
+        "accepts": [
+          "BUFFER",
+          "LIST"
+        ],
+        "doc": "The signal to saturate (unconnected reads 0). Also takes a shape by name ('soft', 'hard', 'asymmetric' or 'fold'), 'drive <dB>', 'bias <x>', 'output <dB>', 'oversampling 1', '2' or '4', a list of up to two numbers (drive, bias), and 'clear', which forgets the signal so far.",
+        "index": 0,
+        "label": "in",
+        "range": ""
+      },
+      {
+        "accepts": [
+          "BUFFER",
+          "FLOAT",
+          "INT",
+          "LIST"
+        ],
+        "doc": "How hard the signal is pushed into the curve: a signal, read per sample, or a number used while no signal is connected. A new number is reached in 128 samples. Takes the same words as the left inlet.",
+        "index": 1,
+        "label": "drive",
+        "range": "-24 to 48 dB"
+      },
+      {
+        "accepts": [
+          "BUFFER",
+          "FLOAT",
+          "INT",
+          "LIST"
+        ],
+        "doc": "Where on the curve silence is, for even harmonics: a signal, read per sample, or a number used while no signal is connected. Takes the same words as the left inlet.",
+        "index": 2,
+        "label": "bias",
+        "range": "-2 to 2"
+      }
+    ],
+    "is_dsp": true,
+    "name": "~saturate",
+    "outlets": [
+      {
+        "doc": "The saturated signal.",
+        "index": 0,
+        "label": "out",
+        "link": false,
+        "range": "",
+        "type": "BUFFER"
+      }
+    ],
+    "params": [
+      {
+        "default": "soft",
+        "doc": "The shape ('soft', 'hard', 'asymmetric' or 'fold') and up to two numbers: the drive (0) and the bias (0), e.g. '~saturate asymmetric 18 0.2'. Also the other words of the left inlet. Later numbers and messages do not change what is saved.",
+        "name": "shape",
+        "range": "a shape, then a drive and a bias",
+        "variadic": true
+      }
+    ],
+    "requires_midi_device": false
+  },
   "~saw": {
     "category": "OSC",
     "description": "Antialiased sawtooth oscillator, rising from -1 to 1 once per cycle: every harmonic, for bright subtractive-synthesis sounds. A sync signal restarts the cycle, for hard sync.",

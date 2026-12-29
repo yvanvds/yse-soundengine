@@ -790,6 +790,49 @@ result is the same at any sample rate.
 
    [~cycle 110] -> [~* 2] -> [~overdrive 4] -> [~dac]   rounded peaks, louder body
 
+.. patcher-object:: ~saturate
+
+Saturation, distortion or wavefolding. The signal is made louder by the drive
+and then pushed into a curve. ``~overdrive`` and ``~pong`` do the same sample
+by sample, and a high tone with much drive then gets extra tones that are not
+in tune. Here hardly any of those are left. Name a shape, then the drive in dB
+and the bias (``~saturate asymmetric 18 0.2``). Without arguments it is
+``soft 0 0``.
+
+- ``soft``: bends gradually towards -1 and 1. Warm, with odd harmonics.
+- ``hard``: clean up to -1 and 1, and cut off there. Harsh.
+- ``asymmetric``: a soft curve that goes to 0.75 above and to -1.5 below, so it
+  makes even harmonics too, as a tube does.
+- ``fold``: a sine as the curve. A loud signal folds back, again and again as
+  the drive goes up. Sweep the drive for the sound of a wavefolder.
+
+At a drive of 0 dB and without bias, a quiet signal comes out at its own level.
+The drive runs from -24 to 48 dB. The bias, from -2 to 2, moves the signal along
+the curve, which gives even harmonics to every shape. Silence stays silence, and
+the constant offset that such a curve gives to a sound is filtered out. That
+filter works below 2 Hz, for ``asymmetric`` and for every shape with a bias.
+
+The drive and the bias are numbers or signals in the two right inlets. A signal
+is read for each sample, and a number is reached in 128 samples, so a control
+that moves does not click. The words ``drive <dB>`` and ``bias <x>``, or a list
+of up to two numbers, set the numbers from any inlet, and a message can have
+several of these, as in ``fold 24 0.5``. While a signal is connected it wins.
+``output <dB>`` sets the level after the curve, from -60 to 24.
+
+Inside it runs at twice the sample rate, and the output is 29 samples late.
+``oversampling 4`` leaves fewer tones out of tune and costs about twice as much,
+at 32 samples. ``oversampling 1`` is cheaper, at 4 samples. To mix the result
+with the dry signal, delay that one by as many samples.
+
+``clear`` forgets the signal so far. Unconnected, the left inlet reads 0.
+
+.. code-block:: text
+
+   [~saw 110] -> [~saturate asymmetric 18] -> [~* 0.5] -> [~dac]   a warm, thick bass
+
+   [~cycle 110] -> [~saturate fold] -> [~dac]
+   a wavefolder; sweep the middle inlet from 0 to 24 with a [~line]
+
 .. patcher-object:: ~pong
 
 The signal counterpart of ``.pong``: every sample inside the range passes

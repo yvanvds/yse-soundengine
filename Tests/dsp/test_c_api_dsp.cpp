@@ -70,6 +70,7 @@ namespace {
       &yse_dsp_plate_reverb_create,
       &yse_dsp_eq_create,
       &yse_dsp_compressor_create,
+      &yse_dsp_saturation_create,
       &yse_dsp_morphing_reverb_create,
       &yse_dsp_underwater_create,
   };
@@ -1168,6 +1169,56 @@ TEST_SUITE("capilowcov") {
     CHECK(yse_dsp_compressor_get_gain_reduction_db(nullptr) == doctest::Approx(0.0f));
 
     yse_dsp_object_destroy(c);
+  }
+
+  TEST_CASE("c-api dsp module: saturation parameters round-trip and clamp (#1589)") {
+    YseDspObject* s = yse_dsp_saturation_create();
+    REQUIRE(s != nullptr);
+    CHECK(yse_dsp_saturation_get_shape(s) == YSE_SATURATOR_SOFT);
+    CHECK(yse_dsp_saturation_get_drive(s) == 0.0f);
+    CHECK(yse_dsp_saturation_get_bias(s) == 0.0f);
+    CHECK(yse_dsp_saturation_get_output(s) == 0.0f);
+    CHECK(yse_dsp_saturation_get_oversampling(s) == 2u);
+    CHECK(yse_dsp_saturation_get_latency(s) == 29u);
+
+    for (const YseSaturatorShape shape :
+         {YSE_SATURATOR_HARD, YSE_SATURATOR_ASYMMETRIC, YSE_SATURATOR_FOLD, YSE_SATURATOR_SOFT}) {
+      yse_dsp_saturation_set_shape(s, shape);
+      CHECK(yse_dsp_saturation_get_shape(s) == shape);
+    }
+    yse_dsp_saturation_set_drive(s, 18.0f);
+    CHECK(yse_dsp_saturation_get_drive(s) == 18.0f);
+    yse_dsp_saturation_set_drive(s, std::nanf(""));
+    CHECK(yse_dsp_saturation_get_drive(s) == 18.0f);
+    yse_dsp_saturation_set_drive(s, 100.0f);
+    CHECK(yse_dsp_saturation_get_drive(s) == 48.0f);
+    yse_dsp_saturation_set_bias(s, 0.25f);
+    CHECK(yse_dsp_saturation_get_bias(s) == 0.25f);
+    yse_dsp_saturation_set_bias(s, -5.0f);
+    CHECK(yse_dsp_saturation_get_bias(s) == -2.0f);
+    yse_dsp_saturation_set_output(s, -6.0f);
+    CHECK(yse_dsp_saturation_get_output(s) == -6.0f);
+    yse_dsp_saturation_set_output(s, 100.0f);
+    CHECK(yse_dsp_saturation_get_output(s) == 24.0f);
+    yse_dsp_saturation_set_oversampling(s, 4u);
+    CHECK(yse_dsp_saturation_get_oversampling(s) == 4u);
+    CHECK(yse_dsp_saturation_get_latency(s) == 32u);
+    yse_dsp_saturation_set_oversampling(s, 0u);
+    CHECK(yse_dsp_saturation_get_oversampling(s) == 1u);
+    CHECK(yse_dsp_saturation_get_latency(s) == 4u);
+    yse_dsp_object_destroy(s);
+
+    yse_dsp_saturation_set_shape(nullptr, YSE_SATURATOR_FOLD);
+    CHECK(yse_dsp_saturation_get_shape(nullptr) == YSE_SATURATOR_SOFT);
+    yse_dsp_saturation_set_drive(nullptr, 1.0f);
+    CHECK(yse_dsp_saturation_get_drive(nullptr) == 0.0f);
+    yse_dsp_saturation_set_bias(nullptr, 1.0f);
+    CHECK(yse_dsp_saturation_get_bias(nullptr) == 0.0f);
+    yse_dsp_saturation_set_output(nullptr, 1.0f);
+    CHECK(yse_dsp_saturation_get_output(nullptr) == 0.0f);
+    yse_dsp_saturation_set_oversampling(nullptr, 4u);
+    CHECK(yse_dsp_saturation_get_oversampling(nullptr) == 0u);
+    CHECK(yse_dsp_saturation_get_latency(nullptr) == 0u);
   }
 
   TEST_CASE("c-api dsp module: compressor further controls round-trip and clamp (#1331)") {

@@ -69,6 +69,7 @@ YSE_C_API YseDspObject* yse_dsp_compressor_create(void); /**< #163 */
    yse_last_error set (#1331). */
 YSE_C_API YseDspObject* yse_dsp_compressor_create_ex(unsigned int max_lookahead,
                                                      unsigned int max_channels);
+YSE_C_API YseDspObject* yse_dsp_saturation_create(void); /**< #1589 */
 YSE_C_API YseDspObject* yse_dsp_morphing_reverb_create(void); /**< #326 module, #369 C API */
 YSE_C_API YseDspObject* yse_dsp_underwater_create(void); /**< #327 module, #909 C API */
 
@@ -295,6 +296,37 @@ YSE_C_API float yse_dsp_compressor_get_sidechain_frequency(YseDspObject* obj);
    0 gives each channel its own. */
 YSE_C_API void yse_dsp_compressor_set_linked(YseDspObject* obj, int on);
 YSE_C_API int yse_dsp_compressor_get_linked(YseDspObject* obj);
+
+/** ─── saturation (#1589) ─────────────────────────────────────────────────
+ * Saturation, distortion or wavefolding with little aliasing. A drive, bias or
+ * output level moves to its new value in 128 samples, and a setter given a
+ * value that is not finite ignores it. The inherited
+ * yse_dsp_object_set_impact() mixes in the dry signal, which is delayed so that
+ * the two line up; the output is yse_dsp_saturation_get_latency() samples late
+ * at every impact. */
+
+/** The curve; YSE_SATURATOR_SOFT until it is set. An unknown value is ignored. */
+YSE_C_API void yse_dsp_saturation_set_shape(YseDspObject* obj, YseSaturatorShape shape);
+YSE_C_API YseSaturatorShape yse_dsp_saturation_get_shape(YseDspObject* obj);
+/** How hard the signal is pushed into the curve, in dB, clamped to [-24, 48];
+   the default is 0. */
+YSE_C_API void yse_dsp_saturation_set_drive(YseDspObject* obj, float db);
+YSE_C_API float yse_dsp_saturation_get_drive(YseDspObject* obj);
+/** Where on the curve silence is, clamped to [-2, 2]; the default is 0. Any other
+   value gives even harmonics. */
+YSE_C_API void yse_dsp_saturation_set_bias(YseDspObject* obj, float amount);
+YSE_C_API float yse_dsp_saturation_get_bias(YseDspObject* obj);
+/** The level after the curve, in dB, clamped to [-60, 24]; the default is 0. */
+YSE_C_API void yse_dsp_saturation_set_output(YseDspObject* obj, float db);
+YSE_C_API float yse_dsp_saturation_get_output(YseDspObject* obj);
+/** How many times faster the inside runs, against tones that are not in tune: 1,
+   2 (the default) or 4. Another number is brought down to the nearest of these,
+   and 0 becomes 1. A new factor changes the latency and clears the state. */
+YSE_C_API void yse_dsp_saturation_set_oversampling(YseDspObject* obj, unsigned int times);
+YSE_C_API unsigned int yse_dsp_saturation_get_oversampling(YseDspObject* obj);
+/** How much later than its input the output is, in samples. It depends on the
+   oversampling. */
+YSE_C_API unsigned int yse_dsp_saturation_get_latency(YseDspObject* obj);
 
 /* ─── morphing reverb (#326 module, #369 C API) ───────────────────────────
  * The engine's zone/global reverb core packaged as a chainable insert whose

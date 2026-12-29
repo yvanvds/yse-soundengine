@@ -20,6 +20,7 @@
 #include "../dsp/modules/plateReverb.hpp"
 #include "../dsp/modules/parametricEQ.hpp"
 #include "../dsp/modules/compressor.hpp"
+#include "../dsp/modules/saturation.hpp"
 #include "../dsp/modules/morphingReverb.hpp"
 #include "../dsp/modules/underWater.hpp"
 #include "../dsp/patcherInsert.hpp"
@@ -139,6 +140,9 @@ YSE_C_API YseDspObject* yse_dsp_compressor_create_ex(unsigned int max_lookahead,
     yse_c::set_last_error("compressor_create_ex: unknown C++ exception");
     return nullptr;
   }
+}
+YSE_C_API YseDspObject* yse_dsp_saturation_create(void) {
+  return mk<YSE::DSP::MODULES::saturation>();
 }
 YSE_C_API YseDspObject* yse_dsp_morphing_reverb_create(void) {
   return mk<YSE::DSP::MODULES::morphingReverb>();
@@ -666,6 +670,53 @@ YSE_C_API void yse_dsp_compressor_set_linked(YseDspObject* o, int on) {
 YSE_C_API int yse_dsp_compressor_get_linked(YseDspObject* o) {
   auto* c = as<YSE::DSP::MODULES::compressor>(o);
   return (c && c->linked()) ? 1 : 0;
+}
+
+// ─── saturation (#1589) ───────────────────────────────────────────────
+
+YSE_C_API void yse_dsp_saturation_set_shape(YseDspObject* o, YseSaturatorShape shape) {
+  auto* s = as<YSE::DSP::MODULES::saturation>(o);
+  if (s) s->shape(static_cast<YSE::DSP::saturator::SHAPE>(shape));
+}
+YSE_C_API YseSaturatorShape yse_dsp_saturation_get_shape(YseDspObject* o) {
+  auto* s = as<YSE::DSP::MODULES::saturation>(o);
+  return s ? static_cast<YseSaturatorShape>(s->shape()) : YSE_SATURATOR_SOFT;
+}
+YSE_C_API void yse_dsp_saturation_set_drive(YseDspObject* o, float db) {
+  auto* s = as<YSE::DSP::MODULES::saturation>(o);
+  if (s) s->drive(db);
+}
+YSE_C_API float yse_dsp_saturation_get_drive(YseDspObject* o) {
+  auto* s = as<YSE::DSP::MODULES::saturation>(o);
+  return s ? s->drive() : 0.0f;
+}
+YSE_C_API void yse_dsp_saturation_set_bias(YseDspObject* o, float amount) {
+  auto* s = as<YSE::DSP::MODULES::saturation>(o);
+  if (s) s->bias(amount);
+}
+YSE_C_API float yse_dsp_saturation_get_bias(YseDspObject* o) {
+  auto* s = as<YSE::DSP::MODULES::saturation>(o);
+  return s ? s->bias() : 0.0f;
+}
+YSE_C_API void yse_dsp_saturation_set_output(YseDspObject* o, float db) {
+  auto* s = as<YSE::DSP::MODULES::saturation>(o);
+  if (s) s->output(db);
+}
+YSE_C_API float yse_dsp_saturation_get_output(YseDspObject* o) {
+  auto* s = as<YSE::DSP::MODULES::saturation>(o);
+  return s ? s->output() : 0.0f;
+}
+YSE_C_API void yse_dsp_saturation_set_oversampling(YseDspObject* o, unsigned int times) {
+  auto* s = as<YSE::DSP::MODULES::saturation>(o);
+  if (s) s->oversampling(times);
+}
+YSE_C_API unsigned int yse_dsp_saturation_get_oversampling(YseDspObject* o) {
+  auto* s = as<YSE::DSP::MODULES::saturation>(o);
+  return s ? s->oversampling() : 0u;
+}
+YSE_C_API unsigned int yse_dsp_saturation_get_latency(YseDspObject* o) {
+  auto* s = as<YSE::DSP::MODULES::saturation>(o);
+  return s ? s->latency() : 0u;
 }
 
 // ─── morphing reverb (#326 module, #369 C API) ────────────────────────────

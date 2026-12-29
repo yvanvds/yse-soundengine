@@ -68,6 +68,7 @@ set(YSE_SRCS
   dsp/modules/frequencyShifter.cpp
   dsp/modules/chorus.cpp
   dsp/modules/compressor.cpp
+  dsp/modules/saturation.cpp
   dsp/modules/normalize.cpp
   dsp/dynamics/lookaheadLimiter.cpp
   dsp/dynamics/multibandCompressor.cpp
@@ -133,6 +134,7 @@ set(YSE_SRCS
   dsp/operators/degrade.cpp
   dsp/operators/downsample.cpp
   dsp/operators/overdrive.cpp
+  dsp/operators/saturator.cpp
   dsp/operators/fold.cpp
   dsp/operators/scale.cpp
   dsp/analysis/direction.cpp
@@ -538,6 +540,7 @@ set(YSE_SRCS
   patcher/math/dDegrade.cpp
   patcher/math/dDownsample.cpp
   patcher/math/dOverdrive.cpp
+  patcher/math/dSaturate.cpp
   patcher/math/dPong.cpp
   patcher/math/dScale.cpp
   patcher/math/dCompare.cpp
@@ -1090,6 +1093,7 @@ set_source_files_properties(
   patcher/math/dDegrade.cpp
   patcher/math/dDownsample.cpp
   patcher/math/dOverdrive.cpp
+  patcher/math/dSaturate.cpp
   patcher/math/dPong.cpp
   patcher/math/dScale.cpp
   patcher/math/dCompare.cpp

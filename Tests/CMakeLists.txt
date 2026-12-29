@@ -50,6 +50,7 @@ set(YSE_TEST_SOURCES
   dsp/test_degrade.cpp
   dsp/test_downsample.cpp
   dsp/test_overdrive.cpp
+  dsp/test_saturator.cpp
   dsp/test_fold.cpp
   dsp/test_scale.cpp
   dsp/test_normalize.cpp
@@ -196,6 +197,7 @@ set(YSE_TEST_SOURCES
   dsp/test_module_underwater.cpp
   dsp/test_module_parametric_eq.cpp
   dsp/test_module_compressor.cpp
+  dsp/test_module_saturation.cpp
   dsp/test_module_multichannel.cpp
   dsp/test_synth_voice.cpp
   dsp/test_sfz_parser.cpp
@@ -391,6 +393,7 @@ set(YSE_TEST_SOURCES
   patcher/test_patcher_signal_degrade.cpp
   patcher/test_patcher_signal_downsamp.cpp
   patcher/test_patcher_signal_overdrive.cpp
+  patcher/test_patcher_signal_saturate.cpp
   patcher/test_patcher_signal_pong.cpp
   patcher/test_patcher_signal_scale.cpp
   patcher/test_patcher_signal_normalize.cpp
@@ -1858,6 +1861,7 @@ set_source_files_properties(
   patcher/test_patcher_signal_degrade.cpp
   patcher/test_patcher_signal_downsamp.cpp
   patcher/test_patcher_signal_overdrive.cpp
+  patcher/test_patcher_signal_saturate.cpp
   patcher/test_patcher_signal_pong.cpp
   patcher/test_patcher_signal_scale.cpp
   patcher/test_patcher_signal_normalize.cpp
