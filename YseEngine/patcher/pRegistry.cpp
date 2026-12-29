@@ -146,6 +146,7 @@
 #include "generatorObjects/dSeq.h"
 #include "generatorObjects/dSync.h"
 #include "generatorObjects/dString.h"
+#include "generatorObjects/dWavetable.h"
 #include "generatorObjects/dModal.h"
 #include "generatorObjects/dReed.h"
 #include "generatorObjects/dPhasor.h"
@@ -279,6 +280,7 @@
 #include "math/dDegrade.h"
 #include "math/dDownsample.h"
 #include "math/dOverdrive.h"
+#include "math/dSaturate.h"
 #include "math/dPong.h"
 #include "math/dScale.h"
 #include "math/dCompare.h"
@@ -482,6 +484,7 @@ pRegistry::pRegistry() {
   Add(OBJ::D_TRI, dTri::Create);
   Add(OBJ::D_PHASOR, dPhasor::Create);
   Add(OBJ::D_CYCLE, dCycle::Create);
+  Add(OBJ::D_WAVETABLE, dWavetable::Create);
   Add(OBJ::D_NOISE, dNoise::Create);
   Add(OBJ::D_PINK, dPink::Create);
   Add(OBJ::D_RAND, dRand::Create);
@@ -1203,6 +1206,7 @@ pRegistry::pRegistry() {
   Add(OBJ::D_DEGRADE, dDegrade::Create);
   Add(OBJ::D_DOWNSAMPLE, dDownsample::Create);
   Add(OBJ::D_OVERDRIVE, dOverdrive::Create);
+  Add(OBJ::D_SATURATE, dSaturate::Create);
   Add(OBJ::D_PONG, dPong::Create);
   Add(OBJ::D_SCALE, dScale::Create);
   Add(OBJ::D_EQUAL, dEqual::Create);

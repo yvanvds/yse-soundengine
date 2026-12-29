@@ -29,7 +29,6 @@ YSE::CHANNEL::implementationObject::implementationObject(channel* head)
     newVolume(1.f),
     lastVolume(1.f),
     parent(nullptr),
-    insert_dsp(nullptr),
     allowVirtual(true) {
   // Voice slices (issue #860): slice 0 accumulates into `out`, every other
   // slice into its own buffers. Wired once; the addresses never change.
@@ -63,16 +62,6 @@ YSE::CHANNEL::implementationObject::~implementationObject() noexcept {
         childrenToParent();
       }
     }
-
-    // Teardown-only fallback (issue #1179): on the normal delete path the
-    // update/audio thread already ran detachInsertDSP() at the
-    // OBJECT_RELEASE→OBJECT_DELETE transition, so insert_dsp is null here and
-    // this slow-pool destructor never touches dspObject::calledfrom while the
-    // user may be destroying the plugin. insert_dsp can still be set only when
-    // the engine is shutting down with the audio thread stopped; severing it
-    // then keeps a plugin that outlives this channel (e.g. a process-lifetime
-    // static) from writing into our freed insert_dsp field (#298).
-    detachInsertDSP();
 
     if (head.load() != nullptr) {
       head.load()->pimpl = nullptr;
@@ -423,7 +412,7 @@ void YSE::CHANNEL::implementationObject::postMixProcess() {
   // subchannel (D3 on issue #859; before it, a bus insert saw only the bus's
   // own sounds). The `out` vector is MULTICHANNELBUFFER-shaped, so it
   // type-matches dspObject::process (N-channel contract, #158).
-  if (insert_dsp != nullptr) processInsertDSP();
+  processInsertDSP();
 
   REVERB::Manager().process(this);
 
@@ -514,58 +503,13 @@ void YSE::CHANNEL::implementationObject::renderReturn() {
 }
 
 void YSE::CHANNEL::implementationObject::removeInterface() {
+  // The plugin's owner may destroy it once this returns.
+  insert.attach(nullptr);
   head.store(nullptr);
 }
 
-void YSE::CHANNEL::implementationObject::addDSP(DSP::dspObject* ptr) {
-  // Detach any previously-attached plugin first and clear its back-reference
-  // (calledfrom) — otherwise, when that old plugin is destructed later, its
-  // destructor's `*calledfrom = nullptr` would write to this impl's insert_dsp
-  // field, which may already have been freed. Same discipline as
-  // SOUND::implementationObject::addDSP (the sound-path UAF, #298). Pointer
-  // swap only: safe on the audio thread, no allocation or locking. A null
-  // `ptr` simply detaches the chain.
-  // calledfrom is atomic (issue #1342), as a sound's destroy clears it from
-  // the control thread. The old plugin's back-reference is cleared only while
-  // it still points at our own slot (issue #1344), the same ownership test as
-  // detachInsertDSP(): a plugin since attached to another sound or channel
-  // keeps that owner's back-reference.
-  if (insert_dsp != nullptr) {
-    DSP::dspObject** expected = &insert_dsp;
-    insert_dsp->calledfrom.compare_exchange_strong(
-        expected, nullptr, std::memory_order_acq_rel,
-        std::memory_order_acquire); // NOSONAR S8417: intentional acq_rel — the ownership test
-                                    // as one atomic step, as in detachInsertDSP() (#1344)
-  }
-
-  insert_dsp = ptr;
-  if (insert_dsp != nullptr) {
-    insert_dsp->calledfrom.store(
-        &insert_dsp, std::memory_order_release); // NOSONAR S8417: intentional release — pairs
-                                                 // with ~dspObject()'s acquire load (#1342)
-  }
-}
-
-void YSE::CHANNEL::implementationObject::detachInsertDSP() {
-  // Only clear the back-reference while it still points at our own slot: a
-  // plugin already re-attached elsewhere keeps its fresh one (same ownership
-  // test as SOUND::Manager's post_dsp detach, #838).
-  if (insert_dsp != nullptr) {
-    DSP::dspObject** expected = &insert_dsp;
-    insert_dsp->calledfrom.compare_exchange_strong(
-        expected, nullptr, std::memory_order_acq_rel,
-        std::memory_order_acquire); // NOSONAR S8417: intentional acq_rel — the ownership test
-                                    // as one atomic step, as in the sound path (#1342)
-  }
-  insert_dsp = nullptr;
-}
-
 void YSE::CHANNEL::implementationObject::processInsertDSP() {
-  DSP::dspObject* ptr = insert_dsp;
-  while (ptr != nullptr) {
-    if (!ptr->bypass()) ptr->process(out);
-    ptr = ptr->link();
-  }
+  insert.process(out);
 }
 
 void YSE::CHANNEL::implementationObject::accumulateSend(sendSlot& s) {
@@ -837,15 +781,13 @@ void YSE::CHANNEL::implementationObject::sync() {
   while (messages.try_pop(message)) {
     parseMessage(message);
   }
+  insert.sync();
 }
 
 void YSE::CHANNEL::implementationObject::parseMessage(const messageObject& message) {
   switch (message.ID) {
   case ATTACH_REVERB:
     REVERB::Manager().attachToChannel(this);
-    break;
-  case ATTACH_DSP:
-    addDSP((DSP::dspObject*)message.ptrValue);
     break;
   case MOVE: {
     channel* ptr = (channel*)message.ptrValue;

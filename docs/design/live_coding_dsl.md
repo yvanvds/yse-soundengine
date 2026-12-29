@@ -333,7 +333,7 @@ A named synth also takes the parameters of its voices
 `yse.send("synth.lead.param.filter_cutoff", 800)` is heard in the notes
 that sound, from the next block on. The parameter names are those of
 `synth::parameterList(group)`; of the built-in types the virtual-analog
-voice, the string, the modal and the reed voice have some. A parameter that no
+voice, the string, the modal, the reed and the wavetable voice have some. A parameter that no
 group has is a dead address, and any other payload is ignored. To set one group alone, use
 the C++ or the C API.
 

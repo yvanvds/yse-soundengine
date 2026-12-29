@@ -50,6 +50,9 @@ set(YSE_TEST_SOURCES
   dsp/test_degrade.cpp
   dsp/test_downsample.cpp
   dsp/test_overdrive.cpp
+  dsp/test_saturator.cpp
+  dsp/test_wavetable_set.cpp
+  dsp/test_wavetable_oscillator.cpp
   dsp/test_fold.cpp
   dsp/test_scale.cpp
   dsp/test_normalize.cpp
@@ -196,7 +199,9 @@ set(YSE_TEST_SOURCES
   dsp/test_module_underwater.cpp
   dsp/test_module_parametric_eq.cpp
   dsp/test_module_compressor.cpp
+  dsp/test_module_saturation.cpp
   dsp/test_module_multichannel.cpp
+  dsp/test_module_prepare.cpp
   dsp/test_synth_voice.cpp
   dsp/test_sfz_parser.cpp
   # The check_sfz tool (#1475), run on the committed fixtures.
@@ -391,6 +396,8 @@ set(YSE_TEST_SOURCES
   patcher/test_patcher_signal_degrade.cpp
   patcher/test_patcher_signal_downsamp.cpp
   patcher/test_patcher_signal_overdrive.cpp
+  patcher/test_patcher_signal_saturate.cpp
+  patcher/test_patcher_signal_wavetable.cpp
   patcher/test_patcher_signal_pong.cpp
   patcher/test_patcher_signal_scale.cpp
   patcher/test_patcher_signal_normalize.cpp
@@ -581,6 +588,8 @@ set(YSE_TEST_SOURCES
   sound/test_sound_bus.cpp
   sound/test_virtual_finder.cpp
   sound/test_manager_alloc.cpp
+  sound/test_insert_detach.cpp
+  sound/test_insert_prepare.cpp
   synth/test_synth.cpp
   synth/test_synth_keyboard.cpp
   synth/test_synth_close.cpp
@@ -598,6 +607,7 @@ set(YSE_TEST_SOURCES
   synth/test_string_voice.cpp
   synth/test_modal_voice.cpp
   synth/test_reed_voice.cpp
+  synth/test_wavetable_voice.cpp
   # The render_voice tool (#1586).
   synth/test_render_voice.cpp
   "${CMAKE_SOURCE_DIR}/tools/render_voice/voiceRender.cpp"
@@ -1858,6 +1868,8 @@ set_source_files_properties(
   patcher/test_patcher_signal_degrade.cpp
   patcher/test_patcher_signal_downsamp.cpp
   patcher/test_patcher_signal_overdrive.cpp
+  patcher/test_patcher_signal_saturate.cpp
+  patcher/test_patcher_signal_wavetable.cpp
   patcher/test_patcher_signal_pong.cpp
   patcher/test_patcher_signal_scale.cpp
   patcher/test_patcher_signal_normalize.cpp

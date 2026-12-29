@@ -377,6 +377,30 @@ something that is struck. Its ``table`` chooses what that is, such as ``marimba`
 be blown by its envelope, by the pressure of the key or by a breath controller, and
 ``stiffness`` and ``embouchure`` change the reed.
 
+The wavetable voice, :cpp:class:`YSE::SYNTH::wavetableVoice`, has two oscillators that
+each move through the frames of a wavetable. ``osc1_position`` is the place in it, and
+``osc1_env_to_position``, ``osc1_lfo_to_position`` and ``osc1_pressure_to_position`` move
+that place. ``osc1_warp`` bends the wave, and ``phase_modulation`` lets the second
+oscillator modulate the first. A wavetable comes from a sound file, such as other
+synthesizers use:
+
+.. code-block:: cpp
+
+   #include "synth/wavetableVoice.hpp"
+
+   YSE::SYNTH::wavetableVoice proto;
+   auto patch = proto.patch();
+   patch->loadWavetable(0, "bells.wav");  // 0 is the first oscillator
+   synth.create().addVoices(proto, 8);
+
+   patch->list.set("osc1_env_to_position", 0.6f);
+   patch->list.set("env_decay", 1.5f);
+
+``loadWavetable`` returns ``false`` for a file without one, and then the old wavetable
+stays. It may be called while notes sound: they fade to the new one. It reads the file
+before it returns, so call it where a short wait does no harm. In C it is
+``yse_synth_load_wavetable_file``.
+
 To hear what the parameters do, let ``python yse.py render-voice va out --set
 filter_cutoff=500`` play a fixed phrase to WAV files.
 

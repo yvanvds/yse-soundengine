@@ -65,6 +65,12 @@ Math
 .. doxygenfile:: dsp/operators/overdrive.hpp
    :project: libYSE
 
+A waveshaper that hardly aliases. ``~saturate`` wraps it, and
+:cpp:class:`YSE::DSP::MODULES::saturation` is the insert for a sound or a channel.
+
+.. doxygenfile:: dsp/operators/saturator.hpp
+   :project: libYSE
+
 .. doxygenfile:: dsp/operators/fold.hpp
    :project: libYSE
 
@@ -90,6 +96,15 @@ Generators
    :project: libYSE
 
 .. doxygenfile:: dsp/generators/bandLimitedOscillators.hpp
+   :project: libYSE
+
+An oscillator that moves through the frames of a wavetable, and the set of frames
+that it plays: built in, from a file or from memory. ``~wavetable`` wraps them.
+
+.. doxygenfile:: dsp/generators/wavetableOscillator.hpp
+   :project: libYSE
+
+.. doxygenfile:: dsp/generators/wavetableSet.hpp
    :project: libYSE
 
 .. doxygenfile:: dsp/generators/click.hpp
@@ -699,7 +714,8 @@ Per-channel state helper
 ------------------------
 
 A fan-out helper for module authors: hold one ``State`` struct per channel so
-a multichannel ``dspObject`` keeps each channel's history independent.
+a multichannel ``dspObject`` keeps each channel's history independent. Make the
+states in ``prepare()``, so that ``process()`` allocates nothing.
 
 .. doxygenfile:: dsp/perChannel.hpp
    :project: libYSE

@@ -18,11 +18,14 @@
 #include <filesystem>
 #include <fstream>
 #include <limits>
+#include <sndfile.hh>
 #include <string>
+#include <system_error>
 #include <thread>
 #include <vector>
 
 #include "support/scoped_cwd.hpp"
+#include "support/temp_root.hpp"
 #include "support/timer_pacing.hpp"
 #include "yse_c/yse_channel.h"
 #include "yse_c/yse_dsp.h"
@@ -2079,6 +2082,75 @@ TEST_SUITE("synthcapi") {
     CHECK(in.level(in.blocks(0.5)) == 0.f);
     in.leave();
     yse_system_close(in.sys);
+  }
+
+  TEST_CASE("c-api synth: a wavetable voice is made, set and played, and gets wavetables from a "
+            "file and from memory (#1598)") {
+    PatchSynth in;
+    yse_system_close(in.sys);
+    if (yse_system_init_offline(in.sys) != YSE_OK) return;
+    in.syn = yse_synth_create();
+    REQUIRE(yse_synth_add_voices(in.syn, YSE_VOICE_VA, 2, 2, 0, 127) == YSE_OK);
+    REQUIRE(yse_synth_add_voices(in.syn, YSE_VOICE_WAVETABLE, 2, 1, 0, 127) == YSE_OK);
+    CHECK(yse_synth_get_parameter_count(in.syn, 1) == 54);
+    const auto set = [&in](const char* name, float value) {
+      CHECK(yse_synth_set_parameter(in.syn, 1, name, value) == YSE_OK);
+    };
+    // Little but the lowest octaves goes through the filter.
+    set("filter_cutoff", 100.f);
+    set("filter_key_tracking", 0.f);
+    set("filter_env_amount", 0.f);
+    set("amp_sustain", 1.f);
+    set("amp_release", 0.05f);
+
+    // One cycle in a file, and one of 64 times the pitch in memory.
+    const auto tone = [](int number) {
+      std::vector<float> cycle(2048);
+      for (std::size_t i = 0; i < cycle.size(); ++i)
+        cycle[i] = static_cast<float>(
+            std::sin(2.0 * 3.14159265358979 * number * static_cast<double>(i) / 2048.0));
+      return cycle;
+    };
+    const std::string path = (TestHelpers::tempRoot() / "capi_wavetable.wav").string();
+    {
+      SndfileHandle file(path, SFM_WRITE, SF_FORMAT_WAV | SF_FORMAT_FLOAT, 1, 44100);
+      REQUIRE(file.write(tone(1).data(), 2048) == 2048);
+    }
+    const std::vector<float> high = tone(64);
+    // Before the synth is attached, and while a note sounds.
+    CHECK(yse_synth_load_wavetable(in.syn, 1, 0, high.data(), high.size(), 2048) == YSE_OK);
+    in.play(4);
+    yse_synth_note_on(in.syn, 1, 33, 1.0f);
+    CHECK(in.level(in.blocks(0.3)) < 0.01f);
+    CHECK(yse_synth_load_wavetable_file(in.syn, 1, 0, path.c_str()) == YSE_OK);
+    CHECK(in.level(in.blocks(0.3)) > 0.1f);
+
+    // What is refused leaves the file's in place.
+    const auto refused = [](YseStatus status, YseStatus expected) {
+      CHECK(status == expected);
+      CHECK(std::string(yse_last_error()).size() > 0);
+      yse_clear_last_error();
+    };
+    const float* const samples = high.data();
+    refused(yse_synth_load_wavetable_file(in.syn, 1, 0, "no_such.wav"), YSE_ERR_FILE_NOT_FOUND);
+    refused(yse_synth_load_wavetable_file(in.syn, 1, 0, nullptr), YSE_ERR_INVALID_ARGUMENT);
+    refused(yse_synth_load_wavetable_file(nullptr, 1, 0, path.c_str()), YSE_ERR_INVALID_HANDLE);
+    refused(yse_synth_load_wavetable(in.syn, 1, 0, nullptr, 2048, 0), YSE_ERR_INVALID_ARGUMENT);
+    refused(yse_synth_load_wavetable(in.syn, 1, 0, samples, 100, 200), YSE_ERR_INVALID_ARGUMENT);
+    refused(yse_synth_load_wavetable(nullptr, 1, 0, samples, 2048, 0), YSE_ERR_INVALID_HANDLE);
+    for (const int none : {-1, 2})
+      refused(yse_synth_load_wavetable(in.syn, 1, none, samples, 2048, 0),
+              YSE_ERR_INVALID_ARGUMENT);
+    for (const int group : {-1, 0, 2}) // the first has VA voices
+      refused(yse_synth_load_wavetable(in.syn, group, 0, samples, 2048, 0),
+              YSE_ERR_INVALID_ARGUMENT);
+    CHECK(in.level(in.blocks(0.1)) > 0.1f);
+    yse_synth_note_off(in.syn, 1, 33, 0.f);
+    CHECK(in.level(in.blocks(0.2)) == 0.f);
+    in.leave();
+    yse_system_close(in.sys);
+    std::error_code ec;
+    std::filesystem::remove(path, ec);
   }
 
 } // TEST_SUITE("synthcapi")

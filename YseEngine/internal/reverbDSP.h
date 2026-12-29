@@ -17,6 +17,7 @@
 #include "../dsp/oscillators.hpp"
 #include "../dsp/ramp.hpp"
 #include "../dsp/dspObject.hpp"
+#include "../dsp/perChannel.hpp"
 #include "../reverb/reverb.hpp"
 #include "../reverb/reverbPresets.hpp"
 
@@ -28,13 +29,17 @@ namespace YSE {
 
     class reverbChannel {
     public:
+      /** Back to silence. */
       void clear();
+      /** Empty the comb and allpass filters, but not the early reflections. */
+      void clearTank();
       void update();
       /** Re-derive the comb/allpass tunings from the live SAMPLERATE and
           (re)size the delay buffers to match, then clear them (issue #637).
-          Runs from the constructors and from reverbDSP::process() when the
-          rate changed across a close()/init() cycle — the accepted
-          device-restart allocation path (cf. plateReverb::build()). */
+          Runs from the constructor and, when the rate changed across a
+          close()/init() cycle, from reverbDSP::prepare(). For an instance that
+          nobody prepares, such as the manager's, from process() (cf.
+          plateReverb::build()). */
       void retune();
 
       DSP::buffer out;
@@ -58,7 +63,6 @@ namespace YSE {
       UInt builtRate; // SAMPLERATE the tunings/buffers were derived for (#637)
 
       reverbChannel();
-      reverbChannel(const reverbChannel& source);
     };
 
     // Every piece of working state — including the comb/allpass feedback and
@@ -98,7 +102,8 @@ namespace YSE {
 
       void modulate(Flt frequency, Flt width);
 
-      std::vector<reverbChannel> channel;
+      DSP::perChannel<reverbChannel> channel;
+      /** Use this many channels. Allocates for more than prepare() made. */
       void channels(Int value);
 
       // set - get
@@ -134,6 +139,7 @@ namespace YSE {
       void set(const REVERB::presetValues& params);
 
       void create() override {}
+      void prepare(UInt channels) override;
       void process(MULTICHANNELBUFFER& buffer) override;
       void update();
       reverbDSP();

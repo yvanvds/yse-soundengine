@@ -527,13 +527,9 @@ Bool YSE::sound::isStreaming() {
 
 void YSE::sound::setDSP(YSE::DSP::dspObject* value) {
   if (live() == nullptr) return;
-  if (_dsp != value) {
-    _dsp = value;
-    SOUND::messageObject m;
-    m.ID = SOUND::DSP;
-    m.ptrValue = value;
-    pimpl->sendMessage(m);
-  }
+  _dsp = value;
+  // Not in a message: the caller may destroy the old one next (issue #1636).
+  pimpl->insert.attach(value);
 }
 
 YSE::DSP::dspObject* YSE::sound::getDSP() {

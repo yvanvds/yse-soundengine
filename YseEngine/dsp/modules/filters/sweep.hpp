@@ -31,6 +31,9 @@ namespace YSE {
        *  oscillator shape is selectable at construction. Choose ``SAW`` for a
        *  classic wah ramp, ``TRIANGLE`` for a smoother sweep, ``SQUARE`` for a
        *  step.
+       *
+       *  All sweep filters of one shape share the table of that shape, which
+       *  the first one that is prepared builds.
        */
       class API sweepFilter : public dspObject {
       public:
@@ -64,8 +67,11 @@ namespace YSE {
         /** @brief Current centre frequency value. */
         Int frequency();
 
-        /** @brief dspObject lifecycle hook — allocates buffers. */
+        /** @brief dspObject lifecycle hook — sets up the sweep. */
         void create() override;
+
+        /** @brief dspObject lifecycle hook — makes a filter for each channel. */
+        void prepare(UInt channels) override;
 
         /** @brief dspObject audio-thread entry point. */
         void process(MULTICHANNELBUFFER& buffer) override;
@@ -78,7 +84,6 @@ namespace YSE {
         SHAPE shape;
         // Shared modulation path: the sweep LFO and its frequency mapping are
         // identical for every channel, so they run once per block.
-        std::shared_ptr<wavetable> table;
         std::shared_ptr<oscillator> osc;
         std::shared_ptr<interpolate4> interpolator;
         DSP::buffer control; // per-block scratch: the cutoff control signal

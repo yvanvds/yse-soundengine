@@ -88,10 +88,11 @@ Flt YSE::DSP::MODULES::morphingReverb::morph() const {
   return parmMorph.load();
 }
 
-void YSE::DSP::MODULES::morphingReverb::create() {
-  // Nothing to size yet: the per-channel reverb state depends on the channel
-  // count, which is only known once process() sees a buffer. reverbDSP's
-  // channels() sizes it there (a no-op in steady state).
+void YSE::DSP::MODULES::morphingReverb::create() {}
+
+void YSE::DSP::MODULES::morphingReverb::prepare(UInt channels) {
+  dspObject::prepare(channels);
+  verb.prepare(channels);
 }
 
 void YSE::DSP::MODULES::morphingReverb::process(MULTICHANNELBUFFER& buffer) {
@@ -99,9 +100,7 @@ void YSE::DSP::MODULES::morphingReverb::process(MULTICHANNELBUFFER& buffer) {
 
   if (buffer.empty()) return;
 
-  // Size per-channel state to the buffer. This allocates only when the
-  // channel count actually changed — the device-restart path, the one place
-  // the dspObject contract permits allocation.
+  // Follow the channel count. The state is there since prepare().
   verb.channels(static_cast<Int>(buffer.size()));
 
   // Blend the two endpoints at the current morph position and push the result

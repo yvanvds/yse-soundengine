@@ -26,6 +26,13 @@ namespace {
 YSE::DSP::MODULES::feedbackDelay::delayChannel::delayChannel()
   : line(static_cast<Int>(MAX_DELAY_MS)) {}
 
+void YSE::DSP::MODULES::feedbackDelay::delayChannel::clear() {
+  line.clear();
+  damper.clear();
+  damped = 0.f;
+  fbSaved = 0.f;
+}
+
 YSE::DSP::MODULES::feedbackDelay::feedbackDelay()
   : parmTime(250.0f),
     parmFeedback(0.5f),
@@ -79,8 +86,11 @@ void YSE::DSP::MODULES::feedbackDelay::create() {
   // (off the audio thread) from the engine sample rate.
   timeSmoothCoef = YSE::DSP::onePoleCoef(TIME_SMOOTH_TAU, static_cast<Flt>(SAMPLERATE));
   builtRate = SAMPLERATE;
-  // Per-channel delay lines are sized on the first process() call once the
-  // channel count is known, matching the other delay modules.
+}
+
+void YSE::DSP::MODULES::feedbackDelay::prepare(UInt count) {
+  dspObject::prepare(count);
+  channels.reserve(count);
 }
 
 void YSE::DSP::MODULES::feedbackDelay::process(MULTICHANNELBUFFER& buffer) {
@@ -97,15 +107,15 @@ void YSE::DSP::MODULES::feedbackDelay::process(MULTICHANNELBUFFER& buffer) {
     builtRate = SAMPLERATE;
   }
 
-  // Grow/shrink per-channel state to match the channel count. Allocation-free
-  // once the count is stable.
-  channels.ensure(buffer.size());
+  // Follow the channel count. The lines are there since prepare().
+  const bool channelsChanged = channels.ensure(buffer.size());
 
   const std::size_t length = buffer[0].getLength();
 
   // (Re)size the shared scratch and per-channel buffers when the block length
-  // changes. Steady state hits none of this.
-  if (length != blockLength) {
+  // changes, and for a channel that did not see its last change. Steady state
+  // hits none of this.
+  if (channelsChanged || length != blockLength) {
     toWrite.resize(length);
     delayed.resize(length);
     timeBuffer.resize(length);

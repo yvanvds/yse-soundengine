@@ -28,6 +28,7 @@
 #include "synth/synthManager.h"
 #include "synth/synthMessage.h"
 #include "synth/vaVoice.hpp"
+#include "synth/wavetableVoice.hpp"
 #include "sound/soundInterface.hpp"
 #include "sound/soundManager.h"
 #include "dsp/fm/fmVoice.hpp"
@@ -942,6 +943,12 @@ TEST_SUITE("synth") {
       YSE::SYNTH::vaVoice proto;
       proto.parameters().ampAttack.store(0.02f);
       proto.parameters().filterAttack.store(0.02f);
+      check(proto);
+    }
+    SUBCASE("wavetable") {
+      YSE::SYNTH::wavetableVoice proto;
+      proto.parameters().ampAttack.store(0.02f);
+      proto.parameters().envAttack.store(0.02f);
       check(proto);
     }
     SUBCASE("FM") {

@@ -60,6 +60,16 @@ TEST_SUITE("dsp") {
     // [/guide-signal_generators]
     CHECK(Finite(note));
     CHECK(Peak(note) > 0.f);
+    // [guide-wavetable]
+    // Making a set allocates: do it before the audio thread needs it.
+    // wavetableSet::load("bells.wav") reads one from a file.
+    DSP::wavetableOscillator vowels(DSP::wavetableSet::builtIn(DSP::wavetableSet::VOWELS));
+    vowels.frequency(110.f).position(0.25f); // an e
+    vowels.warp(DSP::wavetableOscillator::BEND).amount(0.3f);
+    DSP::buffer& voice = vowels(); // one block
+    // [/guide-wavetable]
+    CHECK(Finite(voice));
+    CHECK(Peak(voice) > 0.f);
   }
 
   TEST_CASE("dsp class guide: filters") {

@@ -27,7 +27,6 @@ namespace YSE {
       MOVE,
       VIRTUAL,
       ATTACH_REVERB,
-      ATTACH_DSP,
       // Send/return bus wiring (issue #165, design docs/design/send_return_buses.md).
       // All applied on the audio thread in parseMessage() as pointer/scalar
       // writes — no allocation, no locking. Wiring-time validation (cycle

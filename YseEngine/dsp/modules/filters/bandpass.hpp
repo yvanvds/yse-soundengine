@@ -45,8 +45,11 @@ namespace YSE {
         /** @brief Current Q factor. */
         Flt getQ();
 
-        /** @brief dspObject lifecycle hook — allocates buffers. */
+        /** @brief dspObject lifecycle hook. Nothing to do: see ``prepare``. */
         void create() override;
+
+        /** @brief dspObject lifecycle hook — makes a filter for each channel. */
+        void prepare(UInt channels) override;
 
         /** @brief dspObject audio-thread entry point. */
         void process(MULTICHANNELBUFFER& buffer) override;

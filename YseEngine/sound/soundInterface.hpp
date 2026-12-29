@@ -433,9 +433,21 @@ namespace YSE {
      *
      *  The sound borrows the chain: the audio thread runs it on every block,
      *  so it must outlive its attachment. Pass ``nullptr`` to detach.
-     *  Destroying the sound also ends the attachment: once ``~sound()``
-     *  returns, the engine no longer runs or touches the chain, and it may be
-     *  destroyed at once (issue #1340).
+     *  Destroying the sound also ends the attachment. Once this or
+     *  ``~sound()`` returns, the engine no longer runs or touches the chain
+     *  that was here before, and it may be destroyed at once. When the audio
+     *  thread is inside that chain, they wait until its block is done (issues
+     *  #1340, #1636).
+     *
+     *  To detach or replace a chain takes effect at once. A chain on a sound
+     *  that has none starts with the next ``System().update()``, like every
+     *  other change. A chain has one owner: one that is still attached
+     *  elsewhere moves here.
+     *
+     *  The effects are set up for the channels of the sound
+     *  (``dspObject::prepare``) off the audio thread, which allocates nothing
+     *  for them: before this returns, which can take milliseconds, or, for a
+     *  sound that is still loading, as the last step of that.
      */
     void setDSP(YSE::DSP::dspObject* value);
 

@@ -86,7 +86,8 @@ typedef enum YseVoiceType {
   YSE_VOICE_FM = 2, /**< Six-operator FM. No parameters: see yse_synth_fm_set_patch. */
   YSE_VOICE_STRING = 3, /**< A plucked or struck string. */
   YSE_VOICE_MODAL = 4, /**< A struck bar, bell, plate, skin or glass. */
-  YSE_VOICE_REED = 5 /**< A clarinet. */
+  YSE_VOICE_REED = 5, /**< A clarinet. */
+  YSE_VOICE_WAVETABLE = 6 /**< Two wavetable oscillators and a filter. */
 } YseVoiceType;
 
 /** Mirrors YSE::SYNTH::MONO_MODE in synth/synth.hpp — how yse_synth_mono plays
@@ -788,6 +789,15 @@ typedef enum YseCompressorDetector {
   YSE_COMPRESSOR_DETECT_PEAK = 0, /**< Instantaneous linked peak. */
   YSE_COMPRESSOR_DETECT_RMS = 1 /**< Short mean-square window. */
 } YseCompressorDetector;
+
+/** Mirrors YSE::DSP::saturator::SHAPE (saturator.hpp) — the curve of the
+   saturation effect. */
+typedef enum YseSaturatorShape {
+  YSE_SATURATOR_SOFT = 0, /**< tanh. */
+  YSE_SATURATOR_HARD = 1, /**< Cut off at -1 and 1. */
+  YSE_SATURATOR_ASYMMETRIC = 2, /**< A soft curve with even harmonics. */
+  YSE_SATURATOR_FOLD = 3 /**< A sine: folds a loud signal back. */
+} YseSaturatorShape;
 
 /** Mirrors YSE::PATCHER::pCategory in patcher/pEnums.h. The patcher
    registry exposes this through the metadata API so binding-side

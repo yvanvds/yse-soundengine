@@ -22,6 +22,7 @@
 #include "dsp/dspObject.hpp"
 #include "sound/soundManager.h"
 #include "internal/time.h"
+#include "support/insert_state.hpp"
 #include "support/null_device.hpp"
 #include "support/timer_pacing.hpp"
 
@@ -66,12 +67,11 @@ namespace {
 
   // Block (paced, #753) until `c`'s implementation has reached OBJECT_READY,
   // without racing the slow pool. The channel interface publishes no
-  // synchronized readiness signal of its own, but ATTACH_DSP gives the test
-  // one: messages are applied in sync(), which the manager runs only for impls
-  // it has already promoted to OBJECT_READY on this (the update) thread — the
+  // synchronized readiness signal of its own, but an insert gives the test
+  // one: it starts in sync(), which the manager runs only for impls it has
+  // already promoted to OBJECT_READY on this (the update) thread — the
   // promotion's acquire load is what publishes the buffers setup() resized. So
-  // attach a no-op insert, wait for its `calledfrom` back-pointer (written on
-  // this thread) to appear, then detach and wait for it to clear. After a true
+  // attach a no-op insert, wait until it is active, and detach it. After a true
   // return, reading getNumOutputs() / the peak getters is an ordinary
   // same-thread read: the slow pool never touches a READY impl's buffers again.
   bool awaitChannelReady(YSE::channel& c) {
@@ -79,10 +79,9 @@ namespace {
     // attached fence points at live memory instead of a dead stack frame.
     static FenceDsp fence;
     c.setDSP(&fence);
-    const bool attached = drainChannelsUntil([] { return fence.calledfrom != nullptr; });
+    const bool ready = drainChannelsUntil([] { return TestHelpers::insertActive(fence); });
     c.setDSP(nullptr);
-    const bool detached = drainChannelsUntil([] { return fence.calledfrom == nullptr; });
-    return attached && detached;
+    return ready;
   }
 } // namespace
 

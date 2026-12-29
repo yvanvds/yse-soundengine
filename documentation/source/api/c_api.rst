@@ -133,8 +133,9 @@ own, and the library does not track it. The object must outlive its user:
 - An effect set with ``yse_sound_set_dsp`` or ``yse_channel_set_dsp`` is
   borrowed by the sound or channel: the audio thread reads it. Detach it
   (``set_dsp(..., NULL)``) or destroy the owner before destroying the effect.
-  A sound's effect may be destroyed as soon as ``yse_sound_destroy`` returns
-  (`#1340 <https://github.com/yvanvds/yse-soundengine/issues/1340>`_).
+  The effect may be destroyed as soon as that call returns: no update has to
+  run in between
+  (`#1636 <https://github.com/yvanvds/yse-soundengine/issues/1636>`_).
 - A patcher insert borrows its patcher. The voices of
   ``yse_synth_add_voices_patcher`` do not: the patcher and the synth may be
   destroyed in either order.
@@ -1043,6 +1044,16 @@ group as an extra argument.
      printf("%s: %g to %g, starts at %g\n", name, low, high, start);
    }
    yse_synth_set_parameter(synth, 0, "filter_cutoff", 800.0f);
+
+A group of ``YSE_VOICE_WAVETABLE`` also takes a wavetable for each of its two
+oscillators, before the synth is attached or while notes sound.
+``yse_synth_load_wavetable_file`` reads one from a sound file, and
+``yse_synth_load_wavetable`` takes samples. When that fails the old wavetable stays:
+
+.. code-block:: c
+
+   if (yse_synth_load_wavetable_file(synth, 1, 0, "bells.wav") != YSE_OK)
+     fprintf(stderr, "%s\n", yse_last_error());
 
 .. doxygenfile:: c_api/include/yse_c/yse_synth.h
    :project: libYSE

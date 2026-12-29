@@ -14,6 +14,7 @@
 #include <atomic>
 #include <vector>
 #include <memory>
+#include <mutex>
 #include "buffer.hpp"
 #include "../headers/enums.hpp"
 #include "lfo.hpp"
@@ -23,6 +24,9 @@ namespace YSE {
   /// @cond INTERNAL
   namespace SOUND {
     class implementationObject;
+  }
+  namespace INTERNAL {
+    class insertSlot;
   }
   /// @endcond
 
@@ -38,6 +42,13 @@ namespace YSE {
      *  effect's parameters.
      *
      *  Chain instances together with ``link``: ``a.link(b); b.link(c);``.
+     *
+     *  Detach a chain before you destroy an object of it, or destroy the sound
+     *  or channel that has it. When ``setDSP`` returns, the audio thread is out
+     *  of the chain that was there, and all of it may be destroyed (issue #1636).
+     *  ``~dspObject`` also takes a chain out of its sound or channel, but only
+     *  after the destructor of your own class: that is too late while blocks are
+     *  rendered on another thread.
      */
     class API dspObject {
     public:
@@ -47,10 +58,37 @@ namespace YSE {
       /** @brief One-time setup before processing starts.
        *
        *  Allocate buffers and any other heavyweight state here — never inside
-       *  ``process``. The engine calls ``create`` from a setup thread before
-       *  the first ``process`` call.
+       *  ``process``. ``prepare`` runs it, once, before the first ``process``
+       *  call. What depends on the number of channels belongs in ``prepare``.
        */
       virtual void create() = 0;
+
+      /** @brief Set up everything ``process`` needs for up to ``channels`` channels.
+       *
+       *  The engine calls this for each object of a chain, never on the audio
+       *  thread, so that ``process`` allocates nothing, its first block
+       *  included:
+       *
+       *  - in ``setDSP``, for the channels of the sound or channel;
+       *  - when a sound that already has the chain is loaded, as its number of
+       *    channels is not known before that;
+       *  - when the output layout changes, before it is used, for a chain on a
+       *    channel or on the sound of a synth.
+       *
+       *  The base class runs ``create``, the first time only. An object with
+       *  state for each channel overrides it, calls ``dspObject::prepare``, and
+       *  reserves that state: see ``DSP::perChannel``.
+       *
+       *  It can be called again, and then ``process`` can be running on the
+       *  audio thread, as an object keeps playing until the audio thread has
+       *  detached it. So a later call may add channels but not touch what
+       *  ``process`` uses. Only when ``SAMPLERATE`` is no longer the rate the
+       *  object was set up for may it start over: the rate changes between two
+       *  sessions, and nothing plays then.
+       *
+       *  Call it yourself only for an object that you run without the engine.
+       */
+      virtual void prepare(UInt channels);
 
       /** @brief Process one audio block in place.
        *
@@ -72,17 +110,17 @@ namespace YSE {
        *    exists for this fan-out; ``reverbDSP`` (per-channel ``reverbChannel``
        *    structs) is the reference example.
        *  - **Tolerate a changing channel count between calls.** The device can
-       *    restart with a different output-channel count, so ``buffer.size()``
-       *    may differ from the previous call. Re-sizing per-channel state to
-       *    match is allowed to allocate — that is the device-restart path, not
-       *    the steady state — but this is the *only* place allocation is
-       *    permitted. Do it via ``perChannel::ensure(buffer.size())`` (or an
-       *    equivalent size check) so a steady-state call with an unchanged
-       *    count allocates nothing.
-       *  - **Allocate only in** ``create()`` **or on that resize path.** The
+       *    restart with a different output-channel count, and an object can move
+       *    from a mono sound to a stereo one, so ``buffer.size()`` may differ
+       *    from the previous call. ``perChannel::ensure(buffer.size())`` follows
+       *    it.
+       *  - **Allocate only in** ``create()`` **and** ``prepare()``. The engine
+       *    calls ``prepare`` for the most channels before they arrive here. The
        *    common per-block scratch (block-length ``result`` buffers, etc.) is
-       *    (re)sized only when the block length changes, exactly as the input
-       *    channels are.
+       *    (re)sized only when the block length changes, and the engine's blocks
+       *    all have ``STANDARD_BUFFERSIZE`` samples, the length a ``DSP::buffer``
+       *    is constructed with. Only an object that runs without the engine and
+       *    without ``prepare`` sets itself up here.
        *
        *  A single-channel buffer is the degenerate case: modules upgraded to
        *  this contract are bit-identical to their former mono-only behaviour
@@ -93,7 +131,8 @@ namespace YSE {
       /** @brief Insert ``next`` after this object in the processing chain.
        *
        *  If a downstream object is already linked, ``next`` is spliced between
-       *  this object and the existing next.
+       *  this object and the existing next. When the engine has prepared this
+       *  object, ``next`` is prepared for the same number of channels.
        */
       void link(dspObject& next);
 
@@ -104,15 +143,13 @@ namespace YSE {
        *
        *  Clears this object's ``next`` pointer and the detached neighbour's
        *  ``previous`` back-pointer, so the neighbour becomes a standalone
-       *  (potential) chain head. A no-op when nothing is linked. It does NOT
-       *  touch ``calledfrom`` — the sound/channel attachment back-reference is
-       *  owned by ``setDSP`` / engine teardown and only meaningful on a chain
-       *  head.
+       *  (potential) chain head. A no-op when nothing is linked. It does not
+       *  detach the chain from its sound or channel.
        *
        *  RT-safety: the audio thread walks ``next`` pointers lock-free every
        *  block. To restructure a chain that is attached to a live sound or
-       *  channel, detach the chain from its owner first (``setDSP(nullptr)``
-       *  — a pointer swap applied on the audio thread), ``unlink()`` and
+       *  channel, detach the chain from its owner first (``setDSP(nullptr)``,
+       *  which returns once the audio thread is out of it), ``unlink()`` and
        *  re-``link()`` the objects into the new order, then re-attach the new
        *  head. That keeps the audio thread from ever observing a half-rewired
        *  chain; effect DSP state survives because the objects themselves are
@@ -165,17 +202,11 @@ namespace YSE {
         return _lfoFrequency;
       }
 
-      /** @internal Engine-managed back-pointer. Treat as private.
-       *
-       *  Atomic (issue #1342): the thread that destroys a sound clears it
-       *  while the audio thread can attach the same object to another sound.
-       *  The engine clears it only with a compare-exchange against its own
-       *  slot. It has the size and alignment of a plain pointer.
-       */
-      std::atomic<dspObject**> calledfrom;
-
     protected:
-      /** @brief Subclass helper: run ``create`` lazily on first ``process`` call. */
+      /** @brief Subclass helper: run ``create`` unless it has run.
+       *
+       *  ``prepare`` calls it. ``process`` does as well, for an object that runs
+       *  without ``prepare``. */
       void createIfNeeded();
 
       /** @brief Subclass helper: access the current LFO buffer. */
@@ -185,8 +216,20 @@ namespace YSE {
       void calculateImpact(buffer& in, buffer& filtered);
 
     private:
+      friend class INTERNAL::insertSlot;
+
+      // Held by the threads that link, attach and prepare objects, never by the
+      // audio thread. Recursive, as an object can have objects of its own.
+      static std::recursive_mutex& setupMutex();
+      // Prepare this object and those linked after it, under setupMutex().
+      void prepareChain(UInt channels);
+
       dspObject* next;
       dspObject* previous;
+      // Under setupMutex(): where the engine has this chain, for its head, and
+      // the most channels the engine prepared this object for.
+      INTERNAL::insertSlot* slot;
+      UInt preparedFor;
       Bool _bypass;
       Bool _needsCreate;
       aFlt _impact;
@@ -196,15 +239,6 @@ namespace YSE {
       LFO_TYPE _lfoType;
       aFlt _lfoFrequency;
     };
-
-    // dspObject::calledfrom became atomic in issue #1342. Keep the class
-    // layout what it was with a plain pointer, and the audio thread's access
-    // to it lock-free.
-    static_assert(sizeof(std::atomic<dspObject**>) == sizeof(dspObject**) &&
-                      alignof(std::atomic<dspObject**>) == alignof(dspObject**),
-                  "dspObject::calledfrom must keep the layout of a plain pointer");
-    static_assert(std::atomic<dspObject**>::is_always_lock_free,
-                  "dspObject::calledfrom must be lock-free on the audio thread");
 
     /**
      *  @brief Base class for DSP-driven sound sources.

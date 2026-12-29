@@ -21,6 +21,7 @@
 #include "sound.hpp"
 #include "../dsp/buffer.hpp"
 #include "../dsp/ramp.hpp"
+#include "../internal/insertSlot.h"
 #include "../utils/lfQueue.hpp"
 
 // Test seam (issue #1364), defined in Tests/sound/test_sound_dsp_release.cpp.
@@ -303,15 +304,6 @@ namespace YSE {
         return s == OBJECT_DELETE_PENDING || s == OBJECT_DELETE;
       }
 
-      // Whether removeInterface() has released the caller-owned source and
-      // insert. Once true, no engine thread may dereference them again.
-      bool sourceReleased() const {
-        return sourceAccess.load(
-                   std::memory_order_acquire) == // NOSONAR S8417: intentional acquire — pairs
-                                                 // with releaseBorrowedSource()'s CAS
-               SOURCE_RELEASED;
-      }
-
       OBJECT_IMPLEMENTATION_STATE getStatus();
       void setStatus(OBJECT_IMPLEMENTATION_STATE value);
 
@@ -355,6 +347,11 @@ namespace YSE {
       aUInt _head_length;
       aFlt _head_time;
       std::atomic<SOUND_STATUS> _head_status; // what it is currently doing
+
+      // The insert chain. sound::setDSP() sets and prepares it, or setup()
+      // prepares it when the number of channels is not known before that (issue
+      // #1632). sync() lets a first one start, and dsp() runs it.
+      INTERNAL::insertSlot insert;
 
     private:
       // Intrusive forward-list links (issue #194). `_mgrNext` threads this impl
@@ -435,7 +432,9 @@ namespace YSE {
       // READING around each block's use of them (beginSourceRead()) and
       // stores IDLE (release) after it (endSourceRead()); it never waits. A
       // DSP source's block lasts from process() through toChannels(), which
-      // reads its `samples`. addDSP() swaps the insert under the same claim.
+      // reads its `samples`. `insert` has a handshake of its own, for setDSP().
+      // This one tells the audio thread that the sound is going away, so that it
+      // fades out from the last block and not without the effect.
       // removeInterface() CASes IDLE -> RELEASED on the control thread,
       // retrying only while a block is in flight (one block of one sound), and
       // its acquire pairs with that release store: every use happens before
@@ -451,8 +450,7 @@ namespace YSE {
       Bool sourceHeldForMix = false;
 
       // Control thread: stop the audio thread using the caller's source and
-      // insert, and sever the insert's back-reference to this impl. Returns
-      // once no block is in flight and none can start.
+      // insert. Returns once no block is in flight and none can start.
       void releaseBorrowedSource();
 
       // Any engine thread: claim the caller's source and insert for one use.
@@ -590,34 +588,6 @@ namespace YSE {
       // slightly before the impl's deleteJob runs). See sound.hpp for the
       // lifetime contract callers must satisfy.
       std::atomic<DSP::dspSourceObject*> source_dsp;
-
-      Bool _setPostDSP;
-      std::atomic<DSP::dspObject*> _postDspPtr;
-      // Attached post-DSP plugin. Written only on the update/audio thread, by
-      // addDSP() (parseMessage / update) under a beginSourceRead() claim, and
-      // nulled at the OBJECT_RELEASE→OBJECT_DELETE transition in SOUND::Manager.
-      // The plugin is the caller's: removeInterface() severs its `calledfrom`
-      // back-reference on the control thread once the claim is released (issue
-      // #1340), so from then on no engine thread dereferences it and the caller
-      // may destroy it. The slow-pool destructor never dereferences it on the
-      // normal delete path (issue #838; teardown fallback in
-      // ~implementationObject).
-      DSP::dspObject* post_dsp;
-      // Attach `ptr` to this sound's post-DSP slot, replacing whatever was
-      // there. A null `ptr` detaches instead of crashing (issue #578) — the
-      // same contract as CHANNEL::implementationObject::addDSP. A no-op once
-      // removeInterface() has released the sound's caller-owned objects
-      // (issue #1340): the sound is going away, and the plugins are no longer
-      // the engine's to touch. The old plugin's back-reference is cleared
-      // through severPostDspBackReference(), so a plugin since attached to
-      // another owner keeps that owner's (issue #1344).
-      void addDSP(DSP::dspObject* ptr);
-      // Clear the attached plugin's `calledfrom` only while it still points at
-      // this impl's slot. It is a compare-exchange (issue #1342): the thread
-      // that destroys the sound runs it while the audio thread may be attaching
-      // the same plugin to another sound, whose fresh back-reference it must
-      // keep. Lock-free, never waits.
-      void severPostDspBackReference();
 
       CHANNEL::implementationObject* parent;
       // True once the audio thread has called parent->connect(this) and the

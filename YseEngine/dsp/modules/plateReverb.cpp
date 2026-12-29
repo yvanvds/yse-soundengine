@@ -258,13 +258,18 @@ void YSE::DSP::MODULES::plateReverb::create() {
   build();
 }
 
+void YSE::DSP::MODULES::plateReverb::prepare(UInt channels) {
+  dspObject::prepare(channels);
+  if (builtRate != SAMPLERATE) build();
+}
+
 void YSE::DSP::MODULES::plateReverb::process(MULTICHANNELBUFFER& buffer) {
   createIfNeeded();
 
   if (buffer.empty()) return;
 
-  // Rebuild only if the sample rate changed since the last sizing (device
-  // restart at a new rate). Steady state never enters here.
+  // Rebuild only if the sample rate changed since the last sizing, for a
+  // module that runs without prepare(). Steady state never enters here.
   if (builtRate != SAMPLERATE) build();
 
   const std::size_t length = buffer[0].getLength();

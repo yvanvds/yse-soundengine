@@ -105,8 +105,10 @@ YSE_C_API float yse_channel_get_send_level(YseChannel* ch, int slot);
  * slot, mirroring yse_sound_set_dsp at the channel level. The effect processes
  * the channel's summed output in place, before reverb and the channel volume.
  * Chain effects with yse_dsp_object_link. Pass NULL to detach. The channel
- * takes no ownership: the YseDspObject must outlive the channel or be detached
- * first. Null-safe no-op. */
+ * takes no ownership. Once this or yse_channel_destroy() returns, the
+ * engine no longer runs or touches the chain that was here before, so
+ * yse_dsp_object_destroy() may follow at once (issue #1636). It takes effect as
+ * yse_sound_set_dsp does. Null-safe no-op. */
 YSE_C_API void yse_channel_set_dsp(YseChannel* ch, YseDspObject* dsp);
 
 /** The currently attached insert effect chain head, or NULL if none/NULL. */

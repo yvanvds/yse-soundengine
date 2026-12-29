@@ -184,15 +184,6 @@ TEST_SUITE("sound") {
     CHECK(m.vecValue[2] == doctest::Approx(3.0f));
   }
 
-  TEST_CASE("soundMessage: DSP message stores pointer value") {
-    YSE::SOUND::messageObject m;
-    m.ID = YSE::SOUND::DSP;
-    void* sentinel = &m;
-    m.ptrValue = sentinel;
-    CHECK(m.ID == YSE::SOUND::DSP);
-    CHECK(m.ptrValue == sentinel);
-  }
-
   TEST_CASE("soundMessage: MOVE message stores pointer value") {
     YSE::SOUND::messageObject m;
     m.ID = YSE::SOUND::MOVE;
@@ -233,8 +224,7 @@ TEST_SUITE("sound") {
     CHECK(YSE::SOUND::SPEED != YSE::SOUND::SIZE);
     CHECK(YSE::SOUND::SIZE != YSE::SOUND::LOOP);
     CHECK(YSE::SOUND::LOOP != YSE::SOUND::INTENT);
-    CHECK(YSE::SOUND::INTENT != YSE::SOUND::DSP);
-    CHECK(YSE::SOUND::DSP != YSE::SOUND::MOVE);
+    CHECK(YSE::SOUND::INTENT != YSE::SOUND::MOVE);
     CHECK(YSE::SOUND::MOVE != YSE::SOUND::FADE_AND_STOP);
     CHECK(YSE::SOUND::FADE_AND_STOP != YSE::SOUND::VOLUME_TIME);
   }

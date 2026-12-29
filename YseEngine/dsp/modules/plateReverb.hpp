@@ -57,11 +57,11 @@ namespace YSE {
        *  restart at a new channel count allocates nothing.
        *
        *  The wet/dry balance is the inherited ``impact()``: ``impact(0.25)`` is a
-       *  natural insert mix, ``impact(1)`` is fully wet (send-return use). All
-       *  buffers are sized on the ``create()`` / sample-rate-change path;
-       *  ``process`` allocates nothing in steady state. Every delay, allpass, and
-       *  output-tap length is derived from ``SAMPLERATE`` (relative to the paper's
-       *  29761 Hz reference), so the reverb sounds the same at any rate.
+       *  natural insert mix, ``impact(1)`` is fully wet (send-return use).
+       *  ``prepare`` sizes all buffers; ``process`` allocates nothing. Every
+       *  delay, allpass, and output-tap length is derived from ``SAMPLERATE``
+       *  (relative to the paper's 29761 Hz reference), so the reverb sounds the
+       *  same at any rate.
        */
       class API plateReverb : public dspObject {
       public:
@@ -92,6 +92,10 @@ namespace YSE {
 
         /** @brief dspObject lifecycle hook. */
         void create() override;
+
+        /** @brief dspObject lifecycle hook — also sizes the buffers again when
+         *  the sample rate is a new one. */
+        void prepare(UInt channels) override;
 
         /** @brief dspObject audio-thread entry point. */
         void process(MULTICHANNELBUFFER& buffer) override;

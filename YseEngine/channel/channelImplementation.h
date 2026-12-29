@@ -18,6 +18,7 @@
 #include "../classes.hpp"
 #include "../utils/lfQueue.hpp"
 #include "../utils/intrusiveForwardList.hpp"
+#include "../internal/insertSlot.h"
 #include "../internal/renderScheduler.h"
 // The `sounds` intrusive list forms a pointer-to-member into
 // SOUND::implementationObject, which requires the complete type here (a bare
@@ -57,8 +58,7 @@ namespace YSE {
     // render path, so `&sends[i]` is a stable node address. A slot is active
     // when `target != nullptr`. `regNext` is the intrusive back-reference link:
     // the slot is threaded into `target`'s sendRegistry so a return teardown can
-    // sever every slot pointing at it before the impl is freed (the many-to-one
-    // generalization of the insert chain's `calledfrom` guard).
+    // sever every slot pointing at it before the impl is freed.
     //
     // Since the task-graph scheduler (issue #859) source channels render in
     // parallel, so a send no longer adds into `target->out` directly — two
@@ -369,27 +369,11 @@ namespace YSE {
       }
 
       /**
-        Attach (or replace/detach) the pre-fader insert DSP chain for this
-        channel. Mirrors SOUND::implementationObject::addDSP: the previously
-        attached head's back-reference (calledfrom) is cleared before the swap
-        so a later destruction of the old plugin can't write through a stale
-        pointer into this impl's insert_dsp field (the sound-path UAF fixed in
-        #298). It is cleared only while it still points at this impl's slot
-        (#1344): a plugin since attached elsewhere keeps that owner's
-        back-reference. Passing nullptr detaches the chain. Runs on the audio
-        thread via parseMessage(ATTACH_DSP) — pointer-swap only, no allocation
-        or locking.
+        The pre-fader insert chain. channel::setDSP() sets it, sync() lets a
+        first one start, and the mix task runs it. CHANNEL::Manager prepares it
+        for a wider output layout before it publishes that (issue #1632).
       */
-      void addDSP(DSP::dspObject* ptr);
-
-      /**
-        Drop the insert chain and clear the head's back-reference if it still
-        points at this impl. Run by CHANNEL::Manager on the update/audio thread
-        at OBJECT_RELEASE→OBJECT_DELETE, so the slow-pool destructor never
-        touches the plugin (issue #1179); the destructor calls it again as a
-        teardown-only fallback.
-      */
-      void detachInsertDSP();
+      INTERNAL::insertSlot insert;
 
       /**
         Run the attached insert chain over `out` in place. Called from the mix
@@ -570,13 +554,6 @@ namespace YSE {
       void sizeSliceBuffers(UInt numOutputs);
       /** Add slices 1..n into `out`, in slice order. Mix task. */
       void sumSlices();
-
-      // Head of the pre-fader insert DSP chain, or nullptr when none is
-      // attached. Owned by the caller (the interface's dspObject), not by this
-      // impl. Swapped only on the audio thread in addDSP(); the plugin's
-      // `calledfrom` back-reference points here so a plugin destroyed before
-      // detach nulls this field instead of leaving it dangling.
-      DSP::dspObject* insert_dsp;
 
       // Per-output peak (absolute sample value), refreshed once per DSP block.
       // Held in an immutable meterBlock published through `meters` (issue

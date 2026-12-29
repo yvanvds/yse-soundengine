@@ -68,8 +68,18 @@ YSE::channel::~channel() {
   }
 }
 
+// The pre-built channels live longer than a session, and what the setters wrote
+// here went to an implementation that close() destroyed (issue #1633).
+void YSE::channel::resetMirrors() {
+  volume = 1.f;
+  allowVirtual = true;
+  _dsp = nullptr;
+  _isReturn = false;
+}
+
 YSE::channel& YSE::channel::create(const char* name, channel& parent, int sendSlots) {
   assert(pimpl == nullptr); // make sure we don't get called twice
+  resetMirrors();
   this->logName = name;
 
   _sendSlots = sendSlots < 0 ? 0 : sendSlots;
@@ -86,6 +96,7 @@ YSE::channel& YSE::channel::create(const char* name, channel& parent, int sendSl
 
 YSE::channel& YSE::channel::makeReturn(const char* name, int sendSlots) {
   assert(pimpl == nullptr); // make sure we don't get called twice
+  resetMirrors();
   this->logName = name;
 
   _isReturn = true;
@@ -112,6 +123,7 @@ bool YSE::channel::isReturn() const {
 
 void YSE::channel::createGlobal() {
   assert(pimpl == nullptr); // make sure we don't get called twice
+  resetMirrors();
   this->logName = "Master channel";
 
   // the global channel will be created instantly because no audio
@@ -225,13 +237,9 @@ YSE::channel& YSE::channel::attachReverb() {
 
 YSE::channel& YSE::channel::setDSP(YSE::DSP::dspObject* value) {
   if (pimpl == nullptr) return *this;
-  if (_dsp != value) {
-    _dsp = value;
-    CHANNEL::messageObject m;
-    m.ID = CHANNEL::ATTACH_DSP;
-    m.ptrValue = value;
-    pimpl->sendMessage(m);
-  }
+  _dsp = value;
+  // Not in a message: the caller may destroy the old one next (issue #1636).
+  pimpl->insert.attach(value);
   return (*this);
 }
 

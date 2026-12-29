@@ -11,6 +11,7 @@ namespace YSE {
    *  ``.`` marks control-rate objects.
    *
    *  - DSP generators: ``D_SINE``, ``D_SAW``, ``D_NOISE``, ``D_PHASOR``, ``D_CYCLE``,
+   *    ``D_WAVETABLE`` (moves through a set of waveforms, built in or from a file),
    *    ``D_PINK`` (pink noise), ``D_RAND`` (interpolated random signal),
    *    ``D_RECT`` and ``D_TRI`` (antialiased pulse and triangle; ``D_SAW`` is
    *    antialiased too), ``D_CLICK`` (an impulse or short waveform on a bang),
@@ -113,6 +114,7 @@ namespace YSE {
    *    ``D_DELTA`` (difference between successive samples), ``D_DEGRADE``
    *    (sample-rate and bit-depth reduction), ``D_DOWNSAMPLE`` (sample and
    *    hold every N samples), ``D_OVERDRIVE`` (soft-clipping distortion),
+   *    ``D_SATURATE`` (saturation and wavefolding with little aliasing),
    *    ``D_PONG`` (folding, wrapping or clipping into a range), ``D_SCALE``
    *    (mapping one range onto another).
    *  - DSP comparison: ``D_EQUAL``,
@@ -329,6 +331,7 @@ namespace YSE {
     DEFOBJ(D_TRI, "~tri");
     DEFOBJ(D_PHASOR, "~phasor");
     DEFOBJ(D_CYCLE, "~cycle");
+    DEFOBJ(D_WAVETABLE, "~wavetable");
     DEFOBJ(D_NOISE, "~noise");
     DEFOBJ(D_PINK, "~pink");
     DEFOBJ(D_RAND, "~rand");
@@ -1195,6 +1198,7 @@ namespace YSE {
     DEFOBJ(D_DEGRADE, "~degrade");
     DEFOBJ(D_DOWNSAMPLE, "~downsamp");
     DEFOBJ(D_OVERDRIVE, "~overdrive");
+    DEFOBJ(D_SATURATE, "~saturate");
     DEFOBJ(D_PONG, "~pong");
     DEFOBJ(D_SCALE, "~scale");
     DEFOBJ(D_EQUAL, "~==");

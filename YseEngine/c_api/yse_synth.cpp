@@ -8,6 +8,7 @@
 #include "../synth/patcherVoice.hpp"
 #include "../synth/vaVoice.hpp"
 #include "../synth/voiceFactory.hpp"
+#include "../synth/wavetableVoice.hpp"
 #include "../synth/voiceParameters.hpp"
 #include "../synth/dspVoice.hpp"
 #include "../synth/positionHandler.hpp"
@@ -25,6 +26,8 @@
 #include <atomic>
 #include <cstddef>
 #include <exception>
+#include <functional>
+#include <map>
 #include <memory>
 #include <string>
 #include <utility>
@@ -62,6 +65,10 @@ namespace {
     // matching add-voices is called.
     std::shared_ptr<YSE::SYNTH::vaParams> vaPatch;
     std::shared_ptr<YSE::SYNTH::fmPatch> fmPatch;
+
+    // The patches of the wavetable groups, by the number of the group (issue #1598):
+    // where the yse_synth_load_wavetable functions put a new wavetable.
+    std::map<int, std::shared_ptr<YSE::SYNTH::wavetableParams>> wavetablePatches;
 
     // Set by yse_synth_attach_to_sound (issue #1336). The attach seals the
     // voice pool and the position handler, and the engine drops a later
@@ -306,6 +313,8 @@ namespace {
         impl->vaPatch = voice->patch();
       if (auto* voice = dynamic_cast<YSE::SYNTH::fmVoice*>(proto.get()))
         impl->fmPatch = voice->patch();
+      if (auto* voice = dynamic_cast<YSE::SYNTH::wavetableVoice*>(proto.get()))
+        impl->wavetablePatches[impl->synth.getNumGroups()] = voice->patch();
       YSE::SYNTH::dspVoice* raw = proto.get();
       impl->prototypes.push_back(std::move(proto));
       impl->synth.addVoices(*raw, num_voices, channel, lowest_note, highest_note);
@@ -513,6 +522,60 @@ YSE_C_API YseStatus yse_synth_get_parameter(YseSynth* h, int group, const char* 
     }
     list->get(name, *value);
     return YSE_OK;
+  });
+}
+
+// ─── wavetables (issue #1598) ──────────────────────────────────────────
+
+namespace {
+  // Calls `load(patch, error)` for the wavetables of a group, and returns `refused`
+  // when that returns false.
+  YseStatus
+  loadWavetable(YseSynth* h, int group, int oscillator, const void* from, YseStatus refused,
+                const char* fn,
+                const std::function<bool(YSE::SYNTH::wavetableParams&, std::string*)>& load) {
+    if (!h) {
+      yse_c::set_last_error(std::string(fn) + ": synth handle is NULL");
+      return YSE_ERR_INVALID_HANDLE;
+    }
+    const auto invalid = [fn](const std::string& reason) {
+      yse_c::set_last_error(std::string(fn) + ": " + reason);
+      return YSE_ERR_INVALID_ARGUMENT;
+    };
+    if (!from) return invalid("there is nothing to load from: it is NULL");
+    if (oscillator < 0 || oscillator >= YSE::SYNTH::wavetableParams::OSCILLATORS)
+      return invalid("there is no oscillator " + std::to_string(oscillator));
+    const auto& patches = to_impl(h)->wavetablePatches;
+    const auto found = patches.find(group);
+    if (found == patches.end())
+      return invalid("group " + std::to_string(group) + " has no wavetable voices");
+    std::string error;
+    if (load(*found->second, &error)) return YSE_OK;
+    yse_c::set_last_error(std::string(fn) + ": " + error);
+    return refused;
+  }
+} // namespace
+
+YSE_C_API YseStatus yse_synth_load_wavetable_file(YseSynth* h, int group, int oscillator,
+                                                  const char* path) {
+  return yse_c::guard("yse_synth_load_wavetable_file", YSE_ERR_EXCEPTION, [&] {
+    return loadWavetable(h, group, oscillator, path, YSE_ERR_FILE_NOT_FOUND,
+                         "yse_synth_load_wavetable_file",
+                         [&](YSE::SYNTH::wavetableParams& patch, std::string* error) {
+                           return patch.loadWavetable(oscillator, path, 0, error);
+                         });
+  });
+}
+
+YSE_C_API YseStatus yse_synth_load_wavetable(YseSynth* h, int group, int oscillator,
+                                             const float* samples, size_t count,
+                                             unsigned int frame_length) {
+  return yse_c::guard("yse_synth_load_wavetable", YSE_ERR_EXCEPTION, [&] {
+    return loadWavetable(
+        h, group, oscillator, samples, YSE_ERR_INVALID_ARGUMENT, "yse_synth_load_wavetable",
+        [&](YSE::SYNTH::wavetableParams& patch, std::string* error) {
+          return patch.loadWavetable(oscillator, samples, count, frame_length, error);
+        });
   });
 }
 

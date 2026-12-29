@@ -110,7 +110,7 @@ YSE::INTERNAL::reverbDSP& YSE::INTERNAL::reverbDSP::bypass(Bool value) {
     if (_freeze) return (*this);
 
     for (UInt i = 0; i < channel.size(); i++)
-      channel[i].clear();
+      channel[i].clearTank();
   }
 
   return (*this);
@@ -127,9 +127,9 @@ void YSE::INTERNAL::reverbDSP::process(MULTICHANNELBUFFER& buffer) {
   // Re-derive the comb/allpass tunings when the session sample rate changed
   // (issue #637): reverbDSP instances survive a close()/init() cycle (the
   // manager's global instance and host-owned morphingReverb inserts), and the
-  // tunings/buffer sizes were only computed at construction. Steady state pays
-  // one integer compare per channel; the rebuild itself allocates, which is
-  // the accepted device-restart path (cf. plateReverb).
+  // tunings/buffer sizes were only computed at construction. prepare() has done
+  // it for a morphingReverb; the rebuild allocates. Steady state pays one
+  // integer compare per channel.
   for (UInt i = 0; i < channel.size(); i++) {
     if (channel[i].builtRate != SAMPLERATE) channel[i].retune();
   }
@@ -315,7 +315,15 @@ Bool YSE::INTERNAL::reverbDSP::freeze() {
 }
 
 void YSE::INTERNAL::reverbDSP::channels(Int value) {
-  if (channel.size() != static_cast<size_t>(value)) channel.resize(static_cast<size_t>(value));
+  channel.ensure(static_cast<size_t>(value));
+}
+
+void YSE::INTERNAL::reverbDSP::prepare(UInt count) {
+  dspObject::prepare(count);
+  channel.reserve(count);
+  for (std::size_t i = 0; i < channel.prepared(); i++) {
+    if (channel[i].builtRate != SAMPLERATE) channel[i].retune();
+  }
 }
 
 void YSE::INTERNAL::reverbDSP::modulate(Flt frequency, Flt width) {
@@ -422,12 +430,6 @@ YSE::INTERNAL::reverbChannel::reverbChannel() : delayline(3000), bufComb(COMBS),
   earlyVolume[3] = 0.20;*/
 }
 
-YSE::INTERNAL::reverbChannel::reverbChannel(const reverbChannel& /*source*/)
-  : delayline(3000), bufComb(COMBS), bufAll(APASS) {
-  retune();
-  earlyOffset = Random(30);
-}
-
 void YSE::INTERNAL::reverbChannel::retune() {
   Int rnd = Random(50);
   // recalculate the reverb parameters in case we don't run at 44.1kHz
@@ -451,10 +453,16 @@ void YSE::INTERNAL::reverbChannel::retune() {
   }
 
   builtRate = SAMPLERATE;
-  clear();
+  clearTank();
 }
 
 void YSE::INTERNAL::reverbChannel::clear() {
+  clearTank();
+  delayline.clear();
+  hil.clear();
+}
+
+void YSE::INTERNAL::reverbChannel::clearTank() {
   for (UInt i = 0; i < bufComb.size(); i++) {
     bufComb[i].assign(bufComb[i].size(), 0.f);
     filterStore[i] = 0.f;

@@ -212,6 +212,8 @@ namespace {
         {"~slide", {0, 1, 2}},
         {"~svf", {1, 2}},
         {"~vafilter", {1, 2, 3}},
+        {"~saturate", {1, 2}},
+        {"~wavetable", {0, 1, 2, 3}},
     };
     return all;
   }
@@ -531,7 +533,7 @@ TEST_SUITE("patcher") {
         CHECK(Same(intList, asInt));
       }
     }
-    CHECK(checked == 50);
+    CHECK(checked == 56);
   }
 
   TEST_CASE("inlet accepts: a list of several numbers or a word on those inlets still reaches "

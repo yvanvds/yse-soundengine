@@ -417,7 +417,7 @@ namespace YSE {
      *  Since issue #327 the underwater treatment is an ordinary insert module
      *  (``DSP::MODULES::underWater``); this call places the engine's default
      *  instance at the head of @p target's insert chain through the normal
-     *  ``channel::setDSP`` message path. It therefore occupies the channel's
+     *  ``channel::setDSP`` path. It therefore occupies the channel's
      *  insert slot: a later ``setDSP`` on the same channel replaces it, and
      *  vice versa. Only one channel carries the stock effect at a time —
      *  calling this again with a different channel moves it. To combine the

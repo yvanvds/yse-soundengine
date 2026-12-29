@@ -163,9 +163,12 @@ YSE_C_API void yse_sound_move_to(YseSound* s, YseChannel* target);
 
 /** DSP effect chain. The dspObject pointer is borrowed; the engine runs it
    on the audio thread, so it must outlive its attachment. Pass NULL to clear.
-   Destroying the sound is enough: once yse_sound_destroy() returns, the engine
-   no longer runs or touches the effect, so yse_dsp_object_destroy() may follow
-   at once (issue #1340). */
+   Once this or yse_sound_destroy() returns, the engine no longer runs or
+   touches the chain that was here before, so yse_dsp_object_destroy() may
+   follow at once. They wait for a block that is inside it (issues #1340,
+   #1636). To clear or replace a chain takes effect at once; one on a sound
+   that has none starts with the next yse_system_update(). A chain that is
+   still on another sound or channel moves here. */
 YSE_C_API void yse_sound_set_dsp(YseSound* s, YseDspObject* dsp);
 YSE_C_API YseDspObject* yse_sound_get_dsp(YseSound* s);
 

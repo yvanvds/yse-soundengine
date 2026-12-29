@@ -76,7 +76,8 @@ each, or the labels of a choice such as a waveform. A program can draw a control
 for each and set them while notes sound, without knowing the voice type. Ask the
 synth with :cpp:func:`YSE::synth::parameterList`; see
 :ref:`the instruments tutorial <tutorial-voice-parameters>`. Of the built-in
-voices the virtual-analog one, the string, the modal one and the reed have a list.
+voices the virtual-analog one, the string, the modal one, the reed and the wavetable
+one have a list.
 
 .. doxygenfile:: synth/voiceParameters.hpp
    :project: libYSE
@@ -154,6 +155,29 @@ the notes on one breath and retrigger tongues each of them. The clarinet itself 
 :cpp:class:`YSE::DSP::reedModel`.
 
 .. doxygenfile:: synth/reedVoice.hpp
+   :project: libYSE
+
+Wavetable voice
+---------------
+
+Two oscillators that move through wavetables, with warps, a sub oscillator, noise and
+a filter. The second oscillator can modulate the phase of the first or ring with it.
+Unlike the wavetables of the virtual-analog voice, these come from files with many
+frames, hardly alias, and can be replaced while notes sound:
+
+.. code-block:: cpp
+
+   YSE::SYNTH::wavetableVoice voice;
+   auto patch = voice.patch();
+   std::string error;
+   if (!patch->loadWavetable(0, "bells.wav", 0, &error)) std::cerr << error;
+   synth.create().addVoices(voice, 8);
+   patch->list.set("osc1_env_to_position", 0.5f);
+
+The oscillators are :cpp:class:`YSE::DSP::wavetableOscillator`, and the filter is
+:cpp:class:`YSE::DSP::analogFilter`.
+
+.. doxygenfile:: synth/wavetableVoice.hpp
    :project: libYSE
 
 A patch as a voice

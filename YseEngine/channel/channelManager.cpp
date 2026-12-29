@@ -134,13 +134,6 @@ void YSE::CHANNEL::managerObject::update() {
         // thread, BEFORE OBJECT_DELETE makes it eligible for the slow-pool free.
         // Guarantees no live send slot dereferences the freed impl (issue #165 §9).
         ptr->detachSends();
-        // Sever the insert plugin's back-reference here too, not in the
-        // slow-pool destructor (issue #1179, the channel twin of #838). sync()
-        // drops queued messages once the head is gone, so a detach sent just
-        // before the channel was destroyed never applies; the destructor's clear
-        // then raced the user destroying the plugin. The setStatus(OBJECT_DELETE)
-        // store below publishes this to the slow pool.
-        ptr->detachInsertDSP();
         // Detach the global reverb if it sits on this channel, so a channel
         // created later at the same address does not inherit it (issue #1341).
         REVERB::Manager().channelReleased(ptr);
@@ -171,6 +164,9 @@ YSE::CHANNEL::implementationObject*
 YSE::CHANNEL::managerObject::addImplementation(YSE::channel* head) {
   std::scoped_lock lk(implementationsMutex);
   implementations.emplace_front(head);
+  // Under the lock, like setChannelConf(): it sees this one, or this one sees
+  // its count.
+  implementations.front().insert.channels(outputChannels);
   return &implementations.front();
 }
 
@@ -324,8 +320,17 @@ void YSE::CHANNEL::managerObject::setChannelConf(CHANNEL_TYPE type, Int outputs)
       layout.store(layouts.back().get());
     }
   }
-  channelType = type;
-  outputChannels = count;
+  {
+    // The insert chains get their channels here, not in the first block with
+    // the new layout, which can be the next one (issue #1632). There are no
+    // sounds while init() sets the first layout.
+    std::scoped_lock lk(implementationsMutex);
+    for (auto& impl : implementations)
+      impl.insert.channels(count);
+    if (INTERNAL::Global().isActive()) SOUND::Manager().prepareInserts(count);
+    channelType = type;
+    outputChannels = count;
+  }
 }
 
 Int YSE::CHANNEL::managerObject::outputsForLayout(CHANNEL_TYPE type, Int deviceOutputs) {

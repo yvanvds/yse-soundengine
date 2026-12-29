@@ -33,7 +33,6 @@ namespace YSE {
       INTENT,
       OCCLUSION,
       OCCLUSION_VALUE,
-      DSP,
       TIME,
       RELATIVE,
       DOPPLER,

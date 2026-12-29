@@ -49,9 +49,8 @@ namespace YSE {
        *  (and a mono buffer is the degenerate single-channel case).
        *
        *  The wet/dry balance is the inherited ``impact()``: ``impact(0.5)`` is a
-       *  natural insert mix, ``impact(1)`` is fully wet. All buffers are sized on
-       *  the ``create()`` / channel-count-change path; ``process`` allocates
-       *  nothing in steady state.
+       *  natural insert mix, ``impact(1)`` is fully wet. ``prepare`` allocates the
+       *  lines; ``process`` allocates nothing.
        */
       class API chorus : public dspObject {
       public:
@@ -95,6 +94,9 @@ namespace YSE {
         /** @brief dspObject lifecycle hook. */
         void create() override;
 
+        /** @brief dspObject lifecycle hook — allocates a line for each channel. */
+        void prepare(UInt channels) override;
+
         /** @brief dspObject audio-thread entry point. */
         void process(MULTICHANNELBUFFER& buffer) override;
 
@@ -108,7 +110,7 @@ namespace YSE {
         // Audio-thread-only state.
         Flt lfoCursor; // shared LFO phase carried across blocks (radians)
         Flt delaySmoothCoef; // one-pole coef for per-sample delay smoothing
-        UInt builtRate; // SAMPLERATE delaySmoothCoef was derived for (#637)
+        UInt builtRate; // SAMPLERATE the coef and the lines were made for (#637)
         std::size_t lineSize; // per-channel delay-line length (samples)
         std::size_t blockLength; // last seen block length (scratch sizing)
 
@@ -119,6 +121,8 @@ namespace YSE {
           Flt smoothedDelay; // last smoothed delay time (ms)
           Bool primed; // whether smoothedDelay has been seeded yet
           voice();
+          void init(std::size_t length); // a silent line of this length
+          void clear();
         };
 
         perChannel<voice> voices;
@@ -126,6 +130,8 @@ namespace YSE {
         // Per-block scratch, shared across channels (sized on length change).
         DSP::buffer phaseBuf; // shared LFO phase, one value per sample (radians)
         DSP::buffer wet; // this block's wet (delayed) signal
+
+        void build(); // size every line and the coef from the current SAMPLERATE
 
         Flt baseDelayMs() const; // mode-dependent base delay
         Flt sweepDelayMs() const; // mode-dependent sweep width (pre-depth)

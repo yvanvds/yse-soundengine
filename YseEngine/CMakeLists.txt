@@ -68,6 +68,7 @@ set(YSE_SRCS
   dsp/modules/frequencyShifter.cpp
   dsp/modules/chorus.cpp
   dsp/modules/compressor.cpp
+  dsp/modules/saturation.cpp
   dsp/modules/normalize.cpp
   dsp/dynamics/lookaheadLimiter.cpp
   dsp/dynamics/multibandCompressor.cpp
@@ -98,6 +99,8 @@ set(YSE_SRCS
   dsp/generators/bandLimitedRandom.cpp
   dsp/generators/whiteSource.cpp
   dsp/generators/bandLimitedOscillators.cpp
+  dsp/generators/wavetableSet.cpp
+  dsp/generators/wavetableOscillator.cpp
   dsp/generators/click.cpp
   dsp/generators/kink.cpp
   dsp/generators/oscillatorBank.cpp
@@ -133,6 +136,7 @@ set(YSE_SRCS
   dsp/operators/degrade.cpp
   dsp/operators/downsample.cpp
   dsp/operators/overdrive.cpp
+  dsp/operators/saturator.cpp
   dsp/operators/fold.cpp
   dsp/operators/scale.cpp
   dsp/analysis/direction.cpp
@@ -209,6 +213,7 @@ set(YSE_SRCS
   internal/cpuTopology.cpp
   internal/customFileReader.cpp
   internal/global.cpp
+  internal/insertSlot.cpp
   internal/lsfSoundfile.cpp
   internal/namedBus.cpp
   # The real-time on-ramp to the engine log (issue #546): what `.print` pushes
@@ -373,6 +378,7 @@ set(YSE_SRCS
   patcher/generatorObjects/dSeq.cpp
   patcher/generatorObjects/dSync.cpp
   patcher/generatorObjects/dString.cpp
+  patcher/generatorObjects/dWavetable.cpp
   patcher/generatorObjects/dModal.cpp
   patcher/generatorObjects/dReed.cpp
   patcher/generatorObjects/dPhasor.cpp
@@ -538,6 +544,7 @@ set(YSE_SRCS
   patcher/math/dDegrade.cpp
   patcher/math/dDownsample.cpp
   patcher/math/dOverdrive.cpp
+  patcher/math/dSaturate.cpp
   patcher/math/dPong.cpp
   patcher/math/dScale.cpp
   patcher/math/dCompare.cpp
@@ -635,6 +642,8 @@ set(YSE_SRCS
   synth/stringVoice.cpp
   synth/modalVoice.cpp
   synth/reedVoice.cpp
+  synth/wavetableVoice.cpp
+  synth/vaADSR.cpp
   synth/vaVoice.cpp
   synth/residentSample.cpp
   synth/sampleFile.cpp
@@ -938,6 +947,7 @@ set_source_files_properties(
   patcher/generatorObjects/dSeq.cpp
   patcher/generatorObjects/dSync.cpp
   patcher/generatorObjects/dString.cpp
+  patcher/generatorObjects/dWavetable.cpp
   patcher/generatorObjects/dModal.cpp
   patcher/generatorObjects/dReed.cpp
   patcher/generatorObjects/dPhasor.cpp
@@ -1090,6 +1100,7 @@ set_source_files_properties(
   patcher/math/dDegrade.cpp
   patcher/math/dDownsample.cpp
   patcher/math/dOverdrive.cpp
+  patcher/math/dSaturate.cpp
   patcher/math/dPong.cpp
   patcher/math/dScale.cpp
   patcher/math/dCompare.cpp

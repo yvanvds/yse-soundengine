@@ -36,8 +36,11 @@
 #include "internal/time.h"
 #include "implementations/listenerImplementation.h"
 #include "internal/virtualFinder.h"
+#include "support/insert_state.hpp"
 #include "support/null_device.hpp"
 #include "support/timer_pacing.hpp"
+
+using YSE::INTERNAL::insertSlot;
 
 namespace {
 
@@ -311,7 +314,7 @@ TEST_SUITE("sound") {
     CHECK(s.getDSP() == &g_dsp);
   }
 
-  TEST_CASE("sound impl: replacing a DSP plugin clears the old calledfrom") {
+  TEST_CASE("sound impl: a DSP plugin that is replaced is out of the sound") {
     if (!TestHelpers::engineInit()) return;
     YSE::sound s;
     s.create(g_src);
@@ -319,16 +322,17 @@ TEST_SUITE("sound") {
     s.setDSP(&g_dsp);
     drainSoundManager();
     s.setDSP(&g_dsp2);
+    CHECK(insertSlot::of(g_dsp) == nullptr);
     drainSoundManager();
     CHECK(s.getDSP() == &g_dsp2);
+    CHECK(TestHelpers::insertActive(g_dsp2));
   }
 
   TEST_CASE("sound impl: setDSP(nullptr) detaches the plugin instead of crashing") {
-    // Regression for #578: the DSP message payload used to be dereferenced
-    // unconditionally (addDSP took a reference), so the documented detach
-    // request — sound::setDSP(nullptr) / yse_sound_set_dsp(s, NULL) — wrote
-    // through a null pointer on the message-pump/audio thread. Mirrors the
-    // channel-side expectation in test_channel_underwater.cpp.
+    // Regression for #578: the documented detach request — sound::setDSP(nullptr)
+    // / yse_sound_set_dsp(s, NULL) — wrote through a null pointer on the
+    // message-pump/audio thread. Mirrors the channel-side expectation in
+    // test_channel_underwater.cpp.
     if (!TestHelpers::engineInit()) return;
     YSE::sound s;
     s.create(g_src);
@@ -337,29 +341,17 @@ TEST_SUITE("sound") {
     s.setDSP(&g_dsp3);
     drainSoundManager();
     CHECK(s.getDSP() == &g_dsp3);
-    // calledfrom is the engine-managed back-pointer addDSP installs.
-    CHECK(g_dsp3.calledfrom != nullptr);
+    CHECK(TestHelpers::insertActive(g_dsp3));
 
     s.setDSP(nullptr);
-    drainSoundManager();
     CHECK(s.getDSP() == nullptr);
-    CHECK(g_dsp3.calledfrom == nullptr);
+    CHECK(insertSlot::of(g_dsp3) == nullptr);
+    drainSoundManager();
   }
 
-  TEST_CASE("sound impl: releasing a sound detaches its DSP on the update thread") {
-    // Regression for #838: the DSP back-reference (dspObject::calledfrom) used
-    // to be cleared by ~implementationObject on the slow-pool delete job,
-    // racing a concurrent addDSP() on the update/audio thread that re-attached
-    // the same plugin to another sound (TSan, monolithic sweep). The detach now
-    // happens on the update thread at the OBJECT_RELEASE→OBJECT_DELETE
-    // transition, so:
-    //   (a) the back-reference is already severed once the release drain
-    //       completes, without waiting on the slow pool, and
-    //   (b) re-attaching the plugin to a fresh sound keeps the new
-    //       back-reference even after the old impl is reclaimed (the old
-    //       destructor could sever it — the ownership guard plus the
-    //       update-thread detach make that impossible).
-    // The race itself is pinned by the dev-push TSan sweep over this suite.
+  TEST_CASE("sound impl: ~sound lets go of its DSP plugin at once (#838)") {
+    // The slow-pool delete job used to do this, and could take the plugin away
+    // from the sound that had it by then (TSan, monolithic sweep).
     if (!TestHelpers::engineInit()) return;
     {
       YSE::sound a;
@@ -367,94 +359,57 @@ TEST_SUITE("sound") {
       drainSoundManager();
       a.setDSP(&g_dsp4);
       drainSoundManager();
-      CHECK(g_dsp4.calledfrom != nullptr);
-    } // ~sound flags the impl for release
-    // The release drain runs the RELEASE→DELETE transition on this (the
-    // update) thread; the back-reference must be gone regardless of whether
-    // the slow-pool delete job has run yet.
-    drainSoundManager();
-    CHECK(g_dsp4.calledfrom == nullptr);
+      CHECK(TestHelpers::insertActive(g_dsp4));
+    }
+    CHECK(insertSlot::of(g_dsp4) == nullptr);
 
-    // Re-attach the same plugin to a fresh sound: the new back-reference must
-    // survive the old impl's slow-pool destruction.
+    // A fresh sound keeps it when the old impl is deleted.
     YSE::sound b;
     b.create(g_src);
-    drainSoundManager();
     b.setDSP(&g_dsp4);
     drainSoundManager();
     CHECK(b.getDSP() == &g_dsp4);
-    CHECK(g_dsp4.calledfrom != nullptr);
-
-    // Detach before b goes out of scope so the process-lifetime g_dsp4 never
-    // holds a back-pointer into a freed impl (same discipline as the other
-    // file-scope plugins above).
+    CHECK(TestHelpers::insertActive(g_dsp4));
     b.setDSP(nullptr);
-    drainSoundManager();
-    CHECK(g_dsp4.calledfrom == nullptr);
+    CHECK(insertSlot::of(g_dsp4) == nullptr);
   }
 
-  TEST_CASE("sound impl: replacing a moved plugin keeps the new owner's calledfrom (#1344)") {
-    // Regression for #1344: addDSP() cleared the old plugin's back-reference
-    // without an ownership test. A plugin attached to sound A and then to
-    // sound B has `calledfrom` pointing at B's slot, while A's post_dsp still
-    // holds it. A later A.setDSP(other) or A.setDSP(nullptr) then nulled B's
-    // back-reference, so destroying the plugin would no longer null B's
-    // post_dsp, and B would run the freed plugin.
-    //
-    // Verified fail-without-fix: the CHECKs on `slotB` after A's detach and
-    // after A's replace failed (calledfrom was null).
+  TEST_CASE("sound impl: a plugin that moved stays with its new owner (#1344)") {
+    // Sound A had the plugin before B got it. Whatever happens to A's insert
+    // after that, B has to keep it.
     if (!TestHelpers::engineInit()) return;
     YSE::sound a;
     YSE::sound b;
     a.create(g_src);
     b.create(g_src);
-    drainSoundManager();
-
     a.setDSP(&g_dsp5);
-    drainSoundManager();
-    YSE::DSP::dspObject** slotA = g_dsp5.calledfrom;
+    const insertSlot* slotA = insertSlot::of(g_dsp5);
     REQUIRE(slotA != nullptr);
-
-    b.setDSP(&g_dsp5); // the same plugin, now on B as well: B owns calledfrom
-    drainSoundManager();
-    YSE::DSP::dspObject** slotB = g_dsp5.calledfrom;
+    b.setDSP(&g_dsp5);
+    const insertSlot* slotB = insertSlot::of(g_dsp5);
     REQUIRE(slotB != nullptr);
     REQUIRE(slotB != slotA);
 
-    // A detaches it (the issue's steps): B's back-reference must survive.
+    // A detaches it: B still has it.
     a.setDSP(nullptr);
-    drainSoundManager();
     CHECK(a.getDSP() == nullptr);
-    CHECK(g_dsp5.calledfrom == slotB);
+    CHECK(insertSlot::of(g_dsp5) == slotB);
 
-    // The replace path: B drops the plugin, A takes it back, B takes it again,
-    // and A replaces it with another one. (setDSP() sends nothing when the
-    // sound's mirror already holds the pointer, hence B's detach first.)
-    b.setDSP(nullptr);
-    drainSoundManager();
-    REQUIRE(g_dsp5.calledfrom == nullptr);
+    // A takes it back, B takes it again, and A gets another one.
     a.setDSP(&g_dsp5);
-    drainSoundManager();
-    REQUIRE(g_dsp5.calledfrom == slotA);
+    CHECK(insertSlot::of(g_dsp5) == slotA);
     b.setDSP(&g_dsp5);
-    drainSoundManager();
-    REQUIRE(g_dsp5.calledfrom == slotB);
+    CHECK(insertSlot::of(g_dsp5) == slotB);
     a.setDSP(&g_dsp6);
-    drainSoundManager();
     CHECK(a.getDSP() == &g_dsp6);
-    CHECK(g_dsp5.calledfrom == slotB);
-    CHECK(g_dsp6.calledfrom == slotA);
+    CHECK(insertSlot::of(g_dsp6) == slotA);
+    CHECK(insertSlot::of(g_dsp5) == slotB);
 
     a.setDSP(nullptr);
-    drainSoundManager();
-    CHECK(g_dsp6.calledfrom == nullptr);
-    CHECK(g_dsp5.calledfrom == slotB);
-
-    // Detach from B so the process-lifetime plugin never holds a back-pointer
-    // into a freed impl.
+    CHECK(insertSlot::of(g_dsp6) == nullptr);
+    CHECK(insertSlot::of(g_dsp5) == slotB);
     b.setDSP(nullptr);
-    drainSoundManager();
-    CHECK(g_dsp5.calledfrom == nullptr);
+    CHECK(insertSlot::of(g_dsp5) == nullptr);
   }
 
   TEST_CASE("sound impl: MOVE message reconnects sound to another channel") {

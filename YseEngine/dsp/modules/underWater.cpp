@@ -24,8 +24,7 @@ Flt YSE::DSP::MODULES::underWater::depth() const {
 }
 
 void YSE::DSP::MODULES::underWater::create() {
-  // Nothing to size yet: the mixdown scratch depends on the block length,
-  // which is only known once process() sees a buffer.
+  // Nothing to size: the mixdown scratch has the engine's block length.
 }
 
 void YSE::DSP::MODULES::underWater::process(MULTICHANNELBUFFER& buffer) {
@@ -37,9 +36,8 @@ void YSE::DSP::MODULES::underWater::process(MULTICHANNELBUFFER& buffer) {
   const Flt d = parmDepth.load();
   if (d <= 1.f || buffer.empty()) return;
 
-  // (Re)size the mixdown scratch to the block length. This allocates only
-  // when the length actually changed — the device-restart path, the one
-  // place the dspObject contract permits allocation.
+  // The engine's blocks all have the length the scratch was constructed with.
+  // Another length is for a module that runs without the engine.
   const UInt length = buffer[0].getLength();
   if (mono.getLength() != length) mono.resize(length);
 

@@ -52,11 +52,8 @@ YSE::DSP::delay::delay(Int size, UInt highestSampleRate)
 // `delay(source.size);` — an unnamed temporary, not a delegating call — which
 // left `buffer` empty while `bufferlength` / `phase` stayed indeterminate, so
 // process() could write through a null buffer.data() whenever the stale
-// `bufferlength` happened to match the computed block size. Copying the full
-// state also preserves the line's history when perChannel<State>::ensure()
-// relocates channel states on the device-restart resize path (see
-// perChannel.hpp: "copying preserves their history"). This runs only on that
-// non-steady-state path, where allocation is the accepted trade-off.
+// `bufferlength` happened to match the computed block size. It allocates: not
+// for the audio thread.
 YSE::DSP::delay::delay(const YSE::DSP::delay& source)
   : bufferlength(source.bufferlength),
     buffer(source.buffer),
@@ -76,6 +73,15 @@ YSE::DSP::delay& YSE::DSP::delay::reserve(UInt size, UInt highestSampleRate) {
   // is what the line expects of memory it has not used yet.
   if (needed > buffer.size()) buffer.resize(needed, 0.f);
   this->size = size;
+  return (*this);
+}
+
+YSE::DSP::delay& YSE::DSP::delay::clear() {
+  // Only what the line uses: process() zeroes what a longer line takes in.
+  const std::size_t used =
+      std::min(static_cast<std::size_t>(bufferlength) + XTRASAMPS, buffer.size());
+  std::fill_n(buffer.begin(), used, 0.f);
+  phase = XTRASAMPS;
   return (*this);
 }
 

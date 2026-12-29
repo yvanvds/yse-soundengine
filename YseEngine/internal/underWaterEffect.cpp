@@ -19,7 +19,7 @@ YSE::INTERNAL::underWaterEffect& YSE::INTERNAL::UnderWaterEffect() {
   return u;
 }
 
-YSE::INTERNAL::underWaterEffect::underWaterEffect() : lastTarget(nullptr) {
+YSE::INTERNAL::underWaterEffect::underWaterEffect() {
   ensureZone();
 }
 
@@ -62,32 +62,11 @@ YSE::reverb* YSE::INTERNAL::underWaterEffect::zone() {
 }
 
 YSE::INTERNAL::underWaterEffect& YSE::INTERNAL::underWaterEffect::attach(const channel& target) {
-  // Re-pointing to another channel: sever the module from its current owner
-  // first so two channels can never run the same instance concurrently (the
-  // module's filter state is single-owner). calledfrom is the engine-managed
-  // back-pointer into the owning impl's insert_dsp slot; clearing through it
-  // is the same pointer-store discipline dspObject's destructor uses (#298).
-  // lastTarget is compared by identity only: if the previous interface has
-  // been destroyed, its impl teardown already cleared fx.calledfrom and this
-  // branch is a no-op. (The previous interface's getDSP() mirror goes stale
-  // here — the same staleness the destructor path has always had.)
-  if (lastTarget != &target) {
-    DSP::dspObject** owner = fx.calledfrom.load(
-        std::memory_order_acquire); // NOSONAR S8417: intentional acquire — pairs with the
-                                    // channel's release store in addDSP() (#1342)
-    if (owner != nullptr) {
-      *owner = nullptr;
-      fx.calledfrom.store(nullptr,
-                          std::memory_order_release); // NOSONAR S8417: intentional release —
-                                                      // calledfrom is atomic (#1342)
-    }
-  }
-  lastTarget = &target;
-
-  // The ordinary insert path: setDSP posts ATTACH_DSP, applied by the
-  // channel's audio-thread sync(). setDSP is logically non-const on the
-  // channel (it occupies the insert slot); the const_cast keeps the
-  // historical system::underWaterFX(const channel&) signature intact.
+  // The ordinary insert path, which takes the module out of the channel that had
+  // it: two channels never run it at once. That channel's getDSP() still returns
+  // it. setDSP is logically non-const on the channel (it occupies the insert
+  // slot); the const_cast keeps the historical
+  // system::underWaterFX(const channel&) signature intact.
   const_cast<channel&>(target).setDSP(&fx);
   return *this;
 }

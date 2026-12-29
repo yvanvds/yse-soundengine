@@ -336,6 +336,10 @@ under ``state``. Each one writes nothing when it has nothing to save.
    * - ``~sfizz``
      - ``{"file": …}``
      - it plays a different instrument from the one its argument names
+   * - ``~wavetable``
+     - ``{"set": "vowels"}`` for a built-in set, or ``{"file": …, "frame": …}``.
+       ``frame`` is left out when the message did not give it.
+     - it plays a different set from the one its arguments name
 
 What each object does with these contents is described on its object page
 and in :doc:`data` and :doc:`gui`. Two rules apply to all of them:

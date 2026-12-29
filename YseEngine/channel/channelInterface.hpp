@@ -199,8 +199,22 @@ namespace YSE {
      *  The effect must honour the N-channel ``dspObject::process`` contract
      *  (process every channel of the buffer). Chain several effects with
      *  ``dspObject::link``. Pass ``nullptr`` to detach. The engine takes no
-     *  ownership — the ``dspObject`` must outlive the channel or be detached
-     *  first.
+     *  ownership: detach the chain, or destroy the channel, before you destroy
+     *  an effect of it.
+     *
+     *  Once this returns, the engine no longer runs or touches the chain that
+     *  was here before, and it may be destroyed at once. When the audio thread
+     *  is inside that chain, this waits until its block is done (issue #1636).
+     *  The same goes for ``~channel()``.
+     *
+     *  To detach or replace a chain takes effect at once. A chain on a channel
+     *  that has none starts with the next ``System().update()``, like every
+     *  other change. A chain has one owner: one that is still attached
+     *  elsewhere moves here.
+     *
+     *  Sets the effects up for the channels of the output layout before it
+     *  returns (``dspObject::prepare``), which can take milliseconds. The audio
+     *  thread allocates nothing for them, also when the layout changes later.
      *
      *  @param value The effect chain head, or ``nullptr`` to detach.
      *  @return ``*this`` for fluent chaining.
@@ -231,6 +245,10 @@ namespace YSE {
      *  ``setVirtual``, ``attachReverb``, ``setDSP`` and the send calls are
      *  no-ops and leave the getters unchanged. ``moveTo`` is also a no-op when
      *  the new parent is not valid.
+     *
+     *  Each session starts the pre-built channels with volume 1, virtualisation
+     *  allowed and no insert, and the getters say so (issue #1633). Set what you
+     *  need again after ``init()``.
      */
     bool isValid();
 
@@ -289,6 +307,10 @@ namespace YSE {
   private:
     void createGlobal();
 
+    // Back to the values a new implementation starts with. create(),
+    // makeReturn() and createGlobal() call it.
+    void resetMirrors();
+
     // Bus addressing (issue #123). Subscribe/unsubscribe the named-bus
     // address for this channel. No-ops while the engine bus is down.
     void registerOnBus();
@@ -299,9 +321,7 @@ namespace YSE {
     std::string logName; // label passed to create(); used for log output
     CHANNEL::implementationObject* pimpl;
 
-    // Cached head of the attached insert chain (interface-side mirror of the
-    // impl's insert_dsp). Used by getDSP() and to skip redundant messages when
-    // setDSP() is called with an unchanged pointer. Not owned.
+    // The insert chain that was set last, for getDSP(). Not owned.
     DSP::dspObject* _dsp{nullptr};
 
     // Bus addressing state. Empty busName = anonymous = not on the bus.

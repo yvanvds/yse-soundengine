@@ -1,24 +1,22 @@
 // Tests for the channel insert DSP chain (issue #159, part of epic #146).
 //
 // Covers:
-//   - CHANNEL::ATTACH_DSP message id is distinct from the other channel IDs.
 //   - The pre-fader insert chain audibly processes the summed channel signal
 //     (a gain-inverting / gain-scaling test module applied to `out`).
 //   - Chained modules (dspObject::link) both run, in order.
 //   - A bypassed module passes the signal through unchanged.
-//   - Attach/replace/detach follow the sound-path `calledfrom` swap discipline
-//     (#298): replacing clears the old plugin's back-reference, detaching with
-//     nullptr severs it, and a plugin destroyed before the channel nulls the
-//     impl's insert_dsp instead of leaving it dangling.
+//   - Attach/replace/detach: a plugin that is replaced, detached with nullptr
+//     or destroyed before the channel is out of its insert slot (#298). When the
+//     audio thread lets go of it is in Tests/sound/test_insert_detach.cpp.
 //   - dspObject::unlink() (#391) detaches the forward edge: clears `next` and
-//     the detached neighbour's `previous`, leaves `calledfrom` alone, enables
+//     the detached neighbour's `previous`, leaves the chain attached, enables
 //     in-place chain reorder without stale-edge cycles, and the C ABI's
 //     yse_dsp_object_link(head, NULL) dispatches to it instead of no-oping.
 //   - Interface-level setDSP()/getDSP() round-trip on a live channel.
 //
 // The behavioural cases drive CHANNEL::implementationObject directly (the same
 // pattern the motif/player tests use): setup() sizes `out`, we write a known
-// signal into GetBuffers(), attach a module via parseMessage(ATTACH_DSP), then
+// signal into GetBuffers(), attach a module to its insert slot, then
 // call processInsertDSP() — exactly what dsp() invokes pre-fader — and assert
 // on the resulting buffers. Engine-dependent cases guard on engineInit().
 
@@ -29,12 +27,14 @@
 #include "channel/channelManager.h"
 #include "channel/channelMessage.h"
 #include "dsp/dspObject.hpp"
-#include "support/pool_blocker.hpp"
 #include "sound/soundManager.h"
 #include "internal/time.h"
+#include "support/insert_state.hpp"
 #include "support/null_device.hpp"
 #include "support/timer_pacing.hpp"
 #include "yse_c/yse_dsp_modules.h"
+
+using YSE::INTERNAL::insertSlot;
 
 namespace {
   // A minimal N-channel-aware insert module: multiplies every sample of every
@@ -83,17 +83,14 @@ namespace {
   }
 
   void attach(YSE::CHANNEL::implementationObject& impl, YSE::DSP::dspObject* dsp) {
-    YSE::CHANNEL::messageObject m;
-    m.ID = YSE::CHANNEL::ATTACH_DSP;
-    m.ptrValue = dsp;
-    impl.parseMessage(m);
+    impl.insert.attach(dsp);
+    impl.insert.sync();
   }
 
-  // Channel setup and message application are async: create() queues setup()
-  // onto the slow-pool, and ATTACH_DSP messages are applied in sync(), which
-  // the manager runs only for impls it has already promoted to OBJECT_READY on
-  // the update thread. A fixed number of pump iterations is a bounded window
-  // that a loaded slow pool can miss entirely (issues #834/#835), so pump the
+  // Channel setup is async: create() queues setup() onto the slow-pool, and an
+  // insert starts in sync(), which the manager runs only for impls it has
+  // already promoted to OBJECT_READY on the update thread. A fixed number of pump iterations is a
+  // bounded window that a loaded slow pool can miss entirely (issues #834/#835), so pump the
   // managers until `ready()` — the completion signal — holds. The budget is
   // denominated in reference-timer ticks rather than milliseconds (issue
   // #753). Returns ready(), so a timed-out wait fails the caller's own
@@ -101,8 +98,8 @@ namespace {
   //
   // IMPORTANT: `ready()` runs on the test thread *between* update() calls and
   // may therefore poll only state that is published on this (the update)
-  // thread or otherwise synchronized. dspObject::calledfrom qualifies — the
-  // impl writes it while applying ATTACH_DSP in sync(), on this thread.
+  // thread or otherwise synchronized. TestHelpers::insertActive() qualifies:
+  // the insert starts in sync(), on this thread.
   // channel::getNumOutputs() does NOT (issue #834's TSan lesson: it reads the
   // `out` vector the slow-pool setup() may still be resizing).
   template <typename P> bool drainChannelsUntil(P ready, int ticks = 5000) {
@@ -120,16 +117,6 @@ namespace {
 TEST_SUITE("channel") {
 
   // ─── Message id ───────────────────────────────────────────────────────────
-
-  TEST_CASE("channel dsp: ATTACH_DSP id is distinct from the other channel IDs") {
-    YSE::CHANNEL::messageObject m;
-    m.ID = YSE::CHANNEL::ATTACH_DSP;
-    CHECK(m.ID == YSE::CHANNEL::ATTACH_DSP);
-    CHECK(m.ID != YSE::CHANNEL::VOLUME);
-    CHECK(m.ID != YSE::CHANNEL::MOVE);
-    CHECK(m.ID != YSE::CHANNEL::VIRTUAL);
-    CHECK(m.ID != YSE::CHANNEL::ATTACH_REVERB);
-  }
 
   // ─── Pre-fader processing behaviour ────────────────────────────────────────
 
@@ -169,7 +156,7 @@ TEST_SUITE("channel") {
     REQUIRE(bufs.size() > 0);
 
     fill(bufs, 0.3f);
-    impl.processInsertDSP(); // insert_dsp == nullptr -> no-op
+    impl.processInsertDSP(); // no insert -> no-op
     CHECK(allEqual(bufs, 0.3f));
   }
 
@@ -204,9 +191,9 @@ TEST_SUITE("channel") {
     CHECK(allEqual(bufs, 0.4f));
   }
 
-  // ─── Attach / replace / detach discipline (calledfrom) ─────────────────────
+  // ─── Attach / replace / detach ─────────────────────────────────────────────
 
-  TEST_CASE("channel dsp: replacing a plugin clears the old plugin's calledfrom") {
+  TEST_CASE("channel dsp: a plugin that is replaced is out of the channel") {
     if (!TestHelpers::engineInit()) return;
     YSE::CHANNEL::implementationObject impl(nullptr);
     primeImpl(impl);
@@ -214,11 +201,11 @@ TEST_SUITE("channel") {
     GainDsp first(2.0f);
     GainDsp second(3.0f);
     attach(impl, &first);
-    CHECK(first.calledfrom != nullptr);
+    CHECK(insertSlot::of(first) == &impl.insert);
 
     attach(impl, &second);
-    CHECK(first.calledfrom == nullptr); // old back-reference severed
-    CHECK(second.calledfrom != nullptr); // new one points into the impl
+    CHECK(insertSlot::of(first) == nullptr);
+    CHECK(insertSlot::of(second) == &impl.insert);
 
     // Only the second module is now in the chain.
     auto& bufs = impl.GetBuffers();
@@ -234,10 +221,10 @@ TEST_SUITE("channel") {
 
     GainDsp doubler(2.0f);
     attach(impl, &doubler);
-    CHECK(doubler.calledfrom != nullptr);
+    CHECK(insertSlot::of(doubler) == &impl.insert);
 
     attach(impl, nullptr); // detach
-    CHECK(doubler.calledfrom == nullptr);
+    CHECK(insertSlot::of(doubler) == nullptr);
 
     auto& bufs = impl.GetBuffers();
     fill(bufs, 0.5f);
@@ -245,7 +232,7 @@ TEST_SUITE("channel") {
     CHECK(allEqual(bufs, 0.5f));
   }
 
-  TEST_CASE("channel dsp: plugin destroyed before the channel nulls insert_dsp (no UAF)") {
+  TEST_CASE("channel dsp: a plugin that is destroyed is out of the channel (no UAF)") {
     if (!TestHelpers::engineInit()) return;
     YSE::CHANNEL::implementationObject impl(nullptr);
     primeImpl(impl);
@@ -254,8 +241,8 @@ TEST_SUITE("channel") {
     {
       GainDsp scoped(2.0f);
       attach(impl, &scoped);
-      CHECK(scoped.calledfrom != nullptr);
-    } // ~GainDsp writes *calledfrom = nullptr -> impl.insert_dsp becomes nullptr
+      CHECK(insertSlot::of(scoped) == &impl.insert);
+    } // ~dspObject empties the slot
 
     // The now-empty chain must be a safe no-op, not a use-after-free.
     fill(bufs, 0.5f);
@@ -263,15 +250,9 @@ TEST_SUITE("channel") {
     CHECK(allEqual(bufs, 0.5f));
   }
 
-  TEST_CASE("channel dsp: replacing a moved plugin keeps the new owner's calledfrom (#1344)") {
-    // Regression for #1344: addDSP() cleared the old plugin's back-reference
-    // without an ownership test. A plugin attached to channel A and then to
-    // channel B has `calledfrom` pointing at B's slot, while A's insert_dsp
-    // still holds it. Replacing or detaching it on A then nulled B's
-    // back-reference, so destroying the plugin left B's insert_dsp dangling.
-    //
-    // Verified fail-without-fix: the CHECKs on `slotB` failed (calledfrom was
-    // null).
+  TEST_CASE("channel dsp: a plugin that moved stays with its new owner (#1344)") {
+    // Channel A had the plugin before B got it. Whatever happens to A's insert
+    // after that, B has to keep it, and to let go of it when it is destroyed.
     if (!TestHelpers::engineInit()) return;
     YSE::CHANNEL::implementationObject implA(nullptr);
     YSE::CHANNEL::implementationObject implB(nullptr);
@@ -283,36 +264,25 @@ TEST_SUITE("channel") {
     {
       GainDsp moved(2.0f);
       attach(implA, &moved);
-      YSE::DSP::dspObject** slotA = moved.calledfrom;
-      REQUIRE(slotA != nullptr);
-      attach(implB, &moved); // the same plugin, now on B as well: B owns calledfrom
-      YSE::DSP::dspObject** slotB = moved.calledfrom;
-      REQUIRE(slotB != nullptr);
-      REQUIRE(slotB != slotA);
+      attach(implB, &moved);
+      CHECK(insertSlot::of(moved) == &implB.insert);
 
       // The replace path, then the detach path, on A.
       attach(implA, &other);
-      CHECK(moved.calledfrom == slotB);
-      CHECK(other.calledfrom == slotA);
+      CHECK(insertSlot::of(moved) == &implB.insert);
+      CHECK(insertSlot::of(other) == &implA.insert);
       attach(implA, &moved);
+      CHECK(insertSlot::of(moved) == &implA.insert);
       attach(implB, &moved);
-      REQUIRE(moved.calledfrom == slotB);
       attach(implA, nullptr);
-      CHECK(moved.calledfrom == slotB);
-      CHECK(other.calledfrom == nullptr);
+      CHECK(insertSlot::of(moved) == &implB.insert);
+      CHECK(insertSlot::of(other) == nullptr);
 
       fill(bufsB, 0.5f);
       implB.processInsertDSP();
       CHECK(allEqual(bufsB, 1.0f)); // B still runs it
-      if (moved.calledfrom != slotB) {
-        // The bug: the plugin's destructor would no longer null B's slot. Detach
-        // it by hand so the failing run does not render or tear down through a
-        // dead plugin.
-        attach(implB, nullptr);
-      }
-    } // ~GainDsp writes *calledfrom = nullptr -> implB's insert_dsp becomes nullptr
+    } // ~dspObject empties B's slot
 
-    // B's chain is empty now, not a dangling plugin.
     fill(bufsB, 0.5f);
     implB.processInsertDSP();
     CHECK(allEqual(bufsB, 0.5f));
@@ -347,19 +317,17 @@ TEST_SUITE("channel") {
     CHECK(a.link() == &c);
   }
 
-  TEST_CASE("channel dsp: unlink leaves calledfrom untouched") {
+  TEST_CASE("channel dsp: unlink leaves the chain in its channel") {
     if (!TestHelpers::engineInit()) return;
+    YSE::CHANNEL::implementationObject impl(nullptr);
+    primeImpl(impl);
     GainDsp a(2.0f);
     GainDsp b(3.0f);
-    YSE::DSP::dspObject* slot = &a; // stand-in for an owner's insert_dsp slot
-    a.calledfrom = &slot;
     a.link(b);
+    attach(impl, &a);
 
     a.unlink();
-    CHECK(a.calledfrom == &slot); // attachment back-reference is not unlink's job
-    CHECK(slot == &a);
-
-    a.calledfrom = nullptr; // detach before ~a so the stack slot isn't written
+    CHECK(insertSlot::of(a) == &impl.insert);
   }
 
   TEST_CASE("channel dsp: unlink enables in-place reorder without a stale-edge cycle") {
@@ -445,42 +413,28 @@ TEST_SUITE("channel") {
     static GainDsp gain(2.0f);
     c.setDSP(&gain);
     CHECK(c.getDSP() == &gain); // the interface mirror updates synchronously
-    // The attach is applied by the impl's sync() on this (the update) thread
-    // once it reaches OBJECT_READY; `calledfrom` appearing is the completion
-    // signal, not a fixed drain window (#835).
-    CHECK(drainChannelsUntil([] { return gain.calledfrom != nullptr; }));
+    // The insert starts in the impl's sync() on this (the update) thread once
+    // it reaches OBJECT_READY, not after a fixed drain window (#835).
+    CHECK(drainChannelsUntil([] { return TestHelpers::insertActive(gain); }));
 
-    c.setDSP(nullptr); // detach so the module doesn't outlive the impl
+    c.setDSP(nullptr);
     CHECK(c.getDSP() == nullptr);
-    // The wait the fixed window used to approximate is a lifetime guard:
-    // `calledfrom` clearing is the impl's signal that it has applied the
-    // detach and holds no pointer into the module any more (#835).
-    CHECK(drainChannelsUntil([] { return gain.calledfrom == nullptr; }));
+    CHECK(insertSlot::of(gain) == nullptr); // at once (#1636)
   }
 
-  // Issue #1179: a detach queued right before the channel dies is dropped by
-  // sync() (head gone → OBJECT_RELEASE, inbox not drained), so the dying impl
-  // still holds the plugin. Its back-reference must be severed on the update
-  // thread at the release transition, not left to the slow-pool destructor —
-  // that clear raced the user destroying the plugin on another thread (TSan in
-  // channelcapi). The pool is parked, so only the update ticks can clear it.
-  TEST_CASE("channel dsp: released channel severs calledfrom on the update thread (#1179)") {
+  // Issue #1179: the plugin of a channel that dies is free when ~channel()
+  // returns, and not when the slow-pool destructor has run: that raced the user
+  // destroying the plugin on another thread (TSan in channelcapi).
+  TEST_CASE("channel dsp: ~channel lets go of its plugin at once (#1179)") {
     if (!TestHelpers::engineInit()) return;
     static GainDsp gain(2.0f); // static: see the round-trip case above
     {
       YSE::channel c;
       c.create("dsp_release_channel", YSE::ChannelMaster());
       c.setDSP(&gain);
-      REQUIRE(drainChannelsUntil([] { return gain.calledfrom != nullptr; }));
-      c.setDSP(nullptr); // queued — the impl never applies it
-    } // ~channel: head nulled with the detach still in the inbox
-
-    // The delete job is only queued by an update tick, so parking now
-    // guarantees it cannot be what clears the back-reference.
-    TestHelpers::PoolBlocker blocker;
-    REQUIRE(blocker.Park());
-    CHECK(drainChannelsUntil([] { return gain.calledfrom == nullptr; }, 50));
-    blocker.Unpark();
+      REQUIRE(drainChannelsUntil([] { return TestHelpers::insertActive(gain); }));
+    }
+    CHECK(insertSlot::of(gain) == nullptr);
   }
 
 } // TEST_SUITE("channel")

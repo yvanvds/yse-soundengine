@@ -18,7 +18,7 @@ so language bindings (Dart FFI, Python ctypes, …) can call it without C++ ABI
 compatibility — enabled by default via the `YSE_BUILD_C_API` option.
 
 Beyond sample playback, libYSE hosts a polyphonic **synth subsystem**: a
-virtual-analog / wavetable voice, a **physically modelled string** and **clarinet**,
+virtual-analog voice, a **wavetable voice**, a **physically modelled string** and **clarinet**,
 struck **bars, bells, plates and skins**, a **DX7-class 6-operator FM voice** (with a
 DX7 SysEx bank importer), and an **SFZ sampler voice**. The instrument DSP is always
 compiled in — there is no feature switch to enable it. The *factory
@@ -307,7 +307,7 @@ additive and do not change how the build works when invoked directly.
 
 ## Content pack (optional instrument assets)
 
-libYSE's instrument voices — the virtual-analog / wavetable voice, the
+libYSE's instrument voices — the virtual-analog voice, the wavetable voice, the
 DX7-class 6-operator **FM voice** (plus its DX7 SysEx bank importer), and the
 **SFZ sampler voice** — are **always compiled** into `libyse`. There is no
 `YSE_ENABLE_FM` / `YSE_ENABLE_SFZ` compile switch; the instrument DSP is always

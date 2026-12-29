@@ -89,6 +89,11 @@ namespace YSE {
         runDelete = true;
       }
 
+      /** The output layout is about to have this many channels: prepare the
+          insert chains of the sounds that play a synth, which follow it (issue
+          #1632). Control thread. */
+      void prepareInserts(UInt outputs);
+
       /** Diagnostic: how many implementationObjects the canonical
           `implementations` list currently holds. Takes implementationsMutex,
           so it is a control-thread / test call only — never the audio thread.

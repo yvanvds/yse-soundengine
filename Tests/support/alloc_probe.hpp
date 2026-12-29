@@ -36,6 +36,8 @@ namespace TestHelpers {
     void probeDisarm() noexcept;
     // This thread's count.
     int probeCount() noexcept;
+    // The bytes of the largest block among them.
+    std::size_t probeLargest() noexcept;
 
     // Single-block watch, same thread scoping — see AllocWatch below.
     void watchArm() noexcept;

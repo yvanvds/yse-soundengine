@@ -20,6 +20,7 @@
 #include "synth/stringVoice.hpp"
 #include "synth/synthInterface.hpp"
 #include "synth/voiceParameters.hpp"
+#include "synth/wavetableVoice.hpp"
 #include "system.hpp"
 #include "utils/misc.hpp"
 
@@ -248,6 +249,11 @@ namespace {
                                                   const std::vector<voiceRender::setting>& extra) {
     std::unique_ptr<YSE::SYNTH::dspVoice> voice =
         preset.boxed ? std::make_unique<boxedString>() : YSE::SYNTH::createVoice(type.type);
+    if (auto* const wavetables = dynamic_cast<YSE::SYNTH::wavetableVoice*>(voice.get())) {
+      for (std::size_t i = 0; i < preset.tables.size(); ++i)
+        wavetables->parameters().setWavetable(static_cast<int>(i),
+                                              YSE::DSP::wavetableSet::builtIn(preset.tables[i]));
+    }
     const auto list = voice->parameterList();
     for (const voiceRender::setting& s : preset.settings)
       apply(list.get(), s);
@@ -344,6 +350,30 @@ namespace {
              {"drift", amount},
              {"gain", "1"}},
             voiceRender::CHORDS};
+  }
+
+  // Two wavetables into a driven filter that sweeps down over three seconds.
+  voiceRender::preset wavetableSweep(const std::string& model, const std::string& mode,
+                                     const std::string& gain) {
+    return {model,
+            {{"osc1_position", "1"},
+             {"osc1_level", "0.6"},
+             {"osc2_position", "0.4"},
+             {"osc2_coarse", "-12"},
+             {"osc2_level", "0.5"},
+             {"filter_model", model},
+             {"filter_mode", mode},
+             {"filter_drive", "15"},
+             {"filter_cutoff", "150"},
+             {"filter_resonance", "0.75"},
+             {"filter_env_amount", "5"},
+             {"env_decay", "3"},
+             {"env_sustain", "0"},
+             {"amp_sustain", "1"},
+             {"gain", gain}},
+            voiceRender::KEYS,
+            false,
+            {YSE::DSP::wavetableSet::SINE_TO_SAW, YSE::DSP::wavetableSet::PULSE_WIDTH}};
   }
 
   const char* const USAGE = "usage: render_voice TYPE FOLDER [--set NAME=VALUE]... [--rate HZ]\n"
@@ -517,6 +547,84 @@ namespace voiceRender {
           {"slurred", {{"gain", "1"}}, SLURS},
           {"vibrato", {{"vibrato_depth", "18"}, {"vibrato_rate", "5.2"}, {"attack", "0.06"}}}},
          0.9f},
+        {"wavetable",
+         YSE::SYNTH::VOICE_WAVETABLE,
+         {{"pad", // vowels that change slowly, over a saw that is a little lower
+           {{"osc1_position", "0.1"},
+            {"osc1_env_to_position", "0.6"},
+            {"osc1_lfo_to_position", "0.12"},
+            {"osc1_fine", "6"},
+            {"osc1_level", "0.6"},
+            {"osc1_phase_mode", "random"},
+            {"osc2_position", "0.6"},
+            {"osc2_fine", "-6"},
+            {"osc2_level", "0.35"},
+            {"osc2_phase_mode", "random"},
+            {"sub_level", "0.2"},
+            {"filter_model", "state_variable"},
+            {"filter_mode", "lowpass_12"},
+            {"filter_cutoff", "1500"},
+            {"filter_env_amount", "1.5"},
+            {"env_attack", "2.5"},
+            {"env_decay", "3"},
+            {"env_sustain", "0.4"},
+            {"env_release", "1.5"},
+            {"amp_attack", "0.35"},
+            {"amp_sustain", "1"},
+            {"amp_release", "1.2"},
+            {"lfo_rate", "0.3"},
+            {"gain", "0.7"}},
+           KEYS,
+           false,
+           {YSE::DSP::wavetableSet::VOWELS, YSE::DSP::wavetableSet::SINE_TO_SAW}},
+          {"bass", // a sine that is modulated by the other one, with a square below
+           {{"osc1_position", "0"},
+            {"osc1_env_to_position", "0.3"},
+            {"osc1_coarse", "-12"},
+            {"osc1_level", "0.8"},
+            {"osc2_coarse", "-12"},
+            {"phase_modulation", "0.6"},
+            {"sub_shape", "square"},
+            {"sub_level", "0.35"},
+            {"filter_cutoff", "300"},
+            {"filter_resonance", "0.25"},
+            {"filter_drive", "9"},
+            {"filter_env_amount", "3.5"},
+            {"filter_velocity_amount", "1"},
+            {"env_decay", "0.35"},
+            {"env_sustain", "0.1"},
+            {"env_release", "0.15"},
+            {"amp_sustain", "0.7"},
+            {"amp_release", "0.12"},
+            {"gain", "0.6"}}},
+          {"lead", // hard sync that the envelope opens, with vibrato
+           {{"osc1_position", "0.9"},
+            {"osc1_warp", "sync"},
+            {"osc1_warp_amount", "0.35"},
+            {"osc1_level", "0.6"},
+            {"osc2_position", "0.3"},
+            {"osc2_env_to_position", "0.6"},
+            {"osc2_fine", "8"},
+            {"osc2_level", "0.45"},
+            {"filter_model", "sallen_key"},
+            {"filter_mode", "lowpass_12"},
+            {"filter_cutoff", "3500"},
+            {"filter_resonance", "0.3"},
+            {"filter_drive", "6"},
+            {"env_decay", "0.6"},
+            {"env_sustain", "0.5"},
+            {"amp_attack", "0.01"},
+            {"amp_sustain", "0.9"},
+            {"lfo_to_pitch", "0.15"},
+            {"lfo_rate", "5.5"},
+            {"gain", "0.45"}},
+           KEYS,
+           false,
+           {YSE::DSP::wavetableSet::SINE_TO_SAW, YSE::DSP::wavetableSet::PULSE_WIDTH}},
+          wavetableSweep("transistor", "lowpass_24", "0.5"),
+          wavetableSweep("diode", "lowpass_24", "1"),
+          wavetableSweep("sallen_key", "lowpass_12", "0.25"),
+          wavetableSweep("state_variable", "bandpass", "0.17")}},
     };
     return all;
   }
