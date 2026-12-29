@@ -9,25 +9,21 @@
 //   2. A post-DSP insert set with sound::setDSP(). It stayed attached until the
 //      release transition an update later, so a file- or buffer-backed sound
 //      ran it in the render before the next update and again in its fade-out
-//      render. Its `calledfrom` back-reference into the impl was severed only
-//      then too.
+//      render.
 //
 // The fix extends #1337's handshake: ~sound() returns only once the audio
-// thread has stopped using the source and the insert and cannot start again,
-// and it severs the insert's back-reference itself.
+// thread has stopped using the source and the insert and cannot start again.
 //
 // Oracle: the source and the insert count their process() calls. After ~sound()
 // the count must not move, in the render before the next update or after it.
-// Before the fix both moved in the very next block, and the insert's
-// back-reference was still set. Then the objects are freed and more blocks are
-// rendered: an ASan build reports any use of them (python yse.py test
-// --sanitizer asan). A case renders on a second thread while the test
+// Before the fix both moved in the very next block. Then the objects are freed
+// and more blocks are rendered: an ASan build reports any use of them (python
+// yse.py test --sanitizer asan). A case renders on a second thread while the test
 // thread destroys sounds and frees their source and insert at once.
 //
-// Issue #1342: the back-reference ~sound() severs is shared. The last case
-// attaches the insert to a second sound on one thread while the first sound is
-// destroyed on another; TSan flagged the plain accesses (python yse.py test
-// --sanitizer tsan).
+// Issue #1342: the last case attaches the insert to a second sound on one thread
+// while the first sound is destroyed on another (python yse.py test --sanitizer
+// tsan).
 
 #include <doctest/doctest.h>
 #include <atomic>
@@ -40,6 +36,7 @@
 #include "yse.hpp"
 #include "dsp/buffer.hpp"
 #include "dsp/dspObject.hpp"
+#include "internal/insertSlot.h"
 #include "channel/channelInterface.hpp"
 #include "sound/soundInterface.hpp"
 #include "sound/soundImplementation.h"
@@ -128,8 +125,8 @@ namespace {
   }
 
   // Attach a counting insert to the sound `create` makes, destroy the sound, and
-  // check that the insert is never run again and its back-reference is gone at
-  // once. Then free the insert and render on (the ASan half).
+  // check that the insert is never run again. Then free the insert and render on
+  // (the ASan half).
   void insertStopsAtOnce(const char* name,
                          const std::function<void(YSE::sound&, YSE::channel&)>& create) {
     YSE::channel ch;
@@ -145,9 +142,7 @@ namespace {
       block(true);
 
     s.reset();
-    // ~sound() severed the insert's back-reference itself: destroying the
-    // insert now must not write into the engine's sound.
-    CHECK(fx->calledfrom == nullptr);
+    CHECK(YSE::INTERNAL::insertSlot::of(*fx) == nullptr);
     const int before = fx->calls.load();
 
     // The render straight after ~sound(), before any update, then the renders
@@ -263,7 +258,7 @@ TEST_SUITE("sound") {
     // a setup job that claims the impl in between finds the source released.
     // Before #1364 that parked the impl at OBJECT_DELETE_PENDING, which the next
     // update() promotes to OBJECT_DELETE for the delete job: the impl was freed
-    // while ~sound() still read post_dsp and stored `head` (TSan, in
+    // while ~sound() still used it and stored `head` (TSan, in
     // "setup-failure impls unlink before becoming deletable"). Stopping
     // removeInterface() between its steps makes that window deterministic.
     using Tester = SoundRemoveInterfaceTester;
@@ -341,23 +336,16 @@ TEST_SUITE("sound") {
   TEST_CASE("sound: an insert moved to another sound while the first is destroyed (#1342)") {
     if (!TestHelpers::engineInit()) return;
 
-    // ~sound() severs the insert's `calledfrom` back-reference on the thread
-    // that destroys the sound, while the audio thread applies a setDSP() of the
-    // same insert to a second sound and writes the field too. Before #1342 both
-    // were plain accesses: a data race (python yse.py test --sanitizer tsan),
-    // and a check-then-clear that could wipe the second sound's fresh
-    // back-reference. Whichever lands first, the insert must end up owned by
-    // the second sound.
+    // ~sound() lets go of the insert while another thread gives the same insert
+    // to a second sound. Whichever is first, the insert must end up in the second
+    // sound.
     //
     // One thread destroys the first sound. Another attaches the insert to the
-    // second sound and then runs the update and the render that apply the
-    // attach, so it also stands in for the audio thread. In even rounds the
-    // attacher starts at once and the two overlap freely. In odd rounds it
-    // waits for the destroy through a relaxed flag, which gives the two
-    // threads no happens-before edge, so TSan flags the unfixed plain accesses
-    // in every run. The second sound is promoted after the first, so the
-    // update syncs it (and attaches) before it syncs the destroyed first
-    // sound, which would order the two.
+    // second sound and then runs the update and the render that start it there,
+    // so it also stands in for the audio thread. In even rounds the attacher
+    // starts at once and the two overlap freely. In odd rounds it waits for the
+    // destroy through a relaxed flag, which gives the two threads no
+    // happens-before edge of its own.
     YSE::channel ch;
     ch.create("fxmove1342", YSE::ChannelMaster());
     CountingSource src; // outlives every sound below
@@ -400,10 +388,10 @@ TEST_SUITE("sound") {
       if (TestHelpers::pacedPump(
               3000, [&] { return fx->calls.load() > before; }, [] { block(true); }, 1)) {
         moved++;
-        CHECK(fx->calledfrom != nullptr); // the second sound's back-reference survived
+        CHECK(YSE::INTERNAL::insertSlot::of(*fx) != nullptr); // the second sound has it
       }
       second.reset();
-      CHECK(fx->calledfrom == nullptr);
+      CHECK(YSE::INTERNAL::insertSlot::of(*fx) == nullptr);
       fx.reset();
     }
     CHECK(moved > 0);

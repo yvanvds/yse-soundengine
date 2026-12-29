@@ -360,9 +360,7 @@ TEST_SUITE("sound") {
   }
 
   TEST_CASE("insert: an owner forgets a chain that is destroyed, and the other way (#1632)") {
-    // Each half is a use after free for ASan if it does not. The audio thread
-    // must have the insert before that is destroyed: a message with its pointer
-    // that still waits is not taken back.
+    // Each half is a use after free for ASan if it does not.
     if (!ready()) return;
     const LayoutGuard guard;
     auto ch = std::make_unique<YSE::channel>();

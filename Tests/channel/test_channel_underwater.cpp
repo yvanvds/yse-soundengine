@@ -5,14 +5,13 @@
 // engine-side default binding:
 //   - System().underWaterFX(channel) places the engine's module instance at
 //     the head of the channel's insert chain through the ordinary
-//     channel::setDSP / ATTACH_DSP message path — the hard-wired slot and
-//     bespoke attach path are gone from the channel implementation.
+//     channel::setDSP path — the hard-wired slot and bespoke attach path are
+//     gone from the channel implementation.
 //   - System().setUnderWaterDepth() drives the module's depth parameter as a
 //     control-rate write (the "listener depth below the water plane" default
 //     driver).
-//   - Re-attaching to a different channel severs the previous channel's
-//     insert link first, so one module instance is never processed by two
-//     channels concurrently.
+//   - Attaching to a different channel takes it out of the previous one, so
+//     one module instance is never processed by two channels concurrently.
 //
 // Engine-dependent cases guard on engineInit() like the rest of the channel
 // suite (skipped on CI hosts without an audio device).
@@ -27,6 +26,7 @@
 #include "internal/underWaterEffect.h"
 #include "sound/soundManager.h"
 #include "internal/time.h"
+#include "support/insert_state.hpp"
 #include "support/null_device.hpp"
 #include "support/timer_pacing.hpp"
 
@@ -41,10 +41,10 @@ namespace {
   // the caller's own assertion.
   //
   // IMPORTANT: `ready()` runs on the test thread between update() calls and may
-  // poll only state published on this (the update) thread. `calledfrom` is such
-  // state: ATTACH_DSP is applied in sync(), which the manager runs only for
-  // impls it has already promoted to OBJECT_READY on this thread, so observing
-  // the back-pointer also proves the channel finished its slow-pool setup().
+  // poll only state published on this (the update) thread. An insert that is
+  // active is such state: it starts in sync(), which the manager runs only for
+  // impls it has already promoted to OBJECT_READY on this thread, so this also
+  // proves that the channel finished its slow-pool setup().
   // Do NOT poll channel::getNumOutputs() here — that reads the impl's `out`
   // vector, which setup() resizes concurrently on the pool (a TSan-confirmed
   // data race on the first #834 attempt).
@@ -68,27 +68,21 @@ TEST_SUITE("channel") {
 
     YSE::channel ch;
     ch.create("underwater_attach", YSE::ChannelMaster());
-    // No drain needed: getDSP() is an interface-side mirror, and the attach
-    // message below waits in the impl's inbox until sync() runs post-READY.
+    // No drain needed: getDSP() is an interface-side mirror, and the insert
+    // below waits in the impl until sync() runs post-READY.
     CHECK(ch.getDSP() == nullptr);
 
     YSE::System().underWaterFX(ch);
     // The interface mirror reflects the ordinary setDSP path immediately...
     CHECK(ch.getDSP() == &YSE::INTERNAL::UnderWaterEffect().module());
 
-    // ...and after the message pump the impl links the module back
-    // (calledfrom is the engine-managed back-pointer addDSP installs). The
-    // back-pointer appearing also proves the channel's setup() completed —
-    // sync() only runs for READY impls (#834).
-    drainChannelsUntil(
-        [] { return YSE::INTERNAL::UnderWaterEffect().module().calledfrom != nullptr; });
-    CHECK(YSE::INTERNAL::UnderWaterEffect().module().calledfrom != nullptr);
+    // ...and the impl runs it once its setup() is done (#834).
+    const YSE::DSP::dspObject& module = YSE::INTERNAL::UnderWaterEffect().module();
+    CHECK(drainChannelsUntil([&] { return TestHelpers::insertActive(module); }));
 
     // Detach so the shared singleton doesn't outlive this test's channel.
     ch.setDSP(nullptr);
-    drainChannelsUntil(
-        [] { return YSE::INTERNAL::UnderWaterEffect().module().calledfrom == nullptr; });
-    CHECK(YSE::INTERNAL::UnderWaterEffect().module().calledfrom == nullptr);
+    CHECK(YSE::INTERNAL::insertSlot::of(module) == nullptr);
   }
 
   TEST_CASE("channel underwater: setUnderWaterDepth drives the module's depth control") {
@@ -111,34 +105,27 @@ TEST_SUITE("channel") {
     YSE::channel b;
     a.create("underwater_move_a", YSE::ChannelMaster());
     b.create("underwater_move_b", YSE::ChannelMaster());
-    // No readiness pre-wait: the attach messages queue in each impl's inbox
-    // until sync() runs post-READY, and the calledfrom pumps below await both
-    // the promotion and the application (#834).
-
+    const YSE::DSP::dspObject& module = YSE::INTERNAL::UnderWaterEffect().module();
+    using YSE::INTERNAL::insertSlot;
     YSE::System().underWaterFX(a);
-    drainChannelsUntil(
-        [] { return YSE::INTERNAL::UnderWaterEffect().module().calledfrom != nullptr; });
-    YSE::DSP::dspObject** slotA = YSE::INTERNAL::UnderWaterEffect().module().calledfrom;
-    REQUIRE(slotA != nullptr);
+    REQUIRE(drainChannelsUntil([&] { return TestHelpers::insertActive(module); }));
+    const insertSlot* slotA = insertSlot::of(module);
 
     YSE::System().underWaterFX(b);
-    // Ready when the back-pointer has moved off a's slot onto b's.
-    drainChannelsUntil([slotA] {
-      YSE::DSP::dspObject** cf = YSE::INTERNAL::UnderWaterEffect().module().calledfrom;
-      return cf != nullptr && cf != slotA;
-    });
-    YSE::DSP::dspObject** slotB = YSE::INTERNAL::UnderWaterEffect().module().calledfrom;
-
-    // Attached to b's impl now, and a's insert slot was cleared on the way —
-    // the module is never owned by two channels at once.
+    // Out of a at once: the module is never in two channels.
+    const insertSlot* slotB = insertSlot::of(module);
     CHECK(slotB != nullptr);
     CHECK(slotB != slotA);
-    CHECK(*slotA == nullptr);
+    CHECK(drainChannelsUntil([&] { return TestHelpers::insertActive(module); }));
+    CHECK_FALSE(slotA->active());
 
+    // And back. a's interface still has it as the insert that was set last.
+    YSE::System().underWaterFX(a);
+    CHECK(insertSlot::of(module) == slotA);
+
+    a.setDSP(nullptr);
+    CHECK(insertSlot::of(module) == nullptr);
     b.setDSP(nullptr);
-    drainChannelsUntil(
-        [] { return YSE::INTERNAL::UnderWaterEffect().module().calledfrom == nullptr; });
-    CHECK(YSE::INTERNAL::UnderWaterEffect().module().calledfrom == nullptr);
   }
 
 } // TEST_SUITE("channel")

@@ -482,7 +482,7 @@ YSE::system::system() : occlusionPtr(nullptr) {
 YSE::system& YSE::system::underWaterFX(const channel& target) {
   // The stock underwater effect is an ordinary insert module since issue
   // #327; the driver attaches it through the normal channel::setDSP path,
-  // which needs a live implementation to message.
+  // which needs a live implementation.
   if (target.pimpl == nullptr) {
     INTERNAL::LogImpl().emit(E_ERROR, "underWaterFX: channel is not created; ignored");
     return *this;

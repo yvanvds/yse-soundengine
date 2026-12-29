@@ -80,9 +80,6 @@ YSE::SOUND::implementationObject::implementationObject(sound* head)
     spread(0),
     patcher(nullptr),
     source_dsp(nullptr),
-    _setPostDSP(false),
-    _postDspPtr(nullptr),
-    post_dsp(nullptr),
     parent(nullptr),
     startOffset(0),
     stopOffset(0),
@@ -142,19 +139,6 @@ YSE::SOUND::implementationObject::~implementationObject() {
       file->release(this);
     }
   }
-  // Teardown-only fallback (issue #838): on the normal delete path the
-  // update/audio thread already severed the DSP back-reference and nulled
-  // post_dsp at the OBJECT_RELEASE→OBJECT_DELETE transition in
-  // SOUND::Manager::syncAndReleaseInUse(), precisely so this destructor —
-  // which runs on the slow pool — never touches dspObject::calledfrom
-  // concurrently with an addDSP() on the audio thread. post_dsp can still be
-  // non-null here only when the engine is shutting down (impls reclaimed by
-  // System::close()/static destruction with the audio thread stopped), where
-  // no concurrent addDSP() exists. The ownership guard mirrors the
-  // audio-thread detach: only clear the back-reference while it still points
-  // at our own slot. Once ~sound() released the plugin (issue #1340) it already
-  // severed the back-reference, and the plugin may be gone: leave it alone.
-  if (!sourceReleased()) severPostDspBackReference();
   // Only at engine teardown, on the host's thread, can the interface still be
   // attached: the delete job leaves such an impl alone (issue #1565).
   if (sound* h = head.load(
@@ -386,8 +370,8 @@ void YSE::SOUND::implementationObject::setup() {
       // fails only once ~sound() has released the source.
       //
       // A failed claim does not make the impl deletable (issue #1364): the
-      // release is the first step of removeInterface(), which then still reads
-      // post_dsp and stores `head`. Parking OBJECT_DELETE_PENDING here let the
+      // release is the first step of removeInterface(), which then still empties
+      // `insert` and stores `head`. Parking OBJECT_DELETE_PENDING here let the
       // next update() promote the impl and the delete job free it while
       // ~sound() was inside those steps. Hand it back to OBJECT_CREATED
       // instead: the next setup job claims it again, and the head check above,
@@ -530,7 +514,7 @@ void YSE::SOUND::implementationObject::sync() {
     // play or a jump: release those at once (issue #1535). The insert of a
     // waiting stream can still have a tail, so that one does fade out.
     const Bool silent = status_dsp == SS_STOPPED || status_dsp == SS_PAUSED ||
-                        (bufferVolume == 0 && post_dsp == nullptr);
+                        (bufferVolume == 0 && !insert.active());
     if (silent) {
       objectStatus = OBJECT_RELEASE;
     } else {
@@ -543,6 +527,7 @@ void YSE::SOUND::implementationObject::sync() {
   while (messages.try_pop(message)) {
     parseMessage(message);
   }
+  insert.sync();
 
   // sync dsp values
   currentVolume_upd = currentVolume_dsp;
@@ -610,11 +595,6 @@ void YSE::SOUND::implementationObject::parseMessage(const messageObject& message
     // Result of the user occlusion callback, computed on the control thread in
     // SOUND::updateOcclusion() and already clamped to [0, 1] there (issue #209).
     occlusion_dsp = message.floatValue;
-    break;
-  }
-  case MESSAGE::DSP: {
-    // A null payload is the detach request, not a bug — see addDSP (#578).
-    addDSP((DSP::dspObject*)message.ptrValue);
     break;
   }
   case MESSAGE::TIME: {
@@ -727,14 +707,6 @@ void YSE::SOUND::implementationObject::update() {
   // message and is stored in occlusion_dsp, which dsp() applies as a gain duck.
 
   ///////////////////////////////////////////
-  // dsp processing (optional)
-  ///////////////////////////////////////////
-  if (_setPostDSP) {
-    addDSP(_postDspPtr.load());
-    _setPostDSP = false;
-  }
-
-  ///////////////////////////////////////////
   // add to virtual sound calculator
   ///////////////////////////////////////////
   if (objectStatus < OBJECT_READY || status_upd == YSE::SS_STOPPED ||
@@ -793,7 +765,7 @@ Bool YSE::SOUND::implementationObject::dspFunc_render() {
   // insert then starts with a step.
   const Bool silent = status_dsp == SS_STOPPED || status_dsp == SS_PAUSED;
   const Bool fadesIn = preSpatialized ? status_dsp == SS_PAUSED
-                                      : silent && (playerType == PT_PATCHER || post_dsp != nullptr);
+                                      : silent && (playerType == PT_PATCHER || insert.active());
   ///////////////////////////////////////////
   // handle play status
   ///////////////////////////////////////////
@@ -887,9 +859,8 @@ Bool YSE::SOUND::implementationObject::dspFunc_render() {
 
   // The caller's objects this block calls into: a buffer read in place, a DSP
   // source, or a post-DSP insert. Claim them first, so ~sound() cannot return
-  // while this block uses them (issues #1337, #1340). post_dsp only changes on
-  // this thread, so reading it here is not a race.
-  const Bool borrows = borrowedSource || playerType == PT_DSP || post_dsp != nullptr;
+  // while this block uses them (issues #1337, #1340).
+  const Bool borrows = borrowedSource || playerType == PT_DSP || insert.active();
   if (borrows && !beginSourceRead()) {
     // ~sound() released them. A file sound fades out from the block it
     // rendered last, which already carries any insert's effect. A DSP source's
@@ -940,7 +911,7 @@ Bool YSE::SOUND::implementationObject::dspFunc_render() {
   if (fadesIn) DSP::FastFadeIn(fader(), fader().getLength());
   // A file and a DSP source fade out before the insert, which can have a tail. When
   // the source is done, this is also the last block of the insert (issue #1554).
-  if (post_dsp != nullptr && (status_dsp == SS_STOPPED || status_dsp == SS_PAUSED)) fadesOut = true;
+  if (insert.active() && (status_dsp == SS_STOPPED || status_dsp == SS_PAUSED)) fadesOut = true;
   if (endsThisBlock) {
     dspFunc_end();
   } else if (fadesOut) {
@@ -953,13 +924,7 @@ Bool YSE::SOUND::implementationObject::dspFunc_render() {
   ///////////////////////////////////////////
   // apply post dsp if needed
   ///////////////////////////////////////////
-  if (post_dsp != nullptr) {
-    DSP::dspObject* ptr = post_dsp;
-    while (ptr) {
-      if (!ptr->bypass()) ptr->process(*buffer);
-      ptr = ptr->link();
-    }
-  }
+  insert.process(*buffer);
 
   if (borrows) {
     // A DSP source's output is still in its `samples`, which toChannels()
@@ -1008,7 +973,7 @@ Bool YSE::SOUND::implementationObject::dspFunc_volume() {
 
 Bool YSE::SOUND::implementationObject::dspFunc_audible() {
   // A file sound that has to start is silent, unless its insert has a tail.
-  if (playerType == PT_FILE && bufferVolume == 0 && post_dsp == nullptr) return false;
+  if (playerType == PT_FILE && bufferVolume == 0 && !insert.active()) return false;
   return heardLastBlock && fader.getValue() != 0;
 }
 
@@ -1365,42 +1330,6 @@ void YSE::SOUND::implementationObject::toChannels(std::vector<DSP::buffer>& dest
   endMixRead();
 }
 
-void YSE::SOUND::implementationObject::addDSP(DSP::dspObject* ptr) {
-  // Detach any previously-attached DSP from this impl. Clear the OLD
-  // dspObject's back-reference (calledfrom) — otherwise, when the OLD
-  // dspObject is destructed later (e.g. a process-lifetime static at
-  // exit), its destructor's `*calledfrom = nullptr` would write to this
-  // impl's post_dsp field, which may have been freed by deleteJob.
-  // ASan-caught UAF: see Tests/sound/test_sound_impl.cpp "replacing a
-  // DSP plugin clears the old calledfrom".
-  //
-  // The pointer is taken by value, not by reference: a null `ptr` is the
-  // documented detach request (`yse_sound_set_dsp(s, NULL)`), and the old
-  // by-reference signature dereferenced it here on the audio thread
-  // (issue #578). Pointer swap only — no allocation, no locking, so this
-  // stays safe to run from sync() / update().
-  //
-  // The swap runs under the source claim (issue #1340): once ~sound() has
-  // released the sound's caller-owned objects it may already have returned and
-  // the caller freed the old or the new plugin, so neither is touched again.
-  //
-  // The old plugin's back-reference is cleared only while it still points at
-  // this slot (issue #1344): if the caller has since attached the same plugin
-  // to another sound, `calledfrom` belongs to that sound, and clearing it would
-  // leave that sound's post_dsp dangling once the plugin is destroyed.
-  if (!beginSourceRead()) return;
-  severPostDspBackReference();
-
-  post_dsp = ptr;
-  if (post_dsp != nullptr) {
-    post_dsp->calledfrom.store(
-        &post_dsp, std::memory_order_release); // NOSONAR S8417: intentional release — pairs
-                                               // with ~dspObject()'s acquire load and the
-                                               // compare-exchange in ~sound() (#1342)
-  }
-  endSourceRead();
-}
-
 Flt YSE::SOUND::implementationObject::computeVirtualDist(Flt distance, Flt size, Flt volume) {
   // Forwards to the single shared copy in DSP::panner (issue #169). See #205.
   return DSP::panner::computeVirtualDist(distance, size, volume);
@@ -1461,7 +1390,9 @@ bool YSE::SOUND::implementationObject::sortSoundObjects(implementationObject* lh
 
 void YSE::SOUND::implementationObject::removeInterface() {
   // Release the caller-owned source and insert first, so that once ~sound()
-  // returns the caller may free them (issues #1337, #1340).
+  // returns the caller may free them (issues #1337, #1340). The source before the
+  // insert: the audio thread then plays no block without its effect, but fades
+  // out from the last one that had it.
   releaseBorrowedSource();
   insert.attach(nullptr);
   // Last: from here on the delete job may free this impl.
@@ -1484,26 +1415,6 @@ void YSE::SOUND::implementationObject::releaseBorrowedSource() {
     expected = SOURCE_IDLE;
     std::this_thread::yield();
   }
-  // No engine thread touches post_dsp or the plugin from here on, so this
-  // thread owns them now. Sever the plugin's back-reference to our slot (issue
-  // #1340), as the release transition used to do an update later (#838):
-  // otherwise destroying the plugin would write through it into this impl, and
-  // the release transition would read a plugin the caller already freed. The
-  // plugin itself is still shared: the audio thread may be attaching it to
-  // another sound right now, so the ownership test is a compare-exchange that
-  // keeps the back-reference it has since taken to that owner (issue #1342).
-  severPostDspBackReference();
-}
-
-void YSE::SOUND::implementationObject::severPostDspBackReference() {
-  DSP::dspObject* fx = post_dsp;
-  if (fx == nullptr) return;
-  DSP::dspObject** expected = &post_dsp;
-  fx->calledfrom.compare_exchange_strong(
-      expected, nullptr, std::memory_order_acq_rel,
-      std::memory_order_acquire); // NOSONAR S8417: intentional acq_rel — a plain load and
-                                  // store here raced addDSP() of the same plugin on another
-                                  // sound (issue #1342)
 }
 
 bool YSE::SOUND::implementationObject::beginSourceRead() {

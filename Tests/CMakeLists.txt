@@ -588,6 +588,7 @@ set(YSE_TEST_SOURCES
   sound/test_sound_bus.cpp
   sound/test_virtual_finder.cpp
   sound/test_manager_alloc.cpp
+  sound/test_insert_detach.cpp
   sound/test_insert_prepare.cpp
   synth/test_synth.cpp
   synth/test_synth_keyboard.cpp

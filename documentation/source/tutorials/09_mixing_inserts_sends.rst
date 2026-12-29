@@ -71,8 +71,10 @@ levels are ramped internally, so they are safe to set every control tick:
    :language: cpp
    :lines: 83-98
 
-Passing ``nullptr`` to ``setDSP`` detaches the insert chain; the engine takes
-no ownership of the modules, so they must outlive the channel.
+Passing ``nullptr`` to ``setDSP`` detaches the insert chain. The engine takes
+no ownership of the modules: they must live until the chain is detached or the
+channel is gone. Once ``setDSP`` returns, the audio thread is out of the old
+chain.
 
 Tearing down routing
 --------------------
@@ -92,8 +94,8 @@ What you learned
   with ``dspObject::link``.
 - ``channel::makeReturn`` turns a channel into a return bus;
   ``channel::send`` / ``setSendLevel`` feed it from other channels.
-- The engine never owns insert or return effects — they must outlive the
-  channel, and routing should be torn down before they destruct.
+- The engine never owns insert or return effects: tear the routing down
+  before you destroy them.
 
 Next
 ----

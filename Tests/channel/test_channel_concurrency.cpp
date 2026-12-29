@@ -35,6 +35,7 @@
 #include "support/pool_blocker.hpp"
 #include "sound/soundManager.h"
 #include "internal/time.h"
+#include "support/insert_state.hpp"
 #include "support/null_device.hpp"
 #include "support/timer_pacing.hpp"
 
@@ -83,10 +84,8 @@ namespace {
   }
 
   // A no-op insert used as a readiness fence, as in test_channel_metering.cpp:
-  // an insert message is applied in sync(), which the manager runs only for an
-  // impl it has promoted to OBJECT_READY, and the `calledfrom` back-pointer is
-  // written on this (the update) thread. Attach, wait for it, detach, wait for
-  // it to clear.
+  // an insert starts in sync(), which the manager runs only for an impl it has
+  // promoted to OBJECT_READY, on this (the update) thread.
   struct FenceDsp : YSE::DSP::dspObject {
     void create() override {}
     void process(std::vector<YSE::DSP::buffer>&) override {}
@@ -96,10 +95,9 @@ namespace {
     // Static so a still-attached fence on the timeout path points at live memory.
     static FenceDsp fence;
     c.setDSP(&fence);
-    const bool attached = drainUntil([] { return fence.calledfrom != nullptr; });
+    const bool ready = drainUntil([] { return TestHelpers::insertActive(fence); });
     c.setDSP(nullptr);
-    const bool detached = drainUntil([] { return fence.calledfrom == nullptr; });
-    return attached && detached;
+    return ready;
   }
 
 } // namespace

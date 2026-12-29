@@ -199,8 +199,18 @@ namespace YSE {
      *  The effect must honour the N-channel ``dspObject::process`` contract
      *  (process every channel of the buffer). Chain several effects with
      *  ``dspObject::link``. Pass ``nullptr`` to detach. The engine takes no
-     *  ownership — the ``dspObject`` must outlive the channel or be detached
-     *  first.
+     *  ownership: detach the chain, or destroy the channel, before you destroy
+     *  an effect of it.
+     *
+     *  Once this returns, the engine no longer runs or touches the chain that
+     *  was here before, and it may be destroyed at once. When the audio thread
+     *  is inside that chain, this waits until its block is done (issue #1636).
+     *  The same goes for ``~channel()``.
+     *
+     *  To detach or replace a chain takes effect at once. A chain on a channel
+     *  that has none starts with the next ``System().update()``, like every
+     *  other change. A chain has one owner: one that is still attached
+     *  elsewhere moves here.
      *
      *  Sets the effects up for the channels of the output layout before it
      *  returns (``dspObject::prepare``), which can take milliseconds. The audio
@@ -303,9 +313,7 @@ namespace YSE {
     std::string logName; // label passed to create(); used for log output
     CHANNEL::implementationObject* pimpl;
 
-    // Cached head of the attached insert chain (interface-side mirror of the
-    // impl's insert_dsp). Used by getDSP() and to skip redundant messages when
-    // setDSP() is called with an unchanged pointer. Not owned.
+    // The insert chain that was set last, for getDSP(). Not owned.
     DSP::dspObject* _dsp{nullptr};
 
     // Bus addressing state. Empty busName = anonymous = not on the bus.

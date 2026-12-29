@@ -52,9 +52,8 @@ YSE::DSP::dspObject* YSE::DSP::dspObject::link() {
 
 void YSE::DSP::dspObject::unlink() {
   // Detach the forward edge only (#391): clear our next pointer and the
-  // detached neighbour's previous back-pointer. calledfrom is deliberately
-  // untouched — that is the sound/channel attachment back-reference, owned by
-  // setDSP / engine teardown.
+  // detached neighbour's previous back-pointer. A chain that is attached stays
+  // attached.
   const std::scoped_lock lock(setupMutex());
   if (next != nullptr) {
     next->previous = nullptr;
@@ -63,8 +62,7 @@ void YSE::DSP::dspObject::unlink() {
 }
 
 YSE::DSP::dspObject::dspObject()
-  : calledfrom(nullptr),
-    next(nullptr),
+  : next(nullptr),
     previous(nullptr),
     slot(nullptr),
     preparedFor(0),
@@ -78,16 +76,10 @@ YSE::DSP::dspObject::dspObject()
 }
 
 YSE::DSP::dspObject::~dspObject() {
-  {
-    const std::scoped_lock lock(setupMutex());
-    if (previous != nullptr) previous->next = next;
-    if (next != nullptr) next->previous = previous;
-    if (slot != nullptr) slot->chain = nullptr;
-  }
-  dspObject** owner = calledfrom.load(
-      std::memory_order_acquire); // NOSONAR S8417: intentional acquire — pairs with the
-                                  // engine's release store when it attaches this object
-  if (owner != nullptr) *owner = nullptr;
+  const std::scoped_lock lock(setupMutex());
+  if (previous != nullptr) previous->next = next;
+  if (next != nullptr) next->previous = previous;
+  if (slot != nullptr) slot->set(nullptr);
 }
 
 void YSE::DSP::dspObject::createIfNeeded() {

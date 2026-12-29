@@ -42,6 +42,13 @@ namespace YSE {
      *  effect's parameters.
      *
      *  Chain instances together with ``link``: ``a.link(b); b.link(c);``.
+     *
+     *  Detach a chain before you destroy an object of it, or destroy the sound
+     *  or channel that has it. When ``setDSP`` returns, the audio thread is out
+     *  of the chain that was there, and all of it may be destroyed (issue #1636).
+     *  ``~dspObject`` also takes a chain out of its sound or channel, but only
+     *  after the destructor of your own class: that is too late while blocks are
+     *  rendered on another thread.
      */
     class API dspObject {
     public:
@@ -136,15 +143,13 @@ namespace YSE {
        *
        *  Clears this object's ``next`` pointer and the detached neighbour's
        *  ``previous`` back-pointer, so the neighbour becomes a standalone
-       *  (potential) chain head. A no-op when nothing is linked. It does NOT
-       *  touch ``calledfrom`` — the sound/channel attachment back-reference is
-       *  owned by ``setDSP`` / engine teardown and only meaningful on a chain
-       *  head.
+       *  (potential) chain head. A no-op when nothing is linked. It does not
+       *  detach the chain from its sound or channel.
        *
        *  RT-safety: the audio thread walks ``next`` pointers lock-free every
        *  block. To restructure a chain that is attached to a live sound or
-       *  channel, detach the chain from its owner first (``setDSP(nullptr)``
-       *  — a pointer swap applied on the audio thread), ``unlink()`` and
+       *  channel, detach the chain from its owner first (``setDSP(nullptr)``,
+       *  which returns once the audio thread is out of it), ``unlink()`` and
        *  re-``link()`` the objects into the new order, then re-attach the new
        *  head. That keeps the audio thread from ever observing a half-rewired
        *  chain; effect DSP state survives because the objects themselves are
@@ -197,15 +202,6 @@ namespace YSE {
         return _lfoFrequency;
       }
 
-      /** @internal Engine-managed back-pointer. Treat as private.
-       *
-       *  Atomic (issue #1342): the thread that destroys a sound clears it
-       *  while the audio thread can attach the same object to another sound.
-       *  The engine clears it only with a compare-exchange against its own
-       *  slot. It has the size and alignment of a plain pointer.
-       */
-      std::atomic<dspObject**> calledfrom;
-
     protected:
       /** @brief Subclass helper: run ``create`` unless it has run.
        *
@@ -243,15 +239,6 @@ namespace YSE {
       LFO_TYPE _lfoType;
       aFlt _lfoFrequency;
     };
-
-    // dspObject::calledfrom became atomic in issue #1342. Keep the class
-    // layout what it was with a plain pointer, and the audio thread's access
-    // to it lock-free.
-    static_assert(sizeof(std::atomic<dspObject**>) == sizeof(dspObject**) &&
-                      alignof(std::atomic<dspObject**>) == alignof(dspObject**),
-                  "dspObject::calledfrom must keep the layout of a plain pointer");
-    static_assert(std::atomic<dspObject**>::is_always_lock_free,
-                  "dspObject::calledfrom must be lock-free on the audio thread");
 
     /**
      *  @brief Base class for DSP-driven sound sources.

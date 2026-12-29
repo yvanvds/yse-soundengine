@@ -35,8 +35,8 @@ namespace YSE {
       API exposes: listener depth below the water plane.
 
       - attach() places the module at the head of the target channel's insert
-        chain through the ordinary channel::setDSP message path — the channel
-        implementation carries no underwater knowledge any more.
+        chain through the ordinary channel::setDSP path — the channel
+        implementation carries no underwater knowledge.
       - setDepth() is the control-rate default driver: it writes the module's
         depth parameter (a wait-free atomic store the audio thread picks up on
         the next block) and toggles/positions the underwater reverb zone,
@@ -52,8 +52,8 @@ namespace YSE {
 
       /** Attach the engine's module instance to `target`'s insert slot via
        *  the ordinary channel::setDSP path. Only one channel carries the
-       *  stock effect at a time: re-attaching to a different channel severs
-       *  the previous link first. */
+       *  stock effect at a time: attaching it to a different channel moves
+       *  it. */
       underWaterEffect& attach(const channel& target);
 
       /** The default spatial driver: listener depth below the water plane,
@@ -81,7 +81,6 @@ namespace YSE {
       // every parameter it has sent, so the zone has to be a fresh object for
       // the preset to reach a fresh implementation (issue #715).
       std::unique_ptr<reverb> verb;
-      const channel* lastTarget; // identity comparison only, never dereferenced
     };
 
     underWaterEffect& UnderWaterEffect();

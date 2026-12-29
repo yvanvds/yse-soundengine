@@ -152,7 +152,6 @@ TEST_SUITE("channel") {
     CHECK(REMOVE_SEND != SET_GENERATION);
     // and distinct from the pre-existing ids
     CHECK(ADD_SEND != VOLUME);
-    CHECK(ADD_SEND != ATTACH_DSP);
     CHECK(SET_GENERATION != ATTACH_REVERB);
   }
 

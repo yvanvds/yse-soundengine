@@ -225,14 +225,9 @@ YSE::channel& YSE::channel::attachReverb() {
 
 YSE::channel& YSE::channel::setDSP(YSE::DSP::dspObject* value) {
   if (pimpl == nullptr) return *this;
-  if (_dsp != value) {
-    _dsp = value;
-    pimpl->insert.attach(value); // sets it up here, not in its first block (issue #1632)
-    CHANNEL::messageObject m;
-    m.ID = CHANNEL::ATTACH_DSP;
-    m.ptrValue = value;
-    pimpl->sendMessage(m);
-  }
+  _dsp = value;
+  // Not in a message: the caller may destroy the old one next (issue #1636).
+  pimpl->insert.attach(value);
   return (*this);
 }
 
