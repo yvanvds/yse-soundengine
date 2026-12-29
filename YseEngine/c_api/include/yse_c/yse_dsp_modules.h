@@ -180,6 +180,11 @@ YSE_C_API unsigned int yse_dsp_granulator_get_grain_frequency(YseDspObject* obj)
 YSE_C_API void yse_dsp_granulator_set_grain_length(YseDspObject* obj, unsigned int samples,
                                                    unsigned int random_samples);
 YSE_C_API unsigned int yse_dsp_granulator_get_grain_length(YseDspObject* obj);
+/** A grain plays at 1 + pitch times the normal speed: 0, the initial value, is
+   unchanged, 1 is an octave up, -0.5 an octave down. Below -1 it plays backwards
+   (-2 is backwards at normal speed); at -1 it holds a single sample. Every grain
+   adds a random value between -random and random to pitch; 0 or less adds
+   nothing. The getter returns pitch. */
 YSE_C_API void yse_dsp_granulator_set_grain_transpose(YseDspObject* obj, float pitch, float random);
 YSE_C_API float yse_dsp_granulator_get_grain_transpose(YseDspObject* obj);
 YSE_C_API void yse_dsp_granulator_set_gain(YseDspObject* obj, float value);

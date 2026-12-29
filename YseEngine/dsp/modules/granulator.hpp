@@ -87,12 +87,20 @@ namespace YSE {
         /**
          *  @brief Set the grain pitch shift.
          *
-         *  @param pitch  Pitch multiplier (1.0 = unchanged, 2.0 = octave up).
-         *  @param random Random pitch variation.
+         *  A grain plays its part of the recording at ``1 + pitch`` times the
+         *  normal speed, plus its own random amount.
+         *
+         *  @param pitch  Change of the playback speed: 0, the initial value, is
+         *                unchanged, 1 is an octave up and -0.5 an octave down.
+         *                Below -1 the grain plays backwards: -2 is backwards at
+         *                normal speed. At -1 it holds a single sample.
+         *  @param random Every grain adds a random value between ``-random`` and
+         *                ``random`` to ``pitch``. More than ``1 + pitch`` makes
+         *                some grains play backwards. 0 or less adds nothing.
          */
         granulator& grainTranspose(Flt pitch, Flt random = 0);
 
-        /** @brief Current grain pitch multiplier. */
+        /** @brief Current grain pitch shift, without the random part; 0 is unchanged. */
         Flt grainTranspose() {
           return parmTranspose;
         }

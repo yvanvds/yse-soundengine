@@ -9,6 +9,7 @@
 
 #include <doctest/doctest.h>
 #include <cmath>
+#include <limits>
 #include <memory>
 #include <vector>
 #include "dsp/modules/sineWave.hpp"
@@ -499,6 +500,86 @@ TEST_SUITE("dsp") {
       }
     }
     CHECK(heard[0] == heard[1]); // so no grain was left out
+  }
+
+  TEST_CASE("granulator: a grain plays at 1 + grainTranspose, backwards below 0 (#1639)") {
+    // The recording is always the same ramp, so the step of the output is the speed.
+    constexpr UInt poolSize = 4096;
+    struct Speeds {
+      Flt transpose;
+      Flt speed;
+    };
+    for (const Speeds& s : {Speeds{0.f, 1.f}, Speeds{1.f, 2.f}, Speeds{-0.5f, 0.5f},
+                            Speeds{-1.f, 0.f}, Speeds{-2.f, -1.f}, Speeds{-3.f, -2.f}}) {
+      CAPTURE(s.transpose);
+      YSE::RandomSeed(1639);
+      YSE::DSP::MODULES::granulator g(poolSize, 1);
+      g.grainFrequency(100).grainLength(3000).grainTranspose(s.transpose);
+      g.prepare(1);
+      MULTICHANNELBUFFER buf(1);
+      UInt pos = 0;
+      int steps = 0;
+      int wraps = 0;
+      float last = 0.f;
+      // Half speed holds every sample twice, so compare two samples apart.
+      float before = 0.f;
+      const float expected = 2.f * s.speed / poolSize;
+      const float wrap = s.speed < 0.f ? 1.f : -1.f;
+      for (int b = 0; b < 1000; ++b) {
+        float* p = buf[0].getPtr();
+        for (UInt i = 0; i < YSE::STANDARD_BUFFERSIZE; ++i) {
+          p[i] = static_cast<float>(pos) / poolSize;
+          pos = (pos + 1) % poolSize;
+        }
+        g.process(buf);
+        for (UInt i = 0; i < YSE::STANDARD_BUFFERSIZE; ++i) {
+          if (p[i] != 0.f && p[i] - before == expected) steps++;
+          if (p[i] - before == expected + wrap) wraps++;
+          before = last;
+          last = p[i];
+        }
+      }
+      CHECK(steps > 20000);
+      if (s.speed != 0.f) CHECK(wraps > 0);
+    }
+  }
+
+  TEST_CASE("granulator: no grainTranspose reads outside the recording (#1639)") {
+    // Backwards ran off the start of the recording, and a step longer than the
+    // recording off its end. The sanitizer is the full check; without one a read
+    // far outside crashes, and any other is not the constant 1.
+    constexpr float inf = std::numeric_limits<float>::infinity();
+    constexpr float nan = std::numeric_limits<float>::quiet_NaN();
+    constexpr float big = std::numeric_limits<float>::max();
+    struct Transpose {
+      Flt pitch;
+      Flt random;
+    };
+    for (const Transpose& t :
+         {Transpose{0.f, 2.f}, Transpose{-2.f, 0.f}, Transpose{-1.f, 1e-6f}, Transpose{-1.3f, 0.f},
+          Transpose{5000.f, 0.f}, Transpose{-5000.f, 0.f}, Transpose{0.f, 5000.f},
+          Transpose{big, 0.f}, Transpose{-big, big}, Transpose{0.f, big}, Transpose{inf, 0.f},
+          Transpose{-inf, 0.f}, Transpose{0.f, inf}, Transpose{nan, 0.f}, Transpose{0.f, nan}}) {
+      CAPTURE(t.pitch);
+      CAPTURE(t.random);
+      YSE::RandomSeed(1639);
+      YSE::DSP::MODULES::granulator g(600, 1);
+      g.grainFrequency(400).grainLength(4800).grainTranspose(t.pitch, t.random);
+      GrainSum grains(g);
+      for (int b = 0; b < 100; ++b)
+        grains.next(); // the recording is all ones after this
+      float most = 0.f;
+      bool inside = true;
+      for (int b = 0; b < 1000; ++b) {
+        const float* out = grains.next();
+        for (UInt i = 0; i < YSE::STANDARD_BUFFERSIZE; ++i) {
+          inside = inside && out[i] >= 0.f && out[i] < 1.01f;
+          most = std::fmax(most, out[i]);
+        }
+      }
+      CHECK(inside);
+      CHECK(most >= 1.f);
+    }
   }
 
   TEST_CASE("granulator: setter/getter round-trips for grain parameters") {

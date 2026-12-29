@@ -11,6 +11,7 @@
 #include "granulator.hpp"
 #include "../../utils/misc.hpp"
 #include "../math_functions.h"
+#include <cmath>
 #include <iostream>
 
 namespace YSE {
@@ -33,7 +34,11 @@ namespace YSE {
           this->grainLength = grainLength;
           this->waitTime = waitTime;
           this->pool = pool;
-          this->pitch = pitch;
+
+          // advance() wraps once, so a step stays shorter than the pool. Whole
+          // rounds do not change where it lands (#1639).
+          this->pitch = std::fmod(pitch, static_cast<Flt>(pool->getLength()));
+          if (!std::isfinite(this->pitch)) this->pitch = 1.f;
 
           // determine start position (#640): the random range is the pool
           // length minus the grain length, computed in signed arithmetic and
@@ -52,12 +57,25 @@ namespace YSE {
           this->currentGain = 0;
         }
 
+        // One step through the recording, in either direction (#1639).
+        void advance(Flt length) {
+          poolPos += pitch;
+          if (poolPos >= length) {
+            poolPos -= length;
+          } else if (poolPos < 0) {
+            poolPos += length;
+            // just below 0 rounds to the length itself
+            if (poolPos >= length) poolPos = 0;
+          }
+        }
+
         void process(DSP::buffer* pool, DSP::buffer* output) {
           if (state == GS_STOPPED) return;
           Flt* poolPtr = pool->getPtr();
 
           Flt* outPtr = output->getPtr();
           UInt n = output->getLength();
+          const auto length = static_cast<Flt>(pool->getLength());
 
           if (state == GS_START) {
             while (n-- && --waitTime)
@@ -76,8 +94,7 @@ namespace YSE {
             while (n-- && currentGain < 1 && grainLength > currentGain * 100) {
               *outPtr++ += poolPtr[(UInt)poolPos] * currentGain;
               currentGain += 0.005;
-              poolPos += pitch;
-              if (poolPos >= pool->getLength()) poolPos -= pool->getLength();
+              advance(length);
               grainLength--;
             }
             if (grainLength <= currentGain * 100) {
@@ -92,8 +109,7 @@ namespace YSE {
           if (state == GS_SUSTAIN) {
             while (n-- && (grainLength - 100) > 0) {
               *outPtr++ += poolPtr[(UInt)poolPos];
-              poolPos += pitch;
-              if (poolPos >= pool->getLength()) poolPos -= pool->getLength();
+              advance(length);
               grainLength--;
             }
             if (grainLength <= 100) {
@@ -106,8 +122,7 @@ namespace YSE {
             while (n-- && currentGain > 0) {
               *outPtr++ += poolPtr[(UInt)poolPos] * currentGain;
               currentGain -= 0.01;
-              poolPos += pitch;
-              if (poolPos >= pool->getLength()) poolPos -= pool->getLength();
+              advance(length);
               grainLength--;
             }
             if (currentGain <= 0) {
