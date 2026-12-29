@@ -68,6 +68,7 @@
 #include "midi/device.hpp"
 #include "midi/midiDeviceManager.h"
 #include "midi/midiOutSender.h"
+#include "support/midi_port_list.hpp"
 #include "support/timer_pacing.hpp"
 #include "patcher/inlet.h"
 #include "patcher/midi/mMidiOut.h"
@@ -598,42 +599,42 @@ TEST_SUITE("patcher") {
       MESSAGE("no virtual MIDI ports on this host");
       return;
     }
-    int index = -1;
-    for (unsigned int i = 0; i < devices.getNumMidiOutDevices(); i++) {
-      if (devices.getMidiOutDeviceName(i).find(name) != std::string::npos) {
-        index = static_cast<int>(i);
-      }
-    }
-    REQUIRE(index >= 0);
 
-    // An earlier test's port may still be closing.
-    REQUIRE(TestHelpers::pacedUntil(5000, [&] { return devices.openMidiOutPortCount() == 0; }));
     for (const bool rendering : {false, true}) {
       for (const bool clear : {false, true}) {
         CAPTURE(rendering);
         CAPTURE(clear);
-        patcherImplementation patch{1, nullptr};
-        if (rendering) REQUIRE(patch.Mount());
-        const auto block = [&] {
-          if (rendering) patch.Calculate(YSE::T_DSP);
-        };
-        REQUIRE(patch.CreateObject(YSE::OBJ::G_INT, "") != nullptr);
-        YSE::pHandle* out = patch.CreateObject(YSE::OBJ::M_OUT, std::to_string(index));
-        REQUIRE(out != nullptr);
-        // Refused lists, so nothing is played: the first opens the port.
-        out->SetListData(0, kRefusedList);
-        MidiPortOpener().WaitIdle();
-        out->SetListData(0, kRefusedList);
-        block();
-        REQUIRE(devices.openMidiOutPortCount() == 1u);
+        TestHelpers::onSteadyMidiPorts([&] {
+          // An earlier test's port, or an earlier attempt's, may still be closing.
+          REQUIRE(
+              TestHelpers::pacedUntil(5000, [&] { return devices.openMidiOutPortCount() == 0; }));
+          const int index = TestHelpers::awaitMidiPort(name, /*outputs=*/true);
+          REQUIRE(index >= 0);
+          patcherImplementation patch{1, nullptr};
+          if (rendering) REQUIRE(patch.Mount());
+          const auto block = [&] {
+            if (rendering) patch.Calculate(YSE::T_DSP);
+          };
+          REQUIRE(patch.CreateObject(YSE::OBJ::G_INT, "") != nullptr);
+          YSE::pHandle* out = patch.CreateObject(YSE::OBJ::M_OUT, std::to_string(index));
+          REQUIRE(out != nullptr);
+          // Refused lists, so nothing is played: the first opens the port.
+          out->SetListData(0, kRefusedList);
+          MidiPortOpener().WaitIdle();
+          if (TestHelpers::findMidiPort(name, /*outputs=*/true) != index) return false;
+          out->SetListData(0, kRefusedList);
+          block();
+          REQUIRE(devices.openMidiOutPortCount() == 1u);
 
-        if (clear) {
-          patch.Clear();
-        } else {
-          patch.DeleteObject(out);
-        }
-        CHECK(TestHelpers::pacedPump(
-            2000, [&] { return devices.openMidiOutPortCount() == 0; }, block));
+          if (clear) {
+            patch.Clear();
+          } else {
+            patch.DeleteObject(out);
+          }
+          CHECK(TestHelpers::pacedPump(
+              2000, [&] { return devices.openMidiOutPortCount() == 0; }, block));
+          return true;
+        });
       }
     }
   }

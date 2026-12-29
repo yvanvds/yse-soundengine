@@ -44,6 +44,7 @@
 #include "synth/synthInterface.hpp"
 #include "yse_c/yse_midi.h"
 #include "support/midi_dispatch_tester.hpp"
+#include "support/midi_port_list.hpp"
 #include "support/timer_pacing.hpp"
 
 namespace {
@@ -805,7 +806,6 @@ TEST_SUITE("midi") {
     // open set the callback before the input thread starts.
     const std::string name =
         "yse-busy-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count());
-    auto& devices = YSE::MIDI::DeviceManager();
     YSE::midiOut source;
     if (source.createVirtual(name + "-out") != YSE::MIDI::VP_OPENED) {
       MESSAGE("no virtual MIDI ports on this host");
@@ -830,29 +830,29 @@ TEST_SUITE("midi") {
     {
       const MidiStream stream(source);
       for (int i = 0; i < 10; ++i) {
-        unsigned int index = 0;
-        const unsigned int inputs = devices.getNumMidiInDevices();
-        while (index < inputs &&
-               devices.getMidiInDeviceName(index).find(name + "-out") == std::string::npos)
-          ++index;
-        REQUIRE(index < inputs);
-        in.create(index);
-        closeWhileBusy();
+        TestHelpers::onSteadyMidiPorts([&] {
+          const int index = TestHelpers::awaitMidiPort(name + "-out", /*outputs=*/false);
+          REQUIRE(index >= 0);
+          in.create(static_cast<unsigned int>(index));
+          if (TestHelpers::findMidiPort(name + "-out", /*outputs=*/false) != index) return false;
+          closeWhileBusy();
+          return true;
+        });
       }
     }
 
     for (int i = 0; i < 10; ++i) {
-      REQUIRE(in.createVirtual(name + "-in") == YSE::MIDI::VP_OPENED);
-      unsigned int index = 0;
-      const unsigned int outputs = devices.getNumMidiOutDevices();
-      while (index < outputs &&
-             devices.getMidiOutDeviceName(index).find(name + "-in") == std::string::npos)
-        ++index;
-      REQUIRE(index < outputs);
-      YSE::midiOut out;
-      out.create(index);
-      const MidiStream stream(out);
-      closeWhileBusy();
+      TestHelpers::onSteadyMidiPorts([&] {
+        REQUIRE(in.createVirtual(name + "-in") == YSE::MIDI::VP_OPENED);
+        const int index = TestHelpers::awaitMidiPort(name + "-in", /*outputs=*/true);
+        REQUIRE(index >= 0);
+        YSE::midiOut out;
+        out.create(static_cast<unsigned int>(index));
+        if (TestHelpers::findMidiPort(name + "-in", /*outputs=*/true) != index) return false;
+        const MidiStream stream(out);
+        closeWhileBusy();
+        return true;
+      });
     }
   }
 
