@@ -119,6 +119,12 @@ namespace YSE {
       */
       const CHANNEL::implementationObject* attachedChannel() const;
 
+      /** Diagnostic: the effective reverb that the last update() calculated. Like
+          attachedChannel(), a test call: read it only while no audio callback
+          runs (issue #1647).
+      */
+      reverb& effectiveReverb();
+
       /** If the reverb is attached to a channel, it will be applied here
        */
       void process(CHANNEL::implementationObject* ptr);

@@ -278,7 +278,7 @@ void YSE::REVERB::managerObject::update() {
         for (Int j = 0; j < 4; j++) {
           calculatedValues.earlyGain[j] += g->earlyGain[j] * (1 - partial);
           calculatedValues.earlyPtr[j] =
-              static_cast<Int>(calculatedValues.earlyPtr[j] + g->earlyGain[j] * (1 - partial));
+              static_cast<Int>(calculatedValues.earlyPtr[j] + g->earlyPtr[j] * (1 - partial));
         }
       }
     }
@@ -302,6 +302,10 @@ void YSE::REVERB::managerObject::channelReleased(const YSE::CHANNEL::implementat
 
 const YSE::CHANNEL::implementationObject* YSE::REVERB::managerObject::attachedChannel() const {
   return reverbChannel;
+}
+
+YSE::reverb& YSE::REVERB::managerObject::effectiveReverb() {
+  return calculatedValues;
 }
 
 void YSE::REVERB::managerObject::process(YSE::CHANNEL::implementationObject* ptr) {
