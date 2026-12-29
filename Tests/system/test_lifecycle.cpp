@@ -530,6 +530,29 @@ TEST_SUITE("lifecycle") {
     YSE::System().close();
   }
 
+  // Regression test for issue #1650: the manager's calculated reverb is in its list of
+  // reverbs too, at the origin. Its new implementation is active in the first update of
+  // a session, so it counted as a zone for a listener at the origin.
+  TEST_CASE("lifecycle: the first reverb update has only the zone (issue #1650)") {
+    YSE::System().close(); // normalize to a closed engine
+
+    if (!YSE::System().initOffline()) return; // no offline device on this host
+
+    {
+      YSE::reverb zone;
+      zone.create();
+      zone.setSize(10.f).setDryWetBalance(0.f, 1.f).setReflection(0, 200, 0.4f);
+
+      YSE::REVERB::Manager().update();
+      YSE::reverb& effective = YSE::REVERB::Manager().effectiveReverb();
+      CHECK(effective.getWet() == doctest::Approx(1.f));
+      CHECK(effective.getDry() == doctest::Approx(0.f));
+      CHECK(effective.getReflectionTime(0) == 200);
+    }
+
+    YSE::System().close();
+  }
+
   // Regression test for issue #717: the built-in diagnostic tone must survive a
   // close() -> init() cycle. Same defect family as the underwater zone above,
   // in the sibling process-global singleton.

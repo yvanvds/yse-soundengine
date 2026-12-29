@@ -356,7 +356,6 @@ TEST_SUITE("reverb") {
     auto& mgr = YSE::REVERB::Manager();
     YSE::reverb& global = mgr.getGlobalReverb();
 
-    // Not at the origin: the global reverb counts as a zone there (#1650).
     const auto listenAt = [&](float x) {
       YSE::Listener().pos(YSE::Pos(x, 0.f, 0.f));
       std::this_thread::sleep_for(std::chrono::milliseconds(1));
@@ -397,6 +396,53 @@ TEST_SUITE("reverb") {
     for (int i = 0; i < 4; ++i)
       global.setReflection(i, 0, 0.f);
     listenAt(0.f);
+  }
+
+  // Regression for issue #1650. The global reverb is in the manager's list at the
+  // origin with size 0, so it counted as a zone for a listener exactly there.
+  TEST_CASE("reverb: the global reverb is no zone for a listener at the origin (#1650)") {
+    if (!TestHelpers::engineInit()) return;
+    auto& mgr = YSE::REVERB::Manager();
+    YSE::reverb& global = mgr.getGlobalReverb();
+
+    const auto timeAt = [&](float x) {
+      YSE::Listener().pos(YSE::Pos(x, 0.f, 0.f));
+      std::this_thread::sleep_for(std::chrono::milliseconds(1));
+      YSE::INTERNAL::Time().update();
+      YSE::INTERNAL::ListenerImpl().update();
+      mgr.update();
+      return mgr.effectiveReverb().getReflectionTime(0);
+    };
+
+    global.setActive(true);
+    global.setReflection(0, 400, 0.8f);
+
+    {
+      YSE::reverb zone;
+      zone.create();
+      zone.setPosition(YSE::Pos(20.f, 0.f, 0.f)).setRollOff(20.f);
+      zone.setReflection(0, 200, 0.4f);
+
+      for (const float x : {0.f, 0.01f}) {
+        CAPTURE(x);
+        // In the zone: the zone only.
+        zone.setSize(30.f);
+        CHECK(timeAt(x) == 200);
+        CHECK(mgr.effectiveReverb().getReflectionGain(0) == doctest::Approx(0.4f));
+
+        // Halfway the rolloff: half of each.
+        zone.setSize(10.f);
+        CHECK(std::abs(timeAt(x) - 300) <= 2);
+        CHECK(mgr.effectiveReverb().getReflectionGain(0) == doctest::Approx(0.6f).epsilon(0.01));
+      }
+    }
+
+    // Without a zone the global reverb is still all there is.
+    CHECK(timeAt(0.f) == 400);
+
+    // The global reverb outlives this case.
+    global.setReflection(0, 0, 0.f);
+    timeAt(0.f);
   }
 
   // ─── reverbDSP behavioral tests (no engine required) ─────────────────────────
