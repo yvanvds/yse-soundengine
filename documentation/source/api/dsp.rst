@@ -98,6 +98,15 @@ Generators
 .. doxygenfile:: dsp/generators/bandLimitedOscillators.hpp
    :project: libYSE
 
+An oscillator that moves through the frames of a wavetable, and the set of frames
+that it plays: built in, from a file or from memory. ``~wavetable`` wraps them.
+
+.. doxygenfile:: dsp/generators/wavetableOscillator.hpp
+   :project: libYSE
+
+.. doxygenfile:: dsp/generators/wavetableSet.hpp
+   :project: libYSE
+
 .. doxygenfile:: dsp/generators/click.hpp
    :project: libYSE
 

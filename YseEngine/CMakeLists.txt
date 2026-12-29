@@ -99,6 +99,8 @@ set(YSE_SRCS
   dsp/generators/bandLimitedRandom.cpp
   dsp/generators/whiteSource.cpp
   dsp/generators/bandLimitedOscillators.cpp
+  dsp/generators/wavetableSet.cpp
+  dsp/generators/wavetableOscillator.cpp
   dsp/generators/click.cpp
   dsp/generators/kink.cpp
   dsp/generators/oscillatorBank.cpp
@@ -375,6 +377,7 @@ set(YSE_SRCS
   patcher/generatorObjects/dSeq.cpp
   patcher/generatorObjects/dSync.cpp
   patcher/generatorObjects/dString.cpp
+  patcher/generatorObjects/dWavetable.cpp
   patcher/generatorObjects/dModal.cpp
   patcher/generatorObjects/dReed.cpp
   patcher/generatorObjects/dPhasor.cpp
@@ -941,6 +944,7 @@ set_source_files_properties(
   patcher/generatorObjects/dSeq.cpp
   patcher/generatorObjects/dSync.cpp
   patcher/generatorObjects/dString.cpp
+  patcher/generatorObjects/dWavetable.cpp
   patcher/generatorObjects/dModal.cpp
   patcher/generatorObjects/dReed.cpp
   patcher/generatorObjects/dPhasor.cpp

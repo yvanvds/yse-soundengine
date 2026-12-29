@@ -29449,6 +29449,86 @@
     ],
     "requires_midi_device": false
   },
+  "~wavetable": {
+    "category": "OSC",
+    "description": "A wavetable oscillator that moves through a set of waveforms, built in or from a sound file, with hardly any aliasing. It can bend, sync, mirror and phase-modulate the cycle.",
+    "dsp_classes": [
+      "YSE::DSP::wavetableOscillator",
+      "YSE::DSP::wavetableSet"
+    ],
+    "inlets": [
+      {
+        "accepts": [
+          "BUFFER",
+          "FLOAT",
+          "INT",
+          "LIST"
+        ],
+        "doc": "The frequency: a signal, or a number used while no signal is connected. Also takes a set by name ('saw', 'pulse' or 'vowels'), 'read <file>' with 'frame <samples>' after it if the file does not say how long a frame is, a warp ('none', 'bend', 'sync', 'mirror' or 'phase'), 'frequency <Hz>', 'position <0-1>', 'amount <0-1>', 'reset', which starts the cycle again, and a list of up to three numbers (frequency, position, amount).",
+        "index": 0,
+        "label": "freq",
+        "range": "Hz"
+      },
+      {
+        "accepts": [
+          "BUFFER",
+          "FLOAT",
+          "INT",
+          "LIST"
+        ],
+        "doc": "The place in the set, from the first frame to the last: a signal, or a number used while no signal is connected. Both are smoothed over 128 samples. Takes the same words as the left inlet.",
+        "index": 1,
+        "label": "position",
+        "range": "0 to 1"
+      },
+      {
+        "accepts": [
+          "BUFFER",
+          "FLOAT",
+          "INT",
+          "LIST"
+        ],
+        "doc": "How strong the warp is: a signal, or a number used while no signal is connected. Both are smoothed over 128 samples. Takes the same words as the left inlet.",
+        "index": 2,
+        "label": "amount",
+        "range": "0 to 1"
+      },
+      {
+        "accepts": [
+          "BUFFER",
+          "FLOAT",
+          "INT",
+          "LIST"
+        ],
+        "doc": "Added to the phase, in cycles, for phase modulation: a signal, or a number used while no signal is connected. The warp 'phase' multiplies it by the amount. Takes the same words as the left inlet.",
+        "index": 3,
+        "label": "phase",
+        "range": "any number"
+      }
+    ],
+    "is_dsp": true,
+    "name": "~wavetable",
+    "outlets": [
+      {
+        "doc": "The oscillator.",
+        "index": 0,
+        "label": "out",
+        "link": false,
+        "range": "-1 to 1",
+        "type": "BUFFER"
+      }
+    ],
+    "params": [
+      {
+        "default": "saw",
+        "doc": "The set ('saw', 'pulse', 'vowels' or a sound file) and up to three numbers: the frequency (440), the position (0) and the amount (0), e.g. '~wavetable bell.wav 110 0.5'. Also a warp, and the other words of the left inlet. A set from a later message is saved with the patch, other messages are not.",
+        "name": "set",
+        "range": "a set, then a frequency, a position and an amount",
+        "variadic": true
+      }
+    ],
+    "requires_midi_device": false
+  },
   "~what": {
     "category": "ANALYSIS",
     "description": "Sends an impulse, a 1 for one sample, each time a 0-1 ramp such as a ~phasor passes one of a list of phase values: rhythmic triggers on a phasor clock.",

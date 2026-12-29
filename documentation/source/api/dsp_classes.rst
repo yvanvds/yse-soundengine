@@ -66,6 +66,15 @@ buffer, and the envelopes are triggered by calls or by a gate signal.
    :end-before: // [/guide-signal_generators]
    :dedent:
 
+A :cpp:class:`YSE::DSP::wavetableOscillator` plays a
+:cpp:class:`YSE::DSP::wavetableSet`, which any number of oscillators can share:
+
+.. literalinclude:: ../../../Tests/dsp/test_dsp_class_guide.cpp
+   :language: cpp
+   :start-after: // [guide-wavetable]
+   :end-before: // [/guide-wavetable]
+   :dedent:
+
 .. dsp-classes:: signal_generators input_output
 
 Patcher objects: :doc:`/patcher/objects/signal_generators`, and ``~param`` in

@@ -40,6 +40,7 @@ cmake --build --preset bench
 | | `dsp/bench_oversampler.cpp` | `DSP::oversampler` up and down with nothing in between, by factor (`BM_Oversampler`): what oversampling adds to the cost of the code inside. |
 | | `dsp/bench_analog_filter.cpp` | `DSP::analogFilter`: each model at its default oversampling, and the transistor ladder at each factor (`BM_AnalogFilter_*`). At the default factor that one is not to cost more than a whole `BM_VaVoice_SingleSaw`. |
 | | `dsp/bench_saturator.cpp` | `DSP::saturator`: each shape at its default oversampling, and the soft one at each factor (`BM_Saturator_*`). |
+| | `dsp/bench_wavetable.cpp` | `DSP::wavetableOscillator`: plain, between two frames, and with each warp (`BM_Wavetable_*`), next to `DSP::blSaw` (`BM_BlSaw`). |
 | | `patcher/bench_patcher_voice.cpp` | Patches as synth voices (#1482): a small patch, one of 61 objects and the VA voice at 1, 8, 16 and 32 voices, on their own (`BM_PatchVoice_Render/*`, with `half_block`, the number of voices in half of a block) and in a synth (`BM_Engine_PatchVoiceSynth/*`), and the time and memory to make a copy (`BM_PatchVoice_Copy/*`). |
 | | `dsp/bench_plate_reverb.cpp` | The Dattorro plate reverb's `process()`, stereo and mono (`BM_PlateReverb_*`). |
 | | `internal/bench_mpmcqueue.cpp` | `YSE::mpmcQueue` under 1/4/8 producer-consumer contention (`BM_MpmcQueue_*`) — the cell false-sharing workload of #288. |

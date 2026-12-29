@@ -146,6 +146,7 @@
 #include "generatorObjects/dSeq.h"
 #include "generatorObjects/dSync.h"
 #include "generatorObjects/dString.h"
+#include "generatorObjects/dWavetable.h"
 #include "generatorObjects/dModal.h"
 #include "generatorObjects/dReed.h"
 #include "generatorObjects/dPhasor.h"
@@ -483,6 +484,7 @@ pRegistry::pRegistry() {
   Add(OBJ::D_TRI, dTri::Create);
   Add(OBJ::D_PHASOR, dPhasor::Create);
   Add(OBJ::D_CYCLE, dCycle::Create);
+  Add(OBJ::D_WAVETABLE, dWavetable::Create);
   Add(OBJ::D_NOISE, dNoise::Create);
   Add(OBJ::D_PINK, dPink::Create);
   Add(OBJ::D_RAND, dRand::Create);

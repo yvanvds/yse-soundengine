@@ -51,6 +51,8 @@ set(YSE_TEST_SOURCES
   dsp/test_downsample.cpp
   dsp/test_overdrive.cpp
   dsp/test_saturator.cpp
+  dsp/test_wavetable_set.cpp
+  dsp/test_wavetable_oscillator.cpp
   dsp/test_fold.cpp
   dsp/test_scale.cpp
   dsp/test_normalize.cpp
@@ -394,6 +396,7 @@ set(YSE_TEST_SOURCES
   patcher/test_patcher_signal_downsamp.cpp
   patcher/test_patcher_signal_overdrive.cpp
   patcher/test_patcher_signal_saturate.cpp
+  patcher/test_patcher_signal_wavetable.cpp
   patcher/test_patcher_signal_pong.cpp
   patcher/test_patcher_signal_scale.cpp
   patcher/test_patcher_signal_normalize.cpp
@@ -1862,6 +1865,7 @@ set_source_files_properties(
   patcher/test_patcher_signal_downsamp.cpp
   patcher/test_patcher_signal_overdrive.cpp
   patcher/test_patcher_signal_saturate.cpp
+  patcher/test_patcher_signal_wavetable.cpp
   patcher/test_patcher_signal_pong.cpp
   patcher/test_patcher_signal_scale.cpp
   patcher/test_patcher_signal_normalize.cpp

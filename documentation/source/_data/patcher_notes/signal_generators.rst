@@ -95,6 +95,60 @@ goes back to a frequency in Hz.
    [~phasor 0 0 4 1 0 main] -> [~wave buf]   a bar-long wavetable sweep,
                                               always on the clock's downbeat
 
+.. patcher-object:: ~wavetable
+
+An oscillator with a set of waveforms, the frames, that it moves through. The
+position, from 0 for the first frame to 1 for the last, is the sound: sweep it
+with a ``~line`` or a slow ``~sine``. High notes hardly alias, and low ones keep
+their top. Name a set, then the frequency, the position and the amount of the
+warp (``~wavetable vowels 110 0.5``). Without arguments it is ``saw 440 0 0``.
+
+**Sets.** Three are built in:
+
+- ``saw``: from a sine to a sawtooth.
+- ``pulse``: from a square wave to a narrow pulse.
+- ``vowels``: a, e, i, o and u, at positions 0, 0.25, 0.5, 0.75 and 1.
+
+Any other first word is a sound file with a wavetable, as other synthesizers use
+them (WAV or FLAC, up to 256 frames; of a stereo file the left channel). Most of
+those files say how long a frame is. If one does not, add it in samples, as in
+``~wavetable bell.wav 110 0 frame 1024``. Without that a file of up to 4096 samples
+is a single frame, and a longer one has frames of 2048.
+
+``saw``, ``pulse``, ``vowels`` or ``read <file>`` in a message changes the set. It is
+made in the background, and the sound fades to it in 512 samples. A file that can't
+be used gives a line in the log, and the old set plays on. The new set is saved with
+the patch; other messages are not.
+
+**Warp.** Changes the shape of the cycle, by the amount in the third inlet, from 0
+to 1. At 0 nothing changes.
+
+- ``bend``: the first half of the cycle goes faster and the second slower.
+- ``sync``: the cycle repeats up to 8 times inside the period, for the sound of hard
+  sync. Sweep the amount.
+- ``mirror``: mixes in the cycle played forward and back.
+- ``phase``: the amount is how strongly the right inlet modulates the phase.
+- ``none``: no warp.
+
+A high amount on a high note can alias.
+
+**Inlets.** The frequency, the position, the amount and the phase are each a number
+or a signal. While a signal is connected it wins. The position and the amount are
+smoothed over 128 samples. The phase is added to that of the oscillator, in cycles.
+An oscillator there is phase modulation, with any warp.
+
+The words ``frequency <Hz>``, ``position <x>``, ``amount <x>``, a warp, or a list of
+up to three numbers work in every inlet, and a message can have several of these, as
+in ``sync 220 0.3 0.8``. ``reset`` starts the cycle again.
+
+.. code-block:: text
+
+   [~sine 0.1] -> [~* 0.5] -> [~+ 0.5] -> second inlet of [~wavetable vowels 110]
+   a voice that goes slowly from vowel to vowel
+
+   [~line 1] -> third inlet of [~wavetable saw 110 1 1 sync]
+   send the line ``0 800`` for a sync sweep
+
 .. patcher-object:: ~saw
 
 A sawtooth that rises from -1 to 1 once per cycle and drops back: every

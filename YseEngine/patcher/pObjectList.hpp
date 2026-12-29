@@ -11,6 +11,7 @@ namespace YSE {
    *  ``.`` marks control-rate objects.
    *
    *  - DSP generators: ``D_SINE``, ``D_SAW``, ``D_NOISE``, ``D_PHASOR``, ``D_CYCLE``,
+   *    ``D_WAVETABLE`` (moves through a set of waveforms, built in or from a file),
    *    ``D_PINK`` (pink noise), ``D_RAND`` (interpolated random signal),
    *    ``D_RECT`` and ``D_TRI`` (antialiased pulse and triangle; ``D_SAW`` is
    *    antialiased too), ``D_CLICK`` (an impulse or short waveform on a bang),
@@ -330,6 +331,7 @@ namespace YSE {
     DEFOBJ(D_TRI, "~tri");
     DEFOBJ(D_PHASOR, "~phasor");
     DEFOBJ(D_CYCLE, "~cycle");
+    DEFOBJ(D_WAVETABLE, "~wavetable");
     DEFOBJ(D_NOISE, "~noise");
     DEFOBJ(D_PINK, "~pink");
     DEFOBJ(D_RAND, "~rand");
