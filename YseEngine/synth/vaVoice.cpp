@@ -528,8 +528,11 @@ namespace YSE {
       const Flt lfoRate = p.lfoRate.load(std::memory_order_relaxed);
       Flt lfoS = 0.f;
       {
-        DSP::buffer& lb = lfoOsc(lt, lfoRate, n > 0 ? n : STANDARD_BUFFERSIZE);
-        if (n > 0) lfoS = lb.getPtr()[n - 1] * 2.f - 1.f;
+        // DSP::lfo gives a constant 1 when it is off or at 0 Hz. Here that is no shift (#1637).
+        const bool runs = lt != DSP::LFO_NONE && lfoRate > 0.f;
+        DSP::buffer& lb =
+            lfoOsc(runs ? lt : DSP::LFO_NONE, lfoRate, n > 0 ? n : STANDARD_BUFFERSIZE);
+        if (runs && n > 0) lfoS = lb.getPtr()[n - 1] * 2.f - 1.f;
       }
 
       // Per-oscillator phase increments and mix levels (block-rate).
