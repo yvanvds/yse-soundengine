@@ -1323,8 +1323,7 @@ TEST_SUITE("devicelayer") {
   // Asserted on what the engine actually mixes into, not just on what the
   // manager was told: getNumberOfOutputs() alone would pass on a manager that
   // stored the request and never applied it. The master resize happens in
-  // deviceManager::doOnCallback(), which returns early while no sound is
-  // alive — hence the live source below.
+  // deviceManager::doOnCallback(), here with a live source.
   //
   // Placed after the PORTAUDIO_BACKEND region because it needs no backend at
   // all, and before the AudioTest case, which has to stay last (see its note).

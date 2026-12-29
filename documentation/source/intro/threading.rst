@@ -55,8 +55,8 @@ The threads
 The engine keeps allocation, locks and waiting off the audio thread and the
 render workers. Everything the control thread asks of them travels through
 lock-free queues, and everything slow they need done goes to the background
-pool. The one exception is a change to the number of speaker outputs, which
-resizes the mix buffers on the audio thread (see
+pool. The one exception is a synth that plays while the number of speaker
+outputs changes: it resizes its own buffers in the first block after that (see
 ``setChannelConfiguration()`` below).
 
 Rendering
@@ -159,9 +159,11 @@ call a given object from one thread, the control thread. These calls are
 - ``System().init()``, ``update()`` and ``close()`` (see above), and
   ``System().renderThreads()``.
 - ``System().setChannelConfiguration()``. It sets the speaker layout that
-  the next audio block switches to. A different number of outputs makes that
-  block reallocate the mix buffers, so change it at setup, not while
-  something audible plays.
+  the next audio block switches to. The call itself makes the mix buffers for
+  another number of outputs, so the audio thread only has to exchange them.
+  Every sound is panned anew, and a synth still resizes its buffers in that
+  block, so change the layout at setup rather than while something audible
+  plays.
 - Domain clocks: ``System().createClock()``, ``destroyClock()`` and
   ``setTempo()``. ``beatPosition()`` and ``currentTempo()`` may be read from
   a UI thread, for example to draw a playhead.

@@ -130,10 +130,19 @@ namespace YSE {
       */
       void setup();
 
-      /** This function resizes internal containers to the number of channels used by
-          the current device
-      */
+      /** Size the gains for the source and for the current output layout. For
+          setup(), so the sound is not live yet. */
       void resize();
+
+      /** Make the gains for this many outputs, so that takeLayout() does not
+          allocate (issue #1634). Does nothing for a sound that has them already, or
+          that resize() has not sized yet: resize() uses the last layout.
+          CHANNEL::Manager() keeps the audio thread out of takeLayout() meanwhile. */
+      void prepareLayout(UInt outputs);
+
+      /** Pan to this many outputs from now on. Audio thread, between blocks; or
+          resize(). */
+      void takeLayout(UInt outputs);
 
       /** This function is called by soundManager::update (from dsp callback) and verifies
           if the sound is ready to be played. It will then be moved from soundsToLoad
@@ -494,14 +503,24 @@ namespace YSE {
       // — same shape as lastGain. Filled by computeFinalGains() and read by
       // toChannels(), which only does the smoothing ramp + mix on top. Recomputed
       // (behind gainDirty) only when an update() tick changes a pan input, not
-      // every block (issue #212). Sized off the audio thread in resize().
+      // every block (issue #212). Sized like lastGain in prepareLayout().
       std::vector<std::vector<Flt>> finalGainCache;
       // Per-output transient scratch for the initial pan gains, presized in
-      // resize(). Replaces the old use of the shared, per-channel
+      // prepareLayout(). Replaces the old use of the shared, per-channel
       // parent->outConf scratch fields (initPan/initGain/ratio) as per-sound
       // scratch space — that sharing is what previously forbade caching (#212).
       std::vector<Flt> initGainScratch;
-      // Set by update()/resize() when a pan input may have changed; consumed
+      // The same three for the next output layout (issue #1634). takeLayout()
+      // exchanges them, so after that they are those of the layout before.
+      struct layoutGains {
+        std::vector<std::vector<Flt>> lastGain;
+        std::vector<std::vector<Flt>> finalGainCache;
+        std::vector<Flt> initGainScratch;
+      };
+      layoutGains next;
+      // The channels of `buffer` that the gains are for, or -1 before resize().
+      Int gainChannels = -1;
+      // Set by update()/takeLayout() when a pan input may have changed; consumed
       // (and cleared) by toChannels() to trigger a finalGainCache recompute.
       Bool gainDirty;
       Flt bufferVolume; // keep track of actual volume in buffer (may vary all the time, not used

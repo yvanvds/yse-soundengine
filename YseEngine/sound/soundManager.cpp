@@ -189,10 +189,17 @@ void YSE::SOUND::managerObject::releaseUnpublished(YSE::SOUND::implementationObj
   runDelete = true;
 }
 
-void YSE::SOUND::managerObject::prepareInserts(UInt outputs) {
+void YSE::SOUND::managerObject::prepareLayout(UInt outputs) {
   std::scoped_lock lk(implementationsMutex);
-  for (auto& impl : implementations)
+  for (auto& impl : implementations) {
+    impl.prepareLayout(outputs);
     if (impl.preSpatialized) impl.insert.channels(outputs);
+  }
+}
+
+void YSE::SOUND::managerObject::takeLayout(UInt outputs) {
+  for (auto i = inUse.begin(); i != inUse.end(); ++i)
+    (*i)->takeLayout(outputs);
 }
 
 std::size_t YSE::SOUND::managerObject::implementationCount() {
@@ -379,14 +386,3 @@ Bool YSE::SOUND::managerObject::empty() {
 AudioFormatReader * YSE::SOUND::managerObject::getReader(juce::InputStream * source) {
   return formatManager.createReaderFor(source);
 }*/
-
-void YSE::SOUND::managerObject::adjustLastGainBuffer() {
-  for (auto i = inUse.begin(); i != inUse.end(); ++i) {
-    UInt j =
-        static_cast<UInt>((*i)->lastGain.size()); // need to store previous size for deep resize
-    (*i)->lastGain.resize(CHANNEL::Manager().getNumberOfOutputs());
-    for (; j < (*i)->lastGain.size(); j++) {
-      (*i)->lastGain[j].resize((*i)->buffer->size(), 0.0f);
-    }
-  }
-}

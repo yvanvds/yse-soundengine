@@ -89,10 +89,15 @@ namespace YSE {
         runDelete = true;
       }
 
-      /** The output layout is about to have this many channels: prepare the
-          insert chains of the sounds that play a synth, which follow it (issue
-          #1632). Control thread. */
-      void prepareInserts(UInt outputs);
+      /** The output layout is about to have this many outputs: prepare every sound
+          for it (issue #1634), and the insert chains of those that play a synth,
+          which are as wide (issue #1632). Called by CHANNEL::Manager(), which keeps
+          the audio thread out of takeLayout() meanwhile. */
+      void prepareLayout(UInt outputs);
+
+      /** The channels have this many outputs from now on. Audio thread, between
+          blocks. */
+      void takeLayout(UInt outputs);
 
       /** Diagnostic: how many implementationObjects the canonical
           `implementations` list currently holds. Takes implementationsMutex,
@@ -187,12 +192,6 @@ namespace YSE {
       // every engine thread's CPU and so aged idle files far too fast.
       std::chrono::steady_clock::time_point lastGCClock;
       bool haveGCClock = false;
-
-      /** the lastGain buffer of each sound is needed to provide smooth changes
-      in volume for each channel. When the number of output channels is changed
-      this buffer has to change accordingly. This is done by this function.
-      */
-      void adjustLastGainBuffer();
 
       // a forward list containing all sound files. Structure is touched by the
       // main thread (addFile) and the slow-pool GC job (garbageCollectFiles);

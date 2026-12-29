@@ -217,7 +217,7 @@ TEST_SUITE("channel") {
   // after initShared(), so ASan reported a heap-buffer-overflow at index 2.
   // Here no callback runs (engineInit() pauses the stream), so the window is
   // held open deterministically: every index below the published count must
-  // read in bounds, as 0° / not-LFE until the audio thread applies the preset.
+  // read in bounds, as 0° / not-LFE where the layout places no output.
 
   TEST_CASE("channel layout: outputs published by setChannelConf read in bounds before "
             "changeChannelConf (#1222)") {
@@ -241,8 +241,8 @@ TEST_SUITE("channel") {
       CHECK(lfeClear);
     }
 
-    // The audio thread's half: no allocation, just the preset on the layout
-    // setChannelConf() sized. 200 outputs have no defined order, so stereo.
+    // The audio thread's half changes none of it. 200 outputs have no defined
+    // order, so stereo.
     YSE::CHANNEL::Manager().changeChannelConf();
     CHECK(m.getNumberOfOutputs() == 200u);
     CHECK(m.getOutputAngle(0) == doctest::Approx(rad(-90.f)));
@@ -250,8 +250,7 @@ TEST_SUITE("channel") {
     CHECK(m.getOutputAngle(199) == doctest::Approx(0.f));
     CHECK(m.getOutputAngle(200) == doctest::Approx(0.f));
 
-    // Narrowing reuses the wide layout; a value an earlier, wider preset left
-    // behind must not leak into the narrower one.
+    // A value of an earlier, wider preset must not leak into a narrower one.
     applyLayout(YSE::CT_51, 6);
     applyLayout(YSE::CT_QUAD, 4);
     CHECK(m.getNumberOfOutputs() == 4u);

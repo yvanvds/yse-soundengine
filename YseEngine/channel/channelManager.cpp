@@ -11,15 +11,35 @@
 #include <algorithm>
 #include <iterator>
 #include <memory>
+#include <thread>
 #include "../internalHeaders.h"
+
+namespace {
+  // Keeps the audio thread away from what a layout change exchanges. Waits for a
+  // change that is under way.
+  class layoutHold {
+  public:
+    explicit layoutHold(std::atomic<bool>& busy) : busy(busy) {
+      while (busy.exchange(true))
+        std::this_thread::yield();
+    }
+    ~layoutHold() {
+      busy = false;
+    }
+    layoutHold(const layoutHold&) = delete;
+    layoutHold& operator=(const layoutHold&) = delete;
+
+  private:
+    std::atomic<bool>& busy;
+  };
+} // namespace
 
 YSE::CHANNEL::managerObject& YSE::CHANNEL::Manager() {
   static managerObject m;
   return m;
 }
 
-YSE::CHANNEL::managerObject::managerObject()
-  : mgrSetup(this), mgrDelete(this), outputChannels(0), channelType(CT_AUTO) {}
+YSE::CHANNEL::managerObject::managerObject() : mgrSetup(this), mgrDelete(this) {}
 
 YSE::CHANNEL::managerObject::~managerObject() noexcept {
   try {
@@ -45,7 +65,7 @@ YSE::CHANNEL::managerObject::~managerObject() noexcept {
       returnGenPosted.clear();
     }
     implementations.clear();
-    layout.store(nullptr);
+    layout.store(&noLayout);
     {
       std::scoped_lock lk(layoutMutex);
       layouts.clear();
@@ -166,7 +186,7 @@ YSE::CHANNEL::managerObject::addImplementation(YSE::channel* head) {
   implementations.emplace_front(head);
   // Under the lock, like setChannelConf(): it sees this one, or this one sees
   // its count.
-  implementations.front().insert.channels(outputChannels);
+  implementations.front().insert.channels(getNumberOfOutputs());
   return &implementations.front();
 }
 
@@ -235,9 +255,10 @@ void YSE::CHANNEL::managerObject::destroy() {
   }
   runDelete = false;
   // Every reader of the output layout is a pool job or the audio callback, and
-  // both are down, so the layouts parked by setChannelConf() can go (issue
-  // #1222). initShared() installs a fresh one on the next init.
-  layout.store(nullptr);
+  // both are down, so the layouts can go (issue #1222). initShared() sets one on
+  // the next init.
+  layout.store(&noLayout);
+  rendered = &noLayout;
   {
     std::scoped_lock lk(layoutMutex);
     layouts.clear();
@@ -245,6 +266,7 @@ void YSE::CHANNEL::managerObject::destroy() {
   // The render graph points into the impls just freed; forget it so the next
   // session rebuilds from its own master (issue #859).
   graphMaster = nullptr;
+  DEVICE::Manager().setMaster(nullptr);
   INTERNAL::Global().renderer().markDirty();
 }
 
@@ -273,27 +295,20 @@ YSE::channel& YSE::CHANNEL::managerObject::gui() {
 }
 
 UInt YSE::CHANNEL::managerObject::getNumberOfOutputs() {
-  return outputChannels;
+  return static_cast<UInt>(getLayout().outputs.size());
 }
 
-// The layout is loaded once and the index is checked against its own capacity
-// as well as the published count: setChannelConf() may publish a wider count
-// between the two loads, and the layout loaded first can then be the narrower
-// one it replaced (issue #1222).
+// The index is checked against the layout that is read: setChannelConf() can
+// publish a wider one since the caller asked for the number of outputs (issue
+// #1222).
 Flt YSE::CHANNEL::managerObject::getOutputAngle(UInt nr) {
-  const outputLayout* l = layout.load();
-  if (l == nullptr || nr >= outputChannels || nr >= l->capacity) {
-    return 0.f;
-  }
-  return l->angles[nr];
+  const auto& outputs = getLayout().outputs;
+  return nr < outputs.size() ? outputs[nr].angle : 0.f;
 }
 
 Bool YSE::CHANNEL::managerObject::getOutputIsLFE(UInt nr) {
-  const outputLayout* l = layout.load();
-  if (l == nullptr || nr >= outputChannels || nr >= l->capacity) {
-    return false;
-  }
-  return l->isLFE[nr];
+  const auto& outputs = getLayout().outputs;
+  return nr < outputs.size() && outputs[nr].isLFE;
 }
 
 void YSE::CHANNEL::managerObject::setMaster(CHANNEL::implementationObject* impl) {
@@ -304,33 +319,33 @@ void YSE::CHANNEL::managerObject::setMaster(CHANNEL::implementationObject* impl)
 }
 
 void YSE::CHANNEL::managerObject::setChannelConf(CHANNEL_TYPE type, Int outputs) {
-  // Control thread. Size the arrays for the new count *before* publishing it,
-  // so no reader that sees the count can index past them (issue #1222). The
-  // count used to be published here and the arrays reallocated only later, in
-  // changeChannelConf() on the audio callback, so a slow-pool setup() reading
-  // the new count indexed the old, narrower arrays. Growing here also keeps
-  // the allocation off the audio thread; the layout replaced stays alive in
-  // `layouts` for any reader that already loaded it.
   const UInt count = outputs > 0 ? static_cast<UInt>(outputs) : 0u;
-  {
-    std::scoped_lock lk(layoutMutex);
-    const outputLayout* current = layout.load();
-    if (current == nullptr || current->capacity < count) {
-      layouts.push_back(std::make_unique<outputLayout>(count));
-      layout.store(layouts.back().get());
-    }
+  const std::scoped_lock setting(layoutMutex);
+  // The layout set before can still have to be taken, from what this changes.
+  const layoutHold hold(layoutBusy);
+  const outputLayout& l = layoutFor(type, count);
+
+  REVERB::Manager().prepareOutputChannels(count);
+  const std::scoped_lock lk(implementationsMutex);
+  for (auto& impl : implementations) {
+    // The insert chains get their channels here too (issue #1632).
+    impl.insert.channels(count);
+    impl.prepareLayout(l);
   }
-  {
-    // The insert chains get their channels here, not in the first block with
-    // the new layout, which can be the next one (issue #1632). There are no
-    // sounds while init() sets the first layout.
-    std::scoped_lock lk(implementationsMutex);
-    for (auto& impl : implementations)
-      impl.insert.channels(count);
-    if (INTERNAL::Global().isActive()) SOUND::Manager().prepareInserts(count);
-    channelType = type;
-    outputChannels = count;
-  }
+  // There are no sounds while init() sets the first layout.
+  if (INTERNAL::Global().isActive()) SOUND::Manager().prepareLayout(count);
+  layout.store(&l);
+}
+
+const YSE::CHANNEL::outputLayout& YSE::CHANNEL::managerObject::layoutFor(CHANNEL_TYPE type,
+                                                                         UInt count) {
+  for (const auto& known : layouts)
+    if (known->type == type && known->outputs.size() == count) return *known;
+  auto fresh = std::make_unique<outputLayout>(type, count);
+  applyPreset(*fresh, count);
+  implementationObject::computeEffectiveSpeakerWeights(fresh->outputs);
+  layouts.push_back(std::move(fresh));
+  return *layouts.back();
 }
 
 Int YSE::CHANNEL::managerObject::outputsForLayout(CHANNEL_TYPE type, Int deviceOutputs) {
@@ -383,35 +398,24 @@ Int YSE::CHANNEL::managerObject::outputsForLayout(CHANNEL_TYPE type, Int deviceO
   return wanted < deviceOutputs ? wanted : deviceOutputs;
 }
 
-void YSE::CHANNEL::managerObject::changeChannelConf() {
-  // Runs on the audio callback (deviceManager::doOnCallback()) and in
-  // initShared(). Allocation-free: setChannelConf() already sized the layout.
-  // The count is loaded before the layout, and setChannelConf() installs the
-  // layout before the count, so a count read here always fits the layout read
-  // after it; the min() only guards that invariant.
-  const UInt published = outputChannels.load();
-  outputLayout* l = layout.load();
-  const UInt count = l == nullptr ? 0u : std::min(published, l->capacity);
-  // Presets below only touch the outputs their layout defines, so any output a
-  // preset skips (e.g. an LFE, or a channel beyond the layout) must read as
-  // 0° / not-LFE rather than a value left by an earlier layout (issue #203).
-  for (UInt i = 0; i < count; ++i) {
-    l->angles[i] = 0.f;
-    l->isLFE[i] = false;
-  }
-  if (l != nullptr) {
-    applyPreset(*l, count);
-  }
-
-  REVERB::Manager().setOutputChannels(outputChannels);
-
-  for (auto i = inUse.begin(); i != inUse.end(); i++) {
-    (*i)->setup();
-  }
+void YSE::CHANNEL::managerObject::changeChannelConf(implementationObject* master) {
+  if (layoutBusy.exchange(true)) return;
+  rendered = layout.load();
+  const UInt count = static_cast<UInt>(rendered->outputs.size());
+  REVERB::Manager().setOutputChannels(static_cast<Int>(count));
+  // The master is not in inUse (see update()). Returns are.
+  if (master != nullptr) master->takeLayout(*rendered);
+  for (auto i = inUse.begin(); i != inUse.end(); ++i)
+    (*i)->takeLayout(*rendered);
+  // Without a master there are no sounds: init().
+  if (master != nullptr || INTERNAL::Global().isActive()) SOUND::Manager().takeLayout(count);
+  layoutBusy = false;
 }
 
 void YSE::CHANNEL::managerObject::applyPreset(outputLayout& l, UInt count) {
-  switch (channelType.load()) {
+  // An output that the preset does not place, such as the LFE or one beyond the
+  // layout, stays at 0° (issue #203).
+  switch (l.type) {
   case CT_AUTO:
     setAuto(l, count);
     break;
@@ -477,13 +481,13 @@ void YSE::CHANNEL::managerObject::setAuto(outputLayout& l, UInt count) {
 
 void YSE::CHANNEL::managerObject::setAngle(outputLayout& l, UInt count, UInt idx, Flt degrees) {
   if (idx < count) {
-    l.angles[idx] = Pi / 180.0f * degrees;
+    l.outputs[idx].angle = Pi / 180.0f * degrees;
   }
 }
 
 void YSE::CHANNEL::managerObject::setLFE(outputLayout& l, UInt count, UInt idx) {
   if (idx < count) {
-    l.isLFE[idx] = true;
+    l.outputs[idx].isLFE = true;
   }
 }
 

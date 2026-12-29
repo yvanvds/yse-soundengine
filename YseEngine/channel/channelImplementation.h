@@ -30,6 +30,7 @@
 namespace YSE {
   namespace CHANNEL {
     class output;
+    struct outputLayout;
 
     // One peak-meter cell. Cells only ever live inside a meterBlock, whose
     // vectors are sized at construction and never resized (issue #839), so no
@@ -39,9 +40,9 @@ namespace YSE {
     };
 
     // Immutable per-output peak-meter storage (issue #839). A block's shape is
-    // fixed at construction; when the device's output count changes, a fresh
-    // block is installed and published through an atomic pointer instead of
-    // resizing vectors in place. Control-thread readers therefore never observe
+    // fixed at construction; when the device's output count changes, another
+    // block is published through an atomic pointer instead of resizing vectors
+    // in place. Control-thread readers therefore never observe
     // vector metadata (size/data pointer) mid-resize — the race TSan flagged
     // between setup()'s resize on the slow pool and getPeakLinearPre() on the
     // control thread.
@@ -186,22 +187,27 @@ namespace YSE {
       */
       void setup();
 
-      /** This function resizes some containers to the number of output channels used
-        by the current device.
-
-        @param deep If true, children will also be resized
-
+      /** Make all that takeLayout() needs for this layout, so that the audio
+          thread allocates nothing for it (issue #1634). Does nothing for a channel
+          that has the size already, or that setup() has not sized yet: setup()
+          uses the last layout. CHANNEL::Manager() keeps the audio thread out of
+          takeLayout() meanwhile.
       */
-      void resize(bool deep = false);
+      void prepareLayout(const outputLayout& layout);
+
+      /** Render for this layout from now on. Audio thread, between blocks; or
+          setup(), for a channel that is not live yet. */
+      void takeLayout(const outputLayout& layout);
 
       /** Precompute the per-speaker density-compensation weights
           (output::effective) from the current speaker geometry.
 
           effective[i] = Σ_j computeSpeakerOverlap(angle_i, angle_j) over every
           non-LFE output j. It depends only on the speaker angles / LFE flags,
-          never on the source or the audio block, so it is computed once on a
-          layout change (setup()/resize(), off the audio thread) rather than
-          being recomputed per source channel per block inside toChannels() —
+          never on the source or the audio block, so it is computed once for a
+          layout (CHANNEL::Manager().setChannelConf(), off the audio thread)
+          rather than being recomputed per source channel per block inside
+          toChannels() —
           the term is the entire O(N^2)-transcendental cost of the panner and is
           a no-op on symmetric layouts. LFE outputs are skipped in both the i and
           j sums, matching toChannels() (issue #203); their effective is left
@@ -530,6 +536,21 @@ namespace YSE {
       std::vector<output> outConf;
       std::vector<DSP::buffer> out;
 
+      // The layout that this channel renders for.
+      const outputLayout* layoutTaken = nullptr;
+
+      // What has a size that follows the layout, for the next one (issue #1634).
+      // takeLayout() exchanges it with what is in use, so after that it is what
+      // the layout before had, and the audio thread frees nothing either.
+      struct layoutBuffers {
+        std::vector<output> outConf;
+        std::vector<DSP::buffer> out;
+        std::array<std::vector<DSP::buffer>, MAX_SLICES> slices; // the first is not used
+        std::vector<std::vector<DSP::buffer>> taps; // one set for each send
+        meterBlock* meters = nullptr;
+      };
+      layoutBuffers next;
+
       // Voice slices (issue #860). The sounds of this channel live in the
       // slices' intrusive lists; `activeSlices` of them are in the render
       // graph. See voiceSlice. Audio-thread-owned, mutated between blocks.
@@ -550,31 +571,24 @@ namespace YSE {
           (hysteresis: half a slice of slack, so a count hovering at a
           boundary does not open and close a slice every block). */
       void shrinkSlices();
-      /** Size the private slice buffers to @p numOutputs. Wherever `out` is. */
-      void sizeSliceBuffers(UInt numOutputs);
       /** Add slices 1..n into `out`, in slice order. Mix task. */
       void sumSlices();
 
       // Per-output peak (absolute sample value), refreshed once per DSP block.
       // Held in an immutable meterBlock published through `meters` (issue
-      // #839): setup() (slow pool, before the channel is live) and resize()
-      // (audio thread, rare device reconfiguration — allocation tolerated
-      // there for the same reason `out` reallocates, see deviceManager)
-      // install a fresh block via publishMeterBlock() instead of resizing in
-      // place. Render phases load `meters` (acquire) once per publish site and
-      // store cells with release; control-thread readers load `meters`
-      // (acquire) and cells (acquire). Retired blocks stay alive in
+      // #839): takeLayout() publishes the one that prepareLayout() found or made,
+      // instead of resizing in place. Render phases load `meters` (acquire) once
+      // per publish site and store cells with release; control-thread readers
+      // load `meters` (acquire) and cells (acquire). Every block stays alive in
       // `meterBlockOwner` until the impl is destroyed, so a reader holding an
-      // older block never touches freed memory; the retired count is bounded
-      // by device reconfigurations over the channel's lifetime.
+      // older block never touches freed memory; there is one for each number of
+      // outputs the channel has had.
       std::atomic<meterBlock*> meters{nullptr};
       std::vector<std::unique_ptr<meterBlock>> meterBlockOwner;
 
-      /** Install and publish a fresh meterBlock when @p numOutputs differs
-          from the current block's count (issue #839). Called only from
-          setup() (slow pool, pre-live) and resize() (audio thread), which
-          never overlap, so `meterBlockOwner` has a single writer at a time. */
-      void publishMeterBlock(UInt numOutputs);
+      /** The meterBlock for this number of outputs, made if there is none. For
+          prepareLayout(). */
+      meterBlock* meterBlockFor(UInt numOutputs);
 
       Bool userChannel = true; // channel is created by user and not crucial for the system
       Bool allowVirtual;
@@ -601,10 +615,6 @@ namespace YSE {
       /** Write one active slot's ramped, scaled `out` into the slot's `tap`.
           Render path; no allocation or locking. */
       void accumulateSend(sendSlot& slot);
-
-      /** Size every send slot's `tap` to @p numOutputs buffers. setup() (slow
-          pool, pre-live) and resize() (audio thread, device reconfiguration). */
-      void sizeSendTaps(UInt numOutputs);
 
       /** Mix-task helpers (issue #859). */
       void sumChildren(); // add every working child's `out`, in list order
@@ -648,6 +658,14 @@ namespace YSE {
       // caching a sound's gain vector; each sound now owns its own scratch and
       // cache (SOUND::implementationObject::finalGainCache / initGainScratch).
       output() : angle(0.f), effective(1.f), isLFE(false) {}
+    };
+
+    // The outputs of one speaker layout. Never changes once CHANNEL::Manager() has
+    // published it.
+    struct outputLayout {
+      outputLayout(CHANNEL_TYPE type, UInt count) : type(type), outputs(count) {}
+      const CHANNEL_TYPE type;
+      std::vector<output> outputs;
     };
 
   } // namespace CHANNEL

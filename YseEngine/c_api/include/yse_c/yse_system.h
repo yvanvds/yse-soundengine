@@ -258,11 +258,10 @@ YSE_C_API void yse_system_close_current_device(YseSystem* sys);
    opened, so a session with no device — yse_system_init_offline(), headless
    CI, yse_system_render_offline() benchmarks — otherwise stays on the stereo
    layout init installs. Call this after init/init_offline (initialisation
-   installs the stereo default itself, so an earlier call is overwritten); the
-   next audio callback or render_offline block that mixes a sound picks the
-   new layout up and resizes the mixer to match. A block with no sound alive
-   skips the mix, so until a sound exists yse_channel_get_num_outputs() on the
-   master keeps reporting the previous layout (issue #1033).
+   installs the stereo default itself, so an earlier call is overwritten). This
+   call makes the buffers that the new layout needs, and the next audio callback
+   or render_offline block switches to them. Until then
+   yse_channel_get_num_outputs() reports the previous layout.
 
    `outputs` is the number of output channels and must be at least 1; a
    zero-output layout would silence the engine, so it is refused with a log

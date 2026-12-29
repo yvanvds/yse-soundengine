@@ -76,7 +76,10 @@ namespace YSE {
           audio-thread-owned `inUse` list, atomic stores only. */
       void clearMeters();
 
-      // channel output configuration from interface
+      /** Set the output layout, which the audio thread takes in its next callback.
+          All that this needs is made here, before the audio thread can see the
+          layout: it allocates nothing for it (issue #1634). Any thread but the
+          audio thread. */
       void setChannelConf(CHANNEL_TYPE type, Int outputs = 2);
 
       // How many of a device's `deviceOutputs` a stream opened for layout
@@ -88,9 +91,34 @@ namespace YSE {
       // outputs.
       static Int outputsForLayout(CHANNEL_TYPE type, Int deviceOutputs);
 
-      // switch to the new configureation during audio callback
-      void changeChannelConf();
+      /** Whether changeChannelConf() has something to do. Audio thread. */
+      bool layoutIsNew() const {
+        return layout.load() != rendered;
+      }
 
+      /** Take the layout that setChannelConf() set last: the global reverb, every
+          channel and every sound, together. Audio thread, between blocks; and
+          init(), which has no master yet. Does nothing while setChannelConf() is
+          busy with a next one, so call it again as long as layoutIsNew(). */
+      void changeChannelConf(implementationObject* master = nullptr);
+
+      /** The layout that was set last. It is valid until destroy(). */
+      const outputLayout& getLayout() const {
+        return *layout.load();
+      }
+
+      /** The layout that the channels and sounds in use have, which is the one
+          before that until changeChannelConf(). Audio thread. */
+      const outputLayout& getRenderedLayout() const {
+        return *rendered;
+      }
+
+      /** Held by setChannelConf() while it prepares channels and sounds, and by
+          their setup() while that sizes them, so that none misses a layout. Not
+          for the audio thread. Take it before an implementationsMutex. */
+      std::mutex layoutMutex;
+
+      /** The number of outputs of getLayout(). */
       UInt getNumberOfOutputs();
       Flt getOutputAngle(UInt nr);
 
@@ -249,36 +277,28 @@ namespace YSE {
       channel _voice;
       channel _gui;
 
-      // channel output configuration. `angles` holds the azimuth (radians) of
-      // each physical output; `isLFE` marks the low-frequency-effects (.1)
-      // output so it is kept out of azimuth panning. Both arrays hold
-      // `capacity` entries, value-initialised.
-      //
-      // The arrays are allocated on the control thread, in setChannelConf(),
-      // never on the audio thread, and grow only (issue #1222). A wider count
-      // installs a new outputLayout *before* `outputChannels` publishes that
-      // count, and the layout it replaces stays owned by `layouts`, not freed,
-      // so a slow-pool reader still holding it stays in bounds. Readers clamp
-      // to the capacity of the layout they loaded as well, so no published
-      // count can index past an array. changeChannelConf() on the audio thread
-      // only rewrites values in the current layout. Replaced layouts are freed
-      // in destroy() and the destructor, once every reader is gone; growth is
-      // rare (a device change), so the parked memory stays small.
-      struct outputLayout {
-        explicit outputLayout(UInt n) : capacity(n), angles(new aFlt[n]()), isLFE(new aBool[n]()) {}
-        const UInt capacity;
-        std::unique_ptr<aFlt[]> angles;
-        std::unique_ptr<aBool[]> isLFE;
-      };
-      std::atomic<outputLayout*> layout{nullptr};
-      // Owns every layout installed since the last destroy(); the current one,
-      // which `layout` points at, is the last entry. Under layoutMutex.
-      std::vector<std::unique_ptr<outputLayout>> layouts;
-      std::mutex layoutMutex; // control thread only: serialises setChannelConf()
-      aUInt outputChannels;
-      std::atomic<CHANNEL_TYPE> channelType;
+      // The output layout. setChannelConf() makes it, with the outputs in place,
+      // and publishes it as one pointer: a reader never sees a number of outputs
+      // that is more than the layout has (issue #1222). It is not freed before
+      // destroy(), when no reader is left, and used again for the same type and
+      // number of outputs, so only a few exist.
+      const outputLayout noLayout{CT_AUTO, 0}; // outside a session
+      std::atomic<const outputLayout*> layout{&noLayout};
+      std::vector<std::unique_ptr<const outputLayout>> layouts; // under layoutMutex
 
-      // Apply the `channelType` preset to the first @p count outputs of @p l.
+      // The layout that is rendered. Audio thread.
+      const outputLayout* rendered = &noLayout;
+
+      // Set while the audio thread changes the layout, or while setChannelConf()
+      // prepares one. The audio thread never waits for it, but goes on with the
+      // layout it has; setChannelConf() does, for the short time that a change
+      // takes.
+      std::atomic<bool> layoutBusy{false};
+
+      // Find or make this layout. Under layoutMutex.
+      const outputLayout& layoutFor(CHANNEL_TYPE type, UInt count);
+
+      // Place the outputs of @p l by its type.
       void applyPreset(outputLayout& l, UInt count);
 
       // Bounds-checked writers used by the layout presets below, so a preset can

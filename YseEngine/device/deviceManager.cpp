@@ -28,6 +28,10 @@ Bool YSE::DEVICE::deviceManager::init(bool openDevice) {
 bool YSE::DEVICE::deviceManager::doOnCallback(int numSamples) {
   if (master == nullptr) return false;
 
+  // First, so that the managers below add nothing to a mix of another width, and
+  // also without a sound. setChannelConf() has made all it needs (issue #1634).
+  if (CHANNEL::Manager().layoutIsNew()) CHANNEL::Manager().changeChannelConf(master);
+
   if (INTERNAL::Global().needsUpdate()) {
     // update global objects
     INTERNAL::Time().update();
@@ -66,16 +70,6 @@ bool YSE::DEVICE::deviceManager::doOnCallback(int numSamples) {
     // And no sound rendered a synth (issue #1502).
     SYNTH::Manager().endBlock();
     return false;
-  }
-
-  /* adjust channels if needed
-  this actually realocates a lot of memory but it is only done when changing to an
-  output that doesn't have the same amount of channels. Some jitter is to be expected
-  at that point anyway.
-  */
-  if (CHANNEL::Manager().getNumberOfOutputs() != master->out.size()) {
-    CHANNEL::Manager().changeChannelConf();
-    master->resize(true);
   }
 
   return true;

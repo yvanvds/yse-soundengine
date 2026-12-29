@@ -384,9 +384,8 @@ namespace YSE {
         return; // steady state: nothing to size
       }
       // A device restart, or a width that changed between construction and
-      // setup(). Allocation is permitted on exactly this path — the same
-      // exception the engine already makes when the device output count changes
-      // (deviceManager: master->resize(true)). It never runs at note rate, and
+      // setup(). This path still allocates, which the channels and sounds no
+      // longer do for a new layout (issue #1646). It never runs at note rate, and
       // it only ever runs on the render thread, which is what keeps the bed
       // resize single-threaded (issue #828).
       sizeOutputBed(no);

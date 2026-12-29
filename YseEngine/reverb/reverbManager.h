@@ -124,9 +124,15 @@ namespace YSE {
       void process(CHANNEL::implementationObject* ptr);
 
       /** This function is called by the system if the number of channels changes, because
-          it needs to change the reverb output channels to reflect this.
+          it needs to change the reverb output channels to reflect this. Audio thread, or
+          init(): it allocates nothing after prepareOutputChannels().
       */
       void setOutputChannels(Int value);
+
+      /** Make what setOutputChannels() needs for this many channels (issue #1634). Not for
+          the audio thread, which can render meanwhile but not call setOutputChannels().
+      */
+      void prepareOutputChannels(UInt count);
 
       /** Returns a reference to the global reverb interface. These are the settings that will
           become active if no combination of local reverbs is fully active at the current location.
