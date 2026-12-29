@@ -50,11 +50,13 @@ YSE_C_API YseDspObject* yse_dsp_highpass_delay_create(void);
 YSE_C_API YseDspObject* yse_dsp_phaser_create(void);
 YSE_C_API YseDspObject* yse_dsp_ring_modulator_create(void);
 YSE_C_API YseDspObject* yse_dsp_difference_create(void);
-/** pool_size is the length of the recorded input in samples. max_grains is a
-   hard limit: a grain that would start when this many are alive is left out. A
-   grain also counts while it waits for its random start, pool_size / 4 samples
-   on average, so there are about grain_frequency * (pool_size / 4 +
-   grain_length) / sample_rate of them; allow half as much again for the peaks.
+/** pool_size is the length of the recorded input in samples. Each channel has its
+   own recording, and the channels share the grains: the same start, length and
+   pitch in each, so a stereo image stays. max_grains is a hard limit: a grain
+   that would start when this many are alive is left out. A grain also counts
+   while it waits for its random start, pool_size / 4 samples on average, so
+   there are about grain_frequency * (pool_size / 4 + grain_length) /
+   sample_rate of them; allow half as much again for the peaks.
    The C++ defaults are 5 seconds and 256. */
 YSE_C_API YseDspObject* yse_dsp_granulator_create(unsigned int pool_size, unsigned int max_grains);
 

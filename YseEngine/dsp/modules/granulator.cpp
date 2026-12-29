@@ -29,15 +29,14 @@ namespace YSE {
       public:
         grain(bool value) : needsInfo(value), state(GS_STOPPED) {}
 
-        void start(UInt grainLength, UInt waitTime, Flt pitch, DSP::buffer* pool) {
+        void start(UInt grainLength, UInt waitTime, Flt pitch, UInt poolLength, UInt poolPosition) {
           state = GS_START;
           this->grainLength = grainLength;
           this->waitTime = waitTime;
-          this->pool = pool;
 
           // advance() wraps once, so a step stays shorter than the pool. Whole
           // rounds do not change where it lands (#1639).
-          this->pitch = std::fmod(pitch, static_cast<Flt>(pool->getLength()));
+          this->pitch = std::fmod(pitch, static_cast<Flt>(poolLength));
           if (!std::isfinite(this->pitch)) this->pitch = 1.f;
 
           // determine start position (#640): the random range is the pool
@@ -45,14 +44,13 @@ namespace YSE {
           // clamped so a grain longer than the pool never hands BigRandom a
           // negative range. The wrap below must use >= like the three in-loop
           // wraps in process() — with a strict > the position could come to
-          // rest at exactly pool->getLength(), one past the last sample.
-          int offset = pool->cursor - pool->getPtr();
-          int min = offset + this->waitTime;
-          int range = static_cast<int>(pool->getLength()) - static_cast<int>(grainLength);
+          // rest at exactly poolLength, one past the last sample.
+          int min = static_cast<int>(poolPosition) + this->waitTime;
+          int range = static_cast<int>(poolLength) - static_cast<int>(grainLength);
           if (range < 0) range = 0;
           poolPos = min + BigRandom(range);
-          while (poolPos >= pool->getLength())
-            poolPos -= pool->getLength();
+          while (poolPos >= poolLength)
+            poolPos -= poolLength;
 
           this->currentGain = 0;
         }
@@ -135,7 +133,6 @@ namespace YSE {
         UInt grainLength;
         Int waitTime;
         Flt pitch;
-        DSP::buffer* pool;
         Flt poolPos;
         Flt currentGain;
         GRAIN_STATE state;
@@ -155,8 +152,6 @@ YSE::DSP::MODULES::granulator::granulator(UInt poolSize, UInt maxGrains)
 }
 
 void YSE::DSP::MODULES::granulator::create() {
-  pool.reset(new DSP::buffer(poolSize));
-  (*pool) = 0;
   poolPosition = 0;
   readPos = 4000;
 
@@ -166,26 +161,39 @@ void YSE::DSP::MODULES::granulator::create() {
   }
 }
 
+void YSE::DSP::MODULES::granulator::prepare(UInt channels) {
+  dspObject::prepare(channels);
+  recordings.reserve(channels, [this](recording& r) { r.pool.resize(poolSize); });
+}
+
 void YSE::DSP::MODULES::granulator::process(MULTICHANNELBUFFER& buffer) {
   createIfNeeded();
 
-  // add current buffer to pool
-  if (pool->getLength() - poolPosition >= buffer[0].getLength()) {
-    pool->copyFrom(buffer[0], 0, poolPosition, buffer[0].getLength());
-    poolPosition += buffer[0].getLength();
-    if (poolPosition == pool->getLength()) poolPosition = 0;
+  if (buffer.empty()) return;
+  recordings.ensure(buffer.size(), [this](recording& r) { r.pool.resize(poolSize); });
+
+  // add current buffer to the recordings, at the same place in each
+  const UInt blockLength = buffer[0].getLength();
+  const UInt untilEnd = poolSize - poolPosition;
+  const bool wraps = untilEnd < blockLength;
+  for (std::size_t ch = 0; ch < buffer.size(); ++ch) {
+    DSP::buffer& pool = recordings[ch].pool;
+    if (wraps) {
+      pool.copyFrom(buffer[ch], 0, poolPosition, untilEnd);
+      pool.copyFrom(buffer[ch], untilEnd, 0, blockLength - untilEnd);
+    } else {
+      pool.copyFrom(buffer[ch], 0, poolPosition, blockLength);
+    }
+  }
+  if (wraps) {
+    poolPosition = blockLength - untilEnd;
   } else {
-    UInt length = pool->getLength() - poolPosition;
-    pool->copyFrom(buffer[0], 0, poolPosition, length);
-    poolPosition = 0;
-    pool->copyFrom(buffer[0], length, poolPosition, buffer[0].getLength() - length);
-    poolPosition = buffer[0].getLength() - length;
+    poolPosition += blockLength;
+    if (poolPosition == poolSize) poolPosition = 0;
   }
 
-  pool->cursor = pool->getPtr() + poolPosition;
-
   // see how many grains should be started during this buffer
-  Flt newGrains = parmFrequency / (SAMPLERATE / static_cast<Flt>(buffer[0].getLength()));
+  Flt newGrains = parmFrequency / (SAMPLERATE / static_cast<Flt>(blockLength));
   leftOverStarts += newGrains - static_cast<Int>(newGrains);
   if (leftOverStarts > 1) {
     newGrains++;
@@ -203,20 +211,32 @@ void YSE::DSP::MODULES::granulator::process(MULTICHANNELBUFFER& buffer) {
     Int wait = YSE::BigRandom(poolSize);
     Flt pitch = 1 + parmTranspose;
     if (parmTransposeRandom > 0) pitch += RandomF(-parmTransposeRandom, parmTransposeRandom);
-    grainPool->at(i).start(static_cast<UInt>(length), wait, pitch, pool.get());
+    grainPool->at(i).start(static_cast<UInt>(length), wait, pitch, poolSize, poolPosition);
     num--;
   }
 
-  // zero input buffer
-  buffer[0] = 0;
-
-  // process grains
-  for (UInt i = 0; i < grainPool->size(); i++) {
-    grainPool->at(i).process(pool.get(), &buffer[0]);
+  for (std::size_t ch = 0; ch < buffer.size(); ++ch) {
+    DSP::buffer& wet = recordings[ch].wet;
+    if (wet.getLength() != buffer[ch].getLength()) wet.resize(buffer[ch].getLength());
+    wet = 0;
   }
 
-  // adjust gain
-  buffer[0] *= parmGain;
+  // The channels share the grains: each hears the same part of its own recording
+  // at the same moment, so the stereo image stays (#1640). A grain moves on while
+  // it plays, so every channel starts from where it was.
+  for (grain& g : *grainPool) {
+    if (g.state == GS_STOPPED) continue;
+    const grain before = g;
+    for (std::size_t ch = 0; ch < buffer.size(); ++ch) {
+      g = before;
+      g.process(&recordings[ch].pool, &recordings[ch].wet);
+    }
+  }
+
+  for (std::size_t ch = 0; ch < buffer.size(); ++ch) {
+    recordings[ch].wet *= parmGain;
+    calculateImpact(buffer[ch], recordings[ch].wet);
+  }
 }
 
 YSE::DSP::MODULES::granulator& YSE::DSP::MODULES::granulator::grainLength(UInt samples,

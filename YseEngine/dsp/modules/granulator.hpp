@@ -15,7 +15,10 @@
 #include "../dspObject.hpp"
 #include "../math.hpp"
 #include "../fileBuffer.hpp"
+#include "../perChannel.hpp"
+#include <cstddef>
 #include <memory>
+#include <vector>
 
 namespace YSE {
   namespace DSP {
@@ -32,13 +35,19 @@ namespace YSE {
        *  length, and pitch are configurable, each with a random component for
        *  natural variation. Use for clouds, textures, time-stretch, and
        *  pitch-shifting effects.
+       *
+       *  Every channel has its own recording, and the channels share the
+       *  grains: a grain has the same start, length and pitch in each of them,
+       *  so a stereo image stays as it is. ``impact`` mixes the grains with the
+       *  input.
        */
       class API granulator : public dspObject {
       public:
         /**
          *  @brief Construct the granulator.
          *
-         *  @param poolSize  Size of the circular input buffer in samples.
+         *  @param poolSize  Size of the circular input buffer in samples,
+         *                   one for each channel.
          *                   Limits how far back into the input the granulator
          *                   can reach. Default is 5 seconds at the engine's
          *                   current sample rate.
@@ -55,8 +64,11 @@ namespace YSE {
         granulator(UInt poolSize = SAMPLERATE * 5, UInt maxGrains = 256);
         ~granulator() override {};
 
-        /** @brief dspObject lifecycle hook — allocates buffers. */
+        /** @brief dspObject lifecycle hook — allocates the grains. */
         void create() override;
+
+        /** @brief dspObject lifecycle hook — allocates a recording for each channel. */
+        void prepare(UInt channels) override;
 
         /** @brief dspObject audio-thread entry point. */
         void process(MULTICHANNELBUFFER& buffer) override;
@@ -114,9 +126,18 @@ namespace YSE {
         }
 
       private:
+        // What one channel has: its recording, and the grains of this block.
+        struct recording {
+          DSP::buffer pool;
+          DSP::buffer wet;
+          void clear() {
+            pool = 0.f;
+          }
+        };
+
         UInt poolSize;
         UInt poolPosition;
-        std::shared_ptr<DSP::buffer> pool;
+        perChannel<recording> recordings;
         clip limiter;
 
         aUInt parmFrequency;

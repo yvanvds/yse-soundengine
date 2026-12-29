@@ -111,7 +111,7 @@ namespace {
         module<MODULES::saturation>("saturation", true,
                                     [](auto& m) { m.drive(24.f).oversampling(4); }),
         module<MODULES::compressor>("compressor", true, [](auto& m) { m.threshold(-20.f); }),
-        module<MODULES::granulator>("granulator", false,
+        module<MODULES::granulator>("granulator", true,
                                     [](auto& m) { m.grainFrequency(20).grainLength(2000, 100); }),
         module<MODULES::underWater>("underWater", false, [](auto& m) { m.depth(3.f); }),
     };

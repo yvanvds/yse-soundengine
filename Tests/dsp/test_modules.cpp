@@ -8,7 +8,9 @@
 // holds 100% the processed signal.
 
 #include <doctest/doctest.h>
+#include <algorithm>
 #include <cmath>
+#include <cstddef>
 #include <limits>
 #include <memory>
 #include <vector>
@@ -579,6 +581,65 @@ TEST_SUITE("dsp") {
       }
       CHECK(inside);
       CHECK(most >= 1.f);
+    }
+  }
+
+  // What a granulator makes of tones, one in each channel.
+  std::vector<std::vector<float>> granulate(const std::vector<float>& frequencies, Flt impact,
+                                            bool dry = false) {
+    YSE::RandomSeed(1640);
+    YSE::DSP::MODULES::granulator g(4800, 32);
+    g.grainFrequency(200).grainLength(1000, 500).grainTranspose(0.2f, 0.5f).gain(0.7f);
+    g.impact(impact);
+    const auto channels = static_cast<UInt>(frequencies.size());
+    g.prepare(channels);
+    MULTICHANNELBUFFER buf(channels);
+    std::vector<std::vector<float>> out(channels);
+    std::size_t at = 0;
+    for (int b = 0; b < 400; ++b) {
+      for (UInt ch = 0; ch < channels; ++ch) {
+        float* p = buf[ch].getPtr();
+        for (UInt i = 0; i < YSE::STANDARD_BUFFERSIZE; ++i)
+          p[i] =
+              0.5f * std::sin(2.0f * kPi * frequencies[ch] * static_cast<float>(at + i) / 48000.0f);
+      }
+      at += YSE::STANDARD_BUFFERSIZE;
+      if (!dry) g.process(buf);
+      for (UInt ch = 0; ch < channels; ++ch)
+        out[ch].insert(out[ch].end(), buf[ch].getPtr(), buf[ch].getPtr() + buf[ch].getLength());
+    }
+    return out;
+  }
+
+  TEST_CASE("granulator: every channel plays its own sound, all with the same grains (#1640)") {
+    // Only channel 0 was granulated, the others stayed dry. Each has to be what a
+    // mono granulator with the same grains makes of it.
+    const std::vector<float> frequencies = {220.f, 330.f, 220.f, 500.f};
+    const auto all = granulate(frequencies, 1.f);
+    for (std::size_t ch = 0; ch < frequencies.size(); ++ch) {
+      CAPTURE(ch);
+      const auto alone = granulate({frequencies[ch]}, 1.f);
+      CHECK(all[ch] == alone[0]);
+      CHECK(all[ch] != granulate({frequencies[ch]}, 1.f, true)[0]);
+      CHECK(*std::max_element(all[ch].begin(), all[ch].end()) > 0.5f);
+    }
+    CHECK(all[0] != all[1]);
+    CHECK(all[0] == all[2]);
+  }
+
+  TEST_CASE("granulator: impact mixes the grains with the input (#1640)") {
+    const std::vector<float> frequencies = {220.f, 330.f};
+    const auto dry = granulate(frequencies, 1.f, true);
+    const auto wet = granulate(frequencies, 1.f);
+    CHECK(granulate(frequencies, 0.f) == dry);
+    const auto mixed = granulate(frequencies, 0.25f);
+    for (std::size_t ch = 0; ch < frequencies.size(); ++ch) {
+      CAPTURE(ch);
+      float worst = 0.f;
+      for (std::size_t i = 0; i < mixed[ch].size(); ++i)
+        worst =
+            std::fmax(worst, std::fabs(mixed[ch][i] - (0.75f * dry[ch][i] + 0.25f * wet[ch][i])));
+      CHECK(worst < 1e-5f);
     }
   }
 
