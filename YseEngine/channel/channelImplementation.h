@@ -18,6 +18,7 @@
 #include "../classes.hpp"
 #include "../utils/lfQueue.hpp"
 #include "../utils/intrusiveForwardList.hpp"
+#include "../internal/insertSlot.h"
 #include "../internal/renderScheduler.h"
 // The `sounds` intrusive list forms a pointer-to-member into
 // SOUND::implementationObject, which requires the complete type here (a bare
@@ -381,6 +382,14 @@ namespace YSE {
         or locking.
       */
       void addDSP(DSP::dspObject* ptr);
+
+      /**
+        The insert chain as channel::setDSP() set it, prepared there for the
+        output layout before it is sent here. CHANNEL::Manager prepares it for a
+        wider layout before it publishes that (issue #1632). Never for the audio
+        thread, which uses insert_dsp.
+      */
+      INTERNAL::insertSlot insert;
 
       /**
         Drop the insert chain and clear the head's back-reference if it still

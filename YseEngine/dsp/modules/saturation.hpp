@@ -43,8 +43,8 @@ namespace YSE {
        *  default) is only the saturated one. The dry signal is delayed by ``latency()``, so
        *  that the two line up. So the output is that late at each ``impact()``.
        *
-       *  It allocates in ``create()`` and when the number of channels changes. A block longer
-       *  than ``STANDARD_BUFFERSIZE`` is processed in pieces.
+       *  It allocates in ``prepare()``. A block longer than ``STANDARD_BUFFERSIZE`` is processed
+       *  in pieces.
        */
       class API saturation : public dspObject {
       public:
@@ -80,8 +80,11 @@ namespace YSE {
          *         as set. */
         UInt latency() const;
 
-        /** @brief dspObject lifecycle hook. */
+        /** @brief dspObject lifecycle hook. Nothing to do: see ``prepare``. */
         void create() override;
+
+        /** @brief dspObject lifecycle hook — makes a saturator for each channel. */
+        void prepare(UInt channels) override;
 
         /** @brief dspObject audio-thread entry point. */
         void process(MULTICHANNELBUFFER& buffer) override;
@@ -94,6 +97,7 @@ namespace YSE {
           saturator saturate;
           std::array<Flt, LINE> line{}; // the dry signal
           std::size_t at = 0;
+          void clear();
         };
 
         void piece(channelState& state, DSP::buffer& x);

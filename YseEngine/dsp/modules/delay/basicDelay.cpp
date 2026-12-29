@@ -85,9 +85,11 @@ Flt YSE::DSP::MODULES::basicDelay::gain(basicDelay::DELAY_NR nr) {
 YSE::DSP::MODULES::basicDelay::delayChannel::delayChannel()
   : line(static_cast<Int>(MAX_DELAY_MS) + LINE_HEADROOM_MS) {}
 
-void YSE::DSP::MODULES::basicDelay::create() {
-  // Per-channel delay lines are sized lazily in process() once the channel
-  // count is known; nothing to allocate up front.
+void YSE::DSP::MODULES::basicDelay::create() {}
+
+void YSE::DSP::MODULES::basicDelay::prepare(UInt count) {
+  dspObject::prepare(count);
+  channels.reserve(count);
 }
 
 void YSE::DSP::MODULES::basicDelay::ensurePreFilter(std::size_t /*count*/) {}
@@ -98,8 +100,8 @@ void YSE::DSP::MODULES::basicDelay::process(MULTICHANNELBUFFER& buffer) {
 
   if (buffer.empty()) return;
 
-  // Grow/shrink per-channel delay lines (and any subclass pre-filter) to match
-  // the channel count. Allocation-free once the count is stable.
+  // Follow the channel count with the delay lines (and any subclass
+  // pre-filter). They are there since prepare().
   channels.ensure(buffer.size());
   ensurePreFilter(buffer.size());
 

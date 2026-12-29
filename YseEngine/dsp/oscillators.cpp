@@ -342,6 +342,11 @@ namespace YSE {
       return (*this);
     }
 
+    void vcf::clear() {
+      re = 0.f;
+      im = 0.f;
+    }
+
     YSE::DSP::buffer& vcf::real() {
       return realBuffer;
     }

@@ -436,6 +436,11 @@ namespace YSE {
      *  Destroying the sound also ends the attachment: once ``~sound()``
      *  returns, the engine no longer runs or touches the chain, and it may be
      *  destroyed at once (issue #1340).
+     *
+     *  The effects are set up for the channels of the sound
+     *  (``dspObject::prepare``) off the audio thread, which allocates nothing
+     *  for them: before this returns, which can take milliseconds, or, for a
+     *  sound that is still loading, as the last step of that.
      */
     void setDSP(YSE::DSP::dspObject* value);
 

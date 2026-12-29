@@ -88,6 +88,14 @@ namespace YSE {
        */
       delay& read(buffer& result, buffer& delayTime);
 
+      /**
+       *  @brief Empty the line: it reads as silence until ``process`` fills it.
+       *
+       *  Allocates nothing. Not safe to call concurrently with ``process`` or
+       *  ``read``.
+       */
+      delay& clear();
+
       /** @brief Construct a delay line of the given initial size, with memory
        *         for that size at @p highestSampleRate. Allocates. */
       delay(Int size, UInt highestSampleRate = HIGHEST_SAMPLERATE);

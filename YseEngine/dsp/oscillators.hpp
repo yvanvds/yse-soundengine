@@ -173,6 +173,9 @@ namespace YSE {
       /** @brief Filter ``in`` with cutoff tracked from ``center``. */
       vcf& operator()(YSE::DSP::buffer& in, YSE::DSP::buffer& center);
 
+      /** @brief Set the filter's memory to 0. It keeps its resonance. */
+      void clear();
+
       /** @brief Most recent real-part output buffer. */
       YSE::DSP::buffer& real();
 

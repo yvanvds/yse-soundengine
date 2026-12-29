@@ -50,8 +50,11 @@ namespace YSE {
         /** @brief Current sweep range. */
         Flt range();
 
-        /** @brief dspObject lifecycle hook — allocates buffers. */
+        /** @brief dspObject lifecycle hook — makes the LFO. */
         void create() override;
+
+        /** @brief dspObject lifecycle hook — makes a cascade for each channel. */
+        void prepare(UInt channels) override;
 
         /** @brief dspObject audio-thread entry point. */
         void process(MULTICHANNELBUFFER& buffer) override;
@@ -60,6 +63,9 @@ namespace YSE {
         struct allpassChain {
           realOneZeroReversed rzero1, rzero2, rzero3, rzero4;
           realOnePole rpole1, rpole2, rpole3, rpole4;
+
+          /** @brief Set the memory of all stages to 0. */
+          void clear();
         };
 
       private:

@@ -399,7 +399,11 @@ void YSE::SOUND::implementationObject::setup() {
         return;
       }
       resize();
+      UInt width = static_cast<UInt>(buffer->size());
       if (dspSource) endSourceRead();
+      // A synth takes the width of the output layout in its first block.
+      if (preSpatialized) width = std::max(width, CHANNEL::Manager().getNumberOfOutputs());
+      insert.channels(width);
     } else if (file->getState() == INTERNAL::FILESTATE::READY) {
       // file is ready!
       //
@@ -419,6 +423,7 @@ void YSE::SOUND::implementationObject::setup() {
       buffer = &filebuffer;
       _head_length = file->length();
       resize();
+      insert.channels(static_cast<UInt>(filebuffer.size()));
     } else if (file->getState() == INTERNAL::FILESTATE::INVALID) {
       // Same toLoad-lifetime reasoning as the head==null branch above. The
       // interface is still attached: the delete job waits until it has let go
@@ -1458,6 +1463,7 @@ void YSE::SOUND::implementationObject::removeInterface() {
   // Release the caller-owned source and insert first, so that once ~sound()
   // returns the caller may free them (issues #1337, #1340).
   releaseBorrowedSource();
+  insert.attach(nullptr);
   // Last: from here on the delete job may free this impl.
   head.store(nullptr);
 }

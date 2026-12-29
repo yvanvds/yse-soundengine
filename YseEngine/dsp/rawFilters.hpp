@@ -37,6 +37,11 @@ namespace YSE {
       /** @brief Apply one-pole IIR: ``out[i] = in1[i] + in2[i] * out[i-1]``. */
       buffer& operator()(buffer& in1, buffer& in2);
 
+      /** @brief Set the filter's memory to 0. */
+      void clear() {
+        lastSample = 0.f;
+      }
+
     private:
       Flt lastSample;
       buffer out;
@@ -69,6 +74,11 @@ namespace YSE {
 
       /** @brief Apply reversed one-zero FIR. */
       buffer& operator()(buffer& in1, buffer& in2);
+
+      /** @brief Set the filter's memory to 0. */
+      void clear() {
+        lastSample = 0.f;
+      }
 
     private:
       Flt lastSample;

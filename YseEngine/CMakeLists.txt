@@ -213,6 +213,7 @@ set(YSE_SRCS
   internal/cpuTopology.cpp
   internal/customFileReader.cpp
   internal/global.cpp
+  internal/insertSlot.cpp
   internal/lsfSoundfile.cpp
   internal/namedBus.cpp
   # The real-time on-ramp to the engine log (issue #546): what `.print` pushes

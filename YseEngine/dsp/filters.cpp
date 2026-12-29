@@ -47,6 +47,12 @@ YSE::DSP::filterBase::filterBase(const YSE::DSP::filterBase& source) {
   fb2.store(source.fb2);
 }
 
+YSE::DSP::filterBase& YSE::DSP::filterBase::clear() {
+  last = 0.f;
+  previous = 0.f;
+  return *this;
+}
+
 YSE::DSP::highPass& YSE::DSP::highPass::setFrequency(Flt f) {
   if (f < 0) f = 0;
   freq = f;

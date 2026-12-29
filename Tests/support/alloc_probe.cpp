@@ -26,6 +26,7 @@ namespace TestHelpers {
     // the slot.
     thread_local bool t_probe_active = false;
     thread_local int t_alloc_count = 0;
+    thread_local std::size_t t_alloc_largest = 0;
 
     // Single-block size watch — see the header (issue #662).
     thread_local bool t_watch_arm = false;
@@ -45,6 +46,7 @@ namespace TestHelpers {
   namespace detail {
     void probeArm() noexcept {
       t_alloc_count = 0;
+      t_alloc_largest = 0;
       t_probe_active = true;
     }
     void probeDisarm() noexcept {
@@ -52,6 +54,9 @@ namespace TestHelpers {
     }
     int probeCount() noexcept {
       return t_alloc_count;
+    }
+    std::size_t probeLargest() noexcept {
+      return t_alloc_largest;
     }
 
     void watchArm() noexcept {
@@ -154,8 +159,10 @@ namespace {
   // The whole cost imposed on every allocation in the process, same as the
   // replaced operator below: one thread-local flag test. The counters live in
   // this TU (see the top of the file), so the hook reads them directly.
-  void probeMallocHook(const volatile void* p, std::size_t) {
-    if (p && TestHelpers::t_probe_active) ++TestHelpers::t_alloc_count;
+  void probeMallocHook(const volatile void* p, std::size_t n) {
+    if (!p || !TestHelpers::t_probe_active) return;
+    ++TestHelpers::t_alloc_count;
+    if (n > TestHelpers::t_alloc_largest) TestHelpers::t_alloc_largest = n;
   }
   void probeFreeHook(const volatile void*) {}
 
@@ -173,8 +180,10 @@ namespace TestHelpers {
     // The whole cost the probe imposes on every allocation in the process: one
     // thread-local flag test. A thread with no probe open — the slow pool's
     // worker, PortAudio's callback thread — falls straight through.
-    inline void count_new() noexcept {
-      if (t_probe_active) ++t_alloc_count;
+    inline void count_new(std::size_t n) noexcept {
+      if (!t_probe_active) return;
+      ++t_alloc_count;
+      if (n > t_alloc_largest) t_alloc_largest = n;
     }
     // std::malloc, with the block filled while an AllocFillScope is open.
     inline void* allocate(std::size_t n) noexcept {
@@ -200,7 +209,7 @@ namespace TestHelpers {
 } // namespace TestHelpers
 
 void* operator new(std::size_t n) {
-  TestHelpers::count_new();
+  TestHelpers::count_new(n);
   if (TestHelpers::t_fail_active) throw std::bad_alloc{};
   if (void* p = TestHelpers::allocate(n)) {
     TestHelpers::watch_new(p, n);
@@ -215,7 +224,7 @@ void* operator new(std::size_t n) {
 // matching delete below frees it with std::free, which AddressSanitizer flags
 // as an alloc-dealloc-mismatch (issue #219).
 void* operator new(std::size_t n, const std::nothrow_t&) noexcept {
-  TestHelpers::count_new();
+  TestHelpers::count_new(n);
   if (TestHelpers::t_fail_active) return nullptr;
   void* p = TestHelpers::allocate(n);
   TestHelpers::watch_new(p, n);
@@ -234,14 +243,14 @@ void* operator new(std::size_t n, const std::nothrow_t&) noexcept {
 // pointer, which is a scalar-delete story. Claiming an array allocation as
 // "the next operator new" would only let unrelated traffic steal the watch.
 void* operator new[](std::size_t n) {
-  TestHelpers::count_new();
+  TestHelpers::count_new(n);
   if (TestHelpers::t_fail_active) throw std::bad_alloc{};
   if (void* p = TestHelpers::allocate(n)) return p;
   throw std::bad_alloc{};
 }
 
 void* operator new[](std::size_t n, const std::nothrow_t&) noexcept {
-  TestHelpers::count_new();
+  TestHelpers::count_new(n);
   if (TestHelpers::t_fail_active) return nullptr;
   return TestHelpers::allocate(n);
 }

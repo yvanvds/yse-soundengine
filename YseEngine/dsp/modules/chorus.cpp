@@ -41,6 +41,16 @@ namespace {
 
 YSE::DSP::MODULES::chorus::voice::voice() : writePos(0), smoothedDelay(0.0f), primed(false) {}
 
+void YSE::DSP::MODULES::chorus::voice::init(std::size_t length) {
+  line.assign(length, 0.0f);
+  writePos = 0;
+  primed = false;
+}
+
+void YSE::DSP::MODULES::chorus::voice::clear() {
+  init(line.size()); // the same length: no allocation
+}
+
 YSE::DSP::MODULES::chorus::chorus()
   : parmRate(0.8f),
     parmDepth(0.5f),
@@ -106,7 +116,7 @@ Flt YSE::DSP::MODULES::chorus::sweepDelayMs() const {
   return (parmMode.load() == MODE_FLANGER) ? FLANGER_SWEEP_MS : CHORUS_SWEEP_MS;
 }
 
-void YSE::DSP::MODULES::chorus::create() {
+void YSE::DSP::MODULES::chorus::build() {
   // One-pole coefficient for the per-sample delay smoother, from the engine
   // sample rate (computed off the audio thread).
   delaySmoothCoef = YSE::DSP::onePoleCoef(DELAY_SMOOTH_TAU, static_cast<Flt>(SAMPLERATE));
@@ -115,6 +125,18 @@ void YSE::DSP::MODULES::chorus::create() {
   // Line length that covers the longest addressable delay at the current rate.
   lineSize =
       static_cast<std::size_t>(MAX_DELAY_MS * 0.001f * static_cast<Flt>(SAMPLERATE)) + LINE_GUARD;
+  for (std::size_t ch = 0; ch < voices.prepared(); ++ch)
+    voices[ch].init(lineSize);
+}
+
+void YSE::DSP::MODULES::chorus::create() {
+  build();
+}
+
+void YSE::DSP::MODULES::chorus::prepare(UInt channels) {
+  dspObject::prepare(channels);
+  if (builtRate != SAMPLERATE) build();
+  voices.reserve(channels, [this](voice& v) { v.init(lineSize); });
 }
 
 void YSE::DSP::MODULES::chorus::process(MULTICHANNELBUFFER& buffer) {
@@ -122,40 +144,15 @@ void YSE::DSP::MODULES::chorus::process(MULTICHANNELBUFFER& buffer) {
 
   if (buffer.empty()) return;
 
-  // create() runs once per instance, so the smoother coefficient would keep
-  // the rate it was built at across a close()/init() cycle (issue #637).
-  // Re-derive it when the session rate changed; steady state pays one integer
-  // compare (the accepted per-block guard, cf. plateReverb/parametricEQ).
-  if (builtRate != SAMPLERATE) {
-    delaySmoothCoef = YSE::DSP::onePoleCoef(DELAY_SMOOTH_TAU, static_cast<Flt>(SAMPLERATE));
-    builtRate = SAMPLERATE;
-  }
+  // create() runs once per instance, so the coefficient and the lines would
+  // keep the rate they were built at across a close()/init() cycle (issue
+  // #637). prepare() rebuilds them when the module is attached in the new
+  // session; this is for one that runs without it. Steady state pays one
+  // integer compare (the accepted per-block guard, cf. plateReverb/parametricEQ).
+  if (builtRate != SAMPLERATE) build();
 
-  // (Re)derive the line length from the current sample rate. It only changes on
-  // create() or a device restart at a new rate, never in steady state.
-  std::size_t wantLine =
-      static_cast<std::size_t>(MAX_DELAY_MS * 0.001f * static_cast<Flt>(SAMPLERATE)) + LINE_GUARD;
-  bool lineChanged = (wantLine != lineSize);
-  lineSize = wantLine;
-
-  // Grow/shrink per-channel voices to the channel count. New voices get a
-  // zeroed line of the current length; this is the only allocation path.
-  const std::size_t needLine = lineSize;
-  voices.ensure(buffer.size(), [needLine](voice& v) {
-    v.line.assign(needLine, 0.0f);
-    v.writePos = 0;
-    v.primed = false;
-  });
-
-  // Sample-rate change: re-size every existing line (device-restart resize
-  // path, where allocation is permitted). Steady state never enters here.
-  if (lineChanged) {
-    for (std::size_t ch = 0; ch < voices.size(); ++ch) {
-      voices[ch].line.assign(lineSize, 0.0f);
-      voices[ch].writePos = 0;
-      voices[ch].primed = false;
-    }
-  }
+  // Follow the channel count. The lines are there since prepare().
+  voices.ensure(buffer.size(), [this](voice& v) { v.init(lineSize); });
 
   const std::size_t length = buffer[0].getLength();
 

@@ -77,10 +77,8 @@ namespace YSE {
        *
        *  ### N-channel behaviour
        *
-       *  Per-channel reverb state is sized to ``buffer.size()`` on the first
-       *  ``process`` call and re-sized only when the channel count changes
-       *  (the device-restart path — the only place the ``dspObject`` contract
-       *  allows allocation). Steady-state ``process`` allocates nothing.
+       *  ``prepare`` allocates the reverb state of each channel. ``process``
+       *  allocates nothing.
        */
       class API morphingReverb : public dspObject {
       public:
@@ -117,9 +115,11 @@ namespace YSE {
         /** @brief Current morph position. */
         Flt morph() const;
 
-        /** @brief dspObject lifecycle hook. Per-channel state is sized in
-         *  ``process`` (the channel count is only known there). */
+        /** @brief dspObject lifecycle hook. Nothing to do: see ``prepare``. */
         void create() override;
+
+        /** @brief dspObject lifecycle hook — makes the reverb of each channel. */
+        void prepare(UInt channels) override;
 
         /** @brief dspObject audio-thread entry point. */
         void process(MULTICHANNELBUFFER& buffer) override;

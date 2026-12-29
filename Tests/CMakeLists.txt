@@ -201,6 +201,7 @@ set(YSE_TEST_SOURCES
   dsp/test_module_compressor.cpp
   dsp/test_module_saturation.cpp
   dsp/test_module_multichannel.cpp
+  dsp/test_module_prepare.cpp
   dsp/test_synth_voice.cpp
   dsp/test_sfz_parser.cpp
   # The check_sfz tool (#1475), run on the committed fixtures.
@@ -587,6 +588,7 @@ set(YSE_TEST_SOURCES
   sound/test_sound_bus.cpp
   sound/test_virtual_finder.cpp
   sound/test_manager_alloc.cpp
+  sound/test_insert_prepare.cpp
   synth/test_synth.cpp
   synth/test_synth_keyboard.cpp
   synth/test_synth_close.cpp

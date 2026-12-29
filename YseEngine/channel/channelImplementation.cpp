@@ -514,6 +514,8 @@ void YSE::CHANNEL::implementationObject::renderReturn() {
 }
 
 void YSE::CHANNEL::implementationObject::removeInterface() {
+  // The plugin's owner may destroy it once this returns.
+  insert.attach(nullptr);
   head.store(nullptr);
 }
 

@@ -12,13 +12,71 @@
 #include "../../../utils/misc.hpp"
 #include "../../math.hpp"
 
-namespace YSE {
-  namespace DSP {
-    namespace MODULES {
-      buffer mtofTable(0);
+namespace {
+  using YSE::DSP::buffer;
+  using YSE::DSP::wavetable;
+  using YSE::DSP::MODULES::sweepFilter;
+
+  constexpr Int HARMONICS = 8;
+  // An oscillator plays a table of any length at the right pitch, so this one
+  // does not follow SAMPLERATE.
+  constexpr Int TABLE_LENGTH = 48000;
+
+  wavetable buildShape(sweepFilter::SHAPE shape) {
+    wavetable table;
+    switch (shape) {
+    case sweepFilter::TRIANGLE:
+      table.createTriangle(HARMONICS, TABLE_LENGTH);
+      break;
+    case sweepFilter::SAW:
+      table.createSaw(HARMONICS, TABLE_LENGTH);
+      break;
+    case sweepFilter::SQUARE:
+      table.createSquare(HARMONICS, TABLE_LENGTH);
+      break;
+    case sweepFilter::SHAPE_COUNT_:
+      break; // sentinel, not a shape
     }
-  } // namespace DSP
-} // namespace YSE
+    return table;
+  }
+
+  // Built once and shared by all sweep filters, which only read them. The
+  // first call allocates and takes milliseconds: from create() only.
+  wavetable& shapeTable(sweepFilter::SHAPE shape) {
+    switch (shape) {
+    case sweepFilter::TRIANGLE: {
+      static wavetable triangle = buildShape(sweepFilter::TRIANGLE);
+      return triangle;
+    }
+    case sweepFilter::SQUARE: {
+      static wavetable square = buildShape(sweepFilter::SQUARE);
+      return square;
+    }
+    case sweepFilter::SAW:
+    case sweepFilter::SHAPE_COUNT_:
+      break;
+    }
+    static wavetable saw = buildShape(sweepFilter::SAW);
+    return saw;
+  }
+
+  buffer& mtofTable() {
+    static buffer table = [] {
+      buffer notes(130);
+      Flt* t = notes.getPtr();
+      for (int i = 0; i < 130; i++) {
+        *t++ = YSE::DSP::MidiToFreq((float)i);
+      }
+      return notes;
+    }();
+    return table;
+  }
+
+  // What every channel's filter gets.
+  void resonance(YSE::DSP::vcf& f) {
+    f.sharpness(2);
+  }
+} // namespace
 
 YSE::DSP::MODULES::sweepFilter::sweepFilter(SHAPE shape)
   : parmSpeed(0), parmDepth(0), parmFrequency(0), shape(shape) {}
@@ -53,37 +111,15 @@ Flt YSE::DSP::MODULES::sweepFilter::speed() {
 }
 
 void YSE::DSP::MODULES::sweepFilter::create() {
-  table.reset(new wavetable);
-
-  switch (shape) {
-  case TRIANGLE:
-    table->createTriangle(8, SAMPLERATE);
-    break;
-  case SAW:
-    table->createSaw(8, SAMPLERATE);
-    break;
-  case SQUARE:
-    table->createSquare(8, SAMPLERATE);
-    break;
-  case SHAPE_COUNT_:
-    break; // sentinel, not a shape
-  }
-
   osc.reset(new oscillator);
-  osc->initialize(*table);
+  osc->initialize(shapeTable(shape));
   interpolator.reset(new DSP::interpolate4);
-  // Per-channel vcf filters are sized lazily in process(); each is given the
-  // same resonance the mono filter used.
+  interpolator->source(mtofTable());
+}
 
-  if (!mtofTable.getLength()) {
-    mtofTable.resize(130);
-    Flt* t = mtofTable.getPtr();
-    for (int i = 0; i < 130; i++) {
-      *t++ = MidiToFreq((float)i);
-    }
-  }
-
-  interpolator->source(mtofTable);
+void YSE::DSP::MODULES::sweepFilter::prepare(UInt channels) {
+  dspObject::prepare(channels);
+  filter.reserve(channels, resonance);
 }
 
 void YSE::DSP::MODULES::sweepFilter::process(MULTICHANNELBUFFER& buffer) {
@@ -91,9 +127,8 @@ void YSE::DSP::MODULES::sweepFilter::process(MULTICHANNELBUFFER& buffer) {
 
   if (buffer.empty()) return;
 
-  // Grow/shrink per-channel filters to the channel count. New filters get the
-  // same resonance the mono path used. Allocation-free once the count is stable.
-  filter.ensure(buffer.size(), [](vcf& f) { f.sharpness(2); });
+  // Follow the channel count. The filters are there since prepare().
+  filter.ensure(buffer.size(), resonance);
 
   // The sweep LFO and its frequency mapping are identical across channels, so
   // compute the cutoff control signal once per block.

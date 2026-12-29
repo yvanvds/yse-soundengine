@@ -282,12 +282,12 @@ TEST_SUITE("dsp") {
 
   TEST_CASE(
       "basicDelay: growing the channel count preserves existing lines' history (issue #639)") {
-    // perChannel<delayChannel>::ensure() relocates existing states through
-    // DSP::delay's copy constructor when the channel count grows (the mono →
-    // stereo device-restart path). The old copy constructor constructed a
-    // throwaway temporary instead of copying, leaving the relocated line with
-    // an empty buffer and indeterminate bufferlength/phase — a wild read/write
-    // in process() and, at best, a silently erased delay line. Feed an impulse
+    // perChannel<delayChannel>::ensure() used to relocate the existing states
+    // through DSP::delay's copy constructor when the channel count grew. That
+    // constructor made a throwaway temporary instead of copying, leaving the
+    // relocated line with an empty buffer and indeterminate bufferlength/phase
+    // — a wild read/write in process() and, at best, a silently erased delay
+    // line. The states no longer move (issue #1632). Feed an impulse
     // in mono, grow to stereo, and require the echo to surface on channel 0 at
     // the expected block while the fresh channel 1 stays silent.
     YSE::DSP::MODULES::basicDelay d;

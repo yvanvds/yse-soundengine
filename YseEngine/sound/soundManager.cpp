@@ -189,6 +189,12 @@ void YSE::SOUND::managerObject::releaseUnpublished(YSE::SOUND::implementationObj
   runDelete = true;
 }
 
+void YSE::SOUND::managerObject::prepareInserts(UInt outputs) {
+  std::scoped_lock lk(implementationsMutex);
+  for (auto& impl : implementations)
+    if (impl.preSpatialized) impl.insert.channels(outputs);
+}
+
 std::size_t YSE::SOUND::managerObject::implementationCount() {
   std::scoped_lock lk(implementationsMutex);
   return static_cast<std::size_t>(std::distance(implementations.begin(), implementations.end()));

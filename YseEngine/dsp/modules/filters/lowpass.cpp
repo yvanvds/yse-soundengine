@@ -21,16 +21,18 @@ Flt YSE::DSP::MODULES::lowPassFilter::frequency() {
   return parmFrequency;
 }
 
-void YSE::DSP::MODULES::lowPassFilter::create() {
-  // Per-channel filters are sized lazily in process() once the channel count
-  // is known; nothing to allocate up front.
+void YSE::DSP::MODULES::lowPassFilter::create() {}
+
+void YSE::DSP::MODULES::lowPassFilter::prepare(UInt channels) {
+  dspObject::prepare(channels);
+  lp.reserve(channels);
 }
 
 void YSE::DSP::MODULES::lowPassFilter::process(MULTICHANNELBUFFER& buffer) {
   createIfNeeded();
 
-  // Grow/shrink per-channel filter state to match the (possibly changed)
-  // channel count. Allocation-free once the count is stable.
+  // Follow the (possibly changed) channel count. The filters are there since
+  // prepare().
   lp.ensure(buffer.size());
 
   for (std::size_t ch = 0; ch < buffer.size(); ++ch) {

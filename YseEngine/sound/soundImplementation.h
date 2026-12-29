@@ -21,6 +21,7 @@
 #include "sound.hpp"
 #include "../dsp/buffer.hpp"
 #include "../dsp/ramp.hpp"
+#include "../internal/insertSlot.h"
 #include "../utils/lfQueue.hpp"
 
 // Test seam (issue #1364), defined in Tests/sound/test_sound_dsp_release.cpp.
@@ -355,6 +356,12 @@ namespace YSE {
       aUInt _head_length;
       aFlt _head_time;
       std::atomic<SOUND_STATUS> _head_status; // what it is currently doing
+
+      // The insert chain as sound::setDSP() set it, prepared there, or by
+      // setup() when the number of channels is not known before that, and so
+      // before the audio thread has it as post_dsp (issue #1632). Never for the
+      // audio thread.
+      INTERNAL::insertSlot insert;
 
     private:
       // Intrusive forward-list links (issue #194). `_mgrNext` threads this impl

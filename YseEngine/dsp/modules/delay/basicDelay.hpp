@@ -32,8 +32,8 @@ namespace YSE {
        *  with its own delay line (see the N-channel contract on
        *  ``dspObject::process``).
        *
-       *  Tap times are limited to ``MAX_DELAY_MS``. The lines are allocated
-       *  once, for that time at ``DSP::delay::HIGHEST_SAMPLERATE``, so
+       *  Tap times are limited to ``MAX_DELAY_MS``. ``prepare`` allocates the
+       *  lines, for that time at ``DSP::delay::HIGHEST_SAMPLERATE``, so
        *  ``process`` allocates nothing when the sample rate changes.
        */
       class API basicDelay : public dspObject {
@@ -66,16 +66,19 @@ namespace YSE {
         /** @brief Current gain of tap ``nr``. */
         Flt gain(DELAY_NR nr);
 
-        /** @brief dspObject lifecycle hook — allocates buffers. */
+        /** @brief dspObject lifecycle hook. Nothing to do: see ``prepare``. */
         void create() override;
+
+        /** @brief dspObject lifecycle hook — allocates a line for each channel. */
+        void prepare(UInt channels) override;
 
         /** @brief dspObject audio-thread entry point. */
         void process(MULTICHANNELBUFFER& buffer) override;
 
       protected:
-        /** @brief Hook for subclasses to size their per-channel pre-filter state
-         *  to ``count`` channels. Called from ``process`` on the (rare)
-         *  channel-count-change path. Base implementation does nothing. */
+        /** @brief Hook for subclasses to use ``count`` channels of their
+         *  pre-filter state, which they reserve in ``prepare``. Called from
+         *  ``process``. Base implementation does nothing. */
         virtual void ensurePreFilter(std::size_t count);
 
         /** @brief Hook for subclasses to apply their pre-filter for channel
@@ -90,6 +93,9 @@ namespace YSE {
         struct delayChannel {
           DSP::delay line;
           delayChannel();
+          void clear() {
+            line.clear();
+          }
         };
 
         // Per-block scratch, shared across channels. Constructed at

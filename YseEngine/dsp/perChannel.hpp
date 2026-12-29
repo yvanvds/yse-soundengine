@@ -10,7 +10,13 @@
 #ifndef PERCHANNEL_HPP_INCLUDED
 #define PERCHANNEL_HPP_INCLUDED
 
+#include <algorithm>
+#include <atomic>
 #include <cstddef>
+#include <memory>
+#include <mutex>
+#include <new>
+#include <type_traits>
 #include <utility>
 #include <vector>
 
@@ -29,83 +35,159 @@ namespace YSE {
      *
      *  This utility lets a module be written as "one channel's worth of state"
      *  (a small ``State`` struct) and then be fanned out to N channels without
-     *  hand-rolling a ``std::vector`` and its resize bookkeeping in every
-     *  module. It mirrors the pattern ``reverbDSP`` uses with its
-     *  ``std::vector<reverbChannel>``.
+     *  hand-rolling a container and its resize bookkeeping in every module.
      *
-     *  @tparam State  A per-channel state bundle. Must be default-constructible
-     *                 (``ensure`` grows the vector by default-constructing new
-     *                 states) and copyable/movable (``std::vector`` may relocate
-     *                 existing states when it grows — copying preserves their
-     *                 history).
+     *  @tparam State  A per-channel state bundle. Must be default-constructible.
+     *                 Give it a ``void clear()`` that brings it back to silence
+     *                 without allocating, see ``ensure``.
      *
-     *  ### Real-time discipline
+     *  ### Two threads
      *
-     *  ``ensure`` is the *only* member that can allocate, and it only does so
-     *  when the requested channel count differs from the current one — i.e. on
-     *  ``create()`` and on the device-restart resize path, never in steady
-     *  state. Call ``ensure(buffer.size())`` at the top of ``process`` and it
-     *  is a no-op (returns ``false``, no allocation) on every steady-state
-     *  callback. All other members are allocation-free.
+     *  - ``reserve`` makes the states. Call it in ``dspObject::prepare``. It
+     *    allocates, so it is not for the audio thread, but it can run while the
+     *    audio thread is inside ``process``: a state that exists is never moved.
+     *  - ``ensure``, ``size`` and ``empty`` belong to ``process``. Call
+     *    ``ensure(buffer.size())`` at the top of it. It allocates nothing for a
+     *    number of channels that was reserved.
+     *
+     *  @code
+     *  void myFilter::prepare(UInt channels) {
+     *    dspObject::prepare(channels);
+     *    filters.reserve(channels);
+     *  }
+     *
+     *  void myFilter::process(MULTICHANNELBUFFER& buffer) {
+     *    createIfNeeded();
+     *    filters.ensure(buffer.size());
+     *    for (std::size_t ch = 0; ch < buffer.size(); ++ch)
+     *      buffer[ch] = filters[ch](buffer[ch]);
+     *  }
+     *  @endcode
      */
     template <typename State> class perChannel {
     public:
-      /** @brief Number of channel states currently held. */
+      perChannel() = default;
+      perChannel(const perChannel&) = delete;
+      perChannel& operator=(const perChannel&) = delete;
+      ~perChannel() = default;
+
+      /** @brief Number of channel states in use: that of the last ``ensure``. */
       std::size_t size() const {
-        return states.size();
+        return active;
       }
 
-      /** @brief Whether no channel states are held yet. */
+      /** @brief Whether no channel states are in use yet. */
       bool empty() const {
-        return states.empty();
+        return active == 0;
       }
 
-      /** @brief Access the state for channel ``i`` (no bounds check). */
+      /** @brief Number of channel states there are, in use or not. */
+      std::size_t prepared() const {
+        const row* const now = current.load();
+        return now == nullptr ? 0 : now->size();
+      }
+
+      /** @brief Access the state for channel ``i``, below ``prepared()`` (no bounds check). */
       State& operator[](std::size_t i) {
-        return states[i];
+        return *(*current.load())[i];
       }
 
       /** @brief Const access to the state for channel ``i`` (no bounds check). */
       const State& operator[](std::size_t i) const {
-        return states[i];
+        return *(*current.load())[i];
       }
 
-      /** @brief Grow or shrink to ``count`` channel states.
+      /** @brief Make states for ``count`` channels, so that ``ensure`` can use
+       *         them without allocating.
        *
-       *  Returns ``true`` if the channel count changed — in which case an
-       *  allocation may have occurred, so this must only be reached off the
-       *  steady-state audio path (from ``create()`` or the device-restart
-       *  resize path). New states are default-constructed; existing states keep
-       *  their history (a shrink drops the tail, a subsequent grow appends
-       *  fresh states after the retained prefix). Returns ``false`` and does
-       *  nothing when ``count`` already matches ``size()``.
+       *  Never makes fewer: memory for the most channels there were stays.
+       *  Returns whether it made any. Safe beside ``process``; see the class
+       *  description.
        */
-      bool ensure(std::size_t count) {
-        if (states.size() == count) return false;
-        states.resize(count);
+      bool reserve(std::size_t count) {
+        return reserve(count, [](State&) {});
+      }
+
+      /** @brief Like ``reserve(count)``, and hands every new state to
+       *         ``initEach(State&)`` after construction.
+       *
+       *  Use it for what a default constructor cannot reach: the length of a
+       *  line, a filter's resonance, etc.
+       */
+      template <typename InitFn> bool reserve(std::size_t count, InitFn&& initEach) {
+        const std::scoped_lock lock(growing);
+        if (count <= prepared()) return false;
+        while (states.size() < count) {
+          auto fresh = std::make_unique<State>();
+          initEach(*fresh);
+          states.push_back(std::move(fresh));
+        }
+        auto next = std::make_unique<row>();
+        next->reserve(count);
+        for (const auto& state : states)
+          next->push_back(state.get());
+        rows.push_back(std::move(next));
+        current.store(rows.back().get());
         return true;
       }
 
-      /** @brief Grow or shrink to ``count`` channel states, initialising new ones.
+      /** @brief Use ``count`` channel states from here on.
        *
-       *  Like ``ensure(count)``, but every newly appended state is handed to
-       *  ``initEach(State&)`` after construction. Use it to wire up state a
-       *  default constructor cannot reach — a shared wavetable pointer, a
-       *  filter's resonance, etc. ``initEach`` runs only on the states that
-       *  were just added, never on retained ones. Same allocation contract as
-       *  ``ensure(count)``.
+       *  Returns ``true`` if the number changed, and ``false``, having done
+       *  nothing, when it is ``size()`` already. The states that stay in use
+       *  keep their history. One that comes into use starts from silence: a
+       *  state that was used before is brought back with its ``clear()``. A
+       *  ``State`` without one is destroyed and constructed again, which can
+       *  allocate.
+       *
+       *  Allocates when ``count`` is more than was reserved. That is only for a
+       *  module whose ``process`` is called without ``prepare``.
        */
+      bool ensure(std::size_t count) {
+        return ensure(count, [](State&) {});
+      }
+
+      /** @brief Like ``ensure(count)``, but every state that is constructed is
+       *         handed to ``initEach(State&)``. Give it what ``reserve`` got. */
       template <typename InitFn> bool ensure(std::size_t count, InitFn&& initEach) {
-        if (states.size() == count) return false;
-        std::size_t previous = states.size();
-        states.resize(count);
-        for (std::size_t i = previous; i < states.size(); ++i)
-          initEach(states[i]);
+        if (count == active) return false;
+        if (count > prepared()) reserve(count, initEach);
+        for (std::size_t i = active; i < std::min(count, used); ++i)
+          renew((*this)[i], initEach);
+        active = count;
+        used = std::max(used, count);
         return true;
       }
 
     private:
-      std::vector<State> states;
+      using row = std::vector<State*>;
+
+      template <typename T, typename = void> struct canClear : std::false_type {};
+      template <typename T>
+      struct canClear<T, std::void_t<decltype(std::declval<T&>().clear())>> : std::true_type {};
+
+      template <typename InitFn> static void renew(State& state, InitFn&& initEach) {
+        if constexpr (canClear<State>::value) {
+          state.clear();
+        } else {
+          state.~State();
+          ::new (static_cast<void*>(&state)) State();
+          initEach(state);
+        }
+      }
+
+      // What reserve() works on, under `growing`. An old row stays: process()
+      // can be reading it.
+      std::mutex growing;
+      std::vector<std::unique_ptr<State>> states;
+      std::vector<std::unique_ptr<const row>> rows;
+
+      // The last row, complete before it is stored here.
+      std::atomic<const row*> current{nullptr};
+
+      // Of process(): how many states are in use, and the most there ever were.
+      std::size_t active = 0;
+      std::size_t used = 0;
     };
 
   } // namespace DSP

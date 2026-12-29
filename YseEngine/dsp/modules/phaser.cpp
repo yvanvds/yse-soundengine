@@ -16,8 +16,18 @@ YSE::DSP::MODULES::phaser::phaser() : parmFrequency(0.3), parmRange(0.1) {}
 
 void YSE::DSP::MODULES::phaser::create() {
   triangle.reset(new lfo);
-  // Per-channel all-pass cascades are sized lazily in process() once the
-  // channel count is known; nothing to allocate up front.
+}
+
+void YSE::DSP::MODULES::phaser::prepare(UInt channels) {
+  dspObject::prepare(channels);
+  chain.reserve(channels);
+}
+
+void YSE::DSP::MODULES::phaser::allpassChain::clear() {
+  for (realOneZeroReversed* zero : {&rzero1, &rzero2, &rzero3, &rzero4})
+    zero->clear();
+  for (realOnePole* pole : {&rpole1, &rpole2, &rpole3, &rpole4})
+    pole->clear();
 }
 
 YSE::DSP::MODULES::phaser& YSE::DSP::MODULES::phaser::frequency(Flt value) {
@@ -45,8 +55,7 @@ void YSE::DSP::MODULES::phaser::process(MULTICHANNELBUFFER& buffer) {
 
   if (buffer.empty()) return;
 
-  // Grow/shrink per-channel cascades to the channel count. Allocation-free
-  // once the count is stable.
+  // Follow the channel count. The cascades are there since prepare().
   chain.ensure(buffer.size());
 
   // The triangle LFO drives the whole buffer with a single sweep, so compute

@@ -133,6 +133,11 @@ void YSE::DSP::MODULES::parametricEQ::create() {
   dirty.store(false);
 }
 
+void YSE::DSP::MODULES::parametricEQ::prepare(UInt count) {
+  dspObject::prepare(count);
+  channels.reserve(count);
+}
+
 void YSE::DSP::MODULES::parametricEQ::process(MULTICHANNELBUFFER& buffer) {
   createIfNeeded();
 
@@ -150,8 +155,7 @@ void YSE::DSP::MODULES::parametricEQ::process(MULTICHANNELBUFFER& buffer) {
     builtRate = rate;
   }
 
-  // Grow/shrink per-channel biquad memory to the channel count. New channels
-  // start with cleared delay memory; this is the only allocation path.
+  // Follow the channel count. The memory is there since prepare().
   bool resized = channels.ensure(buffer.size());
   if (resized || rateChanged) {
     // A device restart (new rate/channel count) clears filter memory so no

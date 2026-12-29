@@ -40,8 +40,8 @@ namespace YSE {
        *  into itself.
        *
        *  Delay-time changes are smoothed per-sample so retuning the delay does
-       *  not click. All buffers are sized on the ``create()`` / channel-count
-       *  change path; ``process`` allocates nothing in steady state.
+       *  not click. ``prepare`` allocates the lines; ``process`` allocates
+       *  nothing.
        */
       class API feedbackDelay : public dspObject {
       public:
@@ -80,6 +80,9 @@ namespace YSE {
         /** @brief dspObject lifecycle hook. */
         void create() override;
 
+        /** @brief dspObject lifecycle hook — allocates a line for each channel. */
+        void prepare(UInt channels) override;
+
         /** @brief dspObject audio-thread entry point. */
         void process(MULTICHANNELBUFFER& buffer) override;
 
@@ -103,6 +106,7 @@ namespace YSE {
           DSP::buffer damped; // this block's damped feedback signal (owned)
           DSP::buffer fbSaved; // feedback to inject on the next block
           delayChannel();
+          void clear();
         };
 
         perChannel<delayChannel> channels;

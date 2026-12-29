@@ -202,6 +202,10 @@ namespace YSE {
      *  ownership — the ``dspObject`` must outlive the channel or be detached
      *  first.
      *
+     *  Sets the effects up for the channels of the output layout before it
+     *  returns (``dspObject::prepare``), which can take milliseconds. The audio
+     *  thread allocates nothing for them, also when the layout changes later.
+     *
      *  @param value The effect chain head, or ``nullptr`` to detach.
      *  @return ``*this`` for fluent chaining.
      */

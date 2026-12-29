@@ -82,8 +82,17 @@ namespace YSE {
         return latencies[parmOversampling.load() / 2];
       }
 
-      void saturation::create() {
-        channels.ensure(std::max<std::size_t>(channels.size(), 1));
+      void saturation::create() {}
+
+      void saturation::prepare(UInt count) {
+        dspObject::prepare(count);
+        channels.reserve(count);
+      }
+
+      void saturation::channelState::clear() {
+        saturate.clear();
+        line.fill(0.f);
+        at = 0;
       }
 
       void saturation::process(MULTICHANNELBUFFER& buffer) {

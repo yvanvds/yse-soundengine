@@ -76,9 +76,8 @@ namespace YSE {
        *
        *  ### RT discipline
        *
-       *  Steady-state ``process`` allocates nothing. The mixdown scratch is
-       *  (re)sized only when the block length changes — the device-restart
-       *  path, the one place the ``dspObject`` contract permits allocation.
+       *  ``process`` allocates nothing for blocks of ``STANDARD_BUFFERSIZE``
+       *  samples, the length the mixdown scratch is constructed with.
        *  (The legacy implementation also carried the previous block's mixdown
        *  into the next one at 1/N gain — an accumulate-without-clear that
        *  diverges on mono buffers. This module zeroes the scratch every block
@@ -99,9 +98,8 @@ namespace YSE {
         /** @brief Current depth. */
         Flt depth() const;
 
-        /** @brief dspObject lifecycle hook. Nothing to allocate up front: the
-         *  mixdown scratch is sized in ``process`` (the block length is only
-         *  known there). */
+        /** @brief dspObject lifecycle hook. Nothing to do: the mixdown scratch
+         *  has its size from the constructor. */
         void create() override;
 
         /** @brief dspObject audio-thread entry point. */

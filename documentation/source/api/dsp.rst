@@ -714,7 +714,8 @@ Per-channel state helper
 ------------------------
 
 A fan-out helper for module authors: hold one ``State`` struct per channel so
-a multichannel ``dspObject`` keeps each channel's history independent.
+a multichannel ``dspObject`` keeps each channel's history independent. Make the
+states in ``prepare()``, so that ``process()`` allocates nothing.
 
 .. doxygenfile:: dsp/perChannel.hpp
    :project: libYSE

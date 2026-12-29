@@ -435,7 +435,7 @@ copies of the voice -> their sum -> inserts -> voice_level -> panner
 ### One module becomes many
 
 The host makes a module and keeps it. The core makes a clone for each note, on the setup thread. For that
-`dspObject` gets four functions:
+`dspObject` gets three functions, next to `prepare()`, which it has:
 
 | Function | Thread | What it does |
 | --- | --- | --- |
@@ -447,10 +447,10 @@ The host makes a module and keeps it. The core makes a clone for each note, on t
 - **Sharing the settings** is what the voices do with their patch. The setters a host already has, in C++ and
   in C, then reach all notes. The settings move from the module to an object it shares. `parametricEQ` has
   one flag for "something changed", which the first clone would clear for the others; it needs a counter.
-- **`prepare()` is needed because modules now set themselves up in their first `process()`**, on the audio
+- **`prepare()` is there because modules set themselves up in their first `process()`**, on the audio
   thread: up to 65 allocations, and 5.3 ms for the tables of a `sweepFilter`, twice the length of a block.
-  For an insert on a sound or channel that is a fault too:
-  [#1632](https://github.com/yvanvds/yse-soundengine/issues/1632).
+  The engine calls it now for an insert on a sound or channel
+  ([#1632](https://github.com/yvanvds/yse-soundengine/issues/1632)); the core has to do so for each clone.
 - **`clear()` must be quick.** To zero the line of a stereo delay takes 57 µs, and up to 295. So a delay does
   not: it counts what was written since the clear, and before that it reads silence.
 - **Another chain while notes sound:** new clones are made in the background, and a note takes them when it
@@ -469,7 +469,7 @@ Per note, at 48 kHz, for one channel; the memory is that after the first block:
 | `chorus` | 12 | 2.3 | yes |
 | `compressor` | 20 | 5.1 | yes, but it costs more than a VA voice |
 | saturation (#1589) | | | yes. Its delay is the same for all notes of the group |
-| `sweepFilter` | 198 | 1.9 | yes. Its tables should be shared |
+| `sweepFilter` | 5 | 1.9 | yes. The 192 KB of its table is shared (#1632) |
 | `basicDelay`, `lowPassDelay`, `highPassDelay` (not measured), `feedbackDelay` | 1600 | 0.3 to 1.8 | yes, with care: 16 notes in stereo are 50 MB |
 | `granulator` | 960 | | no: it records the past, and a note has none |
 | `plateReverb`, `morphingReverb` | 168, 2380 | 12, 6 | no: a reverb for each note is what #1466 is for |
@@ -675,8 +675,8 @@ so does 7. After 3 the others can go side by side, except where it says so.
 
 ### 7. Modules that can be cloned
 
-- **Result:** `clone()`, `prepare()`, `clear()` and `silence()` in `dspObject`, for all modules with "yes" in
-  the table. #1632 comes first or with it: it needs `prepare()`.
+- **Result:** `clone()`, `clear()` and `silence()` in `dspObject`, for all modules with "yes" in the table.
+  `prepare()` is there since #1632.
 - **Test:** for each module: a clone in the same state gives the same sound. A setting on the original reaches
   the clone, also the EQ, with two clones. `process()` after `prepare()` never allocates. After `clear()` the
   output is that of a new module. The time of `clear()` is in the benchmarks.

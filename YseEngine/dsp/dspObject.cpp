@@ -9,12 +9,37 @@
 */
 
 #include "dspObject.hpp"
+#include "../internal/insertSlot.h"
+#include <algorithm>
 
 YSE::DSP::dspSourceObject::dspSourceObject(Int buffers) {
   samples.resize(buffers);
 }
 
+std::recursive_mutex& YSE::DSP::dspObject::setupMutex() {
+  // Never destroyed: a static object can be destroyed after it.
+  static auto* const m = new std::recursive_mutex;
+  return *m;
+}
+
+void YSE::DSP::dspObject::prepare(UInt /*channels*/) {
+  createIfNeeded();
+}
+
+void YSE::DSP::dspObject::prepareChain(UInt channels) {
+  for (dspObject* object = this; object != nullptr; object = object->next) {
+    object->prepare(channels);
+    object->preparedFor = std::max(object->preparedFor, channels);
+  }
+}
+
 void YSE::DSP::dspObject::link(YSE::DSP::dspObject& next) {
+  const std::scoped_lock lock(setupMutex());
+  // Before the audio thread can reach it, if this chain plays (#1632).
+  if (preparedFor > 0) {
+    next.prepare(preparedFor);
+    next.preparedFor = std::max(next.preparedFor, preparedFor);
+  }
   next.next = this->next;
   next.previous = this;
   if (next.next) next.next->previous = &next;
@@ -30,6 +55,7 @@ void YSE::DSP::dspObject::unlink() {
   // detached neighbour's previous back-pointer. calledfrom is deliberately
   // untouched — that is the sound/channel attachment back-reference, owned by
   // setDSP / engine teardown.
+  const std::scoped_lock lock(setupMutex());
   if (next != nullptr) {
     next->previous = nullptr;
     next = nullptr;
@@ -40,6 +66,8 @@ YSE::DSP::dspObject::dspObject()
   : calledfrom(nullptr),
     next(nullptr),
     previous(nullptr),
+    slot(nullptr),
+    preparedFor(0),
     _bypass(false),
     _needsCreate(true),
     _impact(1.f),
@@ -50,8 +78,12 @@ YSE::DSP::dspObject::dspObject()
 }
 
 YSE::DSP::dspObject::~dspObject() {
-  if (previous != nullptr) previous->next = next;
-  if (next != nullptr) next->previous = previous;
+  {
+    const std::scoped_lock lock(setupMutex());
+    if (previous != nullptr) previous->next = next;
+    if (next != nullptr) next->previous = previous;
+    if (slot != nullptr) slot->chain = nullptr;
+  }
   dspObject** owner = calledfrom.load(
       std::memory_order_acquire); // NOSONAR S8417: intentional acquire — pairs with the
                                   // engine's release store when it attaches this object

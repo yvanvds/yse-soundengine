@@ -34,6 +34,9 @@ namespace YSE {
         /** @brief Current cutoff frequency. */
         Flt frequency();
 
+        /** @brief dspObject lifecycle hook — also makes a filter for each channel. */
+        void prepare(UInt channels) override;
+
       private:
         void ensurePreFilter(std::size_t count) override;
         void applyPreFilter(DSP::buffer& buffer, std::size_t ch) override;

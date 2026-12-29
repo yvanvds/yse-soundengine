@@ -32,6 +32,9 @@ namespace YSE {
       /** @brief Process the buffer in place. */
       virtual buffer& operator()(buffer& in) = 0;
 
+      /** @brief Set the filter's memory to 0. It keeps its settings. */
+      virtual filterBase& clear();
+
     protected:
       aFlt freq;
       aFlt gain;
@@ -201,7 +204,7 @@ namespace YSE {
 
       /** @brief Sets the state of both paths to 0: the previous inputs and
        *         outputs. Coefficients are kept. */
-      biQuad& clear();
+      biQuad& clear() override;
 
       /** @brief Sets the coefficient path's previous outputs y(n-1), y(n-2)
        *         and inputs x(n-1), x(n-2). Non-finite values are read as 0. */

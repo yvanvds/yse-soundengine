@@ -12,6 +12,11 @@
 
 YSE::DSP::MODULES::highPassDelay::highPassDelay() : parmFrequency(1000.f) {}
 
+void YSE::DSP::MODULES::highPassDelay::prepare(UInt count) {
+  basicDelay::prepare(count);
+  hp.reserve(count);
+}
+
 void YSE::DSP::MODULES::highPassDelay::ensurePreFilter(std::size_t count) {
   hp.ensure(count);
 }

@@ -55,9 +55,8 @@ namespace YSE {
        *  each channel owns its biquad delay memory (via ``perChannel``), so no
        *  filter state bleeds between channels (see the N-channel contract on
        *  ``dspObject::process``). A mono buffer is the degenerate single-channel
-       *  case, and the module tolerates a changing channel count between calls
-       *  (the device-restart resize path is the only place per-channel state
-       *  allocates).
+       *  case, and the module tolerates a changing channel count between calls.
+       *  ``prepare`` allocates the memory; ``process`` allocates nothing.
        *
        *  The wet/dry balance is the inherited ``impact()``; ``impact(1)`` (the
        *  default) is the natural fully-processed insert. All state is sized on
@@ -92,6 +91,9 @@ namespace YSE {
 
         /** @brief dspObject lifecycle hook. */
         void create() override;
+
+        /** @brief dspObject lifecycle hook — makes the memory of each channel. */
+        void prepare(UInt channels) override;
 
         /** @brief dspObject audio-thread entry point. */
         void process(MULTICHANNELBUFFER& buffer) override;

@@ -14,6 +14,7 @@
 #include <atomic>
 #include <vector>
 #include <memory>
+#include <mutex>
 #include "buffer.hpp"
 #include "../headers/enums.hpp"
 #include "lfo.hpp"
@@ -23,6 +24,9 @@ namespace YSE {
   /// @cond INTERNAL
   namespace SOUND {
     class implementationObject;
+  }
+  namespace INTERNAL {
+    class insertSlot;
   }
   /// @endcond
 
@@ -47,10 +51,37 @@ namespace YSE {
       /** @brief One-time setup before processing starts.
        *
        *  Allocate buffers and any other heavyweight state here — never inside
-       *  ``process``. The engine calls ``create`` from a setup thread before
-       *  the first ``process`` call.
+       *  ``process``. ``prepare`` runs it, once, before the first ``process``
+       *  call. What depends on the number of channels belongs in ``prepare``.
        */
       virtual void create() = 0;
+
+      /** @brief Set up everything ``process`` needs for up to ``channels`` channels.
+       *
+       *  The engine calls this for each object of a chain, never on the audio
+       *  thread, so that ``process`` allocates nothing, its first block
+       *  included:
+       *
+       *  - in ``setDSP``, for the channels of the sound or channel;
+       *  - when a sound that already has the chain is loaded, as its number of
+       *    channels is not known before that;
+       *  - when the output layout changes, before it is used, for a chain on a
+       *    channel or on the sound of a synth.
+       *
+       *  The base class runs ``create``, the first time only. An object with
+       *  state for each channel overrides it, calls ``dspObject::prepare``, and
+       *  reserves that state: see ``DSP::perChannel``.
+       *
+       *  It can be called again, and then ``process`` can be running on the
+       *  audio thread, as an object keeps playing until the audio thread has
+       *  detached it. So a later call may add channels but not touch what
+       *  ``process`` uses. Only when ``SAMPLERATE`` is no longer the rate the
+       *  object was set up for may it start over: the rate changes between two
+       *  sessions, and nothing plays then.
+       *
+       *  Call it yourself only for an object that you run without the engine.
+       */
+      virtual void prepare(UInt channels);
 
       /** @brief Process one audio block in place.
        *
@@ -72,17 +103,17 @@ namespace YSE {
        *    exists for this fan-out; ``reverbDSP`` (per-channel ``reverbChannel``
        *    structs) is the reference example.
        *  - **Tolerate a changing channel count between calls.** The device can
-       *    restart with a different output-channel count, so ``buffer.size()``
-       *    may differ from the previous call. Re-sizing per-channel state to
-       *    match is allowed to allocate — that is the device-restart path, not
-       *    the steady state — but this is the *only* place allocation is
-       *    permitted. Do it via ``perChannel::ensure(buffer.size())`` (or an
-       *    equivalent size check) so a steady-state call with an unchanged
-       *    count allocates nothing.
-       *  - **Allocate only in** ``create()`` **or on that resize path.** The
+       *    restart with a different output-channel count, and an object can move
+       *    from a mono sound to a stereo one, so ``buffer.size()`` may differ
+       *    from the previous call. ``perChannel::ensure(buffer.size())`` follows
+       *    it.
+       *  - **Allocate only in** ``create()`` **and** ``prepare()``. The engine
+       *    calls ``prepare`` for the most channels before they arrive here. The
        *    common per-block scratch (block-length ``result`` buffers, etc.) is
-       *    (re)sized only when the block length changes, exactly as the input
-       *    channels are.
+       *    (re)sized only when the block length changes, and the engine's blocks
+       *    all have ``STANDARD_BUFFERSIZE`` samples, the length a ``DSP::buffer``
+       *    is constructed with. Only an object that runs without the engine and
+       *    without ``prepare`` sets itself up here.
        *
        *  A single-channel buffer is the degenerate case: modules upgraded to
        *  this contract are bit-identical to their former mono-only behaviour
@@ -93,7 +124,8 @@ namespace YSE {
       /** @brief Insert ``next`` after this object in the processing chain.
        *
        *  If a downstream object is already linked, ``next`` is spliced between
-       *  this object and the existing next.
+       *  this object and the existing next. When the engine has prepared this
+       *  object, ``next`` is prepared for the same number of channels.
        */
       void link(dspObject& next);
 
@@ -175,7 +207,10 @@ namespace YSE {
       std::atomic<dspObject**> calledfrom;
 
     protected:
-      /** @brief Subclass helper: run ``create`` lazily on first ``process`` call. */
+      /** @brief Subclass helper: run ``create`` unless it has run.
+       *
+       *  ``prepare`` calls it. ``process`` does as well, for an object that runs
+       *  without ``prepare``. */
       void createIfNeeded();
 
       /** @brief Subclass helper: access the current LFO buffer. */
@@ -185,8 +220,20 @@ namespace YSE {
       void calculateImpact(buffer& in, buffer& filtered);
 
     private:
+      friend class INTERNAL::insertSlot;
+
+      // Held by the threads that link, attach and prepare objects, never by the
+      // audio thread. Recursive, as an object can have objects of its own.
+      static std::recursive_mutex& setupMutex();
+      // Prepare this object and those linked after it, under setupMutex().
+      void prepareChain(UInt channels);
+
       dspObject* next;
       dspObject* previous;
+      // Under setupMutex(): where the engine has this chain, for its head, and
+      // the most channels the engine prepared this object for.
+      INTERNAL::insertSlot* slot;
+      UInt preparedFor;
       Bool _bypass;
       Bool _needsCreate;
       aFlt _impact;
