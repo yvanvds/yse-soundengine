@@ -87,7 +87,10 @@ these names without a new design pass:
   from the owning `YSE::sound`.
 - **No per-voice insert effect chains.** A voice renders into the
   aggregate; channel/insert effects are the Effects epic
-  ([#146][gh-146]).
+  ([#146][gh-146]). The design pass that adds them is
+  [voice_modulation.md][doc-modulation] ([#1592][gh-1592]), together with
+  modulation, envelopes, LFOs and unison for every voice type. None of it
+  is built yet.
 - **No MIDI 2.0.** The keyboard state machine is MIDI 1.0: 16 channels,
   with pedals and a wheel for each. Expression per note comes from
   [MPE](#mpe-zones-and-bend-ranges), which uses these channels (#1591). The
@@ -344,7 +347,7 @@ thread may use it without a lock. `dspVoice::parameterList()` returns it, null
 by default; it keeps the patch alive, so it stays valid after the prototype.
 The synth takes it at `addVoices()` and numbers the groups from 0. One value
 holds for all voices of a group; a value per voice is for the modulation
-design of #1463.
+design of #1463, [voice_modulation.md][doc-modulation].
 
 ### Keyboard state of an instrument
 
@@ -1357,4 +1360,6 @@ Current-engine anchors this design builds on (paths as of writing):
 [gh-168]: https://github.com/yvanvds/yse-soundengine/issues/168
 [gh-172]: https://github.com/yvanvds/yse-soundengine/issues/172
 [gh-181]: https://github.com/yvanvds/yse-soundengine/issues/181
+[gh-1592]: https://github.com/yvanvds/yse-soundengine/issues/1592
 [doc-dsl]: live_coding_dsl.md
+[doc-modulation]: voice_modulation.md
