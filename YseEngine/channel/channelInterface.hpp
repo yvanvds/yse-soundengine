@@ -245,6 +245,10 @@ namespace YSE {
      *  ``setVirtual``, ``attachReverb``, ``setDSP`` and the send calls are
      *  no-ops and leave the getters unchanged. ``moveTo`` is also a no-op when
      *  the new parent is not valid.
+     *
+     *  Each session starts the pre-built channels with volume 1, virtualisation
+     *  allowed and no insert, and the getters say so (issue #1633). Set what you
+     *  need again after ``init()``.
      */
     bool isValid();
 
@@ -302,6 +306,10 @@ namespace YSE {
 
   private:
     void createGlobal();
+
+    // Back to the values a new implementation starts with. create(),
+    // makeReturn() and createGlobal() call it.
+    void resetMirrors();
 
     // Bus addressing (issue #123). Subscribe/unsubscribe the named-bus
     // address for this channel. No-ops while the engine bus is down.

@@ -855,4 +855,111 @@ TEST_SUITE("lifecycle") {
     YSE::System().close();
   }
 
+  // Regression test for issue #1633: the interface of a pre-built channel outlives
+  // the session, and so did the insert, the volume and the virtual flag it had
+  // been given. The implementation of the next session has none of them, but the
+  // getters still returned them, and setDSP() did nothing when it got the insert
+  // of the last session again.
+  TEST_CASE("lifecycle: a pre-built channel starts each session afresh (issue #1633)") {
+    struct CountingInsert : YSE::DSP::dspObject {
+      int blocks = 0;
+      void create() override {}
+      void process(MULTICHANNELBUFFER&) override {
+        ++blocks;
+      }
+    };
+    struct ConstantSource : YSE::DSP::dspSourceObject {
+      ConstantSource() : dspSourceObject(1) {}
+      void process(YSE::SOUND_STATUS& intent) override {
+        if (intent == YSE::SS_WANTSTOPLAY || intent == YSE::SS_WANTSTORESTART)
+          intent = YSE::SS_PLAYING;
+        if (intent == YSE::SS_WANTSTOSTOP) intent = YSE::SS_STOPPED;
+        samples[0] = 0.5f;
+      }
+      void frequency(Flt) override {}
+    };
+
+    YSE::System().close(); // normalize to a closed engine
+
+    CountingInsert insert;
+    for (int session = 1; session <= 2; ++session) {
+      CAPTURE(session);
+      const bool up = YSE::System().initOffline();
+      if (session == 1 && !up) return; // no offline device on this host
+      REQUIRE(up);
+
+      for (YSE::channel* ch : {&YSE::ChannelMaster(), &YSE::ChannelMusic()}) {
+        CHECK(ch->getVolume() == doctest::Approx(1.f));
+        CHECK(ch->getVirtual());
+        CHECK(ch->getDSP() == nullptr);
+      }
+
+      {
+        ConstantSource source;
+        YSE::sound sound;
+        sound.create(source, &YSE::ChannelMusic());
+        sound.relative(true);
+        sound.play();
+        auto pump = []() {
+          for (int i = 0; i < 20; ++i) {
+            YSE::System().update();
+            YSE::System().renderOffline(2);
+            TestHelpers::paceWindow(2);
+          }
+        };
+        pump();
+
+        // The volume the getter reports is the one the channel plays at.
+        YSE::channel& music = YSE::ChannelMusic();
+        REQUIRE(music.getPeakLinearPre() > 0.f);
+        CHECK(music.getPeakLinearPost() == doctest::Approx(music.getPeakLinearPre()));
+
+        // The same insert in each session.
+        insert.blocks = 0;
+        music.setDSP(&insert);
+        CHECK(music.getDSP() == &insert);
+        pump();
+        CHECK(insert.blocks > 0);
+
+        sound.stop();
+        pump();
+      }
+
+      // Left as they are when the session closes.
+      for (YSE::channel* ch : {&YSE::ChannelMaster(), &YSE::ChannelMusic()}) {
+        ch->setVolume(0.25f);
+        ch->setVirtual(false);
+      }
+      YSE::System().close();
+    }
+  }
+
+  // The same for a channel of the caller that is created again (issue #1633).
+  TEST_CASE("lifecycle: a channel created again in a new session starts afresh (issue #1633)") {
+    struct NopDsp : YSE::DSP::dspObject {
+      void create() override {}
+      void process(MULTICHANNELBUFFER&) override {}
+    };
+
+    YSE::System().close(); // normalize to a closed engine
+
+    NopDsp insert;
+    if (!YSE::System().initOffline()) return; // no offline device on this host
+    {
+      YSE::channel ch;
+      ch.makeReturn("lifecycle.again");
+      ch.setVolume(0.25f).setVirtual(false).setDSP(&insert);
+      REQUIRE(ch.isReturn());
+      YSE::System().close();
+
+      REQUIRE(YSE::System().initOffline());
+      ch.create("lifecycle.again", YSE::ChannelMaster());
+      CHECK_FALSE(ch.isReturn());
+      CHECK(ch.getVolume() == doctest::Approx(1.f));
+      CHECK(ch.getVirtual());
+      CHECK(ch.getDSP() == nullptr);
+    }
+    YSE::System().close();
+  }
+
 } // TEST_SUITE("lifecycle")
