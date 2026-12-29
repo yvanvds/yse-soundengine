@@ -34,6 +34,7 @@
 #include <doctest/doctest.h>
 #include <chrono>
 #include <memory>
+#include <string>
 #include <thread>
 #include <vector>
 
@@ -958,6 +959,112 @@ TEST_SUITE("lifecycle") {
       CHECK(ch.getVolume() == doctest::Approx(1.f));
       CHECK(ch.getVirtual());
       CHECK(ch.getDSP() == nullptr);
+    }
+    YSE::System().close();
+  }
+
+  // Regression test for issue #1641: close() destroys the bus, but the objects
+  // kept their name, and name() did nothing when it got that name again.
+  TEST_CASE("lifecycle: the same name() is on the bus in each session (issue #1641)") {
+    struct SilentSource : YSE::DSP::dspSourceObject {
+      void process(YSE::SOUND_STATUS&) override {}
+      void frequency(float) override {}
+    };
+    auto publish = [](const std::string& address, float v) {
+      YSE::INTERNAL::Bus().publish(address, YSE::INTERNAL::BusValue{v}, YSE::T_GUI);
+    };
+
+    YSE::System().close(); // normalize to a closed engine
+
+    SilentSource source;
+    YSE::channel own;
+    YSE::sound sound;
+    // Kept, but not on a bus: there is none yet.
+    own.name("own1641");
+    for (int session = 1; session <= 2; ++session) {
+      CAPTURE(session);
+      const bool up = YSE::System().initOffline();
+      if (session == 1 && !up) return; // no offline device on this host
+      REQUIRE(up);
+
+      YSE::ChannelMusic().name("music1641");
+      // Before create() in the one, after it in the other.
+      own.name("own1641").create("own", YSE::ChannelMaster());
+      sound.create(source);
+      sound.name("sound1641");
+
+      publish("channel.music1641.volume", 0.3f);
+      CHECK(YSE::ChannelMusic().getVolume() == doctest::Approx(0.3f));
+      publish("channel.own1641.volume", 0.4f);
+      CHECK(own.getVolume() == doctest::Approx(0.4f));
+      publish("sound.sound1641.volume", 0.5f);
+      CHECK(sound.volume() == doctest::Approx(0.5f));
+
+      // Again in the same session: still one subscription.
+      YSE::ChannelMusic().name("music1641");
+      sound.name("sound1641");
+      CHECK(YSE::INTERNAL::Bus().subscriberCount("channel.music1641.volume") == 1);
+      CHECK(YSE::INTERNAL::Bus().subscriberCount("sound.sound1641.volume") == 1);
+      YSE::System().close();
+    }
+    YSE::ChannelMusic().name("");
+  }
+
+  // A name is free again in a new session, and an object that had it in the last
+  // one does not take it from the new owner (issue #1641).
+  TEST_CASE("lifecycle: a name of the last session is free in the next (issue #1641)") {
+    YSE::System().close(); // normalize to a closed engine
+    if (!YSE::System().initOffline()) return; // no offline device on this host
+    {
+      auto old = std::make_unique<YSE::channel>();
+      old->create("old", YSE::ChannelMaster()).name("shared1641");
+      YSE::System().close();
+
+      REQUIRE(YSE::System().initOffline());
+      YSE::channel fresh;
+      fresh.create("fresh", YSE::ChannelMaster()).name("shared1641");
+      CHECK(YSE::INTERNAL::Bus().subscriberCount("channel.shared1641.volume") == 1);
+      old->name("shared1641"); // refused: `fresh` has it
+      CHECK(YSE::INTERNAL::Bus().subscriberCount("channel.shared1641.volume") == 1);
+      old.reset();
+
+      YSE::channel third;
+      third.create("third", YSE::ChannelMaster()).name("shared1641"); // refused too
+      YSE::INTERNAL::Bus().publish("channel.shared1641.volume", YSE::INTERNAL::BusValue{0.3f},
+                                   YSE::T_GUI);
+      CHECK(fresh.getVolume() == doctest::Approx(0.3f));
+      CHECK(third.getVolume() == doctest::Approx(1.f));
+    }
+    YSE::System().close();
+  }
+
+  // A sound that is created again has no insert, and getDSP() says so (issue #1641).
+  TEST_CASE("lifecycle: a sound created again has no insert (issue #1641)") {
+    struct SilentSource : YSE::DSP::dspSourceObject {
+      void process(YSE::SOUND_STATUS&) override {}
+      void frequency(float) override {}
+    };
+    struct NopDsp : YSE::DSP::dspObject {
+      void create() override {}
+      void process(MULTICHANNELBUFFER&) override {}
+    };
+
+    YSE::System().close(); // normalize to a closed engine
+    if (!YSE::System().initOffline()) return; // no offline device on this host
+    {
+      SilentSource source;
+      NopDsp insert;
+      YSE::sound sound;
+      sound.create(source);
+      sound.setDSP(&insert);
+      REQUIRE(sound.getDSP() == &insert);
+      YSE::System().close();
+
+      REQUIRE(YSE::System().initOffline());
+      sound.create(source);
+      CHECK(sound.getDSP() == nullptr);
+      sound.setDSP(&insert);
+      CHECK(sound.getDSP() == &insert);
     }
     YSE::System().close();
   }

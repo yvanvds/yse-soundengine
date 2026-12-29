@@ -576,6 +576,34 @@ TEST_SUITE("synthbus") {
     YSE::System().requestSampleRate(requested);
   }
 
+  // close() destroys the bus, but the synth kept its name, and name() did nothing
+  // when it got that name again.
+  TEST_CASE("synth bus: the same name() is on the bus in each session (issue #1641)") {
+    YSE::System().close();
+    if (!YSE::System().initOffline()) return;
+
+    YSE::SYNTH::vaVoice first, second;
+    {
+      YSE::synth syn;
+      syn.create().addVoices(first, 2).name("again");
+      publishNumber("synth.again.param.gain", 0.2f);
+      CHECK(first.parameters().gain.load() == 0.2f);
+      YSE::System().close();
+
+      REQUIRE(YSE::System().initOffline());
+      // Not on this bus yet, so its new voices are not either.
+      syn.addVoices(second, 2);
+      CHECK(YSE::INTERNAL::Bus().subscriberCount("synth.again.param.gain") == 0);
+      syn.name("again");
+      CHECK(YSE::INTERNAL::Bus().subscriberCount("synth.again.note") == 1);
+      CHECK(YSE::INTERNAL::Bus().subscriberCount("synth.again.param.gain") == 1);
+      publishNumber("synth.again.param.gain", 0.3f);
+      CHECK(first.parameters().gain.load() == 0.3f);
+      CHECK(second.parameters().gain.load() == 0.3f);
+    }
+    YSE::System().close();
+  }
+
   TEST_CASE("synth bus: naming while the engine is down is a safe no-op") {
     YSE::System().close();
     {

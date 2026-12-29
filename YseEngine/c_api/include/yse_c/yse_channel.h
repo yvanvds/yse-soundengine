@@ -144,7 +144,8 @@ YSE_C_API size_t yse_channel_get_name(YseChannel* ch, char* buf, size_t cap);
    renaming re-subscribes under the new name. Names are unique per channel: a
    duplicate is rejected and logged engine-side (first registration wins — no
    error return, matching yse_synth_set_name). Only effective while the engine
-   is between init and close. */
+   is between init and close, and a name holds for one session: set it again
+   after the next init. */
 YSE_C_API void yse_channel_set_name(YseChannel* ch, const char* name);
 
 /** Output peak metering — see channelInterface.hpp for semantics.

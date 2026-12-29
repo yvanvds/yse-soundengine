@@ -106,7 +106,8 @@ YSE_C_API int yse_sound_is_streaming(YseSound* s);
    re-subscribes under the new name. Names are unique per sound: a duplicate
    is rejected and logged engine-side (first registration wins — no error
    return, matching yse_synth_set_name). Only effective while the engine is
-   between init and close. */
+   between init and close, and a name holds for one session: set it again after
+   the next init. */
 YSE_C_API void yse_sound_set_name(YseSound* s, const char* name);
 
 /** Transport. Every stop rewinds: once the sound is stopped its time is 0, and

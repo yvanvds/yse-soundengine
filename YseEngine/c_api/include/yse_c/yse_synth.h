@@ -150,7 +150,8 @@ YSE_C_API int yse_synth_is_valid(YseSynth* h);
    re-subscribes under the new name. Names are unique per synth: a duplicate
    is rejected and logged engine-side (first registration wins — there is no
    error return, matching the C++ API). Only effective while the engine is
-   between init and close. */
+   between init and close, and a name holds for one session: set it again after
+   the next init. */
 YSE_C_API void yse_synth_set_name(YseSynth* h, const char* name);
 
 /* ─── voice groups ────────────────────────────────────────────────────── */

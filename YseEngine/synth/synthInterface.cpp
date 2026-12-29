@@ -19,39 +19,11 @@
 #include <algorithm>
 #include <cmath>
 #include <memory>
-#include <mutex>
 #include <string>
-#include <unordered_set>
 #include <variant>
 #include <vector>
 
 namespace {
-  // Process-wide registry of synth names currently claimed as bus producers
-  // (issue #388). The "synth." prefix lives in its own namespace, independent
-  // of the sound / channel / patcher name registries. Naming happens on the
-  // control thread; the mutex is a cheap defensive guard against construction
-  // from multiple threads and never sits on the audio path.
-  std::mutex& synthNameMutex() {
-    static std::mutex m;
-    return m;
-  }
-
-  std::unordered_set<std::string>& synthNames() {
-    static std::unordered_set<std::string> names;
-    return names;
-  }
-
-  // Returns true when the name was free and is now claimed by the caller.
-  bool claimSynthName(const std::string& name) {
-    std::lock_guard<std::mutex> lock(synthNameMutex());
-    return synthNames().insert(name).second;
-  }
-
-  void releaseSynthName(const std::string& name) {
-    std::lock_guard<std::mutex> lock(synthNameMutex());
-    synthNames().erase(name);
-  }
-
   // Channel / note / controller numbers arrive as float — the bus's only
   // sequence type is list[float] — and are rounded to the int the synth API
   // expects (same rounding the MUSIC::note overloads use).
@@ -80,11 +52,17 @@ namespace YSE {
     }
 
     interfaceObject& interfaceObject::name(const std::string& n) {
-      if (n == _name) return *this;
+      // The kept name may be one of an earlier session, whose bus is gone (issue #1641).
+      if (n == _name && isOnBus()) return *this;
       unregisterFromBus();
       _name = n;
       registerOnBus();
       return *this;
+    }
+
+    bool interfaceObject::isOnBus() const {
+      return _busClaim != 0 && INTERNAL::Global().isActive() &&
+             INTERNAL::Bus().holdsName("synth." + _name, _busClaim);
     }
 
     void interfaceObject::registerOnBus() {
@@ -93,13 +71,13 @@ namespace YSE {
       // the engine is down is a silent no-op (mirrors the sound contract).
       if (!INTERNAL::Global().isActive()) return;
 
-      if (!claimSynthName(_name)) {
+      _busClaim = INTERNAL::Bus().claimName("synth." + _name);
+      if (_busClaim == 0) {
         INTERNAL::LogImpl().emit(E_FILE_ERROR,
                                  "synth name '" + _name +
                                      "' is already in use; bus registration rejected");
         return;
       }
-      _busOwner = true;
 
       using YSE::INTERNAL::Bus;
       using YSE::INTERNAL::BusValue;
@@ -154,7 +132,7 @@ namespace YSE {
     }
 
     void interfaceObject::registerParameters() {
-      if (!_busOwner || !INTERNAL::Global().isActive()) return;
+      if (!isOnBus()) return;
       using YSE::INTERNAL::Bus;
       using YSE::INTERNAL::BusValue;
       for (int group = 0; group < getNumGroups(); ++group) {
@@ -184,22 +162,22 @@ namespace YSE {
     }
 
     void interfaceObject::unregisterFromBus() {
-      if (!_busOwner) return;
+      if (_busClaim == 0) return;
       // Guard the bus access: a synth destructed after System::close() must
-      // not touch the torn-down bus. The name registry is independent of the
-      // bus, so releasing the name is always safe.
+      // not touch the torn-down bus. What it held on an earlier one means
+      // nothing to this one.
       if (INTERNAL::Global().isActive()) {
         for (auto& handle : _busHandles) {
           if (handle != 0) INTERNAL::Bus().unsubscribe(handle);
         }
         for (const auto& parameter : _parameterHandles)
           INTERNAL::Bus().unsubscribe(parameter.second);
+        INTERNAL::Bus().releaseName("synth." + _name, _busClaim);
       }
       _parameterHandles.clear();
       for (auto& handle : _busHandles)
         handle = 0;
-      releaseSynthName(_name);
-      _busOwner = false;
+      _busClaim = 0;
     }
 
     interfaceObject& interfaceObject::create() {

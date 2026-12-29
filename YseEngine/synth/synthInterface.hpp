@@ -100,7 +100,8 @@ namespace YSE {
        *  Two synths cannot share a name: the second ``name()`` is rejected and
        *  logged via the engine's error path; the first registration wins. The
        *  bus is only live between ``System::init()`` and ``System::close()`` —
-       *  naming a synth while the engine is down is a no-op.
+       *  naming a synth while the engine is down is a no-op, and a name holds
+       *  for one session: call ``name()`` again after the next ``init()``.
        *
        *  @param n The name, or ``""`` to make the synth anonymous again.
        *  @return ``*this`` for fluent chaining.
@@ -415,6 +416,8 @@ namespace YSE {
       // addresses for this synth. No-ops while the engine bus is down.
       void registerOnBus();
       void unregisterFromBus();
+      // Whether this synth has its name on the bus of this session.
+      bool isOnBus() const;
       // The addresses of the voice parameters (issue #1586): one for each name in
       // the groups so far that has none yet.
       void registerParameters();
@@ -424,12 +427,12 @@ namespace YSE {
 
       // Bus addressing state. Empty name = anonymous = not on the bus.
       // Handles index 0 = note, 1 = off, 2 = cc, 3 = bend, 4 = aftertouch,
-      // 5 = alloff. _busOwner is true only when this synth won the name and
-      // holds live subscriptions.
+      // 5 = alloff. _busClaim is what the bus gave this synth for the name, 0
+      // when it has none. It can be one of an earlier session: ask isOnBus().
       std::string _name;
       std::uint64_t _busHandles[6]{0, 0, 0, 0, 0, 0};
       std::vector<std::pair<std::string, std::uint64_t>> _parameterHandles; // name, handle
-      bool _busOwner{false};
+      std::uint64_t _busClaim{0};
 
       friend class YSE::sound; // sound::create(synth&, ...)
       friend class SYNTH::implementationObject; // impl holds our address

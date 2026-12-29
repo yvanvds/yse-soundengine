@@ -19,32 +19,6 @@
 #include <vector>
 
 namespace {
-  // Process-wide registry of sound names currently claimed as bus producers.
-  // Naming happens on the main thread; the mutex is a cheap defensive guard
-  // against construction from multiple threads and never sits on the audio
-  // path. The "sound." prefix lives in its own namespace, independent of
-  // channel names.
-  std::mutex& soundNameMutex() {
-    static std::mutex m;
-    return m;
-  }
-
-  std::unordered_set<std::string>& soundNames() {
-    static std::unordered_set<std::string> names;
-    return names;
-  }
-
-  // Returns true when the name was free and is now claimed by the caller.
-  bool claimSoundName(const std::string& name) {
-    std::lock_guard<std::mutex> lock(soundNameMutex());
-    return soundNames().insert(name).second;
-  }
-
-  void releaseSoundName(const std::string& name) {
-    std::lock_guard<std::mutex> lock(soundNameMutex());
-    soundNames().erase(name);
-  }
-
   // Registry of sounds with occlusion enabled (issue #209). The user occlusion
   // callback used to run inside SOUND::implementationObject::update(), which
   // executes on the audio callback thread — a real-time violation, since the
@@ -125,11 +99,17 @@ void YSE::sound::letGo() {
 }
 
 YSE::sound& YSE::sound::name(const std::string& n) {
-  if (n == _name) return *this;
+  // The kept name may be one of an earlier session, whose bus is gone (issue #1641).
+  if (n == _name && isOnBus()) return *this;
   unregisterFromBus();
   _name = n;
   registerOnBus();
   return *this;
+}
+
+bool YSE::sound::isOnBus() const {
+  return _busClaim != 0 && INTERNAL::Global().isActive() &&
+         INTERNAL::Bus().holdsName("sound." + _name, _busClaim);
 }
 
 void YSE::sound::registerOnBus() {
@@ -138,12 +118,12 @@ void YSE::sound::registerOnBus() {
   // engine is down is a silent no-op (mirrors the patcher gReceive contract).
   if (!INTERNAL::Global().isActive()) return;
 
-  if (!claimSoundName(_name)) {
+  _busClaim = INTERNAL::Bus().claimName("sound." + _name);
+  if (_busClaim == 0) {
     INTERNAL::LogImpl().emit(E_FILE_ERROR, "sound name '" + _name +
                                                "' is already in use; bus registration rejected");
     return;
   }
-  _busOwner = true;
 
   using YSE::INTERNAL::Bus;
   using YSE::INTERNAL::BusValue;
@@ -175,19 +155,26 @@ void YSE::sound::registerOnBus() {
 }
 
 void YSE::sound::unregisterFromBus() {
-  if (!_busOwner) return;
+  if (_busClaim == 0) return;
   // Guard the bus access: a sound destructed after System::close() must not
-  // touch the torn-down bus. The name registry is independent of the bus, so
-  // releasing the name is always safe.
+  // touch the torn-down bus. What it held on an earlier one means nothing to
+  // this one.
   if (INTERNAL::Global().isActive()) {
     for (auto& handle : _busHandles) {
       if (handle != 0) INTERNAL::Bus().unsubscribe(handle);
     }
+    INTERNAL::Bus().releaseName("sound." + _name, _busClaim);
   }
   for (auto& handle : _busHandles)
     handle = 0;
-  releaseSoundName(_name);
-  _busOwner = false;
+  _busClaim = 0;
+}
+
+void YSE::sound::startCreate() {
+  live(); // lets go of a refused source, so the sound can be created again
+  assert(pimpl == nullptr);
+  // A new implementation has no insert (issue #1641).
+  _dsp = nullptr;
 }
 
 // The create() overloads hand `loop` / `volume` to the implementation, which
@@ -206,8 +193,7 @@ void YSE::sound::unregisterFromBus() {
 
 void YSE::sound::create(const char* fileName, channel* ch, bool loop, float volume,
                         bool streaming) {
-  live(); // lets go of a refused source, so the sound can be created again
-  assert(pimpl == nullptr);
+  startCreate();
 
   pimpl = SOUND::Manager().addImplementation(this);
   if (ch == nullptr) ch = &CHANNEL::Manager().master();
@@ -233,8 +219,7 @@ void YSE::sound::create(const char* fileName, channel* ch, bool loop, float volu
 }
 
 void YSE::sound::create(YSE::DSP::buffer& buffer, channel* ch, bool loop, float volume) {
-  live(); // lets go of a refused source, so the sound can be created again
-  assert(pimpl == nullptr);
+  startCreate();
 
   pimpl = SOUND::Manager().addImplementation(this);
   if (ch == nullptr) ch = &CHANNEL::Manager().master();
@@ -246,8 +231,7 @@ void YSE::sound::create(YSE::DSP::buffer& buffer, channel* ch, bool loop, float 
 }
 
 void YSE::sound::create(MULTICHANNELBUFFER& buffer, channel* ch, bool loop, float volume) {
-  live(); // lets go of a refused source, so the sound can be created again
-  assert(pimpl == nullptr);
+  startCreate();
 
   pimpl = SOUND::Manager().addImplementation(this);
   if (ch == nullptr) ch = &CHANNEL::Manager().master();
@@ -259,8 +243,7 @@ void YSE::sound::create(MULTICHANNELBUFFER& buffer, channel* ch, bool loop, floa
 }
 
 void YSE::sound::create(YSE::DSP::dspSourceObject& dsp, channel* ch, float volume) {
-  live(); // lets go of a refused source, so the sound can be created again
-  assert(pimpl == nullptr);
+  startCreate();
 
   pimpl = SOUND::Manager().addImplementation(this);
   if (ch == nullptr) ch = &CHANNEL::Manager().master();
@@ -270,8 +253,7 @@ void YSE::sound::create(YSE::DSP::dspSourceObject& dsp, channel* ch, float volum
 }
 
 void YSE::sound::create(YSE::patcher& patch, channel* ch, float volume) {
-  live(); // lets go of a refused source, so the sound can be created again
-  assert(pimpl == nullptr);
+  startCreate();
 
   pimpl = SOUND::Manager().addImplementation(this);
   if (ch == nullptr) ch = &CHANNEL::Manager().master();
@@ -296,8 +278,7 @@ void YSE::sound::create(YSE::patcher& patch, channel* ch, float volume) {
 }
 
 void YSE::sound::create(YSE::synth& synth, channel* ch, float volume) {
-  live(); // lets go of a refused source, so the sound can be created again
-  assert(pimpl == nullptr);
+  startCreate();
 
   // Ensure the synth has a live implementation, then attach its aggregate
   // output source through the existing dspSourceObject render path. All
