@@ -604,6 +604,7 @@ set(YSE_TEST_SOURCES
   synth/test_string_voice.cpp
   synth/test_modal_voice.cpp
   synth/test_reed_voice.cpp
+  synth/test_wavetable_voice.cpp
   # The render_voice tool (#1586).
   synth/test_render_voice.cpp
   "${CMAKE_SOURCE_DIR}/tools/render_voice/voiceRender.cpp"

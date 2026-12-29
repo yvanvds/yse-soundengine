@@ -34,6 +34,7 @@
 #include "synth/synthImplementation.h"
 #include "synth/synthMessage.h"
 #include "synth/vaVoice.hpp"
+#include "synth/wavetableVoice.hpp"
 
 namespace {
 
@@ -1111,10 +1112,12 @@ TEST_SUITE("synth") {
     pitchVoice plain(&counts);
     sineVoice sine;
     vaVoice va;
+    wavetableVoice wavetable;
     fmVoice fm;
     samplerVoice sampler;
     sampler.setInstrument(SineInstrument());
-    for (dspVoice* voice : std::initializer_list<dspVoice*>{&plain, &sine, &va, &fm, &sampler}) {
+    for (dspVoice* voice :
+         std::initializer_list<dspVoice*>{&plain, &sine, &va, &wavetable, &fm, &sampler}) {
       for (const MONO_MODE mode : {MONO_LEGATO, MONO_RETRIGGER}) {
         Keys keys(*voice, 3);
         keys.Mono(mode, PRIORITY_HIGHEST);
@@ -1275,6 +1278,19 @@ namespace {
         p.ampSustain = 0.4f;
         p.ampRelease = 0.1f;
         test("va", voice);
+      }
+      {
+        wavetableVoice voice;
+        wavetableParams& p = voice.parameters();
+        p.oscPosition[0] = 0.f; // a sine
+        // Past the filter: that rings at -118 dB before a note comes through, and the pitch
+        // is read from zero crossings.
+        p.oscRoute[0] = YSE::SYNTH::WAVETABLE_DIRECT;
+        p.ampAttack = 0.01f;
+        p.ampDecay = 0.1f;
+        p.ampSustain = 0.4f;
+        p.ampRelease = 0.1f;
+        test("wavetable", voice);
       }
       {
         fmVoice voice;

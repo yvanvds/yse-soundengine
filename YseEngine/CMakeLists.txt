@@ -641,6 +641,8 @@ set(YSE_SRCS
   synth/stringVoice.cpp
   synth/modalVoice.cpp
   synth/reedVoice.cpp
+  synth/wavetableVoice.cpp
+  synth/vaADSR.cpp
   synth/vaVoice.cpp
   synth/residentSample.cpp
   synth/sampleFile.cpp

@@ -1044,6 +1044,16 @@ group as an extra argument.
    }
    yse_synth_set_parameter(synth, 0, "filter_cutoff", 800.0f);
 
+A group of ``YSE_VOICE_WAVETABLE`` also takes a wavetable for each of its two
+oscillators, before the synth is attached or while notes sound.
+``yse_synth_load_wavetable_file`` reads one from a sound file, and
+``yse_synth_load_wavetable`` takes samples. When that fails the old wavetable stays:
+
+.. code-block:: c
+
+   if (yse_synth_load_wavetable_file(synth, 1, 0, "bells.wav") != YSE_OK)
+     fprintf(stderr, "%s\n", yse_last_error());
+
 .. doxygenfile:: c_api/include/yse_c/yse_synth.h
    :project: libYSE
 

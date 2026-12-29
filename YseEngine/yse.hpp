@@ -255,6 +255,7 @@
 #include "synth/stringVoice.hpp"
 #include "synth/modalVoice.hpp"
 #include "synth/reedVoice.hpp"
+#include "synth/wavetableVoice.hpp"
 #include "synth/patcherVoice.hpp"
 #include "synth/positionHandler.hpp"
 #include "synth/positionHandlers.hpp"

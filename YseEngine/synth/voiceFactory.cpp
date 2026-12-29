@@ -15,6 +15,7 @@
 #include "sineVoice.hpp"
 #include "stringVoice.hpp"
 #include "vaVoice.hpp"
+#include "wavetableVoice.hpp"
 
 namespace YSE {
   namespace SYNTH {
@@ -33,6 +34,8 @@ namespace YSE {
         return std::make_unique<modalVoice>();
       case VOICE_REED:
         return std::make_unique<reedVoice>();
+      case VOICE_WAVETABLE:
+        return std::make_unique<wavetableVoice>();
       case VOICE_TYPE_COUNT_:
         break;
       }

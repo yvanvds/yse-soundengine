@@ -36,6 +36,7 @@
 #include "synth/synthImplementation.h"
 #include "synth/synthMessage.h"
 #include "synth/vaVoice.hpp"
+#include "synth/wavetableVoice.hpp"
 
 namespace {
 
@@ -356,6 +357,16 @@ namespace {
         p.ampAttack = 0.002f;
         p.ampSustain = 1.f;
         test({"va", &voice, 2., -2.});
+      }
+      {
+        wavetableVoice voice;
+        wavetableParams& p = voice.parameters();
+        p.oscPosition[0] = 0.f; // a sine
+        p.cutoff = 18000.f;
+        p.filterEnvelope = 0.f;
+        p.ampAttack = 0.002f;
+        p.ampSustain = 1.f;
+        test({"wavetable", &voice, 2., -2.});
       }
       {
         fmVoice voice;

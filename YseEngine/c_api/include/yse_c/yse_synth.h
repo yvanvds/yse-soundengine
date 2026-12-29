@@ -34,7 +34,8 @@
   yse_synth_add_voices adds any built-in type that needs nothing but its
   parameters, and yse_synth_set_parameter sets those by name, for every type
   that has them (issue #1586). A new voice type comes with one more
-  YseVoiceType value and no functions of its own.
+  YseVoiceType value and no functions of its own, except for what is not a
+  number: yse_synth_load_wavetable_file.
 
   Parameter reach (parity, #178): the VA voice's live patch (YSE::SYNTH::vaParams)
   is fully covered by the yse_synth_va_set_* setters below — every field is a
@@ -299,8 +300,9 @@ YSE_C_API YseStatus yse_synth_add_voices_patcher(YseSynth* h, YsePatcher* patche
    A `group` is one call that added voices, numbered from 0 in the order of the
    calls. Its parameters are there right after that call, before the synth is
    attached, and its list never changes. YSE_VOICE_VA, YSE_VOICE_STRING,
-   YSE_VOICE_MODAL and YSE_VOICE_REED have parameters. A group of another type has
-   none: its count is 0. The parameters of patch voices are those of their patcher.
+   YSE_VOICE_MODAL, YSE_VOICE_REED and YSE_VOICE_WAVETABLE have parameters. A group
+   of another type has none: its count is 0. The parameters of patch voices are those
+   of their patcher.
 
    While the synth is called "foo" (yse_synth_set_name), a number sent to the bus
    address synth.foo.param.filter_cutoff sets filter_cutoff in every group that
@@ -359,6 +361,39 @@ YSE_C_API YseStatus yse_synth_set_parameter(YseSynth* h, int group, const char* 
    untouched, when there is no such group or parameter; YSE_ERR_INVALID_HANDLE
    on a NULL synth. */
 YSE_C_API YseStatus yse_synth_get_parameter(YseSynth* h, int group, const char* name, float* value);
+
+/* ─── wavetables of YSE_VOICE_WAVETABLE (issue #1598) ─────────────────────── */
+
+/** Give an oscillator of a YSE_VOICE_WAVETABLE group the wavetable of a sound file:
+   WAV, FLAC or another format the engine reads. Mirrors
+   YSE::SYNTH::wavetableParams::loadWavetable. `oscillator` is 0 or 1, for the
+   parameters osc1_* and osc2_*.
+
+   The left channel is used, up to 256 frames. A `clm ` chunk, which other
+   synthesizers write, gives the length of a frame. Without one a file of up to 4096
+   samples is one frame, and a longer one is cut in frames of 2048.
+
+   All voices of the group get it. Notes may sound: they go on with the old wavetable
+   and fade to the new one within a few blocks. It reads the file and calculates
+   before it returns, so not from the audio callback.
+
+   YSE_ERR_FILE_NOT_FOUND for a file that cannot be read or has no wavetable, reason
+   in yse_last_error(); the old wavetable then stays. YSE_ERR_INVALID_ARGUMENT for a
+   NULL path, a group that does not exist or has other voices, or no such oscillator.
+   YSE_ERR_INVALID_HANDLE on a NULL synth. */
+YSE_C_API YseStatus yse_synth_load_wavetable_file(YseSynth* h, int group, int oscillator,
+                                                  const char* path);
+
+/** The same, with a wavetable from memory: `count` samples, with the frames one after
+   the other. `frame_length` is 4 to 8192 samples, or 0 for the rule above. Samples
+   after the last whole frame are left out. They are copied.
+
+   YSE_ERR_INVALID_ARGUMENT, with the old wavetable in place, also for NULL samples,
+   for less than one frame or more than 256, and for a sample that is not a finite
+   number. */
+YSE_C_API YseStatus yse_synth_load_wavetable(YseSynth* h, int group, int oscillator,
+                                             const float* samples, size_t count,
+                                             unsigned int frame_length);
 
 /** ─── VA patch parameters (issue #178) ─────────────────────────────────────
    Steer the synth's VA patch (established by yse_synth_add_voices_va). Every

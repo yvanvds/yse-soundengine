@@ -14,6 +14,7 @@
 #include <utility>
 #include <vector>
 
+#include "dsp/generators/wavetableSet.hpp"
 #include "synth/voiceFactory.hpp"
 
 namespace voiceRender {
@@ -33,6 +34,8 @@ namespace voiceRender {
     std::vector<setting> settings; // the others keep their default
     playing play = KEYS;
     bool boxed = false; // through the wooden box of DSP::modalResonator; only for a string
+    // Of the first and the second oscillator; only for a wavetable voice.
+    std::vector<YSE::DSP::wavetableSet::BUILT_IN> tables = {};
   };
 
   struct voiceType {

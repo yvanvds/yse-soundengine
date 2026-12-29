@@ -29,6 +29,17 @@ namespace YSE {
       std::uint32_t NewWhiteSeed();
 
       /**
+       *  @brief The seed of clone number @p index of a generator seeded with
+       *         @p parent.
+       *
+       *  For the voices of a synth. They are cloned on the setup thread, whose
+       *  random stream depends on which thread draws first, so
+       *  ``YSE::RandomSeed()`` would not repeat a ``NewWhiteSeed()`` there (issue
+       *  #1515).
+       */
+      std::uint32_t CloneSeed(std::uint32_t parent, std::uint32_t index);
+
+      /**
        *  @brief The next white sample in [-1, 1) and advance @p state.
        *
        *  Same generator and mapping as ``DSP::noise`` (dsp/oscillators.cpp),
