@@ -70,18 +70,21 @@ namespace YSE {
           }
 
           if (state == GS_FADE_IN) {
-            while (n-- && currentGain < 1 && (grainLength - 100) > 0) {
+            // The fade out takes 100 samples from full gain. A grain too short for
+            // both fades turns around before that, so that it always ends and
+            // gives its place back (#1635).
+            while (n-- && currentGain < 1 && grainLength > currentGain * 100) {
               *outPtr++ += poolPtr[(UInt)poolPos] * currentGain;
               currentGain += 0.005;
               poolPos += pitch;
               if (poolPos >= pool->getLength()) poolPos -= pool->getLength();
               grainLength--;
             }
-            if (currentGain >= 1) {
-              if (grainLength - 100 > 0)
-                state = GS_SUSTAIN;
-              else
-                state = GS_FADE_OUT;
+            if (grainLength <= currentGain * 100) {
+              state = GS_FADE_OUT;
+              n++;
+            } else if (currentGain >= 1) {
+              state = GS_SUSTAIN;
               n++;
             }
           }
@@ -174,30 +177,19 @@ void YSE::DSP::MODULES::granulator::process(MULTICHANNELBUFFER& buffer) {
     leftOverStarts--;
   }
 
-  // activate grains if needed
+  // Start them in the free places. Without one a grain is left out: a new place
+  // would allocate here, and ending a grain that plays can click (#1635).
   UInt num = static_cast<Int>(newGrains);
-  if (num)
-    for (UInt i = 0; i < grainPool->size(); i++) {
-      if (grainPool->at(i).state == GS_STOPPED) {
-        UInt length = parmLength;
-        if (parmLengthRandom) length += Random(-(int)parmLengthRandom, parmLengthRandom);
-        Int wait = YSE::BigRandom(poolSize);
-        Flt pitch = 1 + parmTranspose;
-        if (parmTransposeRandom > 0) pitch += RandomF(-parmTransposeRandom, parmTransposeRandom);
-        grainPool->at(i).start(length, wait, pitch, pool.get());
-        num--;
-        if (!num) break;
-      }
-    }
-
-  // create new grains if needed
-  while (num--) {
-    grainPool->emplace_back(true);
-    UInt length = parmLength;
+  for (UInt i = 0; num > 0 && i < grainPool->size(); i++) {
+    if (grainPool->at(i).state != GS_STOPPED) continue;
+    I64 length = parmLength;
     if (parmLengthRandom) length += Random(-(int)parmLengthRandom, parmLengthRandom);
+    if (length < 0) length = 0;
+    Int wait = YSE::BigRandom(poolSize);
     Flt pitch = 1 + parmTranspose;
     if (parmTransposeRandom > 0) pitch += RandomF(-parmTransposeRandom, parmTransposeRandom);
-    grainPool->back().start(length, YSE::BigRandom(poolSize), pitch, pool.get());
+    grainPool->at(i).start(static_cast<UInt>(length), wait, pitch, pool.get());
+    num--;
   }
 
   // zero input buffer

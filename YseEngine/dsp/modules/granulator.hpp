@@ -42,9 +42,17 @@ namespace YSE {
          *                   Limits how far back into the input the granulator
          *                   can reach. Default is 5 seconds at the engine's
          *                   current sample rate.
-         *  @param maxGrains Maximum number of grains alive simultaneously.
+         *  @param maxGrains Maximum number of grains alive simultaneously. A
+         *                   grain that would start when this many are alive is
+         *                   left out. A grain counts from the moment it is
+         *                   spawned, so also while it waits for its random start,
+         *                   which takes a quarter of ``poolSize`` on average. So
+         *                   there are about ``grainFrequency * (poolSize / 4 +
+         *                   grainLength) / SAMPLERATE`` of them; allow half as
+         *                   much again for the peaks. The default is enough for
+         *                   100 grains of one second each second.
          */
-        granulator(UInt poolSize = SAMPLERATE * 5, UInt maxGrains = 16);
+        granulator(UInt poolSize = SAMPLERATE * 5, UInt maxGrains = 256);
         ~granulator() override {};
 
         /** @brief dspObject lifecycle hook — allocates buffers. */
@@ -64,7 +72,9 @@ namespace YSE {
         /**
          *  @brief Set the grain length.
          *
-         *  @param samples Length in samples.
+         *  @param samples Length in samples, the fades included: 200 in and 100
+         *                 out, or less of both in a grain shorter than 300. A
+         *                 grain of length 0, the initial value, is silent.
          *  @param random  Random variation around ``samples``, in samples.
          */
         granulator& grainLength(UInt samples, UInt random = 0);

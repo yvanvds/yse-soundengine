@@ -9,6 +9,7 @@
 
 #include <doctest/doctest.h>
 #include <cmath>
+#include <memory>
 #include <vector>
 #include "dsp/modules/sineWave.hpp"
 #include "dsp/modules/ringModulator.hpp"
@@ -17,8 +18,11 @@
 #include "dsp/modules/granulator.hpp"
 #include "dsp/modules/fm/difference.hpp"
 #include "dsp/fourier/fft.hpp"
+#include "headers/constants.hpp"
 #include "headers/defines.hpp"
+#include "support/alloc_probe.hpp"
 #include "support/audio_helpers.hpp"
+#include "utils/misc.hpp"
 
 static constexpr float kPi = 3.14159265358979323846f;
 
@@ -399,6 +403,102 @@ TEST_SUITE("dsp") {
       }
     }
     CHECK(sane);
+  }
+
+  // A granulator that hears a constant 1 plays the sum of the gains of its grains.
+  struct GrainSum {
+    explicit GrainSum(YSE::DSP::MODULES::granulator& g) : g(g), buf(1) {
+      g.prepare(1);
+    }
+    const float* next() {
+      buf[0] = 1.f;
+      const TestHelpers::ProbeScope probe;
+      g.process(buf);
+      allocations += TestHelpers::g_alloc_count.load();
+      return buf[0].getPtr();
+    }
+    YSE::DSP::MODULES::granulator& g;
+    MULTICHANNELBUFFER buf;
+    int allocations = 0;
+  };
+
+  TEST_CASE("granulator: no more than maxGrains grains play, and none allocates (#1635)") {
+    // A grain that found all places taken got a new one, allocated in process().
+    YSE::RandomSeed(1635);
+    YSE::DSP::MODULES::granulator g(48000, 16);
+    g.grainFrequency(100).grainLength(24000);
+    GrainSum grains(g);
+    float most = 0.f;
+    float largestStep = 0.f;
+    float last = 0.f;
+    for (int b = 0; b < 2000; ++b) {
+      const float* out = grains.next();
+      for (UInt i = 0; i < YSE::STANDARD_BUFFERSIZE; ++i) {
+        most = std::fmax(most, out[i]);
+        // The recording is all ones from here on, so only the fades move the sum.
+        if (b > 1000) largestStep = std::fmax(largestStep, std::fabs(out[i] - last));
+        last = out[i];
+      }
+    }
+    CHECK(grains.allocations == 0);
+    CHECK(most < 16.2f); // the last step of a fade in can go just over 1
+    CHECK(most > 12.f); // and the places are used
+    // A grain that is cut off to make room steps by 1. All 16 in a fade out, 0.16.
+    CHECK(largestStep < 0.2f);
+  }
+
+  TEST_CASE("granulator: a grain of any length ends and gives its place back (#1635)") {
+    // One of less than 300 samples never left its fade in, or played on for ever.
+    // With a limit that leaves a granulator without places.
+    struct Lengths {
+      UInt length;
+      UInt random;
+    };
+    for (const Lengths& l : {Lengths{1, 0}, Lengths{50, 0}, Lengths{100, 0}, Lengths{101, 0},
+                             Lengths{200, 0}, Lengths{299, 0}, Lengths{300, 0}, Lengths{301, 0},
+                             Lengths{302, 0}, Lengths{1000, 0}, Lengths{100, 400}}) {
+      CAPTURE(l.length);
+      CAPTURE(l.random);
+      YSE::RandomSeed(1635);
+      YSE::DSP::MODULES::granulator g(4800, 4);
+      g.grainFrequency(50).grainLength(l.length, l.random);
+      GrainSum grains(g);
+      // The first grains can still play the silence from before the recording.
+      for (int b = 0; b < 400; ++b)
+        grains.next();
+      double heard = 0.;
+      for (int b = 0; b < 400; ++b) {
+        const float* out = grains.next();
+        for (UInt i = 0; i < YSE::STANDARD_BUFFERSIZE; ++i)
+          heard += out[i];
+      }
+      if (l.length > 1) CHECK(heard > 0.);
+      // No more grains: the last ones end.
+      g.grainFrequency(0);
+      for (int b = 0; b < 100; ++b)
+        grains.next();
+      const float* out = grains.next();
+      float left = 0.f;
+      for (UInt i = 0; i < YSE::STANDARD_BUFFERSIZE; ++i)
+        left = std::fmax(left, std::fabs(out[i]));
+      CHECK(left == 0.f);
+    }
+  }
+
+  TEST_CASE("granulator: the default has a place for 100 grains of a second each second (#1635)") {
+    std::vector<float> heard[2];
+    for (bool roomy : {false, true}) {
+      YSE::RandomSeed(1635);
+      auto g = roomy ? std::make_unique<YSE::DSP::MODULES::granulator>(YSE::SAMPLERATE * 5, 2000)
+                     : std::make_unique<YSE::DSP::MODULES::granulator>();
+      g->grainFrequency(100).grainLength(YSE::SAMPLERATE);
+      GrainSum grains(*g);
+      for (int b = 0; b < 4000; ++b) {
+        const float* out = grains.next();
+        heard[roomy].insert(heard[roomy].end(), out, out + YSE::STANDARD_BUFFERSIZE);
+      }
+    }
+    CHECK(heard[0] == heard[1]); // so no grain was left out
   }
 
   TEST_CASE("granulator: setter/getter round-trips for grain parameters") {
