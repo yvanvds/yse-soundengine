@@ -1119,4 +1119,140 @@ TEST_SUITE("lifecycle") {
     YSE::System().close();
   }
 
+  // What the getters of a sound report before anything is set (issue #1644).
+  static void checkFreshSound(YSE::sound & sound) {
+    CHECK(sound.pos() == YSE::Pos(0.f));
+    CHECK(sound.spread() == 0.f);
+    CHECK(sound.speed() == 1.f);
+    CHECK(sound.size() == 1.f);
+    CHECK_FALSE(sound.relative());
+    CHECK(sound.doppler());
+    CHECK_FALSE(sound.pan2D());
+    CHECK_FALSE(sound.occlusion());
+    CHECK(sound.getDSP() == nullptr);
+  }
+
+  static int occlusionCalls1644 = 0;
+  static float halfOccluded1644(const YSE::Pos&, const YSE::Pos&) {
+    ++occlusionCalls1644;
+    return 0.5f;
+  }
+
+  // Regression test for issue #1644: a sound that is created again kept the values
+  // of the last session. The getters reported them, and the setters skipped them
+  // as unchanged, so the same calls played differently in the second session.
+  TEST_CASE("lifecycle: a sound created again plays the same in each session (issue #1644)") {
+    YSE::System().close(); // normalize to a closed engine
+
+    YSE::DSP::buffer audio(1 << 18);
+    audio = 0.5f;
+    YSE::sound sound;
+    float peaks[2] = {0.f, 0.f};
+    float advances[2] = {0.f, 0.f};
+    for (int session = 0; session < 2; ++session) {
+      CAPTURE(session);
+      const bool up = YSE::System().initOffline();
+      if (session == 0 && !up) return; // no offline device on this host
+      REQUIRE(up);
+      occlusionCalls1644 = 0;
+      YSE::System().occlusionCallback(halfOccluded1644);
+      // Far away, so a sound that is not relative is a lot softer.
+      YSE::Listener().pos(YSE::Pos(100.f, 0.f, 0.f));
+
+      sound.create(audio, &YSE::ChannelFX(), true);
+      checkFreshSound(sound);
+      CHECK(sound.looping());
+      YSE::System().update();
+      CHECK(occlusionCalls1644 == 0);
+
+      sound.pos(YSE::Pos(8.f, 0.f, 0.f));
+      sound.size(4.f);
+      sound.speed(2.f);
+      sound.relative(true);
+      sound.doppler(false);
+      sound.occlusion(true);
+      sound.moveTo(YSE::ChannelMusic());
+      sound.play();
+      const auto tick = [] {
+        YSE::System().update();
+        YSE::System().renderOffline(1);
+      };
+      REQUIRE(TestHelpers::pacedPump(3000, [&sound] { return sound.isPlaying(); }, tick, 1));
+      for (int i = 0; i < 40; ++i)
+        tick();
+      const float before = sound.time();
+      for (int i = 0; i < 40; ++i)
+        tick();
+      advances[session] = sound.time() - before;
+      peaks[session] = YSE::ChannelMusic().getPeakLinearPre();
+      CHECK(occlusionCalls1644 > 0);
+
+      // Left like this when the session closes.
+      sound.spread(0.5f);
+      sound.pan2D(true);
+      YSE::System().close();
+    }
+    CHECK(advances[0] == doctest::Approx(2.f * 40 * YSE::STANDARD_BUFFERSIZE));
+    CHECK(advances[1] == doctest::Approx(advances[0]));
+    CHECK(peaks[0] > 0.f);
+    CHECK(peaks[1] == doctest::Approx(peaks[0]));
+
+    // Without a `loop` argument the sound does not loop.
+    struct SilentSource : YSE::DSP::dspSourceObject {
+      void process(YSE::SOUND_STATUS&) override {}
+      void frequency(float) override {}
+    };
+    REQUIRE(YSE::System().initOffline());
+    {
+      SilentSource source;
+      YSE::sound generated;
+      generated.create(source);
+      generated.looping(true);
+      YSE::System().close();
+      REQUIRE(YSE::System().initOffline());
+      generated.create(source);
+      CHECK_FALSE(generated.looping());
+    }
+    YSE::System().occlusionCallback(nullptr);
+    YSE::Listener().pos(YSE::Pos(0.f));
+    YSE::System().close();
+  }
+
+  // The same for a sound whose source was refused while it loaded, in one session
+  // (issue #1644).
+  TEST_CASE("lifecycle: a sound created again after a refused source starts afresh (issue #1644)") {
+    YSE::System().close(); // normalize to a closed engine
+    if (!YSE::System().initOffline()) return; // no offline device on this host
+    YSE::System().occlusionCallback(halfOccluded1644);
+    {
+      YSE::DSP::buffer empty(0);
+      YSE::DSP::buffer audio(512);
+      YSE::sound sound;
+      sound.create(empty);
+      sound.pos(YSE::Pos(1.f, 2.f, 3.f));
+      sound.speed(2.f);
+      sound.size(4.f);
+      sound.spread(0.5f);
+      sound.pan2D(true);
+      sound.occlusion(true);
+      REQUIRE(sound.occlusion());
+      const auto tick = [] {
+        YSE::System().update();
+        YSE::System().renderOffline(1);
+      };
+      REQUIRE(TestHelpers::pacedPump(3000, [&sound] { return !sound.isValid(); }, tick, 1));
+
+      sound.create(audio);
+      checkFreshSound(sound);
+      occlusionCalls1644 = 0;
+      YSE::System().update();
+      CHECK(occlusionCalls1644 == 0);
+      sound.occlusion(true);
+      YSE::System().update();
+      CHECK(occlusionCalls1644 == 1);
+    }
+    YSE::System().occlusionCallback(nullptr);
+    YSE::System().close();
+  }
+
 } // TEST_SUITE("lifecycle")

@@ -246,9 +246,11 @@ TEST_SUITE("sound") {
     CHECK(s.speed() == doctest::Approx(1.0f));
   }
 
-  TEST_CASE("sound: default size is 0.0") {
+  // The size a new implementation plays with. It was 0 here until issue #1644, so
+  // size(0) did nothing.
+  TEST_CASE("sound: default size is 1.0") {
     YSE::sound s;
-    CHECK(s.size() == doctest::Approx(0.0f));
+    CHECK(s.size() == doctest::Approx(1.0f));
   }
 
   TEST_CASE("sound: default spread is 0.0") {
@@ -314,7 +316,7 @@ TEST_SUITE("sound") {
     CHECK(s.pos().x == doctest::Approx(0.0f));
     CHECK(s.volume() == doctest::Approx(0.0f));
     CHECK(s.speed() == doctest::Approx(1.0f));
-    CHECK(s.size() == doctest::Approx(0.0f));
+    CHECK(s.size() == doctest::Approx(1.0f));
     CHECK(s.spread() == doctest::Approx(0.0f));
     CHECK(s.looping() == false);
     CHECK(s.relative() == false);

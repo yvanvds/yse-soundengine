@@ -1202,7 +1202,7 @@ TEST_SUITE("capilowcov") {
       CHECK(got.z == doctest::Approx(0.0f));
       CHECK(yse_sound_get_volume(s) == doctest::Approx(0.0f));
       CHECK(yse_sound_get_speed(s) == doctest::Approx(1.0f));
-      CHECK(yse_sound_get_size(s) == doctest::Approx(0.0f));
+      CHECK(yse_sound_get_size(s) == doctest::Approx(1.0f));
       CHECK(yse_sound_get_spread(s) == doctest::Approx(0.0f));
       CHECK(yse_sound_get_looping(s) == 0);
       CHECK(yse_sound_get_relative(s) == 0);
