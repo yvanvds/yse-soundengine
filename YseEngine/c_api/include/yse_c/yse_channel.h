@@ -75,7 +75,9 @@ YSE_C_API void yse_channel_destroy(YseChannel* ch);
  *
  * yse_channel_create_return allocates and flags a return in one call (the C
  * mirror of makeReturn) — call it INSTEAD of yse_channel_create. Destroy it
- * with yse_channel_destroy like any channel. */
+ * with yse_channel_destroy like any channel. Returns NULL and sets
+ * yse_last_error() on a NULL name, and outside a session, such as before
+ * yse_system_init() (issue #1659). */
 YSE_C_API YseChannel* yse_channel_create_return(const char* name, int send_slots);
 
 /** 1 if the channel is a send/return bus, else 0 (also 0 on NULL). */

@@ -93,6 +93,10 @@ namespace YSE {
      *  Call this instead of ``create`` — not after it. The engine takes no
      *  ownership of any effect attached with ``setDSP``.
      *
+     *  Outside a session, such as before ``System().init()``, this logs an error
+     *  and the channel stays not valid, and is no return. Call it again once there
+     *  is a session (issue #1659).
+     *
      *  @param name      Channel name, used for log output.
      *  @param sendSlots Number of aux-send slots on the return itself (for
      *                   return→return routing). Default 4.
@@ -100,7 +104,8 @@ namespace YSE {
      */
     channel& makeReturn(const char* name = "return", int sendSlots = 4);
 
-    /** @brief Whether this channel is a send/return bus (issue #165). */
+    /** @brief Whether this channel is a send/return bus (issue #165). False when
+     *  ``makeReturn`` refused it. */
     bool isReturn() const;
 
     /**

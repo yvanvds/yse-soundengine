@@ -82,16 +82,24 @@ YSE::channel& YSE::channel::makeReturn(const char* name, int sendSlots) {
   resetMirrors();
   this->logName = name;
 
-  _isReturn = true;
   _sendSlots = sendSlots < 0 ? 0 : sendSlots;
   _sends.assign((std::size_t)_sendSlots, SendMirror{});
 
+  // Without the main mix as its parent, what is on this one would have nowhere to
+  // go when it is destroyed (issue #1659).
+  CHANNEL::implementationObject* const master = CHANNEL::Manager().master().pimpl;
+  if (master == nullptr) {
+    INTERNAL::LogImpl().emit(E_ERROR, "channel makeReturn: there is no session; ignored");
+    return *this;
+  }
+
+  _isReturn = true;
   pimpl = CHANNEL::Manager().addImplementation(this);
   // A return folds into master and is excluded from the source tree. Setting
   // parent to master keeps the impl's release/destructor guards well-defined
   // (they short-circuit on connectedToParent, which stays false for returns).
-  pimpl->parent = CHANNEL::Manager().master().pimpl;
-  CHANNEL::Manager().trySetHostParent(pimpl, pimpl->parent);
+  pimpl->parent = master;
+  CHANNEL::Manager().trySetHostParent(pimpl, master);
   pimpl->isReturn = true;
   pimpl->sendSlotCount = _sendSlots;
   CHANNEL::Manager().setup(pimpl);

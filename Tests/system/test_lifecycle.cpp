@@ -1871,6 +1871,59 @@ TEST_SUITE("lifecycle") {
     YSE::System().close();
   }
 
+  // Regression test for issue #1659: a return that was made without a session had no
+  // parent. What was on it kept a pointer to it after it was destroyed.
+  TEST_CASE("lifecycle: a return is not made without a session (issue #1659)") {
+    YSE::System().close(); // normalize to a closed engine
+
+    YSE::channel bus;
+    const auto refused = [&bus] {
+      bus.makeReturn("return1659");
+      REQUIRE_FALSE(bus.isValid());
+      CHECK_FALSE(bus.isReturn());
+      CHECK(YSE::CHANNEL::Manager().implementationCount() == 0);
+
+      // The C API says why.
+      yse_clear_last_error();
+      CHECK(yse_channel_create_return("return1659", 2) == nullptr);
+      CHECK(std::string(yse_last_error()).find("no session") != std::string::npos);
+      yse_clear_last_error();
+    };
+    refused();
+
+    if (!YSE::System().initOffline()) return; // no offline device on this host
+    REQUIRE(channelsBackTo1652(6)); // the pre-built ones
+    {
+      // It does not become valid with the session, so nothing goes there.
+      CHECK_FALSE(bus.isValid());
+      ConstantSource1652 source;
+      YSE::sound sound;
+      sound.create(source, &bus);
+      CHECK_FALSE(sound.isValid());
+      YSE::channel sender;
+      sender.create("sender1659", YSE::ChannelFX());
+      sender.send(0, bus, 1.f, true);
+      CHECK(sender.getSendLevel(0) == 0.f);
+      sound.create(source, &sender);
+      sound.relative(true);
+      sound.play();
+      sound.moveTo(bus);
+      sender.moveTo(bus);
+      YSE::ChannelMaster().moveTo(bus);
+      CHECK(heardOn1652(YSE::ChannelFX()));
+
+      // Now it can be made.
+      bus.makeReturn("return1659");
+      CHECK(bus.isValid());
+      CHECK(bus.isReturn());
+      sender.send(0, bus, 1.f, true);
+      CHECK(heardOn1652(bus));
+    }
+    YSE::System().close();
+    // The same after a session, for a return that outlived it.
+    refused();
+  }
+
   // Counts the moves that the engine refuses, while it is here (issue #1658).
   class RefusedMoves1658 : public YSE::logHandler {
   public:

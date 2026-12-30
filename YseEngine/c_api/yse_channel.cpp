@@ -107,6 +107,11 @@ YSE_C_API YseChannel* yse_channel_create_return(const char* name, int send_slots
     return nullptr;
   }
   try {
+    // makeReturn() refuses this too, but does not say so here (issue #1659).
+    if (!YSE::ChannelMaster().isValid()) {
+      yse_c::set_last_error("yse_channel_create_return: there is no session");
+      return nullptr;
+    }
     auto* ch = new YSE::channel();
     ch->makeReturn(name, send_slots);
     return reinterpret_cast<YseChannel*>(ch);
