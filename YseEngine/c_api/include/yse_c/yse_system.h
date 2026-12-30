@@ -50,7 +50,12 @@ YSE_C_API YseSystem* yse_system_get(void);
    closed; yse_system_init_offline() runs the engine without a device
    (issue #973), at the rate set with yse_system_request_sample_rate() or at
    48000 Hz when none is requested, whatever rate an earlier session in the
-   process ran at (issue #1033). */
+   process ran at (issue #1033).
+
+   yse_system_render_offline() renders `blocks` blocks on the calling thread. A
+   sound, channel or synth that is created before yse_system_update() starts in
+   the next block that it renders: it waits for the background thread that
+   prepares them and loads their files (issue #1680). */
 YSE_C_API YseStatus yse_system_init(YseSystem* sys);
 YSE_C_API YseStatus yse_system_init_offline(YseSystem* sys);
 YSE_C_API void yse_system_render_offline(YseSystem* sys, int blocks);

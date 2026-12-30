@@ -96,9 +96,13 @@ void YSE::CHANNEL::managerObject::update() {
   ///////////////////////////////////////////
   // check if there are implementations that need setup
   ///////////////////////////////////////////
-  if (!toLoad.empty() && !mgrSetup.isQueued()) {
+  // An offline render waits for the setup, as in SOUND::managerObject::update()
+  // (issue #1680).
+  const bool offline = SYNTH::sampleStreamer::rendersOffline();
+  if (!toLoad.empty() && (offline || !mgrSetup.isQueued())) {
     toLoad.remove_if(implementationObject::canBeRemovedFromLoading);
     INTERNAL::Global().addSlowJob(&mgrSetup);
+    if (offline) mgrSetup.join();
   }
 
   // The job takes the request back when it runs, see managerJobs.hpp.

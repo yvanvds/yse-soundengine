@@ -16,6 +16,7 @@
 #include <doctest/doctest.h>
 
 #include <atomic>
+#include <chrono>
 #include <thread>
 
 #include "yse.hpp"
@@ -55,6 +56,23 @@ namespace TestHelpers {
       release.store(true, std::memory_order_release);
       join();
     }
+  };
+
+  // Keeps the pool's one worker busy for this long, as on a slow machine: what is
+  // queued after it waits (issue #1680).
+  struct PoolDelay final : YSE::INTERNAL::threadPoolJob {
+    explicit PoolDelay(std::chrono::milliseconds time) : time(time) {
+      YSE::INTERNAL::Global().addSlowJob(this);
+    }
+    ~PoolDelay() override {
+      join();
+    }
+    void run() override {
+      std::this_thread::sleep_for(time);
+    }
+
+  private:
+    const std::chrono::milliseconds time;
   };
 
   // Close the engine while the background worker is parked, so that every job

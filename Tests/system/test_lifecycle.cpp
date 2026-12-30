@@ -35,6 +35,7 @@
 #include <array>
 #include <chrono>
 #include <cstddef>
+#include <fstream>
 #include <initializer_list>
 #include <memory>
 #include <optional>
@@ -45,11 +46,15 @@
 
 #include "support/pool_blocker.hpp"
 #include "support/reverb_block.hpp"
+#include "support/sample_fixtures.hpp"
+#include "support/temp_root.hpp"
 #include "support/timer_pacing.hpp"
 
 #include "yse.hpp"
 #include "channel/channelInterface.hpp"
 #include "channel/channelManager.h"
+#include "implementations/listenerImplementation.h"
+#include "internal/global.h"
 #include "internal/namedBus.h"
 #include "patcher/pHandle.hpp"
 #include "patcher/pObjectList.hpp"
@@ -59,7 +64,9 @@
 #include "sound/soundInterface.hpp"
 #include "sound/soundManager.h"
 #include "synth/patcherVoice.hpp"
+#include "synth/sineVoice.hpp"
 #include "synth/synth.hpp"
+#include "synth/synthManager.h"
 #include "internal/AudioTest.h"
 #include "internal/time.h"
 #include "internal/underWaterEffect.h"
@@ -1371,8 +1378,20 @@ TEST_SUITE("lifecycle") {
     void frequency(Flt) override {}
   };
 
+  // One update and block, as with a device. An offline render waits for the background
+  // pool when it has an update to do (issue #1680), and some of these cases hold the pool.
+  // So this does the update itself, and leaves only the block to renderOffline().
   static void tick1652() {
     YSE::System().update();
+    while (YSE::INTERNAL::Global().needsUpdate()) {
+      YSE::INTERNAL::Time().update();
+      YSE::INTERNAL::ListenerImpl().update();
+      YSE::SOUND::Manager().update();
+      YSE::SYNTH::Manager().update();
+      YSE::CHANNEL::Manager().update();
+      YSE::REVERB::Manager().update();
+      YSE::INTERNAL::Global().updateDone();
+    }
     YSE::System().renderOffline(1);
   }
 
@@ -2526,6 +2545,86 @@ TEST_SUITE("lifecycle") {
         CHECK(scene.gaps == 0);
       }
       CHECK(channelsBackTo1652(6));
+    }
+    YSE::System().close();
+  }
+
+  // Regression test for issue #1680: an offline render did not wait for the background
+  // pool, so the block in which something new started depended on the speed of the machine.
+  TEST_CASE("lifecycle: an offline render starts what is new in the next block (issue #1680)") {
+    YSE::System().close(); // normalize to a closed engine
+    if (!YSE::System().initOffline()) return; // no offline device on this host
+
+    const std::string file = (TestHelpers::tempRoot() / "yse_new_1680.wav").string();
+    REQUIRE(TestHelpers::WavWithLoops(file, 1, 48000, 48000, 60, 0, {}));
+    enum Source { DSP_SOURCE, BUFFER, LOADED, STREAMED, SYNTH, SOURCES };
+    for (int kind = 0; kind < SOURCES; ++kind) {
+      CAPTURE(kind);
+      ConstantSource1652 source;
+      YSE::DSP::buffer buffer(YSE::SAMPLERATE);
+      buffer = 0.5f;
+      YSE::SYNTH::sineVoice voice;
+      YSE::synth synth;
+      YSE::channel parent;
+      YSE::channel channel;
+      YSE::sound sound;
+
+      // Long enough for many blocks without the wait.
+      const TestHelpers::PoolDelay delay(std::chrono::milliseconds(20));
+      parent.create("parent1680", YSE::ChannelFX());
+      channel.create("channel1680", parent);
+      switch (kind) {
+      case DSP_SOURCE:
+        sound.create(source, &channel);
+        break;
+      case BUFFER:
+        sound.create(buffer, &channel);
+        break;
+      case LOADED:
+      case STREAMED:
+        sound.create(file.c_str(), &channel, false, 1.f, kind == STREAMED);
+        break;
+      default:
+        synth.create().addVoices(voice, 4);
+        sound.create(synth, &channel);
+        synth.noteOn(1, 69, 1.f);
+        break;
+      }
+      REQUIRE(sound.isValid());
+      sound.relative(true);
+      sound.play();
+
+      YSE::System().update();
+      YSE::System().renderOffline(1);
+      CHECK(channel.getPeakLinearPost() > 0.f);
+    }
+    YSE::System().close();
+  }
+
+  // The render waits for a file that cannot be read too. The sound was then set up again
+  // and again, and stayed in memory (issue #1680).
+  TEST_CASE("lifecycle: an offline render lets go of a sound that does not load (issue #1680)") {
+    YSE::System().close(); // normalize to a closed engine
+    if (!YSE::System().initOffline()) return; // no offline device on this host
+    const std::string file = (TestHelpers::tempRoot() / "yse_no_audio_1680.wav").string();
+    std::ofstream(file) << "this is not audio";
+    const auto count = [] { return YSE::SOUND::Manager().implementationCount(); };
+    const auto tick = [] {
+      YSE::System().update();
+      YSE::System().renderOffline(1);
+    };
+    REQUIRE(count() == 0);
+    for (const bool streaming : {false, true}) {
+      CAPTURE(streaming);
+      {
+        YSE::sound sound;
+        sound.create(file.c_str(), nullptr, false, 1.f, streaming);
+        sound.play();
+        for (int i = 0; i < 4; ++i)
+          tick();
+        CHECK_FALSE(sound.isPlaying());
+      }
+      CHECK(TestHelpers::pacedPump(3000, [&count] { return count() == 0; }, tick, 1));
     }
     YSE::System().close();
   }

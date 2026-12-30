@@ -14,6 +14,7 @@
 #include "../internalHeaders.h"
 #include "../internal/virtualFinder.h"
 #include "../channel/channelManager.h"
+#include "../synth/sampleStream.h"
 
 YSE::SOUND::managerObject& YSE::SOUND::Manager() {
   static managerObject m;
@@ -327,8 +328,17 @@ void YSE::SOUND::managerObject::update() {
 
   VirtualSoundFinder().reset();
 
-  if (!toLoad.empty() && !mgrSetup.isQueued()) {
+  // Nothing waits for the sound of an offline render, so that waits for what is
+  // new. Else the block in which a sound starts would depend on the speed of the
+  // machine (issue #1680). On a device this never waits.
+  const bool offline = SYNTH::sampleStreamer::rendersOffline();
+  if (offline) {
+    for (auto i = toLoad.begin(); i != toLoad.end(); ++i)
+      (*i)->awaitFile(); // the setup pass needs it
+  }
+  if (!toLoad.empty() && (offline || !mgrSetup.isQueued())) {
     scrubToLoadAndScheduleSetup();
+    if (offline) mgrSetup.join();
   }
 
   // Two threads set the request: this one, in syncAndReleaseInUse(), and the

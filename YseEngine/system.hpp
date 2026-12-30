@@ -92,9 +92,15 @@ namespace YSE {
      *  Runs the same callback body the audio thread executes in
      *  production — manager update, channel-tree DSP, channel mixing,
      *  reverb — for ``blocks`` × ``STANDARD_BUFFERSIZE`` samples worth of
-     *  output, which is discarded. Samples that a synth streams from the disk
-     *  are waited for, so the sound does not depend on how fast that is. Use
-     *  only after ``initOffline()``;
+     *  output, which is discarded.
+     *
+     *  A sound, channel or synth that is created before ``update()`` starts in
+     *  the next block, however long it takes to load: this waits for it, which
+     *  a device session does not (issue #1680). Samples that a synth streams
+     *  from the disk are waited for as well. So neither depends on how fast the
+     *  machine is.
+     *
+     *  Use only after ``initOffline()``;
      *  driving this concurrently with a live audio thread would race the
      *  manager-update path.
      *
