@@ -709,9 +709,8 @@ TEST_SUITE("reverb") {
   }
 
   TEST_CASE("reverbDSP: stereo channels produce decorrelated output") {
-    // Each reverbChannel constructor calls Random(50) independently, giving the
-    // two channels slightly different comb-filter tunings with ~98% probability.
-    // After an impulse the L/R outputs therefore differ.
+    // Each channel has its own comb-filter tunings, so after an impulse the L/R
+    // outputs differ.
     YSE::INTERNAL::reverbDSP verb;
     verb.channels(2);
     verb.bypass(false);
@@ -764,11 +763,61 @@ TEST_SUITE("reverb") {
     // Both channels must carry reverb energy.
     CHECK(leftEnergy > 0.0f);
     CHECK(rightEnergy > 0.0f);
-    // L and R should differ because of independent Random() tuning offsets.
-    // Identical tuning has ~2% probability (rnd = Random(50) same twice in a row).
-    CHECK_MESSAGE(diffEnergy > 0.0f,
-                  "L/R channels should differ due to independent Random(50) comb-tuning offsets; "
-                  "identical offsets occur with ~2% probability");
+    CHECK(diffEnergy > 0.0f);
+  }
+
+  // The offsets were drawn for each output on its own, so of the reverbs with 8
+  // outputs almost half had two that played the same signal (issue #1679).
+  TEST_CASE("reverbDSP: no two outputs share a tuning (#1679)") {
+    using YSE::INTERNAL::reverbDSP;
+
+    auto shared = [](reverbDSP& verb) {
+      int count = 0;
+      for (std::size_t a = 0; a < verb.channel.size(); ++a) {
+        for (std::size_t b = a + 1; b < verb.channel.size(); ++b) {
+          bool same = false;
+          for (int i = 0; i < COMBS; ++i)
+            same |= verb.channel[a].combTuning[i] == verb.channel[b].combTuning[i];
+          for (int i = 0; i < APASS; ++i)
+            same |= verb.channel[a].allTuning[i] == verb.channel[b].allTuning[i];
+          count += same ? 1 : 0;
+        }
+      }
+      return count;
+    };
+
+    int tunings = 0;
+    int reflections = 0;
+    // Each reverb starts at a random offset, so this meets all of them.
+    for (int n = 0; n < 300; ++n) {
+      reverbDSP verb;
+      // The outputs can also come in parts, when the layout changes.
+      verb.channels(n % 2 == 0 ? 8 : 2);
+      verb.reserve(6);
+      verb.channels(8);
+      tunings += shared(verb);
+      for (int a = 0; a < 8; ++a)
+        for (int b = a + 1; b < 8; ++b)
+          reflections += verb.channel[a].earlyOffset == verb.channel[b].earlyOffset ? 1 : 0;
+    }
+    CHECK(tunings == 0);
+    CHECK(reflections == 0);
+
+    // More outputs than there are offsets in the range.
+    reverbDSP wide;
+    wide.channels(64);
+    CHECK(shared(wide) == 0);
+
+    // At a low rate the tunings are closer together. The offset of an output
+    // stays what it was.
+    const int offset = wide.channel[1].tuningOffset;
+    TestHelpers::ScopedSampleRate at16(16000);
+    reverbDSP low;
+    low.channels(8);
+    CHECK(shared(low) == 0);
+    wide.prepareSampleRate();
+    CHECK(wide.channel[1].tuningOffset == offset);
+    CHECK(wide.channel[1].combTuning[0] == static_cast<int>((1116 + offset) * (16000 / 44100.f)));
   }
 
 } // TEST_SUITE("reverb")

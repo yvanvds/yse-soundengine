@@ -36,8 +36,8 @@ namespace YSE {
       void update();
       /** Re-derive the comb/allpass tunings from the live SAMPLERATE and
           (re)size the delay buffers to match, then clear them (issue #637).
-          Runs from the constructor and, when the rate changed across a
-          close()/init() cycle, from reverbDSP::prepare() or prepareSampleRate().
+          Runs when reverbDSP makes the channel and, when the rate changed across
+          a close()/init() cycle, from reverbDSP::prepare() or prepareSampleRate().
           For an instance that nobody prepares, from process() (cf.
           plateReverb::build()). */
       void retune();
@@ -52,7 +52,9 @@ namespace YSE {
       DSP::buffer hil2;
 
       Flt* cPtr;
-      Int earlyOffset;
+      // What makes this output sound unlike the others. reverbDSP sets them once.
+      Int earlyOffset = 0; // in ms
+      Int tuningOffset = 0; // in samples at the reference rate
       Flt filterStore[COMBS];
       std::vector<std::vector<Flt>> bufComb;
       Int combIndex[COMBS];
@@ -60,7 +62,7 @@ namespace YSE {
       std::vector<std::vector<Flt>> bufAll;
       Int allIndex[APASS];
       Int allTuning[APASS];
-      UInt builtRate; // SAMPLERATE the tunings/buffers were derived for (#637)
+      UInt builtRate = 0; // SAMPLERATE the tunings/buffers were derived for (#637)
 
       reverbChannel();
     };
@@ -154,6 +156,16 @@ namespace YSE {
       ~reverbDSP() override;
 
     private:
+      /** Give a new channel offsets that no other channel has, and tune it. */
+      void initChannel(reverbChannel& fresh);
+
+      // The offsets of the first channel. Those after it follow from these.
+      const Int firstTuningOffset;
+      const Int firstEarlyOffset;
+      // Channels made so far. Only for initChannel(), which runs under the lock
+      // of perChannel::reserve().
+      Int channelsMade = 0;
+
       // Re-entrant comb/allpass kernels: all state is passed in or read from
       // members, never from globals (issue #326).
       Flt combProcess(Flt input, std::vector<Flt>& buf, Flt& filterStore, Int& index, Int tuning);

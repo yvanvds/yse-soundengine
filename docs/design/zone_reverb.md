@@ -317,9 +317,9 @@ The plate is a good choice in stereo, and for a weak machine with many speakers.
   get the same input, so one line is enough. The longest reflection of a preset is 1.1 s. With one line of 1.2
   s a zone takes about 1 MB in stereo and 1.4 MB with 8 outputs (calculated). 32 zones with 8 outputs would be
   590 MB now, and 45 MB then.
-- **Its tunings are random.** Two outputs can draw the same one
-  ([#1679](https://github.com/yvanvds/yse-soundengine/issues/1679)), and a render depends on what was made
-  before. A zone draws them from its name, never the same twice.
+- **Its tunings start at a random number,** so a render depends on what was made before. A zone draws them
+  from its name. Two outputs never have the same one, which is so for `morphingReverb` too since
+  [#1679](https://github.com/yvanvds/yse-soundengine/issues/1679).
 
 It is made on the control thread, in 0.1 to 2.4 ms, and prepared for a new layout as other inserts are.
 
