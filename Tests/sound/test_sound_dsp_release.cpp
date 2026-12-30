@@ -346,19 +346,23 @@ TEST_SUITE("sound") {
     // starts at once and the two overlap freely. In odd rounds it waits for the
     // destroy through a relaxed flag, which gives the two threads no
     // happens-before edge of its own.
+    //
+    // Only the insert is shared. The first sound can still play when the second
+    // one starts, so each has a source of its own: two render threads would fill
+    // the samples of a shared one at the same time (issue #1691).
     YSE::channel ch;
     ch.create("fxmove1342", YSE::ChannelMaster());
-    CountingSource src; // outlives every sound below
+    CountingSource firstSrc, secondSrc; // outlive every sound below
 
     int moved = 0;
     for (int n = 0; n < 20; n++) {
       auto fx = std::make_unique<CountingInsert>();
       auto first = std::make_unique<YSE::sound>();
-      first->create(src, &ch, /*volume=*/1.f);
+      first->create(firstSrc, &ch, /*volume=*/1.f);
       first->setDSP(fx.get());
       playUntil(*first, [&] { return fx->calls.load() > 2; });
       auto second = std::make_unique<YSE::sound>();
-      second->create(src, &ch, /*volume=*/1.f);
+      second->create(secondSrc, &ch, /*volume=*/1.f);
       // No setter on `second` from this thread: a sound's messages must all
       // come from one thread (#193), and the attacher sends them below.
       TestHelpers::pacedPump(3000, [&] { return second->isReady(); }, [] { block(true); }, 1);

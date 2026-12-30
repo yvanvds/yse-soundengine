@@ -148,6 +148,10 @@ namespace YSE {
      *           and it may be destroyed at once (issue #1340). Plain scoping
      *           (the source declared before the sound) is therefore safe. A
      *           sound destroyed while it plays stops at the next block.
+     *
+     *  @warning **One sound per source.** Two sounds that play at the same time
+     *           each need a source of their own. The engine can render them on
+     *           two threads, which would both call ``dsp.process(...)``.
      */
     void create(YSE::DSP::dspSourceObject& dsp, channel* ch = nullptr, float volume = 1.0f);
 
