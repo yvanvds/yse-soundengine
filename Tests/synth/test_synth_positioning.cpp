@@ -19,6 +19,7 @@
 // and the audio-thread render loop with churning voice lifecycles.
 
 #include <doctest/doctest.h>
+#include <algorithm>
 #include <chrono>
 #include <cmath>
 #include <thread>
@@ -34,6 +35,7 @@
 #include "synth/synthImplementation.h"
 #include "synth/synthInterface.hpp"
 #include "synth/synthManager.h"
+#include "internal/settings.h"
 #include "internal/time.h"
 #include "support/alloc_probe.hpp"
 #include "support/timer_pacing.hpp"
@@ -217,6 +219,88 @@ TEST_SUITE("synthpositioning") {
     }
     CHECK(finite);
 
+    YSE::System().close();
+  }
+
+  // ── A held note follows the listener as a sound in its place does (#1653). ──
+  TEST_CASE("synthpositioning: a held note follows the listener (#1653)") {
+    YSE::System().close();
+    if (!YSE::System().initOffline()) return;
+
+    // The listener and the settings are there for the whole process.
+    struct Restore {
+      Restore() {
+        YSE::Listener().pos(YSE::Pos(0.f)).orient(YSE::Pos(0.f, 0.f, 1.f));
+        YSE::INTERNAL::Settings() = YSE::INTERNAL::settings();
+      }
+      ~Restore() {
+        YSE::Listener().pos(YSE::Pos(0.f)).orient(YSE::Pos(0.f));
+        YSE::INTERNAL::Settings() = YSE::INTERNAL::settings();
+      }
+    } restore;
+
+    const auto pump = [](int blocks) {
+      for (int i = 0; i < blocks; ++i) {
+        YSE::System().update();
+        YSE::System().renderOffline(1);
+      }
+    };
+    // The loudest sample of each output, once a change has come through.
+    struct Peaks {
+      Flt left = 0.f, right = 0.f;
+    };
+    const auto peaks = [&pump] {
+      pump(20);
+      Peaks p;
+      for (int i = 0; i < 20; ++i) {
+        pump(1);
+        p.left = std::max(p.left, YSE::ChannelMaster().getPeakLinearPost(0));
+        p.right = std::max(p.right, YSE::ChannelMaster().getPeakLinearPost(1));
+      }
+      return p;
+    };
+
+    YSE::SYNTH::sineVoice proto; // outlives the synth
+    proto.attack(0.001f).sustain(1.f);
+    {
+      YSE::synth syn;
+      syn.create().addVoices(proto, 1);
+      YSE::sound snd;
+      snd.create(syn);
+      snd.play();
+      REQUIRE(bringToReady(syn, 1));
+      REQUIRE(YSE::ChannelMaster().getNumOutputs() == 2);
+      syn.noteOn(1, 60, 1.f);
+      syn.notePosition(1, 60, YSE::Pos(2.f, 0.f, 0.f));
+
+      const Peaks ahead = peaks();
+      REQUIRE(ahead.right > 0.1f);
+      CHECK(ahead.left < ahead.right * 0.01f);
+
+      YSE::Listener().orient(YSE::Pos(0.f, 0.f, -1.f));
+      const Peaks turned = peaks();
+      CHECK(turned.left == doctest::Approx(ahead.right).epsilon(0.02));
+      CHECK(turned.right < turned.left * 0.01f);
+
+      // To the other side of the note.
+      YSE::Listener().orient(YSE::Pos(0.f, 0.f, 1.f)).pos(YSE::Pos(4.f, 0.f, 0.f));
+      const Peaks passed = peaks();
+      CHECK(passed.left == doctest::Approx(ahead.right).epsilon(0.02));
+      CHECK(passed.right < passed.left * 0.01f);
+
+      // Away from it: the level is 1 / (distance - 1).
+      YSE::Listener().pos(YSE::Pos(7.f, 0.f, 0.f));
+      CHECK(peaks().left == doctest::Approx(ahead.right / 4.f).epsilon(0.02));
+
+      YSE::INTERNAL::Settings().rolloffScale = 0.5f;
+      CHECK(peaks().left == doctest::Approx(ahead.right / 2.f).epsilon(0.02));
+
+      YSE::INTERNAL::Settings().rolloffScale = 1.f;
+      YSE::INTERNAL::Settings().distanceFactor = 0.6f; // 3 away
+      CHECK(peaks().left == doctest::Approx(ahead.right / 2.f).epsilon(0.02));
+      snd.stop();
+      pump(4);
+    }
     YSE::System().close();
   }
 

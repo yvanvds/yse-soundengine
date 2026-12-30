@@ -43,6 +43,9 @@ namespace YSE {
         realSpeakers(0),
         srcChannels(0),
         lastPosition(0.f),
+        lastListener(0.f),
+        lastForward(0.f),
+        lastRolloff(1.f),
         haveLastPosition(false),
         lastRelative(false),
         distance(0.f),
@@ -242,23 +245,30 @@ namespace YSE {
     void panner::update(const Pos& position, bool relative) {
       if (numOutputs == 0) return; // not sized yet
 
-      // Only recompute when the pan inputs actually changed — a stationary voice
-      // recomputes once and then reuses the cache (issue #212 amortization).
-      if (haveLastPosition && position == lastPosition && relative == lastRelative) return;
-      lastPosition = position;
+      // A relative voice is in the frame of the listener: where that is and looks
+      // does not matter.
+      const Pos newPos = position * INTERNAL::Settings().distanceFactor;
+      const Pos listener = relative ? Pos(0) : INTERNAL::ListenerImpl().newPos;
+      const Pos listenerForward = relative ? Pos(0) : INTERNAL::ListenerImpl().forward.load();
+      const Flt rolloff = INTERNAL::Settings().rolloffScale;
+
+      // Only recompute when the pan inputs actually changed — while the voice and
+      // the listener stay where they are, the cache is good (issue #212
+      // amortization). All that the gains are made from is compared, so a held
+      // note follows the listener too (issue #1653).
+      if (haveLastPosition && newPos == lastPosition && relative == lastRelative &&
+          listener == lastListener && listenerForward == lastForward && rolloff == lastRolloff) {
+        return;
+      }
+      lastPosition = newPos;
       lastRelative = relative;
+      lastListener = listener;
+      lastForward = listenerForward;
+      lastRolloff = rolloff;
       haveLastPosition = true;
 
-      Pos newPos = position * INTERNAL::Settings().distanceFactor;
-
-      if (relative) {
-        distance = Dist(Pos(0), newPos);
-      } else {
-        distance = Dist(newPos, INTERNAL::ListenerImpl().newPos);
-      }
-
-      Pos dir = relative ? newPos : newPos - INTERNAL::ListenerImpl().newPos;
-      Pos listenerForward = relative ? Pos(0) : INTERNAL::ListenerImpl().forward.load();
+      distance = Dist(newPos, listener);
+      const Pos dir = newPos - listener;
       angle = computeSourceAngle(relative, dir, listenerForward);
       horizFraction = computeHorizontalFraction(dir);
 
@@ -278,7 +288,7 @@ namespace YSE {
       // of #214 which made the same change in the sound path). dist and
       // rolloffScale are both Flt, so this is a genuine powf, computed once per
       // gain recompute (this whole function only runs when gainDirty).
-      Flt correctPower = 1 / std::pow(dist, (2 * INTERNAL::Settings().rolloffScale));
+      Flt correctPower = 1 / std::pow(dist, (2 * lastRolloff));
       if (correctPower > 1) correctPower = 1;
 
       for (UInt x = 0; x < srcChannels; x++) {
