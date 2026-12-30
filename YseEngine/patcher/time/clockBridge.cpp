@@ -1,4 +1,5 @@
 #include "clockBridge.h"
+#include "TimerThread.h"
 #include "../../clock/clockManager.h"
 #include "../../implementations/logImplementation.h"
 #include "../../internal/global.h"
@@ -75,10 +76,16 @@ clockBridge::Handle clockBridge::Bind(const char* name, std::size_t length) {
     std::memcpy(e.name, name, length);
     e.name[length] = '\0';
 
+    // Offline nothing plays in real time, so look the clock up here: what comes
+    // right after this then finds it on every machine (issue #1688). A name
+    // without a clock is left to Poll, which retries at a fixed block.
+    const bool offline = TimerThread().offline();
+    if (offline) Resolve(e);
+
     // Publish. The release pairs with the acquire load in the job and in every
     // reader, which is what makes the name above visible to them.
     e.state.store(STATE_BOUND, std::memory_order_release);
-    ArmResolve(i);
+    if (!offline) ArmResolve(i);
     return (Handle)(i + 1);
   }
 
@@ -102,16 +109,19 @@ void clockBridge::ArmResolve(std::size_t index) {
 void clockBridge::RunSlot(Entry& e) {
   if (e.state.load(std::memory_order_acquire) != STATE_BOUND) return;
   if (e.clock.load(std::memory_order_acquire) != nullptr) return;
+  Resolve(e);
+}
 
-  // The one thing that needs the clock manager's mutex, done on the one thread
-  // that may take it. `name` is stable — a BOUND slot never rewrites it — so
-  // constructing the std::string the lookup wants is safe here even though it
-  // allocates: this is the background pool, not a message handler.
+void clockBridge::Resolve(Entry& e) {
+  // The one thing that needs the clock manager's mutex, done where that may be
+  // taken. `name` is stable — it was written before this — so constructing the
+  // std::string the lookup wants is safe here even though it allocates: this is
+  // the background pool or an offline session, never a device's audio callback.
   //
   // What comes back is a share of the clock's lifetime, not a borrowed pointer
   // (issue #707): keeping it is what lets a binding that is never released
   // survive a destroyClock. Taking the share is also the one refcount operation
-  // in this file, and it happens here — on the pool — never on a read path.
+  // in this file, and it happens here, never on a read path.
   std::shared_ptr<CLOCK::domainClock> found = CLOCK::Manager().lookup(std::string(e.name));
   if (found == nullptr) return; // unknown (or not created yet) — Poll retries
 

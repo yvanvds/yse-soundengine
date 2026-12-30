@@ -11,6 +11,10 @@
 // (issue #1686): the sounds that use one take turns. Before that, it depended on which
 // render thread got to its sound first.
 //
+// And when an object that is started right after its `clock <name>` begins to count
+// (issue #1688): at the start. Before that, it was an interval later when the pool had
+// not looked the clock up yet.
+//
 // Every case drives System::initOffline()/close(), so they are in the `lifecycle`
 // suite, which has a process of its own.
 
@@ -19,6 +23,7 @@
 #include <algorithm>
 #include <array>
 #include <chrono>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
@@ -163,6 +168,65 @@ namespace {
     pHandle* level = patch.CreateObject("~sig");
     patch.Connect(source, outlet, level, 0);
     Heard(patch, level);
+  }
+
+  // ---- An object that starts right after its `clock <name>` (issue #1688) ----
+
+  constexpr double BPM = 120.;
+  constexpr int COUNTED = 60;
+
+  // The clock goes on before a block renders. So a grid that begins just before block
+  // `start` has its first point in this one.
+  int FirstPoint(int start, double beats) {
+    const double perBlock = N * BPM / (60. * static_cast<double>(YSE::SAMPLERATE));
+    return start + static_cast<int>(std::ceil(beats / perBlock)) - 1;
+  }
+
+  struct Counts {
+    std::string name;
+    // Returns the object that gets `clock <name>` and then 1 before block STARTED, or
+    // null when the patch does that itself after "go".
+    pHandle* (*build)(YSE::patcher& patch, const std::string& clock);
+    int first; // the first block that is heard
+  };
+
+  // The first block that is heard. With `late`, the pool gets to the clock only after
+  // both messages.
+  int FirstCount(const Counts& scene, bool late) {
+    const std::string clock = "clock1688";
+    REQUIRE(YSE::System().createClock(clock, static_cast<float>(BPM)));
+    int first = 0;
+    {
+      Recorder out;
+      YSE::patcher patch;
+      patch.create(1);
+      pHandle* const object = scene.build(patch, "clock " + clock);
+      YSE::channel channel;
+      channel.create("patch1688", YSE::ChannelMaster());
+      channel.setDSP(&out);
+      YSE::sound sound;
+      sound.create(patch, &channel);
+      sound.relative(true);
+      sound.play();
+      for (int b = 0; b < COUNTED; ++b) {
+        if (b == STARTED) {
+          TestHelpers::PoolBlocker blocker;
+          if (late) REQUIRE(blocker.Park());
+          if (object == nullptr) {
+            patch.PassBang("go");
+          } else {
+            object->SetListData(0, "clock " + clock);
+            object->SetIntData(0, 1);
+          }
+        }
+        YSE::System().update();
+        YSE::System().renderOffline(1);
+      }
+      channel.setDSP(nullptr);
+      first = First(out.heard);
+    }
+    YSE::System().destroyClock(clock);
+    return first;
   }
 
   // ---- Two sounds that share a sample buffer (issue #1686) ----
@@ -492,6 +556,71 @@ TEST_SUITE("lifecycle") {
           CAPTURE(b);
           REQUIRE(levels[at] == doctest::Approx(expected).epsilon(1e-4));
         }
+      }
+    }
+    YSE::System().close();
+  }
+
+  TEST_CASE(
+      "lifecycle: offline, an object counts from its start right after 'clock' (issue #1688)") {
+    YSE::System().close(); // normalize to a closed engine
+    if (!YSE::System().initOffline()) return; // no offline device on this host
+
+    const std::vector<Counts> scenes = {
+        {".metro",
+         [](YSE::patcher& patch, const std::string&) {
+           pHandle* metro = patch.CreateObject(".metro", "500 0.05");
+           pHandle* counter = patch.CreateObject(".counter", "-1"); // 0 when it starts
+           patch.Connect(metro, 0, counter, 0);
+           Level(patch, counter, 0);
+           return metro;
+         },
+         FirstPoint(STARTED, 0.05)},
+        {".clocker",
+         [](YSE::patcher& patch, const std::string&) {
+           pHandle* clocker = patch.CreateObject(".clocker", "500 0.05");
+           Level(patch, clocker, 1);
+           return clocker;
+         },
+         FirstPoint(STARTED, 0.05)},
+        {".tempo",
+         [](YSE::patcher& patch, const std::string&) {
+           pHandle* tempo = patch.CreateObject(".tempo");
+           tempo->SetIntData(3, 96); // the division
+           Level(patch, tempo, 0);
+           return tempo;
+         },
+         FirstPoint(STARTED, 4. / 96.)},
+        // Both messages in one tick of a .metro in milliseconds. It comes 5 ms after
+        // "go", in the second block, and is heard from the next one on.
+        {".metro in a tick",
+         [](YSE::patcher& patch, const std::string& clock) -> pHandle* {
+           pHandle* ticks = patch.CreateObject(".metro", "5");
+           pHandle* tick = patch.CreateObject(".counter", "-1");
+           pHandle* second = patch.CreateObject(".sel", "1");
+           pHandle* name = patch.CreateObject(".m", clock);
+           pHandle* start = patch.CreateObject(".i", "1");
+           pHandle* metro = patch.CreateObject(".metro", "500 0.05");
+           pHandle* counter = patch.CreateObject(".counter", "-1");
+           Go(patch, ticks);
+           patch.Connect(ticks, 0, tick, 0);
+           patch.Connect(tick, 0, second, 0);
+           patch.Connect(second, 0, name, 0);
+           patch.Connect(second, 0, start, 0);
+           patch.Connect(name, 0, metro, 0);
+           patch.Connect(start, 0, metro, 0);
+           patch.Connect(metro, 0, counter, 0);
+           Level(patch, counter, 0);
+           return nullptr;
+         },
+         FirstPoint(STARTED + 2, 0.05)},
+    };
+
+    for (const Counts& scene : scenes) {
+      CAPTURE(scene.name);
+      for (const bool late : {false, true}) {
+        CAPTURE(late);
+        CHECK(FirstCount(scene, late) == scene.first);
       }
     }
     YSE::System().close();

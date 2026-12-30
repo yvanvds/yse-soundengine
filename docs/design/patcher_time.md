@@ -14,7 +14,8 @@ walks the manager's list under a mutex, and a patcher message handler cannot kno
 audio callback. So the bridge splits the problem where the lock is — `Bind(name, length)` claims a
 slot from a fixed table with one CAS per slot (wait-free, a bounded `memcpy` of the name, refusals
 counted rather than logged) and returns a permanent `Handle`, a pre-allocated per-slot
-`threadPoolJob` does the `lookup` on the background pool, and `Beat(handle, beat)` is then two
+`threadPoolJob` does the `lookup` on the background pool (in an offline session `Bind` does it itself,
+[#1688](https://github.com/yvanvds/yse-soundengine/issues/1688)), and `Beat(handle, beat)` is then two
 acquire loads — the slot's clock pointer and `domainClock::beatPosition()`. Bindings are never
 released, so there is no generation counter and no stale handle; `CAPACITY` bounds *clock names* per
 patcher rather than objects, since `Bind` is idempotent by name. A resolved slot also keeps the

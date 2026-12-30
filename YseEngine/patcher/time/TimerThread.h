@@ -140,6 +140,10 @@ namespace YSE {
       void StartOffline();
       void AdvanceOffline(int samples, void (*settle)() = nullptr);
       bool StopOffline();
+      // Whether time is offline now. Any thread; one atomic load.
+      bool offline() const noexcept {
+        return offlineNs.load(std::memory_order_relaxed) != NOT_OFFLINE;
+      }
 
     private:
       using Lock = std::mutex;
@@ -197,9 +201,6 @@ namespace YSE {
       void runFirst(ScopedLock& lock);
       // Start the thread if there is none. `sync` held.
       void startWorker();
-      bool offline() const noexcept {
-        return offlineNs.load(std::memory_order_relaxed) != NOT_OFFLINE;
-      }
       Timestamp now() const noexcept {
         return At(NowNs());
       }

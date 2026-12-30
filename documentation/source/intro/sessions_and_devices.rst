@@ -101,9 +101,9 @@ slow the disk is. So the blocks in which sounds start depend on your program, an
 not on the speed of the machine.
 
 It also waits for what a patcher does in the background: a file that it reads or
-writes, a sample buffer that it loads, looks up or stretches, a text that it parses
-into a dictionary or an array. The result is there in the same block in every
-render. A synth that plays a patch has your edits in its next note after the
+writes, a sample buffer that it loads, looks up or stretches, a clock that it looks up,
+a text that it parses into a dictionary or an array. The result is there in the same
+block in every render. A synth that plays a patch has your edits in its next note after the
 ``update()``: offline there is no pause for more edits. A long job, such as
 ``~stretch``, holds the render up until it is done.
 
@@ -121,11 +121,8 @@ therefore do not render in parallel with each other. For the host's own samples,
 buffer without a name (``DSP::sampleBuffer::create()``) that nothing records into does
 not have that limit.
 
-A few things in patches still depend on the machine:
+Two things in patches still depend on the machine:
 
-- A ``.metro`` that starts right after its ``clock <name>`` message can bang at other
-  blocks (`#1688 <https://github.com/yvanvds/yse-soundengine/issues/1688>`_). Render a
-  block between the two.
 - Two patchers with the same name share their ``.value``, ``.coll`` and other named
   stores. When one writes and the other reads in the same block, the other can miss it
   (`#1689 <https://github.com/yvanvds/yse-soundengine/issues/1689>`_).
