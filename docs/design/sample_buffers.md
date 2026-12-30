@@ -284,6 +284,14 @@ neither `Wrap` nor `OffTheEnd` applies: the ramp says where to read and the posi
 integrating, so it cannot drift from the tempo. The crossfade's direction comes from the ramp's
 slope the short way round, so a wrap from 1 to 0 keeps it rising.
 
+**For `~grains` (#1601)**: a grain lasts up to a second, so it outlives the pinned view it began in.
+`DSP::grainPlayer` keeps only the frame it reads next, never a pointer, and compares the view with
+that of the last block. When it is another one, the grains that still fit go on in the new samples,
+and the jump that gives is faded out over 256 samples. `SYNTH::granularVoice` has one reader per
+voice. `granularParams::setBuffer` rebinds them from a control thread through
+`DSP::detail::rebindable` (`dsp/sampling/rebindable.hpp`), the hand-over that the C API's processors
+use too.
+
 ## Rebinding by name: one mailbox for the family (#1256)
 
 `set <name>` on `~peek` and `~poke`, and on the players, `~index` and `~record` after them,

@@ -173,6 +173,17 @@ reload never pulls the samples out from under a block.
    :end-before: // [/guide-sampling]
    :dedent:
 
+.. _dsp-classes-grains:
+
+A :cpp:class:`YSE::DSP::grainPlayer` plays such a buffer as a cloud of grains, at a
+speed and a pitch that do not depend on each other:
+
+.. literalinclude:: ../../../Tests/dsp/test_dsp_class_guide.cpp
+   :language: cpp
+   :start-after: // [guide-grains]
+   :end-before: // [/guide-grains]
+   :dedent:
+
 .. dsp-classes:: sampling
 
 Patcher objects: :doc:`/patcher/objects/sampling`. C API:

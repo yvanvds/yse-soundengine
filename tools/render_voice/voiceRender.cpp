@@ -1,6 +1,7 @@
 #include "voiceRender.hpp"
 
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <cmath>
 #include <cstddef>
@@ -15,8 +16,10 @@
 #include "channel/channelInterface.hpp"
 #include "dsp/dspObject.hpp"
 #include "dsp/physical/modalResonator.hpp"
+#include "dsp/sampling/sampleBuffer.hpp"
 #include "headers/constants.hpp"
 #include "sound/soundInterface.hpp"
+#include "synth/granularVoice.hpp"
 #include "synth/stringVoice.hpp"
 #include "synth/synthInterface.hpp"
 #include "synth/voiceParameters.hpp"
@@ -299,6 +302,70 @@ namespace {
     YSE::DSP::modalResonator box;
   };
 
+  // Something like speech, so that no recording is needed: six seconds on C3 (note 48) that
+  // go through five vowels, with a dip before each.
+  std::shared_ptr<YSE::DSP::sampleBuffer> speech() {
+    constexpr double RATE = 48000.0;
+    constexpr double SECONDS = 6.0;
+    constexpr double HZ = 130.8128;
+    constexpr double TWO_PI = 6.283185307179586;
+    constexpr double TOP = 7000.0; // Hz
+    struct vowel {
+      std::array<double, 3> hz;
+      std::array<double, 3> level;
+    };
+    constexpr std::array<vowel, 5> VOWELS = {{
+        {{800.0, 1150.0, 2900.0}, {1.0, 0.5, 0.2}}, // a
+        {{400.0, 1700.0, 2600.0}, {1.0, 0.4, 0.25}}, // e
+        {{300.0, 2200.0, 3000.0}, {1.0, 0.3, 0.25}}, // i
+        {{450.0, 800.0, 2830.0}, {1.0, 0.5, 0.1}}, // o
+        {{325.0, 700.0, 2700.0}, {1.0, 0.3, 0.05}}, // u
+    }};
+    constexpr std::array<double, 3> WIDTHS = {90.0, 130.0, 200.0};
+
+    const auto frames = static_cast<std::size_t>(RATE * SECONDS);
+    std::vector<float> samples(frames);
+    constexpr std::size_t STEP = 64; // the levels of the harmonics move in lines
+    const auto harmonics = static_cast<std::size_t>(TOP / HZ);
+    std::vector<double> from(harmonics + 1, 0.0);
+    std::vector<double> to(harmonics + 1, 0.0);
+    double phase = 0.0;
+    for (std::size_t at = 0; at < frames; at += STEP) {
+      const double time = static_cast<double>(at + STEP) / RATE;
+      const double place = time / SECONDS * static_cast<double>(VOWELS.size());
+      const std::size_t which = std::min(static_cast<std::size_t>(place), VOWELS.size() - 1);
+      const vowel& now = VOWELS[which];
+      const vowel& next = VOWELS[std::min(which + 1, VOWELS.size() - 1)];
+      const double inside = place - static_cast<double>(which);
+      const double mix = std::clamp((inside - 0.6) / 0.4, 0.0, 1.0);
+      const double loud = std::min(1.0, 4.0 * inside) * std::min(1.0, 0.25 + 4.0 * (1.0 - inside));
+      from.swap(to);
+      for (std::size_t k = 1; k <= harmonics; ++k) {
+        double level = 0.0;
+        for (std::size_t f = 0; f < WIDTHS.size(); ++f) {
+          const double centre = now.hz[f] + (next.hz[f] - now.hz[f]) * mix;
+          const double height = now.level[f] + (next.level[f] - now.level[f]) * mix;
+          const double off = (static_cast<double>(k) * HZ - centre) / WIDTHS[f];
+          level += height / (1.0 + off * off);
+        }
+        to[k] = 0.35 * loud * level / std::sqrt(static_cast<double>(k));
+      }
+      for (std::size_t i = 0; i < STEP && at + i < frames; ++i) {
+        const double part = static_cast<double>(i) / static_cast<double>(STEP);
+        double sum = 0.0;
+        for (std::size_t k = 1; k <= harmonics; ++k)
+          sum += (from[k] + (to[k] - from[k]) * part) * std::sin(static_cast<double>(k) * phase);
+        samples[at + i] = static_cast<float>(sum);
+        const double seconds = static_cast<double>(at + i) / RATE;
+        phase += TWO_PI * HZ * (1.0 + 0.004 * std::sin(TWO_PI * 4.5 * seconds)) / RATE;
+      }
+    }
+    auto buffer = YSE::DSP::sampleBuffer::create(1, static_cast<UInt>(frames), 48000.0f);
+    buffer->setSamples(0, 0, samples.data(), static_cast<UInt>(frames));
+    buffer->normalize(0.7f);
+    return buffer;
+  }
+
   std::unique_ptr<YSE::SYNTH::dspVoice> makeVoice(const voiceRender::voiceType& type,
                                                   const voiceRender::preset& preset,
                                                   const std::vector<voiceRender::setting>& extra) {
@@ -308,6 +375,10 @@ namespace {
       for (std::size_t i = 0; i < preset.tables.size(); ++i)
         wavetables->parameters().setWavetable(static_cast<int>(i),
                                               YSE::DSP::wavetableSet::builtIn(preset.tables[i]));
+    }
+    if (auto* const grains = dynamic_cast<YSE::SYNTH::granularVoice*>(voice.get())) {
+      static const std::shared_ptr<YSE::DSP::sampleBuffer> source = speech();
+      grains->parameters().setBuffer(source);
     }
     const auto list = voice->parameterList();
     for (const voiceRender::setting& s : preset.settings)
@@ -728,6 +799,33 @@ namespace voiceRender {
             {"tom_noise", "0.6"},
             {"variation", "0.05"}},
            BEAT}}},
+        {"granular",
+         YSE::SYNTH::VOICE_GRANULAR,
+         {{"held", // one moment of the first vowel
+           {{"root_key", "48"},
+            {"position", "0.09"},
+            {"spray", "25"},
+            {"size", "150"},
+            {"density", "50"},
+            {"amp_attack", "0.08"}}},
+          {"crawl", // from the start, five times slower than it was spoken
+           {{"root_key", "48"},
+            {"position", "0.02"},
+            {"speed", "0.2"},
+            {"spray", "8"},
+            {"size", "110"},
+            {"density", "50"}}},
+          {"scatter", // short grains from everywhere, half of them backward
+           {{"root_key", "48"},
+            {"start", "random"},
+            {"spray", "3000"},
+            {"size", "70"},
+            {"density", "22"},
+            {"random_pitch", "0.15"},
+            {"reverse", "0.5"},
+            {"window", "0.7"},
+            {"amp_release", "1.2"}}}},
+         0.7f},
     };
     return all;
   }

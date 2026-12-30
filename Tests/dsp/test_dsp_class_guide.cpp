@@ -130,6 +130,28 @@ TEST_SUITE("dsp") {
     CHECK(Finite(out));
   }
 
+  TEST_CASE("dsp class guide: grains") {
+    // [guide-grains]
+    // Control thread: a recording, here a second of a sine.
+    std::shared_ptr<DSP::sampleBuffer> voice = DSP::sampleBuffer::create(1, 48000, 48000.f);
+    voice->fillSine(220.f);
+    DSP::sampleBufferReader recording(voice);
+
+    DSP::grainPlayer cloud;
+    cloud.position(0.3f).speed(0.1f); // from here, ten times slower than it was recorded
+    cloud.size(120.f).density(40.f); // grains of 120 ms, 40 per second
+    cloud.pitch(7.f).spread(0.8f); // a fifth higher, all over the stereo image
+
+    // Audio thread, once per block:
+    cloud(recording.pin());
+    DSP::buffer& left = cloud.out(0);
+    DSP::buffer& right = cloud.out(1);
+    // [/guide-grains]
+    CHECK(Finite(left));
+    CHECK(Finite(right));
+    CHECK(Peak(left) + Peak(right) > 0.f);
+  }
+
   TEST_CASE("dsp class guide: drums") {
     // [guide-drums]
     DSP::hiHat closed;

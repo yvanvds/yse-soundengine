@@ -21094,6 +21094,100 @@
     ],
     "requires_midi_device": false
   },
+  "~grains": {
+    "category": "SAMPLING",
+    "description": "Plays a named sample buffer as a cloud of short grains: hold one moment of a sound, crawl through it without changing its pitch, or scatter it.",
+    "dsp_classes": [
+      "YSE::DSP::grainPlayer"
+    ],
+    "inlets": [
+      {
+        "accepts": [
+          "BUFFER",
+          "FLOAT",
+          "INT",
+          "LIST"
+        ],
+        "doc": "Where in the buffer grains begin: 0 is its start and 1 its end. A connected signal sets it once per block, from the block's first sample. Also takes 'speed' (how fast the position moves, 1 is the normal speed), 'size' (of a grain, in ms), 'spray' (how far from the position a grain may begin, in ms), 'random_pitch' (in semitones), 'reverse' (the share that plays backward), 'jitter' (0 is a steady stream, 1 a random one), 'window' (0 is almost square, 1 a bell) and 'spread' (over the outlets), each with one number, 'clear' (drop all grains) and 'set <name>' (another buffer, from a later block). None of them is saved.",
+        "index": 0,
+        "label": "position",
+        "range": "0-1"
+      },
+      {
+        "accepts": [
+          "BUFFER",
+          "FLOAT",
+          "INT"
+        ],
+        "doc": "Semitones above the pitch of the recording. A connected signal sets it once per block, from the block's first sample.",
+        "index": 1,
+        "label": "pitch",
+        "range": "-120 to 120"
+      },
+      {
+        "accepts": [
+          "BUFFER",
+          "FLOAT",
+          "INT"
+        ],
+        "doc": "How many grains start in a second; 0 starts none. A connected signal sets it once per block, from the block's first sample.",
+        "index": 2,
+        "label": "density",
+        "range": "0-1000"
+      }
+    ],
+    "is_dsp": true,
+    "name": "~grains",
+    "outlets": [
+      {
+        "doc": "The left side of the cloud: buffer channel 1.",
+        "index": 0,
+        "label": "left",
+        "link": false,
+        "range": "any float",
+        "type": "BUFFER"
+      },
+      {
+        "doc": "The right side of the cloud: buffer channel 2, or channel 1 of a mono buffer.",
+        "index": 1,
+        "label": "right",
+        "link": false,
+        "range": "any float",
+        "type": "BUFFER"
+      }
+    ],
+    "params": [
+      {
+        "default": "",
+        "doc": "The buffer to play. A set message does not change what is saved.",
+        "name": "name",
+        "range": "buffer name",
+        "variadic": false
+      },
+      {
+        "default": "0",
+        "doc": "Where in the buffer grains begin: 0 is its start and 1 its end.",
+        "name": "position",
+        "range": "0-1",
+        "variadic": false
+      },
+      {
+        "default": "100",
+        "doc": "The length of a grain, in ms.",
+        "name": "size",
+        "range": "5-1000",
+        "variadic": false
+      },
+      {
+        "default": "30",
+        "doc": "How many grains start in a second; 0 starts none.",
+        "name": "density",
+        "range": "0-1000",
+        "variadic": false
+      }
+    ],
+    "requires_midi_device": false
+  },
   "~gridmeter": {
     "category": "ANALYSIS",
     "description": "A grid of level meters: measures the peak level of one or more signals with attack and release ballistics and keeps each as the brightness of a cell, with a mute state per cell, for the host to draw.",

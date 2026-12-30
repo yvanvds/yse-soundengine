@@ -564,6 +564,14 @@ Its outputs, and the read that mixes the buffer's channels into them, are a
 .. doxygenfile:: dsp/sampling/playerOutputs.hpp
    :project: libYSE
 
+A sample buffer played as a cloud of grains: one moment held, a crawl at the pitch of
+the recording, or a scatter. ``~grains`` wraps it, and
+:cpp:class:`YSE::SYNTH::granularVoice` plays it from a keyboard. See :ref:`the guide
+<dsp-classes-grains>` for an example.
+
+.. doxygenfile:: dsp/sampling/grainPlayer.hpp
+   :project: libYSE
+
 A whole sample buffer made longer or shorter and higher or lower, each on its
 own, offline on a worker thread: what ``~stretch`` does. A phase vocoder with
 identity phase locking on ``stftAnalysis`` / ``stftSynthesis``, onsets copied

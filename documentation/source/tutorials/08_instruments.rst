@@ -486,11 +486,57 @@ also in C:
 
 In C the voice type is ``YSE_VOICE_DRUMS`` for ``yse_synth_add_voices``.
 
+.. _tutorial-granular:
+
+A recording as a cloud
+----------------------
+
+:cpp:class:`YSE::SYNTH::granularVoice` cuts a recording in short grains and plays many of
+them at once. So a key can hold one moment of a voice for as long as you like, at any
+pitch:
+
+.. code-block:: cpp
+
+   std::shared_ptr<YSE::DSP::sampleBuffer> choir = YSE::DSP::sampleBuffer::create();
+   choir->replace("choir.wav");
+
+   YSE::SYNTH::granularVoice cloud;          // must outlive the synth's setup
+   auto patch = cloud.patch();               // shared by all its voices
+   patch->setBuffer(choir);
+   patch->rootKey = 57.f;                    // the choir sings an A
+   patch->position = 0.3f;                   // from 0, the start, to 1, the end
+
+   YSE::synth synth;
+   synth.create().addVoices(cloud, 8);
+
+These settings make three different instruments of it:
+
+.. code-block:: cpp
+
+   // A crawl: five times slower than it was sung.
+   patch->speed = 0.2f;
+
+   // A scatter: short grains from all over the recording, half of them backward.
+   patch->start = YSE::SYNTH::GRANULAR_ANYWHERE;
+   patch->spray = 3000.f;                    // ms before or after the place of the note
+   patch->size = 60.f;                       // ms
+   patch->density = 20.f;                    // grains per second
+   patch->reverse = 0.5f;
+
+   // A finger that presses harder blurs the sound.
+   patch->pressureSpray = 400.f;
+
+A change is heard in the next grain, also in notes that sound. ``setBuffer`` can give them
+another recording as well. In C the voice type is ``YSE_VOICE_GRANULAR``, and
+``yse_synth_set_sample_buffer`` gives it the recording. In a patch, ``~grains`` makes the
+same cloud, in stereo.
+
 Hearing the parameters
 ----------------------
 
 To hear what the parameters do, let ``python yse.py render-voice va out --set
-filter_cutoff=500`` play a fixed phrase to WAV files. For ``drums`` that is a pattern.
+filter_cutoff=500`` play a fixed phrase to WAV files. For ``drums`` that is a pattern, and
+``granular`` makes a recording of its own.
 
 What you learned
 ----------------
@@ -504,6 +550,7 @@ What you learned
   them while notes sound.
 - ``drumVoice`` is a drum kit on the General MIDI notes; a clip plays it, and a position
   handler gives each drum its place.
+- ``granularVoice`` plays a sample buffer as a cloud of grains, at the pitch of the key.
 - ``dx7SysEx::loadBank(path, bank)`` parses a DX7 ``.syx``; apply a patch to
   an ``fmVoice`` with ``setPatch``, which lands on the next note-on.
 

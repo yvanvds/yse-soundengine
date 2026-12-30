@@ -79,6 +79,7 @@ namespace YSE {
    *    signal-rate positions), ``D_GROOVE`` (a buffer played at a
    *    signal-rate speed between loop points, with a sync output),
    *    ``D_PHASEGROOVE`` (a buffer's loop read where a 0 to 1 ramp says),
+   *    ``D_GRAINS`` (a buffer played as a cloud of grains),
    *    ``D_SFINFO`` (a sound file's channels, rate, length and format),
    *    ``D_WAVE`` (a buffer region read as one cycle at a 0 to 1 phase: a
    *    wavetable), ``D_WAVE2D`` (the same, crossfaded across rows),
@@ -420,6 +421,7 @@ namespace YSE {
     DEFOBJ(D_PLAY, "~play");
     DEFOBJ(D_GROOVE, "~groove");
     DEFOBJ(D_PHASEGROOVE, "~phasegroove");
+    DEFOBJ(D_GRAINS, "~grains");
     DEFOBJ(D_SFINFO, "~sfinfo");
     DEFOBJ(D_WAVE, "~wave");
     DEFOBJ(D_WAVE2D, "~2d.wave");

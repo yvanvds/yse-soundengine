@@ -186,7 +186,7 @@ TEST_SUITE("patcher") {
         {YSE::OBJ::D_GROOVE, "NAME"},      {YSE::OBJ::D_PHASEGROOVE, "NAME"},
         {YSE::OBJ::D_WAVE, "NAME"},        {YSE::OBJ::D_WAVE2D, "NAME"},
         {YSE::OBJ::D_BUFFIR, "NAME"},      {YSE::OBJ::D_WAVEFORM, "NAME"},
-        {YSE::OBJ::D_CYCLE, "440 NAME 0"},
+        {YSE::OBJ::D_CYCLE, "440 NAME 0"}, {YSE::OBJ::D_GRAINS, "NAME"},
     };
     for (const auto& object : objects) {
       CAPTURE(object.first);

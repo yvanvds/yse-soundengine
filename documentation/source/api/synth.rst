@@ -77,7 +77,7 @@ for each and set them while notes sound, without knowing the voice type. Ask the
 synth with :cpp:func:`YSE::synth::parameterList`; see
 :ref:`the instruments tutorial <tutorial-voice-parameters>`. Of the built-in
 voices the virtual-analog one, the string, the modal one, the reed, the wavetable
-one and the drum kit have a list.
+one, the drum kit and the granular one have a list.
 
 .. doxygenfile:: synth/voiceParameters.hpp
    :project: libYSE
@@ -227,6 +227,18 @@ its channel. See :ref:`the instruments tutorial <tutorial-drum-kit>` for a patte
 a kit around the listener.
 
 .. doxygenfile:: synth/drumVoice.hpp
+   :project: libYSE
+
+Granular voice
+--------------
+
+A recording played from the keyboard as a cloud of grains. Each key transposes the
+grains from ``root_key``, while the place in the recording stays, or moves on at a speed
+of its own. The recording is a :cpp:class:`YSE::DSP::sampleBuffer`, one for the whole
+group, and can be replaced while notes sound. See :ref:`the instruments tutorial
+<tutorial-granular>` for an example. The cloud is :cpp:class:`YSE::DSP::grainPlayer`.
+
+.. doxygenfile:: synth/granularVoice.hpp
    :project: libYSE
 
 A patch as a voice

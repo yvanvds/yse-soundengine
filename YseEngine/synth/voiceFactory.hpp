@@ -30,6 +30,7 @@ namespace YSE {
       VOICE_REED, ///< ``reedVoice``: a clarinet.
       VOICE_WAVETABLE, ///< ``wavetableVoice``: two wavetable oscillators and a filter.
       VOICE_DRUMS, ///< ``drumVoice``: a drum kit on the General MIDI notes.
+      VOICE_GRANULAR, ///< ``granularVoice``: a sample buffer as a cloud of grains.
       VOICE_TYPE_COUNT_, ///< Sentinel: number of types, not a valid value. Keep last.
     };
 

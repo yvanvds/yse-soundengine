@@ -2241,4 +2241,52 @@ TEST_SUITE("synthcapi") {
     yse_system_request_sample_rate(yse_system_get(), requested);
   }
 
+  TEST_CASE("c-api synth: granular voices play the sample buffer of their group (#1601)") {
+    const unsigned int requested = yse_system_get_requested_sample_rate(yse_system_get());
+    for (const unsigned int rate : {44100u, 48000u}) {
+      CAPTURE(rate);
+      PatchSynth in;
+      yse_system_close(in.sys);
+      yse_system_request_sample_rate(in.sys, rate);
+      if (yse_system_init_offline(in.sys) != YSE_OK) break;
+      in.syn = yse_synth_create();
+      REQUIRE(yse_synth_add_voices(in.syn, YSE_VOICE_SINE, 1, 2, 0, 127) == YSE_OK);
+      REQUIRE(yse_synth_add_voices(in.syn, YSE_VOICE_GRANULAR, 4, 1, 0, 127) == YSE_OK);
+      CHECK(yse_synth_get_parameter_count(in.syn, 1) == 18);
+      CHECK(yse_synth_set_parameter(in.syn, 1, "root_key", 48.f) == YSE_OK);
+      CHECK(yse_synth_set_parameter(in.syn, 1, "amp_release", 0.05f) == YSE_OK);
+      CHECK(yse_synth_set_parameter(in.syn, 1, "position", 0.5f) == YSE_OK);
+      in.play(5);
+
+      // Silent until it has a buffer, which it gets while the note sounds.
+      yse_synth_note_on(in.syn, 1, 60, 1.f);
+      CHECK(in.level(in.blocks(0.2)) == 0.f);
+      YseDspSampleBuffer* const samples = yse_dsp_sample_buffer_create(1, 48000, 48000.f);
+      REQUIRE(samples != nullptr);
+      yse_dsp_sample_buffer_fill(samples, 0.5f);
+      CHECK(yse_synth_set_sample_buffer(in.syn, 1, samples) == YSE_OK);
+      CHECK(in.level(in.blocks(0.3)) > 0.1f);
+      // The group keeps it when the handle goes.
+      yse_dsp_sample_buffer_destroy(samples);
+      CHECK(in.level(in.blocks(0.3)) > 0.1f);
+      yse_synth_note_off(in.syn, 1, 60, 0.f);
+      CHECK(in.level(in.blocks(0.3)) == 0.f);
+      yse_synth_note_on(in.syn, 1, 48, 1.f);
+      CHECK(in.level(in.blocks(0.3)) > 0.1f);
+      CHECK(yse_synth_set_sample_buffer(in.syn, 1, nullptr) == YSE_OK);
+      CHECK(in.level(in.blocks(0.3)) == 0.f);
+
+      yse_clear_last_error();
+      CHECK(yse_synth_set_sample_buffer(nullptr, 1, nullptr) == YSE_ERR_INVALID_HANDLE);
+      for (const int group : {-1, 0, 2}) { // 0 has other voices
+        CHECK(yse_synth_set_sample_buffer(in.syn, group, nullptr) == YSE_ERR_INVALID_ARGUMENT);
+        CHECK(std::string(yse_last_error()).find("no granular voices") != std::string::npos);
+      }
+      yse_clear_last_error();
+      in.leave();
+    }
+    yse_system_close(yse_system_get());
+    yse_system_request_sample_rate(yse_system_get(), requested);
+  }
+
 } // TEST_SUITE("synthcapi")

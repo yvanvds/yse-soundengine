@@ -214,6 +214,7 @@
 #include "sampling/dRecord.h"
 #include "sampling/dPlay.h"
 #include "sampling/dGroove.h"
+#include "sampling/dGrains.h"
 #include "sampling/dPhaseGroove.h"
 #include "sampling/dSfinfo.h"
 #include "routing/dGate.h"
@@ -570,6 +571,7 @@ pRegistry::pRegistry() {
   Add(OBJ::D_PLAY, dPlay::Create);
   Add(OBJ::D_GROOVE, dGroove::Create);
   Add(OBJ::D_PHASEGROOVE, dPhaseGroove::Create);
+  Add(OBJ::D_GRAINS, dGrains::Create);
   Add(OBJ::D_SFINFO, dSfinfo::Create);
   Add(OBJ::D_WAVE, dWave::Create);
   Add(OBJ::D_WAVE2D, dWave2d::Create);

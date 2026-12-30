@@ -580,6 +580,56 @@ background and played from a later block on; ``set`` alone plays silence.
 Messages and numbers are not saved with the patch: a reloaded ``~phasegroove``
 uses the buffer and the settings of its arguments.
 
+.. patcher-object:: ~grains
+
+Plays the buffer of its name as a cloud of grains: short pieces of the sound that
+overlap. So one moment of a recording can go on for ever, and the speed at which you
+go through it no longer changes its pitch. The arguments are
+``name position size density``.
+
+- **Position.** A number from 0 (the start of the buffer) to 1 (its end) in the left
+  inlet says where grains begin. ``speed <factor>`` lets the position move by itself
+  from there: 1 is the normal speed, 0.1 ten times slower, -1 backward, and 0, the
+  default, stands still. At an end of the buffer it goes on from the other end.
+- **Pitch.** The middle inlet transposes in semitones.
+- **Density.** The right inlet is the number of grains per second. 0 stops the cloud
+  when its last grains are over.
+
+A connected signal sets its inlet once per block, from the block's first sample. The
+rest are messages to the left inlet:
+
+- ``size <ms>``: the length of a grain, 5 to 1000.
+- ``spray <ms>``: how far before or after the position a grain may begin.
+- ``random_pitch <semitones>``: how far a grain may be off the pitch.
+- ``reverse <share>``: the part of the grains that plays backward, 0 to 1.
+- ``jitter <amount>``: how random the moments are at which grains start. The number of
+  grains stays the same.
+- ``window <shape>``: from almost square (0) to a bell (1).
+- ``spread <amount>``: how far a grain may be to one side.
+- ``clear``: drop all grains at once.
+- ``set <name>``: play another buffer.
+
+.. code-block:: text
+
+   [~sig 0.35]   [speed 0.05, size 150, spray 30, spread 0.8(
+    |             |
+   [~grains voice 0.35 150 40]
+    |          |
+   [~dac]                         a voice that hardly moves
+
+With ``jitter`` 1, the default, the cloud has the pitch of the recording. With 0 a cloud
+that stands still repeats itself exactly, as many times per second as the density, so
+at 50 or more that is the pitch you hear.
+
+A new value is heard in the grains that start after it, so nothing clicks. The level
+follows the overlap (size times density): a denser cloud is about as loud. At most 64
+grains sound at once, and when they do a new one is left out. Grains far above their own
+pitch, an octave or more, can sound harsh in a bright recording.
+
+The first outlet plays channel 1 of the buffer and the second channel 2; a mono buffer
+goes to both. With no buffer, or an empty one, ``~grains`` is silent and its position
+waits. Only the arguments are saved with the patch.
+
 .. patcher-object:: ~wave
 
 Reads a region of the buffer of its name as one cycle of a waveform: a phase

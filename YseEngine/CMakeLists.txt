@@ -196,6 +196,7 @@ set(YSE_SRCS
   dsp/sampling/playerOutputs.cpp
   dsp/sampling/bufferPlayer.cpp
   dsp/sampling/groovePlayer.cpp
+  dsp/sampling/grainPlayer.cpp
   dsp/sampling/timeStretch.cpp
   dsp/sampling/waveformView.cpp
   dsp/routing/signalSelector.cpp
@@ -305,6 +306,7 @@ set(YSE_SRCS
   patcher/sampling/dRecord.cpp
   patcher/sampling/dPlay.cpp
   patcher/sampling/dGroove.cpp
+  patcher/sampling/dGrains.cpp
   patcher/sampling/dPhaseGroove.cpp
   patcher/sampling/dSfinfo.cpp
   patcher/sampling/dStretch.cpp
@@ -651,6 +653,7 @@ set(YSE_SRCS
   synth/reedVoice.cpp
   synth/wavetableVoice.cpp
   synth/drumVoice.cpp
+  synth/granularVoice.cpp
   synth/vaADSR.cpp
   synth/vaVoice.cpp
   synth/residentSample.cpp
@@ -876,6 +879,7 @@ set_source_files_properties(
   patcher/sampling/dRecord.cpp
   patcher/sampling/dPlay.cpp
   patcher/sampling/dGroove.cpp
+  patcher/sampling/dGrains.cpp
   patcher/sampling/dPhaseGroove.cpp
   patcher/sampling/dSfinfo.cpp
   patcher/sampling/dStretch.cpp
