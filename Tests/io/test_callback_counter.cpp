@@ -28,7 +28,7 @@
 // exercise the exact same `std::atomic<unsigned int>` type and the exact same
 // two idioms, and would fail if the code regressed to the read-then-zero form.
 // The live counter path itself is exercised end-to-end by the integration
-// suite ("engine: audio callback fires within 100ms on a real output device").
+// suite ("engine: audio callback fires on a real output device").
 
 #include <doctest/doctest.h>
 
