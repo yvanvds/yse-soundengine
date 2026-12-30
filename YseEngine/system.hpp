@@ -109,7 +109,9 @@ namespace YSE {
      *
      *  Sounds that share a ``DSP::sampleBuffer`` take turns, so that what one
      *  writes there is heard by the others in the same block in every render
-     *  (issue #1686). They do not render in parallel with each other.
+     *  (issue #1686). They do not render in parallel with each other. The same
+     *  goes for sounds whose patchers have the same name and share a
+     *  ``.value``, ``.coll``, ``.dict`` or ``.array`` (issue #1689).
      *
      *  Time goes by the samples that are rendered: a sound or listener that
      *  moves between two ``update()`` calls took as long as the blocks between

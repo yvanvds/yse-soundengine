@@ -121,13 +121,19 @@ therefore do not render in parallel with each other. For the host's own samples,
 buffer without a name (``DSP::sampleBuffer::create()``) that nothing records into does
 not have that limit.
 
-Two things in patches still depend on the machine:
+Patchers with the same name share their named stores: ``.value``, ``.coll``, ``.dict``
+and ``.array`` (see :doc:`/patcher/data`). When two of them play and use the same store,
+or two synths play one patch that has such a store, their sounds take turns too. A store
+that only one patcher uses costs nothing.
 
-- Two patchers with the same name share their ``.value``, ``.coll`` and other named
-  stores. When one writes and the other reads in the same block, the other can miss it
-  (`#1689 <https://github.com/yvanvds/yse-soundengine/issues/1689>`_).
+Three things in patches still depend on the machine:
+
 - When two patchers send to the same ``.s`` address in one block, the values can arrive
   in either order (`#1690 <https://github.com/yvanvds/yse-soundengine/issues/1690>`_).
+- When two patchers set the tempo of one clock in the same block, either can win
+  (`#1694 <https://github.com/yvanvds/yse-soundengine/issues/1694>`_).
+- A ``~sfplay`` can follow a change of another patcher's ``~sflist`` a block later
+  (`#1695 <https://github.com/yvanvds/yse-soundengine/issues/1695>`_).
 
 Time goes by what is rendered, not by the clock: a block lasts 128 samples,
 however fast the machine renders it. The speed of a sound or of the listener, and

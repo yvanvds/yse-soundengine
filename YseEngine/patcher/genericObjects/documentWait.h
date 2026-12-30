@@ -43,6 +43,11 @@ namespace YSE {
         first_.compare_exchange_strong(none, cause.message);
       }
 
+      /** @brief Whether one is waited for. Any thread. */
+      bool Waits() const {
+        return first_.load() != 0;
+      }
+
       /** @brief Whether the store, which has the document @p installed, has one
        *         that was waited for. Any thread. */
       bool Due(std::uint64_t installed) const {

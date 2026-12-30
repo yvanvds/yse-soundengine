@@ -316,6 +316,56 @@ TEST_SUITE("patcher") {
     CHECK_FALSE(a.obj.IsShared());
   }
 
+  TEST_CASE("named stores: a store knows whether several patches use it (#1689)") {
+    // Only then does a sound wait for its turn at it in an offline render: see
+    // test_patcher_offline.cpp.
+    bool created = false;
+    const auto shared = [&created](const std::string& address) {
+      return YSE::PATCHER::AcquireNamedStore<dictStore>(address, created)->users.Several();
+    };
+    YSE::patcher a;
+    a.create(1);
+    a.name("users1689");
+    a.CreateObject(YSE::OBJ::G_DICT, "notes");
+    a.CreateObject(YSE::OBJ::G_DICT_PACK, "notes k");
+    CHECK_FALSE(shared("patcher.users1689.notes")); // two objects, one patch
+    CHECK_FALSE(created);
+    {
+      YSE::patcher b;
+      b.create(1);
+      b.name("users1689");
+      YSE::pHandle* const dict = b.CreateObject(YSE::OBJ::G_DICT, "other");
+      CHECK_FALSE(shared("patcher.users1689.notes"));
+      CHECK_FALSE(shared("patcher.users1689.other"));
+      dict->SetParams("notes");
+      b.CreateObject(YSE::OBJ::G_DICT, "notes");
+      CHECK(shared("patcher.users1689.notes"));
+      b.name("elsewhere1689");
+      CHECK_FALSE(shared("patcher.users1689.notes"));
+      b.name("users1689");
+      CHECK(shared("patcher.users1689.notes"));
+    }
+    CHECK_FALSE(shared("patcher.users1689.notes"));
+
+    // A ~stretch has no store, but finds any dictionary of its patcher by name.
+    {
+      YSE::patcher c;
+      c.create(1);
+      c.name("users1689");
+      c.CreateObject(YSE::OBJ::D_STRETCH, "users1689");
+      CHECK(shared("patcher.users1689.notes"));
+      a.CreateObject(YSE::OBJ::G_DICT, "later");
+      CHECK(shared("patcher.users1689.later"));
+      c.name("elsewhere1689");
+      CHECK_FALSE(shared("patcher.users1689.notes"));
+      CHECK_FALSE(shared("patcher.users1689.later"));
+      c.name("users1689");
+      CHECK(shared("patcher.users1689.notes"));
+    }
+    CHECK_FALSE(shared("patcher.users1689.notes"));
+    CHECK_FALSE(shared("patcher.users1689.later"));
+  }
+
   TEST_CASE("dict: the dictionary outlives no .dict that names it (#550)") {
     // The registry holds its stores weakly: a name lives exactly as long as
     // some object addresses it. Strong ownership would make every name a patch

@@ -320,15 +320,16 @@ per 64 blocks against 205 us with 32 per slice, which is 170 ms of sound.
 Benchmarks stand for a device, so `BenchHelpers::engineInitOffline()` pins the
 policy to measured cost.
 
-## Offline, sounds that share a sample buffer take turns (#1686)
+## Offline, sounds that share a sample buffer or a store take turns (#1686, #1689)
 
-What one task writes in a `DSP::sampleBuffer` another one could read in the same
-block or in the next, whichever thread came first. An offline render now gives
-the result of one thread that runs the tasks in the order of the graph:
+What one task writes in a `DSP::sampleBuffer`, or in the `.value` or `.coll` of
+patchers with the same name, another one could read in the same block or in the
+next, whichever thread came first. An offline render now gives the result of one
+thread that runs the tasks in the order of the graph:
 
-- A task that is about to use such a buffer, or to give a job of a patcher to the
-  background pool, calls `renderScheduler::awaitTurn()`. It waits until every task
-  before it in that order is done. After that it has its turn until it ends.
+- A task that is about to use such a buffer or store, or to give a job of a patcher
+  to the background pool, calls `renderScheduler::awaitTurn()`. It waits until every
+  task before it in that order is done. After that it has its turn until it ends.
 - The other tasks still run in parallel, in any order.
 - While turns are on, all leaves are on one list, so they are claimed in order.
   So whatever a task waits for has been claimed, or follows from what has, and
@@ -355,6 +356,32 @@ channel that look in a buffer at the start of the block, per 16 blocks:
 To look at how many patches use a buffer is not enough to skip the wait: a patch
 can get at any name in the middle of a block with `set <name>`, and all synths
 that play one patch count as one user of its names.
+
+A store of a patcher (`.value`, `.coll`, `.dict`, `.array`) can only get another
+user outside a block, so there it is enough (#1689). `storeBinding::TryHold()` asks
+for the turn when:
+
+- objects of more than one patch are bound to the store (`storeUsers`). A patch and
+  its synth voices are one, because a synth renders its voices in one task. Or
+- more than one sound, insert or synth plays that one patch (`storeUser::players`).
+
+A `~stretch` finds a `.dict` by name in its job, so its patch counts as a user of
+every `.dict` that it could find (`storeFinder`).
+
+The same machine and scene as above, with patches that each write in four `.value`
+objects at the start of the block. Medians, with another job on the machine:
+
+| The sounds use | No turns for stores | #1689 |
+|---|---|---|
+| no store | 16-18 ms | 14-16 ms |
+| a store of their own | 15-16 ms | 12-16 ms |
+| a store of their own, all patchers with one name | 14-16 ms | 14-18 ms |
+| one store for all | 15-16 ms | 94-106 ms |
+| one store for half of them | 16 ms | 50-59 ms |
+| synths with a patch each that has a store | 15-18 ms | 14-18 ms |
+| synths that play one patch that has a store | 15-17 ms | 105-113 ms |
+
+If every store with a name waited, the first row would be the only fast one.
 
 ## Topology-aware placement (#862)
 
@@ -455,7 +482,7 @@ with the worker count. Inside `System().renderOffline()` measured cost has no sa
 from run to run, and with it the order of the sums and the last bits of the mix. There a channel
 opens a slice for each sound up to the 16, and then joins by count. `CHANNEL::Manager().setSlicePolicy()`
 pins one policy (hook for tests and benchmarks). With the offline policy, tasks that use the same
-sample buffer also take turns (#1686). The audio thread is worker 0: each worker owns an intrusive leaf list, dealt by measured cost
+sample buffer or store also take turns (#1686, #1689). The audio thread is worker 0: each worker owns an intrusive leaf list, dealt by measured cost
 (least-loaded list first; unmeasured leaves round-robin in pre-order, then one rebuild once they are
 measured), and claims leaves by CAS on its cursor, stealing from the other lists when its own is
 empty; a continuation is never queued — whoever satisfies its last dependency runs it inline. With

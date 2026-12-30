@@ -16,6 +16,8 @@
 namespace YSE {
   namespace PATCHER {
 
+    struct dictStore;
+
     /**
      *  @brief ``~stretch``: changes the length and the pitch of a named
      *         buffer's contents, in the background, through
@@ -216,6 +218,8 @@ namespace YSE {
     // The scope its address is made in: replaced by SetParent and
     // OnPatcherRenamed while a bang may be reading it (issue #1435).
     addressBinding scope;
+    // Its jobs look for a `.dict` in that scope.
+    storeFinder<dictStore> dictionaries;
 
     aFlt stretchFactor{1.f};
     aFlt pitchFactor{1.f};

@@ -50,7 +50,19 @@ namespace YSE {
       class patchKeyboard final : public keyboardState {
       public:
         explicit patchKeyboard(std::shared_ptr<PATCHER::voiceSource> source)
-          : source_(std::move(source)) {}
+          : source_(std::move(source)) {
+          // A synth has one for the voices of a patch, or more when they are on
+          // several MIDI channels. Then it counts for more, which only costs time in
+          // an offline render (issue #1689).
+          source_->StoreUser().players.fetch_add(1, std::memory_order_relaxed);
+        }
+        ~patchKeyboard() override {
+          source_->StoreUser().players.fetch_sub(1, std::memory_order_relaxed);
+        }
+        patchKeyboard(const patchKeyboard&) = delete;
+        patchKeyboard& operator=(const patchKeyboard&) = delete;
+        patchKeyboard(patchKeyboard&&) = delete;
+        patchKeyboard& operator=(patchKeyboard&&) = delete;
 
         bool noteOn(int, Flt, const Flt*, const noteLink&) override {
           return true;
