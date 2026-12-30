@@ -32,9 +32,13 @@
 // it as a pass.
 
 #include <doctest/doctest.h>
+#include <array>
 #include <chrono>
+#include <cstddef>
+#include <initializer_list>
 #include <memory>
 #include <optional>
+#include <random>
 #include <string>
 #include <thread>
 #include <vector>
@@ -1863,6 +1867,304 @@ TEST_SUITE("lifecycle") {
       sender.create("sender1657", YSE::ChannelFX());
       sender.send(0, bus, 1.f);
     } // both of them destroyed here, the return last
+    CHECK(channelsBackTo1652(6));
+    YSE::System().close();
+  }
+
+  // Counts the moves that the engine refuses, while it is here (issue #1658).
+  class RefusedMoves1658 : public YSE::logHandler {
+  public:
+    RefusedMoves1658() {
+      YSE::Log().setHandler(this);
+    }
+    ~RefusedMoves1658() override {
+      YSE::Log().setHandler(nullptr);
+    }
+    RefusedMoves1658(const RefusedMoves1658&) = delete;
+    RefusedMoves1658& operator=(const RefusedMoves1658&) = delete;
+
+    void AddMessage(const std::string& message) override {
+      if (message.find("channel move") != std::string::npos) ++count;
+    }
+    int count = 0;
+  };
+
+  // Until every channel that was just made is in the tree.
+  static void settle1658() {
+    for (int i = 0; i < 20; ++i) {
+      tick1652();
+      TestHelpers::paceWindow(1);
+    }
+  }
+
+  // Whether the only sound there is comes to play on all of these.
+  static bool heardOnAll1658(std::initializer_list<YSE::channel*> channels) {
+    return TestHelpers::pacedPump(
+        3000,
+        [&channels] {
+          for (YSE::channel* ch : channels)
+            if (ch->getPeakLinearPost() == 0.f) return false;
+          return true;
+        },
+        tick1652, 1);
+  }
+
+  // Regression test for issue #1658: each of these moves broke the mix, hung the
+  // audio thread or left a deleted channel in the tree.
+  TEST_CASE("lifecycle: a channel does not move to itself or below itself, and a return does not "
+            "move (issue #1658)") {
+    YSE::System().close(); // normalize to a closed engine
+    if (!YSE::System().initOffline()) return; // no offline device on this host
+    REQUIRE(channelsBackTo1652(6)); // the pre-built ones
+    {
+      ConstantSource1652 source;
+      YSE::channel top;
+      YSE::channel middle;
+      YSE::channel leaf;
+      YSE::channel bus;
+      top.create("top1658", YSE::ChannelFX());
+      middle.create("middle1658", top);
+      leaf.create("leaf1658", middle);
+      bus.makeReturn("return1658");
+      YSE::sound sound;
+      sound.create(source, &leaf);
+      sound.relative(true);
+      sound.play();
+      REQUIRE(heardOnAll1658({&leaf, &middle, &top, &YSE::ChannelFX(), &YSE::ChannelMaster()}));
+
+      struct Move {
+        YSE::channel& ch;
+        YSE::channel& parent;
+      };
+      const Move moves[] = {
+          {top, top},
+          {top, middle},
+          {top, leaf},
+          {leaf, leaf},
+          {YSE::ChannelMaster(), YSE::ChannelMaster()},
+          {YSE::ChannelMaster(), YSE::ChannelMusic()},
+          {YSE::ChannelMaster(), leaf},
+          {YSE::ChannelMaster(), bus},
+          {bus, YSE::ChannelFX()},
+          {bus, leaf},
+          {bus, bus},
+      };
+      for (const bool c : {false, true}) {
+        CAPTURE(c);
+        int index = 0;
+        for (const Move& move : moves) {
+          CAPTURE(index++);
+          RefusedMoves1658 refused;
+          if (c)
+            yse_channel_move_to(reinterpret_cast<YseChannel*>(&move.ch),
+                                reinterpret_cast<YseChannel*>(&move.parent));
+          else
+            move.ch.moveTo(move.parent);
+          CHECK(refused.count == 1);
+          tick1652();
+          tick1652();
+          for (YSE::channel* ch : {&leaf, &middle, &top, &YSE::ChannelFX(), &YSE::ChannelMaster()})
+            CHECK(ch->getPeakLinearPost() > 0.f);
+        }
+      }
+
+      // The mix goes on: it was the last block again and again.
+      sound.moveTo(YSE::ChannelMusic());
+      tick1652();
+      tick1652();
+      CHECK(top.getPeakLinearPost() == 0.f);
+      CHECK(YSE::ChannelFX().getPeakLinearPost() == 0.f);
+      sound.moveTo(leaf);
+
+      // A move that is allowed still works, and takes all that is below along.
+      RefusedMoves1658 refused;
+      top.moveTo(YSE::ChannelMusic());
+      CHECK(refused.count == 0);
+      CHECK(heardOnAll1658({&leaf, &middle, &top, &YSE::ChannelMusic()}));
+      CHECK(YSE::ChannelFX().getPeakLinearPost() == 0.f);
+    } // the return goes first, and top last
+    CHECK(channelsBackTo1652(6));
+    for (int i = 0; i < 5; ++i)
+      tick1652();
+    CHECK(YSE::ChannelMaster().getPeakLinearPost() == 0.f);
+    YSE::System().close();
+  }
+
+  // The tree that counts is the one after every call so far, also when the audio
+  // thread has read none of them (issue #1658).
+  TEST_CASE("lifecycle: a move is checked against the calls before it (issue #1658)") {
+    YSE::System().close(); // normalize to a closed engine
+    if (!YSE::System().initOffline()) return; // no offline device on this host
+    REQUIRE(channelsBackTo1652(6)); // the pre-built ones
+
+    // The audio thread reads the calls channel by channel, the last created first.
+    for (const bool swap : {false, true}) {
+      CAPTURE(swap);
+      ConstantSource1652 source;
+      auto a = std::make_unique<YSE::channel>();
+      auto b = std::make_unique<YSE::channel>();
+      (swap ? b : a)->create("first1658", YSE::ChannelFX());
+      settle1658();
+      (swap ? a : b)->create("second1658", YSE::ChannelFX());
+      settle1658();
+      YSE::sound sound;
+      sound.create(source, a.get());
+      sound.relative(true);
+      sound.play();
+      REQUIRE(heardOnAll1658({a.get(), &YSE::ChannelFX()}));
+      RefusedMoves1658 refused;
+
+      // Two that would make a loop: the second one is refused.
+      a->moveTo(*b);
+      b->moveTo(*a);
+      CHECK(refused.count == 1);
+      CHECK(heardOnAll1658({a.get(), b.get(), &YSE::ChannelFX()}));
+
+      // They change places: b leaves before a goes below it.
+      a->moveTo(YSE::ChannelVoice());
+      b->moveTo(*a);
+      CHECK(refused.count == 1);
+      sound.moveTo(*b);
+      CHECK(heardOnAll1658({b.get(), a.get(), &YSE::ChannelVoice()}));
+      b->moveTo(YSE::ChannelMusic());
+      a->moveTo(*b);
+      CHECK(refused.count == 1);
+      sound.moveTo(*a);
+      CHECK(heardOnAll1658({a.get(), b.get(), &YSE::ChannelMusic()}));
+      CHECK(YSE::ChannelVoice().getPeakLinearPost() == 0.f);
+
+      // The same, and both are destroyed before any of it is read. The sound goes on
+      // to where they went.
+      a->moveTo(YSE::ChannelGui());
+      b->moveTo(*a);
+      CHECK(refused.count == 1);
+      sound.moveTo(*b);
+      (swap ? a : b).reset();
+      (swap ? b : a).reset();
+      CHECK(heardOnAll1658({&YSE::ChannelGui()}));
+      CHECK(channelsBackTo1652(6));
+      CHECK(YSE::ChannelMusic().getPeakLinearPost() == 0.f);
+    }
+
+    // Below a channel that is destroyed, and below one that is still prepared.
+    ConstantSource1652 source;
+    auto top = std::make_unique<YSE::channel>();
+    auto middle = std::make_unique<YSE::channel>();
+    auto leaf = std::make_unique<YSE::channel>();
+    top->create("top1658", YSE::ChannelFX());
+    middle->create("middle1658", *top);
+    leaf->create("leaf1658", *middle);
+    YSE::sound sound;
+    sound.create(source, top.get());
+    sound.relative(true);
+    sound.play();
+    settle1658();
+    REQUIRE(heardOnAll1658({top.get(), &YSE::ChannelFX()}));
+    RefusedMoves1658 refused;
+    middle.reset();
+    top->moveTo(*leaf);
+    CHECK(refused.count == 1);
+    YSE::channel fresh;
+    fresh.create("fresh1658", *leaf);
+    top->moveTo(fresh);
+    CHECK(refused.count == 2);
+    leaf->moveTo(YSE::ChannelMusic());
+    top->moveTo(fresh);
+    leaf.reset();
+    CHECK(refused.count == 2);
+    CHECK(heardOnAll1658({top.get(), &fresh, &YSE::ChannelMusic()}));
+    CHECK(YSE::ChannelFX().getPeakLinearPost() == 0.f);
+    CHECK(channelsBackTo1652(8));
+    YSE::System().close();
+  }
+
+  // Any mix of creates, moves and destroys that is queued before one update ends in
+  // the tree that the calls describe (issue #1658).
+  TEST_CASE("lifecycle: the tree follows any order of creates, moves and destroys "
+            "(issue #1658)") {
+    YSE::System().close(); // normalize to a closed engine
+    if (!YSE::System().initOffline()) return; // no offline device on this host
+    REQUIRE(channelsBackTo1652(6)); // the pre-built ones
+    {
+      constexpr int FIXED = 3; // the main mix, and two below it
+      constexpr int COUNT = FIXED + 6;
+      constexpr int NONE = -1;
+      std::array<std::unique_ptr<YSE::channel>, COUNT> own;
+      std::array<int, COUNT> parent{NONE, 0, 0, NONE, NONE, NONE, NONE, NONE, NONE};
+      const auto at = [&own](int i) -> YSE::channel& {
+        YSE::channel* const fixed[] = {&YSE::ChannelMaster(), &YSE::ChannelFX(),
+                                       &YSE::ChannelMusic()};
+        return i < FIXED ? *fixed[i] : *own[(std::size_t)i];
+      };
+      const auto exists = [&own](int i) { return i < FIXED || own[(std::size_t)i] != nullptr; };
+      const auto isBelow = [&parent](int i, int above) {
+        for (; i != NONE; i = parent[(std::size_t)i])
+          if (i == above) return true;
+        return false;
+      };
+
+      ConstantSource1652 source;
+      YSE::sound sound;
+      sound.create(source);
+      sound.relative(true);
+      sound.play();
+      int on = 0; // the channel that the sound is on
+      REQUIRE(heardOn1652(YSE::ChannelMaster()));
+
+      // Whether exactly the channels above the sound have it.
+      const auto inPlace = [&] {
+        for (int i = 0; i < COUNT; ++i)
+          if (exists(i) && (at(i).getPeakLinearPost() > 0.f) != isBelow(on, i)) return false;
+        return true;
+      };
+
+      RefusedMoves1658 refused;
+      // NOLINTNEXTLINE(bugprone-random-generator-seed,cert-msc51-cpp): the same each run
+      std::minstd_rand random(1658);
+      const auto pick = [&random](int n) { return (int)(random() % (unsigned)n); };
+      int expected = 0;
+      for (int round = 0; round < 150; ++round) {
+        CAPTURE(round);
+        for (int calls = 1 + pick(8); calls > 0; --calls) {
+          const int i = FIXED + pick(COUNT - FIXED);
+          const int to = pick(COUNT);
+          if (!exists(to)) continue;
+          auto& ch = own[(std::size_t)i];
+          int& above = parent[(std::size_t)i];
+          if (ch == nullptr) {
+            ch = std::make_unique<YSE::channel>();
+            ch->create("random1658", at(to));
+            above = to;
+          } else if (pick(5) == 0) {
+            ch.reset();
+            for (int& p : parent)
+              if (p == i) p = above;
+            if (on == i) on = above;
+            above = NONE;
+          } else if (pick(4) == 0) {
+            sound.moveTo(at(to));
+            on = to;
+          } else {
+            ch->moveTo(at(to));
+            if (isBelow(to, i))
+              ++expected;
+            else
+              above = to;
+          }
+        }
+        CHECK(refused.count == expected);
+        REQUIRE(TestHelpers::pacedPump(3000, inPlace, tick1652, 1));
+        // The other channels have their place too.
+        for (int i = 0; i < COUNT; ++i) {
+          if (!exists(i)) continue;
+          CAPTURE(i);
+          sound.moveTo(at(i));
+          on = i;
+          REQUIRE(TestHelpers::pacedPump(3000, inPlace, tick1652, 1));
+        }
+      }
+      CHECK(expected > 20);
+    }
     CHECK(channelsBackTo1652(6));
     YSE::System().close();
   }

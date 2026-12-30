@@ -14,8 +14,8 @@
   handle is not valid (yse_channel_is_valid returns 0) and the setters
   (set_volume, move_to, set_virtual, attach_reverb, set_dsp, the send calls)
   are no-ops that leave the getters unchanged. move_to is also a no-op when the
-  new parent is not valid. Calling yse_channel_master() and the other
-  pre-built accessors is safe at any time.
+  new parent is not valid, and refuses some that are: see there. Calling
+  yse_channel_master() and the other pre-built accessors is safe at any time.
 */
 
 #ifndef YSE_C_CHANNEL_H_INCLUDED
@@ -122,7 +122,11 @@ YSE_C_API void yse_channel_set_volume(YseChannel* ch, float value);
 YSE_C_API float yse_channel_get_volume(YseChannel* ch);
 /** Move the channel, with its sounds and subchannels, under another one. `parent`
  * may be destroyed right after this: the channel then goes on to the parent of
- * that one (issue #1652). */
+ * that one (issue #1652).
+ * Logs an error and does nothing for a return bus, which is not in the tree, and
+ * when `parent` is `ch` itself or is anywhere below it, as every channel is below
+ * yse_channel_master(). What counts is the tree after all earlier calls, also when
+ * they have not taken effect yet (issue #1658). */
 YSE_C_API void yse_channel_move_to(YseChannel* ch, YseChannel* parent);
 /** Move the engine's single reverb (the global reverb blended with any
  * positioned reverb zones) onto this channel. By default it is attached to no

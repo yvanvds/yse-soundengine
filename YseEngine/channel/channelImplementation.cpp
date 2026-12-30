@@ -30,7 +30,7 @@ YSE::CHANNEL::implementationObject::implementationObject(channel* head)
     objectStatus(OBJECT_CONSTRUCTED),
     newVolume(1.f),
     lastVolume(1.f),
-    startParent(nullptr),
+    nextParent(nullptr),
     parent(nullptr),
     allowVirtual(true) {
   // Voice slices (issue #860): slice 0 accumulates into `out`, every other
@@ -59,7 +59,7 @@ YSE::CHANNEL::implementationObject::~implementationObject() noexcept {
       if (parent != nullptr &&
           connectedToParent.load(
               std::memory_order_acquire)) { // NOSONAR S8417: intentional acquire — pairs with
-                                            // release in doThisWhenReady() /
+                                            // release in goToNextParent() /
                                             // Manager::update() for lock-free handshake
         parent->disconnect(this);
         childrenToParent();
@@ -750,14 +750,23 @@ void YSE::CHANNEL::implementationObject::doThisWhenReady() {
     return;
   }
 
-  startParent->connect(this);
-  startParent->arrived();
-  startParent = nullptr;
+  goToNextParent();
+}
+
+Bool YSE::CHANNEL::implementationObject::goToNextParent() {
+  if (nextParent == nullptr) return false;
+  for (const implementationObject* p = nextParent; p != nullptr; p = p->parent)
+    if (p == this) return false;
+
+  nextParent->connect(this);
+  nextParent->arrived();
+  nextParent = nullptr;
   // Audio thread now owns the link into parent->children. Mark it so the
   // release path can disconnect us before the slow-pool deleteJob frees us.
   connectedToParent.store(
       true, std::memory_order_release); // NOSONAR S8417: intentional release — publishes the
                                         // audio-thread connect to the dtor's acquire load
+  return true;
 }
 
 YSE::OBJECT_IMPLEMENTATION_STATE YSE::CHANNEL::implementationObject::getStatus() {
@@ -778,13 +787,16 @@ void YSE::CHANNEL::implementationObject::sync() {
     // of a send expects this channel.
     if (!gone || message.ID == MOVE || message.ID == ADD_SEND) parseMessage(message);
   }
+  goToNextParent();
 
   if (gone) {
     // Also while this waits for one that is on its way here, which then goes on to
     // the parent like the others (issue #1652). A return that waits is silent, and
     // lets go of a send that arrived since the last time (issue #1657).
-    childrenToParent();
     detachSends();
+    // The parent that they go on to is the one after the last move (issue #1658).
+    if (isWaitingForParent()) return;
+    childrenToParent();
     if (expected.load() == 0) objectStatus = OBJECT_RELEASE;
     return;
   }
@@ -796,13 +808,12 @@ void YSE::CHANNEL::implementationObject::parseMessage(const messageObject& messa
   case ATTACH_REVERB:
     REVERB::Manager().attachToChannel(this);
     break;
-  case MOVE: {
-    // moveTo() has it expect this channel, so it is still there.
-    auto* target = static_cast<implementationObject*>(message.ptrValue);
-    target->connect(this);
-    target->arrived();
+  case MOVE:
+    // sync() connects it, when it has every message: only the last move counts.
+    // moveTo() has the channel expect this one, so it is still there.
+    if (nextParent != nullptr) nextParent->arrived();
+    nextParent = static_cast<implementationObject*>(message.ptrValue);
     break;
-  }
   case VIRTUAL:
     allowVirtual = message.boolValue;
     break;

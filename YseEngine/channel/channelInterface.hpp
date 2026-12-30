@@ -82,12 +82,13 @@ namespace YSE {
      *
      *  A return bus is an ordinary channel (it keeps ``setDSP`` inserts,
      *  ``attachReverb``, ``setVolume``, and metering) with two differences: it is
-     *  excluded from the normal mix tree, and other channels route scaled copies
-     *  of their signal into it via ``send``. Its output folds into ``MainMix``
-     *  after the source tree, so a single reverb or delay on a return can serve
-     *  many channels (the classic aux-send topology). A return may itself
-     *  ``send`` into another return (an acyclic delay→reverb chain, for example);
-     *  cycles are rejected at wiring time.
+     *  excluded from the normal mix tree, so it cannot be moved in there with
+     *  ``moveTo``, and other channels route scaled copies of their signal into it
+     *  via ``send``. Its output folds into ``MainMix`` after the source tree, so a
+     *  single reverb or delay on a return can serve many channels (the classic
+     *  aux-send topology). A return may itself ``send`` into another return (an
+     *  acyclic delay→reverb chain, for example); cycles are rejected at wiring
+     *  time.
      *
      *  Call this instead of ``create`` — not after it. The engine takes no
      *  ownership of any effect attached with ``setDSP``.
@@ -177,6 +178,12 @@ namespace YSE {
      *  Detaches from the current parent and links to ``parent``. All sounds and
      *  subchannels move along. Does nothing when ``parent`` is not valid.
      *
+     *  Logs an error and does nothing for a return bus (``makeReturn``), which is
+     *  not in the tree, and when ``parent`` is this channel itself or is anywhere
+     *  below it, as every channel is below ``ChannelMaster()`` (issue #1658). What
+     *  counts is the tree after all earlier calls, also when they have not taken
+     *  effect yet: after ``a.moveTo(b)``, ``b.moveTo(a)`` is refused at once.
+     *
      *  ``parent`` may be destroyed right after this: this channel then goes on to
      *  the parent of that one (issue #1652).
      */
@@ -256,7 +263,7 @@ namespace YSE {
      *  session it was created in. While false, ``setVolume``, ``moveTo``,
      *  ``setVirtual``, ``attachReverb``, ``setDSP`` and the send calls are
      *  no-ops and leave the getters unchanged. ``moveTo`` is also a no-op when
-     *  the new parent is not valid.
+     *  the new parent is not valid, and refuses some that are: see there.
      *
      *  Each session starts the pre-built channels with volume 1, virtualisation
      *  allowed and no insert, and the getters say so (issue #1633). Set what you

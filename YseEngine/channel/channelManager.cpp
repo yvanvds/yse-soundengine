@@ -64,6 +64,10 @@ YSE::CHANNEL::managerObject::~managerObject() noexcept {
       returnEdges.clear();
       returnGenPosted.clear();
     }
+    {
+      std::scoped_lock lk(hostParentsMutex);
+      hostParents.clear();
+    }
     implementations.clear();
     layout.store(&noLayout);
     {
@@ -129,9 +133,11 @@ void YSE::CHANNEL::managerObject::update() {
   // sync implementations
   ///////////////////////////////////////////
   {
+    bool moves = false; // whether a move waits for another one
     for (auto c = inUse.front(); c.valid();) {
       implementationObject* ptr = c.get();
       ptr->sync();
+      if (ptr->isWaitingForParent()) moves = true;
       if (ptr->getStatus() == OBJECT_RELEASE) {
         c.erase();
         // Audio-thread-side disconnect: sync() has moved the sounds and
@@ -160,6 +166,15 @@ void YSE::CHANNEL::managerObject::update() {
       }
       c.next();
     }
+
+    // Each round makes at least one move, or is the last. trySetHostParent() let no
+    // loop pass, so what still waits then is for a message that came after the
+    // sync() above, and is for the next update (issue #1658).
+    while (moves) {
+      moves = false;
+      for (auto c = inUse.front(); c.valid(); c.next())
+        if (c.get()->goToNextParent()) moves = true;
+    }
   }
 
   ///////////////////////////////////////////
@@ -185,6 +200,28 @@ YSE::CHANNEL::managerObject::addImplementation(YSE::channel* head) {
   // its count.
   implementations.front().insert.channels(getNumberOfOutputs());
   return &implementations.front();
+}
+
+bool YSE::CHANNEL::managerObject::trySetHostParent(implementationObject* impl,
+                                                   implementationObject* parent) {
+  std::scoped_lock lk(hostParentsMutex);
+  for (implementationObject* p = parent; p != nullptr;) {
+    if (p == impl) return false;
+    const auto it = hostParents.find(p);
+    p = it == hostParents.end() ? nullptr : it->second;
+  }
+  hostParents[impl] = parent;
+  return true;
+}
+
+void YSE::CHANNEL::managerObject::releaseHostParent(implementationObject* impl) {
+  std::scoped_lock lk(hostParentsMutex);
+  const auto it = hostParents.find(impl);
+  if (it == hostParents.end()) return;
+  implementationObject* const parent = it->second;
+  hostParents.erase(it);
+  for (auto& [ch, above] : hostParents)
+    if (above == impl) above = parent;
 }
 
 void YSE::CHANNEL::managerObject::setup(implementationObject* impl) {
@@ -243,6 +280,10 @@ void YSE::CHANNEL::managerObject::destroy() {
     returnNodes.clear();
     returnEdges.clear();
     returnGenPosted.clear();
+  }
+  {
+    std::scoped_lock lk(hostParentsMutex);
+    hostParents.clear();
   }
   {
     std::scoped_lock lk(implementationsMutex);

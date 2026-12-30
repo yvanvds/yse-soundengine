@@ -191,7 +191,8 @@ A return differs from an ordinary channel in exactly three ways:
    *not* a child in any channel's `children` list, so `dsp()` never
    dispatches it to the fast pool and `buffersToParent()`'s child
    recursion never visits it. It is owned by a separate, master-level
-   **returns list** on the channel manager.
+   **returns list** on the channel manager. `moveTo()` refuses to move a
+   return, since that would put it in both (#1658).
 2. **Its `out` buffer is the send accumulation target.** Sends write into
    it during the summation walk (see [§7](#the-block-cycle-with-sends-and-returns)).
    Because the return is not dispatched, nothing clears `out` on the

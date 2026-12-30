@@ -232,10 +232,22 @@ namespace YSE {
       void removeInterface();
       void doThisWhenReady();
 
-      /** Where doThisWhenReady() connects this channel. Before setup(). */
+      /** The channel that this one is created under. Before setup(). */
       void startIn(implementationObject* channel) {
-        startParent = channel;
-        startParent->expect();
+        nextParent = channel;
+        nextParent->expect();
+      }
+
+      /** Connect this channel to the one that it goes to, if there is one. That
+          waits while the other is still below this one: each channel has its own
+          queue, so the move that takes the other away can be read later (issue
+          #1658). A loop would not be in the mix, and hang childrenToParent().
+          Returns whether it has moved. Audio thread, between blocks. */
+      Bool goToNextParent();
+
+      /** Whether goToNextParent() has to be called again. Audio thread. */
+      Bool isWaitingForParent() const {
+        return nextParent != nullptr;
       }
 
       /** A sound, channel or send is on its way here: the audio thread still has to
@@ -540,10 +552,10 @@ namespace YSE {
       Flt newVolume;
       Flt lastVolume;
 
-      // The channel that create() got, which expects this one until
-      // doThisWhenReady() connects it (issue #1657). Null after that, and for the
-      // master and a return.
-      CHANNEL::implementationObject* startParent;
+      // The channel that create() or the last moveTo() got, which expects this one
+      // until goToNextParent() connects it (issue #1657). Null after that, and for
+      // the master and a return.
+      CHANNEL::implementationObject* nextParent;
       // The channel that this one is connected to. Null before that, and for the
       // master. The main mix for a return, which is not connected to it.
       CHANNEL::implementationObject* parent;
