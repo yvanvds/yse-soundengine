@@ -44,7 +44,8 @@ namespace YSE {
      *  ``.qlist``'s and ``.seq``'s, this ``clock`` is a **port** and not an
      *  addition. ``clock <name>`` binds the domain clock of that name through
      *  #688's bridge; a bare ``clock`` gives it back, Max's "sets the object
-     *  back to using Max's regular millisecond clock".
+     *  back to using Max's regular millisecond clock". Either one reaches the
+     *  next start: a run counts on the clock it started on (issue #1698).
      *
      *  The interval itself comes in through Max's own ``list`` / ``anything``
      *  method on the right inlet — "a list may be used to specify time in one
@@ -318,7 +319,8 @@ namespace YSE {
       return binding.load(std::memory_order_relaxed) != 0;
     }
 
-    /** @brief The clock name the object is bound to, or ``""``. The storage
+    /** @brief The clock name the object is bound to, or ``""``: the one the next
+     *         start counts on, not always that of the run. The storage
      *         belongs to the patcher's bridge and never changes, so this is
      *         safe from any thread. */
     const char* ClockName() const;
@@ -407,7 +409,7 @@ namespace YSE {
     // the other half is that the delivery reads its bang count off the clock.
     // Guard held. Falls back to a plain interval while the binding has not
     // resolved, there being no beat yet to measure a grid point from.
-    void ArmNext(clockBridge::Handle bound);
+    void ArmNext();
 
     // Drop the pending wakeup, if there is one. Guard held.
     void CancelWakeup();
@@ -425,9 +427,10 @@ namespace YSE {
     aFlt periodbeats;
 
     // The domain clock `clock <name>` bound, or 0 for Max's millisecond clock
-    // (issue #705). A patcher-owned binding handle rather than a name: the
-    // bridge never releases one, so it stays valid for the life of the patcher.
-    // Atomic because a `clock` message and a wakeup are not on the same thread.
+    // (issue #705). Only a start reads it; the run then counts on `runClock`. A
+    // patcher-owned binding handle rather than a name: the bridge never releases
+    // one, so it stays valid for the life of the patcher. Atomic because a `clock`
+    // message and a start may be on two threads.
     std::atomic<clockBridge::Handle> binding{0};
 
     // This object's slot in the process-wide timer bridge (issue #718), or 0
@@ -447,13 +450,14 @@ namespace YSE {
     // The beat grid, guarded: written by the toggle and list inlets on whichever
     // thread dispatched them and by a wakeup on the audio thread.
     std::atomic<bool> busy{false};
+    // The binding this run started on. The grid is beats of this clock, so a `clock`
+    // message does not change it under the run (issue #1698).
+    clockBridge::Handle runClock = 0;
     // The beat bang 0 of this run stood on, and whether it has been taken yet —
     // it cannot be while the binding is unresolved, so the first wakeup that
     // finds a clock takes the beat it was found at.
     double beatBase = 0.0;
     bool beatBased = false;
-    // The binding that was unresolved when `beatBased` was last false.
-    clockBridge::Handle awaited = 0;
     // The interval the current grid is built on. Compared against the live
     // `periodbeats` at every wakeup, which is how the SetParams route reaches a
     // running metro — `Bang()`'s ApplyPeriod, for the beat clock.

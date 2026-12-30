@@ -301,7 +301,8 @@ to milliseconds. ``.tempo``, ``.timepoint``, ``.when``, ``.timer`` and
   ``.metro`` does not start. ``.speedlim`` and ``.qlim`` let messages through,
   so a stream is never swallowed.
 - ``.metro`` and ``.clocker`` choose their engine when they are started. A
-  ``clock`` message or a change of unit takes effect at the next start.
+  change of unit takes effect at the next start, and on ``.metro`` a ``clock``
+  message too. A running ``.clocker`` goes on with the new clock at once.
 - A name may refer to a clock that does not exist yet. The object then
   waits. The patcher looks for the clock again every 64 blocks, and the wait
   starts counting when the clock appears.

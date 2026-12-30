@@ -1799,9 +1799,9 @@ TEST_SUITE("clock") {
     mgr.update(0.01f);
   }
 
-  TEST_CASE("metro: another clock named while it waits does not bring a burst (#1692)") {
-    // The wait is on the first clock and the count on the second, which was found
-    // long before. The beats since then are not this run's.
+  TEST_CASE("metro: another clock named while it waits leaves the run on the first (#1698)") {
+    // The second clock was found long before the first. The run waits for the first
+    // and counts from the beat that one was found at.
     auto& mgr = YSE::CLOCK::Manager();
     REQUIRE(mgr.createClock("metro.second", kTempo));
     {
@@ -1818,18 +1818,99 @@ TEST_SUITE("clock") {
         rig.Tick();
       rig.patcher.Clocks()->WaitIdle();
       REQUIRE(rig.patcher.Clocks()->Resolved(1));
+      CHECK(rig.Bangs() == 1); // the one of the start
 
       mgr.setTempo("metro.first", kTempo, 0.f);
-      rig.Tick();
-      rig.Tick(); // the end of the wait: the run begins
-      CHECK(rig.Bangs() == 1);
-      rig.Tick();
-      rig.Tick();
-      CHECK(rig.Bangs() == 2);
+      for (const std::size_t bangs : {1, 2, 2, 3}) { // half a beat each
+        rig.Tick();
+        CHECK(rig.Bangs() == bangs);
+      }
       rig.Toggle(0);
     }
     mgr.destroyClock("metro.first");
     mgr.destroyClock("metro.second");
+    mgr.update(0.01f);
+  }
+
+  TEST_CASE("metro: a 'clock' message while it runs waits for the next start (#1698)") {
+    // The run goes on with the clock it started on, one bang per beat. Counted on the
+    // other clock from this one's beat, it is a burst when that clock is further on
+    // and silence when it is behind.
+    auto& mgr = YSE::CLOCK::Manager();
+    REQUIRE(mgr.createClock("metro.old", kTempo));
+    mgr.update(50.f); // beat 100
+    REQUIRE(mgr.createClock("metro.new", kTempo));
+
+    const auto check = [&](const std::string& startOn, const std::string& message) {
+      CAPTURE(startOn);
+      CAPTURE(message);
+      MetroRig rig;
+      rig.UseClock("metro.new"); // so that both are found
+      rig.UseClock(startOn);
+      rig.SetInterval("4n");
+      rig.Toggle(1);
+      rig.Tick();
+      rig.Tick(); // one beat
+      REQUIRE(rig.Bangs() == 2);
+
+      rig.metro->SetListData(0, message);
+      rig.patcher.Clocks()->WaitIdle();
+      for (const std::size_t bangs : {2, 3, 3, 4}) {
+        rig.Tick();
+        CHECK(rig.Bangs() == bangs);
+      }
+
+      // A new interval stays on the clock of the run too: two bangs per beat.
+      rig.SetInterval("8n");
+      for (const std::size_t bangs : {5, 6, 7}) {
+        rig.Tick();
+        CHECK(rig.Bangs() == bangs);
+      }
+      rig.Toggle(0);
+    };
+    check("metro.new", "clock metro.old"); // further on
+    check("metro.old", "clock metro.new"); // behind
+    check("metro.new", "clock");
+
+    mgr.destroyClock("metro.old");
+    mgr.destroyClock("metro.new");
+    mgr.update(0.01f);
+  }
+
+  TEST_CASE("metro: the next start is on the clock that was named while it ran (#1698)") {
+    auto& mgr = YSE::CLOCK::Manager();
+    REQUIRE(mgr.createClock("metro.moving", kTempo));
+    REQUIRE(mgr.createClock("metro.still", 0.f));
+    {
+      MetroRig rig;
+      rig.UseClock("metro.moving");
+      rig.SetInterval("4n");
+      rig.Toggle(1);
+      rig.UseClock("metro.still");
+      rig.Tick();
+      rig.Tick();
+      CHECK(rig.Bangs() == 2); // still the first clock
+
+      rig.Bang(); // a start again
+      CHECK(rig.Bangs() == 3);
+      for (int i = 0; i < 6; i++)
+        rig.Tick();
+      CHECK(rig.Bangs() == 3); // that clock stands still
+
+      mgr.setTempo("metro.still", kTempo, 0.f);
+      rig.Tick();
+      rig.Tick();
+      CHECK(rig.Bangs() == 4);
+
+      // After a bare `clock` there is none to start on.
+      rig.metro->SetListData(0, "clock");
+      rig.Bang();
+      for (int i = 0; i < 4; i++)
+        rig.Tick();
+      CHECK(rig.Bangs() == 4);
+    }
+    mgr.destroyClock("metro.moving");
+    mgr.destroyClock("metro.still");
     mgr.update(0.01f);
   }
 
