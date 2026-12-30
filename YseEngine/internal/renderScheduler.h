@@ -345,6 +345,10 @@ namespace YSE {
       // on a thread that never took part in a block with turns on, so on a device.
       static std::uint64_t position();
 
+      // Whether this thread is inside a task while turns are on, so in an offline
+      // render. What it does has the place position() then (issue #1694).
+      static bool inOrder();
+
       /////////////////////////////////////////////////////
       // Graph building — audio thread, between blocks
       /////////////////////////////////////////////////////

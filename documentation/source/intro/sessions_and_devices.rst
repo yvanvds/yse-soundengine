@@ -128,14 +128,12 @@ that only one patcher uses costs nothing.
 
 When several patchers send with ``.s`` in one block, your program and the other patchers
 get the values in the same order in every render, so the last one is always the same.
-That costs nothing: the sounds do not take turns for it.
+That costs nothing: the sounds do not take turns for it. The same goes for the tempo of
+a clock: when several patchers set it in one block, the same one wins in every render.
 
-Two things in patches still depend on the machine:
-
-- When two patchers set the tempo of one clock in the same block, either can win
-  (`#1694 <https://github.com/yvanvds/yse-soundengine/issues/1694>`_).
-- A ``~sfplay`` can follow a change of another patcher's ``~sflist`` a block later
-  (`#1695 <https://github.com/yvanvds/yse-soundengine/issues/1695>`_).
+One thing in patches still depends on the machine: a ``~sfplay`` can follow a change of
+another patcher's ``~sflist`` a block later
+(`#1695 <https://github.com/yvanvds/yse-soundengine/issues/1695>`_).
 
 Time goes by what is rendered, not by the clock: a block lasts 128 samples,
 however fast the machine renders it. The speed of a sound or of the listener, and

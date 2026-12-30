@@ -418,6 +418,23 @@ on the machine; with one thread they take 93-124 ms:
 An `update()` that hands out 1000 values from 9 queues takes 39-40 us, and took
 34-38 us.
 
+## Offline, one task has the last word on a tempo (#1694)
+
+A `.setclock`, `.tempo` or `.transport` leaves a request at its clock, which
+takes it up at the start of the next block. There is room for one, so the last
+writer won, and with more threads that was not always the same one.
+
+Here too nobody reads it before the block is over. So the clock keeps the
+`position()` of the request that waits, and in an offline render
+`domainClock::requestTempo()` drops one from a lower position. A second request
+of the same task has the same position and replaces the first. What does not come
+from a task, such as `System().setTempo()` between two blocks, always counts:
+the block is over then, and that thread may never have rendered.
+
+The tempo, its ramp and the position belong together, so tasks write them under a
+lock of the clock. It is held for a few stores, by tasks of an offline render
+only. On a device a request is still three atomic stores, and the last one wins.
+
 ## Topology-aware placement (#862)
 
 **Topology-aware render workers (#862).** `INTERNAL::cpuTopology` reads the

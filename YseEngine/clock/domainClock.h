@@ -13,7 +13,9 @@
 #include "../headers/types.hpp"
 #include "../headers/enums.hpp"
 #include <atomic>
+#include <cstdint>
 #include <memory>
+#include <mutex>
 #include <string>
 
 namespace YSE {
@@ -51,6 +53,10 @@ namespace YSE {
      *  cross-thread readers (``beatPosition`` / ``currentTempo``) read published
      *  snapshots and never touch the audio-thread-owned members.
      *
+     *  One request waits at a time, and the last one before an ``update``
+     *  counts. In an offline render that is the last one in the order of the
+     *  render graph, whichever thread renders what (issue #1694).
+     *
      *  Ownership of the tempo (issue #1254): a clock is a shared lever by
      *  default — the host and any patch naming it may both set its tempo. The
      *  host can mark a clock *host-owned* (``setHostOwned``); patch writes then
@@ -80,11 +86,17 @@ namespace YSE {
        */
       bool update(Flt delta);
 
-      /** @brief Control-thread. Queue a new tempo target reached over
-       *         ``rampSeconds`` (clamped to ``>= 0``; 0 is instant). */
+      /** @brief Queue a new tempo target reached over ``rampSeconds`` (clamped
+       *         to ``>= 0``; 0 is instant). Control thread, or any thread for a
+       *         patch (``requestPatchTempo``).
+       *
+       *  Wait-free on a device. Inside an offline render it takes a short lock,
+       *  and leaves a request of a sound that comes later in the render graph
+       *  as it is (issue #1694). */
       void requestTempo(Flt bpm, Flt rampSeconds);
 
-      /** @brief Any thread; wait-free. The patcher's tempo write (issue #1254).
+      /** @brief Any thread; wait-free on a device. The patcher's tempo write
+       *         (issue #1254).
        *
        *  ``requestTempo`` unless the host owns this clock, in which case
        *  nothing is written and ``HOST_OWNED`` comes back. A patch write that
@@ -158,6 +170,9 @@ namespace YSE {
       }
 
     private:
+      // Put a request in place for the next update().
+      void storeRequest(Flt bpm, Flt rampSeconds);
+
       std::string name; // immutable after construction
 
       // Authoritative state — only touched on the audio thread in update().
@@ -176,6 +191,13 @@ namespace YSE {
       aFlt reqTempo;
       aFlt reqRamp;
       aBool reqDirty;
+
+      // Offline: where in the render graph the pending request came from
+      // (INTERNAL::renderScheduler::position()), 0 when not from there (issue
+      // #1694). Tasks of a block hold the lock for it and the request; update()
+      // runs between blocks.
+      std::mutex reqOrder;
+      std::uint64_t reqPosition;
 
       // Set by the host (issue #1254): patch tempo writes are refused while it
       // is true. Read by any thread, including the audio callback.

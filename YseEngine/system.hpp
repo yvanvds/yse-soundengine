@@ -113,7 +113,9 @@ namespace YSE {
      *  goes for sounds whose patchers have the same name and share a
      *  ``.value``, ``.coll``, ``.dict`` or ``.array`` (issue #1689). What
      *  several patchers send with ``.s`` in a block arrives in the same order
-     *  in every render; they need no turns for it (issue #1690).
+     *  in every render; they need no turns for it (issue #1690). Nor do they
+     *  when they set the tempo of one clock: the same one wins in every render
+     *  (issue #1694).
      *
      *  Time goes by the samples that are rendered: a sound or listener that
      *  moves between two ``update()`` calls took as long as the blocks between

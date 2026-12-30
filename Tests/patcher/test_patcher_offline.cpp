@@ -22,6 +22,8 @@
 // And the order in which the bus has what two patchers sent in the same block (issue
 // #1690). Nobody waits for that.
 //
+// And the tempo of a clock that two patchers set in the same block (issue #1694).
+//
 // Every case drives System::initOffline()/close(), so they are in the `lifecycle`
 // suite, which has a process of its own.
 
@@ -637,6 +639,67 @@ namespace {
     return out;
   }
 
+  // ---- Two patches that set the tempo of one clock in a block (issue #1694) ----
+
+  constexpr const char* SHARED_CLOCK = "clock1694";
+
+  // Any object that sets a tempo, made with `args` after the name of the clock.
+  pHandle* Tempo(YSE::patcher& patch, const char* type, const std::string& args) {
+    return patch.CreateObject(type, std::string(SHARED_CLOCK) + " " + args);
+  }
+
+  template <int BPM> pHandle* SetsClock(YSE::patcher& patch) {
+    pHandle* const number = patch.CreateObject(".f", std::to_string(BPM));
+    patch.Connect(number, 0, Tempo(patch, ".setclock", "100"), 0);
+    return number;
+  }
+
+  // One tempo, and another after a while: this one counts.
+  template <int BPM> pHandle* SetsTwice(YSE::patcher& patch) {
+    pHandle* const both = patch.CreateObject(".bangbang");
+    patch.Connect(both, 1, SetsClock<BPM + 1>(patch), 0);
+    AfterAWhile(patch, both, 0, SetsClock<BPM>(patch));
+    return both;
+  }
+
+  // The time that it takes comes with the tempo.
+  pHandle* Glides(YSE::patcher& patch) {
+    return Says(patch, "tempo 200 0.02", Tempo(patch, ".tempo", "120 1 4"));
+  }
+
+  pHandle* Transports(YSE::patcher& patch) {
+    return Says(patch, "start", Tempo(patch, ".transport", "150"));
+  }
+
+  using Act = pHandle* (*)(YSE::patcher&);
+
+  // Tempo and beat of the clock after each block. The host has the last word on a
+  // tempo, if `host`: it sets one right after the block with the messages.
+  std::vector<double> PlayTempi(Act first, Act second, Pace pace, bool host) {
+    std::vector<double> seen;
+    YSE::System().createClock(SHARED_CLOCK, 100.f);
+    {
+      Sharer one(first, "one1694");
+      Sharer other(second, "other1694");
+      one.Play();
+      other.Play();
+      for (int block = 0; block < SHARED_BLOCKS; ++block) {
+        if (block == ASKED) {
+          one.patch.PassBang(pace.writer > 0 ? "slow" : "go");
+          other.patch.PassBang(pace.reader > 0 ? "slow" : "go");
+        }
+        YSE::System().update();
+        YSE::System().renderOffline(1);
+        if (host && block == ASKED) YSE::System().setTempo(SHARED_CLOCK, 33.f);
+        seen.push_back(YSE::System().currentTempo(SHARED_CLOCK));
+        seen.push_back(YSE::System().beatPosition(SHARED_CLOCK));
+      }
+    }
+    YSE::System().destroyClock(SHARED_CLOCK);
+    LetGo();
+    return seen;
+  }
+
   // How many of the two sounds meet in the block in which both get their message.
   template <typename Sounds, typename Ask> int Meet(Sounds& sounds, Ask&& ask) {
     Meeting::Place place;
@@ -1157,7 +1220,6 @@ TEST_SUITE("lifecycle") {
     // Two sounds are too little work to wake a render thread for.
     YSE::INTERNAL::Global().renderer().setSerialGating(false);
 
-    using Act = pHandle* (*)(YSE::patcher&);
     // Each in a session of its own: the bus has a place for a few more threads than
     // there are cores, and one that has ended keeps its place until the session is over.
     const auto check = [](Act first, Act second) {
@@ -1206,6 +1268,66 @@ TEST_SUITE("lifecycle") {
       });
       CHECK(met == 2);
     }
+    LetGo();
+
+    YSE::INTERNAL::Global().renderer().setSerialGating(true);
+    YSE::System().renderThreads(threads);
+    YSE::System().close();
+  }
+
+  TEST_CASE("lifecycle: offline, one patch has the last word on a tempo (issue #1694)") {
+    YSE::System().close(); // normalize to a closed engine
+    const int threads = YSE::System().renderThreads();
+    if (!YSE::System().initOffline()) return; // no offline device on this host
+    // Two sounds are too little work to wake a render thread for.
+    YSE::INTERNAL::Global().renderer().setSerialGating(false);
+
+    // The tempo in the end.
+    const auto check = [](const std::string& name, Act first, Act second, bool host = false) {
+      CAPTURE(name);
+      YSE::System().renderThreads(0);
+      const std::vector<double> reference = PlayTempi(first, second, Pace{0, 0}, host);
+      for (const int workers : {1, 3}) {
+        YSE::System().renderThreads(workers);
+        for (const Pace pace : {Pace{0, 0}, Pace{1, 0}, Pace{0, 1}}) {
+          CAPTURE(workers);
+          CAPTURE(pace.writer);
+          CAPTURE(pace.reader);
+          const bool same = PlayTempi(first, second, pace, host) == reference;
+          CHECK(same);
+        }
+      }
+      return reference[reference.size() - 2];
+    };
+
+    // Who comes first in the render makes the difference.
+    const double onward = check(".setclock", SetsClock<60>, SetsClock<240>);
+    const double back = check(".setclock, back", SetsClock<240>, SetsClock<60>);
+    CHECK(onward != back);
+    CHECK(onward + back == 300.);
+    const double twice = check("twice", SetsTwice<60>, SetsTwice<240>);
+    CHECK(twice == onward);
+    CHECK(check("twice, back", SetsTwice<240>, SetsTwice<60>) == back);
+    const double glide = check(".tempo and .transport", Glides, Transports);
+    const double start = check(".transport and .tempo", Transports, Glides);
+    CHECK(glide != start);
+    CHECK(glide + start == 350.);
+    CHECK(check("the host", SetsClock<60>, SetsClock<240>, true) == 33.);
+
+    // And they render at the same time.
+    YSE::System().renderThreads(3);
+    YSE::System().createClock(SHARED_CLOCK, 100.f);
+    {
+      Sharer one(SetsClock<60>, "one1694");
+      Sharer other(SetsClock<240>, "other1694");
+      std::array<Sharer*, 2> sounds = {&one, &other};
+      const int met = Meet(sounds, [&] {
+        one.patch.PassBang("go");
+        other.patch.PassBang("go");
+      });
+      CHECK(met == 2);
+    }
+    YSE::System().destroyClock(SHARED_CLOCK);
     LetGo();
 
     YSE::INTERNAL::Global().renderer().setSerialGating(true);

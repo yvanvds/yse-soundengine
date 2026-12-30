@@ -68,7 +68,9 @@ namespace YSE {
      *    from a handler that turns out to be on the audio callback without a
      *    tempo implementation of its own. What still needs the manager's mutex
      *    is *creating* a clock, which is a control-thread act done once, at
-     *    ``SetParent`` — see ``gTransport``.
+     *    ``SetParent`` — see ``gTransport``. When several patchers write in one
+     *    block, the last one counts; in an offline render the clock puts them in
+     *    the order of the render graph for that, under a lock (issue #1694).
      *
      *  ### Bindings are permanent, and that is the point
      *
@@ -194,7 +196,7 @@ namespace YSE {
 
       /**
        *  @brief Ask the bound clock to reach @p bpm over @p rampSeconds
-       *         (0 = instant). Any thread; wait-free.
+       *         (0 = instant). Any thread; wait-free on a device.
        *
        *  The **write** half of the bridge (issue #513), and the only one there
        *  is: ``.transport`` drives a clock through here rather than through a

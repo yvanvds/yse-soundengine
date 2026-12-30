@@ -461,6 +461,10 @@ std::uint64_t YSE::INTERNAL::renderScheduler::position() {
   return tlsTask != nullptr ? tlsTask->position : tlsPosition;
 }
 
+bool YSE::INTERNAL::renderScheduler::inOrder() {
+  return tlsTask != nullptr;
+}
+
 void YSE::INTERNAL::renderScheduler::arrive(renderTask& task) {
   // The calling task has done its own work, and what follows runs inline here
   // before it returns (issue #1686). Release: with that work.
