@@ -26,6 +26,7 @@
 #include <atomic>
 #include <chrono>
 #include <cmath>
+#include <cstdint>
 #include <string>
 #include <thread>
 #include <vector>
@@ -328,21 +329,22 @@ TEST_SUITE("channel") {
     CHECK(M.returnGenerationOf(&b) == 0);
 
     // a -> b : b is now fed by a generation-0 return, so it is generation 1.
-    CHECK(M.tryAddReturnEdge(&a, &b) == true);
+    const std::uint64_t ab = M.tryAddReturnEdge(&a, &b);
+    CHECK(ab != 0);
     CHECK(M.returnGenerationOf(&a) == 0);
     CHECK(M.returnGenerationOf(&b) == 1);
 
     // b -> c : the chain a -> b -> c makes c generation 2.
-    CHECK(M.tryAddReturnEdge(&b, &c) == true);
+    CHECK(M.tryAddReturnEdge(&b, &c) != 0);
     CHECK(M.returnGenerationOf(&c) == 2);
 
     // c -> a would close the cycle a->b->c->a: rejected, graph unchanged.
-    CHECK(M.tryAddReturnEdge(&c, &a) == false);
+    CHECK(M.tryAddReturnEdge(&c, &a) == 0);
     CHECK(M.returnGenerationOf(&a) == 0);
     CHECK(M.returnGenerationOf(&c) == 2);
 
     // Removing a -> b drops b (and the chain) back to generation 0.
-    M.removeReturnEdge(&a, &b);
+    M.removeReturnEdge(&a, ab);
     CHECK(M.returnGenerationOf(&b) == 0);
     CHECK(M.returnGenerationOf(&c) == 1); // still fed by b
 
@@ -357,7 +359,37 @@ TEST_SUITE("channel") {
     auto& M = YSE::CHANNEL::Manager();
     implementationObject a(nullptr);
     M.registerReturnGraph(&a);
-    CHECK(M.tryAddReturnEdge(&a, &a) == false); // reflexive edge = cycle
+    CHECK(M.tryAddReturnEdge(&a, &a) == 0); // reflexive edge = cycle
+    M.unregisterReturnGraph(&a);
+  }
+
+  TEST_CASE("channel sends: the edge to a return that is gone is not the edge to a new return at "
+            "its address (issue #1660)") {
+    auto& M = YSE::CHANNEL::Manager();
+    implementationObject x(nullptr), a(nullptr);
+    M.registerReturnGraph(&x);
+    M.registerReturnGraph(&a);
+    const std::uint64_t old = M.tryAddReturnEdge(&x, &a);
+    CHECK(old != 0);
+
+    // The return goes, and a new one gets its address.
+    M.unregisterReturnGraph(&a);
+    M.registerReturnGraph(&a);
+    const std::uint64_t first = M.tryAddReturnEdge(&x, &a);
+    const std::uint64_t second = M.tryAddReturnEdge(&x, &a);
+
+    M.removeReturnEdge(&x, old);
+    M.removeReturnEdge(&x, old);
+    CHECK(M.returnGenerationOf(&a) == 1);
+    CHECK(M.tryAddReturnEdge(&a, &x) == 0);
+
+    // Each slot has an edge of its own.
+    M.removeReturnEdge(&x, first);
+    CHECK(M.returnGenerationOf(&a) == 1);
+    M.removeReturnEdge(&x, second);
+    CHECK(M.returnGenerationOf(&a) == 0);
+
+    M.unregisterReturnGraph(&x);
     M.unregisterReturnGraph(&a);
   }
 
@@ -707,6 +739,47 @@ TEST_SUITE("sendstress") {
     // ASan/TSan catch a use-after-free here; a plain build must not crash.
     pump(32);
     CHECK(YSE::ChannelMaster().getPeakLinearPost() >= 0.f);
+  }
+
+  TEST_CASE("sends stress: a send to a destroyed return leaves the sends to new returns alone "
+            "(issue #1660)") {
+    if (!ensureOffline()) return;
+    LogSilencer silence;
+
+    YSE::channel x;
+    x.makeReturn("reuse_x");
+    pump();
+
+    // Whether a new return gets the address of the old one is up to the allocator.
+    // With glibc some do from the second round on.
+    int lost = 0;
+    for (int round = 0; round < 10; ++round) {
+      const std::size_t before = YSE::CHANNEL::Manager().implementationCount();
+      {
+        YSE::channel old;
+        old.makeReturn("reuse_old");
+        x.send(0, old, 1.f);
+        pump(3);
+      }
+      for (int i = 0; i < 200 && YSE::CHANNEL::Manager().implementationCount() > before; ++i)
+        pump(1);
+      REQUIRE(YSE::CHANNEL::Manager().implementationCount() <= before);
+
+      YSE::channel fresh[3];
+      for (int i = 0; i < 3; ++i) {
+        fresh[i].makeReturn("reuse_fresh");
+        x.send(i + 1, fresh[i], 1.f);
+      }
+      x.clearSend(0);
+      // While x sends to it, a send back is a cycle. It is taken when the graph has
+      // lost the edge.
+      for (YSE::channel& f : fresh) {
+        f.send(0, x, 1.f);
+        if (f.getSendLevel(0) != 0.f) ++lost;
+      }
+    }
+    CHECK(lost == 0);
+    pump(4);
   }
 
 } // TEST_SUITE("sendstress")

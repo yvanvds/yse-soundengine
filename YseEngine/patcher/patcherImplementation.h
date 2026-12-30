@@ -1413,6 +1413,8 @@ namespace YSE {
       std::vector<RetiredObject> retiredObjects_;
       // Shared stores an object was re-anchored away from (issue #1427). The
       // last reference need not be this one: another object may share it.
+      // Pushed with the block count read under reclaimMtx_, so in the order of
+      // that count: ReclaimElapsed stops at the first that has to stay.
       std::vector<std::pair<std::shared_ptr<const void>, std::uint64_t>> retiredStores_;
 
       // ---- Voices of the ~poly objects (issue #1040) ----

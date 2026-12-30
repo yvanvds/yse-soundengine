@@ -75,7 +75,9 @@ YSE_C_API void yse_channel_destroy(YseChannel* ch);
  *
  * yse_channel_create_return allocates and flags a return in one call (the C
  * mirror of makeReturn) — call it INSTEAD of yse_channel_create. Destroy it
- * with yse_channel_destroy like any channel. */
+ * with yse_channel_destroy like any channel. Returns NULL and sets
+ * yse_last_error() on a NULL name, and outside a session, such as before
+ * yse_system_init() (issue #1659). */
 YSE_C_API YseChannel* yse_channel_create_return(const char* name, int send_slots);
 
 /** 1 if the channel is a send/return bus, else 0 (also 0 on NULL). */
@@ -123,6 +125,8 @@ YSE_C_API float yse_channel_get_volume(YseChannel* ch);
 /** Move the channel, with its sounds and subchannels, under another one. `parent`
  * may be destroyed right after this: the channel then goes on to the parent of
  * that one (issue #1652).
+ * What plays on the channel is not interrupted: when `parent` was just created, the
+ * channel stays where it is until that one is ready (issue #1661).
  * Logs an error and does nothing for a return bus, which is not in the tree, and
  * when `parent` is `ch` itself or is anywhere below it, as every channel is below
  * yse_channel_master(). What counts is the tree after all earlier calls, also when

@@ -82,16 +82,24 @@ YSE::channel& YSE::channel::makeReturn(const char* name, int sendSlots) {
   resetMirrors();
   this->logName = name;
 
-  _isReturn = true;
   _sendSlots = sendSlots < 0 ? 0 : sendSlots;
   _sends.assign((std::size_t)_sendSlots, SendMirror{});
 
+  // Without the main mix as its parent, what is on this one would have nowhere to
+  // go when it is destroyed (issue #1659).
+  CHANNEL::implementationObject* const master = CHANNEL::Manager().master().pimpl;
+  if (master == nullptr) {
+    INTERNAL::LogImpl().emit(E_ERROR, "channel makeReturn: there is no session; ignored");
+    return *this;
+  }
+
+  _isReturn = true;
   pimpl = CHANNEL::Manager().addImplementation(this);
   // A return folds into master and is excluded from the source tree. Setting
   // parent to master keeps the impl's release/destructor guards well-defined
   // (they short-circuit on connectedToParent, which stays false for returns).
-  pimpl->parent = CHANNEL::Manager().master().pimpl;
-  CHANNEL::Manager().trySetHostParent(pimpl, pimpl->parent);
+  pimpl->parent = master;
+  CHANNEL::Manager().trySetHostParent(pimpl, master);
   pimpl->isReturn = true;
   pimpl->sendSlotCount = _sendSlots;
   CHANNEL::Manager().setup(pimpl);
@@ -269,23 +277,20 @@ YSE::channel& YSE::channel::send(int slot, channel& returnBus, float level, bool
   // edge for this slot is removed, so a rejected wiring leaves the graph
   // untouched (the temporary presence of both the old and new edge is legal —
   // a return may send to several returns).
-  bool newGraphEdge = false;
+  std::uint64_t newGraphEdge = 0;
   if (_isReturn) {
-    if (!CHANNEL::Manager().tryAddReturnEdge(pimpl, returnBus.pimpl)) {
+    newGraphEdge = CHANNEL::Manager().tryAddReturnEdge(pimpl, returnBus.pimpl);
+    if (newGraphEdge == 0) {
       INTERNAL::LogImpl().emit(E_ERROR,
                                "channel send: rejected — would create a cycle in the return graph");
       return *this;
     }
-    newGraphEdge = true;
   }
 
   // Accepted. Drop the slot's previous return→return edge, if any.
   SendMirror& m = _sends[slot];
-  if (m.graphEdge && m.targetImpl != nullptr) {
-    CHANNEL::Manager().removeReturnEdge(pimpl, m.targetImpl);
-  }
+  if (m.graphEdge != 0) CHANNEL::Manager().removeReturnEdge(pimpl, m.graphEdge);
   m.target = &returnBus;
-  m.targetImpl = returnBus.pimpl;
   m.level = level;
   m.preFader = preFader;
   m.graphEdge = newGraphEdge;
@@ -328,9 +333,7 @@ YSE::channel& YSE::channel::clearSend(int slot) {
   if (pimpl == nullptr) return *this;
   if (slot < 0 || slot >= _sendSlots) return *this;
   SendMirror& m = _sends[slot];
-  if (m.graphEdge && m.targetImpl != nullptr) {
-    CHANNEL::Manager().removeReturnEdge(pimpl, m.targetImpl);
-  }
+  if (m.graphEdge != 0) CHANNEL::Manager().removeReturnEdge(pimpl, m.graphEdge);
   m = SendMirror{};
   CHANNEL::messageObject msg;
   msg.ID = CHANNEL::REMOVE_SEND;

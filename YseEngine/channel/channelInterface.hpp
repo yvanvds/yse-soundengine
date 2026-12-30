@@ -93,6 +93,10 @@ namespace YSE {
      *  Call this instead of ``create`` — not after it. The engine takes no
      *  ownership of any effect attached with ``setDSP``.
      *
+     *  Outside a session, such as before ``System().init()``, this logs an error
+     *  and the channel stays not valid, and is no return. Call it again once there
+     *  is a session (issue #1659).
+     *
      *  @param name      Channel name, used for log output.
      *  @param sendSlots Number of aux-send slots on the return itself (for
      *                   return→return routing). Default 4.
@@ -100,7 +104,8 @@ namespace YSE {
      */
     channel& makeReturn(const char* name = "return", int sendSlots = 4);
 
-    /** @brief Whether this channel is a send/return bus (issue #165). */
+    /** @brief Whether this channel is a send/return bus (issue #165). False when
+     *  ``makeReturn`` refused it. */
     bool isReturn() const;
 
     /**
@@ -183,6 +188,9 @@ namespace YSE {
      *  below it, as every channel is below ``ChannelMaster()`` (issue #1658). What
      *  counts is the tree after all earlier calls, also when they have not taken
      *  effect yet: after ``a.moveTo(b)``, ``b.moveTo(a)`` is refused at once.
+     *
+     *  What plays on this channel is not interrupted: when ``parent`` was just
+     *  created, this channel stays where it is until that one is ready (issue #1661).
      *
      *  ``parent`` may be destroyed right after this: this channel then goes on to
      *  the parent of that one (issue #1652).
@@ -362,11 +370,11 @@ namespace YSE {
     int _sendSlots{0};
     struct SendMirror {
       channel* target{nullptr}; // interface identity of the target return
-      CHANNEL::implementationObject* targetImpl{
-          nullptr}; // graph key (value only; never dereferenced)
       float level{0.f};
       bool preFader{false};
-      bool graphEdge{false}; // this slot contributed a return→return graph edge
+      // The return→return graph edge of this slot, 0 when it has none. An id, as a
+      // new return can get the address of one that is gone (issue #1660).
+      std::uint64_t graphEdge{0};
     };
     std::vector<SendMirror> _sends;
 

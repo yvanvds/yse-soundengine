@@ -4864,24 +4864,34 @@ bool patcherImplementation::ReclaimElapsed() {
   // see graphReadScope's constructor for why this load sees that pin. Either
   // way the load sees the pin — or a later count, which is 0 only once every
   // such pin has been released.
-  bool pinned = (objectPins_.load(std::memory_order_seq_cst) & kPinMask) != 0;
+  //
+  // So with a pin held there is nothing to look for, and the lists are left alone
+  // (issue #1663). A pin can stay held through many passes, as every block that
+  // ends asks for one: a send may be waiting for the patcher's mtx. The lists
+  // only grow then, and walking them each time, with the lock an edit or a rename
+  // needs to retire more, kept a control thread waiting for minutes.
+  const auto pinned = [this] {
+    return (objectPins_.load(std::memory_order_seq_cst) & kPinMask) != 0;
+  };
+  const auto pending = [this] {
+    return !retiredGraphs_.empty() || !retiredObjects_.empty() || !retiredStores_.empty();
+  };
+  if (pinned()) return pending();
   const bool idle = rendering_.load(std::memory_order_seq_cst) == 0;
   const std::uint64_t now = audioBlock_.load(std::memory_order_acquire);
-  if (!pinned) {
-    // An object that goes below can still have a timer running: a .clocker has no
-    // Teardown, and neither a rebuilt .preset nor a ~poly voice gets one. Its
-    // destructor would wait for a tick, and a .preset's can be in a host callback
-    // that waits for this pool (issue #1525). So stop the timers first, without
-    // waiting. Nothing starts one again: no block and, with no pin held, no send
-    // can reach these objects any more. Then look again: a tick that was running
-    // holds a pin, and the last pin to go asks for the next pass.
-    for (const RetiredObject& r : retiredObjects_) {
-      if (idle || now >= r.epoch + 2) r.object->StopTimer();
-    }
-    pinned = (objectPins_.load(std::memory_order_seq_cst) & kPinMask) != 0;
+  // An object that goes below can still have a timer running: a .clocker has no
+  // Teardown, and neither a rebuilt .preset nor a ~poly voice gets one. Its
+  // destructor would wait for a tick, and a .preset's can be in a host callback
+  // that waits for this pool (issue #1525). So stop the timers first, without
+  // waiting. Nothing starts one again: no block and, with no pin held, no send
+  // can reach these objects any more. Then look again: a tick that was running
+  // holds a pin, and the last pin to go asks for the next pass.
+  for (const RetiredObject& r : retiredObjects_) {
+    if (idle || now >= r.epoch + 2) r.object->StopTimer();
   }
+  if (pinned()) return pending();
   for (std::size_t i = 0; i < retiredGraphs_.size();) {
-    if (!pinned && (idle || now >= retiredGraphs_[i].second + 2)) {
+    if (idle || now >= retiredGraphs_[i].second + 2) {
       delete retiredGraphs_[i].first;
       retiredGraphs_.erase(retiredGraphs_.begin() + i);
     } else {
@@ -4889,7 +4899,7 @@ bool patcherImplementation::ReclaimElapsed() {
     }
   }
   for (std::size_t i = 0; i < retiredObjects_.size();) {
-    if (!pinned && (idle || now >= retiredObjects_[i].epoch + 2)) {
+    if (idle || now >= retiredObjects_[i].epoch + 2) {
       // No live or retired snapshot can still index this object's ids now, so
       // hand them back to the free-list for reuse before freeing it (issue #364).
       RecycleObjectIds(retiredObjects_[i].object, retiredObjects_[i].idGen);
@@ -4902,15 +4912,14 @@ bool patcherImplementation::ReclaimElapsed() {
   // Shared stores a rename let go of (issue #1427). Both arguments above hold
   // with the object's storeBinding in the place of active_: its swap comes
   // before the push here, and every message loads it seq_cst, inside a block or
-  // under a pin.
-  for (std::size_t i = 0; i < retiredStores_.size();) {
-    if (!pinned && (idle || now >= retiredStores_[i].second + 2)) {
-      retiredStores_.erase(retiredStores_.begin() + i);
-    } else {
-      ++i;
-    }
-  }
-  return !retiredGraphs_.empty() || !retiredObjects_.empty() || !retiredStores_.empty();
+  // under a pin. They are in the order of their block, so look no further than the
+  // first that has to stay: one rename lets go of a store per object, and while a
+  // block or a pin holds them there can be thousands.
+  const auto keep =
+      std::find_if(retiredStores_.begin(), retiredStores_.end(),
+                   [idle, now](const auto& retired) { return !idle && now < retired.second + 2; });
+  retiredStores_.erase(retiredStores_.begin(), keep);
+  return pending();
 }
 
 void patcherImplementation::RetireStoreMemory(std::shared_ptr<const void> memory) {

@@ -611,9 +611,14 @@ namespace YSE {
       // Every create() starts with this. The channel must be valid.
       void startIn(channel* ch);
 
-      // The channel that create() got, which expects this sound until
-      // doThisWhenReady() connects it (issue #1652). Null after that.
-      CHANNEL::implementationObject* startParent;
+      /** Connect this sound to the channel that it goes to, if there is one. A sound
+          that plays waits while that channel is not in the mix yet: it would be
+          silent until then (issue #1661). Audio thread, between blocks. */
+      void goToNextParent();
+
+      // The channel that create() or the last moveTo() got, which expects this sound
+      // until goToNextParent() connects it (issue #1652). Null after that.
+      CHANNEL::implementationObject* nextParent;
       // The channel that this sound is connected to. Null before that.
       CHANNEL::implementationObject* parent;
       // True once the audio thread has called parent->connect(this) and the

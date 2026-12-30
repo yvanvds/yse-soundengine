@@ -12,6 +12,7 @@
 #define CHANNELMANAGER_H_INCLUDED
 
 #include <cstddef>
+#include <cstdint>
 #include <forward_list>
 #include <memory>
 #include <mutex>
@@ -208,11 +209,14 @@ namespace YSE {
       /** Register/unregister a return as a node in the wiring graph. */
       void registerReturnGraph(implementationObject* r);
       void unregisterReturnGraph(implementationObject* r);
-      /** Add a return→return edge iff it keeps the graph acyclic. Returns false
-          (edge NOT added) if it would create a cycle. Recomputes generations. */
-      bool tryAddReturnEdge(implementationObject* from, implementationObject* to);
-      /** Remove one return→return edge (by multiplicity). Recomputes generations. */
-      void removeReturnEdge(implementationObject* from, implementationObject* to);
+      /** Add a return→return edge iff it keeps the graph acyclic. Returns its id
+          for removeReturnEdge(), or 0 (edge NOT added) if it would create a cycle.
+          Recomputes generations. */
+      std::uint64_t tryAddReturnEdge(implementationObject* from, implementationObject* to);
+      /** Remove the edge with this id. Does nothing when it went with its target,
+          also when a new return has the address of that one (issue #1660).
+          Recomputes generations. */
+      void removeReturnEdge(implementationObject* from, std::uint64_t edge);
       /** The generation the wiring graph currently assigns to return @p r, or -1
           if it is not a registered return. Control-thread diagnostic (tests). */
       Int returnGenerationOf(implementationObject* r);
@@ -260,15 +264,17 @@ namespace YSE {
 
       // ─── Control-thread return→return wiring graph (issue #165 §10) ───
       // Touched ONLY on the setup/control thread, never on the audio thread, so
-      // its mutex never reaches the render path. `returnEdges[from][to]` is the
-      // multiplicity of send slots wiring return `from` into return `to`; an edge
-      // is present while the count is > 0. `returnGenPosted` caches the last
+      // its mutex never reaches the render path. `returnEdges[from]` has an
+      // edge for each send slot that wires return `from` into another return: its
+      // id, and that return. An id is never used again. `returnGenPosted` caches the last
       // generation posted to each return so recomputes only message the ones that
       // changed.
       std::mutex returnGraphMutex;
       std::unordered_set<implementationObject*> returnNodes;
-      std::unordered_map<implementationObject*, std::unordered_map<implementationObject*, int>>
+      std::unordered_map<implementationObject*,
+                         std::unordered_map<std::uint64_t, implementationObject*>>
           returnEdges;
+      std::uint64_t lastReturnEdge = 0;
       std::unordered_map<implementationObject*, Int> returnGenPosted;
 
       // The parent of each channel in the tree of the host, see trySetHostParent().
