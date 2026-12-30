@@ -35,13 +35,13 @@ namespace {
   constexpr UInt N = YSE::STANDARD_BUFFERSIZE;
   constexpr UInt RATES[] = {44100, 48000};
   constexpr int OPS = matrixFmSettings::OPERATORS;
-  using signal = std::vector<float>;
+  using audio = std::vector<float>;
 
   // One voice, played as the synth does.
   struct Voice {
     std::unique_ptr<dspVoice> voice;
     SOUND_STATUS intent = YSE::SS_STOPPED;
-    signal out;
+    audio out;
 
     explicit Voice(matrixFmVoice& prototype) : voice(prototype.clone()) {}
     void On(float note, float velocity = 1.f) {
@@ -67,7 +67,7 @@ namespace {
   // A synth of these voices without an engine, played by hand.
   struct Keys {
     implementationObject impl{nullptr};
-    signal out;
+    audio out;
 
     explicit Keys(matrixFmVoice& voice, int voices = 4) {
       impl.addVoiceGroup(&voice, voices, 0, 0, 127);
@@ -105,16 +105,16 @@ namespace {
     }
   };
 
-  signal Last(const signal& x, double seconds) {
+  audio Last(const audio& x, double seconds) {
     return {x.end() - static_cast<std::ptrdiff_t>(seconds * YSE::SAMPLERATE), x.end()};
   }
-  float Peak(const signal& x) {
+  float Peak(const audio& x) {
     float peak = 0.f;
     for (const float value : x)
       peak = std::max(peak, std::fabs(value));
     return peak;
   }
-  float Difference(const signal& a, const signal& b) {
+  float Difference(const audio& a, const audio& b) {
     REQUIRE(a.size() == b.size());
     float most = 0.f;
     for (std::size_t i = 0; i < a.size(); ++i)
@@ -122,13 +122,13 @@ namespace {
     return most;
   }
   // The largest bend in a signal: a click is a large one.
-  double Bend(const signal& x) {
+  double Bend(const audio& x) {
     double most = 0.0;
     for (std::size_t i = 2; i < x.size(); ++i)
       most = std::max(most, std::fabs(static_cast<double>(x[i]) - 2.0 * x[i - 1] + x[i - 2]));
     return most;
   }
-  double Amplitude(const signal& x, double hertz) {
+  double Amplitude(const audio& x, double hertz) {
     return TestHelpers::toneAmplitude(x.data(), x.size(), hertz / YSE::SAMPLERATE,
                                       TestHelpers::Window::BLACKMAN_HARRIS);
   }
@@ -136,7 +136,7 @@ namespace {
     return 440.0 * std::exp2((note - 69.0) / 12.0);
   }
   // Whether a sine is within a cent of this frequency: a cent beside it, 10 s have less.
-  bool InTune(const signal& x, double hertz) {
+  bool InTune(const audio& x, double hertz) {
     const double at = Amplitude(x, hertz);
     const double cent = std::exp2(1.0 / 1200.0);
     return at > Amplitude(x, hertz * cent) && at > Amplitude(x, hertz / cent);
@@ -239,7 +239,7 @@ TEST_SUITE("synth") {
         fm.modulation(i, to, p.modulation[i][to]);
     }
     fm.start(v.voice->getFrequency(), 0.6f);
-    signal wanted;
+    audio wanted;
     while (wanted.size() < v.out.size()) {
       const float* const block = fm().getPtr();
       for (UInt i = 0; i < N; ++i)
@@ -430,7 +430,7 @@ TEST_SUITE("synth") {
     v.intent = YSE::SS_WANTSTORESTART;
     v.Render(0.3);
     CHECK(v.intent == YSE::SS_PLAYING);
-    const signal sound = Last(v.out, 0.55);
+    const audio sound = Last(v.out, 0.55);
     CHECK(Bend(sound) < 1.25 * Bend(Last(v.out, 0.1)) + 0.005);
     CHECK(Peak(Last(v.out, 0.29)) > 0.3f);
   }

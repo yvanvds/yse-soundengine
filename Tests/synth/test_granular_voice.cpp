@@ -37,13 +37,13 @@ namespace {
   constexpr UInt N = YSE::STANDARD_BUFFERSIZE;
   constexpr double PI = 3.14159265358979323846;
   constexpr UInt RATES[] = {44100, 48000};
-  using signal = std::vector<float>;
+  using audio = std::vector<float>;
 
   std::shared_ptr<sampleBuffer> Make(double rate, double seconds,
                                      const std::function<double(double)>& at) {
     const auto frames = static_cast<UInt>(rate * seconds);
     auto samples = sampleBuffer::create(1, frames, static_cast<float>(rate));
-    signal values(frames);
+    audio values(frames);
     for (UInt i = 0; i < frames; ++i)
       values[i] = static_cast<float>(at(static_cast<double>(i) / rate));
     samples->setSamples(0, 0, values.data(), frames);
@@ -77,7 +77,7 @@ namespace {
   struct Voice {
     std::unique_ptr<dspVoice> voice;
     SOUND_STATUS intent = YSE::SS_STOPPED;
-    signal out;
+    audio out;
 
     explicit Voice(granularVoice& prototype) : voice(prototype.clone()) {}
     void On(float note, float velocity = 1.f) {
@@ -105,7 +105,7 @@ namespace {
   // A synth of these voices without an engine, played by hand.
   struct Keys {
     implementationObject impl{nullptr};
-    signal out;
+    audio out;
 
     explicit Keys(granularVoice& voice, int voices = 4) {
       impl.addVoiceGroup(&voice, voices, 0, 0, 127);
@@ -148,23 +148,23 @@ namespace {
     }
   };
 
-  signal Last(const signal& x, double seconds) {
+  audio Last(const audio& x, double seconds) {
     return {x.end() - static_cast<std::ptrdiff_t>(seconds * YSE::SAMPLERATE), x.end()};
   }
-  float Peak(const signal& x) {
+  float Peak(const audio& x) {
     float peak = 0.f;
     for (const float value : x)
       peak = std::max(peak, std::fabs(value));
     return peak;
   }
-  float LargestStep(const signal& x) {
+  float LargestStep(const audio& x) {
     float most = 0.f;
     for (std::size_t i = 1; i < x.size(); ++i)
       most = std::max(most, std::fabs(x[i] - x[i - 1]));
     return most;
   }
   // The mean frequency of a sine whose level moves.
-  double Frequency(const signal& x) {
+  double Frequency(const audio& x) {
     double both = 0.0;
     double one = 0.0;
     for (std::size_t i = 1; i + 1 < x.size(); ++i) {
@@ -434,7 +434,7 @@ TEST_SUITE("synth") {
       first.out.insert(first.out.end(), second.out.begin(), second.out.end());
       return first.out;
     };
-    const signal out = render(1);
+    const audio out = render(1);
     CHECK(out == render(1));
     CHECK(out != render(2));
   }

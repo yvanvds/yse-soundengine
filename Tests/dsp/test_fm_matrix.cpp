@@ -34,7 +34,7 @@ namespace {
   constexpr double PI = 3.14159265358979323846;
   constexpr UInt RATES[] = {44100, 48000};
   constexpr UInt QUALITIES[] = {1, 2, 4};
-  using signal = std::vector<float>;
+  using audio = std::vector<float>;
 
   double Decibels(double ratio) {
     return 20.0 * std::log10(ratio + 1e-20);
@@ -57,7 +57,7 @@ namespace {
     return op;
   }
 
-  void Add(fmMatrix& fm, signal& to, std::size_t count) {
+  void Add(fmMatrix& fm, audio& to, std::size_t count) {
     while (count > 0) {
       const auto part = static_cast<UInt>(std::min<std::size_t>(count, N));
       const float* const out = fm(part).getPtr();
@@ -65,21 +65,21 @@ namespace {
       count -= part;
     }
   }
-  signal Play(fmMatrix& fm, double seconds) {
-    signal out;
+  audio Play(fmMatrix& fm, double seconds) {
+    audio out;
     Add(fm, out, Samples(seconds));
     return out;
   }
 
   // Of the last second.
-  double Amplitude(const signal& x, double hertz) {
+  double Amplitude(const audio& x, double hertz) {
     const std::size_t length = Samples(1.0);
     REQUIRE(x.size() >= length);
     return TestHelpers::toneAmplitude(x.data() + (x.size() - length), length,
                                       hertz / YSE::SAMPLERATE, Window::BLACKMAN_HARRIS);
   }
   // The frequency of the partial near `hertz`, from how its phase goes on.
-  double Frequency(const signal& x, double hertz) {
+  double Frequency(const audio& x, double hertz) {
     const std::size_t length = Samples(0.5);
     const std::size_t hop = Samples(0.02);
     REQUIRE(x.size() >= length + hop);
@@ -96,14 +96,14 @@ namespace {
     return 1200.0 * std::log2(hertz / wanted);
   }
 
-  float Peak(const signal& x) {
+  float Peak(const audio& x) {
     float peak = 0.f;
     for (const float value : x)
       peak = std::max(peak, std::fabs(value));
     return peak;
   }
   // The largest bend in a signal: a click is a large one.
-  double Bend(const signal& x, std::size_t from, std::size_t to) {
+  double Bend(const audio& x, std::size_t from, std::size_t to) {
     double most = 0.0;
     for (std::size_t i = std::max<std::size_t>(from, 2); i < to; ++i)
       most = std::max(most, std::fabs(static_cast<double>(x[i]) - 2.0 * x[i - 1] + x[i - 2]));
@@ -122,8 +122,8 @@ namespace {
   }
 
   // The output filter of the class, for the signals below.
-  signal WithoutConstant(const std::vector<double>& x) {
-    signal out;
+  audio WithoutConstant(const std::vector<double>& x) {
+    audio out;
     double in = 0.0;
     double before = 0.0;
     for (const double value : x) {
@@ -133,7 +133,7 @@ namespace {
     }
     return out;
   }
-  float Difference(const signal& a, const signal& b) {
+  float Difference(const audio& a, const audio& b) {
     REQUIRE(a.size() == b.size());
     float most = 0.f;
     for (std::size_t i = 0; i < a.size(); ++i)
@@ -159,7 +159,7 @@ TEST_SUITE("dsp") {
           fm.quality(quality).set(0, Fixed(CARRIER)).set(1, Fixed(MODULATOR));
           fm.modulation(1, 0, index);
           fm.start(440.f);
-          const signal out = Play(fm, 1.1);
+          const audio out = Play(fm, 1.1);
           int heard = 0;
           for (int n = -14; n <= 14; ++n) {
             const double wanted = std::fabs(Bessel(std::abs(n), index));
@@ -190,7 +190,7 @@ TEST_SUITE("dsp") {
         fine.fine = 37.f;
         fm.set(2, fine).output(0, 0.3f).output(1, 0.3f).output(2, 0.3f);
         fm.start(key);
-        const signal out = Play(fm, 1.0);
+        const audio out = Play(fm, 1.0);
         CHECK(std::fabs(Cents(Frequency(out, 2.5 * key), 2.5 * key)) < 1.0);
         CHECK(std::fabs(Cents(Frequency(out, 333.3), 333.3)) < 1.0);
         const double wanted = 5.0 * key * std::exp2(37.0 / 1200.0);
@@ -206,10 +206,10 @@ TEST_SUITE("dsp") {
       fmMatrix fm;
       fm.set(0, Steady(3.f)).set(1, Fixed(250.f)).output(0, 0.4f).output(1, 0.4f);
       fm.start(200.f);
-      signal out = Play(fm, 0.5);
+      audio out = Play(fm, 0.5);
       fm.pitch(400.f, static_cast<UInt>(Samples(0.4)));
       Add(fm, out, Samples(0.2)); // half of the way: half an octave
-      signal middle(out.end() - static_cast<std::ptrdiff_t>(Samples(0.004)), out.end());
+      audio middle(out.end() - static_cast<std::ptrdiff_t>(Samples(0.004)), out.end());
       Add(fm, out, Samples(1.2));
       CHECK(std::fabs(Cents(Frequency(out, 1200.0), 1200.0)) < 1.0);
       CHECK(std::fabs(Cents(Frequency(out, 250.0), 250.0)) < 1.0);
@@ -253,7 +253,7 @@ TEST_SUITE("dsp") {
         for (const cell& c : w.cells)
           fm.modulation(c.from, c.to, static_cast<float>(c.index));
         fm.start(440.f);
-        const signal out = Play(fm, 0.05);
+        const audio out = Play(fm, 0.05);
 
         std::vector<double> wanted;
         std::array<double, 3> now{};
@@ -332,7 +332,7 @@ TEST_SUITE("dsp") {
       fmMatrix fm;
       fm.quality(1).set(0, Steady()).modulation(0, 0, 1.4f);
       fm.start(110.f);
-      const signal out = Play(fm, 1.1);
+      const audio out = Play(fm, 1.1);
       const std::vector<double> bins =
           TestHelpers::spectrum(out.data() + 4096, 32768, Window::BLACKMAN_HARRIS);
       const double loudest = *std::max_element(bins.begin(), bins.end());
@@ -345,7 +345,7 @@ TEST_SUITE("dsp") {
   }
 
   // A patch with a loop, and what a host can do with it, at samples that belong to no block.
-  signal Session(fmMatrix & fm, const std::function<UInt()>& length) {
+  audio Session(fmMatrix & fm, const std::function<UInt()>& length) {
     fm.quality(2);
     for (UInt i = 0; i < OPS; ++i) {
       fmMatrix::settings op = Steady(0.5f + 0.75f * static_cast<float>(i));
@@ -377,7 +377,7 @@ TEST_SUITE("dsp") {
         [&] { fm.modulation(0, 5, 1.f).modulation(1, 0, 0.f).limitIndex(false); },
         [&] { fm.release(); },
     };
-    signal out;
+    audio out;
     const auto render = [&](std::size_t count) {
       while (count > 0) {
         const auto part = static_cast<UInt>(std::min<std::size_t>(count, length()));
@@ -403,13 +403,13 @@ TEST_SUITE("dsp") {
         fmMatrix fm;
         return Session(fm, length);
       };
-      const signal whole = session([] { return N; });
+      const audio whole = session([] { return N; });
       CHECK(Peak(whole) > 0.1f);
       CHECK(session([] { return 1; }) == whole);
       CHECK(session([] { return 33; }) == whole);
       std::mt19937 random(1602); // NOLINT(cert-msc51-cpp,bugprone-random-generator-seed)
-      std::uniform_int_distribution<UInt> any(1, N);
-      CHECK(session([&] { return any(random); }) == whole);
+      // Not a std::uniform_int_distribution: what that gives depends on the standard library.
+      CHECK(session([&] { return 1 + static_cast<UInt>(random() % N); }) == whole);
     }
   }
 
@@ -456,7 +456,7 @@ TEST_SUITE("dsp") {
         op.attack = 0.01f;
         fm.set(0, op).set(1, Steady()).set(2, Steady(2.f)).modulation(1, 0, 3.f);
         fm.start(110.f);
-        signal out = Play(fm, 0.3);
+        audio out = Play(fm, 0.3);
         const std::size_t at = out.size();
         how(fm);
         Add(fm, out, Samples(0.4));
@@ -484,7 +484,7 @@ TEST_SUITE("dsp") {
         op.release = 0.12f;
         fm.quality(quality).set(0, op);
         fm.start(440.f);
-        signal out = Play(fm, 0.6);
+        audio out = Play(fm, 0.6);
         fm.release();
         CHECK_FALSE(fm.quiet());
         Add(fm, out, Samples(0.3));
@@ -492,7 +492,7 @@ TEST_SUITE("dsp") {
         // The peak of a millisecond is that of the envelope.
         const auto level = [&](double seconds) {
           const auto from = out.begin() + static_cast<std::ptrdiff_t>(Samples(seconds));
-          return Peak(signal(from, from + static_cast<std::ptrdiff_t>(Samples(0.001))));
+          return Peak(audio(from, from + static_cast<std::ptrdiff_t>(Samples(0.001))));
         };
         CHECK(level(0.04) < 1e-4f);
         CHECK(level(0.1) == doctest::Approx(0.5).epsilon(0.03));
@@ -515,7 +515,7 @@ TEST_SUITE("dsp") {
     op.sustain = 0.5f;
     fm.set(0, Fixed(5000.f)).set(1, op).modulation(1, 0, 4.f);
     fm.start(440.f);
-    signal out = Play(fm, 1.4);
+    audio out = Play(fm, 1.4);
     CHECK(Amplitude(out, 5300.0) == doctest::Approx(std::fabs(Bessel(1, 2.0))).epsilon(0.01));
     op.sustain = 1.f; // up again
     fm.set(1, op);
@@ -530,8 +530,8 @@ TEST_SUITE("dsp") {
       fmMatrix fm;
       fm.set(0, op);
       fm.start(key, velocity);
-      const signal out = Play(fm, 0.4);
-      return Peak(signal(out.end() - 4800, out.end()));
+      const audio out = Play(fm, 0.4);
+      return Peak(audio(out.end() - 4800, out.end()));
     };
     fmMatrix::settings op = Steady();
     op.level = 0.5f;
@@ -555,8 +555,8 @@ TEST_SUITE("dsp") {
       op.waveform = wave;
       fm.quality(4).set(0, op);
       fm.start(500.f);
-      const signal out = Play(fm, 1.2);
-      CHECK(Peak(signal(out.begin() + 9600, out.end())) == doctest::Approx(1.0).epsilon(0.02));
+      const audio out = Play(fm, 1.2);
+      CHECK(Peak(audio(out.begin() + 9600, out.end())) == doctest::Approx(1.0).epsilon(0.02));
       std::vector<double> levels;
       for (int k = 1; k <= 32; ++k)
         levels.push_back(Amplitude(out, 500.0 * k));
@@ -588,7 +588,7 @@ TEST_SUITE("dsp") {
   }
 
   // The part of the power of a harmonic sound that is not in tune with it, in dB.
-  double OutOfTune(const signal& x, double hertz) {
+  double OutOfTune(const audio& x, double hertz) {
     constexpr std::size_t SIZE = 32768;
     const std::vector<double> bins =
         TestHelpers::spectrum(x.data() + (x.size() - SIZE), SIZE, Window::BLACKMAN_HARRIS);
@@ -641,7 +641,7 @@ TEST_SUITE("dsp") {
       fm.start(440.f);
       return Play(fm, 0.2);
     };
-    const signal plain = render([](fmMatrix&) {});
+    const audio plain = render([](fmMatrix&) {});
     // An operator without a level, and ones that go nowhere.
     CHECK(render([](fmMatrix& fm) {
             fmMatrix::settings off = Steady(3.f);
@@ -664,7 +664,7 @@ TEST_SUITE("dsp") {
     CHECK(fm.quiet());
     fm.start(440.f);
     CHECK_FALSE(fm.quiet());
-    const signal first = Play(fm, 0.1);
+    const audio first = Play(fm, 0.1);
     CHECK(Peak(first) > 0.9f);
     // A new note is the same one, whatever sounded.
     fm.start(440.f);
@@ -734,7 +734,7 @@ TEST_SUITE("dsp") {
     fm.start(nan, nan);
     fm.pitch(infinity);
     fm.pitch(-5.f, 10);
-    const signal out = Play(fm, 0.1);
+    const audio out = Play(fm, 0.1);
     CHECK(std::all_of(out.begin(), out.end(), [](float x) { return std::isfinite(x); }));
     CHECK(fm(0).getLength() == 1);
     CHECK(fm(1000).getLength() == N);
@@ -743,7 +743,7 @@ TEST_SUITE("dsp") {
   TEST_CASE("fmMatrix: only the constructors allocate (#1602)") {
     const ScopedSampleRate rate(48000);
     fmMatrix fm;
-    signal out;
+    audio out;
     const auto play = [&] {
       const TestHelpers::ProbeScope probe;
       for (UInt i = 0; i < OPS; ++i)

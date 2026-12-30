@@ -34,14 +34,14 @@ namespace {
   constexpr UInt N = YSE::STANDARD_BUFFERSIZE;
   constexpr double PI = 3.14159265358979323846;
   constexpr UInt RATES[] = {44100, 48000};
-  using signal = std::vector<float>;
+  using audio = std::vector<float>;
 
   // A buffer of `seconds` with `at(time)` in each channel.
   std::shared_ptr<sampleBuffer> Make(double rate, double seconds,
                                      const std::function<double(double)>& at, UInt channels = 1) {
     const auto frames = static_cast<UInt>(rate * seconds);
     auto samples = sampleBuffer::create(channels, frames, static_cast<float>(rate));
-    signal values(frames);
+    audio values(frames);
     for (UInt i = 0; i < frames; ++i)
       values[i] = static_cast<float>(at(static_cast<double>(i) / rate));
     for (UInt c = 0; c < channels; ++c)
@@ -61,8 +61,8 @@ namespace {
     return static_cast<int>(seconds * YSE::SAMPLERATE / N) + 1;
   }
   // The first output.
-  signal Render(grainPlayer& cloud, const sampleBufferReader& reader, double seconds) {
-    signal out;
+  audio Render(grainPlayer& cloud, const sampleBufferReader& reader, double seconds) {
+    audio out;
     for (int i = Blocks(seconds); i > 0; --i) {
       const float* const block = cloud(reader.pin()).getPtr();
       out.insert(out.end(), block, block + N);
@@ -70,7 +70,7 @@ namespace {
     return out;
   }
 
-  double Rms(const signal& x, std::size_t from = 0) {
+  double Rms(const audio& x, std::size_t from = 0) {
     double sum = 0.0;
     for (std::size_t i = from; i < x.size(); ++i)
       sum += static_cast<double>(x[i]) * x[i];
@@ -79,7 +79,7 @@ namespace {
   double Decibels(double ratio) {
     return 20.0 * std::log10(ratio);
   }
-  float LargestStep(const signal& x) {
+  float LargestStep(const audio& x) {
     float most = 0.f;
     for (std::size_t i = 1; i < x.size(); ++i)
       most = std::max(most, std::fabs(x[i] - x[i - 1]));
@@ -88,7 +88,7 @@ namespace {
 
   // The frequency of a sine whose level moves, over the whole signal: the mean by its
   // power, from x[n-1] + x[n+1] = 2 cos(w) x[n].
-  double Frequency(const signal& x) {
+  double Frequency(const audio& x) {
     double both = 0.0;
     double one = 0.0;
     for (std::size_t i = 1; i + 1 < x.size(); ++i) {
@@ -124,7 +124,7 @@ TEST_SUITE("dsp") {
           grainPlayer cloud(1);
           cloud.seed(1601).position(c.position).speed(c.speed).pitch(c.semitones);
           cloud.reverse(c.reverse).size(200.f).density(40.f);
-          const signal out = Render(cloud, reader, 5.0);
+          const audio out = Render(cloud, reader, 5.0);
           CHECK(Rms(out) > 0.1);
           const double wanted = HZ * std::exp2(c.semitones / 12.0);
           CHECK(std::fabs(1200.0 * std::log2(Frequency(out) / wanted)) < 3.0);
@@ -163,7 +163,7 @@ TEST_SUITE("dsp") {
       grainPlayer cloud;
       cloud.seed(3).position(0.2f).speed(0.5f).size(12.f).density(700.f).spray(50.f);
       cloud.randomPitch(3.f).reverse(0.3f).spread(1.f).jitter(0.7f).window(0.4f);
-      signal out;
+      audio out;
       while (out.size() < 20000) {
         cloud(reader.pin(), length);
         REQUIRE(cloud.out(1).getLength() == length);
@@ -173,11 +173,11 @@ TEST_SUITE("dsp") {
       out.resize(20000);
       return out;
     };
-    const signal whole = render(N);
+    const audio whole = render(N);
     CHECK(Rms(whole) > 0.05);
     for (const UInt length : {1u, 37u, 100u}) {
       CAPTURE(length);
-      const signal parts = render(length);
+      const audio parts = render(length);
       float most = 0.f;
       for (std::size_t i = 0; i < whole.size(); ++i)
         most = std::max(most, std::fabs(whole[i] - parts[i]));
@@ -201,7 +201,7 @@ TEST_SUITE("dsp") {
             grainPlayer cloud(1);
             cloud.size(8000.f / density).density(density).window(window).jitter(jitter);
             Render(cloud, reader, 0.3);
-            const signal out = Render(cloud, reader, 2.0);
+            const audio out = Render(cloud, reader, 2.0);
             double mean = 0.0;
             for (const float x : out)
               mean += x;
@@ -265,13 +265,13 @@ TEST_SUITE("dsp") {
         const auto ramp = Make(recorded, SECONDS, [](double t) { return t / SECONDS; });
         const sampleBufferReader reader(ramp);
         // Two deep and in step: the bells add up to 1, so the recording comes back.
-        const auto play = [&](float position, float speed, double seconds, signal& out) {
+        const auto play = [&](float position, float speed, double seconds, audio& out) {
           grainPlayer cloud(1);
           cloud.size(100.f).density(20.f).jitter(0.f).position(position).speed(speed);
           out = Render(cloud, reader, seconds);
           return cloud.position();
         };
-        signal out;
+        audio out;
         const float end = play(0.f, 1.f, 1.8, out);
         const double seconds = static_cast<double>(out.size()) / engine;
         CHECK(end == doctest::Approx(seconds / SECONDS).epsilon(0.001));
@@ -287,7 +287,7 @@ TEST_SUITE("dsp") {
 
         CHECK(play(0.4f, 0.f, 3.0, out) == 0.4f);
         const auto late = static_cast<std::size_t>(engine);
-        const signal held(out.begin() + static_cast<std::ptrdiff_t>(late), out.end());
+        const audio held(out.begin() + static_cast<std::ptrdiff_t>(late), out.end());
         const auto ends = std::minmax_element(held.begin(), held.end());
         CHECK(*ends.first > 0.4f - 0.001f);
         CHECK(*ends.second < 0.4f + 0.06f); // a grain is a twentieth of the buffer
@@ -301,7 +301,7 @@ TEST_SUITE("dsp") {
     const sampleBufferReader reader(samples);
     grainPlayer cloud(1);
     cloud.size(1000.f).density(100.f).jitter(0.f);
-    const signal out = Render(cloud, reader, 3.0);
+    const audio out = Render(cloud, reader, 3.0);
     CHECK(cloud.grains() == grainPlayer::MOST_GRAINS);
     CHECK(cloud.started() < 220); // of 300
     CHECK(LargestStep(out) < 0.01f); // none was cut
@@ -320,7 +320,7 @@ TEST_SUITE("dsp") {
 
     grainPlayer cloud;
     cloud.size(80.f).density(100.f).position(0.6f);
-    signal out;
+    audio out;
     const auto play = [&](const sampleBufferReader& reader, int blocks) {
       for (int i = 0; i < blocks; ++i) {
         const float* const block = cloud(reader.pin()).getPtr();
@@ -372,7 +372,7 @@ TEST_SUITE("dsp") {
     const sampleBufferReader reader(samples);
     grainPlayer cloud;
     cloud.size(100.f).density(80.f);
-    signal out;
+    audio out;
     const std::function<void()> changes[] = {
         [&] { cloud.density(400.f); }, [&] { cloud.size(30.f); },   [&] { cloud.spread(1.f); },
         [&] { cloud.position(0.9f); }, [&] { cloud.window(0.6f); }, [&] { cloud.pitch(12.f); },
@@ -405,7 +405,7 @@ TEST_SUITE("dsp") {
   TEST_CASE("grainPlayer: channels, spread and reversed grains (#1601)") {
     const ScopedSampleRate rate(48000);
     auto stereo = Make(48000.0, 1.0, [](double) { return 0.5; }, 2);
-    stereo->setSamples(1, 0, signal(48000, -0.25f).data(), 48000);
+    stereo->setSamples(1, 0, audio(48000, -0.25f).data(), 48000);
     const sampleBufferReader reader(stereo);
     grainPlayer cloud;
     grainPlayer mono(1);
@@ -448,7 +448,7 @@ TEST_SUITE("dsp") {
       CAPTURE(share);
       grainPlayer one(1);
       one.seed(11).size(5.f).density(100.f).jitter(0.f).reverse(share).spray(50.f).position(0.5f);
-      const signal out = Render(one, rising, 5.0);
+      const audio out = Render(one, rising, 5.0);
       int back = 0;
       const std::size_t period = 480;
       const std::size_t grains = out.size() / period;
@@ -471,7 +471,7 @@ TEST_SUITE("dsp") {
     grainPlayer second;
     YSE::RandomSeed(16);
     grainPlayer third;
-    const signal out = render(first);
+    const audio out = render(first);
     CHECK(out != render(second));
     CHECK(out == render(third));
     first.clear().seed(8);
