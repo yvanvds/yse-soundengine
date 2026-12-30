@@ -277,23 +277,20 @@ YSE::channel& YSE::channel::send(int slot, channel& returnBus, float level, bool
   // edge for this slot is removed, so a rejected wiring leaves the graph
   // untouched (the temporary presence of both the old and new edge is legal —
   // a return may send to several returns).
-  bool newGraphEdge = false;
+  std::uint64_t newGraphEdge = 0;
   if (_isReturn) {
-    if (!CHANNEL::Manager().tryAddReturnEdge(pimpl, returnBus.pimpl)) {
+    newGraphEdge = CHANNEL::Manager().tryAddReturnEdge(pimpl, returnBus.pimpl);
+    if (newGraphEdge == 0) {
       INTERNAL::LogImpl().emit(E_ERROR,
                                "channel send: rejected — would create a cycle in the return graph");
       return *this;
     }
-    newGraphEdge = true;
   }
 
   // Accepted. Drop the slot's previous return→return edge, if any.
   SendMirror& m = _sends[slot];
-  if (m.graphEdge && m.targetImpl != nullptr) {
-    CHANNEL::Manager().removeReturnEdge(pimpl, m.targetImpl);
-  }
+  if (m.graphEdge != 0) CHANNEL::Manager().removeReturnEdge(pimpl, m.graphEdge);
   m.target = &returnBus;
-  m.targetImpl = returnBus.pimpl;
   m.level = level;
   m.preFader = preFader;
   m.graphEdge = newGraphEdge;
@@ -336,9 +333,7 @@ YSE::channel& YSE::channel::clearSend(int slot) {
   if (pimpl == nullptr) return *this;
   if (slot < 0 || slot >= _sendSlots) return *this;
   SendMirror& m = _sends[slot];
-  if (m.graphEdge && m.targetImpl != nullptr) {
-    CHANNEL::Manager().removeReturnEdge(pimpl, m.targetImpl);
-  }
+  if (m.graphEdge != 0) CHANNEL::Manager().removeReturnEdge(pimpl, m.graphEdge);
   m = SendMirror{};
   CHANNEL::messageObject msg;
   msg.ID = CHANNEL::REMOVE_SEND;

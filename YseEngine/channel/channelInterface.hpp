@@ -367,11 +367,11 @@ namespace YSE {
     int _sendSlots{0};
     struct SendMirror {
       channel* target{nullptr}; // interface identity of the target return
-      CHANNEL::implementationObject* targetImpl{
-          nullptr}; // graph key (value only; never dereferenced)
       float level{0.f};
       bool preFader{false};
-      bool graphEdge{false}; // this slot contributed a return→return graph edge
+      // The return→return graph edge of this slot, 0 when it has none. An id, as a
+      // new return can get the address of one that is gone (issue #1660).
+      std::uint64_t graphEdge{0};
     };
     std::vector<SendMirror> _sends;
 

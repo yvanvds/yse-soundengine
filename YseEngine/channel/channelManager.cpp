@@ -718,8 +718,7 @@ bool YSE::CHANNEL::managerObject::returnReachable(implementationObject* from,
     stack.pop_back();
     auto it = returnEdges.find(n);
     if (it == returnEdges.end()) continue;
-    for (auto& [next, cnt] : it->second) {
-      if (cnt <= 0) continue;
+    for (auto& [edge, next] : it->second) {
       if (next == to) return true;
       if (seen.insert(next).second) stack.push_back(next);
     }
@@ -741,8 +740,8 @@ void YSE::CHANNEL::managerObject::recomputeAndPostGenerations() {
     for (auto& [from, tos] : returnEdges) {
       if (returnNodes.find(from) == returnNodes.end()) continue;
       const Int gf = gen[from];
-      for (auto& [to, cnt] : tos) {
-        if (cnt <= 0 || returnNodes.find(to) == returnNodes.end()) continue;
+      for (auto& [edge, to] : tos) {
+        if (returnNodes.find(to) == returnNodes.end()) continue;
         if (gen[to] < gf + 1) {
           gen[to] = gf + 1;
           changed = true;
@@ -777,31 +776,30 @@ void YSE::CHANNEL::managerObject::unregisterReturnGraph(implementationObject* r)
   std::scoped_lock lk(returnGraphMutex);
   returnNodes.erase(r);
   returnEdges.erase(r); // outgoing edges
-  for (auto& [from, tos] : returnEdges) // incoming edges
-    tos.erase(r);
+  for (auto& [from, tos] : returnEdges) { // incoming edges
+    for (auto it = tos.begin(); it != tos.end();)
+      it = it->second == r ? tos.erase(it) : std::next(it);
+  }
   returnGenPosted.erase(r);
   recomputeAndPostGenerations();
 }
 
-bool YSE::CHANNEL::managerObject::tryAddReturnEdge(implementationObject* from,
-                                                   implementationObject* to) {
+std::uint64_t YSE::CHANNEL::managerObject::tryAddReturnEdge(implementationObject* from,
+                                                            implementationObject* to) {
   std::scoped_lock lk(returnGraphMutex);
   // Adding from→to closes a cycle iff `to` can already reach `from`.
-  if (returnReachable(to, from)) return false;
-  returnEdges[from][to]++;
+  if (returnReachable(to, from)) return 0;
+  const std::uint64_t edge = ++lastReturnEdge;
+  returnEdges[from].emplace(edge, to);
   recomputeAndPostGenerations();
-  return true;
+  return edge;
 }
 
-void YSE::CHANNEL::managerObject::removeReturnEdge(implementationObject* from,
-                                                   implementationObject* to) {
+void YSE::CHANNEL::managerObject::removeReturnEdge(implementationObject* from, std::uint64_t edge) {
   std::scoped_lock lk(returnGraphMutex);
   auto it = returnEdges.find(from);
   if (it == returnEdges.end()) return;
-  auto jt = it->second.find(to);
-  if (jt == it->second.end()) return;
-  if (jt->second > 0) --jt->second;
-  if (jt->second <= 0) it->second.erase(jt);
+  if (it->second.erase(edge) == 0) return;
   recomputeAndPostGenerations();
 }
 
