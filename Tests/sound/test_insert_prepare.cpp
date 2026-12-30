@@ -350,6 +350,55 @@ TEST_SUITE("sound") {
     LayoutGuard::render(2);
   }
 
+  TEST_CASE("insert: getLFO() in an insert of one's own runs at the rate of the LFO (#1655)") {
+    if (!ready()) return;
+    // Reads the LFO and mixes with it, for a quarter of a second.
+    struct Custom : YSE::DSP::dspObject {
+      void create() override {}
+      void process(MULTICHANNELBUFFER& buffer) override {
+        if (done || buffer.size() != 2) return;
+        TestHelpers::detail::probeArm();
+        const Flt value = getLFO().getBack();
+        for (std::size_t ch = 0; ch < 2; ++ch) {
+          buffer[ch] = 1.f;
+          wet = 0.f;
+          calculateImpact(buffer[ch], wet, ch);
+        }
+        TestHelpers::detail::probeDisarm();
+        allocations += TestHelpers::detail::probeCount();
+        heard += buffer[0].getLength();
+        if (heard < YSE::SAMPLERATE / 4) return;
+        read = value;
+        left = 1.f - buffer[0].getBack();
+        right = 1.f - buffer[1].getBack();
+        done = true;
+      }
+      YSE::DSP::buffer wet;
+      UInt heard = 0;
+      int allocations = 0;
+      Flt read = 0.f;
+      Flt left = 0.f;
+      Flt right = 0.f;
+      std::atomic<bool> done{false};
+    };
+    Custom custom;
+    custom.lfoType(YSE::DSP::LFO_SAW).lfoFrequency(1.f);
+
+    Source source(2);
+    YSE::sound s;
+    s.create(source);
+    s.setDSP(&custom);
+    placeAndPlay(s);
+    REQUIRE(renderUntil([&] { return custom.done.load(); }));
+    // The saw falls from 1 to 0 in a second.
+    CHECK(custom.read == doctest::Approx(0.75f).epsilon(0.02));
+    CHECK(custom.left == doctest::Approx(custom.read));
+    CHECK(custom.right == custom.left);
+    CHECK(custom.allocations == 0);
+    s.setDSP(nullptr);
+    LayoutGuard::render(2);
+  }
+
   TEST_CASE("insert: a plate reverb on a sound of 4 channels is as wet in each pair (#1654)") {
     if (!ready()) return;
     // The same tone in each channel.
