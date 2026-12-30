@@ -90,10 +90,9 @@ namespace YSE {
         band.tune(hz, BAND_Q, rate);
         rattle.length(seconds(SNAP_DECAY), rate);
         const Flt gain = detail::DrumNoiseGain(detail::DrumBandwidth(hz, BAND_Q), rate);
-        const detail::drumLine level =
-            rattleLevel.to(SNARES * get(SNAP) * hard * hard * gain, length);
+        const detail::drumLine level = rattleLevel.to(SNARES * get(SNAP) * hard * hard, length);
         for (UInt i = 0; i < length; ++i)
-          out[i] += level.at(i) * rattle.next() * band.band(white());
+          out[i] += level.at(i) * rattle.next() * band.band(gain * white());
       }
       return !skin[0].over() || (!rattle.over() && get(SNAP) > 0.f);
     }

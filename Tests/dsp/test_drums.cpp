@@ -12,6 +12,7 @@
 #include <cmath>
 #include <complex>
 #include <cstddef>
+#include <cstdint>
 #include <cstdlib>
 #include <functional>
 #include <iterator>
@@ -583,26 +584,31 @@ TEST_SUITE("dsp") {
 
   TEST_CASE("drums: a full hit peaks near 1 at every setting (#1599)") {
     const ScopedSampleRate rate(TestHelpers::rateOfRun());
-    // NOLINTNEXTLINE(bugprone-random-generator-seed,cert-msc51-cpp): the same settings in each run
-    std::mt19937 random(1599);
-    std::uniform_int_distribution<int> corner(0, 3);
     for (const std::string& name : NAMES) {
       CAPTURE(name);
       const std::unique_ptr<drum> d = Make(name);
-      d->seed(7);
       float loudest = 0.f;
-      for (int hit = 0; hit < 200; ++hit) {
+      // NOLINTNEXTLINE(bugprone-random-generator-seed,cert-msc51-cpp): repeatable, seeded below
+      std::mt19937 random;
+      for (int hit = 0; hit < 4000; ++hit) {
         CAPTURE(hit);
+        if (hit % 200 == 0) {
+          const auto seed = static_cast<std::uint32_t>(hit / 200);
+          d->seed(seed);
+          random.seed(seed);
+        }
         // At a corner of its settings, that also move while it sounds.
         for (int part = 0; part < 3; ++part) {
           for (UInt i = 0; i < d->settings(); ++i) {
             const drumSetting& s = d->setting(i);
-            const int where = corner(random);
+            // Not a std::uniform_int_distribution: what that gives depends on the standard
+            // library, and the generator is the same everywhere.
+            const auto where = random() % 4;
             d->set(i, where == 0 ? s.lowest : where == 1 ? s.highest : s.initial);
           }
           if (part == 0) d->clear().trigger();
           std::vector<float> x;
-          Append(x, *d, 6 * N);
+          Append(x, *d, 2 * N);
           REQUIRE(std::all_of(x.begin(), x.end(), [](float s) { return std::isfinite(s); }));
           loudest = std::max(loudest, Peak(x));
         }

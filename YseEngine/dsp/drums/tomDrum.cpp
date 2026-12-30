@@ -82,10 +82,9 @@ namespace YSE {
         band.tune(hz, STICK_Q, rate);
         stick.length(std::min(0.3 * seconds(), 0.12), rate);
         const Flt gain = detail::DrumNoiseGain(detail::DrumBandwidth(hz, STICK_Q), rate);
-        const detail::drumLine level =
-            stickLevel.to(STICK * get(NOISE) * hard * hard * gain, length);
+        const detail::drumLine level = stickLevel.to(STICK * get(NOISE) * hard * hard, length);
         for (UInt i = 0; i < length; ++i)
-          out[i] += level.at(i) * stick.next() * band.band(white());
+          out[i] += level.at(i) * stick.next() * band.band(gain * white());
       }
       return !skin[0].over();
     }

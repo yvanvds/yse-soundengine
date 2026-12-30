@@ -181,7 +181,11 @@ namespace YSE {
 
       /** @brief What white noise from -1 to 1 has to be multiplied by, so that the part
        *         that a filter with this bandwidth lets through has an RMS of 1. That
-       *         keeps the level of a drum the same at every pitch and sample rate. */
+       *         keeps the level of a drum the same at every pitch and sample rate.
+       *
+       *  Multiply what goes into the filter, not what comes out. When the band gets
+       *  narrower during a hit the gain goes up at once, while the filter still holds
+       *  sound of the wide band, and that would come out as a loud burst. */
       inline Flt DrumNoiseGain(Dbl bandwidth, Dbl rate) {
         return static_cast<Flt>(std::sqrt(3.0 * std::max(1.0, 0.5 * rate / bandwidth)));
       }

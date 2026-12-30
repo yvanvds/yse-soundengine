@@ -73,7 +73,7 @@ namespace YSE {
         }
         since += 1.0;
         // The band pass comes after the envelope: it takes the edge off the bursts.
-        out[i] = gain * band.band(fall.next() * white());
+        out[i] = band.band(gain * fall.next() * white());
       }
       return burst < last || !fall.over();
     }

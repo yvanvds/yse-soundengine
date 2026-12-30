@@ -9,6 +9,9 @@ namespace {
   // The squares, as multiples of the pitch. Chosen so that no two are near a simple ratio.
   constexpr std::array<Dbl, 6> RATIOS = {1.0, 1.327, 1.471, 1.786, 2.143, 2.594};
   constexpr Dbl MIDDLE_RATIO = 1.72;
+  // Below this pitch the edges of the squares are so far apart that they are heard one by
+  // one. The level then stays that of this pitch, or the edges would be far too high.
+  constexpr Dbl SPARSE = 180.0; // Hz
   constexpr Flt LOUDNESS = 0.23f; // RMS at the start
   constexpr Dbl DARKEST = 2500.0; // Hz
   constexpr Dbl OCTAVES = 1.8; // from the darkest to the brightest
@@ -71,13 +74,14 @@ namespace YSE {
       high.tune(hz, HIGH_Q, rate);
       band.tune(hz * BAND_ABOVE, BAND_Q, rate);
 
-      // Of a square with frequency f, 4 / pi^2 * f / hz of the power is above hz.
-      const Dbl above = std::min(0.4 * hertz() * MIDDLE_RATIO / hz, 1.0);
+      // Of a square with frequency f, 4 / pi^2 * f / hz of the power is above hz. These gains
+      // go with the pitch and the filter at once: a gain that lags is a burst (see
+      // DrumNoiseGain). Only the balance moves in a line.
+      const Dbl above = std::min(0.4 * std::max(hertz(), SPARSE) * MIDDLE_RATIO / hz, 1.0);
       const Dbl metal = static_cast<Dbl>(get(METAL));
-      const Flt squaresGain = LOUDNESS * static_cast<Flt>(std::sqrt(metal / (6.0 * above)));
+      const Flt squaresGain = LOUDNESS * static_cast<Flt>(1.0 / std::sqrt(6.0 * above));
       const Flt noiseGain =
-          LOUDNESS * static_cast<Flt>(std::sqrt(1.0 - metal)) *
-          detail::DrumNoiseGain(detail::DrumBandwidth(hz * BAND_ABOVE, BAND_Q), rate);
+          LOUDNESS * detail::DrumNoiseGain(detail::DrumBandwidth(hz * BAND_ABOVE, BAND_Q), rate);
 
       std::fill(out, out + length, 0.f);
       for (std::size_t s = 0; s < squares.size(); ++s) {
@@ -86,10 +90,13 @@ namespace YSE {
         for (UInt i = 0; i < length; ++i)
           out[i] += wave[i];
       }
-      const detail::drumLine squaresNow = squaresLevel.to(squaresGain, length);
-      const detail::drumLine noiseNow = noiseLevel.to(noiseGain, length);
+      const detail::drumLine squaresNow =
+          squaresLevel.to(static_cast<Flt>(std::sqrt(metal)), length);
+      const detail::drumLine noiseNow =
+          noiseLevel.to(static_cast<Flt>(std::sqrt(1.0 - metal)), length);
       for (UInt i = 0; i < length; ++i) {
-        const Flt x = squaresNow.at(i) * out[i] + noiseNow.at(i) * white();
+        const Flt x =
+            squaresGain * squaresNow.at(i) * out[i] + noiseGain * noiseNow.at(i) * white();
         out[i] = fall.next() * band.band(high.high(x));
       }
       return !fall.over();
