@@ -8,7 +8,11 @@
 // holds 100% the processed signal.
 
 #include <doctest/doctest.h>
+#include <algorithm>
 #include <cmath>
+#include <cstddef>
+#include <limits>
+#include <memory>
 #include <vector>
 #include "dsp/modules/sineWave.hpp"
 #include "dsp/modules/ringModulator.hpp"
@@ -17,8 +21,11 @@
 #include "dsp/modules/granulator.hpp"
 #include "dsp/modules/fm/difference.hpp"
 #include "dsp/fourier/fft.hpp"
+#include "headers/constants.hpp"
 #include "headers/defines.hpp"
+#include "support/alloc_probe.hpp"
 #include "support/audio_helpers.hpp"
+#include "utils/misc.hpp"
 
 static constexpr float kPi = 3.14159265358979323846f;
 
@@ -399,6 +406,241 @@ TEST_SUITE("dsp") {
       }
     }
     CHECK(sane);
+  }
+
+  // A granulator that hears a constant 1 plays the sum of the gains of its grains.
+  struct GrainSum {
+    explicit GrainSum(YSE::DSP::MODULES::granulator& g) : g(g), buf(1) {
+      g.prepare(1);
+    }
+    const float* next() {
+      buf[0] = 1.f;
+      const TestHelpers::ProbeScope probe;
+      g.process(buf);
+      allocations += TestHelpers::g_alloc_count.load();
+      return buf[0].getPtr();
+    }
+    YSE::DSP::MODULES::granulator& g;
+    MULTICHANNELBUFFER buf;
+    int allocations = 0;
+  };
+
+  TEST_CASE("granulator: no more than maxGrains grains play, and none allocates (#1635)") {
+    // A grain that found all places taken got a new one, allocated in process().
+    YSE::RandomSeed(1635);
+    YSE::DSP::MODULES::granulator g(48000, 16);
+    g.grainFrequency(100).grainLength(24000);
+    GrainSum grains(g);
+    float most = 0.f;
+    float largestStep = 0.f;
+    float last = 0.f;
+    for (int b = 0; b < 2000; ++b) {
+      const float* out = grains.next();
+      for (UInt i = 0; i < YSE::STANDARD_BUFFERSIZE; ++i) {
+        most = std::fmax(most, out[i]);
+        // The recording is all ones from here on, so only the fades move the sum.
+        if (b > 1000) largestStep = std::fmax(largestStep, std::fabs(out[i] - last));
+        last = out[i];
+      }
+    }
+    CHECK(grains.allocations == 0);
+    CHECK(most < 16.2f); // the last step of a fade in can go just over 1
+    CHECK(most > 12.f); // and the places are used
+    // A grain that is cut off to make room steps by 1. All 16 in a fade out, 0.16.
+    CHECK(largestStep < 0.2f);
+  }
+
+  TEST_CASE("granulator: a grain of any length ends and gives its place back (#1635)") {
+    // One of less than 300 samples never left its fade in, or played on for ever.
+    // With a limit that leaves a granulator without places.
+    struct Lengths {
+      UInt length;
+      UInt random;
+    };
+    for (const Lengths& l : {Lengths{1, 0}, Lengths{50, 0}, Lengths{100, 0}, Lengths{101, 0},
+                             Lengths{200, 0}, Lengths{299, 0}, Lengths{300, 0}, Lengths{301, 0},
+                             Lengths{302, 0}, Lengths{1000, 0}, Lengths{100, 400}}) {
+      CAPTURE(l.length);
+      CAPTURE(l.random);
+      YSE::RandomSeed(1635);
+      YSE::DSP::MODULES::granulator g(4800, 4);
+      g.grainFrequency(50).grainLength(l.length, l.random);
+      GrainSum grains(g);
+      // The first grains can still play the silence from before the recording.
+      for (int b = 0; b < 400; ++b)
+        grains.next();
+      double heard = 0.;
+      for (int b = 0; b < 400; ++b) {
+        const float* out = grains.next();
+        for (UInt i = 0; i < YSE::STANDARD_BUFFERSIZE; ++i)
+          heard += out[i];
+      }
+      if (l.length > 1) CHECK(heard > 0.);
+      // No more grains: the last ones end.
+      g.grainFrequency(0);
+      for (int b = 0; b < 100; ++b)
+        grains.next();
+      const float* out = grains.next();
+      float left = 0.f;
+      for (UInt i = 0; i < YSE::STANDARD_BUFFERSIZE; ++i)
+        left = std::fmax(left, std::fabs(out[i]));
+      CHECK(left == 0.f);
+    }
+  }
+
+  TEST_CASE("granulator: the default has a place for 100 grains of a second each second (#1635)") {
+    std::vector<float> heard[2];
+    for (bool roomy : {false, true}) {
+      YSE::RandomSeed(1635);
+      auto g = roomy ? std::make_unique<YSE::DSP::MODULES::granulator>(YSE::SAMPLERATE * 5, 2000)
+                     : std::make_unique<YSE::DSP::MODULES::granulator>();
+      g->grainFrequency(100).grainLength(YSE::SAMPLERATE);
+      GrainSum grains(*g);
+      for (int b = 0; b < 4000; ++b) {
+        const float* out = grains.next();
+        heard[roomy].insert(heard[roomy].end(), out, out + YSE::STANDARD_BUFFERSIZE);
+      }
+    }
+    CHECK(heard[0] == heard[1]); // so no grain was left out
+  }
+
+  TEST_CASE("granulator: a grain plays at 1 + grainTranspose, backwards below 0 (#1639)") {
+    // The recording is always the same ramp, so the step of the output is the speed.
+    constexpr UInt poolSize = 4096;
+    struct Speeds {
+      Flt transpose;
+      Flt speed;
+    };
+    for (const Speeds& s : {Speeds{0.f, 1.f}, Speeds{1.f, 2.f}, Speeds{-0.5f, 0.5f},
+                            Speeds{-1.f, 0.f}, Speeds{-2.f, -1.f}, Speeds{-3.f, -2.f}}) {
+      CAPTURE(s.transpose);
+      YSE::RandomSeed(1639);
+      YSE::DSP::MODULES::granulator g(poolSize, 1);
+      g.grainFrequency(100).grainLength(3000).grainTranspose(s.transpose);
+      g.prepare(1);
+      MULTICHANNELBUFFER buf(1);
+      UInt pos = 0;
+      int steps = 0;
+      int wraps = 0;
+      float last = 0.f;
+      // Half speed holds every sample twice, so compare two samples apart.
+      float before = 0.f;
+      const float expected = 2.f * s.speed / poolSize;
+      const float wrap = s.speed < 0.f ? 1.f : -1.f;
+      for (int b = 0; b < 1000; ++b) {
+        float* p = buf[0].getPtr();
+        for (UInt i = 0; i < YSE::STANDARD_BUFFERSIZE; ++i) {
+          p[i] = static_cast<float>(pos) / poolSize;
+          pos = (pos + 1) % poolSize;
+        }
+        g.process(buf);
+        for (UInt i = 0; i < YSE::STANDARD_BUFFERSIZE; ++i) {
+          if (p[i] != 0.f && p[i] - before == expected) steps++;
+          if (p[i] - before == expected + wrap) wraps++;
+          before = last;
+          last = p[i];
+        }
+      }
+      CHECK(steps > 20000);
+      if (s.speed != 0.f) CHECK(wraps > 0);
+    }
+  }
+
+  TEST_CASE("granulator: no grainTranspose reads outside the recording (#1639)") {
+    // Backwards ran off the start of the recording, and a step longer than the
+    // recording off its end. The sanitizer is the full check; without one a read
+    // far outside crashes, and any other is not the constant 1.
+    constexpr float inf = std::numeric_limits<float>::infinity();
+    constexpr float nan = std::numeric_limits<float>::quiet_NaN();
+    constexpr float big = std::numeric_limits<float>::max();
+    struct Transpose {
+      Flt pitch;
+      Flt random;
+    };
+    for (const Transpose& t :
+         {Transpose{0.f, 2.f}, Transpose{-2.f, 0.f}, Transpose{-1.f, 1e-6f}, Transpose{-1.3f, 0.f},
+          Transpose{5000.f, 0.f}, Transpose{-5000.f, 0.f}, Transpose{0.f, 5000.f},
+          Transpose{big, 0.f}, Transpose{-big, big}, Transpose{0.f, big}, Transpose{inf, 0.f},
+          Transpose{-inf, 0.f}, Transpose{0.f, inf}, Transpose{nan, 0.f}, Transpose{0.f, nan}}) {
+      CAPTURE(t.pitch);
+      CAPTURE(t.random);
+      YSE::RandomSeed(1639);
+      YSE::DSP::MODULES::granulator g(600, 1);
+      g.grainFrequency(400).grainLength(4800).grainTranspose(t.pitch, t.random);
+      GrainSum grains(g);
+      for (int b = 0; b < 100; ++b)
+        grains.next(); // the recording is all ones after this
+      float most = 0.f;
+      bool inside = true;
+      for (int b = 0; b < 1000; ++b) {
+        const float* out = grains.next();
+        for (UInt i = 0; i < YSE::STANDARD_BUFFERSIZE; ++i) {
+          inside = inside && out[i] >= 0.f && out[i] < 1.01f;
+          most = std::fmax(most, out[i]);
+        }
+      }
+      CHECK(inside);
+      CHECK(most >= 1.f);
+    }
+  }
+
+  // What a granulator makes of tones, one in each channel.
+  std::vector<std::vector<float>> granulate(const std::vector<float>& frequencies, Flt impact,
+                                            bool dry = false) {
+    YSE::RandomSeed(1640);
+    YSE::DSP::MODULES::granulator g(4800, 32);
+    g.grainFrequency(200).grainLength(1000, 500).grainTranspose(0.2f, 0.5f).gain(0.7f);
+    g.impact(impact);
+    const auto channels = static_cast<UInt>(frequencies.size());
+    g.prepare(channels);
+    MULTICHANNELBUFFER buf(channels);
+    std::vector<std::vector<float>> out(channels);
+    std::size_t at = 0;
+    for (int b = 0; b < 400; ++b) {
+      for (UInt ch = 0; ch < channels; ++ch) {
+        float* p = buf[ch].getPtr();
+        for (UInt i = 0; i < YSE::STANDARD_BUFFERSIZE; ++i)
+          p[i] =
+              0.5f * std::sin(2.0f * kPi * frequencies[ch] * static_cast<float>(at + i) / 48000.0f);
+      }
+      at += YSE::STANDARD_BUFFERSIZE;
+      if (!dry) g.process(buf);
+      for (UInt ch = 0; ch < channels; ++ch)
+        out[ch].insert(out[ch].end(), buf[ch].getPtr(), buf[ch].getPtr() + buf[ch].getLength());
+    }
+    return out;
+  }
+
+  TEST_CASE("granulator: every channel plays its own sound, all with the same grains (#1640)") {
+    // Only channel 0 was granulated, the others stayed dry. Each has to be what a
+    // mono granulator with the same grains makes of it.
+    const std::vector<float> frequencies = {220.f, 330.f, 220.f, 500.f};
+    const auto all = granulate(frequencies, 1.f);
+    for (std::size_t ch = 0; ch < frequencies.size(); ++ch) {
+      CAPTURE(ch);
+      const auto alone = granulate({frequencies[ch]}, 1.f);
+      CHECK(all[ch] == alone[0]);
+      CHECK(all[ch] != granulate({frequencies[ch]}, 1.f, true)[0]);
+      CHECK(*std::max_element(all[ch].begin(), all[ch].end()) > 0.5f);
+    }
+    CHECK(all[0] != all[1]);
+    CHECK(all[0] == all[2]);
+  }
+
+  TEST_CASE("granulator: impact mixes the grains with the input (#1640)") {
+    const std::vector<float> frequencies = {220.f, 330.f};
+    const auto dry = granulate(frequencies, 1.f, true);
+    const auto wet = granulate(frequencies, 1.f);
+    CHECK(granulate(frequencies, 0.f) == dry);
+    const auto mixed = granulate(frequencies, 0.25f);
+    for (std::size_t ch = 0; ch < frequencies.size(); ++ch) {
+      CAPTURE(ch);
+      float worst = 0.f;
+      for (std::size_t i = 0; i < mixed[ch].size(); ++i)
+        worst =
+            std::fmax(worst, std::fabs(mixed[ch][i] - (0.75f * dry[ch][i] + 0.25f * wet[ch][i])));
+      CHECK(worst < 1e-5f);
+    }
   }
 
   TEST_CASE("granulator: setter/getter round-trips for grain parameters") {

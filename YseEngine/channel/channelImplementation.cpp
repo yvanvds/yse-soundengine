@@ -10,6 +10,8 @@
 
 #include "../internalHeaders.h"
 #include <algorithm>
+#include <cassert>
+#include <mutex>
 
 YSE::CHANNEL::implementationObject::implementationObject(channel* head)
   : head(head),
@@ -419,8 +421,8 @@ void YSE::CHANNEL::implementationObject::postMixProcess() {
   // Publish pre-volume peak for VU consumers: the largest magnitude, so a
   // block that stays below 0 does not read as silence (#1360). The meter
   // block is published atomically and never resized in place (issue #839);
-  // the std::min guards against a block whose count lags an `out` resize
-  // within the same reconfiguration tick.
+  // takeLayout() changes it together with `out`, and the std::min only guards
+  // that.
   if (meterBlock* m = meters.load(std::memory_order_acquire)) {
     const UInt n = (UInt)std::min(out.size(), (std::size_t)m->count);
     for (UInt i = 0; i < n; ++i) {
@@ -634,15 +636,9 @@ void YSE::CHANNEL::implementationObject::setup() {
   if (objectStatus >= OBJECT_CREATED) {
     if (objectStatus == OBJECT_READY) return;
 
-    const UInt numOutputs = CHANNEL::Manager().getNumberOfOutputs();
-    out.resize(numOutputs);
-    outConf.resize(numOutputs);
-    publishMeterBlock(numOutputs);
-    for (UInt i = 0; i < numOutputs; i++) {
-      outConf[i].angle = CHANNEL::Manager().getOutputAngle(i);
-      outConf[i].isLFE = CHANNEL::Manager().getOutputIsLFE(i);
-    }
-    computeEffectiveSpeakerWeights(outConf);
+    // Not beside setChannelConf(): either that prepares this channel for its
+    // layout, or the layout is the one that is used here.
+    const std::scoped_lock lock(CHANNEL::Manager().layoutMutex);
 
     // Size the send-slot vector exactly once, here on the slow pool, before the
     // channel ever reaches the render path (issue #165). Never resized
@@ -653,63 +649,61 @@ void YSE::CHANNEL::implementationObject::setup() {
       sends.resize(sendSlotCount > 0 ? (std::size_t)sendSlotCount : 0);
       sendsSized = true;
     }
-    sizeSendTaps(numOutputs);
-    sizeSliceBuffers(numOutputs);
+
+    const outputLayout& layout = CHANNEL::Manager().getLayout();
+    prepareLayout(layout);
+    takeLayout(layout);
 
     objectStatus = OBJECT_SETUP;
   }
 }
 
-void YSE::CHANNEL::implementationObject::resize(bool deep) {
-  const UInt numOutputs = CHANNEL::Manager().getNumberOfOutputs();
-  out.resize(numOutputs);
-  outConf.resize(numOutputs);
-  publishMeterBlock(numOutputs);
-  for (UInt i = 0; i < numOutputs; i++) {
-    outConf[i].angle = CHANNEL::Manager().getOutputAngle(i);
-    outConf[i].isLFE = CHANNEL::Manager().getOutputIsLFE(i);
-  }
-  computeEffectiveSpeakerWeights(outConf);
-  sizeSendTaps(numOutputs);
-  sizeSliceBuffers(numOutputs);
-  if (deep) {
-    for (auto i = children.begin(); i != children.end(); ++i) {
-      (*i)->resize(true);
-    }
+void YSE::CHANNEL::implementationObject::prepareLayout(const outputLayout& layout) {
+  const std::size_t count = layout.outputs.size();
+  if (!sendsSized || out.size() == count) return;
 
-    for (const auto& slice : slices) {
-      for (auto i = slice.sounds.begin(); i != slice.sounds.end(); ++i) {
-        (*i)->resize();
-      }
-    }
-  }
+  next.outConf.resize(count);
+  next.out.resize(count);
+  // The device plays what is left of the last block from `out`, also when the
+  // layout has just changed: no sound of an earlier layout there.
+  for (auto& b : next.out)
+    b = 0.0f;
+  // Every slice but 0 (which uses `out`) owns one buffer per output, for all
+  // MAX_SLICES so opening a slice on the audio thread never allocates (issue
+  // #860).
+  for (std::size_t i = 1; i < next.slices.size(); ++i)
+    next.slices[i].resize(count);
+  // Each slot's tap holds one block per output (issue #859).
+  next.taps.resize(sends.size());
+  for (auto& tap : next.taps)
+    tap.resize(count);
+  next.meters = meterBlockFor(static_cast<UInt>(count));
 }
 
-void YSE::CHANNEL::implementationObject::sizeSliceBuffers(UInt numOutputs) {
-  // Every slice but 0 (which uses `out`) owns one buffer per output, sized up
-  // front for all MAX_SLICES so opening a slice on the audio thread never
-  // allocates (issue #860). Sized wherever `out` is: on the slow pool before
-  // the channel is live, and on the audio thread at a device reconfiguration,
-  // where `out` reallocates too.
-  for (std::size_t i = 1; i < slices.size(); ++i) {
-    slices[i].buffers.resize(numOutputs);
+void YSE::CHANNEL::implementationObject::takeLayout(const outputLayout& layout) {
+  const std::size_t count = layout.outputs.size();
+  if (out.size() != count) {
+    assert(next.out.size() == count && next.taps.size() == sends.size());
+    for (std::size_t i = 0; i < std::min(out.size(), count); ++i)
+      next.out[i] = out[i];
+    out.swap(next.out);
+    outConf.swap(next.outConf);
+    for (std::size_t i = 1; i < slices.size(); ++i)
+      slices[i].buffers.swap(next.slices[i]);
+    for (std::size_t i = 0; i < sends.size(); ++i)
+      sends[i].tap.swap(next.taps[i]);
+    meters.store(next.meters, std::memory_order_release);
+    clearMeters();
   }
-}
-
-void YSE::CHANNEL::implementationObject::sizeSendTaps(UInt numOutputs) {
-  // Each slot's tap buffer holds one block per output (issue #859). Sized
-  // wherever `out` is: on the slow pool before the channel is live, and on the
-  // audio thread at a device reconfiguration, where `out` reallocates too.
-  for (auto& s : sends) {
-    s.tap.resize(numOutputs);
-  }
+  std::copy(layout.outputs.begin(), layout.outputs.end(), outConf.begin());
+  layoutTaken = &layout;
 }
 
 void YSE::CHANNEL::implementationObject::computeEffectiveSpeakerWeights(
     std::vector<output>& outConf) {
   // The density-compensation term effective[i] = Σ_j overlap(angle_i, angle_j)
   // depends only on the speaker geometry, not on the source or the audio block.
-  // Precompute it here (layout-change time) so toChannels() can read it instead
+  // Precompute it here (once for a layout) so toChannels() can read it instead
   // of paying the O(N^2) cos cost per source channel per block (issue #211).
   // LFE outputs are excluded from the azimuth pan, matching toChannels() which
   // skips them in both the i and j loops (issue #203); their effective is left
@@ -734,7 +728,7 @@ Bool YSE::CHANNEL::implementationObject::readyCheck() {
     return false;
   }
   if (objectStatus == OBJECT_SETUP) {
-    if (outConf.size() == CHANNEL::Manager().getNumberOfOutputs()) {
+    if (layoutTaken == &CHANNEL::Manager().getRenderedLayout()) {
       objectStatus = OBJECT_READY;
       return true;
     }
@@ -905,10 +899,10 @@ void YSE::CHANNEL::implementationObject::adjustVolume() {
 }
 
 int YSE::CHANNEL::implementationObject::getNumOutputs() const {
-  // Read the published meter block, not out.size(): `out` is resized in place
-  // on the slow pool (setup) / audio thread (resize) and its metadata would
-  // race a control-thread read exactly like the meters did (issue #839). The
-  // block's count is set from the same numOutputs in the same call sites.
+  // Read the published meter block, not out.size(): `out` changes on the slow
+  // pool (setup) / audio thread (takeLayout) and its metadata would race a
+  // control-thread read exactly like the meters did (issue #839). The block has
+  // the same count.
   const meterBlock* m = meters.load(std::memory_order_acquire);
   return m == nullptr ? 0 : static_cast<int>(m->count);
 }
@@ -947,15 +941,10 @@ float YSE::CHANNEL::implementationObject::getPeakLinearPostCombined() const {
   return peak;
 }
 
-void YSE::CHANNEL::implementationObject::publishMeterBlock(UInt numOutputs) {
-  // Reuse the current block when the count is unchanged (e.g. a repeated
-  // setup() pass): peaks keep their cells and no memory is retired.
-  const meterBlock* current = meters.load(std::memory_order_relaxed);
-  if (current != nullptr && current->count == numOutputs) return;
-  // Never resize a published block: allocate a fresh one (zeroed cells) and
-  // publish it with release so readers that acquire the pointer see fully
-  // constructed storage. The old block stays alive in meterBlockOwner until
-  // the impl is destroyed, so a concurrent reader can finish with it safely.
-  meterBlockOwner.emplace_back(std::make_unique<meterBlock>(numOutputs));
-  meters.store(meterBlockOwner.back().get(), std::memory_order_release);
+YSE::CHANNEL::meterBlock* YSE::CHANNEL::implementationObject::meterBlockFor(UInt numOutputs) {
+  // Never resize a block: a reader can have it.
+  for (const auto& block : meterBlockOwner)
+    if (block->count == numOutputs) return block.get();
+  meterBlockOwner.push_back(std::make_unique<meterBlock>(numOutputs));
+  return meterBlockOwner.back().get();
 }

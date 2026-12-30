@@ -14,6 +14,8 @@
 #include "../dsp/panner.hpp"
 
 #include <algorithm> // std::reverse / std::fill in fadeOutReleasedSource() (#1337)
+#include <cassert>
+#include <mutex>
 #include <thread> // std::this_thread::yield in releaseBorrowedSource() (#1337)
 #include <cmath> // std::cos / std::pow float overloads in the panner hot path (#214)
 
@@ -420,21 +422,48 @@ void YSE::SOUND::implementationObject::setup() {
 }
 
 void YSE::SOUND::implementationObject::resize() {
-  const UInt numOutputs = CHANNEL::Manager().getNumberOfOutputs();
-  lastGain.resize(numOutputs);
-  for (UInt i = 0; i < lastGain.size(); i++) {
-    lastGain[i].resize(buffer->size(), 0.0f);
+  // Not beside setChannelConf(): either that prepares this sound for its layout,
+  // or the layout is the one that is used here.
+  const std::scoped_lock lock(CHANNEL::Manager().layoutMutex);
+  const Int channels = static_cast<Int>(buffer->size());
+  if (channels != gainChannels) lastGain.clear();
+  gainChannels = channels;
+  const UInt outputs = CHANNEL::Manager().getNumberOfOutputs();
+  prepareLayout(outputs);
+  takeLayout(outputs);
+}
+
+void YSE::SOUND::implementationObject::prepareLayout(UInt outputs) {
+  if (gainChannels < 0 || lastGain.size() == outputs) return;
+  const std::size_t channels = static_cast<std::size_t>(gainChannels);
+  // Off the audio thread (issue #212): the callback path only reads/cheap-writes
+  // these, never resizes them.
+  next.lastGain.resize(outputs);
+  for (auto& gains : next.lastGain)
+    gains.resize(channels);
+  next.finalGainCache.resize(outputs);
+  for (auto& gains : next.finalGainCache)
+    gains.resize(channels);
+  next.initGainScratch.resize(outputs);
+}
+
+void YSE::SOUND::implementationObject::takeLayout(UInt outputs) {
+  if (lastGain.size() != outputs) {
+    assert(next.lastGain.size() == outputs);
+    // An output that stays goes on from its gain, a new one fades in.
+    for (std::size_t j = 0; j < outputs; ++j) {
+      if (j < lastGain.size()) {
+        std::copy(lastGain[j].begin(), lastGain[j].end(), next.lastGain[j].begin());
+      } else {
+        std::fill(next.lastGain[j].begin(), next.lastGain[j].end(), 0.f);
+      }
+    }
+    lastGain.swap(next.lastGain);
+    finalGainCache.swap(next.finalGainCache);
+    initGainScratch.swap(next.initGainScratch);
   }
-  // Pre-size the gain cache and pan scratch off the audio thread (issue #212):
-  // the callback path only reads/cheap-writes these, never resizes them. Same
-  // [output][source] shape as lastGain.
-  finalGainCache.resize(numOutputs);
-  for (UInt i = 0; i < finalGainCache.size(); i++) {
-    finalGainCache[i].resize(buffer->size(), 0.0f);
-  }
-  initGainScratch.resize(numOutputs, 0.0f);
-  // The speaker layout / channel count just changed, so any cached gains are
-  // stale — force a recompute on the next toChannels().
+  // The outputs may have moved, so any cached gains are stale — force a recompute
+  // on the next toChannels().
   gainDirty = true;
 }
 
@@ -446,7 +475,7 @@ Bool YSE::SOUND::implementationObject::readyCheck() {
     return false;
   }
   if (objectStatus == OBJECT_SETUP) {
-    if (lastGain.size() == CHANNEL::Manager().getNumberOfOutputs()) {
+    if (lastGain.size() == CHANNEL::Manager().getRenderedLayout().outputs.size()) {
       objectStatus = OBJECT_READY;
       return true;
     }

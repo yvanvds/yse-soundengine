@@ -200,7 +200,8 @@ namespace YSE {
      *  Two sounds cannot share a name: the second ``name()`` is rejected and
      *  logged via the engine's error path; the first registration wins. The
      *  bus is only live between ``System::init()`` and ``System::close()`` —
-     *  naming a sound while the engine is down is a no-op.
+     *  naming a sound while the engine is down is a no-op, and a name holds for
+     *  one session: call ``name()`` again after the next ``init()``.
      *
      *  @param n The name, or ``""`` to make the sound anonymous again.
      *  @return ``*this`` for fluent chaining.
@@ -459,6 +460,11 @@ namespace YSE {
     // addresses for this sound. No-ops while the engine bus is down.
     void registerOnBus();
     void unregisterFromBus();
+    // Whether this sound has its name on the bus of this session.
+    bool isOnBus() const;
+
+    // What every create() does first.
+    void startCreate();
 
     // `pimpl`, or nullptr when there is none. Lets go of an implementation whose
     // source the engine refused (issue #1565). Every call that needs the
@@ -499,11 +505,12 @@ namespace YSE {
     channel* _parent;
 
     // Bus addressing state. Empty name = anonymous = not on the bus.
-    // Handles index 0 = volume, 1 = speed, 2 = position. _busOwner is true
-    // only when this sound won the name and holds live subscriptions.
+    // Handles index 0 = volume, 1 = speed, 2 = position. _busClaim is what the
+    // bus gave this sound for the name, 0 when it has none. It can be one of an
+    // earlier session: ask isOnBus().
     std::string _name;
     std::uint64_t _busHandles[3]{0, 0, 0};
-    bool _busOwner{false};
+    std::uint64_t _busClaim{0};
 
     friend class SOUND::implementationObject;
     // The control-thread occlusion driver reads _pos / pimpl / _occlusionValue

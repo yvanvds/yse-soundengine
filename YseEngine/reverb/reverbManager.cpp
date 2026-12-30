@@ -94,6 +94,10 @@ void YSE::REVERB::managerObject::setOutputChannels(Int value) {
   reverbDSPObject.channels(value);
 }
 
+void YSE::REVERB::managerObject::prepareOutputChannels(UInt count) {
+  reverbDSPObject.reserve(count);
+}
+
 YSE::reverb& YSE::REVERB::managerObject::getGlobalReverb() {
   return globalReverb;
 }

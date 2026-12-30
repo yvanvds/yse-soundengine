@@ -318,6 +318,14 @@ void YSE::INTERNAL::reverbDSP::channels(Int value) {
   channel.ensure(static_cast<size_t>(value));
 }
 
+void YSE::INTERNAL::reverbDSP::reserve(UInt count) {
+  channel.reserve(count);
+  // Those of an earlier session can have the tuning of another sample rate.
+  for (std::size_t i = channel.size(); i < channel.prepared(); i++) {
+    if (channel[i].builtRate != SAMPLERATE) channel[i].retune();
+  }
+}
+
 void YSE::INTERNAL::reverbDSP::prepare(UInt count) {
   dspObject::prepare(count);
   channel.reserve(count);

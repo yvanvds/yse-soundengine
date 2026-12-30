@@ -28,6 +28,7 @@
 #include "dsp/modules/delay/feedbackDelay.hpp"
 #include "dsp/modules/delay/lowpassDelay.hpp"
 #include "dsp/modules/filters/sweep.hpp"
+#include "dsp/modules/granulator.hpp"
 #include "dsp/modules/morphingReverb.hpp"
 #include "dsp/modules/phaser.hpp"
 #include "dsp/modules/plateReverb.hpp"
@@ -250,6 +251,57 @@ TEST_SUITE("sound") {
         LayoutGuard::render(2);
       }
     }
+  }
+
+  TEST_CASE("insert: a granulator on a stereo sound plays both sides (#1640)") {
+    if (!ready()) return;
+    // The right side is half as loud as the left one, before and after.
+    struct Sides : Source {
+      Sides() : Source(2) {}
+      void process(YSE::SOUND_STATUS& intent) override {
+        Source::process(intent);
+        samples[0] = 0.5f;
+        samples[1] = 0.25f;
+      }
+    };
+    struct Listener : YSE::DSP::dspObject {
+      void create() override {}
+      void process(MULTICHANNELBUFFER& buffer) override {
+        if (buffer.size() != 2) return;
+        const Flt* const left = buffer[0].getPtr();
+        const Flt* const right = buffer[1].getPtr();
+        for (UInt i = 0; i < buffer[0].getLength(); ++i) {
+          if (right[i] != 0.5f * left[i]) ++different;
+          if (left[i] == 0.f) ++silent; // the input never is
+          if (left[i] != 0.f) ++heard;
+        }
+      }
+      std::atomic<int> different{0};
+      std::atomic<int> silent{0};
+      std::atomic<int> heard{0};
+    };
+    probeStart start;
+    MODULES::granulator granulator(4800, 8);
+    granulator.grainFrequency(20).grainLength(1000);
+    probeEnd end;
+    Listener listener;
+    start.link(granulator);
+    granulator.link(end);
+    end.link(listener);
+
+    Sides source;
+    YSE::sound s;
+    s.create(source);
+    s.setDSP(&start);
+    placeAndPlay(s);
+    REQUIRE(renderUntil([&] { return end.blocks > 200; }));
+    CHECK(end.width.load() == 2);
+    CHECK(end.allocations.load() == 0);
+    CHECK(listener.different.load() == 0);
+    CHECK(listener.heard.load() > 1000);
+    CHECK(listener.silent.load() > 1000);
+    s.setDSP(nullptr);
+    LayoutGuard::render(2);
   }
 
   TEST_CASE("insert: the chain of a synth follows the output layout without allocating (#1632)") {

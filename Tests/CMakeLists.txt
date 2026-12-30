@@ -561,6 +561,7 @@ set(YSE_TEST_SOURCES
   channel/test_channel_metering.cpp
   channel/test_channel_bus.cpp
   channel/test_channel_layout.cpp
+  channel/test_layout_change.cpp
   channel/test_channel_dsp.cpp
   channel/test_channel_sends.cpp
   channel/test_render_golden.cpp

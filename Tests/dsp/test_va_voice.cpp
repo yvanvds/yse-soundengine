@@ -26,6 +26,7 @@
 #include <complex>
 #include <cstddef>
 #include <memory>
+#include <string>
 #include <thread>
 #include <vector>
 #include "synth/vaVoice.hpp"
@@ -904,6 +905,43 @@ TEST_SUITE("dsp") {
           CHECK(same);
           CHECK(rmsOf(now) > 0.005);
         }
+      }
+    }
+  }
+
+  // ─── the LFO (#1637) ────────────────────────────────────────────────────────
+
+  TEST_CASE("vaVoice: an LFO that is off, or at 0 Hz, moves nothing (#1637)") {
+    struct route {
+      std::string name;
+      aFlt vaParams::* depth;
+      float amount;
+    };
+    const auto render = [](const route& to, float amount, YSE::DSP::LFO_TYPE shape, float rate) {
+      vaVoice v;
+      vaParams& p = v.parameters();
+      plainPatch(p, YSE::SYNTH::VA_WAVETABLE);
+      p.cutoff.store(1000.f);
+      p.lfoType.store(shape);
+      p.lfoRate.store(rate);
+      (p.*to.depth).store(amount);
+      return steady(v, 57.f, 4096);
+    };
+    for (const route& to :
+         {route{"pitch", &vaParams::lfoToPitch, 12.f}, route{"cutoff", &vaParams::lfoToCutoff, 2.f},
+          route{"wavetable", &vaParams::lfoToWavetable, 0.5f}}) {
+      CAPTURE(to.name);
+      const std::vector<float> still = render(to, 0.f, YSE::DSP::LFO_SINE, 5.f);
+      REQUIRE(rmsOf(still) > 0.01);
+      const bool none = render(to, to.amount, YSE::DSP::LFO_NONE, 5.f) == still;
+      CHECK(none);
+      for (int shape = YSE::DSP::LFO_SAW; shape < YSE::DSP::LFO_COUNT_; ++shape) {
+        CAPTURE(shape);
+        const auto type = static_cast<YSE::DSP::LFO_TYPE>(shape);
+        const bool zero = render(to, to.amount, type, 0.f) == still;
+        CHECK(zero);
+        const bool runs = render(to, to.amount, type, 5.f) != still;
+        CHECK(runs);
       }
     }
   }

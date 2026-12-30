@@ -73,6 +73,7 @@
 #include "patcher/patcherImplementation.h"
 #include "patcher/sinks.hpp"
 #include "support/log_sink_mutex.hpp"
+#include "support/midi_port_list.hpp"
 #include "support/timer_pacing.hpp"
 
 using YSE::MIDI::inEvent;
@@ -233,23 +234,12 @@ namespace {
            std::to_string(++serial);
   }
 
-  // The index of the MIDI input whose listed name contains `name`; -1 when
-  // there is none.
   int findInput(const std::string& name) {
-    auto& devices = YSE::MIDI::DeviceManager();
-    const unsigned int count = devices.getNumMidiInDevices();
-    for (unsigned int i = 0; i < count; i++) {
-      if (devices.getMidiInDeviceName(i).find(name) != std::string::npos)
-        return static_cast<int>(i);
-    }
-    return -1;
+    return TestHelpers::findMidiPort(name, /*outputs=*/false);
   }
 
-  // The same, once the port is listed. ALSA lists a new port at once, PipeWire's
-  // JACK a moment later.
   int awaitInput(const std::string& name) {
-    TestHelpers::pacedUntil(5000, [&] { return findInput(name) >= 0; });
-    return findInput(name);
+    return TestHelpers::awaitMidiPort(name, /*outputs=*/false);
   }
 
   bool openVirtual(YSE::midiOut& port, const std::string& name) {
@@ -640,154 +630,170 @@ TEST_SUITE("patcher") {
 
   TEST_CASE("midi input: an object joins the port its index names now, and others keep theirs"
             " (#1430)") {
-    // gone, a and b in listing order; when gone goes, a's index names b.
-    const std::string nameGone = uniquePortName("yse-in-gone");
-    const std::string nameA = uniquePortName("yse-in-a");
-    const std::string nameB = uniquePortName("yse-in-b");
-    auto gone = std::make_unique<YSE::midiOut>();
-    YSE::midiOut a;
-    YSE::midiOut b;
-    if (!openVirtual(*gone, nameGone) || !openVirtual(a, nameA) || !openVirtual(b, nameB)) return;
-    const int index = findInput(nameA);
-    REQUIRE(index >= 0);
-    if (index >= static_cast<int>(inHub::kMaxPorts)) {
-      MESSAGE("too many MIDI inputs on this host");
-      return;
-    }
-    const auto port = static_cast<unsigned int>(index);
-    const std::string args = std::to_string(index);
+    TestHelpers::onSteadyMidiPorts([] {
+      // gone, a and b in listing order; when gone goes, a's index names b.
+      const std::string nameGone = uniquePortName("yse-in-gone");
+      const std::string nameA = uniquePortName("yse-in-a");
+      const std::string nameB = uniquePortName("yse-in-b");
+      auto gone = std::make_unique<YSE::midiOut>();
+      YSE::midiOut a;
+      YSE::midiOut b;
+      if (!openVirtual(*gone, nameGone) || !openVirtual(a, nameA) || !openVirtual(b, nameB))
+        return true;
+      const int index = awaitInput(nameA);
+      REQUIRE(index >= 0);
+      if (index >= static_cast<int>(inHub::kMaxPorts)) {
+        MESSAGE("too many MIDI inputs on this host");
+        return true;
+      }
+      const auto port = static_cast<unsigned int>(index);
+      const std::string args = std::to_string(index);
 
-    auto first = std::make_unique<Rig>(YSE::OBJ::M_NOTEIN, args);
-    a.NoteOn(YSE::MIDI::CH_01, static_cast<unsigned char>(60), 100);
-    CHECK(hears(*first, "o0:60"));
+      auto first = std::make_unique<Rig>(YSE::OBJ::M_NOTEIN, args);
+      if (findInput(nameA) != index) return false;
+      a.NoteOn(YSE::MIDI::CH_01, static_cast<unsigned char>(60), 100);
+      CHECK(hears(*first, "o0:60"));
 
-    gone.reset();
-    REQUIRE(TestHelpers::pacedUntil(5000, [&] { return findInput(nameGone) < 0; }));
-    if (findInput(nameB) != index) {
-      MESSAGE("another process changed the port list: the shift did not happen");
-      return;
-    }
+      gone.reset();
+      REQUIRE(TestHelpers::pacedUntil(5000, [&] { return findInput(nameGone) < 0; }));
+      if (findInput(nameB) != index) return false;
 
-    Rig second(YSE::OBJ::M_NOTEIN, args);
-    CHECK(InHub().ConnectionCount(port) == 2u);
-    first->log.clear();
-    a.NoteOn(YSE::MIDI::CH_01, static_cast<unsigned char>(61), 100);
-    b.NoteOn(YSE::MIDI::CH_01, static_cast<unsigned char>(62), 100);
-    CHECK(hears(second, "o0:62"));
-    CHECK(hears(*first, "o0:61"));
-    // Each hears its own port only.
-    CHECK(second.log.size() == 3u);
-    CHECK(first->log.size() == 3u);
-
-    {
-      // Still shared while the index keeps naming the same port.
-      Rig third(YSE::OBJ::M_NOTEIN, args);
+      Rig second(YSE::OBJ::M_NOTEIN, args);
+      if (findInput(nameB) != index) return false;
       CHECK(InHub().ConnectionCount(port) == 2u);
-    }
+      first->log.clear();
+      a.NoteOn(YSE::MIDI::CH_01, static_cast<unsigned char>(61), 100);
+      b.NoteOn(YSE::MIDI::CH_01, static_cast<unsigned char>(62), 100);
+      CHECK(hears(second, "o0:62"));
+      CHECK(hears(*first, "o0:61"));
+      // Each hears its own port only.
+      CHECK(second.log.size() == 3u);
+      CHECK(first->log.size() == 3u);
 
-    // The old connection closes with its last listener; the other stays.
-    first.reset();
-    CHECK(InHub().ConnectionCount(port) == 1u);
-    second.log.clear();
-    b.NoteOn(YSE::MIDI::CH_01, static_cast<unsigned char>(63), 100);
-    CHECK(hears(second, "o0:63"));
+      {
+        // Still shared while the index keeps naming the same port.
+        const Rig third(YSE::OBJ::M_NOTEIN, args);
+        if (findInput(nameB) != index) return false;
+        CHECK(InHub().ConnectionCount(port) == 2u);
+      }
+
+      // The old connection closes with its last listener; the other stays.
+      first.reset();
+      CHECK(InHub().ConnectionCount(port) == 1u);
+      second.log.clear();
+      b.NoteOn(YSE::MIDI::CH_01, static_cast<unsigned char>(63), 100);
+      CHECK(hears(second, "o0:63"));
+      return true;
+    });
   }
 
   TEST_CASE("midi input: a port recreated under the same name is opened anew (#1430)") {
     // ALSA hands out the lowest free client number, so the new port can be
     // listed exactly as the old one, whose connection is gone all the same.
-    const std::string name = uniquePortName("yse-in-again");
-    auto before = std::make_unique<YSE::midiOut>();
-    if (!openVirtual(*before, name)) return;
-    const int index = awaitInput(name);
-    REQUIRE(index >= 0);
-    if (index >= static_cast<int>(inHub::kMaxPorts)) {
-      MESSAGE("too many MIDI inputs on this host");
-      return;
-    }
-    const auto port = static_cast<unsigned int>(index);
-    const std::string listed = YSE::MIDI::DeviceManager().getMidiInDeviceName(port);
-    const Rig old(YSE::OBJ::M_NOTEIN, std::to_string(index));
+    TestHelpers::onSteadyMidiPorts([] {
+      const std::string name = uniquePortName("yse-in-again");
+      auto before = std::make_unique<YSE::midiOut>();
+      if (!openVirtual(*before, name)) return true;
+      const int index = awaitInput(name);
+      REQUIRE(index >= 0);
+      if (index >= static_cast<int>(inHub::kMaxPorts)) {
+        MESSAGE("too many MIDI inputs on this host");
+        return true;
+      }
+      const auto port = static_cast<unsigned int>(index);
+      const std::string args = std::to_string(index);
+      const std::string listed = YSE::MIDI::DeviceManager().getMidiInDeviceName(port);
+      const auto asListed = [&] {
+        return YSE::MIDI::DeviceManager().getMidiInDeviceName(port) == listed;
+      };
+      const Rig old(YSE::OBJ::M_NOTEIN, args);
+      if (listed.find(name) == std::string::npos || !asListed()) return false;
 
-    before.reset();
-    REQUIRE(TestHelpers::pacedUntil(5000, [&] { return findInput(name) < 0; }));
-    YSE::midiOut after;
-    REQUIRE(after.createVirtual(name) == YSE::MIDI::VP_OPENED);
-    CHECK(awaitInput(name) >= 0);
-    if (YSE::MIDI::DeviceManager().getMidiInDeviceName(port) != listed) {
-      MESSAGE("the port came back under another listing: nothing to mix up");
-      return;
-    }
-    Rig fresh(YSE::OBJ::M_NOTEIN, std::to_string(index));
-    // Sent until it arrives (#1485): PipeWire's JACK lists a connection before
-    // it carries anything, and drops what is sent until then. A dead connection
-    // never carries one.
-    CHECK(TestHelpers::pacedUntil(5000, [&] {
-      after.NoteOn(YSE::MIDI::CH_01, static_cast<unsigned char>(64), 100);
-      fresh.Block();
-      return std::find(fresh.log.begin(), fresh.log.end(), "o0:64") != fresh.log.end();
-    }));
+      before.reset();
+      REQUIRE(TestHelpers::pacedUntil(5000, [&] { return findInput(name) < 0; }));
+      YSE::midiOut after;
+      REQUIRE(after.createVirtual(name) == YSE::MIDI::VP_OPENED);
+      CHECK(awaitInput(name) >= 0);
+      // Under another listing there is nothing to mix up.
+      if (!asListed()) return false;
+      Rig fresh(YSE::OBJ::M_NOTEIN, args);
+      if (!asListed()) return false;
+      // Sent until it arrives (#1485): PipeWire's JACK lists a connection before
+      // it carries anything, and drops what is sent until then. A dead connection
+      // never carries one.
+      CHECK(TestHelpers::pacedUntil(5000, [&] {
+        after.NoteOn(YSE::MIDI::CH_01, static_cast<unsigned char>(64), 100);
+        fresh.Block();
+        return std::find(fresh.log.begin(), fresh.log.end(), "o0:64") != fresh.log.end();
+      }));
 
-    // The new connection is alive, so it is the one shared from here on.
-    const std::size_t connections = InHub().ConnectionCount(port);
-    const Rig again(YSE::OBJ::M_NOTEIN, std::to_string(index));
-    CHECK(InHub().ConnectionCount(port) == connections);
+      // The new connection is alive, so it is the one shared from here on.
+      const std::size_t connections = InHub().ConnectionCount(port);
+      const Rig again(YSE::OBJ::M_NOTEIN, args);
+      if (!asListed()) return false;
+      CHECK(InHub().ConnectionCount(port) == connections);
+      return true;
+    });
   }
 
   TEST_CASE("midi inHub: a slot handed to another connection hears only the new one (#1430)") {
     // Both connections stay busy while the slots move over, so the old
     // producer can be inside a queue at the moment it changes hands.
-    const std::string nameGone = uniquePortName("yse-in-gone");
-    const std::string nameA = uniquePortName("yse-in-a");
-    const std::string nameB = uniquePortName("yse-in-b");
-    auto gone = std::make_unique<YSE::midiOut>();
-    YSE::midiOut a;
-    YSE::midiOut b;
-    if (!openVirtual(*gone, nameGone) || !openVirtual(a, nameA) || !openVirtual(b, nameB)) return;
-    const int index = findInput(nameA);
-    REQUIRE(index >= 0);
-    if (index >= static_cast<int>(inHub::kMaxPorts)) {
-      MESSAGE("too many MIDI inputs on this host");
-      return;
-    }
-    const auto port = static_cast<unsigned int>(index);
-    std::vector<std::unique_ptr<Sub>> subs;
-    subs.reserve(32);
-    for (int i = 0; i < 32; i++)
-      subs.push_back(std::make_unique<Sub>(port));
-
-    gone.reset();
-    REQUIRE(TestHelpers::pacedUntil(5000, [&] { return findInput(nameGone) < 0; }));
-    if (findInput(nameB) != index) {
-      MESSAGE("another process changed the port list: the shift did not happen");
-      return;
-    }
-
-    int foreign = 0;
-    int heard = 0;
-    for (auto& sub : subs) {
-      for (int i = 0; i < 20; i++) {
-        a.NoteOn(YSE::MIDI::CH_01, static_cast<unsigned char>(10), 100);
-        b.NoteOn(YSE::MIDI::CH_01, static_cast<unsigned char>(20), 100);
+    TestHelpers::onSteadyMidiPorts([] {
+      const std::string nameGone = uniquePortName("yse-in-gone");
+      const std::string nameA = uniquePortName("yse-in-a");
+      const std::string nameB = uniquePortName("yse-in-b");
+      auto gone = std::make_unique<YSE::midiOut>();
+      YSE::midiOut a;
+      YSE::midiOut b;
+      if (!openVirtual(*gone, nameGone) || !openVirtual(a, nameA) || !openVirtual(b, nameB))
+        return true;
+      const int index = awaitInput(nameA);
+      REQUIRE(index >= 0);
+      if (index >= static_cast<int>(inHub::kMaxPorts)) {
+        MESSAGE("too many MIDI inputs on this host");
+        return true;
       }
-      sub.reset(); // frees the slot the next line claims
-      sub = std::make_unique<Sub>(port);
-      b.NoteOn(YSE::MIDI::CH_01, static_cast<unsigned char>(21), 100);
-      bool last = false;
-      CHECK(TestHelpers::pacedUntil(5000, [&] {
-        inEvent e;
-        while (InHub().TryPop(sub->handle, e)) {
-          heard++;
-          if (e.len != 3 || (e.bytes[1] != 20 && e.bytes[1] != 21)) foreign++;
-          if (e.bytes[1] == 21) last = true;
+      const auto port = static_cast<unsigned int>(index);
+      std::vector<std::unique_ptr<Sub>> subs;
+      subs.reserve(32);
+      for (int i = 0; i < 32; i++) {
+        subs.push_back(std::make_unique<Sub>(port));
+        if (findInput(nameA) != index) return false;
+      }
+
+      gone.reset();
+      REQUIRE(TestHelpers::pacedUntil(5000, [&] { return findInput(nameGone) < 0; }));
+      if (findInput(nameB) != index) return false;
+
+      int foreign = 0;
+      int heard = 0;
+      for (auto& sub : subs) {
+        for (int i = 0; i < 20; i++) {
+          a.NoteOn(YSE::MIDI::CH_01, static_cast<unsigned char>(10), 100);
+          b.NoteOn(YSE::MIDI::CH_01, static_cast<unsigned char>(20), 100);
         }
-        return last;
-      }));
-    }
-    CHECK(foreign == 0);
-    CHECK(heard >= 32);
-    // Every slot moved to b, so nothing holds a's connection any more.
-    CHECK(InHub().ConnectionCount(port) == 1u);
+        sub.reset(); // frees the slot the next line claims
+        sub = std::make_unique<Sub>(port);
+        if (findInput(nameB) != index) return false;
+        b.NoteOn(YSE::MIDI::CH_01, static_cast<unsigned char>(21), 100);
+        bool last = false;
+        CHECK(TestHelpers::pacedUntil(5000, [&] {
+          inEvent e;
+          while (InHub().TryPop(sub->handle, e)) {
+            heard++;
+            if (e.len != 3 || (e.bytes[1] != 20 && e.bytes[1] != 21)) foreign++;
+            if (e.bytes[1] == 21) last = true;
+          }
+          return last;
+        }));
+      }
+      CHECK(foreign == 0);
+      CHECK(heard >= 32);
+      // Every slot moved to b, so nothing holds a's connection any more.
+      CHECK(InHub().ConnectionCount(port) == 1u);
+      return true;
+    });
   }
 
   // ─── the plumbing: an object with no inlets still runs ────────────────────

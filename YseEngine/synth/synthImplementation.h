@@ -455,9 +455,8 @@ namespace YSE {
       void sizeVoiceState(int no);
       // Render-thread-only re-sync of bed + voice state to the current device
       // width. A no-op in the steady state (one int compare); on a device
-      // restart it re-sizes, which allocates — the same accepted
-      // device-restart exception the engine makes in deviceManager
-      // (master->resize(true)). Never allocates at note rate.
+      // restart it re-sizes, which allocates (issue #1646). Never allocates at
+      // note rate.
       void ensureDeviceWidth();
       void renderBlock(SOUND_STATUS& masterIntent);
       // Add a block of every active voice to the bed.

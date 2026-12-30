@@ -141,6 +141,15 @@ namespace YSE {
       // BusDeliveryHold.
       void unsubscribe(SubHandle handle);
 
+      // Take `address` ("channel.music") for one named object, so that no other
+      // gets it. Returns a claim, or 0 when another object has the address. A
+      // claim ends with releaseName() or with this bus, and its number is never
+      // used again, so one of an earlier session holds nothing here (issue #1641).
+      SubHandle claimName(const std::string& address);
+      bool holdsName(const std::string& address, SubHandle claim) const;
+      // No-op when `claim` does not hold `address`.
+      void releaseName(const std::string& address, SubHandle claim);
+
       // Subscriptions `name` has now. Diagnostics / tests only.
       std::size_t subscriberCount(const std::string& name) const;
 
@@ -272,6 +281,8 @@ namespace YSE {
       mutable std::shared_mutex subsMutex_;
       std::unordered_map<std::string, std::vector<std::shared_ptr<Subscription>>> subs_;
       std::unordered_map<SubHandle, std::string> handleIndex_;
+      // Who has each address, see claimName(). Guarded by subsMutex_.
+      std::unordered_map<std::string, SubHandle> names_;
       // Prefix taps (issue #389), guarded by subsMutex_ like subs_. Kept in a
       // flat vector: dispatch() scans it linearly, and the registered-tap
       // count is expected to stay tiny (a host subscribes a handful of

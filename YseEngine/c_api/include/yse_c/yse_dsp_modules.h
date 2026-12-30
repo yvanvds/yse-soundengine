@@ -50,6 +50,14 @@ YSE_C_API YseDspObject* yse_dsp_highpass_delay_create(void);
 YSE_C_API YseDspObject* yse_dsp_phaser_create(void);
 YSE_C_API YseDspObject* yse_dsp_ring_modulator_create(void);
 YSE_C_API YseDspObject* yse_dsp_difference_create(void);
+/** pool_size is the length of the recorded input in samples. Each channel has its
+   own recording, and the channels share the grains: the same start, length and
+   pitch in each, so a stereo image stays. max_grains is a hard limit: a grain
+   that would start when this many are alive is left out. A grain also counts
+   while it waits for its random start, pool_size / 4 samples on average, so
+   there are about grain_frequency * (pool_size / 4 + grain_length) /
+   sample_rate of them; allow half as much again for the peaks.
+   The C++ defaults are 5 seconds and 256. */
 YSE_C_API YseDspObject* yse_dsp_granulator_create(unsigned int pool_size, unsigned int max_grains);
 
 /** Mix-grade effect modules (issues #160-#163). Each is a chainable insert or
@@ -174,6 +182,11 @@ YSE_C_API unsigned int yse_dsp_granulator_get_grain_frequency(YseDspObject* obj)
 YSE_C_API void yse_dsp_granulator_set_grain_length(YseDspObject* obj, unsigned int samples,
                                                    unsigned int random_samples);
 YSE_C_API unsigned int yse_dsp_granulator_get_grain_length(YseDspObject* obj);
+/** A grain plays at 1 + pitch times the normal speed: 0, the initial value, is
+   unchanged, 1 is an octave up, -0.5 an octave down. Below -1 it plays backwards
+   (-2 is backwards at normal speed); at -1 it holds a single sample. Every grain
+   adds a random value between -random and random to pitch; 0 or less adds
+   nothing. The getter returns pitch. */
 YSE_C_API void yse_dsp_granulator_set_grain_transpose(YseDspObject* obj, float pitch, float random);
 YSE_C_API float yse_dsp_granulator_get_grain_transpose(YseDspObject* obj);
 YSE_C_API void yse_dsp_granulator_set_gain(YseDspObject* obj, float value);

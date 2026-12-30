@@ -48,6 +48,9 @@ namespace YSE {
       // per subscribe() cannot realistically wrap.
       std::atomic<std::uint64_t> g_subHandleCounter{0};
 
+      // Name claims (issue #1641), process-global for the same reason.
+      std::atomic<std::uint64_t> g_nameClaimCounter{0};
+
       // Per-thread slot into the current bus's queue pool. `generation` marks
       // which bus instance `index` was claimed against; a mismatch means this
       // thread has not yet claimed a slot on the live bus.
@@ -232,6 +235,24 @@ namespace YSE {
         }
       }
       handleIndex_.erase(idxIt);
+    }
+
+    SubHandle NamedBus::claimName(const std::string& address) {
+      const SubHandle claim = g_nameClaimCounter.fetch_add(1, std::memory_order_relaxed) + 1;
+      std::unique_lock lock(subsMutex_);
+      return names_.emplace(address, claim).second ? claim : 0;
+    }
+
+    bool NamedBus::holdsName(const std::string& address, SubHandle claim) const {
+      std::shared_lock lock(subsMutex_);
+      auto it = names_.find(address);
+      return it != names_.end() && it->second == claim;
+    }
+
+    void NamedBus::releaseName(const std::string& address, SubHandle claim) {
+      std::unique_lock lock(subsMutex_);
+      auto it = names_.find(address);
+      if (it != names_.end() && it->second == claim) names_.erase(it);
     }
 
     std::size_t NamedBus::subscriberCount(const std::string& name) const {

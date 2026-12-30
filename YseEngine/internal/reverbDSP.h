@@ -103,8 +103,13 @@ namespace YSE {
       void modulate(Flt frequency, Flt width);
 
       DSP::perChannel<reverbChannel> channel;
-      /** Use this many channels. Allocates for more than prepare() made. */
+      /** Use this many channels. Allocates for more than prepare() or reserve()
+          made. */
       void channels(Int value);
+      /** Make what channels() and the blocks after it need for this many channels.
+          For the manager's instance: it can play meanwhile, as this leaves the
+          channels in use alone, but channels() cannot be called. */
+      void reserve(UInt count);
 
       // set - get
       void combDamp(Flt value);

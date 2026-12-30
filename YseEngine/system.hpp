@@ -317,11 +317,9 @@ namespace YSE {
      *  device (issue #668).
      *
      *  Call it after ``init()`` / ``initOffline()`` — initialisation installs
-     *  the default stereo layout itself, so an earlier call is overwritten. The
-     *  new layout is picked up by the next audio callback (or
-     *  ``renderOffline()`` block) that mixes a sound, which resizes the master
-     *  to match. A block with no sound alive skips the mix, so until a sound
-     *  exists the master keeps its previous layout (issue #1033).
+     *  the default stereo layout itself, so an earlier call is overwritten.
+     *  This call makes the buffers that the new layout needs, and the next audio
+     *  callback (or ``renderOffline()`` block) switches to them.
      *
      *  On a session that *does* have a device open, this configures the mixer
      *  for a channel count the running stream may not have — that is the

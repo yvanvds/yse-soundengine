@@ -48,6 +48,7 @@
 #include <chrono>
 #include <cstddef>
 #include <cstring>
+#include <memory>
 #include <mutex>
 #include <utility>
 #include <vector>
@@ -57,6 +58,7 @@
 #include "midi/midiDeviceManager.h"
 #include "midi/midiOutSender.h"
 #include "support/midi_dispatch_tester.hpp"
+#include "support/midi_port_list.hpp"
 #include "support/timer_pacing.hpp"
 #endif
 
@@ -143,9 +145,41 @@ namespace {
   // The same, once the port is listed. ALSA lists a new port at once, PipeWire's
   // JACK a moment later.
   int awaitPort(const std::string& name, bool outputs) {
-    TestHelpers::pacedUntil(5000, [&] { return findPort(name, outputs) >= 0; });
-    return findPort(name, outputs);
+    int index = -1;
+    TestHelpers::pacedUntil(5000, [&] { return (index = findPort(name, outputs)) >= 0; });
+    return index;
   }
+
+  // Destroyed with the attempt that made them, wherever it stops.
+  struct DestroyPort {
+    void operator()(YseMidiIn* m) const {
+      yse_midi_in_destroy(m);
+    }
+    void operator()(YseMidiOut* m) const {
+      yse_midi_out_destroy(m);
+    }
+  };
+  using InPort = std::unique_ptr<YseMidiIn, DestroyPort>;
+  using OutPort = std::unique_ptr<YseMidiOut, DestroyPort>;
+
+  // Stops the MIDI sender, so a port with a message queued cannot close yet.
+  // At the end it sends what is queued, runs the pending close and is put back.
+  struct StoppedSender {
+    YSE::MIDI::outSender& sender = YSE::MIDI::OutSender();
+    const bool wasRunning = sender.isRunning();
+
+    StoppedSender() {
+      sender.stop();
+    }
+    ~StoppedSender() {
+      sender.stop();
+      if (wasRunning) sender.start();
+    }
+    StoppedSender(const StoppedSender&) = delete;
+    StoppedSender& operator=(const StoppedSender&) = delete;
+    StoppedSender(StoppedSender&&) = delete;
+    StoppedSender& operator=(StoppedSender&&) = delete;
+  };
 #endif
 
   // A GUI value read the way a C host reads it: size query, then fill.
@@ -610,13 +644,22 @@ TEST_SUITE("capilowcov") {
     ReceivedMessages got;
     yse_midi_in_set_raw_callback(in, &ReceivedMessages::receive, &got);
 
-    // Listed without any refresh: the device lists are read live.
-    const int index = findPort(name, /*outputs=*/true);
-    REQUIRE(index >= 0);
-
     YseMidiOut* out = yse_midi_out_create();
     REQUIRE(out != nullptr);
-    yse_midi_out_open(out, static_cast<unsigned int>(index));
+    bool opened = false;
+    TestHelpers::onSteadyMidiPorts([&] {
+      // Listed without any refresh: the device lists are read live.
+      const int index = awaitPort(name, /*outputs=*/true);
+      REQUIRE(index >= 0);
+      yse_midi_out_open(out, static_cast<unsigned int>(index));
+      opened = findPort(name, /*outputs=*/true) == index;
+      return opened;
+    });
+    if (!opened) {
+      yse_midi_out_destroy(out);
+      yse_midi_in_destroy(in);
+      return;
+    }
     const unsigned char program[] = {0xC3, 0x2A};
     const unsigned char sysex[] = {0xF0, 0x7D, 0x01, 0x02, 0x03, 0xF7};
     yse_midi_out_note_on(out, 2, 64, 99);
@@ -654,20 +697,23 @@ TEST_SUITE("capilowcov") {
     }
     CHECK(devices.openMidiOutPortCount() == 1u);
 
-    const int index = findPort(name, /*outputs=*/false);
-    REQUIRE(index >= 0);
-    YseMidiIn* in = yse_midi_in_create();
-    REQUIRE(in != nullptr);
-    ReceivedMessages got;
-    yse_midi_in_set_raw_callback(in, &ReceivedMessages::receive, &got);
-    yse_midi_in_open(in, static_cast<unsigned int>(index));
-    REQUIRE(yse_midi_in_is_open(in) == 1);
+    TestHelpers::onSteadyMidiPorts([&] {
+      const int index = awaitPort(name, /*outputs=*/false);
+      REQUIRE(index >= 0);
+      ReceivedMessages got;
+      const InPort in(yse_midi_in_create());
+      REQUIRE(in != nullptr);
+      yse_midi_in_set_raw_callback(in.get(), &ReceivedMessages::receive, &got);
+      yse_midi_in_open(in.get(), static_cast<unsigned int>(index));
+      if (findPort(name, /*outputs=*/false) != index) return false;
+      REQUIRE(yse_midi_in_is_open(in.get()) == 1);
 
-    yse_midi_out_control_change(out, 0, 7, 100);
-    REQUIRE(TestHelpers::pacedUntil(5000, [&] { return got.count() >= 1; }));
-    CHECK(got.take().at(0) == std::vector<unsigned char>{0xB0, 7, 100});
+      yse_midi_out_control_change(out, 0, 7, 100);
+      REQUIRE(TestHelpers::pacedUntil(5000, [&] { return got.count() >= 1; }));
+      CHECK(got.take().at(0) == std::vector<unsigned char>{0xB0, 7, 100});
+      return true;
+    });
 
-    yse_midi_in_destroy(in);
     // The virtual port is held and given back like a device port.
     yse_midi_out_destroy(out);
     CHECK(TestHelpers::pacedUntil(5000, [&] { return devices.openMidiOutPortCount() == 0; }));
@@ -679,76 +725,70 @@ TEST_SUITE("capilowcov") {
     // index alone, so opening B at the index A used to have handed back the
     // dead connection to A.
     auto& devices = YSE::MIDI::DeviceManager();
-    REQUIRE(TestHelpers::pacedUntil(5000, [&] { return devices.openMidiOutPortCount() == 0; }));
+    const auto allClosed = [&] {
+      return TestHelpers::pacedUntil(5000, [&] { return devices.openMidiOutPortCount() == 0; });
+    };
     // First pass: A's output is still held. Second: it was released, but its
     // close is still pending in the sender.
     for (const bool released : {false, true}) {
       CAPTURE(released);
-      const std::string nameA = uniquePortName("yse-shift-a");
-      const std::string nameB = uniquePortName("yse-shift-b");
-      YseMidiIn* inA = yse_midi_in_create();
-      YseMidiIn* inB = yse_midi_in_create();
-      REQUIRE(inA != nullptr);
-      REQUIRE(inB != nullptr);
-      if (yse_midi_in_open_virtual(inA, nameA.c_str()) != YSE_OK ||
-          yse_midi_in_open_virtual(inB, nameB.c_str()) != YSE_OK) {
-        MESSAGE("no virtual MIDI ports on this host: " << yse_last_error());
-        yse_midi_in_destroy(inA);
-        yse_midi_in_destroy(inB);
-        return;
-      }
-      ReceivedMessages got;
-      yse_midi_in_set_raw_callback(inB, &ReceivedMessages::receive, &got);
+      TestHelpers::onSteadyMidiPorts([&] {
+        REQUIRE(allClosed());
+        const std::string nameA = uniquePortName("yse-shift-a");
+        const std::string nameB = uniquePortName("yse-shift-b");
+        ReceivedMessages got;
+        InPort inA(yse_midi_in_create());
+        const InPort inB(yse_midi_in_create());
+        REQUIRE(inA != nullptr);
+        REQUIRE(inB != nullptr);
+        if (yse_midi_in_open_virtual(inA.get(), nameA.c_str()) != YSE_OK ||
+            yse_midi_in_open_virtual(inB.get(), nameB.c_str()) != YSE_OK) {
+          MESSAGE("no virtual MIDI ports on this host: " << yse_last_error());
+          return true;
+        }
+        yse_midi_in_set_raw_callback(inB.get(), &ReceivedMessages::receive, &got);
 
-      const int index = findPort(nameA, /*outputs=*/true);
-      REQUIRE(index >= 0);
-      YseMidiOut* outA = yse_midi_out_create();
-      YseMidiOut* outB = yse_midi_out_create();
-      REQUIRE(outA != nullptr);
-      REQUIRE(outB != nullptr);
-      yse_midi_out_open(outA, static_cast<unsigned int>(index));
-      CHECK(devices.openMidiOutPortCount() == 1u);
+        const int index = awaitPort(nameA, /*outputs=*/true);
+        REQUIRE(index >= 0);
+        const auto id = static_cast<unsigned int>(index);
+        OutPort outA(yse_midi_out_create());
+        const OutPort outB(yse_midi_out_create());
+        REQUIRE(outA != nullptr);
+        REQUIRE(outB != nullptr);
+        yse_midi_out_open(outA.get(), id);
+        if (findPort(nameA, /*outputs=*/true) != index) return false;
+        CHECK(devices.openMidiOutPortCount() == 1u);
 
-      YSE::MIDI::outSender& sender = YSE::MIDI::OutSender();
-      const bool wasRunning = sender.isRunning();
-      if (released) {
-        // A stopped worker with a message queued cannot close the port yet.
-        sender.stop();
-        const unsigned char note[3] = {0x90, 60, 100};
-        REQUIRE(sender.tryEnqueueNow(reinterpret_cast<YSE::midiOut*>(outA)->rawPort(), note, 3));
-        yse_midi_out_destroy(outA);
-        outA = nullptr;
-        CHECK(sender.pendingCloses() == 1u);
-      }
+        std::unique_ptr<StoppedSender> stopped;
+        if (released) {
+          stopped = std::make_unique<StoppedSender>();
+          const unsigned char note[3] = {0x90, 60, 100};
+          REQUIRE(stopped->sender.tryEnqueueNow(
+              reinterpret_cast<YSE::midiOut*>(outA.get())->rawPort(), note, 3));
+          outA.reset();
+          CHECK(stopped->sender.pendingCloses() == 1u);
+        }
 
-      yse_midi_in_destroy(inA);
-      if (findPort(nameB, /*outputs=*/true) == index) {
-        yse_midi_out_open(outB, static_cast<unsigned int>(index));
+        inA.reset();
+        if (findPort(nameB, /*outputs=*/true) != index) return false;
+        yse_midi_out_open(outB.get(), id);
+        if (findPort(nameB, /*outputs=*/true) != index) return false;
         CHECK(devices.openMidiOutPortCount() == 2u);
         const unsigned char program[] = {0xC0, 2};
-        yse_midi_out_raw(outB, program, sizeof(program));
+        yse_midi_out_raw(outB.get(), program, sizeof(program));
         CHECK(TestHelpers::pacedUntil(5000, [&] { return got.count() >= 1; }));
         const auto msgs = got.take();
         REQUIRE(msgs.size() == 1u);
         CHECK(msgs[0] == std::vector<unsigned char>(program, program + sizeof(program)));
 
         // Still shared while the index keeps naming the same port.
-        YseMidiOut* again = yse_midi_out_create();
-        yse_midi_out_open(again, static_cast<unsigned int>(index));
+        const OutPort again(yse_midi_out_create());
+        yse_midi_out_open(again.get(), id);
+        if (findPort(nameB, /*outputs=*/true) != index) return false;
         CHECK(devices.openMidiOutPortCount() == 2u);
-        yse_midi_out_destroy(again);
-      } else {
-        MESSAGE("another process changed the port list: the shift did not happen");
-      }
-
-      if (released) {
-        sender.stop(); // sends what is queued and runs the pending close
-        if (wasRunning) sender.start();
-      }
-      if (outA != nullptr) yse_midi_out_destroy(outA);
-      yse_midi_out_destroy(outB);
-      yse_midi_in_destroy(inB);
-      CHECK(TestHelpers::pacedUntil(5000, [&] { return devices.openMidiOutPortCount() == 0; }));
+        return true;
+      });
+      CHECK(allClosed());
     }
   }
 
@@ -757,83 +797,78 @@ TEST_SUITE("capilowcov") {
     // and comes back can be listed exactly as before. The connection to the
     // old one is gone all the same, and used to be handed out again.
     auto& devices = YSE::MIDI::DeviceManager();
-    REQUIRE(TestHelpers::pacedUntil(5000, [&] { return devices.openMidiOutPortCount() == 0; }));
+    const auto allClosed = [&] {
+      return TestHelpers::pacedUntil(5000, [&] { return devices.openMidiOutPortCount() == 0; });
+    };
     // First pass: the old port's output is still held. Second: it was
     // released, but its close is still pending in the sender.
     for (const bool released : {false, true}) {
       CAPTURE(released);
-      const std::string name = uniquePortName("yse-again");
-      YseMidiIn* before = yse_midi_in_create();
-      YseMidiIn* after = yse_midi_in_create();
-      REQUIRE(before != nullptr);
-      REQUIRE(after != nullptr);
-      if (yse_midi_in_open_virtual(before, name.c_str()) != YSE_OK) {
-        MESSAGE("no virtual MIDI ports on this host: " << yse_last_error());
-        yse_midi_in_destroy(before);
-        yse_midi_in_destroy(after);
-        return;
-      }
-      const int index = awaitPort(name, /*outputs=*/true);
-      REQUIRE(index >= 0);
-      const auto id = static_cast<unsigned int>(index);
-      const std::string listed = devices.getMidiOutDeviceName(id);
-      YseMidiOut* outA = yse_midi_out_create();
-      YseMidiOut* outB = yse_midi_out_create();
-      REQUIRE(outA != nullptr);
-      REQUIRE(outB != nullptr);
-      yse_midi_out_open(outA, id);
-      CHECK(devices.openMidiOutPortCount() == 1u);
+      TestHelpers::onSteadyMidiPorts([&] {
+        REQUIRE(allClosed());
+        const std::string name = uniquePortName("yse-again");
+        ReceivedMessages got;
+        InPort before(yse_midi_in_create());
+        const InPort after(yse_midi_in_create());
+        REQUIRE(before != nullptr);
+        REQUIRE(after != nullptr);
+        if (yse_midi_in_open_virtual(before.get(), name.c_str()) != YSE_OK) {
+          MESSAGE("no virtual MIDI ports on this host: " << yse_last_error());
+          return true;
+        }
+        const int index = awaitPort(name, /*outputs=*/true);
+        REQUIRE(index >= 0);
+        const auto id = static_cast<unsigned int>(index);
+        const std::string listed = devices.getMidiOutDeviceName(id);
+        const auto asListed = [&] { return devices.getMidiOutDeviceName(id) == listed; };
+        OutPort outA(yse_midi_out_create());
+        const OutPort outB(yse_midi_out_create());
+        REQUIRE(outA != nullptr);
+        REQUIRE(outB != nullptr);
+        yse_midi_out_open(outA.get(), id);
+        if (listed.find(name) == std::string::npos || !asListed()) return false;
+        CHECK(devices.openMidiOutPortCount() == 1u);
 
-      YSE::MIDI::outSender& sender = YSE::MIDI::OutSender();
-      const bool wasRunning = sender.isRunning();
-      if (released) {
-        // A stopped worker with a message queued cannot close the port yet.
-        sender.stop();
-        const unsigned char note[3] = {0x90, 60, 100};
-        REQUIRE(sender.tryEnqueueNow(reinterpret_cast<YSE::midiOut*>(outA)->rawPort(), note, 3));
-        yse_midi_out_destroy(outA);
-        outA = nullptr;
-        CHECK(sender.pendingCloses() == 1u);
-      }
+        std::unique_ptr<StoppedSender> stopped;
+        if (released) {
+          stopped = std::make_unique<StoppedSender>();
+          const unsigned char note[3] = {0x90, 60, 100};
+          REQUIRE(stopped->sender.tryEnqueueNow(
+              reinterpret_cast<YSE::midiOut*>(outA.get())->rawPort(), note, 3));
+          outA.reset();
+          CHECK(stopped->sender.pendingCloses() == 1u);
+        }
 
-      yse_midi_in_destroy(before);
-      CHECK(TestHelpers::pacedUntil(5000, [&] { return findPort(name, /*outputs=*/true) < 0; }));
-      REQUIRE(yse_midi_in_open_virtual(after, name.c_str()) == YSE_OK);
-      CHECK(awaitPort(name, /*outputs=*/true) >= 0);
-      ReceivedMessages got;
-      yse_midi_in_set_raw_callback(after, &ReceivedMessages::receive, &got);
-      if (devices.getMidiOutDeviceName(id) == listed) {
-        yse_midi_out_open(outB, id);
+        before.reset();
+        CHECK(TestHelpers::pacedUntil(5000, [&] { return findPort(name, /*outputs=*/true) < 0; }));
+        REQUIRE(yse_midi_in_open_virtual(after.get(), name.c_str()) == YSE_OK);
+        CHECK(awaitPort(name, /*outputs=*/true) >= 0);
+        yse_midi_in_set_raw_callback(after.get(), &ReceivedMessages::receive, &got);
+        // Under another listing there is nothing to mix up.
+        if (!asListed()) return false;
+        yse_midi_out_open(outB.get(), id);
+        if (!asListed()) return false;
         CHECK(devices.openMidiOutPortCount() == 2u);
         const unsigned char program[] = {0xC0, 2};
         // Sent until it arrives (#1485): PipeWire's JACK lists a connection
         // before it carries anything, and drops what is sent until then. A dead
         // connection never carries one.
         CHECK(TestHelpers::pacedUntil(5000, [&] {
-          yse_midi_out_raw(outB, program, sizeof(program));
+          yse_midi_out_raw(outB.get(), program, sizeof(program));
           return got.count() >= 1;
         }));
         for (const auto& msg : got.take())
           CHECK(msg == std::vector<unsigned char>(program, program + sizeof(program)));
 
         // The new connection is alive, so it is the one shared from here on.
-        YseMidiOut* again = yse_midi_out_create();
-        yse_midi_out_open(again, id);
-        CHECK(reinterpret_cast<YSE::midiOut*>(again)->rawPort() ==
-              reinterpret_cast<YSE::midiOut*>(outB)->rawPort());
-        yse_midi_out_destroy(again);
-      } else {
-        MESSAGE("the port came back under another listing: nothing to mix up");
-      }
-
-      if (released) {
-        sender.stop(); // sends what is queued and runs the pending close
-        if (wasRunning) sender.start();
-      }
-      if (outA != nullptr) yse_midi_out_destroy(outA);
-      yse_midi_out_destroy(outB);
-      yse_midi_in_destroy(after);
-      CHECK(TestHelpers::pacedUntil(5000, [&] { return devices.openMidiOutPortCount() == 0; }));
+        const OutPort again(yse_midi_out_create());
+        yse_midi_out_open(again.get(), id);
+        if (!asListed()) return false;
+        CHECK(reinterpret_cast<YSE::midiOut*>(again.get())->rawPort() ==
+              reinterpret_cast<YSE::midiOut*>(outB.get())->rawPort());
+        return true;
+      });
+      CHECK(allClosed());
     }
   }
 #endif

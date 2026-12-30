@@ -111,7 +111,7 @@ namespace YSE {
 
       // ---- LFO ---------------------------------------------------------------
       aInt lfoType; ///< DSP::LFO_TYPE shape.
-      aFlt lfoRate; ///< LFO rate in Hz.
+      aFlt lfoRate; ///< LFO rate in Hz. At 0 the LFO moves nothing, as with LFO_NONE.
       aFlt lfoToPitch; ///< LFO → pitch depth in semitones.
       aFlt lfoToCutoff; ///< LFO → cutoff depth in octaves.
       aFlt lfoToWavetable; ///< LFO → wavetable-position depth in [0, 1].

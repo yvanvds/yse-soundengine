@@ -11,8 +11,6 @@
 #include "../internalHeaders.h"
 
 #include <cmath>
-#include <mutex>
-#include <unordered_set>
 #include <variant>
 
 namespace {
@@ -22,29 +20,6 @@ namespace {
     if (linear <= 0.f) return kDbFloor;
     const float db = 20.f * std::log10(linear);
     return db < kDbFloor ? kDbFloor : db;
-  }
-
-  // Process-wide registry of channel names currently claimed as bus producers.
-  // Independent of the "sound." namespace; naming runs on the main thread and
-  // the mutex never touches the audio path.
-  std::mutex& channelNameMutex() {
-    static std::mutex m;
-    return m;
-  }
-
-  std::unordered_set<std::string>& channelNames() {
-    static std::unordered_set<std::string> names;
-    return names;
-  }
-
-  bool claimChannelName(const std::string& name) {
-    std::lock_guard<std::mutex> lock(channelNameMutex());
-    return channelNames().insert(name).second;
-  }
-
-  void releaseChannelName(const std::string& name) {
-    std::lock_guard<std::mutex> lock(channelNameMutex());
-    channelNames().erase(name);
   }
 } // namespace
 
@@ -153,11 +128,17 @@ Flt YSE::channel::getVolume() {
 }
 
 YSE::channel& YSE::channel::name(const std::string& n) {
-  if (n == busName) return *this;
+  // The kept name may be one of an earlier session, whose bus is gone (issue #1641).
+  if (n == busName && isOnBus()) return *this;
   unregisterFromBus();
   busName = n;
   registerOnBus();
   return *this;
+}
+
+bool YSE::channel::isOnBus() const {
+  return busClaim != 0 && INTERNAL::Global().isActive() &&
+         INTERNAL::Bus().holdsName("channel." + busName, busClaim);
 }
 
 void YSE::channel::registerOnBus() {
@@ -165,12 +146,12 @@ void YSE::channel::registerOnBus() {
   // No bus before System::init() or after System::close().
   if (!INTERNAL::Global().isActive()) return;
 
-  if (!claimChannelName(busName)) {
+  busClaim = INTERNAL::Bus().claimName("channel." + busName);
+  if (busClaim == 0) {
     INTERNAL::LogImpl().emit(E_FILE_ERROR, "channel name '" + busName +
                                                "' is already in use; bus registration rejected");
     return;
   }
-  busOwner = true;
 
   using YSE::INTERNAL::BusValue;
   // Callback fires on the main thread (synchronous T_GUI publish or the
@@ -187,14 +168,15 @@ void YSE::channel::registerOnBus() {
 }
 
 void YSE::channel::unregisterFromBus() {
-  if (!busOwner) return;
+  if (busClaim == 0) return;
   // A channel destructed after System::close() must not touch the torn-down
-  // bus; the name registry is independent and always safe to update.
-  if (INTERNAL::Global().isActive() && busVolumeHandle != 0)
+  // bus. What it held on an earlier one means nothing to this one.
+  if (INTERNAL::Global().isActive()) {
     INTERNAL::Bus().unsubscribe(busVolumeHandle);
+    INTERNAL::Bus().releaseName("channel." + busName, busClaim);
+  }
   busVolumeHandle = 0;
-  releaseChannelName(busName);
-  busOwner = false;
+  busClaim = 0;
 }
 
 YSE::channel& YSE::channel::moveTo(channel& parent) {

@@ -152,7 +152,8 @@ namespace YSE {
      *  channels (the default) are not addressable; passing ``""`` clears the
      *  name and removes the subscription. Two channels cannot share a name —
      *  the second ``name()`` is rejected and logged, the first wins. The bus is
-     *  only live between ``System::init()`` and ``System::close()``.
+     *  only live between ``System::init()`` and ``System::close()``, and a name
+     *  holds for one session: call ``name()`` again after the next ``init()``.
      *
      *  @param n The name, or ``""`` to make the channel anonymous again.
      *  @return ``*this`` for fluent chaining.
@@ -315,6 +316,8 @@ namespace YSE {
     // address for this channel. No-ops while the engine bus is down.
     void registerOnBus();
     void unregisterFromBus();
+    // Whether this channel has its name on the bus of this session.
+    bool isOnBus() const;
 
     Flt volume;
     Bool allowVirtual;
@@ -325,11 +328,11 @@ namespace YSE {
     DSP::dspObject* _dsp{nullptr};
 
     // Bus addressing state. Empty busName = anonymous = not on the bus.
-    // busOwner is true only when this channel won the name and holds a live
-    // subscription.
+    // busClaim is what the bus gave this channel for the name, 0 when it has none.
+    // It can be one of an earlier session: ask isOnBus().
     std::string busName;
     std::uint64_t busVolumeHandle{0};
-    bool busOwner{false};
+    std::uint64_t busClaim{0};
 
     // ─── Send/return state (issue #165) ───
     // Control-thread mirror of this channel's send wiring. Lets the interface

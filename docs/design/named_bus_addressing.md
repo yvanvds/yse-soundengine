@@ -31,7 +31,10 @@ subscribes to `sound.<name>.volume`, `sound.<name>.speed` (both `float`, also ac
 `channel.<name>.volume`. The callbacks reuse the existing message setters, so no new audio-thread
 surface is opened. Anonymous instances are not addressable; passing `""` clears the name. Names are
 unique *producers* per prefix: a second sound (or channel) claiming a live name is rejected and
-logged via `E_FILE_ERROR`, first registration wins. Registration/deregistration is tied to
+logged via `E_FILE_ERROR`, first registration wins. The bus itself keeps who has which name
+(`NamedBus::claimName()`), so a name ends with the session: after the next `init()` an object is on
+the bus once `name()` is called again (issue
+[#1641](https://github.com/yvanvds/yse-soundengine/issues/1641)). Registration/deregistration is tied to
 construction/destruction and guarded by `Global().isActive()`, so destructors running after
 `System::close()` and naming while the engine is down are safe no-ops. The channel's bus name is
 independent of the log label passed to `create()` (now stored as `logName`). The C ABI mirrors are
