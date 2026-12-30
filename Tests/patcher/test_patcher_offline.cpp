@@ -24,6 +24,10 @@
 //
 // And the tempo of a clock that two patchers set in the same block (issue #1694).
 //
+// And the block in which a ~sfplay plays what another patch changed in its ~sflist
+// (issue #1695). It goes by the list as it was when the block began, and waits for
+// nobody.
+//
 // Every case drives System::initOffline()/close(), so they are in the `lifecycle`
 // suite, which has a process of its own.
 
@@ -700,6 +704,98 @@ namespace {
     return seen;
   }
 
+  // ---- A ~sfplay that plays the ~sflist of another patch (issue #1695) ----
+
+  constexpr const char* CUES = "cues1695";
+  constexpr int CLEARED = 12; // the list loses its cue just before this block
+  std::string cueFile1695; // for the patches that name it
+
+  // Gives the list a cue; with "undo", or "slowundo", takes it away again.
+  template <bool LIST> pHandle* ChangesCues(YSE::patcher& patch) {
+    pHandle* const cues = patch.CreateObject(LIST ? "~sflist" : "~sfplay", CUES);
+    pHandle* const clear = Says(patch, "clear 2", cues);
+    patch.Connect(patch.CreateObject(".r", "undo"), 0, clear, 0);
+    AfterAWhile(patch, patch.CreateObject(".r", "slowundo"), 0, clear);
+    return Says(patch, "preload 2 " + cueFile1695, cues);
+  }
+
+  pHandle* PlaysCue(YSE::patcher& patch) {
+    pHandle* const player = patch.CreateObject("~sfplay", CUES);
+    Heard(patch, player);
+    AfterAWhile(patch, patch.CreateObject(".r", "wait"), 0, patch.CreateObject(".b"));
+    return Says(patch, "2", player);
+  }
+
+  // The list gets its cue before block ASKED. The player is told to play it before that
+  // block and each one after it, until it does, and falls silent when the cue is gone.
+  std::vector<float> PlayCues(Act change, bool playerFirst, Pace pace) {
+    Recorder out;
+    YSE::ChannelMaster().setDSP(&out);
+    {
+      Sharer list(change, "list1695");
+      Sharer player(PlaysCue, "player1695");
+      (playerFirst ? player : list).Play();
+      (playerFirst ? list : player).Play();
+      for (int block = 0; block < SHARED_BLOCKS; ++block) {
+        if (block == ASKED) list.patch.PassBang(pace.writer > 0 ? "slow" : "go");
+        if (block == CLEARED) list.patch.PassBang(pace.writer > 0 ? "slowundo" : "undo");
+        if (block >= ASKED && First(out.heard) < 0)
+          player.patch.PassBang(pace.reader > 0 ? "slow" : "go");
+        else if (pace.reader > 0)
+          player.patch.PassBang("wait");
+        YSE::System().update();
+        YSE::System().renderOffline(1);
+      }
+      YSE::ChannelMaster().setDSP(nullptr);
+    }
+    LetGo();
+    return std::move(out.heard);
+  }
+
+  // Keeps what it is asked, for an answer later.
+  struct LateResolver final : YSE::pathResolver {
+    std::atomic<unsigned int> asked{0};
+    void Resolve(const YSE::pathRequest& request) override {
+      asked = request.id;
+    }
+  };
+
+  // The player is told once to play the new cue, in a patch where a file still waits for
+  // the host. That holds up the files after it, and with them the cue, until `answered`.
+  std::vector<float> PlayHeldCue(int answered) {
+    Recorder out;
+    YSE::ChannelMaster().setDSP(&out);
+    LateResolver resolver;
+    {
+      Sharer list(ChangesCues<true>, "list1695");
+      Sharer player(
+          [](YSE::patcher& patch) {
+            pHandle* const buffer = patch.CreateObject("~buffer", "held1695 10");
+            patch.Connect(patch.CreateObject(".r", "read"), 0, Says(patch, "read late.wav", buffer),
+                          0);
+            return PlaysCue(patch);
+          },
+          "player1695");
+      player.patch.SetPathResolver(&resolver);
+      list.Play();
+      player.Play();
+      for (int block = 0; block < SHARED_BLOCKS; ++block) {
+        if (block == ASKED) {
+          player.patch.PassBang("read");
+          list.patch.PassBang("go");
+        }
+        if (block == ASKED + 1) player.patch.PassBang("go");
+        if (block == answered) CHECK(YSE::patcher::ResolveReply(resolver.asked, ""));
+        YSE::System().update();
+        YSE::System().renderOffline(1);
+      }
+      player.patch.SetPathResolver(nullptr);
+      YSE::ChannelMaster().setDSP(nullptr);
+    }
+    LetGo();
+    return std::move(out.heard);
+  }
+
   // How many of the two sounds meet in the block in which both get their message.
   template <typename Sounds, typename Ask> int Meet(Sounds& sounds, Ask&& ask) {
     Meeting::Place place;
@@ -1329,6 +1425,79 @@ TEST_SUITE("lifecycle") {
     }
     YSE::System().destroyClock(SHARED_CLOCK);
     LetGo();
+
+    YSE::INTERNAL::Global().renderer().setSerialGating(true);
+    YSE::System().renderThreads(threads);
+    YSE::System().close();
+  }
+
+  TEST_CASE("lifecycle: offline, a ~sfplay follows the list of another patch (issue #1695)") {
+    YSE::System().close(); // normalize to a closed engine
+    const int threads = YSE::System().renderThreads();
+    if (!YSE::System().initOffline()) return; // no offline device on this host
+    // Two sounds are too little work to wake a render thread for.
+    YSE::INTERNAL::Global().renderer().setSerialGating(false);
+
+    const TestHelpers::WorkFolder dir("offline_1695");
+    cueFile1695 = std::filesystem::path(dir / "cue.wav").generic_string(); // no backslash in a .m
+    {
+      const std::vector<float> samples(SHARED_BLOCKS * N, 0.5f);
+      SndfileHandle file(cueFile1695, SFM_WRITE, SF_FORMAT_WAV | SF_FORMAT_FLOAT, 1,
+                         static_cast<int>(YSE::SAMPLERATE));
+      REQUIRE(file.writef(samples.data(), SHARED_BLOCKS * N) == SHARED_BLOCKS * N);
+    }
+
+    struct Change {
+      std::string name;
+      Act act;
+    };
+    std::vector<float> reference; // the first of them, with one thread
+    for (const Change& change :
+         {Change{"~sflist", ChangesCues<true>}, Change{"~sfplay", ChangesCues<false>}}) {
+      CAPTURE(change.name);
+      for (const bool playerFirst : {true, false}) {
+        CAPTURE(playerFirst);
+        for (const int workers : {0, 1, 3}) {
+          YSE::System().renderThreads(workers);
+          for (const Pace pace : {Pace{0, 0}, Pace{1, 0}, Pace{0, 1}}) {
+            CAPTURE(workers);
+            CAPTURE(pace.writer);
+            CAPTURE(pace.reader);
+            const std::vector<float> heard = PlayCues(change.act, playerFirst, pace);
+            REQUIRE(heard.size() == static_cast<std::size_t>(SHARED_BLOCKS) * N);
+            // Each change is heard from the next block on, whoever comes first.
+            const auto last = std::find_if(heard.rbegin(), heard.rend(),
+                                           [](float sample) { return sample != 0.f; });
+            CHECK(First(heard) == ASKED + 1);
+            CHECK(heard.rend() - last == (CLEARED + 1) * N);
+            if (reference.empty()) reference = heard;
+            const bool same = heard == reference;
+            CHECK(same);
+          }
+        }
+      }
+    }
+
+    CHECK(First(PlayHeldCue(CLEARED)) == CLEARED);
+
+    // Nobody waits to see whether the list changes: they render at the same time, also in
+    // the block in which it does. The sound that is made last renders first.
+    const auto meet = [](Act first, Act second) {
+      int met = 0;
+      {
+        Sharer one(first, "one1695");
+        Sharer other(second, "other1695");
+        std::array<Sharer*, 2> sounds = {&one, &other};
+        met = Meet(sounds, [&] {
+          one.patch.PassBang("go");
+          other.patch.PassBang("go");
+        });
+      }
+      LetGo();
+      return met;
+    };
+    CHECK(meet(PlaysCue, PlaysCue) == 2);
+    CHECK(meet(PlaysCue, ChangesCues<true>) == 2);
 
     YSE::INTERNAL::Global().renderer().setSerialGating(true);
     YSE::System().renderThreads(threads);

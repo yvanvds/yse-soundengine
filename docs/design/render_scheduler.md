@@ -435,6 +435,41 @@ The tempo, its ramp and the position belong together, so tasks write them under 
 lock of the clock. It is held for a few stores, by tasks of an offline render
 only. On a device a request is still three atomic stores, and the last one wins.
 
+## Offline, a cue list counts as it was before the block (#1695)
+
+A `~sfplay` looks in every block whether its `~sflist` has changed, and then has
+its streams opened again. It looked at the end of its part of the block. So when
+another patch changed the list in that block, it depended on the threads whether
+it saw that in this block or in the next, and so from which block on the change
+was heard.
+
+This one is read within the block, so an order of what was sent does not help. A
+turn would, but then the sounds that use one list never render in parallel, for
+a change that seldom comes. So the list says how it was when the block began:
+`fileStreamCues::versionBeforeBlock()`. It keeps its version from before the
+first change of a block, and which block that was (`signalBus::block()`). In an
+offline render `~sfplay` compares its streams with that before it plays.
+
+- What happens to the list in the block itself does not count yet, whoever comes
+  first. So nobody has to wait to find out.
+- When there was a change, the job that opens the streams takes a turn, as every
+  job does. It is done before the block is played.
+- So a change is heard from the next block on. One thread used to take a block
+  more for that when the `~sfplay` came before the `~sflist` in the graph.
+
+On a device `~sfplay` still looks at the end of its part, because there the job
+takes its time and is then ready sooner.
+
+The same machine, Release, W = 8, 10 sounds of ~0.3 ms on one channel, each with
+a `~sfplay` that uses one list of an 11th patch. Medians of 3 per 16 blocks, with
+other jobs on the machine; with one thread they take 47-68 ms:
+
+| The list | Look without waiting, before | #1695 | With turns instead |
+|---|---|---|---|
+| does not change | 10 ms | 11 ms | 67 ms |
+| changes once in the 16 blocks | 19 ms | 15 ms | 66 ms |
+| changes in every block | 72 ms | 73 ms | 71 ms |
+
 ## Topology-aware placement (#862)
 
 **Topology-aware render workers (#862).** `INTERNAL::cpuTopology` reads the

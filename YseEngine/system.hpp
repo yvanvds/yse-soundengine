@@ -115,7 +115,8 @@ namespace YSE {
      *  several patchers send with ``.s`` in a block arrives in the same order
      *  in every render; they need no turns for it (issue #1690). Nor do they
      *  when they set the tempo of one clock: the same one wins in every render
-     *  (issue #1694).
+     *  (issue #1694). A ``~sfplay`` plays what another patcher changes in its
+     *  ``~sflist`` from the next block on (issue #1695).
      *
      *  Time goes by the samples that are rendered: a sound or listener that
      *  moves between two ``update()`` calls took as long as the blocks between

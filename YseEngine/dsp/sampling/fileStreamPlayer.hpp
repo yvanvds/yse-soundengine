@@ -129,6 +129,11 @@ namespace YSE {
       std::uint64_t version() const {
         return changes.load(std::memory_order_acquire);
       }
+      /** @brief ``version()`` as it was when this block (``signalBus::block()``)
+       *         began. In an offline render it is the same whichever render
+       *         thread looks first, also while another sound changes the table
+       *         (issue #1695). Wait-free; from a sound that renders. */
+      std::uint64_t versionBeforeBlock() const;
 
     private:
       friend class nameHolder;
@@ -141,6 +146,9 @@ namespace YSE {
       std::vector<cue> table; // by number
       std::string openFile;
       std::atomic<std::uint64_t> changes{0};
+      // The block of the last change, and `changes` before the first one in it.
+      std::atomic<std::uint64_t> changedIn{0};
+      std::atomic<std::uint64_t> changesBefore{0};
     };
 
     /**
@@ -420,6 +428,11 @@ namespace YSE {
       /** @brief Whether the cue table changed since the streams the last
        *         block used were opened: time to ``sync``. Wait-free. */
       bool stale() const;
+      /** @brief The same for an offline render, asked before the block is
+       *         played: whether the table had changed when this block began.
+       *         What another sound does to it in this block does not count
+       *         (issue #1695). Takes the streams that are ready. Wait-free. */
+      bool staleBeforeBlock();
       /** @brief Whether streams let go by the audio thread wait for
        *         ``collect``. Any thread. */
       bool releasePending() const {

@@ -9,6 +9,7 @@
 
 #include "fileStreamPlayer.hpp"
 #include "nameHolder.hpp"
+#include "../routing/signalBus.hpp"
 #include "../../internalHeaders.h"
 #include "../../internal/customFileReader.h"
 #include "../../io.hpp"
@@ -131,8 +132,22 @@ void nameHolder::LetGoCues() {
   reg.names.drop(holderId, lost);
 }
 
+// Under `mutex`.
 void fileStreamCues::Changed() {
+  const std::uint64_t block = signalBus::block();
+  if (changedIn.load(std::memory_order_relaxed) != block) {
+    changesBefore.store(changes.load(std::memory_order_relaxed), std::memory_order_relaxed);
+    changedIn.store(block, std::memory_order_release);
+  }
   changes.fetch_add(1, std::memory_order_acq_rel);
+}
+
+std::uint64_t fileStreamCues::versionBeforeBlock() const {
+  // First: when this counts a change of this block, what follows sees its block too.
+  const std::uint64_t now = version();
+  return changedIn.load(std::memory_order_acquire) == signalBus::block()
+             ? changesBefore.load(std::memory_order_relaxed)
+             : now;
 }
 
 bool fileStreamCues::open(const std::string& file) {
@@ -628,6 +643,13 @@ bool fileStreamPlayer::hasCue(Int number) const {
 bool fileStreamPlayer::stale() const {
   return current != nullptr && current->list != nullptr &&
          current->list->version() != current->version;
+}
+
+bool fileStreamPlayer::staleBeforeBlock() {
+  Take();
+  // Streams that were opened in this block can be newer than that.
+  return current != nullptr && current->list != nullptr &&
+         current->version < current->list->versionBeforeBlock();
 }
 
 void fileStreamPlayer::Render(stream* s, UInt length, bool withPosition) {

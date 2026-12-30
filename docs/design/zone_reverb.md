@@ -401,7 +401,7 @@ An offline render gives the same samples each time, and this design keeps to tha
 - the tunings come from the name of the zone;
 - sleeping goes by level.
 
-Eleven things in the engine were in the way, without zones too. They are solved:
+Twelve things in the engine were in the way, without zones too. They are solved:
 
 - an offline render no longer divides the sounds of a channel over threads by the time they took, which made
   two renders differ in the last bits ([#1678](https://github.com/yvanvds/yse-soundengine/issues/1678));
@@ -425,10 +425,12 @@ Eleven things in the engine were in the way, without zones too. They are solved:
 - what several patches send with `.s` in a block arrives in the same order in every render
   ([#1690](https://github.com/yvanvds/yse-soundengine/issues/1690));
 - of several patches that set the tempo of one clock in a block, the same one wins in every render
-  ([#1694](https://github.com/yvanvds/yse-soundengine/issues/1694)).
+  ([#1694](https://github.com/yvanvds/yse-soundengine/issues/1694));
+- a `~sfplay` plays what another patch changes in its `~sflist` from the next block on, in every render
+  ([#1695](https://github.com/yvanvds/yse-soundengine/issues/1695)).
 
-One is left, and only for some patches: a `~sfplay` can follow a change of another patch's `~sflist` a block
-later ([#1695](https://github.com/yvanvds/yse-soundengine/issues/1695)).
+These are the ones that were found, and each has a test. An object that lets sounds share something new can
+add one.
 
 ## The old way
 

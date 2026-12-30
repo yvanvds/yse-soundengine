@@ -65,11 +65,13 @@ YSE_C_API YseSystem* yse_system_get(void);
    name and share a .value, .coll, .dict or .array (issue #1689). What several
    patchers send with .s in a block arrives in the same order in every render
    (issue #1690), and when several set the tempo of one clock in a block, the
-   same one wins in every render (issue #1694). Time goes by the samples that
-   are rendered, also for the speed at which sounds and the listener move, which
-   sets the doppler shift (issue #1681), and for the milliseconds of a .metro,
-   .clocker, .timer or .borax in a patcher (issue #1685). Such a .metro ticks in
-   this call, and so does the send callback that it reaches. */
+   same one wins in every render (issue #1694). A ~sfplay plays what another
+   patcher changes in its ~sflist from the next block on (issue #1695). Time
+   goes by the samples that are rendered, also for the speed at which sounds and
+   the listener move, which sets the doppler shift (issue #1681), and for the
+   milliseconds of a .metro, .clocker, .timer or .borax in a patcher (issue
+   #1685). Such a .metro ticks in this call, and so does the send callback that
+   it reaches. */
 YSE_C_API YseStatus yse_system_init(YseSystem* sys);
 YSE_C_API YseStatus yse_system_init_offline(YseSystem* sys);
 YSE_C_API void yse_system_render_offline(YseSystem* sys, int blocks);

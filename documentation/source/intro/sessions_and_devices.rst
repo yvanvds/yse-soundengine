@@ -131,9 +131,9 @@ get the values in the same order in every render, so the last one is always the 
 That costs nothing: the sounds do not take turns for it. The same goes for the tempo of
 a clock: when several patchers set it in one block, the same one wins in every render.
 
-One thing in patches still depends on the machine: a ``~sfplay`` can follow a change of
-another patcher's ``~sflist`` a block later
-(`#1695 <https://github.com/yvanvds/yse-soundengine/issues/1695>`_).
+A ``~sfplay`` plays what another patcher changes in its ``~sflist`` from the next block
+on, in every render. On a device it can be later. The sounds that use the list take turns
+only in the block after a change.
 
 Time goes by what is rendered, not by the clock: a block lasts 128 samples,
 however fast the machine renders it. The speed of a sound or of the listener, and
