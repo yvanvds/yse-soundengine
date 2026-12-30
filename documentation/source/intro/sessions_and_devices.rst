@@ -126,10 +126,12 @@ and ``.array`` (see :doc:`/patcher/data`). When two of them play and use the sam
 or two synths play one patch that has such a store, their sounds take turns too. A store
 that only one patcher uses costs nothing.
 
-Three things in patches still depend on the machine:
+When several patchers send with ``.s`` in one block, your program and the other patchers
+get the values in the same order in every render, so the last one is always the same.
+That costs nothing: the sounds do not take turns for it.
 
-- When two patchers send to the same ``.s`` address in one block, the values can arrive
-  in either order (`#1690 <https://github.com/yvanvds/yse-soundengine/issues/1690>`_).
+Two things in patches still depend on the machine:
+
 - When two patchers set the tempo of one clock in the same block, either can win
   (`#1694 <https://github.com/yvanvds/yse-soundengine/issues/1694>`_).
 - A ``~sfplay`` can follow a change of another patcher's ``~sflist`` a block later

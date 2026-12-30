@@ -19,6 +19,9 @@
 // And what it reads in a .value, .coll, .dict or .array that another patcher of the
 // same name writes in the same block (issue #1689): the sounds that use one take turns.
 //
+// And the order in which the bus has what two patchers sent in the same block (issue
+// #1690). Nobody waits for that.
+//
 // Every case drives System::initOffline()/close(), so they are in the `lifecycle`
 // suite, which has a process of its own.
 
@@ -37,6 +40,7 @@
 #include <string>
 #include <thread>
 #include <utility>
+#include <variant>
 #include <vector>
 
 #include <sndfile.hh>
@@ -46,6 +50,7 @@
 #include "dsp/sampling/sampleBuffer.hpp"
 #include "headers/constants.hpp"
 #include "internal/global.h"
+#include "internal/namedBus.h"
 #include "internal/renderScheduler.h"
 #include "patcher/pHandle.hpp"
 #include "support/device_block.hpp"
@@ -312,7 +317,8 @@ namespace {
     }
   };
 
-  // How many ms the one that writes and the one that reads take to get to it.
+  // How many ms the one that writes and the one that reads take to get to it. For two
+  // that send: the first and the second.
   struct Pace {
     int writer;
     int reader;
@@ -567,6 +573,68 @@ namespace {
     patch.Connect(all, 0, Asks(patch, "k", patch.CreateObject(".coll", name)), 0);
     Level(patch, stored, 0);
     return all;
+  }
+
+  // ---- Two patches that send on the bus in one block (issue #1690) ----
+
+  constexpr const char* SENDS_AS = "same1690";
+
+  // Sends NUMBER to "tune" and then to "tone".
+  template <int NUMBER> pHandle* Sends(YSE::patcher& patch) {
+    pHandle* both = patch.CreateObject(".bangbang");
+    pHandle* number = patch.CreateObject(".i", std::to_string(NUMBER));
+    pHandle* again = patch.CreateObject(".i", std::to_string(NUMBER));
+    patch.Connect(both, 1, number, 0);
+    patch.Connect(both, 0, again, 0);
+    patch.Connect(number, 0, patch.CreateObject(".s", "tune"), 0);
+    patch.Connect(again, 0, patch.CreateObject(".forward", "tone"), 0);
+    return both;
+  }
+
+  // Sends 1500 numbers from FROM on: two of these are more than one thread can have
+  // waiting for the bus.
+  template <int FROM> pHandle* SendsMany(YSE::patcher& patch) {
+    pHandle* many = patch.CreateObject(".uzi", "1500 " + std::to_string(FROM));
+    patch.Connect(many, 2, patch.CreateObject(".s", "tune"), 0);
+    return many;
+  }
+
+  struct OnBus {
+    std::vector<std::string> sent; // what the host has from the bus
+    std::vector<float> heard; // and a third patcher
+    bool operator==(const OnBus& other) const {
+      return sent == other.sent && heard == other.heard;
+    }
+  };
+
+  OnBus PlaySenders(pHandle* (*first)(YSE::patcher&), pHandle* (*second)(YSE::patcher&),
+                    Pace pace) {
+    OnBus out;
+    const auto tap = YSE::INTERNAL::Bus().subscribeTap(
+        std::string("patcher.") + SENDS_AS,
+        [&out](const std::string& name, const YSE::INTERNAL::BusValue& value) {
+          const int* const number = std::get_if<int>(&value);
+          out.sent.push_back(name + " " + (number == nullptr ? "?" : std::to_string(*number)));
+        });
+    {
+      Sharer one(first, SENDS_AS);
+      Sharer other(second, SENDS_AS);
+      Sharer listener(
+          [](YSE::patcher& patch) {
+            pHandle* const tune = patch.CreateObject(".r", "tune");
+            Level(patch, tune, 0);
+            return patch.CreateObject(".b");
+          },
+          SENDS_AS);
+      const std::array<Sharer*, 3> sounds = {&one, &other, &listener};
+      out.heard = PlayBoth(sounds, [&] {
+        one.patch.PassBang(pace.writer > 0 ? "slow" : "go");
+        other.patch.PassBang(pace.reader > 0 ? "slow" : "go");
+      });
+    }
+    LetGo();
+    YSE::INTERNAL::Bus().unsubscribeTap(tap);
+    return out;
   }
 
   // How many of the two sounds meet in the block in which both get their message.
@@ -1071,6 +1139,70 @@ TEST_SUITE("lifecycle") {
           sound->synth.noteOn(1, 60, 1.f);
           sound->synth.noteOn(1, 64, 1.f);
         }
+      });
+      CHECK(met == 2);
+    }
+    LetGo();
+
+    YSE::INTERNAL::Global().renderer().setSerialGating(true);
+    YSE::System().renderThreads(threads);
+    YSE::System().close();
+  }
+
+  TEST_CASE("lifecycle: offline, what patches send in a block has one order (issue #1690)") {
+    YSE::System().close(); // normalize to a closed engine
+    const int threads = YSE::System().renderThreads();
+    if (!YSE::System().initOffline()) return; // no offline device on this host
+    YSE::System().close();
+    // Two sounds are too little work to wake a render thread for.
+    YSE::INTERNAL::Global().renderer().setSerialGating(false);
+
+    using Act = pHandle* (*)(YSE::patcher&);
+    // Each in a session of its own: the bus has a place for a few more threads than
+    // there are cores, and one that has ended keeps its place until the session is over.
+    const auto check = [](Act first, Act second) {
+      REQUIRE(YSE::System().initOffline());
+      YSE::System().renderThreads(0);
+      OnBus reference = PlaySenders(first, second, Pace{0, 0});
+      CHECK(First(reference.heard) >= 0);
+      for (const int workers : {1, 3}) {
+        YSE::System().renderThreads(workers);
+        for (const Pace pace : {Pace{0, 0}, Pace{1, 0}, Pace{0, 1}}) {
+          CAPTURE(workers);
+          CAPTURE(pace.writer);
+          CAPTURE(pace.reader);
+          const OnBus result = PlaySenders(first, second, pace);
+          CHECK(result.sent.size() == reference.sent.size());
+          const bool same = result == reference;
+          CHECK(same);
+        }
+      }
+      YSE::System().close();
+      return reference;
+    };
+
+    const OnBus onward = check(Sends<1>, Sends<2>);
+    const OnBus back = check(Sends<2>, Sends<1>);
+    CHECK(onward.sent.size() == 4);
+    CHECK(back.sent.size() == 4);
+    CHECK(onward.sent != back.sent); // who comes first makes the difference
+    CHECK(onward.heard != back.heard);
+
+    // More than the bus keeps: the same ones are left out.
+    const OnBus many = check(SendsMany<0>, SendsMany<10000>);
+    CHECK(many.sent.size() > 1500);
+    CHECK(many.sent.size() < 3000);
+
+    // And they render at the same time.
+    REQUIRE(YSE::System().initOffline());
+    YSE::System().renderThreads(3);
+    {
+      Sharer one(Sends<1>, SENDS_AS);
+      Sharer other(Sends<2>, SENDS_AS);
+      std::array<Sharer*, 2> sounds = {&one, &other};
+      const int met = Meet(sounds, [&] {
+        one.patch.PassBang("go");
+        other.patch.PassBang("go");
       });
       CHECK(met == 2);
     }

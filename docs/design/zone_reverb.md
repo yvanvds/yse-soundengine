@@ -401,7 +401,7 @@ An offline render gives the same samples each time, and this design keeps to tha
 - the tunings come from the name of the zone;
 - sleeping goes by level.
 
-Nine things in the engine were in the way, without zones too. They are solved:
+Ten things in the engine were in the way, without zones too. They are solved:
 
 - an offline render no longer divides the sounds of a channel over threads by the time they took, which made
   two renders differ in the last bits ([#1678](https://github.com/yvanvds/yse-soundengine/issues/1678));
@@ -421,12 +421,13 @@ Nine things in the engine were in the way, without zones too. They are solved:
 - so do sounds whose patches have the same name and share a `.value`, `.coll`, `.dict` or `.array`
   ([#1689](https://github.com/yvanvds/yse-soundengine/issues/1689));
 - an object that starts right after its `clock <name>` message, such as a `.metro`, counts from its start
-  ([#1688](https://github.com/yvanvds/yse-soundengine/issues/1688)).
+  ([#1688](https://github.com/yvanvds/yse-soundengine/issues/1688));
+- what several patches send with `.s` in a block arrives in the same order in every render
+  ([#1690](https://github.com/yvanvds/yse-soundengine/issues/1690)).
 
-Three are left, and only for some patches: two that send to one `.s` address in a block do it in either order
-([#1690](https://github.com/yvanvds/yse-soundengine/issues/1690)), of two that set the tempo of one clock in a
-block either can win ([#1694](https://github.com/yvanvds/yse-soundengine/issues/1694)), and a `~sfplay` can
-follow a change of another patch's `~sflist` a block later
+Two are left, and only for some patches: of two that set the tempo of one clock in a block either can win
+([#1694](https://github.com/yvanvds/yse-soundengine/issues/1694)), and a `~sfplay` can follow a change of
+another patch's `~sflist` a block later
 ([#1695](https://github.com/yvanvds/yse-soundengine/issues/1695)).
 
 ## The old way

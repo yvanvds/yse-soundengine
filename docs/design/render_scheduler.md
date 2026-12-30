@@ -383,6 +383,41 @@ objects at the start of the block. Medians, with another job on the machine:
 
 If every store with a name waited, the first row would be the only fast one.
 
+## Offline, what tasks send is put in order (#1690)
+
+What a `.s`, `.forward`, `.bag` or `.table` sends on the bus while it renders
+waits in a queue of the render thread, until `System().update()` hands it out.
+It used to go through one queue after the other, so the last value for an
+address depended on the thread that had rendered each patch.
+
+Nobody reads those values before the block is over, so nobody has to take a turn
+for them. Each message has the `renderScheduler::position()` of its sender with
+it, a number that goes up from task to task in the order of the graph and from
+block to block. `NamedBus::drainPending()` always takes the message with the
+lowest one. Within one queue they are in that order already, because leaves are
+claimed in order, so it only looks at the first message of each queue.
+
+One thread has room for 2047 messages between two updates and drops what comes
+after that. More threads have more room, so the drain leaves out what would not
+have fitted, and a burst is cut off at the same message in every render.
+
+On a device all positions are 0, and the queues go one after the other as
+before.
+
+The same machine, Release, W = 8, 10 sounds of ~0.6 ms on one channel whose
+patches send at the start of the block. Medians per 16 blocks, with another job
+on the machine; with one thread they take 93-124 ms:
+
+| Each patch sends in a block | One queue after the other | In order (#1690) | With turns instead |
+|---|---|---|---|
+| nothing | 19-20 ms | 19-20 ms | 18-19 ms |
+| 4 values, to an address of its own | 20 ms | 19 ms | 118 ms |
+| 4 values, all to one address | 19 ms | 20 ms | 114 ms |
+| 100 values, all to one address | 20 ms | 19 ms | 122 ms |
+
+An `update()` that hands out 1000 values from 9 queues takes 39-40 us, and took
+34-38 us.
+
 ## Topology-aware placement (#862)
 
 **Topology-aware render workers (#862).** `INTERNAL::cpuTopology` reads the

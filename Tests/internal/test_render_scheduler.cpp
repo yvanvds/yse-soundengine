@@ -14,6 +14,7 @@
 #include <array>
 #include <atomic>
 #include <chrono>
+#include <cstdint>
 #include <memory>
 #include <thread>
 #include <vector>
@@ -288,6 +289,75 @@ TEST_SUITE("internal") {
         if (!inOrder) break;
       }
     }
+  }
+
+  TEST_CASE("renderScheduler: a position says where a task is in the order (#1690)") {
+    // Two groups of three leaves with a task that waits for them, and the root.
+    // The first leaves take the longest, so with threads the order in which the
+    // tasks run is another one.
+    struct PlacedTask : renderTask {
+      std::chrono::microseconds rest{0};
+      std::uint64_t at = 0;
+      renderTask* successor = nullptr;
+      void execute(renderScheduler& s) override {
+        if (rest.count() > 0) std::this_thread::sleep_for(rest);
+        at = renderScheduler::position();
+        if (successor != nullptr) s.arrive(*successor);
+      }
+    };
+    constexpr int kGroups = 2;
+    constexpr int kLeaves = 3;
+    constexpr int kPerGroup = kLeaves + 1;
+    std::array<PlacedTask, kGroups * kPerGroup + 1> tasks;
+    const auto build = [&](renderScheduler& s) {
+      s.beginBuild();
+      for (int g = 0; g < kGroups; ++g) {
+        PlacedTask& group = tasks[g * kPerGroup + kLeaves];
+        for (int l = 0; l < kLeaves; ++l) {
+          PlacedTask& leaf = tasks[g * kPerGroup + l];
+          leaf.rest = std::chrono::microseconds(100 * (kLeaves - l));
+          leaf.successor = &group;
+          s.addLeaf(leaf);
+        }
+        group.successor = &tasks.back();
+        s.setDependencies(group, kLeaves);
+      }
+      s.setDependencies(tasks.back(), kGroups);
+      s.endBuild();
+    };
+
+    for (int workers : {0, 1, 3}) {
+      INFO("workers: " << workers);
+      renderScheduler s(workers);
+      s.setSerialGating(false);
+      s.setTurns(true);
+      build(s);
+      bool rises = true;
+      std::uint64_t before = renderScheduler::position();
+      for (int b = 0; b < 50; ++b) {
+        s.run(tasks.back());
+        for (const PlacedTask& task : tasks) {
+          rises = rises && task.at > before;
+          before = task.at;
+        }
+        // The thread that rendered it goes on after the block.
+        rises = rises && renderScheduler::position() > before;
+        before = renderScheduler::position();
+      }
+      CHECK(rises);
+    }
+
+    // As on a device: turns are off, and nobody has a place.
+    std::thread([&] {
+      renderScheduler s(1);
+      s.setSerialGating(false);
+      build(s);
+      for (int b = 0; b < 20; ++b)
+        s.run(tasks.back());
+      for (const PlacedTask& task : tasks)
+        CHECK(task.at == 0);
+      CHECK(renderScheduler::position() == 0);
+    }).join();
   }
 
   TEST_CASE("renderScheduler: only tasks that ask for their turn wait for it (#1686)") {

@@ -111,7 +111,9 @@ namespace YSE {
      *  writes there is heard by the others in the same block in every render
      *  (issue #1686). They do not render in parallel with each other. The same
      *  goes for sounds whose patchers have the same name and share a
-     *  ``.value``, ``.coll``, ``.dict`` or ``.array`` (issue #1689).
+     *  ``.value``, ``.coll``, ``.dict`` or ``.array`` (issue #1689). What
+     *  several patchers send with ``.s`` in a block arrives in the same order
+     *  in every render; they need no turns for it (issue #1690).
      *
      *  Time goes by the samples that are rendered: a sound or listener that
      *  moves between two ``update()`` calls took as long as the blocks between

@@ -9,6 +9,7 @@
 
 #include "../internalHeaders.h"
 #include "namedBus.h"
+#include "renderScheduler.h"
 
 #include <algorithm>
 #include <mutex>
@@ -175,6 +176,7 @@ namespace YSE {
       // has a fixed footprint, so we accept only int and float.
       PooledMessage msg;
       msg.origin = origin;
+      msg.position = renderScheduler::position();
       if (const int* ip = std::get_if<int>(&value)) {
         msg.kind = PooledMessage::Kind::Int;
         msg.value.i = *ip;
@@ -284,24 +286,45 @@ namespace YSE {
       return tDelivering;
     }
 
+    lfQueue<NamedBus::PooledMessage>* NamedBus::nextQueue() {
+      // Within one queue the positions never go down, so the first message of
+      // each is all there is to compare. On a device they are all 0, which
+      // leaves the queues in the order of their slots. Slots past nextSlot_ are
+      // not claimed.
+      const std::size_t claimed =
+          std::min(nextSlot_.load(std::memory_order_relaxed), audioQueues_.size());
+      lfQueue<PooledMessage>* next = nullptr;
+      std::uint64_t first = 0;
+      for (std::size_t i = 0; i < claimed; ++i) {
+        const PooledMessage* const msg = audioQueues_[i]->peek();
+        if (msg == nullptr || (next != nullptr && msg->position >= first)) continue;
+        next = audioQueues_[i].get();
+        first = msg->position;
+      }
+      return next;
+    }
+
     void NamedBus::drainPending() {
       // Drain every producer queue. Each is single-consumer (only this call
-      // pops), so touching them all from the update thread is race-free. Empty
-      // queues cost a single try_pop; slots past nextSlot_ are never claimed.
+      // pops), so touching them all from the update thread is race-free.
       PooledMessage msg;
-      for (auto& queue : audioQueues_) {
-        while (queue->try_pop(msg)) {
-          BusValue value;
-          switch (msg.kind) {
-          case PooledMessage::Kind::Int:
-            value = msg.value.i;
-            break;
-          case PooledMessage::Kind::Float:
-            value = msg.value.f;
-            break;
-          }
-          dispatch(std::string(msg.nameStorage), value, msg.origin);
+      std::size_t ordered = 0;
+      while (lfQueue<PooledMessage>* const queue = nextQueue()) {
+        if (!queue->try_pop(msg)) break;
+        // One thread would have had one queue for all of these, and no room for
+        // the rest (issue #1690). What more threads kept of it goes too, or a
+        // subscriber would get more of a burst the more threads there are.
+        if (msg.position != 0 && ++ordered > kQueueCapacity) continue;
+        BusValue value;
+        switch (msg.kind) {
+        case PooledMessage::Kind::Int:
+          value = msg.value.i;
+          break;
+        case PooledMessage::Kind::Float:
+          value = msg.value.f;
+          break;
         }
+        dispatch(std::string(msg.nameStorage), value, msg.origin);
       }
 
       // Drain T_GUI publishes that were deferred from a non-control thread
