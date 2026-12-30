@@ -89,12 +89,16 @@ void YSE::DSP::dspObject::createIfNeeded() {
   }
 }
 
-void YSE::DSP::dspObject::calculateImpact(buffer& in, buffer& filtered) {
-  buffer& lfoImpact = (*lfoOsc)(_lfoType, _lfoFrequency, in.getLength());
-  lfoImpact *= _impact;
-  buffer& inImpact = (*invertedImpact)(lfoImpact, true);
-  in *= inImpact;
-  filtered *= lfoImpact;
+void YSE::DSP::dspObject::calculateImpact(buffer& in, buffer& filtered, std::size_t channel) {
+  // The LFO moves on once for all channels (#1642). The gains are of no use for a
+  // block of another length.
+  if (channel == 0 || wetImpact.getLength() != in.getLength()) {
+    wetImpact = (*lfoOsc)(_lfoType, _lfoFrequency, in.getLength());
+    wetImpact *= _impact;
+    dryImpact = (*invertedImpact)(wetImpact, true);
+  }
+  in *= dryImpact;
+  filtered *= wetImpact;
   in += filtered;
 }
 

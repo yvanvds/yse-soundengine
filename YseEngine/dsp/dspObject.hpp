@@ -12,6 +12,7 @@
 #define SOURCE_H_INCLUDED
 
 #include <atomic>
+#include <cstddef>
 #include <vector>
 #include <memory>
 #include <mutex>
@@ -94,8 +95,8 @@ namespace YSE {
        *
        *  Runs on the audio thread. Must be allocation-free and reasonably
        *  bounded in time. Subclasses typically call ``createIfNeeded()`` at
-       *  the start, do their work, then call ``calculateImpact()`` at the end
-       *  to apply the wet/dry mix.
+       *  the start, do their work, then call ``calculateImpact()`` for each
+       *  channel, with its number, to apply the wet/dry mix.
        *
        *  ### N-channel processing contract
        *
@@ -191,7 +192,7 @@ namespace YSE {
         return _lfoType;
       }
 
-      /** @brief Set the LFO frequency in Hz. */
+      /** @brief Set the LFO frequency in Hz, the same for any number of channels. */
       dspObject& lfoFrequency(Flt value) {
         _lfoFrequency = value;
         return *this;
@@ -212,8 +213,20 @@ namespace YSE {
       /** @brief Subclass helper: access the current LFO buffer. */
       buffer& getLFO();
 
-      /** @brief Subclass helper: apply the wet/dry mix between ``in`` and ``filtered``. */
-      void calculateImpact(buffer& in, buffer& filtered);
+      /** @brief Subclass helper: apply the wet/dry mix between ``in`` and ``filtered``.
+       *
+       *  Channel 0 takes the next block of the LFO, and the other channels use that
+       *  same one. So call it for channel 0 first and once for each channel. An
+       *  effect that works on a part of the block at a time does all channels of a
+       *  part before the next part. Without a channel number each call takes a new
+       *  block of the LFO, which is right only for an effect that mixes one channel
+       *  (issue #1642).
+       *
+       *  @param in       The dry signal. The mix replaces it.
+       *  @param filtered The wet signal, as long as ``in``. It is changed as well.
+       *  @param channel  The number of the channel that ``in`` is.
+       */
+      void calculateImpact(buffer& in, buffer& filtered, std::size_t channel = 0);
 
     private:
       friend class INTERNAL::insertSlot;
@@ -236,6 +249,9 @@ namespace YSE {
 
       std::shared_ptr<lfo> lfoOsc;
       std::shared_ptr<inverter> invertedImpact;
+      // The gains of the current block, for all its channels. Audio thread only.
+      buffer wetImpact;
+      buffer dryImpact;
       LFO_TYPE _lfoType;
       aFlt _lfoFrequency;
     };

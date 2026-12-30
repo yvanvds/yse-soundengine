@@ -21,6 +21,9 @@ and the shared `.value`/`.coll`/`.dict*`/`.array*` stores — is spelled in exac
 `patcherImplementation::ScopedAddress(name)` / `ScopedAddressPrefix()` (control thread only), and a
 rename re-anchors objects through the virtual `pObject::OnPatcherRenamed()` hook rather than a
 per-type chain in `SetName` (issue [#893](https://github.com/yvanvds/yse-soundengine/issues/893)).
+A patcher always has a name, so `System::init()` puts the `.r` objects and parameters of every living
+patcher on the new bus (`patcherImplementation::JoinSession()`, issue
+[#1645](https://github.com/yvanvds/yse-soundengine/issues/1645)).
 
 **Sound and channel bus addressing.** `YSE::sound` and `YSE::channel` gain an optional chainable
 `name(const std::string&)` setter (issue

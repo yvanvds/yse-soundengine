@@ -304,6 +304,52 @@ TEST_SUITE("sound") {
     LayoutGuard::render(2);
   }
 
+  TEST_CASE("insert: the LFO of an insert on a stereo sound runs at its own rate (#1642)") {
+    if (!ready()) return;
+    struct Ones : YSE::DSP::dspObject {
+      void create() override {}
+      void process(MULTICHANNELBUFFER& buffer) override {
+        for (YSE::DSP::buffer& b : buffer)
+          b = 1.f;
+      }
+    };
+    // Hears 1 minus the LFO. Keeps the end of the block a quarter second in.
+    struct Listener : YSE::DSP::dspObject {
+      void create() override {}
+      void process(MULTICHANNELBUFFER& buffer) override {
+        if (done || buffer.size() != 2) return;
+        heard += buffer[0].getLength();
+        if (heard < YSE::SAMPLERATE / 4) return;
+        left = 1.f - buffer[0].getBack();
+        right = 1.f - buffer[1].getBack();
+        done = true;
+      }
+      UInt heard = 0;
+      Flt left = 0.f;
+      Flt right = 0.f;
+      std::atomic<bool> done{false};
+    };
+    Ones ones;
+    MODULES::granulator granulator(4800, 1);
+    granulator.gain(0.f);
+    granulator.lfoType(YSE::DSP::LFO_SAW).lfoFrequency(1.f);
+    Listener listener;
+    ones.link(granulator);
+    granulator.link(listener);
+
+    Source source(2);
+    YSE::sound s;
+    s.create(source);
+    s.setDSP(&ones);
+    placeAndPlay(s);
+    REQUIRE(renderUntil([&] { return listener.done.load(); }));
+    // The saw falls from 1 to 0 in a second.
+    CHECK(listener.left == doctest::Approx(0.75f).epsilon(0.02));
+    CHECK(listener.right == listener.left);
+    s.setDSP(nullptr);
+    LayoutGuard::render(2);
+  }
+
   TEST_CASE("insert: the chain of a synth follows the output layout without allocating (#1632)") {
     if (!ready()) return;
     const LayoutGuard guard;

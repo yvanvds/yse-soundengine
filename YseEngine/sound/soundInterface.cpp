@@ -58,7 +58,7 @@ YSE::sound::sound()
     _spread(0),
     _volume(0.f),
     _speed(1.f),
-    _size(0.f),
+    _size(1.f),
     _loop(0.f),
     _relative(false),
     _doppler(true),
@@ -173,8 +173,27 @@ void YSE::sound::unregisterFromBus() {
 void YSE::sound::startCreate() {
   live(); // lets go of a refused source, so the sound can be created again
   assert(pimpl == nullptr);
-  // A new implementation has no insert (issue #1641).
+  resetMirrors();
+}
+
+// What the setters wrote here went to an implementation that is gone (issue
+// #1644). With an old value, a getter reports what does not play, and a setter
+// skips that value as unchanged.
+void YSE::sound::resetMirrors() {
+  _pos = Pos(0.f);
+  _spread = 0.f;
+  _volume = 0.f;
+  _speed = 1.f;
+  _size = 1.f;
+  _loop = false;
+  _relative = false;
+  _doppler = true;
+  _pan2D = false;
+  if (_occlusion) unregisterOcclusion(this);
+  _occlusion = false;
+  _occlusionValue = 0.f;
   _dsp = nullptr;
+  _parent = nullptr; // the first moveTo() always goes through
 }
 
 // The create() overloads hand `loop` / `volume` to the implementation, which

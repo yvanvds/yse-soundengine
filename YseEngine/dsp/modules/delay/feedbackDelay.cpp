@@ -165,7 +165,7 @@ void YSE::DSP::MODULES::feedbackDelay::process(MULTICHANNELBUFFER& buffer) {
     channels[ch].damped = channels[ch].damper(delayed);
 
     // Wet tap is the raw delayed signal; impact() sets the dry/wet balance.
-    calculateImpact(buffer[ch], delayed);
+    calculateImpact(buffer[ch], delayed, ch);
   }
 
   // Pass 2: compute next block's feedback, mixing in the channel partner for

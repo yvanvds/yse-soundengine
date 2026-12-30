@@ -64,7 +64,12 @@ YSE_C_API void yse_sound_destroy(YseSound* s);
    The `loop` and `volume` arguments of the load functions below seed the
    sound's state: after a successful load, yse_sound_get_looping() and
    yse_sound_get_volume() report them back until a setter overrides them
-   (issue #583). A failed load leaves the sound at its defaults. */
+   (issue #583). A failed load leaves the sound at its defaults.
+
+   A sound can be loaded again when yse_sound_is_valid() is 0: in a new session,
+   or when its source was refused. It then starts afresh: position 0, speed 1,
+   size 1 and every other setting at its default, so set them again
+   (issue #1644). */
 YSE_C_API YseStatus yse_sound_load_file(YseSound* s, const char* filename, YseChannel* ch, int loop,
                                         float volume, int streaming);
 

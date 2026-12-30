@@ -90,6 +90,9 @@ bool OboeImplementation::openStream(int channels) {
   sourceChannels = new float*[numChannels];
   bufferPos = YSE::STANDARD_BUFFERSIZE;
 
+  // SAMPLERATE is settled, and no callback runs yet (issue #1648).
+  YSE::REVERB::Manager().prepareSampleRate();
+
   result = mStream->requestStart();
   if (result != oboe::Result::OK) {
     YSE::INTERNAL::LogImpl().emit(YSE::E_ERROR, "Oboe: requestStart failed");

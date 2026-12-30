@@ -38,15 +38,21 @@
 #include <thread>
 #include <vector>
 
+#include "support/reverb_block.hpp"
 #include "support/timer_pacing.hpp"
 
 #include "yse.hpp"
 #include "channel/channelInterface.hpp"
 #include "internal/namedBus.h"
+#include "patcher/pHandle.hpp"
+#include "patcher/pObjectList.hpp"
+#include "patcher/patcher.hpp"
 #include "reverb/reverbInterface.hpp"
 #include "reverb/reverbManager.h"
 #include "sound/soundInterface.hpp"
 #include "sound/soundManager.h"
+#include "synth/patcherVoice.hpp"
+#include "synth/synth.hpp"
 #include "internal/AudioTest.h"
 #include "internal/time.h"
 #include "internal/underWaterEffect.h"
@@ -528,6 +534,55 @@ TEST_SUITE("lifecycle") {
     YSE::ChannelMaster().setDSP(nullptr);
 
     YSE::System().close();
+  }
+
+  // Regression test for issue #1650: the manager's calculated reverb is in its list of
+  // reverbs too, at the origin. Its new implementation is active in the first update of
+  // a session, so it counted as a zone for a listener at the origin.
+  TEST_CASE("lifecycle: the first reverb update has only the zone (issue #1650)") {
+    YSE::System().close(); // normalize to a closed engine
+
+    if (!YSE::System().initOffline()) return; // no offline device on this host
+
+    {
+      YSE::reverb zone;
+      zone.create();
+      zone.setSize(10.f).setDryWetBalance(0.f, 1.f).setReflection(0, 200, 0.4f);
+
+      YSE::REVERB::Manager().update();
+      YSE::reverb& effective = YSE::REVERB::Manager().effectiveReverb();
+      CHECK(effective.getWet() == doctest::Approx(1.f));
+      CHECK(effective.getDry() == doctest::Approx(0.f));
+      CHECK(effective.getReflectionTime(0) == 200);
+    }
+
+    YSE::System().close();
+  }
+
+  // The global reverb keeps its channels from one session to the next. It gave them the
+  // delay lines for another sample rate in the first block that it played.
+  TEST_CASE("lifecycle: the global reverb allocates nothing on the audio thread for a new "
+            "sample rate (issue #1648)") {
+    YSE::System().close(); // normalize to a closed engine
+    const UInt startRate = YSE::SAMPLERATE;
+    const unsigned int startRequest = YSE::System().requestSampleRate();
+    const int startThreads = YSE::System().renderThreads();
+
+    // The last one is higher than in any other case of this process: a delay line that
+    // has been that long does not allocate.
+    for (const unsigned int rate : {48000u, 44100u, 192000u}) {
+      CAPTURE(rate);
+      YSE::System().requestSampleRate(rate);
+      YSE::System().renderThreads(0);
+      if (!YSE::System().initOffline()) break; // no offline device on this host
+      REQUIRE(YSE::SAMPLERATE == rate);
+      CHECK(TestHelpers::allocationsOfFirstReverbBlock() == 0);
+      YSE::System().close();
+    }
+
+    YSE::System().renderThreads(startThreads);
+    YSE::System().requestSampleRate(startRequest);
+    YSE::SAMPLERATE = startRate;
   }
 
   // Regression test for issue #717: the built-in diagnostic tone must survive a
@@ -1066,6 +1121,230 @@ TEST_SUITE("lifecycle") {
       sound.setDSP(&insert);
       CHECK(sound.getDSP() == &insert);
     }
+    YSE::System().close();
+  }
+
+  // What the getters of a sound report before anything is set (issue #1644).
+  static void checkFreshSound(YSE::sound & sound) {
+    CHECK(sound.pos() == YSE::Pos(0.f));
+    CHECK(sound.spread() == 0.f);
+    CHECK(sound.speed() == 1.f);
+    CHECK(sound.size() == 1.f);
+    CHECK_FALSE(sound.relative());
+    CHECK(sound.doppler());
+    CHECK_FALSE(sound.pan2D());
+    CHECK_FALSE(sound.occlusion());
+    CHECK(sound.getDSP() == nullptr);
+  }
+
+  static int occlusionCalls1644 = 0;
+  static float halfOccluded1644(const YSE::Pos&, const YSE::Pos&) {
+    ++occlusionCalls1644;
+    return 0.5f;
+  }
+
+  // Regression test for issue #1644: a sound that is created again kept the values
+  // of the last session. The getters reported them, and the setters skipped them
+  // as unchanged, so the same calls played differently in the second session.
+  TEST_CASE("lifecycle: a sound created again plays the same in each session (issue #1644)") {
+    YSE::System().close(); // normalize to a closed engine
+
+    YSE::DSP::buffer audio(1 << 18);
+    audio = 0.5f;
+    YSE::sound sound;
+    float peaks[2] = {0.f, 0.f};
+    float advances[2] = {0.f, 0.f};
+    for (int session = 0; session < 2; ++session) {
+      CAPTURE(session);
+      const bool up = YSE::System().initOffline();
+      if (session == 0 && !up) return; // no offline device on this host
+      REQUIRE(up);
+      occlusionCalls1644 = 0;
+      YSE::System().occlusionCallback(halfOccluded1644);
+      // Far away, so a sound that is not relative is a lot softer.
+      YSE::Listener().pos(YSE::Pos(100.f, 0.f, 0.f));
+
+      sound.create(audio, &YSE::ChannelFX(), true);
+      checkFreshSound(sound);
+      CHECK(sound.looping());
+      YSE::System().update();
+      CHECK(occlusionCalls1644 == 0);
+
+      sound.pos(YSE::Pos(8.f, 0.f, 0.f));
+      sound.size(4.f);
+      sound.speed(2.f);
+      sound.relative(true);
+      sound.doppler(false);
+      sound.occlusion(true);
+      sound.moveTo(YSE::ChannelMusic());
+      sound.play();
+      const auto tick = [] {
+        YSE::System().update();
+        YSE::System().renderOffline(1);
+      };
+      REQUIRE(TestHelpers::pacedPump(3000, [&sound] { return sound.isPlaying(); }, tick, 1));
+      for (int i = 0; i < 40; ++i)
+        tick();
+      const float before = sound.time();
+      for (int i = 0; i < 40; ++i)
+        tick();
+      advances[session] = sound.time() - before;
+      peaks[session] = YSE::ChannelMusic().getPeakLinearPre();
+      CHECK(occlusionCalls1644 > 0);
+
+      // Left like this when the session closes.
+      sound.spread(0.5f);
+      sound.pan2D(true);
+      YSE::System().close();
+    }
+    CHECK(advances[0] == doctest::Approx(2.f * 40 * YSE::STANDARD_BUFFERSIZE));
+    CHECK(advances[1] == doctest::Approx(advances[0]));
+    CHECK(peaks[0] > 0.f);
+    CHECK(peaks[1] == doctest::Approx(peaks[0]));
+
+    // Without a `loop` argument the sound does not loop.
+    struct SilentSource : YSE::DSP::dspSourceObject {
+      void process(YSE::SOUND_STATUS&) override {}
+      void frequency(float) override {}
+    };
+    REQUIRE(YSE::System().initOffline());
+    {
+      SilentSource source;
+      YSE::sound generated;
+      generated.create(source);
+      generated.looping(true);
+      YSE::System().close();
+      REQUIRE(YSE::System().initOffline());
+      generated.create(source);
+      CHECK_FALSE(generated.looping());
+    }
+    YSE::System().occlusionCallback(nullptr);
+    YSE::Listener().pos(YSE::Pos(0.f));
+    YSE::System().close();
+  }
+
+  // The same for a sound whose source was refused while it loaded, in one session
+  // (issue #1644).
+  TEST_CASE("lifecycle: a sound created again after a refused source starts afresh (issue #1644)") {
+    YSE::System().close(); // normalize to a closed engine
+    if (!YSE::System().initOffline()) return; // no offline device on this host
+    YSE::System().occlusionCallback(halfOccluded1644);
+    {
+      YSE::DSP::buffer empty(0);
+      YSE::DSP::buffer audio(512);
+      YSE::sound sound;
+      sound.create(empty);
+      sound.pos(YSE::Pos(1.f, 2.f, 3.f));
+      sound.speed(2.f);
+      sound.size(4.f);
+      sound.spread(0.5f);
+      sound.pan2D(true);
+      sound.occlusion(true);
+      REQUIRE(sound.occlusion());
+      const auto tick = [] {
+        YSE::System().update();
+        YSE::System().renderOffline(1);
+      };
+      REQUIRE(TestHelpers::pacedPump(3000, [&sound] { return !sound.isValid(); }, tick, 1));
+
+      sound.create(audio);
+      checkFreshSound(sound);
+      occlusionCalls1644 = 0;
+      YSE::System().update();
+      CHECK(occlusionCalls1644 == 0);
+      sound.occlusion(true);
+      YSE::System().update();
+      CHECK(occlusionCalls1644 == 1);
+    }
+    YSE::System().occlusionCallback(nullptr);
+    YSE::System().close();
+  }
+
+  // Regression test for issue #1645: close() destroys the bus, and nothing put the
+  // .r objects and the parameters of a patcher on the next one.
+  TEST_CASE("lifecycle: a patcher is on the bus in each session (issue #1645)") {
+    auto count = [](const std::string& address) {
+      return YSE::INTERNAL::Bus().subscriberCount(address);
+    };
+    auto publish = [](const std::string& address, float v) {
+      YSE::INTERNAL::Bus().publish(address, YSE::INTERNAL::BusValue{v}, YSE::T_GUI);
+    };
+    // A .r with a .param behind it, which keeps what the .r last sent.
+    auto fill = [](YSE::patcher& patch) {
+      YSE::pHandle* receive = patch.CreateObject(YSE::OBJ::G_RECEIVE, "probe");
+      YSE::pHandle* heard = patch.CreateObject(YSE::OBJ::G_PARAM, "heard 0 0 10");
+      REQUIRE(receive != nullptr);
+      REQUIRE(heard != nullptr);
+      REQUIRE(patch.CreateObject(YSE::OBJ::G_PARAM, "cutoff 0 0 10") != nullptr);
+      patch.Connect(receive, 0, heard, 0);
+    };
+    auto valueOf = [](YSE::patcher& patch, const char* name) {
+      float value = -1.f;
+      CHECK(patch.GetParameter(name, value));
+      return value;
+    };
+
+    YSE::System().close(); // normalize to a closed engine
+
+    // Made before there is a bus.
+    YSE::patcher early;
+    early.create(1);
+    early.name("early1645");
+    fill(early);
+    // Its .r is there once more for each voice.
+    YSE::pHandle* poly = early.CreateObject(YSE::OBJ::D_POLY, "v 2");
+    YSE::pHandle* inner = early.CreateObject(YSE::OBJ::G_RECEIVE, "inner");
+    REQUIRE(poly != nullptr);
+    REQUIRE(inner != nullptr);
+    early.SetContainer(inner, poly);
+    auto gone = std::make_unique<YSE::patcher>();
+    gone->create(1);
+    gone->name("gone1645");
+    fill(*gone);
+
+    if (!YSE::System().initOffline()) return; // no offline device on this host
+    CHECK(count("patcher.gone1645.probe") == 1);
+    YSE::patcher late;
+    late.create(1);
+    late.name("late1645");
+    fill(late);
+    {
+      // The copies for the voices of a synth get everything through the patcher.
+      YSE::SYNTH::patcherVoice voice(late);
+      YSE::synth synth;
+      synth.create().addVoices(voice, 2);
+
+      for (int session = 1; session <= 3; ++session) {
+        CAPTURE(session);
+        const std::string lateName = session < 3 ? "late1645" : "renamed1645";
+        for (const std::string& name : {std::string("early1645"), lateName}) {
+          CAPTURE(name);
+          YSE::patcher& patch = name == "early1645" ? early : late;
+          const float value = static_cast<float>(session);
+          CHECK(count("patcher." + name + ".probe") == 1);
+          CHECK(count("patcher." + name + ".cutoff") == 1);
+          publish("patcher." + name + ".probe", value);
+          CHECK(valueOf(patch, "heard") == value);
+          publish("patcher." + name + ".cutoff", value + 1.f);
+          CHECK(valueOf(patch, "cutoff") == value + 1.f);
+          // The name it has already: still one.
+          patch.name(name);
+          CHECK(count("patcher." + name + ".probe") == 1);
+        }
+        CHECK(count("patcher.early1645.inner") == 3); // the template and a copy per voice
+
+        YSE::System().close();
+        gone.reset();
+        if (session == 2) late.name("renamed1645");
+        REQUIRE(YSE::System().initOffline());
+        CHECK(count("patcher.gone1645.probe") == 0);
+      }
+      CHECK(count("patcher.late1645.probe") == 0);
+    }
+    // An edit in a later session finds its subscription.
+    late.Clear();
+    CHECK(count("patcher.renamed1645.probe") == 0);
+    CHECK(count("patcher.renamed1645.cutoff") == 0);
     YSE::System().close();
   }
 

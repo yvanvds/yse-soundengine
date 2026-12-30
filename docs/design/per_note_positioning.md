@@ -732,7 +732,10 @@ Per active voice, per block, the epic adds:
   handler is the author's problem, enforced by review not code.
 - **No per-note state growth at runtime.** Every panner gain vector and
   every handler is sized/allocated in `clone()`/`setup()` on the slow pool.
-  Note-rate activity touches only pre-allocated storage.
+  Note-rate activity touches only pre-allocated storage. For a new output
+  layout the thread that sets it makes the vectors and the bed, and the audio
+  thread exchanges them between two blocks
+  ([#1646](https://github.com/yvanvds/yse-soundengine/issues/1646)).
 
 The bench suite ([#181][gh-181]) gains an "N simultaneous positioned
 notes" entry (the epic's stated benchmark) so regressions in the

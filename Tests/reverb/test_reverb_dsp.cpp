@@ -16,10 +16,13 @@
 // independent — see the instance-independence case below.
 
 #include <doctest/doctest.h>
+#include <chrono>
+#include <cmath>
 #include <cstddef>
 #include <cstring> // std::memset — dirties storage for the issue #263 regression test
 #include <memory>
 #include <new> // placement new — construct reverb over pre-dirtied memory
+#include <thread>
 #include <type_traits>
 // Channel headers must precede reverbManager.h because the manager references
 // CHANNEL::implementationObject without a forward declaration.
@@ -34,6 +37,8 @@
 #include "reverb/reverbManager.h"
 #include "internal/reverbDSP.h"
 #include "internal/time.h"
+#include "listener.hpp"
+#include "implementations/listenerImplementation.h"
 #include "channel/channelInterface.hpp"
 #include "channel/channelManager.h"
 #include "support/null_device.hpp"
@@ -341,6 +346,103 @@ TEST_SUITE("reverb") {
         5000, [&] { return YSE::CHANNEL::Manager().implementationCount() < count; }, tick, 2);
     CHECK(YSE::CHANNEL::Manager().implementationCount() < count);
     CHECK(mgr.attachedChannel() == nullptr);
+  }
+
+  // Regression for issue #1647. In the rolloff of a zone the manager mixes the
+  // zone with the global reverb, but it added the gain of the global reflections
+  // to the reflection times. The times then went towards 0 on the way out.
+  TEST_CASE("reverb: the rolloff of a zone mixes in the global reflection times (#1647)") {
+    if (!TestHelpers::engineInit()) return;
+    auto& mgr = YSE::REVERB::Manager();
+    YSE::reverb& global = mgr.getGlobalReverb();
+
+    const auto listenAt = [&](float x) {
+      YSE::Listener().pos(YSE::Pos(x, 0.f, 0.f));
+      std::this_thread::sleep_for(std::chrono::milliseconds(1));
+      YSE::INTERNAL::Time().update();
+      YSE::INTERNAL::ListenerImpl().update();
+      mgr.update();
+    };
+
+    const int globalTime[4] = {400, 800, 1200, 2000};
+    const int zoneTime[4] = {200, 1000, 1200, 0};
+    global.setActive(true);
+    for (int i = 0; i < 4; ++i)
+      global.setReflection(i, globalTime[i], 0.8f);
+
+    {
+      YSE::reverb zone;
+      zone.create();
+      zone.setPosition(YSE::Pos(100.f, 0.f, 0.f)).setSize(10.f).setRollOff(20.f);
+      for (int i = 0; i < 4; ++i)
+        zone.setReflection(i, zoneTime[i], 0.4f);
+
+      // The part of the zone goes from 1 at 10 from its centre to 0 at 30.
+      for (const float part : {1.f, 0.75f, 0.5f, 0.25f, 0.f}) {
+        CAPTURE(part);
+        listenAt(100.f + 10.f + 20.f * (1.f - part));
+        for (int i = 0; i < 4; ++i) {
+          CAPTURE(i);
+          const float time = zoneTime[i] * part + globalTime[i] * (1.f - part);
+          // Whole samples, cut off once for each reverb in the mix.
+          CHECK(std::abs(mgr.effectiveReverb().getReflectionTime(i) - time) <= 2.f);
+          CHECK(mgr.effectiveReverb().getReflectionGain(i) ==
+                doctest::Approx(0.4f * part + 0.8f * (1.f - part)));
+        }
+      }
+    }
+
+    // The global reverb and the listener outlive this case.
+    for (int i = 0; i < 4; ++i)
+      global.setReflection(i, 0, 0.f);
+    listenAt(0.f);
+  }
+
+  // Regression for issue #1650. The global reverb is in the manager's list at the
+  // origin with size 0, so it counted as a zone for a listener exactly there.
+  TEST_CASE("reverb: the global reverb is no zone for a listener at the origin (#1650)") {
+    if (!TestHelpers::engineInit()) return;
+    auto& mgr = YSE::REVERB::Manager();
+    YSE::reverb& global = mgr.getGlobalReverb();
+
+    const auto timeAt = [&](float x) {
+      YSE::Listener().pos(YSE::Pos(x, 0.f, 0.f));
+      std::this_thread::sleep_for(std::chrono::milliseconds(1));
+      YSE::INTERNAL::Time().update();
+      YSE::INTERNAL::ListenerImpl().update();
+      mgr.update();
+      return mgr.effectiveReverb().getReflectionTime(0);
+    };
+
+    global.setActive(true);
+    global.setReflection(0, 400, 0.8f);
+
+    {
+      YSE::reverb zone;
+      zone.create();
+      zone.setPosition(YSE::Pos(20.f, 0.f, 0.f)).setRollOff(20.f);
+      zone.setReflection(0, 200, 0.4f);
+
+      for (const float x : {0.f, 0.01f}) {
+        CAPTURE(x);
+        // In the zone: the zone only.
+        zone.setSize(30.f);
+        CHECK(timeAt(x) == 200);
+        CHECK(mgr.effectiveReverb().getReflectionGain(0) == doctest::Approx(0.4f));
+
+        // Halfway the rolloff: half of each.
+        zone.setSize(10.f);
+        CHECK(std::abs(timeAt(x) - 300) <= 2);
+        CHECK(mgr.effectiveReverb().getReflectionGain(0) == doctest::Approx(0.6f).epsilon(0.01));
+      }
+    }
+
+    // Without a zone the global reverb is still all there is.
+    CHECK(timeAt(0.f) == 400);
+
+    // The global reverb outlives this case.
+    global.setReflection(0, 0, 0.f);
+    timeAt(0.f);
   }
 
   // ─── reverbDSP behavioral tests (no engine required) ─────────────────────────

@@ -265,6 +265,9 @@ Bool YSE::DEVICE::managerObject::addCallback() {
   fitLayoutToOutputs(params.channelCount);
   setStreamChannels(params.channelCount);
 
+  // SAMPLERATE is settled, and no callback runs yet (issue #1648).
+  REVERB::Manager().prepareSampleRate();
+
   err = Pa_StartStream(stream);
   if (err != paNoError) {
     audioDeviceError(err);
@@ -696,6 +699,9 @@ Bool YSE::DEVICE::managerObject::openStream(int deviceID, int channels, int buff
   // openDevice() the caller sets it, and a reopen returns to the channel count
   // that layout was set for.
   setStreamChannels(channels);
+
+  // As in addCallback() (issue #1648).
+  REVERB::Manager().prepareSampleRate();
 
   err = Pa_StartStream(stream);
   if (err != paNoError) {

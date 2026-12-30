@@ -64,7 +64,9 @@ namespace YSE {
 
     // Re-subscribe under the current parent patcher's name. Called by
     // `patcherImplementation::SetName` when the patcher is renamed so
-    // existing receivers keep working under the new bus prefix.
+    // existing receivers keep working under the new bus prefix, and by
+    // `patcherImplementation::JoinSession` when a new session has a new bus
+    // (issue #1645).
     void Resubscribe();
     // The rename hook (issue #893): a patcher rename re-anchors this object.
     void OnPatcherRenamed() override {

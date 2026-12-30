@@ -156,6 +156,10 @@ namespace YSE {
      *  re-subscribes them under the new name. If ``create()`` has not yet
      *  been called the value is stashed and applied at ``create()`` time.
      *
+     *  The bus lives from ``System::init()`` to ``System::close()``. A patcher
+     *  that lives longer, or is made before ``init()``, is on the bus of each
+     *  session under its name, without a new call (issue #1645).
+     *
      *  Default: an auto-generated identifier of the form
      *  ``"patcher_<N>"`` where ``N`` increments per process. Passing an
      *  empty name restores that auto-generated name (issue #896); before

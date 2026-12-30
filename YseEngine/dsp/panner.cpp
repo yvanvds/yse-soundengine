@@ -24,6 +24,8 @@
 
 #include "../internalHeaders.h"
 
+#include <algorithm>
+#include <cassert>
 #include <cmath>
 
 namespace YSE {
@@ -166,47 +168,65 @@ namespace YSE {
 
     // ---- per-instance per-voice panner --------------------------------------
 
-    void panner::resize(UInt sourceChannels) {
-      // Slow-pool / device-restart only. Snapshot the device speaker layout and
-      // size every gain vector. After this returns, update()/spread() never
-      // allocate.
-      numOutputs = CHANNEL::Manager().getNumberOfOutputs();
-      srcChannels = sourceChannels;
-
+    UInt panner::widthOf(const CHANNEL::outputLayout& layout) {
       // No device geometry (headless / pre-init): fall back to a single centred
       // speaker so the panner degenerates to a mono passthrough (finalGain 1 at
       // the origin) instead of producing an empty, silent bed.
-      const bool noDevice = (numOutputs == 0);
-      if (noDevice) numOutputs = 1;
+      return std::max<UInt>(1, static_cast<UInt>(layout.outputs.size()));
+    }
 
-      spkAngle.resize(numOutputs);
-      spkEffective.assign(numOutputs, 1.f);
-      spkIsLFE.resize(numOutputs);
-      for (UInt i = 0; i < numOutputs; i++) {
-        spkAngle[i] = noDevice ? 0.f : CHANNEL::Manager().getOutputAngle(i);
-        spkIsLFE[i] = noDevice ? false : CHANNEL::Manager().getOutputIsLFE(i);
-      }
+    void panner::resize(UInt sourceChannels) {
+      const CHANNEL::outputLayout& layout = CHANNEL::Manager().getLayout();
+      srcChannels = sourceChannels;
+      numOutputs = 0; // so that all is made anew
+      lastGain.clear();
+      prepareLayout(layout);
+      takeLayout(layout);
+    }
 
-      // effective[i] = sum over non-LFE j of overlap(angle_i, angle_j) — the
-      // density-compensation term, identical to
-      // CHANNEL::implementationObject::computeEffectiveSpeakerWeights (#211).
-      realSpeakers = 0;
-      for (UInt i = 0; i < numOutputs; i++) {
-        if (!spkIsLFE[i]) realSpeakers++;
+    void panner::prepareLayout(const CHANNEL::outputLayout& layout) {
+      const UInt width = widthOf(layout);
+      if (numOutputs == width) return;
+      next.spkAngle.resize(width);
+      next.spkEffective.resize(width);
+      next.spkIsLFE.resize(width);
+      for (auto* gains : {&next.finalGainCache, &next.lastGain}) {
+        gains->resize(width);
+        for (auto& perSource : *gains)
+          perSource.resize(srcChannels);
       }
-      for (UInt i = 0; i < numOutputs; i++) {
-        if (spkIsLFE[i]) continue;
-        Flt sum = 0;
-        for (UInt j = 0; j < numOutputs; j++) {
-          if (spkIsLFE[j]) continue;
-          sum += computeSpeakerOverlap(spkAngle[i], spkAngle[j]);
+      next.initGainScratch.resize(width);
+    }
+
+    void panner::takeLayout(const CHANNEL::outputLayout& layout) {
+      const UInt width = widthOf(layout);
+      if (numOutputs != width) {
+        assert(next.lastGain.size() == width);
+        for (std::size_t j = 0; j < width; ++j) {
+          if (j < lastGain.size()) {
+            std::copy(lastGain[j].begin(), lastGain[j].end(), next.lastGain[j].begin());
+          } else {
+            std::fill(next.lastGain[j].begin(), next.lastGain[j].end(), 0.f);
+          }
         }
-        spkEffective[i] = sum;
+        spkAngle.swap(next.spkAngle);
+        spkEffective.swap(next.spkEffective);
+        spkIsLFE.swap(next.spkIsLFE);
+        finalGainCache.swap(next.finalGainCache);
+        lastGain.swap(next.lastGain);
+        initGainScratch.swap(next.initGainScratch);
+        numOutputs = width;
       }
 
-      finalGainCache.assign(numOutputs, std::vector<Flt>(srcChannels, 0.f));
-      lastGain.assign(numOutputs, std::vector<Flt>(srcChannels, 0.f));
-      initGainScratch.assign(numOutputs, 0.f);
+      realSpeakers = 0;
+      for (UInt i = 0; i < width; i++) {
+        const CHANNEL::output speaker =
+            layout.outputs.empty() ? CHANNEL::output() : layout.outputs[i];
+        spkAngle[i] = speaker.angle;
+        spkEffective[i] = speaker.effective;
+        spkIsLFE[i] = speaker.isLFE;
+        if (!speaker.isLFE) realSpeakers++;
+      }
 
       gainDirty = true;
       haveLastPosition = false;

@@ -143,6 +143,6 @@ void YSE::DSP::MODULES::basicDelay::process(MULTICHANNELBUFFER& buffer) {
 
     // adjust total gain
     result *= (1.f / delayCount);
-    calculateImpact(buffer[ch], result);
+    calculateImpact(buffer[ch], result, ch);
   }
 }

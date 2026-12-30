@@ -200,6 +200,7 @@ set(YSE_TEST_SOURCES
   dsp/test_module_parametric_eq.cpp
   dsp/test_module_compressor.cpp
   dsp/test_module_saturation.cpp
+  dsp/test_module_lfo.cpp
   dsp/test_module_multichannel.cpp
   dsp/test_module_prepare.cpp
   dsp/test_synth_voice.cpp

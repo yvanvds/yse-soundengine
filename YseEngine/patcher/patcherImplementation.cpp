@@ -27,6 +27,7 @@
 #include <chrono>
 #include <cstddef>
 #include <cstring>
+#include <deque>
 #include <memory>
 #include <mutex>
 #include <set>
@@ -63,6 +64,20 @@ namespace {
   // back onto a value a queued publish may still carry. Starts at 1: 0 is the
   // bus's "no origin".
   std::atomic<std::uint64_t> g_nextBusOrigin{1};
+
+  // Every patcher but the copies for synth voices, for JoinSession (issue #1645).
+  // By bus origin, so in the order they were made.
+  struct patcherList {
+    std::mutex mutex;
+    std::map<std::uint64_t, patcherImplementation*> all;
+  };
+
+  patcherList& Patchers() {
+    // Never destroyed, so a patcher freed during static destruction finds it.
+    static patcherList* const instance =
+        new patcherList(); // NOLINT(cppcoreguidelines-owning-memory): leaked on purpose
+    return *instance;
+  }
 
   // Tells the copies for synth voices apart (issue #1479): SignalAddress.
   std::atomic<std::uint64_t> g_nextCopy{1};
@@ -399,6 +414,11 @@ patcherImplementation::patcherImplementation(int mainOutputs, YSE::patcher* head
   signalBusJob_.owner = this;
   busHold_.owner = this;
   outgoingJob_.owner = this;
+  {
+    patcherList& patchers = Patchers();
+    const std::scoped_lock lock(patchers.mutex);
+    patchers.all.emplace(busOrigin_, this);
+  }
   g_livePatchers.fetch_add(1, std::memory_order_relaxed);
 }
 
@@ -827,8 +847,52 @@ void patcherImplementation::SetName(const std::string& requested) {
   if (copies != nullptr) copies->Flush();
 }
 
+void patcherImplementation::JoinSession() {
+  struct held {
+    explicit held(patcherImplementation& p) : pin(p), patcher(p) {}
+    objectPin pin;
+    patcherImplementation& patcher;
+  };
+  // Pinned, and not under the lock of the list: a thread that has a patcher's
+  // mtx may be making or deleting another patcher.
+  std::deque<held> patchers;
+  {
+    patcherList& list = Patchers();
+    const std::scoped_lock lock(list.mutex);
+    for (const auto& entry : list.all)
+      patchers.emplace_back(*entry.second);
+  }
+  for (held& each : patchers)
+    each.patcher.RejoinBus();
+}
+
+void patcherImplementation::RejoinBus() {
+  const std::scoped_lock lk(mtx);
+  std::vector<pObject*> all;
+  all.reserve(objects.size());
+  for (const auto& any : objects)
+    all.push_back(any.second);
+  CollectVoiceObjects(all);
+  for (pObject* object : all) {
+    if (strcmp(object->Type(), YSE::OBJ::G_RECEIVE) == 0)
+      static_cast<gReceive*>(object)->Resubscribe();
+  }
+  for (auto& [slot, entry] : parameters_) {
+    if (!entry.used) continue;
+    UnsubscribeParameter(entry);
+    SubscribeParameter(slot, entry);
+  }
+}
+
 bool patcherImplementation::BeginTeardown() {
   if (tornDown_) return true;
+  // First: JoinSession pins what is on the list, and nothing may take a new pin
+  // once the patcher is torn down.
+  if (!IsVoiceCopy()) {
+    patcherList& patchers = Patchers();
+    const std::scoped_lock lock(patchers.mutex);
+    patchers.all.erase(busOrigin_);
+  }
   // While the patch is whole: synth voices made from it need its definition
   // from here on (issue #1479). A copy tells the source that it goes.
   try {

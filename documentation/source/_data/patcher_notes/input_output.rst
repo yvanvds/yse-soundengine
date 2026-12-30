@@ -34,9 +34,9 @@ address ``patcher.<patcherName>.<name>``. A cord into its inlet is passed
 straight through.
 
 Values that come from the bus are sent out on the control thread. The bus
-subscription only exists while the engine is running, so create patchers
-after ``System().init()``. :doc:`/patcher/host_io` covers when each route
-delivers.
+only exists while the engine is running: a patcher made before
+``System().init()``, or kept after ``System().close()``, is on it from the
+next ``init()``. :doc:`/patcher/host_io` covers when each route delivers.
 
 .. patcher-object:: .param
 

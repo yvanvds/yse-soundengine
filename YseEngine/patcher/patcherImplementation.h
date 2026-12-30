@@ -600,6 +600,12 @@ namespace YSE {
       // meanwhile did not get to.
       static void DeleteUnpinned();
 
+      // A new session has a new bus (issue #1645): put the .r objects and the
+      // parameters of every patcher on it, those made before init() too.
+      // system::init() calls this once the engine is active. A synth voice's copy
+      // takes nothing from the bus. Control thread; takes each patcher's mtx.
+      static void JoinSession();
+
       // The other renderer (issue #1409): a DSP::patcherInsert built on this
       // patcher counts from its construction to its destruction, whether it
       // is attached to a sound or channel yet or not. AttachInserts adds
@@ -1233,6 +1239,8 @@ namespace YSE {
       void SyncParameterBus();
       void SubscribeParameter(const std::string& name, parameterEntry& entry);
       static void UnsubscribeParameter(parameterEntry& entry);
+      // JoinSession for this patcher.
+      void RejoinBus();
 
       // ---- Epoch reclamation on the background pool (issue #227) ----
       //

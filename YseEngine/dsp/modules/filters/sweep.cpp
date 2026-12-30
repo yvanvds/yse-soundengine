@@ -145,6 +145,6 @@ void YSE::DSP::MODULES::sweepFilter::process(MULTICHANNELBUFFER& buffer) {
       result.resize(buffer[ch].getLength());
     }
     result = filter[ch](buffer[ch], interpolated).real();
-    calculateImpact(buffer[ch], result);
+    calculateImpact(buffer[ch], result, ch);
   }
 }

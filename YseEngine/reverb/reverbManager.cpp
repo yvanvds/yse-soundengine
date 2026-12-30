@@ -98,6 +98,10 @@ void YSE::REVERB::managerObject::prepareOutputChannels(UInt count) {
   reverbDSPObject.reserve(count);
 }
 
+void YSE::REVERB::managerObject::prepareSampleRate() {
+  reverbDSPObject.prepareSampleRate();
+}
+
 YSE::reverb& YSE::REVERB::managerObject::getGlobalReverb() {
   return globalReverb;
 }
@@ -176,11 +180,18 @@ void YSE::REVERB::managerObject::update() {
   calculatedValues.setDryWetBalance(
       0.f, 0.f); // this is ok here, because this reverb is only used for calculating the real one
 
+  // The manager's own two reverbs are in inUse as well, at the origin with size 0.
+  // They are not zones: the global one is only the rest of the mix, and the other
+  // one holds the result (issue #1650).
+  const auto isActiveZone = [this](const implementationObject* impl) {
+    return impl->active && impl != globalReverb.pimpl && impl != calculatedValues.pimpl;
+  };
+
   ///////////////////////////////////////
   // find local reverbs within distance
   ///////////////////////////////////////
   for (auto i = inUse.begin(); i != inUse.end(); i++) {
-    if (!(*i)->active) continue;
+    if (!isActiveZone(*i)) continue;
     if (Dist((*i)->position, INTERNAL::ListenerImpl().getPos()) <= (*i)->size) {
       // add this reverb
       calculatedValues.roomsize += (*i)->roomsize;
@@ -216,7 +227,7 @@ void YSE::REVERB::managerObject::update() {
     // no reverbs are within distance. Check for rolloff's
     Flt partial = 0;
     for (auto i = inUse.begin(); i != inUse.end(); ++i) {
-      if (!(*i)->active) continue;
+      if (!isActiveZone(*i)) continue;
       if (Dist((*i)->position, INTERNAL::ListenerImpl().getPos()) <= (*i)->size + (*i)->rolloff) {
         // add partial reverb
         Flt adjust = Dist((*i)->position, INTERNAL::ListenerImpl().getPos()) - (*i)->size;
@@ -278,7 +289,7 @@ void YSE::REVERB::managerObject::update() {
         for (Int j = 0; j < 4; j++) {
           calculatedValues.earlyGain[j] += g->earlyGain[j] * (1 - partial);
           calculatedValues.earlyPtr[j] =
-              static_cast<Int>(calculatedValues.earlyPtr[j] + g->earlyGain[j] * (1 - partial));
+              static_cast<Int>(calculatedValues.earlyPtr[j] + g->earlyPtr[j] * (1 - partial));
         }
       }
     }
@@ -302,6 +313,10 @@ void YSE::REVERB::managerObject::channelReleased(const YSE::CHANNEL::implementat
 
 const YSE::CHANNEL::implementationObject* YSE::REVERB::managerObject::attachedChannel() const {
   return reverbChannel;
+}
+
+YSE::reverb& YSE::REVERB::managerObject::effectiveReverb() {
+  return calculatedValues;
 }
 
 void YSE::REVERB::managerObject::process(YSE::CHANNEL::implementationObject* ptr) {

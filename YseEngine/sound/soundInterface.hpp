@@ -75,7 +75,13 @@ namespace YSE {
      *  @brief Create a file-based sound.
      *
      *  Must be called before any other method on the sound. Calling twice on the
-     *  same instance is a programming error.
+     *  same instance is a programming error, except when ``isValid`` is false
+     *  again: after ``System().close()``, or when the source was refused.
+     *
+     *  A sound that is created again starts afresh, with every overload:
+     *  position 0, speed 1, size 1, no spread, not relative, doppler on, no 2D
+     *  pan, no occlusion and no DSP chain, and the getters say so (issue #1644).
+     *  Set what you need again.
      *
      *  @param fileName  Absolute path, or relative to the working directory.
      *  @param ch        Channel to attach the sound to. ``nullptr`` routes through
@@ -465,6 +471,8 @@ namespace YSE {
 
     // What every create() does first.
     void startCreate();
+    // Back to the values a new implementation starts with.
+    void resetMirrors();
 
     // `pimpl`, or nullptr when there is none. Lets go of an implementation whose
     // source the engine refused (issue #1565). Every call that needs the
