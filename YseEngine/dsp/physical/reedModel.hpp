@@ -54,11 +54,15 @@ namespace YSE {
      *  about 20 ms, and at once while it is quiet. A value outside its range is brought
      *  into it, and one that is not a finite number is ignored.
      *
+     *  **Register.** It plays the pitch that was asked for, however hard it is blown. A
+     *  tone that starts in a higher register, as the noise in the breath can make it do, is
+     *  brought back while it comes up.
+     *
      *  **Level.** At full breath it peaks between about 0.4 and 1.
      *
-     *  **Memory.** The constructor allocates the tube for ``LOWEST_FREQUENCY`` at the
-     *  highest sample rate it supports. Nothing allocates after that. At a higher rate
-     *  the lowest note is higher.
+     *  **Memory.** The constructor allocates the tube for a whole period of
+     *  ``LOWEST_FREQUENCY`` at the highest sample rate it supports. Nothing allocates
+     *  after that. At more than twice that rate the lowest note is higher.
      *
      *  Below a sample rate of 80 kHz the reed and the tube run at twice the rate. The reed
      *  makes partials up to far above what can be heard, and they would come back as false
@@ -186,11 +190,23 @@ namespace YSE {
         coefficients now{};
         coefficients to{}; // at the end of the next step
         std::array<Flt, 2> low{}; // the state of the bell filter
+        Flt half = 0.f; // half a period, in samples
+
+        // The odd partials of the last period, which is what a clarinet has.
+        struct tone {
+          Flt cosine = 0.f; // of the first one
+          Flt sine = 0.f;
+          Flt level = 0.f; // of them all (RMS)
+        };
 
         void clear();
         // Sound at `turn` radians per sample, with a bell that turns over at `bell`
         // radians per sample and a wall that takes `loss` nepers.
         void aim(Dbl turn, Dbl bell, Dbl loss);
+        // The level is 0 for a note that is too high to need it.
+        tone listen() const;
+        // Gives the odd partials of `heard` to the first one, as loud.
+        void mend(const tone& heard);
         class walk; // through a number of samples
       };
 
@@ -206,6 +222,8 @@ namespace YSE {
       // tube. `signal` is null for a breath that stays as it is.
       void blow(const Flt* signal, UInt count);
       template <bool MOVES> Flt render(UInt count);
+      // Brings a tone in a higher register back, `count` samples of the tube later.
+      void keepRegister(UInt count);
       // From the rate of the tube to that of the output.
       void radiate(Flt* out, UInt count);
       buffer& run(buffer* breathSignal, buffer* frequencySignal, buffer* stiffnessSignal,
@@ -256,6 +274,8 @@ namespace YSE {
       bool resting = true;
       bool jumps = true; // nothing sounds, so the settings need not be smooth
       UInt silentFor = 0; // samples
+      UInt unheard = 0; // samples of the tube since the register was looked at
+      Flt astray = 0.f; // how long, and how far, the tone is in another register
 
       std::array<Flt, STEP * FASTER> pressures{};
       std::array<Flt, STEP * FASTER> gusts{};

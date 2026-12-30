@@ -21,6 +21,7 @@
 #include "support/alloc_probe.hpp"
 #include "support/audio_helpers.hpp"
 #include "support/spectrum.hpp"
+#include "utils/misc.hpp"
 
 using TestHelpers::ScopedSampleRate;
 using YSE::DSP::buffer;
@@ -426,6 +427,82 @@ TEST_SUITE("dsp") {
     const std::vector<float> air = Tone(Midi(60), 0.12f, [](reedModel& r) { r.noise(1.f); });
     CHECK(Peak(air, 0.5, 0.4) > 1e-3f);
     CHECK(Peak(air, 0.5, 0.4) < 0.05f);
+  }
+
+  TEST_CASE("reed: the noise does not put a note in another register (#1682)") {
+    std::mt19937 random(1682); // NOLINT(cert-msc51-cpp,bugprone-random-generator-seed): repeatable
+    YSE::RandomSeed(1682); // for the noise of the reeds
+    // Straight from the generator: a std distribution differs per standard library.
+    const auto unit = [&random] { return static_cast<float>(random()) / 4294967296.f; };
+    // The first partial over the last 0.2 s.
+    const auto first = [](const std::vector<float>& x, double hz) {
+      const std::size_t length = YSE::SAMPLERATE / 5;
+      double cosine = 0.0;
+      double sine = 0.0;
+      for (std::size_t i = 0; i < length; ++i) {
+        const double turn = 2.0 * PI * static_cast<double>(i);
+        const double value = (0.5 - 0.5 * std::cos(turn / static_cast<double>(length))) *
+                             static_cast<double>(x[x.size() - length + i]);
+        cosine += value * std::cos(turn * hz / YSE::SAMPLERATE);
+        sine += value * std::sin(turn * hz / YSE::SAMPLERATE);
+      }
+      return 4.0 * std::hypot(cosine, sine) / static_cast<double>(length);
+    };
+    // The breath comes up in 30 ms, as in a reedVoice. When it is there at once the edge that
+    // it makes in the tube is much larger than the noise, and hides what the noise does.
+    const auto play = [](reedModel& reed, float breath) {
+      std::vector<float> out;
+      buffer wind(N);
+      const float step = breath / (0.03f * static_cast<float>(YSE::SAMPLERATE));
+      float now = 0.f;
+      while (out.size() < YSE::SAMPLERATE * 6 / 10) {
+        for (unsigned int k = 0; k < N; ++k) {
+          now = std::min(now + step, breath);
+          wind.getPtr()[k] = now;
+        }
+        buffer& block = reed(wind);
+        out.insert(out.end(), block.getPtr(), block.getPtr() + N);
+      }
+      return out;
+    };
+    double least = 1e9;
+    double roughest = 0.0;
+    for (const UInt sampleRate : RATES) {
+      const ScopedSampleRate rate(sampleRate);
+      for (int i = 0; i < 200; ++i) {
+        const bool plain = i % 2 == 0; // the default settings
+        const float hz = 65.4f * std::exp2(4.f * unit()); // C2 to C6
+        const float breath = 0.35f + 0.65f * unit();
+        const float noise = plain ? 0.25f : unit();
+        const float bell = plain ? 0.5f : unit();
+        const float embouchure = plain ? 0.5f : unit();
+        CAPTURE(sampleRate);
+        CAPTURE(i);
+        CAPTURE(hz);
+        CAPTURE(breath);
+        CAPTURE(noise);
+        CAPTURE(bell);
+        CAPTURE(embouchure);
+        std::vector<float> outs[2]; // without noise, which starts in the right one, and with
+        for (int noisy = 0; noisy < 2; ++noisy) {
+          reedModel reed;
+          reed.frequency(hz).bell(bell).embouchure(embouchure);
+          reed.noise(noisy != 0 ? noise : 0.f);
+          outs[noisy] = play(reed, breath);
+        }
+        const double part = first(outs[1], hz) / first(outs[0], hz);
+        CHECK(part > 0.9); // a twelfth too high it is about 0.01
+        least = std::min(least, part);
+        // No click where it is brought back.
+        const std::size_t end = outs[1].size();
+        const double rough =
+            Roughness(outs[1], 0, end / 2) / Roughness(outs[1], end - sampleRate / 5, end);
+        CHECK(rough < 1.6);
+        roughest = std::max(roughest, rough);
+      }
+    }
+    MESSAGE("the first partial is at least ", least, " of that without noise; roughness ",
+            roughest);
   }
 
   TEST_CASE("reed: a stiff or an open reed needs more breath, and an open one is brighter "

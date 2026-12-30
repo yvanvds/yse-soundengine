@@ -29,6 +29,16 @@
 // first partial in the spectrum of the end. With 0.577 it is up to 7 cents sharp, with
 // 0.707 up to 8 cents flat, and with 0.64 within 5. The test "reed: it is in tune from D3
 // to C6" does it for every note.
+//
+// The register. The tube can also sound at three, five or more times the pitch, and a tone
+// that does goes on doing it. It never starts there without noise. With it, the noise that
+// is in the tube when the breath gets strong enough decides which partial grows first. From
+// C2 to C6 1 in 100 notes started too high with the default settings, and 1 in 3 with a
+// bright bell and much noise (issue #1682). A slur or a glide only keeps the register that
+// is there. keepRegister() looks at how much of the power of the odd partials is in the
+// first one. That is 0.80 or more in a right tone, with all settings, and less in a wrong
+// one, by default less than 0.40. A wrong tone gets all of that power in its first partial,
+// mostly while it still comes up. Of 12000 notes above C6 none was wrong.
 
 namespace {
   constexpr Dbl PI = 3.14159265358979323846;
@@ -73,6 +83,17 @@ namespace {
   constexpr Dbl LOW = 130.0; // Hz; below it a note does not get louder
   constexpr Dbl LOUDEST_NOISE = 0.5; // a part of the flow
   constexpr Dbl NOISE_CUTOFF = 5000.0; // Hz
+
+  // ─── the register, see above ───────────────────────────────────────────────────────
+
+  constexpr Flt IN_REGISTER = 0.77f; // the part of the power, with some room for the noise
+  // What a tone lacks of that is added up each time we look, and from this on it is mended.
+  // With less, a slur to a far note would be too: the old wave is in the tube for a while.
+  constexpr Flt PATIENCE = 1.f;
+  constexpr Flt FAINT = 0.04f; // the level of the tone from which we look
+  constexpr UInt LOOK = 256; // samples, at least from one look to the next
+  constexpr std::size_t POINTS = 32; // of half a period
+  constexpr Flt EDGE = 0.125f; // of half a period, in which a change fades in and out
 
   // ─── the reed ──────────────────────────────────────────────────────────────────────
 
@@ -151,6 +172,25 @@ namespace {
     return curves;
   }
 
+  // ─── the first partial ─────────────────────────────────────────────────────────────
+
+  struct halfTurn {
+    std::array<Flt, POINTS> cosine{};
+    std::array<Flt, POINTS> sine{};
+    halfTurn() {
+      for (std::size_t i = 0; i < POINTS; ++i) {
+        const Dbl at = PI * (static_cast<Dbl>(i) + 0.5) / static_cast<Dbl>(POINTS);
+        cosine[i] = static_cast<Flt>(std::cos(at));
+        sine[i] = static_cast<Flt>(std::sin(at));
+      }
+    }
+  };
+
+  const halfTurn& TheHalfTurn() {
+    static const halfTurn turn;
+    return turn;
+  }
+
   // ─── back to the output rate ───────────────────────────────────────────────────────
 
   // The coefficients of a half-band filter next to the middle one, which is a half; every
@@ -227,11 +267,65 @@ namespace YSE {
       to[BELL_2] = static_cast<Flt>(g * first);
       to[BELL_3] = static_cast<Flt>(g * g * first);
       to[LOSS] = static_cast<Flt>(std::exp(-loss));
+      half = static_cast<Flt>(PI / turn);
       // Half a turn, less what the bell filter turns.
       const Dbl w = std::tan(0.5 * turn) / g;
       const Dbl turned = std::atan2(w / BELL_Q, 1.0 - w * w);
       to[DELAY] =
           static_cast<Flt>(std::clamp((PI - turned) / turn, 2.0, static_cast<Dbl>(size) - 3.0));
+    }
+
+    // Half a period later the odd partials are upside down, and the even ones and an offset
+    // are not. So half the difference has the odd ones alone.
+    reedModel::cylinder::tone reedModel::cylinder::listen() const {
+      const auto shift = static_cast<std::size_t>(std::lround(half));
+      if (shift < POINTS || 2 * shift > size) return {};
+      const halfTurn& turn = TheHalfTurn();
+      const Flt stride = half / static_cast<Flt>(POINTS);
+      tone heard;
+      Flt power = 0.f;
+      for (std::size_t i = 0; i < POINTS; ++i) {
+        const auto back = static_cast<std::size_t>(stride * (static_cast<Flt>(i) + 0.5f)) + 1;
+        const std::size_t here = next >= back ? next - back : next + size - back;
+        const std::size_t before = here >= shift ? here - shift : here + size - shift;
+        const Flt odd = 0.5f * (memory[here] - memory[before]);
+        heard.cosine += odd * turn.cosine[i];
+        heard.sine += odd * turn.sine[i];
+        power += odd * odd;
+      }
+      heard.cosine *= 2.f / static_cast<Flt>(POINTS);
+      heard.sine *= 2.f / static_cast<Flt>(POINTS);
+      heard.level = std::sqrt(power / static_cast<Flt>(POINTS));
+      return heard;
+    }
+
+    // Only in what the reed has still to get. It fades at both ends, so that there is no
+    // click where the wave is read and written.
+    void reedModel::cylinder::mend(const tone& heard) {
+      const auto shift = static_cast<std::size_t>(std::lround(half));
+      const Flt first = std::hypot(heard.cosine, heard.sine);
+      const Flt gain = first > 0.f ? heard.level * std::sqrt(2.f) / first : 0.f;
+      const Dbl turn = PI / static_cast<Dbl>(half);
+      const Dbl turnCosine = std::cos(turn);
+      const Dbl turnSine = std::sin(turn);
+      Dbl cosine = std::cos(0.5 * turn);
+      Dbl sine = std::sin(0.5 * turn);
+      const Flt edge = EDGE * half;
+      const Flt end = now[DELAY] - 1.f;
+      for (std::size_t back = 1; static_cast<Flt>(back) < end; ++back) {
+        const std::size_t here = next >= back ? next - back : next + size - back;
+        const std::size_t before = here >= shift ? here - shift : here + size - shift;
+        const Flt at = static_cast<Flt>(back) - 0.5f;
+        const Flt in = std::min(std::min(at, end - at) / edge, 1.f);
+        const Flt wanted =
+            gain * (heard.cosine * static_cast<Flt>(cosine) + heard.sine * static_cast<Flt>(sine));
+        const Flt odd = 0.5f * (memory[here] - memory[before]);
+        memory[here] += in * in * (3.f - 2.f * in) * (wanted - odd);
+        if (here < 3) memory[here + size] = memory[here];
+        const Dbl was = cosine;
+        cosine = was * turnCosine - sine * turnSine;
+        sine = sine * turnCosine + was * turnSine;
+      }
     }
 
     // Holds what changes for each sample, so that it can stay in registers.
@@ -305,11 +399,11 @@ namespace YSE {
       : random(detail::NewWhiteSeed()), output(STANDARD_BUFFERSIZE) {
       const UInt highest = std::max(highestSampleRate, FASTER * HIGH_RATE);
       tube.size =
-          static_cast<std::size_t>(std::ceil(static_cast<Dbl>(highest) / LOWEST_FREQUENCY / 2.0)) +
-          8;
+          static_cast<std::size_t>(std::ceil(static_cast<Dbl>(highest) / LOWEST_FREQUENCY)) + 8;
       tube.memory.assign(tube.size + 3, 0.f);
       // So that they are not made on the audio thread.
       TheCurves();
+      TheHalfTurn();
       TheTaps<HALF_TAPS>();
       output = 0.f;
     }
@@ -379,6 +473,8 @@ namespace YSE {
       resting = true;
       jumps = true;
       silentFor = 0;
+      unheard = 0;
+      astray = 0.f;
       return *this;
     }
 
@@ -490,6 +586,23 @@ namespace YSE {
       return peak;
     }
 
+    void reedModel::keepRegister(UInt count) {
+      unheard += count;
+      if (unheard < LOOK || static_cast<Flt>(unheard) < tube.half) return;
+      unheard = 0;
+      const cylinder::tone heard = tube.listen();
+      const Flt power = heard.level * heard.level;
+      const Flt first = 0.5f * (heard.cosine * heard.cosine + heard.sine * heard.sine);
+      if (heard.level < FAINT || first >= IN_REGISTER * power) {
+        astray = 0.f;
+        return;
+      }
+      astray += IN_REGISTER - first / power;
+      if (astray < PATIENCE) return;
+      tube.mend(heard);
+      astray = 0.f;
+    }
+
     void reedModel::radiate(Flt* out, UInt count) {
       static_assert(FASTER == 2, "the filter is for twice the rate");
       const Flt* const in = radiated.data() + 4 * HALF_TAPS;
@@ -562,6 +675,7 @@ namespace YSE {
         const Flt peak = moves ? render<true>(count * times) : render<false>(count * times);
         radiate(y + done, count);
         mouth = mouthTo;
+        keepRegister(count * times);
         silentFor = air > 0.f || peak > SILENT ? 0 : silentFor + count * times;
       }
       // Silent for longer than there and back, and than the filter is long: nothing is
