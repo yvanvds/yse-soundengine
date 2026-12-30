@@ -347,7 +347,8 @@ the patcher heard.
 The callback runs **synchronously on the thread that sent the message**.
 That is the host's own thread for a ``PassData`` call or for a
 ``pHandle::Set*`` call that sets off a ``.s``. It is an engine timer thread
-for a ``.s`` driven by a millisecond ``.metro``. It is **never** the audio
+for a ``.s`` driven by a millisecond ``.metro``, or offline the thread that calls
+``renderOffline()``. It is **never** the audio
 thread. A ``.s`` that runs while the patch renders puts its message in a
 queue instead, and the engine's background thread calls back with it shortly
 after that block. That covers a ``.s`` at the end of a chain like

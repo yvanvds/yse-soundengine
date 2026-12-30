@@ -3,7 +3,7 @@
 #include "../../clock/clockManager.h"
 #include "../pObjectList.hpp"
 #include "../patcherImplementation.h"
-#include <chrono>
+#include "TimerThread.h"
 #include <cmath>
 #include <cstdint>
 #include <limits>
@@ -54,19 +54,9 @@ CONSTRUCT() {
 // ─── the time base ──────────────────────────────────────────────────────────
 
 std::int64_t gTimer::NowNs() {
-  // steady_clock, and not by preference: it is `timerThread::Clock`, so a
-  // `.metro` tick that starts this timer and the reading of that start are two
-  // views of one timeline. It is also `INTERNAL::time`'s source (#667) and
-  // `MIDI::nowNs`'s. A *wall* clock would be wrong twice over — not monotonic,
-  // so an NTP correction between the two events would stretch, shrink or
-  // reverse the interval.
-  //
-  // RT-safe: a QueryPerformanceCounter on Windows and a vDSO clock_gettime on
-  // Linux and Android. INTERNAL::time::update reads it from the audio callback
-  // on every block already.
-  return std::chrono::duration_cast<std::chrono::nanoseconds>(
-             std::chrono::steady_clock::now().time_since_epoch())
-      .count();
+  // What the timers go by, so a `.metro` tick that starts this timer and the
+  // reading of that start are two views of one timeline. RT-safe.
+  return TimerThread().NowNs();
 }
 
 double gTimer::ElapsedMs() const {

@@ -11,6 +11,7 @@
 #include "../internalHeaders.h"
 #include "../dsp/routing/signalBus.hpp"
 #include "../patcher/patcherImplementation.h"
+#include "../patcher/time/TimerThread.h"
 #include "../patcher/voiceSource.h"
 #include "../synth/sampleStream.h"
 
@@ -123,8 +124,13 @@ void YSE::DEVICE::deviceManager::renderOffline(int blocks) {
     // What a patch asks for in the block is waited for there.
     INTERNAL::Global().awaitSlowJobs();
     if (INTERNAL::Global().needsUpdate()) PATCHER::voiceSource::UpdateOffline();
-    if (!doOnCallback(STANDARD_BUFFERSIZE)) continue;
-    renderOneBlock();
+    if (doOnCallback(STANDARD_BUFFERSIZE)) renderOneBlock();
+    // What a .metro does in the time of this block is heard in the next one, as on a
+    // device, where another thread runs it meanwhile (issue #1685). The pool first
+    // ends what it has: a patch that goes, for one, stops its timers there.
+    const auto settle = [] { INTERNAL::Global().awaitSlowJobs(); };
+    settle();
+    PATCHER::TimerThread().AdvanceOffline(STANDARD_BUFFERSIZE, settle);
   }
 }
 

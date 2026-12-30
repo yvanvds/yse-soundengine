@@ -31,11 +31,14 @@
 
 #include <doctest/doctest.h>
 
+#include <atomic>
 #include <string>
 
 #include "yse.hpp"
 #include "device/deviceInterface.hpp"
 #include "device/deviceSetup.hpp"
+#include "patcher/time/TimerThread.h"
+#include "support/timer_pacing.hpp"
 #include "yse_c/yse_device.h"
 #include "yse_c/yse_system.h"
 
@@ -156,10 +159,18 @@ TEST_SUITE("devicerefresh") {
 
     YSE::deviceSetup setup;
     setup.setOutput(YSE::System().getDevice((unsigned int)found)).setBufferSize(0);
+    // Offline, time is what is rendered, and that is nothing here. With a device it
+    // is real time (issue #1685).
+    std::atomic<int> ticks{0};
+    YSE::PATCHER::TimerThread().setInterval([&ticks] { ticks++; }, 1);
+    TestHelpers::paceWindow(20);
+    const int offlineTicks = ticks.load();
     const bool opened = YSE::System().openDevice(setup, YSE::CT_AUTO);
 
     const double active = YSE::System().getActiveSampleRate();
     const bool flowing = opened && waitForAudio();
+    const bool ticking =
+        opened && TestHelpers::pacedUntil(5000, [&ticks] { return ticks.load() > 2; });
     if (opened) YSE::System().closeCurrentDevice();
     YSE::System().close();
     YSE::System().requestSampleRate(previousRequest);
@@ -171,6 +182,8 @@ TEST_SUITE("devicerefresh") {
     }
     CHECK(active == (double)deviceRate);
     CHECK(flowing);
+    CHECK(offlineTicks == 0);
+    CHECK(ticking);
   }
 
   // On a running device session the stream is left alone; once it is closed,

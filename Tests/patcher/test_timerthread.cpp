@@ -13,8 +13,11 @@
 #include <doctest/doctest.h>
 #include <atomic>
 #include <chrono>
+#include <cstdint>
 #include <memory>
 #include <thread>
+#include <vector>
+#include "headers/constants.hpp"
 #include "patcher/time/TimerThread.h"
 #include "support/timer_pacing.hpp"
 
@@ -29,6 +32,13 @@ namespace {
   // `timerThread` misbehaves and not when the scheduler is busy.
   template <typename P> bool waitTicks(P pred, int ticks = 1000) {
     return TestHelpers::pacedUntil(ticks, pred);
+  }
+
+  constexpr std::int64_t MS = 1000000; // in ns
+
+  // The samples of `ms`, a multiple of 10: every usual rate has a whole number then.
+  int samplesOf(int ms) {
+    return ms * static_cast<int>(YSE::SAMPLERATE) / 1000;
   }
 
 } // namespace
@@ -470,6 +480,177 @@ TEST_SUITE("patcher") {
     auto id = t.Add(std::chrono::milliseconds(5), std::chrono::milliseconds(10), cb);
     CHECK(waitTicks([&] { return count.load() >= 2; }, 500));
     t.ClearTimer(id);
+  }
+
+  // The time of an offline session (issue #1685).
+
+  TEST_CASE("timerThread: offline, time is what was rendered (#1685)") {
+    YSE::PATCHER::timerThread t;
+    t.StartOffline();
+    const std::int64_t start = t.NowNs();
+    std::vector<int> at; // ms, for each tick
+    const std::thread::id me = std::this_thread::get_id();
+    bool here = true;
+    t.setInterval(
+        [&] {
+          at.push_back(static_cast<int>((t.NowNs() - start) / MS));
+          CHECK((t.NowNs() - start) % MS == 0);
+          here = here && std::this_thread::get_id() == me;
+        },
+        50);
+
+    TestHelpers::paceWindow(100); // real time does nothing
+    CHECK(at.empty());
+    CHECK(t.NowNs() == start);
+
+    t.AdvanceOffline(samplesOf(40));
+    CHECK(at.empty());
+    CHECK(t.NowNs() == start + 40 * MS);
+    t.AdvanceOffline(samplesOf(10)); // to the moment itself, so it is due
+    CHECK(at == std::vector<int>{50});
+    t.AdvanceOffline(samplesOf(180));
+    CHECK(at == std::vector<int>{50, 100, 150, 200});
+    CHECK(t.NowNs() == start + 230 * MS);
+    CHECK(here);
+
+    // Blocks that do not end on a ms do not add up to an error: this is a second.
+    t.Clear();
+    at.clear();
+    const std::int64_t before = t.NowNs();
+    t.setInterval([&at] { at.push_back(0); }, 1);
+    const int rate = static_cast<int>(YSE::SAMPLERATE);
+    for (int n = 0; n < rate; n += 7)
+      t.AdvanceOffline(rate - n < 7 ? rate - n : 7);
+    CHECK(at.size() == 1000);
+    CHECK(t.NowNs() == before + 1000 * MS);
+  }
+
+  TEST_CASE("timerThread: offline, what is due at the same time runs in order (#1685)") {
+    YSE::PATCHER::timerThread t;
+    t.StartOffline();
+    std::vector<char> ran;
+    static int settled;
+    settled = 0;
+    t.Add(40, 0, [&ran] { ran.push_back('d'); }, 2);
+    t.Add(40, 0, [&ran] { ran.push_back('b'); }, 1);
+    t.Add(40, 0, [&ran] { ran.push_back('c'); }, 1);
+    // Started in a callback, so its time counts from when that was due.
+    t.Add(
+        20, 0,
+        [&] {
+          ran.push_back('a');
+          t.Add(20, 0, [&ran] { ran.push_back('e'); }, 3);
+        },
+        9);
+    t.AdvanceOffline(samplesOf(100), [] { ++settled; });
+    CHECK(ran == std::vector<char>{'a', 'b', 'c', 'd', 'e'});
+    CHECK(settled == 5);
+    CHECK(t.empty());
+  }
+
+  TEST_CASE("timerThread: offline, a callback can change the timers (#1685)") {
+    YSE::PATCHER::timerThread t;
+    t.StartOffline();
+    const std::int64_t start = t.NowNs();
+    std::vector<int> at;
+    YSE::PATCHER::timerThread::timerID self = 0;
+    self = t.setInterval(
+        [&] {
+          at.push_back(static_cast<int>((t.NowNs() - start) / MS));
+          t.AdvanceOffline(samplesOf(100)); // not from in here
+          if (at.size() == 1) t.SetPeriod(self, 30);
+          if (at.size() == 3) CHECK(t.ClearTimer(self)); // does not wait for itself
+        },
+        50);
+    int other = 0;
+    const auto neighbour = t.setInterval([&other] { ++other; }, 100);
+    t.AdvanceOffline(samplesOf(400));
+    CHECK(at == std::vector<int>{50, 80, 110});
+    CHECK(other == 4);
+    CHECK(t.size() == 1);
+
+    // Another thread that clears a timer waits until its callback is over.
+    std::atomic<bool> entered{false};
+    std::atomic<bool> over{false};
+    bool waited = false;
+    const auto slow = t.setInterval(
+        [&] {
+          entered = true;
+          TestHelpers::paceWindow(10);
+          over = true;
+        },
+        10);
+    std::thread clearer([&] {
+      if (!waitTicks([&] { return entered.load(); }, 5000)) return;
+      t.ClearTimer(slow);
+      waited = over.load();
+    });
+    t.AdvanceOffline(samplesOf(10));
+    clearer.join();
+    CHECK(waited);
+    CHECK(t.ClearTimer(neighbour));
+    CHECK(t.empty());
+  }
+
+  TEST_CASE("timerThread: time goes on from where an offline session left it (#1685)") {
+    YSE::PATCHER::timerThread t;
+    // One of real time, and the session begins while its callback runs.
+    std::atomic<int> count{0};
+    std::atomic<bool> mayExit{false};
+    std::atomic<bool> exited{false};
+    std::atomic<int> here{0};
+    const std::thread::id me = std::this_thread::get_id();
+    t.setInterval(
+        [&] {
+          if (std::this_thread::get_id() == me) here++;
+          if (count.fetch_add(1) != 0) return;
+          waitTicks([&] { return mayExit.load(); }, 5000);
+          exited = true;
+        },
+        10);
+    REQUIRE(waitTicks([&] { return count.load() == 1; }));
+    const std::int64_t before = t.NowNs();
+    t.StartOffline();
+    t.StartOffline(); // the same
+    const std::int64_t start = t.NowNs();
+    CHECK(start >= before);
+    mayExit = true;
+    t.AdvanceOffline(samplesOf(1000)); // waits for that one, and then runs the next
+    CHECK(exited.load());
+    const int offline = count.load();
+    CHECK(offline >= 101);
+    CHECK(here.load() == offline - 1);
+    CHECK(t.NowNs() == start + 1000 * MS);
+
+    CHECK(t.StopOffline());
+    CHECK_FALSE(t.StopOffline());
+    CHECK(t.NowNs() >= start + 1000 * MS);
+    t.AdvanceOffline(samplesOf(1000)); // not offline
+    CHECK(waitTicks([&] { return count.load() > offline + 2; }));
+    CHECK(here.load() == offline - 1);
+  }
+
+  TEST_CASE("timerThread: a callback can end the offline session (#1685)") {
+    YSE::PATCHER::timerThread t;
+    t.StartOffline();
+    std::atomic<bool> inside{false};
+    std::atomic<bool> together{false};
+    std::atomic<int> ticks{0};
+    t.setInterval(
+        [&] {
+          if (inside.load()) together = true;
+          ticks++;
+        },
+        1);
+    t.Add(5, 0, [&] {
+      inside = true;
+      t.StopOffline();
+      TestHelpers::paceWindow(20); // the thread does not run the others meanwhile
+      inside = false;
+    });
+    t.AdvanceOffline(samplesOf(100));
+    CHECK(waitTicks([&] { return ticks.load() > 30; }));
+    CHECK_FALSE(together.load());
   }
 
 } // TEST_SUITE("patcher")

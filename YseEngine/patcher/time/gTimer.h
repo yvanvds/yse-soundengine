@@ -47,17 +47,15 @@ namespace YSE {
      *
      *  ### The milliseconds are measured, never counted
      *
-     *  The reading is ``std::chrono::steady_clock``, and that is not a
-     *  preference: it is the clock ``timerThread`` schedules on
-     *  (``timerThread::Clock``), the one ``INTERNAL::time`` measures the
-     *  engine's ticks with, and the one ``MIDI::midiOutSender`` dates its
-     *  outbound events by — the sibling ``.clocker`` (#505) reads it for the
-     *  same reason. So a ``.timer`` started by a ``.metro`` tick and read on the
-     *  next one reports the interval that tick really landed at rather than the
-     *  one it was nominally due at, and the number never disagrees with the
-     *  events that produced it. A *wall* clock — ``system_clock`` — would be the
-     *  wrong quantity twice over: it is not monotonic, so an NTP correction
-     *  between the two bangs would stretch, shrink or reverse the interval.
+     *  The reading is ``timerThread::NowNs``, and that is not a preference: it is
+     *  the time ``timerThread`` schedules on — the sibling ``.clocker`` (#505)
+     *  reads it for the same reason. That is ``std::chrono::steady_clock``, or in
+     *  an offline session what was rendered (issue #1685). So a ``.timer``
+     *  started by a ``.metro`` tick and read on the next one reports the interval that tick really
+     * landed at rather than the one it was nominally due at, and the number never disagrees with
+     * the events that produced it. A *wall* clock — ``system_clock`` — would be the wrong quantity
+     * twice over: it is not monotonic, so an NTP correction between the two bangs would stretch,
+     * shrink or reverse the interval.
      *
      *  ### The second outlet: the same interval in beats
      *
@@ -126,7 +124,7 @@ namespace YSE {
      *    It is a bridge over that gap and nothing more: an object that bound no
      *    name — nameless, unparented, or refused by a full bridge — reports no
      *    beats rather than reaching past the patcher for a clock;
-     *  - the time base is one ``steady_clock::now()``, a
+     *  - the time base is one ``timerThread::NowNs()``, a
      *    ``QueryPerformanceCounter`` on Windows and a vDSO ``clock_gettime`` on
      *    Linux and Android, which ``INTERNAL::time::update`` already reads from
      *    the audio callback every block (#667);
@@ -167,10 +165,9 @@ namespace YSE {
     double ElapsedMs() const;
 
   private:
-    // steady_clock now, in nanoseconds. The engine's monotonic time source —
-    // `timerThread::Clock`, `INTERNAL::time` and `MIDI::nowNs` are the same
-    // clock — kept in nanoseconds so the millisecond figure the outlet carries
-    // is a rounding of a finer reading rather than a difference of coarse ones.
+    // `timerThread::NowNs`. In nanoseconds, so the millisecond figure the outlet
+    // carries is a rounding of a finer reading rather than a difference of coarse
+    // ones.
     static std::int64_t NowNs();
 
     // Whether the handler currently running is on the audio callback, which is
@@ -193,7 +190,7 @@ namespace YSE {
     // another thread entirely, so a report that sees a start sees its baselines.
     std::atomic<bool> started{false};
 
-    // The steady_clock instant, in nanoseconds, the interval is measured from —
+    // The instant, in NowNs's nanoseconds, the interval is measured from —
     // the last left-inlet bang. Meaningless until `started`.
     std::atomic<std::int64_t> startNs{0};
 

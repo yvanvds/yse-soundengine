@@ -1,7 +1,11 @@
-// What a patch asks of the background pool, in an offline render (issue #1684):
-// renderOffline() waits for it, so the block that has the result is the same one
-// however fast the machine is. Before that, the render went on and the result came
-// some blocks later.
+// What a patch does in an offline render does not depend on the speed of the machine.
+//
+// What it asks of the background pool (issue #1684): renderOffline() waits for it, so
+// the block that has the result is the same one. Before that, the render went on and
+// the result came some blocks later.
+//
+// And what goes by milliseconds, such as a .metro (issue #1685): a millisecond is one
+// of the sound. Before that, it was one of the clock on the wall.
 //
 // Every case drives System::initOffline()/close(), so they are in the `lifecycle`
 // suite, which has a process of its own.
@@ -26,6 +30,7 @@
 #include "headers/constants.hpp"
 #include "patcher/pHandle.hpp"
 #include "support/pool_blocker.hpp"
+#include "support/timer_pacing.hpp"
 #include "support/work_file.hpp"
 
 namespace {
@@ -98,6 +103,57 @@ namespace {
 
   void Heard(YSE::patcher& patch, pHandle* source) {
     patch.Connect(source, 0, patch.CreateObject("~dac"), 0);
+  }
+
+  constexpr int STARTED = 5; // "go" comes just before this block
+  constexpr int TIMED = 400;
+
+  // The level of each block of a patch that gets "go" once. With `slow`, the machine
+  // is: this thread rests that many ms in every other block, and the pool too.
+  std::vector<float> Levels(void (*build)(YSE::patcher& patch), int slow) {
+    Recorder out;
+    YSE::patcher patch;
+    patch.create(1);
+    build(patch);
+    YSE::channel channel;
+    channel.create("patch1685", YSE::ChannelMaster());
+    channel.setDSP(&out);
+    YSE::sound sound;
+    sound.create(patch, &channel);
+    sound.relative(true);
+    sound.play();
+    std::optional<TestHelpers::PoolDelay> delay;
+    for (int b = 0; b < TIMED; ++b) {
+      if (slow > 0 && b % 2 == 1) {
+        delay.emplace(std::chrono::milliseconds(slow));
+        TestHelpers::paceWindow(slow);
+      }
+      if (b == STARTED) patch.PassBang("go");
+      YSE::System().update();
+      YSE::System().renderOffline(1);
+    }
+    channel.setDSP(nullptr);
+    std::vector<float> levels;
+    for (std::size_t end = N; end <= out.heard.size(); end += N)
+      levels.push_back(out.heard[end - 1]);
+    return levels;
+  }
+
+  // How many times 5 ms went by at the start of block `b`, since "go".
+  int Fives(int b) {
+    if (b < STARTED) return 0;
+    const std::uint64_t samples = static_cast<std::uint64_t>(b - STARTED) * N;
+    return static_cast<int>(samples * 1000 / (5 * static_cast<std::uint64_t>(YSE::SAMPLERATE)));
+  }
+
+  // "go" into inlet `inlet` of `target`, and what `source` has at `outlet` into a ~sig.
+  void Go(YSE::patcher& patch, pHandle* target, int inlet = 0) {
+    patch.Connect(patch.CreateObject(".r", "go"), 0, target, inlet);
+  }
+  void Level(YSE::patcher& patch, pHandle* source, int outlet) {
+    pHandle* level = patch.CreateObject("~sig");
+    patch.Connect(source, outlet, level, 0);
+    Heard(patch, level);
   }
 
 } // namespace
@@ -209,6 +265,81 @@ TEST_SUITE("lifecycle") {
         CHECK(First(heard) == ASKED);
         const bool same = heard == reference;
         CHECK(same);
+      }
+    }
+    YSE::System().close();
+  }
+
+  TEST_CASE("lifecycle: offline, a millisecond of a patch is one of the sound (issue #1685)") {
+    YSE::System().close(); // normalize to a closed engine
+    if (!YSE::System().initOffline()) return; // no offline device on this host
+
+    // What a level of 1 is in each block.
+    const std::vector<float> one =
+        Levels([](YSE::patcher& patch) { Heard(patch, patch.CreateObject("~sig", "1")); }, 0);
+    REQUIRE(one.size() == static_cast<std::size_t>(TIMED));
+    REQUIRE(one[STARTED] > 0.f);
+
+    struct Timed {
+      std::string name;
+      void (*build)(YSE::patcher& patch);
+      float each; // the level goes up by this every 5 ms
+    };
+    const std::vector<Timed> patches = {
+        {".metro",
+         [](YSE::patcher& patch) {
+           pHandle* metro = patch.CreateObject(".metro", "5");
+           pHandle* counter = patch.CreateObject(".counter", "-1"); // 0 when it starts
+           Go(patch, metro);
+           patch.Connect(metro, 0, counter, 0);
+           Level(patch, counter, 0);
+         },
+         1.f},
+        {".clocker",
+         [](YSE::patcher& patch) {
+           pHandle* clocker = patch.CreateObject(".clocker", "5");
+           Go(patch, clocker);
+           Level(patch, clocker, 0);
+         },
+         5.f},
+        {".timer",
+         [](YSE::patcher& patch) {
+           pHandle* metro = patch.CreateObject(".metro", "5");
+           pHandle* timer = patch.CreateObject(".timer");
+           Go(patch, timer);
+           Go(patch, metro);
+           patch.Connect(metro, 0, timer, 1);
+           Level(patch, timer, 0);
+         },
+         5.f},
+        {".borax",
+         [](YSE::patcher& patch) {
+           pHandle* metro = patch.CreateObject(".metro", "5");
+           pHandle* note = patch.CreateObject(".m", "60 100");
+           pHandle* ask = patch.CreateObject(".m", "delta");
+           pHandle* borax = patch.CreateObject(".borax");
+           Go(patch, note);
+           Go(patch, metro);
+           patch.Connect(note, 0, borax, 0);
+           patch.Connect(metro, 0, ask, 0);
+           patch.Connect(ask, 0, borax, 0);
+           Level(patch, borax, 8);
+         },
+         5.f},
+    };
+
+    for (const Timed& patch : patches) {
+      CAPTURE(patch.name);
+      for (const int slow : {0, 1, 3}) {
+        CAPTURE(slow);
+        const std::vector<float> levels = Levels(patch.build, slow);
+        REQUIRE(levels.size() == one.size());
+        for (int b = 0; b < TIMED; ++b) {
+          const auto at = static_cast<std::size_t>(b);
+          const float expected = one[at] * patch.each * static_cast<float>(Fives(b));
+          CAPTURE(b);
+          REQUIRE(levels[at] == doctest::Approx(expected).epsilon(1e-4));
+        }
       }
     }
     YSE::System().close();

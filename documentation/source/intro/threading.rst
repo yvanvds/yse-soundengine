@@ -41,7 +41,7 @@ The threads
        an instrument is loaded.
    * - **Patcher timer thread**
      - Runs the millisecond ``.metro`` and ``.clocker`` objects (see
-       :doc:`/patcher/time`).
+       :doc:`/patcher/time`). In an offline session ``renderOffline()`` runs them.
    * - **MIDI threads**
      - RtMidi runs one input thread per open ``midiIn`` port; your
        ``midiIn`` callbacks run there. A MIDI sender thread sends what clips

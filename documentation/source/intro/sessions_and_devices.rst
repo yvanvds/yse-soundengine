@@ -114,19 +114,25 @@ callback for what a patch sends while it renders (see :doc:`/patcher/files` and
 is not waited for: answer before the next ``renderOffline()``, or the block that has
 the file depends on when you do.
 
-Two things in a patch still depend on the machine. ``.metro`` and ``.clocker`` in
-milliseconds, ``.timer`` and ``.borax`` go by the clock on the wall, also offline
-(`#1685 <https://github.com/yvanvds/yse-soundengine/issues/1685>`_): give a
-``.metro`` a beat time on a domain clock instead (see :doc:`/patcher/time`). And when
+Two things in a patch still depend on the machine. When
 a patcher loads a sample buffer in the middle of a block, another patcher that plays
 it hears that in the same block or in the next
-(`#1686 <https://github.com/yvanvds/yse-soundengine/issues/1686>`_).
+(`#1686 <https://github.com/yvanvds/yse-soundengine/issues/1686>`_). And a ``.metro``
+that starts right after its ``clock <name>`` message can bang at other blocks
+(`#1688 <https://github.com/yvanvds/yse-soundengine/issues/1688>`_): render a block
+between the two.
 
 Time goes by what is rendered, not by the clock: a block lasts 128 samples,
 however fast the machine renders it. The speed of a sound or of the listener, and
 with it the doppler shift, is the distance it moved between two ``update()`` calls
 over the length of the blocks between them. So move them by as much as they would
 in that time.
+
+The milliseconds of ``.metro``, ``.clocker``, ``.timer`` and ``.borax`` are those of
+the sound too. A ``.metro 5`` ticks every 5 ms of what you render, in the
+``renderOffline()`` call itself, and is heard from the next block on. While you
+render nothing, it does not tick. Start it after ``initOffline()``: before that it
+goes by the clock on the wall. More about it in :doc:`/patcher/time`.
 
 .. code-block:: cpp
 

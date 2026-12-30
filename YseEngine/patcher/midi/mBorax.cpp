@@ -7,8 +7,8 @@
 #include "../pListArgs.h"
 #include "../pObjectList.hpp"
 #include "../pSelector.h"
+#include "../time/TimerThread.h"
 
-#include <chrono>
 #include <cstddef>
 #include <limits>
 
@@ -109,18 +109,9 @@ CONSTRUCT() {
 // ─── the time base ──────────────────────────────────────────────────────────
 
 std::int64_t mBorax::NowNs() {
-  // steady_clock, and not by preference: it is `.timer`'s reading and issue
-  // #543's ask ("the same clock source as `.timer`"), which is also
-  // `timerThread::Clock`, `INTERNAL::time`'s source and `MIDI::nowNs`'s. A wall
-  // clock would be wrong twice over — not monotonic, so an NTP correction
-  // mid-note would stretch, shrink or reverse a duration.
-  //
-  // RT-safe: a QueryPerformanceCounter on Windows and a vDSO clock_gettime on
-  // Linux and Android. INTERNAL::time::update reads it from the audio callback
-  // on every block already.
-  return std::chrono::duration_cast<std::chrono::nanoseconds>(
-             std::chrono::steady_clock::now().time_since_epoch())
-      .count();
+  // `.timer`'s reading, which is issue #543's ask ("the same clock source as
+  // `.timer`"). RT-safe.
+  return TimerThread().NowNs();
 }
 
 int mBorax::AsOutlet(std::uint64_t count) {

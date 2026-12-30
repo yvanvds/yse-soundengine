@@ -401,7 +401,7 @@ An offline render gives the same samples each time, and this design keeps to tha
 - the tunings come from the name of the zone;
 - sleeping goes by level.
 
-Five things in the engine were in the way, without zones too. They are solved:
+Six things in the engine were in the way, without zones too. They are solved:
 
 - an offline render no longer divides the sounds of a channel over threads by the time they took, which made
   two renders differ in the last bits ([#1678](https://github.com/yvanvds/yse-soundengine/issues/1678));
@@ -412,12 +412,14 @@ Five things in the engine were in the way, without zones too. They are solved:
 - it waits for what a patch loads in the background
   ([#1684](https://github.com/yvanvds/yse-soundengine/issues/1684));
 - doppler goes by the samples that were rendered, and no longer by the clock on the wall
-  ([#1681](https://github.com/yvanvds/yse-soundengine/issues/1681)).
+  ([#1681](https://github.com/yvanvds/yse-soundengine/issues/1681));
+- so do the milliseconds of `.metro`, `.clocker`, `.timer` and `.borax`
+  ([#1685](https://github.com/yvanvds/yse-soundengine/issues/1685)).
 
-Two are left, and only for some patches: a `.metro` in milliseconds goes by the clock on the wall
-([#1685](https://github.com/yvanvds/yse-soundengine/issues/1685)), and a sample buffer that one patch loads
-in a block is heard by another in that block or the next
-([#1686](https://github.com/yvanvds/yse-soundengine/issues/1686)).
+Two are left, and only for some patches: a sample buffer that one patch loads in a block is heard by another in
+that block or the next ([#1686](https://github.com/yvanvds/yse-soundengine/issues/1686)), and a `.metro` that
+starts right after its `clock <name>` message can bang at other blocks
+([#1688](https://github.com/yvanvds/yse-soundengine/issues/1688)).
 
 ## The old way
 

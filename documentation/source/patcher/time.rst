@@ -28,7 +28,7 @@ running while the engine is paused, and which thread its output runs on.
      - no, the clock only advances with the audio callback
    * - Output runs on
      - the audio thread, at the start of a block
-     - the engine's timer thread
+     - the engine's timer thread (offline, the one that renders)
      - the audio thread, at the start of a block
    * - Used by
      - ``.delay``, ``.pipe``, ``.line``, ``.qlim``, ``.speedlim``,
@@ -142,6 +142,23 @@ millisecond timer in the process.
 - **Keeps running.** The timer does not depend on rendering. A millisecond
   ``.metro`` keeps banging while the engine is paused or the patcher is not
   attached.
+
+.. _time-offline-timer:
+
+In an offline session
+~~~~~~~~~~~~~~~~~~~~~
+
+After ``System().initOffline()`` there is no system timer. A millisecond is one
+of the sound that ``renderOffline()`` renders, so a patch does the same in every
+render, however fast the machine is (issue `#1685
+<https://github.com/yvanvds/yse-soundengine/issues/1685>`_).
+
+- A tick runs in the ``renderOffline()`` call, on the thread that makes it, after
+  the block in which its time came. The next block has what it changed.
+- ``.clocker``, ``.timer`` and ``.borax`` measure in the same milliseconds. In a
+  tick they say exactly when it was due: a ``.clocker 5`` sends 5, 10, 15.
+- While nothing is rendered, time stands still. A patcher that no sound plays
+  does tick, as long as you call ``renderOffline()``.
 
 Which thread
 ~~~~~~~~~~~~
@@ -390,13 +407,15 @@ Pulses and measuring
 ``.clocker``
    Sends the time since it was started, every interval (5 ms by default).
    The elapsed milliseconds are measured with the system's steady clock, not
-   added up from ticks, so they stay right even when a tick is late. With a
+   added up from ticks, so they stay right even when a tick is late (offline, see
+   :ref:`time-offline-timer`). With a
    clock bound, a second outlet sends the beats that clock has moved since
    the start. The millisecond engine is the timer thread.
 
 ``.timer``
    A bang in the left inlet marks a start, and a bang in the right inlet
-   sends the time since that start, measured with the steady clock. With a
+   sends the time since that start, measured with the steady clock (offline, see
+   :ref:`time-offline-timer`). With a
    clock name as argument, a second outlet sends the same interval in beats.
    It has no timing of its own and runs on the thread of the bang.
 

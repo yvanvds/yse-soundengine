@@ -1759,6 +1759,7 @@ TEST_SUITE("capilowcov") {
   // the pool first, so without the fix this fails, not hangs.
   TEST_CASE("c-api patcher: a .metro's send callback can use the engine as it stops (#1525)") {
     if (!capilowcov::ensureOffline()) return; // engine unavailable → skip
+    const TestHelpers::DeviceTime realTime;
 
     struct probeJob : YSE::INTERNAL::threadPoolJob {
       std::atomic<bool> ran{false};
@@ -1830,6 +1831,79 @@ TEST_SUITE("capilowcov") {
     yse_patcher_destroy(p);
     yse_patcher_destroy(host.unused);
     capilowcov::pump(4);
+  }
+
+  // Issue #1685: offline, a .metro in milliseconds ticks by what is rendered, in the
+  // render call. Its send callback can use the engine there too: it destroys another
+  // patcher, makes a sound, and stops and starts the .metro that called it.
+  TEST_CASE("c-api patcher: offline, a .metro calls back in the render, on its time (#1685)") {
+    if (!capilowcov::ensureOffline()) return; // engine unavailable → skip
+
+    struct Host {
+      std::thread::id main = std::this_thread::get_id();
+      YsePatcher* unused = nullptr;
+      YsePHandle* metro = nullptr;
+      int rendered = 0; // blocks
+      std::vector<int> ticks; // the block each came after
+      int elsewhere = 0;
+    } host;
+    host.unused = yse_patcher_create();
+    REQUIRE(yse_patcher_init(host.unused, 1) == YSE_OK);
+
+    // No sound has this patch.
+    YsePatcher* p = yse_patcher_create();
+    REQUIRE(yse_patcher_init(p, 1) == YSE_OK);
+    host.metro = yse_patcher_create_object(p, kMetro, "20");
+    YsePHandle* send = yse_patcher_create_object(p, ".s", "tick");
+    REQUIRE(host.metro != nullptr);
+    REQUIRE(send != nullptr);
+    yse_patcher_connect(p, host.metro, 0, send, 0);
+    REQUIRE(yse_patcher_set_send_callback(
+                p,
+                [](void* user, char* address, YseOutType, int, float, char*) {
+                  yse_patcher_free_message(address);
+                  auto& h = *static_cast<Host*>(user);
+                  if (std::this_thread::get_id() != h.main) ++h.elsewhere;
+                  h.ticks.push_back(h.rendered);
+                  if (h.ticks.size() == 2) {
+                    yse_patcher_destroy(h.unused);
+                    h.unused = nullptr;
+                    yse_sound_destroy(yse_sound_create());
+                  }
+                  if (h.ticks.size() == 6) yse_phandle_set_int(h.metro, 0, 0);
+                },
+                &host) == YSE_OK);
+
+    YseSystem* sys = yse_system_get();
+    const double block = 1000.0 * YSE::STANDARD_BUFFERSIZE / YSE::SAMPLERATE; // ms
+    const auto render = [&](int blocks) {
+      for (int i = 0; i < blocks; ++i) {
+        yse_system_update(sys);
+        yse_system_render_offline(sys, 1);
+        ++host.rendered;
+      }
+    };
+
+    // The bang of the start, five ticks, and the last one stops it.
+    yse_phandle_set_int(host.metro, 0, 1);
+    TestHelpers::paceWindow(50); // real time does nothing
+    CHECK(host.ticks == std::vector<int>{0});
+    render(100);
+    std::vector<int> expected = {0};
+    for (int n = 1; n <= 5; ++n)
+      expected.push_back(static_cast<int>(std::ceil(20.0 * n / block)) - 1);
+    CHECK(host.ticks == expected);
+    CHECK(host.unused == nullptr);
+
+    // Once more, with many blocks in one call, and gone while it runs.
+    host.ticks.assign(10, 0);
+    yse_phandle_set_int(host.metro, 0, 1);
+    yse_system_render_offline(sys, static_cast<int>(std::ceil(100.0 / block)));
+    CHECK(host.ticks.size() == 16);
+    yse_patcher_destroy(p);
+    render(20);
+    CHECK(host.ticks.size() == 16);
+    CHECK(host.elsewhere == 0);
   }
 
   // ─── value path (PassBang / PassData) ──────────────────────────────────────
@@ -1996,6 +2070,7 @@ TEST_SUITE("capilowcov") {
     // The host meanwhile flips between two (cb, user_data) pairs; every call
     // must see a matched pair. Once destroy returns, nothing calls back.
     if (!capilowcov::ensureOffline()) return; // engine unavailable → skip
+    const TestHelpers::DeviceTime realTime;
 
     YsePatcher* p = yse_patcher_create();
     REQUIRE(p != nullptr);

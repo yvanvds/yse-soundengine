@@ -1,10 +1,12 @@
 
 #pragma once
+#include <atomic>
 #include <cstdint>
 #include <functional>
 #include <chrono>
 #include <thread>
 #include <algorithm>
+#include <tuple>
 #include <unordered_map>
 #include <set>
 #include <mutex>
@@ -30,7 +32,9 @@ namespace YSE {
       // but they can still be cleared. Never from a callback.
       void Stop();
 
-      timerID Add(millisec msDelay, millisec msPeriod, timerFunc func);
+      // Of timers that are due at the same instant, the one with the lowest
+      // `group` runs first, and within a group the one that was added first.
+      timerID Add(millisec msDelay, millisec msPeriod, timerFunc func, std::uint64_t group = 0);
 
       template <typename SRep, typename SPer, typename PRep, typename PPer, typename... Args>
       timerID Add(typename std::chrono::duration<SRep, SPer> const& delay,
@@ -112,6 +116,31 @@ namespace YSE {
       std::size_t size() const noexcept;
       bool empty() const noexcept;
 
+      // The time these timers go by, in nanoseconds from an arbitrary moment. It
+      // never goes back. `.timer`, `.clocker` and `.borax` measure with it, so what
+      // they say agrees with the ticks. Any thread, the audio callback included:
+      // normally that is one steady_clock read, as INTERNAL::time::update makes in
+      // every block, and offline an atomic load.
+      std::int64_t NowNs() const noexcept;
+
+      // The time of an offline session (issue #1685). An offline render goes faster
+      // or slower than real time, so there time is what it rendered: how many ticks
+      // come, and before which block, does not depend on the speed of the machine.
+      //
+      // From StartOffline() on, time stands still and the thread runs nothing.
+      // AdvanceOffline() moves it on by the length of `samples`, at SAMPLERATE, and
+      // runs what comes due on the calling thread, in order. In a callback NowNs()
+      // is the instant that timer was due. After each one it calls `settle`, for what
+      // the callback asked of another thread and the next one may depend on.
+      // StopOffline() goes on with real time from where time was.
+      //
+      // AdvanceOffline() does nothing when time is not offline, or in a callback.
+      // The other two do nothing when time is that way already, and StopOffline()
+      // says whether it was offline.
+      void StartOffline();
+      void AdvanceOffline(int samples, void (*settle)() = nullptr);
+      bool StopOffline();
+
     private:
       using Lock = std::mutex;
       using ScopedLock = std::unique_lock<Lock>;
@@ -126,12 +155,14 @@ namespace YSE {
         Timer(Timer&& r) noexcept;
         Timer& operator=(Timer&& r) noexcept;
 
-        Timer(timerID id, Timestamp next, Duration period, timerFunc func) noexcept;
+        Timer(timerID id, std::uint64_t group, Timestamp next, Duration period,
+              timerFunc func) noexcept;
 
         Timer(Timer const& r) = delete;
         Timer(&operator=(Timer const& r)) = delete;
 
         timerID id;
+        std::uint64_t group = 0;
         Timestamp next;
         Duration period;
         timerFunc func;
@@ -151,43 +182,56 @@ namespace YSE {
       // comparison functor to sort the timer queue
       struct NextActiveComparator {
         bool operator()(Timer const& a, Timer const& b) const noexcept {
-          return a.next < b.next;
+          return std::tie(a.next, a.group, a.id) < std::tie(b.next, b.group, b.id);
         }
       };
 
-      // queue is set of references, sorted by next
+      // queue is set of references, sorted by next, group and id
       using QueueValue = std::reference_wrapper<Timer>;
       using Queue = std::multiset<QueueValue, NextActiveComparator>;
       using TimerMap = std::unordered_map<timerID, Timer>;
 
       void timerThreadWorker();
+      // Run the callback of the first timer in the queue, with `sync` released, and
+      // schedule or drop it after. `sync` held.
+      void runFirst(ScopedLock& lock);
+      // Start the thread if there is none. `sync` held.
+      void startWorker();
+      bool offline() const noexcept {
+        return offlineNs.load(std::memory_order_relaxed) != NOT_OFFLINE;
+      }
+      Timestamp now() const noexcept {
+        return At(NowNs());
+      }
+      static Timestamp At(std::int64_t ns) noexcept {
+        return Timestamp(std::chrono::duration_cast<Clock::duration>(std::chrono::nanoseconds(ns)));
+      }
+      static std::int64_t Ns(Clock::duration d) noexcept {
+        return std::chrono::duration_cast<std::chrono::nanoseconds>(d).count();
+      }
       bool destroyImpl(ScopedLock& lock, TimerMap::iterator i, bool notify);
       // What ClearTimer and CancelTimer share: drop an idle timer, or mark one
       // whose callback is in flight for the worker to drop. True in the second
       // case. `sync` held.
       bool retire(TimerMap::iterator i);
 
-      // Whether the caller is the thread that runs this object's callbacks —
-      // the question `ClearTimer` could previously only answer by asking the
-      // caller to know (issue #722). Combined with `Timer::running` it is
-      // exact: the worker is a single thread this object spawned and it runs
-      // one callback at a time, so a running timer seen *from* the worker is by
-      // construction the one whose callback is on this stack.
+      // Whether the caller is inside a callback of this object — the question
+      // `ClearTimer` could previously only answer by asking the caller to know
+      // (issue #722). Callbacks run one at a time, on the worker or, offline, in
+      // AdvanceOffline(), so a running timer seen from `runner` is by construction
+      // the one whose callback is on this stack.
       //
       // A member rather than a thread_local, unlike
       // `patcherImplementation::CallingThread` (#690) and `.metro`'s bang frame
       // (#721): the question is per *instance* — the tests build their own
       // timers, and a callback on one object's worker may legitimately block on
       // another's — so a thread_local would have to carry the instance anyway.
-      // `sync` must be held: `worker` is assigned under it.
-      bool onWorkerThread() const noexcept;
+      // `sync` held.
+      bool inCallback() const noexcept;
 
       // Drop `timer`'s entry from the queue, matched on identity. Returns false
       // when it was not queued (its callback is running, or it is retiring).
-      // `queue.erase(timer)` is the by-key overload and would take *every*
-      // entry with an equivalent deadline — the multiset is keyed on `next`, so
-      // two timers due at the same instant are equivalent keys and clearing one
-      // would silently unschedule the other. `sync` held.
+      // `sync` held.
       bool unqueue(Timer& timer);
 
       timerID nextId;
@@ -196,13 +240,27 @@ namespace YSE {
 
       mutable Lock sync;
       ConditionVar wakeUp;
-      // Signalled by the worker when it retires a cancelled timer. One per
+      // Signalled when a callback is over that somebody may wait for: the one of a
+      // cancelled timer, which is retired then, or any while time is offline. One per
       // object rather than one per timer: waiters name the *id* they are
       // waiting for and re-check `active`, so nothing dereferences a Timer node
       // it does not own and any number of them may wait on one retirement.
       ConditionVar retired;
       std::thread worker;
+      // The thread that is inside a callback, if any. Under `sync`.
+      std::thread::id runner;
       bool done;
+
+      // The time while it is offline, or NOT_OFFLINE. Written under `sync`.
+      static constexpr std::int64_t NOT_OFFLINE = -1;
+      std::atomic<std::int64_t> offlineNs{NOT_OFFLINE};
+      // How far time is ahead of steady_clock otherwise: what the offline sessions
+      // before rendered more than the time they took. Written under `sync`.
+      std::atomic<std::int64_t> aheadNs{0};
+      // Where the offline session began, and what it rendered. Under `sync`. The
+      // time is counted from these, so that roundings do not add up.
+      std::int64_t offlineStartNs = 0;
+      std::uint64_t offlineSamples = 0;
     };
 
     timerThread& TimerThread();

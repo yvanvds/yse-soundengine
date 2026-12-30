@@ -47,13 +47,12 @@ namespace YSE {
      *  discipline ``.metro`` (#705) and ``.tempo`` (#512) apply to a beat grid,
      *  arrived at for the same reason.
      *
-     *  The clock read is ``std::chrono::steady_clock``, which is not an
-     *  independent choice: it is the very clock ``timerThread`` schedules on
-     *  (``timerThread::Clock``), the one ``INTERNAL::time`` measures the
-     *  engine's ticks with, and the one ``MIDI::midiOutSender`` dates its
-     *  outbound events by. Sharing it is what makes the reported number and the
-     *  tick that carried it two views of one timeline rather than two clocks
-     *  that disagree. A *wall* clock — ``system_clock`` — would have been the
+     *  The clock read is ``timerThread::NowNs``, which is not an independent
+     *  choice: it is the very time ``timerThread`` schedules on. Sharing it is
+     *  what makes the reported number and the tick that carried it two views of
+     *  one timeline rather than two clocks that disagree. That is
+     *  ``std::chrono::steady_clock``, or in an offline session what was rendered
+     *  (issue #1685). A *wall* clock — ``system_clock`` — would have been the
      *  wrong quantity twice over: it is not monotonic, so an NTP correction mid
      *  run would make the elapsed time jump or go backwards.
      *
@@ -212,7 +211,7 @@ namespace YSE {
      *    thing that takes the clock manager's mutex, and it happens on the
      *    background pool;
      *  - the baseline is one 64-bit atomic store and one
-     *    ``steady_clock::now()``, which is a ``QueryPerformanceCounter`` on
+     *    ``timerThread::NowNs()``, which is a ``QueryPerformanceCounter`` on
      *    Windows and a vDSO ``clock_gettime`` on Linux and Android —
      *    ``INTERNAL::time::update`` already reads it from the audio callback
      *    every block (#667);
@@ -336,10 +335,8 @@ namespace YSE {
       bool held_;
     };
 
-    // steady_clock now, in nanoseconds. The engine's monotonic time source —
-    // `timerThread::Clock`, `INTERNAL::time` and `MIDI::nowNs` are the same
-    // clock — kept in nanoseconds so the millisecond the outlet carries is a
-    // rounding of a finer reading rather than a sum of coarse ones.
+    // `timerThread::NowNs`. In nanoseconds, so the millisecond the outlet carries
+    // is a rounding of a finer reading rather than a sum of coarse ones.
     static std::int64_t NowNs();
 
     // The clock a run is measured on: NowNs, or the block clock in the copy a
@@ -438,7 +435,7 @@ namespace YSE {
     // `Elapsed()` needs one to answer 0 from.
     std::atomic<bool> running{false};
 
-    // The steady_clock instant, in nanoseconds, the elapsed time is measured
+    // The instant, in TimeNs's nanoseconds, the elapsed time is measured
     // from: the start, or the last `reset` / `bang` under a running clocker.
     // Meaningless while stopped, which is why `Elapsed()` checks `running`
     // first rather than trusting it.
