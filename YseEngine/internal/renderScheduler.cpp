@@ -134,6 +134,9 @@ namespace {
   };
   thread_local const timedFrame* tlsFrame = nullptr;
 
+  // The task this thread runs, while turns are on (issue #1686).
+  thread_local YSE::INTERNAL::renderTask* tlsTask = nullptr;
+
   // Raise `a` to `v` if `v` is larger. Lock-free; contended only by the
   // arrivals at one task, on sampled blocks.
   inline void raiseTo(std::atomic<float>& a, float v) {
@@ -330,6 +333,13 @@ void YSE::INTERNAL::renderScheduler::beginBuild() {
   }
   leafCount = 0;
   buildUnmeasured = false;
+  last = nullptr;
+}
+
+void YSE::INTERNAL::renderScheduler::addToOrder(renderTask& task) {
+  if (!turns) return;
+  task.before = last;
+  last = &task;
 }
 
 void YSE::INTERNAL::renderScheduler::addLeaf(renderTask& task) {
@@ -337,8 +347,10 @@ void YSE::INTERNAL::renderScheduler::addLeaf(renderTask& task) {
   // far takes the leaf, lowest index on a tie. An unmeasured leaf weighs 1 ns,
   // so a graph with no measurements is dealt round-robin in call order (D2's
   // deal), and the build asks for one rebuild once the next sample is in.
+  // With turns (issue #1686) every leaf goes on one list, see setTurns().
+  addToOrder(task);
   Int best = 0;
-  for (Int i = 1; i <= numWorkers; ++i) {
+  for (Int i = 1; i <= numWorkers && !turns; ++i) {
     if (lists[i].assigned < lists[best].assigned) best = i;
   }
   float weight = task.cost();
@@ -360,6 +372,7 @@ void YSE::INTERNAL::renderScheduler::addLeaf(renderTask& task) {
 }
 
 void YSE::INTERNAL::renderScheduler::setDependencies(renderTask& task, Int count) {
+  addToOrder(task);
   task.leafNext = nullptr;
   task.dependencies = count;
   task.pending.store(count, std::memory_order_relaxed);
@@ -374,10 +387,13 @@ void YSE::INTERNAL::renderScheduler::endBuild() {
 }
 
 void YSE::INTERNAL::renderScheduler::runTask(renderTask& task) {
+  renderTask* const outer = tlsTask; // it has arrived, and runs this one inline
+  tlsTask = turns ? &task : nullptr;
   if (sampling.load(std::memory_order_relaxed))
     runTimed(task);
   else
     task.execute(*this);
+  tlsTask = outer;
   // The root is the graph's single sink: nothing runs after it. Release pairs
   // with run()'s acquire, publishing every write of the block to the caller.
   if (&task == root) rootDone.store(true, std::memory_order_release);
@@ -419,7 +435,27 @@ void YSE::INTERNAL::renderScheduler::runTimed(renderTask& task) {
   if (&task == root) blockPathNs.store(pathIn + sample, std::memory_order_relaxed);
 }
 
+void YSE::INTERNAL::renderScheduler::awaitTurn() {
+  renderTask* const task = tlsTask;
+  if (task == nullptr || task->hadTurn) return;
+  // Back to one that had its own turn: everything before that was done.
+  for (const renderTask* t = task->before; t != nullptr; t = t->before) {
+    // A whole patch can come first, and with it a file that it reads.
+    for (int spins = 0; !t->done.load(std::memory_order_acquire); ++spins) {
+      if (spins < 1000)
+        cpuRelax();
+      else
+        std::this_thread::yield();
+    }
+    if (t->hadTurn) break;
+  }
+  task->hadTurn = true;
+}
+
 void YSE::INTERNAL::renderScheduler::arrive(renderTask& task) {
+  // The calling task has done its own work, and what follows runs inline here
+  // before it returns (issue #1686). Release: with that work.
+  if (tlsTask != nullptr) tlsTask->done.store(true, std::memory_order_release);
   // Sampled block (issue #1399): carry the arriving task's path — the longest
   // path into it plus its own work so far — to its successor, before the
   // fetch_sub below publishes it to whoever runs the successor.
@@ -502,6 +538,12 @@ void YSE::INTERNAL::renderScheduler::run(renderTask& rootTask) {
   for (Int i = 0; i <= numWorkers; ++i) {
     lists[i].cursor.store(lists[i].head, std::memory_order_relaxed);
     if (sample) lists[i].work.store(0, std::memory_order_relaxed);
+  }
+  if (turns) {
+    for (renderTask* t = last; t != nullptr; t = t->before) {
+      t->done.store(false, std::memory_order_relaxed);
+      t->hadTurn = false;
+    }
   }
   root = &rootTask;
   rootDone.store(false, std::memory_order_relaxed);

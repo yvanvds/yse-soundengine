@@ -23,6 +23,12 @@ namespace YSE {
       void update();
       listenerImplementation();
 
+      /** Forget the velocity, for a new session: its first tick has no length, so
+          it would keep that of the session before (issue #1681). */
+      void restart() {
+        vel.store(0.f, 0.f, 0.f);
+      }
+
       inline const Pos& getPos() {
         return newPos;
       }

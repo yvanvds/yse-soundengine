@@ -107,6 +107,8 @@ Bool YSE::system::initShared(bool openDevice) {
 
   // global objects should always be loaded before anything else!
   INTERNAL::Global().init();
+  INTERNAL::Time().restart();
+  INTERNAL::ListenerImpl().restart();
   currentlyMissedCallbacks = 0;
   SYNTH::sampleStreamer::resetDropouts();
   doAutoReconnect = false;
@@ -145,6 +147,11 @@ Bool YSE::system::initShared(bool openDevice) {
     // session from acquiring a device it was never asked to have — see the
     // comment there and on global::isDeviceSession().
     INTERNAL::Global().sessionHasDevice = openDevice;
+    // Without a device, a millisecond of a .metro is one of the sound that is
+    // rendered (issue #1685). Asked for with a device too, so that a .timer does not
+    // make it on the audio thread.
+    PATCHER::timerThread& timers = PATCHER::TimerThread();
+    if (!openDevice) timers.StartOffline();
 
     // init() promises a running device, so a device that does not open fails
     // it (issue #973). This used to be ignored: with no default output device,
@@ -336,6 +343,7 @@ void YSE::system::close() {
     // one declares its own, and until then resume() must refuse — with no
     // session up there is nothing to open a device for.
     INTERNAL::Global().sessionHasDevice = false;
+    PATCHER::TimerThread().StopOffline();
     DEVICE::Manager().close();
     // So is the device it chose: the next session starts on the default one
     // and reopens that (issue #1027).
@@ -619,6 +627,8 @@ bool YSE::system::openDevice(const deviceSetup& object, CHANNEL_TYPE conf) {
   // renderOffline() is no longer safe to drive on this session — is the
   // caller's, and is stated on renderOffline() in system.hpp.
   INTERNAL::Global().sessionHasDevice = true;
+  // An audio thread renders from here on, at the pace of real time.
+  PATCHER::TimerThread().StopOffline();
 
   // The host chose a device: whatever the watchdog reported was about the
   // previous one, and a watchdog that gave up watches this one (issue #1027).

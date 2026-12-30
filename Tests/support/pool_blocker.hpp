@@ -8,7 +8,8 @@
 // pool: it would wait for a worker that is waiting for the test. A patcher is
 // the usual trap, because ~patcherImplementation joins its reclaim job. Declare
 // it before the blocker, or Unpark() first; a failed REQUIRE destroys the locals
-// in reverse order too.
+// in reverse order too. System::renderOffline() waits for the pool as well: render
+// with support/device_block.hpp while it is parked.
 
 #ifndef YSE_TESTS_SUPPORT_POOL_BLOCKER_HPP
 #define YSE_TESTS_SUPPORT_POOL_BLOCKER_HPP
@@ -16,6 +17,7 @@
 #include <doctest/doctest.h>
 
 #include <atomic>
+#include <chrono>
 #include <thread>
 
 #include "yse.hpp"
@@ -55,6 +57,23 @@ namespace TestHelpers {
       release.store(true, std::memory_order_release);
       join();
     }
+  };
+
+  // Keeps the pool's one worker busy for this long, as on a slow machine: what is
+  // queued after it waits (issue #1680).
+  struct PoolDelay final : YSE::INTERNAL::threadPoolJob {
+    explicit PoolDelay(std::chrono::milliseconds time) : time(time) {
+      YSE::INTERNAL::Global().addSlowJob(this);
+    }
+    ~PoolDelay() override {
+      join();
+    }
+    void run() override {
+      std::this_thread::sleep_for(time);
+    }
+
+  private:
+    const std::chrono::milliseconds time;
   };
 
   // Close the engine while the background worker is parked, so that every job

@@ -92,6 +92,58 @@ Offline sessions
 discarded. Call ``System().update()`` between renders as you would in a
 device session: without it, new sounds never start.
 
+A device session goes on while a new sound is loaded in the background, so the
+sound starts when it is ready. An offline render waits for it: a sound starts in
+the first block after the ``update()`` that follows its ``play()``, however large
+its file is. The same goes for new channels and synths, and for a streamed sound
+that starts at a ``time()`` or jumps while it plays: it never drops out, however
+slow the disk is. So the blocks in which sounds start depend on your program, and
+not on the speed of the machine.
+
+It also waits for what a patcher does in the background: a file that it reads or
+writes, a sample buffer that it loads, looks up or stretches, a text that it parses
+into a dictionary or an array. The result is there in the same block in every
+render. A synth that plays a patch has your edits in its next note after the
+``update()``: offline there is no pause for more edits. A long job, such as
+``~stretch``, holds the render up until it is done.
+
+That work runs on a background thread, and so do your path resolver and the
+callback for what a patch sends while it renders (see :doc:`/patcher/files` and
+:doc:`/patcher/host_io`). They must not wait for the thread that calls
+``renderOffline()``, which is waiting for them. A path resolver that answers later
+is not waited for: answer before the next ``renderOffline()``, or the block that has
+the file depends on when you do.
+
+Sounds that share a sample buffer take turns. One can load a file in it, record or
+write there while another one plays it, and you hear that in the same block in every
+render. On a device it can also be a block later. Sounds that use a buffer with a name
+therefore do not render in parallel with each other. For the host's own samples, a
+buffer without a name (``DSP::sampleBuffer::create()``) that nothing records into does
+not have that limit.
+
+A few things in patches still depend on the machine:
+
+- A ``.metro`` that starts right after its ``clock <name>`` message can bang at other
+  blocks (`#1688 <https://github.com/yvanvds/yse-soundengine/issues/1688>`_). Render a
+  block between the two.
+- Two patchers with the same name share their ``.value``, ``.coll`` and other named
+  stores. When one writes and the other reads in the same block, the other can miss it
+  (`#1689 <https://github.com/yvanvds/yse-soundengine/issues/1689>`_).
+- When two patchers send to the same ``.s`` address in one block, the values can arrive
+  in either order (`#1690 <https://github.com/yvanvds/yse-soundengine/issues/1690>`_).
+
+Time goes by what is rendered, not by the clock: a block lasts 128 samples,
+however fast the machine renders it. The speed of a sound or of the listener, and
+with it the doppler shift, is the distance it moved between two ``update()`` calls
+over the length of the blocks between them. So move them by as much as they would
+in that time.
+
+The milliseconds of ``.metro``, ``.clocker``, ``.timer`` and ``.borax`` are those of
+the sound too. A ``.metro 5`` ticks every 5 ms of what you render, in the
+``renderOffline()`` call itself, and is heard from the next block on. While you
+render nothing, it does not tick. Start it after ``initOffline()``: before that it
+goes by the clock on the wall. More about it in :doc:`/patcher/time`.
+
 .. code-block:: cpp
 
    YSE::System().requestSampleRate(48000);

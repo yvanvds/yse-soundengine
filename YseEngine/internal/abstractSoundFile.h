@@ -184,8 +184,11 @@ namespace YSE {
       // audio thread never touches the disk: it plays the front buffer and, at a
       // buffer boundary, swaps in a back buffer that the slow pool prefilled. This
       // helper (called from the audio thread's read()) makes sure exactly one
-      // refill of the back buffer is scheduled on the slow pool.
+      // refill of the back buffer is scheduled on the slow pool. In an offline
+      // render it also waits for that refill (issue #1683).
       void requestRefill(Bool loop);
+      // The scheduling itself, which never waits. Only for requestRefill().
+      void armRefill(Bool loop);
       // Have the disk fills go on from `target`, and drop what was read or is
       // being read for the old position: the one way seek(), reset() and
       // streamTurn() hand the slow pool a new one (issue #1507). Audio thread;

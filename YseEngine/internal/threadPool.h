@@ -111,6 +111,13 @@ namespace YSE {
       // their next tick.
       void addJob(threadPoolJob* job);
 
+      // Wait until the pool has nothing left to do, what its jobs asked for
+      // meanwhile included. Returns how many jobs it was given until then, so a
+      // caller that waits again sees whether something was asked in between.
+      // For an offline render (issue #1684): never on the audio thread of a
+      // device. On a worker it returns at once: that would wait for itself.
+      std::uint64_t awaitIdle();
+
       // Whether the calling thread is a worker of a background pool. A worker
       // must not wait for a thread that can itself be waiting for the pool
       // (issue #1525).
@@ -144,6 +151,10 @@ namespace YSE {
       // The caller no longer holds it either way. Never locks or allocates.
       void push(threadPoolJob* job);
 
+      // Clear the queued count of a job that will not run. The caller holds it,
+      // and no longer does after this.
+      void drop(threadPoolJob* job);
+
       // Pop every entry and zero its queued count, so a pending join() returns
       // instead of spinning on a job no worker will run.
       void drainRing();
@@ -159,6 +170,11 @@ namespace YSE {
       std::forward_list<threadPoolThread> threads;
       Int poolSize; // resolved worker count, reused when startup() re-spawns
       aBool active;
+      // Jobs that came to be held (queued or running), and jobs that no longer
+      // are. Equal: the pool is idle. A job that asks for another is still in
+      // the difference while it does, so that never looks like idle.
+      std::atomic<std::uint64_t> given{0};
+      std::atomic<std::uint64_t> finished{0};
     };
 
   } // namespace INTERNAL

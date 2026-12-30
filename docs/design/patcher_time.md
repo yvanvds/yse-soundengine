@@ -123,3 +123,14 @@ host callbacks that may wait for the pool. The job cancels a timer and leaves a 
 finish; that tick holds a pin on the patcher, which is how the pool knows when it may free one
 ([patcher_graphstate.md](patcher_graphstate.md)). Nobody holds the slot's mutex while waiting for a
 tick.
+
+**Offline time.** In an offline session `timerThread` runs nothing by itself
+([#1685](https://github.com/yvanvds/yse-soundengine/issues/1685)). Its time stands still until
+`renderOffline()` moves it on by a block (`AdvanceOffline`), after the block is rendered. What comes due
+in that block then runs on the calling thread, in order of time, and is heard in the next block, as on a
+device. During a tick, time is the instant it was due. The background pool finishes what a tick asked for
+before the next tick. `.clocker`, `.timer` and `.borax` read the same time, `timerThread::NowNs`, so what
+they report agrees with the ticks. It never goes back, also not from one session to the next. Ticks of two
+patchers at the same instant run in the order the patchers were made, as the order in which they were
+armed depends on the render threads. A device session is not touched: there it is `steady_clock`, plus what
+earlier offline sessions of the process rendered faster than real time.

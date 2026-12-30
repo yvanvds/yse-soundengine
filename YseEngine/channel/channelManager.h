@@ -256,8 +256,9 @@ namespace YSE {
 
       std::atomic<slicePolicy> slicing{slicePolicy::automatic}; // see setSlicePolicy()
 
-      // Pre-order leaf and dependency registration for one channel subtree.
-      void addChannelToGraph(implementationObject& ch, INTERNAL::renderScheduler& scheduler);
+      // Pre-order leaf and dependency registration for one channel subtree, but
+      // for the mix task of `ch` itself. Returns how many tasks that waits for.
+      Int addChannelToGraph(implementationObject& ch, INTERNAL::renderScheduler& scheduler);
 
       // ─── Control-thread return→return wiring graph (issue #165 §10) ───
       // Touched ONLY on the setup/control thread, never on the audio thread, so

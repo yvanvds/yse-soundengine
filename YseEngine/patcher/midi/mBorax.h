@@ -95,9 +95,9 @@ namespace YSE {
      *
      *  ### The milliseconds are measured, never counted
      *
-     *  `std::chrono::steady_clock`, which is `.timer`'s (#506) and `.clocker`'s
-     *  reading, `timerThread`'s scheduling clock, `INTERNAL::time`'s source and
-     *  `MIDI::midiOutSender`'s dating clock. Issue #543 asks for exactly that —
+     *  `timerThread::NowNs`, which is `.timer`'s (#506) and `.clocker`'s reading
+     *  and the time `timerThread` schedules on: `std::chrono::steady_clock`, or in
+     *  an offline session what was rendered (issue #1685). Issue #543 asks for that —
      *  "duration measurement needs the same clock source as `.timer`" — and the
      *  reason is that a duration disagreeing with the `.timer` next to it would
      *  be a bug nothing in a patch could diagnose. A *wall* clock would be wrong
@@ -181,9 +181,10 @@ namespace YSE {
      *  So the voice table is `MAX_VOICES` entries allocated with the object, and
      *  nothing on the note-on path, the note-off path, the `delta` path or the
      *  reset path allocates, takes a lock or blocks. Every one of them is a
-     *  bounded walk of that table plus one `steady_clock::now()`, which
-     *  `INTERNAL::time::update` already reads from the callback every block
-     *  (#667). Nothing here builds text: every outlet carries a number.
+     *  bounded walk of that table plus one `timerThread::NowNs()`: a
+     *  `steady_clock::now()`, which `INTERNAL::time::update` already reads from the
+     *  callback every block (#667). Nothing here builds text: every outlet carries
+     *  a number.
      *
      *  Two threads sending at once — or a patch that wires an outlet back into
      *  an inlet, which a reset would otherwise recurse through — are refused by
@@ -299,8 +300,8 @@ namespace YSE {
       bool active = false;
     };
 
-    // steady_clock now, in nanoseconds. `.timer`'s reading and issue #543's ask;
-    // kept in nanoseconds so a millisecond figure is a rounding of a finer
+    // `timerThread::NowNs`, `.timer`'s reading and issue #543's ask. In
+    // nanoseconds, so a millisecond figure is a rounding of a finer
     // reading rather than a difference of coarse ones.
     static std::int64_t NowNs();
 

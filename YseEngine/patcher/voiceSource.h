@@ -365,6 +365,11 @@ namespace YSE {
       static void UpdateAll(clock::time_point now = clock::now());
       /** @brief The same for this one, at @p now. */
       void Update(clock::time_point now);
+      /** @brief The same in an offline render, before a block: whatever the pool
+       *         finished for a patch that nothing renders is delivered, what that
+       *         asks for in turn too, and every edit has its new copies, without a
+       *         pause (issue #1684). Waits for the pool. */
+      static void UpdateOffline();
       /** @brief Wait for the job that Update() asked of the background pool, or
        *         do it here when there is no pool. For a test. */
       static void FinishJob();

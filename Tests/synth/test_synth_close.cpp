@@ -28,6 +28,7 @@
 #include "synth/synthInterface.hpp"
 #include "synth/synthManager.h"
 #include "internal/time.h"
+#include "support/device_block.hpp"
 #include "support/pool_blocker.hpp"
 #include "support/timer_pacing.hpp"
 
@@ -139,10 +140,8 @@ TEST_SUITE("synthlifecycle") {
   // until another one was destroyed. A player, a MIDI file, a scale and a motif
   // have the same kind of manager.
   TEST_CASE("synthlifecycle: what goes just before close is freed in the next session (#1572)") {
-    const auto tick = [] {
-      YSE::System().update();
-      YSE::System().renderOffline(1);
-    };
+    // An offline render would wait for the parked worker.
+    const auto tick = [] { TestHelpers::renderAsDevice(); };
     const auto synths = [] { return YSE::SYNTH::Manager().implementationCount(); };
     const auto players = [] { return YSE::PLAYER::Manager().implementationCount(); };
     const auto files = [] { return YSE::MIDI::Manager().implementationCount(); };

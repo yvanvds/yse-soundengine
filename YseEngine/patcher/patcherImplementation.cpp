@@ -40,6 +40,7 @@
 #include "../implementations/logImplementation.h"
 #include "../internal/global.h"
 #include "../internal/namedBus.h"
+#include "../synth/sampleStream.h"
 
 using namespace YSE::PATCHER;
 
@@ -207,9 +208,13 @@ namespace {
     landingGuard& operator=(landingGuard&&) = delete;
   };
 
-  // RAII frame marker for Calculate.
+  // RAII frame marker for Calculate. In an offline render, what the patch asks of
+  // the background pool inside it is done when it has asked (issue #1684). On a
+  // device that never waits.
   struct renderFrameGuard {
     const YSE::PATCHER::patcherImplementation* previous;
+    const YSE::INTERNAL::global::slowJobsAtOnce atOnce{
+        YSE::SYNTH::sampleStreamer::rendersOffline()};
     explicit renderFrameGuard(const YSE::PATCHER::patcherImplementation* p)
       : previous(tRenderingPatcher) {
       tRenderingPatcher = p;

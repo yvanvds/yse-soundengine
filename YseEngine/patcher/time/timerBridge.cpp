@@ -242,7 +242,14 @@ void timerBridge::Reconcile(Entry& e) {
       // and never by the requester, which is the point of taking a function
       // pointer and a context instead of a callable.
       Entry* slot = &e;
-      e.armedId = TimerThread().Add(period, period, [slot, run = e.run] { Tick(*slot, run); });
+      // Patchers that render at the same time arm their timers in any order. Those
+      // that are due at the same instant run in the order the patchers were made, so
+      // an offline render is the same each time (issue #1685).
+      const pObject* parent = e.owner != nullptr ? e.owner->Parent() : nullptr;
+      const std::uint64_t group =
+          parent != nullptr ? static_cast<const patcherImplementation*>(parent)->BusOrigin() : 0;
+      e.armedId =
+          TimerThread().Add(period, period, [slot, run = e.run] { Tick(*slot, run); }, group);
       e.armedPeriod = period;
     }
     return;

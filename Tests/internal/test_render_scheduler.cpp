@@ -93,6 +93,28 @@ namespace {
     }
   };
 
+  // A task that writes its number in a list that several of them share, with no
+  // more protection than its turn (issue #1686). Every other time it takes a
+  // while first, so that tasks after it get to the list sooner.
+  struct TurnTask : renderTask {
+    int number = 0;
+    bool uses = false; // whether it needs the list at all
+    std::chrono::microseconds rest{0};
+    std::vector<int>* list = nullptr;
+    std::vector<renderTask*> successors;
+    void execute(renderScheduler& s) override {
+      if (rest.count() > 0) std::this_thread::sleep_for(rest);
+      if (uses) {
+        renderScheduler::awaitTurn();
+        list->push_back(number);
+        renderScheduler::awaitTurn(); // it still has it
+        list->push_back(number);
+      }
+      for (renderTask* t : successors)
+        s.arrive(*t);
+    }
+  };
+
   // Poll `pred` until it holds or `timeout` elapses; returns the final value.
   template <typename Pred>
   bool waitFor(Pred pred, std::chrono::milliseconds timeout = std::chrono::milliseconds(2000)) {
@@ -208,6 +230,106 @@ TEST_SUITE("internal") {
       CHECK(g.allRan(kBlocks)); // nothing lost, nothing run twice
       CHECK(g.violations.load() == 0); // no continuation ran early
     }
+  }
+
+  TEST_CASE("renderScheduler: tasks that use the same thing take turns (#1686)") {
+    // A mixer in the order one thread runs it: four groups of three leaves and
+    // the task that waits for them, two returns that wait for the groups, the
+    // second one also for the first, and the root.
+    constexpr int kGroups = 4;
+    constexpr int kLeaves = 3;
+    constexpr int kTasks = kGroups * (kLeaves + 1) + 3;
+    std::vector<TurnTask> tasks(kTasks);
+    std::vector<int> list;
+    std::vector<int> expected;
+    for (int i = 0; i < kTasks; ++i) {
+      tasks[i].number = i;
+      tasks[i].list = &list;
+      tasks[i].uses = i % 5 != 1;
+      if (tasks[i].uses) expected.insert(expected.end(), {i, i});
+    }
+    TurnTask& root = tasks[kTasks - 1];
+    TurnTask& second = tasks[kTasks - 2];
+    TurnTask& first = tasks[kTasks - 3];
+    auto build = [&](renderScheduler& s) {
+      s.beginBuild();
+      for (int g = 0; g < kGroups; ++g) {
+        TurnTask& group = tasks[g * (kLeaves + 1) + kLeaves];
+        for (int l = 0; l < kLeaves; ++l) {
+          tasks[g * (kLeaves + 1) + l].successors = {&group};
+          s.addLeaf(tasks[g * (kLeaves + 1) + l]);
+        }
+        group.successors = {&first, &second, &root};
+        s.setDependencies(group, kLeaves);
+      }
+      first.successors = {&second, &root};
+      s.setDependencies(first, kGroups);
+      second.successors = {&root};
+      s.setDependencies(second, kGroups + 1);
+      s.setDependencies(root, kGroups + 2);
+      s.endBuild();
+    };
+
+    for (int workers : {0, 1, 2, 4, 8}) {
+      CAPTURE(workers);
+      renderScheduler s(workers);
+      s.setSerialGating(false);
+      s.setTurns(true);
+      CHECK(s.isDirty());
+      build(s);
+      for (int b = 0; b < 200; ++b) {
+        for (int i = 0; i < kTasks; ++i)
+          tasks[i].rest = std::chrono::microseconds((i * 7 + b * 3) % 4 == 0 ? 60 : 0);
+        if (s.isDirty()) build(s); // the deal of the first one was blind
+        list.clear();
+        s.run(root);
+        const bool inOrder = list == expected;
+        CHECK(inOrder);
+        if (!inOrder) break;
+      }
+    }
+  }
+
+  TEST_CASE("renderScheduler: only tasks that ask for their turn wait for it (#1686)") {
+    // Both leaves stay in the block until the other one is there too.
+    constexpr int kThreads = 2;
+    struct AskingLeaf : BarrierLeaf {
+      bool asks = false;
+      void execute(renderScheduler& s) override {
+        if (asks) renderScheduler::awaitTurn();
+        BarrierLeaf::execute(s);
+      }
+    };
+    std::atomic<int> inside{0};
+    std::atomic<int> timeouts{0};
+    std::array<AskingLeaf, kThreads> leaves;
+    CountRoot root;
+    renderScheduler s(kThreads - 1);
+    s.setSerialGating(false);
+    auto blocks = [&](bool turns, bool ask) {
+      s.setTurns(turns);
+      s.beginBuild();
+      for (AskingLeaf& leaf : leaves) {
+        leaf.inside = &inside;
+        leaf.timeouts = &timeouts;
+        leaf.expected = kThreads;
+        leaf.successor = &root;
+        leaf.asks = ask;
+        s.addLeaf(leaf);
+      }
+      s.setDependencies(root, kThreads);
+      s.endBuild();
+      for (int b = 0; b < 20; ++b) {
+        inside.store(0);
+        s.run(root);
+      }
+      return timeouts.load();
+    };
+    CHECK(blocks(true, false) == 0);
+    // As on a device: turns are off, and asking for one costs nothing.
+    CHECK(blocks(false, true) == 0);
+    CHECK(root.runs.load() == 40);
+    renderScheduler::awaitTurn(); // outside a task, nothing to wait for
   }
 
   TEST_CASE("renderScheduler: with zero workers the calling thread runs the whole graph (#859)") {

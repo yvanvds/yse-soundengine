@@ -320,6 +320,42 @@ per 64 blocks against 205 us with 32 per slice, which is 170 ms of sound.
 Benchmarks stand for a device, so `BenchHelpers::engineInitOffline()` pins the
 policy to measured cost.
 
+## Offline, sounds that share a sample buffer take turns (#1686)
+
+What one task writes in a `DSP::sampleBuffer` another one could read in the same
+block or in the next, whichever thread came first. An offline render now gives
+the result of one thread that runs the tasks in the order of the graph:
+
+- A task that is about to use such a buffer, or to give a job of a patcher to the
+  background pool, calls `renderScheduler::awaitTurn()`. It waits until every task
+  before it in that order is done. After that it has its turn until it ends.
+- The other tasks still run in parallel, in any order.
+- While turns are on, all leaves are on one list, so they are claimed in order.
+  So whatever a task waits for has been claimed, or follows from what has, and
+  nobody waits for ever.
+- `CHANNEL::Manager().render()` turns them on for the offline slice policy. On a
+  device `awaitTurn()` returns at once, and what sounds share stays as it was.
+
+`sampleBufferReader::pin()` and `sampleBufferWriter::pin()` ask for the turn, so
+an object in a patch, a voice and a C++ sound all have it without code of their
+own. A buffer without a name that no writer was bound to is skipped: no patch can
+find it, so no sound can change it.
+
+The price is that sounds that use a buffer with a name render one after the other.
+Linux, 24 logical CPUs, Release `bench`, W = 8, 10 sounds of ~0.5 ms on one
+channel that look in a buffer at the start of the block, per 16 blocks:
+
+| The sounds use | Turns off | Turns on |
+|---|---|---|
+| no buffer | 13-14 ms | 12-14 ms |
+| one without a name | 12-14 ms | 12-16 ms |
+| one with a name | 12-13 ms | 77-92 ms |
+| half of them one with a name | 12-13 ms | 48-49 ms |
+
+To look at how many patches use a buffer is not enough to skip the wait: a patch
+can get at any name in the middle of a block with `set <name>`, and all synths
+that play one patch count as one user of its names.
+
 ## Topology-aware placement (#862)
 
 **Topology-aware render workers (#862).** `INTERNAL::cpuTopology` reads the
@@ -418,7 +454,8 @@ quarter of the heavy one. Membership changes only at connect/disconnect and cont
 with the worker count. Inside `System().renderOffline()` measured cost has no say (#1678): it differs
 from run to run, and with it the order of the sums and the last bits of the mix. There a channel
 opens a slice for each sound up to the 16, and then joins by count. `CHANNEL::Manager().setSlicePolicy()`
-pins one policy (hook for tests and benchmarks). The audio thread is worker 0: each worker owns an intrusive leaf list, dealt by measured cost
+pins one policy (hook for tests and benchmarks). With the offline policy, tasks that use the same
+sample buffer also take turns (#1686). The audio thread is worker 0: each worker owns an intrusive leaf list, dealt by measured cost
 (least-loaded list first; unmeasured leaves round-robin in pre-order, then one rebuild once they are
 measured), and claims leaves by CAS on its cursor, stealing from the other lists when its own is
 empty; a continuation is never queued — whoever satisfies its last dependency runs it inline. With

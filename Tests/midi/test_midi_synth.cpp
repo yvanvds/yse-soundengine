@@ -487,6 +487,10 @@ TEST_SUITE("midisynth") {
             snd.create(syn);
             REQUIRE(bringReady(syn, 8));
             snd.play();
+            // The file ends in its first block and releases its notes. A sound that starts
+            // in that block does not play notes that are over (#1502), so it starts before.
+            YSE::System().update();
+            YSE::System().renderOffline(1);
 
             YSE::MIDI::file mf;
             REQUIRE(mf.create(path));

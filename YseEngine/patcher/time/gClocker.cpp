@@ -6,7 +6,6 @@
 #include "../pSelector.h"
 #include "../patcherImplementation.h"
 #include "timeValue.h"
-#include <chrono>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -156,18 +155,9 @@ std::int64_t gClocker::TimeNs() const {
 }
 
 std::int64_t gClocker::NowNs() {
-  // steady_clock, and not by preference: it is `timerThread::Clock`, so the
-  // tick that carries this reading and the reading itself are two views of one
-  // timeline. It is also `INTERNAL::time`'s source (#667) and `MIDI::nowNs`'s.
-  // A *wall* clock would be wrong twice over — not monotonic, so an NTP
-  // correction mid run would make the elapsed time jump or go backwards.
-  //
-  // RT-safe: a QueryPerformanceCounter on Windows and a vDSO clock_gettime on
-  // Linux and Android. INTERNAL::time::update reads it from the audio callback
-  // on every block already.
-  return std::chrono::duration_cast<std::chrono::nanoseconds>(
-             std::chrono::steady_clock::now().time_since_epoch())
-      .count();
+  // What the timers go by, so the tick that carries this reading and the reading
+  // itself are two views of one timeline. RT-safe.
+  return TimerThread().NowNs();
 }
 
 timerThread::millisec gClocker::IntervalMs() const {

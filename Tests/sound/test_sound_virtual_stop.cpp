@@ -248,7 +248,6 @@ TEST_SUITE("sound") {
       p.sound->stop();
     });
     s.run(4);
-    // The twin's stream first reads from its new position.
     CHECK(s.pump([&] { return s.twin->sound->isStopped(); }));
     CHECK(s.subject->sound->isStopped());
     CHECK(s.subject->sound->time() == s.twin->sound->time());
@@ -266,17 +265,9 @@ TEST_SUITE("sound") {
       CHECK(s.peak == 0.f); // the note ended with the stop
       s.both([](Player& p) { p.synth.noteOn(1, 60, 1.f); });
     }
-    if (kind == STREAM) {
-      // The two streams are read at their own pace.
-      REQUIRE(s.pump([&] { return s.subject->sound->time() > 0.f; }));
-      s.run(4);
-      CHECK(s.subject->sound->time() < 2000.f);
-      CHECK(s.peak > 0.01f);
-    } else {
-      s.run(10);
-      CHECK(s.peak > 0.01f);
-      CHECK(s.same());
-    }
+    s.run(10);
+    CHECK(s.peak > 0.01f);
+    CHECK(s.same());
   }
 
   TEST_CASE("sound: pause() pauses a virtual sound (#1532)") {

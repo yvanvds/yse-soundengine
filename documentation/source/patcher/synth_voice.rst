@@ -64,8 +64,9 @@ was, so it does not click and does not hang.
 
 The engine makes the new copies in the background once you have stopped editing
 for 30 ms, or after 250 ms when you do not stop. That needs
-``System().update()``, as everything does. Until all voices have played a note,
-the patch takes about twice the memory.
+``System().update()``, as everything does. ``System().renderOffline()`` does not
+wait for you to stop: the next note after the ``update()`` has the edits. Until all
+voices have played a note, the patch takes about twice the memory.
 
 A new copy starts like a patch that was just loaded, but with the present
 values of its parameters. Another value that you sent earlier, to a ``.r`` for

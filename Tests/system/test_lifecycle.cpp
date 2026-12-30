@@ -32,24 +32,32 @@
 // it as a pass.
 
 #include <doctest/doctest.h>
+#include <algorithm>
 #include <array>
 #include <chrono>
 #include <cstddef>
+#include <cstdint>
+#include <fstream>
 #include <initializer_list>
 #include <memory>
 #include <optional>
 #include <random>
+#include <sndfile.hh>
 #include <string>
 #include <thread>
 #include <vector>
 
+#include "support/device_block.hpp"
 #include "support/pool_blocker.hpp"
 #include "support/reverb_block.hpp"
+#include "support/sample_fixtures.hpp"
+#include "support/temp_root.hpp"
 #include "support/timer_pacing.hpp"
 
 #include "yse.hpp"
 #include "channel/channelInterface.hpp"
 #include "channel/channelManager.h"
+#include "internal/global.h"
 #include "internal/namedBus.h"
 #include "patcher/pHandle.hpp"
 #include "patcher/pObjectList.hpp"
@@ -59,7 +67,9 @@
 #include "sound/soundInterface.hpp"
 #include "sound/soundManager.h"
 #include "synth/patcherVoice.hpp"
+#include "synth/sineVoice.hpp"
 #include "synth/synth.hpp"
+#include "synth/synthManager.h"
 #include "internal/AudioTest.h"
 #include "internal/time.h"
 #include "internal/underWaterEffect.h"
@@ -1371,9 +1381,10 @@ TEST_SUITE("lifecycle") {
     void frequency(Flt) override {}
   };
 
+  // One update and block, as with a device. An offline render waits for the background
+  // pool (issues #1680, #1684), and some of these cases hold the pool.
   static void tick1652() {
-    YSE::System().update();
-    YSE::System().renderOffline(1);
+    TestHelpers::renderAsDevice();
   }
 
   // Whether the only sound there is comes to play on this channel.
@@ -2527,6 +2538,201 @@ TEST_SUITE("lifecycle") {
       }
       CHECK(channelsBackTo1652(6));
     }
+    YSE::System().close();
+  }
+
+  // Regression test for issue #1680: an offline render did not wait for the background
+  // pool, so the block in which something new started depended on the speed of the machine.
+  TEST_CASE("lifecycle: an offline render starts what is new in the next block (issue #1680)") {
+    YSE::System().close(); // normalize to a closed engine
+    if (!YSE::System().initOffline()) return; // no offline device on this host
+
+    const std::string file = (TestHelpers::tempRoot() / "yse_new_1680.wav").string();
+    REQUIRE(TestHelpers::WavWithLoops(file, 1, 48000, 48000, 60, 0, {}));
+    enum Source { DSP_SOURCE, BUFFER, LOADED, STREAMED, SYNTH, SOURCES };
+    for (int kind = 0; kind < SOURCES; ++kind) {
+      CAPTURE(kind);
+      ConstantSource1652 source;
+      YSE::DSP::buffer buffer(YSE::SAMPLERATE);
+      buffer = 0.5f;
+      YSE::SYNTH::sineVoice voice;
+      YSE::synth synth;
+      YSE::channel parent;
+      YSE::channel channel;
+      YSE::sound sound;
+
+      // Long enough for many blocks without the wait.
+      const TestHelpers::PoolDelay delay(std::chrono::milliseconds(20));
+      parent.create("parent1680", YSE::ChannelFX());
+      channel.create("channel1680", parent);
+      switch (kind) {
+      case DSP_SOURCE:
+        sound.create(source, &channel);
+        break;
+      case BUFFER:
+        sound.create(buffer, &channel);
+        break;
+      case LOADED:
+      case STREAMED:
+        sound.create(file.c_str(), &channel, false, 1.f, kind == STREAMED);
+        break;
+      default:
+        synth.create().addVoices(voice, 4);
+        sound.create(synth, &channel);
+        synth.noteOn(1, 69, 1.f);
+        break;
+      }
+      REQUIRE(sound.isValid());
+      sound.relative(true);
+      sound.play();
+
+      YSE::System().update();
+      YSE::System().renderOffline(1);
+      CHECK(channel.getPeakLinearPost() > 0.f);
+    }
+    YSE::System().close();
+  }
+
+  // The render waits for a file that cannot be read too. The sound was then set up again
+  // and again, and stayed in memory (issue #1680).
+  TEST_CASE("lifecycle: an offline render lets go of a sound that does not load (issue #1680)") {
+    YSE::System().close(); // normalize to a closed engine
+    if (!YSE::System().initOffline()) return; // no offline device on this host
+    const std::string file = (TestHelpers::tempRoot() / "yse_no_audio_1680.wav").string();
+    std::ofstream(file) << "this is not audio";
+    const auto count = [] { return YSE::SOUND::Manager().implementationCount(); };
+    const auto tick = [] {
+      YSE::System().update();
+      YSE::System().renderOffline(1);
+    };
+    REQUIRE(count() == 0);
+    for (const bool streaming : {false, true}) {
+      CAPTURE(streaming);
+      {
+        YSE::sound sound;
+        sound.create(file.c_str(), nullptr, false, 1.f, streaming);
+        sound.play();
+        for (int i = 0; i < 4; ++i)
+          tick();
+        CHECK_FALSE(sound.isPlaying());
+      }
+      CHECK(TestHelpers::pacedPump(3000, [&count] { return count() == 0; }, tick, 1));
+    }
+    YSE::System().close();
+  }
+
+  // Regression test for issue #1683: an offline render did not wait for what a stream
+  // reads. After a time() or restart() it was silent until the background pool had read
+  // from there, and it dropped out when that was slower than the render.
+  TEST_CASE("lifecycle: an offline render waits for a stream that starts at a position or jumps "
+            "(issue #1683)") {
+    YSE::System().close(); // normalize to a closed engine
+    if (!YSE::System().initOffline()) return; // no offline device on this host
+
+    // No two places of the file sound the same, and none is silent.
+    constexpr int kFrames = 60000;
+    const std::string file = (TestHelpers::tempRoot() / "yse_stream_1683.wav").string();
+    {
+      std::vector<Flt> wave(kFrames);
+      for (std::uint32_t n = 0; n < kFrames; ++n)
+        wave[n] = 0.25f + static_cast<Flt>((n * 2654435761u) >> 16) / 131072.f;
+      SndfileHandle h(file, SFM_WRITE, SF_FORMAT_WAV | SF_FORMAT_FLOAT, 1,
+                      static_cast<int>(YSE::SAMPLERATE));
+      REQUIRE(h.writef(wave.data(), kFrames) == kFrames);
+    }
+
+    struct Recorder : YSE::DSP::dspObject {
+      std::vector<Flt> heard;
+      void create() override {}
+      void process(MULTICHANNELBUFFER& buffer) override {
+        const Flt* const from = buffer[0].getPtr();
+        heard.insert(heard.end(), from, from + buffer[0].getLength());
+      }
+    };
+
+    // Fast, so that the stream needs a new buffer every 43 blocks.
+    constexpr int kLoopOff = 200;
+    constexpr int kBlocks = 400;
+    const auto render = [&file](int slow) {
+      Recorder out;
+      YSE::channel channel;
+      YSE::sound sound;
+      channel.create("stream1683", YSE::ChannelMaster());
+      channel.setDSP(&out);
+      sound.create(file.c_str(), &channel, true, 1.f, true);
+      REQUIRE(sound.isValid());
+      sound.relative(true);
+      sound.doppler(false);
+      sound.speed(8.f);
+      std::optional<TestHelpers::PoolDelay> delay;
+      for (int b = 0; b < kBlocks; ++b) {
+        // What the stream asks for after this has to wait.
+        if (slow > 0 && b % 10 == 0) delay.emplace(std::chrono::milliseconds(slow));
+        if (b == 0) {
+          sound.time(30000.f);
+          sound.play();
+        }
+        if (b == 20) sound.time(50000.f);
+        if (b == 40) sound.restart();
+        if (b == 60) sound.time(10000.f);
+        if (b == 61) sound.time(20000.f); // the first jump has only just been made
+        if (b == kLoopOff) sound.looping(false);
+        YSE::System().update();
+        YSE::System().renderOffline(1);
+      }
+      CHECK(sound.isStopped());
+      channel.setDSP(nullptr);
+      return out.heard;
+    };
+
+    const std::vector<Flt> reference = render(0);
+    REQUIRE(reference.size() == static_cast<std::size_t>(kBlocks) * YSE::STANDARD_BUFFERSIZE);
+    int silent = 0;
+    for (int b = 0; b < kLoopOff; ++b) {
+      const auto from = reference.begin() +
+                        static_cast<std::ptrdiff_t>(b) * static_cast<int>(YSE::STANDARD_BUFFERSIZE);
+      if (std::all_of(from, from + YSE::STANDARD_BUFFERSIZE, [](Flt s) { return s == 0.f; }))
+        ++silent;
+    }
+    CHECK(silent == 0);
+    for (const int slow : {2, 10}) {
+      CAPTURE(slow);
+      const bool same = render(slow) == reference;
+      CHECK(same);
+    }
+    YSE::System().close();
+  }
+
+  // The first tick of a session has no length, so it keeps the velocities there are.
+  // That of the listener was the one it had when the session before closed.
+  TEST_CASE("lifecycle: a new session starts with a listener that stands still (issue #1681)") {
+    YSE::System().close(); // normalize to a closed engine
+    if (!YSE::System().initOffline()) return; // no offline device on this host
+    const YSE::Pos before = YSE::Listener().pos();
+    for (int i = 0; i < 4; ++i) {
+      YSE::Listener().pos(YSE::Pos(0.f, 0.f, static_cast<Flt>(i)));
+      YSE::System().update();
+      YSE::System().renderOffline(1);
+    }
+    REQUIRE(YSE::Listener().vel().z > 100.f);
+    YSE::System().close();
+
+    REQUIRE(YSE::System().initOffline());
+    {
+      YSE::DSP::buffer buffer(YSE::SAMPLERATE);
+      buffer = 0.5f;
+      YSE::sound sound;
+      sound.create(buffer, nullptr, true);
+      REQUIRE(sound.isValid());
+      sound.pos(YSE::Pos(0.f, 0.f, 100.f));
+      sound.play();
+      for (int i = 0; i < 8; ++i) { // time() is as of the block before
+        YSE::System().update();
+        YSE::System().renderOffline(1);
+        CHECK(sound.time() == static_cast<Flt>(i * static_cast<int>(YSE::STANDARD_BUFFERSIZE)));
+      }
+    }
+    YSE::Listener().pos(before);
     YSE::System().close();
   }
 

@@ -216,6 +216,11 @@ namespace YSE {
      *  deterministic; it does not deliver anything, because delivery is the
      *  audio thread's job.
      *
+     *  An offline render waits for the pool: before each block, and in a block
+     *  as soon as a request is made. So a result is delivered by the first
+     *  ``DeliverComplete`` after its request, however slow the disk is, unless
+     *  the host's path resolver keeps it parked (issue #1684).
+     *
      *  ### The host's path resolver (issue #1255)
      *
      *  A host may install a ``pathResolver`` (``SetResolver``, reached through

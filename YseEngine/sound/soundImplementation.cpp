@@ -442,6 +442,10 @@ void YSE::SOUND::implementationObject::setup() {
   objectStatus = OBJECT_SETUP;
 }
 
+void YSE::SOUND::implementationObject::awaitFile() {
+  if (file != nullptr) file->join();
+}
+
 void YSE::SOUND::implementationObject::resize() {
   // Not beside setChannelConf(): either that prepares this sound for its layout,
   // or the layout is the one that is used here.
@@ -504,6 +508,9 @@ Bool YSE::SOUND::implementationObject::readyCheck() {
       return true;
     }
   }
+  // setup() has given up on this one, and the next update() takes it out of the
+  // loading list. An offline render always comes here before that (issue #1680).
+  if (objectStatus == OBJECT_DELETE_PENDING) return false;
   // if we get here, something was wrong. Re-run setup.
   objectStatus = OBJECT_CREATED;
   return false;

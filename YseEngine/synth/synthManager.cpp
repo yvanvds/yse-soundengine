@@ -11,6 +11,7 @@
 #include "synthManager.h"
 #include <iterator>
 #include "../internalHeaders.h"
+#include "sampleStream.h"
 
 YSE::SYNTH::managerObject& YSE::SYNTH::Manager() {
   static managerObject m;
@@ -127,8 +128,13 @@ void YSE::SYNTH::managerObject::update() {
   // not yet promoted, or one still waiting for its sound, used to queue a
   // spare pass that ran on the slow pool later and could claim a synth whose
   // voices were still being added.
-  if (scrubToLoad() && !mgrSetup.isQueued()) {
+  //
+  // An offline render waits for the setup, as in SOUND::managerObject::update()
+  // (issue #1680).
+  const bool offline = sampleStreamer::rendersOffline();
+  if (scrubToLoad() && (offline || !mgrSetup.isQueued())) {
     INTERNAL::Global().addSlowJob(&mgrSetup);
+    if (offline) mgrSetup.join();
   }
 
   // The job takes the request back when it runs, see managerJobs.hpp.

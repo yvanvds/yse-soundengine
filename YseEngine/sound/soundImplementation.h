@@ -130,6 +130,10 @@ namespace YSE {
       */
       void setup();
 
+      /** Wait until the file of this sound, if it has one, is loaded or refused. For an
+          offline render: the audio thread of a device never waits (issue #1680). */
+      void awaitFile();
+
       /** Size the gains for the source and for the current output layout. For
           setup(), so the sound is not live yet. */
       void resize();

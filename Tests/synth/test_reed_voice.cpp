@@ -32,6 +32,10 @@ namespace {
   using YSE::SOUND_STATUS;
 
   constexpr UInt N = YSE::STANDARD_BUFFERSIZE;
+  // Seeds of the noise in the breath. Before #1682 some of these put the first note of a slur
+  // (115 and 127 at 44.1 kHz) or of a glide (132 and 138) a twelfth too high, where it stayed.
+  constexpr UInt FIRST_SEED = 100;
+  constexpr UInt LAST_SEED = 139;
 
   float Hz(double note) {
     return static_cast<float>(440.0 * std::pow(2.0, (note - 69.0) / 12.0));
@@ -429,79 +433,85 @@ TEST_SUITE("synth") {
 
   TEST_CASE("reed voice: a slur has no gap, and a tongued note has (#1596)") {
     for (const UInt sampleRate : {44100u, 48000u}) {
-      CAPTURE(sampleRate);
-      const ScopedSampleRate rate(sampleRate);
-      YSE::RandomSeed(1); // with some other seeds the slur ends a twelfth too high (#1682)
-      reedVoice voice;
-      CHECK(voice.restarts());
-      CHECK(voice.followsPitch());
-      const auto play = [&voice](MONO_MODE mode, float secondVelocity) {
-        auto keys = std::make_unique<Keys>(voice);
-        keys->Mono(mode);
-        keys->On(60, 0.7f);
-        keys->Render(0.5);
-        keys->On(67, secondVelocity);
-        keys->Render(0.03);
-        keys->Off(60);
-        keys->Render(0.47);
-        return keys;
-      };
-      const std::unique_ptr<Keys> slurred = play(MONO_LEGATO, 0.7f);
-      const double level = Level(slurred->out, 0.4, 0.05);
-      CHECK(Lowest(slurred->out, 0.4, 0.9) > 0.7 * level); // -3 dB
-      CHECK(std::fabs(CentsOff(slurred->out, Hz(67))) < 6.0);
-      // Back to the first note, which is a slur too.
-      slurred->On(60, 0.7f);
-      slurred->Render(0.2);
-      slurred->Off(60);
-      const double back = slurred->Now();
-      slurred->Render(0.4);
-      CHECK(Lowest(slurred->out, back - 0.1, back + 0.35) > 0.7 * level);
-      CHECK(std::fabs(CentsOff(slurred->out, Hz(67))) < 6.0);
-      slurred->Off(67);
-      CHECK(slurred->Render(0.5) == 0.0);
+      for (UInt seed = FIRST_SEED; seed <= LAST_SEED; ++seed) {
+        CAPTURE(sampleRate);
+        CAPTURE(seed);
+        const ScopedSampleRate rate(sampleRate);
+        YSE::RandomSeed(seed);
+        reedVoice voice;
+        CHECK(voice.restarts());
+        CHECK(voice.followsPitch());
+        const auto play = [&voice](MONO_MODE mode, float secondVelocity) {
+          auto keys = std::make_unique<Keys>(voice);
+          keys->Mono(mode);
+          keys->On(60, 0.7f);
+          keys->Render(0.5);
+          keys->On(67, secondVelocity);
+          keys->Render(0.03);
+          keys->Off(60);
+          keys->Render(0.47);
+          return keys;
+        };
+        const std::unique_ptr<Keys> slurred = play(MONO_LEGATO, 0.7f);
+        const double level = Level(slurred->out, 0.4, 0.05);
+        CHECK(Lowest(slurred->out, 0.4, 0.9) > 0.7 * level); // -3 dB
+        CHECK(std::fabs(CentsOff(slurred->out, Hz(67))) < 6.0);
+        // Back to the first note, which is a slur too.
+        slurred->On(60, 0.7f);
+        slurred->Render(0.2);
+        slurred->Off(60);
+        const double back = slurred->Now();
+        slurred->Render(0.4);
+        CHECK(Lowest(slurred->out, back - 0.1, back + 0.35) > 0.7 * level);
+        CHECK(std::fabs(CentsOff(slurred->out, Hz(67))) < 6.0);
+        slurred->Off(67);
+        CHECK(slurred->Render(0.5) == 0.0);
 
-      const std::unique_ptr<Keys> tongued = play(MONO_RETRIGGER, 0.7f);
-      CHECK(Lowest(tongued->out, 0.4, 0.48) > 0.7 * level);
-      CHECK(Lowest(tongued->out, 0.48, 0.6) < 0.3 * level); // -10 dB
-      CHECK(Lowest(tongued->out, 0.6, 0.9) > 0.7 * level);
-      CHECK(std::fabs(CentsOff(tongued->out, Hz(67))) < 6.0);
-      // It has the velocity of its own key.
-      const std::unique_ptr<Keys> louder = play(MONO_RETRIGGER, 1.f);
-      CHECK(Level(louder->out, 0.8, 0.1) > 1.2 * Level(tongued->out, 0.8, 0.1));
+        const std::unique_ptr<Keys> tongued = play(MONO_RETRIGGER, 0.7f);
+        CHECK(Lowest(tongued->out, 0.4, 0.48) > 0.7 * level);
+        CHECK(Lowest(tongued->out, 0.48, 0.6) < 0.3 * level); // -10 dB
+        CHECK(Lowest(tongued->out, 0.6, 0.9) > 0.7 * level);
+        CHECK(std::fabs(CentsOff(tongued->out, Hz(67))) < 6.0);
+        // It has the velocity of its own key.
+        const std::unique_ptr<Keys> louder = play(MONO_RETRIGGER, 1.f);
+        CHECK(Level(louder->out, 0.8, 0.1) > 1.2 * Level(tongued->out, 0.8, 0.1));
+      }
     }
   }
 
   TEST_CASE("reed voice: the bend and the glide are in tune (#1596)") {
     const ScopedSampleRate rate(48000);
-    YSE::RandomSeed(1); // with some other seeds the glide ends a twelfth too high (#1682)
-    reedVoice voice;
-    {
-      Keys keys(voice);
-      keys.On(57);
-      keys.Render(0.5);
-      CHECK(std::fabs(CentsOff(keys.out, Hz(57))) < 6.0);
-      for (const float wheel : {1.f, -1.f, 0.f}) {
-        CAPTURE(wheel);
-        keys.Bend(wheel);
-        keys.Render(0.4);
-        CHECK(std::fabs(CentsOff(keys.out, Hz(57 + 2.0 * wheel))) < 6.0);
+    for (UInt seed = FIRST_SEED; seed <= LAST_SEED; ++seed) {
+      CAPTURE(seed);
+      YSE::RandomSeed(seed);
+      reedVoice voice;
+      {
+        Keys keys(voice);
+        keys.On(57);
+        keys.Render(0.5);
+        CHECK(std::fabs(CentsOff(keys.out, Hz(57))) < 6.0);
+        for (const float wheel : {1.f, -1.f, 0.f}) {
+          CAPTURE(wheel);
+          keys.Bend(wheel);
+          keys.Render(0.4);
+          CHECK(std::fabs(CentsOff(keys.out, Hz(57 + 2.0 * wheel))) < 6.0);
+        }
       }
+      Keys keys(voice, 1);
+      keys.Mono(MONO_LEGATO);
+      keys.Glide(0.3f);
+      keys.On(57);
+      const double level = keys.Render(0.5);
+      keys.On(64);
+      const double start = keys.Now();
+      keys.Render(0.15);
+      const double halfway = CentsOff(keys.out, Hz(57), 1);
+      CHECK(halfway > 100.0);
+      CHECK(halfway < 600.0);
+      keys.Render(0.5);
+      CHECK(std::fabs(CentsOff(keys.out, Hz(64))) < 6.0);
+      CHECK(Lowest(keys.out, start, start + 0.6) > 0.7 * level);
     }
-    Keys keys(voice, 1);
-    keys.Mono(MONO_LEGATO);
-    keys.Glide(0.3f);
-    keys.On(57);
-    const double level = keys.Render(0.5);
-    keys.On(64);
-    const double start = keys.Now();
-    keys.Render(0.15);
-    const double halfway = CentsOff(keys.out, Hz(57), 1);
-    CHECK(halfway > 100.0);
-    CHECK(halfway < 600.0);
-    keys.Render(0.5);
-    CHECK(std::fabs(CentsOff(keys.out, Hz(64))) < 6.0);
-    CHECK(Lowest(keys.out, start, start + 0.6) > 0.7 * level);
   }
 
   TEST_CASE("reed voice: all sound off cuts it, all notes off releases it (#1596)") {

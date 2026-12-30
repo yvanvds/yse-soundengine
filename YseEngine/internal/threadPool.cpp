@@ -120,7 +120,10 @@ void YSE::INTERNAL::threadPoolThread::run() {
   while (!threadShouldExit()) {
     threadPoolJob* job = pool->getJob();
     if (job == nullptr) return;
-    if (job->activate()) pool->push(job);
+    if (job->activate())
+      pool->push(job);
+    else
+      pool->finished.fetch_add(1, std::memory_order_release);
   }
 }
 
@@ -167,7 +170,22 @@ void YSE::INTERNAL::threadPool::addJob(threadPoolJob* job) {
   if (!active) return;
   // Already queued or running: the thread holding the job runs it for this
   // start() too, and a second ring entry would outlive join() (issue #1503).
-  if (job->start()) push(job);
+  if (job->start()) {
+    given.fetch_add(1, std::memory_order_relaxed);
+    push(job);
+  }
+}
+
+std::uint64_t YSE::INTERNAL::threadPool::awaitIdle() {
+  int spins = 0;
+  for (;;) {
+    // `finished` first. Acquire: a job that is in it has added what it asked for
+    // to `given` before.
+    const std::uint64_t done = finished.load(std::memory_order_acquire);
+    const std::uint64_t all = given.load(std::memory_order_relaxed);
+    if (done == all || t_workerPool == this) return all;
+    joinBackoff(spins);
+  }
 }
 
 bool YSE::INTERNAL::threadPool::onWorker() {
@@ -187,7 +205,12 @@ void YSE::INTERNAL::threadPool::push(threadPoolJob* job) {
   // too; the manager/refill schedulers are self-healing and re-enqueue next
   // tick. Effectively unreachable at the chosen capacity.
   assert(!running && "background threadPool ring overflow");
-  job->queued.store(0);
+  drop(job);
+}
+
+void YSE::INTERNAL::threadPool::drop(threadPoolJob* job) {
+  job->queued.store(0); // its owner may destroy it from here on
+  finished.fetch_add(1, std::memory_order_release);
 }
 
 YSE::INTERNAL::threadPoolJob* YSE::INTERNAL::threadPool::getJob() {
@@ -217,7 +240,7 @@ YSE::INTERNAL::threadPoolJob* YSE::INTERNAL::threadPool::getJob() {
 void YSE::INTERNAL::threadPool::drainRing() {
   threadPoolJob* job = nullptr;
   while (jobs.try_pop(job)) {
-    job->queued.store(0);
+    drop(job);
   }
 }
 
@@ -234,7 +257,10 @@ void YSE::INTERNAL::threadPool::helpUntilIdle(threadPoolJob& job) {
     threadPoolJob* next = nullptr;
     if (jobs.try_pop(next)) {
       if (next == &job) {
-        if (next->activate()) push(next);
+        if (next->activate())
+          push(next);
+        else
+          finished.fetch_add(1, std::memory_order_release);
         continue;
       }
       push(next);

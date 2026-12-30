@@ -79,6 +79,7 @@
 #include "internal/global.h"
 #include "sound/soundInterface.hpp"
 #include "support/null_device.hpp"
+#include "support/pool_blocker.hpp"
 #include "support/timer_pacing.hpp"
 
 namespace {
@@ -740,18 +741,11 @@ TEST_SUITE("rendergolden") {
         s->relative(true);
         s->doppler(false);
         s->play();
-        // One by one: the background pool decides when a sound is ready, and two
-        // that wait for it together could join in either order.
-        REQUIRE(TestHelpers::pacedPump(
-            3000, [&s] { return s->isPlaying(); },
-            [] {
-              YSE::System().update();
-              YSE::System().renderOffline(1);
-            },
-            1));
         sounds.push_back(std::move(s));
       }
       pump(4);
+      for (const auto& s : sounds)
+        REQUIRE(s->isPlaying());
       YSE::System().renderOffline(64); // every ramp of the engine has settled
 
       for (auto& v : voices)
@@ -776,6 +770,96 @@ TEST_SUITE("rendergolden") {
       peak = std::max(peak, std::fabs(s));
     CHECK(peak > 0.05f);
     CHECK(firstDifference(first, second) == -1);
+
+    YSE::System().maxSounds(previousMaxSounds);
+    parent.clearSend(0);
+    capture.setDSP(nullptr);
+    pump(8);
+  }
+
+  TEST_CASE("rendergolden: a render does not depend on how long its sounds take to set up "
+            "(#1680)") {
+    // The background pool sets a new sound up. The render went on meanwhile, so the
+    // block in which a sound started, and the order in which the sounds joined their
+    // channel, depended on the speed of the machine. Here the pool is busy for a while
+    // before it comes to them, for longer in each run.
+    if (!TestHelpers::engineInit()) return;
+    if (YSE::System().getActiveSampleRate() != 0.0) {
+      MESSAGE("skipped: an audio stream is live in this process (see the golden test above).");
+      return;
+    }
+    const int previousMaxSounds = YSE::System().maxSounds();
+    YSE::System().maxSounds(4096);
+
+    constexpr int kNew = 40;
+    constexpr int kFirst = 30; // that start in the first block
+    constexpr int kLateBlock = 8; // in which the others start
+    static std::array<GoldenVoice, kNew> voices; // outlive the slow-pool deletes
+    for (int v = 0; v < kNew; ++v)
+      voices[v].configure(v);
+
+    YSE::channel capture;
+    capture.makeReturn("setup.capture");
+    capture.setDSP(&g_capture);
+    YSE::channel parent;
+    parent.create("setup.parent", YSE::ChannelMaster());
+    parent.send(0, capture, 1.0f);
+    pump(8);
+    const std::size_t width = static_cast<std::size_t>(capture.getNumOutputs());
+    REQUIRE(width > 0);
+
+    auto render = [&](std::chrono::milliseconds delay) {
+      for (auto& v : voices)
+        v.reset();
+      g_capture.arm(width);
+      std::array<YSE::channel, 2> channels;
+      std::vector<std::unique_ptr<YSE::sound>> sounds;
+      const auto start = [&](YSE::channel& ch, int from, int to) {
+        ch.create("setup", parent);
+        for (int v = from; v < to; ++v) {
+          auto s = std::make_unique<YSE::sound>();
+          s->create(voices[v], &ch, 0.8f);
+          s->relative(true);
+          s->doppler(false);
+          s->play();
+          sounds.push_back(std::move(s));
+        }
+      };
+      const TestHelpers::PoolDelay first(delay);
+      start(channels[0], 0, kFirst);
+      for (int b = 0; b < kLateBlock; ++b) {
+        YSE::System().update();
+        YSE::System().renderOffline(1);
+      }
+      const TestHelpers::PoolDelay late(delay);
+      start(channels[1], kFirst, kNew);
+      for (int b = kLateBlock; b < kBlocks; ++b) {
+        YSE::System().update();
+        YSE::System().renderOffline(1);
+      }
+      g_capture.disarm();
+      CHECK(g_capture.capturedBlocks() == kBlocks);
+      // Each of them started in the block after it was made.
+      for (int v = 0; v < kNew; ++v) {
+        CAPTURE(v);
+        CHECK(voices[v].renderedBlocks() == (v < kFirst ? kBlocks : kBlocks - kLateBlock));
+      }
+      std::vector<float> result = g_capture.samples();
+      sounds.clear();
+      pump(16); // the voices are free for the next run
+      return result;
+    };
+
+    render(std::chrono::milliseconds(0)); // the send fades in here
+    const std::vector<float> reference = render(std::chrono::milliseconds(0));
+    float peak = 0.f;
+    for (float s : reference)
+      peak = std::max(peak, std::fabs(s));
+    CHECK(peak > 0.05f);
+    for (const int delay : {5, 20}) {
+      CAPTURE(delay);
+      CHECK(firstDifference(reference, render(std::chrono::milliseconds(delay))) == -1);
+    }
 
     YSE::System().maxSounds(previousMaxSounds);
     parent.clearSend(0);

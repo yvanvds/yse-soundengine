@@ -50,7 +50,22 @@ YSE_C_API YseSystem* yse_system_get(void);
    closed; yse_system_init_offline() runs the engine without a device
    (issue #973), at the rate set with yse_system_request_sample_rate() or at
    48000 Hz when none is requested, whatever rate an earlier session in the
-   process ran at (issue #1033). */
+   process ran at (issue #1033).
+
+   yse_system_render_offline() renders `blocks` blocks on the calling thread. A
+   sound, channel or synth that is created before yse_system_update() starts in
+   the next block that it renders: it waits for the background thread that
+   prepares them and loads their files (issue #1680). It also waits for what a
+   streamed sound reads, so that never drops out (issue #1683), and for what a
+   patcher asks of that thread, such as a file or a buffer (issue #1684). The
+   path-resolve and send callbacks of a patcher can run on that thread, so they
+   must not wait for the thread that renders. Sounds that share a sample buffer
+   take turns, so that what one writes there is heard by the others in the same
+   block in every render (issue #1686). Time goes by the samples that are
+   rendered, also for the speed at which sounds and the listener move, which
+   sets the doppler shift (issue #1681), and for the milliseconds of a .metro,
+   .clocker, .timer or .borax in a patcher (issue #1685). Such a .metro ticks in
+   this call, and so does the send callback that it reaches. */
 YSE_C_API YseStatus yse_system_init(YseSystem* sys);
 YSE_C_API YseStatus yse_system_init_offline(YseSystem* sys);
 YSE_C_API void yse_system_render_offline(YseSystem* sys, int blocks);

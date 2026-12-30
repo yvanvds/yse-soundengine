@@ -11,6 +11,8 @@
 #include "../internalHeaders.h"
 #include "../dsp/routing/signalBus.hpp"
 #include "../patcher/patcherImplementation.h"
+#include "../patcher/time/TimerThread.h"
+#include "../patcher/voiceSource.h"
 #include "../synth/sampleStream.h"
 
 YSE::DEVICE::deviceManager::deviceManager()
@@ -34,7 +36,13 @@ bool YSE::DEVICE::deviceManager::doOnCallback(int numSamples) {
 
   if (INTERNAL::Global().needsUpdate()) {
     // update global objects
-    INTERNAL::Time().update();
+    // An offline render goes faster or slower than real time, so there the time is
+    // what it rendered. Else the velocities, and so the doppler shift, would depend
+    // on the speed of the machine (issue #1681).
+    if (SYNTH::sampleStreamer::rendersOffline())
+      INTERNAL::Time().updateOffline();
+    else
+      INTERNAL::Time().update();
     INTERNAL::ListenerImpl().update();
     SOUND::Manager().update();
     SYNTH::Manager().update();
@@ -46,6 +54,7 @@ bool YSE::DEVICE::deviceManager::doOnCallback(int numSamples) {
     // TODO: check if we still have to release sounds (see old code)
     INTERNAL::Global().updateDone();
   }
+  INTERNAL::Time().addSamples(numSamples);
 
   // player and synth managers update all the time, because midi messages might come in
   // between two buffer updates and should have the least latency possible
@@ -110,8 +119,18 @@ void YSE::DEVICE::deviceManager::renderOffline(int blocks) {
   // Nothing waits for the sound, so a sampler can wait for the disk (issue #1477).
   const SYNTH::sampleStreamer::offlineRender render;
   for (int i = 0; i < blocks; ++i) {
-    if (!doOnCallback(STANDARD_BUFFERSIZE)) continue;
-    renderOneBlock();
+    // And for what the background pool was asked before this block, so that the block
+    // that has the result does not depend on the speed of the machine (issue #1684).
+    // What a patch asks for in the block is waited for there.
+    INTERNAL::Global().awaitSlowJobs();
+    if (INTERNAL::Global().needsUpdate()) PATCHER::voiceSource::UpdateOffline();
+    if (doOnCallback(STANDARD_BUFFERSIZE)) renderOneBlock();
+    // What a .metro does in the time of this block is heard in the next one, as on a
+    // device, where another thread runs it meanwhile (issue #1685). The pool first
+    // ends what it has: a patch that goes, for one, stops its timers there.
+    const auto settle = [] { INTERNAL::Global().awaitSlowJobs(); };
+    settle();
+    PATCHER::TimerThread().AdvanceOffline(STANDARD_BUFFERSIZE, settle);
   }
 }
 

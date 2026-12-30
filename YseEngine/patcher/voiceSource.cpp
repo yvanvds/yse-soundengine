@@ -575,6 +575,21 @@ void voiceSource::UpdateAll(clock::time_point now) {
     source->Update(now);
 }
 
+void voiceSource::UpdateOffline() {
+  // System::update() may have come before a result or after it, and may have found
+  // an edit due or not. Going on until nothing is asked for ends in the same state
+  // whichever it was. A patch that keeps asking gets this many turns.
+  constexpr int TURNS = 100;
+  INTERNAL::global& global = INTERNAL::Global();
+  std::uint64_t jobs = global.awaitSlowJobs();
+  for (int turn = 0; turn < TURNS; turn++) {
+    UpdateAll(clock::now() + EDIT_LIMIT);
+    const std::uint64_t asked = global.awaitSlowJobs();
+    if (asked == jobs) return;
+    jobs = asked;
+  }
+}
+
 void voiceSource::Update(clock::time_point now) {
   // What the background pool has finished for a patcher that nothing renders now:
   // a parsed document (issue #1576), and with voices a file. With voices also a

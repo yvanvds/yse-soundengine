@@ -232,7 +232,7 @@ started the chain it is part of:
    * - A signal object sending a control message while it renders
      - the audio thread
    * - A millisecond ``.metro`` or ``.clocker``
-     - the timer thread
+     - the timer thread; offline the one that calls ``renderOffline()``
    * - A value arriving at a ``.r`` over the named bus
      - the update thread
 

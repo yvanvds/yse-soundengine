@@ -726,6 +726,10 @@ The rules:
   the storage it shows cannot be freed.
 - **One reader per object.** A reader is a single claim, so it is pinned
   from one thread at a time.
+- In an offline render ``pin()`` waits until the sounds that come before this one
+  are done, so that the block has the same samples in every render (issue `#1686
+  <https://github.com/yvanvds/yse-soundengine/issues/1686>`_). So hold no guard that
+  another patcher may need when you call it. On a device it never waits.
 - ``acquire`` creates an empty buffer when the name is not held yet, so the
   object works before its ``~buffer`` exists and plays silence until it is
   filled. Names are process-wide, not scoped to the patcher.

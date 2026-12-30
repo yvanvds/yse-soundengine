@@ -92,9 +92,34 @@ namespace YSE {
      *  Runs the same callback body the audio thread executes in
      *  production — manager update, channel-tree DSP, channel mixing,
      *  reverb — for ``blocks`` × ``STANDARD_BUFFERSIZE`` samples worth of
-     *  output, which is discarded. Samples that a synth streams from the disk
-     *  are waited for, so the sound does not depend on how fast that is. Use
-     *  only after ``initOffline()``;
+     *  output, which is discarded.
+     *
+     *  A sound, channel or synth that is created before ``update()`` starts in
+     *  the next block, however long it takes to load: this waits for it, which
+     *  a device session does not (issue #1680). What a synth or a streamed
+     *  sound reads from the disk is waited for as well, also after a jump
+     *  (issue #1683), and so is what a patcher asks of the background thread:
+     *  the files, buffers and texts that it reads, and the new copies for a
+     *  synth after an edit (issue #1684). So none of it depends on how fast
+     *  the machine is.
+     *
+     *  A path resolver and the handler of what a patcher sends can run on that
+     *  background thread. They must not wait for the thread that calls this.
+     *  An answer that a path resolver gives later is not waited for.
+     *
+     *  Sounds that share a ``DSP::sampleBuffer`` take turns, so that what one
+     *  writes there is heard by the others in the same block in every render
+     *  (issue #1686). They do not render in parallel with each other.
+     *
+     *  Time goes by the samples that are rendered: a sound or listener that
+     *  moves between two ``update()`` calls took as long as the blocks between
+     *  them last. So the doppler shift is that of a device session (issue
+     *  #1681). The same goes for the milliseconds of ``.metro``, ``.clocker``,
+     *  ``.timer`` and ``.borax`` in a patcher (issue #1685). Such a ``.metro``
+     *  ticks in this call, after the block in which its time came, and nowhere
+     *  else in an offline session.
+     *
+     *  Use only after ``initOffline()``;
      *  driving this concurrently with a live audio thread would race the
      *  manager-update path.
      *

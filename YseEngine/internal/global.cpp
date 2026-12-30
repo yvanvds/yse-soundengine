@@ -37,13 +37,32 @@ namespace {
 } // namespace
 #endif
 
+namespace {
+  // See global::slowJobsAtOnce.
+  thread_local bool tJobsAtOnce = false;
+} // namespace
+
 YSE::INTERNAL::global& YSE::INTERNAL::Global() {
   static global s;
   return s;
 }
 
 void YSE::INTERNAL::global::addSlowJob(threadPoolJob* job) {
+  if (tJobsAtOnce) renderScheduler::awaitTurn();
   slowThreads.addJob(job);
+  if (tJobsAtOnce) slowThreads.awaitIdle();
+}
+
+std::uint64_t YSE::INTERNAL::global::awaitSlowJobs() {
+  return slowThreads.awaitIdle();
+}
+
+YSE::INTERNAL::global::slowJobsAtOnce::slowJobsAtOnce(bool on) : before(tJobsAtOnce) {
+  tJobsAtOnce = on;
+}
+
+YSE::INTERNAL::global::slowJobsAtOnce::~slowJobsAtOnce() {
+  tJobsAtOnce = before;
 }
 
 void YSE::INTERNAL::global::setRenderWorkerCount(Int numThreads) {

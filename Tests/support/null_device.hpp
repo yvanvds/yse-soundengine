@@ -38,6 +38,7 @@
 
 #include "yse.hpp"
 #include "channel/channelInterface.hpp"
+#include "patcher/time/TimerThread.h"
 
 namespace TestHelpers {
 
@@ -56,10 +57,16 @@ namespace TestHelpers {
   // not the device, so they ran against a deviceless session all along. An
   // offline session is that same state, declared: channels, managers and pools
   // up, no audio thread. The cases that need a live device already ask for one
-  // (audioIsFlowing(), getNumDevices()) rather than assume it.
+  // (audioIsFlowing(), getNumDevices()) rather than assume it. But the timers of
+  // .metro and the like go by real time, as with a device: these cases render
+  // nothing, or not in the pace of the timers they wait for (issue #1685).
   inline bool engineInit() {
     if (engineInitialized()) return true;
-    if (!YSE::System().init()) return YSE::System().initOffline();
+    if (!YSE::System().init()) {
+      if (!YSE::System().initOffline()) return false;
+      YSE::PATCHER::TimerThread().StopOffline();
+      return true;
+    }
     YSE::System().pause();
     return true;
   }
