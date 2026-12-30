@@ -125,6 +125,8 @@ YSE_C_API float yse_channel_get_volume(YseChannel* ch);
 /** Move the channel, with its sounds and subchannels, under another one. `parent`
  * may be destroyed right after this: the channel then goes on to the parent of
  * that one (issue #1652).
+ * What plays on the channel is not interrupted: when `parent` was just created, the
+ * channel stays where it is until that one is ready (issue #1661).
  * Logs an error and does nothing for a return bus, which is not in the tree, and
  * when `parent` is `ch` itself or is anywhere below it, as every channel is below
  * yse_channel_master(). What counts is the tree after all earlier calls, also when

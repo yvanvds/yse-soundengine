@@ -169,7 +169,8 @@ void YSE::CHANNEL::managerObject::update() {
 
     // Each round makes at least one move, or is the last. trySetHostParent() let no
     // loop pass, so what still waits then is for a message that came after the
-    // sync() above, and is for the next update (issue #1658).
+    // sync() above (issue #1658), or for a new channel that is still prepared (issue
+    // #1661). It is for a later update.
     while (moves) {
       moves = false;
       for (auto c = inUse.front(); c.valid(); c.next())

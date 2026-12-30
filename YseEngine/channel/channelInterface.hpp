@@ -189,6 +189,9 @@ namespace YSE {
      *  counts is the tree after all earlier calls, also when they have not taken
      *  effect yet: after ``a.moveTo(b)``, ``b.moveTo(a)`` is refused at once.
      *
+     *  What plays on this channel is not interrupted: when ``parent`` was just
+     *  created, this channel stays where it is until that one is ready (issue #1661).
+     *
      *  ``parent`` may be destroyed right after this: this channel then goes on to
      *  the parent of that one (issue #1652).
      */

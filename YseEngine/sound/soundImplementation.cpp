@@ -82,7 +82,7 @@ YSE::SOUND::implementationObject::implementationObject(sound* head)
     spread(0),
     patcher(nullptr),
     source_dsp(nullptr),
-    startParent(nullptr),
+    nextParent(nullptr),
     parent(nullptr),
     startOffset(0),
     stopOffset(0),
@@ -127,7 +127,7 @@ YSE::SOUND::implementationObject::~implementationObject() {
   // A channel can still expect this sound: it never got there, or not to the one it
   // was moved to last. At engine teardown the channels go as well.
   if (INTERNAL::Global().isActive()) {
-    if (startParent != nullptr) startParent->arrived();
+    if (nextParent != nullptr) nextParent->arrived();
     messageObject message;
     while (messages.try_pop(message)) {
       if (message.ID == MESSAGE::MOVE)
@@ -168,8 +168,8 @@ YSE::SOUND::implementationObject::~implementationObject() {
 }
 
 void YSE::SOUND::implementationObject::startIn(channel* ch) {
-  startParent = ch->pimpl;
-  startParent->expect();
+  nextParent = ch->pimpl;
+  nextParent->expect();
 }
 
 ///
@@ -502,9 +502,21 @@ Bool YSE::SOUND::implementationObject::readyCheck() {
 }
 
 void YSE::SOUND::implementationObject::doThisWhenReady() {
-  startParent->connect(this);
-  startParent->arrived();
-  startParent = nullptr;
+  goToNextParent();
+}
+
+void YSE::SOUND::implementationObject::goToNextParent() {
+  if (nextParent == nullptr) return;
+  // A stopped or paused sound has nothing to lose. When it plays next, it is never heard
+  // on the channel that it leaves.
+  const Bool plays = status_dsp != SS_STOPPED && status_dsp != SS_PAUSED;
+  if (plays && parent != nullptr && parent->isInMix() && !nextParent->isInMix()) return;
+
+  // The parent does not get the sound again: that would put it in another place of the
+  // mix.
+  if (nextParent != parent) nextParent->connect(this);
+  nextParent->arrived();
+  nextParent = nullptr;
   // Audio thread now owns the link into parent->sounds. Mark it so that the
   // audio thread's release path (in SOUND::Manager::update) knows it must
   // disconnect us before allowing the slow-pool deleteJob to free us.
@@ -574,6 +586,7 @@ void YSE::SOUND::implementationObject::sync() {
   while (messages.try_pop(message)) {
     parseMessage(message);
   }
+  goToNextParent();
   insert.sync();
 
   // sync dsp values
@@ -671,11 +684,10 @@ void YSE::SOUND::implementationObject::parseMessage(const messageObject& message
     break;
   }
   case MESSAGE::MOVE: {
-    // moveTo() has it expect this sound, so it is still there. The parent does not
-    // get the sound again: that would put it in another place of the mix.
-    auto* target = static_cast<CHANNEL::implementationObject*>(message.ptrValue);
-    if (target != parent) target->connect(this);
-    target->arrived();
+    // sync() connects it, when it has every message: only the last move counts.
+    // moveTo() has the channel expect this sound, so it is still there.
+    if (nextParent != nullptr) nextParent->arrived();
+    nextParent = static_cast<CHANNEL::implementationObject*>(message.ptrValue);
     break;
   }
   }

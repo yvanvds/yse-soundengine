@@ -437,6 +437,9 @@ namespace YSE {
      *
      *  Does nothing when ``target`` is not valid (``channel::isValid``).
      *
+     *  A sound that plays is not interrupted: when ``target`` was just created, the
+     *  sound stays where it is until that channel is ready (issue #1661).
+     *
      *  ``target`` may be destroyed right after this: the sound then goes on to the
      *  parent of that channel, like every sound that was on it (issue #1652).
      *

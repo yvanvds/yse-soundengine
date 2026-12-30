@@ -239,11 +239,20 @@ namespace YSE {
       }
 
       /** Connect this channel to the one that it goes to, if there is one. That
-          waits while the other is still below this one: each channel has its own
-          queue, so the move that takes the other away can be read later (issue
-          #1658). A loop would not be in the mix, and hang childrenToParent().
+          waits:
+          - while the other is still below this one: each channel has its own queue,
+            so the move that takes the other away can be read later (issue #1658). A
+            loop would not be in the mix, and hang childrenToParent();
+          - while the other is not in the mix yet, if this one is and has work: it
+            would be silent until then (issue #1661).
           Returns whether it has moved. Audio thread, between blocks. */
       Bool goToNextParent();
+
+      /** Whether this channel and all above it are connected, so that it is heard. Not
+          so for a new one that is still prepared, or that is below one. A return
+          counts as in the mix, with what is on it: that is silent, but waits for
+          nothing. Audio thread, between blocks. */
+      Bool isInMix() const;
 
       /** Whether goToNextParent() has to be called again. Audio thread. */
       Bool isWaitingForParent() const {

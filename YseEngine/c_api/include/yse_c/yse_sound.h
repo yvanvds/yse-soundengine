@@ -171,7 +171,9 @@ YSE_C_API unsigned int yse_sound_length(YseSound* s);
 
 /** Move the sound to another channel. No-op when `target` is not valid
     (yse_channel_is_valid() is 0). `target` may be destroyed right after this: the
-    sound then goes on to the parent of that channel (issue #1652). */
+    sound then goes on to the parent of that channel (issue #1652). A sound that plays
+    is not interrupted: when `target` was just created, the sound stays where it is
+    until that channel is ready (issue #1661). */
 YSE_C_API void yse_sound_move_to(YseSound* s, YseChannel* target);
 
 /** DSP effect chain. The dspObject pointer is borrowed; the engine runs it

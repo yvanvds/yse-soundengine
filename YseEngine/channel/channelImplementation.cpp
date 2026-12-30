@@ -757,6 +757,9 @@ Bool YSE::CHANNEL::implementationObject::goToNextParent() {
   if (nextParent == nullptr) return false;
   for (const implementationObject* p = nextParent; p != nullptr; p = p->parent)
     if (p == this) return false;
+  // Without work there is nothing to hear, so it need not wait. What starts on it then
+  // is never heard under the parent that it leaves.
+  if (hasWork() && isInMix() && !nextParent->isInMix()) return false;
 
   nextParent->connect(this);
   nextParent->arrived();
@@ -767,6 +770,14 @@ Bool YSE::CHANNEL::implementationObject::goToNextParent() {
       true, std::memory_order_release); // NOSONAR S8417: intentional release — publishes the
                                         // audio-thread connect to the dtor's acquire load
   return true;
+}
+
+Bool YSE::CHANNEL::implementationObject::isInMix() const {
+  const implementationObject* top = this;
+  while (top->parent != nullptr)
+    top = top->parent;
+  // The master waits for no parent. A channel that is not connected yet does.
+  return top->nextParent == nullptr;
 }
 
 YSE::OBJECT_IMPLEMENTATION_STATE YSE::CHANNEL::implementationObject::getStatus() {
