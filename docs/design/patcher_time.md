@@ -31,7 +31,9 @@ consumes it: `ScheduleBangOnClock(target, tag, binding, beats)` arms the *same* 
 deadline instead of a block deadline — slot lifecycle, arm-order delivery, cancellation and
 `GraphState` target re-resolution are untouched, only the deadline test differs — and a wait armed
 before its binding resolved is baselined at `clockBridge::ResolveBeat`, i.e. the wait starts when
-the clock starts existing. `.qlist` is the first consumer: `clock <name>` reads the leading number
+the clock starts existing. An object that keeps a grid or a count of its own (`.metro`, `.clocker`,
+`.tempo`, `.seq`) takes the same beat as its baseline, so none is skipped when it starts right after
+its `clock <name>` ([#1692](https://github.com/yvanvds/yse-soundengine/issues/1692)). `.qlist` is the first consumer: `clock <name>` reads the leading number
 of a numeric cue as beats on that clock instead of milliseconds (`clock` alone goes back), so a cue
 list follows tempo changes and ramps and holds where it stands when the domain pauses. The binding
 is run-time state and is not saved with the patch. `.seq` is the second consumer

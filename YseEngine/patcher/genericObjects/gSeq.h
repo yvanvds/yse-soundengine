@@ -641,8 +641,8 @@ namespace YSE {
 
     // Take `bound`'s current beat as the baseline the tick count is measured
     // from. Guard held. Leaves the baseline untaken while the binding is
-    // unresolved, in which case SyncTicks takes it at the first wakeup that
-    // finds a clock.
+    // unresolved, in which case SyncTicks takes the beat the clock is found
+    // at.
     void BaseTicks(clockBridge::Handle bound);
     void BaseTicksAt(double beat);
 
@@ -879,10 +879,10 @@ namespace YSE {
     std::atomic<clockBridge::Handle> tickClock{0};
 
     // The beat tick 0 of this playback stands at, and whether it has been taken
-    // yet. Guarded state, written only in tick mode. The baseline is taken at
-    // the first wakeup that finds the binding resolved rather than at the
-    // `start`, so a clock named before the host creates it starts the sequence
-    // when the clock appears — `messageScheduler`'s ResolveBeat rule, arrived at
+    // yet. Guarded state, written only in tick mode. A `start` cannot take it
+    // while the binding is unresolved; the first wakeup after that takes the beat
+    // the clock was found at, so a clock named before the host creates it starts
+    // the sequence when the clock appears — `messageScheduler`'s ResolveBeat rule,
     // for the same reason.
     double tickBase = 0.0;
     bool tickBased = false;

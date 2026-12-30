@@ -205,6 +205,7 @@ void gTempo::ArmNext(clockBridge::Handle bound) {
   if (scheduler == nullptr) return;
 
   CancelWakeup();
+  if (!beatBased) awaited = bound;
 
   double ahead = gridBeats;
   const clockBridge* clocks = Clocks();
@@ -384,7 +385,7 @@ void gTempo::Start(YSE::THREAD thread) {
     double beat = 0.0;
     // Tick 0 stands on the beat this message landed on, so the run begins where
     // the message did. An unresolved binding has no beat to take; the first
-    // wakeup that finds a clock takes it instead.
+    // wakeup then takes the beat the clock was found at.
     if (clocks != nullptr && clocks->Beat(bound, beat)) {
       beatBase = beat;
       beatBased = true;
@@ -542,10 +543,10 @@ void gTempo::DeliverDeferred(const deferredMessage& msg, YSE::THREAD thread) {
       return;
     }
 
-    // The run started before its clock resolved; this is the wakeup that found
-    // it, and tick 0 stands here.
+    // The run started before its clock resolved. Tick 0 stands where the clock was
+    // found, `.metro`'s rule (issue #1692).
     if (!beatBased) {
-      beatBase = beat;
+      beatBase = bound == awaited ? clocks->ResolveBeat(bound) : beat;
       beatBased = true;
       emitted = 0;
     }

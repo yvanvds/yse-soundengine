@@ -57,7 +57,7 @@ Whenever a clock is bound, each report also sends the beats that clock has
 moved since the start, just before the milliseconds. The two differ when the
 tempo changes, and the beats stand still while the clock is stopped. If the
 clock does not exist yet when the clocker starts, the beats are counted from
-the first report that finds it. Binding another clock while running starts
+the moment it is found. Binding another clock while running starts
 the beat count again on the new clock and leaves the milliseconds alone.
 
 The millisecond engine runs on the timer thread, like ``.metro``'s. See

@@ -54,6 +54,7 @@
 #include "patcher/time/clockBridge.h"
 #include "patcher/time/gTempo.h"
 #include "support/alloc_probe.hpp"
+#include "support/pool_blocker.hpp"
 #include "sinks.hpp"
 
 namespace {
@@ -517,14 +518,44 @@ TEST_SUITE("clock") {
     CHECK(rig.out.values == std::vector<int>{0});
 
     mgr.setTempo("tc.never", kTempo, 0.f);
-    // The first wakeup that finds a clock takes the baseline rather than
-    // emitting, so the run begins where the clock did.
-    rig.Ticks(2); // 1.0 — the baseline
+    // The run begins at the beat the clock was found at, which is 0.
+    rig.Ticks(1); // 0.5
     CHECK(rig.out.values == std::vector<int>{0});
-    rig.Ticks(2); // 2.0 — one unit past it
+    rig.Ticks(1); // 1.0 — one unit past it
     CHECK(rig.out.values == std::vector<int>{0, 1});
+    rig.Ticks(2); // 2.0
+    CHECK(rig.out.values == std::vector<int>{0, 1, 2});
 
     DropClock("tc.never");
+  }
+
+  TEST_CASE("tempo: a clock found just after the start skips no count (#1692)") {
+    // `clock <name>` and the start in one breath, before the pool looked the clock
+    // up. The first count is one unit after it was found, not two.
+    REQUIRE(YSE::CLOCK::Manager().createClock("tc.found", kTempo));
+    {
+      ClockRig rig("");
+      rig.Set(3, 4); // quarter notes
+      rig.Tick(); // so that the clock is not at 0
+      {
+        TestHelpers::PoolBlocker blocker;
+        REQUIRE(blocker.Park());
+        rig.Send("clock tc.found");
+        rig.Start();
+        rig.Tick();
+        REQUIRE_FALSE(rig.patcher.Clocks()->Resolved(1));
+      }
+      rig.patcher.Clocks()->WaitIdle();
+      REQUIRE(rig.patcher.Clocks()->Resolved(1));
+
+      rig.Tick();
+      CHECK(rig.out.values == std::vector<int>{0});
+      rig.Tick();
+      CHECK(rig.out.values == std::vector<int>{0, 1});
+      rig.Ticks(2);
+      CHECK(rig.out.values == std::vector<int>{0, 1, 2});
+    }
+    DropClock("tc.found");
   }
 
   TEST_CASE("tempo: 'clock <name>' re-points the count and a bare 'clock' stops it (#512)") {

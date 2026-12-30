@@ -112,8 +112,8 @@ namespace YSE {
      *  ### The edges, and how they answer
      *
      *  - **A clock named before anything creates it.** Nothing is emitted and
-     *    the baseline is taken at the first wakeup that finds a clock, so the
-     *    run begins when the clock starts existing. ``messageScheduler``'s
+     *    the baseline is the beat the clock is found at, so the run begins
+     *    when the clock starts existing. ``messageScheduler``'s
      *    ``ResolveBeat`` rule.
      *  - **A clock at tempo 0**, or one destroyed under a bound object (#707,
      *    which leaves a frozen beat), never brings the next unit due, so the
@@ -352,9 +352,11 @@ namespace YSE {
     std::atomic<bool> busy{false};
     // The beat tick 0 of this run stood on, and whether it has been taken yet —
     // it cannot be while the binding is unresolved, so the first wakeup that
-    // finds a clock takes it instead.
+    // finds a clock takes the beat it was found at.
     double beatBase = 0.0;
     bool beatBased = false;
+    // The binding that was unresolved when `beatBased` was last false.
+    clockBridge::Handle awaited = 0;
     // The unit the current grid is built on. Compared against the live
     // UnitBeats() at every wakeup, which is how the SetParams route reaches a
     // running metronome.

@@ -323,6 +323,7 @@ void gMetro::ArmNext(clockBridge::Handle bound) {
   if (scheduler == nullptr) return;
 
   CancelWakeup();
+  if (!beatBased) awaited = bound;
 
   double ahead = gridBeats;
   const clockBridge* clocks = Clocks();
@@ -366,8 +367,8 @@ void gMetro::StartBeats(clockBridge::Handle bound, YSE::THREAD thread) {
     double beat = 0.0;
     // Bang 0 stands on the beat this toggle landed on, so the run begins where
     // the message did. An unresolved binding has no beat to take; the first
-    // wakeup that finds a clock takes it instead — messageScheduler's
-    // ResolveBeat rule, arrived at for the same reason.
+    // wakeup then takes the beat the clock was found at — messageScheduler's
+    // ResolveBeat rule, for the same reason.
     if (clocks != nullptr && clocks->Beat(bound, beat)) {
       beatBase = beat;
       beatBased = true;
@@ -654,10 +655,12 @@ void gMetro::DeliverDeferred(const deferredMessage& msg, YSE::THREAD thread) {
       return;
     }
 
-    // The run started before its clock resolved; this is the wakeup that found
-    // it, and bang 0 stands here.
+    // The run started before its clock resolved. Bang 0 stands where the clock was
+    // found, which is what this wakeup was counted from; taking its own beat would
+    // skip a bang (issue #1692). A clock named since then may have been found long
+    // ago, so on that one the run begins here.
     if (!beatBased) {
-      beatBase = beat;
+      beatBase = bound == awaited ? clocks->ResolveBeat(bound) : beat;
       beatBased = true;
       emitted = 0;
     }

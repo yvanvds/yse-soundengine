@@ -13,7 +13,8 @@
 //
 // And when an object that is started right after its `clock <name>` begins to count
 // (issue #1688): at the start. Before that, it was an interval later when the pool had
-// not looked the clock up yet.
+// not looked the clock up yet. With a device, where nothing waits for the pool, it is
+// at most a block or so later (issue #1692).
 //
 // And what it reads in a .value, .coll, .dict or .array that another patcher of the
 // same name writes in the same block (issue #1689): the sounds that use one take turns.
@@ -47,6 +48,7 @@
 #include "internal/global.h"
 #include "internal/renderScheduler.h"
 #include "patcher/pHandle.hpp"
+#include "support/device_block.hpp"
 #include "support/pool_blocker.hpp"
 #include "support/timer_pacing.hpp"
 #include "support/work_file.hpp"
@@ -193,15 +195,23 @@ namespace {
     // null when the patch does that itself after "go".
     pHandle* (*build)(YSE::patcher& patch, const std::string& clock);
     int first; // the first block that is heard
+    bool ticks = false; // whether a .metro in milliseconds sends the messages
   };
 
-  // The first block that is heard. With `late`, the pool gets to the clock only after
-  // both messages.
-  int FirstCount(const Counts& scene, bool late) {
+  enum class Pool {
+    IN_TIME,
+    LATE, // gets to the clock only after both messages
+    LATE_DEVICE // as with a device: only after the block that follows them
+  };
+
+  // The first block that is heard.
+  int FirstCount(const Counts& scene, Pool pool) {
     const std::string clock = "clock1688";
     REQUIRE(YSE::System().createClock(clock, static_cast<float>(BPM)));
     int first = 0;
     {
+      std::optional<TestHelpers::DeviceTime> device;
+      if (pool == Pool::LATE_DEVICE) device.emplace();
       Recorder out;
       YSE::patcher patch;
       patch.create(1);
@@ -216,12 +226,16 @@ namespace {
       for (int b = 0; b < COUNTED; ++b) {
         if (b == STARTED) {
           TestHelpers::PoolBlocker blocker;
-          if (late) REQUIRE(blocker.Park());
+          if (pool != Pool::IN_TIME) REQUIRE(blocker.Park());
           if (object == nullptr) {
             patch.PassBang("go");
           } else {
             object->SetListData(0, "clock " + clock);
             object->SetIntData(0, 1);
+          }
+          if (pool == Pool::LATE_DEVICE) {
+            TestHelpers::renderAsDevice();
+            continue;
           }
         }
         YSE::System().update();
@@ -766,7 +780,7 @@ TEST_SUITE("lifecycle") {
   }
 
   TEST_CASE(
-      "lifecycle: offline, an object counts from its start right after 'clock' (issue #1688)") {
+      "lifecycle: an object counts from its start right after 'clock' (issues #1688, #1692)") {
     YSE::System().close(); // normalize to a closed engine
     if (!YSE::System().initOffline()) return; // no offline device on this host
 
@@ -817,15 +831,15 @@ TEST_SUITE("lifecycle") {
            Level(patch, counter, 0);
            return nullptr;
          },
-         FirstPoint(STARTED + 2, 0.05)},
+         FirstPoint(STARTED + 2, 0.05), true},
     };
 
     for (const Counts& scene : scenes) {
       CAPTURE(scene.name);
-      for (const bool late : {false, true}) {
-        CAPTURE(late);
-        CHECK(FirstCount(scene, late) == scene.first);
-      }
+      CHECK(FirstCount(scene, Pool::IN_TIME) == scene.first);
+      CHECK(FirstCount(scene, Pool::LATE) == scene.first);
+      if (scene.ticks) continue; // with a device that .metro is in real time
+      CHECK(FirstCount(scene, Pool::LATE_DEVICE) == scene.first + 1);
     }
     YSE::System().close();
   }

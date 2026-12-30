@@ -68,6 +68,7 @@
 #include "patcher/time/gClocker.h"
 #include "patcher/time/timerBridge.h"
 #include "support/alloc_probe.hpp"
+#include "support/pool_blocker.hpp"
 #include "support/timer_pacing.hpp"
 
 using namespace std::chrono_literals;
@@ -1448,15 +1449,50 @@ TEST_SUITE("clock") {
     REQUIRE(rig.patcher.Clocks()->Resolved(1));
 
     // The run is on a real clock from here, so the grid points come at the
-    // tempo: one wakeup to take the baseline, then two steps per beat.
+    // tempo: two steps per beat.
     rig.Steps(8);
 
     REQUIRE(rig.beats.values.size() >= 2);
-    // The first report is where the beat measurement starts; the ones after it
-    // rise from there.
+    // The beats are measured from where the clock was found, and rise from there.
     CHECK(rig.beats.values.back() > rig.beats.values.front());
 
     DropClock(name);
+  }
+
+  TEST_CASE("clocker: a clock found just after the start skips no report (#1692)") {
+    // `clock <name>` and the start in one breath, before the pool looked the clock
+    // up. On the audio callback the start then has no beat to count from either. The
+    // first report is one interval after the clock was found, and says so.
+    MakeClock("ck.found");
+    {
+      ClockRig rig(std::to_string(kNeverFires));
+      rig.Send("4n", 1);
+      YSE::pHandle* del = rig.patcher.CreateObject(YSE::OBJ::G_DELAY, "");
+      REQUIRE(del != nullptr);
+      rig.patcher.Connect(del, 0, rig.obj, 0);
+      rig.Step(); // so that the clock is not at 0
+      {
+        TestHelpers::PoolBlocker blocker;
+        REQUIRE(blocker.Park());
+        rig.Send("clock ck.found");
+        del->SetBang(0);
+        rig.Steps(2);
+        REQUIRE_FALSE(rig.patcher.Clocks()->Resolved(1));
+      }
+      rig.patcher.Clocks()->WaitIdle();
+      REQUIRE(rig.patcher.Clocks()->Resolved(1));
+
+      rig.Step();
+      CHECK(rig.beats.values.empty());
+      rig.Step();
+      REQUIRE(rig.beats.values.size() == 1);
+      CHECK(rig.beats.values[0] == doctest::Approx(1.0));
+      rig.Steps(2);
+      REQUIRE(rig.beats.values.size() == 2);
+      CHECK(rig.beats.values[1] == doctest::Approx(2.0));
+      rig.Stop();
+    }
+    DropClock("ck.found");
   }
 
   TEST_CASE("clocker: a start from inside Calculate runs the beat engine (#725)") {
