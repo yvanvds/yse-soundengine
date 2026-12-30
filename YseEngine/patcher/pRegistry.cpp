@@ -149,6 +149,7 @@
 #include "generatorObjects/dWavetable.h"
 #include "generatorObjects/dModal.h"
 #include "generatorObjects/dReed.h"
+#include "generatorObjects/dDrums.h"
 #include "generatorObjects/dPhasor.h"
 #include "generatorObjects/dCycle.h"
 #include "generatorObjects/dNoise.h"
@@ -515,6 +516,11 @@ pRegistry::pRegistry() {
   Add(OBJ::D_STRING, dString::Create);
   Add(OBJ::D_MODAL, dModal::Create);
   Add(OBJ::D_REED, dReed::Create);
+  Add(OBJ::D_KICK, dKick::Create);
+  Add(OBJ::D_SNARE, dSnare::Create);
+  Add(OBJ::D_TOM, dTom::Create);
+  Add(OBJ::D_HAT, dHat::Create);
+  Add(OBJ::D_CLAP, dClap::Create);
   Add(OBJ::D_SIG, dSig::Create);
 
   Add(OBJ::D_SNAPSHOT, dSnapshot::Create);

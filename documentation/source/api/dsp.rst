@@ -422,6 +422,32 @@ and :cpp:class:`YSE::SYNTH::reedVoice` plays one for each note.
 .. doxygenfile:: dsp/physical/reedModel.hpp
    :project: libYSE
 
+Drums
+-----
+
+A kick, a snare, a tom, a hi-hat and a hand clap, made of oscillators and noise.
+``~kick``, ``~snare``, ``~tom``, ``~hat`` and ``~clap`` wrap them. They share a base,
+which plays them and holds their settings. See :ref:`the guide <dsp-classes-drums>` for
+an example.
+
+.. doxygenfile:: dsp/drums/drum.hpp
+   :project: libYSE
+
+.. doxygenfile:: dsp/drums/kickDrum.hpp
+   :project: libYSE
+
+.. doxygenfile:: dsp/drums/snareDrum.hpp
+   :project: libYSE
+
+.. doxygenfile:: dsp/drums/tomDrum.hpp
+   :project: libYSE
+
+.. doxygenfile:: dsp/drums/hiHat.hpp
+   :project: libYSE
+
+.. doxygenfile:: dsp/drums/handClap.hpp
+   :project: libYSE
+
 Oversampling
 ------------
 

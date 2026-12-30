@@ -991,6 +991,101 @@ other. It sounds for as long as it is blown.
    [~sine 5] -> [~* 0.1] -> [~+ 0.6] -> [~reed 294]
                 a tremolo with the breath
 
+.. patcher-object:: ~kick
+
+A synthesized kick drum. The sine of its body starts high and falls to the pitch, and
+a click marks the start.
+
+- A bang at the left inlet hits it at full velocity, and a number hits it at that
+  velocity, from 0 to 1. A softer hit is also darker and has less click. 0 does
+  nothing. If more than one hit arrives before a block, only the last one counts.
+- It ends by itself, so it needs no envelope. A new hit starts at once, and the last
+  one fades out below it.
+- The middle inlet sets the pitch after the drop, in Hz. The right inlet sets the
+  decay: the seconds in which it falls by 60 dB.
+- ``drop <0-60>`` is how many semitones higher the pitch starts, and ``drop_time
+  <0.005-0.5>`` how many seconds it takes to come down.
+- ``click <0-1>`` is the beater. ``drive <0-1>`` clips the body softly, which makes it
+  fuller but not louder.
+- ``dynamics <0-1>`` is how much darker a soft hit is. At 0 only the level changes.
+- ``variation <0-1>`` makes each hit a little different in pitch, decay and level. It is
+  0 by default.
+- ``choke`` stops the sound in a few milliseconds.
+- The arguments set the pitch and the decay (``~kick 45 0.8``). They default to 50 and
+  0.5 and are saved with the patch. The messages are not.
+
+.. code-block:: text
+
+   [.metro 500] -> [~kick 45 0.6] -> [~dac]
+                a kick on each beat at 120 BPM
+
+.. patcher-object:: ~snare
+
+A synthesized snare drum: two tones for the skin, and noise for the snares.
+
+- A bang or a number at the left inlet hits it, as for ``~kick``. ``choke``,
+  ``dynamics`` and ``variation`` work as they do there.
+- The middle inlet sets the pitch of the skin in Hz, and the right inlet the decay of
+  the skin in seconds.
+- ``tone <0-1>`` goes from the low tone of the skin to the high one.
+- ``snap <0-1>`` is how loud the snares are, and ``snap_decay <0.03-3>`` how many
+  seconds they last. A softer hit has less of them.
+- ``brightness <0-1>`` is the colour of the snares.
+- The arguments set the pitch and the decay (``~snare 200 0.15``). They default to 185
+  and 0.18 and are saved with the patch. The messages are not.
+
+.. patcher-object:: ~tom
+
+A synthesized tom. The pitch falls a little after the hit, and a second mode of the
+skin and some noise of the stick are heard at the start.
+
+- A bang or a number at the left inlet hits it, as for ``~kick``. ``choke``,
+  ``dynamics`` and ``variation`` work as they do there.
+- The middle inlet sets the pitch after the drop, in Hz, and the right inlet the decay
+  in seconds.
+- ``drop <0-24>`` is how many semitones higher the pitch starts. It takes a tenth of a
+  second to come down.
+- ``noise <0-1>`` is how loud the stick is.
+- The arguments set the pitch and the decay (``~tom 90 0.8``). They default to 110 and
+  0.6 and are saved with the patch. The messages are not.
+
+.. patcher-object:: ~hat
+
+A synthesized hi-hat: six square waves that are out of tune with each other, mixed with
+noise, of which only the high part is heard.
+
+- A bang or a number at the left inlet hits it, as for ``~kick``. ``dynamics`` and
+  ``variation`` work as they do there.
+- The middle inlet sets the pitch of the lowest square wave in Hz. It moves the colour
+  of the metal. The right inlet sets the decay in seconds: about 0.08 for a closed hat,
+  and 0.5 or more for an open one.
+- ``choke`` stops it in a few milliseconds. Send it to an open hat when the closed one is
+  hit.
+- ``metal <0-1>`` goes from only noise to only the square waves.
+- ``brightness <0-1>`` is how high the part is that is heard.
+- The arguments set the pitch and the decay (``~hat 420 0.6``). They default to 420 and
+  0.08 and are saved with the patch. The messages are not.
+
+.. code-block:: text
+
+   [.b] -> [~hat 420 0.08] -> [~dac]
+   [.b] -> [choke( -> [~hat 420 0.8] -> [~dac]
+                the closed hat stops the open one
+
+.. patcher-object:: ~clap
+
+A synthesized hand clap: a few bursts of noise close together, of which the last one
+rings on.
+
+- A bang or a number at the left inlet hits it, as for ``~kick``. ``choke``,
+  ``dynamics`` and ``variation`` work as they do there.
+- The middle inlet sets the middle of the band of noise that is heard, in Hz. The right
+  inlet sets the decay of the last burst in seconds.
+- ``bursts <1-8>`` is how many there are, from the next hit on. ``spread
+  <0.002-0.04>`` is the time from one to the next, in seconds.
+- The arguments set the pitch and the decay (``~clap 1300 0.2``). They default to 1100
+  and 0.3 and are saved with the patch. The messages are not.
+
 .. patcher-object:: ~sync
 
 The output rises from 0 to 1 once per beat (a quarter note) and wraps, like a

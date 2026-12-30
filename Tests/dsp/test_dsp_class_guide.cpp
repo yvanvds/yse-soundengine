@@ -130,6 +130,25 @@ TEST_SUITE("dsp") {
     CHECK(Finite(out));
   }
 
+  TEST_CASE("dsp class guide: drums") {
+    // [guide-drums]
+    DSP::hiHat closed;
+    DSP::hiHat open;
+    open.decay(0.6f).brightness(0.7f); // seconds, to 60 dB down
+    open.trigger(0.9f); // a hit; a softer one is also darker
+    DSP::buffer& ringing = open.process(); // one block
+
+    // The closed hat stops the open one, which fades out in 6 ms.
+    open.choke();
+    closed.trigger();
+    DSP::buffer& out = closed.process();
+    out += open.process();
+    // [/guide-drums]
+    CHECK(Finite(ringing));
+    CHECK(Finite(out));
+    CHECK(Peak(out) > 0.f);
+  }
+
   TEST_CASE("dsp class guide: spectral") {
     DSP::blSaw saw;
     DSP::buffer& input = saw(220.f);

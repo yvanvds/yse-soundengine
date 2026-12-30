@@ -169,6 +169,12 @@ set(YSE_SRCS
   dsp/physical/stringModel.cpp
   dsp/physical/modalResonator.cpp
   dsp/physical/reedModel.cpp
+  dsp/drums/drum.cpp
+  dsp/drums/kickDrum.cpp
+  dsp/drums/snareDrum.cpp
+  dsp/drums/tomDrum.cpp
+  dsp/drums/hiHat.cpp
+  dsp/drums/handClap.cpp
   dsp/oversampling/oversampler.cpp
   dsp/ramp.cpp
   dsp/rawFilters.cpp
@@ -381,6 +387,7 @@ set(YSE_SRCS
   patcher/generatorObjects/dWavetable.cpp
   patcher/generatorObjects/dModal.cpp
   patcher/generatorObjects/dReed.cpp
+  patcher/generatorObjects/dDrums.cpp
   patcher/generatorObjects/dPhasor.cpp
   patcher/generatorObjects/dCycle.cpp
   patcher/generatorObjects/pSine.cpp
@@ -950,6 +957,7 @@ set_source_files_properties(
   patcher/generatorObjects/dWavetable.cpp
   patcher/generatorObjects/dModal.cpp
   patcher/generatorObjects/dReed.cpp
+  patcher/generatorObjects/dDrums.cpp
   patcher/generatorObjects/dPhasor.cpp
   patcher/generatorObjects/dCycle.cpp
   patcher/generatorObjects/pSine.cpp
