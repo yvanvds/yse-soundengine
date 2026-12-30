@@ -7,10 +7,12 @@
 //     index order and index before name, so a patch can pair a device's name
 //     with the bare number every other MIDI object takes as its `port`
 //     argument;
-//   - **the count is the machine's**, not a number the object made up: it is
+//   - **the listing is the machine's**, not one the object made up: it is
 //     asserted against `MIDI::deviceManager` directly, so the test says
 //     something real on a workstation with ports and stays honest on CI with
-//     none (where the assertion becomes "count 0, and nothing follows");
+//     none (where the assertion becomes "count 0, and nothing follows"). Other
+//     processes can change the ports meanwhile, so that comparison goes through
+//     `CheckAgainstPorts` (issue #1649);
 //   - **the two directions are separate sets**: the `direction` creation
 //     argument picks one, the `input` / `output` messages switch it live, and
 //     each reports its own count — input port 1 and output port 1 are
@@ -42,6 +44,8 @@
 // backend there are no ports to enumerate and the object is not registered.
 
 #include <doctest/doctest.h>
+#include <array>
+#include <cstddef>
 #include <memory>
 #include <string>
 #include <vector>
@@ -72,13 +76,88 @@ namespace {
   using YSE::PATCHER::mMidiInfo;
   using YSE::PATCHER::patcherImplementation;
 
-  // How many ports this machine has, as the object's own snapshot would see
-  // them: the backend's count, capped at the table size. 0 on CI.
-  int ExpectedCount(bool input) {
-    const unsigned int available = input ? YSE::MIDI::DeviceManager().getNumMidiInDevices()
-                                         : YSE::MIDI::DeviceManager().getNumMidiOutDevices();
-    if (available > static_cast<unsigned int>(mMidiInfo::PORTS_MAX)) return mMidiInfo::PORTS_MAX;
-    return static_cast<int>(available);
+  using Lines = std::vector<std::string>;
+
+  // The names of this machine's ports as the object's own snapshot would hold
+  // them: capped at the table size, and each name at its slot. Indexed by
+  // DIR_INPUT and DIR_OUTPUT. Both are empty on CI.
+  using PortLists = std::array<Lines, 2>;
+
+  PortLists ListPorts() {
+    auto& devices = YSE::MIDI::DeviceManager();
+    PortLists ports;
+    const unsigned int inputs = devices.getNumMidiInDevices();
+    for (unsigned int i = 0; i < inputs && i < mMidiInfo::PORTS_MAX; i++)
+      ports[mMidiInfo::DIR_INPUT].push_back(
+          devices.getMidiInDeviceName(i).substr(0, mMidiInfo::NAME_CAPACITY - 1));
+    const unsigned int outputs = devices.getNumMidiOutDevices();
+    for (unsigned int i = 0; i < outputs && i < mMidiInfo::PORTS_MAX; i++)
+      ports[mMidiInfo::DIR_OUTPUT].push_back(
+          devices.getMidiOutDeviceName(i).substr(0, mMidiInfo::NAME_CAPACITY - 1));
+    return ports;
+  }
+
+  // What a report of these ports puts in a Rig's log: the count, alone and
+  // first, then an index and a name for each port, in index order.
+  Lines ReportOf(const Lines& names) {
+    Lines log{"o2:" + std::to_string(names.size())};
+    for (std::size_t i = 0; i < names.size(); i++) {
+      log.push_back("o1:" + std::to_string(i));
+      log.push_back("o0:" + names[i]);
+    }
+    return log;
+  }
+
+  // The names an object holds for its current direction.
+  Lines NamesOf(const mMidiInfo& object) {
+    Lines names;
+    for (int i = 0; i < object.PortCount(); i++)
+      names.push_back(object.PortName(i));
+    return names;
+  }
+
+  void Append(Lines& to, const Lines& more) {
+    to.insert(to.end(), more.begin(), more.end());
+  }
+
+  std::string Joined(const Lines& lines) {
+    std::string text;
+    for (const auto& line : lines)
+      text += line + "\n";
+    return text;
+  }
+
+  // Checks that `observe()`, which takes a new snapshot of the ports, returns
+  // what `expect` makes of the machine's own listing.
+  //
+  // The ports are shared by all processes, so another one can change them
+  // between that listing and the snapshot (issue #1649). A difference is
+  // therefore tried again. Comparing the listing before and after the snapshot
+  // is not enough to excuse it: a port can open and close again in between. An
+  // object that reports the wrong ports differs every time.
+  template <typename Observe, typename Expect>
+  void CheckAgainstPorts(Observe observe, Expect expect) {
+    constexpr int kAttempts = 50;
+    bool steady = false;
+    std::string observed;
+    std::string expected;
+    for (int i = 0; i < kAttempts; i++) {
+      const PortLists ports = ListPorts();
+      const std::string got = Joined(observe());
+      const std::string want = Joined(expect(ports));
+      const bool same = got == want;
+      if (same || ListPorts() == ports) {
+        steady = true;
+        observed = got;
+        expected = want;
+      }
+      if (same) break;
+    }
+    if (!steady) {
+      MESSAGE("the MIDI port list kept changing: not tested");
+      return;
+    }
+    CHECK(observed == expected);
   }
 
   // Records every send tagged with the outlet that delivered it, into a log
@@ -231,27 +310,16 @@ TEST_SUITE("patcher") {
   // ─── the report, end to end through a real patcher ────────────────────────
 
   TEST_CASE("midiinfo: a bang reports the count, then an index and a name each") {
-    Rig rig("");
-    const int expected = ExpectedCount(true);
-
-    rig.Bang();
-
-    // The count comes first, alone, and it is the machine's own.
-    REQUIRE(rig.log.size() == static_cast<std::size_t>(1 + 2 * expected));
-    CHECK(rig.log[0] == "o2:" + std::to_string(expected));
-
-    // Then one index / name pair per port, in index order, index first — so
-    // whatever the name outlet triggers already knows which port is being
-    // named.
-    for (int i = 0; i < expected; i++) {
-      CAPTURE(i);
-      CHECK(rig.log[1 + 2 * i] == "o1:" + std::to_string(i));
-      const std::string& named = rig.log[2 + 2 * i];
-      CHECK(named.rfind("o0:", 0) == 0);
-      // A real port always has a name; this is the half of the assertion that
-      // only runs on a machine with hardware.
-      CHECK(named.size() > 3);
-    }
+    // The count comes first, alone. Then one index / name pair per port, in
+    // index order, index first — so whatever the name outlet triggers already
+    // knows which port is being named. All of it is the machine's own.
+    CheckAgainstPorts(
+        [] {
+          Rig rig("");
+          rig.Bang();
+          return rig.log;
+        },
+        [](const PortLists& ports) { return ReportOf(ports[mMidiInfo::DIR_INPUT]); });
   }
 
   TEST_CASE("midiinfo: a machine with no ports sends a count of 0 and nothing else") {
@@ -278,57 +346,68 @@ TEST_SUITE("patcher") {
   // ─── input ports and output ports are separate sets ───────────────────────
 
   TEST_CASE("midiinfo: the direction argument picks which set is reported") {
-    Rig in("input");
-    in.Bang();
-    REQUIRE_FALSE(in.log.empty());
-    CHECK(in.log[0] == "o2:" + std::to_string(ExpectedCount(true)));
-
-    Rig out("output");
-    out.Bang();
-    REQUIRE_FALSE(out.log.empty());
-    CHECK(out.log[0] == "o2:" + std::to_string(ExpectedCount(false)));
+    for (const bool output : {false, true}) {
+      CAPTURE(output);
+      CheckAgainstPorts(
+          [&] {
+            Rig rig(output ? "output" : "input");
+            rig.Bang();
+            return rig.log;
+          },
+          [&](const PortLists& ports) {
+            return ReportOf(ports[output ? mMidiInfo::DIR_OUTPUT : mMidiInfo::DIR_INPUT]);
+          });
+    }
   }
 
   TEST_CASE("midiinfo: an unrecognised direction argument reads as input") {
-    Rig rig("sideways");
-    rig.Bang();
-    REQUIRE_FALSE(rig.log.empty());
-    CHECK(rig.log[0] == "o2:" + std::to_string(ExpectedCount(true)));
+    CheckAgainstPorts(
+        [] {
+          Rig rig("sideways");
+          rig.Bang();
+          return rig.log;
+        },
+        [](const PortLists& ports) { return ReportOf(ports[mMidiInfo::DIR_INPUT]); });
   }
 
   TEST_CASE("midiinfo: the input / output messages switch direction live") {
-    Rig rig("");
-    rig.log.clear();
-    rig.object->SetListData(0, "output");
-    rig.Bang();
-    REQUIRE_FALSE(rig.log.empty());
-    CHECK(rig.log[0] == "o2:" + std::to_string(ExpectedCount(false)));
-
-    rig.object->SetListData(0, "input");
-    rig.Bang();
-    REQUIRE_FALSE(rig.log.empty());
-    CHECK(rig.log[0] == "o2:" + std::to_string(ExpectedCount(true)));
-
-    // Switching costs no re-enumeration: both sets were snapshotted together,
-    // so an unknown message leaves the direction where it was.
-    rig.object->SetListData(0, "sideways");
-    rig.Bang();
-    REQUIRE_FALSE(rig.log.empty());
-    CHECK(rig.log[0] == "o2:" + std::to_string(ExpectedCount(true)));
+    // Switching costs no re-enumeration: both sets were snapshotted together.
+    // An unknown message leaves the direction where it was.
+    CheckAgainstPorts(
+        [] {
+          Rig rig("");
+          Lines all;
+          for (const char* direction : {"output", "input", "sideways"}) {
+            rig.object->SetListData(0, direction);
+            rig.Bang();
+            Append(all, rig.log);
+          }
+          return all;
+        },
+        [](const PortLists& ports) {
+          Lines all = ReportOf(ports[mMidiInfo::DIR_OUTPUT]);
+          const Lines in = ReportOf(ports[mMidiInfo::DIR_INPUT]);
+          Append(all, in);
+          Append(all, in);
+          return all;
+        });
   }
 
   // ─── storage ──────────────────────────────────────────────────────────────
 
   TEST_CASE("midiinfo: the direction survives a DumpJSON / ParseJSON round trip") {
-    Rig rig("output", /*roundTrip=*/true);
-    CHECK(rig.object->GetParams() == "output");
-    CHECK(rig.object->GetName() == std::string(YSE::OBJ::M_MIDIINFO));
+    CheckAgainstPorts(
+        [] {
+          Rig rig("output", /*roundTrip=*/true);
+          CHECK(rig.object->GetParams() == "output");
+          CHECK(rig.object->GetName() == std::string(YSE::OBJ::M_MIDIINFO));
 
-    // Read back through behaviour, not through an accessor: the reloaded object
-    // must report the *output* ports.
-    rig.Bang();
-    REQUIRE_FALSE(rig.log.empty());
-    CHECK(rig.log[0] == "o2:" + std::to_string(ExpectedCount(false)));
+          // Read back through behaviour, not through an accessor: the reloaded
+          // object must report the *output* ports.
+          rig.Bang();
+          return rig.log;
+        },
+        [](const PortLists& ports) { return ReportOf(ports[mMidiInfo::DIR_OUTPUT]); });
   }
 
   // ─── the snapshot is taken on joining a patcher ───────────────────────────
@@ -346,32 +425,43 @@ TEST_SUITE("patcher") {
 
   TEST_CASE("midiinfo: joining a patcher is what reads the ports") {
     patcherImplementation patch{1, nullptr};
-    mMidiInfo object;
-    object.SetParent(&patch);
+    CheckAgainstPorts(
+        [&] {
+          mMidiInfo object;
+          object.SetParent(&patch);
 
-    CHECK(object.PortCount() == ExpectedCount(true));
-    for (int i = 0; i < object.PortCount(); i++) {
-      CAPTURE(i);
-      CHECK_FALSE(object.PortName(i).empty());
-    }
-    // Out of range in both directions, rather than reading past the table.
-    CHECK(object.PortName(-1).empty());
-    CHECK(object.PortName(mMidiInfo::PORTS_MAX).empty());
-    CHECK(object.PortName(object.PortCount()).empty());
+          // Out of range in both directions, rather than reading past the table.
+          CHECK(object.PortName(-1).empty());
+          CHECK(object.PortName(mMidiInfo::PORTS_MAX).empty());
+          CHECK(object.PortName(object.PortCount()).empty());
+          return NamesOf(object);
+        },
+        [](const PortLists& ports) { return ports[mMidiInfo::DIR_INPUT]; });
   }
 
   TEST_CASE("midiinfo: both directions are snapshotted together") {
     patcherImplementation patch{1, nullptr};
-    mMidiInfo object;
-    object.SetParent(&patch);
+    CheckAgainstPorts(
+        [&] {
+          mMidiInfo object;
+          object.SetParent(&patch);
 
-    CHECK(object.PortCount() == ExpectedCount(true));
-    object.SetMessage("output", 0.f);
-    CHECK(object.Direction() == mMidiInfo::DIR_OUTPUT);
-    CHECK(object.PortCount() == ExpectedCount(false));
-    object.SetMessage("input", 0.f);
-    CHECK(object.Direction() == mMidiInfo::DIR_INPUT);
-    CHECK(object.PortCount() == ExpectedCount(true));
+          Lines all = ReportOf(NamesOf(object));
+          object.SetMessage("output", 0.f);
+          CHECK(object.Direction() == mMidiInfo::DIR_OUTPUT);
+          Append(all, ReportOf(NamesOf(object)));
+          object.SetMessage("input", 0.f);
+          CHECK(object.Direction() == mMidiInfo::DIR_INPUT);
+          Append(all, ReportOf(NamesOf(object)));
+          return all;
+        },
+        [](const PortLists& ports) {
+          const Lines in = ReportOf(ports[mMidiInfo::DIR_INPUT]);
+          Lines all = in;
+          Append(all, ReportOf(ports[mMidiInfo::DIR_OUTPUT]));
+          Append(all, in);
+          return all;
+        });
   }
 
   // ─── refresh: rescanning without touching the dispatching thread (#757) ───
@@ -397,29 +487,29 @@ TEST_SUITE("patcher") {
   }
 
   TEST_CASE("midiinfo: refresh re-emits the listing on the next block (#757)") {
-    Rig rig("");
-    rig.Block();
+    // The refresh has to say what a bang says: the machine's own listing. An
+    // exact comparison rather than a shape check, and it holds on CI (count 0,
+    // nothing follows) as well as on a workstation with hardware.
+    CheckAgainstPorts(
+        [] {
+          Rig rig("");
+          rig.Block();
+          rig.log.clear();
+          rig.object->SetListData(0, "refresh");
+          SettleScan();
+          rig.Block();
+          const Lines sent = rig.log;
 
-    // What a bang says now is what the refresh has to say again — the machine
-    // does not change under the test, so this is an exact comparison rather
-    // than a shape check, and it holds on CI (count 0, nothing follows) as
-    // well as on a workstation with hardware.
-    rig.Bang();
-    const std::vector<std::string> expected = rig.log;
-
-    rig.log.clear();
-    rig.object->SetListData(0, "refresh");
-    SettleScan();
-    rig.Block();
-
-    CHECK(rig.log == expected);
-
-    // One re-emit, not one per block: the snapshot is consumed when it is
-    // collected, so a patcher that keeps rendering does not keep re-sending.
-    rig.log.clear();
-    rig.Block();
-    rig.Block();
-    CHECK(rig.log.empty());
+          // One re-emit, not one per block: the snapshot is consumed when it is
+          // collected, so a patcher that keeps rendering does not keep
+          // re-sending.
+          rig.log.clear();
+          rig.Block();
+          rig.Block();
+          CHECK(rig.log.empty());
+          return sent;
+        },
+        [](const PortLists& ports) { return ReportOf(ports[mMidiInfo::DIR_INPUT]); });
   }
 
   TEST_CASE("midiinfo: refresh is accepted as a message as well as a list (#757)") {
@@ -466,44 +556,57 @@ TEST_SUITE("patcher") {
 
   TEST_CASE("midiinfo: a refresh is counted once it has been collected (#757)") {
     patcherImplementation patch{1, nullptr};
-    mMidiInfo object;
-    object.SetParent(&patch);
+    CheckAgainstPorts(
+        [&] {
+          mMidiInfo object;
+          object.SetParent(&patch);
 
-    CHECK(object.Refreshed() == 0);
+          CHECK(object.Refreshed() == 0);
 
-    // Asking does not collect: a poll before the scan has landed leaves the
-    // count alone, which is what "the result arrives on a later block" means.
-    object.SetMessage("refresh", 0.f);
-    SettleScan();
-    CHECK(object.Refreshed() == 0);
+          // Asking does not collect: a poll before the scan has landed leaves
+          // the count alone, which is what "the result arrives on a later
+          // block" means.
+          object.SetMessage("refresh", 0.f);
+          SettleScan();
+          CHECK(object.Refreshed() == 0);
 
-    object.Calculate(YSE::T_GUI);
-    CHECK(object.Refreshed() == 1);
+          object.Calculate(YSE::T_GUI);
+          CHECK(object.Refreshed() == 1);
 
-    // The slot was handed back, so further blocks collect nothing.
-    object.Calculate(YSE::T_GUI);
-    object.Calculate(YSE::T_GUI);
-    CHECK(object.Refreshed() == 1);
-
-    // And the snapshot the rescan published is still the machine's own.
-    CHECK(object.PortCount() == ExpectedCount(true));
+          // The slot was handed back, so further blocks collect nothing.
+          object.Calculate(YSE::T_GUI);
+          object.Calculate(YSE::T_GUI);
+          CHECK(object.Refreshed() == 1);
+          return NamesOf(object);
+        },
+        // And the snapshot the rescan published is still the machine's own.
+        [](const PortLists& ports) { return ports[mMidiInfo::DIR_INPUT]; });
   }
 
   TEST_CASE("midiinfo: a rescan does not disturb the direction or the report (#757)") {
     patcherImplementation patch{1, nullptr};
-    mMidiInfo object;
-    object.SetParent(&patch);
+    CheckAgainstPorts(
+        [&] {
+          mMidiInfo object;
+          object.SetParent(&patch);
 
-    object.SetMessage("output", 0.f);
-    object.SetMessage("refresh", 0.f);
-    SettleScan();
-    object.Calculate(YSE::T_GUI);
+          object.SetMessage("output", 0.f);
+          object.SetMessage("refresh", 0.f);
+          SettleScan();
+          object.Calculate(YSE::T_GUI);
 
-    CHECK(object.Direction() == mMidiInfo::DIR_OUTPUT);
-    CHECK(object.PortCount() == ExpectedCount(false));
-    // Both halves are rescanned together, exactly as the first snapshot is.
-    object.SetMessage("input", 0.f);
-    CHECK(object.PortCount() == ExpectedCount(true));
+          CHECK(object.Direction() == mMidiInfo::DIR_OUTPUT);
+          Lines all = ReportOf(NamesOf(object));
+          // Both halves are rescanned together, exactly as the first snapshot is.
+          object.SetMessage("input", 0.f);
+          Append(all, ReportOf(NamesOf(object)));
+          return all;
+        },
+        [](const PortLists& ports) {
+          Lines all = ReportOf(ports[mMidiInfo::DIR_OUTPUT]);
+          Append(all, ReportOf(ports[mMidiInfo::DIR_INPUT]));
+          return all;
+        });
   }
 
   // ─── the scanner the refresh runs on ──────────────────────────────────────
@@ -521,17 +624,25 @@ TEST_SUITE("patcher") {
     CHECK_FALSE(scanner.Consume(handle, into));
     CHECK_FALSE(scanner.Busy(handle));
 
-    CHECK(scanner.Request(handle));
-    scanner.WaitIdle();
-    CHECK(scanner.Busy(handle)); // a result is waiting
+    CheckAgainstPorts(
+        [&] {
+          CHECK(scanner.Request(handle));
+          scanner.WaitIdle();
+          CHECK(scanner.Busy(handle)); // a result is waiting
 
-    CHECK(scanner.Consume(handle, into));
-    CHECK_FALSE(scanner.Busy(handle));
-    CHECK(into.count[midiPortSnapshot::DIR_INPUT] ==
-          static_cast<int>(YSE::MIDI::DeviceManager().getNumMidiInDevices()));
+          REQUIRE(scanner.Consume(handle, into));
+          CHECK_FALSE(scanner.Busy(handle));
 
-    // Consuming twice takes nothing: the slot went back to idle with the copy.
-    CHECK_FALSE(scanner.Consume(handle, into));
+          // Consuming twice takes nothing: the slot went back to idle with the
+          // copy.
+          CHECK_FALSE(scanner.Consume(handle, into));
+
+          Lines names;
+          for (int i = 0; i < into.count[midiPortSnapshot::DIR_INPUT]; i++)
+            names.emplace_back(into.names[midiPortSnapshot::DIR_INPUT][i]);
+          return names;
+        },
+        [](const PortLists& ports) { return ports[mMidiInfo::DIR_INPUT]; });
 
     scanner.Release(handle);
   }
