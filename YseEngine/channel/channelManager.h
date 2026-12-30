@@ -151,17 +151,14 @@ namespace YSE {
 
       void setMaster(implementationObject* impl);
 
-      /** Cost-driven voice slices (issue #861) on (default) or off. Off, every
-          channel keeps #860's count policy and update() does not re-shape
-          slices: slice membership is then a pure function of connect order.
-          Test hook for scenes that need a known slice layout. Any thread;
-          read on the audio thread at connect and in update(). */
-      void setCostBalancing(bool on) {
-        costBalancing.store(on, std::memory_order_relaxed);
+      /** How channels spread their sounds over voice slices; `automatic` by
+          default. Hook for tests and benchmarks that need one policy whatever
+          renders. Any thread; read at connect and in update(). */
+      void setSlicePolicy(slicePolicy policy) {
+        slicing.store(policy, std::memory_order_relaxed);
       }
-      bool getCostBalancing() const {
-        return costBalancing.load(std::memory_order_relaxed);
-      }
+      /** The policy in effect on this block, never `automatic`. */
+      slicePolicy getSlicePolicy() const;
 
       /////////////////////////////////////////////////////
       // Render graph (issue #859)
@@ -257,7 +254,7 @@ namespace YSE {
       // The master the render graph was last built for (audio thread only).
       implementationObject* graphMaster = nullptr;
 
-      std::atomic<bool> costBalancing{true}; // see setCostBalancing()
+      std::atomic<slicePolicy> slicing{slicePolicy::automatic}; // see setSlicePolicy()
 
       // Pre-order leaf and dependency registration for one channel subtree.
       void addChannelToGraph(implementationObject& ch, INTERNAL::renderScheduler& scheduler);

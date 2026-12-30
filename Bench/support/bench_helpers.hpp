@@ -17,6 +17,7 @@
 
 #include "yse.hpp"
 #include "channel/channelInterface.hpp"
+#include "channel/channelManager.h"
 #include "internal/global.h"
 
 #include <chrono>
@@ -44,6 +45,9 @@ inline bool engineInit() {
 // managers active — except no audio callback is firing.
 inline bool engineInitOffline() {
     if (engineInitialized()) return true;
+    // The numbers stand for a device, so channels divide their sounds as they do
+    // there and not as an offline render does (issue #1678).
+    YSE::CHANNEL::Manager().setSlicePolicy(YSE::CHANNEL::slicePolicy::byCost);
     return YSE::System().initOffline();
 }
 

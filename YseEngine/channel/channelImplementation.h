@@ -97,12 +97,27 @@ namespace YSE {
     // slice already holds SLICE_CAPACITY sounds. Past MAX_SLICES the capacity
     // is soft either way: sounds keep joining the lightest slice.
     //
+    // Offline (issue #1678): never by measured cost, which differs from run to
+    // run, so the order of the sums does not depend on the speed of the
+    // machine. By count again, but a new slice opens as soon as every slice
+    // holds OFFLINE_SLICE_CAPACITY sounds: without a measurement a few heavy
+    // synths on one channel must still render in parallel, and what a slice too
+    // many costs a cheap channel does not matter there.
+    //
     // Slice membership decides the order of the float sums, so it changes
     // only at connect/disconnect and control ticks — never inside a block, and
     // never with the worker count: the mix stays bit-identical at 0/1/2/N
     // workers.
     constexpr Int SLICE_CAPACITY = 32;
+    constexpr Int OFFLINE_SLICE_CAPACITY = 1;
     constexpr Int MAX_SLICES = 16;
+
+    enum class slicePolicy {
+      automatic, // offline inside System().renderOffline(), else byCost
+      byCost, // by measured cost, by count until there is one
+      byCount, // by count, SLICE_CAPACITY
+      offline, // by count, OFFLINE_SLICE_CAPACITY
+    };
 
     // Bounds on the slice target cost, in nanoseconds (issue #861).
     constexpr float MIN_SLICE_TARGET_NS = 10000.f;
@@ -611,8 +626,9 @@ namespace YSE {
 
       /** The slice a newly connected sound joins (see the policy above),
           opening one when the policy calls for it. @p perSound is
-          soundCost(): 0 selects the count policy. */
-      voiceSlice& pickSlice(float perSound);
+          soundCost(): 0 selects the count policy, with @p capacity sounds in
+          a slice before a new one opens. */
+      voiceSlice& pickSlice(float perSound, Int capacity);
       /** Move @p s from slice @p from to slice @p to, carrying its share of
           the measured cost. */
       void moveSound(SOUND::implementationObject* s, voiceSlice& from, voiceSlice& to);

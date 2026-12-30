@@ -220,6 +220,23 @@ namespace {
     float peak = 0.f;
   };
 
+  // A golden voice that can also take its time, without a change to its output.
+  class UnevenVoice : public GoldenVoice {
+  public:
+    // Test thread, only while nothing renders.
+    void cost(std::chrono::microseconds time) {
+      spin = time;
+    }
+    void process(YSE::SOUND_STATUS& intent) override {
+      const auto until = std::chrono::steady_clock::now() + spin;
+      GoldenVoice::process(intent);
+      while (std::chrono::steady_clock::now() < until) {}
+    }
+
+  private:
+    std::chrono::microseconds spin{0};
+  };
+
   // A voice that burns a fixed time per block and counts the blocks it has
   // rendered — the master-slice case below checks the count from the
   // master's insert.
@@ -384,7 +401,7 @@ TEST_SUITE("rendergolden") {
     // policy instead of the cost-driven one (issue #861). Slice membership is
     // fixed during the captured runs either way (it only changes on control
     // ticks); what the pin buys is a known number of parallel slices.
-    YSE::CHANNEL::Manager().setCostBalancing(false);
+    YSE::CHANNEL::Manager().setSlicePolicy(YSE::CHANNEL::slicePolicy::byCount);
 
     for (int v = 0; v < kVoices; ++v)
       g_voices[v].configure(v);
@@ -526,7 +543,7 @@ TEST_SUITE("rendergolden") {
     // Tear down: auto-sized pool and the process's virtual-sound limit back,
     // every source stopped, the capture detached before the return goes away.
     YSE::INTERNAL::Global().setRenderWorkerCount(-1);
-    YSE::CHANNEL::Manager().setCostBalancing(true);
+    YSE::CHANNEL::Manager().setSlicePolicy(YSE::CHANNEL::slicePolicy::automatic);
     YSE::System().maxSounds(previousMaxSounds);
     for (auto& s : sounds)
       s->stop();
@@ -606,7 +623,7 @@ TEST_SUITE("rendergolden") {
     }
     const int previousMaxSounds = YSE::System().maxSounds();
     YSE::System().maxSounds(4096);
-    YSE::CHANNEL::Manager().setCostBalancing(false);
+    YSE::CHANNEL::Manager().setSlicePolicy(YSE::CHANNEL::slicePolicy::byCount);
 
     constexpr int kMasterVoices = 2 * YSE::CHANNEL::SLICE_CAPACITY + 8;
     static std::array<CountingVoice, kMasterVoices> voices; // outlive the slow-pool deletes
@@ -672,12 +689,97 @@ TEST_SUITE("rendergolden") {
     renderer.setSerialGating(true);
     YSE::INTERNAL::Global().setRenderWorkerCount(-1);
     YSE::ChannelMaster().setDSP(nullptr);
-    YSE::CHANNEL::Manager().setCostBalancing(true);
+    YSE::CHANNEL::Manager().setSlicePolicy(YSE::CHANNEL::slicePolicy::automatic);
     YSE::System().maxSounds(previousMaxSounds);
     for (auto& s : sounds)
       s->stop();
     pump(8);
     sounds.clear();
+    pump(8);
+  }
+
+  TEST_CASE("rendergolden: a render does not depend on how long its sounds take (#1678)") {
+    // With measured costs in charge, a sound joins the cheapest voice slice and
+    // control ticks move it to another one. The order in which the sounds are
+    // added follows from that, and so do the last bits of the mix. The scene is
+    // built and rendered twice, as a host does it, with other sounds the slow
+    // ones the second time.
+    if (!TestHelpers::engineInit()) return;
+    if (YSE::System().getActiveSampleRate() != 0.0) {
+      MESSAGE("skipped: an audio stream is live in this process (see the golden test above).");
+      return;
+    }
+    const int previousMaxSounds = YSE::System().maxSounds();
+    YSE::System().maxSounds(4096);
+
+    constexpr int kUneven = 40;
+    static std::array<UnevenVoice, kUneven> voices; // outlive the slow-pool deletes
+    for (int v = 0; v < kUneven; ++v)
+      voices[v].configure(v);
+
+    YSE::channel capture;
+    capture.makeReturn("uneven.capture");
+    capture.setDSP(&g_capture);
+    YSE::channel parent;
+    parent.create("uneven.parent", YSE::ChannelMaster());
+    parent.send(0, capture, 1.0f);
+    pump(8);
+    const std::size_t width = static_cast<std::size_t>(capture.getNumOutputs());
+    REQUIRE(width > 0);
+
+    auto render = [&](bool firstHalfSlow) {
+      for (int v = 0; v < kUneven; ++v)
+        voices[v].cost(std::chrono::microseconds((v < kUneven / 2) == firstHalfSlow ? 60 : 0));
+      YSE::channel ch;
+      ch.create("uneven", parent);
+      pump(8);
+      std::vector<std::unique_ptr<YSE::sound>> sounds;
+      for (auto& v : voices) {
+        auto s = std::make_unique<YSE::sound>();
+        s->create(v, &ch, 0.8f);
+        s->relative(true);
+        s->doppler(false);
+        s->play();
+        // One by one: the background pool decides when a sound is ready, and two
+        // that wait for it together could join in either order.
+        REQUIRE(TestHelpers::pacedPump(
+            3000, [&s] { return s->isPlaying(); },
+            [] {
+              YSE::System().update();
+              YSE::System().renderOffline(1);
+            },
+            1));
+        sounds.push_back(std::move(s));
+      }
+      pump(4);
+      YSE::System().renderOffline(64); // every ramp of the engine has settled
+
+      for (auto& v : voices)
+        v.reset();
+      g_capture.arm(width);
+      for (int b = 0; b < kBlocks; ++b) {
+        YSE::System().update();
+        YSE::System().renderOffline(1);
+      }
+      g_capture.disarm();
+      CHECK(g_capture.capturedBlocks() == kBlocks);
+      std::vector<float> result = g_capture.samples();
+      sounds.clear();
+      pump(16); // the voices are free for the next run
+      return result;
+    };
+
+    const std::vector<float> first = render(true);
+    const std::vector<float> second = render(false);
+    float peak = 0.f;
+    for (float s : first)
+      peak = std::max(peak, std::fabs(s));
+    CHECK(peak > 0.05f);
+    CHECK(firstDifference(first, second) == -1);
+
+    YSE::System().maxSounds(previousMaxSounds);
+    parent.clearSend(0);
+    capture.setDSP(nullptr);
     pump(8);
   }
 

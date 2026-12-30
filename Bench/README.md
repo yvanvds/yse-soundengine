@@ -91,6 +91,9 @@ together with every step's recorded baseline and A/B.
   the duration of the run and is restored to the auto-sized default (-1)
   afterwards: 0 renders everything on the calling thread (the serial
   reference), -1 is the auto count (physical cores − 1, capped at 8).
+- **Voice slices.** `BenchHelpers::engineInitOffline()` has channels divide
+  their sounds by measured cost, as with a device. An offline render of an
+  application does not measure (#1678).
 - **Counters.** `per_block` and `per_channel_job` (wall time per block, and
   per block divided by the scene's channel count — at W = 0 the cost of one
   channel job); `serial` = 1 when the scheduler's serial gate kept the last

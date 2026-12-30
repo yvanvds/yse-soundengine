@@ -122,8 +122,10 @@ Bool YSE::CHANNEL::implementationObject::connect(YSE::SOUND::implementationObjec
   s->parent = this;
   // Joining a slice does not change the render graph: only pickSlice()
   // opening a new slice marks it dirty.
-  const float perSound = CHANNEL::Manager().getCostBalancing() ? soundCost() : 0.f;
-  voiceSlice& slice = pickSlice(perSound);
+  const slicePolicy policy = CHANNEL::Manager().getSlicePolicy();
+  const float perSound = policy == slicePolicy::byCost ? soundCost() : 0.f;
+  voiceSlice& slice =
+      pickSlice(perSound, policy == slicePolicy::offline ? OFFLINE_SLICE_CAPACITY : SLICE_CAPACITY);
   // Keep the slice's cost estimate in step with its membership until the next
   // sample measures it (issue #861): one more sound at this slice's own
   // per-sound cost, or the channel's for a slice that has none yet.
@@ -178,16 +180,17 @@ YSE::CHANNEL::voiceSlice& YSE::CHANNEL::implementationObject::openSlice() {
   return slice;
 }
 
-YSE::CHANNEL::voiceSlice& YSE::CHANNEL::implementationObject::pickSlice(float perSound) {
+YSE::CHANNEL::voiceSlice& YSE::CHANNEL::implementationObject::pickSlice(float perSound,
+                                                                        Int capacity) {
   voiceSlice* best = &slices[0];
   if (perSound <= 0.f) {
-    // Unmeasured (#860): least-loaded by count; ties go to the lowest index,
+    // Unmeasured (#860) or offline (#1678): least-loaded by count; ties go to the lowest index,
     // so the assignment is a pure function of connect order. A new slice only
     // once every active one is full.
     for (Int i = 1; i < activeSlices; ++i) {
       if (slices[(std::size_t)i].count < best->count) best = &slices[(std::size_t)i];
     }
-    if (best->count >= SLICE_CAPACITY && activeSlices < MAX_SLICES) best = &openSlice();
+    if (best->count >= capacity && activeSlices < MAX_SLICES) best = &openSlice();
     return *best;
   }
 

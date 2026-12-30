@@ -71,6 +71,8 @@ workers, which take whichever tasks are free.
   when one grows more expensive than waking a worker. Put sounds on the
   channels you want to mix them on. Adding channels does not make the render
   faster.
+  ``System().renderOffline()`` does not measure: it divides the sounds by their
+  number, so how long they take does not change the output.
 - **Small scenes stay on one thread.** When a whole block costs less than
   waking a worker, no worker is woken for it: the audio thread renders it,
   helped only by workers still awake from the block before. After a short spin at the end of a block, idle workers sleep

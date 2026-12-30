@@ -43,7 +43,7 @@ A *zone* is a region in space with a return and a reverb. A *source* is a note o
 | A zone that is not in use | Sleeps, and wakes in the same block. No click, no cut tail |
 | The old `YSE::reverb` | Stays beside it, unchanged. The documentation starts with zones |
 | Virtual sounds | A sound counts by what is heard of it, direct and wet together |
-| Offline | The same input gives the same output. One fault of the engine stands in the way ([#1678](https://github.com/yvanvds/yse-soundengine/issues/1678)) |
+| Offline | The same input gives the same output. Two faults of the engine stand in the way ([#1680](https://github.com/yvanvds/yse-soundengine/issues/1680), [#1681](https://github.com/yvanvds/yse-soundengine/issues/1681)) |
 
 ## What a zone is
 
@@ -401,10 +401,17 @@ An offline render gives the same samples each time, and this design keeps to tha
 - the tunings come from the name of the zone;
 - sleeping goes by level.
 
-**One thing in the engine is in the way today.** The sounds of a channel are divided over threads by the time
-they took, which is different in each run. With 90 sounds two renders differ in the last bits, at most
--153 dBFS. That is [#1678](https://github.com/yvanvds/yse-soundengine/issues/1678), it is there without zones
-too, and nobody hears it. A test that compares bits turns that balancing off, as the existing ones do.
+**Two things in the engine are in the way today**, without zones too:
+
+- the block in which a new sound starts depends on how fast the machine sets it up
+  ([#1680](https://github.com/yvanvds/yse-soundengine/issues/1680)). A test that compares bits first waits
+  until each sound plays, one after the other, as the existing one does;
+- doppler goes by the clock on the wall
+  ([#1681](https://github.com/yvanvds/yse-soundengine/issues/1681)).
+
+A third one is solved: an offline render no longer divides the sounds of a channel over threads by the time
+they took, which made two renders differ in the last bits
+([#1678](https://github.com/yvanvds/yse-soundengine/issues/1678)).
 
 ## The old way
 
