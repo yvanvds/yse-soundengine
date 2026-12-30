@@ -302,9 +302,14 @@ YSE_C_API YseStatus yse_synth_add_voices_patcher(YseSynth* h, YsePatcher* patche
    A `group` is one call that added voices, numbered from 0 in the order of the
    calls. Its parameters are there right after that call, before the synth is
    attached, and its list never changes. YSE_VOICE_VA, YSE_VOICE_STRING,
-   YSE_VOICE_MODAL, YSE_VOICE_REED, YSE_VOICE_WAVETABLE, YSE_VOICE_DRUMS and
-   YSE_VOICE_GRANULAR have parameters. A group of another type has none: its count is 0. The
-   parameters of patch voices are those of their patcher.
+   YSE_VOICE_MODAL, YSE_VOICE_REED, YSE_VOICE_WAVETABLE, YSE_VOICE_DRUMS,
+   YSE_VOICE_GRANULAR and YSE_VOICE_MATRIX_FM have parameters. A group of another type has
+   none: its count is 0. The parameters of patch voices are those of their patcher.
+
+   YSE_VOICE_MATRIX_FM is FM with six operators, which start as sines. Those of each are
+   op1_* to op6_*, such as op2_ratio. mod_2_to_1 is how far the second moves the phase of
+   the first, in radians, and so on for each pair. For the patches of a DX7 there is
+   YSE_VOICE_FM.
 
    YSE_VOICE_DRUMS is a drum kit on the notes of General MIDI: 35 and 36 kick, 38 and
    40 snare, 39 clap, 42 and 44 closed hat, 46 open hat, 41, 43, 45, 47, 48 and 50 the

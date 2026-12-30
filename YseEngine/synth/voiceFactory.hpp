@@ -24,13 +24,14 @@ namespace YSE {
     enum VOICE_TYPE {
       VOICE_SINE, ///< ``sineVoice``: a sine with an ADSR envelope. No parameter list.
       VOICE_VA, ///< ``vaVoice``: virtual analog and wavetable.
-      VOICE_FM, ///< ``fmVoice``: six-operator FM. No parameter list.
+      VOICE_FM, ///< ``fmVoice``: the FM of a DX7, for its patches. No parameter list.
       VOICE_STRING, ///< ``stringVoice``: a plucked or struck string.
       VOICE_MODAL, ///< ``modalVoice``: a struck bar, bell, plate, skin or glass.
       VOICE_REED, ///< ``reedVoice``: a clarinet.
       VOICE_WAVETABLE, ///< ``wavetableVoice``: two wavetable oscillators and a filter.
       VOICE_DRUMS, ///< ``drumVoice``: a drum kit on the General MIDI notes.
       VOICE_GRANULAR, ///< ``granularVoice``: a sample buffer as a cloud of grains.
+      VOICE_MATRIX_FM, ///< ``matrixFmVoice``: six operators with a free modulation matrix.
       VOICE_TYPE_COUNT_, ///< Sentinel: number of types, not a valid value. Keep last.
     };
 

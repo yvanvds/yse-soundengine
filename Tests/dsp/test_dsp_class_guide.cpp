@@ -152,6 +152,25 @@ TEST_SUITE("dsp") {
     CHECK(Peak(left) + Peak(right) > 0.f);
   }
 
+  TEST_CASE("dsp class guide: fm") {
+    // [guide-fm]
+    DSP::fmMatrix bell;
+    DSP::fmMatrix::settings op = bell.get(0); // the first operator is the one that is heard
+    op.decay = 4.f; // seconds
+    op.sustain = 0.f;
+    bell.set(0, op);
+    op.ratio = 3.5f; // the second one, at 3.5 times the pitch of the note
+    op.decay = 2.f;
+    bell.set(1, op).modulation(1, 0, 3.f); // moves the phase of the first by 3 radians
+
+    bell.start(440.f, 0.9f); // a note
+    DSP::buffer& out = bell(); // one block
+    bell.release(); // its key comes up
+    // [/guide-fm]
+    CHECK(Finite(out));
+    CHECK(Peak(out) > 0.f);
+  }
+
   TEST_CASE("dsp class guide: drums") {
     // [guide-drums]
     DSP::hiHat closed;

@@ -18,6 +18,7 @@
 #include <filesystem>
 #include <fstream>
 #include <limits>
+#include <set>
 #include <sndfile.hh>
 #include <string>
 #include <system_error>
@@ -2283,6 +2284,51 @@ TEST_SUITE("synthcapi") {
         CHECK(std::string(yse_last_error()).find("no granular voices") != std::string::npos);
       }
       yse_clear_last_error();
+      in.leave();
+    }
+    yse_system_close(yse_system_get());
+    yse_system_request_sample_rate(yse_system_get(), requested);
+  }
+
+  TEST_CASE("c-api synth: a matrix FM voice is made, set and played (#1602)") {
+    const unsigned int requested = yse_system_get_requested_sample_rate(yse_system_get());
+    for (const unsigned int rate : {44100u, 48000u}) {
+      CAPTURE(rate);
+      PatchSynth in;
+      yse_system_close(in.sys);
+      yse_system_request_sample_rate(in.sys, rate);
+      if (yse_system_init_offline(in.sys) != YSE_OK) break;
+      in.syn = yse_synth_create();
+      REQUIRE(yse_synth_add_voices(in.syn, YSE_VOICE_FM, 1, 2, 0, 127) == YSE_OK);
+      REQUIRE(yse_synth_add_voices(in.syn, YSE_VOICE_MATRIX_FM, 4, 1, 0, 127) == YSE_OK);
+      CHECK(yse_synth_get_parameter_count(in.syn, 0) == 0);
+      const unsigned int count = yse_synth_get_parameter_count(in.syn, 1);
+      CHECK(count == 6 * 16 + 6 * 6 + 3);
+      std::set<std::string> names;
+      for (unsigned int i = 0; i < count; ++i) {
+        char name[64];
+        CHECK(yse_synth_get_parameter_name(in.syn, 1, i, name, sizeof(name)) < sizeof(name));
+        names.insert(name);
+      }
+      CHECK(names.size() == count);
+      for (const char* const name : {"op1_ratio", "op6_level", "mod_2_to_1", "mod_6_to_6"})
+        CHECK(names.count(name) == 1);
+      CHECK(yse_synth_set_parameter(in.syn, 1, "op1_release", 0.05f) == YSE_OK);
+      CHECK(yse_synth_set_parameter(in.syn, 1, "mod_2_to_1", 2.f) == YSE_OK);
+      CHECK(yse_synth_set_parameter(in.syn, 1, "mod_7_to_1", 2.f) == YSE_ERR_INVALID_ARGUMENT);
+      yse_clear_last_error();
+      in.play(5);
+
+      yse_synth_note_on(in.syn, 1, 60, 1.f);
+      CHECK(in.level(in.blocks(0.3)) > 0.1f);
+      // While it sounds: nothing is heard, and then another operator.
+      CHECK(yse_synth_set_parameter(in.syn, 1, "op1_output", 0.f) == YSE_OK);
+      CHECK(in.level(in.blocks(0.4)) < 0.001f);
+      CHECK(yse_synth_set_parameter(in.syn, 1, "op2_output", 1.f) == YSE_OK);
+      CHECK(yse_synth_set_parameter(in.syn, 1, "op2_release", 0.05f) == YSE_OK);
+      CHECK(in.level(in.blocks(0.3)) > 0.1f);
+      yse_synth_note_off(in.syn, 1, 60, 0.f);
+      CHECK(in.level(in.blocks(0.3)) == 0.f);
       in.leave();
     }
     yse_system_close(yse_system_get());

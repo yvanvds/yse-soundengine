@@ -77,7 +77,7 @@ for each and set them while notes sound, without knowing the voice type. Ask the
 synth with :cpp:func:`YSE::synth::parameterList`; see
 :ref:`the instruments tutorial <tutorial-voice-parameters>`. Of the built-in
 voices the virtual-analog one, the string, the modal one, the reed, the wavetable
-one, the drum kit and the granular one have a list.
+one, the drum kit, the granular one and the matrix FM one have a list.
 
 .. doxygenfile:: synth/voiceParameters.hpp
    :project: libYSE
@@ -262,6 +262,47 @@ the disk) and plays it as a multi-layer sampler voice. See :doc:`/tutorials/08_i
 .. doxygenfile:: synth/residentSample.hpp
    :project: libYSE
 
+.. _synth-which-fm:
+
+Which FM voice
+--------------
+
+There are two, and they share nothing but the principle. Take :cpp:class:`fmVoice
+<YSE::SYNTH::fmVoice>` to play the patches of a DX7, and :cpp:class:`matrixFmVoice
+<YSE::SYNTH::matrixFmVoice>` for a sound of your own:
+
+.. list-table::
+   :header-rows: 1
+   :widths: 24 38 38
+
+   * -
+     - ``fmVoice``
+     - ``matrixFmVoice``
+   * - Where the sound comes from
+     - A patch from a DX7 bank (``.syx``)
+     - Parameters by name, such as ``op2_ratio``
+   * - What modulates what
+     - One of 32 algorithms, with one feedback loop
+     - Any operator any other, and itself, in loops too
+   * - Waves
+     - Sines
+     - Sines and six others
+   * - Tuning
+     - In the steps of a DX7
+     - Any ratio, or any fixed frequency
+   * - A change is heard
+     - At the next note
+     - In the notes that sound, smoothly
+   * - Aliasing
+     - As a DX7
+     - Less, with ``quality`` at ``2x`` or ``4x``
+   * - Cost
+     - The least
+     - About four times as much for two operators at ``1x``, and more with more operators
+       and a higher ``quality``
+
+``matrixFmVoice`` does not load DX7 patches.
+
 FM voice and DX7 banks
 ----------------------
 
@@ -275,6 +316,18 @@ plus the SysEx importer that fills patches from a vintage DX7 bank dump.
    :project: libYSE
 
 .. doxygenfile:: dsp/fm/dx7Sysex.hpp
+   :project: libYSE
+
+Matrix FM voice
+---------------
+
+Six operators, each with an envelope, a wave and a tuning of its own. ``mod_2_to_1`` is
+how far the second one moves the phase of the first, in radians, and there is one such
+parameter for every pair. ``op1_output`` says how much of the first is heard. See
+:ref:`the instruments tutorial <tutorial-matrix-fm>` for a sound that is built up step by
+step. The operators are :cpp:class:`YSE::DSP::fmMatrix`.
+
+.. doxygenfile:: synth/matrixFmVoice.hpp
    :project: libYSE
 
 Per-note 3D positioning

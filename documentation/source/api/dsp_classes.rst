@@ -56,7 +56,7 @@ Signal generators
 -----------------
 
 Oscillators, noise, a plucked or struck string, struck bars, bells and plates, a
-clarinet, drums, envelopes, ramps and the phasor toolkit: classes that make a signal, or
+clarinet, drums, FM, envelopes, ramps and the phasor toolkit: classes that make a signal, or
 shape a 0 to 1 phase ramp into rhythms. Most take a frequency as a number or a
 buffer, and the envelopes are triggered by calls or by a gate signal.
 
@@ -73,6 +73,17 @@ A :cpp:class:`YSE::DSP::wavetableOscillator` plays a
    :language: cpp
    :start-after: // [guide-wavetable]
    :end-before: // [/guide-wavetable]
+   :dedent:
+
+.. _dsp-classes-fm:
+
+A :cpp:class:`YSE::DSP::fmMatrix` is a note of FM: six operators that modulate each other
+in any way:
+
+.. literalinclude:: ../../../Tests/dsp/test_dsp_class_guide.cpp
+   :language: cpp
+   :start-after: // [guide-fm]
+   :end-before: // [/guide-fm]
    :dedent:
 
 .. _dsp-classes-drums:

@@ -12,6 +12,7 @@
 #include "../dsp/fm/fmVoice.hpp"
 #include "drumVoice.hpp"
 #include "granularVoice.hpp"
+#include "matrixFmVoice.hpp"
 #include "modalVoice.hpp"
 #include "reedVoice.hpp"
 #include "sineVoice.hpp"
@@ -42,6 +43,8 @@ namespace YSE {
         return std::make_unique<drumVoice>();
       case VOICE_GRANULAR:
         return std::make_unique<granularVoice>();
+      case VOICE_MATRIX_FM:
+        return std::make_unique<matrixFmVoice>();
       case VOICE_TYPE_COUNT_:
         break;
       }

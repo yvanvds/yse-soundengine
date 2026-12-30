@@ -98,6 +98,7 @@ set(YSE_TEST_SOURCES
   dsp/test_buffer_player.cpp
   dsp/test_groove_player.cpp
   dsp/test_grain_player.cpp
+  dsp/test_fm_matrix.cpp
   dsp/test_smoother.cpp
   utils/test_atomic.cpp
   utils/test_vector.cpp
@@ -616,6 +617,7 @@ set(YSE_TEST_SOURCES
   synth/test_wavetable_voice.cpp
   synth/test_drum_voice.cpp
   synth/test_granular_voice.cpp
+  synth/test_matrix_fm_voice.cpp
   # The render_voice tool (#1586).
   synth/test_render_voice.cpp
   "${CMAKE_SOURCE_DIR}/tools/render_voice/voiceRender.cpp"

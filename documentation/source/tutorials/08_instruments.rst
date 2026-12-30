@@ -352,7 +352,7 @@ A new value is heard in the next block, also in the notes that sound. ``set``
 brings a value into its range, and returns ``false`` for a name that is not
 there. Each group has values of its own. The list stays valid when ``proto`` is
 gone, and ``parameterList`` returns null for voices without one, such as the
-sampler and the FM voice.
+sampler and ``fmVoice``.
 
 When the synth has a name, a script or a patch reaches the same parameters by
 address, in all groups at once: ``synth.lead.param.filter_cutoff``. In C,
@@ -531,6 +531,52 @@ another recording as well. In C the voice type is ``YSE_VOICE_GRANULAR``, and
 ``yse_synth_set_sample_buffer`` gives it the recording. In a patch, ``~grains`` makes the
 same cloud, in stereo.
 
+.. _tutorial-matrix-fm:
+
+FM of your own
+--------------
+
+``fmVoice`` plays the patches of a DX7. To make an FM sound yourself, take
+:cpp:class:`YSE::SYNTH::matrixFmVoice`: six sines, the operators, of which any can modulate
+any other. Here the second one makes the first brighter, and does so less and less:
+
+.. code-block:: cpp
+
+   #include "synth/matrixFmVoice.hpp"
+
+   YSE::SYNTH::matrixFmVoice proto;          // must outlive the synth's setup
+   YSE::synth synth;
+   synth.create().addVoices(proto, 8);
+
+   auto list = synth.parameterList(0);
+   list->set("mod_2_to_1", 3.f);             // radians: more is brighter
+   list->set("op2_decay", 0.8f);             // seconds
+   list->set("op2_sustain", 0.f);
+   list->set("op2_velocity", 1.f);           // brighter when it is struck harder
+
+The ratio of the two decides what it sounds like. Whole numbers are in tune, and others
+sound like metal:
+
+.. code-block:: cpp
+
+   list->set("op2_ratio", 1.f);              // a brass instrument, or a bass
+   list->set("op2_ratio", 14.f);             // the tine of an electric piano; at 1 radian
+   list->set("op2_ratio", 3.51f);            // a bell
+
+From here on it is no DX7 any more. An operator can modulate itself, and operators can do so
+in a ring. They can have other waves, and all of it moves while a note sounds:
+
+.. code-block:: cpp
+
+   list->set("mod_2_to_2", 1.5f);            // feedback: the sine becomes a saw
+   list->set("mod_1_to_2", 0.8f);            // and now they modulate each other
+   list->set("op1_wave", YSE::DSP::fmMatrix::TRIANGLE);
+   list->set("op3_output", 0.5f);            // the third one is heard as well
+   list->set("quality", 2.f);                // "4x": less that folds back in high notes
+
+In C the voice type is ``YSE_VOICE_MATRIX_FM``. :ref:`synth-which-fm` compares the two FM
+voices.
+
 Hearing the parameters
 ----------------------
 
@@ -551,6 +597,8 @@ What you learned
 - ``drumVoice`` is a drum kit on the General MIDI notes; a clip plays it, and a position
   handler gives each drum its place.
 - ``granularVoice`` plays a sample buffer as a cloud of grains, at the pitch of the key.
+- ``matrixFmVoice`` has six FM operators that modulate each other in any way, with
+  parameters by name.
 - ``dx7SysEx::loadBank(path, bank)`` parses a DX7 ``.syx``; apply a patch to
   an ``fmVoice`` with ``setPatch``, which lands on the next note-on.
 

@@ -422,6 +422,16 @@ and :cpp:class:`YSE::SYNTH::reedVoice` plays one for each note.
 .. doxygenfile:: dsp/physical/reedModel.hpp
    :project: libYSE
 
+FM
+--
+
+Six operators that modulate each other through a matrix, with any loop, for one note.
+:cpp:class:`YSE::SYNTH::matrixFmVoice` plays them from a keyboard. See :ref:`the guide
+<dsp-classes-fm>` for an example.
+
+.. doxygenfile:: dsp/fm/fmMatrix.hpp
+   :project: libYSE
+
 Drums
 -----
 

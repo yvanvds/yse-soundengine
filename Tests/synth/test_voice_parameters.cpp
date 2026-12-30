@@ -201,7 +201,7 @@ TEST_SUITE("synth") {
             (type == YSE::SYNTH::VOICE_VA || type == YSE::SYNTH::VOICE_STRING ||
              type == YSE::SYNTH::VOICE_MODAL || type == YSE::SYNTH::VOICE_REED ||
              type == YSE::SYNTH::VOICE_WAVETABLE || type == YSE::SYNTH::VOICE_DRUMS ||
-             type == YSE::SYNTH::VOICE_GRANULAR));
+             type == YSE::SYNTH::VOICE_GRANULAR || type == YSE::SYNTH::VOICE_MATRIX_FM));
       if (list == nullptr) continue;
 
       // A clone plays the same settings.

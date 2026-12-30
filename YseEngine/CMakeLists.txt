@@ -81,6 +81,7 @@ set(YSE_SRCS
   dsp/modules/sineWave.cpp
   dsp/modules/underWater.cpp
   dsp/fm/fmPatch.cpp
+  dsp/fm/fmMatrix.cpp
   dsp/fm/fmVoice.cpp
   dsp/fm/dx7Sysex.cpp
   dsp/fm/msfa/sin.cc
@@ -654,6 +655,7 @@ set(YSE_SRCS
   synth/wavetableVoice.cpp
   synth/drumVoice.cpp
   synth/granularVoice.cpp
+  synth/matrixFmVoice.cpp
   synth/vaADSR.cpp
   synth/vaVoice.cpp
   synth/residentSample.cpp
