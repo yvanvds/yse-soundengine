@@ -532,9 +532,8 @@ namespace YSE {
               } else {
                 slot.position = slot.pendPosition;
               }
-              // The panner's smoothing ramp starts from the faded-to-zero gain,
-              // so the new note fades up from silence at its own direction — no
-              // positional glide from the stolen note (design §11).
+              // The new note starts in its own direction: no positional glide from
+              // the stolen note (design §11).
               slot.panner.reset();
               slot.intent = SS_WANTSTOPLAY;
             }
@@ -677,13 +676,15 @@ namespace YSE {
         if (!k.held()) {
           // Over, so it is not heard. It can have been a key switch, though.
           ++eventCounter;
+          noteLink link;
+          link.channel = k.channel;
           for (auto& g : groups) {
             if (g.keyboard == nullptr || !groupMatches(g, k.channel, k.note) ||
                 g.keyboard->heard == eventCounter)
               continue;
             g.keyboard->heard = eventCounter;
             g.keyboard->state->noteOn(k.note, k.velocity, channelFor(k.channel).controller.data(),
-                                      noteLink{});
+                                      link);
             g.keyboard->state->noteOff(k.note);
           }
           return;
@@ -1029,6 +1030,7 @@ namespace YSE {
         keyboard.heardNote = note;
         noteLink link = linkFor(keyboard, channel, note);
         if (!takesLine) link = noteLink{link.legato}; // it leaves the others alone
+        link.channel = channel;
         keyboard.sounds =
             keyboard.state->noteOn(note, velocity, channelFor(channel).controller.data(), link);
         keyboard.slurred = link.slurred;
@@ -1201,7 +1203,7 @@ namespace YSE {
       unheard.releaseAll(channel);
       for (auto& g : groups) {
         if (g.keyboard != nullptr && (channel == 0 || groupHears(g, channel))) {
-          g.keyboard->state->allNotesOff();
+          g.keyboard->state->channelNotesOff(channel);
           for (int c = 1; c <= kNumChannels; ++c) {
             if (channel == 0 || channelIndex(channel) == channelIndex(c))
               g.keyboard->held[static_cast<size_t>(channelIndex(c))].reset();
@@ -1251,7 +1253,7 @@ namespace YSE {
         if (groupHears(g, channel)) {
           lineFor(g, channel).keysUp(sustain);
           if (g.keyboard != nullptr) {
-            g.keyboard->state->allNotesOff();
+            g.keyboard->state->channelNotesOff(channel);
             g.keyboard->held[index].releaseAll(sustain);
           }
         }
@@ -1755,10 +1757,10 @@ namespace YSE {
       // Reset the panner so the new note pans clean from its own direction.
       if (positionHandler* h = handlerFor(group, i)) {
         s.position = h->noteOn(buildContext(group, i));
-        if (intent == SS_WANTSTOPLAY) s.panner.reset();
       } else {
         s.position = Pos(0.f);
       }
+      if (intent == SS_WANTSTOPLAY) s.panner.reset();
       s.intent = intent;
     }
 

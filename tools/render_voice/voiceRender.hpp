@@ -27,6 +27,7 @@ namespace voiceRender {
     SWELLS, // long notes in which the breath controller goes up and down
     CHORDS, // one chord four times, each time with other voices
     SLURS, // a melody with one voice, first slurred and then with separate notes
+    BEAT, // each drum of the kit alone, and then five bars of a pattern
   };
 
   struct preset {

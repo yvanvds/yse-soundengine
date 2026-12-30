@@ -367,7 +367,12 @@ switch later in the same block, or during a steal fade, cannot reach that note.
 With each NOTE_ON the state gets a `noteLink` (#1474): whether another note of
 the instrument is held on the channel, by its key or by a pedal
 (`SYNTH::heldNotes`, §5), and, in the [legato mode](#legato-mode), the slur from
-that note. A key whose `noteOn()` returned false is not a held note.
+that note. A key whose `noteOn()` returned false is not a held note. The link also has the
+channel of the note, and all-notes-off calls `channelNotesOff(channel)`, for an instrument
+on all channels that keeps them apart: `drumVoice`, whose closed hat stops the open hat on
+its own channel only, and whose drums stop at all-notes-off but not when their key comes up
+(#1600). It writes both down as a place in the order of arrival, and each voice compares
+that with the place of its note.
 
 A `keyboardState` also hears the controllers of its channel (#1472). `noteOn()`
 gets the channel's 128 values. `controller()` hears each change with the value
@@ -622,7 +627,7 @@ sostenuto).
 ### Legato mode
 
 `legato(on, offset, crossfade, glide)` slurs overlapping notes (#1474); off by
-default. It concerns the voice types with a `keyboardState`, which is the
+default. It concerns the voice types with a `keyboardState` that `slurs()`, which is the
 sampler; other voices play as without it. When a NOTE_ON finds another held note
 of the same instrument on its channel, and that note has a voice, then:
 

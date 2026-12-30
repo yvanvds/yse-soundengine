@@ -17,6 +17,7 @@ add_executable(yse_benchmarks
   dsp/bench_modal_voice.cpp
   dsp/bench_reed_voice.cpp
   dsp/bench_wavetable_voice.cpp
+  dsp/bench_drum_voice.cpp
   dsp/bench_oversampler.cpp
   dsp/bench_analog_filter.cpp
   dsp/bench_saturator.cpp

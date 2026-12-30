@@ -650,6 +650,7 @@ set(YSE_SRCS
   synth/modalVoice.cpp
   synth/reedVoice.cpp
   synth/wavetableVoice.cpp
+  synth/drumVoice.cpp
   synth/vaADSR.cpp
   synth/vaVoice.cpp
   synth/residentSample.cpp

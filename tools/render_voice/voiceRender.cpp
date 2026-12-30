@@ -119,8 +119,63 @@ namespace {
     return events;
   }
 
+  // Each drum of the General MIDI kit alone, and then five bars: four of a pattern, with
+  // the clap from the third on, and one that goes over the toms to a last hit.
+  std::vector<event> beat() {
+    constexpr int KICK = 36;
+    constexpr int SNARE = 38;
+    constexpr int CLAP = 39;
+    constexpr int CLOSED = 42;
+    constexpr int PEDAL = 44;
+    constexpr int OPEN = 46;
+    constexpr double STEP = 60.0 / 108.0 / 4.0; // a sixteenth
+    std::vector<event> events;
+    const auto hit = [&events](double at, int note, float velocity) {
+      events.push_back({at, note, velocity});
+      events.push_back({at + 0.05, note, 0.0f}); // it rings on
+    };
+    double now = 0.0;
+    for (const int note : {KICK, SNARE, CLAP, CLOSED, OPEN, PEDAL, 41, 43, 45, 47, 48, 50}) {
+      hit(now, note, 0.9f);
+      now += 0.5;
+    }
+    now += 0.5;
+    for (int bar = 0; bar < 5; ++bar) {
+      const auto play = [&](int step, int note, float velocity) {
+        hit(now + STEP * (16 * bar + step), note, velocity);
+      };
+      for (const int step : {0, 7, 10})
+        play(step, KICK, step == 7 ? 0.7f : 1.0f);
+      if (bar == 4) {
+        int step = 4;
+        for (const int tom : {50, 48, 47, 45, 43, 41}) {
+          play(step++, tom, 0.9f);
+          play(step++, tom, 0.65f);
+        }
+        play(16, KICK, 1.0f);
+        play(16, OPEN, 0.9f);
+        break;
+      }
+      for (const int step : {4, 12}) {
+        play(step, SNARE, 0.95f);
+        if (bar >= 2) play(step, CLAP, 0.8f);
+      }
+      for (const int step : {9, 15}) // softly
+        play(step, SNARE, 0.3f);
+      for (int step = 0; step < 14; step += 2)
+        play(step, CLOSED, step % 4 == 0 ? 0.8f : 0.5f);
+      play(14, OPEN, 0.8f); // until the next bar, or the pedal
+      if (bar % 2 == 1) play(15, PEDAL, 0.6f);
+    }
+    std::stable_sort(events.begin(), events.end(),
+                     [](const event& a, const event& b) { return a.time < b.time; });
+    return events;
+  }
+
   std::vector<event> phrase(voiceRender::playing how) {
     switch (how) {
+    case voiceRender::BEAT:
+      return beat();
     case voiceRender::SWELLS:
       return swells();
     case voiceRender::CHORDS:
@@ -625,6 +680,54 @@ namespace voiceRender {
           wavetableSweep("diode", "lowpass_24", "1"),
           wavetableSweep("sallen_key", "lowpass_12", "0.25"),
           wavetableSweep("state_variable", "bandpass", "0.17")}},
+        {"drums",
+         YSE::SYNTH::VOICE_DRUMS,
+         {{"round",
+           {{"kick_pitch", "46"},
+            {"kick_decay", "0.8"},
+            {"kick_drop", "20"},
+            {"kick_drop_time", "0.12"},
+            {"kick_click", "0.15"},
+            {"kick_drive", "0.1"},
+            {"snare_pitch", "165"},
+            {"snare_tone", "0.6"},
+            {"snare_snap", "0.45"},
+            {"snare_brightness", "0.3"},
+            {"clap_pitch", "900"},
+            {"hat_closed_metal", "0.4"},
+            {"hat_closed_brightness", "0.3"},
+            {"hat_open_metal", "0.4"},
+            {"hat_open_brightness", "0.3"},
+            {"hat_open_decay", "0.9"},
+            {"tom_pitch", "75"},
+            {"tom_decay", "0.9"},
+            {"tom_noise", "0.15"},
+            {"variation", "0.15"}},
+           BEAT},
+          {"hard",
+           {{"kick_pitch", "55"},
+            {"kick_decay", "0.35"},
+            {"kick_drop", "42"},
+            {"kick_drop_time", "0.05"},
+            {"kick_click", "0.9"},
+            {"kick_drive", "0.85"},
+            {"snare_pitch", "210"},
+            {"snare_decay", "0.12"},
+            {"snare_snap", "0.85"},
+            {"snare_brightness", "0.8"},
+            {"clap_pitch", "1500"},
+            {"clap_decay", "0.2"},
+            {"hat_closed_metal", "0.9"},
+            {"hat_closed_brightness", "0.7"},
+            {"hat_closed_decay", "0.05"},
+            {"hat_open_metal", "0.9"},
+            {"hat_open_brightness", "0.7"},
+            {"hat_open_decay", "0.5"},
+            {"tom_decay", "0.35"},
+            {"tom_drop", "10"},
+            {"tom_noise", "0.6"},
+            {"variation", "0.05"}},
+           BEAT}}},
     };
     return all;
   }

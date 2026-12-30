@@ -644,10 +644,10 @@ The handler follows the audio, not a separate schedule:
 2. **When the fade reaches 0** and the slot resets, the slot's handler is
    **re-seeded** for the new note: `noteOn(ctx)` runs with the *new*
    note's `voiceContext`, returning the new note's initial position, and
-   the slot's `panner` is reset to that position (`gainDirty` forces a
-   clean recompute; the smoothing ramp starts from the faded-to-zero gain,
-   so the new note fades *up* from silence at its own direction — no
-   positional glide from the stolen note's last position to the new one).
+   the slot's `panner` is reset to that position: the new note has the
+   gains of its own direction from its first sample on — no positional
+   glide from the stolen note's last position to the new one. The same
+   goes for a note in a free slot (#1600).
    Without a handler the new note starts at the last `NOTE_POSITION` it was
    sent during the fade, or at the origin (#1500).
    When the stolen note has not had its first block there is no fade, and

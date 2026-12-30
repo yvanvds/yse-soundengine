@@ -10,6 +10,7 @@
 #include "voiceFactory.hpp"
 
 #include "../dsp/fm/fmVoice.hpp"
+#include "drumVoice.hpp"
 #include "modalVoice.hpp"
 #include "reedVoice.hpp"
 #include "sineVoice.hpp"
@@ -36,6 +37,8 @@ namespace YSE {
         return std::make_unique<reedVoice>();
       case VOICE_WAVETABLE:
         return std::make_unique<wavetableVoice>();
+      case VOICE_DRUMS:
+        return std::make_unique<drumVoice>();
       case VOICE_TYPE_COUNT_:
         break;
       }

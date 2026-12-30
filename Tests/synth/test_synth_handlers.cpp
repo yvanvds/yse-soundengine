@@ -26,6 +26,7 @@
 
 #include "yse.hpp"
 #include "sound/soundInterface.hpp"
+#include "synth/drumVoice.hpp"
 #include "synth/positionHandler.hpp"
 #include "synth/positionHandlers.hpp"
 #include "synth/sineVoice.hpp"
@@ -76,6 +77,42 @@ namespace {
 
   private:
     SlowCloneVoice(const SlowCloneVoice&) = default;
+  };
+
+  // A drum kit around the listener.
+  class KitPlaces : public YSE::SYNTH::positionHandler {
+  public:
+    YSE::SYNTH::positionHandler* clone() override {
+      return new KitPlaces(*this);
+    }
+    YSE::Pos noteOn(const YSE::SYNTH::voiceContext& hit) override {
+      return placeOf(hit.note);
+    }
+    YSE::Pos update(const YSE::SYNTH::voiceContext& hit, Flt) override {
+      return placeOf(hit.note);
+    }
+
+  private:
+    static YSE::Pos placeOf(int note) {
+      switch (note) {
+      case 35:
+      case 36:
+        return {0.f, 0.f, 3.f}; // the kick in front
+      case 38:
+      case 40:
+        return {1.f, 0.f, 3.f};
+      case 39:
+        return {0.f, 0.f, -3.f}; // the clap behind
+      case 42:
+      case 44:
+      case 46:
+        return {-3.f, 0.f, 1.f}; // the hats on the left
+      default: { // the toms from right to left
+        const float around = 0.35f * static_cast<float>(note - 45);
+        return {-3.f * std::sin(around), 0.f, 3.f * std::cos(around)};
+      }
+      }
+    }
   };
 
   // A handler that echoes voiceContext fields straight into a position, so a
@@ -543,6 +580,44 @@ TEST_SUITE("synthhandlers") {
     pump(4);
     YSE::System().close();
     CHECK(true);
+  }
+
+  // The kit of documentation/source/tutorials/08_instruments.rst.
+  TEST_CASE("synthhandlers: a clip plays a drum kit with a place for each drum (#1600)") {
+    YSE::System().close();
+    if (!YSE::System().initOffline()) return;
+    YSE::SYNTH::drumVoice kit;
+    KitPlaces places;
+    {
+      YSE::synth synth;
+      synth.create().addVoices(kit, 16, 10).positionHandler(places);
+      YSE::sound sound;
+      sound.create(synth);
+      REQUIRE(bringToReady(synth, 16));
+      sound.play();
+      const std::vector<YSE::clipEvent> bar = {
+          {0.0, 0.1, 10, 36, 1.0f, 0.f},
+          {0.0, 0.1, 10, 42, 0.7f, 0.f},
+          {0.0, 0.1, 10, 50, 0.7f, 0.f},
+      };
+      YSE::System().createClock("kit", 120.f);
+      YSE::clip clip;
+      REQUIRE(clip.create("kit"));
+      clip.setEvents(bar).loopLength(1.0).connect(synth).play();
+      // Within one beat: half a second.
+      int blocks = 0;
+      for (; blocks < 200 && synth.getVoicePosition(10, 36) == YSE::Pos(0.f); ++blocks)
+        pump(1);
+      CHECK(blocks < 200);
+      CHECK(synth.getVoicePosition(10, 36) == YSE::Pos(0.f, 0.f, 3.f));
+      CHECK(synth.getVoicePosition(10, 42) == YSE::Pos(-3.f, 0.f, 1.f));
+      CHECK(synth.getVoicePosition(10, 50).x == doctest::Approx(-2.95).epsilon(0.01));
+      clip.stop();
+      pump(4);
+    }
+    pump(4);
+    YSE::System().destroyClock("kit");
+    YSE::System().close();
   }
 
 } // TEST_SUITE("synthhandlers")

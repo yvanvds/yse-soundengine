@@ -87,7 +87,8 @@ typedef enum YseVoiceType {
   YSE_VOICE_STRING = 3, /**< A plucked or struck string. */
   YSE_VOICE_MODAL = 4, /**< A struck bar, bell, plate, skin or glass. */
   YSE_VOICE_REED = 5, /**< A clarinet. */
-  YSE_VOICE_WAVETABLE = 6 /**< Two wavetable oscillators and a filter. */
+  YSE_VOICE_WAVETABLE = 6, /**< Two wavetable oscillators and a filter. */
+  YSE_VOICE_DRUMS = 7 /**< A drum kit on the General MIDI notes. */
 } YseVoiceType;
 
 /** Mirrors YSE::SYNTH::MONO_MODE in synth/synth.hpp — how yse_synth_mono plays

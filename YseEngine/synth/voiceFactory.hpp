@@ -29,6 +29,7 @@ namespace YSE {
       VOICE_MODAL, ///< ``modalVoice``: a struck bar, bell, plate, skin or glass.
       VOICE_REED, ///< ``reedVoice``: a clarinet.
       VOICE_WAVETABLE, ///< ``wavetableVoice``: two wavetable oscillators and a filter.
+      VOICE_DRUMS, ///< ``drumVoice``: a drum kit on the General MIDI notes.
       VOICE_TYPE_COUNT_, ///< Sentinel: number of types, not a valid value. Keep last.
     };
 

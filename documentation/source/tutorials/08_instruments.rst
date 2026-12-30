@@ -401,8 +401,96 @@ stays. It may be called while notes sound: they fade to the new one. It reads th
 before it returns, so call it where a short wait does no harm. In C it is
 ``yse_synth_load_wavetable_file``.
 
+.. _tutorial-drum-kit:
+
+A drum kit
+----------
+
+:cpp:class:`YSE::SYNTH::drumVoice` is a drum kit without samples. Any of its voices plays
+any drum, on the notes of General MIDI: 36 is the kick, 38 the snare, 42 the closed hat, 46
+the open hat. :doc:`/api/synth` has the whole table. A keyboard, a MIDI file or a clip
+plays it. Here a clip loops one bar (:doc:`15_clocks_and_clips`):
+
+.. code-block:: cpp
+
+   #include "yse.hpp"
+
+   YSE::SYNTH::drumVoice kit;                // must outlive the synth's setup
+   YSE::synth synth;
+   synth.create().addVoices(kit, 16, 10);    // on channel 10, where MIDI files have drums
+   YSE::sound sound;
+   sound.create(synth);
+   sound.play();
+
+   //                  startBeat  duration  channel  pitch  velocity  pitchBend
+   std::vector<YSE::clipEvent> bar = {
+     {0.0, 0.1, 10, 36, 1.0f, 0.f}, {2.5, 0.1, 10, 36, 0.8f, 0.f},  // kick
+     {1.0, 0.1, 10, 38, 0.9f, 0.f}, {3.0, 0.1, 10, 38, 0.9f, 0.f},  // snare
+     {0.0, 0.1, 10, 42, 0.7f, 0.f}, {0.5, 0.1, 10, 42, 0.4f, 0.f},  // closed hat
+     {1.0, 0.1, 10, 42, 0.7f, 0.f}, {1.5, 0.1, 10, 42, 0.4f, 0.f},
+     {2.0, 0.1, 10, 42, 0.7f, 0.f}, {2.5, 0.1, 10, 42, 0.4f, 0.f},
+     {3.0, 0.1, 10, 42, 0.7f, 0.f}, {3.5, 0.1, 10, 46, 0.7f, 0.f},  // open hat
+   };
+
+   YSE::System().createClock("main", 110.f);
+   YSE::clip clip;
+   clip.create("main");
+   clip.setEvents(bar).loopLength(4.0).connect(synth).play();
+
+   auto list = synth.parameterList(0);
+   list->set("kick_decay", 0.8f);       // seconds
+   list->set("hat_open_level", 0.4f);
+   list->set("variation", 0.2f);        // no two hits are quite the same
+
+The durations do not matter, because a drum rings out when its key comes up. The closed
+hat at the start of the bar stops the open one, as on a real hi-hat. All notes off stops
+every drum, and so does stopping the sound. Give the kit enough voices: a hit that has none
+left takes that of the oldest one.
+
+Each drum can have a place of its own. A position handler (:doc:`10_per_note_3d`) puts the
+kit around the listener:
+
+.. code-block:: cpp
+
+   class KitPlaces : public YSE::SYNTH::positionHandler {
+   public:
+     YSE::SYNTH::positionHandler* clone() override { return new KitPlaces(*this); }
+     YSE::Pos noteOn(const YSE::SYNTH::voiceContext& hit) override { return placeOf(hit.note); }
+     YSE::Pos update(const YSE::SYNTH::voiceContext& hit, Flt) override { return placeOf(hit.note); }
+
+   private:
+     static YSE::Pos placeOf(int note) {
+       switch (note) {
+       case 35: case 36: return {0.f, 0.f, 3.f};            // the kick in front
+       case 38: case 40: return {1.f, 0.f, 3.f};            // the snare beside it
+       case 39: return {0.f, 0.f, -3.f};                    // the clap behind
+       case 42: case 44: case 46: return {-3.f, 0.f, 1.f};  // the hats on the left
+       default: {                                           // the toms from right to left
+         float around = 0.35f * (note - 45);
+         return {-3.f * std::sin(around), 0.f, 3.f * std::cos(around)};
+       }
+       }
+     }
+   };
+
+   KitPlaces places;
+   synth.create().addVoices(kit, 16, 10).positionHandler(places);
+
+When your code plays the notes itself, ``notePosition`` does the same without a handler,
+also in C:
+
+.. code-block:: cpp
+
+   synth.noteOn(10, 42, 0.8f);
+   synth.notePosition(10, 42, YSE::Pos(-3.f, 0.f, 1.f));
+
+In C the voice type is ``YSE_VOICE_DRUMS`` for ``yse_synth_add_voices``.
+
+Hearing the parameters
+----------------------
+
 To hear what the parameters do, let ``python yse.py render-voice va out --set
-filter_cutoff=500`` play a fixed phrase to WAV files.
+filter_cutoff=500`` play a fixed phrase to WAV files. For ``drums`` that is a pattern.
 
 What you learned
 ----------------
@@ -414,6 +502,8 @@ What you learned
 - The synth handles the sustain / sostenuto / soft pedals as CC 64 / 66 / 67.
 - ``synth.parameterList(group)`` lists the parameters of a voice group, and sets
   them while notes sound.
+- ``drumVoice`` is a drum kit on the General MIDI notes; a clip plays it, and a position
+  handler gives each drum its place.
 - ``dx7SysEx::loadBank(path, bank)`` parses a DX7 ``.syx``; apply a patch to
   an ``fmVoice`` with ``setPatch``, which lands on the next note-on.
 

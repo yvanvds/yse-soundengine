@@ -77,6 +77,9 @@ namespace YSE {
        *         from ``FIRST_OWN``. */
       enum : UInt { PITCH, DECAY, DYNAMICS, VARIATION, FIRST_OWN };
 
+      /** @brief No drum has more settings than this. */
+      static constexpr UInt MOST_SETTINGS = 12;
+
       virtual ~drum();
 
       /** @brief Start a hit. @p velocity is from 0 (nothing) to 1. */
@@ -133,8 +136,6 @@ namespace YSE {
       }
 
     protected:
-      static constexpr UInt MOST_SETTINGS = 12;
-
       // `table` stays in use, so it is a static one.
       template <std::size_t SIZE>
       explicit drum(const std::array<drumSetting, SIZE>& table) : drum(table.data(), SIZE) {

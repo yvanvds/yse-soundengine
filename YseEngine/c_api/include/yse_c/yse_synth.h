@@ -301,9 +301,14 @@ YSE_C_API YseStatus yse_synth_add_voices_patcher(YseSynth* h, YsePatcher* patche
    A `group` is one call that added voices, numbered from 0 in the order of the
    calls. Its parameters are there right after that call, before the synth is
    attached, and its list never changes. YSE_VOICE_VA, YSE_VOICE_STRING,
-   YSE_VOICE_MODAL, YSE_VOICE_REED and YSE_VOICE_WAVETABLE have parameters. A group
-   of another type has none: its count is 0. The parameters of patch voices are those
-   of their patcher.
+   YSE_VOICE_MODAL, YSE_VOICE_REED, YSE_VOICE_WAVETABLE and YSE_VOICE_DRUMS have
+   parameters. A group of another type has none: its count is 0. The parameters of
+   patch voices are those of their patcher.
+
+   YSE_VOICE_DRUMS is a drum kit on the notes of General MIDI: 35 and 36 kick, 38 and
+   40 snare, 39 clap, 42 and 44 closed hat, 46 open hat, 41, 43, 45, 47, 48 and 50 the
+   toms from low to high. Another note does nothing. Its parameters start with the
+   name of the drum: kick_*, snare_*, clap_*, hat_closed_*, hat_open_* and tom_*.
 
    While the synth is called "foo" (yse_synth_set_name), a number sent to the bus
    address synth.foo.param.filter_cutoff sets filter_cutoff in every group that

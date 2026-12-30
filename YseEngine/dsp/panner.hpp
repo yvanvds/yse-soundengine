@@ -138,9 +138,10 @@ namespace YSE {
           Pure math, allocation-free — safe to call on the audio thread. */
       void update(const Pos& position, bool relative = false);
 
-      /** Force a gain recompute on the next spread(), regardless of position.
-          Used when a voice slot is re-armed for a new note so the smoothing ramp
-          starts clean. */
+      /** A new note starts, from silence: the next spread() has the gains of its
+          position from the first sample on, and does not move there from the
+          position of the note before. That would put the attack of a drum in
+          the wrong place (issue #1600). */
       void reset();
 
       /** Audio-rate: distribute `src` (mono or multichannel) across the
@@ -177,6 +178,7 @@ namespace YSE {
       Flt horizFraction;
       Flt size; // distance before rolloff begins
       Bool gainDirty;
+      bool snap = false; // take the next gains at once
 
       // cached gains + smoothing state, indexed [output channel][source channel]
       std::vector<std::vector<Flt>> finalGainCache;

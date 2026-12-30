@@ -76,8 +76,8 @@ each, or the labels of a choice such as a waveform. A program can draw a control
 for each and set them while notes sound, without knowing the voice type. Ask the
 synth with :cpp:func:`YSE::synth::parameterList`; see
 :ref:`the instruments tutorial <tutorial-voice-parameters>`. Of the built-in
-voices the virtual-analog one, the string, the modal one, the reed and the wavetable
-one have a list.
+voices the virtual-analog one, the string, the modal one, the reed, the wavetable
+one and the drum kit have a list.
 
 .. doxygenfile:: synth/voiceParameters.hpp
    :project: libYSE
@@ -178,6 +178,55 @@ The oscillators are :cpp:class:`YSE::DSP::wavetableOscillator`, and the filter i
 :cpp:class:`YSE::DSP::analogFilter`.
 
 .. doxygenfile:: synth/wavetableVoice.hpp
+   :project: libYSE
+
+Drum kit voice
+--------------
+
+A synthesized drum kit on the notes of General MIDI. Every voice can play every drum:
+
+.. list-table::
+   :header-rows: 1
+   :widths: 25 25 25 25
+
+   * - Notes
+     - Drum
+     - Parameters
+     - Class
+   * - 35, 36
+     - Kick
+     - ``kick_*``
+     - :cpp:class:`YSE::DSP::kickDrum`
+   * - 38, 40
+     - Snare
+     - ``snare_*``
+     - :cpp:class:`YSE::DSP::snareDrum`
+   * - 39
+     - Clap
+     - ``clap_*``
+     - :cpp:class:`YSE::DSP::handClap`
+   * - 42, 44
+     - Closed hat, pedal hat
+     - ``hat_closed_*``
+     - :cpp:class:`YSE::DSP::hiHat`
+   * - 46
+     - Open hat
+     - ``hat_open_*``
+     - :cpp:class:`YSE::DSP::hiHat`
+   * - 41, 43, 45, 47, 48, 50
+     - Toms, from low to high
+     - ``tom_*``
+     - :cpp:class:`YSE::DSP::tomDrum`
+
+The toms are 0, 3, 7, 10, 12 and 15 semitones above ``tom_pitch``. Another note does
+nothing. Each drum has a ``level``, and the settings of its class by their name there:
+``kick_drop_time``, ``snare_snap``. ``variation`` is one for the whole kit.
+
+A drum rings out, also when its key comes up. A closed or pedal hat stops the open hat of
+its channel. See :ref:`the instruments tutorial <tutorial-drum-kit>` for a pattern, and for
+a kit around the listener.
+
+.. doxygenfile:: synth/drumVoice.hpp
    :project: libYSE
 
 A patch as a voice
