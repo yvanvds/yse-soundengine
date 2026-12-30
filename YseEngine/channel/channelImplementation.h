@@ -232,8 +232,14 @@ namespace YSE {
       void removeInterface();
       void doThisWhenReady();
 
-      /** A sound or channel is on its way here: the audio thread still has to read
-          this pointer (issue #1652). This channel is not deleted before it has
+      /** Where doThisWhenReady() connects this channel. Before setup(). */
+      void startIn(implementationObject* channel) {
+        startParent = channel;
+        startParent->expect();
+      }
+
+      /** A sound, channel or send is on its way here: the audio thread still has to
+          read this pointer (issue #1652). This channel is not deleted before it has
           arrived(), also when its interface goes. Only for a channel that has its
           interface. */
       void expect() {
@@ -442,8 +448,9 @@ namespace YSE {
       void finalizeReturn();
 
       /**
-        Audio-thread teardown of every send this impl participates in, run at
-        OBJECT_RELEASE before the impl becomes eligible for the slow-pool delete.
+        Audio-thread teardown of every send this impl participates in, run by
+        sync() once the interface is gone, before the impl becomes eligible for
+        the slow-pool delete.
         Unlinks this channel's own active slots from their targets' registries,
         and — if this is a return — severs every slot pointing at it and unlinks
         it from the manager's returns list. Guarantees no live send slot
@@ -533,6 +540,12 @@ namespace YSE {
       Flt newVolume;
       Flt lastVolume;
 
+      // The channel that create() got, which expects this one until
+      // doThisWhenReady() connects it (issue #1657). Null after that, and for the
+      // master and a return.
+      CHANNEL::implementationObject* startParent;
+      // The channel that this one is connected to. Null before that, and for the
+      // master. The main mix for a return, which is not connected to it.
       CHANNEL::implementationObject* parent;
       // True once the audio thread has called parent->connect(this) (i.e.
       // setMaster or a user-created subchannel made it into parent->children).

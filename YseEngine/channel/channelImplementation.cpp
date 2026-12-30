@@ -30,6 +30,7 @@ YSE::CHANNEL::implementationObject::implementationObject(channel* head)
     objectStatus(OBJECT_CONSTRUCTED),
     newVolume(1.f),
     lastVolume(1.f),
+    startParent(nullptr),
     parent(nullptr),
     allowVirtual(true) {
   // Voice slices (issue #860): slice 0 accumulates into `out`, every other
@@ -604,8 +605,8 @@ void YSE::CHANNEL::implementationObject::finalizeReturn() {
 }
 
 void YSE::CHANNEL::implementationObject::detachSends() {
-  // Audio-thread teardown at OBJECT_RELEASE, before the impl can be freed by the
-  // slow pool (design §9). Two directions:
+  // Audio-thread teardown once the interface is gone, before the impl can be freed
+  // by the slow pool (design §9). Two directions:
   //
   // 1. This channel's own outgoing sends: unlink each active slot from its
   //    target return's registry so the target never dangles.
@@ -749,7 +750,9 @@ void YSE::CHANNEL::implementationObject::doThisWhenReady() {
     return;
   }
 
-  parent->connect(this);
+  startParent->connect(this);
+  startParent->arrived();
+  startParent = nullptr;
   // Audio thread now owns the link into parent->children. Mark it so the
   // release path can disconnect us before the slow-pool deleteJob frees us.
   connectedToParent.store(
@@ -771,14 +774,17 @@ void YSE::CHANNEL::implementationObject::sync() {
 
   messageObject message;
   while (messages.try_pop(message)) {
-    // The last move still says where the sounds and subchannels go.
-    if (!gone || message.ID == MOVE) parseMessage(message);
+    // The last move still says where the sounds and subchannels go, and the return
+    // of a send expects this channel.
+    if (!gone || message.ID == MOVE || message.ID == ADD_SEND) parseMessage(message);
   }
 
   if (gone) {
     // Also while this waits for one that is on its way here, which then goes on to
-    // the parent like the others (issue #1652).
+    // the parent like the others (issue #1652). A return that waits is silent, and
+    // lets go of a send that arrived since the last time (issue #1657).
     childrenToParent();
+    detachSends();
     if (expected.load() == 0) objectStatus = OBJECT_RELEASE;
     return;
   }
@@ -807,12 +813,14 @@ void YSE::CHANNEL::implementationObject::parseMessage(const messageObject& messa
     // (Re)point a send slot at a return and link its back-reference. By the time
     // this arrives, setup() has already sized `sends` (a channel reaches sync()
     // only after readyCheck, which follows setup()), but bounds-check defensively.
+    // send() has the return expect this, so it is still there.
+    auto* target = static_cast<implementationObject*>(message.send.target);
     const Int slot = message.send.slot;
     if (slot >= 0 && (std::size_t)slot < sends.size()) {
       sendSlot& s = sends[slot];
       // Detach the slot's previous target from its registry before repointing.
       if (s.target != nullptr) s.target->sendRegistry.remove(&s);
-      s.target = (implementationObject*)message.send.target;
+      s.target = target;
       s.preFader = message.send.preFader;
       // Start the ramp from silence so a freshly-wired send fades in click-free;
       // the SEND_LEVEL message that follows sets the target level.
@@ -821,6 +829,7 @@ void YSE::CHANNEL::implementationObject::parseMessage(const messageObject& messa
       s.tapped = false;
       if (s.target != nullptr) s.target->sendRegistry.push_front(&s);
     }
+    if (target != nullptr) target->arrived();
     break;
   }
   case SEND_LEVEL: {

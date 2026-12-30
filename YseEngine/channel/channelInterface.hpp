@@ -62,6 +62,11 @@ namespace YSE {
      *  Must be called before any other method. The pre-built channels
      *  (``ChannelFX`` etc.) call this internally.
      *
+     *  When ``parent`` is not valid, as every channel is outside a session, this
+     *  logs an error and the channel stays not valid. ``parent`` may be destroyed
+     *  right after this: the new channel then goes on to the parent of that one
+     *  (issue #1657).
+     *
      *  @param name   Channel name, used for log output.
      *  @param parent Existing channel to attach to. Use ``ChannelMaster()`` for a
      *                top-level channel.
@@ -109,6 +114,9 @@ namespace YSE {
      *  Illegal wirings are rejected on the calling (control) thread and logged,
      *  never reaching the audio thread: a target that is not a return, a
      *  self-send, or a return→return edge that would close a cycle.
+     *
+     *  @p returnBus may be destroyed right after this: the send then does nothing
+     *  (issue #1657).
      *
      *  @param slot      Send-slot index in ``[0, sendSlots)``.
      *  @param returnBus A channel created with ``makeReturn``.

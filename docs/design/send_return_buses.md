@@ -468,6 +468,12 @@ handshake and guarantees that when the impl is finally freed, no live send
 slot points at it. Because it runs on the audio thread at *release* time
 (not per block), it costs nothing on a steady-state render.
 
+The `ADD_SEND` message itself also points at R, and R can go before A has read
+it. `send()` therefore has R expect the send (`expect()` / `arrived()`), and R
+is released only once every such message has been read. While it waits, it is
+out of the returns list and silent, and each `update()` severs what has
+arrived (#1657).
+
 The symmetric case — a *sending channel* is destroyed while its send to R
 is live — is simpler: the channel's destructor/teardown unlinks its own
 slots from every target's registry (audio-thread release path), so R's

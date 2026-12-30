@@ -148,11 +148,9 @@ void YSE::CHANNEL::managerObject::update() {
               false, std::memory_order_release); // NOSONAR S8417: intentional release — publishes
                                                  // audio-thread disconnect before slow-pool delete
         }
-        // Sever every send this impl participates in (both directions) and, if
-        // it is a return, unlink it from the `returns` list — on the audio
-        // thread, BEFORE OBJECT_DELETE makes it eligible for the slow-pool free.
-        // Guarantees no live send slot dereferences the freed impl (issue #165 §9).
-        ptr->detachSends();
+        // sync() has also severed every send this impl participates in (both
+        // directions) and unlinked a return from the `returns` list, so no live
+        // send slot dereferences the freed impl (issue #165 §9).
         // Detach the global reverb if it sits on this channel, so a channel
         // created later at the same address does not inherit it (issue #1341).
         REVERB::Manager().channelReleased(ptr);

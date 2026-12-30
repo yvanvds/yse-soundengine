@@ -1685,4 +1685,186 @@ TEST_SUITE("lifecycle") {
     YSE::System().close();
   }
 
+  // Regression test for issue #1657: the audio thread connected a new channel to a
+  // parent without an implementation.
+  TEST_CASE("lifecycle: a channel is not created under one that is not valid (issue #1657)") {
+    YSE::System().close(); // normalize to a closed engine
+
+    YSE::channel child;
+    // Without a session the main mix is not valid either.
+    child.create("child1657", YSE::ChannelMaster());
+    CHECK_FALSE(child.isValid());
+
+    YSE::channel never;
+    YSE::channel stale;
+    if (!YSE::System().initOffline()) return; // no offline device on this host
+    stale.create("stale1657", YSE::ChannelMaster());
+    YSE::System().close();
+    REQUIRE(YSE::System().initOffline());
+    REQUIRE(channelsBackTo1652(6)); // the pre-built ones
+
+    for (YSE::channel* parent : {&never, &stale, &child}) {
+      REQUIRE_FALSE(parent->isValid());
+      child.create("child1657", *parent);
+      CHECK_FALSE(child.isValid());
+      CHECK(YSE::CHANNEL::Manager().implementationCount() == 6);
+      for (int i = 0; i < 20; ++i)
+        tick1652();
+    }
+
+    // The C API says why.
+    for (const bool sends : {false, true}) {
+      CAPTURE(sends);
+      YseChannel* parent = reinterpret_cast<YseChannel*>(&never);
+      yse_clear_last_error();
+      CHECK((sends ? yse_channel_create_with_sends("child1657", parent, 2)
+                   : yse_channel_create("child1657", parent)) == nullptr);
+      CHECK(std::string(yse_last_error()).find("parent is not valid") != std::string::npos);
+    }
+    yse_clear_last_error();
+
+    // A refused channel can still be created.
+    {
+      ConstantSource1652 source;
+      child.create("child1657", YSE::ChannelMusic());
+      CHECK(child.isValid());
+      YSE::sound sound;
+      sound.create(source, &child);
+      sound.relative(true);
+      sound.play();
+      CHECK(heardOn1652(YSE::ChannelMusic()));
+    }
+    YSE::System().close();
+  }
+
+  // Regression test for issue #1657: a channel that was still being prepared was
+  // connected to a parent that was deleted.
+  TEST_CASE("lifecycle: a new channel goes on to the parent of a parent that is destroyed "
+            "(issue #1657)") {
+    YSE::System().close(); // normalize to a closed engine
+    if (!YSE::System().initOffline()) return; // no offline device on this host
+    REQUIRE(channelsBackTo1652(6)); // the pre-built ones
+
+    // Whether the parent was live already, or still prepared as well.
+    for (const bool live : {true, false}) {
+      CAPTURE(live);
+      ConstantSource1652 source;
+      auto outer = std::make_unique<YSE::channel>();
+      auto parent = std::make_unique<YSE::channel>();
+      {
+        TestHelpers::PoolBlocker worker;
+        if (!live) REQUIRE(worker.Park());
+        outer->create("outer1657", YSE::ChannelMusic());
+        parent->create("parent1657", *outer);
+        if (live) {
+          for (int i = 0; i < 20; ++i) {
+            tick1652();
+            TestHelpers::paceWindow(1);
+          }
+          REQUIRE(worker.Park());
+        }
+        YSE::channel child;
+        child.create("child1657", *parent);
+        YSE::sound sound;
+        sound.create(source, &child);
+        sound.relative(true);
+        sound.play();
+        parent.reset();
+        outer.reset();
+        // Long enough for the parents to be deleted.
+        for (int i = 0; i < 20; ++i)
+          tick1652();
+        worker.Unpark();
+
+        CHECK(heardOn1652(YSE::ChannelMusic()));
+        CHECK(child.getPeakLinearPost() > 0.f);
+        CHECK(channelsBackTo1652(7)); // the child is still there
+      }
+      CHECK(channelsBackTo1652(6));
+    }
+    YSE::System().close();
+  }
+
+  // Regression test for issue #1657: the send gave the audio thread a pointer to a
+  // return that was deleted before the message was read.
+  TEST_CASE("lifecycle: a send to a return that is destroyed does nothing (issue #1657)") {
+    YSE::System().close(); // normalize to a closed engine
+    if (!YSE::System().initOffline()) return; // no offline device on this host
+    REQUIRE(channelsBackTo1652(6)); // the pre-built ones
+    {
+      ConstantSource1652 source;
+      YSE::channel sender;
+      sender.create("sender1657", YSE::ChannelFX());
+      sender.setVolume(0.f); // only a pre-fader send is heard
+      YSE::sound sound;
+      sound.create(source, &sender);
+      sound.relative(true);
+      sound.play();
+      const auto silent = [] {
+        // The fader of the sender, and a send that was made just before, end in a block.
+        tick1652();
+        tick1652();
+        return YSE::ChannelMaster().getPeakLinearPost() == 0.f;
+      };
+      REQUIRE(TestHelpers::pacedPump(
+          3000, [&sender] { return sender.getPeakLinearPre() > 0.f; }, tick1652, 1));
+      REQUIRE(silent());
+
+      // Whether the return was live already, or still prepared.
+      for (const bool live : {true, false}) {
+        CAPTURE(live);
+        TestHelpers::PoolBlocker worker;
+        if (!live) REQUIRE(worker.Park());
+        auto bus = std::make_unique<YSE::channel>();
+        bus->makeReturn("return1657");
+        if (live) {
+          sender.send(1, *bus, 1.f, true);
+          REQUIRE(heardOn1652(YSE::ChannelMaster()));
+          REQUIRE(worker.Park());
+        }
+        sender.send(0, *bus, 1.f, true);
+        // Neither of these reads its message before the return is gone.
+        YSE::channel late;
+        late.create("late1657", YSE::ChannelFX());
+        late.send(0, *bus, 1.f);
+        YSE::channel onward;
+        onward.makeReturn("onward1657");
+        onward.send(0, *bus, 1.f);
+        bus.reset();
+        // It is not heard while the engine waits for those two either.
+        CHECK(silent());
+        for (int i = 0; i < 20; ++i)
+          tick1652();
+        worker.Unpark();
+        // Only the sender, the late channel and the other return are left.
+        CHECK(channelsBackTo1652(9));
+        CHECK(silent());
+
+        // The slot still takes another return.
+        sender.send(0, onward, 1.f, true);
+        CHECK(heardOn1652(YSE::ChannelMaster()));
+      }
+      CHECK(channelsBackTo1652(7));
+    }
+    CHECK(channelsBackTo1652(6));
+    YSE::System().close();
+  }
+
+  // A sender that is destroyed before it reads the message (issue #1657).
+  TEST_CASE("lifecycle: a return is deleted when the channel that sends to it is gone "
+            "(issue #1657)") {
+    YSE::System().close(); // normalize to a closed engine
+    if (!YSE::System().initOffline()) return; // no offline device on this host
+    REQUIRE(channelsBackTo1652(6)); // the pre-built ones
+    {
+      YSE::channel bus;
+      bus.makeReturn("return1657");
+      YSE::channel sender;
+      sender.create("sender1657", YSE::ChannelFX());
+      sender.send(0, bus, 1.f);
+    } // both of them destroyed here, the return last
+    CHECK(channelsBackTo1652(6));
+    YSE::System().close();
+  }
+
 } // TEST_SUITE("lifecycle")

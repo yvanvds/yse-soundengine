@@ -55,7 +55,10 @@ YSE_C_API YseChannel* yse_channel_gui(void);
    default 4 aux-send slots; yse_channel_create_with_sends chooses the slot
    count (sized once off the audio thread and never resized — raise it for a
    channel that fans out to many return buses). Both return NULL and set
-   yse_last_error() on a NULL name/parent. */
+   yse_last_error() on a NULL name/parent, and for a parent that is not valid
+   (yse_channel_is_valid() is 0), as every channel is outside a session.
+   `parent` may be destroyed right after this: the new channel then goes on to the
+   parent of that one (issue #1657). */
 YSE_C_API YseChannel* yse_channel_create(const char* name, YseChannel* parent);
 YSE_C_API YseChannel* yse_channel_create_with_sends(const char* name, YseChannel* parent,
                                                     int send_slots);
@@ -83,7 +86,8 @@ YSE_C_API int yse_channel_is_return(YseChannel* ch);
  * independent of the channel fader. Illegal wirings (target not a return, a
  * self-send, a return→return edge that would close a cycle, an out-of-range
  * slot) are rejected on the calling thread and logged — never reaching the
- * audio thread. Null-safe no-op. */
+ * audio thread. `return_bus` may be destroyed right after this: the send then
+ * does nothing (issue #1657). Null-safe no-op. */
 YSE_C_API void yse_channel_send(YseChannel* ch, int slot, YseChannel* return_bus, float level,
                                 int pre_fader);
 

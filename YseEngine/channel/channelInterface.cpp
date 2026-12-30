@@ -60,10 +60,16 @@ YSE::channel& YSE::channel::create(const char* name, channel& parent, int sendSl
   _sendSlots = sendSlots < 0 ? 0 : sendSlots;
   _sends.assign((std::size_t)_sendSlots, SendMirror{});
 
+  // There is nothing that the audio thread can connect this one to (issue #1657).
+  if (parent.pimpl == nullptr) {
+    INTERNAL::LogImpl().emit(E_ERROR, "channel create: the parent is not valid; ignored");
+    return *this;
+  }
+
   pimpl = CHANNEL::Manager().addImplementation(this);
-  pimpl->parent = parent.pimpl;
+  pimpl->startIn(parent.pimpl);
   // Control-thread writes applied before the impl is handed to the slow/audio
-  // threads (mirrors `parent`); setup() reads sendSlotCount on the slow pool.
+  // threads (mirrors startIn()); setup() reads sendSlotCount on the slow pool.
   pimpl->sendSlotCount = _sendSlots;
   CHANNEL::Manager().setup(pimpl);
   return *this;
@@ -273,6 +279,8 @@ YSE::channel& YSE::channel::send(int slot, channel& returnBus, float level, bool
 
   // Post the wiring to the audio thread: ADD_SEND links the slot + back-reference
   // (ramp reset to silence), then SEND_LEVEL sets the target level so it fades in.
+  // The caller may destroy `returnBus` before that (issue #1657).
+  returnBus.pimpl->expect();
   {
     CHANNEL::messageObject msg;
     msg.ID = CHANNEL::ADD_SEND;
