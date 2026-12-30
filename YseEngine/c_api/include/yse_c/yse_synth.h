@@ -604,7 +604,8 @@ YSE_C_API void yse_synth_set_note_callback(YseSynth* h, YseSynthNoteCallback cb)
 
    Lifetime: the synth must outlive the sound — destroy the sound before the
    synth. Returns YseStatus; on failure (e.g. the sound could not be created)
-   yse_last_error() is set. */
+   yse_last_error() is set. A `channel` that is not valid gives
+   YSE_ERR_INVALID_ARGUMENT, as in yse_sound_load_file(), and seals nothing. */
 YSE_C_API YseStatus yse_synth_attach_to_sound(YseSynth* h, YseSound* sound, YseChannel* channel,
                                               float volume);
 

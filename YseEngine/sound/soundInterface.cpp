@@ -65,8 +65,7 @@ YSE::sound::sound()
     _pan2D(false),
     _occlusion(false),
     _fadeAndStopTime(0),
-    _dsp(nullptr),
-    _parent(nullptr) {}
+    _dsp(nullptr) {}
 
 YSE::sound::~sound() {
   unregisterFromBus();
@@ -170,10 +169,17 @@ void YSE::sound::unregisterFromBus() {
   _busClaim = 0;
 }
 
-void YSE::sound::startCreate() {
+YSE::channel* YSE::sound::startCreate(channel* ch) {
   live(); // lets go of a refused source, so the sound can be created again
   assert(pimpl == nullptr);
   resetMirrors();
+  if (ch == nullptr) ch = &CHANNEL::Manager().master();
+  // There is nothing that the audio thread can connect the sound to (issue #1652).
+  if (ch->pimpl == nullptr) {
+    INTERNAL::LogImpl().emit(E_ERROR, "sound create: the channel is not valid; ignored");
+    return nullptr;
+  }
+  return ch;
 }
 
 // What the setters wrote here went to an implementation that is gone (issue
@@ -193,7 +199,6 @@ void YSE::sound::resetMirrors() {
   _occlusion = false;
   _occlusionValue = 0.f;
   _dsp = nullptr;
-  _parent = nullptr; // the first moveTo() always goes through
 }
 
 // The create() overloads hand `loop` / `volume` to the implementation, which
@@ -212,10 +217,10 @@ void YSE::sound::resetMirrors() {
 
 void YSE::sound::create(const char* fileName, channel* ch, bool loop, float volume,
                         bool streaming) {
-  startCreate();
+  ch = startCreate(ch);
+  if (ch == nullptr) return;
 
   pimpl = SOUND::Manager().addImplementation(this);
-  if (ch == nullptr) ch = &CHANNEL::Manager().master();
 
   if (pimpl->create(fileName, ch, loop, volume, streaming)) {
     _loop = loop;
@@ -238,10 +243,10 @@ void YSE::sound::create(const char* fileName, channel* ch, bool loop, float volu
 }
 
 void YSE::sound::create(YSE::DSP::buffer& buffer, channel* ch, bool loop, float volume) {
-  startCreate();
+  ch = startCreate(ch);
+  if (ch == nullptr) return;
 
   pimpl = SOUND::Manager().addImplementation(this);
-  if (ch == nullptr) ch = &CHANNEL::Manager().master();
 
   pimpl->create(buffer, ch, loop, volume);
   _loop = loop;
@@ -250,10 +255,10 @@ void YSE::sound::create(YSE::DSP::buffer& buffer, channel* ch, bool loop, float 
 }
 
 void YSE::sound::create(MULTICHANNELBUFFER& buffer, channel* ch, bool loop, float volume) {
-  startCreate();
+  ch = startCreate(ch);
+  if (ch == nullptr) return;
 
   pimpl = SOUND::Manager().addImplementation(this);
-  if (ch == nullptr) ch = &CHANNEL::Manager().master();
 
   pimpl->create(buffer, ch, loop, volume);
   _loop = loop;
@@ -262,20 +267,20 @@ void YSE::sound::create(MULTICHANNELBUFFER& buffer, channel* ch, bool loop, floa
 }
 
 void YSE::sound::create(YSE::DSP::dspSourceObject& dsp, channel* ch, float volume) {
-  startCreate();
+  ch = startCreate(ch);
+  if (ch == nullptr) return;
 
   pimpl = SOUND::Manager().addImplementation(this);
-  if (ch == nullptr) ch = &CHANNEL::Manager().master();
   pimpl->create(dsp, ch, volume);
   _volume = volume;
   SOUND::Manager().setup(pimpl);
 }
 
 void YSE::sound::create(YSE::patcher& patch, channel* ch, float volume) {
-  startCreate();
+  ch = startCreate(ch);
+  if (ch == nullptr) return;
 
   pimpl = SOUND::Manager().addImplementation(this);
-  if (ch == nullptr) ch = &CHANNEL::Manager().master();
   // create() refuses when the patcher is already owned by another sound
   // (issue #287); on refusal the impl is released and the sound stays invalid.
   if (pimpl->create(patch.pimpl, ch, volume)) {
@@ -297,7 +302,8 @@ void YSE::sound::create(YSE::patcher& patch, channel* ch, float volume) {
 }
 
 void YSE::sound::create(YSE::synth& synth, channel* ch, float volume) {
-  startCreate();
+  ch = startCreate(ch);
+  if (ch == nullptr) return;
 
   // Ensure the synth has a live implementation, then attach its aggregate
   // output source through the existing dspSourceObject render path. All
@@ -310,7 +316,6 @@ void YSE::sound::create(YSE::synth& synth, channel* ch, float volume) {
   synth.pimpl->markAttached();
 
   pimpl = SOUND::Manager().addImplementation(this);
-  if (ch == nullptr) ch = &CHANNEL::Manager().master();
   // Attach as a pre-spatialized source (issue #169): the synth's aggregate now
   // produces a device-width, per-voice-panned bed which the sound plays straight
   // through without re-panning (docs/design/per_note_positioning.md §7).
@@ -622,14 +627,16 @@ void YSE::sound::fadeAndStop(UInt time) {
 }
 
 void YSE::sound::moveTo(channel& target) {
-  if (live() == nullptr) return;
-  if (_parent != &target) {
-    _parent = &target;
-    SOUND::messageObject m;
-    m.ID = SOUND::MOVE;
-    m.ptrValue = _parent;
-    pimpl->sendMessage(m);
-  }
+  // Without an implementation, `target` has nothing to connect to.
+  if (live() == nullptr || target.pimpl == nullptr) return;
+  // The message has the implementation: the caller may destroy `target` next. It is
+  // sent also for the channel of the last move. Only the audio thread knows whether
+  // the sound is still there (issue #1652).
+  target.pimpl->expect();
+  SOUND::messageObject m;
+  m.ID = SOUND::MOVE;
+  m.ptrValue = target.pimpl;
+  pimpl->sendMessage(m);
 }
 
 void YSE::SOUND::updateOcclusion() {

@@ -56,6 +56,7 @@ YSE_C_API YseStatus yse_sound_load_file(YseSound* s, const char* filename, YseCh
     return YSE_ERR_INVALID_ARGUMENT;
   }
   try {
+    if (!yse_c::channel_takes_sounds("yse_sound_load_file", ch)) return YSE_ERR_INVALID_ARGUMENT;
     // YSE::sound::create() nulls pimpl when SOUND::implementation::create()
     // fails synchronously (file-not-found, format unsupported, etc.). isValid()
     // therefore reports load success, not just impl existence — see
@@ -83,6 +84,7 @@ YSE_C_API YseStatus yse_sound_load_buffer(YseSound* s, YseDspBuffer* buf, YseCha
     return YSE_ERR_INVALID_ARGUMENT;
   }
   try {
+    if (!yse_c::channel_takes_sounds("yse_sound_load_buffer", ch)) return YSE_ERR_INVALID_ARGUMENT;
     auto& cpp_buf = *yse_c::buffer_from_handle(buf);
     to_cpp(s)->create(cpp_buf, to_cpp_chan(ch), loop != 0, volume);
     if (!to_cpp(s)->isValid()) {
@@ -107,6 +109,8 @@ YSE_C_API YseStatus yse_sound_load_multi_buffer(YseSound* s, YseDspMultiBuffer* 
     return YSE_ERR_INVALID_ARGUMENT;
   }
   return yse_c::guard("yse_sound_load_multi_buffer", YSE_ERR_EXCEPTION, [&] {
+    if (!yse_c::channel_takes_sounds("yse_sound_load_multi_buffer", ch))
+      return YSE_ERR_INVALID_ARGUMENT;
     to_cpp(s)->create(*yse_c::multi_buffer_from_handle(mb), to_cpp_chan(ch), loop != 0, volume);
     if (!to_cpp(s)->isValid()) {
       yse_c::set_last_error("sound is not valid after multi-buffer-source create");
@@ -124,6 +128,7 @@ YSE_C_API YseStatus yse_sound_load_patcher(YseSound* s, YsePatcher* patch, YseCh
     return YSE_ERR_INVALID_ARGUMENT;
   }
   try {
+    if (!yse_c::channel_takes_sounds("yse_sound_load_patcher", ch)) return YSE_ERR_INVALID_ARGUMENT;
     auto& cpp_patch = *yse_c::patcher_from_handle(patch);
     to_cpp(s)->create(cpp_patch, to_cpp_chan(ch), volume);
     // create() refuses when the patcher is already controlled by another sound

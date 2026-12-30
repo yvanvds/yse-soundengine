@@ -608,6 +608,13 @@ namespace YSE {
       // lifetime contract callers must satisfy.
       std::atomic<DSP::dspSourceObject*> source_dsp;
 
+      // Every create() starts with this. The channel must be valid.
+      void startIn(channel* ch);
+
+      // The channel that create() got, which expects this sound until
+      // doThisWhenReady() connects it (issue #1652). Null after that.
+      CHANNEL::implementationObject* startParent;
+      // The channel that this sound is connected to. Null before that.
       CHANNEL::implementationObject* parent;
       // True once the audio thread has called parent->connect(this) and the
       // impl appears in parent->sounds. Cleared by the audio thread before it

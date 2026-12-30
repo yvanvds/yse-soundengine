@@ -870,6 +870,8 @@ YSE_C_API YseStatus yse_synth_attach_to_sound(YseSynth* h, YseSound* sound, YseC
     return YSE_ERR_INVALID_ARGUMENT;
   }
   try {
+    if (!yse_c::channel_takes_sounds("yse_synth_attach_to_sound", channel))
+      return YSE_ERR_INVALID_ARGUMENT;
     // sound::create(synth&) marks the engine synth attached before anything
     // else, so mirror that before the call: a refused late add-voices is the
     // safe side of a failed attach (issue #1336).

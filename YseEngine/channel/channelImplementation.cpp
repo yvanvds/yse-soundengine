@@ -766,14 +766,21 @@ void YSE::CHANNEL::implementationObject::setStatus(YSE::OBJECT_IMPLEMENTATION_ST
 }
 
 void YSE::CHANNEL::implementationObject::sync() {
-  if (head.load() == nullptr) {
-    objectStatus = OBJECT_RELEASE;
-    return;
-  }
+  // First: with the interface gone, every message is here.
+  const bool gone = head.load() == nullptr;
 
   messageObject message;
   while (messages.try_pop(message)) {
-    parseMessage(message);
+    // The last move still says where the sounds and subchannels go.
+    if (!gone || message.ID == MOVE) parseMessage(message);
+  }
+
+  if (gone) {
+    // Also while this waits for one that is on its way here, which then goes on to
+    // the parent like the others (issue #1652).
+    childrenToParent();
+    if (expected.load() == 0) objectStatus = OBJECT_RELEASE;
+    return;
   }
   insert.sync();
 }
@@ -784,12 +791,10 @@ void YSE::CHANNEL::implementationObject::parseMessage(const messageObject& messa
     REVERB::Manager().attachToChannel(this);
     break;
   case MOVE: {
-    channel* ptr = (channel*)message.ptrValue;
-    // moveTo() refuses an impl-less parent; the pimpl check is a cheap backstop
-    // (issue #1352).
-    if (ptr != nullptr && ptr->pimpl != nullptr) {
-      ptr->pimpl->connect(this);
-    }
+    // moveTo() has it expect this channel, so it is still there.
+    auto* target = static_cast<implementationObject*>(message.ptrValue);
+    target->connect(this);
+    target->arrived();
     break;
   }
   case VIRTUAL:

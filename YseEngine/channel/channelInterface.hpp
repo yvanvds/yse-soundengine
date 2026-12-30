@@ -167,7 +167,10 @@ namespace YSE {
      *  @brief Re-parent this channel.
      *
      *  Detaches from the current parent and links to ``parent``. All sounds and
-     *  subchannels move along.
+     *  subchannels move along. Does nothing when ``parent`` is not valid.
+     *
+     *  ``parent`` may be destroyed right after this: this channel then goes on to
+     *  the parent of that one (issue #1652).
      */
     channel& moveTo(channel& parent);
 
@@ -355,6 +358,7 @@ namespace YSE {
     friend class CHANNEL::implementationObject;
     friend class SOUND::implementationObject;
     friend class YSE::system;
+    friend class sound;
     friend class SOUND::managerObject;
   };
 

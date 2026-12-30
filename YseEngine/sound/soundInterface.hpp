@@ -86,7 +86,10 @@ namespace YSE {
      *  @param fileName  Absolute path, or relative to the working directory.
      *  @param ch        Channel to attach the sound to. ``nullptr`` routes through
      *                   the global ``MainMix`` channel. Sounds can be moved later
-     *                   with ``moveTo``.
+     *                   with ``moveTo``. With a channel that is not valid
+     *                   (``channel::isValid``), and so also outside a session, the
+     *                   sound is not created. The same goes for every overload
+     *                   (issue #1652).
      *  @param loop      Loop continuously when ``true``.
      *  @param volume    Initial volume in the range [0.0, 1.0].
      *  @param streaming Stream from disk instead of loading the whole file. Use
@@ -432,6 +435,11 @@ namespace YSE {
 
     /** @brief Move this sound to a different channel.
      *
+     *  Does nothing when ``target`` is not valid (``channel::isValid``).
+     *
+     *  ``target`` may be destroyed right after this: the sound then goes on to the
+     *  parent of that channel, like every sound that was on it (issue #1652).
+     *
      *  @param target The new parent channel.
      */
     void moveTo(channel& target);
@@ -469,8 +477,9 @@ namespace YSE {
     // Whether this sound has its name on the bus of this session.
     bool isOnBus() const;
 
-    // What every create() does first.
-    void startCreate();
+    // What every create() does first. Returns the channel for the sound: the main mix
+    // for null, or null when it is not valid and create() has to stop.
+    channel* startCreate(channel* ch);
     // Back to the values a new implementation starts with.
     void resetMirrors();
 
@@ -504,13 +513,6 @@ namespace YSE {
 
     UInt _fadeAndStopTime;
     DSP::dspObject* _dsp;
-    // Channel this sound was last moved to, or nullptr while it still sits on
-    // whatever channel create() attached it to. moveTo() compares against this
-    // to skip redundant MOVE messages, so it must start at a value no live
-    // channel can have — see #656, where it was left uninitialised and the
-    // first moveTo() could read back the target's own address and silently
-    // drop the move.
-    channel* _parent;
 
     // Bus addressing state. Empty name = anonymous = not on the bus.
     // Handles index 0 = volume, 1 = speed, 2 = position. _busClaim is what the

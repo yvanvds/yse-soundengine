@@ -82,6 +82,7 @@ YSE::SOUND::implementationObject::implementationObject(sound* head)
     spread(0),
     patcher(nullptr),
     source_dsp(nullptr),
+    startParent(nullptr),
     parent(nullptr),
     startOffset(0),
     stopOffset(0),
@@ -123,6 +124,16 @@ YSE::SOUND::implementationObject::~implementationObject() {
                                         // in doThisWhenReady() / Manager::update() handshake
     parent->disconnect(this);
   }
+  // A channel can still expect this sound: it never got there, or not to the one it
+  // was moved to last. At engine teardown the channels go as well.
+  if (INTERNAL::Global().isActive()) {
+    if (startParent != nullptr) startParent->arrived();
+    messageObject message;
+    while (messages.try_pop(message)) {
+      if (message.ID == MESSAGE::MOVE)
+        static_cast<CHANNEL::implementationObject*>(message.ptrValue)->arrived();
+    }
+  }
   if (file != nullptr) {
     if (streaming) {
       // Streaming impls own their soundFile outright — it is allocated with
@@ -156,10 +167,15 @@ YSE::SOUND::implementationObject::~implementationObject() {
   if (patcher != nullptr && patcher->ReleaseFromSound()) delete patcher;
 }
 
+void YSE::SOUND::implementationObject::startIn(channel* ch) {
+  startParent = ch->pimpl;
+  startParent->expect();
+}
+
 ///
 bool YSE::SOUND::implementationObject::create(const std::string& fileName, channel* ch, Bool loop,
                                               Flt volume, Bool streaming) {
-  parent = ch->pimpl;
+  startIn(ch);
   looping = loop;
   fader.set(volume);
   playerType = PT_FILE;
@@ -234,7 +250,7 @@ release:
 ///
 Bool YSE::SOUND::implementationObject::create(YSE::DSP::buffer& buffer, channel* ch, Bool loop,
                                               Flt volume) {
-  parent = ch->pimpl;
+  startIn(ch);
   // The caller owns `buffer`: ~sound() must release it (issue #1337).
   borrowedSource = true;
   looping = loop;
@@ -261,7 +277,7 @@ Bool YSE::SOUND::implementationObject::create(YSE::DSP::buffer& buffer, channel*
 
 Bool YSE::SOUND::implementationObject::create(MULTICHANNELBUFFER& buffer, channel* ch, Bool loop,
                                               Flt volume) {
-  parent = ch->pimpl;
+  startIn(ch);
   // The caller owns `buffer`: ~sound() must release it (issue #1337).
   borrowedSource = true;
   looping = loop;
@@ -288,7 +304,7 @@ Bool YSE::SOUND::implementationObject::create(MULTICHANNELBUFFER& buffer, channe
 
 bool YSE::SOUND::implementationObject::create(DSP::dspSourceObject& ptr, channel* ch, Flt volume,
                                               bool preSpatialized) {
-  parent = ch->pimpl;
+  startIn(ch);
   looping = false;
   fader.set(volume);
   playerType = PT_DSP;
@@ -324,7 +340,7 @@ bool YSE::SOUND::implementationObject::create(PATCHER::patcherImplementation* pt
     return false;
   }
 
-  parent = ch->pimpl;
+  startIn(ch);
   looping = false;
   fader.set(volume);
   playerType = PT_PATCHER;
@@ -486,7 +502,9 @@ Bool YSE::SOUND::implementationObject::readyCheck() {
 }
 
 void YSE::SOUND::implementationObject::doThisWhenReady() {
-  parent->connect(this);
+  startParent->connect(this);
+  startParent->arrived();
+  startParent = nullptr;
   // Audio thread now owns the link into parent->sounds. Mark it so that the
   // audio thread's release path (in SOUND::Manager::update) knows it must
   // disconnect us before allowing the slow-pool deleteJob to free us.
@@ -653,10 +671,11 @@ void YSE::SOUND::implementationObject::parseMessage(const messageObject& message
     break;
   }
   case MESSAGE::MOVE: {
-    channel* ptr = (channel*)message.ptrValue;
-    if (ptr != nullptr) {
-      ptr->pimpl->connect(this);
-    }
+    // moveTo() has it expect this sound, so it is still there. The parent does not
+    // get the sound again: that would put it in another place of the mix.
+    auto* target = static_cast<CHANNEL::implementationObject*>(message.ptrValue);
+    if (target != parent) target->connect(this);
+    target->arrived();
     break;
   }
   }

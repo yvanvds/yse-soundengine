@@ -66,6 +66,10 @@ YSE_C_API void yse_sound_destroy(YseSound* s);
    yse_sound_get_volume() report them back until a setter overrides them
    (issue #583). A failed load leaves the sound at its defaults.
 
+   `ch` is the channel of the sound, or NULL for the main mix. For a channel that
+   is not valid (yse_channel_is_valid() is 0) the load functions return
+   YSE_ERR_INVALID_ARGUMENT, and so does NULL outside a session (issue #1652).
+
    A sound can be loaded again when yse_sound_is_valid() is 0: in a new session,
    or when its source was refused. It then starts afresh: position 0, speed 1,
    size 1 and every other setting at its default, so set them again
@@ -165,6 +169,9 @@ YSE_C_API void yse_sound_set_time(YseSound* s, float samples);
 YSE_C_API float yse_sound_get_time(YseSound* s);
 YSE_C_API unsigned int yse_sound_length(YseSound* s);
 
+/** Move the sound to another channel. No-op when `target` is not valid
+    (yse_channel_is_valid() is 0). `target` may be destroyed right after this: the
+    sound then goes on to the parent of that channel (issue #1652). */
 YSE_C_API void yse_sound_move_to(YseSound* s, YseChannel* target);
 
 /** DSP effect chain. The dspObject pointer is borrowed; the engine runs it

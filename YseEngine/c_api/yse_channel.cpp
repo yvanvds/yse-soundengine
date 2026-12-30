@@ -27,6 +27,12 @@ namespace {
   }
 } // namespace
 
+bool yse_c::channel_takes_sounds(const char* where, YseChannel* ch) {
+  if ((ch != nullptr ? *to_cpp(ch) : YSE::ChannelMaster()).isValid()) return true;
+  set_last_error(std::string(where) + ": the channel is not valid");
+  return false;
+}
+
 extern "C" {
 
 YSE_C_API YseChannel* yse_channel_master(void) {

@@ -102,6 +102,7 @@
 // minimal so this header stays free of engine includes; the definitions live
 // in yse_synth.cpp (YseSynthImpl) and the engine synth headers.
 struct YseSynth;
+struct YseChannel;
 struct YseDspBuffer;
 struct YseDspMultiBuffer;
 struct YseMidiIn;
@@ -178,6 +179,12 @@ namespace yse_c {
     if (buf != nullptr && cap > 0) buf[0] = '\0';
     return 0;
   }
+
+  // Whether a sound can be created on this channel; NULL is the main mix.
+  // sound::create() refuses one that is not valid (issue #1652). For that one this
+  // sets last_error, and the caller returns YSE_ERR_INVALID_ARGUMENT. Defined in
+  // yse_channel.cpp.
+  bool channel_takes_sounds(const char* where, YseChannel* ch);
 
   // Return the engine synth backing a YseSynth handle, or nullptr for a NULL
   // handle. Defined in yse_synth.cpp — lets yse_music.cpp's player create()

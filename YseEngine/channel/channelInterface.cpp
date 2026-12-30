@@ -183,9 +183,11 @@ YSE::channel& YSE::channel::moveTo(channel& parent) {
   // A parent without an impl (outside a session, or left over from an earlier
   // one) has nothing for the audio thread's MOVE handler to connect to.
   if (pimpl == nullptr || parent.pimpl == nullptr) return *this;
+  // The message has the impl: the caller may destroy `parent` next (issue #1652).
+  parent.pimpl->expect();
   CHANNEL::messageObject m;
   m.ID = CHANNEL::MOVE;
-  m.ptrValue = &parent;
+  m.ptrValue = parent.pimpl;
   pimpl->sendMessage(m);
   return (*this);
 }

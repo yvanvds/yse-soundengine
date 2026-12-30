@@ -116,6 +116,9 @@ YSE_C_API YseDspObject* yse_channel_get_dsp(YseChannel* ch);
 
 YSE_C_API void yse_channel_set_volume(YseChannel* ch, float value);
 YSE_C_API float yse_channel_get_volume(YseChannel* ch);
+/** Move the channel, with its sounds and subchannels, under another one. `parent`
+ * may be destroyed right after this: the channel then goes on to the parent of
+ * that one (issue #1652). */
 YSE_C_API void yse_channel_move_to(YseChannel* ch, YseChannel* parent);
 /** Move the engine's single reverb (the global reverb blended with any
  * positioned reverb zones) onto this channel. By default it is attached to no

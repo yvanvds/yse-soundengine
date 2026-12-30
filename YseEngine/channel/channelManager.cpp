@@ -134,16 +134,15 @@ void YSE::CHANNEL::managerObject::update() {
       ptr->sync();
       if (ptr->getStatus() == OBJECT_RELEASE) {
         c.erase();
-        // Audio-thread-side disconnect: reparent any children to this
-        // channel's parent and remove this channel from parent->children
-        // BEFORE marking OBJECT_DELETE. The slow-pool's deleteJob filters
-        // on OBJECT_DELETE so by the time it can free this impl, the
-        // audio-thread-iterated lists no longer reference it.
+        // Audio-thread-side disconnect: sync() has moved the sounds and
+        // subchannels to the parent. Remove this channel from
+        // parent->children BEFORE marking OBJECT_DELETE. The slow-pool's
+        // deleteJob filters on OBJECT_DELETE so by the time it can free this
+        // impl, the audio-thread-iterated lists no longer reference it.
         if (ptr->parent != nullptr &&
             ptr->connectedToParent.load(
                 std::memory_order_acquire)) { // NOSONAR S8417: intentional acquire — pairs with
                                               // release in implementationObject ctor handshake
-          ptr->childrenToParent();
           ptr->parent->disconnect(ptr);
           ptr->connectedToParent.store(
               false, std::memory_order_release); // NOSONAR S8417: intentional release — publishes
