@@ -37,8 +37,8 @@ namespace YSE {
       /** Re-derive the comb/allpass tunings from the live SAMPLERATE and
           (re)size the delay buffers to match, then clear them (issue #637).
           Runs from the constructor and, when the rate changed across a
-          close()/init() cycle, from reverbDSP::prepare(). For an instance that
-          nobody prepares, such as the manager's, from process() (cf.
+          close()/init() cycle, from reverbDSP::prepare() or prepareSampleRate().
+          For an instance that nobody prepares, from process() (cf.
           plateReverb::build()). */
       void retune();
 
@@ -110,6 +110,9 @@ namespace YSE {
           For the manager's instance: it can play meanwhile, as this leaves the
           channels in use alone, but channels() cannot be called. */
       void reserve(UInt count);
+      /** Tune every channel there is to SAMPLERATE, those in use included. Allocates,
+          and process() may not run meanwhile. */
+      void prepareSampleRate();
 
       // set - get
       void combDamp(Flt value);

@@ -38,6 +38,7 @@
 #include <thread>
 #include <vector>
 
+#include "support/reverb_block.hpp"
 #include "support/timer_pacing.hpp"
 
 #include "yse.hpp"
@@ -551,6 +552,32 @@ TEST_SUITE("lifecycle") {
     }
 
     YSE::System().close();
+  }
+
+  // The global reverb keeps its channels from one session to the next. It gave them the
+  // delay lines for another sample rate in the first block that it played.
+  TEST_CASE("lifecycle: the global reverb allocates nothing on the audio thread for a new "
+            "sample rate (issue #1648)") {
+    YSE::System().close(); // normalize to a closed engine
+    const UInt startRate = YSE::SAMPLERATE;
+    const unsigned int startRequest = YSE::System().requestSampleRate();
+    const int startThreads = YSE::System().renderThreads();
+
+    // The last one is higher than in any other case of this process: a delay line that
+    // has been that long does not allocate.
+    for (const unsigned int rate : {48000u, 44100u, 192000u}) {
+      CAPTURE(rate);
+      YSE::System().requestSampleRate(rate);
+      YSE::System().renderThreads(0);
+      if (!YSE::System().initOffline()) break; // no offline device on this host
+      REQUIRE(YSE::SAMPLERATE == rate);
+      CHECK(TestHelpers::allocationsOfFirstReverbBlock() == 0);
+      YSE::System().close();
+    }
+
+    YSE::System().renderThreads(startThreads);
+    YSE::System().requestSampleRate(startRequest);
+    YSE::SAMPLERATE = startRate;
   }
 
   // Regression test for issue #717: the built-in diagnostic tone must survive a

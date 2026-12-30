@@ -126,6 +126,8 @@ Bool YSE::system::initShared(bool openDevice) {
     // initialize channels
     CHANNEL::Manager().setChannelConf(CT_STEREO);
     CHANNEL::Manager().changeChannelConf();
+    // With a device the rate is not settled yet: the backend does this (issue #1648).
+    if (!openDevice) REVERB::Manager().prepareSampleRate();
     CHANNEL::Manager().master().createGlobal();
     CHANNEL::Manager().ambient().create("ambientChannel", CHANNEL::Manager().master());
     CHANNEL::Manager().FX().create("fxChannel", CHANNEL::Manager().master());

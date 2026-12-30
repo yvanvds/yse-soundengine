@@ -128,8 +128,8 @@ void YSE::INTERNAL::reverbDSP::process(MULTICHANNELBUFFER& buffer) {
   // (issue #637): reverbDSP instances survive a close()/init() cycle (the
   // manager's global instance and host-owned morphingReverb inserts), and the
   // tunings/buffer sizes were only computed at construction. prepare() has done
-  // it for a morphingReverb; the rebuild allocates. Steady state pays one
-  // integer compare per channel.
+  // it for a morphingReverb, and prepareSampleRate() for the manager's instance;
+  // the rebuild allocates. Steady state pays one integer compare per channel.
   for (UInt i = 0; i < channel.size(); i++) {
     if (channel[i].builtRate != SAMPLERATE) channel[i].retune();
   }
@@ -329,6 +329,10 @@ void YSE::INTERNAL::reverbDSP::reserve(UInt count) {
 void YSE::INTERNAL::reverbDSP::prepare(UInt count) {
   dspObject::prepare(count);
   channel.reserve(count);
+  prepareSampleRate();
+}
+
+void YSE::INTERNAL::reverbDSP::prepareSampleRate() {
   for (std::size_t i = 0; i < channel.prepared(); i++) {
     if (channel[i].builtRate != SAMPLERATE) channel[i].retune();
   }

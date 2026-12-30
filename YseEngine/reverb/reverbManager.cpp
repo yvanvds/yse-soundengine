@@ -98,6 +98,10 @@ void YSE::REVERB::managerObject::prepareOutputChannels(UInt count) {
   reverbDSPObject.reserve(count);
 }
 
+void YSE::REVERB::managerObject::prepareSampleRate() {
+  reverbDSPObject.prepareSampleRate();
+}
+
 YSE::reverb& YSE::REVERB::managerObject::getGlobalReverb() {
   return globalReverb;
 }

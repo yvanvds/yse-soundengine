@@ -55,6 +55,7 @@
 #include <thread>
 #include <vector>
 
+#include "support/reverb_block.hpp"
 #include "support/timer_pacing.hpp"
 #include "support/log_sink_mutex.hpp"
 
@@ -405,6 +406,36 @@ TEST_SUITE("offlinesession") {
       CHECK(log.contains("refused the session sample rate of " + std::to_string(sessionRate) +
                          " Hz (its default is " + std::to_string(deviceRate) + " Hz)"));
     }
+  }
+
+  // The device decides on the sample rate when it opens, after init() has made the
+  // channels of the global reverb. They took it over in the first block that the reverb
+  // played.
+  TEST_CASE("offlinesession: the global reverb has the rate of the device before the stream "
+            "starts (issue #1648)") {
+    if (!deviceReachable()) return;
+    YSE::System().close();
+    const UInt previousRate = YSE::SAMPLERATE;
+    const unsigned int previousRequest = YSE::System().requestSampleRate();
+    const int previousThreads = YSE::System().renderThreads();
+
+    // No other case here asks for a rate as high: a delay line that has been that long
+    // does not allocate.
+    YSE::System().requestSampleRate(192000);
+    YSE::System().renderThreads(0);
+    const bool opened = YSE::System().init();
+    CHECK(opened);
+    if (opened) {
+      YSE::System().pause(); // the test thread renders
+      if (YSE::SAMPLERATE != 192000u)
+        MESSAGE("the device refused 192000 Hz, so this shows little: it runs at ", YSE::SAMPLERATE);
+      CHECK(TestHelpers::allocationsOfFirstReverbBlock() == 0);
+    }
+    YSE::System().close();
+
+    YSE::System().renderThreads(previousThreads);
+    YSE::System().requestSampleRate(previousRequest);
+    YSE::SAMPLERATE = previousRate;
   }
 
   // Issue #973. init() is documented to return false "if no device could be
