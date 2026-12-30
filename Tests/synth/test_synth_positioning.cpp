@@ -23,6 +23,7 @@
 #include <chrono>
 #include <cmath>
 #include <thread>
+#include <utility>
 #include <vector>
 
 #include "yse.hpp"
@@ -185,6 +186,37 @@ TEST_SUITE("synthpositioning") {
     CHECK(std::fabs(gains({1.f, 0.f}, YSE::Pos(0.f, 0.f, -1.f))[0]) < 1e-6f);
     const std::vector<Flt> above = gains({1.f, 0.f}, YSE::Pos(0.f, 1.f, 0.f));
     CHECK(above[0] == doctest::Approx(above[1]));
+
+    YSE::System().close();
+  }
+
+  // ── A reset for a new note: the whole of its attack is in its own place. ──
+  TEST_CASE("synthpositioning: after a reset the panner does not move from the place before "
+            "(#1600)") {
+    YSE::System().close();
+    if (!YSE::System().initOffline()) return;
+
+    const UInt no = YSE::CHANNEL::Manager().getNumberOfOutputs();
+    REQUIRE(no >= 2);
+    YSE::DSP::panner p;
+    p.resize(1);
+    MULTICHANNELBUFFER voice(1);
+    voice[0] = 1.f;
+    const std::vector<Flt> fader(voice[0].getLength(), 1.f);
+    const auto firstAndLast = [&](Flt x) {
+      MULTICHANNELBUFFER bed(no);
+      p.update(YSE::Pos(x, 0.f, 0.f));
+      p.spread(voice, fader.data(), bed);
+      const Flt* left = bed[0].getPtr();
+      return std::pair<Flt, Flt>{left[0], left[bed[0].getLength() - 1]};
+    };
+    firstAndLast(-5.f);
+    const std::pair<Flt, Flt> moved = firstAndLast(5.f); // a note that moves is smoothed
+    CHECK(moved.first > moved.second + 0.1f);
+    p.reset();
+    const std::pair<Flt, Flt> next = firstAndLast(-5.f);
+    CHECK(next.second > moved.second + 0.1f);
+    CHECK(next.first == next.second);
 
     YSE::System().close();
   }

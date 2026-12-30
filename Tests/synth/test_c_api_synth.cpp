@@ -18,6 +18,7 @@
 #include <filesystem>
 #include <fstream>
 #include <limits>
+#include <set>
 #include <sndfile.hh>
 #include <string>
 #include <system_error>
@@ -28,6 +29,7 @@
 #include "support/temp_root.hpp"
 #include "support/timer_pacing.hpp"
 #include "yse_c/yse_channel.h"
+#include "yse_c/yse_clip.h"
 #include "yse_c/yse_dsp.h"
 #include "yse_c/yse_music.h"
 #include "yse_c/yse_patcher.h"
@@ -2151,6 +2153,186 @@ TEST_SUITE("synthcapi") {
     yse_system_close(in.sys);
     std::error_code ec;
     std::filesystem::remove(path, ec);
+  }
+
+  TEST_CASE("c-api synth: a drum kit is made, set, placed and played by a clip (#1600)") {
+    const unsigned int requested = yse_system_get_requested_sample_rate(yse_system_get());
+    for (const unsigned int rate : {44100u, 48000u}) {
+      CAPTURE(rate);
+      PatchSynth in;
+      yse_system_close(in.sys);
+      yse_system_request_sample_rate(in.sys, rate);
+      if (yse_system_init_offline(in.sys) != YSE_OK) break;
+      in.syn = yse_synth_create();
+      REQUIRE(yse_synth_add_voices(in.syn, YSE_VOICE_DRUMS, 8, 10, 0, 127) == YSE_OK);
+      CHECK(yse_synth_get_parameter_count(in.syn, 0) == 41);
+      CHECK(yse_synth_set_parameter(in.syn, 0, "kick_decay", 0.2f) == YSE_OK);
+      CHECK(yse_synth_set_parameter(in.syn, 0, "hat_open_decay", 0.2f) == YSE_OK);
+      CHECK(yse_synth_set_parameter(in.syn, 0, "decay", 0.2f) == YSE_ERR_INVALID_ARGUMENT);
+      yse_clear_last_error();
+      in.play(8);
+
+      // On its own channel, and no note but those of the kit.
+      yse_synth_note_on(in.syn, 1, 36, 1.f);
+      yse_synth_note_on(in.syn, 10, 60, 1.f);
+      CHECK(in.level(2) == 0.f);
+      yse_synth_note_on(in.syn, 10, 36, 1.f);
+      CHECK(in.level(in.blocks(0.02)) > 0.1f);
+      yse_synth_note_off(in.syn, 10, 36, 0.f);
+      CHECK(in.level(in.blocks(0.05)) > 0.005f);
+      CHECK(in.level(in.blocks(0.5)) == 0.f);
+
+      // Each drum at a place of its own: the kick on the left and the hat on the right.
+      YseChannel* const master = yse_channel_master();
+      REQUIRE(yse_channel_get_num_outputs(master) >= 2);
+      const auto sides = [&](double seconds) {
+        std::vector<float> peak(2, 0.f);
+        for (int i = in.blocks(seconds); i > 0; --i) {
+          render(in.sys, 1);
+          for (int side = 0; side < 2; ++side)
+            peak[static_cast<std::size_t>(side)] =
+                std::max(peak[static_cast<std::size_t>(side)],
+                         yse_channel_get_peak_linear_post_output(master, side));
+        }
+        return peak;
+      };
+      yse_synth_note_on(in.syn, 10, 36, 1.f);
+      yse_synth_note_position(in.syn, 10, 36, -5.f, 0.f, 0.f);
+      const std::vector<float> kick = sides(0.5);
+      CHECK(kick[0] > 4.f * kick[1]);
+      yse_synth_note_on(in.syn, 10, 46, 1.f);
+      yse_synth_note_position(in.syn, 10, 46, 5.f, 0.f, 0.f);
+      const std::vector<float> hat = sides(0.5);
+      CHECK(hat[1] > 4.f * hat[0]);
+      yse_synth_note_on(in.syn, 10, 36, 1.f);
+      yse_synth_note_position(in.syn, 10, 36, -5.f, 0.f, 0.f);
+      yse_synth_note_on(in.syn, 10, 46, 1.f);
+      yse_synth_note_position(in.syn, 10, 46, 5.f, 0.f, 0.f);
+      const std::vector<float> both = sides(0.5);
+      CHECK(both[0] > 0.8f * kick[0]);
+      CHECK(both[1] > 0.8f * hat[1]);
+
+      // A pattern: a hit on each beat of half a second, and it stops with the clip.
+      REQUIRE(yse_system_create_clock(in.sys, "drums", 120.f) == YSE_OK);
+      YseClip* const clip = yse_clip_create();
+      REQUIRE(yse_clip_bind(clip, "drums") == YSE_OK);
+      const YseClipEvent bar[] = {{0.0, 0.1, 10, 36, 1.f, 0.f}, {1.0, 0.1, 10, 45, 1.f, 0.f}};
+      CHECK(yse_synth_set_parameter(in.syn, 0, "tom_decay", 0.2f) == YSE_OK);
+      yse_clip_set_events(clip, bar, 2);
+      yse_clip_set_loop_length(clip, 2.0);
+      yse_clip_connect_synth(clip, in.syn);
+      yse_clip_play(clip);
+      int hits = 0;
+      bool silent = true;
+      for (int i = in.blocks(3.0); i > 0; --i) {
+        const float level = in.level(1);
+        if (silent && level > 0.05f) ++hits;
+        if (level > 0.05f) silent = false;
+        if (level < 0.001f) silent = true;
+      }
+      CHECK(hits >= 5); // it starts in the middle of a beat
+      CHECK(hits <= 7);
+      yse_clip_stop(clip);
+      CHECK(in.level(in.blocks(1.0)) == 0.f);
+      yse_clip_destroy(clip);
+      in.leave();
+      yse_system_destroy_clock(in.sys, "drums");
+    }
+    yse_system_close(yse_system_get());
+    yse_system_request_sample_rate(yse_system_get(), requested);
+  }
+
+  TEST_CASE("c-api synth: granular voices play the sample buffer of their group (#1601)") {
+    const unsigned int requested = yse_system_get_requested_sample_rate(yse_system_get());
+    for (const unsigned int rate : {44100u, 48000u}) {
+      CAPTURE(rate);
+      PatchSynth in;
+      yse_system_close(in.sys);
+      yse_system_request_sample_rate(in.sys, rate);
+      if (yse_system_init_offline(in.sys) != YSE_OK) break;
+      in.syn = yse_synth_create();
+      REQUIRE(yse_synth_add_voices(in.syn, YSE_VOICE_SINE, 1, 2, 0, 127) == YSE_OK);
+      REQUIRE(yse_synth_add_voices(in.syn, YSE_VOICE_GRANULAR, 4, 1, 0, 127) == YSE_OK);
+      CHECK(yse_synth_get_parameter_count(in.syn, 1) == 18);
+      CHECK(yse_synth_set_parameter(in.syn, 1, "root_key", 48.f) == YSE_OK);
+      CHECK(yse_synth_set_parameter(in.syn, 1, "amp_release", 0.05f) == YSE_OK);
+      CHECK(yse_synth_set_parameter(in.syn, 1, "position", 0.5f) == YSE_OK);
+      in.play(5);
+
+      // Silent until it has a buffer, which it gets while the note sounds.
+      yse_synth_note_on(in.syn, 1, 60, 1.f);
+      CHECK(in.level(in.blocks(0.2)) == 0.f);
+      YseDspSampleBuffer* const samples = yse_dsp_sample_buffer_create(1, 48000, 48000.f);
+      REQUIRE(samples != nullptr);
+      yse_dsp_sample_buffer_fill(samples, 0.5f);
+      CHECK(yse_synth_set_sample_buffer(in.syn, 1, samples) == YSE_OK);
+      CHECK(in.level(in.blocks(0.3)) > 0.1f);
+      // The group keeps it when the handle goes.
+      yse_dsp_sample_buffer_destroy(samples);
+      CHECK(in.level(in.blocks(0.3)) > 0.1f);
+      yse_synth_note_off(in.syn, 1, 60, 0.f);
+      CHECK(in.level(in.blocks(0.3)) == 0.f);
+      yse_synth_note_on(in.syn, 1, 48, 1.f);
+      CHECK(in.level(in.blocks(0.3)) > 0.1f);
+      CHECK(yse_synth_set_sample_buffer(in.syn, 1, nullptr) == YSE_OK);
+      CHECK(in.level(in.blocks(0.3)) == 0.f);
+
+      yse_clear_last_error();
+      CHECK(yse_synth_set_sample_buffer(nullptr, 1, nullptr) == YSE_ERR_INVALID_HANDLE);
+      for (const int group : {-1, 0, 2}) { // 0 has other voices
+        CHECK(yse_synth_set_sample_buffer(in.syn, group, nullptr) == YSE_ERR_INVALID_ARGUMENT);
+        CHECK(std::string(yse_last_error()).find("no granular voices") != std::string::npos);
+      }
+      yse_clear_last_error();
+      in.leave();
+    }
+    yse_system_close(yse_system_get());
+    yse_system_request_sample_rate(yse_system_get(), requested);
+  }
+
+  TEST_CASE("c-api synth: a matrix FM voice is made, set and played (#1602)") {
+    const unsigned int requested = yse_system_get_requested_sample_rate(yse_system_get());
+    for (const unsigned int rate : {44100u, 48000u}) {
+      CAPTURE(rate);
+      PatchSynth in;
+      yse_system_close(in.sys);
+      yse_system_request_sample_rate(in.sys, rate);
+      if (yse_system_init_offline(in.sys) != YSE_OK) break;
+      in.syn = yse_synth_create();
+      REQUIRE(yse_synth_add_voices(in.syn, YSE_VOICE_FM, 1, 2, 0, 127) == YSE_OK);
+      REQUIRE(yse_synth_add_voices(in.syn, YSE_VOICE_MATRIX_FM, 4, 1, 0, 127) == YSE_OK);
+      CHECK(yse_synth_get_parameter_count(in.syn, 0) == 0);
+      const unsigned int count = yse_synth_get_parameter_count(in.syn, 1);
+      CHECK(count == 6 * 16 + 6 * 6 + 3);
+      std::set<std::string> names;
+      for (unsigned int i = 0; i < count; ++i) {
+        char name[64];
+        CHECK(yse_synth_get_parameter_name(in.syn, 1, i, name, sizeof(name)) < sizeof(name));
+        names.insert(name);
+      }
+      CHECK(names.size() == count);
+      for (const char* const name : {"op1_ratio", "op6_level", "mod_2_to_1", "mod_6_to_6"})
+        CHECK(names.count(name) == 1);
+      CHECK(yse_synth_set_parameter(in.syn, 1, "op1_release", 0.05f) == YSE_OK);
+      CHECK(yse_synth_set_parameter(in.syn, 1, "mod_2_to_1", 2.f) == YSE_OK);
+      CHECK(yse_synth_set_parameter(in.syn, 1, "mod_7_to_1", 2.f) == YSE_ERR_INVALID_ARGUMENT);
+      yse_clear_last_error();
+      in.play(5);
+
+      yse_synth_note_on(in.syn, 1, 60, 1.f);
+      CHECK(in.level(in.blocks(0.3)) > 0.1f);
+      // While it sounds: nothing is heard, and then another operator.
+      CHECK(yse_synth_set_parameter(in.syn, 1, "op1_output", 0.f) == YSE_OK);
+      CHECK(in.level(in.blocks(0.4)) < 0.001f);
+      CHECK(yse_synth_set_parameter(in.syn, 1, "op2_output", 1.f) == YSE_OK);
+      CHECK(yse_synth_set_parameter(in.syn, 1, "op2_release", 0.05f) == YSE_OK);
+      CHECK(in.level(in.blocks(0.3)) > 0.1f);
+      yse_synth_note_off(in.syn, 1, 60, 0.f);
+      CHECK(in.level(in.blocks(0.3)) == 0.f);
+      in.leave();
+    }
+    yse_system_close(yse_system_get());
+    yse_system_request_sample_rate(yse_system_get(), requested);
   }
 
 } // TEST_SUITE("synthcapi")

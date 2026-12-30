@@ -316,7 +316,7 @@ TEST_SUITE("dsp") {
     REQUIRE(verb.channel.size() == 2);
 
     // Constructed at 44.1 kHz: tunings are the reference values plus the
-    // per-channel random spread of [0, 50).
+    // per-channel offset in [0, 50).
     const Int comb0At44 = verb.channel[0].combTuning[0];
     const Int all0At44 = verb.channel[0].allTuning[0];
     CHECK(comb0At44 >= 1116);
@@ -337,7 +337,7 @@ TEST_SUITE("dsp") {
       for (unsigned ch = 0; ch < 2; ++ch) {
         const Int comb0 = verb.channel[ch].combTuning[0];
         const Int all0 = verb.channel[ch].allTuning[0];
-        // (1116 + rnd) * 2 with rnd in [0, 50): the doubled reference window.
+        // (1116 + offset) * 2 with offset in [0, 50): the doubled reference window.
         CHECK(comb0 >= 2 * 1116);
         CHECK(comb0 < 2 * 1166);
         CHECK(all0 >= 2 * 556);

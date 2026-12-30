@@ -18301,6 +18301,76 @@
     "params": [],
     "requires_midi_device": false
   },
+  "~clap": {
+    "category": "OSC",
+    "description": "A synthesized hand clap: a few bursts of noise close together, of which the last one decays, through a band pass. A bang or a number hits it.",
+    "dsp_classes": [
+      "YSE::DSP::handClap"
+    ],
+    "inlets": [
+      {
+        "accepts": [
+          "FLOAT",
+          "INT",
+          "BANG",
+          "LIST"
+        ],
+        "doc": "A bang hits it, a number hits it at that velocity, at the next block. Also takes 'choke', and 'spread', 'bursts', 'dynamics' and 'variation' with one number.",
+        "index": 0,
+        "label": "hit",
+        "range": "velocity, 0-1"
+      },
+      {
+        "accepts": [
+          "FLOAT",
+          "INT"
+        ],
+        "doc": "The middle of the band pass that the noise goes through.",
+        "index": 1,
+        "label": "pitch",
+        "range": "300-5000 Hz"
+      },
+      {
+        "accepts": [
+          "FLOAT",
+          "INT"
+        ],
+        "doc": "The seconds in which it falls by 60 dB.",
+        "index": 2,
+        "label": "decay",
+        "range": "0.03-3 s"
+      }
+    ],
+    "is_dsp": true,
+    "name": "~clap",
+    "outlets": [
+      {
+        "doc": "The sound. A hit at velocity 1 peaks at about 1.",
+        "index": 0,
+        "label": "out",
+        "link": false,
+        "range": "-1 to 1",
+        "type": "BUFFER"
+      }
+    ],
+    "params": [
+      {
+        "default": "1100",
+        "doc": "The middle of the band pass that the noise goes through.",
+        "name": "pitch",
+        "range": "300-5000 Hz",
+        "variadic": false
+      },
+      {
+        "default": "0.3",
+        "doc": "The seconds in which it falls by 60 dB.",
+        "name": "decay",
+        "range": "0.03-3 s",
+        "variadic": false
+      }
+    ],
+    "requires_midi_device": false
+  },
   "~click": {
     "category": "OSC",
     "description": "Outputs an impulse, or a short stored waveform, each time it is banged: an excitation for filters and resonators such as a Karplus-Strong string.",
@@ -21024,6 +21094,100 @@
     ],
     "requires_midi_device": false
   },
+  "~grains": {
+    "category": "SAMPLING",
+    "description": "Plays a named sample buffer as a cloud of short grains: hold one moment of a sound, crawl through it without changing its pitch, or scatter it.",
+    "dsp_classes": [
+      "YSE::DSP::grainPlayer"
+    ],
+    "inlets": [
+      {
+        "accepts": [
+          "BUFFER",
+          "FLOAT",
+          "INT",
+          "LIST"
+        ],
+        "doc": "Where in the buffer grains begin: 0 is its start and 1 its end. A connected signal sets it once per block, from the block's first sample. Also takes 'speed' (how fast the position moves, 1 is the normal speed), 'size' (of a grain, in ms), 'spray' (how far from the position a grain may begin, in ms), 'random_pitch' (in semitones), 'reverse' (the share that plays backward), 'jitter' (0 is a steady stream, 1 a random one), 'window' (0 is almost square, 1 a bell) and 'spread' (over the outlets), each with one number, 'clear' (drop all grains) and 'set <name>' (another buffer, from a later block). None of them is saved.",
+        "index": 0,
+        "label": "position",
+        "range": "0-1"
+      },
+      {
+        "accepts": [
+          "BUFFER",
+          "FLOAT",
+          "INT"
+        ],
+        "doc": "Semitones above the pitch of the recording. A connected signal sets it once per block, from the block's first sample.",
+        "index": 1,
+        "label": "pitch",
+        "range": "-120 to 120"
+      },
+      {
+        "accepts": [
+          "BUFFER",
+          "FLOAT",
+          "INT"
+        ],
+        "doc": "How many grains start in a second; 0 starts none. A connected signal sets it once per block, from the block's first sample.",
+        "index": 2,
+        "label": "density",
+        "range": "0-1000"
+      }
+    ],
+    "is_dsp": true,
+    "name": "~grains",
+    "outlets": [
+      {
+        "doc": "The left side of the cloud: buffer channel 1.",
+        "index": 0,
+        "label": "left",
+        "link": false,
+        "range": "any float",
+        "type": "BUFFER"
+      },
+      {
+        "doc": "The right side of the cloud: buffer channel 2, or channel 1 of a mono buffer.",
+        "index": 1,
+        "label": "right",
+        "link": false,
+        "range": "any float",
+        "type": "BUFFER"
+      }
+    ],
+    "params": [
+      {
+        "default": "",
+        "doc": "The buffer to play. A set message does not change what is saved.",
+        "name": "name",
+        "range": "buffer name",
+        "variadic": false
+      },
+      {
+        "default": "0",
+        "doc": "Where in the buffer grains begin: 0 is its start and 1 its end.",
+        "name": "position",
+        "range": "0-1",
+        "variadic": false
+      },
+      {
+        "default": "100",
+        "doc": "The length of a grain, in ms.",
+        "name": "size",
+        "range": "5-1000",
+        "variadic": false
+      },
+      {
+        "default": "30",
+        "doc": "How many grains start in a second; 0 starts none.",
+        "name": "density",
+        "range": "0-1000",
+        "variadic": false
+      }
+    ],
+    "requires_midi_device": false
+  },
   "~gridmeter": {
     "category": "ANALYSIS",
     "description": "A grid of level meters: measures the peak level of one or more signals with attack and release ballistics and keeps each as the brightness of a cell, with a mute state per cell, for the host to draw.",
@@ -21175,6 +21339,76 @@
         "doc": "The loop end, in milliseconds into the buffer; 0 is its end.",
         "name": "loopend",
         "range": "0 or higher",
+        "variadic": false
+      }
+    ],
+    "requires_midi_device": false
+  },
+  "~hat": {
+    "category": "OSC",
+    "description": "A synthesized hi-hat: six square waves out of tune with each other and noise, through a high pass and a band pass. Closed with a short decay, open with a long one. A bang or a number hits it.",
+    "dsp_classes": [
+      "YSE::DSP::hiHat"
+    ],
+    "inlets": [
+      {
+        "accepts": [
+          "FLOAT",
+          "INT",
+          "BANG",
+          "LIST"
+        ],
+        "doc": "A bang hits it, a number hits it at that velocity, at the next block. Also takes 'choke', and 'metal', 'brightness', 'dynamics' and 'variation' with one number.",
+        "index": 0,
+        "label": "hit",
+        "range": "velocity, 0-1"
+      },
+      {
+        "accepts": [
+          "FLOAT",
+          "INT"
+        ],
+        "doc": "The pitch of the lowest of its square waves.",
+        "index": 1,
+        "label": "pitch",
+        "range": "100-2000 Hz"
+      },
+      {
+        "accepts": [
+          "FLOAT",
+          "INT"
+        ],
+        "doc": "The seconds in which it falls by 60 dB.",
+        "index": 2,
+        "label": "decay",
+        "range": "0.02-5 s"
+      }
+    ],
+    "is_dsp": true,
+    "name": "~hat",
+    "outlets": [
+      {
+        "doc": "The sound. A hit at velocity 1 peaks at about 1.",
+        "index": 0,
+        "label": "out",
+        "link": false,
+        "range": "-1 to 1",
+        "type": "BUFFER"
+      }
+    ],
+    "params": [
+      {
+        "default": "420",
+        "doc": "The pitch of the lowest of its square waves.",
+        "name": "pitch",
+        "range": "100-2000 Hz",
+        "variadic": false
+      },
+      {
+        "default": "0.08",
+        "doc": "The seconds in which it falls by 60 dB.",
+        "name": "decay",
+        "range": "0.02-5 s",
         "variadic": false
       }
     ],
@@ -21679,6 +21913,76 @@
         "doc": "Samples over which a new magnitude is ramped to; 0 or 1 jumps.",
         "name": "magsmooth",
         "range": "0 or more",
+        "variadic": false
+      }
+    ],
+    "requires_midi_device": false
+  },
+  "~kick": {
+    "category": "OSC",
+    "description": "A synthesized kick drum: a sine that falls in pitch, with a click at the start and a soft clip. A bang or a number hits it.",
+    "dsp_classes": [
+      "YSE::DSP::kickDrum"
+    ],
+    "inlets": [
+      {
+        "accepts": [
+          "FLOAT",
+          "INT",
+          "BANG",
+          "LIST"
+        ],
+        "doc": "A bang hits it, a number hits it at that velocity, at the next block. Also takes 'choke', and 'drop', 'drop_time', 'click', 'drive', 'dynamics' and 'variation' with one number.",
+        "index": 0,
+        "label": "hit",
+        "range": "velocity, 0-1"
+      },
+      {
+        "accepts": [
+          "FLOAT",
+          "INT"
+        ],
+        "doc": "The pitch after the drop.",
+        "index": 1,
+        "label": "pitch",
+        "range": "20-400 Hz"
+      },
+      {
+        "accepts": [
+          "FLOAT",
+          "INT"
+        ],
+        "doc": "The seconds in which it falls by 60 dB.",
+        "index": 2,
+        "label": "decay",
+        "range": "0.05-5 s"
+      }
+    ],
+    "is_dsp": true,
+    "name": "~kick",
+    "outlets": [
+      {
+        "doc": "The sound. A hit at velocity 1 peaks at about 1.",
+        "index": 0,
+        "label": "out",
+        "link": false,
+        "range": "-1 to 1",
+        "type": "BUFFER"
+      }
+    ],
+    "params": [
+      {
+        "default": "50",
+        "doc": "The pitch after the drop.",
+        "name": "pitch",
+        "range": "20-400 Hz",
+        "variadic": false
+      },
+      {
+        "default": "0.5",
+        "doc": "The seconds in which it falls by 60 dB.",
+        "name": "decay",
+        "range": "0.05-5 s",
         "variadic": false
       }
     ],
@@ -26866,6 +27170,76 @@
     ],
     "requires_midi_device": false
   },
+  "~snare": {
+    "category": "OSC",
+    "description": "A synthesized snare drum: two modes of the skin, and noise for the snares with a decay of its own. A bang or a number hits it.",
+    "dsp_classes": [
+      "YSE::DSP::snareDrum"
+    ],
+    "inlets": [
+      {
+        "accepts": [
+          "FLOAT",
+          "INT",
+          "BANG",
+          "LIST"
+        ],
+        "doc": "A bang hits it, a number hits it at that velocity, at the next block. Also takes 'choke', and 'tone', 'snap', 'snap_decay', 'brightness', 'dynamics' and 'variation' with one number.",
+        "index": 0,
+        "label": "hit",
+        "range": "velocity, 0-1"
+      },
+      {
+        "accepts": [
+          "FLOAT",
+          "INT"
+        ],
+        "doc": "The pitch of the skin.",
+        "index": 1,
+        "label": "pitch",
+        "range": "80-600 Hz"
+      },
+      {
+        "accepts": [
+          "FLOAT",
+          "INT"
+        ],
+        "doc": "The seconds in which it falls by 60 dB.",
+        "index": 2,
+        "label": "decay",
+        "range": "0.03-3 s"
+      }
+    ],
+    "is_dsp": true,
+    "name": "~snare",
+    "outlets": [
+      {
+        "doc": "The sound. A hit at velocity 1 peaks at about 1.",
+        "index": 0,
+        "label": "out",
+        "link": false,
+        "range": "-1 to 1",
+        "type": "BUFFER"
+      }
+    ],
+    "params": [
+      {
+        "default": "185",
+        "doc": "The pitch of the skin.",
+        "name": "pitch",
+        "range": "80-600 Hz",
+        "variadic": false
+      },
+      {
+        "default": "0.18",
+        "doc": "The seconds in which it falls by 60 dB.",
+        "name": "decay",
+        "range": "0.03-3 s",
+        "variadic": false
+      }
+    ],
+    "requires_midi_device": false
+  },
   "~snowfall": {
     "category": "OSC",
     "description": "A particle of one to four values that moves while a 0-1 ramp runs: it starts when the ramp starts and ends when it resets, bouncing, wrapping or stopping at its boundaries. One voice of a cloud of overlapping events.",
@@ -28361,6 +28735,76 @@
         "name": "thresh",
         "range": "a low threshold, then a high threshold",
         "variadic": true
+      }
+    ],
+    "requires_midi_device": false
+  },
+  "~tom": {
+    "category": "OSC",
+    "description": "A synthesized tom: a sine with a small fall in pitch, a second mode of the skin and some noise of the stick. A bang or a number hits it.",
+    "dsp_classes": [
+      "YSE::DSP::tomDrum"
+    ],
+    "inlets": [
+      {
+        "accepts": [
+          "FLOAT",
+          "INT",
+          "BANG",
+          "LIST"
+        ],
+        "doc": "A bang hits it, a number hits it at that velocity, at the next block. Also takes 'choke', and 'drop', 'noise', 'dynamics' and 'variation' with one number.",
+        "index": 0,
+        "label": "hit",
+        "range": "velocity, 0-1"
+      },
+      {
+        "accepts": [
+          "FLOAT",
+          "INT"
+        ],
+        "doc": "The pitch after the drop.",
+        "index": 1,
+        "label": "pitch",
+        "range": "40-1000 Hz"
+      },
+      {
+        "accepts": [
+          "FLOAT",
+          "INT"
+        ],
+        "doc": "The seconds in which it falls by 60 dB.",
+        "index": 2,
+        "label": "decay",
+        "range": "0.05-5 s"
+      }
+    ],
+    "is_dsp": true,
+    "name": "~tom",
+    "outlets": [
+      {
+        "doc": "The sound. A hit at velocity 1 peaks at about 1.",
+        "index": 0,
+        "label": "out",
+        "link": false,
+        "range": "-1 to 1",
+        "type": "BUFFER"
+      }
+    ],
+    "params": [
+      {
+        "default": "110",
+        "doc": "The pitch after the drop.",
+        "name": "pitch",
+        "range": "40-1000 Hz",
+        "variadic": false
+      },
+      {
+        "default": "0.6",
+        "doc": "The seconds in which it falls by 60 dB.",
+        "name": "decay",
+        "range": "0.05-5 s",
+        "variadic": false
       }
     ],
     "requires_midi_device": false

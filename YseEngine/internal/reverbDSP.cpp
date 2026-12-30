@@ -49,6 +49,17 @@ static const int allpasstuning[4] = {556, 441, 341, 225};
 // character stays consistent across device-negotiated sample rates.
 static constexpr float kReverbTuningReferenceRate = 44100.0f;
 
+// Each output has its own offset on the tunings and on the early reflections.
+// Two outputs with the same tuning play the same signal (issue #1679), so they
+// are not drawn one by one: each output is a step further through the range. The
+// steps share no factor with the ranges, so nothing repeats before a range is
+// used up. With 8 outputs the tunings stay at least 5 samples apart, enough to
+// differ at low sample rates too.
+static constexpr Int kTuningOffsetRange = 50;
+static constexpr Int kTuningOffsetStep = 19;
+static constexpr Int kEarlyOffsetRange = 30;
+static constexpr Int kEarlyOffsetStep = 11;
+
 // The comb/allpass kernels and every loop-carried working value used to be
 // file-scope globals ("for speed optimisation", 2014). That made the whole
 // DSP core non-re-entrant: two reverbDSP instances processing concurrently
@@ -315,11 +326,11 @@ Bool YSE::INTERNAL::reverbDSP::freeze() {
 }
 
 void YSE::INTERNAL::reverbDSP::channels(Int value) {
-  channel.ensure(static_cast<size_t>(value));
+  channel.ensure(static_cast<size_t>(value), [this](reverbChannel& fresh) { initChannel(fresh); });
 }
 
 void YSE::INTERNAL::reverbDSP::reserve(UInt count) {
-  channel.reserve(count);
+  channel.reserve(count, [this](reverbChannel& fresh) { initChannel(fresh); });
   // Those of an earlier session can have the tuning of another sample rate.
   for (std::size_t i = channel.size(); i < channel.prepared(); i++) {
     if (channel[i].builtRate != SAMPLERATE) channel[i].retune();
@@ -328,8 +339,17 @@ void YSE::INTERNAL::reverbDSP::reserve(UInt count) {
 
 void YSE::INTERNAL::reverbDSP::prepare(UInt count) {
   dspObject::prepare(count);
-  channel.reserve(count);
+  channel.reserve(count, [this](reverbChannel& fresh) { initChannel(fresh); });
   prepareSampleRate();
+}
+
+void YSE::INTERNAL::reverbDSP::initChannel(reverbChannel& fresh) {
+  const Int index = channelsMade++;
+  // Past the end of the range the tunings go on above it, still without a repeat.
+  fresh.tuningOffset = ((firstTuningOffset + (index * kTuningOffsetStep)) % kTuningOffsetRange) +
+                       ((index / kTuningOffsetRange) * kTuningOffsetRange);
+  fresh.earlyOffset = (firstEarlyOffset + (index * kEarlyOffsetStep)) % kEarlyOffsetRange;
+  fresh.retune();
 }
 
 void YSE::INTERNAL::reverbDSP::prepareSampleRate() {
@@ -407,7 +427,8 @@ void YSE::INTERNAL::reverbDSP::set(const YSE::REVERB::presetValues& params) {
   }
 }
 
-YSE::INTERNAL::reverbDSP::reverbDSP() {
+YSE::INTERNAL::reverbDSP::reverbDSP()
+  : firstTuningOffset(Random(kTuningOffsetRange)), firstEarlyOffset(Random(kEarlyOffsetRange)) {
   _freeze = false;
 
   // default values
@@ -429,9 +450,6 @@ YSE::INTERNAL::reverbDSP::reverbDSP() {
 YSE::INTERNAL::reverbDSP::~reverbDSP() {}
 
 YSE::INTERNAL::reverbChannel::reverbChannel() : delayline(3000), bufComb(COMBS), bufAll(APASS) {
-  retune();
-
-  earlyOffset = Random(30);
   /*earlyPtr[0] = 60;
   earlyPtr[1] = 100;
   earlyPtr[2] = 150;
@@ -443,14 +461,15 @@ YSE::INTERNAL::reverbChannel::reverbChannel() : delayline(3000), bufComb(COMBS),
 }
 
 void YSE::INTERNAL::reverbChannel::retune() {
-  Int rnd = Random(50);
   // recalculate the reverb parameters in case we don't run at 44.1kHz
   for (Int i = 0; i < COMBS; i++) {
-    combTuning[i] = (Int)((combtuning[i] + rnd) * (SAMPLERATE / kReverbTuningReferenceRate));
+    combTuning[i] =
+        (Int)((combtuning[i] + tuningOffset) * (SAMPLERATE / kReverbTuningReferenceRate));
   }
 
   for (int i = 0; i < APASS; i++) {
-    allTuning[i] = (Int)((allpasstuning[i] + rnd) * (SAMPLERATE / kReverbTuningReferenceRate));
+    allTuning[i] =
+        (Int)((allpasstuning[i] + tuningOffset) * (SAMPLERATE / kReverbTuningReferenceRate));
   }
 
   // (re)size the delay lines to the new tunings

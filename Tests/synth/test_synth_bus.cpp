@@ -27,6 +27,7 @@
 #include "yse.hpp"
 #include "internal/namedBus.h"
 #include "sound/soundInterface.hpp"
+#include "synth/drumVoice.hpp"
 #include "synth/positionHandler.hpp"
 #include "synth/positionHandlers.hpp"
 #include "synth/sineVoice.hpp"
@@ -574,6 +575,41 @@ TEST_SUITE("synthbus") {
     }
     YSE::System().close();
     YSE::System().requestSampleRate(requested);
+  }
+
+  TEST_CASE("synth bus: a parameter of a drum changes a hit that sounds (#1600)") {
+    YSE::System().close();
+    if (!YSE::System().initOffline()) return;
+    YSE::SYNTH::drumVoice kit;
+    PeakMeter meter;
+    {
+      YSE::synth syn;
+      syn.create().addVoices(kit, 4, 10);
+      syn.name("kit");
+      YSE::sound snd;
+      snd.create(syn);
+      snd.setDSP(&meter);
+      REQUIRE(bringToReady(syn, 4));
+      snd.play();
+      pump(20);
+      publishNumber("synth.kit.param.kick_decay", 3.f);
+      publishList("synth.kit.note", {10.f, 36.f, 1.f});
+      pump(60);
+      CHECK(meter.peak > 0.1f);
+      publishNumber("synth.kit.param.kick_level", 0.f);
+      pump(2);
+      CHECK(meter.peak == 0.f);
+      publishNumber("synth.kit.param.kick_level", 0.8f);
+      pump(2);
+      CHECK(meter.peak > 0.1f);
+      publishNumber("synth.kit.param.kick_decay", 0.05f);
+      pump(40);
+      CHECK(meter.peak == 0.f);
+      snd.setDSP(nullptr);
+      pump(8);
+    }
+    pump(4);
+    YSE::System().close();
   }
 
   // close() destroys the bus, but the synth kept its name, and name() did nothing

@@ -1055,6 +1055,18 @@ oscillators, before the synth is attached or while notes sound.
    if (yse_synth_load_wavetable_file(synth, 1, 0, "bells.wav") != YSE_OK)
      fprintf(stderr, "%s\n", yse_last_error());
 
+A group of ``YSE_VOICE_GRANULAR`` plays a :ref:`sample buffer <c-api-dsp-sample-buffers>`,
+and is silent without one. ``yse_synth_set_sample_buffer`` gives it one, also while
+notes sound. The group keeps a share of the buffer, so you may destroy your handle:
+
+.. code-block:: c
+
+   YseDspSampleBuffer* choir = yse_dsp_sample_buffer_create(1, 0, 0.0f);
+   if (yse_dsp_sample_buffer_replace(choir, "choir.wav") == YSE_OK)
+     yse_synth_set_sample_buffer(synth, 2, choir);
+   yse_dsp_sample_buffer_destroy(choir);
+   yse_synth_set_parameter(synth, 2, "root_key", 57.0f);
+
 .. doxygenfile:: c_api/include/yse_c/yse_synth.h
    :project: libYSE
 

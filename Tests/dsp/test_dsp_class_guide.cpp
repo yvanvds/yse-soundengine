@@ -130,6 +130,66 @@ TEST_SUITE("dsp") {
     CHECK(Finite(out));
   }
 
+  TEST_CASE("dsp class guide: grains") {
+    // [guide-grains]
+    // Control thread: a recording, here a second of a sine.
+    std::shared_ptr<DSP::sampleBuffer> voice = DSP::sampleBuffer::create(1, 48000, 48000.f);
+    voice->fillSine(220.f);
+    DSP::sampleBufferReader recording(voice);
+
+    DSP::grainPlayer cloud;
+    cloud.position(0.3f).speed(0.1f); // from here, ten times slower than it was recorded
+    cloud.size(120.f).density(40.f); // grains of 120 ms, 40 per second
+    cloud.pitch(7.f).spread(0.8f); // a fifth higher, all over the stereo image
+
+    // Audio thread, once per block:
+    cloud(recording.pin());
+    DSP::buffer& left = cloud.out(0);
+    DSP::buffer& right = cloud.out(1);
+    // [/guide-grains]
+    CHECK(Finite(left));
+    CHECK(Finite(right));
+    CHECK(Peak(left) + Peak(right) > 0.f);
+  }
+
+  TEST_CASE("dsp class guide: fm") {
+    // [guide-fm]
+    DSP::fmMatrix bell;
+    DSP::fmMatrix::settings op = bell.get(0); // the first operator is the one that is heard
+    op.decay = 4.f; // seconds
+    op.sustain = 0.f;
+    bell.set(0, op);
+    op.ratio = 3.5f; // the second one, at 3.5 times the pitch of the note
+    op.decay = 2.f;
+    bell.set(1, op).modulation(1, 0, 3.f); // moves the phase of the first by 3 radians
+
+    bell.start(440.f, 0.9f); // a note
+    DSP::buffer& out = bell(); // one block
+    bell.release(); // its key comes up
+    // [/guide-fm]
+    CHECK(Finite(out));
+    CHECK(Peak(out) > 0.f);
+  }
+
+  TEST_CASE("dsp class guide: drums") {
+    // [guide-drums]
+    DSP::hiHat closed;
+    DSP::hiHat open;
+    open.decay(0.6f).brightness(0.7f); // seconds, to 60 dB down
+    open.trigger(0.9f); // a hit; a softer one is also darker
+    DSP::buffer& ringing = open.process(); // one block
+
+    // The closed hat stops the open one, which fades out in 6 ms.
+    open.choke();
+    closed.trigger();
+    DSP::buffer& out = closed.process();
+    out += open.process();
+    // [/guide-drums]
+    CHECK(Finite(ringing));
+    CHECK(Finite(out));
+    CHECK(Peak(out) > 0.f);
+  }
+
   TEST_CASE("dsp class guide: spectral") {
     DSP::blSaw saw;
     DSP::buffer& input = saw(220.f);

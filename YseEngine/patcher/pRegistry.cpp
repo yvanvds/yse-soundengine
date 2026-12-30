@@ -149,6 +149,7 @@
 #include "generatorObjects/dWavetable.h"
 #include "generatorObjects/dModal.h"
 #include "generatorObjects/dReed.h"
+#include "generatorObjects/dDrums.h"
 #include "generatorObjects/dPhasor.h"
 #include "generatorObjects/dCycle.h"
 #include "generatorObjects/dNoise.h"
@@ -213,6 +214,7 @@
 #include "sampling/dRecord.h"
 #include "sampling/dPlay.h"
 #include "sampling/dGroove.h"
+#include "sampling/dGrains.h"
 #include "sampling/dPhaseGroove.h"
 #include "sampling/dSfinfo.h"
 #include "routing/dGate.h"
@@ -515,6 +517,11 @@ pRegistry::pRegistry() {
   Add(OBJ::D_STRING, dString::Create);
   Add(OBJ::D_MODAL, dModal::Create);
   Add(OBJ::D_REED, dReed::Create);
+  Add(OBJ::D_KICK, dKick::Create);
+  Add(OBJ::D_SNARE, dSnare::Create);
+  Add(OBJ::D_TOM, dTom::Create);
+  Add(OBJ::D_HAT, dHat::Create);
+  Add(OBJ::D_CLAP, dClap::Create);
   Add(OBJ::D_SIG, dSig::Create);
 
   Add(OBJ::D_SNAPSHOT, dSnapshot::Create);
@@ -564,6 +571,7 @@ pRegistry::pRegistry() {
   Add(OBJ::D_PLAY, dPlay::Create);
   Add(OBJ::D_GROOVE, dGroove::Create);
   Add(OBJ::D_PHASEGROOVE, dPhaseGroove::Create);
+  Add(OBJ::D_GRAINS, dGrains::Create);
   Add(OBJ::D_SFINFO, dSfinfo::Create);
   Add(OBJ::D_WAVE, dWave::Create);
   Add(OBJ::D_WAVE2D, dWave2d::Create);

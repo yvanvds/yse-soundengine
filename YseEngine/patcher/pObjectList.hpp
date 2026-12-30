@@ -38,7 +38,8 @@ namespace YSE {
    * tempo, tap tempo, MIDI beat clock or a click track), ``D_STRING`` (a string
    * that is plucked or struck), ``D_MODAL`` (a bar, bell, plate, skin or glass
    * that is struck, or a body for a signal), ``D_REED`` (a clarinet that is
-   * blown).
+   * blown), ``D_KICK``, ``D_SNARE``, ``D_TOM``, ``D_HAT`` and ``D_CLAP`` (drums
+   * that are hit by a number or a bang).
    *  - DSP analysis: ``D_SNAPSHOT``, ``D_WHERE`` (elapsed and remaining time
    *    of a 0..1 ramp's cycle), ``D_WHAT`` (an impulse each time a 0..1 ramp
    *    passes one of a list of values), ``D_STEPCOUNTER`` (the jumps of a
@@ -78,6 +79,7 @@ namespace YSE {
    *    signal-rate positions), ``D_GROOVE`` (a buffer played at a
    *    signal-rate speed between loop points, with a sync output),
    *    ``D_PHASEGROOVE`` (a buffer's loop read where a 0 to 1 ramp says),
+   *    ``D_GRAINS`` (a buffer played as a cloud of grains),
    *    ``D_SFINFO`` (a sound file's channels, rate, length and format),
    *    ``D_WAVE`` (a buffer region read as one cycle at a 0 to 1 phase: a
    *    wavetable), ``D_WAVE2D`` (the same, crossfaded across rows),
@@ -363,6 +365,11 @@ namespace YSE {
     DEFOBJ(D_STRING, "~string");
     DEFOBJ(D_MODAL, "~modal");
     DEFOBJ(D_REED, "~reed");
+    DEFOBJ(D_KICK, "~kick");
+    DEFOBJ(D_SNARE, "~snare");
+    DEFOBJ(D_TOM, "~tom");
+    DEFOBJ(D_HAT, "~hat");
+    DEFOBJ(D_CLAP, "~clap");
 
     DEFOBJ(D_SNAPSHOT, "~snapshot");
     DEFOBJ(D_WHERE, "~where");
@@ -414,6 +421,7 @@ namespace YSE {
     DEFOBJ(D_PLAY, "~play");
     DEFOBJ(D_GROOVE, "~groove");
     DEFOBJ(D_PHASEGROOVE, "~phasegroove");
+    DEFOBJ(D_GRAINS, "~grains");
     DEFOBJ(D_SFINFO, "~sfinfo");
     DEFOBJ(D_WAVE, "~wave");
     DEFOBJ(D_WAVE2D, "~2d.wave");

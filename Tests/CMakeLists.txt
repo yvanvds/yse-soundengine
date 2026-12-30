@@ -97,6 +97,8 @@ set(YSE_TEST_SOURCES
   dsp/test_buffer_recorder.cpp
   dsp/test_buffer_player.cpp
   dsp/test_groove_player.cpp
+  dsp/test_grain_player.cpp
+  dsp/test_fm_matrix.cpp
   dsp/test_smoother.cpp
   utils/test_atomic.cpp
   utils/test_vector.cpp
@@ -179,6 +181,7 @@ set(YSE_TEST_SOURCES
   dsp/test_string_model.cpp
   dsp/test_modal_resonator.cpp
   dsp/test_reed_model.cpp
+  dsp/test_drums.cpp
   dsp/test_oversampler.cpp
   dsp/test_analog_filter.cpp
   dsp/test_time_stretch.cpp
@@ -354,6 +357,7 @@ set(YSE_TEST_SOURCES
   patcher/test_patcher_signal_string.cpp
   patcher/test_patcher_signal_modal.cpp
   patcher/test_patcher_signal_reed.cpp
+  patcher/test_patcher_signal_drums.cpp
   patcher/test_patcher_signal_onepole.cpp
   patcher/test_patcher_signal_lores.cpp
   patcher/test_patcher_signal_reson.cpp
@@ -454,6 +458,7 @@ set(YSE_TEST_SOURCES
   patcher/test_patcher_record.cpp
   patcher/test_patcher_play.cpp
   patcher/test_patcher_groove.cpp
+  patcher/test_patcher_grains.cpp
   patcher/test_patcher_phasegroove.cpp
   patcher/test_patcher_snapshot.cpp
   patcher/test_patcher_armed_outlets.cpp
@@ -610,6 +615,9 @@ set(YSE_TEST_SOURCES
   synth/test_modal_voice.cpp
   synth/test_reed_voice.cpp
   synth/test_wavetable_voice.cpp
+  synth/test_drum_voice.cpp
+  synth/test_granular_voice.cpp
+  synth/test_matrix_fm_voice.cpp
   # The render_voice tool (#1586).
   synth/test_render_voice.cpp
   "${CMAKE_SOURCE_DIR}/tools/render_voice/voiceRender.cpp"
@@ -1827,6 +1835,7 @@ set_source_files_properties(
   patcher/test_patcher_signal_string.cpp
   patcher/test_patcher_signal_modal.cpp
   patcher/test_patcher_signal_reed.cpp
+  patcher/test_patcher_signal_drums.cpp
   patcher/test_patcher_signal_onepole.cpp
   patcher/test_patcher_signal_lores.cpp
   patcher/test_patcher_signal_reson.cpp
@@ -1918,6 +1927,7 @@ set_source_files_properties(
   patcher/test_patcher_record.cpp
   patcher/test_patcher_play.cpp
   patcher/test_patcher_groove.cpp
+  patcher/test_patcher_grains.cpp
   patcher/test_patcher_phasegroove.cpp
   patcher/test_patcher_snapshot.cpp
   patcher/test_patcher_armed_outlets.cpp

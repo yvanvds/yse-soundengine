@@ -236,8 +236,7 @@ namespace YSE {
     }
 
     void panner::reset() {
-      // Re-arm the smoothing so a re-used slot's new note fades cleanly from the
-      // gain state left behind, and force a fresh gain recompute.
+      snap = true;
       gainDirty = true;
       haveLastPosition = false;
     }
@@ -333,6 +332,11 @@ namespace YSE {
       if (gainDirty) {
         computeFinalGains();
         gainDirty = false;
+      }
+      if (snap) { // the same size, so nothing is allocated
+        for (UInt j = 0; j < numOutputs; ++j)
+          std::copy(finalGainCache[j].begin(), finalGainCache[j].end(), lastGain[j].begin());
+        snap = false;
       }
 
       const UInt srcN = (static_cast<UInt>(src.size()) < srcChannels)

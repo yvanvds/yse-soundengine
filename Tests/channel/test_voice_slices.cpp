@@ -30,6 +30,7 @@ namespace {
 
   using YSE::CHANNEL::MAX_SLICES;
   using YSE::CHANNEL::SLICE_CAPACITY;
+  using YSE::CHANNEL::slicePolicy;
   using ChannelImpl = YSE::CHANNEL::implementationObject;
   using SoundImpl = YSE::SOUND::implementationObject;
 
@@ -354,10 +355,10 @@ TEST_SUITE("channel") {
       CHECK(ch.disconnect(s[i]));
   }
 
-  TEST_CASE("voice slices: with cost balancing off, the count policy holds (#861)") {
+  TEST_CASE("voice slices: under the count policy a measured cost changes nothing (#861)") {
     auto& mgr = YSE::CHANNEL::Manager();
-    REQUIRE(mgr.getCostBalancing());
-    mgr.setCostBalancing(false);
+    REQUIRE(mgr.getSlicePolicy() == slicePolicy::byCost); // nothing renders offline here
+    mgr.setSlicePolicy(slicePolicy::byCount);
     ChannelImpl ch(nullptr);
     Sounds s(3);
     ch.connect(s[0]);
@@ -365,9 +366,32 @@ TEST_SUITE("channel") {
     ch.connect(s[1]); // measured, this would open a slice
     CHECK(ch.getActiveSlices() == 1);
     CHECK(ch.getSliceLoad(0) == 2);
-    mgr.setCostBalancing(true);
+    mgr.setSlicePolicy(slicePolicy::automatic);
     ch.disconnect(s[0]);
     ch.disconnect(s[1]);
+  }
+
+  TEST_CASE("voice slices: offline, sounds spread over every slice by count (#1678)") {
+    auto& mgr = YSE::CHANNEL::Manager();
+    mgr.setSlicePolicy(slicePolicy::offline);
+    ChannelImpl ch(nullptr);
+    Sounds s(2 * MAX_SLICES);
+    for (int i = 0; i < MAX_SLICES; ++i) {
+      ch.connect(s[i]);
+      CHECK(ch.getActiveSlices() == i + 1);
+      CHECK(ch.getSliceLoad(i) == 1);
+      // A cost that says the opposite of the count has no say.
+      ch.getSliceTask(i).setCost(static_cast<float>(MAX_SLICES - i) * 1000.f);
+    }
+    for (int i = 0; i < MAX_SLICES; ++i) {
+      ch.connect(s[MAX_SLICES + i]);
+      CHECK(ch.getSliceLoad(i) == 2);
+    }
+    CHECK(ch.getActiveSlices() == MAX_SLICES);
+    mgr.setSlicePolicy(slicePolicy::automatic);
+    for (int i = 0; i < 2 * MAX_SLICES; ++i)
+      CHECK(ch.disconnect(s[i]));
+    CHECK(ch.getActiveSlices() == 1);
   }
 
   TEST_CASE("voice slices: a released channel hands every slice's sounds to its parent") {

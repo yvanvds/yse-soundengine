@@ -76,8 +76,8 @@ each, or the labels of a choice such as a waveform. A program can draw a control
 for each and set them while notes sound, without knowing the voice type. Ask the
 synth with :cpp:func:`YSE::synth::parameterList`; see
 :ref:`the instruments tutorial <tutorial-voice-parameters>`. Of the built-in
-voices the virtual-analog one, the string, the modal one, the reed and the wavetable
-one have a list.
+voices the virtual-analog one, the string, the modal one, the reed, the wavetable
+one, the drum kit, the granular one and the matrix FM one have a list.
 
 .. doxygenfile:: synth/voiceParameters.hpp
    :project: libYSE
@@ -180,6 +180,67 @@ The oscillators are :cpp:class:`YSE::DSP::wavetableOscillator`, and the filter i
 .. doxygenfile:: synth/wavetableVoice.hpp
    :project: libYSE
 
+Drum kit voice
+--------------
+
+A synthesized drum kit on the notes of General MIDI. Every voice can play every drum:
+
+.. list-table::
+   :header-rows: 1
+   :widths: 25 25 25 25
+
+   * - Notes
+     - Drum
+     - Parameters
+     - Class
+   * - 35, 36
+     - Kick
+     - ``kick_*``
+     - :cpp:class:`YSE::DSP::kickDrum`
+   * - 38, 40
+     - Snare
+     - ``snare_*``
+     - :cpp:class:`YSE::DSP::snareDrum`
+   * - 39
+     - Clap
+     - ``clap_*``
+     - :cpp:class:`YSE::DSP::handClap`
+   * - 42, 44
+     - Closed hat, pedal hat
+     - ``hat_closed_*``
+     - :cpp:class:`YSE::DSP::hiHat`
+   * - 46
+     - Open hat
+     - ``hat_open_*``
+     - :cpp:class:`YSE::DSP::hiHat`
+   * - 41, 43, 45, 47, 48, 50
+     - Toms, from low to high
+     - ``tom_*``
+     - :cpp:class:`YSE::DSP::tomDrum`
+
+The toms are 0, 3, 7, 10, 12 and 15 semitones above ``tom_pitch``. Another note does
+nothing. Each drum has a ``level``, and the settings of its class by their name there:
+``kick_drop_time``, ``snare_snap``. ``variation`` is one for the whole kit.
+
+A drum rings out, also when its key comes up. A closed or pedal hat stops the open hat of
+its channel. See :ref:`the instruments tutorial <tutorial-drum-kit>` for a pattern, and for
+a kit around the listener.
+
+.. doxygenfile:: synth/drumVoice.hpp
+   :project: libYSE
+
+Granular voice
+--------------
+
+A recording played from the keyboard as a cloud of grains. Each key transposes the
+grains from ``root_key``, while the place in the recording stays, or moves on at a speed
+of its own. The recording is a :cpp:class:`YSE::DSP::sampleBuffer`, one for the whole
+group, and can be replaced while notes sound. See :ref:`the instruments tutorial
+<tutorial-granular>` for an example. The cloud is :cpp:class:`YSE::DSP::grainPlayer`.
+
+.. doxygenfile:: synth/granularVoice.hpp
+   :project: libYSE
+
 A patch as a voice
 ------------------
 
@@ -201,6 +262,47 @@ the disk) and plays it as a multi-layer sampler voice. See :doc:`/tutorials/08_i
 .. doxygenfile:: synth/residentSample.hpp
    :project: libYSE
 
+.. _synth-which-fm:
+
+Which FM voice
+--------------
+
+There are two, and they share nothing but the principle. Take :cpp:class:`fmVoice
+<YSE::SYNTH::fmVoice>` to play the patches of a DX7, and :cpp:class:`matrixFmVoice
+<YSE::SYNTH::matrixFmVoice>` for a sound of your own:
+
+.. list-table::
+   :header-rows: 1
+   :widths: 24 38 38
+
+   * -
+     - ``fmVoice``
+     - ``matrixFmVoice``
+   * - Where the sound comes from
+     - A patch from a DX7 bank (``.syx``)
+     - Parameters by name, such as ``op2_ratio``
+   * - What modulates what
+     - One of 32 algorithms, with one feedback loop
+     - Any operator any other, and itself, in loops too
+   * - Waves
+     - Sines
+     - Sines and six others
+   * - Tuning
+     - In the steps of a DX7
+     - Any ratio, or any fixed frequency
+   * - A change is heard
+     - At the next note
+     - In the notes that sound, smoothly
+   * - Aliasing
+     - As a DX7
+     - Less, with ``quality`` at ``2x`` or ``4x``
+   * - Cost
+     - The least
+     - About four times as much for two operators at ``1x``, and more with more operators
+       and a higher ``quality``
+
+``matrixFmVoice`` does not load DX7 patches.
+
 FM voice and DX7 banks
 ----------------------
 
@@ -214,6 +316,18 @@ plus the SysEx importer that fills patches from a vintage DX7 bank dump.
    :project: libYSE
 
 .. doxygenfile:: dsp/fm/dx7Sysex.hpp
+   :project: libYSE
+
+Matrix FM voice
+---------------
+
+Six operators, each with an envelope, a wave and a tuning of its own. ``mod_2_to_1`` is
+how far the second one moves the phase of the first, in radians, and there is one such
+parameter for every pair. ``op1_output`` says how much of the first is heard. See
+:ref:`the instruments tutorial <tutorial-matrix-fm>` for a sound that is built up step by
+step. The operators are :cpp:class:`YSE::DSP::fmMatrix`.
+
+.. doxygenfile:: synth/matrixFmVoice.hpp
    :project: libYSE
 
 Per-note 3D positioning

@@ -1,6 +1,7 @@
 #include "voiceRender.hpp"
 
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <cmath>
 #include <cstddef>
@@ -15,8 +16,10 @@
 #include "channel/channelInterface.hpp"
 #include "dsp/dspObject.hpp"
 #include "dsp/physical/modalResonator.hpp"
+#include "dsp/sampling/sampleBuffer.hpp"
 #include "headers/constants.hpp"
 #include "sound/soundInterface.hpp"
+#include "synth/granularVoice.hpp"
 #include "synth/stringVoice.hpp"
 #include "synth/synthInterface.hpp"
 #include "synth/voiceParameters.hpp"
@@ -119,8 +122,63 @@ namespace {
     return events;
   }
 
+  // Each drum of the General MIDI kit alone, and then five bars: four of a pattern, with
+  // the clap from the third on, and one that goes over the toms to a last hit.
+  std::vector<event> beat() {
+    constexpr int KICK = 36;
+    constexpr int SNARE = 38;
+    constexpr int CLAP = 39;
+    constexpr int CLOSED = 42;
+    constexpr int PEDAL = 44;
+    constexpr int OPEN = 46;
+    constexpr double STEP = 60.0 / 108.0 / 4.0; // a sixteenth
+    std::vector<event> events;
+    const auto hit = [&events](double at, int note, float velocity) {
+      events.push_back({at, note, velocity});
+      events.push_back({at + 0.05, note, 0.0f}); // it rings on
+    };
+    double now = 0.0;
+    for (const int note : {KICK, SNARE, CLAP, CLOSED, OPEN, PEDAL, 41, 43, 45, 47, 48, 50}) {
+      hit(now, note, 0.9f);
+      now += 0.5;
+    }
+    now += 0.5;
+    for (int bar = 0; bar < 5; ++bar) {
+      const auto play = [&](int step, int note, float velocity) {
+        hit(now + STEP * (16 * bar + step), note, velocity);
+      };
+      for (const int step : {0, 7, 10})
+        play(step, KICK, step == 7 ? 0.7f : 1.0f);
+      if (bar == 4) {
+        int step = 4;
+        for (const int tom : {50, 48, 47, 45, 43, 41}) {
+          play(step++, tom, 0.9f);
+          play(step++, tom, 0.65f);
+        }
+        play(16, KICK, 1.0f);
+        play(16, OPEN, 0.9f);
+        break;
+      }
+      for (const int step : {4, 12}) {
+        play(step, SNARE, 0.95f);
+        if (bar >= 2) play(step, CLAP, 0.8f);
+      }
+      for (const int step : {9, 15}) // softly
+        play(step, SNARE, 0.3f);
+      for (int step = 0; step < 14; step += 2)
+        play(step, CLOSED, step % 4 == 0 ? 0.8f : 0.5f);
+      play(14, OPEN, 0.8f); // until the next bar, or the pedal
+      if (bar % 2 == 1) play(15, PEDAL, 0.6f);
+    }
+    std::stable_sort(events.begin(), events.end(),
+                     [](const event& a, const event& b) { return a.time < b.time; });
+    return events;
+  }
+
   std::vector<event> phrase(voiceRender::playing how) {
     switch (how) {
+    case voiceRender::BEAT:
+      return beat();
     case voiceRender::SWELLS:
       return swells();
     case voiceRender::CHORDS:
@@ -244,6 +302,70 @@ namespace {
     YSE::DSP::modalResonator box;
   };
 
+  // Something like speech, so that no recording is needed: six seconds on C3 (note 48) that
+  // go through five vowels, with a dip before each.
+  std::shared_ptr<YSE::DSP::sampleBuffer> speech() {
+    constexpr double RATE = 48000.0;
+    constexpr double SECONDS = 6.0;
+    constexpr double HZ = 130.8128;
+    constexpr double TWO_PI = 6.283185307179586;
+    constexpr double TOP = 7000.0; // Hz
+    struct vowel {
+      std::array<double, 3> hz;
+      std::array<double, 3> level;
+    };
+    constexpr std::array<vowel, 5> VOWELS = {{
+        {{800.0, 1150.0, 2900.0}, {1.0, 0.5, 0.2}}, // a
+        {{400.0, 1700.0, 2600.0}, {1.0, 0.4, 0.25}}, // e
+        {{300.0, 2200.0, 3000.0}, {1.0, 0.3, 0.25}}, // i
+        {{450.0, 800.0, 2830.0}, {1.0, 0.5, 0.1}}, // o
+        {{325.0, 700.0, 2700.0}, {1.0, 0.3, 0.05}}, // u
+    }};
+    constexpr std::array<double, 3> WIDTHS = {90.0, 130.0, 200.0};
+
+    const auto frames = static_cast<std::size_t>(RATE * SECONDS);
+    std::vector<float> samples(frames);
+    constexpr std::size_t STEP = 64; // the levels of the harmonics move in lines
+    const auto harmonics = static_cast<std::size_t>(TOP / HZ);
+    std::vector<double> from(harmonics + 1, 0.0);
+    std::vector<double> to(harmonics + 1, 0.0);
+    double phase = 0.0;
+    for (std::size_t at = 0; at < frames; at += STEP) {
+      const double time = static_cast<double>(at + STEP) / RATE;
+      const double place = time / SECONDS * static_cast<double>(VOWELS.size());
+      const std::size_t which = std::min(static_cast<std::size_t>(place), VOWELS.size() - 1);
+      const vowel& now = VOWELS[which];
+      const vowel& next = VOWELS[std::min(which + 1, VOWELS.size() - 1)];
+      const double inside = place - static_cast<double>(which);
+      const double mix = std::clamp((inside - 0.6) / 0.4, 0.0, 1.0);
+      const double loud = std::min(1.0, 4.0 * inside) * std::min(1.0, 0.25 + 4.0 * (1.0 - inside));
+      from.swap(to);
+      for (std::size_t k = 1; k <= harmonics; ++k) {
+        double level = 0.0;
+        for (std::size_t f = 0; f < WIDTHS.size(); ++f) {
+          const double centre = now.hz[f] + (next.hz[f] - now.hz[f]) * mix;
+          const double height = now.level[f] + (next.level[f] - now.level[f]) * mix;
+          const double off = (static_cast<double>(k) * HZ - centre) / WIDTHS[f];
+          level += height / (1.0 + off * off);
+        }
+        to[k] = 0.35 * loud * level / std::sqrt(static_cast<double>(k));
+      }
+      for (std::size_t i = 0; i < STEP && at + i < frames; ++i) {
+        const double part = static_cast<double>(i) / static_cast<double>(STEP);
+        double sum = 0.0;
+        for (std::size_t k = 1; k <= harmonics; ++k)
+          sum += (from[k] + (to[k] - from[k]) * part) * std::sin(static_cast<double>(k) * phase);
+        samples[at + i] = static_cast<float>(sum);
+        const double seconds = static_cast<double>(at + i) / RATE;
+        phase += TWO_PI * HZ * (1.0 + 0.004 * std::sin(TWO_PI * 4.5 * seconds)) / RATE;
+      }
+    }
+    auto buffer = YSE::DSP::sampleBuffer::create(1, static_cast<UInt>(frames), 48000.0f);
+    buffer->setSamples(0, 0, samples.data(), static_cast<UInt>(frames));
+    buffer->normalize(0.7f);
+    return buffer;
+  }
+
   std::unique_ptr<YSE::SYNTH::dspVoice> makeVoice(const voiceRender::voiceType& type,
                                                   const voiceRender::preset& preset,
                                                   const std::vector<voiceRender::setting>& extra) {
@@ -253,6 +375,10 @@ namespace {
       for (std::size_t i = 0; i < preset.tables.size(); ++i)
         wavetables->parameters().setWavetable(static_cast<int>(i),
                                               YSE::DSP::wavetableSet::builtIn(preset.tables[i]));
+    }
+    if (auto* const grains = dynamic_cast<YSE::SYNTH::granularVoice*>(voice.get())) {
+      static const std::shared_ptr<YSE::DSP::sampleBuffer> source = speech();
+      grains->parameters().setBuffer(source);
     }
     const auto list = voice->parameterList();
     for (const voiceRender::setting& s : preset.settings)
@@ -625,6 +751,129 @@ namespace voiceRender {
           wavetableSweep("diode", "lowpass_24", "1"),
           wavetableSweep("sallen_key", "lowpass_12", "0.25"),
           wavetableSweep("state_variable", "bandpass", "0.17")}},
+        {"drums",
+         YSE::SYNTH::VOICE_DRUMS,
+         {{"round",
+           {{"kick_pitch", "46"},
+            {"kick_decay", "0.8"},
+            {"kick_drop", "20"},
+            {"kick_drop_time", "0.12"},
+            {"kick_click", "0.15"},
+            {"kick_drive", "0.1"},
+            {"snare_pitch", "165"},
+            {"snare_tone", "0.6"},
+            {"snare_snap", "0.45"},
+            {"snare_brightness", "0.3"},
+            {"clap_pitch", "900"},
+            {"hat_closed_metal", "0.4"},
+            {"hat_closed_brightness", "0.3"},
+            {"hat_open_metal", "0.4"},
+            {"hat_open_brightness", "0.3"},
+            {"hat_open_decay", "0.9"},
+            {"tom_pitch", "75"},
+            {"tom_decay", "0.9"},
+            {"tom_noise", "0.15"},
+            {"variation", "0.15"}},
+           BEAT},
+          {"hard",
+           {{"kick_pitch", "55"},
+            {"kick_decay", "0.35"},
+            {"kick_drop", "42"},
+            {"kick_drop_time", "0.05"},
+            {"kick_click", "0.9"},
+            {"kick_drive", "0.85"},
+            {"snare_pitch", "210"},
+            {"snare_decay", "0.12"},
+            {"snare_snap", "0.85"},
+            {"snare_brightness", "0.8"},
+            {"clap_pitch", "1500"},
+            {"clap_decay", "0.2"},
+            {"hat_closed_metal", "0.9"},
+            {"hat_closed_brightness", "0.7"},
+            {"hat_closed_decay", "0.05"},
+            {"hat_open_metal", "0.9"},
+            {"hat_open_brightness", "0.7"},
+            {"hat_open_decay", "0.5"},
+            {"tom_decay", "0.35"},
+            {"tom_drop", "10"},
+            {"tom_noise", "0.6"},
+            {"variation", "0.05"}},
+           BEAT}}},
+        {"granular",
+         YSE::SYNTH::VOICE_GRANULAR,
+         {{"held", // one moment of the first vowel
+           {{"root_key", "48"},
+            {"position", "0.09"},
+            {"spray", "25"},
+            {"size", "150"},
+            {"density", "50"},
+            {"amp_attack", "0.08"}}},
+          {"crawl", // from the start, five times slower than it was spoken
+           {{"root_key", "48"},
+            {"position", "0.02"},
+            {"speed", "0.2"},
+            {"spray", "8"},
+            {"size", "110"},
+            {"density", "50"}}},
+          {"scatter", // short grains from everywhere, half of them backward
+           {{"root_key", "48"},
+            {"start", "random"},
+            {"spray", "3000"},
+            {"size", "70"},
+            {"density", "22"},
+            {"random_pitch", "0.15"},
+            {"reverse", "0.5"},
+            {"window", "0.7"},
+            {"amp_release", "1.2"}}}},
+         0.7f},
+        {"matrixfm",
+         YSE::SYNTH::VOICE_MATRIX_FM,
+         {{"electric_piano", // a tine, a body, and a second body that beats with it
+           {{"op1_decay", "3"},         {"op1_sustain", "0"},       {"op1_output", "0.35"},
+            {"op1_key_tracking", "-2"}, {"op2_ratio", "14"},        {"op2_velocity", "0.9"},
+            {"op2_decay", "0.5"},       {"op2_sustain", "0"},       {"op2_key_tracking", "-6"},
+            {"op3_fine", "3"},          {"op3_velocity", "0.8"},    {"op3_decay", "4"},
+            {"op3_sustain", "0"},       {"op3_output", "0.45"},     {"op3_key_tracking", "-2"},
+            {"op4_fine", "-2"},         {"op4_velocity", "0.8"},    {"op4_decay", "2"},
+            {"op4_sustain", "0.1"},     {"op4_key_tracking", "-3"}, {"mod_2_to_1", "1.1"},
+            {"mod_4_to_3", "1.7"},      {"mod_4_to_4", "0.3"},      {"gain", "0.8"}}},
+          {"bell", // two that ring apart, and a strike
+           {{"op1_decay", "7"},     {"op1_sustain", "0"},    {"op1_release", "4"},
+            {"op1_output", "0.4"},  {"op2_ratio", "3.51"},   {"op2_velocity", "0.6"},
+            {"op2_decay", "5"},     {"op2_sustain", "0"},    {"op2_release", "4"},
+            {"op3_ratio", "2.005"}, {"op3_velocity", "0.8"}, {"op3_decay", "4"},
+            {"op3_sustain", "0"},   {"op3_release", "3"},    {"op3_output", "0.25"},
+            {"op4_ratio", "6.97"},  {"op4_velocity", "0.8"}, {"op4_decay", "1.5"},
+            {"op4_sustain", "0"},   {"op4_release", "1.5"},  {"mod_2_to_1", "2.4"},
+            {"mod_4_to_3", "1.6"},  {"mod_4_to_1", "0.5"},   {"gain", "0.8"}}},
+          {"bass", // feedback that the envelope closes, over a sine an octave lower
+           {{"op1_ratio", "0.5"},
+            {"op1_decay", "1.5"},
+            {"op1_sustain", "0.6"},
+            {"op1_release", "0.12"},
+            {"op1_output", "0.6"},
+            {"op2_ratio", "0.5"},
+            {"op2_velocity", "0.7"},
+            {"op2_decay", "0.7"},
+            {"op2_sustain", "0.25"},
+            {"op2_release", "0.12"},
+            {"op3_ratio", "0.25"},
+            {"op3_velocity", "0.8"},
+            {"op3_sustain", "0.7"},
+            {"op3_release", "0.12"},
+            {"op3_output", "0.35"},
+            {"mod_2_to_1", "2.2"},
+            {"mod_2_to_2", "1.6"},
+            {"gain", "0.9"}}},
+          {"ring", // three in a ring that slowly opens, with other waves than a sine
+           {{"op1_wave", "triangle"},     {"op1_attack", "0.3"},     {"op1_release", "1.2"},
+            {"op1_output", "0.45"},       {"op2_wave", "half_sine"}, {"op2_ratio", "1.503"},
+            {"op2_attack", "3.5"},        {"op2_release", "1.2"},    {"op2_output", "0.25"},
+            {"op3_wave", "quarter_sine"}, {"op3_ratio", "0.5"},      {"op3_attack", "1.5"},
+            {"op3_release", "1.2"},       {"op4_tuning", "fixed"},   {"op4_frequency", "0.35"},
+            {"mod_1_to_2", "0.7"},        {"mod_2_to_3", "1.4"},     {"mod_3_to_1", "1.6"},
+            {"mod_4_to_3", "2.5"},        {"quality", "4x"},         {"gain", "0.8"}}}},
+         0.7f},
     };
     return all;
   }

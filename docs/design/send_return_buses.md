@@ -597,6 +597,11 @@ Not implemented by [#165][gh-165]/[#166][gh-166]; recorded so this
 architecture is built with its successors in mind (context:
 [docs/project_vision.md](../project_vision.md)).
 
+**Both have their design now: [zone_reverb.md](zone_reverb.md)**
+([#1603][gh-1603]). A zone is a region with a return, each note and sound
+sends into the zones it is in, and what the listener hears of a zone is
+set after its reverb. The notes below are the starting point it had.
+
 1. **Returns are the intended successor home for spatial reverb.** The
    engine's localized reverb (`REVERB::Manager`, the in-place
    zone-parameter blend at `reverbManager.cpp:281`) predates this
@@ -711,6 +716,7 @@ Depends on (merged): [#158][gh-158] (N-channel contract),
 [gh-166]: https://github.com/yvanvds/yse-soundengine/issues/166
 [gh-194]: https://github.com/yvanvds/yse-soundengine/issues/194
 [gh-226]: https://github.com/yvanvds/yse-soundengine/issues/226
+[gh-1603]: https://github.com/yvanvds/yse-soundengine/issues/1603
 [doc-synth]: synth_core.md
 [doc-dsl]: live_coding_dsl.md
 [doc-graphstate]: patcher_graphstate.md

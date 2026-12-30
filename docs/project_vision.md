@@ -64,7 +64,7 @@ exactly as useful as they are:
 
 | Heritage feature | Vision form |
 |---|---|
-| Localized / zone reverb (`REVERB::Manager`, in-place parameter blend) | Two tools. (1) A **morphing reverb module**: a reverb whose preset interpolation is a *control input* — listener proximity is the default binding, but a slider, patcher outlet, or live-coded ramp can drive the same morph. (2) **Zone-bound return buses**: a reverb zone becomes a return bus tied to a region of space, with proximity modulating the *send levels* into it ([send_return_buses.md §12b](design/send_return_buses.md)). The legacy in-place path is kept until then but must not grow features. |
+| Localized / zone reverb (`REVERB::Manager`, in-place parameter blend) | Two tools. (1) A **morphing reverb module**: a reverb whose preset interpolation is a *control input* — listener proximity is the default binding, but a slider, patcher outlet, or live-coded ramp can drive the same morph. (2) **Zone-bound return buses**: a reverb zone becomes a return bus tied to a region of space, with proximity modulating the *send levels* into it (designed in [zone_reverb.md](design/zone_reverb.md)). The legacy in-place path is kept until then but must not grow features. |
 | Underwater effect (hard-wired in the channel path) | An ordinary channel **insert** whose parameters carry a spatial binding (listener depth in a medium volume). The special case in `channelImplementation::dsp()` eventually disappears. |
 | One-shot world sounds | **Notes, through instruments.** A one-shot enters the world as a sampler/synth note, positioned by handlers or `notePosition()`, varied by velocity layers and round-robin ([sfz_opcode_subset.md](design/sfz_opcode_subset.md)). A game-style "emitter" wrapper over pooled sounds may exist someday as a convenience; it is not architecture. |
 | `YSE::sound` | Narrows to what it is genuinely good at: **streaming and long-form material** (beds, stems, ambiences), and the **carrier** that attaches DSP sources, patchers, and synths to the graph. |
@@ -129,6 +129,8 @@ be re-argued:
   trajectory.
 - [docs/design/per_note_positioning.md](design/per_note_positioning.md) —
   space as a per-note modulation target ([#168][gh-168]).
+- [docs/design/zone_reverb.md](design/zone_reverb.md) — zones: every
+  note feeds the reverb of the place it is in ([#1603][gh-1603]).
 - [docs/design/sfz_opcode_subset.md](design/sfz_opcode_subset.md) — the
   sampler contract ([#172][gh-172]).
 - [docs/design/synth_core.md](design/synth_core.md) — the voice model
@@ -145,3 +147,4 @@ be re-argued:
 [gh-172]: https://github.com/yvanvds/yse-soundengine/issues/172
 [gh-226]: https://github.com/yvanvds/yse-soundengine/issues/226
 [gh-324]: https://github.com/yvanvds/yse-soundengine/issues/324
+[gh-1603]: https://github.com/yvanvds/yse-soundengine/issues/1603

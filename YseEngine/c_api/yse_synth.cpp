@@ -1,8 +1,10 @@
 #include "yse_c/yse_synth.h"
 #include "yse_c_internal.hpp"
+#include "yse_dsp_sample_buffer_internal.hpp"
 #include "yse_instrument_internal.hpp"
 
 #include "../synth/synthInterface.hpp"
+#include "../synth/granularVoice.hpp"
 #include "../synth/sineVoice.hpp"
 #include "../synth/samplerVoice.hpp"
 #include "../synth/patcherVoice.hpp"
@@ -69,6 +71,8 @@ namespace {
     // The patches of the wavetable groups, by the number of the group (issue #1598):
     // where the yse_synth_load_wavetable functions put a new wavetable.
     std::map<int, std::shared_ptr<YSE::SYNTH::wavetableParams>> wavetablePatches;
+    // The same for the granular groups and yse_synth_set_sample_buffer (issue #1601).
+    std::map<int, std::shared_ptr<YSE::SYNTH::granularParams>> granularPatches;
 
     // Set by yse_synth_attach_to_sound (issue #1336). The attach seals the
     // voice pool and the position handler, and the engine drops a later
@@ -315,6 +319,8 @@ namespace {
         impl->fmPatch = voice->patch();
       if (auto* voice = dynamic_cast<YSE::SYNTH::wavetableVoice*>(proto.get()))
         impl->wavetablePatches[impl->synth.getNumGroups()] = voice->patch();
+      if (auto* voice = dynamic_cast<YSE::SYNTH::granularVoice*>(proto.get()))
+        impl->granularPatches[impl->synth.getNumGroups()] = voice->patch();
       YSE::SYNTH::dspVoice* raw = proto.get();
       impl->prototypes.push_back(std::move(proto));
       impl->synth.addVoices(*raw, num_voices, channel, lowest_note, highest_note);
@@ -576,6 +582,27 @@ YSE_C_API YseStatus yse_synth_load_wavetable(YseSynth* h, int group, int oscilla
         [&](YSE::SYNTH::wavetableParams& patch, std::string* error) {
           return patch.loadWavetable(oscillator, samples, count, frame_length, error);
         });
+  });
+}
+
+// ─── granular voices (issue #1601) ─────────────────────────────────────
+
+YSE_C_API YseStatus yse_synth_set_sample_buffer(YseSynth* h, int group,
+                                                YseDspSampleBuffer* buffer) {
+  return yse_c::guard("yse_synth_set_sample_buffer", YSE_ERR_EXCEPTION, [&] {
+    if (!h) {
+      yse_c::set_last_error("yse_synth_set_sample_buffer: synth handle is NULL");
+      return YSE_ERR_INVALID_HANDLE;
+    }
+    const auto& patches = to_impl(h)->granularPatches;
+    const auto found = patches.find(group);
+    if (found == patches.end()) {
+      yse_c::set_last_error("yse_synth_set_sample_buffer: group " + std::to_string(group) +
+                            " has no granular voices");
+      return YSE_ERR_INVALID_ARGUMENT;
+    }
+    found->second->setBuffer(buffer != nullptr ? buffer->buffer : nullptr);
+    return YSE_OK;
   });
 }
 

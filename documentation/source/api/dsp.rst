@@ -422,6 +422,42 @@ and :cpp:class:`YSE::SYNTH::reedVoice` plays one for each note.
 .. doxygenfile:: dsp/physical/reedModel.hpp
    :project: libYSE
 
+FM
+--
+
+Six operators that modulate each other through a matrix, with any loop, for one note.
+:cpp:class:`YSE::SYNTH::matrixFmVoice` plays them from a keyboard. See :ref:`the guide
+<dsp-classes-fm>` for an example.
+
+.. doxygenfile:: dsp/fm/fmMatrix.hpp
+   :project: libYSE
+
+Drums
+-----
+
+A kick, a snare, a tom, a hi-hat and a hand clap, made of oscillators and noise.
+``~kick``, ``~snare``, ``~tom``, ``~hat`` and ``~clap`` wrap them. They share a base,
+which plays them and holds their settings. See :ref:`the guide <dsp-classes-drums>` for
+an example.
+
+.. doxygenfile:: dsp/drums/drum.hpp
+   :project: libYSE
+
+.. doxygenfile:: dsp/drums/kickDrum.hpp
+   :project: libYSE
+
+.. doxygenfile:: dsp/drums/snareDrum.hpp
+   :project: libYSE
+
+.. doxygenfile:: dsp/drums/tomDrum.hpp
+   :project: libYSE
+
+.. doxygenfile:: dsp/drums/hiHat.hpp
+   :project: libYSE
+
+.. doxygenfile:: dsp/drums/handClap.hpp
+   :project: libYSE
+
 Oversampling
 ------------
 
@@ -536,6 +572,14 @@ Its outputs, and the read that mixes the buffer's channels into them, are a
    :project: libYSE
 
 .. doxygenfile:: dsp/sampling/playerOutputs.hpp
+   :project: libYSE
+
+A sample buffer played as a cloud of grains: one moment held, a crawl at the pitch of
+the recording, or a scatter. ``~grains`` wraps it, and
+:cpp:class:`YSE::SYNTH::granularVoice` plays it from a keyboard. See :ref:`the guide
+<dsp-classes-grains>` for an example.
+
+.. doxygenfile:: dsp/sampling/grainPlayer.hpp
    :project: libYSE
 
 A whole sample buffer made longer or shorter and higher or lower, each on its

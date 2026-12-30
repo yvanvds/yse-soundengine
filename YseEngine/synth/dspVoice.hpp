@@ -49,6 +49,9 @@ namespace YSE {
       Flt offset = 0.f; ///< Seconds of the recording to skip.
       Flt crossfade = 0.f; ///< Seconds in which the note fades in.
       Flt glide = 0.f; ///< Seconds in which its pitch moves from that of ``from``; 0 = none.
+      /** The MIDI channel of the note, 1 to 16, for an instrument that keeps its
+       *  channels apart. 0 when the player has no channels (``DSP::sfzSampler``). */
+      int channel = 0;
     };
 
     /**
@@ -85,6 +88,14 @@ namespace YSE {
 
       /** @brief Every key went up. */
       virtual void allNotesOff() = 0;
+
+      /** @brief All notes off on @p channel, 1 to 16, or on all of them when it is
+       *         0. The default calls ``allNotesOff()``, for an instrument that does not
+       *         keep its channels apart. */
+      virtual void channelNotesOff(int channel) {
+        (void)channel;
+        allNotesOff();
+      }
 
       /** @brief Controller @p number (0..127) went from @p previous to
        *         @p value, which @p controllers holds already. Return true to

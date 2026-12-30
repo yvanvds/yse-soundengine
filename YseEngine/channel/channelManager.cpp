@@ -13,6 +13,7 @@
 #include <memory>
 #include <thread>
 #include "../internalHeaders.h"
+#include "../synth/sampleStream.h"
 
 namespace {
   // Keeps the audio thread away from what a layout change exchanges. Waits for a
@@ -185,12 +186,18 @@ void YSE::CHANNEL::managerObject::update() {
   // change: never inside a block, and never on a block without a tick, so a
   // render with no control work pending keeps its slice layout.
   ///////////////////////////////////////////
-  if (getCostBalancing()) {
+  if (getSlicePolicy() == slicePolicy::byCost) {
     const float target = sliceTargetCost();
     DEVICE::Manager().getMaster().rebalanceSlices(target);
     for (auto c = inUse.front(); c.valid(); c.next())
       c.get()->rebalanceSlices(target);
   }
+}
+
+YSE::CHANNEL::slicePolicy YSE::CHANNEL::managerObject::getSlicePolicy() const {
+  const slicePolicy policy = slicing.load(std::memory_order_relaxed);
+  if (policy != slicePolicy::automatic) return policy;
+  return SYNTH::sampleStreamer::rendersOffline() ? slicePolicy::offline : slicePolicy::byCost;
 }
 
 YSE::CHANNEL::implementationObject*

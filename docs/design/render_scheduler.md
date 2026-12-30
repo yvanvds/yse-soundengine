@@ -301,6 +301,25 @@ which the gate never reaches, moved 28.6 -> 29.4 and 28.6 -> 28.8 ms: the
 noise floor); `RenderOffline_100Sounds` 93.5 -> 96.1 us, still parallel;
 `RenderPaced_100Sounds` auto 1.61 -> 1.65 us against 1.60 us at W = 0, serial.
 
+## Offline renders do not measure (#1678)
+
+An offline render spreads the sounds of a channel by count, one per slice up to
+16 slices, so that two renders of a scene are the same bit for bit. #860's 32
+sounds per slice would do that too, but leaves a channel with a few heavy
+synths serial. Linux, 24 logical CPUs, Release `bench`, W = 8, medians of 5, per
+16 blocks:
+
+| Scene | by cost (#861) | 32 per slice | 1 per slice |
+|---|---|---|---|
+| 10 sounds of ~0.3 ms on one channel | 7.1 ms | 33.8 ms | 8.1 ms |
+| `RenderHeavy_Swarm` | 5.8 ms | 7.9 ms | 5.9 ms |
+| `RenderHeavy_Channels` | 4.6 ms | 7.4 ms | 4.8 ms |
+
+A cheap scene pays for the extra slices: `RenderOffline_100Sounds` reads 315 us
+per 64 blocks against 205 us with 32 per slice, which is 170 ms of sound.
+Benchmarks stand for a device, so `BenchHelpers::engineInitOffline()` pins the
+policy to measured cost.
+
 ## Topology-aware placement (#862)
 
 **Topology-aware render workers (#862).** `INTERNAL::cpuTopology` reads the
@@ -396,8 +415,10 @@ to 10–200 µs), and `CHANNEL::Manager().update()` re-shapes slices on control 
 last slice away when the channel fits in fewer at half the target, splitting the heaviest above
 twice the target, otherwise leveling the heaviest and lightest slice when they differ by more than a
 quarter of the heavy one. Membership changes only at connect/disconnect and control ticks, never
-with the worker count. `CHANNEL::Manager().setCostBalancing(false)` pins the count policy (test
-hook). The audio thread is worker 0: each worker owns an intrusive leaf list, dealt by measured cost
+with the worker count. Inside `System().renderOffline()` measured cost has no say (#1678): it differs
+from run to run, and with it the order of the sums and the last bits of the mix. There a channel
+opens a slice for each sound up to the 16, and then joins by count. `CHANNEL::Manager().setSlicePolicy()`
+pins one policy (hook for tests and benchmarks). The audio thread is worker 0: each worker owns an intrusive leaf list, dealt by measured cost
 (least-loaded list first; unmeasured leaves round-robin in pre-order, then one rebuild once they are
 measured), and claims leaves by CAS on its cursor, stealing from the other lists when its own is
 empty; a continuation is never queued — whoever satisfies its last dependency runs it inline. With

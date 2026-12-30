@@ -35,7 +35,7 @@
   parameters, and yse_synth_set_parameter sets those by name, for every type
   that has them (issue #1586). A new voice type comes with one more
   YseVoiceType value and no functions of its own, except for what is not a
-  number: yse_synth_load_wavetable_file.
+  number: yse_synth_load_wavetable_file, yse_synth_set_sample_buffer.
 
   Parameter reach (parity, #178): the VA voice's live patch (YSE::SYNTH::vaParams)
   is fully covered by the yse_synth_va_set_* setters below — every field is a
@@ -74,6 +74,7 @@
 #define YSE_C_SYNTH_H_INCLUDED
 
 #include "yse_common.h"
+#include "yse_dsp_sample_buffer.h" /* YseDspSampleBuffer (YSE_VOICE_GRANULAR) */
 #include "yse_enums.h" /* YseSynthPositionHandler, YseSynthHandlerParam, YseVaWaveform, YseLfoType, YseVoiceType, YseSynthMonoMode, YseSynthNotePriority, YseSynthGlideMode */
 #include "yse_instrument.h" /* YseSfzInstrument, YseDx7Bank (sampler / FM assets) */
 
@@ -301,9 +302,19 @@ YSE_C_API YseStatus yse_synth_add_voices_patcher(YseSynth* h, YsePatcher* patche
    A `group` is one call that added voices, numbered from 0 in the order of the
    calls. Its parameters are there right after that call, before the synth is
    attached, and its list never changes. YSE_VOICE_VA, YSE_VOICE_STRING,
-   YSE_VOICE_MODAL, YSE_VOICE_REED and YSE_VOICE_WAVETABLE have parameters. A group
-   of another type has none: its count is 0. The parameters of patch voices are those
-   of their patcher.
+   YSE_VOICE_MODAL, YSE_VOICE_REED, YSE_VOICE_WAVETABLE, YSE_VOICE_DRUMS,
+   YSE_VOICE_GRANULAR and YSE_VOICE_MATRIX_FM have parameters. A group of another type has
+   none: its count is 0. The parameters of patch voices are those of their patcher.
+
+   YSE_VOICE_MATRIX_FM is FM with six operators, which start as sines. Those of each are
+   op1_* to op6_*, such as op2_ratio. mod_2_to_1 is how far the second moves the phase of
+   the first, in radians, and so on for each pair. For the patches of a DX7 there is
+   YSE_VOICE_FM.
+
+   YSE_VOICE_DRUMS is a drum kit on the notes of General MIDI: 35 and 36 kick, 38 and
+   40 snare, 39 clap, 42 and 44 closed hat, 46 open hat, 41, 43, 45, 47, 48 and 50 the
+   toms from low to high. Another note does nothing. Its parameters start with the
+   name of the drum: kick_*, snare_*, clap_*, hat_closed_*, hat_open_* and tom_*.
 
    While the synth is called "foo" (yse_synth_set_name), a number sent to the bus
    address synth.foo.param.filter_cutoff sets filter_cutoff in every group that
@@ -395,6 +406,20 @@ YSE_C_API YseStatus yse_synth_load_wavetable_file(YseSynth* h, int group, int os
 YSE_C_API YseStatus yse_synth_load_wavetable(YseSynth* h, int group, int oscillator,
                                              const float* samples, size_t count,
                                              unsigned int frame_length);
+
+/* ─── the recording of YSE_VOICE_GRANULAR (issue #1601) ───────────────────── */
+
+/** Let the voices of a YSE_VOICE_GRANULAR group play `buffer`; until then they are
+   silent. NULL makes them silent again. Mirrors
+   YSE::SYNTH::granularParams::setBuffer.
+
+   Notes may sound: they go on in the new buffer at the same place, with a short fade.
+   The group keeps a share of the buffer, so the handle may be destroyed right after
+   this call. It allocates and locks, so not from the audio callback.
+
+   YSE_ERR_INVALID_ARGUMENT, reason in yse_last_error(), for a group that does not
+   exist or has other voices. YSE_ERR_INVALID_HANDLE on a NULL synth. */
+YSE_C_API YseStatus yse_synth_set_sample_buffer(YseSynth* h, int group, YseDspSampleBuffer* buffer);
 
 /** ─── VA patch parameters (issue #178) ─────────────────────────────────────
    Steer the synth's VA patch (established by yse_synth_add_voices_va). Every

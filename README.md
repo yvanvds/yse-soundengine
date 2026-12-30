@@ -19,8 +19,10 @@ compatibility — enabled by default via the `YSE_BUILD_C_API` option.
 
 Beyond sample playback, libYSE hosts a polyphonic **synth subsystem**: a
 virtual-analog voice, a **wavetable voice**, a **physically modelled string** and **clarinet**,
-struck **bars, bells, plates and skins**, a **DX7-class 6-operator FM voice** (with a
-DX7 SysEx bank importer), and an **SFZ sampler voice**. The instrument DSP is always
+struck **bars, bells, plates and skins**, a synthesized **drum kit**, a **granular voice**
+that plays a recording as a cloud of grains, a **DX7-class 6-operator FM voice** (with a
+DX7 SysEx bank importer), an **FM voice with a free modulation matrix**, and an **SFZ
+sampler voice**. The instrument DSP is always
 compiled in — there is no feature switch to enable it. The *factory
 sounds* those voices load (SFZ instruments and samples, wavetables, DX7/FM
 `.SYX` banks) ship separately as an opt-in download — see
