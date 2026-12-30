@@ -20,7 +20,9 @@
 // tests hold at any rate.
 
 #include <doctest/doctest.h>
+#include <algorithm>
 #include <cmath>
+#include <cstddef>
 #include "dsp/modules/plateReverb.hpp"
 #include "headers/defines.hpp"
 #include "support/alloc_probe.hpp"
@@ -339,6 +341,39 @@ TEST_SUITE("dsp") {
       }
     }
     CHECK(sawEnergy);
+  }
+
+  TEST_CASE("plateReverb: each channel gets the wet level of its side (#1654)") {
+    // An impulse has the same average over any number of channels, so each channel
+    // gives what its side gives in stereo.
+    for (const YSE::DSP::LFO_TYPE type : {YSE::DSP::LFO_NONE, YSE::DSP::LFO_SAW}) {
+      CAPTURE(type);
+      for (const std::size_t channels : {3u, 4u, 6u, 8u}) {
+        CAPTURE(channels);
+        YSE::DSP::MODULES::plateReverb stereo;
+        YSE::DSP::MODULES::plateReverb wide;
+        MULTICHANNELBUFFER expected(2);
+        MULTICHANNELBUFFER buf(channels);
+        for (YSE::DSP::MODULES::plateReverb* rev : {&stereo, &wide})
+          rev->impact(0.5f).lfoType(type).lfoFrequency(3.0f);
+        float loudest = 0.0f;
+        const int blocks = blocksForMs(200.0f, expected[0].getLength());
+        for (int b = 0; b < blocks; ++b) {
+          for (MULTICHANNELBUFFER* const part : {&expected, &buf}) {
+            for (YSE::DSP::buffer& channel : *part) {
+              zeroFill(channel);
+              if (b == 0) channel.getPtr()[0] = 1.0f;
+            }
+          }
+          stereo.process(expected);
+          wide.process(buf);
+          for (std::size_t c = 0; c < channels; ++c)
+            CHECK(TestHelpers::buffersNearlyEqual(buf[c], expected[c % 2], 0.0f));
+          if (b > 0) loudest = std::max(loudest, maxAbs(expected[0]));
+        }
+        CHECK(loudest > 1e-3f);
+      }
+    }
   }
 
   // ─── real-time discipline (acceptance) ───────────────────────────────────────────
