@@ -137,6 +137,9 @@ Bool YSE::system::initShared(bool openDevice) {
 
     maxSounds(50);
     INTERNAL::Global().active = true;
+    // The bus is new, and close() took the subscriptions of the patchers with the
+    // last one (issue #1645).
+    PATCHER::patcherImplementation::JoinSession();
     // Remember which kind of session this is, not merely that one is up (issue
     // #719). resume() is the only consumer, and it is what stops an offline
     // session from acquiring a device it was never asked to have — see the

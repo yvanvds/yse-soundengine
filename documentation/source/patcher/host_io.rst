@@ -296,9 +296,12 @@ while the patch renders. When the host must see such an event, install a send
 callback (see `The send callback`_), or send a number instead, for example
 ``.trigger i`` → ``.s``, which turns a bang into a ``0``.
 
-``.r`` objects subscribe to the bus when they are created, but only while
-the engine is running. Create patchers after ``System().init()``.
-``System().close()`` ends every subscription.
+``.r`` objects and parameters are on the bus while the engine is running.
+``System().close()`` ends every subscription, and the next
+``System().init()`` puts every patcher that still exists on the bus again,
+under the name it has. A patcher made before ``init()`` joins then too.
+Subscriptions of the host itself do not come back: make those again after
+``init()``.
 
 From a Python script
 ~~~~~~~~~~~~~~~~~~~~

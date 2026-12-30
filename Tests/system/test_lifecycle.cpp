@@ -44,10 +44,15 @@
 #include "yse.hpp"
 #include "channel/channelInterface.hpp"
 #include "internal/namedBus.h"
+#include "patcher/pHandle.hpp"
+#include "patcher/pObjectList.hpp"
+#include "patcher/patcher.hpp"
 #include "reverb/reverbInterface.hpp"
 #include "reverb/reverbManager.h"
 #include "sound/soundInterface.hpp"
 #include "sound/soundManager.h"
+#include "synth/patcherVoice.hpp"
+#include "synth/synth.hpp"
 #include "internal/AudioTest.h"
 #include "internal/time.h"
 #include "internal/underWaterEffect.h"
@@ -1252,6 +1257,94 @@ TEST_SUITE("lifecycle") {
       CHECK(occlusionCalls1644 == 1);
     }
     YSE::System().occlusionCallback(nullptr);
+    YSE::System().close();
+  }
+
+  // Regression test for issue #1645: close() destroys the bus, and nothing put the
+  // .r objects and the parameters of a patcher on the next one.
+  TEST_CASE("lifecycle: a patcher is on the bus in each session (issue #1645)") {
+    auto count = [](const std::string& address) {
+      return YSE::INTERNAL::Bus().subscriberCount(address);
+    };
+    auto publish = [](const std::string& address, float v) {
+      YSE::INTERNAL::Bus().publish(address, YSE::INTERNAL::BusValue{v}, YSE::T_GUI);
+    };
+    // A .r with a .param behind it, which keeps what the .r last sent.
+    auto fill = [](YSE::patcher& patch) {
+      YSE::pHandle* receive = patch.CreateObject(YSE::OBJ::G_RECEIVE, "probe");
+      YSE::pHandle* heard = patch.CreateObject(YSE::OBJ::G_PARAM, "heard 0 0 10");
+      REQUIRE(receive != nullptr);
+      REQUIRE(heard != nullptr);
+      REQUIRE(patch.CreateObject(YSE::OBJ::G_PARAM, "cutoff 0 0 10") != nullptr);
+      patch.Connect(receive, 0, heard, 0);
+    };
+    auto valueOf = [](YSE::patcher& patch, const char* name) {
+      float value = -1.f;
+      CHECK(patch.GetParameter(name, value));
+      return value;
+    };
+
+    YSE::System().close(); // normalize to a closed engine
+
+    // Made before there is a bus.
+    YSE::patcher early;
+    early.create(1);
+    early.name("early1645");
+    fill(early);
+    // Its .r is there once more for each voice.
+    YSE::pHandle* poly = early.CreateObject(YSE::OBJ::D_POLY, "v 2");
+    YSE::pHandle* inner = early.CreateObject(YSE::OBJ::G_RECEIVE, "inner");
+    REQUIRE(poly != nullptr);
+    REQUIRE(inner != nullptr);
+    early.SetContainer(inner, poly);
+    auto gone = std::make_unique<YSE::patcher>();
+    gone->create(1);
+    gone->name("gone1645");
+    fill(*gone);
+
+    if (!YSE::System().initOffline()) return; // no offline device on this host
+    CHECK(count("patcher.gone1645.probe") == 1);
+    YSE::patcher late;
+    late.create(1);
+    late.name("late1645");
+    fill(late);
+    {
+      // The copies for the voices of a synth get everything through the patcher.
+      YSE::SYNTH::patcherVoice voice(late);
+      YSE::synth synth;
+      synth.create().addVoices(voice, 2);
+
+      for (int session = 1; session <= 3; ++session) {
+        CAPTURE(session);
+        const std::string lateName = session < 3 ? "late1645" : "renamed1645";
+        for (const std::string& name : {std::string("early1645"), lateName}) {
+          CAPTURE(name);
+          YSE::patcher& patch = name == "early1645" ? early : late;
+          const float value = static_cast<float>(session);
+          CHECK(count("patcher." + name + ".probe") == 1);
+          CHECK(count("patcher." + name + ".cutoff") == 1);
+          publish("patcher." + name + ".probe", value);
+          CHECK(valueOf(patch, "heard") == value);
+          publish("patcher." + name + ".cutoff", value + 1.f);
+          CHECK(valueOf(patch, "cutoff") == value + 1.f);
+          // The name it has already: still one.
+          patch.name(name);
+          CHECK(count("patcher." + name + ".probe") == 1);
+        }
+        CHECK(count("patcher.early1645.inner") == 3); // the template and a copy per voice
+
+        YSE::System().close();
+        gone.reset();
+        if (session == 2) late.name("renamed1645");
+        REQUIRE(YSE::System().initOffline());
+        CHECK(count("patcher.gone1645.probe") == 0);
+      }
+      CHECK(count("patcher.late1645.probe") == 0);
+    }
+    // An edit in a later session finds its subscription.
+    late.Clear();
+    CHECK(count("patcher.renamed1645.probe") == 0);
+    CHECK(count("patcher.renamed1645.cutoff") == 0);
     YSE::System().close();
   }
 

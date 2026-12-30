@@ -139,6 +139,8 @@ YSE_C_API void yse_patcher_release_shared_names(YsePatcher* p);
    store inside it: they are addressed as "patcher.<name>.<slot>". Two
    patchers with the same name share those slots; uniqueness is not
    enforced. Renaming re-anchors every name-scoped object transparently.
+   The name holds for every session: after close and a new init the patcher is
+   on the bus again without a new call.
 
    NULL or "" restores the auto-generated "patcher_<N>" name. Called before
    yse_patcher_init, the name is stashed and applied at init; NULL / ""
