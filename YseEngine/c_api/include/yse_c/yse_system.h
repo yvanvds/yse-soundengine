@@ -55,9 +55,10 @@ YSE_C_API YseSystem* yse_system_get(void);
    yse_system_render_offline() renders `blocks` blocks on the calling thread. A
    sound, channel or synth that is created before yse_system_update() starts in
    the next block that it renders: it waits for the background thread that
-   prepares them and loads their files (issue #1680). Time goes by the samples
-   that are rendered, also for the speed at which sounds and the listener move,
-   which sets the doppler shift (issue #1681). */
+   prepares them and loads their files (issue #1680). It also waits for what a
+   streamed sound reads, so that never drops out (issue #1683). Time goes by the
+   samples that are rendered, also for the speed at which sounds and the
+   listener move, which sets the doppler shift (issue #1681). */
 YSE_C_API YseStatus yse_system_init(YseSystem* sys);
 YSE_C_API YseStatus yse_system_init_offline(YseSystem* sys);
 YSE_C_API void yse_system_render_offline(YseSystem* sys, int blocks);

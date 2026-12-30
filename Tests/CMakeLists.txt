@@ -789,6 +789,11 @@ if(NOT ANDROID)
   set_source_files_properties(integration/test_device.cpp PROPERTIES
     COMPILE_DEFINITIONS PORTAUDIO_BACKEND
   )
+  # sound/test_sound_paused_release.cpp renders blocks as a device does, through
+  # DEVICE::Manager(): an offline render waits for a stream (issue #1683).
+  set_source_files_properties(sound/test_sound_paused_release.cpp PROPERTIES
+    COMPILE_DEFINITIONS PORTAUDIO_BACKEND
+  )
   target_include_directories(yse_tests PRIVATE ${PortAudio_INCLUDE_DIRS})
 endif()
 

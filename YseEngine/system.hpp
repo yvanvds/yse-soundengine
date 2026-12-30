@@ -96,9 +96,9 @@ namespace YSE {
      *
      *  A sound, channel or synth that is created before ``update()`` starts in
      *  the next block, however long it takes to load: this waits for it, which
-     *  a device session does not (issue #1680). Samples that a synth streams
-     *  from the disk are waited for as well. So neither depends on how fast the
-     *  machine is.
+     *  a device session does not (issue #1680). What a synth or a streamed
+     *  sound reads from the disk is waited for as well, also after a jump
+     *  (issue #1683). So neither depends on how fast the machine is.
      *
      *  Time goes by the samples that are rendered: a sound or listener that
      *  moves between two ``update()`` calls took as long as the blocks between

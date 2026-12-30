@@ -30,6 +30,9 @@
 #include "support/null_device.hpp"
 #include "support/temp_root.hpp"
 #include "support/timer_pacing.hpp"
+#ifdef PORTAUDIO_BACKEND
+#include "device/portaudioDeviceManager.h"
+#endif
 
 namespace {
 
@@ -143,6 +146,20 @@ namespace {
       return out.most;
     }
 
+#ifdef PORTAUDIO_BACKEND
+    // The same as a device does it: that never waits for the slow pool, which an
+    // offline render does (issue #1683).
+    Flt runAsDevice(int blocks) {
+      out.most = 0.f;
+      auto& device = YSE::DEVICE::Manager();
+      for (int i = 0; i < blocks; ++i) {
+        YSE::System().update();
+        if (device.doOnCallback(YSE::STANDARD_BUFFERSIZE)) device.renderOneBlock();
+      }
+      return out.most;
+    }
+#endif
+
     void pause() {
       sound->pause();
       REQUIRE(TestHelpers::pacedPump(5000, [&] { return sound->isPaused(); }, [&] { run(1); }, 1));
@@ -199,6 +216,7 @@ TEST_SUITE("sound") {
     }
   }
 
+#ifdef PORTAUDIO_BACKEND
   TEST_CASE("sound: a stream that waits for its restart is destroyed in silence (#1535)") {
     if (!TestHelpers::engineInit()) return;
     for (bool paused : {false, true}) {
@@ -208,13 +226,14 @@ TEST_SUITE("sound") {
       // The restart drops what was read, and the slow pool cannot read the start.
       HeldSlowPool pool;
       s.sound->restart();
-      s.run(1); // a sound that is heard fades out first (issue #1549)
-      REQUIRE(s.run(4) == 0.f);
+      s.runAsDevice(1); // a sound that is heard fades out first (issue #1549)
+      REQUIRE(s.runAsDevice(4) == 0.f);
       // The start of the file is ready when the engine sees ~sound().
       pool.finish();
       s.destroyedInSilence();
     }
   }
+#endif
 
   // The fade-out stays for a sound that is heard.
   TEST_CASE("sound: a playing sound still fades out when it is destroyed (#1535)") {

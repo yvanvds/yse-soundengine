@@ -180,8 +180,8 @@ namespace {
       REQUIRE(sound.isPlaying());
       REQUIRE(peak > 0.01f);
     }
-    // A stream that was rewound or moved waits for the slow pool, for as long as
-    // that takes, and does not count as playing until then (issue #1557).
+    // A stream that was rewound or moved does not count as playing until it is
+    // read (issue #1557).
     void waitUntilPlaying() {
       REQUIRE(pump([&] { return sound.isPlaying(); }));
     }
@@ -333,7 +333,7 @@ TEST_SUITE("sound") {
       const bool stops = how == STOP || how == STOP_IN_FADE;
       // A note that is held is softer than its attack, which `level` has.
       s.run(400);
-      s.runToHigh(); // more than a buffer of the stream, which may wait for the next
+      s.runToHigh();
       s.peak = 0.f;
       s.run(40);
       const Flt held = s.peak;

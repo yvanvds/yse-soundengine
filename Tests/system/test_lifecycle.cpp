@@ -32,14 +32,17 @@
 // it as a pass.
 
 #include <doctest/doctest.h>
+#include <algorithm>
 #include <array>
 #include <chrono>
 #include <cstddef>
+#include <cstdint>
 #include <fstream>
 #include <initializer_list>
 #include <memory>
 #include <optional>
 #include <random>
+#include <sndfile.hh>
 #include <string>
 #include <thread>
 #include <vector>
@@ -2625,6 +2628,88 @@ TEST_SUITE("lifecycle") {
         CHECK_FALSE(sound.isPlaying());
       }
       CHECK(TestHelpers::pacedPump(3000, [&count] { return count() == 0; }, tick, 1));
+    }
+    YSE::System().close();
+  }
+
+  // Regression test for issue #1683: an offline render did not wait for what a stream
+  // reads. After a time() or restart() it was silent until the background pool had read
+  // from there, and it dropped out when that was slower than the render.
+  TEST_CASE("lifecycle: an offline render waits for a stream that starts at a position or jumps "
+            "(issue #1683)") {
+    YSE::System().close(); // normalize to a closed engine
+    if (!YSE::System().initOffline()) return; // no offline device on this host
+
+    // No two places of the file sound the same, and none is silent.
+    constexpr int kFrames = 60000;
+    const std::string file = (TestHelpers::tempRoot() / "yse_stream_1683.wav").string();
+    {
+      std::vector<Flt> wave(kFrames);
+      for (std::uint32_t n = 0; n < kFrames; ++n)
+        wave[n] = 0.25f + static_cast<Flt>((n * 2654435761u) >> 16) / 131072.f;
+      SndfileHandle h(file, SFM_WRITE, SF_FORMAT_WAV | SF_FORMAT_FLOAT, 1,
+                      static_cast<int>(YSE::SAMPLERATE));
+      REQUIRE(h.writef(wave.data(), kFrames) == kFrames);
+    }
+
+    struct Recorder : YSE::DSP::dspObject {
+      std::vector<Flt> heard;
+      void create() override {}
+      void process(MULTICHANNELBUFFER& buffer) override {
+        const Flt* const from = buffer[0].getPtr();
+        heard.insert(heard.end(), from, from + buffer[0].getLength());
+      }
+    };
+
+    // Fast, so that the stream needs a new buffer every 43 blocks.
+    constexpr int kLoopOff = 200;
+    constexpr int kBlocks = 400;
+    const auto render = [&file](int slow) {
+      Recorder out;
+      YSE::channel channel;
+      YSE::sound sound;
+      channel.create("stream1683", YSE::ChannelMaster());
+      channel.setDSP(&out);
+      sound.create(file.c_str(), &channel, true, 1.f, true);
+      REQUIRE(sound.isValid());
+      sound.relative(true);
+      sound.doppler(false);
+      sound.speed(8.f);
+      std::optional<TestHelpers::PoolDelay> delay;
+      for (int b = 0; b < kBlocks; ++b) {
+        // What the stream asks for after this has to wait.
+        if (slow > 0 && b % 10 == 0) delay.emplace(std::chrono::milliseconds(slow));
+        if (b == 0) {
+          sound.time(30000.f);
+          sound.play();
+        }
+        if (b == 20) sound.time(50000.f);
+        if (b == 40) sound.restart();
+        if (b == 60) sound.time(10000.f);
+        if (b == 61) sound.time(20000.f); // the first jump has only just been made
+        if (b == kLoopOff) sound.looping(false);
+        YSE::System().update();
+        YSE::System().renderOffline(1);
+      }
+      CHECK(sound.isStopped());
+      channel.setDSP(nullptr);
+      return out.heard;
+    };
+
+    const std::vector<Flt> reference = render(0);
+    REQUIRE(reference.size() == static_cast<std::size_t>(kBlocks) * YSE::STANDARD_BUFFERSIZE);
+    int silent = 0;
+    for (int b = 0; b < kLoopOff; ++b) {
+      const auto from = reference.begin() +
+                        static_cast<std::ptrdiff_t>(b) * static_cast<int>(YSE::STANDARD_BUFFERSIZE);
+      if (std::all_of(from, from + YSE::STANDARD_BUFFERSIZE, [](Flt s) { return s == 0.f; }))
+        ++silent;
+    }
+    CHECK(silent == 0);
+    for (const int slow : {2, 10}) {
+      CAPTURE(slow);
+      const bool same = render(slow) == reference;
+      CHECK(same);
     }
     YSE::System().close();
   }

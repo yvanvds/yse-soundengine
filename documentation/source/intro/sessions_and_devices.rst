@@ -95,11 +95,11 @@ device session: without it, new sounds never start.
 A device session goes on while a new sound is loaded in the background, so the
 sound starts when it is ready. An offline render waits for it: a sound starts in
 the first block after the ``update()`` that follows its ``play()``, however large
-its file is. The same goes for new channels and synths. So the blocks in which
-sounds start depend on your program, and not on the speed of the machine. There
-are two exceptions, which are silent until the file is read, as in a device
-session: a streamed sound that gets a ``time()`` before its ``play()`` or jumps
-while it plays, and what a patcher loads itself.
+its file is. The same goes for new channels and synths, and for a streamed sound
+that starts at a ``time()`` or jumps while it plays: it never drops out, however
+slow the disk is. So the blocks in which sounds start depend on your program, and
+not on the speed of the machine. There is one exception, which is silent until the
+file is read, as in a device session: what a patcher loads itself.
 
 Time goes by what is rendered, not by the clock: a block lasts 128 samples,
 however fast the machine renders it. The speed of a sound or of the listener, and

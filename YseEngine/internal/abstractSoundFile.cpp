@@ -9,6 +9,7 @@
 */
 
 #include "../internalHeaders.h"
+#include "../synth/sampleStream.h"
 #include <string.h>
 #include <algorithm>
 #include <cassert>
@@ -185,6 +186,17 @@ Bool YSE::INTERNAL::abstractSoundFile::read(std::vector<DSP::buffer>& filebuffer
 }
 
 void YSE::INTERNAL::abstractSoundFile::requestRefill(Bool loop) {
+  // An offline render waits for the disk, so where a stream starts, jumps or ends
+  // does not depend on the speed of the machine (issue #1683). It waits here, and
+  // not where the data runs out, so that a fill always reads with the loop flag of
+  // the block that asked for it. On a device this never waits.
+  const bool offline = SYNTH::sampleStreamer::rendersOffline();
+  if (offline) _refillJob.join(); // one from before this render
+  armRefill(loop);
+  if (offline) _refillJob.join();
+}
+
+void YSE::INTERNAL::abstractSoundFile::armRefill(Bool loop) {
   // Called from the audio thread. Publishes the current loop flag and schedules
   // at most one back-buffer refill on the slow pool. Never touches the disk.
   _streamLoop.store(loop, std::memory_order_relaxed);
