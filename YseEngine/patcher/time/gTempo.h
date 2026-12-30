@@ -253,13 +253,20 @@ namespace YSE {
      *  for the reason it gives: a message handler may be on the audio callback,
      *  so a mutex is out, and both the control thread and a delivery write this
      *  state, so there is no single writer to build a seqlock around.
+     *
+     *  A ``clock`` message that finds it held cannot move the grid, so whoever held
+     *  it looks for a new clock after the release (issue #1699). Taking and
+     *  releasing are both exchanges that acquire and release: the thread that
+     *  releases has then seen the binding of everyone who found it held.
      */
     class storeGuard {
     public:
-      explicit storeGuard(std::atomic<bool>& flag)
-        : flag_(flag), held_(!flag.exchange(true, std::memory_order_acquire)) {}
+      explicit storeGuard(gTempo& owner)
+        : owner_(owner), held_(!owner.busy.exchange(true, std::memory_order_acq_rel)) {}
       ~storeGuard() {
-        if (held_) flag_.store(false, std::memory_order_release);
+        if (!held_) return;
+        owner_.busy.exchange(false, std::memory_order_acq_rel);
+        owner_.FollowClock();
       }
       storeGuard(const storeGuard&) = delete;
       storeGuard& operator=(const storeGuard&) = delete;
@@ -271,7 +278,7 @@ namespace YSE {
       }
 
     private:
-      std::atomic<bool>& flag_;
+      gTempo& owner_;
       bool held_;
     };
 
@@ -295,10 +302,17 @@ namespace YSE {
     // where it was, silently, since this may be the audio thread.
     void SetClock(const char* name, std::size_t length);
 
-    // Take a fresh baseline on the bound clock and re-arm, keeping the count.
-    // A `clock <name>` under a running metronome, which moves the grid to
+    // Take the grid afresh on `bound`, at its current beat, and re-arm. The count is
+    // kept. Without a clock nothing is armed. Guard held.
+    void TakeGrid(clockBridge::Handle bound);
+
+    // A `clock` message under a running metronome, which moves the grid to
     // another clock without restarting the cycle.
     void Rebase();
+
+    // Move the grid to a clock that was named while the guard was held, if one was.
+    // Guard not held. Never waits.
+    void FollowClock();
 
     // A multiplier or division change under a running metronome: rebase the grid
     // at the current beat rather than jumping the phase, and wrap the count into
@@ -310,7 +324,7 @@ namespace YSE {
     // half is that the delivery reads its tick count off the clock. Guard held.
     // Falls back to a plain unit while the binding has not resolved, there being
     // no beat yet to measure a grid point from.
-    void ArmNext(clockBridge::Handle bound);
+    void ArmNext();
 
     // Drop the pending wakeup, if there is one. Guard held.
     void CancelWakeup();
@@ -355,8 +369,10 @@ namespace YSE {
     // finds a clock takes the beat it was found at.
     double beatBase = 0.0;
     bool beatBased = false;
-    // The binding that was unresolved when `beatBased` was last false.
-    clockBridge::Handle awaited = 0;
+    // The binding the grid is built on, or 0. A `clock` message stores `binding`
+    // first, and until the grid follows, its beats are those of the old clock (issue
+    // #1699). Written with the guard held; atomic because FollowClock reads it without.
+    std::atomic<clockBridge::Handle> gridClock{0};
     // The unit the current grid is built on. Compared against the live
     // UnitBeats() at every wakeup, which is how the SetParams route reaches a
     // running metronome.

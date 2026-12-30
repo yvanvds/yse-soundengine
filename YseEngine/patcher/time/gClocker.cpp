@@ -117,6 +117,9 @@ CONSTRUCT() {
   // what a Max clocker always is.
   intervalbeats = 0.f;
 
+  for (std::atomic<double>& beat : baseBeat)
+    beat.store(NO_BEAT, std::memory_order_relaxed);
+
   // The slot this object's timer lives in for the rest of its life (issue
   // #718). Taken here, on the control thread, so no message handler ever has
   // to; given back in the destructor. A refusal — a process holding
@@ -188,12 +191,13 @@ std::int64_t gClocker::Elapsed() const {
 
 bool gClocker::ElapsedBeats(double& beats) const {
   if (!running.load(std::memory_order_relaxed)) return false;
-  const double base = baseBeat.load(std::memory_order_relaxed);
+  const clockBridge::Handle bound = binding.load(std::memory_order_acquire);
+  const double base = baseBeat[bound].load(std::memory_order_acquire);
   // No baseline is no measurement — the run began with no clock to start it
   // from. A report would adopt one here; a query must not, being a query.
   if (std::isnan(base)) return false;
   double beat = 0.0;
-  if (!ReadBeat(YSE::T_GUI, beat)) return false;
+  if (!ReadBeat(bound, YSE::T_GUI, beat)) return false;
   beats = beat - base;
   return true;
 }
@@ -208,12 +212,11 @@ const char* gClocker::ClockName() const {
   return clocks->NameOf(bound);
 }
 
-bool gClocker::ReadBeatFast(double& beat) const {
+bool gClocker::ReadBeatFast(clockBridge::Handle bound, double& beat) const {
   // No binding, no beats — which covers an unbound object, a full bridge, and a
   // standalone one with no patcher to bind through.
   const clockBridge* clocks = Clocks();
   if (clocks == nullptr) return false;
-  const clockBridge::Handle bound = binding.load(std::memory_order_relaxed);
   if (bound == 0) return false;
   // Two acquire loads, the only read the audio callback and the report path may
   // take. It also keeps #707's rule — a clock the host destroyed under a
@@ -221,12 +224,11 @@ bool gClocker::ReadBeatFast(double& beat) const {
   return clocks->Beat(bound, beat);
 }
 
-bool gClocker::ReadBeat(YSE::THREAD thread, double& beat) const {
-  if (ReadBeatFast(beat)) return true;
+bool gClocker::ReadBeat(clockBridge::Handle bound, YSE::THREAD thread, double& beat) const {
+  if (ReadBeatFast(bound, beat)) return true;
 
   const clockBridge* clocks = Clocks();
   if (clocks == nullptr) return false;
-  const clockBridge::Handle bound = binding.load(std::memory_order_relaxed);
   if (bound == 0) return false;
 
   // The binding has not resolved yet — resolution is a background hop, since
@@ -251,11 +253,11 @@ bool gClocker::ReadBeat(YSE::THREAD thread, double& beat) const {
 
 void gClocker::SetClock(const char* name, std::size_t length, YSE::THREAD thread) {
   // Max's bare `clock`: back to "Max's regular millisecond clock". The beats
-  // outlet falls silent with the binding, and the baseline goes with it — a
-  // beat position on a clock this object no longer reads is not a baseline.
+  // outlet falls silent with the binding, and a beat run has nothing left to
+  // count on.
   if (name == nullptr || length == 0) {
-    binding.store(0, std::memory_order_relaxed);
-    baseBeat.store(NO_BEAT, std::memory_order_relaxed);
+    binding.store(0, std::memory_order_seq_cst);
+    RebaseGrid();
     return;
   }
 
@@ -272,16 +274,17 @@ void gClocker::SetClock(const char* name, std::size_t length, YSE::THREAD thread
   // leaves the object on whatever clock it was on rather than silently
   // reporting against another one.
   if (bound == 0) return;
-  binding.store(bound, std::memory_order_relaxed);
 
   // What the outlets measure from moves onto the new clock: the beats a run has
   // covered are that clock's beats, and a difference taken across two clocks
   // would be a number about neither. The *milliseconds* are untouched, this
-  // being a change of clock and not a reset.
-  if (running.load(std::memory_order_relaxed)) {
-    double beat = 0.0;
-    baseBeat.store(ReadBeat(thread, beat) ? beat : NO_BEAT, std::memory_order_relaxed);
-  }
+  // being a change of clock and not a reset. Before the binding, so that a report
+  // on another thread that finds the new clock finds its baseline too, and stopped
+  // or not, since a start on another thread may just have read the old binding
+  // (issue #1699).
+  double beat = 0.0;
+  baseBeat[bound].store(ReadBeat(bound, thread, beat) ? beat : NO_BEAT, std::memory_order_release);
+  binding.store(bound, std::memory_order_seq_cst);
   // And a beat run's grid moves with it. A millisecond run is left alone: the
   // unit of a run is fixed at the toggle, so a `clock <name>` reaches it at the
   // next start.
@@ -313,7 +316,7 @@ void gClocker::EnterVoiceCopy() {
 
 void gClocker::StartMillis(YSE::THREAD thread) {
   if (InVoiceCopy()) {
-    storeGuard guard(busy);
+    storeGuard guard(*this);
     if (guard.Held()) ticker.Start(Scheduler(), this, static_cast<int>(IntervalMs()));
     return;
   }
@@ -329,7 +332,7 @@ void gClocker::StartMillis(YSE::THREAD thread) {
 
 void gClocker::StopMillis(YSE::THREAD thread) {
   if (InVoiceCopy()) {
-    storeGuard guard(busy);
+    storeGuard guard(*this);
     if (guard.Held()) ticker.Stop(Scheduler());
     return;
   }
@@ -348,7 +351,7 @@ void gClocker::StopMillis(YSE::THREAD thread) {
 
 void gClocker::ApplyInterval(YSE::THREAD thread) {
   if (InVoiceCopy()) {
-    storeGuard guard(busy);
+    storeGuard guard(*this);
     if (guard.Held()) ticker.Retime(Scheduler(), this, static_cast<int>(IntervalMs()));
     return;
   }
@@ -370,16 +373,16 @@ void gClocker::CancelWakeup() {
   pending = 0;
 }
 
-void gClocker::ArmNext(clockBridge::Handle bound) {
+void gClocker::ArmNext() {
   messageScheduler* scheduler = Scheduler();
   if (scheduler == nullptr) return;
 
   CancelWakeup();
-  if (!beatBased) awaited = bound;
 
+  const clockBridge::Handle bound = gridClock.load(std::memory_order_relaxed);
   double ahead = gridBeats;
   double beat = 0.0;
-  if (beatBased && ReadBeatFast(beat)) {
+  if (beatBased && ReadBeatFast(bound, beat)) {
     // The *absolute* next grid point, not one interval from here. A delivery
     // lands at the first audio block boundary at or after its deadline, so
     // asking for a fixed interval every time would hand back that overshoot on
@@ -397,8 +400,30 @@ void gClocker::ArmNext(clockBridge::Handle bound) {
   pending = scheduler->ScheduleBangOnClock(this, 0, bound, ahead);
 }
 
-void gClocker::StartBeats(clockBridge::Handle bound) {
-  storeGuard guard(busy);
+void gClocker::TakeGrid(clockBridge::Handle bound) {
+  gridClock.store(bound, std::memory_order_relaxed);
+  // A plain number since the start leaves the run on the grid it has: the unit of a
+  // run is fixed at the toggle.
+  const double unit = IntervalBeats();
+  if (unit > 0.0) gridBeats = unit;
+  emitted = 0;
+  beatBased = false;
+  if (bound == 0) {
+    CancelWakeup();
+    return;
+  }
+  double beat = 0.0;
+  // An unresolved binding has no beat to take; the first wakeup then takes the beat
+  // the clock was found at.
+  if (ReadBeatFast(bound, beat)) {
+    beatBase = beat;
+    beatBased = true;
+  }
+  ArmNext();
+}
+
+void gClocker::StartBeats(double unit) {
+  storeGuard guard(*this);
   // Losing the guard means another thread is inside the grid right now. This
   // run does not start rather than starting on a half-written one; that other
   // thread is a toggle or a retime, and it arms whatever it decides on.
@@ -408,48 +433,40 @@ void gClocker::StartBeats(clockBridge::Handle bound) {
     return;
   }
 
-  gridBeats = IntervalBeats();
-  emitted = 0;
-  beatBased = false;
-  double beat = 0.0;
+  gridBeats = unit;
   // Grid point 0 stands on the beat this message landed on, so the run begins
-  // where the message did. An unresolved binding has no beat to take; the first
-  // wakeup then takes the beat the clock was found at.
-  if (ReadBeatFast(beat)) {
-    beatBase = beat;
-    beatBased = true;
-  }
-  ArmNext(bound);
+  // where the message did.
+  TakeGrid(binding.load(std::memory_order_seq_cst));
   // Nothing is emitted: Max documents an immediate output for `metro` and
   // documents none here, and 0 is what a stopped clocker already reads.
 }
 
 void gClocker::RebaseGrid() {
-  if (!beatOn.load(std::memory_order_relaxed)) return;
-  const clockBridge::Handle bound = binding.load(std::memory_order_relaxed);
-  if (bound == 0) return;
+  // Sequentially consistent, as is the store of the binding before it. With the
+  // reverse order in Start, either this sees the run or that sees the new clock.
+  if (!beatOn.load(std::memory_order_seq_cst)) return;
 
-  storeGuard guard(busy);
-  // Another thread is inside the grid right now; it arms whatever it decides on
-  // off the same live state this call already wrote, so doing nothing here is
-  // the answer rather than waiting — which a message handler may never do.
+  storeGuard guard(*this);
+  // Another thread is inside the grid right now. It moves the grid to the new clock
+  // when it lets go (FollowClock); a message handler may never wait for that.
   if (!guard.Held()) return;
+  TakeGrid(binding.load(std::memory_order_relaxed));
+}
 
-  gridBeats = IntervalBeats();
-  emitted = 0;
-  beatBased = false;
-  double beat = 0.0;
-  if (ReadBeatFast(beat)) {
-    beatBase = beat;
-    beatBased = true;
+void gClocker::FollowClock() {
+  // Goes round again only when yet another `clock` message came in meanwhile.
+  while (beatOn.load(std::memory_order_relaxed) &&
+         binding.load(std::memory_order_relaxed) != gridClock.load(std::memory_order_relaxed)) {
+    // Held by another thread again, which then comes here itself.
+    if (busy.exchange(true, std::memory_order_acq_rel)) return;
+    TakeGrid(binding.load(std::memory_order_relaxed));
+    busy.exchange(false, std::memory_order_acq_rel);
   }
-  ArmNext(bound);
 }
 
 void gClocker::RetimeBeats() {
   if (!beatOn.load(std::memory_order_relaxed)) return;
-  const clockBridge::Handle bound = binding.load(std::memory_order_relaxed);
-  if (bound == 0) return;
+  if (binding.load(std::memory_order_relaxed) == 0) return;
 
   const double unit = IntervalBeats();
   // The interval stopped being tempo-relative. The unit of a run is fixed at
@@ -457,22 +474,15 @@ void gClocker::RetimeBeats() {
   // takes effect at the next start.
   if (!(unit > 0.0)) return;
 
-  storeGuard guard(busy);
+  storeGuard guard(*this);
   if (!guard.Held()) return;
   if (unit == gridBeats) return;
 
-  double beat = 0.0;
-  if (ReadBeatFast(beat)) {
-    // Rebase rather than rescale: #625's rule for the millisecond path is that
-    // retiming keeps the phase and does not re-trigger, and measuring the new
-    // grid from *here* is what that means on a beat clock. What the outlets
-    // report is untouched — the baselines are not the grid.
-    beatBase = beat;
-    beatBased = true;
-    emitted = 0;
-  }
-  gridBeats = unit;
-  ArmNext(bound);
+  // Rebase rather than rescale: #625's rule for the millisecond path is that
+  // retiming keeps the phase and does not re-trigger, and measuring the new
+  // grid from *here* is what that means on a beat clock. What the outlets
+  // report is untouched — the baselines are not the grid.
+  TakeGrid(binding.load(std::memory_order_relaxed));
 }
 
 // ─── Max's methods ──────────────────────────────────────────────────────────
@@ -481,8 +491,9 @@ void gClocker::TakeBaselines(YSE::THREAD thread) {
   // The beat first, so the pair a report subtracts belongs to one instant, and
   // both before the run is on, so a tick can never find `running` true against
   // a baseline belonging to the previous run.
+  const clockBridge::Handle bound = binding.load(std::memory_order_relaxed);
   double beat = 0.0;
-  baseBeat.store(ReadBeat(thread, beat) ? beat : NO_BEAT, std::memory_order_relaxed);
+  baseBeat[bound].store(ReadBeat(bound, thread, beat) ? beat : NO_BEAT, std::memory_order_release);
   baseNs.store(TimeNs(), std::memory_order_relaxed);
 }
 
@@ -493,7 +504,7 @@ void gClocker::StopRun(YSE::THREAD thread) {
   StopMillis(thread);
 
   beatOn.store(false, std::memory_order_relaxed);
-  storeGuard guard(busy);
+  storeGuard guard(*this);
   // A lost guard leaves the wakeup armed; it finds `beatOn` false and stops
   // there, which is why that flag lives outside the guard.
   if (!guard.Held()) return;
@@ -508,17 +519,17 @@ void gClocker::Start(YSE::THREAD thread) {
 
   // Which engine this run uses is decided here, once, and does not change under
   // it — `.metro`'s rule (#705).
-  if (IntervalBeats() > 0.0) {
-    const clockBridge::Handle bound = binding.load(std::memory_order_relaxed);
+  const double unit = IntervalBeats();
+  if (unit > 0.0) {
     // A tempo-relative interval with no clock bound has nothing to be measured
     // against, so the clocker does not run: falling back to the millisecond
     // interval would report on a grid nobody asked for. A later `clock <name>`
     // makes the next start work.
-    if (bound == 0) return;
+    if (binding.load(std::memory_order_relaxed) == 0) return;
     TakeBaselines(thread);
     running.store(true, std::memory_order_relaxed);
-    beatOn.store(true, std::memory_order_relaxed);
-    StartBeats(bound);
+    beatOn.store(true, std::memory_order_seq_cst);
+    StartBeats(unit);
     return;
   }
 
@@ -675,21 +686,26 @@ void gClocker::Report(YSE::THREAD thread) {
   // each.
   double beats = 0.0;
   bool haveBeats = false;
-  double beat = 0.0;
   const clockBridge* clocks = Clocks();
-  const clockBridge::Handle bound = binding.load(std::memory_order_relaxed);
-  if (clocks != nullptr && clocks->Beat(bound, beat)) {
-    double base = baseBeat.load(std::memory_order_relaxed);
-    if (std::isnan(base)) {
+  if (clocks != nullptr) {
+    // One clock for both: a `clock` message may come in on another thread. The
+    // baseline first, so that it is never later than the beat it is taken from.
+    const clockBridge::Handle bound = binding.load(std::memory_order_acquire);
+    double base = baseBeat[bound].load(std::memory_order_acquire);
+    if (std::isnan(base) && clocks->Resolved(bound)) {
       // The run began before its clock resolved, or before anything created it.
       // The beats are measured from where it was found, as the grid is (issue
       // #1692). Exchanged rather than stored: a `clock` or a `reset` on another
       // thread may have just set a baseline, and that one stays.
       const double found = clocks->ResolveBeat(bound);
-      if (baseBeat.compare_exchange_strong(base, found, std::memory_order_relaxed)) base = found;
+      if (baseBeat[bound].compare_exchange_strong(base, found, std::memory_order_acq_rel))
+        base = found;
     }
-    beats = beat - base;
-    haveBeats = true;
+    double beat = 0.0;
+    if (!std::isnan(base) && clocks->Beat(bound, beat)) {
+      beats = beat - base;
+      haveBeats = true;
+    }
   }
   const int ms = (int)Elapsed();
 
@@ -730,7 +746,7 @@ void gClocker::DeliverDeferred(const deferredMessage& msg, YSE::THREAD thread) {
   if (msg.tag == blockTicker::TAG) {
     int due = 0;
     {
-      storeGuard guard(busy);
+      storeGuard guard(*this);
       // As below: who holds the guard arms its own.
       if (!guard.Held()) return;
       due = ticker.Take(Scheduler(), this, static_cast<int>(IntervalMs()), 1);
@@ -742,25 +758,36 @@ void gClocker::DeliverDeferred(const deferredMessage& msg, YSE::THREAD thread) {
   }
   bool report = false;
   {
-    storeGuard guard(busy);
+    storeGuard guard(*this);
     // A lost guard drops this wakeup without re-arming, which is safe here for
     // `.metro`'s reason: the thread holding the grid is a start, a rebase or a
     // retime, and every one of them arms a wakeup of its own before it lets go.
     if (!guard.Held()) return;
+
+    // Another thread took the grid afresh while this wakeup was on its way, and
+    // armed the next one. Going on would leave two of them armed, for good.
+    const messageScheduler* scheduler = Scheduler();
+    if (scheduler != nullptr && scheduler->Pending(pending)) return;
 
     // Whatever armed this wakeup has fired; the handle it left behind is stale.
     pending = 0;
     if (!beatOn.load(std::memory_order_relaxed)) return;
     if (!running.load(std::memory_order_relaxed)) return;
     const clockBridge::Handle bound = binding.load(std::memory_order_relaxed);
+    if (bound != gridClock.load(std::memory_order_relaxed)) {
+      // A `clock` message that has not moved the grid yet. The grid is in beats of
+      // the old clock, so there is nothing to report on this one (issue #1699).
+      TakeGrid(bound);
+      return;
+    }
     if (bound == 0) return;
 
     double beat = 0.0;
-    if (!ReadBeatFast(beat)) {
+    if (!ReadBeatFast(bound, beat)) {
       // The clock does not exist yet, so no time has passed on it. Re-arm and
       // let the bridge's own Poll resolve the name; this is what makes a clock
       // named before anything creates it start the run when it appears.
-      ArmNext(bound);
+      ArmNext();
       return;
     }
 
@@ -768,7 +795,7 @@ void gClocker::DeliverDeferred(const deferredMessage& msg, YSE::THREAD thread) {
     // clock was found, `.metro`'s rule (issue #1692).
     if (!beatBased) {
       const clockBridge* clocks = Clocks();
-      beatBase = clocks != nullptr && bound == awaited ? clocks->ResolveBeat(bound) : beat;
+      beatBase = clocks != nullptr ? clocks->ResolveBeat(bound) : beat;
       beatBased = true;
       emitted = 0;
     }
@@ -813,7 +840,7 @@ void gClocker::DeliverDeferred(const deferredMessage& msg, YSE::THREAD thread) {
     // Re-armed before anything is emitted, so the next wakeup is on the grid
     // whatever this one turns out to send. A send that stops the clocker — a
     // toggle coming back through a cord — takes it out again on the way past.
-    ArmNext(bound);
+    ArmNext();
   }
 
   if (report) Report(thread);
