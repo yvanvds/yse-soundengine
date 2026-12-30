@@ -19,6 +19,7 @@
 #include <algorithm>
 #include <cmath>
 #include <memory>
+#include <mutex>
 #include <string>
 #include <variant>
 #include <vector>
@@ -182,6 +183,9 @@ namespace YSE {
 
     interfaceObject& interfaceObject::create() {
       if (pimpl != nullptr) return *this; // idempotent
+      // Not beside setChannelConf(): that prepares the synths which the audio thread
+      // can find, and this one is made for the layout before or after it (#1646).
+      const std::scoped_lock lock(CHANNEL::Manager().layoutMutex);
       pimpl = Manager().addImplementation(this);
       Manager().setup(pimpl);
       return *this;

@@ -385,11 +385,8 @@ void YSE::SOUND::implementationObject::setup() {
         return;
       }
       resize();
-      UInt width = static_cast<UInt>(buffer->size());
       if (dspSource) endSourceRead();
-      // A synth takes the width of the output layout in its first block.
-      if (preSpatialized) width = std::max(width, CHANNEL::Manager().getNumberOfOutputs());
-      insert.channels(width);
+      insert.channels(static_cast<UInt>(gainChannels));
     } else if (file->getState() == INTERNAL::FILESTATE::READY) {
       // file is ready!
       //
@@ -425,10 +422,13 @@ void YSE::SOUND::implementationObject::resize() {
   // Not beside setChannelConf(): either that prepares this sound for its layout,
   // or the layout is the one that is used here.
   const std::scoped_lock lock(CHANNEL::Manager().layoutMutex);
-  const Int channels = static_cast<Int>(buffer->size());
+  const UInt outputs = CHANNEL::Manager().getNumberOfOutputs();
+  // A synth has a channel for each output. Not read from it: the audio thread
+  // changes its buffers for a new layout, also before this sound is live (#1646).
+  const Int channels =
+      static_cast<Int>(preSpatialized ? std::max<std::size_t>(1, outputs) : buffer->size());
   if (channels != gainChannels) lastGain.clear();
   gainChannels = channels;
-  const UInt outputs = CHANNEL::Manager().getNumberOfOutputs();
   prepareLayout(outputs);
   takeLayout(outputs);
 }

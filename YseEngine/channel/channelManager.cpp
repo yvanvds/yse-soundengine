@@ -258,6 +258,7 @@ void YSE::CHANNEL::managerObject::destroy() {
   // both are down, so the layouts can go (issue #1222). initShared() sets one on
   // the next init.
   layout.store(&noLayout);
+  layoutWaits.store(false);
   rendered = &noLayout;
   {
     std::scoped_lock lk(layoutMutex);
@@ -334,7 +335,10 @@ void YSE::CHANNEL::managerObject::setChannelConf(CHANNEL_TYPE type, Int outputs)
   }
   // There are no sounds while init() sets the first layout.
   if (INTERNAL::Global().isActive()) SOUND::Manager().prepareLayout(count);
+  // A synth can be there: one from before init(), or from an earlier session.
+  SYNTH::Manager().prepareLayout(l);
   layout.store(&l);
+  layoutWaits.store(true);
 }
 
 const YSE::CHANNEL::outputLayout& YSE::CHANNEL::managerObject::layoutFor(CHANNEL_TYPE type,
@@ -400,6 +404,7 @@ Int YSE::CHANNEL::managerObject::outputsForLayout(CHANNEL_TYPE type, Int deviceO
 
 void YSE::CHANNEL::managerObject::changeChannelConf(implementationObject* master) {
   if (layoutBusy.exchange(true)) return;
+  layoutWaits.store(false);
   rendered = layout.load();
   const UInt count = static_cast<UInt>(rendered->outputs.size());
   REVERB::Manager().setOutputChannels(static_cast<Int>(count));
@@ -409,6 +414,7 @@ void YSE::CHANNEL::managerObject::changeChannelConf(implementationObject* master
     (*i)->takeLayout(*rendered);
   // Without a master there are no sounds: init().
   if (master != nullptr || INTERNAL::Global().isActive()) SOUND::Manager().takeLayout(count);
+  SYNTH::Manager().takeLayout(*rendered);
   layoutBusy = false;
 }
 

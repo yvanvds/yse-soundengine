@@ -14,15 +14,18 @@
                           a pending group request under buildMutex).
       * setup pool      — setup() clones voices under buildMutex. The ONLY place
                           voices are allocated.
+      * any of them     — prepareLayout(), for a new output layout: makes the bed
+                          and the gains that takeLayout() exchanges on the audio
+                          thread, between two blocks (#1646).
       * audio thread    — renderBlock() (via outputSource::process): drains the
                           inbox, runs the keyboard/allocator, drives every voice
                           and mixes, all allocation-free and lock-free.
                           endBlock() (via the manager, after every block): drains
                           the inbox when the sound was not rendered (#1502).
 
-    Invariant (issue #828): the aggregate bed `output.samples` is resized ONLY
+    Invariant (issue #828): the aggregate bed `output.samples` is changed ONLY
     by the constructor (before this impl is reachable from the render path) or
-    by the render thread itself. Everything else the render path reads —
+    by the audio thread itself. Everything else the render path reads —
     voices, handlers, panners, the fader scratch — is published by setup()'s
     OBJECT_SETUP release store and so may be built on the setup pool; the bed
     cannot be, because renderBlock()'s pre-ready branch and the owning sound's
@@ -60,6 +63,10 @@
 #include "unheardNotes.hpp"
 
 namespace YSE {
+  namespace CHANNEL {
+    struct outputLayout;
+  } // namespace CHANNEL
+
   namespace INTERNAL {
     // The manager job templates befriended below (defined in managerJobs.hpp).
     template <typename Manager> class managerSetupJob;
@@ -175,6 +182,16 @@ namespace YSE {
       /** Setup-pool entry point: clone the pending voice groups. Publishes
           OBJECT_SETUP on completion. */
       void setup();
+
+      /** Make all that takeLayout() needs for this layout, so that the audio
+          thread allocates nothing for it (issue #1646). Voices that setup() has
+          not built yet are left to it: it uses the last layout.
+          CHANNEL::Manager() keeps the audio thread out of takeLayout()
+          meanwhile. */
+      void prepareLayout(const CHANNEL::outputLayout& layout);
+
+      /** Render for this layout from now on. Audio thread, between blocks. */
+      void takeLayout(const CHANNEL::outputLayout& layout);
 
       /** Promote OBJECT_SETUP -> OBJECT_READY (audio thread). */
       bool readyCheck();
@@ -437,27 +454,11 @@ namespace YSE {
       }
 
       // ---- audio-thread render path --------------------------------------
-      // Current device output width, floored at 1 so the bed is never
-      // zero-width in a headless / pre-init build.
-      static int deviceWidth();
-      // Size the aggregate bed (`output.samples`) to `no` device channels.
-      // THREADING (issue #828): callable ONLY from the constructor — before
-      // this impl is reachable from the render path — or from the render
-      // thread itself. The setup pool must never call it: renderBlock()'s
-      // pre-ready branch and the owning sound's toChannels() both read the bed
-      // before OBJECT_SETUP is published, so a resize from a third thread is a
-      // use-after-free on the audio thread.
-      void sizeOutputBed(int no);
-      // Size every voice's panner and the fader scratch to `no` channels and
-      // record `builtForOutputs`. Safe on the setup pool: this state is read
-      // only from renderBlock()'s ready branch, i.e. strictly after the
-      // OBJECT_SETUP release store.
-      void sizeVoiceState(int no);
-      // Render-thread-only re-sync of bed + voice state to the current device
-      // width. A no-op in the steady state (one int compare); on a device
-      // restart it re-sizes, which allocates (issue #1646). Never allocates at
-      // note rate.
-      void ensureDeviceWidth();
+      // Whether setup() has built the voices, and no release has begun.
+      bool isBuilt() const;
+      // Whether they are built, and pan to the outputs that the bed has. They do
+      // not when setup() was ahead of the audio thread with a new layout.
+      bool canRender() const;
       void renderBlock(SOUND_STATUS& masterIntent);
       // Add a block of every active voice to the bed.
       void renderVoices();
@@ -642,9 +643,10 @@ namespace YSE {
       lostReleases lost; // what the inbox had no room for
 
       // Aggregate source. Its `samples` bed is sized in the constructor and
-      // thereafter only from the render thread (issue #828) — the owning sound
-      // caches `&output.samples` in create() and reads it every block, so it
-      // has no readiness gate to hide behind.
+      // thereafter only exchanged by the audio thread, in takeLayout(). NEVER by
+      // the setup pool: renderBlock()'s branch for a synth that is not ready clears
+      // it, and the owning sound, which caches `&output.samples` in create(), reads
+      // it every block, both before OBJECT_SETUP is published (issue #828).
       outputSource output;
 
       // Built on the setup pool, read on the audio thread. Published via
@@ -686,15 +688,17 @@ namespace YSE {
       uint64_t unheardSince = UINT64_MAX;
 
       int stealFadeSamples = 1; // computed in setup()
-      // Device output width the voice panners are currently sized for (issue
-      // #169). -1 until first sized; compared (together with the bed's own
-      // size) in ensureDeviceWidth() to detect a device restart. Written by
-      // the setup pool before the OBJECT_SETUP release store, then by the
-      // render thread only.
-      int builtForOutputs = -1;
+      // The layouts that the bed and the voices are for (issue #1646). Only
+      // compared: they can be of an earlier session. The voices' is written by the
+      // setup pool before the OBJECT_SETUP release store, then by the audio thread
+      // only, like the bed's after the constructor.
+      const CHANNEL::outputLayout* bedLayout;
+      const CHANNEL::outputLayout* voiceLayout = nullptr;
+      // The bed for the next layout, or after takeLayout() of the one before.
+      std::vector<DSP::buffer> nextBed;
       // Per-voice gain envelope scratch for spread(): filled with 1.0 for a
       // normal voice or the declining steal ramp for a voice being stolen.
-      // Sized once (device-restart path); never reallocated at note rate.
+      // Sized once, in setup().
       std::vector<Flt> voiceFader;
 
       // Per-channel keyboard state (§5). Audio thread only.

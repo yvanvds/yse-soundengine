@@ -4,10 +4,10 @@
 // This is the epic's core deliverable: the threading / lifecycle behaviour of a
 // device-width, per-voice-panned synth aggregate under load. The cases below are
 // the ones the issue names — a note storm (hundreds of notes per second),
-// voice-stealing under load, engine close mid-swarm, and the device-restart
-// resize path — plus the two direct acceptance checks: the extracted panner puts
-// two positions at measurably different pan/attenuation, and the device-width bed
-// actually reaches the output.
+// voice-stealing under load, engine close mid-swarm, and a new output layout —
+// plus the two direct acceptance checks: the extracted panner puts two positions
+// at measurably different pan/attenuation, and the device-width bed actually
+// reaches the output.
 //
 // ISOLATION: like `synthlifecycle` these drive System::initOffline()/close() and
 // so run in their own ctest process (`synthpositioning`), excluded from the
@@ -35,6 +35,7 @@
 #include "synth/synthInterface.hpp"
 #include "synth/synthManager.h"
 #include "internal/time.h"
+#include "support/alloc_probe.hpp"
 #include "support/timer_pacing.hpp"
 
 namespace {
@@ -186,11 +187,8 @@ TEST_SUITE("synthpositioning") {
     YSE::System().close();
   }
 
-  // ── Device-restart resize path: panner.resize() re-snapshots the layout and
-  //    re-sizes its gain vectors; the second sizing must still spread validly.
-  //    This is exactly the code ensureDeviceWidth() runs when the device output
-  //    count changes (the accepted allocate-on-restart exception). ──
-  TEST_CASE("synthpositioning: panner survives a re-size (device-restart path)") {
+  // ── panner.resize() again: the second sizing must still spread validly. ──
+  TEST_CASE("synthpositioning: panner survives a re-size") {
     YSE::System().close();
     if (!YSE::System().initOffline()) return;
 
@@ -206,7 +204,7 @@ TEST_SUITE("synthpositioning") {
       voice[0].getPtr()[i] = 0.5f;
     std::vector<Flt> fader(len, 1.0f);
 
-    // Re-size (as a restart would) and confirm it still produces finite output.
+    // Re-size and confirm it still produces finite output.
     p.resize(1);
     MULTICHANNELBUFFER bed(no);
     p.update(YSE::Pos(1.f, 0.f, 1.f));
@@ -219,6 +217,127 @@ TEST_SUITE("synthpositioning") {
     }
     CHECK(finite);
 
+    YSE::System().close();
+  }
+
+  // ── A new output layout (issue #1646). The change as the engine does it is in
+  //    Tests/channel/test_layout_change.cpp. ──
+  TEST_CASE("synthpositioning: a panner goes on from its gains in a new layout (#1646)") {
+    YSE::System().close();
+    if (!YSE::System().initOffline()) return;
+
+    using YSE::CHANNEL::outputLayout;
+    const auto layoutOf = [](YSE::CHANNEL_TYPE type, int outputs) -> const outputLayout& {
+      YSE::CHANNEL::Manager().setChannelConf(type, outputs);
+      return YSE::CHANNEL::Manager().getLayout();
+    };
+    MULTICHANNELBUFFER voice(1);
+    voice[0] = 1.f;
+    const std::vector<Flt> fader(voice[0].getLength(), 1.0f);
+
+    YSE::DSP::panner p;
+    p.resize(1); // stereo
+    // The first and the last sample of a block on each output.
+    struct Edges {
+      std::vector<Flt> first, last;
+    };
+    const auto spread = [&] {
+      MULTICHANNELBUFFER bed(p.outputs());
+      p.update(YSE::Pos(0.f, 0.f, 1.f));
+      p.spread(voice, fader.data(), bed);
+      Edges edges;
+      for (auto& b : bed) {
+        edges.first.push_back(b.getPtr()[0]);
+        edges.last.push_back(b.getPtr()[b.getLength() - 1]);
+      }
+      return edges;
+    };
+    spread();
+    const Edges stereo = spread();
+    REQUIRE(stereo.last.size() == 2);
+    REQUIRE(stereo.last[0] > 0.1f);
+
+    const outputLayout& behind = layoutOf(YSE::CT_51, 6);
+    p.prepareLayout(behind);
+    CHECK(p.outputs() == 2); // not before it is taken
+    int allocations = -1;
+    {
+      const TestHelpers::ProbeScope probe;
+      p.takeLayout(behind);
+      allocations = TestHelpers::g_alloc_count.load();
+    }
+    CHECK(allocations == 0);
+    REQUIRE(p.outputs() == 6);
+    const Edges wide = spread();
+    CHECK(wide.first[0] == doctest::Approx(stereo.last[0])); // stays
+    CHECK(wide.first[4] == 0.f); // new
+    CHECK(wide.last[4] > 0.f);
+    CHECK(wide.last[3] == 0.f); // LFE
+
+    // As many outputs, and the last two are closer to what is ahead.
+    const outputLayout& aside = layoutOf(YSE::CT_51SIDE, 6);
+    p.prepareLayout(aside);
+    p.takeLayout(aside);
+    const Edges side = spread();
+    CHECK(side.first[4] == doctest::Approx(wide.last[4]));
+    CHECK(side.last[4] > wide.last[4] * 1.1f);
+
+    // A panner made for the layout has the same gains.
+    YSE::DSP::panner fresh;
+    fresh.resize(1);
+    MULTICHANNELBUFFER bed(6);
+    fresh.update(YSE::Pos(0.f, 0.f, 1.f));
+    fresh.spread(voice, fader.data(), bed);
+    for (std::size_t j = 0; j < 6; ++j) {
+      CAPTURE(j);
+      CHECK(bed[j].getPtr()[bed[j].getLength() - 1] == side.last[j]);
+    }
+
+    YSE::System().close();
+  }
+
+  // ── A synth that is still there in the next session, which starts in stereo. ──
+  TEST_CASE("synthpositioning: a synth follows the layout of the next session (#1646)") {
+    YSE::System().close();
+    YSE::SYNTH::sineVoice proto; // outlives the synths
+    proto.attack(0.001f).sustain(1.f);
+    YSE::synth early; // made before there is a session
+    YSE::synth played;
+    YSE::synth unattached;
+    early.create().addVoices(proto, 1);
+    played.create().addVoices(proto, 1);
+    unattached.create().addVoices(proto, 1);
+
+    const auto heardOn = [](YSE::synth& syn, int outputs) {
+      YSE::sound snd;
+      snd.create(syn);
+      snd.play();
+      if (!bringToReady(syn, 1)) return false;
+      syn.noteOn(1, 60, 1.f);
+      const bool heard = TestHelpers::pacedPump(
+          2000,
+          [outputs] {
+            for (int i = 0; i < outputs; ++i)
+              if (i != 3 && YSE::ChannelMaster().getPeakLinearPost(i) <= 0.f) return false;
+            return YSE::ChannelMaster().getNumOutputs() == outputs;
+          },
+          [] {
+            YSE::System().update();
+            YSE::System().renderOffline(1);
+          },
+          2);
+      syn.allNotesOff(0);
+      return heard;
+    };
+
+    if (!YSE::System().initOffline()) return;
+    YSE::System().setChannelConfiguration(YSE::CT_71, 8);
+    CHECK(heardOn(played, 8));
+    YSE::System().close();
+    REQUIRE(YSE::System().initOffline());
+    CHECK(heardOn(played, 2));
+    CHECK(heardOn(early, 2));
+    CHECK(heardOn(unattached, 2));
     YSE::System().close();
   }
 

@@ -3,10 +3,12 @@
 //
 // The test thread is the audio thread here: it renders the blocks itself, and no
 // render worker helps, so a ProbeScope sees all that a callback does. What the
-// insert chains need is tested in Tests/sound/test_insert_prepare.cpp (#1632).
+// insert chains need is tested in Tests/sound/test_insert_prepare.cpp (#1632). A
+// synth has buffers of its own for the layout (issue #1646).
 
 #include <doctest/doctest.h>
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cstddef>
@@ -22,6 +24,9 @@
 #include "reverb/reverbInterface.hpp"
 #include "sound/soundInterface.hpp"
 #include "sound/soundManager.h"
+#include "synth/positionHandlers.hpp"
+#include "synth/sineVoice.hpp"
+#include "synth/synthInterface.hpp"
 #include "support/alloc_probe.hpp"
 #include "support/null_device.hpp"
 #include "support/timer_pacing.hpp"
@@ -146,6 +151,35 @@ namespace {
 
     std::vector<YSE::channel*> channels() {
       return {&YSE::ChannelMaster(), &bus, &nested, &back};
+    }
+  };
+
+  // A synth in a channel of its own that holds a chord, all of it ahead.
+  struct Chord {
+    static constexpr int VOICES = 4;
+    YSE::SYNTH::sineVoice voice;
+    YSE::SYNTH::staticHandler ahead;
+    YSE::channel bus;
+    YSE::synth syn;
+    YSE::sound out;
+
+    explicit Chord(const char* name) {
+      voice.attack(0.001f).decay(0.001f).sustain(1.f);
+      ahead.position(YSE::Pos(0.f, 0.f, 1.f));
+      bus.create(name, YSE::ChannelMaster());
+      syn.create();
+    }
+
+    void play() {
+      syn.positionHandler(ahead).addVoices(voice, VOICES);
+      out.create(syn, &bus);
+      out.play();
+      for (int i = 0; i < VOICES; ++i)
+        syn.noteOn(1, 60 + 4 * i, 0.5f);
+    }
+
+    bool playing() {
+      return syn.getNumVoices() == VOICES && bus.getPeakLinearPost() > 0.f;
     }
   };
 
@@ -327,6 +361,130 @@ TEST_SUITE("channel") {
     CHECK(renderUntil([] { return YSE::SOUND::Manager().empty(); }));
   }
 
+  TEST_CASE("layout change: a synth allocates nothing in the callback that takes it (#1646)") {
+    if (!ready()) return;
+    const EngineGuard guard(0);
+    Chord playing("layout1646playing");
+    Chord paused("layout1646paused");
+    const Chord idle("layout1646idle"); // no sound has it
+    playing.play();
+    paused.play();
+    REQUIRE(renderUntil([&] { return playing.playing() && paused.playing(); }));
+    paused.out.pause();
+    REQUIRE(renderUntil([&] { return paused.out.isPaused(); }));
+    render(20);
+
+    for (const Layout& layout :
+         {L51, L51SIDE, STEREO, L71, Layout{YSE::CT_MONO, 1}, L71, Layout{YSE::CT_AUTO, 12}, L51}) {
+      CAPTURE(layout.outputs);
+      set(layout);
+      YSE::System().update();
+      int first = -1;
+      int second = -1;
+      {
+        const TestHelpers::ProbeScope probe;
+        YSE::System().renderOffline(1);
+        first = TestHelpers::g_alloc_count.load();
+        YSE::System().renderOffline(1);
+        second = TestHelpers::g_alloc_count.load() - first;
+      }
+      CHECK(first == 0);
+      CHECK(second == 0);
+      CHECK(playing.bus.getPeakLinearPost() > 0.f);
+      render(5);
+    }
+
+    // The one that was silent plays in the layout of now too.
+    paused.out.play();
+    CHECK(renderUntil([&] { return paused.bus.getPeakLinearPost(5) > 0.f; }));
+  }
+
+  TEST_CASE("layout change: the voices of a synth use the angles of the new layout (#1646)") {
+    if (!ready()) return;
+    const EngineGuard guard(0);
+    Chord chord("layout1646angles");
+    chord.play();
+    REQUIRE(renderUntil([&] { return chord.playing(); }));
+
+    // The largest peak of a while: the notes of the chord beat.
+    const auto listen = [&] {
+      render(20);
+      std::vector<float> most(6, 0.f);
+      for (int i = 0; i < 100; ++i) {
+        render(1);
+        const std::vector<float> now = peaks(chord.bus);
+        REQUIRE(now.size() == most.size());
+        for (std::size_t j = 0; j < now.size(); ++j)
+          most[j] = std::max(most[j], now[j]);
+      }
+      return most;
+    };
+
+    // A speaker beside the listener is closer to what is ahead than one behind.
+    set(L51);
+    const std::vector<float> behind = listen();
+    set(L51SIDE);
+    const std::vector<float> aside = listen();
+    CHECK(aside[4] > behind[4] * 1.1f);
+    CHECK(aside[5] > behind[5] * 1.1f);
+
+    // The same when it comes back from others.
+    for (const Layout& layout : {STEREO, L71, L51}) {
+      set(layout);
+      render(20);
+    }
+    const std::vector<float> again = listen();
+    for (std::size_t j = 0; j < again.size(); ++j) {
+      CAPTURE(j);
+      CHECK(again[j] == doctest::Approx(behind[j]).epsilon(0.05));
+      if (j == 3) {
+        CHECK(again[j] == 0.f);
+      } else {
+        CHECK(again[j] > 0.f);
+      }
+    }
+  }
+
+  TEST_CASE("layout change: a synth made around it gets the new layout (#1646)") {
+    if (!ready()) return;
+    const EngineGuard guard(0);
+    std::vector<std::unique_ptr<Chord>> chords;
+    const auto add = [&] {
+      chords.push_back(
+          std::make_unique<Chord>(("layout1646c" + std::to_string(chords.size())).c_str()));
+      return chords.back().get();
+    };
+    for (int round = 0; round < 6; ++round) {
+      CAPTURE(round);
+      const Layout layout = round % 3 == 0 ? L71 : round % 3 == 1 ? STEREO : L51;
+      Chord* const before = add();
+      if (round % 2 == 0) YSE::System().update();
+      set(layout);
+      before->play();
+      // Made for a layout that is gone again before the audio thread sees it, which
+      // in every other round renders the one that comes back.
+      if (round % 2 != 0) render(1);
+      set(L51SIDE);
+      Chord* const between = add();
+      if (round % 2 == 0) between->play();
+      set(layout);
+      if (round % 2 != 0) between->play();
+      render(1);
+      add()->play();
+      REQUIRE(renderUntil([&] {
+        for (auto& chord : chords) {
+          if (!chord->playing() || chord->bus.getNumOutputs() != layout.outputs) return false;
+          for (int i = 0; i < layout.outputs; ++i)
+            if (!(layout.outputs > 2 && i == 3) && chord->bus.getPeakLinearPost(i) <= 0.f)
+              return false;
+        }
+        return true;
+      }));
+    }
+    chords.clear();
+    CHECK(renderUntil([] { return YSE::SOUND::Manager().empty(); }));
+  }
+
   TEST_CASE("layout change: many while another thread renders (#1634)") {
     // For the sanitizers.
     if (!ready()) return;
@@ -367,6 +525,48 @@ TEST_SUITE("channel") {
         CHECK(ch->getNumOutputs() == 6);
     }
     CHECK(renderUntil([] { return YSE::SOUND::Manager().empty(); }));
+  }
+
+  TEST_CASE("layout change: many while another thread renders synths (#1646)") {
+    // For the sanitizers.
+    if (!ready()) return;
+    const EngineGuard guard(1);
+    Chord lasting("layout1646lasting");
+    lasting.play();
+    REQUIRE(renderUntil([&] { return lasting.playing(); }));
+
+    std::atomic<bool> stop{false};
+    std::thread renderer([&] {
+      while (!stop) {
+        YSE::System().renderOffline(1);
+        std::this_thread::yield();
+      }
+    });
+    constexpr Layout layouts[] = {L51, L51SIDE, STEREO, L71, Layout{YSE::CT_MONO, 1}};
+    std::vector<std::unique_ptr<Chord>> brief;
+    for (int round = 0; round < 200; ++round) {
+      YSE::System().update();
+      brief.push_back(std::make_unique<Chord>(("layout1646b" + std::to_string(round)).c_str()));
+      if (round % 3 != 0) set(layouts[round % 5]);
+      brief.back()->play();
+      if (round % 4 != 0) std::this_thread::sleep_for(std::chrono::microseconds(300));
+      set(layouts[round % 3]);
+      YSE::System().update();
+      std::this_thread::sleep_for(std::chrono::microseconds(200));
+      if (brief.size() > 4) brief.erase(brief.begin());
+    }
+    stop = true;
+    renderer.join();
+    set(L51);
+    REQUIRE(renderUntil([&] {
+      for (auto& chord : brief)
+        if (!chord->playing() || chord->bus.getPeakLinearPost(5) <= 0.f) return false;
+      return true;
+    }));
+    CHECK(lasting.bus.getPeakLinearPost(5) > 0.f);
+    brief.clear();
+    lasting.out.stop();
+    CHECK(renderUntil([&] { return lasting.out.isStopped(); }));
   }
 
 } // TEST_SUITE("channel")

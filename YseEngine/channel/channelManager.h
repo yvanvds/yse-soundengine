@@ -93,13 +93,14 @@ namespace YSE {
 
       /** Whether changeChannelConf() has something to do. Audio thread. */
       bool layoutIsNew() const {
-        return layout.load() != rendered;
+        return layoutWaits.load();
       }
 
       /** Take the layout that setChannelConf() set last: the global reverb, every
-          channel and every sound, together. Audio thread, between blocks; and
-          init(), which has no master yet. Does nothing while setChannelConf() is
-          busy with a next one, so call it again as long as layoutIsNew(). */
+          channel, every sound and every synth, together. Audio thread, between
+          blocks; and init(), which has no master yet. Does nothing while
+          setChannelConf() is busy with a next one, so call it again as long as
+          layoutIsNew(). */
       void changeChannelConf(implementationObject* master = nullptr);
 
       /** The layout that was set last. It is valid until destroy(). */
@@ -113,9 +114,10 @@ namespace YSE {
         return *rendered;
       }
 
-      /** Held by setChannelConf() while it prepares channels and sounds, and by
-          their setup() while that sizes them, so that none misses a layout. Not
-          for the audio thread. Take it before an implementationsMutex. */
+      /** Held by setChannelConf() while it prepares channels, sounds and synths,
+          and by their setup() while that sizes them, so that none misses a layout;
+          and while a synth is made, which has a size from the start. Not for the
+          audio thread. Take it before an implementationsMutex. */
       std::mutex layoutMutex;
 
       /** The number of outputs of getLayout(). */
@@ -288,6 +290,11 @@ namespace YSE {
 
       // The layout that is rendered. Audio thread.
       const outputLayout* rendered = &noLayout;
+
+      // Set by setChannelConf() until the audio thread has taken the layout, also
+      // when that is the one it renders already: a synth can have been made for
+      // another one that was set in between (issue #1646).
+      std::atomic<bool> layoutWaits{false};
 
       // Set while the audio thread changes the layout, or while setChannelConf()
       // prepares one. The audio thread never waits for it, but goes on with the

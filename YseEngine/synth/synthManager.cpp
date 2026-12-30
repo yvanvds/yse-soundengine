@@ -138,6 +138,21 @@ void YSE::SYNTH::managerObject::update() {
   syncAndReleaseInUse();
 }
 
+void YSE::SYNTH::managerObject::prepareLayout(const CHANNEL::outputLayout& layout) {
+  std::scoped_lock lk(implementationsMutex);
+  for (auto& impl : implementations)
+    impl.prepareLayout(layout);
+}
+
+void YSE::SYNTH::managerObject::takeLayout(const CHANNEL::outputLayout& layout) {
+  // Also those that are not set up: a sound can play one already, in silence.
+  drainInbox();
+  for (auto c = toLoad.front(); c.valid(); c.next())
+    c.get()->takeLayout(layout);
+  for (auto c = inUse.front(); c.valid(); c.next())
+    c.get()->takeLayout(layout);
+}
+
 void YSE::SYNTH::managerObject::endBlock() {
   for (auto c = inUse.front(); c.valid(); c.next())
     c.get()->endBlock();

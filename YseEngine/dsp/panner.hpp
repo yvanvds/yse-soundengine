@@ -13,10 +13,9 @@
     device-width aggregate bed. Two users, one implementation — they cannot
     drift (design §6).
 
-    RT-safety: every gain vector is sized in resize(), which runs OFF the audio
-    thread (slow-pool setup, or the accepted device-restart path). update() and
-    spread() allocate nothing, lock nothing, and touch no I/O — the same
-    discipline as a voice process().
+    RT-safety: every vector is sized in resize() or prepareLayout(), which run
+    OFF the audio thread. takeLayout(), update() and spread() allocate nothing,
+    lock nothing, and touch no I/O — the same discipline as a voice process().
 
   ==============================================================================
 */
@@ -32,6 +31,10 @@
 #include "buffer.hpp" // DSP::buffer (MULTICHANNELBUFFER element type)
 
 namespace YSE {
+  namespace CHANNEL {
+    struct outputLayout;
+  } // namespace CHANNEL
+
   namespace DSP {
 
     /**
@@ -104,14 +107,20 @@ namespace YSE {
 
       // ---- per-instance per-voice panner --------------------------------------
 
-      /** Snapshot the current device speaker layout and size the gain vectors to
-          (device outputs) x sourceChannels. Runs ONLY off the audio thread (the
-          slow-pool setup, or the engine's accepted device-restart path). Calling
-          it again re-snapshots the layout and re-sizes — this is how a voice's
-          panner tracks a device restart. This is the ONLY method that allocates. */
+      /** Size the gain vectors to (device outputs) x sourceChannels for the
+          layout that was set last, and take that. Every gain starts at 0. ONLY off
+          the audio thread: this and prepareLayout() allocate. */
       void resize(UInt sourceChannels);
 
-      /** True once resize() has captured a speaker layout. */
+      /** Make all that takeLayout() needs for this layout (issue #1646). Off the
+          audio thread, after resize(), and not beside takeLayout(). */
+      void prepareLayout(const CHANNEL::outputLayout& layout);
+
+      /** Pan to the outputs of this layout from now on. An output that stays goes
+          on from its gain, a new one fades in. Audio thread, between blocks. */
+      void takeLayout(const CHANNEL::outputLayout& layout);
+
+      /** True once resize() has taken a speaker layout. */
       bool ready() const {
         return numOutputs > 0;
       }
@@ -143,7 +152,10 @@ namespace YSE {
     private:
       void computeFinalGains();
 
-      // device speaker layout snapshot, filled in resize()
+      // The outputs of a layout, or the one that stands in for no device.
+      static UInt widthOf(const CHANNEL::outputLayout& layout);
+
+      // the device speaker layout, copied in takeLayout()
       std::vector<Flt> spkAngle;
       std::vector<Flt> spkEffective;
       std::vector<Bool> spkIsLFE;
@@ -165,6 +177,19 @@ namespace YSE {
       std::vector<std::vector<Flt>> finalGainCache;
       std::vector<std::vector<Flt>> lastGain;
       std::vector<Flt> initGainScratch; // [output], transient scratch
+
+      // All that has a size that follows the layout, for the next one. takeLayout()
+      // exchanges them, so after that they are those of the layout before, and the
+      // audio thread frees nothing either.
+      struct layoutBuffers {
+        std::vector<Flt> spkAngle;
+        std::vector<Flt> spkEffective;
+        std::vector<Bool> spkIsLFE;
+        std::vector<std::vector<Flt>> finalGainCache;
+        std::vector<std::vector<Flt>> lastGain;
+        std::vector<Flt> initGainScratch;
+      };
+      layoutBuffers next;
     };
 
   } // namespace DSP

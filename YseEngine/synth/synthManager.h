@@ -42,7 +42,9 @@ namespace YSE {
       managerObject();
       ~managerObject() noexcept;
 
-      /** Create and register a new implementation for `head`. */
+      /** Create and register a new implementation for `head`. Hold
+          CHANNEL::Manager().layoutMutex from here to the end of setup(): a new
+          layout is for the synths that the audio thread can find. */
       implementationObject* addImplementation(interfaceObject* head);
 
       /** Move `impl` (freshly configured) into the setup pipeline: mark it
@@ -55,6 +57,15 @@ namespace YSE {
           the inbox, schedules setup/delete jobs, promotes ready impls, and
           releases teardown impls. */
       void update();
+
+      /** The next output layout is about to be this one: prepare every synth for
+          it (issue #1646). Called by CHANNEL::Manager(), which keeps the audio
+          thread out of takeLayout() meanwhile. */
+      void prepareLayout(const CHANNEL::outputLayout& layout);
+
+      /** The channels have this layout from now on. Audio thread, between
+          blocks. */
+      void takeLayout(const CHANNEL::outputLayout& layout);
 
       /** Audio thread, once per rendered block, after the channels: tell every
           ready synth that the block is over. One that was not rendered in it
