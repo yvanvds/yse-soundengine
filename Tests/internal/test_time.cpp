@@ -33,6 +33,7 @@
 #include <cmath>
 #include <thread>
 #include <vector>
+#include "headers/constants.hpp"
 #include "internal/time.h"
 
 namespace {
@@ -159,6 +160,46 @@ TEST_SUITE("internal") {
       CHECK(t.delta() >= 0.f);
       CHECK(std::isfinite(t.delta()));
     }
+  }
+
+  // ─── 6. offline: the samples that were rendered ─────────────────────────────
+
+  TEST_CASE("internal time: an offline tick is as long as the samples it rendered (#1681)") {
+    const Flt block =
+        static_cast<Flt>(YSE::STANDARD_BUFFERSIZE) / static_cast<Flt>(YSE::SAMPLERATE);
+    YSE::INTERNAL::time t;
+    t.addSamples(YSE::STANDARD_BUFFERSIZE);
+    t.updateOffline(); // the first tick has no length here too
+    CHECK(t.delta() == 0.f);
+
+    t.addSamples(YSE::STANDARD_BUFFERSIZE);
+    std::this_thread::sleep_for(std::chrono::milliseconds(20)); // makes no difference
+    t.updateOffline();
+    CHECK(t.delta() == doctest::Approx(block));
+
+    for (int i = 0; i < 4; ++i)
+      t.addSamples(YSE::STANDARD_BUFFERSIZE);
+    t.updateOffline();
+    CHECK(t.delta() == doctest::Approx(4.f * block));
+
+    t.updateOffline(); // nothing rendered
+    CHECK(t.delta() == 0.f);
+
+    // A tick of the wall clock measures from the last tick, of either kind, and
+    // leaves no samples for the next one.
+    t.addSamples(YSE::STANDARD_BUFFERSIZE);
+    std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    t.update();
+    CHECK(t.delta() >= 0.02f);
+    t.updateOffline();
+    CHECK(t.delta() == 0.f);
+
+    t.addSamples(YSE::STANDARD_BUFFERSIZE);
+    t.restart(); // a new session
+    CHECK(t.delta() == 0.f);
+    t.addSamples(YSE::STANDARD_BUFFERSIZE);
+    t.updateOffline();
+    CHECK(t.delta() == 0.f);
   }
 
 } // TEST_SUITE("internal")

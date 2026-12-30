@@ -101,6 +101,12 @@ are two exceptions, which are silent until the file is read, as in a device
 session: a streamed sound that gets a ``time()`` before its ``play()`` or jumps
 while it plays, and what a patcher loads itself.
 
+Time goes by what is rendered, not by the clock: a block lasts 128 samples,
+however fast the machine renders it. The speed of a sound or of the listener, and
+with it the doppler shift, is the distance it moved between two ``update()`` calls
+over the length of the blocks between them. So move them by as much as they would
+in that time.
+
 .. code-block:: cpp
 
    YSE::System().requestSampleRate(48000);

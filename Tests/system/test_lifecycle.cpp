@@ -2629,4 +2629,37 @@ TEST_SUITE("lifecycle") {
     YSE::System().close();
   }
 
+  // The first tick of a session has no length, so it keeps the velocities there are.
+  // That of the listener was the one it had when the session before closed.
+  TEST_CASE("lifecycle: a new session starts with a listener that stands still (issue #1681)") {
+    YSE::System().close(); // normalize to a closed engine
+    if (!YSE::System().initOffline()) return; // no offline device on this host
+    const YSE::Pos before = YSE::Listener().pos();
+    for (int i = 0; i < 4; ++i) {
+      YSE::Listener().pos(YSE::Pos(0.f, 0.f, static_cast<Flt>(i)));
+      YSE::System().update();
+      YSE::System().renderOffline(1);
+    }
+    REQUIRE(YSE::Listener().vel().z > 100.f);
+    YSE::System().close();
+
+    REQUIRE(YSE::System().initOffline());
+    {
+      YSE::DSP::buffer buffer(YSE::SAMPLERATE);
+      buffer = 0.5f;
+      YSE::sound sound;
+      sound.create(buffer, nullptr, true);
+      REQUIRE(sound.isValid());
+      sound.pos(YSE::Pos(0.f, 0.f, 100.f));
+      sound.play();
+      for (int i = 0; i < 8; ++i) { // time() is as of the block before
+        YSE::System().update();
+        YSE::System().renderOffline(1);
+        CHECK(sound.time() == static_cast<Flt>(i * static_cast<int>(YSE::STANDARD_BUFFERSIZE)));
+      }
+    }
+    YSE::Listener().pos(before);
+    YSE::System().close();
+  }
+
 } // TEST_SUITE("lifecycle")

@@ -107,6 +107,8 @@ Bool YSE::system::initShared(bool openDevice) {
 
   // global objects should always be loaded before anything else!
   INTERNAL::Global().init();
+  INTERNAL::Time().restart();
+  INTERNAL::ListenerImpl().restart();
   currentlyMissedCallbacks = 0;
   SYNTH::sampleStreamer::resetDropouts();
   doAutoReconnect = false;

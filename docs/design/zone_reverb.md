@@ -43,7 +43,7 @@ A *zone* is a region in space with a return and a reverb. A *source* is a note o
 | A zone that is not in use | Sleeps, and wakes in the same block. No click, no cut tail |
 | The old `YSE::reverb` | Stays beside it, unchanged. The documentation starts with zones |
 | Virtual sounds | A sound counts by what is heard of it, direct and wet together |
-| Offline | The same input gives the same output. Three faults of the engine stand in the way ([#1681](https://github.com/yvanvds/yse-soundengine/issues/1681), [#1683](https://github.com/yvanvds/yse-soundengine/issues/1683), [#1684](https://github.com/yvanvds/yse-soundengine/issues/1684)) |
+| Offline | The same input gives the same output. Two faults of the engine stand in the way ([#1683](https://github.com/yvanvds/yse-soundengine/issues/1683), [#1684](https://github.com/yvanvds/yse-soundengine/issues/1684)) |
 
 ## What a zone is
 
@@ -401,19 +401,20 @@ An offline render gives the same samples each time, and this design keeps to tha
 - the tunings come from the name of the zone;
 - sleeping goes by level.
 
-**Three things in the engine are in the way today**, without zones too:
+**Two things in the engine are in the way today**, without zones too:
 
-- doppler goes by the clock on the wall ([#1681](https://github.com/yvanvds/yse-soundengine/issues/1681));
 - a streamed sound that starts at a position, or jumps, does so when the disk is ready
   ([#1683](https://github.com/yvanvds/yse-soundengine/issues/1683));
 - so does what a patch loads in the background ([#1684](https://github.com/yvanvds/yse-soundengine/issues/1684)).
 
-Two others are solved:
+Three others are solved:
 
 - an offline render no longer divides the sounds of a channel over threads by the time they took, which made
   two renders differ in the last bits ([#1678](https://github.com/yvanvds/yse-soundengine/issues/1678));
 - it waits until a new sound is set up, so the block in which that starts no longer depends on how fast the
-  machine is ([#1680](https://github.com/yvanvds/yse-soundengine/issues/1680)).
+  machine is ([#1680](https://github.com/yvanvds/yse-soundengine/issues/1680));
+- doppler goes by the samples that were rendered, and no longer by the clock on the wall
+  ([#1681](https://github.com/yvanvds/yse-soundengine/issues/1681)).
 
 ## The old way
 

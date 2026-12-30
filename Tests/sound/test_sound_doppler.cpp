@@ -24,28 +24,28 @@
 // unit-tested in Tests/dsp/test_panner.cpp; the listener's identical divide in
 // Tests/listener/test_listener.cpp.
 //
-// Fail-without-fix (verified against the unpatched engine on Windows): the
-// tight render loop below produces zero-length ticks within a few iterations,
-// after which s.time() is NaN — std::isfinite fails and the playhead never
-// advances again.
+// Fail-without-fix: after a zero-length tick s.time() is NaN — std::isfinite
+// fails and the playhead never advances again.
 //
-// Platform note: the zero-length tick needs a coarse clock to be observable, so
-// the loop reports whether one actually occurred. The assertions hold either
-// way — a finite, advancing playhead is required on every platform — so the
-// case is meaningful (if less pointed) where the clock is finer grained, which
-// after #667 is everywhere.
+// An offline render has no zero-length ticks since #1681: its time goes by the
+// samples it rendered. So the case makes them itself.
 
 #include <doctest/doctest.h>
 #include <chrono>
 #include <cmath>
+#include <cstring>
 #include <thread>
 #include <vector>
 
 #include "yse.hpp"
 #include "channel/channelInterface.hpp"
 #include "dsp/buffer.hpp"
+#include "dsp/dspObject.hpp"
+#include "implementations/listenerImplementation.h"
+#include "internal/global.h"
 #include "internal/time.h"
 #include "sound/soundInterface.hpp"
+#include "sound/soundManager.h"
 #include "support/null_device.hpp"
 #include "support/timer_pacing.hpp"
 
@@ -64,6 +64,32 @@ namespace {
 
   // For the speed of a sound (#1548), as above.
   YSE::DSP::buffer g_speedSource(kDopplerFrames);
+
+  // For the pitch of a sound that moves (#1681), as above.
+  YSE::DSP::buffer g_movingSource(kDopplerFrames);
+
+  // A hash over every sample of its channel.
+  class HashInsert : public YSE::DSP::dspObject {
+  public:
+    void create() override {}
+    void process(MULTICHANNELBUFFER& buffer) override {
+      createIfNeeded();
+      for (auto& b : buffer) {
+        const Flt* p = b.getPtr();
+        for (UInt i = 0; i < b.getLength(); ++i) {
+          U32 bits = 0;
+          std::memcpy(&bits, &p[i], sizeof(bits));
+          hash = (hash ^ bits) * 1099511628211ULL; // FNV-1a, by the word
+        }
+      }
+    }
+    U64 value() const {
+      return hash;
+    }
+
+  private:
+    U64 hash = 14695981039346656037ULL;
+  };
 
 } // namespace
 
@@ -117,16 +143,17 @@ TEST_SUITE("sound") {
     const float before = s.time();
     REQUIRE(std::isfinite(before));
 
-    // The repro: pump with NO sleep, so consecutive control ticks land inside
-    // the same millisecond and Time().delta() measures 0.
-    bool sawZeroTick = false;
+    // The repro: control ticks that measure no time. Nothing is rendered between
+    // the two updateOffline() calls, so the second one is 0.
     for (int i = 0; i < 60; i++) {
-      YSE::System().update();
+      YSE::INTERNAL::Time().updateOffline();
+      YSE::INTERNAL::Time().updateOffline();
+      REQUIRE(YSE::INTERNAL::Time().delta() == 0.f);
+      YSE::INTERNAL::ListenerImpl().update();
+      YSE::SOUND::Manager().update();
       YSE::System().renderOffline(2);
-      if (YSE::INTERNAL::Time().delta() == 0.f) sawZeroTick = true;
     }
 
-    INFO("zero-length update tick observed: " << sawZeroTick);
     const float after = s.time();
     CHECK(std::isfinite(after)); // pre-fix: NaN, latched for the rest of playback
     CHECK(after > before); // pre-fix: frozen — NaN is not > anything
@@ -205,6 +232,87 @@ TEST_SUITE("sound") {
       CHECK(moved < 50.f * advance);
     else
       CHECK(moved == 50.f * advance);
+  }
+
+  // The velocities went by the wall clock, also offline. So the pitch of what moves
+  // depended on how fast the machine rendered, and was far off.
+  TEST_CASE("sound: offline, doppler goes by the time that was rendered (#1681)") {
+    if (!TestHelpers::engineInit()) return;
+    int blocksPerUpdate = 1;
+    bool listenerMoves = false;
+    SUBCASE("the sound moves") {}
+    SUBCASE("the sound moves, with fewer updates") {
+      blocksPerUpdate = 4;
+    }
+    SUBCASE("the listener moves") {
+      listenerMoves = true;
+    }
+
+    for (UInt i = 0; i < kDopplerFrames; ++i)
+      g_movingSource.getPtr()[i] = 0.5f * std::sin(static_cast<Flt>(i) * 0.05f);
+
+    // At a tenth of the speed of sound: the sound goes away, or the listener comes to it.
+    constexpr Flt kSpeedOfSound = 344.f;
+    constexpr Flt kVelocity = 34.4f;
+    constexpr int kUpdates = 200;
+    constexpr int kSettled = 100; // the pitch has reached its place
+    const Flt step = kVelocity * static_cast<Flt>(blocksPerUpdate) *
+                     static_cast<Flt>(YSE::STANDARD_BUFFERSIZE) / static_cast<Flt>(YSE::SAMPLERATE);
+    const Flt ratio = listenerMoves ? (kSpeedOfSound + kVelocity) / kSpeedOfSound
+                                    : kSpeedOfSound / (kSpeedOfSound + kVelocity);
+
+    auto block = [&] {
+      YSE::System().update();
+      YSE::System().renderOffline(blocksPerUpdate);
+    };
+    const YSE::Pos listenerBefore = YSE::Listener().pos();
+
+    // Renders the same movement, on a machine that needs this much longer per update.
+    auto render = [&](std::chrono::microseconds delay) {
+      YSE::Listener().pos(YSE::Pos(0.f));
+      for (int i = 0; i < 4; ++i)
+        block(); // the listener stands still
+      HashInsert insert;
+      YSE::channel ch;
+      ch.create("doppler1681", YSE::ChannelMaster());
+      ch.setDSP(&insert);
+      YSE::sound s;
+      s.create(g_movingSource, &ch, /*loop=*/true, /*volume=*/0.8f);
+      REQUIRE(s.isValid());
+      s.size(1000.f);
+      s.pos(YSE::Pos(0.f, 0.f, 200.f));
+      s.play();
+      block();
+
+      Flt settled = 0.f;
+      for (int i = 1; i <= kUpdates; ++i) {
+        const Flt moved = step * static_cast<Flt>(i);
+        if (listenerMoves)
+          YSE::Listener().pos(YSE::Pos(0.f, 0.f, moved));
+        else
+          s.pos(YSE::Pos(0.f, 0.f, 200.f + moved));
+        std::this_thread::sleep_for(delay);
+        block();
+        if (i == kSettled) settled = s.time();
+      }
+      REQUIRE(s.isPlaying());
+      // The place in the file wraps, as it loops.
+      Flt played = s.time() - settled;
+      while (played < 0.f)
+        played += static_cast<Flt>(kDopplerFrames);
+      const Flt rendered = static_cast<Flt>(kUpdates - kSettled) *
+                           static_cast<Flt>(blocksPerUpdate) *
+                           static_cast<Flt>(YSE::STANDARD_BUFFERSIZE);
+      CHECK(played / rendered == doctest::Approx(ratio).epsilon(0.001));
+      ch.setDSP(nullptr);
+      return insert.value();
+    };
+
+    const U64 reference = render(std::chrono::microseconds(0));
+    CHECK(render(std::chrono::microseconds(0)) == reference);
+    CHECK(render(std::chrono::microseconds(500)) == reference);
+    YSE::Listener().pos(listenerBefore);
+    block();
   }
 
 } // TEST_SUITE("sound")

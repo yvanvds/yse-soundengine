@@ -100,6 +100,11 @@ namespace YSE {
      *  from the disk are waited for as well. So neither depends on how fast the
      *  machine is.
      *
+     *  Time goes by the samples that are rendered: a sound or listener that
+     *  moves between two ``update()`` calls took as long as the blocks between
+     *  them last. So the doppler shift is that of a device session (issue
+     *  #1681).
+     *
      *  Use only after ``initOffline()``;
      *  driving this concurrently with a live audio thread would race the
      *  manager-update path.

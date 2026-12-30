@@ -34,7 +34,13 @@ bool YSE::DEVICE::deviceManager::doOnCallback(int numSamples) {
 
   if (INTERNAL::Global().needsUpdate()) {
     // update global objects
-    INTERNAL::Time().update();
+    // An offline render goes faster or slower than real time, so there the time is
+    // what it rendered. Else the velocities, and so the doppler shift, would depend
+    // on the speed of the machine (issue #1681).
+    if (SYNTH::sampleStreamer::rendersOffline())
+      INTERNAL::Time().updateOffline();
+    else
+      INTERNAL::Time().update();
     INTERNAL::ListenerImpl().update();
     SOUND::Manager().update();
     SYNTH::Manager().update();
@@ -46,6 +52,7 @@ bool YSE::DEVICE::deviceManager::doOnCallback(int numSamples) {
     // TODO: check if we still have to release sounds (see old code)
     INTERNAL::Global().updateDone();
   }
+  INTERNAL::Time().addSamples(numSamples);
 
   // player and synth managers update all the time, because midi messages might come in
   // between two buffer updates and should have the least latency possible
