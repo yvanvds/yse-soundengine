@@ -107,6 +107,10 @@ namespace YSE {
      *  background thread. They must not wait for the thread that calls this.
      *  An answer that a path resolver gives later is not waited for.
      *
+     *  Sounds that share a ``DSP::sampleBuffer`` take turns, so that what one
+     *  writes there is heard by the others in the same block in every render
+     *  (issue #1686). They do not render in parallel with each other.
+     *
      *  Time goes by the samples that are rendered: a sound or listener that
      *  moves between two ``update()`` calls took as long as the blocks between
      *  them last. So the doppler shift is that of a device session (issue

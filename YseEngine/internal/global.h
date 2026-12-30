@@ -71,8 +71,10 @@ namespace YSE {
       // While one with `on` exists on a thread, addSlowJob() there also waits, as
       // awaitSlowJobs() does. So what is asked for in the middle of an offline
       // block is there at once, and not at a moment in that block or a later one
-      // that depends on the speed of the machine (issue #1684). The thread may
-      // hold nothing that a slow job waits for.
+      // that depends on the speed of the machine (issue #1684). First it waits
+      // for its turn, because another patch may hear what the job does (issue
+      // #1686). The thread may hold nothing that a slow job waits for, or a task
+      // that renders before this one.
       class slowJobsAtOnce {
       public:
         explicit slowJobsAtOnce(bool on);

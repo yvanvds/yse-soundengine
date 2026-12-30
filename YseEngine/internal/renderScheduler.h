@@ -84,6 +84,13 @@ namespace YSE {
       // longest path through its dependencies. Raised by each arrival, read
       // and cleared by the thread that runs the task.
       std::atomic<float> pathNs{0.f};
+      // Turns (issue #1686), only while they are on: the task before this one
+      // in the order of the build; whether its own work is done in this block;
+      // and whether it had its turn, which the thread that runs it writes
+      // before `done`.
+      renderTask* before = nullptr;
+      std::atomic<bool> done{false};
+      bool hadTurn = false;
     };
 
     /** The render scheduler (issue #859, design decisions D1-D6 on the issue).
@@ -127,6 +134,14 @@ namespace YSE {
         if runs are typically long enough to win that wake back (issue #1399).
         Gating changes who runs a task, never what it computes, so the output
         is identical either way.
+
+        Turns (issue #1686). A task that uses what another one may write in the
+        same block, such as a sample buffer, calls awaitTurn() first. While
+        turns are on, that waits until every task before it in the order of the
+        build is done, so each block has the result of one thread that runs the
+        tasks in that order, whatever the threads do. Tasks that never call it
+        still run in parallel. For an offline render: it waits, so turns are off
+        on a device, and awaitTurn() then returns at once.
     */
     class renderScheduler {
     public:
@@ -298,6 +313,26 @@ namespace YSE {
       }
 
       /////////////////////////////////////////////////////
+      // Turns (issue #1686)
+      /////////////////////////////////////////////////////
+
+      // Turns on or off (default). A change marks the graph dirty: with turns on
+      // it has one leaf list, so that leaves are claimed in order. That is why
+      // nobody waits for ever: whatever comes before a running task has been
+      // claimed, or follows from what has. Audio thread, between blocks.
+      void setTurns(bool on) {
+        if (on == turns) return;
+        turns = on;
+        markDirty();
+      }
+
+      // From a task body: wait until every task before this one is done. The
+      // second call in a task costs nothing. Returns at once outside a task and
+      // while turns are off. The caller holds nothing that a task before it
+      // needs, and the task has not called arrive() yet.
+      static void awaitTurn();
+
+      /////////////////////////////////////////////////////
       // Graph building — audio thread, between blocks
       /////////////////////////////////////////////////////
 
@@ -311,7 +346,9 @@ namespace YSE {
         return dirty.load(std::memory_order_relaxed);
       }
 
-      // Start a new graph: forget every leaf list. Allocation-free.
+      // Start a new graph: forget every leaf list. Allocation-free. While turns
+      // are on, the calls that follow name each task once, in an order in which
+      // one thread could run them: a task after everything it waits for.
       void beginBuild();
       // Put a dependency-free task on the leaf list with the least measured
       // cost so far in this build (issue #861); ties go to the lowest list,
@@ -359,6 +396,7 @@ namespace YSE {
 
       void runTask(renderTask& task);
       void runTimed(renderTask& task);
+      void addToOrder(renderTask& task); // the build's next task, for the turns
       // What run() does with the next block (issue #861): render it alone,
       // open it only to workers that have not parked yet, or open it and
       // wake parked workers.
@@ -389,6 +427,11 @@ namespace YSE {
       std::vector<std::unique_ptr<worker>> workers;
 
       std::atomic<bool> dirty{true};
+
+      // See setTurns(). Written between blocks, so plain. `last` is the end of
+      // the chain through renderTask::before.
+      bool turns = false;
+      renderTask* last = nullptr;
 
       // Block protocol. `openGen` is 0 between blocks and a fresh non-zero
       // generation while one is open; a worker joins a block by incrementing

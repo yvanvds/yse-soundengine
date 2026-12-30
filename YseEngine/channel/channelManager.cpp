@@ -624,6 +624,10 @@ void YSE::CHANNEL::managerObject::unlinkReturn(implementationObject* r) {
 
 void YSE::CHANNEL::managerObject::render(implementationObject& master) {
   INTERNAL::renderScheduler& scheduler = INTERNAL::Global().renderer();
+  // Offline, what sounds share, such as a sample buffer, is the same in every
+  // render (issue #1686). By the policy, so that a benchmark that pins that of a
+  // device measures what a device does.
+  scheduler.setTurns(getSlicePolicy() == slicePolicy::offline);
   // D1: the channel and return lists are audio-thread-owned and every
   // structural change to them marks the graph dirty, so the graph is rebuilt
   // here, in place, between blocks — never while a worker is inside one.
@@ -631,8 +635,8 @@ void YSE::CHANNEL::managerObject::render(implementationObject& master) {
   scheduler.run(master.mix);
 }
 
-void YSE::CHANNEL::managerObject::addChannelToGraph(implementationObject& ch,
-                                                    INTERNAL::renderScheduler& scheduler) {
+Int YSE::CHANNEL::managerObject::addChannelToGraph(implementationObject& ch,
+                                                   INTERNAL::renderScheduler& scheduler) {
   // Pre-order: the channel's active voice slices (issue #860), then its
   // subtree. Consecutive slices land on consecutive workers' leaf lists. The
   // mix task waits for every slice and for every child's mix task.
@@ -641,45 +645,47 @@ void YSE::CHANNEL::managerObject::addChannelToGraph(implementationObject& ch,
   }
   Int deps = ch.activeSlices;
   for (auto i = ch.children.begin(); i != ch.children.end(); ++i) {
-    addChannelToGraph(**i, scheduler);
+    scheduler.setDependencies((*i)->mix, addChannelToGraph(**i, scheduler));
     ++deps;
   }
-  scheduler.setDependencies(ch.mix, deps);
+  return deps;
 }
 
 void YSE::CHANNEL::managerObject::buildRenderGraph(implementationObject& master,
                                                    INTERNAL::renderScheduler& scheduler) {
   scheduler.beginBuild();
-  addChannelToGraph(master, scheduler);
-
-  Int masterChildren = 0;
-  for (auto i = master.children.begin(); i != master.children.end(); ++i)
-    ++masterChildren;
+  const Int masterDeps = addChannelToGraph(master, scheduler);
+  const Int masterChildren = masterDeps - master.activeSlices;
 
   // D4, coarse on purpose (returns are few): a return waits for every child of
   // the master — so, transitively, for every source channel, whose sends it
   // gathers — and for every lower-generation return, whose return->return
   // sends it gathers. The master waits for every return on top of its own leaf
-  // and children.
+  // and children. Generation by generation: the order in which they can run
+  // (issue #1686).
   Int returnCount = 0;
-  for (auto i = returns.begin(); i != returns.end(); ++i) {
-    implementationObject* r = *i;
+  for (auto i = returns.begin(); i != returns.end(); ++i)
     ++returnCount;
-    Int deps = masterChildren;
-    for (auto j = returns.begin(); j != returns.end(); ++j) {
-      if ((*j)->generation < r->generation) ++deps;
+  Int added = 0;
+  for (Int generation = 0; added < returnCount; ++generation) {
+    const Int lower = added;
+    for (auto i = returns.begin(); i != returns.end(); ++i) {
+      implementationObject* r = *i;
+      if (r->generation != generation) continue;
+      ++added;
+      const Int deps = masterChildren + lower;
+      // Nothing to wait for (a master without children, and generation 0): a
+      // leaf, like any other dependency-free task.
+      if (deps == 0)
+        scheduler.addLeaf(r->mix);
+      else
+        scheduler.setDependencies(r->mix, deps);
     }
-    // Nothing to wait for (a master without children, and generation 0): a
-    // leaf, like any other dependency-free task.
-    if (deps == 0)
-      scheduler.addLeaf(r->mix);
-    else
-      scheduler.setDependencies(r->mix, deps);
   }
   // Every one of the master's own voice slices arrives too — not just one: a
   // master with a second slice (#860; by cost much sooner since #861) would
   // otherwise run its mix before that slice had finished writing `out`.
-  scheduler.setDependencies(master.mix, master.activeSlices + masterChildren + returnCount);
+  scheduler.setDependencies(master.mix, masterDeps + returnCount);
 
   scheduler.endBuild();
   graphMaster = &master;

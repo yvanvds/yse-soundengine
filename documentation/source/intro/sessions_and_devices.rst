@@ -114,13 +114,23 @@ callback for what a patch sends while it renders (see :doc:`/patcher/files` and
 is not waited for: answer before the next ``renderOffline()``, or the block that has
 the file depends on when you do.
 
-Two things in a patch still depend on the machine. When
-a patcher loads a sample buffer in the middle of a block, another patcher that plays
-it hears that in the same block or in the next
-(`#1686 <https://github.com/yvanvds/yse-soundengine/issues/1686>`_). And a ``.metro``
-that starts right after its ``clock <name>`` message can bang at other blocks
-(`#1688 <https://github.com/yvanvds/yse-soundengine/issues/1688>`_): render a block
-between the two.
+Sounds that share a sample buffer take turns. One can load a file in it, record or
+write there while another one plays it, and you hear that in the same block in every
+render. On a device it can also be a block later. Sounds that use a buffer with a name
+therefore do not render in parallel with each other. For the host's own samples, a
+buffer without a name (``DSP::sampleBuffer::create()``) that nothing records into does
+not have that limit.
+
+A few things in patches still depend on the machine:
+
+- A ``.metro`` that starts right after its ``clock <name>`` message can bang at other
+  blocks (`#1688 <https://github.com/yvanvds/yse-soundengine/issues/1688>`_). Render a
+  block between the two.
+- Two patchers with the same name share their ``.value``, ``.coll`` and other named
+  stores. When one writes and the other reads in the same block, the other can miss it
+  (`#1689 <https://github.com/yvanvds/yse-soundengine/issues/1689>`_).
+- When two patchers send to the same ``.s`` address in one block, the values can arrive
+  in either order (`#1690 <https://github.com/yvanvds/yse-soundengine/issues/1690>`_).
 
 Time goes by what is rendered, not by the clock: a block lasts 128 samples,
 however fast the machine renders it. The speed of a sound or of the listener, and

@@ -218,6 +218,13 @@ namespace YSE {
      *  into the old storage after the change copied it is not in the new
      *  one.
      *
+     *  **Several sounds.** On a device, whether a sound hears what another one
+     *  writes in this block or in the next depends on the render threads.
+     *  ``System().renderOffline()`` gives the same result every time (issue
+     *  #1686): there, ``pin`` waits for the sounds that come before this one.
+     *  Not on a buffer without a name that no ``sampleBufferWriter`` was bound
+     *  to, so sounds that only read such a buffer render in parallel.
+     *
      *  Every member that changes the buffer, loads or saves a file, or calls
      *  ``collect`` may allocate, lock or touch the disk: never call one from
      *  the audio callback. ``channels``, ``frames``, ``sampleRate``,
@@ -556,6 +563,12 @@ namespace YSE {
       hazard* attach();
       void detach(hazard* slot);
 
+      // Before a view of this buffer, in a render: wait for the sounds that come
+      // first and may change it in this block (issue #1686). Offline only, and
+      // not for a buffer that no other sound can change: one without a name, so
+      // that no patch can find it, and that nobody writes in place.
+      void awaitTurn() const;
+
       const std::string bufferName;
       const std::uint64_t bufferId;
 
@@ -578,6 +591,8 @@ namespace YSE {
       // In-place writes (writes()): a sampleWriteView that wrote adds 1 when
       // it goes, on whatever thread it ran, the audio thread included.
       std::atomic<std::uint64_t> inPlaceWrites{0};
+      // Whether a sampleBufferWriter was ever bound to it; see awaitTurn().
+      std::atomic<bool> hasWriter{false};
     };
 
     /**

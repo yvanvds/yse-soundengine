@@ -48,6 +48,7 @@ YSE::INTERNAL::global& YSE::INTERNAL::Global() {
 }
 
 void YSE::INTERNAL::global::addSlowJob(threadPoolJob* job) {
+  if (tJobsAtOnce) renderScheduler::awaitTurn();
   slowThreads.addJob(job);
   if (tJobsAtOnce) slowThreads.awaitIdle();
 }

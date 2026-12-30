@@ -59,7 +59,9 @@ YSE_C_API YseSystem* yse_system_get(void);
    streamed sound reads, so that never drops out (issue #1683), and for what a
    patcher asks of that thread, such as a file or a buffer (issue #1684). The
    path-resolve and send callbacks of a patcher can run on that thread, so they
-   must not wait for the thread that renders. Time goes by the samples that are
+   must not wait for the thread that renders. Sounds that share a sample buffer
+   take turns, so that what one writes there is heard by the others in the same
+   block in every render (issue #1686). Time goes by the samples that are
    rendered, also for the speed at which sounds and the listener move, which
    sets the doppler shift (issue #1681), and for the milliseconds of a .metro,
    .clocker, .timer or .borax in a patcher (issue #1685). Such a .metro ticks in

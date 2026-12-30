@@ -13,6 +13,7 @@
 #include "../interpolate4.hpp"
 #include "../../implementations/logImplementation.h"
 #include "../../internal/customFileReader.h"
+#include "../../internal/renderScheduler.h"
 #include "../../io.hpp"
 
 #include <algorithm>
@@ -425,6 +426,11 @@ void sampleBuffer::detach(hazard* slot) {
     }
   }
   collectLocked();
+}
+
+void sampleBuffer::awaitTurn() const {
+  if (!bufferName.empty() || hasWriter.load(std::memory_order_relaxed))
+    INTERNAL::renderScheduler::awaitTurn();
 }
 
 // ─── files ───────────────────────────────────────────────────────────────────
@@ -924,6 +930,7 @@ sampleView sampleBufferReader::pin() const {
   sampleView view;
   if (target == nullptr || slot == nullptr) return view;
 
+  target->awaitTurn();
   const sampleBuffer::storage* data = Claim(target->published, slot->held);
 
   view.slot = &slot->held;
@@ -987,13 +994,16 @@ void sampleBufferWriter::bind(std::shared_ptr<sampleBuffer> buffer) {
   if (target != nullptr) target->detach(slot);
   slot = nullptr;
   target = std::move(buffer);
-  if (target != nullptr) slot = target->attach();
+  if (target == nullptr) return;
+  target->hasWriter.store(true, std::memory_order_relaxed);
+  slot = target->attach();
 }
 
 sampleWriteView sampleBufferWriter::pin() const {
   sampleWriteView view;
   if (target == nullptr || slot == nullptr) return view;
 
+  target->awaitTurn();
   // The same claim a reader makes, so the storage outlives the view.
   const sampleBuffer::storage* data = Claim(target->published, slot->held);
 
