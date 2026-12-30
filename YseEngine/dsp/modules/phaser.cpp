@@ -89,6 +89,6 @@ void YSE::DSP::MODULES::phaser::process(MULTICHANNELBUFFER& buffer) {
     DSP::buffer& result7 = c.rzero4(result6, s);
     result += c.rpole4(result7, s);
 
-    calculateImpact(buffer[ch], result);
+    calculateImpact(buffer[ch], result, ch);
   }
 }

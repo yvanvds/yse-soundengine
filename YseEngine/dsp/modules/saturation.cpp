@@ -109,26 +109,31 @@ namespace YSE {
           channelState& state = channels[ch];
           state.saturate.shape(shapeNow).drive(driveNow).bias(biasNow).output(outputNow);
           state.saturate.oversampling(factorNow);
+        }
 
-          const UInt length = buffer[ch].getLength();
-          if (length <= STANDARD_BUFFERSIZE) {
-            piece(state, buffer[ch]);
-            continue;
+        const UInt length = buffer[0].getLength();
+        if (length <= STANDARD_BUFFERSIZE) {
+          for (std::size_t ch = 0; ch < buffer.size(); ++ch)
+            piece(ch, buffer[ch]);
+          return;
+        }
+        // All channels of a piece before the next piece, for the LFO (#1642).
+        for (UInt offset = 0; offset < length;) {
+          const UInt count = std::min(length - offset, STANDARD_BUFFERSIZE);
+          // Within the capacity set in the constructor: no allocation.
+          if (part.getLength() != count) part.resize(count);
+          for (std::size_t ch = 0; ch < buffer.size(); ++ch) {
+            Flt* const x = buffer[ch].getPtr() + offset;
+            std::copy(x, x + count, part.getPtr());
+            piece(ch, part);
+            std::copy(part.getPtr(), part.getPtr() + count, x);
           }
-          Flt* const x = buffer[ch].getPtr();
-          for (UInt offset = 0; offset < length;) {
-            const UInt count = std::min(length - offset, STANDARD_BUFFERSIZE);
-            // Within the capacity set in the constructor: no allocation.
-            if (part.getLength() != count) part.resize(count);
-            std::copy(x + offset, x + offset + count, part.getPtr());
-            piece(state, part);
-            std::copy(part.getPtr(), part.getPtr() + count, x + offset);
-            offset += count;
-          }
+          offset += count;
         }
       }
 
-      void saturation::piece(channelState& state, DSP::buffer& x) {
+      void saturation::piece(std::size_t channel, DSP::buffer& x) {
+        channelState& state = channels[channel];
         DSP::buffer& wet = state.saturate(x);
         const std::size_t delay = state.saturate.latency();
         Flt* const dry = x.getPtr();
@@ -137,7 +142,7 @@ namespace YSE {
           dry[i] = state.line[(state.at + LINE - delay) % LINE];
           state.at = (state.at + 1) % LINE;
         }
-        calculateImpact(x, wet);
+        calculateImpact(x, wet, channel);
       }
 
     } // namespace MODULES

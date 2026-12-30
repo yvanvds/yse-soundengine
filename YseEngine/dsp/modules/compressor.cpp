@@ -357,13 +357,13 @@ void YSE::DSP::MODULES::compressor::apply(MULTICHANNELBUFFER& buffer, std::size_
   for (UInt i = 0; i < length; ++i)
     w[i] = x[i] * gb[i];
   if (length == buffer[ch].getLength()) {
-    calculateImpact(buffer[ch], wet);
+    calculateImpact(buffer[ch], wet, ch);
   } else {
     // A piece of a longer block: mix through the dry scratch.
     if (dry.getLength() != length) dry.resize(length);
     Flt* d = dry.getPtr();
     std::copy(x, x + length, d);
-    calculateImpact(dry, wet);
+    calculateImpact(dry, wet, ch);
     std::copy(d, d + length, x);
   }
 }

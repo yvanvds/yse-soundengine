@@ -52,6 +52,6 @@ void YSE::DSP::MODULES::bandPassFilter::process(MULTICHANNELBUFFER& buffer) {
     bp[ch].set(parmFrequency, parmQ);
     result = bp[ch](buffer[ch]);
 
-    calculateImpact(buffer[ch], result);
+    calculateImpact(buffer[ch], result, ch);
   }
 }

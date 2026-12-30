@@ -385,7 +385,7 @@ void YSE::DSP::MODULES::plateReverb::process(MULTICHANNELBUFFER& buffer) {
   } else {
     for (std::size_t ch = 0; ch < n; ++ch) {
       DSP::buffer& wet = (ch & 1u) ? wetR : wetL;
-      calculateImpact(buffer[ch], wet);
+      calculateImpact(buffer[ch], wet, ch);
     }
   }
 }

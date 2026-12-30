@@ -100,7 +100,7 @@ namespace YSE {
           void clear();
         };
 
-        void piece(channelState& state, DSP::buffer& x);
+        void piece(std::size_t channel, DSP::buffer& x);
 
         aInt parmShape;
         aFlt parmDrive; // dB

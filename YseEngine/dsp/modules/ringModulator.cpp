@@ -44,6 +44,6 @@ void YSE::DSP::ringModulator::process(MULTICHANNELBUFFER& buffer) {
     (*result) = buffer[ch];
     (*result) *= sin;
 
-    calculateImpact(buffer[ch], (*result));
+    calculateImpact(buffer[ch], (*result), ch);
   }
 }

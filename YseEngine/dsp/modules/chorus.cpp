@@ -244,6 +244,6 @@ void YSE::DSP::MODULES::chorus::process(MULTICHANNELBUFFER& buffer) {
     v.writePos = wp;
 
     // impact() sets the dry/wet balance.
-    calculateImpact(buffer[ch], wet);
+    calculateImpact(buffer[ch], wet, ch);
   }
 }

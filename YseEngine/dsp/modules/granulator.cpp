@@ -235,7 +235,7 @@ void YSE::DSP::MODULES::granulator::process(MULTICHANNELBUFFER& buffer) {
 
   for (std::size_t ch = 0; ch < buffer.size(); ++ch) {
     recordings[ch].wet *= parmGain;
-    calculateImpact(buffer[ch], recordings[ch].wet);
+    calculateImpact(buffer[ch], recordings[ch].wet, ch);
   }
 }
 

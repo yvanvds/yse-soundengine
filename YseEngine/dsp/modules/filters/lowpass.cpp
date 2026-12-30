@@ -43,6 +43,6 @@ void YSE::DSP::MODULES::lowPassFilter::process(MULTICHANNELBUFFER& buffer) {
     lp[ch].setFrequency(parmFrequency);
     result = lp[ch](buffer[ch]);
 
-    calculateImpact(buffer[ch], result);
+    calculateImpact(buffer[ch], result, ch);
   }
 }
