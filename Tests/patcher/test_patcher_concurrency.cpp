@@ -1102,6 +1102,52 @@ TEST_SUITE("patcher") {
     }
   }
 
+  // Issue #1663: a send holds its pin while it waits for the patcher's mtx, so
+  // against a thread that renames in a row one pin can stay held through all of
+  // it. Nothing can be freed then. Every block still asked for a reclaim pass,
+  // and each pass walked everything retired so far with the lock a rename needs
+  // to retire more, so renames got slower with each one: the case above took up
+  // to 16 minutes. Here the pin is held from the start. The time limit only ends
+  // a run that is that slow; without the fault this takes a fraction of a second.
+  TEST_CASE("concurrency: renames stay quick while a send holds its pin (#1663)") {
+    LogSilencer silence;
+
+    TestHelpers::RenderedPatcher p(1);
+    p.SetName("race1663a");
+    for (int i = 0; i < 60; i++) {
+      REQUIRE(p.CreateObject(YSE::OBJ::G_VALUE, "level" + std::to_string(i)) != nullptr);
+    }
+
+    std::atomic<bool> stop{false};
+    std::atomic<std::uint64_t> blocks{0};
+    std::thread render([&] {
+      while (!stop.load(std::memory_order_relaxed)) {
+        p.Calculate(YSE::T_DSP);
+        blocks.fetch_add(1, std::memory_order_relaxed);
+      }
+    });
+    waitForProgress(blocks);
+
+    constexpr int kRenames = 300;
+    int renames = 0;
+    {
+      const patcherImplementation::objectPin pin(p);
+      const auto limit = std::chrono::steady_clock::now() + std::chrono::seconds(30);
+      while (renames < kRenames && std::chrono::steady_clock::now() < limit) {
+        p.SetName(renames % 2 == 0 ? "race1663b" : "race1663a");
+        renames++;
+      }
+      // The pin kept every store that was let go.
+      CHECK(p.PendingRetired() >= static_cast<std::size_t>(renames) * 60);
+    }
+    CHECK(renames == kRenames);
+    // And the last pin to go has them freed.
+    CHECK(TestHelpers::pacedUntil(2000, [&] { return p.PendingRetired() == 0; }));
+
+    stop.store(true, std::memory_order_relaxed);
+    render.join();
+  }
+
   // Issue #1435: the objects that cache their address as text had it rewritten
   // in place by the same rename, under the messages reading it. Two sets of
   // objects again, for #1427's reason. The engine is up because .s and .forward

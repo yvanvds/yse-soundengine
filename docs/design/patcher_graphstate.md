@@ -380,6 +380,14 @@ still touch it.
 > pointer store and retired, so a message uses the old address or the new one
 > and nobody waits. The buffers a message fills are never touched by a rename.
 
+> **Update ([#1663], landed):** a pass that finds a pin held leaves the lists
+> alone, and retired stores are freed from the front, up to the first that has to
+> stay. Each pass used to walk everything, under the `reclaimMtx_` a rename needs
+> to retire its stores. A send waits for the patcher's `mtx` with its pin held
+> (since [#1573], in `Settle`), so against renames in a row one pin could stay
+> held through all of them. The lists only grew then, every block that ended
+> asked for another walk, and the renames took minutes.
+
 ## Scope of #226
 
 **In scope:**
@@ -437,6 +445,8 @@ still touch it.
 [#1525]: https://github.com/yvanvds/yse-soundengine/issues/1525
 [#1526]: https://github.com/yvanvds/yse-soundengine/issues/1526
 [#1531]: https://github.com/yvanvds/yse-soundengine/issues/1531
+[#1573]: https://github.com/yvanvds/yse-soundengine/issues/1573
+[#1663]: https://github.com/yvanvds/yse-soundengine/issues/1663
 [gh-151]: https://github.com/yvanvds/yse-soundengine/issues/151
 [gh-120]: https://github.com/yvanvds/yse-soundengine/issues/120
 [doc-synth]: synth_core.md
