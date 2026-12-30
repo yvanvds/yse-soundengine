@@ -43,7 +43,7 @@ A *zone* is a region in space with a return and a reverb. A *source* is a note o
 | A zone that is not in use | Sleeps, and wakes in the same block. No click, no cut tail |
 | The old `YSE::reverb` | Stays beside it, unchanged. The documentation starts with zones |
 | Virtual sounds | A sound counts by what is heard of it, direct and wet together |
-| Offline | The same input gives the same output. One fault of the engine stands in the way ([#1684](https://github.com/yvanvds/yse-soundengine/issues/1684)) |
+| Offline | The same input gives the same output. Two faults in patches are left, see [Offline](#offline) |
 
 ## What a zone is
 
@@ -401,10 +401,7 @@ An offline render gives the same samples each time, and this design keeps to tha
 - the tunings come from the name of the zone;
 - sleeping goes by level.
 
-**One thing in the engine is in the way today**, without zones too: what a patch loads in the background is
-there when the disk is ready ([#1684](https://github.com/yvanvds/yse-soundengine/issues/1684)).
-
-Four others are solved:
+Five things in the engine were in the way, without zones too. They are solved:
 
 - an offline render no longer divides the sounds of a channel over threads by the time they took, which made
   two renders differ in the last bits ([#1678](https://github.com/yvanvds/yse-soundengine/issues/1678));
@@ -412,8 +409,15 @@ Four others are solved:
   machine is ([#1680](https://github.com/yvanvds/yse-soundengine/issues/1680));
 - it waits for what a streamed sound reads, so that starts at a position, jumps and plays on without a gap
   ([#1683](https://github.com/yvanvds/yse-soundengine/issues/1683));
+- it waits for what a patch loads in the background
+  ([#1684](https://github.com/yvanvds/yse-soundengine/issues/1684));
 - doppler goes by the samples that were rendered, and no longer by the clock on the wall
   ([#1681](https://github.com/yvanvds/yse-soundengine/issues/1681)).
+
+Two are left, and only for some patches: a `.metro` in milliseconds goes by the clock on the wall
+([#1685](https://github.com/yvanvds/yse-soundengine/issues/1685)), and a sample buffer that one patch loads
+in a block is heard by another in that block or the next
+([#1686](https://github.com/yvanvds/yse-soundengine/issues/1686)).
 
 ## The old way
 

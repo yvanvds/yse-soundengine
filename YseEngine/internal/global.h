@@ -11,6 +11,7 @@
 #ifndef GLOBAL_H_INCLUDED
 #define GLOBAL_H_INCLUDED
 
+#include <cstdint>
 #include <memory>
 
 #include "../headers/types.hpp"
@@ -62,6 +63,28 @@ namespace YSE {
       }
 
       void addSlowJob(threadPoolJob* job);
+
+      // Wait until every slow job is done; see threadPool::awaitIdle(). For an
+      // offline render.
+      std::uint64_t awaitSlowJobs();
+
+      // While one with `on` exists on a thread, addSlowJob() there also waits, as
+      // awaitSlowJobs() does. So what is asked for in the middle of an offline
+      // block is there at once, and not at a moment in that block or a later one
+      // that depends on the speed of the machine (issue #1684). The thread may
+      // hold nothing that a slow job waits for.
+      class slowJobsAtOnce {
+      public:
+        explicit slowJobsAtOnce(bool on);
+        ~slowJobsAtOnce();
+        slowJobsAtOnce(const slowJobsAtOnce&) = delete;
+        slowJobsAtOnce& operator=(const slowJobsAtOnce&) = delete;
+        slowJobsAtOnce(slowJobsAtOnce&&) = delete;
+        slowJobsAtOnce& operator=(slowJobsAtOnce&&) = delete;
+
+      private:
+        const bool before;
+      };
 
       // The task-graph render scheduler (issue #859). The audio thread builds
       // the channel graph into it and runs one block per callback (see

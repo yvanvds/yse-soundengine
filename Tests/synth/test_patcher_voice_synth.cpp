@@ -37,6 +37,7 @@
 #include "patcher/pHandle.hpp"
 #include "patcher/patcherImplementation.h"
 #include "patcher/voiceSource.h"
+#include "support/device_block.hpp"
 #include "support/pool_blocker.hpp"
 #include "support/timer_pacing.hpp"
 #include "support/work_file.hpp"
@@ -991,7 +992,7 @@ TEST_SUITE("patchervoicesynth") {
       TestHelpers::PoolBlocker blocker;
       REQUIRE(blocker.Park());
       syn.reset();
-      Render(20);
+      TestHelpers::renderAsDevice(20); // an offline render would wait for the worker
       patch.Connect(patch.CreateObject("~sig", "0.5"), 0, dac, 0);
       voiceSource::UpdateAll(voiceSource::clock::now() + std::chrono::seconds(1)); // now due
       TestHelpers::closeDroppingJobs(blocker);
@@ -1003,6 +1004,58 @@ TEST_SUITE("patchervoicesynth") {
     CHECK(TestHelpers::pacedPump(
         2000, [&] { return play() == doctest::Approx(0.75f); }, [] { Render(1); }, 2));
     CHECK(live(2));
+  }
+
+  // Regression test for issue #1684: how many blocks this took depended on the machine.
+  // Nothing renders a voice before its note, so System::update() has to take what the
+  // background pool made for it, and an offline render does that again when all is done.
+  TEST_CASE("patcherVoice: offline, a file and an edit are there for the next note (#1684)") {
+    const Rig rig;
+    if (!rig.ready) return;
+    const TestHelpers::WorkFolder dir("patchervoice_1684");
+    const std::string first = dir / "first.txt";
+    const std::string second = dir / "second.txt";
+    std::ofstream(first) << "1, 1;\n";
+    std::ofstream(second) << "60, 0.25;\n";
+    std::vector<float> reference;
+    for (const int slow : {0, 5, 40}) {
+      CAPTURE(slow);
+      YSE::patcher patch;
+      patch.create(1);
+      pHandle* dac = patch.CreateObject("~dac");
+      // The level of a note comes from a file that is read once another one has been.
+      pHandle* one = patch.CreateObject(".coll");
+      pHandle* then = patch.CreateObject(".m", "read " + second);
+      pHandle* two = patch.CreateObject(".coll");
+      pHandle* key = patch.CreateObject(".i");
+      pHandle* level = patch.CreateObject("~sig");
+      patch.Connect(patch.CreateObject(".r", "load"), 0, one, 0);
+      patch.Connect(one, 3, then, 0);
+      patch.Connect(then, 0, two, 0);
+      patch.Connect(patch.CreateObject(".voice"), 0, key, 0);
+      patch.Connect(key, 0, two, 0);
+      patch.Connect(two, 0, level, 0);
+      patch.Connect(level, 0, dac, 0);
+      Instrument in(patch, 2);
+
+      TestHelpers::PoolDelay files{std::chrono::milliseconds(slow)};
+      patch.PassData("read " + first, "load");
+      in.syn.noteOn(1, 60, 1.f);
+      std::vector<float> heard = in.Hear(1);
+      const float before = Peak(heard);
+      CHECK(before > 0.f);
+
+      TestHelpers::PoolDelay copies{std::chrono::milliseconds(slow)};
+      patch.Connect(patch.CreateObject("~sig", "0.5"), 0, dac, 0);
+      in.syn.noteOn(1, 62, 1.f);
+      const std::vector<float> more = in.Hear(1);
+      CHECK(Peak(more) > 2.f * before);
+
+      heard.insert(heard.end(), more.begin(), more.end());
+      if (reference.empty()) reference = heard;
+      const bool same = heard == reference;
+      CHECK(same);
+    }
   }
 
   // ─── stores with a name ─────────────────────────────────────────────────────

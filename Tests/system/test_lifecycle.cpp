@@ -47,6 +47,7 @@
 #include <thread>
 #include <vector>
 
+#include "support/device_block.hpp"
 #include "support/pool_blocker.hpp"
 #include "support/reverb_block.hpp"
 #include "support/sample_fixtures.hpp"
@@ -56,7 +57,6 @@
 #include "yse.hpp"
 #include "channel/channelInterface.hpp"
 #include "channel/channelManager.h"
-#include "implementations/listenerImplementation.h"
 #include "internal/global.h"
 #include "internal/namedBus.h"
 #include "patcher/pHandle.hpp"
@@ -1382,20 +1382,9 @@ TEST_SUITE("lifecycle") {
   };
 
   // One update and block, as with a device. An offline render waits for the background
-  // pool when it has an update to do (issue #1680), and some of these cases hold the pool.
-  // So this does the update itself, and leaves only the block to renderOffline().
+  // pool (issues #1680, #1684), and some of these cases hold the pool.
   static void tick1652() {
-    YSE::System().update();
-    while (YSE::INTERNAL::Global().needsUpdate()) {
-      YSE::INTERNAL::Time().update();
-      YSE::INTERNAL::ListenerImpl().update();
-      YSE::SOUND::Manager().update();
-      YSE::SYNTH::Manager().update();
-      YSE::CHANNEL::Manager().update();
-      YSE::REVERB::Manager().update();
-      YSE::INTERNAL::Global().updateDone();
-    }
-    YSE::System().renderOffline(1);
+    TestHelpers::renderAsDevice();
   }
 
   // Whether the only sound there is comes to play on this channel.

@@ -98,8 +98,29 @@ the first block after the ``update()`` that follows its ``play()``, however larg
 its file is. The same goes for new channels and synths, and for a streamed sound
 that starts at a ``time()`` or jumps while it plays: it never drops out, however
 slow the disk is. So the blocks in which sounds start depend on your program, and
-not on the speed of the machine. There is one exception, which is silent until the
-file is read, as in a device session: what a patcher loads itself.
+not on the speed of the machine.
+
+It also waits for what a patcher does in the background: a file that it reads or
+writes, a sample buffer that it loads, looks up or stretches, a text that it parses
+into a dictionary or an array. The result is there in the same block in every
+render. A synth that plays a patch has your edits in its next note after the
+``update()``: offline there is no pause for more edits. A long job, such as
+``~stretch``, holds the render up until it is done.
+
+That work runs on a background thread, and so do your path resolver and the
+callback for what a patch sends while it renders (see :doc:`/patcher/files` and
+:doc:`/patcher/host_io`). They must not wait for the thread that calls
+``renderOffline()``, which is waiting for them. A path resolver that answers later
+is not waited for: answer before the next ``renderOffline()``, or the block that has
+the file depends on when you do.
+
+Two things in a patch still depend on the machine. ``.metro`` and ``.clocker`` in
+milliseconds, ``.timer`` and ``.borax`` go by the clock on the wall, also offline
+(`#1685 <https://github.com/yvanvds/yse-soundengine/issues/1685>`_): give a
+``.metro`` a beat time on a domain clock instead (see :doc:`/patcher/time`). And when
+a patcher loads a sample buffer in the middle of a block, another patcher that plays
+it hears that in the same block or in the next
+(`#1686 <https://github.com/yvanvds/yse-soundengine/issues/1686>`_).
 
 Time goes by what is rendered, not by the clock: a block lasts 128 samples,
 however fast the machine renders it. The speed of a sound or of the listener, and

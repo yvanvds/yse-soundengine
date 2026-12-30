@@ -14,6 +14,7 @@
 #include "support/pool_blocker.hpp"
 #include <atomic>
 #include <chrono>
+#include <cstdint>
 #include <functional>
 #include <new>
 #include <thread>
@@ -398,6 +399,7 @@ TEST_SUITE("internal") {
     CHECK(drained);
     CHECK(heldByRun);
     CHECK(markerRuns.load() == 0);
+    CHECK(pool.awaitIdle() == 2); // it counts what was dropped as done (issue #1684)
 
     pool.startup();
     flushPool([&](threadPoolJob* next) { pool.addJob(next); });
@@ -509,6 +511,81 @@ TEST_SUITE("internal") {
     CHECK(zero.workerCount() == 1);
     threadPool three(3);
     CHECK(three.workerCount() == 3);
+  }
+
+  // A job that takes a while and then asks for `next`, as a file task does that opens a
+  // stream. `inside` is what awaitIdle() said on the worker.
+  struct ChainedJob final : threadPoolJob {
+    std::function<void(threadPoolJob*)> add;
+    std::function<std::uint64_t()> awaitIdle;
+    threadPoolJob* next = nullptr;
+    std::atomic<int> runs{0};
+    std::uint64_t inside = 0;
+    ~ChainedJob() override {
+      join();
+    }
+    void run() override {
+      std::this_thread::sleep_for(std::chrono::milliseconds(5));
+      if (awaitIdle) inside = awaitIdle();
+      if (next != nullptr) add(next);
+      runs.fetch_add(1);
+    }
+  };
+
+  TEST_CASE("threadPool: awaitIdle() also waits for what a job asked for (issue #1684)") {
+    threadPool pool(1);
+    CHECK(pool.awaitIdle() == 0); // nothing to wait for
+    ChainedJob last;
+    ChainedJob second;
+    ChainedJob first;
+    for (ChainedJob* job : {&first, &second})
+      job->add = [&pool](threadPoolJob* next) { pool.addJob(next); };
+    first.next = &second;
+    second.next = &last;
+    // It cannot wait for the job that it is in.
+    first.awaitIdle = [&pool] { return pool.awaitIdle(); };
+
+    pool.addJob(&first);
+    CHECK(pool.awaitIdle() == 3);
+    CHECK(last.runs.load() == 1);
+    CHECK(first.inside == 1);
+
+    // Asked again before it ran: one job, that runs for both.
+    pool.addJob(&last);
+    pool.addJob(&last);
+    CHECK(pool.awaitIdle() >= 4);
+    CHECK_FALSE(last.isQueued());
+    const std::uint64_t given = pool.awaitIdle();
+    CHECK(pool.awaitIdle() == given);
+  }
+
+  TEST_CASE("global: slowJobsAtOnce waits for what this thread asks for (issue #1684)") {
+    YSE::INTERNAL::global& global = YSE::INTERNAL::Global();
+    global.awaitSlowJobs();
+    ChainedJob last;
+    ChainedJob first;
+    first.add = [&global](threadPoolJob* next) { global.addSlowJob(next); };
+    first.next = &last;
+    {
+      const YSE::INTERNAL::global::slowJobsAtOnce atOnce(true);
+      global.addSlowJob(&first);
+      CHECK(last.runs.load() == 1);
+      {
+        // As a patch in an engine with a device does.
+        const YSE::INTERNAL::global::slowJobsAtOnce later(false);
+        TestHelpers::PoolBlocker parked;
+        REQUIRE(parked.Park());
+        global.addSlowJob(&first);
+        CHECK(first.isQueued());
+      }
+      global.awaitSlowJobs();
+      global.addSlowJob(&first);
+      CHECK(last.runs.load() == 3);
+    }
+    TestHelpers::PoolBlocker parked;
+    REQUIRE(parked.Park());
+    global.addSlowJob(&first);
+    CHECK(first.isQueued());
   }
 
   TEST_CASE("PoolBlocker: destroying it while parked lets the worker go (#1483)") {

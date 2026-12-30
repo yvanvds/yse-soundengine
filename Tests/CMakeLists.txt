@@ -14,6 +14,7 @@ set(YSE_TEST_SOURCES
   support/thread_names.cpp
   support/spectrum.cpp
   support/test_spectrum.cpp
+  support/device_block.cpp
   dsp/test_buffer.cpp
   dsp/test_file_buffer.cpp
   dsp/test_ramp.cpp
@@ -517,6 +518,7 @@ set(YSE_TEST_SOURCES
   patcher/test_patcher_poly.cpp
   patcher/test_patcher_borax.cpp
   patcher/test_patcher_offer.cpp
+  patcher/test_patcher_offline.cpp
   patcher/test_patcher_dial.cpp
   patcher/test_patcher_incdec.cpp
   patcher/test_patcher_print.cpp
@@ -792,6 +794,11 @@ if(NOT ANDROID)
   # sound/test_sound_paused_release.cpp renders blocks as a device does, through
   # DEVICE::Manager(): an offline render waits for a stream (issue #1683).
   set_source_files_properties(sound/test_sound_paused_release.cpp PROPERTIES
+    COMPILE_DEFINITIONS PORTAUDIO_BACKEND
+  )
+  # support/device_block.cpp does the same for the tests that hold the background
+  # pool: every offline block waits for that (issue #1684).
+  set_source_files_properties(support/device_block.cpp PROPERTIES
     COMPILE_DEFINITIONS PORTAUDIO_BACKEND
   )
   target_include_directories(yse_tests PRIVATE ${PortAudio_INCLUDE_DIRS})

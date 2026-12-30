@@ -11,6 +11,7 @@
 #include "../internalHeaders.h"
 #include "../dsp/routing/signalBus.hpp"
 #include "../patcher/patcherImplementation.h"
+#include "../patcher/voiceSource.h"
 #include "../synth/sampleStream.h"
 
 YSE::DEVICE::deviceManager::deviceManager()
@@ -117,6 +118,11 @@ void YSE::DEVICE::deviceManager::renderOffline(int blocks) {
   // Nothing waits for the sound, so a sampler can wait for the disk (issue #1477).
   const SYNTH::sampleStreamer::offlineRender render;
   for (int i = 0; i < blocks; ++i) {
+    // And for what the background pool was asked before this block, so that the block
+    // that has the result does not depend on the speed of the machine (issue #1684).
+    // What a patch asks for in the block is waited for there.
+    INTERNAL::Global().awaitSlowJobs();
+    if (INTERNAL::Global().needsUpdate()) PATCHER::voiceSource::UpdateOffline();
     if (!doOnCallback(STANDARD_BUFFERSIZE)) continue;
     renderOneBlock();
   }

@@ -8,7 +8,8 @@
 // pool: it would wait for a worker that is waiting for the test. A patcher is
 // the usual trap, because ~patcherImplementation joins its reclaim job. Declare
 // it before the blocker, or Unpark() first; a failed REQUIRE destroys the locals
-// in reverse order too.
+// in reverse order too. System::renderOffline() waits for the pool as well: render
+// with support/device_block.hpp while it is parked.
 
 #ifndef YSE_TESTS_SUPPORT_POOL_BLOCKER_HPP
 #define YSE_TESTS_SUPPORT_POOL_BLOCKER_HPP

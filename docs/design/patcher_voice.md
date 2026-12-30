@@ -274,7 +274,8 @@ Every other edit (objects, cords, containers, a `SetParams` that rebuilds an obj
 
 1. The edit marks the `voiceSource`. `System::update()` starts a job on the background pool once 30 ms
    have passed since the last edit, or 250 ms since the first. (The job does not do the waiting itself:
-   the pool has one worker.)
+   the pool has one worker.) An offline render does not wait for a pause: the copies are there in the
+   block after the update (#1684).
 2. The job takes a new definition and builds one new copy per voice. Edits made while it runs are for
    the next job.
 3. It puts the copy in the voice's *pending* slot, with an atomic exchange. What was still waiting

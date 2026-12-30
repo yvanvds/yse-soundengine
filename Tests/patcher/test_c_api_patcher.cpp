@@ -41,6 +41,7 @@
 #include <vector>
 
 #include "support/capilowcov_offline.hpp"
+#include "support/device_block.hpp"
 #include "support/guarded_bytes.hpp"
 #include "support/pool_blocker.hpp"
 #include "support/scoped_cwd.hpp"
@@ -2168,7 +2169,9 @@ TEST_SUITE("capilowcov") {
             "(#1353)") {
     // The host holds the engine's drain inside its callback while one block
     // sends 300 numbers. The queue keeps the first 256 and drops the rest;
-    // once released, the host gets exactly those, in order.
+    // once released, the host gets exactly those, in order. An offline render
+    // waits for the drain (issue #1684), so while it is held the blocks are
+    // rendered as a device does.
     REQUIRE(capilowcov::ensureOffline());
     YsePatcher* p = yse_patcher_create();
     REQUIRE(p != nullptr);
@@ -2198,12 +2201,11 @@ TEST_SUITE("capilowcov") {
     capilowcov::pump(10);
 
     CHECK(yse_patcher_pass_bang(p, "first") == 1);
-    for (int i = 0; i < 500 && !log.holding.load(); ++i)
-      capilowcov::pump(1);
-    REQUIRE(log.holding.load());
+    REQUIRE(TestHelpers::pacedPump(
+        5000, [&log] { return log.holding.load(); }, [] { TestHelpers::renderAsDevice(); }, 2));
 
     CHECK(yse_patcher_pass_bang(p, "go") == 1);
-    capilowcov::pump(5); // the .uzi runs in one of these blocks
+    TestHelpers::renderAsDevice(10); // the .uzi runs in one of these blocks
     log.released.store(true);
     REQUIRE(log.waitFor(1 + 256));
     capilowcov::pump(10); // and nothing past the queue's size arrives later
