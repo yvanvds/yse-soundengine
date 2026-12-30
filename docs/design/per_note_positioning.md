@@ -104,7 +104,8 @@ these names without a new design pass:
   note-rate entries would wreck the virtualization heuristic. Each synth
   contributes **one** entry, at its aggregate position.
 - **No per-note reverb send.** Reverb/underwater/insert routing stays at
-  the aggregate (channel) level.
+  the aggregate (channel) level. The design that gives each note the reverb
+  of its own place is [zone_reverb.md](zone_reverb.md) ([#1603][gh-1603]).
 - **No custom handlers from C or Dart.** The C surface ([#171][gh-171])
   exposes the *built-in* handler types only; the audio-thread callback
   plumbing needed to subclass a handler from C is the same known gap that
@@ -291,7 +292,10 @@ taps. The device-width bed does not preclude this (send estimation
 happens *before* the bed collapses voices); it is a named future design
 pass, not part of this epic. Route 1's pooled note-sounds remain the
 fallback if genuinely independent per-note sound citizenship is ever
-needed; nothing here forecloses it.
+needed; nothing here forecloses it. That pass is
+[zone_reverb.md](zone_reverb.md) ([#1603][gh-1603]): each note has a send
+per zone next to its `panner`, and the synth adds these up per zone, in
+mono, before they go up the channels.
 
 ---
 
@@ -969,6 +973,7 @@ audio thread), #210 (zenith flyover), #212 (gain cache), #213 (fused MAC).
 [gh-226]: https://github.com/yvanvds/yse-soundengine/issues/226
 [gh-283]: https://github.com/yvanvds/yse-soundengine/issues/283
 [gh-290]: https://github.com/yvanvds/yse-soundengine/issues/290
+[gh-1603]: https://github.com/yvanvds/yse-soundengine/issues/1603
 [doc-synth]: synth_core.md
 [doc-graph]: patcher_graphstate.md
 [src-create]: ../../YseEngine/sound/soundInterface.cpp
