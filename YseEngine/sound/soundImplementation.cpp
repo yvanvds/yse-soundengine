@@ -128,10 +128,18 @@ YSE::SOUND::implementationObject::~implementationObject() {
   // was moved to last. At engine teardown the channels go as well.
   if (INTERNAL::Global().isActive()) {
     if (nextParent != nullptr) nextParent->arrived();
-    messageObject message;
-    while (messages.try_pop(message)) {
-      if (message.ID == MESSAGE::MOVE)
-        static_cast<CHANNEL::implementationObject*>(message.ptrValue)->arrived();
+    // try_pop() cannot throw here: only the reentrancy guard of a debug build throws,
+    // when another pop is busy, and by now nobody else reads this queue. The catch is
+    // for what a later change adds: an exception would end the host's process. It
+    // leaves the rest of this destructor to run (issue #1664).
+    try {
+      messageObject message;
+      while (messages.try_pop(message)) {
+        if (message.ID == MESSAGE::MOVE)
+          static_cast<CHANNEL::implementationObject*>(message.ptrValue)->arrived();
+      }
+    } catch (...) {
+      INTERNAL::EmitNoThrow(E_ERROR, "SOUND::implementationObject destructor swallowed exception");
     }
   }
   if (file != nullptr) {
