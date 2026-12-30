@@ -25,7 +25,21 @@ namespace {
   inline YseChannel* to_c(YSE::channel& ch) {
     return reinterpret_cast<YseChannel*>(&ch);
   }
+
+  // channel::create() refuses a parent that is not valid (issue #1657). For that
+  // one this sets last_error.
+  bool parent_is_valid(const char* where, YseChannel* parent) {
+    if (to_cpp(parent)->isValid()) return true;
+    yse_c::set_last_error(std::string(where) + ": the parent is not valid");
+    return false;
+  }
 } // namespace
+
+bool yse_c::channel_takes_sounds(const char* where, YseChannel* ch) {
+  if ((ch != nullptr ? *to_cpp(ch) : YSE::ChannelMaster()).isValid()) return true;
+  set_last_error(std::string(where) + ": the channel is not valid");
+  return false;
+}
 
 extern "C" {
 
@@ -54,6 +68,7 @@ YSE_C_API YseChannel* yse_channel_create(const char* name, YseChannel* parent) {
     return nullptr;
   }
   try {
+    if (!parent_is_valid("yse_channel_create", parent)) return nullptr;
     auto* ch = new YSE::channel();
     ch->create(name, *to_cpp(parent));
     return reinterpret_cast<YseChannel*>(ch);
@@ -73,6 +88,7 @@ YSE_C_API YseChannel* yse_channel_create_with_sends(const char* name, YseChannel
     return nullptr;
   }
   try {
+    if (!parent_is_valid("yse_channel_create_with_sends", parent)) return nullptr;
     auto* ch = new YSE::channel();
     ch->create(name, *to_cpp(parent), send_slots);
     return reinterpret_cast<YseChannel*>(ch);

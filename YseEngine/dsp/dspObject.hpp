@@ -210,17 +210,28 @@ namespace YSE {
        *  without ``prepare``. */
       void createIfNeeded();
 
-      /** @brief Subclass helper: access the current LFO buffer. */
-      buffer& getLFO();
+      /** @brief Subclass helper: the LFO for this block, to modulate a parameter with.
+       *
+       *  Each call takes the next block of the LFO, and the ``calculateImpact()``
+       *  after it mixes with that same block. So call it once for each block of
+       *  audio, before the first ``calculateImpact()``, and use the result for all
+       *  channels. An effect that works on a part of the block at a time calls it
+       *  for each part (issue #1655).
+       *
+       *  @param length The number of samples, that of the buffers that are mixed.
+       *  @return Values in [0.0, 1.0], all 1 without an LFO. It is valid until the
+       *          next block. You may change it: the mix does not use it.
+       */
+      buffer& getLFO(UInt length = STANDARD_BUFFERSIZE);
 
       /** @brief Subclass helper: apply the wet/dry mix between ``in`` and ``filtered``.
        *
-       *  Channel 0 takes the next block of the LFO, and the other channels use that
-       *  same one. So call it for channel 0 first and once for each channel. An
-       *  effect that works on a part of the block at a time does all channels of a
-       *  part before the next part. Without a channel number each call takes a new
-       *  block of the LFO, which is right only for an effect that mixes one channel
-       *  (issue #1642).
+       *  Channel 0 takes the next block of the LFO, or the one that ``getLFO()`` took
+       *  for it, and the other channels use that same one. So call it for channel 0
+       *  first and once for each channel. An effect that works on a part of the block
+       *  at a time does all channels of a part before the next part. Without a channel
+       *  number each call takes a new block of the LFO, which is right only for an
+       *  effect that mixes one channel (issue #1642).
        *
        *  @param in       The dry signal. The mix replaces it.
        *  @param filtered The wet signal, as long as ``in``. It is changed as well.
@@ -252,6 +263,9 @@ namespace YSE {
       // The gains of the current block, for all its channels. Audio thread only.
       buffer wetImpact;
       buffer dryImpact;
+      // getLFO() took a block of the LFO that is not mixed yet: wetImpact is that
+      // block, without the impact. Audio thread only.
+      Bool lfoTaken;
       LFO_TYPE _lfoType;
       aFlt _lfoFrequency;
     };

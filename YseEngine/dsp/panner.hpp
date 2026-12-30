@@ -132,8 +132,9 @@ namespace YSE {
 
       /** Control-rate: recompute cached per-speaker gains from a new position.
           Reads the global listener. Only marks the gain cache dirty when the
-          position actually changed since the last update(), so a stationary
-          voice recomputes once and then reuses the cache (issue #212 amortization).
+          position, the listener or a distance setting changed since the last
+          update(), so a voice recomputes once and then reuses the cache for as
+          long as neither it nor the listener moves (issues #212, #1653).
           Pure math, allocation-free — safe to call on the audio thread. */
       void update(const Pos& position, bool relative = false);
 
@@ -164,8 +165,12 @@ namespace YSE {
       UInt srcChannels;
 
       // per-instance pan state; written by update(), read by spread()
-      Pos lastPosition;
-      bool haveLastPosition;
+      // what the gains were made from
+      Pos lastPosition; // times the distance factor, as lastListener is
+      Pos lastListener;
+      Pos lastForward;
+      Flt lastRolloff;
+      bool haveLastPosition; // false: make them anew
       bool lastRelative;
       Flt distance;
       Flt angle;

@@ -191,7 +191,8 @@ A return differs from an ordinary channel in exactly three ways:
    *not* a child in any channel's `children` list, so `dsp()` never
    dispatches it to the fast pool and `buffersToParent()`'s child
    recursion never visits it. It is owned by a separate, master-level
-   **returns list** on the channel manager.
+   **returns list** on the channel manager. `moveTo()` refuses to move a
+   return, since that would put it in both (#1658).
 2. **Its `out` buffer is the send accumulation target.** Sends write into
    it during the summation walk (see [§7](#the-block-cycle-with-sends-and-returns)).
    Because the return is not dispatched, nothing clears `out` on the
@@ -467,6 +468,12 @@ for the slow-pool `deleteJob`. This mirrors the existing
 handshake and guarantees that when the impl is finally freed, no live send
 slot points at it. Because it runs on the audio thread at *release* time
 (not per block), it costs nothing on a steady-state render.
+
+The `ADD_SEND` message itself also points at R, and R can go before A has read
+it. `send()` therefore has R expect the send (`expect()` / `arrived()`), and R
+is released only once every such message has been read. While it waits, it is
+out of the returns list and silent, and each `update()` severs what has
+arrived (#1657).
 
 The symmetric case — a *sending channel* is destroyed while its send to R
 is live — is simpler: the channel's destructor/teardown unlinks its own

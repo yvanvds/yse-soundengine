@@ -18,12 +18,14 @@
 // time.
 
 #include <doctest/doctest.h>
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <cstddef>
 #include <cstring>
 #include <memory>
 #include <new>
+#include <random>
 #include <string>
 #include <thread>
 #include <vector>
@@ -283,6 +285,51 @@ TEST_SUITE("channel") {
     // Final settle: every branch and leaf above must be reclaimed — the list
     // returning to its baseline is the completion signal, not a fixed count (#842).
     CHECK(drainUntil([before] { return reclaimedTo(before); }));
+  }
+
+  // ─── Moves that the audio thread reads in another order ──────────────────────
+
+  TEST_CASE("channel concurrency: moves, creates and destroys beside the audio thread make no loop "
+            "(issue #1658)") {
+    if (!TestHelpers::engineInit()) return;
+
+    // Each channel has its own message queue, and an update can run between two
+    // calls. So the audio thread can see `a` go below `b` before it sees `b` leave
+    // `a`. A loop of channels hung childrenToParent() when one of them was gone.
+    struct : YSE::logHandler {
+      void AddMessage(const std::string&) override {}
+    } quiet; // for the moves that are refused
+    YSE::Log().setHandler(&quiet);
+    const std::size_t before = YSE::CHANNEL::Manager().implementationCount();
+    std::atomic<bool> workerDone{false};
+
+    std::thread worker([&workerDone] {
+      std::array<std::unique_ptr<YSE::channel>, 6> channels;
+      // NOLINTNEXTLINE(bugprone-random-generator-seed,cert-msc51-cpp): the same each run
+      std::minstd_rand random(1658);
+      const auto pick = [&random](unsigned n) { return (std::size_t)(random() % n); };
+      for (int i = 0; i < 20000; ++i) {
+        auto& ch = channels[pick(6)];
+        auto& other = channels[pick(6)];
+        YSE::channel& parent = other == nullptr ? YSE::ChannelMusic() : *other;
+        if (ch == nullptr) {
+          ch = std::make_unique<YSE::channel>();
+          ch->create("moving", parent);
+        } else if (pick(8) == 0) {
+          ch.reset();
+        } else {
+          ch->moveTo(pick(3) == 0 ? YSE::ChannelMusic() : parent);
+        }
+        if (pick(20) == 0) std::this_thread::sleep_for(std::chrono::microseconds(50));
+      }
+      workerDone.store(true, std::memory_order_release);
+    });
+    while (!workerDone.load(std::memory_order_acquire))
+      drainChannels(1, 0);
+    worker.join();
+
+    CHECK(drainUntil([before] { return reclaimedTo(before); }));
+    YSE::Log().setHandler(nullptr);
   }
 
 } // TEST_SUITE("channel")

@@ -719,7 +719,8 @@ Per active voice, per block, the epic adds:
   `spread()` recomputes `finalGainCache` at most once per control tick,
   exactly the [#212][gh-202] optimisation that already spares a stationary
   sound ~5 of every 6 recomputations. A still note (static handler) costs
-  essentially one MAC pass over the bed.
+  essentially one MAC pass over the bed, for as long as the listener stays
+  still too: when that moves or turns, every voice recomputes (#1653).
 - **The mix cost is the honest new cost.** A mono voice summed into a mono
   aggregate was `O(bufferLen)`; spread across `D` device outputs it is
   `O(D × bufferLen)` per voice. For stereo `D = 2` this doubles the

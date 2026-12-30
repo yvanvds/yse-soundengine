@@ -88,6 +88,7 @@ namespace {
     m.send.target = target;
     m.send.slot = slot;
     m.send.preFader = preFader;
+    if (target != nullptr) target->expect(); // as send() does
     src.parseMessage(m);
   }
 

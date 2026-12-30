@@ -223,14 +223,46 @@ namespace YSE {
       Bool readyCheck();
 
       /** Will move all current subchannels and sounds to the parent channel.
-      This function is called from channelManager::update(), when objectStatus
-      is CIS_RELEASE. It is called again from the destructor, just in case, but
-      children should already be moved by then.
+      This function is called from sync(), once the interface is gone. It is
+      called again from the destructor, just in case, but children should already
+      be moved by then.
       */
       void childrenToParent();
 
       void removeInterface();
       void doThisWhenReady();
+
+      /** The channel that this one is created under. Before setup(). */
+      void startIn(implementationObject* channel) {
+        nextParent = channel;
+        nextParent->expect();
+      }
+
+      /** Connect this channel to the one that it goes to, if there is one. That
+          waits while the other is still below this one: each channel has its own
+          queue, so the move that takes the other away can be read later (issue
+          #1658). A loop would not be in the mix, and hang childrenToParent().
+          Returns whether it has moved. Audio thread, between blocks. */
+      Bool goToNextParent();
+
+      /** Whether goToNextParent() has to be called again. Audio thread. */
+      Bool isWaitingForParent() const {
+        return nextParent != nullptr;
+      }
+
+      /** A sound, channel or send is on its way here: the audio thread still has to
+          read this pointer (issue #1652). This channel is not deleted before it has
+          arrived(), also when its interface goes. Only for a channel that has its
+          interface. */
+      void expect() {
+        expected.fetch_add(1);
+      }
+
+      /** What was expected is here, or is gone. The last use of the pointer. Any
+          thread. */
+      void arrived() {
+        expected.fetch_sub(1);
+      }
 
       OBJECT_IMPLEMENTATION_STATE getStatus();
       void setStatus(OBJECT_IMPLEMENTATION_STATE value);
@@ -428,8 +460,9 @@ namespace YSE {
       void finalizeReturn();
 
       /**
-        Audio-thread teardown of every send this impl participates in, run at
-        OBJECT_RELEASE before the impl becomes eligible for the slow-pool delete.
+        Audio-thread teardown of every send this impl participates in, run by
+        sync() once the interface is gone, before the impl becomes eligible for
+        the slow-pool delete.
         Unlinks this channel's own active slots from their targets' registries,
         and — if this is a return — severs every slot pointing at it and unlinks
         it from the manager's returns list. Guarantees no live send slot
@@ -519,6 +552,12 @@ namespace YSE {
       Flt newVolume;
       Flt lastVolume;
 
+      // The channel that create() or the last moveTo() got, which expects this one
+      // until goToNextParent() connects it (issue #1657). Null after that, and for
+      // the master and a return.
+      CHANNEL::implementationObject* nextParent;
+      // The channel that this one is connected to. Null before that, and for the
+      // master. The main mix for a return, which is not connected to it.
       CHANNEL::implementationObject* parent;
       // True once the audio thread has called parent->connect(this) (i.e.
       // setMaster or a user-created subchannel made it into parent->children).
@@ -526,6 +565,9 @@ namespace YSE {
       // OBJECT_DELETE, so the slow-pool destructor skips parent->children
       // and parent->sounds traversal.
       std::atomic<bool> connectedToParent{false};
+
+      // How many expect() calls still wait for their arrived().
+      std::atomic<UInt> expected{0};
 
       // Intrusive lists keyed on the per-impl link fields — zero heap churn on
       // the audio-thread connect()/disconnect() paths (issue #194).

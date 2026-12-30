@@ -53,6 +53,17 @@ namespace YSE {
       implementationObject* addImplementation(channel* head);
       void setup(implementationObject* impl);
 
+      // The tree of the host: every create(), makeReturn(), moveTo() and destructor
+      // counts at once, while the audio thread can still have to read them (issue
+      // #1658). Not for the audio thread.
+      /** Note that @p impl goes to @p parent. Returns false, and changes nothing,
+          when that is @p impl itself or a channel below it: the two would be a loop
+          outside the mix. */
+      bool trySetHostParent(implementationObject* impl, implementationObject* parent);
+      /** Note that @p impl is destroyed: the channels under it go on to its parent.
+          Call it while @p impl still has its interface. */
+      void releaseHostParent(implementationObject* impl);
+
       // Audio-thread-only: reports whether there is anything to render. Reads
       // the audio-thread-owned toLoad/inUse lists, never the mutex-guarded
       // `implementations` list — reading that from the callback without the
@@ -259,6 +270,12 @@ namespace YSE {
       std::unordered_map<implementationObject*, std::unordered_map<implementationObject*, int>>
           returnEdges;
       std::unordered_map<implementationObject*, Int> returnGenPosted;
+
+      // The parent of each channel in the tree of the host, see trySetHostParent().
+      // The master has none. A mutex of its own: the delete job can hold
+      // implementationsMutex for long, and a destructor should not wait for that.
+      std::mutex hostParentsMutex;
+      std::unordered_map<implementationObject*, implementationObject*> hostParents;
 
       // Canonical list of all implementationObjects. Touched by main thread
       // (addImplementation emplace_front) and the slow-pool worker (setupJob

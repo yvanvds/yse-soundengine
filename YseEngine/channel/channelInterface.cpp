@@ -38,6 +38,7 @@ YSE::channel::~channel() {
     CHANNEL::Manager().unregisterReturnGraph(pimpl);
   }
   if (pimpl != nullptr) {
+    CHANNEL::Manager().releaseHostParent(pimpl);
     pimpl->removeInterface();
     pimpl = nullptr;
   }
@@ -60,10 +61,17 @@ YSE::channel& YSE::channel::create(const char* name, channel& parent, int sendSl
   _sendSlots = sendSlots < 0 ? 0 : sendSlots;
   _sends.assign((std::size_t)_sendSlots, SendMirror{});
 
+  // There is nothing that the audio thread can connect this one to (issue #1657).
+  if (parent.pimpl == nullptr) {
+    INTERNAL::LogImpl().emit(E_ERROR, "channel create: the parent is not valid; ignored");
+    return *this;
+  }
+
   pimpl = CHANNEL::Manager().addImplementation(this);
-  pimpl->parent = parent.pimpl;
+  CHANNEL::Manager().trySetHostParent(pimpl, parent.pimpl);
+  pimpl->startIn(parent.pimpl);
   // Control-thread writes applied before the impl is handed to the slow/audio
-  // threads (mirrors `parent`); setup() reads sendSlotCount on the slow pool.
+  // threads (mirrors startIn()); setup() reads sendSlotCount on the slow pool.
   pimpl->sendSlotCount = _sendSlots;
   CHANNEL::Manager().setup(pimpl);
   return *this;
@@ -83,6 +91,7 @@ YSE::channel& YSE::channel::makeReturn(const char* name, int sendSlots) {
   // parent to master keeps the impl's release/destructor guards well-defined
   // (they short-circuit on connectedToParent, which stays false for returns).
   pimpl->parent = CHANNEL::Manager().master().pimpl;
+  CHANNEL::Manager().trySetHostParent(pimpl, pimpl->parent);
   pimpl->isReturn = true;
   pimpl->sendSlotCount = _sendSlots;
   CHANNEL::Manager().setup(pimpl);
@@ -183,9 +192,21 @@ YSE::channel& YSE::channel::moveTo(channel& parent) {
   // A parent without an impl (outside a session, or left over from an earlier
   // one) has nothing for the audio thread's MOVE handler to connect to.
   if (pimpl == nullptr || parent.pimpl == nullptr) return *this;
+  if (_isReturn) {
+    INTERNAL::LogImpl().emit(E_ERROR,
+                             "channel move: a return bus has no place in the tree; ignored");
+    return *this;
+  }
+  if (!CHANNEL::Manager().trySetHostParent(pimpl, parent.pimpl)) {
+    INTERNAL::LogImpl().emit(E_ERROR,
+                             "channel move: the parent is this channel or is below it; ignored");
+    return *this;
+  }
+  // The message has the impl: the caller may destroy `parent` next (issue #1652).
+  parent.pimpl->expect();
   CHANNEL::messageObject m;
   m.ID = CHANNEL::MOVE;
-  m.ptrValue = &parent;
+  m.ptrValue = parent.pimpl;
   pimpl->sendMessage(m);
   return (*this);
 }
@@ -271,6 +292,8 @@ YSE::channel& YSE::channel::send(int slot, channel& returnBus, float level, bool
 
   // Post the wiring to the audio thread: ADD_SEND links the slot + back-reference
   // (ramp reset to silence), then SEND_LEVEL sets the target level so it fades in.
+  // The caller may destroy `returnBus` before that (issue #1657).
+  returnBus.pimpl->expect();
   {
     CHANNEL::messageObject msg;
     msg.ID = CHANNEL::ADD_SEND;

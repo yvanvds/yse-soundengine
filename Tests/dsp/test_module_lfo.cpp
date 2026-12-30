@@ -1,7 +1,8 @@
 // The LFO of an insert, dspObject::lfoType and lfoFrequency, for each module that
 // mixes with calculateImpact(). It advances one block for each block of audio,
 // whatever the number of channels, and each channel gets the same values (issue
-// #1642). It used to advance for each channel.
+// #1642). It used to advance for each channel. An insert that reads getLFO() as
+// well gets that same block (issue #1655).
 
 #include <doctest/doctest.h>
 
@@ -104,6 +105,43 @@ namespace {
     return out;
   }
 
+  // An insert of one's own that reads the LFO, and mixes silence into the signal.
+  struct Reader : YSE::DSP::dspObject {
+    void create() override {}
+    void process(MULTICHANNELBUFFER& buffer) override {
+      const UInt length = buffer[0].getLength();
+      if (reads) {
+        YSE::DSP::buffer& block = getLFO(length);
+        lfo.insert(lfo.end(), block.getPtr(), block.getPtr() + length);
+        // To scale it is of no effect on the mix.
+        block *= 0.25f;
+      }
+      if (!mixes) return;
+      for (std::size_t ch = 0; ch < buffer.size(); ++ch) {
+        YSE::DSP::buffer wet(length);
+        calculateImpact(buffer[ch], wet, ch);
+      }
+    }
+    bool reads = true;
+    bool mixes = true;
+    std::vector<float> lfo;
+  };
+
+  // Ones through the insert: each channel comes out as 1 minus the gain of the mix.
+  std::vector<std::vector<float>> mixOnes(YSE::DSP::dspObject& m, std::size_t channels, UInt length,
+                                          int blocks) {
+    std::vector<std::vector<float>> out(channels);
+    MULTICHANNELBUFFER buffer(channels, YSE::DSP::buffer(length));
+    for (int i = 0; i < blocks; ++i) {
+      for (YSE::DSP::buffer& b : buffer)
+        b = 1.f;
+      m.process(buffer);
+      for (std::size_t ch = 0; ch < channels; ++ch)
+        out[ch].insert(out[ch].end(), buffer[ch].getPtr(), buffer[ch].getPtr() + length);
+    }
+    return out;
+  }
+
   // Longer than the pieces that the saturation and the compressor work in, too.
   constexpr UInt LENGTHS[] = {YSE::STANDARD_BUFFERSIZE, 300};
   // Less than the pre-delay of the reverb at 44.1 kHz.
@@ -173,6 +211,70 @@ TEST_SUITE("dsp") {
         for (const std::vector<float>& channel : out)
           CHECK(channel == out[0]);
       }
+    }
+  }
+
+  TEST_CASE("insert LFO: getLFO() and the mix get the same block, once for each block (#1655)") {
+    using namespace YSE::DSP;
+    constexpr int BLOCKS = 40;
+    for (const LFO_TYPE type :
+         {LFO_NONE, LFO_SAW, LFO_SAW_REVERSED, LFO_TRIANGLE, LFO_SINE, LFO_SQUARE, LFO_RANDOM}) {
+      CAPTURE(type);
+      for (const UInt length : LENGTHS) {
+        CAPTURE(length);
+        for (const std::size_t channels : {1u, 2u, 6u}) {
+          CAPTURE(channels);
+          Reader both;
+          both.impact(0.8f).lfoType(type).lfoFrequency(20.f);
+          const auto out = mixOnes(both, channels, length, BLOCKS);
+
+          REQUIRE(both.lfo.size() == out[0].size());
+          float most = 0.f;
+          for (const std::vector<float>& channel : out)
+            for (std::size_t i = 0; i < channel.size(); ++i)
+              most = std::max(most, std::abs(channel[i] - (1.f - 0.8f * both.lfo[i])));
+          CHECK(most < 1e-6f);
+
+          if (type == LFO_RANDOM) continue;
+          // The rate is that of an LFO on its own, and of an insert that only mixes.
+          YSE::DSP::lfo plain;
+          std::vector<float> expected;
+          for (int i = 0; i < BLOCKS; ++i) {
+            const Flt* const p = plain(type, 20.f, length).getPtr();
+            expected.insert(expected.end(), p, p + length);
+          }
+          CHECK(both.lfo == expected);
+          Reader mixer;
+          mixer.reads = false;
+          mixer.impact(0.8f).lfoType(type).lfoFrequency(20.f);
+          CHECK(mixOnes(mixer, channels, length, BLOCKS) == out);
+        }
+      }
+    }
+  }
+
+  TEST_CASE("insert LFO: an insert that reads or mixes in some blocks only (#1655)") {
+    constexpr UInt LENGTH = YSE::STANDARD_BUFFERSIZE;
+    YSE::DSP::lfo plain;
+    Reader m;
+    m.lfoType(YSE::DSP::LFO_SAW).lfoFrequency(20.f);
+    // One that never mixes gets the next block at each call.
+    m.mixes = false;
+    mixOnes(m, 2, LENGTH, 3);
+    for (int i = 0; i < 3; ++i)
+      CHECK(m.lfo[static_cast<std::size_t>(i) * LENGTH] ==
+            plain(YSE::DSP::LFO_SAW, 20.f).getPtr()[0]);
+
+    // Read and mixed, only mixed, and read and mixed again: one block each.
+    m.mixes = true;
+    for (const bool reads : {true, false, true}) {
+      CAPTURE(reads);
+      m.reads = reads;
+      const float expected = plain(YSE::DSP::LFO_SAW, 20.f).getPtr()[0];
+      const auto out = mixOnes(m, 2, LENGTH, 1);
+      for (const std::vector<float>& channel : out)
+        CHECK(channel[0] == doctest::Approx(1.f - expected));
+      if (reads) CHECK(m.lfo[m.lfo.size() - LENGTH] == expected);
     }
   }
 

@@ -32,17 +32,24 @@
 // it as a pass.
 
 #include <doctest/doctest.h>
+#include <array>
 #include <chrono>
+#include <cstddef>
+#include <initializer_list>
 #include <memory>
+#include <optional>
+#include <random>
 #include <string>
 #include <thread>
 #include <vector>
 
+#include "support/pool_blocker.hpp"
 #include "support/reverb_block.hpp"
 #include "support/timer_pacing.hpp"
 
 #include "yse.hpp"
 #include "channel/channelInterface.hpp"
+#include "channel/channelManager.h"
 #include "internal/namedBus.h"
 #include "patcher/pHandle.hpp"
 #include "patcher/pObjectList.hpp"
@@ -63,6 +70,10 @@
 #include "yse_c/yse_channel.h"
 #include "yse_c/yse_clip.h"
 #include "yse_c/yse_common.h"
+#include "yse_c/yse_dsp.h"
+#include "yse_c/yse_patcher.h"
+#include "yse_c/yse_sound.h"
+#include "yse_c/yse_synth.h"
 #include "yse_c/yse_system.h"
 
 // Absolute path to the WAV fixture injected by CMake; falls back to a relative
@@ -1345,6 +1356,816 @@ TEST_SUITE("lifecycle") {
     late.Clear();
     CHECK(count("patcher.renamed1645.probe") == 0);
     CHECK(count("patcher.renamed1645.cutoff") == 0);
+    YSE::System().close();
+  }
+
+  // A mono source that plays 0.5 from the start (issue #1652).
+  struct ConstantSource1652 : YSE::DSP::dspSourceObject {
+    ConstantSource1652() : dspSourceObject(1) {}
+    void process(YSE::SOUND_STATUS& intent) override {
+      if (intent == YSE::SS_WANTSTOPLAY || intent == YSE::SS_WANTSTORESTART)
+        intent = YSE::SS_PLAYING;
+      if (intent == YSE::SS_WANTSTOSTOP) intent = YSE::SS_STOPPED;
+      samples[0] = 0.5f;
+    }
+    void frequency(Flt) override {}
+  };
+
+  static void tick1652() {
+    YSE::System().update();
+    YSE::System().renderOffline(1);
+  }
+
+  // Whether the only sound there is comes to play on this channel.
+  static bool heardOn1652(YSE::channel & ch) {
+    return TestHelpers::pacedPump(
+        3000, [&ch] { return ch.getPeakLinearPost() > 0.f; }, tick1652, 1);
+  }
+
+  // Whether all channels that a case made are deleted again.
+  static bool channelsBackTo1652(std::size_t count) {
+    return TestHelpers::pacedPump(
+        3000, [count] { return YSE::CHANNEL::Manager().implementationCount() <= count; }, tick1652,
+        1);
+  }
+
+  // Regression test for issue #1652: a sound went to a channel without an
+  // implementation, and the audio thread called that.
+  TEST_CASE("lifecycle: a sound does not go to a channel that is not valid (issue #1652)") {
+    YSE::System().close(); // normalize to a closed engine
+
+    ConstantSource1652 source;
+    YSE::DSP::buffer audio(512);
+    MULTICHANNELBUFFER stereo(2, YSE::DSP::buffer(512));
+    YSE::patcher patch;
+    patch.create(1);
+    YSE::synth synth;
+    YSE::sound sound;
+
+    // Without a session the main mix is not valid either.
+    sound.create(source);
+    CHECK_FALSE(sound.isValid());
+
+    YSE::channel never;
+    YSE::channel stale;
+    if (!YSE::System().initOffline()) return; // no offline device on this host
+    stale.create("stale1652", YSE::ChannelMaster());
+    YSE::System().close();
+    REQUIRE(YSE::System().initOffline());
+    for (int i = 0; i < 20; ++i)
+      tick1652();
+
+    for (YSE::channel* ch : {&never, &stale}) {
+      CAPTURE(ch == &stale);
+      REQUIRE_FALSE(ch->isValid());
+      sound.create(WAV_FIXTURE, ch, true, 0.25f);
+      CHECK_FALSE(sound.isValid());
+      CHECK_FALSE(sound.looping());
+      sound.create(audio, ch);
+      CHECK_FALSE(sound.isValid());
+      sound.create(stereo, ch);
+      CHECK_FALSE(sound.isValid());
+      sound.create(source, ch);
+      CHECK_FALSE(sound.isValid());
+      sound.create(patch, ch);
+      CHECK_FALSE(sound.isValid());
+      sound.create(synth, ch);
+      CHECK_FALSE(sound.isValid());
+      for (int i = 0; i < 20; ++i)
+        tick1652();
+    }
+
+    // Nothing has taken the patcher.
+    sound.create(patch, &YSE::ChannelFX());
+    CHECK(sound.isValid());
+
+    // A move is refused too: the sound stays, and still moves after that.
+    {
+      YSE::sound mover;
+      mover.create(source, &YSE::ChannelFX());
+      mover.relative(true);
+      mover.play();
+      REQUIRE(heardOn1652(YSE::ChannelFX()));
+      mover.moveTo(never);
+      mover.moveTo(stale);
+      tick1652();
+      CHECK(YSE::ChannelFX().getPeakLinearPost() > 0.f);
+      mover.moveTo(YSE::ChannelMusic());
+      tick1652();
+      CHECK(YSE::ChannelFX().getPeakLinearPost() == 0.f);
+      CHECK(YSE::ChannelMusic().getPeakLinearPost() > 0.f);
+    }
+    YSE::System().close();
+  }
+
+  // The C API says why.
+  TEST_CASE("lifecycle: C API: a sound does not load on a channel that is not valid "
+            "(issue #1652)") {
+    YSE::System().close(); // normalize to a closed engine
+    if (!YSE::System().initOffline()) return; // no offline device on this host
+
+    YSE::channel never;
+    YseChannel* ch = reinterpret_cast<YseChannel*>(&never);
+    YseSound* sound = yse_sound_create();
+    YsePatcher* patch = yse_patcher_create();
+    YseSynth* synth = yse_synth_create();
+    YseDspBuffer* buffer = yse_dsp_buffer_create(512, 0);
+    YseDspBuffer* const channels[] = {buffer, buffer};
+    YseDspMultiBuffer* stereo = yse_dsp_multi_buffer_create(channels, 2);
+    REQUIRE(sound != nullptr);
+    REQUIRE(patch != nullptr);
+    REQUIRE(synth != nullptr);
+    REQUIRE(buffer != nullptr);
+    REQUIRE(stereo != nullptr);
+    REQUIRE(yse_patcher_init(patch, 1) == YSE_OK);
+
+    const auto refused = [&](YseStatus status) {
+      CHECK(status == YSE_ERR_INVALID_ARGUMENT);
+      CHECK(std::string(yse_last_error()).find("channel is not valid") != std::string::npos);
+      CHECK(yse_sound_is_valid(sound) == 0);
+      yse_clear_last_error();
+    };
+    yse_clear_last_error();
+    refused(yse_sound_load_file(sound, WAV_FIXTURE, ch, 0, 1.f, 0));
+    refused(yse_sound_load_buffer(sound, buffer, ch, 0, 1.f));
+    refused(yse_sound_load_multi_buffer(sound, stereo, ch, 0, 1.f));
+    refused(yse_sound_load_patcher(sound, patch, ch, 1.f));
+    refused(yse_synth_attach_to_sound(synth, sound, ch, 1.f));
+    // The refused attach did not seal the voices.
+    CHECK(yse_synth_add_voices_sine(synth, 1, 0, 0, 127, 0.f, 0.f, 1.f, 0.f) == YSE_OK);
+
+    CHECK(yse_synth_attach_to_sound(synth, sound, yse_channel_fx(), 1.f) == YSE_OK);
+    yse_sound_move_to(sound, ch);
+    for (int i = 0; i < 20; ++i)
+      tick1652();
+    CHECK(yse_sound_is_valid(sound) == 1);
+
+    yse_sound_destroy(sound);
+    // A patcher that a refused load did not keep.
+    sound = yse_sound_create();
+    CHECK(yse_sound_load_patcher(sound, patch, nullptr, 1.f) == YSE_OK);
+    yse_sound_destroy(sound);
+    yse_synth_destroy(synth);
+    yse_patcher_destroy(patch);
+    yse_dsp_buffer_destroy(buffer);
+    yse_dsp_multi_buffer_destroy(stereo);
+
+    // Without a session there is no main mix.
+    YSE::System().close();
+    sound = yse_sound_create();
+    refused(yse_sound_load_file(sound, WAV_FIXTURE, nullptr, 0, 1.f, 0));
+    yse_sound_destroy(sound);
+  }
+
+  // Regression test for issue #1652: the move gave the audio thread a pointer to
+  // the channel of the host, who can destroy that before the next update.
+  TEST_CASE("lifecycle: a sound goes on to the parent of a channel that is destroyed on its way "
+            "there (issue #1652)") {
+    YSE::System().close(); // normalize to a closed engine
+    if (!YSE::System().initOffline()) return; // no offline device on this host
+    REQUIRE(channelsBackTo1652(6)); // the pre-built ones
+
+    // Whether the sound was live already, or still loaded when its channel went.
+    for (const bool live : {true, false}) {
+      // Whether it was created on that channel, or moved there.
+      for (const bool created : {false, true}) {
+        if (live && created) continue; // it is on the channel then
+        CAPTURE(live);
+        CAPTURE(created);
+        ConstantSource1652 source;
+        {
+          auto target = std::make_unique<YSE::channel>();
+          target->create("target1652", YSE::ChannelMusic());
+          for (int i = 0; i < 20; ++i) {
+            tick1652();
+            TestHelpers::paceWindow(1);
+          }
+
+          TestHelpers::PoolBlocker worker;
+          if (!live) REQUIRE(worker.Park());
+          YSE::sound sound;
+          sound.create(source, created ? target.get() : &YSE::ChannelFX());
+          sound.relative(true);
+          sound.play();
+          if (live) REQUIRE(heardOn1652(YSE::ChannelFX()));
+
+          if (!created) sound.moveTo(*target);
+          target.reset();
+          // Long enough for the channel to be deleted.
+          for (int i = 0; i < 20; ++i)
+            tick1652();
+          if (!live) worker.Unpark();
+
+          CHECK(heardOn1652(YSE::ChannelMusic()));
+          CHECK(YSE::ChannelFX().getPeakLinearPost() == 0.f);
+          // It is the only sound, and the channel does not wait for it any more.
+          CHECK(channelsBackTo1652(6));
+          sound.moveTo(YSE::ChannelFX());
+          CHECK(heardOn1652(YSE::ChannelFX()));
+        }
+      }
+    }
+    YSE::System().close();
+  }
+
+  // The same for a channel that moves, and for a move in two steps (issue #1652).
+  TEST_CASE("lifecycle: a channel goes on to the parent of a channel that is destroyed on its way "
+            "there (issue #1652)") {
+    YSE::System().close(); // normalize to a closed engine
+    if (!YSE::System().initOffline()) return; // no offline device on this host
+    REQUIRE(channelsBackTo1652(6)); // the pre-built ones
+
+    for (const bool both : {false, true}) {
+      CAPTURE(both);
+      ConstantSource1652 source;
+      auto group = std::make_unique<YSE::channel>();
+      auto parent = std::make_unique<YSE::channel>();
+      group->create("group1652", YSE::ChannelFX());
+      parent->create("parent1652", YSE::ChannelMusic());
+      YSE::sound sound;
+      sound.create(source, both ? &YSE::ChannelVoice() : group.get());
+      sound.relative(true);
+      sound.play();
+      REQUIRE(heardOn1652(both ? YSE::ChannelVoice() : YSE::ChannelFX()));
+
+      if (both) sound.moveTo(*group);
+      group->moveTo(*parent);
+      parent.reset();
+      if (both) group.reset();
+      CHECK(heardOn1652(YSE::ChannelMusic()));
+      CHECK(YSE::ChannelFX().getPeakLinearPost() == 0.f);
+      group.reset();
+      CHECK(channelsBackTo1652(6));
+      CHECK(heardOn1652(YSE::ChannelMusic()));
+    }
+    YSE::System().close();
+  }
+
+  // Regression test for issue #1652: moveTo() did nothing for a channel at the
+  // address of the one the sound was moved to before, which is gone.
+  TEST_CASE("lifecycle: a sound moves to a new channel at the address of an old one "
+            "(issue #1652)") {
+    YSE::System().close(); // normalize to a closed engine
+    if (!YSE::System().initOffline()) return; // no offline device on this host
+    {
+      ConstantSource1652 source;
+      std::optional<YSE::channel> target;
+      target.emplace();
+      target->create("old1652", YSE::ChannelFX());
+      YSE::sound sound;
+      sound.create(source);
+      sound.relative(true);
+      sound.play();
+      sound.moveTo(*target);
+      REQUIRE(heardOn1652(*target));
+
+      target.emplace();
+      target->create("new1652", YSE::ChannelMusic());
+      sound.moveTo(*target);
+      CHECK(heardOn1652(*target));
+      CHECK(heardOn1652(YSE::ChannelMusic()));
+      CHECK(YSE::ChannelFX().getPeakLinearPost() == 0.f);
+    }
+    YSE::System().close();
+  }
+
+  // A channel waits for the sounds that are on their way to it, also for one that
+  // never arrives (issue #1652).
+  TEST_CASE("lifecycle: a channel is deleted when the sound it waits for is gone (issue #1652)") {
+    YSE::System().close(); // normalize to a closed engine
+    if (!YSE::System().initOffline()) return; // no offline device on this host
+    REQUIRE(channelsBackTo1652(6)); // the pre-built ones
+    {
+      ConstantSource1652 source;
+      YSE::DSP::buffer empty(0);
+      YSE::channel target;
+      target.create("target1652", YSE::ChannelMusic());
+      YSE::sound refused; // while it loads
+      refused.create(empty, &target);
+      refused.moveTo(target);
+      YSE::sound missing;
+      missing.create("no such file 1652.wav", &target);
+      CHECK_FALSE(missing.isValid());
+
+      TestHelpers::PoolBlocker worker;
+      REQUIRE(worker.Park());
+      YSE::sound sound;
+      sound.create(source, &target);
+      sound.moveTo(target);
+      YSE::channel child;
+      child.create("child1652", YSE::ChannelFX());
+      child.moveTo(target);
+    } // all of them destroyed here, the channel last
+    CHECK(channelsBackTo1652(6));
+    YSE::System().close();
+  }
+
+  // A return is not in the tree, but what was moved to it goes on to the main mix
+  // when it is destroyed (issue #1652).
+  TEST_CASE("lifecycle: a sound leaves a return that is destroyed (issue #1652)") {
+    YSE::System().close(); // normalize to a closed engine
+    if (!YSE::System().initOffline()) return; // no offline device on this host
+    REQUIRE(channelsBackTo1652(6)); // the pre-built ones
+    {
+      ConstantSource1652 source;
+      auto bus = std::make_unique<YSE::channel>();
+      bus->makeReturn("return1652");
+      YSE::sound sound;
+      sound.create(source);
+      sound.relative(true);
+      sound.play();
+      REQUIRE(heardOn1652(YSE::ChannelMaster()));
+      sound.moveTo(*bus);
+      for (int i = 0; i < 20; ++i) {
+        tick1652();
+        TestHelpers::paceWindow(1);
+      }
+      bus.reset();
+      CHECK(channelsBackTo1652(6));
+      CHECK(heardOn1652(YSE::ChannelMaster()));
+      sound.moveTo(YSE::ChannelMusic());
+      CHECK(heardOn1652(YSE::ChannelMusic()));
+    }
+    YSE::System().close();
+  }
+
+  // Regression test for issue #1657: the audio thread connected a new channel to a
+  // parent without an implementation.
+  TEST_CASE("lifecycle: a channel is not created under one that is not valid (issue #1657)") {
+    YSE::System().close(); // normalize to a closed engine
+
+    YSE::channel child;
+    // Without a session the main mix is not valid either.
+    child.create("child1657", YSE::ChannelMaster());
+    CHECK_FALSE(child.isValid());
+
+    YSE::channel never;
+    YSE::channel stale;
+    if (!YSE::System().initOffline()) return; // no offline device on this host
+    stale.create("stale1657", YSE::ChannelMaster());
+    YSE::System().close();
+    REQUIRE(YSE::System().initOffline());
+    REQUIRE(channelsBackTo1652(6)); // the pre-built ones
+
+    for (YSE::channel* parent : {&never, &stale, &child}) {
+      REQUIRE_FALSE(parent->isValid());
+      child.create("child1657", *parent);
+      CHECK_FALSE(child.isValid());
+      CHECK(YSE::CHANNEL::Manager().implementationCount() == 6);
+      for (int i = 0; i < 20; ++i)
+        tick1652();
+    }
+
+    // The C API says why.
+    for (const bool sends : {false, true}) {
+      CAPTURE(sends);
+      YseChannel* parent = reinterpret_cast<YseChannel*>(&never);
+      yse_clear_last_error();
+      CHECK((sends ? yse_channel_create_with_sends("child1657", parent, 2)
+                   : yse_channel_create("child1657", parent)) == nullptr);
+      CHECK(std::string(yse_last_error()).find("parent is not valid") != std::string::npos);
+    }
+    yse_clear_last_error();
+
+    // A refused channel can still be created.
+    {
+      ConstantSource1652 source;
+      child.create("child1657", YSE::ChannelMusic());
+      CHECK(child.isValid());
+      YSE::sound sound;
+      sound.create(source, &child);
+      sound.relative(true);
+      sound.play();
+      CHECK(heardOn1652(YSE::ChannelMusic()));
+    }
+    YSE::System().close();
+  }
+
+  // Regression test for issue #1657: a channel that was still being prepared was
+  // connected to a parent that was deleted.
+  TEST_CASE("lifecycle: a new channel goes on to the parent of a parent that is destroyed "
+            "(issue #1657)") {
+    YSE::System().close(); // normalize to a closed engine
+    if (!YSE::System().initOffline()) return; // no offline device on this host
+    REQUIRE(channelsBackTo1652(6)); // the pre-built ones
+
+    // Whether the parent was live already, or still prepared as well.
+    for (const bool live : {true, false}) {
+      CAPTURE(live);
+      ConstantSource1652 source;
+      auto outer = std::make_unique<YSE::channel>();
+      auto parent = std::make_unique<YSE::channel>();
+      {
+        TestHelpers::PoolBlocker worker;
+        if (!live) REQUIRE(worker.Park());
+        outer->create("outer1657", YSE::ChannelMusic());
+        parent->create("parent1657", *outer);
+        if (live) {
+          for (int i = 0; i < 20; ++i) {
+            tick1652();
+            TestHelpers::paceWindow(1);
+          }
+          REQUIRE(worker.Park());
+        }
+        YSE::channel child;
+        child.create("child1657", *parent);
+        YSE::sound sound;
+        sound.create(source, &child);
+        sound.relative(true);
+        sound.play();
+        parent.reset();
+        outer.reset();
+        // Long enough for the parents to be deleted.
+        for (int i = 0; i < 20; ++i)
+          tick1652();
+        worker.Unpark();
+
+        CHECK(heardOn1652(YSE::ChannelMusic()));
+        CHECK(child.getPeakLinearPost() > 0.f);
+        CHECK(channelsBackTo1652(7)); // the child is still there
+      }
+      CHECK(channelsBackTo1652(6));
+    }
+    YSE::System().close();
+  }
+
+  // Regression test for issue #1657: the send gave the audio thread a pointer to a
+  // return that was deleted before the message was read.
+  TEST_CASE("lifecycle: a send to a return that is destroyed does nothing (issue #1657)") {
+    YSE::System().close(); // normalize to a closed engine
+    if (!YSE::System().initOffline()) return; // no offline device on this host
+    REQUIRE(channelsBackTo1652(6)); // the pre-built ones
+    {
+      ConstantSource1652 source;
+      YSE::channel sender;
+      sender.create("sender1657", YSE::ChannelFX());
+      sender.setVolume(0.f); // only a pre-fader send is heard
+      YSE::sound sound;
+      sound.create(source, &sender);
+      sound.relative(true);
+      sound.play();
+      const auto silent = [] {
+        // The fader of the sender, and a send that was made just before, end in a block.
+        tick1652();
+        tick1652();
+        return YSE::ChannelMaster().getPeakLinearPost() == 0.f;
+      };
+      REQUIRE(TestHelpers::pacedPump(
+          3000, [&sender] { return sender.getPeakLinearPre() > 0.f; }, tick1652, 1));
+      REQUIRE(silent());
+
+      // Whether the return was live already, or still prepared.
+      for (const bool live : {true, false}) {
+        CAPTURE(live);
+        TestHelpers::PoolBlocker worker;
+        if (!live) REQUIRE(worker.Park());
+        auto bus = std::make_unique<YSE::channel>();
+        bus->makeReturn("return1657");
+        if (live) {
+          sender.send(1, *bus, 1.f, true);
+          REQUIRE(heardOn1652(YSE::ChannelMaster()));
+          REQUIRE(worker.Park());
+        }
+        sender.send(0, *bus, 1.f, true);
+        // Neither of these reads its message before the return is gone.
+        YSE::channel late;
+        late.create("late1657", YSE::ChannelFX());
+        late.send(0, *bus, 1.f);
+        YSE::channel onward;
+        onward.makeReturn("onward1657");
+        onward.send(0, *bus, 1.f);
+        bus.reset();
+        // It is not heard while the engine waits for those two either.
+        CHECK(silent());
+        for (int i = 0; i < 20; ++i)
+          tick1652();
+        worker.Unpark();
+        // Only the sender, the late channel and the other return are left.
+        CHECK(channelsBackTo1652(9));
+        CHECK(silent());
+
+        // The slot still takes another return.
+        sender.send(0, onward, 1.f, true);
+        CHECK(heardOn1652(YSE::ChannelMaster()));
+      }
+      CHECK(channelsBackTo1652(7));
+    }
+    CHECK(channelsBackTo1652(6));
+    YSE::System().close();
+  }
+
+  // A sender that is destroyed before it reads the message (issue #1657).
+  TEST_CASE("lifecycle: a return is deleted when the channel that sends to it is gone "
+            "(issue #1657)") {
+    YSE::System().close(); // normalize to a closed engine
+    if (!YSE::System().initOffline()) return; // no offline device on this host
+    REQUIRE(channelsBackTo1652(6)); // the pre-built ones
+    {
+      YSE::channel bus;
+      bus.makeReturn("return1657");
+      YSE::channel sender;
+      sender.create("sender1657", YSE::ChannelFX());
+      sender.send(0, bus, 1.f);
+    } // both of them destroyed here, the return last
+    CHECK(channelsBackTo1652(6));
+    YSE::System().close();
+  }
+
+  // Counts the moves that the engine refuses, while it is here (issue #1658).
+  class RefusedMoves1658 : public YSE::logHandler {
+  public:
+    RefusedMoves1658() {
+      YSE::Log().setHandler(this);
+    }
+    ~RefusedMoves1658() override {
+      YSE::Log().setHandler(nullptr);
+    }
+    RefusedMoves1658(const RefusedMoves1658&) = delete;
+    RefusedMoves1658& operator=(const RefusedMoves1658&) = delete;
+
+    void AddMessage(const std::string& message) override {
+      if (message.find("channel move") != std::string::npos) ++count;
+    }
+    int count = 0;
+  };
+
+  // Until every channel that was just made is in the tree.
+  static void settle1658() {
+    for (int i = 0; i < 20; ++i) {
+      tick1652();
+      TestHelpers::paceWindow(1);
+    }
+  }
+
+  // Whether the only sound there is comes to play on all of these.
+  static bool heardOnAll1658(std::initializer_list<YSE::channel*> channels) {
+    return TestHelpers::pacedPump(
+        3000,
+        [&channels] {
+          for (YSE::channel* ch : channels)
+            if (ch->getPeakLinearPost() == 0.f) return false;
+          return true;
+        },
+        tick1652, 1);
+  }
+
+  // Regression test for issue #1658: each of these moves broke the mix, hung the
+  // audio thread or left a deleted channel in the tree.
+  TEST_CASE("lifecycle: a channel does not move to itself or below itself, and a return does not "
+            "move (issue #1658)") {
+    YSE::System().close(); // normalize to a closed engine
+    if (!YSE::System().initOffline()) return; // no offline device on this host
+    REQUIRE(channelsBackTo1652(6)); // the pre-built ones
+    {
+      ConstantSource1652 source;
+      YSE::channel top;
+      YSE::channel middle;
+      YSE::channel leaf;
+      YSE::channel bus;
+      top.create("top1658", YSE::ChannelFX());
+      middle.create("middle1658", top);
+      leaf.create("leaf1658", middle);
+      bus.makeReturn("return1658");
+      YSE::sound sound;
+      sound.create(source, &leaf);
+      sound.relative(true);
+      sound.play();
+      REQUIRE(heardOnAll1658({&leaf, &middle, &top, &YSE::ChannelFX(), &YSE::ChannelMaster()}));
+
+      struct Move {
+        YSE::channel& ch;
+        YSE::channel& parent;
+      };
+      const Move moves[] = {
+          {top, top},
+          {top, middle},
+          {top, leaf},
+          {leaf, leaf},
+          {YSE::ChannelMaster(), YSE::ChannelMaster()},
+          {YSE::ChannelMaster(), YSE::ChannelMusic()},
+          {YSE::ChannelMaster(), leaf},
+          {YSE::ChannelMaster(), bus},
+          {bus, YSE::ChannelFX()},
+          {bus, leaf},
+          {bus, bus},
+      };
+      for (const bool c : {false, true}) {
+        CAPTURE(c);
+        int index = 0;
+        for (const Move& move : moves) {
+          CAPTURE(index++);
+          RefusedMoves1658 refused;
+          if (c)
+            yse_channel_move_to(reinterpret_cast<YseChannel*>(&move.ch),
+                                reinterpret_cast<YseChannel*>(&move.parent));
+          else
+            move.ch.moveTo(move.parent);
+          CHECK(refused.count == 1);
+          tick1652();
+          tick1652();
+          for (YSE::channel* ch : {&leaf, &middle, &top, &YSE::ChannelFX(), &YSE::ChannelMaster()})
+            CHECK(ch->getPeakLinearPost() > 0.f);
+        }
+      }
+
+      // The mix goes on: it was the last block again and again.
+      sound.moveTo(YSE::ChannelMusic());
+      tick1652();
+      tick1652();
+      CHECK(top.getPeakLinearPost() == 0.f);
+      CHECK(YSE::ChannelFX().getPeakLinearPost() == 0.f);
+      sound.moveTo(leaf);
+
+      // A move that is allowed still works, and takes all that is below along.
+      RefusedMoves1658 refused;
+      top.moveTo(YSE::ChannelMusic());
+      CHECK(refused.count == 0);
+      CHECK(heardOnAll1658({&leaf, &middle, &top, &YSE::ChannelMusic()}));
+      CHECK(YSE::ChannelFX().getPeakLinearPost() == 0.f);
+    } // the return goes first, and top last
+    CHECK(channelsBackTo1652(6));
+    for (int i = 0; i < 5; ++i)
+      tick1652();
+    CHECK(YSE::ChannelMaster().getPeakLinearPost() == 0.f);
+    YSE::System().close();
+  }
+
+  // The tree that counts is the one after every call so far, also when the audio
+  // thread has read none of them (issue #1658).
+  TEST_CASE("lifecycle: a move is checked against the calls before it (issue #1658)") {
+    YSE::System().close(); // normalize to a closed engine
+    if (!YSE::System().initOffline()) return; // no offline device on this host
+    REQUIRE(channelsBackTo1652(6)); // the pre-built ones
+
+    // The audio thread reads the calls channel by channel, the last created first.
+    for (const bool swap : {false, true}) {
+      CAPTURE(swap);
+      ConstantSource1652 source;
+      auto a = std::make_unique<YSE::channel>();
+      auto b = std::make_unique<YSE::channel>();
+      (swap ? b : a)->create("first1658", YSE::ChannelFX());
+      settle1658();
+      (swap ? a : b)->create("second1658", YSE::ChannelFX());
+      settle1658();
+      YSE::sound sound;
+      sound.create(source, a.get());
+      sound.relative(true);
+      sound.play();
+      REQUIRE(heardOnAll1658({a.get(), &YSE::ChannelFX()}));
+      RefusedMoves1658 refused;
+
+      // Two that would make a loop: the second one is refused.
+      a->moveTo(*b);
+      b->moveTo(*a);
+      CHECK(refused.count == 1);
+      CHECK(heardOnAll1658({a.get(), b.get(), &YSE::ChannelFX()}));
+
+      // They change places: b leaves before a goes below it.
+      a->moveTo(YSE::ChannelVoice());
+      b->moveTo(*a);
+      CHECK(refused.count == 1);
+      sound.moveTo(*b);
+      CHECK(heardOnAll1658({b.get(), a.get(), &YSE::ChannelVoice()}));
+      b->moveTo(YSE::ChannelMusic());
+      a->moveTo(*b);
+      CHECK(refused.count == 1);
+      sound.moveTo(*a);
+      CHECK(heardOnAll1658({a.get(), b.get(), &YSE::ChannelMusic()}));
+      CHECK(YSE::ChannelVoice().getPeakLinearPost() == 0.f);
+
+      // The same, and both are destroyed before any of it is read. The sound goes on
+      // to where they went.
+      a->moveTo(YSE::ChannelGui());
+      b->moveTo(*a);
+      CHECK(refused.count == 1);
+      sound.moveTo(*b);
+      (swap ? a : b).reset();
+      (swap ? b : a).reset();
+      CHECK(heardOnAll1658({&YSE::ChannelGui()}));
+      CHECK(channelsBackTo1652(6));
+      CHECK(YSE::ChannelMusic().getPeakLinearPost() == 0.f);
+    }
+
+    // Below a channel that is destroyed, and below one that is still prepared.
+    ConstantSource1652 source;
+    auto top = std::make_unique<YSE::channel>();
+    auto middle = std::make_unique<YSE::channel>();
+    auto leaf = std::make_unique<YSE::channel>();
+    top->create("top1658", YSE::ChannelFX());
+    middle->create("middle1658", *top);
+    leaf->create("leaf1658", *middle);
+    YSE::sound sound;
+    sound.create(source, top.get());
+    sound.relative(true);
+    sound.play();
+    settle1658();
+    REQUIRE(heardOnAll1658({top.get(), &YSE::ChannelFX()}));
+    RefusedMoves1658 refused;
+    middle.reset();
+    top->moveTo(*leaf);
+    CHECK(refused.count == 1);
+    YSE::channel fresh;
+    fresh.create("fresh1658", *leaf);
+    top->moveTo(fresh);
+    CHECK(refused.count == 2);
+    leaf->moveTo(YSE::ChannelMusic());
+    top->moveTo(fresh);
+    leaf.reset();
+    CHECK(refused.count == 2);
+    CHECK(heardOnAll1658({top.get(), &fresh, &YSE::ChannelMusic()}));
+    CHECK(YSE::ChannelFX().getPeakLinearPost() == 0.f);
+    CHECK(channelsBackTo1652(8));
+    YSE::System().close();
+  }
+
+  // Any mix of creates, moves and destroys that is queued before one update ends in
+  // the tree that the calls describe (issue #1658).
+  TEST_CASE("lifecycle: the tree follows any order of creates, moves and destroys "
+            "(issue #1658)") {
+    YSE::System().close(); // normalize to a closed engine
+    if (!YSE::System().initOffline()) return; // no offline device on this host
+    REQUIRE(channelsBackTo1652(6)); // the pre-built ones
+    {
+      constexpr int FIXED = 3; // the main mix, and two below it
+      constexpr int COUNT = FIXED + 6;
+      constexpr int NONE = -1;
+      std::array<std::unique_ptr<YSE::channel>, COUNT> own;
+      std::array<int, COUNT> parent{NONE, 0, 0, NONE, NONE, NONE, NONE, NONE, NONE};
+      const auto at = [&own](int i) -> YSE::channel& {
+        YSE::channel* const fixed[] = {&YSE::ChannelMaster(), &YSE::ChannelFX(),
+                                       &YSE::ChannelMusic()};
+        return i < FIXED ? *fixed[i] : *own[(std::size_t)i];
+      };
+      const auto exists = [&own](int i) { return i < FIXED || own[(std::size_t)i] != nullptr; };
+      const auto isBelow = [&parent](int i, int above) {
+        for (; i != NONE; i = parent[(std::size_t)i])
+          if (i == above) return true;
+        return false;
+      };
+
+      ConstantSource1652 source;
+      YSE::sound sound;
+      sound.create(source);
+      sound.relative(true);
+      sound.play();
+      int on = 0; // the channel that the sound is on
+      REQUIRE(heardOn1652(YSE::ChannelMaster()));
+
+      // Whether exactly the channels above the sound have it.
+      const auto inPlace = [&] {
+        for (int i = 0; i < COUNT; ++i)
+          if (exists(i) && (at(i).getPeakLinearPost() > 0.f) != isBelow(on, i)) return false;
+        return true;
+      };
+
+      RefusedMoves1658 refused;
+      // NOLINTNEXTLINE(bugprone-random-generator-seed,cert-msc51-cpp): the same each run
+      std::minstd_rand random(1658);
+      const auto pick = [&random](int n) { return (int)(random() % (unsigned)n); };
+      int expected = 0;
+      for (int round = 0; round < 150; ++round) {
+        CAPTURE(round);
+        for (int calls = 1 + pick(8); calls > 0; --calls) {
+          const int i = FIXED + pick(COUNT - FIXED);
+          const int to = pick(COUNT);
+          if (!exists(to)) continue;
+          auto& ch = own[(std::size_t)i];
+          int& above = parent[(std::size_t)i];
+          if (ch == nullptr) {
+            ch = std::make_unique<YSE::channel>();
+            ch->create("random1658", at(to));
+            above = to;
+          } else if (pick(5) == 0) {
+            ch.reset();
+            for (int& p : parent)
+              if (p == i) p = above;
+            if (on == i) on = above;
+            above = NONE;
+          } else if (pick(4) == 0) {
+            sound.moveTo(at(to));
+            on = to;
+          } else {
+            ch->moveTo(at(to));
+            if (isBelow(to, i))
+              ++expected;
+            else
+              above = to;
+          }
+        }
+        CHECK(refused.count == expected);
+        REQUIRE(TestHelpers::pacedPump(3000, inPlace, tick1652, 1));
+        // The other channels have their place too.
+        for (int i = 0; i < COUNT; ++i) {
+          if (!exists(i)) continue;
+          CAPTURE(i);
+          sound.moveTo(at(i));
+          on = i;
+          REQUIRE(TestHelpers::pacedPump(3000, inPlace, tick1652, 1));
+        }
+      }
+      CHECK(expected > 20);
+    }
+    CHECK(channelsBackTo1652(6));
     YSE::System().close();
   }
 

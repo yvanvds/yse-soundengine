@@ -276,6 +276,7 @@ void YSE::DSP::MODULES::plateReverb::process(MULTICHANNELBUFFER& buffer) {
   if (length != blockLength) {
     wetL.resize(length);
     wetR.resize(length);
+    wetCopy.resize(length);
     blockLength = length;
   }
 
@@ -385,7 +386,14 @@ void YSE::DSP::MODULES::plateReverb::process(MULTICHANNELBUFFER& buffer) {
   } else {
     for (std::size_t ch = 0; ch < n; ++ch) {
       DSP::buffer& wet = (ch & 1u) ? wetR : wetL;
-      calculateImpact(buffer[ch], wet, ch);
+      if (ch + 2 < n) {
+        // Another channel needs this side after this one, and calculateImpact()
+        // changes the wet signal it gets (#1654).
+        wetCopy = wet;
+        calculateImpact(buffer[ch], wetCopy, ch);
+      } else {
+        calculateImpact(buffer[ch], wet, ch);
+      }
     }
   }
 }

@@ -62,6 +62,11 @@ namespace YSE {
      *  Must be called before any other method. The pre-built channels
      *  (``ChannelFX`` etc.) call this internally.
      *
+     *  When ``parent`` is not valid, as every channel is outside a session, this
+     *  logs an error and the channel stays not valid. ``parent`` may be destroyed
+     *  right after this: the new channel then goes on to the parent of that one
+     *  (issue #1657).
+     *
      *  @param name   Channel name, used for log output.
      *  @param parent Existing channel to attach to. Use ``ChannelMaster()`` for a
      *                top-level channel.
@@ -77,12 +82,13 @@ namespace YSE {
      *
      *  A return bus is an ordinary channel (it keeps ``setDSP`` inserts,
      *  ``attachReverb``, ``setVolume``, and metering) with two differences: it is
-     *  excluded from the normal mix tree, and other channels route scaled copies
-     *  of their signal into it via ``send``. Its output folds into ``MainMix``
-     *  after the source tree, so a single reverb or delay on a return can serve
-     *  many channels (the classic aux-send topology). A return may itself
-     *  ``send`` into another return (an acyclic delay→reverb chain, for example);
-     *  cycles are rejected at wiring time.
+     *  excluded from the normal mix tree, so it cannot be moved in there with
+     *  ``moveTo``, and other channels route scaled copies of their signal into it
+     *  via ``send``. Its output folds into ``MainMix`` after the source tree, so a
+     *  single reverb or delay on a return can serve many channels (the classic
+     *  aux-send topology). A return may itself ``send`` into another return (an
+     *  acyclic delay→reverb chain, for example); cycles are rejected at wiring
+     *  time.
      *
      *  Call this instead of ``create`` — not after it. The engine takes no
      *  ownership of any effect attached with ``setDSP``.
@@ -109,6 +115,9 @@ namespace YSE {
      *  Illegal wirings are rejected on the calling (control) thread and logged,
      *  never reaching the audio thread: a target that is not a return, a
      *  self-send, or a return→return edge that would close a cycle.
+     *
+     *  @p returnBus may be destroyed right after this: the send then does nothing
+     *  (issue #1657).
      *
      *  @param slot      Send-slot index in ``[0, sendSlots)``.
      *  @param returnBus A channel created with ``makeReturn``.
@@ -167,7 +176,16 @@ namespace YSE {
      *  @brief Re-parent this channel.
      *
      *  Detaches from the current parent and links to ``parent``. All sounds and
-     *  subchannels move along.
+     *  subchannels move along. Does nothing when ``parent`` is not valid.
+     *
+     *  Logs an error and does nothing for a return bus (``makeReturn``), which is
+     *  not in the tree, and when ``parent`` is this channel itself or is anywhere
+     *  below it, as every channel is below ``ChannelMaster()`` (issue #1658). What
+     *  counts is the tree after all earlier calls, also when they have not taken
+     *  effect yet: after ``a.moveTo(b)``, ``b.moveTo(a)`` is refused at once.
+     *
+     *  ``parent`` may be destroyed right after this: this channel then goes on to
+     *  the parent of that one (issue #1652).
      */
     channel& moveTo(channel& parent);
 
@@ -245,7 +263,7 @@ namespace YSE {
      *  session it was created in. While false, ``setVolume``, ``moveTo``,
      *  ``setVirtual``, ``attachReverb``, ``setDSP`` and the send calls are
      *  no-ops and leave the getters unchanged. ``moveTo`` is also a no-op when
-     *  the new parent is not valid.
+     *  the new parent is not valid, and refuses some that are: see there.
      *
      *  Each session starts the pre-built channels with volume 1, virtualisation
      *  allowed and no insert, and the getters say so (issue #1633). Set what you
@@ -355,6 +373,7 @@ namespace YSE {
     friend class CHANNEL::implementationObject;
     friend class SOUND::implementationObject;
     friend class YSE::system;
+    friend class sound;
     friend class SOUND::managerObject;
   };
 

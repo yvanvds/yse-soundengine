@@ -176,6 +176,7 @@ namespace YSE {
         std::size_t blockLength; // last seen block length (scratch sizing)
 
         DSP::buffer wetL, wetR; // per-block wet scratch
+        DSP::buffer wetCopy; // a side that a later channel needs as well
 
         void build(); // size every buffer/tap from the current SAMPLERATE
       };

@@ -30,6 +30,7 @@ YSE::CHANNEL::implementationObject::implementationObject(channel* head)
     objectStatus(OBJECT_CONSTRUCTED),
     newVolume(1.f),
     lastVolume(1.f),
+    nextParent(nullptr),
     parent(nullptr),
     allowVirtual(true) {
   // Voice slices (issue #860): slice 0 accumulates into `out`, every other
@@ -58,7 +59,7 @@ YSE::CHANNEL::implementationObject::~implementationObject() noexcept {
       if (parent != nullptr &&
           connectedToParent.load(
               std::memory_order_acquire)) { // NOSONAR S8417: intentional acquire — pairs with
-                                            // release in doThisWhenReady() /
+                                            // release in goToNextParent() /
                                             // Manager::update() for lock-free handshake
         parent->disconnect(this);
         childrenToParent();
@@ -604,8 +605,8 @@ void YSE::CHANNEL::implementationObject::finalizeReturn() {
 }
 
 void YSE::CHANNEL::implementationObject::detachSends() {
-  // Audio-thread teardown at OBJECT_RELEASE, before the impl can be freed by the
-  // slow pool (design §9). Two directions:
+  // Audio-thread teardown once the interface is gone, before the impl can be freed
+  // by the slow pool (design §9). Two directions:
   //
   // 1. This channel's own outgoing sends: unlink each active slot from its
   //    target return's registry so the target never dangles.
@@ -749,12 +750,23 @@ void YSE::CHANNEL::implementationObject::doThisWhenReady() {
     return;
   }
 
-  parent->connect(this);
+  goToNextParent();
+}
+
+Bool YSE::CHANNEL::implementationObject::goToNextParent() {
+  if (nextParent == nullptr) return false;
+  for (const implementationObject* p = nextParent; p != nullptr; p = p->parent)
+    if (p == this) return false;
+
+  nextParent->connect(this);
+  nextParent->arrived();
+  nextParent = nullptr;
   // Audio thread now owns the link into parent->children. Mark it so the
   // release path can disconnect us before the slow-pool deleteJob frees us.
   connectedToParent.store(
       true, std::memory_order_release); // NOSONAR S8417: intentional release — publishes the
                                         // audio-thread connect to the dtor's acquire load
+  return true;
 }
 
 YSE::OBJECT_IMPLEMENTATION_STATE YSE::CHANNEL::implementationObject::getStatus() {
@@ -766,14 +778,27 @@ void YSE::CHANNEL::implementationObject::setStatus(YSE::OBJECT_IMPLEMENTATION_ST
 }
 
 void YSE::CHANNEL::implementationObject::sync() {
-  if (head.load() == nullptr) {
-    objectStatus = OBJECT_RELEASE;
-    return;
-  }
+  // First: with the interface gone, every message is here.
+  const bool gone = head.load() == nullptr;
 
   messageObject message;
   while (messages.try_pop(message)) {
-    parseMessage(message);
+    // The last move still says where the sounds and subchannels go, and the return
+    // of a send expects this channel.
+    if (!gone || message.ID == MOVE || message.ID == ADD_SEND) parseMessage(message);
+  }
+  goToNextParent();
+
+  if (gone) {
+    // Also while this waits for one that is on its way here, which then goes on to
+    // the parent like the others (issue #1652). A return that waits is silent, and
+    // lets go of a send that arrived since the last time (issue #1657).
+    detachSends();
+    // The parent that they go on to is the one after the last move (issue #1658).
+    if (isWaitingForParent()) return;
+    childrenToParent();
+    if (expected.load() == 0) objectStatus = OBJECT_RELEASE;
+    return;
   }
   insert.sync();
 }
@@ -783,15 +808,12 @@ void YSE::CHANNEL::implementationObject::parseMessage(const messageObject& messa
   case ATTACH_REVERB:
     REVERB::Manager().attachToChannel(this);
     break;
-  case MOVE: {
-    channel* ptr = (channel*)message.ptrValue;
-    // moveTo() refuses an impl-less parent; the pimpl check is a cheap backstop
-    // (issue #1352).
-    if (ptr != nullptr && ptr->pimpl != nullptr) {
-      ptr->pimpl->connect(this);
-    }
+  case MOVE:
+    // sync() connects it, when it has every message: only the last move counts.
+    // moveTo() has the channel expect this one, so it is still there.
+    if (nextParent != nullptr) nextParent->arrived();
+    nextParent = static_cast<implementationObject*>(message.ptrValue);
     break;
-  }
   case VIRTUAL:
     allowVirtual = message.boolValue;
     break;
@@ -802,12 +824,14 @@ void YSE::CHANNEL::implementationObject::parseMessage(const messageObject& messa
     // (Re)point a send slot at a return and link its back-reference. By the time
     // this arrives, setup() has already sized `sends` (a channel reaches sync()
     // only after readyCheck, which follows setup()), but bounds-check defensively.
+    // send() has the return expect this, so it is still there.
+    auto* target = static_cast<implementationObject*>(message.send.target);
     const Int slot = message.send.slot;
     if (slot >= 0 && (std::size_t)slot < sends.size()) {
       sendSlot& s = sends[slot];
       // Detach the slot's previous target from its registry before repointing.
       if (s.target != nullptr) s.target->sendRegistry.remove(&s);
-      s.target = (implementationObject*)message.send.target;
+      s.target = target;
       s.preFader = message.send.preFader;
       // Start the ramp from silence so a freshly-wired send fades in click-free;
       // the SEND_LEVEL message that follows sets the target level.
@@ -816,6 +840,7 @@ void YSE::CHANNEL::implementationObject::parseMessage(const messageObject& messa
       s.tapped = false;
       if (s.target != nullptr) s.target->sendRegistry.push_front(&s);
     }
+    if (target != nullptr) target->arrived();
     break;
   }
   case SEND_LEVEL: {
