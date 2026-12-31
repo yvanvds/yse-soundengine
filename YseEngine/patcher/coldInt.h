@@ -151,13 +151,15 @@ namespace YSE {
      *  example in an `.iter`. The thread that is busy there then carries it out, and that
      *  one never stored the velocity.
      *
-     *  The places are shared by the whole process, as those of ``waitingText``.
+     *  The places are shared by the whole process, as those in which the messages wait.
      */
     class waitingInts {
     public:
-      /** @brief As many as there are texts that can wait. A message that finds no place goes
-       *         without, and then the last value of any thread counts. */
-      static constexpr std::size_t COUNT = 256;
+      /** @brief One for every message that can wait: in a ``waitingPlace`` of either size, or
+       *         in a ``waitingText``. A message that finds none goes without, and then the last
+       *         value of any thread counts: a note-off can become a note-on. A place takes no
+       *         memory until it is used. */
+      static constexpr std::size_t COUNT = 2560;
 
       /** @brief A copy, in a place of its own until ``Release`` or ``carriedInts``. Null when
        *         there is nothing to take along, or every place is taken. */

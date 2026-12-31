@@ -85,8 +85,8 @@ namespace YSE {
      *  running time has no upper bound. ``Calculate()`` does nothing at all:
      *  the object is driven by its inlets, not by the DSP tick. ``dump`` writes
      *  its entries in a text that was reserved beforehand and is of that dump
-     *  alone (``ProcessTexts``, issue #1721). Only when 64 of those are in use at
-     *  once does it send nothing.
+     *  alone (``ProcessTexts``, issue #1721). Only when none of those is left
+     *  does it send nothing.
      *
      *  ### Seeding
      *

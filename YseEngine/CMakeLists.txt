@@ -616,6 +616,7 @@ set(YSE_SRCS
   patcher/coldInt.cpp
   patcher/coldOnce.cpp
   patcher/openEvent.cpp
+  patcher/sendTexts.cpp
   patcher/pHandle.cpp
   patcher/pObject.cpp
   patcher/pRegistry.cpp
@@ -828,6 +829,7 @@ set_source_files_properties(
   patcher/coldInt.cpp
   patcher/coldOnce.cpp
   patcher/openEvent.cpp
+  patcher/sendTexts.cpp
   patcher/pObject.cpp
   patcher/pHandle.cpp
   patcher/pRegistry.cpp

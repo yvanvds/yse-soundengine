@@ -84,8 +84,8 @@ namespace YSE {
      *  the entries actually stored and hard-bounded by the capacity.
      *
      *  A pair is sent from a text that was reserved beforehand and is of that
-     *  send alone (``ProcessTexts``, issue #1721). Only when 64 of those are in
-     *  use at once is the pair counted but not sent.
+     *  send alone (``ProcessTexts``, issue #1721). Only when none of those is
+     *  left is the pair counted but not sent.
      *
      *  ### Threading
      *

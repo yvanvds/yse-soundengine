@@ -558,7 +558,7 @@ TEST_SUITE("patcher") {
   // ─── what finds no place ──────────────────────────────────────────────────
 
   TEST_CASE("objects: a message that finds no place to wait is counted (#1714)") {
-    constexpr int PLACES = static_cast<int>(YSE::PATCHER::waitingText::COUNT);
+    constexpr int PLACES = static_cast<int>(YSE::PATCHER::waitingText::PER_OBJECT);
     Rig<YSE::PATCHER::gTrigger> rig("l b", 2);
     REQUIRE(rig.obj.Turns() != nullptr);
     During(rig, {0, "60 100"}, [&rig] {

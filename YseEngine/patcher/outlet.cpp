@@ -56,6 +56,11 @@ namespace {
   };
 } // namespace
 
+void YSE::PATCHER::CountUnsent() {
+  // Outside a send there is no cycle, and nothing that sets the count back to 0.
+  if (tSendDepth != 0) ++tCeilingHits;
+}
+
 outlet::outlet(pObject* owner, YSE::OUT_TYPE type) : type(type), owner(owner) {}
 
 outlet::~outlet() {

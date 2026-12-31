@@ -37,9 +37,13 @@ namespace YSE {
      */
     class waitingText {
     public:
-      /** @brief How many messages can wait in all objects together. A host that ends
-       *         every one of the 128 pitches in a loop needs half of them. */
-      static constexpr std::size_t COUNT = 256;
+      /** @brief How many messages can wait in one object. A host that ends every one of the
+       *         128 pitches in a loop needs half of them. An object that gets more than it can
+       *         handle, or in which a thread is held up, leaves places for all others. */
+      static constexpr std::size_t PER_OBJECT = 256;
+
+      /** @brief And in all objects together: in four that are full at the same moment. */
+      static constexpr std::size_t COUNT = 4 * PER_OBJECT;
 
       /** @brief The longest text that can wait: as much as an ``AtomList`` holds. */
       static constexpr std::size_t CAPACITY = AtomList::RENDER_CAPACITY;
@@ -64,6 +68,9 @@ namespace YSE {
       waitingText* next_ = nullptr;
       char text_[CAPACITY] = {};
     };
+
+    // A message without its cold values plays with those of another thread.
+    static_assert(waitingInts::COUNT >= smallPlace::COUNT + largePlace::COUNT + waitingText::COUNT);
 
     /**
      *  @brief The queue of ``textTurns``: messages that are linked to one another.
@@ -131,18 +138,19 @@ namespace YSE {
     class textTurns {
     public:
       /** @brief False when @p message was refused. Either it came back from what the
-       *         object is sending on this thread, or it had to wait and found no place
+       *         object is sending on this thread, or it had to wait and found no place:
+       *         ``PER_OBJECT`` wait here already, or every place of the process is taken
        *         (``waitingText``). */
       template <typename Owner>
       bool Send(Owner& owner, const textMessage& message, YSE::THREAD thread) {
         if (turns_.Nested()) return false;
-        carrier<Owner> carries{owner};
+        carrier<Owner> carries{owner, waiting_};
         if (turns_.Enter()) {
           owner.Carry(message, thread);
           turns_.Leave(carries, thread);
           return true;
         }
-        waitingText* const waits = waitingText::Keep(message);
+        waitingText* const waits = Keep(message);
         if (waits != nullptr) turns_.Push(waits);
         turns_.Settle(carries, thread);
         return waits != nullptr;
@@ -163,14 +171,26 @@ namespace YSE {
     private:
       template <typename Owner> struct carrier {
         Owner& owner;
+        std::atomic<std::uint32_t>& waiting;
         void Carry(waitingText* text, YSE::THREAD thread) {
           owner.Carry(text->Message(), thread);
           text->Release();
+          waiting.fetch_sub(1, std::memory_order_relaxed);
         }
         void CatchUp(unsigned, YSE::THREAD) {} // nothing is ever owed
       };
 
+      // Null when this object has all that it may have, or no place is left.
+      waitingText* Keep(const textMessage& message) {
+        if (waiting_.fetch_add(1, std::memory_order_relaxed) < waitingText::PER_OBJECT) {
+          if (waitingText* const waits = waitingText::Keep(message)) return waits;
+        }
+        waiting_.fetch_sub(1, std::memory_order_relaxed);
+        return nullptr;
+      }
+
       messageTurns<waitingText*, waitingTexts> turns_;
+      std::atomic<std::uint32_t> waiting_{0}; // how many places this object has
     };
 
   } // namespace PATCHER

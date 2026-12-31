@@ -23,7 +23,7 @@ namespace YSE {
     class openEvent {
     public:
       /** @brief How many events can be held at once: as many as there are messages that can
-       *         wait (``waitingText``). */
+       *         wait in one object (``waitingText``). */
       static constexpr std::size_t COUNT = 256;
 
       /** @brief From now on the event that this thread is in counts as going on, until it is

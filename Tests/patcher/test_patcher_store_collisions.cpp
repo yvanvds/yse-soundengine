@@ -261,7 +261,7 @@ TEST_SUITE("patcher") {
   }
 
   TEST_CASE("dict.unpack: a trigger that finds no place to wait is counted (#1712)") {
-    constexpr int PLACES = static_cast<int>(YSE::PATCHER::waitingText::COUNT);
+    constexpr int PLACES = static_cast<int>(YSE::PATCHER::waitingText::PER_OBJECT);
     Stores stores;
     StoreRig<YSE::PATCHER::gDictUnpack> rig(stores, "d a");
     for (int round = 1; round <= 2; round++) {
