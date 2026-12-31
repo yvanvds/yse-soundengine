@@ -601,7 +601,8 @@ under ``.midiin``.
 Each value sends four control-change messages: controllers 101 and 100 select
 the parameter number from the right inlet, then controllers 6 and 38 write
 the value. The selection is sent again with every value, so another device
-on the cable cannot change it in between.
+on the cable cannot change it in between. When two sources send to the object
+at the same time, the four messages of each value stay together.
 
 .. code-block:: text
 
@@ -668,7 +669,8 @@ The arguments are the template, one token per byte:
 The object has one inlet for each placeholder up to the highest one used.
 The left inlet sends the message; the others only store. A list on the left
 inlet fills ``$i1``, ``$i2`` and so on, then sends. A bang sends with the
-stored values.
+stored values. When more than one source sends to the object at the same time,
+a message takes the values that its own source stored in the same event.
 
 A negative value leaves its byte out, so one template can cover a short and
 a long form of a message. A value above 127 is clamped to 127. A
@@ -794,7 +796,8 @@ under ``.midiin``.
 Each value sends two control-change messages: the coarse half on the
 controller number, then the fine half on that number plus 32. Only
 controllers 0-31 have a fine half, so the controller number is clamped to
-0-31. The value is clamped to 0-16383.
+0-31. The value is clamped to 0-16383. When two sources send to the object at
+the same time, the two messages of each value stay together.
 
 The channel argument and the output work as described under ``.noteon``.
 

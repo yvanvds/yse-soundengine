@@ -124,23 +124,23 @@ CONSTRUCT() {
 }
 
 INT_IN(SetIntValue) {
-  // The number is not kept: another thread can send here at the same moment (#1707).
-  // The controller is read once, so both messages have the same one.
-  const int number = Clamp(value, 0, 16383);
-  const int coarse = controller.Get();
-  const char status = (char)(0xB0 + SafeChannel(channel));
+  // Another thread can send here at the same moment. So nothing of this value is kept in
+  // the object (#1707), and its two messages wait until those of the other are out (#1715).
+  turns.Send(*this, {0xB0 + SafeChannel(channel), controller.Get(), Clamp(value, 0, 16383)},
+             thread);
+}
 
+void mXCtlOut::Carry(const controlNumber& number, YSE::THREAD thread) {
   std::string message = "000";
-  message[0] = status;
-  message[1] = (char)coarse;
-  message[2] = (char)((number >> 7) & 0x7F);
+  message[0] = (char)number.status;
+  message[1] = (char)number.which;
+  message[2] = (char)((number.value >> 7) & 0x7F);
   outputs[0].SendList(message, thread);
 
   // The fine half, as its own message. Sent second, which is what lets a
   // receiver that only understands the coarse controller behave sensibly.
-  message[0] = status;
-  message[1] = (char)(coarse + kXPairedControllers);
-  message[2] = (char)(number & 0x7F);
+  message[1] = (char)(number.which + kXPairedControllers);
+  message[2] = (char)(number.value & 0x7F);
   outputs[0].SendList(message, thread);
 }
 

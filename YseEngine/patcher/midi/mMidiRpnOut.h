@@ -13,6 +13,9 @@
 // conditional (on `YSE_ENABLE_MIDI_DEVICE`).
 #include "../coldInt.h"
 #include "../pObject.h"
+#include "controlTurns.h"
+
+#include <cstdint>
 
 namespace YSE {
   namespace PATCHER {
@@ -75,9 +78,10 @@ namespace YSE {
      *
      *  ### Real-time behaviour
      *
-     *  `SetIntValue` writes into one three-character string — short-string
+     *  `Carry` writes into one three-character string — short-string
      *  storage, so no allocation — and sends it four times. Nothing on the path
-     *  allocates, locks or blocks.
+     *  allocates, locks or blocks. When two threads send, the four messages of
+     *  each value stay together: see `controlTurns.h` (issue #1715).
      */
     class mRpnOutBase : public pObject {
     public:
@@ -93,6 +97,12 @@ namespace YSE {
       _NO_CALCULATE
       _NO_MESSAGES
 
+      /** @brief How often a value was not sent, because more came in on another thread than
+       *         can wait. Diagnostics and tests only. */
+      std::uint64_t Dropped() const {
+        return turns.Dropped();
+      }
+
     protected:
       /** @param selectMsb Controller carrying the parameter number's coarse
        *                   byte — 101 for RPN, 99 for NRPN.
@@ -103,6 +113,11 @@ namespace YSE {
       _INT_IN(SetIntParameter)
 
     private:
+      friend class controlTurns;
+
+      // Sends one value. One thread at a time.
+      void Carry(const controlNumber& number, YSE::THREAD thread);
+
       // Which pair selects. Fixed by the subclass at construction and never
       // written again, which is what makes the two objects one body.
       const int selectMsb;
@@ -110,6 +125,8 @@ namespace YSE {
 
       coldInt parameter;
       aInt channel{0};
+      // For a host that sends every parameter of a preset in a loop.
+      controlTurns turns{64};
     };
 
     /**

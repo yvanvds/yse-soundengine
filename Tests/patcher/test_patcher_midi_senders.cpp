@@ -1,16 +1,22 @@
 // Two threads that send to one of the objects that build a MIDI message (issue #1707), for
 // example the host and a sequencer in the patch. A number that comes in goes out once: not twice
 // with the number of the other thread lost, and not with a velocity, controller or channel that
-// the other one stored. A note-off that goes wrong is a note that hangs.
+// the other one stored. A note-off that goes wrong is a note that hangs. And when a number is
+// more than one message, as in .rpnout, these stay together (issue #1715).
 //
 // An outlet delivers on the thread that sends. So each thread can hold what it hears against
-// what the object sends for the same number when it is alone.
+// what the object sends for the same number when it is alone. Where a number waits for the other
+// thread, that thread can send it. Then the order over both threads is what counts.
 
 #include <doctest/doctest.h>
+#include <algorithm>
 #include <array>
 #include <atomic>
+#include <cstddef>
+#include <cstdint>
 #include <functional>
 #include <memory>
+#include <mutex>
 #include <string>
 #include <thread>
 #include <utility>
@@ -19,12 +25,17 @@
 #include "headers/enums.hpp"
 #include "patcher/inlet.h"
 #include "patcher/midi/mMidiFlush.h"
+#include "patcher/midi/mMidiRpnOut.h"
+#include "patcher/midi/mMidiXOut.h"
+#include "patcher/midi/mMpe.h"
+#include "patcher/midi/mSysEx.h"
 #include "patcher/pHandle.hpp"
 #include "patcher/pObjectList.hpp"
 #include "patcher/pRegistry.h"
 #include "patcher/patcherImplementation.h"
 #include "patcher/sinks.hpp"
 #include "support/alloc_probe.hpp"
+#include "support/together.hpp"
 
 namespace {
 
@@ -36,14 +47,12 @@ namespace {
       inputs.emplace_back(this, false, 0);
       inputs.back().RegisterList([this](const std::string& message, int, YSE::THREAD) {
         if (keep) {
-          const bool binary =
-              !message.empty() && static_cast<unsigned char>(message.front()) >= 0x80;
-          if (binary)
-            for (const char byte : message)
-              Mine() += std::to_string(static_cast<unsigned char>(byte)) + " ";
-          else
-            Mine() += message + " ";
-          Mine().back() = ';';
+          const std::string text = Text(message);
+          Mine() += text;
+          if (inOrder) {
+            const std::scoped_lock lock(mutex_);
+            order_ += text;
+          }
         }
         if (const auto first = std::exchange(During(), nullptr)) first();
       });
@@ -53,6 +62,22 @@ namespace {
     }
     void Calculate(YSE::THREAD) override {}
     void SetMessage(const std::string&, float) override {}
+
+    static std::string Text(const std::string& message) {
+      std::string text;
+      if (!message.empty() && static_cast<unsigned char>(message.front()) >= 0x80)
+        for (const char byte : message)
+          text += std::to_string(static_cast<unsigned char>(byte)) + " ";
+      else
+        text = message + " ";
+      text.back() = ';';
+      return text;
+    }
+    // What arrived on every thread, in the order in which it did. With `inOrder`.
+    std::string TakeOrder() {
+      const std::scoped_lock lock(mutex_);
+      return std::exchange(order_, std::string());
+    }
 
     static std::string& Mine() {
       thread_local std::string mine;
@@ -64,6 +89,11 @@ namespace {
       return during;
     }
     bool keep = true;
+    bool inOrder = false; // takes a lock, and that keeps threads apart that have to meet
+
+  private:
+    std::mutex mutex_;
+    std::string order_;
   };
 
   struct Sender {
@@ -91,6 +121,7 @@ namespace {
         {YSE::OBJ::M_RPNOUT, "3", 0, 16383, {1}, {{{130}, {1000}}}},
         {YSE::OBJ::M_NRPNOUT, "3", 0, 16383, {1}, {{{130}, {1000}}}},
         {YSE::OBJ::M_MPECONFIG, "1", 0, 15, {}, {}},
+        {YSE::OBJ::M_SXFORMAT, "240 67 $i1 $i2 247", 0, 127, {1}, {{{0}, {100}}}},
     };
     for (int inlet = 0; inlet < 6; inlet++)
       all.push_back({YSE::OBJ::M_FORMAT, "", inlet, 127, {6}, {{{1}, {10}}}});
@@ -144,6 +175,23 @@ namespace {
     std::thread(what).join();
   }
 
+  // How many messages the object sends for one number.
+  int MessagesOf(SenderRig& rig) {
+    const std::string sent = Sent([&rig] { rig.Play(0, 5); });
+    return static_cast<int>(std::count(sent.begin(), sent.end(), ';'));
+  }
+
+  // Numbers that a sender of more than one message did not send.
+  std::uint64_t Dropped(const SenderRig& rig) {
+    const YSE::PATCHER::pObject* const obj = rig.obj.get();
+    if (const auto* rpn = dynamic_cast<const YSE::PATCHER::mRpnOutBase*>(obj))
+      return rpn->Dropped();
+    if (const auto* xctl = dynamic_cast<const YSE::PATCHER::mXCtlOut*>(obj)) return xctl->Dropped();
+    const auto* mpe = dynamic_cast<const YSE::PATCHER::mMpeConfig*>(obj);
+    REQUIRE(mpe != nullptr);
+    return mpe->Dropped();
+  }
+
   std::string Name(const Sender& sender) {
     return std::string(sender.type) + ", inlet " + std::to_string(sender.hot);
   }
@@ -158,6 +206,7 @@ TEST_SUITE("patcher") {
       const std::string name = Name(sender);
       CAPTURE(name);
       SenderRig rig(sender);
+      if (MessagesOf(rig) > 1) continue; // below: the other thread can send a number
       std::array<std::vector<std::string>, 2> alone;
       for (int who = 0; who < 2; who++)
         for (int n = 0; n < NUMBERS; n++)
@@ -238,21 +287,284 @@ TEST_SUITE("patcher") {
   }
 
   // `.xctlout`, `.rpnout`, `.nrpnout` and `.mpeconfig` send more than one message for a number.
-  TEST_CASE("midi senders: all messages of a number are of that number (#1707)") {
+  TEST_CASE(
+      "midi senders: a number that comes in while another is sent goes out after it (#1715)") {
     for (const Sender& sender : Senders()) {
       const std::string name = Name(sender);
       CAPTURE(name);
       SenderRig rig(sender);
+      const bool waits = MessagesOf(rig) > 1;
       const std::string mine = Sent([&] { rig.Play(0, 5); });
       const std::string others = Sent([&] { rig.Play(1, 60); });
+      rig.out.inOrder = true;
       std::string came;
-      CHECK(Sent([&] {
-              Heard::During() = [&] {
-                OnAnotherThread([&] { came = Sent([&] { rig.Play(1, 60); }); });
-              };
-              rig.Play(0, 5);
-            }) == mine);
-      CHECK(came == others);
+      const std::string here = Sent([&] {
+        Heard::During() = [&] { OnAnotherThread([&] { came = Sent([&] { rig.Play(1, 60); }); }); };
+        rig.Play(0, 5);
+      });
+      CHECK(here == (waits ? mine + others : mine));
+      CHECK(came == (waits ? "" : others));
+      CHECK(rig.out.TakeOrder() == mine + others);
+    }
+  }
+
+  TEST_CASE("midi senders: the messages of a number stay together when two threads send (#1715)") {
+    constexpr int ROUNDS = 2000;
+    constexpr int BURST = 8; // of each thread, so that there is room for all that has to wait
+    for (const Sender& sender : Senders()) {
+      const std::string name = Name(sender);
+      CAPTURE(name);
+      SenderRig rig(sender);
+      const int messages = MessagesOf(rig);
+      if (messages == 1) continue;
+      std::array<std::vector<std::string>, 2> alone;
+      for (int who = 0; who < 2; who++)
+        for (int n = 0; n < NUMBERS; n++)
+          alone[who].push_back(Sent([&] { rig.Play(who, n); }));
+      rig.out.inOrder = true;
+
+      int first = 0;
+      const auto burst = [&](int who) {
+        for (int n = first; n < first + BURST; n++)
+          rig.Play(who, n % NUMBERS);
+        Heard::Mine().clear();
+      };
+      TestHelpers::Together together([&burst] { burst(1); });
+      int wrong = 0; // numbers of which the messages are not in one piece
+      int missing = 0;
+      std::string example;
+      for (int round = 0; round < ROUNDS; round++) {
+        first = round * BURST;
+        together(round % 64, [&burst] { burst(0); });
+        const std::string order = rig.out.TakeOrder();
+        std::array<int, 2> next{first, first}; // each thread keeps its own order
+        for (std::size_t at = 0; at < order.size();) {
+          std::size_t end = at;
+          for (int i = 0; i < messages && end < order.size(); i++)
+            end = order.find(';', end) + 1;
+          const std::string piece = order.substr(at, end - at);
+          at = end;
+          bool right = false;
+          for (int who = 0; who < 2 && !right; who++) {
+            right = next[who] < first + BURST && piece == alone[who][next[who] % NUMBERS];
+            if (right) next[who]++;
+          }
+          if (right) continue;
+          if (wrong++ == 0) example = piece;
+        }
+        missing += 2 * (first + BURST) - next[0] - next[1];
+      }
+      CAPTURE(example);
+      CHECK(wrong == 0);
+      CHECK(missing == 0);
+      CHECK(Dropped(rig) == 0);
+    }
+  }
+
+  TEST_CASE("midi senders: the last of more numbers than can wait are sent (#1715)") {
+    constexpr int COUNT = 200;
+    for (const Sender& sender : Senders()) {
+      const std::string name = Name(sender);
+      CAPTURE(name);
+      SenderRig rig(sender);
+      if (MessagesOf(rig) == 1) continue;
+      std::string expected = Sent([&] { rig.Play(0, 5); });
+      std::vector<std::string> others;
+      others.reserve(COUNT);
+      for (int n = 0; n < COUNT; n++)
+        others.push_back(Sent([&] { rig.Play(1, n); }));
+      const std::string came = Sent([&] {
+        Heard::During() = [&] {
+          OnAnotherThread([&] {
+            for (int n = 0; n < COUNT; n++)
+              rig.Play(1, n);
+          });
+        };
+        rig.Play(0, 5);
+      });
+      const int dropped = static_cast<int>(Dropped(rig));
+      REQUIRE(dropped > 0);
+      CHECK(dropped <= COUNT - 16);
+      for (int n = dropped; n < COUNT; n++)
+        expected += others[n];
+      CHECK(came == expected);
+    }
+  }
+
+  // As before #1715: the ones that send more than one message do not wait for themselves.
+  TEST_CASE("midi senders: a number that comes back from the outlet is sent at once (#1715)") {
+    for (const Sender& sender : Senders()) {
+      const std::string name = Name(sender);
+      CAPTURE(name);
+      SenderRig rig(sender);
+      if (MessagesOf(rig) == 1) continue;
+      const std::string mine = Sent([&] { rig.Play(0, 5); });
+      const std::string others = Sent([&] { rig.Play(1, 60); });
+      const std::string came = Sent([&] {
+        Heard::During() = [&] { rig.Play(1, 60); };
+        rig.Play(0, 5);
+      });
+      const std::size_t first = mine.find(';') + 1;
+      CHECK(came == mine.substr(0, first) + others + mine.substr(first));
+      CHECK(Dropped(rig) == 0);
+    }
+  }
+
+  // The device behind `.rpnout` has one parameter selected at a time.
+  TEST_CASE("rpnout: two threads in one patch each write to their own parameter (#1715)") {
+    struct Device : TestHelpers::SinkBase {
+      Device() : SinkBase(false) {
+        inputs.emplace_back(this, false, 0);
+        inputs.back().RegisterList([this](const std::string& message, int, YSE::THREAD) {
+          REQUIRE(message.size() == 3);
+          const int number = static_cast<unsigned char>(message[2]);
+          const std::scoped_lock lock(mutex);
+          switch (message[1]) {
+          case 101:
+          case 99:
+            parameter = number * 128;
+            break;
+          case 100:
+          case 98:
+            parameter += number;
+            break;
+          case 6:
+            coarse = number;
+            break;
+          case 38:
+            // Below, thread 0 writes low values to parameter 1, and thread 1 high ones to 2.
+            writes++;
+            if (parameter != (coarse < 64 ? 1 : 2)) wrong++;
+            break;
+          default:
+            break;
+          }
+        });
+      }
+      const char* Type() const override {
+        return "midi_senders_device";
+      }
+      void Calculate(YSE::THREAD) override {}
+      void SetMessage(const std::string&, float) override {}
+      std::mutex mutex;
+      int parameter = 0;
+      int coarse = 0;
+      int writes = 0;
+      int wrong = 0;
+    };
+    for (const char* type : {YSE::OBJ::M_RPNOUT, YSE::OBJ::M_NRPNOUT}) {
+      CAPTURE(type);
+      Device device; // before the patcher (#967)
+      YSE::pHandle deviceHandle(&device);
+      YSE::PATCHER::patcherImplementation patcher(1, nullptr);
+      YSE::pHandle* sender = patcher.CreateObject(type, "");
+      patcher.Connect(sender, 0, &deviceHandle, 0);
+      const auto play = [&patcher, sender](int who) -> std::function<void()> {
+        YSE::pHandle* from = patcher.CreateObject(YSE::OBJ::G_UNPACK, "0 0");
+        patcher.Connect(from, 0, sender, 0);
+        patcher.Connect(from, 1, sender, 1);
+        return [from, who] {
+          for (int i = 0; i < 20000; i++) {
+            const int value = (i % 8000) + (who * 8192);
+            from->SetListData(0, std::to_string(value) + (who == 0 ? " 1" : " 2"));
+          }
+        };
+      };
+      const auto low = play(0);
+      const auto high = play(1);
+      std::thread other(low);
+      high();
+      other.join();
+      CHECK(device.wrong == 0);
+      const auto* const obj =
+          static_cast<const YSE::PATCHER::mRpnOutBase*>(patcher.GetObjectFromID(sender->GetID()));
+      if (obj->Dropped() == 0) CHECK(device.writes == 40000);
+    }
+  }
+
+  TEST_CASE("sxformat: a message has its own nine numbers when two threads send (#1715)") {
+    YSE::PATCHER::mSxFormat obj;
+    obj.SetParams("240 $i1 $i2 $i3 $i4 $i5 $i6 $i7 $i8 $i9 sum 247");
+    Heard out;
+    TestHelpers::Wire(obj, 0, out);
+    const auto play = [&obj](int n, bool list) {
+      if (list) {
+        std::string text;
+        for (int inlet = 0; inlet < 9; inlet++)
+          text += std::to_string((n + inlet * 3) % 128) + " ";
+        obj.GetInlet(0)->SetList(text, YSE::T_GUI);
+        return;
+      }
+      const messageEventScope event;
+      for (int inlet = 8; inlet >= 0; inlet--)
+        obj.GetInlet(inlet)->SetInt((n + inlet * 3) % 128, YSE::T_GUI);
+    };
+    std::vector<std::string> alone;
+    for (int n = 0; n < 128; n++) {
+      alone.push_back(Sent([&] { play(n, true); }));
+      REQUIRE(Sent([&] { play(n, false); }) == alone.back());
+    }
+    std::atomic<int> ready{0};
+    std::array<int, 2> wrong{};
+    const auto run = [&](int who) {
+      ready++;
+      while (ready < 2) {}
+      for (int i = 0; i < 20000; i++) {
+        const int n = (i + who * 64) % 128;
+        if (Sent([&] { play(n, i % 2 == 0); }) != alone[n]) wrong[who]++;
+      }
+    };
+    std::thread other(run, 1);
+    run(0);
+    other.join();
+    CHECK(wrong[0] == 0);
+    CHECK(wrong[1] == 0);
+  }
+
+  TEST_CASE("sxformat: what comes back from the outlet is stored and not sent (#1715)") {
+    YSE::PATCHER::mSxFormat obj;
+    obj.SetParams("240 $i1 $i2 247");
+    Heard out;
+    TestHelpers::Wire(obj, 0, out);
+    TestHelpers::Wire(obj, 0, obj);
+    CHECK(Sent([&] { obj.GetInlet(0)->SetList("3 4", YSE::T_GUI); }) == "240 3 4 247;");
+    CHECK(obj.Dropped() == 1);
+    CHECK(Sent([&] { obj.GetInlet(0)->SetBang(YSE::T_GUI); }) == "240 127 3 247;");
+    CHECK(obj.Dropped() == 2);
+  }
+
+  TEST_CASE("sxformat: the longest message allocates nothing (#1715)") {
+    if (!TestHelpers::probeCountsAllocations()) return;
+    std::string bytes;
+    for (int i = 0; i < YSE::PATCHER::mSxFormat::MAX_BYTES; i++)
+      bytes += i == 0 ? "255" : " 255";
+    YSE::PATCHER::mSxFormat obj;
+    obj.SetParams(bytes);
+    Heard out;
+    TestHelpers::Wire(obj, 0, out);
+    CHECK(Sent([&] { obj.GetInlet(0)->SetBang(YSE::T_GUI); }) == bytes + ";");
+    out.keep = false;
+    const TestHelpers::ProbeScope probe;
+    obj.GetInlet(0)->SetBang(YSE::T_GUI);
+    CHECK(TestHelpers::g_alloc_count.load() == 0);
+  }
+
+  TEST_CASE("sxformat: a number stays with its event, however many messages that sends (#1715)") {
+    // An address that is set once, and then a message for each byte of a dump: far more numbers
+    // than a thread remembers.
+    YSE::PATCHER::mSxFormat obj;
+    obj.SetParams("$i1 $i2 $i3");
+    Heard out;
+    TestHelpers::Wire(obj, 0, out);
+    const auto set = [&obj](int inlet, int value) {
+      obj.GetInlet(inlet)->SetInt(value, YSE::T_GUI);
+    };
+    const messageEventScope event;
+    set(2, 7);
+    OnAnotherThread([&] { set(2, 99); });
+    for (int n = 0; n < 100; n++) {
+      set(1, n);
+      CHECK(Sent([&] { set(0, n); }) == std::to_string(n) + " " + std::to_string(n) + " 7;");
     }
   }
 
@@ -292,7 +604,8 @@ TEST_SUITE("patcher") {
 
   TEST_CASE("midi senders: the channel can change while another thread sends (#1707)") {
     for (const Sender& sender : Senders()) {
-      if (*sender.args == '\0') continue;
+      // `.sxformat` has no channel, and `.midiformat` and `.mpeformat` have it on an inlet.
+      if (*sender.args == '\0' || std::string(sender.type) == YSE::OBJ::M_SXFORMAT) continue;
       const std::string name = Name(sender);
       CAPTURE(name);
       Heard out; // before the patcher (#967)
@@ -336,6 +649,42 @@ TEST_SUITE("patcher") {
         allocations = TestHelpers::g_alloc_count.load();
       });
       CHECK(allocations == 0);
+    }
+  }
+
+  TEST_CASE("midi senders: a message that finds another one allocates nothing (#1715)") {
+    if (!TestHelpers::probeCountsAllocations()) return;
+    for (const Sender& sender : Senders()) {
+      const std::string name = Name(sender);
+      CAPTURE(name);
+      SenderRig rig(sender);
+      rig.out.keep = false;
+      std::atomic<bool> held{false};
+      std::atomic<bool> go{false};
+      int busy = -1;
+      std::thread other([&] {
+        Heard::During() = [&] {
+          held = true;
+          while (!go)
+            std::this_thread::yield();
+        };
+        const TestHelpers::ProbeScope probe;
+        rig.Play(0, 5);
+        busy = TestHelpers::g_alloc_count.load(); // also of all that it sends for this thread
+      });
+      while (!held)
+        std::this_thread::yield();
+      int waits = -1;
+      {
+        const TestHelpers::ProbeScope probe;
+        for (int n = 0; n < 200; n++)
+          rig.Play(1, n);
+        waits = TestHelpers::g_alloc_count.load();
+      }
+      go = true;
+      other.join();
+      CHECK(waits == 0);
+      CHECK(busy == 0);
     }
   }
 

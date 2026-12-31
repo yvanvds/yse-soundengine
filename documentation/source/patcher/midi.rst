@@ -459,6 +459,14 @@ in. A host that is not the only source sends the note as one list into an
 ``.unpack 0 0`` in front of the sender. For a channel as well, give each
 source a ``.midiformat`` of its own.
 
+The messages that ``.xctlout``, ``.rpnout`` and ``.nrpnout`` send for one
+value stay together then: the values of the other source go out before or
+after them. Two objects do not wait for one another, so two sources that
+write to parameters of one device share one ``.rpnout``. If a host sends more
+values in a loop than the object can hold while it is busy with another source
+(64 for ``.rpnout`` and ``.nrpnout``, 32 for ``.xctlout``), the oldest values
+are dropped.
+
 ``.midiformat`` does the work of ``.noteon``, ``.controlchange``,
 ``.polypressure``, ``.channelpressure``, ``.programchange`` and ``.bendout``
 in one object, on one channel setting. It sends a release as a note-on with
@@ -574,7 +582,9 @@ A number, a list (which fills ``$i1``, ``$i2`` … from left to right) or a bang
 on the left inlet sends the whole message as one numeric list. A negative
 value leaves its byte out, so one template can cover a short and a long form.
 A value above 127 is clamped, because a byte with the top bit set would end
-the message early at the device. Templates are limited to 256 tokens.
+the message early at the device. Templates are limited to 256 tokens. When
+two sources send at the same time, every message goes out with the values of
+its own *logical event*, as with the senders above.
 
 MPE
 ---

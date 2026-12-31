@@ -26,6 +26,9 @@
 // RtMidi port, is still conditional (on `YSE_ENABLE_MIDI_DEVICE`).
 #include "../coldInt.h"
 #include "../pObject.h"
+#include "controlTurns.h"
+
+#include <cstdint>
 
 namespace YSE {
   namespace PATCHER {
@@ -116,6 +119,10 @@ namespace YSE {
      *  0-31) is cold. Only the 32 paired controllers can be addressed — a
      *  number above 31 has no fine half, and sending its "LSB" would be writing
      *  to an unrelated controller 32 higher up.
+     *
+     *  When two threads send, the two messages of each value stay together: see
+     *  `controlTurns.h` (issue #1715). So a controller never ends with the coarse
+     *  half of one value and the fine half of another.
      */
     class mXCtlOut : public pObject {
     public:
@@ -130,9 +137,21 @@ namespace YSE {
       _INT_IN(SetIntValue)
       _INT_IN(SetIntController)
 
+      /** @brief How often a value was not sent, because more came in on another thread than
+       *         can wait. Diagnostics and tests only. */
+      std::uint64_t Dropped() const {
+        return turns.Dropped();
+      }
+
     private:
+      friend class controlTurns;
+
+      // Sends one value. One thread at a time.
+      void Carry(const controlNumber& number, YSE::THREAD thread);
+
       coldInt controller;
       aInt channel{0};
+      controlTurns turns{kXPairedControllers}; // one value for each
     };
 
     /**

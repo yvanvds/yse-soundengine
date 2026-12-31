@@ -717,6 +717,7 @@ set(YSE_SRCS
   # `.sxformat` opens no device, and the `.sysexin` half of the file carries its
   # own `#if YSE_ENABLE_MIDI_DEVICE`.
   patcher/midi/mSysEx.cpp
+  patcher/midi/sendingScope.cpp
   patcher/midi/mMidiNoteOff.cpp
   patcher/midi/mMidiNoteOn.cpp
   # mMidiOut is the one sender that holds a device port. It stays in the
@@ -1195,6 +1196,7 @@ set_source_files_properties(
   patcher/midi/mStripNote.cpp
   patcher/midi/mSustain.cpp
   patcher/midi/mSysEx.cpp
+  patcher/midi/sendingScope.cpp
   patcher/midi/mVoice.cpp
   patcher/midi/midiPortOpener.cpp
   patcher/midi/midiPortScanner.cpp

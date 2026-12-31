@@ -6,6 +6,7 @@
 
 #include "../pListArgs.h"
 #include "../pObjectList.hpp"
+#include "sendingScope.h"
 
 #include <cstddef>
 
@@ -81,36 +82,6 @@ namespace {
   int Clamp7(int value) {
     return Clamp(value, 0, 127);
   }
-
-  // The `.midiformat`s that this thread is sending from. A message that comes back
-  // from the outlet finds its own among them, and there is no guard that two threads
-  // could meet in.
-  class sendingScope {
-  public:
-    explicit sendingScope(const mMidiFormat* sender) : sender_(sender), outer_(innermost) {
-      innermost = this;
-    }
-    ~sendingScope() {
-      innermost = outer_;
-    }
-    sendingScope(const sendingScope&) = delete;
-    sendingScope& operator=(const sendingScope&) = delete;
-    sendingScope(sendingScope&&) = delete;
-    sendingScope& operator=(sendingScope&&) = delete;
-
-    static bool Holds(const mMidiFormat* sender) {
-      for (const sendingScope* scope = innermost; scope != nullptr; scope = scope->outer_)
-        if (scope->sender_ == sender) return true;
-      return false;
-    }
-
-  private:
-    static thread_local const sendingScope* innermost;
-    const mMidiFormat* sender_;
-    const sendingScope* outer_;
-  };
-
-  thread_local const sendingScope* sendingScope::innermost = nullptr;
 
 } // namespace
 

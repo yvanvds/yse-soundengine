@@ -76,6 +76,7 @@
 #include "../coldInt.h"
 #include "../pObject.h"
 #include "byteTurns.h"
+#include "controlTurns.h"
 
 #include <atomic>
 #include <cstdint>
@@ -213,9 +214,11 @@ namespace YSE {
      *
      *  ### Real-time behaviour
      *
-     *  `SetIntMembers` writes three numbers into a stack buffer and hands each
+     *  `Carry` writes three numbers into a stack buffer and hands each
      *  message to the outlet as a `std::string` short enough for small-string
-     *  storage. Nothing on the path allocates, locks or blocks.
+     *  storage. Nothing on the path allocates, locks or blocks. When two threads
+     *  send, the three messages of each count stay together, for a device that
+     *  looks for them in a row: see `controlTurns.h` (issue #1715).
      */
     class mMpeConfig : public pObject {
     public:
@@ -234,8 +237,20 @@ namespace YSE {
         return MpeClampZone(zone);
       }
 
+      /** @brief How often a count was not sent, because more came in on another thread than
+       *         can wait. Diagnostics and tests only. */
+      std::uint64_t Dropped() const {
+        return turns.Dropped();
+      }
+
     private:
+      friend class controlTurns;
+
+      // Sends one count. One thread at a time.
+      void Carry(const controlNumber& number, YSE::THREAD thread);
+
       aInt zone{MPE_ZONE_LOWER};
+      controlTurns turns{16};
     };
 
     /**

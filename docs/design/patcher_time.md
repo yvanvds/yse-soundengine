@@ -108,7 +108,7 @@ in the order in which the messages were taken. A message that comes back from do
 does not wait: each object decides what it does with it, as before. A wakeup is one bit beside the queue, so
 it is never lost.
 
-The queue is full only when more messages come in than it holds (16 to 128) while one send is under way. Then
+The queue is full only when more messages come in than it holds (16 to 128) while the object is busy. Then
 the oldest message gives way in `.line`, `.bline` and `.bondo`, where the last one counts, and `.thresh` and
 `.quickthresh` refuse the value. The note objects drop a note-on, but never a note-off:
 [noteTurns](../../YseEngine/patcher/midi/noteTurns.h) counts it for its key and sends it once the queue is
@@ -122,7 +122,17 @@ the queue.
 
 `.midiformat` and `.mpeformat` have no guard. A message is built on the stack, or from `sendTexts` when it is
 long, and the channel is an atomic, so two threads can send at the same time. `.midiformat` refuses a message
-that comes back from its outlet by looking at what its own thread is sending from.
+that comes back from its outlet by looking at what its own thread is sending from
+([sendingScope](../../YseEngine/patcher/midi/sendingScope.h)). `.sxformat` works the same way
+([#1715](https://github.com/yvanvds/yse-soundengine/issues/1715)). Its texts, 64 of 1 KB, are shared by the
+whole process, as each voice of a synth has its own copy of the object.
+
+That does not do for `.rpnout`, `.nrpnout`, `.xctlout` and `.mpeconfig`, which send two to four messages for one
+number: a device has one parameter selected, and when another thread selects its own in between, the value is
+written to that one. They use `messageTurns` through [controlTurns](../../YseEngine/patcher/midi/controlTurns.h)
+(#1715). 64 numbers can wait in `.rpnout` and `.nrpnout`, 32 in `.xctlout` and 16 in `.mpeconfig`, at 64 bytes
+each. When that is full the oldest gives way, so that a parameter ends at its last value. It takes a host that
+sends a whole preset in a loop while the patch sends too.
 
 None of that keeps together what comes in as two messages: a velocity on a cold inlet, and then the pitch that
 plays with it. Between the two another thread can store the velocity of its own note, and a note-off goes out as

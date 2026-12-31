@@ -123,15 +123,22 @@ CONSTRUCT() {
 
 INT_IN(SetIntMembers) {
   (void)inlet;
-  // The number is not kept: another thread can send here at the same moment (#1707).
+  // Another thread can send here at the same moment. So nothing of this count is kept in
+  // the object (#1707), and its three messages wait until those of the other are out (#1715).
+  turns.Send(*this,
+             {kControlChange + MpeMasterNibble(Zone()), MPE_CONFIG_RPN, MpeClampMembers(value)},
+             thread);
+}
+
+void mMpeConfig::Carry(const controlNumber& number, YSE::THREAD thread) {
   int message[kMessageBytes];
-  message[0] = kControlChange + MpeMasterNibble(MpeClampZone(zone));
+  message[0] = number.status;
 
   // The specification's own byte order: the parameter number's fine byte
   // first — controller 100 carrying 6 — then its coarse byte on controller 101.
   // See the header for why this is the reverse of `.rpnout`'s.
   message[1] = kRpnSelectLsb;
-  message[2] = MPE_CONFIG_RPN;
+  message[2] = number.which;
   outputs[0].SendList(FormatIntList(message, kMessageBytes), thread);
 
   message[1] = kRpnSelectMsb;
@@ -140,7 +147,7 @@ INT_IN(SetIntMembers) {
 
   // Then the value the whole message exists to carry.
   message[1] = kDataEntryMsb;
-  message[2] = MpeClampMembers(value);
+  message[2] = number.value;
   outputs[0].SendList(FormatIntList(message, kMessageBytes), thread);
 }
 
