@@ -1,6 +1,7 @@
 #include "gRoute.h"
 #include "../pListArgs.h"
 #include "../pObjectList.hpp"
+#include "../sendTexts.h"
 #include <cstddef>
 #include <string>
 
@@ -39,6 +40,8 @@ CONSTRUCT() {
   REG_PARM_PARSE;
 
   ADD_PARAM(list);
+
+  ProcessTexts<REST_CAPACITY>(); // allocated here and not by the first list
 
   // Max's no-argument case: "If there is no argument, there is one other outlet,
   // which is assigned the number 0." ShapePorts() turns that into two outlets,
@@ -163,9 +166,18 @@ void gRoute::SendRemainder(int index, const std::string& value, std::size_t offs
   }
 
   // Everything else is a list — including a lone symbol, which has no type of
-  // its own in this patcher. This is the one allocation stripping costs; a
-  // short remainder fits small-string optimisation and costs none.
-  outputs[(std::size_t)index].SendList(value.substr(begin, end - begin), thread);
+  // its own in this patcher. The outlet needs a string, so it is copied into one
+  // that is of this send alone and has the room already (#1721).
+  const std::size_t length = end - begin;
+  if (length <= REST_CAPACITY) {
+    const sendTexts::lease lease(ProcessTexts<REST_CAPACITY>());
+    if (std::string* const rest = lease.Get()) {
+      rest->assign(value, begin, length);
+      outputs[(std::size_t)index].SendList(*rest, thread);
+      return;
+    }
+  }
+  dropped.fetch_add(1, std::memory_order_relaxed);
 }
 
 BANG_IN(SetBangValue) {

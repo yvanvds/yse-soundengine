@@ -91,13 +91,9 @@ namespace YSE {
      *  ``dump`` a bounded sweep of ``size`` bins. There is no search and no
      *  loop whose length depends on the data.
      *
-     *  The one honest caveat is shared with every list-sending object in the
-     *  patcher: an outlet list is a ``std::string``, so emitting one may
-     *  allocate. ``pListArgs.h``'s ``FormatIntList`` builds it in a single pass
-     *  over a stack buffer, which keeps a two-small-number report inside
-     *  small-string optimisation, but the message path is a control-thread path
-     *  by construction and is documented as such rather than pretended
-     *  otherwise.
+     *  A report does not allocate either: a value of at most four digits and a
+     *  count of at most ten are 15 characters, which fit in the string itself
+     *  (#1721).
      *
      *  ### Threading
      *

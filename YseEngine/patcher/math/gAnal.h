@@ -83,13 +83,9 @@ namespace YSE {
      *  entries (one to accumulate, one to read the new total back), each O(n) in
      *  the entries actually stored and hard-bounded by the capacity.
      *
-     *  The one honest caveat is shared with every list-sending object in the
-     *  patcher: an outlet list is a ``std::string``, so emitting one may
-     *  allocate. ``pListArgs.h``'s ``FormatIntList`` builds it in a single pass
-     *  over a stack buffer, which keeps the usual three-small-number entry
-     *  inside small-string optimisation, but the message path is a control-thread
-     *  path by construction and is documented as such rather than pretended
-     *  otherwise.
+     *  A pair is sent from a text that was reserved beforehand and is of that
+     *  send alone (``ProcessTexts``, issue #1721). Only when 64 of those are in
+     *  use at once is the pair counted but not sent.
      *
      *  ### Threading
      *
@@ -129,7 +125,9 @@ namespace YSE {
     }
 
   private:
-    // Sends every stored pair out outlet 0. Control thread: formats strings.
+    // Sends the three numbers of @p entry out outlet 0.
+    void SendPair(const int* entry, YSE::THREAD thread);
+    // Sends every stored pair out outlet 0.
     void Dump(YSE::THREAD thread);
     // Clips an incoming number into [0, limit], as Max's anal does.
     int ClipInput(int value) const;

@@ -176,7 +176,8 @@ removes them. Store the output of ``dumpconnections`` to keep a routing.
 .. patcher-object:: .route
 
 What the matching outlet sends is the rest of the message: a list, a single
-int or float, or a bang when nothing is left. The matching rules, the
+int or float, or a bang when nothing is left. A rest of more than 1280
+characters is not sent. The matching rules, the
 no-argument case and examples are under *Selector matching* in
 :doc:`/patcher/messages`.
 

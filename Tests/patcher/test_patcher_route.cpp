@@ -29,6 +29,10 @@
 // invariant "there is always at least one match outlet and a fall-through"
 // holds from construction and no handler has to check.
 //
+// Issue #1721: the remainder was a new string for every message, on whichever
+// thread sent it. It now comes from texts that the process shares, so the last
+// cases count allocations, and check that no remainder gets into another one.
+//
 // No audio device required.
 
 #include <doctest/doctest.h>
@@ -42,7 +46,10 @@
 #include "patcher/pEnums.h"
 #include "patcher/inlet.h"
 #include "patcher/genericObjects/gRoute.h"
+#include "patcher/meeting.hpp"
 #include "patcher/sinks.hpp"
+#include "support/alloc_probe.hpp"
+#include "support/together.hpp"
 
 namespace {
   using TestHelpers::FloatSink;
@@ -652,6 +659,99 @@ TEST_SUITE("patcher") {
     loaded.Connect(copy, 0, &reloadedHandle, 0);
     copy->SetIntData(0, 0);
     CHECK(reloaded.gotBang);
+  }
+
+  // ─── what is sent (#1721) ─────────────────────────────────────────────────
+
+  TEST_CASE("route: a remainder of any length allocates nothing (#1721)") {
+    if (!TestHelpers::probeCountsAllocations()) return;
+    REQUIRE(TestHelpers::probeSeesStringAllocations());
+
+    const std::string longest(gRoute::REST_CAPACITY, 'x');
+    const std::string messages[] = {"note 60", "note 60 100", "note 60 100 1 480 2 96",
+                                    "note " + longest, "note " + longest + "x"};
+    for (const int fanOut : {1, 3}) {
+      CAPTURE(fanOut);
+      TestHelpers::meeting::Counter counters[3];
+      gRoute route;
+      route.SetParams("note");
+      for (int i = 0; i < fanOut; i++)
+        TestHelpers::Wire(route, 0, counters[i]);
+      int allocations = -1;
+      {
+        const TestHelpers::ProbeScope probe;
+        for (const std::string& message : messages)
+          route.GetInlet(0)->SetList(message, YSE::T_GUI);
+        allocations = TestHelpers::g_alloc_count.load();
+      }
+      CHECK(allocations == 0);
+      for (int i = 0; i < fanOut; i++)
+        CHECK(counters[i].count == 4); // the last one is too long
+    }
+  }
+
+  TEST_CASE("route: a remainder that is too long is counted and not sent (#1721)") {
+    const std::string longest(gRoute::REST_CAPACITY, 'x');
+    Rig rig("note");
+    rig.List("note  " + longest + " "); // without the separators around it
+    CHECK(rig.Log() == "a");
+    CHECK(rig.Sink(0).lastList == longest);
+    CHECK(rig.op.Dropped() == 0);
+
+    rig.List("note " + longest + "x");
+    CHECK(rig.Log() == "a");
+    CHECK(rig.op.Dropped() == 1);
+
+    // What matches nothing is not copied, so its length does not matter.
+    rig.List("ctl " + longest + "x");
+    CHECK(rig.Log() == "ab");
+    CHECK(rig.RestSink().lastList == "ctl " + longest + "x");
+    CHECK(rig.op.Dropped() == 1);
+  }
+
+  TEST_CASE("route: a message from its own outlet leaves the outer remainder whole (#1721)") {
+    const std::string outer = "60 100 1 480 2 96";
+    const std::string inner = "64 0 1 480 2 96 7";
+    TestHelpers::meeting::Log first(1);
+    TestHelpers::meeting::Log second(1);
+    gRoute route;
+    route.SetParams("note");
+    TestHelpers::Wire(route, 0, first);
+    TestHelpers::Wire(route, 0, second);
+    bool back = false;
+    first.onAdd = [&] {
+      if (back) return;
+      back = true;
+      route.GetInlet(0)->SetList("note " + inner, YSE::T_GUI);
+    };
+    route.GetInlet(0)->SetList("note " + outer, YSE::T_GUI);
+    // The inner one is sent right away, so it is the first for both.
+    const std::string expected = "a(" + inner + ") a(" + outer + ") ";
+    CHECK(first.Take() == expected);
+    CHECK(second.Take() == expected);
+    CHECK(route.Dropped() == 0);
+  }
+
+  TEST_CASE("route: two threads each send their own remainder (#1721)") {
+    const std::string one = "60 100 1 480 2 96 60 100 1 480";
+    const std::string two = "64 0 7";
+    TestHelpers::meeting::Log out(1);
+    gRoute route;
+    route.SetParams("note");
+    TestHelpers::Wire(route, 0, out);
+    const std::string noteOne = "note " + one;
+    const std::string noteTwo = "note " + two;
+    const std::string oneFirst = "a(" + one + ") a(" + two + ") ";
+    const std::string twoFirst = "a(" + two + ") a(" + one + ") ";
+    TestHelpers::Together together([&] { route.GetInlet(0)->SetList(noteOne, YSE::T_GUI); });
+    int wrong = 0;
+    for (int round = 0; round < 1000; round++) {
+      together(round % 256, [&] { route.GetInlet(0)->SetList(noteTwo, YSE::T_GUI); });
+      const std::string came = out.Take();
+      if (came != oneFirst && came != twoFirst) wrong++;
+    }
+    CHECK(wrong == 0);
+    CHECK(route.Dropped() == 0);
   }
 
 } // TEST_SUITE("patcher")

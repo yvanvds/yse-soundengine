@@ -216,6 +216,10 @@ namespace YSE {
     // value but the first also costs one separator.
     constexpr int FORMAT_INT_WIDTH = 11;
 
+    /** @brief The longest text that ``FormatIntList`` writes, in characters. */
+    constexpr std::size_t FORMAT_LIST_TEXT_MAX =
+        static_cast<std::size_t>(FORMAT_LIST_MAX) * (FORMAT_INT_WIDTH + 1);
+
     /**
      *  @brief Writes @p value as decimal into @p out and returns how many
      *         characters that took. At most ``FORMAT_INT_WIDTH``.
@@ -284,28 +288,34 @@ namespace YSE {
 
     /**
      *  @brief Formats the first @p count of @p values as a space-separated
-     *         list — the text form the patcher's list outlets carry.
+     *         list — the text form the patcher's list outlets carry — into
+     *         @p out.
      *
-     *  Built once into a stack buffer and handed to ``std::string`` in one go,
-     *  rather than concatenating ``std::to_string`` results, which materialises
-     *  a temporary per term. A short list (the three-number transition entry
-     *  ``.anal`` and ``.prob`` trade in) fits small-string optimisation and so
-     *  costs no allocation at all; a long one costs exactly one. Still not a
-     *  path for the audio callback — a list outlet hands a ``std::string`` on —
-     *  but it is the cheapest honest way to build one.
-     *
-     *  Added for ``.anal`` (#457), which emits a list per number it receives;
-     *  ``.histo`` (#458) emits the same shape with two values.
+     *  Built in a stack buffer, without a ``std::to_string`` per term. Never
+     *  allocates when @p out has room for ``FORMAT_LIST_TEXT_MAX`` characters.
      */
-    inline std::string FormatIntList(const int* values, int count) {
+    inline void FormatIntList(const int* values, int count, std::string& out) {
       if (count > FORMAT_LIST_MAX) count = FORMAT_LIST_MAX;
-      char buffer[FORMAT_LIST_MAX * (FORMAT_INT_WIDTH + 1)];
+      char buffer[FORMAT_LIST_TEXT_MAX];
       std::size_t length = 0;
       for (int i = 0; i < count; ++i) {
         if (i > 0) buffer[length++] = ' ';
         length += WriteInt(values[i], buffer + length);
       }
-      return std::string(buffer, length);
+      out.assign(buffer, length);
+    }
+
+    /**
+     *  @brief The same, as a new string.
+     *
+     *  Only for a list of at most 15 characters, such as three MIDI bytes: that
+     *  fits in the string itself. A longer one allocates, which a message handler
+     *  may not do (#1721), so give that a string with room.
+     */
+    inline std::string FormatIntList(const int* values, int count) {
+      std::string text;
+      FormatIntList(values, count, text);
+      return text;
     }
 
   } // namespace PATCHER

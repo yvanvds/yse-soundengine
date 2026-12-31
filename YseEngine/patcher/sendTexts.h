@@ -66,5 +66,17 @@ namespace YSE {
       std::array<Text, COUNT> texts_;
     };
 
+    /**
+     *  @brief One set of texts of @p CAPACITY characters for the whole process, for an
+     *         object of which every voice of a synth has its own copy (issue #1716).
+     *
+     *  The first call allocates it, so an object calls this in its constructor too. Never
+     *  freed: a thread can still be sending when the process ends.
+     */
+    template <std::size_t CAPACITY> sendTexts& ProcessTexts() {
+      static sendTexts* const texts = new sendTexts(CAPACITY);
+      return *texts;
+    }
+
   } // namespace PATCHER
 } // namespace YSE
