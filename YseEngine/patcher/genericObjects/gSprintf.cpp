@@ -1,5 +1,6 @@
 #include "gSprintf.h"
 #include "../../implementations/logImplementation.h"
+#include "../coldText.h"
 #include "../math/gExprEval.h"
 #include "../pListArgs.h"
 #include "../pObjectList.hpp"
@@ -390,7 +391,7 @@ PARM_PARSE() {
   ShapePorts();
 }
 
-void gSprintf::StoreInt(std::size_t index, int value) {
+void gSprintf::Store(std::size_t index, int value) {
   if (index >= slots.size()) return;
   Slot& slot = slots[index];
 
@@ -416,7 +417,7 @@ void gSprintf::StoreInt(std::size_t index, int value) {
   slot.hasValue = true;
 }
 
-void gSprintf::StoreFloat(std::size_t index, float value) {
+void gSprintf::Store(std::size_t index, float value) {
   if (index >= slots.size()) return;
   Slot& slot = slots[index];
 
@@ -440,48 +441,64 @@ void gSprintf::StoreFloat(std::size_t index, float value) {
   slot.hasValue = true;
 }
 
-void gSprintf::StoreToken(std::size_t index, const char* text, std::size_t length) {
-  if (index >= slots.size() || length == 0) return;
-  Slot& slot = slots[index];
+void gSprintf::Store(std::size_t index, std::string_view text) {
+  slots[index].text.assign(text);
+  slots[index].hasValue = true;
+}
+
+// The slots take more than one byte each, so their addresses do for a coldRow.
+
+void gSprintf::Remember(std::size_t index, int value) const {
+  if (index >= slots.size()) return;
+  if (slots[index].kind == Kind::FLOAT)
+    coldRow::Set(slots.data(), index, (float)value);
+  else
+    coldRow::Set(slots.data(), index, value);
+}
+
+void gSprintf::Remember(std::size_t index, float value) const {
+  if (index >= slots.size()) return;
+  if (slots[index].kind == Kind::INT || slots[index].kind == Kind::CHAR)
+    coldRow::Set(slots.data(), index, ExprToInt(value));
+  else
+    coldRow::Set(slots.data(), index, value);
+}
+
+void gSprintf::Remember(std::size_t index, std::string_view text) const {
+  coldTexts::Set(slots.data(), index, text);
+}
+
+template <typename Take>
+void gSprintf::ReadToken(std::size_t index, std::string_view text, const Take& take) const {
+  if (slots[index].kind == Kind::STRING) {
+    // Refused rather than truncated, and silently, since this may be the audio
+    // thread. Half a symbol is a different symbol.
+    if (text.size() <= TOKEN_CAPACITY) take(index, text);
+    return;
+  }
 
   float number = 0.f;
   // Strict on purpose, as the rest of the family is: ExprParseFloatList would
   // read `5abc` as 5 and fold `1e999` to 0, and neither answers "is this token a
   // number at all".
-  const bool numeric = ReadNumericToken(text, length, number);
-
-  switch (slot.kind) {
-  case Kind::INT:
-    // Refused rather than zeroed: a symbol arriving at a number's inlet is a
-    // patching mistake, and leaving the previous value standing keeps the rest
-    // of the message readable while it is found.
-    if (!numeric) return;
-    slot.intValue = ExprToInt(number);
-    break;
-  case Kind::FLOAT:
-    if (!numeric) return;
-    slot.floatValue = number;
-    break;
-  case Kind::CHAR:
+  if (ReadNumericToken(text.data(), text.size(), number)) {
+    take(index, number);
+  } else if (slots[index].kind == Kind::CHAR) {
     // A number is Max's own reading — the int as its character code. A symbol
     // has no code to convert, so its first character is the obvious one.
-    slot.intValue = numeric ? ExprToInt(number) : (int)(unsigned char)text[0];
-    break;
-  case Kind::STRING:
-    // Refused rather than truncated, and silently, since this may be the audio
-    // thread. Half a symbol is a different symbol.
-    if (length > TOKEN_CAPACITY) return;
-    slot.text.assign(text, length);
-    break;
+    take(index, (int)(unsigned char)text[0]);
   }
-  slot.hasValue = true;
+  // Otherwise refused rather than zeroed: a symbol arriving at a number's inlet
+  // is a patching mistake, and leaving the previous value standing keeps the rest
+  // of the message readable while it is found.
 }
 
-void gSprintf::Distribute(std::string_view text, std::size_t first) {
+template <typename Take>
+void gSprintf::Distribute(std::string_view text, std::size_t first, const Take& take) const {
   // Max: "Each item in the list is treated as if it had been received in a
   // separate inlet, up to the number of inlets." Tokens past the last slot have
-  // nowhere to go and are dropped. Walked in place — a substr per token would
-  // allocate on whichever thread the message arrived on.
+  // nowhere to go and are dropped. Walked in place, so without an allocation on
+  // whichever thread the message arrived on.
   const std::size_t size = text.size();
   std::size_t i = 0;
   std::size_t index = first;
@@ -495,12 +512,18 @@ void gSprintf::Distribute(std::string_view text, std::size_t first) {
     while (i < size && !IsSeparator(text[i]))
       i++;
 
-    StoreToken(index, text.data() + begin, i - begin);
+    ReadToken(index, text.substr(begin, i - begin), take);
     index++;
   }
 }
 
-void gSprintf::RenderSlot(std::string& outText, const Slot& slot) {
+void gSprintf::RenderSlot(std::string& outText, std::size_t index, coldTexts& stored) const {
+  const Slot& slot = slots[index];
+  // What this event stored goes before what another thread did in between.
+  const coldRow::value* const own = stored.Find(index);
+  const bool hasValue = own != nullptr || slot.hasValue;
+  const int whole = own != nullptr ? own->number : slot.intValue;
+  const float real = own != nullptr ? own->Real() : slot.floatValue;
   char raw[kRawMax];
   const char* body = raw;
   std::size_t length = 0;
@@ -510,26 +533,27 @@ void gSprintf::RenderSlot(std::string& outText, const Slot& slot) {
   case Kind::INT:
     // Max: "If no value has been received for a changeable number argument (%ld
     // or %f), 0 will be substituted for that argument."
-    length = WriteInt(slot.hasValue ? slot.intValue : 0, raw);
+    length = WriteInt(hasValue ? whole : 0, raw);
     numeric = true;
     break;
   case Kind::FLOAT:
-    length = WriteFixed(slot.hasValue ? slot.floatValue : 0.f, slot.precision, raw);
+    length = WriteFixed(hasValue ? real : 0.f, slot.precision, raw);
     numeric = true;
     break;
   case Kind::CHAR:
     // Max: "If no value has been received for a %s or %c argument, that argument
     // will be left blank." A code outside the single-byte range has no character
     // to render, and 0 would end the text for anything reading it as C string.
-    if (slot.hasValue && slot.intValue > 0 && slot.intValue < 256) {
-      raw[0] = (char)slot.intValue;
+    if (hasValue && whole > 0 && whole < 256) {
+      raw[0] = (char)whole;
       length = 1;
     }
     break;
   case Kind::STRING:
-    if (slot.hasValue) {
-      body = slot.text.c_str();
-      length = slot.text.size();
+    if (hasValue) {
+      const std::string_view word = stored.Get(index, slot.text);
+      body = word.data();
+      length = word.size();
       // C's reading of a precision on %s: at most that many characters.
       if (slot.precision >= 0 && length > (std::size_t)slot.precision) {
         length = (std::size_t)slot.precision;
@@ -579,9 +603,10 @@ void gSprintf::Emit(YSE::THREAD thread) {
   std::string* const outText = sends.Get();
   if (outText == nullptr) return;
 
+  coldTexts stored(slots.data(), slots.size());
   for (const Piece& piece : pieces) {
     if (piece.length > 0) outText->append(format.c_str() + piece.begin, piece.length);
-    if (piece.slot >= 0) RenderSlot(*outText, slots[(std::size_t)piece.slot]);
+    if (piece.slot >= 0) RenderSlot(*outText, (std::size_t)piece.slot, stored);
   }
 
   outputs[0].SendList(*outText, thread);
@@ -591,13 +616,14 @@ void gSprintf::Carry(const textMessage& message, YSE::THREAD thread) {
   const auto index = (std::size_t)message.inlet;
   switch (message.what) {
   case textSender::INT:
-    StoreInt(index, message.number);
+    Store(index, message.number);
     break;
   case textSender::FLOAT:
-    StoreFloat(index, message.real);
+    Store(index, message.real);
     break;
   case textSender::LIST:
-    Distribute({message.text, message.length}, index);
+    Distribute({message.text, message.length}, index,
+               [this](std::size_t slot, auto value) { Store(slot, value); });
     break;
   default:
     // Max: "In left inlet: Formats the message using the values currently
@@ -615,15 +641,22 @@ BANG_IN(SetBang) {
   sender.Bang(*this, inlet, thread);
 }
 
+// What comes in is kept for its event before it can have to wait, so that it is
+// with the thread that sends the rest.
+
 INT_IN(SetInt) {
+  Remember((std::size_t)inlet, value);
   sender.Int(*this, value, inlet, thread);
 }
 
 FLOAT_IN(SetFloat) {
+  Remember((std::size_t)inlet, value);
   sender.Float(*this, value, inlet, thread);
 }
 
 LIST_IN(SetList) {
+  Distribute(value, (std::size_t)inlet,
+             [this](std::size_t slot, auto item) { Remember(slot, item); });
   sender.List(*this, value, inlet, thread);
 }
 

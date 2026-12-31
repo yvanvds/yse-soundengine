@@ -142,6 +142,12 @@ namespace YSE {
      *  thread carries it out after its own (``textTurns``, issue #1708), so none
      *  is lost. What comes back from the outlet on the same thread is refused and
      *  counted, or an object wired back into one of its own inlets would recurse.
+     *
+     *  Two threads can also both send a note over two inlets, the velocity first
+     *  and then the pitch. So the list goes out with the numbers that were stored
+     *  in the same event as the message that sends it, also when another thread
+     *  stored its own in between (``coldTexts``, issue #1720). An inlet that got a
+     *  word or a list of more than one item has the last one of any thread.
      */
     PATCHER_CLASS(gJoin, YSE::OBJ::G_JOIN)
     _NO_MESSAGES
@@ -243,6 +249,10 @@ namespace YSE {
     // the guard held.
     void Carry(const textMessage& message, YSE::THREAD thread);
 
+    // The joined list as this event stored it: `slots`, or `work` when another
+    // thread wrote over a number of it. Called with the guard held.
+    const AtomList& Own();
+
     // Send the joined list. Called with the guard held.
     void Emit(YSE::THREAD thread);
 
@@ -263,9 +273,9 @@ namespace YSE {
 
     // **The object.** Every inlet's atoms, concatenated in inlet order, so a
     // release has nothing to assemble. `work` is the scratch the rebuild is
-    // written into, so a store that does not fit leaves `slots` untouched. Both
-    // reserve their storage in the constructor; neither is thread-safe, which
-    // is what `turns` is for.
+    // written into, so a store that does not fit leaves `slots` untouched, and
+    // in between two of these the list of `Own`. Both reserve their storage in
+    // the constructor; neither is thread-safe, which is what `turns` is for.
     AtomList slots;
     AtomList work;
 

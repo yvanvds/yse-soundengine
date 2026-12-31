@@ -109,10 +109,18 @@ namespace YSE {
     struct coldRow {
       struct value {
         std::size_t inlet;
-        int number;
+        int number; ///< of a float its bits
+        bool real; ///< whether it was stored as a float
+
+        float Real() const;
       };
 
       static void Set(const void* row, std::size_t inlet, int number);
+      static void Set(const void* row, std::size_t inlet, float number);
+
+      /** @brief The inlet got something that is no number, a word for example: from now on it has
+       *         the last value of any thread, also when this event stored a number before. */
+      static void SetNone(const void* row, std::size_t inlet);
 
       /** @brief What this thread stored in this event in the @p count inlets of @p row.
        *  @param values Has room for ``storedInts::COUNT``.
@@ -131,6 +139,7 @@ namespace YSE {
         int value; ///< of a float its bits
         bool brought; ///< by the message that is carried out, and not changed since
         bool real; ///< whether a ``coldNumber`` holds a float
+        bool none; ///< nothing: what came last was no number (``coldRow::SetNone``)
       };
 
       /** @brief The cold inlets that one event can reach between a velocity and its pitch.

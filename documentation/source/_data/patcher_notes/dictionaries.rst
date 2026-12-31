@@ -189,6 +189,20 @@ At most 256 key paths of at most 128 characters; a longer path is logged and
 gets no inlet. A value longer than 256 characters is refused and the inlet
 keeps its old value.
 
+Two sources can send to one ``.dict.pack`` at the same time, such as the host
+and a sequencer in the patch. These values then go together in the dictionary:
+
+- the numbers that were stored in the same *logical event* (see
+  :doc:`/patcher/messages`) as the message that writes. Two host calls are two
+  events.
+- for every other key path the last value that came in, from either source. That
+  is so for each value that is a word or a list, also when it is of the same
+  event.
+
+The next write replaces the dictionary, whichever source it comes from. Give each
+source a ``.dict.pack`` and a dictionary of its own when it sends words or lists,
+or when its values are read later than right after the write.
+
 .. patcher-object:: .dict.print
 
 The dictionary is printed as indented JSON, the same structure a saved patch

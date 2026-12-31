@@ -1,5 +1,6 @@
 #include "gSubstitute.h"
 #include "../../implementations/logImplementation.h"
+#include "../coldText.h"
 #include "../math/gExprEval.h"
 #include "../pListArgs.h"
 #include "../pObjectList.hpp"
@@ -34,20 +35,16 @@ namespace {
   // one, because an empty replacement would leave an empty token in the message.
   constexpr const char* kDefaultReplacement = "0";
 
-  // First whitespace-delimited word of the `length` characters at `text`.
-  // Returns false when there is none, which is what an empty or all-whitespace
-  // message is.
-  bool FirstToken(const char* text, std::size_t length, std::size_t& begin, std::size_t& size) {
+  // First whitespace-delimited word of `text`. Empty when there is none, which is
+  // what an empty or all-whitespace message is.
+  std::string_view FirstToken(std::string_view text) {
     std::size_t start = 0;
-    while (start < length && IsSeparator(text[start]))
+    while (start < text.size() && IsSeparator(text[start]))
       start++;
     std::size_t end = start;
-    while (end < length && !IsSeparator(text[end]))
+    while (end < text.size() && !IsSeparator(text[end]))
       end++;
-    if (end == start) return false;
-    begin = start;
-    size = end - start;
-    return true;
+    return text.substr(start, end - start);
   }
 
 } // namespace
@@ -142,8 +139,8 @@ PARM_CLEAR() {
   replacementArg.clear();
   modeArg.clear();
 
-  ClassifyToken(match, "", 0);
-  ClassifyToken(replacement, kDefaultReplacement, 1);
+  match.Set(Classify({}));
+  replacement.Set(Classify(kDefaultReplacement));
   firstOnly = false;
 }
 
@@ -162,12 +159,9 @@ PARM_PARSE() {
     replacementArg.clear();
   }
 
-  ClassifyToken(match, matchArg.c_str(), matchArg.size());
-  if (replacementArg.empty()) {
-    ClassifyToken(replacement, kDefaultReplacement, 1);
-  } else {
-    ClassifyToken(replacement, replacementArg.c_str(), replacementArg.size());
-  }
+  match.Set(Classify(matchArg));
+  replacement.Set(
+      Classify(replacementArg.empty() ? std::string_view(kDefaultReplacement) : replacementArg));
 
   // Max: "Any third number or symbol sets the 'replace first message only'
   // mode." What it says, rather than what it spells — the token's value is
@@ -175,62 +169,54 @@ PARM_PARSE() {
   firstOnly = !modeArg.empty();
 }
 
-void gSubstitute::ClassifyToken(Token& token, const char* text, std::size_t length) {
-  token.text.assign(text, length);
-
-  float number = 0.f;
+gSubstitute::Word gSubstitute::Classify(std::string_view text) {
+  Word word;
+  word.text = text;
   // Strict on purpose, as the rest of the family is: ExprParseFloatList would
   // read `5abc` as 5 and fold `1e999` to 0, and neither answers "is this token a
   // number at all".
-  if (length > 0 && ReadNumericToken(text, length, number)) {
-    token.numeric = true;
-    token.value = number;
-    // Which of SendInt / SendFloat a scalar substitution uses, so a replacement
-    // typed as `7` does not come back as `7.`.
-    token.isFloat = TokenLooksLikeFloat(text, length);
-  } else {
-    token.numeric = false;
-    token.value = 0.f;
-    token.isFloat = false;
-  }
+  word.numeric = ReadNumericToken(text.data(), text.size(), word.value);
+  // Which of SendInt / SendFloat a scalar substitution uses, so a replacement
+  // typed as `7` does not come back as `7.`.
+  word.isFloat = word.numeric && TokenLooksLikeFloat(text.data(), text.size());
+  return word;
 }
 
-void gSubstitute::StoreToken(Token& token, const char* text, std::size_t length, bool emptyClears) {
-  std::size_t begin = 0;
-  std::size_t size = 0;
-  if (!FirstToken(text, length, begin, size)) {
-    // Nothing but whitespace. For the match that is a real request — it returns
-    // the object to being a wire; for the replacement there is nothing to ask
-    // for, since an empty replacement would leave an empty token behind.
-    if (emptyClears) ClassifyToken(token, "", 0);
-    return;
-  }
+template <typename Take>
+void gSubstitute::ReadToken(int inlet, std::string_view text, const Take& take) {
+  const std::string_view word = FirstToken(text);
+  // Nothing but whitespace. For the match that is a real request — it returns
+  // the object to being a wire; for the replacement there is nothing to ask
+  // for, since an empty replacement would leave an empty token behind.
+  if (word.empty() && inlet != 1) return;
 
   // Refused rather than truncated, and silently, since this may be the audio
   // thread.
-  if (size > TOKEN_CAPACITY) return;
+  if (word.size() > TOKEN_CAPACITY) return;
 
-  ClassifyToken(token, text + begin, size);
+  take(word);
 }
 
-bool gSubstitute::TokenMatches(const char* text, std::size_t length) const {
+gSubstitute::Word gSubstitute::Own(const Token& token, coldTexts& stored) {
+  const std::string_view text = stored.Get(0, token.text);
+  return text.data() == token.text.data() ? token.Get() : Classify(text);
+}
+
+bool gSubstitute::TokenMatches(const Word& match, std::string_view text) {
   if (match.text.empty()) return false;
 
   if (match.numeric) {
     float number = 0.f;
-    if (!ReadNumericToken(text, length, number)) return false;
+    if (!ReadNumericToken(text.data(), text.size(), number)) return false;
     // Exact, the matcher `.sel` and `.routepass` already apply. A NaN on either
     // side compares unequal, which is what leaves it unmatched.
     return number == match.value;
   }
 
-  if (match.text.size() != length) return false;
-  // Compared against the character range in place: a substr here would allocate
-  // on whichever thread the message arrived on.
-  return match.text.compare(0, length, text, length) == 0;
+  return match.text == text;
 }
 
-bool gSubstitute::NumberMatches(float value) const {
+bool gSubstitute::NumberMatches(const Word& match, float value) {
   if (match.text.empty() || !match.numeric) return false;
   // Exact, and compared as a number rather than as the text that spells it: an
   // int and a float that are equal must match the same match, and routing the
@@ -239,7 +225,7 @@ bool gSubstitute::NumberMatches(float value) const {
   return match.value == value;
 }
 
-void gSubstitute::SendReplacement(YSE::THREAD thread) {
+void gSubstitute::SendReplacement(const Word& replacement, YSE::THREAD thread) {
   // The scalar case: the whole message was the matched element, so what leaves
   // is the replacement in the type it reads as — an int stays an int rather
   // than becoming the one-token list that spells it.
@@ -262,18 +248,24 @@ void gSubstitute::SendReplacement(YSE::THREAD thread) {
 void gSubstitute::Carry(const textMessage& message, YSE::THREAD thread) {
   if (message.inlet != 0) {
     char digits[kExprValueTextMax];
-    const std::string_view text = textSender::Spell(message, digits);
-    const bool setsMatch = message.inlet == 1;
-    StoreToken(setsMatch ? match : replacement, text.data(), text.size(), setsMatch);
+    Token& token = message.inlet == 1 ? match : replacement;
+    ReadToken(message.inlet, textSender::Spell(message, digits),
+              [&token](std::string_view word) { token.Set(Classify(word)); });
     return;
   }
+
+  // The numbers of this event go before what another thread stored in between.
+  coldTexts storedMatch(&match, 1);
+  coldTexts storedReplacement(&replacement, 1);
+  const Word from = Own(match, storedMatch);
+  const Word to = Own(replacement, storedReplacement);
 
   // With nothing to match there is nothing to walk, and a list is handed on by
   // reference rather than copied through the rewrite buffer. The same for one in
   // which nothing matched, no elements at all included: it leaves the rightmost
   // outlet exactly as it arrived, spelling included.
   if (message.what == textSender::LIST) {
-    if (match.text.empty() || !SendRewritten(message, thread)) {
+    if (from.text.empty() || !SendRewritten(message, from, to, thread)) {
       sender.PassOn(outputs[1], message, thread);
     }
     return;
@@ -284,25 +276,26 @@ void gSubstitute::Carry(const textMessage& message, YSE::THREAD thread) {
   case textSender::INT:
     // Widened and compared as a float: this patcher has one numeric type, so
     // `.substitute 5 x` has to answer the int 5 and the float 5.0 alike.
-    matches = NumberMatches((float)message.number);
+    matches = NumberMatches(from, (float)message.number);
     break;
   case textSender::FLOAT:
-    matches = NumberMatches(message.real);
+    matches = NumberMatches(from, message.real);
     break;
   default:
     // Max: "The bang message matches a 'bang' symbol in the arguments" — .sel's
     // and .routepass's rule, so all three agree on what a bang equals.
-    matches = TokenMatches("bang", 4);
+    matches = TokenMatches(from, "bang");
     break;
   }
   if (matches) {
-    SendReplacement(thread);
+    SendReplacement(to, thread);
   } else {
     sender.PassOn(outputs[1], message, thread);
   }
 }
 
-bool gSubstitute::SendRewritten(const textMessage& message, YSE::THREAD thread) {
+bool gSubstitute::SendRewritten(const textMessage& message, const Word& from, const Word& to,
+                                YSE::THREAD thread) {
   // Rebuilt in a buffer reserved at construction. The send path is synchronous,
   // so a patch looping the outlet back into an inlet re-enters this function
   // inside the SendList below. It gets another text then.
@@ -333,8 +326,8 @@ bool gSubstitute::SendRewritten(const textMessage& message, YSE::THREAD thread) 
     // Max's third argument stops after the first match — everything past it is
     // copied through untouched.
     const bool allowed = !firstOnly || !replaced;
-    if (allowed && TokenMatches(value + begin, length)) {
-      outText->append(replacement.text);
+    if (allowed && TokenMatches(from, {value + begin, length})) {
+      outText->append(to.text);
       replaced = true;
     } else {
       outText->append(value + begin, length);
@@ -349,15 +342,25 @@ BANG_IN(SetBang) {
   sender.Bang(*this, inlet, thread);
 }
 
+// A match or a replacement that is a number is kept for its event before it can
+// have to wait, so that it is with the thread that sends the rest.
+
 INT_IN(SetInt) {
+  if (inlet != 0) coldRow::Set(inlet == 1 ? &match : &replacement, 0, value);
   sender.Int(*this, value, inlet, thread);
 }
 
 FLOAT_IN(SetFloat) {
+  if (inlet != 0) coldRow::Set(inlet == 1 ? &match : &replacement, 0, value);
   sender.Float(*this, value, inlet, thread);
 }
 
 LIST_IN(SetList) {
+  if (inlet != 0) {
+    ReadToken(inlet, value, [this, inlet](std::string_view word) {
+      coldTexts::Set(inlet == 1 ? &match : &replacement, 0, word);
+    });
+  }
   sender.List(*this, value, inlet, thread);
 }
 

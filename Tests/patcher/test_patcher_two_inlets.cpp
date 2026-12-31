@@ -1,8 +1,10 @@
-// What belongs together comes into .offer, .pack and .bag over two inlets, and two threads do that
-// at the same moment (issues #1709 and #1711). In .offer a y waits for its x, once, and an x
+// What belongs together comes into .offer, .pack, .bag and the objects that make one message of
+// their inlets, as .join does, over two inlets, and two threads do that at the same moment (issues
+// #1709, #1711 and #1720). In .offer a y waits for its x, once, and an x
 // without one asks for what was stored. So an x that takes the y of another thread stores a note
 // where it should have ended one. In .pack a pitch that finds the velocity of another note turns a
-// note-off into a note-on, and in .bag it leaves the note in the collection.
+// note-off into a note-on, in .join and .sprintf too, and in .bag it leaves the note in the
+// collection.
 //
 // What belongs together is one event (CurrentMessageEvent), here one list that an .unpack takes
 // apart.
@@ -20,6 +22,7 @@
 #include <vector>
 
 #include "headers/enums.hpp"
+#include "patcher/coldInt.h"
 #include "patcher/genericObjects/gBag.h"
 #include "patcher/genericObjects/gPack.h"
 #include "patcher/inlet.h"
@@ -158,6 +161,94 @@ namespace {
     std::map<std::string, int> held = patch.out.Count();
     patch.out.Take();
     return held;
+  }
+
+  // An object that makes one message of what came in over its inlets (issue #1720).
+  struct Maker {
+    const char* type;
+    const char* args;
+  };
+  const std::vector<Maker>& Makers() {
+    static const std::vector<Maker> all{
+        {YSE::OBJ::G_JOIN, "2"},          {YSE::OBJ::G_SPRINTF, "%ld %ld"},
+        {YSE::OBJ::G_SPRINTF, "%s/%.1f"}, {YSE::OBJ::G_SPRINTF, "%03ld-%s"},
+        {YSE::OBJ::G_COMBINE, "0 0"},     {YSE::OBJ::G_PREPEND, "x"},
+        {YSE::OBJ::G_APPEND, "x"},        {YSE::OBJ::G_SUBSTITUTE, "x y"},
+        {YSE::OBJ::G_DICT_PACK, "d p v"},
+    };
+    return all;
+  }
+
+  // One of these in a patch, with a source that plays a pitch and a velocity on it.
+  struct Making : Patch {
+    std::string type;
+    std::string args;
+
+    explicit Making(const Maker& maker)
+      : Patch(maker.type, maker.args), type(maker.type), args(maker.args) {
+      if (type != YSE::OBJ::G_DICT_PACK) return;
+      // What is in the dictionary, at the moment that its name goes out.
+      patcher.Disconnect(target, 0, &outHandle, 0);
+      YSE::pHandle* const unpack = Make(YSE::OBJ::G_DICT_UNPACK, args);
+      YSE::pHandle* const join = Make(YSE::OBJ::G_JOIN, "2");
+      patcher.Connect(target, 0, unpack, 0);
+      patcher.Connect(unpack, 1, join, 1);
+      patcher.Connect(unpack, 0, join, 0);
+      patcher.Connect(join, 0, &outHandle, 0);
+    }
+    // .substitute gets the pitch, a match for it, and what has to come out.
+    bool Substitutes() const {
+      return type == YSE::OBJ::G_SUBSTITUTE;
+    }
+    YSE::pHandle* Player(YSE::pHandle* middle = nullptr) {
+      return Source(Substitutes() ? 3 : 2, middle);
+    }
+    unsigned Cold() const {
+      return Substitutes() ? 2 : 1;
+    }
+    std::string List(int pitch, int velocity) const {
+      const std::string p = std::to_string(pitch);
+      if (Substitutes()) return p + " " + p + " " + std::to_string(1000 * velocity + pitch);
+      return p + " " + std::to_string(velocity);
+    }
+    std::string Sent(int pitch, int velocity) const {
+      std::string p = std::to_string(pitch);
+      const std::string v = std::to_string(velocity);
+      if (Substitutes()) return std::to_string(1000 * velocity + pitch);
+      if (type == YSE::OBJ::G_PREPEND) return v + " " + p;
+      if (type == YSE::OBJ::G_COMBINE) return p + v;
+      if (args == "%s/%.1f") return p + "/" + v + ".0";
+      if (args == "%03ld-%s") return p.insert(0, 3 - p.size(), '0') + "-" + v;
+      return p + " " + v;
+    }
+  };
+
+  // Messages of one event, and in between those of another thread, each an event of its own.
+  struct Said {
+    enum by { MINE, THEIRS } who;
+    int inlet;
+    std::string text; // empty for a bang
+    as kind = as::LIST;
+  };
+  void Say(Patch& patch, const std::vector<Said>& all) {
+    const auto send = [&patch](const Said& one) {
+      const auto inlet = static_cast<unsigned>(one.inlet);
+      if (one.text.empty())
+        patch.target->SetBang(inlet);
+      else if (one.kind == as::INT)
+        patch.target->SetIntData(inlet, std::stoi(one.text));
+      else if (one.kind == as::FLOAT)
+        patch.target->SetFloatData(inlet, std::stof(one.text));
+      else
+        patch.target->SetListData(inlet, one.text);
+    };
+    const YSE::PATCHER::messageEventScope event;
+    for (const Said& one : all) {
+      if (one.who == Said::MINE)
+        send(one);
+      else
+        std::thread([&] { send(one); }).join();
+    }
   }
 
   void Until(const std::atomic<bool>& what) {
@@ -785,13 +876,318 @@ TEST_SUITE("patcher") {
     CHECK(patch.cold.Take() == "62, 60, ");
   }
 
+  // ─── .join, .sprintf, .combine, .prepend, .append, .substitute, .dict.pack ─
+
+  TEST_CASE("one message of more inlets has the numbers of its own event (#1720)") {
+    for (const Maker& maker : Makers()) {
+      CAPTURE(std::string(maker.type));
+      CAPTURE(std::string(maker.args));
+      Making patch(maker);
+      YSE::pHandle* const mine = patch.Player();
+      YSE::pHandle* const theirs = patch.Player();
+      const unsigned cold = patch.Cold();
+      const std::vector<std::function<void()>> others{
+          [&] { theirs->SetListData(0, patch.List(62, 100)); },
+          [&] { patch.target->SetIntData(cold, 100); },
+          [&] { patch.target->SetFloatData(cold, 100.f); },
+          [&] { patch.target->SetListData(cold, "foo"); },
+          [&] { patch.target->SetListData(cold, "7 8"); },
+          [&] { patch.target->SetListData(cold, "set  "); },
+          [&] { patch.target->SetListData(cold, " "); },
+      };
+      for (std::size_t which = 0; which < others.size(); which++) {
+        CAPTURE(which);
+        patch.Between(mine, patch.List(60, 0), others[which]);
+        CHECK(patch.out.Take() ==
+              (which == 0 ? patch.Sent(62, 100) + ", " : "") + patch.Sent(60, 0) + ", ");
+        // What was stored last is there for the next event.
+        if (which != 1 || patch.Substitutes()) continue;
+        patch.target->SetIntData(0, 64);
+        CHECK(patch.out.Take() == patch.Sent(64, 100) + ", ");
+      }
+    }
+  }
+
+  TEST_CASE("one message of more inlets: two threads that play notes keep them (#1720)") {
+    constexpr int ROUNDS = 2000;
+    for (const Maker& maker : Makers()) {
+      for (const bool shared : {false, true}) {
+        CAPTURE(std::string(maker.type));
+        CAPTURE(std::string(maker.args));
+        CAPTURE(shared);
+        Making patch(maker);
+        YSE::pHandle* const middle = shared ? patch.Middle() : nullptr;
+        YSE::pHandle* const sources[] = {patch.Player(middle), patch.Player(middle)};
+        const auto note = [&](int side, int pitch) {
+          sources[side]->SetListData(0, patch.List(pitch, pitch + 1));
+          sources[side]->SetListData(0, patch.List(pitch, 0));
+        };
+        const auto expected = [&](int pitch) {
+          return std::vector<std::string>{patch.Sent(pitch, pitch + 1), patch.Sent(pitch, 0)};
+        };
+        std::string example;
+        const int wrong = Play(patch, note, expected, ROUNDS, example);
+        CAPTURE(example);
+        CHECK(wrong == 0);
+      }
+    }
+  }
+
+  TEST_CASE("one message of more inlets: a pitch that has to wait keeps its velocity (#1720)") {
+    for (const Maker& maker : Makers()) {
+      CAPTURE(std::string(maker.type));
+      CAPTURE(std::string(maker.args));
+      Making patch(maker);
+      YSE::pHandle* const middle = patch.Middle();
+      YSE::pHandle* const mine = patch.Player(middle);
+      YSE::pHandle* const theirs = patch.Player(middle);
+      std::vector<std::string> notes;
+      std::string expected = patch.Sent(200, 100) + ", ";
+      for (int pitch = 0; pitch < 100; pitch++) {
+        notes.push_back(patch.List(pitch, pitch % 3));
+        expected += patch.Sent(pitch, pitch % 3) + ", ";
+      }
+      XWaits(patch, mine, notes, theirs, patch.List(200, 100));
+      CHECK(patch.out.Take() == expected);
+
+      // And the same where both wait in the object, with one of another thread in between.
+      bool first = true;
+      patch.out.onCame = [&] {
+        if (!std::exchange(first, false)) return;
+        std::thread([&] {
+          patch.Between(mine, patch.List(60, 0),
+                        [&] { patch.target->SetIntData(patch.Cold(), 100); });
+        }).join();
+      };
+      theirs->SetListData(0, patch.List(62, 100));
+      patch.out.onCame = nullptr;
+      CHECK(patch.out.Take() == patch.Sent(62, 100) + ", " + patch.Sent(60, 0) + ", ");
+    }
+  }
+
+  TEST_CASE("one message of more inlets: a bang belongs to its event too (#1720)") {
+    for (const Maker& maker : Makers()) {
+      CAPTURE(std::string(maker.type));
+      CAPTURE(std::string(maker.args));
+      Making patch(maker);
+      if (patch.Substitutes()) continue;
+      const bool affix = patch.type == YSE::OBJ::G_PREPEND || patch.type == YSE::OBJ::G_APPEND;
+      Say(patch, {{Said::MINE, 1, "0", as::INT},
+                  {Said::MINE, 0, "60", as::INT},
+                  {Said::THEIRS, 1, "100", as::INT},
+                  {Said::THEIRS, 0, "62", as::INT},
+                  {Said::MINE, 0, ""}});
+      // These have no pitch to repeat.
+      const std::string again = affix ? "0" : patch.Sent(60, 0);
+      CHECK(patch.out.Take() ==
+            patch.Sent(60, 0) + ", " + patch.Sent(62, 100) + ", " + again + ", ");
+    }
+  }
+
+  TEST_CASE("one message of more inlets: what counts as a number of the event (#1720)") {
+    constexpr auto MINE = Said::MINE;
+    constexpr auto THEIRS = Said::THEIRS;
+    struct Case {
+      Maker maker;
+      std::vector<Said> said;
+      std::string sent;
+    };
+    const Said other{THEIRS, 1, "6"};
+    const Said pitch{MINE, 0, "60", as::INT};
+    const std::string x64(64, 'x');
+    const std::string x65(65, 'x');
+    const std::string x257(257, 'x');
+    const std::string x1020(1020, 'x');
+    const std::vector<Case> cases{
+        // A message keeps its spelling, and a number that another thread wrote over its value.
+        {{YSE::OBJ::G_JOIN, "2"}, {{MINE, 1, "007"}, pitch}, "60 007"},
+        {{YSE::OBJ::G_JOIN, "2"}, {{MINE, 1, "007"}, other, pitch}, "60 7"},
+        {{YSE::OBJ::G_JOIN, "2"}, {{MINE, 1, " 5 "}, other, pitch}, "60 5"},
+        {{YSE::OBJ::G_JOIN, "2"}, {{MINE, 1, "1e3"}, other, pitch}, "60 1000."},
+        {{YSE::OBJ::G_JOIN, "2"}, {{MINE, 1, "5"}, {THEIRS, 1, "5."}, pitch}, "60 5"},
+        {{YSE::OBJ::G_JOIN, "2"}, {{MINE, 1, "5."}, {THEIRS, 1, "5"}, pitch}, "60 5."},
+        {{YSE::OBJ::G_JOIN, "2"}, {{MINE, 1, "0.1", as::FLOAT}, other, pitch}, "60 0.1"},
+        {{YSE::OBJ::G_JOIN, "2"}, {{MINE, 1, "-0.", as::FLOAT}, other, pitch}, "60 0."},
+        {{YSE::OBJ::G_JOIN, "2"},
+         {{MINE, 1, "16777217", as::INT}, {THEIRS, 1, "16777216"}, pitch},
+         "60 16777217"},
+        {{YSE::OBJ::G_JOIN, "2"},
+         {{MINE, 1, "-2147483648"}, {THEIRS, 1, "0"}, pitch},
+         "60 -2147483648"},
+        // Too large for an int, so as a word.
+        {{YSE::OBJ::G_JOIN, "2"}, {{MINE, 1, "4294967296"}, pitch}, "60 4294967296"},
+        {{YSE::OBJ::G_JOIN, "2"}, {{MINE, 1, "4294967296"}, other, pitch}, "60 6"},
+        // For a word and a list the last one counts, also after a number of the same event.
+        {{YSE::OBJ::G_JOIN, "2"}, {{MINE, 1, "foo"}, {THEIRS, 1, "bar"}, pitch}, "60 bar"},
+        {{YSE::OBJ::G_JOIN, "2"}, {{MINE, 1, "5"}, {MINE, 1, "foo"}, pitch}, "60 foo"},
+        {{YSE::OBJ::G_JOIN, "2"}, {{MINE, 1, "5"}, {MINE, 1, "7 8"}, pitch}, "60 7 8"},
+        {{YSE::OBJ::G_JOIN, "2"}, {{MINE, 1, "5"}, {MINE, 1, "set  "}, pitch}, "60"},
+        {{YSE::OBJ::G_JOIN, "2"}, {{MINE, 1, "foo"}, {MINE, 1, "5"}, other, pitch}, "60 5"},
+        {{YSE::OBJ::G_JOIN, "2"}, {{MINE, 1, "foo"}, {MINE, 0, "7 8"}}, "7 8 foo"},
+        // Between lists of any length.
+        {{YSE::OBJ::G_JOIN, "4"},
+         {{MINE, 3, "7"}, {MINE, 2, "8"}, {THEIRS, 1, "1 2 3"}, {THEIRS, 3, "4 5"}, pitch},
+         "60 1 2 3 8 7"},
+        {{YSE::OBJ::G_JOIN, "4"},
+         {{MINE, 3, "7"}, {MINE, 2, "8"}, {THEIRS, 1, "set  "}, {THEIRS, 2, "set  "}, pitch},
+         "60 8 7"},
+        // One that did not fit was not stored.
+        {{YSE::OBJ::G_JOIN, "2"}, {{MINE, 1, "5"}, {MINE, 1, x1020 + "xxxxx"}, pitch}, "60 5"},
+        {{YSE::OBJ::G_JOIN, "3"},
+         {{MINE, 2, "1"}, {MINE, 1, x1020}, {MINE, 2, "123456"}, pitch},
+         "60 " + x1020 + " 1"},
+
+        {{YSE::OBJ::G_SPRINTF, "%ld %s"}, {{MINE, 1, "007"}, pitch}, "60 007"},
+        {{YSE::OBJ::G_SPRINTF, "%ld %s"}, {{MINE, 1, "007"}, other, pitch}, "60 7"},
+        {{YSE::OBJ::G_SPRINTF, "%ld %s"}, {{MINE, 1, "5"}, {MINE, 1, "foo"}, pitch}, "60 foo"},
+        {{YSE::OBJ::G_SPRINTF, "%ld %s"}, {{MINE, 1, "5"}, {MINE, 1, x65}, other, pitch}, "60 5"},
+        {{YSE::OBJ::G_SPRINTF, "%ld %.1s"}, {{MINE, 1, "57"}, other, pitch}, "60 5"},
+        {{YSE::OBJ::G_SPRINTF, "%ld %ld"},
+         {{MINE, 1, "5"}, {MINE, 1, "foo"}, other, pitch},
+         "60 5"},
+        {{YSE::OBJ::G_SPRINTF, "%ld %ld"}, {{MINE, 1, "5.7", as::FLOAT}, other, pitch}, "60 5"},
+        {{YSE::OBJ::G_SPRINTF, "%ld %.2f"}, {{MINE, 1, "5", as::INT}, other, pitch}, "60 5.00"},
+        {{YSE::OBJ::G_SPRINTF, "%ld %.2f"}, {{MINE, 1, "5.25"}, other, pitch}, "60 5.25"},
+        {{YSE::OBJ::G_SPRINTF, "%ld %c"}, {{MINE, 1, "A"}, {THEIRS, 1, "B"}, pitch}, "60 A"},
+        {{YSE::OBJ::G_SPRINTF, "%ld %c"}, {{MINE, 1, "65"}, {THEIRS, 1, "B"}, pitch}, "60 A"},
+        {{YSE::OBJ::G_SPRINTF, "%ld %ld %ld"},
+         {{MINE, 1, "5 7"}, {THEIRS, 0, "1 2 3"}, pitch},
+         "1 2 3, 60 5 7"},
+
+        {{YSE::OBJ::G_COMBINE, "a b"}, {{MINE, 1, "007"}, pitch}, "60007"},
+        {{YSE::OBJ::G_COMBINE, "a b"}, {{MINE, 1, "007"}, other, pitch}, "607"},
+        {{YSE::OBJ::G_COMBINE, "a b"}, {{MINE, 1, "5"}, {MINE, 1, "foo"}, pitch}, "60foo"},
+        {{YSE::OBJ::G_COMBINE, "a b"}, {{MINE, 1, "5"}, {MINE, 1, " "}, pitch}, "60"},
+        {{YSE::OBJ::G_COMBINE, "a b"}, {{MINE, 1, "5"}, {MINE, 1, x65}, other, pitch}, "605"},
+        {{YSE::OBJ::G_COMBINE, "a b"}, {{MINE, 1, "5"}, {MINE, 1, x64}, pitch}, "60" + x64},
+        {{YSE::OBJ::G_COMBINE, "a b c"},
+         {{MINE, 1, "5 7"}, {THEIRS, 0, "1 2 3"}, pitch},
+         "123, 6057"},
+
+        {{YSE::OBJ::G_PREPEND, ""}, {{MINE, 1, "007"}, pitch}, "007 60"},
+        {{YSE::OBJ::G_PREPEND, ""}, {{MINE, 1, " 007\t"}, other, pitch}, "7 60"},
+        {{YSE::OBJ::G_PREPEND, ""}, {{MINE, 1, "5"}, {THEIRS, 1, " "}, pitch}, "5 60"},
+        {{YSE::OBJ::G_PREPEND, ""}, {{MINE, 1, "5"}, {MINE, 1, " "}, pitch}, "60"},
+        {{YSE::OBJ::G_PREPEND, ""}, {{MINE, 1, "5"}, {MINE, 1, "note 3"}, pitch}, "note 3 60"},
+        {{YSE::OBJ::G_PREPEND, ""}, {{MINE, 1, "5"}, {MINE, 1, x257}, other, pitch}, "5 60"},
+        {{YSE::OBJ::G_PREPEND, ""}, {{MINE, 1, "5"}, other, {MINE, 0, "7 8"}}, "5 7 8"},
+        {{YSE::OBJ::G_APPEND, ""}, {{MINE, 1, "0.5", as::FLOAT}, other, pitch}, "60 0.5"},
+        {{YSE::OBJ::G_APPEND, ""}, {{MINE, 1, "5"}, other, {MINE, 0, "7 8"}}, "7 8 5"},
+
+        {{YSE::OBJ::G_SUBSTITUTE, "60 72"}, {{THEIRS, 1, "61"}, {MINE, 1, "60"}, pitch}, "72"},
+        {{YSE::OBJ::G_SUBSTITUTE, "1 72"}, {{MINE, 1, "60 5"}, other, pitch}, "72"},
+        {{YSE::OBJ::G_SUBSTITUTE, "1 72"}, {{MINE, 1, "60", as::FLOAT}, other, pitch}, "72"},
+        {{YSE::OBJ::G_SUBSTITUTE, "60 72"}, {{MINE, 1, "60"}, {MINE, 1, "x"}, pitch}, ""},
+        {{YSE::OBJ::G_SUBSTITUTE, "60 72"}, {{MINE, 1, "60"}, {MINE, 1, " "}, pitch}, ""},
+        {{YSE::OBJ::G_SUBSTITUTE, "60 72"}, {{MINE, 1, "60"}, {MINE, 1, x65}, other, pitch}, "72"},
+        {{YSE::OBJ::G_SUBSTITUTE, "60 72"},
+         {{MINE, 2, "5"}, {MINE, 2, " "}, {THEIRS, 2, "6"}, {MINE, 0, "1 60 2 60"}},
+         "1 5 2 5"},
+        {{YSE::OBJ::G_SUBSTITUTE, "60 72"}, {{MINE, 2, "x"}, pitch}, "x"},
+        {{YSE::OBJ::G_SUBSTITUTE, "60 72"}, {{MINE, 2, "5"}, {MINE, 2, "x"}, pitch}, "x"},
+
+        {{YSE::OBJ::G_DICT_PACK, "d p v"}, {{MINE, 1, "007"}, other, pitch}, "60 7"},
+        {{YSE::OBJ::G_DICT_PACK, "d p v"}, {{MINE, 1, "5"}, {MINE, 1, "7 8"}, pitch}, "60 7 8"},
+        {{YSE::OBJ::G_DICT_PACK, "d p v"}, {{MINE, 1, "set 5"}, other, pitch}, "60 5"},
+        {{YSE::OBJ::G_DICT_PACK, "d p v"}, {{MINE, 1, "5"}, {MINE, 1, x257}, other, pitch}, "60 5"},
+        {{YSE::OBJ::G_DICT_PACK, "d p v"},
+         {{MINE, 1, "5"}, other, {MINE, 0, "set 60"}, {THEIRS, 0, "set 61"}, {MINE, 0, ""}},
+         "60 5"},
+        {{YSE::OBJ::G_DICT_PACK, "d p v"},
+         {{MINE, 1, "5"}, other, {MINE, 0, "set 60"}, {MINE, 0, "dictionary d"}},
+         "60 5"},
+    };
+    for (std::size_t which = 0; which < cases.size(); which++) {
+      const Case& one = cases[which];
+      CAPTURE(which);
+      CAPTURE(std::string(one.maker.type));
+      CAPTURE(one.said[0].text);
+      Making patch(one.maker);
+      Say(patch, one.said);
+      CHECK(patch.out.Take() == (one.sent.empty() ? "" : one.sent + ", "));
+    }
+  }
+
+  TEST_CASE("join: every inlet that sends does so with the numbers of its event (#1720)") {
+    Patch patch(YSE::OBJ::G_JOIN, "3 -1");
+    Say(patch, {{Said::MINE, 2, "1"},
+                {Said::THEIRS, 2, "9"},
+                {Said::MINE, 1, "2"},
+                {Said::THEIRS, 0, "7"},
+                {Said::MINE, 0, "3"}});
+    CHECK(patch.out.Take() == "0 0 1, 0 0 9, 0 2 1, 7 2 9, 3 2 1, ");
+    // More inlets than what a thread remembers of one event.
+    std::string numbers = "0";
+    for (int i = 1; i < 60; i++)
+      numbers += " " + std::to_string(i);
+    Patch wide(YSE::OBJ::G_JOIN, "60");
+    {
+      const YSE::PATCHER::messageEventScope event;
+      for (int i = 59; i >= 0; i--)
+        wide.target->SetIntData(static_cast<unsigned>(i), i);
+    }
+    CHECK(wide.out.Take() == numbers + ", ");
+    // But words take no place of a number.
+    std::string words = "0 5";
+    std::vector<Said> said{{Said::MINE, 1, "5"}, {Said::THEIRS, 1, "6"}};
+    for (int i = 2; i < 60; i++) {
+      words += " x";
+      said.push_back({Said::MINE, i, "x"});
+    }
+    said.push_back({Said::MINE, 0, "0"});
+    Say(wide, said);
+    CHECK(wide.out.Take() == words + ", ");
+  }
+
+  TEST_CASE("coldRow: a word takes back the number of its event, also when it waited (#1720)") {
+    using YSE::PATCHER::carriedInts;
+    using YSE::PATCHER::coldRow;
+    using YSE::PATCHER::CurrentMessageEvent;
+    const char row[2] = {};
+    int number = 0;
+    const YSE::PATCHER::messageEventScope event;
+    coldRow::Set(row, 0, 5);
+    coldRow::Set(row, 1, 6);
+    {
+      // A message of this event that was left behind before the 5 came.
+      const carriedInts carried(nullptr, CurrentMessageEvent());
+      coldRow::SetNone(row, 0);
+      CHECK_FALSE(coldRow::Get(row, 0, number));
+    }
+    CHECK_FALSE(coldRow::Get(row, 0, number));
+    CHECK(coldRow::Get(row, 1, number));
+    CHECK(number == 6);
+    // It has nothing to take along.
+    coldRow::SetNone(row, 1);
+    CHECK(YSE::PATCHER::waitingInts::Keep() == nullptr);
+    coldRow::Set(row, 1, 7);
+    CHECK(coldRow::Get(row, 1, number));
+    CHECK(number == 7);
+  }
+
+  TEST_CASE("join, dict.pack: what comes back from the outlet is not kept for the event (#1720)") {
+    for (const Maker& maker :
+         {Maker{YSE::OBJ::G_JOIN, "2"}, Maker{YSE::OBJ::G_DICT_PACK, "d p v"}}) {
+      CAPTURE(std::string(maker.type));
+      Making patch(maker);
+      YSE::pHandle* const back = patch.Make(YSE::OBJ::G_TRIGGER, "5");
+      patch.patcher.Connect(patch.target, 0, back, 0);
+      patch.patcher.Connect(back, 0, patch.target, 1);
+      Say(patch, {{Said::MINE, 1, "0"}, {Said::MINE, 0, "60"}, {Said::MINE, 0, ""}});
+      CHECK(patch.out.Take() == "60 0, 60 0, ");
+    }
+  }
+
   // ─── all of them ──────────────────────────────────────────────────────────
 
-  TEST_CASE("offer, pack, bag: what waits allocates nothing (#1709, #1711)") {
+  TEST_CASE("two inlets: what waits allocates nothing (#1709, #1711, #1720)") {
     if (!TestHelpers::probeCountsAllocations()) return;
-    for (const char* const type : {YSE::OBJ::M_OFFER, YSE::OBJ::G_PACK, YSE::OBJ::G_BAG}) {
-      CAPTURE(std::string(type));
-      Patch patch(type, "");
+    std::vector<Maker> all{{YSE::OBJ::M_OFFER, ""}, {YSE::OBJ::G_PACK, ""}, {YSE::OBJ::G_BAG, ""}};
+    all.insert(all.end(), Makers().begin(), Makers().end());
+    for (const Maker& maker : all) {
+      CAPTURE(std::string(maker.type));
+      CAPTURE(std::string(maker.args));
+      Patch patch(maker.type, maker.args);
       patch.out.keep = false;
       YSE::pHandle* const middle = patch.Middle();
       YSE::pHandle* const mine = patch.Source(2, middle);

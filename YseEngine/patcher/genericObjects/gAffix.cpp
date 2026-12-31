@@ -1,5 +1,6 @@
 #include "gAffix.h"
 #include "../../implementations/logImplementation.h"
+#include "../coldText.h"
 #include "../math/gExprEval.h"
 #include "../pObjectList.hpp"
 
@@ -16,6 +17,17 @@ namespace {
 
   inline bool IsSeparator(char c) {
     return c == ' ' || c == '\t';
+  }
+
+  // Both ends: the stored message is joined with a single separator, so leading or
+  // trailing whitespace inside it would show up as a second one and give the result
+  // an empty token no .route matches.
+  std::string_view Trimmed(std::string_view text) {
+    while (!text.empty() && IsSeparator(text.front()))
+      text.remove_prefix(1);
+    while (!text.empty() && IsSeparator(text.back()))
+      text.remove_suffix(1);
+    return text;
   }
 } // namespace
 
@@ -95,27 +107,17 @@ PARM_PARSE() {
   stored.assign(joined);
 }
 
-void gAffixBase::StoreText(const char* text, std::size_t length) {
-  // Trim both ends: the stored message is joined with a single separator, so
-  // leading or trailing whitespace inside it would show up as a second one and
-  // give the result an empty token no .route matches.
-  std::size_t begin = 0;
-  while (begin < length && IsSeparator(text[begin]))
-    begin++;
-  std::size_t end = length;
-  while (end > begin && IsSeparator(text[end - 1]))
-    end--;
-
-  const std::size_t size = end - begin;
+void gAffixBase::StoreText(std::string_view text) {
+  const std::string_view trimmed = Trimmed(text);
   // Refused rather than truncated, and silently, since this may be the audio
   // thread. Nothing but whitespace is a real request, not a malformed one: it
   // clears the stored message and returns the object to being a pass-through.
-  if (size > MESSAGE_CAPACITY) return;
+  if (trimmed.size() > MESSAGE_CAPACITY) return;
 
-  stored.assign(text + begin, size);
+  stored.assign(trimmed);
 }
 
-void gAffixBase::Emit(const char* text, std::size_t length, YSE::THREAD thread) {
+void gAffixBase::Emit(std::string_view text, std::string_view affix, YSE::THREAD thread) {
   // The send path is synchronous, so a patch looping the outlet back into an
   // inlet re-enters here inside the SendList below. It gets another text then.
   // Into memory reserved at construction, so nothing here allocates for a list
@@ -124,18 +126,18 @@ void gAffixBase::Emit(const char* text, std::size_t length, YSE::THREAD thread) 
   std::string* const outText = sends.Get();
   if (outText == nullptr) return;
 
-  if (length == 0) {
+  if (text.empty()) {
     // A bang: there is nothing to join, so the stored message goes out on its
     // own from either side.
-    outText->assign(stored);
+    outText->assign(affix);
   } else if (side == affixSide::Front) {
-    outText->assign(stored);
+    outText->assign(affix);
     outText->push_back(' ');
-    outText->append(text, length);
+    outText->append(text);
   } else {
-    outText->assign(text, length);
+    outText->assign(text);
     outText->push_back(' ');
-    outText->append(stored);
+    outText->append(affix);
   }
 
   outputs[0].SendList(*outText, thread);
@@ -146,34 +148,45 @@ void gAffixBase::Carry(const textMessage& message, YSE::THREAD thread) {
   const std::string_view text = textSender::Spell(message, digits);
 
   if (message.inlet == 1) {
-    StoreText(text.data(), text.size());
+    StoreText(text);
     return;
   }
+  // A number that this event stored goes before what another thread did in between.
+  coldTexts own(&stored, 1);
+  const std::string_view affix = own.Get(0, stored);
   // With nothing stored there is nothing to join, and the object is a wire: what
   // arrived is handed on unchanged, in the type it arrived as.
-  if (stored.empty()) {
+  if (affix.empty()) {
     sender.PassOn(outputs[0], message, thread);
     return;
   }
   // Max: bang outputs the stored message on its own. A number is spelled first,
   // and a float keeps its decimal point, so it stays visibly a float in the
   // middle of the list it has just become.
-  Emit(text.data(), text.size(), thread);
+  Emit(text, affix, thread);
 }
 
 BANG_IN(SetBang) {
   sender.Bang(*this, inlet, thread);
 }
 
+// A stored number is kept for its event before it can have to wait, so that it is
+// with the thread that sends the rest.
+
 INT_IN(SetInt) {
+  if (inlet == 1) coldRow::Set(&stored, 0, value);
   sender.Int(*this, value, inlet, thread);
 }
 
 FLOAT_IN(SetFloat) {
+  if (inlet == 1) coldRow::Set(&stored, 0, value);
   sender.Float(*this, value, inlet, thread);
 }
 
 LIST_IN(SetList) {
+  // Not one that StoreText refuses.
+  const std::string_view text = Trimmed(value);
+  if (inlet == 1 && text.size() <= MESSAGE_CAPACITY) coldTexts::Set(&stored, 0, text);
   sender.List(*this, value, inlet, thread);
 }
 

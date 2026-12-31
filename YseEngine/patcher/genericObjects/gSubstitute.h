@@ -4,9 +4,12 @@
 #include <cstddef>
 #include <cstdint>
 #include <string>
+#include <string_view>
 
 namespace YSE {
   namespace PATCHER {
+
+    class coldTexts;
 
     /**
      *  @brief Find-and-replace inside a message — ``.substitute`` (issue #488).
@@ -139,6 +142,10 @@ namespace YSE {
      *  thread carries it out after its own (``textSender``, issue #1710), so none
      *  is lost. One that comes back from an outlet on the same thread is carried
      *  out right away, inside the send.
+     *
+     *  A match or a replacement that is a number holds for the messages of the
+     *  event that stored it, also when another thread stored its own in between
+     *  (``coldTexts``, issue #1720). For a word the last one of any thread does.
      */
     PATCHER_CLASS(gSubstitute, YSE::OBJ::G_SUBSTITUTE)
     _NO_MESSAGES
@@ -198,47 +205,69 @@ namespace YSE {
     // see textSender.
     void Carry(const textMessage& message, YSE::THREAD thread);
 
-    // Send a list with its matches replaced. False when nothing in it matched, and
-    // nothing was sent.
-    bool SendRewritten(const textMessage& message, YSE::THREAD thread);
-
-    // A match or a replacement, classified once when it is set. `numeric`
-    // decides whether `value` means anything, and a numeric token never matches
-    // a symbolic one — the three fields `.sel` and `.routepass` resolve their
-    // selectors into, plus the int/float spelling `.match` needs to reproduce a
-    // number the way it was written.
-    struct Token {
-      std::string text;
+    // A match or a replacement. `numeric` decides whether `value` means anything,
+    // and a numeric token never matches a symbolic one — the three fields `.sel`
+    // and `.routepass` resolve their selectors into, plus the int/float spelling
+    // `.match` needs to reproduce a number the way it was written.
+    struct Word {
+      std::string_view text;
       float value = 0.f;
       bool numeric = false;
       bool isFloat = false;
     };
 
-    // Refill `token` from the `length` characters at `text` and decide whether
-    // it is a number. Runs on whichever thread set it, so it neither allocates
-    // (the text was reserved to TOKEN_CAPACITY at construction) nor throws.
-    static void ClassifyToken(Token& token, const char* text, std::size_t length);
+    // One that the object holds, classified once when it is set. Runs on whichever
+    // thread set it, so it neither allocates (the text was reserved to
+    // TOKEN_CAPACITY at construction) nor throws.
+    struct Token {
+      std::string text;
+      float value = 0.f;
+      bool numeric = false;
+      bool isFloat = false;
 
-    // Refill `token` from the first whitespace-delimited word of the `length`
-    // characters at `text`. `emptyClears` decides what an empty message means:
-    // the match takes it as a request to become a wire, the replacement ignores
-    // it, since there is no empty replacement. A word longer than
-    // TOKEN_CAPACITY is refused and the previous token kept.
-    void StoreToken(Token& token, const char* text, std::size_t length, bool emptyClears);
+      void Set(const Word& word) {
+        text.assign(word.text);
+        value = word.value;
+        numeric = word.numeric;
+        isFloat = word.isFloat;
+      }
+      Word Get() const {
+        return {text, value, numeric, isFloat};
+      }
+    };
 
-    // Whether the `length` characters at `text` are the element being matched.
-    // Takes a range rather than a std::string so a list can be walked without a
-    // substr on whichever thread the message arrived on.
-    bool TokenMatches(const char* text, std::size_t length) const;
+    // Whether `text` is a number, and which one.
+    static Word Classify(std::string_view text);
+
+    // Calls `take(word)` with what a message into inlet 1 or 2 sets: the first
+    // whitespace-delimited word of `text`. An empty message sets the match to
+    // nothing, which makes the object a wire, and is ignored for the replacement,
+    // since there is no empty replacement. A word longer than TOKEN_CAPACITY is
+    // refused and the previous token kept.
+    template <typename Take>
+    static void ReadToken(int inlet, std::string_view text, const Take& take);
+
+    // `token` as this event stored it: another thread can have set it since.
+    static Word Own(const Token& token, coldTexts& stored);
+
+    // Send a list with `from` replaced by `to`. False when nothing in it matched,
+    // and nothing was sent.
+    bool SendRewritten(const textMessage& message, const Word& from, const Word& to,
+                       YSE::THREAD thread);
+
+    // Whether `text` is the element being matched. Takes a view rather than a
+    // std::string so a list can be walked without an allocation on whichever
+    // thread the message arrived on.
+    static bool TokenMatches(const Word& match, std::string_view text);
 
     // Whether `value` is the element being matched — the scalar path, which
     // knows it has a number and so compares one without spelling it out first.
     // A symbolic match answers false, since the two kinds never match.
-    bool NumberMatches(float value) const;
+    static bool NumberMatches(const Word& match, float value);
 
     // Send the replacement out outlet 0 as the type it reads as — the scalar
     // case, where the replacement is the whole outgoing message.
-    void SendReplacement(YSE::THREAD thread);
+    void SendReplacement(const Word& replacement, YSE::THREAD thread);
 
     Token match;
     Token replacement;

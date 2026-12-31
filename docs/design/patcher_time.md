@@ -245,12 +245,20 @@ A velocity that has to wait is another matter: its pitch can be there first, as 
 plays with the last velocity. So the velocity has to go straight to its inlet, or the note as one list through an
 object that two threads share.
 
-Two objects that take what belongs together over two inlets are no note objects
+Other objects that take what belongs together over two inlets are no note objects
 ([#1709](https://github.com/yvanvds/yse-soundengine/issues/1709)). `.pack` and `.pak` have a row of cold inlets, and
 their values are in the list that they send. A `coldRow` (also in coldInt.h) keeps the numbers that an event stored in
 them, so the object itself needs no memory for it. When it sends, it compares those with its elements, and only when
 another thread changed one it builds the list again with its own. A symbol element does not have this: there the last
 value of any thread counts, and the documentation says to give each source its own `.pack`.
+
+`.join`, `.sprintf`, `.combine`, `.prepend`, `.append`, `.substitute` and `.dict.pack` make one message of their inlets
+as well ([#1720](https://github.com/yvanvds/yse-soundengine/issues/1720)), but keep a text for each. So
+[coldTexts](../../YseEngine/patcher/coldText.h) is a `coldRow` that reads the number from a text and spells it again. An
+inlet that still has the number of the event sends it as it was spelled, `007` for example. After a word or a list of more
+than one item the event has no number there any more (`SetNone`), and then the last value of any thread counts, as with a
+symbol element. A number that the object refuses, because it comes back from the outlet of a `.join` or `.dict.pack`, is
+not kept for the event either.
 
 `.bag` adds a number or removes it by the flag on its cold inlet
 ([#1711](https://github.com/yvanvds/yse-soundengine/issues/1711)). The flag that an event stored goes along with the

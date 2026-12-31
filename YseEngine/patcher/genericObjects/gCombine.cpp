@@ -1,5 +1,6 @@
 #include "gCombine.h"
 #include "../../implementations/logImplementation.h"
+#include "../coldText.h"
 #include "../math/gExprEval.h"
 #include "../pListArgs.h"
 #include "../pObjectList.hpp"
@@ -207,23 +208,22 @@ const std::string& gCombine::Item(int index) const {
   return items[(std::size_t)index];
 }
 
-void gCombine::StoreToken(std::size_t index, const char* text, std::size_t length) {
-  if (index >= items.size()) return;
-  // Refused rather than truncated, and silently, since this may be the audio
-  // thread. Half an item is a different item.
-  if (length > ITEM_CAPACITY) return;
-  items[index].assign(text, length);
-}
-
-void gCombine::Distribute(std::string_view text, std::size_t first) {
+template <typename Store>
+void gCombine::Distribute(std::string_view text, std::size_t first, const Store& store) const {
   // Max: "each item in the list is treated as if it had been received in a
   // separate inlet, up to the number of inlets". Tokens past the last item have
-  // nowhere to go and are dropped. Walked in place — a substr per token would
-  // allocate on whichever thread the message arrived on.
+  // nowhere to go and are dropped. Walked in place, so without an allocation on
+  // whichever thread the message arrived on.
   const std::size_t size = text.size();
   std::size_t i = 0;
   std::size_t index = first;
   bool any = false;
+
+  const auto give = [&](std::string_view item) {
+    // Refused rather than truncated, and silently, since this may be the audio
+    // thread. Half an item is a different item.
+    if (index < items.size() && item.size() <= ITEM_CAPACITY) store(index, item);
+  };
 
   while (i < size && index < items.size()) {
     while (i < size && IsSeparator(text[i]))
@@ -234,7 +234,7 @@ void gCombine::Distribute(std::string_view text, std::size_t first) {
     while (i < size && !IsSeparator(text[i]))
       i++;
 
-    StoreToken(index, text.data() + begin, i - begin);
+    give(text.substr(begin, i - begin));
     index++;
     any = true;
   }
@@ -243,7 +243,7 @@ void gCombine::Distribute(std::string_view text, std::size_t first) {
   // .prepend reading of an empty message. It clears the receiving item, which
   // is the only way a patch can take a component back out of the symbol it is
   // building.
-  if (!any) StoreToken(first, "", 0);
+  if (!any) give({});
 }
 
 void gCombine::Emit(YSE::THREAD thread) {
@@ -254,8 +254,10 @@ void gCombine::Emit(YSE::THREAD thread) {
   std::string* const outText = sends.Get();
   if (outText == nullptr) return;
 
-  for (const std::string& item : items)
-    outText->append(item);
+  // The numbers of this event go before what another thread stored in between.
+  coldTexts own(items.data(), items.size());
+  for (std::size_t i = 0; i < items.size(); i++)
+    outText->append(own.Get(i, items[i]));
 
   // A .combine holding nothing is inert rather than a source of empty messages —
   // the .prepend / .sprintf rule that makes an unconfigured object safe to drop
@@ -276,16 +278,11 @@ void gCombine::Carry(const textMessage& message, YSE::THREAD thread) {
 
   // The store settles before the send, so a patch that loops the outlet back
   // into an inlet finds the message it is being handed.
-  const auto index = (std::size_t)message.inlet;
-  if (message.what == textSender::LIST) {
-    Distribute({message.text, message.length}, index);
-  } else {
-    // A float keeps its decimal point, so it stays visibly a float inside the
-    // symbol it has just become part of.
-    char digits[kExprValueTextMax];
-    const std::string_view text = textSender::Spell(message, digits);
-    StoreToken(index, text.data(), text.size());
-  }
+  // A float keeps its decimal point, so it stays visibly a float inside the
+  // symbol it has just become part of.
+  char digits[kExprValueTextMax];
+  Distribute(textSender::Spell(message, digits), (std::size_t)message.inlet,
+             [this](std::size_t index, std::string_view item) { items[index].assign(item); });
   if (IsHot(message.inlet)) Emit(thread);
 }
 
@@ -293,15 +290,24 @@ BANG_IN(SetBang) {
   sender.Bang(*this, inlet, thread);
 }
 
+// What comes in is kept for its event before it can have to wait, so that it is
+// with the thread that sends the rest. The items take more than one byte each, so
+// their addresses do for a coldRow.
+
 INT_IN(SetInt) {
+  coldRow::Set(items.data(), (std::size_t)inlet, value);
   sender.Int(*this, value, inlet, thread);
 }
 
 FLOAT_IN(SetFloat) {
+  coldRow::Set(items.data(), (std::size_t)inlet, value);
   sender.Float(*this, value, inlet, thread);
 }
 
 LIST_IN(SetList) {
+  Distribute(value, (std::size_t)inlet, [this](std::size_t index, std::string_view item) {
+    coldTexts::Set(items.data(), index, item);
+  });
   sender.List(*this, value, inlet, thread);
 }
 

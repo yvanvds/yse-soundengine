@@ -179,6 +179,12 @@ namespace YSE {
       textTurns(textTurns&&) = delete;
       textTurns& operator=(textTurns&&) = delete;
 
+      /** @brief Whether the object is sending on this thread, so that ``Send`` refuses what comes
+       *         in now. */
+      bool Nested() const {
+        return turns_.Nested();
+      }
+
       /** @brief False when @p message was refused. Either it came back from what the
        *         object is sending on this thread, or it had to wait and found no place:
        *         ``PER_OBJECT`` wait here already, or every place of the process is taken

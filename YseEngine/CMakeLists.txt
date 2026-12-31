@@ -615,6 +615,7 @@ set(YSE_SRCS
   patcher/voiceSource.cpp
   patcher/coldInt.cpp
   patcher/coldOnce.cpp
+  patcher/coldText.cpp
   patcher/openEvent.cpp
   patcher/sendTexts.cpp
   patcher/pHandle.cpp
@@ -829,6 +830,7 @@ set_source_files_properties(
   patcher/voiceSource.cpp
   patcher/coldInt.cpp
   patcher/coldOnce.cpp
+  patcher/coldText.cpp
   patcher/openEvent.cpp
   patcher/sendTexts.cpp
   patcher/pObject.cpp

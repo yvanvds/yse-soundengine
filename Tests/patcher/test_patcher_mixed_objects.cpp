@@ -1,7 +1,8 @@
 // Objects of different kinds in one patch, when two threads play through it. A number object has
 // no guard and keeps its operand for the event (coldFloat, issue #1716), the objects of
 // genericObjects/ take turns at their inlets (objectTurns, #1714), the note objects have a queue
-// (messageTurns, #1713), and .pack, .offer and .bag go by the event too (#1709, #1711). One that
+// (messageTurns, #1713), and .pack, .offer and .bag go by the event too (#1709, #1711), as do the
+// objects that make one message of their inlets, .join and .sprintf for example (#1720). One that
 // finds a store with a name busy waits for the next block (textTurns::Again, #1717). They all
 // share the places where a message, its cold values and its text are kept. So what goes wrong
 // between them does not show in the tests of one kind.
@@ -243,7 +244,7 @@ TEST_SUITE("patcher") {
   };
 
   TEST_CASE("mixed objects: a message that waits in one keeps its numbers for the next "
-            "(#1709, #1711, #1714, #1716)") {
+            "(#1709, #1711, #1714, #1716, #1720)") {
     const std::vector<Middle> middles{{YSE::OBJ::G_IF, "1 then $i1"},
                                       {YSE::OBJ::G_TRIGGER, "i"},
                                       {YSE::OBJ::G_BUDDY, "1"},
@@ -257,7 +258,10 @@ TEST_SUITE("patcher") {
                                       {YSE::OBJ::G_BONDO, "1"},
                                       {YSE::OBJ::G_VEXPR, "$i1"},
                                       {YSE::OBJ::G_INT, ""},
-                                      {YSE::OBJ::G_ADD, "0"}};
+                                      {YSE::OBJ::G_ADD, "0"},
+                                      {YSE::OBJ::G_JOIN, "1"},
+                                      {YSE::OBJ::G_PREPEND, ""},
+                                      {YSE::OBJ::G_SUBSTITUTE, "x y", 0, 1}};
     const std::vector<Target> targets{
         {YSE::OBJ::G_ADD, "", 2, "1 1000", "60 12"},
         {YSE::OBJ::G_SCALE, "", 6, "1 0 127 0 1000 1", "60 0 64 5 9 2"},
@@ -269,6 +273,12 @@ TEST_SUITE("patcher") {
         {YSE::OBJ::G_IF, "$i2 > 0 then $i1 $i2 else $i1 0", 2, "1 100", "60 0"},
         {YSE::OBJ::G_BAG, "", 2, "1 1", "60 0", {"60 1"}, {"bang"}},
         {YSE::OBJ::M_OFFER, "", 2, "1 13", "60 72", {}, {"1", "60"}},
+        {YSE::OBJ::G_JOIN, "2", 2, "1 100", "60 0"},
+        {YSE::OBJ::G_SPRINTF, "%ld %.1f %s", 3, "1 100 5", "60 0 6"},
+        {YSE::OBJ::G_COMBINE, "0 0", 2, "1 100", "60 0"},
+        {YSE::OBJ::G_PREPEND, "", 2, "1 100", "60 0"},
+        {YSE::OBJ::G_APPEND, "", 2, "1 100", "60 0"},
+        {YSE::OBJ::G_SUBSTITUTE, "", 3, "1 1 100", "60 60 72"},
     };
     for (const Target& target : targets) {
       for (const Middle& middle : middles) {
@@ -314,37 +324,77 @@ TEST_SUITE("patcher") {
     }
   }
 
-  TEST_CASE("mixed objects: a transposed note on two threads comes out whole (#1714, #1716)") {
-    Patch patch;
-    // The pitch goes through objects of every kind, the velocity goes to the .pack at once.
-    YSE::pHandle* const pack = patch.Make(YSE::OBJ::G_PACK, "0 0");
-    patch.patcher.Connect(pack, 0, &patch.outHandle, 0);
-    YSE::pHandle* const add = patch.Make(YSE::OBJ::G_ADD, "");
-    YSE::pHandle* first = nullptr;
-    YSE::pHandle* last = nullptr;
-    for (YSE::pHandle* const made :
-         {patch.Make(YSE::OBJ::G_TRIGGER, "i"), patch.Make(YSE::OBJ::G_INT, ""),
-          patch.Make(YSE::OBJ::G_BUDDY, "1"), add, patch.Make(YSE::OBJ::G_ITER, ""),
-          patch.Make(YSE::OBJ::G_IF, "1 then $i1")}) {
-      if (first == nullptr) first = made;
-      if (last != nullptr) patch.patcher.Connect(last, 0, made, 0);
-      last = made;
+  TEST_CASE("mixed objects: a transposed note on two threads comes out whole (#1714, #1716, "
+            "#1720)") {
+    // The pitch goes through objects of every kind, the velocity goes to the last one at once.
+    for (const auto& [type, args] :
+         {std::pair{YSE::OBJ::G_PACK, "0 0"}, std::pair{YSE::OBJ::G_JOIN, "2"},
+          std::pair{YSE::OBJ::G_SPRINTF, "%ld %ld"}, std::pair{YSE::OBJ::G_APPEND, "x"}}) {
+      CAPTURE(std::string(type));
+      Patch patch;
+      YSE::pHandle* const pack = patch.Make(type, args);
+      patch.patcher.Connect(pack, 0, &patch.outHandle, 0);
+      YSE::pHandle* const add = patch.Make(YSE::OBJ::G_ADD, "");
+      YSE::pHandle* first = nullptr;
+      YSE::pHandle* last = nullptr;
+      for (YSE::pHandle* const made :
+           {patch.Make(YSE::OBJ::G_TRIGGER, "i"), patch.Make(YSE::OBJ::G_INT, ""),
+            patch.Make(YSE::OBJ::G_BUDDY, "1"), add, patch.Make(YSE::OBJ::G_ITER, ""),
+            patch.Make(YSE::OBJ::G_IF, "1 then $i1")}) {
+        if (first == nullptr) first = made;
+        if (last != nullptr) patch.patcher.Connect(last, 0, made, 0);
+        last = made;
+      }
+      patch.patcher.Connect(last, 0, pack, 0);
+      std::vector<YSE::pHandle*> sources;
+      for (int side = 0; side < 2; side++) {
+        sources.push_back(patch.Make(YSE::OBJ::G_UNPACK, "0 0 0"));
+        patch.patcher.Connect(sources.back(), 2, add, 1);
+        patch.patcher.Connect(sources.back(), 1, pack, 1);
+        patch.patcher.Connect(sources.back(), 0, first, 0);
+      }
+      int wrong = 0;
+      TestHelpers::Together together([&] { sources[1]->SetListData(0, "40 0 -12"); });
+      for (int round = 0; round < 5000; round++) {
+        together(round % 256, [&] { sources[0]->SetListData(0, "60 100 12"); });
+        const std::string came = patch.out.Take();
+        if (came != "a(72 100) a(28 0) " && came != "a(28 0) a(72 100) ") wrong++;
+      }
+      CHECK(wrong == 0);
     }
-    patch.patcher.Connect(last, 0, pack, 0);
+  }
+
+  TEST_CASE("mixed objects: a note that is put together in more than one object (#1709, #1720)") {
+    // The channel and the velocity go to their objects at once, and the pitch past both: it can
+    // have to wait in each of them. What comes out goes the other way, to the numbers it had.
+    Patch patch;
+    YSE::pHandle* const append = patch.Make(YSE::OBJ::G_APPEND, "x");
+    YSE::pHandle* const prepend = patch.Make(YSE::OBJ::G_PREPEND, "x");
+    YSE::pHandle* const apart = patch.Make(YSE::OBJ::G_UNPACK, "0 0 0");
+    YSE::pHandle* const text = patch.Make(YSE::OBJ::G_SPRINTF, "%ld/%ld/%s");
+    patch.patcher.Connect(append, 0, prepend, 0);
+    patch.patcher.Connect(prepend, 0, apart, 0);
+    for (int i = 2; i >= 0; i--)
+      patch.patcher.Connect(apart, i, text, i);
+    patch.patcher.Connect(text, 0, &patch.outHandle, 0);
     std::vector<YSE::pHandle*> sources;
     for (int side = 0; side < 2; side++) {
       sources.push_back(patch.Make(YSE::OBJ::G_UNPACK, "0 0 0"));
-      patch.patcher.Connect(sources.back(), 2, add, 1);
-      patch.patcher.Connect(sources.back(), 1, pack, 1);
-      patch.patcher.Connect(sources.back(), 0, first, 0);
+      patch.patcher.Connect(sources.back(), 2, prepend, 1);
+      patch.patcher.Connect(sources.back(), 1, append, 1);
+      patch.patcher.Connect(sources.back(), 0, append, 0);
     }
     int wrong = 0;
-    TestHelpers::Together together([&] { sources[1]->SetListData(0, "40 0 -12"); });
+    std::string example;
+    TestHelpers::Together together([&] { sources[1]->SetListData(0, "40 0 2"); });
     for (int round = 0; round < 5000; round++) {
-      together(round % 256, [&] { sources[0]->SetListData(0, "60 100 12"); });
+      together(round % 256, [&] { sources[0]->SetListData(0, "60 100 1"); });
       const std::string came = patch.out.Take();
-      if (came != "a(72 100) a(28 0) " && came != "a(28 0) a(72 100) ") wrong++;
+      if (came == "a(1/60/100) a(2/40/0) " || came == "a(2/40/0) a(1/60/100) ") continue;
+      wrong++;
+      example = came;
     }
+    CAPTURE(example);
     CHECK(wrong == 0);
   }
 
@@ -370,7 +420,8 @@ TEST_SUITE("patcher") {
     }
   };
 
-  TEST_CASE("mixed objects: a note that waits for a store keeps its velocity (#1714, #1717)") {
+  TEST_CASE("mixed objects: a note that waits for a store keeps its velocity (#1714, #1717, "
+            "#1720)") {
     const auto locked = [](patcherImplementation& patcher, const auto& with) {
       bool created = true;
       const auto coll = YSE::PATCHER::AcquireNamedStore<YSE::PATCHER::collStore>(
@@ -391,6 +442,9 @@ TEST_SUITE("patcher") {
             Target{YSE::OBJ::G_ADD, "", 2, "60 12", "61 1000"},
             Target{YSE::OBJ::G_CLIP, "", 3, "1 10 127", "60 70 90"},
             Target{YSE::OBJ::G_IF, "$i2 > 0 then $i1 $i2 else $i1 0", 2, "60 100", "61 0"},
+            Target{YSE::OBJ::G_JOIN, "2", 2, "60 100", "61 0"},
+            Target{YSE::OBJ::G_SPRINTF, "%ld %ld", 2, "60 100", "61 0"},
+            Target{YSE::OBJ::G_APPEND, "", 2, "60 100", "61 0"},
             Target{YSE::OBJ::G_BAG, "", 2, "60 1", "61 1", {}, {"bang"}}}) {
         CAPTURE(std::string(middle.type));
         CAPTURE(std::string(target.type));

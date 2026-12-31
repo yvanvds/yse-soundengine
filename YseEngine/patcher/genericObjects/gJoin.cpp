@@ -1,5 +1,6 @@
 #include "gJoin.h"
 #include "../../implementations/logImplementation.h"
+#include "../coldText.h"
 #include "../math/gExprEval.h"
 #include "../pAtomList.h"
 #include "../pListArgs.h"
@@ -7,6 +8,7 @@
 #include "../pSelector.h"
 #include <cstddef>
 #include <string>
+#include <string_view>
 
 using namespace YSE::PATCHER;
 
@@ -310,16 +312,54 @@ bool gJoin::Store(const char* text, std::size_t length, int at) {
   return true;
 }
 
+// ─── what belongs together ──────────────────────────────────────────────────
+
+// The hot flags take one byte each, so their addresses do for a coldRow.
+
+const AtomList& gJoin::Own() {
+  coldTexts own(hot.data(), hot.size());
+  // The atom that an inlet holds, or nothing when it holds more than one, or none.
+  const auto held = [this](std::size_t inlet, std::size_t atom) {
+    return counts[inlet] == 1 ? std::string_view(slots.AtomText(atom), slots.AtomLength(atom))
+                              : std::string_view();
+  };
+  bool same = true;
+  std::size_t atom = 0;
+  for (std::size_t inlet = 0; inlet < counts.size() && same; inlet++) {
+    const std::string_view last = held(inlet, atom);
+    same = own.Get(inlet, last).data() == last.data();
+    atom += (std::size_t)counts[inlet];
+  }
+  if (same) return slots;
+
+  work.Clear();
+  atom = 0;
+  for (std::size_t inlet = 0; inlet < counts.size(); inlet++) {
+    const auto size = (std::size_t)counts[inlet];
+    const std::string_view last = held(inlet, atom);
+    const std::string_view text = own.Get(inlet, last);
+    const bool fits = text.data() == last.data() ? work.AddRange(slots, atom, size) == 0
+                                                 : work.Add(text.data(), text.size());
+    if (!fits) return slots;
+    atom += size;
+  }
+  return work;
+}
+
 void gJoin::Emit(YSE::THREAD thread) {
   // The family's transport convention: a joined list of one atom leaves as the
   // int, float or symbol it spells, and an object every one of whose inlets has
   // been emptied sends nothing at all — which is reachable here, unlike in
   // `.pack`, because an inlet may hold no atoms.
-  SendAtoms(outputs[0], slots, render, thread);
+  SendAtoms(outputs[0], Own(), render, thread);
 }
 
 void gJoin::Take(const textMessage& message, YSE::THREAD thread) {
   if (message.inlet < 0 || message.inlet >= (int)counts.size()) return;
+  // Before it can have to wait, so that the number is with the thread that sends the rest. What
+  // comes back from the outlet is refused, so that is not kept either.
+  if (message.what != BANG && !turns.Nested())
+    coldTexts::Set(hot.data(), (std::size_t)message.inlet, {message.text, message.length});
   if (!turns.Send(*this, message, thread)) CountDrop();
 }
 
@@ -332,7 +372,11 @@ void gJoin::Carry(const textMessage& message, YSE::THREAD thread) {
   // Refused whole rather than losing its tail, which is where this parts
   // company with `.zl`: what would be lost is the messages the other inlets are
   // holding, and dropping them would silently rewrite state nobody touched.
-  if (!Store(message.text, message.length, message.inlet)) CountDrop();
+  if (!Store(message.text, message.length, message.inlet)) {
+    CountDrop();
+    // So what the inlet still holds is what counts, for this event too.
+    coldRow::SetNone(hot.data(), (std::size_t)message.inlet);
+  }
 
   // The store is settled before the release, so a patch that loops the outlet
   // back into an inlet finds the list it is being handed — and finds the guard

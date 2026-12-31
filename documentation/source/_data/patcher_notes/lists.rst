@@ -62,6 +62,15 @@ A message that would make the whole list longer than 256 items or 1024
 characters is refused, and every inlet keeps what it had (see *List length
 limits* in :doc:`/patcher/messages`).
 
+Two sources can send to one ``.join`` at the same time, such as the host and a
+sequencer in the patch. The list then has the numbers that were stored in its
+own *logical event* (see :doc:`/patcher/messages`), and for the other inlets
+the last piece that came in. Give each source a ``.join`` of its own when
+
+- the sources send pieces that are a word or a list of more than one item,
+  because such a piece is always the last one that came in;
+- a host sends the pieces in separate calls. Each call is an event of its own.
+
 .. patcher-object:: .listfunnel
 
 Each item leaves as its own list: the index, then the item.
@@ -160,6 +169,11 @@ With no stored message, the object passes everything through unchanged, in
 the type it arrived as. The stored message holds at most 256 characters; a
 longer one is refused and the old one kept.
 
+When two sources use one ``.prepend`` at the same time, a stored message that is
+one number goes out with the messages of its own *logical event* (see
+:doc:`/patcher/messages`). With a word or a longer list the last one that came
+in goes out, so then each source needs a ``.prepend`` of its own.
+
 .. patcher-object:: .substitute
 
 .. code-block:: text
@@ -191,6 +205,11 @@ match argument, nothing matches and every message leaves the right outlet.
 
 The match and the replacement are single words of at most 64 characters.
 Inlets 1 and 2 change them; a longer word is refused.
+
+When two sources use one ``.substitute`` at the same time, a match or
+replacement that is a number holds for the messages of its own *logical event*
+(see :doc:`/patcher/messages`). For a word the last one that came in counts, so
+then each source needs a ``.substitute`` of its own.
 
 .. patcher-object:: .unjoin
 

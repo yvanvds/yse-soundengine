@@ -12,6 +12,8 @@
 namespace YSE {
   namespace PATCHER {
 
+    class coldTexts;
+
     /**
      *  @brief Build a dictionary from a list of named inlets — Max's
      *         ``dict.pack`` on the name-addressed value model ``.dict``
@@ -114,6 +116,11 @@ namespace YSE {
      *  no value is lost. What comes back from the outlet on the same thread is
      *  refused and counted, or an object wired back into its own inlet would
      *  recurse.
+     *
+     *  What two threads store over more than one inlet does not get mixed
+     *  either: the dictionary has the numbers that were stored in the same event
+     *  as the message that packs it (``coldTexts``, issue #1720). For a word or a
+     *  list the last one of any thread is packed.
      *
      *  ### Live SetParams (#234)
      *
@@ -284,8 +291,9 @@ namespace YSE {
     void Pack(YSE::THREAD thread);
 
     // The same dictionary, left in the store for the thread that is busy there. False when
-    // it is too long for that, or when there is no place.
-    bool LeavePack();
+    // it is too long for that, or when there is no place. `own` has what this event
+    // stored in the slots.
+    bool LeavePack(coldTexts& own);
 
     void Refuse() {
       dropped.fetch_add(1, std::memory_order_relaxed);
