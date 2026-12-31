@@ -13,6 +13,7 @@
 
 #include <doctest/doctest.h>
 #include <atomic>
+#include <chrono>
 #include <cstddef>
 #include <functional>
 #include <memory>
@@ -28,8 +29,12 @@
 #include "headers/constants.hpp"
 #include "patcher/genericObjects/dPoly.h"
 #include "patcher/genericObjects/gBondo.h"
+#include "patcher/midi/byteTurns.h"
+#include "patcher/midi/mBorax.h"
 #include "patcher/midi/mFlush.h"
+#include "patcher/midi/mMidiCodec.h"
 #include "patcher/midi/mMidiFlush.h"
+#include "patcher/midi/mMpe.h"
 #include "patcher/midi/mPoly.h"
 #include "patcher/midi/mSustain.h"
 #include "patcher/inlet.h"
@@ -41,6 +46,7 @@
 #include "patcher/time/gLine.h"
 #include "patcher/time/gThresh.h"
 #include "patcher/time/messageScheduler.h"
+#include "support/alloc_probe.hpp"
 #include "support/together.hpp"
 
 namespace {
@@ -431,20 +437,28 @@ TEST_SUITE("clock") {
 
 namespace {
 
-  // An object that passes notes on, on its own.
+  // An object that passes notes on, on its own. A letter for each outlet, and a space for one
+  // that is not logged.
   template <typename Object> struct NoteRig {
     Log out;
     Object obj;
 
     explicit NoteRig(const std::string& letters) : out(letters) {
-      for (std::size_t i = 0; i < letters.size(); i++)
+      for (std::size_t i = 0; i < letters.size(); i++) {
+        if (letters[i] == ' ') continue;
         TestHelpers::Wire(obj, static_cast<int>(i), out, static_cast<int>(i));
+      }
     }
     void Send(const std::string& text) {
       if (text == "bang")
         obj.GetInlet(0)->SetBang(YSE::T_GUI);
       else
         obj.GetInlet(0)->SetList(text, YSE::T_GUI);
+    }
+    // The numbers one at a time.
+    void Bytes(const std::vector<int>& bytes) {
+      for (const int byte : bytes)
+        obj.GetInlet(0)->SetInt(byte, YSE::T_GUI);
     }
     std::function<void()> Text(const std::string& text) {
       return [this, text] { Send(text); };
@@ -516,6 +530,13 @@ namespace {
         notes.erase(word);
     }
     return notes;
+  }
+
+  std::string ListOf(const std::vector<int>& bytes) {
+    std::string text;
+    for (const int byte : bytes)
+      text += (text.empty() ? "" : " ") + std::to_string(byte);
+    return text;
   }
 
   // Every one of the first against every one of the second.
@@ -648,6 +669,98 @@ TEST_SUITE("patcher") {
           rig.out.Add("|");
           rig.Send("allnotesoff");
         });
+  }
+
+  TEST_CASE("borax: notes, resets and readings that meet are all counted (#1704)") {
+    NoteRig<YSE::PATCHER::mBorax> rig("sonpvf d"); // no milliseconds
+    const auto reset = [&rig] { rig.obj.GetInlet(2)->SetBang(YSE::T_GUI); };
+    const auto steps = [&](const std::vector<std::string>& texts) {
+      Steps all;
+      for (const std::string& text : texts)
+        all.push_back(text == "bang" ? std::function<void()>(reset) : rig.Text(text));
+      return all;
+    };
+    for (const int velocity : {0, 90}) {
+      CAPTURE(velocity);
+      Meet(
+          rig.out, "borax",
+          Table({{"62"}, {"62", "63"}, {"bang"}}, {{"64"}, {"64", "65"}, {"bang"}, {"delta"}},
+                steps),
+          [&] {
+            reset();
+            for (const char* text : {"62 80", "63 80", "64 80", "65 80"})
+              rig.Send(text);
+            rig.obj.GetInlet(1)->SetInt(velocity, YSE::T_GUI);
+          },
+          [&] {
+            rig.out.Add("|");
+            reset();
+          });
+    }
+  }
+
+  TEST_CASE("midiparse, mpeparse: bytes that meet are all read (#1704)") {
+    const std::vector<std::vector<std::string>> one{
+        {"144 60 100"}, {"144 60 100", "60 0"}, {"144 60 100 62 0"}, {"144", "60", "100"}};
+    const std::vector<std::vector<std::string>> two{
+        {"128 62 0"}, {"145 65 90", "65 0"},        {"176 74 1"},
+        {"248"},      {"240 1 2 247", "145 65 90"}, {"192 5"}};
+    const auto before = [](auto& rig) { return [&rig] { rig.Send("144 62 80"); }; };
+    // Which status the bytes that follow are read with is of the order too.
+    const auto after = [](auto& rig) {
+      return [&rig] {
+        rig.out.Add("|");
+        rig.Send("61 0");
+      };
+    };
+    {
+      NoteRig<YSE::PATCHER::mMidiParse> rig("nycgabhr");
+      Meet(rig.out, "midiparse",
+           Table(one, two, [&rig](const auto& texts) { return rig.Texts(texts); }), before(rig),
+           after(rig));
+    }
+    {
+      NoteRig<YSE::PATCHER::mMpeParse> rig("nbalhem");
+      Meet(rig.out, "mpeparse",
+           Table(one, two, [&rig](const auto& texts) { return rig.Texts(texts); }), before(rig),
+           after(rig));
+    }
+  }
+
+  TEST_CASE("midiformat, mpeformat: every message is sent when two meet (#1704)") {
+    // `channel` is the inlet of the channel, and `others` are those that take one number.
+    const auto run = [](auto& rig, const char* what, int channel, const std::vector<int>& others) {
+      const auto number = [&rig](int value, int inlet) {
+        return [&rig, value, inlet] { rig.obj.GetInlet(inlet)->SetInt(value, YSE::T_GUI); };
+      };
+      std::vector<Meeting> meetings{
+          {"note-off, note-on", {rig.Text("62 0")}, {rig.Text("64 100")}},
+          {"note-off, note-off", {rig.Text("62 0")}, {rig.Text("64 0")}},
+          {"two notes", rig.Texts({"62 100", "62 0"}), rig.Texts({"64 100", "64 0"})},
+          {"note-off, channel", {rig.Text("62 0")}, {number(3, channel)}}};
+      for (const int inlet : others)
+        meetings.push_back(
+            {"note-off, inlet " + std::to_string(inlet), {rig.Text("62 0")}, {number(5, inlet)}});
+      if (rig.obj.NumInputs() > 7) {
+        const auto raw = [&rig](const std::string& text) {
+          return [&rig, text] { rig.obj.GetInlet(7)->SetList(text, YSE::T_GUI); };
+        };
+        meetings.push_back({"note-off, raw", {rig.Text("62 0")}, {raw("128 64 0")}});
+        meetings.push_back({"raw, raw", {raw("240 1 2 3 4 5 6 247")}, {raw("128 64 0")}});
+      }
+      Meet(rig.out, what, meetings, number(1, channel), [&rig] {
+        rig.out.Add("|");
+        rig.Send("61 0"); // on the channel that is left
+      });
+    };
+    {
+      NoteRig<YSE::PATCHER::mMidiFormat> rig("m");
+      run(rig, "midiformat", 6, {0, 1, 2, 3, 4, 5, 7});
+    }
+    {
+      NoteRig<YSE::PATCHER::mMpeFormat> rig("m");
+      run(rig, "mpeformat", 4, {0, 1, 2, 3});
+    }
   }
 
   // ─── more messages than can wait ──────────────────────────────────────────
@@ -810,6 +923,415 @@ TEST_SUITE("patcher") {
     rig.out.Take();
     rig.Send("midinote 72 90");
     CHECK(rig.out.Take() == "v1 m(72 90) ");
+  }
+
+  TEST_CASE("borax: every note-off is counted, also when the queue is full (#1704)") {
+    NoteRig<YSE::PATCHER::mBorax> rig("sonpvf d");
+    for (const bool reset : {false, true}) {
+      CAPTURE(reset);
+      const std::uint64_t dropped = rig.obj.Dropped();
+      During(rig.out, rig.Text("60 100"), [&] {
+        for (int note = 0; note < 300; note++) {
+          const std::string pitch = std::to_string(note % 60);
+          rig.Send(pitch + " 90");
+          if (!reset) rig.Send(pitch + " 0");
+        }
+        if (reset) rig.obj.GetInlet(2)->SetBang(YSE::T_GUI);
+      });
+      CHECK(rig.obj.Dropped() > dropped); // note-ons
+      const std::set<std::string> left = Sounding(rig.out.Take(), 'p');
+      CHECK(left == (reset ? std::set<std::string>{} : std::set<std::string>{"p60"}));
+      CHECK(rig.obj.Poly() == static_cast<int>(left.size()));
+      CHECK((rig.obj.NoteCount() == 0u) == reset);
+      rig.obj.GetInlet(2)->SetBang(YSE::T_GUI);
+      rig.out.Take();
+    }
+
+    // Outside the MIDI range there is nothing to count a note-off with: the notes there end.
+    During(rig.out, rig.Text("60 100"), [&] {
+      rig.Send("-1 90");
+      rig.Send("200 90");
+      for (int note = 0; note < 200; note++)
+        rig.Send("61 90");
+      rig.Send("200 0");
+    });
+    const std::set<std::string> left = Sounding(rig.out.Take(), 'p');
+    CHECK(left == std::set<std::string>{"p60", "p61"});
+    CHECK(rig.obj.NoteOffCount() == 2u);
+  }
+
+  TEST_CASE("borax: a note that waited is measured from when it came in (#1704)") {
+    NoteRig<YSE::PATCHER::mBorax> rig("sonpvf d");
+    During(rig.out, rig.Text("60 100"), [&] {
+      rig.Send("61 90");
+      std::this_thread::sleep_for(std::chrono::milliseconds(20));
+      rig.Send("61 0");
+    });
+    CHECK(rig.obj.NoteOffCount() == 1u);
+    CHECK(rig.obj.LastDurationMs() > 15.0);
+  }
+
+  TEST_CASE_TEMPLATE("midi parsers: no note hangs when the queue is full (#1704)", Parser,
+                     YSE::PATCHER::mMidiParse, YSE::PATCHER::mMpeParse) {
+    // What sounds behind it.
+    YSE::PATCHER::mFlush heard;
+    NoteRig<Parser> rig("n");
+    TestHelpers::Wire(rig.obj, 0, heard, 0);
+
+    During(rig.out, rig.Text("144 60 100"), [&] {
+      for (int note = 0; note < 300; note++) {
+        const std::string pitch = std::to_string(note % 60);
+        rig.Send("145 " + pitch + " 90");
+        rig.Send("129 " + pitch + " 0");
+      }
+    });
+    CHECK(rig.obj.Dropped() > 0);
+    CHECK(heard.Held() == 0);
+
+    // The same as bytes, with a running status.
+    During(rig.out, rig.Text("144 60 100"), [&] {
+      rig.Bytes({145});
+      for (int note = 0; note < 300; note++)
+        rig.Bytes({note % 60, 90, note % 60, 0});
+    });
+    CHECK(heard.Held() == 0);
+
+    // What cannot end a note only gets lost.
+    std::uint64_t dropped = rig.obj.Dropped();
+    During(rig.out, rig.Text("144 60 100"), [&] {
+      for (int message = 0; message < 300; message++)
+        rig.Send(message % 2 == 0 ? "176 1 2" : "248");
+    });
+    CHECK(rig.obj.Dropped() > dropped);
+    CHECK(heard.Held() == 1);
+
+    // A list that is longer than what can wait.
+    std::string list;
+    for (int message = 0; message < 100; message++)
+      list += "176 1 2 ";
+    dropped = rig.obj.Dropped();
+    During(rig.out, rig.Text("144 61 100"), rig.Text(list));
+    CHECK(rig.obj.Dropped() == dropped + 1);
+    CHECK(heard.Held() == 2);
+    During(rig.out, rig.Text("144 62 100"), rig.Text(list + "128 60 0"));
+    CHECK(rig.obj.Dropped() == dropped + 2);
+    CHECK(heard.Held() == 0);
+
+    // And it goes on as ever.
+    rig.out.Take();
+    rig.Send("144 60 100 60 0");
+    CHECK(rig.out.Take() == "n(60 100) n(60 0) ");
+  }
+
+  TEST_CASE_TEMPLATE("midi parsers: bytes are read for what they are after some were lost (#1704)",
+                     Parser, YSE::PATCHER::mMidiParse, YSE::PATCHER::mMpeParse) {
+    using Lists = std::vector<std::vector<int>>;
+    const Lists full(64, std::vector<int>{176, 74, 2}); // as many as can wait
+    struct Case {
+      const char* what;
+      Lists lost;
+      std::vector<int> after;
+    };
+    const std::vector<Case> cases{
+        {"nothing", {}, {75, 9, 1}},
+        {"a status", {{145}}, {60, 90, 60, 0}},
+        {"half of a pair", {{145}, {60}}, {90, 60, 0}},
+        {"half of a pair, twice", {{145}, {60}, {90}, {61}}, {80, 61, 0}},
+        {"a pair", {{145}, {60, 90}}, {60, 0}},
+        {"data bytes", {{74}, {5}, {74}}, {6, 74, 7}},
+        {"data bytes of a program change", {{193}, {5}}, {6, 7}},
+        {"the last pair of a status", {{145, 60, 90}, {146, 61, 90, 61}}, {0, 62, 90}},
+        {"a clock in a pair", {{145, 60}, {248}, {250}}, {90, 60, 0}},
+        {"a dump", {{240, 1, 2, 247}, {146}}, {61, 90}},
+        {"a song position", {{242}, {1}, {2}}, {60, 90, 145, 60, 90}},
+        {"no status any more", {{145, 60, 90}, {246}}, {60, 90, 145, 60, 90}}};
+    for (const Case& c : cases) {
+      // A byte that has come in before: a pair that is under way.
+      for (const bool half : {false, true}) {
+        CAPTURE(c.what);
+        CAPTURE(half);
+        NoteRig<Parser> rig("nabcdef");
+        NoteRig<Parser> whole("nabcdef"); // that loses nothing
+        During(rig.out, rig.Text("144 1 100"), [&] {
+          Lists lists(full);
+          if (half) lists.back() = {176, 74};
+          for (const auto& list : lists)
+            rig.Send(ListOf(list));
+          for (const auto& list : c.lost)
+            rig.Send(ListOf(list));
+        });
+        CHECK(rig.obj.Dropped() == c.lost.size());
+        for (const auto& list : full)
+          whole.Send(ListOf(list));
+        if (half) whole.Send("176 74");
+        for (const auto& list : c.lost)
+          whole.Send(ListOf(list));
+        rig.out.Take();
+        whole.out.Take();
+        rig.Bytes(c.after);
+        whole.Bytes(c.after);
+        CHECK(rig.out.Take() == whole.out.Take());
+      }
+    }
+  }
+
+  TEST_CASE("midiparse: a dump that lost bytes ends (#1704)") {
+    NoteRig<YSE::PATCHER::mMidiParse> rig("nycgabhr");
+    rig.Send("240 1 2");
+    During(rig.out, rig.Text("248"), [&] {
+      for (int byte = 0; byte < 200; byte++)
+        rig.Bytes({3});
+    });
+    rig.out.Take();
+    rig.Send("4 5 247");
+    CHECK(rig.out.Take() == "r(247) ");
+    rig.Send("144 60 100");
+    CHECK(rig.out.Take() == "h1 n(60 100) ");
+  }
+
+  TEST_CASE("midiparse: bytes that come in while the lost ones are made up for (#1704)") {
+    NoteRig<YSE::PATCHER::mMidiParse> rig("n");
+    rig.Send("144 1 100");
+    rig.out.Take();
+    rig.out.onAdd = [&rig](const std::string& what) {
+      const auto elsewhere = [&rig](const std::vector<int>& bytes) {
+        std::thread([&] { rig.Bytes(bytes); }).join();
+      };
+      if (what == "n(2 100)") {
+        elsewhere(std::vector<int>(64, 248)); // as many as can wait
+        elsewhere({145, 60});
+      }
+      // The first of the notes that end because of that.
+      if (what == "n(1 0)") elsewhere({90});
+    };
+    rig.Send("144 2 100");
+    rig.out.onAdd = nullptr;
+    CHECK(rig.out.Take() == "n(2 100) n(1 0) n(2 0) ");
+    rig.Bytes({61, 80});
+    CHECK(rig.out.Take() == "n(61 80) ");
+  }
+
+  TEST_CASE("midi parsers: what was lost waits for what is in the queue (#1704)") {
+    YSE::PATCHER::byteTurns turns(2);
+    YSE::PATCHER::lostBytes lost;
+    CHECK_FALSE(lost.Any());
+    CHECK(lost.Take(turns).Empty());
+
+    YSE::PATCHER::byteGap gap;
+    gap.Add(146);
+    gap.Add(60);
+    REQUIRE(turns.Push(YSE::PATCHER::midiBytes()));
+    lost.Add(gap);
+    CHECK(lost.Take(turns).Empty());
+    CHECK(lost.Any());
+    CHECK(turns.Owing());
+
+    YSE::PATCHER::byteTurns empty(2);
+    const YSE::PATCHER::byteGap taken = lost.Take(empty);
+    CHECK(taken.status == 146);
+    CHECK(taken.last == 60);
+    CHECK(taken.odd);
+    CHECK_FALSE(lost.Any());
+  }
+
+  TEST_CASE("midiparse: a stream stays in step however often the queue is full (#1704)") {
+    // Whatever the other thread sends takes a while, so the notes of this one find the object
+    // busy and the queue full at every moment of a pair.
+    NoteRig<YSE::PATCHER::mMidiParse> rig("n      r");
+    std::atomic<int> wrong{0};
+    rig.out.onAdd = [&wrong, here = std::this_thread::get_id()](const std::string& what) {
+      if (std::this_thread::get_id() != here) {
+        // No sleep: that takes milliseconds on Windows.
+        const auto until = std::chrono::steady_clock::now() + std::chrono::microseconds(20);
+        while (std::chrono::steady_clock::now() < until)
+          std::this_thread::yield();
+      }
+      if (what[0] == 'r') return;
+      int pitch = -1;
+      int velocity = -1;
+      char open = 0;
+      std::istringstream(what.substr(1)) >> open >> pitch >> velocity;
+      // Pitches are below 60, and the velocity is 100 or 0.
+      if (pitch < 1 || pitch >= 60 || (velocity != 100 && velocity != 0)) wrong++;
+    };
+    YSE::PATCHER::mFlush heard;
+    TestHelpers::Wire(rig.obj, 0, heard, 0);
+    TestHelpers::Together together([&rig] {
+      for (int clock = 0; clock < 10; clock++)
+        rig.Send("248");
+    });
+    rig.Send("145");
+    for (int round = 0; round < 200; round++) {
+      together(round % 64, [&rig] {
+        for (int note = 0; note < 100; note++)
+          rig.Bytes({1 + (note % 59), 100, 1 + (note % 59), 0});
+      });
+      if (heard.Held() != 0) wrong++;
+    }
+    CHECK(rig.obj.Dropped() > 0);
+    CHECK(wrong == 0);
+    rig.out.onAdd = nullptr;
+    rig.out.Take();
+    rig.Bytes({60, 100});
+    CHECK(rig.out.Take() == "n(60 100) ");
+  }
+
+  TEST_CASE("midiformat: nothing is lost, however many messages come in (#1704)") {
+    NoteRig<YSE::PATCHER::mMidiFormat> rig("m");
+    During(rig.out, rig.Text("60 100"), [&] {
+      for (int note = 0; note < 300; note++) {
+        rig.Send("61 0");
+        rig.obj.GetInlet(7)->SetList("128 1 2 3 4 5 6 7", YSE::T_GUI);
+      }
+    });
+    std::string expected;
+    for (int note = 0; note < 300; note++)
+      expected += "m(144 61 0) m(128 1 2 3 4 5 6 7) ";
+    CHECK(rig.out.Take() == expected + "m(144 60 100) ");
+    CHECK(rig.obj.Dropped() == 0);
+  }
+
+  // ─── in a patch ───────────────────────────────────────────────────────────
+
+  TEST_CASE("midi objects: two threads that play through one patch leave no note (#1704)") {
+    struct Pair {
+      const char* format;
+      const char* parse;
+    };
+    for (const Pair& type : {Pair{YSE::OBJ::M_FORMAT, YSE::OBJ::M_PARSE},
+                             Pair{YSE::OBJ::M_MPEFORMAT, YSE::OBJ::M_MPEPARSE}}) {
+      CAPTURE(type.parse);
+      patcherImplementation patcher(1, nullptr);
+      YSE::pHandle* format = patcher.CreateObject(type.format, "");
+      YSE::pHandle* parse = patcher.CreateObject(type.parse, "");
+      YSE::pHandle* flush = patcher.CreateObject(YSE::OBJ::M_FLUSH, "");
+      YSE::pHandle* borax = patcher.CreateObject(YSE::OBJ::M_BORAX, "");
+      patcher.Connect(format, 0, parse, 0);
+      patcher.Connect(parse, 0, flush, 0);
+      patcher.Connect(parse, 0, borax, 0);
+      const auto play = [format](int lowest) {
+        for (int note = 0; note < 3000; note++) {
+          const std::string pitch = std::to_string(lowest + (note % 50));
+          format->SetListData(0, pitch + " 100");
+          format->SetListData(0, pitch + " 0");
+        }
+      };
+      std::thread other(play, 0);
+      play(50);
+      other.join();
+      const auto* heard =
+          static_cast<YSE::PATCHER::mFlush*>(patcher.GetObjectFromID(flush->GetID()));
+      const auto* counted =
+          static_cast<YSE::PATCHER::mBorax*>(patcher.GetObjectFromID(borax->GetID()));
+      CHECK(heard->Held() == 0);
+      CHECK(counted->Poly() == 0);
+      CHECK(counted->NoteCount() > 1000u);
+      CHECK(counted->NoteOffCount() == counted->NoteCount());
+    }
+  }
+
+  // ─── what comes back from an outlet ───────────────────────────────────────
+
+  TEST_CASE("midi parsers, midiformat: an outlet wired back into the inlet is refused (#1704)") {
+    {
+      NoteRig<YSE::PATCHER::mMidiParse> rig("n");
+      TestHelpers::Wire(rig.obj, 0, rig.obj, 0);
+      rig.Send("144 60 100 60 0");
+      CHECK(rig.out.Take() == "n(60 100) n(60 0) ");
+      CHECK(rig.obj.Dropped() == 2);
+    }
+    {
+      NoteRig<YSE::PATCHER::mMpeParse> rig("n");
+      TestHelpers::Wire(rig.obj, 0, rig.obj, 0);
+      rig.Send("144 60 100 60 0");
+      CHECK(rig.out.Take() == "n(60 100) n(60 0) ");
+      CHECK(rig.obj.Dropped() == 2);
+    }
+    // Also when it comes back by way of another one.
+    NoteRig<YSE::PATCHER::mMidiFormat> rig("m");
+    YSE::PATCHER::mMidiFormat between;
+    TestHelpers::Wire(rig.obj, 0, between, 7);
+    TestHelpers::Wire(between, 0, rig.obj, 0);
+    for (int note = 0; note < 2; note++) {
+      rig.Send("60 100");
+      CHECK(rig.out.Take() == "m(144 60 100) ");
+      CHECK(rig.obj.Dropped() == static_cast<std::uint64_t>(note + 1));
+    }
+    CHECK(between.Dropped() == 0);
+  }
+
+  // ─── real-time discipline ─────────────────────────────────────────────────
+
+  TEST_CASE("midi objects: a message that finds another one allocates nothing (#1704)") {
+    if (!TestHelpers::probeCountsAllocations()) return;
+    REQUIRE(TestHelpers::probeSeesStringAllocations());
+
+    // Holds up the first send that comes in.
+    struct Hold : TestHelpers::SinkBase {
+      Hold() : SinkBase(false) {
+        inputs.emplace_back(this, false, 0);
+        inputs.back().RegisterInt([this](int, int, YSE::THREAD) { Wait(); });
+        inputs.back().RegisterList([this](const std::string&, int, YSE::THREAD) { Wait(); });
+      }
+      const char* Type() const override {
+        return "either_order_hold";
+      }
+      void Calculate(YSE::THREAD) override {}
+      void SetMessage(const std::string&, float) override {}
+      void Wait() {
+        sends++;
+        if (held.exchange(true)) return;
+        while (!go)
+          std::this_thread::yield();
+      }
+      std::atomic<int> sends{0};
+      std::atomic<bool> held{false};
+      std::atomic<bool> go{false};
+    };
+    const auto run = [](auto& obj, const std::string& what, const std::vector<std::string>& texts) {
+      CAPTURE(what);
+      Hold hold;
+      TestHelpers::Wire(obj, 0, hold, 0);
+      int busy = -1;
+      std::thread other([&] {
+        const TestHelpers::ProbeScope probe;
+        obj.GetInlet(0)->SetList(texts[0], YSE::T_GUI);
+        busy = TestHelpers::g_alloc_count.load();
+      });
+      while (!hold.held)
+        std::this_thread::yield();
+      int waits = -1;
+      {
+        const TestHelpers::ProbeScope probe;
+        for (int message = 0; message < 200; message++)
+          for (const std::string& text : texts)
+            obj.GetInlet(0)->SetList(text, YSE::T_GUI);
+        waits = TestHelpers::g_alloc_count.load();
+      }
+      hold.go = true;
+      other.join();
+      CHECK(waits == 0);
+      CHECK(busy == 0); // what it had to carry out too
+      CHECK(hold.sends > 40);
+    };
+    const std::vector<std::string> pairs{"60 100", "60 0"};
+    const std::vector<std::string> bytes{"144 60 100", "128 60 0", "240 1 2 3 4 5 6 7 8 247"};
+    {
+      YSE::PATCHER::mBorax obj;
+      run(obj, "borax", pairs);
+    }
+    {
+      YSE::PATCHER::mMidiParse obj;
+      run(obj, "midiparse", bytes);
+    }
+    {
+      YSE::PATCHER::mMpeParse obj;
+      run(obj, "mpeparse", bytes);
+    }
+    {
+      YSE::PATCHER::mMidiFormat obj;
+      run(obj, "midiformat", pairs);
+    }
   }
 
   // ─── what a message that waited keeps ─────────────────────────────────────

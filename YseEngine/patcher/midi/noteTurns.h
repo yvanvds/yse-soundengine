@@ -10,9 +10,9 @@ namespace YSE {
   namespace PATCHER {
 
     /**
-     *  @brief What `.flush`, `.sustain` and `.poly` do with a message that meets
-     *         another one on another thread (issue #1702): it waits in a queue, and
-     *         a note-off is never lost.
+     *  @brief What `.flush`, `.sustain`, `.poly` and `.borax` do with a message that
+     *         meets another one on another thread (issue #1702): it waits in a queue,
+     *         and a note-off is never lost.
      *
      *  A full queue drops a note-on, which is then a note that nobody hears. A
      *  note-off is counted for its key instead and sent when the queue is empty, so

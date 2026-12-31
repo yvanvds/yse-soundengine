@@ -11,6 +11,8 @@
 // loses two of its boxes on Android is exactly the failure the unconditional
 // registration of the older `mMidi*` formatters already avoids.
 #include "../pObject.h"
+#include "../sendTexts.h"
+#include "byteTurns.h"
 
 #include <atomic>
 #include <cstdint>
@@ -88,11 +90,18 @@ namespace YSE {
      *  A list handler runs on whichever thread sent the message, routinely the
      *  audio callback. The state machine is plain integers, the outgoing text
      *  is built into strings reserved once in the constructor, and nothing on
-     *  the path allocates, locks or blocks. Two threads sending at once — or a
-     *  patch that wires an outlet back into the inlet — are refused by a
-     *  test-and-set guard whose loser is counted on `Dropped()` rather than
-     *  made to spin, which is `.pack`'s and `.zl`'s arrangement and for the
-     *  same reason.
+     *  the path allocates, locks or blocks.
+     *
+     *  Two messages can meet here on two threads. The one that comes second
+     *  waits in a queue, and the thread that is busy reads it after its own
+     *  (issue #1704). The queue holds ``BYTE_TURNS`` messages of up to
+     *  ``MIDI_BYTE_LIST_MAX`` bytes. One that finds no place there is dropped and
+     *  counted. The bytes after it are still read with the right status, a dump
+     *  with a hole in it ends there, and when a note-off could be lost every note
+     *  that is sounding goes out as a release: see `byteTurns.h`.
+     *
+     *  A patch that wires an outlet back into the inlet is refused and counted on
+     *  `Dropped()`: the state machine is not re-entrant.
      */
     PATCHER_CLASS(mMidiParse, YSE::OBJ::M_PARSE)
     _NO_MESSAGES
@@ -108,10 +117,9 @@ namespace YSE {
      *         size, which is what keeps the object's memory fixed. */
     static constexpr int RAW_CHUNK_BYTES = 128;
 
-    /** @brief Messages refused because the object was already mid-message on
-     *         another thread, or because a patch wired its own outlet back into
-     *         its inlet. Monotonic, readable from any thread; diagnostics and
-     *         tests only. */
+    /** @brief Messages refused: one that came back from an outlet, or one that
+     *         found no place in the queue. Monotonic, readable from any thread;
+     *         diagnostics and tests only. */
     std::uint64_t Dropped() const {
       return dropped.load(std::memory_order_relaxed);
     }
@@ -125,10 +133,21 @@ namespace YSE {
     }
 
   private:
-    // One byte through the state machine. Everything below runs under the
-    // guard, on one thread at a time.
+    friend class messageTurns<midiBytes>;
+
+    // The bytes of one message: read now, or left for the thread that is busy
+    // here. `bytes` calls what it gets with each of them.
+    template <typename Bytes> void Read(const Bytes& bytes, YSE::THREAD thread);
+
+    // Everything below runs under the guard, on one thread at a time.
+    void Carry(const midiBytes& message, YSE::THREAD thread);
+    void CatchUp(unsigned owed, YSE::THREAD thread);
+    // Goes on after bytes that were lost.
+    void Skip(const byteGap& gap, YSE::THREAD thread);
+
+    // One byte through the state machine.
     void Byte(unsigned char value, YSE::THREAD thread);
-    void Voice(unsigned char status, YSE::THREAD thread);
+    void Voice(unsigned char status, int first, int second, YSE::THREAD thread);
     void Pair(int outlet, int first, int second, YSE::THREAD thread);
 
     // The raw outlet's buffer: begin a message, append a byte (flushing a full
@@ -136,9 +155,6 @@ namespace YSE {
     void RawBegin();
     void RawByte(unsigned char value, YSE::THREAD thread);
     void RawFlush(YSE::THREAD thread);
-
-    bool Enter();
-    void Leave();
 
     // Running status: the channel-voice status byte to read the next data bytes
     // under, or 0 when there is none. Cleared by a system-common message and
@@ -166,7 +182,11 @@ namespace YSE {
     // because a real-time byte can interrupt a system-exclusive dump.
     std::string scratch;
 
-    std::atomic<bool> busy{false};
+    // What to release when a note-off is lost.
+    heldNotes held;
+
+    byteTurns turns{BYTE_TURNS};
+    lostBytes lost;
     std::atomic<std::uint64_t> dropped{0};
   };
 
@@ -221,10 +241,14 @@ namespace YSE {
    *
    *  ### Real-time behaviour
    *
-   *  Identical to `.midiparse`'s: outgoing text is built into a string
-   *  reserved once in the constructor, nothing on a message path allocates,
-   *  locks or blocks, and concurrent or re-entrant sends are refused by a
-   *  test-and-set guard and counted on `Dropped()`.
+   *  Nothing on a message path allocates, locks or blocks. A message of up to
+   *  three bytes is built on the stack and is short enough for small-string
+   *  storage; a raw list goes into a text reserved in the constructor, one for
+   *  each send that is under way. So two threads that send at once are not in
+   *  each other's way, and nothing is lost when they meet (issue #1704).
+   *
+   *  A patch that wires the outlet back into an inlet is refused and counted on
+   *  `Dropped()`.
    */
   PATCHER_CLASS(mMidiFormat, YSE::OBJ::M_FORMAT)
   _NO_MESSAGES
@@ -241,10 +265,10 @@ public:
 
   /** @brief The channel every message is formatted on, 1-16. */
   int Channel() const {
-    return channel;
+    return (int)channel.load();
   }
 
-  /** @brief Messages refused — a concurrent or re-entrant send, or a `raw`
+  /** @brief Messages refused — one that came back from the outlet, or a `raw`
    *         value that is not a byte. Monotonic, readable from any thread;
    *         diagnostics and tests only. */
   std::uint64_t Dropped() const {
@@ -260,15 +284,18 @@ private:
   // form is the first number with the second left at 0.
   void Two(int inlet, int first, int second, YSE::THREAD thread);
 
-  bool Enter();
-  void Leave();
+  // The raw inlet's list form.
+  void Raw(const std::string& bytes, YSE::THREAD thread);
 
-  int channel = 1;
+  // Whether this thread is sending from here already.
+  bool Refused();
 
-  // The outgoing message text. Reserved in the constructor; never grown.
-  std::string scratch;
+  // Read and written from whichever thread sent a message.
+  aInt channel{1};
 
-  std::atomic<bool> busy{false};
+  // The text of a raw list. A byte is at most three digits, and a space.
+  sendTexts texts{static_cast<std::size_t>(RAW_MAX_BYTES) * 4};
+
   std::atomic<std::uint64_t> dropped{0};
 };
 

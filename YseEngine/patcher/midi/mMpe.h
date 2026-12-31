@@ -74,6 +74,7 @@
 // a round trip a patch can actually wire, which the binary spelling would not
 // give.
 #include "../pObject.h"
+#include "byteTurns.h"
 
 #include <atomic>
 #include <cstdint>
@@ -297,9 +298,10 @@ namespace YSE {
      *
      *  A message is at most three bytes, so each is written into a stack buffer
      *  and handed to the outlet as a `std::string` short enough for small-string
-     *  storage. Nothing on the path allocates, locks or blocks, and no state is
-     *  shared between two inlets — so unlike `.midiformat` there is nothing here
-     *  for a re-entrant send to corrupt and no guard is needed.
+     *  storage. Nothing on the path allocates, locks or blocks, and the channel is
+     *  all that two messages share — so there is nothing here for a re-entrant send
+     *  to corrupt, no guard is needed, and two threads that send at once lose
+     *  nothing.
      */
     class mMpeFormat : public pObject {
     public:
@@ -317,7 +319,7 @@ namespace YSE {
 
       /** @brief The member channel every message is addressed to, 1-16. */
       int Channel() const {
-        return channel;
+        return (int)channel.load();
       }
 
     private:
@@ -328,7 +330,8 @@ namespace YSE {
       // A note, from either the list form or the bare-pitch one.
       void Note(int pitch, int velocity, YSE::THREAD thread);
 
-      int channel = 1;
+      // Read and written from whichever thread sent a message.
+      aInt channel{1};
     };
 
     /**
@@ -397,11 +400,12 @@ namespace YSE {
      *  A list or int handler runs on whichever thread sent the message,
      *  routinely the audio callback. The state machine is plain integers and
      *  each outgoing list is built in a stack buffer, so nothing on the path
-     *  allocates, locks or blocks. Two threads sending at once — or a patch that
-     *  wires an outlet back into the inlet — are refused by a test-and-set guard
-     *  whose loser is counted on `Dropped()` rather than made to spin, which is
-     *  `.midiparse`'s arrangement and for the same reason: the running-status
-     *  state machine is not re-entrant.
+     *  allocates, locks or blocks.
+     *
+     *  Two messages that meet here on two threads are both read, one after the
+     *  other, and a patch that wires an outlet back into the inlet is refused and
+     *  counted on `Dropped()`. That is `.midiparse`'s arrangement, also for a queue
+     *  that is full: see there, and `byteTurns.h` (issue #1704).
      */
     class mMpeParse : public pObject {
     public:
@@ -431,19 +435,29 @@ namespace YSE {
         return MpeClampMembers(members.load());
       }
 
-      /** @brief Messages refused because the object was already mid-message on
-       *         another thread, or because a patch wired its own outlet back
-       *         into its inlet. Monotonic, readable from any thread;
+      /** @brief Messages refused: one that came back from an outlet, or one that
+       *         found no place in the queue. Monotonic, readable from any thread;
        *         diagnostics and tests only. */
       std::uint64_t Dropped() const {
         return dropped.load(std::memory_order_relaxed);
       }
 
     private:
-      // One byte through the state machine. Everything below runs under the
-      // guard, on one thread at a time.
+      friend class messageTurns<midiBytes>;
+
+      // The bytes of one message: read now, or left for the thread that is busy
+      // here. `bytes` calls what it gets with each of them.
+      template <typename Bytes> void Read(const Bytes& bytes, YSE::THREAD thread);
+
+      // Everything below runs under the guard, on one thread at a time.
+      void Carry(const midiBytes& message, YSE::THREAD thread);
+      void CatchUp(unsigned owed, YSE::THREAD thread);
+      // Goes on after bytes that were lost.
+      void Skip(const byteGap& gap);
+
+      // One byte through the state machine.
       void Byte(unsigned char value, YSE::THREAD thread);
-      void Voice(unsigned char status, YSE::THREAD thread);
+      void Voice(unsigned char status, int first, int second, YSE::THREAD thread);
 
       // True when this control change was part of an MPE Configuration Message
       // on the watched zone's master channel, and so is not expression.
@@ -455,9 +469,6 @@ namespace YSE {
       // The `mpeevent` outlet (issue #756), for a message in the zone.
       void Event(unsigned char status, int first, int second, YSE::THREAD thread);
       void ReportNote(int nibble, int pitch, int velocity, YSE::THREAD thread);
-
-      bool Enter();
-      void Leave();
 
       // Which zone to watch, and how wide it is. Atomic because `members` is
       // written from two places — the creation arguments, on the control
@@ -492,7 +503,11 @@ namespace YSE {
       // allocates nothing. Under the guard.
       std::string eventText;
 
-      std::atomic<bool> busy{false};
+      // What to release when a note-off is lost.
+      heldNotes held;
+
+      byteTurns turns{BYTE_TURNS};
+      lostBytes lost;
       std::atomic<std::uint64_t> dropped{0};
     };
 

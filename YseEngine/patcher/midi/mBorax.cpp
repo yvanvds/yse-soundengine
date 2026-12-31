@@ -43,6 +43,11 @@ namespace {
   constexpr char kResetInletDoc[] =
       "A bang reports a note-off for every sounding note, then sets every counter back to 0.";
 
+  // What `messageTurns::Owe` gets, when the queue is full.
+  constexpr unsigned kOwedOffs = 1u << 0;
+  constexpr unsigned kOwedOutside = 1u << 1; // a note-off that `owedOffs` cannot count
+  constexpr unsigned kOwedReset = 1u << 2;
+
 } // namespace
 
 CONSTRUCT() {
@@ -163,7 +168,7 @@ void mBorax::EmitDelta(std::int64_t now, YSE::THREAD thread) {
 
 // ─── the two events ─────────────────────────────────────────────────────────
 
-void mBorax::NoteOn(int pitch, int noteVelocity, YSE::THREAD thread) {
+void mBorax::NoteOn(int pitch, int noteVelocity, std::int64_t now, YSE::THREAD thread) {
   // The lowest free voice — Max's "equal to the lowest available number", which
   // is `.poly`'s free-voice rule too.
   int found = -1;
@@ -176,8 +181,6 @@ void mBorax::NoteOn(int pitch, int noteVelocity, YSE::THREAD thread) {
   // 128 already sounding. Ignored entirely rather than displacing a note being
   // measured: stealing is an allocation policy, and this object sounds nothing.
   if (found < 0) return;
-
-  const std::int64_t now = NowNs();
 
   noteCount++;
   Voice& voice = table[found];
@@ -199,7 +202,7 @@ void mBorax::NoteOn(int pitch, int noteVelocity, YSE::THREAD thread) {
   haveOnset = true;
 }
 
-void mBorax::NoteOff(int pitch, YSE::THREAD thread) {
+void mBorax::NoteOff(int pitch, std::int64_t now, YSE::THREAD thread) {
   // Oldest first, so a pitch played twice is closed off in the order it was
   // played and a balanced source stays balanced — `.poly`'s pairing.
   int found = -1;
@@ -215,7 +218,7 @@ void mBorax::NoteOff(int pitch, YSE::THREAD thread) {
   // a duration from nothing would be worse than none.
   if (found < 0) return;
 
-  const std::int64_t ns = NowNs() - table[found].onsetNs;
+  const std::int64_t ns = now - table[found].onsetNs;
   lastDurationMs = ns <= 0 ? 0.0 : (double)ns / 1000000.0;
 
   // Freed before anything is sent, so an outlet wired somewhere that reads this
@@ -233,32 +236,74 @@ void mBorax::NoteOff(int pitch, YSE::THREAD thread) {
 }
 
 void mBorax::Play(int pitch, YSE::THREAD thread) {
-  if (!Enter()) return;
-
-  // A velocity of 0 is a release — how the whole MIDI world spells one, and how
-  // every note source in the patcher reports one. Anything else is an attack.
-  const int noteVelocity = Velocity();
-  if (noteVelocity == 0) {
-    NoteOff(pitch, thread);
-  } else {
-    NoteOn(pitch, noteVelocity, thread);
-  }
-
-  Leave();
+  Take({Message::KIND::NOTE, pitch, Velocity(), NowNs()}, thread);
 }
 
-void mBorax::ResetAll(YSE::THREAD thread) {
-  if (!Enter()) return;
+void mBorax::Take(const Message& message, YSE::THREAD thread) {
+  if (turns.Nested()) {
+    // A patch has wired an outlet back into an inlet, and neither the table nor
+    // the counters are re-entrant.
+    dropped.fetch_add(1, std::memory_order_relaxed);
+    return;
+  }
+  if (turns.Enter()) {
+    Carry(message, thread);
+    turns.Leave(*this, thread);
+    return;
+  }
 
+  // Another thread is mid-message. Never waited for: this is a path the audio
+  // callback takes.
+  if (turns.Owing() || !turns.Push(message)) {
+    if (message.kind == Message::KIND::RESET) {
+      turns.Owe(kOwedReset);
+    } else if (message.kind == Message::KIND::NOTE && message.velocity == 0) {
+      turns.Owe(offs.Add(message.pitch) ? kOwedOffs : kOwedOutside);
+    } else {
+      dropped.fetch_add(1, std::memory_order_relaxed);
+    }
+  }
+  turns.Settle(*this, thread);
+}
+
+void mBorax::Carry(const Message& message, YSE::THREAD thread) {
+  switch (message.kind) {
+  case Message::KIND::NOTE:
+    // A velocity of 0 is a release — how the whole MIDI world spells one, and how
+    // every note source in the patcher reports one. Anything else is an attack.
+    if (message.velocity == 0) {
+      NoteOff(message.pitch, message.at, thread);
+    } else {
+      NoteOn(message.pitch, message.velocity, message.at, thread);
+    }
+    break;
+  case Message::KIND::DELTA:
+    EmitDelta(message.at, thread);
+    break;
+  case Message::KIND::RESET:
+    ResetAll(message.at, thread);
+    break;
+  }
+}
+
+void mBorax::CatchUp(unsigned owed, YSE::THREAD thread) {
+  const std::int64_t now = NowNs();
+  if ((owed & kOwedOffs) != 0)
+    offs.Send(turns, kOwedOffs, [&](int pitch) { NoteOff(pitch, now, thread); });
+  if ((owed & kOwedOutside) != 0) Release(true, now, thread);
+  if ((owed & kOwedReset) != 0) ResetAll(now, thread);
+}
+
+void mBorax::Release(bool outsideOnly, std::int64_t now, YSE::THREAD thread) {
   // Every voice is freed first and only then reported, in one bounded pass over
   // a stack array: a send runs the whole subgraph behind the outlets, and a walk
   // that emitted as it went could meet a voice its own output had started.
-  const std::int64_t now = NowNs();
   int taken[MAX_VOICES];
   int count = 0;
 
   for (int i = 0; i < MAX_VOICES; i++) {
     if (!table[i].active) continue;
+    if (outsideOnly && table[i].pitch >= 0 && table[i].pitch < owedOffs::KEYS) continue;
     table[i].active = false;
     taken[count] = i;
     count++;
@@ -282,6 +327,10 @@ void mBorax::ResetAll(YSE::THREAD thread) {
     outputs[5].SendInt(AsOutlet(noteOffCount), thread);
     EmitNote(taken[n], 0, thread);
   }
+}
+
+void mBorax::ResetAll(std::int64_t now, YSE::THREAD thread) {
+  Release(false, now, thread);
 
   // Max: "erasing the borax object's memory of all notes received, and setting
   // its counters and its clock to 0". After the reports, so the note-offs above
@@ -295,30 +344,13 @@ void mBorax::ResetAll(YSE::THREAD thread) {
   haveOnset = false;
   lastDurationMs = 0.0;
   lastDeltaMs = 0.0;
-
-  Leave();
-}
-
-bool mBorax::Enter() {
-  if (busy.exchange(true, std::memory_order_acq_rel)) {
-    // Another thread is mid-message, or a patch has wired an outlet back into
-    // an inlet. Counted rather than spun on: this is a path the audio callback
-    // takes, and neither the table nor the counters are re-entrant.
-    dropped.fetch_add(1, std::memory_order_relaxed);
-    return false;
-  }
-  return true;
-}
-
-void mBorax::Leave() {
-  busy.store(false, std::memory_order_release);
 }
 
 // ─── the grammar ────────────────────────────────────────────────────────────
 
 BANG_IN(Reset) {
   (void)inlet;
-  ResetAll(thread);
+  Take({Message::KIND::RESET, 0, 0, NowNs()}, thread);
 }
 
 INT_IN(IntIn) {
@@ -358,9 +390,7 @@ LIST_IN(ListIn) {
   // be played. There is no `clear` and no `stop` here: Max's borax has neither,
   // and the right inlet's bang is the reset.
   if (length == 5 && value.compare(begin, length, "delta", 5) == 0) {
-    if (!Enter()) return;
-    EmitDelta(NowNs(), thread);
-    Leave();
+    Take({Message::KIND::DELTA, 0, 0, NowNs()}, thread);
     return;
   }
 

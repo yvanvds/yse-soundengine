@@ -8,6 +8,7 @@
 // patch driving `.noteon` on a platform with no MIDI hardware at all as it is
 // over a keyboard.
 #include "../pObject.h"
+#include "noteTurns.h"
 
 #include <atomic>
 #include <cstdint>
@@ -186,13 +187,19 @@ namespace YSE {
      *  callback every block (#667). Nothing here builds text: every outlet carries
      *  a number.
      *
-     *  Two threads sending at once — or a patch that wires an outlet back into
-     *  an inlet, which a reset would otherwise recurse through — are refused by
-     *  a test-and-set guard whose loser is counted on `Dropped()` rather than
-     *  made to spin: the table and the counters are ordinary members, and walking
-     *  one while another thread rewrites it is not a thing that can be made to
-     *  work by being careful. The velocity is atomic and sits outside the guard,
-     *  so storing one never fails.
+     *  Two messages can meet here on two threads. The one that comes second
+     *  waits in a queue, and the thread that is busy carries it out after its own:
+     *  see `noteTurns.h` for what that means (issue #1704). It keeps the velocity
+     *  that was stored and the time it was when it came in. When the queue is full
+     *  a note-off is counted for its key and measured a moment later, once the
+     *  queue is empty, and a reset is remembered. A note-off outside 0-127 has no
+     *  counter and then ends every note outside that range. A note-on or a `delta`
+     *  is dropped and counted.
+     *
+     *  A patch that wires an outlet back into an inlet, which a reset would
+     *  otherwise recurse through, is refused and counted on `Dropped()`: the table
+     *  is being walked at that moment. The velocity is atomic and sits outside the
+     *  guard, so storing one never fails.
      *
      *  `Calculate()` does nothing: the object is driven entirely by its inlets,
      *  and one that emitted would report a note on every DSP tick that nobody
@@ -273,16 +280,26 @@ namespace YSE {
       return lastDeltaMs;
     }
 
-    /** @brief Messages refused — a concurrent or re-entrant send. Monotonic,
-     *         readable from any thread; diagnostics and tests only. */
+    /** @brief Messages refused: one that came back from an outlet, or a note-on
+     *         or `delta` that found the queue full. Monotonic, readable from any
+     *         thread; diagnostics and tests only. */
     std::uint64_t Dropped() const {
       return dropped.load(std::memory_order_relaxed);
     }
 
   private:
-    // One slot of the table. Plain members under the busy guard, never atomics:
-    // a voice is only ever read and written by the one thread that got past
-    // Enter().
+    // Every message that acts, and when it came in.
+    struct Message {
+      enum class KIND : std::uint8_t { NOTE, DELTA, RESET };
+      KIND kind;
+      int pitch;
+      int velocity;
+      std::int64_t at;
+    };
+    friend class messageTurns<Message>;
+
+    // One slot of the table. Plain members under the guard, never atomics: a
+    // voice is only ever read and written by the one thread that has it.
     struct Voice {
       // What it is measuring. Any int at all — the table holds pitches rather
       // than being a bitmap over them, `.poly`'s arrangement.
@@ -309,16 +326,21 @@ namespace YSE {
     // a wrong number, so it saturates.
     static int AsOutlet(std::uint64_t count);
 
-    // The pitch half, which is the half that acts: measure an attack, or close
-    // one off.
+    // Carried out now, or left for the thread that is busy here.
+    void Take(const Message& message, YSE::THREAD thread);
+    // The pitch half, which is the half that acts, with the stored velocity.
     void Play(int pitch, YSE::THREAD thread);
 
+    // The guard is held in all that follow. `now` is when the message came in.
+    void Carry(const Message& message, YSE::THREAD thread);
+    void CatchUp(unsigned owed, YSE::THREAD thread);
+
     // A non-zero velocity: take the lowest free voice and start measuring.
-    void NoteOn(int pitch, int noteVelocity, YSE::THREAD thread);
+    void NoteOn(int pitch, int noteVelocity, std::int64_t now, YSE::THREAD thread);
 
     // A velocity of 0: close off the voice holding this pitch — the oldest of
     // them if a patch played it twice — and report how long it lasted.
-    void NoteOff(int pitch, YSE::THREAD thread);
+    void NoteOff(int pitch, std::int64_t now, YSE::THREAD thread);
 
     // The five outlets both events share, right to left. @p slot is the table
     // index; the voice number a patch sees is one more than it.
@@ -330,12 +352,13 @@ namespace YSE {
     // note-on's delta and its own onset are one instant rather than two.
     void EmitDelta(std::int64_t now, YSE::THREAD thread);
 
-    // Max's right-inlet bang: report a note-off for everything still sounding,
-    // then zero the counters and the clock.
-    void ResetAll(YSE::THREAD thread);
+    // Report a note-off for everything still sounding, or for what is outside the
+    // MIDI range alone.
+    void Release(bool outsideOnly, std::int64_t now, YSE::THREAD thread);
 
-    bool Enter();
-    void Leave();
+    // Max's right-inlet bang: release everything, then zero the counters and the
+    // clock.
+    void ResetAll(std::int64_t now, YSE::THREAD thread);
 
     // Max's middle inlet, read on every pitch and written from whichever thread
     // sent one — the audio callback included — so atomic. Outside the guard, so
@@ -363,7 +386,8 @@ namespace YSE {
     double lastDurationMs = 0.0;
     double lastDeltaMs = 0.0;
 
-    std::atomic<bool> busy{false};
+    messageTurns<Message> turns{NOTE_TURNS};
+    owedOffs offs;
     std::atomic<std::uint64_t> dropped{0};
   };
 

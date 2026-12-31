@@ -100,7 +100,8 @@ is under way: two threads can be sending from one object at the same time.
 
 Where every message counts, and not only the last wish, that is not enough: two note-ons are two notes.
 `.flush`, `.sustain`, `.poly`, `.midiflush`, `~poly`, `.line`, `.bline`, `.thresh`, `.quickthresh` and `.bondo`
-use [messageTurns](../../YseEngine/patcher/messageTurns.h) (#1702). A message that finds the guard held waits
+use [messageTurns](../../YseEngine/patcher/messageTurns.h) (#1702), and so do `.borax`, `.midiparse` and
+`.mpeparse` ([#1704](https://github.com/yvanvds/yse-soundengine/issues/1704)). A message that finds the guard held waits
 in a bounded queue, and the thread that has the guard carries it out after its own, with its own `THREAD` and
 as part of the event the message came in with. The guard is held while the object sends, so what goes out is
 in the order in which the messages were taken. A message that comes back from downstream on the same thread
@@ -113,6 +114,15 @@ the oldest message gives way in `.line`, `.bline` and `.bondo`, where the last o
 [noteTurns](../../YseEngine/patcher/midi/noteTurns.h) counts it for its key and sends it once the queue is
 empty, so after the note-on it ends. A message of `.midiflush` that could end a note and finds no place
 releases every note instead. What is lost is counted on `Dropped()`.
+
+`.midiparse` and `.mpeparse` do that too, and there the bytes that were lost must not put the next ones out of
+step. [byteTurns](../../YseEngine/patcher/midi/byteTurns.h) keeps what they would have left the decoder in: the
+last status, and whether half of a pair came after it. As long as that waits to be read, nothing else goes into
+the queue.
+
+`.midiformat` and `.mpeformat` have no guard. A message is built on the stack, or from `sendTexts` when it is
+long, and the channel is an atomic, so two threads can send at the same time. `.midiformat` refuses a message
+that comes back from its outlet by looking at what its own thread is sending from.
 
 **Signal objects on a clock.** [patcher/time/signalClock.h](../../YseEngine/patcher/time/signalClock.h)
 / [.cpp](../../YseEngine/patcher/time/signalClock.cpp) is the bridge's per-block reader for
