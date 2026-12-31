@@ -63,23 +63,7 @@ std::string gIter::Stored() const {
   return out;
 }
 
-// ─── the guard ──────────────────────────────────────────────────────────────
-
-bool gIter::Enter() {
-  if (busy.exchange(true, std::memory_order_acq_rel)) {
-    // Another thread is mid-message, or this object is wired back into its own
-    // inlet and a send has come round again from inside the walk. Counted
-    // rather than spun on: this is a path the audio callback takes, and the
-    // refusal is also what keeps `list` still while it is being walked.
-    CountDrop();
-    return false;
-  }
-  return true;
-}
-
-void gIter::Leave() {
-  busy.store(false, std::memory_order_release);
-}
+// ─── what is refused ────────────────────────────────────────────────────────
 
 void gIter::CountDrop(std::size_t count) {
   dropped.fetch_add((std::uint64_t)count, std::memory_order_relaxed);
@@ -95,26 +79,31 @@ void gIter::Emit(YSE::THREAD thread) {
   // int, float or symbol it spells rather than as a list of one, and so the
   // bounds are clamped for us.
   //
-  // `held` is read once and cannot move underneath the loop: every handler that
-  // could rewrite `list` goes through Enter(), and the guard is held here.
+  // `held` is read once and cannot move underneath the loop: every message that
+  // could rewrite `list` waits for its turn, and this is ours.
   for (std::size_t i = 0; i < held; i++)
     SendAtomRange(outputs[0], list, i, 1, render, thread);
 }
 
-void gIter::Take(const char* text, std::size_t length, YSE::THREAD thread) {
-  if (!Enter()) return;
+void gIter::Take(const textMessage& message, YSE::THREAD thread) {
+  if (!turns.Send(*this, message, thread)) CountDrop();
+}
+
+void gIter::Carry(const textMessage& message, YSE::THREAD thread) {
+  if (message.what == BANG) {
+    Emit(thread);
+    return;
+  }
 
   // Replaced rather than accumulated: the held list is "the message most
   // recently received" and nothing more. An over-long list loses its tail and
   // keeps its head — `.zl`'s rule, and right here because the surplus is input
   // the patch has just sent rather than state the object was holding.
   list.Clear();
-  const std::size_t refused = list.AddTokens(text, length);
+  const std::size_t refused = list.AddTokens(message.text, message.length);
   if (refused != 0) CountDrop(refused);
 
   Emit(thread);
-
-  Leave();
 }
 
 // ─── the inlet ──────────────────────────────────────────────────────────────
@@ -124,9 +113,7 @@ BANG_IN(IterBang) {
   // order." Nothing received yet means nothing held, and so nothing sent —
   // rather than an empty message.
   if (inlet != 0) return;
-  if (!Enter()) return;
-  Emit(thread);
-  Leave();
+  Take({nullptr, 0, inlet, BANG}, thread);
 }
 
 INT_IN(IterInt) {
@@ -138,7 +125,7 @@ INT_IN(IterInt) {
   char text[kExprValueTextMax];
   const int written = ExprFormatValue(ExprValue::Int(value), text, kExprValueTextMax);
   if (written <= 0) return;
-  Take(text, (std::size_t)written, thread);
+  Take({text, (std::size_t)written, inlet, LIST}, thread);
 }
 
 FLOAT_IN(IterFloat) {
@@ -146,7 +133,7 @@ FLOAT_IN(IterFloat) {
   char text[kExprValueTextMax];
   const int written = ExprFormatValue(ExprValue::Float(value), text, kExprValueTextMax);
   if (written <= 0) return;
-  Take(text, (std::size_t)written, thread);
+  Take({text, (std::size_t)written, inlet, LIST}, thread);
 }
 
 LIST_IN(IterList) {
@@ -154,7 +141,7 @@ LIST_IN(IterList) {
   // order", and "anything: Functions identically to list" — which is why there
   // is no message word to strip here.
   if (inlet != 0) return;
-  Take(value.c_str(), value.size(), thread);
+  Take({value.c_str(), value.size(), inlet, LIST}, thread);
 }
 
 #undef className

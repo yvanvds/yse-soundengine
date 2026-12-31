@@ -134,6 +134,15 @@ written to that one. They use `messageTurns` through [controlTurns](../../YseEng
 each. When that is full the oldest gives way, so that a parameter ends at its last value. It takes a host that
 sends a whole preset in a loop while the patch sends too.
 
+The list objects (`.unpack`, `.pack`, `.pak`, `.join`, `.unjoin`, `.iter`, `.listfunnel` and `.zl`) take turns
+in the same way, as a note often goes through them
+([#1708](https://github.com/yvanvds/yse-soundengine/issues/1708)). Without a guard two lists that meet in
+`.unpack` would both be sent, but in between one another, and a pitch would find the velocity of the other
+note. Their messages are text, and each voice of a synth has its own copy of every object, so
+[textTurns](../../YseEngine/patcher/textTurns.h) keeps what waits outside the object: 256 places for the whole
+process, linked into a queue for each object. The object itself has 48 bytes for its turns. A message that finds
+every place taken is refused and counted on `Dropped()`.
+
 None of that keeps together what comes in as two messages: a velocity on a cold inlet, and then the pitch that
 plays with it. Between the two another thread can store the velocity of its own note, and a note-off goes out as
 a note-on. In `.flush`, `.sustain`, `.poly`, `.borax`, `.stripnote` and `.makenote` the velocity is a

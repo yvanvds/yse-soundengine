@@ -617,6 +617,7 @@ set(YSE_SRCS
   patcher/pHandle.cpp
   patcher/pObject.cpp
   patcher/pRegistry.cpp
+  patcher/textTurns.cpp
   patcher/io/fileBacklog.cpp
   patcher/io/fileScheduler.cpp
   patcher/time/clockBridge.cpp
@@ -826,6 +827,7 @@ set_source_files_properties(
   patcher/pRegistry.cpp
   patcher/inlet.cpp
   patcher/outlet.cpp
+  patcher/textTurns.cpp
   patcher/parameters.cpp
   patcher/analysis/dChange.cpp
   patcher/analysis/dEdge.cpp

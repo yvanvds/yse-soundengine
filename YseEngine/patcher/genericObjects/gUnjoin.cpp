@@ -174,22 +174,7 @@ PARM_PARSE() {
   ShapePorts();
 }
 
-// ─── the guard ──────────────────────────────────────────────────────────────
-
-bool gUnjoin::Enter() {
-  if (busy.exchange(true, std::memory_order_acq_rel)) {
-    // Another thread is mid-message, or this object is wired back into its own
-    // inlet and a send has come round again. Counted rather than spun on: this
-    // is a path the audio callback takes.
-    CountDrop();
-    return false;
-  }
-  return true;
-}
-
-void gUnjoin::Leave() {
-  busy.store(false, std::memory_order_release);
-}
+// ─── what is refused ────────────────────────────────────────────────────────
 
 void gUnjoin::CountDrop(std::size_t count) {
   dropped.fetch_add((std::uint64_t)count, std::memory_order_relaxed);
@@ -224,19 +209,19 @@ void gUnjoin::Emit(YSE::THREAD thread) {
 }
 
 void gUnjoin::Take(const char* text, std::size_t length, YSE::THREAD thread) {
-  if (!Enter()) return;
+  if (!turns.Send(*this, {text, length}, thread)) CountDrop();
+}
 
+void gUnjoin::Carry(const textMessage& message, YSE::THREAD thread) {
   // Refilled rather than accumulated: this object holds nothing between
   // messages. An over-long list loses its tail and keeps its head — `.zl`'s
   // rule, and right here because the surplus is input the patch has just sent
   // rather than state the object was holding.
   list.Clear();
-  const std::size_t refused = list.AddTokens(text, length);
+  const std::size_t refused = list.AddTokens(message.text, message.length);
   if (refused != 0) CountDrop(refused);
 
   Emit(thread);
-
-  Leave();
 }
 
 // ─── the inlet ──────────────────────────────────────────────────────────────

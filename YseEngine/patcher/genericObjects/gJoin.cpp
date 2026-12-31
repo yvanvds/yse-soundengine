@@ -256,22 +256,7 @@ std::string gJoin::Joined() const {
   return out;
 }
 
-// ─── the guard ──────────────────────────────────────────────────────────────
-
-bool gJoin::Enter() {
-  if (busy.exchange(true, std::memory_order_acq_rel)) {
-    // Another thread is mid-message, or this object is wired back into one of
-    // its own inlets and a release has come round again. Counted rather than
-    // spun on: this is a path the audio callback takes.
-    CountDrop();
-    return false;
-  }
-  return true;
-}
-
-void gJoin::Leave() {
-  busy.store(false, std::memory_order_release);
-}
+// ─── what is refused ────────────────────────────────────────────────────────
 
 void gJoin::CountDrop(std::size_t count) {
   dropped.fetch_add((std::uint64_t)count, std::memory_order_relaxed);
@@ -333,21 +318,26 @@ void gJoin::Emit(YSE::THREAD thread) {
   SendAtoms(outputs[0], slots, render, thread);
 }
 
-void gJoin::Take(const char* text, std::size_t length, int inlet, bool emit, YSE::THREAD thread) {
-  if (inlet < 0 || inlet >= (int)counts.size()) return;
-  if (!Enter()) return;
+void gJoin::Take(const textMessage& message, YSE::THREAD thread) {
+  if (message.inlet < 0 || message.inlet >= (int)counts.size()) return;
+  if (!turns.Send(*this, message, thread)) CountDrop();
+}
+
+void gJoin::Carry(const textMessage& message, YSE::THREAD thread) {
+  if (message.what == BANG) {
+    Emit(thread);
+    return;
+  }
 
   // Refused whole rather than losing its tail, which is where this parts
   // company with `.zl`: what would be lost is the messages the other inlets are
   // holding, and dropping them would silently rewrite state nobody touched.
-  if (!Store(text, length, inlet)) CountDrop();
+  if (!Store(message.text, message.length, message.inlet)) CountDrop();
 
   // The store is settled before the release, so a patch that loops the outlet
   // back into an inlet finds the list it is being handed — and finds the guard
   // taken, which is what stops it recursing on the audio thread.
-  if (emit) Emit(thread);
-
-  Leave();
+  if (message.what == STORE_AND_SEND) Emit(thread);
 }
 
 // ─── the inlets ─────────────────────────────────────────────────────────────
@@ -356,10 +346,7 @@ BANG_IN(JoinBang) {
   // Max: "bang: Outputs the currently stored list from any inlet." Stores
   // nothing, and accepted on every inlet whether or not it releases — cold here
   // means "writing me does not release", not "I am inert".
-  if (inlet < 0 || inlet >= (int)counts.size()) return;
-  if (!Enter()) return;
-  Emit(thread);
-  Leave();
+  Take({nullptr, 0, inlet, BANG}, thread);
 }
 
 INT_IN(JoinInt) {
@@ -369,14 +356,14 @@ INT_IN(JoinInt) {
   char text[kExprValueTextMax];
   const int written = ExprFormatValue(ExprValue::Int(value), text, kExprValueTextMax);
   if (written <= 0) return;
-  Take(text, (std::size_t)written, inlet, Hot(inlet), thread);
+  Take({text, (std::size_t)written, inlet, Hot(inlet) ? STORE_AND_SEND : STORE}, thread);
 }
 
 FLOAT_IN(JoinFloat) {
   char text[kExprValueTextMax];
   const int written = ExprFormatValue(ExprValue::Float(value), text, kExprValueTextMax);
   if (written <= 0) return;
-  Take(text, (std::size_t)written, inlet, Hot(inlet), thread);
+  Take({text, (std::size_t)written, inlet, Hot(inlet) ? STORE_AND_SEND : STORE}, thread);
 }
 
 LIST_IN(JoinList) {
@@ -388,11 +375,11 @@ LIST_IN(JoinList) {
     // patch empties an inlet; a bare `set` with nothing at all after it is not
     // this message (MatchWord requires a separator) and falls through as a
     // symbol.
-    Take(value.c_str() + at, value.size() - at, inlet, false, thread);
+    Take({value.c_str() + at, value.size() - at, inlet, STORE}, thread);
     return;
   }
 
-  Take(value.c_str(), value.size(), inlet, Hot(inlet), thread);
+  Take({value.c_str(), value.size(), inlet, Hot(inlet) ? STORE_AND_SEND : STORE}, thread);
 }
 
 #undef className

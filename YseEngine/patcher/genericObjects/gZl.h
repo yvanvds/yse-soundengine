@@ -2,6 +2,7 @@
 #include "../math/gRandomSource.h"
 #include "../pAtomList.h"
 #include "../pObject.h"
+#include "../textTurns.h"
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
@@ -362,11 +363,14 @@ namespace YSE {
      *  relaxed atomic load and a ``switch``.
      *
      *  Two threads sending to the same ``.zl`` genuinely race for the stored
-     *  list, so a single test-and-set guard serialises them: a message that
-     *  finds the object busy is **dropped and counted** rather than made to
-     *  spin, this being a path the audio callback takes. The same guard is
-     *  what stops an object wired back into its own inlet from recursing on
-     *  the audio thread — the trap ``.pipe``'s header sets out.
+     *  list, so they take turns: a message that comes in while another thread is
+     *  busy here waits, and that thread carries it out after its own
+     *  (``textTurns``, issue #1708). That goes for the command words too, or a
+     *  ``mode`` would overtake the list that was sent before it. What comes back
+     *  from an outlet on the same thread is refused and counted, or an object wired
+     *  back into its own inlet would recurse — the trap ``.pipe``'s header sets
+     *  out. Only ``mode``, ``zlmaxsize`` and ``zlseed`` still work there: they are
+     *  stored, and nothing is sent.
      */
     PATCHER_CLASS(gZl, YSE::OBJ::G_ZL)
     _NO_MESSAGES
@@ -546,11 +550,11 @@ namespace YSE {
     }
 
     /**
-     *  @brief Atoms refused so far, plus messages dropped because another
-     *         thread held the object.
+     *  @brief Atoms and messages refused so far.
      *
      *  The list was longer than ``Limit()``, its text was longer than the
-     *  buffer, or a second message arrived while one was being processed.
+     *  buffer, or a message came back from an outlet, or had to wait and found no
+     *  place (``waitingText``).
      *  Monotonic, readable from any thread, and the object's overflow report —
      *  a counter rather than a log line because the refusing thread may be the
      *  audio callback.
@@ -571,6 +575,11 @@ namespace YSE {
     static const char* ModeName(Mode mode);
 
   private:
+    friend class textTurns;
+
+    // What a message is, in textMessage::what.
+    enum : int { LIST, BANG, ARGUMENT, ARGUMENTS, CLEAR, MODE, MAXSIZE, SEED };
+
     /**
      *  @brief What set the current mode running (issue #527).
      *
@@ -586,22 +595,25 @@ namespace YSE {
     // with the guard held, so the lists cannot move under it.
     void Run(YSE::THREAD thread, Trigger trigger);
 
-    // Take the guard, or count a drop and answer false. The loser of a race
-    // and a feedback loop take the same route — see the class notes.
-    bool Enter();
-    void Leave();
+    // Take one message in: carried out now, or when the thread that is busy here
+    // is done.
+    void Take(const textMessage& message, YSE::THREAD thread);
+
+    // Do what a message asks for. Called with the guard held, and everything
+    // below that takes or sets something with it.
+    void Carry(const textMessage& message, YSE::THREAD thread);
+
+    // `mode`, `zlmaxsize` and `zlseed`: what they set can be read and written at
+    // any time, so they need no guard. False for any other message.
+    bool Setting(const textMessage& message);
 
     // Replace the stored list with the atoms of `text` and run the mode.
-    void Take(const char* text, std::size_t length, YSE::THREAD thread);
-
-    // A bare number is a list of one, which is what it is in Max.
-    void TakeInt(int value, YSE::THREAD thread);
-    void TakeFloat(float value, YSE::THREAD thread);
+    void TakeList(const char* text, std::size_t length, YSE::THREAD thread);
 
     // Max's command words on the left inlet: `mode <name>`, `zlclear`,
     // `zlmaxsize <n>` and `zlseed <n>`. True when the message was one of them
     // and so was not data. Matched against the leading token in place.
-    bool Command(const std::string& value, std::size_t begin, std::size_t end);
+    bool Command(const std::string& value, std::size_t begin, std::size_t end, YSE::THREAD thread);
 
     // Replace the mode's argument with the `length` characters at `text`, both
     // as atoms and as the numbers among them. Guarded, because the argument is
@@ -817,16 +829,16 @@ namespace YSE {
     // The mode's argument in full: `swap`'s two indices, `indexmap`'s map
     // (#524). A plain array rather than an AtomList because indices are all
     // these modes want from it, and 1 KB is a tenth of what a second list would
-    // cost. Not atomic and not thread-safe — writes take the same `busy` guard
-    // the stored list does, so a right-inlet list arriving while a message is
-    // being processed is dropped and counted rather than half-applied.
+    // cost. Not atomic and not thread-safe — writes take their turn as the stored
+    // list does, so a right-inlet list arriving while a message is being processed
+    // waits rather than being half-applied.
     int argumentList[AtomList::MAX_ATOMS] = {};
     std::size_t arguments = 0;
 
     // The last list received at the left inlet, and the scratch copy the
     // reordering modes work on so that processing never destroys it. Both
     // reserve their storage in the constructor; neither is thread-safe, which
-    // is what `busy` is for.
+    // is what `turns` is for.
     AtomList stored;
     AtomList work;
 
@@ -844,7 +856,7 @@ namespace YSE {
     // when and from which end they consume it, so sharing is what makes a live
     // `mode queue` → `mode stack` mean the obvious thing. Emptied by
     // `zlclear`, and by a re-parse of the creation arguments. Not thread-safe,
-    // like the rest; `busy` is what covers it.
+    // like the rest; `turns` is what covers it.
     AtomList pending;
 
     // Where a result is rendered. Reserved by the constructor to
@@ -894,9 +906,8 @@ namespace YSE {
     // engine-wide generator; see its header.
     RandomSource rng;
 
-    // The guard. A message that finds it taken is dropped and counted rather
-    // than made to spin, this being a path the audio callback takes.
-    std::atomic<bool> busy{false};
+    // One message at a time. One that comes in on another thread waits here.
+    textTurns turns;
 
     std::atomic<std::uint64_t> dropped{0};
   };

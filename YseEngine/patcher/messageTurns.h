@@ -12,6 +12,12 @@
 namespace YSE {
   namespace PATCHER {
 
+    /** @brief A message in the queue, and the event it came in with. */
+    template <typename Message> struct waitingMessage {
+      Message message;
+      std::uint64_t event;
+    };
+
     /**
      *  @brief One message at a time in an object, with nobody waiting and no
      *         message lost because two threads meet in it (issue #1702).
@@ -40,16 +46,20 @@ namespace YSE {
      *  Taking and releasing are both exchanges that acquire and release, as in
      *  ``askGuard``: the thread that releases sees what was left by everyone who
      *  found the guard held. Never waits, never allocates after construction.
+     *
+     *  ``Queue`` is where the messages wait. By default in places of this object;
+     *  ``textTurns`` has one that takes no memory here.
      */
-    template <typename Message> class messageTurns {
+    template <typename Message, typename Queue = mpmcQueue<waitingMessage<Message>>>
+    class messageTurns {
       static_assert(std::is_trivially_copyable_v<Message>);
 
-      struct Item {
-        Message message;
-        std::uint64_t event;
-      };
+      using Item = waitingMessage<Message>;
 
     public:
+      /** @brief For a queue without a size of its own. */
+      messageTurns() = default;
+
       /** @param capacity How many messages can wait. A power of two. */
       explicit messageTurns(std::size_t capacity) : waiting_(capacity) {}
 
@@ -156,7 +166,7 @@ namespace YSE {
         owner.CatchUp(owed, thread);
       }
 
-      mpmcQueue<Item> waiting_;
+      Queue waiting_;
       std::atomic<unsigned> owed_{0};
       std::atomic<std::uint64_t> owedEvent_{0};
       std::atomic<std::thread::id> holder_{};

@@ -464,23 +464,6 @@ PARM_PARSE() {
   }
 }
 
-// ─── the guard ──────────────────────────────────────────────────────────────
-
-bool gZl::Enter() {
-  if (busy.exchange(true, std::memory_order_acq_rel)) {
-    // Another thread is mid-message, or this object is wired back into its own
-    // inlet and a send has come round again. Counted rather than spun on: this
-    // is a path the audio callback takes.
-    CountDrop();
-    return false;
-  }
-  return true;
-}
-
-void gZl::Leave() {
-  busy.store(false, std::memory_order_release);
-}
-
 // ─── the reordering modes (#524) ────────────────────────────────────────────
 //
 // Each of the five fills `order` with an index order over the stored list and
@@ -1453,9 +1436,67 @@ void gZl::Run(YSE::THREAD thread, Trigger trigger) {
   }
 }
 
-void gZl::Take(const char* text, std::size_t length, YSE::THREAD thread) {
-  if (!Enter()) return;
+void gZl::Take(const textMessage& message, YSE::THREAD thread) {
+  if (turns.Send(*this, message, thread)) return;
+  // Came back from an outlet, or found no place to wait. What only sets something
+  // can be done all the same.
+  if (!Setting(message)) CountDrop();
+}
 
+void gZl::Carry(const textMessage& message, YSE::THREAD thread) {
+  if (Setting(message)) return;
+  switch (message.what) {
+  case BANG:
+    // The one stimulus the accumulating modes (#527) read as "consume" rather
+    // than "collect" — see the class notes.
+    Run(thread, Trigger::BANG);
+    break;
+  case ARGUMENT:
+    TakeArgument(message.number);
+    break;
+  case ARGUMENTS:
+    TakeArguments(message.text, message.length);
+    break;
+  case CLEAR:
+    stored.Clear();
+    work.Clear();
+    pending.Clear();
+    break;
+  case LIST:
+  default:
+    TakeList(message.text, message.length, thread);
+    break;
+  }
+}
+
+bool gZl::Setting(const textMessage& message) {
+  switch (message.what) {
+  case MODE:
+    // The stored list survives, which is the whole reason to change modes at
+    // run time rather than by re-typing the arguments. Nothing is emitted: a
+    // bang asks for the list back under the new mode.
+    mode.store(message.number, std::memory_order_relaxed);
+    return true;
+  case MAXSIZE:
+    // Clamped by Limit() on read rather than here, so a live SetParams re-parse
+    // is covered by the same range. The stored list is left as it is: a narrower
+    // limit applies to the next list to arrive, rather than reaching back and
+    // shortening one a patch has already been given.
+    limit.store(message.number, std::memory_order_relaxed);
+    return true;
+  case SEED:
+    // A non-zero seed replays the same shuffles every run; 0 takes an arbitrary
+    // stream, which is `.urn`'s contract and Max's `@seed 0`. Real-time safe, so
+    // this may arrive on the audio thread. Nothing is emitted, and the stored
+    // list is untouched: a bang asks for it back under the new sequence.
+    rng.Seed((UInt)message.number);
+    return true;
+  default:
+    return false;
+  }
+}
+
+void gZl::TakeList(const char* text, std::size_t length, YSE::THREAD thread) {
   stored.Clear();
   const std::size_t refused = stored.AddTokens(text, length, Limit());
   // Refused rather than truncated, and counted rather than logged: this may be
@@ -1464,23 +1505,6 @@ void gZl::Take(const char* text, std::size_t length, YSE::THREAD thread) {
   if (refused != 0) CountDrop(refused);
 
   Run(thread, Trigger::ARRIVAL);
-  Leave();
-}
-
-void gZl::TakeInt(int value, YSE::THREAD thread) {
-  if (!Enter()) return;
-  stored.Clear();
-  if (!stored.AddInt(value, Limit())) CountDrop();
-  Run(thread, Trigger::ARRIVAL);
-  Leave();
-}
-
-void gZl::TakeFloat(float value, YSE::THREAD thread) {
-  if (!Enter()) return;
-  stored.Clear();
-  if (!stored.AddFloat(value, Limit())) CountDrop();
-  Run(thread, Trigger::ARRIVAL);
-  Leave();
 }
 
 // ─── the mode's argument ────────────────────────────────────────────────────
@@ -1525,10 +1549,7 @@ void gZl::TakeArgument(int value) {
   // Under the guard, because the argument is an array and a list as well as an
   // atomic word now and the three have to agree — a `swap` that read a new
   // first index beside an old second one would perform an exchange no patch
-  // asked for. A message that finds the object busy is dropped and counted,
-  // which is the object's answer everywhere else and the same one that stops a
-  // `.zl` wired back into its own inlet from recursing.
-  if (!Enter()) return;
+  // asked for.
   argumentList[0] = value;
   arguments = 1;
   argument.store(value, std::memory_order_relaxed);
@@ -1537,20 +1558,15 @@ void gZl::TakeArgument(int value) {
   argumentAtoms.Clear();
   if (!argumentAtoms.AddInt(value, Limit())) CountDrop();
   StoreRegister();
-  Leave();
 }
 
 void gZl::TakeArguments(const char* text, std::size_t length) {
-  if (!Enter()) return;
-
   // The whole list, as atoms — `sub`'s pattern and `lookup`'s table — and then
   // the numeric reading the index modes want, taken from the same atoms.
   argumentAtoms.Clear();
   const std::size_t refused = argumentAtoms.AddTokens(text, length, Limit());
   ReadArgumentNumbers();
   StoreRegister();
-
-  Leave();
 
   // Counted rather than logged, this being an inlet: the thread may be the
   // audio callback.
@@ -1559,17 +1575,14 @@ void gZl::TakeArguments(const char* text, std::size_t length) {
 
 // ─── the command words ──────────────────────────────────────────────────────
 
-bool gZl::Command(const std::string& value, std::size_t begin, std::size_t end) {
+bool gZl::Command(const std::string& value, std::size_t begin, std::size_t end,
+                  YSE::THREAD thread) {
   if (TokenIs(value, begin, end, kWordClear, sizeof(kWordClear) - 1)) {
     // Max: "zlclear reinitializes the zl object." The mode and the limit are
     // configuration rather than contents, so they stay — and the accumulating
     // modes' store (#527) is contents, so it goes: this is the only way a patch
     // empties a half-filled `group` or an abandoned `queue`.
-    if (!Enter()) return true;
-    stored.Clear();
-    work.Clear();
-    pending.Clear();
-    Leave();
+    Take({nullptr, 0, 0, CLEAR}, thread);
     return true;
   }
 
@@ -1583,10 +1596,7 @@ bool gZl::Command(const std::string& value, std::size_t begin, std::size_t end) 
 
     Mode parsed = Mode::NONE;
     if (wordEnd > wordBegin && ReadMode(value.c_str() + wordBegin, wordEnd - wordBegin, parsed)) {
-      // The stored list survives, which is the whole reason to change modes at
-      // run time rather than by re-typing the arguments. Nothing is emitted: a
-      // bang asks for the list back under the new mode.
-      mode.store((int)parsed, std::memory_order_relaxed);
+      Take({nullptr, 0, 0, MODE, (int)parsed}, thread);
     }
     // A word this object does not know leaves the mode where it was —
     // `.translate`'s answer, and silent because this may be the audio thread.
@@ -1596,30 +1606,14 @@ bool gZl::Command(const std::string& value, std::size_t begin, std::size_t end) 
   if (TokenIs(value, begin, end, kWordMaxsize, sizeof(kWordMaxsize) - 1)) {
     int requested = 0;
     std::size_t cursor = end;
-    // Clamped by Limit() on read rather than here, so a live SetParams re-parse
-    // is covered by the same range.
-    if (ReadIntArgAt(value, cursor, requested)) {
-      limit.store(requested, std::memory_order_relaxed);
-    }
-    // The stored list is left as it is: a narrower limit applies to the next
-    // list to arrive, rather than reaching back and shortening one a patch has
-    // already been given.
+    if (ReadIntArgAt(value, cursor, requested)) Take({nullptr, 0, 0, MAXSIZE, requested}, thread);
     return true;
   }
 
   if (TokenIs(value, begin, end, kWordSeed, sizeof(kWordSeed) - 1)) {
     int requested = 0;
     std::size_t cursor = end;
-    if (ReadIntArgAt(value, cursor, requested)) {
-      // A non-zero seed replays the same shuffles every run; 0 takes an
-      // arbitrary stream, which is `.urn`'s contract and Max's `@seed 0`.
-      // Real-time safe, so this may arrive on the audio thread — and it takes
-      // no guard, RandomSource being safe against a concurrent draw by
-      // construction.
-      rng.Seed((UInt)requested);
-    }
-    // Nothing is emitted, and the stored list is untouched: a bang asks for it
-    // back under the new sequence.
+    if (ReadIntArgAt(value, cursor, requested)) Take({nullptr, 0, 0, SEED, requested}, thread);
     return true;
   }
 
@@ -1632,29 +1626,32 @@ BANG_IN(Again) {
   // Registered on the left inlet only, which is where Max documents it: the
   // right inlet holds an argument and has nothing to do with a bang.
   if (inlet != 0) return;
-  if (!Enter()) return;
-  // The one stimulus the accumulating modes (#527) read as "consume" rather
-  // than "collect" — see the class notes.
-  Run(thread, Trigger::BANG);
-  Leave();
+  Take({nullptr, 0, inlet, BANG}, thread);
 }
 
 INT_IN(IntIn) {
   if (inlet == 0) {
-    TakeInt(value, thread);
+    // A bare number is a list of one, which is what it is in Max.
+    char text[kExprValueTextMax];
+    const int written = ExprFormatValue(ExprValue::Int(value), text, kExprValueTextMax);
+    if (written <= 0) return;
+    Take({text, (std::size_t)written, inlet, LIST}, thread);
     return;
   }
-  TakeArgument(value);
+  Take({nullptr, 0, inlet, ARGUMENT, value}, thread);
 }
 
 FLOAT_IN(FloatIn) {
   if (inlet == 0) {
-    TakeFloat(value, thread);
+    char text[kExprValueTextMax];
+    const int written = ExprFormatValue(ExprValue::Float(value), text, kExprValueTextMax);
+    if (written <= 0) return;
+    Take({text, (std::size_t)written, inlet, LIST}, thread);
     return;
   }
   // An index is a whole number; truncated through the range-checked conversion
   // rather than cast, casting a float outside the int range being undefined.
-  TakeArgument(ExprToInt(value));
+  Take({nullptr, 0, inlet, ARGUMENT, ExprToInt(value)}, thread);
 }
 
 LIST_IN(ListIn) {
@@ -1663,16 +1660,16 @@ LIST_IN(ListIn) {
   if (!LeadingToken(value, begin, end)) return;
 
   if (inlet == 0) {
-    if (Command(value, begin, end)) return;
+    if (Command(value, begin, end, thread)) return;
     // Everything else is data, and the whole message is the list — trimmed of
     // its leading separators in place, a substr here being an allocation on
     // whichever thread the message arrived on.
-    Take(value.c_str() + begin, value.size() - begin, thread);
+    Take({value.c_str() + begin, value.size() - begin, inlet, LIST}, thread);
     return;
   }
 
   // The whole list, not just its leading token: `swap` names two places and
   // `indexmap` carries a whole map, so the right inlet has to be able to
   // deliver more than one number. Trimmed of its leading separators in place.
-  TakeArguments(value.c_str() + begin, value.size() - begin);
+  Take({value.c_str() + begin, value.size() - begin, inlet, ARGUMENTS}, thread);
 }

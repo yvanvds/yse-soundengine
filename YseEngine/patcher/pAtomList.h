@@ -100,9 +100,8 @@ namespace YSE {
      *
      *  An AtomList is **not** thread-safe and does not pretend to be. Two
      *  threads sending to the same object genuinely race for it, so the owning
-     *  object serialises the access — ``.zl`` with a single test-and-set guard
-     *  whose loser is dropped and counted, rather than made to spin on a path
-     *  the audio callback takes.
+     *  object serialises the access — ``.zl`` and the other list objects with
+     *  ``textTurns``, where the second message waits its turn and no thread does.
      */
     class AtomList {
     public:

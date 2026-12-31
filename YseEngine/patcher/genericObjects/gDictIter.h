@@ -219,7 +219,7 @@ namespace YSE {
     // The re-entrancy guard, held across the whole walk: a trigger looping
     // back from either outlet, or arriving from another thread mid-walk,
     // would rewrite the snapshot being walked. The loser is dropped and
-    // counted rather than made to spin — .iter's guard, for .iter's reason.
+    // counted rather than made to spin.
     std::atomic<bool> busy{false};
 
     // Refusals, published for tests and diagnostics.

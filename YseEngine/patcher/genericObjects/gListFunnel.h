@@ -1,6 +1,7 @@
 #pragma once
 #include "../pAtomList.h"
 #include "../pObject.h"
+#include "../textTurns.h"
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
@@ -132,14 +133,14 @@ namespace YSE {
      *  ``WriteInt`` into a stack buffer, and the pair is assembled in a
      *  ``std::string`` reserved to ``AtomList::RENDER_CAPACITY`` at construction.
      *
-     *  Two threads sending to the same object are serialised by a single
-     *  test-and-set guard whose loser is **dropped and counted** rather than made
-     *  to spin, this being a path the audio callback takes. As on ``.iter``, the
+     *  A message that comes in while another thread is busy here waits, and that
+     *  thread carries it out after its own (``textTurns``, issue #1708). So none is
+     *  lost, and the pairs of one list come out in one piece. As on ``.iter``, the
      *  guard is held across the *whole* walk deliberately: this object emits in a
      *  loop, so a cord from its outlet back to its inlet re-enters the handler
      *  from inside the walk, and letting that through would both restart an
      *  iteration that never terminates and rewrite the list being walked. The
-     *  ``offset`` message takes the same guard, which is what makes the index
+     *  ``offset`` message takes its turn too, which is what makes the index
      *  base fixed for the duration of a walk rather than able to change halfway
      *  down a list.
      */
@@ -195,12 +196,11 @@ namespace YSE {
     std::string Stored() const;
 
     /**
-     *  @brief Elements refused so far, plus messages dropped because the object
-     *         was already busy.
+     *  @brief Elements and messages refused so far.
      *
-     *  Counts the tail of a list too long for the bounded storage, and a message
-     *  that arrived while another thread — or a cord looping back from this
-     *  object's own outlet — held the object mid-walk. Monotonic, readable from
+     *  Counts the tail of a list too long for the bounded storage, a message that
+     *  came back from this object's own outlet mid-walk, and one that had to wait
+     *  and found no place (``waitingText``). Monotonic, readable from
      *  any thread, and the object's refusal report: a counter rather than a log
      *  line, because the refusing thread may be the audio callback.
      */
@@ -209,11 +209,10 @@ namespace YSE {
     }
 
   private:
-    // Take the guard, or count a drop and answer false. The loser of a race and
-    // a feedback loop take the same route — see the class notes on why the
-    // guard spans the whole walk.
-    bool Enter();
-    void Leave();
+    friend class textTurns;
+
+    // What a message is, in textMessage::what.
+    enum : int { LIST, OFFSET };
 
     // One refusal, on the counter Dropped() reports.
     void CountDrop(std::size_t count = 1);
@@ -223,9 +222,13 @@ namespace YSE {
     // run before the object is wired or published.
     void ReadArgs();
 
-    // Read [text, length) into `list` and walk it. The one path every
-    // value-carrying handler funnels through, guard included.
-    void Take(const char* text, std::size_t length, YSE::THREAD thread);
+    // Take one message in: carried out now, or when the thread that is busy here
+    // is done.
+    void Take(const textMessage& message, YSE::THREAD thread);
+
+    // Read a message into `list` and walk it, or set the offset. Called with the
+    // guard held.
+    void Carry(const textMessage& message, YSE::THREAD thread);
 
     // Send one `<index> <element>` pair per element, first to last. Called with
     // the guard held, which is what keeps `list` and `offset` still.
@@ -238,7 +241,7 @@ namespace YSE {
     // The elements of the message being indexed. A working buffer rather than
     // state — nothing re-reads it between messages, there being no bang — but a
     // member so that its storage is reserved once, in the constructor. Not
-    // thread-safe, which is what `busy` is for.
+    // thread-safe, which is what `turns` is for.
     AtomList list;
 
     // Where a pair is assembled. Reserved by the constructor to
@@ -250,10 +253,9 @@ namespace YSE {
     // guard held.
     int offset = 0;
 
-    // The guard, held across the whole walk. A message that finds it taken is
-    // dropped and counted rather than made to spin, this being a path the audio
-    // callback takes.
-    std::atomic<bool> busy{false};
+    // One message at a time, for the whole walk. One that comes in on another
+    // thread waits here.
+    textTurns turns;
 
     std::atomic<std::uint64_t> dropped{0};
   };

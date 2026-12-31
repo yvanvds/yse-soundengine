@@ -303,7 +303,7 @@ namespace YSE {
     // The guard. A message that finds it taken is dropped and counted
     // rather than made to spin, this being a path the audio callback takes;
     // it is also what stops an object wired back into its own inlet from
-    // recursing on the audio thread. gPack's guard, for gPack's reason.
+    // recursing on the audio thread.
     std::atomic<bool> busy{false};
 
     // Refusals, published for tests and diagnostics.

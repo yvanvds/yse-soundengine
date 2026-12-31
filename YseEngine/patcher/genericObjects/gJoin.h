@@ -1,6 +1,7 @@
 #pragma once
 #include "../pAtomList.h"
 #include "../pObject.h"
+#include "../textTurns.h"
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
@@ -135,11 +136,12 @@ namespace YSE {
      *  ``ExprFormatValue`` into a stack buffer and stored through the same
      *  token path a list takes, the rebuild runs in an ``AtomList`` reserved by
      *  the constructor, and the release renders into a buffer reserved at the
-     *  same time. Two threads writing the same object are serialised by a
-     *  single test-and-set guard whose loser is **dropped and counted** rather
-     *  than made to spin, this being a path the audio callback takes; the same
-     *  guard is what stops an object wired back into one of its own inlets from
-     *  recursing on the audio thread.
+     *  same time.
+     *
+     *  A message that comes in while another thread is busy here waits, and that
+     *  thread carries it out after its own (``textTurns``, issue #1708), so none
+     *  is lost. What comes back from the outlet on the same thread is refused and
+     *  counted, or an object wired back into one of its own inlets would recurse.
      */
     PATCHER_CLASS(gJoin, YSE::OBJ::G_JOIN)
     _NO_MESSAGES
@@ -195,11 +197,11 @@ namespace YSE {
     std::string Joined() const;
 
     /**
-     *  @brief Items refused so far, plus messages dropped because another
-     *         thread held the object.
+     *  @brief Messages refused so far.
      *
-     *  Counts a store that would not fit the bounded list and a message that
-     *  found the object busy. Monotonic, readable from any thread, and the
+     *  Counts a store that would not fit the bounded list, a message that came
+     *  back from the outlet, and one that had to wait and found no place
+     *  (``waitingText``). Monotonic, readable from any thread, and the
      *  object's refusal report — a counter rather than a log line, because the
      *  refusing thread may be the audio callback.
      */
@@ -208,6 +210,11 @@ namespace YSE {
     }
 
   private:
+    friend class textTurns;
+
+    // What a message is, in textMessage::what.
+    enum : int { STORE, STORE_AND_SEND, BANG };
+
     // Rebuild inlets, the outlet, the per-inlet table and the starting values
     // from the creation arguments. Control thread only: the constructor and the
     // two parameter callbacks, all of which run before the object is wired or
@@ -220,11 +227,6 @@ namespace YSE {
     // so a re-parse cannot leave a port undocumented.
     void ApplyDocs();
 
-    // Take the guard, or count a drop and answer false. The loser of a race and
-    // a feedback loop take the same route — see the class notes.
-    bool Enter();
-    void Leave();
-
     // One refusal, on the counter Dropped() reports.
     void CountDrop(std::size_t count = 1);
 
@@ -233,9 +235,13 @@ namespace YSE {
     // when the result would not fit, in which case nothing changed.
     bool Store(const char* text, std::size_t length, int at);
 
-    // Store one message arriving at `inlet`, and release when `emit`. The one
-    // path every value-carrying handler funnels through, guard included.
-    void Take(const char* text, std::size_t length, int inlet, bool emit, YSE::THREAD thread);
+    // Take one message in: carried out now, or when the thread that is busy here
+    // is done.
+    void Take(const textMessage& message, YSE::THREAD thread);
+
+    // Store what a message brings, and release when it asks for that. Called with
+    // the guard held.
+    void Carry(const textMessage& message, YSE::THREAD thread);
 
     // Send the joined list. Called with the guard held.
     void Emit(YSE::THREAD thread);
@@ -259,7 +265,7 @@ namespace YSE {
     // release has nothing to assemble. `work` is the scratch the rebuild is
     // written into, so a store that does not fit leaves `slots` untouched. Both
     // reserve their storage in the constructor; neither is thread-safe, which
-    // is what `busy` is for.
+    // is what `turns` is for.
     AtomList slots;
     AtomList work;
 
@@ -267,9 +273,8 @@ namespace YSE {
     // AtomList::RENDER_CAPACITY, so sending the list allocates nothing.
     std::string render;
 
-    // The guard. A message that finds it taken is dropped and counted rather
-    // than made to spin, this being a path the audio callback takes.
-    std::atomic<bool> busy{false};
+    // One message at a time. One that comes in on another thread waits here.
+    textTurns turns;
 
     std::atomic<std::uint64_t> dropped{0};
   };

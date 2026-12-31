@@ -228,22 +228,7 @@ std::string gUnpack::Stored() const {
   return out;
 }
 
-// ─── the guard ──────────────────────────────────────────────────────────────
-
-bool gUnpack::Enter() {
-  if (busy.exchange(true, std::memory_order_acq_rel)) {
-    // Another thread is mid-message, or this object is wired back into its own
-    // inlet and a send has come round again. Counted rather than spun on: this
-    // is a path the audio callback takes.
-    CountDrop();
-    return false;
-  }
-  return true;
-}
-
-void gUnpack::Leave() {
-  busy.store(false, std::memory_order_release);
-}
+// ─── what is refused ────────────────────────────────────────────────────────
 
 void gUnpack::CountDrop(std::size_t count) {
   dropped.fetch_add((std::uint64_t)count, std::memory_order_relaxed);
@@ -349,11 +334,18 @@ void gUnpack::Emit(int count, YSE::THREAD thread) {
     SendAtom(outputs[(std::size_t)i], slots, (std::size_t)i, render, thread);
 }
 
-void gUnpack::Take(const char* text, std::size_t length, YSE::THREAD thread) {
-  if (!Enter()) return;
+void gUnpack::Take(const textMessage& message, YSE::THREAD thread) {
+  if (!turns.Send(*this, message, thread)) CountDrop();
+}
+
+void gUnpack::Carry(const textMessage& message, YSE::THREAD thread) {
+  if (message.what == BANG) {
+    Emit((int)types.size(), thread);
+    return;
+  }
 
   int written = 0;
-  if (Store(text, length, written)) {
+  if (Store(message.text, message.length, written)) {
     // The store is settled before the sends, so a patch that loops an outlet
     // back into the inlet finds the elements it is being handed — and finds the
     // guard taken, which is what stops it recursing on the audio thread.
@@ -365,8 +357,6 @@ void gUnpack::Take(const char* text, std::size_t length, YSE::THREAD thread) {
     // the held set on purpose.
     CountDrop();
   }
-
-  Leave();
 }
 
 // ─── the inlet ──────────────────────────────────────────────────────────────
@@ -376,9 +366,7 @@ BANG_IN(UnpackBang) {
   // corresponding outlet." Every outlet, including ones no list has reached —
   // they carry their creation argument.
   if (inlet != 0) return;
-  if (!Enter()) return;
-  Emit((int)types.size(), thread);
-  Leave();
+  Take({nullptr, 0, inlet, BANG}, thread);
 }
 
 INT_IN(UnpackInt) {
@@ -390,7 +378,7 @@ INT_IN(UnpackInt) {
   char text[kExprValueTextMax];
   const int written = ExprFormatValue(ExprValue::Int(value), text, kExprValueTextMax);
   if (written <= 0) return;
-  Take(text, (std::size_t)written, thread);
+  Take({text, (std::size_t)written, inlet, VALUES}, thread);
 }
 
 FLOAT_IN(UnpackFloat) {
@@ -398,7 +386,7 @@ FLOAT_IN(UnpackFloat) {
   char text[kExprValueTextMax];
   const int written = ExprFormatValue(ExprValue::Float(value), text, kExprValueTextMax);
   if (written <= 0) return;
-  Take(text, (std::size_t)written, thread);
+  Take({text, (std::size_t)written, inlet, VALUES}, thread);
 }
 
 LIST_IN(UnpackList) {
@@ -407,7 +395,7 @@ LIST_IN(UnpackList) {
   // Performs the same function as list" — which is why there is no message word
   // to strip here. `.unpack` has no `set`.
   if (inlet != 0) return;
-  Take(value.c_str(), value.size(), thread);
+  Take({value.c_str(), value.size(), inlet, VALUES}, thread);
 }
 
 #undef className
