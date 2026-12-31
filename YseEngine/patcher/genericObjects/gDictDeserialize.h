@@ -1,5 +1,6 @@
 #pragma once
 #include "../io/fileScheduler.h"
+#include "../objectTurns.h"
 #include "../pObject.h"
 #include "dictParser.h"
 #include "documentWait.h"
@@ -141,6 +142,10 @@ namespace YSE {
     _PARM_CLEAR
     _PARM_PARSE
 
+    objectTurns* Turns() override {
+      return &turns;
+    }
+
     ~gDictDeserialize() override;
 
     /** @brief Most entries a parsed document installs —
@@ -193,7 +198,7 @@ namespace YSE {
      *  the audio callback; ``gDict::Dropped``, for ``gDict``'s reason.
      */
     std::uint64_t Dropped() const {
-      return dropped.load(std::memory_order_relaxed);
+      return dropped.load(std::memory_order_relaxed) + turns.Dropped();
     }
 
     /** @brief Documents the pool could not parse to a JSON object, and
@@ -310,6 +315,8 @@ namespace YSE {
     documentWait awaited;
 
     std::atomic<std::uint64_t> dropped{0};
+
+    objectTurns turns;
     std::atomic<std::uint64_t> failed{0};
     std::atomic<std::uint64_t> parsed{0};
   };

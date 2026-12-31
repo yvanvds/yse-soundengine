@@ -162,6 +162,16 @@ the same dictionary or array still meet at the guard of the store, which never w
 message and counts it. It can't leave the message for the thread that is busy there, as that one can be in another
 patcher and has nothing that keeps this one alive.
 
+In most of the other objects with a state (`.if`, `.regexp`, `.match`, `.buddy`, `.coll`, `.table`, `.value`, `.dict`,
+the `.array` family and more, each with `Turns()`) the inlets do it
+([#1714](https://github.com/yvanvds/yse-soundengine/issues/1714)): an inlet hands what comes in to the
+[objectTurns](../../YseEngine/patcher/objectTurns.h) of its object, before any handler runs. That keeps what waits
+outside the object too, and carries out a message that comes back from an outlet at once, inside its send, as these
+objects always did. So what they send has to be a text of that send alone (`turnText`): 64 places of 1280
+characters for the whole process, about 82 KB, and 64 of 8 KB (524 KB) once there is a `.regexp`, `.match` or
+`.matrix`, or a `.buddy` with more than five inlets. `.if` and `.uzi` also work with the values that the event of the
+message sent to their cold inlets.
+
 None of that keeps together what comes in as two messages: a velocity on a cold inlet, and then the pitch that
 plays with it. Between the two another thread can store the velocity of its own note, and a note-off goes out as
 a note-on. In `.flush`, `.sustain`, `.poly`, `.borax`, `.stripnote` and `.makenote` the velocity is a

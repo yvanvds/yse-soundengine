@@ -51,8 +51,9 @@ CONSTRUCT() {
 
   // The one allocation the output path would otherwise need. Every value is at
   // most kExprValueTextMax - 1 characters and they are joined by single spaces,
-  // so this is an upper bound on any list the object can send.
-  result.reserve((std::size_t)kMatchMaxPattern * (std::size_t)kExprValueTextMax);
+  // so every list the object can send fits.
+  static_assert(kMatchMaxPattern <= (int)AtomList::MAX_ATOMS);
+  LongTexts();
 
   ADD_DESCRIPTION(
       "Watches a stream of numbers and sends the last few as a list when they match the pattern "
@@ -200,16 +201,20 @@ bool gMatch::WindowMatches() const {
 }
 
 void gMatch::Emit(YSE::THREAD thread) {
-  result.clear();
+  const turnText result(turns, LongTexts());
+  if (result.Get() == nullptr) {
+    Forget();
+    return;
+  }
   for (int i = 0; i < patternLength; i++) {
-    if (i != 0) result += ' ';
+    if (i != 0) *result.Get() += ' ';
     int index = head + i;
     if (index >= patternLength) index -= patternLength;
     char text[kExprValueTextMax];
     // No locale, no allocation, and an int stays spelled as an int — which is
     // why the list `1 2 3` comes back as `1 2 3` rather than as `1. 2. 3.`.
     const int length = ExprFormatValue(window[index].value, text, kExprValueTextMax);
-    result.append(text, (std::size_t)length);
+    result.Get()->append(text, (std::size_t)length);
   }
 
   // Forgotten before the send, twice over. Matches must not overlap, so the
@@ -218,7 +223,7 @@ void gMatch::Emit(YSE::THREAD thread) {
   // into the inlet re-enters here inside the SendList below and has to find the
   // object already describing the sequence being reported.
   Forget();
-  outputs[0].SendList(result, thread);
+  outputs[0].SendList(*result.Get(), thread);
 }
 
 void gMatch::Push(const ExprValue& value, bool number, YSE::THREAD thread) {

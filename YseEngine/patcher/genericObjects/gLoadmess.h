@@ -1,4 +1,5 @@
 #pragma once
+#include "../objectTurns.h"
 #include "../pObject.h"
 
 #include <atomic>
@@ -98,21 +99,15 @@ namespace YSE {
      *  reference, and the number forms are read with `ReadNumericToken`, which
      *  parses into a stack buffer.
      *
-     *  Reads and writes of the string are serialised by `.value`'s non-blocking
-     *  `storeGuard`, since this object is reachable from the control thread and
-     *  from a rendering graph alike and a mutex is out on the second. A loser of
-     *  the guard drops and is counted rather than waiting, which a message
-     *  handler may never do.
+     *  This object is reachable from the control thread and from a rendering graph
+     *  alike, so messages take turns (`objectTurns`, issue #1714): one that finds
+     *  another thread busy here is carried out by that thread, after its own. The
+     *  load is one of them.
      *
-     *  Unusually for this patcher the guard **is** held across the send, and
-     *  deliberately: the thing being sent is the buffer itself, so releasing
-     *  first would mean either copying it — an allocation on the audio thread —
-     *  or handing the outlet a string another thread may be overwriting. What it
-     *  costs is that an outlet wired back into this object's own inlet finds the
-     *  guard taken and drops, and that cost is really a second benefit: a
-     *  `.loadmess` cannot be made to recurse into itself. Nothing else is
-     *  affected, because the guard is this object's own and no other object
-     *  waits on it.
+     *  The thing being sent is the stored string itself. So an outlet wired back
+     *  into this object's own inlet finds it in use, and what it brings is dropped
+     *  and counted. That is really a benefit: a `.loadmess` cannot be made to
+     *  recurse into itself.
      *
      *  ### What persists
      *
@@ -131,6 +126,10 @@ namespace YSE {
 
     _PARM_CLEAR
     _PARM_PARSE
+
+    objectTurns* Turns() override {
+      return &turns;
+    }
 
     /**
      *  @brief Longest message the object will hold — 256 characters.
@@ -171,54 +170,25 @@ namespace YSE {
       return sent.load(std::memory_order_relaxed);
     }
 
-    /** @brief Messages refused: a `set` longer than `MESSAGE_CAPACITY`, and any
-     *         path that found the store held by another thread. Monotonic, and
-     *         the object's overflow report — a counter rather than a log line
-     *         because the refusing thread may be the audio callback. */
+    /** @brief Messages refused: a `set` longer than `MESSAGE_CAPACITY`, one that
+     *         comes back from the message being sent, and one of another thread
+     *         that found no place to wait. Monotonic, and the object's overflow
+     *         report — a counter rather than a log line because the refusing
+     *         thread may be the audio callback. */
     std::uint64_t Dropped() const {
-      return dropped.load(std::memory_order_relaxed);
+      return dropped.load(std::memory_order_relaxed) + turns.Dropped();
     }
 
   private:
-    /**
-     *  @brief Non-blocking exclusive access to the stored message.
-     *
-     *  `Held()` is false when another thread had it — the caller then does
-     *  nothing at all and counts the loss. Never waits, never allocates.
-     *  `.value`'s `valueSlotGuard`, for the reason it gives: this object is
-     *  reachable from the control thread and from a rendering graph alike, a mutex
-     *  is out on the second of those, and there is no single writer to build a
-     *  seqlock around.
-     */
-    class storeGuard {
-    public:
-      explicit storeGuard(std::atomic<bool>& flag)
-        : flag_(flag), held_(!flag.exchange(true, std::memory_order_acquire)) {}
-      ~storeGuard() {
-        if (held_) flag_.store(false, std::memory_order_release);
-      }
-      storeGuard(const storeGuard&) = delete;
-      storeGuard& operator=(const storeGuard&) = delete;
-      storeGuard(storeGuard&&) = delete;
-      storeGuard& operator=(storeGuard&&) = delete;
-
-      bool Held() const {
-        return held_;
-      }
-
-    private:
-      std::atomic<bool>& flag_;
-      bool held_;
-    };
-
-    // Send whatever is held, in the kind it is. Takes the guard and keeps it for
-    // the whole send — see the class notes for why this one does. The single
-    // path both the load hook and the inlet end at, so the two ways of starting
-    // a patch cannot start it differently.
+    // Send whatever is held, in the kind it is. The single path both the load hook
+    // and the inlet end at, so the two ways of starting a patch cannot start it
+    // differently.
     void Emit(YSE::THREAD thread);
+    void SendHeld(YSE::THREAD thread);
 
     // Max's `set`: replace the held message without sending. Refuses whole and
-    // counts anything past MESSAGE_CAPACITY, and anything that loses the guard.
+    // counts anything past MESSAGE_CAPACITY, and anything that comes back from the
+    // message being sent.
     // RT-safe: one bounded assign into already-reserved storage.
     void Store(const char* text, std::size_t length);
 
@@ -230,13 +200,12 @@ namespace YSE {
 
     // The message, as text. Capacity reserved to MESSAGE_CAPACITY in the
     // constructor so `set` never reallocates on whatever thread it runs on.
-    // Guarded by `busy` on every path that reads or writes it after
-    // construction; the parse callbacks run before the object is published and
-    // are the one exception.
     std::string message;
 
-    // The store's non-blocking guard. See storeGuard.
-    std::atomic<bool> busy{false};
+    // Whether `message` is being sent, so that nothing may change it.
+    bool sending = false;
+
+    objectTurns turns;
 
     std::atomic<std::uint64_t> sent{0};
     std::atomic<std::uint64_t> dropped{0};

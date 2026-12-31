@@ -3,7 +3,10 @@
 #include "../math/gExprEval.h"
 #include "../pListArgs.h"
 #include "../pObjectList.hpp"
+#include <algorithm>
 #include <cstddef>
+#include <cstdint>
+#include <optional>
 #include <string>
 
 using namespace YSE::PATCHER;
@@ -121,18 +124,14 @@ void gBuddy::ShapePorts() {
   // it belonged to no longer exist.
   slots.clear();
   slots.resize((std::size_t)count);
-  outgoing.clear();
-  outgoing.resize((std::size_t)count);
   filled = 0;
 
-  // The one allocation a store or a release would otherwise need. Reserved
-  // after the final resize, so no vector reallocation can move these strings
-  // and lose it. Both tables, because Release() swaps their buffers: a slot
-  // that has just released is holding what used to be an `outgoing` buffer.
+  // The one allocation a store would otherwise need. Reserved after the final
+  // resize, so no vector reallocation can move these strings and lose it.
   for (Slot& slot : slots)
     slot.text.reserve(TEXT_CAPACITY);
-  for (Slot& slot : outgoing)
-    slot.text.reserve(TEXT_CAPACITY);
+  // And what a release copies the lists of a whole set into.
+  TextsFor(slots.size() * TEXT_CAPACITY);
 }
 
 PARM_CLEAR() {
@@ -198,50 +197,63 @@ void gBuddy::Arrive(int inlet, Held kind, int intValue, float floatValue, const 
 }
 
 void gBuddy::Release(YSE::THREAD thread) {
-  const std::size_t count = slots.size();
+  // What is sent, a list as its length: the texts of the lists are together in one
+  // text, in the order in which they are sent.
+  struct Value {
+    Held held;
+    union {
+      int number;
+      float real;
+      std::uint32_t length;
+    };
+  };
+  Value set[MAX_PORTS];
+  const std::size_t count = std::min(slots.size(), static_cast<std::size_t>(MAX_PORTS));
 
-  // Hand the set over and empty the object *first*. The send path is
-  // synchronous and re-entrant, so a patch looping an outlet back into an inlet
-  // arrives here again inside the Send below and must find an object that is
-  // already waiting for the next round; with the emptying after the send it
-  // would find a complete set and release again, and again.
-  //
-  // The text moves by swap rather than by assignment: both buffers are already
-  // reserved, so exchanging them cannot allocate however long the text is, and
-  // the buffer that lands back in the slot is just as reserved as the one that
-  // left. Nothing reads a NONE slot's text, so the stale contents are harmless.
-  for (std::size_t i = 0; i < count; i++) {
-    Slot& from = slots[i];
-    Slot& to = outgoing[i];
-    to.held = from.held;
-    to.intValue = from.intValue;
-    to.floatValue = from.floatValue;
-    to.text.swap(from.text);
-    from.held = Held::NONE;
+  std::optional<turnText> texts;
+  bool complete = true;
+  for (std::size_t i = count; i-- > 0;) {
+    Slot& slot = slots[i];
+    Value& value = set[i];
+    value.held = slot.held;
+    if (slot.held == Held::FLOAT) {
+      value.real = slot.floatValue;
+    } else if (slot.held == Held::LIST) {
+      if (!texts.has_value()) texts.emplace(turns, TextsFor(slots.size() * TEXT_CAPACITY));
+      complete = complete && texts->Get() != nullptr;
+      if (complete) texts->Get()->append(slot.text);
+      value.length = static_cast<std::uint32_t>(slot.text.size());
+    } else {
+      value.number = slot.intValue;
+    }
+    slot.held = Held::NONE;
   }
   filled = 0;
+  // What belongs together is sent together, or not at all.
+  if (!complete) return;
 
-  // Max: "it is sent out the outlets, in order from right to left." Each Send
-  // returns only once the whole subgraph behind that outlet has run — see the
-  // header on why that is a guarantee rather than a coincidence. Signed index
-  // rather than a reverse iterator so the "n-1 down to 0" reads the way the
-  // guarantee is stated. No allocation, no lock, no I/O on any branch.
-  for (int i = (int)count - 1; i >= 0; i--) {
-    const Slot& slot = outgoing[(std::size_t)i];
-    switch (slot.held) {
+  // Right to left, the documented order for a multi-outlet emit and Max's own.
+  std::size_t at = 0;
+  for (std::size_t i = count; i-- > 0;) {
+    const Value& value = set[i];
+    switch (value.held) {
     case Held::NONE:
-      // Unreachable: a release only happens once every slot is filled, and a
-      // filled slot is never NONE. Listed so the switch is exhaustive.
       break;
     case Held::INT:
-      outputs[(std::size_t)i].SendInt(slot.intValue, thread);
+      outputs[i].SendInt(value.number, thread);
       break;
     case Held::FLOAT:
-      outputs[(std::size_t)i].SendFloat(slot.floatValue, thread);
+      outputs[i].SendFloat(value.real, thread);
       break;
-    case Held::LIST:
-      outputs[(std::size_t)i].SendList(slot.text, thread);
+    case Held::LIST: {
+      const turnText text(turns);
+      if (text.Get() != nullptr && texts.has_value()) {
+        text.Get()->assign(*texts->Get(), at, value.length);
+        outputs[i].SendList(*text.Get(), thread);
+      }
+      at += value.length;
       break;
+    }
     }
   }
 }

@@ -1,4 +1,5 @@
 #pragma once
+#include "../objectTurns.h"
 #include "../pObject.h"
 #include <cstddef>
 #include <string>
@@ -140,11 +141,10 @@ namespace YSE {
      *  all inlets" describes. ``.onebang``, ``.togedge``, ``.next`` and
      *  ``.match`` settle their state before sending for the same reason.
      *
-     *  The values still have to survive the emptying, so they are moved into a
-     *  second fixed-size table and sent from there. The move is a **swap** of
-     *  the two slots' text buffers rather than a copy, so it cannot allocate
-     *  however long the text is — both buffers are reserved at construction and
-     *  simply change hands.
+     *  The values still have to survive the emptying, so they are copied out
+     *  first and sent from there: the numbers onto the stack, the lists into one
+     *  text that is of this release alone (``LongTexts``, issue #1714). An object
+     *  has no second table for it.
      *
      *  ### Real-time behaviour
      *
@@ -154,7 +154,7 @@ namespace YSE {
      *  establish.
      *
      *  Nothing on any path allocates, locks or blocks. **Storage is fixed
-     *  capacity**: both slot tables are sized once, on the control thread, by
+     *  capacity**: the slot table is sized once, on the control thread, by
      *  the parameter callbacks, before the object is wired or published, and
      *  never resized afterwards — at most ``MAX_PORTS`` (256) slots, the ceiling
      *  ``.sel``, ``.trigger``, ``.mean`` and ``.bondo`` already use, and an
@@ -163,8 +163,9 @@ namespace YSE {
      *  symbol or a list up to that length is a copy into an existing buffer; a
      *  longer one costs one reallocation, the same bound ``.bondo`` and
      *  ``.regexp`` accept. Storing a number touches no buffer at all, and a
-     *  release is a swap per slot followed by a reverse walk doing one ``Send``
+     *  release is a copy per slot followed by a reverse walk doing one ``Send``
      *  per slot, with no formatting and no conversion.
+     *  Messages of two threads take turns (``objectTurns``, issue #1714).
      */
     PATCHER_CLASS(gBuddy, YSE::OBJ::G_BUDDY)
     _NO_MESSAGES
@@ -177,6 +178,10 @@ namespace YSE {
 
     _PARM_CLEAR
     _PARM_PARSE
+
+    objectTurns* Turns() override {
+      return &turns;
+    }
 
     /**
      *  @brief Most inlet/outlet pairs the object will build.
@@ -258,9 +263,10 @@ namespace YSE {
     void Arrive(int inlet, Held kind, int intValue, float floatValue, const std::string* text,
                 YSE::THREAD thread);
 
-    // **The object.** Hand the whole set to `outgoing`, empty the slots, then
-    // send right to left. Emptying first is what stops a patch that loops an
-    // outlet back into an inlet from re-releasing inside its own Send.
+    // **The object.** Copy the whole set, empty the slots, then send the copy right
+    // to left. Emptying first is what stops a patch that loops an outlet back into
+    // an inlet from re-releasing inside its own Send. The copy is of this release
+    // alone, so a set that such a patch completes goes out whole, and so does this one.
     void Release(YSE::THREAD thread);
 
     // Rebuild the inlets, outlets and both slot tables from the current port
@@ -278,17 +284,12 @@ namespace YSE {
     // walk over it cannot race a structural change.
     std::vector<Slot> slots;
 
-    // The set being released. Same size as `slots`, and only ever touched
-    // inside Release() — the values live here for exactly as long as the send
-    // takes, which is what lets `slots` be emptied before the first Send goes
-    // out. Its text buffers are reserved alongside the others, and are swapped
-    // with them rather than assigned, so a release cannot allocate.
-    std::vector<Slot> outgoing;
-
     // How many slots are not NONE. Kept incrementally rather than rescanned, so
     // a message costs one compare instead of a walk over 256 slots. Reset to 0
     // by Release() and by `clear`.
     int filled = 0;
+
+    objectTurns turns;
   };
 }
 }

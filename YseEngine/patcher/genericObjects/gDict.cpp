@@ -662,11 +662,6 @@ CONSTRUCT() {
   Rebind();
   RefreshReference();
 
-  // The allocations the send paths would otherwise need, taken here on the
-  // control thread. RENDER_CAPACITY rather than VALUE_CAPACITY because the same
-  // buffer carries the whole `getkeys` list.
-  AtomList::ReserveRender(emitScratch);
-
   // gDict.h explains the design: a flat table of "::" paths, allocated whole
   // at construction and guarded by a try-lock, shared by name and resolved
   // once on the control thread because a cord carries a value, never an
@@ -860,7 +855,7 @@ void gDict::HandleGet(const std::string& text, std::size_t argOffset, YSE::THREA
     // that an object with nothing to say says nothing.
     return;
   }
-  SendAtom(outputs[0], fetched, fetchedLength, emitScratch, thread);
+  SendAtom(outputs[0], fetched, fetchedLength, turns, thread);
 }
 
 void gDict::HandleDelete(const std::string& text, std::size_t argOffset) {
@@ -941,7 +936,7 @@ void gDict::HandleGetKeys(YSE::THREAD thread) {
       if (!keyScratch.Add(key.data(), length)) Refuse();
     }
   }
-  SendAtoms(outputs[0], keyScratch, emitScratch, thread);
+  SendAtoms(outputs[0], keyScratch, turns, thread);
 }
 
 // ─── persistence ──────────────────────────────────────────────────────────────

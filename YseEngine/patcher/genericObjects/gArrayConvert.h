@@ -127,10 +127,6 @@ namespace YSE {
       // released — gArray's `emitList`, for gArray's reason: it carries the
       // patcher's own bound on how much list text may travel down a cord.
       AtomList emitList;
-
-      // Render buffer for the result outlet, reserved to
-      // AtomList::RENDER_CAPACITY at construction.
-      std::string emitScratch;
     };
 
     /**

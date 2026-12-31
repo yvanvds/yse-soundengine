@@ -126,8 +126,7 @@ void gLoadmess::Store(const char* text, std::size_t length) {
     return;
   }
 
-  storeGuard guard(busy);
-  if (!guard.Held()) {
+  if (sending) {
     dropped.fetch_add(1, std::memory_order_relaxed);
     return;
   }
@@ -168,16 +167,17 @@ bool gLoadmess::TryStoreSet(const std::string& text) {
 }
 
 void gLoadmess::Emit(YSE::THREAD thread) {
-  storeGuard guard(busy);
-  if (!guard.Held()) {
-    // Another thread is inside the store right now — a `set`, or this object's
-    // own outlet wired back into its own inlet. Dropping is the answer rather
-    // than waiting, which a message handler may never do; see the class notes
-    // for why the guard is held across the send in the first place.
+  if (sending) {
+    // This object's own outlet, wired back into its own inlet. See the class notes.
     dropped.fetch_add(1, std::memory_order_relaxed);
     return;
   }
+  sending = true;
+  SendHeld(thread);
+  sending = false;
+}
 
+void gLoadmess::SendHeld(YSE::THREAD thread) {
   // Nothing typed, nothing to send. `.loadbang` is the object for wanting a
   // bang, so inventing one here would only make the two objects overlap.
   if (message.empty()) return;
@@ -219,8 +219,9 @@ void gLoadmess::Loadbang(YSE::THREAD thread) {
   // this outlet exists and is wired, so the message reaches the patch the file
   // describes rather than a partial one. The caller's T_GUI is passed straight
   // through: this is the control thread, and T_GUI is "set the state and let the
-  // block's own traversal render what you caused".
-  Emit(thread);
+  // block's own traversal render what you caused". Through the inlet, because a
+  // graph that is published can be sending to this object already.
+  inputs[0].SetBang(thread);
 }
 
 BANG_IN(BangIn) {

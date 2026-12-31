@@ -225,9 +225,6 @@ void gRouter::ShapePorts() {
   // no longer exist.
   matrix.clear();
   matrix.resize((std::size_t)inletCount * (std::size_t)outletCount, 0);
-
-  // The one allocation a dump line would otherwise need.
-  dumpText.reserve(TEXT_CAPACITY);
 }
 
 PARM_CLEAR() {
@@ -302,10 +299,10 @@ void gRouter::Clear() {
     cell = 0;
 }
 
-void gRouter::AppendInt(int value) {
+void gRouter::AppendInt(std::string& line, int value) {
   char digits[FORMAT_INT_WIDTH];
   const std::size_t written = WriteInt(value, digits);
-  dumpText.append(digits, written);
+  line.append(digits, written);
 }
 
 void gRouter::Dump(YSE::THREAD thread) {
@@ -315,24 +312,27 @@ void gRouter::Dump(YSE::THREAD thread) {
   // the send-depth guard bounds the depth of that, but the breadth is
   // inletCount * outletCount per level and multiplies.
   if (dumping) return;
+  const turnText line(turns);
+  if (line.Get() == nullptr) return;
+  std::string& text = *line.Get();
   dumping = true;
 
   const std::size_t dumpOutlet = (std::size_t)outletCount;
 
   for (int in = 0; in < inletCount; in++) {
     for (int out = 0; out < outletCount; out++) {
-      // Refilled per line into memory reserved at construction, so a dump of
+      // Refilled per line into memory reserved beforehand, so a dump of
       // any size touches no allocator. Read live rather than from a snapshot:
       // the whole matrix can be 65536 cells, which is not a thing to copy on a
       // message path, and a re-entrant connection change during a dump is a
       // patch describing a matrix it is simultaneously editing.
-      dumpText.clear();
-      AppendInt(in);
-      dumpText.push_back(' ');
-      AppendInt(out);
-      dumpText.push_back(' ');
-      AppendInt(Connected(in, out) ? 1 : 0);
-      outputs[dumpOutlet].SendList(dumpText, thread);
+      text.clear();
+      AppendInt(text, in);
+      text.push_back(' ');
+      AppendInt(text, out);
+      text.push_back(' ');
+      AppendInt(text, Connected(in, out) ? 1 : 0);
+      outputs[dumpOutlet].SendList(text, thread);
     }
   }
 

@@ -1,5 +1,6 @@
 #pragma once
 #include "../io/fileScheduler.h"
+#include "../objectTurns.h"
 #include "../pObject.h"
 #include <atomic>
 #include <cstddef>
@@ -173,10 +174,12 @@ namespace YSE {
      *  ``exchange`` by a loser that **drops** rather than spinning. Not a
      *  copy-on-write ``GraphState`` publish, which assumes the writer is the
      *  control thread — this object is written by whichever thread its message
-     *  arrived on.
+     *  arrived on. Messages of two threads take turns (``objectTurns``, issue
+     *  #1714), so the guard is only for what reaches the store without a message:
+     *  the result of a ``read``, and the diagnostic accessors.
      *
-     *  The guard is never held across a send: a line is copied into a buffer
-     *  reserved at construction, the guard released, and only then does the
+     *  The guard is never held across a send: a line is copied into a reserved
+     *  text that is of that send alone, the guard released, and only then does the
      *  message leave, so a patch that wires an outlet back into this object's
      *  inlet finds the store free. ``dump`` takes the guard once per line and
      *  re-reads the bounds each step, ``.coll``'s walk.
@@ -231,6 +234,10 @@ namespace YSE {
 
     _PARM_CLEAR
     _PARM_PARSE
+
+    objectTurns* Turns() override {
+      return &turns;
+    }
 
     /**
      *  @brief Most lines the contents can hold — 256.
@@ -433,11 +440,7 @@ namespace YSE {
     // "the tab stop replaces that space" from needing a fix-up pass.
     bool needsSeparator = false;
 
-    // What a send is made from, reserved at construction. A copy rather than the
-    // line itself: the send path is synchronous, so handing an outlet the stored
-    // string would let a patch that appends to this object from downstream mutate
-    // the very message still being fanned out.
-    std::string sendText;
+    objectTurns turns;
 
     // Max's filename argument. Held so a `.textfile mydata.txt` brought across
     // from Max builds and so the argument survives a save; it is also the file

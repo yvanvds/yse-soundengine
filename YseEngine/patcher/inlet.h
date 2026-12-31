@@ -13,6 +13,7 @@ namespace YSE {
 
     class pObject;
     struct outlet;
+    struct textMessage;
 
     /**
      *  @brief Identity of the logical message event being dispatched right now
@@ -289,7 +290,15 @@ namespace YSE {
       // owning object's constructor.
       unsigned int GetAcceptedTypes() const;
 
+      // Calls the handler for a message that the object has a turn for, and then
+      // calculates as the setters above do (issue #1714). A list, or words for
+      // SetMessage, is in ``message.whole``. For objectTurns only.
+      void Deliver(const textMessage& message, THREAD thread);
+
     private:
+      // What follows a message on the hot inlet.
+      void CalculateAfter(THREAD thread);
+
       // SetBuffer's and SetSilence's shared body; a null buffer is silence.
       void Arrive(DSP::buffer* buffer, THREAD thread);
 

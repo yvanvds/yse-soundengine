@@ -1,4 +1,5 @@
 #pragma once
+#include "../objectTurns.h"
 #include "../pObject.h"
 #include <string>
 
@@ -188,6 +189,10 @@ namespace YSE {
 
     _HAS_GUI
 
+    objectTurns* Turns() override {
+      return &turns;
+    }
+
     /**
      *  @brief Whether the next message on the left inlet will pass.
      *
@@ -228,6 +233,8 @@ namespace YSE {
     // The gate. Set from `initialArmed` at construction and by every message
     // afterwards; the one field a handler writes, as a plain bool store.
     bool armed = false;
+
+    objectTurns turns;
   };
 }
 }

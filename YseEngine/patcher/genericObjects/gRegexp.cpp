@@ -3,6 +3,8 @@
 #include "../math/gExprEval.h"
 #include "../../implementations/logImplementation.h"
 
+#include <optional>
+
 using namespace YSE::PATCHER;
 
 #define className gRegexp
@@ -27,15 +29,13 @@ CONSTRUCT() {
   ADD_PARAM(pattern);
   ADD_PARAM(substitution);
 
-  // The allocations the message path would otherwise need.
-  result.reserve(kRegexpMaxOutput);
-  groups.reserve(kRegexpMaxOutput);
-  fragment.reserve(kRegexpMaxOutput);
-  input.reserve(kExprValueTextMax);
+  // The allocation the message path would otherwise need.
+  static_assert(kRegexpMaxOutput <= AtomList::MAX_ATOMS * kExprValueTextMax);
+  LongTexts();
 
   // The pattern is compiled once, on the control thread, into a fixed
   // instruction array; matching runs gRegexEngine's bounded backtracking VM
-  // with a step budget, into buffers reserved above. So no message path
+  // with a step budget, into texts reserved beforehand. So no message path
   // allocates, locks or blocks. gRegexp.h and gRegexEngine.h explain why this
   // is not std::regex.
   ADD_DESCRIPTION("Matches messages against a regular expression. Each match leaves with its "
@@ -118,7 +118,8 @@ bool gRegexp::Append(std::string& destination, const char* data, int length) {
   return true;
 }
 
-bool gRegexp::AppendReplacement(const char* text, const RegexMatch& match) {
+bool gRegexp::AppendReplacement(std::string& result, const char* text,
+                                const RegexMatch& match) const {
   const std::size_t size = replacement.size();
   for (std::size_t i = 0; i < size; i++) {
     const char c = replacement[i];
@@ -147,8 +148,7 @@ bool gRegexp::AppendReplacement(const char* text, const RegexMatch& match) {
   return true;
 }
 
-void gRegexp::BuildGroups(const char* text, const RegexMatch& match) {
-  groups.clear();
+void gRegexp::BuildGroups(std::string& groups, const char* text, const RegexMatch& match) const {
   const int count = program.GroupCount();
   for (int group = 1; group <= count; group++) {
     if (group > 1 && !Append(groups, " ", 1)) return;
@@ -176,7 +176,13 @@ void gRegexp::Process(const std::string& subject, YSE::THREAD thread) {
   bool matched = false;
   bool overflow = false;
   int pos = 0;
-  result.clear();
+  // Held during the sends of the matches, so only when it is needed. Without a
+  // text for it the matches still go out.
+  std::optional<turnText> result;
+  if (hasReplacement) {
+    result.emplace(turns, LongTexts());
+    overflow = result->Get() == nullptr;
+  }
 
   while (pos <= length) {
     RegexMatch match;
@@ -189,15 +195,24 @@ void gRegexp::Process(const std::string& subject, YSE::THREAD thread) {
     // The substituted subject, built as the scan goes: everything skipped
     // since the previous match, then this match's replacement.
     if (hasReplacement && !overflow) {
-      overflow = !Append(result, text + pos, begin - pos) || !AppendReplacement(text, match);
+      overflow = !Append(*result->Get(), text + pos, begin - pos) ||
+                 !AppendReplacement(*result->Get(), text, match);
     }
 
     // Right to left, Max's convention: the matched substring, then its groups.
-    fragment.assign(text + begin, (std::size_t)match.Length(0));
-    outputs[2].SendList(fragment, thread);
+    {
+      const turnText fragment(turns);
+      if (fragment.Get() != nullptr) {
+        fragment.Get()->assign(text + begin, (std::size_t)match.Length(0));
+        outputs[2].SendList(*fragment.Get(), thread);
+      }
+    }
     if (program.GroupCount() > 0) {
-      BuildGroups(text, match);
-      outputs[1].SendList(groups, thread);
+      const turnText groups(turns, LongTexts());
+      if (groups.Get() != nullptr) {
+        BuildGroups(*groups.Get(), text, match);
+        outputs[1].SendList(*groups.Get(), thread);
+      }
     }
 
     if (end > begin) {
@@ -207,7 +222,7 @@ void gRegexp::Process(const std::string& subject, YSE::THREAD thread) {
     // An empty match — `a*` against "b" — would otherwise match at the same
     // place forever. Step over one character, carrying it into the result.
     if (hasReplacement && !overflow && begin < length) {
-      overflow = !Append(result, text + begin, 1);
+      overflow = !Append(*result->Get(), text + begin, 1);
     }
     pos = begin + 1;
   }
@@ -219,23 +234,27 @@ void gRegexp::Process(const std::string& subject, YSE::THREAD thread) {
 
   if (hasReplacement && !overflow) {
     // pos runs one past the end after a trailing empty match.
-    if (pos < length) overflow = !Append(result, text + pos, length - pos);
-    if (!overflow) outputs[0].SendList(result, thread);
+    if (pos < length) overflow = !Append(*result->Get(), text + pos, length - pos);
+    if (!overflow) outputs[0].SendList(*result->Get(), thread);
   }
 }
 
 FLOAT_IN(SetFloatValue) {
   char text[kExprValueTextMax];
   const int length = ExprFormatValue(ExprValue::Float(value), text, kExprValueTextMax);
-  input.assign(text, (std::size_t)length);
-  Process(input, thread);
+  const turnText input(turns);
+  if (input.Get() == nullptr) return;
+  input.Get()->assign(text, (std::size_t)length);
+  Process(*input.Get(), thread);
 }
 
 INT_IN(SetIntValue) {
   char text[kExprValueTextMax];
   const int length = ExprFormatValue(ExprValue::Int(value), text, kExprValueTextMax);
-  input.assign(text, (std::size_t)length);
-  Process(input, thread);
+  const turnText input(turns);
+  if (input.Get() == nullptr) return;
+  input.Get()->assign(text, (std::size_t)length);
+  Process(*input.Get(), thread);
 }
 
 LIST_IN(SetListValue) {

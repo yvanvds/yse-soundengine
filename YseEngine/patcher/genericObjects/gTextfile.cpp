@@ -90,7 +90,7 @@ CONSTRUCT() {
   for (std::string& line : lines)
     line.reserve(LINE_CAPACITY + 1);
   // The longest send is "set " plus a full line.
-  sendText.reserve(LINE_CAPACITY + 5);
+  static_assert(LINE_CAPACITY + 5 <= AtomList::RENDER_CAPACITY);
 
   // Same treatment for the file buffers (issue #687): a `read` or `write` may
   // arrive on the audio thread, so remembering a name and formatting the whole
@@ -292,6 +292,8 @@ void gTextfile::SendTyped(std::size_t pin, const std::string& text, YSE::THREAD 
 }
 
 bool gTextfile::Output(std::size_t index, bool withSet, YSE::THREAD thread) {
+  const turnText text(turns);
+  if (text.Get() == nullptr) return false;
   {
     storeGuard guard(busy);
     if (!guard.Held()) return false;
@@ -301,24 +303,23 @@ bool gTextfile::Output(std::size_t index, bool withSet, YSE::THREAD thread) {
     // synchronous fan-out would make a patch that wires an outlet back into this
     // object's inlet lose its own message to the guard it is still holding, and
     // handing the outlet the stored string would let that patch mutate the very
-    // message still being fanned out. The buffer was reserved at construction, so
-    // this allocates nothing.
-    sendText.clear();
+    // message still being fanned out. The text was reserved beforehand, so this
+    // allocates nothing.
     if (withSet) {
       // Max: "sent out preceded by the word set".
-      sendText.append("set", 3);
-      if (!lines[index].empty()) sendText.push_back(' ');
+      text.Get()->append("set", 3);
+      if (!lines[index].empty()) text.Get()->push_back(' ');
     }
-    sendText.append(lines[index]);
+    text.Get()->append(lines[index]);
   }
 
   if (withSet) {
     // Always a list: `set` plus the contents is more than one atom whatever the
     // line holds.
-    outputs[0].SendList(sendText, thread);
+    outputs[0].SendList(*text.Get(), thread);
     return true;
   }
-  SendTyped(0, sendText, thread);
+  SendTyped(0, *text.Get(), thread);
   return true;
 }
 

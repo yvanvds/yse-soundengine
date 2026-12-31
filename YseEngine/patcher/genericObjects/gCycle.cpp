@@ -127,9 +127,6 @@ void gCycle::ShapePorts() {
   next = 0;
   lastEvent = 0;
   seen = false;
-
-  // The one allocation a dealt text token would otherwise need.
-  tokenText.reserve(TEXT_CAPACITY);
 }
 
 PARM_CLEAR() {
@@ -220,10 +217,12 @@ void gCycle::DealTokens(const std::string& text, YSE::THREAD thread) {
       continue;
     }
 
-    // A symbol inside an otherwise numeric list. Into the buffer reserved when
-    // the ports were shaped: no allocation up to TEXT_CAPACITY, one beyond it.
-    tokenText.assign(token, length);
-    outputs[(std::size_t)outlet].SendList(tokenText, thread);
+    // A symbol inside an otherwise numeric list. Into a text of its own: no
+    // allocation up to TEXT_CAPACITY, one beyond it.
+    const turnText word(turns);
+    if (word.Get() == nullptr) continue;
+    word.Get()->assign(token, length);
+    outputs[(std::size_t)outlet].SendList(*word.Get(), thread);
   }
 }
 

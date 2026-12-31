@@ -33,10 +33,6 @@ gArrayRandom::gArrayRandom() : gArrayEndsBase() {
   // After gArrayEndsBase's name — the second creation argument.
   ADD_PARAM(seed);
 
-  // The allocation the send path would otherwise need, taken here on the
-  // control thread.
-  AtomList::ReserveRender(emitScratch);
-
   ADD_DESCRIPTION(
       "Outputs a randomly chosen element of a named array. A seed makes the sequence of picks "
       "repeat on every run.");
@@ -161,5 +157,5 @@ void gArrayRandom::Pick(YSE::THREAD thread) {
   }
   // Through SendAtom, so the element leaves as the int, float or symbol it
   // spells — the patcher's transport rule.
-  SendAtom(outputs[0], fetched, fetchedLength, emitScratch, thread);
+  SendAtom(outputs[0], fetched, fetchedLength, turns, thread);
 }

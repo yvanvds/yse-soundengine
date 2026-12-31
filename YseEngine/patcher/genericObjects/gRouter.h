@@ -1,5 +1,6 @@
 #pragma once
 #include "../pListArgs.h"
+#include "../objectTurns.h"
 #include "../pObject.h"
 #include <cstddef>
 #include <string>
@@ -158,9 +159,9 @@ namespace YSE {
      *  the ceiling the family already uses, with a larger creation argument
      *  clamped. Routing a message reads one row of the matrix and sends; setting
      *  a connection writes one byte, and ``patch`` and ``clear`` write a bounded
-     *  number of them. The one text buffer ``dump`` fills is reserved at
-     *  construction and refilled per line, so a dump of any size touches no
-     *  allocator.
+     *  number of them. The one text ``dump`` fills is reserved beforehand and
+     *  refilled per line, so a dump of any size touches no allocator.
+     *  Messages of two threads take turns (``objectTurns``, issue #1714).
      *
      *  A row is snapshotted onto the stack before the first send of a fan-out —
      *  the settle-first discipline ``.onebang``, ``.next``, ``.buddy``,
@@ -181,6 +182,10 @@ namespace YSE {
 
     _PARM_CLEAR
     _PARM_PARSE
+
+    objectTurns* Turns() override {
+      return &turns;
+    }
 
     /**
      *  @brief Most routable inlets, and most routable outlets, the object will
@@ -208,14 +213,6 @@ namespace YSE {
      *  single cell and nothing to route *between*.
      */
     static constexpr int DEFAULT_PORTS = 2;
-
-    /**
-     *  @brief Characters one ``dump`` line can need without reallocating.
-     *
-     *  Three ints and two separators, so ``3 * FORMAT_INT_WIDTH + 2`` covers the
-     *  widest line the object can produce whatever its size.
-     */
-    static constexpr std::size_t TEXT_CAPACITY = (3 * FORMAT_INT_WIDTH) + 2;
 
     /**
      *  @brief How many **routable** inlets the object has — one fewer than
@@ -271,10 +268,10 @@ namespace YSE {
     // Max's `dump`: every cell out the rightmost outlet as `<in> <out> <state>`.
     void Dump(YSE::THREAD thread);
 
-    // Append `value` as decimal to `dumpText`, through the patcher's one int
+    // Append `value` as decimal to `line`, through the patcher's one int
     // formatter rather than std::to_string — no allocation and no locale, since
     // this runs on whichever thread sent the `dump`.
-    void AppendInt(int value);
+    static void AppendInt(std::string& line, int value);
 
     // Rebuild the inlets, outlets and matrix from the current creation
     // arguments, docs included. Control thread only: called from the
@@ -298,13 +295,12 @@ namespace YSE {
     // bytes into it and nothing more.
     std::vector<unsigned char> matrix;
 
-    // The one allocation a dump line would otherwise need.
-    std::string dumpText;
-
     // True while Dump() is emitting. A dump line fed back into the control
     // inlet would otherwise start a full dump inside every line of the one
     // already running.
     bool dumping = false;
+
+    objectTurns turns;
   };
 }
 }

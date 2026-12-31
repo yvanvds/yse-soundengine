@@ -72,10 +72,6 @@ gArraySliceBase::gArraySliceBase(bool inclusive) : gArrayEndsBase(), inclusiveEn
   // After gArrayEndsBase's name — the second and third creation arguments.
   ADD_PARAM(rangeStart);
   ADD_PARAM(rangeEnd);
-
-  // The allocation the send path would otherwise need, taken here on the
-  // control thread.
-  AtomList::ReserveRender(emitScratch);
 }
 
 // A re-parse must not leave half of the previous configuration standing:
@@ -176,7 +172,7 @@ void gArraySliceBase::Ask(YSE::THREAD thread) {
     outputs[1].SendBang(thread);
     return;
   }
-  SendAtoms(outputs[0], piece, emitScratch, thread);
+  SendAtoms(outputs[0], piece, turns, thread);
 }
 
 bool gArraySliceBase::CollectLocked(std::size_t start, std::size_t end) {
@@ -324,10 +320,6 @@ gArraySplit::gArraySplit() : gArrayEndsBase() {
   // After gArrayEndsBase's name — the second creation argument.
   ADD_PARAM(position);
 
-  // The allocation the send path would otherwise need, taken here on the
-  // control thread.
-  AtomList::ReserveRender(emitScratch);
-
   ADD_DESCRIPTION(
       "Splits a named array in two at a position: the elements before it leave the left "
       "outlet and the rest leave the right outlet, right first. The array itself is not "
@@ -456,7 +448,17 @@ void gArraySplit::Split(YSE::THREAD thread) {
     return;
   }
   // Tail before head — right-to-left, the patcher's outlet order and .zl
-  // slice's arrangement — and an empty half says nothing, SendAtoms' rule.
-  SendAtoms(outputs[1], tail, emitScratch, thread);
-  SendAtoms(outputs[0], head, emitScratch, thread);
+  // slice's arrangement — and an empty half says nothing, SendAtoms' rule. What
+  // comes back from the first can split again, so the text of the head is made
+  // before that.
+  const turnText first(turns);
+  if (first.Get() == nullptr) return;
+  const std::size_t items = head.Size();
+  head.Render(*first.Get());
+  SendAtoms(outputs[1], tail, turns, thread);
+  if (items == 1) {
+    SendAtom(outputs[0], first.Get()->data(), first.Get()->size(), turns, thread);
+  } else if (items > 1) {
+    outputs[0].SendList(*first.Get(), thread);
+  }
 }

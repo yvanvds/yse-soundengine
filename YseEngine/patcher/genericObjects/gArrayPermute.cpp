@@ -342,10 +342,6 @@ gArrayScrambleBase::gArrayScrambleBase() : gArrayPermuteBase() {
 
   // After gArrayEndsBase's name — the second creation argument.
   ADD_PARAM(seed);
-
-  // The allocation the order send would otherwise need, taken here on the
-  // control thread.
-  AtomList::ReserveRender(orderRender);
 }
 
 void gArrayScrambleBase::ParamsChanged() {
@@ -452,7 +448,7 @@ void gArrayScrambleBase::Shuffle(YSE::THREAD thread) {
   // .array.indexmap's map is in place before the reference sets it running.
   // Outside the guard, as every send is; an empty order (an empty array)
   // sends nothing at all, SendAtoms' rule.
-  SendAtoms(outputs[1], orderOut, orderRender, thread);
+  SendAtoms(outputs[1], orderOut, turns, thread);
   Announce(thread);
 }
 

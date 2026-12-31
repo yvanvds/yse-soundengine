@@ -2,7 +2,6 @@
 #include "../math/gExprEval.h"
 #include "../pAtomList.h"
 #include "../pObject.h"
-#include "../textTurns.h"
 #include "gArray.h"
 #include "gArrayEnds.h"
 #include <cstddef>
@@ -246,10 +245,6 @@ namespace YSE {
       // The results, collected under the guard and sent after it is
       // released — gArrayConvertBase's working list, for its reason.
       AtomList emitList;
-
-      // Render buffer for the outlet, reserved to AtomList::RENDER_CAPACITY
-      // at construction.
-      std::string emitScratch;
     };
 
     /**
@@ -485,7 +480,7 @@ namespace YSE {
      *  an outlet mid-walk is refused and counted, ``.uzi``'s re-entrant start
      *  rule, and a refused walk emits no done bang. One that comes in while
      *  another thread is busy here waits, and that thread walks again after
-     *  its own (``textTurns``, issue #1712). Up to 256 subgraph traversals per
+     *  its own (``objectTurns``, issue #1712). Up to 256 subgraph traversals per
      *  trigger, on whichever thread walks — ``.array.iter``'s documented
      *  message budget.
      */
@@ -506,12 +501,6 @@ namespace YSE {
       void Trigger(YSE::THREAD thread) override;
 
     private:
-      friend class textTurns;
-
-      void Carry(const textMessage&, YSE::THREAD thread) {
-        Walk(thread);
-      }
-
       // The walk itself, one at a time. Refuses (counted) on a lost guard.
       void Walk(YSE::THREAD thread);
 
@@ -521,14 +510,9 @@ namespace YSE {
       // arrayStore's own constructor, on the control thread, once.
       arrayStore snapshot;
 
-      // Render buffer for the element outlet; only the symbol pass-through
-      // touches it.
-      std::string emitScratch;
-
-      // One trigger at a time, across the whole walk: a second one would
-      // rewrite the snapshot being walked. One that comes in on another thread
-      // waits here.
-      textTurns turns;
+      // True for as long as a walk is under way. A trigger that comes back from an
+      // outlet is refused then; one of another thread waits for its turn.
+      bool busy = false;
     };
 
   } // namespace PATCHER

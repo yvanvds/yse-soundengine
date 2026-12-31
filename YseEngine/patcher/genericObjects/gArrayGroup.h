@@ -1,7 +1,6 @@
 #pragma once
 #include "../pAtomList.h"
 #include "../pObject.h"
-#include "../textTurns.h"
 #include "gArray.h"
 #include "gArrayEnds.h"
 #include <cstddef>
@@ -124,7 +123,7 @@ namespace YSE {
      *  through would rewrite the very snapshot being walked. Such a trigger is
      *  refused and counted, ``.array.iter``'s rule (#798). One that comes in
      *  while another thread is busy here waits, and that thread groups again
-     *  after its own (``textTurns``, issue #1712), so it is not lost.
+     *  after its own (``objectTurns``, issue #1712), so it is not lost.
      *
      *  ### The message budget
      *
@@ -169,14 +168,9 @@ namespace YSE {
       void ListIn(const std::string& value, int inlet, YSE::THREAD thread);
 
     private:
-      friend class textTurns;
-
       // Take a trigger in: carried out now, or when the thread that is busy here
       // is done. Then `Group` runs, one at a time.
       void Take(YSE::THREAD thread);
-      void Carry(const textMessage&, YSE::THREAD thread) {
-        Group(thread);
-      }
 
       // The grouping itself: snapshot the store under its guard, bucket the
       // snapshot by spelling, prove every bucket fits a cord, then emit one
@@ -204,14 +198,9 @@ namespace YSE {
       // message path allocates nothing.
       AtomList emitList;
 
-      // Render buffer for the group outlet, reserved to
-      // AtomList::RENDER_CAPACITY at construction.
-      std::string emitScratch;
-
-      // One trigger at a time, across the whole grouping: a second one would
-      // rewrite the snapshot being walked. One that comes in on another thread
-      // waits here.
-      textTurns turns;
+      // True for as long as a grouping is under way. A trigger that comes back from an
+      // outlet is refused then; one of another thread waits for its turn.
+      bool busy = false;
     };
 
   } // namespace PATCHER

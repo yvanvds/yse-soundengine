@@ -342,9 +342,10 @@ The same rule covers a store that is busy. Every store is protected by a
 flag that is taken without waiting. Messages usually reach a store on the
 audio thread, one at a time. But a message can also arrive on another
 thread, for example from a millisecond ``.metro``, which runs on the
-engine's timer thread (see :doc:`time`). If two threads touch the same store
-at the same moment, the one that loses the flag does nothing at all rather
-than wait.
+engine's timer thread (see :doc:`time`). If two objects on two threads touch
+the same store at the same moment, the one that loses the flag does nothing at
+all rather than wait. Two messages that meet in one object do not have this
+problem: the object carries them out one after the other.
 
 Loading data from a file has its own rules: records past the limit are
 dropped and the rest of the file still loads. See :doc:`files`.

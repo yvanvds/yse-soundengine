@@ -1,6 +1,5 @@
 #pragma once
 #include "../pObject.h"
-#include "../textTurns.h"
 #include "gArray.h"
 #include "gArrayEnds.h"
 #include <cstddef>
@@ -102,7 +101,7 @@ namespace YSE {
      *  rewrite the very snapshot being walked. Such a trigger is refused and
      *  counted, exactly as ``.iter`` refuses mid-walk and ``.uzi`` refuses a
      *  re-entrant start. One that comes in while another thread is busy here
-     *  waits, and that thread walks again after its own (``textTurns``, issue
+     *  waits, and that thread walks again after its own (``objectTurns``, issue
      *  #1712), so every trigger gets its elements and its done bang, and two
      *  walks do not come out in between one another.
      *
@@ -151,14 +150,9 @@ namespace YSE {
       void ListIn(const std::string& value, int inlet, YSE::THREAD thread);
 
     private:
-      friend class textTurns;
-
       // Take a trigger in: carried out now, or when the thread that is busy here
       // is done. Then `Walk` runs, one at a time.
       void Take(YSE::THREAD thread);
-      void Carry(const textMessage&, YSE::THREAD thread) {
-        Walk(thread);
-      }
 
       // The walk itself: snapshot the store under its guard, emit one typed
       // element per snapshot row with no guard held, bang the done outlet
@@ -172,15 +166,9 @@ namespace YSE {
       // whole by arrayStore's own constructor, on the control thread, once.
       arrayStore snapshot;
 
-      // Render buffer for the element outlet, reserved to
-      // AtomList::RENDER_CAPACITY at construction. Only SendAtom's symbol
-      // path touches it at all.
-      std::string emitScratch;
-
-      // One trigger at a time, across the whole walk: a second one would
-      // rewrite the snapshot being walked. One that comes in on another thread
-      // waits here.
-      textTurns turns;
+      // True for as long as a walk is under way. A trigger that comes back from an
+      // outlet is refused then; one of another thread waits for its turn.
+      bool busy = false;
     };
 
   } // namespace PATCHER

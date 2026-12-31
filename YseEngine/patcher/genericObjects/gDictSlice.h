@@ -1,4 +1,5 @@
 #pragma once
+#include "../objectTurns.h"
 #include "../pObject.h"
 #include "gDict.h"
 #include <atomic>
@@ -120,6 +121,10 @@ namespace YSE {
     _PARM_CLEAR
     _PARM_PARSE
 
+    objectTurns* Turns() override {
+      return &turns;
+    }
+
     /** @brief The source dictionary's shared name — the first creation
      *         argument, or empty for a private (empty) source. */
     const std::string& SourceName() const {
@@ -170,7 +175,7 @@ namespace YSE {
      *  the audio callback; ``gDict::Dropped``, for ``gDict``'s reason.
      */
     std::uint64_t Dropped() const {
-      return dropped.load(std::memory_order_relaxed);
+      return dropped.load(std::memory_order_relaxed) + turns.Dropped();
     }
 
     // Bind all three stores the moment the patcher name is known, so a
@@ -248,6 +253,8 @@ namespace YSE {
 
     // Refusals, published for tests and diagnostics.
     std::atomic<std::uint64_t> dropped{0};
+
+    objectTurns turns;
   };
 } // namespace PATCHER
 } // namespace YSE

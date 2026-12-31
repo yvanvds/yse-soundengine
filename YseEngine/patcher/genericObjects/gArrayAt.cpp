@@ -79,10 +79,6 @@ CONSTRUCT() {
   // as soon as there is both a name and a patcher to prefix it with.
   Rebind();
 
-  // The allocation the send path would otherwise need, taken here on the
-  // control thread.
-  AtomList::ReserveRender(emitScratch);
-
   ADD_DESCRIPTION(
       "Outputs the element at a position in a named array. Send a position to fetch it, or a "
       "list of positions to fetch several at once; a bang fetches the last position again. A "
@@ -272,5 +268,5 @@ void gArrayAt::Fetch(const std::size_t* positions, std::size_t count, YSE::THREA
   }
   // Through SendAtoms, so one element leaves as the int, float or symbol it
   // spells rather than as a list of one — the patcher's transport rule.
-  SendAtoms(outputs[0], emitList, emitScratch, thread);
+  SendAtoms(outputs[0], emitList, turns, thread);
 }

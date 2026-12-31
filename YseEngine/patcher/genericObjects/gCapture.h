@@ -1,4 +1,5 @@
 #pragma once
+#include "../objectTurns.h"
 #include "../pObject.h"
 #include <atomic>
 #include <cstddef>
@@ -117,8 +118,11 @@ namespace YSE {
      *  symbol and a trace that quietly rewrote what it saw would be worse than
      *  one with a hole in it.
      *
-     *  The guard is claimed with a single ``exchange`` and whoever loses **drops**
-     *  its operation rather than spinning, and it is never held across a send.
+     *  Messages of two threads take turns (``objectTurns``, issue #1714), so the
+     *  guard is only for what reaches the store without a message, the diagnostic
+     *  accessors. It is claimed with a single ``exchange`` and whoever loses
+     *  **drops** its operation rather than spinning, and it is never held across a
+     *  send.
      *  ``dump`` takes it once per item rather than once for the whole walk —
      *  ``.coll``'s dump exactly — so a patch whose dump target writes back into
      *  this object is not locked out of its own store, and the bounds are re-read
@@ -166,6 +170,10 @@ namespace YSE {
 
     _PARM_CLEAR
     _PARM_PARSE
+
+    objectTurns* Turns() override {
+      return &turns;
+    }
 
     /**
      *  @brief Most items the record can hold — 512.
@@ -276,8 +284,8 @@ namespace YSE {
     // symbol it is. A symbol longer than ITEM_CAPACITY is refused whole.
     void RecordToken(const char* token, std::size_t length);
 
-    // Take the guard, copy item `position` into the send buffer, release it, and
-    // send it out outlet 0 in the kind it was recorded as. False when there is no
+    // Take the guard, copy item `position` into a text of this send, release it,
+    // and send it out outlet 0 in the kind it was recorded as. False when there is no
     // such item, in which case nothing is sent — which is what stops the dump
     // walk. The guard is deliberately not held across the send.
     bool Output(std::size_t position, YSE::THREAD thread);
@@ -307,11 +315,7 @@ namespace YSE {
     // undefined for a signed int.
     int received = 0;
 
-    // What a send is made from, reserved at construction. A copy rather than the
-    // item itself: the send path is synchronous, so handing an outlet the stored
-    // string would let a patch that records into this object from downstream
-    // mutate the very message still being fanned out.
-    std::string sendText;
+    objectTurns turns;
 
     // The creation arguments, as tokens. Control thread only: written by
     // Parameters::Set, read by ParseParams(), never by a message handler.

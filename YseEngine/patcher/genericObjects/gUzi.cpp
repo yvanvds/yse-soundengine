@@ -2,6 +2,7 @@
 #include "../../implementations/logImplementation.h"
 #include "../pListArgs.h"
 #include "../pObjectList.hpp"
+#include <algorithm>
 #include <cmath>
 #include <cstddef>
 #include <limits>
@@ -246,6 +247,11 @@ void gUzi::Emit(YSE::THREAD thread) {
 BANG_IN(SetBang) {
   // Max lists no bang method for the right inlet, and none is registered there.
   if (inlet != 0) return;
+  float own = 0.f;
+  if (turns.Own(1, own)) {
+    const int wanted = SaturateToInt(own);
+    if (std::clamp(wanted, MIN_COUNT, MAX_COUNT) != count) ApplyCount(wanted);
+  }
   Start(thread);
 }
 
@@ -255,14 +261,18 @@ INT_IN(SetInt) {
   // rather than routed through the float handler, so a large base or count
   // keeps every bit it arrived with.
   ApplyCount(value);
-  if (inlet == 0) Start(thread);
+  if (inlet != 0) return;
+  turns.SetOwn(1, static_cast<float>(value));
+  Start(thread);
 }
 
 FLOAT_IN(SetFloat) {
   // Max's uzi takes an int; the patcher has one numeric type, so a float is
   // truncated towards zero here the way Max converts one, rather than ignored.
   ApplyCount(SaturateToInt(value));
-  if (inlet == 0) Start(thread);
+  if (inlet != 0) return;
+  turns.SetOwn(1, value);
+  Start(thread);
 }
 
 LIST_IN(SetList) {

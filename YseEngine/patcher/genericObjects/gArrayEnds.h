@@ -1,5 +1,6 @@
 #pragma once
 #include "../pAtomList.h"
+#include "../objectTurns.h"
 #include "../pObject.h"
 #include "gArray.h"
 #include <atomic>
@@ -46,9 +47,10 @@ namespace YSE {
      *  ``.array.at``'s: **there is no walk to be in the middle of**. A push —
      *  one element or a whole list of them — is validated before the store's
      *  guard is taken and applied entirely under one hold of it; a pop reads
-     *  the departing element and closes the gap under one hold. A writer on
+     *  the departing element and closes the gap under one hold. Another object on
      *  another thread loses the try-lock while the operation holds it (dropped
-     *  and counted, the store's rule), and every send happens after the guard
+     *  and counted, the store's rule; two threads that meet in one object take
+     *  turns, issue #1714), and every send happens after the guard
      *  is released, so an operation triggered by the send changes what the
      *  *next* trigger sees, never the one in flight. No cursor, no partial
      *  state, nothing of an operation lives in the shared store.
@@ -100,7 +102,12 @@ namespace YSE {
        *  the audio callback; ``gArray::Dropped``, for ``gArray``'s reason.
        */
       std::uint64_t Dropped() const {
-        return dropped.load(std::memory_order_relaxed);
+        return dropped.load(std::memory_order_relaxed) + turns.Dropped();
+      }
+
+      // One message at a time in every object of the family (issue #1714).
+      objectTurns* Turns() override {
+        return &turns;
       }
 
       // Bind the store the moment the patcher name is known, so a message
@@ -163,6 +170,8 @@ namespace YSE {
 
       // Refusals, published for tests and diagnostics.
       std::atomic<std::uint64_t> dropped{0};
+
+      objectTurns turns;
     };
 
     /**
@@ -307,10 +316,6 @@ namespace YSE {
       // gArray's `fetched`, for gArray's reason.
       char fetched[arrayStore::ELEMENT_CAPACITY + 1] = {};
       std::size_t fetchedLength = 0;
-
-      // Render buffer for the element outlet, reserved to
-      // AtomList::RENDER_CAPACITY at construction.
-      std::string emitScratch;
     };
 
     /**

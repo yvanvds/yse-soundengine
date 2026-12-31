@@ -135,7 +135,7 @@ namespace YSE {
      *  resolved and the pattern compiled on the control thread, the scan is
      *  the VM over storage the program already owns, the matched elements are
      *  collected into an ``AtomList`` reserved at construction and rendered
-     *  into a scratch reserved alongside it, and refusals are counted
+     *  into a reserved text of the process, and refusals are counted
      *  (``Dropped()``), never logged.
      */
     class gArrayRegexp : public gArrayEndsBase {
@@ -197,10 +197,6 @@ namespace YSE {
       // The matched elements, collected under the guard and sent after it is
       // released — gArrayExpr's working list, for gArrayExpr's reason.
       AtomList emitList;
-
-      // Render buffer for the matched outlet, reserved to
-      // AtomList::RENDER_CAPACITY at construction.
-      std::string emitScratch;
     };
 
   } // namespace PATCHER

@@ -1,4 +1,5 @@
 #pragma once
+#include "../objectTurns.h"
 #include "../pObject.h"
 #include <string>
 
@@ -201,6 +202,10 @@ namespace YSE {
     _PARM_CLEAR
     _PARM_PARSE
 
+    objectTurns* Turns() override {
+      return &turns;
+    }
+
     _HAS_GUI
 
     /**
@@ -377,6 +382,10 @@ namespace YSE {
 
     // How many starts the guard refused. Diagnostic only.
     int refusedStarts = 0;
+
+    // A count that came in for the same event as the bang goes before that of another
+    // thread.
+    objectTurns turns{objectTurns::cold::OF_EVENT};
   };
 }
 }

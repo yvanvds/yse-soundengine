@@ -1,5 +1,6 @@
 #pragma once
 #include "../pAtomList.h"
+#include "../objectTurns.h"
 #include "../pObject.h"
 #include "gArray.h"
 #include <atomic>
@@ -113,6 +114,10 @@ namespace YSE {
     _PARM_CLEAR
     _PARM_PARSE
 
+    objectTurns* Turns() override {
+      return &turns;
+    }
+
     /** @brief Most indices one list fetch honours — ``AtomList::MAX_ATOMS``,
      *         the patcher's bound on how many atoms travel down a cord. */
     static constexpr std::size_t MAX_INDICES = AtomList::MAX_ATOMS;
@@ -145,7 +150,7 @@ namespace YSE {
      *  the audio callback; ``gArray::Dropped``, for ``gArray``'s reason.
      */
     std::uint64_t Dropped() const {
-      return dropped.load(std::memory_order_relaxed);
+      return dropped.load(std::memory_order_relaxed) + turns.Dropped();
     }
 
     // Bind the store the moment the patcher name is known, so a message
@@ -211,12 +216,10 @@ namespace YSE {
     // that outruns it is refused whole rather than the send allocating.
     AtomList emitList;
 
-    // Render buffer for the outlet, reserved to AtomList::RENDER_CAPACITY
-    // at construction.
-    std::string emitScratch;
-
     // Refusals, published for tests and diagnostics.
     std::atomic<std::uint64_t> dropped{0};
+
+    objectTurns turns;
   };
 } // namespace PATCHER
 } // namespace YSE

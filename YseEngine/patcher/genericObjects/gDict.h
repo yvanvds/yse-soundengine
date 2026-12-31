@@ -1,6 +1,7 @@
 #pragma once
 #include "../namedStore.h"
 #include "../pAtomList.h"
+#include "../objectTurns.h"
 #include "../pObject.h"
 #include "../startWrites.h"
 #include <atomic>
@@ -501,6 +502,10 @@ namespace YSE {
     _PARM_CLEAR
     _PARM_PARSE
 
+    objectTurns* Turns() override {
+      return &turns;
+    }
+
     /** @brief Most entries the dictionary holds — ``dictStore::MAX_ENTRIES``. */
     static constexpr std::size_t MAX_ENTRIES = dictStore::MAX_ENTRIES;
 
@@ -558,7 +563,7 @@ namespace YSE {
      *  audio callback; ``.zl``'s ``Dropped()``, for ``.zl``'s reason.
      */
     std::uint64_t Dropped() const {
-      return dropped.load(std::memory_order_relaxed);
+      return dropped.load(std::memory_order_relaxed) + turns.Dropped();
     }
 
     // Bind to the store the moment the patcher name is known, so a message
@@ -632,11 +637,6 @@ namespace YSE {
     char fetched[dictStore::VALUE_CAPACITY + 1] = {};
     std::size_t fetchedLength = 0;
 
-    // Render buffer for the outlet, reserved to AtomList::RENDER_CAPACITY at
-    // construction — wide enough for a fetched value and for the whole `getkeys`
-    // list, so neither send allocates.
-    std::string emitScratch;
-
     // Working list for `getkeys`, which de-duplicates the first path segment of
     // every entry. An AtomList rather than a string because the de-duplication
     // needs token boundaries, and it reserves its own text at construction.
@@ -644,6 +644,8 @@ namespace YSE {
 
     // Refusals, published for tests and diagnostics.
     std::atomic<std::uint64_t> dropped{0};
+
+    objectTurns turns;
   };
 } // namespace PATCHER
 } // namespace YSE

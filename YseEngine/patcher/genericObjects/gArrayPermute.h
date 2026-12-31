@@ -327,9 +327,8 @@ namespace YSE {
 
       // The applied order as a list, built under the guard and sent after it
       // is released — gArrayEndsRemover's `fetched` arrangement, for a whole
-      // list. Both fixed at construction.
+      // list. Fixed at construction.
       AtomList orderOut;
-      std::string orderRender;
     };
 
     /**

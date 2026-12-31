@@ -67,8 +67,9 @@ than sending it (see :ref:`data-references`). They share these rules:
 A dictionary holds at most 256 entries. A key path is at most 128 characters,
 including the ``::`` separators, and a value at most 256. A message that
 does not fit is refused: it changes nothing, sends nothing and is not
-logged. The same refusal happens when two threads use one dictionary at the
-same moment: the second one does nothing rather than wait. See
+logged. The same refusal happens when two objects on two threads use one
+dictionary at the same moment: the second one does nothing rather than wait.
+Two messages that meet in one object are both carried out. See
 :ref:`data-limits`.
 
 Safe on the audio thread: no message allocates memory, takes a lock or

@@ -1,4 +1,5 @@
 #pragma once
+#include "../objectTurns.h"
 #include "../pObject.h"
 #include <atomic>
 #include <cstddef>
@@ -160,7 +161,9 @@ namespace YSE {
      *  replacement table on the audio thread. Bounded storage plus the
      *  non-blocking guard gives what the mandate is actually after — no
      *  allocation, no lock, no I/O on any path — without that. A store past the
-     *  capacity is refused whole and silently.
+     *  capacity is refused whole and silently. Messages of two threads take turns
+     *  (``objectTurns``, issue #1714), so the guard is only for what reaches the
+     *  table without a message: a save, and the diagnostic accessors.
      *
      *  ``Calculate()`` does nothing, for the same reason it does nothing in
      *  ``.route``, ``.sel``, ``.value``, ``.coll``, ``.bag`` and ``.capture``:
@@ -222,6 +225,10 @@ namespace YSE {
     _INT_IN(IntIn)
     _FLOAT_IN(FloatIn)
     _LIST_IN(ListIn)
+
+    objectTurns* Turns() override {
+      return &turns;
+    }
 
     /**
      *  @brief Most pairs the function can hold — 256.
@@ -361,6 +368,8 @@ namespace YSE {
     // two atomics could be seen half-updated by the hot inlet.
     int pendingY = 0;
     bool hasPendingY = false;
+
+    objectTurns turns;
 
     // The traversal. `pointer` is the x `next` searches from and `lastX` the x
     // it last reported, which is what outlet 1's difference is measured against.

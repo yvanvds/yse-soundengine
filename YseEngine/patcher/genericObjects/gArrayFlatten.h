@@ -206,10 +206,6 @@ namespace YSE {
       // is released. An AtomList rather than a string because it carries the
       // patcher's own bound on how much list text may travel down a cord.
       AtomList result;
-
-      // Render buffer for the result outlet, reserved to
-      // AtomList::RENDER_CAPACITY at construction.
-      std::string emitScratch;
     };
 
   } // namespace PATCHER

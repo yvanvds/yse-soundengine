@@ -50,10 +50,6 @@ gArrayFlatten::gArrayFlatten() : gArrayEndsBase() {
   // of the creation line.
   ADD_PARAM(moreNames);
 
-  // The allocation the send path would otherwise need, taken here on the
-  // control thread.
-  AtomList::ReserveRender(emitScratch);
-
   ADD_DESCRIPTION(
       "Outputs the elements of several named arrays as one list, in the order the arrays are "
       "named, up to 16 arrays. None of the arrays is changed.");
@@ -219,5 +215,5 @@ void gArrayFlatten::Ask(YSE::THREAD thread) {
     outputs[1].SendBang(thread);
     return;
   }
-  SendAtoms(outputs[0], result, emitScratch, thread);
+  SendAtoms(outputs[0], result, turns, thread);
 }
