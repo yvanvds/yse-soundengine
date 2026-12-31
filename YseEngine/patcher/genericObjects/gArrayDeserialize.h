@@ -79,8 +79,8 @@ namespace YSE {
      *  parse installs it — bounded ``assign``s into the bound store's
      *  pre-reserved elements, under its guard, released before the send — and
      *  emits the reference. A poll that finds nothing is one atomic load. An
-     *  install that loses the store's try-lock leaves the result in the slot
-     *  and retries next block — nothing is lost; there is a later block to try
+     *  install that finds the store busy leaves the result in the slot and
+     *  retries next block — nothing is lost; there is a later block to try
      *  again in. While nothing renders the patcher, ``System::update()`` has it
      *  do the same (``WantsIdlePoll()``, #1576).
      *

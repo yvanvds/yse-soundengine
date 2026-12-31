@@ -98,10 +98,10 @@ namespace YSE {
      *  - **There is no walk to be in the middle of** — #782/#784/#785's
      *    answer. The whole reorder is one hold of the store's guard, so the
      *    order applied is the array as it stood at the trigger; a writer on
-     *    another thread loses the try-lock while the reorder holds it
-     *    (dropped and counted, the store's rule), and the reference is sent
-     *    after the guard is released, so a write it triggers changes what
-     *    the *next* reorder sees, never the one in flight.
+     *    another thread finds the store busy while the reorder holds it
+     *    (``storeLock``), and the reference is sent after the guard is
+     *    released, so a write it triggers changes what the *next* reorder sees,
+     *    never the one in flight.
      *  - **A scratch ``arrayStore`` the object owns**, not a second pass over
      *    the same table: picking straight into the store would read elements
      *    a previous pick already overwrote, and an in-place permutation
@@ -113,9 +113,9 @@ namespace YSE {
      *
      *  The stored map is guarded by that same hold — it is read and written
      *  on whatever threads dispatch, and the apply that reads it is already
-     *  inside — so a message that loses the guard is refused whole: neither
-     *  the map nor a reorder. ``gArrayFindBase``'s arrangement for its
-     *  stored value.
+     *  inside — so a message that finds the store busy does neither until it
+     *  comes again: neither the map nor a reorder. ``gArrayFindBase``'s
+     *  arrangement for its stored value.
      *
      *  ### Real-time behaviour
      *
@@ -192,8 +192,8 @@ namespace YSE {
       // one hold. An index naming no element contributes nothing.
       void ReorderLocked(const std::size_t* positions, std::size_t count);
 
-      // Replace the stored map, under the store's guard. A lost guard
-      // refuses the message whole and the map does not move.
+      // Replace the stored map, under the store's guard. When the store is busy
+      // the map does not move until the message comes again.
       void StoreMap(const std::size_t* positions, std::size_t count);
 
       // The reference out the outlet, after the guard is released. An

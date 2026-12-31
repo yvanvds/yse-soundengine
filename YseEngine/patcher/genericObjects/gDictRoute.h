@@ -90,8 +90,8 @@ namespace YSE {
      *  store's guard — **released before the send**, which runs the whole
      *  downstream subgraph and may well store into this same dictionary —
      *  and the reference is built once per rebind, so the send is of a
-     *  string the object already owns. A trigger that loses the store's
-     *  try-lock is refused whole and counted rather than made to wait.
+     *  string the object already owns. A trigger that finds the store busy
+     *  comes again later (``textTurns::Again``).
      *
      *  The emitted reference is itself a trigger, so an outlet wired back
      *  into the inlet — directly or round a chain — would recurse without
@@ -108,6 +108,7 @@ namespace YSE {
     PATCHER_CLASS(gDictRoute, YSE::OBJ::G_DICT_ROUTE)
     _NO_MESSAGES
     _NO_CALCULATE
+    _USES_STORE
 
     _BANG_IN(BangIn)
     _LIST_IN(ListIn)
@@ -156,9 +157,9 @@ namespace YSE {
 
     /**
      *  @brief Messages refused so far — a reference naming a dictionary
-     *         this object is not bound to, an unrecognised message, a lost
-     *         try-lock, a re-entrant trigger, or one that had to wait and
-     *         found no place (``waitingText``).
+     *         this object is not bound to, an unrecognised message, a busy
+     *         store and no place to wait for it, a re-entrant trigger, or one
+     *         that had to wait and found no place (``waitingText``).
      *
      *  A counter rather than a log line because the refusing thread may be
      *  the audio callback; ``gDict::Dropped``, for ``gDict``'s reason.
@@ -208,7 +209,7 @@ namespace YSE {
 
     // The routing itself: pick the leftmost key present under the store's
     // guard, release, send the reference out the matched outlet — or the
-    // reject. Refuses (counted) on a lost guard; inert (silent) while the
+    // reject. Comes again later when a store is busy; inert (silent) while the
     // object is unnamed.
     void Route(YSE::THREAD thread);
 

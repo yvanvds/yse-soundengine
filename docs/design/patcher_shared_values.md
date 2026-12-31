@@ -27,21 +27,27 @@ hand every existing object a payload kind it has no handler for. So the model is
 `AcquireNamedStore` takes a mutex and may allocate; and what travels down a cord is the **name** —
 `.dict` emits `dictionary <name>` and the receiving object binds that itself. No message path ever
 copies or drops the `shared_ptr`, so no refcount operation lands on the audio thread. The store
-behind a name is a table allocated whole in its constructor plus `.value`'s non-blocking `busy`
-try-lock, so a mutation from a rendering graph is one pointer hop, one `exchange` and a bounded
-`assign`. The corollary the whole family inherits: **re-pointing an object at a different name from
+behind a name is a table allocated whole in its constructor plus a `storeLock`, which never waits, so
+a mutation from a rendering graph is one pointer hop, one atomic exchange and a bounded `assign`. The
+corollary the whole family inherits: **re-pointing an object at a different name from
 a message is not portable** (Max's `refer`), and an operator that genuinely needs run-time rebinding
 uses `clockBridge`'s shape — a wait-free claim on a fixed slot plus a background-pool resolve. The
 named bus is unchanged by this and stays a *value* bus: it carries the name, never the contents.
 
-**Offline, the sounds that share a store take turns** ([#1689](https://github.com/yvanvds/yse-soundengine/issues/1689)).
-Two patchers with one name can render on two threads. On a device it depends on those threads whether one hears
-what the other stores in this block or in the next, and when both have the store at the same moment, one of the
-messages is lost. In an offline render `storeBinding::TryHold()` first waits for the turn of its sound, so every
-render gives the result of one thread ([render_scheduler.md](render_scheduler.md)). A store counts the patches
-that are bound to it (`storeUsers`), and one that a single patch uses does not wait. What reads a store without
-its guard in a message, such as `startWrites`, has to call `storeBinding::AwaitTurn()` itself. An object that finds
-a store by name in a background task has a `storeFinder`, so that it counts too.
+**Offline, the sounds that share a store take turns**
+([#1689](https://github.com/yvanvds/yse-soundengine/issues/1689)). Two patchers with one name can render on two
+threads. On a device it depends on those threads whether one hears what the other stores in this block or in the
+next, and when both have the store at the same moment, one of the messages can come a block later (see below). In
+an offline render `storeBinding::TryHold()` first waits for the turn of its sound, so every render gives the result
+of one thread ([render_scheduler.md](render_scheduler.md)). A store counts the patches that are bound to it
+(`storeUsers`), and one that a single patch uses does not wait. What reads a store without its guard in a message,
+such as `startWrites`, has to call `storeBinding::AwaitTurn()` itself. An object that finds a store by name in a
+background task has a `storeFinder`, so that it counts too.
+
+**Two objects that meet in a store both have their effect**
+([#1717](https://github.com/yvanvds/yse-soundengine/issues/1717)), and neither waits. Any number of objects read at
+once, a change that needs no answer is left in the store for the thread that has it, and any other message comes again
+at the next block. The rules and their limits are in [patcher_time.md](patcher_time.md), under *Two things at once*.
 
 **`.dict` and the dict.\* family.**
 [patcher/genericObjects/gDict.h](../../YseEngine/patcher/genericObjects/gDict.h) /
@@ -63,7 +69,7 @@ what the twelve `dict.*` operations are written against.
 [.cpp](../../YseEngine/patcher/genericObjects/gArray.cpp) is the second type built on that decision
 (issue [#548](https://github.com/yvanvds/yse-soundengine/issues/548)) — an ordered, index-addressed
 sequence shared by name, with `array <name>` as the reference a cord carries. Everything about the
-addressing, the weak registry ownership, the control-thread resolve, the `busy` try-lock and the
+addressing, the weak registry ownership, the control-thread resolve, the `storeLock` and the
 everyone-writes/creator-restores persistence rule is `.dict`'s, unchanged. What it adds is
 **order**, and three things follow from it that are decided once here for the whole family rather
 than per object. **An element is one atom** (`arrayStore` is 256 elements of at most 64 characters,

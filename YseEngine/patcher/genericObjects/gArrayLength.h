@@ -68,15 +68,15 @@ namespace YSE {
      *  trigger takes the store's guard, copies the count, releases, and
      *  sends only after the release — never across the hold, since a send
      *  runs the whole downstream graph, which may well write into this same
-     *  array, and inside the guard that write would be the one thing the
-     *  try-lock drops. A guard another thread holds refuses the read,
-     *  counted, rather than waiting. No message path allocates, locks or
-     *  blocks: the name is resolved on the control thread, and a length is
-     *  one int.
+     *  array, and inside the guard that write would find the store busy. A read
+     *  that finds the store busy comes again later (``textTurns::Again``). No
+     *  message path allocates, locks or blocks: the name is resolved on the
+     *  control thread, and a length is one int.
      */
     PATCHER_CLASS(gArrayLength, YSE::OBJ::G_ARRAY_LENGTH)
     _NO_MESSAGES
     _NO_CALCULATE
+    _USES_STORE
 
     _BANG_IN(BangIn)
     _LIST_IN(ListIn)
@@ -102,8 +102,8 @@ namespace YSE {
 
     /**
      *  @brief Messages refused so far — a reference naming an array this
-     *         object is not bound to, an unrecognised message, or a lost
-     *         try-lock.
+     *         object is not bound to, an unrecognised message, or a busy store
+     *         and no place to wait for it.
      *
      *  A counter rather than a log line because the refusing thread may be
      *  the audio callback; ``gArray::Dropped``, for ``gArray``'s reason.
@@ -133,7 +133,7 @@ namespace YSE {
 
     // The read itself: copy `store->count` under one hold of the store's
     // guard, release, then send the int — what a bang and the reference
-    // gesture both come down to. A lost guard is a counted refusal.
+    // gesture both come down to. When the store is busy it comes again later.
     void EmitLength(YSE::THREAD thread);
 
     void Refuse() {

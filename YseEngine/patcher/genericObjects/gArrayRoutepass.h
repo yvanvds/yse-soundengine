@@ -115,8 +115,8 @@ namespace YSE {
      *  store's guard** — released before the send, which runs the whole
      *  downstream subgraph and may well write into this same array — and
      *  the reference is built once per re-parse, so the send is of a string
-     *  the object already owns. A trigger that loses the store's try-lock
-     *  is refused whole and counted rather than made to wait.
+     *  the object already owns. A trigger that finds the store busy comes again
+     *  later (``textTurns::Again``).
      *
      *  The emitted reference is itself a trigger, so an outlet wired back into
      *  the inlet — directly or round a chain — would recurse without bound on
@@ -204,7 +204,7 @@ namespace YSE {
 
       // The routing itself: pick the leftmost value present under one hold
       // of the store's guard, release, send the reference out the matched
-      // outlet — or the reject. Refuses (counted) on a lost guard; inert
+      // outlet — or the reject. Comes again later when a store is busy; inert
       // (silent) while the object is unnamed.
       void Route(YSE::THREAD thread);
 

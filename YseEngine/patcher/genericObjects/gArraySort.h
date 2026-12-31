@@ -86,9 +86,9 @@ namespace YSE {
      *    on the reference inlet it is acknowledged silently; anything else
      *    on either is refused and counted.
      *  - **The order outlet publishes the applied order, then the reference
-     *    outlet emits the bound array's reference** — right before left. A
-     *    lost guard emits nothing (counted), and an unnamed object sorts
-     *    its private array silently.
+     *    outlet emits the bound array's reference** — right before left. With a
+     *    busy store nothing is sent until the message comes again, and an
+     *    unnamed object sorts its private array silently.
      *
      *  The mid-walk question is answered as the whole family answers it:
      *  there is no walk to be in the middle of. The elements are classified,

@@ -7,6 +7,7 @@
 #include <atomic>
 #include <cstddef>
 #include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -94,9 +95,8 @@ namespace YSE {
 
       collStore();
 
-      // Claimed with a single exchange by readers and writers alike; the loser
-      // drops. `.value`'s guard, for `.value`'s reason.
-      std::atomic<bool> busy{false};
+      // Who uses the table: any number that read it, or one that changes it.
+      storeLock lock;
 
       // The table. Sized to MAX_ENTRIES when the store is built and never
       // resized; only the first `count` entries are live.
@@ -456,17 +456,17 @@ namespace YSE {
      *
      *  ### Real-time behaviour
      *
-     *  Exclusion is ``.value``'s: ``busy`` is claimed with a single
-     *  ``exchange`` and whoever loses **drops** its operation rather than
-     *  spinning. A ``std::mutex`` is out (nothing on an audio path blocks) and
-     *  a seqlock cannot work for a writer. That is between objects that share a
-     *  collection: messages of two threads that meet in one object take turns
-     *  (``objectTurns``, issue #1714). The guard is never held across a
-     *  send: everything an outlet needs is copied into reserved texts that are of
-     *  that send alone, the guard is released, and only then does the message go
-     *  out — so a patch that wires an outlet back into this object's inlet
-     *  finds the store free rather than dropping its own message. ``dump``
-     *  takes the guard once per entry for the same reason.
+     *  Objects that share a collection exclude one another with a
+     *  ``storeLock``: any number of them read at once, and a message that finds
+     *  the store busy comes again at the next block (``textTurns::Again``, issue
+     *  #1717) rather than spinning. A ``std::mutex`` is out (nothing on an audio
+     *  path blocks) and a seqlock cannot work for a writer. Messages of two
+     *  threads that meet in one object take turns (``objectTurns``, issue
+     *  #1714). The guard is never held across a send: everything an outlet
+     *  needs is copied into reserved texts that are of that send alone, the
+     *  guard is released, and only then does the message go out — so a patch
+     *  that wires an outlet back into this object's inlet finds the store free.
+     *  ``dump`` takes the guard once per entry for the same reason.
      *
      *  ``sort`` is the one message with a super-linear shape, and it is written
      *  so that the expensive half is not the copying: the sort key of every
@@ -573,6 +573,7 @@ namespace YSE {
     PATCHER_CLASS(gColl, YSE::OBJ::G_COLL)
     _NO_MESSAGES
     _NO_CALCULATE
+    _USES_STORE
 
     _BANG_IN(BangIn)
     _INT_IN(IntIn)
@@ -742,33 +743,13 @@ namespace YSE {
       bool present = false;
     };
 
-    /**
-     *  @brief Non-blocking exclusive access to the store.
-     *
-     *  ``Held()`` is false when another thread had it — the caller then does
-     *  nothing at all. Never waits, never allocates. The same shape as
-     *  ``valueSlotGuard`` in gValue.h and for the same reason: this object is
-     *  reachable from the control thread and from a rendering graph alike, a
-     *  mutex is out on the second of those, and with several ``.coll`` objects
-     *  on one name there is no single writer to build a seqlock around.
-     */
-    class storeGuard {
-    public:
-      explicit storeGuard(const storeBinding<collStore>& binding) : held_(binding.TryHold()) {}
-      ~storeGuard() {
-        if (held_ != nullptr) held_->busy.store(false, std::memory_order_release);
-      }
-      storeGuard(const storeGuard&) = delete;
-      storeGuard& operator=(const storeGuard&) = delete;
-      storeGuard(storeGuard&&) = delete;
-      storeGuard& operator=(storeGuard&&) = delete;
-
-      bool Held() const {
-        return held_ != nullptr;
-      }
-
-    private:
-      collStore* held_;
+    // One entry on its way out, in texts of the message that sends it.
+    struct Outgoing {
+      explicit Outgoing(objectTurns& turns) : value(turns) {}
+      turnText value;
+      std::optional<turnText> address;
+      bool numeric = false;
+      int index = 0;
     };
 
     // Point at the store the current name and parent address, creating it if
@@ -822,12 +803,20 @@ namespace YSE {
     // Highest numeric address in use, or -1 when no entry has one. Guard held.
     int HighestIndex() const;
 
-    // Take the guard, copy entry `position` into the send buffers, release it,
-    // and send: the address out outlet 1 when `withAddress`, then the data out
-    // outlet 0. False when there is no such entry, in which case nothing is
-    // sent. The guard is deliberately not held across the send — see the class
-    // documentation.
-    bool Output(std::size_t position, bool withAddress, YSE::THREAD thread);
+    // Copy entry `position` into `to`, whose value has a text: its address too when
+    // `withAddress`. False when there is no such entry. Guard held.
+    bool CopyOut(std::size_t position, bool withAddress, Outgoing& to);
+
+    // Send that: the address out outlet 1 when `withAddress`, then the data out outlet 0. The
+    // guard is deliberately not held across the send — see the class documentation.
+    void SendOut(const Outgoing& from, bool withAddress, YSE::THREAD thread);
+
+    // Every entry in storage order, and then a bang out outlet 2.
+    void Dump(YSE::THREAD thread);
+
+    // The store is busy: have this message carried out once more, at `step`
+    // (textTurns::Again), or count it when that can't be.
+    void ComeAgain(int step = 0);
 
     // Send `text` out outlet `pin` in the kind it is: a list, or the int or
     // float it spells when it is a single number. `.route`'s rule, minus its

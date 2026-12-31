@@ -101,10 +101,9 @@ namespace YSE {
      *  before the store's guard is taken and the whole fill — every assign,
      *  the clears behind a shorter result, the new count — is one hold of it,
      *  so the array is never observable half-filled. A writer on another
-     *  thread loses the try-lock while the fill holds it (dropped and
-     *  counted, the store's rule), and the reference is sent after the guard
-     *  is released, so a write it triggers changes what the *next* trigger
-     *  sees, never the one in flight.
+     *  thread finds the store busy while the fill holds it (``storeLock``), and
+     *  the reference is sent after the guard is released, so a write it
+     *  triggers changes what the *next* trigger sees, never the one in flight.
      *
      *  ### Real-time behaviour
      *

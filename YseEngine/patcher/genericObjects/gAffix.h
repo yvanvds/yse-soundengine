@@ -4,6 +4,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <string>
+#include <string_view>
 #include <vector>
 
 // Declares one member of the message-construction family (issue #487).
@@ -118,6 +119,11 @@ namespace YSE {
      *  thread carries it out after its own (``textSender``, issue #1710), so none
      *  is lost. One that comes back from the outlet on the same thread is carried
      *  out right away, inside the send.
+     *
+     *  A stored message that is one number goes out with the messages of the event
+     *  that stored it, also when another thread stored its own in between
+     *  (``coldTexts``, issue #1720). With any other one the last one that came in
+     *  goes out, from any thread.
      */
     class gAffixBase : public pObject {
     public:
@@ -173,18 +179,17 @@ namespace YSE {
       // Join or store what a message says. One message at a time: see textSender.
       void Carry(const textMessage& message, YSE::THREAD thread);
 
-      // Join `length` characters at `text` with the stored message and send the
-      // result. Only called with a non-empty stored message — the identity case
-      // never reaches here, because it must preserve the incoming type.
-      void Emit(const char* text, std::size_t length, YSE::THREAD thread);
+      // Join `text` with `affix`, the stored message, and send the result. Only
+      // called with a non-empty stored message — the identity case never reaches
+      // here, because it must preserve the incoming type.
+      void Emit(std::string_view text, std::string_view affix, YSE::THREAD thread);
 
-      // Replace the stored message with the `length` characters at `text`,
-      // trimmed of surrounding whitespace. Empty clears it (and makes the
-      // object the identity); longer than MESSAGE_CAPACITY is refused and the
-      // previous message kept. Runs on whichever thread sent the message, so it
-      // neither allocates nor logs: the buffer was reserved on the control
-      // thread.
-      void StoreText(const char* text, std::size_t length);
+      // Replace the stored message with `text`, trimmed of surrounding
+      // whitespace. Empty clears it (and makes the object the identity); longer
+      // than MESSAGE_CAPACITY is refused and the previous message kept. Runs on
+      // whichever thread sent the message, so it neither allocates nor logs: the
+      // buffer was reserved on the control thread.
+      void StoreText(std::string_view text);
 
       // Which side of the separator the stored message lands on. Fixed by the
       // derived constructor, so the join is one branch on a register.

@@ -49,9 +49,9 @@ namespace {
   }
 
   // What a cold inlet does with the numbers of its event. Outside of one there is nothing to keep.
-  void Remember(const void* where, int value, bool real = false) {
+  void Remember(const void* where, int value, bool real = false, bool none = false) {
     const std::uint64_t event = CurrentMessageEvent();
-    if (event != 0) Put(Stored(), {where, event, value, false, real});
+    if (event != 0) Put(Stored(), {where, event, value, false, real, none});
   }
   const storedInts::one* Recall(const void* where) {
     const std::uint64_t event = CurrentMessageEvent();
@@ -135,6 +135,21 @@ void coldRow::Set(const void* row, std::size_t inlet, int number) {
   Remember(static_cast<const char*>(row) + inlet, number);
 }
 
+void coldRow::Set(const void* row, std::size_t inlet, float number) {
+  Remember(static_cast<const char*>(row) + inlet, BitsOf(number), true);
+}
+
+void coldRow::SetNone(const void* row, std::size_t inlet) {
+  const void* const where = static_cast<const char*>(row) + inlet;
+  // Without a number there is nothing to take back, and then this takes no place of one. A
+  // message that waited can't tell: its own thread can have a number, and gets this afterwards.
+  if (tCarried != nullptr || Recall(where) != nullptr) Remember(where, 0, false, true);
+}
+
+float coldRow::value::Real() const {
+  return FloatOf(number);
+}
+
 std::size_t coldRow::Get(const void* row, std::size_t count, value* values) {
   const std::uint64_t event = CurrentMessageEvent();
   if (event == 0) return 0;
@@ -144,14 +159,15 @@ std::size_t coldRow::Get(const void* row, std::size_t count, value* values) {
   for (std::size_t i = 0; i < Filled(stored); i++) {
     const storedInts::one& one = stored.all[i];
     const std::size_t inlet = reinterpret_cast<std::uintptr_t>(one.where) - first;
-    if (one.event == event && inlet < count) values[found++] = {inlet, one.value};
+    if (one.event == event && inlet < count && !one.none)
+      values[found++] = {inlet, one.value, one.real};
   }
   return found;
 }
 
 bool coldRow::Get(const void* row, std::size_t inlet, int& number) {
   const storedInts::one* const stored = Recall(static_cast<const char*>(row) + inlet);
-  if (stored == nullptr) return false;
+  if (stored == nullptr || stored->none) return false;
   number = stored->value;
   return true;
 }
@@ -175,10 +191,10 @@ waitingInts* waitingInts::Keep() {
   waitingInts* place = openEvent::Current() != nullptr ? Claim() : nullptr;
   for (std::size_t back = Filled(stored); back > 0; back--) {
     const storedInts::one& one = stored.all[(stored.total - back) % storedInts::COUNT];
-    if (one.event != event) continue;
+    if (one.event != event || one.none) continue;
     if (place == nullptr) place = Claim();
     if (place == nullptr) return nullptr;
-    Add(place->ints_, {one.where, one.event, one.value, true, one.real});
+    Add(place->ints_, {one.where, one.event, one.value, true, one.real, false});
   }
   return place;
 }

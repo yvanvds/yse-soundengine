@@ -100,6 +100,13 @@ At most 32 items of at most 64 characters each. An argument that is too long
 is logged and the item left empty. A longer item arriving at an inlet is
 ignored and the item keeps its value.
 
+Two sources can send to one ``.combine`` at the same time, such as the host and
+a sequencer in the patch. The symbol then has the numbers that were stored in its
+own *logical event* (see :doc:`/patcher/messages`), and for the other items the
+last one that came in. Give each source a ``.combine`` of its own when both send
+words that differ. A host sends its items as one list into inlet 0, as each call
+is an event of its own.
+
 .. patcher-object:: .fromsymbol
 
 Each token of the message is split on the separator, and the pieces leave as
@@ -252,6 +259,13 @@ value too large to write in full is written with an exponent.
 At most 32 placeholders; more are logged and copied through as text. A word
 for a ``%s`` is at most 64 characters; a longer one is ignored and the
 previous value kept.
+
+Two sources can send to one ``.sprintf`` at the same time, such as the host and
+a sequencer in the patch. The message then has the numbers that were stored in
+its own *logical event* (see :doc:`/patcher/messages`), and for the other
+placeholders the last value that came in. Give each source a ``.sprintf`` of its
+own when both send words to a ``%s``. A host sends its values as one list into
+inlet 0, as each call is an event of its own.
 
 .. patcher-object:: .tolower
 

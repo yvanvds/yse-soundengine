@@ -223,13 +223,12 @@ void gDictUnpack::Unpack(YSE::THREAD thread) {
   // under the store's guard into slots sized at parse time — bounded
   // lookups and copies, no allocation. This is the whole of the time the
   // guard is held, so the sends run with no dict guard at all and a
-  // downstream `set` into this same dictionary is never the one thing the
-  // try-lock drops. Refused whole on a lost guard: no outlet fires with
-  // half a snapshot.
+  // downstream `set` into this same dictionary never finds the store busy. When
+  // the store is busy this comes again: no outlet fires with half a snapshot.
   {
-    const dictStoreGuard guard(store);
+    const dictStoreReader guard(store);
     if (!guard.Held()) {
-      Refuse();
+      if (!turns.Again(*this)) Refuse();
       return;
     }
     for (std::size_t i = 0; i < keys.size(); i++) {

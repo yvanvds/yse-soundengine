@@ -178,13 +178,13 @@ void gDictPrint::Dump() {
   // The snapshot: the dictionary as it stands right now, copied out under
   // its guard into rows reserved at construction — bounded assigns, no
   // allocation. Released before any line is posted, so the store is never
-  // held while the queue is being fed and a concurrent `set` never loses its
-  // try-lock to a printout. gDictIter's move, and what makes the dump one
-  // consistent document.
+  // held while the queue is being fed and a concurrent `set` never has to wait
+  // for a printout. gDictIter's move, and what makes the dump one consistent
+  // document.
   {
-    const dictStoreGuard guard(store);
+    const dictStoreReader guard(store);
     if (!guard.Held()) {
-      Refuse();
+      if (!turns.Again(*this)) Refuse();
       return;
     }
     snapshot.count = store->count;

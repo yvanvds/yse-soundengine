@@ -615,12 +615,14 @@ set(YSE_SRCS
   patcher/voiceSource.cpp
   patcher/coldInt.cpp
   patcher/coldOnce.cpp
+  patcher/coldText.cpp
   patcher/openEvent.cpp
   patcher/sendTexts.cpp
   patcher/pHandle.cpp
   patcher/pObject.cpp
   patcher/pRegistry.cpp
   patcher/textSender.cpp
+  patcher/storeLock.cpp
   patcher/textTurns.cpp
   patcher/waitingQueue.cpp
   patcher/io/fileBacklog.cpp
@@ -828,6 +830,7 @@ set_source_files_properties(
   patcher/voiceSource.cpp
   patcher/coldInt.cpp
   patcher/coldOnce.cpp
+  patcher/coldText.cpp
   patcher/openEvent.cpp
   patcher/sendTexts.cpp
   patcher/pObject.cpp
@@ -836,6 +839,7 @@ set_source_files_properties(
   patcher/inlet.cpp
   patcher/outlet.cpp
   patcher/textSender.cpp
+  patcher/storeLock.cpp
   patcher/textTurns.cpp
   patcher/waitingQueue.cpp
   patcher/parameters.cpp

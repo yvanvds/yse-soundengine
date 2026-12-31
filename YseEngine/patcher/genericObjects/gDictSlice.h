@@ -114,6 +114,7 @@ namespace YSE {
     PATCHER_CLASS(gDictSlice, YSE::OBJ::G_DICT_SLICE)
     _NO_MESSAGES
     _NO_CALCULATE
+    _USES_STORE
 
     _BANG_IN(BangIn)
     _LIST_IN(ListIn)
@@ -168,8 +169,8 @@ namespace YSE {
 
     /**
      *  @brief Messages refused so far — an unrecognised message, a reference
-     *         naming a dictionary this object is not bound to, or a lost
-     *         try-lock.
+     *         naming a dictionary this object is not bound to, or a busy store
+     *         and no place to wait for it.
      *
      *  A counter rather than a log line because the refusing thread may be
      *  the audio callback; ``gDict::Dropped``, for ``gDict``'s reason.
@@ -204,9 +205,16 @@ namespace YSE {
     // The split itself: snapshot the source store under its guard, write
     // each half from the snapshot under that target's guard alone, send the
     // references — remainder first, Max's right-to-left — after every guard
-    // is released. A lost guard anywhere refuses the whole split (counted)
-    // and sends nothing.
+    // is released. One that finds a dictionary busy sends nothing, and goes on at the
+    // next block where it was.
     void Slice(YSE::THREAD thread);
+
+    // Its two halves. False when a dictionary is busy.
+    bool TakeSlice();
+    bool TakeRemainder();
+
+    // For textTurns::Again: the slice is written, and `snapshot` still has the source.
+    static constexpr int REMAINDER = 1;
 
     // Whether one snapshot entry belongs to the slice: its key begins
     // "<path>::" with at least one character after the separator. Bounded

@@ -124,12 +124,12 @@ LIST_IN(ListIn) {
 void gArrayRandom::Pick(YSE::THREAD thread) {
   bool empty = false;
   {
-    const arrayStoreGuard guard(store);
+    const arrayStoreReader guard(store);
     if (!guard.Held()) {
       // The array's state is unknown, so neither outlet fires — and no draw
       // is taken, which keeps a seeded stream aligned with the elements
       // actually picked.
-      Refuse();
+      if (!turns.Again(*this)) Refuse();
       return;
     }
     const std::size_t size = store->count;
@@ -150,7 +150,7 @@ void gArrayRandom::Pick(YSE::THREAD thread) {
 
   // Outside the guard on purpose: a send runs the whole downstream graph,
   // which may well write into this same array, and inside the guard that
-  // write would be the one thing the try-lock drops.
+  // write would find the store busy.
   if (empty) {
     outputs[1].SendBang(thread);
     return;

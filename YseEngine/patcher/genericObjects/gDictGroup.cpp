@@ -174,9 +174,9 @@ void gDictGroup::Group(YSE::THREAD thread) {
   // dictionaries, and the same-store case would trip over its own try-lock.
   // Bounded assigns into rows reserved at construction — no allocation.
   {
-    const dictStoreGuard guard(sourceStore);
+    const dictStoreReader guard(sourceStore);
     if (!guard.Held()) {
-      Refuse();
+      if (!turns.Again(*this)) Refuse();
       return;
     }
     snapshot.count = sourceStore->count;
@@ -189,7 +189,7 @@ void gDictGroup::Group(YSE::THREAD thread) {
   if (!LeavesToSource(targetStore)) {
     const dictStoreGuard guard(targetStore);
     if (!guard.Held()) {
-      Refuse();
+      if (!turns.Again(*this)) Refuse();
       return;
     }
 

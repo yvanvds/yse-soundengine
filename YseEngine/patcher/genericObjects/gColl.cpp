@@ -756,57 +756,79 @@ void gColl::SendTyped(std::size_t pin, const std::string& text, YSE::THREAD thre
   outputs[pin].SendList(text, thread);
 }
 
-bool gColl::Output(std::size_t position, bool withAddress, YSE::THREAD thread) {
-  const turnText value(turns);
-  if (value.Get() == nullptr) return false;
-  std::optional<turnText> address;
-  bool numeric = false;
-  int index = 0;
-  {
-    storeGuard guard(store);
-    if (!guard.Held()) return false;
-    if (position >= store->count) return false;
+bool gColl::CopyOut(std::size_t position, bool withAddress, Outgoing& to) {
+  if (position >= store->count) return false;
 
-    // Copied out under the guard and sent after it: holding it across a
-    // synchronous fan-out would make a patch that wires an outlet back into
-    // this object's inlet lose its own message to the guard it is still
-    // holding. Both texts were reserved beforehand, so this allocates nothing.
-    const Entry& entry = store->entries[position];
-    value.Get()->assign(entry.value);
-    numeric = entry.numeric;
-    index = entry.index;
-    if (withAddress && !entry.numeric) {
-      address.emplace(turns);
-      if (address->Get() == nullptr) return false;
-      address->Get()->assign(entry.key);
-    }
+  // Copied out under the guard and sent after it: holding it across a
+  // synchronous fan-out would make a patch that wires an outlet back into
+  // this object's inlet meet the guard it is still holding. The texts are
+  // reserved beforehand, so this allocates nothing.
+  const Entry& entry = store->entries[position];
+  to.value.Get()->assign(entry.value);
+  to.numeric = entry.numeric;
+  to.index = entry.index;
+  if (withAddress && !entry.numeric) {
+    to.address.emplace(turns);
+    if (to.address->Get() == nullptr) return false;
+    to.address->Get()->assign(entry.key);
   }
-
-  // Address first: Max's right-to-left outlet order, the order .trigger and
-  // .bucket already fire in.
-  if (withAddress) {
-    if (numeric) {
-      outputs[1].SendInt(index, thread);
-    } else {
-      outputs[1].SendList(*address->Get(), thread);
-    }
-  }
-  SendTyped(0, *value.Get(), thread);
   return true;
 }
 
-void gColl::Recall(const Address& address, YSE::THREAD thread) {
-  int position = -1;
-  {
-    storeGuard guard(store);
-    if (!guard.Held()) return;
-    position = Find(address);
+void gColl::SendOut(const Outgoing& from, bool withAddress, YSE::THREAD thread) {
+  // Address first: Max's right-to-left outlet order, the order .trigger and
+  // .bucket already fire in.
+  if (withAddress) {
+    if (from.numeric) {
+      outputs[1].SendInt(from.index, thread);
+    } else if (from.address.has_value()) {
+      outputs[1].SendList(*from.address->Get(), thread);
+    }
   }
-  if (position < 0) return;
+  SendTyped(0, *from.value.Get(), thread);
+}
+
+void gColl::ComeAgain(int step) {
+  if (!turns.Again(*this, step)) turns.CountDrop();
+}
+
+void gColl::Dump(YSE::THREAD thread) {
+  // The guard is taken once per entry rather than once for the whole walk, so
+  // a patch whose dump target writes back into this object finds its own store
+  // free. Bounds are therefore re-read every step. A step that finds the store
+  // busy goes on from there at the next block.
+  for (int i = turns.Step();; i++) {
+    Outgoing entry(turns);
+    if (entry.value.Get() == nullptr) break;
+    {
+      const storeReader<collStore> guard(store);
+      if (!guard.Held()) {
+        ComeAgain(i);
+        return;
+      }
+      if (!CopyOut(static_cast<std::size_t>(i), true, entry)) break;
+    }
+    SendOut(entry, true, thread);
+  }
+  outputs[2].SendBang(thread);
+}
+
+void gColl::Recall(const Address& address, YSE::THREAD thread) {
+  Outgoing entry(turns);
+  if (entry.value.Get() == nullptr) return;
+  {
+    const storeReader<collStore> guard(store);
+    if (!guard.Held()) {
+      ComeAgain();
+      return;
+    }
+    const int position = Find(address);
+    if (position < 0 || !CopyOut(static_cast<std::size_t>(position), false, entry)) return;
+  }
 
   // No address outlet: Max sends one only for bang, dump, next, prev and sub,
   // and a patch that looked an address up already had it.
-  Output((std::size_t)position, false, thread);
+  SendOut(entry, false, thread);
 }
 
 // ─── commands ─────────────────────────────────────────────────────────────────
@@ -843,8 +865,11 @@ bool gColl::HandleCommand(const char* text, std::size_t length, YSE::THREAD thre
   if (TokenIs(word, wordLength, "store", 5)) {
     if (!haveAddress) return true;
     if (LeavesToSource(store)) return true;
-    storeGuard guard(store);
-    if (!guard.Held()) return true;
+    const storeWriter<collStore> guard(store);
+    if (!guard.Held()) {
+      ComeAgain();
+      return true;
+    }
     StoreAt(address, text + restBegin, restEnd - restBegin);
     return true;
   }
@@ -854,8 +879,11 @@ bool gColl::HandleCommand(const char* text, std::size_t length, YSE::THREAD thre
     // and there is no ordering among symbol addresses to insert into.
     if (!haveAddress || !address.numeric) return true;
     if (LeavesToSource(store)) return true;
-    storeGuard guard(store);
-    if (!guard.Held()) return true;
+    const storeWriter<collStore> guard(store);
+    if (!guard.Held()) {
+      ComeAgain();
+      return true;
+    }
     InsertAt(address.index, text + restBegin, restEnd - restBegin);
     return true;
   }
@@ -863,8 +891,11 @@ bool gColl::HandleCommand(const char* text, std::size_t length, YSE::THREAD thre
   if (TokenIs(word, wordLength, "append", 6)) {
     // Max: "an index that is one larger than the highest current index".
     if (LeavesToSource(store)) return true;
-    storeGuard guard(store);
-    if (!guard.Held()) return true;
+    const storeWriter<collStore> guard(store);
+    if (!guard.Held()) {
+      ComeAgain();
+      return true;
+    }
     Address next;
     next.numeric = true;
     next.index = HighestIndex() + 1;
@@ -876,8 +907,11 @@ bool gColl::HandleCommand(const char* text, std::size_t length, YSE::THREAD thre
     if (!haveAddress) return true;
     const bool renumber = TokenIs(word, wordLength, "delete", 6);
     if (LeavesToSource(store)) return true;
-    storeGuard guard(store);
-    if (!guard.Held()) return true;
+    const storeWriter<collStore> guard(store);
+    if (!guard.Held()) {
+      ComeAgain();
+      return true;
+    }
     const int position = Find(address);
     if (position >= 0) Erase((std::size_t)position, renumber);
     return true;
@@ -888,8 +922,11 @@ bool gColl::HandleCommand(const char* text, std::size_t length, YSE::THREAD thre
       pointer = 0; // this object's own
       return true;
     }
-    storeGuard guard(store);
-    if (!guard.Held()) return true;
+    const storeWriter<collStore> guard(store);
+    if (!guard.Held()) {
+      ComeAgain();
+      return true;
+    }
     // The strings keep their storage: only `count` says which entries are live,
     // so clearing is O(1) and the capacity a later store needs is still there.
     store->count = 0;
@@ -900,8 +937,11 @@ bool gColl::HandleCommand(const char* text, std::size_t length, YSE::THREAD thre
   if (TokenIs(word, wordLength, "length", 6)) {
     std::size_t live = 0;
     {
-      storeGuard guard(store);
-      if (!guard.Held()) return true;
+      const storeReader<collStore> guard(store);
+      if (!guard.Held()) {
+        ComeAgain();
+        return true;
+      }
       live = store->count;
     }
     outputs[0].SendInt((int)live, thread);
@@ -910,8 +950,11 @@ bool gColl::HandleCommand(const char* text, std::size_t length, YSE::THREAD thre
 
   if (TokenIs(word, wordLength, "goto", 4)) {
     if (!haveAddress) return true;
-    storeGuard guard(store);
-    if (!guard.Held()) return true;
+    const storeReader<collStore> guard(store);
+    if (!guard.Held()) {
+      ComeAgain();
+      return true;
+    }
     const int position = Find(address);
     // Max: "sets the pointer at a specific address, but does not trigger
     // output".
@@ -920,44 +963,50 @@ bool gColl::HandleCommand(const char* text, std::size_t length, YSE::THREAD thre
   }
 
   if (TokenIs(word, wordLength, "start", 5)) {
-    storeGuard guard(store);
-    if (!guard.Held()) return true;
+    const storeReader<collStore> guard(store);
+    if (!guard.Held()) {
+      ComeAgain();
+      return true;
+    }
     pointer = 0;
     return true;
   }
 
   if (TokenIs(word, wordLength, "end", 3)) {
-    storeGuard guard(store);
-    if (!guard.Held()) return true;
+    const storeReader<collStore> guard(store);
+    if (!guard.Held()) {
+      ComeAgain();
+      return true;
+    }
     pointer = store->count > 0 ? store->count - 1 : 0;
     return true;
   }
 
   if (TokenIs(word, wordLength, "next", 4) || TokenIs(word, wordLength, "prev", 4)) {
     const bool forward = TokenIs(word, wordLength, "next", 4);
-    std::size_t at = 0;
+    Outgoing entry(turns);
+    if (entry.value.Get() == nullptr) return true;
     {
-      storeGuard guard(store);
-      if (!guard.Held()) return true;
+      const storeReader<collStore> guard(store);
+      if (!guard.Held()) {
+        ComeAgain();
+        return true;
+      }
       if (store->count == 0) return true;
       if (pointer >= store->count) pointer = 0;
-      at = pointer;
+      const std::size_t at = pointer;
+      if (!CopyOut(at, true, entry)) return true;
       // Max steps the pointer after sending; stepping it here lands it on the
       // same entry and saves taking the guard a second time across a fan-out
       // that may have re-entered this object in the meantime.
       pointer = forward ? (at + 1) % store->count : (at == 0 ? store->count - 1 : at - 1);
     }
-    Output(at, true, thread);
+    SendOut(entry, true, thread);
     return true;
   }
 
   if (TokenIs(word, wordLength, "dump", 4)) {
-    // The guard is taken once per entry rather than once for the whole walk, so
-    // a patch whose dump target writes back into this object is not deadlocked
-    // out of its own store. Bounds are therefore re-read every step: Output()
-    // stops as soon as the position is past the end.
-    for (std::size_t i = 0; Output(i, true, thread); i++) {}
-    outputs[2].SendBang(thread);
+    Dump(thread);
     return true;
   }
 
@@ -1027,21 +1076,25 @@ bool gColl::HandleEditCommand(const char* word, std::size_t wordLength, const ch
     std::size_t dataEnd = 0;
     if (!ArgTail(text, argBegin, argEnd, 3, dataBegin, dataEnd)) return true;
 
-    bool replaced = false;
-    std::size_t at = 0;
+    Outgoing entry(turns);
+    bool sends = false;
     {
-      storeGuard guard(store);
-      if (!guard.Held()) return true;
+      const storeWriter<collStore> guard(store);
+      if (!guard.Held()) {
+        ComeAgain();
+        return true;
+      }
       const int found = Find(address);
       if (found < 0) return true;
-      at = (std::size_t)found;
-      replaced = Substitute(at, position, text + dataBegin, dataEnd - dataBegin);
+      const auto at = static_cast<std::size_t>(found);
+      const bool replaced = Substitute(at, position, text + dataBegin, dataEnd - dataBegin);
+      sends = isSub && replaced && entry.value.Get() != nullptr && CopyOut(at, true, entry);
     }
 
     // Max: sub is "the same as nsub, except that the message stored at the
     // specified address is sent out after the item has been substituted" — and
     // sub is the fifth trigger Max lists for the address outlet.
-    if (isSub && replaced) Output(at, true, thread);
+    if (sends) SendOut(entry, true, thread);
     return true;
   }
 
@@ -1057,8 +1110,11 @@ bool gColl::HandleEditCommand(const char* word, std::size_t wordLength, const ch
     const turnText sent(turns);
     if (sent.Get() == nullptr) return true;
     {
-      storeGuard guard(store);
-      if (!guard.Held()) return true;
+      const storeReader<collStore> guard(store);
+      if (!guard.Held()) {
+        ComeAgain();
+        return true;
+      }
       const int found = Find(address);
       if (found < 0) return true;
       if (!CaptureElement(store->entries[(std::size_t)found].value, position, *sent.Get())) {
@@ -1080,8 +1136,11 @@ bool gColl::HandleEditCommand(const char* word, std::size_t wordLength, const ch
     const turnText sent(turns);
     if (sent.Get() == nullptr) return true;
     {
-      storeGuard guard(store);
-      if (!guard.Held()) return true;
+      const storeReader<collStore> guard(store);
+      if (!guard.Held()) {
+        ComeAgain();
+        return true;
+      }
       if (!CaptureExtreme(element, wantMax, *sent.Get())) return true;
     }
     SendTyped(0, *sent.Get(), thread);
@@ -1098,8 +1157,11 @@ bool gColl::HandleEditCommand(const char* word, std::size_t wordLength, const ch
     (void)ReadIntArgument(text, argBegin, argEnd, 2, element);
 
     if (LeavesToSource(store)) return true;
-    storeGuard guard(store);
-    if (!guard.Held()) return true;
+    const storeWriter<collStore> guard(store);
+    if (!guard.Held()) {
+      ComeAgain();
+      return true;
+    }
     Sort(order != 1, element);
     return true;
   }
@@ -1113,8 +1175,11 @@ bool gColl::HandleEditCommand(const char* word, std::size_t wordLength, const ch
     if (!ReadAddress(text + begin, end - begin, second)) return true;
 
     if (LeavesToSource(store)) return true;
-    storeGuard guard(store);
-    if (!guard.Held()) return true;
+    const storeWriter<collStore> guard(store);
+    if (!guard.Held()) {
+      ComeAgain();
+      return true;
+    }
     const int a = Find(first);
     const int b = Find(second);
     // Both have to exist: there is no address for a missing entry to give the
@@ -1133,8 +1198,11 @@ bool gColl::HandleEditCommand(const char* word, std::size_t wordLength, const ch
     if (!ArgTail(text, argBegin, argEnd, 2, dataBegin, dataEnd)) return true;
 
     if (LeavesToSource(store)) return true;
-    storeGuard guard(store);
-    if (!guard.Held()) return true;
+    const storeWriter<collStore> guard(store);
+    if (!guard.Held()) {
+      ComeAgain();
+      return true;
+    }
     const int found = Find(address);
     if (found < 0) {
       // Max: "If the address does not yet exist, it is created."
@@ -1154,8 +1222,11 @@ bool gColl::HandleEditCommand(const char* word, std::size_t wordLength, const ch
     int index = 0;
     if (!ReadIntArgument(text, argBegin, argEnd, 1, index)) return true;
     if (LeavesToSource(store)) return true;
-    storeGuard guard(store);
-    if (!guard.Held()) return true;
+    const storeWriter<collStore> guard(store);
+    if (!guard.Held()) {
+      ComeAgain();
+      return true;
+    }
     Increment(index);
     return true;
   }
@@ -1170,8 +1241,11 @@ bool gColl::HandleEditCommand(const char* word, std::size_t wordLength, const ch
     ReadIntArgument(text, argBegin, argEnd, 1, first);
 
     if (LeavesToSource(store)) return true;
-    storeGuard guard(store);
-    if (!guard.Held()) return true;
+    const storeWriter<collStore> guard(store);
+    if (!guard.Held()) {
+      ComeAgain();
+      return true;
+    }
     Increment(first);
     return true;
   }
@@ -1183,8 +1257,11 @@ bool gColl::HandleEditCommand(const char* word, std::size_t wordLength, const ch
     ReadIntArgument(text, argBegin, argEnd, 1, first);
 
     if (LeavesToSource(store)) return true;
-    storeGuard guard(store);
-    if (!guard.Held()) return true;
+    const storeWriter<collStore> guard(store);
+    if (!guard.Held()) {
+      ComeAgain();
+      return true;
+    }
     Renumber(first);
     return true;
   }
@@ -1210,8 +1287,11 @@ bool gColl::HandleAliasCommand(const char* word, std::size_t wordLength, const c
     if (!ReadIntArgument(text, argBegin, argEnd, 2, index)) return true;
 
     if (LeavesToSource(store)) return true;
-    storeGuard guard(store);
-    if (!guard.Held()) return true;
+    const storeWriter<collStore> guard(store);
+    if (!guard.Held()) {
+      ComeAgain();
+      return true;
+    }
 
     if (!isDeassoc) {
       Associate(index, symbol, symbolLength);
@@ -1280,8 +1360,11 @@ bool gColl::HandleAliasCommand(const char* word, std::size_t wordLength, const c
     (void)ArgTail(text, argBegin, argEnd, 3, dataBegin, dataEnd);
 
     if (LeavesToSource(store)) return true;
-    storeGuard guard(store);
-    if (!guard.Held()) return true;
+    const storeWriter<collStore> guard(store);
+    if (!guard.Held()) {
+      ComeAgain();
+      return true;
+    }
 
     // Max defines the message by an equivalence — "the same effect as storing
     // the message at an int address, then using the assoc message to associate
@@ -1316,8 +1399,11 @@ bool gColl::HandleAliasCommand(const char* word, std::size_t wordLength, const c
     if (previous.numeric) return true;
 
     if (LeavesToSource(store)) return true;
-    storeGuard guard(store);
-    if (!guard.Held()) return true;
+    const storeWriter<collStore> guard(store);
+    if (!guard.Held()) {
+      ComeAgain();
+      return true;
+    }
 
     const int position = Find(previous);
     if (position < 0) return true;
@@ -1374,8 +1460,11 @@ bool gColl::RequestFile(FILE_OP op, const char* name, std::size_t length) {
 }
 
 bool gColl::Serialize() {
-  storeGuard guard(store);
-  if (!guard.Held()) return false;
+  const storeReader<collStore> guard(store);
+  if (!guard.Held()) {
+    ComeAgain();
+    return false;
+  }
 
   // clear() keeps the capacity reserved at construction, so every append below
   // writes into storage that already exists. FILE_TEXT_CAPACITY is the whole
@@ -1400,7 +1489,7 @@ bool gColl::Serialize() {
 }
 
 bool gColl::LoadFrom(const char* text, std::size_t length) {
-  storeGuard guard(store);
+  const storeWriter<collStore> guard(store);
   if (!guard.Held()) return false;
 
   // Max's read replaces the contents. The strings keep their storage — only
@@ -1498,7 +1587,13 @@ void gColl::DeliverFileResult(const fileResult& result, YSE::THREAD thread) {
   // happened. A failed read reports by the outlet staying silent.
   if (result.op != FILE_OP::READ || result.tag != FILE_TAG_READ) return;
   if (!result.ok || result.bytes == nullptr) return;
-  if (!LoadFrom(result.bytes, result.byteCount)) return;
+  if (!LoadFrom(result.bytes, result.byteCount)) {
+    // Somebody is using the collection, and these bytes are gone after this. So the file is
+    // read once more, as a message, which can wait for its turn here.
+    const std::string again("readagain"); // short enough to take no memory
+    inputs[0].SetList(again, thread);
+    return;
+  }
 
   // Max: "sent out when coll has finished reading in a file of data". After the
   // contents are in place, so a patch that reacts to the bang by asking for an
@@ -1511,15 +1606,19 @@ void gColl::DeliverFileResult(const fileResult& result, YSE::THREAD thread) {
 BANG_IN(BangIn) {
   (void)inlet;
   // Max: "triggers output of data at current pointer position".
-  std::size_t at = 0;
+  Outgoing entry(turns);
+  if (entry.value.Get() == nullptr) return;
   {
-    storeGuard guard(store);
-    if (!guard.Held()) return;
+    const storeReader<collStore> guard(store);
+    if (!guard.Held()) {
+      ComeAgain();
+      return;
+    }
     if (store->count == 0) return;
     if (pointer >= store->count) pointer = 0;
-    at = pointer;
+    if (!CopyOut(pointer, true, entry)) return;
   }
-  Output(at, true, thread);
+  SendOut(entry, true, thread);
 }
 
 INT_IN(IntIn) {
@@ -1565,8 +1664,11 @@ LIST_IN(ListIn) {
   // `store` is how a symbol address is written.
   if (address.numeric && restBegin < restEnd) {
     if (LeavesToSource(store)) return;
-    storeGuard guard(store);
-    if (!guard.Held()) return;
+    const storeWriter<collStore> guard(store);
+    if (!guard.Held()) {
+      ComeAgain();
+      return;
+    }
     StoreAt(address, text + restBegin, restEnd - restBegin);
     return;
   }
@@ -1587,7 +1689,7 @@ bool gColl::DumpState(nlohmann::json::value_type& json) {
   // single writer would mean the collection silently stopped being saved the
   // day that one object was deleted from the patch. Restoring is where the
   // duplication is resolved — see RestoreState.
-  const saveGuard guard(store->busy);
+  const storeReader<collStore> guard(store, storeSave());
   if (!guard.Held()) return false;
   if (store->count == 0) return true;
 
@@ -1616,8 +1718,7 @@ void gColl::RestoreState(const nlohmann::json::value_type& json) {
   const auto stored = json.find("entries");
   if (stored == json.end() || !stored->is_array()) return;
 
-  storeGuard guard(store);
-  if (!guard.Held()) return;
+  const storeWriter<collStore> guard(store, storeWait());
 
   store->count = 0;
   pointer = 0;
@@ -1643,21 +1744,21 @@ void gColl::RestoreState(const nlohmann::json::value_type& json) {
 // ─── diagnostics ──────────────────────────────────────────────────────────────
 
 std::string gColl::KeyAt(std::size_t position) const {
-  storeGuard guard(store);
+  const storeReader<collStore> guard(store);
   if (!guard.Held()) return std::string();
   if (position >= store->count) return std::string();
   return store->entries[position].key;
 }
 
 std::string gColl::ValueAt(std::size_t position) const {
-  storeGuard guard(store);
+  const storeReader<collStore> guard(store);
   if (!guard.Held()) return std::string();
   if (position >= store->count) return std::string();
   return store->entries[position].value;
 }
 
 std::string gColl::AliasAt(std::size_t position) const {
-  storeGuard guard(store);
+  const storeReader<collStore> guard(store);
   if (!guard.Held()) return std::string();
   if (position >= store->count) return std::string();
   return store->entries[position].alias;
@@ -1667,7 +1768,7 @@ std::string gColl::Lookup(const std::string& key) const {
   Address address;
   if (!ReadAddress(key.c_str(), key.size(), address)) return std::string();
 
-  storeGuard guard(store);
+  const storeReader<collStore> guard(store);
   if (!guard.Held()) return std::string();
   const int position = Find(address);
   if (position < 0) return std::string();

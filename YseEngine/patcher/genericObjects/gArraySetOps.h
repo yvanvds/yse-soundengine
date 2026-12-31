@@ -78,10 +78,10 @@ namespace YSE {
      *  against the right store under *that* guard alone. Two guards at once
      *  would put a lock-ordering obligation on every pair of objects naming
      *  the same two arrays — and the same-store case, ``.array.union chord
-     *  chord``, would trip over its own try-lock and refuse every ask. Either
-     *  guard lost is the operation dropped whole and counted, the store's
-     *  rule; the two holds are two moments, so a write landing between them
-     *  shows in the result exactly as it would had the ask arrived after it.
+     *  chord``, would trip over its own try-lock and refuse every ask. When
+     *  either is busy the whole operation comes again later; the two holds are
+     *  two moments, so a write landing between them shows in the result exactly
+     *  as it would had the ask arrived after it.
      *
      *  ### Real-time behaviour
      *

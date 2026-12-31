@@ -218,6 +218,21 @@ LIST_IN(ListIn) {
 }
 
 void gDictSlice::Slice(YSE::THREAD thread) {
+  // One that found the remainder's dictionary busy has written the slice, and the source can
+  // be that same dictionary. So it goes on with the snapshot it took then.
+  if (turns.Step() != REMAINDER && !TakeSlice()) return;
+  if (!TakeRemainder()) return;
+
+  // Outside every guard on purpose: a send runs the whole downstream graph,
+  // which may well store into any of these dictionaries. Remainder before
+  // slice — Max's universal right-to-left outlet order — and silent per
+  // outlet for an unnamed target, which has no name to pass on. gDict's
+  // rule for an unnamed reference.
+  if (!remainderReference.empty()) outputs[1].SendList(remainderReference, thread);
+  if (!sliceReference.empty()) outputs[0].SendList(sliceReference, thread);
+}
+
+bool gDictSlice::TakeSlice() {
   // Copy the source dictionary out under its guard, so no target store's
   // guard is ever nested inside it: two guards at once would put a
   // lock-ordering obligation on every pair of objects naming the same two
@@ -225,10 +240,10 @@ void gDictSlice::Slice(YSE::THREAD thread) {
   // or remainder) would trip over their own try-lock. Bounded assigns into
   // rows reserved at construction — no allocation.
   {
-    const dictStoreGuard guard(sourceStore);
+    const dictStoreReader guard(sourceStore);
     if (!guard.Held()) {
-      Refuse();
-      return;
+      if (!turns.Again(*this)) Refuse();
+      return false;
     }
     snapshot.count = sourceStore->count;
     for (std::size_t i = 0; i < sourceStore->count; i++) {
@@ -247,8 +262,8 @@ void gDictSlice::Slice(YSE::THREAD thread) {
   if (!LeavesToSource(sliceStore)) {
     const dictStoreGuard guard(sliceStore);
     if (!guard.Held()) {
-      Refuse();
-      return;
+      if (!turns.Again(*this)) Refuse();
+      return false;
     }
     for (std::size_t i = 0; i < sliceStore->count; i++) {
       sliceStore->entries[i].key.clear();
@@ -270,6 +285,10 @@ void gDictSlice::Slice(YSE::THREAD thread) {
     }
   }
 
+  return true;
+}
+
+bool gDictSlice::TakeRemainder() {
   // The remainder half: everything else, keys unchanged — including an
   // entry stored at exactly the path, which is a leaf value, not a
   // sub-tree. When both targets bind one name this second write replaces
@@ -278,8 +297,8 @@ void gDictSlice::Slice(YSE::THREAD thread) {
   if (!LeavesToSource(remainderStore)) {
     const dictStoreGuard guard(remainderStore);
     if (!guard.Held()) {
-      Refuse();
-      return;
+      if (!turns.Again(*this, REMAINDER)) Refuse();
+      return false;
     }
     for (std::size_t i = 0; i < remainderStore->count; i++) {
       remainderStore->entries[i].key.clear();
@@ -299,12 +318,5 @@ void gDictSlice::Slice(YSE::THREAD thread) {
       }
     }
   }
-
-  // Outside every guard on purpose: a send runs the whole downstream graph,
-  // which may well store into any of these dictionaries. Remainder before
-  // slice — Max's universal right-to-left outlet order — and silent per
-  // outlet for an unnamed target, which has no name to pass on. gDict's
-  // rule for an unnamed reference.
-  if (!remainderReference.empty()) outputs[1].SendList(remainderReference, thread);
-  if (!sliceReference.empty()) outputs[0].SendList(sliceReference, thread);
+  return true;
 }

@@ -301,6 +301,12 @@ These objects depend on this:
    message that sends it. An element that this event did not store has the
    last value that came in.
 
+``.join``, ``.sprintf``, ``.combine``, ``.prepend``, ``.append``, ``.substitute``, ``.dict.pack``
+   Do the same with what they make of their inlets: a list, a text, a
+   dictionary. Only a number belongs to an event here. An inlet that got a word
+   or a list of more than one item has the last one that came in, whoever sent
+   it.
+
 ``.bag``
    Adds or removes a number by the flag that was stored in the same event. If
    there was none, by the last flag that came in.

@@ -233,13 +233,13 @@ void gDictRoute::Route(YSE::THREAD thread) {
   // A bounded scan — at most MAX_ENTRIES rows per key — and nothing else,
   // so the guard is held for exactly the question. Released before the
   // send, which runs the whole downstream subgraph and may well store into
-  // this same dictionary; inside the guard that store would be the one
-  // thing the try-lock drops.
+  // this same dictionary; inside the guard that store would find the store
+  // busy.
   int hit = -1;
   {
-    const dictStoreGuard guard(store);
+    const dictStoreReader guard(store);
     if (!guard.Held()) {
-      Refuse();
+      if (!turns.Again(*this)) Refuse();
       return;
     }
     for (std::size_t i = 0; i < keys.size(); i++) {

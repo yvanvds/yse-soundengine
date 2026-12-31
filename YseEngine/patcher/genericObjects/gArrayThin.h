@@ -76,10 +76,10 @@ namespace YSE {
      *  the audio thread should pay.) Yes, a thin renumbers under every other
      *  object on the name, exactly as ``.array.remove`` and
      *  ``.array.filter`` do — renumbering is what a removal is. A writer on
-     *  another thread loses the try-lock while the thin holds it (dropped
-     *  and counted, the store's rule), and both sends happen after the guard
-     *  is released, so a write they trigger changes what the *next* thin
-     *  sees, never the one in flight.
+     *  another thread finds the store busy while the thin holds it
+     *  (``storeLock``), and both sends happen after the guard is released, so a
+     *  write they trigger changes what the *next* thin sees, never the one in
+     *  flight.
      *
      *  ### What arrives, and what leaves
      *
@@ -106,10 +106,10 @@ namespace YSE {
      *    outlet emits ``array <name>``** — right to left, ``.array.replace``'s
      *    announcement — because the count is the only way a patch can tell
      *    thinned-nothing from thinned-a-lot: a thin that removed nothing
-     *    still landed and reports 0, where a refused one (a lost try-lock, a
-     *    malformed tolerance) reports nothing on either outlet. An unnamed
-     *    object still counts — an answer is a value, not an identity — but
-     *    has no name to pass on, so the reference stays silent.
+     *    still landed and reports 0, where a refused one (a malformed
+     *    tolerance) reports nothing on either outlet. An unnamed object still
+     *    counts — an answer is a value, not an identity — but has no name to
+     *    pass on, so the reference stays silent.
      *
      *  ### Real-time behaviour
      *
@@ -169,9 +169,8 @@ namespace YSE {
       void StoreTolerance(float value);
 
       // The thin itself: validate the stored tolerance, compact under one
-      // hold of the store's guard, release, then announce. A lost guard or a
-      // malformed tolerance (a negative creation argument) refuses the
-      // message whole.
+      // hold of the store's guard, release, then announce. A malformed
+      // tolerance (a negative creation argument) refuses the message whole.
       void Thin(YSE::THREAD thread);
 
       // The scan: every element near the last survivor before it is

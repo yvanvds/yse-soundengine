@@ -330,6 +330,47 @@ dictStore::dictStore() {
   }
 }
 
+std::size_t dictStore::Make(void* store, const textMessage& change) {
+  dictStore& dict = *static_cast<dictStore*>(store);
+  switch (change.what) {
+  case SET: {
+    const auto pathLength = static_cast<std::size_t>(change.number);
+    const auto valueBegin = static_cast<std::size_t>(change.second);
+    return DictStoreAt(dict, change.text, pathLength, change.text + valueBegin,
+                       change.length - valueBegin)
+               ? 0
+               : 1;
+  }
+  case ERASE: {
+    const std::size_t at = DictFind(dict, change.text, change.length);
+    if (at >= dict.count) return 1;
+    DictEraseAt(dict, at);
+    return 0;
+  }
+  default: {
+    // The rows keep their reserved storage; only the live count is dropped, so a
+    // clear cannot be what makes the next store allocate.
+    for (std::size_t i = 0; i < dict.count; i++) {
+      dict.entries[i].key.clear();
+      dict.entries[i].value.clear();
+    }
+    dict.count = 0;
+    std::size_t refused = 0;
+    for (std::size_t at = 0; at < change.length;) {
+      dictPackEntry entry;
+      std::memcpy(&entry, change.text + at, sizeof entry);
+      at += sizeof entry;
+      if (!DictStoreAt(dict, change.text + at, entry.keyLength, change.text + at + entry.keyLength,
+                       entry.valueLength)) {
+        refused++;
+      }
+      at += static_cast<std::size_t>(entry.keyLength) + entry.valueLength;
+    }
+    return refused;
+  }
+  }
+}
+
 std::size_t YSE::PATCHER::DictFind(const dictStore& store, const char* key, std::size_t keyLength) {
   for (std::size_t i = 0; i < store.count; i++) {
     const dictEntry& entry = store.entries[i];
@@ -806,15 +847,8 @@ void gDict::HandleSet(const std::string& text, std::size_t argOffset) {
   while (valueEnd > valueBegin && IsSelectorSeparator(text[valueEnd - 1]))
     valueEnd--;
 
-  const dictStoreGuard guard(store);
-  if (!guard.Held()) {
-    Refuse();
-    return;
-  }
-  if (!DictStoreAt(*store, text.c_str() + begin, length, text.c_str() + valueBegin,
-                   valueEnd - valueBegin)) {
-    Refuse();
-  }
+  Change({text.c_str() + begin, valueEnd - begin, 0, dictStore::SET, static_cast<int>(length), 0.f,
+          nullptr, static_cast<int>(valueBegin - begin)});
 }
 
 void gDict::HandleGet(const std::string& text, std::size_t argOffset, YSE::THREAD thread) {
@@ -827,9 +861,9 @@ void gDict::HandleGet(const std::string& text, std::size_t argOffset, YSE::THREA
 
   bool found = false;
   {
-    const dictStoreGuard guard(store);
+    const dictStoreReader guard(store);
     if (!guard.Held()) {
-      Refuse();
+      if (!turns.Again(*this)) Refuse();
       return;
     }
     const std::size_t at = DictFind(*store, text.c_str() + begin, length);
@@ -844,7 +878,7 @@ void gDict::HandleGet(const std::string& text, std::size_t argOffset, YSE::THREA
 
   // Outside the guard on purpose: the send runs the whole downstream graph,
   // which may well store into this same dictionary, and inside the guard that
-  // store would be the one thing the try-lock drops.
+  // would find the store busy.
   if (!found) {
     outputs[2].SendBang(thread);
     return;
@@ -867,41 +901,24 @@ void gDict::HandleDelete(const std::string& text, std::size_t argOffset) {
     return;
   }
 
-  const dictStoreGuard guard(store);
-  if (!guard.Held()) {
-    Refuse();
-    return;
-  }
-  const std::size_t at = DictFind(*store, text.c_str() + begin, length);
-  if (at >= store->count) {
-    Refuse();
-    return;
-  }
-  DictEraseAt(*store, at);
+  Change({text.c_str() + begin, length, 0, dictStore::ERASE});
 }
 
 void gDict::HandleClear() {
   if (LeavesToSource(store)) return;
-  const dictStoreGuard guard(store);
-  if (!guard.Held()) {
-    Refuse();
-    return;
-  }
-  // The rows keep their reserved storage; only the live count is dropped, so a
-  // clear cannot be what makes the next store allocate.
-  for (std::size_t i = 0; i < store->count; i++) {
-    store->entries[i].key.clear();
-    store->entries[i].value.clear();
-  }
-  store->count = 0;
+  Change({nullptr, 0, 0, dictStore::EMPTY});
+}
+
+void gDict::Change(const textMessage& change) {
+  dropped.fetch_add(store.Change(change), std::memory_order_relaxed);
 }
 
 void gDict::HandleGetSize(YSE::THREAD thread) {
   std::size_t size = 0;
   {
-    const dictStoreGuard guard(store);
+    const dictStoreReader guard(store);
     if (!guard.Held()) {
-      Refuse();
+      if (!turns.Again(*this)) Refuse();
       return;
     }
     size = store->count;
@@ -912,9 +929,9 @@ void gDict::HandleGetSize(YSE::THREAD thread) {
 void gDict::HandleGetKeys(YSE::THREAD thread) {
   keyScratch.Clear();
   {
-    const dictStoreGuard guard(store);
+    const dictStoreReader guard(store);
     if (!guard.Held()) {
-      Refuse();
+      if (!turns.Again(*this)) Refuse();
       return;
     }
     for (std::size_t i = 0; i < store->count; i++) {
@@ -952,7 +969,7 @@ bool gDict::DumpState(nlohmann::json::value_type& json) {
   // identical, and a single writer would mean the dictionary silently stopped
   // being saved the day that one object was deleted from the patch. Restoring
   // is where the duplication is resolved — see RestoreState.
-  const saveGuard guard(store->busy);
+  const dictStoreReader guard(store, storeSave());
   if (!guard.Held()) return false;
   if (store->count == 0) return true;
 
@@ -994,8 +1011,7 @@ void gDict::RestoreState(const nlohmann::json::value_type& json) {
     }
   }
 
-  const dictStoreGuard guard(store);
-  if (!guard.Held()) return;
+  const dictStoreGuard guard(store, storeWait());
   // A store some .dict.* binder created and filled before any .dict arrived is
   // live data, and the first .dict adopts it rather than rewinding it — the
   // same promise the creator rule made (issue #1250). A store loaded from this
@@ -1007,7 +1023,7 @@ void gDict::RestoreState(const nlohmann::json::value_type& json) {
 // ─── diagnostics ──────────────────────────────────────────────────────────────
 
 std::string gDict::Lookup(const std::string& path) const {
-  const dictStoreGuard guard(store);
+  const dictStoreReader guard(store);
   if (!guard.Held()) return std::string();
   const std::size_t at = DictFind(*store, path.c_str(), path.size());
   if (at >= store->count) return std::string();
@@ -1015,7 +1031,7 @@ std::string gDict::Lookup(const std::string& path) const {
 }
 
 std::string gDict::KeyAt(std::size_t position) const {
-  const dictStoreGuard guard(store);
+  const dictStoreReader guard(store);
   if (!guard.Held()) return std::string();
   if (position >= store->count) return std::string();
   return store->entries[position].key;

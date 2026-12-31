@@ -53,12 +53,12 @@ namespace YSE {
      *  **there is no walk to be in the middle of.** However many atoms one
      *  message carries, every slide and every append they cause is one hold
      *  of the store's guard, so the array is never observable mid-slide. A
-     *  writer on another thread loses the try-lock while the collect holds
-     *  it (dropped and counted, the store's rule), and both sends happen
-     *  after the guard is released, so a write they trigger changes what the
-     *  *next* collect sees, never the one in flight. A foreign writer that
-     *  grew the array past the window between messages is simply trimmed by
-     *  the next trigger — oldest first, under that trigger's own hold.
+     *  writer on another thread finds the store busy while the collect holds it
+     *  (``storeLock``), and both sends happen after the guard is released, so a
+     *  write they trigger changes what the *next* collect sees, never the one
+     *  in flight. A foreign writer that grew the array past the window between
+     *  messages is simply trimmed by the next trigger — oldest first, under
+     *  that trigger's own hold.
      *
      *  ### The window leaves when it is full — ``.zl stream``'s rule
      *

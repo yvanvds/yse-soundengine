@@ -180,9 +180,9 @@ void gDictJoin::Join(YSE::THREAD thread) {
   //
   // The left dictionary first, copied whole: the base of the join.
   {
-    const dictStoreGuard guard(leftStore);
+    const dictStoreReader guard(leftStore);
     if (!guard.Held()) {
-      Refuse();
+      if (!turns.Again(*this)) Refuse();
       return;
     }
     merged.count = leftStore->count;
@@ -196,18 +196,20 @@ void gDictJoin::Join(YSE::THREAD thread) {
   // of the same key path, which is exactly "the right overwrites the left".
   // Two full dictionaries can join to more than MAX_ENTRIES — an entry past
   // the bound is refused whole and counted, never truncated, and the rest of
-  // the join still lands: the partial merge the docs promise.
+  // the join still lands: the partial merge the docs promise. Counted at the end, as
+  // the whole join is done again when it finds the target busy.
+  std::uint64_t refused = 0;
   {
-    const dictStoreGuard guard(rightStore);
+    const dictStoreReader guard(rightStore);
     if (!guard.Held()) {
-      Refuse();
+      if (!turns.Again(*this)) Refuse();
       return;
     }
     for (std::size_t i = 0; i < rightStore->count; i++) {
       const dictEntry& entry = rightStore->entries[i];
       if (!DictStoreAt(merged, entry.key.data(), entry.key.size(), entry.value.data(),
                        entry.value.size())) {
-        Refuse();
+        refused++;
       }
     }
   }
@@ -220,7 +222,7 @@ void gDictJoin::Join(YSE::THREAD thread) {
   if (!LeavesToSource(targetStore)) {
     const dictStoreGuard guard(targetStore);
     if (!guard.Held()) {
-      Refuse();
+      if (!turns.Again(*this)) Refuse();
       return;
     }
     for (std::size_t i = 0; i < targetStore->count; i++) {
@@ -233,6 +235,8 @@ void gDictJoin::Join(YSE::THREAD thread) {
       targetStore->entries[i].value.assign(merged.entries[i].value);
     }
   }
+
+  dropped.fetch_add(refused, std::memory_order_relaxed);
 
   // Outside every guard on purpose: the send runs the whole downstream
   // graph, which may well store into any of these dictionaries. An unnamed

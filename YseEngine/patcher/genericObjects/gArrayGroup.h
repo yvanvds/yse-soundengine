@@ -175,8 +175,8 @@ namespace YSE {
       // The grouping itself: snapshot the store under its guard, bucket the
       // snapshot by spelling, prove every bucket fits a cord, then emit one
       // send per bucket with no guard held and bang the done outlet after the
-      // last. Refuses (counted) on a lost guard or a bucket that cannot leave
-      // whole — see the class notes on each.
+      // last. Comes again later when the store is busy. Refuses (counted) a
+      // bucket that cannot leave whole — see the class notes on each.
       void Group(YSE::THREAD thread);
 
       // What the buckets are built from: the array as it stood at the

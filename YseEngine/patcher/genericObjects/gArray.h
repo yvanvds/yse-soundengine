@@ -33,9 +33,10 @@ namespace YSE {
      *    dispatches on ``T_DSP`` — "the audio thread pushes onto an array" is the
      *    normal case. ``std::mutex`` is out by the engine's standing rule, and a
      *    seqlock is out because several objects on one name means there is no
-     *    single writer. ``busy`` is claimed with one ``exchange`` and the loser
-     *    **drops** its operation rather than spinning. ``.value``'s guard, for
-     *    ``.value``'s reason.
+     *    single writer. So nobody waits (``storeLock``, issue #1717): any number
+     *    of objects read at once, an ``append`` that finds the store busy is
+     *    left there for the thread that has it, and what needs an answer comes
+     *    again at the next block (``textTurns::Again``).
      *  - **Refusal, never truncation.** An element past its capacity, an index
      *    past the end, or a push onto a full array is refused whole and counted
      *    (``gArray::Dropped``) rather than logged — formatting a log line builds
@@ -100,9 +101,18 @@ namespace YSE {
 
       arrayStore();
 
-      // Claimed with a single exchange by readers and writers alike; the loser
-      // drops. `.value`'s guard, for `.value`'s reason.
-      std::atomic<bool> busy{false};
+      // A change that `storeBinding::Change` can leave here, in textMessage::what.
+      enum : int {
+        SET, // `text` is the element, `number` its index
+        APPEND, // `text` is a list of elements
+        INSERT, // the same, and `number` is where
+        ERASE, // `number` is the index
+        EMPTY
+      };
+      static std::size_t Make(void* store, const textMessage& change);
+
+      // Who uses the table: any number that read it, or one that changes it.
+      storeLock lock{this, &arrayStore::Make};
 
       // The table. Sized to MAX_ELEMENTS when the store is built and never
       // resized; only the first `count` elements are live.
@@ -129,40 +139,13 @@ namespace YSE {
       storeUsers users;
     };
 
-    /**
-     *  @brief Non-blocking exclusive access to an ``arrayStore``.
-     *
-     *  ``Held()`` is false when another thread had the table — the caller then
-     *  does nothing at all. Never waits, never allocates. Do not hold one across
-     *  an outlet send: the send runs the whole downstream graph, which may well
-     *  push onto this same array, and inside the guard that push would be the one
-     *  thing the try-lock drops.
-     *
-     *  A class of its own rather than a shared one, which is the arrangement
-     *  ``gValue``'s ``valueSlotGuard``, ``gColl``'s ``storeGuard`` and
-     *  ``gDict``'s ``dictStoreGuard`` already established: each store type names
-     *  its own guard so a caller cannot take the wrong table's flag, and the
-     *  bodies are four lines each.
-     */
-    class arrayStoreGuard {
-    public:
-      explicit arrayStoreGuard(const storeBinding<arrayStore>& binding)
-        : held_(binding.TryHold()) {}
-      ~arrayStoreGuard() {
-        if (held_ != nullptr) held_->busy.store(false, std::memory_order_release);
-      }
-      arrayStoreGuard(const arrayStoreGuard&) = delete;
-      arrayStoreGuard& operator=(const arrayStoreGuard&) = delete;
-      arrayStoreGuard(arrayStoreGuard&&) = delete;
-      arrayStoreGuard& operator=(arrayStoreGuard&&) = delete;
+    /** @brief The guard of an object that changes an array (``storeWriter``). Do not hold one
+     *         across a send: that runs the whole downstream graph, which can use this same
+     *         array. */
+    using arrayStoreGuard = storeWriter<arrayStore>;
 
-      bool Held() const {
-        return held_ != nullptr;
-      }
-
-    private:
-      arrayStore* held_;
-    };
+    /** @brief The same for one that only reads it. */
+    using arrayStoreReader = storeReader<arrayStore>;
 
     /** @brief The message word an array reference travels as, matching Max's
      *         ``array <name>`` and ``.dict``'s ``dictionary <name>``. */
@@ -424,6 +407,7 @@ namespace YSE {
     PATCHER_CLASS(gArray, YSE::OBJ::G_ARRAY)
     _NO_MESSAGES
     _NO_CALCULATE
+    _USES_STORE
 
     _BANG_IN(BangIn)
     _LIST_IN(ListIn)
@@ -479,7 +463,8 @@ namespace YSE {
 
     /**
      *  @brief Messages refused so far — an index out of range, an over-long
-     *         element, a push onto a full array, or a lost try-lock.
+     *         element, a push onto a full array, or a busy store and no place
+     *         to wait for it.
      *
      *  A counter rather than a log line because the refusing thread may be the
      *  audio callback; ``.zl``'s ``Dropped()``, for ``.zl``'s reason.
@@ -524,6 +509,10 @@ namespace YSE {
     void HandleClear();
     void HandleGetSize(YSE::THREAD thread);
     void HandleGetValue(YSE::THREAD thread);
+
+    // Make a change of arrayStore::Make, now or as soon as the store is free, and count what
+    // was refused.
+    void Change(const textMessage& change);
 
     // Rebuild `reference` from the current name. Control thread only.
     void RefreshReference();

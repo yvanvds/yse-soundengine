@@ -103,6 +103,7 @@ namespace YSE {
     PATCHER_CLASS(gDictGroup, YSE::OBJ::G_DICT_GROUP)
     _NO_MESSAGES
     _NO_CALCULATE
+    _USES_STORE
 
     _BANG_IN(BangIn)
     _LIST_IN(ListIn)
@@ -146,8 +147,8 @@ namespace YSE {
     /**
      *  @brief Messages and entries refused so far — an unrecognised message,
      *         a reference naming a dictionary this object is not bound to, a
-     *         lost try-lock, an entry without a group, or a composed path
-     *         past ``KEY_CAPACITY``.
+     *         busy store and no place to wait for it, an entry without a group,
+     *         or a composed path past ``KEY_CAPACITY``.
      *
      *  A counter rather than a log line because the refusing thread may be
      *  the audio callback; ``gDict::Dropped``, for ``gDict``'s reason.
@@ -180,8 +181,8 @@ namespace YSE {
 
     // The grouping itself: snapshot the source store under its guard, resolve
     // every group against the snapshot, replace the target under that guard
-    // alone, send the target's reference after both are released. Refuses
-    // (counted) on a lost guard; skips (counted) entries without a group or
+    // alone, send the target's reference after both are released. Comes again
+    // later when a store is busy; skips (counted) entries without a group or
     // with a composed path past KEY_CAPACITY.
     void Group(YSE::THREAD thread);
 

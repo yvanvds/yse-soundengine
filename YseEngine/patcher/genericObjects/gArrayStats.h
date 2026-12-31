@@ -56,8 +56,8 @@ namespace YSE {
      *  statistics. ``gArrayEndsRemover``'s empty outlet, for the same reason:
      *  "no data" is a state a patch must be able to route on, not an error,
      *  and a sentinel value would be indistinguishable from a real answer. A
-     *  lost try-lock is neither: the array's state is unknown, so it is a
-     *  counted refusal and no outlet fires.
+     *  busy store is neither: the array's state is unknown, so no outlet fires
+     *  until the message comes again (``textTurns::Again``).
      *
      *  ### One guard hold — the concurrent-write answer, once more
      *
@@ -66,14 +66,13 @@ namespace YSE {
      *  walk to be in the middle of**. The whole reduction — collecting the
      *  numeric elements, sorting a scratch, counting runs — happens under one
      *  hold of the store's guard, so the statistic reported is the array as it
-     *  stood at the trigger; a writer on another thread loses the try-lock
-     *  while the reduction holds it (dropped and counted, the store's rule),
-     *  and the answer is sent after the guard is released, so a write the
-     *  answer triggers changes what the *next* ask sees, never the one in
-     *  flight. ``median`` and ``mode`` sort **a scratch the object owns**,
-     *  never the shared store — a statistic must not reorder the array under
-     *  everything else reading it; ``.array.sort`` is the object that exists
-     *  to do that.
+     *  stood at the trigger; a writer on another thread finds the store busy
+     *  while the reduction holds it (``storeLock``), and the answer is sent
+     *  after the guard is released, so a write the answer triggers changes what
+     *  the *next* ask sees, never the one in flight. ``median`` and ``mode``
+     *  sort **a scratch the object owns**, never the shared store — a statistic
+     *  must not reorder the array under everything else reading it;
+     *  ``.array.sort`` is the object that exists to do that.
      *
      *  ### Real-time behaviour
      *

@@ -1,7 +1,9 @@
 #pragma once
+#include "storeLock.h"
 #include "storeUsers.h"
 #include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <cstddef>
 #include <memory>
 #include <mutex>
@@ -71,10 +73,9 @@ namespace YSE {
      *  ``storeUsers users``, which says whether other patches use it (issue #1689).
      *  The real-time discipline lives there rather than here: a store reached from a
      *  message path is expected to be a table allocated whole in its constructor
-     *  plus ``.value``'s non-blocking ``busy`` guard, so that a registry lookup
-     *  happens once on the control thread and every later access is a pointer
-     *  hop and one ``exchange``. ``collStore`` in ``gColl.h`` is the worked
-     *  example.
+     *  plus a ``storeLock lock``, so that a registry lookup happens once on the
+     *  control thread and every later access is a pointer hop and the lock.
+     *  ``collStore`` in ``gColl.h`` is the worked example.
      *
      *  ``gValue`` keeps its own copy of this map rather than being ported onto
      *  this template: it works, it is on nobody's critical path, and rewriting a
@@ -296,17 +297,21 @@ namespace YSE {
      *  keep a message whole across that:
      *
      *  - **The store does not change under a guard.** ``Bind`` takes the old
-     *    store's ``busy`` flag before it swaps the pointer, and ``TryHold``
-     *    checks the pointer again once it has the flag. So every read of the
-     *    binding made while the guard is held gives the one store, and the
-     *    object's own state that the guard covers keeps a single user. A
-     *    message that meets the swap loses the flag, the ordinary contention
-     *    case. Only ``Bind`` waits, never a message.
+     *    store's ``lock`` before it swaps the pointer, and ``TryHold`` and
+     *    ``TryRead`` check the pointer again once they have it. So every read of
+     *    the binding made while the guard is held gives the one store, and the
+     *    object's own state that the guard covers does not change under it. A
+     *    message that meets the swap finds the store busy, the ordinary contention
+     *    case. Only the control thread waits, never a message.
      *  - **The old store outlives its readers.** A message that loaded the
-     *    pointer before the swap still touches the old store's flag, so the
+     *    pointer before the swap still touches the old store's lock, so the
      *    memory goes through the patcher's reclaimer. Its argument needs the
      *    load here to be seq_cst, made inside a block or under a control-side
      *    pin, which every message is.
+     *
+     *  What a message does that finds the store busy is in ``storeLock``: a change that
+     *  needs no answer goes through ``Change`` and is never lost, and for anything else there
+     *  is ``textTurns::Again``. Objects that only read are never busy for one another.
      *
      *  Reading through it without the guard is for the control thread.
      *
@@ -365,19 +370,47 @@ namespace YSE {
           AwaitStoreTurn();
       }
 
-      // The bound store with its `busy` flag taken, or null when another thread
-      // had it. Any thread; never waits but for AwaitTurn(). The caller clears the
-      // flag.
+      // The bound store, for this thread alone, or null when another thread has it.
+      // Any thread; never waits but for AwaitTurn(). The caller ends with
+      // `lock.DoneWriting()`: storeWriter.
       Store* TryHold() const {
         AwaitTurn();
         Store* const store = get();
-        if (store->busy.exchange(true, std::memory_order_acquire)) return nullptr;
+        if (!store->lock.TryWrite()) return nullptr;
         if (get() == store) return store;
-        store->busy.store(false, std::memory_order_release);
+        store->lock.DoneWriting();
         return nullptr;
       }
 
-      // The same, waiting for a message that has the flag. Control thread only,
+      // The bound store to read, next to any others that read it, or null when a
+      // thread changes it. As TryHold(). The caller ends with `lock.DoneReading()`:
+      // storeReader.
+      Store* TryRead() const {
+        AwaitTurn();
+        Store* const store = get();
+        if (!store->lock.TryRead()) return nullptr;
+        if (get() == store) return store;
+        store->lock.DoneReading();
+        return nullptr;
+      }
+
+      // Make a change in the bound store, or leave it for the thread that has the
+      // store (issue #1717). Whoever reads the store after this finds it. Any
+      // thread; never waits but for AwaitTurn(). Returns how much of it was refused:
+      // of a change that was left only whether there was a place for it, and the
+      // rest is in `lock.Refused()`.
+      std::size_t Change(const textMessage& change) const {
+        if (Store* const store = TryHold()) {
+          const std::size_t refused = Store::Make(store, change);
+          store->lock.DoneWriting();
+          return refused;
+        }
+        // After a rename just now this can be the old store. Then the change came
+        // before the rename.
+        return get()->lock.Leave(change) ? 0 : 1;
+      }
+
+      // TryHold(), waiting for a message that has the store. Control thread only,
       // under the patcher's mtx once the object is in one. A holder only
       // copies, and never sends, waits or takes mtx, so the wait is short.
       Store* Hold() const {
@@ -385,6 +418,18 @@ namespace YSE {
         while (store == nullptr) {
           std::this_thread::yield();
           store = TryHold();
+        }
+        return store;
+      }
+
+      // TryRead() for DumpState, on the terms of saveGuard: tried again for a short
+      // time, and then given up. Not in turns: the control thread is not in a render.
+      Store* ReadForSave() const {
+        Store* const store = get();
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(2);
+        while (!store->lock.TryRead()) {
+          if (std::chrono::steady_clock::now() >= deadline) return nullptr;
+          std::this_thread::yield();
         }
         return store;
       }
@@ -401,7 +446,7 @@ namespace YSE {
           Store* const old = Hold();
           shared_.store(shared, std::memory_order_relaxed);
           live_.store(next.get(), std::memory_order_seq_cst);
-          old->busy.store(false, std::memory_order_release);
+          old->lock.DoneWriting();
           if (wasShared) old->users.Remove(wasUser);
           RetireStore(parent, StoreMemory(owned_));
         } else {
@@ -425,6 +470,62 @@ namespace YSE {
       std::atomic<const storeUser*> user_{nullptr};
       // Control thread only.
       std::shared_ptr<Store> owned_;
+    };
+
+    /** @brief For a guard of the control thread, which may wait for a message. */
+    struct storeWait {};
+    /** @brief For the guard of a DumpState, which waits for a short time (``saveGuard``). */
+    struct storeSave {};
+
+    /**
+     *  @brief The guard of an object that changes a store, or reads and changes it in one go.
+     *         ``Held()`` is false when another thread has the store.
+     *
+     *  It also covers the state of the object itself that it shares with the control thread, so
+     *  a function that reads that from outside a message takes this one too, and not a
+     *  ``storeReader``.
+     */
+    template <class Store> class storeWriter {
+    public:
+      explicit storeWriter(const storeBinding<Store>& binding) : held_(binding.TryHold()) {}
+      storeWriter(const storeBinding<Store>& binding, storeWait) : held_(binding.Hold()) {}
+      ~storeWriter() {
+        if (held_ != nullptr) held_->lock.DoneWriting();
+      }
+      storeWriter(const storeWriter&) = delete;
+      storeWriter& operator=(const storeWriter&) = delete;
+      storeWriter(storeWriter&&) = delete;
+      storeWriter& operator=(storeWriter&&) = delete;
+
+      bool Held() const {
+        return held_ != nullptr;
+      }
+
+    private:
+      Store* held_;
+    };
+
+    /** @brief The guard of an object that only reads a store. Any number of these at once. */
+    template <class Store> class storeReader {
+    public:
+      explicit storeReader(const storeBinding<Store>& binding) : held_(binding.TryRead()) {}
+      storeReader(const storeBinding<Store>& binding, storeSave) : held_(binding.ReadForSave()) {}
+      /** @brief For a store that was found by its name (`~stretch`). The caller keeps it. */
+      explicit storeReader(Store& store) : held_(store.lock.TryRead() ? &store : nullptr) {}
+      ~storeReader() {
+        if (held_ != nullptr) held_->lock.DoneReading();
+      }
+      storeReader(const storeReader&) = delete;
+      storeReader& operator=(const storeReader&) = delete;
+      storeReader(storeReader&&) = delete;
+      storeReader& operator=(storeReader&&) = delete;
+
+      bool Held() const {
+        return held_ != nullptr;
+      }
+
+    private:
+      Store* held_;
     };
 
     /**

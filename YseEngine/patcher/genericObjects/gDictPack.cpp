@@ -1,5 +1,6 @@
 #include "gDictPack.h"
 #include "../../implementations/logImplementation.h"
+#include "../coldText.h"
 #include "../math/gExprEval.h"
 #include "../pListArgs.h"
 #include "../pObjectList.hpp"
@@ -7,6 +8,7 @@
 
 #include <cstring>
 #include <string>
+#include <string_view>
 
 using namespace YSE::PATCHER;
 #define className gDictPack
@@ -239,6 +241,11 @@ void gDictPack::TakeValue(const char* text, std::size_t length, int inlet, bool 
     return;
   }
 
+  // Kept for its event before it can have to wait, so that the number is with the
+  // thread that sends the rest. The slots take more than one byte each, so their
+  // addresses do for a coldRow. What comes back from the outlet is refused, so that
+  // is not kept either.
+  if (!turns.Nested()) coldTexts::Set(slots.data(), (std::size_t)inlet, {text, length});
   Take({text, length, inlet, emit ? STORE_AND_SEND : STORE}, thread);
 }
 
@@ -262,25 +269,29 @@ void gDictPack::Pack(YSE::THREAD thread) {
   // under its own guard alone — the object's turn is not a dictStore
   // guard, so no two dict guards ever nest — and the guard is released
   // before the send, which runs the whole downstream graph and may well
-  // store into this same dictionary.
+  // store into this same dictionary. The numbers of this event go before what
+  // another thread stored in between.
+  coldTexts own(slots.data(), slots.size());
   if (!LeavesToSource(store)) {
     const dictStoreGuard guard(store);
-    if (!guard.Held()) {
-      Refuse();
-      return;
-    }
-    for (std::size_t i = 0; i < store->count; i++) {
-      store->entries[i].key.clear();
-      store->entries[i].value.clear();
-    }
-    store->count = 0;
-    for (std::size_t i = 0; i < keys.size(); i++) {
-      // Cannot fail by construction — keys are validated at parse time and
-      // a slot is bounded by VALUE_CAPACITY — but a refusal is counted
-      // rather than assumed away.
-      if (!DictStoreAt(*store, keys[i].data(), keys[i].size(), slots[i].text, slots[i].length)) {
-        Refuse();
+    if (guard.Held()) {
+      for (std::size_t i = 0; i < store->count; i++) {
+        store->entries[i].key.clear();
+        store->entries[i].value.clear();
       }
+      store->count = 0;
+      for (std::size_t i = 0; i < keys.size(); i++) {
+        // Cannot fail by construction — keys are validated at parse time and
+        // a slot is bounded by VALUE_CAPACITY — but a refusal is counted
+        // rather than assumed away.
+        const std::string_view value = own.Get(i, {slots[i].text, slots[i].length});
+        if (!DictStoreAt(*store, keys[i].data(), keys[i].size(), value.data(), value.size())) {
+          Refuse();
+        }
+      }
+    } else if (!LeavePack(own)) {
+      if (!turns.Again(*this)) Refuse();
+      return;
     }
   }
 
@@ -288,6 +299,24 @@ void gDictPack::Pack(YSE::THREAD thread) {
   // unnamed reference. The pack itself still landed in the private store.
   if (reference.empty()) return;
   outputs[0].SendList(reference, thread);
+}
+
+bool gDictPack::LeavePack(coldTexts& own) {
+  char text[waitingText::CAPACITY];
+  std::size_t length = 0;
+  for (std::size_t i = 0; i < keys.size(); i++) {
+    const std::string_view value = own.Get(i, {slots[i].text, slots[i].length});
+    const dictPackEntry entry{static_cast<std::uint16_t>(keys[i].size()),
+                              static_cast<std::uint16_t>(value.size())};
+    if (length + sizeof entry + keys[i].size() + value.size() > sizeof text) return false;
+    std::memcpy(text + length, &entry, sizeof entry);
+    length += sizeof entry;
+    std::memcpy(text + length, keys[i].data(), keys[i].size());
+    length += keys[i].size();
+    std::memcpy(text + length, value.data(), value.size());
+    length += value.size();
+  }
+  return store.Change({text, length, 0, dictStore::PACK}) == 0;
 }
 
 // ─── the inlets ───────────────────────────────────────────────────────────────
@@ -363,7 +392,7 @@ std::string gDictPack::ValueAt(std::size_t index) const {
 }
 
 std::string gDictPack::Lookup(const std::string& path) const {
-  const dictStoreGuard guard(store);
+  const dictStoreReader guard(store);
   if (!guard.Held()) return std::string();
   const std::size_t at = DictFind(*store, path.c_str(), path.size());
   if (at >= store->count) return std::string();

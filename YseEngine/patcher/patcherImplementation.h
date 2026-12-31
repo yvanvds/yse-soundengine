@@ -105,10 +105,16 @@ namespace YSE {
       };
       // Settle() has something to take that the background pool finished: a parsed
       // document (issue #1576), or with `files` a file while nothing renders the
-      // patcher (issue #1480). With synth voices also a parameter that was set
-      // (issue #1577): they leave a store with a name to this patcher. Any thread,
-      // holding an objectPin.
+      // patcher (issue #1480). Or a message that waits for a store (issue #1717).
+      // With synth voices also a parameter that was set (issue #1577): they leave a
+      // store with a name to this patcher. Any thread, holding an objectPin.
       bool HasResults(bool files) const;
+      // A message in one of the objects waits until the store it needs is free
+      // (textTurns::Again, issue #1717): the next block tries it again, or the next
+      // System::update() while nothing renders this patcher. Any thread, in a send.
+      void ResumeSoon() {
+        resumes_.store(true, std::memory_order_release);
+      }
       // It is worth a pin to ask. The caller sees to it that the patcher exists;
       // any thread.
       bool MayHaveResults(bool files) const;
@@ -826,9 +832,12 @@ namespace YSE {
       // mtx, only while the claim is in a run.
       void LeaveStaleRun();
 
-      // Whoever holds the render claim: queued parameter plans, parameters that
-      // were set, and queued values, in that order. The first thing in a block.
+      // Whoever holds the render claim: queued parameter plans, messages that wait for a
+      // store, parameters that were set, and queued values, in that order. The first
+      // thing in a block.
       void DeliverQueued(const GraphState* g);
+      // The second of these.
+      void ResumeWaiting(const GraphState& g);
       // Take what the background pool finished for the objects of `g`, outside a
       // block (issue #1576). A block has them all calculate.
       static void TakeResults(const GraphState* g);
@@ -1351,6 +1360,8 @@ namespace YSE {
       std::atomic<const GraphState*> active_{nullptr};
       // It has resultPollers (issue #1576).
       std::atomic<bool> takesResults_{false};
+      // See ResumeSoon().
+      std::atomic<bool> resumes_{false};
       // See SetDspOn().
       std::atomic<bool> dspOn_{true};
       // The switch as the previous block read it; the audio thread only.

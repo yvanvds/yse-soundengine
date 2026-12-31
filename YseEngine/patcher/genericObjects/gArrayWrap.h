@@ -73,9 +73,9 @@ namespace YSE {
      *    nothing to wrap onto: a modulus of zero names no position, so the
      *    miss the wrapping removed everywhere else survives exactly here. An
      *    unnamed (private) array is always empty. One bang even for a list
-     *    fetch — the whole-reply rule again. A lost try-lock is neither: the
-     *    array's state is unknown, so it is a counted refusal and no outlet
-     *    fires.
+     *    fetch — the whole-reply rule again. A busy store is neither: the
+     *    array's state is unknown, so no outlet fires until the message comes
+     *    again (``textTurns::Again``).
      *
      *  ### A fetch is atomic — the concurrent-write decision #809 asks for
      *
@@ -86,14 +86,13 @@ namespace YSE {
      *  store's guard, into a list the object pre-allocated at construction,
      *  and sent only after releasing it — so the modulus every index wraps by
      *  is the length that same hold read, and the reply is the array as it
-     *  stood at the trigger. A writer on another thread loses the try-lock
-     *  while the fetch holds it (dropped and counted by the writer, the
-     *  store's rule); a write from the fetch's own downstream subgraph
-     *  happens after the guard is released and changes what the *next* fetch
-     *  sees, never the reply in flight. Nothing of a fetch lives in the
-     *  shared store — the stored index is this object's own, ``.coll``'s
-     *  per-object pointer rule — so two ``.array.wrap`` on one name fetch
-     *  independently, and a renumbering write between two fetches simply
+     *  stood at the trigger. A writer on another thread finds the store busy
+     *  while the fetch holds it (``storeLock``); a write from the fetch's own
+     *  downstream subgraph happens after the guard is released and changes what
+     *  the *next* fetch sees, never the reply in flight. Nothing of a fetch
+     *  lives in the shared store — the stored index is this object's own,
+     *  ``.coll``'s per-object pointer rule — so two ``.array.wrap`` on one name
+     *  fetch independently, and a renumbering write between two fetches simply
      *  moves what the unchanged index wraps onto, which is what a position
      *  means.
      *

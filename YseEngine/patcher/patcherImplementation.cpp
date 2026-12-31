@@ -720,10 +720,12 @@ bool patcherImplementation::HasNewParameters() const {
 }
 
 bool patcherImplementation::MayHaveResults(bool files) const {
-  return takesResults_.load(std::memory_order_relaxed) || (files && HasIdleFiles()) || ServesIdle();
+  return takesResults_.load(std::memory_order_relaxed) ||
+         resumes_.load(std::memory_order_relaxed) || (files && HasIdleFiles()) || ServesIdle();
 }
 
 bool patcherImplementation::HasResults(bool files) const {
+  if (resumes_.load(std::memory_order_relaxed)) return true;
   if (files && HasIdleFiles()) return true;
   if (ServesIdle() && HasNewParameters()) return true;
   if (!takesResults_.load(std::memory_order_relaxed)) return false;
@@ -1229,6 +1231,8 @@ void patcherImplementation::Calculate(YSE::THREAD thread) {
 
 void patcherImplementation::DeliverQueued(const GraphState* g) {
   ApplyPendingParams(g);
+  // They came before all that follows.
+  if (g != nullptr && resumes_.load(std::memory_order_relaxed)) ResumeWaiting(*g);
   // Parameters set since the last block (issue #1495) go out before the queued
   // values too, for the same reason.
   if (g != nullptr) {
@@ -1236,6 +1240,15 @@ void patcherImplementation::DeliverQueued(const GraphState* g) {
       object->SendIfNew(YSE::T_GUI);
   }
   DeliverPendingValues(g);
+}
+
+void patcherImplementation::ResumeWaiting(const GraphState& g) {
+  // First: one that finds its store busy again sets it again. Acquire: that message is there.
+  if (!resumes_.exchange(false, std::memory_order_acq_rel)) return;
+  for (pObject* object : g.storeObjects)
+    object->ResumeMessages(YSE::T_GUI);
+  // It can be in an object that only a newer snapshot has.
+  if (active_.load(std::memory_order_relaxed) != &g) ResumeSoon();
 }
 
 void patcherImplementation::DeliverNote(const GraphState& g) {
@@ -3777,6 +3790,7 @@ YSE::PATCHER::GraphState* patcherImplementation::BuildGraph() {
     // edge (issue #529). Collected here so Calculate() never scans for them.
     if (object->WantsBlockPoll()) g->pollers.push_back(object);
     if (object->WantsIdlePoll()) g->resultPollers.push_back(object);
+    if (object->UsesStore()) g->storeObjects.push_back(object);
     if (object->IsDSPObject()) {
       for (int i = 0; i < object->NumOutputs(); i++) {
         if (object->GetOutputType(i) != YSE::OUT_TYPE::BUFFER) {
@@ -4618,8 +4632,10 @@ void patcherImplementation::RebuildAndPublish(bool edit) {
   }
   SyncParameterBus();
   takesResults_.store(!next->resultPollers.empty(), std::memory_order_relaxed);
-  // System::update() takes the results of a voice through its source.
-  if (!next->resultPollers.empty() && !IsVoiceCopy()) voiceSource::List(voices_);
+  // System::update() asks these for results and for messages that wait. It gets to a voice
+  // through its source.
+  if (!(next->resultPollers.empty() && next->storeObjects.empty()) && !IsVoiceCopy())
+    voiceSource::List(voices_);
   if (old != nullptr) {
     std::scoped_lock lk(reclaimMtx_);
     retiredGraphs_.emplace_back(old, audioBlock_.load(std::memory_order_acquire));

@@ -48,12 +48,12 @@ namespace YSE {
      *  one element or a whole list of them — is validated before the store's
      *  guard is taken and applied entirely under one hold of it; a pop reads
      *  the departing element and closes the gap under one hold. Another object on
-     *  another thread loses the try-lock while the operation holds it (dropped
-     *  and counted, the store's rule; two threads that meet in one object take
-     *  turns, issue #1714), and every send happens after the guard
-     *  is released, so an operation triggered by the send changes what the
-     *  *next* trigger sees, never the one in flight. No cursor, no partial
-     *  state, nothing of an operation lives in the shared store.
+     *  another thread finds the store busy while the operation holds it
+     *  (``storeLock``; two threads that meet in one object take turns, issue
+     *  #1714), and every send happens after the guard is released, so an
+     *  operation triggered by the send changes what the *next* trigger sees,
+     *  never the one in flight. No cursor, no partial state, nothing of an
+     *  operation lives in the shared store.
      *
      *  ### Real-time behaviour
      *
@@ -96,7 +96,8 @@ namespace YSE {
       /**
        *  @brief Messages refused so far — an operation the array could not
        *         take whole, a reference naming an array this object is not
-       *         bound to, an unrecognised message, or a lost try-lock.
+       *         bound to, an unrecognised message, or a busy store and no place
+       *         to wait for it.
        *
        *  A counter rather than a log line because the refusing thread may be
        *  the audio callback; ``gArray::Dropped``, for ``gArray``'s reason.
@@ -104,6 +105,8 @@ namespace YSE {
       std::uint64_t Dropped() const {
         return dropped.load(std::memory_order_relaxed) + turns.Dropped();
       }
+
+      _USES_STORE
 
       // One message at a time in every object of the family (issue #1714).
       objectTurns* Turns() override {
@@ -275,8 +278,8 @@ namespace YSE {
      *    patch draining a queue must be able to see, and a bang rather than a
      *    miss-style silence because "nothing left" is the loop's exit
      *    condition, not an error. An unnamed (private) array is always
-     *    empty. A lost try-lock is neither: the array's state is unknown, so
-     *    it is a counted refusal and no outlet fires.
+     *    empty. A busy store is neither: the array's state is unknown, so no
+     *    outlet fires until the message comes again (``textTurns::Again``).
      *  - **``array <name>`` on the trigger inlet removes** when it names the
      *    array already bound — the message an ``.array``'s reference outlet
      *    emits on a bang, so wiring that outlet here gives the family's

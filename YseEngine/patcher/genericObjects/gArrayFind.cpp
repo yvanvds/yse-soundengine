@@ -61,14 +61,10 @@ void gArrayFindBase::ClearParams() {
 void gArrayFindBase::ParamsChanged() {
   // The live stored value follows the seed argument. Control thread only,
   // but under the store's guard all the same: a message may be reading or
-  // replacing the value on another thread this very moment. A lost guard
-  // keeps the previous value, counted.
+  // replacing the value on another thread this very moment. So this waits for
+  // the store.
   const std::size_t length = seedValue.size();
-  const arrayStoreGuard guard(store);
-  if (!guard.Held()) {
-    Refuse();
-    return;
-  }
+  const arrayStoreGuard guard(store, storeWait());
   if (length == 0 || length > ELEMENT_CAPACITY) {
     // An absent argument means no value. An over-long one cannot be an
     // element at all, so it becomes no value too — and is counted, where
@@ -180,12 +176,12 @@ void gArrayFindBase::SearchFor(const char* text, std::size_t length, YSE::THREAD
   bool found = false;
   std::size_t position = 0;
   {
-    const arrayStoreGuard guard(store);
+    const arrayStoreReader guard(store);
     if (!guard.Held()) {
-      // Refused whole: neither the value nor an answer — the stored value
-      // is guarded by this same hold, so a message that cannot take it
+      // Neither the value nor an answer until this comes again — the stored
+      // value is guarded by this same hold, so a message that cannot take it
       // cannot move it either.
-      Refuse();
+      if (!turns.Again(*this)) Refuse();
       return;
     }
     std::memcpy(storedValue, text, length);
@@ -197,7 +193,7 @@ void gArrayFindBase::SearchFor(const char* text, std::size_t length, YSE::THREAD
 
   // Outside the guard on purpose: a send runs the whole downstream graph,
   // which may well write into this same array, and inside the guard that
-  // write would be the one thing the try-lock drops.
+  // write would find the store busy.
   Report(found, position, thread);
 }
 
@@ -206,9 +202,9 @@ void gArrayFindBase::SearchStored(YSE::THREAD thread) {
   bool missing = false;
   std::size_t position = 0;
   {
-    const arrayStoreGuard guard(store);
+    const arrayStoreReader guard(store);
     if (!guard.Held()) {
-      Refuse();
+      if (!turns.Again(*this)) Refuse();
       return;
     }
     if (storedLength == 0) {

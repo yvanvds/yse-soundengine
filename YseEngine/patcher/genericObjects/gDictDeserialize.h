@@ -93,8 +93,8 @@ namespace YSE {
      *  is left to the patch, which installs it once. The voice sends the
      *  reference when it is there (``documentWait``, #1576).
      *
-     *  An install that loses the store's try-lock simply leaves the result
-     *  in the slot and retries next block — nothing is lost, which is what
+     *  An install that finds the store busy simply leaves the result in the
+     *  slot and retries next block — nothing is lost, which is what
      *  distinguishes this consumer from the refuse-and-count message paths:
      *  here there is a later block to try again in.
      *

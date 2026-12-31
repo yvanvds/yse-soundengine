@@ -128,6 +128,10 @@ namespace YSE {
      *  thread carries it out after its own (``textSender``, issue #1710), so none
      *  is lost. One that comes back from the outlet on the same thread is carried
      *  out right away, inside the send.
+     *
+     *  A number that was stored in the same event as the message that sends goes
+     *  into the symbol, also when another thread stored its own in between
+     *  (``coldTexts``, issue #1720). For a word the last one of any thread does.
      */
     PATCHER_CLASS(gCombine, YSE::OBJ::G_COMBINE)
     _NO_MESSAGES
@@ -198,15 +202,14 @@ namespace YSE {
     // published — see the note in the definition.
     void ShapePorts();
 
-    // Store the `length` characters at `text` as item `index`. Out-of-range
-    // indices and over-long tokens are ignored, silently: this runs on
-    // whichever thread sent the message.
-    void StoreToken(std::size_t index, const char* text, std::size_t length);
-
     // Spread the whitespace-separated tokens of `text` over the items from
     // `first` rightwards — Max's "each item in the list is treated as if it had
-    // been received in a separate inlet, up to the number of inlets".
-    void Distribute(std::string_view text, std::size_t first);
+    // been received in a separate inlet, up to the number of inlets". Calls
+    // `store(index, item)` for each, and for the first one with an empty item
+    // when there are no tokens. Over-long tokens are ignored, silently: this runs
+    // on whichever thread sent the message.
+    template <typename Store>
+    void Distribute(std::string_view text, std::size_t first, const Store& store) const;
 
     // Write every item one after another with nothing between them, and send the
     // result. Sends nothing at all when the items are all empty.

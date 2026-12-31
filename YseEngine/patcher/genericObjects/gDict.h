@@ -51,10 +51,11 @@ namespace YSE {
      *    dispatches on ``T_DSP`` — "the audio thread stores into a dict" is the
      *    normal case. ``std::mutex`` is out by the engine's standing rule, and a
      *    seqlock is out because several objects on one name means there is no
-     *    single writer. What is left is mutual exclusion that never waits:
-     *    ``busy`` is claimed with one ``exchange`` and the loser **drops** its
-     *    store or its read rather than spinning. ``.value``'s guard, for
-     *    ``.value``'s reason.
+     *    single writer. What is left is mutual exclusion that never waits
+     *    (``storeLock``, issue #1717): any number of objects read at once, a
+     *    ``set`` that finds the store busy is left there for the thread that
+     *    has it, and what needs an answer comes again at the next block
+     *    (``textTurns::Again``).
      *  - **Refusal, never truncation.** A key or a value past its capacity, or a
      *    store into a full table, is refused whole and counted
      *    (``gDict::Dropped``) rather than logged — formatting a log line builds a
@@ -112,9 +113,17 @@ namespace YSE {
 
       dictStore();
 
-      // Claimed with a single exchange by readers and writers alike; the loser
-      // drops. `.value`'s guard, for `.value`'s reason.
-      std::atomic<bool> busy{false};
+      // A change that `storeBinding::Change` can leave here, in textMessage::what.
+      enum : int {
+        SET, // `text` is the path, `number` its length, and from `second` on the value
+        ERASE, // `text` is the path
+        EMPTY,
+        PACK // `text` has entries (dictPackEntry), and all that was there goes
+      };
+      static std::size_t Make(void* store, const textMessage& change);
+
+      // Who uses the table: any number that read it, or one that changes it.
+      storeLock lock{this, &dictStore::Make};
 
       // The table. Sized to MAX_ENTRIES when the store is built and never
       // resized; only the first `count` entries are live.
@@ -141,37 +150,20 @@ namespace YSE {
       storeUsers users;
     };
 
-    /**
-     *  @brief Non-blocking exclusive access to a ``dictStore``.
-     *
-     *  ``Held()`` is false when another thread had the table — the caller then
-     *  does nothing at all. Never waits, never allocates. Do not hold one across
-     *  an outlet send: the send runs the whole downstream graph, which may well
-     *  store into this same dictionary, and inside the guard that store would be
-     *  the one thing the try-lock drops.
-     */
-    class dictStoreGuard {
-    public:
-      explicit dictStoreGuard(const storeBinding<dictStore>& binding) : held_(binding.TryHold()) {}
-      // A store found by name rather than through an object's binding
-      // (`~stretch`'s dictionary). The caller keeps it alive.
-      explicit dictStoreGuard(dictStore& store)
-        : held_(store.busy.exchange(true, std::memory_order_acquire) ? nullptr : &store) {}
-      ~dictStoreGuard() {
-        if (held_ != nullptr) held_->busy.store(false, std::memory_order_release);
-      }
-      dictStoreGuard(const dictStoreGuard&) = delete;
-      dictStoreGuard& operator=(const dictStoreGuard&) = delete;
-      dictStoreGuard(dictStoreGuard&&) = delete;
-      dictStoreGuard& operator=(dictStoreGuard&&) = delete;
-
-      bool Held() const {
-        return held_ != nullptr;
-      }
-
-    private:
-      dictStore* held_;
+    /** @brief In front of each entry in the text of a ``dictStore::PACK``, which is followed by
+     *         its path and its value. */
+    struct dictPackEntry {
+      std::uint16_t keyLength;
+      std::uint16_t valueLength;
     };
+
+    /** @brief The guard of an object that changes a dictionary (``storeWriter``). Do not hold
+     *         one across a send: that runs the whole downstream graph, which can use this same
+     *         dictionary. */
+    using dictStoreGuard = storeWriter<dictStore>;
+
+    /** @brief The same for one that only reads it. */
+    using dictStoreReader = storeReader<dictStore>;
 
     /** @brief The path separator between key segments — Max's own. */
     constexpr char kDictPathSeparator[] = "::";
@@ -495,6 +487,7 @@ namespace YSE {
     PATCHER_CLASS(gDict, YSE::OBJ::G_DICT)
     _NO_MESSAGES
     _NO_CALCULATE
+    _USES_STORE
 
     _BANG_IN(BangIn)
     _LIST_IN(ListIn)
@@ -557,7 +550,7 @@ namespace YSE {
 
     /**
      *  @brief Messages refused so far — a full table, an over-long key or
-     *         value, or a lost try-lock.
+     *         value, or a busy store and no place to wait for it.
      *
      *  A counter rather than a log line because the refusing thread may be the
      *  audio callback; ``.zl``'s ``Dropped()``, for ``.zl``'s reason.
@@ -600,6 +593,10 @@ namespace YSE {
     void HandleClear();
     void HandleGetSize(YSE::THREAD thread);
     void HandleGetKeys(YSE::THREAD thread);
+
+    // Make a change of dictStore::Make, now or as soon as the store is free, and count what
+    // was refused.
+    void Change(const textMessage& change);
 
     // Rebuild `reference` from the current name. Control thread only.
     void RefreshReference();

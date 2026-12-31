@@ -108,11 +108,12 @@ namespace YSE {
      *  by ``arrayStore``'s own constructor, the compare and the re-baseline
      *  are bounded reads and ``assign``s into storage that already exists
      *  under one hold of the store's guard, and both sends happen after it is
-     *  released — the reference as a string built once per rebind. A lost
-     *  try-lock is a counted refusal and *neither* outlet fires: the array's
-     *  state is unknown, and a comparator that guessed would corrupt the very
-     *  state it exists to track, the scalar ``.change``'s argument for
-     *  refusing a NaN. Refusals are counted (``Dropped()``), never logged.
+     *  released — the reference as a string built once per rebind. While the
+     *  store is busy *neither* outlet fires, and the message comes again later:
+     *  the array's state is unknown, and a comparator that guessed would
+     *  corrupt the very state it exists to track, the scalar ``.change``'s
+     *  argument for refusing a NaN. Refusals are counted (``Dropped()``), never
+     *  logged.
      */
     class gArrayChange : public gArrayEndsBase {
     public:
@@ -231,8 +232,8 @@ namespace YSE {
      *  alone. Two guards at once would put a lock-ordering obligation on
      *  every pair of objects naming the same two arrays — and the same-store
      *  case, ``.array.compare seq seq``, would trip over its own try-lock and
-     *  refuse every ask instead of answering the 1 it plainly is. Either
-     *  guard lost is the ask dropped whole and counted, and nothing is sent:
+     *  refuse every ask instead of answering the 1 it plainly is. When either
+     *  is busy the whole ask comes again later, and nothing is sent until then:
      *  a verdict about state the object could not read would be a guess.
      *
      *  ### Real-time behaviour
@@ -293,7 +294,7 @@ namespace YSE {
 
       // The comparison itself: snapshot the left array under its guard,
       // decide the verdict against the right store under that guard alone,
-      // send after both are released. Refuses (counted) on a lost guard.
+      // send after both are released. Comes again later when a store is busy.
       void Compare(YSE::THREAD thread);
 
       // The right array's name, address key and store — the second creation

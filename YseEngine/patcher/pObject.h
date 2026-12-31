@@ -397,6 +397,18 @@ namespace YSE {
         return nullptr;
       }
 
+      // For an object with a store that has a name (storeBinding), declared with
+      // _USES_STORE: a message that found the store busy can wait in the object until the
+      // next block (textTurns::Again, issue #1717).
+      virtual bool UsesStore() const {
+        return false;
+      }
+      // Carry out what waits so. Whoever has the patcher's render claim; no allocation, no
+      // locks, no I/O.
+      virtual void ResumeMessages(YSE::THREAD thread) {
+        (void)thread;
+      }
+
       void SetParams(const std::string& args);
       const std::string& GetParams();
 
@@ -995,6 +1007,15 @@ namespace YSE {
 #define _NO_CALCULATE                                                                              \
   void Calculate(YSE::THREAD) override {}
 #define CALC() void className::Calculate(YSE::THREAD thread)
+
+// For an object with a storeBinding, and its objectTurns or textTurns in `turns`.
+#define _USES_STORE                                                                                \
+  bool UsesStore() const override {                                                                \
+    return true;                                                                                   \
+  }                                                                                                \
+  void ResumeMessages(YSE::THREAD thread) override {                                               \
+    turns.Resume(*this, thread);                                                                   \
+  }
 
 #define _DO_RESET void ResetDSP() override;
 #define RESET()                                                                                    \

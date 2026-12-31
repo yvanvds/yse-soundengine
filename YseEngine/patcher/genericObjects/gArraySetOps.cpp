@@ -143,9 +143,9 @@ void gArraySetOpBase::Ask(YSE::THREAD thread) {
   // try-lock and refuse every ask. Bounded assigns into strings reserved at
   // construction — no allocation. gDictCompare's arrangement, whole.
   {
-    const arrayStoreGuard guard(store);
+    const arrayStoreReader guard(store);
     if (!guard.Held()) {
-      Refuse();
+      if (!turns.Again(*this)) Refuse();
       return;
     }
     snapshot.count = store->count;
@@ -156,9 +156,9 @@ void gArraySetOpBase::Ask(YSE::THREAD thread) {
   bool collected = false;
   result.Clear();
   {
-    const arrayStoreGuard guard(rightStore);
+    const arrayStoreReader guard(rightStore);
     if (!guard.Held()) {
-      Refuse();
+      if (!turns.Again(*this)) Refuse();
       return;
     }
     collected = CollectLocked();
@@ -166,7 +166,7 @@ void gArraySetOpBase::Ask(YSE::THREAD thread) {
 
   // Outside both guards on purpose: a send runs the whole downstream graph,
   // which may well write into either of these arrays, and inside a guard
-  // that write would be the one thing the try-lock drops.
+  // that write would find the store busy.
   if (!collected) {
     // The one refusal a well-formed ask can still meet: the result spells
     // more atoms or text than a cord carries — a union of two large arrays
@@ -320,9 +320,9 @@ void gArrayUnique::Ask(YSE::THREAD thread) {
   bool collected = true;
   result.Clear();
   {
-    const arrayStoreGuard guard(store);
+    const arrayStoreReader guard(store);
     if (!guard.Held()) {
-      Refuse();
+      if (!turns.Again(*this)) Refuse();
       return;
     }
     // One bounded pass: an element joins the result only at its first
@@ -338,7 +338,7 @@ void gArrayUnique::Ask(YSE::THREAD thread) {
 
   // Outside the guard on purpose: a send runs the whole downstream graph,
   // which may well write into this same array, and inside the guard that
-  // write would be the one thing the try-lock drops.
+  // write would find the store busy.
   if (!collected) {
     // The result spells more text than a cord carries — an array of only
     // distinct 64-character elements can. Refused whole and counted,

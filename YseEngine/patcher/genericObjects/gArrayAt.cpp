@@ -235,9 +235,9 @@ void gArrayAt::Fetch(const std::size_t* positions, std::size_t count, YSE::THREA
   bool refused = false;
   emitList.Clear();
   {
-    const arrayStoreGuard guard(store);
+    const arrayStoreReader guard(store);
     if (!guard.Held()) {
-      Refuse();
+      if (!turns.Again(*this)) Refuse();
       return;
     }
     for (std::size_t i = 0; i < count && !miss; i++) {
@@ -257,7 +257,7 @@ void gArrayAt::Fetch(const std::size_t* positions, std::size_t count, YSE::THREA
 
   // Outside the guard on purpose: a send runs the whole downstream graph,
   // which may well write into this same array, and inside the guard that
-  // write would be the one thing the try-lock drops.
+  // write would find the store busy.
   if (miss) {
     outputs[1].SendBang(thread);
     return;

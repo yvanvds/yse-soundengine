@@ -112,6 +112,7 @@ namespace YSE {
     PATCHER_CLASS(gDictCompare, YSE::OBJ::G_DICT_COMPARE)
     _NO_MESSAGES
     _NO_CALCULATE
+    _USES_STORE
 
     _BANG_IN(BangIn)
     _LIST_IN(ListIn)
@@ -148,8 +149,9 @@ namespace YSE {
 
     /**
      *  @brief Messages refused so far — an unrecognised message, a reference
-     *         naming a dictionary this object is not bound to, a lost
-     *         try-lock, or a differing path that outgrew the path list.
+     *         naming a dictionary this object is not bound to, a busy store and
+     *         no place to wait for it, or a differing path that outgrew the
+     *         path list.
      *
      *  A counter rather than a log line because the refusing thread may be
      *  the audio callback; ``gDict::Dropped``, for ``gDict``'s reason.
@@ -180,7 +182,7 @@ namespace YSE {
     // The comparison itself: snapshot the left store under its guard, compare
     // the snapshot against the right store under that guard alone — collecting
     // the differing paths as it goes — and send the verdict, then the paths,
-    // after both are released. Refuses (counted) on a lost guard.
+    // after both are released. Comes again later when a store is busy.
     void Compare(YSE::THREAD thread);
 
     void Refuse() {

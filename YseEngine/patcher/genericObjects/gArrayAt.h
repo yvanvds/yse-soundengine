@@ -83,15 +83,14 @@ namespace YSE {
      *  fetch — one index or a list of them — reads every position under
      *  **one** hold of the store's guard, into a list the object
      *  pre-allocated at construction, and sends only after releasing it. A
-     *  write from another thread loses the try-lock while the fetch holds
-     *  it (dropped and counted by the writer, the store's rule); a write
-     *  from the fetch's own downstream subgraph happens after the guard is
-     *  released and changes what the *next* fetch sees, never the reply in
-     *  flight. Nothing about a fetch lives in the shared store — the stored
-     *  index is this object's own, ``.coll``'s per-object pointer rule — so
-     *  two ``.array.at`` on one name fetch independently, and a renumbering
-     *  write between two fetches simply moves what the unchanged index
-     *  names, which is what a position means.
+     *  write from another thread finds the store busy while the fetch holds it
+     *  (``storeLock``); a write from the fetch's own downstream subgraph
+     *  happens after the guard is released and changes what the *next* fetch
+     *  sees, never the reply in flight. Nothing about a fetch lives in the
+     *  shared store — the stored index is this object's own, ``.coll``'s
+     *  per-object pointer rule — so two ``.array.at`` on one name fetch
+     *  independently, and a renumbering write between two fetches simply moves
+     *  what the unchanged index names, which is what a position means.
      *
      *  ### Real-time behaviour
      *
@@ -105,6 +104,7 @@ namespace YSE {
     PATCHER_CLASS(gArrayAt, YSE::OBJ::G_ARRAY_AT)
     _NO_MESSAGES
     _NO_CALCULATE
+    _USES_STORE
 
     _BANG_IN(BangIn)
     _INT_IN(IntIn)
@@ -144,7 +144,7 @@ namespace YSE {
      *  @brief Messages refused so far — a negative or malformed index, a
      *         reference naming an array this object is not bound to, an
      *         unrecognised message, a reply past the emit list's capacity,
-     *         or a lost try-lock.
+     *         or a busy store and no place to wait for it.
      *
      *  A counter rather than a log line because the refusing thread may be
      *  the audio callback; ``gArray::Dropped``, for ``gArray``'s reason.

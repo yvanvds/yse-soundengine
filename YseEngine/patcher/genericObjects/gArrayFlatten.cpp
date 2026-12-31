@@ -190,9 +190,9 @@ void gArrayFlatten::Ask(YSE::THREAD thread) {
   result.Clear();
   for (std::size_t source = 0; source <= extraCount && collected; source++) {
     const storeBinding<arrayStore>& table = source == 0 ? store : extras[source - 1].store;
-    const arrayStoreGuard guard(table);
+    const arrayStoreReader guard(table);
     if (!guard.Held()) {
-      Refuse();
+      if (!turns.Again(*this)) Refuse();
       return;
     }
     for (std::size_t i = 0; i < table->count; i++) {
@@ -206,7 +206,7 @@ void gArrayFlatten::Ask(YSE::THREAD thread) {
 
   // Outside every guard on purpose: a send runs the whole downstream graph,
   // which may well write into any of these arrays, and inside a guard that
-  // write would be the one thing the try-lock drops.
+  // write would find the store busy.
   if (!collected) {
     Refuse();
     return;

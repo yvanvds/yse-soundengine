@@ -155,9 +155,9 @@ void gDictCompare::Compare(YSE::THREAD thread) {
   // the same-store case would trip over its own try-lock. Bounded assigns
   // into rows reserved at construction — no allocation.
   {
-    const dictStoreGuard guard(leftStore);
+    const dictStoreReader guard(leftStore);
     if (!guard.Held()) {
-      Refuse();
+      if (!turns.Again(*this)) Refuse();
       return;
     }
     snapshot.count = leftStore->count;
@@ -180,9 +180,9 @@ void gDictCompare::Compare(YSE::THREAD thread) {
   bool equal = true;
   diffPaths.Clear();
   {
-    const dictStoreGuard guard(rightStore);
+    const dictStoreReader guard(rightStore);
     if (!guard.Held()) {
-      Refuse();
+      if (!turns.Again(*this)) Refuse();
       return;
     }
     for (std::size_t i = 0; i < snapshot.count; i++) {

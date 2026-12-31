@@ -10,6 +10,8 @@
 namespace YSE {
   namespace PATCHER {
 
+    class coldTexts;
+
     /**
      *  @brief Format a message from words and numbers — ``.sprintf`` (issue
      *         #489).
@@ -132,6 +134,10 @@ namespace YSE {
      *  thread carries it out after its own (``textSender``, issue #1710), so none
      *  is lost. One that comes back from the outlet on the same thread is carried
      *  out right away, inside the send.
+     *
+     *  A number that was stored in the same event as the message that sends is in
+     *  the text, also when another thread stored its own in between (``coldTexts``,
+     *  issue #1720). For a word in a ``%s`` the last one of any thread does.
      */
     PATCHER_CLASS(gSprintf, YSE::OBJ::G_SPRINTF)
     _NO_MESSAGES
@@ -254,19 +260,32 @@ namespace YSE {
     SpecResult ReadSpec(std::size_t pos, Slot& slot, std::size_t& next) const;
 
     // Store into slot `index`, converting to whatever the slot's conversion
-    // wants. Out-of-range indices and tokens the slot cannot use are ignored,
-    // silently: these run on whichever thread sent the message.
-    void StoreInt(std::size_t index, int value);
-    void StoreFloat(std::size_t index, float value);
-    void StoreToken(std::size_t index, const char* text, std::size_t length);
+    // wants. Out-of-range numbers are ignored, silently: these run on whichever
+    // thread sent the message. A text is what `ReadToken` gives for a %s slot.
+    void Store(std::size_t index, int value);
+    void Store(std::size_t index, float value);
+    void Store(std::size_t index, std::string_view text);
+
+    // Keep the same for the event that it is part of (`coldTexts`). A word in a
+    // %s slot can't be kept.
+    void Remember(std::size_t index, int value) const;
+    void Remember(std::size_t index, float value) const;
+    void Remember(std::size_t index, std::string_view text) const;
+
+    // Calls `take(index, value)` with what slot `index` makes of a token: an int, a
+    // float or a text. Not for one that the slot can't use.
+    template <typename Take>
+    void ReadToken(std::size_t index, std::string_view text, const Take& take) const;
 
     // Spread the whitespace-separated tokens of `text` over the slots from
     // `first` rightwards — Max's "each item in the list is treated as if it had
     // been received in a separate inlet, up to the number of inlets".
-    void Distribute(std::string_view text, std::size_t first);
+    template <typename Take>
+    void Distribute(std::string_view text, std::size_t first, const Take& take) const;
 
-    // Append one slot to `outText`, padded to its field width.
-    static void RenderSlot(std::string& outText, const Slot& slot);
+    // Append slot `index` to `outText`, padded to its field width. `stored` has
+    // what this event stored in the slots.
+    void RenderSlot(std::string& outText, std::size_t index, coldTexts& stored) const;
 
     // Format the whole message and send it out outlet 0. Does nothing at all
     // when no format was given.

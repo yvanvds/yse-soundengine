@@ -245,7 +245,7 @@ void gArrayFill::Fill(const char* text, std::size_t length, YSE::THREAD thread) 
   if (!LeavesToSource(store)) {
     const arrayStoreGuard guard(store);
     if (!guard.Held()) {
-      Refuse();
+      if (!turns.Again(*this)) Refuse();
       return;
     }
     // The array becomes exactly `wanted` copies of the value — a fill
@@ -267,8 +267,8 @@ void gArrayFill::Fill(const char* text, std::size_t length, YSE::THREAD thread) 
 void gArrayFill::Announce(YSE::THREAD thread) {
   // Outside the guard on purpose: a send runs the whole downstream graph,
   // which may well act on this same array, and inside the guard that access
-  // would be the one thing the try-lock drops. An unnamed object has no name
-  // to pass on — the fill happened, the announcement is simply empty.
+  // would find the store busy. An unnamed object has no name to pass on — the
+  // fill happened, the announcement is simply empty.
   if (reference.empty()) return;
   outputs[0].SendList(reference, thread);
 }

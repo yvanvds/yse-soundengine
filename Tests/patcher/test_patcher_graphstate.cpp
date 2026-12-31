@@ -362,7 +362,7 @@ TEST_SUITE("patcher") {
     const std::shared_ptr<YSE::PATCHER::collStore> store =
         YSE::PATCHER::AcquireNamedStore<YSE::PATCHER::collStore>("patcher.ren1427c.notes", created);
     REQUIRE_FALSE(created);
-    REQUIRE_FALSE(store->busy.exchange(true));
+    REQUIRE(store->lock.TryWrite());
 
     std::atomic<bool> renamed{false};
     std::thread renamer([&] {
@@ -374,10 +374,10 @@ TEST_SUITE("patcher") {
     }
     CHECK_FALSE(renamed.load());
 
-    store->busy.store(false);
+    store->lock.DoneWriting();
     renamer.join();
     CHECK(renamed.load());
-    CHECK_FALSE(store->busy.load());
+    CHECK(store->lock.Free());
   }
 
   TEST_CASE("graphstate: ParseJSON publishes a renderable graph in one swap") {

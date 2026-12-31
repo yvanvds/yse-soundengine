@@ -188,9 +188,9 @@ void gArrayExpr::Trigger(YSE::THREAD thread) {
   std::size_t lost = 0;
   emitList.Clear();
   {
-    const arrayStoreGuard guard(store);
+    const arrayStoreReader guard(store);
     if (!guard.Held()) {
-      Refuse();
+      if (!turns.Again(*this)) Refuse();
       return;
     }
     // One bounded pass under one hold — the family's mid-walk answer: there
@@ -214,9 +214,9 @@ void gArrayExpr::Trigger(YSE::THREAD thread) {
 
   // Outside the guard on purpose: a send runs the whole downstream graph,
   // which may well write into this same array, and inside the guard that
-  // write would be the one thing the try-lock drops. A list that lost its
-  // tail is a shorter list, and the patch can see the count — getvalue's
-  // rule, one counted refusal per lost element.
+  // write would find the store busy. A list that lost its tail is a shorter
+  // list, and the patch can see the count — getvalue's rule, one counted
+  // refusal per lost element.
   for (std::size_t i = 0; i < lost; i++)
     Refuse();
   if (emitList.Empty()) {
@@ -256,21 +256,20 @@ void gArrayExprMutateBase::Trigger(YSE::THREAD thread) {
   if (!LeavesToSource(store)) {
     const arrayStoreGuard guard(store);
     if (!guard.Held()) {
-      Refuse();
+      if (!turns.Again(*this)) Refuse();
       return;
     }
     // The whole rewrite under one hold — the family's mid-walk answer: the
     // array goes from untouched to finished in one step, no reader ever
-    // sees it half-done, and a writer on another thread loses the try-lock
-    // while it runs (dropped and counted, the store's rule).
+    // sees it half-done, and a writer on another thread finds the store busy
+    // while it runs.
     ApplyLocked();
   }
 
   // Outside the guard on purpose: a send runs the whole downstream graph,
   // which may well act on this same array, and inside the guard that access
-  // would be the one thing the try-lock drops. An unnamed object has no
-  // name to pass on — the rewrite happened, the announcement is simply
-  // empty.
+  // would find the store busy. An unnamed object has no name to pass on — the
+  // rewrite happened, the announcement is simply empty.
   if (reference.empty()) return;
   outputs[0].SendList(reference, thread);
 }
@@ -387,9 +386,9 @@ gArrayReduce::gArrayReduce() : gArrayExprBase(3) {
 void gArrayReduce::Trigger(YSE::THREAD thread) {
   bool seeded = false;
   {
-    const arrayStoreGuard guard(store);
+    const arrayStoreReader guard(store);
     if (!guard.Held()) {
-      Refuse();
+      if (!turns.Again(*this)) Refuse();
       return;
     }
     // The whole fold under one hold — the family's mid-walk answer, and the
@@ -445,9 +444,9 @@ void gArrayQuantifierBase::Trigger(YSE::THREAD thread) {
   // ever moves the verdict away from it, once, which is the short-circuit.
   bool verdict = wantAll;
   {
-    const arrayStoreGuard guard(store);
+    const arrayStoreReader guard(store);
     if (!guard.Held()) {
-      Refuse();
+      if (!turns.Again(*this)) Refuse();
       return;
     }
     for (std::size_t i = 0; i < store->count; i++) {
@@ -548,11 +547,11 @@ void gArrayForeach::Walk(YSE::THREAD thread) {
   // guard into rows reserved at construction — bounded assigns, no
   // allocation. This is the whole of the time the guard is held, so the
   // results' sends run with no guard at all and a downstream write into
-  // this same array is never the one thing the try-lock drops.
+  // this same array never finds the store busy.
   {
-    const arrayStoreGuard guard(store);
+    const arrayStoreReader guard(store);
     if (!guard.Held()) {
-      Refuse();
+      if (!turns.Again(*this)) Refuse();
       return;
     }
     snapshot.count = store->count;

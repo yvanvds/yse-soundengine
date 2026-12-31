@@ -67,10 +67,9 @@ than sending it (see :ref:`data-references`). They share these rules:
 A dictionary holds at most 256 entries. A key path is at most 128 characters,
 including the ``::`` separators, and a value at most 256. A message that
 does not fit is refused: it changes nothing, sends nothing and is not
-logged. The same refusal happens when two objects on two threads use one
-dictionary at the same moment: the second one does nothing rather than wait.
-Two messages that meet in one object are both carried out. See
-:ref:`data-limits`.
+logged. When two objects on two threads use one dictionary at the same
+moment, both messages are carried out, but one that finds it busy can come
+later: at the start of the next audio block. See :ref:`data-limits`.
 
 Safe on the audio thread: no message allocates memory, takes a lock or
 waits. Only ``.dict.deserialize`` does part of its work elsewhere.
@@ -189,6 +188,20 @@ wins.
 At most 256 key paths of at most 128 characters; a longer path is logged and
 gets no inlet. A value longer than 256 characters is refused and the inlet
 keeps its old value.
+
+Two sources can send to one ``.dict.pack`` at the same time, such as the host
+and a sequencer in the patch. These values then go together in the dictionary:
+
+- the numbers that were stored in the same *logical event* (see
+  :doc:`/patcher/messages`) as the message that writes. Two host calls are two
+  events.
+- for every other key path the last value that came in, from either source. That
+  is so for each value that is a word or a list, also when it is of the same
+  event.
+
+The next write replaces the dictionary, whichever source it comes from. Give each
+source a ``.dict.pack`` and a dictionary of its own when it sends words or lists,
+or when its values are read later than right after the write.
 
 .. patcher-object:: .dict.print
 

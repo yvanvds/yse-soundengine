@@ -188,12 +188,12 @@ void gArrayRoutepass::Route(YSE::THREAD thread) {
   // elements, and nothing else, so the guard is held for exactly the
   // question. Released before the send, which runs the whole downstream
   // subgraph and may well write into this same array; inside the guard that
-  // write would be the one thing the try-lock drops.
+  // write would find the store busy.
   int hit = -1;
   {
-    const arrayStoreGuard guard(store);
+    const arrayStoreReader guard(store);
     if (!guard.Held()) {
-      Refuse();
+      if (!turns.Again(*this)) Refuse();
       return;
     }
     for (std::size_t i = 0; i < selectors.size(); i++) {

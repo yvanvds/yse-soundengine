@@ -62,9 +62,9 @@ namespace YSE {
      *  even when the array is empty — ``.uzi``'s rule for a count of zero: a
      *  loop that does not run is not an error, and the "and afterwards, do
      *  this" branch must not be silently skipped. An unnamed (private) array
-     *  is always empty. A *refused* walk — a lost guard, a re-entrant
-     *  trigger — emits no done bang: nothing was walked, and a done that fired
-     *  anyway would say something that did not happen.
+     *  is always empty. A *refused* walk — a re-entrant trigger, one with no
+     *  place to wait — emits no done bang: nothing was walked, and a done that
+     *  fired anyway would say something that did not happen.
      *
      *  ### The walk is snapshotted — the decision issue #798 asks for
      *
@@ -156,7 +156,7 @@ namespace YSE {
 
       // The walk itself: snapshot the store under its guard, emit one typed
       // element per snapshot row with no guard held, bang the done outlet
-      // after the last. Refuses (counted) on a lost guard — see the class
+      // after the last. Comes again later when a store is busy — see the class
       // notes.
       void Walk(YSE::THREAD thread);
 

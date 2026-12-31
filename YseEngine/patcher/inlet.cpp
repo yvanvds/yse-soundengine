@@ -273,6 +273,11 @@ void objectTurns::Take(pObject& object, const textMessage& message, YSE::THREAD 
   if (!turns_.SendNested(delivers, message, thread)) CountDrop();
 }
 
+void objectTurns::Resume(pObject& object, YSE::THREAD thread) {
+  deliverer delivers{object, *this};
+  turns_.Resume(delivers, thread);
+}
+
 bool objectTurns::Own(int inlet, float& value) const {
   int bits = 0;
   if (!coldRow::Get(this, static_cast<std::size_t>(inlet), bits)) return false;

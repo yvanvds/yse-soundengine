@@ -164,7 +164,7 @@ void gArrayThin::Thin(YSE::THREAD thread) {
   {
     const arrayStoreGuard guard(store);
     if (!guard.Held()) {
-      Refuse();
+      if (!turns.Again(*this)) Refuse();
       return;
     }
     removed = ThinLocked(tol);
@@ -172,7 +172,7 @@ void gArrayThin::Thin(YSE::THREAD thread) {
 
   // Outside the guard on purpose: a send runs the whole downstream graph,
   // which may well act on this same array, and inside the guard that access
-  // would be the one thing the try-lock drops.
+  // would find the store busy.
   Announce(removed, thread);
 }
 

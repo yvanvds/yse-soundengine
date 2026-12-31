@@ -96,6 +96,7 @@ namespace YSE {
     PATCHER_CLASS(gDictStrip, YSE::OBJ::G_DICT_STRIP)
     _NO_MESSAGES
     _NO_CALCULATE
+    _USES_STORE
 
     _BANG_IN(BangIn)
     _LIST_IN(ListIn)
@@ -127,8 +128,8 @@ namespace YSE {
 
     /**
      *  @brief Messages refused so far — an unrecognised message, a reference
-     *         naming a dictionary this object is not bound to, or a lost
-     *         try-lock.
+     *         naming a dictionary this object is not bound to, or a busy store
+     *         and no place to wait for it.
      *
      *  A counter rather than a log line because the refusing thread may be
      *  the audio callback; ``gDict::Dropped``, for ``gDict``'s reason.
@@ -162,7 +163,8 @@ namespace YSE {
     // The strip itself: under the store's guard, erase every entry under the
     // path — back to front, so DictEraseAt's gap-closing never moves a row
     // past the cursor — then send the reference after the guard is released.
-    // A lost guard refuses the whole strip (counted) and sends nothing.
+    // When the store is busy the strip comes again later, and nothing is sent
+    // until then.
     void Strip(YSE::THREAD thread);
 
     // Whether one entry is under the path: its key begins "<path>::" with at
