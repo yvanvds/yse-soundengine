@@ -6,8 +6,8 @@
 
 #include "../pListArgs.h"
 #include "../pObjectList.hpp"
-#include "pMidiByteList.h"
 
+#include <algorithm>
 #include <cstddef>
 
 using namespace YSE::PATCHER;
@@ -57,6 +57,21 @@ namespace {
     }
   }
 
+  // What `messageTurns::Owe` gets: everything that is sounding has to be released.
+  constexpr unsigned kOwedRelease = 1;
+
+  // Whether a message can end a note: a note-off or a note-on in it, or data bytes
+  // in front, which are of a running status. The bytes of a dump are not.
+  bool CanEndNote(const unsigned char* bytes, std::size_t count) {
+    if (count == 0) return false;
+    return bytes[0] < kFirstStatus || std::any_of(
+                                          bytes, bytes + count,
+                                          [](unsigned char byte) {
+                                            return (byte & kStatusMask) == kNoteOff ||
+                                                   (byte & kStatusMask) == kNoteOn;
+                                          });
+  }
+
   // Appends one number to a list being built, with the separator a list needs
   // between its atoms and none in front of its first. Allocation-free as long
   // as the caller reserved the string, which the constructor does; `WriteInt`
@@ -82,10 +97,10 @@ CONSTRUCT() {
 
   ADD_OUT_ANY;
 
-  // The object's whole allocation, taken on the control thread before it is
-  // wired: a note-off is three numbers, and from here on the flush only ever
-  // writes into storage that already exists.
-  scratch.reserve(static_cast<std::size_t>(3) * (FORMAT_INT_WIDTH + 1));
+  // Taken on the control thread before the object is wired: from here on the flush
+  // only ever writes into storage that already exists. A byte is at most three
+  // digits, and a space.
+  scratch.reserve(static_cast<std::size_t>(MIDI_BYTE_LIST_MAX) * 4);
 
   ADD_DESCRIPTION("Passes a MIDI byte stream through and remembers which notes it left sounding. A "
                   "bang sends a note-off for each of them.");
@@ -106,10 +121,15 @@ INT_IN(StreamInt) {
   // reading: clamping would turn a stray number into a status byte and
   // desynchronise the stream that follows it.
   if (value < 0 || value > kByteMax) return;
-  if (!Enter()) return;
-  Byte((unsigned char)value);
+  if (Refused()) return;
+  const auto byte = (unsigned char)value;
+  if (!turns.Enter()) {
+    Wait(Message::KIND::BYTE, &byte, 1, thread);
+    return;
+  }
+  Byte(byte);
   outputs[0].SendInt(value, thread);
-  Leave();
+  turns.Leave(*this, thread);
 }
 
 FLOAT_IN(StreamFloat) {
@@ -118,44 +138,105 @@ FLOAT_IN(StreamFloat) {
 
 LIST_IN(StreamList) {
   (void)inlet;
-  if (!Enter()) return;
+  if (Refused()) return;
 
-  // On the stack rather than in a member: this handler runs on whichever thread
-  // sent the message, and the guard above already keeps them apart, but a fixed
-  // array costs nothing and keeps the object small. Nothing here allocates.
-  unsigned char bytes[MIDI_BYTE_LIST_MAX];
+  // On the stack, so nothing here allocates.
+  unsigned char numbers[MIDI_BYTE_LIST_MAX];
   int count = 0;
-
-  switch (ReadMidiByteList(value, bytes, MIDI_BYTE_LIST_MAX, count)) {
-  case midiByteList::numeric:
-    for (int i = 0; i < count; i++)
-      Byte(bytes[i]);
-    break;
-  case midiByteList::characters:
-    // The binary spelling: the characters are already the bytes.
-    for (std::size_t i = 0; i < value.size(); i++)
-      Byte((unsigned char)value[i]);
-    break;
-  case midiByteList::refused:
+  const midiByteList spelling = ReadMidiByteList(value, numbers, MIDI_BYTE_LIST_MAX, count);
+  if (spelling == midiByteList::refused) {
     // A numeric list with a number that is not a byte in it, or one longer than
     // the buffer. Not a MIDI message: dropped whole rather than passed on in
     // part, which is `.midiout`'s reading and the safer one at a device.
     dropped.fetch_add(1, std::memory_order_relaxed);
-    Leave();
     return;
   }
+
+  // The binary spelling: the characters are already the bytes.
+  const bool binary = spelling == midiByteList::characters;
+  const unsigned char* bytes =
+      binary ? reinterpret_cast<const unsigned char*>(value.data()) : numbers;
+  const std::size_t length = binary ? value.size() : (std::size_t)count;
+
+  if (!turns.Enter()) {
+    Wait(binary ? Message::KIND::CHARACTERS : Message::KIND::NUMBERS, bytes, length, thread);
+    return;
+  }
+  for (std::size_t i = 0; i < length; i++)
+    Byte(bytes[i]);
 
   // Passed on whole and in the spelling it arrived in, after the tracking, so
   // that the object's own idea of what is sounding is settled before anything
   // downstream can act on the message.
   outputs[0].SendList(value, thread);
-  Leave();
+  turns.Leave(*this, thread);
 }
 
 BANG_IN(Flush) {
   (void)inlet;
-  if (!Enter()) return;
+  if (Refused()) return;
+  if (!turns.Enter()) {
+    Wait(Message::KIND::FLUSH, nullptr, 0, thread);
+    return;
+  }
+  Release(thread);
+  turns.Leave(*this, thread);
+}
 
+bool mMidiFlush::Refused() {
+  if (!turns.Nested()) return false;
+  // A patch has wired this object's outlet back into its inlet, and neither the
+  // decoder nor the flush is re-entrant.
+  dropped.fetch_add(1, std::memory_order_relaxed);
+  return true;
+}
+
+void mMidiFlush::Wait(Message::KIND kind, const unsigned char* bytes, std::size_t count,
+                      YSE::THREAD thread) {
+  // Another thread is mid-message. Never waited for: this is a path the audio
+  // callback takes.
+  bool placed = false;
+  if (count <= MIDI_BYTE_LIST_MAX && !turns.Owing()) {
+    Message message;
+    message.kind = kind;
+    message.count = (std::uint16_t)count;
+    std::copy_n(bytes, count, message.bytes);
+    placed = turns.Push(message);
+  }
+  if (!placed) {
+    if (kind != Message::KIND::FLUSH) dropped.fetch_add(1, std::memory_order_relaxed);
+    if (kind == Message::KIND::FLUSH || CanEndNote(bytes, count)) turns.Owe(kOwedRelease);
+  }
+  turns.Settle(*this, thread);
+}
+
+void mMidiFlush::Carry(const Message& message, YSE::THREAD thread) {
+  if (message.kind == Message::KIND::FLUSH) {
+    Release(thread);
+    return;
+  }
+
+  for (std::size_t i = 0; i < message.count; i++)
+    Byte(message.bytes[i]);
+  if (message.kind == Message::KIND::BYTE) {
+    outputs[0].SendInt((int)message.bytes[0], thread);
+    return;
+  }
+  scratch.clear();
+  if (message.kind == Message::KIND::CHARACTERS) {
+    scratch.append(reinterpret_cast<const char*>(message.bytes), message.count);
+  } else {
+    for (std::size_t i = 0; i < message.count; i++)
+      AppendNumber(scratch, (int)message.bytes[i]);
+  }
+  outputs[0].SendList(scratch, thread);
+}
+
+void mMidiFlush::CatchUp(unsigned, YSE::THREAD thread) {
+  Release(thread);
+}
+
+void mMidiFlush::Release(YSE::THREAD thread) {
   for (int channel = 0; channel < CHANNELS; channel++) {
     for (int word = 0; word < WORDS; word++) {
       const std::uint32_t bits = held[channel][word];
@@ -171,8 +252,6 @@ BANG_IN(Flush) {
       }
     }
   }
-
-  Leave();
 }
 
 void mMidiFlush::Teardown(YSE::THREAD thread) {
@@ -296,22 +375,6 @@ bool mMidiFlush::IsHeld(int channel, int pitch) const {
   if (channel < 1 || channel > CHANNELS) return false;
   if (pitch < 0 || pitch >= PITCHES) return false;
   return (held[channel - 1][pitch / 32] & (1u << (pitch % 32))) != 0;
-}
-
-bool mMidiFlush::Enter() {
-  if (busy.exchange(true, std::memory_order_acq_rel)) {
-    // Another thread is mid-message, or a patch has wired this object's outlet
-    // back into its inlet. Counted rather than spun on: this is a path the
-    // audio callback takes, and neither the decoder nor the flush is
-    // re-entrant.
-    dropped.fetch_add(1, std::memory_order_relaxed);
-    return false;
-  }
-  return true;
-}
-
-void mMidiFlush::Leave() {
-  busy.store(false, std::memory_order_release);
 }
 
 #undef className

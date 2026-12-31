@@ -1,11 +1,13 @@
-// Two things that happen to .metro, .tempo, .clocker, .seq, .mtr or .qlist at the same moment on
-// two threads: two messages, or a message and a tick (issues #1700, #1701). None of them may wait
-// for the other, and neither may get lost: after it the object runs at the interval that it was
-// given, or it stands still when one of the two was a stop.
+// Two things that happen to .metro, .tempo, .clocker, .seq, .mtr, .qlist, .line or .bline at the
+// same moment on two threads: two messages, or a message and a tick (issues #1700, #1701, #1702).
+// None of them may wait for the other, and neither may get lost: after it the object runs at the
+// interval that it was given, or it stands still when one of the two was a stop.
 //
 // Every pair is tried, on every clock that the object has: the beats of a domain clock, the
 // timer thread, and the blocks of the patcher or of a synth voice. In the `clock` suite, because
 // the cases move the domain clocks on themselves.
+//
+// The objects that send once for what they get are in test_patcher_either_order.cpp.
 
 #include <doctest/doctest.h>
 #include <algorithm>
@@ -470,6 +472,50 @@ namespace {
     return s;
   }
 
+  // A value every block, for a long time.
+  Subject Line() {
+    Subject s;
+    s.rig = std::make_unique<Rig>(On::BEATS, YSE::OBJ::G_LINE, "0 1");
+    Rig* rig = s.rig.get();
+    s.start = [rig] { rig->obj->SetListData(0, "1000000 60000"); };
+    s.stop = [rig] { rig->obj->SetListData(0, "stop"); };
+    s.wake = s.start;
+    s.fast = [] {};
+    s.slow = [] {};
+    s.events.push_back({"tick", [rig] { rig->Run(); }});
+    s.events.push_back({"start", s.start});
+    s.events.push_back({"stop", s.stop});
+    s.events.push_back({"set", [rig] { rig->obj->SetListData(0, "set 5"); }});
+    s.events.push_back({"pause", [rig] { rig->obj->SetListData(0, "pause"); }});
+    s.events.push_back({"resume", [rig] { rig->obj->SetListData(0, "resume"); }});
+    s.events.push_back(
+        {"points", [rig] { rig->obj->SetListData(0, "1000 60000 500 60000 9 1 8 1"); }});
+    return s;
+  }
+
+  // One up at every bang.
+  Subject Bline() {
+    Subject s;
+    s.rig = std::make_unique<Rig>(On::BEATS, YSE::OBJ::G_BLINE, "0");
+    Rig* rig = s.rig.get();
+    rig->run = [rig] { rig->obj->SetBang(0); };
+    s.counts = true;
+    s.wakeups = 0;
+    s.start = [rig] {
+      rig->obj->SetListData(0, "set 0");
+      rig->obj->SetListData(0, "1000 1000");
+    };
+    s.stop = [rig] { rig->obj->SetListData(0, "stop"); };
+    s.wake = s.start;
+    s.fast = [] {};
+    s.slow = [] {};
+    s.events.push_back({"tick", rig->run});
+    s.events.push_back({"start", s.start});
+    s.events.push_back({"stop", s.stop});
+    s.events.push_back({"set", [rig] { rig->obj->SetListData(0, "set 0"); }});
+    return s;
+  }
+
   // Knows the texts that may come in.
   struct Checker : TestHelpers::SinkBase {
     std::vector<std::string> known;
@@ -500,6 +546,14 @@ namespace {
   // And for an object that has a clock of its own as well.
   After Stops(const Event& a, const Event& b) {
     if (Is(a, b, {"stop"})) return Is(a, b, {"start"}) ? After::EITHER : After::STANDS;
+    return After::RUNS;
+  }
+
+  // And for a ramp.
+  After Ramps(const Event& a, const Event& b) {
+    const bool starts = Is(a, b, {"start", "points"});
+    if (Is(a, b, {"stop", "set"})) return starts ? After::EITHER : After::STANDS;
+    if (Is(a, b, {"pause"})) return starts || Is(a, b, {"resume"}) ? After::EITHER : After::STANDS;
     return After::RUNS;
   }
 
@@ -604,6 +658,52 @@ TEST_SUITE("clock") {
                {{"stop", s.stop}, save, After::STANDS},
                {tick, clear, After::STANDS},
                {tick, set, After::STANDS}});
+    }
+  }
+
+  TEST_CASE("line, bline: no message or step is lost when two of them collide (#1702)") {
+    for (const bool banged : {false, true}) {
+      Subject s = banged ? Bline() : Line();
+      const std::string name = banged ? "bline" : "line";
+      Collide(s, name, Pairs(s, Ramps));
+      // Nothing, for a ramp that runs.
+      Collide(s, name, InOrder(s, {"resume", [rig = s.rig.get(), banged] {
+                                     if (!banged) rig->obj->SetListData(0, "resume");
+                                   }}));
+    }
+  }
+
+  TEST_CASE(
+      "line, bline: a new target replaces the old one, also in the middle of a step (#1702)") {
+    for (const bool banged : {false, true}) {
+      Subject s = banged ? Bline() : Line();
+      Rig& rig = *s.rig;
+      TestHelpers::Together together([&rig] { rig.Run(); });
+      int old = 0;
+      int still = 0;
+      int early = 0;
+      for (int round = 0; round < ROUNDS; round++) {
+        rig.obj->SetListData(0, "set 0");
+        rig.obj->SetListData(0, "1000000 60000");
+        rig.Step();
+        together(round % 256, [&rig] { rig.obj->SetListData(0, "-1000000 60000"); });
+        rig.Step();
+        const int from = rig.out.last;
+        rig.Step();
+        if (rig.out.last >= from) old++;
+
+        // At once for .line, and with the next bang for .bline.
+        rig.obj->SetListData(0, "1000000 60000");
+        rig.Step();
+        together(round % 256, [&rig] { rig.obj->SetIntData(0, 7); });
+        const int steps = rig.Step() + rig.Step();
+        if (rig.out.last != 7) still++;
+        if (steps > (banged ? 1 : 0)) early++;
+      }
+      CAPTURE(banged);
+      CHECK(old == 0);
+      CHECK(still == 0);
+      CHECK(early == 0);
     }
   }
 

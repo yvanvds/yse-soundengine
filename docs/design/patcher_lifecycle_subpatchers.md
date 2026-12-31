@@ -151,7 +151,8 @@ policy `.poly` had, extracted into a C++ class so `.poly`, `~poly` and C++ code 
 recommendation: the allocator is a C++ class, instancing stays a patcher feature). A voice is busy
 while its `~thispoly` says so (a number, or a signal such as an envelope) and from the moment it is
 given a note until the end of the next block, so a chord sent at once spreads even when busy comes
-from a signal. Allocator words take a test-and-set guard (dropped and counted on contention, as on
+from a signal. Allocator words take a guard; one that meets another thread waits in a queue (#1702,
+[patcher_time.md](patcher_time.md)), and one that comes back from a voice is dropped and counted (as on
 `.poly`); plain data does not.
 
 **Muting.** A voice's root carries a mute word with `gSubpatcher`'s two bits; `~poly`'s `mute` and

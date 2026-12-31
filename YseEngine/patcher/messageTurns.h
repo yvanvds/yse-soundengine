@@ -1,0 +1,167 @@
+#pragma once
+
+#include "../headers/enums.hpp"
+#include "../utils/mpmcQueue.hpp"
+#include "inlet.h"
+#include <atomic>
+#include <cstddef>
+#include <cstdint>
+#include <thread>
+#include <type_traits>
+
+namespace YSE {
+  namespace PATCHER {
+
+    /**
+     *  @brief One message at a time in an object, with nobody waiting and no
+     *         message lost because two threads meet in it (issue #1702).
+     *
+     *  For an object that sends while it has its guard, so that what belongs
+     *  together (a velocity and its pitch) goes out together, and in the order in
+     *  which the object took the messages. Messages come in on any thread, the
+     *  audio thread too, so a mutex is out. One that finds the guard held is left
+     *  in a queue, and the thread that has the guard carries it out on letting go:
+     *  with its own THREAD, and as part of the event the message came in with.
+     *
+     *  In a handler:
+     *  - ``Nested()``: this thread has the guard already, so the message comes back
+     *    from downstream. The owner decides what it does then.
+     *  - ``Enter()``: true when the message can be carried out right away; end with
+     *    ``Leave``. Without a collision that is always so.
+     *  - otherwise ``Push`` it, or ``Owe`` something, and then always ``Settle``.
+     *
+     *  ``Owner::Carry(message, thread)`` carries out a message from the queue, and
+     *  ``Owner::CatchUp(owed, thread)`` what was owed, once the queue is empty. Both
+     *  run with the guard held.
+     *
+     *  The queue can be full, when the thread with the guard is held up in the
+     *  middle. What happens then is up to the owner: see ``Owe`` and ``PushNewest``.
+     *
+     *  Taking and releasing are both exchanges that acquire and release, as in
+     *  ``askGuard``: the thread that releases sees what was left by everyone who
+     *  found the guard held. Never waits, never allocates after construction.
+     */
+    template <typename Message> class messageTurns {
+      static_assert(std::is_trivially_copyable_v<Message>);
+
+      struct Item {
+        Message message;
+        std::uint64_t event;
+      };
+
+    public:
+      /** @param capacity How many messages can wait. A power of two. */
+      explicit messageTurns(std::size_t capacity) : waiting_(capacity) {}
+
+      bool Nested() const {
+        return holder_.load(std::memory_order_relaxed) == std::this_thread::get_id();
+      }
+
+      bool Enter() {
+        if (!Take()) return false;
+        // What waits may be of this same thread, so it comes first.
+        if (waiting_.empty() && !Owing()) return true;
+        Release();
+        return false;
+      }
+
+      template <typename Owner> void Leave(Owner& owner, YSE::THREAD thread) {
+        Release();
+        if (More()) Settle(owner, thread);
+      }
+
+      /** @brief False when the queue is full. */
+      bool Push(const Message& message) {
+        return waiting_.try_push(Item{message, CurrentMessageEvent()});
+      }
+
+      /** @brief For messages of which the last one counts: when the queue is full,
+       *         the oldest gives way. False when one was lost. */
+      bool PushNewest(const Message& message) {
+        const Item item{message, CurrentMessageEvent()};
+        if (waiting_.try_push(item)) return true;
+        // Other threads may take the place that comes free. Not forever.
+        for (int attempt = 0; attempt < 8; attempt++) {
+          Item oldest;
+          waiting_.try_pop(oldest);
+          if (waiting_.try_push(item)) return false;
+        }
+        return false;
+      }
+
+      /** @brief Leaves bits of the owner's for ``CatchUp``: for what takes no place
+       *         in the queue, or finds none. The same bit twice is one. */
+      void Owe(unsigned what) {
+        owedEvent_.store(CurrentMessageEvent(), std::memory_order_relaxed);
+        owed_.fetch_or(what, std::memory_order_acq_rel);
+      }
+
+      /** @brief Whether something is owed. For an owner that counts on it that what
+       *         is owed came after what is in the queue: it pushes nothing now. */
+      bool Owing() const {
+        return owed_.load(std::memory_order_acquire) != 0;
+      }
+
+      /** @brief Whether every message left before what the caller just read has been
+       *         carried out. For ``CatchUp``. */
+      bool Drained() const {
+        return waiting_.empty();
+      }
+
+      /** @brief Carries out what waits, unless another thread has the guard: that one
+       *         does it then. After every ``Push`` and ``Owe``. */
+      template <typename Owner> void Settle(Owner& owner, YSE::THREAD thread) {
+        do {
+          if (!Take()) return;
+          CarryOne(owner, thread);
+          Release();
+          // Released after every message: a thread that comes in now takes over.
+        } while (More());
+      }
+
+    private:
+      bool Take() {
+        if (busy_.exchange(true, std::memory_order_acq_rel)) return false;
+        holder_.store(std::this_thread::get_id(), std::memory_order_relaxed);
+        return true;
+      }
+
+      void Release() {
+        holder_.store(std::thread::id(), std::memory_order_relaxed);
+        busy_.exchange(false, std::memory_order_acq_rel);
+      }
+
+      // Not for a message that is still being written: the thread that writes it
+      // comes to Settle after it.
+      bool More() const {
+        return waiting_.ready() || (Owing() && waiting_.empty());
+      }
+
+      // Guard held.
+      template <typename Owner> void CarryOne(Owner& owner, YSE::THREAD thread) {
+        Item item;
+        if (waiting_.try_pop(item)) {
+          const messageEventScope event(item.event);
+          owner.Carry(item.message, thread);
+          return;
+        }
+        // First what is owed and then the queue: a message left before it is seen now.
+        const unsigned owed = owed_.exchange(0, std::memory_order_acq_rel);
+        if (owed == 0) return;
+        if (!waiting_.empty()) {
+          owed_.fetch_or(owed, std::memory_order_acq_rel);
+          return;
+        }
+        const messageEventScope event(owedEvent_.load(std::memory_order_relaxed));
+        owner.CatchUp(owed, thread);
+      }
+
+      mpmcQueue<Item> waiting_;
+      std::atomic<unsigned> owed_{0};
+      std::atomic<std::uint64_t> owedEvent_{0};
+      std::atomic<std::thread::id> holder_{};
+      std::atomic<bool> busy_{false};
+    };
+
+  } // namespace PATCHER
+} // namespace YSE

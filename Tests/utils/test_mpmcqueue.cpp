@@ -72,6 +72,29 @@ TEST_SUITE("utils") {
     }
   }
 
+  TEST_CASE("mpmcQueue: empty and ready, also when full and around the ring (#1702)") {
+    YSE::mpmcQueue<int> q(4);
+    for (int round = 0; round < 5; ++round) {
+      for (int count = 1; count <= 4; ++count) {
+        CHECK(q.empty());
+        CHECK_FALSE(q.ready());
+        for (int i = 0; i < count; ++i) {
+          CHECK(q.try_push(i));
+          CHECK_FALSE(q.empty());
+          CHECK(q.ready());
+        }
+        int v = 0;
+        for (int i = 0; i < count; ++i) {
+          CHECK(q.ready());
+          CHECK_FALSE(q.empty());
+          CHECK(q.try_pop(v));
+        }
+      }
+    }
+    CHECK(q.empty());
+    CHECK_FALSE(q.ready());
+  }
+
   TEST_CASE("mpmcQueue: concurrent producers and consumers conserve every item") {
     constexpr int PRODUCERS = 4;
     constexpr int CONSUMERS = 4;

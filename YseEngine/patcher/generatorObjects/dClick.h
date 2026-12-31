@@ -50,8 +50,7 @@ namespace YSE {
      *  sender and never reads a half-written waveform. Senders take a
      *  non-blocking flag among themselves, since a ``set`` can come from the
      *  control thread and from a rendering graph alike; one that loses it
-     *  does nothing and is counted in ``Dropped()``, as ``.line``'s family
-     *  does, rather than spin.
+     *  does nothing and is counted in ``Dropped()``, rather than spin.
      *
      *  **Saving.** A ``set`` is not saved: ``DumpJSON`` writes the
      *  ``waveform`` arguments the object was created with, as ``~cycle``

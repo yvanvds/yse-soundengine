@@ -104,23 +104,57 @@ void mFlush::Mark(int pitch, bool on) {
   }
 }
 
-void mFlush::Play(int pitch, YSE::THREAD thread) {
-  if (!Enter()) return;
+void mFlush::Take(const noteMessage& message, YSE::THREAD thread) {
+  if (turns.Nested()) {
+    // A patch has wired an outlet back into the left inlet, and the set is not
+    // re-entrant.
+    dropped.fetch_add(1, std::memory_order_relaxed);
+    return;
+  }
+  if (turns.Enter()) {
+    Carry(message, thread);
+    turns.Leave(*this, thread);
+    return;
+  }
 
-  const int noteVelocity = Velocity();
+  // Another thread is mid-message. Never waited for: this is a path the audio
+  // callback takes.
+  if (turns.Owing() || !turns.Push(message)) {
+    if (message.kind == noteMessage::KIND::RELEASE) {
+      turns.Owe(noteOwed::RELEASE);
+    } else if (message.kind == noteMessage::KIND::PLAY && message.velocity == 0 &&
+               offs.Add(message.pitch)) {
+      turns.Owe(noteOwed::OFFS);
+    } else {
+      dropped.fetch_add(1, std::memory_order_relaxed);
+    }
+  }
+  turns.Settle(*this, thread);
+}
+
+void mFlush::Carry(const noteMessage& message, YSE::THREAD thread) {
+  if (message.kind == noteMessage::KIND::PLAY)
+    Play(message.pitch, message.velocity, thread);
+  else
+    Release(message.kind == noteMessage::KIND::RELEASE, thread);
+}
+
+void mFlush::CatchUp(unsigned owed, YSE::THREAD thread) {
+  if ((owed & noteOwed::OFFS) != 0)
+    offs.Send(turns, noteOwed::OFFS, [&](int pitch) { Play(pitch, 0, thread); });
+  if ((owed & noteOwed::RELEASE) != 0) Release(true, thread);
+}
+
+void mFlush::Play(int pitch, int noteVelocity, YSE::THREAD thread) {
   // A velocity of 0 is a release — how the whole MIDI world spells one, and how
   // every note source in the patcher reports one. Anything else is a note-on.
   // Marked *before* the pair is passed on, so the object's own idea of what is
   // sounding is settled before anything downstream can act on it.
   Mark(pitch, noteVelocity != 0);
   Emit(pitch, noteVelocity, thread);
-
-  Leave();
 }
 
 void mFlush::Release(bool emit, YSE::THREAD thread) {
-  if (!Enter()) return;
-
   for (int word = 0; word < WORDS; word++) {
     const std::uint32_t bits = held[word];
     if (bits == 0) continue;
@@ -136,8 +170,6 @@ void mFlush::Release(bool emit, YSE::THREAD thread) {
       if (emit) Emit((word * 32) + bit, 0, thread);
     }
   }
-
-  Leave();
 }
 
 void mFlush::Teardown(YSE::THREAD thread) {
@@ -145,7 +177,7 @@ void mFlush::Teardown(YSE::THREAD thread) {
   // handler a bang runs, re-entrancy guard included — because the whole point
   // of the pass is that at this moment the patch is still wired and this object
   // is still able to do what a bang would have made it do.
-  Release(true, thread);
+  Take({noteMessage::KIND::RELEASE, 0, 0}, thread);
 }
 
 bool mFlush::IsHeld(int pitch) const {
@@ -153,29 +185,14 @@ bool mFlush::IsHeld(int pitch) const {
   return (held[pitch / 32] & (1u << (pitch % 32))) != 0;
 }
 
-bool mFlush::Enter() {
-  if (busy.exchange(true, std::memory_order_acq_rel)) {
-    // Another thread is mid-message, or a patch has wired an outlet back into
-    // the left inlet. Counted rather than spun on: this is a path the audio
-    // callback takes, and neither the set nor its count is re-entrant.
-    dropped.fetch_add(1, std::memory_order_relaxed);
-    return false;
-  }
-  return true;
-}
-
-void mFlush::Leave() {
-  busy.store(false, std::memory_order_release);
-}
-
 BANG_IN(Flush) {
   (void)inlet;
-  Release(true, thread);
+  Take({noteMessage::KIND::RELEASE, 0, 0}, thread);
 }
 
 INT_IN(IntIn) {
   if (inlet == 0) {
-    Play(value, thread);
+    Take({noteMessage::KIND::PLAY, value, Velocity()}, thread);
     return;
   }
   // Max's right inlet: the velocity for pitches arriving after it. Stored as
@@ -187,7 +204,7 @@ FLOAT_IN(FloatIn) {
   // Max converts a float to an int in both inlets. ExprToInt rather than a cast:
   // a value outside the int range is undefined behaviour to cast.
   if (inlet == 0) {
-    Play(ExprToInt(value), thread);
+    Take({noteMessage::KIND::PLAY, ExprToInt(value), Velocity()}, thread);
     return;
   }
   velocity = ExprToInt(value);
@@ -210,7 +227,7 @@ LIST_IN(ListIn) {
   // be played. There is no `stop` here: a bang is already what `.makenote`
   // spells `stop`, Max's flush having a bang method where its makenote has none.
   if (length == 5 && value.compare(begin, length, "clear", 5) == 0) {
-    Release(false, thread);
+    Take({noteMessage::KIND::CLEAR, 0, 0}, thread);
     return;
   }
 
@@ -222,16 +239,20 @@ LIST_IN(ListIn) {
   // exactly as if it had arrived at the right inlet first. That is what makes
   // one cord from `.midiparse`'s note outlet work, and it is the only way the
   // very first note can be tracked correctly. Further elements are ignored.
+  // The pitch keeps the velocity of its own list: another thread can store one
+  // in between.
+  int noteVelocity = Velocity();
   std::size_t secondBegin = 0;
   std::size_t secondEnd = 0;
   if (NextToken(value, end, secondBegin, secondEnd)) {
     float second = 0.f;
     if (ReadNumericToken(value.c_str() + secondBegin, secondEnd - secondBegin, second)) {
-      velocity = ExprToInt(second);
+      noteVelocity = ExprToInt(second);
+      velocity = noteVelocity;
     }
   }
 
-  Play(ExprToInt(pitch), thread);
+  Take({noteMessage::KIND::PLAY, ExprToInt(pitch), noteVelocity}, thread);
 }
 
 #undef className

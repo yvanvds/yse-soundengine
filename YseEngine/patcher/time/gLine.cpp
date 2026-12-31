@@ -4,6 +4,7 @@
 #include "../pObjectList.hpp"
 #include "../pSelector.h"
 #include "timeValue.h"
+#include <algorithm>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -36,6 +37,9 @@ namespace {
   double AbsDouble(double value) {
     return value < 0.0 ? -value : value;
   }
+
+  // What `messageTurns::Owe` gets: a step of `.line` that found the guard held.
+  constexpr unsigned kOwedStep = 1;
 
 } // namespace
 
@@ -134,86 +138,135 @@ bool gLineBase::BeginSegment() {
   return true;
 }
 
-void gLineBase::StartRamp(const float* pairs, std::size_t count, YSE::THREAD thread) {
-  bool immediate = false;
-  {
-    storeGuard guard(busy);
-    if (!guard.Held()) {
-      // Another thread is inside the ramp. Refused rather than made to spin,
-      // this being a path the audio callback takes.
-      CountDrop();
-      return;
-    }
-
-    for (std::size_t i = 0; i < count; i++) {
-      points[i].target = (double)pairs[2 * i];
-      points[i].span = SpanFromFloat(pairs[(2 * i) + 1]);
-    }
-    pointCount = count;
-    nextPoint = 0;
-    paused.store(false, std::memory_order_relaxed);
-
-    if (!BeginSegment()) {
-      running.store(false, std::memory_order_relaxed);
-      OnRampStop();
-      return;
-    }
-    running.store(true, std::memory_order_relaxed);
-    // Max: "if a value is received in the left inlet without an accompanying
-    // time value, it is sent out immediately." Sent by Run, outside the guard.
-    immediate = segSpan <= 0.0;
+void gLineBase::Take(const Input& input, YSE::THREAD thread) {
+  // Sent back here by an outlet of this object: the ramp is consistent then.
+  if (turns.Nested()) {
+    Do(input, thread);
+    return;
+  }
+  if (turns.Enter()) {
+    Do(input, thread);
+    turns.Leave(*this, thread);
+    return;
   }
 
-  if (immediate) Run(thread);
+  // Another thread is inside the ramp. Never waited for, this being a path the
+  // audio callback takes.
+  Message message;
+  message.kind = input.kind;
+  message.count = (std::uint16_t)input.count;
+  const std::size_t numbers = input.kind == Input::KIND::SET ? input.count : 2 * input.count;
+  std::copy_n(input.pairs, numbers, message.pairs);
+  // Of the messages the last ones count. Of the bangs they all count the same, and
+  // none may push out a target.
+  const bool kept =
+      input.kind == Input::KIND::STEP ? turns.Push(message) : turns.PushNewest(message);
+  if (!kept) CountDrop();
+  turns.Settle(*this, thread);
+}
+
+void gLineBase::TakeStep(int tag, YSE::THREAD thread) {
+  if (turns.Enter()) {
+    if (Due(tag)) Run(thread);
+    turns.Leave(*this, thread);
+    return;
+  }
+  // A later step has a higher number, or is of a newer segment, so only the last
+  // one counts.
+  owedStep.store(tag, std::memory_order_relaxed);
+  turns.Owe(kOwedStep);
+  turns.Settle(*this, thread);
+}
+
+void gLineBase::Do(const Input& input, YSE::THREAD thread) {
+  switch (input.kind) {
+  case Input::KIND::TARGETS:
+    StartRamp(input.pairs, input.count, thread);
+    break;
+  case Input::KIND::STEP:
+    Run(thread);
+    break;
+  case Input::KIND::PAUSE:
+    Pause();
+    break;
+  case Input::KIND::RESUME:
+    Resume(thread);
+    break;
+  case Input::KIND::STOP:
+    Halt();
+    break;
+  case Input::KIND::SET:
+    Halt();
+    if (input.count > 0) current.store((double)input.pairs[0], std::memory_order_relaxed);
+    break;
+  }
+}
+
+void gLineBase::Carry(const Message& message, YSE::THREAD thread) {
+  Do({message.kind, message.count, message.pairs}, thread);
+}
+
+void gLineBase::CatchUp(unsigned, YSE::THREAD thread) {
+  if (Due(owedStep.load(std::memory_order_relaxed))) Run(thread);
+}
+
+void gLineBase::StartRamp(const float* pairs, std::size_t count, YSE::THREAD thread) {
+  for (std::size_t i = 0; i < count; i++) {
+    points[i].target = (double)pairs[2 * i];
+    points[i].span = SpanFromFloat(pairs[(2 * i) + 1]);
+  }
+  pointCount = count;
+  nextPoint = 0;
+  paused.store(false, std::memory_order_relaxed);
+
+  if (!BeginSegment()) {
+    running.store(false, std::memory_order_relaxed);
+    OnRampStop();
+    return;
+  }
+  running.store(true, std::memory_order_relaxed);
+  // Max: "if a value is received in the left inlet without an accompanying
+  // time value, it is sent out immediately."
+  if (segSpan <= 0.0) Run(thread);
 }
 
 void gLineBase::Run(YSE::THREAD thread) {
   // Bounded by the queue: every iteration past the first has completed a
   // zero-span segment, and there are at most CAPACITY of those.
   for (std::size_t step = 0; step <= CAPACITY; step++) {
-    double value = 0.0;
-    bool isFloat = false;
+    if (!running.load(std::memory_order_relaxed)) return;
+    if (paused.load(std::memory_order_relaxed)) return;
+
+    // A segment with no distance in time is already over; anything else asks
+    // the subclass where its cursor now stands.
+    double progress = (segSpan > 0.0) ? AdvanceCursor() : 1.0;
+    // Also the NaN case, no comparison accepting one.
+    if (!(progress > 0.0)) progress = 0.0;
+    const bool done = progress >= 1.0;
+
+    // The endpoint is the stored target rather than an interpolation of it,
+    // so a ramp lands exactly where it was told to whatever the arithmetic
+    // did on the way.
+    const double value = done ? segTo : segFrom + ((segTo - segFrom) * progress);
+    const bool isFloat = segFloat;
+    current.store(value, std::memory_order_relaxed);
+
     bool arrived = false;
     bool again = false;
-
-    {
-      storeGuard guard(busy);
-      // A lost guard drops this step without re-arming, which is safe here for
-      // `.metro`'s reason: the thread holding the ramp is a message handler,
-      // and every one of them either arms a step of its own or stops the ramp.
-      if (!guard.Held()) return;
-      if (!running.load(std::memory_order_relaxed)) return;
-      if (paused.load(std::memory_order_relaxed)) return;
-
-      // A segment with no distance in time is already over; anything else asks
-      // the subclass where its cursor now stands.
-      double progress = (segSpan > 0.0) ? AdvanceCursor() : 1.0;
-      // Also the NaN case, no comparison accepting one.
-      if (!(progress > 0.0)) progress = 0.0;
-      const bool done = progress >= 1.0;
-
-      // The endpoint is the stored target rather than an interpolation of it,
-      // so a ramp lands exactly where it was told to whatever the arithmetic
-      // did on the way.
-      value = done ? segTo : segFrom + ((segTo - segFrom) * progress);
-      isFloat = segFloat;
-      current.store(value, std::memory_order_relaxed);
-
-      if (done) {
-        if (BeginSegment()) {
-          // The next segment may have no distance in time either, in which
-          // case it arrives on this same message rather than one grain later.
-          again = segSpan <= 0.0;
-        } else {
-          running.store(false, std::memory_order_relaxed);
-          OnRampStop();
-          arrived = true;
-        }
+    if (done) {
+      if (BeginSegment()) {
+        // The next segment may have no distance in time either, in which
+        // case it arrives on this same message rather than one grain later.
+        again = segSpan <= 0.0;
+      } else {
+        running.store(false, std::memory_order_relaxed);
+        OnRampStop();
+        arrived = true;
       }
     }
 
-    // Outside the guard, always: an outlet wired back into this object's own
-    // inlet must find the ramp consistent rather than half-written.
+    // Last, always: an outlet wired back into this object's own inlet comes in
+    // here, and must find the ramp consistent rather than half-written.
     Send(value, isFloat, thread);
     if (arrived) outputs[1].SendBang(thread);
     if (!again) return;
@@ -231,11 +284,6 @@ void gLineBase::Halt() {
 }
 
 void gLineBase::Pause() {
-  storeGuard guard(busy);
-  if (!guard.Held()) {
-    CountDrop();
-    return;
-  }
   if (!running.load(std::memory_order_relaxed)) return;
   if (paused.load(std::memory_order_relaxed)) return;
 
@@ -248,26 +296,18 @@ void gLineBase::Pause() {
 }
 
 void gLineBase::Resume(YSE::THREAD thread) {
-  bool immediate = false;
-  {
-    storeGuard guard(busy);
-    if (!guard.Held()) {
-      CountDrop();
-      return;
-    }
-    if (!running.load(std::memory_order_relaxed)) return;
-    if (!paused.load(std::memory_order_relaxed)) return;
+  if (!running.load(std::memory_order_relaxed)) return;
+  if (!paused.load(std::memory_order_relaxed)) return;
 
-    paused.store(false, std::memory_order_relaxed);
-    // Rebase and arm, exactly as a fresh segment does — what is left of the
-    // segment is a segment.
-    OnSegmentBegin();
-    immediate = segSpan <= 0.0;
-  }
-  if (immediate) Run(thread);
+  paused.store(false, std::memory_order_relaxed);
+  // Rebase and arm, exactly as a fresh segment does — what is left of the
+  // segment is a segment.
+  OnSegmentBegin();
+  if (segSpan <= 0.0) Run(thread);
 }
 
-bool gLineBase::Command(const std::string& value, std::size_t begin, std::size_t end, YSE::THREAD) {
+bool gLineBase::Command(const std::string& value, std::size_t begin, std::size_t end,
+                        YSE::THREAD thread) {
   const std::size_t length = end - begin;
 
   // Max: "stops line from sending out numbers, until a new target value is
@@ -275,11 +315,7 @@ bool gLineBase::Command(const std::string& value, std::size_t begin, std::size_t
   // `~line`'s convention too — and no arrival bang, the ramp not having
   // arrived.
   if (length == 4 && value.compare(begin, length, "stop", 4) == 0) {
-    storeGuard guard(busy);
-    if (guard.Held())
-      Halt();
-    else
-      CountDrop();
+    Take({Input::KIND::STOP}, thread);
     return true;
   }
 
@@ -290,13 +326,7 @@ bool gLineBase::Command(const std::string& value, std::size_t begin, std::size_t
   if (length == 3 && value.compare(begin, length, "set", 3) == 0) {
     float number = 0.f;
     const int read = ExprParseFloatList(value.c_str() + end, &number, 1);
-    storeGuard guard(busy);
-    if (!guard.Held()) {
-      CountDrop();
-      return true;
-    }
-    Halt();
-    if (read > 0) current.store((double)number, std::memory_order_relaxed);
+    Take({Input::KIND::SET, read > 0 ? std::size_t{1} : std::size_t{0}, &number}, thread);
     return true;
   }
 
@@ -305,7 +335,7 @@ bool gLineBase::Command(const std::string& value, std::size_t begin, std::size_t
 
 void gLineBase::Target(double value, YSE::THREAD thread) {
   const float pair[2] = {(float)value, (float)TakeSpan()};
-  StartRamp(pair, 1, thread);
+  Take({Input::KIND::TARGETS, 1, pair}, thread);
 }
 
 void gLineBase::TakeList(const float* numbers, int count, YSE::THREAD thread) {
@@ -322,7 +352,7 @@ void gLineBase::TakeList(const float* numbers, int count, YSE::THREAD thread) {
   // specifies a total amount of time in which line should reach the target
   // value."
   if (count == 2) {
-    StartRamp(numbers, 1, thread);
+    Take({Input::KIND::TARGETS, 1, numbers}, thread);
     return;
   }
 
@@ -330,7 +360,7 @@ void gLineBase::TakeList(const float* numbers, int count, YSE::THREAD thread) {
   // object that has one — `.bline` reads three numbers as a pair with a
   // trailing element ignored, which is the rule below.
   if (count == 3 && TakeGrain((double)numbers[2])) {
-    StartRamp(numbers, 1, thread);
+    Take({Input::KIND::TARGETS, 1, numbers}, thread);
     return;
   }
 
@@ -346,7 +376,7 @@ void gLineBase::TakeList(const float* numbers, int count, YSE::THREAD thread) {
     pairs = CAPACITY;
     CountDrop();
   }
-  StartRamp(numbers, pairs, thread);
+  Take({Input::KIND::TARGETS, pairs, numbers}, thread);
 }
 
 INT_IN(IntIn) {
@@ -485,13 +515,13 @@ bool gLine::Command(const std::string& value, std::size_t begin, std::size_t end
   // Max: "pauses the internal ramp but does not change the target value nor
   // clear pending target-time pairs."
   if (length == 5 && value.compare(begin, length, "pause", 5) == 0) {
-    Pause();
+    Take({Input::KIND::PAUSE}, thread);
     return true;
   }
   // Max: "resumes the internal ramp and subsequent pending target-time pairs if
   // the line object was paused as a result of the pause message."
   if (length == 6 && value.compare(begin, length, "resume", 6) == 0) {
-    Resume(thread);
+    Take({Input::KIND::RESUME}, thread);
     return true;
   }
 
@@ -619,9 +649,14 @@ void gLine::DeliverDeferred(const deferredMessage& msg, YSE::THREAD thread) {
   // so everything the emitted value goes on to cause is one logical event
   // (#628) — the causal chain the ramp was started on, resumed rather than
   // replaced, which is the whole reason this object does not use TimerThread.
-  if ((std::uint32_t)msg.tag != (generation.load(std::memory_order_acquire) & TAG_MASK)) return;
+  TakeStep(msg.tag, thread);
+}
+
+bool gLine::Due(int tag) {
+  // Not for a segment that is over, or a ramp that was stopped or paused.
+  if ((std::uint32_t)tag != (generation.load(std::memory_order_acquire) & TAG_MASK)) return false;
   handle.store(0, std::memory_order_relaxed);
-  Run(thread);
+  return true;
 }
 
 // ─── .bline — the cursor is the bang ─────────────────────────────────────────
@@ -684,5 +719,5 @@ BANG_IN(BangIn) {
   // Max: "sends a new step in the breakpoint list out the left outlet. If the
   // current list of ramp segments is finished, a bang message will be sent out
   // the right outlet." Run does both, and does nothing when no ramp is running.
-  Run(thread);
+  Take({Input::KIND::STEP}, thread);
 }

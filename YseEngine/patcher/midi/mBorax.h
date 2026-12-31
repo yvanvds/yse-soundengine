@@ -189,11 +189,10 @@ namespace YSE {
      *  Two threads sending at once — or a patch that wires an outlet back into
      *  an inlet, which a reset would otherwise recurse through — are refused by
      *  a test-and-set guard whose loser is counted on `Dropped()` rather than
-     *  made to spin. That is `.flush`'s, `.sustain`'s and `.poly`'s arrangement
-     *  and it is here for the same reason: the table and the counters are
-     *  ordinary members, and walking one while another thread rewrites it is not
-     *  a thing that can be made to work by being careful. The velocity is atomic
-     *  and sits outside the guard, so storing one never fails.
+     *  made to spin: the table and the counters are ordinary members, and walking
+     *  one while another thread rewrites it is not a thing that can be made to
+     *  work by being careful. The velocity is atomic and sits outside the guard,
+     *  so storing one never fails.
      *
      *  `Calculate()` does nothing: the object is driven entirely by its inlets,
      *  and one that emitted would report a note on every DSP tick that nobody

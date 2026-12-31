@@ -3,7 +3,9 @@
 #include "../pObjectList.hpp"
 #include "../pSelector.h"
 #include "timeValue.h"
+#include <climits>
 #include <cstddef>
+#include <cstring>
 
 using namespace YSE::PATCHER;
 
@@ -22,6 +24,12 @@ namespace {
     if (value >= 2147483647.f) return 2147483647;
     return (int)value;
   }
+
+  // The two kinds of wait in the word that `wanted` holds: milliseconds in the low
+  // half, or a float number of beats there and the clock above it.
+  constexpr std::uint64_t kMillis = std::uint64_t{1} << 63;
+  constexpr std::uint64_t kBeats = std::uint64_t{1} << 62;
+  constexpr std::uint64_t kClockMask = kBeats - 1;
 
   constexpr char kHotInletDoc[] =
       "A bang starts the wait, forgetting a bang already waiting. A number or a beat time sets "
@@ -118,11 +126,29 @@ bool gDelay::IsPending() const {
   return pending.load(std::memory_order_relaxed) != 0;
 }
 
-void gDelay::CancelPending() {
-  const messageScheduler::Handle held = pending.exchange(0, std::memory_order_relaxed);
-  if (held == 0) return;
-  messageScheduler* scheduler = Scheduler();
-  if (scheduler != nullptr) scheduler->Cancel(held);
+std::uint64_t gDelay::Wait() const {
+  // Milliseconds or beats — the unit travels with the value, which is Max's
+  // model: a plain number says "milliseconds" and a note value says "beats"
+  // (issue #705). `clock` only decides which clock the beats are counted on.
+  const auto beats = (float)DelayBeats();
+  if (!(beats > 0.f)) return kMillis | (std::uint32_t)DelayTime();
+
+  const clockBridge::Handle onClock = binding.load(std::memory_order_relaxed);
+  // A tempo-relative wait with no clock bound has nothing to be measured
+  // against — this patcher has no transport for a note value to fall back on
+  // — so nothing is armed and nothing goes out. Re-reading the beat count as
+  // milliseconds would turn a `4n` into a wait of 1 ms; the honest answer is
+  // the one the bridge gives for a clock that does not exist, which is that
+  // the wait never comes due. A later `clock <name>` makes the next bang work.
+  if (onClock == 0) return 0;
+  std::uint32_t bits = 0;
+  std::memcpy(&bits, &beats, sizeof bits);
+  return kBeats | ((std::uint64_t)onClock << 32) | bits;
+}
+
+void gDelay::Ask(std::uint64_t wait) {
+  wanted.store(wait, std::memory_order_relaxed);
+  busy.Ask(wait != 0 ? asked::START : asked::STOP);
 }
 
 void gDelay::Start(YSE::THREAD thread) {
@@ -135,36 +161,44 @@ void gDelay::Start(YSE::THREAD thread) {
     return;
   }
 
+  Ask(Wait());
+}
+
+void gDelay::Arrange(unsigned what) {
+  messageScheduler* scheduler = Scheduler();
+  if (scheduler == nullptr) return;
+  const messageScheduler::Handle held = pending.load(std::memory_order_relaxed);
+
+  if ((what & (asked::START | asked::STOP)) == 0) {
+    // A wait ended while the guard was held for nothing, and is still wanted: in
+    // the next block, then.
+    if (held != 0 && !scheduler->Pending(held))
+      pending.store(scheduler->ScheduleBang(this, waitNumber, 0), std::memory_order_relaxed);
+    return;
+  }
+
   // Max: "only one bang at a time can be delayed by delay ... the first bang is
   // forgotten." Cancel-then-arm, both wait-free, so the wait is always measured
   // from the newest bang.
-  CancelPending();
+  if (held != 0) scheduler->Cancel(held);
+  waitNumber = waitNumber == INT_MAX ? 1 : waitNumber + 1;
 
-  // Milliseconds or beats — the unit travels with the value, which is Max's
-  // model: a plain number says "milliseconds" and a note value says "beats"
-  // (issue #705). `clock` only decides which clock the beats are counted on.
-  const double beats = DelayBeats();
+  const std::uint64_t wait = wanted.load(std::memory_order_relaxed);
   messageScheduler::Handle armed = 0;
-  if (beats > 0.0) {
-    const clockBridge::Handle onClock = binding.load(std::memory_order_relaxed);
-    // A tempo-relative wait with no clock bound has nothing to be measured
-    // against — this patcher has no transport for a note value to fall back on
-    // — so nothing is armed and nothing goes out. Re-reading the beat count as
-    // milliseconds would turn a `4n` into a wait of 1 ms; the honest answer is
-    // the one the bridge gives for a clock that does not exist, which is that
-    // the wait never comes due. A later `clock <name>` makes the next bang work.
-    if (onClock == 0) return;
-    // The tag is unused: this object has only one kind of pending message.
-    armed = scheduler->ScheduleBangOnClock(this, 0, onClock, beats);
-  } else {
-    armed = scheduler->ScheduleBang(this, 0, DelayTime());
+  if ((wait & kMillis) != 0) {
+    armed = scheduler->ScheduleBang(this, waitNumber, (int)(std::uint32_t)wait);
+  } else if ((wait & kBeats) != 0) {
+    const auto bits = (std::uint32_t)wait;
+    float beats = 0.f;
+    std::memcpy(&beats, &bits, sizeof beats);
+    const auto onClock = (clockBridge::Handle)((wait & kClockMask) >> 32);
+    armed = scheduler->ScheduleBangOnClock(this, waitNumber, onClock, (double)beats);
   }
-
   pending.store(armed, std::memory_order_relaxed);
-  // armed == 0 means the patcher-wide pending set is full. The bang is dropped
-  // — counted by messageScheduler::Dropped() — rather than sent immediately;
-  // see the header on why this edge answers differently from the standalone
-  // one.
+  // armed == 0 for a wait means the patcher-wide pending set is full. The bang is
+  // dropped — counted by messageScheduler::Dropped() — rather than sent
+  // immediately; see the header on why this edge answers differently from the
+  // standalone one.
 }
 
 BANG_IN(BangIn) {
@@ -208,7 +242,7 @@ LIST_IN(ListIn) {
   // Max's stop, left inlet only: "stops delay from outputting the bang it is
   // currently delaying."
   if (inlet == 0 && length == 4 && value.compare(begin, length, "stop", 4) == 0) {
-    CancelPending();
+    Ask(0);
     return;
   }
 
@@ -252,7 +286,6 @@ LIST_IN(ListIn) {
 }
 
 void gDelay::DeliverDeferred(const deferredMessage& msg, YSE::THREAD thread) {
-  (void)msg;
   // The wait has elapsed. The scheduler wraps this in a fresh messageEventScope,
   // so everything the released bang goes on to cause is one logical event
   // (#628) — the causal chain the bang came in on, resumed rather than
@@ -263,6 +296,14 @@ void gDelay::DeliverDeferred(const deferredMessage& msg, YSE::THREAD thread) {
   // that outlet used to read the same tag as "the caller is the control thread"
   // and take `mtx` on this very callback; since #690 `PassData` decides that
   // from `CallingThread` instead, so the tag travels unaltered.
-  pending.store(0, std::memory_order_relaxed);
+  {
+    // Held is by a bang or a `stop` on another thread, which forgets this one as a
+    // rule: see Arrange.
+    const askGuard<gDelay>::hold turn(busy, asked::WAKEUP);
+    if (!turn.Held()) return;
+    // Forgotten already, by a message that came too late to cancel it.
+    if (msg.tag != waitNumber || pending.load(std::memory_order_relaxed) == 0) return;
+    pending.store(0, std::memory_order_relaxed);
+  }
   outputs[0].SendBang(thread);
 }

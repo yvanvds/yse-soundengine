@@ -4,6 +4,7 @@
 #include "../pObjectList.hpp"
 #include "../pSelector.h"
 #include "timeValue.h"
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 
@@ -54,6 +55,9 @@ namespace {
     isFloat = TokenLooksLikeFloat(text, length);
     return true;
   }
+
+  // What `messageTurns::Owe` gets: a deadline that found the guard held.
+  constexpr unsigned kOwedDeadline = 1;
 
 } // namespace
 
@@ -180,8 +184,7 @@ void gThreshBase::Collect(const char* text, std::size_t length, YSE::THREAD thre
     length--;
   if (length == 0) return;
 
-  messageScheduler* scheduler = Scheduler();
-  if (scheduler == nullptr) {
+  if (Scheduler() == nullptr) {
     // A standalone object has no patcher and so no clock: "close together" has
     // no referent, and every value is its own group. `.pipe`'s and `.qlim`'s
     // answer to the same dead end, and the one that keeps a standalone object
@@ -190,34 +193,53 @@ void gThreshBase::Collect(const char* text, std::size_t length, YSE::THREAD thre
     return;
   }
 
-  // EMPTY opens a group and OPEN appends to one; BUSY or FIRING means another
-  // thread is writing the buffer or a send is reading it, and this value is
-  // dropped rather than made to spin on a path the audio callback takes. See
-  // the class notes.
-  std::uint8_t state_ = state.load(std::memory_order_acquire);
-  if (state_ != STATE_EMPTY && state_ != STATE_OPEN) {
+  // Sent back here from the outlet, while the group is being sent from the buffer.
+  if (turns.Nested()) {
     CountDrop();
     return;
   }
-  const bool opening = state_ == STATE_EMPTY;
-  if (!state.compare_exchange_strong(state_, STATE_BUSY, std::memory_order_acq_rel,
-                                     std::memory_order_relaxed)) {
-    CountDrop();
+  if (turns.Enter()) {
+    Append(text, length);
+    turns.Leave(*this, thread);
     return;
   }
+
+  // Another thread is busy with the group. Never waited for: this is a path the
+  // audio callback takes. What is longer than a group can be is refused there too.
+  bool placed = false;
+  if (length <= TEXT_CAPACITY) {
+    Message message;
+    message.length = (std::uint16_t)length;
+    std::copy_n(text, length, message.text);
+    placed = turns.Push(message);
+  }
+  if (!placed) CountDrop();
+  turns.Settle(*this, thread);
+}
+
+void gThreshBase::Carry(const Message& message, YSE::THREAD thread) {
+  if (message.length > 0)
+    Append(message.text, message.length);
+  else
+    Flush(thread);
+}
+
+void gThreshBase::CatchUp(unsigned, YSE::THREAD thread) {
+  Due(owedDeadline.load(std::memory_order_relaxed), thread);
+}
+
+void gThreshBase::Append(const char* text, std::size_t length) {
+  const bool opening = !open.load(std::memory_order_relaxed);
 
   // Longer than the buffer holds. Refused rather than truncated (a group this
   // object silently shortened would be a different list) and rather than
   // allocated for — and the values already collected are kept, so an over-long
   // group loses its tail and not its head.
   if ((opening ? length : buffer.size() + 1 + length) > TEXT_CAPACITY) {
-    state.store(opening ? STATE_EMPTY : STATE_OPEN, std::memory_order_release);
     CountDrop();
     return;
   }
 
-  // Written under BUSY, which no other thread will move: the buffer is never
-  // touched concurrently.
   if (opening) {
     buffer.assign(text, length);
     items.store(CountTokens(text, length), std::memory_order_relaxed);
@@ -228,28 +250,24 @@ void gThreshBase::Collect(const char* text, std::size_t length, YSE::THREAD thre
     items.fetch_add(CountTokens(text, length), std::memory_order_relaxed);
   }
   // What a gap is measured from, and what the fudge zone is measured against.
-  lastBlock.store(scheduler->Now(), std::memory_order_relaxed);
-  state.store(STATE_OPEN, std::memory_order_release);
+  lastBlock.store(Scheduler()->Now(), std::memory_order_relaxed);
 
   // A group is armed once, when it opens. `.thresh`'s reset-on-every-item is
   // done by measuring the gap again at the deadline rather than by cancelling
   // and re-arming per value, which would cost a scheduler round trip per value
   // on the audio thread for the same answer.
   if (!opening) return;
+  open.store(true, std::memory_order_release);
   if (Arm(Threshold())) return;
 
   // The patcher-wide pending set is full, so this group has no way to ever
   // close. Give it back and count the refusal rather than open a group nothing
   // will ever send — and rather than emit the value immediately, which would
   // let an object wired back into its own inlet recurse on the audio thread.
-  std::uint8_t open = STATE_OPEN;
-  if (state.compare_exchange_strong(open, STATE_BUSY, std::memory_order_acq_rel,
-                                    std::memory_order_relaxed)) {
-    buffer.clear();
-    items.store(0, std::memory_order_relaxed);
-    state.store(STATE_EMPTY, std::memory_order_release);
-    CountDrop();
-  }
+  buffer.clear();
+  items.store(0, std::memory_order_relaxed);
+  open.store(false, std::memory_order_release);
+  CountDrop();
 }
 
 void gThreshBase::CollectInt(int value, YSE::THREAD thread) {
@@ -266,14 +284,22 @@ void gThreshBase::CollectFloat(float value, YSE::THREAD thread) {
   Collect(text, (std::size_t)written, thread);
 }
 
-void gThreshBase::Flush(YSE::THREAD thread) {
-  std::uint8_t open = STATE_OPEN;
-  if (!state.compare_exchange_strong(open, STATE_FIRING, std::memory_order_acq_rel,
-                                     std::memory_order_relaxed)) {
-    // No open group, or a deadline and a bang raced for the same one and the
-    // other won. Either way this group has already been dealt with.
+void gThreshBase::Bang(YSE::THREAD thread) {
+  // Sent back here from the outlet: the group is on its way out already.
+  if (turns.Nested()) return;
+  if (turns.Enter()) {
+    Flush(thread);
+    turns.Leave(*this, thread);
     return;
   }
+  Message message;
+  message.length = 0;
+  if (!turns.Push(message)) CountDrop();
+  turns.Settle(*this, thread);
+}
+
+void gThreshBase::Flush(YSE::THREAD thread) {
+  if (!open.load(std::memory_order_relaxed)) return;
 
   // The group is over: no deadline armed for it can act any more. The bump is
   // what makes that true, and the cancel is best effort on top of it — a cancel
@@ -287,12 +313,10 @@ void gThreshBase::Flush(YSE::THREAD thread) {
   EmitBuffer(thread);
 
   // Emptied only once the send has finished, so nothing can overwrite the text
-  // the send is reading. That is also what makes a value arriving from inside
-  // the send find FIRING and be counted rather than land in a group that is
-  // half gone.
+  // the send is reading.
   buffer.clear();
   items.store(0, std::memory_order_relaxed);
-  state.store(STATE_EMPTY, std::memory_order_release);
+  open.store(false, std::memory_order_release);
 }
 
 void gThreshBase::DeliverDeferred(const deferredMessage& msg, YSE::THREAD thread) {
@@ -301,10 +325,23 @@ void gThreshBase::DeliverDeferred(const deferredMessage& msg, YSE::THREAD thread
   // logical event (#628) — the causal chain the values came in on, resumed
   // rather than replaced, which is the whole reason neither object uses
   // TimerThread.
-  if ((std::uint32_t)msg.tag != (generation.load(std::memory_order_acquire) & TAG_MASK)) return;
+  if (turns.Enter()) {
+    Due(msg.tag, thread);
+    turns.Leave(*this, thread);
+    return;
+  }
+  // A later deadline is of a later group, or a new one of the same, so only the
+  // last one counts.
+  owedDeadline.store(msg.tag, std::memory_order_relaxed);
+  turns.Owe(kOwedDeadline);
+  turns.Settle(*this, thread);
+}
+
+void gThreshBase::Due(int tag, YSE::THREAD thread) {
+  // Not for a group that was sent already.
+  if ((std::uint32_t)tag != (generation.load(std::memory_order_acquire) & TAG_MASK)) return;
   handle.store(0, std::memory_order_relaxed);
-  if (state.load(std::memory_order_acquire) != STATE_OPEN) return;
-  OnDeadline(thread);
+  if (open.load(std::memory_order_relaxed)) OnDeadline(thread);
 }
 
 INT_IN(IntIn) {
@@ -504,7 +541,7 @@ BANG_IN(BangIn) {
   // Max: "bang will reset quickthresh and output the notes in its buffer."
   // Registered on the value inlet only, which is where Max documents it.
   if (inlet != 0) return;
-  Flush(thread);
+  Bang(thread);
 }
 
 void gQuickthresh::OnDeadline(YSE::THREAD thread) {

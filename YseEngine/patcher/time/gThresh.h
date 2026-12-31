@@ -1,4 +1,5 @@
 #pragma once
+#include "../messageTurns.h"
 #include "../pObject.h"
 #include "../time/messageScheduler.h"
 #include <atomic>
@@ -88,19 +89,19 @@ namespace YSE {
      *  because a group cut short is a smaller loss than a group that never
      *  comes out.
      *
-     *  ### The buffer's lifecycle, and one honest loss
+     *  ### Who may touch the group
      *
-     *  ``EMPTY -> BUSY -> OPEN -> FIRING -> EMPTY``, one atomic CAS per
-     *  transition — ``.qlim``'s protocol, and it is here for ``.qlim``'s
-     *  reason: a value arriving on the control thread and a deadline firing on
-     *  the audio thread genuinely race for the same buffer, and the CAS is what
-     *  stops an append from rewriting a list that is already being sent. A
-     *  value that finds the buffer BUSY (another thread appending) or FIRING (a
-     *  send in progress) is dropped and counted rather than made to spin, this
-     *  being a path the audio callback takes. FIRING lasts exactly as long as
-     *  the send, so the loss is a value that a patch fed back into the object
-     *  from its own outlet mid-emit — narrow, bounded, and cheaper than the
-     *  alternative.
+     *  A value arriving on the control thread and a deadline firing on the audio
+     *  thread genuinely race for the same buffer, and nobody may wait for it. So a
+     *  value or a bang that meets another thread here is left in a queue, and that
+     *  thread carries it out after its own (``messageTurns``, issue #1702). A
+     *  deadline that does so is one bit, and takes no place in the queue: a group
+     *  is armed once, when it opens, so a deadline that gave up would leave a group
+     *  that is never sent.
+     *
+     *  Two values are lost, and counted: one that finds the queue full, and one
+     *  that a patch feeds back into the object from its own outlet, while the
+     *  group is being sent from that buffer.
      *
      *  A generation counter rides in the scheduler tag and is bumped every time
      *  a group closes, so a deadline that comes due for a group already sent —
@@ -130,10 +131,10 @@ namespace YSE {
      *  ``Calculate()`` does nothing: both objects are driven by their inlets
      *  and by the scheduler, and one that emitted would send a list on every
      *  DSP tick from a stimulus no patch sent. No path allocates, locks or
-     *  blocks — an append is one CAS and a copy into reserved storage, a number
-     *  is rendered with ``ExprFormatValue`` into a stack buffer, closing a group
-     *  is one CAS and one send of the buffer by reference, and the deadline
-     *  test is two atomic loads and an integer division.
+     *  blocks — an append is a copy into reserved storage, a number is rendered
+     *  with ``ExprFormatValue`` into a stack buffer, closing a group is one send
+     *  of the buffer by reference, and the deadline test is two atomic loads and
+     *  an integer division.
      */
     class gThreshBase : public pObject {
     public:
@@ -152,6 +153,9 @@ namespace YSE {
        */
       static constexpr std::size_t TEXT_CAPACITY = 256;
 
+      /** @brief How many messages can wait for another thread to be done here. */
+      static constexpr std::size_t TURNS = 16;
+
       /**
        *  @brief The threshold in milliseconds, as the next value to arrive will
        *         see it: the stored parameter with negatives and NaN clamped
@@ -168,7 +172,7 @@ namespace YSE {
       /** @brief Whether a group is open right now — values collected and a
        *         deadline pending. Diagnostics / tests. */
       bool IsCollecting() const {
-        return state.load(std::memory_order_acquire) != STATE_EMPTY;
+        return open.load(std::memory_order_acquire);
       }
 
       /** @brief Items collected into the open group so far, counted as the
@@ -181,8 +185,8 @@ namespace YSE {
        *  @brief Values refused so far, plus groups sent early because the
        *         scheduler could not hold their deadline.
        *
-       *  The group was full, the patcher-wide scheduler was full, or another
-       *  thread held the buffer. Monotonic, readable from any thread, and the
+       *  The group, the patcher-wide scheduler or the queue was full, or the value
+       *  came back from the outlet. Monotonic, readable from any thread, and the
        *  object's overflow report — a counter rather than a log line because
        *  the refusing thread may be the audio callback.
        */
@@ -198,14 +202,6 @@ namespace YSE {
       void DeliverDeferred(const deferredMessage& msg, YSE::THREAD thread) override;
 
     protected:
-      //   EMPTY --arrival--> BUSY --publish--> OPEN --close--> FIRING --> EMPTY
-      //                       ^                  |
-      //                       \-----append-------/
-      static constexpr std::uint8_t STATE_EMPTY = 0;
-      static constexpr std::uint8_t STATE_BUSY = 1;
-      static constexpr std::uint8_t STATE_OPEN = 2;
-      static constexpr std::uint8_t STATE_FIRING = 3;
-
       // The generation rides in the scheduler's `int` tag, so it has to stay a
       // positive int however many groups an object has closed.
       static constexpr std::uint32_t TAG_MASK = 0x3FFFFFFFu;
@@ -219,13 +215,16 @@ namespace YSE {
                     const char* outletDoc, const char* thresholdDefault,
                     const char* thresholdParamDoc);
 
-      // Close the open group and send it. No-op when there is no open group,
-      // which is what makes it safe to call from a bang and from a deadline
-      // that raced one.
+      // A bang: closes the open group now, or leaves that for the thread that is
+      // busy here.
+      void Bang(YSE::THREAD thread);
+
+      // Close the open group and send it. No-op when there is no open group.
+      // Guard held.
       void Flush(YSE::THREAD thread);
 
       // Arm this group's deadline `delayMs` from now. False when the
-      // patcher-wide pending set refused it.
+      // patcher-wide pending set refused it. Guard held.
       bool Arm(int delayMs);
 
       // Milliseconds between `block` and now on the patcher's block clock, or 0
@@ -247,10 +246,10 @@ namespace YSE {
 
       // The group's deadline has come due and the group is still open. Decide
       // whether it is over — this is the whole difference between the two
-      // objects.
+      // objects. Guard held.
       virtual void OnDeadline(YSE::THREAD thread) = 0;
 
-      // A fresh group is being opened, under BUSY. Somewhere for a subclass to
+      // A fresh group is being opened, guard held. Somewhere for a subclass to
       // clear per-group state; the base has none.
       virtual void ResetGroup() {}
 
@@ -270,8 +269,21 @@ namespace YSE {
       aInt threshold;
 
     private:
-      // Append one already-trimmed item to the open group, opening one if there
-      // is none. Sends it straight out for a standalone object, which has no
+      // A value for the thread that is busy here, or a bang when it is empty.
+      struct Message {
+        std::uint16_t length;
+        char text[TEXT_CAPACITY];
+      };
+      friend class messageTurns<Message>;
+
+      // The guard is held in these.
+      void Carry(const Message& message, YSE::THREAD thread);
+      void CatchUp(unsigned owed, YSE::THREAD thread);
+      void Due(int tag, YSE::THREAD thread);
+      void Append(const char* text, std::size_t length);
+
+      // A value: trimmed, and added to the group now or left for the thread that
+      // is busy here. Sends it straight out for a standalone object, which has no
       // clock and so no "close together".
       void Collect(const char* text, std::size_t length, YSE::THREAD thread);
       // A number as the text it spells, rendered into a stack buffer by
@@ -288,12 +300,15 @@ namespace YSE {
       // audio-thread path, there being no patcher to render.
       void EmitDirect(const char* text, std::size_t length, YSE::THREAD thread);
 
-      // Written only under BUSY and read only under FIRING, so never touched
-      // concurrently. Reserved to TEXT_CAPACITY by the constructor, so
+      // Under the guard. Reserved to TEXT_CAPACITY by the constructor, so
       // collecting costs no allocation.
       std::string buffer;
 
-      std::atomic<std::uint8_t> state{STATE_EMPTY};
+      messageTurns<Message> turns{TURNS};
+      // The number of the last deadline that found the guard held.
+      std::atomic<int> owedDeadline{0};
+      // Written under the guard.
+      std::atomic<bool> open{false};
       // Bumped every time a group closes: the ABA guard that keeps a deadline
       // armed for a group already sent from acting on the next one.
       std::atomic<std::uint32_t> generation{0};

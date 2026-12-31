@@ -111,6 +111,21 @@ namespace YSE {
       return enqueuePos_.load(std::memory_order_acquire);
     }
 
+    // Whether every push that claimed a cell has been popped. False while one is
+    // still being written, which try_pop does not find yet.
+    bool empty() const {
+      // The pops first: what was popped was claimed before.
+      const std::size_t popped = dequeuePos_.load(std::memory_order_acquire);
+      return enqueuePos_.load(std::memory_order_acquire) == popped;
+    }
+
+    // Whether try_pop would find a value. A pop on another thread meanwhile can
+    // make this out of date.
+    bool ready() const {
+      const std::size_t pos = dequeuePos_.load(std::memory_order_acquire);
+      return buffer_[pos & capacityMask_].sequence.load(std::memory_order_acquire) == pos + 1;
+    }
+
   private:
     // Producer and consumer cursors — and each ring cell — live on separate
     // cache lines so the two cursors never share a line, and concurrent

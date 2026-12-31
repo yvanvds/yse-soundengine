@@ -1,4 +1,5 @@
 #pragma once
+#include "../messageTurns.h"
 #include "../pObject.h"
 #include "../time/messageScheduler.h"
 #include <atomic>
@@ -99,15 +100,19 @@ namespace YSE {
      *  segment is four doubles copied into storage the object already owns, and
      *  a step is one multiply and one send.
      *
-     *  The queue and the cursor are guarded by a **non-blocking** exclusive flag
-     *  rather than a mutex, which is ``.metro``'s, ``.qlist``'s and ``.seq``'s
-     *  arrangement and for their reason: this object is reachable from the
-     *  control thread and from a rendering graph alike, a mutex is out on the
-     *  second of those, and there is no single writer to build a seqlock
-     *  around. A caller that loses the flag does nothing and counts a drop
-     *  rather than spinning. Sends always happen with the flag *released*, so an
-     *  outlet wired back into this object's own inlet finds the ramp
-     *  consistent rather than half-written.
+     *  The segments and the cursor have a guard that nobody waits for, this
+     *  object being reachable from the control thread and from a rendering graph
+     *  alike. A message that meets another thread here is left in a queue, and
+     *  that thread carries it out after its own (``messageTurns``, issue #1702);
+     *  a step of ``.line`` that does so is one bit, and takes no place in it. So
+     *  after a collision the ramp does what the messages asked for, in one order
+     *  or the other, and the last value that goes out is the one the object
+     *  stands at. When the queue is full the oldest message in it gives way, and
+     *  a bang of ``.bline`` is refused; both are counted.
+     *
+     *  Values are sent with the guard held, but the ramp is consistent at that
+     *  moment: a message that an outlet sends back into the object is carried
+     *  out at once.
      */
     class gLineBase : public pObject {
     public:
@@ -157,10 +162,13 @@ namespace YSE {
         return pending.load(std::memory_order_relaxed);
       }
 
+      /** @brief How many messages can wait for another thread to be done here. */
+      static constexpr std::size_t TURNS = 16;
+
       /**
        *  @brief Refusals so far: list segments past ``CAPACITY``, a message that
-       *         found the ramp held by another thread, and a wakeup the
-       *         patcher-wide scheduler could not hold.
+       *         found no place in the queue, and a wakeup the patcher-wide
+       *         scheduler could not hold.
        *
        *  Monotonic, readable from any thread, and the object's overflow report —
        *  a counter rather than a log line because the refusing thread may be the
@@ -181,32 +189,32 @@ namespace YSE {
       void ListIn(const std::string& value, int inlet, YSE::THREAD thread);
 
     protected:
-      /**
-       *  @brief Non-blocking exclusive access to the ramp.
-       *
-       *  ``Held()`` is false when another thread had it — the caller then does
-       *  nothing at all and counts a drop. Never waits, never allocates.
-       */
-      class storeGuard {
-      public:
-        explicit storeGuard(std::atomic<bool>& flag)
-          : flag_(flag), held_(!flag.exchange(true, std::memory_order_acquire)) {}
-        ~storeGuard() {
-          if (held_) flag_.store(false, std::memory_order_release);
-        }
-        storeGuard(const storeGuard&) = delete;
-        storeGuard& operator=(const storeGuard&) = delete;
-        storeGuard(storeGuard&&) = delete;
-        storeGuard& operator=(storeGuard&&) = delete;
-
-        bool Held() const {
-          return held_;
-        }
-
-      private:
-        std::atomic<bool>& flag_;
-        bool held_;
+      /** @brief A message for the ramp, read. */
+      struct Input {
+        enum class KIND : std::uint8_t {
+          TARGETS, ///< ``count`` pairs in ``pairs``
+          STEP, ///< a bang, for ``.bline``
+          PAUSE,
+          RESUME,
+          STOP,
+          SET, ///< with ``count`` 1 a new value, in ``pairs``
+        };
+        KIND kind;
+        std::size_t count = 0;
+        const float* pairs = nullptr; // target, span, target, span, ...
       };
+
+      // Carries out a message now, or leaves it for the thread that is busy here.
+      void Take(const Input& input, YSE::THREAD thread);
+
+      // The same for a step that the scheduler brings, with the number it was
+      // armed with.
+      void TakeStep(int tag, YSE::THREAD thread);
+
+      // Whether the step with this number is still to be taken, once. Guard held.
+      virtual bool Due(int) {
+        return false;
+      }
 
       /** One target and how far away it is, in the subclass's own unit. */
       struct Point {
@@ -228,18 +236,16 @@ namespace YSE {
       }
 
       // Replace the whole ramp with `count` segments read from `pairs`
-      // (target, span, target, span, ...) and start travelling. Takes the guard
-      // itself; a segment with no span is arrived at immediately, before this
-      // returns.
+      // (target, span, target, span, ...) and start travelling. A segment with no
+      // span is arrived at immediately, before this returns. Guard held.
       void StartRamp(const float* pairs, std::size_t count, YSE::THREAD thread);
 
       // Move the cursor and emit, then keep completing zero-span segments until
-      // one has real distance or the list runs out. Takes and releases the guard
-      // once per emission, so no send ever happens with it held. Bounded by
-      // CAPACITY + 1 iterations.
+      // one has real distance or the list runs out. A send can come back here and
+      // change the ramp. Bounded by CAPACITY + 1 iterations. Guard held.
       void Run(YSE::THREAD thread);
 
-      // Max's `pause` and `resume`. Both take the guard themselves.
+      // Max's `pause` and `resume`. Guard held.
       void Pause();
       void Resume(YSE::THREAD thread);
 
@@ -315,6 +321,19 @@ namespace YSE {
       bool segFloat = false;
 
     private:
+      // An Input in the queue.
+      struct Message {
+        Input::KIND kind;
+        std::uint16_t count;
+        float pairs[2 * CAPACITY];
+      };
+      friend class messageTurns<Message>;
+
+      // The guard is held in these three.
+      void Do(const Input& input, YSE::THREAD thread);
+      void Carry(const Message& message, YSE::THREAD thread);
+      void CatchUp(unsigned owed, YSE::THREAD thread);
+
       // Read a list of numbers as Max reads it: one number is a bare target, two
       // are a target and a span, three are a target, a span and a grain, and
       // four or more are breakpoint pairs with an odd trailing element ignored.
@@ -334,7 +353,9 @@ namespace YSE {
       std::size_t nextPoint = 0;
       std::size_t pointCount = 0;
 
-      std::atomic<bool> busy{false};
+      messageTurns<Message> turns{TURNS};
+      // The number of the last step that found the guard held.
+      std::atomic<int> owedStep{0};
       std::atomic<double> current{0.0};
       std::atomic<bool> running{false};
       std::atomic<bool> paused{false};
@@ -496,6 +517,7 @@ namespace YSE {
       void OnSegmentBegin() override;
       void OnRampStop() override;
       void OnPause() override;
+      bool Due(int tag) override;
       bool TakeGrain(double value) override;
       double TakeSpan() override;
       void SetTime(int inlet, int millis) override;

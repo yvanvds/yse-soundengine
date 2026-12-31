@@ -66,20 +66,26 @@ std::uint64_t YSE::PATCHER::CurrentMessageEvent() {
 // an object's whole fan-out one event. Public (inlet.h) since #628: the
 // deferred-message scheduler opens one around each delivery so a deferred send
 // carries a proper event id; the inlet setters below are the other users.
-messageEventScope::messageEventScope() {
+messageEventScope::messageEventScope() : previous_(tEventId) {
   if (tDispatchDepth++ == 0) {
     tEventId = sNextEventId.fetch_add(1, std::memory_order_relaxed);
   }
+}
+
+// The event of a message that another thread left here (issue #1702).
+messageEventScope::messageEventScope(std::uint64_t event) : previous_(tEventId) {
+  tDispatchDepth++;
+  tEventId = event;
 }
 
 messageEventScope::~messageEventScope() {
   // Cleared on the way out, so "no dispatch in progress" is 0 rather than
   // the id of whatever ran last. Without this a handler called directly —
   // outside any inlet — would inherit a stale id and read as part of an
-  // event that has already finished.
-  if (--tDispatchDepth == 0) {
-    tEventId = 0;
-  }
+  // event that has already finished. A nested scope finds the id it came in
+  // with, which is the caller's.
+  --tDispatchDepth;
+  tEventId = previous_;
 }
 
 renderOrderScope::renderOrderScope() : previous_(tRenderOrder) {
