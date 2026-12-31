@@ -1,15 +1,18 @@
-// Two things that happen to .metro, .tempo, .clocker or .seq at the same moment on two threads:
-// two messages, or a message and a tick (issue #1700). None of them may wait for the other, and
-// neither may get lost: after it the object runs at the interval that it was given, or it stands
-// still when one of the two was a stop.
+// Two things that happen to .metro, .tempo, .clocker, .seq, .mtr or .qlist at the same moment on
+// two threads: two messages, or a message and a tick (issues #1700, #1701). None of them may wait
+// for the other, and neither may get lost: after it the object runs at the interval that it was
+// given, or it stands still when one of the two was a stop.
 //
 // Every pair is tried, on every clock that the object has: the beats of a domain clock, the
-// timer thread, and the blocks of a synth voice. In the `clock` suite, because the cases move
-// the domain clocks on themselves.
+// timer thread, and the blocks of the patcher or of a synth voice. In the `clock` suite, because
+// the cases move the domain clocks on themselves.
 
 #include <doctest/doctest.h>
+#include <algorithm>
+#include <array>
 #include <atomic>
 #include <cstddef>
+#include <cstdlib>
 #include <functional>
 #include <initializer_list>
 #include <memory>
@@ -19,9 +22,12 @@
 
 #include "clock/clockManager.h"
 #include "headers/constants.hpp"
+#include "patcher/genericObjects/gMtr.h"
+#include "patcher/genericObjects/gQlist.h"
 #include "patcher/pHandle.hpp"
 #include "patcher/pObjectList.hpp"
 #include "patcher/patcherImplementation.h"
+#include "patcher/rendered_patcher.hpp"
 #include "patcher/sinks.hpp"
 #include "patcher/time/TimerThread.h"
 #include "patcher/time/clockBridge.h"
@@ -42,7 +48,7 @@ namespace {
   // rounds or more.
   constexpr int ROUNDS = 1000;
 
-  // Counts what comes out.
+  // Counts what comes out. `last` is the number that came last, of a list its last one.
   struct Counter : TestHelpers::SinkBase {
     std::atomic<int> count{0};
     std::atomic<int> last{0};
@@ -53,6 +59,10 @@ namespace {
         count++;
       });
       inputs.back().RegisterBang([this](int, YSE::THREAD) { count++; });
+      inputs.back().RegisterList([this](const std::string& text, int, YSE::THREAD) {
+        last = static_cast<int>(std::strtol(text.c_str() + text.rfind(' ') + 1, nullptr, 10));
+        count++;
+      });
     }
     const char* Type() const override {
       return "collision_counter";
@@ -108,7 +118,7 @@ namespace {
     std::unique_ptr<patcherImplementation> patcher;
     YSE::pHandle* obj = nullptr;
 
-    Rig(On on, const char* type, const std::string& args) : on(on) {
+    Rig(On on, const char* type, const std::string& args, int outlet = 0) : on(on) {
       if (on == On::VOICE) {
         YSE::PATCHER::voiceDefinition definition;
         source.TakeDefinition(definition);
@@ -118,7 +128,7 @@ namespace {
       }
       obj = patcher->CreateObject(type, args);
       REQUIRE(obj != nullptr);
-      patcher->Connect(obj, 0, &outHandle, 0);
+      patcher->Connect(obj, outlet, &outHandle, 0);
       for (const char* clock : {"clock hit.behind", "clock hit.ahead"})
         obj->SetListData(0, clock);
       patcher->Clocks()->WaitIdle();
@@ -257,7 +267,7 @@ namespace {
         // collision begins again. When what is due then comes first or last is not certain.
         if (s.counts && outputs != 0 && !retimes) {
           const int last = rig.out.last;
-          const bool again = Is(c.first, c.second, {"start", "stop, start"});
+          const bool again = Is(c.first, c.second, {"start", "stop, start", "rewind"});
           const bool exact = s.catchesUp && !again && Is(c.first, c.second, {"tick"}) &&
                              !Is(c.first, c.second, CLOCKS);
           if (again ? last < 2 || last > 4 : last < (exact ? 5 : 4) || last > 5) place++;
@@ -394,12 +404,102 @@ namespace {
     return s;
   }
 
+  // 1, 2, 3 and so on, one a block, on the first of two tracks.
+  void Record(Rig& rig) {
+    rig.obj->SetListData(0, "record 1");
+    for (int i = 1; i <= 16; i++) {
+      rig.patcher->Calculate(YSE::T_DSP);
+      rig.obj->SetIntData(1, i);
+    }
+    rig.obj->SetListData(0, "stop");
+  }
+
+  Subject Mtr() {
+    Subject s;
+    s.rig = std::make_unique<Rig>(On::BEATS, YSE::OBJ::G_MTR, "2", 1);
+    Rig* rig = s.rig.get();
+    Record(*rig);
+    rig->obj->SetListData(0, "embed 1"); // for the "save"
+    s.counts = true;
+    s.catchesUp = false;
+    s.start = [rig] { rig->obj->SetListData(0, "play 1"); };
+    s.stop = [rig] { rig->obj->SetListData(0, "stop 1"); };
+    s.wake = s.start;
+    s.fast = [] {};
+    s.slow = [] {};
+    s.events.push_back({"tick", [rig] { rig->Run(); }});
+    s.events.push_back({"start", s.start});
+    s.events.push_back({"stop", s.stop});
+    s.events.push_back({"rewind", [rig] { rig->obj->SetListData(0, "rewind 1"); }});
+    s.events.push_back({"unmute", [rig] { rig->obj->SetListData(0, "unmute"); }});
+    s.events.push_back({"timescale", [rig] { rig->obj->SetListData(0, "timescale 100"); }});
+    // This track has no tape, so nothing comes out.
+    s.events.push_back({"next", [rig] { rig->obj->SetListData(0, "next 2"); }});
+    return s;
+  }
+
+  // Waits of half a beat, or of nothing, which is a block.
+  Subject Qlist(bool onClock) {
+    Subject s;
+    s.rig = std::make_unique<Rig>(On::BEATS, YSE::OBJ::G_QLIST, "");
+    Rig* rig = s.rig.get();
+    std::string lines = "set";
+    for (int i = 0; i < 16; i++)
+      lines += (onClock ? " 0.5 " : " 0 ") + std::to_string(i) + ";";
+    s.counts = true;
+    s.catchesUp = false;
+    s.start = [rig] { rig->obj->SetBang(0); };
+    s.stop = [rig] { rig->obj->SetListData(0, "stop"); };
+    s.wake = s.start;
+    // Before every round: the list is as it was.
+    s.fast = [rig, lines, onClock] {
+      if (!onClock) rig->obj->SetListData(0, "clock");
+      rig->obj->SetListData(0, lines);
+    };
+    s.slow = [] {};
+    s.events.push_back({"tick", [rig] { rig->Run(); }});
+    s.events.push_back({"start", s.start});
+    s.events.push_back({"stop", s.stop});
+    s.events.push_back({"rewind", [rig] { rig->obj->SetListData(0, "rewind"); }});
+    s.events.push_back({"append", [rig] { rig->obj->SetListData(0, "append 0"); }});
+    s.events.push_back({"tempo", [rig] { rig->obj->SetListData(0, "tempo 1"); }});
+    if (!onClock) return s;
+    s.events.push_back({"same clock", [rig] { rig->obj->SetListData(0, "clock hit.behind"); }});
+    s.events.push_back({"new clock", [rig] { rig->obj->SetListData(0, "clock hit.ahead"); }});
+    s.events.push_back({"no clock", [rig] { rig->obj->SetListData(0, "clock"); }});
+    return s;
+  }
+
+  // Knows the texts that may come in.
+  struct Checker : TestHelpers::SinkBase {
+    std::vector<std::string> known;
+    std::atomic<int> right{0};
+    std::atomic<int> wrong{0};
+    Checker() : SinkBase(false) {
+      inputs.emplace_back(this, true, 0);
+      inputs.back().RegisterList([this](const std::string& text, int, YSE::THREAD) {
+        (std::find(known.begin(), known.end(), text) != known.end() ? right : wrong)++;
+      });
+    }
+    const char* Type() const override {
+      return "collision_checker";
+    }
+    void Calculate(YSE::THREAD) override {}
+    void SetMessage(const std::string&, float) override {}
+  };
+
   // What a stop, a start and a `clock` without a name leave behind, for an object that
   // follows a new clock at once.
   After Follows(const Event& a, const Event& b) {
     if (Is(a, b, {"stop"})) return Is(a, b, {"start"}) ? After::EITHER : After::STANDS;
     if (Is(a, b, {"no clock"}))
       return Is(a, b, {"same clock", "new clock"}) ? After::EITHER : After::STANDS;
+    return After::RUNS;
+  }
+
+  // And for an object that has a clock of its own as well.
+  After Stops(const Event& a, const Event& b) {
+    if (Is(a, b, {"stop"})) return Is(a, b, {"start"}) ? After::EITHER : After::STANDS;
     return After::RUNS;
   }
 
@@ -466,6 +566,188 @@ TEST_SUITE("clock") {
               {{tick, {"record", [rig] { rig->obj->SetListData(0, "record"); }}, After::STANDS},
                {tick, {"append", [rig] { rig->obj->SetListData(0, "append"); }}, After::STANDS},
                {tick, {"clear", [rig] { rig->obj->SetListData(0, "clear"); }}, After::STANDS}});
+    }
+  }
+
+  TEST_CASE("mtr: no message or step is lost when two of them collide (#1701)") {
+    Subject s = Mtr();
+    Rig* rig = s.rig.get();
+    Collide(s, "mtr", Pairs(s, Stops));
+    Collide(s, "mtr", InOrder(s, {"rewind", [rig] { rig->obj->SetListData(0, "rewind 1"); }}));
+    const Event tick = s.events.front();
+    const Event save{"save", [rig] { rig->patcher->DumpJSON(); }};
+    Collide(s, "mtr", {{tick, save, After::RUNS}, {{"stop", s.stop}, save, After::STANDS}});
+
+    // What changes the tape stops it as well. A new one for every round.
+    s.start = [rig, start = s.start] {
+      Record(*rig);
+      start();
+    };
+    Collide(s, "mtr",
+            {{tick, {"record", [rig] { rig->obj->SetListData(0, "record 1"); }}, After::STANDS},
+             {tick, {"clear", [rig] { rig->obj->SetListData(0, "clear 1"); }}, After::STANDS}});
+  }
+
+  TEST_CASE("qlist: no message or step is lost when two of them collide (#1701)") {
+    for (const bool onClock : {false, true}) {
+      const std::string name = onClock ? "qlist clock" : "qlist blocks";
+      Subject s = Qlist(onClock);
+      Rig* rig = s.rig.get();
+      Collide(s, name, Pairs(s, Stops));
+      Collide(s, name, InOrder(s, {"rewind", [rig] { rig->obj->SetListData(0, "rewind"); }}));
+      const Event tick = s.events.front();
+      const Event save{"save", [rig] { rig->patcher->DumpJSON(); }};
+      const Event clear{"clear", [rig] { rig->obj->SetListData(0, "clear"); }};
+      const Event set{"set", [rig] { rig->obj->SetListData(0, "set 0 1; 0 2"); }};
+      Collide(s, name,
+              {{tick, save, After::RUNS},
+               {{"stop", s.stop}, save, After::STANDS},
+               {tick, clear, After::STANDS},
+               {tick, set, After::STANDS}});
+    }
+  }
+
+  TEST_CASE("mtr: what is for one track, or for the next step, is not lost in a step (#1701)") {
+    Counter two; // before the patcher that feeds it
+    YSE::pHandle twoHandle(&two);
+    Subject s = Mtr();
+    Rig& rig = *s.rig;
+    rig.patcher->Connect(rig.obj, 2, &twoHandle, 0);
+    // The same on the second track, and with 8 blocks between the events on the first one.
+    const auto record = [&rig](int blocks) {
+      rig.obj->SetListData(0, "record");
+      for (int i = 1; i <= 16; i++) {
+        for (int block = 0; block < blocks; block++)
+          rig.patcher->Calculate(YSE::T_DSP);
+        rig.obj->SetIntData(1, i);
+        rig.obj->SetIntData(2, i);
+      }
+      rig.obj->SetListData(0, "stop");
+    };
+    const auto steps = [&](int blocks) {
+      two.count = 0;
+      int outputs = 0;
+      for (int block = 0; block < blocks; block++)
+        outputs += rig.Step();
+      return outputs;
+    };
+    TestHelpers::Together together([&rig] { rig.Run(); });
+    const auto collide = [&](int round, const char* message) {
+      together(round % 256, [&] { rig.obj->SetListData(0, message); });
+    };
+
+    record(1);
+    int stopped = 0;
+    int muted = 0;
+    int unmuted = 0;
+    int first = 0;
+    for (int round = 0; round < ROUNDS; round++) {
+      rig.obj->SetListData(0, "play");
+      steps(1);
+      collide(round, "stop 2");
+      if (steps(3) != 3 || two.count != 0) stopped++;
+
+      rig.obj->SetListData(0, "play");
+      steps(1);
+      collide(round, "mute 1");
+      if (steps(3) != 0 || two.count != 3) muted++;
+      collide(round, "unmute 1");
+      if (steps(3) != 3 || two.count != 3) unmuted++;
+
+      rig.obj->SetListData(0, "play");
+      steps(1);
+      collide(round, "first 1000");
+      rig.obj->SetListData(0, "play");
+      if (steps(3) != 0 || two.count != 0) first++;
+      rig.obj->SetListData(0, "first 0");
+    }
+    CHECK(stopped == 0);
+    CHECK(muted == 0);
+    CHECK(unmuted == 0);
+    CHECK(first == 0);
+
+    // A step may still wait for 8 blocks, which it began before the message.
+    record(8);
+    int speed = 0;
+    for (int round = 0; round < ROUNDS; round++) {
+      rig.obj->SetListData(0, "play");
+      steps(7);
+      collide(round, "timescale 800");
+      steps(8);
+      if (steps(3) != 3 || two.count != 3) speed++;
+    }
+    CHECK(speed == 0);
+  }
+
+  TEST_CASE("mtr, qlist: two playbacks at once do not mix up what they send (#1701)") {
+    // A start on each of two threads. A standalone object has no clock and walks through in one
+    // go, so both are sending.
+    YSE::PATCHER::gMtr mtr;
+    YSE::PATCHER::gQlist qlist;
+    Checker taped;
+    Checker listed;
+    mtr.GetInlet(0)->SetList("record", YSE::T_GUI);
+    for (int i = 0; i < 10; i++) {
+      std::string text = "1";
+      for (int n = 0; n < 50 + i; n++)
+        text += " " + std::to_string(i);
+      taped.known.push_back(text);
+      listed.known.push_back(text);
+      mtr.GetInlet(1)->SetList(text, YSE::T_GUI);
+      mtr.GetInlet(1)->SetBang(YSE::T_GUI);
+      qlist.GetInlet(0)->SetList("insert " + text, YSE::T_GUI);
+    }
+    REQUIRE(mtr.Count(0) == 20);
+    REQUIRE(qlist.Count() == 10);
+    TestHelpers::Wire(mtr, 1, taped);
+    TestHelpers::Wire(qlist, 0, listed);
+
+    const auto start = [&] {
+      mtr.GetInlet(0)->SetList("play", YSE::T_GUI);
+      qlist.GetInlet(0)->SetBang(YSE::T_GUI);
+    };
+    TestHelpers::Together together(start);
+    for (int round = 0; round < 3000; round++)
+      together(round % 256, start);
+    CHECK(taped.wrong.load() == 0);
+    CHECK(taped.right.load() > 0);
+    CHECK(listed.wrong.load() == 0);
+    CHECK(listed.right.load() > 0);
+  }
+
+  TEST_CASE("qlist: the lines of two playbacks reach their own receivers (#1701)") {
+    struct Receiver {
+      Checker checker;
+      YSE::pHandle handle{&checker};
+    };
+    std::array<Receiver, 6> receivers;
+    TestHelpers::RenderedPatcher patcher(1);
+    YSE::pHandle* qlist = patcher.CreateObject(YSE::OBJ::G_QLIST, "");
+    REQUIRE(qlist != nullptr);
+    std::string lines;
+    for (std::size_t i = 0; i < receivers.size(); i++) {
+      const std::string name(20 + i, static_cast<char>('a' + i));
+      std::string text = name;
+      text.append(" ").append(name);
+      receivers[i].checker.known.push_back(text);
+      YSE::pHandle* receive = patcher.CreateObject(YSE::OBJ::G_RECEIVE, name);
+      REQUIRE(receive != nullptr);
+      patcher.Connect(receive, 0, &receivers[i].handle, 0);
+      lines.append(name).append(" ").append(text).append("; ");
+    }
+    // The same lines again, a block later.
+    qlist->SetListData(0, "set " + lines + "0; " + lines);
+
+    TestHelpers::Together together([&patcher] { patcher.Calculate(YSE::T_DSP); });
+    for (int round = 0; round < 3000; round++) {
+      qlist->SetBang(0);
+      // A block has the lines of the first bang to deliver before it comes to the step.
+      together((round % 256) * 16, [qlist] { qlist->SetBang(0); });
+      patcher.Calculate(YSE::T_DSP);
+    }
+    for (const Receiver& receiver : receivers) {
+      CHECK(receiver.checker.wrong.load() == 0);
+      CHECK(receiver.checker.right.load() > 0);
     }
   }
 

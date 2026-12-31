@@ -1,5 +1,6 @@
 #pragma once
 
+#include "../pObject.h"
 #include <atomic>
 
 namespace YSE {
@@ -13,8 +14,13 @@ namespace YSE {
       constexpr unsigned CLOCK = 1u << 3; ///< there is another clock
       constexpr unsigned WAKEUP = 1u << 4; ///< a wakeup came and found the guard held
       constexpr unsigned TICK = 1u << 5; ///< a `tick` message, for `.seq`
-      constexpr unsigned CLEAR = 1u << 6; ///< a `clear` message, for `.seq`
+      constexpr unsigned CLEAR = 1u << 6; ///< a `clear` message, for the objects with a tape
+      constexpr unsigned REWIND = 1u << 7; ///< a `rewind` message, for `.mtr` and `.qlist`
     } // namespace asked
+
+    /** @brief For the ``hold`` of a DumpState, which waits for the guard as ``saveGuard``
+     *         does. Control thread only. */
+    struct forSave {};
 
     /**
      *  @brief Exclusive access to the state of a run, for which nobody waits and
@@ -57,6 +63,9 @@ namespace YSE {
             guard_.Arrange();
           else if (what != 0)
             guard_.Ask(what);
+        }
+        hold(askGuard& guard, forSave) : guard_(guard), held_(saveGuard::Acquire(guard.busy_)) {
+          if (held_) guard_.Arrange();
         }
         ~hold() {
           if (!held_) return;

@@ -67,7 +67,8 @@ namespace YSE {
      *  holder may be on the far side of that lock (a `.preset` recall looking
      *  an object up). ``Held()`` false after the budget is not "empty": the
      *  caller reports it, and DumpJSON releases mtx and retries the dump.
-     *  Control thread only.
+     *  Control thread only. An object with an ``askGuard`` takes that one's
+     *  ``hold`` with ``forSave`` instead, which waits in the same way.
      */
     class saveGuard {
     public:
@@ -84,7 +85,6 @@ namespace YSE {
         return held_;
       }
 
-    private:
       static bool Acquire(std::atomic<bool>& flag) {
         if (!flag.exchange(true, std::memory_order_acquire)) return true;
         const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(2);
@@ -95,6 +95,7 @@ namespace YSE {
         return false;
       }
 
+    private:
       std::atomic<bool>& flag_;
       bool held_;
     };

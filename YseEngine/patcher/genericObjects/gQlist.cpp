@@ -10,6 +10,10 @@ using namespace YSE::PATCHER;
 
 namespace {
 
+  int NextWalk(int walk) {
+    return walk < 2147483647 ? walk + 1 : 0;
+  }
+
   // A cue that is a whole number only leaves as an int when the int can hold
   // it: casting a float outside the int range is undefined behaviour, and a
   // patch that wrote a huge integer is better served by the float that still
@@ -91,17 +95,14 @@ CONSTRUCT() {
   // costs nothing here.
   ADD_OUT_BANG;
 
-  // The whole table and every send buffer, taken once here on the control
-  // thread. Nothing on a message path ever resizes any of them, which is what
+  // The whole table, taken once here on the control thread, as the texts to send
+  // are. Nothing on a message path ever resizes any of them, which is what
   // makes a store or a step from a rendering graph allocation-free. One past
   // capacity so an entry filled to ENTRY_CAPACITY still has room for the
   // terminator c_str() needs.
   entries.resize(MAX_ENTRIES);
   for (std::string& entry : entries)
     entry.reserve(ENTRY_CAPACITY + 1);
-  sendText.reserve(ENTRY_CAPACITY + 1);
-  sendName.reserve(ENTRY_CAPACITY + 1);
-  sendPayload.reserve(ENTRY_CAPACITY + 1);
   // An append has to hold the old entry and the new text at once before the
   // splitter can decide where the line breaks are.
   joinText.reserve(JOIN_CAPACITY + 1);
@@ -217,13 +218,17 @@ void gQlist::AppendToLast(const char* text, std::size_t length) {
 }
 
 void gQlist::Clear() {
+  const storeGuard guard(busy);
+  if (guard.Held())
+    Empty();
+  else
+    AskTransport(false, asked::CLEAR);
+}
+
+void gQlist::Empty() {
   // A cleared list has nothing left to walk, so a walk in progress ends with
   // it rather than resuming into an empty table.
-  playing.store(false, std::memory_order_relaxed);
-  CancelPending();
-
-  storeGuard guard(busy);
-  if (!guard.Held()) return;
+  Halt();
   // The strings keep their storage: only `count` says which entries are live,
   // so clearing is O(1) and the capacity the next store needs is still there.
   count = 0;
@@ -232,56 +237,102 @@ void gQlist::Clear() {
 
 // ─── playing it ───────────────────────────────────────────────────────────────
 
-gQlist::Step gQlist::Advance(bool ignoreSymbols, float& wait, YSE::THREAD thread) {
-  {
-    storeGuard guard(busy);
-    if (!guard.Held()) return Step::DROP;
-    if (position >= count) return Step::END;
+void gQlist::AskTransport(bool play, unsigned also) {
+  askedToPlay.store(play, std::memory_order_relaxed);
+  busy.Ask(asked::START | also);
+}
 
-    // Copied out under the guard and sent after it: holding it across a
-    // synchronous fan-out would make a patch that wires an outlet, or a `.r`,
-    // back into this object lose its own message to the guard this object is
-    // still holding. The buffer was reserved at construction, so this allocates
-    // nothing.
-    sendText.assign(entries[position]);
-    position++;
+void gQlist::Arrange(unsigned what) {
+  // Before what comes after it: a `clear` asks for a stop too, so if a bang is asked
+  // for, that is newer.
+  if ((what & asked::CLEAR) != 0) Empty();
+  if ((what & asked::START) != 0) {
+    if (askedToPlay.load(std::memory_order_relaxed)) {
+      // Nothing may be sent from here, so the first line comes with the next block.
+      BeginPlaying();
+      ArmContinue();
+    } else {
+      Halt();
+    }
+  }
+  // Before or after a bang, which rewinds too, it is the same.
+  if ((what & asked::REWIND) != 0) position = 0;
+
+  if ((what & asked::WAKEUP) != 0 && playing.load(std::memory_order_relaxed)) {
+    // Unless there is a newer one.
+    const messageScheduler* scheduler = Scheduler();
+    if (scheduler != nullptr && !scheduler->Pending(pending)) ArmContinue();
+  }
+}
+
+void gQlist::BeginPlaying() {
+  CancelPending();
+  playWalk = NextWalk(playWalk);
+  position = 0;
+  wait = 0.f;
+  playing.store(true, std::memory_order_relaxed);
+}
+
+void gQlist::Halt() {
+  playing.store(false, std::memory_order_relaxed);
+  CancelPending();
+}
+
+gQlist::Step gQlist::TakeStep(int walk, std::string* text) {
+  const bool byHand = walk == BY_HAND;
+
+  // For a step of the clock that finds it held, the thread that has it arms the next
+  // one. A `next` is dropped.
+  const storeGuard guard(busy, byHand ? 0 : asked::WAKEUP);
+  if (!guard.Held()) return Step::DROP;
+
+  // Stopped or cleared since the last line, begun again on another thread, or armed
+  // already.
+  if (!byHand && (walk != playWalk || !playing.load(std::memory_order_relaxed))) return Step::DROP;
+  if (position >= count) {
+    if (!byHand) playing.store(false, std::memory_order_relaxed);
+    return Step::END;
   }
 
-  // Classified outside the guard, on this object's own buffer. A leading number
-  // means the whole line is numbers, because the line was split when it was
-  // stored.
+  // Copied out under the guard and sent after it: holding it across a synchronous
+  // fan-out would make a patch that wires an outlet, or a `.r`, back into this object
+  // lose its own message to the guard this object is still holding. The buffer was
+  // reserved at construction, so this allocates nothing.
+  const std::string& entry = entries[position];
+  if (text != nullptr) text->assign(entry);
+  position++;
+
+  // A leading number means the whole line is numbers, because the line was split
+  // when it was stored.
   std::size_t begin = 0;
   std::size_t end = 0;
-  if (!NextToken(sendText.c_str(), sendText.size(), 0, begin, end)) return Step::SENT;
-
   float leading = 0.f;
-  if (ReadNumericToken(sendText.c_str() + begin, end - begin, leading)) {
-    // Max: "qlist will use that number as a delay time in milliseconds" — the
-    // number the line *begins* with, so a numeric list waits out its first
-    // value and sends all of them.
-    wait = leading;
-    SendTyped(0, sendText, thread);
-    return Step::OUTPUT;
-  }
+  if (!NextToken(entry.c_str(), entry.size(), 0, begin, end)) return Step::SYMBOL;
+  if (!ReadNumericToken(entry.c_str() + begin, end - begin, leading)) return Step::SYMBOL;
 
-  // Max's `fwd`, and `next` with a non-zero argument: the symbol lines are
-  // stepped over rather than sent.
-  if (!ignoreSymbols) SendRemote(sendText, thread);
-  return Step::SENT;
+  // Max: "qlist will use that number as a delay time in milliseconds" — the
+  // number the line *begins* with, so a numeric list waits out its first
+  // value and sends all of them.
+  if (!byHand) wait = leading;
+  return Step::NUMBERS;
 }
 
 bool gQlist::Next(bool ignoreSymbols, YSE::THREAD thread) {
   // Bounded by the table: every step either advances the cursor or ends the
   // walk, so MAX_ENTRIES symbol lines is the worst case before the end arrives.
   for (std::size_t steps = 0; steps <= MAX_ENTRIES; steps++) {
-    float wait = 0.f;
-    switch (Advance(ignoreSymbols, wait, thread)) {
-    case Step::OUTPUT:
+    const sendTexts::lease text(texts);
+    switch (TakeStep(BY_HAND, text.Get())) {
+    case Step::NUMBERS:
       // Max: "stop after it encounters and outputs a line beginning with a
-      // numerical value". The number it stopped on has already gone out; what
-      // to do with it is the patch's business in this mode.
+      // numerical value". What to do with the number is the patch's business in
+      // this mode.
+      if (text.Get() != nullptr) SendTyped(0, *text.Get(), thread);
       return true;
-    case Step::SENT:
+    case Step::SYMBOL:
+      // Max's `fwd`, and `next` with a non-zero argument: the symbol lines are
+      // stepped over rather than sent.
+      if (!ignoreSymbols && text.Get() != nullptr) SendRemote(*text.Get(), thread);
       break;
     case Step::END:
       outputs[1].SendBang(thread);
@@ -293,34 +344,45 @@ bool gQlist::Next(bool ignoreSymbols, YSE::THREAD thread) {
   return false;
 }
 
-void gQlist::Resume(YSE::THREAD thread) {
+void gQlist::Resume(int walk, YSE::THREAD thread) {
   for (std::size_t steps = 0; steps <= MAX_ENTRIES; steps++) {
-    float wait = 0.f;
-    switch (Advance(false, wait, thread)) {
-    case Step::OUTPUT:
-      if (ArmContinue(wait)) return;
+    const sendTexts::lease text(texts);
+    switch (TakeStep(walk, text.Get())) {
+    case Step::NUMBERS:
+      if (text.Get() != nullptr) SendTyped(0, *text.Get(), thread);
+      if (WaitForNext(walk)) return;
       // No scheduler (a standalone object has no dispatch to defer into) or the
       // pending set was full: keep walking with no wait rather than abandoning
       // the sequence half-played. `.bondo`'s fallback, for `.bondo`'s reason.
       break;
-    case Step::SENT:
+    case Step::SYMBOL:
+      if (text.Get() != nullptr) SendRemote(*text.Get(), thread);
       break;
     case Step::END:
-      playing.store(false, std::memory_order_relaxed);
       outputs[1].SendBang(thread);
       return;
     case Step::DROP:
-      // The guard went to another thread. A dropped step cannot be retried —
-      // there is nothing armed to retry it — so the walk ends here rather than
-      // stalling with `playing` still set and no clock behind it.
-      playing.store(false, std::memory_order_relaxed);
       return;
     }
   }
-  playing.store(false, std::memory_order_relaxed);
+
+  // More steps than there are lines: something downstream rewinds the list again and
+  // again. It ends here rather than hold up the block.
+  const storeGuard guard(busy);
+  if (guard.Held() && walk == playWalk) playing.store(false, std::memory_order_relaxed);
 }
 
-bool gQlist::ArmContinue(float wait) {
+bool gQlist::WaitForNext(int walk) {
+  // Armed after the send, so that what the line did downstream comes first: a `tempo`
+  // counts for this wait, and what waits as long there is due before the next line.
+  const storeGuard guard(busy, asked::WAKEUP);
+  // The thread that has the guard arms it.
+  if (!guard.Held()) return true;
+  if (walk != playWalk || !playing.load(std::memory_order_relaxed)) return true;
+  return ArmContinue();
+}
+
+bool gQlist::ArmContinue() {
   messageScheduler* scheduler = Scheduler();
   if (scheduler == nullptr) return false;
 
@@ -330,17 +392,20 @@ bool gQlist::ArmContinue(float wait) {
   // a beat wait exactly as it scales a millisecond one — the unit changes,
   // the multiplier does not (issue #688).
   const float scaled = wait / tempo.load(std::memory_order_relaxed);
+  wait = 0.f;
 
   // One clock per object, Max's shape: whatever was pending is replaced.
   CancelPending();
 
+  // The tag is the number of the walk that the step goes on with.
+  const int walk = NextWalk(playWalk);
   const clockBridge::Handle onClock = binding.load(std::memory_order_relaxed);
-  messageScheduler::Handle armed = 0;
   if (onClock != 0) {
     // Beats on the bound domain clock. Anything that is not a positive number —
     // zero, negative, NaN — is 0 beats, which the scheduler treats the way it
     // treats a delay of 0: due at the next drain, never inside this dispatch.
-    armed = scheduler->ScheduleBangOnClock(this, 0, onClock, scaled > 0.f ? (double)scaled : 0.0);
+    pending =
+        scheduler->ScheduleBangOnClock(this, walk, onClock, scaled > 0.f ? (double)scaled : 0.0);
   } else {
     int delay = 0;
     if (scaled >= 2147483647.f) {
@@ -350,11 +415,12 @@ bool gQlist::ArmContinue(float wait) {
     }
     // Everything else — zero, negative, or a NaN that no comparison accepts —
     // is 0, which the scheduler floors to one audio block.
-    armed = scheduler->ScheduleBang(this, 0, delay);
+    pending = scheduler->ScheduleBang(this, walk, delay);
   }
 
-  pending.store(armed, std::memory_order_relaxed);
-  return armed != 0;
+  if (pending == 0) return false;
+  playWalk = walk;
+  return true;
 }
 
 void gQlist::SetClock(const char* name, std::size_t length) {
@@ -392,25 +458,23 @@ const char* gQlist::ClockName() const {
 }
 
 void gQlist::CancelPending() {
-  const messageScheduler::Handle armed = pending.exchange(0, std::memory_order_relaxed);
-  if (armed == 0) return;
+  if (pending == 0) return;
   messageScheduler* scheduler = Scheduler();
-  if (scheduler != nullptr) scheduler->Cancel(armed);
+  if (scheduler != nullptr) scheduler->Cancel(pending);
+  pending = 0;
 }
 
-void gQlist::DeliverDeferred(const deferredMessage&, YSE::THREAD thread) {
+void gQlist::DeliverDeferred(const deferredMessage& msg, YSE::THREAD thread) {
   // The wait has elapsed. The scheduler wraps this in a fresh messageEventScope,
   // so everything the resumed step goes on to cause is one logical event (#628).
-  pending.store(0, std::memory_order_relaxed);
-  if (!playing.load(std::memory_order_relaxed)) return;
-
+  //
   // The delivered tag is passed straight through, outlet half and remote half
   // alike. It said T_GUI — "let the block's own traversal render it" — and
   // until #690 the remote half had to be forced to T_DSP to keep
   // `patcherImplementation::PassData` off `mtx` on the audio callback. PassData
   // now asks `CallingThread` which thread it is really on, so the tag is free
   // to mean only what it says.
-  Resume(thread);
+  Resume(msg.tag, thread);
 }
 
 // ─── sending ──────────────────────────────────────────────────────────────────
@@ -434,7 +498,7 @@ void gQlist::SendTyped(std::size_t pin, const std::string& text, YSE::THREAD thr
   outputs[pin].SendList(text, thread);
 }
 
-void gQlist::SendRemote(const std::string& text, YSE::THREAD thread) {
+void gQlist::SendRemote(std::string& text, YSE::THREAD thread) {
   // A standalone object has no patcher to address a receiver in. Max's remote
   // send has nothing to reach either, so this is silence rather than a fallback.
   if (parent == nullptr) return;
@@ -442,9 +506,12 @@ void gQlist::SendRemote(const std::string& text, YSE::THREAD thread) {
   std::size_t begin = 0;
   std::size_t end = 0;
   if (!NextToken(text.c_str(), text.size(), 0, begin, end)) return;
-  // Into a buffer reserved at construction, and a different one from `text`,
-  // which is this object's send buffer.
-  sendName.assign(text, begin, end - begin);
+  // Into a buffer reserved at construction, and a different one from `text`, which
+  // becomes the message.
+  const sendTexts::lease lease(names);
+  if (lease.Get() == nullptr) return;
+  std::string& name = *lease.Get();
+  name.assign(text, begin, end - begin);
 
   std::size_t restBegin = end;
   std::size_t restEnd = text.size();
@@ -456,7 +523,7 @@ void gQlist::SendRemote(const std::string& text, YSE::THREAD thread) {
 
   if (restEnd <= restBegin) {
     // A bare name is a bang at the far end, the way `; foo` is in Max.
-    p->PassBang(sendName, thread);
+    p->PassBang(name, thread);
     return;
   }
 
@@ -469,15 +536,16 @@ void gQlist::SendRemote(const std::string& text, YSE::THREAD thread) {
   float number = 0.f;
   if (ReadNumericToken(rest, restLength, number)) {
     if (!TokenLooksLikeFloat(rest, restLength) && FitsInt(number)) {
-      p->PassData((int)number, sendName, thread);
+      p->PassData((int)number, name, thread);
     } else {
-      p->PassData(number, sendName, thread);
+      p->PassData(number, name, thread);
     }
     return;
   }
 
-  sendPayload.assign(text, restBegin, restLength);
-  p->PassData(sendPayload, sendName, thread);
+  text.resize(restEnd);
+  text.erase(0, restBegin);
+  p->PassData(text, name, thread);
 }
 
 // ─── commands ─────────────────────────────────────────────────────────────────
@@ -513,9 +581,11 @@ bool gQlist::HandleCommand(const char* word, std::size_t length, const std::stri
     // "Move to the beginning of the file." A cursor move and nothing else —
     // `stop` is what ends a walk, and a rewind during one deliberately lets it
     // carry on from the top.
-    storeGuard guard(busy);
-    if (!guard.Held()) return true;
-    position = 0;
+    const storeGuard guard(busy);
+    if (guard.Held())
+      position = 0;
+    else
+      busy.Ask(asked::REWIND);
     return true;
   }
 
@@ -523,8 +593,11 @@ bool gQlist::HandleCommand(const char* word, std::size_t length, const std::stri
     // "Stop a qlist which is in the middle of playback as a result of a bang
     // message." The cursor stays put, so a following `next` carries on from
     // where the clock left off.
-    playing.store(false, std::memory_order_relaxed);
-    CancelPending();
+    const storeGuard guard(busy);
+    if (guard.Held())
+      Halt();
+    else
+      AskTransport(false);
     return true;
   }
 
@@ -723,14 +796,17 @@ BANG_IN(BangIn) {
   // list. It begins sending messages from the first line" — so a bang always
   // restarts, and a stopped list resumed with one starts over rather than
   // continuing.
+  int walk = 0;
   {
-    storeGuard guard(busy);
-    if (!guard.Held()) return;
-    position = 0;
+    const storeGuard guard(busy);
+    if (!guard.Held()) {
+      AskTransport(true);
+      return;
+    }
+    BeginPlaying();
+    walk = playWalk;
   }
-  CancelPending();
-  playing.store(true, std::memory_order_relaxed);
-  Resume(thread);
+  Resume(walk, thread);
 }
 
 LIST_IN(ListIn) {
@@ -756,9 +832,9 @@ bool gQlist::DumpState(nlohmann::json::value_type& json) {
   // save flag in the family, so the contents ride a DumpJSON the way `.coll`'s
   // do. Control thread (patcherImplementation::DumpJSON holds mtx), but the
   // guard is still taken, because a message may be arriving from a rendering
-  // graph while the patch is being saved. Through saveGuard, which waits that
-  // message out rather than skipping the contents (issue #940).
-  const saveGuard guard(busy);
+  // graph while the patch is being saved. One that waits that message out,
+  // rather than skipping the contents (issue #940).
+  const storeGuard guard(busy, forSave{});
   if (!guard.Held()) return false;
   if (count == 0) return true;
 
