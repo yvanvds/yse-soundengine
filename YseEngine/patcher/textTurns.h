@@ -1,6 +1,7 @@
 #pragma once
 
 #include "../headers/enums.hpp"
+#include "coldInt.h"
 #include "messageTurns.h"
 #include "pAtomList.h"
 #include "voiceSource.h"
@@ -64,6 +65,7 @@ namespace YSE {
       textMessage message_;
       messageCause cause_;
       std::uint64_t event_ = 0;
+      waitingInts* stored_ = nullptr;
       waitingText* next_ = nullptr;
       char text_[CAPACITY] = {};
     };
@@ -82,6 +84,7 @@ namespace YSE {
       bool try_push(const Item& item) {
         waitingText* const text = item.message;
         text->event_ = item.event;
+        text->stored_ = item.stored;
         text->next_ = newest_.load(std::memory_order_relaxed);
         while (!newest_.compare_exchange_weak(text->next_, text, std::memory_order_acq_rel,
                                               std::memory_order_relaxed)) {}
@@ -101,7 +104,7 @@ namespace YSE {
         }
         if (first == nullptr) return false;
         oldest_.store(first->next_, std::memory_order_relaxed);
-        item = {first, first->event_};
+        item = {first, first->event_, first->stored_};
         return true;
       }
 

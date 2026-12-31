@@ -1,7 +1,10 @@
 #pragma once
 
 #include "../headers/types.hpp"
+#include <array>
 #include <atomic>
+#include <cstddef>
+#include <cstdint>
 
 namespace YSE {
   namespace PATCHER {
@@ -25,8 +28,8 @@ namespace YSE {
      *  a host that is not the only one to play an object sends the note as one list.
      *
      *  What a thread stored is kept with the thread (``thread_local``), so other threads
-     *  cannot push it out and nothing is left of a thread that ends. Never waits, locks
-     *  or allocates.
+     *  cannot push it out and nothing is left of a thread that ends. A message that another
+     *  thread carries out takes it along (``waitingInts``). Never waits, locks or allocates.
      */
     class coldInt {
     public:
@@ -46,6 +49,80 @@ namespace YSE {
 
     private:
       aInt last_;
+    };
+
+    /** @brief What was stored in cold inlets, the last ``COUNT`` of them. */
+    struct storedInts {
+      struct one {
+        const coldInt* where; ///< only compared, never followed
+        std::uint64_t event;
+        int value;
+        bool brought; ///< by the message that is carried out, and not changed since
+      };
+
+      /** @brief The cold inlets that one event can reach between a velocity and its pitch.
+       *         With more than this the first ones have the last value of any thread. Enough
+       *         for an `.unpack` that fills three `.sxformat`s with nine numbers each. */
+      static constexpr std::size_t COUNT = 32;
+
+      std::array<one, COUNT> all;
+      std::size_t total; ///< how many were ever put here: the newest is in ``total - 1``
+    };
+
+    /**
+     *  @brief What goes along with a message that waits for another thread
+     *         (``messageTurns``): what its own thread stored so far in the event it is part
+     *         of (issues #1705 and #1708).
+     *
+     *  A pitch can meet another one between its velocity and the object that plays it, for
+     *  example in an `.iter`. The thread that is busy there then carries it out, and that
+     *  one never stored the velocity.
+     *
+     *  The places are shared by the whole process, as those of ``waitingText``.
+     */
+    class waitingInts {
+    public:
+      /** @brief As many as there are texts that can wait. A message that finds no place goes
+       *         without, and then the last value of any thread counts. */
+      static constexpr std::size_t COUNT = 256;
+
+      /** @brief A copy, in a place of its own until ``Release`` or ``carriedInts``. Null when
+       *         nothing was stored in this event, or every place is taken. */
+      static waitingInts* Keep();
+
+      void Release();
+
+    private:
+      friend class carriedInts;
+
+      storedInts ints_;
+    };
+
+    /**
+     *  @brief Lives while a thread carries out a message that waited. The cold inlets then
+     *         have what came along with that message and what it stores itself.
+     *
+     *  Nothing that the thread stored for its own message counts, and that is there again
+     *  afterwards, however many messages were carried out in between.
+     *
+     *  A thread can also carry out a message that it left itself, when the other one is
+     *  just gone. What that stores counts for the rest of the event, as if it never waited.
+     */
+    class carriedInts {
+    public:
+      /** @param waited What ``waitingInts::Keep`` gave. Its place is free after this.
+       *  @param event The event of the message. The thread is not in it yet. */
+      carriedInts(waitingInts* waited, std::uint64_t event);
+      ~carriedInts();
+      carriedInts(const carriedInts&) = delete;
+      carriedInts& operator=(const carriedInts&) = delete;
+      carriedInts(carriedInts&&) = delete;
+      carriedInts& operator=(carriedInts&&) = delete;
+
+    private:
+      storedInts ints_;
+      storedInts* outer_;
+      bool own_; // the message is of this thread
     };
 
   } // namespace PATCHER

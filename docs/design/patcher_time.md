@@ -173,6 +173,17 @@ belongs together has to be one event: a send from an outlet opens one for all of
 each message it reports. Two calls from a host are two events. A host that is not the only one to play an object
 sends the note as a list.
 
+A pitch can also have to wait on its way there (#1705 and #1708 together): the velocity goes from `.unpack 0 0`
+straight into `.flush`, and the pitch through an `.iter` in which another thread is busy. That thread carries the
+pitch out, and never stored the velocity. So a message that waits takes along what its thread stored in the event so
+far (`waitingInts` in [coldInt.h](../../YseEngine/patcher/coldInt.h)): in one of 256 places for the whole process,
+and only when there is something. While it is carried out (`carriedInts`), only that and what it stores itself
+counts. After it the thread has its own values back, however many messages it carried out.
+
+A velocity that has to wait is another matter: its pitch can be there first, as nothing may wait for it, and then
+plays with the last velocity. So the velocity has to go straight to its inlet, or the note as one list through an
+object that two threads share.
+
 **Signal objects on a clock.** [patcher/time/signalClock.h](../../YseEngine/patcher/time/signalClock.h)
 / [.cpp](../../YseEngine/patcher/time/signalClock.cpp) is the bridge's per-block reader for
 signal objects (issue [#1278](https://github.com/yvanvds/yse-soundengine/issues/1278)): `~phasor`'s

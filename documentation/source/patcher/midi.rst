@@ -700,7 +700,10 @@ All pair objects share a few rules:
   the last velocity that came in, so a slider can set the velocity for a
   sequencer. Two host calls are two events: if something else plays into the
   same object, send each note as one list, ``60 100``. Between two calls the
-  velocity of another note can come in, and a release would then sound.
+  velocity of another note can come in, and a release would then sound. If
+  the two sources also share an object in front of it, such as a ``.zl``,
+  send the whole note through that as one list, or only the pitch. A velocity
+  that has to wait there for the other source can arrive after its pitch.
 
 A typical order is: note source → ``.sustain`` → ``.flush`` → a sender
 (``.noteon``, ``.midiformat``) → ``.midiflush`` → ``.midiout``. ``.flush``
