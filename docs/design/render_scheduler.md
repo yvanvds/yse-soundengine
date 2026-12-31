@@ -404,6 +404,16 @@ have fitted, and a burst is cut off at the same message in every render.
 On a device all positions are 0, and the queues go one after the other as
 before.
 
+A queue goes with the number of a render thread (`renderScheduler::threadIndex()`,
+#1696): 0 for the one that drives the blocks, 1 to W for the workers. A change of
+`renderThreads()` ends the workers and starts new ones, and a device has another
+callback thread each time that it starts. The new thread goes on with the queue
+of the one before it, after what still waits there. Before that, each thread took
+a queue of its own until the session was over, and once there were none left, what
+a thread sent was dropped. There is a queue for each number: `renderThreads()`
+adds the ones that are missing, up to 65. When another thread goes on with an
+offline render, `continueOrder()` has the positions go on as well.
+
 The same machine, Release, W = 8, 10 sounds of ~0.6 ms on one channel whose
 patches send at the start of the block. Medians per 16 blocks, with another job
 on the machine; with one thread they take 93-124 ms:

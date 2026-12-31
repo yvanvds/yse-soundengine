@@ -345,9 +345,42 @@ namespace YSE {
       // on a thread that never took part in a block with turns on, so on a device.
       static std::uint64_t position();
 
+      // The thread that calls this drives the next blocks, and what it does comes
+      // after all that was done before: also when another thread drove the last one,
+      // so that position() goes on from there (issue #1696). Not during a block.
+      // Without turns there is no order, and it does nothing.
+      void continueOrder();
+
       // Whether this thread is inside a task while turns are on, so in an offline
       // render. What it does has the place position() then (issue #1694).
       static bool inOrder();
+
+      /////////////////////////////////////////////////////
+      // Threads (issue #1696)
+      /////////////////////////////////////////////////////
+
+      // Makes this thread number 0 while it exists: the one that drives the blocks.
+      // One thread at a time. It is for all that the thread does for a block, so also
+      // for what comes before and after run().
+      class drivingThread {
+      public:
+        drivingThread();
+        ~drivingThread();
+        drivingThread(const drivingThread&) = delete;
+        drivingThread& operator=(const drivingThread&) = delete;
+        drivingThread(drivingThread&&) = delete;
+        drivingThread& operator=(drivingThread&&) = delete;
+
+      private:
+        const Int before;
+      };
+
+      // The number of this thread among those that render: 0 for the one that drives
+      // the blocks, 1 to workerCount() for a worker, and -1 for any other thread. When
+      // one ends, the thread that takes its place has its number, so something that
+      // each of them needs can be kept by number. Only one scheduler renders the
+      // engine: the threads of another one have the same numbers. Wait-free.
+      static Int threadIndex();
 
       /////////////////////////////////////////////////////
       // Graph building — audio thread, between blocks
@@ -450,6 +483,8 @@ namespace YSE {
       bool turns = false;
       renderTask* last = nullptr;
       std::uint64_t ordered = 0; // tasks in that chain
+      // position() of the calling thread after the last block with turns on.
+      std::uint64_t blockEnd = 0;
 
       // Block protocol. `openGen` is 0 between blocks and a fresh non-zero
       // generation while one is open; a worker joins a block by incrementing
