@@ -1,8 +1,8 @@
 #pragma once
 // The RPN/NRPN *sender* objects (issue #534) — `.rpnout` and `.nrpnout`.
 //
-// Siblings of the MIDI sender family: one hot inlet that both stores and fires,
-// a cold inlet for the value that rides along with it, a `channel` creation
+// Siblings of the MIDI sender family: one hot inlet that sends, a cold inlet
+// for the number that rides along with it (`coldInt.h`), a `channel` creation
 // argument rather than Max's cold inlet, and raw three-byte lists on the outlet
 // — the shape `.midiout` reads and the reason these objects exist.
 //
@@ -11,7 +11,11 @@
 // the senders they belong with. Issue #746 lifted the `#if YSE_WINDOWS` the
 // family used to carry; only `.midiout`, which holds an RtMidi port, is still
 // conditional (on `YSE_ENABLE_MIDI_DEVICE`).
+#include "../coldInt.h"
 #include "../pObject.h"
+#include "controlTurns.h"
+
+#include <cstdint>
 
 namespace YSE {
   namespace PATCHER {
@@ -74,9 +78,10 @@ namespace YSE {
      *
      *  ### Real-time behaviour
      *
-     *  `Calculate()` writes into one three-character string — short-string
+     *  `Carry` writes into one three-character string — short-string
      *  storage, so no allocation — and sends it four times. Nothing on the path
-     *  allocates, locks or blocks.
+     *  allocates, locks or blocks. When two threads send, the four messages of
+     *  each value stay together: see `controlTurns.h` (issue #1715).
      */
     class mRpnOutBase : public pObject {
     public:
@@ -89,19 +94,13 @@ namespace YSE {
       /** @brief The widest a 14-bit parameter number or value can be. */
       static constexpr int MAX_14BIT = 16383;
 
-      void Calculate(YSE::THREAD thread) override;
-      void SetMessage(const std::string&, float) override {}
+      _NO_CALCULATE
+      _NO_MESSAGES
 
-      /** @brief The value the next send will carry, 0-16383. Diagnostic /
-       *         test surface. */
-      int Value() const {
-        return cvalue;
-      }
-
-      /** @brief The parameter number the next send will select, 0-16383.
-       *         Diagnostic / test surface. */
-      int Parameter() const {
-        return parameter;
+      /** @brief How often a value was not sent, because more came in on another thread than
+       *         can wait. Diagnostics and tests only. */
+      std::uint64_t Dropped() const {
+        return turns.Dropped();
       }
 
     protected:
@@ -114,14 +113,20 @@ namespace YSE {
       _INT_IN(SetIntParameter)
 
     private:
+      friend class controlTurns;
+
+      // Sends one value. One thread at a time.
+      void Carry(const controlNumber& number, YSE::THREAD thread);
+
       // Which pair selects. Fixed by the subclass at construction and never
       // written again, which is what makes the two objects one body.
       const int selectMsb;
       const int selectLsb;
 
-      int cvalue;
-      int parameter;
-      int channel;
+      coldInt parameter;
+      aInt channel{0};
+      // For a host that sends every parameter of a preset in a loop.
+      controlTurns turns{64};
     };
 
     /**

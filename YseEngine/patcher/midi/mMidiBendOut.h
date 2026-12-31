@@ -7,10 +7,10 @@
 // a patch that wanted to bend a note had to hand-assemble the three bytes and
 // push them into `.midiout` itself.
 //
-// This is a direct sibling of those six: one hot inlet that both stores the
-// value and fires, a `channel` creation argument rather than Max's cold inlet,
-// and a raw three-byte string on the outlet — the shape `.midiout` reads and
-// the reason the object exists.
+// This is a direct sibling of those six: one hot inlet that sends the value, a
+// `channel` creation argument rather than Max's cold inlet, and a raw
+// three-byte string on the outlet — the shape `.midiout` reads and the reason
+// the object exists.
 //
 // **7-bit.** The wire message carries 14 bits as a fine byte then a coarse
 // one; this object sends the value as the coarse byte and 0 as the fine one,
@@ -31,13 +31,12 @@ namespace YSE {
 
     PATCHER_CLASS(mMidiBendOut, YSE::OBJ::M_BENDOUT)
     _NO_MESSAGES
-    _DO_CALCULATE
+    _NO_CALCULATE
 
     _INT_IN(SetIntValue)
 
   private:
-    int cvalue;
-    int channel;
+    aInt channel{0};
   };
 
 } // namespace PATCHER

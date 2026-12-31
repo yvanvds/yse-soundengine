@@ -34,12 +34,6 @@ CONSTRUCT() {
 
   ADD_PARAM(channel);
 
-  channel = 0;
-  // 8192 is the pitch wheel at rest at this resolution, which is the honest
-  // resting value for the field even though the inlet overwrites it before
-  // every send.
-  cvalue = 8192;
-
   ADD_DESCRIPTION("Builds a 14-bit MIDI pitch-bend message for .midiout: 0-16383 with 8192 at "
                   "rest.");
   ADD_CATEGORY(pCategory::MIDI);
@@ -49,16 +43,14 @@ CONSTRUCT() {
 }
 
 INT_IN(SetIntValue) {
-  cvalue = Clamp((int)value, 0, 16383);
-}
-
-CALC() {
+  // The number is not kept: another thread can send here at the same moment (#1707).
+  const int bend = Clamp(value, 0, 16383);
   // Three chars: short-string storage, so nothing is allocated here.
   std::string message = "000";
   message[0] = (char)(0xE0 + SafeChannel(channel));
   // Fine byte first — the wire's order, and the half `.bendout` leaves at 0.
-  message[1] = (char)(cvalue & 0x7F);
-  message[2] = (char)((cvalue >> 7) & 0x7F);
+  message[1] = (char)(bend & 0x7F);
+  message[2] = (char)((bend >> 7) & 0x7F);
   outputs[0].SendList(message, thread);
 }
 
@@ -79,10 +71,6 @@ CONSTRUCT() {
 
   ADD_PARAM(channel);
 
-  channel = 0;
-  msb = 64; // the wheel at rest, coarse half
-  lsb = 0;
-
   ADD_DESCRIPTION("Builds a 14-bit MIDI pitch-bend message for .midiout from its coarse and fine "
                   "bytes, the form .xbendin2 reports.");
   ADD_CATEGORY(pCategory::MIDI);
@@ -93,19 +81,16 @@ CONSTRUCT() {
 }
 
 INT_IN(SetIntMsb) {
-  msb = Clamp((int)value, 0, 127);
+  // The number is not kept: another thread can send here at the same moment (#1707).
+  std::string message = "000";
+  message[0] = (char)(0xE0 + SafeChannel(channel));
+  message[1] = (char)lsb.Get();
+  message[2] = (char)Clamp(value, 0, 127);
+  outputs[0].SendList(message, thread);
 }
 
 INT_IN(SetIntLsb) {
-  lsb = Clamp((int)value, 0, 127);
-}
-
-CALC() {
-  std::string message = "000";
-  message[0] = (char)(0xE0 + SafeChannel(channel));
-  message[1] = (char)lsb;
-  message[2] = (char)msb;
-  outputs[0].SendList(message, thread);
+  lsb.Set(Clamp(value, 0, 127));
 }
 
 #undef className
@@ -125,10 +110,6 @@ CONSTRUCT() {
 
   ADD_PARAM(channel);
 
-  channel = 0;
-  cvalue = 0;
-  controller = 0;
-
   ADD_DESCRIPTION("Sends a 14-bit controller value as two MIDI control-change messages for "
                   ".midiout: the coarse half on controller 0-31, then the fine half on that "
                   "number plus 32.");
@@ -143,28 +124,28 @@ CONSTRUCT() {
 }
 
 INT_IN(SetIntValue) {
-  cvalue = Clamp((int)value, 0, 16383);
+  // Another thread can send here at the same moment. So nothing of this value is kept in
+  // the object (#1707), and its two messages wait until those of the other are out (#1715).
+  turns.Send(*this, {0xB0 + SafeChannel(channel), controller.Get(), Clamp(value, 0, 16383)},
+             thread);
 }
 
-INT_IN(SetIntController) {
-  controller = Clamp((int)value, 0, kXPairedControllers - 1);
-}
-
-CALC() {
-  const char status = (char)(0xB0 + SafeChannel(channel));
-
+void mXCtlOut::Carry(const controlNumber& number, YSE::THREAD thread) {
   std::string message = "000";
-  message[0] = status;
-  message[1] = (char)controller;
-  message[2] = (char)((cvalue >> 7) & 0x7F);
+  message[0] = (char)number.status;
+  message[1] = (char)number.which;
+  message[2] = (char)((number.value >> 7) & 0x7F);
   outputs[0].SendList(message, thread);
 
   // The fine half, as its own message. Sent second, which is what lets a
   // receiver that only understands the coarse controller behave sensibly.
-  message[0] = status;
-  message[1] = (char)(controller + kXPairedControllers);
-  message[2] = (char)(cvalue & 0x7F);
+  message[1] = (char)(number.which + kXPairedControllers);
+  message[2] = (char)(number.value & 0x7F);
   outputs[0].SendList(message, thread);
+}
+
+INT_IN(SetIntController) {
+  controller.Set(Clamp(value, 0, kXPairedControllers - 1));
 }
 
 #undef className
@@ -187,11 +168,6 @@ CONSTRUCT() {
 
   ADD_PARAM(channel);
 
-  channel = pitch = velocity = 0;
-  // 64 is the conventional "no particular release" value, and the one a device
-  // that does not measure release velocity sends.
-  release = 64;
-
   ADD_DESCRIPTION("Builds a MIDI note message with release velocity for .midiout. A velocity above "
                   "0 sends a note-on; 0 sends a note-off carrying the release velocity.");
   ADD_CATEGORY(pCategory::MIDI);
@@ -207,28 +183,26 @@ CONSTRUCT() {
 }
 
 INT_IN(SetIntPitch) {
-  pitch = Clamp((int)value, 0, 127);
-}
-
-INT_IN(SetIntVelocity) {
-  velocity = Clamp((int)value, 0, 127);
-}
-
-INT_IN(SetIntRelease) {
-  release = Clamp((int)value, 0, 127);
-}
-
-CALC() {
+  // The number is not kept: another thread can send here at the same moment (#1707).
   const int ch = SafeChannel(channel);
-  const bool off = velocity == 0;
+  const int struck = velocity.Get();
+  const bool off = struck == 0;
 
   std::string message = "000";
   message[0] = (char)((off ? 0x80 : 0x90) + ch);
-  message[1] = (char)pitch;
+  message[1] = (char)Clamp(value, 0, 127);
   // The whole point of the object: a note-off carries the release velocity
   // where a note-on carries the striking one.
-  message[2] = (char)(off ? release : velocity);
+  message[2] = (char)(off ? release.Get() : struck);
   outputs[0].SendList(message, thread);
+}
+
+INT_IN(SetIntVelocity) {
+  velocity.Set(Clamp(value, 0, 127));
+}
+
+INT_IN(SetIntRelease) {
+  release.Set(Clamp(value, 0, 127));
 }
 
 #undef className

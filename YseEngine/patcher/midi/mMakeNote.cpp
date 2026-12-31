@@ -81,10 +81,8 @@ CONSTRUCT() {
   ADD_OUT_INT;
   ADD_OUT_INT;
 
-  ADD_PARAM(velocity);
-  ADD_PARAM(duration);
-  velocity = DEFAULT_VELOCITY;
-  duration = DEFAULT_DURATION;
+  ADD_PARAM(velocity.Param());
+  ADD_PARAM(duration.Param());
 
   ADD_DESCRIPTION(
       "Plays a note: sends a pitch and velocity now, and the same pitch with velocity 0 "
@@ -106,15 +104,18 @@ CONSTRUCT() {
             "0+ ms");
 }
 
+int mMakeNote::Clamped(int noteVelocity) {
+  if (noteVelocity < 0) return 0;
+  return noteVelocity > MAX_VELOCITY ? MAX_VELOCITY : noteVelocity;
+}
+
 int mMakeNote::Velocity() const {
-  const Int v = velocity.load();
-  if (v < 0) return 0;
-  return v > MAX_VELOCITY ? MAX_VELOCITY : (int)v;
+  return Clamped(velocity.Get());
 }
 
 int mMakeNote::Duration() const {
-  const Int ms = duration.load();
-  return ms > 0 ? (int)ms : 0;
+  const int ms = duration.Get();
+  return ms > 0 ? ms : 0;
 }
 
 void mMakeNote::Emit(int pitch, int noteVelocity, YSE::THREAD thread) {
@@ -125,9 +126,7 @@ void mMakeNote::Emit(int pitch, int noteVelocity, YSE::THREAD thread) {
   outputs[0].SendInt(pitch, thread);
 }
 
-void mMakeNote::Play(int pitch, YSE::THREAD thread) {
-  const int noteVelocity = Velocity();
-
+void mMakeNote::Play(int pitch, int noteVelocity, YSE::THREAD thread) {
   // A note-on with velocity 0 *is* a release in MIDI. Max would queue a second,
   // identical release behind it; spending a slot on that would let a patch that
   // plays releases through a `.makenote` exhaust the pending set with notes
@@ -322,31 +321,31 @@ void mMakeNote::DeliverDeferred(const deferredMessage& msg, YSE::THREAD thread) 
 
 INT_IN(IntIn) {
   if (inlet == 0) {
-    Play(value, thread);
+    Play(value, Velocity(), thread);
     return;
   }
   // Max's middle and right inlets: the velocity and the duration for notes
   // played *after* them. Notes already sounding are not revoiced or retimed,
   // which falls out of not touching their slots.
   if (inlet == 1) {
-    velocity = value;
+    velocity.Set(value);
     return;
   }
-  duration = value;
+  duration.Set(value);
 }
 
 FLOAT_IN(FloatIn) {
   if (inlet == 0) {
     // Max truncates a float pitch to an int. ExprToInt rather than a cast: a
     // value outside the int range is undefined behaviour to cast.
-    Play(ExprToInt(value), thread);
+    Play(ExprToInt(value), Velocity(), thread);
     return;
   }
   if (inlet == 1) {
-    velocity = ExprToInt(value);
+    velocity.Set(ExprToInt(value));
     return;
   }
-  duration = MillisFromFloat(value);
+  duration.Set(MillisFromFloat(value));
 }
 
 LIST_IN(ListIn) {
@@ -376,23 +375,27 @@ LIST_IN(ListIn) {
     // are ignored: Max's third is a channel, and there is no channel outlet
     // here. A single-token numeric list is simply a pitch, which is how a `.m
     // 60` reaches this inlet.
+    // The pitch keeps the velocity of its own list: another thread can store one
+    // in between.
+    int noteVelocity = Velocity();
     std::size_t secondBegin = 0;
     std::size_t secondEnd = 0;
     if (NextToken(value, end, secondBegin, secondEnd)) {
       float number = 0.f;
       if (ReadNumericToken(value.c_str() + secondBegin, secondEnd - secondBegin, number)) {
-        velocity = ExprToInt(number);
+        velocity.Set(ExprToInt(number));
+        noteVelocity = Clamped(ExprToInt(number));
       }
     }
 
-    Play(ExprToInt(pitch), thread);
+    Play(ExprToInt(pitch), noteVelocity, thread);
     return;
   }
 
   if (inlet == 1) {
     float number = 0.f;
     if (!ReadNumericToken(value.c_str() + begin, length, number)) return;
-    velocity = ExprToInt(number);
+    velocity.Set(ExprToInt(number));
     return;
   }
 
@@ -406,7 +409,7 @@ LIST_IN(ListIn) {
 
   float number = 0.f;
   if (!ReadNumericToken(value.c_str() + begin, length, number)) return;
-  duration = MillisFromFloat(number);
+  duration.Set(MillisFromFloat(number));
 }
 
 #undef className

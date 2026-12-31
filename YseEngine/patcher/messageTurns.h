@@ -2,6 +2,7 @@
 
 #include "../headers/enums.hpp"
 #include "../utils/mpmcQueue.hpp"
+#include "coldInt.h"
 #include "inlet.h"
 #include <atomic>
 #include <cstddef>
@@ -12,6 +13,14 @@
 namespace YSE {
   namespace PATCHER {
 
+    /** @brief A message in the queue, the event it came in with, and what its thread stored
+     *         in cold inlets in that event. */
+    template <typename Message> struct waitingMessage {
+      Message message;
+      std::uint64_t event;
+      waitingInts* stored; ///< null for nothing
+    };
+
     /**
      *  @brief One message at a time in an object, with nobody waiting and no
      *         message lost because two threads meet in it (issue #1702).
@@ -21,7 +30,8 @@ namespace YSE {
      *  which the object took the messages. Messages come in on any thread, the
      *  audio thread too, so a mutex is out. One that finds the guard held is left
      *  in a queue, and the thread that has the guard carries it out on letting go:
-     *  with its own THREAD, and as part of the event the message came in with.
+     *  with its own THREAD, as part of the event the message came in with, and with what
+     *  the thread that left it had stored in cold inlets (``waitingInts``).
      *
      *  In a handler:
      *  - ``Nested()``: this thread has the guard already, so the message comes back
@@ -40,16 +50,20 @@ namespace YSE {
      *  Taking and releasing are both exchanges that acquire and release, as in
      *  ``askGuard``: the thread that releases sees what was left by everyone who
      *  found the guard held. Never waits, never allocates after construction.
+     *
+     *  ``Queue`` is where the messages wait. By default in places of this object;
+     *  ``textTurns`` has one that takes no memory here.
      */
-    template <typename Message> class messageTurns {
+    template <typename Message, typename Queue = mpmcQueue<waitingMessage<Message>>>
+    class messageTurns {
       static_assert(std::is_trivially_copyable_v<Message>);
 
-      struct Item {
-        Message message;
-        std::uint64_t event;
-      };
+      using Item = waitingMessage<Message>;
 
     public:
+      /** @brief For a queue without a size of its own. */
+      messageTurns() = default;
+
       /** @param capacity How many messages can wait. A power of two. */
       explicit messageTurns(std::size_t capacity) : waiting_(capacity) {}
 
@@ -72,20 +86,24 @@ namespace YSE {
 
       /** @brief False when the queue is full. */
       bool Push(const Message& message) {
-        return waiting_.try_push(Item{message, CurrentMessageEvent()});
+        const Item item = Waiting(message);
+        if (waiting_.try_push(item)) return true;
+        Drop(item);
+        return false;
       }
 
       /** @brief For messages of which the last one counts: when the queue is full,
        *         the oldest gives way. False when one was lost. */
       bool PushNewest(const Message& message) {
-        const Item item{message, CurrentMessageEvent()};
+        const Item item = Waiting(message);
         if (waiting_.try_push(item)) return true;
         // Other threads may take the place that comes free. Not forever.
         for (int attempt = 0; attempt < 8; attempt++) {
           Item oldest;
-          waiting_.try_pop(oldest);
+          if (waiting_.try_pop(oldest)) Drop(oldest);
           if (waiting_.try_push(item)) return false;
         }
+        Drop(item);
         return false;
       }
 
@@ -120,6 +138,15 @@ namespace YSE {
       }
 
     private:
+      static Item Waiting(const Message& message) {
+        return {message, CurrentMessageEvent(), waitingInts::Keep()};
+      }
+
+      // For one that is not carried out.
+      static void Drop(const Item& item) {
+        if (item.stored != nullptr) item.stored->Release();
+      }
+
       bool Take() {
         if (busy_.exchange(true, std::memory_order_acq_rel)) return false;
         holder_.store(std::this_thread::get_id(), std::memory_order_relaxed);
@@ -141,6 +168,7 @@ namespace YSE {
       template <typename Owner> void CarryOne(Owner& owner, YSE::THREAD thread) {
         Item item;
         if (waiting_.try_pop(item)) {
+          const carriedInts stored(item.stored, item.event);
           const messageEventScope event(item.event);
           owner.Carry(item.message, thread);
           return;
@@ -152,11 +180,13 @@ namespace YSE {
           owed_.fetch_or(owed, std::memory_order_acq_rel);
           return;
         }
-        const messageEventScope event(owedEvent_.load(std::memory_order_relaxed));
+        const std::uint64_t owedIn = owedEvent_.load(std::memory_order_relaxed);
+        const carriedInts stored(nullptr, owedIn);
+        const messageEventScope event(owedIn);
         owner.CatchUp(owed, thread);
       }
 
-      mpmcQueue<Item> waiting_;
+      Queue waiting_;
       std::atomic<unsigned> owed_{0};
       std::atomic<std::uint64_t> owedEvent_{0};
       std::atomic<std::thread::id> holder_{};

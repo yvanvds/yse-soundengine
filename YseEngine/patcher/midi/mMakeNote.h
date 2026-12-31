@@ -7,6 +7,7 @@
 // release later, which is as useful driving a patcher-built synth through
 // `.noteon` on a platform with no MIDI hardware at all as it is driving a
 // keyboard rack through `.midiout`.
+#include "../coldInt.h"
 #include "../pObject.h"
 #include "../time/messageScheduler.h"
 
@@ -167,9 +168,12 @@ namespace YSE {
      *  the scheduler, and one that emitted would play a note on every DSP tick
      *  from a stimulus no patch sent. No path allocates, takes a lock or blocks —
      *  arming is a bounded walk of the slot table with one CAS attempt per slot,
-     *  the velocity and duration are single atomic loads, `stop` and `clear` are
+     *  the velocity and duration are one lookup each, `stop` and `clear` are
      *  the same bounded walk plus a fixed-capacity insertion sort over a stack
      *  array, and a release is one CAS and two sends.
+     *
+     *  Two threads can play at the same time. Each note has the velocity and the
+     *  duration of its own event (`coldInt.h`, issue #1705).
      */
     PATCHER_CLASS(mMakeNote, YSE::OBJ::M_MAKENOTE)
     _NO_MESSAGES
@@ -292,7 +296,7 @@ namespace YSE {
 
     // A pitch arriving at the left inlet: send the attack, and arrange the
     // release.
-    void Play(int pitch, YSE::THREAD thread);
+    void Play(int pitch, int noteVelocity, YSE::THREAD thread);
 
     // Max's `clear` (emit = false) and `stop` (emit = true): take every pending
     // release away from the scheduler, and either forget it or send it now, in
@@ -302,12 +306,14 @@ namespace YSE {
     // One pitch/velocity pair out of the two outlets, right to left.
     void Emit(int pitch, int velocity, YSE::THREAD thread);
 
-    // Max's creation arguments and its middle and right inlets. Read on every
-    // note and written from the inlets and by a live SetParams re-parse, so
-    // atomic; unclamped, since Velocity() and Duration() are where the ranges
-    // are applied.
-    aInt velocity;
-    aInt duration;
+    // A velocity as this object plays it.
+    static int Clamped(int noteVelocity);
+
+    // Max's creation arguments and its middle and right inlets, unclamped, since
+    // Velocity() and Duration() are where the ranges are applied. A live SetParams
+    // re-parse writes them from the audio thread.
+    coldInt velocity{DEFAULT_VELOCITY};
+    coldInt duration{DEFAULT_DURATION};
 
     Slot slots[CAPACITY];
     // Play tickets; what `stop` sorts by.

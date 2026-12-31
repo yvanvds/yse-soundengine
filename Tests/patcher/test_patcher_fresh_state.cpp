@@ -264,7 +264,6 @@ TEST_SUITE("patcher") {
 
       OverPattern<mMpeConfig> mpeconfig(pattern);
       CHECK(mpeconfig->Zone() == MPE_ZONE_LOWER);
-      CHECK(mpeconfig->Members() == MPE_MEMBERS_MAX);
 
       OverPattern<mMpeParse> mpeparse(pattern);
       CHECK(mpeparse->Zone() == MPE_ZONE_LOWER);

@@ -4,6 +4,7 @@
 
 #include "../../implementations/logImplementation.h"
 #include "../pListArgs.h"
+#include "sendingScope.h"
 
 #include <cstddef>
 
@@ -24,9 +25,18 @@ namespace {
   constexpr int kByteMax = 255;
   constexpr int kDataMax = 127;
 
+  // The texts that every `.sxformat` builds its messages in, made with the first
+  // one. A byte is at most three digits, and a space. Never freed: a thread can
+  // still be sending when the process ends.
+  sendTexts& SharedTexts() {
+    static sendTexts* const texts =
+        new sendTexts(static_cast<std::size_t>(mSxFormat::MAX_BYTES) * 4);
+    return *texts;
+  }
+
   // Appends one number to a list being built, with the separator a list needs
   // between its atoms and none in front of its first. Allocation-free as long
-  // as the caller reserved the string, which the constructor does; `WriteInt`
+  // as the string was reserved, which `sendTexts` does; `WriteInt`
   // is the patcher's own decimal writer, which neither allocates nor reads
   // locale state.
   void AppendNumber(std::string& out, int value) {
@@ -57,7 +67,7 @@ namespace {
 
 #define className mSxFormat
 
-CONSTRUCT() {
+mSxFormat::mSxFormat() : pObject(false), texts(SharedTexts()) {
   // Room for all nine inlets up front, so ParseParams' emplace_back can never
   // reallocate. A standalone object — a unit test, an embedder driving pObject
   // directly — can be wired before it is re-parsed, and a reallocation would
@@ -78,10 +88,6 @@ CONSTRUCT() {
   REG_PARM_CLEAR;
   REG_PARM_PARSE;
   ADD_PARAM(sysex);
-
-  // The object's whole allocation, taken on the control thread before it is
-  // wired: from here on a send only ever appends into storage that exists.
-  scratch.reserve(static_cast<std::size_t>(MAX_BYTES) * (FORMAT_INT_WIDTH + 1));
 
   ADD_DESCRIPTION("Builds a system-exclusive message from a template of constant bytes, "
                   "placeholders filled from the inlets, and an optional checksum.");
@@ -104,8 +110,8 @@ PARM_CLEAR() {
   while (inputs.size() > 1) {
     inputs.pop_back();
   }
-  for (int i = 0; i < kSxMaxVars; i++) {
-    vars[i] = 0;
+  for (coldInt& var : vars) {
+    var.Set(0);
   }
   sysex.clear();
   programSize = 0;
@@ -173,8 +179,10 @@ PARM_PARSE() {
 }
 
 INT_IN(SetInt) {
-  (void)thread;
-  if (inlet >= 0 && inlet < kSxMaxVars) vars[inlet] = value;
+  if (inlet < 0 || inlet >= kSxMaxVars) return;
+  vars[inlet].Set(value);
+  // The value goes along: another thread can store its own at this moment (#1715).
+  if (inlet == 0) Send(&value, 1, thread);
 }
 
 FLOAT_IN(SetFloat) {
@@ -182,62 +190,77 @@ FLOAT_IN(SetFloat) {
 }
 
 BANG_IN(SetBang) {
-  // Nothing to store; inlet 0 is the hot one, so the send follows.
   (void)inlet;
-  (void)thread;
+  Send(nullptr, 0, thread);
 }
 
 LIST_IN(SetList) {
   (void)inlet;
   // Max: the items of a list in the left inlet are treated as if each had come
-  // in a different inlet. Items past the ninth are dropped, and a placeholder
-  // the list does not reach keeps the value it had.
+  // in a different inlet. Items past the last inlet are dropped, and a
+  // placeholder the list does not reach keeps the value it had.
   //
   // Read with the patcher's own integer reader rather than by splitting into
   // strings: a list can arrive on the audio thread, where allocating is not
   // allowed.
+  int given[kSxMaxVars];
+  int count = 0;
   std::size_t cursor = 0;
-  int number = 0;
-  int index = 0;
-  while (index < kSxMaxVars && ReadIntArgAt(value, cursor, number)) {
-    vars[index] = number;
-    index++;
+  while (count < (int)inputs.size() && ReadIntArgAt(value, cursor, given[count])) {
+    vars[count].Set(given[count]);
+    count++;
   }
+  Send(given, count, thread);
 }
 
-void mSxFormat::Emit(unsigned char byte) {
-  // The leading status byte is not part of a Roland checksum region, and a
-  // template that starts anywhere else has nothing to exclude.
-  if (!(emitted == 0 && byte == kSysExStart)) checksum += (int)byte;
-  AppendNumber(scratch, (int)byte);
-  emitted++;
-}
+void mSxFormat::Send(const int* given, int count, YSE::THREAD thread) {
+  if (sendingScope::Holds(this)) {
+    dropped.fetch_add(1, std::memory_order_relaxed);
+    return;
+  }
+  const sendingScope sending(this);
+  const sendTexts::lease lease(texts);
+  std::string* const text = lease.Get();
+  if (text == nullptr) {
+    dropped.fetch_add(1, std::memory_order_relaxed);
+    return;
+  }
+  text->clear();
 
-CALC() {
-  if (!Enter()) return;
+  // Read once, so a placeholder that the template has twice is the same number twice.
+  int values[kSxMaxVars] = {};
+  for (int i = 0; i < (int)inputs.size(); i++) {
+    values[i] = i < count ? given[i] : vars[i].Get();
+  }
 
-  scratch.clear();
-  emitted = 0;
-  checksum = 0;
+  int emitted = 0;
+  int checksum = 0;
+  const auto emit = [&](int byte) {
+    // The leading status byte is not part of a Roland checksum region, and a
+    // template that starts anywhere else has nothing to exclude.
+    if (emitted != 0 || byte != kSysExStart) checksum += byte;
+    AppendNumber(*text, byte);
+    emitted++;
+  };
 
   for (int i = 0; i < programSize; i++) {
     const token& slot = program[i];
     switch (slot.what) {
     case token::kind::Literal:
-      Emit(slot.value);
+      emit(slot.value);
       break;
     case token::kind::Var: {
-      const int held = vars[slot.value];
+      const int held = values[slot.value];
       // Max's rule: a negative value emits no byte at all, so one template
       // covers both a short form of a message and a long one. A value above
       // 127 is clamped instead, since a byte with its top bit set inside a
       // dump would end the message early at the receiving device.
       if (held < 0) break;
-      Emit(static_cast<unsigned char>(held > kDataMax ? kDataMax : held));
+      emit(held > kDataMax ? kDataMax : held);
       break;
     }
     case token::kind::Checksum:
-      Emit(static_cast<unsigned char>((128 - (checksum & kDataMax)) & kDataMax));
+      emit((128 - (checksum & kDataMax)) & kDataMax);
       break;
     case token::kind::SumStart:
       // Emits nothing; it only says where the region starts.
@@ -246,23 +269,7 @@ CALC() {
     }
   }
 
-  if (emitted > 0) outputs[0].SendList(scratch, thread);
-  Leave();
-}
-
-bool mSxFormat::Enter() {
-  if (busy.exchange(true, std::memory_order_acq_rel)) {
-    // Another thread is mid-message, or a patch has wired this object's outlet
-    // back into its inlet. Counted rather than spun on: this is a path the
-    // audio callback takes, and the builder is not re-entrant.
-    dropped.fetch_add(1, std::memory_order_relaxed);
-    return false;
-  }
-  return true;
-}
-
-void mSxFormat::Leave() {
-  busy.store(false, std::memory_order_release);
+  if (emitted > 0) outputs[0].SendList(*text, thread);
 }
 
 #undef className

@@ -21,18 +21,18 @@ namespace {
 
 gAffixBase::gAffixBase(affixSide affix) : pObject(false), side(affix) {
   ADD_IN_0;
-  REG_BANG_IN(PassBang);
-  REG_INT_IN(PassInt);
-  REG_FLOAT_IN(PassFloat);
-  REG_LIST_IN(PassList);
+  REG_BANG_IN(SetBang);
+  REG_INT_IN(SetInt);
+  REG_FLOAT_IN(SetFloat);
+  REG_LIST_IN(SetList);
 
   // The stored message. A list is taken whole (a stored message may be several
   // words); an int and a float are spelled the way a creation argument spells
   // them. Bang is declined rather than swallowed — see the class documentation.
   ADD_IN_1;
-  REG_INT_IN(SetStoredInt);
-  REG_FLOAT_IN(SetStoredFloat);
-  REG_LIST_IN(SetStoredList);
+  REG_INT_IN(SetInt);
+  REG_FLOAT_IN(SetFloat);
+  REG_LIST_IN(SetList);
 
   // ANY rather than LIST: with nothing stored the object is the identity and
   // hands on whatever type arrived.
@@ -45,7 +45,7 @@ gAffixBase::gAffixBase(affixSide affix) : pObject(false), side(affix) {
   // The two allocations the message path would otherwise need, taken here on
   // the control thread for the longest message the object will accept.
   stored.reserve(MESSAGE_CAPACITY);
-  outText.reserve(kOutTextCapacity);
+  sender.Reserve(kOutTextCapacity);
 
   ADD_CATEGORY(pCategory::LIST);
 }
@@ -116,88 +116,65 @@ void gAffixBase::StoreText(const char* text, std::size_t length) {
 }
 
 void gAffixBase::Emit(const char* text, std::size_t length, YSE::THREAD thread) {
-  // Refilled immediately before the send rather than kept between them: the
-  // send path is synchronous, so a patch looping the outlet back into an inlet
-  // re-enters here inside the SendList below, and a buffer filled any earlier
-  // would be the inner message's by the time this one was read. Into memory
-  // reserved at construction, so nothing here allocates for a list up to the
-  // 256 characters the patcher's own queues carry.
+  // The send path is synchronous, so a patch looping the outlet back into an
+  // inlet re-enters here inside the SendList below. It gets another text then.
+  // Into memory reserved at construction, so nothing here allocates for a list
+  // up to the 256 characters the patcher's own queues carry.
+  const textSender::text sends(sender);
+  std::string* const outText = sends.Get();
+  if (outText == nullptr) return;
+
   if (length == 0) {
     // A bang: there is nothing to join, so the stored message goes out on its
     // own from either side.
-    outText.assign(stored);
+    outText->assign(stored);
   } else if (side == affixSide::Front) {
-    outText.assign(stored);
-    outText.push_back(' ');
-    outText.append(text, length);
+    outText->assign(stored);
+    outText->push_back(' ');
+    outText->append(text, length);
   } else {
-    outText.assign(text, length);
-    outText.push_back(' ');
-    outText.append(stored);
+    outText->assign(text, length);
+    outText->push_back(' ');
+    outText->append(stored);
   }
 
-  outputs[0].SendList(outText, thread);
+  outputs[0].SendList(*outText, thread);
 }
 
-BANG_IN(PassBang) {
-  // Max: bang outputs the stored message on its own. With nothing stored there
-  // is no message to output, and the identity of a bang is a bang.
-  if (stored.empty()) {
-    outputs[0].SendBang(thread);
+void gAffixBase::Carry(const textMessage& message, YSE::THREAD thread) {
+  char digits[kExprValueTextMax];
+  const std::string_view text = textSender::Spell(message, digits);
+
+  if (message.inlet == 1) {
+    StoreText(text.data(), text.size());
     return;
   }
-  Emit("", 0, thread);
-}
-
-INT_IN(PassInt) {
+  // With nothing stored there is nothing to join, and the object is a wire: what
+  // arrived is handed on unchanged, in the type it arrived as.
   if (stored.empty()) {
-    outputs[0].SendInt(value, thread);
+    sender.PassOn(outputs[0], message, thread);
     return;
   }
-  // ExprFormatValue is the patcher's number-to-text writer: no allocation, no
-  // locale (so the separator is always '.', which is what the reader on the
-  // other end expects) and no exception.
-  char text[kExprValueTextMax];
-  const int length = ExprFormatValue(ExprValue::Int(value), text, kExprValueTextMax);
-  Emit(text, (std::size_t)length, thread);
+  // Max: bang outputs the stored message on its own. A number is spelled first,
+  // and a float keeps its decimal point, so it stays visibly a float in the
+  // middle of the list it has just become.
+  Emit(text.data(), text.size(), thread);
 }
 
-FLOAT_IN(PassFloat) {
-  if (stored.empty()) {
-    outputs[0].SendFloat(value, thread);
-    return;
-  }
-  // A float keeps its decimal point, so it stays visibly a float in the middle
-  // of the list it has just become.
-  char text[kExprValueTextMax];
-  const int length = ExprFormatValue(ExprValue::Float(value), text, kExprValueTextMax);
-  Emit(text, (std::size_t)length, thread);
+BANG_IN(SetBang) {
+  sender.Bang(*this, inlet, thread);
 }
 
-LIST_IN(PassList) {
-  if (stored.empty()) {
-    // Handed on unchanged rather than copied through the join buffer: with
-    // nothing stored there is nothing to join, and the object is a wire.
-    outputs[0].SendList(value, thread);
-    return;
-  }
-  Emit(value.c_str(), value.size(), thread);
+INT_IN(SetInt) {
+  sender.Int(*this, value, inlet, thread);
 }
 
-LIST_IN(SetStoredList) {
-  StoreText(value.c_str(), value.size());
+FLOAT_IN(SetFloat) {
+  sender.Float(*this, value, inlet, thread);
 }
 
-INT_IN(SetStoredInt) {
-  char text[kExprValueTextMax];
-  const int length = ExprFormatValue(ExprValue::Int(value), text, kExprValueTextMax);
-  StoreText(text, (std::size_t)length);
-}
-
-FLOAT_IN(SetStoredFloat) {
-  char text[kExprValueTextMax];
-  const int length = ExprFormatValue(ExprValue::Float(value), text, kExprValueTextMax);
-  StoreText(text, (std::size_t)length);
+LIST_IN(SetList) {
+  sender.List(*this, value, inlet, thread);
 }
 
 #undef className

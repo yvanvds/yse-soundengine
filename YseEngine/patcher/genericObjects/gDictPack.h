@@ -1,5 +1,6 @@
 #pragma once
 #include "../pObject.h"
+#include "../textTurns.h"
 #include "gDict.h"
 #include <atomic>
 #include <cstddef>
@@ -101,12 +102,18 @@ namespace YSE {
      *
      *  A value past ``VALUE_CAPACITY`` (256) characters is refused whole and
      *  counted — the slot keeps what it had rather than a prefix nobody
-     *  sent. A message that finds the object busy — another thread, or this
-     *  object's outlet wired back into an inlet — is dropped and counted
-     *  rather than made to spin, and the same test-and-set guard is what
-     *  bounds that feedback loop. A pack that loses the store's try-lock is
-     *  refused whole and counted. Counters rather than log lines, because
-     *  the refusing thread may be the audio callback.
+     *  sent. A pack that loses the store's try-lock to another object is
+     *  refused whole and counted; the values stay in their slots for the next
+     *  one. Counters rather than log lines, because the refusing thread may be
+     *  the audio callback.
+     *
+     *  ### Two threads
+     *
+     *  A message that comes in while another thread is busy here waits, and
+     *  that thread carries it out after its own (``textTurns``, issue #1712), so
+     *  no value is lost. What comes back from the outlet on the same thread is
+     *  refused and counted, or an object wired back into its own inlet would
+     *  recurse.
      *
      *  ### Live SetParams (#234)
      *
@@ -197,8 +204,9 @@ namespace YSE {
     /**
      *  @brief Messages and entries refused so far — an over-long value, a
      *         reference naming a dictionary this object is not bound to, a
-     *         value arriving where no key inlet exists, a lost try-lock, or
-     *         a message that found the object busy.
+     *         value arriving where no key inlet exists, a lost try-lock, a
+     *         message that came back from the outlet, or one that had to wait
+     *         and found no place (``waitingText``).
      *
      *  A counter rather than a log line because the refusing thread may be
      *  the audio callback; ``gDict::Dropped``, for ``gDict``'s reason.
@@ -221,6 +229,11 @@ namespace YSE {
     }
 
   private:
+    friend class textTurns;
+
+    // What a message is, in textMessage::what.
+    enum : int { STORE, STORE_AND_SEND, BANG };
+
     // One value slot per key path. A fixed array rather than a string
     // because it is written on the message path, where an assign that had
     // to grow would be the one thing that must not happen; the vector
@@ -252,14 +265,17 @@ namespace YSE {
     // Rebuild `reference` from the current name. Control thread only.
     void RefreshReference();
 
-    // Take the guard, or count a drop and answer false. The loser of a race
-    // and a feedback loop take the same route — gPack's Enter/Leave.
-    bool Enter();
-    void Leave();
+    // Take one message in: carried out now, or when the thread that is busy
+    // here is done.
+    void Take(const textMessage& message, YSE::THREAD thread);
 
-    // Store one value arriving at `inlet`, and pack-and-emit when `emit`.
-    // The one path every value handler funnels through, guard included.
-    void Take(const char* text, std::size_t length, int inlet, bool emit, YSE::THREAD thread);
+    // Take in one value arriving at `inlet`, to pack and emit too when `emit`.
+    // The one path every value handler funnels through.
+    void TakeValue(const char* text, std::size_t length, int inlet, bool emit, YSE::THREAD thread);
+
+    // Store what a message brings, and pack when it asks for that. Called with
+    // the guard held.
+    void Carry(const textMessage& message, YSE::THREAD thread);
 
     // The pack itself, called with the object's guard held: replace the
     // bound store whole — one entry per key path, current slot values —
@@ -300,11 +316,10 @@ namespace YSE {
     // whichever thread it arrived on.
     std::string reference;
 
-    // The guard. A message that finds it taken is dropped and counted
-    // rather than made to spin, this being a path the audio callback takes;
+    // One message at a time. One that comes in on another thread waits here;
     // it is also what stops an object wired back into its own inlet from
-    // recursing on the audio thread. gPack's guard, for gPack's reason.
-    std::atomic<bool> busy{false};
+    // recursing on the audio thread.
+    textTurns turns;
 
     // Refusals, published for tests and diagnostics.
     std::atomic<std::uint64_t> dropped{0};

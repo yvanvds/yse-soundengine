@@ -1,8 +1,8 @@
 #pragma once
 #include "../pObject.h"
+#include "../textTurns.h"
 #include "gArray.h"
 #include "gArrayEnds.h"
-#include <atomic>
 #include <cstddef>
 #include <string>
 
@@ -94,16 +94,17 @@ namespace YSE {
      *  walks — because each walks its own snapshot, and nothing about a walk
      *  is kept in the shared store.
      *
-     *  ### Re-entrancy
+     *  ### Re-entrancy, and two threads
      *
      *  The object emits in a loop, so a cord from either outlet back to its
      *  inlet — directly or round a chain — re-enters the handler from
      *  *inside* the walk, and letting it through would restart the walk and
-     *  rewrite the very snapshot being walked. A single test-and-set guard is
-     *  therefore held across the whole walk, and a trigger that finds it
-     *  taken — the loop-back, or another thread — is refused and counted,
-     *  exactly as ``.iter`` refuses mid-walk and ``.uzi`` refuses a
-     *  re-entrant start.
+     *  rewrite the very snapshot being walked. Such a trigger is refused and
+     *  counted, exactly as ``.iter`` refuses mid-walk and ``.uzi`` refuses a
+     *  re-entrant start. One that comes in while another thread is busy here
+     *  waits, and that thread walks again after its own (``textTurns``, issue
+     *  #1712), so every trigger gets its elements and its done bang, and two
+     *  walks do not come out in between one another.
      *
      *  ### The message budget
      *
@@ -150,10 +151,19 @@ namespace YSE {
       void ListIn(const std::string& value, int inlet, YSE::THREAD thread);
 
     private:
+      friend class textTurns;
+
+      // Take a trigger in: carried out now, or when the thread that is busy here
+      // is done. Then `Walk` runs, one at a time.
+      void Take(YSE::THREAD thread);
+      void Carry(const textMessage&, YSE::THREAD thread) {
+        Walk(thread);
+      }
+
       // The walk itself: snapshot the store under its guard, emit one typed
       // element per snapshot row with no guard held, bang the done outlet
-      // after the last. Refuses (counted) on a lost guard or a re-entrant
-      // trigger — see the class notes on both.
+      // after the last. Refuses (counted) on a lost guard — see the class
+      // notes.
       void Walk(YSE::THREAD thread);
 
       // What the walk actually walks: the array as it stood at the trigger,
@@ -167,11 +177,10 @@ namespace YSE {
       // path touches it at all.
       std::string emitScratch;
 
-      // The re-entrancy guard, held across the whole walk: a trigger looping
-      // back from either outlet, or arriving from another thread mid-walk,
-      // would rewrite the snapshot being walked. The loser is dropped and
-      // counted rather than made to spin — .iter's guard, for .iter's reason.
-      std::atomic<bool> busy{false};
+      // One trigger at a time, across the whole walk: a second one would
+      // rewrite the snapshot being walked. One that comes in on another thread
+      // waits here.
+      textTurns turns;
     };
 
   } // namespace PATCHER

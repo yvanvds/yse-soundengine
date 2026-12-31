@@ -152,19 +152,17 @@ void gDictPrint::Rebind() {
 
 BANG_IN(BangIn) {
   (void)inlet;
-  (void)thread;
-  Dump();
+  Take(thread);
 }
 
 LIST_IN(ListIn) {
   (void)inlet;
-  (void)thread;
   // The dictionary's reference triggers the dump — the message its .dict
   // emits on a bang. Anything else, including a reference to a dictionary
   // this object is not bound to, is refused: resolving an unrecognised name
   // means the registry's mutex, and this may be the audio thread.
   if (DictReferenceNames(value, dictName)) {
-    Dump();
+    Take(thread);
     return;
   }
   Refuse();
@@ -172,17 +170,11 @@ LIST_IN(ListIn) {
 
 // ─── the dump ─────────────────────────────────────────────────────────────────
 
-void gDictPrint::Dump() {
-  // The re-entrancy guard, held across snapshot and emission: two threads
-  // dumping into one emitter would interleave their rows into one broken
-  // document. The loser is dropped and counted rather than made to spin,
-  // this being a path the audio callback takes. No outlet exists, so no
-  // cord can loop back into the guard from inside the dump.
-  if (busy.exchange(true, std::memory_order_acq_rel)) {
-    Refuse();
-    return;
-  }
+void gDictPrint::Take(YSE::THREAD thread) {
+  if (!turns.Send(*this, {}, thread)) Refuse();
+}
 
+void gDictPrint::Dump() {
   // The snapshot: the dictionary as it stands right now, copied out under
   // its guard into rows reserved at construction — bounded assigns, no
   // allocation. Released before any line is posted, so the store is never
@@ -193,7 +185,6 @@ void gDictPrint::Dump() {
     const dictStoreGuard guard(store);
     if (!guard.Held()) {
       Refuse();
-      busy.store(false, std::memory_order_release);
       return;
     }
     snapshot.count = store->count;
@@ -225,8 +216,6 @@ void gDictPrint::Dump() {
     pendingLength = 1;
   }
   FlushPending(false);
-
-  busy.store(false, std::memory_order_release);
 }
 
 void gDictPrint::EmitLevel(std::size_t prefixLength, int depth) {

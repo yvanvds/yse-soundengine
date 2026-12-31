@@ -17,8 +17,6 @@ CONSTRUCT() {
 
   ADD_PARAM(channel);
 
-  channel = pitch = velocity = 0;
-
   ADD_DESCRIPTION("Builds a MIDI note-off message for .midiout. A pitch on the left inlet sends "
                   "it, with the release velocity stored on the right inlet.");
   ADD_CATEGORY(pCategory::MIDI);
@@ -29,23 +27,16 @@ CONSTRUCT() {
 }
 
 INT_IN(SetIntPitch) {
-  pitch = (int)value;
-  if (pitch < 0) pitch = 0;
-  if (pitch > 127) pitch = 127;
-}
-
-INT_IN(SetIntVelocity) {
-  velocity = (int)value;
-  if (velocity < 0) velocity = 0;
-  if (velocity > 127) velocity = 127;
-}
-
-CALC() {
+  // The number is not kept: another thread can send here at the same moment (#1707).
   std::string message = "000";
   // A channel outside 0-15 would carry into the status nibble and make
   // another message; clamped as on .bendout (#532, #1014).
-  message[0] = (char)(0x80 + std::clamp(channel, 0, 15));
-  message[1] = pitch;
-  message[2] = velocity;
+  message[0] = (char)(0x80 + std::clamp(channel.load(), 0, 15));
+  message[1] = (char)std::clamp(value, 0, 127);
+  message[2] = (char)velocity.Get();
   outputs[0].SendList(message, thread);
+}
+
+INT_IN(SetIntVelocity) {
+  velocity.Set(std::clamp(value, 0, 127));
 }

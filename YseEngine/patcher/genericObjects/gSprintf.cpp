@@ -278,8 +278,7 @@ void gSprintf::ShapePorts() {
 
   // Every allocation the message path would otherwise need, taken here for the
   // longest message this format can produce.
-  outText.clear();
-  outText.reserve(format.size() + (slots.size() * kSlotOutputMax) + 1);
+  sender.Reserve(format.size() + (slots.size() * kSlotOutputMax) + 1);
 }
 
 const char* gSprintf::KindSpelling(Kind kind) {
@@ -478,7 +477,7 @@ void gSprintf::StoreToken(std::size_t index, const char* text, std::size_t lengt
   slot.hasValue = true;
 }
 
-void gSprintf::Distribute(const std::string& text, std::size_t first) {
+void gSprintf::Distribute(std::string_view text, std::size_t first) {
   // Max: "Each item in the list is treated as if it had been received in a
   // separate inlet, up to the number of inlets." Tokens past the last slot have
   // nowhere to go and are dropped. Walked in place — a substr per token would
@@ -496,12 +495,12 @@ void gSprintf::Distribute(const std::string& text, std::size_t first) {
     while (i < size && !IsSeparator(text[i]))
       i++;
 
-    StoreToken(index, text.c_str() + begin, i - begin);
+    StoreToken(index, text.data() + begin, i - begin);
     index++;
   }
 }
 
-void gSprintf::RenderSlot(const Slot& slot) {
+void gSprintf::RenderSlot(std::string& outText, const Slot& slot) {
   char raw[kRawMax];
   const char* body = raw;
   std::size_t length = 0;
@@ -573,42 +572,59 @@ void gSprintf::Emit(YSE::THREAD thread) {
   // object into a working patch.
   if (format.empty()) return;
 
-  // Filled here rather than kept between sends: the send path is synchronous, so
-  // a patch looping the outlet back into an inlet re-enters this function inside
-  // the SendList below. Appends only, into capacity reserved by ShapePorts().
-  outText.clear();
+  // The send path is synchronous, so a patch looping the outlet back into an
+  // inlet re-enters this function inside the SendList below. It gets another text
+  // then. Appends only, into capacity reserved by ShapePorts().
+  const textSender::text sends(sender);
+  std::string* const outText = sends.Get();
+  if (outText == nullptr) return;
+
   for (const Piece& piece : pieces) {
-    if (piece.length > 0) outText.append(format.c_str() + piece.begin, piece.length);
-    if (piece.slot >= 0) RenderSlot(slots[(std::size_t)piece.slot]);
+    if (piece.length > 0) outText->append(format.c_str() + piece.begin, piece.length);
+    if (piece.slot >= 0) RenderSlot(*outText, slots[(std::size_t)piece.slot]);
   }
 
-  outputs[0].SendList(outText, thread);
+  outputs[0].SendList(*outText, thread);
+}
+
+void gSprintf::Carry(const textMessage& message, YSE::THREAD thread) {
+  const auto index = (std::size_t)message.inlet;
+  switch (message.what) {
+  case textSender::INT:
+    StoreInt(index, message.number);
+    break;
+  case textSender::FLOAT:
+    StoreFloat(index, message.real);
+    break;
+  case textSender::LIST:
+    Distribute({message.text, message.length}, index);
+    break;
+  default:
+    // Max: "In left inlet: Formats the message using the values currently
+    // stored." Registered on inlet 0 alone.
+    break;
+  }
+  // Max: "Any of the above messages in the left inlet will format the message
+  // and send it out." Every other inlet is cold. The store settles before the
+  // send, so a patch that loops the outlet back into an inlet finds the message
+  // it is being handed.
+  if (message.inlet == 0) Emit(thread);
 }
 
 BANG_IN(SetBang) {
-  // Max: "In left inlet: Formats the message using the values currently stored."
-  // Registered on inlet 0 alone, so there is nothing to guard against here.
-  (void)inlet;
-  Emit(thread);
+  sender.Bang(*this, inlet, thread);
 }
 
 INT_IN(SetInt) {
-  // The store settles before the send, so a patch that loops the outlet back
-  // into an inlet finds the message it is being handed.
-  StoreInt((std::size_t)inlet, value);
-  // Max: "Any of the above messages in the left inlet will format the message
-  // and send it out." Every other inlet is cold.
-  if (inlet == 0) Emit(thread);
+  sender.Int(*this, value, inlet, thread);
 }
 
 FLOAT_IN(SetFloat) {
-  StoreFloat((std::size_t)inlet, value);
-  if (inlet == 0) Emit(thread);
+  sender.Float(*this, value, inlet, thread);
 }
 
 LIST_IN(SetList) {
-  Distribute(value, (std::size_t)inlet);
-  if (inlet == 0) Emit(thread);
+  sender.List(*this, value, inlet, thread);
 }
 
 #undef className

@@ -10,7 +10,9 @@
 // write to a file, it just cannot receive one.
 #include "headers/defines.hpp"
 
+#include "../coldInt.h"
 #include "../pObject.h"
+#include "../sendTexts.h"
 
 #include <atomic>
 #include <cstdint>
@@ -104,17 +106,23 @@ namespace YSE {
      *  ### Real-time behaviour
      *
      *  The template is compiled once, in `ParseParams` on the control thread,
-     *  into a fixed array of tokens. `Calculate()` walks that array, appends
-     *  decimal digits into the reserved string with the patcher's own
+     *  into a fixed array of tokens. `Send` walks that array, appends
+     *  decimal digits into a reserved string with the patcher's own
      *  `WriteInt`, and sends: no parsing, no allocation, no lock, no I/O and no
-     *  locale state. Concurrent and re-entrant sends — a patch that wires the
-     *  outlet back into an inlet — are refused by a test-and-set guard whose
-     *  loser is counted on `Dropped()` rather than made to spin, which is
-     *  `.midiformat`'s and `.zl`'s arrangement.
+     *  locale state.
+     *
+     *  Two threads can send at the same time (issue #1715). There is no guard:
+     *  a message is built from the values that came in with it and from what its
+     *  own thread stored in the same event (`coldInt.h`), and in a text of its
+     *  own. Those texts (`sendTexts.h`) are shared by every `.sxformat` in the
+     *  process, as each voice of a synth has its own copy of the object.
+     *
+     *  A patch that wires the outlet back into the left inlet is refused and
+     *  counted on `Dropped()`, as in `.midiformat`. The values are stored.
      */
     PATCHER_CLASS(mSxFormat, YSE::OBJ::M_SXFORMAT)
     _NO_MESSAGES
-    _DO_CALCULATE
+    _NO_CALCULATE
 
     _INT_IN(SetInt)
     _FLOAT_IN(SetFloat)
@@ -130,9 +138,9 @@ namespace YSE {
      *         rather than quietly cut at send time. */
     static constexpr int MAX_BYTES = 256;
 
-    /** @brief Sends refused because the object was already building a message
-     *         on another thread, or because a patch wired its own outlet back
-     *         into its inlet. Monotonic; diagnostics and tests only. */
+    /** @brief Sends refused because a patch wired the outlet back into the
+     *         inlet, or because every text was in use (`sendTexts`). Monotonic;
+     *         diagnostics and tests only. */
     std::uint64_t Dropped() const {
       return dropped.load(std::memory_order_relaxed);
     }
@@ -158,37 +166,29 @@ namespace YSE {
       unsigned char value = 0;
     };
 
-    // Appends one byte to the message being built and to the checksum region.
-    void Emit(unsigned char byte);
-
-    bool Enter();
-    void Leave();
+    // Builds one message and sends it. The first `count` placeholders have the
+    // values in `given`, and the others what is stored.
+    void Send(const int* given, int count, YSE::THREAD thread);
 
     // The raw creation argument, one token per space. Registered as a LIST
     // param so the whole template survives Parameters::Set intact.
     std::vector<std::string> sysex;
 
-    // The compiled template. Fixed size on purpose: Calculate() must not look
-    // at anything that could have been reallocated under it.
+    // The compiled template. Fixed size on purpose: a send must not look at
+    // anything that could have been reallocated under it.
     token program[MAX_BYTES];
     int programSize = 0;
 
     // Per-inlet stored values, sized for all nine placeholders so a template
     // compiled for fewer can never index past the end. Ints rather than floats:
     // a MIDI byte is an integer and the fractional part has nowhere to go.
-    int vars[kSxMaxVars] = {};
+    coldInt vars[kSxMaxVars];
 
-    // Live state of one build. Members rather than locals only so Emit() can
-    // reach them; nothing survives a call.
-    int emitted = 0;
-    int checksum = 0;
-
-    // The outgoing message text. Reserved in the constructor; never grown.
-    std::string scratch;
+    // Where a message is built. Of the process, not of this object.
+    sendTexts & texts;
 
     std::string compileError;
 
-    std::atomic<bool> busy{false};
     std::atomic<std::uint64_t> dropped{0};
   };
 

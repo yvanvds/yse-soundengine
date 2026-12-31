@@ -6,6 +6,7 @@
 
 #include "../pListArgs.h"
 #include "../pObjectList.hpp"
+#include "sendingScope.h"
 
 #include <cstddef>
 
@@ -137,9 +138,7 @@ INT_IN(ParseInt) {
   // Not a MIDI byte. Ignored rather than clamped: clamping would turn a stray
   // number into a status byte and desynchronise the stream that follows it.
   if (value < 0 || value > kByteMax) return;
-  if (!Enter()) return;
-  Byte((unsigned char)value, thread);
-  Leave();
+  Read([value](auto&& with) { with((unsigned char)value); }, thread);
 }
 
 FLOAT_IN(ParseFloat) {
@@ -148,16 +147,67 @@ FLOAT_IN(ParseFloat) {
 
 LIST_IN(ParseList) {
   (void)inlet;
-  if (!Enter()) return;
   // The guard is taken once for the whole list rather than per byte, so the
   // bytes of one message cannot be interleaved with another thread's.
-  std::size_t cursor = 0;
-  int number = 0;
-  while (ReadIntArgAt(value, cursor, number)) {
-    if (number < 0 || number > kByteMax) continue;
-    Byte((unsigned char)number, thread);
+  Read(
+      [&value](auto&& with) {
+        std::size_t cursor = 0;
+        int number = 0;
+        while (ReadIntArgAt(value, cursor, number)) {
+          if (number < 0 || number > kByteMax) continue;
+          with((unsigned char)number);
+        }
+      },
+      thread);
+}
+
+template <typename Bytes> void mMidiParse::Read(const Bytes& bytes, YSE::THREAD thread) {
+  if (turns.Nested()) {
+    // A patch has wired this object's outlet back into its inlet, and the state
+    // machine is not re-entrant.
+    dropped.fetch_add(1, std::memory_order_relaxed);
+    return;
   }
-  Leave();
+  if (turns.Enter()) {
+    bytes([&](unsigned char byte) { Byte(byte, thread); });
+    turns.Leave(*this, thread);
+    return;
+  }
+  // Another thread is mid-message. Never waited for: this is a path the audio
+  // callback takes.
+  if (!LeaveBytes(turns, lost, bytes)) dropped.fetch_add(1, std::memory_order_relaxed);
+  turns.Settle(*this, thread);
+}
+
+void mMidiParse::Carry(const midiBytes& message, YSE::THREAD thread) {
+  for (int i = 0; i < message.count; i++)
+    Byte(message.bytes[i], thread);
+}
+
+void mMidiParse::CatchUp(unsigned owed, YSE::THREAD thread) {
+  if ((owed & byteOwed::RELEASE) != 0) {
+    held.Release([&](int channel, int pitch) {
+      Voice((unsigned char)(kNoteOff | channel), pitch, 0, thread);
+    });
+  }
+  if ((owed & byteOwed::LOST) != 0) Skip(lost.Take(turns), thread);
+}
+
+void mMidiParse::Skip(const byteGap& gap, YSE::THREAD thread) {
+  if (gap.Empty()) return;
+  if (gap.status != 0 || inSysEx || systemStatus != 0) {
+    // What the stream was in the middle of has ended, or has a hole in it.
+    RawFlush(thread);
+    inSysEx = false;
+    systemStatus = 0;
+    systemNeeded = 0;
+    dataCount = 0;
+    runningStatus = gap.status < kFirstSystem ? gap.status : 0;
+  }
+  if (!gap.data || runningStatus == 0 || VoiceDataBytes(runningStatus) == 1) return;
+  // Half of a pair can be lost, and then the other half is still to come.
+  dataCount = (dataCount + (gap.odd ? 1 : 0)) % 2;
+  data[0] = gap.last;
 }
 
 void mMidiParse::Byte(unsigned char value, YSE::THREAD thread) {
@@ -248,25 +298,25 @@ void mMidiParse::Byte(unsigned char value, YSE::THREAD thread) {
   // Running status: the count goes back to zero and the status stays, so the
   // next pair of data bytes is another message of the same kind.
   dataCount = 0;
-  Voice(runningStatus, thread);
+  Voice(runningStatus, (int)(data[0] & kDataMask), (int)(data[1] & kDataMask), thread);
 }
 
-void mMidiParse::Voice(unsigned char status, YSE::THREAD thread) {
+void mMidiParse::Voice(unsigned char status, int first, int second, YSE::THREAD thread) {
+  const int channel = (int)(status & kChannelMask);
   // Right to left, as the input family sends: the channel is out before
   // anything the typed outlet triggers downstream can ask for it.
-  outputs[6].SendInt((int)(status & kChannelMask) + 1, thread);
-
-  const int first = (int)(data[0] & kDataMask);
-  const int second = (int)(data[1] & kDataMask);
+  outputs[6].SendInt(channel + 1, thread);
 
   switch (status & kStatusMask) {
   case kNoteOn:
+    held.Mark(channel, first, second != 0);
     Pair(0, first, second, thread);
     break;
   // Max's rule, shared with `.notein`: a note-off reports velocity 0 rather
   // than the release velocity it carries, so the two spellings of a release
   // are one shape downstream.
   case kNoteOff:
+    held.Mark(channel, first, false);
     Pair(0, first, 0, thread);
     break;
   case kPolyPressure:
@@ -323,21 +373,6 @@ void mMidiParse::RawFlush(YSE::THREAD thread) {
   rawCount = 0;
 }
 
-bool mMidiParse::Enter() {
-  if (busy.exchange(true, std::memory_order_acq_rel)) {
-    // Another thread is mid-message, or a patch has wired this object's outlet
-    // back into its inlet. Counted rather than spun on: this is a path the
-    // audio callback takes, and the state machine is not re-entrant.
-    dropped.fetch_add(1, std::memory_order_relaxed);
-    return false;
-  }
-  return true;
-}
-
-void mMidiParse::Leave() {
-  busy.store(false, std::memory_order_release);
-}
-
 #undef className
 
 // ─── .midiformat ────────────────────────────────────────────────────────────
@@ -365,8 +400,6 @@ CONSTRUCT() {
   }
 
   ADD_OUT_LIST;
-
-  scratch.reserve(static_cast<std::size_t>(RAW_MAX_BYTES) * (FORMAT_INT_WIDTH + 1));
 
   ADD_DESCRIPTION("Builds raw MIDI messages from notes, controllers, program changes, pressure and "
                   "pitch bend. The inverse of .midiparse; each message leaves as a list of byte "
@@ -396,7 +429,8 @@ CONSTRUCT() {
 }
 
 INT_IN(FormatInt) {
-  if (!Enter()) return;
+  if (Refused()) return;
+  const sendingScope sending(this);
   switch (inlet) {
   case 0:
   case 1:
@@ -417,21 +451,18 @@ INT_IN(FormatInt) {
     Emit(kPitchBend, 0, Clamp7(value), thread);
     break;
   case 6:
-    channel = Clamp(value, 1, 16);
+    channel.Set(Clamp(value, 1, 16));
     break;
   case 7:
     if (value < 0 || value > kByteMax) {
       dropped.fetch_add(1, std::memory_order_relaxed);
       break;
     }
-    scratch.clear();
-    AppendNumber(scratch, value);
-    outputs[0].SendList(scratch, thread);
+    outputs[0].SendList(FormatIntList(&value, 1), thread);
     break;
   default:
     break;
   }
-  Leave();
 }
 
 FLOAT_IN(FormatFloat) {
@@ -439,39 +470,49 @@ FLOAT_IN(FormatFloat) {
 }
 
 LIST_IN(FormatList) {
-  if (!Enter()) return;
-  std::size_t cursor = 0;
-
+  if (Refused()) return;
+  const sendingScope sending(this);
   if (inlet == 7) {
-    scratch.clear();
-    int count = 0;
-    int number = 0;
-    bool refused = false;
-    while (ReadIntArgAt(value, cursor, number)) {
-      if (count >= RAW_MAX_BYTES) {
-        refused = true;
-        break;
-      }
-      if (number < 0 || number > kByteMax) {
-        refused = true;
-        continue;
-      }
-      AppendNumber(scratch, number);
-      count++;
-    }
-    if (refused) dropped.fetch_add(1, std::memory_order_relaxed);
-    if (count > 0) outputs[0].SendList(scratch, thread);
-    Leave();
+    Raw(value, thread);
     return;
   }
 
+  std::size_t cursor = 0;
   int first = 0;
   int second = 0;
   if (ReadIntArgAt(value, cursor, first)) {
     if (!ReadIntArgAt(value, cursor, second)) second = 0;
     Two(inlet, first, second, thread);
   }
-  Leave();
+}
+
+void mMidiFormat::Raw(const std::string& bytes, YSE::THREAD thread) {
+  // The one message that is too long to be built on the stack.
+  const sendTexts::lease lease(texts);
+  std::string* const text = lease.Get();
+  if (text == nullptr) {
+    dropped.fetch_add(1, std::memory_order_relaxed);
+    return;
+  }
+  text->clear();
+  std::size_t cursor = 0;
+  int count = 0;
+  int number = 0;
+  bool refused = false;
+  while (ReadIntArgAt(bytes, cursor, number)) {
+    if (count >= RAW_MAX_BYTES) {
+      refused = true;
+      break;
+    }
+    if (number < 0 || number > kByteMax) {
+      refused = true;
+      continue;
+    }
+    AppendNumber(*text, number);
+    count++;
+  }
+  if (refused) dropped.fetch_add(1, std::memory_order_relaxed);
+  if (count > 0) outputs[0].SendList(*text, thread);
 }
 
 void mMidiFormat::Two(int inlet, int first, int second, YSE::THREAD thread) {
@@ -491,30 +532,19 @@ void mMidiFormat::Two(int inlet, int first, int second, YSE::THREAD thread) {
 }
 
 void mMidiFormat::Emit(unsigned char status, int first, int second, YSE::THREAD thread) {
-  scratch.clear();
-  AppendNumber(scratch, (int)(status | (unsigned char)(channel - 1)));
-  AppendNumber(scratch, first);
-  AppendNumber(scratch, second);
-  outputs[0].SendList(scratch, thread);
+  const int message[3] = {status + Channel() - 1, first, second};
+  outputs[0].SendList(FormatIntList(message, 3), thread);
 }
 
 void mMidiFormat::Emit(unsigned char status, int first, YSE::THREAD thread) {
-  scratch.clear();
-  AppendNumber(scratch, (int)(status | (unsigned char)(channel - 1)));
-  AppendNumber(scratch, first);
-  outputs[0].SendList(scratch, thread);
+  const int message[2] = {status + Channel() - 1, first};
+  outputs[0].SendList(FormatIntList(message, 2), thread);
 }
 
-bool mMidiFormat::Enter() {
-  if (busy.exchange(true, std::memory_order_acq_rel)) {
-    dropped.fetch_add(1, std::memory_order_relaxed);
-    return false;
-  }
+bool mMidiFormat::Refused() {
+  if (!sendingScope::Holds(this)) return false;
+  dropped.fetch_add(1, std::memory_order_relaxed);
   return true;
-}
-
-void mMidiFormat::Leave() {
-  busy.store(false, std::memory_order_release);
 }
 
 #undef className

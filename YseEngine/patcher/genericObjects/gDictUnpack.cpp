@@ -190,7 +190,7 @@ void gDictUnpack::ShapePorts() {
 
 BANG_IN(BangIn) {
   (void)inlet;
-  Unpack(thread);
+  Take(thread);
 }
 
 LIST_IN(ListIn) {
@@ -201,7 +201,7 @@ LIST_IN(ListIn) {
   // refused: resolving an unrecognised name means the registry's mutex, and
   // this may be the audio thread.
   if (DictReferenceNames(value, dictName)) {
-    Unpack(thread);
+    Take(thread);
     return;
   }
   Refuse();
@@ -209,22 +209,15 @@ LIST_IN(ListIn) {
 
 // ─── the unpack ───────────────────────────────────────────────────────────────
 
+void gDictUnpack::Take(YSE::THREAD thread) {
+  if (!turns.Send(*this, {}, thread)) Refuse();
+}
+
 void gDictUnpack::Unpack(YSE::THREAD thread) {
   // Nothing declared, nothing to read: with no key paths there are no
   // outlets, so the trigger is acknowledged silently — the wiring is not an
   // error, merely incomplete.
   if (keys.empty()) return;
-
-  // The re-entrancy guard, held across snapshot and sends: this object
-  // emits in a loop, so a cord from an outlet back to the inlet re-enters
-  // here from inside the walk, and letting it through would rewrite the
-  // very slots being sent. The loser — the loop-back, or another thread —
-  // is dropped and counted rather than made to spin, this being a path the
-  // audio callback takes.
-  if (busy.exchange(true, std::memory_order_acq_rel)) {
-    Refuse();
-    return;
-  }
 
   // The snapshot: every path's value as it stands right now, copied out
   // under the store's guard into slots sized at parse time — bounded
@@ -237,7 +230,6 @@ void gDictUnpack::Unpack(YSE::THREAD thread) {
     const dictStoreGuard guard(store);
     if (!guard.Held()) {
       Refuse();
-      busy.store(false, std::memory_order_release);
       return;
     }
     for (std::size_t i = 0; i < keys.size(); i++) {
@@ -269,8 +261,6 @@ void gDictUnpack::Unpack(YSE::THREAD thread) {
     if (!slot.present || slot.length == 0) continue;
     SendAtom(outputs[i - 1], slot.text, slot.length, render, thread);
   }
-
-  busy.store(false, std::memory_order_release);
 }
 
 // ─── diagnostics ──────────────────────────────────────────────────────────────

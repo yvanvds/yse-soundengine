@@ -159,12 +159,10 @@ void gDictSerialize::Rebind() {
 // ─── messages ─────────────────────────────────────────────────────────────────
 
 BANG_IN(BangIn) {
-  (void)inlet;
-  Serialize(thread);
+  Take({nullptr, 0, inlet, SEND}, thread);
 }
 
 LIST_IN(ListIn) {
-  (void)inlet;
   // The file route first (issue #840): "write [file]" hands the document to
   // the fileScheduler instead of the outlet. Never ambiguous — the only
   // other message this inlet honours starts with "dictionary".
@@ -175,7 +173,7 @@ LIST_IN(ListIn) {
     std::size_t begin = wordEnd;
     std::size_t end = value.size();
     Trim(value.c_str(), begin, end);
-    WriteFile(value.c_str() + begin, end - begin);
+    Take({value.c_str() + begin, end - begin, inlet, WRITE}, thread);
     return;
   }
 
@@ -185,10 +183,22 @@ LIST_IN(ListIn) {
   // unrecognised name means the registry's mutex, and this may be the audio
   // thread.
   if (DictReferenceNames(value, dictName)) {
-    Serialize(thread);
+    Take({nullptr, 0, inlet, SEND}, thread);
     return;
   }
   Refuse();
+}
+
+void gDictSerialize::Take(const textMessage& message, YSE::THREAD thread) {
+  if (!turns.Send(*this, message, thread)) Refuse();
+}
+
+void gDictSerialize::Carry(const textMessage& message, YSE::THREAD thread) {
+  if (message.what == WRITE) {
+    WriteFile(message.text, message.length);
+  } else {
+    Serialize(thread);
+  }
 }
 
 // ─── the document ─────────────────────────────────────────────────────────────
@@ -224,35 +234,22 @@ bool gDictSerialize::ComposeDocument() {
 }
 
 void gDictSerialize::Serialize(YSE::THREAD thread) {
-  // The re-entrancy guard, held across snapshot, composition and send: a
-  // trigger looping back from the outlet — or arriving from another thread
-  // mid-composition — would rewrite the snapshot and the compose buffer
-  // under themselves. The loser is dropped and counted rather than made to
-  // spin, this being a path the audio callback takes.
-  if (busy.exchange(true, std::memory_order_acq_rel)) {
-    Refuse();
-    return;
-  }
-
   // Refusal, never truncation: a document the compose buffer cut, or one
   // past what a list payload can carry, is not sent at all — a truncated
   // JSON document parses as a different dictionary or none. See the header
   // for the whole decision.
   if (!ComposeDocument() || composeLength > DOCUMENT_CAPACITY) {
     Refuse();
-    busy.store(false, std::memory_order_release);
     return;
   }
 
-  // The send, with no guard but `busy` held: `emit` was reserved at
-  // construction, so the assign is a bounded copy, and the whole downstream
-  // subgraph runs inside SendList — a loop-back into this object's inlet is
-  // refused by `busy` above.
+  // The send, with no store guard held: `emit` was reserved at construction,
+  // so the assign is a bounded copy, and the whole downstream subgraph runs
+  // inside SendList — a loop-back into this object's inlet is refused by
+  // `turns`.
   emit.assign(compose.get(), composeLength);
   emitted.fetch_add(1, std::memory_order_relaxed);
   outputs[0].SendList(emit, thread);
-
-  busy.store(false, std::memory_order_release);
 }
 
 // ─── the file route ───────────────────────────────────────────────────────────
@@ -269,17 +266,9 @@ void gDictSerialize::WriteFile(const char* name, std::size_t length) {
     return;
   }
 
-  // The same guard Serialize holds, for the same reason — and it also covers
-  // `writePath`, which a concurrent `write` would otherwise rewrite mid-read.
-  if (busy.exchange(true, std::memory_order_acq_rel)) {
-    Refuse();
-    return;
-  }
-
   if (name != nullptr && length > 0) {
     if (length >= fileScheduler::PATH_CAPACITY) {
       Refuse();
-      busy.store(false, std::memory_order_release);
       return;
     }
     // assign() into a string reserved at construction reuses its storage.
@@ -289,7 +278,6 @@ void gDictSerialize::WriteFile(const char* name, std::size_t length) {
   // dialog to ask with.
   if (writePath.empty()) {
     Refuse();
-    busy.store(false, std::memory_order_release);
     return;
   }
 
@@ -299,19 +287,18 @@ void gDictSerialize::WriteFile(const char* name, std::size_t length) {
   // BYTES_CAPACITY and is refused whole, never truncated (#840).
   if (!ComposeDocument()) {
     Refuse();
-    busy.store(false, std::memory_order_release);
     return;
   }
 
   // RequestWrite copies the bytes into its slot before returning — the
-  // requesting object may be gone before they reach the disk — so `busy` can
-  // drop the moment this returns. A full table, or a payload the scheduler
-  // will not hold, refuses; counted, like every other loss on this path.
+  // requesting object may be gone before they reach the disk — so the next
+  // message may compose the moment this returns. A full table, or a payload
+  // the scheduler will not hold, refuses; counted, like every other loss on
+  // this path.
   if (!io->RequestWrite(this, FILE_TAG_WRITE, writePath.c_str(), writePath.size(), compose.get(),
                         composeLength)) {
     Refuse();
   }
-  busy.store(false, std::memory_order_release);
 }
 
 void gDictSerialize::EmitLevel(std::size_t prefixLength) {

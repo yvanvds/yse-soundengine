@@ -3,8 +3,8 @@
 // `.xbendout2`, `.xctlout` and `.xnoteout`.
 //
 // Direct siblings of `.bendout` (#532) and the six senders it belongs to: one
-// hot inlet that both stores and fires, cold inlets for the values that ride
-// along with it, a `channel` creation argument rather than Max's cold inlet,
+// hot inlet that sends, cold inlets for the values that ride along with it
+// (`coldInt.h`), a `channel` creation argument rather than Max's cold inlet,
 // and a raw three-byte string on the outlet — the shape `.midiout` reads and
 // the reason these objects exist.
 //
@@ -24,7 +24,11 @@
 // platform, like the seven senders they belong with. Issue #746 lifted the
 // `#if YSE_WINDOWS` the family used to carry; only `.midiout`, which holds an
 // RtMidi port, is still conditional (on `YSE_ENABLE_MIDI_DEVICE`).
+#include "../coldInt.h"
 #include "../pObject.h"
+#include "controlTurns.h"
+
+#include <cstdint>
 
 namespace YSE {
   namespace PATCHER {
@@ -43,8 +47,8 @@ namespace YSE {
      *  bend in steps of about a fortieth of a cent instead of three cents and
      *  a slow bend stops sounding like a staircase.
      *
-     *  Inlet 0 is hot: it stores the value *and* emits, so a sweep is a stream
-     *  of values in and a stream of messages out. The value is clamped into
+     *  Inlet 0 is hot: it emits every value, so a sweep is a stream of values
+     *  in and a stream of messages out. The value is clamped into
      *  0-16383 rather than refused, as everywhere in this family, so a patch
      *  scaling a controller into a wider range bends to the extremes instead
      *  of falling silent.
@@ -57,13 +61,12 @@ namespace YSE {
       }
       CREATE(mXBendOut)
       _NO_MESSAGES
-      _DO_CALCULATE
+      _NO_CALCULATE
 
       _INT_IN(SetIntValue)
 
     private:
-      int cvalue;
-      int channel;
+      aInt channel{0};
     };
 
     /**
@@ -87,15 +90,14 @@ namespace YSE {
       }
       CREATE(mXBendOut2)
       _NO_MESSAGES
-      _DO_CALCULATE
+      _NO_CALCULATE
 
       _INT_IN(SetIntMsb)
       _INT_IN(SetIntLsb)
 
     private:
-      int msb;
-      int lsb;
-      int channel;
+      coldInt lsb;
+      aInt channel{0};
     };
 
     /**
@@ -117,6 +119,10 @@ namespace YSE {
      *  0-31) is cold. Only the 32 paired controllers can be addressed — a
      *  number above 31 has no fine half, and sending its "LSB" would be writing
      *  to an unrelated controller 32 higher up.
+     *
+     *  When two threads send, the two messages of each value stay together: see
+     *  `controlTurns.h` (issue #1715). So a controller never ends with the coarse
+     *  half of one value and the fine half of another.
      */
     class mXCtlOut : public pObject {
     public:
@@ -126,15 +132,26 @@ namespace YSE {
       }
       CREATE(mXCtlOut)
       _NO_MESSAGES
-      _DO_CALCULATE
+      _NO_CALCULATE
 
       _INT_IN(SetIntValue)
       _INT_IN(SetIntController)
 
+      /** @brief How often a value was not sent, because more came in on another thread than
+       *         can wait. Diagnostics and tests only. */
+      std::uint64_t Dropped() const {
+        return turns.Dropped();
+      }
+
     private:
-      int cvalue;
-      int controller;
-      int channel;
+      friend class controlTurns;
+
+      // Sends one value. One thread at a time.
+      void Carry(const controlNumber& number, YSE::THREAD thread);
+
+      coldInt controller;
+      aInt channel{0};
+      controlTurns turns{kXPairedControllers}; // one value for each
     };
 
     /**
@@ -164,17 +181,18 @@ namespace YSE {
       }
       CREATE(mXNoteOut)
       _NO_MESSAGES
-      _DO_CALCULATE
+      _NO_CALCULATE
 
       _INT_IN(SetIntPitch)
       _INT_IN(SetIntVelocity)
       _INT_IN(SetIntRelease)
 
     private:
-      int pitch;
-      int velocity;
-      int release;
-      int channel;
+      coldInt velocity;
+      // 64 is the conventional "no particular release" value, and the one a
+      // device that does not measure release velocity sends.
+      coldInt release{64};
+      aInt channel{0};
     };
 
   } // namespace PATCHER

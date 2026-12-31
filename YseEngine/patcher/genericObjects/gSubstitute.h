@@ -1,6 +1,8 @@
 #pragma once
 #include "../pObject.h"
+#include "../textSender.h"
 #include <cstddef>
+#include <cstdint>
 #include <string>
 
 namespace YSE {
@@ -132,6 +134,11 @@ namespace YSE {
      *  substitution is a bounded walk plus ``append``s into memory the object
      *  already owns, and a message that matched nothing is forwarded **by
      *  reference** without being copied through that buffer at all.
+     *
+     *  A message that comes in while another thread is busy here waits, and that
+     *  thread carries it out after its own (``textSender``, issue #1710), so none
+     *  is lost. One that comes back from an outlet on the same thread is carried
+     *  out right away, inside the send.
      */
     PATCHER_CLASS(gSubstitute, YSE::OBJ::G_SUBSTITUTE)
     _NO_MESSAGES
@@ -141,14 +148,6 @@ namespace YSE {
     _INT_IN(SetInt)
     _FLOAT_IN(SetFloat)
     _LIST_IN(SetList)
-
-    _INT_IN(SetMatchInt)
-    _FLOAT_IN(SetMatchFloat)
-    _LIST_IN(SetMatchList)
-
-    _INT_IN(SetReplacementInt)
-    _FLOAT_IN(SetReplacementFloat)
-    _LIST_IN(SetReplacementList)
 
     _PARM_CLEAR
     _PARM_PARSE
@@ -186,7 +185,23 @@ namespace YSE {
       return firstOnly;
     }
 
+    /** @brief How many messages found no place to wait in, or for their text
+     *         (``textSender``). Any thread. */
+    std::uint64_t Dropped() const {
+      return sender.Dropped();
+    }
+
   private:
+    friend class textTurns;
+
+    // Rewrite and send a message, or store what it sets. One message at a time:
+    // see textSender.
+    void Carry(const textMessage& message, YSE::THREAD thread);
+
+    // Send a list with its matches replaced. False when nothing in it matched, and
+    // nothing was sent.
+    bool SendRewritten(const textMessage& message, YSE::THREAD thread);
+
     // A match or a replacement, classified once when it is set. `numeric`
     // decides whether `value` means anything, and a numeric token never matches
     // a symbolic one — the three fields `.sel` and `.routepass` resolve their
@@ -239,10 +254,10 @@ namespace YSE {
     std::string replacementArg;
     std::string modeArg;
 
-    // Where the rewritten message is built. Reserved at construction for the
-    // worst case a 256-character list can grow into — see the class
-    // documentation — so no substitution allocates.
-    std::string outText;
+    // One message at a time, and where the rewritten one is built. Reserved at
+    // construction for the worst case a 256-character list can grow into — see
+    // the class documentation — so no substitution allocates.
+    textSender sender;
   };
 
 } // namespace PATCHER

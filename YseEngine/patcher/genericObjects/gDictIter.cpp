@@ -111,7 +111,7 @@ void gDictIter::Rebind() {
 // ─── messages ─────────────────────────────────────────────────────────────────
 
 BANG_IN(BangIn) {
-  Walk(thread);
+  Take(thread);
 }
 
 LIST_IN(ListIn) {
@@ -120,24 +120,17 @@ LIST_IN(ListIn) {
   // this object is not bound to, is refused: resolving an unrecognised name
   // means the registry's mutex, and this may be the audio thread.
   if (DictReferenceNames(value, dictName)) {
-    Walk(thread);
+    Take(thread);
     return;
   }
   Refuse();
 }
 
-void gDictIter::Walk(YSE::THREAD thread) {
-  // The re-entrancy guard, held across the whole walk: this object emits in
-  // a loop, so a cord from either outlet back to the inlet re-enters here
-  // from inside the walk, and letting it through would restart the walk and
-  // rewrite the snapshot being walked. The loser — the loop-back, or another
-  // thread — is dropped and counted rather than made to spin, this being a
-  // path the audio callback takes.
-  if (busy.exchange(true, std::memory_order_acq_rel)) {
-    Refuse();
-    return;
-  }
+void gDictIter::Take(YSE::THREAD thread) {
+  if (!turns.Send(*this, {}, thread)) Refuse();
+}
 
+void gDictIter::Walk(YSE::THREAD thread) {
   // The snapshot: the dictionary as it stands right now, copied out under
   // its guard into rows reserved at construction — bounded assigns, no
   // allocation. This is the whole of the time the guard is held, so the
@@ -147,7 +140,6 @@ void gDictIter::Walk(YSE::THREAD thread) {
     const dictStoreGuard guard(store);
     if (!guard.Held()) {
       Refuse();
-      busy.store(false, std::memory_order_release);
       return;
     }
     snapshot.count = store->count;
@@ -175,6 +167,4 @@ void gDictIter::Walk(YSE::THREAD thread) {
   // for an empty dictionary, .uzi's rule for a count of zero. A refused walk
   // never reaches here, so a done bang always means a completed walk.
   outputs[1].SendBang(thread);
-
-  busy.store(false, std::memory_order_release);
 }

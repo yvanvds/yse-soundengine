@@ -140,23 +140,7 @@ std::string gListFunnel::Stored() const {
   return out;
 }
 
-// ─── the guard ──────────────────────────────────────────────────────────────
-
-bool gListFunnel::Enter() {
-  if (busy.exchange(true, std::memory_order_acq_rel)) {
-    // Another thread is mid-message, or this object is wired back into its own
-    // inlet and a send has come round again from inside the walk. Counted
-    // rather than spun on: this is a path the audio callback takes, and the
-    // refusal is also what keeps `list` and `offset` still while the walk runs.
-    CountDrop();
-    return false;
-  }
-  return true;
-}
-
-void gListFunnel::Leave() {
-  busy.store(false, std::memory_order_release);
-}
+// ─── what is refused ────────────────────────────────────────────────────────
 
 void gListFunnel::CountDrop(std::size_t count) {
   dropped.fetch_add((std::uint64_t)count, std::memory_order_relaxed);
@@ -168,8 +152,7 @@ void gListFunnel::Emit(YSE::THREAD thread) {
   const std::size_t held = list.Size();
 
   // `held` and `offset` are read once and cannot move underneath the loop:
-  // every handler that could rewrite either goes through Enter(), and the guard
-  // is held here.
+  // every message that could rewrite either waits for its turn, and this is ours.
   for (std::size_t i = 0; i < held; i++) {
     char digits[FORMAT_INT_WIDTH];
     const std::size_t written = WriteInt(SaturatingIndex(i, offset), digits);
@@ -191,20 +174,25 @@ void gListFunnel::Emit(YSE::THREAD thread) {
   }
 }
 
-void gListFunnel::Take(const char* text, std::size_t length, YSE::THREAD thread) {
-  if (!Enter()) return;
+void gListFunnel::Take(const textMessage& message, YSE::THREAD thread) {
+  if (!turns.Send(*this, message, thread)) CountDrop();
+}
+
+void gListFunnel::Carry(const textMessage& message, YSE::THREAD thread) {
+  if (message.what == OFFSET) {
+    offset = message.number;
+    return;
+  }
 
   // Replaced rather than accumulated: the object indexes the message in front
   // of it and holds nothing afterwards. An over-long message loses its tail and
   // keeps its head — `.zl`'s rule, and right here because the surplus is input
   // the patch has just sent rather than state the object was holding.
   list.Clear();
-  const std::size_t refused = list.AddTokens(text, length);
+  const std::size_t refused = list.AddTokens(message.text, message.length);
   if (refused != 0) CountDrop(refused);
 
   Emit(thread);
-
-  Leave();
 }
 
 // ─── the inlet ──────────────────────────────────────────────────────────────
@@ -218,7 +206,7 @@ INT_IN(FunnelInt) {
   char text[kExprValueTextMax];
   const int written = ExprFormatValue(ExprValue::Int(value), text, kExprValueTextMax);
   if (written <= 0) return;
-  Take(text, (std::size_t)written, thread);
+  Take({text, (std::size_t)written, inlet, LIST}, thread);
 }
 
 FLOAT_IN(FunnelFloat) {
@@ -228,7 +216,7 @@ FLOAT_IN(FunnelFloat) {
   char text[kExprValueTextMax];
   const int written = ExprFormatValue(ExprValue::Float(value), text, kExprValueTextMax);
   if (written <= 0) return;
-  Take(text, (std::size_t)written, thread);
+  Take({text, (std::size_t)written, inlet, LIST}, thread);
 }
 
 LIST_IN(FunnelList) {
@@ -243,11 +231,9 @@ LIST_IN(FunnelList) {
     // does nothing rather than data to index.
     int shift = 0;
     if (!ReadIntArg(value, at, shift)) return;
-    // Under the guard, so the index base cannot change halfway down a list
-    // another thread is already walking.
-    if (!Enter()) return;
-    offset = shift;
-    Leave();
+    // In its turn, so the index base cannot change halfway down a list another
+    // thread is already walking.
+    Take({nullptr, 0, inlet, OFFSET, shift}, thread);
     return;
   }
 
@@ -259,7 +245,7 @@ LIST_IN(FunnelList) {
   // the list element and sent out the outlet as a two-element list", and
   // "anything: Performs the same as list" — which is why there is no message
   // word to strip here.
-  Take(value.c_str(), value.size(), thread);
+  Take({value.c_str(), value.size(), inlet, LIST}, thread);
 }
 
 #undef className

@@ -1,9 +1,9 @@
 #pragma once
 #include "../pAtomList.h"
 #include "../pObject.h"
+#include "../textTurns.h"
 #include "gArray.h"
 #include "gArrayEnds.h"
-#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <string>
@@ -117,14 +117,14 @@ namespace YSE {
      *  bang. ``.array.sect``'s whole-refusal rule (#792), for the same
      *  reason: a partial answer about membership is a lie.
      *
-     *  ### Re-entrancy
+     *  ### Re-entrancy, and two threads
      *
      *  The object emits in a loop, so a cord from either outlet back to its
      *  inlet re-enters the handler from *inside* the grouping, and letting it
-     *  through would rewrite the very snapshot being walked. A single
-     *  test-and-set guard is held across the whole grouping, and a trigger
-     *  that finds it taken — the loop-back, or another thread — is refused
-     *  and counted, ``.array.iter``'s rule (#798).
+     *  through would rewrite the very snapshot being walked. Such a trigger is
+     *  refused and counted, ``.array.iter``'s rule (#798). One that comes in
+     *  while another thread is busy here waits, and that thread groups again
+     *  after its own (``textTurns``, issue #1712), so it is not lost.
      *
      *  ### The message budget
      *
@@ -169,11 +169,20 @@ namespace YSE {
       void ListIn(const std::string& value, int inlet, YSE::THREAD thread);
 
     private:
+      friend class textTurns;
+
+      // Take a trigger in: carried out now, or when the thread that is busy here
+      // is done. Then `Group` runs, one at a time.
+      void Take(YSE::THREAD thread);
+      void Carry(const textMessage&, YSE::THREAD thread) {
+        Group(thread);
+      }
+
       // The grouping itself: snapshot the store under its guard, bucket the
       // snapshot by spelling, prove every bucket fits a cord, then emit one
       // send per bucket with no guard held and bang the done outlet after the
-      // last. Refuses (counted) on a lost guard, a re-entrant trigger or a
-      // bucket that cannot leave whole — see the class notes on each.
+      // last. Refuses (counted) on a lost guard or a bucket that cannot leave
+      // whole — see the class notes on each.
       void Group(YSE::THREAD thread);
 
       // What the buckets are built from: the array as it stood at the
@@ -199,12 +208,10 @@ namespace YSE {
       // AtomList::RENDER_CAPACITY at construction.
       std::string emitScratch;
 
-      // The re-entrancy guard, held across the whole grouping: a trigger
-      // looping back from either outlet, or arriving from another thread
-      // mid-grouping, would rewrite the snapshot being walked. The loser is
-      // dropped and counted rather than made to spin — .array.iter's guard,
-      // for .array.iter's reason.
-      std::atomic<bool> busy{false};
+      // One trigger at a time, across the whole grouping: a second one would
+      // rewrite the snapshot being walked. One that comes in on another thread
+      // waits here.
+      textTurns turns;
     };
 
   } // namespace PATCHER

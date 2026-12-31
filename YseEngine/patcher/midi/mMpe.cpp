@@ -107,9 +107,6 @@ CONSTRUCT() {
 
   ADD_PARAM(zone);
 
-  zone = MPE_ZONE_LOWER;
-  members = MPE_MEMBERS_MAX;
-
   ADD_DESCRIPTION("Builds the MPE configuration message that tells a device how many member "
                   "channels an MPE zone uses. A value on the inlet sends it.");
   ADD_CATEGORY(pCategory::MIDI);
@@ -126,19 +123,22 @@ CONSTRUCT() {
 
 INT_IN(SetIntMembers) {
   (void)inlet;
-  (void)thread;
-  members = MpeClampMembers(value);
+  // Another thread can send here at the same moment. So nothing of this count is kept in
+  // the object (#1707), and its three messages wait until those of the other are out (#1715).
+  turns.Send(*this,
+             {kControlChange + MpeMasterNibble(Zone()), MPE_CONFIG_RPN, MpeClampMembers(value)},
+             thread);
 }
 
-CALC() {
+void mMpeConfig::Carry(const controlNumber& number, YSE::THREAD thread) {
   int message[kMessageBytes];
-  message[0] = kControlChange + MpeMasterNibble(MpeClampZone(zone));
+  message[0] = number.status;
 
   // The specification's own byte order: the parameter number's fine byte
   // first — controller 100 carrying 6 — then its coarse byte on controller 101.
   // See the header for why this is the reverse of `.rpnout`'s.
   message[1] = kRpnSelectLsb;
-  message[2] = MPE_CONFIG_RPN;
+  message[2] = number.which;
   outputs[0].SendList(FormatIntList(message, kMessageBytes), thread);
 
   message[1] = kRpnSelectMsb;
@@ -147,7 +147,7 @@ CALC() {
 
   // Then the value the whole message exists to carry.
   message[1] = kDataEntryMsb;
-  message[2] = MpeClampMembers(members);
+  message[2] = number.value;
   outputs[0].SendList(FormatIntList(message, kMessageBytes), thread);
 }
 
@@ -214,7 +214,7 @@ INT_IN(FormatInt) {
     Emit(kControlChange, MPE_SLIDE_CONTROLLER, Clamp7(value), thread);
     break;
   case 4:
-    channel = Clamp(value, 1, 16);
+    channel.Set(Clamp(value, 1, 16));
     break;
   default:
     break;
@@ -241,7 +241,7 @@ void mMpeFormat::Note(int pitch, int velocity, YSE::THREAD thread) {
 
 void mMpeFormat::Emit(int status, int first, int second, YSE::THREAD thread) {
   int message[kMessageBytes];
-  message[0] = status + (channel - 1);
+  message[0] = status + Channel() - 1;
   message[1] = first;
   message[2] = second;
   outputs[0].SendList(FormatIntList(message, kMessageBytes), thread);
@@ -249,7 +249,7 @@ void mMpeFormat::Emit(int status, int first, int second, YSE::THREAD thread) {
 
 void mMpeFormat::Emit(int status, int first, YSE::THREAD thread) {
   int message[2];
-  message[0] = status + (channel - 1);
+  message[0] = status + Channel() - 1;
   message[1] = first;
   outputs[0].SendList(FormatIntList(message, 2), thread);
 }
@@ -315,9 +315,7 @@ INT_IN(ParseInt) {
   // Not a MIDI byte. Ignored rather than clamped: clamping would turn a stray
   // number into a status byte and desynchronise the stream that follows it.
   if (value < 0 || value > kByteMax) return;
-  if (!Enter()) return;
-  Byte((unsigned char)value, thread);
-  Leave();
+  Read([value](auto&& with) { with((unsigned char)value); }, thread);
 }
 
 FLOAT_IN(ParseFloat) {
@@ -326,16 +324,65 @@ FLOAT_IN(ParseFloat) {
 
 LIST_IN(ParseList) {
   (void)inlet;
-  if (!Enter()) return;
   // The guard is taken once for the whole list rather than per byte, so the
   // bytes of one message cannot be interleaved with another thread's.
-  std::size_t cursor = 0;
-  int number = 0;
-  while (ReadIntArgAt(value, cursor, number)) {
-    if (number < 0 || number > kByteMax) continue;
-    Byte((unsigned char)number, thread);
+  Read(
+      [&value](auto&& with) {
+        std::size_t cursor = 0;
+        int number = 0;
+        while (ReadIntArgAt(value, cursor, number)) {
+          if (number < 0 || number > kByteMax) continue;
+          with((unsigned char)number);
+        }
+      },
+      thread);
+}
+
+template <typename Bytes> void mMpeParse::Read(const Bytes& bytes, YSE::THREAD thread) {
+  if (turns.Nested()) {
+    // A patch has wired this object's outlet back into its inlet, and the state
+    // machine is not re-entrant.
+    dropped.fetch_add(1, std::memory_order_relaxed);
+    return;
   }
-  Leave();
+  if (turns.Enter()) {
+    bytes([&](unsigned char byte) { Byte(byte, thread); });
+    turns.Leave(*this, thread);
+    return;
+  }
+  // Another thread is mid-message. Never waited for: this is a path the audio
+  // callback takes.
+  if (!LeaveBytes(turns, lost, bytes)) dropped.fetch_add(1, std::memory_order_relaxed);
+  turns.Settle(*this, thread);
+}
+
+void mMpeParse::Carry(const midiBytes& message, YSE::THREAD thread) {
+  for (int i = 0; i < message.count; i++)
+    Byte(message.bytes[i], thread);
+}
+
+void mMpeParse::CatchUp(unsigned owed, YSE::THREAD thread) {
+  if ((owed & byteOwed::RELEASE) != 0) {
+    held.Release([&](int channel, int pitch) {
+      Voice((unsigned char)(kNoteOff | channel), pitch, 0, thread);
+    });
+  }
+  if ((owed & byteOwed::LOST) != 0) Skip(lost.Take(turns));
+}
+
+void mMpeParse::Skip(const byteGap& gap) {
+  if (gap.Empty()) return;
+  if (gap.status != 0 || inSysEx || systemNeeded > 0) {
+    // What the stream was in the middle of has ended, or has a hole in it.
+    inSysEx = false;
+    systemNeeded = 0;
+    dataCount = 0;
+    runningStatus = gap.status < kFirstSystem ? gap.status : 0;
+  }
+  if (!gap.data || runningStatus == 0 || VoiceDataBytes(runningStatus) == 1) return;
+  // Half of a pair can be lost, and then the other half is still to come.
+  dataCount = (dataCount + (gap.odd ? 1 : 0)) % 2;
+  data[0] = gap.last;
 }
 
 void mMpeParse::Byte(unsigned char value, YSE::THREAD thread) {
@@ -395,25 +442,25 @@ void mMpeParse::Byte(unsigned char value, YSE::THREAD thread) {
   // Running status: the count goes back to zero and the status stays, so the
   // next pair of data bytes is another message of the same kind.
   dataCount = 0;
-  Voice(runningStatus, thread);
+  Voice(runningStatus, (int)(data[0] & kDataMask), (int)(data[1] & kDataMask), thread);
 }
 
-void mMpeParse::Voice(unsigned char status, YSE::THREAD thread) {
+void mMpeParse::Voice(unsigned char status, int first, int second, YSE::THREAD thread) {
   const int nibble = (int)(status & kChannelMask);
-  const int first = (int)(data[0] & kDataMask);
-  const int second = (int)(data[1] & kDataMask);
 
   // The rightmost outlet first, as every outlet here is sent right to left.
   Event(status, first, second, thread);
 
   switch (status & kStatusMask) {
   case kNoteOn:
+    held.Mark(nibble, first, second != 0);
     ReportNote(nibble, first, second, thread);
     break;
   // Max's rule, shared with `.notein` and `.midiparse`: a note-off reports
   // velocity 0 rather than the release velocity it carries, so the two
   // spellings of a release are one shape downstream.
   case kNoteOff:
+    held.Mark(nibble, first, false);
     ReportNote(nibble, first, 0, thread);
     break;
   case kChannelPressure:
@@ -507,21 +554,6 @@ void mMpeParse::ReportNote(int nibble, int pitch, int velocity, YSE::THREAD thre
   note[0] = pitch;
   note[1] = velocity;
   outputs[0].SendList(FormatIntList(note, 2), thread);
-}
-
-bool mMpeParse::Enter() {
-  if (busy.exchange(true, std::memory_order_acq_rel)) {
-    // Another thread is mid-message, or a patch has wired this object's outlet
-    // back into its inlet. Counted rather than spun on: this is a path the
-    // audio callback takes, and the state machine is not re-entrant.
-    dropped.fetch_add(1, std::memory_order_relaxed);
-    return false;
-  }
-  return true;
-}
-
-void mMpeParse::Leave() {
-  busy.store(false, std::memory_order_release);
 }
 
 #undef className

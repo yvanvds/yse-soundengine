@@ -214,27 +214,14 @@ void gDictPack::ApplyDocs() {
   outputs[0].SetDoc("reference", kOutletDoc, "");
 }
 
-// ─── the guard ────────────────────────────────────────────────────────────────
-
-bool gDictPack::Enter() {
-  if (busy.exchange(true, std::memory_order_acq_rel)) {
-    // Another thread is mid-message, or this object's outlet is wired back
-    // into an inlet and the send has come round again. Counted rather than
-    // spun on: this is a path the audio callback takes.
-    Refuse();
-    return false;
-  }
-  return true;
-}
-
-void gDictPack::Leave() {
-  busy.store(false, std::memory_order_release);
-}
-
 // ─── the pack ─────────────────────────────────────────────────────────────────
 
-void gDictPack::Take(const char* text, std::size_t length, int inlet, bool emit,
-                     YSE::THREAD thread) {
+void gDictPack::Take(const textMessage& message, YSE::THREAD thread) {
+  if (!turns.Send(*this, message, thread)) Refuse();
+}
+
+void gDictPack::TakeValue(const char* text, std::size_t length, int inlet, bool emit,
+                          YSE::THREAD thread) {
   // A value where no key inlet exists — the bare-trigger shape handed a
   // list. Nothing to store it in, so it is refused and counted rather than
   // silently swallowed.
@@ -242,31 +229,37 @@ void gDictPack::Take(const char* text, std::size_t length, int inlet, bool emit,
     Refuse();
     return;
   }
-  if (!Enter()) return;
 
   if (length > VALUE_CAPACITY) {
     // Refused whole rather than truncated: a prefix nobody sent is not the
-    // value the patch chose. The slot keeps what it had.
+    // value the patch chose. The slot keeps what it had, and the hot inlet
+    // still packs.
     Refuse();
-  } else {
-    packSlot& slot = slots[(std::size_t)inlet];
-    std::memcpy(slot.text, text, length);
-    slot.text[length] = 0;
-    slot.length = length;
+    if (emit) Take({nullptr, 0, inlet, BANG}, thread);
+    return;
+  }
+
+  Take({text, length, inlet, emit ? STORE_AND_SEND : STORE}, thread);
+}
+
+void gDictPack::Carry(const textMessage& message, YSE::THREAD thread) {
+  if (message.what != BANG) {
+    packSlot& slot = slots[(std::size_t)message.inlet];
+    std::memcpy(slot.text, message.text, message.length);
+    slot.text[message.length] = 0;
+    slot.length = message.length;
   }
 
   // The store is settled before the release, so a patch that loops the
   // outlet back into an inlet finds the dictionary it is being handed — and
   // finds the guard taken, which is what stops it recursing on the audio
   // thread.
-  if (emit) Pack(thread);
-
-  Leave();
+  if (message.what != STORE) Pack(thread);
 }
 
 void gDictPack::Pack(YSE::THREAD thread) {
   // Called with the object's guard held. The bound store is replaced whole
-  // under its own guard alone — the object's busy flag is not a dictStore
+  // under its own guard alone — the object's turn is not a dictStore
   // guard, so no two dict guards ever nest — and the guard is released
   // before the send, which runs the whole downstream graph and may well
   // store into this same dictionary.
@@ -303,9 +296,7 @@ BANG_IN(BangIn) {
   // Max: bang packs and outputs the dictionary. Stores nothing; registered
   // on the releasing inlet only.
   if (inlet != 0) return;
-  if (!Enter()) return;
-  Pack(thread);
-  Leave();
+  Take({nullptr, 0, inlet, BANG}, thread);
 }
 
 INT_IN(IntIn) {
@@ -315,14 +306,14 @@ INT_IN(IntIn) {
   char text[kExprValueTextMax];
   const int written = ExprFormatValue(ExprValue::Int(value), text, kExprValueTextMax);
   if (written <= 0) return;
-  Take(text, (std::size_t)written, inlet, inlet == 0, thread);
+  TakeValue(text, (std::size_t)written, inlet, inlet == 0, thread);
 }
 
 FLOAT_IN(FloatIn) {
   char text[kExprValueTextMax];
   const int written = ExprFormatValue(ExprValue::Float(value), text, kExprValueTextMax);
   if (written <= 0) return;
-  Take(text, (std::size_t)written, inlet, inlet == 0, thread);
+  TakeValue(text, (std::size_t)written, inlet, inlet == 0, thread);
 }
 
 LIST_IN(ListIn) {
@@ -333,7 +324,7 @@ LIST_IN(ListIn) {
     // two paths cannot drift apart. gPack's reading of Max's "set". A bare
     // "set" with nothing after it is not this message (MatchWord requires a
     // separator) and falls through as a value.
-    Take(value.c_str() + at, value.size() - at, inlet, false, thread);
+    TakeValue(value.c_str() + at, value.size() - at, inlet, false, thread);
     return;
   }
 
@@ -342,11 +333,7 @@ LIST_IN(ListIn) {
     // a bang. A trigger on the hot inlet, and an acknowledgment — nothing
     // stored, nothing sent — on a cold one, so a reference wired across is
     // not counted as an error.
-    if (inlet == 0) {
-      if (!Enter()) return;
-      Pack(thread);
-      Leave();
-    }
+    if (inlet == 0) Take({nullptr, 0, inlet, BANG}, thread);
     return;
   }
 
@@ -360,7 +347,7 @@ LIST_IN(ListIn) {
     return;
   }
 
-  Take(value.c_str(), value.size(), inlet, inlet == 0, thread);
+  TakeValue(value.c_str(), value.size(), inlet, inlet == 0, thread);
 }
 
 // ─── diagnostics ──────────────────────────────────────────────────────────────

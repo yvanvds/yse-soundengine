@@ -33,10 +33,10 @@ gCaseBase::gCaseBase(caseDirection fold) : pObject(false), direction(fold) {
   // with no letters in it and an object that is transparent by definition must
   // not be the one in a chain that drops or retypes a message.
   ADD_IN_0;
-  REG_BANG_IN(FoldBang);
-  REG_INT_IN(FoldInt);
-  REG_FLOAT_IN(FoldFloat);
-  REG_LIST_IN(FoldList);
+  REG_BANG_IN(SetBang);
+  REG_INT_IN(SetInt);
+  REG_FLOAT_IN(SetFloat);
+  REG_LIST_IN(SetList);
 
   // ANY: a folded message leaves as a list, but a bang, an int and a float
   // leave as themselves, and a reader should not have to know which arrived to
@@ -46,7 +46,7 @@ gCaseBase::gCaseBase(caseDirection fold) : pObject(false), direction(fold) {
   // The one allocation a fold would otherwise need, taken here on the control
   // thread. The transform is length-preserving, so this covers the result of
   // any message the patcher's queues can deliver.
-  outText.reserve(TEXT_CAPACITY);
+  sender.Reserve(TEXT_CAPACITY);
 
   ADD_CATEGORY(pCategory::STRING);
 }
@@ -58,51 +58,55 @@ void gCaseBase::Document(const char* summary, const char* inDoc, const char* out
 }
 
 void gCaseBase::Fold(const char* text, std::size_t length, YSE::THREAD thread) {
-  // Filled immediately before the send rather than kept between them: the send
-  // path is synchronous, so a patch looping the outlet back into the inlet
-  // re-enters this function inside the SendList below. Appends only, into
-  // capacity reserved at construction.
-  outText.clear();
+  // The send path is synchronous, so a patch looping the outlet back into the
+  // inlet re-enters this function inside the SendList below. It gets another text
+  // then. Appends only, into capacity reserved at construction.
+  const textSender::text sends(sender);
+  std::string* const outText = sends.Get();
+  if (outText == nullptr) return;
 
   // The direction is fixed for the object's lifetime, so the choice is made
   // once here rather than once per byte.
   if (direction == caseDirection::Lower) {
     for (std::size_t i = 0; i < length; i++)
-      outText.push_back(ToLowerAscii(text[i]));
+      outText->push_back(ToLowerAscii(text[i]));
   } else {
     for (std::size_t i = 0; i < length; i++)
-      outText.push_back(ToUpperAscii(text[i]));
+      outText->push_back(ToUpperAscii(text[i]));
   }
 
   // An empty message is forwarded rather than swallowed: it is what arrived,
   // not something this object produced out of nothing, and a wire that ate it
   // would not be a wire. See the class documentation.
-  outputs[0].SendList(outText, thread);
+  outputs[0].SendList(*outText, thread);
 }
 
-BANG_IN(FoldBang) {
-  // Registered on inlet 0 alone, so there is nothing to guard against here.
-  (void)inlet;
-  // Nothing to fold, and the type is preserved: a bang that came back as the
-  // symbol `bang` would be a conversion nobody asked this object for.
-  outputs[0].SendBang(thread);
-}
-
-INT_IN(FoldInt) {
-  (void)inlet;
-  // The digits of a number have no case, so the fold is the identity — and it
+void gCaseBase::Carry(const textMessage& message, YSE::THREAD thread) {
+  // Nothing to fold in a bang, and the digits of a number have no case, so the
+  // fold is the identity. The type is preserved: a bang that came back as the
+  // symbol `bang` would be a conversion nobody asked this object for, and an int
   // stays an int, so the numeric objects downstream keep working.
-  outputs[0].SendInt(value, thread);
+  if (message.what != textSender::LIST) {
+    sender.PassOn(outputs[0], message, thread);
+    return;
+  }
+  Fold(message.text, message.length, thread);
 }
 
-FLOAT_IN(FoldFloat) {
-  (void)inlet;
-  outputs[0].SendFloat(value, thread);
+BANG_IN(SetBang) {
+  sender.Bang(*this, inlet, thread);
 }
 
-LIST_IN(FoldList) {
-  (void)inlet;
-  Fold(value.c_str(), value.size(), thread);
+INT_IN(SetInt) {
+  sender.Int(*this, value, inlet, thread);
+}
+
+FLOAT_IN(SetFloat) {
+  sender.Float(*this, value, inlet, thread);
+}
+
+LIST_IN(SetList) {
+  sender.List(*this, value, inlet, thread);
 }
 
 #undef className

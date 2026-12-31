@@ -142,8 +142,9 @@ been sent, the right outlet bangs, also for an empty dictionary.
 
 Each pair is handled completely, including everything it causes downstream,
 before the next pair leaves. Use the done bang for whatever should happen
-after the walk. A run that arrives while a walk is still sending is refused,
-so an outlet wired back into the inlet does not restart the walk.
+after the walk. A run that comes back to the inlet while the walk is still
+sending is refused, so an outlet wired back into the inlet does not restart
+the walk. One that arrives from another thread gives a second walk after it.
 
 .. patcher-object:: .dict.join
 
@@ -228,9 +229,10 @@ A key matches an entry at that path or under it: ``voice`` matches
 
 The no-match outlet sends the same reference, so a second ``.dict.route``
 wired to it can test more keys. Without a name the object sends nothing,
-because a private dictionary has no reference. A run that arrives while the
-object is still sending is refused, so an outlet wired back into the inlet
-does not loop.
+because a private dictionary has no reference. A run that comes back to the
+inlet while the object is still sending is refused, so an outlet wired back
+into the inlet does not loop. One that arrives from another thread is routed
+after that.
 
 .. patcher-object:: .dict.serialize
 
@@ -293,8 +295,9 @@ a ``.dict.unpack`` can feed the cold inlets of an object before its hot one.
 One number leaves as an int or a float, anything else as one list.
 
 A missing path, or one holding an empty value, sends nothing on its outlet.
-When the same path is given twice, both outlets send. A run that arrives
-while the object is still sending is refused.
+When the same path is given twice, both outlets send. A run that comes back
+to the inlet while the object is still sending is refused. One that arrives
+from another thread sends the values again after that.
 
 ``.dict.pack`` and ``.dict.unpack`` with the same name and key paths are a
 pair: a reference from the ``.dict.pack`` makes the ``.dict.unpack`` send the

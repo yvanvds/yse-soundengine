@@ -54,52 +54,49 @@ mRpnOutBase::mRpnOutBase(int selectMsbController, int selectLsbController)
 
   ADD_PARAM(channel);
 
-  channel = 0;
-  cvalue = 0;
-  parameter = 0;
-
   ADD_CATEGORY(pCategory::MIDI);
   INLET_DOC(0, "value", kValueInletDoc, "0-16383");
   OUTLET_DOC(0, "midi", kOutletDoc, "");
   PARAM_DOC("channel", "0", kChannelDoc, "0-15");
 }
 
-INT_IN(SetIntValue) {
-  cvalue = Clamp((int)value, 0, MAX_14BIT);
-}
-
 INT_IN(SetIntParameter) {
-  parameter = Clamp((int)value, 0, MAX_14BIT);
+  parameter.Set(Clamp(value, 0, MAX_14BIT));
 }
 
-CALC() {
-  const char status = (char)(0xB0 + SafeChannel(channel));
+INT_IN(SetIntValue) {
+  // Another thread can send here at the same moment. So nothing of this value is kept in
+  // the object (#1707), and its four messages wait until those of the other are out (#1715).
+  turns.Send(*this, {0xB0 + SafeChannel(channel), parameter.Get(), Clamp(value, 0, MAX_14BIT)},
+             thread);
+}
 
+void mRpnOutBase::Carry(const controlNumber& number, YSE::THREAD thread) {
   // One three-character string, rewritten and sent four times. Short-string
   // storage, so this allocates nothing.
   std::string message = "000";
-  message[0] = status;
+  message[0] = (char)number.status;
 
   // The selection first, and re-sent on every value: the receiving device has
   // exactly one selected parameter, and anything else on the cable can move it
   // between two values from this box.
   message[1] = (char)selectMsb;
-  message[2] = (char)((parameter >> 7) & 0x7F);
+  message[2] = (char)((number.which >> 7) & 0x7F);
   outputs[0].SendList(message, thread);
 
   message[1] = (char)selectLsb;
-  message[2] = (char)(parameter & 0x7F);
+  message[2] = (char)(number.which & 0x7F);
   outputs[0].SendList(message, thread);
 
   // Then the value, coarse byte first — the order the specification requires,
   // and the order that lets a device which ignores the fine byte still land on
   // the right coarse value.
   message[1] = (char)DATA_ENTRY_MSB;
-  message[2] = (char)((cvalue >> 7) & 0x7F);
+  message[2] = (char)((number.value >> 7) & 0x7F);
   outputs[0].SendList(message, thread);
 
   message[1] = (char)DATA_ENTRY_LSB;
-  message[2] = (char)(cvalue & 0x7F);
+  message[2] = (char)(number.value & 0x7F);
   outputs[0].SendList(message, thread);
 }
 

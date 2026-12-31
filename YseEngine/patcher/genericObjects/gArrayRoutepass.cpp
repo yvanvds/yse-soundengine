@@ -21,8 +21,8 @@ namespace {
   // ports it rebuilds on a re-parse.
   constexpr char kTriggerInletDoc[] =
       "Bang, or the bound array's reference \"array <name>\": send the array's reference out of "
-      "the outlet of the first value it holds. A trigger that arrives while a reference is "
-      "being sent is refused.";
+      "the outlet of the first value it holds. A trigger that comes back while the reference "
+      "is being sent is refused.";
   constexpr char kReferenceInletDoc[] =
       "Accepts the bound array's reference \"array <name>\" and ignores it, so the array's "
       "reference outlet can be wired here. Anything else is refused.";
@@ -141,7 +141,7 @@ void gArrayRoutepass::ShapePorts() {
 
 BANG_IN(BangIn) {
   (void)inlet;
-  Route(thread);
+  Take(thread);
 }
 
 LIST_IN(ListIn) {
@@ -158,7 +158,7 @@ LIST_IN(ListIn) {
   // unrecognised name means the registry's mutex, and this may be the audio
   // thread.
   if (ArrayReferenceNames(value, arrayName)) {
-    Route(thread);
+    Take(thread);
     return;
   }
   Refuse();
@@ -166,22 +166,16 @@ LIST_IN(ListIn) {
 
 // ─── the route ────────────────────────────────────────────────────────────────
 
+void gArrayRoutepass::Take(YSE::THREAD thread) {
+  if (!turns.Send(*this, {}, thread)) Refuse();
+}
+
 void gArrayRoutepass::Route(YSE::THREAD thread) {
   // An unnamed object is inert: its private array has no name to pass on —
   // gArray's rule for an unnamed reference — so there is nothing any outlet
   // could carry. Silent rather than counted, because the wiring is not an
   // error, merely incomplete.
   if (reference.empty()) return;
-
-  // The re-entrancy guard, held across decision and send: the emitted
-  // reference is itself a trigger, so an outlet wired back into the inlet —
-  // directly or round a chain — would recurse without bound on whatever
-  // thread the trigger arrived on. The loser is dropped and counted rather
-  // than made to spin, this being a path the audio callback takes.
-  if (busy.exchange(true, std::memory_order_acq_rel)) {
-    Refuse();
-    return;
-  }
 
   // The decision, under the store's guard alone: the leftmost value
   // present. At most MAX_SELECTORS bounded scans of at most MAX_ELEMENTS
@@ -194,7 +188,6 @@ void gArrayRoutepass::Route(YSE::THREAD thread) {
     const arrayStoreGuard guard(store);
     if (!guard.Held()) {
       Refuse();
-      busy.store(false, std::memory_order_release);
       return;
     }
     for (std::size_t i = 0; i < selectors.size(); i++) {
@@ -212,15 +205,13 @@ void gArrayRoutepass::Route(YSE::THREAD thread) {
 
   // Exactly one outlet fires per trigger — the matched one, or the reject,
   // which is always outputs.back(). The send is of a string the object
-  // already owns, with no guard but `busy` held.
+  // already owns, with no guard held.
   routed.fetch_add(1, std::memory_order_relaxed);
   if (hit >= 0) {
     outputs[(std::size_t)hit].SendList(reference, thread);
   } else {
     outputs.back().SendList(reference, thread);
   }
-
-  busy.store(false, std::memory_order_release);
 }
 
 // ─── diagnostics ──────────────────────────────────────────────────────────────

@@ -1,6 +1,7 @@
 #pragma once
 #include "../io/fileScheduler.h"
 #include "../pObject.h"
+#include "../textTurns.h"
 #include "gDict.h"
 #include <atomic>
 #include <cstddef>
@@ -129,11 +130,12 @@ namespace YSE {
      *  - **The send is one ``SendList``** of a string reserved at
      *    construction, after composition, with no guard held.
      *
-     *  A single test-and-set guard is held across snapshot, composition and
-     *  send: a trigger looping back from the outlet — or arriving from
-     *  another thread mid-composition — would rewrite the snapshot and the
-     *  compose buffer under themselves, so the loser is refused and counted
-     *  rather than made to spin, the family's guard for the family's reason.
+     *  One message at a time, across snapshot, composition and send: a second
+     *  one would rewrite the snapshot and the compose buffer under the first.
+     *  A trigger looping back from the outlet is refused and counted. A trigger
+     *  or a ``write`` that comes in while another thread is busy here waits, and
+     *  that thread carries it out after its own (``textTurns``, issue #1712), so
+     *  none is lost.
      *
      *  ### The message budget
      *
@@ -187,7 +189,8 @@ namespace YSE {
     /**
      *  @brief Messages refused so far — a reference naming a dictionary this
      *         object is not bound to, an unrecognised message, a lost
-     *         try-lock, a re-entrant trigger, a finished document past
+     *         try-lock, a re-entrant trigger, a message that had to wait and
+     *         found no place (``waitingText``), a finished document past
      *         ``DOCUMENT_CAPACITY``, and the write route's refusals (#840):
      *         no plumbing, no path, a document past the scheduler slot's
      *         bound, or a full scheduler table.
@@ -218,15 +221,24 @@ namespace YSE {
     }
 
   private:
+    friend class textTurns;
+
+    // What a message is, in textMessage::what. The text of a WRITE is its path.
+    enum : int { SEND, WRITE };
+
     // Point the store at the current name and parent address. Control thread
     // only (SetParams / SetParent / SetName). A no-op when the address has
     // not changed.
     void Rebind();
 
+    // Take one message in: carried out now, or when the thread that is busy
+    // here is done.
+    void Take(const textMessage& message, YSE::THREAD thread);
+    void Carry(const textMessage& message, YSE::THREAD thread);
+
     // The serialisation itself: snapshot the store under its guard, compose
     // the compact document from the snapshot, send it whole — or refuse
-    // (counted) on a lost guard, a re-entrant trigger, or a document past
-    // DOCUMENT_CAPACITY.
+    // (counted) on a lost guard or a document past DOCUMENT_CAPACITY.
     void Serialize(YSE::THREAD thread);
 
     // A `write [file]` message (issue #840): snapshot and compose exactly as
@@ -240,8 +252,8 @@ namespace YSE {
     void WriteFile(const char* name, std::size_t length);
 
     // The shared middle of Serialize and WriteFile: snapshot the store under
-    // its guard, compose the compact document into `compose`. Called with
-    // `busy` held. False — the caller refuses — on a lost store guard or a
+    // its guard, compose the compact document into `compose`. Called from
+    // `Carry`. False — the caller refuses — on a lost store guard or a
     // document the buffer cut.
     bool ComposeDocument();
 
@@ -302,7 +314,7 @@ namespace YSE {
     char prefix[dictStore::KEY_CAPACITY + 4] = {};
 
     // The document being composed, and whether every append fit. `fit` is
-    // plain rather than atomic because it is only touched under `busy`.
+    // plain rather than atomic because it is only touched in `Carry`.
     // Allocated whole at construction (control thread) and held by pointer:
     // COMPOSE_CAPACITY is a fileScheduler slot's worth of document (#840),
     // which is no size for an inline member array.
@@ -312,7 +324,7 @@ namespace YSE {
 
     // The last path a `write` named — what a bare `write` reuses, there
     // being no dialog to ask with (issue #840). Reserved to PATH_CAPACITY at
-    // construction and touched only under `busy`, so remembering a name on
+    // construction and touched only in `Carry`, so remembering a name on
     // the message path is a bounded assign into storage that already exists.
     std::string writePath;
 
@@ -320,11 +332,9 @@ namespace YSE {
     // at construction to DOCUMENT_CAPACITY, so the assign never allocates.
     std::string emit;
 
-    // The re-entrancy guard, held across snapshot, composition and send: a
-    // trigger looping back from the outlet would rewrite the buffers under
-    // themselves. The loser is dropped and counted rather than made to spin —
-    // the family's guard, for the family's reason.
-    std::atomic<bool> busy{false};
+    // One message at a time, across snapshot, composition and send. One that
+    // comes in on another thread waits here.
+    textTurns turns;
 
     std::atomic<std::uint64_t> dropped{0};
     std::atomic<std::uint64_t> emitted{0};

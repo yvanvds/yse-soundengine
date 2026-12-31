@@ -449,6 +449,24 @@ and sends; the other inlets store a value for the next message.
 Values out of range are clamped, not refused. A patch that scales a
 controller past 127 plays at the top of the range instead of falling silent.
 
+Two sources can send to one sender at the same time, such as the host and a
+sequencer in the patch. Every number then goes out once, with the values that
+were stored in its own *logical event* (see :doc:`messages`). If there were
+none, it takes the last values that came in. The channel of ``.midiformat``
+and ``.mpeformat`` works the same way. Two host calls are two events, so
+between a host's velocity and its pitch the velocity of another note can come
+in. A host that is not the only source sends the note as one list into an
+``.unpack 0 0`` in front of the sender. For a channel as well, give each
+source a ``.midiformat`` of its own.
+
+The messages that ``.xctlout``, ``.rpnout`` and ``.nrpnout`` send for one
+value stay together then: the values of the other source go out before or
+after them. Two objects do not wait for one another, so two sources that
+write to parameters of one device share one ``.rpnout``. If a host sends more
+values in a loop than the object can hold while it is busy with another source
+(64 for ``.rpnout`` and ``.nrpnout``, 32 for ``.xctlout``), the oldest values
+are dropped.
+
 ``.midiformat`` does the work of ``.noteon``, ``.controlchange``,
 ``.polypressure``, ``.channelpressure``, ``.programchange`` and ``.bendout``
 in one object, on one channel setting. It sends a release as a note-on with
@@ -564,7 +582,9 @@ A number, a list (which fills ``$i1``, ``$i2`` … from left to right) or a bang
 on the left inlet sends the whole message as one numeric list. A negative
 value leaves its byte out, so one template can cover a short and a long form.
 A value above 127 is clamped, because a byte with the top bit set would end
-the message early at the device. Templates are limited to 256 tokens.
+the message early at the device. Templates are limited to 256 tokens. When
+two sources send at the same time, every message goes out with the values of
+its own *logical event*, as with the senders above.
 
 MPE
 ---
@@ -575,7 +595,7 @@ zone has a master channel (1 for the lower zone, 16 for the upper zone) and a
 number of member channels, one note each.
 
 ``.mpeconfig <zone>``
-   A number on the inlet (0-15, default 15) sends the MPE Configuration
+   A number on the inlet (0-15) sends the MPE Configuration
    Message: three control changes, each its own list, on the master channel.
    0 turns the zone off. Only the two zones that MPE 1.0 defines are
    supported (``0`` lower, ``1`` upper).
@@ -674,6 +694,16 @@ All pair objects share a few rules:
   ``.midiparse``'s note outlet sends. So ``.midiparse`` → ``.stripnote`` is
   a single cord.
 - **Velocity 0 is a release**, everywhere.
+- **Two sources can play into one object at the same time**, such as the host
+  and a sequencer in the patch. A pitch plays with the velocity that was sent
+  in its own *logical event* (see :doc:`messages`). If there was none, it takes
+  the last velocity that came in, so a slider can set the velocity for a
+  sequencer. Two host calls are two events: if something else plays into the
+  same object, send each note as one list, ``60 100``. Between two calls the
+  velocity of another note can come in, and a release would then sound. If
+  the two sources also share an object in front of it, such as a ``.zl``,
+  send the whole note through that as one list, or only the pitch. A velocity
+  that has to wait there for the other source can arrive after its pitch.
 
 A typical order is: note source → ``.sustain`` → ``.flush`` → a sender
 (``.noteon``, ``.midiformat``) → ``.midiflush`` → ``.midiout``. ``.flush``

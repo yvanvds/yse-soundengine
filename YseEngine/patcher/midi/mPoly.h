@@ -7,6 +7,7 @@
 // ordinary cords and sends voice/pitch/velocity triples back out, which is what
 // a patcher-built polyphonic instrument is made of on a platform with no MIDI
 // hardware at all.
+#include "../coldInt.h"
 #include "../pObject.h"
 #include "../../dsp/routing/voiceAllocator.hpp"
 #include "noteTurns.h"
@@ -161,8 +162,8 @@ namespace YSE {
      *  Two messages can meet here on two threads. The one that comes second
      *  waits in a queue, and the thread that is busy carries it out after its
      *  own: see `noteTurns.h` for what that means, and for a queue that is full
-     *  (issue #1702). A pitch takes the velocity along that was stored when it
-     *  came in. A note-off outside 0-127 that finds the queue full cannot be
+     *  (issue #1702). A pitch takes its velocity along, the one of its own event
+     *  (`coldInt.h`, issue #1705). A note-off outside 0-127 that finds the queue full cannot be
      *  counted for its key, so every voice is released then: a note cut short is
      *  better than one that hangs.
      *
@@ -254,7 +255,7 @@ namespace YSE {
      *  patch sees the same thing by sending a pitch.
      */
     int Velocity() const {
-      return (int)velocity.load();
+      return velocity.Get();
     }
 
     /** @brief Voices sounding right now: what a `stop` would release.
@@ -304,10 +305,8 @@ namespace YSE {
     // velocity`. See the class notes on why a stray release comes out here too.
     void Overflow(int pitch, int noteVelocity, YSE::THREAD thread);
 
-    // Max's right inlet, read on every pitch and written from whichever thread
-    // sent one — the audio callback included — so atomic. Outside the guard, so
-    // storing a velocity never fails.
-    aInt velocity{0};
+    // Max's right inlet. Outside the guard, so storing a velocity never fails.
+    coldInt velocity;
 
     // Max's creation arguments. Atomic because a live SetParams re-parse writes
     // them from the audio thread; unclamped, Voices() being where the range is

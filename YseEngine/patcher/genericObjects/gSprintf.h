@@ -1,7 +1,10 @@
 #pragma once
 #include "../pObject.h"
+#include "../textSender.h"
 #include <cstddef>
+#include <cstdint>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace YSE {
@@ -124,6 +127,11 @@ namespace YSE {
      *  literal text plus the widest thing every slot can render. So formatting
      *  is a bounded walk of the compiled pieces and a series of ``append``s into
      *  memory the object already owns.
+     *
+     *  A message that comes in while another thread is busy here waits, and that
+     *  thread carries it out after its own (``textSender``, issue #1710), so none
+     *  is lost. One that comes back from the outlet on the same thread is carried
+     *  out right away, inside the send.
      */
     PATCHER_CLASS(gSprintf, YSE::OBJ::G_SPRINTF)
     _NO_MESSAGES
@@ -180,10 +188,22 @@ namespace YSE {
     /** @brief The last text this object sent, for tests and for a host reading
      *         the object's state. Empty until it has formatted once. */
     const std::string& LastOutput() const {
-      return outText;
+      return sender.Last();
+    }
+
+    /** @brief How many messages found no place to wait in, or for their text
+     *         (``textSender``). Any thread. */
+    std::uint64_t Dropped() const {
+      return sender.Dropped();
     }
 
   private:
+    friend class textTurns;
+
+    // Store what a message says, and send when it came in at inlet 0. One message
+    // at a time: see textSender.
+    void Carry(const textMessage& message, YSE::THREAD thread);
+
     // What a changeable argument renders. `INT` and `CHAR` both consume an
     // integer — Max: "a %c argument will convert the int to its ASCII character
     // equivalent" — but they differ in what an *unset* slot renders as, which is
@@ -243,13 +263,13 @@ namespace YSE {
     // Spread the whitespace-separated tokens of `text` over the slots from
     // `first` rightwards — Max's "each item in the list is treated as if it had
     // been received in a separate inlet, up to the number of inlets".
-    void Distribute(const std::string& text, std::size_t first);
+    void Distribute(std::string_view text, std::size_t first);
 
-    // Render one slot into `outText`, padded to its field width.
-    void RenderSlot(const Slot& slot);
+    // Append one slot to `outText`, padded to its field width.
+    static void RenderSlot(std::string& outText, const Slot& slot);
 
-    // Format the whole message into `outText` and send it out outlet 0. Does
-    // nothing at all when no format was given.
+    // Format the whole message and send it out outlet 0. Does nothing at all
+    // when no format was given.
     void Emit(YSE::THREAD thread);
 
     std::string format;
@@ -261,9 +281,10 @@ namespace YSE {
     // read by ShapePorts(), never by a message handler.
     std::vector<std::string> creationArgs;
 
-    // Where the message is built. Reserved by ShapePorts() for the literal text
-    // plus the widest rendering every slot can produce, so no format allocates.
-    std::string outText;
+    // One message at a time, and where the outgoing one is built. Reserved by
+    // ShapePorts() for the literal text plus the widest rendering every slot can
+    // produce, so no format allocates.
+    textSender sender;
   };
 
 } // namespace PATCHER

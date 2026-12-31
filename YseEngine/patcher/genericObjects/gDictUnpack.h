@@ -1,5 +1,6 @@
 #pragma once
 #include "../pObject.h"
+#include "../textTurns.h"
 #include "gDict.h"
 #include <atomic>
 #include <cstddef>
@@ -97,15 +98,15 @@ namespace YSE {
      *  ``gDictIter``'s reason. A trigger that loses the store's try-lock is
      *  refused whole and counted — no outlet fires with half a snapshot.
      *
-     *  ### Re-entrancy
+     *  ### Re-entrancy, and two threads
      *
      *  The object emits in a loop, so a cord from an outlet back to its
      *  inlet — directly or round a chain — re-enters the handler from
      *  inside the walk, and letting it through would rewrite the very
-     *  slots being sent. A single test-and-set guard is held across
-     *  snapshot and sends, and a trigger that finds it taken — the
-     *  loop-back, or another thread — is refused and counted rather than
-     *  made to spin, the family's guard for the family's reason.
+     *  slots being sent. Such a trigger is refused and counted. One that
+     *  comes in while another thread is busy here waits, and that thread
+     *  carries it out after its own (``textTurns``, issue #1712), so it does
+     *  get its output, and the values of one trigger come out together.
      *
      *  ### Live SetParams (#234)
      *
@@ -177,7 +178,8 @@ namespace YSE {
     /**
      *  @brief Messages refused so far — a reference naming a dictionary
      *         this object is not bound to, an unrecognised message, a lost
-     *         try-lock, or a re-entrant trigger.
+     *         try-lock, a re-entrant trigger, or one that had to wait and
+     *         found no place (``waitingText``).
      *
      *  A counter rather than a log line because the refusing thread may be
      *  the audio callback; ``gDict::Dropped``, for ``gDict``'s reason.
@@ -200,6 +202,8 @@ namespace YSE {
     }
 
   private:
+    friend class textTurns;
+
     // One value slot per key path — where the snapshot lands. A fixed
     // array rather than a string because it is written on the message path,
     // where an assign that had to grow would be the one thing that must not
@@ -226,9 +230,16 @@ namespace YSE {
     // address has not changed.
     void Rebind();
 
+    // Take a trigger in: carried out now, or when the thread that is busy here
+    // is done. Then `Unpack` runs, one at a time.
+    void Take(YSE::THREAD thread);
+    void Carry(const textMessage&, YSE::THREAD thread) {
+      Unpack(thread);
+    }
+
     // The unpack itself: snapshot every path's value under the store's
     // guard, release, send the hits right to left through SendAtom.
-    // Refuses (counted) on a lost guard or a re-entrant trigger.
+    // Refuses (counted) on a lost guard.
     void Unpack(YSE::THREAD thread);
 
     void Refuse() {
@@ -265,12 +276,10 @@ namespace YSE {
     // nothing.
     std::string render;
 
-    // The re-entrancy guard, held across snapshot and sends: a trigger
-    // looping back from an outlet, or arriving from another thread
-    // mid-walk, would rewrite the slots being sent. The loser is dropped
-    // and counted rather than made to spin — the family's guard, for the
-    // family's reason.
-    std::atomic<bool> busy{false};
+    // One trigger at a time, across snapshot and sends: a second one would
+    // rewrite the slots being sent. One that comes in on another thread waits
+    // here.
+    textTurns turns;
 
     std::atomic<std::uint64_t> unpacked{0};
     std::atomic<std::uint64_t> dropped{0};

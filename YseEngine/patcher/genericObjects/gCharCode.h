@@ -1,5 +1,6 @@
 #pragma once
 #include "../pObject.h"
+#include "../textSender.h"
 #include <cstddef>
 #include <cstdint>
 #include <string>
@@ -131,6 +132,11 @@ namespace YSE {
      *  makes a refusal leave no trace, and the send buffer is what keeps a patch
      *  that loops the outlet back into inlet 1 from mutating the message
      *  mid-fan-out.
+     *
+     *  A message that comes in while another thread is busy here waits, and that
+     *  thread carries it out after its own (``textSender``, issue #1710), so none
+     *  is lost. One that comes back from the outlet on the same thread is carried
+     *  out right away, inside the send.
      */
     class gCharCodeBase : public pObject {
     public:
@@ -139,18 +145,10 @@ namespace YSE {
       _NO_MESSAGES
       _NO_CALCULATE
 
-      _BANG_IN(ResendBang)
-      _INT_IN(ReplaceInt)
-      _FLOAT_IN(ReplaceFloat)
-      _LIST_IN(ReplaceList)
-
-      _INT_IN(AppendInt)
-      _FLOAT_IN(AppendFloat)
-      _LIST_IN(AppendList)
-
-      _INT_IN(StoreInt)
-      _FLOAT_IN(StoreFloat)
-      _LIST_IN(StoreList)
+      _BANG_IN(SetBang)
+      _INT_IN(SetInt)
+      _FLOAT_IN(SetFloat)
+      _LIST_IN(SetList)
 
       /**
        *  @brief Most characters the object will hold — 256.
@@ -176,6 +174,12 @@ namespace YSE {
         return count;
       }
 
+      /** @brief How many messages found no place to wait in, or for their text
+       *         (``textSender``). Any thread. */
+      std::uint64_t Dropped() const {
+        return sender.Dropped();
+      }
+
     protected:
       // Fills in the pieces of documentation that differ per direction; the
       // base constructor already set the category. RT-cold — constructor use
@@ -184,6 +188,12 @@ namespace YSE {
                     const char* storeDoc, const char* outDoc);
 
     private:
+      friend class textTurns;
+
+      // Do what a message asks for at its inlet. One message at a time: see
+      // textSender.
+      void Carry(const textMessage& message, YSE::THREAD thread);
+
       // Convert the `length` characters at `text` into `scratch`, and report
       // how many codes that is in `codes`. False means the input held something
       // that is not a character, or more than MAX_CODES of them; `scratch` is
@@ -196,12 +206,6 @@ namespace YSE {
       // so it neither allocates nor logs.
       void Accept(const char* text, std::size_t length, bool replace, bool emit,
                   YSE::THREAD thread);
-
-      // Same, for a number arriving on an inlet: the text of the number is what
-      // gets converted, which is Max's "each of the digits" for .atoi and its
-      // "a float is converted to an int" for .itoa.
-      void AcceptValue(bool isInt, int intValue, float floatValue, bool replace, bool emit,
-                       YSE::THREAD thread);
 
       // Send the contents, or nothing at all when there are none — inert rather
       // than a source of empty messages.
@@ -224,11 +228,11 @@ namespace YSE {
       // `store`.
       std::string scratch;
 
-      // What a send is made from. A copy rather than `store` itself: the send
-      // path is synchronous, so a patch looping the outlet back into inlet 1
-      // would otherwise append to the very string being handed to the targets
-      // that have not been reached yet.
-      std::string sendBuffer;
+      // One message at a time, and what a send is made from. A copy rather than
+      // `store` itself: the send path is synchronous, so a patch looping the
+      // outlet back into inlet 1 would otherwise append to the very string being
+      // handed to the targets that have not been reached yet.
+      textSender sender;
     };
 
     CHARCODE_CLASS(gAtoi, YSE::OBJ::G_ATOI)
