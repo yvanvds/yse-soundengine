@@ -52,10 +52,6 @@ gArrayRegexp::gArrayRegexp() : gArrayEndsBase() {
   // After gArrayEndsBase's name — the pattern, one token.
   ADD_PARAM(pattern);
 
-  // The allocation SendAtoms' render would otherwise need, taken here on the
-  // control thread.
-  AtomList::ReserveRender(emitScratch);
-
   ADD_DESCRIPTION(
       "Outputs the elements of a named array that match a regular expression, as one list. "
       "When nothing matches, the right outlet bangs. The array itself is not changed.");
@@ -198,5 +194,5 @@ void gArrayRegexp::Match(YSE::THREAD thread) {
   }
   // Through SendAtoms, so one matched element leaves as the value it is
   // rather than as a list of one — the patcher's transport rule.
-  SendAtoms(outputs[0], emitList, emitScratch, thread);
+  SendAtoms(outputs[0], emitList, turns, thread);
 }

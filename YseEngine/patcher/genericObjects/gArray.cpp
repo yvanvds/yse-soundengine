@@ -224,10 +224,6 @@ CONSTRUCT() {
   Rebind();
   RefreshReference();
 
-  // The allocation the send paths would otherwise need, taken here on the
-  // control thread.
-  AtomList::ReserveRender(emitScratch);
-
   ADD_DESCRIPTION(
       "An ordered list of values, shared by every .array with the same name in a patcher. "
       "Messages add, change, fetch and remove elements by zero-based index; a bang sends the "
@@ -421,7 +417,7 @@ void gArray::HandleGet(const std::string& text, std::size_t argOffset, YSE::THRE
     outputs[2].SendBang(thread);
     return;
   }
-  SendAtom(outputs[0], fetched, fetchedLength, emitScratch, thread);
+  SendAtom(outputs[0], fetched, fetchedLength, turns, thread);
 }
 
 void gArray::HandleAppend(const std::string& text, std::size_t argOffset) {
@@ -542,7 +538,7 @@ void gArray::HandleGetValue(YSE::THREAD thread) {
   }
   // Outside the guard, and through SendAtoms so that an array of one element
   // sends that element rather than a list of one — the patcher's transport rule.
-  SendAtoms(outputs[0], emitList, emitScratch, thread);
+  SendAtoms(outputs[0], emitList, turns, thread);
 }
 
 // ─── persistence ──────────────────────────────────────────────────────────────

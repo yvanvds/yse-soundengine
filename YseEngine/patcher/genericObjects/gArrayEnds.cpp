@@ -254,10 +254,6 @@ gArrayEndsRemover::gArrayEndsRemover(bool front) : gArrayEndsBase(), atFront(fro
   // by the departing element's spelling. The empty outlet is always a bang.
   ADD_OUT_ANY;
   ADD_OUT_BANG;
-
-  // The allocation the send path would otherwise need, taken here on the
-  // control thread.
-  AtomList::ReserveRender(emitScratch);
 }
 
 BANG_IN(BangIn) {
@@ -320,7 +316,7 @@ void gArrayEndsRemover::Remove(YSE::THREAD thread) {
   }
   // Through SendAtom, so the element leaves as the int, float or symbol it
   // spells — the patcher's transport rule.
-  SendAtom(outputs[0], fetched, fetchedLength, emitScratch, thread);
+  SendAtom(outputs[0], fetched, fetchedLength, turns, thread);
 }
 
 // ─── .array.push ──────────────────────────────────────────────────────────────

@@ -145,8 +145,8 @@ PARM_PARSE() {
     }
   }
 
-  stored = initial;
-  mode = initialMode;
+  stored.store(initial);
+  mode.store(initialMode);
 }
 
 bool gChange::ReadMode(const char* text, std::size_t length, Mode& out) {
@@ -172,11 +172,15 @@ void gChange::Receive(float value, YSE::THREAD thread) {
   // every input.
   if (!std::isfinite(value)) return;
 
-  const float previous = stored;
+  // "the previously received number", in every mode: the store is
+  // unconditional, not a consequence of having emitted. Settled before anything
+  // is sent, so nothing reached from an outlet can observe the object
+  // half-updated. In one step, so that no number of another thread is skipped
+  // and every edge is reported once (#1716).
+  const float previous = stored.exchange(value);
 
   // Max: "If the stored value is 0 and the input is not 0" / "is not 0 and the
-  // input is 0" — both are about the value held *before* this input, so they
-  // are computed here and the store happens below.
+  // input is 0" — both are about the value held *before* this input.
   const bool rising = ZeroToNonZero(previous, value);
   const bool falling = NonZeroToZero(previous, value);
 
@@ -203,12 +207,6 @@ void gChange::Receive(float value, YSE::THREAD thread) {
     payload = value;
     break;
   }
-
-  // "the previously received number", in every mode: the store is
-  // unconditional, not a consequence of having emitted. Settled before anything
-  // is sent, so nothing reached from an outlet can observe the object
-  // half-updated.
-  stored = value;
 
   // Right to left, as .mean, .cartopol and .peak already send: whatever the
   // value on outlet 0 triggers downstream already sees the matching edge
@@ -299,5 +297,5 @@ LIST_IN(SetList) {
 GUI_VALUE() {
   // The stored value, which is what the next input is compared against and the
   // whole of the object's numeric state.
-  return std::to_string(stored);
+  return std::to_string(stored.load());
 }

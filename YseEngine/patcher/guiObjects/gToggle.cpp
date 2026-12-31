@@ -78,11 +78,14 @@ CONSTRUCT() {
   OUTLET_DOC(0, "out", "The state.", "0 or 1");
 }
 
+void gToggle::Send(bool state, YSE::THREAD thread) {
+  outputs[0].SendInt(state ? 1 : 0, thread);
+}
+
 INT_IN(SetValue) {
-  if (value == 0)
-    this->value = false;
-  else
-    this->value = true;
+  const bool state = value != 0;
+  this->value = state;
+  Send(state, thread);
 }
 
 BANG_IN(Bang) {
@@ -96,20 +99,30 @@ BANG_IN(Bang) {
   while (!value.compare_exchange_weak(current, !current, std::memory_order_relaxed)) {
     // `current` is refreshed with the latest value on failure; retry.
   }
+  Send(!current, thread);
 }
 
 LIST_IN(SetList) {
   (void)inlet;
-  (void)thread;
 
+  bool state = false;
+  if (ReadState(value, state)) {
+    this->value.store(state, std::memory_order_relaxed);
+  } else {
+    // Nothing is addressed, and that is the re-send a bang gives elsewhere.
+    state = this->value.load(std::memory_order_relaxed);
+  }
+  Send(state, thread);
+}
+
+bool gToggle::ReadState(const std::string& value, bool& state) {
   const char* text = value.c_str();
   const std::size_t length = value.size();
 
   std::size_t begin = 0;
   std::size_t end = 0;
-  // An empty list addresses nothing and falls through to the re-send a bang
-  // gives.
-  if (!NextToken(text, length, 0, begin, end)) return;
+  // An empty list addresses nothing.
+  if (!NextToken(text, length, 0, begin, end)) return false;
 
   if (TokenIs(text + begin, end - begin, "set", 3)) {
     // "set <index> <value>" — issue #551's cell write. The index has to read
@@ -118,34 +131,25 @@ LIST_IN(SetList) {
     std::size_t cursor = end;
     std::size_t cellBegin = 0;
     std::size_t cellEnd = 0;
-    if (!NextToken(text, length, cursor, cellBegin, cellEnd)) return;
+    if (!NextToken(text, length, cursor, cellBegin, cellEnd)) return false;
     float cell = 0.f;
-    if (!ReadNumericToken(text + cellBegin, cellEnd - cellBegin, cell)) return;
-    if (!(cell >= 0.f)) return;
-    if (ExprToInt(cell) != 0) return;
+    if (!ReadNumericToken(text + cellBegin, cellEnd - cellBegin, cell)) return false;
+    if (!(cell >= 0.f)) return false;
+    if (ExprToInt(cell) != 0) return false;
 
     std::size_t valueBegin = 0;
     std::size_t valueEnd = 0;
-    if (!NextToken(text, length, cellEnd, valueBegin, valueEnd)) return;
-    bool state = false;
-    if (!ReadSwitchToken(text + valueBegin, valueEnd - valueBegin, state)) return;
-    this->value.store(state, std::memory_order_relaxed);
-    return;
+    if (!NextToken(text, length, cellEnd, valueBegin, valueEnd)) return false;
+    return ReadSwitchToken(text + valueBegin, valueEnd - valueBegin, state);
   }
 
   // The whole state — "on" / "off", which is exactly the string GetGuiValue()
   // produced, or a number read like the int inlet reads one. Written
   // absolutely: a restore sets the state, it never flips it. Anything else
   // addresses nothing and is dropped.
-  bool state = false;
-  if (!ReadSwitchToken(text + begin, end - begin, state)) return;
-  this->value.store(state, std::memory_order_relaxed);
+  return ReadSwitchToken(text + begin, end - begin, state);
 }
 
 GUI_VALUE() {
   return value == 0 ? "off" : "on";
-}
-
-CALC() {
-  outputs[0].SendInt(value == false ? 0 : 1, thread);
 }

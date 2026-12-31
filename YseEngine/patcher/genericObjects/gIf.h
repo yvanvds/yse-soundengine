@@ -1,4 +1,5 @@
 #pragma once
+#include "../objectTurns.h"
 #include "../pObject.h"
 #include "../math/gExprEval.h"
 
@@ -8,7 +9,7 @@ namespace YSE {
     /// Most items a ``then`` / ``else`` message may hold. Max puts no limit on
     /// the length of a message expression, but the whole point of this object
     /// is that Calculate() never allocates: the outgoing list is written into a
-    /// buffer reserved at construction, so the bound has to exist somewhere and
+    /// text reserved beforehand, so the bound has to exist somewhere and
     /// it is cheaper to state it than to grow a string on the audio thread.
     /// Sixteen is well past the point where a message box is the readable
     /// choice, and a longer one is rejected when the statement is compiled.
@@ -65,8 +66,11 @@ namespace YSE {
      *  in ParseParams — the control thread, at construction or on
      *  ``SetParams`` — into one ExprProgram for the condition and one per
      *  message item. Calculate() only walks those programs over a stack in its
-     *  own frame and appends the digits to a buffer reserved at construction:
-     *  no parsing, no allocation, no lock, no exception, no I/O. A ``SetParams``
+     *  own frame and appends the digits to a text of the process that is of that
+     *  send alone: no parsing, no allocation, no lock, no exception, no I/O.
+     *  Messages of two threads take turns (``objectTurns``, issue #1714), and one
+     *  that waited is worked out with the values that its own event sent to the
+     *  cold inlets. A ``SetParams``
      *  on a live object cannot mutate it in place either — the registered
      *  clear/parse callbacks make ParamsNeedRebuild() true, so the patcher
      *  takes the structural-replacement route from issue #234.
@@ -89,6 +93,10 @@ namespace YSE {
     _PARM_PARSE
 
   public:
+    objectTurns* Turns() override {
+      return &turns;
+    }
+
     /// Empty when the current statement compiled; otherwise the parse error
     /// that was logged. Control thread only.
     const std::string& CompileError() const {
@@ -146,8 +154,8 @@ namespace YSE {
     bool CompileMessage(const std::vector<std::string>& tokens, std::size_t from, std::size_t to,
                         const char* which, Message& out);
 
-    // RT path: evaluate the clause's items and send them.
-    void Emit(const Message& message, YSE::THREAD thread);
+    // RT path: evaluate the clause's items over these values and send them.
+    void Emit(const Message& message, const float* values, YSE::THREAD thread);
 
     // Shared by the float and int inlet handlers: every inlet stores into the
     // same float slot, and $iN decides at evaluation time whether to truncate.
@@ -168,14 +176,14 @@ namespace YSE {
     // per-inlet documentation.
     unsigned int usedInlets = 0;
 
-    // Per-inlet stored values. Written by the inlet handlers, read by
-    // Calculate; sized for the nine inlets Max allows so a program compiled for
-    // fewer can never index past the end.
+    // The last value on each inlet, from any thread. Written by the inlet handlers,
+    // read by Calculate; sized for the nine inlets Max allows so a program compiled
+    // for fewer can never index past the end.
     float vars[kExprMaxVars] = {};
 
-    // The outgoing list, reserved at construction for the longest one that can
-    // be built, so appending to it on the hot path cannot reallocate.
-    std::string result;
+    // What came in on the cold inlets for the same event goes before `vars`: a
+    // velocity and its pitch, while another thread plays a note of its own.
+    objectTurns turns{objectTurns::cold::OF_EVENT};
   };
 } // namespace PATCHER
 } // namespace YSE

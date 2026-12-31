@@ -8,8 +8,6 @@ using namespace YSE::PATCHER;
 #define className pFrequencyToMidi
 
 CONSTRUCT() {
-  frequency = 0.f;
-
   ADD_IN_0;
   REG_FLOAT_IN(SetFrequency);
   REG_INT_IN(SetFreqInt);
@@ -25,13 +23,10 @@ CONSTRUCT() {
 }
 
 FLOAT_IN(SetFrequency) {
-  frequency = value;
+  // The number is not kept: another thread can send here at the same moment (#1716).
+  outputs[0].SendFloat(YSE::DSP::FreqToMidi(value), thread);
 }
 
 INT_IN(SetFreqInt) {
-  frequency = (float)value;
-}
-
-CALC() {
-  outputs[0].SendFloat(YSE::DSP::FreqToMidi(frequency), thread);
+  SetFrequency((float)value, inlet, thread);
 }

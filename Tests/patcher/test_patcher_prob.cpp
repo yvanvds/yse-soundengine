@@ -89,8 +89,10 @@
 #include "patcher/pObjectList.hpp"
 #include "patcher/pRegistry.h"
 #include "patcher/math/gProb.h"
+#include "patcher/meeting.hpp"
 #include "patcher/math/gTransitionTable.h"
 #include "patcher/sinks.hpp"
+#include "support/alloc_probe.hpp"
 
 using TestHelpers::BangSink;
 using TestHelpers::IntSink;
@@ -1052,6 +1054,28 @@ TEST_SUITE("patcher") {
     CHECK(strays.load() == 0);
     // ...and the walk actually ran rather than sitting on dead ends throughout.
     CHECK(total.load() > BANGS / 2);
+  }
+
+  TEST_CASE("prob: a dump of large numbers allocates nothing (#1721)") {
+    if (!TestHelpers::probeCountsAllocations()) return;
+    REQUIRE(TestHelpers::probeSeesStringAllocations());
+    const std::string longest = "-2147483647 -2147483647 1000000";
+    TestHelpers::meeting::Log log(1);
+    TestHelpers::meeting::Counter counter;
+    YSE::PATCHER::gProb prob;
+    prob.GetInlet(0)->SetList(longest, YSE::T_GUI);
+    TestHelpers::Wire(prob, 2, counter);
+    int allocations = -1;
+    {
+      const TestHelpers::ProbeScope probe;
+      prob.GetInlet(0)->SetList("dump", YSE::T_GUI);
+      allocations = TestHelpers::g_alloc_count.load();
+    }
+    CHECK(allocations == 0);
+    CHECK(counter.count == 1);
+    TestHelpers::Wire(prob, 2, log);
+    prob.GetInlet(0)->SetList("dump", YSE::T_GUI);
+    CHECK(log.Take() == "a(" + longest + ") ");
   }
 
 } // TEST_SUITE

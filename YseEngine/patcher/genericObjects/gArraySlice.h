@@ -95,7 +95,7 @@ namespace YSE {
      *  inlet, the family's rule. No message path allocates, locks or blocks:
      *  the name is resolved on the control thread, the piece is collected
      *  into an ``AtomList`` member reserved at construction and rendered into
-     *  a scratch reserved alongside it, and the stored bounds are atomics. A
+     *  a reserved text of the process, and the stored bounds are atomics. A
      *  piece whose elements together outrun what a cord carries is refused
      *  whole and counted — ``.array.at``'s whole-reply rule; a partial piece
      *  would be truncation by another name.
@@ -168,10 +168,6 @@ namespace YSE {
       // bound on how much list text may travel down a cord — a piece that
       // outruns it is refused whole rather than the send allocating.
       AtomList piece;
-
-      // Render buffer for the piece outlet, reserved to
-      // AtomList::RENDER_CAPACITY at construction.
-      std::string emitScratch;
     };
 
     /**
@@ -305,11 +301,6 @@ namespace YSE {
       // reason.
       AtomList head;
       AtomList tail;
-
-      // Render buffer for both outlets, reserved to
-      // AtomList::RENDER_CAPACITY at construction. One buffer serves both
-      // sends because they are sequential.
-      std::string emitScratch;
     };
 
   } // namespace PATCHER

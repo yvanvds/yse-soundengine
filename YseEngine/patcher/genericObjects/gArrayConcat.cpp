@@ -90,10 +90,9 @@ gArrayJoin::gArrayJoin() : gArrayEndsBase() {
   // emits.
   ADD_PARAM(separator);
 
-  // The allocations the message path would otherwise need, taken here on
-  // the control thread.
+  // The allocation the message path would otherwise need, taken here on the
+  // control thread.
   joined.reserve(JOINED_CAPACITY);
-  AtomList::ReserveRender(emitScratch);
 
   ADD_DESCRIPTION(
       "Joins the elements of a named array into a single word, with an optional separator "
@@ -197,5 +196,5 @@ void gArrayJoin::Ask(YSE::THREAD thread) {
   }
   // Through SendAtom, so the one token leaves as the int, float or symbol
   // it spells — the family's transport convention.
-  SendAtom(outputs[0], joined.data(), joined.size(), emitScratch, thread);
+  SendAtom(outputs[0], joined.data(), joined.size(), turns, thread);
 }

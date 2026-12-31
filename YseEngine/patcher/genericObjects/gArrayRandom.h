@@ -104,7 +104,7 @@ namespace YSE {
      *  family's rule. No message path allocates, locks or blocks: the name is
      *  resolved on the control thread, a draw is ``RandomSource``'s bounded
      *  arithmetic, the element is copied into a fixed buffer under the guard
-     *  and sent after it through a render scratch reserved at construction.
+     *  and sent after it through a reserved text of the process.
      *  Refusals are counted (``Dropped()``), never logged.
      */
     class gArrayRandom : public gArrayEndsBase {
@@ -161,10 +161,6 @@ namespace YSE {
       // gArray's `fetched`, for gArray's reason.
       char fetched[arrayStore::ELEMENT_CAPACITY + 1] = {};
       std::size_t fetchedLength = 0;
-
-      // Render buffer for the element outlet, reserved to
-      // AtomList::RENDER_CAPACITY at construction.
-      std::string emitScratch;
     };
 
   } // namespace PATCHER

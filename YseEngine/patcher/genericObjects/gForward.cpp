@@ -112,23 +112,23 @@ void gForward::RefreshBusPrefix() {
   busPrefix.Bind(p == nullptr ? std::string() : p->ScopedAddressPrefix(), parent);
 }
 
-void gForward::Publish(const BusValue& value, YSE::THREAD physical) {
+void gForward::Publish(const BusValue& value, const std::string& name, YSE::THREAD physical) {
   auto* p = static_cast<patcherImplementation*>(parent);
-  if (!(globalOnly ? p->SendsOnBus(*loadSends, value, destination, physical)
+  if (!(globalOnly ? p->SendsOnBus(*loadSends, value, name, physical)
                    : p->SendsOnBus(*loadSends))) {
     return;
   }
   const INTERNAL::BusOrigin origin = OriginFor(globalOnly, p);
   const std::string& prefix = busPrefix.Get();
   if (physical != YSE::T_DSP) {
-    Bus().publish(prefix + destination, value, physical, origin);
+    Bus().publish(prefix + name, value, physical, origin);
     return;
   }
   // SetName bounds the prefix and SetDestination the rest, so the address
   // always fits; the bus copies it into its queue entry.
   char address[patcherImplementation::MAX_SCOPED_ADDRESS_LENGTH];
   std::size_t length = prefix.copy(address, prefix.size());
-  length += destination.copy(address + length, MAX_NAME_LENGTH);
+  length += name.copy(address + length, MAX_NAME_LENGTH);
   Bus().publishAudio({address, length}, value, origin);
 }
 
@@ -167,49 +167,61 @@ INT_IN(SetDestinationInt) {
 
 BANG_IN(SetBangValue) {
   if (!Addressable()) return;
+  const turnText name(turns);
+  if (name.Get() == nullptr) return;
+  name.Get()->assign(destination);
   auto* p = static_cast<patcherImplementation*>(parent);
   if (!globalOnly) {
-    p->PassBang(destination, thread);
+    p->PassBang(*name.Get(), thread);
   }
   // CallingThread, not the tag: a `.forward` reached from a deferred delivery
   // carries T_GUI on the audio callback, where the bus's parked-publish path
   // takes a mutex and allocates. gSend.cpp carries the full note (issue #690).
   if (busAvailable() && p->CallingThread(thread) == YSE::T_GUI) {
     // Bang on the bus is a monostate publish — only delivered on T_GUI.
-    Publish(BusValue{}, thread);
+    Publish(BusValue{}, *name.Get(), thread);
   }
 }
 
 INT_IN(SetIntValue) {
   if (!Addressable()) return;
+  const turnText name(turns);
+  if (name.Get() == nullptr) return;
+  name.Get()->assign(destination);
   auto* p = static_cast<patcherImplementation*>(parent);
   if (!globalOnly) {
-    p->PassData(value, destination, thread);
+    p->PassData(value, *name.Get(), thread);
   }
   if (busAvailable()) {
-    Publish(BusValue{value}, p->CallingThread(thread));
+    Publish(BusValue{value}, *name.Get(), p->CallingThread(thread));
   }
 }
 
 FLOAT_IN(SetFloatValue) {
   if (!Addressable()) return;
+  const turnText name(turns);
+  if (name.Get() == nullptr) return;
+  name.Get()->assign(destination);
   auto* p = static_cast<patcherImplementation*>(parent);
   if (!globalOnly) {
-    p->PassData(value, destination, thread);
+    p->PassData(value, *name.Get(), thread);
   }
   if (busAvailable()) {
-    Publish(BusValue{value}, p->CallingThread(thread));
+    Publish(BusValue{value}, *name.Get(), p->CallingThread(thread));
   }
 }
 
 LIST_IN(SetListValue) {
   if (!Addressable()) return;
+  const turnText name(turns);
+  if (name.Get() == nullptr) return;
+  name.Get()->assign(destination);
   auto* p = static_cast<patcherImplementation*>(parent);
   if (!globalOnly) {
-    p->PassData(value, destination, thread);
+    p->PassData(value, *name.Get(), thread);
   }
   // Built only when it can be delivered: the variant copy is the allocation.
   if (busAvailable() && p->CallingThread(thread) == YSE::T_GUI) {
-    Publish(BusValue{value}, thread);
+    Publish(BusValue{value}, *name.Get(), thread);
   }
 }

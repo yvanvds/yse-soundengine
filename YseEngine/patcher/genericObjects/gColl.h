@@ -1,6 +1,7 @@
 #pragma once
 #include "../io/fileScheduler.h"
 #include "../namedStore.h"
+#include "../objectTurns.h"
 #include "../pObject.h"
 #include "../startWrites.h"
 #include <atomic>
@@ -458,9 +459,11 @@ namespace YSE {
      *  Exclusion is ``.value``'s: ``busy`` is claimed with a single
      *  ``exchange`` and whoever loses **drops** its operation rather than
      *  spinning. A ``std::mutex`` is out (nothing on an audio path blocks) and
-     *  a seqlock cannot work for a writer. The guard is never held across a
-     *  send: everything an outlet needs is copied into buffers reserved at
-     *  construction, the guard is released, and only then does the message go
+     *  a seqlock cannot work for a writer. That is between objects that share a
+     *  collection: messages of two threads that meet in one object take turns
+     *  (``objectTurns``, issue #1714). The guard is never held across a
+     *  send: everything an outlet needs is copied into reserved texts that are of
+     *  that send alone, the guard is released, and only then does the message go
      *  out — so a patch that wires an outlet back into this object's inlet
      *  finds the store free rather than dropping its own message. ``dump``
      *  takes the guard once per entry for the same reason.
@@ -578,6 +581,10 @@ namespace YSE {
 
     _PARM_CLEAR
     _PARM_PARSE
+
+    objectTurns* Turns() override {
+      return &turns;
+    }
 
     /** @brief Most entries the collection holds — ``collStore::MAX_ENTRIES``. */
     static constexpr std::size_t MAX_ENTRIES = collStore::MAX_ENTRIES;
@@ -858,14 +865,14 @@ namespace YSE {
     // fit. Guard held.
     static bool MergeInto(Entry& entry, const char* data, std::size_t length);
 
-    // Copy the 1-based element `position` of `value` into `sendValue`. False
+    // Copy the 1-based element `position` of `value` into `element`. False
     // when `value` has no such element. Guard held.
-    bool CaptureElement(const std::string& value, int position);
+    static bool CaptureElement(const std::string& value, int position, std::string& element);
 
     // Scan element `position` of every entry and copy the lowest (or highest)
-    // numeric one into `sendValue`. False when no entry has a number there.
+    // numeric one into `element`. False when no entry has a number there.
     // Guard held.
-    bool CaptureExtreme(int position, bool wantMax);
+    bool CaptureExtreme(int position, bool wantMax, std::string& element) const;
 
     // Reorder storage. `ascending` is Max's first argument (-1) against its
     // second (1); `element` is Max's second — -1 for the address, 0 or 1 for
@@ -975,14 +982,7 @@ namespace YSE {
     // `.cycle`'s `thresh` and `.bucket`'s `freeze` are the same kind of thing.
     std::size_t pointer = 0;
 
-    // What a send is made from, reserved at construction. Copies rather than
-    // the entry itself: the send path is synchronous, so handing an outlet the
-    // stored string would let a patch that writes to this object from
-    // downstream mutate the very message still being fanned out.
-    std::string sendValue;
-    std::string sendAddress;
-    bool sendNumeric = false;
-    int sendIndex = 0;
+    objectTurns turns;
 
     // Where `sub` / `nsub` splice an element before the result is written back
     // over the entry. Reserved to VALUE_CAPACITY at construction; a splice that

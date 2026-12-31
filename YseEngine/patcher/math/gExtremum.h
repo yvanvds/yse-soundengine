@@ -1,4 +1,5 @@
 #pragma once
+#include "../coldInt.h"
 #include "../pObject.h"
 #include <cmath>
 #include <string>
@@ -273,7 +274,7 @@ namespace YSE {
 
       /** @brief The stored value inlet-0 numbers are compared against. */
       float Comparand() const {
-        return comparand;
+        return comparand.Get();
       }
 
       /** @brief What the outlet last carried, and what a bang re-sends. */
@@ -311,11 +312,11 @@ namespace YSE {
 
       // The sticky right operand. Moved by inlet 1 and by a list of two or
       // more numbers; never by a scalar on inlet 0.
-      float comparand;
+      coldFloat comparand;
 
       // The most recent output, which is what a bang re-sends. Seeded from
       // `initial` rather than left at 0 so the first bang has an answer.
-      float lastOutput;
+      aFlt lastOutput;
     };
 
     EXTREMUM_CLASS(gMaximum, YSE::OBJ::G_MAXIMUM)

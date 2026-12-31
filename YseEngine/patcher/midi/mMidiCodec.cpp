@@ -6,6 +6,7 @@
 
 #include "../pListArgs.h"
 #include "../pObjectList.hpp"
+#include "../sendTexts.h"
 #include "sendingScope.h"
 
 #include <cstddef>
@@ -401,6 +402,8 @@ CONSTRUCT() {
 
   ADD_OUT_LIST;
 
+  ProcessTexts<RAW_TEXT>(); // allocated here and not by the first message
+
   ADD_DESCRIPTION("Builds raw MIDI messages from notes, controllers, program changes, pressure and "
                   "pitch bend. The inverse of .midiparse; each message leaves as a list of byte "
                   "values.");
@@ -487,14 +490,7 @@ LIST_IN(FormatList) {
 }
 
 void mMidiFormat::Raw(const std::string& bytes, YSE::THREAD thread) {
-  // The one message that is too long to be built on the stack.
-  const sendTexts::lease lease(texts);
-  std::string* const text = lease.Get();
-  if (text == nullptr) {
-    dropped.fetch_add(1, std::memory_order_relaxed);
-    return;
-  }
-  text->clear();
+  int message[RAW_MAX_BYTES];
   std::size_t cursor = 0;
   int count = 0;
   int number = 0;
@@ -508,11 +504,26 @@ void mMidiFormat::Raw(const std::string& bytes, YSE::THREAD thread) {
       refused = true;
       continue;
     }
-    AppendNumber(*text, number);
-    count++;
+    message[count++] = number;
   }
   if (refused) dropped.fetch_add(1, std::memory_order_relaxed);
-  if (count > 0) outputs[0].SendList(*text, thread);
+  if (count == 0) return;
+  if (count <= 3) {
+    // As every other message here, so a note-off does not depend on what others send.
+    outputs[0].SendList(FormatIntList(message, count), thread);
+    return;
+  }
+
+  const sendTexts::lease lease(ProcessTexts<RAW_TEXT>());
+  std::string* const text = lease.Get();
+  if (text == nullptr) {
+    dropped.fetch_add(1, std::memory_order_relaxed);
+    return;
+  }
+  text->clear();
+  for (int i = 0; i < count; i++)
+    AppendNumber(*text, message[i]);
+  outputs[0].SendList(*text, thread);
 }
 
 void mMidiFormat::Two(int inlet, int first, int second, YSE::THREAD thread) {

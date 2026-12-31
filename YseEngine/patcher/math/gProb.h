@@ -83,10 +83,10 @@ namespace YSE {
      *  particular the weighted choice is a prefix-sum scan rather than the
      *  usual "draw again until it lands somewhere" rejection loop, whose
      *  running time has no upper bound. ``Calculate()`` does nothing at all:
-     *  the object is driven by its inlets, not by the DSP tick. ``dump`` is the
-     *  one exception worth naming — it formats a string per entry, so it
-     *  belongs on the control thread, like every other list-sending object in
-     *  the patcher.
+     *  the object is driven by its inlets, not by the DSP tick. ``dump`` writes
+     *  its entries in a text that was reserved beforehand and is of that dump
+     *  alone (``ProcessTexts``, issue #1721). Only when none of those is left
+     *  does it send nothing.
      *
      *  ### Seeding
      *
@@ -116,7 +116,7 @@ namespace YSE {
     }
 
   private:
-    // Sends every stored entry out outlet 2. Control thread: formats strings.
+    // Sends every stored entry out outlet 2.
     void Dump(YSE::THREAD thread);
 
     // Creation seed. 0 means "pick a stream for me" — see the class docs.

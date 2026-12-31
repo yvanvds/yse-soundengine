@@ -47,10 +47,6 @@ gArrayConvertBase::gArrayConvertBase(bool typedOutlet) : gArrayEndsBase() {
     ADD_OUT_LIST;
   }
   ADD_OUT_BANG;
-
-  // The allocation the send path would otherwise need, taken here on the
-  // control thread.
-  AtomList::ReserveRender(emitScratch);
 }
 
 BANG_IN(BangIn) {
@@ -134,7 +130,7 @@ void gArrayToList::Deliver(std::size_t lost, YSE::THREAD thread) {
   }
   // Through SendAtoms, so an array of one element sends that element rather
   // than a list of one — the patcher's transport rule.
-  SendAtoms(outputs[0], emitList, emitScratch, thread);
+  SendAtoms(outputs[0], emitList, turns, thread);
 }
 
 // ─── .array.tostring ──────────────────────────────────────────────────────────
@@ -168,8 +164,10 @@ void gArrayToString::Deliver(std::size_t lost, YSE::THREAD thread) {
   }
   // Rendered whole and sent as text, whatever it spells — never through
   // SendAtoms, whose single-atom retyping is exactly what a string is not.
-  emitList.Render(emitScratch);
-  outputs[0].SendList(emitScratch, thread);
+  const turnText text(turns);
+  if (text.Get() == nullptr) return;
+  emitList.Render(*text.Get());
+  outputs[0].SendList(*text.Get(), thread);
 }
 
 // ─── .array.tosymbol ──────────────────────────────────────────────────────────
@@ -208,10 +206,11 @@ void gArrayToSymbol::Deliver(std::size_t lost, YSE::THREAD thread) {
   }
   // Butted, not spaced: the collapse that makes one token is the whole
   // difference from .array.tostring. The butted text can only be shorter
-  // than the collected list text, so the reserve taken at construction
-  // covers it and nothing here allocates.
-  emitScratch.clear();
+  // than the collected list text, so it always fits and nothing here
+  // allocates.
+  const turnText text(turns);
+  if (text.Get() == nullptr) return;
   for (std::size_t i = 0; i < emitList.Size(); i++)
-    emitScratch.append(emitList.AtomText(i), emitList.AtomLength(i));
-  outputs[0].SendList(emitScratch, thread);
+    text.Get()->append(emitList.AtomText(i), emitList.AtomLength(i));
+  outputs[0].SendList(*text.Get(), thread);
 }

@@ -277,10 +277,6 @@ gArrayRemove::gArrayRemove() : gArrayPositionBase() {
   ADD_OUT_ANY;
   ADD_OUT_BANG;
 
-  // The allocation the send path would otherwise need, taken here on the
-  // control thread.
-  AtomList::ReserveRender(emitScratch);
-
   ADD_DESCRIPTION(
       "Removes the element at a position from a named array and outputs it; later elements "
       "move down. A position the array does not have bangs the miss outlet.");
@@ -379,5 +375,5 @@ void gArrayRemove::Remove(std::size_t position, YSE::THREAD thread) {
   }
   // Through SendAtom, so the element leaves as the int, float or symbol it
   // spells — the patcher's transport rule.
-  SendAtom(outputs[0], fetched, fetchedLength, emitScratch, thread);
+  SendAtom(outputs[0], fetched, fetchedLength, turns, thread);
 }

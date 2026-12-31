@@ -1,4 +1,6 @@
 #include "inlet.h"
+#include "objectTurns.h"
+#include "openEvent.h"
 #include "outlet.h"
 #include "pObject.h"
 #include "graphState.h"
@@ -84,7 +86,7 @@ messageEventScope::~messageEventScope() {
   // outside any inlet — would inherit a stale id and read as part of an
   // event that has already finished. A nested scope finds the id it came in
   // with, which is the caller's.
-  --tDispatchDepth;
+  if (--tDispatchDepth == 0) openEvent::Over();
   tEventId = previous_;
 }
 
@@ -174,40 +176,117 @@ void inlet::RegisterSignal() {
 }
 
 void inlet::SetInt(int value, YSE::THREAD thread) {
-  if (onInt) {
-    // Everything this message goes on to cause is dispatched inside the
-    // handler below, so the scope covers the whole stimulus. See the top of
-    // this file. Opened only once a handler is known to exist: an inlet that
-    // does not take this message type cannot start a cascade.
-    messageEventScope event;
-    onInt(value, position, thread);
-    if (active) {
-      if (obj->IsDSPObject() && thread == T_GUI) return;
-      obj->CalculateIfReady(thread);
-    }
+  if (!onInt) return;
+  // Everything this message goes on to cause is dispatched inside the
+  // handler below, so the scope covers the whole stimulus. See the top of
+  // this file. Opened only once a handler is known to exist: an inlet that
+  // does not take this message type cannot start a cascade.
+  messageEventScope event;
+  if (objectTurns* const turns = obj->Turns()) {
+    turns->Take(*obj, {nullptr, 0, position, objectTurns::INT, value}, thread);
+    return;
   }
+  onInt(value, position, thread);
+  CalculateAfter(thread);
 }
 
 void inlet::SetBang(YSE::THREAD thread) {
-  if (onBang) {
-    messageEventScope event;
-    onBang(position, thread);
-    if (active) {
-      if (obj->IsDSPObject() && thread == T_GUI) return;
-      obj->CalculateIfReady(thread);
-    }
+  if (!onBang) return;
+  messageEventScope event;
+  if (objectTurns* const turns = obj->Turns()) {
+    turns->Take(*obj, {nullptr, 0, position, objectTurns::BANG}, thread);
+    return;
   }
+  onBang(position, thread);
+  CalculateAfter(thread);
 }
 
 void inlet::SetFloat(float value, YSE::THREAD thread) {
-  if (onFloat) {
-    messageEventScope event;
-    onFloat(value, position, thread);
-    if (active) {
-      if (obj->IsDSPObject() && thread == T_GUI) return;
-      obj->CalculateIfReady(thread);
-    }
+  if (!onFloat) return;
+  messageEventScope event;
+  if (objectTurns* const turns = obj->Turns()) {
+    turns->Take(*obj, {nullptr, 0, position, objectTurns::FLOAT, 0, value}, thread);
+    return;
   }
+  onFloat(value, position, thread);
+  CalculateAfter(thread);
+}
+
+void inlet::CalculateAfter(YSE::THREAD thread) {
+  if (!active) return;
+  if (obj->IsDSPObject() && thread == T_GUI) return;
+  obj->CalculateIfReady(thread);
+}
+
+void inlet::Deliver(const textMessage& message, YSE::THREAD thread) {
+  switch (message.what) {
+  case objectTurns::BANG:
+    onBang(position, thread);
+    break;
+  case objectTurns::INT:
+    onInt(message.number, position, thread);
+    break;
+  case objectTurns::FLOAT:
+    onFloat(message.real, position, thread);
+    break;
+  case objectTurns::LIST:
+    onList(*message.whole, position, thread);
+    break;
+  default:
+    obj->SetMessage(*message.whole, message.real);
+    break;
+  }
+  CalculateAfter(thread);
+}
+
+namespace {
+  // Carries out the messages of an object that takes turns, for textTurns.
+  struct deliverer {
+    pObject& object;
+    objectTurns& turns;
+
+    void Carry(const textMessage& message, YSE::THREAD thread) const {
+      inlet& in = *object.GetInlet(message.inlet);
+      const bool hasText = message.what == objectTurns::LIST || message.what == objectTurns::WORDS;
+      if (!hasText || message.whole != nullptr) {
+        in.Deliver(message, thread);
+        return;
+      }
+      // It waited, so what is left of it is a copy without a string.
+      const turnText text(turns);
+      if (text.Get() == nullptr) return;
+      text.Get()->assign(message.text, message.length);
+      textMessage complete = message;
+      complete.whole = text.Get();
+      in.Deliver(complete, thread);
+    }
+  };
+} // namespace
+
+void objectTurns::Take(pObject& object, const textMessage& message, YSE::THREAD thread) {
+  // Before the turn: it is this thread that is in the event, and another one can carry it out.
+  if (keeps_ == cold::OF_EVENT && message.inlet != 0) {
+    if (message.what == INT) SetOwn(message.inlet, static_cast<float>(message.number));
+    if (message.what == FLOAT) SetOwn(message.inlet, message.real);
+  }
+  deliverer delivers{object, *this};
+  if (!turns_.SendNested(delivers, message, thread)) CountDrop();
+}
+
+bool objectTurns::Own(int inlet, float& value) const {
+  int bits = 0;
+  if (!coldRow::Get(this, static_cast<std::size_t>(inlet), bits)) return false;
+  std::memcpy(&value, &bits, sizeof value);
+  return true;
+}
+
+void objectTurns::SetOwn(int inlet, float value) {
+  // Only the addresses count, and they have to be of this object.
+  static_assert(sizeof(objectTurns) >= static_cast<std::size_t>(kExprMaxVars));
+  int bits = 0;
+  static_assert(sizeof bits == sizeof value);
+  std::memcpy(&bits, &value, sizeof bits);
+  coldRow::Set(this, static_cast<std::size_t>(inlet), bits);
 }
 
 void inlet::SetList(const std::string& value, YSE::THREAD thread) {
@@ -238,11 +317,13 @@ void inlet::SetList(const std::string& value, YSE::THREAD thread) {
   }
   if (onList) {
     messageEventScope event;
-    onList(value, position, thread);
-    if (active) {
-      if (obj->IsDSPObject() && thread == T_GUI) return;
-      obj->CalculateIfReady(thread);
+    if (objectTurns* const turns = obj->Turns()) {
+      turns->Take(*obj, {value.data(), value.size(), position, objectTurns::LIST, 0, 0.f, &value},
+                  thread);
+      return;
     }
+    onList(value, position, thread);
+    CalculateAfter(thread);
     return;
   }
   // No list handler, but a command channel (issue #1195). Text a host passes
@@ -400,11 +481,14 @@ void inlet::SetMessage(const std::string& message, YSE::THREAD thread, float val
   if (!obj->HandlesMessages()) return;
 
   messageEventScope event;
-  obj->SetMessage(message, value);
-  if (active) {
-    if (obj->IsDSPObject() && thread == T_GUI) return;
-    obj->CalculateIfReady(thread);
+  if (objectTurns* const turns = obj->Turns()) {
+    turns->Take(*obj,
+                {message.data(), message.size(), position, objectTurns::WORDS, 0, value, &message},
+                thread);
+    return;
   }
+  obj->SetMessage(message, value);
+  CalculateAfter(thread);
 }
 
 unsigned int inlet::DspSourceCount() const {

@@ -1,5 +1,6 @@
 #pragma once
 #include "gExtremum.h"
+#include <atomic>
 #include <string>
 
 // Declares one member of the running-extreme family (issue #463).
@@ -266,7 +267,8 @@ namespace YSE {
       void Reseed(float value, YSE::THREAD thread);
 
       // Replace the extreme without saying anything. `reset` and `set <n>`.
-      void Store(float value);
+      // Returns what is stored.
+      float Store(float value);
 
       // The two flag outlets, sent right to left ahead of the value outlet.
       void Report(bool isNew, YSE::THREAD thread);
@@ -282,7 +284,7 @@ namespace YSE {
 
       // The running extreme. Always finite: every path into it goes through
       // ExtremumSanitize.
-      float extreme;
+      aFlt extreme;
     };
 
     RUNNING_EXTREMUM_CLASS(gPeak, YSE::OBJ::G_PEAK)

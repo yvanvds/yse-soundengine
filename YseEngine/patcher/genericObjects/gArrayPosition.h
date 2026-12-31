@@ -257,10 +257,6 @@ namespace YSE {
       // gArray's `fetched`, for gArray's reason.
       char fetched[arrayStore::ELEMENT_CAPACITY + 1] = {};
       std::size_t fetchedLength = 0;
-
-      // Render buffer for the element outlet, reserved to
-      // AtomList::RENDER_CAPACITY at construction.
-      std::string emitScratch;
     };
 
   } // namespace PATCHER

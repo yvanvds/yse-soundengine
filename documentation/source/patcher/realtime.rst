@@ -246,10 +246,11 @@ callback (see :doc:`host_io`).
 
 **One object can be reached from two threads at once.** A host
 ``pHandle::SetFloatData`` into an object can run while the audio thread
-delivers a queued value to the same object. Objects with state that must stay
-consistent protect it with a guard that never waits: the second thread's
-message is dropped and counted (see `Refusals`_). Named stores that several
-objects share are covered in :doc:`data`.
+delivers a queued value to the same object. In most objects with state that must
+stay consistent, the two messages take turns: the thread that came first also
+carries out the message of the other one, so no thread waits and both messages
+count. A message is dropped and counted (see `Refusals`_) only when too many are
+waiting. Named stores that several objects share are covered in :doc:`data`.
 
 .. rubric:: The thread tag is not the thread
 
@@ -294,8 +295,8 @@ What the engine's objects do instead:
   thread, and queues each message for a MIDI sender thread to send
   (see :doc:`midi`).
 - **Guard, don't wait.** When two threads could reach the same state, the
-  object uses a test-and-set flag. The thread that loses drops its message
-  and counts it.
+  object uses a test-and-set flag. The thread that loses leaves its message for
+  the other one to carry out, or drops it and counts it.
 - **Log through the queue.** ``.print`` does not write to the log. It copies
   the line into a lock-free queue that the update thread empties (see
   :doc:`host_io`).

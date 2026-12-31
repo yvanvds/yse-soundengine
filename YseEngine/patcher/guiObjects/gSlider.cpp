@@ -58,8 +58,6 @@ CONSTRUCT() {
 
   ADD_OUT_FLOAT;
 
-  value = 0.f;
-
   ADD_DESCRIPTION("A slider holding a position from 0 to 1. A number sets the position, clamped to "
                   "that range, and sends it; a bang sends it again.");
   ADD_CATEGORY(pCategory::GUI);
@@ -73,7 +71,7 @@ CONSTRUCT() {
 void gSlider::Store(float value) {
   if (value < 0.f) value = 0.f;
   if (value > 1.f) value = 1.f;
-  this->value = value;
+  this->value.Set(value);
 }
 
 INT_IN(SetInt) {
@@ -126,9 +124,9 @@ LIST_IN(SetList) {
 }
 
 GUI_VALUE() {
-  return std::to_string(value.load());
+  return std::to_string(value.Get());
 }
 
 CALC() {
-  outputs[0].SendFloat(value, thread);
+  outputs[0].SendFloat(value.Get(), thread);
 }

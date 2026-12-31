@@ -1,6 +1,8 @@
 #include "gVexpr.h"
 #include "../pObjectList.hpp"
 #include "../../implementations/logImplementation.h"
+#include <algorithm>
+#include <cstring>
 
 using namespace YSE::PATCHER;
 
@@ -11,6 +13,11 @@ namespace {
   // Inlet labels follow the placeholders rather than the ports: an expression
   // author counts $1..$9, not 0..8.
   const char* const kInletLabels[] = {"$1", "$2", "$3", "$4", "$5", "$6", "$7", "$8", "$9"};
+
+  // What a textMessage is, in `what`.
+  constexpr int kBang = 0;
+  constexpr int kNumber = 1;
+  constexpr int kList = 2;
 
 } // namespace
 
@@ -38,10 +45,7 @@ CONSTRUCT() {
 
   ADD_PARAM(expression);
 
-  // The one allocation the output path would otherwise need. Every element is
-  // at most kExprValueTextMax - 1 characters and they are joined by single
-  // spaces, so this is an upper bound on any list the object can send.
-  result.reserve((std::size_t)kVexprMaxList * (std::size_t)kExprValueTextMax);
+  ProcessTexts<TEXT_CAPACITY>(); // allocated here and not by the first list
 
   ResizeStorage();
 
@@ -66,7 +70,8 @@ void gVexpr::ResizeStorage() {
   // at construction or in ParseParams, never while a list is being mapped.
   lists.assign((std::size_t)inputs.size() * (std::size_t)kVexprMaxList, 0.f);
   for (int i = 0; i < kExprMaxVars; i++) {
-    counts[i] = 1; // "never received" evaluates as a single 0, as in Max
+    counts[i].Set(1); // "never received" evaluates as a single 0, as in Max
+    singles[i].Set(0.f);
   }
 }
 
@@ -125,87 +130,140 @@ PARM_PARSE() {
 
 void gVexpr::Store(float value, int inlet) {
   if (inlet < 0 || inlet >= (int)inputs.size()) return;
-  Slot(inlet)[0] = value;
-  counts[inlet] = 1;
+  singles[inlet].Set(value);
+  counts[inlet].Set(1);
 }
 
 FLOAT_IN(SetFloat) {
-  Store(value, inlet);
+  textMessage message;
+  message.inlet = inlet;
+  message.what = kNumber;
+  message.real = value;
+  Send(message, thread);
 }
 
 INT_IN(SetInt) {
-  Store((float)value, inlet);
+  SetFloat((float)value, inlet, thread);
 }
 
 BANG_IN(SetBang) {
-  // Nothing to store; inlet 0 is active, so the evaluation follows.
+  textMessage message;
+  message.inlet = inlet;
+  message.what = kBang;
+  Send(message, thread);
 }
 
 LIST_IN(SetList) {
+  textMessage message;
+  message.text = value.c_str();
+  message.length = value.size();
+  message.inlet = inlet;
+  message.what = kList;
+  message.whole = &value;
+  Send(message, thread);
+}
+
+void gVexpr::Send(const textMessage& message, YSE::THREAD thread) {
+  // Nested too: a result that comes back to a cold inlet is stored, as in an
+  // expression that adds to its own last result.
+  if (!turns.SendNested(*this, message, thread)) dropped.fetch_add(1, std::memory_order_relaxed);
+}
+
+void gVexpr::Carry(const textMessage& message, YSE::THREAD thread) {
+  if (message.what == kNumber)
+    Store(message.real, message.inlet);
+  else if (message.what == kList)
+    StoreList(message);
+  if (message.inlet == 0) Evaluate(thread);
+}
+
+void gVexpr::StoreList(const textMessage& message) {
+  const int inlet = message.inlet;
   if (inlet < 0 || inlet >= (int)inputs.size()) return;
+
+  // The copy of a message that waited is not terminated, and the parser below
+  // stops at a terminator.
+  char copy[waitingText::CAPACITY + 1];
+  const char* text = message.text;
+  if (message.whole == nullptr) {
+    const std::size_t length = std::min(message.length, waitingText::CAPACITY);
+    std::memcpy(copy, message.text, length);
+    copy[length] = '\0';
+    text = copy;
+  }
 
   // Parsed with strtof over the characters rather than by splitting into
   // strings: a list can arrive on the audio thread, where an allocation is not
   // allowed. Items past kVexprMaxList are dropped, matching the way Max's
   // maxsize truncates.
-  const int count = ExprParseFloatList(value.c_str(), Slot(inlet), kVexprMaxList);
+  const int count = ExprParseFloatList(text, Slot(inlet), kVexprMaxList);
 
   // A list with nothing numeric in it leaves the stored list alone rather than
   // emptying the inlet — there is no such thing as a zero-element inlet here,
   // and silently substituting 0 would be worse than ignoring the message.
-  if (count > 0) counts[inlet] = count;
+  if (count <= 0) return;
+  singles[inlet].Set(Slot(inlet)[0]);
+  counts[inlet].Set(count);
 }
 
-CALC() {
+void gVexpr::Evaluate(YSE::THREAD thread) {
   const int inlets = (int)inputs.size();
 
   // How many times to evaluate: the shortest list among the inlets the
   // expression reads. An inlet holding a single item is a scalar and does not
   // take part — it is broadcast instead.
   int elements = 0;
+  int stored[kExprMaxVars] = {};
   for (int i = 0; i < inlets; i++) {
+    stored[i] = counts[i].Get();
     if (!program.UsesInlet(i)) continue;
-    const int c = counts[i];
+    const int c = stored[i];
     if (c <= 1) continue;
     if (elements == 0 || c < elements) elements = c;
   }
   if (elements < 1) elements = 1; // all scalars, or an expression with no placeholder
 
   // The entire RT budget from here: one walk of the pre-compiled program per
-  // element over a stack in this frame, the digits appended to a buffer that
-  // was reserved at construction, then one Send. No parsing, no allocation, no
-  // lock, no I/O.
-  float vars[kExprMaxVars] = {};
-  ExprValue last;
-  result.clear();
-
-  for (int e = 0; e < elements; e++) {
+  // element over a stack in this frame, the digits appended to a text that was
+  // reserved before, then one Send. No parsing, no allocation, no lock, no I/O.
+  const auto evaluate = [&](int e) {
+    float vars[kExprMaxVars] = {};
     for (int i = 0; i < inlets; i++) {
-      const int c = counts[i];
+      const int c = stored[i];
       // Clamped rather than assumed: a *referenced* inlet always has e < c by
       // the loop bound above, but an unreferenced one may hold a shorter list.
-      const int index = (c > 1) ? (e < c ? e : c - 1) : 0;
-      vars[i] = Slot(i)[index];
+      vars[i] = (c > 1) ? Slot(i)[e < c ? e : c - 1] : singles[i].Get();
     }
-    last = program.Evaluate(vars);
-
-    if (elements == 1) break; // sent as a bare int or float instead
-
-    if (e != 0) result += ' ';
-    char text[kExprValueTextMax];
-    const int length = ExprFormatValue(last, text, kExprValueTextMax);
-    result.append(text, (std::size_t)length);
-  }
+    return program.Evaluate(vars);
+  };
 
   if (elements == 1) {
     // "If the input in one of the inlets was a single number rather than a
     // list ... a single result is sent out as a float rather than a list."
-    if (last.isInt) {
-      outputs[0].SendInt(last.AsInt(), thread);
+    const ExprValue only = evaluate(0);
+    if (only.isInt) {
+      outputs[0].SendInt(only.AsInt(), thread);
     } else {
-      outputs[0].SendFloat(last.AsFloat(), thread);
+      outputs[0].SendFloat(only.AsFloat(), thread);
     }
     return;
   }
-  outputs[0].SendList(result, thread);
+
+  // The text is of this send alone: a result that comes back to an inlet makes
+  // another one while this one is handed out.
+  const sendTexts::lease lease(ProcessTexts<TEXT_CAPACITY>());
+  std::string* const result = lease.Get();
+  if (result == nullptr) {
+    dropped.fetch_add(1, std::memory_order_relaxed);
+    return;
+  }
+  result->clear();
+
+  for (int e = 0; e < elements; e++) {
+    if (e != 0) result->push_back(' ');
+    char text[kExprValueTextMax];
+    const int length = ExprFormatValue(evaluate(e), text, kExprValueTextMax);
+    result->append(text, (std::size_t)length);
+  }
+  outputs[0].SendList(*result, thread);
 }

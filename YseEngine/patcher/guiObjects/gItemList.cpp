@@ -189,11 +189,9 @@ void gItemListBase::ShapeItems() {
   for (int i = 0; i < itemCount; i++)
     flags[i].store(0, std::memory_order_relaxed);
 
-  current.store(0, std::memory_order_relaxed);
+  current.Set(0);
 
-  // The one allocation an outlet-2 send would otherwise need: one flag and one
-  // separator per item in multi select, one rendered int in single select.
-  stateText.reserve(multi ? (std::size_t)itemCount * 2 : (std::size_t)FORMAT_INT_WIDTH);
+  ProcessTexts<STATE_CAPACITY>(); // allocated here and not by the first message
 }
 
 PARM_CLEAR() {
@@ -212,7 +210,7 @@ PARM_PARSE() {
 int gItemListBase::Index() const {
   // Bounded on the way out as well as in, `.incdec`'s rule: every value this
   // object reports must name an item it actually has.
-  const int at = current.load(std::memory_order_relaxed);
+  const int at = current.Get();
   if (at < 0) return 0;
   if (at >= itemCount) return itemCount - 1;
   return at;
@@ -238,10 +236,10 @@ void gItemListBase::Touch(int item) {
   if (multi) {
     // A click toggles: with several items selectable at once there is no other
     // reading of "the user picked this one again".
-    const int now = flags[(std::size_t)item].load(std::memory_order_relaxed);
-    flags[(std::size_t)item].store(now != 0 ? 0 : 1, std::memory_order_relaxed);
+    // In one step, so that no click is lost when two threads click (#1716).
+    flags[(std::size_t)item].fetch_xor(1, std::memory_order_relaxed);
   }
-  current.store(item, std::memory_order_relaxed);
+  current.Set(item);
 }
 
 void gItemListBase::StoreFlag(int item, float value) {
@@ -252,7 +250,7 @@ void gItemListBase::StoreFlag(int item, float value) {
   flags[(std::size_t)item].store(value == 0.f ? 0 : 1, std::memory_order_relaxed);
   // The object points at the item the message was about, whether it turned it on
   // or off.
-  current.store(item, std::memory_order_relaxed);
+  current.Set(item);
 }
 
 int gItemListBase::LowestSelected() const {
@@ -371,14 +369,13 @@ LIST_IN(ListIn) {
   // No single item was touched, so the object points at the first one that ended
   // up selected; a write that selected nothing leaves the pointer where it was.
   const int lowest = LowestSelected();
-  if (lowest >= 0) current.store(lowest, std::memory_order_relaxed);
+  if (lowest >= 0) current.Set(lowest);
 }
 
 // ─── the GUI value protocol (issue #551) ──────────────────────────────────────
 
 GUI_VALUE() {
-  // A local rather than stateText: that buffer belongs to the send path on the
-  // audio thread, and this runs on the host thread. One call, one allocation —
+  // This runs on the host thread. One call, one allocation —
   // which is what the protocol asks a bulk read to be.
   if (!multi) {
     char digits[FORMAT_INT_WIDTH];
@@ -423,28 +420,29 @@ CALC() {
   // is in flight.
   const int at = Index();
 
-  // Filled immediately before the send rather than kept between sends: the send
-  // path is synchronous, so a patch looping an outlet back into the inlet
-  // re-enters here inside SendList, and a buffer filled any earlier would be the
-  // inner message's by the time this one was read (`.funnel`'s lesson). Into
-  // memory reserved by ShapeItems(), so nothing here allocates.
-  stateText.clear();
-  if (multi) {
-    for (int i = 0; i < itemCount; i++) {
-      if (i > 0) stateText.push_back(' ');
-      stateText.push_back(IsSelected(i) ? '1' : '0');
+  // The text is of this send alone: another thread, or a cord back to the inlet, can send
+  // while this one is handed out (#1716).
+  const sendTexts::lease lease(ProcessTexts<STATE_CAPACITY>());
+  std::string* const stateText = lease.Get();
+  if (stateText != nullptr) {
+    if (multi) {
+      stateText->clear();
+      for (int i = 0; i < itemCount; i++) {
+        if (i > 0) stateText->push_back(' ');
+        stateText->push_back(IsSelected(i) ? '1' : '0');
+      }
+    } else {
+      char digits[FORMAT_INT_WIDTH];
+      const std::size_t written = WriteInt(at, digits);
+      stateText->assign(digits, written);
     }
-  } else {
-    char digits[FORMAT_INT_WIDTH];
-    const std::size_t written = WriteInt(at, digits);
-    stateText.assign(digits, written);
   }
 
   // Right to left, `.trigger`'s ordering guarantee: the whole state first, then
   // the name, then the index — so both are in hand by the time the index lands
   // on a hot inlet downstream. The name is the object's own stored copy, which
   // is sound because the item list cannot change under a send.
-  outputs[2].SendList(stateText, thread);
+  if (stateText != nullptr) outputs[2].SendList(*stateText, thread);
   outputs[1].SendList(Label(at), thread);
   outputs[0].SendInt(at, thread);
 }

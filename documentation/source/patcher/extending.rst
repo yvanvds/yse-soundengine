@@ -458,12 +458,18 @@ allocation, no lock, no I/O, no log line. In practice:
 - **Parse without allocating.** Walk a list's ``const std::string&`` in place.
   ``.swap`` reads its two numbers with ``ReadNumericToken`` and
   ``TokenLooksLikeFloat`` from ``pListArgs.h``, into locals on the stack.
-- **Guard shared state without waiting.** If two threads can reach the same
-  state (a host ``pHandle::SetFloatData`` while the audio thread delivers a
-  queued value), protect it with a test-and-set flag, and drop the message
-  when the flag is taken. The stateful objects each declare a small
-  ``storeGuard`` class for this (``.coll``, ``.funbuff``, ``.table`` and
-  others). State that a GUI polls from the host must be atomic.
+- **Guard shared state without waiting.** Two threads can send to one object at
+  the same moment (a host ``pHandle::SetFloatData`` while the audio thread
+  delivers a queued value). Give an object with state an ``objectTurns`` member
+  (``objectTurns.h``) and return it from ``Turns()``, as ``.trigger`` does. Its
+  handlers then run one at a time: the thread that came first also carries out
+  the message of the other one. Only a message that comes back from an outlet
+  still arrives inside the send it came from. So send a text from a
+  ``turnText``, not from a member that this message can change.
+- **Guard what is not a message.** Contents that a save or a file result also
+  reads or changes need a test-and-set flag of their own, that never waits:
+  ``.coll``, ``.funbuff`` and ``.table`` each declare a small ``storeGuard``
+  class for this. State that a GUI polls from the host must be atomic.
 - **A store with a name can wait, offline.** In an offline render the guard of a
   ``storeBinding`` waits until the sounds before this one are done, when other
   patches use the store too (issue `#1689

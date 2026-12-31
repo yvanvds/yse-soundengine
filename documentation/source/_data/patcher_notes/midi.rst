@@ -517,6 +517,13 @@ newest. A float is truncated to an int. The store holds at most 256 pairs; a
 store past that is refused, and the armed y is still used up. Nothing is
 saved with the patch.
 
+Two sources can use one ``.offer`` at the same time, such as the host and a
+sequencer in the patch. A y that is armed waits for the x of its own *logical
+event* (see :doc:`/patcher/messages`), and the x of another source is a lookup
+in the meantime. Two host calls are two events, and between these an x of
+another source can take the y. So a host that is not the only source stores a
+pair as one list, ``60 72``.
+
 .. patcher-object:: .pgmin
 
 Programs are reported as 1-128, one more than the value on the wire, which

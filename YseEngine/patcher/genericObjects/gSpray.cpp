@@ -139,9 +139,6 @@ void gSpray::ShapePorts() {
     ADD_OUT_ANY;
     outputs.back().SetDoc(OutletLabel(i), kOutletDoc, "any");
   }
-
-  // The one allocation a list-mode send would otherwise need.
-  listText.reserve(TEXT_CAPACITY);
 }
 
 PARM_CLEAR() {
@@ -285,24 +282,22 @@ void gSpray::SendWhole(const std::string& text, std::size_t at, I64 outlet, bool
     end--;
   const std::size_t length = end - at;
 
-  if (broadcast) {
-    for (int i = count - 1; i >= 0; i--) {
-      // Refilled immediately before *each* send rather than once before the
-      // loop: a re-entrant message arriving during send i would otherwise leave
-      // sends i-1 and below carrying the loop's list instead of this one's. The
-      // source is the caller's own string, which outlives the whole burst.
-      listText.assign(text, at, length);
-      outputs[(std::size_t)i].SendList(listText, thread);
-    }
-    return;
-  }
-
   // Out of range is ignored, as it is on the ordinary path and as `.gate`
   // ignores a select index it has no outlet for.
-  if (outlet < 0 || outlet >= (I64)count) return;
+  if (!broadcast && (outlet < 0 || outlet >= (I64)count)) return;
 
-  listText.assign(text, at, length);
-  outputs[(std::size_t)outlet].SendList(listText, thread);
+  // A text for this burst alone: a re-entrant message arriving during one of the
+  // sends has its own.
+  const turnText list(turns);
+  if (list.Get() == nullptr) return;
+  list.Get()->assign(text, at, length);
+
+  if (!broadcast) {
+    outputs[(std::size_t)outlet].SendList(*list.Get(), thread);
+    return;
+  }
+  for (int i = count - 1; i >= 0; i--)
+    outputs[(std::size_t)i].SendList(*list.Get(), thread);
 }
 
 LIST_IN(SetList) {

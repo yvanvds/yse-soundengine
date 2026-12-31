@@ -5,7 +5,7 @@ namespace YSE {
   namespace PATCHER {
     PATCHER_CLASS(gToggle, YSE::OBJ::G_TOGGLE)
     _NO_MESSAGES
-    _DO_CALCULATE
+    _NO_CALCULATE
 
     _INT_IN(SetValue)
     _BANG_IN(Bang)
@@ -19,6 +19,13 @@ namespace YSE {
     _HAS_GUI_SETTABLE
 
   private:
+    // Reads a list. False when it does not set the state.
+    static bool ReadState(const std::string& text, bool& state);
+
+    // Every message sends the state that it made itself, whatever another thread
+    // makes of it in between (#1716).
+    void Send(bool state, YSE::THREAD thread);
+
     std::atomic<bool> value;
   };
 }

@@ -1,11 +1,14 @@
 #include "gPack.h"
 #include "../../implementations/logImplementation.h"
+#include "../coldInt.h"
 #include "../math/gExprEval.h"
 #include "../pAtomList.h"
 #include "../pListArgs.h"
 #include "../pObjectList.hpp"
 #include "../pSelector.h"
+#include <array>
 #include <cstddef>
+#include <cstring>
 #include <string>
 
 using namespace YSE::PATCHER;
@@ -20,6 +23,19 @@ namespace {
     char digits[YSE::PATCHER::FORMAT_INT_WIDTH];
     const std::size_t written = YSE::PATCHER::WriteInt(value, digits);
     return std::string(digits, written);
+  }
+
+  // A coldRow has ints. Of a number in a slot it gets the bits.
+  int ToBits(float number) {
+    int bits = 0;
+    static_assert(sizeof bits == sizeof number);
+    std::memcpy(&bits, &number, sizeof bits);
+    return bits;
+  }
+  float FromBits(int bits) {
+    float number = 0.f;
+    std::memcpy(&number, &bits, sizeof number);
+    return number;
   }
 
 } // namespace
@@ -290,15 +306,67 @@ bool gPackBase::Store(const char* text, std::size_t length, int first) {
   return true;
 }
 
+// ─── what belongs together ──────────────────────────────────────────────────
+
+// The slot types take one byte each, so their addresses do for a coldRow.
+
+void gPackBase::Remember(const textMessage& message) const {
+  std::size_t i = 0;
+  for (std::size_t slot = (std::size_t)message.inlet; slot < types.size(); slot++) {
+    while (i < message.length && IsSelectorSeparator(message.text[i]))
+      i++;
+    if (i >= message.length) return;
+    const std::size_t begin = i;
+    while (i < message.length && !IsSelectorSeparator(message.text[i]))
+      i++;
+    float number = 0.f;
+    if (types[slot] != packType::SYMBOL &&
+        ReadNumericToken(message.text + begin, i - begin, number))
+      coldRow::Set(types.data(), slot, ToBits(number));
+  }
+}
+
+float gPackBase::Coerced(std::size_t index, float number) const {
+  return types[index] == packType::INT ? (float)ExprToInt(number) : number;
+}
+
+const AtomList& gPackBase::Own() {
+  std::array<coldRow::value, storedInts::COUNT> own;
+  const std::size_t count = coldRow::Get(types.data(), types.size(), own.data());
+  bool same = true;
+  for (std::size_t i = 0; i < count && same; i++) {
+    const std::size_t slot = own[i].inlet;
+    same = Coerced(slot, FromBits(own[i].number)) == slots.AtomValue(slot);
+  }
+  if (same) return slots;
+
+  work.Clear();
+  for (std::size_t slot = 0; slot < types.size(); slot++) {
+    const coldRow::value* stored = nullptr;
+    for (std::size_t i = 0; i < count && stored == nullptr; i++)
+      if (own[i].inlet == slot) stored = &own[i];
+    bool fits = false;
+    if (stored == nullptr)
+      fits = work.AddAtom(slots, slot);
+    else if (types[slot] == packType::INT)
+      fits = work.AddInt(ExprToInt(FromBits(stored->number)));
+    else
+      fits = work.AddFloat(FromBits(stored->number));
+    if (!fits) return slots;
+  }
+  return work;
+}
+
 void gPackBase::Emit(YSE::THREAD thread) {
   // The family's transport convention: a packed list of one leaves as the int,
   // float or symbol it spells. A `.pack` always holds at least one slot, so
   // SendAtoms' silent case cannot be reached from here.
-  SendAtoms(outputs[0], slots, render, thread);
+  SendAtoms(outputs[0], Own(), render, thread);
 }
 
 void gPackBase::Take(const textMessage& message, YSE::THREAD thread) {
   if (message.inlet < 0 || message.inlet >= (int)types.size()) return;
+  if (message.what != BANG) Remember(message);
   if (!turns.Send(*this, message, thread)) CountDrop();
 }
 
@@ -311,7 +379,15 @@ void gPackBase::Carry(const textMessage& message, YSE::THREAD thread) {
   // Refused whole rather than losing its tail, which is where this parts
   // company with `.zl`: the tail of a pack is the values the other inlets are
   // holding, and dropping them would silently rewrite state nobody touched.
-  if (!Store(message.text, message.length, message.inlet)) CountDrop();
+  if (!Store(message.text, message.length, message.inlet)) {
+    CountDrop();
+    // So what the slots hold is what counts, for this event too.
+    std::array<coldRow::value, storedInts::COUNT> own;
+    const std::size_t count = coldRow::Get(types.data(), types.size(), own.data());
+    for (std::size_t i = 0; i < count; i++)
+      if (own[i].inlet >= (std::size_t)message.inlet)
+        coldRow::Set(types.data(), own[i].inlet, ToBits(slots.AtomValue(own[i].inlet)));
+  }
 
   // The store is settled before the release, so a patch that loops the outlet
   // back into an inlet finds the list it is being handed — and finds the guard

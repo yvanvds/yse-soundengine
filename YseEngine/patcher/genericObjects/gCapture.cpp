@@ -4,6 +4,7 @@
 #include "../pObjectList.hpp"
 #include "../pSelector.h"
 #include <climits>
+#include <optional>
 
 using namespace YSE::PATCHER;
 
@@ -65,7 +66,6 @@ CONSTRUCT() {
   for (std::size_t i = 0; i < MAX_ITEMS; i++) {
     items[i].text.reserve(ITEM_CAPACITY);
   }
-  sendText.reserve(ITEM_CAPACITY);
 
   ADD_DESCRIPTION(
       "Records every value that reaches it, in arrival order, so a patch can be run and then "
@@ -197,6 +197,9 @@ bool gCapture::Output(std::size_t position, YSE::THREAD thread) {
   bool isSymbol = false;
   bool isFloat = false;
   float number = 0.f;
+  // A copy rather than the item itself: a patch that records into this object from
+  // downstream would change the very message still being fanned out.
+  std::optional<turnText> text;
   {
     storeGuard guard(busy);
     if (!guard.Held()) return false;
@@ -211,13 +214,17 @@ bool gCapture::Output(std::size_t position, YSE::THREAD thread) {
     isSymbol = item.isSymbol;
     isFloat = item.isFloat;
     number = item.number;
-    if (isSymbol) sendText.assign(item.text);
+    if (isSymbol) {
+      text.emplace(turns);
+      if (text->Get() == nullptr) return true;
+      text->Get()->assign(item.text);
+    }
   }
 
   if (isSymbol) {
     // A one-element list: the patcher has no symbol atom, and Max's `symbol`
     // prefix would put a token in the trace that nothing put into it.
-    outputs[0].SendList(sendText, thread);
+    outputs[0].SendList(*text->Get(), thread);
   } else if (isFloat) {
     outputs[0].SendFloat(number, thread);
   } else {

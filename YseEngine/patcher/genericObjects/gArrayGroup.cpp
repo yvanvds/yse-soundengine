@@ -45,10 +45,6 @@ gArrayGroup::gArrayGroup() : gArrayEndsBase() {
   ADD_OUT_ANY;
   ADD_OUT_BANG;
 
-  // The allocation SendAtoms' render would otherwise need, taken here on the
-  // control thread.
-  AtomList::ReserveRender(emitScratch);
-
   ADD_DESCRIPTION(
       "Groups the equal elements of a named array. A bang sends one list per distinct value, "
       "holding that value as many times as it occurs, then bangs the done outlet.");
@@ -90,7 +86,13 @@ LIST_IN(ListIn) {
 }
 
 void gArrayGroup::Take(YSE::THREAD thread) {
-  if (!turns.Send(*this, {}, thread)) Refuse();
+  if (busy) {
+    Refuse();
+    return;
+  }
+  busy = true;
+  Group(thread);
+  busy = false;
 }
 
 void gArrayGroup::Group(YSE::THREAD thread) {
@@ -153,7 +155,7 @@ void gArrayGroup::Group(YSE::THREAD thread) {
     emitList.Clear();
     for (std::size_t n = 0; n < memberCount[g]; n++)
       emitList.Add(snapshot.elements[firstAt[g]]);
-    SendAtoms(outputs[0], emitList, emitScratch, thread);
+    SendAtoms(outputs[0], emitList, turns, thread);
   }
 
   // The done bang, last — the carry exception to right-to-left — and even

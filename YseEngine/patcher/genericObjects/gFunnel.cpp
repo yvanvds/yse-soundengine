@@ -146,9 +146,6 @@ void gFunnel::ShapePorts() {
   // belonged to no longer exist.
   slots.clear();
   slots.resize((std::size_t)count);
-
-  // The one allocation a send would otherwise need.
-  listText.reserve(TEXT_CAPACITY);
 }
 
 PARM_CLEAR() {
@@ -188,17 +185,17 @@ void gFunnel::Emit(int inlet, const char* text, std::size_t length, YSE::THREAD 
   char digits[FORMAT_INT_WIDTH];
   const std::size_t written = WriteInt(TagFor(inlet), digits);
 
-  // Refilled immediately before the send rather than kept between them: the send
-  // path is synchronous, so a patch looping the outlet back into an inlet
-  // re-enters here inside the SendList below, and a buffer filled any earlier
-  // would be the inner message's by the time this one was read. Into memory
-  // reserved at construction, so nothing here allocates for text up to
-  // TEXT_CAPACITY.
-  listText.assign(digits, written);
-  listText.push_back(' ');
-  listText.append(text, length);
+  // A text for this send alone: the send path is synchronous, so a patch looping
+  // the outlet back into an inlet re-enters here inside the SendList below, and
+  // what comes after that inlet still has to hear this one. Into memory reserved
+  // beforehand, so nothing here allocates for text up to TEXT_CAPACITY.
+  const turnText list(turns);
+  if (list.Get() == nullptr) return;
+  list.Get()->assign(digits, written);
+  list.Get()->push_back(' ');
+  list.Get()->append(text, length);
 
-  outputs[0].SendList(listText, thread);
+  outputs[0].SendList(*list.Get(), thread);
 }
 
 void gFunnel::EmitStored(int inlet, YSE::THREAD thread) {

@@ -1,6 +1,6 @@
 #pragma once
+#include "../coldInt.h"
 #include "../pObject.h"
-#include <atomic>
 #include <string>
 
 namespace YSE {
@@ -182,15 +182,16 @@ namespace YSE {
 
     // The note, and how it is written. Written by the host thread, read by the
     // audio thread — see the class comment on the window between them.
-    std::atomic<int> pitch;
-    std::atomic<int> accidental;
+    // What is sent is the note of this message, also when another thread sends one
+    // at the same moment (#1716).
+    coldInt pitch{MIN_PITCH};
+    coldInt accidental;
 
     // Written by the parameter system (the scalar plan applies them on the
-    // audio thread at the top of a block), read by every path. Plain fields,
-    // exactly as `.rslider` and `.incdec` hold their bounds.
-    int minimum;
-    int maximum;
-    int spelling;
+    // audio thread at the top of a block), read by every path.
+    aInt minimum;
+    aInt maximum;
+    aInt spelling;
   };
 } // namespace PATCHER
 } // namespace YSE

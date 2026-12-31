@@ -1,4 +1,5 @@
 #pragma once
+#include "../objectTurns.h"
 #include "../pObject.h"
 #include <string>
 #include <vector>
@@ -155,6 +156,10 @@ namespace YSE {
     _PARM_CLEAR
     _PARM_PARSE
 
+    objectTurns* Turns() override {
+      return &turns;
+    }
+
     /**
      *  @brief Most outlets the object will build.
      *
@@ -248,6 +253,8 @@ namespace YSE {
     // The right inlet's last number, Max's master mute. Non-zero blanks the
     // whole bank without disturbing the two below it.
     int primary = 0;
+
+    objectTurns turns;
   };
 }
 }

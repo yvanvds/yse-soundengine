@@ -188,10 +188,6 @@ namespace YSE {
       void Ask(YSE::THREAD thread);
 
       const bool intersect;
-
-      // Render buffer for the result outlet, reserved to
-      // AtomList::RENDER_CAPACITY at construction.
-      std::string emitScratch;
     };
 
     /**
@@ -274,10 +270,6 @@ namespace YSE {
 
       // The result, built under the guard and sent after it is released.
       AtomList result;
-
-      // Render buffer for the result outlet, reserved to
-      // AtomList::RENDER_CAPACITY at construction.
-      std::string emitScratch;
     };
 
   } // namespace PATCHER

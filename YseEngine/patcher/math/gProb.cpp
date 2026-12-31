@@ -1,5 +1,6 @@
 #include "gProb.h"
 #include "../pListArgs.h"
+#include "../sendTexts.h"
 #include <cstddef>
 #include <string>
 
@@ -36,6 +37,8 @@ CONSTRUCT() {
   ADD_PARAM(seed);
   REG_PARM_PARSE;
 
+  ProcessTexts<FORMAT_LIST_TEXT_MAX>(); // allocated here and not by the first dump
+
   ADD_DESCRIPTION(
       "A Markov chain of weighted transitions between numbered states. Each bang jumps from the "
       "current state to a next one, chosen by weight, and sends it.");
@@ -69,13 +72,18 @@ PARM_PARSE() {
 }
 
 void gProb::Dump(YSE::THREAD thread) {
+  // Three large numbers are more than a string holds without an allocation (#1721).
+  const sendTexts::lease lease(ProcessTexts<FORMAT_LIST_TEXT_MAX>());
+  std::string* const text = lease.Get();
+  if (text == nullptr) return;
   int entry[TRANSITION_ITEMS] = {0, 0, 0};
   // Bounded by the table's capacity. Entry() re-reads the published count each
   // time, so an entry appended while the dump runs is either fully visible or
-  // not visible at all. FormatIntList builds the line in one pass over a stack
-  // buffer rather than materialising a std::to_string temporary per term.
-  for (int i = 0; table.Entry(i, entry[0], entry[1], entry[2]); ++i)
-    outputs[2].SendList(FormatIntList(entry, TRANSITION_ITEMS), thread);
+  // not visible at all.
+  for (int i = 0; table.Entry(i, entry[0], entry[1], entry[2]); ++i) {
+    FormatIntList(entry, TRANSITION_ITEMS, *text);
+    outputs[2].SendList(*text, thread);
+  }
 }
 
 INT_IN(SetInt) {

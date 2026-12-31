@@ -73,17 +73,18 @@ void gTogEdge::Receive(float value, YSE::THREAD thread) {
   // neither predicate could ever fire from again.
   if (!std::isfinite(value)) return;
 
-  const float previous = stored;
+  // Settled before anything is sent, so nothing reached from an outlet can
+  // observe the object half-updated. In one step, so that each edge is reported
+  // once when two threads send (#1716).
+  Report(stored.exchange(value), value, thread);
+}
 
+void gTogEdge::Report(float previous, float value, YSE::THREAD thread) {
   // The shared predicates, not a local `previous != 0`: .change's middle and
   // right outlets are these two outlets, and `-0.f == 0.f` is the corner two
   // hand-written copies would eventually disagree about.
   const bool rising = ZeroToNonZero(previous, value);
   const bool falling = NonZeroToZero(previous, value);
-
-  // Settled before anything is sent, so nothing reached from an outlet can
-  // observe the object half-updated.
-  stored = value;
 
   // Right to left, the order .change, .mean, .cartopol and .peak already use.
   // At most one of these can be true — a transition is either rising or falling
@@ -109,11 +110,13 @@ BANG_IN(SetBang) {
 
   // Max: "Switches the value stored in togedge from 0 to non-zero, or vice
   // versa, and reports the change by sending a bang out one of the outlets."
-  // Routed through Receive() rather than banging directly, so the toggle is
+  // Routed through Report() rather than banging directly, so the toggle is
   // reported by the same predicates every other path uses and cannot drift from
   // them. The literal 1 is the non-zero side; nothing downstream can observe
   // which non-zero number is held, since only zero-ness is ever tested.
-  Receive(stored == 0.f ? 1.f : 0.f, thread);
+  float before = stored;
+  while (!stored.compare_exchange_weak(before, before == 0.f ? 1.f : 0.f)) {}
+  Report(before, before == 0.f ? 1.f : 0.f, thread);
 }
 
 LIST_IN(SetList) {

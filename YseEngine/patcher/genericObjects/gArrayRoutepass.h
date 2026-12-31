@@ -1,6 +1,5 @@
 #pragma once
 #include "../pObject.h"
-#include "../textTurns.h"
 #include "gArray.h"
 #include "gArrayEnds.h"
 #include <atomic>
@@ -124,7 +123,7 @@ namespace YSE {
      *  whatever thread the trigger arrived on. Such a trigger is refused and
      *  counted, ``gDictRoute``'s rule. One that comes in while another thread
      *  is busy here waits, and that thread routes it after its own
-     *  (``textTurns``, issue #1712), so it is not lost.
+     *  (``objectTurns``, issue #1712), so it is not lost.
      *
      *  ### What persists
      *
@@ -187,8 +186,6 @@ namespace YSE {
       void ParamsChanged() override;
 
     private:
-      friend class textTurns;
-
       // Rebuild the outlets from the current selectors, docs included: one
       // per value plus the rightmost reject. Control thread only — the
       // constructor and the parameter hooks, all of which run before the
@@ -204,9 +201,6 @@ namespace YSE {
       // Take a trigger in: carried out now, or when the thread that is busy here
       // is done. Then `Route` runs, one at a time.
       void Take(YSE::THREAD thread);
-      void Carry(const textMessage&, YSE::THREAD thread) {
-        Route(thread);
-      }
 
       // The routing itself: pick the leftmost value present under one hold
       // of the store's guard, release, send the reference out the matched
@@ -229,10 +223,9 @@ namespace YSE {
       // whichever thread the trigger arrived on.
       std::string reference;
 
-      // One trigger at a time, across decision and send: the emitted reference
-      // is itself a trigger, so an outlet wired back into the inlet would
-      // recurse without bound. One that comes in on another thread waits here.
-      textTurns turns;
+      // True for as long as a trigger is under way. A trigger that comes back from an
+      // outlet is refused then; one of another thread waits for its turn.
+      bool busy = false;
 
       std::atomic<std::uint64_t> routed{0};
     };

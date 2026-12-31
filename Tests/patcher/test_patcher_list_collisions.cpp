@@ -186,15 +186,15 @@ TEST_SUITE("patcher") {
   // ─── the places to wait in ────────────────────────────────────────────────
 
   TEST_CASE("list objects: what finds no place to wait is counted, and places come free (#1708)") {
-    constexpr int PLACES = static_cast<int>(YSE::PATCHER::waitingText::COUNT);
+    constexpr int PLACES = static_cast<int>(YSE::PATCHER::waitingText::PER_OBJECT);
     Rig<YSE::PATCHER::gUnpack> one("0 0", 2);
     Rig<YSE::PATCHER::gPack> two("0 0");
     for (int round = 1; round <= 3; round++) {
       CAPTURE(round);
-      // Both are busy, and share the places.
+      // Both are busy, and neither takes the places of the other one.
       During(one, {0, "60 100"}, [&] {
         During(two, {0, "60 100"}, [&] {
-          for (int note = 0; note < PLACES; note++) {
+          for (int note = 0; note < PLACES + 5; note++) {
             one.Send({0, std::to_string(note) + " 0"});
             two.Send({0, std::to_string(note) + " 0"});
           }
@@ -202,14 +202,14 @@ TEST_SUITE("patcher") {
       });
       std::string first = "b100 a60 ";
       std::string second = "a(60 100) ";
-      for (int note = 0; note < PLACES / 2; note++) {
+      for (int note = 0; note < PLACES; note++) {
         first += "b0 a" + std::to_string(note) + " ";
         second += "a(" + std::to_string(note) + " 0) ";
       }
       CHECK(one.out.Take() == first);
       CHECK(two.out.Take() == second);
-      CHECK(one.obj.Dropped() == static_cast<std::uint64_t>(round * PLACES / 2));
-      CHECK(two.obj.Dropped() == static_cast<std::uint64_t>(round * PLACES / 2));
+      CHECK(one.obj.Dropped() == static_cast<std::uint64_t>(round * 5));
+      CHECK(two.obj.Dropped() == static_cast<std::uint64_t>(round * 5));
     }
   }
 

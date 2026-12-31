@@ -1,4 +1,5 @@
 #pragma once
+#include "../coldInt.h"
 #include "../pObject.h"
 
 // Declares one member of the coordinate-conversion family (issue #442).
@@ -33,7 +34,7 @@ namespace YSE {
      *  both values has the second one in hand before the first one triggers it.
      *
      *  The conversion is a plain function pointer chosen by the derived
-     *  constructor, so Calculate() is a single indirect call: no allocation, no
+     *  constructor, so a message is a single indirect call: no allocation, no
      *  lock, no I/O. Angles are in radians throughout, matching Max and the
      *  rest of the patcher's trigonometry.
      */
@@ -44,7 +45,7 @@ namespace YSE {
       explicit gPolarBase(operation op);
 
       void SetMessage(const std::string&, float) override {}
-      void Calculate(YSE::THREAD thread) override;
+      void Calculate(YSE::THREAD) override {}
 
       void SetLeftFloat(float value, int inlet, YSE::THREAD thread);
       void SetRightFloat(float value, int inlet, YSE::THREAD thread);
@@ -63,8 +64,7 @@ namespace YSE {
 
     private:
       operation apply;
-      float leftIn;
-      float rightIn;
+      coldFloat rightIn;
     };
 
     POLAR_CLASS(gCarToPol, YSE::OBJ::G_CARTOPOL)

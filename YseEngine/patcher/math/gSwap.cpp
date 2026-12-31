@@ -94,15 +94,22 @@ bool gSwap::ReadValue(const char* text, std::size_t length, Value& slot) {
   return true;
 }
 
+void gSwap::Write(coldNumber& slot, const Value& value) {
+  if (value.kind == Kind::INT)
+    slot.Set(value.intValue);
+  else
+    slot.Set(value.floatValue);
+}
+
 void gSwap::ApplyArgument() {
   // Max's no-argument object: the right slot holds int 0.
-  right = Value();
+  Value value;
 
   // Parameters::Set hands a STRING parameter exactly one token, so there is no
   // splitting to do here — a second argument is surplus and was already dropped
   // (Max documents one). A token that is not a number leaves the default.
-  if (argument.empty()) return;
-  ReadValue(argument.c_str(), argument.size(), right);
+  if (!argument.empty()) ReadValue(argument.c_str(), argument.size(), value);
+  Write(right, value);
 }
 
 PARM_CLEAR() {
@@ -134,8 +141,10 @@ void gSwap::Emit(YSE::THREAD thread) {
   // 1 back into inlet 1 arrives in SetRightInt *inside* the Send below; the
   // second outlet must still carry the value the release began with, or a
   // feedback cord would silently change what the same release sends.
-  const Value fromLeft = left;
-  const Value fromRight = right;
+  // They are the numbers of this message, whatever another thread sends in
+  // between (#1716).
+  const Value fromLeft = Read(left);
+  const Value fromRight = Read(right);
 
   // Max: "The number is sent out the right outlet, then the number in the right
   // inlet is sent out the left outlet." Right to left, and each Send returns
@@ -154,8 +163,7 @@ BANG_IN(SetLeftBang) {
 
 INT_IN(SetLeftInt) {
   if (inlet != 0) return;
-  left.kind = Kind::INT;
-  left.intValue = value;
+  left.Set(value);
   Emit(thread);
 }
 
@@ -163,8 +171,7 @@ FLOAT_IN(SetLeftFloat) {
   if (inlet != 0) return;
   // Kept as a float rather than truncated: this object forwards, and Max's
   // int-only `swap` exists solely because a Max outlet cannot carry both.
-  left.kind = Kind::FLOAT;
-  left.floatValue = value;
+  left.Set(value);
   Emit(thread);
 }
 
@@ -197,20 +204,18 @@ LIST_IN(SetLeftList) {
   // Max: "The numbers are stored in swap. The first number is sent out the
   // right outlet, then the second number is sent out the left outlet." A
   // one-number list is Max's int / float method and leaves the right slot alone.
-  left = parsed[0];
-  if (read == LIST_VALUES) right = parsed[1];
+  Write(left, parsed[0]);
+  if (read == LIST_VALUES) Write(right, parsed[1]);
   Emit(thread);
 }
 
 INT_IN(SetRightInt) {
   if (inlet != 1) return;
   // Max: stored for output out the left outlet when inlet 0 next fires. Silent.
-  right.kind = Kind::INT;
-  right.intValue = value;
+  right.Set(value);
 }
 
 FLOAT_IN(SetRightFloat) {
   if (inlet != 1) return;
-  right.kind = Kind::FLOAT;
-  right.floatValue = value;
+  right.Set(value);
 }

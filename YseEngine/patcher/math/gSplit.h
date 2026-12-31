@@ -1,4 +1,5 @@
 #pragma once
+#include "../coldInt.h"
 #include "../pObject.h"
 
 namespace YSE {
@@ -47,25 +48,30 @@ namespace YSE {
      *  outside it — and it keeps the reject branch as the single place a patch
      *  has to guard.
      *
-     *  Calculate() is two compares and one Send: no allocation, no lock, no
+     *  A message is two compares and one Send: no allocation, no lock, no
      *  I/O.
      */
     PATCHER_CLASS(gSplit, YSE::OBJ::G_SPLIT)
     _NO_MESSAGES
-    _DO_CALCULATE
+    _NO_CALCULATE
 
     _FLOAT_IN(SetFloat)
     _INT_IN(SetInt)
 
   private:
-    // Shared by both inlet handlers: inlet 0 stores the value, 1 and 2 the
+    // Shared by both inlet handlers: inlet 0 sends the value, 1 and 2 the
     // limits. Keeping the dispatch in one place means the int path is exactly
     // the float path with a widening cast.
-    void Store(float value, int inlet);
+    void Store(float value, int inlet, YSE::THREAD thread);
 
-    float input;
-    float low;
-    float high;
+    // Sends the result for `input`.
+    void Send(float input, YSE::THREAD thread);
+
+    // The MIDI range the object's use cases live in, and .linedrive's default
+    // input range. Max leaves both arguments zero-initialised, which makes a
+    // fresh object route everything but a single value to the same outlet.
+    coldFloat low{0.f};
+    coldFloat high{127.f};
   };
 }
 }

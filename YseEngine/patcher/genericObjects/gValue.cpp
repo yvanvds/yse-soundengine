@@ -5,6 +5,7 @@
 
 #include <cstring>
 #include <mutex>
+#include <optional>
 #include <unordered_map>
 #include <utility>
 
@@ -83,9 +84,8 @@ CONSTRUCT() {
   // there is both a name and a patcher to prefix it with.
   Rebind();
 
-  // The one allocation the read path would otherwise need, taken here on the
-  // control thread for the longest payload the cell can hold.
-  emitScratch.reserve(valueSlot::kTextCapacity);
+  // The longest payload the cell can hold fits in the texts that Emit sends from.
+  static_assert(valueSlot::kTextCapacity <= AtomList::RENDER_CAPACITY);
 
   ADD_DESCRIPTION(
       "Holds a value shared by every .value with the same name. A value at the inlet is stored "
@@ -230,15 +230,18 @@ BANG_IN(Emit) {
   valueKind kind = valueKind::None;
   int intPart = 0;
   float floatPart = 0.0f;
+  std::optional<turnText> text;
   {
     const valueSlotGuard guard(slot);
     if (!guard.Held()) return;
     kind = slot->kind;
     intPart = slot->intValue;
     floatPart = slot->floatValue;
-    // Reserved to kTextCapacity in the constructor, so this refills the buffer
-    // rather than allocating one.
-    if (kind == valueKind::List) emitScratch.assign(slot->text, slot->textLength);
+    if (kind == valueKind::List) {
+      text.emplace(turns);
+      if (text->Get() == nullptr) return;
+      text->Get()->assign(slot->text, slot->textLength);
+    }
   }
 
   switch (kind) {
@@ -249,7 +252,7 @@ BANG_IN(Emit) {
     outputs[0].SendFloat(floatPart, thread);
     break;
   case valueKind::List:
-    outputs[0].SendList(emitScratch, thread);
+    if (text.has_value()) outputs[0].SendList(*text->Get(), thread);
     break;
   case valueKind::None:
     // Nothing stored yet. Emitting a zero here would be indistinguishable from

@@ -167,7 +167,13 @@ LIST_IN(ListIn) {
 // ─── the route ────────────────────────────────────────────────────────────────
 
 void gArrayRoutepass::Take(YSE::THREAD thread) {
-  if (!turns.Send(*this, {}, thread)) Refuse();
+  if (busy) {
+    Refuse();
+    return;
+  }
+  busy = true;
+  Route(thread);
+  busy = false;
 }
 
 void gArrayRoutepass::Route(YSE::THREAD thread) {

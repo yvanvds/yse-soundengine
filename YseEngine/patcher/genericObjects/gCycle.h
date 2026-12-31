@@ -1,4 +1,5 @@
 #pragma once
+#include "../objectTurns.h"
 #include "../pObject.h"
 #include <cstddef>
 #include <cstdint>
@@ -138,9 +139,10 @@ namespace YSE {
      *  ``.trigger``, ``.bondo`` and ``.buddy`` already use — and never resized
      *  afterwards. A bang, int or float costs one compare, two stores and one
      *  ``Send``. Dealing a list walks the text once and sends per token; a
-     *  non-numeric token is copied into a buffer reserved to ``TEXT_CAPACITY``
-     *  at construction, so it costs no allocation up to that length and one
+     *  non-numeric token is copied into a text of the process that is reserved to
+     *  ``TEXT_CAPACITY``, so it costs no allocation up to that length and one
      *  beyond it — the same bound ``.bondo`` and ``.regexp`` accept.
+     *  Messages of two threads take turns (``objectTurns``, issue #1714).
      */
     PATCHER_CLASS(gCycle, YSE::OBJ::G_CYCLE)
     _NO_MESSAGES
@@ -153,6 +155,10 @@ namespace YSE {
 
     _PARM_CLEAR
     _PARM_PARSE
+
+    objectTurns* Turns() override {
+      return &turns;
+    }
 
     /**
      *  @brief Most outlets the object will build.
@@ -179,11 +185,11 @@ namespace YSE {
      *  @brief Characters of a dealt text token the object can forward without
      *         reallocating.
      *
-     *  The buffer is reserved to this at construction. Longer text is still
-     *  forwarded — correctness never depends on the bound — at the cost of one
-     *  reallocation on the sending thread.
+     *  What ``ShortTexts`` has room for. Longer text is still forwarded —
+     *  correctness never depends on the bound — at the cost of one reallocation
+     *  on the sending thread.
      */
-    static constexpr std::size_t TEXT_CAPACITY = 256;
+    static constexpr std::size_t TEXT_CAPACITY = AtomList::RENDER_CAPACITY;
 
     /** @brief How many outlets the object has. At least one. */
     int OutletCount() const {
@@ -250,10 +256,7 @@ namespace YSE {
     std::uint64_t lastEvent = 0;
     bool seen = false;
 
-    // Scratch for one non-numeric token of a dealt list. A member rather than a
-    // local so the reservation survives between messages and dealing text costs
-    // no allocation.
-    std::string tokenText;
+    objectTurns turns;
   };
 }
 }

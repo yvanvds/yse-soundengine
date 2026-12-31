@@ -123,10 +123,6 @@ gArrayExtremumBase::gArrayExtremumBase(bool wantMax) : gArrayNumericStatsBase(),
   // is always a bang.
   ADD_OUT_ANY;
   ADD_OUT_BANG;
-
-  // The allocation the send path would otherwise need, taken here on the
-  // control thread.
-  AtomList::ReserveRender(emitScratch);
 }
 
 bool gArrayExtremumBase::ReduceLocked() {
@@ -154,7 +150,7 @@ bool gArrayExtremumBase::ReduceLocked() {
 void gArrayExtremumBase::Report(YSE::THREAD thread) {
   // Through SendAtom, so the element leaves as the int or float it spells —
   // the patcher's transport rule.
-  SendAtom(outputs[0], fetched, fetchedLength, emitScratch, thread);
+  SendAtom(outputs[0], fetched, fetchedLength, turns, thread);
 }
 
 // ─── .array.min ───────────────────────────────────────────────────────────────
@@ -316,10 +312,6 @@ gArrayMode::gArrayMode() : gArrayStatsBase() {
   ADD_OUT_ANY;
   ADD_OUT_BANG;
 
-  // The allocation the send path would otherwise need, taken here on the
-  // control thread.
-  AtomList::ReserveRender(emitScratch);
-
   ADD_DESCRIPTION(
       "Outputs the element that occurs most often in a named array. Words count too, and "
       "elements are compared by spelling, so 7 and 7. are different elements.");
@@ -419,7 +411,7 @@ bool gArrayMode::ReduceLocked() {
 void gArrayMode::Report(YSE::THREAD thread) {
   // Through SendAtom, so the element leaves as the int, float or symbol it
   // spells — the patcher's transport rule.
-  SendAtom(outputs[0], fetched, fetchedLength, emitScratch, thread);
+  SendAtom(outputs[0], fetched, fetchedLength, turns, thread);
 }
 
 // ─── .array.stddev ────────────────────────────────────────────────────────────

@@ -13,6 +13,11 @@ namespace YSE {
     struct GraphState;
     class graphReadScope;
 
+    /** @brief Call when a send is left out because there is no text to send from
+     *         (``sendTexts``). It counts as one that was too deep: a cycle that branches
+     *         only ends because those are counted (issue #1573). */
+    void CountUnsent();
+
     struct outlet {
       // ``owner`` is the pObject this outlet belongs to; it is the route from a
       // send back to the owning patcher's pinned GraphState (issue #226).

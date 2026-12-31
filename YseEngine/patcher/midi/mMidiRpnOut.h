@@ -125,8 +125,7 @@ namespace YSE {
 
       coldInt parameter;
       aInt channel{0};
-      // For a host that sends every parameter of a preset in a loop.
-      controlTurns turns{64};
+      controlTurns turns;
     };
 
     /**

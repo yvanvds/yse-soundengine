@@ -1,4 +1,5 @@
 #pragma once
+#include "../objectTurns.h"
 #include "../pObject.h"
 #include <cstddef>
 #include <string>
@@ -129,6 +130,10 @@ namespace YSE {
     _PARM_CLEAR
     _PARM_PARSE
 
+    objectTurns* Turns() override {
+      return &turns;
+    }
+
     /**
      *  @brief Most outlets the object will build.
      *
@@ -215,6 +220,8 @@ namespace YSE {
     // hands over an existing string instead of constructing one.
     std::string zeroList;
     std::string nullSymbol;
+
+    objectTurns turns;
   };
 }
 }

@@ -1,6 +1,6 @@
 #pragma once
+#include "../coldInt.h"
 #include "../pObject.h"
-#include <atomic>
 #include <string>
 
 namespace YSE {
@@ -24,7 +24,9 @@ namespace YSE {
     // Shared by every write path: store clamped to [0, 1].
     void Store(float value);
 
-    std::atomic<float> value;
+    // What is sent is the position of this message, also when another thread sends
+    // one at the same moment (#1716).
+    coldFloat value;
   };
 }
 }

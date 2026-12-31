@@ -256,11 +256,11 @@ void gMatrix::ShapePorts() {
   gains.clear();
   gains.resize((std::size_t)inletCount * (std::size_t)outletCount, 0.f);
 
-  // The two allocations a send would otherwise need. The scaled-list buffer is
-  // sized for the longest MAX_LIST_VALUES values can print as, joined by single
-  // spaces — `.vexpr`'s bound, for `.vexpr`'s reason.
-  dumpText.reserve(DUMP_CAPACITY);
-  listText.reserve((std::size_t)MAX_LIST_VALUES * (std::size_t)kExprValueTextMax);
+  // The allocation a scaled list would otherwise need. Room for the longest
+  // MAX_LIST_VALUES values can print as, joined by single spaces — `.vexpr`'s
+  // bound, for `.vexpr`'s reason.
+  static_assert(MAX_LIST_VALUES <= (int)AtomList::MAX_ATOMS);
+  LongTexts();
 }
 
 PARM_CLEAR() {
@@ -328,6 +328,9 @@ void gMatrix::DumpConnections(YSE::THREAD thread) {
   // the send-depth guard bounds the depth of that, but the breadth is the
   // connection count per level and multiplies.
   if (dumping) return;
+  const turnText line(turns);
+  if (line.Get() == nullptr) return;
+  std::string& text = *line.Get();
   dumping = true;
 
   const std::size_t dumpOutlet = (std::size_t)outletCount;
@@ -342,23 +345,21 @@ void gMatrix::DumpConnections(YSE::THREAD thread) {
       const float gain = Gain(in, out);
       if (gain == 0.f) continue;
 
-      // Refilled per line into memory reserved at construction, so a dump of
-      // any size touches no allocator. Filled immediately before its send, so
-      // that a patch re-entering inside that send cannot have left the buffer
-      // holding the inner message's text by the time this one is read.
+      // Refilled per line into memory reserved beforehand, that is of this dump
+      // alone, so a dump of any size touches no allocator.
       char digits[FORMAT_INT_WIDTH];
       std::size_t written = WriteInt(in, digits);
-      dumpText.assign(digits, written);
-      dumpText.push_back(' ');
+      text.assign(digits, written);
+      text.push_back(' ');
       written = WriteInt(out, digits);
-      dumpText.append(digits, written);
-      dumpText.push_back(' ');
+      text.append(digits, written);
+      text.push_back(' ');
 
-      char text[kExprValueTextMax];
-      const int length = ExprFormatValue(ExprValue::Float(gain), text, kExprValueTextMax);
-      dumpText.append(text, (std::size_t)length);
+      char number[kExprValueTextMax];
+      const int length = ExprFormatValue(ExprValue::Float(gain), number, kExprValueTextMax);
+      text.append(number, (std::size_t)length);
 
-      outputs[dumpOutlet].SendList(dumpText, thread);
+      outputs[dumpOutlet].SendList(text, thread);
     }
   }
 
@@ -376,17 +377,17 @@ void gMatrix::SendScaled(int outlet, const std::string& text, const float* value
     return;
   }
 
-  // Rebuilt into memory reserved at construction, immediately before the send
-  // for the same reason the dump line is.
-  listText.clear();
+  // Into memory reserved beforehand, that is of this send alone.
+  const turnText list(turns, LongTexts());
+  if (list.Get() == nullptr) return;
   for (int i = 0; i < count; i++) {
-    if (i != 0) listText.push_back(' ');
+    if (i != 0) list.Get()->push_back(' ');
     char digits[kExprValueTextMax];
     const int length =
         ExprFormatValue(ExprValue::Float(values[i] * gain), digits, kExprValueTextMax);
-    listText.append(digits, (std::size_t)length);
+    list.Get()->append(digits, (std::size_t)length);
   }
-  outputs[(std::size_t)outlet].SendList(listText, thread);
+  outputs[(std::size_t)outlet].SendList(*list.Get(), thread);
 }
 
 BANG_IN(SetBang) {

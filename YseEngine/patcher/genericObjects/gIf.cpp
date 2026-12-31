@@ -1,6 +1,7 @@
 #include "gIf.h"
 #include "../pObjectList.hpp"
 #include "../../implementations/logImplementation.h"
+#include <algorithm>
 
 using namespace YSE::PATCHER;
 
@@ -52,10 +53,9 @@ CONSTRUCT() {
 
   ADD_PARAM(statement);
 
-  // The one allocation the output path would otherwise need. Every item is at
-  // most kExprValueTextMax - 1 characters and they are joined by single spaces,
-  // so this is an upper bound on any list the object can send.
-  result.reserve((std::size_t)kIfMaxMessageItems * (std::size_t)kExprValueTextMax);
+  // Every item is at most kExprValueTextMax - 1 characters and they are joined by
+  // single spaces, so every list the object can send fits.
+  static_assert(kIfMaxMessageItems * kExprValueTextMax <= (int)AtomList::RENDER_CAPACITY);
 
   ADD_DESCRIPTION(
       "Tests a condition and sends one message when it is true and, optionally, another when it "
@@ -330,10 +330,11 @@ LIST_IN(SetList) {
   const int count = ExprParseFloatList(value.c_str(), values, kExprMaxVars);
   for (int i = 0; i < count; i++) {
     vars[i] = values[i];
+    if (i > 0 && i < (int)inputs.size()) turns.SetOwn(i, values[i]);
   }
 }
 
-void gIf::Emit(const Message& message, YSE::THREAD thread) {
+void gIf::Emit(const Message& message, const float* values, YSE::THREAD thread) {
   const int port = (message.toRight && outputs.size() > 1) ? 1 : 0;
 
   if (message.isBang) {
@@ -344,7 +345,7 @@ void gIf::Emit(const Message& message, YSE::THREAD thread) {
   // One item leaves as a bare int or float rather than as a one-item list,
   // which is what Max does and what the downstream objects expect.
   if (message.count == 1) {
-    const ExprValue value = message.items[0].Evaluate(vars);
+    const ExprValue value = message.items[0].Evaluate(values);
     if (value.isInt) {
       outputs[port].SendInt(value.AsInt(), thread);
     } else {
@@ -353,14 +354,15 @@ void gIf::Emit(const Message& message, YSE::THREAD thread) {
     return;
   }
 
-  result.clear();
+  const turnText result(turns);
+  if (result.Get() == nullptr) return;
   for (int i = 0; i < message.count; i++) {
-    if (i != 0) result += ' ';
+    if (i != 0) *result.Get() += ' ';
     char text[kExprValueTextMax];
-    const int length = ExprFormatValue(message.items[i].Evaluate(vars), text, kExprValueTextMax);
-    result.append(text, (std::size_t)length);
+    const int length = ExprFormatValue(message.items[i].Evaluate(values), text, kExprValueTextMax);
+    result.Get()->append(text, (std::size_t)length);
   }
-  outputs[port].SendList(result, thread);
+  outputs[port].SendList(*result.Get(), thread);
 }
 
 CALC() {
@@ -369,12 +371,17 @@ CALC() {
   // allocation, no lock, no I/O.
   if (!valid) return;
 
-  const ExprValue test = condition.Evaluate(vars);
+  float values[kExprMaxVars];
+  std::copy_n(vars, kExprMaxVars, values);
+  for (int i = 1; i < (int)inputs.size(); i++)
+    turns.Own(i, values[i]);
+
+  const ExprValue test = condition.Evaluate(values);
   const bool taken = test.isInt ? (test.i != 0) : (test.f != 0.f);
 
   if (taken) {
-    Emit(thenMsg, thread);
+    Emit(thenMsg, values, thread);
   } else if (elseMsg.present) {
-    Emit(elseMsg, thread);
+    Emit(elseMsg, values, thread);
   }
 }

@@ -1,6 +1,8 @@
 #pragma once
 #include "../math/gExprEval.h"
+#include "../coldInt.h"
 #include "../pObject.h"
+#include "../sendTexts.h"
 #include <atomic>
 #include <cstddef>
 #include <memory>
@@ -220,8 +222,7 @@ namespace YSE {
      *  is wired or published, and a message handler only ever reads a label or
      *  writes a flag. Outlet 1 sends the label *itself* rather than a copy of
      *  it, which is only sound because the labels are immutable. Outlet 2 fills
-     *  a string reserved at construction immediately before its send rather than
-     *  keeping it between sends (``.funnel``'s re-entrancy lesson). The list
+     *  a text that is of this message alone (``ProcessTexts``, #1716). The list
      *  handler compares its keyword and its names in place and walks its numbers
      *  token by token rather than into an ``MAX_ITEMS``-wide stack buffer,
      *  because a whole-state list may well arrive on the audio thread down a
@@ -303,13 +304,12 @@ namespace YSE {
       void Document(const char* summary);
 
     private:
-      // Rebuild the item list and the send buffer from the current creation
-      // arguments. Control thread only: called from the constructor and from the
-      // parameter callbacks, all of which run before the object is wired or
-      // published. A *live* SetParams never reaches here on a published object —
-      // registering the callbacks makes ParamsNeedRebuild() true, so #234
-      // replaces the object instead, which is what lets every other path read
-      // the labels with no synchronisation.
+      // Rebuild the item list from the current creation arguments. Control thread
+      // only: called from the constructor and from the parameter callbacks, all of
+      // which run before the object is wired or published. A *live* SetParams never
+      // reaches here on a published object — registering the callbacks makes
+      // ParamsNeedRebuild() true, so #234 replaces the object instead, which is
+      // what lets every other path read the labels with no synchronisation.
       void ShapeItems();
 
       // "The user touched item `item`": selects it, or toggles it in multi
@@ -359,12 +359,12 @@ namespace YSE {
       // The item the object points at. Written by the host thread, read by the
       // audio thread — a plain atomic, so the two never tear. Deliberately not
       // called `index`: GetGuiValueAt's parameter is, and a member it shadowed
-      // would compile.
-      std::atomic<int> current;
+      // would compile. What is sent is the item of this message, also when
+      // another thread picks one at the same moment (#1716).
+      coldInt current;
 
-      // The outlet-2 text, built into memory reserved by ShapeItems() so the
-      // send path never allocates.
-      std::string stateText;
+      // Characters of the longest outlet-2 text: a flag and a separator per item.
+      static constexpr std::size_t STATE_CAPACITY = (std::size_t)MAX_ITEMS * 2;
     };
 
     ITEMLIST_CLASS(gUMenu, YSE::OBJ::G_UMENU)

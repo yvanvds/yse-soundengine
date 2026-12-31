@@ -1,24 +1,28 @@
 #pragma once
 
 #include "../headers/enums.hpp"
-#include "../utils/mpmcQueue.hpp"
 #include "coldInt.h"
 #include "inlet.h"
+#include "messageCause.h"
+#include "voiceSource.h"
+#include "waitingQueue.h"
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
+#include <limits>
 #include <thread>
 #include <type_traits>
 
 namespace YSE {
   namespace PATCHER {
 
-    /** @brief A message in the queue, the event it came in with, and what its thread stored
-     *         in cold inlets in that event. */
+    /** @brief A message in the queue, the event it came in with, what its thread stored in cold
+     *         inlets in that event, and what it came from. */
     template <typename Message> struct waitingMessage {
       Message message;
       std::uint64_t event;
       waitingInts* stored; ///< null for nothing
+      messageCause cause;
     };
 
     /**
@@ -31,7 +35,10 @@ namespace YSE {
      *  audio thread too, so a mutex is out. One that finds the guard held is left
      *  in a queue, and the thread that has the guard carries it out on letting go:
      *  with its own THREAD, as part of the event the message came in with, and with what
-     *  the thread that left it had stored in cold inlets (``waitingInts``).
+     *  the thread that left it had stored in cold inlets (``waitingInts``). The message also
+     *  keeps its cause (issue #1718). In a synth voice that decides who changes a store with a
+     *  name: the voice for a note, the patch for what it passed on to its voices
+     *  (``pObject::LeavesToSource``).
      *
      *  In a handler:
      *  - ``Nested()``: this thread has the guard already, so the message comes back
@@ -51,21 +58,33 @@ namespace YSE {
      *  ``askGuard``: the thread that releases sees what was left by everyone who
      *  found the guard held. Never waits, never allocates after construction.
      *
-     *  ``Queue`` is where the messages wait. By default in places of this object;
-     *  ``textTurns`` has one that takes no memory here.
+     *  ``Queue`` is where the messages wait, in places that the whole process shares:
+     *  ``waitingQueue``, or the one of ``textTurns`` for longer texts.
      */
-    template <typename Message, typename Queue = mpmcQueue<waitingMessage<Message>>>
+    template <typename Message, typename Queue = waitingQueue<waitingMessage<Message>>>
     class messageTurns {
       static_assert(std::is_trivially_copyable_v<Message>);
 
       using Item = waitingMessage<Message>;
 
     public:
-      /** @brief For a queue without a size of its own. */
+      /** @brief For a queue without a limit of its own. */
       messageTurns() = default;
 
-      /** @param capacity How many messages can wait. A power of two. */
-      explicit messageTurns(std::size_t capacity) : waiting_(capacity) {}
+      /** @param limit How many messages of this object can wait. */
+      explicit messageTurns(std::size_t limit) : waiting_(limit) {}
+
+      /** @brief Nothing waits by now, unless a send ended with an exception. The places are
+       *         not of this object, so they have to go back. */
+      ~messageTurns() {
+        Item item;
+        while (waiting_.try_pop(item))
+          Drop(item);
+      }
+      messageTurns(const messageTurns&) = delete;
+      messageTurns& operator=(const messageTurns&) = delete;
+      messageTurns(messageTurns&&) = delete;
+      messageTurns& operator=(messageTurns&&) = delete;
 
       bool Nested() const {
         return holder_.load(std::memory_order_relaxed) == std::this_thread::get_id();
@@ -84,7 +103,7 @@ namespace YSE {
         if (More()) Settle(owner, thread);
       }
 
-      /** @brief False when the queue is full. */
+      /** @brief False when the queue is full, or every place of the process is taken. */
       bool Push(const Message& message) {
         const Item item = Waiting(message);
         if (waiting_.try_push(item)) return true;
@@ -92,24 +111,28 @@ namespace YSE {
         return false;
       }
 
-      /** @brief For messages of which the last one counts: when the queue is full,
-       *         the oldest gives way. False when one was lost. */
+      /** @brief For messages of which the last one counts: when there is no place, the
+       *         oldest gives way. False when one was lost, and never more than one. */
       bool PushNewest(const Message& message) {
-        const Item item = Waiting(message);
-        if (waiting_.try_push(item)) return true;
-        // Other threads may take the place that comes free. Not forever.
-        for (int attempt = 0; attempt < 8; attempt++) {
-          Item oldest;
-          if (waiting_.try_pop(oldest)) Drop(oldest);
-          if (waiting_.try_push(item)) return false;
-        }
+        Item item = Waiting(message);
+        if (waiting_.try_push_newest(item)) return true;
         Drop(item);
         return false;
       }
 
       /** @brief Leaves bits of the owner's for ``CatchUp``: for what takes no place
-       *         in the queue, or finds none. The same bit twice is one. */
+       *         in the queue, or finds none. The same bit twice is one.
+       *
+       *  All that is owed at one moment has the event and the cause of what came last. For a
+       *  timer that comes due, which is owed whenever it finds the guard held, that is always
+       *  its own. Of the note-offs that find no place, one of the voice and one that was
+       *  passed on can be owed at the same moment, and then one counts as the other. To tell
+       *  them apart takes twice the counters, half a KB in every object. */
       void Owe(unsigned what) {
+        const messageCause& cause = voiceSource::Cause();
+        owedDepth_.store(static_cast<std::int16_t>(cause.depth), std::memory_order_relaxed);
+        owedMessage_.store(cause.message, std::memory_order_relaxed);
+        owedStart_.store(cause.start, std::memory_order_relaxed);
         owedEvent_.store(CurrentMessageEvent(), std::memory_order_relaxed);
         owed_.fetch_or(what, std::memory_order_acq_rel);
       }
@@ -139,7 +162,7 @@ namespace YSE {
 
     private:
       static Item Waiting(const Message& message) {
-        return {message, CurrentMessageEvent(), waitingInts::Keep()};
+        return {message, CurrentMessageEvent(), waitingInts::Keep(), voiceSource::Cause()};
       }
 
       // For one that is not carried out.
@@ -170,6 +193,7 @@ namespace YSE {
         if (waiting_.try_pop(item)) {
           const carriedInts stored(item.stored, item.event);
           const messageEventScope event(item.event);
+          const voiceSource::causing cause(item.cause);
           owner.Carry(item.message, thread);
           return;
         }
@@ -183,14 +207,24 @@ namespace YSE {
         const std::uint64_t owedIn = owedEvent_.load(std::memory_order_relaxed);
         const carriedInts stored(nullptr, owedIn);
         const messageEventScope event(owedIn);
+        const voiceSource::causing cause({owedDepth_.load(std::memory_order_relaxed),
+                                          owedMessage_.load(std::memory_order_relaxed),
+                                          owedStart_.load(std::memory_order_relaxed)});
         owner.CatchUp(owed, thread);
       }
 
+      static_assert(voiceSource::DEPTH_MAX < std::numeric_limits<std::int16_t>::max());
+
+      // Every object that takes turns has these, in every voice of a synth, so the small ones
+      // are next to one another.
       Queue waiting_;
       std::atomic<unsigned> owed_{0};
-      std::atomic<std::uint64_t> owedEvent_{0};
-      std::atomic<std::thread::id> holder_{};
+      std::atomic<std::int16_t> owedDepth_{0};
       std::atomic<bool> busy_{false};
+      std::atomic<std::uint64_t> owedEvent_{0};
+      std::atomic<std::uint64_t> owedMessage_{0};
+      std::atomic<std::uint64_t> owedStart_{0};
+      std::atomic<std::thread::id> holder_{};
     };
 
   } // namespace PATCHER

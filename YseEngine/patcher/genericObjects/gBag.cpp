@@ -1,6 +1,7 @@
 #include "gBag.h"
 #include "../../internal/global.h"
 #include "../../internal/namedBus.h"
+#include "../coldInt.h"
 #include "../math/gExprEval.h"
 #include "../pListArgs.h"
 #include "../pObjectList.hpp"
@@ -176,24 +177,46 @@ void gBag::Remove(int value) {
   }
 }
 
-void gBag::Apply(int value) {
-  storeGuard guard(busy);
-  if (!guard.Held()) return;
-  if (addMode.load(std::memory_order_relaxed)) {
+void gBag::Apply(int value, bool add) {
+  if (add) {
     Insert(value);
   } else {
     Remove(value);
   }
 }
 
+void gBag::Cut(YSE::THREAD thread) {
+  // Max: "sends out the oldest (earliest received) number stored in the bag
+  // object, and deletes it from the bag" — a pop from the old end, which is
+  // index 0.
+  if (count == 0) return;
+  const int oldest = entries[0];
+  for (std::size_t i = 0; i + 1 < count; i++) {
+    entries[i] = entries[i + 1];
+  }
+  count--;
+  // Last, so what comes back from the outlet finds it gone.
+  outputs[0].SendInt(oldest, thread);
+}
+
 std::size_t gBag::CaptureNewestFirst(int* out) const {
-  storeGuard guard(busy);
-  if (!guard.Held()) return 0;
   // Newest first: Max's "in reverse order from that in which they were stored".
   for (std::size_t i = 0; i < count; i++) {
     out[i] = entries[count - 1 - i];
   }
   return count;
+}
+
+void gBag::SendAll(YSE::THREAD thread) {
+  // Captured whole before the first send — .bucket's stack array, and for
+  // .bucket's reason: a member buffer would be overwritten by exactly the
+  // re-entrant burst the capture exists to protect against. 1 KB of stack is
+  // the cheapest honest way to make each burst independent.
+  int burst[MAX_ENTRIES];
+  const std::size_t written = CaptureNewestFirst(burst);
+  for (std::size_t i = 0; i < written; i++) {
+    outputs[0].SendInt(burst[i], thread);
+  }
 }
 
 // ─── send ─────────────────────────────────────────────────────────────────────
@@ -207,19 +230,17 @@ void gBag::SendTo(const char* name, std::size_t nameLength, YSE::THREAD thread) 
 
   // The name strings are members, and PassData delivers synchronously when this
   // is the audio thread, so a `send` that came back round into this object would
-  // rewrite the name under the burst still using it. The second one drops — the
-  // object's loser-of-the-guard discipline — which also bounds the recursion a
-  // send-to-itself cycle would run at 1 KB of burst per frame.
-  storeGuard reentry(sending);
-  if (!reentry.Held()) return;
+  // rewrite the name under the burst still using it. That one is dropped, which
+  // also ends a cycle that sends to itself.
+  if (sending) return;
 
-  // Max: "sends the result of a bang message", so this is BangIn's capture — a
-  // bang's numbers in a bang's order, taken whole before the first send with the
-  // store guard released again.
+  // Max: "sends the result of a bang message", so this is SendAll's capture — a
+  // bang's numbers in a bang's order, taken whole before the first send.
   int burst[MAX_ENTRIES];
   const std::size_t written = CaptureNewestFirst(burst);
   // An empty collection sends nothing, because that is what its bang sends.
   if (written == 0) return;
+  sending = true;
 
   // Both strings were reserved for this on the control thread, so refilling them
   // here allocates nothing.
@@ -247,54 +268,73 @@ void gBag::SendTo(const char* name, std::size_t nameLength, YSE::THREAD thread) 
       Bus().publish(busAddress, BusValue{burst[i]}, physical, p->BusOrigin());
     }
   }
+  sending = false;
+}
+
+// ─── taking turns ─────────────────────────────────────────────────────────────
+
+void gBag::Take(const textMessage& message, YSE::THREAD thread) {
+  if (!turns.SendNested(*this, message, thread)) dropped.fetch_add(1, std::memory_order_relaxed);
+}
+
+void gBag::Carry(const textMessage& message, YSE::THREAD thread) {
+  switch (message.what) {
+  case NUMBER:
+    Apply(message.number, addMode);
+    break;
+  case NUMBER_AND_FLAG:
+    Apply(message.number, message.second != 0);
+    break;
+  case FLAG:
+    addMode = message.second != 0;
+    break;
+  case LIST:
+    // The flag is applied first, which is what right-to-left delivery means, and
+    // it stays behind for later bare numbers.
+    addMode = message.second != 0;
+    Apply(message.number, addMode);
+    break;
+  case CUT:
+    Cut(thread);
+    break;
+  case LENGTH:
+    outputs[0].SendInt((int)count, thread);
+    break;
+  case CLEAR:
+    // Only `count` says which entries are live, so clearing is O(1) and the
+    // storage a later add needs is still there.
+    count = 0;
+    break;
+  case SEND:
+    SendTo(message.text, message.length, thread);
+    break;
+  case BANG:
+  default:
+    SendAll(thread);
+    break;
+  }
 }
 
 // ─── commands ─────────────────────────────────────────────────────────────────
 
 bool gBag::HandleCommand(const char* word, std::size_t length, const std::string& message,
                          std::size_t argOffset, YSE::THREAD thread) {
+  textMessage command;
   if (TokenIs(word, length, "clear", 5)) {
-    storeGuard guard(busy);
-    if (!guard.Held()) return true;
-    // Only `count` says which entries are live, so clearing is O(1) and the
-    // storage a later add needs is still there.
-    count = 0;
+    command.what = CLEAR;
+    Take(command, thread);
     return true;
   }
 
   if (TokenIs(word, length, "cut", 3)) {
-    // Max: "sends out the oldest (earliest received) number stored in the bag
-    // object, and deletes it from the bag" — a pop from the old end, which is
-    // index 0.
-    int oldest = 0;
-    bool have = false;
-    {
-      storeGuard guard(busy);
-      if (!guard.Held()) return true;
-      if (count > 0) {
-        oldest = entries[0];
-        for (std::size_t i = 0; i + 1 < count; i++) {
-          entries[i] = entries[i + 1];
-        }
-        count--;
-        have = true;
-      }
-    }
-    // Sent with the guard released: holding it across a synchronous fan-out
-    // would make a patch that wires the outlet back into this object's inlet
-    // lose its own message to the guard it is still holding.
-    if (have) outputs[0].SendInt(oldest, thread);
+    command.what = CUT;
+    Take(command, thread);
     return true;
   }
 
   if (TokenIs(word, length, "length", 6)) {
-    std::size_t live = 0;
-    {
-      storeGuard guard(busy);
-      if (!guard.Held()) return true;
-      live = count;
-    }
-    outputs[0].SendInt((int)live, thread);
+    command.what = LENGTH;
+    Take(command, thread);
     return true;
   }
 
@@ -311,7 +351,10 @@ bool gBag::HandleCommand(const char* word, std::size_t length, const std::string
     // The first token only, which is what Max does with surplus arguments and
     // what a name has to be to match a .r at all — Parameters::Set tokenises a
     // creation argument the same way.
-    SendTo(message.c_str() + begin, end - begin, thread);
+    command.what = SEND;
+    command.text = message.c_str() + begin;
+    command.length = end - begin;
+    Take(command, thread);
     return true;
   }
 
@@ -322,33 +365,29 @@ bool gBag::HandleCommand(const char* word, std::size_t length, const std::string
 
 BANG_IN(BangIn) {
   (void)inlet;
-  // Captured whole before the first send — .bucket's stack array, and for
-  // .bucket's reason: a member buffer would be overwritten by exactly the
-  // re-entrant burst the capture exists to protect against. 1 KB of stack is
-  // the cheapest honest way to make each burst independent.
-  int burst[MAX_ENTRIES];
-  const std::size_t written = CaptureNewestFirst(burst);
-  for (std::size_t i = 0; i < written; i++) {
-    outputs[0].SendInt(burst[i], thread);
-  }
+  textMessage message;
+  message.what = BANG;
+  Take(message, thread);
 }
 
 INT_IN(IntIn) {
+  textMessage message;
   if (inlet == 1) {
-    addMode.store(value != 0, std::memory_order_relaxed);
-    return;
+    message.what = FLAG;
+    message.second = value != 0 ? 1 : 0;
+    coldRow::Set(&addMode, 0, message.second);
+  } else {
+    // A flag of its own event goes along: another thread can store one before this is
+    // carried out.
+    message.number = value;
+    message.what = coldRow::Get(&addMode, 0, message.second) ? NUMBER_AND_FLAG : NUMBER;
   }
-  Apply(value);
+  Take(message, thread);
 }
 
 FLOAT_IN(FloatIn) {
   // Max's float method is "converted to int", on both inlets.
-  const int truncated = ExprToInt(value);
-  if (inlet == 1) {
-    addMode.store(truncated != 0, std::memory_order_relaxed);
-    return;
-  }
-  Apply(truncated);
+  IntIn(ExprToInt(value), inlet, thread);
 }
 
 LIST_IN(ListIn) {
@@ -371,42 +410,37 @@ LIST_IN(ListIn) {
 
   // Max's list method: "<value> <flag>", the first item as though it had been
   // sent to the left inlet and the second as though it had been sent to the
-  // right. The flag is applied first, which is what right-to-left delivery
-  // means, and it stays behind for later bare numbers.
+  // right. Anything past the second is ignored: it reads "any list composed of
+  // two numbers".
   std::size_t flagBegin = 0;
   std::size_t flagEnd = 0;
   float flag = 0.f;
-  if (NextToken(text, length, end, flagBegin, flagEnd) &&
-      ReadNumericToken(text + flagBegin, flagEnd - flagBegin, flag)) {
-    addMode.store(ExprToInt(flag) != 0, std::memory_order_relaxed);
+  if (!NextToken(text, length, end, flagBegin, flagEnd) ||
+      !ReadNumericToken(text + flagBegin, flagEnd - flagBegin, flag)) {
+    IntIn(ExprToInt(first), 0, thread);
+    return;
   }
 
-  // Anything past the second item is ignored: Max's list method reads "any list
-  // composed of two numbers".
-  Apply(ExprToInt(first));
+  textMessage message;
+  message.what = LIST;
+  message.number = ExprToInt(first);
+  message.second = ExprToInt(flag) != 0 ? 1 : 0;
+  // Also for the numbers that come after it in this event.
+  coldRow::Set(&addMode, 0, message.second);
+  Take(message, thread);
 }
 
 // ─── diagnostics ──────────────────────────────────────────────────────────────
 
 int gBag::ValueAt(std::size_t position) const {
-  storeGuard guard(busy);
-  if (!guard.Held()) return 0;
-  if (position >= count) return 0;
-  return entries[position];
+  return position < count ? entries[position] : 0;
 }
 
 bool gBag::Contains(int value) const {
-  storeGuard guard(busy);
-  if (!guard.Held()) return false;
-  for (std::size_t i = 0; i < count; i++) {
-    if (entries[i] == value) return true;
-  }
-  return false;
+  return CountOf(value) != 0;
 }
 
 std::size_t gBag::CountOf(int value) const {
-  storeGuard guard(busy);
-  if (!guard.Held()) return 0;
   std::size_t found = 0;
   for (std::size_t i = 0; i < count; i++) {
     if (entries[i] == value) found++;

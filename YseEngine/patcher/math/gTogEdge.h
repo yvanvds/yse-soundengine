@@ -1,5 +1,6 @@
 #pragma once
 #include "../pObject.h"
+#include <atomic>
 #include "gChange.h"
 
 namespace YSE {
@@ -220,11 +221,14 @@ namespace YSE {
     // it. The only path that emits.
     void Receive(float value, YSE::THREAD thread);
 
+    // The bang for a value that went from `previous` to `value`, if any.
+    void Report(float previous, float value, YSE::THREAD thread);
+
     // The value the next input is compared against. Always finite: the inlet
     // refuses a non-finite number and there is no other way in, so the strict
     // alternation of the two outlets cannot be broken by a value the patch did
     // not choose.
-    float stored = 0.f;
+    aFlt stored{0.f};
   };
 }
 }

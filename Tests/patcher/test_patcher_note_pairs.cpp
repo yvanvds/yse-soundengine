@@ -20,6 +20,7 @@
 #include <vector>
 
 #include "headers/enums.hpp"
+#include "patcher/coldInt.h"
 #include "patcher/inlet.h"
 #include "patcher/midi/mBorax.h"
 #include "patcher/midi/mFlush.h"
@@ -257,6 +258,7 @@ TEST_SUITE("patcher") {
     });
     REQUIRE(others != 0);
     const auto carried = [&] {
+      const YSE::PATCHER::carriedInts stored(nullptr, others); // as messageTurns does
       const messageEventScope event(others);
       rig.Send(1, 100);
       rig.Send(0, 62);

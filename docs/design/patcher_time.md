@@ -102,15 +102,35 @@ Where every message counts, and not only the last wish, that is not enough: two 
 `.flush`, `.sustain`, `.poly`, `.midiflush`, `~poly`, `.line`, `.bline`, `.thresh`, `.quickthresh` and `.bondo`
 use [messageTurns](../../YseEngine/patcher/messageTurns.h) (#1702), and so do `.borax`, `.midiparse` and
 `.mpeparse` ([#1704](https://github.com/yvanvds/yse-soundengine/issues/1704)). A message that finds the guard held waits
-in a bounded queue, and the thread that has the guard carries it out after its own, with its own `THREAD` and
+in a queue, and the thread that has the guard carries it out after its own, with its own `THREAD` and
 as part of the event the message came in with. The guard is held while the object sends, so what goes out is
 in the order in which the messages were taken. A message that comes back from downstream on the same thread
 does not wait: each object decides what it does with it, as before. A wakeup is one bit beside the queue, so
 it is never lost.
 
-The queue is full only when more messages come in than it holds (16 to 128) while the object is busy. Then
-the oldest message gives way in `.line`, `.bline` and `.bondo`, where the last one counts, and `.thresh` and
-`.quickthresh` refuse the value. The note objects drop a note-on, but never a note-off:
+A message that waits keeps its `messageCause` too ([#1718](https://github.com/yvanvds/yse-soundengine/issues/1718)).
+In a synth voice that decides who changes a store with a name: the voice for a note, the patch for a message that it
+passed on to its voices ([patcher_voice.md](patcher_voice.md)). What is one bit beside the queue has a cause as well,
+one for all bits together, which is that of the last. A wakeup always gets its own then. Only of the note-offs that
+found no place, when one is of a note and another one was passed on, one can count as the other.
+
+The places where messages wait are not in the object: each voice of a synth has its own copy of every object, and
+a place is seldom needed. [waitingQueue](../../YseEngine/patcher/waitingQueue.h) shares them over the whole
+process ([#1713](https://github.com/yvanvds/yse-soundengine/issues/1713)) and links them into a queue for each
+object, which has 24 bytes for it. There are 1024 for a note or a number, and 512 of 640 bytes for a message with
+bytes, text or a list in it, so a flood of long messages never takes the place of a note. That is 400 KB, and
+memory only from the moment a place is used.
+
+An object lets no more than a fixed number of messages wait, 16 to 128. So an object that gets more than it can
+handle, or in which a thread is held up, leaves places for all others: it takes eight objects that are full at the
+same moment to use every place. Where the oldest gives way, twice the number can wait while a thread is held up just
+as it takes a message out, so then four can be enough. A message that finds no place is treated as one that finds the
+queue of its object full, so the note objects below lose no note-off then either.
+
+The queue is full only when more messages come in than may wait while the object is busy. Then the oldest message
+gives way in `.line`, `.bline` and `.bondo`, where the last one counts, and `.thresh` and `.quickthresh` refuse the
+value. When every place of the process is taken, and none of them by the object itself, there is no older message to
+give way, and only then the new one is lost. The note objects drop a note-on, but never a note-off:
 [noteTurns](../../YseEngine/patcher/midi/noteTurns.h) counts it for its key and sends it once the queue is
 empty, so after the note-on it ends. A message of `.midiflush` that could end a note and finds no place
 releases every note instead. What is lost is counted on `Dropped()`.
@@ -124,24 +144,27 @@ the queue.
 long, and the channel is an atomic, so two threads can send at the same time. `.midiformat` refuses a message
 that comes back from its outlet by looking at what its own thread is sending from
 ([sendingScope](../../YseEngine/patcher/midi/sendingScope.h)). `.sxformat` works the same way
-([#1715](https://github.com/yvanvds/yse-soundengine/issues/1715)). Its texts, 64 of 1 KB, are shared by the
-whole process, as each voice of a synth has its own copy of the object.
+([#1715](https://github.com/yvanvds/yse-soundengine/issues/1715)). The texts of both, 96 of 1 KB and 96 of 0.5 KB,
+are shared by the whole process, as each voice of a synth has its own copy of the object. In `.midiformat` only a
+raw list of more than three bytes needs one, so a note-off goes out also when all are in use (#1713). `.mtr` and
+`.qlist` still have their own `sendTexts`, 11 KB and 38 KB: they keep a whole recording or list too, so that each
+is about 190 KB anyway, and a voice seldom has one.
 
 That does not do for `.rpnout`, `.nrpnout`, `.xctlout` and `.mpeconfig`, which send two to four messages for one
 number: a device has one parameter selected, and when another thread selects its own in between, the value is
 written to that one. They use `messageTurns` through [controlTurns](../../YseEngine/patcher/midi/controlTurns.h)
-(#1715). 64 numbers can wait in `.rpnout` and `.nrpnout`, 32 in `.xctlout` and 16 in `.mpeconfig`, at 64 bytes
-each. When that is full the oldest gives way, so that a parameter ends at its last value. It takes a host that
-sends a whole preset in a loop while the patch sends too.
+(#1715). 128 numbers can wait in each. When that is full the oldest gives way, so that a parameter ends at its last
+value. It takes a host that sends a preset of more than that in a loop while the patch sends too.
 
 The list objects (`.unpack`, `.pack`, `.pak`, `.join`, `.unjoin`, `.iter`, `.listfunnel` and `.zl`) take turns
 in the same way, as a note often goes through them
 ([#1708](https://github.com/yvanvds/yse-soundengine/issues/1708)). Without a guard two lists that meet in
 `.unpack` would both be sent, but in between one another, and a pitch would find the velocity of the other
 note. Their messages are text, and each voice of a synth has its own copy of every object, so
-[textTurns](../../YseEngine/patcher/textTurns.h) keeps what waits outside the object: 256 places for the whole
-process, linked into a queue for each object. The object itself has 48 bytes for its turns. A message that finds
-every place taken is refused and counted on `Dropped()`.
+[textTurns](../../YseEngine/patcher/textTurns.h) keeps what waits outside the object: 1024 places for the whole
+process, linked into a queue for each object. One object gets at most 256 of them, so an object that gets more than
+it can handle leaves places for a note in another one. The object itself has 64 bytes for its turns. A message that
+finds no place is refused and counted on `Dropped()`.
 
 The objects that make a text and send it (`.prepend`, `.append`, `.sprintf`, `.substitute`, `.combine`,
 `.tosymbol`, `.fromsymbol`, `.spell`, `.tolower`, `.toupper`, `.atoi` and `.itoa`) take turns through
@@ -156,11 +179,23 @@ there is a `.substitute`. When every place is taken, the message is not sent and
 The objects that pack a `.dict` or walk a `.dict` or an `.array` (`.dict.pack`, `.dict.unpack`, `.dict.iter`,
 `.dict.route`, `.dict.serialize`, `.dict.print`, `.array.iter`, `.array.foreach`, `.array.group` and
 `.array.routepass`) take turns through `textTurns` as well
-([#1712](https://github.com/yvanvds/yse-soundengine/issues/1712)). What waits also keeps its `messageCause`, because
-that decides whether a voice may change a store with a name. These turns are for one object. Two objects that use
+([#1712](https://github.com/yvanvds/yse-soundengine/issues/1712)). These turns are for one object. Two objects that use
 the same dictionary or array still meet at the guard of the store, which never waits: the second one refuses its
 message and counts it. It can't leave the message for the thread that is busy there, as that one can be in another
 patcher and has nothing that keeps this one alive.
+
+In most of the other objects with a state (`.if`, `.regexp`, `.match`, `.buddy`, `.coll`, `.table`, `.value`, `.dict`,
+the `.array` family and more, each with `Turns()`) the inlets do it
+([#1714](https://github.com/yvanvds/yse-soundengine/issues/1714)): an inlet hands what comes in to the
+[objectTurns](../../YseEngine/patcher/objectTurns.h) of its object, before any handler runs. That keeps what waits
+outside the object too, and carries out a message that comes back from an outlet at once, inside its send, as these
+objects always did. So what they send has to be a text of that send alone (`turnText`): 96 places of 1280
+characters for the whole process, about 123 KB, and 96 of 8 KB (787 KB) once there is a `.regexp`, `.match` or
+`.matrix`, or a `.buddy` with more than five inlets. One thread gets at most 64 texts, so a cycle in one patch leaves
+some for a note on another thread. A send that finds no text is left out, and counts as one that was nested too deep:
+a cycle that branches ends by that count ([#1573](https://github.com/yvanvds/yse-soundengine/issues/1573)), also when
+the texts run out before the depth does. `.if` and `.uzi` also work with the values that the event of the
+message sent to their cold inlets.
 
 None of that keeps together what comes in as two messages: a velocity on a cold inlet, and then the pitch that
 plays with it. Between the two another thread can store the velocity of its own note, and a note-off goes out as
@@ -173,16 +208,59 @@ belongs together has to be one event: a send from an outlet opens one for all of
 each message it reports. Two calls from a host are two events. A host that is not the only one to play an object
 sends the note as a list.
 
-A pitch can also have to wait on its way there (#1705 and #1708 together): the velocity goes from `.unpack 0 0`
-straight into `.flush`, and the pitch through an `.iter` in which another thread is busy. That thread carries the
-pitch out, and never stored the velocity. So a message that waits takes along what its thread stored in the event so
-far (`waitingInts` in [coldInt.h](../../YseEngine/patcher/coldInt.h)): in one of 256 places for the whole process,
-and only when there is something. While it is carried out (`carriedInts`), only that and what it stores itself
-counts. After it the thread has its own values back, however many messages it carried out.
+A pitch can also have to wait on its way there (#1705 and #1708 together): the velocity goes from `.unpack 0 0` straight
+into `.flush`, and the pitch through an `.iter` in which another thread is busy. That thread carries the pitch out, and
+never stored the velocity. So a message that waits takes along what its thread stored in the event so far (`waitingInts`
+in [coldInt.h](../../YseEngine/patcher/coldInt.h)), and only when there is something. The whole process has 2560 places
+for that, as many as there are messages that can wait in all objects together: without its own velocity a note-off can
+go out as a note-on. While it is carried out (`carriedInts`), only that and what it stores itself counts. After it the
+thread has its own values back, however many messages it carried out.
 
 A velocity that has to wait is another matter: its pitch can be there first, as nothing may wait for it, and then
 plays with the last velocity. So the velocity has to go straight to its inlet, or the note as one list through an
 object that two threads share.
+
+Two objects that take what belongs together over two inlets are no note objects
+([#1709](https://github.com/yvanvds/yse-soundengine/issues/1709)). `.pack` and `.pak` have a row of cold inlets, and
+their values are in the list that they send. A `coldRow` (also in coldInt.h) keeps the numbers that an event stored in
+them, so the object itself needs no memory for it. When it sends, it compares those with its elements, and only when
+another thread changed one it builds the list again with its own. A symbol element does not have this: there the last
+value of any thread counts, and the documentation says to give each source its own `.pack`.
+
+`.bag` adds a number or removes it by the flag on its cold inlet
+([#1711](https://github.com/yvanvds/yse-soundengine/issues/1711)). The flag that an event stored goes along with the
+number, from a `coldRow` of one inlet, and a list has its own. Without one, the last flag counts at the moment that the
+number is carried out. That is why a flag takes turns too, through `textTurns` as every message of `.bag`: a number that
+waits comes before the flag that its thread sent after it. What comes back from the outlet is carried out at once,
+inside the send, except a `send` inside a `send`.
+
+`.offer` uses its cold number once, and an x without one is a question. There it is not enough that an x finds the y
+of its own event. A note-off is an x without a y, and when it takes the y that another thread just stored, the note is
+stored again and never ends. So as long as an event goes on, its y is for that event alone
+([coldOnce](../../YseEngine/patcher/coldOnce.h)), and only after it for the next x of any event, as two host calls
+need. [openEvent](../../YseEngine/patcher/openEvent.h) knows when an event is over: its own thread is out of it
+(`~messageEventScope`), and no message of it waits or is carried out by another thread, which `waitingInts` keeps
+count of. Only events that store such a number are followed. Their places and those of the numbers, 256 of each, are
+for the whole process. The messages of `.offer` take turns through `textTurns`, and what comes back from its outlet is
+carried out at once, inside the send.
+
+The number objects (`.+` and the rest of `patcher/math/`, the number boxes, the dials and the sliders) have no
+guard and need none ([#1716](https://github.com/yvanvds/yse-soundengine/issues/1716)). They used to store the
+number of the left inlet and read it back to send it, so of two notes that two threads transposed, one went out
+twice and the other one not at all. Now the number that a message brought is the number that goes out, and nothing
+else is read back. The right operand is a `coldFloat`, or a `coldNumber` where an int and a float differ (`.swap`):
+a `coldInt` for a float, in the same ring per thread, that waits and is carried out in the same way. A number box
+has to keep its number for the GUI, so there that is a `coldFloat` too, and the message sends the one of its own
+event. An object with a state changes it in one atomic step and sends what its own step made of it: `.counter`,
+`.accum`, `.slide`, `.peak`, `.trough`, `.change`, `.togedge`, `.histo`, `.incdec`, `.t`, `.led` and `.textbutton`.
+So each bang counts and each edge is reported once. The results of two threads can still leave such an object in
+another order than the one in which the state changed. That order takes a guard.
+
+`.rslider`, `.xyslider`, `.nodes`, `.umenu`, `.radiogroup`, `.tab`, `~mstosamps` and `~sampstoms` also send
+a text. They make it in a `sendTexts` of the process (`ProcessTexts` in
+[sendTexts.h](../../YseEngine/patcher/sendTexts.h)). `.vexpr` stores lists of up to 256 numbers, which no ring can
+hold, so it takes turns through `textTurns`. A list on one of its cold inlets is still that of whoever stored it
+last.
 
 **Signal objects on a clock.** [patcher/time/signalClock.h](../../YseEngine/patcher/time/signalClock.h)
 / [.cpp](../../YseEngine/patcher/time/signalClock.cpp) is the bridge's per-block reader for

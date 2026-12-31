@@ -1,4 +1,5 @@
 #pragma once
+#include "../coldInt.h"
 #include "../pObject.h"
 #include "../../headers/types.hpp"
 #include <atomic>
@@ -131,9 +132,8 @@ namespace YSE {
     // int range.
     int Bound(I64 value) const;
 
-    // Store `value` bounded. Emits nothing: the callers that emit do it
-    // themselves, and the ones that must not are the reason this object sends
-    // from its handlers at all.
+    // Store `value` bounded. Emits nothing: the ones that must not emit are the
+    // reason this object sends from its handlers at all.
     void Store(I64 value);
 
     // Move `steps` steps (signed) and emit the result.
@@ -147,12 +147,13 @@ namespace YSE {
     std::atomic<int> current;
 
     // Written by the parameter system (the scalar plan applies them on the
-    // audio thread at the top of a block) and by the middle/right inlets, read
-    // by every path. Plain fields, exactly as .pong holds its limits.
-    int step;
-    int minimum;
-    int maximum;
-    int wrap;
+    // audio thread at the top of a block) and by the right inlet, read by every
+    // path. A step belongs to the messages that its own event sends after it
+    // (#1716).
+    coldInt step{1};
+    aInt minimum;
+    aInt maximum;
+    aInt wrap;
   };
 }
 }

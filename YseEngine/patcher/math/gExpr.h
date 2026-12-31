@@ -1,4 +1,5 @@
 #pragma once
+#include "../coldInt.h"
 #include "../pObject.h"
 #include "gExprEval.h"
 
@@ -75,8 +76,9 @@ namespace YSE {
 
     // Per-inlet stored values. Written by the inlet handlers, read by
     // Calculate; sized for the nine inlets Max allows so a program compiled
-    // for fewer can never index past the end.
-    float vars[kExprMaxVars] = {};
+    // for fewer can never index past the end. $1 is one of them, because a bang
+    // calculates with it again.
+    coldFloat vars[kExprMaxVars];
   };
 }
 }

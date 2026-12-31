@@ -44,6 +44,7 @@ namespace YSE {
     class fileScheduler;
     struct fileResult;
     class clockBridge;
+    class objectTurns;
     class polyVoice;
     struct voiceEvent;
 
@@ -387,6 +388,13 @@ namespace YSE {
       // ignored. True exactly for the objects declared with _DO_MESSAGES.
       virtual bool HandlesMessages() const {
         return false;
+      }
+
+      // Not null for an object that takes one message at a time: its inlets then
+      // hand every message to this, and none is lost when two threads meet in the
+      // object (objectTurns.h, issue #1714). Any thread.
+      virtual objectTurns* Turns() {
+        return nullptr;
       }
 
       void SetParams(const std::string& args);

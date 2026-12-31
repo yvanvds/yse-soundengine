@@ -1,6 +1,7 @@
 #pragma once
 #include "../namedStore.h"
 #include "../pAtomList.h"
+#include "../objectTurns.h"
 #include "../pObject.h"
 #include "../startWrites.h"
 #include <atomic>
@@ -430,6 +431,10 @@ namespace YSE {
     _PARM_CLEAR
     _PARM_PARSE
 
+    objectTurns* Turns() override {
+      return &turns;
+    }
+
     /** @brief Most elements the array holds — ``arrayStore::MAX_ELEMENTS``. */
     static constexpr std::size_t MAX_ELEMENTS = arrayStore::MAX_ELEMENTS;
 
@@ -480,7 +485,7 @@ namespace YSE {
      *  audio callback; ``.zl``'s ``Dropped()``, for ``.zl``'s reason.
      */
     std::uint64_t Dropped() const {
-      return dropped.load(std::memory_order_relaxed);
+      return dropped.load(std::memory_order_relaxed) + turns.Dropped();
     }
 
     // Bind to the store the moment the patcher name is known, so a message never
@@ -556,10 +561,6 @@ namespace YSE {
     char fetched[arrayStore::ELEMENT_CAPACITY + 1] = {};
     std::size_t fetchedLength = 0;
 
-    // Render buffer for the outlet, reserved to AtomList::RENDER_CAPACITY at
-    // construction.
-    std::string emitScratch;
-
     // Working list for `getvalue`, filled under the guard and rendered after it
     // is released. An AtomList rather than a string because it carries the
     // patcher's own bound on how much list text may travel down a cord — an array
@@ -569,6 +570,8 @@ namespace YSE {
 
     // Refusals, published for tests and diagnostics.
     std::atomic<std::uint64_t> dropped{0};
+
+    objectTurns turns;
   };
 } // namespace PATCHER
 } // namespace YSE

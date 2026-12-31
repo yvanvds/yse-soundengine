@@ -55,7 +55,7 @@ void gRunningExtremumBase::Document(const char* summary, const char* inletDoc, c
 PARM_PARSE() {
   // Runs on the control thread once the creation parameters have been read.
   initial = ExtremumSanitize(initial);
-  extreme = initial;
+  extreme.store(initial);
 }
 
 void gRunningExtremumBase::Report(bool isNew, YSE::THREAD thread) {
@@ -65,8 +65,10 @@ void gRunningExtremumBase::Report(bool isNew, YSE::THREAD thread) {
   outputs[1].SendInt(isNew ? 1 : 0, thread);
 }
 
-void gRunningExtremumBase::Store(float value) {
-  extreme = ExtremumSanitize(value);
+float gRunningExtremumBase::Store(float value) {
+  const float stored = ExtremumSanitize(value);
+  extreme = stored;
+  return stored;
 }
 
 void gRunningExtremumBase::Offer(float value, YSE::THREAD thread) {
@@ -74,27 +76,30 @@ void gRunningExtremumBase::Offer(float value, YSE::THREAD thread) {
   // Strict, so a tie is not a new extreme: the outlet would carry the number it
   // just carried, and the flag outlets would call an unchanged record a new
   // one.
-  const bool isNew = beats(candidate, extreme);
-
+  //
   // Settled before anything is sent, so nothing reached from an outlet can
-  // observe the object half-updated.
-  if (isNew) extreme = candidate;
+  // observe the object half-updated. When another thread stores one in between,
+  // the number has to beat that one too (#1716).
+  float before = extreme;
+  bool isNew = beats(candidate, before);
+  while (isNew && !extreme.compare_exchange_weak(before, candidate))
+    isNew = beats(candidate, before);
 
   Report(isNew, thread);
   // Max: "Compares a number to a previous peak-value and, if larger, it is sent
   // out the output while the new peak-value is set to that number." Silence
   // when it is not — that is what makes this object a running extreme rather
   // than a two-operand max.
-  if (isNew) outputs[0].SendFloat(extreme, thread);
+  if (isNew) outputs[0].SendFloat(candidate, thread);
 }
 
 void gRunningExtremumBase::Reseed(float value, YSE::THREAD thread) {
-  Store(value);
+  const float seed = Store(value);
   // Max: "The number is stored in peak as the new peak value, and is sent out",
   // and the left outlet's "(A number received in the right inlet is always the
   // new peak value.)" is what settles the flags for this path.
   Report(true, thread);
-  outputs[0].SendFloat(extreme, thread);
+  outputs[0].SendFloat(seed, thread);
 }
 
 FLOAT_IN(SetLeftFloat) {
@@ -177,7 +182,7 @@ INT_IN(SetRightInt) {
 
 GUI_VALUE() {
   // The running extreme, which is what a bang would send.
-  return std::to_string(extreme);
+  return std::to_string(extreme.load());
 }
 
 #undef className

@@ -593,6 +593,11 @@ Of the 165 KB that is left without objects, 98 KB is the queue for incoming valu
 has to take everything the source takes. 46 KB is the table of messages for later, which only the objects
 with a delay use.
 
+Since #1713 the objects that pass notes on share the places where a message waits for another thread, so a copy
+has none. A patch with one of each of these 18 objects went from 476 to 254 KB (`BM_PatchVoice_Copy/notes`). A
+`.flush` went from 11.4 to 2.9 KB, a `.midiformat` from 41 to 5 KB and a `~poly` from 53 to 11 KB. See
+[patcher_time.md](patcher_time.md).
+
 ## What each issue does
 
 | Issue | Part |

@@ -169,10 +169,6 @@ gArrayExpr::gArrayExpr() : gArrayExprBase(2) {
   ADD_OUT_ANY;
   ADD_OUT_BANG;
 
-  // The allocation the send path would otherwise need, taken here on the
-  // control thread.
-  AtomList::ReserveRender(emitScratch);
-
   ADD_DESCRIPTION(
       "Evaluates an expression for each element of a named array and sends the results as one "
       "list, for example $i1 + 12 to transpose. The array itself is not changed.");
@@ -229,7 +225,7 @@ void gArrayExpr::Trigger(YSE::THREAD thread) {
   }
   // Through SendAtoms, so one result leaves as the value it is rather than
   // as a list of one — the patcher's transport rule.
-  SendAtoms(outputs[0], emitList, emitScratch, thread);
+  SendAtoms(outputs[0], emitList, turns, thread);
 }
 
 // ─── the mutating pair's shared body ──────────────────────────────────────────
@@ -522,10 +518,6 @@ gArrayForeach::gArrayForeach() : gArrayExprBase(2) {
   ADD_OUT_ANY;
   ADD_OUT_BANG;
 
-  // The allocation SendAtom's symbol path would otherwise need, taken here
-  // on the control thread.
-  AtomList::ReserveRender(emitScratch);
-
   ADD_DESCRIPTION(
       "Evaluates an expression for each element of a named array and sends the results one at "
       "a time, first to last, then bangs its done outlet.");
@@ -542,7 +534,13 @@ gArrayForeach::gArrayForeach() : gArrayExprBase(2) {
 }
 
 void gArrayForeach::Trigger(YSE::THREAD thread) {
-  if (!turns.Send(*this, {}, thread)) Refuse();
+  if (busy) {
+    Refuse();
+    return;
+  }
+  busy = true;
+  Walk(thread);
+  busy = false;
 }
 
 void gArrayForeach::Walk(YSE::THREAD thread) {
@@ -578,7 +576,7 @@ void gArrayForeach::Walk(YSE::THREAD thread) {
       }
       continue;
     }
-    SendAtom(outputs[0], element.data(), element.size(), emitScratch, thread);
+    SendAtom(outputs[0], element.data(), element.size(), turns, thread);
   }
 
   // The done bang, last — the carry exception to right-to-left — and even

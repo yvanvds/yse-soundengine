@@ -63,9 +63,7 @@ CONSTRUCT() {
 
   ADD_OUT_FLOAT;
 
-  ADD_PARAM(value);
-
-  value = 0;
+  ADD_PARAM(value.Param());
 
   ADD_DESCRIPTION("A float number box. A number on the left inlet stores it and sends it, a bang "
                   "sends it again, and the right inlet stores a number without sending it.");
@@ -80,11 +78,11 @@ CONSTRUCT() {
 }
 
 FLOAT_IN(SetFloat) {
-  this->value = value;
+  this->value.Set(value);
 }
 
 INT_IN(SetInt) {
-  this->value = (float)value;
+  this->value.Set((float)value);
 }
 
 BANG_IN(Bang) {
@@ -117,7 +115,7 @@ LIST_IN(SetList) {
     if (!NextNumber(text, length, cursor, cellValue)) return;
     if (!(cell >= 0.f)) return;
     if (ExprToInt(cell) != 0) return;
-    this->value = cellValue;
+    this->value.Set(cellValue);
     return;
   }
 
@@ -129,13 +127,13 @@ LIST_IN(SetList) {
 
   // The whole state, which is exactly the string GetGuiValue() produced.
   // Further numbers are ignored, `.rslider`'s policy for a longer list.
-  this->value = number;
+  this->value.Set(number);
 }
 
 GUI_VALUE() {
-  return std::to_string(value.load());
+  return std::to_string(value.Get());
 }
 
 CALC() {
-  outputs[0].SendFloat(value, thread);
+  outputs[0].SendFloat(value.Get(), thread);
 }

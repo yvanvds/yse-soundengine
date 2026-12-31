@@ -1,4 +1,5 @@
 #pragma once
+#include "../objectTurns.h"
 #include "../pObject.h"
 #include "gRegexEngine.h"
 
@@ -7,7 +8,7 @@ namespace YSE {
 
     /// Longest subject ``.regexp`` will match against. A longer message is
     /// passed straight out the no-match outlet: everything the object writes
-    /// is written into buffers reserved at construction, so the bound has to
+    /// is written into texts reserved beforehand, so the bound has to
     /// exist somewhere and it is cheaper to state it than to grow a string on
     /// the audio thread.
     constexpr int kRegexpMaxSubject = 512;
@@ -84,9 +85,10 @@ namespace YSE {
      *    "matching everything", which would be a plausible-looking wrong
      *    answer.
      *  - **The message path** runs a backtracking VM over that array with an
-     *    explicit stack in its own frame, and writes into buffers reserved at
-     *    construction. No allocation, no lock, no exception, no I/O, no
-     *    recursion. Every message gets kRegexpStepBudget VM steps for the
+     *    explicit stack in its own frame, and writes into texts of the process
+     *    that are of that message alone. No allocation, no lock, no exception, no
+     *    I/O, no recursion. Messages of two threads take turns (``objectTurns``,
+     *    issue #1714). Every message gets kRegexpStepBudget VM steps for the
      *    whole scan; a pattern that would need more stops matching there, so
      *    the worst case is a number chosen here rather than one chosen by
      *    whoever typed the pattern.
@@ -107,6 +109,10 @@ namespace YSE {
     _PARM_PARSE
 
   public:
+    objectTurns* Turns() override {
+      return &turns;
+    }
+
     /// True when a pattern compiled and the object will try to match.
     bool Valid() const {
       return valid;
@@ -141,11 +147,11 @@ namespace YSE {
     static bool Append(std::string& destination, const char* data, int length);
 
     // Expand the substitution string for one match into `result`.
-    bool AppendReplacement(const char* text, const RegexMatch& match);
+    bool AppendReplacement(std::string& result, const char* text, const RegexMatch& match) const;
 
     // Build the space-separated capture-group list for one match. A group
     // that did not take part contributes an empty token.
-    void BuildGroups(const char* text, const RegexMatch& match);
+    void BuildGroups(std::string& groups, const char* text, const RegexMatch& match) const;
 
     // Parameters. `pattern` is one token; `substitution` is a LIST so a
     // multi-word substitution survives Parameters::Set intact.
@@ -161,13 +167,7 @@ namespace YSE {
     bool hasReplacement = false;
     bool valid = false;
 
-    // The outgoing strings, reserved at construction so appending to them on
-    // the message path cannot reallocate. `input` holds the text form of a
-    // numeric message; `fragment` the matched substring.
-    std::string result;
-    std::string groups;
-    std::string fragment;
-    std::string input;
+    objectTurns turns;
   };
 } // namespace PATCHER
 } // namespace YSE

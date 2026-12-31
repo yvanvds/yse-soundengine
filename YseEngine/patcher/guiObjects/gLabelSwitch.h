@@ -168,9 +168,9 @@ namespace YSE {
      *     reason. An unlabelled control sends an empty list, which is honest —
      *     there is no name to send.
      *
-     *  Both carry one sample of the state, taken at the top of ``Calculate()``:
-     *  a press arriving mid-send would otherwise report two different states
-     *  down two cords of the same event.
+     *  Both carry the state that this message made: a press arriving mid-send
+     *  would otherwise report two different states down two cords of the same
+     *  event.
      *
      *  ### Max's ``set``
      *
@@ -268,7 +268,7 @@ namespace YSE {
       gLabelSwitchBase();
 
       _NO_MESSAGES
-      _DO_CALCULATE
+      _NO_CALCULATE
 
       _BANG_IN(BangIn)
       _INT_IN(IntIn)
@@ -322,13 +322,20 @@ namespace YSE {
       // "The user pressed it" in momentary mode: light the state and leave it
       // lit until a poll consumes it. Idempotent, which is what a press has to
       // be when several can arrive between two frames.
-      void Press();
+      void Press(YSE::THREAD thread);
+
+      // The label and then the state. Every message sends the state that it made
+      // itself, whatever another thread makes of it in between (#1716).
+      void Send(bool state, YSE::THREAD thread);
+
+      // Reads a list. False when it does not set the state.
+      static bool ReadState(const std::string& text, float& state);
 
       // Write the state outright — the protocol's cell write and the
       // whole-state write, which are absolute where a bang toggles. Anything
       // but 0 is on; a NaN is not 0 and is therefore on, which it can only
       // reach here from a patch that computed one.
-      void Store(float value);
+      void Store(float value, YSE::THREAD thread);
 
       // The creation arguments, as tokens. Control thread only: written by
       // Parameters::Set, read by ParseParams(), never by a message handler.

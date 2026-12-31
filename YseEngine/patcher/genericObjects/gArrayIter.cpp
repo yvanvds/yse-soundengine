@@ -44,10 +44,6 @@ gArrayIter::gArrayIter() : gArrayEndsBase() {
   ADD_OUT_ANY;
   ADD_OUT_BANG;
 
-  // The allocation SendAtom's symbol path would otherwise need, taken here
-  // on the control thread.
-  AtomList::ReserveRender(emitScratch);
-
   ADD_DESCRIPTION(
       "Sends the elements of a named array one at a time, first to last, then bangs its done "
       "outlet. Use it to do something for each element.");
@@ -89,7 +85,13 @@ LIST_IN(ListIn) {
 }
 
 void gArrayIter::Take(YSE::THREAD thread) {
-  if (!turns.Send(*this, {}, thread)) Refuse();
+  if (busy) {
+    Refuse();
+    return;
+  }
+  busy = true;
+  Walk(thread);
+  busy = false;
 }
 
 void gArrayIter::Walk(YSE::THREAD thread) {
@@ -115,8 +117,7 @@ void gArrayIter::Walk(YSE::THREAD thread) {
   // symbol it spells — the patcher's transport rule, and the whole point of
   // emitting one at a time.
   for (std::size_t i = 0; i < snapshot.count; i++)
-    SendAtom(outputs[0], snapshot.elements[i].data(), snapshot.elements[i].size(), emitScratch,
-             thread);
+    SendAtom(outputs[0], snapshot.elements[i].data(), snapshot.elements[i].size(), turns, thread);
 
   // The done bang, last — the carry exception to right-to-left — and even
   // for an empty array, .uzi's rule for a count of zero. A refused walk

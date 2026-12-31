@@ -1,6 +1,7 @@
 #pragma once
 
 #include "../headers/types.hpp"
+#include "openEvent.h"
 #include <array>
 #include <atomic>
 #include <cstddef>
@@ -51,13 +52,85 @@ namespace YSE {
       aInt last_;
     };
 
+    /**
+     *  @brief ``coldInt`` for a float: the right operand of `.+`, a limit of `.clip`
+     *         (issue #1716).
+     *
+     *  Also what a number box holds. A bang there sends what its own event stored.
+     */
+    class coldFloat {
+    public:
+      explicit coldFloat(float value = 0.f) : last_(value) {}
+      coldFloat(const coldFloat&) = delete;
+      coldFloat& operator=(const coldFloat&) = delete;
+      coldFloat(coldFloat&&) = delete;
+      coldFloat& operator=(coldFloat&&) = delete;
+
+      void Set(float value);
+      float Get() const;
+
+      /** @brief For ``ADD_PARAM``, when it is a creation argument as well. */
+      aFlt& Param() {
+        return last_;
+      }
+
+    private:
+      aFlt last_;
+    };
+
+    /** @brief ``coldInt`` for an inlet that keeps an int an int and a float a float, as those
+     *         of `.swap` do. Starts as int 0. */
+    class coldNumber {
+    public:
+      coldNumber() = default;
+      coldNumber(const coldNumber&) = delete;
+      coldNumber& operator=(const coldNumber&) = delete;
+      coldNumber(coldNumber&&) = delete;
+      coldNumber& operator=(coldNumber&&) = delete;
+
+      void Set(int value);
+      void Set(float value);
+
+      /** @brief True for a float, which is then in @p real. An int is in @p whole. The other
+       *         one stays as it is. */
+      bool Get(int& whole, float& real) const;
+
+    private:
+      std::atomic<std::uint64_t> last_{0}; // the bits of the number, and above them its kind
+    };
+
+    /**
+     *  @brief ``coldInt`` for an object with a row of cold inlets that has their last values in
+     *         a place of its own, as the elements of `.pack` (issue #1709).
+     *
+     *  Only what threads stored in the event they are in. An inlet is known by its address in
+     *  @p row, an array of the object with one byte for each, of which nothing is read.
+     */
+    struct coldRow {
+      struct value {
+        std::size_t inlet;
+        int number;
+      };
+
+      static void Set(const void* row, std::size_t inlet, int number);
+
+      /** @brief What this thread stored in this event in the @p count inlets of @p row.
+       *  @param values Has room for ``storedInts::COUNT``.
+       *  @return How many. */
+      static std::size_t Get(const void* row, std::size_t count, value* values);
+
+      /** @brief The same for one inlet. False when it stored nothing there. */
+      static bool Get(const void* row, std::size_t inlet, int& number);
+    };
+
     /** @brief What was stored in cold inlets, the last ``COUNT`` of them. */
     struct storedInts {
       struct one {
-        const coldInt* where; ///< only compared, never followed
+        const void* where; ///< the cold number, or an address in a ``coldRow``. Only compared.
         std::uint64_t event;
-        int value;
+        int value; ///< of a float its bits
         bool brought; ///< by the message that is carried out, and not changed since
+        bool real; ///< whether a ``coldNumber`` holds a float
       };
 
       /** @brief The cold inlets that one event can reach between a velocity and its pitch.
@@ -72,22 +145,24 @@ namespace YSE {
     /**
      *  @brief What goes along with a message that waits for another thread
      *         (``messageTurns``): what its own thread stored so far in the event it is part
-     *         of (issues #1705 and #1708).
+     *         of (issues #1705 and #1708), and that this event goes on (``openEvent``).
      *
      *  A pitch can meet another one between its velocity and the object that plays it, for
      *  example in an `.iter`. The thread that is busy there then carries it out, and that
      *  one never stored the velocity.
      *
-     *  The places are shared by the whole process, as those of ``waitingText``.
+     *  The places are shared by the whole process, as those in which the messages wait.
      */
     class waitingInts {
     public:
-      /** @brief As many as there are texts that can wait. A message that finds no place goes
-       *         without, and then the last value of any thread counts. */
-      static constexpr std::size_t COUNT = 256;
+      /** @brief One for every message that can wait: in a ``waitingPlace`` of either size, or
+       *         in a ``waitingText``. A message that finds none goes without, and then the last
+       *         value of any thread counts: a note-off can become a note-on. A place takes no
+       *         memory until it is used. */
+      static constexpr std::size_t COUNT = 2560;
 
       /** @brief A copy, in a place of its own until ``Release`` or ``carriedInts``. Null when
-       *         nothing was stored in this event, or every place is taken. */
+       *         there is nothing to take along, or every place is taken. */
       static waitingInts* Keep();
 
       void Release();
@@ -95,7 +170,11 @@ namespace YSE {
     private:
       friend class carriedInts;
 
+      static waitingInts* Claim();
+      void Free();
+
       storedInts ints_;
+      openEvent* open_;
     };
 
     /**
@@ -123,6 +202,7 @@ namespace YSE {
       storedInts ints_;
       storedInts* outer_;
       bool own_; // the message is of this thread
+      openEvent::carried open_;
     };
 
   } // namespace PATCHER

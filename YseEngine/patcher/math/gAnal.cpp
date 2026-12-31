@@ -1,5 +1,6 @@
 #include "gAnal.h"
 #include "../pListArgs.h"
+#include "../sendTexts.h"
 #include <string>
 
 using namespace YSE::PATCHER;
@@ -24,6 +25,8 @@ CONSTRUCT() {
 
   ADD_PARAM(limit);
   REG_PARM_PARSE;
+
+  ProcessTexts<FORMAT_LIST_TEXT_MAX>(); // allocated here and not by the first pair
 
   ADD_DESCRIPTION("Counts how often each number follows the one before it, and sends '<previous> "
                   "<current> <count>' for every pair it counts. Wire it into .prob to make .prob "
@@ -58,13 +61,23 @@ int gAnal::ClipInput(int value) const {
   return value;
 }
 
+void gAnal::SendPair(const int* entry, YSE::THREAD thread) {
+  // Two numbers of five digits and a count of four are more than a string holds
+  // without an allocation (#1721).
+  const sendTexts::lease lease(ProcessTexts<FORMAT_LIST_TEXT_MAX>());
+  std::string* const text = lease.Get();
+  if (text == nullptr) return;
+  FormatIntList(entry, ENTRY_ITEMS, *text);
+  outputs[0].SendList(*text, thread);
+}
+
 void gAnal::Dump(YSE::THREAD thread) {
   int entry[ENTRY_ITEMS] = {0, 0, 0};
   // Bounded by the table's capacity. Entry() re-reads the published count each
   // time, so a pair counted while the dump runs is either fully visible or not
   // visible at all.
   for (int i = 0; table.Entry(i, entry[0], entry[1], entry[2]); ++i)
-    outputs[0].SendList(FormatIntList(entry, ENTRY_ITEMS), thread);
+    SendPair(entry, thread);
 }
 
 INT_IN(SetInt) {
@@ -91,7 +104,7 @@ INT_IN(SetInt) {
   // table's ceiling, so the stored weight is the only authority on what the
   // count now is.
   const int entry[ENTRY_ITEMS] = {from, current, table.WeightOf(from, current)};
-  outputs[0].SendList(FormatIntList(entry, ENTRY_ITEMS), thread);
+  SendPair(entry, thread);
 }
 
 FLOAT_IN(SetFloat) {

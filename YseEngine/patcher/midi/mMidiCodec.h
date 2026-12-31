@@ -12,7 +12,6 @@
 // registration of the older `mMidi*` formatters already avoids.
 #include "../coldInt.h"
 #include "../pObject.h"
-#include "../sendTexts.h"
 #include "byteTurns.h"
 
 #include <atomic>
@@ -244,9 +243,10 @@ namespace YSE {
    *
    *  Nothing on a message path allocates, locks or blocks. A message of up to
    *  three bytes is built on the stack and is short enough for small-string
-   *  storage; a raw list goes into a text reserved in the constructor, one for
-   *  each send that is under way. So two threads that send at once are not in
-   *  each other's way, and nothing is lost when they meet (issue #1704). A
+   *  storage; a longer raw list goes into a text that no other send is using.
+   *  Those texts (`sendTexts.h`) are shared by every `.midiformat` in the process
+   *  (issue #1713). So two threads that send at once are not in each other's way,
+   *  and nothing is lost when they meet (issue #1704). A
    *  message goes out on the channel that its own thread sent in the same event,
    *  not on one that another thread sent in between (`coldInt.h`, issue #1707).
    *
@@ -266,14 +266,17 @@ public:
    *         and the surplus counted, the buffer behind it being fixed. */
   static constexpr int RAW_MAX_BYTES = 128;
 
+  /** @brief Its longest text: a byte is at most three digits, and a space. */
+  static constexpr std::size_t RAW_TEXT = static_cast<std::size_t>(RAW_MAX_BYTES) * 4;
+
   /** @brief The channel every message is formatted on, 1-16. */
   int Channel() const {
     return channel.Get();
   }
 
-  /** @brief Messages refused — one that came back from the outlet, or a `raw`
-   *         value that is not a byte. Monotonic, readable from any thread;
-   *         diagnostics and tests only. */
+  /** @brief Messages refused — one that came back from the outlet, a `raw`
+   *         value that is not a byte, or a `raw` list for which every text was in
+   *         use. Monotonic, readable from any thread; diagnostics and tests only. */
   std::uint64_t Dropped() const {
     return dropped.load(std::memory_order_relaxed);
   }
@@ -294,9 +297,6 @@ private:
   bool Refused();
 
   coldInt channel{1};
-
-  // The text of a raw list. A byte is at most three digits, and a space.
-  sendTexts texts{static_cast<std::size_t>(RAW_MAX_BYTES) * 4};
 
   std::atomic<std::uint64_t> dropped{0};
 };

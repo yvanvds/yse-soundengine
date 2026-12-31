@@ -1,6 +1,7 @@
 #pragma once
 #include "../math/gExprEval.h"
 #include "../pListArgs.h"
+#include "../objectTurns.h"
 #include "../pObject.h"
 #include <cstddef>
 #include <string>
@@ -174,9 +175,10 @@ namespace YSE {
      *  before the object is wired or published — at most ``MAX_PORTS`` (256) of
      *  each, the ceiling the family already uses, with a larger creation
      *  argument clamped. Routing reads one row and sends; setting a cell writes
-     *  one float. Both text buffers are reserved at construction and refilled
-     *  per send, and a list is parsed into a bounded stack array once per
-     *  message rather than once per destination.
+     *  one float. What is sent as text goes through a reserved text of the
+     *  process that is of that send alone, and a list is parsed into a bounded
+     *  stack array once per message rather than once per destination.
+     *  Messages of two threads take turns (``objectTurns``, issue #1714).
      *
      *  A row is snapshotted onto the stack before the first send of a fan-out —
      *  the settle-first discipline ``.onebang``, ``.next``, ``.buddy``,
@@ -197,6 +199,10 @@ namespace YSE {
 
     _PARM_CLEAR
     _PARM_PARSE
+
+    objectTurns* Turns() override {
+      return &turns;
+    }
 
     /**
      *  @brief Most routable inlets, and most routable outlets, the object will
@@ -246,15 +252,6 @@ namespace YSE {
      *  be a worse failure than one that did not weight it.
      */
     static constexpr int MAX_LIST_VALUES = 256;
-
-    /**
-     *  @brief Characters one ``dumpconnections`` line can need without
-     *         reallocating.
-     *
-     *  Two ints, a formatted float and two separators.
-     */
-    static constexpr std::size_t DUMP_CAPACITY =
-        (2 * FORMAT_INT_WIDTH) + (std::size_t)kExprValueTextMax + 2;
 
     /**
      *  @brief How many **routable** inlets the object has — one fewer than
@@ -350,17 +347,12 @@ namespace YSE {
     // walking it cannot race a structural change.
     std::vector<float> gains;
 
-    // The one allocation a dump line would otherwise need.
-    std::string dumpText;
-
-    // The one allocation a scaled list would otherwise need, reserved for the
-    // longest MAX_LIST_VALUES values can print as.
-    std::string listText;
-
     // True while DumpConnections() is emitting. A dump line fed back into the
     // control inlet would otherwise start a full dump inside every line of the
     // one already running.
     bool dumping = false;
+
+    objectTurns turns;
   };
 } // namespace PATCHER
 } // namespace YSE

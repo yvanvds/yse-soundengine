@@ -1,5 +1,7 @@
 #pragma once
+#include "../coldInt.h"
 #include "../pObject.h"
+#include <atomic>
 
 namespace YSE {
   namespace PATCHER {
@@ -126,22 +128,24 @@ namespace YSE {
     // int path is exactly the float path with a widening cast.
     void Store(float value, int inlet, YSE::THREAD thread);
 
-    // One filter step against the stored input, and the Send that follows it.
-    void Slide(YSE::THREAD thread);
+    // One filter step towards `value`, and the Send that follows it.
+    void Slide(float value, YSE::THREAD thread);
 
     // The slide amount actually used: the requested one, floored at 1, with a
     // NaN also reading as 1. See the class docs.
     static double Effective(float slide);
 
     // Last value received on inlet 0 — what a bang re-runs the filter on.
-    float input;
+    coldFloat input;
 
-    // The two creation parameters, in Max's order.
-    float slideUp;
-    float slideDown;
+    // The two creation parameters, in Max's order. 1 is the pass-through case,
+    // so an unconfigured .slide is transparent and only starts smoothing once
+    // it is told how much to.
+    coldFloat slideUp{1.f};
+    coldFloat slideDown{1.f};
 
     // The running (smoothed) value. Double on purpose — see "Convergence".
-    double current;
+    std::atomic<double> current{0.0};
   };
 }
 }

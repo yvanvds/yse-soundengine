@@ -1,4 +1,5 @@
 #pragma once
+#include "../coldInt.h"
 #include "../pObject.h"
 
 namespace YSE {
@@ -26,27 +27,31 @@ namespace YSE {
      *  input range first, so an infinity on the hot inlet lands on the matching
      *  output limit rather than on the substituted 0.
      *
-     *  Calculate() is a couple of compares, a divide and one Send: no
+     *  A message is a couple of compares, a divide and one Send: no
      *  allocation, no lock, no I/O.
      */
     PATCHER_CLASS(gZmap, YSE::OBJ::G_ZMAP)
     _NO_MESSAGES
-    _DO_CALCULATE
+    _NO_CALCULATE
 
     _FLOAT_IN(SetFloat)
     _INT_IN(SetInt)
 
   private:
-    // Shared by both inlet handlers: inlet 0 stores the value, 1-4 the mapping
+    // Shared by both inlet handlers: inlet 0 sends the value, 1-4 the mapping
     // bounds. Keeping the dispatch in one place means the int path is exactly
     // the float path with a widening cast.
-    void Store(float value, int inlet);
+    void Store(float value, int inlet, YSE::THREAD thread);
 
-    float input;
-    float inLow;
-    float inHigh;
-    float outLow;
-    float outHigh;
+    // Sends the result for `input`.
+    void Send(float input, YSE::THREAD thread);
+
+    // The same defaults .scale carries, so swapping one for the other is a
+    // change of behaviour and not of range: the MIDI range mapped onto 0-1.
+    coldFloat inLow{0.f};
+    coldFloat inHigh{127.f};
+    coldFloat outLow{0.f};
+    coldFloat outHigh{1.f};
   };
 }
 }

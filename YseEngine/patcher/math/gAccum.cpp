@@ -98,27 +98,33 @@ double gAccum::Clamp(double value) {
   return value;
 }
 
-void gAccum::Replace(float value) {
-  current = Clamp(AsValue(value));
+double gAccum::Replace(float value) {
+  const double stored = Clamp(AsValue(value));
+  current = stored;
+  return stored;
 }
 
 void gAccum::Add(float value) {
   // Both terms are bounded by ACCUM_LIMIT, so the sum is at most 6.8e38 and
   // cannot overflow the double before Clamp() saturates it.
-  current = Clamp(current + AsOperand(value, 0.0));
+  const double term = AsOperand(value, 0.0);
+  double before = current;
+  while (!current.compare_exchange_weak(before, Clamp(before + term))) {}
 }
 
 void gAccum::Multiply(float value) {
   // Likewise: the product is at most ACCUM_LIMIT^2 = 1.16e77, far below the
   // double's 1.8e308, so the saturation below is computed rather than caught
   // after an infinity has already appeared.
-  current = Clamp(current * AsOperand(value, 1.0));
+  const double factor = AsOperand(value, 1.0);
+  double before = current;
+  while (!current.compare_exchange_weak(before, Clamp(before * factor))) {}
 }
 
-void gAccum::Emit(YSE::THREAD thread) {
-  // `current` is finite and within +/-FLT_MAX by construction, so this cast is
+void gAccum::Emit(double value, YSE::THREAD thread) {
+  // The register is finite and within +/-FLT_MAX by construction, so this cast is
   // exact at the ends of the range as well as in the middle.
-  outputs[0].SendFloat(static_cast<float>(current), thread);
+  outputs[0].SendFloat(static_cast<float>(value), thread);
 }
 
 bool gAccum::MatchArg(const std::string& value, const char* word, std::size_t wordLength,
@@ -149,8 +155,7 @@ FLOAT_IN(SetFloat) {
   case 0:
     // Max: "Replaces the value stored in accum, and sends the new value out the
     // outlet." The only path that emits without being asked to.
-    Replace(value);
-    Emit(thread);
+    Emit(Replace(value), thread);
     break;
   case 1:
     // Max: "The number is added to the stored value, without triggering output."
@@ -176,7 +181,7 @@ BANG_IN(Bang) {
   if (inlet != 0) return;
   // Max: "Outputs the value currently stored in accum." Before any operation
   // that is the creation argument, not silence.
-  Emit(thread);
+  Emit(current, thread);
 }
 
 LIST_IN(SetList) {
@@ -215,5 +220,5 @@ LIST_IN(SetList) {
 }
 
 GUI_VALUE() {
-  return std::to_string(current);
+  return std::to_string(current.load());
 }

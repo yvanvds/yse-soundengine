@@ -1,4 +1,5 @@
 #pragma once
+#include "../objectTurns.h"
 #include "../pObject.h"
 #include <cstdint>
 #include <string>
@@ -132,6 +133,10 @@ namespace YSE {
 
     _HAS_GUI
 
+    objectTurns* Turns() override {
+      return &turns;
+    }
+
     /**
      *  @brief Whether any message has reached the inlet yet.
      *
@@ -173,6 +178,8 @@ namespace YSE {
     // The last verdict, for GetGuiValue() and LastWasSeparated(). Starts true:
     // the first message to arrive is separated.
     bool separated = true;
+
+    objectTurns turns;
   };
 }
 }

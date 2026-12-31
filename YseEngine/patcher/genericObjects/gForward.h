@@ -1,6 +1,7 @@
 #pragma once
 #include "../../internal/namedBus.h"
 #include "../namedStore.h"
+#include "../objectTurns.h"
 #include "../pObject.h"
 #include <cstddef>
 #include <string>
@@ -149,6 +150,10 @@ namespace YSE {
     _PARM_CLEAR
     _PARM_PARSE
 
+    objectTurns* Turns() override {
+      return &turns;
+    }
+
     /**
      *  @brief Longest destination name the object will accept.
      *
@@ -214,8 +219,10 @@ namespace YSE {
     // address is put together here, per message, rather than cached: a rename
     // then only has to replace the prefix, and never touches text a message on
     // another thread reads or refills (issue #1435). `physical` is
-    // CallingThread's answer; on T_DSP nothing is allocated.
-    void Publish(const INTERNAL::BusValue& value, YSE::THREAD physical);
+    // CallingThread's answer; on T_DSP nothing is allocated. `name` is the
+    // destination that the message found: what a receiver in the patch does can
+    // change it.
+    void Publish(const INTERNAL::BusValue& value, const std::string& name, YSE::THREAD physical);
 
     // True when there is somewhere to send to at all: a parent to reach the
     // in-patcher receivers through, and a destination to name them by.
@@ -234,6 +241,8 @@ namespace YSE {
     // whatever inlet 1 was last given. Reserved for MAX_NAME_LENGTH at
     // construction so the inlet path refills it without allocating.
     std::string destination;
+
+    objectTurns turns;
 
     // "patcher.<patcherName>.", replaced on the control thread (SetParent /
     // RefreshBusPrefix) while a message may be reading it (issue #1435); empty

@@ -1,5 +1,6 @@
 #pragma once
 #include "../../headers/types.hpp"
+#include "../objectTurns.h"
 #include "../pObject.h"
 #include <cstddef>
 #include <string>
@@ -155,9 +156,10 @@ namespace YSE {
      *  family already uses. A burst is captured into a fixed ``MAX_PORTS``-entry
      *  array on the **stack** rather than into a member, because a member would
      *  be overwritten by a re-entrant burst mid-send. List mode's text goes
-     *  through a buffer reserved to ``TEXT_CAPACITY`` at construction, refilled
-     *  immediately before each send from the caller's own string so that a
-     *  re-entrant send cannot leave a later outlet carrying the wrong list.
+     *  through a text of the process that is reserved to ``TEXT_CAPACITY`` and is
+     *  of that send alone, so that a re-entrant send cannot leave a later outlet
+     *  carrying the wrong list.
+     *  Messages of two threads take turns (``objectTurns``, issue #1714).
      */
     PATCHER_CLASS(gSpray, YSE::OBJ::G_SPRAY)
     _NO_MESSAGES
@@ -167,6 +169,10 @@ namespace YSE {
 
     _PARM_CLEAR
     _PARM_PARSE
+
+    objectTurns* Turns() override {
+      return &turns;
+    }
 
     /**
      *  @brief Most outlets the object will build.
@@ -198,10 +204,10 @@ namespace YSE {
      *  @brief Characters of a list-mode message the object can forward without
      *         allocating.
      *
-     *  256, the same bound ``.cycle``, ``.bondo`` and ``.regexp`` accept. Only
-     *  list mode uses it; the unpacking path sends numbers and touches no text.
+     *  What ``ShortTexts`` has room for. Only list mode uses it; the unpacking path
+     *  sends numbers and touches no text.
      */
-    static constexpr std::size_t TEXT_CAPACITY = 256;
+    static constexpr std::size_t TEXT_CAPACITY = AtomList::RENDER_CAPACITY;
 
     /** @brief How many outlets the object has. At least one. */
     int OutletCount() const {
@@ -272,8 +278,7 @@ namespace YSE {
     // none — so it is fixed for the life of the object.
     bool listMode = false;
 
-    // The one allocation a list-mode send would otherwise need.
-    std::string listText;
+    objectTurns turns;
   };
 }
 }

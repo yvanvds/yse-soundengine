@@ -1,6 +1,7 @@
 #pragma once
 #include "../pObject.h"
 #include "../math/gExprEval.h"
+#include "../objectTurns.h"
 #include <cstddef>
 #include <string>
 #include <vector>
@@ -75,7 +76,8 @@ namespace YSE {
      *
      *  Fixed-capacity is what makes this legal on a message path: the window is
      *  ``kMatchMaxPattern`` slots, sized at construction and never grown, and
-     *  the outgoing list is written into a string reserved at construction.
+     *  the outgoing list is written into a text of the process that is reserved
+     *  beforehand and is of that send alone.
      *
      *  ### Matches do not overlap
      *
@@ -163,8 +165,9 @@ namespace YSE {
      *  Nothing on any message path allocates, locks or blocks. A value is one
      *  store into a fixed ring buffer and at most ``N`` float comparisons; the
      *  outgoing list is built with ``ExprFormatValue`` (no locale, no
-     *  ``snprintf``, no ``std::to_string``) into a string reserved at
-     *  construction; ``clear`` and ``set`` are matched with the shared
+     *  ``snprintf``, no ``std::to_string``) into a reserved text; messages of two
+     *  threads take turns (``objectTurns``, issue #1714);
+     *  ``clear`` and ``set`` are matched with the shared
      *  ``MatchWord`` and read with the shared ``ReadNumericToken``, neither of
      *  which allocates. The window is emptied *before* the send, as
      *  ``.onebang``, ``.togedge`` and ``.next`` settle their state before
@@ -189,6 +192,10 @@ namespace YSE {
     _PARM_PARSE
 
     _HAS_GUI
+
+    objectTurns* Turns() override {
+      return &turns;
+    }
 
     /** @brief How many elements the pattern holds. 0 for a bare ``.match``,
      *         which never matches. At most ``kMatchMaxPattern``. */
@@ -295,9 +302,7 @@ namespace YSE {
     int head = 0;
     int filled = 0;
 
-    // The outgoing list. Reserved at construction to the longest one the
-    // object can produce, so building it never allocates.
-    std::string result;
+    objectTurns turns;
   };
 }
 }

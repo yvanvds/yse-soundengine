@@ -1,4 +1,5 @@
 #pragma once
+#include "../coldInt.h"
 #include "../pObject.h"
 #include <atomic>
 #include <cstddef>
@@ -205,7 +206,7 @@ namespace YSE {
     /** @brief The velocity the next bare pitch will be played at — inlet 1's
      *         store, seeded by the ``velocity`` parameter. */
     int Velocity() const {
-      return velocity.load(std::memory_order_relaxed);
+      return velocity.Get();
     }
 
   private:
@@ -245,12 +246,8 @@ namespace YSE {
     // parameter *and* live state, `.multislider`'s `size` arrangement: the
     // creation argument sets it through the wait-free scalar plan (issue #234)
     // and inlet 1 changes it afterwards, both being this one store.
-    std::atomic<int> velocity;
-
-    // True while SendHeld() is emitting. Outlet 0's pitches are exactly what
-    // inlet 0 accepts, so wiring the control back into itself is one cord away
-    // and every pair of a running dump would otherwise start a dump of its own.
-    bool dumping = false;
+    // A pitch goes out with the velocity that its own event sent (#1716).
+    coldInt velocity{DEFAULT_VELOCITY};
   };
 } // namespace PATCHER
 } // namespace YSE

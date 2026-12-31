@@ -37,9 +37,6 @@ CONSTRUCT() {
   ADD_OUT_FLOAT; // 1: y
   ADD_OUT_LIST; // 2: the position as a pair
 
-  x = 0.f;
-  y = 0.f;
-
   // In place before Register() hands the fields to the parameter system: a
   // creation argument overwrites them, no argument leaves them alone. 0-127
   // per axis is Max's default size of 128, counted from 0.
@@ -53,7 +50,7 @@ CONSTRUCT() {
   ADD_PARAM(yminimum);
   ADD_PARAM(ymaximum);
 
-  listText.reserve(LIST_CAPACITY);
+  ProcessTexts<LIST_CAPACITY>(); // allocated here and not by the first message
 
   ADD_DESCRIPTION("A two-dimensional pad holding an x and a y, each inside its own bounds, so two "
                   "parameters move as one gesture. It sends x, y and the pair as a list.");
@@ -94,19 +91,19 @@ float gXYSlider::BoundY(float value) const {
 }
 
 float gXYSlider::X() const {
-  return BoundX(x.load());
+  return BoundX(x.Get());
 }
 
 float gXYSlider::Y() const {
-  return BoundY(y.load());
+  return BoundY(y.Get());
 }
 
 void gXYSlider::StoreX(float value) {
-  x = BoundX(value);
+  x.Set(BoundX(value));
 }
 
 void gXYSlider::StoreY(float value) {
-  y = BoundY(value);
+  y.Set(BoundY(value));
 }
 
 std::size_t gXYSlider::Render(float value, char* out) {
@@ -209,18 +206,19 @@ CALC() {
   const std::size_t xLength = Render(xValue, xText);
   const std::size_t yLength = Render(yValue, yText);
 
-  // Filled immediately before the send rather than kept between sends: the
-  // send path is synchronous, so a patch looping an outlet back into an inlet
-  // re-enters here inside SendList, and a buffer filled any earlier would be
-  // the inner message's by the time this one was read (.funnel's lesson). Into
-  // memory reserved at construction, so nothing here allocates.
-  listText.assign(xText, xLength);
-  listText.push_back(' ');
-  listText.append(yText, yLength);
+  // The text is of this send alone: another thread, or a cord back to the inlet, can send
+  // while this one is handed out (#1716).
+  const sendTexts::lease lease(ProcessTexts<LIST_CAPACITY>());
+  std::string* const listText = lease.Get();
+  if (listText != nullptr) {
+    listText->assign(xText, xLength);
+    listText->push_back(' ');
+    listText->append(yText, yLength);
+  }
 
   // Right to left, .trigger's ordering guarantee: the pair first, then y,
   // then x.
-  outputs[2].SendList(listText, thread);
+  if (listText != nullptr) outputs[2].SendList(*listText, thread);
   outputs[1].SendFloat(yValue, thread);
   outputs[0].SendFloat(xValue, thread);
 }

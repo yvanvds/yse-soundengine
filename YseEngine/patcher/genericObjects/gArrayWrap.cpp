@@ -61,10 +61,6 @@ gArrayWrap::gArrayWrap() : gArrayEndsBase() {
   // After gArrayEndsBase's name — the second creation argument.
   ADD_PARAM(index);
 
-  // The allocation the send path would otherwise need, taken here on the
-  // control thread.
-  AtomList::ReserveRender(emitScratch);
-
   ADD_DESCRIPTION(
       "Outputs the element at a position in a named array, wrapping around: positions past "
       "the end start again at the beginning, and -1 is the last element.");
@@ -210,5 +206,5 @@ void gArrayWrap::Fetch(const int* indices, std::size_t count, YSE::THREAD thread
   }
   // Through SendAtoms, so one element leaves as the int, float or symbol it
   // spells rather than as a list of one — the patcher's transport rule.
-  SendAtoms(outputs[0], emitList, emitScratch, thread);
+  SendAtoms(outputs[0], emitList, turns, thread);
 }

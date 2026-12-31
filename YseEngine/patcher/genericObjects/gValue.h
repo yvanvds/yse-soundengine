@@ -1,5 +1,6 @@
 #pragma once
 #include "../namedStore.h"
+#include "../objectTurns.h"
 #include "../pObject.h"
 #include "../startWrites.h"
 #include <atomic>
@@ -221,6 +222,10 @@ namespace YSE {
     _PARM_CLEAR
     _PARM_PARSE
 
+    objectTurns* Turns() override {
+      return &turns;
+    }
+
     /**
      *  @brief The shared name, or empty when this ``.value`` has a cell of its
      *         own. The first creation argument.
@@ -303,9 +308,7 @@ namespace YSE {
     // handler needs a null check.
     storeBinding<valueSlot> slot;
 
-    // Read-out buffer for a stored list, reserved to kTextCapacity at
-    // construction so copying the cell's payload out never allocates.
-    std::string emitScratch;
+    objectTurns turns;
   };
 } // namespace PATCHER
 } // namespace YSE

@@ -22,15 +22,8 @@ CONSTRUCT() {
   ADD_OUT_FLOAT; // in range
   ADD_OUT_FLOAT; // out of range
 
-  ADD_PARAM(low);
-  ADD_PARAM(high);
-
-  // The MIDI range the object's use cases live in, and .linedrive's default
-  // input range. Max leaves both arguments zero-initialised, which makes a
-  // fresh object route everything but a single value to the same outlet.
-  input = 0.f;
-  low = 0.f;
-  high = 127.f;
+  ADD_PARAM(low.Param());
+  ADD_PARAM(high.Param());
 
   ADD_DESCRIPTION(
       "Sends a number out the left outlet when it lies between low and high, and out the right "
@@ -45,16 +38,17 @@ CONSTRUCT() {
   PARAM_DOC("high", "127", "Upper limit, inclusive.", "any float");
 }
 
-void gSplit::Store(float value, int inlet) {
+void gSplit::Store(float value, int inlet, YSE::THREAD thread) {
   switch (inlet) {
   case 0:
-    input = value;
+    // The number is not kept: another thread can send here at the same moment (#1716).
+    Send(value, thread);
     break;
   case 1:
-    low = value;
+    low.Set(value);
     break;
   case 2:
-    high = value;
+    high.Set(value);
     break;
   default:
     break;
@@ -62,20 +56,22 @@ void gSplit::Store(float value, int inlet) {
 }
 
 FLOAT_IN(SetFloat) {
-  Store(value, inlet);
+  Store(value, inlet, thread);
 }
 
 INT_IN(SetInt) {
-  Store((float)value, inlet);
+  Store((float)value, inlet, thread);
 }
 
-CALC() {
+void gSplit::Send(float input, YSE::THREAD thread) {
   // The limits may arrive the wrong way round, so test against the ordered
   // pair rather than trusting low < high. A NaN limit survives both std::min
   // and std::max, which is harmless: the comparisons below are false either
   // way and the value takes the out-of-range branch.
-  const float lo = std::min(low, high);
-  const float hi = std::max(low, high);
+  const float a = low.Get();
+  const float b = high.Get();
+  const float lo = std::min(a, b);
+  const float hi = std::max(a, b);
 
   // Both bounds inclusive, as in Max. A NaN input fails both compares and so
   // lands on outlet 1 — a value that cannot be shown to be inside the range is

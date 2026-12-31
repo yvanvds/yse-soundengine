@@ -163,10 +163,6 @@ namespace YSE {
       // own bound on how much list text may travel down a cord — a reply
       // that outruns it is refused whole rather than the send allocating.
       AtomList emitList;
-
-      // Render buffer for the outlet, reserved to AtomList::RENDER_CAPACITY
-      // at construction.
-      std::string emitScratch;
     };
 
   } // namespace PATCHER

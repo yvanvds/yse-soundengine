@@ -30,7 +30,7 @@ namespace {
   // still be sending when the process ends.
   sendTexts& SharedTexts() {
     static sendTexts* const texts =
-        new sendTexts(static_cast<std::size_t>(mSxFormat::MAX_BYTES) * 4);
+        new sendTexts(static_cast<std::size_t>(mSxFormat::MAX_BYTES) * 4, sendTexts::SHARED);
     return *texts;
   }
 

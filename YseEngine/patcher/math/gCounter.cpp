@@ -16,7 +16,7 @@ CONSTRUCT() {
   ADD_OUT_INT;
 
   ADD_PARAM(startValue);
-  ADD_PARAM(step);
+  ADD_PARAM(step.Param());
   // Load the count from startValue once the arguments are parsed, so
   // `.counter -1` sends 0 on its first bang rather than only after a reset
   // (#956).
@@ -42,11 +42,12 @@ INT_IN(SetIntValue) {
   // Inlet 1 is the step; inlet 0 sets the count and sends it. startValue is
   // left alone, so 'reset' still returns to the creation argument (#956).
   if (inlet == 1) {
-    step = value;
+    step.Set(value);
     return;
   }
   currentValue = value;
-  outputs[0].SendInt(currentValue, thread);
+  // Not read back: another thread can count here at the same moment (#1716).
+  outputs[0].SendInt(value, thread);
 }
 
 PARM_PARSE() {
@@ -60,8 +61,9 @@ LIST_IN(SetListValue) {
 }
 
 BANG_IN(Bang) {
-  currentValue += step;
-  outputs[0].SendInt(currentValue, thread);
+  // The count of this bang, whatever another thread adds after it (#1716).
+  const int count = currentValue += step.Get();
+  outputs[0].SendInt(count, thread);
 }
 
 GUI_VALUE() {

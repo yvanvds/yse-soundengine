@@ -6,7 +6,9 @@
 // device and holds no port. It takes ints on ordinary cords and sends ints back
 // out, which is as useful in front of a patcher-built voice on a platform with
 // no MIDI hardware at all as it is in front of a hardware rack.
+#include "../coldOnce.h"
 #include "../pObject.h"
+#include "../textTurns.h"
 
 #include <atomic>
 #include <cstddef>
@@ -150,31 +152,27 @@ namespace YSE {
      *
      *  A message handler runs on whichever thread dispatched the message, and
      *  in-patcher delivery dispatches on `T_DSP` — routinely the audio callback.
-     *  So the store is `.bag`'s and `.coll`'s: a fixed table of `MAX_PAIRS`
-     *  pairs allocated whole at construction and never resized, with `.value`'s
-     *  non-blocking guard around it. A store past the capacity is refused whole
+     *  So the store is a fixed table of `MAX_PAIRS` pairs, allocated whole at
+     *  construction and never resized. A store past the capacity is refused whole
      *  and silently rather than growing the table, and the y that was waiting is
      *  spent rather than left armed — a refused pair that kept the y would pair
      *  it with the *next* x instead, which is a wrong answer where dropping it is
      *  merely a missing one.
      *
-     *  The guard is claimed with a single exchange and whoever loses **drops**
-     *  its operation and counts it on `Dropped()` rather than spinning. The
-     *  armed y and its flag live *under* that guard rather than beside it as
-     *  `.sustain`'s pedal does, and the difference is deliberate: the pedal is an
-     *  independent mode, while this flag is half of one transaction — it decides
-     *  whether an x stores or withdraws, and it is cleared by the same store that
-     *  reads it. Split across two atomics it could be read by one thread and
-     *  cleared by another between the two halves, turning a store into a query.
+     *  Two threads can send here at the same time (issue #1709). A message that
+     *  comes in while another thread is busy waits, and that thread carries it
+     *  out after its own (`textTurns`), so no note-off goes missing. Which x a y
+     *  is for is decided by the event they came in (`coldOnce`): an x stores the
+     *  y of its own event, whatever another thread arms in between, and one that
+     *  came without a y never takes that of an event that still goes on. It is a
+     *  question then, as it would have been a moment earlier or later.
      *
-     *  The guard is never held across a send. A withdrawal copies its y out and
-     *  releases the guard before touching the outlet, and a bang copies the whole
-     *  set into a stack array first — `.bucket`'s and `.bag`'s trick, and a stack
-     *  array rather than a member because a member buffer would be overwritten by
-     *  exactly the re-entrant burst the capture exists to protect against. A
-     *  patch that wires the outlet back into inlet 0 therefore works rather than
-     *  deadlocking, and it cannot run away: every re-entrant query deletes the
-     *  pair it answered, so the chain is bounded by how many pairs are stored.
+     *  What an outlet wired back into inlet 0 sends is carried out at once, inside
+     *  the send it comes from. The store is settled before anything is sent: a
+     *  withdrawal has taken its pair out, and a bang sends from a stack array —
+     *  not from a member, which that re-entrant burst would overwrite. It cannot
+     *  run away either: every re-entrant query deletes the pair it answered, so
+     *  the chain is bounded by how many pairs are stored.
      *
      *  `Calculate()` does nothing: the object is driven entirely by its inlets,
      *  and one that emitted would withdraw a pair on every DSP tick from a
@@ -217,8 +215,10 @@ namespace YSE {
      */
     static constexpr std::size_t MAX_PAIRS = 256;
 
-    /** @brief How many pairs are stored. Diagnostics and tests; a patch sees the
-     *         same thing by banging. */
+    // What follows is for diagnostics and tests, and reads the store as it is: only while
+    // nothing is sent to the object.
+
+    /** @brief How many pairs are stored. A patch sees the same thing by banging. */
     std::size_t Count() const;
 
     /** @brief Whether a y is armed and waiting for the x that will spend it —
@@ -231,11 +231,11 @@ namespace YSE {
     int PendingY() const;
 
     /** @brief The x of the pair at @p position in storage order — 0 the oldest.
-     *         0 out of range. Diagnostics and tests. */
+     *         0 out of range. */
     int XAt(std::size_t position) const;
 
     /** @brief The y of the pair at @p position in storage order — the value a
-     *         bang sends @p position'th. 0 out of range. Diagnostics and tests. */
+     *         bang sends @p position'th. 0 out of range. */
     int YAt(std::size_t position) const;
 
     /** @brief Whether any stored pair has this x — whether an x sent to inlet 0
@@ -246,9 +246,8 @@ namespace YSE {
      *         same x was stored again before the first was withdrawn. */
     std::size_t CountOf(int x) const;
 
-    /** @brief Operations refused by the guard — a concurrent or re-entrant
-     *         access. Monotonic, readable from any thread; diagnostics and tests
-     *         only. */
+    /** @brief Messages that had to wait for another thread and found no place
+     *         (`waitingText`). Monotonic, readable from any thread. */
     std::uint64_t Dropped() const {
       return dropped.load(std::memory_order_relaxed);
     }
@@ -260,53 +259,24 @@ namespace YSE {
       int y = 0;
     };
 
-    /**
-     *  @brief Non-blocking exclusive access to the store.
-     *
-     *  `Held()` is false when another thread had it — the caller then does
-     *  nothing at all and counts the loss. Never waits, never allocates.
-     *  `.bag`'s `storeGuard` and `.value`'s `valueSlotGuard`, for the reason
-     *  both give: this object is reachable from the control thread and from a
-     *  rendering graph alike, a mutex is out on the second of those, and there is
-     *  no single writer to build a seqlock around.
-     */
-    class storeGuard {
-    public:
-      explicit storeGuard(std::atomic<bool>& flag)
-        : flag_(flag), held_(!flag.exchange(true, std::memory_order_acquire)) {}
-      ~storeGuard() {
-        if (held_) flag_.store(false, std::memory_order_release);
-      }
-      storeGuard(const storeGuard&) = delete;
-      storeGuard& operator=(const storeGuard&) = delete;
-      storeGuard(storeGuard&&) = delete;
-      storeGuard& operator=(storeGuard&&) = delete;
+    friend class textTurns;
 
-      bool Held() const {
-        return held_;
-      }
+    // What a message is, in textMessage::what.
+    enum : int { X, Y, PAIR, CLEAR, BANG };
 
-    private:
-      std::atomic<bool>& flag_;
-      bool held_;
-    };
+    // Take one message in: carried out now, or when the thread that is busy here is done.
+    void Take(int what, YSE::THREAD thread, int number = 0, int second = 0);
 
-    // Max's left inlet, both halves of it: a store when a y is armed and a
-    // withdrawal when one is not. Sends with the guard already released, so an
-    // outlet wired back into this inlet finds the store free.
+    // Do what a message asks. Called with the guard held, also for what comes back from the
+    // outlet while an earlier one is sending.
+    void Carry(const textMessage& message, YSE::THREAD thread);
+
+    // Max's left inlet, both halves of it: a store when a y waits for this x and a withdrawal
+    // when none does.
     void Apply(int x, YSE::THREAD thread);
 
-    // Max's right inlet: arm one y. Stores nothing and sends nothing by itself.
-    void ArmY(int y);
-
-    // Max's `clear`, "deletes the entire contents of offer" — and disarms a
-    // waiting y with it. See the class notes.
-    void ClearStore();
-
-    // Max's bang: copy every stored y into `out` — which must hold MAX_PAIRS —
-    // oldest first, and return how many were written. Takes the guard itself and
-    // returns 0 when it loses it, so the caller can emit with it released.
-    std::size_t CaptureOldestFirst(int* out) const;
+    // Max's bang.
+    void SendAll(YSE::THREAD thread);
 
     // Put one pair in. Refused when the table is full; duplicates of an existing
     // x are kept, which is what lets the same key be struck twice. Guard held.
@@ -318,23 +288,17 @@ namespace YSE {
     // does nothing". Guard held.
     bool Withdraw(int x, int& y);
 
-    // Claimed with a single exchange by readers and writers alike; the loser
-    // drops. Mutable so the const diagnostic accessors and the const bang
-    // capture can take it — and `dropped` with it, since the capture is the one
-    // const path a patch can actually observe losing.
-    mutable std::atomic<bool> busy{false};
-    mutable std::atomic<std::uint64_t> dropped{0};
+    // One message at a time. One that comes in on another thread waits here.
+    textTurns turns;
+    std::atomic<std::uint64_t> dropped{0};
 
     // The table. Sized to MAX_PAIRS at construction and never resized; only the
     // first `count` entries are live, oldest at 0.
     std::vector<Pair> entries;
     std::size_t count = 0;
 
-    // Max's "if a y value has been received in the right inlet". Under the guard
-    // rather than beside it — see the class notes on why the flag and the store
-    // are one transaction.
-    int pendingY = 0;
-    bool hasPendingY = false;
+    // Max's "if a y value has been received in the right inlet".
+    coldOnce pendingY;
   };
 
 } // namespace PATCHER

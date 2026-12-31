@@ -152,10 +152,6 @@ namespace YSE {
       // released. Reserved to JOINED_CAPACITY at construction — the price of
       // never allocating on a message path.
       std::string joined;
-
-      // Scratch for SendAtom's symbol path, reserved to
-      // AtomList::RENDER_CAPACITY at construction.
-      std::string emitScratch;
     };
 
   } // namespace PATCHER

@@ -17,9 +17,7 @@ CONSTRUCT() {
 
   ADD_OUT_FLOAT;
 
-  ADD_PARAM(rightIn);
-
-  leftIn = rightIn = 0;
+  ADD_PARAM(rightIn.Param());
 
   ADD_DESCRIPTION("Subtracts the right operand from the left one and sends the difference as a "
                   "float.");
@@ -31,22 +29,18 @@ CONSTRUCT() {
 }
 
 FLOAT_IN(SetLeftFloat) {
-  leftIn = value;
+  // The number is not kept: another thread can send here at the same moment (#1716).
+  outputs[0].SendFloat(value - rightIn.Get(), thread);
 }
 
 FLOAT_IN(SetRightFloat) {
-  rightIn = value;
+  rightIn.Set(value);
 }
 
 INT_IN(SetLeftInt) {
-  leftIn = (float)value;
+  SetLeftFloat((float)value, inlet, thread);
 }
 
 INT_IN(SetRightInt) {
-  rightIn = (float)value;
-}
-
-CALC() {
-  result = leftIn - rightIn;
-  outputs[0].SendFloat(result, thread);
+  rightIn.Set((float)value);
 }

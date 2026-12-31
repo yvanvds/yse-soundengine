@@ -1,4 +1,5 @@
 #pragma once
+#include "../coldInt.h"
 #include "../pObject.h"
 
 // Declares one member of the comparison / logic operator family (issue #437).
@@ -28,7 +29,7 @@ namespace YSE {
      *  operand. The result is emitted as an int — 1 for true, 0 for false.
      *
      *  The predicate is a plain function pointer chosen by the derived
-     *  constructor, so Calculate() is a single indirect call: no allocation, no
+     *  constructor, so a message is a single indirect call: no allocation, no
      *  lock, no I/O.
      */
     class gCompareBase : public pObject {
@@ -38,7 +39,7 @@ namespace YSE {
       explicit gCompareBase(predicate op);
 
       void SetMessage(const std::string&, float) override {}
-      void Calculate(YSE::THREAD thread) override;
+      void Calculate(YSE::THREAD) override {}
 
       void SetLeftFloat(float value, int inlet, YSE::THREAD thread);
       void SetRightFloat(float value, int inlet, YSE::THREAD thread);
@@ -53,8 +54,7 @@ namespace YSE {
 
     private:
       predicate compare;
-      float leftIn;
-      float rightIn;
+      coldFloat rightIn;
     };
 
     COMPARE_CLASS(gEqual, YSE::OBJ::G_EQUAL)

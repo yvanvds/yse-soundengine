@@ -1,6 +1,7 @@
 #pragma once
 #include "../math/gRandomSource.h"
 #include "../namedStore.h"
+#include "../objectTurns.h"
 #include "../pObject.h"
 #include "../startWrites.h"
 #include <atomic>
@@ -83,9 +84,10 @@ namespace YSE {
      *
      *  Those strings are members, and on the audio thread ``PassData`` delivers
      *  *synchronously*, so a ``send`` wired back round through a ``.r`` would
-     *  rewrite the name the first one is still using. A second ``send`` arriving
-     *  while one is still going out, from that loop or from another thread, is
-     *  therefore dropped — ``.bag``'s rule (issue #1441).
+     *  rewrite the name the first one is still using. A second ``send`` that
+     *  arrives from that loop, while the first one is still going out, is
+     *  therefore dropped (issue #1441). One from another thread goes out after the
+     *  first (issue #1714).
      *
      *  ### The two inlets
      *
@@ -191,7 +193,10 @@ namespace YSE {
      *  single ``exchange`` by a loser that **drops** rather than spinning. Not a
      *  copy-on-write ``GraphState`` publish, which assumes the writer is the
      *  control thread — a ``.table`` is written by whichever thread its message
-     *  arrived on, and in-patcher delivery dispatches on ``T_DSP``.
+     *  arrived on, and in-patcher delivery dispatches on ``T_DSP``. Messages of two
+     *  threads take turns (``objectTurns``, issue #1714), so the guard is only for
+     *  what reaches the store without a message: a save, and the diagnostic
+     *  accessors.
      *
      *  ``dump`` walks item by item, taking the guard once per address and
      *  re-reading the size each step — ``.coll``'s walk, not ``.funbuff``'s
@@ -262,6 +267,10 @@ namespace YSE {
 
     _PARM_CLEAR
     _PARM_PARSE
+
+    objectTurns* Turns() override {
+      return &turns;
+    }
 
     /**
      *  @brief Most addresses the array can hold — 4096.
@@ -424,8 +433,12 @@ namespace YSE {
 
     // The same guard around a whole `send`, protecting the two name strings
     // below rather than the store (issue #1441). Separate from `busy`, which is
-    // released before the value goes out by design.
+    // released before the value goes out by design. A `send` of another thread
+    // waits for its turn (issue #1714), so this refuses only one that comes back
+    // from the first.
     std::atomic<bool> sending{false};
+
+    objectTurns turns;
 
     // The array. Sized to MAX_SIZE at construction and never resized; only the
     // first `size` entries are live, and every one of them is always present —

@@ -13,6 +13,7 @@ namespace YSE {
 
     class pObject;
     struct outlet;
+    struct textMessage;
 
     /**
      *  @brief Identity of the logical message event being dispatched right now
@@ -66,6 +67,8 @@ namespace YSE {
      *  With an id, the scope goes on with that event instead: for a message
      *  that came in on another thread and is carried out on this one
      *  (``messageTurns``, issue #1702). The caller's own event is back after it.
+     *  Make a ``carriedInts`` (coldInt.h) before it: what a thread stored itself
+     *  is in the order of its events.
      *
      *  RT-safe on every path — the same thread-local counter argument as
      *  CurrentMessageEvent() above; see inlet.cpp.
@@ -289,7 +292,15 @@ namespace YSE {
       // owning object's constructor.
       unsigned int GetAcceptedTypes() const;
 
+      // Calls the handler for a message that the object has a turn for, and then
+      // calculates as the setters above do (issue #1714). A list, or words for
+      // SetMessage, is in ``message.whole``. For objectTurns only.
+      void Deliver(const textMessage& message, THREAD thread);
+
     private:
+      // What follows a message on the hot inlet.
+      void CalculateAfter(THREAD thread);
+
       // SetBuffer's and SetSilence's shared body; a null buffer is silence.
       void Arrive(DSP::buffer* buffer, THREAD thread);
 

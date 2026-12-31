@@ -56,10 +56,6 @@ gArraySetOpBase::gArraySetOpBase(bool intersect) : gArrayEndsBase(), intersect(i
   // null and no message handler needs a null check — the base constructor
   // has already done the same for the left side.
   RebindRight();
-
-  // The allocation the send path would otherwise need, taken here on the
-  // control thread.
-  AtomList::ReserveRender(emitScratch);
 }
 
 // A re-parse must not leave half of the previous configuration standing:
@@ -183,7 +179,7 @@ void gArraySetOpBase::Ask(YSE::THREAD thread) {
     outputs[1].SendBang(thread);
     return;
   }
-  SendAtoms(outputs[0], result, emitScratch, thread);
+  SendAtoms(outputs[0], result, turns, thread);
 }
 
 bool gArraySetOpBase::CollectLocked() {
@@ -274,10 +270,6 @@ gArrayUnique::gArrayUnique() : gArrayEndsBase() {
   ADD_OUT_ANY;
   ADD_OUT_BANG;
 
-  // The allocation the send path would otherwise need, taken here on the
-  // control thread.
-  AtomList::ReserveRender(emitScratch);
-
   ADD_DESCRIPTION("Outputs the elements of a named array with repeats removed, each at its first "
                   "occurrence. The array itself is not changed.");
   ADD_CATEGORY(pCategory::ARRAY);
@@ -358,5 +350,5 @@ void gArrayUnique::Ask(YSE::THREAD thread) {
     outputs[1].SendBang(thread);
     return;
   }
-  SendAtoms(outputs[0], result, emitScratch, thread);
+  SendAtoms(outputs[0], result, turns, thread);
 }

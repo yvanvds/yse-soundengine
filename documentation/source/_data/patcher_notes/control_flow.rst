@@ -273,10 +273,11 @@ On the left inlet:
 - bang: run.
 - int or float: set the count, then run. A float is truncated.
 - ``pause`` (or ``break``): stop the run that is in progress after the current
-  iteration. Only a message triggered by the run itself can arrive during a
-  run, so this is how a loop exits early, such as stopping a search once the
-  value is found. A paused run sends no carry bang. Outside a run it does
-  nothing.
+  iteration. Only a ``pause`` that the run itself triggers does this. So this
+  is how a loop exits early, such as stopping a search once the value is
+  found. A paused run sends no carry bang. Outside a run it does nothing, and
+  neither does a ``pause`` that another thread sends during a run, such as one
+  from the host: it waits until the run is over.
 - ``resume`` (or ``continue``): finish a paused run, numbering on from where it
   stopped. It does nothing if no run is paused.
 - ``offset <n>``: skip the first n iterations of every run from now on, so the
@@ -291,4 +292,6 @@ without starting it.
 The count is clamped to 0-4096. A creation argument above that is reported in
 the log. A bang or ``resume`` that arrives while a run is in progress, for
 example from an outlet wired back to the left inlet, is ignored, so such a
-loop always ends. A count changed during a run applies to the next run.
+loop always ends. A bang from another thread is not ignored: its run comes
+after the one in progress. A count changed during a run applies to the next
+run.

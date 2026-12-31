@@ -1,4 +1,5 @@
 #pragma once
+#include "../coldInt.h"
 #include "../pObject.h"
 
 namespace YSE {
@@ -34,25 +35,29 @@ namespace YSE {
      *  Defaults are ``~clip``'s -1 and 1, so the two halves of the pair behave
      *  alike out of the box.
      *
-     *  Calculate() is a handful of compares and one Send: no allocation, no
+     *  A message is a handful of compares and one Send: no allocation, no
      *  lock, no I/O.
      */
     PATCHER_CLASS(gClip, YSE::OBJ::G_CLIP)
     _NO_MESSAGES
-    _DO_CALCULATE
+    _NO_CALCULATE
 
     _FLOAT_IN(SetFloat)
     _INT_IN(SetInt)
 
   private:
-    // Shared by both inlet handlers: inlet 0 stores the value, 1 and 2 the
+    // Shared by both inlet handlers: inlet 0 sends the value, 1 and 2 the
     // limits. Keeping the dispatch in one place means the int path is exactly
     // the float path with a widening cast.
-    void Store(float value, int inlet);
+    void Store(float value, int inlet, YSE::THREAD thread);
 
-    float input;
-    float low;
-    float high;
+    // Sends the result for `input`.
+    void Send(float input, YSE::THREAD thread);
+
+    // The defaults ~clip carries, so swapping the control-rate object for the
+    // audio-rate one is a change of rate and not of range.
+    coldFloat low{-1.f};
+    coldFloat high{1.f};
   };
 }
 }

@@ -8,7 +8,7 @@ using namespace YSE::PATCHER;
 #define className gExtremumBase
 
 gExtremumBase::gExtremumBase(ExtremumOrder order)
-  : pObject(false), beats(order), initial(0.f), comparand(0.f), lastOutput(0.f) {
+  : pObject(false), beats(order), initial(0.f), lastOutput(0.f) {
   // Inlet 0 is hot: it compares and emits. Inlet 1 only stores.
   ADD_IN_0;
   REG_FLOAT_IN(SetLeftFloat);
@@ -44,8 +44,9 @@ PARM_PARSE() {
   // Runs on the control thread once the creation parameters have been read.
   // Both members move: the argument is the first comparand *and* the value a
   // bang reports before anything has been emitted.
-  comparand = ExtremumSanitize(initial);
-  lastOutput = comparand;
+  const float first = ExtremumSanitize(initial);
+  comparand.Set(first);
+  lastOutput = first;
 }
 
 void gExtremumBase::Emit(float value, YSE::THREAD thread) {
@@ -59,7 +60,7 @@ FLOAT_IN(SetLeftFloat) {
   // it is sent out the outlet. Otherwise, the stored value is sent out." The
   // comparand deliberately does not move — that is `peak`'s job (#463), not
   // this object's.
-  Emit(ExtremumBest(ExtremumSanitize(value), comparand, beats), thread);
+  Emit(ExtremumBest(ExtremumSanitize(value), comparand.Get(), beats), thread);
 }
 
 INT_IN(SetLeftInt) {
@@ -105,7 +106,7 @@ LIST_IN(SetLeftList) {
   float best = 0.f;
   float runnerUp = 0.f;
   ExtremumScan(items, read, beats, best, runnerUp);
-  comparand = runnerUp;
+  comparand.Set(runnerUp);
   Emit(best, thread);
 }
 
@@ -114,7 +115,7 @@ FLOAT_IN(SetRightFloat) {
   // Max: "The number is stored for comparison with subsequent numbers received
   // in the left inlet." Silent, and it does not touch what a bang replays —
   // a bang is a replay, and nothing has been sent.
-  comparand = ExtremumSanitize(value);
+  comparand.Set(ExtremumSanitize(value));
 }
 
 INT_IN(SetRightInt) {
@@ -123,7 +124,7 @@ INT_IN(SetRightInt) {
 
 GUI_VALUE() {
   // What the outlet last carried, which is what a bang would send.
-  return std::to_string(lastOutput);
+  return std::to_string(lastOutput.load());
 }
 
 #undef className

@@ -1,4 +1,5 @@
 #pragma once
+#include "../coldInt.h"
 #include "../pObject.h"
 
 // Declares one member of the integer-division family (issue #439). Mirrors
@@ -32,7 +33,7 @@ namespace YSE {
      *  Division by zero emits 0, the convention ``./`` already uses.
      *
      *  The operation is a plain function pointer chosen by the derived
-     *  constructor, so Calculate() is a single indirect call: no allocation, no
+     *  constructor, so a message is a single indirect call: no allocation, no
      *  lock, no I/O.
      */
     class gIntDivBase : public pObject {
@@ -42,7 +43,7 @@ namespace YSE {
       explicit gIntDivBase(operation op);
 
       void SetMessage(const std::string&, float) override {}
-      void Calculate(YSE::THREAD thread) override;
+      void Calculate(YSE::THREAD) override {}
 
       void SetLeftFloat(float value, int inlet, YSE::THREAD thread);
       void SetRightFloat(float value, int inlet, YSE::THREAD thread);
@@ -57,8 +58,7 @@ namespace YSE {
 
     private:
       operation apply;
-      int leftIn;
-      int rightIn;
+      coldInt rightIn;
     };
 
     INTDIV_CLASS(gModulo, YSE::OBJ::G_MODULO)

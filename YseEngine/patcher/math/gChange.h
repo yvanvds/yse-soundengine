@@ -1,5 +1,6 @@
 #pragma once
 #include "../pObject.h"
+#include <atomic>
 #include <cstddef>
 #include <string>
 #include <vector>
@@ -320,10 +321,10 @@ namespace YSE {
     // The value the next input is compared against. Always finite: the inlet
     // refuses a non-finite number and ReadNumericToken refuses a non-finite
     // token, so there is no path that can put one here.
-    float stored;
+    aFlt stored;
 
     // Which comparison outlet 0 is making.
-    Mode mode;
+    std::atomic<Mode> mode;
 
     // What the object was created with, and what `reset` returns to.
     float initial;

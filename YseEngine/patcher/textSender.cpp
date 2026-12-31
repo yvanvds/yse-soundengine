@@ -1,5 +1,6 @@
 #include "textSender.h"
 
+#include "outlet.h"
 #include <array>
 
 using namespace YSE::PATCHER;
@@ -65,6 +66,7 @@ textSender::text::text(textSender& sender) : sender_(sender) {
     place_ = TakePlace(sender.own_.capacity());
     if (place_ == PLACES) {
       sender.CountDrop();
+      CountUnsent();
       return;
     }
     text_ = &Places()[place_].text;

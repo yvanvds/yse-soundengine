@@ -1,7 +1,10 @@
 #pragma once
+#include "../pAtomList.h"
 #include "../pObject.h"
 #include "../pSelector.h"
+#include <atomic>
 #include <cstddef>
+#include <cstdint>
 #include <string>
 #include <vector>
 
@@ -112,12 +115,20 @@ namespace YSE {
      *
      *  ``Calculate()`` does nothing. Matching is a bounded walk doing a float
      *  compare or a length-checked string compare against a character range —
-     *  no ``substr``, no ``std::to_string``, no locale. The one cost stripping
-     *  has that pass-through does not is the remainder itself: a remainder of
-     *  two or more items is a new string, which is one allocation, and a short
-     *  one fits small-string optimisation and costs none. A remainder that is a
-     *  single number, or none at all, allocates nothing — those leave as an
-     *  int, a float or a bang.
+     *  no ``substr``, no ``std::to_string``, no locale.
+     *
+     *  A remainder that leaves as a list is copied into a text that was reserved
+     *  beforehand, one for every send that is under way (``ProcessTexts``, issue
+     *  #1721), so no message allocates, locks or waits. Two threads that meet
+     *  here each send their own remainder, and one that comes back from an
+     *  outlet does not touch the remainder that is still being sent. The texts
+     *  are shared by the whole process, because every synth voice has its own
+     *  copy of the patch.
+     *
+     *  A remainder of more than ``REST_CAPACITY`` characters is **not sent**, and
+     *  ``Dropped`` counts it. It is not cut, because what is left of a cut list
+     *  is another message. Every list of the list objects fits. What matches no
+     *  selector is not copied, so there is no limit to that.
      *
      *  ### Where the matcher lives
      *
@@ -144,6 +155,16 @@ namespace YSE {
     _PARM_CLEAR
     _PARM_PARSE
 
+    /** @brief The longest remainder that is sent as a list: as much as an
+     *         ``AtomList`` renders. */
+    static constexpr std::size_t REST_CAPACITY = AtomList::RENDER_CAPACITY;
+
+    /** @brief How many remainders were not sent: too long, or every text was in
+     *         use (``sendTexts``). Any thread. */
+    std::uint64_t Dropped() const {
+      return dropped.load(std::memory_order_relaxed);
+    }
+
   private:
     // Sends what is left of @p value from @p offset — the character just past
     // the matched leading token — out outlet @p index, in the kind that
@@ -166,6 +187,8 @@ namespace YSE {
     // indices stay parallel. Built by ParseParams() on the control thread
     // before the object is published; no message handler writes to it.
     SelectorTable selectors;
+
+    std::atomic<std::uint32_t> dropped{0};
   };
 }
 }

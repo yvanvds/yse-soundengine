@@ -6,6 +6,7 @@
 #include "../patcherImplementation.h"
 
 #include <cstring>
+#include <optional>
 
 using namespace YSE::PATCHER;
 
@@ -168,8 +169,7 @@ CONSTRUCT() {
   // there is both a name and a patcher to prefix it with.
   Rebind();
 
-  sendValue.reserve(VALUE_CAPACITY + 1);
-  sendAddress.reserve(KEY_CAPACITY + 1);
+  static_assert(VALUE_CAPACITY <= AtomList::RENDER_CAPACITY); // what a send is made from
 
   // `sub` splices here before the result goes back over the entry, and a splice
   // that would overflow the entry is refused before a character is copied — so
@@ -542,17 +542,16 @@ bool gColl::MergeInto(Entry& entry, const char* data, std::size_t length) {
   return true;
 }
 
-bool gColl::CaptureElement(const std::string& value, int position) {
+bool gColl::CaptureElement(const std::string& value, int position, std::string& element) {
   std::size_t begin = 0;
   std::size_t end = 0;
   if (!ElementAt(value.c_str(), value.size(), position, begin, end)) return false;
-  // Into the send buffer reserved at construction, so the guard can be released
-  // before the element goes out.
-  sendValue.assign(value, begin, end - begin);
+  // A copy, so the guard can be released before the element goes out.
+  element.assign(value, begin, end - begin);
   return true;
 }
 
-bool gColl::CaptureExtreme(int position, bool wantMax) {
+bool gColl::CaptureExtreme(int position, bool wantMax, std::string& element) const {
   bool found = false;
   float best = 0.f;
   std::size_t bestEntry = 0;
@@ -580,7 +579,7 @@ bool gColl::CaptureExtreme(int position, bool wantMax) {
   if (!found) return false;
   // The token's own text rather than the parsed float, so a stored 60 comes
   // back as the int 60 and a stored 60.5 as that float.
-  sendValue.assign(store->entries[bestEntry].value, bestBegin, bestEnd - bestBegin);
+  element.assign(store->entries[bestEntry].value, bestBegin, bestEnd - bestBegin);
   return true;
 }
 
@@ -758,6 +757,11 @@ void gColl::SendTyped(std::size_t pin, const std::string& text, YSE::THREAD thre
 }
 
 bool gColl::Output(std::size_t position, bool withAddress, YSE::THREAD thread) {
+  const turnText value(turns);
+  if (value.Get() == nullptr) return false;
+  std::optional<turnText> address;
+  bool numeric = false;
+  int index = 0;
   {
     storeGuard guard(store);
     if (!guard.Held()) return false;
@@ -766,25 +770,28 @@ bool gColl::Output(std::size_t position, bool withAddress, YSE::THREAD thread) {
     // Copied out under the guard and sent after it: holding it across a
     // synchronous fan-out would make a patch that wires an outlet back into
     // this object's inlet lose its own message to the guard it is still
-    // holding. Both buffers were reserved at construction, so this allocates
-    // nothing.
+    // holding. Both texts were reserved beforehand, so this allocates nothing.
     const Entry& entry = store->entries[position];
-    sendValue.assign(entry.value);
-    sendNumeric = entry.numeric;
-    sendIndex = entry.index;
-    if (!entry.numeric) sendAddress.assign(entry.key);
+    value.Get()->assign(entry.value);
+    numeric = entry.numeric;
+    index = entry.index;
+    if (withAddress && !entry.numeric) {
+      address.emplace(turns);
+      if (address->Get() == nullptr) return false;
+      address->Get()->assign(entry.key);
+    }
   }
 
   // Address first: Max's right-to-left outlet order, the order .trigger and
   // .bucket already fire in.
   if (withAddress) {
-    if (sendNumeric) {
-      outputs[1].SendInt(sendIndex, thread);
+    if (numeric) {
+      outputs[1].SendInt(index, thread);
     } else {
-      outputs[1].SendList(sendAddress, thread);
+      outputs[1].SendList(*address->Get(), thread);
     }
   }
-  SendTyped(0, sendValue, thread);
+  SendTyped(0, *value.Get(), thread);
   return true;
 }
 
@@ -1047,15 +1054,19 @@ bool gColl::HandleEditCommand(const char* word, std::size_t wordLength, const ch
     int position = 0;
     if (!ReadIntArgument(text, argBegin, argEnd, 2, position)) return true;
 
+    const turnText sent(turns);
+    if (sent.Get() == nullptr) return true;
     {
       storeGuard guard(store);
       if (!guard.Held()) return true;
       const int found = Find(address);
       if (found < 0) return true;
-      if (!CaptureElement(store->entries[(std::size_t)found].value, position)) return true;
+      if (!CaptureElement(store->entries[(std::size_t)found].value, position, *sent.Get())) {
+        return true;
+      }
     }
     // No address outlet: Max lists nth nowhere among its triggers.
-    SendTyped(0, sendValue, thread);
+    SendTyped(0, *sent.Get(), thread);
     return true;
   }
 
@@ -1066,12 +1077,14 @@ bool gColl::HandleEditCommand(const char* word, std::size_t wordLength, const ch
     int element = 1;
     (void)ReadIntArgument(text, argBegin, argEnd, 1, element);
 
+    const turnText sent(turns);
+    if (sent.Get() == nullptr) return true;
     {
       storeGuard guard(store);
       if (!guard.Held()) return true;
-      if (!CaptureExtreme(element, wantMax)) return true;
+      if (!CaptureExtreme(element, wantMax, *sent.Get())) return true;
     }
-    SendTyped(0, sendValue, thread);
+    SendTyped(0, *sent.Get(), thread);
     return true;
   }
 

@@ -250,7 +250,7 @@ namespace YSE {
       void Carry(const controlNumber& number, YSE::THREAD thread);
 
       aInt zone{MPE_ZONE_LOWER};
-      controlTurns turns{16};
+      controlTurns turns;
     };
 
     /**

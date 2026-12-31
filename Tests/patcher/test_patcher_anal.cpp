@@ -53,7 +53,9 @@
 #include "patcher/math/gAnal.h"
 #include "patcher/math/gProb.h"
 #include "patcher/math/gTransitionTable.h"
+#include "patcher/meeting.hpp"
 #include "patcher/sinks.hpp"
+#include "support/alloc_probe.hpp"
 
 using TestHelpers::BangSink;
 using TestHelpers::IntSink;
@@ -671,6 +673,26 @@ TEST_SUITE("patcher") {
     REQUIRE(probDump.lines.size() == 2u);
     CHECK(probDump.lines[0] == "1 2 " + std::to_string(anal.CountOf(1, 2)));
     CHECK(probDump.lines[1] == "2 1 " + std::to_string(anal.CountOf(2, 1)));
+  }
+
+  TEST_CASE("anal: a pair of large numbers allocates nothing (#1721)") {
+    if (!TestHelpers::probeCountsAllocations()) return;
+    REQUIRE(TestHelpers::probeSeesStringAllocations());
+    TestHelpers::meeting::Counter counter;
+    YSE::PATCHER::gAnal anal;
+    anal.SetParams("16384");
+    TestHelpers::Wire(anal, 0, counter);
+    int allocations = -1;
+    {
+      const TestHelpers::ProbeScope probe;
+      for (int i = 0; i < 1001; i++)
+        anal.GetInlet(0)->SetInt(16384, YSE::T_GUI);
+      anal.GetInlet(0)->SetList("dump", YSE::T_GUI);
+      allocations = TestHelpers::g_alloc_count.load();
+    }
+    CHECK(allocations == 0);
+    CHECK(anal.CountOf(16384, 16384) == 1000); // "16384 16384 1000"
+    CHECK(counter.count == 1001);
   }
 
 } // TEST_SUITE

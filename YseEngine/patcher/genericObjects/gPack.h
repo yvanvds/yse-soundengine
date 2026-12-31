@@ -171,6 +171,12 @@ namespace YSE {
      *  value is lost, a velocity of 0 for example. What comes back from the
      *  outlet on the same thread is refused and counted, or an object wired back
      *  into its own inlet would recurse.
+     *
+     *  Two threads can also both send a note over two inlets, the velocity first
+     *  and then the pitch. So a list goes out with the numbers that were stored
+     *  in the same event as the message that sends it, also when another thread
+     *  stored its own in between (``coldRow``, issue #1709). A symbol slot only
+     *  has the last value of any thread.
      */
     class gPackBase : public pObject {
     public:
@@ -310,6 +316,17 @@ namespace YSE {
       // with the guard held.
       void Carry(const textMessage& message, YSE::THREAD thread);
 
+      // Keep the numbers of a message for the event that it is part of. Before it
+      // can have to wait, so that they are with the thread that sends the rest.
+      void Remember(const textMessage& message) const;
+
+      // The packed list as this event stored it: `slots`, or `work` when another
+      // thread wrote over a number of it. Called with the guard held.
+      const AtomList& Own();
+
+      // What `number` becomes in slot `index`.
+      float Coerced(std::size_t index, float number) const;
+
       // Send the packed list. Called with the guard held.
       void Emit(YSE::THREAD thread);
 
@@ -334,8 +351,9 @@ namespace YSE {
       // **The object.** One atom per slot, always exactly PortCount() of them,
       // and already in the shape a release sends. `work` is the scratch the
       // rebuild is written into, so a store that does not fit leaves `slots`
-      // untouched. Both reserve their storage in the constructor; neither is
-      // thread-safe, which is what `turns` is for.
+      // untouched, and in between two of these the list of `Own`. Both reserve
+      // their storage in the constructor; neither is thread-safe, which is what
+      // `turns` is for.
       AtomList slots;
       AtomList work;
 

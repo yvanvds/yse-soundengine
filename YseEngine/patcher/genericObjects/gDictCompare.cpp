@@ -52,10 +52,6 @@ CONSTRUCT() {
   // one as soon as there is both a name and a patcher to prefix it with.
   Rebind();
 
-  // The allocation the paths send would otherwise need, taken here on the
-  // control thread — gDict's arrangement for its getkeys list.
-  AtomList::ReserveRender(emitScratch);
-
   ADD_DESCRIPTION("Compares two named dictionaries and sends 1 when they hold the same entries, 0 "
                   "when they do not. On a difference, the key paths that differ follow from the "
                   "right outlet.");
@@ -213,5 +209,5 @@ void gDictCompare::Compare(YSE::THREAD thread) {
   // then carries the newer comparison's paths, which describe the
   // dictionaries as they now are — the list is never torn.
   outputs[0].SendInt(equal ? 1 : 0, thread);
-  SendAtoms(outputs[1], diffPaths, emitScratch, thread);
+  SendAtoms(outputs[1], diffPaths, turns, thread);
 }

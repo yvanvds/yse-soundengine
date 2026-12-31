@@ -47,9 +47,6 @@ CONSTRUCT() {
   ADD_OUT_INT; // 0: the pitch
   ADD_OUT_INT; // 1: the accidental
 
-  pitch = MIN_PITCH;
-  accidental = 0;
-
   // In place before Register() hands the fields to the parameter system: a
   // creation argument overwrites them, no argument leaves them alone. The whole
   // MIDI range, and Max's own default spelling.
@@ -105,7 +102,7 @@ bool gNSlider::IsBlack(int value) {
 }
 
 int gNSlider::Pitch() const {
-  return Bound(pitch.load(std::memory_order_relaxed), minimum, maximum);
+  return Bound(pitch.Get(), minimum, maximum);
 }
 
 int gNSlider::Accidental() const {
@@ -116,22 +113,22 @@ int gNSlider::Accidental() const {
   // The per-note override first, then the key the music is in. Both are read as
   // a sign rather than a value, so `set 1 5` is a sharp rather than five of
   // them, and the object never reports an accidental a host cannot draw.
-  const int chosen = accidental.load(std::memory_order_relaxed);
+  const int chosen = accidental.Get();
   if (chosen > 0) return 1;
   if (chosen < 0) return -1;
   return spelling < 0 ? -1 : 1;
 }
 
 void gNSlider::StorePitch(int value, bool respell) {
-  pitch.store(Bound(value, minimum, maximum), std::memory_order_relaxed);
+  pitch.Set(Bound(value, minimum, maximum));
   // A bare pitch is "play this note", and a note arriving from elsewhere in the
   // patch carries no opinion about how to write it — so it goes back to the key
   // the music is in. A cell write does not, touching one cell by definition.
-  if (respell) accidental.store(0, std::memory_order_relaxed);
+  if (respell) accidental.Set(0);
 }
 
 void gNSlider::StoreAccidental(int value) {
-  accidental.store(value, std::memory_order_relaxed);
+  accidental.Set(value);
 }
 
 // ─── inlets ───────────────────────────────────────────────────────────────────

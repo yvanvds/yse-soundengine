@@ -1,7 +1,8 @@
 #pragma once
 #include "../math/gExprEval.h"
+#include "../coldInt.h"
 #include "../pObject.h"
-#include <atomic>
+#include "../sendTexts.h"
 #include <cstddef>
 #include <string>
 
@@ -92,8 +93,8 @@ namespace YSE {
      *  replacing the object.
      *
      *  Real time: every path is a handful of compares, two ``ExprFormatValue``
-     *  renders into stack buffers, an append into a string reserved at
-     *  construction and three Sends — no allocation, no lock, no I/O. The list
+     *  renders into stack buffers, an append into a text reserved with the
+     *  first object and three Sends — no allocation, no lock, no I/O. The list
      *  handler reads its command word in place and parses through
      *  ``ExprParseFloatList`` rather than a stream, because a list may well
      *  arrive on the audio thread down a cord.
@@ -143,19 +144,15 @@ namespace YSE {
 
     // The two ends, each holding whatever its inlet last wrote rather than the
     // lower or the higher of the pair. Written by the host thread, read by the
-    // audio thread — see the class comment.
-    std::atomic<float> first;
-    std::atomic<float> second;
+    // audio thread — see the class comment. What is sent are the ends that this
+    // message and its event set (#1716).
+    coldFloat first;
+    coldFloat second;
 
     // Written by the parameter system (the scalar plan applies them on the
-    // audio thread at the top of a block), read by every path. Plain fields,
-    // exactly as .incdec holds its bounds.
-    float minimum;
-    float maximum;
-
-    // The outlet-2 text, built into memory reserved at construction so the
-    // send path never allocates.
-    std::string listText;
+    // audio thread at the top of a block), read by every path.
+    aFlt minimum;
+    aFlt maximum;
   };
 }
 }

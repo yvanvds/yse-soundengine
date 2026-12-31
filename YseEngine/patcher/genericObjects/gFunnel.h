@@ -1,4 +1,5 @@
 #pragma once
+#include "../objectTurns.h"
 #include "../pObject.h"
 #include <cstddef>
 #include <string>
@@ -139,12 +140,12 @@ namespace YSE {
      *  are built once, on the control thread, by the parameter callbacks before
      *  the object is wired or published — at most ``MAX_PORTS`` (256), the
      *  ceiling the family already uses, with a larger creation argument clamped.
-     *  The one outlet's text goes through a buffer reserved to
-     *  ``TEXT_CAPACITY`` at construction and refilled immediately before the
-     *  send, so tagging a number touches no allocator and tagging a list up to
-     *  that length is a copy into memory the object already owns; a longer one
-     *  costs one reallocation, the same bound ``.spray``, ``.bondo`` and
-     *  ``.regexp`` accept.
+     *  The one outlet's text goes through a text of the process that is reserved
+     *  to ``TEXT_CAPACITY`` and is of that send alone, so tagging a number touches
+     *  no allocator and tagging a list up to that length is a copy into memory
+     *  that exists; a longer one costs one reallocation, the same bound
+     *  ``.spray``, ``.bondo`` and ``.regexp`` accept.
+     *  Messages of two threads take turns (``objectTurns``, issue #1714).
      */
     PATCHER_CLASS(gFunnel, YSE::OBJ::G_FUNNEL)
     _NO_MESSAGES
@@ -157,6 +158,10 @@ namespace YSE {
 
     _PARM_CLEAR
     _PARM_PARSE
+
+    objectTurns* Turns() override {
+      return &turns;
+    }
 
     /**
      *  @brief Most inlets the object will build.
@@ -185,11 +190,10 @@ namespace YSE {
      *  @brief Characters of a tagged message the object can send without
      *         allocating.
      *
-     *  256, the same bound ``.spray``, ``.cycle``, ``.bondo`` and ``.regexp``
-     *  accept. Tagging a bare number never comes near it; only a long incoming
-     *  list can.
+     *  What ``ShortTexts`` has room for. Tagging a bare number never comes near
+     *  it; only a long incoming list can.
      */
-    static constexpr std::size_t TEXT_CAPACITY = 256;
+    static constexpr std::size_t TEXT_CAPACITY = AtomList::RENDER_CAPACITY;
 
     /** @brief How many inlets the object has. At least one. */
     int InletCount() const {
@@ -262,8 +266,7 @@ namespace YSE {
     // and then owned by the `offset` message, so it does not survive a save.
     int offset = 0;
 
-    // The one allocation a send would otherwise need.
-    std::string listText;
+    objectTurns turns;
   };
 }
 }

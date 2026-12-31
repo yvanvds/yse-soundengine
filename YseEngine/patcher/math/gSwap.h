@@ -1,4 +1,5 @@
 #pragma once
+#include "../coldInt.h"
 #include "../pObject.h"
 #include <cstddef>
 #include <string>
@@ -134,8 +135,8 @@ namespace YSE {
      *  a stimulus no patch sent — the rule ``.sel``, ``.trigger``, ``.past`` and
      *  ``.bondo`` establish.
      *
-     *  Nothing on any path allocates, locks or blocks. Both slots are two ints
-     *  and two floats' worth of POD, the list reader walks the message text into
+     *  Nothing on any path allocates, locks or blocks. Both slots are a
+     *  number each, the list reader walks the message text into
      *  a stack pair through ``ReadNumericToken`` (no allocation, no locale, no
      *  exception), and a release is two ``Send`` calls with no formatting and no
      *  conversion.
@@ -171,42 +172,49 @@ namespace YSE {
 
     /** @brief The kind inlet 0's slot is holding — what outlet 1 will send. */
     Kind LeftKind() const {
-      return left.kind;
+      return Read(left).kind;
     }
 
     /** @brief The kind inlet 1's slot is holding — what outlet 0 will send. */
     Kind RightKind() const {
-      return right.kind;
+      return Read(right).kind;
     }
 
     /** @brief The value of inlet 0's slot when it is an ``INT``, else 0. */
     int LeftInt() const {
-      return left.kind == Kind::INT ? left.intValue : 0;
+      return Read(left).intValue;
     }
 
     /** @brief The value of inlet 0's slot when it is a ``FLOAT``, else 0. */
     float LeftFloat() const {
-      return left.kind == Kind::FLOAT ? left.floatValue : 0.f;
+      return Read(left).floatValue;
     }
 
     /** @brief The value of inlet 1's slot when it is an ``INT``, else 0. */
     int RightInt() const {
-      return right.kind == Kind::INT ? right.intValue : 0;
+      return Read(right).intValue;
     }
 
     /** @brief The value of inlet 1's slot when it is a ``FLOAT``, else 0. */
     float RightFloat() const {
-      return right.kind == Kind::FLOAT ? right.floatValue : 0.f;
+      return Read(right).floatValue;
     }
 
   private:
-    // One slot. `kind` decides which of the two value fields means anything;
-    // the other is stale and never read.
+    // What a slot holds. `kind` decides which of the two value fields means
+    // anything; the other is 0.
     struct Value {
       Kind kind = Kind::INT;
       int intValue = 0;
       float floatValue = 0.f;
     };
+
+    static Value Read(const coldNumber& slot) {
+      Value value;
+      if (slot.Get(value.intValue, value.floatValue)) value.kind = Kind::FLOAT;
+      return value;
+    }
+    static void Write(coldNumber& slot, const Value& value);
 
     // **The object.** Send the crossed-over pair, right outlet first. The only
     // path that emits, so there is exactly one place the firing order lives.
@@ -230,10 +238,10 @@ namespace YSE {
     std::string argument;
 
     // What inlet 0 last received — leaves outlet 1.
-    Value left;
+    coldNumber left;
 
     // What inlet 1 last received, or the creation argument — leaves outlet 0.
-    Value right;
+    coldNumber right;
   };
 
 } // namespace PATCHER
