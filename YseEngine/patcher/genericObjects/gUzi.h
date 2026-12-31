@@ -147,6 +147,11 @@ namespace YSE {
      *  since Max scopes the message to a run in progress and a stored pause
      *  would make the next ``resume`` fire a carry for a run nobody started.
      *
+     *  A ``pause`` from another thread doesn't stop a run either (#1714). It takes
+     *  turns with the run like every message (``Turns()``), so it is carried out
+     *  after the last iteration, and is then outside a run. A ``pause`` from inside
+     *  the run comes back on the thread of the run and is carried out at once.
+     *
      *  ### ``offset``
      *
      *  Max: "The word ``offset`` followed by a number of bangs will set the
