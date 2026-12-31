@@ -2,9 +2,9 @@
 
 #include "../headers/enums.hpp"
 #include "coldInt.h"
+#include "messageCause.h"
 #include "messageTurns.h"
 #include "pAtomList.h"
-#include "voiceSource.h"
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
@@ -54,19 +54,13 @@ namespace YSE {
         return message_;
       }
 
-      /** @brief What the message came from (``voiceSource::Cause``), which decides who
-       *         changes a store with a name (``pObject::LeavesToSource``). */
-      const messageCause& Cause() const {
-        return cause_;
-      }
-
     private:
       friend class waitingTexts;
 
       textMessage message_;
-      messageCause cause_;
       std::uint64_t event_ = 0;
       waitingInts* stored_ = nullptr;
+      messageCause cause_;
       waitingText* next_ = nullptr;
       char text_[CAPACITY] = {};
     };
@@ -86,6 +80,7 @@ namespace YSE {
         waitingText* const text = item.message;
         text->event_ = item.event;
         text->stored_ = item.stored;
+        text->cause_ = item.cause;
         text->next_ = newest_.load(std::memory_order_relaxed);
         while (!newest_.compare_exchange_weak(text->next_, text, std::memory_order_acq_rel,
                                               std::memory_order_relaxed)) {}
@@ -105,7 +100,7 @@ namespace YSE {
         }
         if (first == nullptr) return false;
         oldest_.store(first->next_, std::memory_order_relaxed);
-        item = {first, first->event_, first->stored_};
+        item = {first, first->event_, first->stored_, first->cause_};
         return true;
       }
 
@@ -169,7 +164,6 @@ namespace YSE {
       template <typename Owner> struct carrier {
         Owner& owner;
         void Carry(waitingText* text, YSE::THREAD thread) {
-          const voiceSource::causing by(text->Cause());
           owner.Carry(text->Message(), thread);
           text->Release();
         }

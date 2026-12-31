@@ -2,6 +2,8 @@
 // all objects of the process share (issue #1713). So an object that gets more than it can handle
 // must leave places for the others, no place may stay taken, and when every place is taken a
 // note-off still has to go through.
+// Also what a message that waited still knows: whether it is of a note of the synth voice, or one
+// that the patch passed on to its voices (issue #1718).
 //
 // What the objects do with the messages is in test_patcher_either_order.cpp.
 
@@ -12,9 +14,12 @@
 #include <memory>
 #include <string>
 #include <thread>
+#include <utility>
 #include <vector>
 
+#include "patcher/genericObjects/gAffix.h"
 #include "patcher/genericObjects/gBondo.h"
+#include "patcher/genericObjects/gDict.h"
 #include "patcher/meeting.hpp"
 #include "patcher/midi/byteTurns.h"
 #include "patcher/midi/controlTurns.h"
@@ -26,8 +31,12 @@
 #include "patcher/midi/mPoly.h"
 #include "patcher/midi/mSustain.h"
 #include "patcher/midi/noteTurns.h"
+#include "patcher/pHandle.hpp"
+#include "patcher/pObjectList.hpp"
+#include "patcher/patcherImplementation.h"
 #include "patcher/sendTexts.h"
 #include "patcher/time/gLine.h"
+#include "patcher/voiceSource.h"
 #include "patcher/waitingQueue.h"
 
 namespace {
@@ -73,6 +82,83 @@ namespace {
         rig.Send({0, text});
     });
   }
+
+  using YSE::PATCHER::messageCause;
+  using YSE::PATCHER::voiceSource;
+  using Texts = std::vector<std::string>;
+
+  // What the patch did and passed on to its voices, and what comes from a note of the voice
+  // (pObject::LeavesToSource).
+  constexpr messageCause PASSED_ON{1, 7, 5};
+  constexpr messageCause OF_A_NOTE{};
+
+  // An object in a patcher, that tells of what comes out of it what it came from.
+  struct CauseRig {
+    TestHelpers::meeting::Log out{1};
+    YSE::pHandle outHandle{&out};
+    YSE::PATCHER::patcherImplementation patcher{1, nullptr};
+    YSE::pHandle* obj = nullptr;
+
+    CauseRig(const std::string& type, const std::string& args) {
+      obj = patcher.CreateObject(type, args);
+      REQUIRE(obj != nullptr);
+      patcher.Connect(obj, 0, &outHandle, 0);
+      if (type != YSE::OBJ::D_POLY) return;
+      // Its voices send what they get.
+      YSE::pHandle* const in = patcher.CreateObject(YSE::OBJ::G_VOICE_IN, "0");
+      YSE::pHandle* const send = patcher.CreateObject(YSE::OBJ::G_VOICE_OUT, "0");
+      patcher.SetObjectContainer(in, obj);
+      patcher.SetObjectContainer(send, obj);
+      patcher.Connect(in, 0, send, 0);
+    }
+    void Send(const Texts& texts) {
+      for (const std::string& text : texts) {
+        if (text == "block")
+          patcher.Calculate(YSE::T_DSP);
+        else if (text == "bang")
+          obj->SetBang(0);
+        else if (text.find_first_not_of("0123456789") == std::string::npos)
+          obj->SetIntData(0, std::stoi(text));
+        else
+          obj->SetListData(0, text);
+      }
+    }
+    // Sends `one`, and `two` on another thread as soon as the first of it comes out. A 1 for what
+    // comes out with the cause of `one`, a 2 for the other cause, and each once in a row.
+    std::string Causes(const Texts& one, const messageCause& by, const Texts& two,
+                       const messageCause& otherBy) {
+      const auto same = [](const messageCause& a, const messageCause& b) {
+        return a.depth == b.depth && a.message == b.message && a.start == b.start;
+      };
+      std::string causes;
+      bool first = true;
+      out.onAdd = [&] {
+        const messageCause& now = voiceSource::Cause();
+        const char cause = same(now, by) ? '1' : same(now, otherBy) ? '2' : '?';
+        if (causes.empty() || causes.back() != cause) causes += cause;
+        if (!std::exchange(first, false)) return;
+        std::thread([&] {
+          const voiceSource::causing scope(otherBy);
+          Send(two);
+        }).join();
+      };
+      {
+        const voiceSource::causing scope(by);
+        Send(one);
+      }
+      out.onAdd = nullptr;
+      return causes;
+    }
+    // For each of the two as the one that waits.
+    void CheckCauses(const Texts& before, const Texts& one, const Texts& two) {
+      for (const bool noteWaits : {true, false}) {
+        CAPTURE(noteWaits);
+        Send(before);
+        CHECK(Causes(one, noteWaits ? PASSED_ON : OF_A_NOTE, two,
+                     noteWaits ? OF_A_NOTE : PASSED_ON) == "12");
+      }
+    }
+  };
 
 } // namespace
 
@@ -333,6 +419,91 @@ TEST_SUITE("patcher") {
       thread.join();
     CHECK(out.count + (each * static_cast<int>(obj.Dropped())) == each * THREADS * NUMBERS);
     CHECK(AllFree());
+  }
+
+  // ─── in a synth voice ─────────────────────────────────────────────────────
+
+  TEST_CASE("waiting places: a message that waited comes out as what it was (#1718)") {
+    struct Object {
+      std::string type;
+      std::string args;
+      Texts one;
+      Texts two;
+    };
+    for (const Object& object :
+         {Object{YSE::OBJ::G_BONDO, "1", {"5"}, {"6"}}, Object{YSE::OBJ::G_LINE, "0", {"5"}, {"6"}},
+          Object{YSE::OBJ::G_BLINE, "0", {"5", "bang"}, {"6", "bang"}},
+          Object{YSE::OBJ::G_QUICKTHRESH, "1000", {"5", "bang"}, {"6", "bang"}},
+          Object{YSE::OBJ::D_POLY, "v 8 1 0 1", {"midinote 60 90"}, {"midinote 61 90"}},
+          Object{YSE::OBJ::M_FLUSH, "", {"60 90"}, {"61 90"}},
+          Object{YSE::OBJ::M_SUSTAIN, "", {"60 90"}, {"61 90"}},
+          Object{YSE::OBJ::M_POLY, "4", {"60 90"}, {"61 90"}},
+          Object{YSE::OBJ::M_BORAX, "", {"60 90"}, {"61 90"}},
+          Object{YSE::OBJ::M_MIDIFLUSH, "", {"144 60 90"}, {"144 61 90"}},
+          Object{YSE::OBJ::M_PARSE, "", {"144 60 90"}, {"144 61 90"}},
+          Object{YSE::OBJ::M_MPEPARSE, "", {"144 60 90"}, {"144 61 90"}},
+          Object{YSE::OBJ::M_RPNOUT, "1", {"5"}, {"6"}},
+          Object{YSE::OBJ::M_NRPNOUT, "1", {"5"}, {"6"}},
+          Object{YSE::OBJ::M_XCTLOUT, "1", {"5"}, {"6"}},
+          Object{YSE::OBJ::M_MPECONFIG, "", {"5"}, {"6"}},
+          Object{YSE::OBJ::G_ITER, "", {"5"}, {"6"}}}) {
+      CAPTURE(object.type);
+      CauseRig rig(object.type, object.args);
+      rig.CheckCauses({}, object.one, object.two);
+    }
+    CHECK(AllFree());
+  }
+
+  TEST_CASE("waiting places: so does a note-off that found no place (#1718)") {
+    struct Object {
+      std::string type;
+      std::string args;
+      std::string on; // before the pitch
+      std::string off;
+    };
+    const TakenPlaces<smallPlace> small;
+    const TakenPlaces<largePlace> large;
+    for (const Object& object :
+         {Object{YSE::OBJ::D_POLY, "v 8 1 0 1", "midinote ", "midinote "},
+          Object{YSE::OBJ::M_FLUSH, "", "", ""}, Object{YSE::OBJ::M_SUSTAIN, "", "", ""},
+          Object{YSE::OBJ::M_POLY, "4", "", ""}, Object{YSE::OBJ::M_BORAX, "", "", ""},
+          Object{YSE::OBJ::M_MIDIFLUSH, "", "144 ", "128 "},
+          Object{YSE::OBJ::M_PARSE, "", "144 ", "128 "},
+          Object{YSE::OBJ::M_MPEPARSE, "", "144 ", "128 "}}) {
+      CAPTURE(object.type);
+      CauseRig rig(object.type, object.args);
+      rig.CheckCauses({object.on + "50 90"}, {object.on + "60 90"}, {object.off + "50 0"});
+    }
+  }
+
+  TEST_CASE("bondo: a release that comes due during a send is of its own patcher (#1718)") {
+    CauseRig rig(YSE::OBJ::G_BONDO, "1 1"); // a block
+    rig.Send({"5"});
+    CHECK(rig.Causes({"bang"}, PASSED_ON, {"block", "block"}, OF_A_NOTE) == "12");
+  }
+
+  TEST_CASE("bondo: a voice writes for its own note and not for the patch when they meet (#1718)") {
+    YSE::PATCHER::patcherImplementation patcher(1, nullptr);
+    YSE::PATCHER::gDict dict;
+    dict.SetParent(&patcher);
+    dict.SetParams("d");
+    dict.EnterVoiceCopy();
+    YSE::PATCHER::gPrepend prepend;
+    prepend.SetParams("set");
+    TestHelpers::Wire(prepend, 0, dict, 0);
+    Rig<YSE::PATCHER::gBondo> rig("1 0 n");
+    TestHelpers::Wire(rig.obj, 0, prepend, 0);
+    {
+      const voiceSource::causing by(PASSED_ON);
+      During(rig, {0, "a 70"}, [&rig] { rig.Send({0, "a 64"}); });
+    }
+    CHECK(dict.Lookup("a") == "64");
+    During(rig, {0, "a 65"}, [&rig] {
+      const voiceSource::causing by(PASSED_ON);
+      rig.Send({0, "a 70"});
+    });
+    CHECK(rig.out.Take() == "a(a 70) a(a 64) a(a 65) a(a 70) ");
+    CHECK(dict.Lookup("a") == "65");
   }
 
   // ─── the texts of .midiformat ─────────────────────────────────────────────

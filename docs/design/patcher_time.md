@@ -108,6 +108,12 @@ in the order in which the messages were taken. A message that comes back from do
 does not wait: each object decides what it does with it, as before. A wakeup is one bit beside the queue, so
 it is never lost.
 
+A message that waits keeps its `messageCause` too ([#1718](https://github.com/yvanvds/yse-soundengine/issues/1718)).
+In a synth voice that decides who changes a store with a name: the voice for a note, the patch for a message that it
+passed on to its voices ([patcher_voice.md](patcher_voice.md)). What is one bit beside the queue has a cause as well,
+one for all bits together, which is that of the last. A wakeup always gets its own then. Only of the note-offs that
+found no place, when one is of a note and another one was passed on, one can count as the other.
+
 The places where messages wait are not in the object: each voice of a synth has its own copy of every object, and
 a place is seldom needed. [waitingQueue](../../YseEngine/patcher/waitingQueue.h) shares them over the whole
 process ([#1713](https://github.com/yvanvds/yse-soundengine/issues/1713)) and links them into a queue for each
@@ -156,7 +162,7 @@ in the same way, as a note often goes through them
 `.unpack` would both be sent, but in between one another, and a pitch would find the velocity of the other
 note. Their messages are text, and each voice of a synth has its own copy of every object, so
 [textTurns](../../YseEngine/patcher/textTurns.h) keeps what waits outside the object: 256 places for the whole
-process, linked into a queue for each object. The object itself has 48 bytes for its turns. A message that finds
+process, linked into a queue for each object. The object itself has 56 bytes for its turns. A message that finds
 every place taken is refused and counted on `Dropped()`.
 
 The objects that make a text and send it (`.prepend`, `.append`, `.sprintf`, `.substitute`, `.combine`,
@@ -172,8 +178,7 @@ there is a `.substitute`. When every place is taken, the message is not sent and
 The objects that pack a `.dict` or walk a `.dict` or an `.array` (`.dict.pack`, `.dict.unpack`, `.dict.iter`,
 `.dict.route`, `.dict.serialize`, `.dict.print`, `.array.iter`, `.array.foreach`, `.array.group` and
 `.array.routepass`) take turns through `textTurns` as well
-([#1712](https://github.com/yvanvds/yse-soundengine/issues/1712)). What waits also keeps its `messageCause`, because
-that decides whether a voice may change a store with a name. These turns are for one object. Two objects that use
+([#1712](https://github.com/yvanvds/yse-soundengine/issues/1712)). These turns are for one object. Two objects that use
 the same dictionary or array still meet at the guard of the store, which never waits: the second one refuses its
 message and counts it. It can't leave the message for the thread that is busy there, as that one can be in another
 patcher and has nothing that keeps this one alive.
