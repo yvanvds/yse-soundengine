@@ -1,5 +1,6 @@
 #pragma once
 #include "../pObject.h"
+#include "../textSender.h"
 #include <cstddef>
 #include <cstdint>
 #include <string>
@@ -131,6 +132,11 @@ namespace YSE {
      *  expansion of 256 characters into 256 single-character tokens. So a
      *  conversion is one bounded walk plus ``append``s into memory the object
      *  already owns.
+     *
+     *  A message that comes in while another thread is busy here waits, and that
+     *  thread carries it out after its own (``textSender``, issue #1710), so none
+     *  is lost. One that comes back from the outlet on the same thread is carried
+     *  out right away, inside the send.
      */
     class gSymbolBase : public pObject {
     public:
@@ -139,14 +145,10 @@ namespace YSE {
       _NO_MESSAGES
       _NO_CALCULATE
 
-      _BANG_IN(ConvertBang)
-      _INT_IN(ConvertInt)
-      _FLOAT_IN(ConvertFloat)
-      _LIST_IN(ConvertList)
-
-      _INT_IN(SetSeparatorInt)
-      _FLOAT_IN(SetSeparatorFloat)
-      _LIST_IN(SetSeparatorList)
+      _BANG_IN(SetBang)
+      _INT_IN(SetInt)
+      _FLOAT_IN(SetFloat)
+      _LIST_IN(SetList)
 
       _PARM_CLEAR
       _PARM_PARSE
@@ -174,6 +176,12 @@ namespace YSE {
         return separator;
       }
 
+      /** @brief How many messages found no place to wait in, or for their text
+       *         (``textSender``). Any thread. */
+      std::uint64_t Dropped() const {
+        return sender.Dropped();
+      }
+
     protected:
       // Fills in the pieces of documentation that differ per direction; the
       // base constructor already set the category. RT-cold — constructor use
@@ -182,6 +190,12 @@ namespace YSE {
                     const char* paramDoc);
 
     private:
+      friend class textTurns;
+
+      // Convert and send a message, or store the separator it sets. One message
+      // at a time: see textSender.
+      void Carry(const textMessage& message, YSE::THREAD thread);
+
       // ``.tosymbol``: join the whitespace-separated tokens of the `length`
       // characters at `text` with the separator, and send the result as a list.
       void Join(const char* text, std::size_t length, YSE::THREAD thread);
@@ -193,16 +207,15 @@ namespace YSE {
       // Split one whitespace-delimited token on the separator, appending each
       // non-empty piece to `outText`. With an empty separator every character
       // is its own piece — Max's "individual characters in a symbol".
-      void SplitToken(const char* text, std::size_t length);
+      void SplitToken(std::string& outText, const char* text, std::size_t length) const;
 
       // Append one piece to `outText`, space-separated from the previous one.
       // Empty pieces are dropped: they would read back as a doubled separator.
-      void AppendPiece(const char* text, std::size_t length);
+      static void AppendPiece(std::string& outText, const char* text, std::size_t length);
 
-      // Send whatever `outText` now holds, restoring the type when it came out
-      // as a single token — the inverse of the type collapse ``.tosymbol``
-      // does. List otherwise.
-      void SendExpanded(YSE::THREAD thread);
+      // Send `outText`, restoring the type when it came out as a single token —
+      // the inverse of the type collapse ``.tosymbol`` does. List otherwise.
+      void SendExpanded(const std::string& outText, YSE::THREAD thread);
 
       // Replace the separator with the first whitespace-delimited token of the
       // `length` characters at `text`; nothing there empties it, which is Max's
@@ -224,9 +237,10 @@ namespace YSE {
       // the inlet path refills it without allocating.
       std::string separator;
 
-      // Where the result is built. Reserved at construction for the worst case
-      // a 256-character list can grow into — see the class documentation.
-      std::string outText;
+      // One message at a time, and where the result is built. Reserved at
+      // construction for the worst case a 256-character list can grow into — see
+      // the class documentation.
+      textSender sender;
     };
 
     SYMBOL_CLASS(gToSymbol, YSE::OBJ::G_TOSYMBOL)

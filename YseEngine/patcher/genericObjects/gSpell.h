@@ -1,6 +1,8 @@
 #pragma once
 #include "../pObject.h"
+#include "../textSender.h"
 #include <cstddef>
+#include <cstdint>
 #include <string>
 
 namespace YSE {
@@ -109,14 +111,19 @@ namespace YSE {
      *  the inlet, which may be the audio thread — because half a spelling is not
      *  a shorter word but a different one, and a patch reassembling text from
      *  codes downstream would have no way to tell the two apart.
+     *
+     *  A message that comes in while another thread is busy here waits, and that
+     *  thread carries it out after its own (``textSender``, issue #1710), so none
+     *  is lost. One that comes back from the outlet on the same thread is carried
+     *  out right away, inside the send.
      */
     PATCHER_CLASS(gSpell, YSE::OBJ::G_SPELL)
     _NO_MESSAGES
     _NO_CALCULATE
 
-    _INT_IN(SpellInt)
-    _FLOAT_IN(SpellFloat)
-    _LIST_IN(SpellList)
+    _INT_IN(SetInt)
+    _FLOAT_IN(SetFloat)
+    _LIST_IN(SetList)
 
     _PARM_CLEAR
     _PARM_PARSE
@@ -151,11 +158,22 @@ namespace YSE {
      *         the object's state. Empty until it has sent once, and emptied
      *         again by a message it refused or had nothing to spell of. */
     const std::string& LastOutput() const {
-      return outText;
+      return sender.Last();
+    }
+
+    /** @brief How many messages found no place to wait in, or for their text
+     *         (``textSender``). Any thread. */
+    std::uint64_t Dropped() const {
+      return sender.Dropped();
     }
 
   private:
-    // Spell the `length` bytes at `text` into `outText` and send it. Refuses,
+    friend class textTurns;
+
+    // Spell and send a message. One at a time: see textSender.
+    void Carry(const textMessage& message, YSE::THREAD thread);
+
+    // Spell the `length` bytes at `text` and send the codes. Refuses,
     // sending nothing, when the spelling would run past MAX_CODES; sends
     // nothing when there is nothing to send. Runs on whichever thread the
     // message arrived on, so it neither allocates nor logs.
@@ -164,7 +182,7 @@ namespace YSE {
     // Append one code to `outText`, space-separated from the previous one, and
     // count it. Returns false once MAX_CODES has been passed, which is the
     // caller's signal to abandon the spelling.
-    bool AppendCode(unsigned int code, std::size_t& count);
+    static bool AppendCode(std::string& outText, unsigned int code, std::size_t& count);
 
     // Max's `size`. Control thread only between messages: written by
     // Parameters::Set through the parse callback, read by Spell().
@@ -173,9 +191,9 @@ namespace YSE {
     // Max's `character`. Same threading as minimumSize.
     int fillCode = DEFAULT_FILL;
 
-    // Where the codes are written. Reserved at construction for MAX_CODES codes
-    // at full width, so no spelling allocates.
-    std::string outText;
+    // One message at a time, and where the codes are written. Reserved at
+    // construction for MAX_CODES codes at full width, so no spelling allocates.
+    textSender sender;
   };
 
 } // namespace PATCHER

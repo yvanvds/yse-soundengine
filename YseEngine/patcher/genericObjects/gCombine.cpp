@@ -185,8 +185,7 @@ void gCombine::ShapePorts() {
 
   // The allocation the join would otherwise need, taken here for every item at
   // full length.
-  outText.clear();
-  outText.reserve((inletCount * ITEM_CAPACITY) + 1);
+  sender.Reserve((inletCount * ITEM_CAPACITY) + 1);
 }
 
 PARM_CLEAR() {
@@ -216,7 +215,7 @@ void gCombine::StoreToken(std::size_t index, const char* text, std::size_t lengt
   items[index].assign(text, length);
 }
 
-void gCombine::Distribute(const std::string& text, std::size_t first) {
+void gCombine::Distribute(std::string_view text, std::size_t first) {
   // Max: "each item in the list is treated as if it had been received in a
   // separate inlet, up to the number of inlets". Tokens past the last item have
   // nowhere to go and are dropped. Walked in place — a substr per token would
@@ -235,7 +234,7 @@ void gCombine::Distribute(const std::string& text, std::size_t first) {
     while (i < size && !IsSeparator(text[i]))
       i++;
 
-    StoreToken(index, text.c_str() + begin, i - begin);
+    StoreToken(index, text.data() + begin, i - begin);
     index++;
     any = true;
   }
@@ -248,53 +247,62 @@ void gCombine::Distribute(const std::string& text, std::size_t first) {
 }
 
 void gCombine::Emit(YSE::THREAD thread) {
-  // Filled here rather than kept between sends: the send path is synchronous, so
-  // a patch looping the outlet back into an inlet re-enters this function inside
-  // the SendList below. Appends only, into capacity reserved by ShapePorts().
-  outText.clear();
+  // The send path is synchronous, so a patch looping the outlet back into an
+  // inlet re-enters this function inside the SendList below. It gets another text
+  // then. Appends only, into capacity reserved by ShapePorts().
+  const textSender::text sends(sender);
+  std::string* const outText = sends.Get();
+  if (outText == nullptr) return;
+
   for (const std::string& item : items)
-    outText.append(item);
+    outText->append(item);
 
   // A .combine holding nothing is inert rather than a source of empty messages —
   // the .prepend / .sprintf rule that makes an unconfigured object safe to drop
   // into a working patch.
-  if (outText.empty()) return;
+  if (outText->empty()) return;
 
-  outputs[0].SendList(outText, thread);
+  outputs[0].SendList(*outText, thread);
+}
+
+void gCombine::Carry(const textMessage& message, YSE::THREAD thread) {
+  if (message.what == textSender::BANG) {
+    // Max: "bang — sends stored items as combined symbol." Registered on inlet 0
+    // alone, and it sends whatever the triggers setting is: a patch always has
+    // an explicit way to ask.
+    Emit(thread);
+    return;
+  }
+
+  // The store settles before the send, so a patch that loops the outlet back
+  // into an inlet finds the message it is being handed.
+  const auto index = (std::size_t)message.inlet;
+  if (message.what == textSender::LIST) {
+    Distribute({message.text, message.length}, index);
+  } else {
+    // A float keeps its decimal point, so it stays visibly a float inside the
+    // symbol it has just become part of.
+    char digits[kExprValueTextMax];
+    const std::string_view text = textSender::Spell(message, digits);
+    StoreToken(index, text.data(), text.size());
+  }
+  if (IsHot(message.inlet)) Emit(thread);
 }
 
 BANG_IN(SetBang) {
-  // Max: "bang — sends stored items as combined symbol." Registered on inlet 0
-  // alone, so there is nothing to guard against here, and it sends whatever the
-  // triggers setting is: a patch always has an explicit way to ask.
-  (void)inlet;
-  Emit(thread);
+  sender.Bang(*this, inlet, thread);
 }
 
 INT_IN(SetInt) {
-  // ExprFormatValue is the patcher's number-to-text writer: no allocation, no
-  // locale (so the decimal separator is always '.', which is what the reader on
-  // the other end expects) and no exception.
-  char text[kExprValueTextMax];
-  const int length = ExprFormatValue(ExprValue::Int(value), text, kExprValueTextMax);
-  // The store settles before the send, so a patch that loops the outlet back
-  // into an inlet finds the message it is being handed.
-  StoreToken((std::size_t)inlet, text, length > 0 ? (std::size_t)length : 0);
-  if (IsHot(inlet)) Emit(thread);
+  sender.Int(*this, value, inlet, thread);
 }
 
 FLOAT_IN(SetFloat) {
-  // A float keeps its decimal point, so it stays visibly a float inside the
-  // symbol it has just become part of.
-  char text[kExprValueTextMax];
-  const int length = ExprFormatValue(ExprValue::Float(value), text, kExprValueTextMax);
-  StoreToken((std::size_t)inlet, text, length > 0 ? (std::size_t)length : 0);
-  if (IsHot(inlet)) Emit(thread);
+  sender.Float(*this, value, inlet, thread);
 }
 
 LIST_IN(SetList) {
-  Distribute(value, (std::size_t)inlet);
-  if (IsHot(inlet)) Emit(thread);
+  sender.List(*this, value, inlet, thread);
 }
 
 #undef className

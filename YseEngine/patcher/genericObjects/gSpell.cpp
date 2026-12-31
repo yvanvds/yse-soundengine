@@ -45,9 +45,9 @@ CONSTRUCT() {
   // so no bang handler is registered and inlet::GetAcceptedTypes() keeps
   // reporting the real contract.
   ADD_IN_0;
-  REG_INT_IN(SpellInt);
-  REG_FLOAT_IN(SpellFloat);
-  REG_LIST_IN(SpellList);
+  REG_INT_IN(SetInt);
+  REG_FLOAT_IN(SetFloat);
+  REG_LIST_IN(SetList);
 
   // Always a list of numbers, whatever arrived, and deliberately so: a
   // one-character message must not leave as a bare int, or a patch would break
@@ -65,7 +65,7 @@ CONSTRUCT() {
 
   // The one allocation a spelling would otherwise need, taken here on the
   // control thread: MAX_CODES codes, each at its widest, plus a separator each.
-  outText.reserve((MAX_CODES * (FORMAT_INT_WIDTH + 1)) + 1);
+  sender.Reserve((MAX_CODES * (FORMAT_INT_WIDTH + 1)) + 1);
 
   // gSpell.h explains the design: one conversion rule for every kind of
   // message, the UTF-8 reading shared with .atoi through pCharCodes.h, the
@@ -132,7 +132,7 @@ PARM_PARSE() {
   }
 }
 
-bool gSpell::AppendCode(unsigned int code, std::size_t& count) {
+bool gSpell::AppendCode(std::string& outText, unsigned int code, std::size_t& count) {
   // Refused rather than truncated: the caller abandons the whole spelling on a
   // false, because half a spelling is a different word rather than a shorter one
   // and nothing downstream could tell the two apart.
@@ -147,11 +147,12 @@ bool gSpell::AppendCode(unsigned int code, std::size_t& count) {
 }
 
 void gSpell::Spell(const char* text, std::size_t length, YSE::THREAD thread) {
-  // Filled immediately before the send rather than kept between them: the send
-  // path is synchronous, so a patch looping the outlet back into an inlet
-  // re-enters this function inside the SendList below. Appends only, into
-  // capacity reserved at construction.
-  outText.clear();
+  // The send path is synchronous, so a patch looping the outlet back into an
+  // inlet re-enters this function inside the SendList below. It gets another text
+  // then. Appends only, into capacity reserved at construction.
+  const textSender::text sends(sender);
+  std::string* const outText = sends.Get();
+  if (outText == nullptr) return;
   std::size_t count = 0;
 
   // Signed char is undefined territory for the bit tests the decoder does, and
@@ -172,8 +173,8 @@ void gSpell::Spell(const char* text, std::size_t length, YSE::THREAD thread) {
     // Runs of whitespace collapse to one code and the ends are trimmed, which
     // is both Max's spacing for a list and the whitespace discipline the rest
     // of the family keeps.
-    if (!first && !AppendCode(kSpaceCode, count)) {
-      outText.clear();
+    if (!first && !AppendCode(*outText, kSpaceCode, count)) {
+      outText->clear();
       return;
     }
     first = false;
@@ -182,8 +183,8 @@ void gSpell::Spell(const char* text, std::size_t length, YSE::THREAD thread) {
     // across the whitespace that ends it.
     std::size_t cursor = begin;
     while (cursor < i) {
-      if (!AppendCode(NextCodePoint(bytes, i, cursor), count)) {
-        outText.clear();
+      if (!AppendCode(*outText, NextCodePoint(bytes, i, cursor), count)) {
+        outText->clear();
         return;
       }
     }
@@ -193,8 +194,8 @@ void gSpell::Spell(const char* text, std::size_t length, YSE::THREAD thread) {
   // enough fill characters". minimumSize is clamped to MAX_CODES when it is
   // read, so this loop cannot be the one that overruns.
   while (count < (std::size_t)minimumSize) {
-    if (!AppendCode((unsigned int)fillCode, count)) {
-      outText.clear();
+    if (!AppendCode(*outText, (unsigned int)fillCode, count)) {
+      outText->clear();
       return;
     }
   }
@@ -202,33 +203,30 @@ void gSpell::Spell(const char* text, std::size_t length, YSE::THREAD thread) {
   // Nothing to spell and no minimum to pad to: inert rather than a source of
   // empty messages — the .prepend / .sprintf / .combine rule that makes an
   // object safe to drop into a working patch.
-  if (outText.empty()) return;
+  if (outText->empty()) return;
 
-  outputs[0].SendList(outText, thread);
+  outputs[0].SendList(*outText, thread);
 }
 
-INT_IN(SpellInt) {
-  (void)inlet;
+void gSpell::Carry(const textMessage& message, YSE::THREAD thread) {
   // Max: "the ASCII value of each of the digits of the number". The digits are
-  // the number's text, and ExprFormatValue is the patcher's writer for it: no
-  // allocation, no locale, no exception.
-  char text[kExprValueTextMax];
-  const int length = ExprFormatValue(ExprValue::Int(value), text, kExprValueTextMax);
-  Spell(text, length > 0 ? (std::size_t)length : 0, thread);
+  // the number's text, and a float keeps its decimal point, so the point is
+  // spelled too (46) — the same rule, applied to the text a float actually has.
+  char digits[kExprValueTextMax];
+  const std::string_view text = textSender::Spell(message, digits);
+  Spell(text.data(), text.size(), thread);
 }
 
-FLOAT_IN(SpellFloat) {
-  (void)inlet;
-  // A float keeps its decimal point, so the point is spelled too (46) — the
-  // same rule, applied to the text a float actually has.
-  char text[kExprValueTextMax];
-  const int length = ExprFormatValue(ExprValue::Float(value), text, kExprValueTextMax);
-  Spell(text, length > 0 ? (std::size_t)length : 0, thread);
+INT_IN(SetInt) {
+  sender.Int(*this, value, inlet, thread);
 }
 
-LIST_IN(SpellList) {
-  (void)inlet;
-  Spell(value.c_str(), value.size(), thread);
+FLOAT_IN(SetFloat) {
+  sender.Float(*this, value, inlet, thread);
+}
+
+LIST_IN(SetList) {
+  sender.List(*this, value, inlet, thread);
 }
 
 #undef className

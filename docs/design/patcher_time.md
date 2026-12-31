@@ -143,6 +143,16 @@ note. Their messages are text, and each voice of a synth has its own copy of eve
 process, linked into a queue for each object. The object itself has 48 bytes for its turns. A message that finds
 every place taken is refused and counted on `Dropped()`.
 
+The objects that make a text and send it (`.prepend`, `.append`, `.sprintf`, `.substitute`, `.combine`,
+`.tosymbol`, `.fromsymbol`, `.spell`, `.tolower`, `.toupper`, `.atoi` and `.itoa`) take turns through
+[textSender](../../YseEngine/patcher/textSender.h)
+([#1710](https://github.com/yvanvds/yse-soundengine/issues/1710)). They had no guard, so two threads wrote in one
+text. One thing differs from the list objects: a message that comes back from the outlet on the same thread is
+carried out, inside the send that it came from. That send still hands its text to the objects that come after, so
+the inner one has a text of its own: one of 128 places for the whole process, each with room for the longest text
+that an object made so far asked for. That is about 70 KB in all with only a `.prepend`, and about 1.1 MB once
+there is a `.substitute`. When every place is taken, the message is not sent and is counted on `Dropped()`.
+
 None of that keeps together what comes in as two messages: a velocity on a cold inlet, and then the pitch that
 plays with it. Between the two another thread can store the velocity of its own note, and a note-off goes out as
 a note-on. In `.flush`, `.sustain`, `.poly`, `.borax`, `.stripnote` and `.makenote` the velocity is a

@@ -6,6 +6,7 @@
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
+#include <string>
 
 namespace YSE {
   namespace PATCHER {
@@ -17,6 +18,10 @@ namespace YSE {
       int inlet = 0;
       int what = 0; //!< which message it is, in numbers of the object
       int number = 0; //!< for a message that is a number and no text
+      float real = 0.f; //!< the same, for a float
+      //! The string that ``text`` is all of, for an object that sends it on as it is. Null for
+      //! a message that waited: what is left of that is a copy.
+      const std::string* whole = nullptr;
     };
 
     /**
@@ -134,6 +139,18 @@ namespace YSE {
         if (waits != nullptr) turns_.Push(waits);
         turns_.Settle(carries, thread);
         return waits != nullptr;
+      }
+
+      /** @brief ``Send`` for an object that also carries out what comes back from its own
+       *         outlet (issue #1710): right away, inside the ``Carry`` that is sending. That
+       *         one still needs its text then, so what ``Carry`` sends is in a text of its own
+       *         (``textSender``). False only for a message that had to wait and found no
+       *         place. */
+      template <typename Owner>
+      bool SendNested(Owner& owner, const textMessage& message, YSE::THREAD thread) {
+        if (!turns_.Nested()) return Send(owner, message, thread);
+        owner.Carry(message, thread);
+        return true;
       }
 
     private:

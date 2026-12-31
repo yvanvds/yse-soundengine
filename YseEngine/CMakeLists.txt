@@ -617,6 +617,7 @@ set(YSE_SRCS
   patcher/pHandle.cpp
   patcher/pObject.cpp
   patcher/pRegistry.cpp
+  patcher/textSender.cpp
   patcher/textTurns.cpp
   patcher/io/fileBacklog.cpp
   patcher/io/fileScheduler.cpp
@@ -827,6 +828,7 @@ set_source_files_properties(
   patcher/pRegistry.cpp
   patcher/inlet.cpp
   patcher/outlet.cpp
+  patcher/textSender.cpp
   patcher/textTurns.cpp
   patcher/parameters.cpp
   patcher/analysis/dChange.cpp

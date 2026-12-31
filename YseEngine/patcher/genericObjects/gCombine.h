@@ -1,7 +1,10 @@
 #pragma once
 #include "../pObject.h"
+#include "../textSender.h"
 #include <cstddef>
+#include <cstdint>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace YSE {
@@ -120,6 +123,11 @@ namespace YSE {
      *  creation argument, which is control-thread only), and the output buffer
      *  is reserved for every item at full length. So a join is one walk of the
      *  items and a series of ``append``s into memory the object already owns.
+     *
+     *  A message that comes in while another thread is busy here waits, and that
+     *  thread carries it out after its own (``textSender``, issue #1710), so none
+     *  is lost. One that comes back from the outlet on the same thread is carried
+     *  out right away, inside the send.
      */
     PATCHER_CLASS(gCombine, YSE::OBJ::G_COMBINE)
     _NO_MESSAGES
@@ -169,10 +177,22 @@ namespace YSE {
     /** @brief The last text this object sent, for tests and for a host reading
      *         the object's state. Empty until it has sent once. */
     const std::string& LastOutput() const {
-      return outText;
+      return sender.Last();
+    }
+
+    /** @brief How many messages found no place to wait in, or for their text
+     *         (``textSender``). Any thread. */
+    std::uint64_t Dropped() const {
+      return sender.Dropped();
     }
 
   private:
+    friend class textTurns;
+
+    // Store what a message says, and send when its inlet is hot. One message at
+    // a time: see textSender.
+    void Carry(const textMessage& message, YSE::THREAD thread);
+
     // Rebuild the items, the trigger mask and the ports from the creation
     // arguments. Control thread only, and only before the object is wired or
     // published — see the note in the definition.
@@ -186,11 +206,10 @@ namespace YSE {
     // Spread the whitespace-separated tokens of `text` over the items from
     // `first` rightwards — Max's "each item in the list is treated as if it had
     // been received in a separate inlet, up to the number of inlets".
-    void Distribute(const std::string& text, std::size_t first);
+    void Distribute(std::string_view text, std::size_t first);
 
-    // Write every item into `outText`, one after another with nothing between
-    // them, and send the result. Sends nothing at all when the items are all
-    // empty.
+    // Write every item one after another with nothing between them, and send the
+    // result. Sends nothing at all when the items are all empty.
     void Emit(YSE::THREAD thread);
 
     // One cell per inlet: what that inlet last held, empty when unset. Sized
@@ -205,9 +224,9 @@ namespace YSE {
     // read by ShapePorts(), never by a message handler.
     std::vector<std::string> creationArgs;
 
-    // Where the joined symbol is built. Reserved by ShapePorts() for every item
-    // at full length, so no join allocates.
-    std::string outText;
+    // One message at a time, and where the joined symbol is built. Reserved by
+    // ShapePorts() for every item at full length, so no join allocates.
+    textSender sender;
   };
 
 } // namespace PATCHER

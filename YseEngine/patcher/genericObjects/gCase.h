@@ -1,5 +1,6 @@
 #pragma once
 #include "../pObject.h"
+#include "../textSender.h"
 #include <cstddef>
 #include <cstdint>
 #include <string>
@@ -127,6 +128,12 @@ namespace YSE {
      *  instead would mean dropping a message this object promised to pass on,
      *  which is a worse answer than one allocation on a path that is already
      *  outside the queue's bound.
+     *
+     *  A message that comes in while another thread is busy here waits, and that
+     *  thread carries it out after its own (``textSender``, issue #1710), so none
+     *  is lost, unless it is longer than ``waitingText::CAPACITY``. One that comes
+     *  back from the outlet on the same thread is carried out right away, inside
+     *  the send.
      */
     class gCaseBase : public pObject {
     public:
@@ -135,10 +142,10 @@ namespace YSE {
       _NO_MESSAGES
       _NO_CALCULATE
 
-      _BANG_IN(FoldBang)
-      _INT_IN(FoldInt)
-      _FLOAT_IN(FoldFloat)
-      _LIST_IN(FoldList)
+      _BANG_IN(SetBang)
+      _INT_IN(SetInt)
+      _FLOAT_IN(SetFloat)
+      _LIST_IN(SetList)
 
       /**
        *  @brief How much text the object can fold without allocating — 256, the
@@ -155,7 +162,13 @@ namespace YSE {
        *         being folded at all. For tests and for a host reading the
        *         object's state. */
       const std::string& LastOutput() const {
-        return outText;
+        return sender.Last();
+      }
+
+      /** @brief How many messages found no place to wait in, or for their text
+       *         (``textSender``). Any thread. */
+      std::uint64_t Dropped() const {
+        return sender.Dropped();
       }
 
     protected:
@@ -164,7 +177,12 @@ namespace YSE {
       void Document(const char* summary, const char* inDoc, const char* outDoc);
 
     private:
-      // Fold the `length` bytes at `text` into `outText` and send it. Runs on
+      friend class textTurns;
+
+      // Fold and send a message, or pass it on. One at a time: see textSender.
+      void Carry(const textMessage& message, YSE::THREAD thread);
+
+      // Fold the `length` bytes at `text` and send the result. Runs on
       // whichever thread the message arrived on, so it neither logs nor (for any
       // message the patcher's queues can carry) allocates.
       void Fold(const char* text, std::size_t length, YSE::THREAD thread);
@@ -173,9 +191,9 @@ namespace YSE {
       // costs one branch on a register, hoisted out of the byte loop.
       caseDirection direction;
 
-      // Where the folded text is built. Reserved at construction for
-      // TEXT_CAPACITY — see the class documentation.
-      std::string outText;
+      // One message at a time, and where the folded text is built. Reserved at
+      // construction for TEXT_CAPACITY — see the class documentation.
+      textSender sender;
     };
 
     CASE_CLASS(gToLower, YSE::OBJ::G_TOLOWER)

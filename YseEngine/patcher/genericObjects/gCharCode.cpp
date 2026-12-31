@@ -66,24 +66,24 @@ gCharCodeBase::gCharCodeBase(charCodeDirection convert) : pObject(false), direct
   // Max's "trigger the output of the currently stored" value, and the only
   // thing on either object that emits without converting.
   ADD_IN_0;
-  REG_BANG_IN(ResendBang);
-  REG_INT_IN(ReplaceInt);
-  REG_FLOAT_IN(ReplaceFloat);
-  REG_LIST_IN(ReplaceList);
+  REG_BANG_IN(SetBang);
+  REG_INT_IN(SetInt);
+  REG_FLOAT_IN(SetFloat);
+  REG_LIST_IN(SetList);
 
   // Max's middle inlet: add to the contents, send nothing. No bang — there is
   // nothing for one to append — so it stays out of GetAcceptedTypes().
   ADD_IN_1;
-  REG_INT_IN(AppendInt);
-  REG_FLOAT_IN(AppendFloat);
-  REG_LIST_IN(AppendList);
+  REG_INT_IN(SetInt);
+  REG_FLOAT_IN(SetFloat);
+  REG_LIST_IN(SetList);
 
   // Max's right inlet: replace the contents, send nothing. An empty message
   // here is Max's `clear`.
   ADD_IN_2;
-  REG_INT_IN(StoreInt);
-  REG_FLOAT_IN(StoreFloat);
-  REG_LIST_IN(StoreList);
+  REG_INT_IN(SetInt);
+  REG_FLOAT_IN(SetFloat);
+  REG_LIST_IN(SetList);
 
   // Always a list, whatever the conversion produced: a one-character result
   // must not leave as a bare int, or a patch would break the moment the word it
@@ -96,7 +96,7 @@ gCharCodeBase::gCharCodeBase(charCodeDirection convert) : pObject(false), direct
       direction == charCodeDirection::ToCodes ? kCodesCapacity : kTextCapacity;
   store.reserve(capacity);
   scratch.reserve(capacity);
-  sendBuffer.reserve(capacity);
+  sender.Reserve(capacity);
 
   ADD_CATEGORY(pCategory::STRING);
 }
@@ -215,17 +215,6 @@ void gCharCodeBase::Accept(const char* text, std::size_t length, bool replace, b
   if (emit) Send(thread);
 }
 
-void gCharCodeBase::AcceptValue(bool isInt, int intValue, float floatValue, bool replace, bool emit,
-                                YSE::THREAD thread) {
-  // ExprFormatValue is the patcher's number-to-text writer: no allocation, no
-  // locale (so the decimal separator is always '.', which is what the reader on
-  // the other end expects) and no exception.
-  char text[kExprValueTextMax];
-  const int length = ExprFormatValue(
-      isInt ? ExprValue::Int(intValue) : ExprValue::Float(floatValue), text, kExprValueTextMax);
-  Accept(text, length > 0 ? (std::size_t)length : 0, replace, emit, thread);
-}
-
 void gCharCodeBase::Send(YSE::THREAD thread) {
   // Nothing stored: inert rather than a source of empty messages — the
   // .prepend / .sprintf / .spell rule that makes an object safe to drop into a
@@ -236,59 +225,39 @@ void gCharCodeBase::Send(YSE::THREAD thread) {
   // synchronous, so a patch looping the outlet back into inlet 1 would
   // otherwise append to the very string being handed to the targets that have
   // not been reached yet.
-  sendBuffer.assign(store);
-  outputs[0].SendList(sendBuffer, thread);
+  const textSender::text sends(sender);
+  if (sends.Get() == nullptr) return;
+  sends.Get()->assign(store);
+  outputs[0].SendList(*sends.Get(), thread);
 }
 
-BANG_IN(ResendBang) {
-  // Registered on inlet 0 alone, so there is nothing to guard against here.
-  (void)inlet;
-  Send(thread);
+void gCharCodeBase::Carry(const textMessage& message, YSE::THREAD thread) {
+  if (message.what == textSender::BANG) {
+    // Registered on inlet 0 alone.
+    Send(thread);
+    return;
+  }
+  // Of a number its text is what gets converted, which is Max's "each of the
+  // digits" for .atoi and its "a float is converted to an int" for .itoa.
+  char digits[kExprValueTextMax];
+  const std::string_view text = textSender::Spell(message, digits);
+  Accept(text.data(), text.size(), message.inlet != 1, message.inlet == 0, thread);
 }
 
-INT_IN(ReplaceInt) {
-  (void)inlet;
-  AcceptValue(true, value, 0.f, true, true, thread);
+BANG_IN(SetBang) {
+  sender.Bang(*this, inlet, thread);
 }
 
-FLOAT_IN(ReplaceFloat) {
-  (void)inlet;
-  AcceptValue(false, 0, value, true, true, thread);
+INT_IN(SetInt) {
+  sender.Int(*this, value, inlet, thread);
 }
 
-LIST_IN(ReplaceList) {
-  (void)inlet;
-  Accept(value.c_str(), value.size(), true, true, thread);
+FLOAT_IN(SetFloat) {
+  sender.Float(*this, value, inlet, thread);
 }
 
-INT_IN(AppendInt) {
-  (void)inlet;
-  AcceptValue(true, value, 0.f, false, false, thread);
-}
-
-FLOAT_IN(AppendFloat) {
-  (void)inlet;
-  AcceptValue(false, 0, value, false, false, thread);
-}
-
-LIST_IN(AppendList) {
-  (void)inlet;
-  Accept(value.c_str(), value.size(), false, false, thread);
-}
-
-INT_IN(StoreInt) {
-  (void)inlet;
-  AcceptValue(true, value, 0.f, true, false, thread);
-}
-
-FLOAT_IN(StoreFloat) {
-  (void)inlet;
-  AcceptValue(false, 0, value, true, false, thread);
-}
-
-LIST_IN(StoreList) {
-  (void)inlet;
-  Accept(value.c_str(), value.size(), true, false, thread);
+LIST_IN(SetList) {
+  sender.List(*this, value, inlet, thread);
 }
 
 #undef className

@@ -51,17 +51,17 @@ gSymbolBase::gSymbolBase(symbolDirection convert) : pObject(false), direction(co
   // The message to convert. Every kind: Max routes them all through `anything`,
   // and the type of the message is half of what these two objects convert.
   ADD_IN_0;
-  REG_BANG_IN(ConvertBang);
-  REG_INT_IN(ConvertInt);
-  REG_FLOAT_IN(ConvertFloat);
-  REG_LIST_IN(ConvertList);
+  REG_BANG_IN(SetBang);
+  REG_INT_IN(SetInt);
+  REG_FLOAT_IN(SetFloat);
+  REG_LIST_IN(SetList);
 
   // The separator, in its own inlet so inlet 0 keeps no reserved words in it.
   // Bang is declined rather than swallowed — see the class documentation.
   ADD_IN_1;
-  REG_INT_IN(SetSeparatorInt);
-  REG_FLOAT_IN(SetSeparatorFloat);
-  REG_LIST_IN(SetSeparatorList);
+  REG_INT_IN(SetInt);
+  REG_FLOAT_IN(SetFloat);
+  REG_LIST_IN(SetList);
 
   // ANY: .tosymbol always sends a list, but .fromsymbol restores whichever type
   // the symbol spells, and a reader should not have to know which object this
@@ -76,7 +76,7 @@ gSymbolBase::gSymbolBase(symbolDirection convert) : pObject(false), direction(co
   // the control thread for the largest separator and the longest result the
   // object will produce.
   separator.reserve(SEPARATOR_CAPACITY);
-  outText.reserve(kOutTextCapacity);
+  sender.Reserve(kOutTextCapacity);
 
   // The default separator; ClearParams() is what a re-parse restores, so run it
   // here rather than repeating it.
@@ -135,11 +135,12 @@ void gSymbolBase::SetSeparatorText(const char* text, std::size_t length) {
 }
 
 void gSymbolBase::Join(const char* text, std::size_t length, YSE::THREAD thread) {
-  // Refilled immediately before the send rather than kept between them: the
-  // send path is synchronous, so a patch looping the outlet back into an inlet
-  // re-enters here inside the SendList below. Appends only, into capacity
-  // reserved at construction.
-  outText.clear();
+  // The send path is synchronous, so a patch looping the outlet back into an
+  // inlet re-enters here inside the SendList below. It gets another text then.
+  // Appends only, into capacity reserved at construction.
+  const textSender::text sends(sender);
+  std::string* const outText = sends.Get();
+  if (outText == nullptr) return;
 
   std::size_t i = 0;
   bool first = true;
@@ -155,17 +156,17 @@ void gSymbolBase::Join(const char* text, std::size_t length, YSE::THREAD thread)
     // Runs of whitespace collapse to one separator, and the ends are trimmed:
     // a stray separator would give the result an empty token that no .route
     // matches, which is the same hazard .prepend trims its stored message for.
-    if (!first) outText.append(separator);
-    outText.append(text + begin, i - begin);
+    if (!first) outText->append(separator);
+    outText->append(text + begin, i - begin);
     first = false;
   }
 
   // Always a list, whatever arrived: collapsing the type is half of what this
   // object does, and the point of it is that the result can be used as a name.
-  outputs[0].SendList(outText, thread);
+  outputs[0].SendList(*outText, thread);
 }
 
-void gSymbolBase::AppendPiece(const char* text, std::size_t length) {
+void gSymbolBase::AppendPiece(std::string& outText, const char* text, std::size_t length) {
   // Dropped rather than emitted: an empty piece would read back as a doubled
   // separator, and a message with an empty token in it is one no .route
   // matches.
@@ -174,12 +175,12 @@ void gSymbolBase::AppendPiece(const char* text, std::size_t length) {
   outText.append(text, length);
 }
 
-void gSymbolBase::SplitToken(const char* text, std::size_t length) {
+void gSymbolBase::SplitToken(std::string& outText, const char* text, std::size_t length) const {
   if (separator.empty()) {
     // Max's "individual characters in a symbol", which is the exact inverse of
     // joining with nothing at all: 1234 comes back as 1 2 3 4.
     for (std::size_t c = 0; c < length; c++)
-      AppendPiece(text + c, 1);
+      AppendPiece(outText, text + c, 1);
     return;
   }
 
@@ -189,18 +190,20 @@ void gSymbolBase::SplitToken(const char* text, std::size_t length) {
   std::size_t i = 0;
   while (i + sepLength <= length) {
     if (std::memcmp(text + i, sep, sepLength) == 0) {
-      AppendPiece(text + begin, i - begin);
+      AppendPiece(outText, text + begin, i - begin);
       i += sepLength;
       begin = i;
     } else {
       i++;
     }
   }
-  AppendPiece(text + begin, length - begin);
+  AppendPiece(outText, text + begin, length - begin);
 }
 
 void gSymbolBase::Split(const char* text, std::size_t length, YSE::THREAD thread) {
-  outText.clear();
+  const textSender::text sends(sender);
+  std::string* const outText = sends.Get();
+  if (outText == nullptr) return;
 
   // Whitespace first, then the separator inside each token. Splitting on
   // whitespace as well is not an extra rule but the same one: whitespace is
@@ -218,13 +221,13 @@ void gSymbolBase::Split(const char* text, std::size_t length, YSE::THREAD thread
     while (i < length && !IsSeparator(text[i]))
       i++;
 
-    SplitToken(text + begin, i - begin);
+    SplitToken(*outText, text + begin, i - begin);
   }
 
-  SendExpanded(thread);
+  SendExpanded(*outText, thread);
 }
 
-void gSymbolBase::SendExpanded(YSE::THREAD thread) {
+void gSymbolBase::SendExpanded(const std::string& outText, YSE::THREAD thread) {
   // A type is a property of the whole message here, so only a result that came
   // out as a single token has one to restore. outText is built with single
   // spaces and no leading or trailing one, so "a single token" is exactly
@@ -255,84 +258,48 @@ void gSymbolBase::SendExpanded(YSE::THREAD thread) {
   outputs[0].SendList(outText, thread);
 }
 
-BANG_IN(ConvertBang) {
-  // Registered on inlet 0 alone, so there is nothing to guard against here.
-  (void)inlet;
+void gSymbolBase::Carry(const textMessage& message, YSE::THREAD thread) {
+  char digits[kExprValueTextMax];
+  std::string_view text = textSender::Spell(message, digits);
+
+  if (message.inlet == 1) {
+    SetSeparatorText(text.data(), text.size());
+    return;
+  }
 
   if (direction == symbolDirection::To) {
     // Max: bang "converts to symbol output" — the symbol `bang`, which is what
-    // a .fromsymbol on the other end turns back into a bang.
-    outText.assign(kBangSymbol);
-    outputs[0].SendList(outText, thread);
+    // a .fromsymbol on the other end turns back into a bang. A float keeps its
+    // decimal point, so it still reads as a float there.
+    if (message.what == textSender::BANG) text = kBangSymbol;
+    Join(text.data(), text.size(), thread);
     return;
   }
 
-  // Max: "The message bang will simply pass through to the output."
-  outputs[0].SendBang(thread);
-}
-
-INT_IN(ConvertInt) {
-  (void)inlet;
-
-  // Max: "Any integer will simply pass through to the output." Nothing to
-  // expand — an int is already the thing a symbol would have been expanded to.
-  if (direction == symbolDirection::From) {
-    outputs[0].SendInt(value, thread);
+  // Max: "Any integer will simply pass through to the output", and a bang too.
+  // Nothing to expand: a number is already the thing a symbol would have been
+  // expanded to.
+  if (message.what != textSender::LIST) {
+    sender.PassOn(outputs[0], message, thread);
     return;
   }
-
-  // ExprFormatValue is the patcher's number-to-text writer: no allocation, no
-  // locale (so the separator is always '.', which is what the reader on the
-  // other end expects) and no exception.
-  char text[kExprValueTextMax];
-  const int length = ExprFormatValue(ExprValue::Int(value), text, kExprValueTextMax);
-  outText.assign(text, length > 0 ? (std::size_t)length : 0);
-  outputs[0].SendList(outText, thread);
+  Split(text.data(), text.size(), thread);
 }
 
-FLOAT_IN(ConvertFloat) {
-  (void)inlet;
-
-  if (direction == symbolDirection::From) {
-    outputs[0].SendFloat(value, thread);
-    return;
-  }
-
-  // A float keeps its decimal point, so it still reads as a float when a
-  // .fromsymbol on the other end restores the type.
-  char text[kExprValueTextMax];
-  const int length = ExprFormatValue(ExprValue::Float(value), text, kExprValueTextMax);
-  outText.assign(text, length > 0 ? (std::size_t)length : 0);
-  outputs[0].SendList(outText, thread);
+BANG_IN(SetBang) {
+  sender.Bang(*this, inlet, thread);
 }
 
-LIST_IN(ConvertList) {
-  (void)inlet;
-
-  if (direction == symbolDirection::To) {
-    Join(value.c_str(), value.size(), thread);
-    return;
-  }
-  Split(value.c_str(), value.size(), thread);
+INT_IN(SetInt) {
+  sender.Int(*this, value, inlet, thread);
 }
 
-LIST_IN(SetSeparatorList) {
-  (void)inlet;
-  SetSeparatorText(value.c_str(), value.size());
+FLOAT_IN(SetFloat) {
+  sender.Float(*this, value, inlet, thread);
 }
 
-INT_IN(SetSeparatorInt) {
-  (void)inlet;
-  char text[kExprValueTextMax];
-  const int length = ExprFormatValue(ExprValue::Int(value), text, kExprValueTextMax);
-  SetSeparatorText(text, length > 0 ? (std::size_t)length : 0);
-}
-
-FLOAT_IN(SetSeparatorFloat) {
-  (void)inlet;
-  char text[kExprValueTextMax];
-  const int length = ExprFormatValue(ExprValue::Float(value), text, kExprValueTextMax);
-  SetSeparatorText(text, length > 0 ? (std::size_t)length : 0);
+LIST_IN(SetList) {
+  sender.List(*this, value, inlet, thread);
 }
 
 #undef className

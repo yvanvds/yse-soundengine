@@ -67,14 +67,14 @@ CONSTRUCT() {
   // without restating the other. Bang is declined rather than swallowed — see
   // the class documentation.
   ADD_IN_1;
-  REG_INT_IN(SetMatchInt);
-  REG_FLOAT_IN(SetMatchFloat);
-  REG_LIST_IN(SetMatchList);
+  REG_INT_IN(SetInt);
+  REG_FLOAT_IN(SetFloat);
+  REG_LIST_IN(SetList);
 
   ADD_IN_2;
-  REG_INT_IN(SetReplacementInt);
-  REG_FLOAT_IN(SetReplacementFloat);
-  REG_LIST_IN(SetReplacementList);
+  REG_INT_IN(SetInt);
+  REG_FLOAT_IN(SetFloat);
+  REG_LIST_IN(SetList);
 
   // Both ANY: a rewritten scalar leaves as the type its replacement reads as,
   // and an unmatched message leaves as the type it arrived as.
@@ -91,7 +91,7 @@ CONSTRUCT() {
   // control thread for the largest message the object will accept.
   match.text.reserve(TOKEN_CAPACITY);
   replacement.text.reserve(TOKEN_CAPACITY);
-  outText.reserve(kOutTextCapacity);
+  sender.Reserve(kOutTextCapacity);
 
   // A bare .substitute is a wire; ClearParams() is what a re-parse restores it
   // to, so run it here rather than repeating the defaults.
@@ -251,62 +251,71 @@ void gSubstitute::SendReplacement(YSE::THREAD thread) {
     }
     return;
   }
-  outputs[0].SendList(replacement.text, thread);
+  // A copy: what comes back from the outlet can change the replacement while it
+  // is being handed out.
+  const textSender::text sends(sender);
+  if (sends.Get() == nullptr) return;
+  sends.Get()->assign(replacement.text);
+  outputs[0].SendList(*sends.Get(), thread);
 }
 
-BANG_IN(SetBang) {
-  if (inlet != 0) return;
+void gSubstitute::Carry(const textMessage& message, YSE::THREAD thread) {
+  if (message.inlet != 0) {
+    char digits[kExprValueTextMax];
+    const std::string_view text = textSender::Spell(message, digits);
+    const bool setsMatch = message.inlet == 1;
+    StoreToken(setsMatch ? match : replacement, text.data(), text.size(), setsMatch);
+    return;
+  }
 
-  // Max: "The bang message matches a 'bang' symbol in the arguments" — .sel's
-  // and .routepass's rule, so all three agree on what a bang equals.
-  if (TokenMatches("bang", 4)) {
+  // With nothing to match there is nothing to walk, and a list is handed on by
+  // reference rather than copied through the rewrite buffer. The same for one in
+  // which nothing matched, no elements at all included: it leaves the rightmost
+  // outlet exactly as it arrived, spelling included.
+  if (message.what == textSender::LIST) {
+    if (match.text.empty() || !SendRewritten(message, thread)) {
+      sender.PassOn(outputs[1], message, thread);
+    }
+    return;
+  }
+
+  bool matches = false;
+  switch (message.what) {
+  case textSender::INT:
+    // Widened and compared as a float: this patcher has one numeric type, so
+    // `.substitute 5 x` has to answer the int 5 and the float 5.0 alike.
+    matches = NumberMatches((float)message.number);
+    break;
+  case textSender::FLOAT:
+    matches = NumberMatches(message.real);
+    break;
+  default:
+    // Max: "The bang message matches a 'bang' symbol in the arguments" — .sel's
+    // and .routepass's rule, so all three agree on what a bang equals.
+    matches = TokenMatches("bang", 4);
+    break;
+  }
+  if (matches) {
     SendReplacement(thread);
-    return;
+  } else {
+    sender.PassOn(outputs[1], message, thread);
   }
-  outputs[1].SendBang(thread);
 }
 
-INT_IN(SetInt) {
-  if (inlet != 0) return;
+bool gSubstitute::SendRewritten(const textMessage& message, YSE::THREAD thread) {
+  // Rebuilt in a buffer reserved at construction. The send path is synchronous,
+  // so a patch looping the outlet back into an inlet re-enters this function
+  // inside the SendList below. It gets another text then.
+  const textSender::text sends(sender);
+  std::string* const outText = sends.Get();
+  if (outText == nullptr) return true; // refused, and counted
 
-  // Widened and compared as a float: this patcher has one numeric type, so
-  // `.substitute 5 x` has to answer the int 5 and the float 5.0 alike.
-  if (NumberMatches((float)value)) {
-    SendReplacement(thread);
-    return;
-  }
-  outputs[1].SendInt(value, thread);
-}
-
-FLOAT_IN(SetFloat) {
-  if (inlet != 0) return;
-
-  if (NumberMatches(value)) {
-    SendReplacement(thread);
-    return;
-  }
-  outputs[1].SendFloat(value, thread);
-}
-
-LIST_IN(SetList) {
-  if (inlet != 0) return;
-
-  // With nothing to match there is nothing to walk, and the message is handed
-  // on by reference rather than copied through the rewrite buffer.
-  if (match.text.empty()) {
-    outputs[1].SendList(value, thread);
-    return;
-  }
-
-  // Rebuilt in a buffer reserved at construction. Filled here rather than kept
-  // between sends: the send path is synchronous, so a patch looping the outlet
-  // back into an inlet re-enters this function inside the SendList below.
-  outText.clear();
+  const char* const value = message.text;
   bool replaced = false;
   bool wroteToken = false;
 
   std::size_t i = 0;
-  const std::size_t size = value.size();
+  const std::size_t size = message.length;
   while (i < size) {
     while (i < size && IsSeparator(value[i]))
       i++;
@@ -318,62 +327,38 @@ LIST_IN(SetList) {
 
     // Single spaces between elements, which is how the patcher spells a list
     // everywhere else; a run of separators in the input therefore collapses.
-    if (wroteToken) outText.push_back(' ');
+    if (wroteToken) outText->push_back(' ');
     wroteToken = true;
 
     // Max's third argument stops after the first match — everything past it is
     // copied through untouched.
     const bool allowed = !firstOnly || !replaced;
-    if (allowed && TokenMatches(value.c_str() + begin, length)) {
-      outText.append(replacement.text);
+    if (allowed && TokenMatches(value + begin, length)) {
+      outText->append(replacement.text);
       replaced = true;
     } else {
-      outText.append(value.c_str() + begin, length);
+      outText->append(value + begin, length);
     }
   }
 
-  if (!replaced) {
-    // Including a message with no elements at all: nothing matched, so it
-    // leaves the rightmost outlet exactly as it arrived, spelling included.
-    outputs[1].SendList(value, thread);
-    return;
-  }
-  outputs[0].SendList(outText, thread);
+  if (replaced) outputs[0].SendList(*outText, thread);
+  return replaced;
 }
 
-LIST_IN(SetMatchList) {
-  StoreToken(match, value.c_str(), value.size(), true);
+BANG_IN(SetBang) {
+  sender.Bang(*this, inlet, thread);
 }
 
-INT_IN(SetMatchInt) {
-  // ExprFormatValue is the patcher's number-to-text writer: no allocation, no
-  // locale (so the separator is always '.', which is what the reader on the
-  // other end expects) and no exception.
-  char text[kExprValueTextMax];
-  const int length = ExprFormatValue(ExprValue::Int(value), text, kExprValueTextMax);
-  StoreToken(match, text, (std::size_t)length, true);
+INT_IN(SetInt) {
+  sender.Int(*this, value, inlet, thread);
 }
 
-FLOAT_IN(SetMatchFloat) {
-  char text[kExprValueTextMax];
-  const int length = ExprFormatValue(ExprValue::Float(value), text, kExprValueTextMax);
-  StoreToken(match, text, (std::size_t)length, true);
+FLOAT_IN(SetFloat) {
+  sender.Float(*this, value, inlet, thread);
 }
 
-LIST_IN(SetReplacementList) {
-  StoreToken(replacement, value.c_str(), value.size(), false);
-}
-
-INT_IN(SetReplacementInt) {
-  char text[kExprValueTextMax];
-  const int length = ExprFormatValue(ExprValue::Int(value), text, kExprValueTextMax);
-  StoreToken(replacement, text, (std::size_t)length, false);
-}
-
-FLOAT_IN(SetReplacementFloat) {
-  char text[kExprValueTextMax];
-  const int length = ExprFormatValue(ExprValue::Float(value), text, kExprValueTextMax);
-  StoreToken(replacement, text, (std::size_t)length, false);
+LIST_IN(SetList) {
+  sender.List(*this, value, inlet, thread);
 }
 
 #undef className

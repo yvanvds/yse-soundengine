@@ -1,5 +1,6 @@
 #pragma once
 #include "../pObject.h"
+#include "../textSender.h"
 #include <cstddef>
 #include <cstdint>
 #include <string>
@@ -112,6 +113,11 @@ namespace YSE {
      *  that arriving straight from another object costs the buffer one growth,
      *  once, at each new high-water mark, since a ``std::string`` keeps its
      *  capacity; the same trade ``.funnel`` makes on the same path.
+     *
+     *  A message that comes in while another thread is busy here waits, and that
+     *  thread carries it out after its own (``textSender``, issue #1710), so none
+     *  is lost. One that comes back from the outlet on the same thread is carried
+     *  out right away, inside the send.
      */
     class gAffixBase : public pObject {
     public:
@@ -120,14 +126,10 @@ namespace YSE {
       _NO_MESSAGES
       _NO_CALCULATE
 
-      _BANG_IN(PassBang)
-      _INT_IN(PassInt)
-      _FLOAT_IN(PassFloat)
-      _LIST_IN(PassList)
-
-      _INT_IN(SetStoredInt)
-      _FLOAT_IN(SetStoredFloat)
-      _LIST_IN(SetStoredList)
+      _BANG_IN(SetBang)
+      _INT_IN(SetInt)
+      _FLOAT_IN(SetFloat)
+      _LIST_IN(SetList)
 
       _PARM_CLEAR
       _PARM_PARSE
@@ -153,6 +155,12 @@ namespace YSE {
         return stored;
       }
 
+      /** @brief How many messages found no place to wait in, or for their text
+       *         (``textSender``). Any thread. */
+      std::uint64_t Dropped() const {
+        return sender.Dropped();
+      }
+
     protected:
       // Fills in the pieces of documentation that differ per side; the base
       // constructor already set the category. RT-cold — constructor use only.
@@ -160,6 +168,11 @@ namespace YSE {
                     const char* paramDoc);
 
     private:
+      friend class textTurns;
+
+      // Join or store what a message says. One message at a time: see textSender.
+      void Carry(const textMessage& message, YSE::THREAD thread);
+
       // Join `length` characters at `text` with the stored message and send the
       // result. Only called with a non-empty stored message — the identity case
       // never reaches here, because it must preserve the incoming type.
@@ -187,10 +200,10 @@ namespace YSE {
       // refills it without allocating.
       std::string stored;
 
-      // Where the outgoing list is built. Reserved at construction for the
-      // longest stored message, a separator, and the longest list the patcher's
-      // queues carry.
-      std::string outText;
+      // One message at a time, and where the outgoing list is built. Reserved at
+      // construction for the longest stored message, a separator, and the longest
+      // list the patcher's queues carry.
+      textSender sender;
     };
 
     AFFIX_CLASS(gPrepend, YSE::OBJ::G_PREPEND)

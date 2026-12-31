@@ -23,6 +23,7 @@ waitingText* waitingText::Keep(const textMessage& message) {
     waitingText& place = places[i];
     place.message_ = message;
     place.message_.text = place.text_;
+    place.message_.whole = nullptr;
     if (message.length != 0) std::memcpy(place.text_, message.text, message.length);
     return &place;
   }
