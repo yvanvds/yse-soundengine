@@ -1,9 +1,9 @@
 #pragma once
 
 #include "../headers/enums.hpp"
-#include "../utils/mpmcQueue.hpp"
 #include "coldInt.h"
 #include "inlet.h"
+#include "waitingQueue.h"
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
@@ -51,21 +51,33 @@ namespace YSE {
      *  ``askGuard``: the thread that releases sees what was left by everyone who
      *  found the guard held. Never waits, never allocates after construction.
      *
-     *  ``Queue`` is where the messages wait. By default in places of this object;
-     *  ``textTurns`` has one that takes no memory here.
+     *  ``Queue`` is where the messages wait, in places that the whole process shares:
+     *  ``waitingQueue``, or the one of ``textTurns`` for longer texts.
      */
-    template <typename Message, typename Queue = mpmcQueue<waitingMessage<Message>>>
+    template <typename Message, typename Queue = waitingQueue<waitingMessage<Message>>>
     class messageTurns {
       static_assert(std::is_trivially_copyable_v<Message>);
 
       using Item = waitingMessage<Message>;
 
     public:
-      /** @brief For a queue without a size of its own. */
+      /** @brief For a queue without a limit of its own. */
       messageTurns() = default;
 
-      /** @param capacity How many messages can wait. A power of two. */
-      explicit messageTurns(std::size_t capacity) : waiting_(capacity) {}
+      /** @param limit How many messages of this object can wait. */
+      explicit messageTurns(std::size_t limit) : waiting_(limit) {}
+
+      /** @brief Nothing waits by now, unless a send ended with an exception. The places are
+       *         not of this object, so they have to go back. */
+      ~messageTurns() {
+        Item item;
+        while (waiting_.try_pop(item))
+          Drop(item);
+      }
+      messageTurns(const messageTurns&) = delete;
+      messageTurns& operator=(const messageTurns&) = delete;
+      messageTurns(messageTurns&&) = delete;
+      messageTurns& operator=(messageTurns&&) = delete;
 
       bool Nested() const {
         return holder_.load(std::memory_order_relaxed) == std::this_thread::get_id();
@@ -84,7 +96,7 @@ namespace YSE {
         if (More()) Settle(owner, thread);
       }
 
-      /** @brief False when the queue is full. */
+      /** @brief False when the queue is full, or every place of the process is taken. */
       bool Push(const Message& message) {
         const Item item = Waiting(message);
         if (waiting_.try_push(item)) return true;
@@ -92,17 +104,11 @@ namespace YSE {
         return false;
       }
 
-      /** @brief For messages of which the last one counts: when the queue is full,
-       *         the oldest gives way. False when one was lost. */
+      /** @brief For messages of which the last one counts: when there is no place, the
+       *         oldest gives way. False when one was lost, and never more than one. */
       bool PushNewest(const Message& message) {
-        const Item item = Waiting(message);
-        if (waiting_.try_push(item)) return true;
-        // Other threads may take the place that comes free. Not forever.
-        for (int attempt = 0; attempt < 8; attempt++) {
-          Item oldest;
-          if (waiting_.try_pop(oldest)) Drop(oldest);
-          if (waiting_.try_push(item)) return false;
-        }
+        Item item = Waiting(message);
+        if (waiting_.try_push_newest(item)) return true;
         Drop(item);
         return false;
       }

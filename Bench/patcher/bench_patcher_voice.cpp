@@ -141,6 +141,18 @@ namespace {
     p.Connect(osc, 0, p.CreateObject(YSE::OBJ::D_SPECTROSCOPE), 0);
   }
 
+  // One of each object that lets a message wait when two threads meet in it (#1713). Only for
+  // the memory they take.
+  void BuildNotes(YSE::patcher& p) {
+    for (const char* type :
+         {YSE::OBJ::M_FLUSH, YSE::OBJ::M_SUSTAIN, YSE::OBJ::M_POLY, YSE::OBJ::M_BORAX,
+          YSE::OBJ::M_MIDIFLUSH, YSE::OBJ::M_PARSE, YSE::OBJ::M_FORMAT, YSE::OBJ::M_MPEPARSE,
+          YSE::OBJ::M_RPNOUT, YSE::OBJ::M_NRPNOUT, YSE::OBJ::M_XCTLOUT, YSE::OBJ::M_MPECONFIG,
+          YSE::OBJ::G_LINE, YSE::OBJ::G_BLINE, YSE::OBJ::G_THRESH, YSE::OBJ::G_QUICKTHRESH,
+          YSE::OBJ::G_BONDO, YSE::OBJ::D_POLY})
+      p.CreateObject(type);
+  }
+
   void BuildEmpty(YSE::patcher&) {}
 
   // What a benchmark plays: a voice of the patch, or a vaVoice.
@@ -332,6 +344,7 @@ namespace {
   COPIES(large, BuildLarge);
   COPIES(sampler, BuildSampler);
   COPIES(drawn, BuildDrawn);
+  COPIES(notes, BuildNotes);
   COPIES(va, nullptr);
 
 } // namespace

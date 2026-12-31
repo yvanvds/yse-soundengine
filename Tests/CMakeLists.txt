@@ -504,6 +504,7 @@ set(YSE_TEST_SOURCES
   patcher/test_patcher_object_collisions.cpp
   patcher/test_patcher_carried_notes.cpp
   patcher/test_patcher_two_inlets.cpp
+  patcher/test_patcher_waiting_places.cpp
   patcher/test_patcher_timer.cpp
   patcher/test_patcher_slide.cpp
   patcher/test_patcher_expr.cpp
@@ -1995,6 +1996,7 @@ set_source_files_properties(
   patcher/test_patcher_object_collisions.cpp
   patcher/test_patcher_carried_notes.cpp
   patcher/test_patcher_two_inlets.cpp
+  patcher/test_patcher_waiting_places.cpp
   patcher/test_patcher_timer.cpp
   patcher/test_patcher_slide.cpp
   patcher/test_patcher_expr.cpp

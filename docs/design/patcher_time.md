@@ -102,15 +102,29 @@ Where every message counts, and not only the last wish, that is not enough: two 
 `.flush`, `.sustain`, `.poly`, `.midiflush`, `~poly`, `.line`, `.bline`, `.thresh`, `.quickthresh` and `.bondo`
 use [messageTurns](../../YseEngine/patcher/messageTurns.h) (#1702), and so do `.borax`, `.midiparse` and
 `.mpeparse` ([#1704](https://github.com/yvanvds/yse-soundengine/issues/1704)). A message that finds the guard held waits
-in a bounded queue, and the thread that has the guard carries it out after its own, with its own `THREAD` and
+in a queue, and the thread that has the guard carries it out after its own, with its own `THREAD` and
 as part of the event the message came in with. The guard is held while the object sends, so what goes out is
 in the order in which the messages were taken. A message that comes back from downstream on the same thread
 does not wait: each object decides what it does with it, as before. A wakeup is one bit beside the queue, so
 it is never lost.
 
-The queue is full only when more messages come in than it holds (16 to 128) while the object is busy. Then
-the oldest message gives way in `.line`, `.bline` and `.bondo`, where the last one counts, and `.thresh` and
-`.quickthresh` refuse the value. The note objects drop a note-on, but never a note-off:
+The places where messages wait are not in the object: each voice of a synth has its own copy of every object, and
+a place is seldom needed. [waitingQueue](../../YseEngine/patcher/waitingQueue.h) shares them over the whole
+process ([#1713](https://github.com/yvanvds/yse-soundengine/issues/1713)) and links them into a queue for each
+object, which has 24 bytes for it. There are 1024 for a note or a number, and 512 of 640 bytes for a message with
+bytes, text or a list in it, so a flood of long messages never takes the place of a note. That is 400 KB, and
+memory only from the moment a place is used.
+
+An object lets no more than a fixed number of messages wait, 16 to 128. So an object that gets more than it can
+handle, or in which a thread is held up, leaves places for all others: it takes eight objects that are full at the
+same moment to use every place. Where the oldest gives way, twice the number can wait while a thread is held up just
+as it takes a message out, so then four can be enough. A message that finds no place is treated as one that finds the
+queue of its object full, so the note objects below lose no note-off then either.
+
+The queue is full only when more messages come in than may wait while the object is busy. Then the oldest message
+gives way in `.line`, `.bline` and `.bondo`, where the last one counts, and `.thresh` and `.quickthresh` refuse the
+value. When every place of the process is taken, and none of them by the object itself, there is no older message to
+give way, and only then the new one is lost. The note objects drop a note-on, but never a note-off:
 [noteTurns](../../YseEngine/patcher/midi/noteTurns.h) counts it for its key and sends it once the queue is
 empty, so after the note-on it ends. A message of `.midiflush` that could end a note and finds no place
 releases every note instead. What is lost is counted on `Dropped()`.
@@ -124,15 +138,17 @@ the queue.
 long, and the channel is an atomic, so two threads can send at the same time. `.midiformat` refuses a message
 that comes back from its outlet by looking at what its own thread is sending from
 ([sendingScope](../../YseEngine/patcher/midi/sendingScope.h)). `.sxformat` works the same way
-([#1715](https://github.com/yvanvds/yse-soundengine/issues/1715)). Its texts, 64 of 1 KB, are shared by the
-whole process, as each voice of a synth has its own copy of the object.
+([#1715](https://github.com/yvanvds/yse-soundengine/issues/1715)). The texts of both, 64 of 1 KB and 64 of 0.5 KB,
+are shared by the whole process, as each voice of a synth has its own copy of the object. In `.midiformat` only a
+raw list of more than three bytes needs one, so a note-off goes out also when all are in use (#1713). `.mtr` and
+`.qlist` still have their own `sendTexts`, 11 KB and 38 KB: they keep a whole recording or list too, so that each
+is about 190 KB anyway, and a voice seldom has one.
 
 That does not do for `.rpnout`, `.nrpnout`, `.xctlout` and `.mpeconfig`, which send two to four messages for one
 number: a device has one parameter selected, and when another thread selects its own in between, the value is
 written to that one. They use `messageTurns` through [controlTurns](../../YseEngine/patcher/midi/controlTurns.h)
-(#1715). 64 numbers can wait in `.rpnout` and `.nrpnout`, 32 in `.xctlout` and 16 in `.mpeconfig`, at 64 bytes
-each. When that is full the oldest gives way, so that a parameter ends at its last value. It takes a host that
-sends a whole preset in a loop while the patch sends too.
+(#1715). 128 numbers can wait in each. When that is full the oldest gives way, so that a parameter ends at its last
+value. It takes a host that sends a preset of more than that in a loop while the patch sends too.
 
 The list objects (`.unpack`, `.pack`, `.pak`, `.join`, `.unjoin`, `.iter`, `.listfunnel` and `.zl`) take turns
 in the same way, as a note often goes through them

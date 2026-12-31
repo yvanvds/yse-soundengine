@@ -31,8 +31,8 @@ namespace YSE {
      *  many values has to end at the last one. That is counted on ``Dropped``. It takes a
      *  host that sends many numbers in a loop. The thread that is busy then sends them for it,
      *  and that takes longer than leaving them. Measured with a loop of 128 numbers and
-     *  another thread that sends 3 numbers per millisecond: 64 places were full in 2 of 4000
-     *  loops, and 16 places in 133.
+     *  another thread that sends 3 numbers per millisecond: a queue of 64 was full in 2 of
+     *  4000 loops, and one of 128 in none.
      *
      *  A number that comes back from the outlet on the thread that is sending is sent at
      *  once, in the middle of the first one. To let it wait would make an endless loop of a
@@ -40,9 +40,8 @@ namespace YSE {
      */
     class controlTurns {
     public:
-      /** @param places How many numbers can wait, a power of two. Each takes 64 bytes in
-       *         every object, so in every voice of a synth. */
-      explicit controlTurns(std::size_t places) : turns_(places) {}
+      /** @brief How many numbers can wait in one object. */
+      static constexpr std::size_t LIMIT = 128;
 
       /** @brief Has ``Owner::Carry(number, thread)`` send @p number: now, or on the thread
        *         that is busy here. */
@@ -78,7 +77,7 @@ namespace YSE {
         void CatchUp(unsigned, YSE::THREAD) {} // nothing is ever owed
       };
 
-      messageTurns<controlNumber> turns_;
+      messageTurns<controlNumber> turns_{LIMIT};
       std::atomic<std::uint64_t> dropped_{0};
     };
 

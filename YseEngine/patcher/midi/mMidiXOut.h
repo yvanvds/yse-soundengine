@@ -151,7 +151,7 @@ namespace YSE {
 
       coldInt controller;
       aInt channel{0};
-      controlTurns turns{kXPairedControllers}; // one value for each
+      controlTurns turns;
     };
 
     /**
