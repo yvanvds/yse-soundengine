@@ -305,7 +305,8 @@ ways:
 - **Store in the handler and emit from** ``CALC()``. The older objects work
   this way. ``.+`` (``gAdd``) stores both operands in its handlers and its
   ``CALC()`` sends the sum. Every message on the hot inlet then produces
-  output.
+  output. Do not do this in a new object: when two threads send at the same
+  moment, both can send the last number, and the other one is lost.
 
 For a control object, ``Calculate()`` has no other caller, unless the object
 is a poller (see `Optional hooks`_).

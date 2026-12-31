@@ -15,8 +15,6 @@ CONSTRUCT() {
   ADD_PARAM(channel);
   ADD_PARAM(controller);
 
-  channel = controller = cvalue = 0;
-
   ADD_DESCRIPTION("Builds a MIDI control-change message for .midiout. Each value on the inlet "
                   "sends one message, on the controller and channel the arguments set.");
   ADD_CATEGORY(pCategory::MIDI);
@@ -27,17 +25,12 @@ CONSTRUCT() {
 }
 
 INT_IN(SetIntValue) {
-  cvalue = (int)value;
-  if (cvalue < 0) cvalue = 0;
-  if (cvalue > 127) cvalue = 127;
-}
-
-CALC() {
+  // The number is not kept: another thread can send here at the same moment (#1707).
   std::string message = "000";
   // A channel outside 0-15 would carry into the status nibble and make
   // another message; clamped as on .bendout (#532, #1014).
-  message[0] = (char)(0xB0 + std::clamp(channel, 0, 15));
-  message[1] = controller;
-  message[2] = cvalue;
+  message[0] = (char)(0xB0 + std::clamp(channel.load(), 0, 15));
+  message[1] = (char)controller.load();
+  message[2] = (char)std::clamp(value, 0, 127);
   outputs[0].SendList(message, thread);
 }

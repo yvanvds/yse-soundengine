@@ -10,6 +10,7 @@
 // no MIDI hardware at all — and a patch that loads on Windows and silently
 // loses two of its boxes on Android is exactly the failure the unconditional
 // registration of the older `mMidi*` formatters already avoids.
+#include "../coldInt.h"
 #include "../pObject.h"
 #include "../sendTexts.h"
 #include "byteTurns.h"
@@ -245,7 +246,9 @@ namespace YSE {
    *  three bytes is built on the stack and is short enough for small-string
    *  storage; a raw list goes into a text reserved in the constructor, one for
    *  each send that is under way. So two threads that send at once are not in
-   *  each other's way, and nothing is lost when they meet (issue #1704).
+   *  each other's way, and nothing is lost when they meet (issue #1704). A
+   *  message goes out on the channel that its own thread sent in the same event,
+   *  not on one that another thread sent in between (`coldInt.h`, issue #1707).
    *
    *  A patch that wires the outlet back into an inlet is refused and counted on
    *  `Dropped()`.
@@ -265,7 +268,7 @@ public:
 
   /** @brief The channel every message is formatted on, 1-16. */
   int Channel() const {
-    return (int)channel.load();
+    return channel.Get();
   }
 
   /** @brief Messages refused — one that came back from the outlet, or a `raw`
@@ -290,8 +293,7 @@ private:
   // Whether this thread is sending from here already.
   bool Refused();
 
-  // Read and written from whichever thread sent a message.
-  aInt channel{1};
+  coldInt channel{1};
 
   // The text of a raw list. A byte is at most three digits, and a space.
   sendTexts texts{static_cast<std::size_t>(RAW_MAX_BYTES) * 4};

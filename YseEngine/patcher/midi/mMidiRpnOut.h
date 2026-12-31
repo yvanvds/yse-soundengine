@@ -1,8 +1,8 @@
 #pragma once
 // The RPN/NRPN *sender* objects (issue #534) — `.rpnout` and `.nrpnout`.
 //
-// Siblings of the MIDI sender family: one hot inlet that both stores and fires,
-// a cold inlet for the value that rides along with it, a `channel` creation
+// Siblings of the MIDI sender family: one hot inlet that sends, a cold inlet
+// for the number that rides along with it (`coldInt.h`), a `channel` creation
 // argument rather than Max's cold inlet, and raw three-byte lists on the outlet
 // — the shape `.midiout` reads and the reason these objects exist.
 //
@@ -11,6 +11,7 @@
 // the senders they belong with. Issue #746 lifted the `#if YSE_WINDOWS` the
 // family used to carry; only `.midiout`, which holds an RtMidi port, is still
 // conditional (on `YSE_ENABLE_MIDI_DEVICE`).
+#include "../coldInt.h"
 #include "../pObject.h"
 
 namespace YSE {
@@ -74,7 +75,7 @@ namespace YSE {
      *
      *  ### Real-time behaviour
      *
-     *  `Calculate()` writes into one three-character string — short-string
+     *  `SetIntValue` writes into one three-character string — short-string
      *  storage, so no allocation — and sends it four times. Nothing on the path
      *  allocates, locks or blocks.
      */
@@ -89,20 +90,8 @@ namespace YSE {
       /** @brief The widest a 14-bit parameter number or value can be. */
       static constexpr int MAX_14BIT = 16383;
 
-      void Calculate(YSE::THREAD thread) override;
-      void SetMessage(const std::string&, float) override {}
-
-      /** @brief The value the next send will carry, 0-16383. Diagnostic /
-       *         test surface. */
-      int Value() const {
-        return cvalue;
-      }
-
-      /** @brief The parameter number the next send will select, 0-16383.
-       *         Diagnostic / test surface. */
-      int Parameter() const {
-        return parameter;
-      }
+      _NO_CALCULATE
+      _NO_MESSAGES
 
     protected:
       /** @param selectMsb Controller carrying the parameter number's coarse
@@ -119,9 +108,8 @@ namespace YSE {
       const int selectMsb;
       const int selectLsb;
 
-      int cvalue;
-      int parameter;
-      int channel;
+      coldInt parameter;
+      aInt channel{0};
     };
 
     /**

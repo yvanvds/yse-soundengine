@@ -73,6 +73,7 @@
 // intact, and it is what `.mpeparse` reads — so `.mpeformat` into `.mpeparse` is
 // a round trip a patch can actually wire, which the binary spelling would not
 // give.
+#include "../coldInt.h"
 #include "../pObject.h"
 #include "byteTurns.h"
 
@@ -212,7 +213,7 @@ namespace YSE {
      *
      *  ### Real-time behaviour
      *
-     *  `Calculate()` writes three numbers into a stack buffer and hands each
+     *  `SetIntMembers` writes three numbers into a stack buffer and hands each
      *  message to the outlet as a `std::string` short enough for small-string
      *  storage. Nothing on the path allocates, locks or blocks.
      */
@@ -224,15 +225,9 @@ namespace YSE {
       }
       CREATE(mMpeConfig)
       _NO_MESSAGES
-      _DO_CALCULATE
+      _NO_CALCULATE
 
       _INT_IN(SetIntMembers)
-
-      /** @brief Member channels the next message will ask for, 0-15.
-       *         Diagnostic / test surface. */
-      int Members() const {
-        return members;
-      }
 
       /** @brief The zone this object configures: 0 lower, 1 upper. */
       int Zone() const {
@@ -240,8 +235,7 @@ namespace YSE {
       }
 
     private:
-      int members;
-      int zone;
+      aInt zone{MPE_ZONE_LOWER};
     };
 
     /**
@@ -301,7 +295,9 @@ namespace YSE {
      *  storage. Nothing on the path allocates, locks or blocks, and the channel is
      *  all that two messages share — so there is nothing here for a re-entrant send
      *  to corrupt, no guard is needed, and two threads that send at once lose
-     *  nothing.
+     *  nothing. A message goes out on the channel that its own thread sent in the
+     *  same event, not on one that another thread sent in between (`coldInt.h`,
+     *  issue #1707).
      */
     class mMpeFormat : public pObject {
     public:
@@ -319,7 +315,7 @@ namespace YSE {
 
       /** @brief The member channel every message is addressed to, 1-16. */
       int Channel() const {
-        return (int)channel.load();
+        return channel.Get();
       }
 
     private:
@@ -330,8 +326,7 @@ namespace YSE {
       // A note, from either the list form or the bare-pitch one.
       void Note(int pitch, int velocity, YSE::THREAD thread);
 
-      // Read and written from whichever thread sent a message.
-      aInt channel{1};
+      coldInt channel{1};
     };
 
     /**

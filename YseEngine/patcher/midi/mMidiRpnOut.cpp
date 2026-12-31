@@ -54,25 +54,21 @@ mRpnOutBase::mRpnOutBase(int selectMsbController, int selectLsbController)
 
   ADD_PARAM(channel);
 
-  channel = 0;
-  cvalue = 0;
-  parameter = 0;
-
   ADD_CATEGORY(pCategory::MIDI);
   INLET_DOC(0, "value", kValueInletDoc, "0-16383");
   OUTLET_DOC(0, "midi", kOutletDoc, "");
   PARAM_DOC("channel", "0", kChannelDoc, "0-15");
 }
 
-INT_IN(SetIntValue) {
-  cvalue = Clamp((int)value, 0, MAX_14BIT);
-}
-
 INT_IN(SetIntParameter) {
-  parameter = Clamp((int)value, 0, MAX_14BIT);
+  parameter.Set(Clamp(value, 0, MAX_14BIT));
 }
 
-CALC() {
+INT_IN(SetIntValue) {
+  // The number is not kept: another thread can send here at the same moment (#1707).
+  // The parameter number is read once, so all four messages have the same one.
+  const int number = Clamp(value, 0, MAX_14BIT);
+  const int selected = parameter.Get();
   const char status = (char)(0xB0 + SafeChannel(channel));
 
   // One three-character string, rewritten and sent four times. Short-string
@@ -84,22 +80,22 @@ CALC() {
   // exactly one selected parameter, and anything else on the cable can move it
   // between two values from this box.
   message[1] = (char)selectMsb;
-  message[2] = (char)((parameter >> 7) & 0x7F);
+  message[2] = (char)((selected >> 7) & 0x7F);
   outputs[0].SendList(message, thread);
 
   message[1] = (char)selectLsb;
-  message[2] = (char)(parameter & 0x7F);
+  message[2] = (char)(selected & 0x7F);
   outputs[0].SendList(message, thread);
 
   // Then the value, coarse byte first — the order the specification requires,
   // and the order that lets a device which ignores the fine byte still land on
   // the right coarse value.
   message[1] = (char)DATA_ENTRY_MSB;
-  message[2] = (char)((cvalue >> 7) & 0x7F);
+  message[2] = (char)((number >> 7) & 0x7F);
   outputs[0].SendList(message, thread);
 
   message[1] = (char)DATA_ENTRY_LSB;
-  message[2] = (char)(cvalue & 0x7F);
+  message[2] = (char)(number & 0x7F);
   outputs[0].SendList(message, thread);
 }
 

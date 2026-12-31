@@ -5,14 +5,13 @@ namespace YSE {
   namespace PATCHER {
     PATCHER_CLASS(mMidiControl, YSE::OBJ::M_CONTROL)
     _NO_MESSAGES
-    _DO_CALCULATE
+    _NO_CALCULATE
 
     _INT_IN(SetIntValue)
 
   private:
-    int cvalue;
-    int controller;
-    int channel;
+    aInt controller{0};
+    aInt channel{0};
   };
 }
 }

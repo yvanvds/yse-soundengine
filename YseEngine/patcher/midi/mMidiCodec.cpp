@@ -480,7 +480,7 @@ INT_IN(FormatInt) {
     Emit(kPitchBend, 0, Clamp7(value), thread);
     break;
   case 6:
-    channel = Clamp(value, 1, 16);
+    channel.Set(Clamp(value, 1, 16));
     break;
   case 7:
     if (value < 0 || value > kByteMax) {

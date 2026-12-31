@@ -298,7 +298,6 @@ TEST_SUITE("patcher") {
 
     // Three lists rather than one nine-byte list, because `.midiout` sends each
     // list it receives as a single MIDI message.
-    CHECK(rig.op.Members() == 15);
     CHECK(rig.op.Zone() == YSE::PATCHER::MPE_ZONE_LOWER);
   }
 
@@ -325,7 +324,6 @@ TEST_SUITE("patcher") {
     rig.Send(0, 0);
     REQUIRE(rig.log.received.size() == 3);
     CHECK(rig.log.received[2] == "176 6 0");
-    CHECK(rig.op.Members() == 0);
   }
 
   TEST_CASE("mpeconfig: counts are clamped, not refused (#535)") {

@@ -296,6 +296,12 @@ These objects depend on this:
    there was none, it takes the last velocity that came in, whoever sent it.
    See *Handling notes* in :doc:`midi`.
 
+``.midiformat``, ``.mpeformat`` and the MIDI senders
+   ``.noteon``, ``.xnoteout``, ``.xctlout``, ``.rpnout`` and the other senders
+   do the same with what their cold inlets store: a velocity, a pressure, a
+   controller or parameter number. ``.midiformat`` and ``.mpeformat`` do it
+   with the channel. See *The senders* in :doc:`midi`.
+
 Selector matching: .sel, .route and .routepass
 ----------------------------------------------
 

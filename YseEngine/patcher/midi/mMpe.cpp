@@ -107,9 +107,6 @@ CONSTRUCT() {
 
   ADD_PARAM(zone);
 
-  zone = MPE_ZONE_LOWER;
-  members = MPE_MEMBERS_MAX;
-
   ADD_DESCRIPTION("Builds the MPE configuration message that tells a device how many member "
                   "channels an MPE zone uses. A value on the inlet sends it.");
   ADD_CATEGORY(pCategory::MIDI);
@@ -126,11 +123,7 @@ CONSTRUCT() {
 
 INT_IN(SetIntMembers) {
   (void)inlet;
-  (void)thread;
-  members = MpeClampMembers(value);
-}
-
-CALC() {
+  // The number is not kept: another thread can send here at the same moment (#1707).
   int message[kMessageBytes];
   message[0] = kControlChange + MpeMasterNibble(MpeClampZone(zone));
 
@@ -147,7 +140,7 @@ CALC() {
 
   // Then the value the whole message exists to carry.
   message[1] = kDataEntryMsb;
-  message[2] = MpeClampMembers(members);
+  message[2] = MpeClampMembers(value);
   outputs[0].SendList(FormatIntList(message, kMessageBytes), thread);
 }
 
@@ -214,7 +207,7 @@ INT_IN(FormatInt) {
     Emit(kControlChange, MPE_SLIDE_CONTROLLER, Clamp7(value), thread);
     break;
   case 4:
-    channel = Clamp(value, 1, 16);
+    channel.Set(Clamp(value, 1, 16));
     break;
   default:
     break;

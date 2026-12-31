@@ -17,8 +17,6 @@ CONSTRUCT() {
 
   ADD_PARAM(channel);
 
-  channel = pitch = pressure = 0;
-
   ADD_DESCRIPTION("Builds a MIDI polyphonic key-pressure message for .midiout. A pitch on the left "
                   "inlet sends it, with the pressure stored on the right inlet.");
   ADD_CATEGORY(pCategory::MIDI);
@@ -29,23 +27,16 @@ CONSTRUCT() {
 }
 
 INT_IN(SetIntPitch) {
-  pitch = (int)value;
-  if (pitch < 0) pitch = 0;
-  if (pitch > 127) pitch = 127;
-}
-
-INT_IN(SetIntPressure) {
-  pressure = (int)value;
-  if (pressure < 0) pressure = 0;
-  if (pressure > 127) pressure = 127;
-}
-
-CALC() {
+  // The number is not kept: another thread can send here at the same moment (#1707).
   std::string message = "000";
   // A channel outside 0-15 would carry into the status nibble and make
   // another message; clamped as on .bendout (#532, #1014).
-  message[0] = (char)(0xA0 + std::clamp(channel, 0, 15));
-  message[1] = pitch;
-  message[2] = pressure;
+  message[0] = (char)(0xA0 + std::clamp(channel.load(), 0, 15));
+  message[1] = (char)std::clamp(value, 0, 127);
+  message[2] = (char)pressure.Get();
   outputs[0].SendList(message, thread);
+}
+
+INT_IN(SetIntPressure) {
+  pressure.Set(std::clamp(value, 0, 127));
 }

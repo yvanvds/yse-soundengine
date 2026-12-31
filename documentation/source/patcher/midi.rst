@@ -449,6 +449,16 @@ and sends; the other inlets store a value for the next message.
 Values out of range are clamped, not refused. A patch that scales a
 controller past 127 plays at the top of the range instead of falling silent.
 
+Two sources can send to one sender at the same time, such as the host and a
+sequencer in the patch. Every number then goes out once, with the values that
+were stored in its own *logical event* (see :doc:`messages`). If there were
+none, it takes the last values that came in. The channel of ``.midiformat``
+and ``.mpeformat`` works the same way. Two host calls are two events, so
+between a host's velocity and its pitch the velocity of another note can come
+in. A host that is not the only source sends the note as one list into an
+``.unpack 0 0`` in front of the sender. For a channel as well, give each
+source a ``.midiformat`` of its own.
+
 ``.midiformat`` does the work of ``.noteon``, ``.controlchange``,
 ``.polypressure``, ``.channelpressure``, ``.programchange`` and ``.bendout``
 in one object, on one channel setting. It sends a release as a note-on with
@@ -575,7 +585,7 @@ zone has a master channel (1 for the lower zone, 16 for the upper zone) and a
 number of member channels, one note each.
 
 ``.mpeconfig <zone>``
-   A number on the inlet (0-15, default 15) sends the MPE Configuration
+   A number on the inlet (0-15) sends the MPE Configuration
    Message: three control changes, each its own list, on the master channel.
    0 turns the zone off. Only the two zones that MPE 1.0 defines are
    supported (``0`` lower, ``1`` upper).
