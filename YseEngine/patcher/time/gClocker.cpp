@@ -49,8 +49,8 @@ namespace {
   // So a handler that finds its own mark takes the **wait-free** front of the
   // bridge instead of the blocking one: it writes wanted state and lets the
   // pool reconcile a hop later. That is only ever a question of when the
-  // *timer* moves. What the user sees does not wait for it — `running` and the
-  // baselines are written here and now, and `Tick()` reads `running` before it
+  // *timer* moves. What the user sees does not wait for it — `mode` and the
+  // baselines are written here and now, and `Tick()` reads `mode` before it
   // sends, so a clocker stopped from inside its own tick emits nothing further
   // whatever the timer is still doing.
   //
@@ -179,7 +179,7 @@ double gClocker::IntervalBeats() const {
 std::int64_t gClocker::Elapsed() const {
   // Max: a stopped clocker "always resets to 0 anyway", so the baseline is not
   // even read here — it means nothing while the run is off.
-  if (!running.load(std::memory_order_relaxed)) return 0;
+  if (!Running()) return 0;
   const std::int64_t ns = TimeNs() - baseNs.load(std::memory_order_relaxed);
   // Negative cannot happen on a monotonic clock, but the baseline is written by
   // another thread and a reader that trusted the subtraction would report a
@@ -190,7 +190,7 @@ std::int64_t gClocker::Elapsed() const {
 }
 
 bool gClocker::ElapsedBeats(double& beats) const {
-  if (!running.load(std::memory_order_relaxed)) return false;
+  if (!Running()) return false;
   const clockBridge::Handle bound = binding.load(std::memory_order_acquire);
   const double base = baseBeat[bound].load(std::memory_order_acquire);
   // No baseline is no measurement — the run began with no clock to start it
@@ -256,8 +256,8 @@ void gClocker::SetClock(const char* name, std::size_t length, YSE::THREAD thread
   // outlet falls silent with the binding, and a beat run has nothing left to
   // count on.
   if (name == nullptr || length == 0) {
-    binding.store(0, std::memory_order_seq_cst);
-    RebaseGrid();
+    binding.store(0, std::memory_order_relaxed);
+    busy.Ask(asked::CLOCK);
     return;
   }
 
@@ -284,11 +284,11 @@ void gClocker::SetClock(const char* name, std::size_t length, YSE::THREAD thread
   // (issue #1699).
   double beat = 0.0;
   baseBeat[bound].store(ReadBeat(bound, thread, beat) ? beat : NO_BEAT, std::memory_order_release);
-  binding.store(bound, std::memory_order_seq_cst);
+  binding.store(bound, std::memory_order_release);
   // And a beat run's grid moves with it. A millisecond run is left alone: the
   // unit of a run is fixed at the toggle, so a `clock <name>` reaches it at the
   // next start.
-  RebaseGrid();
+  busy.Ask(asked::CLOCK);
 }
 
 // ─── the timer, and which route this handler may take ───────────────────────
@@ -314,54 +314,59 @@ void gClocker::EnterVoiceCopy() {
   timerSlot = 0;
 }
 
-void gClocker::StartMillis(YSE::THREAD thread) {
-  if (InVoiceCopy()) {
-    storeGuard guard(*this);
-    if (guard.Held()) ticker.Start(Scheduler(), this, static_cast<int>(IntervalMs()));
-    return;
-  }
+void gClocker::SetTimer(YSE::THREAD thread) {
   if (timerSlot == 0) return;
-  // WantStart bumps the bridge's `startSeq`, so a start against a timer that is
-  // already armed replaces it rather than retiming it — the re-phase Max's
-  // "starts the clocker object" means on a running object.
-  if (InOwnTick(this) || OnAudioThread(thread))
-    TimerBridge().RequestStart(timerSlot, IntervalMs());
-  else
-    TimerBridge().ApplyStart(timerSlot, IntervalMs());
-}
-
-void gClocker::StopMillis(YSE::THREAD thread) {
-  if (InVoiceCopy()) {
-    storeGuard guard(*this);
-    if (guard.Held()) ticker.Stop(Scheduler());
-    return;
-  }
-  if (timerSlot == 0) return;
-  // The inline stop keeps `ClearTimer`'s handshake — once it returns, no
-  // further callback for this timer can begin and, off the background pool
-  // (issue #1525), none is running. The wait-free one cannot promise
-  // that, so a clocker stopped from the audio callback or from inside its own
-  // tick may still have a callback run; it finds `running` false and sends
-  // nothing, which is the whole promise that matters here.
-  if (InOwnTick(this) || OnAudioThread(thread))
-    TimerBridge().RequestStop(timerSlot);
-  else
-    TimerBridge().ApplyStop(timerSlot);
+  const bool wait = !InOwnTick(this) && !OnAudioThread(thread);
+  bool on = false;
+  do {
+    on = mode.load(std::memory_order_seq_cst) == Mode::MILLIS;
+    if (on) {
+      const timerThread::millisec ms = IntervalMs();
+      // WantStart bumps the bridge's `startSeq`, so a start against a timer that is
+      // already armed replaces it rather than retiming it — the re-phase Max's
+      // "starts the clocker object" means on a running object.
+      if (wait)
+        TimerBridge().ApplyStart(timerSlot, ms);
+      else
+        TimerBridge().RequestStart(timerSlot, ms);
+      // Another thread set a new interval meanwhile, and this start put the old one
+      // back (issue #1700).
+      if (IntervalMs() != ms) ApplyInterval(thread);
+    } else if (wait) {
+      // The inline stop keeps `ClearTimer`'s handshake — once it returns, no
+      // further callback for this timer can begin and, off the background pool
+      // (issue #1525), none is running. The wait-free one cannot promise
+      // that, so a clocker stopped from the audio callback or from inside its own
+      // tick may still have a callback run; it finds the run off and sends
+      // nothing, which is the whole promise that matters here.
+      TimerBridge().ApplyStop(timerSlot);
+    } else {
+      TimerBridge().RequestStop(timerSlot);
+    }
+    // Again when a start or a stop came in meanwhile on another thread, or the older
+    // of the two could be the one that the timer keeps (issue #1700).
+  } while ((mode.load(std::memory_order_seq_cst) == Mode::MILLIS) != on);
 }
 
 void gClocker::ApplyInterval(YSE::THREAD thread) {
   if (InVoiceCopy()) {
-    storeGuard guard(*this);
-    if (guard.Held()) ticker.Retime(Scheduler(), this, static_cast<int>(IntervalMs()));
+    busy.Ask(asked::RETIME);
     return;
   }
   if (timerSlot == 0) return;
   // A retime never writes `wantOn`, so it cannot resurrect a stopped clocker;
   // only the *blocking* route has to be avoided from inside the tick.
-  if (InOwnTick(this) || OnAudioThread(thread))
-    TimerBridge().RequestPeriod(timerSlot, IntervalMs());
-  else
-    TimerBridge().ApplyPeriod(timerSlot, IntervalMs());
+  const bool wait = !InOwnTick(this) && !OnAudioThread(thread);
+  timerThread::millisec ms = 0;
+  do {
+    ms = IntervalMs();
+    if (wait)
+      TimerBridge().ApplyPeriod(timerSlot, ms);
+    else
+      TimerBridge().RequestPeriod(timerSlot, ms);
+    // Again when another thread set yet another one meanwhile, or the older of the
+    // two could be the one that stays (issue #1700).
+  } while (IntervalMs() != ms);
 }
 
 // ─── the beat grid ──────────────────────────────────────────────────────────
@@ -378,11 +383,11 @@ void gClocker::ArmNext() {
   if (scheduler == nullptr) return;
 
   CancelWakeup();
+  FindBase();
 
-  const clockBridge::Handle bound = gridClock.load(std::memory_order_relaxed);
   double ahead = gridBeats;
   double beat = 0.0;
-  if (beatBased && ReadBeatFast(bound, beat)) {
+  if (beatBased && ReadBeatFast(gridClock, beat)) {
     // The *absolute* next grid point, not one interval from here. A delivery
     // lands at the first audio block boundary at or after its deadline, so
     // asking for a fixed interval every time would hand back that overshoot on
@@ -397,99 +402,83 @@ void gClocker::ArmNext() {
   // An unresolved binding leaves `ahead` at one plain interval, which the
   // scheduler baselines at the beat the binding resolves on: the run starts
   // when the clock starts existing.
-  pending = scheduler->ScheduleBangOnClock(this, 0, bound, ahead);
+  pending = scheduler->ScheduleBangOnClock(this, 0, gridClock, ahead);
 }
 
-void gClocker::TakeGrid(clockBridge::Handle bound) {
-  gridClock.store(bound, std::memory_order_relaxed);
+void gClocker::TakeGrid() {
+  gridClock = binding.load(std::memory_order_relaxed);
   // A plain number since the start leaves the run on the grid it has: the unit of a
   // run is fixed at the toggle.
   const double unit = IntervalBeats();
   if (unit > 0.0) gridBeats = unit;
   emitted = 0;
   beatBased = false;
-  if (bound == 0) {
+  if (gridClock == 0) {
     CancelWakeup();
     return;
   }
   double beat = 0.0;
-  // An unresolved binding has no beat to take; the first wakeup then takes the beat
-  // the clock was found at.
-  if (ReadBeatFast(bound, beat)) {
+  // An unresolved binding has no beat to take: FindBase.
+  if (ReadBeatFast(gridClock, beat)) {
     beatBase = beat;
     beatBased = true;
   }
   ArmNext();
 }
 
-void gClocker::StartBeats(double unit) {
-  storeGuard guard(*this);
-  // Losing the guard means another thread is inside the grid right now. This
-  // run does not start rather than starting on a half-written one; that other
-  // thread is a toggle or a retime, and it arms whatever it decides on.
-  if (!guard.Held()) {
-    beatOn.store(false, std::memory_order_relaxed);
-    running.store(false, std::memory_order_relaxed);
+void gClocker::FindBase() {
+  const clockBridge* clocks = Clocks();
+  if (beatBased || clocks == nullptr || !clocks->Resolved(gridClock)) return;
+  // The run started before its clock resolved. Grid point 0 stands where the clock
+  // was found, `.metro`'s rule (issue #1692).
+  beatBase = clocks->ResolveBeat(gridClock);
+  beatBased = true;
+  emitted = 0;
+}
+
+void gClocker::Arrange(unsigned what) {
+  const Mode now = mode.load(std::memory_order_relaxed);
+  if (InVoiceCopy()) {
+    const int ms = static_cast<int>(IntervalMs());
+    if (now != Mode::MILLIS)
+      ticker.Stop(Scheduler());
+    else if ((what & asked::START) != 0)
+      ticker.Start(Scheduler(), this, ms);
+    else if ((what & asked::RETIME) != 0)
+      ticker.Retime(Scheduler(), this, ms);
+    if ((what & asked::WAKEUP) != 0) ticker.Again(Scheduler(), this);
+  }
+
+  if (now != Mode::BEATS) {
+    CancelWakeup();
     return;
   }
 
-  gridBeats = unit;
-  // Grid point 0 stands on the beat this message landed on, so the run begins
-  // where the message did.
-  TakeGrid(binding.load(std::memory_order_seq_cst));
-  // Nothing is emitted: Max documents an immediate output for `metro` and
-  // documents none here, and 0 is what a stopped clocker already reads.
-}
+  // Grid point 0 of a start stands on the beat the message landed on, so the run
+  // begins where the message did.
+  if ((what & asked::START) != 0) gridBeats = startBeats.load(std::memory_order_relaxed);
 
-void gClocker::RebaseGrid() {
-  // Sequentially consistent, as is the store of the binding before it. With the
-  // reverse order in Start, either this sees the run or that sees the new clock.
-  if (!beatOn.load(std::memory_order_seq_cst)) return;
-
-  storeGuard guard(*this);
-  // Another thread is inside the grid right now. It moves the grid to the new clock
-  // when it lets go (FollowClock); a message handler may never wait for that.
-  if (!guard.Held()) return;
-  TakeGrid(binding.load(std::memory_order_relaxed));
-}
-
-void gClocker::FollowClock() {
-  // Goes round again only when yet another `clock` message came in meanwhile.
-  while (beatOn.load(std::memory_order_relaxed) &&
-         binding.load(std::memory_order_relaxed) != gridClock.load(std::memory_order_relaxed)) {
-    // Held by another thread again, which then comes here itself.
-    if (busy.exchange(true, std::memory_order_acq_rel)) return;
-    TakeGrid(binding.load(std::memory_order_relaxed));
-    busy.exchange(false, std::memory_order_acq_rel);
-  }
-}
-
-void gClocker::RetimeBeats() {
-  if (!beatOn.load(std::memory_order_relaxed)) return;
-  if (binding.load(std::memory_order_relaxed) == 0) return;
-
+  // For another interval too: rebase rather than rescale. #625's rule for the
+  // millisecond path is that retiming keeps the phase and does not re-trigger, and
+  // measuring the new grid from *here* is what that means on a beat clock. 0 is an
+  // interval that stopped being tempo-relative; it takes effect at the next start.
   const double unit = IntervalBeats();
-  // The interval stopped being tempo-relative. The unit of a run is fixed at
-  // the toggle, so the grid stays where it is and the millisecond interval
-  // takes effect at the next start.
-  if (!(unit > 0.0)) return;
-
-  storeGuard guard(*this);
-  if (!guard.Held()) return;
-  if (unit == gridBeats) return;
-
-  // Rebase rather than rescale: #625's rule for the millisecond path is that
-  // retiming keeps the phase and does not re-trigger, and measuring the new
-  // grid from *here* is what that means on a beat clock. What the outlets
-  // report is untouched — the baselines are not the grid.
-  TakeGrid(binding.load(std::memory_order_relaxed));
+  if ((what & (asked::START | asked::CLOCK)) != 0 || (unit > 0.0 && unit != gridBeats)) {
+    TakeGrid();
+    return;
+  }
+  if ((what & asked::WAKEUP) != 0 && gridClock != 0) {
+    // Due already, so it comes again in the next block. Unless there is a newer one.
+    const messageScheduler* scheduler = Scheduler();
+    if (scheduler != nullptr && !scheduler->Pending(pending)) ArmNext();
+  }
 }
 
 // ─── Max's methods ──────────────────────────────────────────────────────────
 
 void gClocker::TakeBaselines(YSE::THREAD thread) {
   // The beat first, so the pair a report subtracts belongs to one instant, and
-  // both before the run is on, so a tick can never find `running` true against
+  // both before the run is on, so a tick can never find it on against
   // a baseline belonging to the previous run.
   const clockBridge::Handle bound = binding.load(std::memory_order_relaxed);
   double beat = 0.0;
@@ -498,17 +487,12 @@ void gClocker::TakeBaselines(YSE::THREAD thread) {
 }
 
 void gClocker::StopRun(YSE::THREAD thread) {
-  // Cleared first, and this is what makes a stop immediate however late the
-  // timer is actually disarmed: `Tick()` reads it before it sends.
-  running.store(false, std::memory_order_relaxed);
-  StopMillis(thread);
-
-  beatOn.store(false, std::memory_order_relaxed);
-  storeGuard guard(*this);
-  // A lost guard leaves the wakeup armed; it finds `beatOn` false and stops
-  // there, which is why that flag lives outside the guard.
-  if (!guard.Held()) return;
-  CancelWakeup();
+  // Stored first, and this is what makes a stop immediate however late the timer or
+  // the wakeup is actually disarmed: `Tick()` and `DeliverDeferred()` read it before
+  // they send.
+  mode.store(Mode::OFF, std::memory_order_seq_cst);
+  SetTimer(thread);
+  busy.Ask(asked::STOP);
 }
 
 void gClocker::Start(YSE::THREAD thread) {
@@ -527,22 +511,23 @@ void gClocker::Start(YSE::THREAD thread) {
     // makes the next start work.
     if (binding.load(std::memory_order_relaxed) == 0) return;
     TakeBaselines(thread);
-    running.store(true, std::memory_order_relaxed);
-    beatOn.store(true, std::memory_order_seq_cst);
-    StartBeats(unit);
+    startBeats.store(unit, std::memory_order_relaxed);
+    mode.store(Mode::BEATS, std::memory_order_seq_cst);
+    busy.Ask(asked::START);
     return;
   }
 
   TakeBaselines(thread);
-  running.store(true, std::memory_order_relaxed);
-  StartMillis(thread);
+  mode.store(Mode::MILLIS, std::memory_order_seq_cst);
+  SetTimer(thread);
+  if (InVoiceCopy()) busy.Ask(asked::START);
 }
 
 void gClocker::Reset(YSE::THREAD thread) {
   // Max: "this message is meaningless when the clocker is not running, since it
   // always resets to 0 anyway when stopped." Writing the baselines anyway would
   // be harmless but dishonest — nothing reads them while stopped.
-  if (!running.load(std::memory_order_relaxed)) return;
+  if (!Running()) return;
   // The grid and the timer are deliberately untouched: Max's "without stopping
   // or restarting the clock; clocker continues to report the new elapsed time
   // at the same regular interval." Both units rewind together.
@@ -574,7 +559,7 @@ BANG_IN(BangIn) {
   // Max, left inlet: "if the clocker object is not running, a bang message will
   // start the count. If the clocker object is running, a bang message will
   // reset the count." Registered on inlet 0 only, which is where Max puts it.
-  if (running.load(std::memory_order_relaxed)) {
+  if (Running()) {
     Reset(thread);
     return;
   }
@@ -665,7 +650,7 @@ LIST_IN(Command) {
   double beats = 0.0;
   if (ReadBeatTime(value.c_str() + begin, value.size() - begin, beats)) {
     intervalbeats = (Flt)beats;
-    RetimeBeats();
+    busy.Ask(asked::RETIME);
     return;
   }
 
@@ -718,7 +703,9 @@ void gClocker::Tick() {
   // A stop that has already landed wins, whatever the timer is still doing:
   // this is what lets both wait-free stop routes — the audio-thread one and the
   // one taken from inside this very callback — be immediate where it counts.
-  if (!running.load(std::memory_order_relaxed)) return;
+  // It can also be a run on beats: two starts on two threads, one on each engine. The
+  // timer then goes with the next stop (issue #1700).
+  if (mode.load(std::memory_order_relaxed) != Mode::MILLIS) return;
 
   // Marked for the whole frame: the send below can come back round to this
   // object's own inlets, where the blocking half of the bridge would take a
@@ -746,22 +733,20 @@ void gClocker::DeliverDeferred(const deferredMessage& msg, YSE::THREAD thread) {
   if (msg.tag == blockTicker::TAG) {
     int due = 0;
     {
-      storeGuard guard(*this);
-      // As below: who holds the guard arms its own.
+      storeGuard guard(busy, asked::WAKEUP);
       if (!guard.Held()) return;
       due = ticker.Take(Scheduler(), this, static_cast<int>(IntervalMs()), 1);
     }
     // One report, however many intervals fit in the block: they would all say
     // the same.
-    if (due > 0 && running.load(std::memory_order_relaxed)) Report(thread);
+    if (due > 0 && Running()) Report(thread);
     return;
   }
   bool report = false;
   {
-    storeGuard guard(*this);
-    // A lost guard drops this wakeup without re-arming, which is safe here for
-    // `.metro`'s reason: the thread holding the grid is a start, a rebase or a
-    // retime, and every one of them arms a wakeup of its own before it lets go.
+    // A message path may never wait for a guard. The thread that holds it sees to it
+    // that this wakeup comes again.
+    storeGuard guard(busy, asked::WAKEUP);
     if (!guard.Held()) return;
 
     // Another thread took the grid afresh while this wakeup was on its way, and
@@ -771,19 +756,11 @@ void gClocker::DeliverDeferred(const deferredMessage& msg, YSE::THREAD thread) {
 
     // Whatever armed this wakeup has fired; the handle it left behind is stale.
     pending = 0;
-    if (!beatOn.load(std::memory_order_relaxed)) return;
-    if (!running.load(std::memory_order_relaxed)) return;
-    const clockBridge::Handle bound = binding.load(std::memory_order_relaxed);
-    if (bound != gridClock.load(std::memory_order_relaxed)) {
-      // A `clock` message that has not moved the grid yet. The grid is in beats of
-      // the old clock, so there is nothing to report on this one (issue #1699).
-      TakeGrid(bound);
-      return;
-    }
-    if (bound == 0) return;
+    if (!RunningOnClock()) return;
+    if (gridClock == 0) return;
 
     double beat = 0.0;
-    if (!ReadBeatFast(bound, beat)) {
+    if (!ReadBeatFast(gridClock, beat)) {
       // The clock does not exist yet, so no time has passed on it. Re-arm and
       // let the bridge's own Poll resolve the name; this is what makes a clock
       // named before anything creates it start the run when it appears.
@@ -791,18 +768,11 @@ void gClocker::DeliverDeferred(const deferredMessage& msg, YSE::THREAD thread) {
       return;
     }
 
-    // The run started before its clock resolved. Grid point 0 stands where the
-    // clock was found, `.metro`'s rule (issue #1692).
-    if (!beatBased) {
-      const clockBridge* clocks = Clocks();
-      beatBase = clocks != nullptr ? clocks->ResolveBeat(bound) : beat;
-      beatBased = true;
-      emitted = 0;
-    }
+    FindBase();
 
     // The SetParams route into the interval (#625's second route), which stores
     // on the caller's thread (#1218) and notifies nobody. Rebasing rather than rescaling
-    // keeps the phase, as it does in RetimeBeats.
+    // keeps the phase, as it does in Arrange.
     const double unit = IntervalBeats();
     if (unit > 0.0 && unit != gridBeats) {
       gridBeats = unit;
@@ -812,7 +782,6 @@ void gClocker::DeliverDeferred(const deferredMessage& msg, YSE::THREAD thread) {
     if (!(gridBeats > 0.0)) {
       // Nothing to divide by. Cannot happen from a start, which refuses a
       // non-positive interval, but a grid is a grid only while it has a step.
-      beatOn.store(false, std::memory_order_relaxed);
       return;
     }
 

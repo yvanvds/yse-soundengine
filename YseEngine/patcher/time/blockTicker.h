@@ -57,14 +57,23 @@ namespace YSE {
        *         @p most, and the next message is armed. An interval stored
        *         meanwhile counts from here on. */
       int Take(messageScheduler* scheduler, pObject* owner, int ms, int most) {
+        // Started again while this message was on its way: the next one is armed.
+        if (scheduler == nullptr || scheduler->Pending(pending_)) return 0;
         pending_ = 0;
-        if (!on_ || scheduler == nullptr) return 0;
+        if (!on_) return 0;
         const double passed = (static_cast<double>(scheduler->Now()) - last_) / step_;
         const double due = passed > 0.0 ? std::floor(passed + ROUNDING) : 0.0;
         last_ += due * step_;
         step_ = Blocks(ms);
         Arm(*scheduler, owner);
         return due < static_cast<double>(most) ? static_cast<int>(due) : most;
+      }
+
+      /** @brief A message with ``TAG`` came that ``Take`` was not called for. It
+       *         comes again in the next block. */
+      void Again(messageScheduler* scheduler, pObject* owner) {
+        if (!on_ || scheduler == nullptr || scheduler->Pending(pending_)) return;
+        Arm(*scheduler, owner);
       }
 
     private:

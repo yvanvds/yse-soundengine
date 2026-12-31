@@ -82,6 +82,16 @@ and `outlet::Send*`'s send-depth ceiling
 ([#236](https://github.com/yvanvds/yse-soundengine/issues/236)) already bounds the
 outlet-into-own-inlet cycle a `bang` method makes drawable.
 
+**Two things at once.** A message of `.metro`, `.clocker`, `.tempo` or `.seq` can meet another one, or
+a wakeup, on another thread. None may wait, and none may be dropped: a wakeup that gives up is never armed
+again, so the object falls silent for good
+([#1700](https://github.com/yvanvds/yse-soundengine/issues/1700)). So their state is behind an
+[askGuard](../../YseEngine/patcher/time/askGuard.h). A message stores what it wants in atomics (is there a
+run, which clock, which interval) and asks for it; the owner's `Arrange` brings the grid and the wakeup in
+line with them, on this thread or, when another one has the guard, on that one as it lets go. A wakeup that
+finds the guard held asks to come again in the next block. `Arrange` never sends. In `.seq` this covers what
+starts, stops or drives a run; a message that edits the tape is still dropped when it meets something.
+
 **Signal objects on a clock.** [patcher/time/signalClock.h](../../YseEngine/patcher/time/signalClock.h)
 / [.cpp](../../YseEngine/patcher/time/signalClock.cpp) is the bridge's per-block reader for
 signal objects (issue [#1278](https://github.com/yvanvds/yse-soundengine/issues/1278)): `~phasor`'s

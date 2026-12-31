@@ -3,6 +3,7 @@
 
 #include "../pObject.h"
 #include "TimerThread.h"
+#include "askGuard.h"
 #include "blockTicker.h"
 #include "clockBridge.h"
 #include "messageScheduler.h"
@@ -263,7 +264,7 @@ namespace YSE {
 
     /** @brief Whether the clocker is running. Created stopped, as Max's is. */
     bool Running() const {
-      return running.load(std::memory_order_relaxed);
+      return mode.load(std::memory_order_relaxed) != Mode::OFF;
     }
 
     /** @brief The reporting interval in milliseconds, floored at the 1 ms the
@@ -289,7 +290,7 @@ namespace YSE {
     /** @brief Whether this run is driven by the domain clock's beat grid rather
      *         than by the millisecond timer. False while stopped. */
     bool RunningOnClock() const {
-      return beatOn.load(std::memory_order_relaxed);
+      return mode.load(std::memory_order_relaxed) == Mode::BEATS;
     }
 
     /** @brief The number the next report would send on outlet 0: milliseconds
@@ -304,43 +305,8 @@ namespace YSE {
     bool ElapsedBeats(double& beats) const;
 
   private:
-    /**
-     *  @brief Non-blocking exclusive access to the beat grid.
-     *
-     *  ``Held()`` is false when another thread had it — the caller then does
-     *  nothing at all. Never waits, never allocates. ``.metro``'s
-     *  ``storeGuard``, for the reason it gives: a message handler may be on the
-     *  audio callback, so a mutex is out, and both the control thread and a
-     *  delivery write this state, so there is no single writer to build a
-     *  seqlock around.
-     *
-     *  A ``clock`` message that finds it held cannot move the grid, so whoever held
-     *  it looks for a new clock after the release (issue #1699). Taking and
-     *  releasing are both exchanges that acquire and release: the thread that
-     *  releases has then seen the binding of everyone who found it held.
-     */
-    class storeGuard {
-    public:
-      explicit storeGuard(gClocker& owner)
-        : owner_(owner), held_(!owner.busy.exchange(true, std::memory_order_acq_rel)) {}
-      ~storeGuard() {
-        if (!held_) return;
-        owner_.busy.exchange(false, std::memory_order_acq_rel);
-        owner_.FollowClock();
-      }
-      storeGuard(const storeGuard&) = delete;
-      storeGuard& operator=(const storeGuard&) = delete;
-      storeGuard(storeGuard&&) = delete;
-      storeGuard& operator=(storeGuard&&) = delete;
-
-      bool Held() const {
-        return held_;
-      }
-
-    private:
-      gClocker& owner_;
-      bool held_;
-    };
+    friend class askGuard<gClocker>;
+    using storeGuard = askGuard<gClocker>::hold;
 
     // `timerThread::NowNs`. In nanoseconds, so the millisecond the outlet carries
     // is a rounding of a finer reading rather than a sum of coarse ones.
@@ -383,11 +349,11 @@ namespace YSE {
     void StopRun(YSE::THREAD thread);
     void Reset(YSE::THREAD thread);
 
-    // Arm and disarm the millisecond timer, deferring the `timerThread` call to
-    // the background pool when this handler is on the audio callback or inside
-    // this object's own tick, and making it inline when it is not (issue #718).
-    void StartMillis(YSE::THREAD thread);
-    void StopMillis(YSE::THREAD thread);
+    // Arm the millisecond timer afresh or disarm it, as `mode` says, deferring the
+    // `timerThread` call to the background pool when this handler is on the audio
+    // callback or inside this object's own tick, and making it inline when it is not
+    // (issue #718). In a voice copy that is up to Arrange.
+    void SetTimer(YSE::THREAD thread);
 
     // Push the current interval onto a running timer without re-phasing it
     // (issue #625). No-op when the interval has not moved — `timerBridge` drops
@@ -400,10 +366,12 @@ namespace YSE {
     // the object where it was, silently, since this may be the audio thread.
     void SetClock(const char* name, std::size_t length, YSE::THREAD thread);
 
-    // Begin a run on the bound domain clock, every `unit` beats: take the grid's
-    // baseline and arm the first wakeup. Nothing is emitted — Max documents an
-    // immediate output for `metro` and documents none here.
-    void StartBeats(double unit);
+    // Bring the grid and the wakeup in line with what the messages stored: whether
+    // there is a run, on which clock and at which interval. Guard held, by the thread
+    // of the message or by the one that it collided with (issue #1700). Nothing is
+    // emitted at a start — Max documents an immediate output for `metro` and documents
+    // none here.
+    void Arrange(unsigned what);
 
     // Arm the next wakeup at the *absolute* next grid point rather than one
     // interval from here, which is half of what keeps the grid from drifting;
@@ -415,21 +383,14 @@ namespace YSE {
     // Drop the pending wakeup, if there is one. Guard held.
     void CancelWakeup();
 
-    // Take the grid afresh on `bound`, at its current beat, and re-arm. Without a
-    // clock nothing is armed. Guard held.
-    void TakeGrid(clockBridge::Handle bound);
+    // Take the grid afresh on the clock that is bound now, at its current beat, and
+    // re-arm. What the outlets measure from is not touched. Without a clock nothing is
+    // armed. Guard held.
+    void TakeGrid();
 
-    // A `clock` message under a running beat clocker, which moves the grid onto
-    // the new clock without touching what the outlets measure from.
-    void RebaseGrid();
-
-    // Move the grid to a clock that was named while the guard was held, if one was.
-    // Guard not held. Never waits.
-    void FollowClock();
-
-    // A beat interval change under a running beat clocker: rebase the grid at
-    // the current beat rather than jumping the phase, #625's rule.
-    void RetimeBeats();
+    // Put grid point 0 where the clock was found, when that was after the grid was
+    // taken. Guard held.
+    void FindBase();
 
     // One report: the beats (when there is a baseline) and then the
     // milliseconds, both read before either is sent.
@@ -444,14 +405,16 @@ namespace YSE {
     // creation argument (issue #725). Atomic for `interval`'s reason.
     aFlt intervalbeats;
 
-    // Whether the run is on. The timer's own armed state is the bridge slot's,
-    // but a tick that races a stop needs a flag of its own to find, and
-    // `Elapsed()` needs one to answer 0 from.
-    std::atomic<bool> running{false};
+    // Whether there is a run, and what drives it: the timer, or the beats of the domain
+    // clock. A tick or a wakeup that races a stop has to find it here, and `Elapsed()`
+    // answers 0 from it. One field for both, so that a start and a stop on two threads
+    // leave the one or the other and no mix (issue #1700).
+    enum class Mode : std::uint8_t { OFF, MILLIS, BEATS };
+    std::atomic<Mode> mode{Mode::OFF};
 
     // The instant, in TimeNs's nanoseconds, the elapsed time is measured
     // from: the start, or the last `reset` / `bang` under a running clocker.
-    // Meaningless while stopped, which is why `Elapsed()` checks `running`
+    // Meaningless while stopped, which is why `Elapsed()` checks `Running()`
     // first rather than trusting it.
     std::atomic<std::int64_t> baseNs{0};
 
@@ -479,26 +442,24 @@ namespace YSE {
     // background pool addresses.
     timerBridge::Handle timerSlot = 0;
 
-    // Whether this run is on the domain clock rather than on the timer. The
-    // millisecond run has its bridge slot for the same job; a beat run needs
-    // its own flag because a wakeup that finds the clocker stopped must not
-    // re-arm.
-    std::atomic<bool> beatOn{false};
+    // The interval of the last start on beats, in case a plain number replaces it
+    // before the grid is built.
+    std::atomic<double> startBeats{0.0};
 
     // The beat grid, guarded: written by the inlets on whichever thread
     // dispatched them and by a wakeup on the audio thread. The *baselines*
     // above are deliberately outside it — a report needs no more than one of
     // each, and a reset must never be dropped for want of a guard.
-    std::atomic<bool> busy{false};
+    askGuard<gClocker> busy{*this};
     // The beat grid point 0 of this run stood on, and whether it has been taken
-    // yet — it cannot be while the binding is unresolved, so the first wakeup
-    // that finds a clock takes the beat it was found at.
+    // yet — it cannot be while the binding is unresolved, so that is done when the
+    // clock was found, with the beat it was found at.
     double beatBase = 0.0;
     bool beatBased = false;
     // The binding the grid is built on, or 0. A `clock` message stores `binding`
     // first, and until the grid follows, its beats are those of the old clock (issue
-    // #1699). Written with the guard held; atomic because FollowClock reads it without.
-    std::atomic<clockBridge::Handle> gridClock{0};
+    // #1699).
+    clockBridge::Handle gridClock = 0;
     // The interval the current grid is built on. Compared against the live
     // `IntervalBeats()` at every wakeup, which is how the SetParams route
     // reaches a running clocker.

@@ -152,8 +152,8 @@ void gTempo::SetClock(const char* name, std::size_t length) {
   // no meaning without a beat. The run is left *running* so that a later
   // `clock <name>` resumes it where a fresh start would restart the cycle.
   if (name == nullptr || length == 0) {
-    binding.store(0, std::memory_order_seq_cst);
-    Rebase();
+    binding.store(0, std::memory_order_relaxed);
+    busy.Ask(asked::CLOCK);
     return;
   }
 
@@ -168,8 +168,8 @@ void gTempo::SetClock(const char* name, std::size_t length) {
   // leaves the object on whatever clock it was on rather than silently counting
   // nothing.
   if (bound == 0) return;
-  binding.store(bound, std::memory_order_seq_cst);
-  Rebase();
+  binding.store(bound, std::memory_order_relaxed);
+  busy.Ask(asked::CLOCK);
 }
 
 // ─── the grid ───────────────────────────────────────────────────────────────
@@ -204,12 +204,12 @@ void gTempo::ArmNext() {
   if (scheduler == nullptr) return;
 
   CancelWakeup();
+  FindBase();
 
-  const clockBridge::Handle bound = gridClock.load(std::memory_order_relaxed);
   double ahead = gridBeats;
   const clockBridge* clocks = Clocks();
   double beat = 0.0;
-  if (beatBased && clocks != nullptr && clocks->Beat(bound, beat)) {
+  if (beatBased && clocks != nullptr && clocks->Beat(gridClock, beat)) {
     // The *absolute* next grid point, not one unit from here. A delivery lands
     // at the first audio block boundary at or after its deadline, so asking for
     // a fixed unit every time would hand back that overshoot on every tick and
@@ -224,73 +224,67 @@ void gTempo::ArmNext() {
   // An unresolved binding leaves `ahead` at one plain unit, which the scheduler
   // baselines at the beat the binding resolves on: the run starts when the clock
   // starts existing.
-  pending = scheduler->ScheduleBangOnClock(this, 0, bound, ahead);
+  pending = scheduler->ScheduleBangOnClock(this, 0, gridClock, ahead);
 }
 
-void gTempo::TakeGrid(clockBridge::Handle bound) {
-  gridClock.store(bound, std::memory_order_relaxed);
+void gTempo::TakeGrid() {
+  gridClock = binding.load(std::memory_order_relaxed);
   gridBeats = UnitBeats();
   emitted = 0;
   beatBased = false;
-  if (bound == 0) {
+  if (gridClock == 0) {
     CancelWakeup();
     return;
   }
   const clockBridge* clocks = Clocks();
   double beat = 0.0;
-  // An unresolved binding has no beat to take; the first wakeup then takes the
-  // beat the clock was found at.
-  if (clocks != nullptr && clocks->Beat(bound, beat)) {
+  // An unresolved binding has no beat to take: FindBase.
+  if (clocks != nullptr && clocks->Beat(gridClock, beat)) {
     beatBase = beat;
     beatBased = true;
   }
   ArmNext();
 }
 
-void gTempo::Rebase() {
-  // Sequentially consistent, as is the store of the binding before it. With the
-  // reverse order in Start, either this sees the run or that sees the new clock.
-  if (!running.load(std::memory_order_seq_cst)) return;
-
-  storeGuard guard(*this);
-  // Another thread is inside the grid right now. It moves the grid to the new clock
-  // when it lets go (FollowClock); a message handler may never wait for that.
-  if (!guard.Held()) return;
-  TakeGrid(binding.load(std::memory_order_relaxed));
+void gTempo::FindBase() {
+  const clockBridge* clocks = Clocks();
+  if (beatBased || clocks == nullptr || !clocks->Resolved(gridClock)) return;
+  // The run started before its clock resolved. Tick 0 stands where the clock was
+  // found, `.metro`'s rule (issue #1692).
+  beatBase = clocks->ResolveBeat(gridClock);
+  beatBased = true;
+  emitted = 0;
 }
 
-void gTempo::FollowClock() {
-  // Goes round again only when yet another `clock` message came in meanwhile.
-  while (running.load(std::memory_order_relaxed) &&
-         binding.load(std::memory_order_relaxed) != gridClock.load(std::memory_order_relaxed)) {
-    // Held by another thread again, which then comes here itself.
-    if (busy.exchange(true, std::memory_order_acq_rel)) return;
-    TakeGrid(binding.load(std::memory_order_relaxed));
-    busy.exchange(false, std::memory_order_acq_rel);
+void gTempo::Arrange(unsigned what) {
+  if (!running.load(std::memory_order_relaxed)) {
+    CancelWakeup();
+    return;
   }
-}
-
-void gTempo::Retime() {
-  if (!running.load(std::memory_order_relaxed)) return;
-  if (binding.load(std::memory_order_relaxed) == 0) return;
-
-  storeGuard guard(*this);
-  if (!guard.Held()) return;
 
   // A division change moves the cycle even when it leaves the rate alone
   // (multiplier 2 / division 32 ticks exactly as fast as 1 / 16), so the count
   // is wrapped whichever of the two moved.
   const std::int64_t wrap = Division();
-  const std::int64_t at = count.load(std::memory_order_relaxed);
-  if (at >= wrap) count.store(at % wrap, std::memory_order_relaxed);
+  const std::int64_t at = (what & asked::START) != 0 ? 0 : count.load(std::memory_order_relaxed);
+  count.store(at % wrap, std::memory_order_relaxed);
 
-  if (UnitBeats() == gridBeats) return;
-
-  // Rebase rather than rescale: #625's rule for `.metro`'s millisecond path is
-  // that retiming keeps the phase and does not re-trigger, and measuring the
-  // new grid from *here* is what that means on a beat clock. The count is left
-  // where it stands — a change of rate is not a change of position in the bar.
-  TakeGrid(binding.load(std::memory_order_relaxed));
+  // Tick 0 of a start stands on the beat the message landed on, so the run begins
+  // where the message did.
+  //
+  // For another unit too: rebase rather than rescale. #625's rule for `.metro`'s
+  // millisecond path is that retiming keeps the phase and does not re-trigger, and
+  // measuring the new grid from *here* is what that means on a beat clock. The count
+  // is left where it stands — a change of rate is not a change of position in the bar.
+  if ((what & (asked::START | asked::CLOCK)) != 0 || UnitBeats() != gridBeats) {
+    TakeGrid();
+    return;
+  }
+  if ((what & asked::WAKEUP) != 0 && gridClock != 0) {
+    // Due already, so it comes again in the next block. Unless there is a newer one.
+    const messageScheduler* scheduler = Scheduler();
+    if (scheduler != nullptr && !scheduler->Pending(pending)) ArmNext();
+  }
 }
 
 // ─── the tempo write, and which route this handler may take ─────────────────
@@ -354,16 +348,11 @@ void gTempo::Stop() {
   // transport is what it is for; a metronome switching off must not stop every
   // clip on the domain with it.
   running.store(false, std::memory_order_relaxed);
-  storeGuard guard(*this);
-  // A lost guard leaves the wakeup armed; it finds `running` false and stops
-  // there, which is why that flag lives outside the guard.
-  if (!guard.Held()) return;
-  CancelWakeup();
+  busy.Ask(asked::STOP);
 }
 
 void gTempo::Start(YSE::THREAD thread) {
-  // Stop first on either edge: a restart while running must not leak the
-  // previous wakeup, and Max's bang is a re-start rather than a no-op.
+  // Stop first on either edge: Max's bang is a re-start rather than a no-op.
   Stop();
 
   // Nothing to count on. A later `clock <name>`, or the clock appearing under a
@@ -374,21 +363,8 @@ void gTempo::Start(YSE::THREAD thread) {
   // — never at creation, so dropping a `.tempo` into a patch retempos nothing.
   PushTempo(tempo.load(std::memory_order_relaxed), 0.f, thread);
 
-  running.store(true, std::memory_order_seq_cst);
-  {
-    storeGuard guard(*this);
-    // Losing the guard means another thread is inside the grid right now. This
-    // run does not start rather than starting on a half-written one.
-    if (!guard.Held()) {
-      running.store(false, std::memory_order_relaxed);
-      return;
-    }
-
-    count.store(0, std::memory_order_relaxed);
-    // Tick 0 stands on the beat this message landed on, so the run begins where
-    // the message did.
-    TakeGrid(binding.load(std::memory_order_seq_cst));
-  }
+  running.store(true, std::memory_order_relaxed);
+  busy.Ask(asked::START);
 
   // Max's metronomes emit the moment they are started, and for this one that is
   // the 0 the cycle begins on. Sent outside the guard: a patch that wires this
@@ -435,7 +411,7 @@ INT_IN(SetIntMultiplier) {
   (void)inlet;
   (void)thread;
   multiplier = value;
-  Retime();
+  busy.Ask(asked::RETIME);
 }
 
 FLOAT_IN(SetFloatMultiplier) {
@@ -446,7 +422,7 @@ INT_IN(SetIntDivision) {
   (void)inlet;
   (void)thread;
   division = value;
-  Retime();
+  busy.Ask(asked::RETIME);
 }
 
 FLOAT_IN(SetFloatDivision) {
@@ -518,10 +494,9 @@ void gTempo::DeliverDeferred(const deferredMessage& msg, YSE::THREAD thread) {
   std::int64_t first = 0;
   std::int64_t wrap = 1;
   {
-    storeGuard guard(*this);
-    // A lost guard drops this wakeup without re-arming, which is safe here for
-    // `.metro`'s reason: the thread holding the grid is a start, a rebase or a
-    // retime, and every one of them arms a wakeup of its own before it lets go.
+    // A message path may never wait for a guard. The thread that holds it sees to it
+    // that this wakeup comes again.
+    storeGuard guard(busy, asked::WAKEUP);
     if (!guard.Held()) return;
 
     // Another thread took the grid afresh while this wakeup was on its way, and
@@ -532,18 +507,11 @@ void gTempo::DeliverDeferred(const deferredMessage& msg, YSE::THREAD thread) {
     // Whatever armed this wakeup has fired; the handle it left behind is stale.
     pending = 0;
     if (!running.load(std::memory_order_relaxed)) return;
-    const clockBridge::Handle bound = binding.load(std::memory_order_relaxed);
-    if (bound != gridClock.load(std::memory_order_relaxed)) {
-      // A `clock` message that has not moved the grid yet. The grid is in beats of
-      // the old clock, so there is nothing to count on this one (issue #1699).
-      TakeGrid(bound);
-      return;
-    }
-    if (bound == 0) return;
+    if (gridClock == 0) return;
 
     const clockBridge* clocks = Clocks();
     double beat = 0.0;
-    if (clocks == nullptr || !clocks->Beat(bound, beat)) {
+    if (clocks == nullptr || !clocks->Beat(gridClock, beat)) {
       // The clock does not exist yet, so no time has passed on it. Re-arm and
       // let the bridge's own Poll resolve the name; this is what makes a clock
       // named before anything creates it start the run when it appears.
@@ -551,17 +519,11 @@ void gTempo::DeliverDeferred(const deferredMessage& msg, YSE::THREAD thread) {
       return;
     }
 
-    // The run started before its clock resolved. Tick 0 stands where the clock was
-    // found, `.metro`'s rule (issue #1692).
-    if (!beatBased) {
-      beatBase = clocks->ResolveBeat(bound);
-      beatBased = true;
-      emitted = 0;
-    }
+    FindBase();
 
     // The SetParams route into the multiplier and the division, which stores
     // from the audio thread and notifies nobody. Rebasing rather than rescaling
-    // keeps the phase, as it does in Retime.
+    // keeps the phase, as it does in Arrange.
     const double unit = UnitBeats();
     if (unit != gridBeats) {
       gridBeats = unit;
