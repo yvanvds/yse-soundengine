@@ -613,6 +613,7 @@ set(YSE_SRCS
   patcher/patcher.cpp
   patcher/patcherImplementation.cpp
   patcher/voiceSource.cpp
+  patcher/coldInt.cpp
   patcher/pHandle.cpp
   patcher/pObject.cpp
   patcher/pRegistry.cpp
@@ -818,6 +819,7 @@ set_source_files_properties(
   patcher/patcher.cpp
   patcher/patcherImplementation.cpp
   patcher/voiceSource.cpp
+  patcher/coldInt.cpp
   patcher/pObject.cpp
   patcher/pHandle.cpp
   patcher/pRegistry.cpp

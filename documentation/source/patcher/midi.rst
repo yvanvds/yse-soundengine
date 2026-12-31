@@ -674,6 +674,13 @@ All pair objects share a few rules:
   ``.midiparse``'s note outlet sends. So ``.midiparse`` → ``.stripnote`` is
   a single cord.
 - **Velocity 0 is a release**, everywhere.
+- **Two sources can play into one object at the same time**, such as the host
+  and a sequencer in the patch. A pitch plays with the velocity that was sent
+  in its own *logical event* (see :doc:`messages`). If there was none, it takes
+  the last velocity that came in, so a slider can set the velocity for a
+  sequencer. Two host calls are two events: if something else plays into the
+  same object, send each note as one list, ``60 100``. Between two calls the
+  velocity of another note can come in, and a release would then sound.
 
 A typical order is: note source → ``.sustain`` → ``.flush`` → a sender
 (``.noteon``, ``.midiformat``) → ``.midiflush`` → ``.midiout``. ``.flush``

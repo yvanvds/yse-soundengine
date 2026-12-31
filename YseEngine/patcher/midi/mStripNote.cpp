@@ -70,8 +70,7 @@ CONSTRUCT() {
   OUTLET_DOC(1, "velocity", "The velocity of a note-on; never 0.", "int");
 }
 
-void mStripNote::Play(int pitch, YSE::THREAD thread) {
-  const int noteVelocity = Velocity();
+void mStripNote::Play(int pitch, int noteVelocity, YSE::THREAD thread) {
   // Max's rule, and the entire object: "provided the velocity is not 0". A
   // release — a note-off, or the zero-velocity note-on every source folds one
   // into — stops here.
@@ -86,22 +85,22 @@ void mStripNote::Play(int pitch, YSE::THREAD thread) {
 
 INT_IN(IntIn) {
   if (inlet == 0) {
-    Play(value, thread);
+    Play(value, Velocity(), thread);
     return;
   }
   // Max's right inlet: the velocity for pitches arriving after it. Stored as
   // given — see the header on why nothing is clamped here.
-  velocity = value;
+  velocity.Set(value);
 }
 
 FLOAT_IN(FloatIn) {
   // Max converts a float to an int in both inlets. ExprToInt rather than a
   // cast: a value outside the int range is undefined behaviour to cast.
   if (inlet == 0) {
-    Play(ExprToInt(value), thread);
+    Play(ExprToInt(value), Velocity(), thread);
     return;
   }
-  velocity = ExprToInt(value);
+  velocity.Set(ExprToInt(value));
 }
 
 LIST_IN(ListIn) {
@@ -114,7 +113,7 @@ LIST_IN(ListIn) {
   if (!ReadNumericToken(value.c_str() + begin, length, number)) return;
 
   if (inlet != 0) {
-    velocity = ExprToInt(number);
+    velocity.Set(ExprToInt(number));
     return;
   }
 
@@ -123,16 +122,20 @@ LIST_IN(ListIn) {
   // exactly as if it had arrived at the right inlet first. That is what makes
   // one cord from `.midiparse`'s note outlet work, and it is the only way the
   // very first note can be filtered correctly. Further elements are ignored.
+  // The pitch keeps the velocity of its own list: another thread can store one
+  // in between.
+  int noteVelocity = Velocity();
   std::size_t secondBegin = 0;
   std::size_t secondEnd = 0;
   if (NextToken(value, end, secondBegin, secondEnd)) {
     float second = 0.f;
     if (ReadNumericToken(value.c_str() + secondBegin, secondEnd - secondBegin, second)) {
-      velocity = ExprToInt(second);
+      noteVelocity = ExprToInt(second);
+      velocity.Set(noteVelocity);
     }
   }
 
-  Play(ExprToInt(number), thread);
+  Play(ExprToInt(number), noteVelocity, thread);
 }
 
 #undef className

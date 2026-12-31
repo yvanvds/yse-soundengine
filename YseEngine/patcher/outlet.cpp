@@ -105,9 +105,13 @@ const std::vector<YSE::PATCHER::inlet*>& outlet::resolveTargets(const graphReadS
   return connections;
 }
 
+// Every send of a message is a dispatch frame, like an inlet's: when nothing is being
+// dispatched, all the cords of the outlet get one event and not one each (issue #1705).
+
 void outlet::SendBang(YSE::THREAD thread) {
   SendDepthGuard guard;
   if (!guard.allowed) return;
+  const messageEventScope event;
   const graphReadScope scope(owner);
   const auto& targets = resolveTargets(scope);
   for (unsigned int i = 0; i < targets.size(); i++) {
@@ -118,6 +122,7 @@ void outlet::SendBang(YSE::THREAD thread) {
 void outlet::SendFloat(float value, YSE::THREAD thread) {
   SendDepthGuard guard;
   if (!guard.allowed) return;
+  const messageEventScope event;
   const graphReadScope scope(owner);
   const auto& targets = resolveTargets(scope);
   for (unsigned int i = 0; i < targets.size(); i++) {
@@ -128,6 +133,7 @@ void outlet::SendFloat(float value, YSE::THREAD thread) {
 void outlet::SendInt(int value, YSE::THREAD thread) {
   SendDepthGuard guard;
   if (!guard.allowed) return;
+  const messageEventScope event;
   const graphReadScope scope(owner);
   const auto& targets = resolveTargets(scope);
   for (unsigned int i = 0; i < targets.size(); i++) {
@@ -138,6 +144,7 @@ void outlet::SendInt(int value, YSE::THREAD thread) {
 void outlet::SendList(const std::string& value, YSE::THREAD thread) {
   SendDepthGuard guard;
   if (!guard.allowed) return;
+  const messageEventScope event;
   const graphReadScope scope(owner);
   const auto& targets = resolveTargets(scope);
   for (unsigned int i = 0; i < targets.size(); i++) {
@@ -148,6 +155,7 @@ void outlet::SendList(const std::string& value, YSE::THREAD thread) {
 void outlet::SendMessage(const std::string& value, YSE::THREAD thread) {
   SendDepthGuard guard;
   if (!guard.allowed) return;
+  const messageEventScope event;
   const graphReadScope scope(owner);
   const auto& targets = resolveTargets(scope);
   for (unsigned int i = 0; i < targets.size(); i++) {

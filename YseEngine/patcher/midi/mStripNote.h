@@ -6,6 +6,7 @@
 // holds no port. It takes a pitch and a velocity and either passes them on or
 // does not, which is as useful in front of a patcher-built synth on a platform
 // with no MIDI hardware at all as it is in front of a hardware rack.
+#include "../coldInt.h"
 #include "../pObject.h"
 
 namespace YSE {
@@ -88,10 +89,13 @@ namespace YSE {
      *
      *  `Calculate()` does nothing — the object is driven entirely by its
      *  inlets, and one that emitted would fire a note on every DSP tick from a
-     *  stimulus no patch sent. The whole of the state is one atomic int, and
+     *  stimulus no patch sent. The whole of the state is the velocity, and
      *  every message path is a load, a compare and at most two sends: nothing
      *  allocates, takes a lock or blocks, which matters because an in-patcher
      *  dispatch runs on `T_DSP` and so routinely on the audio callback.
+     *
+     *  Two threads can send at the same time. Each pitch is tested against the
+     *  velocity of its own event (`coldInt.h`, issue #1705).
      */
     PATCHER_CLASS(mStripNote, YSE::OBJ::M_STRIPNOTE)
     _NO_MESSAGES
@@ -111,16 +115,15 @@ namespace YSE {
      *  same thing by sending a pitch.
      */
     int Velocity() const {
-      return (int)velocity.load();
+      return velocity.Get();
     }
 
   private:
     // The pitch half, which is the half that acts: pass the pair on, or drop it.
-    void Play(int pitch, YSE::THREAD thread);
+    void Play(int pitch, int noteVelocity, YSE::THREAD thread);
 
-    // Max's right inlet, read on every pitch and written from whichever thread
-    // sent one — the audio callback included — so atomic.
-    aInt velocity{0};
+    // Max's right inlet.
+    coldInt velocity;
   };
 
 } // namespace PATCHER

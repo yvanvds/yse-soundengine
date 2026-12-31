@@ -134,6 +134,9 @@ void mMidiInBase::Calculate(YSE::THREAD thread) {
   YSE::MIDI::inEvent event;
   while (budget > 0 && YSE::MIDI::InHub().TryPop(held, event)) {
     budget--;
+    // What one MIDI message sends from several outlets is one event, so a pitch keeps the
+    // velocity that came with it (issue #1705).
+    const messageEventScope oneMessage;
     Receive(event, thread);
   }
 }

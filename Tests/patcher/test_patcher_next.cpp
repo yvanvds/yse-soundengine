@@ -255,6 +255,35 @@ TEST_SUITE("patcher") {
     }
   }
 
+  TEST_CASE("next: what one outlet sends is one event, however many cords it has (#1705)") {
+    // A .metro on its timer, or a MIDI input: the send itself is where the event begins.
+    EventProbe one;
+    EventProbe two;
+    gNext source;
+    TestHelpers::Wire(source, 0, one);
+    TestHelpers::Wire(source, 0, two);
+    YSE::PATCHER::outlet& out = *source.GetOutlet(0);
+    std::uint64_t before = 0;
+    const auto check = [&] {
+      CHECK(one.last != 0);
+      CHECK(one.last == two.last);
+      CHECK(one.last != before);
+      before = one.last;
+    };
+    out.SendBang(YSE::T_GUI);
+    check();
+    out.SendInt(1, YSE::T_GUI);
+    check();
+    out.SendFloat(1.f, YSE::T_GUI);
+    check();
+    out.SendList("1 2", YSE::T_GUI);
+    check();
+    out.SendMessage("set 1", YSE::T_GUI);
+    check();
+    CHECK(two.count == 5);
+    CHECK(CurrentMessageEvent() == 0);
+  }
+
   TEST_CASE("next: the event survives an arbitrarily deep chain of boxes (#471)") {
     // Nesting, not fan-out: outer -> inner -> probe, so the recorded ids come
     // from three different depths of the same dispatch.

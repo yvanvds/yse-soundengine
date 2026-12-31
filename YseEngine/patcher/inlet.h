@@ -33,9 +33,10 @@ namespace YSE {
      *  dispatch that started it. Counting that nesting recovers Max's grouping
      *  exactly — the outermost inlet dispatch on a thread opens an event, every
      *  dispatch nested inside it shares that event, and the next outermost
-     *  dispatch opens a new one. So a ``.metro`` tick is one event, a
-     *  ``.trigger``'s whole right-to-left fan-out is one event, and two calls
-     *  from a host are two events.
+     *  dispatch opens a new one. A send that is part of no dispatch, such as a
+     *  timer's, opens one for all of its cords (issue #1705). So a ``.metro``
+     *  tick is one event, a ``.trigger``'s whole right-to-left fan-out is one
+     *  event, and two calls from a host are two events.
      *
      *  Ids are unique across threads and never reused, so two unrelated events
      *  can never compare equal. **0 is never a live event**: it is what the

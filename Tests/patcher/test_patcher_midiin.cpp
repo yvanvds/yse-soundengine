@@ -95,10 +95,12 @@ namespace {
   struct Tap : TestHelpers::SinkBase {
     std::vector<std::string>* log = nullptr;
     std::string tag;
+    std::uint64_t event = 0; // the last value came in with
 
     Tap() : SinkBase(false) {
       inputs.emplace_back(this, true, 0);
       inputs.back().RegisterInt([this](int v, int, YSE::THREAD) {
+        event = YSE::PATCHER::CurrentMessageEvent();
         if (log) log->push_back(tag + ":" + std::to_string(v));
       });
     }
@@ -863,6 +865,19 @@ TEST_SUITE("patcher") {
     CHECK(rig.log[0] == "o2:6");
     CHECK(rig.log[1] == "o1:100");
     CHECK(rig.log[2] == "o0:60");
+  }
+
+  TEST_CASE("notein: a MIDI message is one event, on all of its outlets (#1705)") {
+    Rig rig(YSE::OBJ::M_NOTEIN, "7");
+    std::uint64_t before = 0;
+    for (int note = 0; note < 2; note++) {
+      rig.WireAndBlock({0x90, 60, 100});
+      CHECK(rig.taps[0]->event != 0);
+      CHECK(rig.taps[0]->event != before);
+      CHECK(rig.taps[1]->event == rig.taps[0]->event);
+      CHECK(rig.taps[2]->event == rig.taps[0]->event);
+      before = rig.taps[0]->event;
+    }
   }
 
   TEST_CASE("notein: both spellings of a release report velocity 0 (#529)") {

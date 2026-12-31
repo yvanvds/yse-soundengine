@@ -124,6 +124,17 @@ the queue.
 long, and the channel is an atomic, so two threads can send at the same time. `.midiformat` refuses a message
 that comes back from its outlet by looking at what its own thread is sending from.
 
+None of that keeps together what comes in as two messages: a velocity on a cold inlet, and then the pitch that
+plays with it. Between the two another thread can store the velocity of its own note, and a note-off goes out as
+a note-on. In `.flush`, `.sustain`, `.poly`, `.borax`, `.stripnote` and `.makenote` the velocity is a
+[coldInt](../../YseEngine/patcher/coldInt.h) ([#1705](https://github.com/yvanvds/yse-soundengine/issues/1705)).
+A pitch gets the velocity that its own thread stored in the same event (`CurrentMessageEvent`), and without one
+the last velocity of any thread. The event and not the thread decides: a thread that set the velocity once would
+otherwise keep it whatever a slider does later, and a patch moves from one render thread to another. So what
+belongs together has to be one event: a send from an outlet opens one for all of its cords, and a MIDI input for
+each message it reports. Two calls from a host are two events. A host that is not the only one to play an object
+sends the note as a list.
+
 **Signal objects on a clock.** [patcher/time/signalClock.h](../../YseEngine/patcher/time/signalClock.h)
 / [.cpp](../../YseEngine/patcher/time/signalClock.cpp) is the bridge's per-block reader for
 signal objects (issue [#1278](https://github.com/yvanvds/yse-soundengine/issues/1278)): `~phasor`'s

@@ -697,6 +697,20 @@ TEST_SUITE("patcher") {
             reset();
           });
     }
+    // Each with a velocity of its own (#1705).
+    Meet(
+        rig.out, "borax, pairs",
+        Table({{"60 100"}, {"60 100", "60 0"}, {"62 0"}, {"bang"}},
+              {{"64 0"}, {"65 90"}, {"65 90", "65 0"}, {"bang"}}, steps),
+        [&] {
+          reset();
+          for (const char* text : {"62 80", "64 80"})
+            rig.Send(text);
+        },
+        [&] {
+          rig.out.Add("|");
+          reset();
+        });
   }
 
   TEST_CASE("midiparse, mpeparse: bytes that meet are all read (#1704)") {

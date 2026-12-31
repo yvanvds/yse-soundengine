@@ -197,7 +197,7 @@ INT_IN(IntIn) {
   }
   // Max's right inlet: the velocity for pitches arriving after it. Stored as
   // given — see the header on why nothing is clamped here.
-  velocity = value;
+  velocity.Set(value);
 }
 
 FLOAT_IN(FloatIn) {
@@ -207,7 +207,7 @@ FLOAT_IN(FloatIn) {
     Take({noteMessage::KIND::PLAY, ExprToInt(value), Velocity()}, thread);
     return;
   }
-  velocity = ExprToInt(value);
+  velocity.Set(ExprToInt(value));
 }
 
 LIST_IN(ListIn) {
@@ -219,7 +219,7 @@ LIST_IN(ListIn) {
   if (inlet != 0) {
     float number = 0.f;
     if (!ReadNumericToken(value.c_str() + begin, length, number)) return;
-    velocity = ExprToInt(number);
+    velocity.Set(ExprToInt(number));
     return;
   }
 
@@ -248,7 +248,7 @@ LIST_IN(ListIn) {
     float second = 0.f;
     if (ReadNumericToken(value.c_str() + secondBegin, secondEnd - secondBegin, second)) {
       noteVelocity = ExprToInt(second);
-      velocity = noteVelocity;
+      velocity.Set(noteVelocity);
     }
   }
 

@@ -7,6 +7,7 @@
 // and sends pitch/velocity pairs back out, which is as useful in front of a
 // patcher-built synth on a platform with no MIDI hardware at all as it is in
 // front of a hardware rack.
+#include "../coldInt.h"
 #include "../pObject.h"
 #include "noteTurns.h"
 
@@ -131,11 +132,11 @@ namespace YSE {
      *  Two messages can meet here on two threads. The one that comes second
      *  waits in a queue, and the thread that is busy carries it out after its
      *  own: see `noteTurns.h` for what that means, and for a queue that is full
-     *  (issue #1702). A pitch takes the velocity along that was stored when it
-     *  came in, and the pedal waits its turn as a note does, so a note-off that
-     *  came before a lift is held first and then released by it. With a full queue
-     *  the last position of the pedal is remembered, and whether it was up in
-     *  between. A `clear` is dropped then, so that a later lift still sends what is
+     *  (issue #1702). A pitch takes its velocity along, the one of its own event
+     *  (`coldInt.h`, issue #1705), and the pedal waits its turn as a note does, so a
+     *  note-off that came before a lift is held first and then released by it. With a
+     *  full queue the last position of the pedal is remembered, and whether it was up
+     *  in between. A `clear` is dropped then, so that a later lift still sends what is
      *  held.
      *
      *  A patch that wires an outlet back into the left inlet, which a pedal lift
@@ -196,7 +197,7 @@ namespace YSE {
      *  patch sees the same thing by sending a pitch.
      */
     int Velocity() const {
-      return (int)velocity.load();
+      return velocity.Get();
     }
 
     /** @brief Whether the pedal is down — Max's right inlet and its `sustain`
@@ -257,10 +258,8 @@ namespace YSE {
     // count. A pitch outside 0-127 is never held; see the class notes.
     void Mark(int pitch, bool on);
 
-    // Max's middle inlet, read on every pitch and written from whichever thread
-    // sent one — the audio callback included — so atomic. Outside the guard, so
-    // storing a velocity never fails.
-    aInt velocity{0};
+    // Max's middle inlet. Outside the guard, so storing a velocity never fails.
+    coldInt velocity;
 
     // The pedal. Written under the guard, but for a lift that comes back from an
     // outlet: see the class notes.

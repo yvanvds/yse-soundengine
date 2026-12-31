@@ -7,6 +7,7 @@
 // and sends pitch/velocity pairs back out, which is as useful in front of a
 // patcher-built synth on a platform with no MIDI hardware at all as it is in
 // front of a hardware rack.
+#include "../coldInt.h"
 #include "../pObject.h"
 #include "noteTurns.h"
 
@@ -121,8 +122,8 @@ namespace YSE {
      *  Two messages can meet here on two threads. The one that comes second
      *  waits in a queue, and the thread that is busy carries it out after its
      *  own: see `noteTurns.h` for what that means, and for a queue that is full
-     *  (issue #1702). A pitch takes the velocity along that was stored when it
-     *  came in. A `clear` that finds the queue full is dropped, so that a later
+     *  (issue #1702). A pitch takes its velocity along, the one of its own event
+     *  (`coldInt.h`, issue #1705). A `clear` that finds the queue full is dropped, so that a later
      *  bang still releases what is held.
      *
      *  A patch that wires an outlet back into the left inlet, which a flush would
@@ -180,7 +181,7 @@ namespace YSE {
      *  sees the same thing by sending a pitch.
      */
     int Velocity() const {
-      return (int)velocity.load();
+      return velocity.Get();
     }
 
     /** @brief Notes currently sounding: what the next bang would release.
@@ -231,10 +232,8 @@ namespace YSE {
     // outside 0-127 is not tracked; see the class notes.
     void Mark(int pitch, bool on);
 
-    // Max's right inlet, read on every pitch and written from whichever thread
-    // sent one — the audio callback included — so atomic. Outside the guard, so
-    // storing a velocity never fails.
-    aInt velocity{0};
+    // Max's right inlet. Outside the guard, so storing a velocity never fails.
+    coldInt velocity;
 
     // What is sounding. Fixed size and allocated with the object: this is
     // written from the audio thread, where a set that could rehash or grow has

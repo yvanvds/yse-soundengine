@@ -7,6 +7,7 @@
 // cords and reports numbers about them, which is as useful over a generative
 // patch driving `.noteon` on a platform with no MIDI hardware at all as it is
 // over a keyboard.
+#include "../coldInt.h"
 #include "../pObject.h"
 #include "noteTurns.h"
 
@@ -189,17 +190,17 @@ namespace YSE {
      *
      *  Two messages can meet here on two threads. The one that comes second
      *  waits in a queue, and the thread that is busy carries it out after its own:
-     *  see `noteTurns.h` for what that means (issue #1704). It keeps the velocity
-     *  that was stored and the time it was when it came in. When the queue is full
-     *  a note-off is counted for its key and measured a moment later, once the
-     *  queue is empty, and a reset is remembered. A note-off outside 0-127 has no
-     *  counter and then ends every note outside that range. A note-on or a `delta`
-     *  is dropped and counted.
+     *  see `noteTurns.h` for what that means (issue #1704). It keeps the time it
+     *  was when it came in and its velocity, which is the one of its own event
+     *  (`coldInt.h`, issue #1705). When the queue is full a note-off is counted for
+     *  its key and measured a moment later, once the queue is empty, and a reset is
+     *  remembered. A note-off outside 0-127 has no counter and then ends every note
+     *  outside that range. A note-on or a `delta` is dropped and counted.
      *
      *  A patch that wires an outlet back into an inlet, which a reset would
      *  otherwise recurse through, is refused and counted on `Dropped()`: the table
-     *  is being walked at that moment. The velocity is atomic and sits outside the
-     *  guard, so storing one never fails.
+     *  is being walked at that moment. The velocity sits outside the guard, so
+     *  storing one never fails.
      *
      *  `Calculate()` does nothing: the object is driven entirely by its inlets,
      *  and one that emitted would report a note on every DSP tick that nobody
@@ -236,7 +237,7 @@ namespace YSE {
      *  Diagnostics and tests; a patch sees the same thing by sending a pitch.
      */
     int Velocity() const {
-      return (int)velocity.load();
+      return velocity.Get();
     }
 
     /** @brief Note-ons received since the last reset — the serial the next one
@@ -328,8 +329,8 @@ namespace YSE {
 
     // Carried out now, or left for the thread that is busy here.
     void Take(const Message& message, YSE::THREAD thread);
-    // The pitch half, which is the half that acts, with the stored velocity.
-    void Play(int pitch, YSE::THREAD thread);
+    // The pitch half, which is the half that acts.
+    void Play(int pitch, int noteVelocity, YSE::THREAD thread);
 
     // The guard is held in all that follow. `now` is when the message came in.
     void Carry(const Message& message, YSE::THREAD thread);
@@ -360,10 +361,8 @@ namespace YSE {
     // clock.
     void ResetAll(std::int64_t now, YSE::THREAD thread);
 
-    // Max's middle inlet, read on every pitch and written from whichever thread
-    // sent one — the audio callback included — so atomic. Outside the guard, so
-    // storing a velocity never fails.
-    aInt velocity{0};
+    // Max's middle inlet. Outside the guard, so storing a velocity never fails.
+    coldInt velocity;
 
     // The table. Fixed size and allocated with the object: this is written from
     // the audio thread, where a table that could grow has no place.

@@ -495,6 +495,7 @@ set(YSE_TEST_SOURCES
   patcher/test_patcher_clocker.cpp
   patcher/test_patcher_collisions.cpp
   patcher/test_patcher_either_order.cpp
+  patcher/test_patcher_note_pairs.cpp
   patcher/test_patcher_timer.cpp
   patcher/test_patcher_slide.cpp
   patcher/test_patcher_expr.cpp
@@ -1977,6 +1978,7 @@ set_source_files_properties(
   patcher/test_patcher_clocker.cpp
   patcher/test_patcher_collisions.cpp
   patcher/test_patcher_either_order.cpp
+  patcher/test_patcher_note_pairs.cpp
   patcher/test_patcher_timer.cpp
   patcher/test_patcher_slide.cpp
   patcher/test_patcher_expr.cpp

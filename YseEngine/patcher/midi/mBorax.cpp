@@ -235,8 +235,8 @@ void mBorax::NoteOff(int pitch, std::int64_t now, YSE::THREAD thread) {
   EmitNote(found, 0, thread);
 }
 
-void mBorax::Play(int pitch, YSE::THREAD thread) {
-  Take({Message::KIND::NOTE, pitch, Velocity(), NowNs()}, thread);
+void mBorax::Play(int pitch, int noteVelocity, YSE::THREAD thread) {
+  Take({Message::KIND::NOTE, pitch, noteVelocity, NowNs()}, thread);
 }
 
 void mBorax::Take(const Message& message, YSE::THREAD thread) {
@@ -355,22 +355,22 @@ BANG_IN(Reset) {
 
 INT_IN(IntIn) {
   if (inlet == 0) {
-    Play(value, thread);
+    Play(value, Velocity(), thread);
     return;
   }
   // Max's middle inlet: the velocity for pitches arriving after it. Stored as
   // given — see the header on why nothing is clamped here.
-  velocity = value;
+  velocity.Set(value);
 }
 
 FLOAT_IN(FloatIn) {
   // Max converts a float to an int in both inlets. ExprToInt rather than a cast:
   // a value outside the int range is undefined behaviour to cast.
   if (inlet == 0) {
-    Play(ExprToInt(value), thread);
+    Play(ExprToInt(value), Velocity(), thread);
     return;
   }
-  velocity = ExprToInt(value);
+  velocity.Set(ExprToInt(value));
 }
 
 LIST_IN(ListIn) {
@@ -382,7 +382,7 @@ LIST_IN(ListIn) {
   if (inlet != 0) {
     float number = 0.f;
     if (!ReadNumericToken(value.c_str() + begin, length, number)) return;
-    velocity = ExprToInt(number);
+    velocity.Set(ExprToInt(number));
     return;
   }
 
@@ -402,16 +402,20 @@ LIST_IN(ListIn) {
   // exactly as if it had arrived at the middle inlet first. That is what makes
   // one cord from `.midiparse`'s note outlet work, and it is the only way the
   // very first note can be measured correctly. Further elements are ignored.
+  // The pitch keeps the velocity of its own list: another thread can store one
+  // in between.
+  int noteVelocity = Velocity();
   std::size_t secondBegin = 0;
   std::size_t secondEnd = 0;
   if (NextToken(value, end, secondBegin, secondEnd)) {
     float second = 0.f;
     if (ReadNumericToken(value.c_str() + secondBegin, secondEnd - secondBegin, second)) {
-      velocity = ExprToInt(second);
+      noteVelocity = ExprToInt(second);
+      velocity.Set(noteVelocity);
     }
   }
 
-  Play(ExprToInt(pitch), thread);
+  Play(ExprToInt(pitch), noteVelocity, thread);
 }
 
 #undef className

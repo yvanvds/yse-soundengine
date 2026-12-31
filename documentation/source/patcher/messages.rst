@@ -242,12 +242,12 @@ message box are one event, however long the patch takes to process them.
 
 The patcher has no scheduler to group messages by, but synchronous dispatch
 gives the same grouping. Everything a stimulus causes runs inside the call
-that started it. Each inlet dispatch opens a *dispatch frame*. The outermost
-frame on a thread starts a new event, and every frame nested inside it belongs
-to that event. The engine exposes the current event as
-``YSE::PATCHER::CurrentMessageEvent()`` in ``inlet.h``. It returns a 64-bit
-id that is unique across threads and never reused, and it returns 0 when no
-dispatch is in progress. So:
+that started it. Each inlet dispatch, and each send from an outlet, opens a
+*dispatch frame*. The outermost frame on a thread starts a new event, and every
+frame nested inside it belongs to that event. The engine exposes the current
+event as ``YSE::PATCHER::CurrentMessageEvent()`` in ``inlet.h``. It returns a
+64-bit id that is unique across threads and never reused, and it returns 0
+when no dispatch is in progress. So:
 
 - two host calls are two events, however close together they come;
 - the whole right-to-left fan-out of one ``.trigger`` is one event;
@@ -261,7 +261,7 @@ counts as one new event, not as several unrelated ones. Audio buffers do not
 open a frame. A control message sent from a signal object's handler starts its
 own event.
 
-Two objects depend on this:
+These objects depend on this:
 
 ``.next``
    Sends a bang from its left outlet for the first message of an event, and
@@ -289,6 +289,12 @@ Two objects depend on this:
    event, and a ``.next`` downstream of it sees one separated message and the
    rest continued. With a delay argument the release is deferred, and it
    still arrives as one fresh event.
+
+``.makenote``, ``.stripnote``, ``.flush``, ``.sustain``, ``.poly``, ``.borax``
+   Take a note over two inlets: a velocity, which is stored, and then a
+   pitch. A pitch plays with the velocity that was sent in its own event. If
+   there was none, it takes the last velocity that came in, whoever sent it.
+   See *Handling notes* in :doc:`midi`.
 
 Selector matching: .sel, .route and .routepass
 ----------------------------------------------

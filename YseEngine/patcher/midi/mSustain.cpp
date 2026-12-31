@@ -243,7 +243,7 @@ INT_IN(IntIn) {
   if (inlet == 1) {
     // Max's middle inlet: the velocity for pitches arriving after it. Stored as
     // given — see the header on why nothing is clamped here.
-    velocity = value;
+    velocity.Set(value);
     return;
   }
   SetPedal(value != 0, thread);
@@ -257,7 +257,7 @@ FLOAT_IN(FloatIn) {
     return;
   }
   if (inlet == 1) {
-    velocity = ExprToInt(value);
+    velocity.Set(ExprToInt(value));
     return;
   }
   SetPedal(ExprToInt(value) != 0, thread);
@@ -273,7 +273,7 @@ LIST_IN(ListIn) {
     float number = 0.f;
     if (!ReadNumericToken(value.c_str() + begin, length, number)) return;
     if (inlet == 1) {
-      velocity = ExprToInt(number);
+      velocity.Set(ExprToInt(number));
       return;
     }
     SetPedal(ExprToInt(number) != 0, thread);
@@ -322,7 +322,7 @@ LIST_IN(ListIn) {
     float second = 0.f;
     if (ReadNumericToken(value.c_str() + secondBegin, secondEnd - secondBegin, second)) {
       noteVelocity = ExprToInt(second);
-      velocity = noteVelocity;
+      velocity.Set(noteVelocity);
     }
   }
 
