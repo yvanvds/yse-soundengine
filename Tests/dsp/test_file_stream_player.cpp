@@ -24,6 +24,7 @@
 #include <thread>
 #include <vector>
 #include <sndfile.hh>
+#include "dsp/routing/signalBus.hpp"
 #include "dsp/sampling/fileStreamPlayer.hpp"
 #include "headers/constants.hpp"
 #include "internal/global.h"
@@ -790,6 +791,51 @@ TEST_SUITE("dsp") {
     one();
     CHECK(one.cueList() != table);
     CHECK_FALSE(one.hasCue(3));
+  }
+
+  TEST_CASE("fileStreamPlayer: whether the table had changed when the block began (#1695)") {
+    using YSE::DSP::signalBus;
+    ScopedSampleRate rate(1000);
+    TempFolder dir("yse_fsp_before_1695");
+    WriteRamp(dir / "a.wav", 5000);
+    const std::shared_ptr<fileStreamCues> table = fileStreamCues::acquire("before_1695");
+    fileStreamPlayer p;
+    p.cueList(table);
+    p();
+    CHECK(table->versionBeforeBlock() == 0);
+    CHECK_FALSE(p.staleBeforeBlock());
+
+    // Changes in a block do not count in that block, however many there are.
+    signalBus::advance();
+    REQUIRE(table->preload(2, dir / "a.wav"));
+    REQUIRE(table->preload(3, dir / "a.wav"));
+    CHECK(table->version() == 2);
+    CHECK(table->versionBeforeBlock() == 0);
+    CHECK(p.stale());
+    CHECK_FALSE(p.staleBeforeBlock());
+
+    // They do in the next one, and one that comes in that one does not take them away.
+    signalBus::advance();
+    CHECK(table->versionBeforeBlock() == 2);
+    CHECK(p.staleBeforeBlock());
+    REQUIRE(table->remove(3));
+    CHECK(table->versionBeforeBlock() == 2);
+    CHECK(p.staleBeforeBlock());
+
+    // sync() opens the table as it is now, which is newer than it was before the block.
+    CHECK(p.sync());
+    CHECK_FALSE(p.staleBeforeBlock());
+    CHECK(p.hasCue(2)); // it has taken the streams
+    CHECK_FALSE(p.hasCue(3));
+    signalBus::advance();
+    CHECK(table->versionBeforeBlock() == 3);
+    CHECK_FALSE(p.staleBeforeBlock());
+
+    // The changes between two blocks count in the second one.
+    signalBus::advance();
+    REQUIRE(table->remove(2));
+    signalBus::advance();
+    CHECK(p.staleBeforeBlock());
   }
 
   TEST_CASE("fileStreamPlayer: close and clear (#1155)") {

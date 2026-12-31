@@ -454,8 +454,8 @@ void gSeq::BaseTicks(clockBridge::Handle bound) {
 
   double beat = 0.0;
   // An unresolved binding has no beat to take. SyncTicks then baselines at the
-  // first wakeup that finds one instead, which is the moment the clock starts
-  // existing — `messageScheduler`'s ResolveBeat rule, for the same reason.
+  // beat the clock is found at — `messageScheduler`'s ResolveBeat rule, for the
+  // same reason.
   if (!clocks->Beat(bound, beat)) return;
   BaseTicksAt(beat);
 }
@@ -469,9 +469,11 @@ void gSeq::SyncTicks(clockBridge::Handle bound) {
   // arm stays live and the bridge's own Poll is what makes the name resolve.
   if (!clocks->Beat(bound, beat)) return;
 
-  // The playback started before its clock resolved; this is the wakeup that
-  // found it.
-  if (!tickBased) BaseTicksAt(beat);
+  // The playback started before its clock resolved. Tick 0 stands where the clock
+  // was found, which is what this wakeup was counted from; taking its own beat
+  // would lose a tick (issue #1692). `bound` is always the one that was waited
+  // for: SetClock takes a new baseline with the guard held.
+  if (!tickBased) BaseTicksAt(clocks->ResolveBeat(bound));
 
   double elapsed = (beat - tickBase) * (double)TICKS_PER_BEAT;
   // Also the NaN case, no comparison accepting one. A beat position that went

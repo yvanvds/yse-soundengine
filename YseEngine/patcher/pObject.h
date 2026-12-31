@@ -181,9 +181,12 @@ namespace YSE {
       // voice does change the store. Every object that writes into a
       // `storeBinding` from a message asks this first, also for a change that can
       // be made twice, because later ones may have been made in between. Any
-      // thread.
+      // thread. The answer can depend on what another sound did in this block, so in
+      // an offline render it waits for its turn, as the change itself does.
       template <class Binding> bool LeavesToSource(const Binding& store) const {
-        return store.Shared() && LeavesToSource(store->starts);
+        if (!store.Shared()) return false;
+        store.AwaitTurn();
+        return LeavesToSource(store->starts);
       }
 
       // Which object this is for a `startWrites` (issue #1577): itself, or the one

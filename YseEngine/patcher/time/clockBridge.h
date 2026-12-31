@@ -48,6 +48,12 @@ namespace YSE {
      *    manager's mutex — ``lookup`` — and publishes the resulting
      *    ``domainClock*`` into the slot with a release store.
      *
+     *    In an **offline session** nothing plays in real time, so there ``Bind``
+     *    does the lookup itself (issue #1688). With the pool, an object that is
+     *    started right after its ``clock <name>`` finds the clock or not,
+     *    depending on the speed of the machine. A name without a clock waits for
+     *    ``Poll``, as below.
+     *
      *  - **Reading is wait-free.** ``Beat`` is one acquire load of the slot's
      *    clock pointer and one acquire load of the clock's published beat.
      *    ``false`` while the binding is unresolved, which is what a deadline
@@ -62,7 +68,9 @@ namespace YSE {
      *    from a handler that turns out to be on the audio callback without a
      *    tempo implementation of its own. What still needs the manager's mutex
      *    is *creating* a clock, which is a control-thread act done once, at
-     *    ``SetParent`` — see ``gTransport``.
+     *    ``SetParent`` — see ``gTransport``. When several patchers write in one
+     *    block, the last one counts; in an offline render the clock puts them in
+     *    the order of the render graph for that, under a lock (issue #1694).
      *
      *  ### Bindings are permanent, and that is the point
      *
@@ -109,7 +117,7 @@ namespace YSE {
      *  due, which is the same answer this bridge already gives for a clock that
      *  does not exist.
      *
-     *  The share is taken on the background pool, in the resolve job, and
+     *  The share is taken where the name is looked up (see above), and
      *  released in ``~clockBridge`` after ``WaitIdle``. No read path ever
      *  copies or drops it, so no refcount operation lands on the audio thread
      *  and ``Beat`` stays two acquire loads.
@@ -157,13 +165,13 @@ namespace YSE {
 
       /**
        *  @brief Bind the domain clock called @p name. Any thread; wait-free; no
-       *         allocation.
+       *         allocation. In an offline session it looks the clock up before it
+       *         returns, under the manager's mutex.
        *
        *  Returns the handle already held for that name when there is one, a
        *  fresh handle otherwise, and 0 when @p name is empty, longer than
        *  ``NAME_CAPACITY - 1``, or the table is full. Never fails because the
-       *  clock does not exist — that is only discovered on the background pool
-       *  and reported by ``Beat`` answering false.
+       *  clock does not exist — that is reported by ``Beat`` answering false.
        */
       Handle Bind(const char* name, std::size_t length);
 
@@ -188,7 +196,7 @@ namespace YSE {
 
       /**
        *  @brief Ask the bound clock to reach @p bpm over @p rampSeconds
-       *         (0 = instant). Any thread; wait-free.
+       *         (0 = instant). Any thread; wait-free on a device.
        *
        *  The **write** half of the bridge (issue #513), and the only one there
        *  is: ``.transport`` drives a clock through here rather than through a
@@ -259,7 +267,7 @@ namespace YSE {
       //
       // `name` is written only in CLAIMED and read only once BOUND, so it is
       // never touched concurrently. `clock` and `resolveBeat` are written by
-      // the resolve job and read by everyone, so they are atomics.
+      // Resolve and read by everyone, so they are atomics.
       static constexpr std::uint32_t STATE_FREE = 0;
       static constexpr std::uint32_t STATE_CLAIMED = 1;
       static constexpr std::uint32_t STATE_BOUND = 2;
@@ -294,9 +302,9 @@ namespace YSE {
         std::atomic<double> resolveBeat{0.0};
         // This binding's share of the clock's lifetime (issue #707) — what
         // makes the raw pointer above safe to read after a destroyClock.
-        // Written once by the resolve job (which never runs twice over for one
-        // slot, since ArmResolve refuses a queued job and RunSlot returns early
-        // once `clock` is set) and read by nobody: it exists to be held. The
+        // Written once by Resolve (the job never runs twice over for one slot,
+        // since ArmResolve refuses a queued job and RunSlot returns early once
+        // `clock` is set) and read by nobody: it exists to be held. The
         // destructor joins before any slot is torn down, so releasing it there
         // needs no synchronisation of its own. Never touched on a read path,
         // so `Beat` stays two acquire loads.
@@ -307,8 +315,13 @@ namespace YSE {
         resolveJob job;
       };
 
-      // Background pool: look @p entry's name up and publish the result.
+      // Background pool: Resolve @p entry unless it is already.
       void RunSlot(Entry& entry);
+
+      // Look the entry's name up and publish the result. Takes the clock manager's
+      // mutex. One thread at a time: the slot's job, or in an offline session the
+      // thread that claimed the slot, before anyone else sees it.
+      static void Resolve(Entry& entry);
 
       // Push slot @p index's resolve job onto the background pool unless it is
       // already there. Wait-free; safe on the audio callback.

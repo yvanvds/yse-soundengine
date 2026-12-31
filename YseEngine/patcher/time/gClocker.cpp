@@ -233,7 +233,7 @@ bool gClocker::ReadBeat(YSE::THREAD thread, double& beat) const {
   // the name lookup takes the clock manager's mutex. Off the callback this
   // thread may take that mutex itself, which is what lets a run started in the
   // same breath as `clock <name>` have a baseline at all. On the callback there
-  // is simply nothing to report; the first report that finds a clock adopts a
+  // is simply nothing to report; the first report that finds a clock sets the
   // baseline instead. `.timer`'s fallback (#506), and its reasoning.
   if (OnAudioThread(thread)) return false;
   const char* name = clocks->NameOf(bound);
@@ -375,6 +375,7 @@ void gClocker::ArmNext(clockBridge::Handle bound) {
   if (scheduler == nullptr) return;
 
   CancelWakeup();
+  if (!beatBased) awaited = bound;
 
   double ahead = gridBeats;
   double beat = 0.0;
@@ -413,7 +414,7 @@ void gClocker::StartBeats(clockBridge::Handle bound) {
   double beat = 0.0;
   // Grid point 0 stands on the beat this message landed on, so the run begins
   // where the message did. An unresolved binding has no beat to take; the first
-  // wakeup that finds a clock takes it instead.
+  // wakeup then takes the beat the clock was found at.
   if (ReadBeatFast(beat)) {
     beatBase = beat;
     beatBased = true;
@@ -675,15 +676,17 @@ void gClocker::Report(YSE::THREAD thread) {
   double beats = 0.0;
   bool haveBeats = false;
   double beat = 0.0;
-  if (ReadBeatFast(beat)) {
+  const clockBridge* clocks = Clocks();
+  const clockBridge::Handle bound = binding.load(std::memory_order_relaxed);
+  if (clocks != nullptr && clocks->Beat(bound, beat)) {
     double base = baseBeat.load(std::memory_order_relaxed);
     if (std::isnan(base)) {
       // The run began before its clock resolved, or before anything created it.
-      // This report is where the beat measurement starts — the same rule
-      // `.metro` applies to its grid, for the same reason: the alternative is
-      // a run that never reports beats at all because it was a moment early.
-      baseBeat.store(beat, std::memory_order_relaxed);
-      base = beat;
+      // The beats are measured from where it was found, as the grid is (issue
+      // #1692). Exchanged rather than stored: a `clock` or a `reset` on another
+      // thread may have just set a baseline, and that one stays.
+      const double found = clocks->ResolveBeat(bound);
+      if (baseBeat.compare_exchange_strong(base, found, std::memory_order_relaxed)) base = found;
     }
     beats = beat - base;
     haveBeats = true;
@@ -761,10 +764,11 @@ void gClocker::DeliverDeferred(const deferredMessage& msg, YSE::THREAD thread) {
       return;
     }
 
-    // The run started before its clock resolved; this is the wakeup that found
-    // it, and grid point 0 stands here.
+    // The run started before its clock resolved. Grid point 0 stands where the
+    // clock was found, `.metro`'s rule (issue #1692).
     if (!beatBased) {
-      beatBase = beat;
+      const clockBridge* clocks = Clocks();
+      beatBase = clocks != nullptr && bound == awaited ? clocks->ResolveBeat(bound) : beat;
       beatBased = true;
       emitted = 0;
     }

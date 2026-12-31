@@ -1,4 +1,6 @@
 #pragma once
+#include "storeUsers.h"
+#include <algorithm>
 #include <atomic>
 #include <cstddef>
 #include <memory>
@@ -7,6 +9,7 @@
 #include <thread>
 #include <unordered_map>
 #include <utility>
+#include <vector>
 
 namespace YSE {
   namespace PATCHER {
@@ -64,8 +67,9 @@ namespace YSE {
      *    with ``patcherImplementation::ScopedAddress``; this file only maps
      *    strings to storage.
      *
-     *  What ``Store`` itself must provide is only default-constructibility. The
-     *  real-time discipline lives there rather than here: a store reached from a
+     *  What ``Store`` itself must provide is a default constructor and a
+     *  ``storeUsers users``, which says whether other patches use it (issue #1689).
+     *  The real-time discipline lives there rather than here: a store reached from a
      *  message path is expected to be a table allocated whole in its constructor
      *  plus ``.value``'s non-blocking ``busy`` guard, so that a registry lookup
      *  happens once on the control thread and every later access is a pointer
@@ -84,14 +88,23 @@ namespace YSE {
       template <class Store> struct registry {
         std::mutex mutex;
         std::unordered_map<std::string, std::weak_ptr<Store>> stores;
+        // One for each storeFinder: how the addresses it can ask for begin, and for
+        // which patch.
+        std::vector<std::pair<std::string, const storeUser*>> finders;
       };
+
+      inline bool BeginsWith(const std::string& address, const std::string& prefix) {
+        return address.compare(0, prefix.size(), prefix) == 0;
+      }
 
       // Function-local so the map is built on first use rather than during
       // static initialisation, and so one instance exists per Store across every
-      // translation unit that names it.
+      // translation unit that names it. Never destroyed, so a storeFinder that goes
+      // during static destruction still finds it.
       template <class Store> registry<Store>& Registry() {
-        static registry<Store> instance;
-        return instance;
+        static registry<Store>* const instance =
+            new registry<Store>(); // NOLINT(cppcoreguidelines-owning-memory): leaked on purpose
+        return *instance;
       }
 
       // Expired entries are cheap to leave and cheap to sweep, so they are swept
@@ -172,6 +185,9 @@ namespace YSE {
       if (reg.stores.size() >= NAMED_STORE::kPruneThreshold) NAMED_STORE::PruneExpired(reg);
 
       std::shared_ptr<Store> store = LeaseStore(std::make_shared<Store>());
+      for (const auto& finder : reg.finders) {
+        if (NAMED_STORE::BeginsWith(address, finder.first)) store->users.Add(finder.second);
+      }
       reg.stores[address] = store;
       created = true;
       return store;
@@ -185,7 +201,8 @@ namespace YSE {
      *  thread, or a background task that resolves a name it was handed
      *  (``~stretch``'s ``dictionary``, #1285). A task that finds a store
      *  holds it for as long as it reads, so the store outlives the objects
-     *  that named it until the task lets go.
+     *  that named it until the task lets go. The object that asks for such a
+     *  task has a ``storeFinder``.
      */
     template <class Store> std::shared_ptr<Store> FindNamedStore(const std::string& address) {
       NAMED_STORE::registry<Store>& reg = NAMED_STORE::Registry<Store>();
@@ -216,6 +233,60 @@ namespace YSE {
      */
     void RetireStore(pObject* parent, std::shared_ptr<const void> memory);
 
+    /** @brief Who uses a store when an object of the patcher @p parent does (issue
+     *         #1689): the patch and its synth voices are one. Null without a patcher. */
+    const storeUser* UserOf(pObject* parent);
+
+    /** @brief ``renderScheduler::awaitTurn()``: in an offline render, wait until the
+     *         sounds that come before this one are done. Does nothing on a device. */
+    void AwaitStoreTurn();
+
+    /**
+     *  @brief For an object that has no store of its own but has a task look one up
+     *         by a name that a message gives (``FindNamedStore``): its patch counts
+     *         as a user of every store that it could find (issue #1689).
+     */
+    template <class Store> class storeFinder {
+    public:
+      storeFinder() = default;
+      ~storeFinder() {
+        Bind(std::string(), nullptr);
+      }
+      storeFinder(const storeFinder&) = delete;
+      storeFinder& operator=(const storeFinder&) = delete;
+      storeFinder(storeFinder&&) = delete;
+      storeFinder& operator=(storeFinder&&) = delete;
+
+      // It asks for addresses that begin with `prefix` from here on; for none when
+      // that is empty. Control thread.
+      void Bind(std::string prefix, pObject* parent) {
+        NAMED_STORE::registry<Store>& reg = NAMED_STORE::Registry<Store>();
+        const std::scoped_lock lock(reg.mutex);
+        if (!prefix_.empty()) {
+          ForEach(reg, [this](Store& store) { store.users.Remove(user_); });
+          reg.finders.erase(
+              std::find(reg.finders.begin(), reg.finders.end(), std::make_pair(prefix_, user_)));
+        }
+        prefix_ = std::move(prefix);
+        user_ = UserOf(parent);
+        if (prefix_.empty()) return;
+        ForEach(reg, [this](Store& store) { store.users.Add(user_); });
+        reg.finders.emplace_back(prefix_, user_);
+      }
+
+    private:
+      template <class Do> void ForEach(NAMED_STORE::registry<Store>& reg, Do&& action) {
+        for (const auto& entry : reg.stores) {
+          if (!NAMED_STORE::BeginsWith(entry.first, prefix_)) continue;
+          if (const std::shared_ptr<Store> store = entry.second.lock()) action(*store);
+        }
+      }
+
+      // Control thread only.
+      std::string prefix_;
+      const storeUser* user_ = nullptr;
+    };
+
     /**
      *  @brief An object's store, replaceable while messages use it
      *         (issue #1427).
@@ -238,10 +309,18 @@ namespace YSE {
      *    pin, which every message is.
      *
      *  Reading through it without the guard is for the control thread.
+     *
+     *  In an offline render, whoever takes the guard first waits for its turn when
+     *  other sounds use the store too (issue #1689, ``AwaitTurn``), so what one patch
+     *  writes in a block is there for the same others in every render, and no message
+     *  is lost because two of them meet.
      */
     template <class Store> class storeBinding {
     public:
       storeBinding() = default;
+      ~storeBinding() {
+        if (Shared()) owned_->users.Remove(user_.load(std::memory_order_relaxed));
+      }
       storeBinding(const storeBinding&) = delete;
       storeBinding& operator=(const storeBinding&) = delete;
       storeBinding(storeBinding&&) = delete;
@@ -273,9 +352,24 @@ namespace YSE {
         return get() != nullptr;
       }
 
+      // For a message that is about to use the store: in an offline render, wait
+      // until every sound before this one is done, unless this is the only sound that
+      // uses it (issue #1689). TryHold() does it, so only what reads the store without
+      // the guard calls this. Any thread, on the terms of get(); never waits on a
+      // device.
+      void AwaitTurn() const {
+        if (!Shared()) return;
+        const storeUser* const user = user_.load(std::memory_order_relaxed);
+        if (get()->users.Several() ||
+            (user != nullptr && user->players.load(std::memory_order_relaxed) > 1))
+          AwaitStoreTurn();
+      }
+
       // The bound store with its `busy` flag taken, or null when another thread
-      // had it. Any thread; never waits. The caller clears the flag.
+      // had it. Any thread; never waits but for AwaitTurn(). The caller clears the
+      // flag.
       Store* TryHold() const {
+        AwaitTurn();
         Store* const store = get();
         if (store->busy.exchange(true, std::memory_order_acquire)) return nullptr;
         if (get() == store) return store;
@@ -299,11 +393,16 @@ namespace YSE {
       // Hold(), which it uses on the old store.
       void Bind(std::shared_ptr<Store> next, pObject* parent) {
         const bool shared = std::get_deleter<storeLease<Store>>(next) != nullptr;
+        const bool wasShared = Shared();
+        const storeUser* const user = UserOf(parent);
+        const storeUser* const wasUser = user_.exchange(user, std::memory_order_relaxed);
+        if (shared) next->users.Add(user);
         if (owned_ != nullptr) {
           Store* const old = Hold();
           shared_.store(shared, std::memory_order_relaxed);
           live_.store(next.get(), std::memory_order_seq_cst);
           old->busy.store(false, std::memory_order_release);
+          if (wasShared) old->users.Remove(wasUser);
           RetireStore(parent, StoreMemory(owned_));
         } else {
           shared_.store(shared, std::memory_order_relaxed);
@@ -322,6 +421,8 @@ namespace YSE {
     private:
       std::atomic<Store*> live_{nullptr};
       std::atomic<bool> shared_{false};
+      // Who this is in the `users` of the store. Outlives this: it is the patcher's.
+      std::atomic<const storeUser*> user_{nullptr};
       // Control thread only.
       std::shared_ptr<Store> owned_;
     };

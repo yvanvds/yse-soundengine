@@ -1,6 +1,7 @@
 #include "dSfplay.h"
 #include "sfCues.h"
 #include "../../dsp/sampling/nameHolder.hpp"
+#include "../../synth/sampleStream.h"
 #include <algorithm>
 #include <cmath>
 #include <cstring>
@@ -292,6 +293,13 @@ bool dSfplay::SubmitHousekeeping(sfTask& task) {
   return false;
 }
 
+void dSfplay::RequestSync() {
+  if (syncQueued.exchange(true, std::memory_order_acq_rel)) return;
+  sfTask task;
+  task.op = SF_OP::SYNC;
+  if (!SubmitHousekeeping(task)) syncQueued.store(false, std::memory_order_release);
+}
+
 std::size_t dSfplay::Waiting() const {
   return backlog->Waiting();
 }
@@ -494,9 +502,22 @@ CALC() {
       .timeStretch(timeStretch.load() != 0)
       .quality(static_cast<pitchShifter::QUALITY>(quality.load()));
 
+  // In an offline render, another sound may change the cue table in this block
+  // before this one looks or after it. So what counts is how the table was when
+  // the block began: nobody has to wait for a turn, except in the block after
+  // a change (issue #1695).
+  const bool offline = SYNTH::sampleStreamer::rendersOffline();
+  int opened = 0;
+  if (offline && p.staleBeforeBlock()) {
+    RequestSync();
+    // There the task is done by now, unless it is behind one that waits for the
+    // host's resolver.
+    if (!p.staleBeforeBlock()) opened = 1;
+  }
+
   // A transport request waits while a file task is in flight, so it finds
   // what the task opens.
-  if (inFlight.load(std::memory_order_acquire) <= 0) {
+  if (inFlight.load(std::memory_order_acquire) <= opened) {
     switch (request.exchange(REQUEST_NONE, std::memory_order_acquire)) {
     case REQUEST_PLAY:
       p.play(requestCue.load(std::memory_order_relaxed));
@@ -541,11 +562,7 @@ CALC() {
     task.op = SF_OP::RELEASE;
     if (!SubmitHousekeeping(task)) releaseQueued.store(false, std::memory_order_release);
   }
-  if (p.stale() && !syncQueued.exchange(true, std::memory_order_acq_rel)) {
-    sfTask task;
-    task.op = SF_OP::SYNC;
-    if (!SubmitHousekeeping(task)) syncQueued.store(false, std::memory_order_release);
-  }
+  if (!offline && p.stale()) RequestSync();
 }
 
 // The top of a block, on the audio thread.

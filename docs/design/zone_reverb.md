@@ -401,7 +401,7 @@ An offline render gives the same samples each time, and this design keeps to tha
 - the tunings come from the name of the zone;
 - sleeping goes by level.
 
-Seven things in the engine were in the way, without zones too. They are solved:
+Twelve things in the engine were in the way, without zones too. They are solved:
 
 - an offline render no longer divides the sounds of a channel over threads by the time they took, which made
   two renders differ in the last bits ([#1678](https://github.com/yvanvds/yse-soundengine/issues/1678));
@@ -417,13 +417,20 @@ Seven things in the engine were in the way, without zones too. They are solved:
   ([#1685](https://github.com/yvanvds/yse-soundengine/issues/1685));
 - sounds that share a sample buffer take turns, so what one patch loads or records in a block is heard by
   another in the same block in every render
-  ([#1686](https://github.com/yvanvds/yse-soundengine/issues/1686)).
+  ([#1686](https://github.com/yvanvds/yse-soundengine/issues/1686));
+- so do sounds whose patches have the same name and share a `.value`, `.coll`, `.dict` or `.array`
+  ([#1689](https://github.com/yvanvds/yse-soundengine/issues/1689));
+- an object that starts right after its `clock <name>` message, such as a `.metro`, counts from its start
+  ([#1688](https://github.com/yvanvds/yse-soundengine/issues/1688));
+- what several patches send with `.s` in a block arrives in the same order in every render
+  ([#1690](https://github.com/yvanvds/yse-soundengine/issues/1690));
+- of several patches that set the tempo of one clock in a block, the same one wins in every render
+  ([#1694](https://github.com/yvanvds/yse-soundengine/issues/1694));
+- a `~sfplay` plays what another patch changes in its `~sflist` from the next block on, in every render
+  ([#1695](https://github.com/yvanvds/yse-soundengine/issues/1695)).
 
-Three are left, and only for some patches: a `.metro` that starts right after its `clock <name>` message can bang
-at other blocks ([#1688](https://github.com/yvanvds/yse-soundengine/issues/1688)), patchers with the same name
-can miss what one of them stores in a block ([#1689](https://github.com/yvanvds/yse-soundengine/issues/1689)),
-and two that send to one `.s` address in a block do it in either order
-([#1690](https://github.com/yvanvds/yse-soundengine/issues/1690)).
+These are the ones that were found, and each has a test. An object that lets sounds share something new can
+add one.
 
 ## The old way
 

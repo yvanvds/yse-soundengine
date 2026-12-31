@@ -184,7 +184,7 @@ namespace YSE {
      *  This object never creates a clock and never destroys one: ``.transport``
      *  is the sole creator (#513). A name nothing has claimed simply has no
      *  beats until something claims it, and the run picks the clock up when it
-     *  appears — the first report that finds one takes its baseline there.
+     *  appears, with its baseline at the beat the clock is found at.
      *
      *  ### Real-time behaviour
      *
@@ -444,7 +444,7 @@ namespace YSE {
     // The beat the same baseline stands at, or NaN when there was no clock to
     // read it from. NaN rather than a flag because there is no beat value that
     // could not legitimately be a baseline, and because the first report that
-    // finds a clock adopts it — that is one relaxed store either way.
+    // finds a clock sets it to the beat the clock was found at.
     std::atomic<double> baseBeat{std::numeric_limits<double>::quiet_NaN()};
 
     // The domain clock `clock <name>` bound, or 0 for Max's millisecond clock
@@ -476,9 +476,11 @@ namespace YSE {
     std::atomic<bool> busy{false};
     // The beat grid point 0 of this run stood on, and whether it has been taken
     // yet — it cannot be while the binding is unresolved, so the first wakeup
-    // that finds a clock takes it instead.
+    // that finds a clock takes the beat it was found at.
     double beatBase = 0.0;
     bool beatBased = false;
+    // The binding that was unresolved when `beatBased` was last false.
+    clockBridge::Handle awaited = 0;
     // The interval the current grid is built on. Compared against the live
     // `IntervalBeats()` at every wakeup, which is how the SetParams route
     // reaches a running clocker.

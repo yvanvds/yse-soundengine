@@ -624,7 +624,9 @@ void dStretch::RefreshScope() {
                                      patcherImplementation::MAX_PATCHER_NAME_LENGTH,
                 "the scope prefix of any patcher name fits");
   auto* p = static_cast<patcherImplementation*>(parent);
-  scope.Bind(p == nullptr ? std::string() : p->ScopedAddressPrefix(), parent);
+  std::string prefix = p == nullptr ? std::string() : p->ScopedAddressPrefix();
+  dictionaries.Bind(prefix, parent);
+  scope.Bind(std::move(prefix), parent);
 }
 
 // ─── messages ─────────────────────────────────────────────────────────────────

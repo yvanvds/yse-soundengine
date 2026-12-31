@@ -121,6 +121,7 @@ CALC() {
   // to collect a parse that finished on the background pool — a result with
   // no cord to arrive on — install it, and announce it.
   messageCause cause;
+  if (awaited.Waits()) store.AwaitTurn(); // another sound may install it (issue #1689)
   if (awaited.Take(store->document.load(std::memory_order_acquire), cause)) {
     Announce(cause, thread);
   }

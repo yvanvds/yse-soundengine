@@ -91,6 +91,8 @@ namespace YSE {
       renderTask* before = nullptr;
       std::atomic<bool> done{false};
       bool hadTurn = false;
+      // position() of this block, written before it opens.
+      std::uint64_t position = 0;
     };
 
     /** The render scheduler (issue #859, design decisions D1-D6 on the issue).
@@ -142,6 +144,10 @@ namespace YSE {
         tasks in that order, whatever the threads do. Tasks that never call it
         still run in parallel. For an offline render: it waits, so turns are off
         on a device, and awaitTurn() then returns at once.
+
+        What tasks only send, for somebody to read after the block, does not have
+        to wait: with the position() of the sender, the reader can put it back in
+        that order (issue #1690).
     */
     class renderScheduler {
     public:
@@ -332,6 +338,17 @@ namespace YSE {
       // needs, and the task has not called arrive() yet.
       static void awaitTurn();
 
+      // Where this thread is in the order of the tasks (issue #1690). It goes up
+      // from each task to the next in that order and from block to block, and the
+      // thread that calls run() has a place of its own between two blocks. On one
+      // thread it never goes down, because leaves are claimed in order. Always 0
+      // on a thread that never took part in a block with turns on, so on a device.
+      static std::uint64_t position();
+
+      // Whether this thread is inside a task while turns are on, so in an offline
+      // render. What it does has the place position() then (issue #1694).
+      static bool inOrder();
+
       /////////////////////////////////////////////////////
       // Graph building — audio thread, between blocks
       /////////////////////////////////////////////////////
@@ -432,6 +449,7 @@ namespace YSE {
       // the chain through renderTask::before.
       bool turns = false;
       renderTask* last = nullptr;
+      std::uint64_t ordered = 0; // tasks in that chain
 
       // Block protocol. `openGen` is 0 between blocks and a fresh non-zero
       // generation while one is open; a worker joins a block by incrementing

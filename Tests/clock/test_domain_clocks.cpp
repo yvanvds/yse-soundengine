@@ -17,12 +17,16 @@
 #include <doctest/doctest.h>
 #include "yse.hpp"
 #include "clock/clockManager.h"
+#include "internal/renderScheduler.h"
 #include "yse_c/yse_system.h"
 #include "support/inflight_delete.hpp"
 #include "support/timer_pacing.hpp"
 
+#include <array>
+#include <chrono>
 #include <memory>
 #include <string>
+#include <thread>
 
 namespace {
   // One audio-block tick of `seconds` at the current tempo of every live clock.
@@ -380,6 +384,100 @@ TEST_SUITE("clock") {
       CHECK_MESSAGE(reaped, "round " << round << " stranded a destroyed clock");
       if (!reaped) break;
     }
+  }
+
+  // ─── Two sounds that set a tempo in one block of an offline render ──────────
+
+  TEST_CASE("clock: offline, the last tempo in graph order counts (issue #1694)") {
+    using std::chrono::milliseconds;
+    using YSE::INTERNAL::renderScheduler;
+    using YSE::INTERNAL::renderTask;
+
+    // Asks for one tempo, and for another a while later.
+    struct Asker : renderTask {
+      YSE::CLOCK::domainClock* clock = nullptr;
+      renderTask* successor = nullptr;
+      milliseconds before{0};
+      milliseconds between{0};
+      float tempo = 0.f;
+      float ramp = 0.f;
+      void execute(renderScheduler& s) override {
+        std::this_thread::sleep_for(before);
+        clock->requestPatchTempo(tempo + 1.f, 0.f);
+        std::this_thread::sleep_for(between);
+        clock->requestPatchTempo(tempo, ramp);
+        s.arrive(*successor);
+      }
+    };
+    struct Root : renderTask {
+      void execute(renderScheduler&) override {}
+    };
+
+    auto& mgr = YSE::CLOCK::Manager();
+    REQUIRE(mgr.createClock("clk.order", 100.f));
+    const auto clock = mgr.lookup("clk.order");
+
+    for (const int workers : {0, 1, 3}) {
+      INFO("workers: " << workers);
+      renderScheduler s(workers);
+      s.setSerialGating(false);
+      s.setTurns(true);
+      std::array<Asker, 3> askers;
+      Root root;
+      s.beginBuild();
+      for (std::size_t i = 0; i < askers.size(); ++i) {
+        askers[i].clock = clock.get();
+        askers[i].successor = &root;
+        s.addLeaf(askers[i]);
+      }
+      askers[0].tempo = 60.f;
+      askers[1].tempo = 90.f;
+      askers[2].tempo = 240.f; // its ramp comes with it
+      askers[2].ramp = 1.f;
+      s.setDependencies(root, static_cast<int>(askers.size()));
+      s.endBuild();
+
+      const std::array<std::array<int, 3>, 3> paces = {{{4, 2, 0}, {0, 2, 4}, {0, 0, 0}}};
+      for (const auto& pace : paces) {
+        for (std::size_t i = 0; i < askers.size(); ++i) {
+          askers[i].before = milliseconds(pace[i]);
+          askers[i].between = milliseconds(pace[(i + 1) % askers.size()]);
+        }
+        mgr.setTempo("clk.order", 100.f, 0.f);
+        tick(0.5f);
+        s.run(root);
+        tick(0.5f);
+        CHECK(clock->currentTempo() == doctest::Approx(170.f));
+        tick(0.5f);
+        CHECK(clock->currentTempo() == doctest::Approx(240.f));
+
+        // What the host asks after the block comes later, also from a thread
+        // that does not render.
+        s.run(root);
+        std::thread([&] { mgr.setTempo("clk.order", 30.f, 0.f); }).join();
+        tick(0.5f);
+        CHECK(clock->currentTempo() == 30.f);
+      }
+    }
+
+    // As on a device: turns are off, and the last one to ask counts.
+    renderScheduler s(0);
+    Asker one;
+    Root root;
+    one.clock = clock.get();
+    one.successor = &root;
+    one.tempo = 60.f;
+    s.beginBuild();
+    s.addLeaf(one);
+    s.setDependencies(root, 1);
+    s.endBuild();
+    s.run(root);
+    CHECK_FALSE(renderScheduler::inOrder());
+    tick(0.5f);
+    CHECK(clock->currentTempo() == 60.f);
+
+    mgr.destroyClock("clk.order");
+    tick(0.01f);
   }
 
 } // TEST_SUITE("clock")

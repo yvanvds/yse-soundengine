@@ -104,7 +104,7 @@ namespace TestHelpers {
   // but not yet running, and whichever case called it first paid the whole
   // start-up window inside its own assertions. That is issue #675: the first
   // caller in the integration suite is the #661 case, whose opening
-  // `REQUIRE(audioStreamRunning())` samples a single 50 ms window. On an idle
+  // `REQUIRE(audioStreamRunning())` then sampled a single 50 ms window. On an idle
   // Windows host the first callback lands inside it (60/60 runs); with the
   // machine under CPU load it was measured at 55-70 ms, so the REQUIRE tipped
   // over (43/60 runs), aborted the case, and turned the suite's 162 assertions

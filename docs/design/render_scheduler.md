@@ -320,15 +320,16 @@ per 64 blocks against 205 us with 32 per slice, which is 170 ms of sound.
 Benchmarks stand for a device, so `BenchHelpers::engineInitOffline()` pins the
 policy to measured cost.
 
-## Offline, sounds that share a sample buffer take turns (#1686)
+## Offline, sounds that share a sample buffer or a store take turns (#1686, #1689)
 
-What one task writes in a `DSP::sampleBuffer` another one could read in the same
-block or in the next, whichever thread came first. An offline render now gives
-the result of one thread that runs the tasks in the order of the graph:
+What one task writes in a `DSP::sampleBuffer`, or in the `.value` or `.coll` of
+patchers with the same name, another one could read in the same block or in the
+next, whichever thread came first. An offline render now gives the result of one
+thread that runs the tasks in the order of the graph:
 
-- A task that is about to use such a buffer, or to give a job of a patcher to the
-  background pool, calls `renderScheduler::awaitTurn()`. It waits until every task
-  before it in that order is done. After that it has its turn until it ends.
+- A task that is about to use such a buffer or store, or to give a job of a patcher
+  to the background pool, calls `renderScheduler::awaitTurn()`. It waits until every
+  task before it in that order is done. After that it has its turn until it ends.
 - The other tasks still run in parallel, in any order.
 - While turns are on, all leaves are on one list, so they are claimed in order.
   So whatever a task waits for has been claimed, or follows from what has, and
@@ -355,6 +356,119 @@ channel that look in a buffer at the start of the block, per 16 blocks:
 To look at how many patches use a buffer is not enough to skip the wait: a patch
 can get at any name in the middle of a block with `set <name>`, and all synths
 that play one patch count as one user of its names.
+
+A store of a patcher (`.value`, `.coll`, `.dict`, `.array`) can only get another
+user outside a block, so there it is enough (#1689). `storeBinding::TryHold()` asks
+for the turn when:
+
+- objects of more than one patch are bound to the store (`storeUsers`). A patch and
+  its synth voices are one, because a synth renders its voices in one task. Or
+- more than one sound, insert or synth plays that one patch (`storeUser::players`).
+
+A `~stretch` finds a `.dict` by name in its job, so its patch counts as a user of
+every `.dict` that it could find (`storeFinder`).
+
+The same machine and scene as above, with patches that each write in four `.value`
+objects at the start of the block. Medians, with another job on the machine:
+
+| The sounds use | No turns for stores | #1689 |
+|---|---|---|
+| no store | 16-18 ms | 14-16 ms |
+| a store of their own | 15-16 ms | 12-16 ms |
+| a store of their own, all patchers with one name | 14-16 ms | 14-18 ms |
+| one store for all | 15-16 ms | 94-106 ms |
+| one store for half of them | 16 ms | 50-59 ms |
+| synths with a patch each that has a store | 15-18 ms | 14-18 ms |
+| synths that play one patch that has a store | 15-17 ms | 105-113 ms |
+
+If every store with a name waited, the first row would be the only fast one.
+
+## Offline, what tasks send is put in order (#1690)
+
+What a `.s`, `.forward`, `.bag` or `.table` sends on the bus while it renders
+waits in a queue of the render thread, until `System().update()` hands it out.
+It used to go through one queue after the other, so the last value for an
+address depended on the thread that had rendered each patch.
+
+Nobody reads those values before the block is over, so nobody has to take a turn
+for them. Each message has the `renderScheduler::position()` of its sender with
+it, a number that goes up from task to task in the order of the graph and from
+block to block. `NamedBus::drainPending()` always takes the message with the
+lowest one. Within one queue they are in that order already, because leaves are
+claimed in order, so it only looks at the first message of each queue.
+
+One thread has room for 2047 messages between two updates and drops what comes
+after that. More threads have more room, so the drain leaves out what would not
+have fitted, and a burst is cut off at the same message in every render.
+
+On a device all positions are 0, and the queues go one after the other as
+before.
+
+The same machine, Release, W = 8, 10 sounds of ~0.6 ms on one channel whose
+patches send at the start of the block. Medians per 16 blocks, with another job
+on the machine; with one thread they take 93-124 ms:
+
+| Each patch sends in a block | One queue after the other | In order (#1690) | With turns instead |
+|---|---|---|---|
+| nothing | 19-20 ms | 19-20 ms | 18-19 ms |
+| 4 values, to an address of its own | 20 ms | 19 ms | 118 ms |
+| 4 values, all to one address | 19 ms | 20 ms | 114 ms |
+| 100 values, all to one address | 20 ms | 19 ms | 122 ms |
+
+An `update()` that hands out 1000 values from 9 queues takes 39-40 us, and took
+34-38 us.
+
+## Offline, one task has the last word on a tempo (#1694)
+
+A `.setclock`, `.tempo` or `.transport` leaves a request at its clock, which
+takes it up at the start of the next block. There is room for one, so the last
+writer won, and with more threads that was not always the same one.
+
+Here too nobody reads it before the block is over. So the clock keeps the
+`position()` of the request that waits, and in an offline render
+`domainClock::requestTempo()` drops one from a lower position. A second request
+of the same task has the same position and replaces the first. What does not come
+from a task, such as `System().setTempo()` between two blocks, always counts:
+the block is over then, and that thread may never have rendered.
+
+The tempo, its ramp and the position belong together, so tasks write them under a
+lock of the clock. It is held for a few stores, by tasks of an offline render
+only. On a device a request is still three atomic stores, and the last one wins.
+
+## Offline, a cue list counts as it was before the block (#1695)
+
+A `~sfplay` looks in every block whether its `~sflist` has changed, and then has
+its streams opened again. It looked at the end of its part of the block. So when
+another patch changed the list in that block, it depended on the threads whether
+it saw that in this block or in the next, and so from which block on the change
+was heard.
+
+This one is read within the block, so an order of what was sent does not help. A
+turn would, but then the sounds that use one list never render in parallel, for
+a change that seldom comes. So the list says how it was when the block began:
+`fileStreamCues::versionBeforeBlock()`. It keeps its version from before the
+first change of a block, and which block that was (`signalBus::block()`). In an
+offline render `~sfplay` compares its streams with that before it plays.
+
+- What happens to the list in the block itself does not count yet, whoever comes
+  first. So nobody has to wait to find out.
+- When there was a change, the job that opens the streams takes a turn, as every
+  job does. It is done before the block is played.
+- So a change is heard from the next block on. One thread used to take a block
+  more for that when the `~sfplay` came before the `~sflist` in the graph.
+
+On a device `~sfplay` still looks at the end of its part, because there the job
+takes its time and is then ready sooner.
+
+The same machine, Release, W = 8, 10 sounds of ~0.3 ms on one channel, each with
+a `~sfplay` that uses one list of an 11th patch. Medians of 3 per 16 blocks, with
+other jobs on the machine; with one thread they take 47-68 ms:
+
+| The list | Look without waiting, before | #1695 | With turns instead |
+|---|---|---|---|
+| does not change | 10 ms | 11 ms | 67 ms |
+| changes once in the 16 blocks | 19 ms | 15 ms | 66 ms |
+| changes in every block | 72 ms | 73 ms | 71 ms |
 
 ## Topology-aware placement (#862)
 
@@ -455,7 +569,7 @@ with the worker count. Inside `System().renderOffline()` measured cost has no sa
 from run to run, and with it the order of the sums and the last bits of the mix. There a channel
 opens a slice for each sound up to the 16, and then joins by count. `CHANNEL::Manager().setSlicePolicy()`
 pins one policy (hook for tests and benchmarks). With the offline policy, tasks that use the same
-sample buffer also take turns (#1686). The audio thread is worker 0: each worker owns an intrusive leaf list, dealt by measured cost
+sample buffer or store also take turns (#1686, #1689). The audio thread is worker 0: each worker owns an intrusive leaf list, dealt by measured cost
 (least-loaded list first; unmeasured leaves round-robin in pre-order, then one rebuild once they are
 measured), and claims leaves by CAS on its cursor, stealing from the other lists when its own is
 empty; a continuation is never queued — whoever satisfies its last dependency runs it inline. With

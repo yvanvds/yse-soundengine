@@ -463,6 +463,13 @@ allocation, no lock, no I/O, no log line. In practice:
   when the flag is taken. The stateful objects each declare a small
   ``storeGuard`` class for this (``.coll``, ``.funbuff``, ``.table`` and
   others). State that a GUI polls from the host must be atomic.
+- **A store with a name can wait, offline.** In an offline render the guard of a
+  ``storeBinding`` waits until the sounds before this one are done, when other
+  patches use the store too (issue `#1689
+  <https://github.com/yvanvds/yse-soundengine/issues/1689>`_). So take it while you
+  hold nothing that another patcher may need. On a device it never waits. To read
+  something in the store without the guard, call ``AwaitTurn()`` first. An object
+  that finds stores by name in a background task needs a ``storeFinder``.
 - **Count what you refuse.** A refusal on the audio thread cannot log. Keep a
   counter that the tests can read (see :doc:`realtime`).
 - **Hand slow work to the engine.** Waiting and scheduling go through

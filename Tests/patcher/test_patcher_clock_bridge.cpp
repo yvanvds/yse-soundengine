@@ -72,6 +72,7 @@
 #include "patcher/time/clockBridge.h"
 #include "patcher/time/messageScheduler.h"
 #include "support/alloc_probe.hpp"
+#include "support/pool_blocker.hpp"
 #include "patcher/sinks.hpp"
 
 namespace {
@@ -1178,6 +1179,37 @@ TEST_SUITE("clock") {
     mgr.update(0.01f);
   }
 
+  TEST_CASE("seq: a clock found just after the start loses no ticks (#1692)") {
+    // `clock <name>` and `start -1` in one breath, before the pool looked the clock
+    // up. The ticks are counted from where it was found, so the onset is two beats
+    // from there. Counted from the first wakeup it is a block later.
+    auto& mgr = YSE::CLOCK::Manager();
+    REQUIRE(mgr.createClock("seq.found", kTempo));
+    {
+      SeqRig rig;
+      rig.RecordByte(144, kOnsetMs);
+      rig.Tick(); // so that the clock is not at 0
+      {
+        TestHelpers::PoolBlocker blocker;
+        REQUIRE(blocker.Park());
+        rig.Send("clock seq.found");
+        rig.Send("start -1");
+        rig.Tick();
+        REQUIRE_FALSE(rig.patcher.Clocks()->Resolved(1));
+      }
+      rig.patcher.Clocks()->WaitIdle();
+      REQUIRE(rig.patcher.Clocks()->Resolved(1));
+
+      for (int i = 0; i < kRigTicksForOnset - 1; i++)
+        rig.Tick();
+      CHECK(rig.data.seen.empty());
+      rig.Tick();
+      CHECK(Joined(rig.data.seen) == "i144");
+    }
+    mgr.destroyClock("seq.found");
+    mgr.update(0.01f);
+  }
+
   TEST_CASE("seq: a 'clock' message allocates nothing (#704)") {
     // The handler may be the audio callback — there is no predicate an object
     // can ask to find out otherwise — so binding has to be a memcpy into
@@ -1733,6 +1765,71 @@ TEST_SUITE("clock") {
 
     rig.Toggle(0);
     mgr.destroyClock("metro.notyet");
+    mgr.update(0.01f);
+  }
+
+  TEST_CASE("metro: a clock found just after the start skips no beat (#1692)") {
+    // `clock <name>` and the start in one breath, before the pool looked the clock
+    // up. The first beat is one interval after it was found, not two.
+    auto& mgr = YSE::CLOCK::Manager();
+    REQUIRE(mgr.createClock("metro.found", kTempo));
+    {
+      MetroRig rig;
+      rig.SetInterval("4n");
+      rig.Tick(); // so that the clock is not at 0
+      {
+        TestHelpers::PoolBlocker blocker;
+        REQUIRE(blocker.Park());
+        rig.metro->SetListData(0, "clock metro.found");
+        rig.Toggle(1);
+        rig.Tick();
+        REQUIRE_FALSE(rig.patcher.Clocks()->Resolved(1));
+      }
+      rig.patcher.Clocks()->WaitIdle();
+      REQUIRE(rig.patcher.Clocks()->Resolved(1));
+      CHECK(rig.Bangs() == 1); // the one of the start
+
+      for (const std::size_t bangs : {1, 2, 2, 3, 3, 4}) { // half a beat each
+        rig.Tick();
+        CHECK(rig.Bangs() == bangs);
+      }
+      rig.Toggle(0);
+    }
+    mgr.destroyClock("metro.found");
+    mgr.update(0.01f);
+  }
+
+  TEST_CASE("metro: another clock named while it waits does not bring a burst (#1692)") {
+    // The wait is on the first clock and the count on the second, which was found
+    // long before. The beats since then are not this run's.
+    auto& mgr = YSE::CLOCK::Manager();
+    REQUIRE(mgr.createClock("metro.second", kTempo));
+    {
+      MetroRig rig;
+      rig.UseClock("metro.first");
+      rig.SetInterval("4n");
+      rig.Toggle(1);
+      rig.UseClock("metro.second");
+      REQUIRE(rig.patcher.Clocks()->Resolved(2));
+
+      // At tempo 0, so that the wait does not end while the bridge looks for it.
+      REQUIRE(mgr.createClock("metro.first", 0.f));
+      for (std::uint64_t i = 0; i < clockBridge::RESOLVE_INTERVAL_BLOCKS + 2; i++)
+        rig.Tick();
+      rig.patcher.Clocks()->WaitIdle();
+      REQUIRE(rig.patcher.Clocks()->Resolved(1));
+
+      mgr.setTempo("metro.first", kTempo, 0.f);
+      rig.Tick();
+      rig.Tick(); // the end of the wait: the run begins
+      CHECK(rig.Bangs() == 1);
+      rig.Tick();
+      rig.Tick();
+      CHECK(rig.Bangs() == 2);
+      rig.Toggle(0);
+    }
+    mgr.destroyClock("metro.first");
+    mgr.destroyClock("metro.second");
     mgr.update(0.01f);
   }
 

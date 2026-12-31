@@ -137,6 +137,9 @@ namespace {
   // The task this thread runs, while turns are on (issue #1686).
   thread_local YSE::INTERNAL::renderTask* tlsTask = nullptr;
 
+  // renderScheduler::position() of this thread outside a task (issue #1690).
+  thread_local std::uint64_t tlsPosition = 0;
+
   // Raise `a` to `v` if `v` is larger. Lock-free; contended only by the
   // arrivals at one task, on sampled blocks.
   inline void raiseTo(std::atomic<float>& a, float v) {
@@ -334,12 +337,14 @@ void YSE::INTERNAL::renderScheduler::beginBuild() {
   leafCount = 0;
   buildUnmeasured = false;
   last = nullptr;
+  ordered = 0;
 }
 
 void YSE::INTERNAL::renderScheduler::addToOrder(renderTask& task) {
   if (!turns) return;
   task.before = last;
   last = &task;
+  ++ordered;
 }
 
 void YSE::INTERNAL::renderScheduler::addLeaf(renderTask& task) {
@@ -452,6 +457,14 @@ void YSE::INTERNAL::renderScheduler::awaitTurn() {
   task->hadTurn = true;
 }
 
+std::uint64_t YSE::INTERNAL::renderScheduler::position() {
+  return tlsTask != nullptr ? tlsTask->position : tlsPosition;
+}
+
+bool YSE::INTERNAL::renderScheduler::inOrder() {
+  return tlsTask != nullptr;
+}
+
 void YSE::INTERNAL::renderScheduler::arrive(renderTask& task) {
   // The calling task has done its own work, and what follows runs inline here
   // before it returns (issue #1686). Release: with that work.
@@ -540,9 +553,14 @@ void YSE::INTERNAL::renderScheduler::run(renderTask& rootTask) {
     if (sample) lists[i].work.store(0, std::memory_order_relaxed);
   }
   if (turns) {
+    // The tasks come after what this thread did before the block, and what it does
+    // after the block comes after them.
+    tlsPosition += ordered + 1;
+    std::uint64_t position = tlsPosition;
     for (renderTask* t = last; t != nullptr; t = t->before) {
       t->done.store(false, std::memory_order_relaxed);
       t->hadTurn = false;
+      t->position = --position;
     }
   }
   root = &rootTask;

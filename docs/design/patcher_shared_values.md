@@ -34,6 +34,15 @@ a message is not portable** (Max's `refer`), and an operator that genuinely need
 uses `clockBridge`'s shape — a wait-free claim on a fixed slot plus a background-pool resolve. The
 named bus is unchanged by this and stays a *value* bus: it carries the name, never the contents.
 
+**Offline, the sounds that share a store take turns** ([#1689](https://github.com/yvanvds/yse-soundengine/issues/1689)).
+Two patchers with one name can render on two threads. On a device it depends on those threads whether one hears
+what the other stores in this block or in the next, and when both have the store at the same moment, one of the
+messages is lost. In an offline render `storeBinding::TryHold()` first waits for the turn of its sound, so every
+render gives the result of one thread ([render_scheduler.md](render_scheduler.md)). A store counts the patches
+that are bound to it (`storeUsers`), and one that a single patch uses does not wait. What reads a store without
+its guard in a message, such as `startWrites`, has to call `storeBinding::AwaitTurn()` itself. An object that finds
+a store by name in a background task has a `storeFinder`, so that it counts too.
+
 **`.dict` and the dict.\* family.**
 [patcher/genericObjects/gDict.h](../../YseEngine/patcher/genericObjects/gDict.h) /
 [.cpp](../../YseEngine/patcher/genericObjects/gDict.cpp) is the first type built on that decision

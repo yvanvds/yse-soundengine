@@ -52,8 +52,10 @@ namespace YSE {
      *  ``seek``, ``pause``, ``resume``) waits until those tasks have
      *  finished, so ``open song.wav, 1`` plays the song. When an ``~sflist``
      *  the object plays from changes, the next block asks for the streams to
-     *  be opened again. Streams the audio thread let go are freed by a
-     *  further task, never on the audio thread.
+     *  be opened again. In an offline render a change is heard in the block
+     *  after it, whichever sound renders first (issue #1695). Streams the
+     *  audio thread let go are freed by a further task, never on the audio
+     *  thread.
      *
      *  Limits, the scheduler's: at most ``fileScheduler::CAPACITY`` requests
      *  in flight per patcher, results only while the patcher renders,
@@ -141,6 +143,7 @@ namespace YSE {
     // while their flag is down, so they never wait, and a full table loses
     // nothing. Audio thread.
     bool SubmitHousekeeping(sfTask& task);
+    void RequestSync();
     FILE_REQUEST Offer(fileScheduler& io, sfTask& task, FILE_POLICY policy = FILE_POLICY::CURRENT);
     void Post(int what, int cue = 0, float start = 0.f, float end = 0.f);
 

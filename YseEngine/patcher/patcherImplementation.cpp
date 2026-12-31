@@ -456,7 +456,10 @@ bool patcherImplementation::Mount() {
   // A sound starts outside a render run (issue #1414).
   if (!HasRendererUnlocked()) LeaveStaleRunUnlocked();
   Owner expected = Owner::HOST;
-  return owner_.compare_exchange_strong(expected, Owner::SHARED, std::memory_order_acq_rel);
+  if (!owner_.compare_exchange_strong(expected, Owner::SHARED, std::memory_order_acq_rel))
+    return false;
+  voices_->StoreUser().players.fetch_add(1, std::memory_order_relaxed);
+  return true;
 }
 
 void patcherImplementation::AttachInserts(unsigned int count) {
@@ -467,6 +470,7 @@ void patcherImplementation::AttachInserts(unsigned int count) {
   // between blocks (issue #1415).
   if (inserts_ == 0 && count != 0) JoinInsertList();
   inserts_ += count;
+  voices_->StoreUser().players.fetch_add(static_cast<int>(count), std::memory_order_relaxed);
 }
 
 void patcherImplementation::LeaveStaleRunUnlocked() {
@@ -491,6 +495,7 @@ void patcherImplementation::LeaveStaleRun() {
 void patcherImplementation::DetachInsert() {
   std::scoped_lock lk(mtx);
   if (inserts_ == 0) return;
+  voices_->StoreUser().players.fetch_sub(1, std::memory_order_relaxed);
   // The last insert takes the patcher off the engine's list (issue #1415)
   // before the patcher can be destroyed. A run it leaves behind is a stale
   // one, which the next Mount or AttachInserts clears.
@@ -765,6 +770,8 @@ bool patcherImplementation::ReleaseFromHost() {
 }
 
 bool patcherImplementation::ReleaseFromSound() {
+  // Before the exchange: after it the host may delete this at any moment.
+  voices_->StoreUser().players.fetch_sub(1, std::memory_order_relaxed);
   // SOUND: the host's patcher is gone, so the sound side deletes. SHARED: the
   // host still owns it, and HOST leaves the delete to it.
   if (owner_.exchange(Owner::HOST, std::memory_order_acq_rel) != Owner::SOUND) return false;
@@ -913,6 +920,7 @@ bool patcherImplementation::BeginTeardown() {
   // the patcher goes before an insert built on it: the audio thread's walk
   // must not reach freed memory.
   if (inserts_ != 0) LeaveInsertList();
+  voices_->StoreUser().players.fetch_sub(static_cast<int>(inserts_), std::memory_order_relaxed);
   inserts_ = 0;
   // Stop scheduling reclaim passes first, so the destructor's joins terminate.
   shuttingDown_.store(true, std::memory_order_release);
@@ -4938,6 +4946,15 @@ void patcherImplementation::RetireStoreMemory(std::shared_ptr<const void> memory
 void YSE::PATCHER::RetireStore(pObject* parent, std::shared_ptr<const void> memory) {
   if (parent == nullptr) return;
   static_cast<patcherImplementation*>(parent)->RetireStoreMemory(std::move(memory));
+}
+
+const storeUser* YSE::PATCHER::UserOf(pObject* parent) {
+  if (parent == nullptr) return nullptr;
+  return &static_cast<patcherImplementation*>(parent)->Voices()->StoreUser();
+}
+
+void YSE::PATCHER::AwaitStoreTurn() {
+  INTERNAL::renderScheduler::awaitTurn();
 }
 
 void patcherImplementation::RunReclaimPass() {

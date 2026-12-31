@@ -18,7 +18,10 @@ schedule — and a beat deadline resolves to one block whatever the device buffe
 clock derives from the one sample clock, polytemporal relationships stay exact and deterministic.
 
 Tempo is a **playable, rampable control**: `setTempo(name, bpm, rampSeconds)` slews linearly
-(instant when `rampSeconds` is 0) and is never clamped (0 pauses, negative runs backward). Clocks
+(instant when `rampSeconds` is 0) and is never clamped (0 pauses, negative runs backward). The last
+request before a block counts; when patches ask in one block of an offline render, that is the last
+one in graph order ([#1694](https://github.com/yvanvds/yse-soundengine/issues/1694),
+[render_scheduler.md](render_scheduler.md)). Clocks
 are created/destroyed/queried by name at runtime. The manager follows the PLAYER lock-free lifecycle
 (canonical `forward_list` under a mutex → SPSC inbox → audio-owned `inUse` working list → slow-pool
 delete job); the audio thread never allocates, locks, or frees. `beatPosition` / `currentTempo` read

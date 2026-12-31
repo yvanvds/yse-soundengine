@@ -4,6 +4,7 @@
 #include "../internal/namedBus.h"
 #include "messageCause.h"
 #include "startWrites.h"
+#include "storeUsers.h"
 
 #include <array>
 #include <atomic>
@@ -216,6 +217,12 @@ namespace YSE {
       }
       /** @brief There are voices that still follow the source. */
       bool HasFollowers();
+      /** @brief The source and its copies as the user of a store with a name (issue
+       *         #1689). They are one: a synth renders its voices one after the
+       *         other, and mostly nothing renders the source. */
+      storeUser& StoreUser() {
+        return storeUser_;
+      }
 
       /** @brief A voice that plays, with its first copy in @p first: null when
        *         there is no patch. Throws what building one throws; there is no
@@ -472,6 +479,7 @@ namespace YSE {
       std::atomic<std::uint64_t> startRevision_{0};
 
       const std::uint64_t busOrigin_;
+      storeUser storeUser_;
       DSP::nameHolder names_;
     };
 

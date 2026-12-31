@@ -14,7 +14,8 @@ walks the manager's list under a mutex, and a patcher message handler cannot kno
 audio callback. So the bridge splits the problem where the lock is — `Bind(name, length)` claims a
 slot from a fixed table with one CAS per slot (wait-free, a bounded `memcpy` of the name, refusals
 counted rather than logged) and returns a permanent `Handle`, a pre-allocated per-slot
-`threadPoolJob` does the `lookup` on the background pool, and `Beat(handle, beat)` is then two
+`threadPoolJob` does the `lookup` on the background pool (in an offline session `Bind` does it itself,
+[#1688](https://github.com/yvanvds/yse-soundengine/issues/1688)), and `Beat(handle, beat)` is then two
 acquire loads — the slot's clock pointer and `domainClock::beatPosition()`. Bindings are never
 released, so there is no generation counter and no stale handle; `CAPACITY` bounds *clock names* per
 patcher rather than objects, since `Bind` is idempotent by name. A resolved slot also keeps the
@@ -30,7 +31,9 @@ consumes it: `ScheduleBangOnClock(target, tag, binding, beats)` arms the *same* 
 deadline instead of a block deadline — slot lifecycle, arm-order delivery, cancellation and
 `GraphState` target re-resolution are untouched, only the deadline test differs — and a wait armed
 before its binding resolved is baselined at `clockBridge::ResolveBeat`, i.e. the wait starts when
-the clock starts existing. `.qlist` is the first consumer: `clock <name>` reads the leading number
+the clock starts existing. An object that keeps a grid or a count of its own (`.metro`, `.clocker`,
+`.tempo`, `.seq`) takes the same beat as its baseline, so none is skipped when it starts right after
+its `clock <name>` ([#1692](https://github.com/yvanvds/yse-soundengine/issues/1692)). `.qlist` is the first consumer: `clock <name>` reads the leading number
 of a numeric cue as beats on that clock instead of milliseconds (`clock` alone goes back), so a cue
 list follows tempo changes and ramps and holds where it stands when the domain pauses. The binding
 is run-time state and is not saved with the patch. `.seq` is the second consumer

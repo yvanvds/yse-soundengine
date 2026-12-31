@@ -123,6 +123,9 @@ namespace YSE {
 
       // Who made the changes of a `.loadbang` and the like (issue #1577).
       startWrites starts;
+
+      // The patches that share it (issue #1689).
+      storeUsers users;
     };
 
     /**

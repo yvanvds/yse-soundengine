@@ -136,12 +136,27 @@ namespace {
   static MultiSineSource g_multi_sine;
   static ProbeEffect g_probe;
 
-  // Sleep briefly, pump one update tick, then report whether the audio callback
-  // fired during that interval (missedCallbacks resets to 0 when callbacks arrive).
+  // Does a callback come from now on? `landed()` answers whether one came since
+  // it was last asked. The first answer is thrown away: it is about the time
+  // before this call, and a stream that a request has just closed must not pass
+  // on what it delivered earlier.
+  //
+  // How long to wait is budgeted in ticks of the suite's reference timer (see
+  // timer_pacing.hpp), about three seconds on an idle machine. How far apart two
+  // callbacks are is up to the sound server: at 2048 frames, which PipeWire goes
+  // to by itself, a single 50 ms window sometimes saw none (issue #1693).
+  template <typename P> bool callbackArrives(P landed, int ticks = 3000) {
+    landed();
+    return TestHelpers::pacedPump(ticks, landed, [] {}, 1);
+  }
+
+  // Whether the device is delivering audio now. missedCallbacks() is 0 after an
+  // update() that saw a callback since the update() before it.
   bool audioStreamRunning() {
-    YSE::System().sleep(50);
-    YSE::System().update();
-    return YSE::System().missedCallbacks() == 0;
+    return callbackArrives([] {
+      YSE::System().update();
+      return YSE::System().missedCallbacks() == 0;
+    });
   }
 
 } // namespace
@@ -549,9 +564,47 @@ TEST_SUITE("integration") {
 
   // ─── Audio callback ───────────────────────────────────────────────────────────
 
-  TEST_CASE("engine: audio callback fires within 100ms on a real output device") {
+  TEST_CASE("engine: audio callback fires on a real output device") {
     if (!TestHelpers::engineInitWithAudio()) return;
     if (YSE::System().getNumDevices() == 0) return;
+    CHECK(audioStreamRunning());
+  }
+
+  // The check the device cases rest on (issue #1693), against a simulated
+  // stream, so it runs without a device too. A slow stream runs. One that
+  // stopped does not, also when its last callback is still unread.
+  TEST_CASE("device: the stream check waits for a slow callback and sees a stopped one "
+            "[issue #1693]") {
+    std::atomic<int> callbacks{0};
+    const auto landed = [&callbacks] { return callbacks.exchange(0) != 0; };
+
+    {
+      // Four times the 50 ms the check used to give a stream.
+      YSE::PATCHER::timerThread worker;
+      const auto id = worker.Add(200, 200, [&callbacks] { ++callbacks; });
+      for (int i = 0; i < 3; ++i)
+        CHECK(callbackArrives(landed));
+      worker.ClearTimer(id);
+    }
+
+    callbacks = 1;
+    CHECK_FALSE(callbackArrives(landed, 300));
+    CHECK_FALSE(callbackArrives(landed, 300));
+  }
+
+  // The same on the real device: pause() closes the stream, and the check has to
+  // say so although callbacks came right up to it.
+  TEST_CASE("engine: the stream check fails on a paused device [issue #1693]") {
+    if (!TestHelpers::engineInitWithAudio()) return;
+    if (YSE::System().getNumDevices() == 0) return;
+    REQUIRE(audioStreamRunning());
+
+    // Long enough for callbacks that no update() has seen when the pause comes.
+    TestHelpers::paceWindow(200);
+    YSE::System().pause();
+    const bool whilePaused = audioStreamRunning();
+    YSE::System().resume();
+    CHECK_FALSE(whilePaused);
     CHECK(audioStreamRunning());
   }
 

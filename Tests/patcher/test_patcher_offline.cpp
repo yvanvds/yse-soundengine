@@ -11,6 +11,23 @@
 // (issue #1686): the sounds that use one take turns. Before that, it depended on which
 // render thread got to its sound first.
 //
+// And when an object that is started right after its `clock <name>` begins to count
+// (issue #1688): at the start. Before that, it was an interval later when the pool had
+// not looked the clock up yet. With a device, where nothing waits for the pool, it is
+// at most a block or so later (issue #1692).
+//
+// And what it reads in a .value, .coll, .dict or .array that another patcher of the
+// same name writes in the same block (issue #1689): the sounds that use one take turns.
+//
+// And the order in which the bus has what two patchers sent in the same block (issue
+// #1690). Nobody waits for that.
+//
+// And the tempo of a clock that two patchers set in the same block (issue #1694).
+//
+// And the block in which a ~sfplay plays what another patch changed in its ~sflist
+// (issue #1695). It goes by the list as it was when the block began, and waits for
+// nobody.
+//
 // Every case drives System::initOffline()/close(), so they are in the `lifecycle`
 // suite, which has a process of its own.
 
@@ -18,7 +35,9 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <chrono>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
@@ -27,6 +46,7 @@
 #include <string>
 #include <thread>
 #include <utility>
+#include <variant>
 #include <vector>
 
 #include <sndfile.hh>
@@ -36,11 +56,14 @@
 #include "dsp/sampling/sampleBuffer.hpp"
 #include "headers/constants.hpp"
 #include "internal/global.h"
+#include "internal/namedBus.h"
 #include "internal/renderScheduler.h"
 #include "patcher/pHandle.hpp"
+#include "support/device_block.hpp"
 #include "support/pool_blocker.hpp"
 #include "support/timer_pacing.hpp"
 #include "support/work_file.hpp"
+#include "synth/patcherVoice.hpp"
 
 namespace {
 
@@ -165,6 +188,77 @@ namespace {
     Heard(patch, level);
   }
 
+  // ---- An object that starts right after its `clock <name>` (issue #1688) ----
+
+  constexpr double BPM = 120.;
+  constexpr int COUNTED = 60;
+
+  // The clock goes on before a block renders. So a grid that begins just before block
+  // `start` has its first point in this one.
+  int FirstPoint(int start, double beats) {
+    const double perBlock = N * BPM / (60. * static_cast<double>(YSE::SAMPLERATE));
+    return start + static_cast<int>(std::ceil(beats / perBlock)) - 1;
+  }
+
+  struct Counts {
+    std::string name;
+    // Returns the object that gets `clock <name>` and then 1 before block STARTED, or
+    // null when the patch does that itself after "go".
+    pHandle* (*build)(YSE::patcher& patch, const std::string& clock);
+    int first; // the first block that is heard
+    bool ticks = false; // whether a .metro in milliseconds sends the messages
+  };
+
+  enum class Pool {
+    IN_TIME,
+    LATE, // gets to the clock only after both messages
+    LATE_DEVICE // as with a device: only after the block that follows them
+  };
+
+  // The first block that is heard.
+  int FirstCount(const Counts& scene, Pool pool) {
+    const std::string clock = "clock1688";
+    REQUIRE(YSE::System().createClock(clock, static_cast<float>(BPM)));
+    int first = 0;
+    {
+      std::optional<TestHelpers::DeviceTime> device;
+      if (pool == Pool::LATE_DEVICE) device.emplace();
+      Recorder out;
+      YSE::patcher patch;
+      patch.create(1);
+      pHandle* const object = scene.build(patch, "clock " + clock);
+      YSE::channel channel;
+      channel.create("patch1688", YSE::ChannelMaster());
+      channel.setDSP(&out);
+      YSE::sound sound;
+      sound.create(patch, &channel);
+      sound.relative(true);
+      sound.play();
+      for (int b = 0; b < COUNTED; ++b) {
+        if (b == STARTED) {
+          TestHelpers::PoolBlocker blocker;
+          if (pool != Pool::IN_TIME) REQUIRE(blocker.Park());
+          if (object == nullptr) {
+            patch.PassBang("go");
+          } else {
+            object->SetListData(0, "clock " + clock);
+            object->SetIntData(0, 1);
+          }
+          if (pool == Pool::LATE_DEVICE) {
+            TestHelpers::renderAsDevice();
+            continue;
+          }
+        }
+        YSE::System().update();
+        YSE::System().renderOffline(1);
+      }
+      channel.setDSP(nullptr);
+      first = First(out.heard);
+    }
+    YSE::System().destroyClock(clock);
+    return first;
+  }
+
   // ---- Two sounds that share a sample buffer (issue #1686) ----
 
   constexpr int READ_AT = 5; // the sample of the buffer that is heard
@@ -229,7 +323,8 @@ namespace {
     }
   };
 
-  // How many ms the one that writes and the one that reads take to get to it.
+  // How many ms the one that writes and the one that reads take to get to it. For two
+  // that send: the first and the second.
   struct Pace {
     int writer;
     int reader;
@@ -306,6 +401,420 @@ namespace {
       YSE::System().renderOffline(1);
     }
     return std::move(out.heard);
+  }
+
+  // ---- Two patches that share a store with a name (issue #1689) ----
+
+  // What `from` sends keeps the thread busy for some ms, and then goes on to `to`. The
+  // patch has not had its turn for it (issue #1689), as it has for a SlowHandler.
+  void AfterAWhile(YSE::patcher& patch, pHandle* from, int outlet, pHandle* to) {
+    pHandle* many = patch.CreateObject(".uzi", "20");
+    pHandle* more = patch.CreateObject(".uzi", "4096");
+    patch.Connect(from, outlet, many, 0);
+    patch.Connect(many, 0, more, 0);
+    patch.Connect(more, 2, patch.CreateObject(".+", "1"), 0);
+    patch.Connect(many, 1, to, 0);
+  }
+
+  // What one of the two sounds plays: the patch gets "go", or "slow" to do the same
+  // after a while.
+  struct Sharer {
+    YSE::patcher patch;
+    YSE::sound sound;
+
+    // `act` returns the object that starts it.
+    Sharer(pHandle* (*act)(YSE::patcher& patch), const char* name) {
+      patch.create(1);
+      patch.name(name);
+      pHandle* const start = act(patch);
+      patch.Connect(patch.CreateObject(".r", "go"), 0, start, 0);
+      AfterAWhile(patch, patch.CreateObject(".r", "slow"), 0, start);
+    }
+    void Play() {
+      sound.create(patch);
+      sound.relative(true);
+      sound.play();
+    }
+  };
+
+  // Two sounds, and the messages before block ASKED: `ask` sends them.
+  template <typename Sounds, typename Ask> std::vector<float> PlayBoth(Sounds& sounds, Ask&& ask) {
+    Recorder out;
+    YSE::ChannelMaster().setDSP(&out);
+    for (auto& sound : sounds)
+      sound->Play();
+    for (int block = 0; block < SHARED_BLOCKS; ++block) {
+      if (block == ASKED) ask();
+      YSE::System().update();
+      YSE::System().renderOffline(1);
+    }
+    YSE::ChannelMaster().setDSP(nullptr);
+    return std::move(out.heard);
+  }
+
+  // So that the next scene starts with the sounds, the patches and the stores gone.
+  void LetGo() {
+    for (int i = 0; i < 4; ++i) {
+      YSE::System().update();
+      YSE::System().renderOffline(1);
+    }
+  }
+
+  struct Stored {
+    std::string name;
+    pHandle* (*write)(YSE::patcher& patch);
+    pHandle* (*read)(YSE::patcher& patch);
+  };
+
+  // [.m message] into the first inlet of `target`.
+  pHandle* Says(YSE::patcher& patch, const std::string& message, pHandle* target) {
+    pHandle* text = patch.CreateObject(".m", message);
+    patch.Connect(text, 0, target, 0);
+    return text;
+  }
+
+  // One message to `store` whose answer comes out of its first outlet, and is heard.
+  pHandle* Asks(YSE::patcher& patch, const std::string& message, pHandle* store) {
+    Level(patch, store, 0);
+    return Says(patch, message, store);
+  }
+
+  std::vector<float> PlayStored(const Stored& scene, bool writerFirst, Pace pace) {
+    std::vector<float> heard;
+    {
+      Sharer writer(scene.write, "same1689");
+      Sharer reader(scene.read, "same1689");
+      std::array<Sharer*, 2> sounds = {&writer, &reader};
+      if (!writerFirst) std::swap(sounds[0], sounds[1]);
+      heard = PlayBoth(sounds, [&] {
+        writer.patch.PassBang(pace.writer > 0 ? "slow" : "go");
+        reader.patch.PassBang(pace.reader > 0 ? "slow" : "go");
+      });
+    }
+    LetGo();
+    return heard;
+  }
+
+  // A synth of `voices` voices that all play one patch.
+  struct Instrument {
+    YSE::SYNTH::patcherVoice voice;
+    YSE::synth synth;
+    YSE::sound sound;
+
+    Instrument(YSE::patcher& patch, int voices) : voice(patch) {
+      synth.create().addVoices(voice, voices);
+    }
+    void Play() {
+      sound.create(synth);
+      sound.relative(true);
+      sound.play();
+    }
+  };
+
+  // Two synths that play the same patch. The note says what a voice does.
+  std::vector<float> PlaySynths(bool writerFirst, Pace pace) {
+    constexpr int WRITE = 60;
+    constexpr int READ = 72;
+    std::vector<float> heard;
+    {
+      YSE::patcher patch;
+      patch.create(1);
+      pHandle* note = patch.CreateObject(".sel", "60 61 72 73");
+      pHandle* value = patch.CreateObject(".f", "0.5");
+      pHandle* store = patch.CreateObject(".value", "v");
+      pHandle* read = patch.CreateObject(".value", "v");
+      patch.Connect(patch.CreateObject(".voice"), 0, note, 0);
+      patch.Connect(value, 0, store, 0);
+      Level(patch, read, 0);
+      patch.Connect(note, 0, value, 0);
+      AfterAWhile(patch, note, 1, value);
+      patch.Connect(note, 2, read, 0);
+      AfterAWhile(patch, note, 3, read);
+
+      Instrument writer(patch, 2);
+      Instrument reader(patch, 2);
+      std::array<Instrument*, 2> sounds = {&writer, &reader};
+      if (!writerFirst) std::swap(sounds[0], sounds[1]);
+      heard = PlayBoth(sounds, [&] {
+        writer.synth.noteOn(1, WRITE + (pace.writer > 0 ? 1 : 0), 1.f);
+        reader.synth.noteOn(1, READ + (pace.reader > 0 ? 1 : 0), 1.f);
+      });
+    }
+    LetGo();
+    return heard;
+  }
+
+  // An insert of each of two sounds, after what they play. In the block that says so,
+  // each stays there until the other one is there too. That takes two threads, and no
+  // sound that waits for the end of the other.
+  struct Meeting final : YSE::DSP::dspObject {
+    struct Place {
+      std::atomic<bool> open{false};
+      std::atomic<int> there{0};
+      std::atomic<int> met{0};
+    };
+    Place& place;
+    explicit Meeting(Place& place) : place(place) {}
+    void create() override {}
+    void process(MULTICHANNELBUFFER&) override {
+      if (!place.open) return;
+      ++place.there;
+      const auto end = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+      while (place.there < 2 && std::chrono::steady_clock::now() < end)
+        std::this_thread::yield();
+      if (place.there >= 2) ++place.met;
+    }
+  };
+
+  // Writes in two stores called NAME, and reads them.
+  template <char NAME> pHandle* Uses(YSE::patcher& patch) {
+    const std::string name(1, NAME);
+    pHandle* all = patch.CreateObject(".bangbang", "4");
+    pHandle* value = patch.CreateObject(".f", "0.5");
+    pHandle* stored = patch.CreateObject(".value", name);
+    patch.Connect(value, 0, patch.CreateObject(".value", name), 0);
+    patch.Connect(all, 3, value, 0);
+    patch.Connect(all, 2, Says(patch, "store k 0.5", patch.CreateObject(".coll", name)), 0);
+    patch.Connect(all, 1, stored, 0);
+    patch.Connect(all, 0, Asks(patch, "k", patch.CreateObject(".coll", name)), 0);
+    Level(patch, stored, 0);
+    return all;
+  }
+
+  // ---- Two patches that send on the bus in one block (issue #1690) ----
+
+  constexpr const char* SENDS_AS = "same1690";
+
+  // Sends NUMBER to "tune" and then to "tone".
+  template <int NUMBER> pHandle* Sends(YSE::patcher& patch) {
+    pHandle* both = patch.CreateObject(".bangbang");
+    pHandle* number = patch.CreateObject(".i", std::to_string(NUMBER));
+    pHandle* again = patch.CreateObject(".i", std::to_string(NUMBER));
+    patch.Connect(both, 1, number, 0);
+    patch.Connect(both, 0, again, 0);
+    patch.Connect(number, 0, patch.CreateObject(".s", "tune"), 0);
+    patch.Connect(again, 0, patch.CreateObject(".forward", "tone"), 0);
+    return both;
+  }
+
+  // Sends 1500 numbers from FROM on: two of these are more than one thread can have
+  // waiting for the bus.
+  template <int FROM> pHandle* SendsMany(YSE::patcher& patch) {
+    pHandle* many = patch.CreateObject(".uzi", "1500 " + std::to_string(FROM));
+    patch.Connect(many, 2, patch.CreateObject(".s", "tune"), 0);
+    return many;
+  }
+
+  struct OnBus {
+    std::vector<std::string> sent; // what the host has from the bus
+    std::vector<float> heard; // and a third patcher
+    bool operator==(const OnBus& other) const {
+      return sent == other.sent && heard == other.heard;
+    }
+  };
+
+  OnBus PlaySenders(pHandle* (*first)(YSE::patcher&), pHandle* (*second)(YSE::patcher&),
+                    Pace pace) {
+    OnBus out;
+    const auto tap = YSE::INTERNAL::Bus().subscribeTap(
+        std::string("patcher.") + SENDS_AS,
+        [&out](const std::string& name, const YSE::INTERNAL::BusValue& value) {
+          const int* const number = std::get_if<int>(&value);
+          out.sent.push_back(name + " " + (number == nullptr ? "?" : std::to_string(*number)));
+        });
+    {
+      Sharer one(first, SENDS_AS);
+      Sharer other(second, SENDS_AS);
+      Sharer listener(
+          [](YSE::patcher& patch) {
+            pHandle* const tune = patch.CreateObject(".r", "tune");
+            Level(patch, tune, 0);
+            return patch.CreateObject(".b");
+          },
+          SENDS_AS);
+      const std::array<Sharer*, 3> sounds = {&one, &other, &listener};
+      out.heard = PlayBoth(sounds, [&] {
+        one.patch.PassBang(pace.writer > 0 ? "slow" : "go");
+        other.patch.PassBang(pace.reader > 0 ? "slow" : "go");
+      });
+    }
+    LetGo();
+    YSE::INTERNAL::Bus().unsubscribeTap(tap);
+    return out;
+  }
+
+  // ---- Two patches that set the tempo of one clock in a block (issue #1694) ----
+
+  constexpr const char* SHARED_CLOCK = "clock1694";
+
+  // Any object that sets a tempo, made with `args` after the name of the clock.
+  pHandle* Tempo(YSE::patcher& patch, const char* type, const std::string& args) {
+    return patch.CreateObject(type, std::string(SHARED_CLOCK) + " " + args);
+  }
+
+  template <int BPM> pHandle* SetsClock(YSE::patcher& patch) {
+    pHandle* const number = patch.CreateObject(".f", std::to_string(BPM));
+    patch.Connect(number, 0, Tempo(patch, ".setclock", "100"), 0);
+    return number;
+  }
+
+  // One tempo, and another after a while: this one counts.
+  template <int BPM> pHandle* SetsTwice(YSE::patcher& patch) {
+    pHandle* const both = patch.CreateObject(".bangbang");
+    patch.Connect(both, 1, SetsClock<BPM + 1>(patch), 0);
+    AfterAWhile(patch, both, 0, SetsClock<BPM>(patch));
+    return both;
+  }
+
+  // The time that it takes comes with the tempo.
+  pHandle* Glides(YSE::patcher& patch) {
+    return Says(patch, "tempo 200 0.02", Tempo(patch, ".tempo", "120 1 4"));
+  }
+
+  pHandle* Transports(YSE::patcher& patch) {
+    return Says(patch, "start", Tempo(patch, ".transport", "150"));
+  }
+
+  using Act = pHandle* (*)(YSE::patcher&);
+
+  // Tempo and beat of the clock after each block. The host has the last word on a
+  // tempo, if `host`: it sets one right after the block with the messages.
+  std::vector<double> PlayTempi(Act first, Act second, Pace pace, bool host) {
+    std::vector<double> seen;
+    YSE::System().createClock(SHARED_CLOCK, 100.f);
+    {
+      Sharer one(first, "one1694");
+      Sharer other(second, "other1694");
+      one.Play();
+      other.Play();
+      for (int block = 0; block < SHARED_BLOCKS; ++block) {
+        if (block == ASKED) {
+          one.patch.PassBang(pace.writer > 0 ? "slow" : "go");
+          other.patch.PassBang(pace.reader > 0 ? "slow" : "go");
+        }
+        YSE::System().update();
+        YSE::System().renderOffline(1);
+        if (host && block == ASKED) YSE::System().setTempo(SHARED_CLOCK, 33.f);
+        seen.push_back(YSE::System().currentTempo(SHARED_CLOCK));
+        seen.push_back(YSE::System().beatPosition(SHARED_CLOCK));
+      }
+    }
+    YSE::System().destroyClock(SHARED_CLOCK);
+    LetGo();
+    return seen;
+  }
+
+  // ---- A ~sfplay that plays the ~sflist of another patch (issue #1695) ----
+
+  constexpr const char* CUES = "cues1695";
+  constexpr int CLEARED = 12; // the list loses its cue just before this block
+  std::string cueFile1695; // for the patches that name it
+
+  // Gives the list a cue; with "undo", or "slowundo", takes it away again.
+  template <bool LIST> pHandle* ChangesCues(YSE::patcher& patch) {
+    pHandle* const cues = patch.CreateObject(LIST ? "~sflist" : "~sfplay", CUES);
+    pHandle* const clear = Says(patch, "clear 2", cues);
+    patch.Connect(patch.CreateObject(".r", "undo"), 0, clear, 0);
+    AfterAWhile(patch, patch.CreateObject(".r", "slowundo"), 0, clear);
+    return Says(patch, "preload 2 " + cueFile1695, cues);
+  }
+
+  pHandle* PlaysCue(YSE::patcher& patch) {
+    pHandle* const player = patch.CreateObject("~sfplay", CUES);
+    Heard(patch, player);
+    AfterAWhile(patch, patch.CreateObject(".r", "wait"), 0, patch.CreateObject(".b"));
+    return Says(patch, "2", player);
+  }
+
+  // The list gets its cue before block ASKED. The player is told to play it before that
+  // block and each one after it, until it does, and falls silent when the cue is gone.
+  std::vector<float> PlayCues(Act change, bool playerFirst, Pace pace) {
+    Recorder out;
+    YSE::ChannelMaster().setDSP(&out);
+    {
+      Sharer list(change, "list1695");
+      Sharer player(PlaysCue, "player1695");
+      (playerFirst ? player : list).Play();
+      (playerFirst ? list : player).Play();
+      for (int block = 0; block < SHARED_BLOCKS; ++block) {
+        if (block == ASKED) list.patch.PassBang(pace.writer > 0 ? "slow" : "go");
+        if (block == CLEARED) list.patch.PassBang(pace.writer > 0 ? "slowundo" : "undo");
+        if (block >= ASKED && First(out.heard) < 0)
+          player.patch.PassBang(pace.reader > 0 ? "slow" : "go");
+        else if (pace.reader > 0)
+          player.patch.PassBang("wait");
+        YSE::System().update();
+        YSE::System().renderOffline(1);
+      }
+      YSE::ChannelMaster().setDSP(nullptr);
+    }
+    LetGo();
+    return std::move(out.heard);
+  }
+
+  // Keeps what it is asked, for an answer later.
+  struct LateResolver final : YSE::pathResolver {
+    std::atomic<unsigned int> asked{0};
+    void Resolve(const YSE::pathRequest& request) override {
+      asked = request.id;
+    }
+  };
+
+  // The player is told once to play the new cue, in a patch where a file still waits for
+  // the host. That holds up the files after it, and with them the cue, until `answered`.
+  std::vector<float> PlayHeldCue(int answered) {
+    Recorder out;
+    YSE::ChannelMaster().setDSP(&out);
+    LateResolver resolver;
+    {
+      Sharer list(ChangesCues<true>, "list1695");
+      Sharer player(
+          [](YSE::patcher& patch) {
+            pHandle* const buffer = patch.CreateObject("~buffer", "held1695 10");
+            patch.Connect(patch.CreateObject(".r", "read"), 0, Says(patch, "read late.wav", buffer),
+                          0);
+            return PlaysCue(patch);
+          },
+          "player1695");
+      player.patch.SetPathResolver(&resolver);
+      list.Play();
+      player.Play();
+      for (int block = 0; block < SHARED_BLOCKS; ++block) {
+        if (block == ASKED) {
+          player.patch.PassBang("read");
+          list.patch.PassBang("go");
+        }
+        if (block == ASKED + 1) player.patch.PassBang("go");
+        if (block == answered) CHECK(YSE::patcher::ResolveReply(resolver.asked, ""));
+        YSE::System().update();
+        YSE::System().renderOffline(1);
+      }
+      player.patch.SetPathResolver(nullptr);
+      YSE::ChannelMaster().setDSP(nullptr);
+    }
+    LetGo();
+    return std::move(out.heard);
+  }
+
+  // How many of the two sounds meet in the block in which both get their message.
+  template <typename Sounds, typename Ask> int Meet(Sounds& sounds, Ask&& ask) {
+    Meeting::Place place;
+    Meeting first(place);
+    Meeting second(place);
+    for (auto& sound : sounds)
+      sound->Play();
+    sounds[0]->sound.setDSP(&first);
+    sounds[1]->sound.setDSP(&second);
+    LetGo();
+    ask();
+    place.open = true;
+    YSE::System().update();
+    YSE::System().renderOffline(1);
+    place.open = false;
+    for (auto& sound : sounds)
+      sound->sound.setDSP(nullptr);
+    LetGo();
+    return place.met;
   }
 
 } // namespace
@@ -497,6 +1006,71 @@ TEST_SUITE("lifecycle") {
     YSE::System().close();
   }
 
+  TEST_CASE(
+      "lifecycle: an object counts from its start right after 'clock' (issues #1688, #1692)") {
+    YSE::System().close(); // normalize to a closed engine
+    if (!YSE::System().initOffline()) return; // no offline device on this host
+
+    const std::vector<Counts> scenes = {
+        {".metro",
+         [](YSE::patcher& patch, const std::string&) {
+           pHandle* metro = patch.CreateObject(".metro", "500 0.05");
+           pHandle* counter = patch.CreateObject(".counter", "-1"); // 0 when it starts
+           patch.Connect(metro, 0, counter, 0);
+           Level(patch, counter, 0);
+           return metro;
+         },
+         FirstPoint(STARTED, 0.05)},
+        {".clocker",
+         [](YSE::patcher& patch, const std::string&) {
+           pHandle* clocker = patch.CreateObject(".clocker", "500 0.05");
+           Level(patch, clocker, 1);
+           return clocker;
+         },
+         FirstPoint(STARTED, 0.05)},
+        {".tempo",
+         [](YSE::patcher& patch, const std::string&) {
+           pHandle* tempo = patch.CreateObject(".tempo");
+           tempo->SetIntData(3, 96); // the division
+           Level(patch, tempo, 0);
+           return tempo;
+         },
+         FirstPoint(STARTED, 4. / 96.)},
+        // Both messages in one tick of a .metro in milliseconds. It comes 5 ms after
+        // "go", in the second block, and is heard from the next one on.
+        {".metro in a tick",
+         [](YSE::patcher& patch, const std::string& clock) -> pHandle* {
+           pHandle* ticks = patch.CreateObject(".metro", "5");
+           pHandle* tick = patch.CreateObject(".counter", "-1");
+           pHandle* second = patch.CreateObject(".sel", "1");
+           pHandle* name = patch.CreateObject(".m", clock);
+           pHandle* start = patch.CreateObject(".i", "1");
+           pHandle* metro = patch.CreateObject(".metro", "500 0.05");
+           pHandle* counter = patch.CreateObject(".counter", "-1");
+           Go(patch, ticks);
+           patch.Connect(ticks, 0, tick, 0);
+           patch.Connect(tick, 0, second, 0);
+           patch.Connect(second, 0, name, 0);
+           patch.Connect(second, 0, start, 0);
+           patch.Connect(name, 0, metro, 0);
+           patch.Connect(start, 0, metro, 0);
+           patch.Connect(metro, 0, counter, 0);
+           Level(patch, counter, 0);
+           return nullptr;
+         },
+         FirstPoint(STARTED + 2, 0.05), true},
+    };
+
+    for (const Counts& scene : scenes) {
+      CAPTURE(scene.name);
+      CHECK(FirstCount(scene, Pool::IN_TIME) == scene.first);
+      CHECK(FirstCount(scene, Pool::LATE) == scene.first);
+      if (scene.ticks) continue; // with a device that .metro is in real time
+      CHECK(FirstCount(scene, Pool::LATE_DEVICE) == scene.first + 1);
+    }
+    YSE::System().close();
+  }
+
   TEST_CASE("lifecycle: offline, two sounds that share a sample buffer take turns (issue #1686)") {
     YSE::System().close(); // normalize to a closed engine
     const int threads = YSE::System().renderThreads();
@@ -578,6 +1152,352 @@ TEST_SUITE("lifecycle") {
         check([&](Pace pace) { return PlaySharedByHost(named, writerFirst, pace); });
       }
     }
+
+    YSE::INTERNAL::Global().renderer().setSerialGating(true);
+    YSE::System().renderThreads(threads);
+    YSE::System().close();
+  }
+
+  TEST_CASE("lifecycle: offline, patches that share a store take turns (issue #1689)") {
+    YSE::System().close(); // normalize to a closed engine
+    const int threads = YSE::System().renderThreads();
+    if (!YSE::System().initOffline()) return; // no offline device on this host
+    // Two sounds are too little work to wake a render thread for.
+    YSE::INTERNAL::Global().renderer().setSerialGating(false);
+
+    const std::vector<Stored> stores = {
+        {".value",
+         [](YSE::patcher& patch) {
+           pHandle* value = patch.CreateObject(".f", "0.5");
+           patch.Connect(value, 0, patch.CreateObject(".value", "v"), 0);
+           return value;
+         },
+         [](YSE::patcher& patch) {
+           pHandle* value = patch.CreateObject(".value", "v");
+           Level(patch, value, 0);
+           return value;
+         }},
+        {".coll",
+         [](YSE::patcher& patch) {
+           return Says(patch, "store k 0.5", patch.CreateObject(".coll", "c"));
+         },
+         [](YSE::patcher& patch) { return Asks(patch, "k", patch.CreateObject(".coll", "c")); }},
+        {".dict",
+         [](YSE::patcher& patch) {
+           return Says(patch, "set k 0.5", patch.CreateObject(".dict", "d"));
+         },
+         [](YSE::patcher& patch) {
+           return Asks(patch, "get k", patch.CreateObject(".dict", "d"));
+         }},
+        {".array",
+         [](YSE::patcher& patch) {
+           return Says(patch, "append 0.5", patch.CreateObject(".array", "a"));
+         },
+         [](YSE::patcher& patch) {
+           return Asks(patch, "get 0", patch.CreateObject(".array", "a"));
+         }},
+        // It has no .dict of its own, and finds that of the other patch by its name.
+        {"~stretch",
+         [](YSE::patcher& patch) {
+           pHandle* dict = patch.CreateObject(".dict", "m");
+           pHandle* both = patch.CreateObject(".bangbang");
+           patch.Connect(both, 1, Says(patch, "set one::sourcetime 5", dict), 0);
+           patch.Connect(both, 0, Says(patch, "set one::desttime 10", dict), 0);
+           return both;
+         },
+         [](YSE::patcher& patch) {
+           patch.CreateObject("~buffer", "stretch1689 10");
+           pHandle* stretch = patch.CreateObject("~stretch", "stretch1689 dictionary m");
+           pHandle* value = patch.CreateObject(".f", "0.5");
+           patch.Connect(stretch, 0, value, 0);
+           Level(patch, value, 0);
+           return stretch;
+         }},
+    };
+
+    const std::vector<Pace> paces = {{0, 0}, {1, 0}, {0, 1}};
+    const auto check = [&](const auto& play) {
+      YSE::System().renderThreads(0);
+      const std::vector<float> reference = play(Pace{0, 0});
+      REQUIRE(reference.size() == static_cast<std::size_t>(SHARED_BLOCKS) * N);
+      for (const int workers : {1, 3}) {
+        YSE::System().renderThreads(workers);
+        for (const Pace pace : paces) {
+          CAPTURE(workers);
+          CAPTURE(pace.writer);
+          CAPTURE(pace.reader);
+          const std::vector<float> heard = play(pace);
+          CHECK(First(heard) == First(reference));
+          const bool same = heard == reference;
+          CHECK(same);
+        }
+      }
+      return First(reference) >= 0;
+    };
+    for (const Stored& scene : stores) {
+      CAPTURE(scene.name);
+      const auto play = [&](bool writerFirst) {
+        CAPTURE(writerFirst);
+        return check([&](Pace pace) { return PlayStored(scene, writerFirst, pace); });
+      };
+      const bool heard = play(true);
+      CHECK(play(false) != heard); // who comes first makes the difference
+    }
+    {
+      const auto play = [&](bool writerFirst) {
+        CAPTURE(writerFirst);
+        return check([&](Pace pace) { return PlaySynths(writerFirst, pace); });
+      };
+      const bool heard = play(true);
+      CHECK(play(false) != heard);
+    }
+
+    YSE::INTERNAL::Global().renderer().setSerialGating(true);
+    YSE::System().renderThreads(threads);
+    YSE::System().close();
+  }
+
+  TEST_CASE("lifecycle: offline, patches that share no store do not wait (issue #1689)") {
+    YSE::System().close(); // normalize to a closed engine
+    const int threads = YSE::System().renderThreads();
+    if (!YSE::System().initOffline()) return; // no offline device on this host
+    YSE::INTERNAL::Global().renderer().setSerialGating(false);
+    YSE::System().renderThreads(3);
+
+    const auto patches = [](pHandle* (*first)(YSE::patcher&), const char* firstName,
+                            pHandle* (*second)(YSE::patcher&), const char* secondName) {
+      int met = 0;
+      {
+        Sharer one(first, firstName);
+        Sharer other(second, secondName);
+        std::array<Sharer*, 2> sounds = {&one, &other};
+        met = Meet(sounds, [&] {
+          one.patch.PassBang("go");
+          other.patch.PassBang("go");
+        });
+      }
+      LetGo();
+      return met;
+    };
+    // Each has the store for itself: the patcher has another name, or the store.
+    CHECK(patches(Uses<'a'>, "one1689", Uses<'a'>, "two1689") == 2);
+    CHECK(patches(Uses<'a'>, "same1689", Uses<'b'>, "same1689") == 2);
+
+    // The voices of a synth share the stores of its patch, and are one sound.
+    {
+      std::array<YSE::patcher, 2> sources;
+      for (YSE::patcher& patch : sources) {
+        patch.create(1);
+        patch.Connect(patch.CreateObject(".voice"), 2, Uses<'a'>(patch), 0);
+      }
+      Instrument one(sources[0], 2);
+      Instrument other(sources[1], 2);
+      std::array<Instrument*, 2> sounds = {&one, &other};
+      const int met = Meet(sounds, [&] {
+        for (Instrument* const sound : sounds) {
+          sound->synth.noteOn(1, 60, 1.f);
+          sound->synth.noteOn(1, 64, 1.f);
+        }
+      });
+      CHECK(met == 2);
+    }
+    LetGo();
+
+    YSE::INTERNAL::Global().renderer().setSerialGating(true);
+    YSE::System().renderThreads(threads);
+    YSE::System().close();
+  }
+
+  TEST_CASE("lifecycle: offline, what patches send in a block has one order (issue #1690)") {
+    YSE::System().close(); // normalize to a closed engine
+    const int threads = YSE::System().renderThreads();
+    if (!YSE::System().initOffline()) return; // no offline device on this host
+    YSE::System().close();
+    // Two sounds are too little work to wake a render thread for.
+    YSE::INTERNAL::Global().renderer().setSerialGating(false);
+
+    // Each in a session of its own: the bus has a place for a few more threads than
+    // there are cores, and one that has ended keeps its place until the session is over.
+    const auto check = [](Act first, Act second) {
+      REQUIRE(YSE::System().initOffline());
+      YSE::System().renderThreads(0);
+      OnBus reference = PlaySenders(first, second, Pace{0, 0});
+      CHECK(First(reference.heard) >= 0);
+      for (const int workers : {1, 3}) {
+        YSE::System().renderThreads(workers);
+        for (const Pace pace : {Pace{0, 0}, Pace{1, 0}, Pace{0, 1}}) {
+          CAPTURE(workers);
+          CAPTURE(pace.writer);
+          CAPTURE(pace.reader);
+          const OnBus result = PlaySenders(first, second, pace);
+          CHECK(result.sent.size() == reference.sent.size());
+          const bool same = result == reference;
+          CHECK(same);
+        }
+      }
+      YSE::System().close();
+      return reference;
+    };
+
+    const OnBus onward = check(Sends<1>, Sends<2>);
+    const OnBus back = check(Sends<2>, Sends<1>);
+    CHECK(onward.sent.size() == 4);
+    CHECK(back.sent.size() == 4);
+    CHECK(onward.sent != back.sent); // who comes first makes the difference
+    CHECK(onward.heard != back.heard);
+
+    // More than the bus keeps: the same ones are left out.
+    const OnBus many = check(SendsMany<0>, SendsMany<10000>);
+    CHECK(many.sent.size() > 1500);
+    CHECK(many.sent.size() < 3000);
+
+    // And they render at the same time.
+    REQUIRE(YSE::System().initOffline());
+    YSE::System().renderThreads(3);
+    {
+      Sharer one(Sends<1>, SENDS_AS);
+      Sharer other(Sends<2>, SENDS_AS);
+      std::array<Sharer*, 2> sounds = {&one, &other};
+      const int met = Meet(sounds, [&] {
+        one.patch.PassBang("go");
+        other.patch.PassBang("go");
+      });
+      CHECK(met == 2);
+    }
+    LetGo();
+
+    YSE::INTERNAL::Global().renderer().setSerialGating(true);
+    YSE::System().renderThreads(threads);
+    YSE::System().close();
+  }
+
+  TEST_CASE("lifecycle: offline, one patch has the last word on a tempo (issue #1694)") {
+    YSE::System().close(); // normalize to a closed engine
+    const int threads = YSE::System().renderThreads();
+    if (!YSE::System().initOffline()) return; // no offline device on this host
+    // Two sounds are too little work to wake a render thread for.
+    YSE::INTERNAL::Global().renderer().setSerialGating(false);
+
+    // The tempo in the end.
+    const auto check = [](const std::string& name, Act first, Act second, bool host = false) {
+      CAPTURE(name);
+      YSE::System().renderThreads(0);
+      const std::vector<double> reference = PlayTempi(first, second, Pace{0, 0}, host);
+      for (const int workers : {1, 3}) {
+        YSE::System().renderThreads(workers);
+        for (const Pace pace : {Pace{0, 0}, Pace{1, 0}, Pace{0, 1}}) {
+          CAPTURE(workers);
+          CAPTURE(pace.writer);
+          CAPTURE(pace.reader);
+          const bool same = PlayTempi(first, second, pace, host) == reference;
+          CHECK(same);
+        }
+      }
+      return reference[reference.size() - 2];
+    };
+
+    // Who comes first in the render makes the difference.
+    const double onward = check(".setclock", SetsClock<60>, SetsClock<240>);
+    const double back = check(".setclock, back", SetsClock<240>, SetsClock<60>);
+    CHECK(onward != back);
+    CHECK(onward + back == 300.);
+    const double twice = check("twice", SetsTwice<60>, SetsTwice<240>);
+    CHECK(twice == onward);
+    CHECK(check("twice, back", SetsTwice<240>, SetsTwice<60>) == back);
+    const double glide = check(".tempo and .transport", Glides, Transports);
+    const double start = check(".transport and .tempo", Transports, Glides);
+    CHECK(glide != start);
+    CHECK(glide + start == 350.);
+    CHECK(check("the host", SetsClock<60>, SetsClock<240>, true) == 33.);
+
+    // And they render at the same time.
+    YSE::System().renderThreads(3);
+    YSE::System().createClock(SHARED_CLOCK, 100.f);
+    {
+      Sharer one(SetsClock<60>, "one1694");
+      Sharer other(SetsClock<240>, "other1694");
+      std::array<Sharer*, 2> sounds = {&one, &other};
+      const int met = Meet(sounds, [&] {
+        one.patch.PassBang("go");
+        other.patch.PassBang("go");
+      });
+      CHECK(met == 2);
+    }
+    YSE::System().destroyClock(SHARED_CLOCK);
+    LetGo();
+
+    YSE::INTERNAL::Global().renderer().setSerialGating(true);
+    YSE::System().renderThreads(threads);
+    YSE::System().close();
+  }
+
+  TEST_CASE("lifecycle: offline, a ~sfplay follows the list of another patch (issue #1695)") {
+    YSE::System().close(); // normalize to a closed engine
+    const int threads = YSE::System().renderThreads();
+    if (!YSE::System().initOffline()) return; // no offline device on this host
+    // Two sounds are too little work to wake a render thread for.
+    YSE::INTERNAL::Global().renderer().setSerialGating(false);
+
+    const TestHelpers::WorkFolder dir("offline_1695");
+    cueFile1695 = std::filesystem::path(dir / "cue.wav").generic_string(); // no backslash in a .m
+    {
+      const std::vector<float> samples(SHARED_BLOCKS * N, 0.5f);
+      SndfileHandle file(cueFile1695, SFM_WRITE, SF_FORMAT_WAV | SF_FORMAT_FLOAT, 1,
+                         static_cast<int>(YSE::SAMPLERATE));
+      REQUIRE(file.writef(samples.data(), SHARED_BLOCKS * N) == SHARED_BLOCKS * N);
+    }
+
+    struct Change {
+      std::string name;
+      Act act;
+    };
+    std::vector<float> reference; // the first of them, with one thread
+    for (const Change& change :
+         {Change{"~sflist", ChangesCues<true>}, Change{"~sfplay", ChangesCues<false>}}) {
+      CAPTURE(change.name);
+      for (const bool playerFirst : {true, false}) {
+        CAPTURE(playerFirst);
+        for (const int workers : {0, 1, 3}) {
+          YSE::System().renderThreads(workers);
+          for (const Pace pace : {Pace{0, 0}, Pace{1, 0}, Pace{0, 1}}) {
+            CAPTURE(workers);
+            CAPTURE(pace.writer);
+            CAPTURE(pace.reader);
+            const std::vector<float> heard = PlayCues(change.act, playerFirst, pace);
+            REQUIRE(heard.size() == static_cast<std::size_t>(SHARED_BLOCKS) * N);
+            // Each change is heard from the next block on, whoever comes first.
+            const auto last = std::find_if(heard.rbegin(), heard.rend(),
+                                           [](float sample) { return sample != 0.f; });
+            CHECK(First(heard) == ASKED + 1);
+            CHECK(heard.rend() - last == (CLEARED + 1) * N);
+            if (reference.empty()) reference = heard;
+            const bool same = heard == reference;
+            CHECK(same);
+          }
+        }
+      }
+    }
+
+    CHECK(First(PlayHeldCue(CLEARED)) == CLEARED);
+
+    // Nobody waits to see whether the list changes: they render at the same time, also in
+    // the block in which it does. The sound that is made last renders first.
+    const auto meet = [](Act first, Act second) {
+      int met = 0;
+      {
+        Sharer one(first, "one1695");
+        Sharer other(second, "other1695");
+        std::array<Sharer*, 2> sounds = {&one, &other};
+        met = Meet(sounds, [&] {
+          one.patch.PassBang("go");
+          other.patch.PassBang("go");
+        });
+      }
+      LetGo();
+      return met;
+    };
+    CHECK(meet(PlaysCue, PlaysCue) == 2);
+    CHECK(meet(PlaysCue, ChangesCues<true>) == 2);
 
     YSE::INTERNAL::Global().renderer().setSerialGating(true);
     YSE::System().renderThreads(threads);

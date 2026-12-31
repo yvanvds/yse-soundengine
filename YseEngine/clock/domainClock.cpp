@@ -8,6 +8,7 @@
 */
 
 #include "../internalHeaders.h"
+#include "../internal/renderScheduler.h"
 
 // The published beat position must be readable from the control/UI thread
 // while the audio thread writes it, so it has to be a genuinely lock-free
@@ -30,11 +31,27 @@ YSE::CLOCK::domainClock::domainClock(const std::string& name, Flt initialTempo)
     reqTempo(0.f),
     reqRamp(0.f),
     reqDirty(false),
+    reqPosition(0),
     hostOwned(false),
     released(false),
     objectStatus(OBJECT_READY) {}
 
 void YSE::CLOCK::domainClock::requestTempo(Flt bpm, Flt rampSeconds) {
+  if (!INTERNAL::renderScheduler::inOrder()) {
+    storeRequest(bpm, rampSeconds);
+    return;
+  }
+  // An offline render, never a device: sounds on several threads can ask in one
+  // block, and the one that a single thread would render last has the say (issue
+  // #1694). The next request of the same sound has the same position, and counts.
+  const std::scoped_lock lock(reqOrder);
+  const std::uint64_t position = INTERNAL::renderScheduler::position();
+  if (position < reqPosition) return;
+  reqPosition = position;
+  storeRequest(bpm, rampSeconds);
+}
+
+void YSE::CLOCK::domainClock::storeRequest(Flt bpm, Flt rampSeconds) {
   reqTempo.store(bpm, std::memory_order_relaxed);
   reqRamp.store(rampSeconds < 0.f ? 0.f : rampSeconds, std::memory_order_relaxed);
   // Publish the two operands before flagging the request so the audio thread,
@@ -46,8 +63,9 @@ bool YSE::CLOCK::domainClock::update(Flt delta) {
   if (released.load(std::memory_order_acquire)) return false;
 
   // Consume a pending setTempo. The acquire on the flag pairs with the release
-  // in requestTempo so the operands below are visible.
+  // in storeRequest so the operands below are visible.
   if (reqDirty.exchange(false, std::memory_order_acquire)) {
+    reqPosition = 0;
     const Dbl target = static_cast<Dbl>(reqTempo.load(std::memory_order_relaxed));
     const Dbl ramp = static_cast<Dbl>(reqRamp.load(std::memory_order_relaxed));
     tempoTarget = target;

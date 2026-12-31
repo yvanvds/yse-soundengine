@@ -174,9 +174,14 @@ namespace YSE {
       // waits, so a bus callback may drop any tap, its own included.
       void unsubscribeTap(TapHandle handle);
 
-      // Drain the audio-thread queue and dispatch each message. Must run on
+      // Drain the audio-thread queues and dispatch each message. Must run on
       // the same thread that registers subscribers (main / update thread).
       // Called once per `system::update()` tick.
+      //
+      // After an offline render the messages of all threads come in the order in
+      // which one thread would have sent them (renderScheduler::position(), issue
+      // #1690), so the last value for a name does not depend on the threads. On a
+      // device it is one queue after the other.
       void drainPending();
 
       // The origin of the value this thread is delivering, for a callback that has
@@ -186,13 +191,15 @@ namespace YSE {
       // Sized to hold a full patcher address, "patcher.<name>.<slot>" at its
       // bounded maximum — asserted in patcherImplementation.cpp (issue #921).
       static constexpr std::size_t kNameCapacity = 127; // null terminator follows
-      static constexpr std::size_t kQueueCapacity = 1024;
+      // Messages one thread can have waiting: what an lfQueue of 2048 slots holds.
+      static constexpr std::size_t kQueueCapacity = 2047;
 
     private:
       struct PooledMessage {
         enum class Kind : std::uint8_t { Int = 1, Float = 2 };
         Kind kind{Kind::Int};
         BusOrigin origin{0};
+        std::uint64_t position{0}; // the sender's renderScheduler::position()
         char nameStorage[kNameCapacity + 1]{};
         union {
           int i;
@@ -233,6 +240,10 @@ namespace YSE {
       // slot on first use. Returns nullptr once every provisioned slot is
       // taken (more render threads than expected) — the caller then drops.
       lfQueue<PooledMessage>* producerQueue();
+
+      // The queue whose first message is the next to dispatch, or nullptr when
+      // all are empty. Control thread, from drainPending().
+      lfQueue<PooledMessage>* nextQueue();
 
       // One SPSC queue per potential render-thread producer. Fixed at
       // construction (never resized) so `producerQueue()` and `drainPending()`

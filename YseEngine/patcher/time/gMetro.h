@@ -207,8 +207,8 @@ namespace YSE {
      *
      *  - **A clock named before the host creates it.** The metro starts, bangs
      *    once (Max bangs immediately on start) and then waits; the baseline is
-     *    taken at the first wakeup that finds a clock, so the run begins when
-     *    the clock starts existing. ``messageScheduler``'s ``ResolveBeat``
+     *    the beat the clock is found at, so the run begins when the clock
+     *    starts existing. ``messageScheduler``'s ``ResolveBeat``
      *    rule, arrived at for the same reason.
      *  - **A clock at tempo 0** never brings another bang due, and one
      *    destroyed under a bound object leaves a frozen beat (#707), so the
@@ -449,9 +449,11 @@ namespace YSE {
     std::atomic<bool> busy{false};
     // The beat bang 0 of this run stood on, and whether it has been taken yet —
     // it cannot be while the binding is unresolved, so the first wakeup that
-    // finds a clock takes it instead.
+    // finds a clock takes the beat it was found at.
     double beatBase = 0.0;
     bool beatBased = false;
+    // The binding that was unresolved when `beatBased` was last false.
+    clockBridge::Handle awaited = 0;
     // The interval the current grid is built on. Compared against the live
     // `periodbeats` at every wakeup, which is how the SetParams route reaches a
     // running metro — `Bang()`'s ApplyPeriod, for the beat clock.
