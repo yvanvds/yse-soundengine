@@ -80,12 +80,11 @@ CONSTRUCT() {
   // them alone. The whole int range is "unbounded", which makes clamping a
   // no-op and an argument-less object a two-directional `.counter`.
   current = 0;
-  step = 1;
   minimum = INT_MIN;
   maximum = INT_MAX;
   wrap = 0;
 
-  ADD_PARAM(step);
+  ADD_PARAM(step.Param());
   ADD_PARAM(minimum);
   ADD_PARAM(maximum);
   ADD_PARAM(wrap);
@@ -150,8 +149,15 @@ void gIncDec::Move(I64 steps, YSE::THREAD thread) {
   // I64 throughout: `steps` and `step` are both ints, so their product needs 62
   // bits in the worst case, and a step of INT_MIN has no representable negation
   // as an int at all.
-  Store((I64)Value() + (steps * (I64)step));
-  outputs[0].SendInt(Value(), thread);
+  const I64 distance = steps * (I64)step.Get();
+  // In one step, so that two threads that move at once each move it, and send
+  // where they moved it to (#1716).
+  int before = current.load();
+  int after = 0;
+  do {
+    after = Bound((I64)Bound(before) + distance);
+  } while (!current.compare_exchange_weak(before, after));
+  outputs[0].SendInt(after, thread);
 }
 
 void gIncDec::Number(int value, int inlet, YSE::THREAD thread) {
@@ -164,7 +170,7 @@ void gIncDec::Number(int value, int inlet, YSE::THREAD thread) {
     Move(value, thread);
     break;
   default:
-    step = value;
+    step.Set(value);
     break;
   }
 }

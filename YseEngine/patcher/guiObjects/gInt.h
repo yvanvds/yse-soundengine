@@ -1,6 +1,6 @@
 #pragma once
+#include "../coldInt.h"
 #include "../pObject.h"
-#include <atomic>
 
 namespace YSE {
   namespace PATCHER {
@@ -20,7 +20,9 @@ namespace YSE {
     _HAS_GUI_SETTABLE
 
   private:
-    std::atomic<int> value;
+    // What is sent is the number of this message, also when another thread sends
+    // one at the same moment (#1716).
+    coldInt value;
   };
 }
 }

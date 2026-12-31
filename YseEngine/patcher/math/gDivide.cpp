@@ -16,9 +16,7 @@ CONSTRUCT() {
 
   ADD_OUT_FLOAT;
 
-  ADD_PARAM(rightIn);
-
-  leftIn = rightIn = 0;
+  ADD_PARAM(rightIn.Param());
 
   ADD_DESCRIPTION("Divides the left operand by the right one and sends the quotient as a float. "
                   "Dividing by 0 sends 0.");
@@ -30,25 +28,19 @@ CONSTRUCT() {
 }
 
 FLOAT_IN(SetLeftFloat) {
-  leftIn = value;
+  // The number is not kept: another thread can send here at the same moment (#1716).
+  const float right = rightIn.Get();
+  outputs[0].SendFloat(right != 0.f ? value / right : 0.f, thread);
 }
 
 FLOAT_IN(SetRightFloat) {
-  rightIn = value;
+  rightIn.Set(value);
 }
 
 INT_IN(SetLeftInt) {
-  leftIn = (float)value;
+  SetLeftFloat((float)value, inlet, thread);
 }
 
 INT_IN(SetRightInt) {
-  rightIn = (float)value;
-}
-
-CALC() {
-  if (rightIn != 0.f) {
-    result = leftIn / rightIn;
-  } else
-    result = 0.f;
-  outputs[0].SendFloat(result, thread);
+  rightIn.Set((float)value);
 }

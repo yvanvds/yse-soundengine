@@ -17,9 +17,7 @@ CONSTRUCT() {
 
   ADD_OUT_FLOAT;
 
-  ADD_PARAM(rightIn);
-
-  leftIn = rightIn = 0.f;
+  ADD_PARAM(rightIn.Param());
 
   ADD_DESCRIPTION("Sends the angle of the point (x, y) in radians, measured from the positive x "
                   "axis, from -pi to pi. The left inlet takes y and the right inlet x.");
@@ -31,27 +29,25 @@ CONSTRUCT() {
 }
 
 FLOAT_IN(SetLeftFloat) {
-  leftIn = value;
-}
+  // The number is not kept: another thread can send here at the same moment (#1716).
 
-FLOAT_IN(SetRightFloat) {
-  rightIn = value;
-}
-
-INT_IN(SetLeftInt) {
-  leftIn = (float)value;
-}
-
-INT_IN(SetRightInt) {
-  rightIn = (float)value;
-}
-
-CALC() {
   // std::atan2 is finite for every finite pair, including (0, 0), so the only
   // way out is a non-finite operand arriving from elsewhere in the patch. Guard
   // it anyway so no NaN escapes to poison the objects downstream, the same
   // convention ./ and .sqrt use. One branch on a register: no allocation, no
   // lock, no I/O.
-  const float result = std::atan2(leftIn, rightIn);
+  const float result = std::atan2(value, rightIn.Get());
   outputs[0].SendFloat(std::isfinite(result) ? result : 0.f, thread);
+}
+
+FLOAT_IN(SetRightFloat) {
+  rightIn.Set(value);
+}
+
+INT_IN(SetLeftInt) {
+  SetLeftFloat((float)value, inlet, thread);
+}
+
+INT_IN(SetRightInt) {
+  rightIn.Set((float)value);
 }

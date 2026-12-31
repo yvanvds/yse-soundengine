@@ -33,21 +33,12 @@ CONSTRUCT() {
 
   ADD_OUT_FLOAT;
 
-  ADD_PARAM(inLow);
-  ADD_PARAM(inHigh);
-  ADD_PARAM(outLow);
-  ADD_PARAM(outHigh);
-  ADD_PARAM(exponent);
+  ADD_PARAM(inLow.Param());
+  ADD_PARAM(inHigh.Param());
+  ADD_PARAM(outLow.Param());
+  ADD_PARAM(outHigh.Param());
+  ADD_PARAM(exponent.Param());
   ADD_PARAM(clip);
-
-  // The MIDI range mapped onto 0-1, linear, extrapolating.
-  input = 0.f;
-  inLow = 0.f;
-  inHigh = 127.f;
-  outLow = 0.f;
-  outHigh = 1.f;
-  exponent = 1.f;
-  clip = 0;
 
   ADD_DESCRIPTION("Maps a number from the input range onto the output range and sends it as a "
                   "float. An exponent other than 1 bends the mapping into a curve; numbers outside "
@@ -74,25 +65,26 @@ CONSTRUCT() {
             "0 or 1");
 }
 
-void gScale::Store(float value, int inlet) {
+void gScale::Store(float value, int inlet, YSE::THREAD thread) {
   switch (inlet) {
   case 0:
-    input = value;
+    // The number is not kept: another thread can send here at the same moment (#1716).
+    Send(value, thread);
     break;
   case 1:
-    inLow = value;
+    inLow.Set(value);
     break;
   case 2:
-    inHigh = value;
+    inHigh.Set(value);
     break;
   case 3:
-    outLow = value;
+    outLow.Set(value);
     break;
   case 4:
-    outHigh = value;
+    outHigh.Set(value);
     break;
   case 5:
-    exponent = value;
+    exponent.Set(value);
     break;
   default:
     break;
@@ -100,18 +92,19 @@ void gScale::Store(float value, int inlet) {
 }
 
 FLOAT_IN(SetFloat) {
-  Store(value, inlet);
+  Store(value, inlet, thread);
 }
 
 INT_IN(SetInt) {
-  Store((float)value, inlet);
+  Store((float)value, inlet, thread);
 }
 
-CALC() {
+void gScale::Send(float input, YSE::THREAD thread) {
   // The whole mapping — the degenerate-range guard, the mirrored exponent, the
   // non-finite substitution and the ordered clamp — lives in MapRange, which
   // .zmap (#444) shares. A divide, at most one libm call and one Send: no
   // allocation, no lock, no I/O.
-  outputs[0].SendFloat(MapRange(input, inLow, inHigh, outLow, outHigh, exponent, clip != 0),
+  outputs[0].SendFloat(MapRange(input, inLow.Get(), inHigh.Get(), outLow.Get(), outHigh.Get(),
+                                exponent.Get(), clip != 0),
                        thread);
 }

@@ -32,16 +32,12 @@ CONSTRUCT() {
 
   ADD_OUT_FLOAT;
 
-  ADD_PARAM(low);
-  ADD_PARAM(high);
+  ADD_PARAM(low.Param());
+  ADD_PARAM(high.Param());
   ADD_PARAM(mode);
 
-  // .clip's (and ~clip's) range, so the two range limiters behave alike out of
-  // the box, and the folding this object is named for rather than Max's
-  // pass-through default.
-  input = 0.f;
-  low = -1.f;
-  high = 1.f;
+  // The folding this object is named for rather than Max's pass-through
+  // default.
   mode = MODE_FOLD;
 
   ADD_DESCRIPTION("Keeps a number inside the range low to high by folding it back from the "
@@ -57,16 +53,17 @@ CONSTRUCT() {
   PARAM_DOC("mode", "3", "0 passes numbers through, 1 clips, 2 wraps, 3 folds.", "0 to 3");
 }
 
-void gPong::Store(float value, int inlet) {
+void gPong::Store(float value, int inlet, YSE::THREAD thread) {
   switch (inlet) {
   case 0:
-    input = value;
+    // The number is not kept: another thread can send here at the same moment (#1716).
+    Send(value, thread);
     break;
   case 1:
-    low = value;
+    low.Set(value);
     break;
   case 2:
-    high = value;
+    high.Set(value);
     break;
   default:
     break;
@@ -74,16 +71,17 @@ void gPong::Store(float value, int inlet) {
 }
 
 FLOAT_IN(SetFloat) {
-  Store(value, inlet);
+  Store(value, inlet, thread);
 }
 
 INT_IN(SetInt) {
-  Store((float)value, inlet);
+  Store((float)value, inlet, thread);
 }
 
-CALC() {
+void gPong::Send(float input, YSE::THREAD thread) {
   // Mode 0 is Max's pass-through: no range, no guards, nothing to compute.
-  if (mode == MODE_NONE) {
+  const int chosen = mode;
+  if (chosen == MODE_NONE) {
     outputs[0].SendFloat(input, thread);
     return;
   }
@@ -91,8 +89,9 @@ CALC() {
   // The range rules (ordered limits, NaN as 0, an infinity pinned to its
   // limit, a result always in range) are DSP::fold's, shared with ~pong.
   using MODE = YSE::DSP::fold::MODE;
-  const MODE how = mode == MODE_CLIP ? MODE::CLIP : (mode == MODE_WRAP ? MODE::WRAP : MODE::FOLD);
+  const MODE how =
+      chosen == MODE_CLIP ? MODE::CLIP : (chosen == MODE_WRAP ? MODE::WRAP : MODE::FOLD);
   // An unrecognised mode folds: the default behaviour is the safer guess than
   // silently passing an out-of-range value through.
-  outputs[0].SendFloat(YSE::DSP::fold::Limit(input, low, high, how), thread);
+  outputs[0].SendFloat(YSE::DSP::fold::Limit(input, low.Get(), high.Get(), how), thread);
 }

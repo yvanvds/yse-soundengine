@@ -86,7 +86,7 @@ CONSTRUCT() {
   count = (int)DEFAULT_NODES;
   ADD_PARAM(count);
 
-  listText.reserve(LIST_CAPACITY);
+  ProcessTexts<LIST_CAPACITY>(); // allocated here and not by the first message
 
   ADD_DESCRIPTION("Blends between circular nodes in a 2D field. Move a cursor with 'x y' and it "
                   "sends each node's distance and a weight that falls from 1 at the node's centre "
@@ -203,8 +203,8 @@ LIST_IN(ListIn) {
   float third = 0.f;
   if (!NextNumber(text, length, cursor, third)) {
     // Exactly two numbers: the cursor, and the object's hot path.
-    cursorX.store(first, std::memory_order_relaxed);
-    cursorY.store(second, std::memory_order_relaxed);
+    cursorX.Set(first);
+    cursorY.Set(second);
     return;
   }
 
@@ -232,8 +232,7 @@ LIST_IN(ListIn) {
 // ─── the GUI value protocol (issue #551) ──────────────────────────────────────
 
 GUI_VALUE() {
-  // A local rather than listText: that buffer belongs to the send path on the
-  // audio thread, and this runs on the host thread. One call, one allocation —
+  // This runs on the host thread. One call, one allocation —
   // which is what the protocol asks a bulk read to be.
   const unsigned int live = Nodes();
   std::string out;
@@ -341,11 +340,11 @@ float gNodes::NodeRadius(unsigned int index) const {
 }
 
 float gNodes::CursorX() const {
-  return cursorX.load(std::memory_order_relaxed);
+  return cursorX.Get();
 }
 
 float gNodes::CursorY() const {
-  return cursorY.load(std::memory_order_relaxed);
+  return cursorY.Get();
 }
 
 float gNodes::DistanceTo(unsigned int index) const {
@@ -378,8 +377,8 @@ CALC() {
   // field seen from the same place even if a message arriving down one of the
   // cords moves something mid-send.
   const unsigned int live = Nodes();
-  const float cx = cursorX.load(std::memory_order_relaxed);
-  const float cy = cursorY.load(std::memory_order_relaxed);
+  const float cx = cursorX.Get();
+  const float cy = cursorY.Get();
 
   // Half a kilobyte of stack, which is the whole reason the ceiling is 64.
   float distance[MAX_NODES];
@@ -393,32 +392,30 @@ CALC() {
 
   char text[kExprValueTextMax];
 
-  // Filled immediately before its send rather than both lists up front: the send
-  // path is synchronous, so a patch looping an outlet back into the inlet
-  // re-enters here inside SendList, and a buffer filled any earlier would be the
-  // inner message's by the time this one was read (.funnel's lesson). Into memory
-  // reserved at construction, so nothing here allocates.
-  listText.clear();
+  // The text is of this send alone: another thread, or a cord back to the inlet, can send
+  // while this one is handed out (#1716).
+  const sendTexts::lease lease(ProcessTexts<LIST_CAPACITY>());
+  std::string* const listText = lease.Get();
+  if (listText == nullptr) return;
+
+  listText->clear();
   for (unsigned int i = 0; i < live; i++) {
-    if (i > 0) listText.push_back(' ');
+    if (i > 0) listText->push_back(' ');
     const std::size_t written = Render(distance[i], text);
-    listText.append(text, written);
+    listText->append(text, written);
   }
   // The distances before the weights: the patcher's right-to-left outlet order,
   // so a patch has the geometry before the blend computed from it.
-  outputs[1].SendList(listText, thread);
+  outputs[1].SendList(*listText, thread);
 
-  // Rebuilt from this invocation's own stack arrays, so the re-entrant send
-  // above cannot have changed what this list describes — only the buffer it is
-  // spelled into, which is why it is refilled rather than kept.
-  listText.clear();
+  listText->clear();
   for (unsigned int i = 0; i < live; i++) {
-    if (i > 0) listText.push_back(' ');
+    if (i > 0) listText->push_back(' ');
     const float weight = total > 0.f ? proximity[i] / total : 0.f;
     const std::size_t written = Render(weight, text);
-    listText.append(text, written);
+    listText->append(text, written);
   }
-  outputs[0].SendList(listText, thread);
+  outputs[0].SendList(*listText, thread);
 }
 
 #undef className

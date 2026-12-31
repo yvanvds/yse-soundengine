@@ -497,6 +497,7 @@ set(YSE_TEST_SOURCES
   patcher/test_patcher_either_order.cpp
   patcher/test_patcher_note_pairs.cpp
   patcher/test_patcher_midi_senders.cpp
+  patcher/test_patcher_number_objects.cpp
   patcher/test_patcher_list_collisions.cpp
   patcher/test_patcher_text_collisions.cpp
   patcher/test_patcher_store_collisions.cpp
@@ -1987,6 +1988,7 @@ set_source_files_properties(
   patcher/test_patcher_either_order.cpp
   patcher/test_patcher_note_pairs.cpp
   patcher/test_patcher_midi_senders.cpp
+  patcher/test_patcher_number_objects.cpp
   patcher/test_patcher_list_collisions.cpp
   patcher/test_patcher_text_collisions.cpp
   patcher/test_patcher_store_collisions.cpp

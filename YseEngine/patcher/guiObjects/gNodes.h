@@ -1,6 +1,8 @@
 #pragma once
 #include "../math/gExprEval.h"
+#include "../coldInt.h"
 #include "../pObject.h"
+#include "../sendTexts.h"
 #include <atomic>
 #include <cstddef>
 #include <string>
@@ -144,14 +146,10 @@ namespace YSE {
      *  ``MAX_NODES``-wide stack arrays (half a kilobyte, which is why the
      *  ceiling is 64 rather than ``.multislider``'s 1024 — every node here costs
      *  a square root and two renders, and a field a person places is tens of
-     *  points), and renders each list into a string reserved at construction.
-     *  The two sends share that one buffer, refilled immediately before each of
-     *  them rather than both up front: the send path is synchronous, so a patch
-     *  wiring an outlet back round re-enters ``Calculate()`` inside the first
-     *  ``SendList`` and a buffer filled any earlier would be the inner message's
-     *  by the time the outer one read it (``.funnel``'s lesson). The stack
-     *  arrays are per-invocation, so the second list is still built from the
-     *  same sample of the field as the first.
+     *  points), and renders each list into a text that is of this message alone
+     *  (``ProcessTexts``): a patch wiring an outlet back round re-enters
+     *  ``Calculate()`` inside the first ``SendList``, and another thread can
+     *  move the cursor at any moment (#1716).
      *
      *  Coordinates are read and written ``relaxed`` — they are independent
      *  scalars and the GUI protocol explicitly permits a torn *frame*. Only the
@@ -267,20 +265,16 @@ namespace YSE {
 
     // The cursor. Two independent scalars: a torn read gives a position between
     // the last two the patch sent, which is a frame of a movement rather than a
-    // coordinate that never existed.
-    std::atomic<float> cursorX{0.f};
-    std::atomic<float> cursorY{0.f};
+    // coordinate that never existed. A message sends the weights of the cursor
+    // that it set itself (#1716).
+    coldFloat cursorX;
+    coldFloat cursorY;
 
     // How many nodes are live. A registered parameter *and* live state: the
     // creation argument sets it through the scalar plan (issue #234) and a
     // whole-field list changes it afterwards, both being this one store. Held
     // raw as written and clamped in Nodes().
     std::atomic<int> count;
-
-    // The outlet text, built into memory reserved at construction so neither
-    // send allocates. One buffer for both lists — refilled immediately before
-    // each send, which is what makes it re-entrancy-safe. See the class comment.
-    std::string listText;
   };
 }
 }

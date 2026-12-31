@@ -64,6 +64,15 @@ int gHisto::AddSaturating(int current, int delta) {
   return static_cast<int>(sum);
 }
 
+int gHisto::Increment(aInt& count) {
+  int before = count.load(std::memory_order_relaxed);
+  int after = 0;
+  do {
+    after = AddSaturating(before, 1);
+  } while (!count.compare_exchange_weak(before, after, std::memory_order_relaxed));
+  return after;
+}
+
 int gHisto::CountOf(int value) const {
   if (!InRange(value)) return 0;
   return bins[static_cast<std::size_t>(value)].load(std::memory_order_relaxed);
@@ -109,9 +118,8 @@ INT_IN(SetInt) {
     return;
   }
 
-  const int count = AddSaturating(bins[slot].load(std::memory_order_relaxed), 1);
-  bins[slot].store(count, std::memory_order_relaxed);
-  total.store(AddSaturating(total.load(), 1));
+  const int count = Increment(bins[slot]);
+  Increment(total);
   last.store(value);
   Report(value, count, thread);
 }

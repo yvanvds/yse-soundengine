@@ -6,7 +6,7 @@ using namespace YSE::PATCHER;
 
 #define className gUnaryMathBase
 
-gUnaryMathBase::gUnaryMathBase(operation op) : pObject(false), apply(op), input(0.f) {
+gUnaryMathBase::gUnaryMathBase(operation op) : pObject(false), apply(op) {
   ADD_IN_0;
   REG_FLOAT_IN(SetFloat);
   REG_INT_IN(SetInt);
@@ -24,15 +24,12 @@ void gUnaryMathBase::Document(const char* summary, const char* inletDoc, const c
 }
 
 FLOAT_IN(SetFloat) {
-  input = value;
+  // The number is not kept: another thread can send here at the same moment (#1716).
+  outputs[0].SendFloat(apply(value), thread);
 }
 
 INT_IN(SetInt) {
-  input = (float)value;
-}
-
-CALC() {
-  outputs[0].SendFloat(apply(input), thread);
+  SetFloat((float)value, inlet, thread);
 }
 
 #undef className

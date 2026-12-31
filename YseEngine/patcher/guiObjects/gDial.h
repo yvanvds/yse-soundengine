@@ -1,6 +1,6 @@
 #pragma once
+#include "../coldInt.h"
 #include "../pObject.h"
-#include <atomic>
 #include <string>
 
 namespace YSE {
@@ -81,19 +81,19 @@ namespace YSE {
     void Store(float value);
 
     // Knob position in [0, 1]. Written by the host thread, read by the audio
-    // thread — see the class comment.
-    std::atomic<float> position;
+    // thread — see the class comment. What is sent is the position of this
+    // message, also when another thread sends one at the same moment (#1716).
+    coldFloat position;
 
     // Written by the parameter system (the scalar plan applies them on the
-    // audio thread at the top of a block), read by Calculate. Plain fields,
-    // exactly as .scale holds its mapping bounds.
-    float minimum;
-    float maximum;
-    float exponent;
+    // audio thread at the top of a block), read by Calculate.
+    aFlt minimum;
+    aFlt maximum;
+    aFlt exponent;
     // 0 = emit a float, non-zero = round and emit an int. Named for what
     // switching it on does, so the default (0) is the float output .slider
     // gives and turning it on is the opt-in.
-    int intMode;
+    aInt intMode;
   };
 }
 }

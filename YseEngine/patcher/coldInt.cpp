@@ -2,6 +2,7 @@
 
 #include "inlet.h"
 #include <algorithm>
+#include <cstring>
 
 using namespace YSE::PATCHER;
 
@@ -26,9 +27,12 @@ namespace {
 
   // What was stored at @p where in @p event, or null.
   storedInts::one* Find(storedInts& stored, const void* where, std::uint64_t event) {
-    // The newest first.
+    // The newest first, and not further than this event: ids only go up here, as a message of
+    // another event is carried out with values of its own (`carriedInts`). So most messages end
+    // at the first one, for an operand is seldom set again.
     for (std::size_t back = 1; back <= Filled(stored); back++) {
       storedInts::one& one = stored.all[(stored.total - back) % storedInts::COUNT];
+      if (one.event < event) break;
       if (one.event == event && one.where == where) return &one;
     }
     return nullptr;
@@ -44,6 +48,28 @@ namespace {
       Add(stored, what);
   }
 
+  // What a cold inlet does with the numbers of its event. Outside of one there is nothing to keep.
+  void Remember(const void* where, int value, bool real = false) {
+    const std::uint64_t event = CurrentMessageEvent();
+    if (event != 0) Put(Stored(), {where, event, value, false, real});
+  }
+  const storedInts::one* Recall(const void* where) {
+    const std::uint64_t event = CurrentMessageEvent();
+    return event == 0 ? nullptr : Find(Stored(), where, event);
+  }
+
+  int BitsOf(float value) {
+    int bits = 0;
+    static_assert(sizeof bits == sizeof value);
+    std::memcpy(&bits, &value, sizeof bits);
+    return bits;
+  }
+  float FloatOf(int bits) {
+    float value = 0.f;
+    std::memcpy(&value, &bits, sizeof value);
+    return value;
+  }
+
   // Zero from the start: no constructor to run, and a place takes no memory until it is used.
   waitingInts places[waitingInts::COUNT];
 
@@ -54,21 +80,59 @@ namespace {
 
 void coldInt::Set(int value) {
   last_.store(value, std::memory_order_relaxed);
-  const std::uint64_t event = CurrentMessageEvent();
-  if (event != 0) Put(Stored(), {this, event, value, false});
+  Remember(this, value);
 }
 
 int coldInt::Get() const {
-  const std::uint64_t event = CurrentMessageEvent();
-  if (event != 0) {
-    if (const storedInts::one* const stored = Find(Stored(), this, event)) return stored->value;
-  }
+  if (const storedInts::one* const stored = Recall(this)) return stored->value;
   return last_.load(std::memory_order_relaxed);
 }
 
+void coldFloat::Set(float value) {
+  last_.store(value, std::memory_order_relaxed);
+  Remember(this, BitsOf(value));
+}
+
+float coldFloat::Get() const {
+  if (const storedInts::one* const stored = Recall(this)) return FloatOf(stored->value);
+  return last_.load(std::memory_order_relaxed);
+}
+
+namespace {
+  constexpr std::uint64_t REAL = std::uint64_t{1} << 32;
+}
+
+void coldNumber::Set(int value) {
+  last_.store(static_cast<std::uint32_t>(value), std::memory_order_relaxed);
+  Remember(this, value);
+}
+
+void coldNumber::Set(float value) {
+  const int bits = BitsOf(value);
+  last_.store(REAL | static_cast<std::uint32_t>(bits), std::memory_order_relaxed);
+  Remember(this, bits, true);
+}
+
+bool coldNumber::Get(int& whole, float& real) const {
+  int bits = 0;
+  bool isReal = false;
+  if (const storedInts::one* const stored = Recall(this)) {
+    bits = stored->value;
+    isReal = stored->real;
+  } else {
+    const std::uint64_t last = last_.load(std::memory_order_relaxed);
+    bits = static_cast<int>(static_cast<std::uint32_t>(last));
+    isReal = (last & REAL) != 0;
+  }
+  if (isReal)
+    real = FloatOf(bits);
+  else
+    whole = bits;
+  return isReal;
+}
+
 void coldRow::Set(const void* row, std::size_t inlet, int number) {
-  const std::uint64_t event = CurrentMessageEvent();
-  if (event != 0) Put(Stored(), {static_cast<const char*>(row) + inlet, event, number, false});
+  Remember(static_cast<const char*>(row) + inlet, number);
 }
 
 std::size_t coldRow::Get(const void* row, std::size_t count, value* values) {
@@ -86,10 +150,7 @@ std::size_t coldRow::Get(const void* row, std::size_t count, value* values) {
 }
 
 bool coldRow::Get(const void* row, std::size_t inlet, int& number) {
-  const std::uint64_t event = CurrentMessageEvent();
-  if (event == 0) return false;
-  const storedInts::one* const stored =
-      Find(Stored(), static_cast<const char*>(row) + inlet, event);
+  const storedInts::one* const stored = Recall(static_cast<const char*>(row) + inlet);
   if (stored == nullptr) return false;
   number = stored->value;
   return true;
@@ -117,7 +178,7 @@ waitingInts* waitingInts::Keep() {
     if (one.event != event) continue;
     if (place == nullptr) place = Claim();
     if (place == nullptr) return nullptr;
-    Add(place->ints_, {one.where, one.event, one.value, true});
+    Add(place->ints_, {one.where, one.event, one.value, true, one.real});
   }
   return place;
 }

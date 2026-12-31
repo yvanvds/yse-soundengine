@@ -97,11 +97,11 @@ namespace YSE {
      *
      *  ### Threading
      *
-     *  The bins are atomics and the object expects a single writer, like
-     *  ``TransitionTable``. Reads (``CountOf``, ``Total``, a query on inlet 1)
-     *  are wait-free and may run on the audio thread; every word read is a whole
-     *  ``int``, so the worst a concurrent reader sees is the histogram as it
-     *  stood a moment ago.
+     *  The bins are atomics, and two threads that count at once lose no number
+     *  (#1716). Reads (``CountOf``, ``Total``, a query on inlet 1) are wait-free
+     *  and may run on the audio thread; every word read is a whole ``int``, so
+     *  the worst a concurrent reader sees is the histogram as it stood a moment
+     *  ago.
      */
     PATCHER_CLASS(gHisto, YSE::OBJ::G_HISTO)
     _NO_MESSAGES
@@ -144,6 +144,9 @@ namespace YSE {
     static int AddSaturating(int current, int delta);
 
   private:
+    // Adds one, saturating, and returns the new count. None is lost when two
+    // threads count at once (#1716).
+    static int Increment(aInt& count);
     // Sends `<value> <count>` out outlet 0. Control thread: formats a string.
     void Report(int value, int count, YSE::THREAD thread);
     // Sends every non-empty bin out outlet 0, ascending.

@@ -53,6 +53,53 @@ namespace YSE {
     };
 
     /**
+     *  @brief ``coldInt`` for a float: the right operand of `.+`, a limit of `.clip`
+     *         (issue #1716).
+     *
+     *  Also what a number box holds. A bang there sends what its own event stored.
+     */
+    class coldFloat {
+    public:
+      explicit coldFloat(float value = 0.f) : last_(value) {}
+      coldFloat(const coldFloat&) = delete;
+      coldFloat& operator=(const coldFloat&) = delete;
+      coldFloat(coldFloat&&) = delete;
+      coldFloat& operator=(coldFloat&&) = delete;
+
+      void Set(float value);
+      float Get() const;
+
+      /** @brief For ``ADD_PARAM``, when it is a creation argument as well. */
+      aFlt& Param() {
+        return last_;
+      }
+
+    private:
+      aFlt last_;
+    };
+
+    /** @brief ``coldInt`` for an inlet that keeps an int an int and a float a float, as those
+     *         of `.swap` do. Starts as int 0. */
+    class coldNumber {
+    public:
+      coldNumber() = default;
+      coldNumber(const coldNumber&) = delete;
+      coldNumber& operator=(const coldNumber&) = delete;
+      coldNumber(coldNumber&&) = delete;
+      coldNumber& operator=(coldNumber&&) = delete;
+
+      void Set(int value);
+      void Set(float value);
+
+      /** @brief True for a float, which is then in @p real. An int is in @p whole. The other
+       *         one stays as it is. */
+      bool Get(int& whole, float& real) const;
+
+    private:
+      std::atomic<std::uint64_t> last_{0}; // the bits of the number, and above them its kind
+    };
+
+    /**
      *  @brief ``coldInt`` for an object with a row of cold inlets that has their last values in
      *         a place of its own, as the elements of `.pack` (issue #1709).
      *
@@ -79,10 +126,11 @@ namespace YSE {
     /** @brief What was stored in cold inlets, the last ``COUNT`` of them. */
     struct storedInts {
       struct one {
-        const void* where; ///< a ``coldInt``, or an address in a ``coldRow``. Only compared.
+        const void* where; ///< the cold number, or an address in a ``coldRow``. Only compared.
         std::uint64_t event;
-        int value;
+        int value; ///< of a float its bits
         bool brought; ///< by the message that is carried out, and not changed since
+        bool real; ///< whether a ``coldNumber`` holds a float
       };
 
       /** @brief The cold inlets that one event can reach between a velocity and its pitch.

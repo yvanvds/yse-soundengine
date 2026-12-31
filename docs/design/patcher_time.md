@@ -218,6 +218,24 @@ count of. Only events that store such a number are followed. Their places and th
 for the whole process. The messages of `.offer` take turns through `textTurns`, and what comes back from its outlet is
 carried out at once, inside the send.
 
+The number objects (`.+` and the rest of `patcher/math/`, the number boxes, the dials and the sliders) have no
+guard and need none ([#1716](https://github.com/yvanvds/yse-soundengine/issues/1716)). They used to store the
+number of the left inlet and read it back to send it, so of two notes that two threads transposed, one went out
+twice and the other one not at all. Now the number that a message brought is the number that goes out, and nothing
+else is read back. The right operand is a `coldFloat`, or a `coldNumber` where an int and a float differ (`.swap`):
+a `coldInt` for a float, in the same ring per thread, that waits and is carried out in the same way. A number box
+has to keep its number for the GUI, so there that is a `coldFloat` too, and the message sends the one of its own
+event. An object with a state changes it in one atomic step and sends what its own step made of it: `.counter`,
+`.accum`, `.slide`, `.peak`, `.trough`, `.change`, `.togedge`, `.histo`, `.incdec`, `.t`, `.led` and `.textbutton`.
+So each bang counts and each edge is reported once. The results of two threads can still leave such an object in
+another order than the one in which the state changed. That order takes a guard.
+
+`.rslider`, `.xyslider`, `.nodes`, `.umenu`, `.radiogroup`, `.tab`, `~mstosamps` and `~sampstoms` also send
+a text. They make it in a `sendTexts` of the process (`ProcessTexts` in
+[sendTexts.h](../../YseEngine/patcher/sendTexts.h)). `.vexpr` stores lists of up to 256 numbers, which no ring can
+hold, so it takes turns through `textTurns`. A list on one of its cold inlets is still that of whoever stored it
+last.
+
 **Signal objects on a clock.** [patcher/time/signalClock.h](../../YseEngine/patcher/time/signalClock.h)
 / [.cpp](../../YseEngine/patcher/time/signalClock.cpp) is the bridge's per-block reader for
 signal objects (issue [#1278](https://github.com/yvanvds/yse-soundengine/issues/1278)): `~phasor`'s

@@ -5,7 +5,7 @@ using namespace YSE::PATCHER;
 
 #define className gCompareBase
 
-gCompareBase::gCompareBase(predicate op) : pObject(false), compare(op), leftIn(0.f), rightIn(0.f) {
+gCompareBase::gCompareBase(predicate op) : pObject(false), compare(op) {
   ADD_IN_0;
   REG_FLOAT_IN(SetLeftFloat);
   REG_INT_IN(SetLeftInt);
@@ -16,7 +16,7 @@ gCompareBase::gCompareBase(predicate op) : pObject(false), compare(op), leftIn(0
 
   ADD_OUT_INT;
 
-  ADD_PARAM(rightIn);
+  ADD_PARAM(rightIn.Param());
 
   ADD_CATEGORY(pCategory::MATH);
   INLET_DOC(0, "left", "Left operand; sends the result.", "any float");
@@ -30,23 +30,20 @@ void gCompareBase::Document(const char* summary, const char* outletDoc) {
 }
 
 FLOAT_IN(SetLeftFloat) {
-  leftIn = value;
+  // The number is not kept: another thread can send here at the same moment (#1716).
+  outputs[0].SendInt(compare(value, rightIn.Get()) ? 1 : 0, thread);
 }
 
 FLOAT_IN(SetRightFloat) {
-  rightIn = value;
+  rightIn.Set(value);
 }
 
 INT_IN(SetLeftInt) {
-  leftIn = (float)value;
+  SetLeftFloat((float)value, inlet, thread);
 }
 
 INT_IN(SetRightInt) {
-  rightIn = (float)value;
-}
-
-CALC() {
-  outputs[0].SendInt(compare(leftIn, rightIn) ? 1 : 0, thread);
+  rightIn.Set((float)value);
 }
 
 #undef className

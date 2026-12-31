@@ -3,6 +3,7 @@
 #include "gKSlider.h"
 
 #include "../math/gExprEval.h"
+#include "../midi/sendingScope.h"
 #include "../pListArgs.h"
 #include "../pSelector.h"
 
@@ -104,10 +105,7 @@ CONSTRUCT() {
   ADD_OUT_INT; // 0: pitch
   ADD_OUT_INT; // 1: velocity
 
-  // In place before Register() hands the field to the parameter system: a
-  // creation argument overwrites it, no argument leaves it alone.
-  velocity = DEFAULT_VELOCITY;
-  ADD_PARAM(velocity);
+  ADD_PARAM(velocity.Param());
 
   ADD_DESCRIPTION("A piano keyboard. A pitch on the left inlet presses that key at the stored "
                   "velocity and sends velocity and pitch; velocity 0 releases it. The state is "
@@ -176,20 +174,20 @@ void gKSlider::SendHeld(bool release, YSE::THREAD thread) {
   // control back into itself in one cord. Without this a pitch arriving there
   // during a dump would start a second full dump inside the first, and each of
   // *its* pairs a third: the send-depth guard bounds the depth, but the breadth
-  // is the held count per level and multiplies. `.matrixctrl`'s guard.
-  if (dumping) return;
-  dumping = true;
+  // is the held count per level and multiplies. A dump of
+  // another thread is not refused: a `clear` of it would be lost (#1716).
+  if (sendingScope::Holds(this)) return;
+  const sendingScope sending(this);
 
   for (int pitch = 0; pitch < PITCHES; pitch++) {
-    const int noteVelocity = keys[pitch].load(std::memory_order_relaxed);
+    // With `release` lifted before anything is sent, so an outlet wired somewhere
+    // that reads this object back sees a keyboard already emptied of what is on
+    // its way.
+    const int noteVelocity = release ? keys[pitch].exchange(0, std::memory_order_relaxed)
+                                     : keys[pitch].load(std::memory_order_relaxed);
     if (noteVelocity == 0) continue;
-    // Lifted before anything is sent, so an outlet wired somewhere that reads
-    // this object back sees a keyboard already emptied of what is on its way.
-    if (release) keys[pitch].store(0, std::memory_order_relaxed);
     Emit(pitch, release ? 0 : noteVelocity, thread);
   }
-
-  dumping = false;
 }
 
 void gKSlider::RestoreAll(const char* text, std::size_t length, YSE::THREAD thread) {
@@ -215,25 +213,19 @@ void gKSlider::RestoreAll(const char* text, std::size_t length, YSE::THREAD thre
       continue;
     }
     const int wanted = BoundVelocity(ExprToInt(number));
-    const int previous = keys[pitch].load(std::memory_order_relaxed);
-    if (wanted == previous) {
-      changed[pitch] = -1;
-      continue;
-    }
-    keys[pitch].store(wanted, std::memory_order_relaxed);
-    changed[pitch] = wanted;
+    const int previous = keys[pitch].exchange(wanted, std::memory_order_relaxed);
+    changed[pitch] = wanted == previous ? -1 : wanted;
   }
 
   // Only the keys that moved: attacks for those that went down, releases for
   // those that came up, and nothing for the ones that did not move. See the
   // class comment on why this is not `.matrixctrl`'s full replay.
-  if (dumping) return;
-  dumping = true;
+  if (sendingScope::Holds(this)) return;
+  const sendingScope sending(this);
   for (int pitch = 0; pitch < PITCHES; pitch++) {
     if (changed[pitch] < 0) continue;
     Emit(pitch, changed[pitch], thread);
   }
-  dumping = false;
 }
 
 // ─── inlets ───────────────────────────────────────────────────────────────────
@@ -252,7 +244,7 @@ INT_IN(IntIn) {
   }
   // The right inlet: the velocity for pitches arriving after it. Clamped on the
   // way in, unlike `.flush`'s — see the header.
-  velocity.store(BoundVelocity(value), std::memory_order_relaxed);
+  velocity.Set(BoundVelocity(value));
 }
 
 FLOAT_IN(FloatIn) {
@@ -276,7 +268,7 @@ LIST_IN(ListIn) {
     float number = 0.f;
     std::size_t cursor = 0;
     if (NextNumber(text, length, cursor, number)) {
-      velocity.store(BoundVelocity(ExprToInt(number)), std::memory_order_relaxed);
+      velocity.Set(BoundVelocity(ExprToInt(number)));
     }
     return;
   }
@@ -336,7 +328,7 @@ LIST_IN(ListIn) {
     // then the pitch is played with it.
     float noteVelocity = 0.f;
     if (!NextNumber(text, length, cursor, noteVelocity)) return;
-    velocity.store(BoundVelocity(ExprToInt(noteVelocity)), std::memory_order_relaxed);
+    velocity.Set(BoundVelocity(ExprToInt(noteVelocity)));
     Play(ExprToInt(pitch), Velocity(), thread);
   }
 }

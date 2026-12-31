@@ -38,15 +38,8 @@ CONSTRUCT() {
 
   ADD_OUT_FLOAT;
 
-  ADD_PARAM(slideUp);
-  ADD_PARAM(slideDown);
-
-  // Max's defaults. 1 is the pass-through case, so an unconfigured .slide is
-  // transparent and only starts smoothing once it is told how much to.
-  input = 0.f;
-  slideUp = 1.f;
-  slideDown = 1.f;
-  current = 0.0;
+  ADD_PARAM(slideUp.Param());
+  ADD_PARAM(slideDown.Param());
 
   ADD_DESCRIPTION("Smooths a stream of numbers. Each number moves the output part of the way "
                   "towards it: 1/slideUp of the distance when rising, 1/slideDown when falling. A "
@@ -73,44 +66,47 @@ double gSlide::Effective(float slide) {
   return (slide > 1.f) ? static_cast<double>(slide) : 1.0;
 }
 
-void gSlide::Slide(YSE::THREAD thread) {
+void gSlide::Slide(float value, YSE::THREAD thread) {
   // A non-finite input has to be caught before it reaches the running value:
   // an infinity would pin the state at infinity and the *next* finite input
   // would then compute inf + (x - inf) = NaN, poisoning the object for good.
   // Substituting 0 is the convention ./ , .sqrt, .zmap and .clip already use.
-  const double target = std::isfinite(input) ? static_cast<double>(input) : 0.0;
-  const double from = current;
-
-  // Which of the two amounts applies is decided per step by the direction of
-  // travel, which is the whole point of having two of them.
-  const double slide = Effective(target > from ? slideUp : slideDown);
-
-  // The step itself. `slide` is at least 1, so `next` always lies between
-  // `from` and `target` — the output never overshoots.
-  double next = from + ((target - from) / slide);
+  const double target = std::isfinite(value) ? static_cast<double>(value) : 0.0;
+  const double up = Effective(slideUp.Get());
+  const double down = Effective(slideDown.Get());
 
   // Arrival, defined rather than waited for. Scaling the tolerance by the
   // target keeps it meaningful for a 20000 Hz value as well as a 0-1 one; the
   // floor of 1 keeps a target of 0 (or any small one) terminating instead of
   // demanding an exactness float cannot deliver.
   const double tolerance = SNAP_TOLERANCE * std::max(1.0, std::fabs(target));
-  if (std::fabs(target - next) <= tolerance) next = target;
 
-  current = next;
+  double from = current;
+  double next = 0.0;
+  do {
+    // Which of the two amounts applies is decided per step by the direction of
+    // travel, which is the whole point of having two of them. Each is at least
+    // 1, so `next` always lies between `from` and `target` — the output never
+    // overshoots.
+    next = from + ((target - from) / (target > from ? up : down));
+    if (std::fabs(target - next) <= tolerance) next = target;
+    // Again from where another thread went in between (#1716).
+  } while (!current.compare_exchange_weak(from, next));
+
   outputs[0].SendFloat(static_cast<float>(next), thread);
 }
 
 void gSlide::Store(float value, int inlet, YSE::THREAD thread) {
   switch (inlet) {
   case 0:
-    input = value;
-    Slide(thread);
+    input.Set(value);
+    Slide(value, thread);
     break;
   case 1:
-    slideUp = value;
+    slideUp.Set(value);
     break;
   case 2:
-    slideDown = value;
+    slideDown.Set(value);
     break;
   default:
     break;
@@ -131,7 +127,7 @@ BANG_IN(Bang) {
   // "Performs the same function as float using the last input value." The
   // running value has moved since that input arrived, so a bang walks the
   // output one more step towards it.
-  Slide(thread);
+  Slide(input.Get(), thread);
 }
 
 LIST_IN(SetList) {
@@ -150,7 +146,7 @@ LIST_IN(SetList) {
     // bang is exactly the float `n` that was not sent — it stages the input,
     // where `reset` loads the running value.
     float argument = 0.f;
-    if (ExprParseFloatList(value.c_str() + 4, &argument, 1) == 1) input = argument;
+    if (ExprParseFloatList(value.c_str() + 4, &argument, 1) == 1) input.Set(argument);
     return;
   }
 
@@ -159,5 +155,5 @@ LIST_IN(SetList) {
 }
 
 GUI_VALUE() {
-  return std::to_string(current);
+  return std::to_string(current.load());
 }

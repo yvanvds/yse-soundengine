@@ -1,7 +1,8 @@
 #pragma once
 #include "../math/gExprEval.h"
+#include "../coldInt.h"
 #include "../pObject.h"
-#include <atomic>
+#include "../sendTexts.h"
 #include <cstddef>
 #include <string>
 
@@ -75,7 +76,7 @@ namespace YSE {
      *
      *  Real time: every path is a handful of compares, two
      *  ``ExprFormatValue`` renders into stack buffers, an append into a
-     *  string reserved at construction and three Sends — no allocation, no
+     *  text reserved with the first object and three Sends — no allocation, no
      *  lock, no I/O. The list handler reads its command word in place and
      *  parses through ``ExprParseFloatList`` rather than a stream, because a
      *  list may well arrive on the audio thread down a cord.
@@ -126,21 +127,17 @@ namespace YSE {
     static std::size_t Render(float value, char* out);
 
     // The two axes. Written by the host thread, read by the audio thread —
-    // see the class comment.
-    std::atomic<float> x;
-    std::atomic<float> y;
+    // see the class comment. What is sent is what this message and its event
+    // set (#1716).
+    coldFloat x;
+    coldFloat y;
 
     // Written by the parameter system (the scalar plan applies them on the
-    // audio thread at the top of a block), read by every path. Plain fields,
-    // exactly as .rslider holds its bounds.
-    float xminimum;
-    float xmaximum;
-    float yminimum;
-    float ymaximum;
-
-    // The outlet-2 text, built into memory reserved at construction so the
-    // send path never allocates.
-    std::string listText;
+    // audio thread at the top of a block), read by every path.
+    aFlt xminimum;
+    aFlt xmaximum;
+    aFlt yminimum;
+    aFlt ymaximum;
   };
 }
 }

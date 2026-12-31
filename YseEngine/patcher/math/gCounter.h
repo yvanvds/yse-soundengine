@@ -1,4 +1,5 @@
 #pragma once
+#include "../coldInt.h"
 #include "../pObject.h"
 #include <atomic>
 
@@ -31,7 +32,7 @@ namespace YSE {
     _HAS_GUI
 
   private:
-    aInt step{1};
+    coldInt step{1};
     aInt startValue{0};
     aInt currentValue{0};
   };

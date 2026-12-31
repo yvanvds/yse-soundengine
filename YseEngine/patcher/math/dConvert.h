@@ -3,6 +3,8 @@
 #include "dTrig.h"
 #include "../../dsp/math.hpp"
 #include "../../dsp/operators/units.hpp"
+#include "../sendTexts.h"
+#include "gExprEval.h"
 
 #include <string>
 
@@ -122,6 +124,10 @@ namespace YSE {
     public:
       static constexpr int LIST_MAX = 64;
 
+      /** Characters of the longest list it sends. */
+      static constexpr std::size_t TEXT_CAPACITY =
+          static_cast<std::size_t>(LIST_MAX) * (kExprValueTextMax + 1);
+
       void SetMessage(const std::string&, float) override {}
       void Calculate(YSE::THREAD thread) override;
 
@@ -141,7 +147,6 @@ namespace YSE {
 
     private:
       aFlt floatIn;
-      std::string reply;
     };
 
     /** @brief ``~mstosamps``: milliseconds to samples. */

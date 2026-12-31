@@ -17,12 +17,7 @@ CONSTRUCT() {
 
   ADD_OUT_FLOAT;
 
-  leftIn = 0.f;
-  // The step defaults to 1 (round to the nearest integer), so it has to be set
-  // before Register() hands the field to the parameter system — a creation
-  // argument overwrites it, no argument leaves it at 1.
-  rightIn = 1.f;
-  ADD_PARAM(rightIn);
+  ADD_PARAM(rightIn.Param());
 
   ADD_DESCRIPTION("Rounds a number to the nearest multiple of the step and sends it as a float: "
                   "a step of 1, the default, rounds to whole numbers and 0.5 to halves. Halfway "
@@ -36,34 +31,33 @@ CONSTRUCT() {
 }
 
 FLOAT_IN(SetLeftFloat) {
-  leftIn = value;
-}
+  // The number is not kept: another thread can send here at the same moment (#1716).
 
-FLOAT_IN(SetRightFloat) {
-  rightIn = value;
-}
-
-INT_IN(SetLeftInt) {
-  leftIn = (float)value;
-}
-
-INT_IN(SetRightInt) {
-  rightIn = (float)value;
-}
-
-CALC() {
   // A step of 0 would divide by zero; Max treats it as "no rounding", which is
   // more useful here than the 0 the other math objects emit — it lets a patch
   // switch rounding off without rewiring. Branch only: no allocation, no lock,
   // no I/O.
-  float result = leftIn;
-  if (rightIn != 0.f) {
-    result = std::round(leftIn / rightIn) * rightIn;
+  const float step = rightIn.Get();
+  float result = value;
+  if (step != 0.f) {
+    result = std::round(value / step) * step;
     // A tiny step can push the intermediate quotient past the float range; fall
     // back to the unrounded value rather than emitting an infinity or a NaN.
     if (!std::isfinite(result)) {
-      result = leftIn;
+      result = value;
     }
   }
   outputs[0].SendFloat(result, thread);
+}
+
+FLOAT_IN(SetRightFloat) {
+  rightIn.Set(value);
+}
+
+INT_IN(SetLeftInt) {
+  SetLeftFloat((float)value, inlet, thread);
+}
+
+INT_IN(SetRightInt) {
+  rightIn.Set((float)value);
 }

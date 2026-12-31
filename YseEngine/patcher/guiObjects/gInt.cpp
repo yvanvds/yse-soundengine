@@ -46,9 +46,7 @@ CONSTRUCT() {
 
   ADD_OUT_INT;
 
-  ADD_PARAM(value);
-
-  value = 0;
+  ADD_PARAM(value.Param());
 
   ADD_DESCRIPTION("An integer number box. A number on the left inlet stores it and sends it, a "
                   "bang sends it again, and the right inlet stores a number without sending it. "
@@ -64,12 +62,12 @@ CONSTRUCT() {
 }
 
 INT_IN(SetInt) {
-  this->value = value;
+  this->value.Set(value);
   // INTERNAL::LogImpl().emit(E_DEBUG, "Patcher: gInt input " + std::to_string(value));
 }
 
 FLOAT_IN(SetFloat) {
-  this->value = (int)value;
+  this->value.Set((int)value);
   // INTERNAL::LogImpl().emit(E_DEBUG, "Patcher: gInt input " + std::to_string(value));
 }
 
@@ -101,7 +99,7 @@ LIST_IN(SetList) {
     if (!ReadIntArgAt(value, offset, cell)) return;
     if (!ReadIntArgAt(value, offset, cellValue)) return;
     if (cell != 0) return;
-    this->value = cellValue;
+    this->value.Set(cellValue);
     return;
   }
 
@@ -111,14 +109,14 @@ LIST_IN(SetList) {
   std::size_t offset = begin;
   int number = 0;
   if (!ReadIntArgAt(value, offset, number)) return;
-  this->value = number;
+  this->value.Set(number);
 }
 
 GUI_VALUE() {
-  return std::to_string(value.load());
+  return std::to_string(value.Get());
 }
 
 CALC() {
-  outputs[0].SendInt(value, thread);
+  outputs[0].SendInt(value.Get(), thread);
   // INTERNAL::LogImpl().emit(E_DEBUG, "Patcher: gInt output " + std::to_string(value));
 }

@@ -5,7 +5,7 @@ using namespace YSE::PATCHER;
 
 #define className gReverseBase
 
-gReverseBase::gReverseBase(operation op) : pObject(false), apply(op), leftIn(0.f), rightIn(0.f) {
+gReverseBase::gReverseBase(operation op) : pObject(false), apply(op) {
   ADD_IN_0;
   REG_FLOAT_IN(SetLeftFloat);
   REG_INT_IN(SetLeftInt);
@@ -16,7 +16,7 @@ gReverseBase::gReverseBase(operation op) : pObject(false), apply(op), leftIn(0.f
 
   ADD_OUT_FLOAT;
 
-  ADD_PARAM(rightIn);
+  ADD_PARAM(rightIn.Param());
 
   ADD_CATEGORY(pCategory::MATH);
   INLET_DOC(1, "right", "Right operand, stored for the next result.", "any float");
@@ -30,23 +30,20 @@ void gReverseBase::Document(const char* summary, const char* leftDoc, const char
 }
 
 FLOAT_IN(SetLeftFloat) {
-  leftIn = value;
+  // The number is not kept: another thread can send here at the same moment (#1716).
+  outputs[0].SendFloat(apply(value, rightIn.Get()), thread);
 }
 
 FLOAT_IN(SetRightFloat) {
-  rightIn = value;
+  rightIn.Set(value);
 }
 
 INT_IN(SetLeftInt) {
-  leftIn = (float)value;
+  SetLeftFloat((float)value, inlet, thread);
 }
 
 INT_IN(SetRightInt) {
-  rightIn = (float)value;
-}
-
-CALC() {
-  outputs[0].SendFloat(apply(leftIn, rightIn), thread);
+  rightIn.Set((float)value);
 }
 
 #undef className

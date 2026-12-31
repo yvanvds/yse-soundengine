@@ -135,9 +135,7 @@ dDbtoA::dDbtoA() {
 
 dTimeConvertBase::dTimeConvertBase() : pObject(true) {
   floatIn = 0.f;
-  // Room for LIST_MAX numbers and their separators: the list reply never
-  // grows past this, so building it allocates nothing.
-  reply.reserve(static_cast<std::size_t>(LIST_MAX) * (kExprValueTextMax + 1));
+  ProcessTexts<TEXT_CAPACITY>(); // allocated here and not by the first list
 
   // in 0: the input (signal, float, int or list)
   ADD_IN_0;
@@ -178,19 +176,21 @@ LIST_IN(SetList) {
   const int count = ExprParseFloatList(value.c_str(), numbers, LIST_MAX);
   if (count <= 0) return;
 
-  // Filled immediately before the send, into the memory reserved in the
-  // constructor: a cord looping back into this inlet re-enters here inside
-  // SendList, and must not find a half-built reply of its own.
-  reply.clear();
+  // The text is of this send alone: another thread, or a cord back to this
+  // inlet, can send a list while this one is handed out (#1716).
+  const sendTexts::lease lease(ProcessTexts<TEXT_CAPACITY>());
+  std::string* const reply = lease.Get();
+  if (reply == nullptr) return;
+  reply->clear();
   for (int i = 0; i < count; ++i) {
     char text[kExprValueTextMax];
     const int written =
         ExprFormatValue(ExprValue::Float(Convert(numbers[i])), text, kExprValueTextMax);
     if (written <= 0) continue;
-    if (!reply.empty()) reply.push_back(' ');
-    reply.append(text, static_cast<std::size_t>(written));
+    if (!reply->empty()) reply->push_back(' ');
+    reply->append(text, static_cast<std::size_t>(written));
   }
-  outputs[1].SendList(reply, thread);
+  outputs[1].SendList(*reply, thread);
 }
 
 CALC() {

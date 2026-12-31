@@ -41,7 +41,7 @@ namespace {
 
 #define className gBitwiseBase
 
-gBitwiseBase::gBitwiseBase(operation op) : pObject(false), apply(op), leftIn(0), rightIn(0) {
+gBitwiseBase::gBitwiseBase(operation op) : pObject(false), apply(op) {
   ADD_IN_0;
   REG_FLOAT_IN(SetLeftFloat);
   REG_INT_IN(SetLeftInt);
@@ -52,7 +52,7 @@ gBitwiseBase::gBitwiseBase(operation op) : pObject(false), apply(op), leftIn(0),
 
   ADD_OUT_INT;
 
-  ADD_PARAM(rightIn);
+  ADD_PARAM(rightIn.Param());
 
   ADD_CATEGORY(pCategory::MATH);
   INLET_DOC(0, "left", "Left operand; sends the result. Floats are truncated toward zero.",
@@ -69,23 +69,20 @@ void gBitwiseBase::Document(const char* summary, const char* outletDoc) {
 }
 
 FLOAT_IN(SetLeftFloat) {
-  leftIn = (int)value;
+  SetLeftInt((int)value, inlet, thread);
 }
 
 FLOAT_IN(SetRightFloat) {
-  rightIn = (int)value;
+  rightIn.Set((int)value);
 }
 
 INT_IN(SetLeftInt) {
-  leftIn = value;
+  // The number is not kept: another thread can send here at the same moment (#1716).
+  outputs[0].SendInt(apply(value, rightIn.Get()), thread);
 }
 
 INT_IN(SetRightInt) {
-  rightIn = value;
-}
-
-CALC() {
-  outputs[0].SendInt(apply(leftIn, rightIn), thread);
+  rightIn.Set(value);
 }
 
 #undef className

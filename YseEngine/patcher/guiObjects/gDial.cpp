@@ -82,8 +82,6 @@ CONSTRUCT() {
   // or a float, and it is a creation argument — read after the outlet exists.
   ADD_OUT_ANY;
 
-  position = 0.f;
-
   // The defaults have to be in place before Register() hands the fields to the
   // parameter system: a creation argument overwrites them, no argument leaves
   // them alone. 0-1 linear float is .slider's behaviour exactly.
@@ -116,7 +114,7 @@ CONSTRUCT() {
 void gDial::Store(float value) {
   if (value < 0.f) value = 0.f;
   if (value > 1.f) value = 1.f;
-  position = value;
+  position.Set(value);
 }
 
 INT_IN(SetInt) {
@@ -169,13 +167,13 @@ LIST_IN(SetList) {
 }
 
 GUI_VALUE() {
-  return std::to_string(position.load());
+  return std::to_string(position.Get());
 }
 
 CALC() {
   // Clamping is on so a parameter set that bends the curve outside the range
   // cannot send a value the object's own documentation says it will not send.
-  const float mapped = MapRange(position.load(), 0.f, 1.f, minimum, maximum, exponent, true);
+  const float mapped = MapRange(position.Get(), 0.f, 1.f, minimum, maximum, exponent, true);
   if (intMode != 0) {
     outputs[0].SendInt(RoundToInt(mapped), thread);
   } else {

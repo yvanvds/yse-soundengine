@@ -149,25 +149,26 @@ PARM_PARSE() {
 
 // ─── the state ────────────────────────────────────────────────────────────────
 
-void gLabelSwitchBase::Press() {
+void gLabelSwitchBase::Press(YSE::THREAD thread) {
   on.store(true, std::memory_order_relaxed);
+  Send(true, thread);
 }
 
-void gLabelSwitchBase::Store(float value) {
+void gLabelSwitchBase::Store(float value, YSE::THREAD thread) {
   // Anything but 0 is on, which is how the whole patcher reads a switch. A NaN
   // is not 0 and is therefore on; it cannot reach here from a creation
   // argument, only from a patch that computed one.
   on.store(value != 0.f, std::memory_order_relaxed);
+  Send(value != 0.f, thread);
 }
 
 // ─── inlets ───────────────────────────────────────────────────────────────────
 
 BANG_IN(BangIn) {
   (void)inlet;
-  (void)thread;
 
   if (momentary) {
-    Press();
+    Press(thread);
     return;
   }
 
@@ -181,6 +182,7 @@ BANG_IN(BangIn) {
   while (!on.compare_exchange_weak(current, !current, std::memory_order_relaxed)) {
     // `current` is refreshed with the latest value on failure; retry.
   }
+  Send(!current, thread);
 }
 
 INT_IN(IntIn) {
@@ -189,32 +191,38 @@ INT_IN(IntIn) {
 
 FLOAT_IN(FloatIn) {
   if (inlet != 0) return;
-  (void)thread;
 
   // Momentary: a press, whatever the number is. That is `.b`'s reading of an
   // int, and the only one available to a control that holds an event rather
   // than a state — "the user clicked" cannot be spelled 0.
   if (momentary) {
-    Press();
+    Press(thread);
     return;
   }
-  Store(value);
+  Store(value, thread);
 }
 
 LIST_IN(ListIn) {
   // Registered on inlet 0 only, but routed anyway: a later inlet must never
   // start writing the state because someone added a handler above.
   if (inlet != 0) return;
-  (void)thread;
 
+  float state = 0.f;
+  if (ReadState(value, state))
+    Store(state, thread);
+  else
+    // Nothing is addressed, and that is the re-send a bang gives elsewhere.
+    Send(on.load(std::memory_order_relaxed), thread);
+}
+
+bool gLabelSwitchBase::ReadState(const std::string& value, float& state) {
   const char* text = value.c_str();
   const std::size_t length = value.size();
 
   std::size_t begin = 0;
   std::size_t end = 0;
-  // An empty list addresses nothing and falls through to the re-send a bang
-  // gives.
-  if (!NextToken(text, length, 0, begin, end)) return;
+  // An empty list addresses nothing.
+  if (!NextToken(text, length, 0, begin, end)) return false;
 
   if (TokenIs(text + begin, end - begin, "set", 3)) {
     // "set <index> <value>" — issue #551's cell write. The keyword is what
@@ -222,32 +230,24 @@ LIST_IN(ListIn) {
     // same single number.
     std::size_t cursor = end;
     float cell = 0.f;
-    float cellValue = 0.f;
-    if (!NextNumber(text, length, cursor, cell)) return;
-    if (!NextNumber(text, length, cursor, cellValue)) return;
+    if (!NextNumber(text, length, cursor, cell)) return false;
+    if (!NextNumber(text, length, cursor, state)) return false;
     // Range-checked rather than indexed, as the protocol requires: a cell
     // outside the state — or a NaN, which fails this compare — is dropped,
     // never folded onto the one cell there is. This is also what makes Max's
     // two-token `set <value>` a no-op rather than a misreading.
-    if (!(cell >= 0.f)) return;
-    if (ExprToInt(cell) != 0) return;
-    Store(cellValue);
-    return;
+    return cell >= 0.f && ExprToInt(cell) == 0;
   }
 
-  float number = 0.f;
-  if (!ReadNumericToken(text + begin, end - begin, number)) {
-    // A leading token that is not a number addresses nothing — Max's `settext`
-    // and `text` land here, deliberately. Dropped, and the hot inlet re-sends.
-    return;
-  }
-
+  // A leading token that is not a number addresses nothing — Max's `settext`
+  // and `text` land here, deliberately. Dropped, and the hot inlet re-sends.
+  //
   // The whole state, which is exactly the string GetGuiValue() produced.
   // Further numbers are ignored, `.rslider`'s policy for a longer list. Written
   // absolutely in both modes: in momentary mode this is a host restoring the
   // pending-press flag, not a user pressing, which is why it is the one path
   // that can write a 0 there.
-  Store(number);
+  return ReadNumericToken(text + begin, end - begin, state);
 }
 
 // ─── the GUI value protocol (issue #551) ──────────────────────────────────────
@@ -266,12 +266,7 @@ GUI_VALUE() {
 
 // ─── output ───────────────────────────────────────────────────────────────────
 
-CALC() {
-  // Sampled once, so both outlets describe the same state even if a message
-  // arriving down one of the cords presses the control while this send is in
-  // flight.
-  const bool state = on.load(std::memory_order_relaxed);
-
+void gLabelSwitchBase::Send(bool state, YSE::THREAD thread) {
   // Right to left, `.trigger`'s ordering guarantee: the label first, then the
   // state — so the name is in hand by the time the state lands on a hot inlet
   // downstream. The label is the object's own stored copy, which is sound

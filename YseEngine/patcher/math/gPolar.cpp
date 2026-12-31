@@ -6,7 +6,7 @@ using namespace YSE::PATCHER;
 
 #define className gPolarBase
 
-gPolarBase::gPolarBase(operation op) : pObject(false), apply(op), leftIn(0.f), rightIn(0.f) {
+gPolarBase::gPolarBase(operation op) : pObject(false), apply(op) {
   ADD_IN_0;
   REG_FLOAT_IN(SetLeftFloat);
   REG_INT_IN(SetLeftInt);
@@ -18,7 +18,7 @@ gPolarBase::gPolarBase(operation op) : pObject(false), apply(op), leftIn(0.f), r
   ADD_OUT_FLOAT;
   ADD_OUT_FLOAT;
 
-  ADD_PARAM(rightIn);
+  ADD_PARAM(rightIn.Param());
 
   ADD_CATEGORY(pCategory::MATH);
 }
@@ -37,25 +37,10 @@ void gPolarBase::Document(const char* summary, const char* leftLabel, const char
 }
 
 FLOAT_IN(SetLeftFloat) {
-  leftIn = value;
-}
-
-FLOAT_IN(SetRightFloat) {
-  rightIn = value;
-}
-
-INT_IN(SetLeftInt) {
-  leftIn = (float)value;
-}
-
-INT_IN(SetRightInt) {
-  rightIn = (float)value;
-}
-
-CALC() {
+  // The number is not kept: another thread can send here at the same moment (#1716).
   float out0 = 0.f;
   float out1 = 0.f;
-  apply(leftIn, rightIn, out0, out1);
+  apply(value, rightIn.Get(), out0, out1);
 
   // std::hypot / std::atan2 / std::cos / std::sin are all finite for finite
   // operands, so the only way to a NaN or an infinity here is a non-finite
@@ -70,6 +55,18 @@ CALC() {
   // triggers it.
   outputs[1].SendFloat(out1, thread);
   outputs[0].SendFloat(out0, thread);
+}
+
+FLOAT_IN(SetRightFloat) {
+  rightIn.Set(value);
+}
+
+INT_IN(SetLeftInt) {
+  SetLeftFloat((float)value, inlet, thread);
+}
+
+INT_IN(SetRightInt) {
+  rightIn.Set((float)value);
 }
 
 #undef className

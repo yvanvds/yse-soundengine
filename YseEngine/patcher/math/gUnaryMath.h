@@ -23,13 +23,13 @@ namespace YSE {
      *  @brief Shared body for the single-operand math functions ``.abs`` and
      *         ``.sqrt``.
      *
-     *  One inlet, one outlet, no parameters: a value arriving on inlet 0 is
-     *  stored, the function is applied, and the result leaves outlet 0 as a
-     *  float — the same float in / float out convention the ``.+`` family
-     *  uses, so an int on the inlet is widened rather than kept as an int.
+     *  One inlet, one outlet, no parameters: a value arriving on inlet 0 goes
+     *  through the function, and the result leaves outlet 0 as a float — the same float in / float
+     * out convention the ``.+`` family uses, so an int on the inlet is widened rather than kept as
+     * an int.
      *
      *  The function is a plain function pointer chosen by the derived
-     *  constructor, so Calculate() is a single indirect call: no allocation, no
+     *  constructor, so a message is a single indirect call: no allocation, no
      *  lock, no I/O.
      */
     class gUnaryMathBase : public pObject {
@@ -39,7 +39,7 @@ namespace YSE {
       explicit gUnaryMathBase(operation op);
 
       void SetMessage(const std::string&, float) override {}
-      void Calculate(YSE::THREAD thread) override;
+      void Calculate(YSE::THREAD) override {}
 
       void SetFloat(float value, int inlet, YSE::THREAD thread);
       void SetInt(int value, int inlet, YSE::THREAD thread);
@@ -52,7 +52,6 @@ namespace YSE {
 
     private:
       operation apply;
-      float input;
     };
 
     UNARY_MATH_CLASS(gAbs, YSE::OBJ::G_ABS)

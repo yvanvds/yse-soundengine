@@ -1,4 +1,5 @@
 #pragma once
+#include "../coldInt.h"
 #include "../pObject.h"
 
 // Declares one member of the bitwise operator family (issue #438). Mirrors
@@ -30,7 +31,7 @@ namespace YSE {
      *  0 as an int.
      *
      *  The operation is a plain function pointer chosen by the derived
-     *  constructor, so Calculate() is a single indirect call: no allocation, no
+     *  constructor, so a message is a single indirect call: no allocation, no
      *  lock, no I/O.
      */
     class gBitwiseBase : public pObject {
@@ -40,7 +41,7 @@ namespace YSE {
       explicit gBitwiseBase(operation op);
 
       void SetMessage(const std::string&, float) override {}
-      void Calculate(YSE::THREAD thread) override;
+      void Calculate(YSE::THREAD) override {}
 
       void SetLeftFloat(float value, int inlet, YSE::THREAD thread);
       void SetRightFloat(float value, int inlet, YSE::THREAD thread);
@@ -55,8 +56,7 @@ namespace YSE {
 
     private:
       operation apply;
-      int leftIn;
-      int rightIn;
+      coldInt rightIn;
     };
 
     BITWISE_CLASS(gBitAnd, YSE::OBJ::G_BITAND)

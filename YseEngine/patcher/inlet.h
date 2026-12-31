@@ -67,6 +67,8 @@ namespace YSE {
      *  With an id, the scope goes on with that event instead: for a message
      *  that came in on another thread and is carried out on this one
      *  (``messageTurns``, issue #1702). The caller's own event is back after it.
+     *  Make a ``carriedInts`` (coldInt.h) before it: what a thread stored itself
+     *  is in the order of its events.
      *
      *  RT-safe on every path — the same thread-local counter argument as
      *  CurrentMessageEvent() above; see inlet.cpp.

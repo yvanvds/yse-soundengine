@@ -17,9 +17,7 @@ CONSTRUCT() {
 
   ADD_OUT_FLOAT;
 
-  ADD_PARAM(rightIn);
-
-  leftIn = rightIn = 0.f;
+  ADD_PARAM(rightIn.Param());
 
   ADD_DESCRIPTION("Raises the left operand to the power of the right one and sends the result as "
                   "a float. Combinations with no finite real result, such as a negative base with "
@@ -33,27 +31,25 @@ CONSTRUCT() {
 }
 
 FLOAT_IN(SetLeftFloat) {
-  leftIn = value;
-}
+  // The number is not kept: another thread can send here at the same moment (#1716).
 
-FLOAT_IN(SetRightFloat) {
-  rightIn = value;
-}
-
-INT_IN(SetLeftInt) {
-  leftIn = (float)value;
-}
-
-INT_IN(SetRightInt) {
-  rightIn = (float)value;
-}
-
-CALC() {
   // std::pow answers NaN for a negative base with a fractional exponent and an
   // infinity for 0 ^ negative; both are reachable from a patch and both would
   // then poison every downstream object. Emit 0 instead, the convention ./
   // already uses for division by zero. The check is a branch on a register:
   // no allocation, no lock, no I/O.
-  const float result = std::pow(leftIn, rightIn);
+  const float result = std::pow(value, rightIn.Get());
   outputs[0].SendFloat(std::isfinite(result) ? result : 0.f, thread);
+}
+
+FLOAT_IN(SetRightFloat) {
+  rightIn.Set(value);
+}
+
+INT_IN(SetLeftInt) {
+  SetLeftFloat((float)value, inlet, thread);
+}
+
+INT_IN(SetRightInt) {
+  rightIn.Set((float)value);
 }

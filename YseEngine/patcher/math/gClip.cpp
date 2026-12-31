@@ -22,14 +22,8 @@ CONSTRUCT() {
 
   ADD_OUT_FLOAT;
 
-  ADD_PARAM(low);
-  ADD_PARAM(high);
-
-  // The defaults ~clip carries, so swapping the control-rate object for the
-  // audio-rate one is a change of rate and not of range.
-  input = 0.f;
-  low = -1.f;
-  high = 1.f;
+  ADD_PARAM(low.Param());
+  ADD_PARAM(high.Param());
 
   ADD_DESCRIPTION("Limits a number to the range low to high and sends it as a float. A number "
                   "inside the range passes unchanged; any other becomes the nearest limit.");
@@ -42,16 +36,17 @@ CONSTRUCT() {
   PARAM_DOC("high", "1", "Upper limit.", "any float");
 }
 
-void gClip::Store(float value, int inlet) {
+void gClip::Store(float value, int inlet, YSE::THREAD thread) {
   switch (inlet) {
   case 0:
-    input = value;
+    // The number is not kept: another thread can send here at the same moment (#1716).
+    Send(value, thread);
     break;
   case 1:
-    low = value;
+    low.Set(value);
     break;
   case 2:
-    high = value;
+    high.Set(value);
     break;
   default:
     break;
@@ -59,18 +54,20 @@ void gClip::Store(float value, int inlet) {
 }
 
 FLOAT_IN(SetFloat) {
-  Store(value, inlet);
+  Store(value, inlet, thread);
 }
 
 INT_IN(SetInt) {
-  Store((float)value, inlet);
+  Store((float)value, inlet, thread);
 }
 
-CALC() {
+void gClip::Send(float input, YSE::THREAD thread) {
   // The limits may arrive the wrong way round, so clamp against the ordered
   // pair rather than trusting low < high.
-  const float lo = std::min(low, high);
-  const float hi = std::max(low, high);
+  const float a = low.Get();
+  const float b = high.Get();
+  const float lo = std::min(a, b);
+  const float hi = std::max(a, b);
 
   // A NaN survives std::min/std::max untouched (every comparison against it is
   // false), so it has to be caught explicitly or it would escape the range the

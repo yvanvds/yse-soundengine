@@ -1,4 +1,5 @@
 #pragma once
+#include "../coldInt.h"
 #include "../pObject.h"
 
 namespace YSE {
@@ -6,7 +7,7 @@ namespace YSE {
 
     PATCHER_CLASS(gAdd, YSE::OBJ::G_ADD)
     _NO_MESSAGES
-    _DO_CALCULATE
+    _NO_CALCULATE
 
     _FLOAT_IN(SetLeftFloat)
     _FLOAT_IN(SetRightFloat)
@@ -15,9 +16,7 @@ namespace YSE {
     _INT_IN(SetRightInt)
 
   private:
-    float leftIn;
-    float rightIn;
-    float result;
+    coldFloat rightIn;
   };
 }
 }

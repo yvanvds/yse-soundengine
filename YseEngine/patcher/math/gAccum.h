@@ -1,5 +1,6 @@
 #pragma once
 #include "../pObject.h"
+#include <atomic>
 #include <cstddef>
 #include <limits>
 #include <string>
@@ -225,7 +226,7 @@ namespace YSE {
 
     /** @brief The stored value, in the precision it is actually kept in. */
     double Value() const {
-      return current;
+      return current.load(std::memory_order_relaxed);
     }
 
     /** @brief The creation argument, and the value ``reset`` returns to. */
@@ -236,12 +237,14 @@ namespace YSE {
   private:
     // The three things the object can do to its register. Each clamps; none
     // emits — the callers decide whether this message is one that reports.
-    void Replace(float value);
+    // Nothing is lost when two threads do this at once (#1716). Replace()
+    // returns what it stored.
+    double Replace(float value);
     void Add(float value);
     void Multiply(float value);
 
-    // Send the stored value out outlet 0.
-    void Emit(YSE::THREAD thread);
+    // Send `value` out outlet 0.
+    void Emit(double value, YSE::THREAD thread);
 
     // Reads `<word> <number>` when `value` starts with `word`. Returns false
     // (leaving `out` untouched) when the word does not match or no number
@@ -256,7 +259,7 @@ namespace YSE {
 
     // The register itself. Double on purpose — see "Numeric type"; the value is
     // always finite and always within ±ACCUM_LIMIT.
-    double current;
+    std::atomic<double> current;
   };
 }
 }

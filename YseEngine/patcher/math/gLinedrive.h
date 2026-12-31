@@ -1,4 +1,5 @@
 #pragma once
+#include "../coldInt.h"
 #include "../pObject.h"
 
 namespace YSE {
@@ -54,26 +55,30 @@ namespace YSE {
      *    emits 0, the convention ``./``, ``.sqrt``, ``.scale`` and ``.zmap``
      *    already use, and the safest possible value for the amplitude case.
      *
-     *  Calculate() is a subtract, one ``std::pow``, a multiply and a couple of
+     *  A message is a subtract, one ``std::pow``, a multiply and a couple of
      *  branches: no allocation, no lock, no I/O.
      */
     PATCHER_CLASS(gLinedrive, YSE::OBJ::G_LINEDRIVE)
     _NO_MESSAGES
-    _DO_CALCULATE
+    _NO_CALCULATE
 
     _FLOAT_IN(SetFloat)
     _INT_IN(SetInt)
 
   private:
-    // Shared by both inlet handlers: inlet 0 stores the value, 1-3 the shape of
+    // Shared by both inlet handlers: inlet 0 sends the value, 1-3 the shape of
     // the curve. Keeping the dispatch in one place means the int path is
     // exactly the float path with a widening cast.
-    void Store(float value, int inlet);
+    void Store(float value, int inlet, YSE::THREAD thread);
 
-    float input;
-    float inputMax;
-    float outputMax;
-    float curve;
+    // Sends the result for `input`.
+    void Send(float input, YSE::THREAD thread);
+
+    // .scale's defaults, the MIDI range mapped onto 0-1, with a 1.06 curve,
+    // which suits a 0-127 controller.
+    coldFloat inputMax{127.f};
+    coldFloat outputMax{1.f};
+    coldFloat curve{1.06f};
   };
 }
 }

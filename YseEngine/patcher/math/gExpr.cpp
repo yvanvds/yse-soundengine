@@ -67,7 +67,7 @@ PARM_CLEAR() {
     inputs.pop_back();
   }
   for (int i = 0; i < kExprMaxVars; i++) {
-    vars[i] = 0.f;
+    vars[i].Set(0.f);
   }
   expression.clear();
   program.Clear();
@@ -111,7 +111,7 @@ PARM_PARSE() {
 
 void gExpr::Store(float value, int inlet) {
   if (inlet >= 0 && inlet < kExprMaxVars) {
-    vars[inlet] = value;
+    vars[inlet].Set(value);
   }
 }
 
@@ -138,14 +138,19 @@ LIST_IN(SetList) {
   float values[kExprMaxVars];
   const int count = ExprParseFloatList(value.c_str(), values, kExprMaxVars);
   for (int i = 0; i < count; i++) {
-    vars[i] = values[i];
+    vars[i].Set(values[i]);
   }
 }
 
 CALC() {
+  // What this message stored, whatever another thread sends in between (#1716).
+  float values[kExprMaxVars] = {};
+  for (std::size_t i = 0; i < inputs.size(); i++)
+    values[i] = vars[i].Get();
+
   // The entire RT budget: a walk of the pre-compiled program over a stack in
   // this frame, then one Send. No parsing, no allocation, no lock, no I/O.
-  const ExprValue result = program.Evaluate(vars);
+  const ExprValue result = program.Evaluate(values);
   if (result.isInt) {
     outputs[0].SendInt(result.AsInt(), thread);
   } else {

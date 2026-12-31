@@ -25,16 +25,9 @@ CONSTRUCT() {
 
   ADD_OUT_FLOAT;
 
-  ADD_PARAM(inputMax);
-  ADD_PARAM(outputMax);
-  ADD_PARAM(curve);
-
-  // .scale's defaults, the MIDI range mapped onto 0-1, with a 1.06 curve,
-  // which suits a 0-127 controller.
-  input = 0.f;
-  inputMax = 127.f;
-  outputMax = 1.f;
-  curve = 1.06f;
+  ADD_PARAM(inputMax.Param());
+  ADD_PARAM(outputMax.Param());
+  ADD_PARAM(curve.Param());
 
   // The curve follows out = outputMax * curve^(input - inputMax). Any positive
   // curve is accepted, not only curves above 1: below 1 mirrors the response,
@@ -57,19 +50,20 @@ CONSTRUCT() {
             "greater than 0");
 }
 
-void gLinedrive::Store(float value, int inlet) {
+void gLinedrive::Store(float value, int inlet, YSE::THREAD thread) {
   switch (inlet) {
   case 0:
-    input = value;
+    // The number is not kept: another thread can send here at the same moment (#1716).
+    Send(value, thread);
     break;
   case 1:
-    inputMax = value;
+    inputMax.Set(value);
     break;
   case 2:
-    outputMax = value;
+    outputMax.Set(value);
     break;
   case 3:
-    curve = value;
+    curve.Set(value);
     break;
   default:
     break;
@@ -77,27 +71,28 @@ void gLinedrive::Store(float value, int inlet) {
 }
 
 FLOAT_IN(SetFloat) {
-  Store(value, inlet);
+  Store(value, inlet, thread);
 }
 
 INT_IN(SetInt) {
-  Store((float)value, inlet);
+  Store((float)value, inlet, thread);
 }
 
-CALC() {
+void gLinedrive::Send(float input, YSE::THREAD thread) {
+  const float base = curve.Get();
   float result;
 
   // std::pow with a negative base is only defined for an integral exponent, so
   // a negative curve would hand back a NaN for almost every input and a wildly
   // signed finite value for the few that happen to land on a whole number.
   // Rejecting the whole non-positive half outright is the only way to keep the
-  // curve monotonic. Written as !(curve > 0) so a NaN curve lands here too.
-  if (!(curve > 0.f)) {
+  // curve monotonic. Written as !(base > 0) so a NaN curve lands here too.
+  if (!(base > 0.f)) {
     result = 0.f;
   } else {
     // Max writes this as b * e^(-a log c) * e^(x log c); pow() is the same
     // expression with one rounding step instead of three.
-    result = outputMax * std::pow(curve, input - inputMax);
+    result = outputMax.Get() * std::pow(base, input - inputMax.Get());
   }
 
   // Reachable with an input far above the input maximum (the curve overflows),

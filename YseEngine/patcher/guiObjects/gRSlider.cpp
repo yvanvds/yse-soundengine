@@ -37,9 +37,6 @@ CONSTRUCT() {
   ADD_OUT_FLOAT; // 1: the higher end
   ADD_OUT_LIST; // 2: the pair
 
-  first = 0.f;
-  second = 0.f;
-
   // In place before Register() hands the fields to the parameter system: a
   // creation argument overwrites them, no argument leaves them alone. 0-127 is
   // Max's default size of 128, counted from 0.
@@ -49,7 +46,7 @@ CONSTRUCT() {
   ADD_PARAM(minimum);
   ADD_PARAM(maximum);
 
-  listText.reserve(LIST_CAPACITY);
+  ProcessTexts<LIST_CAPACITY>(); // allocated here and not by the first message
 
   ADD_DESCRIPTION("A range control: two ends inside minimum-maximum, such as a key split or a "
                   "velocity layer. It sends the lower end, the higher end and both as a list, "
@@ -73,31 +70,33 @@ float gRSlider::Bound(float value) const {
   // fails both compares and is answered with the lower bound rather than
   // passed through, since every value this object reports must be inside the
   // range it documents.
-  const float lowBound = minimum < maximum ? minimum : maximum;
-  const float highBound = minimum < maximum ? maximum : minimum;
+  const float a = minimum;
+  const float b = maximum;
+  const float lowBound = a < b ? a : b;
+  const float highBound = a < b ? b : a;
   if (!(value >= lowBound)) return lowBound;
   if (value > highBound) return highBound;
   return value;
 }
 
 float gRSlider::Low() const {
-  const float a = Bound(first.load());
-  const float b = Bound(second.load());
+  const float a = Bound(first.Get());
+  const float b = Bound(second.Get());
   return a < b ? a : b;
 }
 
 float gRSlider::High() const {
-  const float a = Bound(first.load());
-  const float b = Bound(second.load());
+  const float a = Bound(first.Get());
+  const float b = Bound(second.Get());
   return a < b ? b : a;
 }
 
 void gRSlider::StoreFirst(float value) {
-  first = Bound(value);
+  first.Set(Bound(value));
 }
 
 void gRSlider::StoreSecond(float value) {
-  second = Bound(value);
+  second.Set(Bound(value));
 }
 
 std::size_t gRSlider::Render(float value, char* out) {
@@ -148,7 +147,7 @@ LIST_IN(ListIn) {
     // out, so once they are stored inverted the low cell lives in `second`
     // (issue #928). Pick the slot by comparing the bounded ends, exactly as
     // Low()/High() present them; on a tie either slot is the same cell.
-    const bool firstIsLow = !(Bound(second.load()) < Bound(first.load()));
+    const bool firstIsLow = !(Bound(second.Get()) < Bound(first.Get()));
     const bool writeLow = (int)index == 0;
     if (writeLow == firstIsLow) {
       StoreFirst(parsed[1]);
@@ -206,18 +205,19 @@ CALC() {
   const std::size_t lowLength = Render(lowValue, lowText);
   const std::size_t highLength = Render(highValue, highText);
 
-  // Filled immediately before the send rather than kept between sends: the send
-  // path is synchronous, so a patch looping an outlet back into an inlet
-  // re-enters here inside SendList, and a buffer filled any earlier would be
-  // the inner message's by the time this one was read (.funnel's lesson). Into
-  // memory reserved at construction, so nothing here allocates.
-  listText.assign(lowText, lowLength);
-  listText.push_back(' ');
-  listText.append(highText, highLength);
+  // The text is of this send alone: another thread, or a cord back to the inlet, can send
+  // while this one is handed out (#1716).
+  const sendTexts::lease lease(ProcessTexts<LIST_CAPACITY>());
+  std::string* const listText = lease.Get();
+  if (listText != nullptr) {
+    listText->assign(lowText, lowLength);
+    listText->push_back(' ');
+    listText->append(highText, highLength);
+  }
 
   // Right to left, .trigger's ordering guarantee: the pair first, then the high
   // end, then the low end.
-  outputs[2].SendList(listText, thread);
+  if (listText != nullptr) outputs[2].SendList(*listText, thread);
   outputs[1].SendFloat(highValue, thread);
   outputs[0].SendFloat(lowValue, thread);
 }

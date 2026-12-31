@@ -30,18 +30,10 @@ CONSTRUCT() {
 
   ADD_OUT_FLOAT;
 
-  ADD_PARAM(inLow);
-  ADD_PARAM(inHigh);
-  ADD_PARAM(outLow);
-  ADD_PARAM(outHigh);
-
-  // The same defaults .scale carries, so swapping one for the other is a
-  // change of behaviour and not of range: the MIDI range mapped onto 0-1.
-  input = 0.f;
-  inLow = 0.f;
-  inHigh = 127.f;
-  outLow = 0.f;
-  outHigh = 1.f;
+  ADD_PARAM(inLow.Param());
+  ADD_PARAM(inHigh.Param());
+  ADD_PARAM(outLow.Param());
+  ADD_PARAM(outHigh.Param());
 
   ADD_DESCRIPTION("Maps a number from the input range onto the output range, in a straight line, "
                   "and sends it as a float. A number outside the input range gives the nearest "
@@ -61,22 +53,23 @@ CONSTRUCT() {
   PARAM_DOC("outHigh", "1", "Output for inHigh.", "any float");
 }
 
-void gZmap::Store(float value, int inlet) {
+void gZmap::Store(float value, int inlet, YSE::THREAD thread) {
   switch (inlet) {
   case 0:
-    input = value;
+    // The number is not kept: another thread can send here at the same moment (#1716).
+    Send(value, thread);
     break;
   case 1:
-    inLow = value;
+    inLow.Set(value);
     break;
   case 2:
-    inHigh = value;
+    inHigh.Set(value);
     break;
   case 3:
-    outLow = value;
+    outLow.Set(value);
     break;
   case 4:
-    outHigh = value;
+    outHigh.Set(value);
     break;
   default:
     break;
@@ -84,25 +77,27 @@ void gZmap::Store(float value, int inlet) {
 }
 
 FLOAT_IN(SetFloat) {
-  Store(value, inlet);
+  Store(value, inlet, thread);
 }
 
 INT_IN(SetInt) {
-  Store((float)value, inlet);
+  Store((float)value, inlet, thread);
 }
 
-CALC() {
+void gZmap::Send(float input, YSE::THREAD thread) {
   // Pin the incoming value to the input range before mapping — that is what
   // makes this .zmap rather than .scale. Clipping the input rather than only
   // the output costs two compares and buys a sane answer for an infinity on
   // the hot inlet: it lands on the matching output limit instead of on the 0
   // MapRange substitutes for a non-finite result. The input range may be given
   // high-to-low, so clamp against the ordered pair.
-  const float lo = std::min(inLow, inHigh);
-  const float hi = std::max(inLow, inHigh);
+  const float from = inLow.Get();
+  const float to = inHigh.Get();
+  const float lo = std::min(from, to);
+  const float hi = std::max(from, to);
   const float pinned = std::min(std::max(input, lo), hi);
 
   // clip = true: a NaN, which survives the clamp above, still cannot escape —
   // MapRange substitutes 0 and the clamp pulls that into the output range.
-  outputs[0].SendFloat(MapRange(pinned, inLow, inHigh, outLow, outHigh, 1.f, true), thread);
+  outputs[0].SendFloat(MapRange(pinned, from, to, outLow.Get(), outHigh.Get(), 1.f, true), thread);
 }
