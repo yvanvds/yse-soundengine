@@ -2,6 +2,8 @@
 #include "../io/fileScheduler.h"
 #include "../pListArgs.h"
 #include "../pObject.h"
+#include "../sendTexts.h"
+#include "../time/askGuard.h"
 #include "../time/messageScheduler.h"
 #include <atomic>
 #include <cstddef>
@@ -138,7 +140,8 @@ namespace YSE {
      *
      *  The family's: a fixed table allocated whole at construction plus
      *  ``.value``'s non-blocking ``busy`` guard, claimed with a single
-     *  ``exchange`` by a loser that **drops** rather than spinning. Not a
+     *  ``exchange`` by a loser that **drops** rather than spinning — except for
+     *  what starts, stops or drives a track (``storeGuard`` below). Not a
      *  copy-on-write ``GraphState`` publish, which assumes the writer is the
      *  control thread — this object is written by whichever thread its message
      *  arrived on, and in-patcher delivery dispatches on ``T_DSP``.
@@ -484,36 +487,17 @@ namespace YSE {
     /**
      *  @brief Non-blocking exclusive access to every tape at once.
      *
-     *  ``Held()`` is false when another thread had it — the caller then does
-     *  nothing at all. Never waits, never allocates. ``.coll``'s ``storeGuard``
-     *  and ``.value``'s ``valueSlotGuard``, for the reason both give: this
-     *  object is reachable from the control thread and from a rendering graph
-     *  alike, a mutex is out on the second of those, and there is no single
-     *  writer to build a seqlock around. One guard for all the tracks rather
-     *  than one each, because the object-wide commands (``timescale``,
-     *  ``delay``, a bare ``play``) touch every track and a per-track guard
-     *  would only let them do so half way.
+     *  ``Held()`` is false when another thread had it. A message that edits a tape, and
+     *  ``next``, then does nothing at all, as in the rest of the family. What starts,
+     *  stops or drives a track leaves it to the thread that has the guard, ``.seq``'s
+     *  rule (issue #1701): a track would play on after its ``stop``, or stand still for
+     *  good after a step that was not taken.
+     *
+     *  One guard for all the tracks rather than one each, because ``delay`` and the
+     *  files touch every track, and a per-track guard would only let them do so half way.
      */
-    class storeGuard {
-    public:
-      explicit storeGuard(std::atomic<bool>& flag)
-        : flag_(flag), held_(!flag.exchange(true, std::memory_order_acquire)) {}
-      ~storeGuard() {
-        if (held_) flag_.store(false, std::memory_order_release);
-      }
-      storeGuard(const storeGuard&) = delete;
-      storeGuard& operator=(const storeGuard&) = delete;
-      storeGuard(storeGuard&&) = delete;
-      storeGuard& operator=(storeGuard&&) = delete;
-
-      bool Held() const {
-        return held_;
-      }
-
-    private:
-      std::atomic<bool>& flag_;
-      bool held_;
-    };
+    friend class askGuard<gMtr>;
+    using storeGuard = askGuard<gMtr>::hold;
 
     /** @brief One recorded message: the gap before it, and what it was. */
     struct Event {
@@ -535,9 +519,10 @@ namespace YSE {
       std::size_t position = 0;
       bool recording = false;
       bool playing = false;
-      bool muted = false;
+      // Not guarded, this and the next one: a message only stores it, and a step reads it.
+      std::atomic<bool> muted{false};
       // Max's speed percentage, reset to 100 by every `play`.
-      int timescale = DEFAULT_TIMESCALE;
+      std::atomic<int> timescale{DEFAULT_TIMESCALE};
       // Plays left, including the one in progress. Max's `play 3 200`.
       int iterations = 1;
       // The block the last event was recorded at — what the next delta is
@@ -549,6 +534,17 @@ namespace YSE {
       // The step this track is waiting on, or 0. One clock per track, which is
       // what makes the tracks independent.
       messageScheduler::Handle pending = 0;
+      // Goes up with every `play` and with every step that is armed. Only the walk that
+      // has this number takes an event, so that a step from before a `play`, or one that
+      // was armed again on another thread, does not play the tape twice at once.
+      int walk = 0;
+
+      // What came for this track and found the guard held (issue #1701), and which of a
+      // `play`, a `stop` and a `record` was the last: the times to play, or one of these.
+      static constexpr int ASK_STOP = 0;
+      static constexpr int ASK_RECORD = -1;
+      std::atomic<unsigned> asked{0};
+      std::atomic<int> transport{ASK_STOP};
     };
 
     // Build the inlets, the outlets and the tapes from the creation argument.
@@ -566,6 +562,7 @@ namespace YSE {
     // rather than being part of the recorded rhythm the timescale stretches.
     // Guard held; false when there is no scheduler (a standalone object) or the
     // pending set was full, in which case the caller plays on without waiting.
+    // 0 is the next block.
     bool ArmStep(std::size_t track, int deltaMs, int extraMs);
 
     // Drop `track`'s pending step, if it has one. Guard held.
@@ -580,16 +577,16 @@ namespace YSE {
 
     // ── playing back ──────────────────────────────────────────────────────
 
-    // Take the event under `track`'s cursor into `sendText` / `sendBang`,
+    // Take the event under `track`'s cursor into `text` and `bang`,
     // advance the cursor and arm the next step — all under the guard, so a step
-    // takes it once. `muted` and `armed` come back for the caller, which sends
-    // with the guard released.
-    Step TakeStep(std::size_t track, bool& muted, bool& armed);
+    // takes it once. `armed` comes back for the caller, which sends with the
+    // guard released. Only for the walk that is on: `walk` is its number.
+    Step TakeStep(std::size_t track, int walk, std::string* text, bool& bang, bool& armed);
 
     // Walk `track` from wherever its cursor is: one event per armed step, or
     // straight through when there is no clock to arm on. Re-entered from
     // DeliverDeferred each time a wait elapses.
-    void Resume(std::size_t track, YSE::THREAD thread);
+    void Resume(std::size_t track, int walk, YSE::THREAD thread);
 
     // Max's manual mode: output one event and report it on outlet 0.
     void NextStep(std::size_t track, YSE::THREAD thread);
@@ -599,6 +596,23 @@ namespace YSE {
     // Apply `cmd` to one track. `iterations` and `timescale` are Max's optional
     // `play` arguments and are ignored by every other command.
     void Apply(Cmd cmd, std::size_t track, int iterations, int timescale, YSE::THREAD thread);
+
+    // Do what was asked for by a message or a step that found the guard held. Guard
+    // held, by whichever thread has it (issue #1701).
+    void Arrange(unsigned what);
+
+    // Ask for `what` on one track, and for a `play`, `stop` or `record` which it is.
+    void AskTrack(Track& tr, unsigned what);
+    void AskTransport(Track& tr, int transport, unsigned also = 0);
+
+    // The commands themselves. Guard held. BeginPlaying is true when there is
+    // something to play and no clock for it, which leaves the walk to the caller.
+    void BeginRecording(Track& tr);
+    bool BeginPlaying(std::size_t track, int iterations);
+    static void Rewind(Track& tr);
+    // Max's `stop`, and then the empty tape that `clear` and a read leave.
+    void Halt(Track& tr);
+    void Empty(Track& tr);
 
     // Read the command word at the front of `message`, or Cmd::NONE.
     static Cmd ReadCommand(const char* word, std::size_t length);
@@ -655,26 +669,22 @@ namespace YSE {
     // LoadFrom has already put there. Guard held.
     void LoadEvent(std::size_t track, const char* text, std::size_t length);
 
-    // Wind `track` back to an empty tape with no transport running, which is
-    // what a read has to do to the tapes it replaces. Guard held.
-    void ResetForLoad(Track& tr);
-
     // ── sending ───────────────────────────────────────────────────────────
 
-    // Send what TakeStep / NextStep left in the send buffers out `track`'s
-    // outlet, in the kind it was recorded: a bang as a bang, and text as the
-    // int, float or list it spells. `.route`'s rule, shared with `.coll`,
-    // `.textfile` and `.qlist`.
-    void SendEvent(std::size_t track, bool bang, YSE::THREAD thread);
+    // Send an event out `track`'s outlet, in the kind it was recorded: a bang as
+    // a bang, and text as the int, float or list it spells. `.route`'s rule,
+    // shared with `.coll`, `.textfile` and `.qlist`. `text` is null when there was
+    // no room for it.
+    void SendEvent(std::size_t track, bool bang, const std::string* text, YSE::THREAD thread);
 
     // Outlet 0's report — Max's "track number, delta time, and absolute time of
-    // each message being output ... as a list". Built into a buffer reserved at
+    // each message being output ... as a list". Built into a text reserved at
     // construction, so it allocates nothing.
     void SendReport(std::size_t track, int deltaMs, int absMs, YSE::THREAD thread);
 
-    // Claimed with a single exchange by readers and writers alike; the loser
-    // drops. Mutable so the const diagnostic accessors can take it.
-    mutable std::atomic<bool> busy{false};
+    // Claimed with a single exchange by readers and writers alike. Mutable so the
+    // const diagnostic accessors can take it.
+    mutable askGuard<gMtr> busy{*this};
 
     // Max's creation argument, kept as text so ClearParams can put the object
     // back to its no-argument shape. `.bondo`'s arrangement, for `.bondo`'s
@@ -686,22 +696,23 @@ namespace YSE {
     std::vector<Track> tracks;
 
     // Max's `first`, in milliseconds: added once to the wait before a track's
-    // first event. Object-wide, as Max's is.
-    int firstMs = 0;
+    // first event. Object-wide, as Max's is. Not guarded, as `embed` below: a
+    // message only stores it.
+    std::atomic<int> firstMs{0};
 
     // Max 8's embed flag: off until a patch turns it on, and the gate on
     // whether anything is written at all. Saved alongside the tapes, so a
     // reloaded object still knows to embed itself next time.
-    bool embed = false;
+    std::atomic<bool> embed{false};
 
-    // What a send is made from, reserved at construction. Copies rather than
-    // the event itself: the send path is synchronous, so handing an outlet the
-    // stored string would let a patch that records into this object from
-    // downstream mutate the very message still being fanned out.
-    std::string sendText;
-    bool sendBang = false;
-    // Outlet 0's three-number report, built in place.
-    std::string reportText;
+    // What a send is made from: an event, or outlet 0's three-number report.
+    // Copies rather than the event itself: the send path is synchronous, so
+    // handing an outlet the stored string would let a patch that records into
+    // this object from downstream mutate the very message still being fanned out.
+    // And one for every send, because two walks can be sending at the same moment.
+    sendTexts texts{EVENT_CAPACITY};
+    static_assert(((std::size_t)FORMAT_INT_WIDTH * 3) + 2 <= EVENT_CAPACITY,
+                  "a .mtr report must fit where an event does");
 
     // The last name each half of the file surface was given — what a bare
     // `read` / `write` reuses, there being no dialog to ask with and no creation

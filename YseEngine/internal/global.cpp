@@ -69,6 +69,7 @@ void YSE::INTERNAL::global::setRenderWorkerCount(Int numThreads) {
   if (numThreads < 0) numThreads = -1;
   renderWorkersRequest = numThreads;
   render.setWorkerCount(numThreads);
+  if (bus) bus->provideQueues(render.workerCount());
 }
 
 void YSE::INTERNAL::global::requestRenderWorkers(Int numThreads) {
@@ -77,7 +78,9 @@ void YSE::INTERNAL::global::requestRenderWorkers(Int numThreads) {
   // A device session's callback may be inside a block right now; the request
   // waits for the next init() there (issue #861).
   if (active && sessionHasDevice) return;
-  if (render.requestedWorkerCount() != numThreads) render.setWorkerCount(numThreads);
+  if (render.requestedWorkerCount() == numThreads) return;
+  render.setWorkerCount(numThreads);
+  if (bus) bus->provideQueues(render.workerCount());
 }
 
 Int YSE::INTERNAL::global::renderWorkerCount() const {
@@ -187,7 +190,7 @@ void YSE::INTERNAL::global::init() {
   // Worker count and placement, once per session (issue #862).
   LogImpl().emit(E_DEBUG, render.describePlacement());
   REVERB::Manager().create();
-  bus = std::make_unique<NamedBus>();
+  bus = std::make_unique<NamedBus>(render.workerCount());
 }
 
 void YSE::INTERNAL::global::close() {

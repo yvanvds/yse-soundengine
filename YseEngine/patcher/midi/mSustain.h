@@ -8,6 +8,7 @@
 // patcher-built synth on a platform with no MIDI hardware at all as it is in
 // front of a hardware rack.
 #include "../pObject.h"
+#include "noteTurns.h"
 
 #include <atomic>
 #include <cstdint>
@@ -127,20 +128,22 @@ namespace YSE {
      *  the `clear` path allocates, takes a lock or blocks. A pedal lift is
      *  bounded by the bitmap rather than by how many keys the player let go of.
      *
-     *  Two threads sending at once — or a patch that wires an outlet back into
-     *  the left inlet, which a pedal lift would otherwise recurse through — are
-     *  refused by a test-and-set guard whose loser is counted on `Dropped()`
-     *  rather than made to spin. That is `.flush`'s and `.midiflush`'s
-     *  arrangement and it is here for the same reason: the bitmap and its count
-     *  are ordinary members, and walking one while another thread rewrites it is
-     *  not a thing that can be made to work by being careful.
+     *  Two messages can meet here on two threads. The one that comes second
+     *  waits in a queue, and the thread that is busy carries it out after its
+     *  own: see `noteTurns.h` for what that means, and for a queue that is full
+     *  (issue #1702). A pitch takes the velocity along that was stored when it
+     *  came in, and the pedal waits its turn as a note does, so a note-off that
+     *  came before a lift is held first and then released by it. With a full queue
+     *  the last position of the pedal is remembered, and whether it was up in
+     *  between. A `clear` is dropped then, so that a later lift still sends what is
+     *  held.
      *
-     *  The velocity and the pedal flag are atomic and sit *outside* the guard,
-     *  so neither can fail to be stored. That matters more for the pedal than
-     *  for the velocity: a lift that was refused would leave the object's idea
-     *  of the pedal contradicting the player's foot for as long as the patch
-     *  ran. A refused lift therefore still lifts — only the sending of the held
-     *  releases is skipped and counted, and the next `flush`, pedal lift or
+     *  A patch that wires an outlet back into the left inlet, which a pedal lift
+     *  would otherwise recurse through, is refused and counted on `Dropped()`: the
+     *  set is being walked at that moment. The pedal itself moves all the same. A
+     *  lift that was refused would leave the object's idea of the pedal
+     *  contradicting the player's foot for as long as the patch ran, so only the
+     *  sending of the held releases is skipped, and the next `flush`, pedal lift or
      *  teardown sends them.
      *
      *  ### It fires on teardown too, and not by its own doing
@@ -215,8 +218,9 @@ namespace YSE {
      *         held at all. Diagnostics and tests. */
     bool IsHeld(int pitch) const;
 
-    /** @brief Messages refused — a concurrent or re-entrant send. Monotonic,
-     *         readable from any thread; diagnostics and tests only. */
+    /** @brief Messages refused: one that came back from an outlet, or one, but
+     *         never a note-off of the MIDI range, that found the queue full.
+     *         Monotonic, readable from any thread; diagnostics and tests only. */
     std::uint64_t Dropped() const {
       return dropped.load(std::memory_order_relaxed);
     }
@@ -225,12 +229,20 @@ namespace YSE {
     /** @brief 32-bit words the 128 pitches take. */
     static constexpr int WORDS = PITCHES / 32;
 
+    friend class messageTurns<noteMessage>;
+
+    // Every message that acts: carried out now, or left for the thread that is
+    // busy here.
+    void Take(const noteMessage& message, YSE::THREAD thread);
+    // The guard is held in these two and in what they call.
+    void Carry(const noteMessage& message, YSE::THREAD thread);
+    void CatchUp(unsigned owed, YSE::THREAD thread);
+
     // The pitch half, which is the half that acts: pass the pair on, or hold its
     // release back.
-    void Play(int pitch, YSE::THREAD thread);
+    void Play(int pitch, int noteVelocity, YSE::THREAD thread);
 
-    // Max's right inlet and its `sustain` message. Pressing is a stored bit and
-    // nothing else; lifting is what sends.
+    // Max's right inlet and its `sustain` message.
     void SetPedal(bool down, YSE::THREAD thread);
 
     // Max's `flush` (emit = true) and `clear` (emit = false): empty the set,
@@ -245,17 +257,16 @@ namespace YSE {
     // count. A pitch outside 0-127 is never held; see the class notes.
     void Mark(int pitch, bool on);
 
-    bool Enter();
-    void Leave();
-
     // Max's middle inlet, read on every pitch and written from whichever thread
     // sent one — the audio callback included — so atomic. Outside the guard, so
     // storing a velocity never fails.
     aInt velocity{0};
 
-    // The pedal. Outside the guard too, and for a sharper reason than the
-    // velocity's: see the class notes on a refused lift.
+    // The pedal. Written under the guard, but for a lift that comes back from an
+    // outlet: see the class notes.
     std::atomic<bool> pedal{false};
+    // Where it went last while the queue was full.
+    std::atomic<bool> owedPedal{false};
 
     // The note-offs held back. Fixed size and allocated with the object: this is
     // written from the audio thread, where a set that could rehash or grow has
@@ -263,7 +274,8 @@ namespace YSE {
     std::uint32_t held[WORDS] = {};
     int heldCount = 0;
 
-    std::atomic<bool> busy{false};
+    noteTurns turns{NOTE_TURNS};
+    owedOffs offs;
     std::atomic<std::uint64_t> dropped{0};
   };
 

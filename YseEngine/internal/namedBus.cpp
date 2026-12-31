@@ -52,7 +52,8 @@ namespace YSE {
       // Name claims (issue #1641), process-global for the same reason.
       std::atomic<std::uint64_t> g_nameClaimCounter{0};
 
-      // Per-thread slot into the current bus's queue pool. `generation` marks
+      // Per-thread slot into the current bus's pool for the threads that are not
+      // the engine's render threads (issue #1696). `generation` marks
       // which bus instance `index` was claimed against; a mismatch means this
       // thread has not yet claimed a slot on the live bus.
       struct ProducerSlot {
@@ -62,11 +63,11 @@ namespace YSE {
       };
       thread_local ProducerSlot t_slot;
 
-      // Provision a queue per render thread: the audio callback thread plus one
-      // per fast-pool worker (sized to hardware_concurrency), with headroom for
-      // transient producers. Bounded so a machine reporting a huge core count
-      // does not reserve an unreasonable amount of queue memory.
-      std::size_t provisionedQueueCount() {
+      // How many of those there can be in a session: as many as run at the same
+      // time (hardware_concurrency), with headroom for transient producers. Bounded
+      // so a machine reporting a huge core count does not reserve an unreasonable
+      // amount of queue memory.
+      std::size_t otherQueueCount() {
         unsigned int hw = std::thread::hardware_concurrency();
         if (hw == 0) hw = 4; // hardware_concurrency() may report 0
         std::size_t count = static_cast<std::size_t>(hw) + 4;
@@ -112,19 +113,28 @@ namespace YSE {
       };
     } // namespace
 
-    NamedBus::NamedBus()
+    NamedBus::NamedBus(Int renderWorkers)
       : generation_(g_busGeneration.fetch_add(1, std::memory_order_relaxed) + 1),
         controlThread_(std::this_thread::get_id()) {
-      const std::size_t count = provisionedQueueCount();
-      audioQueues_.reserve(count);
-      for (std::size_t i = 0; i < count; ++i) {
-        audioQueues_.push_back(std::make_unique<lfQueue<PooledMessage>>(kQueueCapacity));
-      }
+      grow(otherQueues_, otherQueueCount());
+      provideQueues(renderWorkers);
     }
 
     NamedBus::~NamedBus() = default;
 
+    void NamedBus::grow(QueueList& queues, std::size_t count) {
+      while (queues.size() < count)
+        queues.push_back(std::make_unique<lfQueue<PooledMessage>>(kQueueCapacity));
+    }
+
+    void NamedBus::provideQueues(Int renderWorkers) {
+      grow(renderQueues_, static_cast<std::size_t>(renderWorkers) + 1);
+    }
+
     lfQueue<NamedBus::PooledMessage>* NamedBus::producerQueue() {
+      const Int index = renderScheduler::threadIndex();
+      if (index >= 0 && static_cast<std::size_t>(index) < renderQueues_.size())
+        return renderQueues_[static_cast<std::size_t>(index)].get();
       // Claim a slot the first time this thread publishes on the live bus. The
       // fetch_add runs at most once per thread per session — steady-state
       // publishing hits neither an atomic nor a lock here.
@@ -132,10 +142,10 @@ namespace YSE {
         const std::size_t slot = nextSlot_.fetch_add(1, std::memory_order_relaxed);
         t_slot.generation = generation_;
         t_slot.index = slot;
-        t_slot.valid = slot < audioQueues_.size();
+        t_slot.valid = slot < otherQueues_.size();
       }
       if (!t_slot.valid) return nullptr; // more producers than provisioned
-      return audioQueues_[t_slot.index].get();
+      return otherQueues_[t_slot.index].get();
     }
 
     NamedBus& Bus() {
@@ -190,8 +200,9 @@ namespace YSE {
       }
 
       // Route to this thread's own SPSC queue. producerQueue() returns null
-      // only if more render threads publish than were provisioned — drop
-      // rather than share a queue and break the single-producer contract.
+      // only if more threads that are not the engine's publish than were
+      // provisioned — drop rather than share a queue and break the
+      // single-producer contract.
       lfQueue<PooledMessage>* queue = producerQueue();
       if (queue == nullptr) return;
 
@@ -288,19 +299,24 @@ namespace YSE {
 
     lfQueue<NamedBus::PooledMessage>* NamedBus::nextQueue() {
       // Within one queue the positions never go down, so the first message of
-      // each is all there is to compare. On a device they are all 0, which
-      // leaves the queues in the order of their slots. Slots past nextSlot_ are
+      // each is all there is to compare: also when another thread goes on with it,
+      // see renderScheduler::continueOrder(). On a device they are all 0, which
+      // leaves the queues in the order of the threads. Slots past nextSlot_ are
       // not claimed.
-      const std::size_t claimed =
-          std::min(nextSlot_.load(std::memory_order_relaxed), audioQueues_.size());
       lfQueue<PooledMessage>* next = nullptr;
       std::uint64_t first = 0;
-      for (std::size_t i = 0; i < claimed; ++i) {
-        const PooledMessage* const msg = audioQueues_[i]->peek();
-        if (msg == nullptr || (next != nullptr && msg->position >= first)) continue;
-        next = audioQueues_[i].get();
+      const auto look = [&next, &first](lfQueue<PooledMessage>& queue) {
+        const PooledMessage* const msg = queue.peek();
+        if (msg == nullptr || (next != nullptr && msg->position >= first)) return;
+        next = &queue;
         first = msg->position;
-      }
+      };
+      for (const auto& queue : renderQueues_)
+        look(*queue);
+      const std::size_t claimed =
+          std::min(nextSlot_.load(std::memory_order_relaxed), otherQueues_.size());
+      for (std::size_t i = 0; i < claimed; ++i)
+        look(*otherQueues_[i]);
       return next;
     }
 

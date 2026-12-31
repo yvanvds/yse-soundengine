@@ -9,7 +9,9 @@
 // through `.seq`, gets stuck notes exactly as a patch driving hardware does,
 // and it would be a poor joke to lose the object that clears them on the
 // platforms with no hardware to blame.
+#include "../messageTurns.h"
 #include "../pObject.h"
+#include "pMidiByteList.h"
 
 #include <atomic>
 #include <cstdint>
@@ -94,11 +96,17 @@ namespace YSE {
      *  and the flush is bounded by the bitmap rather than by how many notes
      *  a patch managed to strand.
      *
-     *  Two threads sending at once — or a patch that wires the outlet back
-     *  into the inlet, which a flush would otherwise recurse through — are
-     *  refused by a test-and-set guard whose loser is counted on `Dropped()`
-     *  rather than made to spin. That is `.midiparse`'s arrangement and it is
-     *  here for the same reason: the state machine is not re-entrant.
+     *  Two messages can meet here on two threads. The one that comes second
+     *  waits in a queue, and the thread that is busy carries it out after its
+     *  own (`messageTurns`, issue #1702). A byte list keeps its spelling, with
+     *  one space between the numbers. The queue holds ``TURNS`` messages of up to
+     *  ``MIDI_BYTE_LIST_MAX`` bytes. One that finds no place there is dropped and
+     *  counted, and when it could end a note, every note that is sounding is
+     *  released instead: a note cut short is better than one that hangs.
+     *
+     *  A patch that wires the outlet back into the inlet, which a flush would
+     *  otherwise recurse through, is refused and counted on `Dropped()`: the state
+     *  machine is not re-entrant.
      *
      *  ### It fires on teardown too, and not by its own doing
      *
@@ -145,6 +153,9 @@ namespace YSE {
     /** @brief Pitches per channel — the whole of the MIDI note range. */
     static constexpr int PITCHES = 128;
 
+    /** @brief How many messages can wait for another thread to be done here. */
+    static constexpr std::size_t TURNS = 64;
+
     /** @brief Notes currently sounding: what the next bang would release.
      *         Diagnostics and tests — a patch sees the same thing by banging. */
     int Held() const {
@@ -156,9 +167,9 @@ namespace YSE {
      *         is false rather than an error. Diagnostics and tests. */
     bool IsHeld(int channel, int pitch) const;
 
-    /** @brief Messages refused — a concurrent or re-entrant send, or a numeric
-     *         list that is not a MIDI message. Monotonic, readable from any
-     *         thread; diagnostics and tests only. */
+    /** @brief Messages refused: one that came back from the outlet, a numeric list
+     *         that is not a MIDI message, or one that found no place in the queue.
+     *         Monotonic, readable from any thread; diagnostics and tests only. */
     std::uint64_t Dropped() const {
       return dropped.load(std::memory_order_relaxed);
     }
@@ -166,6 +177,25 @@ namespace YSE {
   private:
     /** @brief 32-bit words a channel's 128 pitches take. */
     static constexpr int WORDS = PITCHES / 32;
+
+    // A message for the thread that is busy here.
+    struct Message {
+      enum class KIND : std::uint8_t { FLUSH, BYTE, NUMBERS, CHARACTERS };
+      KIND kind;
+      std::uint16_t count;
+      unsigned char bytes[MIDI_BYTE_LIST_MAX];
+    };
+    friend class messageTurns<Message>;
+
+    // Refuses a message that comes back from the outlet.
+    bool Refused();
+    // Leaves a message for the thread that is busy here.
+    void Wait(Message::KIND kind, const unsigned char* bytes, std::size_t count,
+              YSE::THREAD thread);
+    // The guard is held in these two and in what they call.
+    void Carry(const Message& message, YSE::THREAD thread);
+    void CatchUp(unsigned owed, YSE::THREAD thread);
+    void Release(YSE::THREAD thread);
 
     // One byte through the tracking state machine. Emits nothing: the
     // pass-through is the caller's, so that a message goes out whole and in the
@@ -182,9 +212,6 @@ namespace YSE {
 
     // Build and send one note-off. Channel is the 0-15 wire nibble.
     void Emit(int channel, int pitch, YSE::THREAD thread);
-
-    bool Enter();
-    void Leave();
 
     // What is sounding. Fixed size and allocated with the object: this is
     // written from the audio thread, where a set that could rehash or grow has
@@ -207,10 +234,11 @@ namespace YSE {
 
     bool inSysEx = false;
 
-    // The outgoing note-off's text. Reserved in the constructor; never grown.
+    // The outgoing text: a note-off, or a message that waited. Reserved in the
+    // constructor; never grown.
     std::string scratch;
 
-    std::atomic<bool> busy{false};
+    messageTurns<Message> turns{TURNS};
     std::atomic<std::uint64_t> dropped{0};
   };
 

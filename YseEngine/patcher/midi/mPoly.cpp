@@ -164,24 +164,55 @@ void mPoly::NoteOff(int pitch, YSE::THREAD thread) {
   Emit(found + 1, pitch, 0, thread);
 }
 
-void mPoly::Play(int pitch, YSE::THREAD thread) {
-  if (!Enter()) return;
-
-  // A velocity of 0 is a release — how the whole MIDI world spells one, and how
-  // every note source in the patcher reports one. Anything else is a note-on.
-  const int noteVelocity = Velocity();
-  if (noteVelocity == 0) {
-    NoteOff(pitch, thread);
-  } else {
-    NoteOn(pitch, noteVelocity, thread);
+void mPoly::Take(const noteMessage& message, YSE::THREAD thread) {
+  if (turns.Nested()) {
+    // A patch has wired an outlet back into the left inlet, and the table is not
+    // re-entrant.
+    dropped.fetch_add(1, std::memory_order_relaxed);
+    return;
+  }
+  if (turns.Enter()) {
+    Carry(message, thread);
+    turns.Leave(*this, thread);
+    return;
   }
 
-  Leave();
+  // Another thread is mid-message. Never waited for: this is a path the audio
+  // callback takes.
+  if (turns.Owing() || !turns.Push(message)) {
+    if (message.kind == noteMessage::KIND::RELEASE) {
+      turns.Owe(noteOwed::RELEASE);
+    } else if (message.velocity == 0) {
+      // Outside the MIDI range there is no counter, so everything is let go.
+      turns.Owe(offs.Add(message.pitch) ? noteOwed::OFFS : noteOwed::RELEASE);
+    } else {
+      dropped.fetch_add(1, std::memory_order_relaxed);
+    }
+  }
+  turns.Settle(*this, thread);
+}
+
+void mPoly::Carry(const noteMessage& message, YSE::THREAD thread) {
+  if (message.kind != noteMessage::KIND::PLAY) {
+    Release(thread);
+    return;
+  }
+  // A velocity of 0 is a release — how the whole MIDI world spells one, and how
+  // every note source in the patcher reports one. Anything else is a note-on.
+  if (message.velocity == 0) {
+    NoteOff(message.pitch, thread);
+  } else {
+    NoteOn(message.pitch, message.velocity, thread);
+  }
+}
+
+void mPoly::CatchUp(unsigned owed, YSE::THREAD thread) {
+  if ((owed & noteOwed::OFFS) != 0)
+    offs.Send(turns, noteOwed::OFFS, [&](int pitch) { NoteOff(pitch, thread); });
+  if ((owed & noteOwed::RELEASE) != 0) Release(thread);
 }
 
 void mPoly::Release(YSE::THREAD thread) {
-  if (!Enter()) return;
-
   // Every voice is freed first and only then released, in one bounded pass over
   // a stack array: a send runs the whole subgraph behind the outlets, which may
   // come back into this object, and a walk that emitted as it went could meet a
@@ -199,8 +230,6 @@ void mPoly::Release(YSE::THREAD thread) {
   // rather than the accident of arrival.
   for (int n = 0; n < count; n++)
     Emit(taken[n] + 1, pitches[n], 0, thread);
-
-  Leave();
 }
 
 void mPoly::Teardown(YSE::THREAD thread) {
@@ -209,27 +238,12 @@ void mPoly::Teardown(YSE::THREAD thread) {
   // point of the pass is that at this moment the patch is still wired and this
   // object is still able to tell each voice chain which note to let go of. It
   // is the only thing that knows.
-  Release(thread);
-}
-
-bool mPoly::Enter() {
-  if (busy.exchange(true, std::memory_order_acq_rel)) {
-    // Another thread is mid-message, or a patch has wired an outlet back into
-    // the left inlet. Counted rather than spun on: this is a path the audio
-    // callback takes, and neither the table nor its count is re-entrant.
-    dropped.fetch_add(1, std::memory_order_relaxed);
-    return false;
-  }
-  return true;
-}
-
-void mPoly::Leave() {
-  busy.store(false, std::memory_order_release);
+  Take({noteMessage::KIND::RELEASE, 0, 0}, thread);
 }
 
 INT_IN(IntIn) {
   if (inlet == 0) {
-    Play(value, thread);
+    Take({noteMessage::KIND::PLAY, value, Velocity()}, thread);
     return;
   }
   // Max's right inlet: the velocity for pitches arriving after it. Stored as
@@ -241,7 +255,7 @@ FLOAT_IN(FloatIn) {
   // Max converts a float to an int in both inlets. ExprToInt rather than a cast:
   // a value outside the int range is undefined behaviour to cast.
   if (inlet == 0) {
-    Play(ExprToInt(value), thread);
+    Take({noteMessage::KIND::PLAY, ExprToInt(value), Velocity()}, thread);
     return;
   }
   velocity = ExprToInt(value);
@@ -264,7 +278,7 @@ LIST_IN(ListIn) {
   // cannot be played. There is no `clear` here and no bang method: Max's poly
   // has neither.
   if (length == 4 && value.compare(begin, length, "stop", 4) == 0) {
-    Release(thread);
+    Take({noteMessage::KIND::RELEASE, 0, 0}, thread);
     return;
   }
 
@@ -276,16 +290,20 @@ LIST_IN(ListIn) {
   // exactly as if it had arrived at the right inlet first. That is what makes
   // one cord from `.midiparse`'s note outlet work, and it is the only way the
   // very first note can be allocated correctly. Further elements are ignored.
+  // The pitch keeps the velocity of its own list: another thread can store one
+  // in between.
+  int noteVelocity = Velocity();
   std::size_t secondBegin = 0;
   std::size_t secondEnd = 0;
   if (NextToken(value, end, secondBegin, secondEnd)) {
     float second = 0.f;
     if (ReadNumericToken(value.c_str() + secondBegin, secondEnd - secondBegin, second)) {
-      velocity = ExprToInt(second);
+      noteVelocity = ExprToInt(second);
+      velocity = noteVelocity;
     }
   }
 
-  Play(ExprToInt(pitch), thread);
+  Take({noteMessage::KIND::PLAY, ExprToInt(pitch), noteVelocity}, thread);
 }
 
 #undef className

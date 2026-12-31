@@ -2,6 +2,7 @@
 #pragma once
 
 #include "../pObject.h"
+#include "askGuard.h"
 #include "clockBridge.h"
 #include "messageScheduler.h"
 #include <atomic>
@@ -161,10 +162,8 @@ namespace YSE {
      *  the first refusal logs a warning naming the clock, and the object still
      *  counts on the clock at whatever tempo the host gives it.
      *
-     *  The grid is guarded by ``.metro``'s non-blocking ``busy`` exchange, whose
-     *  loser does nothing rather than waiting: this object is reachable from the
-     *  control thread and from a rendering graph alike, a mutex is out on the
-     *  second of those, and there is no single writer to build a seqlock around.
+     *  The grid is guarded by ``.metro``'s ``askGuard``: who finds it held does not
+     *  wait, and leaves what it came for to the thread that has it.
      */
     PATCHER_CLASS(gTempo, YSE::OBJ::G_TEMPO)
     _NO_MESSAGES
@@ -245,35 +244,8 @@ namespace YSE {
     void DeliverDeferred(const deferredMessage& msg, YSE::THREAD thread) override;
 
   private:
-    /**
-     *  @brief Non-blocking exclusive access to the beat grid.
-     *
-     *  ``Held()`` is false when another thread had it — the caller then does
-     *  nothing at all. Never waits, never allocates. ``.metro``'s ``storeGuard``,
-     *  for the reason it gives: a message handler may be on the audio callback,
-     *  so a mutex is out, and both the control thread and a delivery write this
-     *  state, so there is no single writer to build a seqlock around.
-     */
-    class storeGuard {
-    public:
-      explicit storeGuard(std::atomic<bool>& flag)
-        : flag_(flag), held_(!flag.exchange(true, std::memory_order_acquire)) {}
-      ~storeGuard() {
-        if (held_) flag_.store(false, std::memory_order_release);
-      }
-      storeGuard(const storeGuard&) = delete;
-      storeGuard& operator=(const storeGuard&) = delete;
-      storeGuard(storeGuard&&) = delete;
-      storeGuard& operator=(storeGuard&&) = delete;
-
-      bool Held() const {
-        return held_;
-      }
-
-    private:
-      std::atomic<bool>& flag_;
-      bool held_;
-    };
+    friend class askGuard<gTempo>;
+    using storeGuard = askGuard<gTempo>::hold;
 
     // Whether the handler currently running is on the audio callback — the
     // question a `THREAD` tag cannot answer (#690). False for a standalone
@@ -295,22 +267,25 @@ namespace YSE {
     // where it was, silently, since this may be the audio thread.
     void SetClock(const char* name, std::size_t length);
 
-    // Take a fresh baseline on the bound clock and re-arm, keeping the count.
-    // A `clock <name>` under a running metronome, which moves the grid to
-    // another clock without restarting the cycle.
-    void Rebase();
+    // Bring the grid, the count and the wakeup in line with what the messages stored:
+    // whether there is a run, on which clock and in which unit. Guard held, by the
+    // thread of the message or by the one that it collided with (issue #1700).
+    void Arrange(unsigned what);
 
-    // A multiplier or division change under a running metronome: rebase the grid
-    // at the current beat rather than jumping the phase, and wrap the count into
-    // a cycle that may have shrunk.
-    void Retime();
+    // Take the grid afresh on the clock that is bound now, at its current beat, and
+    // re-arm. The count is kept. Without a clock nothing is armed. Guard held.
+    void TakeGrid();
+
+    // Put tick 0 where the clock was found, when that was after the grid was taken.
+    // Guard held.
+    void FindBase();
 
     // Arm the next wakeup at the *absolute* next grid point rather than one unit
     // from here, which is half of what keeps the run from drifting; the other
     // half is that the delivery reads its tick count off the clock. Guard held.
     // Falls back to a plain unit while the binding has not resolved, there being
     // no beat yet to measure a grid point from.
-    void ArmNext(clockBridge::Handle bound);
+    void ArmNext();
 
     // Drop the pending wakeup, if there is one. Guard held.
     void CancelWakeup();
@@ -339,8 +314,8 @@ namespace YSE {
     // once per write. See ReportTempoWrite.
     std::atomic<bool> warnedHostOwned{false};
 
-    // Whether the metronome is running. Outside the guard, so that a wakeup
-    // which lost the guard to a stop still finds it false and does not re-arm.
+    // Whether the metronome is running. Outside the guard, so that a message can
+    // store it without.
     std::atomic<bool> running{false};
 
     // Where in the cycle the run stands — the number last emitted. Written only
@@ -349,14 +324,16 @@ namespace YSE {
 
     // The beat grid, guarded: written by the inlets on whichever thread
     // dispatched them and by a wakeup on the audio thread.
-    std::atomic<bool> busy{false};
+    askGuard<gTempo> busy{*this};
     // The beat tick 0 of this run stood on, and whether it has been taken yet —
-    // it cannot be while the binding is unresolved, so the first wakeup that
-    // finds a clock takes the beat it was found at.
+    // it cannot be while the binding is unresolved, so that is done when the clock
+    // was found, with the beat it was found at.
     double beatBase = 0.0;
     bool beatBased = false;
-    // The binding that was unresolved when `beatBased` was last false.
-    clockBridge::Handle awaited = 0;
+    // The binding the grid is built on, or 0. A `clock` message stores `binding`
+    // first, and until the grid follows, its beats are those of the old clock (issue
+    // #1699).
+    clockBridge::Handle gridClock = 0;
     // The unit the current grid is built on. Compared against the live
     // UnitBeats() at every wakeup, which is how the SetParams route reaches a
     // running metronome.

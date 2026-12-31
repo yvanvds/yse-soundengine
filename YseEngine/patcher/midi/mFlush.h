@@ -8,6 +8,7 @@
 // patcher-built synth on a platform with no MIDI hardware at all as it is in
 // front of a hardware rack.
 #include "../pObject.h"
+#include "noteTurns.h"
 
 #include <atomic>
 #include <cstdint>
@@ -117,14 +118,16 @@ namespace YSE {
      *  bounded by the bitmap rather than by how many notes a patch managed to
      *  strand.
      *
-     *  Two threads sending at once — or a patch that wires an outlet back into
-     *  the left inlet, which a flush would otherwise recurse through — are
-     *  refused by a test-and-set guard whose loser is counted on `Dropped()`
-     *  rather than made to spin. That is `.midiflush`'s arrangement and it is
-     *  here for the same reason: the bitmap and its count are ordinary members,
-     *  and walking one while another thread rewrites it is not a thing that can
-     *  be made to work by being careful. The velocity is atomic and sits
-     *  outside the guard, so storing one never fails.
+     *  Two messages can meet here on two threads. The one that comes second
+     *  waits in a queue, and the thread that is busy carries it out after its
+     *  own: see `noteTurns.h` for what that means, and for a queue that is full
+     *  (issue #1702). A pitch takes the velocity along that was stored when it
+     *  came in. A `clear` that finds the queue full is dropped, so that a later
+     *  bang still releases what is held.
+     *
+     *  A patch that wires an outlet back into the left inlet, which a flush would
+     *  otherwise recurse through, is refused and counted on `Dropped()`: the set is
+     *  being walked at that moment.
      *
      *  ### It fires on teardown too, and not by its own doing
      *
@@ -191,8 +194,9 @@ namespace YSE {
      *         Diagnostics and tests. */
     bool IsHeld(int pitch) const;
 
-    /** @brief Messages refused — a concurrent or re-entrant send. Monotonic,
-     *         readable from any thread; diagnostics and tests only. */
+    /** @brief Messages refused: one that came back from an outlet, or one, but
+     *         never a note-off of the MIDI range, that found the queue full.
+     *         Monotonic, readable from any thread; diagnostics and tests only. */
     std::uint64_t Dropped() const {
       return dropped.load(std::memory_order_relaxed);
     }
@@ -201,9 +205,18 @@ namespace YSE {
     /** @brief 32-bit words the 128 pitches take. */
     static constexpr int WORDS = PITCHES / 32;
 
+    friend class messageTurns<noteMessage>;
+
+    // Every message that acts: carried out now, or left for the thread that is
+    // busy here.
+    void Take(const noteMessage& message, YSE::THREAD thread);
+    // The guard is held in these two and in what they call.
+    void Carry(const noteMessage& message, YSE::THREAD thread);
+    void CatchUp(unsigned owed, YSE::THREAD thread);
+
     // The pitch half, which is the half that acts: pass the pair on, and
     // remember what it did.
-    void Play(int pitch, YSE::THREAD thread);
+    void Play(int pitch, int noteVelocity, YSE::THREAD thread);
 
     // Max's `bang` (emit = true) and `clear` (emit = false): empty the set,
     // either releasing what was in it or forgetting it.
@@ -218,9 +231,6 @@ namespace YSE {
     // outside 0-127 is not tracked; see the class notes.
     void Mark(int pitch, bool on);
 
-    bool Enter();
-    void Leave();
-
     // Max's right inlet, read on every pitch and written from whichever thread
     // sent one — the audio callback included — so atomic. Outside the guard, so
     // storing a velocity never fails.
@@ -232,7 +242,8 @@ namespace YSE {
     std::uint32_t held[WORDS] = {};
     int heldCount = 0;
 
-    std::atomic<bool> busy{false};
+    noteTurns turns{NOTE_TURNS};
+    owedOffs offs;
     std::atomic<std::uint64_t> dropped{0};
   };
 

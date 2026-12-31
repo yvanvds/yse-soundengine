@@ -102,6 +102,10 @@ namespace {
     return true;
   }
 
+  int NextWalk(int walk) {
+    return walk < 2147483647 ? walk + 1 : 0;
+  }
+
   // An int as text, through the patcher's one int formatter rather than
   // std::to_string. Control-thread only (the construction-time clamp log).
   std::string IntText(int value) {
@@ -144,17 +148,10 @@ CONSTRUCT() {
   // shape ClearParams() restores.
   ShapePorts();
 
-  // The send buffers, taken once here on the control thread. Nothing on a
-  // message path ever resizes them, which is what makes a step from a rendering
-  // graph allocation-free. One past capacity so an event filled to
-  // EVENT_CAPACITY still has room for the terminator c_str() needs.
-  sendText.reserve(EVENT_CAPACITY + 1);
-  // Three ints and the two spaces between them.
-  reportText.reserve(((std::size_t)FORMAT_INT_WIDTH * 3) + 3);
-
-  // Same treatment for the file buffers (issue #691): a `read` or `write` may
-  // arrive on the audio thread, so remembering a name and formatting a tape set
-  // both have to reuse storage that already exists.
+  // Taken once here on the control thread, as the tapes and the texts to send are
+  // (issue #691): a `read` or `write` may arrive on the audio thread, so
+  // remembering a name and formatting a tape set both have to reuse storage that
+  // already exists.
   readPath.reserve(fileScheduler::PATH_CAPACITY);
   writePath.reserve(fileScheduler::PATH_CAPACITY);
   fileScratch.reserve(FILE_TEXT_CAPACITY + 1);
@@ -247,8 +244,8 @@ void gMtr::ShapePorts() {
   // Rebuilt with the ports so the two can never disagree on how many tracks
   // there are. Every event string is reserved here, on the control thread: this
   // is the whole of the object's allocation, and no message path adds to it.
-  tracks.clear();
-  tracks.resize((std::size_t)count);
+  // Not a resize(): a track has atomics, so it cannot move.
+  tracks = std::vector<Track>((std::size_t)count);
   for (Track& track : tracks) {
     track.events.resize(MAX_EVENTS);
     for (Event& event : track.events)
@@ -292,15 +289,18 @@ bool gMtr::ArmStep(std::size_t track, int deltaMs, int extraMs) {
   // negative, which is what makes this safe.
   std::int64_t scaled =
       ((std::int64_t)(deltaMs > 0 ? deltaMs : 0) * (std::int64_t)DEFAULT_TIMESCALE) /
-      (std::int64_t)tr.timescale;
+      (std::int64_t)tr.timescale.load(std::memory_order_relaxed);
   // `first` is not part of the recorded rhythm, so the scale does not stretch
   // it — it delays the start of the tape rather than living inside it.
   if (extraMs > 0) scaled += extraMs;
   if (scaled > 2147483647LL) scaled = 2147483647LL;
 
   // One clock per track, which is what makes the tracks independent.
-  tr.pending = scheduler->ScheduleBang(this, (int)track, (int)scaled);
-  return tr.pending != 0;
+  const int walk = NextWalk(tr.walk);
+  tr.pending = scheduler->ScheduleInt(this, (int)track, (int)scaled, walk);
+  if (tr.pending == 0) return false;
+  tr.walk = walk;
+  return true;
 }
 
 void gMtr::CancelStep(Track& tr) {
@@ -347,14 +347,20 @@ void gMtr::Record(std::size_t track, bool bang, const char* text, std::size_t le
 
 // ─── playing back ─────────────────────────────────────────────────────────────
 
-gMtr::Step gMtr::TakeStep(std::size_t track, bool& muted, bool& armed) {
-  muted = false;
+gMtr::Step gMtr::TakeStep(std::size_t track, int walk, std::string* text, bool& bang, bool& armed) {
+  bang = false;
   armed = false;
 
-  storeGuard guard(busy);
-  if (!guard.Held()) return Step::DROP;
-
   Track& tr = tracks[track];
+  storeGuard guard(busy);
+  if (!guard.Held()) {
+    // The thread that has the guard arms this step again, for the next block.
+    AskTrack(tr, asked::WAKEUP);
+    return Step::DROP;
+  }
+
+  // A `play` on another thread began again, or the step is armed already.
+  if (walk != tr.walk) return Step::END;
   // Whatever armed this step has fired; the handle it left behind is stale.
   tr.pending = 0;
   // Stopped or cleared between the arm and the delivery.
@@ -365,17 +371,16 @@ gMtr::Step gMtr::TakeStep(std::size_t track, bool& muted, bool& armed) {
   }
 
   const Event& event = tr.events[tr.position];
-  sendBang = event.bang;
-  // Into the buffer reserved at construction, and copied rather than referenced:
+  bang = event.bang;
+  // Into a buffer reserved at construction, and copied rather than referenced:
   // the send happens with the guard released, so handing an outlet the stored
   // string would let a patch that records into this object from downstream
   // mutate the very message still being fanned out.
-  sendText.assign(event.text);
+  if (text != nullptr) text->assign(event.text);
   // The absolute clock keeps running through automatic playback even though
   // nothing reports it, so a `next` after a `stop` reports where the tape
   // actually got to rather than where the last `next` left it.
   tr.absMs = SatAdd(tr.absMs, event.deltaMs);
-  muted = tr.muted;
   tr.position++;
 
   // Armed here, under the guard and before the send, so a step needs the guard
@@ -399,7 +404,7 @@ gMtr::Step gMtr::TakeStep(std::size_t track, bool& muted, bool& armed) {
   return Step::OUTPUT;
 }
 
-void gMtr::Resume(std::size_t track, YSE::THREAD thread) {
+void gMtr::Resume(std::size_t track, int walk, YSE::THREAD thread) {
   if (track >= tracks.size()) return;
 
   // Bounded by the tape: every step either advances the cursor or ends the
@@ -408,11 +413,13 @@ void gMtr::Resume(std::size_t track, YSE::THREAD thread) {
   // is better than abandoning the tape half played. `.qlist`'s fallback, for
   // `.qlist`'s reason.
   for (std::size_t steps = 0; steps <= MAX_EVENTS; steps++) {
-    bool muted = false;
+    const sendTexts::lease text(texts);
+    bool bang = false;
     bool armed = false;
-    switch (TakeStep(track, muted, armed)) {
+    switch (TakeStep(track, walk, text.Get(), bang, armed)) {
     case Step::OUTPUT:
-      if (!muted) SendEvent(track, sendBang, thread);
+      if (!tracks[track].muted.load(std::memory_order_relaxed))
+        SendEvent(track, bang, text.Get(), thread);
       if (armed) return;
       break;
     case Step::END:
@@ -423,7 +430,7 @@ void gMtr::Resume(std::size_t track, YSE::THREAD thread) {
 }
 
 void gMtr::NextStep(std::size_t track, YSE::THREAD thread) {
-  bool muted = false;
+  const sendTexts::lease text(texts);
   bool bang = false;
   int delta = 0;
   int absolute = 0;
@@ -439,24 +446,24 @@ void gMtr::NextStep(std::size_t track, YSE::THREAD thread) {
 
     const Event& event = tr.events[tr.position];
     bang = event.bang;
-    sendText.assign(event.text);
+    if (text.Get() != nullptr) text.Get()->assign(event.text);
     delta = event.deltaMs;
     tr.absMs = SatAdd(tr.absMs, event.deltaMs);
     absolute = tr.absMs;
-    muted = tr.muted;
     tr.position++;
   }
 
   // The event first, then the report — right to left, and it also means a
   // `next` that steps several tracks at once pairs each report with the event
   // it describes rather than emitting a block of them at the end.
-  if (!muted) SendEvent(track, bang, thread);
+  if (!tracks[track].muted.load(std::memory_order_relaxed))
+    SendEvent(track, bang, text.Get(), thread);
   SendReport(track, delta, absolute, thread);
 }
 
 // ─── sending ──────────────────────────────────────────────────────────────────
 
-void gMtr::SendEvent(std::size_t track, bool bang, YSE::THREAD thread) {
+void gMtr::SendEvent(std::size_t track, bool bang, const std::string* text, YSE::THREAD thread) {
   const std::size_t pin = track + 1;
   if (pin >= outputs.size()) return;
 
@@ -464,42 +471,46 @@ void gMtr::SendEvent(std::size_t track, bool bang, YSE::THREAD thread) {
     outputs[pin].SendBang(thread);
     return;
   }
+  if (text == nullptr) return;
 
   // `.route`'s rule, shared with `.coll`, `.textfile` and `.qlist`: an event
   // leaves in the kind it went in.
-  const std::size_t length = sendText.size();
+  const std::size_t length = text->size();
   float number = 0.f;
-  if (length > 0 && ReadNumericToken(sendText.c_str(), length, number)) {
+  if (length > 0 && ReadNumericToken(text->c_str(), length, number)) {
     // Int or float is decided by the spelling, the test `.trigger`, `.match`,
     // `.route` and `.coll` already share, so a recorded `60` does not come back
     // as `60.`.
-    if (!TokenLooksLikeFloat(sendText.c_str(), length) && FitsInt(number)) {
+    if (!TokenLooksLikeFloat(text->c_str(), length) && FitsInt(number)) {
       outputs[pin].SendInt((int)number, thread);
     } else {
       outputs[pin].SendFloat(number, thread);
     }
     return;
   }
-  outputs[pin].SendList(sendText, thread);
+  outputs[pin].SendList(*text, thread);
 }
 
 void gMtr::SendReport(std::size_t track, int deltaMs, int absMs, YSE::THREAD thread) {
   if (outputs.empty()) return;
+  const sendTexts::lease text(texts);
+  if (text.Get() == nullptr) return;
 
   // Built in place in a buffer reserved at construction, through the patcher's
   // one int formatter: no allocation, no locale, on whichever thread this is.
-  reportText.clear();
+  std::string& report = *text.Get();
+  report.clear();
   char digits[FORMAT_INT_WIDTH];
   std::size_t written = WriteInt((int)track + 1, digits);
-  reportText.append(digits, written);
-  reportText.push_back(' ');
+  report.append(digits, written);
+  report.push_back(' ');
   written = WriteInt(deltaMs, digits);
-  reportText.append(digits, written);
-  reportText.push_back(' ');
+  report.append(digits, written);
+  report.push_back(' ');
   written = WriteInt(absMs, digits);
-  reportText.append(digits, written);
+  report.append(digits, written);
 
-  outputs[0].SendList(reportText, thread);
+  outputs[0].SendList(report, thread);
 }
 
 void gMtr::DeliverDeferred(const deferredMessage& msg, YSE::THREAD thread) {
@@ -514,7 +525,7 @@ void gMtr::DeliverDeferred(const deferredMessage& msg, YSE::THREAD thread) {
   // send, and since #690 the only reading there is: `patcherImplementation::
   // PassData` decides lock-free-vs-queued from `CallingThread`, not from the
   // tag, so a T_GUI delivery on the audio callback no longer takes `mtx`.
-  Resume((std::size_t)msg.tag, thread);
+  Resume((std::size_t)msg.tag, msg.intValue, thread);
 }
 
 // ─── commands ─────────────────────────────────────────────────────────────────
@@ -531,108 +542,177 @@ gMtr::Cmd gMtr::ReadCommand(const char* word, std::size_t length) {
   return Cmd::NONE;
 }
 
+void gMtr::AskTrack(Track& tr, unsigned what) {
+  // Released, so that the thread that takes it sees `transport` as well.
+  tr.asked.fetch_or(what, std::memory_order_release);
+  busy.Ask(what);
+}
+
+void gMtr::AskTransport(Track& tr, int transport, unsigned also) {
+  tr.transport.store(transport, std::memory_order_relaxed);
+  AskTrack(tr, asked::START | also);
+}
+
+void gMtr::Arrange(unsigned) {
+  for (std::size_t track = 0; track < tracks.size(); track++) {
+    Track& tr = tracks[track];
+    const unsigned what = tr.asked.exchange(0, std::memory_order_acquire);
+
+    // Before what comes after it: a `clear` asks for a stop too, so if there is
+    // something else in `transport`, that is newer.
+    if ((what & asked::CLEAR) != 0) Empty(tr);
+    if ((what & asked::START) != 0) {
+      const int last = tr.transport.load(std::memory_order_relaxed);
+      if (last == Track::ASK_STOP)
+        Halt(tr);
+      else if (last == Track::ASK_RECORD)
+        BeginRecording(tr);
+      else
+        BeginPlaying(track, last);
+    }
+    // Before or after a `play` or a `record`, which rewind too, it is the same.
+    if ((what & asked::REWIND) != 0) Rewind(tr);
+
+    if ((what & asked::WAKEUP) != 0 && tr.playing) {
+      // In the next block. Unless there is a newer one.
+      const messageScheduler* scheduler = Scheduler();
+      if (scheduler != nullptr && !scheduler->Pending(tr.pending)) ArmStep(track, 0, 0);
+    }
+  }
+}
+
+void gMtr::BeginRecording(Track& tr) {
+  // Max: "begins recording all messages received in the other inlets." A fresh
+  // take: the tape is wound back to zero rather than appended to, so the first
+  // event's delta is measured from this message and `delay` has something to
+  // overwrite.
+  Empty(tr);
+  tr.recording = true;
+  tr.lastBlock = NowBlock();
+}
+
+bool gMtr::BeginPlaying(std::size_t track, int iterations) {
+  // Max: "plays back all messages recorded earlier, sending them out the
+  // corresponding outlets in the same rhythm and at the same speed they were
+  // recorded" — the whole tape, so it rewinds first. `rewind` and `next` are the
+  // manual cursor.
+  Track& tr = tracks[track];
+  Halt(tr);
+  tr.walk = NextWalk(tr.walk);
+  if (tr.count == 0) return false;
+
+  Rewind(tr);
+  tr.playing = true;
+  tr.iterations = iterations;
+  return !ArmStep(track, tr.events[0].deltaMs, firstMs.load(std::memory_order_relaxed));
+}
+
+void gMtr::Rewind(Track& tr) {
+  // Max: "resets mtr to the beginning of its recorded sequence." A cursor move
+  // and nothing else.
+  tr.position = 0;
+  tr.absMs = 0;
+}
+
+void gMtr::Halt(Track& tr) {
+  // Max: "stops mtr when it is recording or playing." The cursor stays put, so a
+  // following `next` carries on from where the clock left off.
+  CancelStep(tr);
+  tr.playing = false;
+  tr.recording = false;
+}
+
+void gMtr::Empty(Track& tr) {
+  // Max: "erases the contents of mtr." A cleared track has nothing left to play,
+  // so a walk in progress ends with it.
+  Halt(tr);
+  Rewind(tr);
+  tr.count = 0;
+}
+
 void gMtr::Apply(Cmd cmd, std::size_t track, int iterations, int timescale, YSE::THREAD thread) {
   if (track >= tracks.size()) return;
+  Track& tr = tracks[track];
 
-  if (cmd == Cmd::NEXT) {
-    // The one command that sends, so it manages the guard itself.
-    NextStep(track, thread);
+  switch (cmd) {
+  case Cmd::RECORD: {
+    const storeGuard guard(busy);
+    if (guard.Held())
+      BeginRecording(tr);
+    else
+      AskTransport(tr, Track::ASK_RECORD);
     return;
   }
 
-  bool armed = false;
-  bool started = false;
-
-  {
-    storeGuard guard(busy);
-    if (!guard.Held()) return;
-    Track& tr = tracks[track];
-
-    switch (cmd) {
-    case Cmd::RECORD:
-      // Max: "begins recording all messages received in the other inlets." A
-      // fresh take: the tape is wound back to zero rather than appended to, so
-      // the first event's delta is measured from this message and `delay` has
-      // something to overwrite.
-      CancelStep(tr);
-      tr.playing = false;
-      tr.recording = true;
-      tr.count = 0;
-      tr.position = 0;
-      tr.absMs = 0;
-      tr.lastBlock = NowBlock();
-      break;
-
-    case Cmd::PLAY:
-      // Max: "plays back all messages recorded earlier, sending them out the
-      // corresponding outlets in the same rhythm and at the same speed they
-      // were recorded" — the whole tape, so it rewinds first. `rewind` and
-      // `next` are the manual cursor.
-      CancelStep(tr);
-      tr.recording = false;
-      if (tr.count == 0) {
-        tr.playing = false;
-        break;
+  case Cmd::PLAY: {
+    // Max: "when a track is played again, the timescale is reset to 100" —
+    // which is why a timescale is sent *after* a play, and why `play 3 200` in a
+    // track inlet is the way to set one up front. Before the guard, so that this
+    // is so as well when another thread does the play a moment later.
+    tr.timescale.store(timescale > 0 ? timescale : DEFAULT_TIMESCALE, std::memory_order_relaxed);
+    const int times = iterations > 0 ? iterations : 1;
+    int walk = 0;
+    {
+      const storeGuard guard(busy);
+      if (!guard.Held()) {
+        AskTransport(tr, times);
+        return;
       }
-      tr.position = 0;
-      tr.absMs = 0;
-      tr.playing = true;
-      tr.iterations = iterations > 0 ? iterations : 1;
-      // Max: "when a track is played again, the timescale is reset to 100" —
-      // which is why a timescale is sent *after* a play, and why `play 3 200`
-      // in a track inlet is the way to set one up front.
-      tr.timescale = timescale > 0 ? timescale : DEFAULT_TIMESCALE;
-      armed = ArmStep(track, tr.events[0].deltaMs, firstMs);
-      started = true;
-      break;
-
-    case Cmd::STOP:
-      // Max: "stops mtr when it is recording or playing." The cursor stays put,
-      // so a following `next` carries on from where the clock left off.
-      CancelStep(tr);
-      tr.playing = false;
-      tr.recording = false;
-      break;
-
-    case Cmd::REWIND:
-      // Max: "resets mtr to the beginning of its recorded sequence." A cursor
-      // move and nothing else.
-      tr.position = 0;
-      tr.absMs = 0;
-      break;
-
-    case Cmd::CLEAR:
-      // Max: "erases the contents of mtr." A cleared track has nothing left to
-      // play, so a walk in progress ends with it.
-      CancelStep(tr);
-      tr.playing = false;
-      tr.recording = false;
-      tr.count = 0;
-      tr.position = 0;
-      tr.absMs = 0;
-      break;
-
-    case Cmd::MUTE:
-      // Max: "causes mtr to stop producing output, while still continuing to
-      // 'play'" — so the clock and the cursor keep running and only the send is
-      // skipped.
-      tr.muted = true;
-      break;
-
-    case Cmd::UNMUTE:
-      tr.muted = false;
-      break;
-
-    case Cmd::NEXT:
-    case Cmd::NONE:
-      break;
+      if (!BeginPlaying(track, times)) return;
+      walk = tr.walk;
     }
+    // No clock to wait on — a standalone object, or a full pending set. Playing
+    // straight through is better than not playing at all, and the walk is bounded
+    // by the tape.
+    Resume(track, walk, thread);
+    return;
   }
 
-  // No clock to wait on — a standalone object, or a full pending set. Playing
-  // straight through is better than not playing at all, and the walk is bounded
-  // by the tape.
-  if (started && !armed) Resume(track, thread);
+  case Cmd::STOP: {
+    const storeGuard guard(busy);
+    if (guard.Held())
+      Halt(tr);
+    else
+      AskTransport(tr, Track::ASK_STOP);
+    return;
+  }
+
+  case Cmd::NEXT:
+    NextStep(track, thread);
+    return;
+
+  case Cmd::REWIND: {
+    const storeGuard guard(busy);
+    if (guard.Held())
+      Rewind(tr);
+    else
+      AskTrack(tr, asked::REWIND);
+    return;
+  }
+
+  case Cmd::CLEAR: {
+    const storeGuard guard(busy);
+    if (guard.Held())
+      Empty(tr);
+    else
+      AskTransport(tr, Track::ASK_STOP, asked::CLEAR);
+    return;
+  }
+
+  case Cmd::MUTE:
+    // Max: "causes mtr to stop producing output, while still continuing to
+    // 'play'" — so the clock and the cursor keep running and only the send is
+    // skipped.
+    tr.muted.store(true, std::memory_order_relaxed);
+    return;
+
+  case Cmd::UNMUTE:
+    tr.muted.store(false, std::memory_order_relaxed);
+    return;
+
+  case Cmd::NONE:
+    return;
+  }
 }
 
 void gMtr::RunOnTracks(Cmd cmd, const std::string& message, std::size_t argOffset,
@@ -665,11 +745,9 @@ bool gMtr::HandleSetting(const char* word, std::size_t length, const std::string
     // A timescale of zero or less cannot scale a duration into anything a clock
     // can wait for, so it is refused and the previous one kept.
     if (value <= 0) return true;
-    storeGuard guard(busy);
-    if (!guard.Held()) return true;
     // Max: "sets the timescale for all tracks."
     for (Track& tr : tracks)
-      tr.timescale = value;
+      tr.timescale.store(value, std::memory_order_relaxed);
     return true;
   }
 
@@ -679,9 +757,7 @@ bool gMtr::HandleSetting(const char* word, std::size_t length, const std::string
     // is untouched.
     int value = 0;
     if (!ReadIntArg(message, argOffset, value)) return true;
-    storeGuard guard(busy);
-    if (!guard.Held()) return true;
-    firstMs = value > 0 ? value : 0;
+    firstMs.store(value > 0 ? value : 0, std::memory_order_relaxed);
     return true;
   }
 
@@ -706,9 +782,7 @@ bool gMtr::HandleSetting(const char* word, std::size_t length, const std::string
     // turns it on — `.funbuff`'s rule, and the family's.
     int value = 0;
     if (!ReadIntArg(message, argOffset, value)) return true;
-    storeGuard guard(busy);
-    if (!guard.Held()) return true;
-    embed = value != 0;
+    embed.store(value != 0, std::memory_order_relaxed);
     return true;
   }
 
@@ -804,20 +878,6 @@ bool gMtr::Serialize(std::size_t track) {
   return true;
 }
 
-void gMtr::ResetForLoad(Track& tr) {
-  // A read replaces the tape, so whatever the transport was doing to the old one
-  // ends with it: a track left playing would already have a step armed at a
-  // delta belonging to a recording that no longer exists, and its first gap
-  // after the read would be one nothing ever made. `.qlist`'s walk carries on
-  // into the list it loaded, and this is where the two part company.
-  CancelStep(tr);
-  tr.playing = false;
-  tr.recording = false;
-  tr.count = 0;
-  tr.position = 0;
-  tr.absMs = 0;
-}
-
 void gMtr::LoadEvent(std::size_t track, const char* text, std::size_t length) {
   Track& tr = tracks[track];
   // Dropped rather than grown, as a recorded event past the tape is.
@@ -861,12 +921,17 @@ bool gMtr::LoadFrom(std::size_t track, const char* text, std::size_t length) {
   storeGuard guard(busy);
   if (!guard.Held()) return false;
 
+  // A read replaces the tape, so whatever the transport was doing to the old one
+  // ends with it: a track left playing would already have a step armed at a
+  // delta belonging to a recording that no longer exists, and its first gap
+  // after the read would be one nothing ever made. `.qlist`'s walk carries on
+  // into the list it loaded, and this is where the two part company.
   const bool whole = track == ALL_TRACKS;
   if (whole) {
     for (Track& tr : tracks)
-      ResetForLoad(tr);
+      Empty(tr);
   } else {
-    ResetForLoad(tracks[track]);
+    Empty(tracks[track]);
   }
 
   // A file with no `track` line at all is one track's worth of events, so the
@@ -1073,13 +1138,13 @@ bool gMtr::DumpState(nlohmann::json::value_type& json) {
   // With it off nothing is written and the serialised object is byte for byte
   // what it was — Max 5's "the object's contents cannot be embedded in a
   // patcher file", which is the same object before the flag existed.
-  if (!embed) return true;
+  if (!embed.load(std::memory_order_relaxed)) return true;
 
   // Control thread (patcherImplementation::DumpJSON holds mtx), but the guard is
   // still taken, because a message may be arriving from a rendering graph while
-  // the patch is being saved. Through saveGuard, which waits that message out
-  // rather than skipping the tapes and the flag (issue #940).
-  const saveGuard guard(busy);
+  // the patch is being saved. One that waits that message out, rather than
+  // skipping the tapes and the flag (issue #940).
+  const storeGuard guard(busy, forSave{});
   if (!guard.Held()) return false;
 
   // Written even with empty tapes, so a reloaded object still knows to embed
@@ -1109,7 +1174,7 @@ void gMtr::RestoreState(const nlohmann::json::value_type& json) {
   storeGuard guard(busy);
   if (!guard.Held()) return;
 
-  embed = json.value("embed", false);
+  embed.store(json.value("embed", false), std::memory_order_relaxed);
 
   const auto stored = json.find("tracks");
   if (stored == json.end() || !stored->is_array()) return;
@@ -1191,27 +1256,21 @@ bool gMtr::IsPlaying(int track) const {
 }
 
 bool gMtr::IsMuted(int track) const {
-  storeGuard guard(busy);
-  if (!guard.Held() || track < 0 || track >= (int)tracks.size()) return false;
-  return tracks[(std::size_t)track].muted;
+  if (track < 0 || track >= (int)tracks.size()) return false;
+  return tracks[(std::size_t)track].muted.load(std::memory_order_relaxed);
 }
 
 int gMtr::Timescale(int track) const {
-  storeGuard guard(busy);
-  if (!guard.Held() || track < 0 || track >= (int)tracks.size()) return DEFAULT_TIMESCALE;
-  return tracks[(std::size_t)track].timescale;
+  if (track < 0 || track >= (int)tracks.size()) return DEFAULT_TIMESCALE;
+  return tracks[(std::size_t)track].timescale.load(std::memory_order_relaxed);
 }
 
 int gMtr::First() const {
-  storeGuard guard(busy);
-  if (!guard.Held()) return 0;
-  return firstMs;
+  return firstMs.load(std::memory_order_relaxed);
 }
 
 bool gMtr::Embeds() const {
-  storeGuard guard(busy);
-  if (!guard.Held()) return false;
-  return embed;
+  return embed.load(std::memory_order_relaxed);
 }
 
 #undef className

@@ -41,6 +41,7 @@
 #include <cstdint>
 #include <doctest/doctest.h>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "clock/clockManager.h"
@@ -55,6 +56,7 @@
 #include "patcher/time/gTempo.h"
 #include "support/alloc_probe.hpp"
 #include "support/pool_blocker.hpp"
+#include "support/together.hpp"
 #include "sinks.hpp"
 
 namespace {
@@ -594,6 +596,59 @@ TEST_SUITE("clock") {
 
     DropClock("tc.a");
     DropClock("tc.b");
+  }
+
+  TEST_CASE("tempo: a 'clock' message during a wakeup moves the count to that clock (#1699)") {
+    // The message comes from this thread while another one renders the block in which a
+    // count is due. The count goes on from where it is, one step per unit of the new
+    // clock, also when the old clock stops at once.
+    auto& mgr = YSE::CLOCK::Manager();
+    MakeStoppedClock("tc.ahead");
+    mgr.setTempo("tc.ahead", kTempo, 0.f);
+    mgr.update(5000.f); // beat 10,000
+    MakeStoppedClock("tc.behind");
+    mgr.setTempo("tc.behind", kTempo, 0.f);
+    {
+      ClockRig rig("tc.ahead 120 1 8"); // a count per block
+      rig.Send("clock tc.behind");
+      rig.patcher.Clocks()->WaitIdle();
+      rig.Start();
+      rig.Tick();
+      REQUIRE(rig.out.values == std::vector<int>{0, 1});
+
+      std::string from = "tc.behind";
+      std::string to = "tc.ahead";
+      int wrong = 0;
+      TestHelpers::Together together([&rig] { rig.patcher.Calculate(YSE::T_DSP); });
+      for (int round = 0; round < 20000; round++) {
+        const int last = rig.out.values.back();
+        rig.out.values.clear();
+        const std::string message = "clock " + to;
+        mgr.update(kTickSeconds);
+        together(round % 256, [&] {
+          if (round % 4 > 1) rig.Send("clock"); // first off the clock
+          rig.Send(message);
+        });
+        // The count of the old clock, when the block came first.
+        const std::size_t before = rig.out.values.size();
+
+        mgr.setTempo(from, 0.f, 0.f);
+        rig.Ticks(2);
+        bool right = before <= 1 && rig.out.values.size() == before + 2;
+        for (std::size_t i = 0; i < rig.out.values.size(); i++)
+          right = right && rig.out.values[i] == (last + 1 + (int)i) % 8;
+        if (!right) wrong++;
+        // One wakeup, however the two met.
+        CHECK(rig.patcher.Scheduler()->PendingCount() == 1);
+        if (rig.out.values.empty()) rig.out.values.push_back(last);
+
+        mgr.setTempo(from, kTempo, 0.f);
+        std::swap(from, to);
+      }
+      CHECK(wrong == 0);
+    }
+    DropClock("tc.ahead");
+    DropClock("tc.behind");
   }
 
   TEST_CASE("tempo: with no name it counts nothing and binds nothing (#512)") {

@@ -49,6 +49,7 @@
 
 #include <doctest/doctest.h>
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -73,6 +74,7 @@
 #include "patcher/sinks.hpp"
 #include "patcher/time/messageScheduler.h"
 #include "support/alloc_probe.hpp"
+#include "support/together.hpp"
 #include "support/work_file.hpp"
 
 using TestHelpers::Wire;
@@ -195,14 +197,17 @@ namespace {
   // the standalone layer with the rest of the grammar: no patcher, no background
   // job and no disk, and the tape directly readable afterwards. The tag is
   // .seq's private read tag, which is 0.
-  void Deliver(Rig& rig, const std::string& contents) {
+  void Deliver(gSeq& obj, const std::string& contents) {
     YSE::PATCHER::fileResult result;
     result.tag = 0;
     result.op = YSE::PATCHER::FILE_OP::READ;
     result.ok = true;
     result.bytes = contents.data();
     result.byteCount = contents.size();
-    rig.obj.DeliverFileResult(result, YSE::T_GUI);
+    obj.DeliverFileResult(result, YSE::T_GUI);
+  }
+  void Deliver(Rig& rig, const std::string& contents) {
+    Deliver(rig.obj, contents);
   }
 
   // A .seq inside a real patcher, with one recorder on Max's three outlets — so
@@ -1156,6 +1161,44 @@ TEST_SUITE("patcher") {
     // is the end-of-track meta.
     CHECK(rig.Out() == "smeta sequenceortrackname Lead,i144,i60,i100,smeta marker verse,"
                        "i128,i60,i0,smeta timesignature 4 2 24 8,!,smeta endoftrack");
+  }
+
+  TEST_CASE("seq: two playbacks at once do not mix up what they send (#1700)") {
+    // A `start` on each of two threads. The sequence of a standalone object walks
+    // through in one dispatch, so both are sending.
+    struct Checker : TestHelpers::SinkBase {
+      std::vector<std::string> known;
+      std::atomic<int> right{0};
+      std::atomic<int> wrong{0};
+      Checker() : SinkBase(false) {
+        inputs.emplace_back(this, true, 0);
+        inputs.back().RegisterList([this](const std::string& text, int, YSE::THREAD) {
+          (std::find(known.begin(), known.end(), text) != known.end() ? right : wrong)++;
+        });
+      }
+      const char* Type() const override {
+        return "seq_checker";
+      }
+      void Calculate(YSE::THREAD) override {}
+      void SetMessage(const std::string&, float) override {}
+    } sink;
+    sink.known.emplace_back("meta endoftrack");
+    std::string events;
+    for (char c = 'a'; c <= 'p'; c++) {
+      const std::string text(static_cast<std::size_t>(100 + c - 'a'), c);
+      PutMeta(events, 0, 0x06, text);
+      sink.known.push_back("meta marker " + text);
+    }
+
+    gSeq obj;
+    Deliver(obj, MidiHeader(0, 1, 480) + MidiTrack(events));
+    Wire(obj, 2, sink);
+    const auto start = [&obj] { obj.GetInlet(0)->SetList("start", YSE::T_GUI); };
+    TestHelpers::Together together(start);
+    for (int round = 0; round < 3000; round++)
+      together(round % 256, start);
+    CHECK(sink.wrong == 0);
+    CHECK(sink.right > 0);
   }
 
   TEST_CASE("seq: a meta type Max has no name for sends its type number (#692)") {

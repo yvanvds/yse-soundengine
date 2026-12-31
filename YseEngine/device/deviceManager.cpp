@@ -29,6 +29,9 @@ Bool YSE::DEVICE::deviceManager::init(bool openDevice) {
 
 bool YSE::DEVICE::deviceManager::doOnCallback(int numSamples) {
   if (master == nullptr) return false;
+  // The callback can be on another thread each time that a device starts, and an
+  // offline render on any (issue #1696).
+  const INTERNAL::renderScheduler::drivingThread driving;
 
   // First, so that the managers below add nothing to a mix of another width, and
   // also without a sound. setChannelConf() has made all it needs (issue #1634).
@@ -93,6 +96,7 @@ void YSE::DEVICE::deviceManager::advanceDomainClocks(int numSamples) {
 }
 
 void YSE::DEVICE::deviceManager::renderOneBlock() {
+  const INTERNAL::renderScheduler::drivingThread driving; // as in doOnCallback()
   // Domain clocks advance per rendered block, not per device callback
   // (issue #944). A callback larger than one block renders several blocks back
   // to back; ticking the clocks once per callback put every beat deadline in
@@ -118,6 +122,7 @@ void YSE::DEVICE::deviceManager::renderOneBlock() {
 void YSE::DEVICE::deviceManager::renderOffline(int blocks) {
   // Nothing waits for the sound, so a sampler can wait for the disk (issue #1477).
   const SYNTH::sampleStreamer::offlineRender render;
+  INTERNAL::Global().renderer().continueOrder();
   for (int i = 0; i < blocks; ++i) {
     // And for what the background pool was asked before this block, so that the block
     // that has the result does not depend on the speed of the machine (issue #1684).

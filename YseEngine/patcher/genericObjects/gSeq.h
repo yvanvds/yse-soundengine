@@ -1,8 +1,10 @@
 #pragma once
 #include "../io/fileScheduler.h"
 #include "../pObject.h"
+#include "../time/askGuard.h"
 #include "../time/clockBridge.h"
 #include "../time/messageScheduler.h"
+#include <array>
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
@@ -180,7 +182,8 @@ namespace YSE {
      *
      *  The family's: a fixed table allocated whole at construction plus
      *  ``.value``'s non-blocking ``busy`` guard, claimed with a single
-     *  ``exchange`` by a loser that **drops** rather than spinning. Not a
+     *  ``exchange`` by a loser that **drops** rather than spinning — except for
+     *  what starts, stops or drives a run (``storeGuard`` below). Not a
      *  copy-on-write ``GraphState`` publish, which assumes the writer is the
      *  control thread — this object is written by whichever thread its message
      *  arrived on, and in-patcher delivery dispatches on ``T_DSP``.
@@ -540,32 +543,32 @@ namespace YSE {
     /**
      *  @brief Non-blocking exclusive access to the tape.
      *
-     *  ``Held()`` is false when another thread had it — the caller then does
-     *  nothing at all. Never waits, never allocates. ``.coll``'s ``storeGuard``
-     *  and ``.value``'s ``valueSlotGuard``, for the reason both give: this
-     *  object is reachable from the control thread and from a rendering graph
-     *  alike, a mutex is out on the second of those, and there is no single
-     *  writer to build a seqlock around.
+     *  ``Held()`` is false when another thread had it. A message that edits the tape
+     *  then does nothing at all, as ``.coll``'s and ``.value``'s do. What starts,
+     *  stops or drives a run leaves it to the thread that has the guard, ``.metro``'s
+     *  rule (issue #1700): a sequence would play on after its ``stop``, or stand still
+     *  for good after a step that was not taken.
      */
-    class storeGuard {
-    public:
-      explicit storeGuard(std::atomic<bool>& flag)
-        : flag_(flag), held_(!flag.exchange(true, std::memory_order_acquire)) {}
-      ~storeGuard() {
-        if (held_) flag_.store(false, std::memory_order_release);
-      }
-      storeGuard(const storeGuard&) = delete;
-      storeGuard& operator=(const storeGuard&) = delete;
-      storeGuard(storeGuard&&) = delete;
-      storeGuard& operator=(storeGuard&&) = delete;
+    friend class askGuard<gSeq>;
+    using storeGuard = askGuard<gSeq>::hold;
 
-      bool Held() const {
-        return held_;
-      }
+    // Room for a meta message on its way out, reserved at construction. Taken with the
+    // guard held and given back after the send.
+    struct metaText {
+      std::atomic<bool> taken{false};
+      std::string text;
+    };
 
-    private:
-      std::atomic<bool>& flag_;
-      bool held_;
+    // One event on its way out: copied with the guard held and sent with it released.
+    // Each walk has its own, so that neither a patch that records into this object from
+    // downstream nor a `start` that meets a step on another thread changes what is being
+    // sent (issue #1700). A meta message is formatted already, because the payload it
+    // reads is guarded state; `text` is 0 for a byte.
+    struct Outgoing {
+      unsigned char byte = 0;
+      bool meta = false;
+      bool last = false;
+      metaText* text = nullptr;
     };
 
     /**
@@ -608,8 +611,8 @@ namespace YSE {
     // any thread.
     std::uint64_t NowBlock() const;
 
-    // Arm the next step `waitMs` out — already scaled, and only ever called
-    // with a positive one. Guard held; false when there is no scheduler (a
+    // Arm the next step `waitMs` out — already scaled; 0 is the next block. Guard
+    // held; false when there is no scheduler (a
     // standalone object) or the pending set was full, in which case the caller
     // plays on without waiting.
     bool ArmStep(int waitMs);
@@ -629,7 +632,7 @@ namespace YSE {
     // changes tick source under itself.
     void SetClock(const char* name, std::size_t length);
 
-    // Arm the next tick wakeup, one tick of a beat out on `bound`. Guard held;
+    // Arm the next tick wakeup, `ahead` ticks of a beat out on `bound`. Guard held;
     // false when there is no scheduler or the pending set was full. A *polling
     // rate* rather than the time base — SyncTicks is where the time comes from.
     //
@@ -637,7 +640,10 @@ namespace YSE {
     // unclocked, which is the opposite of the millisecond path's fallback and
     // deliberately so: a tick-driven walk with no clock behind it would empty
     // the rest of the tape into one block.
-    bool ArmTick(clockBridge::Handle bound);
+    bool ArmTick(clockBridge::Handle bound, double ahead = 1.0);
+
+    // Move the ticks to the clock that is bound now. Guard held.
+    void FollowClock();
 
     // Take `bound`'s current beat as the baseline the tick count is measured
     // from. Guard held. Leaves the baseline untaken while the binding is
@@ -667,17 +673,17 @@ namespace YSE {
 
     // ── playing back ──────────────────────────────────────────────────────
 
-    // Take the event under the cursor into `sendByte`, advance the cursor and
+    // Take the event under the cursor into `out`, advance the cursor and
     // arm the next step — all under the guard, so a step takes it once.
-    // `last` and `armed` come back for the caller, which sends with the guard
-    // released.
-    Step TakeStep(bool& last, bool& armed);
+    // `out` and `armed` come back for the caller, which sends with the guard
+    // released. Only for the run that is on: `run` is the one the walk belongs to.
+    Step TakeStep(int run, Outgoing& out, bool& armed);
 
     // Walk from wherever the cursor is: one byte per armed step, and straight
     // on through every event whose scaled delta is zero, so the bytes of one
     // MIDI message never straddle a block boundary. Re-entered from
     // DeliverDeferred each time a wait elapses.
-    void Resume(YSE::THREAD thread);
+    void Resume(int run, YSE::THREAD thread);
 
     // One `tick` from the patch: advance the tick clock and emit every event
     // that has come due on it. Max's `start -1` mode. Ignored while a domain
@@ -690,22 +696,39 @@ namespace YSE {
 
     // Take the next event if the tick clock has reached it. Guard held by the
     // caller's step, as in TakeStep.
-    Step TakeTickStep(bool& last);
+    Step TakeTickStep(Outgoing& out);
 
     // ── commands ──────────────────────────────────────────────────────────
 
-    // Max's `record` (a fresh take) and `append` (carry on at the end).
+    // Do what was asked for by a message or a step that found the guard held. Guard
+    // held, by whichever thread has it (issue #1700).
+    void Arrange(unsigned what);
+
+    // For `start`, `stop`, `record`, `append` and `clear` when the guard is held. The
+    // last of them is the one that counts.
+    void AskTransport(int what, unsigned also = 0);
+
+    // Max's `record` (a fresh take) and `append` (carry on at the end). The second one
+    // with the guard held.
     void StartRecording(bool keepContents);
+    void BeginRecording(bool keepContents);
 
     // Max's `start` / `bang`. `speed` is the multiplier, TICK_SPEED for the
     // tick-driven mode.
     void StartPlaying(int speed, YSE::THREAD thread);
 
-    // Max's `stop`, and what a `record` or a `start` does to the other mode.
-    void StopAll();
+    // The part of it with the guard held. True when the first event is due at once.
+    bool BeginPlaying(int speed);
 
-    // Empty the tape and put the cursor back at the start.
+    // Max's `stop`, and what a `record` or a `start` does to the other mode. The second
+    // one with the guard held.
+    void StopAll();
+    void Halt();
+
+    // Empty the tape and put the cursor back at the start. The second one with the
+    // guard held.
     void Clear();
+    void Empty();
 
     // The command half of the inlet. False when `word` is none of them, which
     // on a command inlet means the message is simply not understood.
@@ -804,28 +827,38 @@ namespace YSE {
     bool PushByte(int deltaMs, unsigned char byte);
     bool PushMeta(int deltaMs, unsigned char type, const unsigned char* data, std::size_t length);
 
-    // Build `sendText` as Max's "the word meta, followed by the name of the meta
+    // Build `text` as Max's "the word meta, followed by the name of the meta
     // message and the data" for `metas[index]`. Guard held, so the send that
     // follows can happen with the guard released.
-    void FormatMeta(std::size_t index);
+    void FormatMeta(std::size_t index, std::string& text) const;
 
     // ── sending ───────────────────────────────────────────────────────────
 
-    // Copy event `index` into what a send is made from — the byte, or a meta
+    // Copy event `index` into `out` — the byte, or a meta
     // message already formatted — and let a tempo meta reaching the playhead
     // update `tempo`, which is Max's "the tempo attribute will reflect the
     // current tempo at the current playback time". Guard held, so the send that
     // follows can happen with the guard released.
-    void PrepareSend(std::size_t index);
+    void PrepareSend(std::size_t index, Outgoing& out);
 
     // Outlet 0 gets the byte, or outlet 2 the meta message; outlet 1 gets Max's
     // end bang *first* when this is the final event — "the bang is sent out
-    // immediately before the final event of the sequence is played".
-    void SendStep(bool last, YSE::THREAD thread);
+    // immediately before the final event of the sequence is played". Gives the
+    // text of a meta message back.
+    void SendStep(const Outgoing& out, YSE::THREAD thread);
 
-    // Claimed with a single exchange by readers and writers alike; the loser
-    // drops. Mutable so the const diagnostic accessors can take it.
-    mutable std::atomic<bool> busy{false};
+    // Claimed with a single exchange by readers and writers alike. Mutable so the
+    // const diagnostic accessors can take it.
+    mutable askGuard<gSeq> busy{*this};
+
+    // What AskTransport was last called with: the speed of a `start`, which is
+    // TICK_SPEED or more than 0, or one of these.
+    static constexpr int ASK_STOP = 0;
+    static constexpr int ASK_RECORD = -2;
+    static constexpr int ASK_APPEND = -3;
+    std::atomic<int> transport{ASK_STOP};
+    // The `tick` messages that found the guard held.
+    std::atomic<int> askedTicks{0};
 
     // Max's creation argument, kept as text so ClearParams can put the object
     // back to its no-argument shape.
@@ -874,9 +907,12 @@ namespace YSE {
     // `tick` messages (issue #704). A patcher-owned binding handle rather than
     // a name: the bridge never releases one, so it stays valid for the life of
     // the patcher and costs nothing to carry. Atomic because a `clock` message
-    // and a tick delivery are not on the same thread; relaxed, since neither
-    // publishes anything through it.
+    // stores it without the guard.
     std::atomic<clockBridge::Handle> tickClock{0};
+
+    // The one that the ticks are counted on, or 0: `tickClock`, as soon as the guard
+    // is free. Guarded, as its baseline below is.
+    clockBridge::Handle runClock = 0;
 
     // The beat tick 0 of this playback stands at, and whether it has been taken
     // yet. Guarded state, written only in tick mode. A `start` cannot take it
@@ -890,6 +926,10 @@ namespace YSE {
     // The step this object is waiting on, or 0. One clock per object, whether
     // it is a millisecond step or a domain-clock tick — the tag says which.
     messageScheduler::Handle pending = 0;
+
+    // Goes up with every `start`. A step carries it, so that one from before the start
+    // takes no event of the new run.
+    int playRun = 0;
 
     // Max's three tempo attributes (issue #692). `sequenceTempo` is what the
     // file declared and `tempo` what is in force — the same thing until a tempo
@@ -912,14 +952,9 @@ namespace YSE {
     // FILE_TEXT_CAPACITY at construction for the same reason.
     std::string fileScratch;
 
-    // What a send is made from: copied out under the guard and sent with it
-    // released, so a patch that records into this object from downstream cannot
-    // mutate the very byte still being fanned out. `sendMeta` says which of the
-    // two the step took, and `sendText` carries a meta message already formatted
-    // — built under the guard because the payload it reads is guarded state.
-    unsigned char sendByte = 0;
-    bool sendMeta = false;
-    std::string sendText;
+    // Two threads at once, each with a `start` that comes back from a send. A meta
+    // message that finds none free is not sent.
+    std::array<metaText, 4> metaTexts;
   };
 
 } // namespace PATCHER

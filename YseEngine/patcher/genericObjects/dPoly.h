@@ -5,8 +5,11 @@
 // guide in documentation/source/patcher/subpatchers.rst.
 #include "../pObject.h"
 #include "../graphState.h"
+#include "../messageTurns.h"
 #include "../../dsp/routing/voiceAllocator.hpp"
+#include "../midi/noteTurns.h"
 
+#include <array>
 #include <atomic>
 #include <cstdint>
 #include <memory>
@@ -175,10 +178,16 @@ namespace YSE {
      *  (0). Changing one rebuilds the object and its voices.
      *
      *  **Real time.** Rendering walks each voice's compiled order; nothing
-     *  allocates. The routing words parse in place and take a test-and-set
-     *  guard (a concurrent or re-entrant one is dropped and counted, as on
-     *  ``.poly``); plain data needs no guard. Copying and wiring voices is
-     *  control-thread work under the patcher's mutex.
+     *  allocates. The routing words parse in place. Those that use the
+     *  allocator, or pass on a part of their text, take a guard. One that comes
+     *  back from a voice is dropped and counted, as on ``.poly``. One that
+     *  meets another thread waits in a queue, and that thread carries it out
+     *  after its own (``messageTurns``, issue #1702). When the queue is full a
+     *  note-off is counted for its key and sent later, ``allnotesoff`` and
+     *  ``steal`` are remembered, and the rest is dropped and counted; a
+     *  ``midinote`` note-off outside 0-127 has no counter and ends every note.
+     *  Plain data needs no guard. Copying and wiring voices is control-thread
+     *  work under the patcher's mutex.
      */
     PATCHER_CLASS(dPoly, YSE::OBJ::D_POLY)
     _NO_MESSAGES
@@ -199,6 +208,8 @@ namespace YSE {
     /** @brief The longest message ``note``, ``setvalue`` and ``list`` pass on
      *         without its leading word; a longer one is dropped. */
     static constexpr std::size_t MAX_MESSAGE = 512;
+    /** @brief How many routing words can wait for another thread. */
+    static constexpr std::size_t TURNS = 64;
 
     /** @brief The number of voices the published graph has. Any thread. */
     int Voices() const {
@@ -250,7 +261,8 @@ namespace YSE {
     void MuteVoice(int voice, bool on, YSE::THREAD thread);
     /** @brief The pitch voice @p voice (from 1) holds after a midinote, or -1. */
     int PitchOfVoice(int voice) const;
-    /** @brief Routing words refused: concurrent or re-entrant. Monotonic. */
+    /** @brief Routing words refused: one that came back from a voice, or one that
+     *         found the queue full. Monotonic. */
     std::uint64_t Dropped() const {
       return dropped.load(std::memory_order_relaxed);
     }
@@ -263,6 +275,47 @@ namespace YSE {
     void VoiceList(int voice, int index, const std::string& value, YSE::THREAD thread);
 
   private:
+    // A routing word that needs the guard, read. What a voice gets of it is a part
+    // of the text.
+    struct Word {
+      enum class KIND : std::uint8_t {
+        BUSYMAP,
+        MUTEMAP,
+        STEAL,
+        NOTE,
+        MIDINOTE,
+        MIDIEVENT,
+        ALLNOTESOFF,
+        PART, ///< `setvalue` and `list`
+      };
+      KIND kind = KIND::PART;
+      int inlet = 0;
+      // The outlet of a map, whether to steal, the key of a note, or the voice.
+      int number = 0;
+      bool on = false; // a note-on
+      voiceEvent event; // MIDIEVENT
+    };
+    // One for the thread that is busy here.
+    struct Message {
+      Word word;
+      std::uint16_t length;
+      char text[MAX_MESSAGE];
+    };
+    friend class messageTurns<Message>;
+
+    // Carries out `word` now, or leaves it for the thread that is busy here. The
+    // part for the voices is `text` from `from`.
+    void Take(const Word& word, const std::string& text, std::size_t from, YSE::THREAD thread);
+    // The guard is held in these and in what they call.
+    void Do(const Word& word, const std::string& text, std::size_t from, YSE::THREAD thread);
+    void Carry(const Message& message, YSE::THREAD thread);
+    void CatchUp(unsigned owed, YSE::THREAD thread);
+    // The allocator follows the published voice count.
+    void Follow();
+    // Ends the note that voice `voice` (from 0) had, the way it began.
+    void EndNote(const GraphState::polyDomain& d, int voice, int pitch, int inlet,
+                 YSE::THREAD thread);
+
     void Configure();
     // A routing word; false when `word` is not one.
     bool Route(std::string_view word, const std::string& text, std::size_t rest, int inlet,
@@ -288,8 +341,6 @@ namespace YSE {
     void SetFlag(std::atomic<bool>* flags, int voice, bool on);
     // A voice given a note: unmuted first when its ~thispoly automutes.
     void Start(const GraphState::polyDomain& d, int voice, YSE::THREAD thread);
-    bool Enter();
-    void Leave();
     bool Available(int voice) const;
     // The allocator's skip test (issue #1294): the excluded voices, by index.
     auto Skip() const {
@@ -317,7 +368,7 @@ namespace YSE {
     std::unique_ptr<std::atomic<bool>[]> automute;
     // The voice count asked for (any thread), and the one published (the
     // patcher, after each publish). The allocator's size follows `live`
-    // under the guard (Enter).
+    // under the guard (Follow).
     std::atomic<int> wanted{1};
     std::atomic<int> live{1};
     // Per voice (index voice - 1), under the guard: the channel (0-15) of
@@ -326,10 +377,16 @@ namespace YSE {
     int noteChannel[MAX_VOICES] = {};
     std::vector<std::unique_ptr<DSP::buffer>> results;
     std::atomic<int> target{0};
-    // The leading word's remainder, reserved to MAX_MESSAGE at construction.
-    // Under the guard.
+    // The text of a word that waited, a map, or a note-off, reserved to
+    // MAX_MESSAGE at construction. Under the guard.
     std::string scratch;
-    std::atomic<bool> guard{false};
+    messageTurns<Message> turns{TURNS};
+    // For what found the queue full: the note-offs, with the inlet of each key, the
+    // inlet of the last allnotesoff, and the last steal.
+    owedOffs offs;
+    std::array<std::atomic<int>, owedOffs::KEYS> offInlets{};
+    std::atomic<int> owedInlet{0};
+    std::atomic<bool> owedSteal{false};
     std::atomic<std::uint64_t> dropped{0};
   };
 

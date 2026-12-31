@@ -1,9 +1,11 @@
 #pragma once
 #include "../pObject.h"
+#include "../time/askGuard.h"
 #include "../time/clockBridge.h"
 #include "../time/messageScheduler.h"
 #include <atomic>
 #include <cstddef>
+#include <cstdint>
 
 namespace YSE {
   namespace PATCHER {
@@ -190,6 +192,12 @@ namespace YSE {
      *  background pool, because that lookup takes the clock manager's mutex),
      *  and reading a beat is two acquire loads.
      *
+     *  Two bangs, or a bang and the end of a wait, can meet here on two threads.
+     *  Each message stores what it asks for, the wait or none, and the thread that
+     *  has the ``askGuard`` arms that (issue #1702). So there is one bang waiting
+     *  at most, and it is the one a ``stop`` cancels. The end of a wait that finds
+     *  the guard held comes again in the next block.
+     *
      *  The delivered bang is sent with the tag the scheduler handed over. That
      *  tag is ``T_GUI``, which is the right reading for an outlet send — the
      *  block's own traversal renders whatever the bang caused — and the wrong
@@ -263,8 +271,18 @@ namespace YSE {
     // header on why those two edges answer differently.
     void Start(YSE::THREAD thread);
 
-    // Drop the held bang, if there is one. Max's `stop`.
-    void CancelPending();
+    // What a message asks for, in one word so that two threads cannot mix it up:
+    // no wait (0), or one in milliseconds, or one in beats on a clock. Read when
+    // the message comes in, so that a time set after it is for the next bang.
+    std::uint64_t Wait() const;
+
+    // Stores that, and has it armed.
+    void Ask(std::uint64_t wait);
+
+    friend class askGuard<gDelay>;
+    // For a message: drops the held bang, if there is one, and arms what was asked
+    // for last. Guard held.
+    void Arrange(unsigned what);
 
     // Max's `clock <name>` / bare `clock`, through the patcher's bridge (issue
     // #705). Binds wait-free on whichever thread the message arrived on; a name
@@ -293,10 +311,16 @@ namespace YSE {
     // through it. `.qlist`'s arrangement, for `.qlist`'s reason.
     std::atomic<clockBridge::Handle> binding{0};
 
-    // The bang being held, or 0. One clock per object, Max's shape. Atomic
-    // because an arriving message and a scheduler delivery are not on the same
-    // thread — `.qlist`'s arrangement, for `.qlist`'s reason.
+    // What the last bang or `stop` asked for: see Wait().
+    std::atomic<std::uint64_t> wanted{0};
+
+    askGuard<gDelay> busy{*this};
+    // The bang being held, or 0. One clock per object, Max's shape. Written under
+    // the guard, and atomic for IsPending().
     std::atomic<messageScheduler::Handle> pending{0};
+    // The number of that wait, by which the end of one that was cancelled too late
+    // is known. Under the guard.
+    int waitNumber = 0;
   };
 
 } // namespace PATCHER

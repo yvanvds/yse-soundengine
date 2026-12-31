@@ -1,6 +1,8 @@
 #pragma once
 #include "../io/fileScheduler.h"
 #include "../pObject.h"
+#include "../sendTexts.h"
+#include "../time/askGuard.h"
 #include "../time/clockBridge.h"
 #include "../time/messageScheduler.h"
 #include <atomic>
@@ -166,7 +168,8 @@ namespace YSE {
      *  ``.coll``'s, for ``.coll``'s reason: a fixed table of entries allocated
      *  whole at construction, every entry reserved to its capacity, plus
      *  ``.value``'s non-blocking ``busy`` guard, claimed with a single
-     *  ``exchange`` by a loser that **drops** rather than spinning. Not a
+     *  ``exchange`` by a loser that **drops** rather than spinning — except for
+     *  what starts, stops or drives the walk (``storeGuard`` below). Not a
      *  copy-on-write ``GraphState`` publish, which assumes the writer is the
      *  control thread — this object is written by whichever thread its message
      *  arrived on, and in-patcher delivery dispatches on ``T_DSP``.
@@ -176,7 +179,7 @@ namespace YSE {
      *  only then does the message leave — so a patch that wires an outlet, or a
      *  ``.r``, back into this object finds the store free. A walk therefore
      *  takes the guard once per entry and re-reads the bounds each step, which
-     *  is ``.coll``'s ``dump``.
+     *  is ``.coll``'s ``dump``, and once more to wait after a line of numbers.
      *
      *  Anything that does not fit is refused whole and silently: an entry past
      *  ``ENTRY_CAPACITY`` characters, and an entry past the ``MAX_ENTRIES``th.
@@ -430,44 +433,25 @@ namespace YSE {
     void DeliverDeferred(const deferredMessage& msg, YSE::THREAD thread) override;
 
   private:
-    /** @brief What one step of a walk did. */
+    /** @brief What one step of a walk found. */
     enum class Step {
-      OUTPUT, ///< A numeric line went out outlet 0; its leading number is the wait.
-      SENT, ///< A symbol line was sent remotely, or skipped. Keep walking.
+      NUMBERS, ///< A numeric line, for outlet 0; its leading number is the wait.
+      SYMBOL, ///< A symbol line, for a receiver. Keep walking.
       END, ///< Nothing left to read.
-      DROP, ///< The guard was lost; this walk does nothing further.
+      DROP, ///< The guard was lost, or the walk has ended; it does nothing further.
     };
 
     /**
      *  @brief Non-blocking exclusive access to the cue list.
      *
-     *  ``Held()`` is false when another thread had it — the caller then does
-     *  nothing at all. Never waits, never allocates. ``.coll``'s ``storeGuard``
-     *  and ``.value``'s ``valueSlotGuard``, for the reason both give: this
-     *  object is reachable from the control thread and from a rendering graph
-     *  alike, a mutex is out on the second of those, and there is no single
-     *  writer to build a seqlock around.
+     *  ``Held()`` is false when another thread had it. A message that edits the list, and
+     *  ``next``, then does nothing at all, as in the rest of the family. What starts,
+     *  stops or drives the walk leaves it to the thread that has the guard, ``.seq``'s
+     *  rule (issue #1701): the walk would go on after its ``stop``, or stand still for
+     *  good after a step that was not taken.
      */
-    class storeGuard {
-    public:
-      explicit storeGuard(std::atomic<bool>& flag)
-        : flag_(flag), held_(!flag.exchange(true, std::memory_order_acquire)) {}
-      ~storeGuard() {
-        if (held_) flag_.store(false, std::memory_order_release);
-      }
-      storeGuard(const storeGuard&) = delete;
-      storeGuard& operator=(const storeGuard&) = delete;
-      storeGuard(storeGuard&&) = delete;
-      storeGuard& operator=(storeGuard&&) = delete;
-
-      bool Held() const {
-        return held_;
-      }
-
-    private:
-      std::atomic<bool>& flag_;
-      bool held_;
-    };
+    friend class askGuard<gQlist>;
+    using storeGuard = askGuard<gQlist>::hold;
 
     // ── writing the list ──────────────────────────────────────────────────
 
@@ -493,19 +477,34 @@ namespace YSE {
     // refused whole when it would pass ENTRY_CAPACITY. Takes the guard itself.
     void AppendToLast(const char* text, std::size_t length);
 
-    // Empty the list and put the cursor back at the start. Takes the guard
-    // itself; also cancels any pending step, since the walk has nothing left to
-    // walk.
+    // Empty the list and put the cursor back at the start; also cancels any
+    // pending step, since the walk has nothing left to walk. The second one with
+    // the guard held.
     void Clear();
+    void Empty();
 
     // ── playing it ────────────────────────────────────────────────────────
 
-    // Read the entry under the cursor into `sendText`, advance the cursor, then
-    // — with the guard released — send it: out outlet 0 when it is numeric,
-    // remotely when it is a symbol line, and not at all when it is a symbol
-    // line and `ignoreSymbols`. `wait` receives the leading number of a numeric
-    // line, which is what an automatic walk waits for.
-    Step Advance(bool ignoreSymbols, float& wait, YSE::THREAD thread);
+    // Do what was asked for by a message or a step that found the guard held. Guard
+    // held, by whichever thread has it (issue #1701).
+    void Arrange(unsigned what);
+
+    // For a bang, a `stop` and a `clear` when the guard is held. The last of them is
+    // the one that counts.
+    void AskTransport(bool play, unsigned also = 0);
+
+    // Max's bang and `stop`, with the guard held. The first one sends nothing: the walk
+    // is up to the caller.
+    void BeginPlaying();
+    void Halt();
+
+    // The walk of a `next`, which goes by hand and not by the clock.
+    static constexpr int BY_HAND = -1;
+
+    // Read the entry under the cursor into `text`, which the caller sends with the
+    // guard released, and advance the cursor. A numeric line sets `wait`. `walk` is
+    // the number of the walk, or BY_HAND.
+    Step TakeStep(int walk, std::string* text);
 
     // Max's `next`: walk until a numeric line has been output, banging outlet 1
     // if the end arrives first. Returns false once the end has been reached, so
@@ -514,14 +513,17 @@ namespace YSE {
 
     // The automatic walk: step until a numeric line gives a wait to arm, or the
     // end arrives. Re-entered from DeliverDeferred each time a wait elapses.
-    void Resume(YSE::THREAD thread);
+    void Resume(int walk, YSE::THREAD thread);
+
+    // After a numeric line has been sent: arm the next step. False when there is no
+    // clock to wait on, in which case the walk goes on without waiting.
+    bool WaitForNext(int walk);
 
     // Arm the next step `wait` out, scaled by the tempo — milliseconds
     // normally, beats on the bound domain clock once `clock <name>` has been
     // given (issue #688). False when there is no scheduler (a standalone
-    // object) or it refused, in which case the caller keeps walking without
-    // waiting.
-    bool ArmContinue(float wait);
+    // object) or it refused. Guard held.
+    bool ArmContinue();
 
     // Max's `clock <name>` / bare `clock`, through the patcher's bridge. Binds
     // wait-free on whichever thread the message arrived on; a name that does
@@ -529,7 +531,7 @@ namespace YSE {
     // object where it was, silently, since this may be the audio thread.
     void SetClock(const char* name, std::size_t length);
 
-    // Drop a pending step, if there is one.
+    // Drop a pending step, if there is one. Guard held.
     void CancelPending();
 
     // ── sending ───────────────────────────────────────────────────────────
@@ -542,8 +544,8 @@ namespace YSE {
     // A symbol line: the first token names the destination, the rest is the
     // message. Sent through the patcher's own PassBang / PassData, in the kind
     // the remainder is, so a `.r` downstream sees an int where the cue wrote
-    // one.
-    void SendRemote(const std::string& text, YSE::THREAD thread);
+    // one. `text` is only the message after that.
+    void SendRemote(std::string& text, YSE::THREAD thread);
 
     // The command half of the inlet. False when `word` is none of them, which
     // on a command inlet means the message is simply not understood.
@@ -578,9 +580,12 @@ namespace YSE {
     // False when the guard was held elsewhere, in which case nothing changed.
     bool LoadFrom(const char* text, std::size_t length);
 
-    // Claimed with a single exchange by readers and writers alike; the loser
-    // drops. Mutable so the const diagnostic accessors can take it.
-    mutable std::atomic<bool> busy{false};
+    // Claimed with a single exchange by readers and writers alike. Mutable so the
+    // const diagnostic accessors can take it.
+    mutable askGuard<gQlist> busy{*this};
+
+    // Whether the last bang, `stop` or `clear` that found the guard held was a bang.
+    std::atomic<bool> askedToPlay{false};
 
     // The cue list. Sized to MAX_ENTRIES at construction and never resized,
     // every entry reserved to ENTRY_CAPACITY; only the first `count` are live.
@@ -600,14 +605,24 @@ namespace YSE {
     // thread; relaxed, since neither publishes anything through it.
     std::atomic<float> tempo{1.f};
 
-    // Whether a bang-started walk is still running. Written from the inlet and
-    // from the scheduler's delivery — the control thread and the audio thread —
-    // so it is atomic for the same reason `tempo` is.
+    // Whether a bang-started walk is still running. Guarded, and atomic only for
+    // IsPlaying, which reads it without the guard.
     std::atomic<bool> playing{false};
+
+    // Goes up with every bang and with every step that is armed. Only the walk that
+    // has this number takes a line, so that a step from before a bang, or one that
+    // was armed again on another thread, does not play the list twice at once.
+    // Guarded, as the two below are.
+    int playWalk = 0;
+
+    // The leading number of the last line of the walk, until a step is armed with it.
+    // After that 0: a step that is due waits for nothing more, also when it found the
+    // guard held and has to be armed again.
+    float wait = 0.f;
 
     // The step this object is waiting on, or 0. One clock per object, Max's
     // shape — `.bondo`'s rule, arrived at for the same reason.
-    std::atomic<messageScheduler::Handle> pending{0};
+    messageScheduler::Handle pending = 0;
 
     // The domain clock `clock <name>` bound, or 0 for Max's milliseconds
     // (issue #688). A patcher-owned binding handle rather than a name: the
@@ -617,13 +632,14 @@ namespace YSE {
     // publishes anything through it.
     std::atomic<clockBridge::Handle> binding{0};
 
-    // What a send is made from, reserved at construction. Copies rather than
-    // the entry itself: the send path is synchronous, so handing an outlet the
-    // stored string would let a patch that writes to this object from
-    // downstream mutate the very message still being fanned out.
-    std::string sendText;
-    std::string sendName;
-    std::string sendPayload;
+    // What a send is made from, reserved at construction: a line, and the name of
+    // the receiver that a symbol line is for. Copies rather than the entry
+    // itself: the send path is synchronous, so handing an outlet the stored string
+    // would let a patch that writes to this object from downstream mutate the very
+    // message still being fanned out. And one for every send, because two walks
+    // can be sending at the same moment.
+    sendTexts texts{ENTRY_CAPACITY};
+    sendTexts names{ENTRY_CAPACITY};
     // Scratch for `append`, which has to see the old entry and the new text as
     // one line before it can split them.
     std::string joinText;

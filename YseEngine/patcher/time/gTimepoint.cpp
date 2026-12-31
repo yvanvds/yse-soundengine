@@ -3,6 +3,7 @@
 #include "../pListArgs.h"
 #include "../pObjectList.hpp"
 #include "../pSelector.h"
+#include <climits>
 #include <cmath>
 #include <cstddef>
 
@@ -134,9 +135,9 @@ void gTimepoint::CancelWakeup() {
 void gTimepoint::ArmWakeup(clockBridge::Handle bound, double ahead) {
   messageScheduler* scheduler = Scheduler();
   if (scheduler == nullptr) return;
-  // The tag is unused: this object has only one kind of pending message, and
-  // which of the two arms it is, is `based`.
-  pending = scheduler->ScheduleBangOnClock(this, 0, bound, ahead);
+  arm = arm == INT_MAX ? 1 : arm + 1;
+  // Which of the two arms it is, is `based`.
+  pending = scheduler->ScheduleBangOnClock(this, arm, bound, ahead);
   // 0 means the patcher-wide pending set is full — counted by
   // messageScheduler::Dropped(). The object is left unarmed rather than banging
   // at some other time, and a new time value or an `active 1` tries again.
@@ -144,16 +145,22 @@ void gTimepoint::ArmWakeup(clockBridge::Handle bound, double ahead) {
 }
 
 void gTimepoint::Rearm() {
-  storeGuard guard(busy);
-  // Another thread is inside the wakeup state right now. It is a re-arm or a
-  // delivery, and it arms whatever it decides on off the same live `time` and
-  // `active` this call already wrote, so doing nothing here is the answer rather
-  // than waiting — which a message handler may never do.
-  if (!guard.Held()) return;
-  RearmLocked();
+  // A delivery that has the guard may have looked at the time and the clock
+  // before this message stored its own, so it looks again on letting go.
+  busy.Ask(asked::START);
 }
 
-void gTimepoint::RearmLocked() {
+void gTimepoint::Arrange(unsigned what) {
+  if ((what & asked::START) == 0) {
+    // A wakeup that found the guard held, and nothing has replaced it: once more,
+    // in the next block.
+    const messageScheduler* scheduler = Scheduler();
+    if (armed.load(std::memory_order_relaxed) && scheduler != nullptr &&
+        !scheduler->Pending(pending))
+      ArmWakeup(binding.load(std::memory_order_relaxed), 0.0);
+    return;
+  }
+
   CancelWakeup();
   based = false;
 
@@ -191,19 +198,15 @@ void gTimepoint::RearmLocked() {
 }
 
 void gTimepoint::DeliverDeferred(const deferredMessage& msg, YSE::THREAD thread) {
-  (void)msg;
   bool fire = false;
   {
-    storeGuard guard(busy);
-    // A lost guard drops this wakeup without re-arming, which is safe here for
-    // `.metro`'s reason: the thread holding the state is a re-arm, and it arms a
-    // wakeup of its own before it lets go.
-    if (!guard.Held()) return;
+    const askGuard<gTimepoint>::hold turn(busy, asked::WAKEUP);
+    if (!turn.Held()) return;
 
-    // Whatever armed this wakeup has fired; the handle it left behind is stale.
+    // Disarmed or armed afresh since, by a message that came too late to cancel
+    // this wakeup.
+    if (msg.tag != arm || !armed.load(std::memory_order_relaxed)) return;
     pending = 0;
-    // Cancelled by a thread that could not take the guard, or disarmed since.
-    if (!armed.load(std::memory_order_relaxed)) return;
     armed.store(false, std::memory_order_relaxed);
     if (active.load(std::memory_order_relaxed) == 0) return;
 
@@ -225,7 +228,7 @@ void gTimepoint::DeliverDeferred(const deferredMessage& msg, YSE::THREAD thread)
 
     if (!based) {
       // The object's first sight of its clock: the baseline probe coming back.
-      // It decides the same question RearmLocked would have decided had the
+      // It decides the same question Arrange would have decided had the
       // binding been resolved then — but it measures from where the clock stood
       // when it *appeared*, not from where it stands now. `Poll` retries an
       // unresolved binding only every clockBridge::RESOLVE_INTERVAL_BLOCKS

@@ -87,6 +87,11 @@ namespace {
   int Data7(int value) {
     return Clamp(value, 0, 127);
   }
+
+  // What `messageTurns::Owe` gets, when the queue is full.
+  constexpr unsigned kOwedOffs = 1u << 0;
+  constexpr unsigned kOwedAll = 1u << 1;
+  constexpr unsigned kOwedSteal = 1u << 2;
 } // namespace
 
 // ─── ~poly ────────────────────────────────────────────────────────────────────
@@ -292,26 +297,108 @@ int dPoly::PitchOfVoice(int voice) const {
   return pool.pitch(voice - 1);
 }
 
-bool dPoly::Enter() {
-  if (guard.exchange(true, std::memory_order_acq_rel)) {
-    dropped.fetch_add(1, std::memory_order_relaxed);
-    return false;
-  }
-  // The allocator follows the published voice count (issue #1294). Voices
-  // that are gone take their notes with them; added ones start free.
+// The allocator follows the published voice count (issue #1294). Voices that are
+// gone take their notes with them; added ones start free.
+void dPoly::Follow() {
   const int count = live.load(std::memory_order_acquire);
-  if (pool.voices() != count) {
-    for (int v = count; v < pool.voices(); v++) {
-      pool.release(v);
-      noteChannel[v] = -1;
-    }
-    pool.voices(count);
+  if (pool.voices() == count) return;
+  for (int v = count; v < pool.voices(); v++) {
+    pool.release(v);
+    noteChannel[v] = -1;
   }
-  return true;
+  pool.voices(count);
 }
 
-void dPoly::Leave() {
-  guard.store(false, std::memory_order_release);
+void dPoly::Take(const Word& word, const std::string& text, std::size_t from, YSE::THREAD thread) {
+  if (turns.Nested()) {
+    // Sent back here by a voice, while the allocator is in use.
+    dropped.fetch_add(1, std::memory_order_relaxed);
+    return;
+  }
+  if (turns.Enter()) {
+    Do(word, text, from, thread);
+    turns.Leave(*this, thread);
+    return;
+  }
+
+  // Another thread is busy here. Never waited for: this can be the audio thread.
+  bool placed = false;
+  const std::size_t length = text.size() - std::min(from, text.size());
+  if (length <= MAX_MESSAGE && !turns.Owing()) {
+    Message message;
+    message.word = word;
+    message.length = static_cast<std::uint16_t>(length);
+    std::copy_n(text.data() + (text.size() - length), length, message.text);
+    placed = turns.Push(message);
+  }
+  if (!placed) {
+    const bool noteOff = !word.on && (word.kind == Word::KIND::MIDINOTE ||
+                                      (word.kind == Word::KIND::MIDIEVENT &&
+                                       (word.event.data[0] & kStatusMask) != kPolyPressure));
+    if (noteOff && word.number >= 0 && word.number < owedOffs::KEYS) {
+      offInlets[static_cast<std::size_t>(word.number)].store(word.inlet, std::memory_order_relaxed);
+      offs.Add(word.number);
+      turns.Owe(kOwedOffs);
+    } else if (noteOff || word.kind == Word::KIND::ALLNOTESOFF) {
+      owedInlet.store(word.inlet, std::memory_order_relaxed);
+      turns.Owe(kOwedAll);
+    } else if (word.kind == Word::KIND::STEAL) {
+      owedSteal.store(word.number != 0, std::memory_order_relaxed);
+      turns.Owe(kOwedSteal);
+    } else {
+      dropped.fetch_add(1, std::memory_order_relaxed);
+    }
+  }
+  turns.Settle(*this, thread);
+}
+
+void dPoly::Carry(const Message& message, YSE::THREAD thread) {
+  scratch.assign(message.text, message.length);
+  Do(message.word, scratch, 0, thread);
+}
+
+void dPoly::CatchUp(unsigned owed, YSE::THREAD thread) {
+  Follow();
+  if ((owed & kOwedSteal) != 0) pool.steal(owedSteal.load(std::memory_order_relaxed));
+  if ((owed & kOwedOffs) != 0) {
+    const graphReadScope scope(this);
+    const GraphState* g = scope.Graph();
+    const GraphState::polyDomain* d = g != nullptr ? g->Poly(this) : nullptr;
+    offs.Send(turns, kOwedOffs, [&](int key) {
+      const int v = pool.noteOff(key);
+      if (v == DSP::voiceAllocator::NO_VOICE || d == nullptr) return;
+      EndNote(*d, v, key, offInlets[static_cast<std::size_t>(key)].load(std::memory_order_relaxed),
+              thread);
+    });
+  }
+  if ((owed & kOwedAll) != 0) {
+    Word all;
+    all.kind = Word::KIND::ALLNOTESOFF;
+    all.inlet = owedInlet.load(std::memory_order_relaxed);
+    Do(all, scratch, 0, thread);
+  }
+}
+
+void dPoly::EndNote(const GraphState::polyDomain& d, int voice, int pitch, int inlet,
+                    YSE::THREAD thread) {
+  const int channel = noteChannel[voice];
+  noteChannel[voice] = -1;
+  if (channel >= 0) {
+    // A midievent note: a note-off on its channel, to .polymidiin.
+    voiceEvent event;
+    event.kind = voiceEvent::KIND::MIDI;
+    event.count = 3;
+    event.data[0] = kNoteOff | channel;
+    event.data[1] = pitch;
+    event.data[2] = 0;
+    DeliverEvent(d, voice + 1, event, thread);
+    return;
+  }
+  char digits[FORMAT_INT_WIDTH];
+  const std::size_t written = WriteInt(pitch, digits);
+  scratch.assign(digits, written);
+  scratch.append(" 0");
+  DeliverPart(d, voice + 1, inlet, scratch, 0, thread);
 }
 
 void dPoly::DeliverPart(const GraphState::polyDomain& d, int voice, int inlet,
@@ -370,35 +457,13 @@ void dPoly::MidiEvent(const GraphState::polyDomain& d, const std::string& text, 
   if (bytes == 3) event.data[2] = Data7(n[2]);
 
   const int type = status & kStatusMask;
-  const int key = event.data[1];
-  if (type == kNoteOn && event.data[2] > 0) {
-    if (!Enter()) return;
-    const int v = pool.noteOn(key, [this](int voice) { return !Available(voice); }, Skip()).voice;
-    if (v != DSP::voiceAllocator::NO_VOICE) {
-      pending[v].store(true, std::memory_order_release);
-      noteChannel[v] = status & kChannelMask;
-      Start(d, v + 1, thread);
-      DeliverEvent(d, v + 1, event, thread);
-    }
-    Leave();
-    return;
-  }
-  if (type == kNoteOff || type == kNoteOn) {
-    if (!Enter()) return;
-    const int v = pool.noteOff(key);
-    if (v != DSP::voiceAllocator::NO_VOICE) {
-      noteChannel[v] = -1;
-      DeliverEvent(d, v + 1, event, thread);
-    }
-    Leave();
-    return;
-  }
-  if (type == kPolyPressure) {
-    if (!Enter()) return;
-    for (int v = 0; v < pool.voices(); v++) {
-      if (pool.pitch(v) == key) DeliverEvent(d, v + 1, event, thread);
-    }
-    Leave();
+  if (type == kNoteOn || type == kNoteOff || type == kPolyPressure) {
+    Word word;
+    word.kind = Word::KIND::MIDIEVENT;
+    word.number = event.data[1];
+    word.on = type == kNoteOn && event.data[2] > 0;
+    word.event = event;
+    Take(word, text, text.size(), thread);
     return;
   }
   const int t = Target();
@@ -454,8 +519,8 @@ void dPoly::Map(const GraphState::polyDomain& d, bool mute, int outlet, YSE::THR
 }
 
 // The routing words (issue #1040). `rest` is where the text after `word`
-// starts. Under the guard for the words that touch the allocator or the
-// scratch string.
+// starts. The words that touch the allocator or the scratch string are read
+// here and carried out by Do, under the guard.
 bool dPoly::Route(std::string_view word, const std::string& text, std::size_t rest, int inlet,
                   YSE::THREAD thread) {
   const graphReadScope scope(this);
@@ -486,11 +551,14 @@ bool dPoly::Route(std::string_view word, const std::string& text, std::size_t re
     SetFlag(word == "exclude" ? excluded.get() : bypassed.get(), ExprToInt(a), b != 0.f);
     return true;
   }
+  Word job;
+  job.inlet = inlet;
   if (word == "busymap" || word == "mutemap") {
     if (!Number(text, rest, next, a)) a = 0.f;
-    if (d == nullptr || !Enter()) return true;
-    Map(*d, word == "mutemap", ExprToInt(a), thread);
-    Leave();
+    if (d == nullptr) return true;
+    job.kind = word == "mutemap" ? Word::KIND::MUTEMAP : Word::KIND::BUSYMAP;
+    job.number = ExprToInt(a);
+    Take(job, text, text.size(), thread);
     return true;
   }
   if (word == "mute") {
@@ -501,77 +569,30 @@ bool dPoly::Route(std::string_view word, const std::string& text, std::size_t re
   }
   if (word == "steal") {
     if (!Number(text, rest, next, a)) a = 1.f;
-    if (!Enter()) return true;
-    pool.steal(a != 0.f);
-    Leave();
+    job.kind = Word::KIND::STEAL;
+    job.number = a != 0.f ? 1 : 0;
+    Take(job, text, text.size(), thread);
     return true;
   }
   if (word == "note") {
-    if (d == nullptr || !Enter()) return true;
-    const int v = pool.choose([this](int voice) { return !Available(voice); }, Skip());
-    if (v != DSP::voiceAllocator::NO_VOICE) {
-      pool.touch(v);
-      pending[v].store(true, std::memory_order_release);
-      Start(*d, v + 1, thread);
-      DeliverPart(*d, v + 1, inlet, text, SkipSeparators(text, rest), thread);
-    }
-    Leave();
+    if (d == nullptr) return true;
+    job.kind = Word::KIND::NOTE;
+    Take(job, text, SkipSeparators(text, rest), thread);
     return true;
   }
   if (word == "midinote") {
     if (!Number(text, rest, next, a) || !Number(text, next, next, b)) return true;
-    if (d == nullptr || !Enter()) return true;
-    const int pitch = ExprToInt(a);
-    int v = DSP::voiceAllocator::NO_VOICE;
-    if (ExprToInt(b) > 0) {
-      v = pool.noteOn(pitch, [this](int voice) { return !Available(voice); }, Skip()).voice;
-      if (v != DSP::voiceAllocator::NO_VOICE) {
-        pending[v].store(true, std::memory_order_release);
-        noteChannel[v] = -1;
-        Start(*d, v + 1, thread);
-      }
-    } else {
-      v = pool.noteOff(pitch);
-    }
-    if (v != DSP::voiceAllocator::NO_VOICE) {
-      DeliverPart(*d, v + 1, inlet, text, SkipSeparators(text, rest), thread);
-    }
-    Leave();
+    if (d == nullptr) return true;
+    job.kind = Word::KIND::MIDINOTE;
+    job.number = ExprToInt(a);
+    job.on = ExprToInt(b) > 0;
+    Take(job, text, SkipSeparators(text, rest), thread);
     return true;
   }
   if (word == "allnotesoff") {
-    if (d == nullptr || !Enter()) return true;
-    // Freed first, then sent, in ascending voice order, from a stack table:
-    // a send may come back here, and the guard drops it.
-    int voices[MAX_VOICES];
-    int pitches[MAX_VOICES];
-    int count = 0;
-    pool.releaseAll([&](int voice, int pitch) {
-      voices[count] = voice;
-      pitches[count] = pitch;
-      count++;
-    });
-    for (int n = 0; n < count; n++) {
-      const int channel = noteChannel[voices[n]];
-      noteChannel[voices[n]] = -1;
-      if (channel >= 0) {
-        // A midievent note: a note-off on its channel, to .polymidiin.
-        voiceEvent event;
-        event.kind = voiceEvent::KIND::MIDI;
-        event.count = 3;
-        event.data[0] = kNoteOff | channel;
-        event.data[1] = pitches[n];
-        event.data[2] = 0;
-        DeliverEvent(*d, voices[n] + 1, event, thread);
-        continue;
-      }
-      char digits[FORMAT_INT_WIDTH];
-      const std::size_t written = WriteInt(pitches[n], digits);
-      scratch.assign(digits, written);
-      scratch.append(" 0");
-      DeliverPart(*d, voices[n] + 1, inlet, scratch, 0, thread);
-    }
-    Leave();
+    if (d == nullptr) return true;
+    job.kind = Word::KIND::ALLNOTESOFF;
+    Take(job, text, text.size(), thread);
     return true;
   }
   if (word == "midievent") {
@@ -584,20 +605,101 @@ bool dPoly::Route(std::string_view word, const std::string& text, std::size_t re
   }
   if (word == "setvalue") {
     if (!Number(text, rest, next, a)) return true;
-    const int v = ExprToInt(a);
-    if (d == nullptr || v < 0 || !Enter()) return true;
-    DeliverPart(*d, v, inlet, text, SkipSeparators(text, next), thread);
-    Leave();
+    job.number = ExprToInt(a);
+    if (d == nullptr || job.number < 0) return true;
+    Take(job, text, SkipSeparators(text, next), thread);
     return true;
   }
   if (word == "list") {
-    const int t = Target();
-    if (d == nullptr || t < 0 || !Enter()) return true;
-    DeliverPart(*d, t, inlet, text, SkipSeparators(text, rest), thread);
-    Leave();
+    job.number = Target();
+    if (d == nullptr || job.number < 0) return true;
+    Take(job, text, SkipSeparators(text, rest), thread);
     return true;
   }
   return false;
+}
+
+// Under the guard. The graph of this block and this thread: a word that waited
+// came in with another one.
+void dPoly::Do(const Word& word, const std::string& text, std::size_t from, YSE::THREAD thread) {
+  Follow();
+  if (word.kind == Word::KIND::STEAL) {
+    pool.steal(word.number != 0);
+    return;
+  }
+
+  const graphReadScope scope(this);
+  const GraphState* g = scope.Graph();
+  const GraphState::polyDomain* d = g != nullptr ? g->Poly(this) : nullptr;
+  if (d == nullptr) return;
+  const auto occupied = [this](int voice) { return !Available(voice); };
+
+  switch (word.kind) {
+  case Word::KIND::STEAL:
+    break;
+  case Word::KIND::BUSYMAP:
+  case Word::KIND::MUTEMAP:
+    Map(*d, word.kind == Word::KIND::MUTEMAP, word.number, thread);
+    break;
+  case Word::KIND::NOTE: {
+    const int v = pool.choose(occupied, Skip());
+    if (v == DSP::voiceAllocator::NO_VOICE) break;
+    pool.touch(v);
+    pending[v].store(true, std::memory_order_release);
+    Start(*d, v + 1, thread);
+    DeliverPart(*d, v + 1, word.inlet, text, from, thread);
+    break;
+  }
+  case Word::KIND::MIDINOTE: {
+    const int v =
+        word.on ? pool.noteOn(word.number, occupied, Skip()).voice : pool.noteOff(word.number);
+    if (v == DSP::voiceAllocator::NO_VOICE) break;
+    if (word.on) {
+      pending[v].store(true, std::memory_order_release);
+      noteChannel[v] = -1;
+      Start(*d, v + 1, thread);
+    }
+    DeliverPart(*d, v + 1, word.inlet, text, from, thread);
+    break;
+  }
+  case Word::KIND::MIDIEVENT: {
+    const int status = word.event.data[0];
+    if ((status & kStatusMask) == kPolyPressure) {
+      for (int v = 0; v < pool.voices(); v++) {
+        if (pool.pitch(v) == word.number) DeliverEvent(*d, v + 1, word.event, thread);
+      }
+      break;
+    }
+    const int v =
+        word.on ? pool.noteOn(word.number, occupied, Skip()).voice : pool.noteOff(word.number);
+    if (v == DSP::voiceAllocator::NO_VOICE) break;
+    noteChannel[v] = word.on ? status & kChannelMask : -1;
+    if (word.on) {
+      pending[v].store(true, std::memory_order_release);
+      Start(*d, v + 1, thread);
+    }
+    DeliverEvent(*d, v + 1, word.event, thread);
+    break;
+  }
+  case Word::KIND::ALLNOTESOFF: {
+    // Freed first, then sent, in ascending voice order, from a stack table:
+    // a send may come back here, and the guard drops it.
+    int voices[MAX_VOICES];
+    int pitches[MAX_VOICES];
+    int count = 0;
+    pool.releaseAll([&](int voice, int pitch) {
+      voices[count] = voice;
+      pitches[count] = pitch;
+      count++;
+    });
+    for (int n = 0; n < count; n++)
+      EndNote(*d, voices[n], pitches[n], word.inlet, thread);
+    break;
+  }
+  case Word::KIND::PART:
+    DeliverPart(*d, word.number, word.inlet, text, from, thread);
+    break;
+  }
 }
 
 BANG_IN(SetBang) {

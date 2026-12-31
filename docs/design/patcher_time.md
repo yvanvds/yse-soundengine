@@ -82,6 +82,38 @@ and `outlet::Send*`'s send-depth ceiling
 ([#236](https://github.com/yvanvds/yse-soundengine/issues/236)) already bounds the
 outlet-into-own-inlet cycle a `bang` method makes drawable.
 
+**Two things at once.** A message of `.metro`, `.clocker`, `.tempo`, `.delay`, `.timepoint`, `.seq`, `.mtr` or `.qlist` can meet
+another one, or a wakeup, on another thread. None may wait, and none may be dropped: a wakeup that gives up
+is never armed again, so the object falls silent for good
+([#1700](https://github.com/yvanvds/yse-soundengine/issues/1700),
+[#1701](https://github.com/yvanvds/yse-soundengine/issues/1701),
+[#1702](https://github.com/yvanvds/yse-soundengine/issues/1702)). So their state is behind an
+[askGuard](../../YseEngine/patcher/time/askGuard.h). A message stores what it wants in atomics (is there a
+run, which clock, which interval) and asks for it; the owner's `Arrange` brings the grid and the wakeup in
+line with them, on this thread or, when another one has the guard, on that one as it lets go. A wakeup that
+finds the guard held asks to come again in the next block. `Arrange` never sends. In `.seq`, `.mtr` and
+`.qlist` this covers what starts, stops or drives a run; a message that edits the tape or the list, and a
+`next`, is still dropped when it meets something. A step of `.mtr` or `.qlist` carries the number of its
+walk, and a start and every armed step take a new number, so an old step does not play along with a new one.
+What these two send is a copy from [sendTexts](../../YseEngine/patcher/sendTexts.h), one for each send that
+is under way: two threads can be sending from one object at the same time.
+
+Where every message counts, and not only the last wish, that is not enough: two note-ons are two notes.
+`.flush`, `.sustain`, `.poly`, `.midiflush`, `~poly`, `.line`, `.bline`, `.thresh`, `.quickthresh` and `.bondo`
+use [messageTurns](../../YseEngine/patcher/messageTurns.h) (#1702). A message that finds the guard held waits
+in a bounded queue, and the thread that has the guard carries it out after its own, with its own `THREAD` and
+as part of the event the message came in with. The guard is held while the object sends, so what goes out is
+in the order in which the messages were taken. A message that comes back from downstream on the same thread
+does not wait: each object decides what it does with it, as before. A wakeup is one bit beside the queue, so
+it is never lost.
+
+The queue is full only when more messages come in than it holds (16 to 128) while one send is under way. Then
+the oldest message gives way in `.line`, `.bline` and `.bondo`, where the last one counts, and `.thresh` and
+`.quickthresh` refuse the value. The note objects drop a note-on, but never a note-off:
+[noteTurns](../../YseEngine/patcher/midi/noteTurns.h) counts it for its key and sends it once the queue is
+empty, so after the note-on it ends. A message of `.midiflush` that could end a note and finds no place
+releases every note instead. What is lost is counted on `Dropped()`.
+
 **Signal objects on a clock.** [patcher/time/signalClock.h](../../YseEngine/patcher/time/signalClock.h)
 / [.cpp](../../YseEngine/patcher/time/signalClock.cpp) is the bridge's per-block reader for
 signal objects (issue [#1278](https://github.com/yvanvds/yse-soundengine/issues/1278)): `~phasor`'s

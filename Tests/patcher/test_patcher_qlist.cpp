@@ -849,6 +849,71 @@ TEST_SUITE("patcher") {
     CHECK(Joined(data.seen) == "i40");
   }
 
+  TEST_CASE("qlist: a line can start or stop the list it is in (#1701)") {
+    // Both reach the walk in the middle of its own send. A walk that then goes on would play
+    // the next line at once, beside the one that the line started.
+    Recorder data;
+    Recorder end;
+    YSE::pHandle dataHandle(&data);
+    YSE::pHandle endHandle(&end);
+    patcherImplementation p(1, nullptr);
+    YSE::pHandle* qlist = p.CreateObject(YSE::OBJ::G_QLIST, "");
+    REQUIRE(qlist != nullptr);
+    YSE::pHandle* self = p.CreateObject(YSE::OBJ::G_RECEIVE, "self");
+    REQUIRE(self != nullptr);
+    p.Connect(qlist, 0, &dataHandle, 0);
+    p.Connect(qlist, 1, &endHandle, 0);
+    p.Connect(self, 0, qlist, 0);
+    const auto render = [&p] {
+      for (std::uint64_t block = 0; block < messageScheduler::BlocksForMillis(20); ++block)
+        p.Calculate(YSE::T_DSP);
+    };
+
+    // The last line begins again: a loop.
+    qlist->SetListData(0, "set 20 1; 20 2; self");
+    qlist->SetBang(0);
+    CHECK(Joined(data.seen) == "s20 1");
+    render();
+    CHECK(Joined(data.seen) == "s20 1,s20 2");
+    render();
+    CHECK(Joined(data.seen) == "s20 1,s20 2,s20 1");
+    render();
+    render();
+    CHECK(Joined(data.seen) == "s20 1,s20 2,s20 1,s20 2,s20 1");
+    CHECK(p.Scheduler()->PendingCount() == 1);
+    CHECK(end.seen.empty());
+
+    data.reset();
+    qlist->SetListData(0, "set 20 1; self stop; 20 2");
+    qlist->SetBang(0);
+    render();
+    render();
+    CHECK(Joined(data.seen) == "s20 1");
+    CHECK(p.Scheduler()->PendingCount() == 0);
+    CHECK(end.seen.empty());
+  }
+
+  TEST_CASE("qlist: what a line of numbers starts comes before the next line (#1701)") {
+    // The line leaves before the list begins to wait, so a .delay of the same time is due
+    // first: a note ends before the next one begins.
+    Recorder data;
+    YSE::pHandle dataHandle(&data);
+    patcherImplementation p(1, nullptr);
+    YSE::pHandle* qlist = p.CreateObject(YSE::OBJ::G_QLIST, "");
+    REQUIRE(qlist != nullptr);
+    YSE::pHandle* delay = p.CreateObject(YSE::OBJ::G_DELAY, "");
+    REQUIRE(delay != nullptr);
+    p.Connect(qlist, 0, &dataHandle, 0);
+    p.Connect(qlist, 0, delay, 0);
+    p.Connect(delay, 0, &dataHandle, 0);
+
+    qlist->SetListData(0, "set 20; 20; 20");
+    qlist->SetBang(0);
+    for (std::uint64_t block = 0; block < 2 * messageScheduler::BlocksForMillis(20); ++block)
+      p.Calculate(YSE::T_DSP);
+    CHECK(Joined(data.seen) == "i20,!,i20,!,i20");
+  }
+
   TEST_CASE("qlist: a cue list of zero delays advances one entry per block (#500)") {
     // The scheduler's one-block floor, and why a patch cannot write a list that
     // locks the audio thread up: a zero wait is still a wait.

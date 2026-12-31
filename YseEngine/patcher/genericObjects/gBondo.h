@@ -1,7 +1,10 @@
 #pragma once
+#include "../messageTurns.h"
 #include "../pObject.h"
 #include "../time/messageScheduler.h"
+#include <atomic>
 #include <cstddef>
+#include <cstdint>
 #include <string>
 #include <vector>
 
@@ -192,6 +195,14 @@ namespace YSE {
      *  release is a reverse walk over the table doing one ``Send`` per slot with
      *  no formatting and no conversion.
      *
+     *  Two messages can meet here on two threads, or a message and a delayed
+     *  release. Nobody waits for the slots: what comes second is left in a queue,
+     *  and the thread that is busy carries it out after its own release
+     *  (``messageTurns``, issue #1702). So a release always sends the slots as they
+     *  stood, and one delayed release is waiting at most. When the queue is full
+     *  the oldest message in it gives way, and a text longer than
+     *  ``TEXT_CAPACITY`` finds no place in it; ``Dropped()`` counts both.
+     *
      *  Every slot is settled before the release begins, as ``.onebang``,
      *  ``.togedge`` and ``.next`` settle theirs, because the send path is
      *  synchronous and re-entrant: a patch that loops an outlet back into an
@@ -237,6 +248,15 @@ namespace YSE {
      *  the bound — at the cost of one reallocation on the storing thread.
      */
     static constexpr std::size_t TEXT_CAPACITY = 256;
+
+    /** @brief How many messages can wait for another thread to be done here. */
+    static constexpr std::size_t TURNS = 16;
+
+    /** @brief Messages lost because they met another thread here and found no place
+     *         in the queue. Monotonic, readable from any thread. */
+    std::uint64_t Dropped() const {
+      return dropped.load(std::memory_order_relaxed);
+    }
 
     /** @brief What one slot is holding. */
     enum class Held {
@@ -301,6 +321,31 @@ namespace YSE {
       std::string text; // LIST only; reserved to TEXT_CAPACITY when shaped
     };
 
+    // A message, read.
+    struct Input {
+      enum class KIND : std::uint8_t { BANG, INT, FLOAT, TEXT, SET };
+      KIND kind;
+      int inlet;
+      int intValue = 0;
+      float floatValue = 0.f;
+      const char* text = nullptr; // for TEXT, and for SET without the word
+      std::size_t length = 0;
+    };
+    // One in the queue.
+    struct Message {
+      Input input;
+      char text[TEXT_CAPACITY];
+    };
+    friend class messageTurns<Message>;
+
+    // Carries out a message now, or leaves it for the thread that is busy here.
+    void Take(const Input& input, YSE::THREAD thread);
+    // The guard is held in these, and in everything below.
+    void Do(const Input& input, YSE::THREAD thread);
+    void Carry(const Message& message, YSE::THREAD thread);
+    void CatchUp(unsigned owed, YSE::THREAD thread);
+    void Due(int tag, YSE::THREAD thread);
+
     // **The object.** Send every slot, right to left. The only path that
     // emits, so there is exactly one place the firing order is decided.
     void EmitAll(YSE::THREAD thread);
@@ -313,13 +358,12 @@ namespace YSE {
 
     // Store one message into the slot table starting at `inlet`, without
     // emitting. The whole of Max's storage rule, shared by the plain path and
-    // by `set`, which is why the two cannot drift apart. `offset` is where the
-    // payload starts, past the word `set` when there was one.
-    void StoreText(const std::string& text, std::size_t offset, int inlet);
+    // by `set`, which is why the two cannot drift apart.
+    void StoreText(const char* text, std::size_t size, int inlet);
 
     // Spread whitespace-separated tokens across the slots from `first`
     // rightwards, one token per slot, dropping what does not fit.
-    void DistributeTokens(const std::string& text, std::size_t offset, int first);
+    void DistributeTokens(const char* text, std::size_t size, int first);
 
     // Store one token into slot `index`, as an int, a float or as text.
     void StoreToken(const char* token, std::size_t length, int index);
@@ -350,10 +394,15 @@ namespace YSE {
 
     // The one pending deferred release, or 0 when none (Max's single clock). A
     // new message-triggered release cancels this and arms a fresh one; the
-    // delivery callback clears it. Touched only from message handlers and the
-    // scheduler's delivery — the same dispatch context the slot table already
-    // relies on.
+    // delivery callback clears it. With the number it was armed with, by which a
+    // release is known that came too late to be cancelled. Under the guard.
     messageScheduler::Handle pendingRelease = 0;
+    int releaseNumber = 0;
+
+    messageTurns<Message> turns{TURNS};
+    // The number of the last release that found the guard held.
+    std::atomic<int> owedRelease{0};
+    std::atomic<std::uint64_t> dropped{0};
   };
 }
 }

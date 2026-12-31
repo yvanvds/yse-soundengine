@@ -360,6 +360,92 @@ TEST_SUITE("internal") {
     }).join();
   }
 
+  TEST_CASE("renderScheduler: another thread goes on with the order (#1696)") {
+    struct PlacedTask : renderTask {
+      std::uint64_t at = 0;
+      void execute(renderScheduler&) override {
+        at = renderScheduler::position();
+      }
+    };
+    PlacedTask only;
+    renderScheduler s(0);
+    s.setTurns(true);
+    s.beginBuild();
+    s.addLeaf(only);
+    s.endBuild();
+    std::uint64_t last = 0;
+    bool rises = true;
+    for (int i = 0; i < 4; ++i) {
+      std::thread([&] {
+        s.continueOrder();
+        rises = rises && renderScheduler::position() > last;
+        last = renderScheduler::position();
+        for (int b = 0; b < 10; ++b) {
+          s.run(only);
+          rises = rises && only.at > last && renderScheduler::position() > only.at;
+          last = renderScheduler::position();
+        }
+      }).join();
+    }
+    CHECK(rises);
+  }
+
+  TEST_CASE("renderScheduler: a thread has the number of the one before it (#1696)") {
+    // Every leaf stays in the block until all are there, so each has a thread.
+    struct NumberedTask : renderTask {
+      std::atomic<int>* there = nullptr;
+      int all = 0;
+      Int number = -2;
+      renderTask* successor = nullptr;
+      void execute(renderScheduler& s) override {
+        number = renderScheduler::threadIndex();
+        if (there != nullptr) {
+          ++*there;
+          const auto end = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+          while (*there < all && std::chrono::steady_clock::now() < end)
+            std::this_thread::sleep_for(std::chrono::microseconds(50));
+        }
+        if (successor != nullptr) s.arrive(*successor);
+      }
+    };
+    renderScheduler s(0);
+    s.setSerialGating(false);
+    for (const int workers : {3, 1, 0, 3, 2}) {
+      CAPTURE(workers);
+      s.setWorkerCount(workers);
+      std::atomic<int> there{0};
+      std::array<NumberedTask, 4> leaves;
+      NumberedTask root;
+      s.beginBuild();
+      for (int i = 0; i <= workers; ++i) {
+        leaves[i].there = &there;
+        leaves[i].all = workers + 1;
+        leaves[i].successor = &root;
+        s.addLeaf(leaves[i]);
+      }
+      s.setDependencies(root, workers + 1);
+      s.endBuild();
+
+      CHECK(renderScheduler::threadIndex() == -1);
+      {
+        const renderScheduler::drivingThread driving;
+        CHECK(renderScheduler::threadIndex() == 0);
+        s.run(root);
+      }
+      CHECK(renderScheduler::threadIndex() == -1);
+
+      std::array<int, 4> times{};
+      for (int i = 0; i <= workers; ++i) {
+        const Int number = leaves[i].number;
+        CHECK(number >= 0);
+        CHECK(number <= workers);
+        if (number >= 0 && number <= workers) ++times[number];
+      }
+      for (int i = 0; i <= workers; ++i)
+        CHECK(times[i] == 1);
+    }
+  }
+
   TEST_CASE("renderScheduler: only tasks that ask for their turn wait for it (#1686)") {
     // Both leaves stay in the block until the other one is there too.
     constexpr int kThreads = 2;

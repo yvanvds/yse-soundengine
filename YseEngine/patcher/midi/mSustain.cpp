@@ -118,10 +118,69 @@ void mSustain::Mark(int pitch, bool on) {
   }
 }
 
-void mSustain::Play(int pitch, YSE::THREAD thread) {
-  if (!Enter()) return;
+void mSustain::Take(const noteMessage& message, YSE::THREAD thread) {
+  using KIND = noteMessage::KIND;
+  if (turns.Nested()) {
+    // A patch has wired an outlet back into an inlet, and the set is not
+    // re-entrant. The pedal moves: see the class notes.
+    const bool down = message.velocity != 0;
+    if (message.kind == KIND::PEDAL) pedal.store(down, std::memory_order_relaxed);
+    if (message.kind != KIND::PEDAL || !down) dropped.fetch_add(1, std::memory_order_relaxed);
+    return;
+  }
+  if (turns.Enter()) {
+    Carry(message, thread);
+    turns.Leave(*this, thread);
+    return;
+  }
 
-  const int noteVelocity = Velocity();
+  // Another thread is mid-message. Never waited for: this is a path the audio
+  // callback takes.
+  if (turns.Owing() || !turns.Push(message)) {
+    if (message.kind == KIND::RELEASE) {
+      turns.Owe(noteOwed::RELEASE);
+    } else if (message.kind == KIND::PEDAL) {
+      const bool down = message.velocity != 0;
+      owedPedal.store(down, std::memory_order_relaxed);
+      turns.Owe(down ? noteOwed::PEDAL : noteOwed::PEDAL | noteOwed::RELEASE);
+    } else if (message.kind == KIND::PLAY && message.velocity == 0 && offs.Add(message.pitch)) {
+      turns.Owe(noteOwed::OFFS);
+    } else {
+      dropped.fetch_add(1, std::memory_order_relaxed);
+    }
+  }
+  turns.Settle(*this, thread);
+}
+
+void mSustain::Carry(const noteMessage& message, YSE::THREAD thread) {
+  switch (message.kind) {
+  case noteMessage::KIND::PLAY:
+    Play(message.pitch, message.velocity, thread);
+    break;
+  case noteMessage::KIND::RELEASE:
+    Release(true, thread);
+    break;
+  case noteMessage::KIND::CLEAR:
+    Release(false, thread);
+    break;
+  case noteMessage::KIND::PEDAL:
+    pedal.store(message.velocity != 0, std::memory_order_relaxed);
+    // Pressing sends nothing — there is nothing yet to send. Lifting is the
+    // whole event.
+    if (message.velocity == 0) Release(true, thread);
+    break;
+  }
+}
+
+void mSustain::CatchUp(unsigned owed, YSE::THREAD thread) {
+  if ((owed & noteOwed::OFFS) != 0)
+    offs.Send(turns, noteOwed::OFFS, [&](int pitch) { Play(pitch, 0, thread); });
+  if ((owed & noteOwed::PEDAL) != 0)
+    pedal.store(owedPedal.load(std::memory_order_relaxed), std::memory_order_relaxed);
+  if ((owed & noteOwed::RELEASE) != 0) Release(true, thread);
+}
+
+void mSustain::Play(int pitch, int noteVelocity, YSE::THREAD thread) {
   // A velocity of 0 is a release — how the whole MIDI world spells one, and how
   // every note source in the patcher reports one. Anything else is an attack,
   // and an attack is never delayed: a pedal holds notes on, it does not hold
@@ -130,7 +189,6 @@ void mSustain::Play(int pitch, YSE::THREAD thread) {
   const bool trackable = pitch >= 0 && pitch < PITCHES;
   if (noteVelocity != 0 || !Pedal() || !trackable) {
     Emit(pitch, noteVelocity, thread);
-    Leave();
     return;
   }
 
@@ -138,22 +196,13 @@ void mSustain::Play(int pitch, YSE::THREAD thread) {
   // still one release owed, and an attack that arrived in between left this bit
   // alone.
   Mark(pitch, true);
-  Leave();
 }
 
 void mSustain::SetPedal(bool down, YSE::THREAD thread) {
-  // Stored first and unconditionally, outside the guard: a lift that failed to
-  // register would leave this object's idea of the pedal contradicting the
-  // player's foot for as long as the patch ran. See the class notes.
-  pedal.store(down, std::memory_order_relaxed);
-  // Pressing sends nothing — there is nothing yet to send. Lifting is the whole
-  // event.
-  if (!down) Release(true, thread);
+  Take({noteMessage::KIND::PEDAL, 0, down ? 1 : 0}, thread);
 }
 
 void mSustain::Release(bool emit, YSE::THREAD thread) {
-  if (!Enter()) return;
-
   for (int word = 0; word < WORDS; word++) {
     const std::uint32_t bits = held[word];
     if (bits == 0) continue;
@@ -169,8 +218,6 @@ void mSustain::Release(bool emit, YSE::THREAD thread) {
       if (emit) Emit((word * 32) + bit, 0, thread);
     }
   }
-
-  Leave();
 }
 
 void mSustain::Teardown(YSE::THREAD thread) {
@@ -180,7 +227,7 @@ void mSustain::Teardown(YSE::THREAD thread) {
   // this object is still able to send the note-offs it swallowed. The pedal is
   // left where it is: the object is about to stop existing, and a patch that
   // reads it back in the same pass should not see a foot lift nobody made.
-  Release(true, thread);
+  Take({noteMessage::KIND::RELEASE, 0, 0}, thread);
 }
 
 bool mSustain::IsHeld(int pitch) const {
@@ -188,24 +235,9 @@ bool mSustain::IsHeld(int pitch) const {
   return (held[pitch / 32] & (1u << (pitch % 32))) != 0;
 }
 
-bool mSustain::Enter() {
-  if (busy.exchange(true, std::memory_order_acq_rel)) {
-    // Another thread is mid-message, or a patch has wired an outlet back into
-    // the left inlet. Counted rather than spun on: this is a path the audio
-    // callback takes, and neither the set nor its count is re-entrant.
-    dropped.fetch_add(1, std::memory_order_relaxed);
-    return false;
-  }
-  return true;
-}
-
-void mSustain::Leave() {
-  busy.store(false, std::memory_order_release);
-}
-
 INT_IN(IntIn) {
   if (inlet == 0) {
-    Play(value, thread);
+    Take({noteMessage::KIND::PLAY, value, Velocity()}, thread);
     return;
   }
   if (inlet == 1) {
@@ -221,7 +253,7 @@ FLOAT_IN(FloatIn) {
   // Max converts a float to an int in every inlet. ExprToInt rather than a cast:
   // a value outside the int range is undefined behaviour to cast.
   if (inlet == 0) {
-    Play(ExprToInt(value), thread);
+    Take({noteMessage::KIND::PLAY, ExprToInt(value), Velocity()}, thread);
     return;
   }
   if (inlet == 1) {
@@ -251,11 +283,11 @@ LIST_IN(ListIn) {
   // Max's three commands, left inlet only and words rather than pitches, so none
   // of them can be played by accident.
   if (TokenIs(value, begin, length, "clear", 5)) {
-    Release(false, thread);
+    Take({noteMessage::KIND::CLEAR, 0, 0}, thread);
     return;
   }
   if (TokenIs(value, begin, length, "flush", 5)) {
-    Release(true, thread);
+    Take({noteMessage::KIND::RELEASE, 0, 0}, thread);
     return;
   }
 
@@ -283,14 +315,18 @@ LIST_IN(ListIn) {
   // exactly as if it had arrived at the middle inlet first. That is what makes
   // one cord from `.midiparse`'s note outlet work, and it is the only way the
   // very first note can be handled correctly. Further elements are ignored.
+  // The pitch keeps the velocity of its own list: another thread can store one
+  // in between.
+  int noteVelocity = Velocity();
   if (hasSecond) {
     float second = 0.f;
     if (ReadNumericToken(value.c_str() + secondBegin, secondEnd - secondBegin, second)) {
-      velocity = ExprToInt(second);
+      noteVelocity = ExprToInt(second);
+      velocity = noteVelocity;
     }
   }
 
-  Play(ExprToInt(pitch), thread);
+  Take({noteMessage::KIND::PLAY, ExprToInt(pitch), noteVelocity}, thread);
 }
 
 #undef className

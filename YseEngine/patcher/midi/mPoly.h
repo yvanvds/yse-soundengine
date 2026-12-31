@@ -9,6 +9,7 @@
 // hardware at all.
 #include "../pObject.h"
 #include "../../dsp/routing/voiceAllocator.hpp"
+#include "noteTurns.h"
 
 #include <atomic>
 #include <cstdint>
@@ -157,15 +158,17 @@ namespace YSE {
      *  string reserved at construction, `.funnel`'s arrangement and for its
      *  reason.
      *
-     *  Two threads sending at once — or a patch that wires an outlet back into
-     *  the left inlet, which a steal or a `stop` would otherwise recurse
-     *  through — are refused by a test-and-set guard whose loser is counted on
-     *  `Dropped()` rather than made to spin. That is `.flush`'s and
-     *  `.sustain`'s arrangement and it is here for the same reason: the table
-     *  and its count are ordinary members, and walking one while another thread
-     *  rewrites it is not a thing that can be made to work by being careful. The
-     *  velocity is atomic and sits outside the guard, so storing one never
-     *  fails.
+     *  Two messages can meet here on two threads. The one that comes second
+     *  waits in a queue, and the thread that is busy carries it out after its
+     *  own: see `noteTurns.h` for what that means, and for a queue that is full
+     *  (issue #1702). A pitch takes the velocity along that was stored when it
+     *  came in. A note-off outside 0-127 that finds the queue full cannot be
+     *  counted for its key, so every voice is released then: a note cut short is
+     *  better than one that hangs.
+     *
+     *  A patch that wires an outlet back into the left inlet, which a steal or a
+     *  `stop` would otherwise recurse through, is refused and counted on
+     *  `Dropped()`: the table is being walked at that moment.
      *
      *  ### It stops on teardown too, and not by its own doing
      *
@@ -266,15 +269,22 @@ namespace YSE {
      *         Diagnostics and tests. */
     int PitchOfVoice(int voice) const;
 
-    /** @brief Messages refused — a concurrent or re-entrant send. Monotonic,
-     *         readable from any thread; diagnostics and tests only. */
+    /** @brief Messages refused: one that came back from an outlet, or a note-on
+     *         that found the queue full. Monotonic, readable from any thread;
+     *         diagnostics and tests only. */
     std::uint64_t Dropped() const {
       return dropped.load(std::memory_order_relaxed);
     }
 
   private:
-    // The pitch half, which is the half that acts: allocate, or release.
-    void Play(int pitch, YSE::THREAD thread);
+    friend class messageTurns<noteMessage>;
+
+    // Every message that acts: carried out now, or left for the thread that is
+    // busy here.
+    void Take(const noteMessage& message, YSE::THREAD thread);
+    // The guard is held in these two and in what they call.
+    void Carry(const noteMessage& message, YSE::THREAD thread);
+    void CatchUp(unsigned owed, YSE::THREAD thread);
 
     // A non-zero velocity: take a free voice, steal the oldest, or overflow.
     void NoteOn(int pitch, int noteVelocity, YSE::THREAD thread);
@@ -293,9 +303,6 @@ namespace YSE {
     // The fourth outlet: a note no voice could be found for, as `pitch
     // velocity`. See the class notes on why a stray release comes out here too.
     void Overflow(int pitch, int noteVelocity, YSE::THREAD thread);
-
-    bool Enter();
-    void Leave();
 
     // Max's right inlet, read on every pitch and written from whichever thread
     // sent one — the audio callback included — so atomic. Outside the guard, so
@@ -320,7 +327,8 @@ namespace YSE {
     // in re-enters during it.
     std::string overflowText;
 
-    std::atomic<bool> busy{false};
+    noteTurns turns{NOTE_TURNS};
+    owedOffs offs;
     std::atomic<std::uint64_t> dropped{0};
   };
 

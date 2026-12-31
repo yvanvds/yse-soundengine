@@ -3,6 +3,8 @@
 #include "../math/gExprEval.h"
 #include "../pListArgs.h"
 #include "../pObjectList.hpp"
+#include <algorithm>
+#include <climits>
 #include <cstddef>
 #include <string>
 
@@ -25,6 +27,9 @@ namespace {
       "<message>' stores without sending.";
 
   constexpr char kOutletDoc[] = "What the matching inlet holds: 0 until it receives something.";
+
+  // What `messageTurns::Owe` gets: a delayed release that found the guard held.
+  constexpr unsigned kOwedRelease = 1;
 
 } // namespace
 
@@ -210,14 +215,13 @@ void gBondo::StoreToken(const char* token, std::size_t length, int index) {
   slot.text.assign(token, length);
 }
 
-void gBondo::DistributeTokens(const std::string& text, std::size_t offset, int first) {
+void gBondo::DistributeTokens(const char* text, std::size_t size, int first) {
   // Max: "The first element in the list is sent out the outlet which
   // corresponds to the inlet which received the list and each subsequent
   // element in the list is sent out each subsequent outlet." Elements past the
   // last outlet have nowhere to go and are dropped.
-  const std::size_t size = text.size();
   const int count = (int)slots.size();
-  std::size_t i = offset;
+  std::size_t i = 0;
   int index = first;
 
   while (i < size && index < count) {
@@ -229,21 +233,18 @@ void gBondo::DistributeTokens(const std::string& text, std::size_t offset, int f
     while (i < size && text[i] != ' ' && text[i] != '\t')
       i++;
 
-    StoreToken(text.c_str() + start, i - start, index);
+    StoreToken(text + start, i - start, index);
     index++;
   }
 }
 
-void gBondo::StoreText(const std::string& text, std::size_t offset, int inlet) {
-  if (inlet < 0 || inlet >= (int)slots.size()) return;
-
+void gBondo::StoreText(const char* text, std::size_t size, int inlet) {
   // Which of Max's two methods this message would have reached. Max's parser
   // calls a message a `list` when its first atom is a number and an `anything`
   // when it is a symbol, and the two are stored differently; this patcher has
   // one message type behind both, so the leading token has to answer it — which
   // is the same question Max's own parser asks, not a rule invented here.
-  std::size_t i = offset;
-  const std::size_t size = text.size();
+  std::size_t i = 0;
   while (i < size && (text[i] == ' ' || text[i] == '\t'))
     i++;
   const std::size_t start = i;
@@ -251,20 +252,78 @@ void gBondo::StoreText(const std::string& text, std::size_t offset, int inlet) {
     i++;
 
   float number = 0.f;
-  const bool leadsWithNumber =
-      (i > start) && ReadNumericToken(text.c_str() + start, i - start, number);
+  const bool leadsWithNumber = (i > start) && ReadNumericToken(text + start, i - start, number);
 
   if (leadsWithNumber && !wholeLists) {
-    DistributeTokens(text, offset, inlet);
+    DistributeTokens(text, size, inlet);
     return;
   }
 
   // Max's `anything`, and everything in `n` mode: "The input is stored in the
-  // location corresponding to that inlet." Stored verbatim from `offset` rather
-  // than through substr(), which would allocate a temporary.
+  // location corresponding to that inlet." Stored verbatim.
   Slot& slot = slots[(std::size_t)inlet];
   slot.held = Held::LIST;
-  slot.text.assign(text.c_str() + offset, size - offset);
+  slot.text.assign(text, size);
+}
+
+void gBondo::Take(const Input& input, YSE::THREAD thread) {
+  // An outlet wired back into an inlet: the slots are settled then, and the release
+  // that is under way goes on with what they hold after this.
+  if (turns.Nested()) {
+    Do(input, thread);
+    return;
+  }
+  if (turns.Enter()) {
+    Do(input, thread);
+    turns.Leave(*this, thread);
+    return;
+  }
+
+  // Another thread is busy with the slots. Never waited for: this can be the audio
+  // thread. Of the messages in the queue the last ones count.
+  bool kept = false;
+  if (input.length <= TEXT_CAPACITY) {
+    Message message;
+    message.input = input;
+    std::copy_n(input.text, input.length, message.text);
+    kept = turns.PushNewest(message);
+  }
+  if (!kept) dropped.fetch_add(1, std::memory_order_relaxed);
+  turns.Settle(*this, thread);
+}
+
+void gBondo::Carry(const Message& message, YSE::THREAD thread) {
+  Input input = message.input;
+  input.text = message.text;
+  Do(input, thread);
+}
+
+void gBondo::CatchUp(unsigned, YSE::THREAD thread) {
+  Due(owedRelease.load(std::memory_order_relaxed), thread);
+}
+
+void gBondo::Do(const Input& input, YSE::THREAD thread) {
+  Slot& slot = slots[(std::size_t)input.inlet];
+  switch (input.kind) {
+  case Input::KIND::BANG:
+    EmitAll(thread);
+    return;
+  case Input::KIND::SET:
+    StoreText(input.text, input.length, input.inlet);
+    return;
+  case Input::KIND::INT:
+    slot.held = Held::INT;
+    slot.intValue = input.intValue;
+    break;
+  case Input::KIND::FLOAT:
+    slot.held = Held::FLOAT;
+    slot.floatValue = input.floatValue;
+    break;
+  case Input::KIND::TEXT:
+    StoreText(input.text, input.length, input.inlet);
+    break;
+  }
+  ReleaseOrDefer(thread);
 }
 
 void gBondo::EmitAll(YSE::THREAD thread) {
@@ -315,7 +374,8 @@ void gBondo::ReleaseOrDefer(YSE::THREAD thread) {
       if (pendingRelease != 0) {
         scheduler->Cancel(pendingRelease);
       }
-      pendingRelease = scheduler->ScheduleBang(this, 0, requestedDelay);
+      releaseNumber = releaseNumber == INT_MAX ? 1 : releaseNumber + 1;
+      pendingRelease = scheduler->ScheduleBang(this, releaseNumber, requestedDelay);
       if (pendingRelease != 0) return;
       // Pending set full (the scheduler is bounded): fall through to the
       // immediate release rather than dropping the set on the floor.
@@ -327,10 +387,23 @@ void gBondo::ReleaseOrDefer(YSE::THREAD thread) {
   EmitAll(thread);
 }
 
-void gBondo::DeliverDeferred(const deferredMessage&, YSE::THREAD thread) {
+void gBondo::DeliverDeferred(const deferredMessage& msg, YSE::THREAD thread) {
   // The deferred release coming due. The scheduler wraps this in a fresh
   // messageEventScope, so the whole set below is one logical event — the
   // guarantee the header pins, preserved through the deferral (#628).
+  if (turns.Enter()) {
+    Due(msg.tag, thread);
+    turns.Leave(*this, thread);
+    return;
+  }
+  owedRelease.store(msg.tag, std::memory_order_relaxed);
+  turns.Owe(kOwedRelease);
+  turns.Settle(*this, thread);
+}
+
+void gBondo::Due(int tag, YSE::THREAD thread) {
+  // A newer message can have moved the release after this one came due.
+  if (pendingRelease == 0 || tag != releaseNumber) return;
   pendingRelease = 0;
   EmitAll(thread);
 }
@@ -342,7 +415,7 @@ BANG_IN(SetBang) {
   // argument does not apply here, and a pending deferred release is left to
   // fire at its own time.
   (void)inlet;
-  EmitAll(thread);
+  Take({Input::KIND::BANG, 0}, thread);
 }
 
 INT_IN(SetInt) {
@@ -351,38 +424,30 @@ INT_IN(SetInt) {
   // corresponding outlet." The store is settled before the release, so a patch
   // that loops an outlet back into an inlet finds the set it is being handed.
   if (inlet < 0 || inlet >= (int)slots.size()) return;
-  Slot& slot = slots[(std::size_t)inlet];
-  slot.held = Held::INT;
-  slot.intValue = value;
-  ReleaseOrDefer(thread);
+  Take({Input::KIND::INT, inlet, value}, thread);
 }
 
 FLOAT_IN(SetFloat) {
   // "float: Performs the same function as int" — kept as a float rather than
   // truncated, since the slot releases whatever it was given.
   if (inlet < 0 || inlet >= (int)slots.size()) return;
-  Slot& slot = slots[(std::size_t)inlet];
-  slot.held = Held::FLOAT;
-  slot.floatValue = value;
-  ReleaseOrDefer(thread);
+  Take({Input::KIND::FLOAT, inlet, 0, value}, thread);
 }
 
 LIST_IN(SetList) {
   if (inlet < 0 || inlet >= (int)slots.size()) return;
 
+  // Max: "The word set, followed by any message, stores the input in the
+  // location corresponding to that inlet without triggering any output." The
+  // same store as without it, minus the release — one storage rule, so the two
+  // paths cannot drift apart. A bare `set` with nothing after it is not this
+  // message (MatchWord requires a separator) and falls through as a symbol,
+  // which is the reading the rest of the patcher's word-plus-argument
+  // messages already take.
   std::size_t at = 0;
-  if (MatchWord(value, "set", 3, at)) {
-    // Max: "The word set, followed by any message, stores the input in the
-    // location corresponding to that inlet without triggering any output." The
-    // same store as below, minus the release — one storage rule, so the two
-    // paths cannot drift apart. A bare `set` with nothing after it is not this
-    // message (MatchWord requires a separator) and falls through as a symbol,
-    // which is the reading the rest of the patcher's word-plus-argument
-    // messages already take.
-    StoreText(value, at, inlet);
-    return;
-  }
-
-  StoreText(value, 0, inlet);
-  ReleaseOrDefer(thread);
+  const bool set = MatchWord(value, "set", 3, at);
+  if (!set) at = 0;
+  Take({set ? Input::KIND::SET : Input::KIND::TEXT, inlet, 0, 0.f, value.data() + at,
+        value.size() - at},
+       thread);
 }

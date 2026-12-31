@@ -71,7 +71,8 @@ namespace YSE {
 
     class NamedBus {
     public:
-      NamedBus();
+      // `renderWorkers`: see provideQueues().
+      explicit NamedBus(Int renderWorkers);
       ~NamedBus();
 
       NamedBus(const NamedBus&) = delete;
@@ -92,12 +93,17 @@ namespace YSE {
       //                     setters — corrupting that SPSC queue (issue #193).
       //   thread == T_DSP : enqueue into this thread's lock-free SPSC queue.
       //                     Multiple render threads publish concurrently (the
-      //                     audio callback thread plus every fast-pool worker
-      //                     that renders a child channel), so each producing
-      //                     thread owns its own queue — claimed on first use
-      //                     and drained from `drainPending()`. This keeps every
-      //                     queue genuinely single-producer/single-consumer
-      //                     (issue #187). The queue entry has a fixed
+      //                     audio callback thread plus every render worker), so
+      //                     each has a queue of its own, drained from
+      //                     `drainPending()`. This keeps every queue genuinely
+      //                     single-producer/single-consumer (issue #187). A
+      //                     render thread has the queue of its number
+      //                     (renderScheduler::threadIndex()), so the one that
+      //                     takes its place goes on with it (issue #1696). Any
+      //                     other thread claims one on first use and keeps it
+      //                     until the session is over: for threads that a test,
+      //                     or a host that runs an insert itself, renders a
+      //                     patcher on. The queue entry has a fixed
       //                     footprint, so only int and float values are
       //                     accepted on the audio path. String / list /
       //                     monostate publishes from T_DSP are dropped silently
@@ -174,6 +180,11 @@ namespace YSE {
       // waits, so a bus callback may drop any tap, its own included.
       void unsubscribeTap(TapHandle handle);
 
+      // Have a queue for each number that a render thread can have with this many
+      // workers (issue #1696). A queue that is there stays, with what waits in it.
+      // Control thread, and only while nothing renders.
+      void provideQueues(Int renderWorkers);
+
       // Drain the audio-thread queues and dispatch each message. Must run on
       // the same thread that registers subscribers (main / update thread).
       // Called once per `system::update()` tick.
@@ -236,20 +247,27 @@ namespace YSE {
 
       void dispatch(const std::string& name, const BusValue& value, BusOrigin origin);
 
-      // Route this thread's T_DSP publish to its own SPSC queue, claiming a
-      // slot on first use. Returns nullptr once every provisioned slot is
-      // taken (more render threads than expected) — the caller then drops.
+      // The queue of this thread, see publish(). Returns nullptr for a thread
+      // that is not one of the engine's render threads once every slot for
+      // those is taken — the caller then drops.
       lfQueue<PooledMessage>* producerQueue();
 
       // The queue whose first message is the next to dispatch, or nullptr when
       // all are empty. Control thread, from drainPending().
       lfQueue<PooledMessage>* nextQueue();
 
-      // One SPSC queue per potential render-thread producer. Fixed at
-      // construction (never resized) so `producerQueue()` and `drainPending()`
-      // touch it without synchronisation. unique_ptr because lfQueue is
-      // non-movable and needs a non-default capacity.
-      std::vector<std::unique_ptr<lfQueue<PooledMessage>>> audioQueues_;
+      using QueueList = std::vector<std::unique_ptr<lfQueue<PooledMessage>>>;
+      static void grow(QueueList& queues, std::size_t count);
+
+      // An SPSC queue per number of a render thread (issue #1696). Grows only in
+      // provideQueues(), while no thread that has a number is in a block, and never
+      // shrinks. unique_ptr because lfQueue is non-movable and needs a non-default
+      // capacity.
+      QueueList renderQueues_;
+      // And one per slot, for the other threads. Fixed at construction (never
+      // resized) so `producerQueue()` and `drainPending()` touch it without
+      // synchronisation.
+      QueueList otherQueues_;
       std::atomic<std::size_t> nextSlot_{0};
       // Distinguishes this bus instance from any earlier one a surviving
       // thread may have cached a slot against — engine restart builds a fresh

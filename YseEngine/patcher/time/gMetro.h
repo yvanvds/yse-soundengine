@@ -3,6 +3,7 @@
 
 #include "../pObject.h"
 #include "TimerThread.h"
+#include "askGuard.h"
 #include "blockTicker.h"
 #include "clockBridge.h"
 #include "messageScheduler.h"
@@ -44,7 +45,8 @@ namespace YSE {
      *  ``.qlist``'s and ``.seq``'s, this ``clock`` is a **port** and not an
      *  addition. ``clock <name>`` binds the domain clock of that name through
      *  #688's bridge; a bare ``clock`` gives it back, Max's "sets the object
-     *  back to using Max's regular millisecond clock".
+     *  back to using Max's regular millisecond clock". Either one reaches the
+     *  next start: a run counts on the clock it started on (issue #1698).
      *
      *  The interval itself comes in through Max's own ``list`` / ``anything``
      *  method on the right inlet — "a list may be used to specify time in one
@@ -112,7 +114,7 @@ namespace YSE {
      *
      *  Neither disturbs the two anti-drift disciplines below, because neither
      *  *edits* a running grid: a start replaces it whole and a stop retires it.
-     *  Only an interval change edits one, and that is ``RetimeBeats``.
+     *  Only an interval change edits one, and that is ``Arrange``.
      *
      *  ### The start bang stays synchronous, and that is safe here
      *
@@ -230,8 +232,8 @@ namespace YSE {
      *  allocates, locks or blocks — binding is the bridge's wait-free claim (the
      *  name lookup happens on the background pool, because it takes the clock
      *  manager's mutex), arming and cancelling are wait-free, reading a beat is
-     *  two acquire loads, and the grid is guarded by ``.value``'s non-blocking
-     *  ``busy`` exchange, whose loser does nothing rather than waiting.
+     *  two acquire loads, and the grid is guarded by an ``askGuard``: who finds it
+     *  held does not wait, and leaves what it came for to the thread that has it.
      *
      *  The **millisecond** engine was not clean until #718. Every one of
      *  ``timerThread``'s entry points is forbidden on the audio callback —
@@ -318,7 +320,8 @@ namespace YSE {
       return binding.load(std::memory_order_relaxed) != 0;
     }
 
-    /** @brief The clock name the object is bound to, or ``""``. The storage
+    /** @brief The clock name the object is bound to, or ``""``: the one the next
+     *         start counts on, not always that of the run. The storage
      *         belongs to the patcher's bridge and never changes, so this is
      *         safe from any thread. */
     const char* ClockName() const;
@@ -333,36 +336,8 @@ namespace YSE {
     void DeliverDeferred(const deferredMessage& msg, YSE::THREAD thread) override;
 
   private:
-    /**
-     *  @brief Non-blocking exclusive access to the beat grid.
-     *
-     *  ``Held()`` is false when another thread had it — the caller then does
-     *  nothing at all. Never waits, never allocates. ``.qlist``'s and
-     *  ``.seq``'s ``storeGuard``, for the reason both give: this object is
-     *  reachable from the control thread and from a rendering graph alike, a
-     *  mutex is out on the second of those, and there is no single writer to
-     *  build a seqlock around.
-     */
-    class storeGuard {
-    public:
-      explicit storeGuard(std::atomic<bool>& flag)
-        : flag_(flag), held_(!flag.exchange(true, std::memory_order_acquire)) {}
-      ~storeGuard() {
-        if (held_) flag_.store(false, std::memory_order_release);
-      }
-      storeGuard(const storeGuard&) = delete;
-      storeGuard& operator=(const storeGuard&) = delete;
-      storeGuard(storeGuard&&) = delete;
-      storeGuard& operator=(storeGuard&&) = delete;
-
-      bool Held() const {
-        return held_;
-      }
-
-    private:
-      std::atomic<bool>& flag_;
-      bool held_;
-    };
+    friend class askGuard<gMetro>;
+    using storeGuard = askGuard<gMetro>::hold;
 
     // What the timer calls. A free function and a context rather than a
     // `std::function` because building one of those is an allocation, and the
@@ -377,7 +352,7 @@ namespace YSE {
     // Start / stop the millisecond timer, deferring the `timerThread` call to
     // the background pool when this handler is on the audio callback and making
     // it inline when it is not (issue #718).
-    void StartMillis(timerThread::millisec ms, YSE::THREAD thread);
+    void StartMillis(YSE::THREAD thread);
     void StopMillis(YSE::THREAD thread);
 
     // Push the current `period` onto the running timer, if any. No-op when the
@@ -398,23 +373,26 @@ namespace YSE {
     // Stop whichever engine is running, both of them being idempotent to stop.
     void StopRun(YSE::THREAD thread);
 
-    // Begin a run on the bound domain clock: take the baseline, arm the first
-    // wakeup, and bang. `bound` is non-zero and `PeriodBeats()` positive.
-    void StartBeats(clockBridge::Handle bound, YSE::THREAD thread);
+    // Bring the grid and the wakeup in line with what the messages stored: whether
+    // there is a run, on which clock and at which interval. Guard held, by the thread
+    // of the message or by the one that it collided with (issue #1700).
+    void Arrange(unsigned what);
+
+    // Put bang 0 on the current beat of `runClock`. Guard held.
+    void TakeGrid();
+
+    // Put bang 0 where the clock was found, when that was after the start. Guard held.
+    void FindBase();
 
     // Arm the next wakeup at the *absolute* next grid point rather than one
     // interval from here, which is half of what keeps the run from drifting;
     // the other half is that the delivery reads its bang count off the clock.
     // Guard held. Falls back to a plain interval while the binding has not
     // resolved, there being no beat yet to measure a grid point from.
-    void ArmNext(clockBridge::Handle bound);
+    void ArmNext();
 
     // Drop the pending wakeup, if there is one. Guard held.
     void CancelWakeup();
-
-    // Rebase the grid at the current beat and re-arm — a beat interval change
-    // under a running metro, which keeps the phase rather than re-triggering.
-    void RetimeBeats();
 
     // Max's interval in milliseconds, and the first creation argument.
     aInt period;
@@ -425,9 +403,10 @@ namespace YSE {
     aFlt periodbeats;
 
     // The domain clock `clock <name>` bound, or 0 for Max's millisecond clock
-    // (issue #705). A patcher-owned binding handle rather than a name: the
-    // bridge never releases one, so it stays valid for the life of the patcher.
-    // Atomic because a `clock` message and a wakeup are not on the same thread.
+    // (issue #705). Only a start reads it; the run then counts on `runClock`. A
+    // patcher-owned binding handle rather than a name: the bridge never releases
+    // one, so it stays valid for the life of the patcher. Atomic because a `clock`
+    // message and a start may be on two threads.
     std::atomic<clockBridge::Handle> binding{0};
 
     // This object's slot in the process-wide timer bridge (issue #718), or 0
@@ -444,16 +423,25 @@ namespace YSE {
     // own flag because a wakeup that finds the metro stopped must not re-arm.
     std::atomic<bool> beatOn{false};
 
+    // What the last start on beats asked for: the clock, and the interval in case a
+    // plain number replaces it before the grid is built.
+    std::atomic<clockBridge::Handle> startClock{0};
+    std::atomic<double> startBeats{0.0};
+
+    // Whether the millisecond run is on, in the copy a synth voice plays.
+    std::atomic<bool> tickerOn{false};
+
     // The beat grid, guarded: written by the toggle and list inlets on whichever
     // thread dispatched them and by a wakeup on the audio thread.
-    std::atomic<bool> busy{false};
+    askGuard<gMetro> busy{*this};
+    // The binding this run started on. The grid is beats of this clock, so a `clock`
+    // message does not change it under the run (issue #1698).
+    clockBridge::Handle runClock = 0;
     // The beat bang 0 of this run stood on, and whether it has been taken yet —
-    // it cannot be while the binding is unresolved, so the first wakeup that
-    // finds a clock takes the beat it was found at.
+    // it cannot be while the binding is unresolved, so that is done when the clock
+    // was found, with the beat it was found at.
     double beatBase = 0.0;
     bool beatBased = false;
-    // The binding that was unresolved when `beatBased` was last false.
-    clockBridge::Handle awaited = 0;
     // The interval the current grid is built on. Compared against the live
     // `periodbeats` at every wakeup, which is how the SetParams route reaches a
     // running metro — `Bang()`'s ApplyPeriod, for the beat clock.

@@ -22,6 +22,9 @@
 // And the order in which the bus has what two patchers sent in the same block (issue
 // #1690). Nobody waits for that.
 //
+// Every value arrives there too, however many render threads there are or have been
+// (issue #1696).
+//
 // And the tempo of a clock that two patchers set in the same block (issue #1694).
 //
 // And the block in which a ~sfplay plays what another patch changed in its ~sflist
@@ -42,6 +45,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <fstream>
+#include <memory>
 #include <optional>
 #include <string>
 #include <thread>
@@ -53,6 +57,7 @@
 
 #include "yse.hpp"
 #include "dsp/dspObject.hpp"
+#include "dsp/patcherInsert.hpp"
 #include "dsp/sampling/sampleBuffer.hpp"
 #include "headers/constants.hpp"
 #include "internal/global.h"
@@ -544,11 +549,12 @@ namespace {
     return heard;
   }
 
-  // An insert of each of two sounds, after what they play. In the block that says so,
-  // each stays there until the other one is there too. That takes two threads, and no
-  // sound that waits for the end of the other.
+  // An insert of each of two sounds or more, after what they play. In the block that
+  // says so, each stays there until the other ones are there too. That takes a thread
+  // for each, and no sound that waits for the end of another.
   struct Meeting final : YSE::DSP::dspObject {
     struct Place {
+      int all = 2;
       std::atomic<bool> open{false};
       std::atomic<int> there{0};
       std::atomic<int> met{0};
@@ -560,9 +566,11 @@ namespace {
       if (!place.open) return;
       ++place.there;
       const auto end = std::chrono::steady_clock::now() + std::chrono::seconds(5);
-      while (place.there < 2 && std::chrono::steady_clock::now() < end)
-        std::this_thread::yield();
-      if (place.there >= 2) ++place.met;
+      // Asleep, for the threads that still have to get here: there can be many more
+      // of them than cores.
+      while (place.there < place.all && std::chrono::steady_clock::now() < end)
+        std::this_thread::sleep_for(std::chrono::microseconds(50));
+      if (place.there >= place.all) ++place.met;
     }
   };
 
@@ -816,6 +824,89 @@ namespace {
     LetGo();
     return place.met;
   }
+
+  // ---- Many threads that send on the bus (issue #1696) ----
+
+  // More threads than the bus used to have a queue for.
+  int MoreThanTheCores() {
+    return static_cast<int>(std::max(std::thread::hardware_concurrency(), 4u)) + 8;
+  }
+
+  // Sounds of a patch that each send a number in the block that has it, and what the
+  // bus gives of it. All render at the same time in that block, so with as many
+  // threads as sounds each thread sends one.
+  struct Crowd {
+    static constexpr const char* NAME = "crowd1696";
+
+    Meeting::Place place;
+    std::vector<std::unique_ptr<YSE::channel>> channels;
+    std::vector<std::unique_ptr<Sharer>> sounds;
+    std::vector<std::unique_ptr<Meeting>> inserts;
+    std::vector<int> sent;
+    YSE::INTERNAL::TapHandle tap;
+
+    explicit Crowd(int size) {
+      place.all = size;
+      tap = YSE::INTERNAL::Bus().subscribeTap(
+          std::string("patcher.") + NAME,
+          [this](const std::string&, const YSE::INTERNAL::BusValue& value) {
+            const int* const number = std::get_if<int>(&value);
+            sent.push_back(number == nullptr ? -1 : *number);
+          });
+      for (int i = 0; i < size; ++i) {
+        if (i % PER_CHANNEL == 0) {
+          channels.push_back(std::make_unique<YSE::channel>());
+          channels.back()->create(("crowd" + std::to_string(i)).c_str(), YSE::ChannelMaster());
+        }
+        sounds.push_back(std::make_unique<Sharer>(
+            [](YSE::patcher& patch) { return patch.CreateObject(".s", "tune"); }, NAME));
+        inserts.push_back(std::make_unique<Meeting>(place));
+        sounds.back()->sound.create(sounds.back()->patch, channels.back().get());
+        sounds.back()->sound.relative(true);
+        sounds.back()->sound.play();
+        sounds.back()->sound.setDSP(inserts.back().get());
+      }
+      LetGo();
+    }
+    ~Crowd() {
+      YSE::INTERNAL::Bus().unsubscribeTap(tap);
+      for (const auto& sound : sounds)
+        sound->sound.setDSP(nullptr);
+      sounds.clear();
+      channels.clear();
+      LetGo();
+    }
+    Crowd(const Crowd&) = delete;
+    Crowd& operator=(const Crowd&) = delete;
+    Crowd(Crowd&&) = delete;
+    Crowd& operator=(Crowd&&) = delete;
+
+    // The next block, in which the sounds send FROM, FROM + 1 and so on. With `meet`
+    // they are all there at once: false when they were not. With `elsewhere`, a new
+    // thread calls renderOffline().
+    bool Block(int from, bool meet, bool elsewhere = false) {
+      for (std::size_t i = 0; i < sounds.size(); ++i)
+        sounds[i]->patch.PassData(from + static_cast<int>(i), "go");
+      place.there = 0;
+      place.met = 0;
+      place.open = meet;
+      if (elsewhere)
+        std::thread([] { YSE::System().renderOffline(1); }).join();
+      else
+        YSE::System().renderOffline(1);
+      place.open = false;
+      return !meet || place.met == place.all;
+    }
+
+    // What was sent since the last time.
+    std::vector<int> Sent() {
+      YSE::System().update();
+      return std::exchange(sent, {});
+    }
+
+  private:
+    static constexpr int PER_CHANNEL = 8; // a channel renders up to 16 at the same time
+  };
 
 } // namespace
 
@@ -1312,14 +1403,10 @@ TEST_SUITE("lifecycle") {
     YSE::System().close(); // normalize to a closed engine
     const int threads = YSE::System().renderThreads();
     if (!YSE::System().initOffline()) return; // no offline device on this host
-    YSE::System().close();
     // Two sounds are too little work to wake a render thread for.
     YSE::INTERNAL::Global().renderer().setSerialGating(false);
 
-    // Each in a session of its own: the bus has a place for a few more threads than
-    // there are cores, and one that has ended keeps its place until the session is over.
     const auto check = [](Act first, Act second) {
-      REQUIRE(YSE::System().initOffline());
       YSE::System().renderThreads(0);
       OnBus reference = PlaySenders(first, second, Pace{0, 0});
       CHECK(First(reference.heard) >= 0);
@@ -1335,7 +1422,6 @@ TEST_SUITE("lifecycle") {
           CHECK(same);
         }
       }
-      YSE::System().close();
       return reference;
     };
 
@@ -1352,7 +1438,6 @@ TEST_SUITE("lifecycle") {
     CHECK(many.sent.size() < 3000);
 
     // And they render at the same time.
-    REQUIRE(YSE::System().initOffline());
     YSE::System().renderThreads(3);
     {
       Sharer one(Sends<1>, SENDS_AS);
@@ -1366,6 +1451,136 @@ TEST_SUITE("lifecycle") {
     }
     LetGo();
 
+    YSE::INTERNAL::Global().renderer().setSerialGating(true);
+    YSE::System().renderThreads(threads);
+    YSE::System().close();
+  }
+
+  TEST_CASE(
+      "lifecycle: what patches send arrives after many changes of the threads (issue #1696)") {
+    YSE::System().close(); // normalize to a closed engine
+    const int threads = YSE::System().renderThreads();
+    if (!YSE::System().initOffline()) return; // no offline device on this host
+    // The sounds are too little work to wake a render thread for.
+    YSE::INTERNAL::Global().renderer().setSerialGating(false);
+    {
+      Crowd crowd(3);
+      YSE::System().renderThreads(0);
+      crowd.Block(0, false);
+      const std::vector<int> order = crowd.Sent();
+      REQUIRE(order.size() == 3);
+
+      // Each change ends the threads that sent in the one before.
+      int complete = 0;
+      const int changes = MoreThanTheCores();
+      for (int i = 0; i < changes; ++i) {
+        YSE::System().renderThreads(i % 2 == 0 ? 2 : 3);
+        const bool met = crowd.Block(0, true);
+        if (met && crowd.Sent() == order) ++complete;
+      }
+      CHECK(complete == changes);
+
+      // What is still in the queues when the threads change comes first.
+      std::vector<int> expected;
+      for (int i = 0; i < 6; ++i) {
+        YSE::System().renderThreads(i % 2 == 0 ? 2 : 4);
+        CHECK(crowd.Block(i * 10, true));
+        for (const int number : order)
+          expected.push_back(i * 10 + number);
+      }
+      CHECK(crowd.Sent() == expected);
+    }
+    YSE::INTERNAL::Global().renderer().setSerialGating(true);
+    YSE::System().renderThreads(threads);
+    YSE::System().close();
+  }
+
+  TEST_CASE("lifecycle: what patches send arrives with as many threads as can be (issue #1696)") {
+    YSE::System().close(); // normalize to a closed engine
+    const int threads = YSE::System().renderThreads();
+    if (!YSE::System().initOffline()) return; // no offline device on this host
+    YSE::INTERNAL::Global().renderer().setSerialGating(false);
+    constexpr int MOST = YSE::INTERNAL::renderScheduler::MAX_WORKERS;
+    YSE::System().maxSounds(2 * MOST);
+    {
+      Crowd crowd(MOST + 1); // with the thread that calls renderOffline()
+      YSE::System().renderThreads(0);
+      crowd.Block(0, false);
+      const std::vector<int> order = crowd.Sent();
+      REQUIRE(order.size() == static_cast<std::size_t>(MOST) + 1);
+
+      // In a session that has them all of a sudden, and in one that starts with them.
+      YSE::System().renderThreads(MOST);
+      CHECK(crowd.Block(0, true));
+      CHECK(crowd.Sent() == order);
+    }
+    YSE::System().close();
+    REQUIRE(YSE::System().initOffline());
+    CHECK(YSE::System().activeRenderThreads() == MOST);
+    YSE::System().maxSounds(2 * MOST);
+    {
+      Crowd crowd(MOST + 1);
+      CHECK(crowd.Block(0, true));
+      CHECK(crowd.Sent().size() == static_cast<std::size_t>(MOST) + 1);
+    }
+    YSE::INTERNAL::Global().renderer().setSerialGating(true);
+    YSE::System().renderThreads(threads);
+    YSE::System().close();
+  }
+
+  // A device has a new thread for its callback each time it starts.
+  TEST_CASE("lifecycle: what patches send arrives from every thread that renders (issue #1696)") {
+    YSE::System().close(); // normalize to a closed engine
+    const int threads = YSE::System().renderThreads();
+    if (!YSE::System().initOffline()) return; // no offline device on this host
+    YSE::INTERNAL::Global().renderer().setSerialGating(false);
+    const int changes = MoreThanTheCores();
+    {
+      YSE::System().renderThreads(1);
+      Crowd crowd(2);
+      crowd.Block(0, false);
+      const std::vector<int> order = crowd.Sent();
+      REQUIRE(order.size() == 2);
+
+      int complete = 0;
+      for (int i = 0; i < changes; ++i) {
+        const bool met = crowd.Block(0, true, true);
+        if (met && crowd.Sent() == order) ++complete;
+      }
+      CHECK(complete == changes);
+
+      // A thread goes on where the one before it was.
+      std::vector<int> expected;
+      for (int i = 0; i < 4; ++i) {
+        CHECK(crowd.Block(i * 10, true, true));
+        for (const int number : order)
+          expected.push_back(i * 10 + number);
+      }
+      CHECK(crowd.Sent() == expected);
+    }
+    {
+      // An insert that its sound has just let go gets what was sent to it after the
+      // block, when no sound renders.
+      YSE::System().renderThreads(0);
+      Crowd host(1);
+      YSE::patcher patch;
+      patch.create(1);
+      patch.name(Crowd::NAME);
+      patch.Connect(patch.CreateObject(".r", "go"), 0, patch.CreateObject(".s", "tune"), 0);
+      YSE::DSP::patcherInsert insert(patch);
+      int complete = 0;
+      for (int i = 0; i < changes; ++i) {
+        host.sounds[0]->sound.setDSP(&insert);
+        LetGo();
+        host.sounds[0]->sound.setDSP(nullptr);
+        YSE::System().update();
+        patch.PassData(i, "go");
+        CHECK(host.Sent().empty()); // it waits for the block
+        std::thread([] { YSE::System().renderOffline(1); }).join();
+        if (host.Sent() == std::vector<int>{i}) ++complete;
+      }
+      CHECK(complete == changes);
+    }
     YSE::INTERNAL::Global().renderer().setSerialGating(true);
     YSE::System().renderThreads(threads);
     YSE::System().close();

@@ -2,6 +2,7 @@
 #pragma once
 
 #include "../pObject.h"
+#include "askGuard.h"
 #include "clockBridge.h"
 #include "messageScheduler.h"
 #include <atomic>
@@ -137,10 +138,12 @@ namespace YSE {
      *  thing that needs the manager's mutex is creating a clock and this object
      *  does not create one.
      *
-     *  The wakeup state is guarded by ``.metro``'s non-blocking ``busy`` exchange,
-     *  whose loser does nothing rather than waiting: this object is reachable from
-     *  the control thread and from a rendering graph alike, a mutex is out on the
-     *  second of those, and there is no single writer to build a seqlock around.
+     *  The wakeup state has ``.metro``'s ``askGuard``, for which nobody waits: this
+     *  object is reachable from the control thread and from a rendering graph
+     *  alike. A message stores its time, its clock or whether to watch, and the
+     *  thread that has the guard arms the object afresh with them, on letting go
+     *  when another one had it. A wakeup that finds the guard held comes again in
+     *  the next block, unless the object was armed afresh (issue #1702).
      */
     PATCHER_CLASS(gTimepoint, YSE::OBJ::G_TIMEPOINT)
     _NO_MESSAGES
@@ -193,35 +196,7 @@ namespace YSE {
     void DeliverDeferred(const deferredMessage& msg, YSE::THREAD thread) override;
 
   private:
-    /**
-     *  @brief Non-blocking exclusive access to the wakeup state.
-     *
-     *  ``Held()`` is false when another thread had it — the caller then does
-     *  nothing at all. Never waits, never allocates. ``.metro``'s ``storeGuard``,
-     *  for the reason it gives: a message handler may be on the audio callback,
-     *  so a mutex is out, and both the control thread and a delivery write this
-     *  state, so there is no single writer to build a seqlock around.
-     */
-    class storeGuard {
-    public:
-      explicit storeGuard(std::atomic<bool>& flag)
-        : flag_(flag), held_(!flag.exchange(true, std::memory_order_acquire)) {}
-      ~storeGuard() {
-        if (held_) flag_.store(false, std::memory_order_release);
-      }
-      storeGuard(const storeGuard&) = delete;
-      storeGuard& operator=(const storeGuard&) = delete;
-      storeGuard(storeGuard&&) = delete;
-      storeGuard& operator=(storeGuard&&) = delete;
-
-      bool Held() const {
-        return held_;
-      }
-
-    private:
-      std::atomic<bool>& flag_;
-      bool held_;
-    };
+    friend class askGuard<gTimepoint>;
 
     // Max's `clock <name>` / bare `clock`, through the patcher's bridge. Binds
     // wait-free on whichever thread the message arrived on; a name that does not
@@ -229,13 +204,13 @@ namespace YSE {
     // where it was, silently, since this may be the audio thread.
     void SetClock(const char* name, std::size_t length);
 
-    // Start watching from scratch: drop whatever is armed and take a new arm at
-    // the current target. Takes the guard; a caller that loses it does nothing,
-    // the thread holding it arming whatever it decides on.
+    // Start watching from scratch, after a change of the time, the clock or
+    // `active`: here, or on the thread that has the guard.
     void Rearm();
 
-    // Rearm's body, guard held.
-    void RearmLocked();
+    // Drops whatever is armed and takes a new arm at the current target, or
+    // brings back a wakeup that found the guard held. Guard held.
+    void Arrange(unsigned what);
 
     // Drop the pending wakeup, if there is one. Guard held.
     void CancelWakeup();
@@ -264,13 +239,14 @@ namespace YSE {
     std::atomic<clockBridge::Handle> binding{0};
 
     // Whether a wakeup is outstanding and wanted. Written only under the guard,
-    // read from anywhere — a delivery that finds it false was cancelled by a
-    // thread that could not take the guard, and drops rather than banging.
+    // read from anywhere.
     std::atomic<bool> armed{false};
 
-    // The wakeup state, guarded: written by the inlet on whichever thread
+    // The wakeup state below is written by the inlet on whichever thread
     // dispatched it and by a delivery on the audio thread.
-    std::atomic<bool> busy{false};
+    askGuard<gTimepoint> busy{*this};
+    // The number of the last arm: a wakeup with another one was cancelled too late.
+    int arm = 0;
     // The wakeup this object is waiting on, or 0. One clock per object.
     messageScheduler::Handle pending = 0;
     // Whether this arm has seen the clock yet. False for the baseline probe an

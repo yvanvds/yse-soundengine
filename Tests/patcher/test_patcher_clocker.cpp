@@ -52,6 +52,7 @@
 #include <mutex>
 #include <string>
 #include <thread>
+#include <utility>
 #include <vector>
 
 #include "clock/clockManager.h"
@@ -70,6 +71,7 @@
 #include "support/alloc_probe.hpp"
 #include "support/pool_blocker.hpp"
 #include "support/timer_pacing.hpp"
+#include "support/together.hpp"
 
 using namespace std::chrono_literals;
 
@@ -1414,6 +1416,81 @@ TEST_SUITE("clock") {
     CHECK(rig.ms.values.size() == 1);
 
     DropClock("ck.unbind");
+  }
+
+  TEST_CASE("clocker: a 'clock' message during a wakeup moves the run to that clock (#1699)") {
+    // The message comes from this thread while another one renders the block in which a
+    // report is due. The reports go on, one per interval of the new clock, with the beats
+    // since the message, also when the old clock stops at once.
+    auto& mgr = YSE::CLOCK::Manager();
+    MakeClock("ck.ahead");
+    mgr.update(5000.f); // beat 10,000
+    MakeClock("ck.behind");
+    {
+      ClockRig rig(std::to_string(kNeverFires));
+      rig.Send("8n", 1); // a report per block
+      rig.Bind("ck.ahead");
+      rig.Bind("ck.behind");
+      rig.Start();
+      rig.Steps(3);
+      REQUIRE(rig.beats.values == std::vector<double>{0.5, 1.0, 1.5});
+
+      std::string from = "ck.behind";
+      std::string to = "ck.ahead";
+      double last = 2.0; // what the old clock has in the block of the message
+      int wrong = 0;
+      TestHelpers::Together together([&rig] { rig.patcher.Calculate(YSE::T_DSP); });
+      for (int round = 0; round < 20000; round++) {
+        rig.ms.values.clear();
+        rig.beats.values.clear();
+        const std::string message = "clock " + to;
+        mgr.update(kStepSeconds);
+        together(round % 256, [&] {
+          if (round % 4 > 1) rig.Send("clock"); // first off the clock
+          rig.Send(message);
+        });
+        // At most the report of the old clock, or one that read the new clock already.
+        bool right = rig.ms.values.size() <= 1 && rig.beats.values.size() <= rig.ms.values.size();
+        for (const double beats : rig.beats.values)
+          right = right && (beats == last || beats == 0.0);
+
+        mgr.setTempo(from, 0.f, 0.f);
+        rig.beats.values.clear();
+        rig.Steps(2);
+        right = right && rig.beats.values == std::vector<double>{0.5, 1.0};
+        if (!right) wrong++;
+        CHECK(rig.patcher.Scheduler()->PendingCount() == 1);
+
+        mgr.setTempo(from, kTempo, 0.f);
+        std::swap(from, to);
+        last = 1.5;
+      }
+      CHECK(wrong == 0);
+    }
+    DropClock("ck.ahead");
+    DropClock("ck.behind");
+  }
+
+  TEST_CASE("clocker: a 'clock' message leaves a beat run its interval (#1699)") {
+    // A plain number sets the interval of the next run. The one that is on keeps its
+    // beats, on the new clock too.
+    MakeClock("ck.first");
+    MakeClock("ck.next");
+    {
+      ClockRig rig(std::to_string(kNeverFires));
+      rig.Send("4n", 1);
+      rig.Bind("ck.first");
+      rig.Start();
+      rig.obj->SetIntData(1, kNeverFires);
+      rig.Steps(2);
+      REQUIRE(rig.beats.values == std::vector<double>{1.0});
+
+      rig.Bind("ck.next");
+      rig.Steps(4);
+      CHECK(rig.beats.values == std::vector<double>{1.0, 1.0, 2.0});
+    }
+    DropClock("ck.first");
+    DropClock("ck.next");
   }
 
   TEST_CASE("clocker: it never creates a clock, and starts when one appears (#725)") {

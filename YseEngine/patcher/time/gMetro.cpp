@@ -159,7 +159,7 @@ CONSTRUCT() {
 // tweak does not re-trigger whatever the bang drives.
 //
 // The beat clock (issue #705) covers the same two routes the same way:
-// RetimeBeats is the eager one, and a wakeup comparing the live `periodbeats`
+// Arrange is the eager one, and a wakeup comparing the live `periodbeats`
 // against the grid's `gridBeats` is the SetParams one.
 
 timerThread::millisec gMetro::Interval() const {
@@ -196,7 +196,7 @@ void gMetro::EnterVoiceCopy() {
   timerSlot = 0;
 }
 
-void gMetro::StartMillis(timerThread::millisec ms, YSE::THREAD thread) {
+void gMetro::StartMillis(YSE::THREAD thread) {
   if (timerSlot == 0 && !InVoiceCopy()) return;
 
   // Inside this object's own timer callback the right amount of work is none
@@ -214,8 +214,8 @@ void gMetro::StartMillis(timerThread::millisec ms, YSE::THREAD thread) {
     return;
   }
   if (InVoiceCopy()) {
-    storeGuard guard(busy);
-    if (guard.Held()) ticker.Start(Scheduler(), this, static_cast<int>(ms));
+    tickerOn.store(true, std::memory_order_relaxed);
+    busy.Ask(asked::START);
     return;
   }
 
@@ -223,10 +223,14 @@ void gMetro::StartMillis(timerThread::millisec ms, YSE::THREAD thread) {
   // object has always promised; on it, the arming is a wait-free request and
   // the pool does the locking part a hop later. Max's immediate bang is *not*
   // deferred with it — the caller sends it either way.
+  const timerThread::millisec ms = Interval();
   if (OnAudioThread(thread))
     TimerBridge().RequestStart(timerSlot, ms);
   else
     TimerBridge().ApplyStart(timerSlot, ms);
+  // Another thread set a new interval meanwhile, and this start put the old one back
+  // (issue #1700).
+  if (Interval() != ms) ApplyPeriod(thread);
 }
 
 void gMetro::StopMillis(YSE::THREAD thread) {
@@ -242,8 +246,8 @@ void gMetro::StopMillis(YSE::THREAD thread) {
     return;
   }
   if (InVoiceCopy()) {
-    storeGuard guard(busy);
-    if (guard.Held()) ticker.Stop(Scheduler());
+    tickerOn.store(false, std::memory_order_relaxed);
+    busy.Ask(asked::STOP);
     return;
   }
 
@@ -262,18 +266,24 @@ void gMetro::StopMillis(YSE::THREAD thread) {
 
 void gMetro::ApplyPeriod(YSE::THREAD thread) {
   if (InVoiceCopy()) {
-    storeGuard guard(busy);
-    if (guard.Held()) ticker.Retime(Scheduler(), this, static_cast<int>(Interval()));
+    busy.Ask(asked::RETIME);
     return;
   }
   if (timerSlot == 0) return;
   // A retime is the one of the three that may go straight through the bridge
   // from inside the callback: it never writes `wantOn`, so it cannot resurrect a
   // stopped metro, and only the *blocking* route has to be avoided there.
-  if (OwnBangFrame(this) != nullptr || OnAudioThread(thread))
-    TimerBridge().RequestPeriod(timerSlot, Interval());
-  else
-    TimerBridge().ApplyPeriod(timerSlot, Interval());
+  const bool wait = OwnBangFrame(this) == nullptr && !OnAudioThread(thread);
+  timerThread::millisec ms = 0;
+  do {
+    ms = Interval();
+    if (wait)
+      TimerBridge().ApplyPeriod(timerSlot, ms);
+    else
+      TimerBridge().RequestPeriod(timerSlot, ms);
+    // Again when another thread set yet another one meanwhile, or the older of the
+    // two could be the one that stays (issue #1700).
+  } while (Interval() != ms);
 }
 
 // ─── the domain clock (issue #705) ──────────────────────────────────────────
@@ -288,8 +298,8 @@ const char* gMetro::ClockName() const {
 
 void gMetro::SetClock(const char* name, std::size_t length) {
   // Max's bare `clock`: back to "Max's regular millisecond clock". A run in
-  // progress keeps the engine it started on — the unit of a run is fixed at the
-  // toggle — so this reaches the next start.
+  // progress keeps the engine and the clock it started on (`runClock`), so this
+  // reaches the next start, as a name does (issue #1698).
   if (name == nullptr || length == 0) {
     binding.store(0, std::memory_order_relaxed);
     return;
@@ -318,17 +328,17 @@ void gMetro::CancelWakeup() {
   pending = 0;
 }
 
-void gMetro::ArmNext(clockBridge::Handle bound) {
+void gMetro::ArmNext() {
   messageScheduler* scheduler = Scheduler();
   if (scheduler == nullptr) return;
 
   CancelWakeup();
-  if (!beatBased) awaited = bound;
+  FindBase();
 
   double ahead = gridBeats;
   const clockBridge* clocks = Clocks();
   double beat = 0.0;
-  if (beatBased && clocks != nullptr && clocks->Beat(bound, beat)) {
+  if (beatBased && clocks != nullptr && clocks->Beat(runClock, beat)) {
     // The *absolute* next grid point, not one interval from here. A delivery
     // lands at the first audio block boundary at or after its deadline, so
     // asking for a fixed interval every time would hand back that overshoot on
@@ -346,82 +356,84 @@ void gMetro::ArmNext(clockBridge::Handle bound) {
   // An unresolved binding leaves `ahead` at one plain interval, which the
   // scheduler baselines at the beat the binding resolves on: the run starts
   // when the clock starts existing.
-  pending = scheduler->ScheduleBangOnClock(this, 0, bound, ahead);
+  pending = scheduler->ScheduleBangOnClock(this, 0, runClock, ahead);
 }
 
-void gMetro::StartBeats(clockBridge::Handle bound, YSE::THREAD thread) {
-  {
-    storeGuard guard(busy);
-    // Losing the guard means another thread is inside the grid right now. This
-    // run does not start rather than starting on a half-written one; that other
-    // thread is a toggle or a retime, and it arms whatever it decides on.
-    if (!guard.Held()) {
-      beatOn.store(false, std::memory_order_relaxed);
-      return;
-    }
-
-    gridBeats = PeriodBeats();
-    emitted = 0;
-    beatBased = false;
-    const clockBridge* clocks = Clocks();
-    double beat = 0.0;
-    // Bang 0 stands on the beat this toggle landed on, so the run begins where
-    // the message did. An unresolved binding has no beat to take; the first
-    // wakeup then takes the beat the clock was found at — messageScheduler's
-    // ResolveBeat rule, for the same reason.
-    if (clocks != nullptr && clocks->Beat(bound, beat)) {
-      beatBase = beat;
-      beatBased = true;
-    }
-    ArmNext(bound);
-  }
-
-  // Max's metro bangs the moment it is started, on either clock. Sent outside
-  // the guard: a patch that wires this outlet back into this object must not
-  // find the grid held.
-  outputs[0].SendBang(thread);
-}
-
-void gMetro::RetimeBeats() {
-  if (!beatOn.load(std::memory_order_relaxed)) return;
-  const clockBridge::Handle bound = binding.load(std::memory_order_relaxed);
-  if (bound == 0) return;
-
-  const double interval = PeriodBeats();
-  // The interval stopped being tempo-relative. The unit of a run is fixed at
-  // the toggle, so the grid stays where it is and the millisecond interval
-  // takes effect at the next start.
-  if (!(interval > 0.0)) return;
-
-  storeGuard guard(busy);
-  if (!guard.Held()) return;
-  if (interval == gridBeats) return;
-
+void gMetro::TakeGrid() {
+  emitted = 0;
+  beatBased = false;
   const clockBridge* clocks = Clocks();
   double beat = 0.0;
-  if (clocks != nullptr && clocks->Beat(bound, beat)) {
+  // An unresolved binding has no beat to take: FindBase.
+  if (clocks != nullptr && clocks->Beat(runClock, beat)) {
+    beatBase = beat;
+    beatBased = true;
+  }
+  ArmNext();
+}
+
+void gMetro::FindBase() {
+  const clockBridge* clocks = Clocks();
+  if (beatBased || clocks == nullptr || !clocks->Resolved(runClock)) return;
+  // The run started before its clock resolved. Bang 0 stands where the clock was
+  // found, which is what the first wakeup is counted from; taking the beat of that
+  // wakeup would skip a bang (issue #1692).
+  beatBase = clocks->ResolveBeat(runClock);
+  beatBased = true;
+  emitted = 0;
+}
+
+void gMetro::Arrange(unsigned what) {
+  const bool beats = beatOn.load(std::memory_order_relaxed);
+  if (InVoiceCopy()) {
+    const int ms = static_cast<int>(Interval());
+    if (beats || !tickerOn.load(std::memory_order_relaxed))
+      ticker.Stop(Scheduler());
+    else if ((what & asked::START) != 0)
+      ticker.Start(Scheduler(), this, ms);
+    else if ((what & asked::RETIME) != 0)
+      ticker.Retime(Scheduler(), this, ms);
+    if ((what & asked::WAKEUP) != 0) ticker.Again(Scheduler(), this);
+  }
+
+  if (!beats) {
+    CancelWakeup();
+    return;
+  }
+
+  // 0 when the interval stopped being tempo-relative. The unit of a run is fixed at
+  // the toggle, so the grid then stays as it is and the millisecond interval takes
+  // effect at the next start.
+  const double interval = PeriodBeats();
+  if ((what & asked::START) != 0) {
+    // The run begins where the message did.
+    runClock = startClock.load(std::memory_order_relaxed);
+    gridBeats = interval > 0.0 ? interval : startBeats.load(std::memory_order_relaxed);
+    TakeGrid();
+    return;
+  }
+  // No grid yet: a first start on another thread is about to ask for it.
+  if (runClock == 0) return;
+  if (interval > 0.0 && interval != gridBeats) {
     // Rebase rather than rescale: #625's rule for the millisecond path is that
     // retiming keeps the phase and does not re-trigger, and measuring the new
     // grid from *here* is what that means on a beat clock. The bang already
-    // emitted at this instant is not emitted again, `emitted` starting at 0
-    // against a base that has just moved to now.
-    beatBase = beat;
-    beatBased = true;
-    emitted = 0;
+    // emitted at this instant is not emitted again.
+    gridBeats = interval;
+    TakeGrid();
+    return;
   }
-  gridBeats = interval;
-  ArmNext(bound);
+  if ((what & asked::WAKEUP) != 0) {
+    // Due already, so it comes again in the next block. Unless there is a newer one.
+    const messageScheduler* scheduler = Scheduler();
+    if (scheduler != nullptr && !scheduler->Pending(pending)) ArmNext();
+  }
 }
 
 void gMetro::StopRun(YSE::THREAD thread) {
   StopMillis(thread);
-
   beatOn.store(false, std::memory_order_relaxed);
-  storeGuard guard(busy);
-  // A lost guard leaves the wakeup armed; it finds `beatOn` false and stops
-  // there, which is why that flag is outside the guard.
-  if (!guard.Held()) return;
-  CancelWakeup();
+  busy.Ask(asked::STOP);
 }
 
 INT_IN(Toggle) {
@@ -433,7 +445,8 @@ INT_IN(Toggle) {
 
   // Which engine this run uses is decided here, once, and does not change under
   // it (issue #705).
-  if (PeriodBeats() > 0.0) {
+  const double interval = PeriodBeats();
+  if (interval > 0.0) {
     const clockBridge::Handle bound = binding.load(std::memory_order_relaxed);
     // A tempo-relative interval with no clock bound has nothing to be measured
     // against — this patcher has no transport for a note value to fall back on
@@ -441,16 +454,18 @@ INT_IN(Toggle) {
     // would be a metronome at a tempo nobody asked for; a later `clock <name>`
     // makes the next toggle work.
     if (bound == 0) return;
+    startClock.store(bound, std::memory_order_relaxed);
+    startBeats.store(interval, std::memory_order_relaxed);
     beatOn.store(true, std::memory_order_relaxed);
-    StartBeats(bound, thread);
-    return;
+    busy.Ask(asked::START);
+  } else {
+    StartMillis(thread);
   }
-
-  StartMillis(Interval(), thread);
   // Max's metro bangs the moment it is started, on either engine. Sent with the
-  // tag this dispatch carried, exactly as StartBeats does, rather than through
-  // Bang() — that one is the *timer thread's* entry point, and it hard-codes
-  // T_GUI because that is the right reading there and nowhere else.
+  // tag this dispatch carried, rather than through Bang() — that one is the
+  // *timer thread's* entry point, and it hard-codes T_GUI because that is the
+  // right reading there and nowhere else. And sent outside the guard: a patch
+  // that wires this outlet back into this object must not find the grid held.
   outputs[0].SendBang(thread);
 }
 
@@ -544,7 +559,7 @@ LIST_IN(ListIn) {
   double beats = 0.0;
   if (ReadBeatTime(value.c_str() + begin, value.size() - begin, beats)) {
     periodbeats = (Flt)beats;
-    RetimeBeats();
+    busy.Ask(asked::RETIME);
     return;
   }
 
@@ -570,6 +585,10 @@ void gMetro::StopTimer() {
 }
 
 void gMetro::Bang() {
+  // Two starts on two threads, one on each engine: the one on beats is the run
+  // (issue #1700). The timer goes with the next stop.
+  if (beatOn.load(std::memory_order_relaxed)) return;
+
   // Timer thread, inside `timer.func()`. Marked as such for the whole frame
   // (issue #721): the send below can come back round to this object's own
   // Toggle, where waiting on this callback's completion — which is what the
@@ -607,8 +626,7 @@ void gMetro::Bang() {
 void gMetro::TickOnBlock(YSE::THREAD thread) {
   int bangs = 0;
   {
-    storeGuard guard(busy);
-    // As below: who holds the guard arms its own.
+    storeGuard guard(busy, asked::WAKEUP);
     if (!guard.Held()) return;
     bangs =
         ticker.Take(Scheduler(), this, static_cast<int>(Interval()), static_cast<int>(MAX_CATCHUP));
@@ -632,42 +650,35 @@ void gMetro::DeliverDeferred(const deferredMessage& msg, YSE::THREAD thread) {
   }
   std::int64_t bangs = 0;
   {
-    storeGuard guard(busy);
-    // A lost guard drops this wakeup without re-arming, which is safe here and
-    // only here: the thread that holds the grid is a toggle or a retime, and
-    // both arm a wakeup of their own before they let go. `.seq`'s rule — a
-    // message path may never wait for a guard.
+    // A message path may never wait for a guard. The thread that holds it sees to it
+    // that this wakeup comes again.
+    storeGuard guard(busy, asked::WAKEUP);
     if (!guard.Held()) return;
+
+    // A message on another thread took the grid afresh while this wakeup was on its
+    // way, and armed the next one. Going on would leave two of them armed, for good.
+    const messageScheduler* scheduler = Scheduler();
+    if (scheduler != nullptr && scheduler->Pending(pending)) return;
 
     // Whatever armed this wakeup has fired; the handle it left behind is stale.
     pending = 0;
     if (!beatOn.load(std::memory_order_relaxed)) return;
-    const clockBridge::Handle bound = binding.load(std::memory_order_relaxed);
-    if (bound == 0) return;
 
     const clockBridge* clocks = Clocks();
     double beat = 0.0;
-    if (clocks == nullptr || !clocks->Beat(bound, beat)) {
+    if (clocks == nullptr || !clocks->Beat(runClock, beat)) {
       // The clock does not exist yet, so no time has passed on it. Re-arm and
       // let the bridge's own Poll resolve the name; this is what makes a clock
       // named before the host creates it start the run when it appears.
-      ArmNext(bound);
+      ArmNext();
       return;
     }
 
-    // The run started before its clock resolved. Bang 0 stands where the clock was
-    // found, which is what this wakeup was counted from; taking its own beat would
-    // skip a bang (issue #1692). A clock named since then may have been found long
-    // ago, so on that one the run begins here.
-    if (!beatBased) {
-      beatBase = bound == awaited ? clocks->ResolveBeat(bound) : beat;
-      beatBased = true;
-      emitted = 0;
-    }
+    FindBase();
 
     // The SetParams route into the interval (issue #625's second route), which
     // stores from the audio thread and notifies nobody. Rebasing rather than
-    // rescaling keeps the phase, as it does in RetimeBeats.
+    // rescaling keeps the phase, as it does in Arrange.
     const double interval = PeriodBeats();
     if (interval > 0.0 && interval != gridBeats) {
       gridBeats = interval;
@@ -705,7 +716,7 @@ void gMetro::DeliverDeferred(const deferredMessage& msg, YSE::THREAD thread) {
     // Re-armed before anything is emitted, so the next wakeup is on the grid
     // whatever this one turns out to send. A send that stops the metro — a
     // toggle coming back through a cord — takes it out again on the way past.
-    ArmNext(bound);
+    ArmNext();
   }
 
   for (std::int64_t i = 0; i < bangs; i++)

@@ -140,6 +140,9 @@ namespace {
   // renderScheduler::position() of this thread outside a task (issue #1690).
   thread_local std::uint64_t tlsPosition = 0;
 
+  // renderScheduler::threadIndex() of this thread (issue #1696).
+  thread_local Int tlsIndex = -1;
+
   // Raise `a` to `v` if `v` is larger. Lock-free; contended only by the
   // arrivals at one task, on sampled blocks.
   inline void raiseTo(std::atomic<float>& a, float v) {
@@ -205,6 +208,7 @@ public:
     char name[32];
     std::snprintf(name, sizeof(name), "YSE worker %d", static_cast<int>(index));
     setCurrentThreadName(name);
+    tlsIndex = index;
     // Soft placement (issue #862), once, before the first block: an ideal
     // processor / performance-cluster hint, never a hard pin. Best-effort —
     // a declined hint leaves the OS to place the thread, as before.
@@ -461,8 +465,26 @@ std::uint64_t YSE::INTERNAL::renderScheduler::position() {
   return tlsTask != nullptr ? tlsTask->position : tlsPosition;
 }
 
+void YSE::INTERNAL::renderScheduler::continueOrder() {
+  if (!turns) return;
+  if (tlsPosition < blockEnd) tlsPosition = blockEnd;
+  ++tlsPosition;
+}
+
 bool YSE::INTERNAL::renderScheduler::inOrder() {
   return tlsTask != nullptr;
+}
+
+YSE::INTERNAL::renderScheduler::drivingThread::drivingThread() : before(tlsIndex) {
+  tlsIndex = 0;
+}
+
+YSE::INTERNAL::renderScheduler::drivingThread::~drivingThread() {
+  tlsIndex = before;
+}
+
+Int YSE::INTERNAL::renderScheduler::threadIndex() {
+  return tlsIndex;
 }
 
 void YSE::INTERNAL::renderScheduler::arrive(renderTask& task) {
@@ -556,6 +578,7 @@ void YSE::INTERNAL::renderScheduler::run(renderTask& rootTask) {
     // The tasks come after what this thread did before the block, and what it does
     // after the block comes after them.
     tlsPosition += ordered + 1;
+    blockEnd = tlsPosition;
     std::uint64_t position = tlsPosition;
     for (renderTask* t = last; t != nullptr; t = t->before) {
       t->done.store(false, std::memory_order_relaxed);

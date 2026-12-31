@@ -250,7 +250,8 @@ CONSTRUCT() {
   metas.resize(META_CAPACITY);
   for (Meta& meta : metas)
     meta.raw.reserve(META_BYTES_CAPACITY + 1);
-  sendText.reserve(META_TEXT_CAPACITY + 1);
+  for (metaText& meta : metaTexts)
+    meta.text.reserve(META_TEXT_CAPACITY + 1);
 
   // Same treatment for the file buffers (issue #692): a `read` or `write` may
   // arrive on the audio thread, so remembering a name and building a MIDI file
@@ -366,7 +367,7 @@ bool gSeq::ArmStep(int waitMs) {
   // One clock per object, Max's shape — `.bondo`'s rule, arrived at for the
   // same reason. The tag says which kind of step a delivery is answering: a
   // millisecond one here, a domain-clock tick in ArmTick (issue #704).
-  pending = scheduler->ScheduleBang(this, TAG_STEP, waitMs);
+  pending = scheduler->ScheduleInt(this, TAG_STEP, waitMs, playRun);
   return pending != 0;
 }
 
@@ -398,10 +399,14 @@ void gSeq::SetClock(const char* name, std::size_t length) {
     if (bound == 0) return;
   }
 
-  storeGuard guard(busy);
-  if (!guard.Held()) return;
+  tickClock.store(bound, std::memory_order_relaxed);
+  busy.Ask(asked::CLOCK);
+}
 
-  if (tickClock.exchange(bound, std::memory_order_relaxed) == bound) return;
+void gSeq::FollowClock() {
+  const clockBridge::Handle bound = tickClock.load(std::memory_order_relaxed);
+  if (bound == runClock) return;
+  runClock = bound;
 
   // Unlike `start`'s speed, this takes effect at once rather than at the next
   // `start`: a patch that sends `start -1` before it names its clock would
@@ -424,7 +429,7 @@ const char* gSeq::ClockName() const {
   return clocks->NameOf(bound);
 }
 
-bool gSeq::ArmTick(clockBridge::Handle bound) {
+bool gSeq::ArmTick(clockBridge::Handle bound, double ahead) {
   messageScheduler* scheduler = Scheduler();
   if (scheduler == nullptr) return false;
 
@@ -434,7 +439,7 @@ bool gSeq::ArmTick(clockBridge::Handle bound) {
   // This is a wakeup interval and not the time base — a delivery is quantised
   // to the block it lands in, and SyncTicks is what keeps that quantisation
   // from accumulating.
-  pending = scheduler->ScheduleBangOnClock(this, TAG_TICK, bound, 1.0 / (double)TICKS_PER_BEAT);
+  pending = scheduler->ScheduleBangOnClock(this, TAG_TICK, bound, ahead / (double)TICKS_PER_BEAT);
   return pending != 0;
 }
 
@@ -472,7 +477,7 @@ void gSeq::SyncTicks(clockBridge::Handle bound) {
   // The playback started before its clock resolved. Tick 0 stands where the clock
   // was found, which is what this wakeup was counted from; taking its own beat
   // would lose a tick (issue #1692). `bound` is always the one that was waited
-  // for: SetClock takes a new baseline with the guard held.
+  // for: FollowClock takes a new baseline with the guard held.
   if (!tickBased) BaseTicksAt(clocks->ResolveBeat(bound));
 
   double elapsed = (beat - tickBase) * (double)TICKS_PER_BEAT;
@@ -523,12 +528,17 @@ void gSeq::Record(int value) {
 
 // ─── playing back ─────────────────────────────────────────────────────────────
 
-gSeq::Step gSeq::TakeStep(bool& last, bool& armed) {
-  last = false;
+gSeq::Step gSeq::TakeStep(int run, Outgoing& out, bool& armed) {
   armed = false;
 
-  storeGuard guard(busy);
+  storeGuard guard(busy, asked::WAKEUP);
   if (!guard.Held()) return Step::DROP;
+
+  // A `start` on another thread began a new run, or the next step is armed already.
+  // Going on would play the sequence twice at once.
+  if (run != playRun) return Step::END;
+  const messageScheduler* scheduler = Scheduler();
+  if (scheduler != nullptr && scheduler->Pending(pending)) return Step::END;
 
   // Whatever armed this step has fired; the handle it left behind is stale.
   pending = 0;
@@ -542,11 +552,11 @@ gSeq::Step gSeq::TakeStep(bool& last, bool& armed) {
   // Copied out rather than referenced: the send happens with the guard
   // released, so a patch that records into this object from downstream must not
   // be able to move the byte still being fanned out.
-  PrepareSend(position);
+  PrepareSend(position, out);
   position++;
-  last = position >= count;
+  out.last = position >= count;
 
-  if (last) {
+  if (out.last) {
     playing = false;
   } else {
     // Armed here, under the guard and before the send, so a step needs the
@@ -561,18 +571,18 @@ gSeq::Step gSeq::TakeStep(bool& last, bool& armed) {
   return Step::OUTPUT;
 }
 
-void gSeq::Resume(YSE::THREAD thread) {
+void gSeq::Resume(int run, YSE::THREAD thread) {
   // Bounded by the tape: every step either advances the cursor or ends the
   // walk. It runs more than once for a run of zero-delta events — the bytes of
   // one MIDI message — and when there is no clock to arm on at all, a
   // standalone object or a full pending set, where playing straight through is
   // better than abandoning the sequence half played.
   for (std::size_t steps = 0; steps <= MAX_EVENTS; steps++) {
-    bool last = false;
+    Outgoing out;
     bool armed = false;
-    switch (TakeStep(last, armed)) {
+    switch (TakeStep(run, out, armed)) {
     case Step::OUTPUT:
-      SendStep(last, thread);
+      SendStep(out, thread);
       if (armed) return;
       break;
     case Step::END:
@@ -582,9 +592,7 @@ void gSeq::Resume(YSE::THREAD thread) {
   }
 }
 
-gSeq::Step gSeq::TakeTickStep(bool& last) {
-  last = false;
-
+gSeq::Step gSeq::TakeTickStep(Outgoing& out) {
   storeGuard guard(busy);
   if (!guard.Held()) return Step::DROP;
 
@@ -603,11 +611,11 @@ gSeq::Step gSeq::TakeTickStep(bool& last) {
   // walk, and the next tick asks again.
   if (dueMs > elapsedMs) return Step::END;
 
-  PrepareSend(position);
+  PrepareSend(position, out);
   position++;
-  last = position >= count;
+  out.last = position >= count;
 
-  if (last) {
+  if (out.last) {
     playing = false;
   } else {
     dueMs += events[position].deltaMs;
@@ -618,14 +626,20 @@ gSeq::Step gSeq::TakeTickStep(bool& last) {
 void gSeq::Tick(YSE::THREAD thread) {
   {
     storeGuard guard(busy);
-    if (!guard.Held()) return;
+    if (!guard.Held()) {
+      // Counted by the thread that has the guard. What it makes due comes with the
+      // next tick.
+      askedTicks.fetch_add(1, std::memory_order_relaxed);
+      busy.Ask(asked::TICK);
+      return;
+    }
     // A tick outside Max's `start -1` mode means nothing — the millisecond
     // clock is already running the sequence.
     if (!playing || speed != TICK_SPEED) return;
     // And a tick from the patch means nothing while a domain clock is driving
     // (issue #704): that clock is the tick source, and a second unsynchronised
     // one would only be overwritten by the next wakeup.
-    if (tickClock.load(std::memory_order_relaxed) != 0) return;
+    if (runClock != 0) return;
     ticks++;
   }
 
@@ -634,27 +648,29 @@ void gSeq::Tick(YSE::THREAD thread) {
 
 void gSeq::ClockTick(YSE::THREAD thread) {
   {
-    storeGuard guard(busy);
-    // A lost guard stops the tick clock here, exactly as it ends a millisecond
-    // walk in Resume: there is nothing else armed behind this delivery to retry
-    // with, and waiting for the guard is what a message path may never do.
+    // A message path may never wait for a guard. The thread that holds it sees to it
+    // that this wakeup comes again.
+    storeGuard guard(busy, asked::WAKEUP);
     if (!guard.Held()) return;
+
+    // A message on another thread has armed the next one already.
+    const messageScheduler* scheduler = Scheduler();
+    if (scheduler != nullptr && scheduler->Pending(pending)) return;
 
     // Whatever armed this wakeup has fired; the handle it left behind is stale.
     pending = 0;
     if (!playing || speed != TICK_SPEED) return;
     // A bare `clock` handed the ticks back to the patch between the arm and the
     // delivery. Nothing is re-armed: `tick` messages drive it from here.
-    const clockBridge::Handle bound = tickClock.load(std::memory_order_relaxed);
-    if (bound == 0) return;
+    if (runClock == 0) return;
 
     // Re-armed before anything is emitted, so the next wakeup is a fixed
     // fraction of a beat from *here* whatever this one turns out to send. A
     // send that stops the object — a `stop` coming back through a cord — takes
     // it out again on the way past, and a sequence that ends leaves it to
     // arrive once more and find nothing playing.
-    ArmTick(bound);
-    SyncTicks(bound);
+    ArmTick(runClock);
+    SyncTicks(runClock);
   }
 
   DrainTicks(thread);
@@ -666,10 +682,10 @@ void gSeq::DrainTicks(YSE::THREAD thread) {
   // covered several ticks, which is what a domain clock running faster than the
   // block rate does (issue #704). Bounded by the tape.
   for (std::size_t steps = 0; steps <= MAX_EVENTS; steps++) {
-    bool last = false;
-    switch (TakeTickStep(last)) {
+    Outgoing out;
+    switch (TakeTickStep(out)) {
     case Step::OUTPUT:
-      SendStep(last, thread);
+      SendStep(out, thread);
       break;
     case Step::END:
     case Step::DROP:
@@ -680,18 +696,23 @@ void gSeq::DrainTicks(YSE::THREAD thread) {
 
 // ─── sending ──────────────────────────────────────────────────────────────────
 
-void gSeq::PrepareSend(std::size_t index) {
+void gSeq::PrepareSend(std::size_t index, Outgoing& out) {
   const Event& event = events[index];
-  sendMeta = event.meta;
-  if (!sendMeta) {
-    sendByte = event.byte;
+  out.meta = event.meta;
+  if (!out.meta) {
+    out.byte = event.byte;
     return;
   }
 
   // Formatted here rather than in SendStep, because the payload it reads is
   // guarded state and the send happens with the guard released — `.mtr`'s
   // arrangement for the same reason.
-  FormatMeta(event.metaIndex);
+  for (metaText& meta : metaTexts) {
+    if (meta.taken.exchange(true, std::memory_order_acquire)) continue;
+    FormatMeta(event.metaIndex, meta.text);
+    out.text = &meta;
+    break;
+  }
 
   // Max: "if the seq has read a MIDI file with tempo information, the tempo
   // attribute will reflect the current tempo at the current playback time",
@@ -705,19 +726,21 @@ void gSeq::PrepareSend(std::size_t index) {
     tempo = TempoFromMicros(MetaMicros(meta.raw));
 }
 
-void gSeq::SendStep(bool last, YSE::THREAD thread) {
+void gSeq::SendStep(const Outgoing& out, YSE::THREAD thread) {
   // Max: "the bang is sent out immediately before the final event of the
   // sequence is played." Odd, documented, and useful — a patch learns that the
   // byte about to arrive is the last one rather than finding out afterwards.
   // A meta event is an event like any other here, so it gets the same warning.
-  if (last && outputs.size() > 1) outputs[1].SendBang(thread);
+  if (out.last && outputs.size() > 1) outputs[1].SendBang(thread);
 
-  if (sendMeta) {
+  if (out.meta) {
+    if (out.text == nullptr) return;
     // Max's rightmost outlet, "prepended with the word meta" (issue #692).
-    if (outputs.size() > 2) outputs[2].SendList(sendText, thread);
+    if (outputs.size() > 2) outputs[2].SendList(out.text->text, thread);
+    out.text->taken.store(false, std::memory_order_release);
     return;
   }
-  if (!outputs.empty()) outputs[0].SendInt((int)sendByte, thread);
+  if (!outputs.empty()) outputs[0].SendInt((int)out.byte, thread);
 }
 
 void gSeq::DeliverDeferred(const deferredMessage& msg, YSE::THREAD thread) {
@@ -736,15 +759,58 @@ void gSeq::DeliverDeferred(const deferredMessage& msg, YSE::THREAD thread) {
   // send, and since #690 the only reading there is: `patcherImplementation::
   // PassData` decides lock-free-vs-queued from `CallingThread`, not from the
   // tag, so a T_GUI delivery on the audio callback no longer takes `mtx`.
-  Resume(thread);
+  Resume(msg.intValue, thread);
 }
 
 // ─── commands ─────────────────────────────────────────────────────────────────
 
+void gSeq::AskTransport(int what, unsigned also) {
+  transport.store(what, std::memory_order_relaxed);
+  busy.Ask(asked::START | also);
+}
+
+void gSeq::Arrange(unsigned what) {
+  // Before a `start`, which counts them from 0.
+  if ((what & asked::TICK) != 0) {
+    const int more = askedTicks.exchange(0, std::memory_order_relaxed);
+    if (playing && speed == TICK_SPEED && runClock == 0) ticks += more;
+  }
+
+  // Before what comes after it: a `clear` asks for a stop too, so if there is something
+  // else in `transport`, that is newer.
+  if ((what & asked::CLEAR) != 0) Empty();
+  if ((what & asked::START) != 0) {
+    const int last = transport.load(std::memory_order_relaxed);
+    if (last == ASK_STOP)
+      Halt();
+    else if (last == ASK_RECORD || last == ASK_APPEND)
+      BeginRecording(last == ASK_APPEND);
+    // Nothing may be sent from here, so the first event comes with the next block.
+    else if (BeginPlaying(last))
+      ArmStep(0);
+  }
+  if ((what & asked::CLOCK) != 0) FollowClock();
+
+  if ((what & asked::WAKEUP) != 0 && playing) {
+    // In the next block. Unless there is a newer one.
+    const messageScheduler* scheduler = Scheduler();
+    if (scheduler == nullptr || scheduler->Pending(pending)) return;
+    if (speed != TICK_SPEED)
+      ArmStep(0);
+    else if (runClock != 0)
+      ArmTick(runClock, 0.0);
+  }
+}
+
 void gSeq::StartRecording(bool keepContents) {
   storeGuard guard(busy);
-  if (!guard.Held()) return;
+  if (guard.Held())
+    BeginRecording(keepContents);
+  else
+    AskTransport(keepContents ? ASK_APPEND : ASK_RECORD);
+}
 
+void gSeq::BeginRecording(bool keepContents) {
   // Max: "a stop message need not be received when switching directly from
   // playing to recording, or vice-versa."
   CancelStep();
@@ -765,63 +831,72 @@ void gSeq::StartRecording(bool keepContents) {
 }
 
 void gSeq::StartPlaying(int requested, YSE::THREAD thread) {
-  bool armed = false;
-  bool started = false;
-
+  int run = 0;
   {
     storeGuard guard(busy);
-    if (!guard.Held()) return;
-
-    CancelStep();
-    recording = false;
-    playing = false;
-
-    // Max's `bang`: "plays the sequence stored in seq", from the beginning.
-    // Nothing recorded is nothing to play, and there is no final event for the
-    // end bang to precede either.
-    if (count == 0) return;
-
-    position = 0;
-    playing = true;
-    // Max: the speed is settable "only at the time you start it", so this is
-    // the one place it is written.
-    speed = requested;
-
-    if (speed == TICK_SPEED) {
-      // Max: "starts the sequencer, but rather than follow Max's millisecond
-      // clock, seq waits for a tick message to advance its clock." So nothing
-      // happens here at all — not even a zero-delta first event, which falls
-      // due on the first tick.
-      ticks = 0;
-      dueMs = events[0].deltaMs;
-      // Unless a domain clock has been bound to supply those ticks (issue
-      // #704), in which case this is where it starts supplying them: tick 0 is
-      // the beat this `start` landed on rather than the beat the first wakeup
-      // lands on, so the sequence begins where the message did.
-      tickBased = false;
-      const clockBridge::Handle bound = tickClock.load(std::memory_order_relaxed);
-      if (bound != 0) {
-        BaseTicks(bound);
-        ArmTick(bound);
-      }
+    if (!guard.Held()) {
+      AskTransport(requested);
       return;
     }
+    if (!BeginPlaying(requested)) return;
+    run = playRun;
+  }
+  Resume(run, thread);
+}
 
-    const int wait = ScaledMillis(events[0].deltaMs);
-    if (wait > 0) armed = ArmStep(wait);
-    started = true;
+bool gSeq::BeginPlaying(int requested) {
+  CancelStep();
+  recording = false;
+  playing = false;
+  playRun = playRun < 0x7fffffff ? playRun + 1 : 0;
+
+  // Max's `bang`: "plays the sequence stored in seq", from the beginning.
+  // Nothing recorded is nothing to play, and there is no final event for the
+  // end bang to precede either.
+  if (count == 0) return false;
+
+  position = 0;
+  playing = true;
+  // Max: the speed is settable "only at the time you start it", so this is
+  // the one place it is written.
+  speed = requested;
+
+  if (speed == TICK_SPEED) {
+    // Max: "starts the sequencer, but rather than follow Max's millisecond
+    // clock, seq waits for a tick message to advance its clock." So nothing
+    // happens here at all — not even a zero-delta first event, which falls
+    // due on the first tick.
+    ticks = 0;
+    dueMs = events[0].deltaMs;
+    // Unless a domain clock has been bound to supply those ticks (issue
+    // #704), in which case this is where it starts supplying them: tick 0 is
+    // the beat this `start` landed on rather than the beat the first wakeup
+    // lands on, so the sequence begins where the message did.
+    tickBased = false;
+    runClock = tickClock.load(std::memory_order_relaxed);
+    if (runClock != 0) {
+      BaseTicks(runClock);
+      ArmTick(runClock);
+    }
+    return false;
   }
 
   // Either the first event is due immediately, or there is no clock to wait on
   // — a standalone object, or a full pending set. Playing on is better than not
   // playing at all, and the walk is bounded by the tape.
-  if (started && !armed) Resume(thread);
+  const int wait = ScaledMillis(events[0].deltaMs);
+  return wait <= 0 || !ArmStep(wait);
 }
 
 void gSeq::StopAll() {
   storeGuard guard(busy);
-  if (!guard.Held()) return;
+  if (guard.Held())
+    Halt();
+  else
+    AskTransport(ASK_STOP);
+}
 
+void gSeq::Halt() {
   // Max: "stops the sequencer if it is recording or playing." The cursor stays
   // where it is; only a `start` rewinds.
   CancelStep();
@@ -831,8 +906,13 @@ void gSeq::StopAll() {
 
 void gSeq::Clear() {
   storeGuard guard(busy);
-  if (!guard.Held()) return;
+  if (guard.Held())
+    Empty();
+  else
+    AskTransport(ASK_STOP, asked::CLEAR);
+}
 
+void gSeq::Empty() {
   // Max: "clears the sequence currently stored in the seq object." A cleared
   // sequence has nothing left to play, so a walk in progress ends with it.
   CancelStep();
@@ -1392,36 +1472,36 @@ bool gSeq::PushMeta(int deltaMs, unsigned char type, const unsigned char* data,
   return true;
 }
 
-void gSeq::FormatMeta(std::size_t index) {
+void gSeq::FormatMeta(std::size_t index, std::string& text) const {
   // clear() keeps the capacity reserved at construction, so every append below
   // writes into storage that already exists.
-  sendText.clear();
+  text.clear();
   // Max: "prepended with the word meta, followed by the name of the meta message
   // and the data".
-  sendText.append("meta ", 5);
+  text.append("meta ", 5);
   if (index >= metaCount) return;
 
   const Meta& meta = metas[index];
   char digits[FORMAT_INT_WIDTH];
   const char* name = MetaName(meta.type);
   if (name != nullptr) {
-    sendText.append(name);
+    text.append(name);
   } else {
     // A type Max has no name for. The number stands in for the name rather than
     // the message being swallowed — a patch can still tell two of them apart.
-    sendText.append(digits, WriteInt((int)meta.type, digits));
+    text.append(digits, WriteInt((int)meta.type, digits));
   }
 
   if (meta.raw.empty()) return;
 
   if (MetaIsText(meta.type)) {
-    sendText.push_back(' ');
+    text.push_back(' ');
     // A text meta's payload is arbitrary bytes, and a control character in one
     // would break the message it is being spelled into. Replaced rather than
     // dropped, so the text stays the length it was.
     for (char c : meta.raw) {
       const unsigned char byte = (unsigned char)c;
-      sendText.push_back(byte < 32 || byte == 127 ? ' ' : c);
+      text.push_back(byte < 32 || byte == 127 ? ' ' : c);
     }
     return;
   }
@@ -1433,15 +1513,15 @@ void gSeq::FormatMeta(std::size_t index) {
     const int written = ExprFormatValue(ExprValue::Float(TempoFromMicros(MetaMicros(meta.raw))),
                                         value, kExprValueTextMax);
     if (written > 0) {
-      sendText.push_back(' ');
-      sendText.append(value, (std::size_t)written);
+      text.push_back(' ');
+      text.append(value, (std::size_t)written);
     }
     return;
   }
 
   for (char c : meta.raw) {
-    sendText.push_back(' ');
-    sendText.append(digits, WriteInt((int)(unsigned char)c, digits));
+    text.push_back(' ');
+    text.append(digits, WriteInt((int)(unsigned char)c, digits));
   }
 }
 

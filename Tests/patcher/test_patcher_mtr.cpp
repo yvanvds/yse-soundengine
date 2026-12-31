@@ -1148,6 +1148,33 @@ TEST_SUITE("patcher") {
     CHECK_FALSE(rig.obj.IsPlaying(0));
   }
 
+  TEST_CASE("mtr: an event keeps its text while its receiver asks for the next one (#1701)") {
+    // The first of two receivers sends 'next' back, so the second one gets the first event
+    // after the next one has gone out.
+    struct Asker : Recorder {
+      gMtr* obj = nullptr;
+      Asker() {
+        inputs.back().RegisterList([this](const std::string& v, int, YSE::THREAD thread) {
+          seen.push_back("s" + v);
+          obj->GetInlet(0)->SetList("next", thread);
+        });
+      }
+    } asker;
+    Recorder data;
+    gMtr obj;
+    asker.obj = &obj;
+    Wire(obj, 1, asker);
+    Wire(obj, 1, data);
+    obj.GetInlet(0)->SetList("record", YSE::T_GUI);
+    obj.GetInlet(1)->SetList("60 1", YSE::T_GUI);
+    obj.GetInlet(1)->SetList("61 2", YSE::T_GUI);
+    obj.GetInlet(0)->SetList("stop", YSE::T_GUI);
+
+    obj.GetInlet(0)->SetList("next", YSE::T_GUI);
+    CHECK(Joined(asker.seen) == "s60 1,s61 2");
+    CHECK(Joined(data.seen) == "s61 2,s60 1");
+  }
+
   // ─── tape files (issue #691) ────────────────────────────────────────────────
   //
   // Every case here needs a real patcherImplementation and a real file: the
