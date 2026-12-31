@@ -114,6 +114,16 @@ value. With no arguments the object has two int elements starting at 0.
 To build a list, send the right-hand values first and the leftmost one last
 (``.trigger`` makes this order explicit; see :doc:`/patcher/messages`).
 
+Two sources can send to one ``.pack`` at the same time, such as the host and a
+sequencer in the patch. The list then has the numbers that were stored in its
+own *logical event* (see :doc:`/patcher/messages`), and for the other elements
+the last value that came in. Give each source a ``.pack`` of its own when
+
+- the list has symbol elements that differ between the sources, because a
+  symbol element always has the last value that came in;
+- a host sends the elements in separate calls. Each call is an event of its
+  own. One list into the leftmost inlet works too.
+
 A list may hold up to 256 elements and 1024 characters. Arguments that do not
 fit are cut off and a warning is logged. A message that would make the list
 too long is refused, and the elements keep their values.

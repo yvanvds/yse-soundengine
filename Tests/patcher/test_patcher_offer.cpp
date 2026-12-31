@@ -22,7 +22,7 @@
 //     `clear` reaches.
 //
 //   - **the store**, which is the object: duplicates, which pair a query takes,
-//     the capacity refusal, and the re-entrancy the released guard allows.
+//     the capacity refusal, and what comes back from the outlet during a send.
 //
 //   - **end-to-end cases** run Max's own documented use case inside a real
 //     patcher — a real `.midiparse` into a real `.unpack` into a real
@@ -597,7 +597,7 @@ TEST_SUITE("patcher") {
   }
 
   TEST_CASE("offer: an outlet wired back into the inlet is answered and terminates (#544)") {
-    // The guard is released before the send, so a patch that loops the outlet
+    // The pair is out of the store before the send, so a patch that loops the outlet
     // back into inlet 0 is *answered* rather than refused — and it cannot run
     // away, because every re-entrant query deletes the pair it answered. Here
     // 60 finds 62, 62 finds 64 and 64 finds nothing, so the chain unwinds itself

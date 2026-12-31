@@ -1,0 +1,619 @@
+// What belongs together comes into .offer and .pack over two inlets, and two threads do that at the
+// same moment (issue #1709). In .offer a y waits for its x, once, and an x without one asks for
+// what was stored. So an x that takes the y of another thread stores a note where it should have
+// ended one. In .pack a pitch that finds the velocity of another note turns a note-off into a
+// note-on.
+//
+// What belongs together is one event (CurrentMessageEvent), here one list that an .unpack takes
+// apart.
+
+#include <doctest/doctest.h>
+#include <atomic>
+#include <cstddef>
+#include <functional>
+#include <map>
+#include <memory>
+#include <mutex>
+#include <string>
+#include <thread>
+#include <utility>
+#include <vector>
+
+#include "headers/enums.hpp"
+#include "patcher/genericObjects/gPack.h"
+#include "patcher/inlet.h"
+#include "patcher/meeting.hpp"
+#include "patcher/midi/mOffer.h"
+#include "patcher/openEvent.h"
+#include "patcher/pAtomList.h"
+#include "patcher/pHandle.hpp"
+#include "patcher/pObjectList.hpp"
+#include "patcher/patcherImplementation.h"
+#include "patcher/sinks.hpp"
+#include "support/alloc_probe.hpp"
+#include "support/together.hpp"
+
+namespace {
+
+  using namespace TestHelpers::meeting;
+  using YSE::PATCHER::patcherImplementation;
+
+  // What came out of the object, and a function that is called for each of these.
+  struct Heard : TestHelpers::SinkBase {
+    Heard() : SinkBase(false) {
+      inputs.emplace_back(this, false, 0);
+      inputs.back().RegisterInt([this](int v, int, YSE::THREAD) {
+        if (keep) Add(std::to_string(v));
+        if (onCame) onCame();
+      });
+      inputs.back().RegisterList([this](const std::string& v, int, YSE::THREAD) {
+        if (keep) Add(v);
+        if (onCame) onCame();
+      });
+    }
+    const char* Type() const override {
+      return "two_inlets_heard";
+    }
+    void Calculate(YSE::THREAD) override {}
+    void SetMessage(const std::string&, float) override {}
+
+    void Add(const std::string& what) {
+      const std::scoped_lock lock(mutex_);
+      text_ += what + ", ";
+      count_[what]++;
+    }
+    std::string Take() {
+      const std::scoped_lock lock(mutex_);
+      count_.clear();
+      return std::exchange(text_, std::string());
+    }
+    std::map<std::string, int> Count() {
+      const std::scoped_lock lock(mutex_);
+      return count_;
+    }
+
+    bool keep = true;
+    std::function<void()> onCame;
+
+  private:
+    std::mutex mutex_;
+    std::string text_;
+    std::map<std::string, int> count_;
+  };
+
+  // One of these objects in a patch.
+  struct Patch {
+    Heard out; // before the patcher: these outlive it
+    Heard cold; // hears what went to a cold inlet, after it did
+    Heard hot; // hears what goes to the hot inlet of the object, before it does
+    YSE::pHandle outHandle{&out};
+    YSE::pHandle coldHandle{&cold};
+    YSE::pHandle hotHandle{&hot};
+    patcherImplementation patcher{1, nullptr};
+    YSE::pHandle* target;
+
+    Patch(const char* type, const std::string& args) : target(Make(type, args)) {
+      cold.keep = false;
+      hot.keep = false;
+      patcher.Connect(target, 0, &outHandle, 0);
+    }
+    YSE::pHandle* Make(const char* type, const std::string& args) {
+      YSE::pHandle* const made = patcher.CreateObject(type, args);
+      REQUIRE(made != nullptr);
+      return made;
+    }
+    // Takes a list apart: the first number for the hot inlet, straight or through `middle`, and
+    // the others for the cold ones. A list of one number goes to the hot inlet alone.
+    YSE::pHandle* Source(int numbers = 2, YSE::pHandle* middle = nullptr) {
+      std::string args = "0";
+      for (int i = 1; i < numbers; i++)
+        args += " 0";
+      YSE::pHandle* const unpack = Make(YSE::OBJ::G_UNPACK, args);
+      for (int i = numbers - 1; i > 0; i--) {
+        patcher.Connect(unpack, i, target, i);
+        patcher.Connect(unpack, i, &coldHandle, 0);
+      }
+      patcher.Connect(unpack, 0, middle != nullptr ? middle : target, 0);
+      return unpack;
+    }
+    // An object that the x of both threads goes through.
+    YSE::pHandle* Middle() {
+      YSE::pHandle* const iter = Make(YSE::OBJ::G_ITER, "");
+      patcher.Connect(iter, 0, &hotHandle, 0);
+      patcher.Connect(iter, 0, target, 0);
+      return iter;
+    }
+    // Sends `list`, and in between its two messages `others` runs on another thread.
+    void Between(YSE::pHandle* source, const std::string& list,
+                 const std::function<void()>& others) {
+      const std::thread::id here = std::this_thread::get_id();
+      bool first = true;
+      cold.onCame = [&] {
+        if (std::this_thread::get_id() != here || !std::exchange(first, false)) return;
+        std::thread(others).join();
+      };
+      source->SetListData(0, list);
+      cold.onCame = nullptr;
+      REQUIRE(!first);
+    }
+  };
+
+  // What a .pack with these arguments sends for a note.
+  std::string Packed(const std::string& args, const std::string& pitch,
+                     const std::string& velocity) {
+    std::string list = pitch;
+    if (args.rfind("0.", 0) == 0) list += ".";
+    list += " ";
+    list += velocity;
+    if (args.find("0.", 1) != std::string::npos) list += ".";
+    if (args.find("foo") != std::string::npos) list += " foo";
+    return list;
+  }
+
+  void Until(const std::atomic<bool>& what) {
+    while (!what)
+      std::this_thread::yield();
+  }
+
+  // The other thread sends `busy` and is held up in the .iter before the object. This one then
+  // sends `waits`, so that the y arrives and the x has to wait. And then the other one goes on.
+  void XWaits(Patch& patch, YSE::pHandle* mine, const std::vector<std::string>& waits,
+              YSE::pHandle* theirs, const std::string& busy) {
+    std::atomic<bool> held{false};
+    std::atomic<bool> left{false};
+    patch.hot.onCame = [&] {
+      if (held.exchange(true)) return;
+      Until(left);
+    };
+    std::thread other([&] { theirs->SetListData(0, busy); });
+    Until(held);
+    for (const std::string& list : waits)
+      mine->SetListData(0, list);
+    left = true;
+    other.join();
+    patch.hot.onCame = nullptr;
+  }
+
+  // Two threads that play notes, each through its own source. `note` sends the start of a note and
+  // its end. `expected` is what has to come out for it, once. Gives how many of these did not.
+  int Play(Patch& patch, const std::function<void(int side, int pitch)>& note,
+           const std::function<std::vector<std::string>(int pitch)>& expected, int rounds,
+           std::string& example) {
+    constexpr int NOTES = 5;
+    const auto play = [&note](int side) {
+      for (int pitch = 0; pitch < NOTES; pitch++)
+        note(side, 40 * side + pitch);
+    };
+    TestHelpers::Together together([&play] { play(1); });
+    int wrong = 0;
+    for (int round = 0; round < rounds; round++) {
+      together(round % 256, [&play] { play(0); });
+      std::map<std::string, int> count = patch.out.Count();
+      const std::string came = patch.out.Take();
+      const int before = wrong;
+      for (const int side : {0, 1}) {
+        for (int pitch = 0; pitch < NOTES; pitch++) {
+          for (const std::string& one : expected(40 * side + pitch))
+            if (count[one] != 1) wrong++;
+        }
+      }
+      if (wrong != before && example.empty()) example = came;
+    }
+    return wrong;
+  }
+
+} // namespace
+
+TEST_SUITE("patcher") {
+
+  // ─── .offer ───────────────────────────────────────────────────────────────
+
+  TEST_CASE("offer: two threads that store and ask for notes get their own (#1709)") {
+    constexpr int ROUNDS = 3000;
+    const auto expected = [](int pitch) {
+      return std::vector<std::string>{std::to_string(pitch + 1000)};
+    };
+    for (const bool shared : {false, true}) {
+      CAPTURE(shared);
+      Patch patch(YSE::OBJ::M_OFFER, "");
+      YSE::pHandle* const middle = shared ? patch.Middle() : nullptr;
+      YSE::pHandle* const sources[] = {patch.Source(2, middle), patch.Source(2, middle)};
+      const auto note = [&](int side, int pitch) {
+        const std::string x = std::to_string(pitch);
+        sources[side]->SetListData(0, x + " " + std::to_string(pitch + 1000));
+        sources[side]->SetListData(0, x);
+      };
+      std::string example;
+      const int wrong = Play(patch, note, expected, ROUNDS, example);
+      CAPTURE(example);
+      CHECK(wrong == 0);
+      // Nothing is left.
+      patch.target->SetBang(0);
+      CHECK(patch.out.Take().empty());
+    }
+  }
+
+  TEST_CASE("offer: a pair as a list and a question as a number lose nothing (#1709)") {
+    constexpr int ROUNDS = 3000;
+    Patch patch(YSE::OBJ::M_OFFER, "");
+    const auto note = [&](int, int pitch) {
+      patch.target->SetListData(0, std::to_string(pitch) + " " + std::to_string(pitch + 1000));
+      patch.target->SetIntData(0, pitch);
+    };
+    std::string example;
+    const int wrong = Play(
+        patch, note,
+        [](int pitch) { return std::vector<std::string>{std::to_string(pitch + 1000)}; }, ROUNDS,
+        example);
+    CAPTURE(example);
+    CHECK(wrong == 0);
+    patch.target->SetBang(0);
+    CHECK(patch.out.Take().empty());
+  }
+
+  TEST_CASE("offer: an x stores the y of its own event (#1709)") {
+    Patch patch(YSE::OBJ::M_OFFER, "");
+    YSE::pHandle* const mine = patch.Source();
+    YSE::pHandle* const theirs = patch.Source();
+    const std::vector<std::function<void()>> others{
+        [&] { theirs->SetListData(0, "62 74"); }, [&] { patch.target->SetListData(0, "62 74"); },
+        [&] { patch.target->SetIntData(1, 99); }, [&] { patch.target->SetListData(0, "clear"); },
+        [&] { patch.target->SetIntData(0, 60); }, // nothing there yet
+    };
+    for (std::size_t which = 0; which < others.size(); which++) {
+      CAPTURE(which);
+      patch.target->SetListData(0, "clear");
+      patch.Between(mine, "60 72", others[which]);
+      CHECK(patch.out.Take().empty());
+      patch.target->SetIntData(0, 60);
+      CHECK(patch.out.Take() == "72, ");
+      if (which > 1) continue;
+      patch.target->SetIntData(0, 62);
+      CHECK(patch.out.Take() == "74, ");
+    }
+  }
+
+  TEST_CASE("offer: an x without a y asks, also while another event has one (#1709)") {
+    Patch patch(YSE::OBJ::M_OFFER, "");
+    YSE::pHandle* const mine = patch.Source();
+    patch.target->SetListData(0, "62 74");
+    patch.Between(mine, "60 72", [&] { patch.target->SetIntData(0, 62); });
+    CHECK(patch.out.Take() == "74, ");
+    // But one that waited before is for any x.
+    patch.target->SetIntData(1, 80);
+    patch.Between(mine, "61 73", [&] { patch.target->SetIntData(0, 62); });
+    CHECK(patch.out.Take().empty());
+    for (const char* const x : {"60", "61", "62"})
+      patch.target->SetListData(0, x);
+    CHECK(patch.out.Take() == "72, 73, 80, ");
+  }
+
+  TEST_CASE("offer: two calls of a host are two events, on any thread (#1709)") {
+    Patch patch(YSE::OBJ::M_OFFER, "");
+    for (int round = 0; round < 3; round++) {
+      patch.target->SetIntData(1, 71);
+      patch.target->SetIntData(1, 72); // replaces it
+      std::thread([&] { patch.target->SetIntData(0, 60); }).join();
+      CHECK(patch.out.Take().empty());
+      patch.target->SetIntData(0, 60);
+      CHECK(patch.out.Take() == "72, ");
+    }
+    // An event that has a y of its own replaces the one that waited.
+    patch.target->SetIntData(1, 99);
+    patch.Source()->SetListData(0, "60 72");
+    patch.target->SetIntData(0, 60);
+    CHECK(patch.out.Take() == "72, ");
+  }
+
+  TEST_CASE("offer: an x that has to wait keeps its y for itself (#1709)") {
+    Patch patch(YSE::OBJ::M_OFFER, "");
+    YSE::pHandle* const middle = patch.Middle();
+    YSE::pHandle* const mine = patch.Source(2, middle);
+    YSE::pHandle* const theirs = patch.Source(2, middle);
+    // The other thread asks. The y that is there by then is not for that.
+    patch.target->SetListData(0, "62 74");
+    XWaits(patch, mine, {"60 72"}, theirs, "62");
+    CHECK(patch.out.Take() == "74, ");
+    patch.target->SetIntData(0, 60);
+    CHECK(patch.out.Take() == "72, ");
+    // Both store. And more than one that waits, each with a y of its own.
+    std::vector<std::string> notes;
+    std::string expected;
+    for (int x = 0; x < 100; x++) {
+      notes.push_back(std::to_string(x) + " " + std::to_string(x + 1000));
+      expected += std::to_string(x + 1000) + ", ";
+    }
+    XWaits(patch, mine, notes, theirs, "200 1200");
+    CHECK(patch.out.Take().empty());
+    for (int x = 0; x < 100; x++)
+      patch.target->SetIntData(0, x);
+    patch.target->SetIntData(0, 200);
+    CHECK(patch.out.Take() == expected + "1200, ");
+  }
+
+  TEST_CASE("offer: a y is used once (#1709)") {
+    Patch patch(YSE::OBJ::M_OFFER, "");
+    YSE::pHandle* const middle = patch.Middle();
+    // Two x in one event, of which the first has to wait in front of the object and the second
+    // passes it.
+    patch.target->SetListData(0, "62 74");
+    std::atomic<bool> held{false};
+    std::atomic<bool> left{false};
+    patch.hot.onCame = [&] {
+      if (!held.exchange(true)) Until(left);
+    };
+    std::thread other([&] { middle->SetIntData(0, 62); });
+    Until(held);
+    {
+      const YSE::PATCHER::messageEventScope event;
+      patch.target->SetIntData(1, 72);
+      middle->SetIntData(0, 60);
+      patch.target->SetIntData(0, 60);
+    }
+    left = true;
+    other.join();
+    patch.hot.onCame = nullptr;
+    CHECK(patch.out.Take() == "74, 72, ");
+    patch.target->SetBang(0);
+    CHECK(patch.out.Take().empty());
+
+    // And the same where they wait in the object.
+    patch.target->SetListData(0, "62 74");
+    bool first = true;
+    patch.out.onCame = [&] {
+      if (!std::exchange(first, false)) return;
+      std::thread([&] {
+        const YSE::PATCHER::messageEventScope event;
+        patch.target->SetIntData(1, 72);
+        patch.target->SetIntData(0, 60);
+        patch.target->SetIntData(0, 60);
+      }).join();
+    };
+    patch.target->SetIntData(0, 62);
+    patch.out.onCame = nullptr;
+    CHECK(patch.out.Take() == "74, 72, ");
+    patch.target->SetBang(0);
+    CHECK(patch.out.Take().empty());
+  }
+
+  TEST_CASE("offer: both messages count when two meet (#1709)") {
+    const auto number = [](int inlet, int value) {
+      return Message{inlet, std::to_string(value), as::INT};
+    };
+    const Messages before{{0, "clear"}, {0, "60 72"}, {0, "62 74"}};
+    Rig<YSE::PATCHER::mOffer> rig("");
+    Meet(rig, "offer",
+         {{{number(0, 60)}, {number(0, 62)}},
+          {{number(0, 60)}, {{0, "64 76"}}},
+          {{{0, "60 71"}}, {{0, "60 70"}, number(0, 60)}},
+          {{number(1, 76), number(0, 64)}, {number(0, 62)}},
+          {{BANG}, {number(0, 60)}},
+          {{{0, "clear"}}, {number(0, 60)}},
+          {{{0, "clear"}}, {number(1, 76), number(0, 64)}}},
+         before, {BANG});
+    CHECK(rig.obj.Dropped() == 0);
+  }
+
+  TEST_CASE("offer: what comes in during a send is done after it, in order (#1709)") {
+    Rig<YSE::PATCHER::mOffer> rig("");
+    rig.Send({{0, "60 72"}, {0, "62 74"}});
+    During(rig, BANG, [&rig] {
+      for (int x = 0; x < 40; x++) {
+        rig.Send({1, std::to_string(x + 100)});
+        rig.Send({0, std::to_string(x)});
+      }
+      rig.Send(BANG);
+      rig.Send({0, "60"});
+    });
+    std::string expected = "a72 a74 a72 a74 ";
+    for (int x = 0; x < 40; x++)
+      expected += "a" + std::to_string(x + 100) + " ";
+    CHECK(rig.out.Take() == expected + "a72 ");
+    CHECK(rig.obj.Dropped() == 0);
+  }
+
+  TEST_CASE("offer: the places for what waits come free (#1709)") {
+    constexpr int PLACES = static_cast<int>(YSE::PATCHER::openEvent::COUNT);
+    // Every event leaves a y, and the object is gone before there is an x.
+    for (int i = 0; i < 2 * PLACES; i++) {
+      YSE::PATCHER::mOffer gone;
+      gone.GetInlet(1)->SetInt(i, YSE::T_GUI);
+    }
+    {
+      // More objects that hold one than there are places. On one thread nothing changes.
+      std::vector<std::unique_ptr<YSE::PATCHER::mOffer>> many;
+      for (int i = 0; i < PLACES + 10; i++) {
+        many.push_back(std::make_unique<YSE::PATCHER::mOffer>());
+        many.back()->GetInlet(1)->SetInt(i, YSE::T_GUI);
+      }
+      int wrong = 0;
+      for (int i = 0; i < PLACES + 10; i++) {
+        YSE::PATCHER::mOffer& one = *many[static_cast<std::size_t>(i)];
+        one.GetInlet(0)->SetInt(60, YSE::T_GUI);
+        if (one.Count() != 1 || one.YAt(0) != i || one.HasPendingY()) wrong++;
+      }
+      CHECK(wrong == 0);
+    }
+    Patch patch(YSE::OBJ::M_OFFER, "");
+    YSE::pHandle* const middle = patch.Middle();
+    YSE::pHandle* const mine = patch.Source(2, middle);
+    YSE::pHandle* const theirs = patch.Source(2, middle);
+    int wrong = 0;
+    for (int round = 0; round < 2 * PLACES; round++) {
+      patch.target->SetListData(0, "62 74");
+      XWaits(patch, mine, {"60 72", "61 73"}, theirs, "62");
+      patch.target->SetIntData(0, 61);
+      patch.target->SetIntData(0, 60);
+      if (patch.out.Take() != "74, 73, 72, ") wrong++;
+    }
+    CHECK(wrong == 0);
+  }
+
+  // ─── .pack ────────────────────────────────────────────────────────────────
+
+  TEST_CASE("pack, pak: a list has the numbers of its own event (#1709)") {
+    for (const char* const type : {YSE::OBJ::G_PACK, YSE::OBJ::G_PAK}) {
+      const bool pak = std::string(type) == YSE::OBJ::G_PAK;
+      for (const char* const args : {"0 0", "0. 0.", "0 0. foo"}) {
+        CAPTURE(std::string(type));
+        CAPTURE(std::string(args));
+        const auto list = [&args](const std::string& pitch, const std::string& velocity) {
+          return Packed(args, pitch, velocity).append(", ");
+        };
+        Patch patch(type, args);
+        YSE::pHandle* const mine = patch.Source();
+        YSE::pHandle* const theirs = patch.Source();
+        const std::vector<std::function<void()>> others{
+            [&] { theirs->SetListData(0, "62 100"); },
+            [&] { patch.target->SetListData(0, "62 100"); },
+            [&] { patch.target->SetIntData(1, 100); },
+            [&] { patch.target->SetFloatData(1, 100.f); },
+        };
+        for (std::size_t which = 0; which < others.size(); which++) {
+          CAPTURE(which);
+          patch.target->SetListData(0, "1 2");
+          patch.out.Take();
+          patch.Between(mine, "60 0", others[which]);
+          const std::string came = patch.out.Take();
+          const std::string last = list("60", "0");
+          REQUIRE(came.size() >= last.size());
+          CHECK(came.substr(came.size() - last.size()) == last);
+          if (!pak) CHECK(came == (which < 2 ? list("62", "100") : "") + last);
+          // What was stored last is there for the next event.
+          patch.target->SetIntData(0, 64);
+          CHECK(patch.out.Take() == list("64", "100"));
+        }
+      }
+    }
+  }
+
+  TEST_CASE("pack: a bang and a 'set' belong to their event too (#1709)") {
+    Patch patch(YSE::OBJ::G_PACK, "0 0 0");
+    const auto other = [&patch](const std::string& list) {
+      std::thread([&] { patch.target->SetListData(0, "set " + list); }).join();
+    };
+    {
+      const YSE::PATCHER::messageEventScope event;
+      patch.target->SetListData(0, "set 60 0 1");
+      other("62 100 2");
+      patch.target->SetBang(0);
+      patch.target->SetIntData(1, 5);
+      other("63 101 3");
+      patch.target->SetBang(0);
+    }
+    CHECK(patch.out.Take() == "60 0 1, 60 5 1, ");
+    patch.target->SetBang(0);
+    CHECK(patch.out.Take() == "63 101 3, ");
+  }
+
+  TEST_CASE("pack: a pitch that has to wait keeps its velocity (#1709)") {
+    Patch patch(YSE::OBJ::G_PACK, "0 0");
+    YSE::pHandle* const middle = patch.Middle();
+    YSE::pHandle* const mine = patch.Source(2, middle);
+    YSE::pHandle* const theirs = patch.Source(2, middle);
+    std::vector<std::string> notes;
+    std::string expected = "200 100, ";
+    for (int pitch = 0; pitch < 100; pitch++) {
+      notes.push_back(std::to_string(pitch) + " " + std::to_string(pitch % 3));
+      expected += notes.back() + ", ";
+    }
+    XWaits(patch, mine, notes, theirs, "200 100");
+    CHECK(patch.out.Take() == expected);
+  }
+
+  TEST_CASE("pack: one thread gets what the elements hold (#1709)") {
+    {
+      // A list that does not fit is refused whole, also when a bang follows in the same event.
+      Patch patch(YSE::OBJ::G_PACK, "foo 0");
+      const std::string longer(YSE::PATCHER::AtomList::TEXT_CAPACITY, 'x');
+      const YSE::PATCHER::messageEventScope event;
+      patch.target->SetListData(0, "set " + longer + " 5");
+      patch.target->SetBang(0);
+      patch.target->SetIntData(1, 6);
+      patch.target->SetListData(1, "bar"); // no number
+      patch.target->SetBang(0);
+      CHECK(patch.out.Take() == "foo 0, foo 6, ");
+    }
+    // More elements than what a thread remembers of one event.
+    std::string zeros = "0";
+    std::string numbers = "0";
+    for (int i = 1; i < 60; i++) {
+      zeros += " 0";
+      numbers += " " + std::to_string(i);
+    }
+    Patch patch(YSE::OBJ::G_PACK, zeros);
+    {
+      const YSE::PATCHER::messageEventScope event;
+      for (int i = 59; i >= 0; i--)
+        patch.target->SetIntData(static_cast<unsigned>(i), i);
+    }
+    CHECK(patch.out.Take() == numbers + ", ");
+  }
+
+  TEST_CASE("pack, pak: two threads that play notes keep their velocities (#1709)") {
+    constexpr int ROUNDS = 3000;
+    for (const bool shared : {false, true}) {
+      for (const char* const args : {"0 0", "0 0."}) {
+        CAPTURE(shared);
+        CAPTURE(std::string(args));
+        Patch patch(YSE::OBJ::G_PACK, args);
+        YSE::pHandle* const middle = shared ? patch.Middle() : nullptr;
+        YSE::pHandle* const sources[] = {patch.Source(2, middle), patch.Source(2, middle)};
+        const auto note = [&](int side, int pitch) {
+          const std::string p = std::to_string(pitch);
+          sources[side]->SetListData(0, p + " " + std::to_string(pitch + 1));
+          sources[side]->SetListData(0, p + " 0");
+        };
+        const auto expected = [&args](int pitch) {
+          const std::string p = std::to_string(pitch);
+          return std::vector<std::string>{Packed(args, p, std::to_string(pitch + 1)),
+                                          Packed(args, p, "0")};
+        };
+        std::string example;
+        const int wrong = Play(patch, note, expected, ROUNDS, example);
+        CAPTURE(example);
+        CHECK(wrong == 0);
+      }
+    }
+  }
+
+  // ─── both ─────────────────────────────────────────────────────────────────
+
+  TEST_CASE("offer, pack: what waits allocates nothing (#1709)") {
+    if (!TestHelpers::probeCountsAllocations()) return;
+    for (const char* const type : {YSE::OBJ::M_OFFER, YSE::OBJ::G_PACK}) {
+      CAPTURE(std::string(type));
+      Patch patch(type, "");
+      patch.out.keep = false;
+      YSE::pHandle* const middle = patch.Middle();
+      YSE::pHandle* const mine = patch.Source(2, middle);
+      YSE::pHandle* const theirs = patch.Source(2, middle);
+      const std::string note = "60 72";
+      const std::string others = "62 74";
+      std::atomic<bool> held{false};
+      std::atomic<bool> left{false};
+      int busy = -1;
+      int waits = -1;
+      patch.hot.onCame = [&] {
+        if (!held.exchange(true)) Until(left);
+      };
+      std::thread other([&] {
+        const TestHelpers::ProbeScope probe;
+        theirs->SetListData(0, others);
+        busy = TestHelpers::g_alloc_count.load();
+      });
+      Until(held);
+      {
+        const TestHelpers::ProbeScope probe;
+        mine->SetListData(0, note);
+        waits = TestHelpers::g_alloc_count.load();
+      }
+      left = true;
+      other.join();
+      patch.hot.onCame = nullptr;
+      CHECK(waits == 0);
+      CHECK(busy == 0);
+    }
+  }
+
+} // TEST_SUITE

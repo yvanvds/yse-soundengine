@@ -4,6 +4,7 @@
 #include "mOffer.h"
 
 #include "../math/gExprEval.h"
+#include "../openEvent.h"
 #include "../pListArgs.h"
 #include "../pObjectList.hpp"
 #include "../pSelector.h"
@@ -114,113 +115,97 @@ bool mOffer::Withdraw(int x, int& y) {
   return false;
 }
 
-void mOffer::ArmY(int y) {
-  storeGuard guard(busy);
-  if (!guard.Held()) {
-    dropped.fetch_add(1, std::memory_order_relaxed);
-    return;
-  }
-  // Max: "the number specifies a y value to be stored in offer". Only one can
-  // wait, so a second y before any x replaces the first.
-  pendingY = y;
-  hasPendingY = true;
-}
-
 void mOffer::Apply(int x, YSE::THREAD thread) {
   int y = 0;
-  bool send = false;
-  {
-    storeGuard guard(busy);
-    if (!guard.Held()) {
-      dropped.fetch_add(1, std::memory_order_relaxed);
-      return;
-    }
-
-    if (hasPendingY) {
-      // Max: "if a y value has been received in the right inlet, the two numbers
-      // are stored together in offer". The y is spent either way — a refused
-      // store that kept it would pair it with the *next* x, which is a wrong
-      // answer where dropping it is merely a missing one.
-      Insert(x, pendingY);
-      hasPendingY = false;
-      pendingY = 0;
-      return;
-    }
-
-    // Max: "offer looks for an x value that matches the incoming number, sends
-    // out the corresponding y value, then deletes the stored pair" — and does
-    // nothing at all when there is no match.
-    send = Withdraw(x, y);
-  }
-
-  // Sent with the guard released: holding it across a synchronous fan-out would
-  // make a patch that wires the outlet back into this object's inlet lose its
-  // own message to the guard it is still holding.
-  if (send) outputs[0].SendInt(y, thread);
-}
-
-void mOffer::ClearStore() {
-  storeGuard guard(busy);
-  if (!guard.Held()) {
-    dropped.fetch_add(1, std::memory_order_relaxed);
+  if (pendingY.Take(y)) {
+    // Max: "if a y value has been received in the right inlet, the two numbers
+    // are stored together in offer". The y is spent either way — a refused
+    // store that kept it would pair it with the *next* x, which is a wrong
+    // answer where dropping it is merely a missing one.
+    Insert(x, y);
     return;
   }
-  // Only `count` says which entries are live, so clearing is O(1) and the
-  // storage a later store needs is still there. The waiting y goes with it —
-  // see the class notes.
-  count = 0;
-  hasPendingY = false;
-  pendingY = 0;
+
+  // Max: "offer looks for an x value that matches the incoming number, sends
+  // out the corresponding y value, then deletes the stored pair" — and does
+  // nothing at all when there is no match.
+  if (Withdraw(x, y)) outputs[0].SendInt(y, thread);
 }
 
-std::size_t mOffer::CaptureOldestFirst(int* out) const {
-  storeGuard guard(busy);
-  if (!guard.Held()) {
-    dropped.fetch_add(1, std::memory_order_relaxed);
-    return 0;
-  }
+void mOffer::SendAll(YSE::THREAD thread) {
+  // Captured whole before the first send, on the stack: a member buffer would be
+  // overwritten by exactly the re-entrant burst the capture exists to protect
+  // against. 1 KB of stack is the cheapest honest way to make each burst
+  // independent.
+  //
   // Oldest first: Max's bang reads "every y-value received", which is the order
   // they were received in. Deliberately the opposite of `.bag`'s newest-first
   // bang, and spelled out in both objects for that reason.
-  for (std::size_t i = 0; i < count; i++) {
-    out[i] = entries[i].y;
+  int burst[MAX_PAIRS];
+  const std::size_t written = count;
+  for (std::size_t i = 0; i < written; i++) {
+    burst[i] = entries[i].y;
   }
-  return count;
+  for (std::size_t i = 0; i < written; i++) {
+    outputs[0].SendInt(burst[i], thread);
+  }
+}
+
+void mOffer::Take(int what, YSE::THREAD thread, int number, int second) {
+  textMessage message;
+  message.what = what;
+  message.number = number;
+  message.second = second;
+  if (!turns.SendNested(*this, message, thread)) dropped.fetch_add(1, std::memory_order_relaxed);
+}
+
+void mOffer::Carry(const textMessage& message, YSE::THREAD thread) {
+  switch (message.what) {
+  case X:
+    Apply(message.number, thread);
+    break;
+  case Y:
+    // Max: "the number specifies a y value to be stored in offer". Only one can
+    // wait, so a second y before any x replaces the first.
+    pendingY.Set(message.number);
+    break;
+  case PAIR:
+    // The y arrives at the right inlet first, so it replaces the one that waits.
+    pendingY.Clear();
+    Insert(message.number, message.second);
+    break;
+  case CLEAR:
+    // Only `count` says which entries are live, so clearing is O(1) and the
+    // storage a later store needs is still there. The waiting y goes with it —
+    // see the class notes.
+    count = 0;
+    pendingY.Clear();
+    break;
+  case BANG:
+  default:
+    SendAll(thread);
+    break;
+  }
 }
 
 // ─── inlets ───────────────────────────────────────────────────────────────────
 
 BANG_IN(BangIn) {
   (void)inlet;
-  // Captured whole before the first send — `.bucket`'s and `.bag`'s stack array,
-  // and for their reason: a member buffer would be overwritten by exactly the
-  // re-entrant burst the capture exists to protect against. 1 KB of stack is the
-  // cheapest honest way to make each burst independent.
-  int burst[MAX_PAIRS];
-  const std::size_t written = CaptureOldestFirst(burst);
-  for (std::size_t i = 0; i < written; i++) {
-    outputs[0].SendInt(burst[i], thread);
-  }
+  Take(BANG, thread);
 }
 
 INT_IN(IntIn) {
-  if (inlet == 1) {
-    ArmY(value);
-    return;
-  }
-  Apply(value, thread);
+  // Before the y can have to wait: from here on it is for this event alone.
+  if (inlet == 1) openEvent::Hold();
+  Take(inlet == 1 ? Y : X, thread, value);
 }
 
 FLOAT_IN(FloatIn) {
   // Max converts a float sent to an int inlet; this object stores ints and
   // nothing else. ExprToInt rather than a cast: a value outside the int range is
   // undefined behaviour to cast.
-  const int truncated = ExprToInt(value);
-  if (inlet == 1) {
-    ArmY(truncated);
-    return;
-  }
-  Apply(truncated, thread);
+  IntIn(ExprToInt(value), inlet, thread);
 }
 
 LIST_IN(ListIn) {
@@ -229,85 +214,61 @@ LIST_IN(ListIn) {
   if (!NextToken(value, 0, begin, end)) return;
   const std::size_t length = end - begin;
 
-  if (inlet == 1) {
-    float number = 0.f;
-    if (!ReadNumericToken(value.c_str() + begin, length, number)) return;
-    ArmY(ExprToInt(number));
-    return;
-  }
-
   // Max's one command, left inlet only and a word rather than a number, so it
   // can never be mistaken for an x.
-  if (TokenIs(value, begin, length, "clear", 5)) {
-    ClearStore();
+  if (inlet == 0 && TokenIs(value, begin, length, "clear", 5)) {
+    Take(CLEAR, thread);
     return;
   }
 
-  float x = 0.f;
-  if (!ReadNumericToken(value.c_str() + begin, length, x)) return;
+  float number = 0.f;
+  if (!ReadNumericToken(value.c_str() + begin, length, number)) return;
 
   // Max's list distributes across the inlets right to left, so a second element
-  // is the y and it is armed *before* the x is applied — exactly as if it had
-  // arrived at the right inlet first. That is what makes '60 72' one cord's way
-  // of storing a pair. Further elements are ignored.
+  // is the y — exactly as if it had arrived at the right inlet first. That is
+  // what makes '60 72' one cord's way of storing a pair. Further elements are
+  // ignored.
   std::size_t secondBegin = 0;
   std::size_t secondEnd = 0;
-  if (NextToken(value, end, secondBegin, secondEnd)) {
-    float y = 0.f;
-    if (ReadNumericToken(value.c_str() + secondBegin, secondEnd - secondBegin, y)) {
-      ArmY(ExprToInt(y));
-    }
+  float y = 0.f;
+  if (inlet == 0 && NextToken(value, end, secondBegin, secondEnd) &&
+      ReadNumericToken(value.c_str() + secondBegin, secondEnd - secondBegin, y)) {
+    Take(PAIR, thread, ExprToInt(number), ExprToInt(y));
+    return;
   }
 
-  Apply(ExprToInt(x), thread);
+  IntIn(ExprToInt(number), inlet, thread);
 }
 
 // ─── diagnostics ──────────────────────────────────────────────────────────────
 
 std::size_t mOffer::Count() const {
-  storeGuard guard(busy);
-  if (!guard.Held()) return 0;
   return count;
 }
 
 bool mOffer::HasPendingY() const {
-  storeGuard guard(busy);
-  if (!guard.Held()) return false;
-  return hasPendingY;
+  int y = 0;
+  return pendingY.Waits(y);
 }
 
 int mOffer::PendingY() const {
-  storeGuard guard(busy);
-  if (!guard.Held()) return 0;
-  return hasPendingY ? pendingY : 0;
+  int y = 0;
+  return pendingY.Waits(y) ? y : 0;
 }
 
 int mOffer::XAt(std::size_t position) const {
-  storeGuard guard(busy);
-  if (!guard.Held()) return 0;
-  if (position >= count) return 0;
-  return entries[position].x;
+  return position < count ? entries[position].x : 0;
 }
 
 int mOffer::YAt(std::size_t position) const {
-  storeGuard guard(busy);
-  if (!guard.Held()) return 0;
-  if (position >= count) return 0;
-  return entries[position].y;
+  return position < count ? entries[position].y : 0;
 }
 
 bool mOffer::Contains(int x) const {
-  storeGuard guard(busy);
-  if (!guard.Held()) return false;
-  for (std::size_t i = 0; i < count; i++) {
-    if (entries[i].x == x) return true;
-  }
-  return false;
+  return CountOf(x) != 0;
 }
 
 std::size_t mOffer::CountOf(int x) const {
-  storeGuard guard(busy);
-  if (!guard.Held()) return 0;
   std::size_t found = 0;
   for (std::size_t i = 0; i < count; i++) {
     if (entries[i].x == x) found++;

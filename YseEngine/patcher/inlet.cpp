@@ -1,4 +1,5 @@
 #include "inlet.h"
+#include "openEvent.h"
 #include "outlet.h"
 #include "pObject.h"
 #include "graphState.h"
@@ -84,7 +85,7 @@ messageEventScope::~messageEventScope() {
   // outside any inlet — would inherit a stale id and read as part of an
   // event that has already finished. A nested scope finds the id it came in
   // with, which is the caller's.
-  --tDispatchDepth;
+  if (--tDispatchDepth == 0) openEvent::Over();
   tEventId = previous_;
 }
 

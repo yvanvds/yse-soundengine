@@ -296,6 +296,15 @@ These objects depend on this:
    there was none, it takes the last velocity that came in, whoever sent it.
    See *Handling notes* in :doc:`midi`.
 
+``.pack``, ``.pak``
+   Send their list with the numbers that were stored in the event of the
+   message that sends it. An element that this event did not store has the
+   last value that came in.
+
+``.offer``
+   A y is for the next x of its own event. Only when that event ends without
+   an x, the y is for the next x of any event.
+
 ``.midiformat``, ``.mpeformat``, ``.sxformat`` and the MIDI senders
    ``.noteon``, ``.xnoteout``, ``.xctlout``, ``.rpnout`` and the other senders
    do the same with what their cold inlets store: a velocity, a pressure, a

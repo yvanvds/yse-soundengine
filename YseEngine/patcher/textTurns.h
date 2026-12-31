@@ -24,6 +24,7 @@ namespace YSE {
       //! The string that ``text`` is all of, for an object that sends it on as it is. Null for
       //! a message that waited: what is left of that is a copy.
       const std::string* whole = nullptr;
+      int second = 0; //!< the other one, for a message that is two numbers
     };
 
     /**

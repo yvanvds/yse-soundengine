@@ -1,6 +1,7 @@
 #pragma once
 
 #include "../headers/types.hpp"
+#include "openEvent.h"
 #include <array>
 #include <atomic>
 #include <cstddef>
@@ -51,10 +52,31 @@ namespace YSE {
       aInt last_;
     };
 
+    /**
+     *  @brief ``coldInt`` for an object with a row of cold inlets that has their last values in
+     *         a place of its own, as the elements of `.pack` (issue #1709).
+     *
+     *  Only what threads stored in the event they are in. An inlet is known by its address in
+     *  @p row, an array of the object with one byte for each, of which nothing is read.
+     */
+    struct coldRow {
+      struct value {
+        std::size_t inlet;
+        int number;
+      };
+
+      static void Set(const void* row, std::size_t inlet, int number);
+
+      /** @brief What this thread stored in this event in the @p count inlets of @p row.
+       *  @param values Has room for ``storedInts::COUNT``.
+       *  @return How many. */
+      static std::size_t Get(const void* row, std::size_t count, value* values);
+    };
+
     /** @brief What was stored in cold inlets, the last ``COUNT`` of them. */
     struct storedInts {
       struct one {
-        const coldInt* where; ///< only compared, never followed
+        const void* where; ///< a ``coldInt``, or an address in a ``coldRow``. Only compared.
         std::uint64_t event;
         int value;
         bool brought; ///< by the message that is carried out, and not changed since
@@ -72,7 +94,7 @@ namespace YSE {
     /**
      *  @brief What goes along with a message that waits for another thread
      *         (``messageTurns``): what its own thread stored so far in the event it is part
-     *         of (issues #1705 and #1708).
+     *         of (issues #1705 and #1708), and that this event goes on (``openEvent``).
      *
      *  A pitch can meet another one between its velocity and the object that plays it, for
      *  example in an `.iter`. The thread that is busy there then carries it out, and that
@@ -87,7 +109,7 @@ namespace YSE {
       static constexpr std::size_t COUNT = 256;
 
       /** @brief A copy, in a place of its own until ``Release`` or ``carriedInts``. Null when
-       *         nothing was stored in this event, or every place is taken. */
+       *         there is nothing to take along, or every place is taken. */
       static waitingInts* Keep();
 
       void Release();
@@ -95,7 +117,11 @@ namespace YSE {
     private:
       friend class carriedInts;
 
+      static waitingInts* Claim();
+      void Free();
+
       storedInts ints_;
+      openEvent* open_;
     };
 
     /**
@@ -123,6 +149,7 @@ namespace YSE {
       storedInts ints_;
       storedInts* outer_;
       bool own_; // the message is of this thread
+      openEvent::carried open_;
     };
 
   } // namespace PATCHER

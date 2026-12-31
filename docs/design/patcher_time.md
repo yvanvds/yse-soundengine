@@ -184,6 +184,23 @@ A velocity that has to wait is another matter: its pitch can be there first, as 
 plays with the last velocity. So the velocity has to go straight to its inlet, or the note as one list through an
 object that two threads share.
 
+Two objects that take what belongs together over two inlets are no note objects
+([#1709](https://github.com/yvanvds/yse-soundengine/issues/1709)). `.pack` and `.pak` have a row of cold inlets, and
+their values are in the list that they send. A `coldRow` (also in coldInt.h) keeps the numbers that an event stored in
+them, so the object itself needs no memory for it. When it sends, it compares those with its elements, and only when
+another thread changed one it builds the list again with its own. A symbol element does not have this: there the last
+value of any thread counts, and the documentation says to give each source its own `.pack`.
+
+`.offer` uses its cold number once, and an x without one is a question. There it is not enough that an x finds the y
+of its own event. A note-off is an x without a y, and when it takes the y that another thread just stored, the note is
+stored again and never ends. So as long as an event goes on, its y is for that event alone
+([coldOnce](../../YseEngine/patcher/coldOnce.h)), and only after it for the next x of any event, as two host calls
+need. [openEvent](../../YseEngine/patcher/openEvent.h) knows when an event is over: its own thread is out of it
+(`~messageEventScope`), and no message of it waits or is carried out by another thread, which `waitingInts` keeps
+count of. Only events that store such a number are followed. Their places and those of the numbers, 256 of each, are
+for the whole process. The messages of `.offer` take turns through `textTurns`, and what comes back from its outlet is
+carried out at once, inside the send.
+
 **Signal objects on a clock.** [patcher/time/signalClock.h](../../YseEngine/patcher/time/signalClock.h)
 / [.cpp](../../YseEngine/patcher/time/signalClock.cpp) is the bridge's per-block reader for
 signal objects (issue [#1278](https://github.com/yvanvds/yse-soundengine/issues/1278)): `~phasor`'s
