@@ -191,6 +191,13 @@ them, so the object itself needs no memory for it. When it sends, it compares th
 another thread changed one it builds the list again with its own. A symbol element does not have this: there the last
 value of any thread counts, and the documentation says to give each source its own `.pack`.
 
+`.bag` adds a number or removes it by the flag on its cold inlet
+([#1711](https://github.com/yvanvds/yse-soundengine/issues/1711)). The flag that an event stored goes along with the
+number, from a `coldRow` of one inlet, and a list has its own. Without one, the last flag counts at the moment that the
+number is carried out. That is why a flag takes turns too, through `textTurns` as every message of `.bag`: a number that
+waits comes before the flag that its thread sent after it. What comes back from the outlet is carried out at once,
+inside the send, except a `send` inside a `send`.
+
 `.offer` uses its cold number once, and an x without one is a question. There it is not enough that an x finds the y
 of its own event. A note-off is an x without a y, and when it takes the y that another thread just stored, the note is
 stored again and never ends. So as long as an event goes on, its y is for that event alone

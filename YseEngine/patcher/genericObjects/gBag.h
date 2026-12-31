@@ -2,8 +2,10 @@
 #include "../namedStore.h"
 #include "../pObject.h"
 #include "../startWrites.h"
+#include "../textTurns.h"
 #include <atomic>
 #include <cstddef>
+#include <cstdint>
 #include <memory>
 #include <string>
 #include <vector>
@@ -161,36 +163,38 @@ namespace YSE {
      *  Nothing on that path allocates: the name and the bus address are refilled
      *  into strings reserved at construction, and the ``"patcher.<patcherName>."`` prefix
      *  is rebuilt on the control thread by ``SetParent`` and by
-     *  ``patcherImplementation::SetName``. Because those two strings are members
-     *  rather than stack values — ``PassData`` and ``NamedBus::publish`` both want
-     *  a ``std::string`` — a ``send`` that re-entered this object part-way through
-     *  its own burst would rewrite the name under the burst still using it and
-     *  split it between two receivers. On the audio thread ``PassData`` delivers
-     *  *synchronously*, so that is reachable: a ``.r`` wired back round through
-     *  anything that can spell a message. A second ``send`` arriving while one is
-     *  still fanning out is therefore dropped, the object's existing
-     *  loser-of-the-guard discipline, which also bounds the recursion a
-     *  ``send``-to-itself cycle would otherwise run at 1 KB of burst per frame.
+     *  ``patcherImplementation::SetName``. Those two strings are members, as
+     *  ``PassData`` and ``NamedBus::publish`` both want a ``std::string``. On the
+     *  audio thread ``PassData`` delivers *synchronously*, so a ``.r`` wired back
+     *  round through anything that can spell a message can send a second ``send``
+     *  into the first one, and that would rewrite the name under the burst that is
+     *  still using it. Such a ``send`` is dropped, which also ends a cycle that
+     *  sends to itself. One from another thread waits for its turn.
      *
      *  ### Real-time behaviour
      *
      *  The storage model is ``.coll``'s and for ``.coll``'s reason: a fixed table
-     *  of ``MAX_ENTRIES`` allocated whole at construction and never resized, plus
-     *  ``.value``'s non-blocking ``busy`` guard. A copy-on-write ``GraphState``
-     *  publish would assume the writer is the control thread, and a ``.bag`` is
-     *  written by whichever thread its message arrived on — in-patcher delivery
-     *  dispatches on **T_DSP** — so a note-on reaching it from a rendering graph
-     *  would have to allocate a replacement table there. An add past the capacity
-     *  is refused whole and silently rather than growing the table.
+     *  of ``MAX_ENTRIES`` allocated whole at construction and never resized. A
+     *  copy-on-write ``GraphState`` publish would assume the writer is the control
+     *  thread, and a ``.bag`` is written by whichever thread its message arrived on
+     *  — in-patcher delivery dispatches on **T_DSP** — so a note-on reaching it from
+     *  a rendering graph would have to allocate a replacement table there. An add
+     *  past the capacity is refused whole and silently rather than growing the
+     *  table.
      *
-     *  The guard is claimed with a single ``exchange`` and whoever loses **drops**
-     *  its operation rather than spinning, and it is never held across a send: a
-     *  bang copies the whole collection into a stack array first, releases the
-     *  guard, and only then emits, so a patch that wires the outlet back into the
-     *  inlet finds the store free and the burst it interrupted goes on sending
-     *  what it started with. That capture is ``.bucket``'s, and a stack array is
-     *  what makes each burst independent — a member buffer would be overwritten by
-     *  exactly the re-entrant burst the capture exists to protect against.
+     *  Two threads can send here at the same time (issue #1711). A message that
+     *  comes in while another thread is busy waits, and that thread carries it out
+     *  after its own (``textTurns``), so no note-off goes missing. Which flag a
+     *  number has is decided by the event it came in: the one that was stored
+     *  earlier in that event (``coldRow``), whatever another thread stores in
+     *  between, and without one the last flag of any thread. A list has its own.
+     *
+     *  What an outlet wired back into an inlet sends is carried out at once, inside
+     *  the send it comes from. A bang copies the whole collection into a stack array
+     *  before it sends, so the burst that was interrupted goes on sending what it
+     *  started with. That capture is ``.bucket``'s, and a stack array is what makes
+     *  each burst independent: that re-entrant burst would overwrite a member
+     *  buffer.
      *
      *  ``Calculate()`` does nothing: the object is driven by its inlets, and one
      *  that emitted would re-dump on every DSP tick — the rule ``.route``,
@@ -270,6 +274,9 @@ namespace YSE {
       if (sends != nullptr) loadSends = sends;
     }
 
+    // What follows is for diagnostics and tests, and reads the store as it is: only while
+    // nothing is sent to the object.
+
     /** @brief How many numbers the collection holds. */
     std::size_t Count() const {
       return count;
@@ -277,16 +284,14 @@ namespace YSE {
 
     /** @brief The number at @p position in storage order — 0 the oldest, and
      *         ``Count() - 1`` the newest, which is the one a bang sends first.
-     *         0 out of range. Diagnostics and tests: control thread only. */
+     *         0 out of range. */
     int ValueAt(std::size_t position) const;
 
-    /** @brief Whether @p value is in the collection at all. Same contract as
-     *         ``ValueAt``. */
+    /** @brief Whether @p value is in the collection at all. */
     bool Contains(int value) const;
 
     /** @brief How many times @p value is in the collection — never more than one
-     *         unless the object was created with an argument. Same contract as
-     *         ``ValueAt``. */
+     *         unless the object was created with an argument. */
     std::size_t CountOf(int value) const;
 
     /** @brief Whether the creation argument turned duplicate entries on. */
@@ -294,69 +299,24 @@ namespace YSE {
       return duplicates;
     }
 
-    /** @brief Whether inlet 1 currently says *add* rather than *remove*. Run-time
+    /** @brief Whether the last flag of any thread says *add* rather than *remove*. Run-time
      *         state, so it does not survive a save. */
     bool AddMode() const {
-      return addMode.load(std::memory_order_relaxed);
+      return addMode;
+    }
+
+    /** @brief Messages that had to wait for another thread and found no place
+     *         (``waitingText``). Monotonic, readable from any thread. */
+    std::uint64_t Dropped() const {
+      return dropped.load(std::memory_order_relaxed);
     }
 
   private:
-    /**
-     *  @brief Non-blocking exclusive access to the store.
-     *
-     *  ``Held()`` is false when another thread had it — the caller then does
-     *  nothing at all. Never waits, never allocates. ``.coll``'s ``storeGuard``
-     *  and ``.value``'s ``valueSlotGuard``, for the reason both give: this object
-     *  is reachable from the control thread and from a rendering graph alike, a
-     *  mutex is out on the second of those, and there is no single writer to
-     *  build a seqlock around.
-     */
-    class storeGuard {
-    public:
-      explicit storeGuard(std::atomic<bool>& flag)
-        : flag_(flag), held_(!flag.exchange(true, std::memory_order_acquire)) {}
-      ~storeGuard() {
-        if (held_) flag_.store(false, std::memory_order_release);
-      }
-      storeGuard(const storeGuard&) = delete;
-      storeGuard& operator=(const storeGuard&) = delete;
-      storeGuard(storeGuard&&) = delete;
-      storeGuard& operator=(storeGuard&&) = delete;
+    friend class textTurns;
 
-      bool Held() const {
-        return held_;
-      }
-
-    private:
-      std::atomic<bool>& flag_;
-      bool held_;
-    };
-
-    // Put `value` in. Refused when the collection is full, and nothing at all
-    // when the value is already there and duplicates are off — Max's "holds only
-    // one of each number at a time". Guard held.
-    void Insert(int value);
-
-    // Take the newest instance of `value` out, closing the gap so the rest keep
-    // their order. Nothing when the value is not there. Guard held.
-    void Remove(int value);
-
-    // Apply one value with the flag inlet 1 currently holds. Silent: Max's "no
-    // output is triggered by a number received in either inlet".
-    void Apply(int value);
-
-    // Copy the whole collection into `out` — which must hold MAX_ENTRIES — and
-    // return how many were written, newest first, which is the order a bang
-    // sends in. Takes the guard itself and returns 0 when it loses it, so the
-    // caller can emit with the guard already released.
-    std::size_t CaptureNewestFirst(int* out) const;
-
-    // Max's `send`: the whole collection, newest first — a bang's numbers and a
-    // bang's order — to every .r named by the first `nameLength` characters at
-    // `name`, and on the global bus under "patcher.<patcherName>.<name>". Outlet 0 stays
-    // silent. Refuses a name that is empty or longer than MAX_NAME_LENGTH,
-    // silently, since this may be the audio thread.
-    void SendTo(const char* name, std::size_t nameLength, YSE::THREAD thread);
+    // What a message is, in textMessage::what. A number has a flag of its own event or not,
+    // and a list has one that stays behind.
+    enum : int { NUMBER, NUMBER_AND_FLAG, FLAG, LIST, CUT, LENGTH, CLEAR, BANG, SEND };
 
     // The command half of inlet 0. `word`/`wordLength` is the first token;
     // `message` and `argOffset` are the whole message and where its arguments
@@ -365,16 +325,47 @@ namespace YSE {
     bool HandleCommand(const char* word, std::size_t wordLength, const std::string& message,
                        std::size_t argOffset, YSE::THREAD thread);
 
-    // Claimed with a single exchange by readers and writers alike; the loser
-    // drops. Mutable so the const diagnostic accessors can take it.
-    mutable std::atomic<bool> busy{false};
+    // Take one message in: carried out now, or when the thread that is busy here is done.
+    void Take(const textMessage& message, YSE::THREAD thread);
 
-    // The same guard around `send`'s fan-out, protecting the two name strings
-    // below rather than the store: they are members, PassData delivers
-    // synchronously on the audio thread, and a re-entrant `send` would rewrite
-    // the name under the burst still using it. Separate from `busy`, which is
-    // released before the first send by design.
-    std::atomic<bool> sending{false};
+    // Do what a message asks. Called with the guard held, also for what comes back from the
+    // outlet while an earlier one is sending. So is everything below it.
+    void Carry(const textMessage& message, YSE::THREAD thread);
+
+    // Put `value` in, or take it out. Silent: Max's "no output is triggered by a number
+    // received in either inlet".
+    void Apply(int value, bool add);
+
+    // Put `value` in. Refused when the collection is full, and nothing at all
+    // when the value is already there and duplicates are off — Max's "holds only
+    // one of each number at a time".
+    void Insert(int value);
+
+    // Take the newest instance of `value` out, closing the gap so the rest keep
+    // their order. Nothing when the value is not there.
+    void Remove(int value);
+
+    // Max's `cut`: send the oldest number and take it out.
+    void Cut(YSE::THREAD thread);
+
+    // Copy the whole collection into `out` — which must hold MAX_ENTRIES — and
+    // return how many were written, newest first, which is the order a bang
+    // sends in.
+    std::size_t CaptureNewestFirst(int* out) const;
+
+    // Max's bang.
+    void SendAll(YSE::THREAD thread);
+
+    // Max's `send`: the whole collection, newest first — a bang's numbers and a
+    // bang's order — to every .r named by the first `nameLength` characters at
+    // `name`, and on the global bus under "patcher.<patcherName>.<name>". Outlet 0 stays
+    // silent. Refuses a name that is empty or longer than MAX_NAME_LENGTH,
+    // silently, since this may be the audio thread.
+    void SendTo(const char* name, std::size_t nameLength, YSE::THREAD thread);
+
+    // One message at a time. One that comes in on another thread waits here.
+    textTurns turns;
+    std::atomic<std::uint64_t> dropped{0};
 
     // See LoadSends(). Never null.
     std::shared_ptr<startWrites> loadSends = std::make_shared<startWrites>();
@@ -398,11 +389,6 @@ namespace YSE {
     std::vector<int> entries;
     std::size_t count = 0;
 
-    // Inlet 1's flag: true adds, false removes. Written from a message path and
-    // read from another, so atomic — .gate's activeOutlet for the same reason.
-    // Run-time state rather than a parameter, so it does not survive a save.
-    std::atomic<bool> addMode{false};
-
     // The creation argument, read for its presence only. Control thread: written
     // by Parameters::Set, read by ParseParams(), never by a message handler.
     std::string duplicateArg;
@@ -412,6 +398,14 @@ namespace YSE {
     // parameter makes NeedsRebuild() true), so no message path ever sees it
     // change under itself.
     bool duplicates = false;
+
+    // The last flag of any thread: true adds, false removes. Its address is the coldRow of
+    // what an event stored. Run-time state rather than a parameter, so it does not survive
+    // a save.
+    bool addMode = false;
+
+    // A `send` is under way, and uses the two strings above.
+    bool sending = false;
   };
 
 } // namespace PATCHER

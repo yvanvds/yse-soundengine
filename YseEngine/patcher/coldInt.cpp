@@ -85,6 +85,16 @@ std::size_t coldRow::Get(const void* row, std::size_t count, value* values) {
   return found;
 }
 
+bool coldRow::Get(const void* row, std::size_t inlet, int& number) {
+  const std::uint64_t event = CurrentMessageEvent();
+  if (event == 0) return false;
+  const storedInts::one* const stored =
+      Find(Stored(), static_cast<const char*>(row) + inlet, event);
+  if (stored == nullptr) return false;
+  number = stored->value;
+  return true;
+}
+
 waitingInts* waitingInts::Claim() {
   for (std::size_t i = 0; i < COUNT; i++) {
     if (taken[i].load(std::memory_order_relaxed)) continue;

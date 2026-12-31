@@ -71,6 +71,9 @@ namespace YSE {
        *  @param values Has room for ``storedInts::COUNT``.
        *  @return How many. */
       static std::size_t Get(const void* row, std::size_t count, value* values);
+
+      /** @brief The same for one inlet. False when it stored nothing there. */
+      static bool Get(const void* row, std::size_t inlet, int& number);
     };
 
     /** @brief What was stored in cold inlets, the last ``COUNT`` of them. */

@@ -35,6 +35,13 @@ At most 256 numbers; further adds are ignored. A ``send`` name is at most 63
 characters. The contents are not saved with the patch (see
 :ref:`data-saved`).
 
+Two sources can use one ``.bag`` at the same time, such as the host and a
+sequencer in the patch. A number is added or removed by the flag of its own
+*logical event* (see :doc:`/patcher/messages`), and without one by the last flag
+that came in. Two host calls are two events, and another source can set the flag
+in between. So a host that is not the only source sends the number and its flag
+as one list, ``60 1``.
+
 .. patcher-object:: .capture
 
 Every value that arrives is recorded. A list is recorded as separate items,

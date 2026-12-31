@@ -85,7 +85,7 @@ namespace YSE {
      *  *synchronously*, so a ``send`` wired back round through a ``.r`` would
      *  rewrite the name the first one is still using. A second ``send`` arriving
      *  while one is still going out, from that loop or from another thread, is
-     *  therefore dropped — ``.bag``'s rule (issue #1441).
+     *  therefore dropped (issue #1441).
      *
      *  ### The two inlets
      *

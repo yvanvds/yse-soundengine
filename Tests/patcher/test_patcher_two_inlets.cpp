@@ -1,8 +1,8 @@
-// What belongs together comes into .offer and .pack over two inlets, and two threads do that at the
-// same moment (issue #1709). In .offer a y waits for its x, once, and an x without one asks for
-// what was stored. So an x that takes the y of another thread stores a note where it should have
-// ended one. In .pack a pitch that finds the velocity of another note turns a note-off into a
-// note-on.
+// What belongs together comes into .offer, .pack and .bag over two inlets, and two threads do that
+// at the same moment (issues #1709 and #1711). In .offer a y waits for its x, once, and an x
+// without one asks for what was stored. So an x that takes the y of another thread stores a note
+// where it should have ended one. In .pack a pitch that finds the velocity of another note turns a
+// note-off into a note-on, and in .bag it leaves the note in the collection.
 //
 // What belongs together is one event (CurrentMessageEvent), here one list that an .unpack takes
 // apart.
@@ -20,6 +20,7 @@
 #include <vector>
 
 #include "headers/enums.hpp"
+#include "patcher/genericObjects/gBag.h"
 #include "patcher/genericObjects/gPack.h"
 #include "patcher/inlet.h"
 #include "patcher/meeting.hpp"
@@ -148,6 +149,15 @@ namespace {
     if (args.find("0.", 1) != std::string::npos) list += ".";
     if (args.find("foo") != std::string::npos) list += " foo";
     return list;
+  }
+
+  // What a .bag holds, and how many times.
+  std::map<std::string, int> Held(Patch& patch) {
+    patch.out.Take();
+    patch.target->SetBang(0);
+    std::map<std::string, int> held = patch.out.Count();
+    patch.out.Take();
+    return held;
   }
 
   void Until(const std::atomic<bool>& what) {
@@ -577,11 +587,209 @@ TEST_SUITE("patcher") {
     }
   }
 
-  // ─── both ─────────────────────────────────────────────────────────────────
+  // ─── .bag ─────────────────────────────────────────────────────────────────
 
-  TEST_CASE("offer, pack: what waits allocates nothing (#1709)") {
+  TEST_CASE("bag: two threads that track their notes leave what sounds (#1711)") {
+    constexpr int ROUNDS = 3000;
+    constexpr int NOTES = 5;
+    enum class by { LIST, INLETS, SHARED };
+    for (const by way : {by::LIST, by::INLETS, by::SHARED}) {
+      CAPTURE(static_cast<int>(way));
+      Patch patch(YSE::OBJ::G_BAG, "");
+      YSE::pHandle* const middle = way == by::SHARED ? patch.Middle() : nullptr;
+      YSE::pHandle* const sources[] = {patch.Source(2, middle), patch.Source(2, middle)};
+      const auto send = [&](int side, int pitch, int velocity) {
+        const std::string note = std::to_string(pitch) + " " + std::to_string(velocity);
+        (way == by::LIST ? patch.target : sources[side])->SetListData(0, note);
+      };
+      // One note that ends, and one that goes on.
+      const auto play = [&](int side) {
+        for (int i = 0; i < NOTES; i++) {
+          const int pitch = 40 * side + 2 * i;
+          send(side, pitch, 100);
+          send(side, pitch + 1, 100);
+          send(side, pitch, 0);
+        }
+      };
+      TestHelpers::Together together([&play] { play(1); });
+      int hangs = 0;
+      int missing = 0;
+      for (int round = 0; round < ROUNDS; round++) {
+        together(round % 256, [&play] { play(0); });
+        std::map<std::string, int> held = Held(patch);
+        patch.target->SetListData(0, "clear");
+        for (const int side : {0, 1}) {
+          for (int i = 0; i < NOTES; i++) {
+            const int pitch = 40 * side + 2 * i;
+            hangs += held[std::to_string(pitch)];
+            if (held[std::to_string(pitch + 1)] != 1) missing++;
+          }
+        }
+      }
+      CHECK(hangs == 0);
+      CHECK(missing == 0);
+    }
+  }
+
+  TEST_CASE("bag: both messages count when two meet (#1711)") {
+    const auto number = [](int inlet, int value) {
+      return Message{inlet, std::to_string(value), as::INT};
+    };
+    const Message sixty{0, "60.5", as::FLOAT};
+    const Messages before{{0, "clear"}, {0, "60 1"}, {0, "62 1"}, number(1, 0)};
+    // The 70 shows which flag stayed behind.
+    const Messages after{BANG, number(0, 70), BANG};
+    Rig<YSE::PATCHER::gBag> rig("");
+    Meet(rig, "bag",
+         {{{{0, "60 0"}}, {{0, "62 0"}}},
+          {{{0, "64 1"}}, {{0, "65 1"}}},
+          {{{0, "64 1"}}, {{0, "60 0"}}},
+          {{{0, "60 1"}}, {{0, "60 0"}}},
+          {{{0, "64 1"}}, {number(0, 65)}},
+          {{sixty}, {number(0, 62)}},
+          {{number(1, 1), number(0, 64)}, {{0, "60 0"}}},
+          {{number(0, 60), number(1, 1)}, {{0, "62 0"}}},
+          {{BANG}, {{0, "60 0"}}},
+          {{BANG}, {BANG}},
+          {{{0, "length"}}, {{0, "64 1"}}},
+          {{{0, "cut"}}, {{0, "62 0"}}},
+          {{{0, "cut"}}, {{0, "cut"}}},
+          {{{0, "clear"}}, {{0, "64 1"}}}},
+         before, after);
+    CHECK(rig.obj.Dropped() == 0);
+  }
+
+  TEST_CASE("bag: a number has the flag of its own event (#1711)") {
+    Patch patch(YSE::OBJ::G_BAG, "");
+    YSE::pHandle* const mine = patch.Source();
+    YSE::pHandle* const theirs = patch.Source();
+    const std::vector<std::function<void()>> others{
+        [&] { theirs->SetListData(0, "62 1"); },
+        [&] { patch.target->SetListData(0, "62 1"); },
+        [&] { patch.target->SetIntData(1, 1); },
+        [&] { patch.target->SetFloatData(1, 1.f); },
+    };
+    for (std::size_t which = 0; which < others.size(); which++) {
+      CAPTURE(which);
+      patch.target->SetListData(0, "clear");
+      patch.target->SetListData(0, "60 1");
+      patch.Between(mine, "60 0", others[which]);
+      std::map<std::string, int> held = Held(patch);
+      CHECK(held["60"] == 0);
+      CHECK(held["62"] == (which < 2 ? 1 : 0));
+      // Without a flag of its own, the last one of any thread.
+      patch.target->SetIntData(0, 64);
+      CHECK(Held(patch)["64"] == 1);
+      std::thread([&] { patch.target->SetIntData(1, 0); }).join();
+      patch.target->SetIntData(0, 64);
+      CHECK(Held(patch)["64"] == 0);
+    }
+  }
+
+  TEST_CASE("bag: the flag of a list is for the numbers after it in its event (#1711)") {
+    Patch patch(YSE::OBJ::G_BAG, "");
+    {
+      const YSE::PATCHER::messageEventScope event;
+      patch.target->SetListData(0, "60 1");
+      std::thread([&] { patch.target->SetListData(0, "62 0"); }).join();
+      patch.target->SetIntData(0, 64);
+    }
+    patch.target->SetIntData(0, 66); // the last flag is a 0
+    CHECK(Held(patch) == std::map<std::string, int>{{"60", 1}, {"64", 1}});
+  }
+
+  TEST_CASE("bag: a number that has to wait keeps its flag (#1711)") {
+    Patch patch(YSE::OBJ::G_BAG, "");
+    YSE::pHandle* const middle = patch.Middle();
+    YSE::pHandle* const mine = patch.Source(2, middle);
+    YSE::pHandle* const theirs = patch.Source(2, middle);
+    std::vector<std::string> notes;
+    std::map<std::string, int> expected{{"200", 1}};
+    for (int pitch = 0; pitch < 50; pitch++) {
+      notes.push_back(std::to_string(pitch) + " 100");
+      if (pitch % 2 == 0)
+        notes.push_back(std::to_string(pitch) + " 0");
+      else
+        expected[std::to_string(pitch)] = 1;
+    }
+    XWaits(patch, mine, notes, theirs, "200 100");
+    CHECK(Held(patch) == expected);
+  }
+
+  TEST_CASE("bag: what comes in during a send is done after it, in order (#1711)") {
+    Rig<YSE::PATCHER::gBag> rig("");
+    const auto number = [&rig](int inlet, int value) {
+      rig.Send({inlet, std::to_string(value), as::INT});
+    };
+    rig.Send({{0, "60 1"}, {0, "62 1"}});
+    During(rig, BANG, [&] {
+      number(1, 1);
+      number(0, 64);
+      rig.Send({0, "60 0"});
+      number(0, 62);
+      rig.Send(BANG);
+      {
+        const YSE::PATCHER::messageEventScope event;
+        rig.Send({0, "65 1"});
+        std::thread([&] { rig.Send({0, "64 0"}); }).join();
+        number(0, 66);
+      }
+      number(0, 67); // the flag of the last list before it, not of that event
+      rig.Send(BANG);
+      rig.Send({0, "cut"});
+      rig.Send({0, "length"});
+      rig.Send({0, "clear"});
+      rig.Send(BANG);
+    });
+    CHECK(rig.out.Take() == "a62 a60 a64 a66 a65 a65 a1 ");
+    rig.Send({0, "length"});
+    CHECK(rig.out.Take() == "a0 ");
+    CHECK(rig.obj.Dropped() == 0);
+  }
+
+  TEST_CASE("bag: what comes back from its outlet is carried out inside the send (#1711)") {
+    Patch patch(YSE::OBJ::G_BAG, "");
+    patch.patcher.Connect(patch.target, 0, patch.target, 0);
+    for (const char* const note : {"60 1", "62 1", "64 1"})
+      patch.target->SetListData(0, note);
+    patch.target->SetIntData(1, 0);
+    patch.target->SetBang(0);
+    CHECK(patch.out.Take() == "64, 62, 60, ");
+    CHECK(Held(patch).empty());
+  }
+
+  TEST_CASE("bag: two 'send's at once both go out, each to its own name (#1711)") {
+    constexpr int ROUNDS = 1000;
+    Patch patch(YSE::OBJ::G_BAG, "");
+    patch.cold.keep = true;
+    patch.hot.keep = true;
+    patch.patcher.Connect(patch.Make(YSE::OBJ::G_RECEIVE, "cold"), 0, &patch.coldHandle, 0);
+    patch.patcher.Connect(patch.Make(YSE::OBJ::G_RECEIVE, "hot"), 0, &patch.hotHandle, 0);
+    patch.target->SetListData(0, "60 1");
+    patch.target->SetListData(0, "62 1");
+    TestHelpers::Together together([&] { patch.target->SetListData(0, "send cold"); });
+    int wrong = 0;
+    for (int round = 0; round < ROUNDS; round++) {
+      together(round % 256, [&] { patch.target->SetListData(0, "send hot"); });
+      const std::string cold = patch.cold.Take();
+      const std::string hot = patch.hot.Take();
+      if (cold != "62, 60, " || hot != "62, 60, ") wrong++;
+    }
+    CHECK(wrong == 0);
+    CHECK(patch.out.Take().empty());
+
+    // One that comes back from the first is dropped: they would never end.
+    patch.cold.onCame = [&] { patch.target->SetListData(0, "send hot"); };
+    patch.target->SetListData(0, "send cold");
+    patch.cold.onCame = nullptr;
+    CHECK(patch.cold.Take() == "62, 60, ");
+  }
+
+  // ─── all of them ──────────────────────────────────────────────────────────
+
+  TEST_CASE("offer, pack, bag: what waits allocates nothing (#1709, #1711)") {
     if (!TestHelpers::probeCountsAllocations()) return;
-    for (const char* const type : {YSE::OBJ::M_OFFER, YSE::OBJ::G_PACK}) {
+    for (const char* const type : {YSE::OBJ::M_OFFER, YSE::OBJ::G_PACK, YSE::OBJ::G_BAG}) {
       CAPTURE(std::string(type));
       Patch patch(type, "");
       patch.out.keep = false;

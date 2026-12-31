@@ -301,6 +301,10 @@ These objects depend on this:
    message that sends it. An element that this event did not store has the
    last value that came in.
 
+``.bag``
+   Adds or removes a number by the flag that was stored in the same event. If
+   there was none, by the last flag that came in.
+
 ``.offer``
    A y is for the next x of its own event. Only when that event ends without
    an x, the y is for the next x of any event.

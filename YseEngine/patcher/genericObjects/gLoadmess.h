@@ -185,10 +185,10 @@ namespace YSE {
      *
      *  `Held()` is false when another thread had it — the caller then does
      *  nothing at all and counts the loss. Never waits, never allocates.
-     *  `.value`'s `valueSlotGuard` and `.bag`'s `storeGuard`, for the reason both
-     *  give: this object is reachable from the control thread and from a
-     *  rendering graph alike, a mutex is out on the second of those, and there is
-     *  no single writer to build a seqlock around.
+     *  `.value`'s `valueSlotGuard`, for the reason it gives: this object is
+     *  reachable from the control thread and from a rendering graph alike, a mutex
+     *  is out on the second of those, and there is no single writer to build a
+     *  seqlock around.
      */
     class storeGuard {
     public:
