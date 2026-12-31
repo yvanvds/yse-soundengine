@@ -1,5 +1,6 @@
 #pragma once
 #include "../pObject.h"
+#include "../textTurns.h"
 #include "gArray.h"
 #include "gArrayEnds.h"
 #include <atomic>
@@ -118,12 +119,12 @@ namespace YSE {
      *  the object already owns. A trigger that loses the store's try-lock
      *  is refused whole and counted rather than made to wait.
      *
-     *  A test-and-set guard is held across decision and send —
-     *  ``gDictRoute``'s, for ``gDictRoute``'s reason: the emitted reference
-     *  is itself a trigger, so an outlet wired back into the inlet —
-     *  directly or round a chain — would recurse without bound on whatever
-     *  thread the trigger arrived on. The loser is refused and counted
-     *  rather than made to spin.
+     *  The emitted reference is itself a trigger, so an outlet wired back into
+     *  the inlet — directly or round a chain — would recurse without bound on
+     *  whatever thread the trigger arrived on. Such a trigger is refused and
+     *  counted, ``gDictRoute``'s rule. One that comes in while another thread
+     *  is busy here waits, and that thread routes it after its own
+     *  (``textTurns``, issue #1712), so it is not lost.
      *
      *  ### What persists
      *
@@ -186,6 +187,8 @@ namespace YSE {
       void ParamsChanged() override;
 
     private:
+      friend class textTurns;
+
       // Rebuild the outlets from the current selectors, docs included: one
       // per value plus the rightmost reject. Control thread only — the
       // constructor and the parameter hooks, all of which run before the
@@ -198,10 +201,17 @@ namespace YSE {
       // Rebuild `reference` from the current name. Control thread only.
       void RefreshReference();
 
+      // Take a trigger in: carried out now, or when the thread that is busy here
+      // is done. Then `Route` runs, one at a time.
+      void Take(YSE::THREAD thread);
+      void Carry(const textMessage&, YSE::THREAD thread) {
+        Route(thread);
+      }
+
       // The routing itself: pick the leftmost value present under one hold
       // of the store's guard, release, send the reference out the matched
-      // outlet — or the reject. Refuses (counted) on a lost guard or a
-      // re-entrant trigger; inert (silent) while the object is unnamed.
+      // outlet — or the reject. Refuses (counted) on a lost guard; inert
+      // (silent) while the object is unnamed.
       void Route(YSE::THREAD thread);
 
       // The values as typed — everything after the name. LIST parameter,
@@ -219,12 +229,10 @@ namespace YSE {
       // whichever thread the trigger arrived on.
       std::string reference;
 
-      // The re-entrancy guard, held across decision and send: the emitted
-      // reference is itself a trigger, so an outlet wired back into the
-      // inlet would recurse without bound. The loser is dropped and counted
-      // rather than made to spin — gDictRoute's guard, for gDictRoute's
-      // reason.
-      std::atomic<bool> busy{false};
+      // One trigger at a time, across decision and send: the emitted reference
+      // is itself a trigger, so an outlet wired back into the inlet would
+      // recurse without bound. One that comes in on another thread waits here.
+      textTurns turns;
 
       std::atomic<std::uint64_t> routed{0};
     };

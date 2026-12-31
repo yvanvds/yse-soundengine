@@ -2,9 +2,9 @@
 #include "../math/gExprEval.h"
 #include "../pAtomList.h"
 #include "../pObject.h"
+#include "../textTurns.h"
 #include "gArray.h"
 #include "gArrayEnds.h"
-#include <atomic>
 #include <cstddef>
 #include <string>
 #include <vector>
@@ -481,12 +481,13 @@ namespace YSE {
      *  releases, and walks the snapshot, so a renumbering write arriving
      *  mid-walk (including from the elements' own subgraph) moves the store
      *  and never the walk in flight, and two on one name walk independently
-     *  (``.coll``'s per-object pointer rule). A trigger arriving mid-walk —
-     *  the loop-back cord, or another thread — is refused and counted under
-     *  a test-and-set guard held across the whole walk, ``.uzi``'s
-     *  re-entrant start rule, and a refused walk emits no done bang. Up to
-     *  256 subgraph traversals per trigger, on whichever thread sent it —
-     *  ``.array.iter``'s documented message budget.
+     *  (``.coll``'s per-object pointer rule). A trigger that comes back from
+     *  an outlet mid-walk is refused and counted, ``.uzi``'s re-entrant start
+     *  rule, and a refused walk emits no done bang. One that comes in while
+     *  another thread is busy here waits, and that thread walks again after
+     *  its own (``textTurns``, issue #1712). Up to 256 subgraph traversals per
+     *  trigger, on whichever thread walks — ``.array.iter``'s documented
+     *  message budget.
      */
     class gArrayForeach : public gArrayExprBase {
     public:
@@ -501,9 +502,19 @@ namespace YSE {
       static constexpr std::size_t MAX_ITEMS = arrayStore::MAX_ELEMENTS;
 
     protected:
+      // Carried out now, or when the thread that is busy here is done.
       void Trigger(YSE::THREAD thread) override;
 
     private:
+      friend class textTurns;
+
+      void Carry(const textMessage&, YSE::THREAD thread) {
+        Walk(thread);
+      }
+
+      // The walk itself, one at a time. Refuses (counted) on a lost guard.
+      void Walk(YSE::THREAD thread);
+
       // The array as it stood at the trigger, copied out under the store's
       // guard so no renumbering write can move rows under the cursor —
       // gArrayIter's snapshot, for gArrayIter's reason. Allocated whole by
@@ -514,11 +525,10 @@ namespace YSE {
       // touches it.
       std::string emitScratch;
 
-      // The re-entrancy guard, held across the whole walk — gArrayIter's,
-      // for gArrayIter's reason: a trigger looping back from either outlet
-      // would rewrite the snapshot being walked. The loser is dropped and
-      // counted rather than made to spin.
-      std::atomic<bool> busy{false};
+      // One trigger at a time, across the whole walk: a second one would
+      // rewrite the snapshot being walked. One that comes in on another thread
+      // waits here.
+      textTurns turns;
     };
 
   } // namespace PATCHER

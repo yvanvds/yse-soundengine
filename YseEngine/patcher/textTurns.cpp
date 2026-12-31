@@ -24,6 +24,7 @@ waitingText* waitingText::Keep(const textMessage& message) {
     place.message_ = message;
     place.message_.text = place.text_;
     place.message_.whole = nullptr;
+    place.cause_ = voiceSource::Cause();
     if (message.length != 0) std::memcpy(place.text_, message.text, message.length);
     return &place;
   }

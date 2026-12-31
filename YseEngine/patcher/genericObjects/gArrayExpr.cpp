@@ -542,16 +542,10 @@ gArrayForeach::gArrayForeach() : gArrayExprBase(2) {
 }
 
 void gArrayForeach::Trigger(YSE::THREAD thread) {
-  // The re-entrancy guard, held across the whole walk — gArrayIter's, for
-  // gArrayIter's reason: this object emits in a loop, so a cord from either
-  // outlet back to the inlet re-enters from inside the walk, and letting it
-  // through would rewrite the snapshot being walked. The loser is dropped
-  // and counted rather than made to spin.
-  if (busy.exchange(true, std::memory_order_acq_rel)) {
-    Refuse();
-    return;
-  }
+  if (!turns.Send(*this, {}, thread)) Refuse();
+}
 
+void gArrayForeach::Walk(YSE::THREAD thread) {
   // The snapshot: the array as it stands right now, copied out under its
   // guard into rows reserved at construction — bounded assigns, no
   // allocation. This is the whole of the time the guard is held, so the
@@ -561,7 +555,6 @@ void gArrayForeach::Trigger(YSE::THREAD thread) {
     const arrayStoreGuard guard(store);
     if (!guard.Held()) {
       Refuse();
-      busy.store(false, std::memory_order_release);
       return;
     }
     snapshot.count = store->count;
@@ -592,6 +585,4 @@ void gArrayForeach::Trigger(YSE::THREAD thread) {
   // for an empty array, .uzi's rule for a count of zero. A refused walk
   // never reaches here, so a done bang always means a completed walk.
   outputs[1].SendBang(thread);
-
-  busy.store(false, std::memory_order_release);
 }

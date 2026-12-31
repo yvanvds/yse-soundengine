@@ -3,6 +3,7 @@
 #include "../headers/enums.hpp"
 #include "messageTurns.h"
 #include "pAtomList.h"
+#include "voiceSource.h"
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
@@ -51,10 +52,17 @@ namespace YSE {
         return message_;
       }
 
+      /** @brief What the message came from (``voiceSource::Cause``), which decides who
+       *         changes a store with a name (``pObject::LeavesToSource``). */
+      const messageCause& Cause() const {
+        return cause_;
+      }
+
     private:
       friend class waitingTexts;
 
       textMessage message_;
+      messageCause cause_;
       std::uint64_t event_ = 0;
       waitingText* next_ = nullptr;
       char text_[CAPACITY] = {};
@@ -157,6 +165,7 @@ namespace YSE {
       template <typename Owner> struct carrier {
         Owner& owner;
         void Carry(waitingText* text, YSE::THREAD thread) {
+          const voiceSource::causing by(text->Cause());
           owner.Carry(text->Message(), thread);
           text->Release();
         }

@@ -81,28 +81,6 @@ namespace {
     return all;
   }
 
-  // Counts what comes in, and stores nothing.
-  struct Counter : TestHelpers::SinkBase {
-    Counter() : SinkBase(false) {
-      inputs.emplace_back(this, false, 0);
-      inputs.back().RegisterBang([this](int, YSE::THREAD) { Came(); });
-      inputs.back().RegisterInt([this](int, int, YSE::THREAD) { Came(); });
-      inputs.back().RegisterFloat([this](float, int, YSE::THREAD) { Came(); });
-      inputs.back().RegisterList([this](const std::string&, int, YSE::THREAD) { Came(); });
-    }
-    const char* Type() const override {
-      return "text_collisions_counter";
-    }
-    void Calculate(YSE::THREAD) override {}
-    void SetMessage(const std::string&, float) override {}
-    void Came() {
-      const int number = ++count;
-      if (onCame) onCame(number);
-    }
-    std::atomic<int> count{0};
-    std::function<void(int)> onCame;
-  };
-
   // As deep as sends go into one another (outlet.cpp, issue #236).
   constexpr int DEEPEST = 64;
 

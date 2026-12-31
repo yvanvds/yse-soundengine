@@ -15,7 +15,7 @@ namespace {
   // arrangement.
   constexpr char kTriggerInletDoc[] =
       "Bang, or the bound array's reference \"array <name>\": send the groups, then bang the "
-      "done outlet. A trigger that arrives while the groups are being sent is refused.";
+      "done outlet. A trigger that comes back while the groups are being sent is refused.";
   constexpr char kReferenceInletDoc[] =
       "Accepts the bound array's reference \"array <name>\" and ignores it, so the array's "
       "reference outlet can be wired here. Anything else is refused.";
@@ -67,7 +67,7 @@ gArrayGroup::gArrayGroup() : gArrayEndsBase() {
 
 BANG_IN(BangIn) {
   (void)inlet;
-  Group(thread);
+  Take(thread);
 }
 
 LIST_IN(ListIn) {
@@ -83,24 +83,17 @@ LIST_IN(ListIn) {
   // array this object is not bound to, is refused: resolving an unrecognised
   // name means the registry's mutex, and this may be the audio thread.
   if (ArrayReferenceNames(value, arrayName)) {
-    Group(thread);
+    Take(thread);
     return;
   }
   Refuse();
 }
 
-void gArrayGroup::Group(YSE::THREAD thread) {
-  // The re-entrancy guard, held across the whole grouping: this object emits
-  // in a loop, so a cord from either outlet back to the inlet re-enters here
-  // from inside the grouping, and letting it through would rewrite the
-  // snapshot being bucketed. The loser — the loop-back, or another thread —
-  // is dropped and counted rather than made to spin, this being a path the
-  // audio callback takes.
-  if (busy.exchange(true, std::memory_order_acq_rel)) {
-    Refuse();
-    return;
-  }
+void gArrayGroup::Take(YSE::THREAD thread) {
+  if (!turns.Send(*this, {}, thread)) Refuse();
+}
 
+void gArrayGroup::Group(YSE::THREAD thread) {
   // The snapshot: the array as it stands right now, copied out under its
   // guard into rows reserved at construction — bounded assigns, no
   // allocation. This is the whole of the time the guard is held, so the
@@ -110,7 +103,6 @@ void gArrayGroup::Group(YSE::THREAD thread) {
     const arrayStoreGuard guard(store);
     if (!guard.Held()) {
       Refuse();
-      busy.store(false, std::memory_order_release);
       return;
     }
     snapshot.count = store->count;
@@ -148,7 +140,6 @@ void gArrayGroup::Group(YSE::THREAD thread) {
     const std::size_t chars = snapshot.elements[firstAt[g]].size() * memberCount[g];
     if (chars > AtomList::TEXT_CAPACITY) {
       Refuse();
-      busy.store(false, std::memory_order_release);
       return;
     }
   }
@@ -169,6 +160,4 @@ void gArrayGroup::Group(YSE::THREAD thread) {
   // for an empty array, .uzi's rule for a count of zero. A refused grouping
   // never reaches here, so a done bang always means a completed grouping.
   outputs[1].SendBang(thread);
-
-  busy.store(false, std::memory_order_release);
 }

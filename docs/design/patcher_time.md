@@ -153,6 +153,15 @@ the inner one has a text of its own: one of 128 places for the whole process, ea
 that an object made so far asked for. That is about 70 KB in all with only a `.prepend`, and about 1.1 MB once
 there is a `.substitute`. When every place is taken, the message is not sent and is counted on `Dropped()`.
 
+The objects that pack a `.dict` or walk a `.dict` or an `.array` (`.dict.pack`, `.dict.unpack`, `.dict.iter`,
+`.dict.route`, `.dict.serialize`, `.dict.print`, `.array.iter`, `.array.foreach`, `.array.group` and
+`.array.routepass`) take turns through `textTurns` as well
+([#1712](https://github.com/yvanvds/yse-soundengine/issues/1712)). What waits also keeps its `messageCause`, because
+that decides whether a voice may change a store with a name. These turns are for one object. Two objects that use
+the same dictionary or array still meet at the guard of the store, which never waits: the second one refuses its
+message and counts it. It can't leave the message for the thread that is busy there, as that one can be in another
+patcher and has nothing that keeps this one alive.
+
 None of that keeps together what comes in as two messages: a velocity on a cold inlet, and then the pitch that
 plays with it. Between the two another thread can store the velocity of its own note, and a note-off goes out as
 a note-on. In `.flush`, `.sustain`, `.poly`, `.borax`, `.stripnote` and `.makenote` the velocity is a

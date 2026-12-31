@@ -1801,7 +1801,7 @@
           "BANG",
           "LIST"
         ],
-        "doc": "Bang, or the bound array's reference \"array <name>\": send the groups, then bang the done outlet. A trigger that arrives while the groups are being sent is refused.",
+        "doc": "Bang, or the bound array's reference \"array <name>\": send the groups, then bang the done outlet. A trigger that comes back while the groups are being sent is refused.",
         "index": 0,
         "label": "trigger",
         "range": ""
@@ -2113,7 +2113,7 @@
           "BANG",
           "LIST"
         ],
-        "doc": "Bang, or the bound array's reference \"array <name>\": send every element, then bang the done outlet. A trigger that arrives while the elements are being sent is refused.",
+        "doc": "Bang, or the bound array's reference \"array <name>\": send every element, then bang the done outlet. A trigger that comes back while the elements are being sent is refused.",
         "index": 0,
         "label": "trigger",
         "range": ""
@@ -3182,7 +3182,7 @@
           "BANG",
           "LIST"
         ],
-        "doc": "Bang, or the bound array's reference \"array <name>\": send the array's reference out of the outlet of the first value it holds. A trigger that arrives while a reference is being sent is refused.",
+        "doc": "Bang, or the bound array's reference \"array <name>\": send the array's reference out of the outlet of the first value it holds. A trigger that comes back while the reference is being sent is refused.",
         "index": 0,
         "label": "route",
         "range": ""

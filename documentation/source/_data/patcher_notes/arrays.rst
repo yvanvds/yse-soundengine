@@ -212,8 +212,9 @@ following the expression's types (see ``.expr``). Words leave unchanged.
 
 The object walks a copy of the array taken when the bang arrives. Changes to
 the array during the walk, including changes made by the objects connected
-to outlet 0, do not affect it. A bang that arrives during a walk, for example
-through a cord from an outlet back to the inlet, is refused.
+to outlet 0, do not affect it. A bang that comes back to the inlet through a
+cord from an outlet, so during a walk, is refused. One that arrives from
+another thread during a walk gives a second walk after it.
 
 .. patcher-object:: .array.group
 
@@ -225,8 +226,9 @@ separate groups. The length of each group is how often its value occurs.
    notes 60 64 60 67 64 60  ->  60 60 60,  then 64 64,  then 67,  then done
 
 The groups come from a copy of the array taken when the bang arrives. If any
-group would be longer than a list can be, nothing is sent. A bang that
-arrives while the groups are being sent is refused.
+group would be longer than a list can be, nothing is sent. A bang that comes
+back to the inlet while the groups are being sent is refused. One that arrives
+from another thread sends the groups again after that.
 
 .. patcher-object:: .array.index
 
@@ -282,8 +284,9 @@ the bang arrives, so changes to the array during the walk, including changes
 made by the objects connected to outlet 0, do not affect it: every element
 the array held at that moment is sent exactly once.
 
-A bang that arrives during a walk, for example through a cord from an outlet
-back to the inlet, is refused.
+A bang that comes back to the inlet through a cord from an outlet, so during a
+walk, is refused. One that arrives from another thread during a walk gives a
+second walk after it.
 
 .. patcher-object:: .array.join
 
@@ -399,8 +402,9 @@ match ``5.0``. A value that appears twice in the arguments only uses its
 first outlet. An empty array always goes to the rightmost outlet, so a chain
 of ``.array.routepass`` objects can test one array against more values.
 
-A trigger that arrives while a reference is being sent, for example through
-a cord from an outlet back to the inlet, is refused.
+A trigger that comes back to the inlet through a cord from an outlet, so while
+a reference is being sent, is refused. One that arrives from another thread is
+routed after that.
 
 .. patcher-object:: .array.scramble
 

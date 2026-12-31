@@ -1,5 +1,6 @@
 #pragma once
 #include "../pObject.h"
+#include "../textTurns.h"
 #include "gDict.h"
 #include <atomic>
 #include <cstddef>
@@ -185,8 +186,9 @@ namespace YSE {
     /**
      *  @brief Messages refused so far — a reference naming a dictionary this
      *         object is not bound to, an unrecognised message, a lost
-     *         try-lock, a re-entrant trigger, and every line the budget or the
-     *         full queue turned away.
+     *         try-lock, a trigger that had to wait and found no place
+     *         (``waitingText``), and every line the budget or the full queue
+     *         turned away.
      *
      *  A counter rather than a log line because the refusing thread may be
      *  the audio callback; ``gPrint::Dropped``, for ``gPrint``'s reason.
@@ -216,14 +218,23 @@ namespace YSE {
     }
 
   private:
+    friend class textTurns;
+
     // Point the store at the current name and parent address. Control thread
     // only (SetParams / SetParent / SetName). A no-op when the address has
     // not changed.
     void Rebind();
 
+    // Take a trigger in: carried out now, or when the thread that is busy here
+    // is done. Then `Dump` runs, one at a time.
+    void Take(YSE::THREAD thread);
+    void Carry(const textMessage&, YSE::THREAD) {
+      Dump();
+    }
+
     // The dump itself: snapshot the store under its guard, then walk the
     // snapshot emitting one JSON row per line onto the RT log queue. Refuses
-    // (counted) on a lost guard or a re-entrant trigger.
+    // (counted) on a lost guard.
     void Dump();
 
     // One level of the nested document: every unconsumed snapshot entry under
@@ -308,10 +319,11 @@ namespace YSE {
     std::size_t pendingLength = 0;
     bool pendingOpen = false;
 
-    // The re-entrancy guard: two threads dumping into one emitter would
-    // interleave their rows. The loser is dropped and counted rather than
-    // made to spin — the family's guard, for the family's reason.
-    std::atomic<bool> busy{false};
+    // One dump at a time: two threads dumping into one emitter would
+    // interleave their rows. A trigger that comes in on another thread waits
+    // here, and the thread that is busy dumps again after its own (issue
+    // #1712).
+    textTurns turns;
 
     // gPrint's budget clock, unchanged: the drain tick `usedThisTick` belongs
     // to, and the tick whose budget notice has already been posted.

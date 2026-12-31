@@ -1,11 +1,12 @@
 // Two messages that meet in one object on two threads, for an object that sends (issues #1708,
-// #1710). What belongs together has to come out together, so what is compared is everything that
-// came out: it has to be what the messages give on one thread, in one of their orders.
+// #1710, #1712). What belongs together has to come out together, so what is compared is everything
+// that came out: it has to be what the messages give on one thread, in one of their orders.
 
 #ifndef YSE_TESTS_PATCHER_MEETING_HPP
 #define YSE_TESTS_PATCHER_MEETING_HPP
 
 #include <doctest/doctest.h>
+#include <atomic>
 #include <cstddef>
 #include <functional>
 #include <mutex>
@@ -61,6 +62,28 @@ namespace TestHelpers::meeting {
   private:
     std::mutex mutex_;
     std::string text_;
+  };
+
+  // Counts what comes in, and stores nothing.
+  struct Counter : TestHelpers::SinkBase {
+    Counter() : SinkBase(false) {
+      inputs.emplace_back(this, false, 0);
+      inputs.back().RegisterBang([this](int, YSE::THREAD) { Came(); });
+      inputs.back().RegisterInt([this](int, int, YSE::THREAD) { Came(); });
+      inputs.back().RegisterFloat([this](float, int, YSE::THREAD) { Came(); });
+      inputs.back().RegisterList([this](const std::string&, int, YSE::THREAD) { Came(); });
+    }
+    const char* Type() const override {
+      return "meeting_counter";
+    }
+    void Calculate(YSE::THREAD) override {}
+    void SetMessage(const std::string&, float) override {}
+    void Came() {
+      const int number = ++count;
+      if (onCame) onCame(number);
+    }
+    std::atomic<int> count{0};
+    std::function<void(int)> onCame;
   };
 
   enum class as { LIST, INT, FLOAT };
