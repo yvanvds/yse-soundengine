@@ -107,9 +107,8 @@ void gArrayIndexMap::ParamsChanged() {
   // The live stored map follows the seed arguments. Parsed into a local
   // first — control thread only, so the stack afford it — then committed
   // under the store's guard all the same: a message may be reading or
-  // replacing the map on another thread this very moment. A lost guard
-  // keeps the previous map, counted. gArrayFindBase's rule for its stored
-  // value.
+  // replacing the map on another thread this very moment. So this waits for the
+  // store. gArrayFindBase's rule for its stored value.
   std::size_t parsed[MAX_INDICES];
   std::size_t count = 0;
   bool malformed = false;
@@ -125,11 +124,7 @@ void gArrayIndexMap::ParamsChanged() {
     count++;
   }
 
-  const arrayStoreGuard guard(store);
-  if (!guard.Held()) {
-    Refuse();
-    return;
-  }
+  const arrayStoreGuard guard(store, storeWait());
   if (malformed) {
     // A token that is not a non-negative integer cannot be an index at all,
     // so the whole argument becomes "no map" — counted, where the absent
@@ -252,11 +247,11 @@ LIST_IN(ListIn) {
 void gArrayIndexMap::StoreMap(const std::size_t* positions, std::size_t count) {
   // Under the store's guard, as every access to the stored map is: the
   // apply that reads it is already inside a hold, so there is no second
-  // flag to order against. A lost guard refuses the message whole and the
-  // map does not move — gArrayFindBase's rule for its stored value.
-  const arrayStoreGuard guard(store);
+  // flag to order against. When the store is busy the map does not move until
+  // the message comes again — gArrayFindBase's rule for its stored value.
+  const arrayStoreReader guard(store);
   if (!guard.Held()) {
-    Refuse();
+    if (!turns.Again(*this)) Refuse();
     return;
   }
   for (std::size_t i = 0; i < count; i++)
@@ -269,7 +264,7 @@ void gArrayIndexMap::ApplyStored(YSE::THREAD thread) {
   {
     const arrayStoreGuard guard(store);
     if (!guard.Held()) {
-      Refuse();
+      if (!turns.Again(*this)) Refuse();
       return;
     }
     if (storedCount == 0) {
@@ -292,7 +287,7 @@ void gArrayIndexMap::ApplyMap(const std::size_t* positions, std::size_t count, Y
   {
     const arrayStoreGuard guard(store);
     if (!guard.Held()) {
-      Refuse();
+      if (!turns.Again(*this)) Refuse();
       return;
     }
     ReorderLocked(positions, count);
@@ -328,9 +323,8 @@ void gArrayIndexMap::ReorderLocked(const std::size_t* positions, std::size_t cou
 void gArrayIndexMap::Announce(YSE::THREAD thread) {
   // Outside the guard on purpose: a send runs the whole downstream graph,
   // which may well act on this same array, and inside the guard that access
-  // would be the one thing the try-lock drops. An unnamed object has no
-  // name to pass on — the reorder happened, the announcement is simply
-  // empty.
+  // would find the store busy. An unnamed object has no name to pass on — the
+  // reorder happened, the announcement is simply empty.
   if (reference.empty()) return;
   outputs[0].SendList(reference, thread);
 }

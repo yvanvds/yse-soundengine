@@ -135,11 +135,11 @@ void gDictIter::Walk(YSE::THREAD thread) {
   // its guard into rows reserved at construction — bounded assigns, no
   // allocation. This is the whole of the time the guard is held, so the
   // pairs' sends run with no guard at all and a downstream `set` into this
-  // same dictionary is never the one thing the try-lock drops.
+  // same dictionary never finds the store busy.
   {
-    const dictStoreGuard guard(store);
+    const dictStoreReader guard(store);
     if (!guard.Held()) {
-      Refuse();
+      if (!turns.Again(*this)) Refuse();
       return;
     }
     snapshot.count = store->count;

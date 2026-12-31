@@ -99,11 +99,11 @@ void gArrayIter::Walk(YSE::THREAD thread) {
   // guard into rows reserved at construction — bounded assigns, no
   // allocation. This is the whole of the time the guard is held, so the
   // elements' sends run with no guard at all and a downstream write into
-  // this same array is never the one thing the try-lock drops.
+  // this same array never finds the store busy.
   {
-    const arrayStoreGuard guard(store);
+    const arrayStoreReader guard(store);
     if (!guard.Held()) {
-      Refuse();
+      if (!turns.Again(*this)) Refuse();
       return;
     }
     snapshot.count = store->count;

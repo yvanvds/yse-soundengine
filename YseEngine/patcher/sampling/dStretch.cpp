@@ -179,8 +179,8 @@ namespace {
 
   // The entries of the dictionary at `address`, copied out under its guard.
   // The copy goes into strings reserved beforehand, so the guard is held for
-  // a bounded copy and nothing else: a writer on the audio thread meanwhile
-  // drops its write (the store's rule), and only for that long.
+  // a bounded copy and nothing else: a writer on the audio thread meanwhile leaves its
+  // write in the store or comes back at the next block (storeLock), and only for that long.
   SNAPSHOT Snapshot(const std::string& address, std::vector<dictEntry>& out) {
     const std::shared_ptr<dictStore> store = FindNamedStore<dictStore>(address);
     if (store == nullptr) return SNAPSHOT::MISSING;
@@ -191,7 +191,7 @@ namespace {
     }
     for (int attempt = 0; attempt < SNAPSHOT_ATTEMPTS; ++attempt) {
       {
-        const dictStoreGuard guard(*store);
+        const dictStoreReader guard(*store);
         if (guard.Held()) {
           const std::size_t count = std::min(store->count, out.size());
           for (std::size_t i = 0; i < count; ++i) {

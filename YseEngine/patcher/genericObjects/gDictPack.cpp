@@ -265,22 +265,23 @@ void gDictPack::Pack(YSE::THREAD thread) {
   // store into this same dictionary.
   if (!LeavesToSource(store)) {
     const dictStoreGuard guard(store);
-    if (!guard.Held()) {
-      Refuse();
-      return;
-    }
-    for (std::size_t i = 0; i < store->count; i++) {
-      store->entries[i].key.clear();
-      store->entries[i].value.clear();
-    }
-    store->count = 0;
-    for (std::size_t i = 0; i < keys.size(); i++) {
-      // Cannot fail by construction — keys are validated at parse time and
-      // a slot is bounded by VALUE_CAPACITY — but a refusal is counted
-      // rather than assumed away.
-      if (!DictStoreAt(*store, keys[i].data(), keys[i].size(), slots[i].text, slots[i].length)) {
-        Refuse();
+    if (guard.Held()) {
+      for (std::size_t i = 0; i < store->count; i++) {
+        store->entries[i].key.clear();
+        store->entries[i].value.clear();
       }
+      store->count = 0;
+      for (std::size_t i = 0; i < keys.size(); i++) {
+        // Cannot fail by construction — keys are validated at parse time and
+        // a slot is bounded by VALUE_CAPACITY — but a refusal is counted
+        // rather than assumed away.
+        if (!DictStoreAt(*store, keys[i].data(), keys[i].size(), slots[i].text, slots[i].length)) {
+          Refuse();
+        }
+      }
+    } else if (!LeavePack()) {
+      if (!turns.Again(*this)) Refuse();
+      return;
     }
   }
 
@@ -288,6 +289,23 @@ void gDictPack::Pack(YSE::THREAD thread) {
   // unnamed reference. The pack itself still landed in the private store.
   if (reference.empty()) return;
   outputs[0].SendList(reference, thread);
+}
+
+bool gDictPack::LeavePack() {
+  char text[waitingText::CAPACITY];
+  std::size_t length = 0;
+  for (std::size_t i = 0; i < keys.size(); i++) {
+    const dictPackEntry entry{static_cast<std::uint16_t>(keys[i].size()),
+                              static_cast<std::uint16_t>(slots[i].length)};
+    if (length + sizeof entry + keys[i].size() + slots[i].length > sizeof text) return false;
+    std::memcpy(text + length, &entry, sizeof entry);
+    length += sizeof entry;
+    std::memcpy(text + length, keys[i].data(), keys[i].size());
+    length += keys[i].size();
+    std::memcpy(text + length, slots[i].text, slots[i].length);
+    length += slots[i].length;
+  }
+  return store.Change({text, length, 0, dictStore::PACK}) == 0;
 }
 
 // ─── the inlets ───────────────────────────────────────────────────────────────
@@ -363,7 +381,7 @@ std::string gDictPack::ValueAt(std::size_t index) const {
 }
 
 std::string gDictPack::Lookup(const std::string& path) const {
-  const dictStoreGuard guard(store);
+  const dictStoreReader guard(store);
   if (!guard.Held()) return std::string();
   const std::size_t at = DictFind(*store, path.c_str(), path.size());
   if (at >= store->count) return std::string();

@@ -1,7 +1,8 @@
 // Objects of different kinds in one patch, when two threads play through it. A number object has
 // no guard and keeps its operand for the event (coldFloat, issue #1716), the objects of
 // genericObjects/ take turns at their inlets (objectTurns, #1714), the note objects have a queue
-// (messageTurns, #1713), and .pack, .offer and .bag go by the event too (#1709, #1711). They all
+// (messageTurns, #1713), and .pack, .offer and .bag go by the event too (#1709, #1711). One that
+// finds a store with a name busy waits for the next block (textTurns::Again, #1717). They all
 // share the places where a message, its cold values and its text are kept. So what goes wrong
 // between them does not show in the tests of one kind.
 
@@ -9,6 +10,7 @@
 #include <atomic>
 #include <cstddef>
 #include <functional>
+#include <sstream>
 #include <stdexcept>
 #include <string>
 #include <thread>
@@ -16,7 +18,10 @@
 #include <vector>
 
 #include "headers/enums.hpp"
+#include "patcher/genericObjects/gArray.h"
+#include "patcher/genericObjects/gColl.h"
 #include "patcher/meeting.hpp"
+#include "patcher/namedStore.h"
 #include "patcher/pHandle.hpp"
 #include "patcher/pObjectList.hpp"
 #include "patcher/patcherImplementation.h"
@@ -341,6 +346,136 @@ TEST_SUITE("patcher") {
       if (came != "a(72 100) a(28 0) " && came != "a(28 0) a(72 100) ") wrong++;
     }
     CHECK(wrong == 0);
+  }
+
+  // Objects that find the pitch in a store with a name, which another object can be busy in.
+  const std::vector<Middle>& Finders() {
+    static const std::vector<Middle> all{{YSE::OBJ::G_COLL, "c"},
+                                         {YSE::OBJ::G_ARRAY_AT, "x"},
+                                         {YSE::OBJ::G_ARRAY_INDEXOF, "x"},
+                                         {YSE::OBJ::G_ARRAY_INDEX, "x"}};
+    return all;
+  }
+
+  // The pitches 0 to 99, each at its own place.
+  struct Found {
+    std::vector<YSE::pHandle*> owners;
+
+    explicit Found(Patch& patch)
+      : owners{patch.Make(YSE::OBJ::G_COLL, "c"), patch.Make(YSE::OBJ::G_ARRAY, "x")} {
+      for (int i = 0; i < 100; i++) {
+        owners[0]->SetListData(0, std::to_string(i) + " " + std::to_string(i));
+        owners[1]->SetListData(0, "append " + std::to_string(i));
+      }
+    }
+  };
+
+  TEST_CASE("mixed objects: a note that waits for a store keeps its velocity (#1714, #1717)") {
+    const auto locked = [](patcherImplementation& patcher, const auto& with) {
+      bool created = true;
+      const auto coll = YSE::PATCHER::AcquireNamedStore<YSE::PATCHER::collStore>(
+          patcher.ScopedAddress("c"), created);
+      REQUIRE_FALSE(created);
+      const auto array = YSE::PATCHER::AcquireNamedStore<YSE::PATCHER::arrayStore>(
+          patcher.ScopedAddress("x"), created);
+      REQUIRE_FALSE(created);
+      REQUIRE(coll->lock.TryWrite());
+      REQUIRE(array->lock.TryWrite());
+      with();
+      coll->lock.DoneWriting();
+      array->lock.DoneWriting();
+    };
+    for (const Middle& middle : Finders()) {
+      for (const Target& target :
+           {Target{YSE::OBJ::G_PACK, "0 0", 2, "60 100", "61 0"},
+            Target{YSE::OBJ::G_ADD, "", 2, "60 12", "61 1000"},
+            Target{YSE::OBJ::G_CLIP, "", 3, "1 10 127", "60 70 90"},
+            Target{YSE::OBJ::G_IF, "$i2 > 0 then $i1 $i2 else $i1 0", 2, "60 100", "61 0"},
+            Target{YSE::OBJ::G_BAG, "", 2, "60 1", "61 1", {}, {"bang"}}}) {
+        CAPTURE(std::string(middle.type));
+        CAPTURE(std::string(target.type));
+        std::string right;
+        for (const bool busy : {false, true}) {
+          Patch patch;
+          const Found found(patch);
+          YSE::pHandle* const object = patch.Make(target.type, target.args);
+          patch.patcher.Connect(object, 0, &patch.outHandle, 0);
+          const std::vector<YSE::pHandle*> sources = patch.Sources(middle, object, target.numbers);
+          const auto play = [&] {
+            sources[0]->SetListData(0, target.one);
+            std::thread([&] { sources[1]->SetListData(0, target.two); }).join();
+          };
+          if (busy) {
+            locked(patch.patcher, [&] {
+              play();
+              // Not in this block either.
+              patch.patcher.Calculate(YSE::T_DSP);
+              CHECK(patch.out.Take().empty());
+            });
+            patch.patcher.Calculate(YSE::T_DSP);
+          } else {
+            play();
+          }
+          if (!target.ask.empty()) object->SetBang(0);
+          const std::string came = patch.out.Take();
+          CHECK_FALSE(came.empty());
+          if (busy) CHECK(came == right);
+          right = came;
+        }
+      }
+    }
+  }
+
+  TEST_CASE("mixed objects: notes that look up their pitch stay whole while a store changes "
+            "(#1717)") {
+    constexpr int NOTES = 3000;
+    for (const Middle& middle : Finders()) {
+      CAPTURE(std::string(middle.type));
+      std::atomic<int> wrong{0};
+      std::atomic<int> offs{0};
+      std::atomic<int> ons{0};
+      Patch patch;
+      const Found found(patch);
+      YSE::pHandle* const pack = patch.Make(YSE::OBJ::G_PACK, "0 0");
+      patch.patcher.Connect(pack, 0, &patch.outHandle, 0);
+      patch.patcher.Connect(pack, 0, &patch.otherHandle, 0);
+      // An odd pitch is a note-off, so each velocity shows whose it is.
+      const std::vector<YSE::pHandle*> sources = patch.Sources(middle, pack, 2);
+      std::atomic<int> running{2};
+      const auto play = [&](int side) {
+        for (int i = 0; i < NOTES; i++) {
+          const int pitch = 2 * (i % 40) + side;
+          sources[static_cast<std::size_t>(side)]->SetListData(0, std::to_string(pitch) +
+                                                                      (side == 0 ? " 100" : " 0"));
+          // Not more in line than can wait.
+          while (2 * i - patch.other.count > 100 && running == 2)
+            std::this_thread::yield();
+        }
+        running--;
+      };
+      std::thread on([&] { play(0); });
+      std::thread off([&] { play(1); });
+      while (running > 0) {
+        found.owners[0]->SetListData(0, "99 99");
+        found.owners[1]->SetListData(0, "set 99 99");
+        patch.patcher.Calculate(YSE::T_DSP);
+      }
+      on.join();
+      off.join();
+      for (int i = 0; i < 100 && patch.patcher.MayHaveResults(false); i++)
+        patch.patcher.Calculate(YSE::T_DSP);
+      std::istringstream came(patch.out.Take());
+      std::string pitch;
+      std::string velocity;
+      while (came >> pitch >> velocity) {
+        const bool isOff = (std::stoi(pitch.substr(2)) % 2) == 1;
+        if (velocity != (isOff ? "0)" : "100)")) wrong++;
+        (isOff ? offs : ons)++;
+      }
+      CHECK(wrong == 0);
+      CHECK(ons == NOTES);
+      CHECK(offs == NOTES);
+    }
   }
 
   // ─── in a synth voice ─────────────────────────────────────────────────────

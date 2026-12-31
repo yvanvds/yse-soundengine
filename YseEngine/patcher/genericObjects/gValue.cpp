@@ -193,32 +193,33 @@ void gValue::ApplyInitial() {
   StoreText(text.c_str(), text.size());
 }
 
-bool gValue::StoreScalar(valueKind kind, int intPart, float floatPart) {
-  const valueSlotGuard guard(slot);
-  if (!guard.Held()) return false;
-  slot->kind = kind;
-  slot->intValue = intPart;
-  slot->floatValue = floatPart;
-  return true;
+std::size_t valueSlot::Make(void* slot, const textMessage& change) {
+  valueSlot& cell = *static_cast<valueSlot*>(slot);
+  cell.kind = static_cast<valueKind>(change.what);
+  cell.intValue = change.number;
+  cell.floatValue = change.real;
+  if (cell.kind == valueKind::List) {
+    if (change.length != 0) std::memcpy(cell.text, change.text, change.length);
+    cell.text[change.length] = '\0';
+    cell.textLength = change.length;
+  }
+  return 0;
 }
 
-bool gValue::StoreText(const char* text, std::size_t length) {
+void gValue::StoreScalar(valueKind kind, int intPart, float floatPart) {
+  slot.Change({nullptr, 0, 0, static_cast<int>(kind), intPart, floatPart});
+}
+
+void gValue::StoreText(const char* text, std::size_t length) {
   // Refused rather than truncated: half a list is a different list, and the
   // stored value a patch is reading must not silently become one. Silent
   // because this may be the audio thread.
-  if (length > valueSlot::kTextCapacity) return false;
-
-  const valueSlotGuard guard(slot);
-  if (!guard.Held()) return false;
-  std::memcpy(slot->text, text, length);
-  slot->text[length] = '\0';
-  slot->textLength = length;
-  slot->kind = valueKind::List;
-  return true;
+  if (length > valueSlot::kTextCapacity) return;
+  slot.Change({text, length, 0, static_cast<int>(valueKind::List)});
 }
 
 valueKind gValue::Kind() const {
-  const valueSlotGuard guard(slot);
+  const valueSlotReader guard(slot);
   if (!guard.Held()) return valueKind::None;
   return slot->kind;
 }
@@ -226,14 +227,17 @@ valueKind gValue::Kind() const {
 BANG_IN(Emit) {
   // Copy out under the guard and emit after releasing it. Sending runs the
   // whole downstream graph, which may well store into this same cell — inside
-  // the guard that store would be the one thing the try-lock drops.
+  // the guard that store would find the store busy.
   valueKind kind = valueKind::None;
   int intPart = 0;
   float floatPart = 0.0f;
   std::optional<turnText> text;
   {
-    const valueSlotGuard guard(slot);
-    if (!guard.Held()) return;
+    const valueSlotReader guard(slot);
+    if (!guard.Held()) {
+      turns.Again(*this);
+      return;
+    }
     kind = slot->kind;
     intPart = slot->intValue;
     floatPart = slot->floatValue;

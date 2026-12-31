@@ -103,6 +103,7 @@ namespace YSE {
     PATCHER_CLASS(gDictJoin, YSE::OBJ::G_DICT_JOIN)
     _NO_MESSAGES
     _NO_CALCULATE
+    _USES_STORE
 
     _BANG_IN(BangIn)
     _LIST_IN(ListIn)
@@ -151,7 +152,8 @@ namespace YSE {
     /**
      *  @brief Messages and entries refused so far — an unrecognised message,
      *         a reference naming a dictionary this object is not bound to, a
-     *         lost try-lock, or an entry past ``MAX_ENTRIES``.
+     *         busy store and no place to wait for it, or an entry past
+     *         ``MAX_ENTRIES``.
      *
      *  A counter rather than a log line because the refusing thread may be
      *  the audio callback; ``gDict::Dropped``, for ``gDict``'s reason.
@@ -185,7 +187,7 @@ namespace YSE {
     // The join itself: copy the left store into the merge buffer under its
     // guard, merge the right store into the buffer under that guard alone,
     // replace the target under its guard alone, send the target's reference
-    // after every guard is released. Refuses (counted) on a lost guard;
+    // after every guard is released. Comes again later when a store is busy;
     // refuses (counted) entries past MAX_ENTRIES.
     void Join(YSE::THREAD thread);
 

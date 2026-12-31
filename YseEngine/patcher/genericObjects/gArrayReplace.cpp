@@ -110,16 +110,12 @@ void gArrayReplace::ParamsChanged() {
 
   // The live stored values follow the seed arguments. Control thread only,
   // but under the store's guard all the same: a message may be reading or
-  // replacing them on another thread this very moment. A lost guard keeps
-  // the previous values, counted. An absent argument means no value; an
-  // over-long one cannot be an element at all, so it becomes no value too —
-  // and is counted, where the absent case is simply the object's initial
-  // state. gArrayFindBase's sync, once per seed.
-  const arrayStoreGuard guard(store);
-  if (!guard.Held()) {
-    Refuse();
-    return;
-  }
+  // replacing them on another thread this very moment. So this waits for the
+  // store. An absent argument means no value; an over-long one cannot be an
+  // element at all, so it becomes no value too — and is counted, where the
+  // absent case is simply the object's initial state. gArrayFindBase's sync,
+  // once per seed.
+  const arrayStoreGuard guard(store, storeWait());
   if (findSeed.empty() || findSeed.size() > ELEMENT_CAPACITY) {
     if (findSeed.size() > ELEMENT_CAPACITY) Refuse();
     storedFindLength = 0;
@@ -261,10 +257,10 @@ void gArrayReplace::ReplaceWith(const char* text, std::size_t length, YSE::THREA
   {
     const arrayStoreGuard guard(store);
     if (!guard.Held()) {
-      // Refused whole: neither the value nor a rewrite — the stored values
-      // are guarded by this same hold, so a message that cannot take it
+      // Neither the value nor a rewrite until this comes again — the stored
+      // values are guarded by this same hold, so a message that cannot take it
       // cannot move them either.
-      Refuse();
+      if (!turns.Again(*this)) Refuse();
       return;
     }
     if (storedReplaceLength == 0) {
@@ -282,7 +278,7 @@ void gArrayReplace::ReplaceWith(const char* text, std::size_t length, YSE::THREA
 
   // Outside the guard on purpose: a send runs the whole downstream graph,
   // which may well write into this same array, and inside the guard that
-  // write would be the one thing the try-lock drops.
+  // write would find the store busy.
   Announce(replaced, thread);
 }
 
@@ -292,7 +288,7 @@ void gArrayReplace::ReplaceStored(YSE::THREAD thread) {
   {
     const arrayStoreGuard guard(store);
     if (!guard.Held()) {
-      Refuse();
+      if (!turns.Again(*this)) Refuse();
       return;
     }
     if (storedFindLength == 0 || storedReplaceLength == 0) {
@@ -316,11 +312,11 @@ void gArrayReplace::ReplaceStored(YSE::THREAD thread) {
 void gArrayReplace::StoreReplacement(const char* text, std::size_t length) {
   // Silently — the cold half of the idiom: nothing is rewritten and nothing
   // leaves. Under the guard, because a trigger on another thread is reading
-  // this buffer inside its own hold; a lost try-lock refuses rather than
-  // tearing the value under a running replace.
-  const arrayStoreGuard guard(store);
+  // this buffer inside its own hold; when the store is busy this comes again
+  // rather than tearing the value under a running replace.
+  const arrayStoreReader guard(store);
   if (!guard.Held()) {
-    Refuse();
+    if (!turns.Again(*this)) Refuse();
     return;
   }
   std::memcpy(storedReplace, text, length);

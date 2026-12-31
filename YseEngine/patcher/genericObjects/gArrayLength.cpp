@@ -33,8 +33,8 @@ CONSTRUCT() {
   REG_LIST_IN(ListIn);
 
   // One outlet, always an int: every array has a length, so there is no miss
-  // outlet to split a failure onto — the one refusal left (a lost try-lock)
-  // is counted, not signalled.
+  // outlet to split a failure onto — and a message that finds the store busy
+  // comes again later.
   ADD_OUT_INT;
 
   ADD_PARAM(arrayName);
@@ -133,9 +133,9 @@ LIST_IN(ListIn) {
 void gArrayLength::EmitLength(YSE::THREAD thread) {
   std::size_t length = 0;
   {
-    const arrayStoreGuard guard(store);
+    const arrayStoreReader guard(store);
     if (!guard.Held()) {
-      Refuse();
+      if (!turns.Again(*this)) Refuse();
       return;
     }
     length = store->count;
@@ -143,6 +143,6 @@ void gArrayLength::EmitLength(YSE::THREAD thread) {
 
   // Outside the guard on purpose: a send runs the whole downstream graph,
   // which may well write into this same array, and inside the guard that
-  // write would be the one thing the try-lock drops.
+  // write would find the store busy.
   outputs[0].SendInt(static_cast<int>(length), thread);
 }

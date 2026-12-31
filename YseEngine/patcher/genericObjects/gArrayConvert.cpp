@@ -77,9 +77,9 @@ void gArrayConvertBase::Ask(YSE::THREAD thread) {
   std::size_t lost = 0;
   emitList.Clear();
   {
-    const arrayStoreGuard guard(store);
+    const arrayStoreReader guard(store);
     if (!guard.Held()) {
-      Refuse();
+      if (!turns.Again(*this)) Refuse();
       return;
     }
     // One bounded pass under one hold — the family's mid-walk answer: there
@@ -94,7 +94,7 @@ void gArrayConvertBase::Ask(YSE::THREAD thread) {
 
   // Outside the guard on purpose: a send runs the whole downstream graph,
   // which may well write into this same array, and inside the guard that
-  // write would be the one thing the try-lock drops.
+  // write would find the store busy.
   Deliver(lost, thread);
 }
 

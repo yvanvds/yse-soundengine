@@ -43,9 +43,9 @@ namespace YSE {
      *  outlet, **before** the reference — Max's outlets firing right to
      *  left. A replace that matched nothing still landed — the ask was
      *  well-formed, the array simply holds no such value — so it announces
-     *  with count 0, where a *refused* replace (a lost guard, a
-     *  half-configured object) emits nothing on either outlet. Replacing a
-     *  value with itself lands too, and counts its occurrences.
+     *  with count 0, where a *refused* replace (a half-configured object) emits
+     *  nothing on either outlet. Replacing a value with itself lands too, and
+     *  counts its occurrences.
      *
      *  ### Equality is the spelling
      *
@@ -99,10 +99,10 @@ namespace YSE {
      *  stored value does, so there is no second flag to order against it. A
      *  replace never inserts and never erases, so nothing renumbers at all:
      *  every element keeps its position, only its spelling changes. A writer
-     *  on another thread loses the try-lock while the replace holds it
-     *  (dropped and counted, the store's rule), and both sends happen after
-     *  the guard is released, so a write they trigger changes what the
-     *  *next* replace sees, never the one in flight.
+     *  on another thread finds the store busy while the replace holds it
+     *  (``storeLock``), and both sends happen after the guard is released, so a
+     *  write they trigger changes what the *next* replace sees, never the one
+     *  in flight.
      *
      *  ### Real-time behaviour
      *
@@ -162,10 +162,10 @@ namespace YSE {
       void RefreshReference();
 
       // Store `text` as the find value and rewrite every occurrence of it,
-      // all under one hold of the store's guard; release, then announce. A
-      // lost guard — or no stored replacement to rewrite with — refuses the
-      // message whole: neither the value nor a rewrite. The caller has
-      // already bounded `length` to 1..ELEMENT_CAPACITY.
+      // all under one hold of the store's guard; release, then announce. No
+      // stored replacement to rewrite with refuses the message whole: neither
+      // the value nor a rewrite. The caller has already bounded `length` to
+      // 1..ELEMENT_CAPACITY.
       void ReplaceWith(const char* text, std::size_t length, YSE::THREAD thread);
 
       // A replace with the stored find and replacement — what a bang and the
@@ -174,7 +174,7 @@ namespace YSE {
       void ReplaceStored(YSE::THREAD thread);
 
       // Store `text` as the replacement, silently — the cold inlet. Under
-      // the guard, refused (counted) when the try-lock is lost.
+      // the guard, and again later when the store is busy.
       void StoreReplacement(const char* text, std::size_t length);
 
       // The scan itself: every element spelling the stored find value is

@@ -58,9 +58,9 @@ namespace YSE {
      *  — an empty array, a start past the last element, a crossed exclusive
      *  range — bangs the **empty outlet**: "no data" is a state a patch must
      *  be able to route on, not an error, and an out-of-range *fetch* is a
-     *  miss on an outlet, the family's fetch rule. A lost try-lock is
-     *  neither: the array's state is unknown, so it is a counted refusal and
-     *  no outlet fires.
+     *  miss on an outlet, the family's fetch rule. A busy store is neither: the
+     *  array's state is unknown, so no outlet fires until the message comes
+     *  again (``textTurns::Again``).
      *
      *  ### Where the three differ, which is Max's difference verbatim
      *
@@ -83,11 +83,10 @@ namespace YSE {
      *  and asks what a write arriving mid-walk does. The answer is the
      *  family's: **there is no walk to be in the middle of**. The whole piece
      *  is collected under one hold of the store's guard, so what leaves is
-     *  the array as it stood at the trigger; a writer on another thread loses
-     *  the try-lock while the collection holds it (dropped and counted, the
-     *  store's rule), and the send happens after the guard is released, so a
-     *  write the piece triggers changes what the *next* ask sees, never the
-     *  one in flight.
+     *  the array as it stood at the trigger; a writer on another thread finds
+     *  the store busy while the collection holds it (``storeLock``), and the
+     *  send happens after the guard is released, so a write the piece triggers
+     *  changes what the *next* ask sees, never the one in flight.
      *
      *  ### Real-time behaviour
      *

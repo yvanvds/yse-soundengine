@@ -74,12 +74,12 @@ namespace YSE {
      *  Two consequences follow, and both are the family's own moves:
      *
      *  - **The dump is snapshotted.** The store cannot be held while lines are
-     *    queued — the guard is a try-lock other writers would then lose — so
-     *    the trigger copies the dictionary out under its guard into a snapshot
-     *    pre-allocated at construction, releases, and formats the snapshot.
-     *    ``gDictIter``'s move, for ``gDictIter``'s reason, and it makes the
-     *    dump atomic: what is printed is the dictionary as it stood at the
-     *    trigger, however it moves while the lines drain.
+     *    queued — other writers would find it busy — so the trigger copies the
+     *    dictionary out under its guard into a snapshot pre-allocated at
+     *    construction, releases, and formats the snapshot. ``gDictIter``'s
+     *    move, for ``gDictIter``'s reason, and it makes the dump atomic: what
+     *    is printed is the dictionary as it stood at the trigger, however it
+     *    moves while the lines drain.
      *  - **The JSON is composed by a bounded emitter of this object's own,**
      *    not by ``DictToJson`` — that function builds an ``nlohmann::json``
      *    tree, which allocates by construction and is therefore control-thread
@@ -132,6 +132,7 @@ namespace YSE {
     PATCHER_CLASS(gDictPrint, YSE::OBJ::G_DICT_PRINT)
     _NO_MESSAGES
     _NO_CALCULATE
+    _USES_STORE
 
     _BANG_IN(BangIn)
     _LIST_IN(ListIn)
@@ -185,10 +186,10 @@ namespace YSE {
 
     /**
      *  @brief Messages refused so far — a reference naming a dictionary this
-     *         object is not bound to, an unrecognised message, a lost
-     *         try-lock, a trigger that had to wait and found no place
-     *         (``waitingText``), and every line the budget or the full queue
-     *         turned away.
+     *         object is not bound to, an unrecognised message, a busy store and
+     *         no place to wait for it, a trigger that had to wait and found no
+     *         place (``waitingText``), and every line the budget or the full
+     *         queue turned away.
      *
      *  A counter rather than a log line because the refusing thread may be
      *  the audio callback; ``gPrint::Dropped``, for ``gPrint``'s reason.
@@ -233,8 +234,8 @@ namespace YSE {
     }
 
     // The dump itself: snapshot the store under its guard, then walk the
-    // snapshot emitting one JSON row per line onto the RT log queue. Refuses
-    // (counted) on a lost guard.
+    // snapshot emitting one JSON row per line onto the RT log queue. Comes
+    // again later when a store is busy.
     void Dump();
 
     // One level of the nested document: every unconsumed snapshot entry under

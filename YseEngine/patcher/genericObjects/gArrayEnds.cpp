@@ -203,7 +203,7 @@ void gArrayEndsWriter::Apply(YSE::THREAD thread) {
   if (!LeavesToSource(store)) {
     const arrayStoreGuard guard(store);
     if (!guard.Held()) {
-      Refuse();
+      if (!turns.Again(*this)) Refuse();
       return;
     }
     // The other half of whole-or-nothing: an add the array cannot take
@@ -229,8 +229,8 @@ void gArrayEndsWriter::Apply(YSE::THREAD thread) {
 
   // Outside the guard on purpose: a send runs the whole downstream graph,
   // which may well act on this same array, and inside the guard that access
-  // would be the one thing the try-lock drops. An unnamed object has no name
-  // to pass on — the write happened, the announcement is simply empty.
+  // would find the store busy. An unnamed object has no name to pass on — the
+  // write happened, the announcement is simply empty.
   if (reference.empty()) return;
   outputs[0].SendList(reference, thread);
 }
@@ -289,7 +289,7 @@ void gArrayEndsRemover::Remove(YSE::THREAD thread) {
   {
     const arrayStoreGuard guard(store);
     if (!guard.Held()) {
-      Refuse();
+      if (!turns.Again(*this)) Refuse();
       return;
     }
     if (store->count == 0) {
@@ -309,7 +309,7 @@ void gArrayEndsRemover::Remove(YSE::THREAD thread) {
 
   // Outside the guard on purpose: a send runs the whole downstream graph,
   // which may well act on this same array, and inside the guard that access
-  // would be the one thing the try-lock drops.
+  // would find the store busy.
   if (empty) {
     outputs[1].SendBang(thread);
     return;

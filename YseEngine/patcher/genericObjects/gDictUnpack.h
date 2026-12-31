@@ -95,8 +95,8 @@ namespace YSE {
      *  releases, and sends from the slots: what leaves is the dictionary as
      *  it stood at the trigger, every outlet consistent with every other,
      *  and no two dict guards ever nest. ``gDictIter``'s snapshot, for
-     *  ``gDictIter``'s reason. A trigger that loses the store's try-lock is
-     *  refused whole and counted — no outlet fires with half a snapshot.
+     *  ``gDictIter``'s reason. A trigger that finds the store busy comes again
+     *  later (``textTurns::Again``) — no outlet fires with half a snapshot.
      *
      *  ### Re-entrancy, and two threads
      *
@@ -128,6 +128,7 @@ namespace YSE {
     PATCHER_CLASS(gDictUnpack, YSE::OBJ::G_DICT_UNPACK)
     _NO_MESSAGES
     _NO_CALCULATE
+    _USES_STORE
 
     _BANG_IN(BangIn)
     _LIST_IN(ListIn)
@@ -177,9 +178,9 @@ namespace YSE {
 
     /**
      *  @brief Messages refused so far — a reference naming a dictionary
-     *         this object is not bound to, an unrecognised message, a lost
-     *         try-lock, a re-entrant trigger, or one that had to wait and
-     *         found no place (``waitingText``).
+     *         this object is not bound to, an unrecognised message, a busy
+     *         store and no place to wait for it, a re-entrant trigger, or one
+     *         that had to wait and found no place (``waitingText``).
      *
      *  A counter rather than a log line because the refusing thread may be
      *  the audio callback; ``gDict::Dropped``, for ``gDict``'s reason.
@@ -239,7 +240,7 @@ namespace YSE {
 
     // The unpack itself: snapshot every path's value under the store's
     // guard, release, send the hits right to left through SendAtom.
-    // Refuses (counted) on a lost guard.
+    // Comes again later when a store is busy.
     void Unpack(YSE::THREAD thread);
 
     void Refuse() {

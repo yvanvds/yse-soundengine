@@ -42,10 +42,10 @@ namespace YSE {
      *  that applies it* — which is also why a permutation, unlike an arriving
      *  map, can never miss: every entry indexes the length the same hold just
      *  read, so the result is exactly as long as the array. A writer on
-     *  another thread loses the try-lock while the permutation holds it
-     *  (dropped and counted, the store's rule), and the reference is sent
-     *  after the guard is released, so a write it triggers changes what the
-     *  *next* trigger sees, never the one in flight.
+     *  another thread finds the store busy while the permutation holds it
+     *  (``storeLock``), and the reference is sent after the guard is released,
+     *  so a write it triggers changes what the *next* trigger sees, never the
+     *  one in flight.
      *
      *  The apply goes through a scratch ``arrayStore`` the object owns rather
      *  than a second pass over the same table — #787's second decision,
@@ -139,9 +139,10 @@ namespace YSE {
      *    and anything else there is refused and counted.
      *  - **The outlet emits the bound array's reference after a reversal** —
      *    the way an array leaves an object on the value model, so the family
-     *    chains: into ``.array.at`` it fetches from the new order. A lost
-     *    guard emits nothing (counted), and an unnamed object stays silent —
-     *    the reversal happens, but there is no name to pass on.
+     *    chains: into ``.array.at`` it fetches from the new order. With a busy
+     *    store nothing is sent until the message comes again, and an unnamed
+     *    object stays silent — the reversal happens, but there is no name to
+     *    pass on.
      */
     class gArrayReverse : public gArrayPermuteBase {
     public:
@@ -198,8 +199,8 @@ namespace YSE {
      *    on the reference inlet it is acknowledged silently; anything else
      *    on either is refused and counted.
      *  - **The outlet emits the bound array's reference after a rotation** —
-     *    a lost guard emits nothing (counted), and an unnamed object stays
-     *    silent.
+     *    with a busy store nothing is sent until the message comes again, and
+     *    an unnamed object stays silent.
      */
     class gArrayRotate : public gArrayPermuteBase {
     public:

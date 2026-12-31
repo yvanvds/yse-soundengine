@@ -163,7 +163,7 @@ in the same way, as a note often goes through them
 note. Their messages are text, and each voice of a synth has its own copy of every object, so
 [textTurns](../../YseEngine/patcher/textTurns.h) keeps what waits outside the object: 1024 places for the whole
 process, linked into a queue for each object. One object gets at most 256 of them, so an object that gets more than
-it can handle leaves places for a note in another one. The object itself has 64 bytes for its turns. A message that
+it can handle leaves places for a note in another one. The object itself has 80 bytes for its turns. A message that
 finds no place is refused and counted on `Dropped()`.
 
 The objects that make a text and send it (`.prepend`, `.append`, `.sprintf`, `.substitute`, `.combine`,
@@ -179,10 +179,35 @@ there is a `.substitute`. When every place is taken, the message is not sent and
 The objects that pack a `.dict` or walk a `.dict` or an `.array` (`.dict.pack`, `.dict.unpack`, `.dict.iter`,
 `.dict.route`, `.dict.serialize`, `.dict.print`, `.array.iter`, `.array.foreach`, `.array.group` and
 `.array.routepass`) take turns through `textTurns` as well
-([#1712](https://github.com/yvanvds/yse-soundengine/issues/1712)). These turns are for one object. Two objects that use
-the same dictionary or array still meet at the guard of the store, which never waits: the second one refuses its
-message and counts it. It can't leave the message for the thread that is busy there, as that one can be in another
-patcher and has nothing that keeps this one alive.
+([#1712](https://github.com/yvanvds/yse-soundengine/issues/1712)). These turns are for one object.
+
+Two objects that use the same `.dict`, `.array`, `.coll` or `.value` can still meet in the store
+([#1717](https://github.com/yvanvds/yse-soundengine/issues/1717)). A message can't be left there for the thread that is
+busy, as with the turns: that thread can be in another patcher, and has nothing that keeps this one alive. So
+there are three rules, in [storeLock](../../YseEngine/patcher/storeLock.h) and `textTurns::Again`:
+
+- Objects that only read are in the store at the same time. The lock counts them.
+- A change that needs no answer (a `set`, `append`, `insert`, `delete` or `clear` of `.dict` and `.array`, a value for
+  `.value`, what `.dict.pack` packs) is left in the store as text. The thread that has the store makes it before it
+  lets go. That touches only the store, so it does not matter which object left it. No new reader comes in before it
+  is made, so a thread always reads what it has written. `.dict.pack` sends its reference at once.
+- Any other message comes again. It stays in its own object, in front of what waits there, and the object sleeps: what
+  comes in after it stays behind it. The patcher wakes it at the start of the next block, before the parameters and the
+  values that are queued. A next message to the object is earlier, and in a patcher that nothing renders
+  `System::update()` does it. The message is carried out from the start, so an object calls `Again` before it changes
+  or sends anything. `.dict.slice` and the `dump` of `.coll` have done a part by then, and go on where they were
+  (`Step`).
+
+What came again is later than what the same thread sent after it by way of other objects. So a note that looks up its
+pitch in a `.coll` that is busy starts at the next block; it takes its velocity along like any message that waits.
+A message is still lost when 256 wait in its object or store already, or when its text is longer than 1280 characters,
+and then it is counted on `Dropped()`. An object that is removed or rebuilt takes what waits in it along. In an
+offline render the patches take turns at a store ([#1689](https://github.com/yvanvds/yse-soundengine/issues/1689)), so nothing waits
+between two sounds.
+
+`.table`, `.funbuff`, `.capture` and `.textfile` are not shared by name, and still have a flag of their own. So a
+message for a `.table` or a `.funbuff` that comes just when the patch is saved does nothing, and so does one for a
+`.textfile` that comes just when a `read` is done ([#1734](https://github.com/yvanvds/yse-soundengine/issues/1734)).
 
 In most of the other objects with a state (`.if`, `.regexp`, `.match`, `.buddy`, `.coll`, `.table`, `.value`, `.dict`,
 the `.array` family and more, each with `Turns()`) the inlets do it

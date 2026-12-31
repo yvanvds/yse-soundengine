@@ -225,7 +225,7 @@ void gArraySort::Sort(int by, YSE::THREAD thread) {
   {
     const arrayStoreGuard guard(store);
     if (!guard.Held()) {
-      Refuse();
+      if (!turns.Again(*this)) Refuse();
       return;
     }
     const std::size_t size = store->count;

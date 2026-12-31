@@ -70,14 +70,13 @@ namespace YSE {
      *  #784 and #785 gave: **there is no walk to be in the middle of**. A
      *  search — storing the value and scanning for it — happens under one
      *  hold of the store's guard, so the position reported is the position
-     *  as the array stood at the trigger; a writer on another thread loses
-     *  the try-lock while the scan holds it (dropped and counted, the
-     *  store's rule), and the answer is sent after the guard is released, so
-     *  a write the answer triggers changes what the *next* search sees,
-     *  never the one in flight. The stored value is guarded by that same
-     *  hold — it is read and written on whatever threads dispatch, and the
-     *  search that uses it is already inside — so a message that loses the
-     *  guard is refused whole: neither the value nor an answer.
+     *  as the array stood at the trigger; a writer on another thread finds the
+     *  store busy while the scan holds it (``storeLock``), and the answer is
+     *  sent after the guard is released, so a write the answer triggers changes
+     *  what the *next* search sees, never the one in flight. The stored value
+     *  is guarded by that same hold — it is read and written on whatever
+     *  threads dispatch, and the search that uses it is already inside — so a
+     *  message that finds the store busy does neither until it comes again.
      *
      *  ### Real-time behaviour
      *
@@ -123,9 +122,9 @@ namespace YSE {
 
     private:
       // Store `text` as the search value and scan for it, both under one
-      // hold of the store's guard; release, then Report. A lost guard
-      // refuses the message whole — neither the value nor an answer. The
-      // caller has already bounded `length` to 1..ELEMENT_CAPACITY.
+      // hold of the store's guard; release, then Report. When the store is busy
+      // it does neither, and comes again later. The caller has already bounded
+      // `length` to 1..ELEMENT_CAPACITY.
       void SearchFor(const char* text, std::size_t length, YSE::THREAD thread);
 
       // A search with the stored value — what a bang and the reference

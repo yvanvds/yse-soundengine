@@ -167,7 +167,7 @@ void gDictStrip::Strip(YSE::THREAD thread) {
   if (!LeavesToSource(store)) {
     const dictStoreGuard guard(store);
     if (!guard.Held()) {
-      Refuse();
+      if (!turns.Again(*this)) Refuse();
       return;
     }
     for (std::size_t i = store->count; i > 0; i--) {

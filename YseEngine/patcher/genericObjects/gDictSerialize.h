@@ -112,13 +112,13 @@ namespace YSE {
      *  family's rule. No message path allocates, locks or blocks:
      *
      *  - **The document is snapshotted.** The store cannot be held across the
-     *    outlet send — the guard is a try-lock other writers would then lose,
-     *    and the send runs the whole downstream subgraph (see
-     *    ``dictStoreGuard``) — so the trigger copies the dictionary out under
-     *    its guard into a snapshot pre-allocated at construction, releases,
-     *    and composes from the snapshot. ``gDictIter``'s move, for
-     *    ``gDictIter``'s reason, and it makes the document atomic: what
-     *    leaves is the dictionary as it stood at the trigger.
+     *    outlet send — other writers would find it busy, and the send runs the
+     *    whole downstream subgraph (see ``dictStoreGuard``) — so the trigger
+     *    copies the dictionary out under its guard into a snapshot
+     *    pre-allocated at construction, releases, and composes from the
+     *    snapshot. ``gDictIter``'s move, for ``gDictIter``'s reason, and it
+     *    makes the document atomic: what leaves is the dictionary as it stood
+     *    at the trigger.
      *  - **The JSON is composed by the bounded emitter shape ``.dict.print``
      *    established** — bounded prefix scans over the snapshot's flat ``::``
      *    paths (the sub-tree walk gDict.h documents), values spelled by the
@@ -151,6 +151,7 @@ namespace YSE {
     PATCHER_CLASS(gDictSerialize, YSE::OBJ::G_DICT_SERIALIZE)
     _NO_MESSAGES
     _NO_CALCULATE
+    _USES_STORE
 
     _BANG_IN(BangIn)
     _LIST_IN(ListIn)
@@ -188,12 +189,12 @@ namespace YSE {
 
     /**
      *  @brief Messages refused so far — a reference naming a dictionary this
-     *         object is not bound to, an unrecognised message, a lost
-     *         try-lock, a re-entrant trigger, a message that had to wait and
-     *         found no place (``waitingText``), a finished document past
-     *         ``DOCUMENT_CAPACITY``, and the write route's refusals (#840):
-     *         no plumbing, no path, a document past the scheduler slot's
-     *         bound, or a full scheduler table.
+     *         object is not bound to, an unrecognised message, a busy store and
+     *         no place to wait for it, a re-entrant trigger, a message that had
+     *         to wait and found no place (``waitingText``), a finished document
+     *         past ``DOCUMENT_CAPACITY``, and the write route's refusals
+     *         (#840): no plumbing, no path, a document past the scheduler
+     *         slot's bound, or a full scheduler table.
      *
      *  A counter rather than a log line because the refusing thread may be
      *  the audio callback; ``gDict::Dropped``, for ``gDict``'s reason.
@@ -238,7 +239,7 @@ namespace YSE {
 
     // The serialisation itself: snapshot the store under its guard, compose
     // the compact document from the snapshot, send it whole — or refuse
-    // (counted) on a lost guard or a document past DOCUMENT_CAPACITY.
+    // (counted) a document past DOCUMENT_CAPACITY.
     void Serialize(YSE::THREAD thread);
 
     // A `write [file]` message (issue #840): snapshot and compose exactly as
@@ -246,15 +247,17 @@ namespace YSE {
     // instead of the outlet — RequestWrite copies the bytes into its slot
     // before returning, so the compose buffer is free again the moment this
     // returns. Refused and counted when there is no plumbing (a standalone
-    // object), no path (none given and none remembered), a lost guard, a
-    // document the compose buffer cut (past the scheduler slot's bound), or
-    // a full scheduler table.
+    // object), no path (none given and none remembered), a document the compose
+    // buffer cut (past the scheduler slot's bound), or a full scheduler table.
     void WriteFile(const char* name, std::size_t length);
 
-    // The shared middle of Serialize and WriteFile: snapshot the store under
-    // its guard, compose the compact document into `compose`. Called from
-    // `Carry`. False — the caller refuses — on a lost store guard or a
-    // document the buffer cut.
+    // What Serialize and WriteFile both begin with: copy the store into `snapshot` under its
+    // guard. Called from `Carry`. False when the store is busy. Then the message comes again,
+    // or is counted, and the caller does nothing more.
+    bool TakeSnapshot();
+
+    // Compose the compact document of `snapshot` into `compose`. False — the caller
+    // refuses — for a document the buffer cut.
     bool ComposeDocument();
 
     // One level of the nested document: every unconsumed snapshot entry under

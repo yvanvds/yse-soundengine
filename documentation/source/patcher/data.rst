@@ -338,14 +338,35 @@ If data goes missing, check it against the limits above.
 ``.capture`` is the one exception. It is a recorder, so when it is full the
 oldest item is dropped to make room for the new one.
 
-The same rule covers a store that is busy. Every store is protected by a
-flag that is taken without waiting. Messages usually reach a store on the
-audio thread, one at a time. But a message can also arrive on another
-thread, for example from a millisecond ``.metro``, which runs on the
-engine's timer thread (see :doc:`time`). If two objects on two threads touch
-the same store at the same moment, the one that loses the flag does nothing at
-all rather than wait. Two messages that meet in one object do not have this
-problem: the object carries them out one after the other.
+Two objects on one store at the same moment
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+Messages usually reach a store on the audio thread, one at a time. But a
+message can also arrive on another thread, for example from the host, or from
+a millisecond ``.metro``, which runs on the engine's timer thread (see
+:doc:`time`). Then two objects can use the same store at the same moment.
+Nothing waits for that, and in ``.dict``, ``.array``, ``.coll`` and ``.value``
+no message is lost:
+
+- objects that only read a store do not hinder one another,
+- ``set``, ``append``, ``insert``, ``delete`` and ``clear`` for a ``.dict`` or
+  an ``.array``, a new value for a ``.value``, and a ``.dict.pack`` always work
+  at once. What reads the store after that finds the change,
+- any other message that finds the store busy is carried out at the start of the
+  next audio block. If nothing plays the patch, that is at the next
+  ``System().update()``. What the same object gets after it waits too, so the
+  order in one object never changes. But what you sent to **other** objects in
+  the meantime comes first.
+
+At most 256 messages can wait in one object, and a list of more than 1280
+characters can't wait. Beyond that they are refused.
+
+The other stores are not shared, and two messages that meet in one object are
+carried out one after the other. But a message to a ``.table`` or a
+``.funbuff`` does nothing when it arrives just as the patch is being saved.
+
+Files
+~~~~~
 
 Loading data from a file has its own rules: records past the limit are
 dropped and the rest of the file still loads. See :doc:`files`.

@@ -621,6 +621,7 @@ set(YSE_SRCS
   patcher/pObject.cpp
   patcher/pRegistry.cpp
   patcher/textSender.cpp
+  patcher/storeLock.cpp
   patcher/textTurns.cpp
   patcher/waitingQueue.cpp
   patcher/io/fileBacklog.cpp
@@ -836,6 +837,7 @@ set_source_files_properties(
   patcher/inlet.cpp
   patcher/outlet.cpp
   patcher/textSender.cpp
+  patcher/storeLock.cpp
   patcher/textTurns.cpp
   patcher/waitingQueue.cpp
   patcher/parameters.cpp

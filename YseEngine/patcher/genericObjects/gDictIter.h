@@ -61,8 +61,8 @@ namespace YSE {
      *  them. It fires even when the dictionary is empty — ``.uzi``'s rule for
      *  a count of zero: a loop that does not run is not an error, and the
      *  "and afterwards, do this" branch must not be silently skipped. A
-     *  *refused* walk (a lost guard, a re-entrant trigger) emits no done
-     *  bang: nothing was walked, and a done that fired anyway would say
+     *  *refused* walk (a re-entrant trigger, one with no place to wait) emits
+     *  no done bang: nothing was walked, and a done that fired anyway would say
      *  something that did not happen.
      *
      *  ### The walk is snapshotted — the decision issue #773 asks for
@@ -125,6 +125,7 @@ namespace YSE {
     PATCHER_CLASS(gDictIter, YSE::OBJ::G_DICT_ITER)
     _NO_MESSAGES
     _NO_CALCULATE
+    _USES_STORE
 
     _BANG_IN(BangIn)
     _LIST_IN(ListIn)
@@ -155,9 +156,10 @@ namespace YSE {
 
     /**
      *  @brief Messages refused so far — an unrecognised message, a reference
-     *         naming a dictionary this object is not bound to, a lost
-     *         try-lock, a trigger that came back from an outlet mid-walk, or
-     *         one that had to wait and found no place (``waitingText``).
+     *         naming a dictionary this object is not bound to, a busy store and
+     *         no place to wait for it, a trigger that came back from an outlet
+     *         mid-walk, or one that had to wait and found no place
+     *         (``waitingText``).
      *
      *  A counter rather than a log line because the refusing thread may be
      *  the audio callback; ``gDict::Dropped``, for ``gDict``'s reason.
@@ -196,7 +198,7 @@ namespace YSE {
 
     // The walk itself: snapshot the store under its guard, emit one pair per
     // snapshot entry with no guard held, bang the done outlet after the last.
-    // Refuses (counted) on a lost guard — see the class notes.
+    // Comes again later when a store is busy — see the class notes.
     void Walk(YSE::THREAD thread);
 
     void Refuse() {

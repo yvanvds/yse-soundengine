@@ -94,7 +94,8 @@ namespace YSE {
      *  would lie about what matched. Three refusals, each counted, each
      *  emitting nothing:
      *
-     *  - **a lost try-lock** — the array's state is unknown;
+     *  - **a busy store and no place to wait for it** — the array's state is
+     *  unknown;
      *  - **a matched list that cannot leave whole** — past what a cord
      *    carries (``AtomList``'s bounds);
      *  - **a scan that ran out of budget** — the step counter above, shared
@@ -175,9 +176,9 @@ namespace YSE {
       // The scan itself: match every element under one hold of the store's
       // guard, collecting the matched ones; release, then send — the typed
       // list out the matched outlet, or a bang out the no-match outlet when
-      // nothing matched. Refuses (counted) on a lost guard, an invalid or
-      // absent pattern, a dry step budget or a matched list that cannot
-      // leave whole — see the class notes on each.
+      // nothing matched. Comes again later when the store is busy. Refuses
+      // (counted) on an invalid or absent pattern, a dry step budget or a
+      // matched list that cannot leave whole — see the class notes on each.
       void Match(YSE::THREAD thread);
 
       // Compile `pattern` into `program`. Control thread only; logs at

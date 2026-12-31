@@ -42,14 +42,14 @@ namespace YSE {
      *  is the patch's business, the saved seed the author's.
      *
      *  **Exactly one draw per element that leaves** — never for an empty
-     *  array, a lost try-lock or a refused message — so a seeded stream stays
+     *  array, a busy store or a refused message — so a seeded stream stays
      *  aligned with the elements actually picked, which is what makes it
      *  replayable, and the kind of thing a refactor breaks silently
-     *  (``Draws()`` exists so tests can pin it). **Repeats are allowed**:
-     *  every pick is an independent uniform draw over the positions the array
-     *  holds at that moment (up to the residual bias ``RandomSource::Bounded``
-     *  documents). Drawing without replacement is ``.urn``'s behaviour, and
-     *  per #805 a second object rather than a mode of this one.
+     *  (``Draws()`` exists so tests can pin it). **Repeats are allowed**: every
+     *  pick is an independent uniform draw over the positions the array holds
+     *  at that moment (up to the residual bias ``RandomSource::Bounded``
+     *  documents). Drawing without replacement is ``.urn``'s behaviour, and per
+     *  #805 a second object rather than a mode of this one.
      *
      *  ### What arrives, and what leaves
      *
@@ -78,9 +78,9 @@ namespace YSE {
      *    unnamed (private) array has no element to pick, and "no data" is a
      *    state a patch must be able to route on, not an error; a sentinel
      *    value would be indistinguishable from a real answer —
-     *    ``gArrayStatsBase``'s empty rule. A lost try-lock is neither: the
-     *    array's state is unknown, so it is a counted refusal, no outlet
-     *    fires and no draw is taken.
+     *    ``gArrayStatsBase``'s empty rule. A busy store is neither: the array's
+     *    state is unknown, so no outlet fires and no draw is taken until the
+     *    message comes again (``textTurns::Again``).
      *
      *  ### A pick is atomic — the concurrent-write decision #805 asks for
      *
@@ -89,14 +89,13 @@ namespace YSE {
      *  to be in the middle of**. The length is read, the position drawn and
      *  the element copied out under **one** hold of the store's guard, so the
      *  draw ranges over exactly the length that same hold read and a pick can
-     *  never miss. A writer on another thread loses the try-lock while the
-     *  pick holds it (dropped and counted by the writer, the store's rule); a
-     *  write from the pick's own downstream subgraph happens after the guard
-     *  is released and changes what the *next* draw ranges over, never the
-     *  element in flight. Nothing of a pick lives in the shared store — the
-     *  sequence is this object's own, ``.coll``'s per-object pointer rule —
-     *  so two ``.array.random`` on one name pick independently, each from its
-     *  own seedable stream.
+     *  never miss. A writer on another thread finds the store busy while the
+     *  pick holds it (``storeLock``); a write from the pick's own downstream
+     *  subgraph happens after the guard is released and changes what the *next*
+     *  draw ranges over, never the element in flight. Nothing of a pick lives
+     *  in the shared store — the sequence is this object's own, ``.coll``'s
+     *  per-object pointer rule — so two ``.array.random`` on one name pick
+     *  independently, each from its own seedable stream.
      *
      *  ### Real-time behaviour
      *
@@ -116,8 +115,8 @@ namespace YSE {
       CREATE(gArrayRandom)
 
       /** @brief How many draws the picks have taken since the last seeding.
-       *         One per element that left — never for an empty array, a lost
-       *         try-lock or a refusal — which is what keeps a seeded stream
+       *         One per element that left — never for an empty array, a busy
+       *         store or a refusal — which is what keeps a seeded stream
        *         aligned with the elements actually picked, and the kind of
        *         thing a refactor breaks silently. */
       UInt Draws() const {

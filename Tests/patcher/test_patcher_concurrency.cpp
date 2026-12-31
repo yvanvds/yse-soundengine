@@ -568,13 +568,13 @@ TEST_SUITE("patcher") {
         YSE::PATCHER::AcquireNamedStore<YSE::PATCHER::collStore>(p.ScopedAddress("held1350"),
                                                                  created);
     REQUIRE_FALSE(created);
-    REQUIRE_FALSE(store->busy.exchange(true));
+    REQUIRE(store->lock.TryWrite());
 
     std::string state = "stale";
     CHECK_FALSE(coll->GetState(state));
     CHECK(state.empty());
 
-    store->busy.store(false);
+    store->lock.DoneWriting();
     CHECK(coll->GetState(state));
     CHECK(state.find("60 100") != std::string::npos);
   }

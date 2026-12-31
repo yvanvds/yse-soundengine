@@ -217,7 +217,7 @@ void gArrayStream::Collect(YSE::THREAD thread) {
   {
     const arrayStoreGuard guard(store);
     if (!guard.Held()) {
-      Refuse();
+      if (!turns.Again(*this)) Refuse();
       return;
     }
     for (std::size_t i = 0; i < count; i++) {
@@ -241,7 +241,7 @@ void gArrayStream::Collect(YSE::THREAD thread) {
 
   // Outside the guard on purpose: a send runs the whole downstream graph,
   // which may well act on this same array, and inside the guard that access
-  // would be the one thing the try-lock drops.
+  // would find the store busy.
   Announce(shortfall, thread);
 }
 
@@ -261,7 +261,7 @@ void gArrayStream::AnnounceStored(YSE::THREAD thread) {
   {
     const arrayStoreGuard guard(store);
     if (!guard.Held()) {
-      Refuse();
+      if (!turns.Again(*this)) Refuse();
       return;
     }
     // Trimmed on a bang as well as on a collect — .zl's rule — so a window

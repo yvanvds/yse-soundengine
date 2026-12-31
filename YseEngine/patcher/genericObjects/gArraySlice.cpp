@@ -150,9 +150,9 @@ void gArraySliceBase::Ask(YSE::THREAD thread) {
   bool collected = false;
   piece.Clear();
   {
-    const arrayStoreGuard guard(store);
+    const arrayStoreReader guard(store);
     if (!guard.Held()) {
-      Refuse();
+      if (!turns.Again(*this)) Refuse();
       return;
     }
     collected = CollectLocked(static_cast<std::size_t>(startRaw), static_cast<std::size_t>(endRaw));
@@ -160,7 +160,7 @@ void gArraySliceBase::Ask(YSE::THREAD thread) {
 
   // Outside the guard on purpose: a send runs the whole downstream graph,
   // which may well write into this same array, and inside the guard that
-  // write would be the one thing the try-lock drops.
+  // write would find the store busy.
   if (!collected) {
     // The one refusal a well-formed ask can still meet: the piece spells
     // more list text than a cord carries. Refused whole — a partial piece
@@ -419,9 +419,9 @@ void gArraySplit::Split(YSE::THREAD thread) {
   head.Clear();
   tail.Clear();
   {
-    const arrayStoreGuard guard(store);
+    const arrayStoreReader guard(store);
     if (!guard.Held()) {
-      Refuse();
+      if (!turns.Again(*this)) Refuse();
       return;
     }
     // Both halves under one hold, so they are two views of one moment — no
@@ -439,7 +439,7 @@ void gArraySplit::Split(YSE::THREAD thread) {
 
   // Outside the guard on purpose: a send runs the whole downstream graph,
   // which may well write into this same array, and inside the guard that
-  // write would be the one thing the try-lock drops.
+  // write would find the store busy.
   if (!collected) {
     // A half that outruns what a cord carries refuses the whole split — one
     // counted refusal and neither outlet fires. A head without its tail

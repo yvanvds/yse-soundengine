@@ -302,7 +302,7 @@ CALC() {
   dictStore* filled = nullptr;
   {
     // The install: bounded assigns into rows the store reserved at
-    // construction, under its guard, released before the send. A lost guard
+    // construction, under its guard, released before the send. A busy store
     // leaves the result in the slot for the next block — nothing to refuse,
     // there is a later block to try again in.
     const dictStoreGuard guard(store);

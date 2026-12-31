@@ -74,8 +74,9 @@ namespace YSE {
       /** @param limit How many messages of this object can wait. */
       explicit messageTurns(std::size_t limit) : waiting_(limit) {}
 
-      /** @brief Nothing waits by now, unless a send ended with an exception. The places are
-       *         not of this object, so they have to go back. */
+      /** @brief Nothing waits by now, unless a send ended with an exception, or for a store
+       *         (``textTurns::Again``). The places are not of this object, so they have to go
+       *         back. */
       ~messageTurns() {
         Item item;
         while (waiting_.try_pop(item))
@@ -109,6 +110,17 @@ namespace YSE {
         if (waiting_.try_push(item)) return true;
         Drop(item);
         return false;
+      }
+
+      /** @brief For the one that is being carried out and has to come again: in front of what
+       *         waits. For a queue with ``PutBack``. */
+      void PutBack(const Message& message) {
+        waiting_.PutBack(Waiting(message));
+      }
+
+      /** @brief The queue itself, for what only that kind can do. */
+      Queue& Queued() {
+        return waiting_;
       }
 
       /** @brief For messages of which the last one counts: when there is no place, the
@@ -168,6 +180,8 @@ namespace YSE {
       // For one that is not carried out.
       static void Drop(const Item& item) {
         if (item.stored != nullptr) item.stored->Release();
+        // A waitingText.
+        if constexpr (std::is_pointer_v<Message>) item.message->Release();
       }
 
       bool Take() {

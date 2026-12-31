@@ -42,13 +42,10 @@ namespace YSE {
      *  so is a seqlock: with several ``.value`` objects on the same name there
      *  is no single writer, and two concurrent writers would tear the payload.
      *
-     *  What is left is mutual exclusion that never waits. ``busy`` is claimed
-     *  with one ``exchange``; whoever loses **drops** its store or its read
-     *  rather than spinning. That is the patcher's existing answer to
-     *  contention everywhere else — a full ``valueQueue_`` drops, an over-long
-     *  list drops — and the window it guards is a few dozen bytes wide, so a
-     *  loss needs two threads inside the same handful of nanoseconds on the
-     *  same name.
+     *  What is left is mutual exclusion that never waits: ``storeLock``. A store that
+     *  finds the cell busy is left there, and the thread that has the cell makes it. Any
+     *  number of threads can read at once, and a read that meets a store is done again
+     *  at the next block (issue #1717).
      */
     struct valueSlot {
       /**
@@ -60,12 +57,13 @@ namespace YSE {
        */
       static constexpr std::size_t kTextCapacity = 256;
 
-      // Claimed with a single exchange by both readers and writers; the loser
-      // drops. Excluding readers from each other is unnecessary but costs one
-      // atomic and keeps the invariant a single sentence.
-      std::atomic<bool> busy{false};
+      // A change that `storeBinding::Change` can leave here: `what` is the valueKind, and the
+      // value is in `number`, `real` or `text`.
+      static std::size_t Make(void* slot, const textMessage& change);
 
-      // Everything below is touched only while `busy` is held.
+      storeLock lock{this, &valueSlot::Make};
+
+      // Everything below is touched only while `lock` is held.
       valueKind kind = valueKind::None;
       int intValue = 0;
       float floatValue = 0.0f;
@@ -79,30 +77,9 @@ namespace YSE {
       storeUsers users;
     };
 
-    /**
-     *  @brief Non-blocking exclusive access to a ``valueSlot``.
-     *
-     *  ``Held()`` is false when another thread had the cell — the caller then
-     *  does nothing at all. Never waits, never allocates.
-     */
-    class valueSlotGuard {
-    public:
-      explicit valueSlotGuard(const storeBinding<valueSlot>& binding) : held_(binding.TryHold()) {}
-      ~valueSlotGuard() {
-        if (held_ != nullptr) held_->busy.store(false, std::memory_order_release);
-      }
-      valueSlotGuard(const valueSlotGuard&) = delete;
-      valueSlotGuard& operator=(const valueSlotGuard&) = delete;
-      valueSlotGuard(valueSlotGuard&&) = delete;
-      valueSlotGuard& operator=(valueSlotGuard&&) = delete;
-
-      bool Held() const {
-        return held_ != nullptr;
-      }
-
-    private:
-      valueSlot* held_;
-    };
+    /** @brief The guard of whoever reads a cell. What writes one goes through
+     *         ``storeBinding::Change``. */
+    using valueSlotReader = storeReader<valueSlot>;
 
     /**
      *  @brief The cell addressed by @p address, created if no ``.value`` holds
@@ -213,6 +190,7 @@ namespace YSE {
     PATCHER_CLASS(gValue, YSE::OBJ::G_VALUE)
     _NO_MESSAGES
     _NO_CALCULATE
+    _USES_STORE
 
     _BANG_IN(Emit)
     _INT_IN(StoreIntValue)
@@ -283,14 +261,13 @@ namespace YSE {
     // which owns no readers to disturb. Control thread only.
     void ApplyInitial();
 
-    // Store a scalar. Returns false only when another thread held the cell.
-    bool StoreScalar(valueKind kind, int intPart, float floatPart);
+    // Store a scalar, now or as soon as nobody is in the cell.
+    void StoreScalar(valueKind kind, int intPart, float floatPart);
 
-    // Store `length` characters of `text` as the list payload. Returns false
-    // when the cell was held, or when the payload is longer than the cell —
-    // refused rather than truncated, and silently, since this may be the audio
+    // The same for `length` characters of `text` as the list payload. One longer than the
+    // cell is refused rather than truncated, and silently, since this may be the audio
     // thread.
-    bool StoreText(const char* text, std::size_t length);
+    void StoreText(const char* text, std::size_t length);
 
     // The shared name. First creation argument; empty means a private cell.
     std::string valueName;

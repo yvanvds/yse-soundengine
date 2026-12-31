@@ -89,6 +89,10 @@ namespace YSE {
       // #1576).
       std::vector<pObject*> resultPollers;
 
+      // The objects with a store that has a name (pObject::UsesStore, issue #1717). A block
+      // visits them only when a message waits in one of them.
+      std::vector<pObject*> storeObjects;
+
       // The .param and ~param objects, sorted by storage ID (issue #1495). The
       // top of each block has every one send a value that was set since the
       // last, and a value sent to a name while rendering looks for it here.

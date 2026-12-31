@@ -127,6 +127,54 @@ arrayStore::arrayStore() {
     element.reserve(ELEMENT_CAPACITY + 1);
 }
 
+std::size_t arrayStore::Make(void* store, const textMessage& change) {
+  arrayStore& array = *static_cast<arrayStore*>(store);
+  const auto index = static_cast<std::size_t>(change.number);
+  switch (change.what) {
+  case SET:
+    return ArraySetAt(array, index, change.text, change.length) ? 0 : 1;
+  case ERASE:
+    if (index >= array.count) return 1;
+    ArrayEraseAt(array, index);
+    return 0;
+  case EMPTY:
+    // The rows keep their reserved storage; only the live count is dropped, so a
+    // clear cannot be what makes the next push allocate.
+    for (std::size_t i = 0; i < array.count; i++)
+      array.elements[i].clear();
+    array.count = 0;
+    return 0;
+  default:
+    break;
+  }
+  // Every token is an element: `append 0 4 7` adds three, which is the list to
+  // array conversion and the inverse of what `getvalue` sends. Each goes after the
+  // one before it, so `insert 0 a b c` leaves a, b, c in the order they were written.
+  //
+  // An over-long element, or a full array: the list loses its tail rather than its
+  // head — AtomList's rule, and the failure that costs a patch least.
+  std::size_t at = change.what == APPEND ? array.count : index;
+  std::size_t refused = 0;
+  bool sawToken = false;
+  for (std::size_t end = 0;;) {
+    std::size_t begin = end;
+    while (begin < change.length && IsSelectorSeparator(change.text[begin]))
+      begin++;
+    if (begin == change.length) break;
+    end = begin;
+    while (end < change.length && !IsSelectorSeparator(change.text[end]))
+      end++;
+    sawToken = true;
+    if (ArrayInsertAt(array, at, change.text + begin, end - begin)) {
+      at++;
+    } else {
+      refused++;
+    }
+  }
+  // Nothing but whitespace after the word.
+  return sawToken ? refused : 1;
+}
+
 std::size_t YSE::PATCHER::ArrayFind(const arrayStore& store, const char* element,
                                     std::size_t length) {
   for (std::size_t i = 0; i < store.count; i++) {
@@ -379,12 +427,7 @@ void gArray::HandleSet(const std::string& text, std::size_t argOffset) {
     return;
   }
 
-  const arrayStoreGuard guard(store);
-  if (!guard.Held()) {
-    Refuse();
-    return;
-  }
-  if (!ArraySetAt(*store, index, text.c_str() + begin, length)) Refuse();
+  Change({text.c_str() + begin, length, 0, arrayStore::SET, static_cast<int>(index)});
 }
 
 void gArray::HandleGet(const std::string& text, std::size_t argOffset, YSE::THREAD thread) {
@@ -396,9 +439,9 @@ void gArray::HandleGet(const std::string& text, std::size_t argOffset, YSE::THRE
 
   bool found = false;
   {
-    const arrayStoreGuard guard(store);
+    const arrayStoreReader guard(store);
     if (!guard.Held()) {
-      Refuse();
+      if (!turns.Again(*this)) Refuse();
       return;
     }
     if (index < store->count) {
@@ -412,7 +455,7 @@ void gArray::HandleGet(const std::string& text, std::size_t argOffset, YSE::THRE
 
   // Outside the guard on purpose: the send runs the whole downstream graph,
   // which may well push onto this same array, and inside the guard that push
-  // would be the one thing the try-lock drops.
+  // would find the store busy.
   if (!found) {
     outputs[2].SendBang(thread);
     return;
@@ -422,25 +465,7 @@ void gArray::HandleGet(const std::string& text, std::size_t argOffset, YSE::THRE
 
 void gArray::HandleAppend(const std::string& text, std::size_t argOffset) {
   if (LeavesToSource(store)) return;
-  const arrayStoreGuard guard(store);
-  if (!guard.Held()) {
-    Refuse();
-    return;
-  }
-
-  std::size_t begin = 0;
-  std::size_t length = 0;
-  bool sawToken = false;
-  // Every token is an element: `append 0 4 7` adds three, which is the list to
-  // array conversion and the inverse of what `getvalue` sends.
-  while (ReadToken(text, argOffset, begin, length)) {
-    sawToken = true;
-    // An over-long element, or a full array. The list loses its tail rather than
-    // its head — AtomList's rule, and the failure that costs a patch least.
-    if (!ArrayAppend(*store, text.c_str() + begin, length)) Refuse();
-  }
-  // `append` with nothing but whitespace after it.
-  if (!sawToken) Refuse();
+  Change({text.c_str() + argOffset, text.size() - argOffset, 0, arrayStore::APPEND});
 }
 
 void gArray::HandleInsert(const std::string& text, std::size_t argOffset) {
@@ -451,27 +476,8 @@ void gArray::HandleInsert(const std::string& text, std::size_t argOffset) {
     return;
   }
 
-  const arrayStoreGuard guard(store);
-  if (!guard.Held()) {
-    Refuse();
-    return;
-  }
-
-  std::size_t begin = 0;
-  std::size_t length = 0;
-  std::size_t added = 0;
-  bool sawToken = false;
-  while (ReadToken(text, argOffset, begin, length)) {
-    sawToken = true;
-    // Each element goes after the last one inserted, so `insert 0 a b c` leaves
-    // a, b, c in the order they were written rather than reversed.
-    if (ArrayInsertAt(*store, index + added, text.c_str() + begin, length)) {
-      added++;
-    } else {
-      Refuse();
-    }
-  }
-  if (!sawToken) Refuse();
+  Change({text.c_str() + argOffset, text.size() - argOffset, 0, arrayStore::INSERT,
+          static_cast<int>(index)});
 }
 
 void gArray::HandleDelete(const std::string& text, std::size_t argOffset) {
@@ -482,38 +488,24 @@ void gArray::HandleDelete(const std::string& text, std::size_t argOffset) {
     return;
   }
 
-  const arrayStoreGuard guard(store);
-  if (!guard.Held()) {
-    Refuse();
-    return;
-  }
-  if (index >= store->count) {
-    Refuse();
-    return;
-  }
-  ArrayEraseAt(*store, index);
+  Change({nullptr, 0, 0, arrayStore::ERASE, static_cast<int>(index)});
 }
 
 void gArray::HandleClear() {
   if (LeavesToSource(store)) return;
-  const arrayStoreGuard guard(store);
-  if (!guard.Held()) {
-    Refuse();
-    return;
-  }
-  // The rows keep their reserved storage; only the live count is dropped, so a
-  // clear cannot be what makes the next push allocate.
-  for (std::size_t i = 0; i < store->count; i++)
-    store->elements[i].clear();
-  store->count = 0;
+  Change({nullptr, 0, 0, arrayStore::EMPTY});
+}
+
+void gArray::Change(const textMessage& change) {
+  dropped.fetch_add(store.Change(change), std::memory_order_relaxed);
 }
 
 void gArray::HandleGetSize(YSE::THREAD thread) {
   std::size_t size = 0;
   {
-    const arrayStoreGuard guard(store);
+    const arrayStoreReader guard(store);
     if (!guard.Held()) {
-      Refuse();
+      if (!turns.Again(*this)) Refuse();
       return;
     }
     size = store->count;
@@ -524,9 +516,9 @@ void gArray::HandleGetSize(YSE::THREAD thread) {
 void gArray::HandleGetValue(YSE::THREAD thread) {
   emitList.Clear();
   {
-    const arrayStoreGuard guard(store);
+    const arrayStoreReader guard(store);
     if (!guard.Held()) {
-      Refuse();
+      if (!turns.Again(*this)) Refuse();
       return;
     }
     for (std::size_t i = 0; i < store->count; i++) {
@@ -554,7 +546,7 @@ bool gArray::DumpState(nlohmann::json::value_type& json) {
   // identical, and a single writer would mean the array silently stopped being
   // saved the day that one object was deleted from the patch. Restoring is where
   // the duplication is resolved — see RestoreState.
-  const saveGuard guard(store->busy);
+  const arrayStoreReader guard(store, storeSave());
   if (!guard.Held()) return false;
   if (store->count == 0) return true;
 
@@ -575,8 +567,7 @@ void gArray::RestoreState(const nlohmann::json::value_type& json) {
   const auto stored = json.find("contents");
   if (stored == json.end() || !stored->is_array()) return;
 
-  const arrayStoreGuard guard(store);
-  if (!guard.Held()) return;
+  const arrayStoreGuard guard(store, storeWait());
   // A store some .array.* binder created and filled before any .array arrived is
   // live data, and the first .array adopts it rather than rewinding it — the
   // same promise the creator rule made (issue #1245). A store loaded from this
@@ -588,7 +579,7 @@ void gArray::RestoreState(const nlohmann::json::value_type& json) {
 // ─── diagnostics ──────────────────────────────────────────────────────────────
 
 std::string gArray::ElementAt(std::size_t index) const {
-  const arrayStoreGuard guard(store);
+  const arrayStoreReader guard(store);
   if (!guard.Held()) return std::string();
   if (index >= store->count) return std::string();
   return store->elements[index];

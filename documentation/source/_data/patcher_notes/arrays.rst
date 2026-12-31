@@ -70,11 +70,11 @@ An array holds at most 256 elements of at most 64 characters each. A list
 sent out of an outlet holds at most 256 items and 1024 characters. A message
 that does not fit is refused: it changes nothing, sends nothing and is not
 logged. ``append`` and ``insert`` are the exception: they add the elements
-that fit and drop the rest. The same refusal happens when two objects use
-one array at the same moment on two threads, for example one behind a
-millisecond ``.metro`` and one on the audio thread: the second one does
-nothing rather than wait. Two messages that meet in one object are both
-carried out. See :ref:`data-limits`.
+that fit and drop the rest. When two objects use one array at the same
+moment on two threads, for example one behind a millisecond ``.metro`` and
+one on the audio thread, both messages are carried out, but one that finds
+it busy can come later: at the start of the next audio block. See
+:ref:`data-limits`.
 
 Safe on the audio thread: no message allocates memory, takes a lock or
 waits.

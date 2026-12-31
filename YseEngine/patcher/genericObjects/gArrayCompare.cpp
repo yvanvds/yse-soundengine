@@ -96,9 +96,8 @@ void gArrayChange::RefreshBinding() {
   // A rename moved the address prefix, so the object now watches a different
   // array; the local name — and with it the reference — is unchanged. The
   // baseline belongs to whoever holds the store, and a message may (#1427).
-  arrayStore* const held = store.Hold();
+  const arrayStoreGuard guard(store, storeWait());
   snapshot.count = 0;
-  held->busy.store(false, std::memory_order_release);
 }
 
 void gArrayChange::RefreshReference() {
@@ -142,9 +141,9 @@ LIST_IN(ListIn) {
 void gArrayChange::Poll(YSE::THREAD thread) {
   bool changed = false;
   {
-    const arrayStoreGuard guard(store);
+    const arrayStoreReader guard(store);
     if (!guard.Held()) {
-      Refuse();
+      if (!turns.Again(*this)) Refuse();
       return;
     }
     // Compare and re-baseline under the same hold, so the baseline that
@@ -156,18 +155,18 @@ void gArrayChange::Poll(YSE::THREAD thread) {
 
   // Outside the guard on purpose: a send runs the whole downstream graph,
   // which may well write into this same array, and inside the guard that
-  // write would be the one thing the try-lock drops. Right to left — the
-  // verdict before the reference, the scalar .change's order — so whatever
-  // the reference triggers downstream already sees the matching report.
+  // write would find the store busy. Right to left — the verdict before the
+  // reference, the scalar .change's order — so whatever the reference triggers
+  // downstream already sees the matching report.
   outputs[1].SendInt(changed ? 1 : 0, thread);
   if (!changed || reference.empty()) return;
   outputs[0].SendList(reference, thread);
 }
 
 void gArrayChange::Rebase() {
-  const arrayStoreGuard guard(store);
+  const arrayStoreReader guard(store);
   if (!guard.Held()) {
-    Refuse();
+    if (!turns.Again(*this)) Refuse();
     return;
   }
   CopyStore(*store, snapshot);
@@ -306,9 +305,9 @@ void gArrayCompare::Compare(YSE::THREAD thread) {
   // try-lock and refuse every ask. Bounded assigns into strings reserved at
   // construction — no allocation. gDictCompare's arrangement, whole.
   {
-    const arrayStoreGuard guard(store);
+    const arrayStoreReader guard(store);
     if (!guard.Held()) {
-      Refuse();
+      if (!turns.Again(*this)) Refuse();
       return;
     }
     CopyStore(*store, snapshot);
@@ -316,9 +315,9 @@ void gArrayCompare::Compare(YSE::THREAD thread) {
 
   bool equal = false;
   {
-    const arrayStoreGuard guard(rightStore);
+    const arrayStoreReader guard(rightStore);
     if (!guard.Held()) {
-      Refuse();
+      if (!turns.Again(*this)) Refuse();
       return;
     }
     equal = StoresEqual(snapshot, *rightStore);
@@ -326,6 +325,6 @@ void gArrayCompare::Compare(YSE::THREAD thread) {
 
   // Outside both guards on purpose: the send runs the whole downstream
   // graph, which may well write into either of these arrays, and inside a
-  // guard that write would be the one thing the try-lock drops.
+  // guard that write would find the store busy.
   outputs[0].SendInt(equal ? 1 : 0, thread);
 }

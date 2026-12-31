@@ -1056,7 +1056,7 @@ pRegistry::pRegistry() {
   // bangs. The pattern is one token, compiled once on the control thread by
   // .regexp's bounded engine (no std::regex); the scan is one hold of the
   // store's guard with a shared step budget, and a matched list that cannot
-  // leave whole, a dry budget or a lost try-lock refuse the whole ask (issue
+  // leave whole, or a dry budget refuse the whole ask (issue
   // #803)
   Add(OBJ::G_ARRAY_REGEXP, gArrayRegexp::Create);
 

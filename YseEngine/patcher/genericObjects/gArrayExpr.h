@@ -90,8 +90,7 @@ namespace YSE {
      *  ``.array.sort`` already do; renumbering is what a mutating operation
      *  on a sequence *is*, and the whole rewrite is **one hold of the
      *  store's guard**, so no reader ever sees a half-mapped array and a
-     *  writer on another thread loses the try-lock, dropped and counted
-     *  (the store's rule).
+     *  writer on another thread finds the store busy (``storeLock``).
      *
      *  ### The binding, and the trigger
      *
@@ -259,8 +258,8 @@ namespace YSE {
      *  ``array <name>``, after a rewrite that landed — the way an array
      *  leaves an object on the value model, ``.array.fill``'s outlet — and
      *  an unnamed object stays silent: the rewrite happens, but there is no
-     *  name to pass on. A refused trigger (a lost try-lock, a program that
-     *  never compiled) announces nothing.
+     *  name to pass on. A refused trigger (a program that never compiled)
+     *  announces nothing.
      */
     class gArrayExprMutateBase : public gArrayExprBase {
     public:
@@ -501,7 +500,7 @@ namespace YSE {
       void Trigger(YSE::THREAD thread) override;
 
     private:
-      // The walk itself, one at a time. Refuses (counted) on a lost guard.
+      // The walk itself, one at a time. Comes again later when a store is busy.
       void Walk(YSE::THREAD thread);
 
       // The array as it stood at the trigger, copied out under the store's

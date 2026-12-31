@@ -77,6 +77,19 @@ namespace YSE {
       /** @brief For a list on the hot inlet that has a number for another one as well. */
       void SetOwn(int inlet, float value);
 
+      /** @brief ``textTurns::Again``, for a handler of an object with ``_USES_STORE``. */
+      bool Again(pObject& object, int step = 0) {
+        return turns_.Again(object, step);
+      }
+
+      /** @brief ``textTurns::Step``. */
+      int Step() const {
+        return turns_.Step();
+      }
+
+      /** @brief ``textTurns::Resume``. */
+      void Resume(pObject& object, YSE::THREAD thread);
+
       /** @brief How many messages found no place: to wait in (``waitingText``), or for their
        *         text (``turnText``). Any thread. */
       std::uint64_t Dropped() const {

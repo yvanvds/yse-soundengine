@@ -1,4 +1,7 @@
 #include "textTurns.h"
+#include "inlet.h"
+#include "pObject.h"
+#include "patcherImplementation.h"
 
 #include <cstring>
 
@@ -32,4 +35,26 @@ waitingText* waitingText::Keep(const textMessage& message) {
 
 void waitingText::Release() {
   taken[this - places].store(false, std::memory_order_release);
+}
+
+bool textTurns::Again(pObject& object, int step) {
+  // Only what is carried out here can wait, and not what the control thread does to an object
+  // while it makes or renames it.
+  if (!turns_.Nested() || attempt_ == nullptr) return false;
+  if (attempt_->again) return true;
+  // An object that was never added to its patcher is not in the graph, so nobody comes for it.
+  auto* const patcher = static_cast<patcherImplementation*>(object.Parent());
+  if (patcher == nullptr || !object.UsesStore() || object.NumInputs() == 0 ||
+      object.GetInlet(0)->GraphId() < 0) {
+    return false;
+  }
+  waitingText* const place = attempt_->place != nullptr ? attempt_->place : Keep(attempt_->message);
+  if (place == nullptr) return false;
+  place->SetStep(step);
+  attempt_->again = true;
+  keepsBack_ = true;
+  turns_.PutBack(place);
+  // After it sleeps: whoever sees this has to find it.
+  patcher->ResumeSoon();
+  return true;
 }

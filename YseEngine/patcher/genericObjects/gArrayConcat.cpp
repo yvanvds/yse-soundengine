@@ -156,9 +156,9 @@ void gArrayJoin::Ask(YSE::THREAD thread) {
   bool hasElements = false;
   joined.clear();
   {
-    const arrayStoreGuard guard(store);
+    const arrayStoreReader guard(store);
     if (!guard.Held()) {
-      Refuse();
+      if (!turns.Again(*this)) Refuse();
       return;
     }
     hasElements = store->count > 0;
@@ -181,7 +181,7 @@ void gArrayJoin::Ask(YSE::THREAD thread) {
 
   // Outside the guard on purpose: a send runs the whole downstream graph,
   // which may well write into this same array, and inside the guard that
-  // write would be the one thing the try-lock drops.
+  // write would find the store busy.
   if (!collected) {
     // The joined text spells more characters than a cord carries — an array
     // of long elements, or a long separator, can. Refused whole and

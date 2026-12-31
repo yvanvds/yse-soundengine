@@ -203,22 +203,26 @@ void gDictSerialize::Carry(const textMessage& message, YSE::THREAD thread) {
 
 // ─── the document ─────────────────────────────────────────────────────────────
 
-bool gDictSerialize::ComposeDocument() {
+bool gDictSerialize::TakeSnapshot() {
   // The snapshot: the dictionary as it stands right now, copied out under
   // its guard into rows reserved at construction — bounded assigns, no
   // allocation. Released before anything else happens, so the store is never
-  // held across the send and a concurrent `set` never loses its try-lock to
-  // a serialisation. gDictIter's move, and what makes the document atomic.
-  {
-    const dictStoreGuard guard(store);
-    if (!guard.Held()) return false;
-    snapshot.count = store->count;
-    for (std::size_t i = 0; i < store->count; i++) {
-      snapshot.entries[i].key.assign(store->entries[i].key);
-      snapshot.entries[i].value.assign(store->entries[i].value);
-    }
+  // held across the send and a concurrent `set` never has to wait for a
+  // serialisation. gDictIter's move, and what makes the document atomic.
+  const dictStoreReader guard(store);
+  if (!guard.Held()) {
+    if (!turns.Again(*this)) Refuse();
+    return false;
   }
+  snapshot.count = store->count;
+  for (std::size_t i = 0; i < store->count; i++) {
+    snapshot.entries[i].key.assign(store->entries[i].key);
+    snapshot.entries[i].value.assign(store->entries[i].value);
+  }
+  return true;
+}
 
+bool gDictSerialize::ComposeDocument() {
   std::memset(consumed, 0, sizeof(bool) * snapshot.count);
   composeLength = 0;
   fit = true;
@@ -238,6 +242,7 @@ void gDictSerialize::Serialize(YSE::THREAD thread) {
   // past what a list payload can carry, is not sent at all — a truncated
   // JSON document parses as a different dictionary or none. See the header
   // for the whole decision.
+  if (!TakeSnapshot()) return;
   if (!ComposeDocument() || composeLength > DOCUMENT_CAPACITY) {
     Refuse();
     return;
@@ -285,6 +290,7 @@ void gDictSerialize::WriteFile(const char* name, std::size_t length) {
   // the scheduler slot rather than by a list payload: the compose buffer is
   // a full slot wide, so `fit` failing here means the document is past
   // BYTES_CAPACITY and is refused whole, never truncated (#840).
+  if (!TakeSnapshot()) return;
   if (!ComposeDocument()) {
     Refuse();
     return;

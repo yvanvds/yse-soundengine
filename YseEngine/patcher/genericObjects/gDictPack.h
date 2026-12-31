@@ -102,10 +102,10 @@ namespace YSE {
      *
      *  A value past ``VALUE_CAPACITY`` (256) characters is refused whole and
      *  counted — the slot keeps what it had rather than a prefix nobody
-     *  sent. A pack that loses the store's try-lock to another object is
-     *  refused whole and counted; the values stay in their slots for the next
-     *  one. Counters rather than log lines, because the refusing thread may be
-     *  the audio callback.
+     *  sent. A pack that finds the store busy leaves the dictionary there for
+     *  the thread that is busy (``storeLock::Leave``), and sends the reference.
+     *  Counters rather than log lines, because the refusing thread may be the
+     *  audio callback.
      *
      *  ### Two threads
      *
@@ -137,6 +137,7 @@ namespace YSE {
     PATCHER_CLASS(gDictPack, YSE::OBJ::G_DICT_PACK)
     _NO_MESSAGES
     _NO_CALCULATE
+    _USES_STORE
 
     _BANG_IN(BangIn)
     _INT_IN(IntIn)
@@ -204,9 +205,9 @@ namespace YSE {
     /**
      *  @brief Messages and entries refused so far — an over-long value, a
      *         reference naming a dictionary this object is not bound to, a
-     *         value arriving where no key inlet exists, a lost try-lock, a
-     *         message that came back from the outlet, or one that had to wait
-     *         and found no place (``waitingText``).
+     *         value arriving where no key inlet exists, a busy store and no
+     *         place to wait for it, a message that came back from the outlet,
+     *         or one that had to wait and found no place (``waitingText``).
      *
      *  A counter rather than a log line because the refusing thread may be
      *  the audio callback; ``gDict::Dropped``, for ``gDict``'s reason.
@@ -281,6 +282,10 @@ namespace YSE {
     // bound store whole — one entry per key path, current slot values —
     // under its guard alone, then send the reference after it is released.
     void Pack(YSE::THREAD thread);
+
+    // The same dictionary, left in the store for the thread that is busy there. False when
+    // it is too long for that, or when there is no place.
+    bool LeavePack();
 
     void Refuse() {
       dropped.fetch_add(1, std::memory_order_relaxed);

@@ -61,8 +61,8 @@ namespace YSE {
      *  ``.array.flatten seq seq`` — answers the sequence doubled instead of
      *  tripping over its own try-lock. Each hold is a moment: a write landing
      *  between two of them shows in the result exactly as it would had the
-     *  ask arrived after it, the pair's documented behaviour. Any guard lost
-     *  is the ask refused whole and counted — the sources' state is unknown,
+     *  ask arrived after it, the pair's documented behaviour. When any of them
+     *  is busy the whole ask comes again later — the sources' state is unknown,
      *  and a flatten missing an array in the middle would be truncation by
      *  another name.
      *
