@@ -277,6 +277,7 @@ python yse.py debug Demo00       # launch under lldb
 python yse.py clean              # remove build directories (asks first; --yes skips the prompt)
 python yse.py analyze [path]     # run clang-tidy; path narrows scope (default: full tree)
 python yse.py format             # clang-format on YseEngine/ and Tests/
+python yse.py check --suites dsp # format check, build, clang-tidy on the changed files, named suites; prints only failures
 python yse.py dump-patcher-meta  # regenerate the patcher object metadata the docs render
 python yse.py check-sfz content/sfz  # which .sfz instruments the sampler plays as written
 python yse.py render-voice va out    # WAV files of a synth voice type, to listen to

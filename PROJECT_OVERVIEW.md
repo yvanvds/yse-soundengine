@@ -107,6 +107,7 @@ python yse.py debug Demo00         # launch a demo under lldb
 python yse.py clean [--yes]        # remove all build dirs + coverage artefacts
 python yse.py analyze [path]       # clang-tidy via compile_commands.json (sonar-scanner fallback)
 python yse.py format               # clang-format -i over YseEngine/ and Tests/
+python yse.py check --suites dsp  # format check + tests-debug build + clang-tidy on the changed files + named suites; prints only failures (#1739)
 python yse.py mingw-check          # windows-headers.yml's mingw-w64 syntax check, in tools/ci-linux/Dockerfile.mingw (--native: on the host)
 python yse.py package              # release archive in dist/ (consumed by CI); --platform, --android-libs, --strip-tool
 python yse.py release patch --bump-only  # bump VERSION + commit on release/vX.Y.Z-prep; `release --tag <commit>` tags + pushes; --dry-run
