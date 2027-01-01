@@ -14,6 +14,8 @@ are propagated unchanged.
 """
 
 import argparse
+import concurrent.futures
+import contextlib
 import datetime
 import fnmatch
 import importlib.util
@@ -1037,6 +1039,223 @@ def cmd_format(args):
     # cannot change the result.  See #598.
     run_batched([clang_format, "-i"], [str(f) for f in files])
     print(f"Formatted {len(files)} file(s).")
+
+
+# ---------------------------------------------------------------------------
+# check: the quick gates in one call, with only the failures printed (#1739)
+# ---------------------------------------------------------------------------
+
+CHECK_PRESET = "tests-debug"
+CHECK_SOURCE_DIRS = ("YseEngine", "Tests")
+CHECK_SOURCE_SUFFIXES = (".cpp", ".hpp", ".h")
+CHECK_MAX_LINES = 30
+_DIAGNOSTIC_RE = re.compile(
+    r"^(?P<path>.+?):(?P<line>\d+):\d+: (?P<kind>warning|error|fatal error): (?P<text>.*)$")
+_BUILD_ERROR_RE = re.compile(
+    r"(: (fatal )?error:|^FAILED: |^ninja: error|^CMake Error|undefined reference|"
+    r"undefined symbol|error LNK|error C\d)")
+
+
+def _check_say(step, state, detail=""):
+    print(f"{step:<8} {state}{': ' + detail if detail else ''}", flush=True)
+
+
+def _check_list(lines, log):
+    """Print at most CHECK_MAX_LINES of *lines*, then where the full log is."""
+    for line in lines[:CHECK_MAX_LINES]:
+        print(f"    {_clip(line)}")
+    if len(lines) > CHECK_MAX_LINES:
+        print(f"    (+{len(lines) - CHECK_MAX_LINES} more)")
+    print(f"    full log: {log}", flush=True)
+
+
+def _check_run(cmd, log, append=False):
+    """Run *cmd* with all its output in *log*; return (exit code, output)."""
+    result = subprocess.run(cmd, cwd=str(ROOT), stdout=subprocess.PIPE,
+                            stderr=subprocess.STDOUT, encoding="utf-8",
+                            errors="replace")
+    with open(log, "a" if append else "w", encoding="utf-8") as f:
+        f.write("+ " + " ".join(str(c) for c in cmd) + "\n" + result.stdout)
+    return result.returncode, result.stdout
+
+
+def _git_lines(*git_args):
+    result = subprocess.run(["git", *git_args], cwd=str(ROOT), encoding="utf-8",
+                            errors="replace", stdout=subprocess.PIPE,
+                            stderr=subprocess.PIPE)
+    if result.returncode != 0:
+        print(f"error: git {' '.join(git_args)}: {result.stderr.strip()}")
+        sys.exit(2)
+    return result.stdout.splitlines()
+
+
+def _check_files(args):
+    """The C++ sources to analyze, as absolute paths: named, or from git."""
+    if args.files:
+        paths = [Path(f).resolve() for f in args.files]
+        for path in paths:
+            if not path.is_file():
+                print(f"error: {path} is not a file.")
+                sys.exit(2)
+    else:
+        names = _git_lines("diff", "--name-only", "--diff-filter=d", args.base)
+        names += _git_lines("ls-files", "--others", "--exclude-standard")
+        paths = [ROOT / n for n in names]
+    roots = [ROOT / d for d in CHECK_SOURCE_DIRS]
+    return sorted({p for p in paths if p.suffix in CHECK_SOURCE_SUFFIXES
+                   and any(r in p.parents for r in roots)})
+
+
+def _check_format(log):
+    # The whole tree, as format.yml checks it: it takes seconds, and a file
+    # left out of the list would still turn CI red.
+    clang_format = shutil.which("clang-format")
+    if clang_format is None:
+        _check_say("format", "FAILED", "clang-format not found on PATH")
+        return False
+    files = [str(f) for d in CHECK_SOURCE_DIRS for f in sorted((ROOT / d).rglob("*"))
+             if f.suffix in CHECK_SOURCE_SUFFIXES]
+    prefix = [clang_format, "--style=file", "--dry-run", "--Werror"]
+    failed, bad = False, set()
+    for index, cmd in enumerate(batch_args(prefix, files)):
+        code, output = _check_run(cmd, log, append=index > 0)
+        failed = failed or code != 0
+        bad.update(m["path"] for m in map(_DIAGNOSTIC_RE.match, output.splitlines()) if m)
+    if failed:
+        _check_say("format", "FAILED", f"{len(bad)} file(s); fix with 'yse.py format'")
+        _check_list(sorted(bad), log)
+        return False
+    _check_say("format", "ok", f"{len(files)} files")
+    return True
+
+
+def _check_diagnostics(output, wanted):
+    """Split the compiler or clang-tidy diagnostics in *output*.
+
+    Returns two sets of (path, line, text), the ones in the *wanted* files and
+    the ones elsewhere. Paths are normalized and duplicates collapse: a
+    header's diagnostic repeats for every source that includes it.
+    """
+    inside, outside = set(), set()
+    for match in map(_DIAGNOSTIC_RE.match, output.splitlines()):
+        if match is None:
+            continue
+        path = Path(os.path.normpath(ROOT / match["path"]))
+        name = path.relative_to(ROOT) if ROOT in path.parents else path
+        entry = (str(name), int(match["line"]), match["text"])
+        (inside if path in wanted else outside).add(entry)
+    return inside, outside
+
+
+def _check_build(files, log):
+    for index, cmd in enumerate((["cmake", "--preset", CHECK_PRESET],
+                                 ["cmake", "--build", "--preset", CHECK_PRESET])):
+        code, output = _check_run(cmd, log, append=index > 0)
+        lines = output.splitlines()
+        if code != 0:
+            _check_say("build", "FAILED", f"exit {code}")
+            _check_list([l for l in lines if _BUILD_ERROR_RE.search(l)] or lines[-15:], log)
+            return False
+    # Only what this build compiled: an up-to-date object repeats no warning.
+    warnings, _ = _check_diagnostics(output, set(files))
+    _check_say("build", "ok", f"{len(warnings)} compiler warning(s) in the checked files"
+               if warnings else "")
+    if warnings:
+        _check_list([f"{p}:{n}: {t}" for p, n, t in sorted(warnings)], log)
+    return True
+
+
+def _check_analyze(files, log):
+    sources = [f for f in files if f.suffix == ".cpp"]
+    headers = [f for f in files if f.suffix != ".cpp"]
+    if headers:
+        print("    headers are analyzed only through a .cpp in this run that "
+              f"includes them: {', '.join(h.name for h in headers)}")
+    if not sources:
+        _check_say("analyze", "NOT RUN", "no changed .cpp file; name one to analyze")
+        return None
+    clang_tidy = shutil.which("clang-tidy")
+    if clang_tidy is None:
+        _check_say("analyze", "FAILED", "clang-tidy not found on PATH")
+        return False
+    build_dir = test_preset_build_dir(CHECK_PRESET)
+    level = os.environ.get("CMAKE_BUILD_PARALLEL_LEVEL", "")
+    jobs = int(level) if level.isdigit() and int(level) > 0 else (os.cpu_count() or 2)
+    # Four at most: a clang-tidy process can take several hundred MB.
+    with concurrent.futures.ThreadPoolExecutor(min(jobs, 4)) as pool:
+        results = list(pool.map(
+            lambda f: subprocess.run([clang_tidy, f"-p={build_dir}", "--quiet", str(f)],
+                                     cwd=str(ROOT), stdout=subprocess.PIPE,
+                                     stderr=subprocess.STDOUT, encoding="utf-8",
+                                     errors="replace"), sources))
+    with open(log, "w", encoding="utf-8") as f:
+        f.writelines(f"== {s}\n{r.stdout}\n" for s, r in zip(sources, results))
+
+    findings, elsewhere = _check_diagnostics("\n".join(r.stdout for r in results),
+                                             set(files))
+    broken = [s.name for s, r in zip(sources, results) if r.returncode != 0]
+    other = f"; {len(elsewhere)} in files outside this check" if elsewhere else ""
+    if not findings and not broken:
+        _check_say("analyze", "ok", f"{len(sources)} file(s){other}")
+        return True
+    detail = f"{len(findings)} finding(s) in {len(files)} file(s){other}"
+    if broken:
+        detail += f"; clang-tidy failed on {', '.join(broken)}"
+        findings |= elsewhere
+    _check_say("analyze", "FAILED", detail)
+    _check_list([f"{p}:{n}: {t}" for p, n, t in sorted(findings)], log)
+    return False
+
+
+def _check_suites(suites, log):
+    _, listing = _check_run(["ctest", "--preset", CHECK_PRESET, "-N"], log)
+    known = set(re.findall(r"^\s*Test\s+#\d+: (\S+)", listing, re.MULTILINE))
+    entries = []
+    for suite in suites:
+        entry = suite if suite in known else f"yse_tests_{suite}"
+        if entry not in known:
+            _check_say("tests", "FAILED", f"no ctest entry for suite '{suite}' "
+                       f"('ctest --test-dir build-tests -N' lists them)")
+            return False
+        entries.append(entry)
+    pattern = "^(" + "|".join(map(re.escape, entries)) + ")$"
+    code, output = _check_run(["ctest", "--preset", CHECK_PRESET, "-R", pattern], log)
+    lines = output.splitlines()
+    if code == 0:
+        skipped = [l.strip() for l in lines if "***Skipped" in l or "***Not Run" in l]
+        _check_say("tests", "ok", f"{len(entries)} entries: {', '.join(entries)}"
+                   + (f"; {len(skipped)} skipped" if skipped else ""))
+        if skipped:
+            _check_list(skipped, log)
+        return True
+    _check_say("tests", "FAILED", f"ctest exit {code}")
+    dest = archive_ctest_logs(CHECK_PRESET)
+    if dest is not None:
+        with contextlib.redirect_stdout(io.StringIO()) as summary:
+            write_ctest_summary(dest)
+        lines, log = summary.getvalue().strip().splitlines(), dest
+    _check_list(lines, log)
+    return False
+
+
+def cmd_check(args):
+    suites = [s for s in (args.suites or "").split(",") if s]
+    files = _check_files(args)
+    log_dir = test_preset_build_dir(CHECK_PRESET) / "check-logs"
+    log_dir.mkdir(parents=True, exist_ok=True)
+
+    # Every step that can still say something runs, so one call reports it all.
+    # analyze needs only the configure step's compile_commands.json.
+    results = [_check_format(log_dir / "format.log")]
+    built = _check_build(files, log_dir / "build.log")
+    results += [built, _check_analyze(files, log_dir / "analyze.log")]
+    if not suites:
+        _check_say("tests", "NOT RUN", "no --suites given")
+    elif not built:
+        _check_say("tests", "NOT RUN", "the build failed")
+    else:
+        results.append(_check_suites(suites, log_dir / "tests.log"))
+    sys.exit(1 if False in results else 0)
 
 
 # ---------------------------------------------------------------------------
@@ -2176,6 +2395,33 @@ def build_parser():
         help="Optional .cpp file or directory to limit analysis to (default: full tree)",
     )
     p.set_defaults(func=cmd_analyze)
+
+    # check
+    p = sub.add_parser(
+        "check",
+        help="Run the quick gates in one call and print only the failures",
+        description=(
+            "Runs clang-format (whole tree, check only), a tests-debug build, "
+            "clang-tidy on the changed .cpp files and the ctest entries of "
+            "--suites.  A step that passes prints one line; a step that fails "
+            "prints its findings and the path of its full log in "
+            "build-tests/check-logs/.  Exits 1 if a step failed, 2 on bad "
+            "arguments.  Not covered: the full suite, mingw-check, docs."
+        ),
+    )
+    p.add_argument(
+        "files", nargs="*",
+        help="Files to analyze (default: changed and untracked files, from git)",
+    )
+    p.add_argument(
+        "--suites", metavar="A,B",
+        help="Test suites to run, comma-separated, e.g. patcher,dsp",
+    )
+    p.add_argument(
+        "--base", default="HEAD",
+        help="Without files: take the files that differ from this commit (default: HEAD)",
+    )
+    p.set_defaults(func=cmd_check)
 
     # dump-patcher-meta
     p = sub.add_parser(
