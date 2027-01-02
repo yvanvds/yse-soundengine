@@ -37,7 +37,7 @@ bool YSE::DEVICE::deviceManager::doOnCallback(int numSamples) {
   // also without a sound. setChannelConf() has made all it needs (issue #1634).
   if (CHANNEL::Manager().layoutIsNew()) CHANNEL::Manager().changeChannelConf(master);
 
-  if (INTERNAL::Global().needsUpdate()) {
+  if (INTERNAL::Global().takeUpdate()) {
     // update global objects
     // An offline render goes faster or slower than real time, so there the time is
     // what it rendered. Else the velocities, and so the doppler shift, would depend
@@ -55,7 +55,6 @@ bool YSE::DEVICE::deviceManager::doOnCallback(int numSamples) {
     SCALE::Manager().update();
     MOTIF::Manager().update();
     // TODO: check if we still have to release sounds (see old code)
-    INTERNAL::Global().updateDone();
   }
   INTERNAL::Time().addSamples(numSamples);
 

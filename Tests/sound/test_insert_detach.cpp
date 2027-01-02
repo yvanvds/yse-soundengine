@@ -101,9 +101,8 @@ namespace {
       MESSAGE("skipped: an audio stream is live in this process");
       return false;
     }
-    // Updates are counted: each block takes one of those that wait.
-    while (YSE::INTERNAL::Global().needsUpdate())
-      YSE::System().renderOffline(1);
+    // An update of an earlier case may still wait.
+    if (YSE::INTERNAL::Global().needsUpdate()) YSE::System().renderOffline(1);
     return true;
   }
 

@@ -465,8 +465,7 @@ TEST_SUITE("rendergolden") {
     // driven by the voices.
     pump(4);
     YSE::System().renderOffline(64);
-    while (YSE::INTERNAL::Global().needsUpdate())
-      YSE::INTERNAL::Global().updateDone();
+    YSE::INTERNAL::Global().takeUpdate();
 
     const std::size_t width = static_cast<std::size_t>(capture.getNumOutputs());
     REQUIRE(width > 0);
@@ -660,13 +659,11 @@ TEST_SUITE("rendergolden") {
         2);
     REQUIRE(allPlaying);
     pump(4);
-    while (YSE::INTERNAL::Global().needsUpdate())
-      YSE::INTERNAL::Global().updateDone();
+    YSE::INTERNAL::Global().takeUpdate();
 
     YSE::ChannelMaster().setDSP(&check);
     pump(2); // the insert attaches on the audio thread
-    while (YSE::INTERNAL::Global().needsUpdate())
-      YSE::INTERNAL::Global().updateDone();
+    YSE::INTERNAL::Global().takeUpdate();
 
     auto& renderer = YSE::INTERNAL::Global().renderer();
     renderer.setSerialGating(false);
