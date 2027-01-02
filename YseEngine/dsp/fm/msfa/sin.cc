@@ -69,7 +69,7 @@ namespace YSE {
       }
 
 #ifndef SIN_INLINE
-      int32_t Sin::lookup(int32_t phase) {
+      int32_t Sin::lookup(uint32_t phase) {
         const int SHIFT = 24 - SIN_LG_N_SAMPLES;
         int lowbits = phase & ((1 << SHIFT) - 1);
 #ifdef SIN_DELTA

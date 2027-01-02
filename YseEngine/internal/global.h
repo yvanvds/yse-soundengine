@@ -120,14 +120,19 @@ namespace YSE {
         return renderWorkersRequest.load();
       }
 
+      // System().update() asks for a tick of the managers, which the next block takes.
+      // A flag and not a count: calls that nothing rendered (a paused device, a host
+      // that loads) gave each later block a tick of its own, in which nothing had
+      // moved, and so wrong velocities (issue #1733).
       void flagForUpdate() {
-        update++;
+        update = true;
       }
       bool needsUpdate() {
-        return update > 0;
+        return update;
       }
-      void updateDone() {
-        update--;
+      // Before the work of the tick, so that what is asked for meanwhile gets the next.
+      bool takeUpdate() {
+        return update.exchange(false);
       }
 
       // Global named bus (issue #121). Constructed lazily in init() and
@@ -187,7 +192,7 @@ namespace YSE {
       // See requestRenderWorkers(); -1 = auto.
       aInt renderWorkersRequest{-1};
 
-      aInt update;
+      aBool update;
       aBool active; // set true after System().init(), false at System().close()
       aBool sampleRateLocked;
       // See isDeviceSession(). Set from initShared()'s openDevice argument,

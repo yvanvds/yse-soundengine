@@ -64,6 +64,7 @@
 #include <cmath>
 #include <cstdint>
 #include <cstring>
+#include <limits>
 #include <memory>
 #include <string>
 #include <thread>
@@ -75,7 +76,9 @@
 #include "channel/channelManager.h"
 #include "channel/channelMessage.h"
 #include "dsp/dspObject.hpp"
+#include "dsp/filters.hpp"
 #include "dsp/ladderFilter.hpp"
+#include "internal/denormalGuard.h"
 #include "internal/global.h"
 #include "sound/soundInterface.hpp"
 #include "support/null_device.hpp"
@@ -237,6 +240,49 @@ namespace {
   private:
     std::chrono::microseconds spin{0};
   };
+
+  // One impulse into a low-pass filter, whose tail decays into denormals within
+  // a run.
+  class TailVoice : public YSE::DSP::dspSourceObject {
+  public:
+    void configure(int index) {
+      cutoff = 250.f + 20.f * static_cast<float>(index);
+      reset();
+    }
+    // Test thread, only while nothing renders.
+    void reset() {
+      filter = std::make_unique<YSE::DSP::lowPass>();
+      filter->setFrequency(cutoff);
+      impulse = true;
+    }
+    void process(YSE::SOUND_STATUS& intent) override {
+      if (intent == YSE::SS_WANTSTOSTOP || intent == YSE::SS_WANTSTOPAUSE) {
+        intent = intent == YSE::SS_WANTSTOSTOP ? YSE::SS_STOPPED : YSE::SS_PAUSED;
+        return;
+      }
+      intent = YSE::SS_PLAYING;
+      samples[0] = 0.f;
+      if (impulse) samples[0].getPtr()[0] = 1.f;
+      impulse = false;
+      samples[0] = (*filter)(samples[0]);
+    }
+    void frequency(Flt) override {}
+
+  private:
+    std::unique_ptr<YSE::DSP::lowPass> filter;
+    float cutoff = 250.f;
+    bool impulse = true;
+  };
+
+  // True when this thread's arithmetic gives 0 in place of a denormal.
+  bool threadFlushes() {
+    volatile float smallest = std::numeric_limits<float>::min();
+    volatile float half = smallest * 0.5f;
+    float result = half;
+    std::uint32_t pattern = 0;
+    std::memcpy(&pattern, &result, sizeof pattern);
+    return pattern == 0;
+  }
 
   // A voice that burns a fixed time per block and counts the blocks it has
   // rendered — the master-slice case below checks the count from the
@@ -465,8 +511,7 @@ TEST_SUITE("rendergolden") {
     // driven by the voices.
     pump(4);
     YSE::System().renderOffline(64);
-    while (YSE::INTERNAL::Global().needsUpdate())
-      YSE::INTERNAL::Global().updateDone();
+    YSE::INTERNAL::Global().takeUpdate();
 
     const std::size_t width = static_cast<std::size_t>(capture.getNumOutputs());
     REQUIRE(width > 0);
@@ -660,13 +705,11 @@ TEST_SUITE("rendergolden") {
         2);
     REQUIRE(allPlaying);
     pump(4);
-    while (YSE::INTERNAL::Global().needsUpdate())
-      YSE::INTERNAL::Global().updateDone();
+    YSE::INTERNAL::Global().takeUpdate();
 
     YSE::ChannelMaster().setDSP(&check);
     pump(2); // the insert attaches on the audio thread
-    while (YSE::INTERNAL::Global().needsUpdate())
-      YSE::INTERNAL::Global().updateDone();
+    YSE::INTERNAL::Global().takeUpdate();
 
     auto& renderer = YSE::INTERNAL::Global().renderer();
     renderer.setSerialGating(false);
@@ -864,6 +907,106 @@ TEST_SUITE("rendergolden") {
     YSE::System().maxSounds(previousMaxSounds);
     parent.clearSend(0);
     capture.setDSP(nullptr);
+    pump(8);
+  }
+
+  TEST_CASE("rendergolden: a tail that decays into denormals is the same on every thread "
+            "(#1744)") {
+    // The render workers flush denormals to zero. The thread that calls
+    // renderOffline() did not, so the end of a tail depended on who rendered it.
+    if (!TestHelpers::engineInit()) return;
+    if (YSE::System().getActiveSampleRate() != 0.0) {
+      MESSAGE("skipped: an audio stream is live in this process (see the golden test above).");
+      return;
+    }
+    const int previousMaxSounds = YSE::System().maxSounds();
+    YSE::System().maxSounds(4096);
+
+    constexpr int kChannels = 6;
+    constexpr int kTails = 2 * kChannels;
+    static std::array<TailVoice, kTails> voices; // outlive the slow-pool deletes
+    for (int v = 0; v < kTails; ++v)
+      voices[v].configure(v);
+
+    YSE::channel capture;
+    capture.makeReturn("tail.capture");
+    capture.setDSP(&g_capture);
+    YSE::channel parent;
+    parent.create("tail.parent", YSE::ChannelMaster());
+    parent.send(0, capture, 1.0f);
+    std::array<YSE::channel, kChannels> channels;
+    for (auto& ch : channels)
+      ch.create("tail", parent);
+    pump(8);
+    std::vector<std::unique_ptr<YSE::sound>> sounds;
+    for (int v = 0; v < kTails; ++v) {
+      auto s = std::make_unique<YSE::sound>();
+      s->create(voices[v], &channels[v % kChannels], 0.8f);
+      s->relative(true);
+      s->doppler(false);
+      s->play();
+      sounds.push_back(std::move(s));
+    }
+    pump(4);
+    for (const auto& s : sounds)
+      REQUIRE(s->isPlaying());
+    YSE::System().renderOffline(64); // every ramp of the engine has settled
+    YSE::INTERNAL::Global().takeUpdate();
+    const std::size_t width = static_cast<std::size_t>(capture.getNumOutputs());
+    REQUIRE(width > 0);
+
+    auto render = [&](int workers) {
+      YSE::INTERNAL::Global().setRenderWorkerCount(workers);
+      for (auto& v : voices)
+        v.reset();
+      g_capture.arm(width);
+      YSE::System().renderOffline(kBlocks);
+      g_capture.disarm();
+      CHECK(g_capture.capturedBlocks() == kBlocks);
+      return g_capture.samples();
+    };
+
+    auto& renderer = YSE::INTERNAL::Global().renderer();
+    renderer.setSerialGating(false);
+    const std::vector<float> alone = render(0);
+    float peak = 0.f;
+    float smallest = 1.f;
+    int denormals = 0;
+    for (float s : alone) {
+      const float size = std::fabs(s);
+      peak = std::max(peak, size);
+      if (size > 0.f) smallest = std::min(smallest, size);
+      if (std::fpclassify(s) == FP_SUBNORMAL) ++denormals;
+    }
+    CHECK(peak > 0.001f);
+    CHECK(smallest < 1e-36f); // the tails did get there
+    CHECK(alone.back() == 0.f);
+    CHECK(denormals == 0);
+    for (int run = 0; run < 4; ++run) {
+      CAPTURE(run);
+      CHECK(firstDifference(alone, render(2)) == -1);
+    }
+
+    // The thread is the host's: it has its own mode back, whichever that was.
+    CHECK_FALSE(threadFlushes());
+    bool flushed = false;
+    {
+      const YSE::INTERNAL::flushToZeroScope host;
+      YSE::System().renderOffline(1);
+      flushed = threadFlushes();
+    }
+    CHECK(flushed);
+    CHECK_FALSE(threadFlushes());
+
+    renderer.setSerialGating(true);
+    YSE::INTERNAL::Global().setRenderWorkerCount(-1);
+    YSE::System().maxSounds(previousMaxSounds);
+    for (auto& s : sounds)
+      s->stop();
+    parent.clearSend(0);
+    capture.setDSP(nullptr);
+    pump(8);
+    sounds.clear();
     pump(8);
   }
 

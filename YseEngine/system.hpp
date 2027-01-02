@@ -126,6 +126,10 @@ namespace YSE {
      *  ticks in this call, after the block in which its time came, and nowhere
      *  else in an offline session.
      *
+     *  Denormal numbers are flushed to zero while a block renders, as on the
+     *  audio thread. The calling thread has its own floating-point mode back
+     *  when this returns (issue #1744).
+     *
      *  Use only after ``initOffline()``;
      *  driving this concurrently with a live audio thread would race the
      *  manager-update path.

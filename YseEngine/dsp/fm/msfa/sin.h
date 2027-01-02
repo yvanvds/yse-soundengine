@@ -36,7 +36,7 @@ namespace YSE {
         Sin();
 
         static void init();
-        static int32_t lookup(int32_t phase);
+        static int32_t lookup(uint32_t phase);
         static int32_t compute(int32_t phase);
 
         // A more accurate sine, both input and output Q30
@@ -58,7 +58,7 @@ namespace YSE {
 #endif
 
 #ifdef SIN_INLINE
-      inline int32_t Sin::lookup(int32_t phase) {
+      inline int32_t Sin::lookup(uint32_t phase) {
         const int SHIFT = 24 - SIN_LG_N_SAMPLES;
         int lowbits = phase & ((1 << SHIFT) - 1);
 #ifdef SIN_DELTA

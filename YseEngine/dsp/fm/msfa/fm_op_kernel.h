@@ -37,15 +37,15 @@ namespace YSE {
         // gain1 + (1 + i) / 64 * (gain2 - gain1)
 
         // This is the basic FM operator. No feedback.
-        static void compute(int32_t* output, const int32_t* input, int32_t phase0, int32_t freq,
+        static void compute(int32_t* output, const int32_t* input, uint32_t phase0, uint32_t freq,
                             int32_t gain1, int32_t gain2, bool add);
 
         // This is a sine generator, no feedback.
-        static void compute_pure(int32_t* output, int32_t phase0, int32_t freq, int32_t gain1,
+        static void compute_pure(int32_t* output, uint32_t phase0, uint32_t freq, int32_t gain1,
                                  int32_t gain2, bool add);
 
         // One op with feedback, no add.
-        static void compute_fb(int32_t* output, int32_t phase0, int32_t freq, int32_t gain1,
+        static void compute_fb(int32_t* output, uint32_t phase0, uint32_t freq, int32_t gain1,
                                int32_t gain2, int32_t* fb_buf, int fb_gain, bool add);
       };
 

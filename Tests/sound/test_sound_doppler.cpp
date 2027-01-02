@@ -311,8 +311,29 @@ TEST_SUITE("sound") {
     const U64 reference = render(std::chrono::microseconds(0));
     CHECK(render(std::chrono::microseconds(0)) == reference);
     CHECK(render(std::chrono::microseconds(500)) == reference);
+
+    // A host that loads, or a test that waits, calls update() and renders nothing. Each
+    // of those calls gave a later block a tick of its own, in which nothing had moved.
+    for (int i = 0; i < 306; ++i)
+      YSE::System().update();
+    CHECK(render(std::chrono::microseconds(0)) == reference);
     YSE::Listener().pos(listenerBefore);
     block();
+  }
+
+  TEST_CASE("sound: the update() calls since the last block are one tick (#1733)") {
+    if (!TestHelpers::engineInit()) return;
+    for (int i = 0; i < 20; ++i)
+      YSE::System().update();
+    CHECK(YSE::INTERNAL::Global().needsUpdate());
+    YSE::System().renderOffline(1);
+    CHECK_FALSE(YSE::INTERNAL::Global().needsUpdate());
+
+    // The next call counts again.
+    YSE::System().update();
+    CHECK(YSE::INTERNAL::Global().needsUpdate());
+    YSE::System().renderOffline(1);
+    CHECK_FALSE(YSE::INTERNAL::Global().needsUpdate());
   }
 
 } // TEST_SUITE("sound")

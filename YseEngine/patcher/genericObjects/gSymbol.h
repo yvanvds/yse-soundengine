@@ -4,6 +4,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <string>
+#include <string_view>
 
 // Declares one half of the symbol pair (issue #490).
 // Mirrors AFFIX_CLASS from gAffix.h: the whole two-inlet/one-outlet body lives
@@ -137,6 +138,10 @@ namespace YSE {
      *  thread carries it out after its own (``textSender``, issue #1710), so none
      *  is lost. One that comes back from the outlet on the same thread is carried
      *  out right away, inside the send.
+     *
+     *  A message is converted with the separator of its own logical event, when that is
+     *  one number. With any other one the last one that came in counts, from any
+     *  thread (``coldTexts``, issue #1737).
      */
     class gSymbolBase : public pObject {
     public:
@@ -197,17 +202,19 @@ namespace YSE {
       void Carry(const textMessage& message, YSE::THREAD thread);
 
       // ``.tosymbol``: join the whitespace-separated tokens of the `length`
-      // characters at `text` with the separator, and send the result as a list.
-      void Join(const char* text, std::size_t length, YSE::THREAD thread);
+      // characters at `text` with `between`, and send the result as a list.
+      void Join(std::string_view between, const char* text, std::size_t length, YSE::THREAD thread);
 
-      // ``.fromsymbol``: split the `length` characters at `text` on the
-      // separator and send the pieces as the type they read as.
-      void Split(const char* text, std::size_t length, YSE::THREAD thread);
+      // ``.fromsymbol``: split the `length` characters at `text` on `between`
+      // and send the pieces as the type they read as.
+      void Split(std::string_view between, const char* text, std::size_t length,
+                 YSE::THREAD thread);
 
-      // Split one whitespace-delimited token on the separator, appending each
+      // Split one whitespace-delimited token on `between`, appending each
       // non-empty piece to `outText`. With an empty separator every character
       // is its own piece — Max's "individual characters in a symbol".
-      void SplitToken(std::string& outText, const char* text, std::size_t length) const;
+      static void SplitToken(std::string& outText, std::string_view between, const char* text,
+                             std::size_t length);
 
       // Append one piece to `outText`, space-separated from the previous one.
       // Empty pieces are dropped: they would read back as a doubled separator.
@@ -217,12 +224,11 @@ namespace YSE {
       // the inverse of the type collapse ``.tosymbol`` does. List otherwise.
       void SendExpanded(const std::string& outText, YSE::THREAD thread);
 
-      // Replace the separator with the first whitespace-delimited token of the
-      // `length` characters at `text`; nothing there empties it, which is Max's
-      // `separator` with no arguments. Runs on whichever thread sent the
-      // message, so it neither allocates (the buffer was reserved on the
-      // control thread) nor logs.
-      void SetSeparatorText(const char* text, std::size_t length);
+      // Put the separator that `text` sets in `token`: its first whitespace-delimited
+      // token, or nothing, which empties it: Max's `separator` with no arguments.
+      // False when it is refused. Runs on whichever thread sent the message, so it
+      // neither allocates nor logs.
+      static bool ReadSeparator(std::string_view text, std::string_view& token);
 
       // Which way the conversion runs. Fixed by the derived constructor, so
       // choosing costs one branch on a register.

@@ -278,6 +278,7 @@ TEST_SUITE("patcher") {
         {YSE::OBJ::G_COMBINE, "0 0", 2, "1 100", "60 0"},
         {YSE::OBJ::G_PREPEND, "", 2, "1 100", "60 0"},
         {YSE::OBJ::G_APPEND, "", 2, "1 100", "60 0"},
+        {YSE::OBJ::G_ZL, "join", 2, "1 100", "60 0"},
         {YSE::OBJ::G_SUBSTITUTE, "", 3, "1 1 100", "60 60 72"},
     };
     for (const Target& target : targets) {

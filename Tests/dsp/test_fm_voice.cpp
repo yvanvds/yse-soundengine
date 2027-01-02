@@ -27,15 +27,31 @@
 #include <cmath>
 #include <cstdint>
 #include <memory>
+#include <type_traits>
 #include <vector>
 
 #include "dsp/fm/fmVoice.hpp"
 #include "dsp/fm/fmPatch.hpp"
 #include "dsp/fm/msfa/freqlut.h"
+#include "dsp/fm/msfa/sin.h"
 #include "dsp/fourier/fft.hpp"
 #include "dsp/math.hpp"
 #include "support/audio_helpers.hpp"
 #include "support/alloc_probe.hpp"
+
+// Last, because they define N and LG_N as macros, and the tests use N as a name.
+#include "dsp/fm/msfa/controllers.h"
+#include "dsp/fm/msfa/dx7note.h"
+#include "dsp/fm/msfa/fm_core.h"
+#include "dsp/fm/msfa/pitchenv.h"
+static constexpr int kCoreBlock = N;
+#undef N
+#undef LG_N
+
+// Part of the core that no header declares.
+namespace YSE::DSP::msfa {
+  int ScaleVelocity(int velocity, int sensitivity);
+}
 
 TEST_SUITE("dsp") {
 
@@ -491,6 +507,126 @@ TEST_SUITE("dsp") {
     CHECK(*range.second > 0.005f);
     // 1.8 octaves more is above the table too: the same pitch.
     CHECK(render(92) == highest);
+  }
+
+  // ─── the phase wraps around (#1615) ───────────────────────────────────────
+
+  TEST_CASE("fmVoice: the phase of an operator wraps around as unsigned (#1615)") {
+    using namespace YSE::DSP::msfa;
+    // A wrap in a signed type is undefined, also where the samples come out right.
+    static_assert(std::is_same_v<decltype(FmOpParams::phase), uint32_t>);
+    static_assert(std::is_same_v<decltype(FmOpParams::freq), uint32_t>);
+    static_assert(std::is_same_v<decltype(&Sin::lookup), int32_t (*)(uint32_t)>);
+
+    fmVoice v; // fills the tables
+    const int32_t gain = 1 << 24;
+    const uint32_t freq = 0x1234567;
+    // The phase passes the end of int32 in the first block, that of uint32 in the second.
+    for (const uint32_t start : {0x7ff00000u, 0xfff00000u}) {
+      CAPTURE(start);
+      int32_t input[kCoreBlock];
+      for (int i = 0; i < kCoreBlock; ++i)
+        input[i] = (i - kCoreBlock / 2) * 0x3ffffff;
+
+      int32_t pure[kCoreBlock];
+      int32_t modulated[kCoreBlock];
+      int32_t feedback[kCoreBlock];
+      int32_t fb[2] = {gain, gain};
+      FmOpKernel::compute_pure(pure, start, freq, gain, gain, false);
+      FmOpKernel::compute(modulated, input, start, freq, gain, gain, false);
+      FmOpKernel::compute_fb(feedback, start, freq, gain, gain, fb, 1, false);
+
+      // A cycle is 2^24, so the sine needs only the low bits of a 64-bit phase.
+      const auto sine = [](int64_t phase) {
+        return Sin::lookup(static_cast<uint32_t>(phase & 0xffffff));
+      };
+      int64_t before = gain;
+      int64_t last = gain;
+      for (int i = 0; i < kCoreBlock; ++i) {
+        const int64_t phase = int64_t{start} + int64_t{i} * freq;
+        CHECK(pure[i] == sine(phase));
+        CHECK(modulated[i] == sine(phase + input[i]));
+        const int64_t y = sine(phase + ((before + last) >> 2));
+        CHECK(feedback[i] == y);
+        before = last;
+        last = y;
+      }
+    }
+
+    // The core moves the phase a block further, for a silent operator too. At the highest
+    // pitch that is more than an int32.
+    FmCore core{};
+    FmOpParams ops[6] = {};
+    for (auto& op : ops) {
+      op.freq = 0x7fffffffu;
+      op.phase = 0x7fffffffu;
+    }
+    int32_t out[kCoreBlock] = {};
+    int32_t fb[2] = {};
+    core.compute(out, ops, 0, fb, 16);
+    for (const auto& op : ops)
+      CHECK(op.phase == 0x7fffffffu - static_cast<uint32_t>(kCoreBlock));
+  }
+
+  // ─── negative values are scaled up (#1743) ────────────────────────────────
+
+  // These were left shifts, which are undefined for a negative value before C++20.
+  // -fsanitize=shift reports them when these cases run.
+  TEST_CASE("fmVoice: a velocity, pitch envelope or level below zero scales exactly (#1743)") {
+    using namespace YSE::DSP::msfa;
+    fmVoice v; // fills the tables
+    CHECK(ScaleVelocity(0, 7) == -3344);
+    CHECK(ScaleVelocity(127, 7) == 224);
+
+    // Level 0 of the pitch envelope is -128 steps of 2^19.
+    const int rates[4] = {99, 99, 99, 99};
+    const int levels[4] = {0, 0, 0, 0};
+    PitchEnv env;
+    env.set(rates, levels);
+    CHECK(env.getsample() == -128 * (1 << 19));
+
+    // Level scaling takes a silent operator below zero, where it stays silent.
+    fmPatch p = fmPatch::sine();
+    for (auto& o : p.op) {
+      o.outputLevel = 0;
+      o.levelScaleLeftDepth = 99;
+      o.levelScaleRightDepth = 99;
+      o.levelScaleLeftCurve = 0;
+      o.levelScaleRightCurve = 0;
+    }
+    char unpacked[156];
+    p.toUnpacked(unpacked);
+    Controllers ctrls{};
+    ctrls.values_[kControllerPitch] = 0x2000;
+    Dx7Note note{};
+    note.init(unpacked, 100, 1);
+    int32_t out[kCoreBlock] = {};
+    note.compute(out, 0, 0, &ctrls);
+    CHECK(std::all_of(out, out + kCoreBlock, [](int32_t s) { return s == 0; }));
+  }
+
+  TEST_CASE("fmVoice: the pitch wheel all the way down bends three semitones (#1743)") {
+    using namespace YSE::DSP::msfa;
+    fmVoice v; // fills the tables
+    char unpacked[156];
+    fmPatch::sine().toUnpacked(unpacked);
+
+    const auto render = [&unpacked](int wheel, int32_t transpose) {
+      Controllers ctrls{};
+      ctrls.values_[kControllerPitch] = wheel;
+      Dx7Note note{};
+      note.init(unpacked, 69, 64);
+      note.transpose(transpose);
+      std::vector<int32_t> out(16 * kCoreBlock, 0);
+      for (int i = 0; i < 16; ++i)
+        note.compute(out.data() + i * kCoreBlock, 0, 0, &ctrls);
+      return out;
+    };
+    // Three semitones are a quarter of an octave, in Q24.
+    const std::vector<int32_t> bent = render(0, 0);
+    CHECK(std::any_of(bent.begin(), bent.end(), [](int32_t s) { return s != 0; }));
+    CHECK(bent == render(0x2000, -(1 << 22)));
+    CHECK(bent != render(0x2000, 0));
   }
 
   // ─── real-time discipline ─────────────────────────────────────────────────

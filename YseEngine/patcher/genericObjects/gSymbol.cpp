@@ -1,9 +1,11 @@
 #include "gSymbol.h"
 #include "../../implementations/logImplementation.h"
+#include "../coldText.h"
 #include "../math/gExprEval.h"
 #include "../pListArgs.h"
 #include "../pObjectList.hpp"
 #include <cstring>
+#include <string_view>
 
 using namespace YSE::PATCHER;
 
@@ -117,24 +119,23 @@ PARM_PARSE() {
   separator.assign(separatorArg);
 }
 
-void gSymbolBase::SetSeparatorText(const char* text, std::size_t length) {
+bool gSymbolBase::ReadSeparator(std::string_view text, std::string_view& token) {
   std::size_t begin = 0;
-  while (begin < length && IsSeparator(text[begin]))
+  while (begin < text.size() && IsSeparator(text[begin]))
     begin++;
   std::size_t end = begin;
-  while (end < length && !IsSeparator(text[end]))
+  while (end < text.size() && !IsSeparator(text[end]))
     end++;
+  token = text.substr(begin, end - begin);
 
-  const std::size_t size = end - begin;
   // Refused rather than truncated, and silently, since this may be the audio
   // thread. Nothing there is not a malformed request but a real one — Max's
   // `separator` with no arguments, which empties it.
-  if (size > SEPARATOR_CAPACITY) return;
-
-  separator.assign(text + begin, size);
+  return token.size() <= SEPARATOR_CAPACITY;
 }
 
-void gSymbolBase::Join(const char* text, std::size_t length, YSE::THREAD thread) {
+void gSymbolBase::Join(std::string_view between, const char* text, std::size_t length,
+                       YSE::THREAD thread) {
   // The send path is synchronous, so a patch looping the outlet back into an
   // inlet re-enters here inside the SendList below. It gets another text then.
   // Appends only, into capacity reserved at construction.
@@ -156,7 +157,7 @@ void gSymbolBase::Join(const char* text, std::size_t length, YSE::THREAD thread)
     // Runs of whitespace collapse to one separator, and the ends are trimmed:
     // a stray separator would give the result an empty token that no .route
     // matches, which is the same hazard .prepend trims its stored message for.
-    if (!first) outText->append(separator);
+    if (!first) outText->append(between);
     outText->append(text + begin, i - begin);
     first = false;
   }
@@ -175,8 +176,9 @@ void gSymbolBase::AppendPiece(std::string& outText, const char* text, std::size_
   outText.append(text, length);
 }
 
-void gSymbolBase::SplitToken(std::string& outText, const char* text, std::size_t length) const {
-  if (separator.empty()) {
+void gSymbolBase::SplitToken(std::string& outText, std::string_view between, const char* text,
+                             std::size_t length) {
+  if (between.empty()) {
     // Max's "individual characters in a symbol", which is the exact inverse of
     // joining with nothing at all: 1234 comes back as 1 2 3 4.
     for (std::size_t c = 0; c < length; c++)
@@ -184,8 +186,8 @@ void gSymbolBase::SplitToken(std::string& outText, const char* text, std::size_t
     return;
   }
 
-  const std::size_t sepLength = separator.size();
-  const char* sep = separator.c_str();
+  const std::size_t sepLength = between.size();
+  const char* sep = between.data();
   std::size_t begin = 0;
   std::size_t i = 0;
   while (i + sepLength <= length) {
@@ -200,7 +202,8 @@ void gSymbolBase::SplitToken(std::string& outText, const char* text, std::size_t
   AppendPiece(outText, text + begin, length - begin);
 }
 
-void gSymbolBase::Split(const char* text, std::size_t length, YSE::THREAD thread) {
+void gSymbolBase::Split(std::string_view between, const char* text, std::size_t length,
+                        YSE::THREAD thread) {
   const textSender::text sends(sender);
   std::string* const outText = sends.Get();
   if (outText == nullptr) return;
@@ -221,7 +224,7 @@ void gSymbolBase::Split(const char* text, std::size_t length, YSE::THREAD thread
     while (i < length && !IsSeparator(text[i]))
       i++;
 
-    SplitToken(*outText, text + begin, i - begin);
+    SplitToken(*outText, between, text + begin, i - begin);
   }
 
   SendExpanded(*outText, thread);
@@ -263,16 +266,20 @@ void gSymbolBase::Carry(const textMessage& message, YSE::THREAD thread) {
   std::string_view text = textSender::Spell(message, digits);
 
   if (message.inlet == 1) {
-    SetSeparatorText(text.data(), text.size());
+    std::string_view token;
+    if (ReadSeparator(text, token)) separator.assign(token);
     return;
   }
+
+  // A number of this event goes before what another thread stored in between.
+  coldTexts own(&separator, 1);
 
   if (direction == symbolDirection::To) {
     // Max: bang "converts to symbol output" — the symbol `bang`, which is what
     // a .fromsymbol on the other end turns back into a bang. A float keeps its
     // decimal point, so it still reads as a float there.
     if (message.what == textSender::BANG) text = kBangSymbol;
-    Join(text.data(), text.size(), thread);
+    Join(own.Get(0, separator), text.data(), text.size(), thread);
     return;
   }
 
@@ -283,22 +290,29 @@ void gSymbolBase::Carry(const textMessage& message, YSE::THREAD thread) {
     sender.PassOn(outputs[0], message, thread);
     return;
   }
-  Split(text.data(), text.size(), thread);
+  Split(own.Get(0, separator), text.data(), text.size(), thread);
 }
 
 BANG_IN(SetBang) {
   sender.Bang(*this, inlet, thread);
 }
 
+// A separator that is a number is kept for its event before it can have to wait, so
+// that it is with the thread that sends the message to convert.
+
 INT_IN(SetInt) {
+  if (inlet == 1) coldRow::Set(&separator, 0, value);
   sender.Int(*this, value, inlet, thread);
 }
 
 FLOAT_IN(SetFloat) {
+  if (inlet == 1) coldRow::Set(&separator, 0, value);
   sender.Float(*this, value, inlet, thread);
 }
 
 LIST_IN(SetList) {
+  std::string_view token;
+  if (inlet == 1 && ReadSeparator(value, token)) coldTexts::Set(&separator, 0, token);
   sender.List(*this, value, inlet, thread);
 }
 

@@ -39,8 +39,9 @@ namespace YSE {
 
       struct FmOpParams {
         int32_t gain[2];
-        int32_t freq;
-        int32_t phase;
+        // Q24 cycles. The phase wraps around, which is only defined for unsigned. (#1615)
+        uint32_t freq;
+        uint32_t phase;
       };
 
       class FmCore {

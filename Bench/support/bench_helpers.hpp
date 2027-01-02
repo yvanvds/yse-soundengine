@@ -92,20 +92,14 @@ bool pumpUntil(Pred ready, std::chrono::milliseconds budget = std::chrono::secon
     return true;
 }
 
-// Apply any pending control-plane work, then drop the leftover update flags,
-// so a render benchmark times the audio callback body and nothing else
-// (issue #857). update() banks one flag per call and every rendered block that
-// finds a flag runs the full manager update for it; the UpdateTick benchmarks
-// bank millions, so a render benchmark that happened to run after them paid a
-// manager update on every timed block while the same benchmark run alone paid
-// none. One rendered block applies everything pending — the managers drain
-// their whole queues per update — after which the remaining flags carry no
-// work.
+// Apply any pending control-plane work, so a render benchmark times the audio
+// callback body and nothing else (issue #857): a rendered block that finds an
+// update() waiting runs the full manager update for it. One block applies
+// everything pending, however many calls there were (issue #1733), and the
+// managers drain their whole queues in it.
 inline void settleControlPlane() {
     YSE::System().update();
     YSE::System().renderOffline(1);
-    while (YSE::INTERNAL::Global().needsUpdate())
-        YSE::INTERNAL::Global().updateDone();
 }
 
 } // namespace BenchHelpers

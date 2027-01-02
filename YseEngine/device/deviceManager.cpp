@@ -10,6 +10,7 @@
 
 #include "../internalHeaders.h"
 #include "../dsp/routing/signalBus.hpp"
+#include "../internal/denormalGuard.h"
 #include "../patcher/patcherImplementation.h"
 #include "../patcher/time/TimerThread.h"
 #include "../patcher/voiceSource.h"
@@ -37,7 +38,7 @@ bool YSE::DEVICE::deviceManager::doOnCallback(int numSamples) {
   // also without a sound. setChannelConf() has made all it needs (issue #1634).
   if (CHANNEL::Manager().layoutIsNew()) CHANNEL::Manager().changeChannelConf(master);
 
-  if (INTERNAL::Global().needsUpdate()) {
+  if (INTERNAL::Global().takeUpdate()) {
     // update global objects
     // An offline render goes faster or slower than real time, so there the time is
     // what it rendered. Else the velocities, and so the doppler shift, would depend
@@ -55,7 +56,6 @@ bool YSE::DEVICE::deviceManager::doOnCallback(int numSamples) {
     SCALE::Manager().update();
     MOTIF::Manager().update();
     // TODO: check if we still have to release sounds (see old code)
-    INTERNAL::Global().updateDone();
   }
   INTERNAL::Time().addSamples(numSamples);
 
@@ -129,7 +129,13 @@ void YSE::DEVICE::deviceManager::renderOffline(int blocks) {
     // What a patch asks for in the block is waited for there.
     INTERNAL::Global().awaitSlowJobs();
     if (INTERNAL::Global().needsUpdate()) PATCHER::voiceSource::UpdateOffline();
-    if (doOnCallback(STANDARD_BUFFERSIZE)) renderOneBlock();
+    {
+      // As a device callback and the render workers do. Else the output would depend
+      // on which thread renders a tail that decays into denormals. The thread is the
+      // host's, so its mode comes back after the block (issue #1744).
+      const INTERNAL::flushToZeroScope flush;
+      if (doOnCallback(STANDARD_BUFFERSIZE)) renderOneBlock();
+    }
     // What a .metro does in the time of this block is heard in the next one, as on a
     // device, where another thread runs it meanwhile (issue #1685). The pool first
     // ends what it has: a patch that goes, for one, stops its timers there.

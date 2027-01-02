@@ -371,6 +371,11 @@ namespace YSE {
      *  back into its own inlet would recurse — the trap ``.pipe``'s header sets
      *  out. Only ``mode``, ``zlmaxsize`` and ``zlseed`` still work there: they are
      *  stored, and nothing is sent.
+     *
+     *  A mode runs with the argument that its own logical event sent to the right
+     *  inlet, when that is one number. With a word or a longer list the last one that
+     *  came in counts, from any thread (``coldTexts``, issue #1737). So do the lists
+     *  that the object holds, those of ``reg`` and the accumulating modes included.
      */
     PATCHER_CLASS(gZl, YSE::OBJ::G_ZL)
     _NO_MESSAGES
@@ -594,6 +599,9 @@ namespace YSE {
     // Run the current mode over the stored list and send the result. Called
     // with the guard held, so the lists cannot move under it.
     void Run(YSE::THREAD thread, Trigger trigger);
+
+    // Set `given`. Called with the guard held, before a mode runs.
+    void ChooseArgument();
 
     // Take one message in: carried out now, or when the thread that is busy here
     // is done.
@@ -849,6 +857,18 @@ namespace YSE {
     // sent. See the class notes on why the two are nevertheless *refused*
     // differently.
     AtomList argumentAtoms;
+
+    // The mode's argument for the message that is carried out: the above, or the number
+    // that its own event sent to the right inlet when another thread replaced that since
+    // (#1737). What the modes read.
+    struct {
+      const AtomList* atoms;
+      const int* numbers;
+      std::size_t count;
+      int first; // 0 without a number
+    } given{&argumentAtoms, argumentList, 0, 0};
+    AtomList ownAtoms;
+    int ownNumber = 0;
 
     // The accumulating modes' store (#527) — `group`'s partial group,
     // `stream`'s window, the `queue` and the `stack`. One list shared by all

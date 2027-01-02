@@ -77,7 +77,7 @@ namespace YSE {
       int ScaleVelocity(int velocity, int sensitivity) {
         int clamped_vel = max(0, min(127, velocity));
         int vel_value = velocity_data[clamped_vel >> 1] - 239;
-        int scaled_vel = ((sensitivity * vel_value + 7) >> 3) << 4;
+        int scaled_vel = ((sensitivity * vel_value + 7) >> 3) * 16;
         return scaled_vel;
       }
 
@@ -150,7 +150,7 @@ namespace YSE {
                                          patch[off + 11], patch[off + 12]);
           outlevel += level_scaling;
           outlevel = min(127, outlevel);
-          outlevel = outlevel << 5;
+          outlevel = outlevel * 32;
           outlevel += ScaleVelocity(velocity, patch[off + 15]);
           outlevel = max(0, outlevel);
           int rate_scaling = ScaleRate(midinote, patch[off + 13]);
@@ -190,14 +190,14 @@ namespace YSE {
       void Dx7Note::compute(int32_t* buf, int32_t lfo_val, int32_t lfo_delay,
                             const Controllers* ctrls) {
         int32_t pitchmod = pitchenv_.getsample();
-        uint32_t pmd = pitchmoddepth_ * lfo_delay; // Q32
+        uint32_t pmd = (uint32_t)pitchmoddepth_ * (uint32_t)lfo_delay; // Q32
         // TODO: add modulation sources (mod wheel, etc)
         int32_t senslfo = pitchmodsens_ * (lfo_val - (1 << 23));
         pitchmod += (((int64_t)pmd) * (int64_t)senslfo) >> 39;
 
         // hardcodes a pitchbend range of 3 semitones, TODO make configurable
         int pitchbend = ctrls->values_[kControllerPitch];
-        int32_t pb = (pitchbend - 0x2000) << 9;
+        int32_t pb = (pitchbend - 0x2000) * 512;
         pitchmod += pb;
         for (int op = 0; op < 6; op++) {
           params_[op].gain[0] = params_[op].gain[1];

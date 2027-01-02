@@ -100,8 +100,8 @@ together with every step's recorded baseline and A/B.
   block on the calling thread.
 - **Order independence.** Every render benchmark reaches its steady state
   itself — `BenchHelpers::pumpUntil()` until every voice sounds, then
-  `BenchHelpers::settleControlPlane()` to drop the update flags the
-  UpdateTick benchmarks bank — so a filtered run and a full run time the same
+  `BenchHelpers::settleControlPlane()` to take the update that the
+  UpdateTick benchmarks leave waiting — so a filtered run and a full run time the same
   thing. A new render benchmark must do the same (#857).
 - **Comparing two builds.** Interleave them (A, B, A, B), take several
   repetitions per round and compare medians; on a hybrid CPU pin the process

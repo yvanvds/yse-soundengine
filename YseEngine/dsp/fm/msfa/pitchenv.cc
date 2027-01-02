@@ -53,7 +53,7 @@ namespace YSE {
           92,   103,  115,  127};
 
       void PitchEnv::set(const int r[4], const int l[4]) {
-        level_ = pitchtab[l[3]] << 19;
+        level_ = pitchtab[l[3]] * (1 << 19);
         restart(r, l);
       }
 
@@ -96,7 +96,7 @@ namespace YSE {
         ix_ = newix;
         if (ix_ < 4) {
           int newlevel = levels_[ix_];
-          targetlevel_ = pitchtab[newlevel] << 19;
+          targetlevel_ = pitchtab[newlevel] * (1 << 19);
           rising_ = (targetlevel_ > level_);
 
           inc_ = ratetab[rates_[ix_]] * unit_;
