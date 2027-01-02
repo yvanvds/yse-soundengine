@@ -77,7 +77,7 @@ namespace YSE {
       int ScaleVelocity(int velocity, int sensitivity) {
         int clamped_vel = max(0, min(127, velocity));
         int vel_value = velocity_data[clamped_vel >> 1] - 239;
-        int scaled_vel = ((sensitivity * vel_value + 7) >> 3) << 4;
+        int scaled_vel = ((sensitivity * vel_value + 7) >> 3) * 16;
         return scaled_vel;
       }
 
@@ -150,7 +150,7 @@ namespace YSE {
                                          patch[off + 11], patch[off + 12]);
           outlevel += level_scaling;
           outlevel = min(127, outlevel);
-          outlevel = outlevel << 5;
+          outlevel = outlevel * 32;
           outlevel += ScaleVelocity(velocity, patch[off + 15]);
           outlevel = max(0, outlevel);
           int rate_scaling = ScaleRate(midinote, patch[off + 13]);
@@ -197,7 +197,7 @@ namespace YSE {
 
         // hardcodes a pitchbend range of 3 semitones, TODO make configurable
         int pitchbend = ctrls->values_[kControllerPitch];
-        int32_t pb = (pitchbend - 0x2000) << 9;
+        int32_t pb = (pitchbend - 0x2000) * 512;
         pitchmod += pb;
         for (int op = 0; op < 6; op++) {
           params_[op].gain[0] = params_[op].gain[1];

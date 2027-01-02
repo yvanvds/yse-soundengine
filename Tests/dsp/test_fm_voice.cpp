@@ -39,11 +39,19 @@
 #include "support/audio_helpers.hpp"
 #include "support/alloc_probe.hpp"
 
-// Last, because it defines N and LG_N as macros, and the tests use N as a name.
+// Last, because they define N and LG_N as macros, and the tests use N as a name.
+#include "dsp/fm/msfa/controllers.h"
+#include "dsp/fm/msfa/dx7note.h"
 #include "dsp/fm/msfa/fm_core.h"
+#include "dsp/fm/msfa/pitchenv.h"
 static constexpr int kCoreBlock = N;
 #undef N
 #undef LG_N
+
+// Part of the core that no header declares.
+namespace YSE::DSP::msfa {
+  int ScaleVelocity(int velocity, int sensitivity);
+}
 
 TEST_SUITE("dsp") {
 
@@ -558,6 +566,67 @@ TEST_SUITE("dsp") {
     core.compute(out, ops, 0, fb, 16);
     for (const auto& op : ops)
       CHECK(op.phase == 0x7fffffffu - static_cast<uint32_t>(kCoreBlock));
+  }
+
+  // ─── negative values are scaled up (#1743) ────────────────────────────────
+
+  // These were left shifts, which are undefined for a negative value before C++20.
+  // -fsanitize=shift reports them when these cases run.
+  TEST_CASE("fmVoice: a velocity, pitch envelope or level below zero scales exactly (#1743)") {
+    using namespace YSE::DSP::msfa;
+    fmVoice v; // fills the tables
+    CHECK(ScaleVelocity(0, 7) == -3344);
+    CHECK(ScaleVelocity(127, 7) == 224);
+
+    // Level 0 of the pitch envelope is -128 steps of 2^19.
+    const int rates[4] = {99, 99, 99, 99};
+    const int levels[4] = {0, 0, 0, 0};
+    PitchEnv env;
+    env.set(rates, levels);
+    CHECK(env.getsample() == -128 * (1 << 19));
+
+    // Level scaling takes a silent operator below zero, where it stays silent.
+    fmPatch p = fmPatch::sine();
+    for (auto& o : p.op) {
+      o.outputLevel = 0;
+      o.levelScaleLeftDepth = 99;
+      o.levelScaleRightDepth = 99;
+      o.levelScaleLeftCurve = 0;
+      o.levelScaleRightCurve = 0;
+    }
+    char unpacked[156];
+    p.toUnpacked(unpacked);
+    Controllers ctrls{};
+    ctrls.values_[kControllerPitch] = 0x2000;
+    Dx7Note note{};
+    note.init(unpacked, 100, 1);
+    int32_t out[kCoreBlock] = {};
+    note.compute(out, 0, 0, &ctrls);
+    CHECK(std::all_of(out, out + kCoreBlock, [](int32_t s) { return s == 0; }));
+  }
+
+  TEST_CASE("fmVoice: the pitch wheel all the way down bends three semitones (#1743)") {
+    using namespace YSE::DSP::msfa;
+    fmVoice v; // fills the tables
+    char unpacked[156];
+    fmPatch::sine().toUnpacked(unpacked);
+
+    const auto render = [&unpacked](int wheel, int32_t transpose) {
+      Controllers ctrls{};
+      ctrls.values_[kControllerPitch] = wheel;
+      Dx7Note note{};
+      note.init(unpacked, 69, 64);
+      note.transpose(transpose);
+      std::vector<int32_t> out(16 * kCoreBlock, 0);
+      for (int i = 0; i < 16; ++i)
+        note.compute(out.data() + i * kCoreBlock, 0, 0, &ctrls);
+      return out;
+    };
+    // Three semitones are a quarter of an octave, in Q24.
+    const std::vector<int32_t> bent = render(0, 0);
+    CHECK(std::any_of(bent.begin(), bent.end(), [](int32_t s) { return s != 0; }));
+    CHECK(bent == render(0x2000, -(1 << 22)));
+    CHECK(bent != render(0x2000, 0));
   }
 
   // ─── real-time discipline ─────────────────────────────────────────────────
