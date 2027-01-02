@@ -10,6 +10,7 @@
 
 #include "../internalHeaders.h"
 #include "../dsp/routing/signalBus.hpp"
+#include "../internal/denormalGuard.h"
 #include "../patcher/patcherImplementation.h"
 #include "../patcher/time/TimerThread.h"
 #include "../patcher/voiceSource.h"
@@ -128,7 +129,13 @@ void YSE::DEVICE::deviceManager::renderOffline(int blocks) {
     // What a patch asks for in the block is waited for there.
     INTERNAL::Global().awaitSlowJobs();
     if (INTERNAL::Global().needsUpdate()) PATCHER::voiceSource::UpdateOffline();
-    if (doOnCallback(STANDARD_BUFFERSIZE)) renderOneBlock();
+    {
+      // As a device callback and the render workers do. Else the output would depend
+      // on which thread renders a tail that decays into denormals. The thread is the
+      // host's, so its mode comes back after the block (issue #1744).
+      const INTERNAL::flushToZeroScope flush;
+      if (doOnCallback(STANDARD_BUFFERSIZE)) renderOneBlock();
+    }
     // What a .metro does in the time of this block is heard in the next one, as on a
     // device, where another thread runs it meanwhile (issue #1685). The pool first
     // ends what it has: a patch that goes, for one, stops its timers there.
