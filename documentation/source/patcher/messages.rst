@@ -307,6 +307,11 @@ These objects depend on this:
    or a list of more than one item has the last one that came in, whoever sent
    it.
 
+``.zl``, ``.tosymbol``, ``.fromsymbol``
+   Handle a message with the argument or the separator that was sent to the right
+   inlet in the same event, when that is one number. Otherwise the last one that
+   came in counts.
+
 ``.bag``
    Adds or removes a number by the flag that was stored in the same event. If
    there was none, by the last flag that came in.

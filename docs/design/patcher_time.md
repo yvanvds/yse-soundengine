@@ -260,6 +260,10 @@ than one item the event has no number there any more (`SetNone`), and then the l
 symbol element. A number that the object refuses, because it comes back from the outlet of a `.join` or `.dict.pack`, is
 not kept for the event either.
 
+`.zl`, `.tosymbol` and `.fromsymbol` do the same with the one value on their right inlet, the argument of the mode and the
+separator ([#1737](https://github.com/yvanvds/yse-soundengine/issues/1737)). The lists that a `.zl` holds are not of an
+event.
+
 `.bag` adds a number or removes it by the flag on its cold inlet
 ([#1711](https://github.com/yvanvds/yse-soundengine/issues/1711)). The flag that an event stored goes along with the
 number, from a `coldRow` of one inlet, and a list has its own. Without one, the last flag counts at the moment that the

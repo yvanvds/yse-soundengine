@@ -1,5 +1,6 @@
 #include "gZl.h"
 #include "../../implementations/logImplementation.h"
+#include "../coldText.h"
 #include "../pAtomList.h"
 #include "../pListArgs.h"
 #include "../pObjectList.hpp"
@@ -9,6 +10,7 @@
 #include <cstdint>
 #include <cstring>
 #include <string>
+#include <string_view>
 
 using namespace YSE::PATCHER;
 
@@ -480,7 +482,7 @@ std::size_t gZl::OrderRotate(std::size_t size) {
   // `.zl rot` sensitive to a number a patch has no reason to keep in range.
   // Widened to 64 bit first: negating INT_MIN is undefined, and a `% size` on
   // it is not.
-  long long shift = (long long)argument.load(std::memory_order_relaxed) % (long long)size;
+  long long shift = (long long)given.first % (long long)size;
   if (shift < 0) shift += (long long)size;
   const std::size_t by = (std::size_t)shift;
 
@@ -514,17 +516,17 @@ std::size_t gZl::OrderSort(std::size_t size) {
   // so an unset argument is an ascending sort. The sort itself is the shared
   // one — see `SortIndices`, which #526 lifted out of here so that the set
   // modes could order the *other* list with it too.
-  SortIndices(stored, order, merge, size, argument.load(std::memory_order_relaxed) < 0);
+  SortIndices(stored, order, merge, size, given.first < 0);
   return size;
 }
 
 std::size_t gZl::OrderSwap(std::size_t size) {
   // Two places, or there is no exchange to make. An object told one index has
   // not been told half a swap; it has not been told a swap.
-  if (size == 0 || arguments < 2) return 0;
+  if (size == 0 || given.count < 2) return 0;
 
-  const int first = argumentList[0];
-  const int second = argumentList[1];
+  const int first = given.numbers[0];
+  const int second = given.numbers[1];
   // 1-based, as `nth` is, and an index naming no item means the exchange asked
   // for cannot be made — so nothing is sent, which is `nth`'s answer to the
   // same question. Sending the list back unswapped would be sending a list that
@@ -540,15 +542,15 @@ std::size_t gZl::OrderSwap(std::size_t size) {
 }
 
 std::size_t gZl::OrderIndexMap(std::size_t size) {
-  if (size == 0 || arguments == 0) return 0;
+  if (size == 0 || given.count == 0) return 0;
 
   // Elementwise, unlike `swap`: the map is a list of independent picks, so an
   // index naming no item drops its own element and the rest still arrive. The
   // result is therefore as long as the map rather than as long as the list —
   // a map may name the same item twice, or leave one out entirely.
-  const std::size_t count = arguments;
+  const std::size_t count = given.count;
   for (std::size_t i = 0; i < count; i++) {
-    const int index = argumentList[i];
+    const int index = given.numbers[i];
     order[i] = (index >= 1 && (std::size_t)index <= size) ? (std::uint16_t)(index - 1) : kNoAtom;
   }
   return count;
@@ -569,7 +571,7 @@ std::size_t gZl::OrderLookup(std::size_t size) {
   // right inlet's list. That is the whole of the mode: `indexmap` with the two
   // lists swapped, which is why it fills `order` like the reordering group and
   // leaves through the same path.
-  const std::size_t table = argumentAtoms.Size();
+  const std::size_t table = given.atoms->Size();
   if (size == 0 || table == 0) return 0;
 
   // Elementwise, as `indexmap` is and for its reason: the stored list is a run
@@ -615,7 +617,7 @@ void gZl::SendSlice(YSE::THREAD thread) {
   // about — and it is clamped rather than refused for the same reason: a cut
   // past the end of the list is a whole list and an empty remainder, which is a
   // meaningful answer, where an index past the end names nothing and is not.
-  const int requested = argument.load(std::memory_order_relaxed);
+  const int requested = given.first;
   std::size_t head = 0;
   if (requested > 0) head = ((std::size_t)requested > size) ? size : (std::size_t)requested;
 
@@ -627,7 +629,7 @@ void gZl::SendSlice(YSE::THREAD thread) {
 
 std::size_t gZl::FindPattern() {
   const std::size_t size = stored.Size();
-  const std::size_t pattern = argumentAtoms.Size();
+  const std::size_t pattern = given.atoms->Size();
 
   // The positions are built into the scratch list, which is where every result
   // of this object is built.
@@ -642,17 +644,17 @@ std::size_t gZl::FindPattern() {
   failure[0] = 0;
   for (std::size_t i = 1; i < pattern; i++) {
     std::size_t length = failure[i - 1];
-    while (length > 0 && !AtomsEqual(argumentAtoms, i, argumentAtoms, length))
+    while (length > 0 && !AtomsEqual(*given.atoms, i, *given.atoms, length))
       length = failure[length - 1];
-    if (AtomsEqual(argumentAtoms, i, argumentAtoms, length)) length++;
+    if (AtomsEqual(*given.atoms, i, *given.atoms, length)) length++;
     failure[i] = (std::uint16_t)length;
   }
 
   std::size_t matched = 0;
   for (std::size_t i = 0; i < size; i++) {
-    while (matched > 0 && !AtomsEqual(stored, i, argumentAtoms, matched))
+    while (matched > 0 && !AtomsEqual(stored, i, *given.atoms, matched))
       matched = failure[matched - 1];
-    if (AtomsEqual(stored, i, argumentAtoms, matched)) matched++;
+    if (AtomsEqual(stored, i, *given.atoms, matched)) matched++;
     if (matched != pattern) continue;
 
     // 1-based, like every other position this object reports — what `sub` finds
@@ -682,7 +684,7 @@ void gZl::RankStored(std::size_t size) {
 }
 
 void gZl::RankArgument() {
-  SortIndices(argumentAtoms, sortedArgument, merge, argumentAtoms.Size(), false);
+  SortIndices(*given.atoms, sortedArgument, merge, given.atoms->Size(), false);
 }
 
 std::size_t gZl::OrderThin(std::size_t size) {
@@ -704,7 +706,7 @@ std::size_t gZl::OrderThin(std::size_t size) {
 }
 
 std::size_t gZl::OrderSect(std::size_t size) {
-  const std::size_t other = argumentAtoms.Size();
+  const std::size_t other = given.atoms->Size();
   if (size == 0 || other == 0) return 0;
 
   // Max: "a list … that contains the elements common to both lists". A set
@@ -717,7 +719,7 @@ std::size_t gZl::OrderSect(std::size_t size) {
   std::size_t count = 0;
   for (std::size_t i = 0; i < size; i++) {
     if (!firstOccurrence[i]) continue;
-    if (!ContainsAtom(argumentAtoms, sortedArgument, other, stored, i)) continue;
+    if (!ContainsAtom(*given.atoms, sortedArgument, other, stored, i)) continue;
     order[count++] = (std::uint16_t)i;
   }
   return count;
@@ -736,12 +738,12 @@ std::size_t gZl::OrderReject(std::size_t size) {
   // rather than an unconfigured one: `sub` is silent without a pattern because
   // a position it has not searched for is not a position, while a list with
   // nothing taken out of it is the list.
-  const std::size_t other = argumentAtoms.Size();
+  const std::size_t other = given.atoms->Size();
   if (other != 0) RankArgument();
 
   std::size_t count = 0;
   for (std::size_t i = 0; i < size; i++) {
-    if (other != 0 && ContainsAtom(argumentAtoms, sortedArgument, other, stored, i)) continue;
+    if (other != 0 && ContainsAtom(*given.atoms, sortedArgument, other, stored, i)) continue;
     order[count++] = (std::uint16_t)i;
   }
   return count;
@@ -749,7 +751,7 @@ std::size_t gZl::OrderReject(std::size_t size) {
 
 void gZl::SendUnion(YSE::THREAD thread) {
   const std::size_t size = stored.Size();
-  const std::size_t other = argumentAtoms.Size();
+  const std::size_t other = given.atoms->Size();
 
   // Max: "a list … that contains the contents of both input lists. If the left
   // and right inlets contain any items in common, only one symbol will be
@@ -774,14 +776,14 @@ void gZl::SendUnion(YSE::THREAD thread) {
 
   if (other != 0) {
     RankArgument();
-    MarkFirstOccurrences(argumentAtoms, sortedArgument, other, firstOccurrence);
+    MarkFirstOccurrences(*given.atoms, sortedArgument, other, firstOccurrence);
     for (std::size_t j = 0; j < other; j++) {
       if (!firstOccurrence[j]) continue;
       // `sortedStored` still names the stored list here, which is why the two
       // orderings are two arrays: this is the one mode that needs both after
       // the other has been built.
-      if (size != 0 && ContainsAtom(stored, sortedStored, size, argumentAtoms, j)) continue;
-      if (!work.Add(argumentAtoms.AtomText(j), argumentAtoms.AtomLength(j), Limit())) refused++;
+      if (size != 0 && ContainsAtom(stored, sortedStored, size, *given.atoms, j)) continue;
+      if (!work.Add(given.atoms->AtomText(j), given.atoms->AtomLength(j), Limit())) refused++;
     }
   }
 
@@ -790,16 +792,16 @@ void gZl::SendUnion(YSE::THREAD thread) {
 }
 
 bool gZl::ArgumentMatchesStored() const {
-  if (stored.Size() != argumentAtoms.Size()) return false;
+  if (stored.Size() != given.atoms->Size()) return false;
   for (std::size_t i = 0; i < stored.Size(); i++) {
-    if (!AtomsEqual(stored, i, argumentAtoms, i)) return false;
+    if (!AtomsEqual(stored, i, *given.atoms, i)) return false;
   }
   return true;
 }
 
 void gZl::SendCompare(YSE::THREAD thread) {
   const std::size_t size = stored.Size();
-  const std::size_t other = argumentAtoms.Size();
+  const std::size_t other = given.atoms->Size();
   const std::size_t longer = (size > other) ? size : other;
 
   // Max: 1 when the lists match, otherwise 0 out the left outlet and "a list of
@@ -813,7 +815,7 @@ void gZl::SendCompare(YSE::THREAD thread) {
   // object settled on one numbering. `mth` remains the documented exception.
   work.Clear();
   for (std::size_t i = 0; i < longer; i++) {
-    const bool differs = i >= size || i >= other || !AtomsEqual(stored, i, argumentAtoms, i);
+    const bool differs = i >= size || i >= other || !AtomsEqual(stored, i, *given.atoms, i);
     if (differs) work.AddInt((int)(i + 1));
   }
 
@@ -840,6 +842,8 @@ void gZl::SendChange(YSE::THREAD thread) {
   // Unconditionally, so the numeric reading of the right inlet's list cannot
   // drift away from the atoms — the two are one arrival everywhere else.
   SetArgumentNumbers();
+  // A number of this event was the reference until now.
+  coldRow::SetNone(&argumentAtoms, 0);
 
   // Right before left: the flag is the half a patch reads to decide whether to
   // expect the other, so it has to be there first. It is sent either way, which
@@ -862,7 +866,7 @@ void gZl::StoreRegister() {
 }
 
 std::size_t gZl::ArgumentLength() const {
-  const int requested = argument.load(std::memory_order_relaxed);
+  const int requested = given.first;
   if (requested < 1) return 0;
 
   // Clamped to the working maximum list length rather than refused: a window or
@@ -896,7 +900,7 @@ void gZl::SendJoin(YSE::THREAD thread) {
   // AssignOrder reorders one.
   work.Clear();
   std::size_t refused = work.AddRange(stored, 0, stored.Size(), Limit());
-  refused += work.AddRange(argumentAtoms, 0, argumentAtoms.Size(), Limit());
+  refused += work.AddRange(*given.atoms, 0, given.atoms->Size(), Limit());
   if (refused != 0) CountDrop(refused);
   SendAtoms(outputs[0], work, render, thread);
 }
@@ -905,14 +909,14 @@ void gZl::SendLace(YSE::THREAD thread) {
   // Max: "if the left input list is 6.2 5.6 3.8 and the right input list is
   // 3 5.3 2.4 the output list is 6.2 3 5.6 5.3 3.8 2.4."
   const std::size_t size = stored.Size();
-  const std::size_t other = argumentAtoms.Size();
+  const std::size_t other = given.atoms->Size();
   const std::size_t both = (size < other) ? size : other;
 
   work.Clear();
   std::size_t refused = 0;
   for (std::size_t i = 0; i < both; i++) {
     if (!work.AddAtom(stored, i, Limit())) refused++;
-    if (!work.AddAtom(argumentAtoms, i, Limit())) refused++;
+    if (!work.AddAtom(*given.atoms, i, Limit())) refused++;
   }
   // Two lists of different lengths interleave as far as the shorter one goes,
   // and the tail of the longer follows rather than being dropped: `lace` is
@@ -921,7 +925,7 @@ void gZl::SendLace(YSE::THREAD thread) {
   // atoms back in two lists of different lengths, which is exactly how they
   // arrived.
   refused += work.AddRange(stored, both, size - both, Limit());
-  refused += work.AddRange(argumentAtoms, both, other - both, Limit());
+  refused += work.AddRange(*given.atoms, both, other - both, Limit());
 
   if (refused != 0) CountDrop(refused);
   SendAtoms(outputs[0], work, render, thread);
@@ -963,7 +967,7 @@ void gZl::SendEcils(YSE::THREAD thread) {
   // differ only in where the cut is — and, like `slice`, the argument is a
   // count rather than an index, so it is clamped to the list rather than
   // refused.
-  const int requested = argument.load(std::memory_order_relaxed);
+  const int requested = given.first;
   std::size_t tail = 0;
   if (requested > 0) tail = ((std::size_t)requested > size) ? size : (std::size_t)requested;
   const std::size_t head = size - tail;
@@ -1205,7 +1209,27 @@ void gZl::SendMedian(YSE::THREAD thread) {
 
 // ─── the modes ──────────────────────────────────────────────────────────────
 
+void gZl::ChooseArgument() {
+  given = {&argumentAtoms, argumentList, arguments, argument.load(std::memory_order_relaxed)};
+
+  coldTexts own(&argumentAtoms, 1);
+  const coldRow::value* const number = own.Find(0);
+  if (number == nullptr) return;
+  std::string_view last;
+  if (argumentAtoms.Size() == 1) last = {argumentAtoms.AtomText(0), argumentAtoms.AtomLength(0)};
+  const std::string_view text = own.Get(0, last);
+  if (text.data() == last.data()) return; // it is still there
+
+  // Another thread replaced it. What that one sent stays the last argument, for an
+  // event that sets none.
+  ownAtoms.Clear();
+  ownAtoms.Add(text.data(), text.size());
+  ownNumber = number->real ? ExprToInt(number->Real()) : number->number;
+  given = {&ownAtoms, &ownNumber, 1, ownNumber};
+}
+
 void gZl::Run(YSE::THREAD thread, Trigger trigger) {
+  ChooseArgument();
   switch (CurrentMode()) {
   case Mode::LEN:
     // Max: "outputs number of elements in the list out the left outlet." An
@@ -1226,7 +1250,7 @@ void gZl::Run(YSE::THREAD thread, Trigger trigger) {
   case Mode::NTH:
     // Max: "outputs the nth element of the list out the left outlet", 1-based,
     // "the right outlet outputs all elements except the selected one."
-    Pick((long long)argument.load(std::memory_order_relaxed) - 1, thread);
+    Pick((long long)given.first - 1, thread);
     break;
 
   case Mode::MTH:
@@ -1234,7 +1258,7 @@ void gZl::Run(YSE::THREAD thread, Trigger trigger) {
     // with 0 as opposed to 1." Exactly like it, then — one subtraction fewer.
     // This is the object's single 0-based mode, and it is 0-based because that
     // is the entire content of the mode: see the class notes.
-    Pick((long long)argument.load(std::memory_order_relaxed), thread);
+    Pick((long long)given.first, thread);
     break;
 
   case Mode::ROT:
@@ -1261,7 +1285,7 @@ void gZl::Run(YSE::THREAD thread, Trigger trigger) {
   case Mode::LOOKUP:
     // The *argument* list re-picked in the order the stored list names — the
     // one mode whose result is built from the right inlet rather than the left.
-    SendOrdered(argumentAtoms, OrderLookup(stored.Size()), thread);
+    SendOrdered(*given.atoms, OrderLookup(stored.Size()), thread);
     break;
 
   case Mode::SLICE:
@@ -1270,7 +1294,7 @@ void gZl::Run(YSE::THREAD thread, Trigger trigger) {
     break;
 
   case Mode::SUB: {
-    if (argumentAtoms.Empty()) {
+    if (given.atoms->Empty()) {
       // Nothing to search *for* yet. An object with no pattern is unconfigured
       // rather than one that searched and found nothing, and it stays quiet on
       // both outlets — the rule an unconfigured `.zl` follows everywhere else,
@@ -1437,6 +1461,14 @@ void gZl::Run(YSE::THREAD thread, Trigger trigger) {
 }
 
 void gZl::Take(const textMessage& message, YSE::THREAD thread) {
+  // A number for the right inlet is kept for its event before it can have to wait, so that
+  // it is with the thread that sends the list. Not what is refused below.
+  if (!turns.Nested()) {
+    if (message.what == ARGUMENT)
+      coldRow::Set(&argumentAtoms, 0, message.number);
+    else if (message.what == ARGUMENTS)
+      coldTexts::Set(&argumentAtoms, 0, {message.text, message.length});
+  }
   if (turns.Send(*this, message, thread)) return;
   // Came back from an outlet, or found no place to wait. What only sets something
   // can be done all the same.

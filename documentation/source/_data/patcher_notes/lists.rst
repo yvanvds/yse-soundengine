@@ -407,6 +407,17 @@ in the list (``swap`` the first two, ``indexmap`` all of them); a list with
 no numbers leaves that number unchanged. Modes that take a list use the whole
 list. Changing the mode keeps the argument.
 
+Two sources can send to one ``.zl`` at the same time, such as the host and a
+sequencer in the patch. An argument that is one number then holds for the lists
+of its own *logical event* (see :doc:`/patcher/messages`). Two host calls are two
+events. Give each source a ``.zl`` of its own when
+
+- an argument is a word or a list of more than one item, because for these the
+  last one that came in counts;
+- a source asks for a list again with a bang, or uses ``reg``, ``change`` or one
+  of the accumulating modes. The object holds one list and one store, for both
+  sources.
+
 **Limits**
 
 Lists hold at most 256 items and 1024 characters, or fewer after

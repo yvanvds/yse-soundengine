@@ -126,6 +126,11 @@ An empty separator splits a symbol into single characters, so ``1234``
 gives ``1 2 3 4``. A separator is one token of at most 16 characters; a
 longer one is ignored (and logged when it is the argument).
 
+When two sources use one ``.fromsymbol`` at the same time, a separator that is a
+number holds for the messages of its own *logical event* (see
+:doc:`/patcher/messages`). For any other separator the last one that came in
+counts, so then each source needs a ``.fromsymbol`` of its own.
+
 .. code-block:: text
 
    [.tosymbol /]  <- voice 3 freq   =>   voice/3/freq
@@ -299,6 +304,11 @@ is a single space, which leaves the tokens apart and only turns numbers and
 bangs into text. An empty separator joins the tokens with nothing between
 them: ``1 2 3 4`` becomes ``1234``. A separator is one token of at most 16
 characters; a longer one is ignored (and logged when it is the argument).
+
+When two sources use one ``.tosymbol`` at the same time, a separator that is a
+number holds for the messages of its own *logical event* (see
+:doc:`/patcher/messages`). For any other separator the last one that came in
+counts, so then each source needs a ``.tosymbol`` of its own.
 
 ``.fromsymbol`` with the same separator turns the result back into the
 original message.

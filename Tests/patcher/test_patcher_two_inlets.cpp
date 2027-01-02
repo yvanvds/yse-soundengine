@@ -18,6 +18,7 @@
 #include <mutex>
 #include <string>
 #include <thread>
+#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -174,7 +175,7 @@ namespace {
         {YSE::OBJ::G_SPRINTF, "%s/%.1f"}, {YSE::OBJ::G_SPRINTF, "%03ld-%s"},
         {YSE::OBJ::G_COMBINE, "0 0"},     {YSE::OBJ::G_PREPEND, "x"},
         {YSE::OBJ::G_APPEND, "x"},        {YSE::OBJ::G_SUBSTITUTE, "x y"},
-        {YSE::OBJ::G_DICT_PACK, "d p v"},
+        {YSE::OBJ::G_DICT_PACK, "d p v"}, {YSE::OBJ::G_ZL, "join"},
     };
     return all;
   }
@@ -877,6 +878,7 @@ TEST_SUITE("patcher") {
   }
 
   // ─── .join, .sprintf, .combine, .prepend, .append, .substitute, .dict.pack ─
+  // And `.zl join`, which does the same.
 
   TEST_CASE("one message of more inlets has the numbers of its own event (#1720)") {
     for (const Maker& maker : Makers()) {
@@ -970,7 +972,8 @@ TEST_SUITE("patcher") {
       CAPTURE(std::string(maker.type));
       CAPTURE(std::string(maker.args));
       Making patch(maker);
-      if (patch.Substitutes()) continue;
+      // A bang is for the last list of any thread in a .zl, not for its event.
+      if (patch.Substitutes() || patch.type == YSE::OBJ::G_ZL) continue;
       const bool affix = patch.type == YSE::OBJ::G_PREPEND || patch.type == YSE::OBJ::G_APPEND;
       Say(patch, {{Said::MINE, 1, "0", as::INT},
                   {Said::MINE, 0, "60", as::INT},
@@ -1179,6 +1182,182 @@ TEST_SUITE("patcher") {
       // Every inlet of `.pak` sends, so it also has a list for the first 0.
       const std::string first = maker.type == std::string(YSE::OBJ::G_PAK) ? "0 0, " : "";
       CHECK(patch.out.Take() == first + "60 0, 60 0, ");
+    }
+  }
+
+  // ─── .zl, .tosymbol, .fromsymbol ──────────────────────────────────────────
+
+  TEST_CASE("zl, tosymbol, fromsymbol: a message has the number of its own event (#1737)") {
+    constexpr auto MINE = Said::MINE;
+    constexpr auto THEIRS = Said::THEIRS;
+    struct Case {
+      Maker maker;
+      std::vector<Said> said;
+      std::string sent;
+    };
+    const Said two{MINE, 1, "2"};
+    const Said one{THEIRS, 1, "1"};
+    const Said list{MINE, 0, "10 20 30"};
+    const std::string x17(17, 'x');
+    const std::vector<Case> cases{
+        // Every mode that reads the right inlet as a number.
+        {{YSE::OBJ::G_ZL, "nth 1"}, {two, one, list}, "20"},
+        {{YSE::OBJ::G_ZL, "mth 0"}, {two, one, list}, "30"},
+        {{YSE::OBJ::G_ZL, "rot 1"}, {two, one, list}, "20 30 10"},
+        {{YSE::OBJ::G_ZL, "sort"}, {{MINE, 1, "-1"}, one, list}, "30 20 10"},
+        {{YSE::OBJ::G_ZL, "slice 1"}, {two, one, list}, "10 20"},
+        {{YSE::OBJ::G_ZL, "ecils 1"}, {two, one, list}, "10"},
+        {{YSE::OBJ::G_ZL, "indexmap 1"}, {two, {THEIRS, 1, "3 1"}, list}, "20"},
+        {{YSE::OBJ::G_ZL, "swap 1 2"}, {two, {THEIRS, 1, "3 1"}, list}, ""},
+        {{YSE::OBJ::G_ZL, "iter 1"}, {two, one, list}, "10 20, 30"},
+        {{YSE::OBJ::G_ZL, "group 1"}, {two, one, list}, "10 20"},
+        {{YSE::OBJ::G_ZL, "stream 1"}, {two, one, list}, "20 30"},
+        // And as a list, which is then one of one item.
+        {{YSE::OBJ::G_ZL, "lookup 1"},
+         {{MINE, 1, "5"}, {THEIRS, 1, "1 2 3"}, {MINE, 0, "1 2"}},
+         "5"},
+        {{YSE::OBJ::G_ZL, "sub 1"}, {{MINE, 1, "20"}, one, list}, "2"},
+        {{YSE::OBJ::G_ZL, "sect"}, {{MINE, 1, "20"}, {THEIRS, 1, "10 30"}, list}, "20"},
+        {{YSE::OBJ::G_ZL, "union"}, {two, {THEIRS, 1, "3 4"}, list}, "10 20 30 2"},
+        {{YSE::OBJ::G_ZL, "unique"}, {{MINE, 1, "20"}, {THEIRS, 1, "10"}, list}, "10 30"},
+        {{YSE::OBJ::G_ZL, "filter"}, {{MINE, 1, "20"}, {THEIRS, 1, "10"}, list}, "10 30"},
+        {{YSE::OBJ::G_ZL, "compare"}, {two, one, {MINE, 0, "2"}}, "1"},
+        {{YSE::OBJ::G_ZL, "lace"}, {two, {THEIRS, 1, "3 4"}, list}, "10 2 20 30"},
+        // A list of any thread becomes the reference, so the number no longer counts.
+        {{YSE::OBJ::G_ZL, "change"}, {two, one, {MINE, 0, "2"}}, ""},
+        {{YSE::OBJ::G_ZL, "change"}, {two, one, {MINE, 0, "3"}, {MINE, 0, "2"}}, "3, 2"},
+        // What came in last is there for an event that sets nothing, and after the mode changes.
+        {{YSE::OBJ::G_ZL, "nth 3"}, {two, one, list, {THEIRS, 0, "40 50"}}, "20, 40"},
+        {{YSE::OBJ::G_ZL, "len"}, {two, one, list, {MINE, 0, "mode nth"}, {MINE, 0, ""}}, "3, 20"},
+        {{YSE::OBJ::G_ZL, "nth 3"}, {{MINE, 1, "2", as::INT}, one, list}, "20"},
+        {{YSE::OBJ::G_ZL, "nth 3"}, {{MINE, 1, "2.9", as::FLOAT}, one, list}, "20"},
+        {{YSE::OBJ::G_ZL, "nth 3"}, {{MINE, 1, "2.9"}, one, list}, "20"},
+        {{YSE::OBJ::G_ZL, "join"}, {{MINE, 1, "2.5"}, one, list}, "10 20 30 2.5"},
+        {{YSE::OBJ::G_ZL, "join"}, {{MINE, 1, "007"}, list}, "10 20 30 007"},
+        {{YSE::OBJ::G_ZL, "join"}, {{MINE, 1, "007"}, one, list}, "10 20 30 7"},
+        // For a word and a longer list the last one counts.
+        {{YSE::OBJ::G_ZL, "join"}, {two, {MINE, 1, "foo"}, list}, "10 20 30 foo"},
+        {{YSE::OBJ::G_ZL, "join"}, {two, {MINE, 1, "5 6"}, list}, "10 20 30 5 6"},
+        {{YSE::OBJ::G_ZL, "join"}, {{MINE, 1, "5 6"}, one, list}, "10 20 30 1"},
+
+        {{YSE::OBJ::G_TOSYMBOL, "/"}, {{MINE, 1, "0"}, one, {MINE, 0, "a b"}}, "a0b"},
+        {{YSE::OBJ::G_TOSYMBOL, "/"}, {{MINE, 1, "0", as::INT}, one, {MINE, 0, "a b"}}, "a0b"},
+        {{YSE::OBJ::G_TOSYMBOL, "/"},
+         {{MINE, 1, "0.5", as::FLOAT}, one, {MINE, 0, "a b"}},
+         "a0.5b"},
+        {{YSE::OBJ::G_TOSYMBOL, "/"}, {{MINE, 1, " 0 5"}, one, {MINE, 0, "a b"}}, "a0b"},
+        {{YSE::OBJ::G_TOSYMBOL, "/"}, {{MINE, 1, "007"}, {MINE, 0, "a b"}}, "a007b"},
+        {{YSE::OBJ::G_TOSYMBOL, "/"}, {{MINE, 1, "0"}, {THEIRS, 1, " "}, {MINE, 0, "a b"}}, "a0b"},
+        {{YSE::OBJ::G_TOSYMBOL, "/"}, {{MINE, 1, "0"}, {MINE, 1, " "}, {MINE, 0, "a b"}}, "ab"},
+        {{YSE::OBJ::G_TOSYMBOL, "/"}, {{MINE, 1, "0"}, {MINE, 1, "-"}, {MINE, 0, "a b"}}, "a-b"},
+        {{YSE::OBJ::G_TOSYMBOL, "/"},
+         {{MINE, 1, "0"}, {MINE, 1, x17}, one, {MINE, 0, "a b"}},
+         "a0b"},
+        {{YSE::OBJ::G_TOSYMBOL, "/"},
+         {{MINE, 1, "0"}, one, {MINE, 0, "a b"}, {THEIRS, 0, "a b"}},
+         "a0b, a1b"},
+        {{YSE::OBJ::G_FROMSYMBOL, "/"}, {{MINE, 1, "0"}, one, {MINE, 0, "a0b1c"}}, "a b1c"},
+        {{YSE::OBJ::G_FROMSYMBOL, "/"},
+         {{MINE, 1, "0"}, {THEIRS, 1, " "}, {MINE, 0, "a0b"}},
+         "a b"},
+        {{YSE::OBJ::G_FROMSYMBOL, "/"},
+         {{MINE, 1, "0"}, {MINE, 1, " "}, {MINE, 0, "a0b"}},
+         "a 0 b"},
+    };
+    for (std::size_t which = 0; which < cases.size(); which++) {
+      const Case& it = cases[which];
+      CAPTURE(which);
+      CAPTURE(std::string(it.maker.type));
+      CAPTURE(std::string(it.maker.args));
+      Patch patch(it.maker.type, it.maker.args);
+      Say(patch, it.said);
+      CHECK(patch.out.Take() == (it.sent.empty() ? "" : it.sent + ", "));
+    }
+  }
+
+  TEST_CASE("tosymbol, fromsymbol: a message that has to wait keeps its separator (#1737)") {
+    for (const auto& [type, text, sent] :
+         {std::tuple{YSE::OBJ::G_TOSYMBOL, "a b", "9, a0b, "},
+          std::tuple{YSE::OBJ::G_FROMSYMBOL, "a0b1c", "9, a b1c, "}}) {
+      CAPTURE(std::string(type));
+      Patch patch(type, "/");
+      bool first = true;
+      patch.out.onCame = [&, text = text] {
+        if (!std::exchange(first, false)) return;
+        std::thread([&] {
+          Say(patch, {{Said::MINE, 1, "0"}, {Said::THEIRS, 1, "1"}, {Said::MINE, 0, text}});
+        }).join();
+      };
+      patch.target->SetIntData(0, 9);
+      patch.out.onCame = nullptr;
+      CHECK(patch.out.Take() == sent);
+    }
+  }
+
+  TEST_CASE("zl: what comes back from the outlet is not kept for the event (#1737)") {
+    Patch patch(YSE::OBJ::G_ZL, "nth 1");
+    YSE::pHandle* const back = patch.Make(YSE::OBJ::G_TRIGGER, "3");
+    patch.patcher.Connect(patch.target, 0, back, 0);
+    patch.patcher.Connect(back, 0, patch.target, 1);
+    Say(patch, {{Said::MINE, 1, "2"}, {Said::MINE, 0, "10 20 30"}, {Said::MINE, 0, ""}});
+    CHECK(patch.out.Take() == "20, 20, ");
+  }
+
+  TEST_CASE("zl, tosymbol, fromsymbol: two threads keep their own numbers (#1737)") {
+    constexpr int ROUNDS = 2000;
+    // The message for the left inlet, which has the pitch in it, and what it has to become with
+    // 1 and with 2 at the right inlet.
+    struct Case {
+      Maker maker;
+      std::string before, after;
+      std::function<std::string(const std::string& pitch, int number)> sent;
+    };
+    const std::vector<Case> cases{
+        {{YSE::OBJ::G_ZL, "nth 1"},
+         "",
+         " x",
+         [](const std::string& pitch, int number) { return number == 1 ? pitch : "x"; }},
+        {{YSE::OBJ::G_ZL, "rot 1"},
+         "a b ",
+         "",
+         [](const std::string& pitch, int number) {
+           return number == 1 ? pitch + " a b" : "b " + pitch + " a";
+         }},
+        {{YSE::OBJ::G_TOSYMBOL, "/"},
+         "a ",
+         "",
+         [](const std::string& pitch, int number) { return "a" + std::to_string(number) + pitch; }},
+        {{YSE::OBJ::G_FROMSYMBOL, "/"},
+         "a1b2c",
+         "",
+         [](const std::string& pitch, int number) {
+           return number == 1 ? "a b2c" + pitch : "a1b c" + pitch;
+         }},
+    };
+    for (const Case& it : cases) {
+      CAPTURE(std::string(it.maker.type));
+      CAPTURE(std::string(it.maker.args));
+      Patch patch(it.maker.type, it.maker.args);
+      // A letter for each pitch, as the numbers here are separators.
+      const auto name = [](int pitch) {
+        return std::string(1, static_cast<char>((pitch < 40 ? 'A' : 'N') + (pitch % 40)));
+      };
+      const auto note = [&](int, int pitch) {
+        for (const int number : {1, 2}) {
+          const YSE::PATCHER::messageEventScope event;
+          patch.target->SetIntData(1, number);
+          patch.target->SetListData(0, it.before + name(pitch) + it.after);
+        }
+      };
+      const auto expected = [&](int pitch) {
+        std::vector<std::string> all{it.sent(name(pitch), 1), it.sent(name(pitch), 2)};
+        if (all.back() == "x") all.pop_back(); // the same for every pitch
+        return all;
+      };
+      std::string example;
+      const int wrong = Play(patch, note, expected, ROUNDS, example);
+      CAPTURE(example);
+      CHECK(wrong == 0);
     }
   }
 
