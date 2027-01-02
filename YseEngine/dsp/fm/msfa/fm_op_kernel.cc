@@ -35,11 +35,11 @@ namespace YSE {
   namespace DSP {
     namespace msfa {
 
-      void FmOpKernel::compute(int32_t* output, const int32_t* input, int32_t phase0, int32_t freq,
+      void FmOpKernel::compute(int32_t* output, const int32_t* input, uint32_t phase0, uint32_t freq,
                                int32_t gain1, int32_t gain2, bool add) {
         int32_t dgain = (gain2 - gain1 + (N >> 1)) >> LG_N;
         int32_t gain = gain1;
-        int32_t phase = phase0;
+        uint32_t phase = phase0;
         if (add) {
           for (int i = 0; i < N; i++) {
             gain += dgain;
@@ -57,11 +57,11 @@ namespace YSE {
         }
       }
 
-      void FmOpKernel::compute_pure(int32_t* output, int32_t phase0, int32_t freq, int32_t gain1,
+      void FmOpKernel::compute_pure(int32_t* output, uint32_t phase0, uint32_t freq, int32_t gain1,
                                     int32_t gain2, bool add) {
         int32_t dgain = (gain2 - gain1 + (N >> 1)) >> LG_N;
         int32_t gain = gain1;
-        int32_t phase = phase0;
+        uint32_t phase = phase0;
         if (add) {
           for (int i = 0; i < N; i++) {
             gain += dgain;
@@ -79,11 +79,11 @@ namespace YSE {
         }
       }
 
-      void FmOpKernel::compute_fb(int32_t* output, int32_t phase0, int32_t freq, int32_t gain1,
+      void FmOpKernel::compute_fb(int32_t* output, uint32_t phase0, uint32_t freq, int32_t gain1,
                                   int32_t gain2, int32_t* fb_buf, int fb_shift, bool add) {
         int32_t dgain = (gain2 - gain1 + (N >> 1)) >> LG_N;
         int32_t gain = gain1;
-        int32_t phase = phase0;
+        uint32_t phase = phase0;
         int32_t y0 = fb_buf[0];
         int32_t y = fb_buf[1];
         if (add) {

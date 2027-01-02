@@ -27,15 +27,23 @@
 #include <cmath>
 #include <cstdint>
 #include <memory>
+#include <type_traits>
 #include <vector>
 
 #include "dsp/fm/fmVoice.hpp"
 #include "dsp/fm/fmPatch.hpp"
 #include "dsp/fm/msfa/freqlut.h"
+#include "dsp/fm/msfa/sin.h"
 #include "dsp/fourier/fft.hpp"
 #include "dsp/math.hpp"
 #include "support/audio_helpers.hpp"
 #include "support/alloc_probe.hpp"
+
+// Last, because it defines N and LG_N as macros, and the tests use N as a name.
+#include "dsp/fm/msfa/fm_core.h"
+static constexpr int kCoreBlock = N;
+#undef N
+#undef LG_N
 
 TEST_SUITE("dsp") {
 
@@ -491,6 +499,65 @@ TEST_SUITE("dsp") {
     CHECK(*range.second > 0.005f);
     // 1.8 octaves more is above the table too: the same pitch.
     CHECK(render(92) == highest);
+  }
+
+  // ─── the phase wraps around (#1615) ───────────────────────────────────────
+
+  TEST_CASE("fmVoice: the phase of an operator wraps around as unsigned (#1615)") {
+    using namespace YSE::DSP::msfa;
+    // A wrap in a signed type is undefined, also where the samples come out right.
+    static_assert(std::is_same_v<decltype(FmOpParams::phase), uint32_t>);
+    static_assert(std::is_same_v<decltype(FmOpParams::freq), uint32_t>);
+    static_assert(std::is_same_v<decltype(&Sin::lookup), int32_t (*)(uint32_t)>);
+
+    fmVoice v; // fills the tables
+    const int32_t gain = 1 << 24;
+    const uint32_t freq = 0x1234567;
+    // The phase passes the end of int32 in the first block, that of uint32 in the second.
+    for (const uint32_t start : {0x7ff00000u, 0xfff00000u}) {
+      CAPTURE(start);
+      int32_t input[kCoreBlock];
+      for (int i = 0; i < kCoreBlock; ++i)
+        input[i] = (i - kCoreBlock / 2) * 0x3ffffff;
+
+      int32_t pure[kCoreBlock];
+      int32_t modulated[kCoreBlock];
+      int32_t feedback[kCoreBlock];
+      int32_t fb[2] = {gain, gain};
+      FmOpKernel::compute_pure(pure, start, freq, gain, gain, false);
+      FmOpKernel::compute(modulated, input, start, freq, gain, gain, false);
+      FmOpKernel::compute_fb(feedback, start, freq, gain, gain, fb, 1, false);
+
+      // A cycle is 2^24, so the sine needs only the low bits of a 64-bit phase.
+      const auto sine = [](int64_t phase) {
+        return Sin::lookup(static_cast<uint32_t>(phase & 0xffffff));
+      };
+      int64_t before = gain;
+      int64_t last = gain;
+      for (int i = 0; i < kCoreBlock; ++i) {
+        const int64_t phase = int64_t{start} + int64_t{i} * freq;
+        CHECK(pure[i] == sine(phase));
+        CHECK(modulated[i] == sine(phase + input[i]));
+        const int64_t y = sine(phase + ((before + last) >> 2));
+        CHECK(feedback[i] == y);
+        before = last;
+        last = y;
+      }
+    }
+
+    // The core moves the phase a block further, for a silent operator too. At the highest
+    // pitch that is more than an int32.
+    FmCore core{};
+    FmOpParams ops[6] = {};
+    for (auto& op : ops) {
+      op.freq = 0x7fffffffu;
+      op.phase = 0x7fffffffu;
+    }
+    int32_t out[kCoreBlock] = {};
+    int32_t fb[2] = {};
+    core.compute(out, ops, 0, fb, 16);
+    for (const auto& op : ops)
+      CHECK(op.phase == 0x7fffffffu - static_cast<uint32_t>(kCoreBlock));
   }
 
   // ─── real-time discipline ─────────────────────────────────────────────────

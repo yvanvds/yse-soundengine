@@ -190,7 +190,7 @@ namespace YSE {
       void Dx7Note::compute(int32_t* buf, int32_t lfo_val, int32_t lfo_delay,
                             const Controllers* ctrls) {
         int32_t pitchmod = pitchenv_.getsample();
-        uint32_t pmd = pitchmoddepth_ * lfo_delay; // Q32
+        uint32_t pmd = (uint32_t)pitchmoddepth_ * (uint32_t)lfo_delay; // Q32
         // TODO: add modulation sources (mod wheel, etc)
         int32_t senslfo = pitchmodsens_ * (lfo_val - (1 << 23));
         pitchmod += (((int64_t)pmd) * (int64_t)senslfo) >> 39;
