@@ -366,7 +366,8 @@ void gPackBase::Emit(YSE::THREAD thread) {
 
 void gPackBase::Take(const textMessage& message, YSE::THREAD thread) {
   if (message.inlet < 0 || message.inlet >= (int)types.size()) return;
-  if (message.what != BANG) Remember(message);
+  // What comes back from the outlet is refused, so that is not kept for the event either.
+  if (message.what != BANG && !turns.Nested()) Remember(message);
   if (!turns.Send(*this, message, thread)) CountDrop();
 }
 

@@ -1165,16 +1165,20 @@ TEST_SUITE("patcher") {
     CHECK(number == 7);
   }
 
-  TEST_CASE("join, dict.pack: what comes back from the outlet is not kept for the event (#1720)") {
+  TEST_CASE("pack, pak, join, dict.pack: what comes back from the outlet is not kept for the event "
+            "(#1720, #1736)") {
     for (const Maker& maker :
-         {Maker{YSE::OBJ::G_JOIN, "2"}, Maker{YSE::OBJ::G_DICT_PACK, "d p v"}}) {
+         {Maker{YSE::OBJ::G_PACK, "0 0"}, Maker{YSE::OBJ::G_PAK, "0 0"},
+          Maker{YSE::OBJ::G_JOIN, "2"}, Maker{YSE::OBJ::G_DICT_PACK, "d p v"}}) {
       CAPTURE(std::string(maker.type));
       Making patch(maker);
       YSE::pHandle* const back = patch.Make(YSE::OBJ::G_TRIGGER, "5");
       patch.patcher.Connect(patch.target, 0, back, 0);
       patch.patcher.Connect(back, 0, patch.target, 1);
       Say(patch, {{Said::MINE, 1, "0"}, {Said::MINE, 0, "60"}, {Said::MINE, 0, ""}});
-      CHECK(patch.out.Take() == "60 0, 60 0, ");
+      // Every inlet of `.pak` sends, so it also has a list for the first 0.
+      const std::string first = maker.type == std::string(YSE::OBJ::G_PAK) ? "0 0, " : "";
+      CHECK(patch.out.Take() == first + "60 0, 60 0, ");
     }
   }
 
